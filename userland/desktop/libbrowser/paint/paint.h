@@ -26,6 +26,8 @@
 
 #include "layout/layout.h"
 
+struct layout_pin;
+
 /*
  * The kinds of display item.
  */
@@ -56,6 +58,13 @@ enum paint_kind {
 	 */
 	PAINT_VIDEO
 };
+
+/*
+ * Why a list's items may not be moved by the drawing with another scroll
+ * than the one the list was committed at (paint_list.pin_flags).
+ */
+#define PAINT_PIN_UNPINNED	0x100U	/* the page has fixed or sticky boxes, which stay with the viewport and have no pins yet */
+#define PAINT_PIN_TRANSITION	0x200U	/* a view transition is shown (its items are in the viewport's coordinates) */
 
 /* The deepest nesting of clips the renderers keep (deeper clips are ignored). */
 #define PAINT_CLIP_DEPTH	64
@@ -125,6 +134,8 @@ struct paint_list {
 	struct wb_vector frames;
 	/* The bytes of the arena and the item vector counted as the process's list memory when the list was built (paint_release gives them back). */
 	size_t stats_bytes;
+	/* Why the drawing may not scroll the list's items by a scroll other than the committed one (PAINT_PIN_*; 0: it may). */
+	unsigned pin_flags;
 };
 
 /* One frame's document painted into a list: kept as long as the list is. */
@@ -267,7 +278,21 @@ struct paint_snapshot {
 	layout_unit height;
 };
 
+/*
+ * The scroll a list is drawn at: every item moved up by scroll_y and, with
+ * pins, an item that has one moved back by how far its pin moves its box at
+ * pin_scroll beyond what the list was painted with.  pins NULL: every item
+ * at scroll_y.
+ */
+struct paint_scroll {
+	layout_unit scroll_y;
+	layout_unit pin_scroll;
+	const struct layout_pin *pins;
+	uint32_t pin_count;
+};
+
 /* The display list (list.c) and its scenes (scene.c). */
+layout_unit paint_item_scroll(const struct paint_scroll *scroll, const struct paint_item *item);
 int paint_transition_capture(const struct layout_tree *tree, const struct layout_transition *transition, const struct layout_box *box, struct paint_snapshot **out);
 void paint_snapshot_release(struct paint_snapshot *snapshot);
 int paint_build(struct paint_list *list, const struct layout_tree *tree);
@@ -293,6 +318,7 @@ const struct paint_clip *paint_clips_top(const struct paint_clips *clips);
 int paint_bitmap_create(struct paint_bitmap *bitmap, int width, int height);
 void paint_bitmap_release(struct paint_bitmap *bitmap);
 int paint_software(const struct paint_list *list, struct text_system *text, layout_unit scroll_y, struct paint_bitmap *bitmap, struct paint_video_state *video);
+int paint_software_at(const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, struct paint_video_state *video);
 int paint_video_hole(const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, struct paint_video_state *video, int *first_x, int *first_y, int *last_x, int *last_y);
 int paint_write_ppm(const struct paint_bitmap *bitmap, const char *path);
 uint32_t paint_canvas_pixel(uint32_t color);

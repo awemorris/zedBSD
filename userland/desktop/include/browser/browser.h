@@ -461,9 +461,14 @@ struct browser_gpu_failure {
  * height and range, the text input's), which browser_view_process brings
  * up to date before it calls the callbacks; the strings stay valid until
  * the next browser_view_process.  The view's stack_base is not used then.
- * frame_wake (with frame_wake_context) is called from the view's thread
- * when the page committed a new frame (NULL for none); it must not call
- * into the view.  The program's drawing thread draws the latest committed
+ * frame_wake (with frame_wake_context; NULL for none) tells the drawing
+ * thread there is something new to draw: it is called from the view's
+ * thread when the page committed a new frame, and from the program's thread
+ * in browser_view_scroll_to and _set_overscroll once a frame is committed
+ * (never before the first), the drawing thread then drawing the latest
+ * committed frame at the scroll the program placed.  It is called with none
+ * of the view's locks held; it must not call into the view, nor wait for the
+ * program's or the drawing thread.  The program's drawing thread draws the latest committed
  * frame (browser_view_render, _render_pixels), owns the view's GPU side
  * (browser_view_set_gpu, _release_targets) and tells of each present
  * (browser_view_presented), when the page's animation frames run and its
@@ -509,7 +514,13 @@ uint64_t browser_view_snapshot_serial(const struct browser_view *view);
  * settle and browser_view_draw_pixels commit at once.  Nothing changes a
  * committed frame, so the drawing thread draws the latest while the page
  * goes on (a long script, a layout), at any size (what the frame leaves is its
- * canvas color).
+ * canvas color).  Until the view's thread runs the scroll and the shift
+ * past an end the program placed last (browser_view_scroll_to,
+ * _set_overscroll), the drawing draws the latest committed frame at them,
+ * kept inside the frame's document as the view keeps them; a frame whose
+ * page has boxes that stay with the viewport (fixed or sticky ones) or
+ * shows a view transition is drawn at its own scroll.
+ * browser_view_drawn_scroll_y reports the scroll of the drawing made last.
  *
  * browser_view_render_pixels draws the latest committed frame with the
  * CPU into the caller's pixels (0xAARRGGBB, width by height, rows stride
@@ -808,6 +819,16 @@ void browser_view_process(struct browser_view *view);
 double browser_view_scroll_y(const struct browser_view *view);
 
 /*
+ * The scroll the drawing thread drew the page at last, in pixels (less the
+ * shift past an end): in a view of its own threads the one of the last
+ * browser_view_render or _render_pixels, which may be ahead of
+ * browser_view_scroll_y while the view's thread has not run the program's
+ * scroll; in a view of the caller's thread the scroll it draws at now.  The
+ * view's options and BROWSER_API_VERSION are unchanged (a call added).
+ */
+double browser_view_drawn_scroll_y(const struct browser_view *view);
+
+/*
  * The scroll placed by the program.  browser_view_scroll_to places
  * the scroll at a point of the document in pixels, kept inside the
  * document, with no wheel event to the page (the page gets no scroll
@@ -820,7 +841,10 @@ double browser_view_scroll_y(const struct browser_view *view);
  * pointer's places do not follow the shift, and a new page starts
  * without it.  The page does not scroll sideways yet: x and dx are
  * not used and the sideways range is 0.  A change calls the redraw
- * callback.  The first two report ENOENT when no page is shown.
+ * callback.  The first two report ENOENT when no page is shown.  In a
+ * view of its own threads the drawing shows the scroll at once
+ * (frame_wake); the page's state (browser_view_scroll_y, its scripts) takes
+ * it when the view's thread runs it.
  */
 int browser_view_scroll_to(struct browser_view *view, double x, double y);
 

@@ -137,6 +137,7 @@ struct paint_offscreen {
 /* The GPU renderer (vulkan.c). */
 VkResult paint_gpu_open(struct paint_gpu *gpu, VkInstance instance, VkPhysicalDevice physical, uint32_t family, VkDevice device, VkFormat format, VkImageLayout final_layout);
 VkResult paint_gpu_prepare(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, layout_unit scroll_y, VkExtent2D extent, struct paint_video_state *video);
+VkResult paint_gpu_prepare_at(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, VkExtent2D extent, struct paint_video_state *video);
 void paint_gpu_record(struct paint_gpu *gpu, VkCommandBuffer commands, const struct paint_list *list, VkFramebuffer framebuffer, VkExtent2D extent);
 VkResult paint_gpu_draw(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, layout_unit scroll_y, VkFramebuffer framebuffer, VkExtent2D extent, VkSemaphore wait, VkSemaphore signal, struct paint_video_state *video);
 void paint_gpu_forget_glyphs(struct paint_gpu *gpu);

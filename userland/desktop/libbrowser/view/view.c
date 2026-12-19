@@ -403,6 +403,9 @@ static void view_commit_document(struct browser_view *view, const unsigned char 
 static int view_update(struct browser_view *view);
 static void view_settle_network(struct browser_view *view);
 static void view_clamp_scroll(struct browser_view *view);
+static layout_unit view_scroll_limit(layout_unit document_height, unsigned height);
+static layout_unit view_scroll_clamped(layout_unit scroll, layout_unit document_height, unsigned height);
+static layout_unit view_overscroll_shift(double dy, unsigned height);
 static void view_update_title(struct browser_view *view);
 static void view_scroll(struct browser_view *view, layout_unit distance);
 static void view_redraw(struct browser_view *view);
@@ -415,6 +418,8 @@ static void view_framebuffers_release(struct browser_view *view);
 static int view_render_gpu(struct browser_view *view, const struct browser_target *target, VkCommandBuffer commands, uint64_t *serial);
 static int view_render_cpu(struct browser_view *view, uint32_t *pixels, unsigned width, unsigned height, size_t stride);
 static int view_render_text(struct browser_view *view, struct text_bytes *const *faces, int *changed);
+static int view_render_place(const struct view_commit *commit, const struct view_draw *draw, struct paint_scroll *scroll);
+static void view_render_counted(struct browser_view *view, const struct view_commit *commit, int placed);
 static void view_gpu_glyphs(struct browser_view *view, const struct text_system *text);
 static void view_trim_page_text(struct browser_view *view);
 static void view_render_frames(struct browser_view *view, const struct paint_scene *scene, struct paint_drawing *drawing);
@@ -440,6 +445,7 @@ static void view_process_round(struct browser_view *view);
 static int view_page_yield(void *context);
 static void view_stats_poll(struct browser_view *view);
 static int view_draw_software(const struct paint_list *list, struct text_system *text, layout_unit scroll_y, struct paint_bitmap *bitmap, struct paint_video_state *video);
+static int view_draw_software_at(const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, struct paint_video_state *video);
 static void view_stats_gauges(struct browser_view *view);
 static uint32_t view_document_generation(const struct browser_view *view);
 static int view_pointer_button_run(struct browser_view *view, float x, float y, int button, int pressed, uint32_t modifiers);
@@ -1223,6 +1229,24 @@ browser_view_scroll_y(
 	return (double)layout_to_px(view->scroll_y);
 }
 
+/*
+ * Reports the scroll the drawing thread drew the page at last, in pixels
+ * (less the shift past an end).
+ */
+double
+browser_view_drawn_scroll_y(
+	const struct browser_view *view)
+{
+	/* A view of its own threads: the scroll of the last drawing. */
+	if (view->front != NULL)
+		return (double)layout_to_px(view_front_drawn_scroll(view));
+
+	/* A view of the caller's thread draws at the scroll it has now. */
+	if (view->page == NULL)
+		return 0.0;
+	return (double)layout_to_px(view_drawn_scroll(view));
+}
+
 /* Tells whether a scroll the program placed has not yet reached the scroll browser_view_scroll_y reports. */
 int
 browser_view_scroll_pending(
@@ -1319,9 +1343,7 @@ browser_view_scroll_range(
 		return error;
 
 	/* The document's height less the view's. */
-	limit = view->page->layout.document_height - (layout_unit)view->height * LAYOUT_UNIT;
-	if (limit < 0)
-		limit = 0;
+	limit = view_scroll_limit(view->page->layout.document_height, view->height);
 	*largest_y = (double)layout_to_px(limit);
 
 	/* Succeeded: the range is reported. */
@@ -1344,8 +1366,6 @@ browser_view_set_overscroll(
 	double dy)
 {
 	layout_unit shift;
-	float limit;
-	float distance;
 	int windowed;
 	int error;
 
@@ -1359,13 +1379,7 @@ browser_view_set_overscroll(
 	}
 
 	/* At most the view's height either way. */
-	limit = (float)view->height * VIEW_OVERSCROLL_MAX;
-	distance = (float)dy;
-	if (distance > limit)
-		distance = limit;
-	if (distance < -limit)
-		distance = -limit;
-	shift = layout_from_px(distance);
+	shift = view_overscroll_shift(dy, view->height);
 
 	/* The same shift needs nothing. */
 	if (shift == view->overscroll_y)
@@ -2752,6 +2766,14 @@ browser_view_stats(
 	value = __atomic_load_n(&view->stats.commit_count, __ATOMIC_RELAXED);
 	view_stats_put(stats, "commit.count", value);
 
+	/* The drawings at a scroll the program placed before the view's thread ran it. */
+	value = __atomic_load_n(&view->stats.scroll_async, __ATOMIC_RELAXED);
+	view_stats_put(stats, "scroll.async.count", value);
+	value = __atomic_load_n(&view->stats.scroll_async_refused, __ATOMIC_RELAXED);
+	view_stats_put(stats, "scroll.async.refused.count", value);
+	value = __atomic_load_n(&view->stats.scroll_async_flags, __ATOMIC_RELAXED);
+	view_stats_put(stats, "scroll.async.flags", value);
+
 	/* The video layers: the frames that had a hole, the pictures posted and replaced unseen, the layers asked for and given up, and the engine's GPU pictures. */
 	if (view->video != NULL) {
 		view_video_counts(view->video, &video_counts);
@@ -2792,6 +2814,69 @@ view_stats_of(
 	return &view->stats;
 }
 
+/*
+ * Chooses the scroll a committed frame is drawn at: the program's latest
+ * scroll and shift past an end when the view's thread has not run them yet
+ * (and the frame's list lets its items move: no pin_flags), else the
+ * frame's own.  Reports 1 for a placed scroll, 0 for the frame's, -1 for a
+ * placement the list refused (drawn at the frame's).
+ */
+static int
+view_render_place(
+	const struct view_commit *commit,
+	const struct view_draw *draw,
+	struct paint_scroll *scroll)
+{
+	const struct paint_list *list;
+	layout_unit layout;
+	layout_unit over;
+	int placed_y;
+	int placed_over;
+
+	/* The frame's own scroll, every item with it. */
+	memset(scroll, 0, sizeof(*scroll));
+	scroll->scroll_y = commit->scroll_y;
+	scroll->pin_scroll = commit->layout_scroll;
+
+	/* Nothing placed since the frame. */
+	placed_y = draw->y_place > commit->place_done;
+	placed_over = draw->over_place > commit->place_done;
+	if (!placed_y && !placed_over)
+		return 0;
+
+	/* A list whose items cannot be moved so is drawn as it was committed. */
+	list = &commit->scene->list;
+	if (list->pin_flags != 0)
+		return -1;
+
+	/* The placed scroll and shift, kept as the view's thread keeps them. */
+	layout = commit->layout_scroll;
+	if (placed_y)
+		layout = view_scroll_clamped(layout_from_px((float)draw->y), commit->document_height, commit->height);
+	over = commit->overscroll;
+	if (placed_over)
+		over = view_overscroll_shift(draw->over, commit->height);
+	scroll->scroll_y = layout - over;
+	scroll->pin_scroll = layout;
+	return 1;
+}
+
+/* Counts a drawing at a placed scroll, or one the frame's list refused (and why), for the view's counters. */
+static void
+view_render_counted(
+	struct browser_view *view,
+	const struct view_commit *commit,
+	int placed)
+{
+	/* A drawing at the frame's own scroll is not counted. */
+	if (placed > 0)
+		__atomic_fetch_add(&view->stats.scroll_async, 1, __ATOMIC_RELAXED);
+	if (placed < 0) {
+		__atomic_fetch_add(&view->stats.scroll_async_refused, 1, __ATOMIC_RELAXED);
+		__atomic_store_n(&view->stats.scroll_async_flags, (int64_t)commit->scene->list.pin_flags, __ATOMIC_RELAXED);
+	}
+}
+
 /* Records the latest committed frame on the drawing thread (the render lock held). */
 static int
 view_render_gpu(
@@ -2801,6 +2886,8 @@ view_render_gpu(
 	uint64_t *serial)
 {
 	struct view_commit *commit;
+	struct view_draw draw;
+	struct paint_scroll scroll;
 	struct paint_scene *scene;
 	struct paint_drawing drawing;
 	struct paint_video_state video;
@@ -2808,14 +2895,19 @@ view_render_gpu(
 	VkFramebuffer framebuffer;
 	VkExtent2D extent;
 	VkResult result;
+	int placed;
 	int changed;
 	int error;
 
-	/* The latest committed frame, held. */
-	commit = view_front_commit(view);
+	/* The latest committed frame, held, and what the program placed since. */
+	commit = view_front_commit_draw(view, &draw);
 	if (commit == NULL)
 		return ENOENT;
 	scene = commit->scene;
+
+	/* The scroll it is drawn at: the program's placement when the view's thread has not run it yet. */
+	placed = view_render_place(commit, &draw, &scroll);
+	view_render_counted(view, commit, placed);
 
 	/* The frames of other agents its list shows, the drawing's faces for the fonts, the renderer for the target, and the framebuffer over it. */
 	view_render_frames(view, scene, &drawing);
@@ -2839,7 +2931,7 @@ view_render_gpu(
 	view_gpu_glyphs(view, &view->render_text);
 	if (view->video != NULL)
 		view_video_state_open(view->video, commit->serial, &video);
-	result = paint_gpu_prepare(&view->gpu, list, &view->render_text, commit->scroll_y, extent, view->video != NULL ? &video : NULL);
+	result = paint_gpu_prepare_at(&view->gpu, list, &view->render_text, &scroll, extent, view->video != NULL ? &video : NULL);
 	if (view->video != NULL)
 		view_video_state_close(view->video, &video, result == VK_SUCCESS);
 	if (result != VK_SUCCESS) {
@@ -2861,8 +2953,8 @@ view_render_gpu(
 	view->drawn = commit;
 	*serial = commit->serial;
 
-	/* The frame the drawing thread drew last, which its present is for. */
-	view_front_drawn(view, commit);
+	/* The frame the drawing thread drew last, which its present is for, and the scroll it drew it at. */
+	view_front_drawn(view, commit, scroll.scroll_y);
 
 	/* Succeeded: the caller's commands draw the frame. */
 	return 0;
@@ -2878,19 +2970,26 @@ view_render_cpu(
 	size_t stride)
 {
 	struct view_commit *commit;
+	struct view_draw draw;
+	struct paint_scroll scroll;
 	struct paint_drawing drawing;
 	struct paint_bitmap bitmap;
 	struct paint_video_state video;
 	const struct paint_list *list;
 	unsigned char *row_start;
 	unsigned row;
+	int placed;
 	int changed;
 	int error;
 
-	/* The latest committed frame, held. */
-	commit = view_front_commit(view);
+	/* The latest committed frame, held, and what the program placed since. */
+	commit = view_front_commit_draw(view, &draw);
 	if (commit == NULL)
 		return ENOENT;
+
+	/* The scroll it is drawn at: the program's placement when the view's thread has not run it yet. */
+	placed = view_render_place(commit, &draw, &scroll);
+	view_render_counted(view, commit, placed);
 
 	/* The frames of other agents its list shows, and the drawing's faces for the fonts (a GPU atlas of other glyphs starts over). */
 	view_render_frames(view, commit->scene, &drawing);
@@ -2922,7 +3021,7 @@ view_render_cpu(
 	list = paint_drawing_list(commit->scene, &drawing);
 	if (view->video != NULL)
 		view_video_state_open(view->video, commit->serial, &video);
-	error = view_draw_software(list, &view->render_text, commit->scroll_y, &bitmap, view->video != NULL ? &video : NULL);
+	error = view_draw_software_at(list, &view->render_text, &scroll, &bitmap, view->video != NULL ? &video : NULL);
 	if (view->video != NULL)
 		view_video_state_close(view->video, &video, error == 0);
 
@@ -2937,9 +3036,9 @@ view_render_cpu(
 		paint_bitmap_release(&bitmap);
 	}
 
-	/* The frame the drawing thread drew last, which its present is for. */
+	/* The frame the drawing thread drew last, which its present is for, and the scroll it drew it at. */
 	if (error == 0)
-		view_front_drawn(view, commit);
+		view_front_drawn(view, commit, scroll.scroll_y);
 
 	/* The frame is let go, with its frames. */
 	paint_drawing_release(&drawing);
@@ -3044,7 +3143,9 @@ view_route_at(
 	struct page_pointer *pointer)
 {
 	const struct paint_item *item;
+	const struct paint_list *list;
 	struct view_commit *commit;
+	layout_unit base;
 	uint64_t found;
 	float document_y;
 	float left;
@@ -3060,9 +3161,15 @@ view_route_at(
 	if (commit == NULL)
 		return 0;
 
+	/* Where the frame items are: at the view's scroll now when the list lets the drawing move them (what the person saw when the input was made: the view's thread runs the inputs in order), else at the committed frame's. */
+	list = &commit->scene->list;
+	base = commit->scroll_y;
+	if (list->pin_flags == 0)
+		base = view_drawn_scroll(view);
+
 	/* The last frame item under the place (the one painted on top). */
 	found = 0;
-	document_y = y + layout_to_px(commit->scroll_y);
+	document_y = y + layout_to_px(base);
 	for (index = 0; index < commit->scene->list.items.count; index++) {
 		item = wb_vector_at(&commit->scene->list.items, index);
 		if (item->kind != PAINT_FRAME)
@@ -3160,14 +3267,16 @@ view_render_frames(
  * Makes the scene of the page as it is now for the front's committed
  * frame, on the script thread: the page laid out and painted, its display
  * list taken into a new scene when it painted again (else the last one
- * again), held for the caller, and the scroll it is drawn at.  Reports 0,
+ * again), held for the caller, and where the page is: the scroll it is
+ * drawn at, the scroll and the shift past an end it is made of and the
+ * document's height.  Reports 0,
  * ENOENT without a page, or the layout's error.
  */
 int
 view_commit_scene(
 	struct browser_view *view,
 	struct paint_scene **scene,
-	layout_unit *scroll_y)
+	struct view_place *place)
 {
 	struct paint_scene *made;
 	int error;
@@ -3204,10 +3313,13 @@ view_commit_scene(
 		view->scene_generation = view->page->paint_generation;
 	}
 
-	/* Succeeded: the scene, held for the frame, and the scroll. */
+	/* Succeeded: the scene, held for the frame, and where the page is. */
 	paint_scene_retain(view->scene);
 	*scene = view->scene;
-	*scroll_y = view_drawn_scroll(view);
+	place->scroll_y = view_drawn_scroll(view);
+	place->layout_scroll = view->scroll_y;
+	place->overscroll = view->overscroll_y;
+	place->document_height = view->page->layout.document_height;
 	return 0;
 }
 
@@ -4973,21 +5085,65 @@ static void
 view_clamp_scroll(
 	struct browser_view *view)
 {
-	layout_unit limit;
-
-	/* The furthest the page scrolls: the document's height less the view's. */
-	limit = view->page->layout.document_height - (layout_unit)view->height * LAYOUT_UNIT;
-	if (limit < 0)
-		limit = 0;
-
-	/* The place, within the limits. */
-	if (view->scroll_y > limit)
-		view->scroll_y = limit;
-	if (view->scroll_y < 0)
-		view->scroll_y = 0;
+	/* The place, within the furthest the page scrolls. */
+	view->scroll_y = view_scroll_clamped(view->scroll_y, view->page->layout.document_height, view->height);
 
 	/* The page's scripts see where the view is. */
 	page_set_scroll(view->page, view->page->scroll_x, layout_to_px(view->scroll_y));
+}
+
+/* Reports the furthest a document of a height scrolls in a view of a height: the document's height less the view's (0 when it fits). */
+static layout_unit
+view_scroll_limit(
+	layout_unit document_height,
+	unsigned height)
+{
+	layout_unit limit;
+
+	/* The document's height less the view's. */
+	limit = document_height - (layout_unit)height * LAYOUT_UNIT;
+	if (limit < 0)
+		limit = 0;
+	return limit;
+}
+
+/* Keeps a scroll between the top and the last view's worth of the document, as the view keeps its own. */
+static layout_unit
+view_scroll_clamped(
+	layout_unit scroll,
+	layout_unit document_height,
+	unsigned height)
+{
+	layout_unit limit;
+
+	/* The furthest the page scrolls. */
+	limit = view_scroll_limit(document_height, height);
+
+	/* The place, within the limits. */
+	if (scroll > limit)
+		scroll = limit;
+	if (scroll < 0)
+		scroll = 0;
+	return scroll;
+}
+
+/* Reports the shift past an end a distance in pixels makes: at most the view's height either way (VIEW_OVERSCROLL_MAX). */
+static layout_unit
+view_overscroll_shift(
+	double dy,
+	unsigned height)
+{
+	float limit;
+	float distance;
+
+	/* At most the view's height either way. */
+	limit = (float)height * VIEW_OVERSCROLL_MAX;
+	distance = (float)dy;
+	if (distance > limit)
+		distance = limit;
+	if (distance < -limit)
+		distance = -limit;
+	return layout_from_px(distance);
 }
 
 /* Takes the page's title again, and tells the caller when it changed. */
@@ -5905,12 +6061,32 @@ view_draw_software(
 	struct paint_bitmap *bitmap,
 	struct paint_video_state *video)
 {
+	struct paint_scroll scroll;
+	int error;
+
+	/* Every item at the one scroll. */
+	memset(&scroll, 0, sizeof(scroll));
+	scroll.scroll_y = scroll_y;
+	scroll.pin_scroll = scroll_y;
+	error = view_draw_software_at(list, text, &scroll, bitmap, video);
+	return error;
+}
+
+/* Draws a display list into a bitmap on the CPU, each item scrolled as the scroll says, counting the time it took. */
+static int
+view_draw_software_at(
+	const struct paint_list *list,
+	struct text_system *text,
+	const struct paint_scroll *scroll,
+	struct paint_bitmap *bitmap,
+	struct paint_video_state *video)
+{
 	int64_t started;
 	int error;
 
 	/* The drawing, and its time. */
 	started = wb_stats_now_us();
-	error = paint_software(list, text, scroll_y, bitmap, video);
+	error = paint_software_at(list, text, scroll, bitmap, video);
 	wb_stats_add(WB_STAT_CPU_DRAW_US, wb_stats_now_us() - started);
 	return error;
 }

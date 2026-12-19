@@ -113,10 +113,10 @@ static void gpu_vertices(struct paint_gpu *gpu);
 static VkResult gpu_instances(struct paint_gpu *gpu, size_t count);
 static void gpu_instances_free(struct paint_gpu *gpu);
 static VkResult gpu_pipeline(struct paint_gpu *gpu);
-static VkResult gpu_prepare(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, layout_unit scroll_y, VkExtent2D extent, struct paint_video_state *video);
+static VkResult gpu_prepare(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, VkExtent2D extent, struct paint_video_state *video);
 static VkResult gpu_module(struct paint_gpu *gpu, const uint32_t *code, size_t size, VkShaderModule *module);
 static VkResult gpu_commands(struct paint_gpu *gpu);
-static int gpu_stage(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, layout_unit scroll_y, VkExtent2D extent, struct paint_video_state *video);
+static int gpu_stage(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, VkExtent2D extent, struct paint_video_state *video);
 static int gpu_stage_rect(struct paint_gpu *gpu, const struct paint_item *item, layout_unit scroll_y, VkExtent2D extent, const struct paint_clip *clip);
 static int gpu_stage_text(struct paint_gpu *gpu, const struct paint_item *item, struct text_system *text, layout_unit scroll_y, VkExtent2D extent, const struct paint_clip *clip);
 static int gpu_stage_video(struct paint_gpu *gpu, const struct paint_item *item, layout_unit scroll_y, VkExtent2D extent, const struct paint_clip *clip, struct paint_video_state *video);
@@ -219,12 +219,36 @@ paint_gpu_prepare(
 	VkExtent2D extent,
 	struct paint_video_state *video)
 {
+	struct paint_scroll scroll;
+	VkResult error;
+
+	/* Every item at the one scroll. */
+	memset(&scroll, 0, sizeof(scroll));
+	scroll.scroll_y = scroll_y;
+	scroll.pin_scroll = scroll_y;
+	error = paint_gpu_prepare_at(gpu, list, text, &scroll, extent, video);
+	return error;
+}
+
+/*
+ * Makes a frame ready to record as paint_gpu_prepare does, each item
+ * scrolled up as the scroll says (paint_item_scroll).
+ */
+VkResult
+paint_gpu_prepare_at(
+	struct paint_gpu *gpu,
+	const struct paint_list *list,
+	struct text_system *text,
+	const struct paint_scroll *scroll,
+	VkExtent2D extent,
+	struct paint_video_state *video)
+{
 	VkResult error;
 	int64_t started;
 
 	/* The frame is made ready, and the time it took is counted. */
 	started = wb_stats_now_us();
-	error = gpu_prepare(gpu, list, text, scroll_y, extent, video);
+	error = gpu_prepare(gpu, list, text, scroll, extent, video);
 	wb_stats_add(WB_STAT_GPU_PREPARE_US, wb_stats_now_us() - started);
 	return error;
 }
@@ -235,7 +259,7 @@ gpu_prepare(
 	struct paint_gpu *gpu,
 	const struct paint_list *list,
 	struct text_system *text,
-	layout_unit scroll_y,
+	const struct paint_scroll *scroll,
 	VkExtent2D extent,
 	struct paint_video_state *video)
 {
@@ -249,12 +273,12 @@ gpu_prepare(
 
 	/* The frame's instances, with any new glyph copied into the atlas. */
 	fresh = gpu_atlas_empty(gpu);
-	status = gpu_stage(gpu, list, text, scroll_y, extent, video);
+	status = gpu_stage(gpu, list, text, scroll, extent, video);
 
 	/* The atlas filled up with earlier frames' glyphs: it starts over, and the frame is staged again from an empty atlas. */
 	if (status == 0 && gpu->full && !fresh) {
 		gpu_atlas_reset(gpu);
-		status = gpu_stage(gpu, list, text, scroll_y, extent, video);
+		status = gpu_stage(gpu, list, text, scroll, extent, video);
 	}
 
 	/* Still full: the frame alone needs more than the atlas; what did not fit is left out, and the next frame starts over. */
@@ -1270,12 +1294,13 @@ gpu_stage(
 	struct paint_gpu *gpu,
 	const struct paint_list *list,
 	struct text_system *text,
-	layout_unit scroll_y,
+	const struct paint_scroll *scroll,
 	VkExtent2D extent,
 	struct paint_video_state *video)
 {
 	const struct paint_item *item;
 	struct paint_clips clips;
+	layout_unit item_scroll;
 	size_t index;
 	int status;
 
@@ -1289,10 +1314,11 @@ gpu_stage(
 	paint_clips_init(&clips, (int)extent.width, (int)extent.height);
 	for (index = 0; index < list->items.count; index++) {
 		item = wb_vector_at(&list->items, index);
+		item_scroll = paint_item_scroll(scroll, item);
 
 		/* A clip starts. */
 		if (item->kind == PAINT_CLIP) {
-			paint_clips_push(&clips, item, scroll_y);
+			paint_clips_push(&clips, item, item_scroll);
 			continue;
 		}
 
@@ -1312,7 +1338,7 @@ gpu_stage(
 
 		/* A rectangle is one instance. */
 		if (item->kind == PAINT_RECT) {
-			status = gpu_stage_rect(gpu, item, scroll_y, extent, paint_clips_top(&clips));
+			status = gpu_stage_rect(gpu, item, item_scroll, extent, paint_clips_top(&clips));
 			if (status != 0)
 				return status;
 			continue;
@@ -1320,7 +1346,7 @@ gpu_stage(
 
 		/* A video is one instance: a hole or a black rectangle. */
 		if (item->kind == PAINT_VIDEO) {
-			status = gpu_stage_video(gpu, item, scroll_y, extent, paint_clips_top(&clips), video);
+			status = gpu_stage_video(gpu, item, item_scroll, extent, paint_clips_top(&clips), video);
 			if (status != 0)
 				return status;
 			continue;
@@ -1328,14 +1354,14 @@ gpu_stage(
 
 		/* An image is one instance. */
 		if (item->kind == PAINT_IMAGE) {
-			status = gpu_stage_image(gpu, item, scroll_y, extent, paint_clips_top(&clips));
+			status = gpu_stage_image(gpu, item, item_scroll, extent, paint_clips_top(&clips));
 			if (status != 0)
 				return status;
 			continue;
 		}
 
 		/* A text run is one instance a glyph. */
-		status = gpu_stage_text(gpu, item, text, scroll_y, extent, paint_clips_top(&clips));
+		status = gpu_stage_text(gpu, item, text, item_scroll, extent, paint_clips_top(&clips));
 		if (status != 0)
 			return status;
 	}

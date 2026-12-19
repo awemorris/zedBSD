@@ -299,13 +299,16 @@ struct shell_cpu {
 
 /*
  * One frame of the CPU's way (render.c): the memory the drawing thread
- * drew the page into (0xAARRGGBB words, width by height, packed rows), and
- * its size.
+ * drew the page into (0xAARRGGBB words, width by height, packed rows), its
+ * size, and the scroll it drew the page at (drawn, in pixels) with the time
+ * it was drawn (drawn_us, by the clock of libkeiland).
  */
 struct shell_cpu_frame {
 	uint32_t *pixels;
 	uint32_t width;
 	uint32_t height;
+	double drawn;
+	uint64_t drawn_us;
 	struct shell_video_frame video;
 };
 
@@ -336,7 +339,8 @@ struct shell_cpu_frame {
  *   thread asked the window's thread for (SHELL_POST_ACK) and its answer.
  * - failed: the drawing ended on an error (said in a line); the window closes.
  * - shown, shown_width and shown_height: how many frames the GPU's way has
- *   presented, and the size of the last.
+ *   presented, and the size of the last; shown_drawn and shown_us: the
+ *   scroll the last was drawn at and the time it was presented.
  * - frames, back, ready, front and fresh: the CPU's frames, the one the
  *   drawing thread draws into (back, its own between the swaps), the one
  *   it drew last (ready, new for the window when fresh), and the one the
@@ -395,6 +399,8 @@ struct shell_render {
 	unsigned long shown;
 	uint32_t shown_width;
 	uint32_t shown_height;
+	double shown_drawn;
+	uint64_t shown_us;
 	struct shell_cpu_frame frames[SHELL_CPU_FRAMES];
 	unsigned back;
 	unsigned ready;
@@ -672,7 +678,7 @@ int shell_render_start(struct shell_render *render, struct browser_view *view, s
 void shell_render_resize(struct shell_render *render, uint32_t width, uint32_t height, int configure, uint32_t serial);
 void shell_render_ack(struct shell_render *render);
 struct shell_cpu_frame *shell_render_cpu_frame(struct shell_render *render, int *fresh);
-int shell_render_status(struct shell_render *render, unsigned long *shown, uint32_t *width, uint32_t *height);
+int shell_render_status(struct shell_render *render, unsigned long *shown, uint32_t *width, uint32_t *height, double *drawn, uint64_t *shown_us);
 void shell_render_overlay(struct shell_render *render, const uint32_t *pixels, uint32_t width, uint32_t height);
 void shell_render_place_overlay(const struct shell_overlay *overlay, uint32_t width, uint32_t height, struct kl_rect *place);
 void shell_render_stop(struct shell_render *render, struct shell_window *window);

@@ -35,8 +35,8 @@ static void software_image(struct paint_bitmap *bitmap, const struct paint_item 
 static void software_video(struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, struct paint_video_state *video);
 static int software_backdrop(struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip);
 static size_t software_group_end(const struct paint_list *list, size_t start, size_t last);
-static int software_items(const struct paint_list *list, struct text_system *text, size_t first, size_t last, layout_unit scroll_y, struct paint_bitmap *bitmap, struct paint_video_state *video);
-static int software_group(const struct paint_list *list, struct text_system *text, size_t start, size_t end, layout_unit scroll_y, struct paint_bitmap *bitmap, const struct paint_clip *clip);
+static int software_items(const struct paint_list *list, struct text_system *text, size_t first, size_t last, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, struct paint_video_state *video);
+static int software_group(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, const struct paint_clip *clip);
 static void software_filter_colors(float *pixels, float *alpha, int count, const struct css_filter *filters, int filter_count);
 static int software_region(const struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, int *first_x, int *first_y, int *width, int *height);
 static void software_blend(struct paint_bitmap *bitmap, int x, int y, uint32_t color, float coverage, int nearest);
@@ -109,12 +109,13 @@ software_items(
 	struct text_system *text,
 	size_t first,
 	size_t last,
-	layout_unit scroll_y,
+	const struct paint_scroll *scroll,
 	struct paint_bitmap *bitmap,
 	struct paint_video_state *video)
 {
 	const struct paint_item *item;
 	struct paint_clips clips;
+	layout_unit item_scroll;
 	size_t index;
 	size_t end;
 	int error;
@@ -122,10 +123,11 @@ software_items(
 	paint_clips_init(&clips, bitmap->width, bitmap->height);
 	for (index = first; index < last; index++) {
 		item = wb_vector_at(&list->items, index);
+		item_scroll = paint_item_scroll(scroll, item);
 
 		/* A clip starts. */
 		if (item->kind == PAINT_CLIP) {
-			paint_clips_push(&clips, item, scroll_y);
+			paint_clips_push(&clips, item, item_scroll);
 			continue;
 		}
 
@@ -137,26 +139,26 @@ software_items(
 
 		/* A rectangle. */
 		if (item->kind == PAINT_RECT) {
-			software_rect(bitmap, item, scroll_y, paint_clips_top(&clips));
+			software_rect(bitmap, item, item_scroll, paint_clips_top(&clips));
 			continue;
 		}
 
 		/* An image. */
 		if (item->kind == PAINT_IMAGE) {
-			software_image(bitmap, item, scroll_y, paint_clips_top(&clips));
+			software_image(bitmap, item, item_scroll, paint_clips_top(&clips));
 			continue;
 		}
 
 		/* A video: a hole where a layer shows it, black elsewhere. */
 		if (item->kind == PAINT_VIDEO) {
-			software_video(bitmap, item, scroll_y, paint_clips_top(&clips), video);
+			software_video(bitmap, item, item_scroll, paint_clips_top(&clips), video);
 			continue;
 		}
 
 		/* A filtered group: what is inside is painted apart, filtered and laid over the page. */
 		if (item->kind == PAINT_GROUP) {
 			end = software_group_end(list, index, last);
-			error = software_group(list, text, index, end, scroll_y, bitmap, paint_clips_top(&clips));
+			error = software_group(list, text, index, end, scroll, bitmap, paint_clips_top(&clips));
 			if (error != 0)
 				return error;
 			index = end;
@@ -167,14 +169,14 @@ software_items(
 
 		/* The filters of a backdrop-filter, over what is drawn so far. */
 		if (item->kind == PAINT_BACKDROP) {
-			error = software_backdrop(bitmap, item, scroll_y, paint_clips_top(&clips));
+			error = software_backdrop(bitmap, item, item_scroll, paint_clips_top(&clips));
 			if (error != 0)
 				return error;
 			continue;
 		}
 
 		/* A run of glyphs. */
-		error = software_text(bitmap, text, item, scroll_y, paint_clips_top(&clips));
+		error = software_text(bitmap, text, item, item_scroll, paint_clips_top(&clips));
 		if (error != 0)
 			return error;
 	}
@@ -195,6 +197,29 @@ paint_software(
 	struct paint_bitmap *bitmap,
 	struct paint_video_state *video)
 {
+	struct paint_scroll scroll;
+	int error;
+
+	/* Every item at the one scroll. */
+	memset(&scroll, 0, sizeof(scroll));
+	scroll.scroll_y = scroll_y;
+	scroll.pin_scroll = scroll_y;
+	error = paint_software_at(list, text, &scroll, bitmap, video);
+	return error;
+}
+
+/*
+ * Draws a display list into a bitmap as paint_software does, each item
+ * scrolled up as the scroll says (paint_item_scroll).
+ */
+int
+paint_software_at(
+	const struct paint_list *list,
+	struct text_system *text,
+	const struct paint_scroll *scroll,
+	struct paint_bitmap *bitmap,
+	struct paint_video_state *video)
+{
 	uint32_t canvas;
 	size_t count;
 	size_t index;
@@ -211,7 +236,7 @@ paint_software(
 		video->count = 0;
 
 	/* Draws each item in painting order, inside the clips the list starts and ends. */
-	error = software_items(list, text, 0, list->items.count, scroll_y, bitmap, video);
+	error = software_items(list, text, 0, list->items.count, scroll, bitmap, video);
 	if (error != 0)
 		return error;
 
@@ -609,7 +634,7 @@ software_group(
 	struct text_system *text,
 	size_t start,
 	size_t end,
-	layout_unit scroll_y,
+	const struct paint_scroll *scroll,
 	struct paint_bitmap *bitmap,
 	const struct paint_clip *clip)
 {
@@ -638,7 +663,7 @@ software_group(
 	int y;
 
 	group = wb_vector_at(&list->items, start);
-	if (!software_region(bitmap, group, scroll_y, clip, &first_x, &first_y, &width, &height))
+	if (!software_region(bitmap, group, paint_item_scroll(scroll, group), clip, &first_x, &first_y, &width, &height))
 		return 0;
 
 	/* The group's items over black and over white. */
@@ -655,9 +680,9 @@ software_group(
 		dark.pixels[at] = 0xff000000U;
 		light.pixels[at] = 0xffffffffU;
 	}
-	error = software_items(list, text, start + 1, end, scroll_y, &dark, NULL);
+	error = software_items(list, text, start + 1, end, scroll, &dark, NULL);
 	if (error == 0)
-		error = software_items(list, text, start + 1, end, scroll_y, &light, NULL);
+		error = software_items(list, text, start + 1, end, scroll, &light, NULL);
 
 	/* Each pixel's color and alpha, from how far white shows through. */
 	count = width * height;
