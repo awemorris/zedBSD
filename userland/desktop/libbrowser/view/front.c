@@ -1355,6 +1355,37 @@ view_front_queued(
 }
 
 /*
+ * Tells, on the script thread, whether the work of a round should yield
+ * now (1): an entry waits in the mailbox for the thread, or a frame owed is
+ * waiting to be committed (the drawing thread presented since).  The
+ * round then ends early and the rest of its work comes in the next one.
+ */
+int
+view_front_yield_wanted(
+	const struct browser_view *view)
+{
+	struct view_front *front;
+	int wanted;
+
+	/* A view of the caller's thread has no mailbox. */
+	front = view_front_of(view);
+	if (front == NULL)
+		return 0;
+
+	/* An entry that waits, or a present the frame owed waits for (the mailbox is under its lock). */
+	wb_mutex_lock(&front->lock);
+
+	wanted = front->items.count != 0;
+	if (front->dirty && (front->present_seen || front->opportunity))
+		wanted = 1;
+
+	wb_mutex_unlock(&front->lock);
+
+	/* Whether the round should end. */
+	return wanted;
+}
+
+/*
  * Reports how many works the view's pages lent to its style thread and how
  * long they waited for them in all, in nanoseconds (0 and 0 for a view of
  * the caller's thread); any thread may ask.

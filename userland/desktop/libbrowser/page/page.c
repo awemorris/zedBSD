@@ -649,6 +649,34 @@ page_set_frames_presented(
 	page->frames_presented = presented;
 }
 
+/* Lets the page's timers end a round early when the embedder's function says so (an input waits). */
+void
+page_set_yield(
+	struct page *page,
+	int (*yield)(void *context),
+	void *context)
+{
+	/* The function and its context. */
+	page->yield = yield;
+	page->yield_context = context;
+}
+
+/* Tells whether the round of the page's timers (the context) should end now (bind_host.yield); never during a settle. */
+int
+page_yield(
+	void *context)
+{
+	struct page *page;
+
+	/* Only when the embedder asked and no settle is going on. */
+	page = context;
+	if (page->yield == NULL || page->settling != 0)
+		return 0;
+
+	/* The embedder's word. */
+	return page->yield(page->yield_context);
+}
+
 /* Counts a present of the drawing thread: the animation frames asked for before it are due. */
 void
 page_frame_presented(

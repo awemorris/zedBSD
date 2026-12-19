@@ -107,6 +107,7 @@ static const char *const script_types[] = {
 };
 
 static int script_settle_network(struct page *page, double wait, double *elapsed);
+static int script_settle_rounds(struct page *page, double budget);
 static int page_fire_load_events(struct page *page);
 static void script_console(void *context, int level, const char *text, size_t length);
 static void script_time(void *context, const char *name, int known_inline, int64_t microseconds);
@@ -453,6 +454,7 @@ page_start_scripts(
 	host.cascaded_style = page_cascaded_style;
 	host.scroll_to = page_scroll_to;
 	host.rendering = page_rendering;
+	host.yield = page_yield;
 	host.frame_count = page_frame_count;
 	host.node_inserted = script_node_inserted;
 	host.checkpoint = script_checkpoint;
@@ -1595,9 +1597,27 @@ page_next_timer(
 
 /*
  * Settles virtual timers and actual pending child resources within explicit bounds.
+ * No round of its timers ends early meanwhile: its bound counts whole rounds.
  */
 int
 page_settle(
+	struct page *page,
+	double budget)
+{
+	int error;
+
+	/* The rounds, with the early end of a round off. */
+	page->settling++;
+	error = script_settle_rounds(page, budget);
+	page->settling--;
+
+	/* The rounds' result. */
+	return error;
+}
+
+/* Runs the rounds of page_settle. */
+static int
+script_settle_rounds(
 	struct page *page,
 	double budget)
 {
