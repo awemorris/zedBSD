@@ -71,6 +71,7 @@ struct zwp_tablet_seat_v2;
 struct zwp_tablet_tool_v2;
 struct wp_viewporter;
 struct wp_viewport;
+struct kl_gpu_buffer_v1;
 struct wp_fractional_scale_manager_v1;
 struct wp_fractional_scale_v1;
 struct zxdg_decoration_manager_v1;
@@ -696,6 +697,22 @@ struct kl_window {
 	uint32_t pixel_height;
 	uint32_t viewport_width;
 	uint32_t viewport_height;
+
+	/*
+	 * The video shown under the window (video.c, KL_VERSION 119): the
+	 * compositor's buffer factory and sub-compositor (NULL under a
+	 * compositor without them), the lock that guards what the factory's
+	 * overlay_caps told (the window's thread tells it, any thread reads
+	 * it), whether it was told and what, and whether an NV12 overlay was
+	 * ever told (the video's pictures are offered only after that).
+	 */
+	struct kl_gpu_buffer_v1 *video_factory;
+	struct wl_subcompositor *subcompositor;
+	struct keiui_lock video_lock;
+	int video_lock_open;
+	int video_told;
+	struct kl_video_caps video_caps;
+	int video_ever_nv12;
 };
 
 /* An application's part of its windows (app.c): an event queued for a window (NULL when full), a window gone, and the menu service. */

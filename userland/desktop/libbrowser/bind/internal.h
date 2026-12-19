@@ -172,6 +172,8 @@ enum bind_interface_index {
 	BIND_HTML_TRACK_ELEMENT,
 	BIND_HTML_ULIST_ELEMENT,
 	BIND_HTML_UNKNOWN_ELEMENT,
+	BIND_PAGE_TRANSITION_EVENT,
+	BIND_HTML_DOCUMENT,
 	BIND_ATTR,
 	BIND_NAMED_NODE_MAP,
 	BIND_INTERFACES
@@ -448,6 +450,8 @@ struct bind_event {
 	struct vm_string *key;
 	struct vm_string *code;
 	int repeat;
+	/* PageTransitionEvent.persisted. */
+	int persisted;
 };
 
 /* Native canonical SVG node classification and text-content interfaces. */
@@ -563,6 +567,7 @@ extern const struct bind_interface bind_pi_interface;
 extern const struct bind_interface bind_comment_interface;
 extern const struct bind_interface bind_document_interface;
 extern const struct bind_interface bind_xml_document_interface;
+extern const struct bind_interface bind_html_document_interface;
 extern const struct bind_interface bind_dom_implementation_interface;
 extern const struct bind_interface bind_document_type_interface;
 extern const struct bind_interface bind_document_fragment_interface;
@@ -577,6 +582,7 @@ extern const struct bind_interface bind_mouse_event_interface;
 extern const struct bind_interface bind_custom_event_interface;
 extern const struct bind_interface bind_message_event_interface;
 extern const struct bind_interface bind_error_event_interface;
+extern const struct bind_interface bind_page_transition_event_interface;
 extern const struct bind_interface bind_keyboard_event_interface;
 extern const struct bind_interface bind_focus_event_interface;
 extern const struct bind_interface bind_wheel_event_interface;

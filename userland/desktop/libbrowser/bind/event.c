@@ -50,6 +50,8 @@ static int event_error_line(struct vm_realm *realm, vm_value this_value, const v
 static int event_error_column(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_error_value(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_construct_message(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int event_construct_page_transition(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int event_page_transition_persisted(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_type(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_target(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_current_target(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -259,6 +261,17 @@ static const struct bind_attribute error_event_attributes[] = {
 /* The native ErrorEvent prototype inherits the ordinary Event interface. */
 const struct bind_interface bind_error_event_interface = {
 	"ErrorEvent", BIND_EVENT, 1, event_construct_error, error_event_attributes, NULL, NULL
+};
+
+/* PageTransitionEvent exposes its persisted flag as native state. */
+static const struct bind_attribute page_transition_event_attributes[] = {
+	{ "persisted", event_page_transition_persisted, NULL },
+	{ NULL, NULL, NULL }
+};
+
+/* The PageTransitionEvent interface. */
+const struct bind_interface bind_page_transition_event_interface = {
+	"PageTransitionEvent", BIND_EVENT, 1, event_construct_page_transition, page_transition_event_attributes, NULL, NULL
 };
 
 /* Helpers not referenced by constant initializers follow the file-scope tables. */
@@ -666,25 +679,18 @@ bind_fire_page_transition(
 	int persisted)
 {
 	struct bind_event *event;
-	struct vm_string *name;
 	vm_value event_value;
 	vm_value target_value;
 	int canceled;
 	int status;
 
 	/* The event and its target. */
-	status = bind_event_prepare(window, NULL, BIND_EVENT, type, BIND_EVENT_DOCUMENT, &event_value, &target_value, &event);
+	status = bind_event_prepare(window, NULL, BIND_PAGE_TRANSITION_EVENT, type, BIND_EVENT_DOCUMENT | BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE, &event_value, &target_value, &event);
 	if (status != 0)
 		return status;
 
-	/* Its persisted, read-only as PageTransitionEvent's is. */
-	name = vm_atom_from_ascii(window->realm->heap, "persisted");
-	if (name == NULL)
-		return ENOMEM;
-	status = vm_object_define(window->realm->heap, (struct vm_object *)vm_value_as_cell(event_value), vm_value_cell(name),
-	    vm_value_boolean(persisted), VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
-	if (status != 0)
-		return status;
+	/* Its persisted flag. */
+	event->persisted = persisted;
 
 	/* The dispatch. */
 	status = bind_dispatch(window, target_value, event_value, &canceled);
@@ -1583,6 +1589,75 @@ cleanup:
 		return status;
 
 	/* Succeeded: the event is made. */
+	return 0;
+}
+
+/* Makes a PageTransitionEvent (new PageTransitionEvent(type, init)) with its persisted flag. */
+static int
+event_construct_page_transition(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+	struct vm_cell *event_root;
+	vm_value value;
+	int present;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The event with its type and common init. */
+	status = bind_event_construct(realm, BIND_PAGE_TRANSITION_EVENT, args, count, result, &event);
+	if (status != 0)
+		return status;
+	event_root = vm_value_as_cell(*result);
+	status = vm_heap_add_root(realm->heap, &event_root);
+	if (status != 0)
+		return status;
+
+	/* Its persisted flag, false unless the init says so. */
+	status = bind_get_option(realm, js_argument(args, count, 1), "persisted", &present, &value);
+	if (status != 0)
+		goto cleanup;
+	event->persisted = vm_to_boolean(value);
+
+	/* The flag is now stored on the event's state. */
+cleanup:
+	vm_heap_remove_root(realm->heap, &event_root);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the event is made. */
+	return 0;
+}
+
+/* Reads the native persisted flag of a PageTransitionEvent. */
+static int
+event_page_transition_persisted(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only a genuine PageTransitionEvent has the flag. */
+	event = bind_event_of(this_value);
+	if (event == NULL || event->interface != BIND_PAGE_TRANSITION_EVENT) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* Succeeded: the flag is read. */
+	*result = event->persisted ? VM_VALUE_TRUE : VM_VALUE_FALSE;
 	return 0;
 }
 

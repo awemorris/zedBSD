@@ -13,7 +13,10 @@
  * covers each pixel by the area of the pixel square it overlaps, and a
  * glyph's coverage bitmap is placed with its pen position rounded to the
  * nearest whole pixel.  Colors are blended over the bitmap as straight
- * (not premultiplied) alpha, and the canvas is opaque.
+ * (not premultiplied) alpha, and the canvas is opaque.  The one exception
+ * is a video that a layer below the window shows: its rectangle is a hole,
+ * transparent, and what is drawn over a hole stays premultiplied by the
+ * alpha it leaves there.
  */
 
 #include "paint/paint.h"
@@ -29,13 +32,15 @@
 static void software_rect(struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip);
 static int software_text(struct paint_bitmap *bitmap, struct text_system *text, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip);
 static void software_image(struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip);
+static void software_video(struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, struct paint_video_state *video);
 static int software_backdrop(struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip);
 static size_t software_group_end(const struct paint_list *list, size_t start, size_t last);
-static int software_items(const struct paint_list *list, struct text_system *text, size_t first, size_t last, layout_unit scroll_y, struct paint_bitmap *bitmap);
+static int software_items(const struct paint_list *list, struct text_system *text, size_t first, size_t last, layout_unit scroll_y, struct paint_bitmap *bitmap, struct paint_video_state *video);
 static int software_group(const struct paint_list *list, struct text_system *text, size_t start, size_t end, layout_unit scroll_y, struct paint_bitmap *bitmap, const struct paint_clip *clip);
 static void software_filter_colors(float *pixels, float *alpha, int count, const struct css_filter *filters, int filter_count);
 static int software_region(const struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, int *first_x, int *first_y, int *width, int *height);
 static void software_blend(struct paint_bitmap *bitmap, int x, int y, uint32_t color, float coverage, int nearest);
+static uint32_t software_alpha(uint32_t alpha_byte, uint32_t target_alpha);
 static float software_overlap(float start, float end, int pixel);
 
 /*
@@ -105,7 +110,8 @@ software_items(
 	size_t first,
 	size_t last,
 	layout_unit scroll_y,
-	struct paint_bitmap *bitmap)
+	struct paint_bitmap *bitmap,
+	struct paint_video_state *video)
 {
 	const struct paint_item *item;
 	struct paint_clips clips;
@@ -141,6 +147,12 @@ software_items(
 			continue;
 		}
 
+		/* A video: a hole where a layer shows it, black elsewhere. */
+		if (item->kind == PAINT_VIDEO) {
+			software_video(bitmap, item, scroll_y, paint_clips_top(&clips), video);
+			continue;
+		}
+
 		/* A filtered group: what is inside is painted apart, filtered and laid over the page. */
 		if (item->kind == PAINT_GROUP) {
 			end = software_group_end(list, index, last);
@@ -172,13 +184,16 @@ software_items(
 
 /*
  * Draws a display list into a bitmap, the document scrolled up by scroll_y.
+ * video (or NULL, which shows no layer) tells which layers have a picture
+ * and takes the holes made for them.
  */
 int
 paint_software(
 	const struct paint_list *list,
 	struct text_system *text,
 	layout_unit scroll_y,
-	struct paint_bitmap *bitmap)
+	struct paint_bitmap *bitmap,
+	struct paint_video_state *video)
 {
 	uint32_t canvas;
 	size_t count;
@@ -191,8 +206,12 @@ paint_software(
 	for (index = 0; index < count; index++)
 		bitmap->pixels[index] = canvas;
 
+	/* No hole is made yet. */
+	if (video != NULL)
+		video->count = 0;
+
 	/* Draws each item in painting order, inside the clips the list starts and ends. */
-	error = software_items(list, text, 0, list->items.count, scroll_y, bitmap);
+	error = software_items(list, text, 0, list->items.count, scroll_y, bitmap, video);
 	if (error != 0)
 		return error;
 
@@ -489,6 +508,7 @@ software_backdrop(
 	float cover;
 	float pixel_cover;
 	uint32_t pixel;
+	uint32_t alpha_byte;
 	int first_x;
 	int first_y;
 	int width;
@@ -564,7 +584,8 @@ software_backdrop(
 				green = green * pixel_cover + (float)((pixel >> 8) & 0xffU) / 255.0f * (1.0f - pixel_cover);
 				blue = blue * pixel_cover + (float)(pixel & 0xffU) / 255.0f * (1.0f - pixel_cover);
 			}
-			pixel = 0xff000000U |
+			alpha_byte = pixel_cover >= 1.0f ? 255U : (uint32_t)(pixel_cover * 255.0f + 0.5f);
+			pixel = (software_alpha(alpha_byte, pixel >> 24) << 24) |
 			    ((uint32_t)(red * 255.0f + 0.5f) << 16) |
 			    ((uint32_t)(green * 255.0f + 0.5f) << 8) |
 			    (uint32_t)(blue * 255.0f + 0.5f);
@@ -602,6 +623,7 @@ software_group(
 	uint32_t black;
 	uint32_t white;
 	uint32_t base;
+	uint32_t alpha_byte;
 	uint32_t shift;
 	size_t total;
 	size_t at;
@@ -633,9 +655,9 @@ software_group(
 		dark.pixels[at] = 0xff000000U;
 		light.pixels[at] = 0xffffffffU;
 	}
-	error = software_items(list, text, start + 1, end, scroll_y, &dark);
+	error = software_items(list, text, start + 1, end, scroll_y, &dark, NULL);
 	if (error == 0)
-		error = software_items(list, text, start + 1, end, scroll_y, &light);
+		error = software_items(list, text, start + 1, end, scroll_y, &light, NULL);
 
 	/* Each pixel's color and alpha, from how far white shows through. */
 	count = width * height;
@@ -677,7 +699,8 @@ software_group(
 				continue;
 			at = (size_t)(first_y + y) * (size_t)bitmap->width + (size_t)(first_x + x);
 			over = alpha[index] > 1.0f ? 1.0f : alpha[index];
-			base = 0xff000000U;
+			alpha_byte = over >= 1.0f ? 255U : (uint32_t)(over * 255.0f + 0.5f);
+			base = software_alpha(alpha_byte, bitmap->pixels[at] >> 24) << 24;
 			for (shift = 0; shift <= 16U; shift += 8U) {
 				background = (float)((bitmap->pixels[at] >> shift) & 0xffU);
 				background = background * (1.0f - over) + pixels[3 * index + (2U - shift / 8U)] * 255.0f * over;
@@ -789,8 +812,12 @@ software_image(
 	int x;
 	int y;
 
-	/* The image's place and its texels to a pixel. */
+	/* The stand-in of a video has no pixels to draw. */
 	image = item->image;
+	if (image->pixels == NULL)
+		return;
+
+	/* The image's place and its texels to a pixel. */
 	origin_x = floorf(layout_to_px(item->x) + 0.5f);
 	origin_y = floorf(layout_to_px(item->y - scroll_y) + 0.5f);
 	right = floorf(layout_to_px(item->x + item->width) + 0.5f);
@@ -845,6 +872,133 @@ software_image(
 			software_blend(bitmap, x, y, texel, coverage_x * coverage_y, 0);
 		}
 	}
+}
+
+/*
+ * Decides whether a video item gets a hole in a drawing, and if so which
+ * pixels: the item's rectangle as an image's is (its edges on whole
+ * pixels), cut to the clip, and rounded inward to whole pixels, so that
+ * what shows through is never more than the layer covers.  A video is
+ * given one when the page lets a layer show it (layer_ok), the drawing
+ * says the layer has a picture, the layer has no hole in this drawing yet
+ * and there is room to record it.  The hole is recorded in the drawing's
+ * state with the share of the video's rectangle it shows.  Reports whether
+ * a hole is made (the caller then paints it); otherwise the caller paints
+ * the video black.
+ */
+int
+paint_video_hole(
+	const struct paint_item *item,
+	layout_unit scroll_y,
+	const struct paint_clip *clip,
+	struct paint_video_state *video,
+	int *first_x,
+	int *first_y,
+	int *last_x,
+	int *last_y)
+{
+	struct paint_video_layer *layer;
+	float origin_x;
+	float origin_y;
+	float far_x;
+	float far_y;
+	float left;
+	float top;
+	float right;
+	float bottom;
+	size_t index;
+	int ready;
+
+	/* A drawing that shows no layer, or one the page does not allow. */
+	if (video == NULL || !item->layer_ok || video->count >= video->capacity)
+		return 0;
+
+	/* The layer has a picture, and no hole of its own yet. */
+	ready = 0;
+	for (index = 0; index < video->ready_count; index++) {
+		if (video->ready[index] == item->layer)
+			ready = 1;
+	}
+	if (!ready)
+		return 0;
+	for (index = 0; index < video->count; index++) {
+		if (video->layers[index].id == item->layer)
+			return 0;
+	}
+
+	/* The rectangle's edges on whole pixels, as an image's are. */
+	origin_x = floorf(layout_to_px(item->x) + 0.5f);
+	origin_y = floorf(layout_to_px(item->y - scroll_y) + 0.5f);
+	far_x = floorf(layout_to_px(item->x + item->width) + 0.5f);
+	far_y = floorf(layout_to_px(item->y - scroll_y + item->height) + 0.5f);
+	if (far_x <= origin_x || far_y <= origin_y)
+		return 0;
+
+	/* Cut to the clip, then inward to whole pixels. */
+	left = origin_x;
+	top = origin_y;
+	right = far_x;
+	bottom = far_y;
+	if (left < clip->left)
+		left = clip->left;
+	if (top < clip->top)
+		top = clip->top;
+	if (right > clip->right)
+		right = clip->right;
+	if (bottom > clip->bottom)
+		bottom = clip->bottom;
+	*first_x = (int)ceilf(left);
+	*first_y = (int)ceilf(top);
+	*last_x = (int)floorf(right);
+	*last_y = (int)floorf(bottom);
+	if (*last_x <= *first_x || *last_y <= *first_y)
+		return 0;
+
+	/* The hole and the share of the video it shows. */
+	layer = &video->layers[video->count++];
+	layer->id = item->layer;
+	layer->x = *first_x;
+	layer->y = *first_y;
+	layer->width = *last_x - *first_x;
+	layer->height = *last_y - *first_y;
+	layer->src_x = (double)((float)*first_x - origin_x) / (double)(far_x - origin_x);
+	layer->src_y = (double)((float)*first_y - origin_y) / (double)(far_y - origin_y);
+	layer->src_width = (double)layer->width / (double)(far_x - origin_x);
+	layer->src_height = (double)layer->height / (double)(far_y - origin_y);
+	return 1;
+}
+
+/* Draws a video item: transparent where a layer shows it, a black rectangle where none does. */
+static void
+software_video(
+	struct paint_bitmap *bitmap,
+	const struct paint_item *item,
+	layout_unit scroll_y,
+	const struct paint_clip *clip,
+	struct paint_video_state *video)
+{
+	struct paint_item black;
+	int first_x;
+	int first_y;
+	int last_x;
+	int last_y;
+	int x;
+	int y;
+
+	/* The hole: every pixel of it is (0, 0, 0, 0). */
+	if (paint_video_hole(item, scroll_y, clip, video, &first_x, &first_y, &last_x, &last_y)) {
+		for (y = first_y; y < last_y && y < bitmap->height; y++) {
+			for (x = first_x; x < last_x && x < bitmap->width; x++)
+				bitmap->pixels[(size_t)y * (size_t)bitmap->width + (size_t)x] = 0U;
+		}
+		return;
+	}
+
+	/* No layer: the video's rectangle in black. */
+	black = *item;
+	black.kind = PAINT_RECT;
+	black.color = 0xff000000U;
+	software_rect(bitmap, &black, scroll_y, clip);
 }
 
 /* Draws a run of glyphs, each bitmap placed at its pen position rounded to a pixel. */
@@ -972,9 +1126,14 @@ software_blend(
 	if (alpha > 1.0f)
 		alpha = 1.0f;
 
-	/* Mixes each channel, red, green and blue, and keeps the pixel opaque. */
+	/* The pixel's alpha: what the color adds to the alpha under it (255 stays 255, a hole takes the color's own). */
 	pixel = &bitmap->pixels[(size_t)y * (size_t)bitmap->width + (size_t)x];
-	blended = 0xff000000U;
+	if (!nearest && coverage >= 1.0f)
+		blended = software_alpha(color >> 24, *pixel >> 24) << 24;
+	else
+		blended = software_alpha((uint32_t)(alpha * 255.0f + 0.5f), *pixel >> 24) << 24;
+
+	/* Mixes each channel, red, green and blue (a premultiplied pixel stays premultiplied). */
 	for (shift = 0; shift <= 16; shift += 8) {
 		/* Whole image texels follow the integer premultiplied blend used by image compositors. */
 		if (!nearest && coverage >= 1.0f) {
@@ -997,6 +1156,15 @@ software_blend(
 
 	/* Stores the mixed pixel. */
 	*pixel = blended;
+}
+
+/* Gives the alpha a color of an alpha adds over a pixel of another: a + (255 - a) * target / 255, which is 255 over an opaque pixel. */
+static uint32_t
+software_alpha(
+	uint32_t alpha_byte,
+	uint32_t target_alpha)
+{
+	return alpha_byte + (255U - alpha_byte) * target_alpha / 255U;
 }
 
 /* Measures how much of a pixel's span [pixel, pixel + 1) lies in [start, end). */

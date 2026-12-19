@@ -67,8 +67,9 @@ LAYERS = {
     },
 }
 
-# The tree's own names (a call of another library's, libtruetype's, is that library's).
-OWN = re.compile(r"^(kl_|keiui_|ka_)")
+# The tree's own names (a call of another library's, libtruetype's, is that library's; so is a call of
+# a Wayland protocol's object, kl_gpu_buffer_v1_destroy and the like, which libwayland defines).
+OWN = re.compile(r"^(kl_(?!\w*_v[0-9]+(_|$))|keiui_|ka_)")
 
 # The headers the prototypes are read from, the public ones first.
 PUBLIC = sorted(glob.glob(os.path.join(ROOT, "userland/desktop/include/keiland/*.h")))

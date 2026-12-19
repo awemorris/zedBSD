@@ -150,7 +150,7 @@ user is known; the lock screen of a session is drawn in the session's look.
 
 [libkeiland](../../userland/desktop/include/keiland/keiland.h) is the one interface an
 application uses to reach anything Keiland offers beyond standard Wayland and
-Vulkan. Its API is public and stable. `KL_VERSION` (114 at the time of
+Vulkan. Its API is public and stable. `KL_VERSION` (119 at the time of
 writing, in `<keiland/keiland_version.h>`) increases when calls are added, and
 `kl_version()` reports the version of the library actually loaded, so a program can detect an older
 library.
@@ -165,6 +165,7 @@ include:
 | Touch | The touch motion, the scroller and the gestures (`kl_motion_*`, `kl_scroller_*`, `kl_gesture_*`), so that a finger feels the same in every program |
 | Input | The keyboard inset of the on-screen keyboard, editing operations |
 | Widgets | The widgets' input (`kl_ui_*`): each frame records the parts that take input. A change of the widget under the pointer names only the widget lit when the last frame was drawn and the one lit now, however many the pointer crossed in between; with the application's own changes (`kl_ui_damage`) they are taken as a few parts of the window to draw and show (`kl_ui_take_frame`, `kl_window_present_parts`). A part that draws the same with the pointer on it, such as a picture a press drags, is recorded with `kl_ui_hit_still` and asks for no drawing |
+| Video | A video shown under a window (`kl_video_*`, `kl_window_video_caps`, `KL_WINDOW_VIDEO_CAPS`): the window's frame has a see-through hole, and the decoded picture of the GPU is shown below it in a surface of its own, so that the compositor's overlay plane can show it without a copy. The compositor's `kl_gpu_buffer_v1` tells what the overlay can show; a program offers its pictures, and cuts the hole, only while it tells NV12. Where the compositor has no such overlay (Linux, FreeBSD, an ordinary Wayland compositor, Windows, Android) the calls answer `ENOTSUP` and the program draws its video itself |
 | System | The network, including Wi-Fi control, saved keys, links and DNS (`kl_system_network_*`); the sound output's devices, volume and mute (`kl_system_audio_*`) and audio streams (`kl_audio_*`); the desktop's settings (`kl_settings_*`); recent files (`kl_recent_*`) |
 
 A call is handled in one of two places, and the application does not need to

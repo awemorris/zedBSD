@@ -99,5 +99,6 @@
 #include <keiland/keiland_file_chooser.h>
 #include <keiland/keiland_media_picker.h>
 #include <keiland/keiland_audio.h>
+#include <keiland/keiland_video.h>
 
 #endif

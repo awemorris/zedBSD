@@ -379,6 +379,13 @@ const struct bind_interface bind_xml_document_interface = {
 };
 
 /*
+ * The HTMLDocument interface: an HTML document's class, with no members of its own.
+ */
+const struct bind_interface bind_html_document_interface = {
+	"HTMLDocument", BIND_DOCUMENT, 0, NULL, NULL, NULL, NULL
+};
+
+/*
  * Executes supported inline classic text in its actual child realm.
  */
 int

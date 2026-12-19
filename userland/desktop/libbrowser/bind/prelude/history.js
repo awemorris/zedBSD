@@ -1024,6 +1024,7 @@
       get elapsedTime() { return this._elapsed; }
       get pseudoElement() { return this._pseudo; }
     }
+    tag(AnimationEvent, 'AnimationEvent');
     def(g, 'AnimationEvent', AnimationEvent);
   }
   (function () {

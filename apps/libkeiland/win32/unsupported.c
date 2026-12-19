@@ -4053,6 +4053,78 @@ kl_ui_window_text(
 }
 
 /* Not on Windows. */
+void
+kl_video_close(
+	struct kl_video *video)
+{
+	(void)video;
+
+	/* Nothing is done on Windows. */
+}
+
+/* Not on Windows. */
+int
+kl_video_open(
+	struct kl_window *window,
+	struct kl_video **video)
+{
+	(void)window;
+	(void)video;
+
+	/* Not on Windows. */
+	return ENOTSUP;
+}
+
+/* Not on Windows. */
+int
+kl_video_place(
+	struct kl_video *video,
+	const struct kl_video_place *place,
+	const struct kl_video_picture *picture)
+{
+	(void)video;
+	(void)place;
+	(void)picture;
+
+	/* Not on Windows. */
+	return ENOTSUP;
+}
+
+/* Not on Windows. */
+void
+kl_video_placed(
+	struct kl_video *video)
+{
+	(void)video;
+
+	/* Nothing is done on Windows. */
+}
+
+/* Not on Windows. */
+int
+kl_video_reset(
+	struct kl_video *video)
+{
+	(void)video;
+
+	/* Not on Windows. */
+	return ENOTSUP;
+}
+
+/* Not on Windows. */
+int
+kl_video_show(
+	struct kl_video *video,
+	const struct kl_video_picture *picture)
+{
+	(void)video;
+	(void)picture;
+
+	/* Not on Windows. */
+	return ENOTSUP;
+}
+
+/* Not on Windows. */
 int
 kl_window_desktop_place(
 	const struct kl_window *window,
@@ -4538,4 +4610,17 @@ kl_window_toplevel(
 
 	/* Not on Windows. */
 	return NULL;
+}
+
+/* Not on Windows. */
+int
+kl_window_video_caps(
+	struct kl_window *window,
+	struct kl_video_caps *caps)
+{
+	(void)window;
+	(void)caps;
+
+	/* Not on Windows. */
+	return ENOTSUP;
 }

@@ -173,6 +173,17 @@
       return element;
     };
     var createElementNSOriginal = createElementNS;
+    // importNode of this document builds its custom elements before it returns, in tree order (a template's content stamped into the page).
+    var importDescriptor = g.Document && Object.getOwnPropertyDescriptor(g.Document.prototype, 'importNode');
+    if (importDescriptor && typeof importDescriptor.value === 'function') {
+      var importNodeOriginal = importDescriptor.value;
+      importDescriptor.value = { importNode: function importNode(node) {
+        var imported = importNodeOriginal.apply(this, arguments);
+        if (this === document && byName.size && imported) upgradeTree(imported);
+        return imported;
+      } }.importNode;
+      Object.defineProperty(g.Document.prototype, 'importNode', importDescriptor);
+    }
     // The document's parsed elements are upgraded when the page has been read, and a shadow root attached later is watched.
     var attach = g.Element && g.Element.prototype.attachShadow;
     if (attach) def(g.Element.prototype, 'attachShadow', function attachShadow() { var root = attach.apply(this, arguments); watch(root); return root; });
