@@ -31,6 +31,7 @@
 #define PK_CTAP2_GET_INFO		0x04U
 #define PK_CTAP2_CLIENT_PIN		0x06U
 #define PK_CTAP2_RESET			0x07U
+#define PK_CTAP2_GET_NEXT_ASSERTION	0x08U
 #define PK_CTAP2_SELECTION		0x0bU
 
 /* The statuses the library and its callers act on. */
@@ -63,11 +64,33 @@
 #define PK_PIN_PROTOCOL_1		0x0001U
 #define PK_PIN_PROTOCOL_2		0x0002U
 
-/* The longest credential ID kept, the longest COSE key, and the longest authenticator data and signature. */
+/*
+ * The longest credential ID kept, the longest COSE key (room for an RSA
+ * 2048 key), the longest authenticator data (extensions follow the key), the
+ * longest signature, the longest attestation statement and attestation
+ * format kept (with the NUL), and the longest user handle (WebAuthn: 64 bytes).
+ */
 #define PK_CREDENTIAL_ID_MAX		1024U
-#define PK_COSE_KEY_MAX			256U
-#define PK_AUTH_DATA_MAX		1024U
+#define PK_COSE_KEY_MAX			512U
+#define PK_AUTH_DATA_MAX		2048U
 #define PK_SIGNATURE_MAX		80U
+#define PK_ATT_STMT_MAX			4096U
+#define PK_FORMAT_MAX			32U
+#define PK_USER_HANDLE_MAX		64U
+
+/* The COSE algorithms WebAuthn asks for most: ES256, EdDSA and RS256. */
+#define PK_COSE_ES256			(-7)
+#define PK_COSE_EDDSA			(-8)
+#define PK_COSE_RS256			(-257)
+
+/*
+ * A request's yes-or-no option (rk, uv): PK_REQ_UNSET (0, so a zeroed
+ * request) leaves the option out of the command, PK_REQ_TRUE and
+ * PK_REQ_FALSE send it as true and false.
+ */
+#define PK_REQ_UNSET			0
+#define PK_REQ_TRUE			1
+#define PK_REQ_FALSE			(-1)
 
 /* The largest message the library sends or takes. */
 #define PK_MESSAGE_MAX			PK_HID_MESSAGE_MAX
@@ -110,12 +133,20 @@ struct pk_info {
 	uint32_t max_credential_id_length;
 };
 
-/* What a new credential is to be: the relying party, the user's ID and name, whether to verify the user, the IDs to exclude. */
+/*
+ * What a new credential is to be: the relying party, the user's ID and name
+ * (and display name, none when NULL), the IDs to exclude, the COSE
+ * algorithms acceptable in order of preference (algs and alg_count; none:
+ * ES256 only), the options rk and uv (PK_REQ_*), and the credProtect level
+ * (1 to 3; 0: the extension is not sent).  A zeroed request with the
+ * relying party, user and hash set is the plain ES256, non-resident one.
+ */
 struct pk_make_request {
 	const char *rp_id;
 	const uint8_t *user_id;
 	size_t user_id_size;
 	const char *user_name;
+	const char *user_display_name;
 	uint8_t client_data_hash[PK_SHA256_SIZE];
 	const uint8_t *pin_token;
 	size_t pin_token_size;
@@ -123,14 +154,22 @@ struct pk_make_request {
 	const uint8_t *const *exclude_ids;
 	const size_t *exclude_sizes;
 	size_t exclude_count;
+	const int32_t *algs;
+	size_t alg_count;
+	int rk;
+	int uv;
+	unsigned cred_protect;
 };
 
 /*
  * The new credential, read from the key's authenticator data by the
  * library itself: its ID, its COSE public key (ES256 on P-256, checked to
- * be on the curve), its signature count, and the flags; and the
- * authenticator data as the key gave it (ws172-p003: the process that
- * keeps the credential reads it again with pk_ctap2_read_made).
+ * be on the curve; when the request named other algorithms, any well-formed
+ * COSE key), its signature count, and the flags; and the authenticator data
+ * as the key gave it (the process that keeps the credential reads it again
+ * with pk_ctap2_read_made); and the attestation as the key gave it: its
+ * format (text, empty when the key sent none) and its statement (the
+ * CBOR map as it was, att_stmt_size 0 when the key sent none).
  */
 struct pk_made_credential {
 	uint8_t flags;
@@ -141,13 +180,17 @@ struct pk_made_credential {
 	uint32_t sign_count;
 	uint8_t auth_data[PK_AUTH_DATA_MAX];
 	size_t auth_data_size;
+	char fmt[PK_FORMAT_MAX];
+	uint8_t att_stmt[PK_ATT_STMT_MAX];
+	size_t att_stmt_size;
 };
 
 /*
  * An assertion to ask for: the relying party, the client data hash, the
  * credentials allowed, whether the user must be present (0: the silent
- * question of which key holds a credential), and the PIN token for UV
- * (none: no user verification asked).
+ * question of which key holds a credential), the PIN token for UV (none:
+ * no user verification asked), and the uv option (PK_REQ_*: the key's own
+ * user verification, with no PIN token).
  */
 struct pk_assertion_request {
 	const char *rp_id;
@@ -159,9 +202,16 @@ struct pk_assertion_request {
 	const uint8_t *pin_token;
 	size_t pin_token_size;
 	unsigned pin_protocol;
+	int uv;
 };
 
-/* The key's answer: the credential it used, the authenticator data and the signature (DER). */
+/*
+ * The key's answer: the credential it used, the authenticator data and the
+ * signature (DER); the user handle of a resident credential (size 0 when
+ * the answer has none); and how many assertions the key holds in all
+ * (number_of_credentials, only in the first answer, 0 when the answer does
+ * not say: one).  The others are read with pk_ctap2_get_next_assertion.
+ */
 struct pk_assertion_reply {
 	uint8_t credential_id[PK_CREDENTIAL_ID_MAX];
 	size_t credential_id_size;
@@ -169,6 +219,9 @@ struct pk_assertion_reply {
 	size_t auth_data_size;
 	uint8_t signature[PK_SIGNATURE_MAX];
 	size_t signature_size;
+	uint8_t user_handle[PK_USER_HANDLE_MAX];
+	size_t user_handle_size;
+	uint32_t number_of_credentials;
 };
 
 /* GetPinUvAuthTokenUsingPinWithPermissions's permissions. */
@@ -191,6 +244,7 @@ int pk_ctap2_make_credential(struct pk_device *device, const struct pk_make_requ
     struct pk_made_credential *credential);
 int pk_ctap2_get_assertion(struct pk_device *device, const struct pk_assertion_request *request,
     struct pk_assertion_reply *reply);
+int pk_ctap2_get_next_assertion(struct pk_device *device, struct pk_assertion_reply *reply);
 int pk_ctap2_selection(struct pk_device *device);
 int pk_ctap2_reset(struct pk_device *device);
 int pk_ctap2_read_made(const char *rp_id, const uint8_t *data, size_t size, struct pk_made_credential *credential);
