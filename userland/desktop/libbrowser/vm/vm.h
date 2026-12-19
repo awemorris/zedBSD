@@ -959,6 +959,15 @@ int vm_delegate_start(struct vm_realm *realm, vm_value iterable, vm_value *resul
 int vm_delegate_step(struct vm_realm *realm, vm_value state, vm_value sent, int how, vm_value *result, int *outcome);
 int vm_code_is_suspendable(const struct vm_function *function);
 
+/* Asynchronous iteration under yield* (async_iter.c). */
+int vm_async_delegate_start(struct vm_realm *realm, vm_value iterable, vm_value *result);
+int vm_async_delegate_call(struct vm_realm *realm, vm_value state, vm_value sent, int how, vm_value *result, int *outcome);
+int vm_iter_result(struct vm_realm *realm, vm_value result, vm_value *value, int *done);
+int vm_async_from_sync_create(struct vm_realm *realm, vm_value iterator, vm_value next, vm_value *result);
+int vm_async_from_sync_next(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int vm_async_from_sync_return(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int vm_async_from_sync_throw(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+
 /* Spreading and destructuring (spread.c). */
 int vm_iter_start(struct vm_realm *realm, vm_value value, vm_value *iterator);
 int vm_async_iter_start(struct vm_realm *realm, vm_value value, vm_value *iterator, int *sync);

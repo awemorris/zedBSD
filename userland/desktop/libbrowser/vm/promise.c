@@ -292,6 +292,55 @@ vm_promise_then(
 }
 
 /*
+ * Turns a value into a promise of Promise (PromiseResolve): the value
+ * itself when it is a promise whose constructor is Promise, otherwise a new
+ * promise resolved with it.  Returns 0, VM_THROWN (reading a promise's
+ * constructor threw) or an errno value.
+ */
+int
+vm_promise_coerce(
+	struct vm_realm *realm,
+	vm_value value,
+	vm_value *promise)
+{
+	vm_value constructor;
+	vm_value intrinsic;
+	vm_value key;
+	int is_promise;
+	int status;
+
+	/* A promise whose constructor is Promise is used as it is. */
+	*promise = VM_VALUE_UNDEFINED;
+	is_promise = vm_value_is_promise(value);
+	if (is_promise) {
+		key = vm_key_from_ascii(realm->heap, "constructor");
+		if (key == VM_VALUE_EMPTY)
+			return ENOMEM;
+		status = vm_get(realm, value, key, &constructor);
+		if (status != 0)
+			return status;
+		intrinsic = VM_VALUE_UNDEFINED;
+		if (realm->intrinsics[VM_INTRINSIC_PROMISE] != NULL)
+			intrinsic = vm_value_cell(realm->intrinsics[VM_INTRINSIC_PROMISE]);
+		if (constructor == intrinsic) {
+			*promise = value;
+			return 0;
+		}
+	}
+
+	/* Anything else becomes a new promise resolved with it. */
+	status = vm_promise_create(realm, NULL, promise);
+	if (status != 0)
+		return status;
+	status = vm_promise_resolve(realm, *promise, value);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the promise. */
+	return 0;
+}
+
+/*
  * Makes an async function's run wait for a value (await): the value
  * itself when it is a promise made by Promise, otherwise a new promise
  * resolved with it; when that promise settles, a microtask resumes the
@@ -307,38 +356,12 @@ vm_promise_await(
 {
 	struct vm_promise_job *job;
 	vm_value promise;
-	vm_value constructor;
-	vm_value intrinsic;
-	vm_value key;
-	int is_promise;
 	int status;
 
-	/* A promise whose constructor is Promise is awaited as it is (PromiseResolve). */
-	promise = VM_VALUE_UNDEFINED;
-	is_promise = vm_value_is_promise(value);
-	if (is_promise) {
-		key = vm_key_from_ascii(realm->heap, "constructor");
-		if (key == VM_VALUE_EMPTY)
-			return ENOMEM;
-		status = vm_get(realm, value, key, &constructor);
-		if (status != 0)
-			return status;
-		intrinsic = VM_VALUE_UNDEFINED;
-		if (realm->intrinsics[VM_INTRINSIC_PROMISE] != NULL)
-			intrinsic = vm_value_cell(realm->intrinsics[VM_INTRINSIC_PROMISE]);
-		if (constructor == intrinsic)
-			promise = value;
-	}
-
-	/* Anything else becomes a new promise resolved with it. */
-	if (promise == VM_VALUE_UNDEFINED) {
-		status = vm_promise_create(realm, NULL, &promise);
-		if (status != 0)
-			return status;
-		status = vm_promise_resolve(realm, promise, value);
-		if (status != 0)
-			return status;
-	}
+	/* The promise of the value. */
+	status = vm_promise_coerce(realm, value, &promise);
+	if (status != 0)
+		return status;
 
 	/* The job that resumes the run once the promise settles. */
 	job = promise_job_create(realm, kind);
@@ -350,6 +373,42 @@ vm_promise_await(
 		return status;
 
 	/* Succeeded: the run waits. */
+	return 0;
+}
+
+/*
+ * Makes the promise of an async-from-sync iterator's result follow a
+ * promise of the value (PerformPromiseThen with the built-in unwrap
+ * handlers): once promise settles, derived is settled with an iterator
+ * result { value, done } or rejected, closing the synchronous iterator
+ * first when closes is set.  No script-visible function is made, so nothing
+ * of the script's can be reached through then.
+ */
+int
+vm_promise_unwrap_then(
+	struct vm_realm *realm,
+	vm_value promise,
+	vm_value derived,
+	vm_value iterator,
+	int done,
+	int closes)
+{
+	struct vm_promise_job *job;
+	int status;
+
+	/* The job, holding what the settlement needs. */
+	job = promise_job_create(realm, VM_JOB_ITER_UNWRAP);
+	if (job == NULL)
+		return ENOMEM;
+	job->derived = derived;
+	job->on_fulfilled = iterator;
+	job->done = (uint32_t)done;
+	job->closes = (uint32_t)closes;
+	status = promise_add_job(realm, (struct vm_promise *)vm_value_as_cell(promise), job);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the job waits for the promise. */
 	return 0;
 }
 
@@ -381,6 +440,10 @@ vm_promise_run_job(
 	case VM_JOB_ASYNC_GEN_RETURN:
 		/* An async generator's return value settled: its request completes with it. */
 		status = vm_async_generator_return(realm, job->generator, argument, (int)job->rejected);
+		break;
+	case VM_JOB_ITER_UNWRAP:
+		/* An async-from-sync iterator's value settled: its promise follows. */
+		status = vm_async_unwrap_run(realm, job, argument);
 		break;
 	case VM_JOB_THENABLE:
 		status = promise_run_thenable(realm, job, argument);
