@@ -141,6 +141,9 @@ static int media_flip(int comparison);
 static int media_test_holds(const struct css_media_test *test, float width, float height, int dark);
 static int media_query_holds(const struct css_media_query *query, float width, float height, int dark);
 static size_t media_skip_space(const struct css_token *tokens, size_t count, size_t index);
+static size_t media_close(const struct css_token *tokens, size_t count, size_t open);
+static int media_or_splits(const struct css_token *tokens, size_t count, size_t index, int depth, size_t start);
+static int media_calc_sum(const struct css_token *tokens, size_t count, size_t *index, int depth, float *value, int *is_length);
 
 /*
  * Reads a media query list into the arena.
@@ -163,16 +166,21 @@ css_media_parse(
 	int depth;
 	int error;
 
-	/* Counts the queries, which commas outside parentheses separate. */
+	/* Counts the queries, which commas outside parentheses separate (and so does an or between conditions). */
 	commas = 0;
 	depth = 0;
+	start = 0;
 	for (index = 0; index < count; index++) {
 		if (tokens[index].type == CSS_TOKEN_OPEN_PAREN || tokens[index].type == CSS_TOKEN_FUNCTION)
 			depth++;
 		if (tokens[index].type == CSS_TOKEN_CLOSE_PAREN)
 			depth--;
-		if (tokens[index].type == CSS_TOKEN_COMMA && depth == 0)
+		if (tokens[index].type == CSS_TOKEN_COMMA && depth == 0) {
 			commas++;
+			start = index + 1U;
+		} else if (media_or_splits(tokens, count, index, depth, start)) {
+			commas++;
+		}
 	}
 
 	/* The list and its queries. */
@@ -195,7 +203,8 @@ css_media_parse(
 				depth++;
 			if (tokens[index].type == CSS_TOKEN_CLOSE_PAREN)
 				depth--;
-			if (tokens[index].type != CSS_TOKEN_COMMA || depth != 0)
+			if ((tokens[index].type != CSS_TOKEN_COMMA || depth != 0) &&
+			    !media_or_splits(tokens, count, index, depth, start))
 				continue;
 		}
 
@@ -361,10 +370,8 @@ media_query(
 			break;
 		}
 
-		/* The condition's tokens up to its closing parenthesis. */
-		end = index + 1U;
-		while (end < count && tokens[end].type != CSS_TOKEN_CLOSE_PAREN)
-			end++;
+		/* The condition's tokens up to its closing parenthesis (a calc() inside has its own). */
+		end = media_close(tokens, count, index);
 		range_made = 0;
 		if (made + 2U <= MEDIA_TESTS_MAX) {
 			error = media_range(tokens + index + 1U, end - index - 1U, &tests[made], &range_made);
@@ -671,6 +678,11 @@ media_discrete_true(
 			differs = strcmp(media_discretes[index].values[0], "none");
 			if (differs == 0)
 				return 0;
+
+			/* The preference features are true alone only for a preference that is set. */
+			differs = strcmp(media_discretes[index].values[0], "no-preference");
+			if (differs == 0)
+				return 0;
 			return 1;
 		}
 
@@ -759,6 +771,27 @@ media_value(
 	if (index >= count)
 		return EINVAL;
 	token = &tokens[index];
+
+	/* A calc() of lengths for a size feature: its group must end the value. */
+	if ((feature == MEDIA_FEATURE_WIDTH || feature == MEDIA_FEATURE_HEIGHT) &&
+	    token->type == CSS_TOKEN_FUNCTION && css_ident_equal(token, "calc")) {
+		float result;
+		int is_length;
+		int error;
+
+		index++;
+		error = media_calc_sum(tokens, count, &index, 0, &result, &is_length);
+		if (error != 0 || !is_length)
+			return EINVAL;
+		index = media_skip_space(tokens, count, index);
+		if (index >= count || tokens[index].type != CSS_TOKEN_CLOSE_PAREN)
+			return EINVAL;
+		index = media_skip_space(tokens, count, index + 1U);
+		if (index != count)
+			return EINVAL;
+		*value = result;
+		return 0;
+	}
 
 	/* Ordinary values must consume the complete condition token sequence. */
 	end = media_skip_space(tokens, count, index + 1U);
@@ -1041,6 +1074,223 @@ media_query_holds(
 
 	/* Reports the answer. */
 	return holds;
+}
+
+/* Finds the parenthesis that closes the one at open (count when there is none). */
+static size_t
+media_close(
+	const struct css_token *tokens,
+	size_t count,
+	size_t open)
+{
+	size_t index;
+	int depth;
+
+	/* Counts the groups opened inside. */
+	depth = 1;
+	for (index = open + 1U; index < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_OPEN_PAREN || tokens[index].type == CSS_TOKEN_FUNCTION)
+			depth++;
+		if (tokens[index].type == CSS_TOKEN_CLOSE_PAREN) {
+			depth--;
+			if (depth == 0)
+				return index;
+		}
+	}
+
+	/* Never closed. */
+	return count;
+}
+
+/*
+ * Tells whether the token at index is an or that separates two queries of a list: one outside parentheses
+ * between two conditions, in a query (from start) that begins with a condition and has no and, as
+ * (a) or (b).  Any other or leaves its query false.
+ */
+static int
+media_or_splits(
+	const struct css_token *tokens,
+	size_t count,
+	size_t index,
+	int depth,
+	size_t start)
+{
+	size_t before;
+	size_t after;
+	size_t walk;
+	int inner;
+
+	/* An or outside parentheses. */
+	if (depth != 0 || tokens[index].type != CSS_TOKEN_IDENT || !css_ident_equal(&tokens[index], "or"))
+		return 0;
+
+	/* A condition on each side. */
+	before = index;
+	while (before > start && tokens[before - 1U].type == CSS_TOKEN_WHITESPACE)
+		before--;
+	if (before == start || tokens[before - 1U].type != CSS_TOKEN_CLOSE_PAREN)
+		return 0;
+	after = media_skip_space(tokens, count, index + 1U);
+	if (after >= count || tokens[after].type != CSS_TOKEN_OPEN_PAREN)
+		return 0;
+
+	/* The query starts with a condition and has no and (nor not) outside parentheses. */
+	walk = media_skip_space(tokens, count, start);
+	if (walk >= count || tokens[walk].type != CSS_TOKEN_OPEN_PAREN)
+		return 0;
+	inner = 0;
+	for (walk = start; walk < count; walk++) {
+		if (tokens[walk].type == CSS_TOKEN_OPEN_PAREN || tokens[walk].type == CSS_TOKEN_FUNCTION)
+			inner++;
+		else if (tokens[walk].type == CSS_TOKEN_CLOSE_PAREN)
+			inner--;
+		else if (tokens[walk].type == CSS_TOKEN_COMMA && inner == 0)
+			break;
+		else if (inner == 0 && tokens[walk].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[walk], "and"))
+			return 0;
+	}
+	return 1;
+}
+
+/* Reads a calc() term: a number, a length (px, em, rem) or a parenthesized sum. */
+static int
+media_calc_atom(
+	const struct css_token *tokens,
+	size_t count,
+	size_t *index,
+	int depth,
+	float *value,
+	int *is_length)
+{
+	const struct css_token *token;
+	int error;
+	int is_word;
+
+	/* The token. */
+	*index = media_skip_space(tokens, count, *index);
+	if (*index >= count || depth > 8)
+		return EINVAL;
+	token = &tokens[*index];
+
+	/* A number. */
+	if (token->type == CSS_TOKEN_NUMBER) {
+		*value = (float)token->number;
+		*is_length = 0;
+		(*index)++;
+		return 0;
+	}
+
+	/* A length. */
+	if (token->type == CSS_TOKEN_DIMENSION) {
+		is_word = css_ident_equal(token, "px");
+		if (is_word) {
+			*value = (float)token->number;
+		} else {
+			is_word = css_ident_equal(token, "em");
+			if (!is_word)
+				is_word = css_ident_equal(token, "rem");
+			if (!is_word)
+				return EINVAL;
+			*value = (float)token->number * MEDIA_EM_PIXELS;
+		}
+		*is_length = 1;
+		(*index)++;
+		return 0;
+	}
+
+	/* A group, or a nested calc(). */
+	if (token->type == CSS_TOKEN_OPEN_PAREN || (token->type == CSS_TOKEN_FUNCTION && css_ident_equal(token, "calc"))) {
+		(*index)++;
+		error = media_calc_sum(tokens, count, index, depth + 1, value, is_length);
+		if (error != 0)
+			return error;
+		*index = media_skip_space(tokens, count, *index);
+		if (*index >= count || tokens[*index].type != CSS_TOKEN_CLOSE_PAREN)
+			return EINVAL;
+		(*index)++;
+		return 0;
+	}
+
+	/* Anything else (a percentage, a variable, another function) is not read. */
+	return EINVAL;
+}
+
+/* Reads a calc() product: terms joined by * and / (one factor of a product is a number). */
+static int
+media_calc_product(
+	const struct css_token *tokens,
+	size_t count,
+	size_t *index,
+	int depth,
+	float *value,
+	int *is_length)
+{
+	float other;
+	int other_length;
+	int error;
+	uint32_t operator;
+
+	error = media_calc_atom(tokens, count, index, depth, value, is_length);
+	if (error != 0)
+		return error;
+	for (;;) {
+		*index = media_skip_space(tokens, count, *index);
+		if (*index >= count || tokens[*index].type != CSS_TOKEN_DELIM ||
+		    (tokens[*index].delim != '*' && tokens[*index].delim != '/'))
+			return 0;
+		operator = tokens[*index].delim;
+		(*index)++;
+		error = media_calc_atom(tokens, count, index, depth, &other, &other_length);
+		if (error != 0)
+			return error;
+		if (operator == '*') {
+			if (*is_length && other_length)
+				return EINVAL;
+			*value *= other;
+			*is_length = *is_length || other_length;
+		} else {
+			if (other_length || other == 0)
+				return EINVAL;
+			*value /= other;
+		}
+	}
+}
+
+/* Reads a calc() sum: products joined by + and - (all lengths, or all numbers). */
+static int
+media_calc_sum(
+	const struct css_token *tokens,
+	size_t count,
+	size_t *index,
+	int depth,
+	float *value,
+	int *is_length)
+{
+	float other;
+	int other_length;
+	int error;
+	uint32_t operator;
+
+	error = media_calc_product(tokens, count, index, depth, value, is_length);
+	if (error != 0)
+		return error;
+	for (;;) {
+		*index = media_skip_space(tokens, count, *index);
+		if (*index >= count || tokens[*index].type != CSS_TOKEN_DELIM ||
+		    (tokens[*index].delim != '+' && tokens[*index].delim != '-'))
+			return 0;
+		operator = tokens[*index].delim;
+		(*index)++;
+		error = media_calc_product(tokens, count, index, depth, &other, &other_length);
+		if (error != 0)
+			return error;
+		if (other_length != *is_length)
+			return EINVAL;
+		if (operator == '+')
+			*value += other;
+		else
+			*value -= other;
+	}
 }
 
 /* Skips whitespace tokens from index; returns the first other index (or count). */
