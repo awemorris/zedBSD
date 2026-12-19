@@ -474,6 +474,9 @@ link_resolve(
 	int local;
 	int error;
 
+	if (base == NULL || href == NULL || target == NULL)
+		return EINVAL;
+
 	/*
 	 * A local page's target that is a drive's path (the location
 	 * page_resolve_location writes for a file on Windows) names that file,

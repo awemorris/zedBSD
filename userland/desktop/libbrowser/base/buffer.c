@@ -48,6 +48,9 @@ wb_buffer_reserve(
 	size_t needed;
 	size_t capacity;
 
+	if (buffer == NULL)
+		return EINVAL;
+
 	/* Refuses a request whose size overflows. */
 	if (extra > (size_t)-1 - buffer->length - 1U)
 		return ENOMEM;
@@ -81,6 +84,9 @@ wb_buffer_append(
 	size_t length)
 {
 	int error;
+
+	if (buffer == NULL || (bytes == NULL && length != 0))
+		return EINVAL;
 
 	/* Makes room for the bytes. */
 	error = wb_buffer_reserve(buffer, length);
@@ -126,6 +132,9 @@ wb_buffer_append_string(
 {
 	size_t length;
 	int error;
+
+	if (buffer == NULL || string == NULL)
+		return EINVAL;
 
 	/* Appends the string's bytes. */
 	length = strlen(string);
