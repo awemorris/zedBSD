@@ -510,6 +510,7 @@ multicol_cut_block(
 	layout_unit top_edge;
 	layout_unit bottom_edge;
 	size_t index;
+	int error;
 
 	old_x = box->x;
 	old_y = box->y;
@@ -525,6 +526,15 @@ multicol_cut_block(
 			if (clone == NULL)
 				return;
 			*clone = *box;
+
+			/* A cut part has tracks of its own: the layout writes them, so they are not shared with the box. */
+			if (box->own_columns != NULL) {
+				clone->own_columns = NULL;
+				clone->own_rows = NULL;
+				error = layout_box_own_tracks(tree, clone);
+				if (error != 0)
+					return;
+			}
 			clone->continuation = 1;
 			clone->first_child = NULL;
 			clone->last_child = NULL;

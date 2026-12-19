@@ -1437,6 +1437,9 @@ page_paint(
 	if (error != 0)
 		return error;
 
+	/* The shared style values no kept style holds any more go (no other copy of one is held here). */
+	css_engine_sweep_values(page->css);
+
 	/* Succeeded: the page has its display list. */
 	return 0;
 }

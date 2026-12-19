@@ -14,6 +14,7 @@
  */
 
 #include "layout/layout.h"
+#include "css/intern.h"
 #include "base/stats.h"
 
 #include <errno.h>
@@ -38,6 +39,8 @@
 #define BOX_DISCLOSURE_OPEN	0x25beU
 
 static void box_root_flow(struct layout_box *root);
+static int box_wants_own_tracks(const struct css_style *style);
+static struct css_track *box_copy_tracks(struct layout_tree *tree, const struct css_track *tracks, int count, int capacity);
 static int box_build_element(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *parent_style, struct layout_box *parent, int depth);
 static int box_build_pseudo(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box, int pseudo);
 static int box_build_children(struct layout_tree *tree, struct css_engine *css, struct dom_node *node, const struct css_style *style, struct layout_box *box, int depth);
@@ -531,6 +534,122 @@ layout_font_of(
 }
 
 /*
+ * Gives a box its own copies of its style's tracks.
+ *
+ * The layout writes the repeats and the implicit tracks it adds into the
+ * box's template tracks, and the engine's shared values must not be written,
+ * so the box points its style at copies in the tree's arena (which the tree
+ * frees with the box).  A box that has them already is left as it is.
+ */
+int
+layout_box_own_tracks(
+	struct layout_tree *tree,
+	struct layout_box *box)
+{
+	struct css_track *columns;
+	struct css_track *rows;
+	const struct css_track *auto_columns;
+	const struct css_track *auto_rows;
+
+	/* A box that was given its copies keeps them. */
+	if (box->own_columns != NULL)
+		return 0;
+
+	/* The templates' tracks, with room for the repeats the layout puts in. */
+	columns = box_copy_tracks(tree, box->style.columns, box->style.column_count, CSS_TRACKS);
+	if (columns == NULL)
+		return ENOMEM;
+	rows = box_copy_tracks(tree, box->style.rows, box->style.row_count, CSS_TRACKS);
+	if (rows == NULL)
+		return ENOMEM;
+
+	/* The implicit tracks, as many as there are (the initial value is the static one, which no one writes). */
+	auto_columns = box->style.auto_columns;
+	if (box->style.auto_column_count > 0 && box->style.auto_columns != NULL && box->style.auto_columns != &css_intern_auto_track) {
+		auto_columns = box_copy_tracks(tree, box->style.auto_columns, box->style.auto_column_count, box->style.auto_column_count);
+		if (auto_columns == NULL)
+			return ENOMEM;
+	}
+	auto_rows = box->style.auto_rows;
+	if (box->style.auto_row_count > 0 && box->style.auto_rows != NULL && box->style.auto_rows != &css_intern_auto_track) {
+		auto_rows = box_copy_tracks(tree, box->style.auto_rows, box->style.auto_row_count, box->style.auto_row_count);
+		if (auto_rows == NULL)
+			return ENOMEM;
+	}
+
+	/* The box and its style point at the copies. */
+	box->own_columns = columns;
+	box->own_rows = rows;
+	box->style.columns = columns;
+	box->style.rows = rows;
+	box->style.auto_columns = auto_columns;
+	box->style.auto_rows = auto_rows;
+
+	/* Succeeded: no tree box's style points at a shared value any more. */
+	return 0;
+}
+
+/*
+ * Makes a copy of a box's style that keeps its own tracks.
+ *
+ * The copy is made (by the caller) to be put back later with
+ * layout_box_put_tracks; the tracks the layout writes are copied again here
+ * so that a write in between does not reach the copy.
+ */
+int
+layout_style_keep_tracks(
+	struct layout_tree *tree,
+	struct css_style *copy,
+	const struct layout_box *box)
+{
+	struct css_track *columns;
+	struct css_track *rows;
+
+	/* A box with no copies of its own has tracks nobody writes: the copy may share them. */
+	if (box->own_columns == NULL)
+		return 0;
+
+	/* The copy's templates' tracks are copies of the box's, whole. */
+	columns = box_copy_tracks(tree, box->own_columns, CSS_TRACKS, CSS_TRACKS);
+	if (columns == NULL)
+		return ENOMEM;
+	rows = box_copy_tracks(tree, box->own_rows, CSS_TRACKS, CSS_TRACKS);
+	if (rows == NULL)
+		return ENOMEM;
+	copy->columns = columns;
+	copy->rows = rows;
+
+	/* Succeeded: the copy holds the tracks as they are now. */
+	return 0;
+}
+
+/*
+ * Puts the tracks a kept copy holds back in the box's own copies.
+ *
+ * The box's style was copied over from the kept one, so it points at the
+ * kept tracks; it points at the box's own copies again afterwards.
+ */
+void
+layout_box_put_tracks(
+	struct layout_box *box,
+	const struct css_style *kept)
+{
+	/* A box with no copies of its own has nothing to put back. */
+	if (box->own_columns == NULL)
+		return;
+
+	/* The kept tracks go into the box's copies (a kept copy that is the box's own is already there). */
+	if (kept->columns != box->own_columns && kept->columns != NULL)
+		memcpy(box->own_columns, kept->columns, (size_t)CSS_TRACKS * sizeof(*box->own_columns));
+	if (kept->rows != box->own_rows && kept->rows != NULL)
+		memcpy(box->own_rows, kept->rows, (size_t)CSS_TRACKS * sizeof(*box->own_rows));
+
+	/* The style points at the box's copies. */
+	box->style.columns = box->own_columns;
+	box->style.rows = box->own_rows;
+}
+
+/*
  * Gives the root element's box the writing mode and direction of its first
  * body child, as HTML documents use them.
  * https://drafts.csswg.org/css-writing-modes-4/#principal-flow
@@ -847,6 +966,16 @@ box_first_line(
 			error = ENOMEM;
 		} else {
 			memcpy(kept, style, sizeof(*kept));
+
+			/* The tracks of a ::first-line style are never read, and the tree must not point at the engine's shared values. */
+			kept->columns = NULL;
+			kept->column_count = 0;
+			kept->rows = NULL;
+			kept->row_count = 0;
+			kept->auto_columns = NULL;
+			kept->auto_column_count = 0;
+			kept->auto_rows = NULL;
+			kept->auto_row_count = 0;
 			box->first_line_style = kept;
 		}
 	}
@@ -1504,6 +1633,8 @@ box_new(
 	const struct css_style *style)
 {
 	struct layout_box *box;
+	int wants;
+	int error;
 
 	/* Allocates it zeroed. */
 	box = wb_arena_zalloc(&tree->arena, sizeof(*box));
@@ -1516,6 +1647,17 @@ box_new(
 	box->style = *style;
 	box->born = tree->serial;
 
+	/*
+	 * A grid container, and a box whose style points at shared tracks, has copies of them of its own: the layout
+	 * writes a container's, and no box of the tree points at a value the engine may free.
+	 */
+	wants = box_wants_own_tracks(style);
+	if (wants) {
+		error = layout_box_own_tracks(tree, box);
+		if (error != 0)
+			return NULL;
+	}
+
 	/* Anchor functions are only for boxes out of the flow; the others' are invalid. */
 	if (box->style.position != CSS_POSITION_ABSOLUTE && box->style.position != CSS_POSITION_FIXED &&
 	    layout_anchor_wanted(box))
@@ -1527,6 +1669,53 @@ box_new(
 
 	/* Succeeded: the box is detached. */
 	return box;
+}
+
+/* Tells whether a style needs a box to have tracks of its own: a grid container, or one with a template or implicit tracks of an engine's. */
+static int
+box_wants_own_tracks(
+	const struct css_style *style)
+{
+	/* A grid container's repeats are written into its tracks. */
+	if (style->display == CSS_DISPLAY_GRID || style->display == CSS_DISPLAY_INLINE_GRID)
+		return 1;
+
+	/* Any track that is not the static initial one is the engine's. */
+	if (style->columns != NULL || style->rows != NULL)
+		return 1;
+	if (style->auto_columns != NULL && style->auto_columns != &css_intern_auto_track)
+		return 1;
+	if (style->auto_rows != NULL && style->auto_rows != &css_intern_auto_track)
+		return 1;
+
+	/* Everything else points at nothing or at the static value. */
+	return 0;
+}
+
+/* Copies count tracks into a new, zeroed run of capacity tracks in the tree's arena (NULL when there is no memory). */
+static struct css_track *
+box_copy_tracks(
+	struct layout_tree *tree,
+	const struct css_track *tracks,
+	int count,
+	int capacity)
+{
+	struct css_track *copy;
+
+	/* The run, zeroed so that the tracks past the count are as the style held them. */
+	copy = wb_arena_zalloc(&tree->arena, (size_t)capacity * sizeof(*copy));
+	if (copy == NULL)
+		return NULL;
+
+	/* The tracks the style has. */
+	if (tracks != NULL && count > 0) {
+		if (count > capacity)
+			count = capacity;
+		memcpy(copy, tracks, (size_t)count * sizeof(*copy));
+	}
+
+	/* Succeeded: the run is the box's. */
+	return copy;
 }
 
 /* Appends a box as the last child of another. */

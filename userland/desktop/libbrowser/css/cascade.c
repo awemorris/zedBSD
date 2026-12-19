@@ -12,6 +12,7 @@
  */
 
 #include "css/internal.h"
+#include "css/intern.h"
 #include "base/stats.h"
 
 #include <errno.h>
@@ -168,6 +169,8 @@ struct css_engine {
 	struct cascade_cached *style_table;
 	size_t style_capacity;
 	size_t style_count;
+	/* The shared values the kept styles' grid tracks point at (css/intern.h). */
+	struct css_intern *intern;
 	/* How many styles were computed and how many were given from the kept ones (css_engine_counts). */
 	uint64_t stat_computed;
 	uint64_t stat_hits;
@@ -393,7 +396,7 @@ static struct dom_element *cascade_previous_element(struct dom_element *element)
 static struct dom_element *cascade_next_element(struct dom_element *element);
 static void cascade_apply(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const struct css_declaration *declaration);
 static int cascade_margin_property(int property, int writing_mode, int direction, int sideways);
-static void cascade_inherit(struct css_style *style, const struct css_style *parent, int property);
+static void cascade_inherit(struct css_engine *engine, struct css_style *style, const struct css_style *parent, int property);
 static struct css_length cascade_flex_basis(struct css_engine *engine, const struct css_value *value, float font_size);
 static struct css_length cascade_length(struct css_engine *engine, const struct css_value *value, float font_size);
 static const struct css_shape *cascade_shape(struct css_engine *engine, const struct css_declared_shape *declared, float font_size);
@@ -404,7 +407,8 @@ static const struct css_subgrid_names *cascade_subgrid_names(struct css_engine *
 static const char *cascade_declared(struct css_engine *engine, const struct css_style *style, const struct css_value *value);
 static void cascade_text_shadow(struct css_engine *engine, struct css_style *style, const struct css_value *value);
 static void cascade_align(struct css_style *style, unsigned bit, int *field, int keyword);
-static void cascade_tracks(struct css_engine *engine, struct css_style *style, const struct css_value *value, struct css_track *tracks, int *count, struct css_track_repeat *repeat);
+static void cascade_tracks_copy(struct css_track *copy, const struct css_track *tracks, int count);
+static void cascade_tracks(struct css_engine *engine, struct css_style *style, const struct css_value *value, const struct css_track **tracks, int *count, struct css_track_repeat *repeat);
 static const struct css_line_names *cascade_line_names(struct css_engine *engine, const struct css_value *value);
 static const void *cascade_keep(struct css_engine *engine, const void *data, size_t size);
 static const struct css_anchor_expr *cascade_anchor_resolve(struct css_engine *engine, const struct css_style *style, const struct css_anchor_expr *expr);
@@ -476,6 +480,13 @@ css_engine_create(
 		return ENOMEM;
 	}
 
+	/* Makes the table of the shared values the computed styles point at. */
+	error = css_intern_create(&created->intern);
+	if (error != 0) {
+		free(created);
+		return error;
+	}
+
 	/* Parses the user agent's sheet as the first sheet. */
 	wb_units_init(&units);
 	error = wb_utf8_to_units((const unsigned char *)css_user_agent_sheet, strlen(css_user_agent_sheet), &units);
@@ -520,6 +531,9 @@ css_engine_destroy(
 	free(engine->class_table);
 	cascade_style_forget(engine);
 	free(engine->style_table);
+
+	/* Frees the shared values after the styles that pointed at them. */
+	css_intern_destroy(engine->intern);
 	wb_vector_release(&engine->container_uses);
 	wb_vector_release(&engine->kept_areas);
 	wb_vector_release(&engine->kept_anchors);
@@ -895,6 +909,41 @@ css_engine_forget_styles(
 	cascade_style_forget(engine);
 	engine->container_missed = 0;
 	wb_vector_clear(&engine->container_uses);
+}
+
+/*
+ * Frees the shared values no kept style holds any more.
+ *
+ * It does nothing until enough values were added since the last time.  The
+ * kept styles, the stale ones too (their values are what a recomputed style
+ * is compared with), are the only owners it marks; the layout trees keep
+ * copies of their own.
+ */
+size_t
+css_engine_sweep_values(
+	struct css_engine *engine)
+{
+	size_t index;
+	size_t freed;
+
+	/* A missing engine, or a table that has not grown enough, is left as it is. */
+	if (engine == NULL)
+		return 0;
+	if (!css_intern_sweep_due(engine->intern))
+		return 0;
+
+	/* Marks the values every kept style points at. */
+	css_intern_mark_begin(engine->intern);
+	for (index = 0; index < engine->style_capacity; index++) {
+		if (engine->style_table[index].style != NULL)
+			css_intern_mark_style(engine->intern, engine->style_table[index].style);
+	}
+
+	/* Frees the values nothing marked. */
+	freed = css_intern_sweep(engine->intern);
+
+	/* Succeeded: reports how many values were freed. */
+	return freed;
 }
 
 /*
@@ -1773,9 +1822,9 @@ css_initial_style(
 	style->flex_shrink = 1;
 	style->flex_basis.unit = CSS_UNIT_AUTO;
 	style->auto_column_count = 1;
-	style->auto_columns[0].kind = CSS_TRACK_AUTO;
+	style->auto_columns = &css_intern_auto_track;
 	style->auto_row_count = 1;
-	style->auto_rows[0].kind = CSS_TRACK_AUTO;
+	style->auto_rows = &css_intern_auto_track;
 
 	/* The gaps are normal: none, but a subgrid takes its parent's. */
 	style->row_gap.unit = CSS_UNIT_NORMAL;
@@ -5552,7 +5601,7 @@ cascade_apply(
 		/* Explicit inheritance and inherited unset take the parent value. */
 		if (value->kind == CSS_VALUE_INHERIT || inherited) {
 			if (parent != NULL)
-				cascade_inherit(style, parent, property);
+				cascade_inherit(engine, style, parent, property);
 
 			/* An inherited length is in the parent's zoom: it is scaled to the element's own. */
 			if (parent != NULL && engine->zoom_rel != 1.0f && value->kind == CSS_VALUE_INHERIT) {
@@ -5568,7 +5617,7 @@ cascade_apply(
 	/* The initial value. */
 	if (value->kind == CSS_VALUE_INITIAL || value->kind == CSS_VALUE_UNSET) {
 		css_initial_style(&initial);
-		cascade_inherit(style, &initial, property);
+		cascade_inherit(engine, style, &initial, property);
 		return;
 	}
 
@@ -5939,14 +5988,14 @@ cascade_apply(
 		style->break_inside = value->keyword;
 		break;
 	case CSS_PROP_GRID_TEMPLATE_COLUMNS:
-		cascade_tracks(engine, style, value, style->columns, &style->column_count, &style->column_repeat);
+		cascade_tracks(engine, style, value, &style->columns, &style->column_count, &style->column_repeat);
 		style->column_names = cascade_line_names(engine, value);
 		style->column_subgrid = cascade_subgrid(engine, value);
 		style->column_subgrid_names = cascade_subgrid_names(engine, value);
 		style->column_declared = cascade_declared(engine, style, value);
 		break;
 	case CSS_PROP_GRID_TEMPLATE_ROWS:
-		cascade_tracks(engine, style, value, style->rows, &style->row_count, &style->row_repeat);
+		cascade_tracks(engine, style, value, &style->rows, &style->row_count, &style->row_repeat);
 		style->row_names = cascade_line_names(engine, value);
 		style->row_subgrid = cascade_subgrid(engine, value);
 		style->row_subgrid_names = cascade_subgrid_names(engine, value);
@@ -5962,10 +6011,10 @@ cascade_apply(
 		style->grid_auto_flow = value->keyword;
 		break;
 	case CSS_PROP_GRID_AUTO_COLUMNS:
-		cascade_tracks(engine, style, value, style->auto_columns, &style->auto_column_count, NULL);
+		cascade_tracks(engine, style, value, &style->auto_columns, &style->auto_column_count, NULL);
 		break;
 	case CSS_PROP_GRID_AUTO_ROWS:
-		cascade_tracks(engine, style, value, style->auto_rows, &style->auto_row_count, NULL);
+		cascade_tracks(engine, style, value, &style->auto_rows, &style->auto_row_count, NULL);
 		break;
 	case CSS_PROP_GRID_COLUMN_START:
 	case CSS_PROP_GRID_COLUMN_END:
@@ -6204,10 +6253,14 @@ cascade_apply(
 /* Copies one property's computed value from another style. */
 static void
 cascade_inherit(
+	struct css_engine *engine,
 	struct css_style *style,
 	const struct css_style *parent,
 	int property)
 {
+	const struct css_track *items;
+	int error;
+
 	/* The property's field or fields. */
 	switch (property) {
 	case CSS_PROP_DISPLAY:
@@ -6635,8 +6688,15 @@ cascade_inherit(
 		style->break_inside = parent->break_inside;
 		break;
 	case CSS_PROP_GRID_TEMPLATE_COLUMNS:
-		memcpy(style->columns, parent->columns, sizeof(style->columns));
-		style->column_count = parent->column_count;
+		/*
+		 * The parent's tracks as the engine's shared value (a parent that is a layout box points at its own copy,
+		 * which a kept style must not).
+		 */
+		error = css_intern_tracks(engine->intern, parent->columns, parent->column_count, &items);
+		if (error == 0) {
+			style->columns = items;
+			style->column_count = parent->column_count;
+		}
 		style->column_repeat = parent->column_repeat;
 		style->column_names = parent->column_names;
 		style->column_subgrid = parent->column_subgrid;
@@ -6644,8 +6704,12 @@ cascade_inherit(
 		style->column_declared = parent->column_declared;
 		break;
 	case CSS_PROP_GRID_TEMPLATE_ROWS:
-		memcpy(style->rows, parent->rows, sizeof(style->rows));
-		style->row_count = parent->row_count;
+		/* The parent's tracks as the engine's shared value. */
+		error = css_intern_tracks(engine->intern, parent->rows, parent->row_count, &items);
+		if (error == 0) {
+			style->rows = items;
+			style->row_count = parent->row_count;
+		}
 		style->row_repeat = parent->row_repeat;
 		style->row_names = parent->row_names;
 		style->row_subgrid = parent->row_subgrid;
@@ -6659,12 +6723,20 @@ cascade_inherit(
 		style->grid_auto_flow = parent->grid_auto_flow;
 		break;
 	case CSS_PROP_GRID_AUTO_COLUMNS:
-		memcpy(style->auto_columns, parent->auto_columns, sizeof(style->auto_columns));
-		style->auto_column_count = parent->auto_column_count;
+		/* The parent's implicit tracks as the engine's shared value. */
+		error = css_intern_tracks(engine->intern, parent->auto_columns, parent->auto_column_count, &items);
+		if (error == 0) {
+			style->auto_columns = items;
+			style->auto_column_count = parent->auto_column_count;
+		}
 		break;
 	case CSS_PROP_GRID_AUTO_ROWS:
-		memcpy(style->auto_rows, parent->auto_rows, sizeof(style->auto_rows));
-		style->auto_row_count = parent->auto_row_count;
+		/* The parent's implicit tracks as the engine's shared value. */
+		error = css_intern_tracks(engine->intern, parent->auto_rows, parent->auto_row_count, &items);
+		if (error == 0) {
+			style->auto_rows = items;
+			style->auto_row_count = parent->auto_row_count;
+		}
 		break;
 	case CSS_PROP_GRID_COLUMN_START:
 	case CSS_PROP_GRID_COLUMN_END:
@@ -6756,84 +6828,106 @@ cascade_tracks(
 	struct css_engine *engine,
 	struct css_style *style,
 	const struct css_value *value,
-	struct css_track *tracks,
+	const struct css_track **tracks,
 	int *count,
 	struct css_track_repeat *repeat)
 {
 	const struct css_declared_track *declared;
+	const struct css_track *items;
+	struct css_track built[CSS_TRACKS];
+	struct css_track_repeat old_repeat;
+	const struct css_track *old_tracks;
 	size_t index;
+	int old_count;
+	int error;
+
+	/* What the style held before, which stays when the shared value cannot be made. */
+	old_tracks = *tracks;
+	old_count = *count;
+	memset(&old_repeat, 0, sizeof(old_repeat));
+	if (repeat != NULL)
+		old_repeat = *repeat;
 
 	/* Anything but a list is no template. */
-	*count = 0;
+	memset(built, 0, sizeof(built));
+	index = 0;
 	if (repeat != NULL)
 		memset(repeat, 0, sizeof(*repeat));
 
 	/* Only parsed track lists can supply computed tracks. */
-	if (value->kind != CSS_VALUE_TRACKS || value->tracks == NULL)
+	if (value->kind == CSS_VALUE_TRACKS && value->tracks != NULL) {
+		/* Copies the bounded auto-repeat descriptor before converting its pattern. */
+		if (repeat != NULL && value->tracks->repeat_length > 0 &&
+		    value->tracks->repeat_at + value->tracks->repeat_length <= CSS_TRACKS) {
+			repeat->length = value->tracks->repeat_length;
+			repeat->at = value->tracks->repeat_at;
+			repeat->fit = value->tracks->repeat_fit;
+			repeat->name_prefix = value->tracks->repeat_name_prefix;
+			repeat->name_end = value->tracks->repeat_name_end;
+		}
+
+		/* Each track. */
+		for (index = 0; index < value->tracks->count && index < CSS_TRACKS; index++) {
+			/* Initializes one complete computed scalar track before resolving its breadths. */
+			declared = &value->tracks->tracks[index];
+			memset(&built[index], 0, sizeof(built[index]));
+			built[index].kind = declared->kind;
+
+			/* Preserve the explicit lower-bound rule as its individual lengths resolve below. */
+			built[index].minimum_rule = declared->minimum_rule;
+			built[index].maximum_rule = declared->maximum_rule;
+			built[index].minimum.unit = CSS_UNIT_AUTO;
+
+			/* Its size: an fr share, or a nonnegative resolved length. */
+			if (declared->kind == CSS_TRACK_FR)
+				built[index].fr = declared->size.number;
+
+			/* Resolves the independent maximum without applying its used lower floor. */
+			if (declared->kind == CSS_TRACK_LENGTH || declared->maximum_rule == CSS_TRACK_MAXIMUM_FIT_CONTENT) {
+				built[index].size = cascade_length(engine, &declared->size, style->font_size);
+
+				/* Negative computed lengths are range-clamped while intrinsic rules stay separate. */
+				if (built[index].size.unit == CSS_UNIT_PX && built[index].size.value < 0)
+					built[index].size.value = 0;
+
+				/* Pure negative percentage fit limits have an immediately known nonnegative range. */
+				if (declared->maximum_rule == CSS_TRACK_MAXIMUM_FIT_CONTENT &&
+				    built[index].size.unit == CSS_UNIT_PERCENT &&
+				    built[index].size.offset == 0 && built[index].size.value < 0)
+					built[index].size.value = 0;
+
+				/* Computed serialization retains the upper bound before native lower-floor normalization. */
+				built[index].computed_maximum = built[index].size;
+			}
+
+			/* Its minimum, when minmax() gave a length, has the same range. */
+			if (declared->minimum_kind == CSS_TRACK_LENGTH) {
+				built[index].minimum = cascade_length(engine, &declared->minimum, style->font_size);
+
+				/* The explicit lower length has the same nonnegative computed range. */
+				if (built[index].minimum.unit == CSS_UNIT_PX && built[index].minimum.value < 0)
+					built[index].minimum.value = 0;
+
+				/* Existing native consumers retain their absolute lower-floor normalization. */
+				if (declared->kind == CSS_TRACK_LENGTH &&
+				    built[index].size.unit == CSS_UNIT_PX &&
+				    built[index].minimum.unit == CSS_UNIT_PX &&
+				    built[index].size.value < built[index].minimum.value)
+					built[index].size = built[index].minimum;
+			}
+		}
+	}
+
+	/* The tracks as the engine's shared value; with no memory for it the style keeps what it had. */
+	error = css_intern_tracks(engine->intern, built, (int)index, &items);
+	if (error != 0) {
+		*tracks = old_tracks;
+		*count = old_count;
+		if (repeat != NULL)
+			*repeat = old_repeat;
 		return;
-
-	/* Copies the bounded auto-repeat descriptor before converting its pattern. */
-	if (repeat != NULL && value->tracks->repeat_length > 0 &&
-	    value->tracks->repeat_at + value->tracks->repeat_length <= CSS_TRACKS) {
-		repeat->length = value->tracks->repeat_length;
-		repeat->at = value->tracks->repeat_at;
-		repeat->fit = value->tracks->repeat_fit;
-		repeat->name_prefix = value->tracks->repeat_name_prefix;
-		repeat->name_end = value->tracks->repeat_name_end;
 	}
-
-	/* Each track. */
-	for (index = 0; index < value->tracks->count && index < CSS_TRACKS; index++) {
-		/* Initializes one complete computed scalar track before resolving its breadths. */
-		declared = &value->tracks->tracks[index];
-		memset(&tracks[index], 0, sizeof(tracks[index]));
-		tracks[index].kind = declared->kind;
-
-		/* Preserve the explicit lower-bound rule as its individual lengths resolve below. */
-		tracks[index].minimum_rule = declared->minimum_rule;
-		tracks[index].maximum_rule = declared->maximum_rule;
-		tracks[index].minimum.unit = CSS_UNIT_AUTO;
-
-		/* Its size: an fr share, or a nonnegative resolved length. */
-		if (declared->kind == CSS_TRACK_FR)
-			tracks[index].fr = declared->size.number;
-
-		/* Resolves the independent maximum without applying its used lower floor. */
-		if (declared->kind == CSS_TRACK_LENGTH || declared->maximum_rule == CSS_TRACK_MAXIMUM_FIT_CONTENT) {
-			tracks[index].size = cascade_length(engine, &declared->size, style->font_size);
-
-			/* Negative computed lengths are range-clamped while intrinsic rules stay separate. */
-			if (tracks[index].size.unit == CSS_UNIT_PX && tracks[index].size.value < 0)
-				tracks[index].size.value = 0;
-
-			/* Pure negative percentage fit limits have an immediately known nonnegative range. */
-			if (declared->maximum_rule == CSS_TRACK_MAXIMUM_FIT_CONTENT &&
-			    tracks[index].size.unit == CSS_UNIT_PERCENT &&
-			    tracks[index].size.offset == 0 && tracks[index].size.value < 0)
-				tracks[index].size.value = 0;
-
-			/* Computed serialization retains the upper bound before native lower-floor normalization. */
-			tracks[index].computed_maximum = tracks[index].size;
-		}
-
-		/* Its minimum, when minmax() gave a length, has the same range. */
-		if (declared->minimum_kind == CSS_TRACK_LENGTH) {
-			tracks[index].minimum = cascade_length(engine, &declared->minimum, style->font_size);
-
-			/* The explicit lower length has the same nonnegative computed range. */
-			if (tracks[index].minimum.unit == CSS_UNIT_PX && tracks[index].minimum.value < 0)
-				tracks[index].minimum.value = 0;
-
-			/* Existing native consumers retain their absolute lower-floor normalization. */
-			if (declared->kind == CSS_TRACK_LENGTH &&
-			    tracks[index].size.unit == CSS_UNIT_PX &&
-			    tracks[index].minimum.unit == CSS_UNIT_PX &&
-			    tracks[index].size.value < tracks[index].minimum.value)
-				tracks[index].size = tracks[index].minimum;
-		}
-	}
-
-	/* The number of tracks. */
+	*tracks = items;
 	*count = (int)index;
 }
 
@@ -7081,13 +7175,17 @@ cascade_animation(
 	int count;
 	const struct css_track *from_tracks;
 	const struct css_track *to_tracks;
-	struct css_track *own_tracks;
+	const struct css_track *own_tracks;
+	const struct css_track *items;
 	struct css_track from_copy[CSS_TRACKS];
 	struct css_track to_copy[CSS_TRACKS];
+	struct css_track blended[CSS_TRACKS];
 	int own_count;
 	int from_tracks_count;
 	int to_tracks_count;
+	int blended_count;
 	int track;
+	int error;
 
 	/* Only an animation with a name and a length that has begun. */
 	if (cascade_animation_suppressed || style->animation_name == NULL || style->animation_duration <= 0.0f || style->animation_delay > 0.0f)
@@ -7173,8 +7271,8 @@ cascade_animation(
 		found_to = 0;
 		from_tracks_count = own_count;
 		to_tracks_count = own_count;
-		memcpy(from_copy, own_tracks, sizeof(from_copy));
-		memcpy(to_copy, own_tracks, sizeof(to_copy));
+		cascade_tracks_copy(from_copy, own_tracks, own_count);
+		cascade_tracks_copy(to_copy, own_tracks, own_count);
 		for (index = 0; index < rule->frame_count; index++) {
 			frame = &rule->frames[index];
 			for (declaration = 0; declaration < frame->declaration_count; declaration++) {
@@ -7188,13 +7286,13 @@ cascade_animation(
 					from_offset = frame->offset;
 					found_from = 1;
 					from_tracks_count = pass == 0 ? scratch->column_count : scratch->row_count;
-					memcpy(from_copy, from_tracks, sizeof(from_copy));
+					cascade_tracks_copy(from_copy, from_tracks, from_tracks_count);
 				}
 				if (frame->offset >= progress && (!found_to || frame->offset < to_offset)) {
 					to_offset = frame->offset;
 					found_to = 1;
 					to_tracks_count = pass == 0 ? scratch->column_count : scratch->row_count;
-					memcpy(to_copy, to_tracks, sizeof(to_copy));
+					cascade_tracks_copy(to_copy, to_tracks, to_tracks_count);
 				}
 			}
 		}
@@ -7208,36 +7306,75 @@ cascade_animation(
 
 		/* Lists of different lengths do not blend: the value changes at the halfway point. */
 		if (from_tracks_count != to_tracks_count) {
-			memcpy(own_tracks, share < 0.5f ? from_copy : to_copy, sizeof(from_copy));
-			if (pass == 0)
-				style->column_count = share < 0.5f ? from_tracks_count : to_tracks_count;
-			else
-				style->row_count = share < 0.5f ? from_tracks_count : to_tracks_count;
+			if (share < 0.5f) {
+				memcpy(blended, from_copy, sizeof(blended));
+				blended_count = from_tracks_count;
+			} else {
+				memcpy(blended, to_copy, sizeof(blended));
+				blended_count = to_tracks_count;
+			}
+			error = css_intern_tracks(engine->intern, blended, blended_count, &items);
+			if (error != 0)
+				continue;
+			if (pass == 0) {
+				style->columns = items;
+				style->column_count = blended_count;
+			} else {
+				style->rows = items;
+				style->row_count = blended_count;
+			}
 			continue;
 		}
-		memcpy(own_tracks, from_copy, sizeof(from_copy));
-		if (pass == 0)
-			style->column_count = from_tracks_count;
-		else
-			style->row_count = from_tracks_count;
+		memcpy(blended, from_copy, sizeof(blended));
+		blended_count = from_tracks_count;
 		for (track = 0; track < from_tracks_count && track < CSS_TRACKS; track++) {
 			if (from_copy[track].kind == to_copy[track].kind && from_copy[track].kind == CSS_TRACK_LENGTH &&
 			    from_copy[track].size.unit == CSS_UNIT_PX && to_copy[track].size.unit == CSS_UNIT_PX &&
 			    from_copy[track].minimum_rule == to_copy[track].minimum_rule &&
 			    from_copy[track].maximum_rule == to_copy[track].maximum_rule) {
-				own_tracks[track].size.value = from_copy[track].size.value +
+				blended[track].size.value = from_copy[track].size.value +
 				    (to_copy[track].size.value - from_copy[track].size.value) * share;
 				if (from_copy[track].minimum.unit == CSS_UNIT_PX && to_copy[track].minimum.unit == CSS_UNIT_PX)
-					own_tracks[track].minimum.value = from_copy[track].minimum.value +
+					blended[track].minimum.value = from_copy[track].minimum.value +
 					    (to_copy[track].minimum.value - from_copy[track].minimum.value) * share;
 			} else if (from_copy[track].kind == to_copy[track].kind && from_copy[track].kind == CSS_TRACK_FR) {
-				own_tracks[track].fr = from_copy[track].fr + (to_copy[track].fr - from_copy[track].fr) * share;
+				blended[track].fr = from_copy[track].fr + (to_copy[track].fr - from_copy[track].fr) * share;
 			} else if (share >= 0.5f) {
-				own_tracks[track] = to_copy[track];
+				blended[track] = to_copy[track];
 			}
+		}
+
+		/* The blended tracks as the engine's shared value; with no memory for it the style keeps its own. */
+		error = css_intern_tracks(engine->intern, blended, blended_count, &items);
+		if (error != 0)
+			continue;
+		if (pass == 0) {
+			style->columns = items;
+			style->column_count = blended_count;
+		} else {
+			style->rows = items;
+			style->row_count = blended_count;
 		}
 	}
 	free(scratch);
+}
+
+/* Fills a full array of tracks with zeros and then the first count tracks of a run (a NULL run or a count that is too large is no tracks or CSS_TRACKS). */
+static void
+cascade_tracks_copy(
+	struct css_track *copy,
+	const struct css_track *tracks,
+	int count)
+{
+	/* The array starts as zeros so that the tracks past the count are as they were when the style held them inline. */
+	memset(copy, 0, (size_t)CSS_TRACKS * sizeof(*copy));
+
+	/* Only a run that exists, and no more than the array holds. */
+	if (tracks == NULL || count <= 0)
+		return;
+	if (count > CSS_TRACKS)
+		count = CSS_TRACKS;
+	memcpy(copy, tracks, (size_t)count * sizeof(*copy));
 }
 
 /* Finds the @position-try rule of a name that comes last in the sheets (NULL when there is none). */

@@ -218,18 +218,22 @@ grid_names_prepend(
 
 	/* The axis. */
 	style = &box->style;
-	tracks = style->rows;
+	tracks = box->own_rows;
 	track_count = &style->row_count;
 	repeat = &style->row_repeat;
 	pattern = style->auto_rows;
 	pattern_count = style->auto_row_count;
 	if (columns) {
-		tracks = style->columns;
+		tracks = box->own_columns;
 		track_count = &style->column_count;
 		repeat = &style->column_repeat;
 		pattern = style->auto_columns;
 		pattern_count = style->auto_column_count;
 	}
+
+	/* A box with no copies of its own has no template to move on (its tracks are never written). */
+	if (tracks == NULL)
+		return;
 
 	/* No more tracks than the template keeps. */
 	if (count > CSS_TRACKS - *track_count)

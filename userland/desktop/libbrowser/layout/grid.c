@@ -261,7 +261,12 @@ grid_expand_repeats(
 	int definite;
 	int definite_width;
 	int at_least;
+	int error;
 
+	/* The repeats are written into the box's own copies of the tracks, which an engine's shared value cannot take. */
+	error = layout_box_own_tracks(tree, box);
+	if (error != 0)
+		return;
 	measuring = tree->measuring;
 
 	/* The columns: a block-level grid fills its container; others need a width of their own. */
@@ -305,7 +310,7 @@ grid_expand_repeats(
 		at_least = available < 0 && !box->max_width_hidden;
 		available = minimum;
 	}
-	grid_expand_axis(box->style.columns, &box->style.column_count, &box->style.column_repeat,
+	grid_expand_axis(box->own_columns, &box->style.column_count, &box->style.column_repeat,
 	    available, gap, at_least);
 
 	/* The rows need a definite height. */
@@ -347,7 +352,7 @@ grid_expand_repeats(
 			available = minimum;
 		}
 	}
-	grid_expand_axis(box->style.rows, &box->style.row_count, &box->style.row_repeat,
+	grid_expand_axis(box->own_rows, &box->style.row_count, &box->style.row_repeat,
 	    available, gap, at_least);
 }
 
@@ -3388,6 +3393,11 @@ grid_subgrid_prepare(
 	int track;
 	int error;
 
+	/* The tracks and the line names of a subgrid are written into its own copies of the tracks. */
+	error = layout_box_own_tracks(tree, sub);
+	if (error != 0)
+		return error;
+
 	/* The tracks it spans are its explicit grid: one auto track each. */
 	if (sub->subgrid_column_span > 0) {
 		count = sub->subgrid_column_span;
@@ -3396,9 +3406,9 @@ grid_subgrid_prepare(
 		sub->style.column_count = count;
 		memset(&sub->style.column_repeat, 0, sizeof(sub->style.column_repeat));
 		for (track = 0; track < count; track++) {
-			memset(&sub->style.columns[track], 0, sizeof(sub->style.columns[track]));
-			sub->style.columns[track].kind = CSS_TRACK_AUTO;
-			sub->style.columns[track].minimum.unit = CSS_UNIT_AUTO;
+			memset(&sub->own_columns[track], 0, sizeof(sub->own_columns[track]));
+			sub->own_columns[track].kind = CSS_TRACK_AUTO;
+			sub->own_columns[track].minimum.unit = CSS_UNIT_AUTO;
 		}
 	}
 	if (sub->subgrid_row_span > 0) {
@@ -3408,9 +3418,9 @@ grid_subgrid_prepare(
 		sub->style.row_count = count;
 		memset(&sub->style.row_repeat, 0, sizeof(sub->style.row_repeat));
 		for (track = 0; track < count; track++) {
-			memset(&sub->style.rows[track], 0, sizeof(sub->style.rows[track]));
-			sub->style.rows[track].kind = CSS_TRACK_AUTO;
-			sub->style.rows[track].minimum.unit = CSS_UNIT_AUTO;
+			memset(&sub->own_rows[track], 0, sizeof(sub->own_rows[track]));
+			sub->own_rows[track].kind = CSS_TRACK_AUTO;
+			sub->own_rows[track].minimum.unit = CSS_UNIT_AUTO;
 		}
 	}
 
