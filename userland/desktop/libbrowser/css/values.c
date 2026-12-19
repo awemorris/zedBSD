@@ -19,9 +19,6 @@
 #include <math.h>
 #include <string.h>
 
-/* The most items a content value keeps. */
-#define VALUES_CONTENT_ITEMS	8
-
 /* The widest supported shorthand expands border's four sides into twelve longhands. */
 #define VALUES_EXPANSION_MAX	16
 
