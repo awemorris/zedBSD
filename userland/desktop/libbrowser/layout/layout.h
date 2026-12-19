@@ -63,7 +63,7 @@ enum layout_box_kind {
  * Finds the decoded image an element shows (NULL when it has none); the
  * page supplies it, so that the layout needs no knowledge of loading.
  */
-typedef const struct img_bitmap *(*layout_image_lookup)(void *context, const struct dom_element *element);
+typedef const struct img_bitmap *(*layout_image_lookup)(void *context, const struct dom_element *element, const struct css_style *style);
 
 /*
  * Finds a vector picture drawn at the pixel size it is shown at (the picture

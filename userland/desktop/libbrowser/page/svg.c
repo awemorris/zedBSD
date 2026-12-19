@@ -13,8 +13,10 @@
  * polygon and polyline filled; the viewBox with preserveAspectRatio's
  * default; transform lists; fill, fill-opacity, opacity, fill-rule and
  * display, from attributes and the style attribute, inherited through g; a
- * gradient fill by its first stop.  Strokes, clip paths, masks, filters,
- * <use>, text and CSS rules from style sheets are not drawn.
+ * gradient fill by its first stop.  The root element's fill, stroke and color
+ * come from the page's CSS (which also reads the root's attributes), and
+ * currentColor is the element's color.  Strokes, clip paths, masks, filters,
+ * <use>, text and CSS rules from style sheets for the descendants are not drawn.
  *
  * Shapes are filled by scanlines with SVG_SUBLINES sub-scanlines per row and
  * exact horizontal coverage, nonzero or even-odd.
@@ -73,6 +75,10 @@ struct svg_style {
 	float stroke_width;
 	float stroke_opacity;
 	int stroke_cap;
+	/* The color currentColor stands for, and whether the fill and the stroke are it. */
+	uint32_t color;
+	int fill_current;
+	int stroke_current;
 };
 
 /* One point of a shape's outline; a point with begin set starts a new subpath. */
@@ -137,9 +143,10 @@ static int svg_same_name(const struct vm_string *string, const char *name);
 static int svg_number(const char **cursor, float *value);
 static void svg_skip(const char **cursor);
 static float svg_length(const char *text, int *valid);
-static int svg_parse_color(const char *text, uint32_t *color, int *none);
+static int svg_parse_color(const char *text, uint32_t *color, int *none, int *current);
 static void svg_style_apply(struct svg_style *style, const char *name, const char *value);
-static void svg_style_read(const struct dom_element *element, struct svg_style *style, int *hidden);
+static void svg_style_read(const struct dom_element *element, struct svg_style *style, int *hidden, int root);
+static int svg_root_skips(const char *name);
 static int svg_matrix_parse(const char *text, struct svg_matrix *matrix);
 static void svg_matrix_multiply(struct svg_matrix *result, const struct svg_matrix *left, const struct svg_matrix *right);
 static int svg_walk(struct svg_canvas *canvas, const struct dom_node *node, const struct svg_matrix *parent, const struct svg_style *inherited, int depth);
@@ -174,7 +181,8 @@ page_svg_render(
 	const struct dom_element *svg,
 	struct img_bitmap *bitmap,
 	int out_width,
-	int out_height)
+	int out_height,
+	const struct page_svg_paint *paint)
 {
 	struct wb_buffer buffer;
 	struct svg_canvas canvas;
@@ -359,6 +367,30 @@ page_svg_render(
 	style.stroke_width = 1.0f;
 	style.stroke_opacity = 1.0f;
 	style.stroke_cap = 0;
+	style.color = 0xff000000U;
+	style.fill_current = 0;
+	style.stroke_current = 0;
+
+	/* The page's CSS has settled the root's color, fill and stroke; the rest of its presentation attributes are read here. */
+	if (paint != NULL) {
+		int hidden_root;
+
+		style.color = paint->color;
+		style.fill = paint->fill;
+		style.fill_none = paint->fill_kind == CSS_PAINT_NONE;
+		style.fill_current = paint->fill_kind == CSS_PAINT_CURRENT;
+		style.stroke = paint->stroke;
+		style.stroke_none = paint->stroke_kind == CSS_PAINT_NONE;
+		style.stroke_current = paint->stroke_kind == CSS_PAINT_CURRENT;
+		hidden_root = 0;
+		svg_style_read(svg, &style, &hidden_root, 1);
+	} else {
+		int hidden_root;
+
+		/* An image's root is read in full. */
+		hidden_root = 0;
+		svg_style_read(svg, &style, &hidden_root, 0);
+	}
 
 	/* The children, in document order. */
 	error = svg_walk(&canvas, &svg->node, &matrix, &style, 0);
@@ -477,7 +509,7 @@ svg_walk(
 		/* Its style over the inherited. */
 		style = *inherited;
 		hidden = 0;
-		svg_style_read(element, &style, &hidden);
+		svg_style_read(element, &style, &hidden, 0);
 		if (hidden)
 			continue;
 
@@ -592,7 +624,7 @@ svg_draw_element(
 	}
 
 	/* A gradient fill takes its first stop's color, looked up from the outermost svg. */
-	color = style->fill;
+	color = style->fill_current ? style->color : style->fill;
 	alpha = style->fill_opacity * style->opacity;
 	wb_buffer_init(&buffer);
 	text = svg_attribute(element, "fill", &buffer);
@@ -613,7 +645,7 @@ svg_draw_element(
 
 	/* Then stroked, over the fill. */
 	if (error == 0 && !style->stroke_none && style->stroke_width > 0.0f) {
-		color = style->stroke;
+		color = style->stroke_current ? style->color : style->stroke;
 		alpha = style->stroke_opacity * style->opacity;
 		wb_buffer_init(&buffer);
 		text = svg_attribute(element, "stroke", &buffer);
@@ -650,6 +682,7 @@ svg_gradient_color(
 	const char *text;
 	size_t length;
 	uint32_t color;
+	int current;
 	int none;
 
 	/* The id inside url(#...). */
@@ -681,7 +714,7 @@ svg_gradient_color(
 		text = svg_attribute(stop, "stop-color", &buffer);
 		color = fallback;
 		none = 0;
-		if (text != NULL && svg_parse_color(text, &color, &none) && !none)
+		if (text != NULL && svg_parse_color(text, &color, &none, &current) && !none)
 			*found = 1;
 		wb_buffer_release(&buffer);
 		wb_buffer_init(&buffer);
@@ -692,7 +725,7 @@ svg_gradient_color(
 			value = strstr(text, "stop-color:") + 11;
 			while (*value == ' ')
 				value++;
-			if (svg_parse_color(value, &color, &none) && !none)
+			if (svg_parse_color(value, &color, &none, &current) && !none)
 				*found = 1;
 		}
 		wb_buffer_release(&buffer);
@@ -923,12 +956,13 @@ svg_length(
 	return value;
 }
 
-/* Parses a color: #rgb, #rrggbb, rgb(), rgba(), a name, none or currentColor. */
+/* Parses a color: #rgb, #rrggbb, rgb(), rgba(), a name, none or currentColor (current is set, the color left alone). */
 static int
 svg_parse_color(
 	const char *text,
 	uint32_t *color,
-	int *none)
+	int *none,
+	int *current)
 {
 	const char *cursor;
 	float parts[4];
@@ -940,6 +974,7 @@ svg_parse_color(
 	char buffer[16];
 
 	*none = 0;
+	*current = 0;
 	cursor = text;
 	while (*cursor == ' ')
 		cursor++;
@@ -950,9 +985,9 @@ svg_parse_color(
 		return 1;
 	}
 
-	/* currentColor is black here (the CSS color is not inherited into the picture). */
+	/* currentColor is the element's color, which the user of the paint knows. */
 	if (strncmp(cursor, "currentColor", 12) == 0 || strncmp(cursor, "currentcolor", 12) == 0) {
-		*color = 0xff000000U;
+		*current = 1;
 		return 1;
 	}
 
@@ -1047,14 +1082,17 @@ svg_style_apply(
 	uint32_t color;
 	float number;
 	const char *cursor;
+	int current;
 	int none;
 
 	if (strcmp(name, "fill") == 0) {
 		if (strncmp(value, "url(", 4) == 0) {
 			style->fill_none = 0;
-		} else if (svg_parse_color(value, &color, &none)) {
+			style->fill_current = 0;
+		} else if (svg_parse_color(value, &color, &none, &current)) {
 			style->fill_none = none;
-			if (!none)
+			style->fill_current = current;
+			if (!none && !current)
 				style->fill = color;
 		}
 	} else if (strcmp(name, "fill-opacity") == 0 || strcmp(name, "opacity") == 0) {
@@ -1074,9 +1112,11 @@ svg_style_apply(
 	} else if (strcmp(name, "stroke") == 0) {
 		if (strncmp(value, "url(", 4) == 0) {
 			style->stroke_none = 0;
-		} else if (svg_parse_color(value, &color, &none)) {
+			style->stroke_current = 0;
+		} else if (svg_parse_color(value, &color, &none, &current)) {
 			style->stroke_none = none;
-			if (!none)
+			style->stroke_current = current;
+			if (!none && !current)
 				style->stroke = color;
 		}
 	} else if (strcmp(name, "stroke-width") == 0) {
@@ -1101,6 +1141,9 @@ svg_style_apply(
 			style->stroke_cap = 2;
 		else if (strncmp(value, "butt", 4) == 0)
 			style->stroke_cap = 0;
+	} else if (strcmp(name, "color") == 0) {
+		if (svg_parse_color(value, &color, &none, &current) && !none && !current)
+			style->color = color;
 	} else if (strcmp(name, "fill-rule") == 0) {
 		if (strncmp(value, "evenodd", 7) == 0)
 			style->rule = SVG_EVENODD;
@@ -1109,14 +1152,27 @@ svg_style_apply(
 	}
 }
 
-/* Reads an element's presentation attributes and its style attribute into a style; hidden when it is not drawn. */
+/* Whether a property of the root element is one the page's CSS has already settled. */
+static int
+svg_root_skips(
+	const char *name)
+{
+	return strcmp(name, "fill") == 0 || strcmp(name, "stroke") == 0 || strcmp(name, "color") == 0 ||
+	    strcmp(name, "opacity") == 0;
+}
+
+/*
+ * Reads an element's presentation attributes and its style attribute into a style; hidden when it is not drawn.
+ * The root element's fill, stroke, color, opacity and display are the page's CSS's, so root skips them.
+ */
 static void
 svg_style_read(
 	const struct dom_element *element,
 	struct svg_style *style,
-	int *hidden)
+	int *hidden,
+	int root)
 {
-	static const char *names[] = { "fill", "fill-opacity", "opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity", "stroke-linecap" };
+	static const char *names[] = { "fill", "fill-opacity", "opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity", "stroke-linecap", "color" };
 	struct wb_buffer buffer;
 	char declarations[1024];
 	char name[32];
@@ -1128,6 +1184,8 @@ svg_style_read(
 
 	/* The attributes. */
 	for (index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
+		if (root && svg_root_skips(names[index]))
+			continue;
 		wb_buffer_init(&buffer);
 		text = svg_attribute(element, names[index], &buffer);
 		if (text != NULL)
@@ -1138,7 +1196,7 @@ svg_style_read(
 	/* display and visibility. */
 	wb_buffer_init(&buffer);
 	text = svg_attribute(element, "display", &buffer);
-	if (text != NULL && strncmp(text, "none", 4) == 0)
+	if (!root && text != NULL && strncmp(text, "none", 4) == 0)
 		*hidden = 1;
 	wb_buffer_release(&buffer);
 
@@ -1189,6 +1247,8 @@ svg_style_read(
 			cursor++;
 		}
 		value[count] = '\0';
+		if (root && (svg_root_skips(name) || strcmp(name, "display") == 0))
+			continue;
 		if (strcmp(name, "display") == 0 && strncmp(value, "none", 4) == 0)
 			*hidden = 1;
 		svg_style_apply(style, name, value);
@@ -2051,7 +2111,7 @@ page_svg_decode(
 	if (error == 0 && svg == NULL)
 		error = ENOTSUP;
 	if (error == 0)
-		error = page_svg_render(svg, bitmap, width, height);
+		error = page_svg_render(svg, bitmap, width, height, NULL);
 	vm_heap_remove_root(page->heap, &root);
 	return error;
 }
@@ -2485,7 +2545,7 @@ svg_draw_use(
 	wb_buffer_release(&buffer);
 	own = *style;
 	hidden = 0;
-	svg_style_read(target, &own, &hidden);
+	svg_style_read(target, &own, &hidden, 0);
 	if (hidden)
 		return 0;
 	error = svg_draw_node(canvas, target, &placed, &own, depth + 1);

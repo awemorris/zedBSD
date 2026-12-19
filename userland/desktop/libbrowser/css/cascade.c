@@ -326,6 +326,7 @@ static int cascade_presentational(struct css_engine *engine, struct dom_element 
 static int cascade_hint_ascii(struct wb_units *units, const char *text);
 static int cascade_hint_length(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_color(struct wb_units *units, const char *property, const struct vm_string *value);
+static int cascade_hint_value(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_equal(const struct vm_string *value, const char *keyword);
 static int cascade_hint_keywords(struct wb_units *units, const struct vm_string *value, const struct cascade_hint_keyword *keywords);
 static int cascade_element_keys(struct css_engine *engine, struct dom_element *element, struct vm_string **id);
@@ -1455,6 +1456,10 @@ cascade_compute(
 	if (parent != NULL) {
 		style->color = parent->color;
 		style->paint_color = parent->paint_color;
+		style->fill_color = parent->fill_color;
+		style->fill_kind = parent->fill_kind;
+		style->stroke_color = parent->stroke_color;
+		style->stroke_kind = parent->stroke_kind;
 		style->font_size = parent->font_size;
 		style->font_size_keyword = parent->font_size_keyword;
 		style->font_weight = parent->font_weight;
@@ -1798,6 +1803,9 @@ css_initial_style(
 	/* The initial values that are not zero. */
 	style->color = 0xff000000U;
 	style->paint_color = style->color;
+	style->fill_color = 0xff000000U;
+	style->fill_kind = CSS_PAINT_COLOR;
+	style->stroke_kind = CSS_PAINT_NONE;
 	style->background_color = 0;
 	style->background_image = NULL;
 	style->background_density = 1.0f;
@@ -2053,6 +2061,19 @@ cascade_presentational(
 	if (error == 0 && font && value != NULL)
 		error = cascade_hint_color(&units, "color", value);
 
+	/* An SVG element's fill, stroke and color attributes are presentation attributes: declarations of specificity zero. */
+	if (error == 0 && element->ns == DOM_NS_SVG) {
+		value = dom_attribute_ascii(element, "fill");
+		if (value != NULL)
+			error = cascade_hint_value(&units, "fill", value);
+		value = dom_attribute_ascii(element, "stroke");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_value(&units, "stroke", value);
+		value = dom_attribute_ascii(element, "color");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_value(&units, "color", value);
+	}
+
 	/* A line break's clear attribute clears the floats beside it. */
 	value = dom_attribute_ascii(element, "clear");
 	if (error == 0 && value != NULL && dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_BR))
@@ -2238,6 +2259,70 @@ cascade_hint_color(
 		error = cascade_hint_ascii(units, ";");
 
 	/* Reports whether the declaration was written. */
+	return error;
+}
+
+/* Appends the value of a presentation attribute as one declaration, trimmed; a value that could end it or start another is not a hint. */
+static int
+cascade_hint_value(
+	struct wb_units *units,
+	const char *property,
+	const struct vm_string *value)
+{
+	size_t first;
+	size_t last;
+	size_t index;
+	uint16_t unit;
+	int depth;
+	int error;
+
+	/* Trims the ASCII whitespace around the value. */
+	first = 0;
+	while (first < value->length) {
+		unit = vm_string_at(value, first);
+		if (unit != ' ' && unit != '\t' && unit != '\n' && unit != '\r' && unit != '\f')
+			break;
+		first++;
+	}
+	last = value->length;
+	while (last > first) {
+		unit = vm_string_at(value, last - 1U);
+		if (unit != ' ' && unit != '\t' && unit != '\n' && unit != '\r' && unit != '\f')
+			break;
+		last--;
+	}
+
+	/* An empty value is not a hint. */
+	if (first == last)
+		return 0;
+
+	/* Rejects what could end the declaration, start a block or a comment, or escape, and unbalanced parentheses. */
+	depth = 0;
+	for (index = first; index < last; index++) {
+		unit = vm_string_at(value, index);
+		if (unit == '(')
+			depth++;
+		if (unit == ')')
+			depth--;
+		if (depth < 0)
+			return 0;
+		if (unit == ';' || unit == '{' || unit == '}' || unit == '!' || unit == '\\' ||
+		    unit == '"' || unit == '\'' || unit < ' ')
+			return 0;
+		if (unit == '/' && index + 1U < last && vm_string_at(value, index + 1U) == '*')
+			return 0;
+	}
+	if (depth != 0)
+		return 0;
+
+	/* Writes the declaration. */
+	error = cascade_hint_ascii(units, property);
+	if (error == 0)
+		error = cascade_hint_ascii(units, ":");
+	for (index = first; index < last && error == 0; index++)
+		error = wb_units_append_code_point(units, vm_string_at(value, index));
+	if (error == 0)
+		error = cascade_hint_ascii(units, ";");
 	return error;
 }
 
@@ -5596,6 +5681,8 @@ cascade_apply(
 		/* Unset follows inheritance only for properties whose initial cascade inherits. */
 		inherited = 0;
 		if (property == CSS_PROP_COLOR ||
+		    property == CSS_PROP_FILL ||
+		    property == CSS_PROP_STROKE ||
 		    property == CSS_PROP_FONT_SIZE ||
 		    property == CSS_PROP_FONT_WEIGHT ||
 		    property == CSS_PROP_FONT_STYLE ||
@@ -6206,6 +6293,17 @@ cascade_apply(
 		break;
 	case CSS_PROP_TOUCH_ACTION:
 		style->touch_action = value->kind == CSS_VALUE_KEYWORD ? (unsigned)value->keyword : 0U;
+		break;
+	case CSS_PROP_FILL:
+		/* currentcolor stays a keyword: it is resolved where the paint is used. */
+		style->fill_color = value->kind == CSS_VALUE_COLOR ? value->color : 0U;
+		style->fill_kind = value->kind != CSS_VALUE_COLOR ? CSS_PAINT_NONE :
+		    value->color == CSS_CURRENT_COLOR ? CSS_PAINT_CURRENT : CSS_PAINT_COLOR;
+		break;
+	case CSS_PROP_STROKE:
+		style->stroke_color = value->kind == CSS_VALUE_COLOR ? value->color : 0U;
+		style->stroke_kind = value->kind != CSS_VALUE_COLOR ? CSS_PAINT_NONE :
+		    value->color == CSS_CURRENT_COLOR ? CSS_PAINT_CURRENT : CSS_PAINT_COLOR;
 		break;
 	case CSS_PROP_BOX_SHADOW:
 		cascade_shadows(engine, style, value);
@@ -6848,6 +6946,14 @@ cascade_inherit(
 		break;
 	case CSS_PROP_TOUCH_ACTION:
 		style->touch_action = parent->touch_action;
+		break;
+	case CSS_PROP_FILL:
+		style->fill_color = parent->fill_color;
+		style->fill_kind = parent->fill_kind;
+		break;
+	case CSS_PROP_STROKE:
+		style->stroke_color = parent->stroke_color;
+		style->stroke_kind = parent->stroke_kind;
 		break;
 	default:
 		break;
