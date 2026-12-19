@@ -731,7 +731,7 @@ main_enroll(
 
 	/* The account's new line. */
 	now = time(NULL);
-	(void)gmtime_r(&now, &day);
+	(void)localtime_r(&now, &day);
 	(void)strftime(date, sizeof(date), "%Y-%m-%d", &day);
 	error = fido2_base64_encode(made.id, made.id_size, id, sizeof(id));
 	if (error == 0)

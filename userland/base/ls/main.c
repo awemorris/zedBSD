@@ -268,8 +268,6 @@ static void print_link_target(const char *path, const struct options *options);
 static void mode_text(mode_t mode, char out[11]);
 static char type_char(mode_t mode);
 static void ls_time(time_t value, char out[32]);
-static int days_in_year(long long year);
-static int days_in_month(int month, long long year);
 static char type_mark(mode_t mode);
 static char entry_mark(const struct entry *item, const struct options *options);
 static void blocks_text(const struct entry *item, const struct options *options, char out[24]);
@@ -3086,9 +3084,9 @@ type_char(
 }
 
 /*
- * Writes the time of the long format in UTC: month, day and hour:minute
- * for a time within the last six months (and the next hour), and month,
- * day and year for any other.
+ * Writes the time of the long format in local time (TZ, or the system's
+ * time zone): month, day and hour:minute for a time within the last six
+ * months (and the next hour), and month, day and year for any other.
  */
 static void
 ls_time(
@@ -3099,45 +3097,14 @@ ls_time(
 		"Jan", "Feb", "Mar", "Apr", "May", "Jun",
 		"Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
 	};
-	long long days;
-	long long seconds;
-	long long year;
+	struct tm local;
 	time_t now;
-	int month;
-	int length;
 	int recent;
 
-	/* The day since the epoch and the second in the day, the second never negative. */
-	days = value / 86400;
-	seconds = value % 86400;
-	if (seconds < 0) {
-		seconds += 86400;
-		days--;
-	}
-
-	/* The year, counting whole years forward or back from 1970. */
-	year = 1970;
-	for (;;) {
-		length = days_in_year(year);
-		if (days < length)
-			break;
-		days -= length;
-		year++;
-	}
-	while (days < 0) {
-		year--;
-		length = days_in_year(year);
-		days += length;
-	}
-
-	/* The month, counting whole months into the year. */
-	month = 0;
-	while (month < 11) {
-		length = days_in_month(month, year);
-		if (days < length)
-			break;
-		days -= length;
-		month++;
+	/* A time that cannot be broken down is written as its seconds. */
+	if (localtime_r(&value, &local) == NULL) {
+		snprintf(out, 32, "%lld", (long long)value);
+		return;
 	}
 
 	/* A time more than six months ago or an hour ahead is not recent; any time is when the clock is unknown. */
@@ -3150,47 +3117,10 @@ ls_time(
 
 	/* A recent time shows the hour and minute, and any other the year. */
 	if (recent) {
-		snprintf(out, 32, "%s %2d %02lld:%02lld", month_names[month], (int)days + 1, seconds / 3600, (seconds / 60) % 60);
+		snprintf(out, 32, "%s %2d %02d:%02d", month_names[local.tm_mon], local.tm_mday, local.tm_hour, local.tm_min);
 	} else {
-		snprintf(out, 32, "%s %2d  %4lld", month_names[month], (int)days + 1, year);
+		snprintf(out, 32, "%s %2d  %4lld", month_names[local.tm_mon], local.tm_mday, (long long)local.tm_year + 1900);
 	}
-}
-
-/* Returns the number of days of a year of the Gregorian calendar. */
-static int
-days_in_year(
-	long long year)
-{
-	/* A year divisible by 400 is a leap year; by 100 otherwise not; by 4 otherwise it is. */
-	if (year % 400 == 0)
-		return 366;
-	if (year % 100 == 0)
-		return 365;
-	if (year % 4 == 0)
-		return 366;
-
-	/* Any other year. */
-	return 365;
-}
-
-/* Returns the number of days of a month (0 for January) in a year. */
-static int
-days_in_month(
-	int month,
-	long long year)
-{
-	static const int lengths[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-	int year_length;
-
-	/* February has a 29th day in a leap year. */
-	if (month == 1) {
-		year_length = days_in_year(year);
-		if (year_length == 366)
-			return 29;
-	}
-
-	/* Any other month, or February in another year. */
-	return lengths[month];
 }
 
 /*

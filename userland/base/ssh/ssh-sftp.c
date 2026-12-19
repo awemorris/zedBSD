@@ -11,6 +11,7 @@
  */
 
 #include <string.h>
+#include <time.h>
 
 #include "ssh-sftp.h"
 
@@ -62,11 +63,6 @@
  */
 #define RECENT_SECONDS		15778476U
 
-/* The seconds in a day, in an hour and in a minute, to split a time into a date. */
-#define SECONDS_PER_DAY		86400U
-#define SECONDS_PER_HOUR	3600U
-#define SECONDS_PER_MINUTE	60U
-
 /*
  * The narrowest each field of the long name is written, the link count
  * and the size aligned right and the owner and group aligned left.
@@ -93,27 +89,6 @@ static const char *const month_names[12] = {
 };
 
 /*
- * The days of each month in a year that is not a leap year.
- *
- * Values referenced: the Gregorian calendar (30 days hath September,
- * April, June and November; February has 28, or 29 in a leap year).
- */
-static const uint32_t month_days[12] = {
-	31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31
-};
-
-/*
- * A time split into calendar fields in UTC, for the date of a long name.
- */
-struct calendar_time {
-	uint32_t year;
-	uint32_t month;
-	uint32_t day;
-	uint32_t hour;
-	uint32_t minute;
-};
-
-/*
  * The text of a long name being built into the caller's array: the
  * characters that fit are kept, the others are dropped, and the NUL is
  * written last.
@@ -134,8 +109,6 @@ static void put_packet_header(struct ssh_buf *out, uint8_t type, uint32_t id, si
 static void put_packet_end(struct ssh_buf *out, size_t start);
 static void put_attrs_fields(const struct ssh_sftp_attrs *attrs, struct ssh_buf *out);
 static void put_text(struct ssh_buf *out, const char *text);
-static int is_leap_year(uint32_t year);
-static void split_time(uint32_t seconds, struct calendar_time *calendar);
 static void text_char(struct long_name_text *text, char character);
 static void text_string(struct long_name_text *text, const char *string);
 static void text_number(struct long_name_text *text, uint64_t value, size_t width);
@@ -922,86 +895,6 @@ put_text(
 }
 
 /*
- * Reports whether a year of the Gregorian calendar has 366 days: those
- * divisible by 4, except those divisible by 100 and not by 400.
- */
-static int
-is_leap_year(
-	uint32_t year)
-{
-	/* A year divisible by 400 is a leap year. */
-	if (year % 400U == 0)
-		return 1;
-
-	/* A year divisible by 100 but not by 400 is not. */
-	if (year % 100U == 0)
-		return 0;
-
-	/* Any other year divisible by 4 is. */
-	if (year % 4U == 0)
-		return 1;
-
-	/* The remaining years are not. */
-	return 0;
-}
-
-/*
- * Splits seconds since 1970-01-01 00:00:00 UTC into calendar fields.
- * The loops run at most once per year since 1970 (about 140 for the
- * largest 32-bit time) and at most 11 times over the months.
- */
-static void
-split_time(
-	uint32_t seconds,
-	struct calendar_time *calendar)
-{
-	uint32_t days;
-	uint32_t day_seconds;
-	uint32_t year;
-	uint32_t year_length;
-	uint32_t month;
-	uint32_t month_length;
-	int leap;
-
-	/* Separates the whole days from the seconds of the last day. */
-	days = seconds / SECONDS_PER_DAY;
-	day_seconds = seconds % SECONDS_PER_DAY;
-
-	/* Takes whole years off the days until the days left are within one year. */
-	year = 1970;
-	leap = is_leap_year(year);
-	year_length = 365;
-	if (leap != 0)
-		year_length = 366;
-	while (days >= year_length) {
-		days -= year_length;
-		year++;
-		leap = is_leap_year(year);
-		year_length = 365;
-		if (leap != 0)
-			year_length = 366;
-	}
-
-	/* Takes whole months off the days until the days left are within one month. */
-	month = 0;
-	month_length = month_days[0];
-	while (month < 11 && days >= month_length) {
-		days -= month_length;
-		month++;
-		month_length = month_days[month];
-		if (month == 1 && leap != 0)
-			month_length = 29;
-	}
-
-	/* Stores the date, with the day of the month counted from 1, and the time of day. */
-	calendar->year = year;
-	calendar->month = month;
-	calendar->day = days + 1;
-	calendar->hour = day_seconds / SECONDS_PER_HOUR;
-	calendar->minute = (day_seconds % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE;
-}
-
-/*
  * Appends one character to the long name if it fits before the NUL.
  */
 static void
@@ -1213,7 +1106,8 @@ text_date(
 	const struct ssh_sftp_attrs *attrs,
 	int64_t now)
 {
-	struct calendar_time calendar;
+	struct tm calendar;
+	time_t seconds;
 	uint32_t mtime;
 	uint64_t age;
 	int recent;
@@ -1235,21 +1129,26 @@ text_date(
 			recent = 1;
 	}
 
-	/* Splits the time into its calendar fields. */
-	split_time(mtime, &calendar);
+	/* Splits the time into its calendar fields in local time; a time that cannot be split is shown as the epoch. */
+	seconds = (time_t)mtime;
+	if (localtime_r(&seconds, &calendar) == NULL) {
+		memset(&calendar, 0, sizeof(calendar));
+		calendar.tm_mday = 1;
+		calendar.tm_year = 70;
+	}
 
 	/* Writes the month and the day of the month, padded with a space. */
-	text_string(text, month_names[calendar.month]);
+	text_string(text, month_names[calendar.tm_mon]);
 	text_char(text, ' ');
-	text_number(text, calendar.day, 2);
+	text_number(text, (uint32_t)calendar.tm_mday, 2);
 	text_char(text, ' ');
 
 	/* Writes the time of day when it is recent, else the year. */
 	if (recent != 0) {
-		text_two_digits(text, calendar.hour);
+		text_two_digits(text, (uint32_t)calendar.tm_hour);
 		text_char(text, ':');
-		text_two_digits(text, calendar.minute);
+		text_two_digits(text, (uint32_t)calendar.tm_min);
 	} else {
-		text_number(text, calendar.year, 5);
+		text_number(text, (uint32_t)(calendar.tm_year + 1900), 5);
 	}
 }
