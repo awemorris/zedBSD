@@ -479,6 +479,33 @@ bind_window_set_ready_state(
 }
 
 /*
+ * Moves the document's readiness to "interactive" or "complete" and tells
+ * the scripts: readystatechange fires at the document (it does not
+ * bubble) when the state changes.
+ */
+int
+bind_window_update_ready_state(
+	struct bind_window *window,
+	const char *state)
+{
+	int canceled;
+	int status;
+
+	/* A state that is already current is no change. */
+	if (window->ready_state == state || strcmp(window->ready_state, state) == 0)
+		return 0;
+	window->ready_state = state;
+
+	/* The change is heard at the document. */
+	status = bind_fire_event(window, &window->document->node, "readystatechange", 0, &canceled);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the state is set and announced. */
+	return 0;
+}
+
+/*
  * Names the script element that is running (document.currentScript), or
  * none (NULL) when no classic script runs.
  */
