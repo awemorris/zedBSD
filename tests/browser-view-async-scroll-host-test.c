@@ -28,8 +28,10 @@
  */
 
 #include <browser/browser.h>
+#include <vulkan/vulkan.h>
 #include "userland/tests/browser-threads/threads-posix.h"
 
+#include <errno.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -229,6 +231,9 @@ write_page(const char *path, int fixed)
 	return fclose(file);
 }
 
+/* How the views made next fetch their pages (a page with an iframe needs a loader: the frame's own thread reads through it). */
+static int view_fetch = BROWSER_FETCH_AT_ONCE;
+
 static int
 make_view(struct browser_view **view, const struct browser_fonts *fonts)
 {
@@ -240,7 +245,7 @@ make_view(struct browser_view **view, const struct browser_fonts *fonts)
 	options.stack_base = __builtin_frame_address(0);
 	options.width = WIDTH;
 	options.height = HEIGHT;
-	options.fetch = BROWSER_FETCH_AT_ONCE;
+	options.fetch = view_fetch;
 	options.threading = BROWSER_THREADING_OWN;
 	options.frame_wake = frame_wake;
 	options.frame_wake_context = NULL;
@@ -507,6 +512,34 @@ test_plain(const struct browser_fonts *fonts, const char *page)
 	free(at_1000);
 }
 
+/* Waits for a time, bringing the view's state up to date. */
+static void
+pass_time(struct browser_view *view, double milliseconds)
+{
+	double end;
+
+	end = now_ms() + milliseconds;
+	while (now_ms() < end) {
+		browser_view_process(view);
+		usleep(5000);
+	}
+}
+
+/* Waits for a time, drawing the frame every few milliseconds (a presenting window: the page's animation frames run after a present). */
+static void
+pass_time_drawing(struct browser_view *view, double milliseconds, uint32_t *picture)
+{
+	double end;
+
+	end = now_ms() + milliseconds;
+	while (now_ms() < end) {
+		browser_view_process(view);
+		(void)render(view, picture);
+		browser_view_presented(view, 0);
+		usleep(16000);
+	}
+}
+
 /* The pages of the table below: each writes the part of its body that makes its shape (the head is the common one). */
 typedef void (*page_writer)(FILE *file);
 
@@ -601,7 +634,7 @@ page_frame(FILE *file)
 	next = 0;
 	fprintf(file, "<div style=\"position:fixed;top:0;left:0;width:600px;height:30px;background:#ffaa00\"></div>");
 	bands(file, &next, 9);
-	fprintf(file, "<iframe src=\"frame.html\" style=\"display:block;width:600px;height:200px;border:0\"></iframe>");
+	fprintf(file, "<iframe src=\"frame.html\" style=\"width:600px;height:200px;border:0;vertical-align:top\"></iframe>");
 	bands(file, &next, 100);
 }
 
@@ -732,42 +765,43 @@ struct page_case {
 	int expect;
 	unsigned flag;
 	int tab;
+	int frames;
 	unsigned count;
 	struct pair pairs[PAIRS_MAX];
 };
 
 static const struct page_case cases[] = {
-	{ "f1-fixed", page_fixed_header, 0xff00ff, EXPECT_ASYNC, 0, 0, 3, {
+	{ "f1-fixed", page_fixed_header, 0xff00ff, EXPECT_ASYNC, 0, 0, 0, 3, {
 	    { NAN, 0.0, 700.5, NAN, 0, 0 }, { NAN, 700.5, 0.0, NAN, 0, 0 }, { NAN, 700.0, 700.0, 37.5, 0, 0 } } },
-	{ "f2-sticky-top", page_sticky_top, 0x00ff00, EXPECT_ASYNC, 0, 0, 4, {
+	{ "f2-sticky-top", page_sticky_top, 0x00ff00, EXPECT_ASYNC, 0, 0, 0, 4, {
 	    { 100.0, 150.0, 600.0, NAN, 0, 0 }, { NAN, 600.0, 1450.0, NAN, 0, 0 }, { NAN, 1450.0, 600.0, NAN, 0, 0 }, { NAN, 0.0, 200.0, NAN, 0, 0 } } },
-	{ "f3-sticky-bottom", page_sticky_bottom, 0x0000ff, EXPECT_ASYNC, 0, 0, 3, {
+	{ "f3-sticky-bottom", page_sticky_bottom, 0x0000ff, EXPECT_ASYNC, 0, 0, 0, 3, {
 	    { NAN, 1150.0, 1500.0, NAN, 0, 0 }, { NAN, 1500.0, 1700.0, NAN, 0, 0 }, { NAN, 1700.0, 1150.0, NAN, 0, 0 } } },
-	{ "f4-sticky-both", page_sticky_both, 0xffff00, EXPECT_ASYNC, 0, 0, 3, {
+	{ "f4-sticky-both", page_sticky_both, 0xffff00, EXPECT_ASYNC, 0, 0, 0, 3, {
 	    { NAN, 500.0, 1000.0, NAN, 0, 0 }, { NAN, 1000.0, 1500.0, NAN, 0, 0 }, { NAN, 1500.0, 500.0, NAN, 0, 0 } } },
-	{ "f5-sticky-clip", page_sticky_clip, 0x00ffff, EXPECT_ASYNC, 0, 0, 1, {
+	{ "f5-sticky-clip", page_sticky_clip, 0x00ffff, EXPECT_ASYNC, 0, 0, 0, 1, {
 	    { NAN, 700.0, 900.0, NAN, 0, 0 } } },
-	{ "f6-sticky-nested", page_sticky_nested, 0xff8800, EXPECT_REFUSE, 0x1, 0, 1, {
+	{ "f6-sticky-nested", page_sticky_nested, 0xff8800, EXPECT_REFUSE, 0x1, 0, 0, 1, {
 	    { NAN, 0.0, 800.0, NAN, 0, 0 } } },
-	{ "f7-fixed-sticky", page_fixed_sticky, 0xff8800, EXPECT_ASYNC, 0, 0, 1, {
+	{ "f7-fixed-sticky", page_fixed_sticky, 0xff8800, EXPECT_ASYNC, 0, 0, 0, 1, {
 	    { NAN, 0.0, 900.0, NAN, 0, 0 } } },
-	{ "f8-frame", page_frame, 0x00ffff, EXPECT_ASYNC, 0, 0, 1, {
+	{ "f8-frame", page_frame, 0x00ffff, EXPECT_ASYNC, 0, 0, 1, 1, {
 	    { NAN, 100.0, 300.0, NAN, 0, 0 } } },
-	{ "f9-clip-absolute", page_clip_absolute, 0xff00ff, EXPECT_ASYNC, 0, 0, 2, {
+	{ "f9-clip-absolute", page_clip_absolute, 0xff00ff, EXPECT_ASYNC, 0, 0, 0, 2, {
 	    { NAN, 0.0, 150.0, NAN, 0, 0 }, { NAN, 0.0, 500.0, NAN, 0xff00ff, 0x123456 } } },
-	{ "f10-focus-ring", page_focus_ring, 0x1a73e8, EXPECT_ASYNC, 0, 1, 1, {
+	{ "f10-focus-ring", page_focus_ring, 0x1a73e8, EXPECT_ASYNC, 0, 1, 0, 1, {
 	    { NAN, 0.0, 600.0, NAN, 0, 0 } } },
-	{ "f11-sticky-percent", page_sticky_percent, 0x00ff00, EXPECT_ASYNC, 0, 0, 1, {
+	{ "f11-sticky-percent", page_sticky_percent, 0x00ff00, EXPECT_ASYNC, 0, 0, 0, 1, {
 	    { NAN, 0.0, 700.0, NAN, 0, 0 } } },
-	{ "f12-transform", page_transform, 0x00aa55, EXPECT_ASYNC, 0, 0, 1, {
+	{ "f12-transform", page_transform, 0x00aa55, EXPECT_ASYNC, 0, 0, 0, 1, {
 	    { NAN, 0.0, 600.0, NAN, 0, 0 } } },
-	{ "f13-odd", page_odd, 0x123456, EXPECT_EITHER, 0x4, 0, 1, {
+	{ "f13-odd", page_odd, 0x123456, EXPECT_EITHER, 0x4, 0, 0, 1, {
 	    { NAN, 0.0, 900.0, NAN, 0, 0 } } },
-	{ "f14-follow", page_follow, 0xff8800, EXPECT_EITHER, 0x2, 0, 1, {
+	{ "f14-follow", page_follow, 0xff8800, EXPECT_EITHER, 0x2, 0, 0, 1, {
 	    { NAN, 0.0, 800.0, NAN, 0, 0 } } },
-	{ "f15-fixed-clip", page_fixed_clip, 0xff8800, EXPECT_ASYNC, 0, 0, 1, {
+	{ "f15-fixed-clip", page_fixed_clip, 0xff8800, EXPECT_ASYNC, 0, 0, 0, 1, {
 	    { NAN, 0.0, 900.0, NAN, 0, 0 } } },
-	{ "f16-fixed-flex", page_fixed_flex, 0xff8800, EXPECT_ASYNC, 0, 0, 1, {
+	{ "f16-fixed-flex", page_fixed_flex, 0xff8800, EXPECT_ASYNC, 0, 0, 0, 1, {
 	    { NAN, 0.0, 900.0, NAN, 0, 0 } } },
 };
 
@@ -895,7 +929,9 @@ test_case(const struct browser_fonts *fonts, const char *directory, const struct
 		return;
 	}
 	snprintf(path, sizeof(path), "%s/%s.html", directory, page->name);
+	view_fetch = page->frames ? BROWSER_FETCH_BACKGROUND : BROWSER_FETCH_AT_ONCE;
 	error = make_view(&view, fonts);
+	view_fetch = BROWSER_FETCH_AT_ONCE;
 	check(error == 0, "case: view made");
 	if (error != 0) {
 		free(a);
@@ -907,6 +943,8 @@ test_case(const struct browser_fonts *fonts, const char *directory, const struct
 	check(error == 0, "case: view loads");
 	check(wait_for(view, page_shown, SHOWN_LIMIT_MS), "case: the page is shown");
 	quiesce(view);
+	if (page->frames)
+		pass_time(view, 2000.0);
 
 	/* The keyboard moves the focus to the first control, the ring showing. */
 	if (page->tab) {
@@ -977,19 +1015,6 @@ test_fixed(const struct browser_fonts *fonts, const char *page)
 	free(c);
 }
 
-/* Waits for a time, bringing the view's state up to date. */
-static void
-pass_time(struct browser_view *view, double milliseconds)
-{
-	double end;
-
-	end = now_ms() + milliseconds;
-	while (now_ms() < end) {
-		browser_view_process(view);
-		usleep(5000);
-	}
-}
-
 /* A page that shows a view transition: the frame is drawn at its own scroll while it does, and moved by the pins once it is over. */
 static void
 test_transition(const struct browser_fonts *fonts, const char *page)
@@ -1025,7 +1050,7 @@ test_transition(const struct browser_fonts *fonts, const char *page)
 	/* The transition starts: it is shown while its animation runs, and the drawing is refused the placed scroll. */
 	(void)browser_view_key(view, "v", "KeyV", "v", 1, 0, 0);
 	(void)browser_view_key(view, "v", "KeyV", "v", 0, 0, 0);
-	pass_time(view, 300.0);
+	pass_time_drawing(view, 600.0, a);
 	check(busy(view), "transition: the view's thread is held up");
 	refused_before = stat_of(view, "scroll.async.refused.count");
 	check(shot_async(view, 600.0, NAN, b), "transition: the drawing went ahead of the view's thread");
@@ -1036,7 +1061,7 @@ test_transition(const struct browser_fonts *fonts, const char *page)
 	shot_caught(view, c);
 
 	/* The transition is over: the pins move the boxes again. */
-	pass_time(view, 2500.0);
+	pass_time_drawing(view, 2500.0, a);
 	quiesce(view);
 	check(busy(view), "transition over: the view's thread is held up");
 	async_before = stat_of(view, "scroll.async.count");
@@ -1093,6 +1118,270 @@ write_transition(const char *path)
 	bands(file, &next, 114);
 	page_tail(file);
 	return fclose(file);
+}
+
+/*
+ * Draws the latest committed frame of a view into the image of the
+ * offscreen on its GPU and reads it back (what the window's drawing thread
+ * does, with a fence in place of a present).  Reports 0 or an error.
+ */
+static int
+render_gpu(struct browser_view *view, struct browser_offscreen *offscreen, const struct browser_gpu *gpu, const struct browser_target *target, uint32_t *pixels)
+{
+	VkCommandPoolCreateInfo pool_info;
+	VkCommandBufferAllocateInfo allocate;
+	VkCommandBufferBeginInfo begin;
+	VkFenceCreateInfo fence_info;
+	VkSubmitInfo submit;
+	VkCommandPool pool;
+	VkCommandBuffer commands;
+	VkFence fence;
+	VkQueue queue;
+	VkResult result;
+	struct browser_gpu_failure failure;
+	uint64_t serial;
+	int error;
+
+	/* The commands, from the queue family the view draws with. */
+	memset(&pool_info, 0, sizeof(pool_info));
+	pool_info.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+	pool_info.queueFamilyIndex = gpu->queue_family;
+	result = vkCreateCommandPool(gpu->device, &pool_info, NULL, &pool);
+	if (result != VK_SUCCESS)
+		return EIO;
+	memset(&allocate, 0, sizeof(allocate));
+	allocate.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+	allocate.commandPool = pool;
+	allocate.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+	allocate.commandBufferCount = 1;
+	result = vkAllocateCommandBuffers(gpu->device, &allocate, &commands);
+	if (result != VK_SUCCESS) {
+		vkDestroyCommandPool(gpu->device, pool, NULL);
+		return EIO;
+	}
+
+	/* The frame recorded between the begin and the end. */
+	memset(&begin, 0, sizeof(begin));
+	begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+	begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+	result = vkBeginCommandBuffer(commands, &begin);
+	if (result != VK_SUCCESS) {
+		vkDestroyCommandPool(gpu->device, pool, NULL);
+		return EIO;
+	}
+	error = browser_view_render(view, target, commands, &serial);
+	result = vkEndCommandBuffer(commands);
+	if (error == 0 && result != VK_SUCCESS)
+		error = EIO;
+	if (error != 0) {
+		vkDestroyCommandPool(gpu->device, pool, NULL);
+		return error;
+	}
+
+	/* Submitted on the device's queue and waited for. */
+	memset(&fence_info, 0, sizeof(fence_info));
+	fence_info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+	result = vkCreateFence(gpu->device, &fence_info, NULL, &fence);
+	if (result != VK_SUCCESS) {
+		vkDestroyCommandPool(gpu->device, pool, NULL);
+		return EIO;
+	}
+	vkGetDeviceQueue(gpu->device, gpu->queue_family, 0, &queue);
+	memset(&submit, 0, sizeof(submit));
+	submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+	submit.commandBufferCount = 1;
+	submit.pCommandBuffers = &commands;
+	result = vkQueueSubmit(queue, 1, &submit, fence);
+	if (result == VK_SUCCESS)
+		result = vkWaitForFences(gpu->device, 1, &fence, VK_TRUE, UINT64_MAX);
+	vkDestroyFence(gpu->device, fence, NULL);
+	vkDestroyCommandPool(gpu->device, pool, NULL);
+	if (result != VK_SUCCESS)
+		return EIO;
+
+	/* The image's pixels. */
+	memset(&failure, 0, sizeof(failure));
+	error = browser_offscreen_read(offscreen, pixels, (size_t)WIDTH * sizeof(uint32_t), &failure);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the pixels hold the frame. */
+	return 0;
+}
+
+/* The largest difference of one channel between two pixels (the alpha is not looked at). */
+static unsigned
+channel_gap(uint32_t left, uint32_t right)
+{
+	unsigned largest;
+	unsigned shift;
+	unsigned one;
+	unsigned other;
+	unsigned gap;
+
+	largest = 0;
+	for (shift = 0; shift < 24; shift += 8) {
+		one = (left >> shift) & 255U;
+		other = (right >> shift) & 255U;
+		gap = one > other ? one - other : other - one;
+		if (gap > largest)
+			largest = gap;
+	}
+	return largest;
+}
+
+/* The pictures of the GPU and of the CPU agree when no channel of any pixel differs by more than 2, but for 0.1% of the pixels. */
+static void
+check_close(const uint32_t *gpu, const uint32_t *cpu, const char *what)
+{
+	unsigned over;
+	unsigned index;
+	char text[256];
+
+	over = 0;
+	for (index = 0; index < PIXELS; index++)
+		if (channel_gap(gpu[index], cpu[index]) > 2U)
+			over++;
+	if (over != 0)
+		printf("  %s: %u pixels differ by more than 2\n", what, over);
+	snprintf(text, sizeof(text), "%s: the GPU's picture agrees with the CPU's", what);
+	check(over <= PIXELS / 1000U, text);
+}
+
+/* How many pixels are a color of 0xRRGGBB, each channel within 2 of it. */
+static unsigned
+count_near(const uint32_t *picture, uint32_t rgb)
+{
+	unsigned count;
+	unsigned index;
+
+	count = 0;
+	for (index = 0; index < PIXELS; index++)
+		if (channel_gap(picture[index], rgb) <= 2U)
+			count++;
+	return count;
+}
+
+/* One placement of a page, drawn on the GPU (an offscreen image on lavapipe): the held up drawing at the placed scroll and the caught up one are the same, and agree with the CPU's. */
+static void
+test_gpu_pair(const struct browser_fonts *fonts, const char *directory, const struct page_case *page, unsigned which)
+{
+	struct browser_offscreen *offscreen;
+	struct browser_gpu_failure failure;
+	struct browser_gpu gpu;
+	struct browser_target target;
+	struct browser_view *view;
+	const struct pair *pair;
+	char path[1100];
+	char what[256];
+	char text[320];
+	uint32_t *scratch;
+	uint32_t *a;
+	uint32_t *b;
+	uint32_t *c;
+	uint32_t *c_cpu;
+	long long before;
+	long long after;
+	unsigned colored;
+	int error;
+	int ahead;
+
+	pair = &page->pairs[which];
+	snprintf(what, sizeof(what), "gpu %s %u", page->name, which + 1U);
+	scratch = calloc(PIXELS, sizeof(uint32_t));
+	a = calloc(PIXELS, sizeof(uint32_t));
+	b = calloc(PIXELS, sizeof(uint32_t));
+	c = calloc(PIXELS, sizeof(uint32_t));
+	c_cpu = calloc(PIXELS, sizeof(uint32_t));
+	if (scratch == NULL || a == NULL || b == NULL || c == NULL || c_cpu == NULL) {
+		check(0, "memory for the pictures");
+		return;
+	}
+
+	/* The view and the GPU it draws on: an offscreen image of the engine's own, on whatever Vulkan picks (lavapipe here). */
+	error = make_view(&view, fonts);
+	check(error == 0, "gpu: view made");
+	if (error != 0)
+		return;
+	memset(&failure, 0, sizeof(failure));
+	error = browser_offscreen_create(WIDTH, HEIGHT, &offscreen, &failure);
+	if (error != 0) {
+		printf("  %s: no offscreen (%d, %s, %d)\n", what, error, failure.operation != NULL ? failure.operation : "?", (int)failure.result);
+		check(0, "gpu: the offscreen image is made");
+		browser_view_destroy(view);
+		return;
+	}
+	browser_offscreen_target(offscreen, &gpu, &target);
+	browser_view_set_gpu(view, &gpu);
+	snprintf(path, sizeof(path), "%s/%s.html", directory, page->name);
+	error = browser_view_load(view, path);
+	check(error == 0, "gpu: view loads");
+	check(wait_for(view, page_shown, SHOWN_LIMIT_MS), "gpu: the page is shown");
+	quiesce(view);
+
+	/* The settled picture on the GPU. */
+	if (!isnan(pair->before))
+		settle_at(view, pair->before, scratch);
+	settle_at(view, pair->from, scratch);
+	error = render_gpu(view, offscreen, &gpu, &target, a);
+	check(error == 0, "gpu: the settled frame is drawn");
+
+	/* The held up drawing at the placed scroll. */
+	snprintf(text, sizeof(text), "%s: the view's thread is held up", what);
+	check(busy(view), text);
+	before = stat_of(view, "scroll.async.count");
+	(void)browser_view_scroll_to(view, 0.0, pair->to);
+	(void)browser_view_set_overscroll(view, 0.0, isnan(pair->over) ? 0.0 : pair->over);
+	error = render_gpu(view, offscreen, &gpu, &target, b);
+	check(error == 0, "gpu: the held up frame is drawn");
+	after = stat_of(view, "scroll.async.count");
+	ahead = script_running(view);
+	snprintf(text, sizeof(text), "%s: the drawing went ahead of the view's thread", what);
+	check(ahead, text);
+	snprintf(text, sizeof(text), "%s: the drawing was made at the placed scroll", what);
+	check(before >= 0 && after > before, text);
+
+	/* The view's thread caught up: the frame it committed, on the GPU and on the CPU. */
+	shot_caught(view, scratch);
+	error = render_gpu(view, offscreen, &gpu, &target, c);
+	check(error == 0, "gpu: the caught up frame is drawn");
+	check(render(view, c_cpu) == 0, "gpu: the caught up frame is drawn by the CPU");
+
+	/* What must hold. */
+	colored = count_near(c, pair->color_to != 0 ? pair->color_to : page->color);
+	snprintf(text, sizeof(text), "%s: the GPU's picture shows what the page moves (%u pixels)", what, colored);
+	check(colored >= 50U, text);
+	snprintf(text, sizeof(text), "%s: the placed scroll on the GPU", what);
+	check_same(b, c, text);
+	check_close(c, c_cpu, what);
+	(void)a;
+	browser_view_set_gpu(view, NULL);
+	browser_offscreen_destroy(offscreen);
+	browser_view_destroy(view);
+	free(scratch);
+	free(a);
+	free(b);
+	free(c);
+	free(c_cpu);
+}
+
+/* The drawing on a GPU: a fixed box, a sticky box in two placements, and a box held by a clip. */
+static void
+test_gpu(const struct browser_fonts *fonts, const char *directory)
+{
+	unsigned index;
+	unsigned which;
+
+	/* The cases by name: where they are in the table of pages, and which placement. */
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		if (strcmp(cases[index].name, "f1-fixed") == 0)
+			test_gpu_pair(fonts, directory, &cases[index], 0U);
+		if (strcmp(cases[index].name, "f2-sticky-top") == 0)
+			for (which = 0; which < 2U; which++)
+				test_gpu_pair(fonts, directory, &cases[index], which);
+		if (strcmp(cases[index].name, "f9-clip-absolute") == 0)
+			test_gpu_pair(fonts, directory, &cases[index], 0U);
+	}
 }
 
 /* No band has the color of a thing the pages move (a picture that shows nothing of it could not tell). */
@@ -1160,6 +1449,8 @@ main(int argc, char **argv)
 	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++)
 		test_case(&fonts, argv[1], &cases[index]);
 	test_transition(&fonts, transition);
+	if (getenv("ASYNC_SCROLL_NO_GPU") == NULL)
+		test_gpu(&fonts, argv[1]);
 
 	printf("browser-view-async-scroll-host-test: %u checks, %u failed\n", checks, failures);
 	if (failures != 0) {
