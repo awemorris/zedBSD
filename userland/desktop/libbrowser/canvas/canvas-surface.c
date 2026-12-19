@@ -24,16 +24,32 @@ static int canvas_make_pixels(struct canvas_surface *surface);
 
 /*
  * Puts a drawing state back to what a new canvas has: black fills and
- * strokes, and a line one pixel wide.
+ * strokes, a line one pixel wide, and the text state of ten pixel sans-serif
+ * placed from the start at the alphabetic baseline.
  */
 void
 canvas_state_reset(
 	struct canvas_state *state)
 {
+	size_t index;
+
 	/* The paints are opaque black, the width one pixel. */
 	state->fill.color = CANVAS_BLACK;
 	state->stroke.color = CANVAS_BLACK;
 	state->line_width = 1.0f;
+
+	/* The text: 10px sans-serif, aligned at its start from its alphabetic baseline, in the direction of the canvas. */
+	memset(&state->font, 0, sizeof(state->font));
+	state->font.size = 10.0f;
+	state->font.weight = 400;
+	state->font.family_count = 1U;
+	state->font.family_length[0] = 10U;
+	for (index = 0; index < 10U; index++)
+		state->font.family[0][index] = (uint16_t)"sans-serif"[index];
+	memcpy(state->font.text, "10px sans-serif", 16U);
+	state->align = CANVAS_ALIGN_START;
+	state->baseline = CANVAS_BASELINE_ALPHABETIC;
+	state->direction = CANVAS_DIRECTION_INHERIT;
 }
 
 /*
@@ -48,6 +64,7 @@ canvas_surface_init(
 	/* Nothing yet: no size, no pixels, the starting state. */
 	memset(surface, 0, sizeof(*surface));
 	surface->opaque = opaque;
+	surface->origin_clean = 1;
 	canvas_state_reset(&surface->state);
 }
 
@@ -85,8 +102,9 @@ canvas_surface_reset(
 	had = surface->bitmap.pixels != NULL;
 	same = had && surface->bitmap.width == width && surface->bitmap.height == height;
 
-	/* The state starts again, whatever the pixels do. */
+	/* The state starts again, whatever the pixels do, and nothing foreign is on the new picture. */
 	canvas_state_reset(&surface->state);
+	surface->origin_clean = 1;
 	surface->width = width;
 	surface->height = height;
 

@@ -519,3 +519,16 @@ canvas_rect_normalize(
 		return 0;
 	return 1;
 }
+
+/*
+ * Paints a color over a pixel (both straight alpha) with the shape
+ * covering coverage (0 to 255) of it, for the drawings of other files.
+ */
+uint32_t
+canvas_composite_pixel(
+	uint32_t destination,
+	uint32_t color,
+	unsigned coverage)
+{
+	return canvas_paint_pixel(destination, color, coverage);
+}

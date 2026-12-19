@@ -1408,4 +1408,24 @@ int css_engine_query_matches(struct css_engine *engine, struct dom_element *elem
 /* Parses the color string a canvas's fillStyle or strokeStyle was given: 0xAARRGGBB, or *current for currentcolor (canvas-values.c); EINVAL when it is not a color. */
 int css_canvas_color(const uint16_t *units, size_t length, uint32_t *color, int *current);
 
+/* The most families, the longest family name (in UTF-16 units) and the longest serialization a canvas font keeps. */
+#define CSS_CANVAS_FAMILIES	8
+#define CSS_CANVAS_FAMILY_UNITS	64
+#define CSS_CANVAS_FONT_TEXT	320
+
+/* A font a canvas's font attribute was given, parsed: the size in pixels, weight, style, family names and the text the attribute reads back as. */
+struct css_canvas_font {
+	float size;
+	int weight;
+	int italic;
+	int monospace;
+	size_t family_count;
+	size_t family_length[CSS_CANVAS_FAMILIES];
+	uint16_t family[CSS_CANVAS_FAMILIES][CSS_CANVAS_FAMILY_UNITS];
+	char text[CSS_CANVAS_FONT_TEXT];
+};
+
+/* Parses the font shorthand string a canvas's font attribute was given; relative and root are the pixel sizes an em and a rem stand for (canvas-values.c); EINVAL when it is not a font. */
+int css_canvas_font(const uint16_t *units, size_t length, float relative, float root, struct css_canvas_font *font);
+
 #endif

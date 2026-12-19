@@ -581,6 +581,8 @@ const struct img_bitmap *page_image_by_url(void *context, const struct vm_string
 void page_images_release(struct page *page);
 int page_image_host(void *context, struct dom_element *element, int restart, struct bind_image *state);
 void page_canvas_changed(void *context, struct dom_element *element, int resized);
+const struct img_bitmap *page_element_bitmap(void *context, struct dom_element *element, unsigned *flags);
+struct text_system *page_text_system(void *context);
 int page_images_checkpoint(struct page *page);
 int page_images_waiting(const struct page *page);
 int page_images_pending(const struct page *page);
