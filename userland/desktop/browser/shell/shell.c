@@ -213,7 +213,7 @@ static void shell_resize_live(void *data, uint32_t width, uint32_t height);
 static int shell_render_up(struct shell_state *state);
 static int shell_frames(struct shell_state *state);
 static int shell_cpu_frame(struct shell_state *state);
-static void shell_frame_line(struct shell_state *state, uint32_t width, uint32_t height);
+static void shell_frame_line(struct shell_state *state, uint32_t width, uint32_t height, double drawn, unsigned long count, uint64_t time_us);
 static void shell_release(struct shell_state *state);
 static int shell_resize_view(struct shell_state *state);
 static void shell_color_scheme(struct shell_state *state);
@@ -1094,11 +1094,13 @@ shell_frames(
 	unsigned long shown;
 	uint32_t width;
 	uint32_t height;
+	uint64_t shown_us;
+	double drawn;
 	int failed;
 	int status;
 
 	/* How the drawing goes. */
-	failed = shell_render_status(&state->render, &shown, &width, &height);
+	failed = shell_render_status(&state->render, &shown, &width, &height, &drawn, &shown_us);
 	if (failed)
 		return 1;
 
@@ -1117,7 +1119,7 @@ shell_frames(
 	/* The GPU's frames, presented by the drawing thread: the line the tests read, for the last. */
 	if (shown != state->frames_seen) {
 		state->frames_seen = shown;
-		shell_frame_line(state, width, height);
+		shell_frame_line(state, width, height, drawn, shown, shown_us);
 	}
 
 	/* Succeeded: the window shows what was drawn. */
@@ -1162,22 +1164,31 @@ shell_cpu_frame(
 	/* The page's animation frames run on the present, the frame is counted with the bytes it copied into the window's memory, and the line the tests read. */
 	browser_view_presented(state->view, 0);
 	shell_render_presented(&state->render, (uint64_t)frame->width * (uint64_t)frame->height * 4U);
-	shell_frame_line(state, frame->width, frame->height);
+	state->frames_seen++;
+	shell_frame_line(state, frame->width, frame->height, frame->drawn, state->frames_seen, frame->drawn_us);
 
 	/* Succeeded: the frame is in the window. */
 	return 0;
 }
 
-/* Writes the FRAME line the tests read, for a frame shown at a size. */
+/*
+ * Writes the FRAME line the tests read, for a frame shown at a size: the
+ * scroll the view published, the scroll the frame was drawn at, the
+ * number of the present (a line the window's thread wrote late stands for
+ * several) and the time it was presented.
+ */
 static void
 shell_frame_line(
 	struct shell_state *state,
 	uint32_t width,
-	uint32_t height)
+	uint32_t height,
+	double drawn,
+	unsigned long count,
+	uint64_t time_us)
 {
-	/* The scroll the view published, and the frame's size. */
-	printf("ZBROWSER FRAME scroll=%.0f width=%u height=%u\n", browser_view_scroll_y(state->view),
-	    (unsigned)width, (unsigned)height);
+	/* The scroll the view published, the one drawn, the present's number and time, and the frame's size. */
+	printf("ZBROWSER FRAME scroll=%.0f drawn=%.0f n=%lu t=%llu width=%u height=%u\n", browser_view_scroll_y(state->view),
+	    drawn, count, (unsigned long long)time_us, (unsigned)width, (unsigned)height);
 	fflush(stdout);
 }
 

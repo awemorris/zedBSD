@@ -295,6 +295,12 @@ paint_build_items(
 	if (list->height < tree->viewport_height)
 		list->height = tree->viewport_height;
 
+	/* The drawing may move the items with another scroll only when nothing in the page stays with the viewport (pins come later) and no view transition is shown. */
+	if (tree->sticky_count != 0)
+		list->pin_flags |= PAINT_PIN_UNPINNED;
+	if (tree->transition != NULL && tree->transition->show)
+		list->pin_flags |= PAINT_PIN_TRANSITION;
+
 	/* The canvas takes the root's background, or the body's. */
 	memset(&walk, 0, sizeof(walk));
 	walk.list = list;
@@ -659,6 +665,21 @@ paint_clips_init(
 	whole->bottom = (float)height;
 	whole->pixel_right = width;
 	whole->pixel_bottom = height;
+}
+
+/*
+ * Gives the scroll one item of a list is drawn at: the drawing's scroll
+ * for the whole list (a list without pins moves every item alike).
+ */
+layout_unit
+paint_item_scroll(
+	const struct paint_scroll *scroll,
+	const struct paint_item *item)
+{
+	UNUSED_PARAMETER(item);
+
+	/* Every item is at the one scroll. */
+	return scroll->scroll_y;
 }
 
 /*

@@ -22,6 +22,8 @@
  * each round.  The drawing thread draws the latest committed frame
  * (browser_view_render, _render_pixels) and tells of each present
  * (browser_view_presented), a chance for the page's animation frames.
+ * The scroll and the shift past an end the program placed are drawn by
+ * the drawing thread before the script thread runs them (front.c, draw).
  */
 
 #ifndef KEILAND_BROWSER_VIEW_FRONT_H
@@ -44,8 +46,13 @@ struct net_loader;
 
 /*
  * A committed frame of the page: the scene of its display list (shared by
- * the frames of the same list), the scroll it is drawn at, the view's size
- * it was laid out for and its number (growing, from 1).  input_us is the
+ * the frames of the same list), the scroll it is drawn at (scroll_y: the
+ * view's scroll, layout_scroll, less the shift past an end, overscroll,
+ * both of the program's last placement the script thread had run; the
+ * boxes that stay with the viewport were placed for layout_scroll), the
+ * document's height the scroll was kept inside, the number of the
+ * program's last placement the script thread had run (place_done), the
+ * view's size it was laid out for and its number (growing, from 1).  input_us is the
  * time (wb_stats_now_us) of the oldest input that waits for a frame to show
  * it, which this frame is the first drawn to show (0 for none), and nav the
  * number of the navigation the frame is of, for the view's counters.  Nothing changes it once made; refs counts its
@@ -56,11 +63,40 @@ struct view_commit {
 	unsigned refs;
 	struct paint_scene *scene;
 	layout_unit scroll_y;
+	layout_unit layout_scroll;	/* the view's scroll when the frame was committed (no shift past an end): what its sticky and fixed boxes were placed for */
+	layout_unit overscroll;		/* the program's shift past an end then (scroll_y is layout_scroll less it) */
+	layout_unit document_height;	/* the document's height the scroll was kept inside (the page's layout) */
+	uint64_t place_done;		/* the number of the program's last placement (a scroll or a shift) the view's thread had run */
 	unsigned width;
 	unsigned height;
 	uint64_t serial;
 	int64_t input_us;
 	int64_t nav;
+};
+
+/*
+ * What the program placed last for the drawing (front.c, under the front's
+ * lock): the scroll (y, in pixels, as browser_view_scroll_to got it) and its
+ * placement's number (y_place, 0 for none), the shift past an end (over, in
+ * pixels) and its number (over_place, 0 for none).  A placement whose number
+ * is above a committed frame's place_done is one the frame does not show yet.
+ */
+struct view_draw {
+	uint64_t y_place;
+	double y;
+	uint64_t over_place;
+	double over;
+};
+
+/*
+ * Where view_commit_scene left the page: the scroll it is drawn at, the
+ * scroll and the shift it is made of, and the document's height.
+ */
+struct view_place {
+	layout_unit scroll_y;
+	layout_unit layout_scroll;
+	layout_unit overscroll;
+	layout_unit document_height;
 };
 
 /*
@@ -146,11 +182,15 @@ void view_front_process(struct browser_view *view);
 
 /* The drawing thread's side (front.c): the latest committed frame, held (NULL before the first), let go, and a present told. */
 struct view_commit *view_front_commit(struct browser_view *view);
+struct view_commit *view_front_commit_draw(struct browser_view *view, struct view_draw *draw);
 void view_commit_release(struct view_commit *commit);
 void view_front_presented(struct browser_view *view, uint64_t serial);
 
-/* The drawing thread's note that it drew a committed frame (view.c, once the frame is drawn): a present of it is the one its input waits for. */
-void view_front_drawn(struct browser_view *view, const struct view_commit *commit);
+/* The drawing thread's note that it drew a committed frame at a scroll (view.c, once the frame is drawn): a present of it is the one its input waits for. */
+void view_front_drawn(struct browser_view *view, const struct view_commit *commit, layout_unit drawn_scroll);
+
+/* The scroll the drawing thread drew last (front.c), from any thread. */
+layout_unit view_front_drawn_scroll(const struct browser_view *view);
 
 /* How many entries wait in the view's mailbox now (front.c), from any thread. */
 size_t view_front_queued(const struct browser_view *view);
@@ -169,7 +209,7 @@ struct view_front *view_front_of(const struct browser_view *view);
 struct net_loader *view_loader(const struct browser_view *view);
 struct view_stats *view_stats_of(struct browser_view *view);
 int view_fill_snapshot(struct browser_view *view, struct view_snapshot *snapshot);
-int view_commit_scene(struct browser_view *view, struct paint_scene **scene, layout_unit *scroll_y);
+int view_commit_scene(struct browser_view *view, struct paint_scene **scene, struct view_place *place);
 void view_frame_opportunity(struct browser_view *view);
 int view_settle_state(struct browser_view *view, double budget, int *done, int *wait);
 int view_rendering_checkpoint(struct browser_view *view);

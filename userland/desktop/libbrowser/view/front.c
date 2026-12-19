@@ -123,7 +123,8 @@ struct front_call {
  * pushed_us is when the program queued the entry and stamp_us, for an
  * input, when the input was first made (0 for the rest); an entry that
  * merged with the one before keeps the older times, so that its wait is not
- * shown shorter than it was.
+ * shown shorter than it was.  place is the number of a placement (a scroll or
+ * a shift past an end) in the order the program made them (0 for the rest).
  */
 struct front_item {
 	int kind;
@@ -142,6 +143,7 @@ struct front_item {
 	double dy;
 	uint64_t session;
 	uint64_t sequence;
+	uint64_t place;
 	char *text;
 	char *code;
 	char *typed;
@@ -189,7 +191,9 @@ struct front_note {
  * waiting call's program thread (heard: a state or notifications
  * published).  changed is signalled for a new entry, news, a present and
  * the end, and broadcast when the creation ended; answered is broadcast
- * for an answer and for heard.
+ * for an answer and for heard.  Also under lock: draw, what the program
+ * placed last (the scroll and the shift past an end, with their numbers),
+ * which the drawing thread draws before the script thread runs it.
  *
  * The script thread's alone: dirty (the view asked for a redraw since the
  * last committed frame), serial (the number of the last state), the
@@ -206,12 +210,17 @@ struct front_note {
  * a frame owed waits for the drawing thread's next present, or for a short
  * while to pass, and is not made at every round).  The program's thread's
  * alone: shown (the state its getters read, replaced in
- * browser_view_process) and the copy of the options and callbacks.  The
+ * browser_view_process), the copy of the options and callbacks and
+ * place_sent (the number of the last placement it made, a scroll or a
+ * shift past an end).  The script thread's alone also place_done, the
+ * number of the last placement it ran (or passed over, merged into a
+ * later one).  The
  * drawing thread's alone, read and written atomically: the frame it drew
  * last (drawn_serial, 0 for none), the time of the oldest input that frame
  * shows for the first time (drawn_input_us, taken by its first present) and
  * the navigation it is of (drawn_nav), and whether it ever told of a
- * present (presents: one that does not is not waited for).
+ * present (presents: one that does not is not waited for), and the scroll
+ * it drew last (drawn_scroll, which the program's getter reads).
  */
 struct view_front {
 	struct browser_view *view;
@@ -242,6 +251,9 @@ struct view_front {
 	uint64_t serial;
 	uint64_t scroll_sent;
 	uint64_t scroll_done;
+	uint64_t place_sent;
+	uint64_t place_done;
+	struct view_draw draw;
 	uint64_t commit_serial;
 	struct view_style *style;
 	struct view_frames *frames;
@@ -253,6 +265,7 @@ struct view_front {
 	uint64_t drawn_serial;
 	int64_t drawn_input_us;
 	int64_t drawn_nav;
+	layout_unit drawn_scroll;
 	int presents;
 };
 
@@ -602,10 +615,12 @@ view_front_scroll_to(
 	item.x = x;
 	item.y = y;
 	item.sequence = front->scroll_sent + 1U;
+	item.place = front->place_sent + 1U;
 	error = front_push(view, &item);
 	if (error != 0)
 		return error;
 	front->scroll_sent++;
+	front->place_sent++;
 
 	/* Succeeded: the scroll is queued. */
 	return 0;
@@ -618,17 +633,21 @@ view_front_overscroll(
 	double dx,
 	double dy)
 {
+	struct view_front *front;
 	struct front_item item;
 	int error;
 
-	/* The entry. */
+	/* The entry, numbered in the order the program placed them. */
+	front = view_front_of(view);
 	memset(&item, 0, sizeof(item));
 	item.kind = FRONT_OVERSCROLL;
 	item.dx = dx;
 	item.dy = dy;
+	item.place = front->place_sent + 1U;
 	error = front_push(view, &item);
 	if (error != 0)
 		return error;
+	front->place_sent++;
 
 	/* Succeeded: the shift is queued. */
 	return 0;
@@ -1237,6 +1256,35 @@ view_front_commit(
 	return commit;
 }
 
+/*
+ * Holds the latest committed frame of a view of its own threads as
+ * view_front_commit does, and takes what the program placed last in the same
+ * hold of the front's lock, so that the placement and the frame are of one
+ * moment.
+ */
+struct view_commit *
+view_front_commit_draw(
+	struct browser_view *view,
+	struct view_draw *draw)
+{
+	struct view_front *front;
+	struct view_commit *commit;
+
+	/* The latest, held before the front may let it go, and the placement with it. */
+	front = view_front_of(view);
+	wb_mutex_lock(&front->lock);
+
+	commit = front->latest;
+	if (commit != NULL)
+		__atomic_fetch_add(&commit->refs, 1U, __ATOMIC_RELAXED);
+	*draw = front->draw;
+
+	wb_mutex_unlock(&front->lock);
+
+	/* Succeeded: the frame, or none yet. */
+	return commit;
+}
+
 /* Lets go of a hold on a committed frame, from any thread (NULL is nothing); the last frees it and lets go of its scene. */
 void
 view_commit_release(
@@ -1257,14 +1305,16 @@ view_commit_release(
 }
 
 /*
- * Notes, from the drawing thread, that a committed frame was drawn: the
- * present that follows tells the view how long the inputs it shows waited.
- * The same frame drawn again keeps the input its first drawing took.
+ * Notes, from the drawing thread, that a committed frame was drawn at a
+ * scroll: the present that follows tells the view how long the inputs it
+ * shows waited.  The same frame drawn again keeps the input its first
+ * drawing took.
  */
 void
 view_front_drawn(
 	struct browser_view *view,
-	const struct view_commit *commit)
+	const struct view_commit *commit,
+	layout_unit drawn_scroll)
 {
 	struct view_front *front;
 	uint64_t drawn;
@@ -1273,6 +1323,9 @@ view_front_drawn(
 	front = view_front_of(view);
 	if (front == NULL)
 		return;
+
+	/* The scroll drawn, also when the frame is drawn again at another (the drawing of a placement the view's thread has not run). */
+	__atomic_store_n(&front->drawn_scroll, drawn_scroll, __ATOMIC_RELAXED);
 
 	/* A frame drawn again is not a new one. */
 	drawn = __atomic_load_n(&front->drawn_serial, __ATOMIC_ACQUIRE);
@@ -1283,6 +1336,18 @@ view_front_drawn(
 	__atomic_store_n(&front->drawn_input_us, commit->input_us, __ATOMIC_RELAXED);
 	__atomic_store_n(&front->drawn_nav, commit->nav, __ATOMIC_RELAXED);
 	__atomic_store_n(&front->drawn_serial, commit->serial, __ATOMIC_RELEASE);
+}
+
+/* Reports the scroll the drawing thread drew last, from any thread (0 before the first drawing). */
+layout_unit
+view_front_drawn_scroll(
+	const struct browser_view *view)
+{
+	const struct view_front *front;
+
+	/* The scroll of the last drawing. */
+	front = view_front_of(view);
+	return __atomic_load_n(&front->drawn_scroll, __ATOMIC_RELAXED);
 }
 
 /*
@@ -1604,6 +1669,7 @@ front_loop(
 			if (!ending && front_scroll_superseded(&taken, index)) {
 				/* A scroll a later one of the round replaces (only the shift past an end between): not run, but counted as done in its order. */
 				front->scroll_done = item->sequence;
+				front->place_done = item->place;
 			} else if (!ending) {
 				started = wb_stats_now_us();
 				vm_agent_task_begin(&front->agent);
@@ -1733,9 +1799,11 @@ front_execute(
 	case FRONT_SCROLL_TO:
 		error = browser_view_scroll_to(view, item->x, item->y);
 		front->scroll_done = item->sequence;
+		front->place_done = item->place;
 		break;
 	case FRONT_OVERSCROLL:
 		error = browser_view_set_overscroll(view, item->dx, item->dy);
+		front->place_done = item->place;
 		break;
 	case FRONT_MOVE:
 		error = browser_view_pointer_move(view, (float)item->x, (float)item->y, item->modifiers);
@@ -1955,7 +2023,7 @@ front_commit(
 	struct view_commit *old;
 	struct view_stats *stats;
 	struct paint_scene *scene;
-	layout_unit scroll_y;
+	struct view_place place;
 	int error;
 
 	/* A view without a size has nothing to commit. */
@@ -1964,7 +2032,7 @@ front_commit(
 		return EINVAL;
 
 	/* The page laid out and painted as it is now, as a scene. */
-	error = view_commit_scene(front->view, &scene, &scroll_y);
+	error = view_commit_scene(front->view, &scene, &place);
 	if (error != 0)
 		return error;
 
@@ -1979,7 +2047,11 @@ front_commit(
 	front->commit_serial++;
 	commit->refs = 1U;
 	commit->scene = scene;
-	commit->scroll_y = scroll_y;
+	commit->scroll_y = place.scroll_y;
+	commit->layout_scroll = place.layout_scroll;
+	commit->overscroll = place.overscroll;
+	commit->document_height = place.document_height;
+	commit->place_done = front->place_done;
 	commit->width = width;
 	commit->height = height;
 	commit->serial = front->commit_serial;
@@ -2013,7 +2085,7 @@ front_commit(
 	front->commit_us = wb_stats_now_us();
 	front->present_seen = 0;
 	__atomic_fetch_add(&stats->commit_count, 1, __ATOMIC_RELAXED);
-	view_stats_note_list(stats, &scene->list, scroll_y, height);
+	view_stats_note_list(stats, &scene->list, place.scroll_y, height);
 
 	/* Succeeded: the drawing thread draws this one next. */
 	return 0;
@@ -2228,6 +2300,7 @@ front_push(
 	int input;
 	int press;
 	int merged;
+	int placed;
 	int error;
 
 	/* When the entry was queued, and for an input when it was made: the clocks of the mailbox's wait and of the input's wait for its frame. */
@@ -2283,6 +2356,19 @@ front_push(
 	if (error == 0)
 		wb_cond_signal(&front->changed);
 
+	/* A placement is the drawing's at once: what the program placed last, and its number (the drawing thread draws it before this thread runs it). */
+	placed = 0;
+	if (!merged && error == 0 && item->kind == FRONT_SCROLL_TO) {
+		front->draw.y_place = item->place;
+		front->draw.y = item->y;
+		placed = front->latest != NULL;
+	}
+	if (!merged && error == 0 && item->kind == FRONT_OVERSCROLL) {
+		front->draw.over_place = item->place;
+		front->draw.over = item->dy;
+		placed = front->latest != NULL;
+	}
+
 	wb_mutex_unlock(&front->lock);
 
 	/* An entry refused is let go. */
@@ -2290,6 +2376,10 @@ front_push(
 		front_item_free(item);
 		return error;
 	}
+
+	/* The drawing thread draws the placement, with no lock of the front held (not before the first committed frame: a drawing then has nothing to draw). */
+	if (placed && front->options.frame_wake != NULL)
+		front->options.frame_wake(front->options.frame_wake_context);
 
 	/* An input queued is counted. */
 	if (input)

@@ -69,6 +69,10 @@ struct view_stats {
 	int64_t update_us;
 	int64_t update_max_us;
 	int64_t commit_count;
+	/* The drawings at a scroll the program placed before the view's thread ran it, the ones the frame's list refused (paint_list.pin_flags), and the flags of the last one refused. */
+	int64_t scroll_async;
+	int64_t scroll_async_refused;
+	int64_t scroll_async_flags;
 	/* When the gauges of the process (the style cache, the boxes, the list) were last set, and the page they were set for. */
 	int64_t gauge_us;
 	/* The scripts (url, time), under the script lock of view.c (written on the script thread, copied by browser_view_stats). */

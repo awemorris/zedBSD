@@ -127,8 +127,9 @@ shell_render_init(
 }
 
 /*
- * The view's frame_wake, on the view's thread: the page committed a new
- * frame, which the drawing thread draws.  It does not call into the view.
+ * The view's frame_wake, on the view's thread or the program's: the page
+ * committed a new frame, or the program placed a scroll, which the drawing
+ * thread draws.  It does not call into the view.
  */
 void
 shell_render_frame_wake(
@@ -384,7 +385,9 @@ shell_render_status(
 	struct shell_render *render,
 	unsigned long *shown,
 	uint32_t *width,
-	uint32_t *height)
+	uint32_t *height,
+	double *drawn,
+	uint64_t *shown_us)
 {
 	int failed;
 
@@ -397,6 +400,8 @@ shell_render_status(
 	*shown = render->shown;
 	*width = render->shown_width;
 	*height = render->shown_height;
+	*drawn = render->shown_drawn;
+	*shown_us = render->shown_us;
 	failed = render->failed;
 
 	kl_mutex_unlock(&render->lock);
@@ -815,6 +820,8 @@ render_gpu(
 	render->shown++;
 	render->shown_width = present->extent.width;
 	render->shown_height = present->extent.height;
+	render->shown_drawn = browser_view_drawn_scroll_y(render->view);
+	render->shown_us = kl_clock_us();
 
 	kl_mutex_unlock(&render->lock);
 	render_tell(render);
@@ -943,6 +950,10 @@ render_cpu(
 		fprintf(stderr, "browser: cannot draw a frame: %s\n", strerror(error));
 		return 1;
 	}
+
+	/* The scroll the frame was drawn at, and when, for the FRAME line. */
+	frame->drawn = browser_view_drawn_scroll_y(render->view);
+	frame->drawn_us = kl_clock_us();
 
 	/* The video's layers this frame drew, which the window's thread places as it shows the frame. */
 	if (render->video != NULL) {
