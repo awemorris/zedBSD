@@ -219,6 +219,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/view/authenticate.c \
 	$(LIBBROWSER_DIR)/view/stats.c \
 	$(LIBBROWSER_DIR)/view/video.c \
+	$(LIBBROWSER_DIR)/view/presenter.c \
 	$(LIBBROWSER_DIR)/view/style.c \
 	$(LIBBROWSER_DIR)/image/decode.c \
 	$(LIBBROWSER_DIR)/image/jpeg.c \

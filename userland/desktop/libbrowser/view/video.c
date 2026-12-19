@@ -31,6 +31,7 @@
  */
 
 #include "view/video.h"
+#include "base/os-time.h"
 #include "base/thread.h"
 
 #include "userland/desktop/libmedia/media.h"
@@ -43,6 +44,9 @@
 
 /* The most layers the board keeps at once (a video that has a picture, or is still shown, and has not ended). */
 #define VIDEO_LAYERS		8U
+
+/* How long a take may wait for its due time at most, so that a table without a due time is looked at again now and then (milliseconds). */
+#define VIDEO_SOURCE_WAIT_MS	1000U
 
 /* The most pictures one call lets go of after it drops its lock (a layer's two, for each layer). */
 #define VIDEO_GARBAGE		(VIDEO_LAYERS * 2U + 2U)
@@ -85,6 +89,25 @@ struct video_layer {
 };
 
 /*
+ * One engine of the presenter's table: what the page registered it with, the
+ * time (monotonic nanoseconds) its next picture is due at, whether it has
+ * one (a picture or a wake is awaited otherwise), whether the presenter
+ * is taking from it now, and whether the page is removing it (it is not
+ * claimed again, so that the removal gets its turn).
+ */
+struct video_source {
+	struct media_engine *engine;
+	uint32_t layer;
+	int route;
+	int width;
+	int height;
+	uint64_t due_ns;
+	int due_valid;
+	int busy;
+	int removing;
+};
+
+/*
  * The pictures a call has let go of while it held the lock, released when
  * the lock is let go (a release can free the engine's picture).
  */
@@ -94,7 +117,7 @@ struct video_garbage {
 };
 
 /*
- * A view's board.  The layers and the first fields are guarded by lock;
+ * A view's board.  The layers, the presenter's table and the first fields are guarded by lock;
  * the drawing thread's own (scene_serial, ready, holes, hole_count and
  * holes_valid) only by being the drawing thread.  The counters are changed
  * atomically.
@@ -116,6 +139,12 @@ struct view_video {
 	size_t hole_count;
 	int holes_valid;
 	struct view_video_counts counts;
+	struct video_source sources[VIEW_VIDEO_SOURCES];
+	size_t source_count;
+	int source_kick;
+	int source_ended;
+	struct wb_cond source_wake;
+	struct wb_cond source_idle;
 };
 
 static struct video_layer *video_find(struct view_video *video, uint32_t id);
@@ -125,6 +154,7 @@ static void video_discard(struct video_garbage *garbage, struct browser_video_pi
 static void video_empty(struct video_garbage *garbage);
 static void video_call_wake(struct view_video *video);
 static void video_set_last(struct video_layer *layer, struct browser_video_picture *picture, struct video_garbage *garbage);
+static struct video_source *video_source_find(struct view_video *video, struct media_engine *engine);
 
 /*
  * Makes the board of a view, with no layer and no caps.
@@ -142,13 +172,23 @@ view_video_create(
 	if (made == NULL)
 		return ENOMEM;
 	error = wb_mutex_init(&made->lock);
+	if (error == 0)
+		error = wb_cond_init(&made->source_wake);
+	if (error == 0)
+		error = wb_cond_init(&made->source_idle);
 	if (error != 0) {
+		wb_cond_destroy(&made->source_idle);
+		wb_cond_destroy(&made->source_wake);
+		wb_mutex_destroy(&made->lock);
 		free(made);
 		return error;
 	}
 
 	/* The first layer is number 1: 0 is no layer. */
 	made->next_id = 1U;
+
+	/* No presenter runs yet: no engine is registered until one starts (view_presenter_start). */
+	made->source_ended = 1;
 
 	/* Succeeded: the board. */
 	*video = made;
@@ -182,6 +222,8 @@ view_video_destroy(
 	video_empty(&garbage);
 
 	/* The board. */
+	wb_cond_destroy(&video->source_idle);
+	wb_cond_destroy(&video->source_wake);
 	wb_mutex_destroy(&video->lock);
 	free(video);
 }
@@ -409,6 +451,10 @@ view_video_count(
 		__atomic_fetch_add(&video->counts.demotions, 1, __ATOMIC_RELAXED);
 	else if (what == VIEW_VIDEO_COUNT_REFUSED)
 		__atomic_fetch_add(&video->counts.refused, 1, __ATOMIC_RELAXED);
+	else if (what == VIEW_VIDEO_COUNT_PRESENTED)
+		__atomic_fetch_add(&video->counts.presented, 1, __ATOMIC_RELAXED);
+	else if (what == VIEW_VIDEO_COUNT_UNWANTED)
+		__atomic_fetch_add(&video->counts.unwanted, 1, __ATOMIC_RELAXED);
 }
 
 /*
@@ -429,6 +475,275 @@ view_video_counts(
 	counts->gpu_hold = __atomic_load_n(&video->counts.gpu_hold, __ATOMIC_RELAXED);
 	counts->gpu_waits = __atomic_load_n(&video->counts.gpu_waits, __ATOMIC_RELAXED);
 	counts->gpu_readback = __atomic_load_n(&video->counts.gpu_readback, __ATOMIC_RELAXED);
+	counts->presented = __atomic_load_n(&video->counts.presented, __ATOMIC_RELAXED);
+	counts->unwanted = __atomic_load_n(&video->counts.unwanted, __ATOMIC_RELAXED);
+}
+
+/*
+ * Registers an engine with the presenter: the layer its pictures go to, the
+ * route and the size they are wanted at.  Its first picture is looked for
+ * at once.  Returns 0, EEXIST for an engine that is registered already,
+ * ENOSPC for a full table, or ENOTSUP when no presenter runs on the board
+ * (the page then takes the pictures itself).
+ */
+int
+view_video_source_add(
+	struct view_video *video,
+	struct media_engine *engine,
+	uint32_t layer,
+	int route,
+	int width,
+	int height)
+{
+	struct video_source *source;
+	int error;
+
+	/* One entry for an engine. */
+	wb_mutex_lock(&video->lock);
+
+	error = 0;
+	if (video->source_ended) {
+		error = ENOTSUP;
+	} else if (video_source_find(video, engine) != NULL) {
+		error = EEXIST;
+	} else if (video->source_count >= VIEW_VIDEO_SOURCES) {
+		error = ENOSPC;
+	} else {
+		source = &video->sources[video->source_count++];
+		memset(source, 0, sizeof(*source));
+		source->engine = engine;
+		source->layer = layer;
+		source->route = route;
+		source->width = width;
+		source->height = height;
+		source->due_ns = 0U;
+		source->due_valid = 1;
+
+		/* The presenter looks at the new entry. */
+		wb_cond_signal(&video->source_wake);
+	}
+
+	wb_mutex_unlock(&video->lock);
+	return error;
+}
+
+/*
+ * Changes the route and the wanted size of a registered engine, from the
+ * next take on.  Returns 0, or ENOENT for an engine that is not registered.
+ */
+int
+view_video_source_update(
+	struct view_video *video,
+	struct media_engine *engine,
+	int route,
+	int width,
+	int height)
+{
+	struct video_source *source;
+	int error;
+
+	/* The entry. */
+	wb_mutex_lock(&video->lock);
+
+	error = ENOENT;
+	source = video_source_find(video, engine);
+	if (source != NULL) {
+		source->route = route;
+		source->width = width;
+		source->height = height;
+		error = 0;
+	}
+
+	wb_mutex_unlock(&video->lock);
+	return error;
+}
+
+/*
+ * Takes an engine out of the presenter's table.  When the presenter is
+ * taking from it or posting what it took, this waits for that to end, so
+ * that nothing of the engine is used after the call returns.  An engine
+ * that is not registered is passed over.
+ */
+void
+view_video_source_remove(
+	struct view_video *video,
+	struct media_engine *engine)
+{
+	struct video_source *source;
+	size_t index;
+
+	/* The take under way ends first (and none follows it). */
+	wb_mutex_lock(&video->lock);
+
+	source = video_source_find(video, engine);
+	if (source != NULL)
+		source->removing = 1;
+	while (source != NULL && source->busy) {
+		wb_cond_wait(&video->source_idle, &video->lock);
+		source = video_source_find(video, engine);
+	}
+
+	/* The entry goes; the ones after it move up. */
+	if (source != NULL) {
+		index = (size_t)(source - video->sources);
+		memmove(&video->sources[index], &video->sources[index + 1U], (video->source_count - index - 1U) * sizeof(video->sources[0]));
+		video->source_count--;
+	}
+
+	wb_mutex_unlock(&video->lock);
+}
+
+/*
+ * An engine's wake (the function the engine is opened with, the board its
+ * context): something changed or a picture came, so the presenter looks at
+ * every registered engine at once.  Any thread; it takes the board's lock
+ * for no longer than a flag.
+ */
+void
+view_video_source_wake(
+	void *context)
+{
+	struct view_video *video;
+
+	/* The mark, and the presenter wakes. */
+	video = context;
+	wb_mutex_lock(&video->lock);
+
+	video->source_kick = 1;
+	wb_cond_signal(&video->source_wake);
+
+	wb_mutex_unlock(&video->lock);
+}
+
+/*
+ * The presenter's wait: gives the engine whose picture is due first and
+ * marks it as being taken from, waiting until one is due.  Returns 1 with
+ * the engine's registration, or 0 once the presenter is ended.
+ */
+int
+view_video_source_claim(
+	struct view_video *video,
+	struct view_video_work *work)
+{
+	struct video_source *source;
+	struct video_source *found;
+	uint64_t now;
+	uint64_t soonest;
+	uint64_t wait_ms;
+	size_t index;
+	int waiting;
+
+	wb_mutex_lock(&video->lock);
+
+	for (;;) {
+		/* The end. */
+		if (video->source_ended) {
+			wb_mutex_unlock(&video->lock);
+			return 0;
+		}
+
+		/* A wake: every engine is looked at now. */
+		if (video->source_kick) {
+			video->source_kick = 0;
+			for (index = 0; index < video->source_count; index++) {
+				video->sources[index].due_ns = 0U;
+				video->sources[index].due_valid = 1;
+			}
+		}
+
+		/* The engine due first (the earliest due time of those not being taken from). */
+		now = wb_os_monotonic_ns();
+		found = NULL;
+		soonest = 0U;
+		waiting = 0;
+		for (index = 0; index < video->source_count; index++) {
+			source = &video->sources[index];
+			if (source->busy || source->removing || !source->due_valid)
+				continue;
+			if (!waiting || source->due_ns < soonest) {
+				soonest = source->due_ns;
+				waiting = 1;
+				found = source;
+			}
+		}
+
+		/* One is due: it is the presenter's now. */
+		if (found != NULL && found->due_ns <= now) {
+			found->busy = 1;
+			work->engine = found->engine;
+			work->layer = found->layer;
+			work->route = found->route;
+			work->width = found->width;
+			work->height = found->height;
+			wb_mutex_unlock(&video->lock);
+			return 1;
+		}
+
+		/* Waits for the earliest due time (rounded up to a millisecond), a wake or a change of the table. */
+		wait_ms = VIDEO_SOURCE_WAIT_MS;
+		if (found != NULL) {
+			wait_ms = (soonest - now + 999999U) / 1000000U;
+			if (wait_ms > VIDEO_SOURCE_WAIT_MS)
+				wait_ms = VIDEO_SOURCE_WAIT_MS;
+		}
+		(void)wb_cond_wait_for(&video->source_wake, &video->lock, (uint32_t)wait_ms);
+	}
+}
+
+/*
+ * The presenter gives an engine back after a take: taken is 1 when a
+ * picture was taken (the engine is looked at again at once, for the one
+ * after it), otherwise next is the time in seconds until its next picture
+ * is due (negative: none waits, a wake is awaited).
+ */
+void
+view_video_source_done(
+	struct view_video *video,
+	struct media_engine *engine,
+	int taken,
+	double next)
+{
+	struct video_source *source;
+	uint64_t now;
+
+	/* The entry (still there: a removal waits for this). */
+	now = wb_os_monotonic_ns();
+	wb_mutex_lock(&video->lock);
+
+	source = video_source_find(video, engine);
+	if (source != NULL) {
+		source->busy = 0;
+		if (taken) {
+			source->due_ns = now;
+			source->due_valid = 1;
+		} else if (next >= 0.0) {
+			source->due_ns = now + (uint64_t)(next * 1000000000.0);
+			source->due_valid = 1;
+		} else {
+			source->due_valid = 0;
+		}
+	}
+	wb_cond_broadcast(&video->source_idle);
+
+	wb_mutex_unlock(&video->lock);
+}
+
+/*
+ * Ends the presenter's waiting (1: view_video_source_claim returns 0) or
+ * lets it wait again (0).
+ */
+void
+view_video_source_end(
+	struct view_video *video,
+	int ended)
+{
+	/* The mark, and the presenter wakes. */
+	wb_mutex_lock(&video->lock);
+
+	video->source_ended = ended;
+	wb_cond_broadcast(&video->source_wake);
+
+	wb_mutex_unlock(&video->lock);
 }
 
 /*
@@ -958,4 +1273,22 @@ video_set_last(
 	browser_video_picture_retain(picture);
 	video_discard(garbage, layer->last);
 	layer->last = picture;
+}
+
+/* Finds an engine's entry of the presenter's table (NULL when there is none); the board's lock is held. */
+static struct video_source *
+video_source_find(
+	struct view_video *video,
+	struct media_engine *engine)
+{
+	size_t index;
+
+	/* Each entry. */
+	for (index = 0; index < video->source_count; index++) {
+		if (video->sources[index].engine == engine)
+			return &video->sources[index];
+	}
+
+	/* Not registered. */
+	return NULL;
 }
