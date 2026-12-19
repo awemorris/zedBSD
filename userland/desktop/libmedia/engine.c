@@ -114,6 +114,9 @@
 #define ENGINE_WAIT_VIDEO	2	/* a feed has no picture to go on with */
 #define ENGINE_WAIT_SEEK	3	/* a feed has not the time sought yet */
 
+/* How far past its time a picture is taken to be counted late (ms; media_counters). */
+#define ENGINE_LATE_COUNT_MS	100
+
 /* The rate of the inner sink (frames a second; the clock's reckoning does not depend on it). */
 #define ENGINE_INNER_RATE	48000U
 
@@ -322,6 +325,9 @@ struct media_engine {
 	uint64_t dropped;
 	uint64_t taken;
 
+	/* When the wait now counted began (ns of the monotonic clock), 0 when none is. */
+	uint64_t wait_began_ns;
+
 	/*
 	 * The diagnostic line of MEDIA_AV_TRACE: whether it is on, when it was last written (ns), and what the
 	 * pictures taken since then were late by (ms): how many, their sum, the least and the most.
@@ -337,6 +343,16 @@ struct media_engine {
 /* The library's log: the caller's function and its context (media_set_log). */
 static void (*engine_log_function)(void *context, const char *line);
 static void *engine_log_context;
+
+/*
+ * The counters of every engine of the process (media_counters).  They are
+ * 32 bits wide so that their atomic additions are lock-free on every
+ * platform, and are read without a lock.
+ */
+static uint32_t engine_count_late;
+static uint32_t engine_count_wait_sound;
+static uint32_t engine_count_wait_video;
+static uint32_t engine_count_wait_ms;
 
 /*
  * Silence, which fills a gap between two pieces of sound.  It is never
@@ -374,6 +390,8 @@ static int engine_pick(struct media_engine *engine, struct media_frame **frame, 
 static void engine_gpu_note(struct media_engine *engine, const struct media_frame *picture);
 static int engine_fail_decoder(struct media_engine *engine, int problem);
 static void engine_feed_settle(struct media_engine *engine);
+static void engine_wait_note_begin(struct media_engine *engine, int reason);
+static void engine_wait_note_end(struct media_engine *engine);
 static int engine_wait_begin(struct media_engine *engine);
 static void engine_wait_end(struct media_engine *engine);
 static int engine_sound_handoff(struct media_engine *engine, int remaining, double *clock);
@@ -696,6 +714,7 @@ media_engine_play(
 	}
 	engine_anchor(engine);
 	engine->state = MEDIA_PLAYING;
+	engine_wait_note_end(engine);
 	engine->waiting = 0;
 	engine_sink_start(engine);
 	position = (long long)(engine->clock_time * 1000.0);
@@ -729,6 +748,7 @@ media_engine_pause(
 	engine_sink_stop(engine);
 	engine_anchor(engine);
 	engine->state = MEDIA_PAUSED;
+	engine_wait_note_end(engine);
 	engine->waiting = 0;
 	position = (long long)(engine->clock_time * 1000.0);
 	media_os_mutex_unlock(&engine->lock);
@@ -912,6 +932,11 @@ media_engine_close(
 			media_os_thread_join(&engine->thread);
 	}
 
+	/* A wait that goes on is counted up to now. */
+	media_os_mutex_lock(&engine->lock);
+	engine_wait_note_end(engine);
+	media_os_mutex_unlock(&engine->lock);
+
 	/* What the caller held, and the pictures waiting. */
 	media_frame_free(&engine->shown);
 	media_scaler_free(engine->scaler);
@@ -996,6 +1021,9 @@ engine_pick(
 
 	/* A new one is counted, and its size is the picture's size from now on; the thread may decode on. */
 	if (taken != NULL) {
+		/* One taken more than ENGINE_LATE_COUNT_MS past its time is counted late. */
+		if ((clock - taken_time) * 1000.0 > (double)ENGINE_LATE_COUNT_MS)
+			(void)__atomic_fetch_add(&engine_count_late, 1U, __ATOMIC_RELAXED);
 		engine->taken++;
 		if (mark)
 			engine->took = 1;
@@ -2411,6 +2439,7 @@ engine_fail_decoder(
 	if (problem >= MEDIA_PROBLEM_MISSING)
 		engine->problem = problem;
 	engine->state = MEDIA_FAILED;
+	engine_wait_note_end(engine);
 	engine->waiting = 0;
 	engine->wait_reason = ENGINE_WAIT_NONE;
 
@@ -2501,6 +2530,61 @@ engine_feed_settle(
 }
 
 /*
+ * Counts a wait that begins for sound or for picture, and notes when it
+ * began (the wait of a seek is not counted).  Called with the lock held.
+ */
+static void
+engine_wait_note_begin(
+	struct media_engine *engine,
+	int reason)
+{
+	/* A wait for a seek is the seek's. */
+	if (reason == ENGINE_WAIT_VIDEO)
+		(void)__atomic_fetch_add(&engine_count_wait_video, 1U, __ATOMIC_RELAXED);
+	else if (reason == ENGINE_WAIT_SOUND)
+		(void)__atomic_fetch_add(&engine_count_wait_sound, 1U, __ATOMIC_RELAXED);
+	else
+		return;
+	engine->wait_began_ns = media_os_clock_ns();
+}
+
+/*
+ * Adds the time of the wait that began (counted by engine_wait_note_begin)
+ * to the total, in milliseconds.  Does nothing when no such wait runs.
+ * Called with the lock held, before the wait is cleared.
+ */
+static void
+engine_wait_note_end(
+	struct media_engine *engine)
+{
+	uint64_t now;
+
+	/* No counted wait runs. */
+	if (engine->wait_began_ns == 0U)
+		return;
+
+	/* Its time, from its beginning to now. */
+	now = media_os_clock_ns();
+	if (now > engine->wait_began_ns)
+		(void)__atomic_fetch_add(&engine_count_wait_ms, (uint32_t)((now - engine->wait_began_ns) / 1000000ULL), __ATOMIC_RELAXED);
+	engine->wait_began_ns = 0U;
+}
+
+/*
+ * Reads the counters of every engine of the process (media.h).
+ */
+void
+media_counters(
+	struct media_counters *counters)
+{
+	/* Each counter at this moment. */
+	counters->late = __atomic_load_n(&engine_count_late, __ATOMIC_RELAXED);
+	counters->wait_sound = __atomic_load_n(&engine_count_wait_sound, __ATOMIC_RELAXED);
+	counters->wait_video = __atomic_load_n(&engine_count_wait_video, __ATOMIC_RELAXED);
+	counters->wait_ms = __atomic_load_n(&engine_count_wait_ms, __ATOMIC_RELAXED);
+}
+
+/*
  * Begins a wait if the playing engine has run through what the feed holds:
  * the picture the feed has no more of (nothing is left to decode or show
  * and the clock reached the end of the last picture), or the sound the feed
@@ -2544,6 +2628,7 @@ engine_wait_begin(
 	engine_sink_stop(engine);
 	engine->waiting = 1;
 	engine->wait_reason = reason;
+	engine_wait_note_begin(engine, reason);
 
 	/* Succeeded: the engine waits. */
 	return 1;
@@ -2559,6 +2644,7 @@ engine_wait_end(
 	struct media_engine *engine)
 {
 	/* The frames heard now are the anchor's (the sink held, so none came meanwhile). */
+	engine_wait_note_end(engine);
 	engine->waiting = 0;
 	engine->wait_reason = ENGINE_WAIT_NONE;
 	engine->clock_frames = engine->sink.heard(engine->sink.context);
@@ -2660,6 +2746,7 @@ engine_seek_ask(
 	engine->seek_to = seconds;
 	engine->seek_serial++;
 	engine->clock_time = seconds;
+	engine_wait_note_end(engine);
 	engine->waiting = 0;
 	engine->wait_reason = ENGINE_WAIT_NONE;
 	if (engine->state == MEDIA_ENDED)
@@ -2806,6 +2893,7 @@ engine_finish(
 				clock = engine_clock(engine);
 				engine->clock_time = clock;
 				engine->state = MEDIA_ENDED;
+				engine_wait_note_end(engine);
 				engine->waiting = 0;
 				engine_sink_stop(engine);
 				ended = 1;
@@ -3643,6 +3731,7 @@ engine_sound_put(
 		if (ahead < limit) {
 			media_os_mutex_lock(&engine->lock);
 			if (engine->waiting && !engine->feed_mode) {
+				engine_wait_note_end(engine);
 				engine->waiting = 0;
 				engine->clock_frames = engine->sink.heard(engine->sink.context);
 			}
@@ -3761,6 +3850,7 @@ engine_seek(
 	engine->sink.flush(engine->sink.context);
 	engine->written = 0U;
 	engine->sound_ended = 0;
+	engine_wait_note_end(engine);
 	engine->waiting = 0;
 	engine->wait_reason = ENGINE_WAIT_NONE;
 	engine->clock_time = seconds;
@@ -3793,6 +3883,7 @@ engine_fail(
 	engine->error = error;
 	engine->problem = 0;
 	engine->state = MEDIA_FAILED;
+	engine_wait_note_end(engine);
 	engine->waiting = 0;
 	engine->wait_reason = ENGINE_WAIT_NONE;
 
@@ -3883,6 +3974,7 @@ engine_waiting_check(
 		return;
 	engine_anchor(engine);
 	engine->waiting = 1;
+	engine_wait_note_begin(engine, ENGINE_WAIT_SOUND);
 }
 
 /* Has the sink the clock follows play what it is written (called with the lock held). */
@@ -3930,6 +4022,7 @@ engine_use_inner(
 	/* The inner sink, emptied, is the sink now, and its frames count from 0. */
 	engine->sink = engine->inner;
 	engine->sink_inner = 1;
+	engine_wait_note_end(engine);
 	engine->waiting = 0;
 	engine->sink.flush(engine->sink.context);
 	engine->clock_time = clock;

@@ -86,11 +86,12 @@ enum wb_stat {
 	WB_STAT_LAYOUT_BOXES_WRITABLE_COUNT,
 	WB_STAT_LAYOUT_STYLES_OWNED_COUNT,
 	WB_STAT_LAYOUT_STYLES_LATE_COUNT,
+	WB_STAT_MSE_APPEND_COUNT,
 	WB_STAT_COUNT
 };
 
-/* The most items wb_stats_items writes: two per memory kind, the total's two, the heap's, and one per counter. */
-#define WB_STATS_ITEMS	(2 * WB_MEMORY_KINDS + 3 + WB_STAT_COUNT)
+/* The most items wb_stats_items writes: two per memory kind, the total's two, the heap's, mse.ahead.ms, and one per counter. */
+#define WB_STATS_ITEMS	(2 * WB_MEMORY_KINDS + 4 + WB_STAT_COUNT)
 
 /* One counter as it is reported: its name (a static string) and its value. */
 struct wb_stats_item {
@@ -119,9 +120,21 @@ void wb_stats_max(enum wb_stat stat, int64_t value);
 int64_t wb_stats_get(enum wb_stat stat);
 
 /*
+ * Notes how far a media source's buffer reaches ahead of its element's
+ * position: end_ms is the end of the frames appended last, position_ms the
+ * position at this moment, and rate_milli the rate of playing in thousandths
+ * while the element plays (0 while it stands).  The item mse.ahead.ms is the
+ * end less the position carried forward by the clock to the time it is read,
+ * so it goes on moving while the script thread is busy.  The latest note of
+ * any media source stands.
+ */
+void wb_stats_mse_note(int64_t end_ms, int64_t position_ms, int64_t rate_milli);
+
+/*
  * Writes the process's items into items (room for count): each memory
  * kind and its peak, the total and its peak, the process's heap in use when
- * the system tells it (wb_os_heap_in_use), then every counter whose value
+ * the system tells it (wb_os_heap_in_use), mse.ahead.ms once a media source
+ * was noted, then every counter whose value
  * is not zero (a zero counter is left out, except the memory items).
  * Returns how many were written (at most count).
  */

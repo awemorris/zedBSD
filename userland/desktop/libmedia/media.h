@@ -231,6 +231,24 @@ struct media_feed {
 	int (*seek)(void *context, int64_t time_us, int64_t *start_us);
 };
 
+/*
+ * Diagnostic counters of every engine of the process, since it began (they
+ * are read without a lock, from any thread, and may be a moment apart):
+ * late, the pictures taken more than 100 ms after their time; wait_sound
+ * and wait_video, the waits that began for want of sound and of picture
+ * (a seek's wait is not counted); wait_ms, the time of those waits from
+ * their beginning to their end (a wait that goes on is added when it ends).
+ * The counters are 32 bits wide and wrap.
+ */
+struct media_counters {
+	uint64_t late;
+	uint64_t wait_sound;
+	uint64_t wait_video;
+	uint64_t wait_ms;
+};
+
+void media_counters(struct media_counters *counters);
+
 /* The log: a line of the library's (without its end) goes to the caller's function, or nowhere. */
 void media_set_log(void (*log)(void *context, const char *line), void *context);
 

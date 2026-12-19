@@ -675,7 +675,7 @@ void browser_video_picture_release(struct browser_video_picture *picture);
  * reached yet, a count the system has no way to read) is left out rather
  * than given as zero.  Items of the engine (names starting "mem.", "js.",
  * "net.", "gpu.", "font.", "image.", "style.", "layout.", "list.",
- * "intern.") count for the whole process, every view included; the
+ * "intern.", "mse.", "media.", and "video.present.late.count") count for the whole process, every view included; the
  * others are the view's.  The items fit in BROWSER_STATS_MAX; scripts
  * lists the scripts whose first run took longest, longest first.
  *

@@ -112,7 +112,8 @@ static const char *const stats_names[] = {
 	"layout.boxes.text.count",
 	"layout.boxes.writable.count",
 	"layout.styles.owned.count",
-	"layout.styles.late.count"
+	"layout.styles.late.count",
+	"mse.append.count"
 };
 
 _Static_assert(sizeof(stats_names) / sizeof(stats_names[0]) == WB_STAT_COUNT, "every counter has a name, in the order of enum wb_stat");
@@ -133,6 +134,12 @@ static int64_t stats_total_peak;
 
 /* The counters, gauges and longest times, indexed by enum wb_stat. */
 static int64_t stats_counters[WB_STAT_COUNT];
+
+/* The latest note of a media source's buffer (wb_stats_mse_note): its end and the position (ms), when they were noted (us, 0 for none) and the rate (thousandths, 0 standing). */
+static int64_t stats_mse_end_ms;
+static int64_t stats_mse_position_ms;
+static int64_t stats_mse_at_us;
+static int64_t stats_mse_rate_milli;
 
 static int64_t stats_add_floor(int64_t *slot, int64_t delta);
 static void stats_raise(int64_t *slot, int64_t value);
@@ -230,9 +237,25 @@ wb_stats_get(
 }
 
 /*
+ * Notes a media source's buffer against its element's position.
+ */
+void
+wb_stats_mse_note(
+	int64_t end_ms,
+	int64_t position_ms,
+	int64_t rate_milli)
+{
+	/* The values, then the time they were noted at (which marks them as there). */
+	__atomic_store_n(&stats_mse_end_ms, end_ms, __ATOMIC_RELAXED);
+	__atomic_store_n(&stats_mse_position_ms, position_ms, __ATOMIC_RELAXED);
+	__atomic_store_n(&stats_mse_rate_milli, rate_milli, __ATOMIC_RELAXED);
+	__atomic_store_n(&stats_mse_at_us, wb_stats_now_us(), __ATOMIC_RELEASE);
+}
+
+/*
  * Writes the process's items: the memory kinds with their peaks, the total,
- * the allocator's heap when the system tells it, and the counters that are
- * not zero.
+ * the allocator's heap when the system tells it, how far a media source is
+ * ahead, and the counters that are not zero.
  */
 size_t
 wb_stats_items(
@@ -243,6 +266,7 @@ wb_stats_items(
 	size_t heap;
 	size_t index;
 	int64_t value;
+	int64_t noted;
 	int error;
 
 	/* Nothing fits in no room. */
@@ -282,6 +306,19 @@ wb_stats_items(
 			return written;
 		items[written].name = "mem.heap.bytes";
 		items[written].value = (int64_t)heap;
+		written++;
+	}
+
+	/* How far the media source's frames reach ahead of the position, carried to this moment. */
+	noted = __atomic_load_n(&stats_mse_at_us, __ATOMIC_ACQUIRE);
+	if (noted != 0) {
+		/* Stops at the room's end. */
+		if (written + 1U > count)
+			return written;
+		value = __atomic_load_n(&stats_mse_position_ms, __ATOMIC_RELAXED);
+		value += (wb_stats_now_us() - noted) / 1000 * __atomic_load_n(&stats_mse_rate_milli, __ATOMIC_RELAXED) / 1000;
+		items[written].name = "mse.ahead.ms";
+		items[written].value = __atomic_load_n(&stats_mse_end_ms, __ATOMIC_RELAXED) - value;
 		written++;
 	}
 
