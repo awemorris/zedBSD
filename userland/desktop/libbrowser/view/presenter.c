@@ -1,0 +1,156 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The presenter thread of a view of its own threads (view/presenter.h): its
+ * loop and what it does with a picture it took.
+ *
+ * The loop claims, from the board's table, the engine whose next picture is
+ * due first (waiting for its due time, or for an engine's wake), takes the
+ * picture the engine has for now (media_engine_take: the latest whose time
+ * has come), hands it on by the engine's route, and gives the engine back
+ * with the time its next picture is due.
+ */
+
+#include "view/presenter.h"
+#include "base/thread.h"
+
+#include "userland/desktop/libmedia/media.h"
+
+#include <errno.h>
+#include <stdlib.h>
+
+/* The stack of the presenter thread: a take, a wrapping of a picture and a post. */
+#define PRESENTER_STACK		(512U * 1024U)
+
+/*
+ * The presenter thread of one board: the thread and the board it serves.
+ * Made by view_presenter_start and ended by view_presenter_stop.
+ */
+struct view_presenter {
+	struct wb_thread thread;
+	struct view_video *video;
+};
+
+static void presenter_run(void *argument);
+static void presenter_deliver(struct view_video *video, const struct view_video_work *work, struct media_frame *frame);
+
+/*
+ * Starts the presenter thread of a board; reports 0 with *presenter,
+ * ENOMEM, or the thread's error (ENOTSUP when the program gave no threads).
+ */
+int
+view_presenter_start(
+	struct view_video *video,
+	struct view_presenter **presenter)
+{
+	struct view_presenter *made;
+	int error;
+
+	/* The record. */
+	*presenter = NULL;
+	made = calloc(1, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+	made->video = video;
+
+	/* The board waits for engines again, the thread starts. */
+	view_video_source_end(video, 0);
+	error = wb_thread_start("browser-present", PRESENTER_STACK, presenter_run, made, &made->thread);
+	if (error != 0) {
+		free(made);
+		return error;
+	}
+
+	/* Succeeded: the engines registered are taken from. */
+	*presenter = made;
+	return 0;
+}
+
+/*
+ * Ends the presenter thread: a take under way is finished first, then the
+ * thread ends and is joined.  The engines still registered stay in the
+ * table, and nothing is taken from them any more.
+ */
+void
+view_presenter_stop(
+	struct view_presenter *presenter)
+{
+	/* A presenter that never started has nothing to end. */
+	if (presenter == NULL)
+		return;
+
+	/* The thread leaves its wait, then goes. */
+	view_video_source_end(presenter->video, 1);
+	wb_thread_join(&presenter->thread);
+	free(presenter);
+}
+
+/*
+ * The presenter thread's loop: claim an engine, take its picture, hand it
+ * on, give the engine back; until the board ends it.
+ */
+static void
+presenter_run(
+	void *argument)
+{
+	struct view_presenter *presenter;
+	struct view_video_work work;
+	struct media_frame *frame;
+	double next;
+	int taken;
+
+	/* Each engine whose picture is due. */
+	presenter = argument;
+	while (view_video_source_claim(presenter->video, &work)) {
+		/* The picture whose time has come, when there is one. */
+		frame = NULL;
+		next = -1.0;
+		taken = media_engine_take(work.engine, &frame, &next);
+
+		/* It goes on by the route. */
+		if (taken > 0 && frame != NULL)
+			presenter_deliver(presenter->video, &work, frame);
+
+		/* The engine is the page's again (a removal may be waiting), with when to look at it next. */
+		view_video_source_done(presenter->video, work.engine, taken > 0 && frame != NULL, next);
+	}
+}
+
+/*
+ * Hands a picture the presenter took on, by the engine's route.  A picture
+ * the GPU holds on the layer route is posted to the layer; one that cannot
+ * be shown there is given back and counted as refused.  A picture on a
+ * route that does not want it is given back and counted as unwanted: the
+ * CPU route has no place to put a picture yet.
+ */
+static void
+presenter_deliver(
+	struct view_video *video,
+	const struct view_video_work *work,
+	struct media_frame *frame)
+{
+	struct media_gpu_picture described;
+	struct browser_video_picture *picture;
+
+	/* Only a picture the GPU holds goes to the layer. */
+	if (work->route == VIEW_VIDEO_ROUTE_LAYER && media_frame_gpu(frame, &described) == 0) {
+		picture = view_video_picture_new(frame);
+		if (picture == NULL) {
+			media_frame_free(&frame);
+			view_video_count(video, VIEW_VIDEO_COUNT_REFUSED);
+			return;
+		}
+		view_video_post(video, work->layer, picture);
+		view_video_count(video, VIEW_VIDEO_COUNT_PRESENTED);
+		return;
+	}
+
+	/* Anything else has nowhere to go yet. */
+	media_frame_free(&frame);
+	view_video_count(video, VIEW_VIDEO_COUNT_UNWANTED);
+}

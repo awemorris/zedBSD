@@ -30,6 +30,7 @@
 #include "view/authenticate.h"
 #include "view/front.h"
 #include "view/frames.h"
+#include "view/presenter.h"
 #include "view/remote.h"
 #include "view/stats.h"
 #include "view/style.h"
@@ -205,7 +206,9 @@ struct front_note {
  * last committed frame), serial (the number of the last state), the
  * number of the last committed frame, the agent's running side and the
  * style thread the agent lends its heaps to (style, made and ended by the
- * script thread) and the threads of the page's iframes (frames, made
+ * script thread), the presenter thread that takes the pictures of the
+ * view's videos (presenter, made after the view and ended before it, by the
+ * script thread; NULL when it could not start) and the threads of the page's iframes (frames, made
  * before the view and ended after it, by the script thread; the agent is
  * held through them for every task) and the settle the program waits for
  * (settling, NULL when none) and what the inputs of the round wait for:
@@ -267,6 +270,7 @@ struct view_front {
 	struct view_draw draw;
 	uint64_t commit_serial;
 	struct view_style *style;
+	struct view_presenter *presenter;
 	struct view_frames *frames;
 	struct front_call *settling;
 	int64_t input_oldest_us;
@@ -1661,6 +1665,10 @@ front_run(
 		if (error == 0) {
 			view_attach_front(view, front);
 			front->view = view;
+
+			/* The presenter thread of the view's videos (a view whose presenter could not start has its pages take the pictures themselves). */
+			if (view_video_of(view) != NULL)
+				(void)view_presenter_start(view_video_of(view), &front->presenter);
 			view_frames_set_view(front->frames, view);
 			front_publish(front);
 		}
@@ -1692,6 +1700,10 @@ front_run(
 	vm_agent_set_unit_hook(&front->agent, front_unit_noted, front);
 	front_loop(front);
 	vm_agent_set_unit_hook(&front->agent, NULL, NULL);
+
+	/* The presenter ends before the view's pages and board go. */
+	view_presenter_stop(front->presenter);
+	front->presenter = NULL;
 	view_frames_enter(front->frames);
 	browser_view_destroy(view);
 	view_frames_leave(front->frames);
