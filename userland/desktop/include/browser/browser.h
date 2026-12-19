@@ -466,11 +466,11 @@ struct browser_gpu_failure {
  * into the view.  The program's drawing thread draws the latest committed
  * frame (browser_view_render, _render_pixels), owns the view's GPU side
  * (browser_view_set_gpu, _release_targets) and tells of each present
- * (browser_view_presented), when the page's animation frames run.  In a
- * view of its own threads browser_view_settle, _dump and _draw_pixels are
- * the program's calls that wait for the view's thread (below), _prepare,
- * _draw, _record and _image_at report ENOTSUP, and browser_view_timeout
- * reports -1.
+ * (browser_view_presented), when the page's animation frames run and its
+ * next frame is committed.  In a view of its own threads
+ * browser_view_settle, _dump and _draw_pixels are the program's calls
+ * that wait for the view's thread (below), _prepare, _draw, _record and
+ * _image_at report ENOTSUP, and browser_view_timeout reports -1.
  */
 struct browser_view_options {
 	int version;
@@ -503,9 +503,12 @@ uint64_t browser_view_snapshot_serial(const struct browser_view *view);
 /*
  * The drawing thread's side of a view of its own threads.  The page
  * commits a frame (its display list, the scroll and the size it was laid
- * out at) after each round that changed it; nothing changes a committed
- * frame, so the drawing thread draws the latest while the page goes on
- * (a long script, a layout), at any size (what the frame leaves is its
+ * out at) after a round that changed it, when the drawing thread
+ * presented the frame committed before (or a short while passed without a
+ * present, or it never tells of presents); a new size, a new document, a
+ * settle and browser_view_draw_pixels commit at once.  Nothing changes a
+ * committed frame, so the drawing thread draws the latest while the page
+ * goes on (a long script, a layout), at any size (what the frame leaves is its
  * canvas color).
  *
  * browser_view_render_pixels draws the latest committed frame with the
@@ -838,6 +841,21 @@ int browser_view_prepare(struct browser_view *view);
 int browser_view_draw(struct browser_view *view, const struct browser_target *target, VkSemaphore wait, VkSemaphore signal);
 int browser_view_record(struct browser_view *view, const struct browser_target *target, VkCommandBuffer commands);
 void browser_view_gpu_failure(const struct browser_view *view, struct browser_gpu_failure *failure);
+
+/*
+ * Makes the view's renderer ready, on the GPU browser_view_set_gpu gave,
+ * for targets of a format (8-bit UNORM) left in a layout, before the first
+ * frame is drawn: its pipelines and its atlas are made now, so that the
+ * first drawing does not wait for them and a GPU that cannot draw is known
+ * before a window is shown.  A later target of another format or layout
+ * makes the renderer again at its drawing.  It may be called on any
+ * thread after browser_view_set_gpu, before or between the drawings
+ * (the view holds its drawing lock while it makes them).  Reports
+ * 0, ENODEV without a GPU, EINVAL for VK_FORMAT_UNDEFINED, or EIO when a
+ * Vulkan call failed (browser_view_gpu_failure says which).  The view's
+ * options and BROWSER_API_VERSION are unchanged (a call added).
+ */
+int browser_view_prepare_gpu(struct browser_view *view, VkFormat format, VkImageLayout new_layout);
 
 /*
  * An image of the page shown: its pixels, premultiplied 0xAARRGGBB

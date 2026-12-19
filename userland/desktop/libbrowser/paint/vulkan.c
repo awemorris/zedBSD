@@ -125,6 +125,7 @@ static int gpu_shelf(struct paint_gpu *gpu, uint32_t width, uint32_t height, uin
 static struct paint_gpu_slot *gpu_slot(struct paint_gpu *gpu, const uint8_t *bitmap);
 static int gpu_slots_grow(struct paint_gpu *gpu);
 static void gpu_atlas_reset(struct paint_gpu *gpu);
+static int gpu_atlas_empty(const struct paint_gpu *gpu);
 static void gpu_color(uint32_t color, float *out);
 static void gpu_record(struct paint_gpu *gpu, VkCommandBuffer commands, VkFramebuffer framebuffer, VkExtent2D extent, uint32_t canvas);
 static VkResult gpu_submit_commands(VkDevice device, VkQueue queue, VkCommandBuffer command, VkFence fence, VkSemaphore wait, VkSemaphore signal, const char **operation);
@@ -134,7 +135,9 @@ static VkResult offscreen_commands(struct paint_offscreen *offscreen);
 
 /*
  * Makes the renderer's objects on a device: the pass for a color format
- * that ends in a layout, the pipeline, the atlas and the buffers.
+ * that ends in a layout, the pipeline, the atlas and the buffers.  Every
+ * pipeline the renderer draws with is made here, so that
+ * browser_view_prepare_gpu makes them all before the first frame.
  */
 VkResult
 paint_gpu_open(
@@ -230,6 +233,7 @@ gpu_prepare(
 	VkExtent2D extent)
 {
 	int status;
+	int fresh;
 	VkResult error;
 
 	/* An atlas that filled up in the last frame, or whose glyphs were forgotten, starts over. */
@@ -237,7 +241,16 @@ gpu_prepare(
 		gpu_atlas_reset(gpu);
 
 	/* The frame's instances, with any new glyph copied into the atlas. */
+	fresh = gpu_atlas_empty(gpu);
 	status = gpu_stage(gpu, list, text, scroll_y, extent);
+
+	/* The atlas filled up with earlier frames' glyphs: it starts over, and the frame is staged again from an empty atlas. */
+	if (status == 0 && gpu->full && !fresh) {
+		gpu_atlas_reset(gpu);
+		status = gpu_stage(gpu, list, text, scroll_y, extent);
+	}
+
+	/* Still full: the frame alone needs more than the atlas; what did not fit is left out, and the next frame starts over. */
 	if (status != 0) {
 		gpu->operation = "staging the display list";
 		return VK_ERROR_OUT_OF_HOST_MEMORY;
@@ -1906,6 +1919,14 @@ gpu_atlas_reset(
 	gpu->shelf_height = 0U;
 	gpu->full = 0;
 	wb_stats_add(WB_STAT_GPU_ATLAS_RESETS_COUNT, 1);
+}
+
+/* Tells whether the atlas holds nothing: no glyph or image is placed. */
+static int
+gpu_atlas_empty(
+	const struct paint_gpu *gpu)
+{
+	return gpu->slot_count == 0 && gpu->images.count == 0 && gpu->shelf_x == 0U && gpu->shelf_y == 0U;
 }
 
 /* Converts a 0xAARRGGBB color to red, green, blue and alpha from 0 to 1. */

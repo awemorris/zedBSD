@@ -279,6 +279,8 @@ struct browser_view {
 	struct wb_mutex render_lock;
 	struct text_system render_text;
 	int render_text_open;
+	/* The generation of the text system whose glyphs the GPU's atlas holds now (0: none yet). */
+	uint64_t gpu_text_generation;
 	struct view_commit *drawn;
 	/* What the drawing of drawn resolved of its frames of other agents (kept with it). */
 	struct paint_drawing drawn_frames;
@@ -407,6 +409,7 @@ static void view_framebuffers_release(struct browser_view *view);
 static int view_render_gpu(struct browser_view *view, const struct browser_target *target, VkCommandBuffer commands, uint64_t *serial);
 static int view_render_cpu(struct browser_view *view, uint32_t *pixels, unsigned width, unsigned height, size_t stride);
 static int view_render_text(struct browser_view *view, struct text_bytes *const *faces, int *changed);
+static void view_gpu_glyphs(struct browser_view *view, const struct text_system *text);
 static void view_render_frames(struct browser_view *view, const struct paint_scene *scene, struct paint_drawing *drawing);
 static uint64_t view_route_at(struct browser_view *view, float x, float y, struct page_pointer *pointer);
 static int view_route_pointer(struct browser_view *view, float x, float y, const char *type, int button, uint32_t modifiers, float delta_x, float delta_y);
@@ -2339,6 +2342,36 @@ browser_view_set_gpu(
 }
 
 /*
+ * Makes the renderer ready for targets of a format left in a layout, before
+ * the first frame is drawn: the pipelines and the atlas are made now, and a
+ * GPU that cannot draw is known before a window is shown.
+ */
+int
+browser_view_prepare_gpu(
+	struct browser_view *view,
+	VkFormat format,
+	VkImageLayout new_layout)
+{
+	struct browser_target target;
+	int error;
+
+	/* A target has a format. */
+	if (format == VK_FORMAT_UNDEFINED)
+		return EINVAL;
+
+	/* The two things the renderer is made for; the rest of a target is not read. */
+	memset(&target, 0, sizeof(target));
+	target.format = format;
+	target.new_layout = new_layout;
+
+	/* The drawing's calls take turns (in a view of its own threads, the drawing thread's). */
+	wb_mutex_lock(&view->render_lock);
+	error = view_gpu_ready(view, &target);
+	wb_mutex_unlock(&view->render_lock);
+	return error;
+}
+
+/*
  * Forgets the framebuffers the view made for the caller's image views; the
  * caller calls it before it destroys those views, once the drawing into
  * them has finished.
@@ -2431,6 +2464,7 @@ browser_view_draw(
 	/* The drawing, submitted and waited for. */
 	extent.width = target->width;
 	extent.height = target->height;
+	view_gpu_glyphs(view, &view->page->text);
 	result = paint_gpu_draw(&view->gpu, &view->page->paint, &view->page->text, view_drawn_scroll(view), framebuffer, extent, wait, signal);
 	if (result != VK_SUCCESS) {
 		error = view_gpu_failed(view, view->gpu.operation, result);
@@ -2492,6 +2526,7 @@ browser_view_record(
 	/* The frame's instances and atlas, written by the host now. */
 	extent.width = target->width;
 	extent.height = target->height;
+	view_gpu_glyphs(view, &view->page->text);
 	result = paint_gpu_prepare(&view->gpu, &view->page->paint, &view->page->text, view_drawn_scroll(view), extent);
 	if (result != VK_SUCCESS) {
 		error = view_gpu_failed(view, view->gpu.operation, result);
@@ -2734,6 +2769,7 @@ view_render_gpu(
 	extent.width = target->width;
 	extent.height = target->height;
 	list = paint_drawing_list(scene, &drawing);
+	view_gpu_glyphs(view, &view->render_text);
 	result = paint_gpu_prepare(&view->gpu, list, &view->render_text, commit->scroll_y, extent);
 	if (result != VK_SUCCESS) {
 		paint_drawing_release(&drawing);
@@ -2852,11 +2888,19 @@ view_render_text(
 	int *changed)
 {
 	int replaced;
+	int trimmed;
 	int face;
 	int error;
 
-	/* The base faces, once. */
+	/* The glyphs drawn so far go when they hold too much; the GPU's atlas of them starts over too. */
 	*changed = 0;
+	if (view->render_text_open) {
+		trimmed = text_system_trim(&view->render_text, TEXT_GLYPH_CACHE_BYTES);
+		if (trimmed)
+			*changed = 1;
+	}
+
+	/* The base faces, once. */
 	if (!view->render_text_open) {
 		error = text_system_open_with(&view->render_text, &view->fonts, &view->companions);
 		if (error != 0)
@@ -2876,6 +2920,29 @@ view_render_text(
 
 	/* Succeeded: the faces are the scene's. */
 	return 0;
+}
+
+/*
+ * Makes the GPU's atlas hold only the glyphs of the text system it draws
+ * from now: when the system's generation is not the one the atlas was
+ * filled under (its glyphs were forgotten, or it is another system), the
+ * atlas starts over at the next frame.
+ */
+static void
+view_gpu_glyphs(
+	struct browser_view *view,
+	const struct text_system *text)
+{
+	/* The same glyphs as before: the atlas's places still hold. */
+	if (text->generation == view->gpu_text_generation)
+		return;
+
+	/* Others: the atlas starts over, and holds the system's from now. */
+	paint_gpu_forget_glyphs(&view->gpu);
+	view->gpu_text_generation = text->generation;
+
+	/* Nothing to report: the atlas follows the system. */
+	return;
 }
 
 /*

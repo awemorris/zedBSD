@@ -19,6 +19,12 @@
  * A page adds the faces its @font-face rules load after
  * those: each under its family, weights and style, which a style's
  * font-family finds before the sans font.
+ *
+ * The files of the default fonts are read once for the process and every
+ * text system opens its faces on the same bytes (a web font's file stays
+ * with the page that loads it).  The fallback face is opened when a
+ * character first needs it.  The glyph cache is forgotten whole by
+ * text_system_trim once it holds more than a limit.
  */
 
 #ifndef KEILAND_BROWSER_TEXT_H
@@ -148,6 +154,16 @@ struct text_system {
 	struct text_glyph_entry **cache;
 	size_t cache_capacity;
 	size_t cache_count;
+	/* The bytes the cached glyphs hold (their records and bitmaps), which text_system_trim weighs. */
+	size_t cache_bytes;
+	/*
+	 * A number no other text system had, taken when the system opens and
+	 * each time its cached glyphs are forgotten: a renderer that keeps
+	 * places of glyph bitmaps keeps them only while the number is the same.
+	 */
+	uint64_t generation;
+	/* The fallback font's path while it is not opened yet (NULL: none, or opened or tried). */
+	char *fallback_path;
 };
 
 /* Fonts (font.c). */
@@ -161,6 +177,11 @@ int text_select_family(const struct text_system *system, const void *family, int
 struct text_bytes *text_face_bytes(const struct text_system *system, int face);
 void text_bytes_release(struct text_bytes *bytes);
 int text_system_use_face(struct text_system *system, int face, struct text_bytes *bytes, int *changed);
+
+/* The most bytes a text system's cached glyphs hold before text_system_trim forgets them all. */
+#define TEXT_GLYPH_CACHE_BYTES	((size_t)4 * 1024 * 1024)
+
+int text_system_trim(struct text_system *system, size_t limit);
 
 /* Web font files (woff.c). */
 int text_font_file(const unsigned char *bytes, size_t length, struct wb_buffer *sfnt);

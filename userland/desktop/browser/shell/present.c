@@ -64,10 +64,12 @@ shell_present_open(
 	VkInstanceCreateInfo instance;
 	VkSemaphoreCreateInfo semaphore;
 	struct browser_gpu gpu;
+	struct browser_gpu_failure failure;
 	const char *const *extensions;
 	uint32_t extension_count;
 	VkResult error;
 	int failed;
+	int status;
 
 	/* Nothing is owned yet. */
 	memset(present, 0, sizeof(*present));
@@ -132,6 +134,18 @@ shell_present_open(
 	gpu.device = present->device;
 	gpu.queue_family = present->family;
 	browser_view_set_gpu(view, &gpu);
+
+	/* The view's renderer for the swapchain's images, made before the first frame (a GPU that cannot draw is known now, and the window is drawn with the CPU instead). */
+	status = browser_view_prepare_gpu(view, present->format, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+	if (status != 0) {
+		browser_view_gpu_failure(view, &failure);
+		present->operation = "browser_view_prepare_gpu";
+		if (status == EIO && failure.operation != NULL)
+			present->operation = failure.operation;
+		if (status == EIO)
+			return failure.result;
+		return VK_ERROR_INITIALIZATION_FAILED;
+	}
 
 	/* Succeeded: pages can be shown. */
 	return VK_SUCCESS;

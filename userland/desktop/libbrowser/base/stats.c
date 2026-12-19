@@ -106,6 +106,7 @@ static const char *const stats_names[] = {
 	"image.count",
 	"image.decodes.count",
 	"font.glyphs.count",
+	"font.flushes.count",
 	"intern.entries.count"
 };
 

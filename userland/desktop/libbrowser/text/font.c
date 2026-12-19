@@ -10,6 +10,12 @@
  * fonts the page adds and their families, and the glyph cache that keeps
  * every glyph's advance and coverage bitmap once it has been measured or
  * drawn.
+ *
+ * The files of the default fonts are read once for the process, into a
+ * table that keeps them for the life of the program; every text system
+ * opens its own faces on the same bytes.  The fallback font is opened by
+ * the first character the page's fonts lack.  A text system's glyph cache
+ * is forgotten whole by text_system_trim once it grows past a limit.
  */
 
 #include "text/text.h"
@@ -32,6 +38,9 @@
 
 /* The size of the glyph cache's table when the first glyph arrives. */
 #define FONT_CACHE_MIN		1024U
+
+/* The most font files the process keeps by path (the ones after are read by each text system as before). */
+#define FONT_FILES		16U
 
 /*
  * One cached glyph: its key (face, bold, size and code point), what the
@@ -69,6 +78,23 @@ static const char *const font_default_names[TEXT_PATHS] = {
 static struct wb_once font_defaults_once = WB_ONCE_INIT;
 static struct wb_buffer font_defaults[TEXT_PATHS];
 
+/*
+ * A font file read once for the process: its path (a copy) and its bytes,
+ * which the table holds for the life of the program.
+ */
+struct font_file {
+	char *path;
+	struct text_bytes *bytes;
+};
+
+/* The font files the process has read, by path; font_files_lock guards the table and its count. */
+static struct wb_static_mutex font_files_lock = WB_STATIC_MUTEX_INIT;
+static struct font_file font_files[FONT_FILES];
+static size_t font_file_count;
+
+/* The last number a text system took as its generation; changed atomically, so that no two systems share one. */
+static uint64_t font_generations;
+
 static void font_defaults_make(void *argument);
 static uint64_t font_key(const struct text_font *font, uint32_t code_point);
 static struct text_glyph_entry **font_slot(struct text_system *system, uint64_t key);
@@ -78,6 +104,11 @@ static void font_bytes_count(struct text_bytes *bytes);
 static int font_measure(struct text_system *system, const struct text_font *font, uint32_t code_point, struct text_glyph_entry *entry);
 static int font_draw(struct text_system *system, const struct text_font *font, struct text_glyph_entry *entry);
 static int font_open_face(struct text_face *face, const char *path);
+static int font_file_get(const char *path, struct text_bytes **bytes);
+static int font_file_read(const char *path, struct text_bytes **bytes);
+static void font_fallback_open(struct text_system *system);
+static void font_cache_clear(struct text_system *system);
+static uint64_t font_generation_next(void);
 static const unsigned char *font_table(const struct wb_buffer *data, const char *tag, size_t length);
 static int font_weight_distance(const struct text_family *family, int weight);
 
@@ -117,10 +148,12 @@ text_system_open_with(
 {
 	const char *bold;
 	const char *fallback_mono;
+	size_t length;
 	int error;
 
-	/* Starts with no faces and an empty cache. */
+	/* Starts with no faces and an empty cache, under a number of its own. */
 	memset(system, 0, sizeof(*system));
+	system->generation = font_generation_next();
 
 	/* The sans font must open. */
 	error = font_open_face(&system->faces[TEXT_FACE_SANS], paths->sans);
@@ -142,8 +175,17 @@ text_system_open_with(
 		if (error == 0)
 			(void)truetype_open_companions(system->faces[TEXT_FACE_MONO].face, NULL, fallback_mono);
 	}
-	if (paths->fallback != NULL)
-		font_open_face(&system->faces[TEXT_FACE_FALLBACK], paths->fallback);
+
+	/* The fallback opens when a character first needs it; for now only its path is kept. */
+	if (paths->fallback != NULL && paths->fallback[0] != '\0') {
+		length = strlen(paths->fallback);
+		system->fallback_path = malloc(length + 1U);
+		if (system->fallback_path == NULL) {
+			text_system_close(system);
+			return ENOMEM;
+		}
+		memcpy(system->fallback_path, paths->fallback, length + 1U);
+	}
 
 	/* Succeeded: the fonts are open. */
 	return 0;
@@ -178,20 +220,13 @@ void
 text_system_close(
 	struct text_system *system)
 {
-	size_t index;
 	int face;
 
-	/* Frees every cached glyph. */
-	for (index = 0; index < system->cache_capacity; index++) {
-		if (system->cache[index] == NULL)
-			continue;
+	/* Frees every cached glyph and the table. */
+	font_cache_clear(system);
 
-		/* The bitmap and the entry. */
-		font_entry_free(system->cache[index]);
-	}
-
-	/* Then the table. */
-	free(system->cache);
+	/* The fallback's path, when it was never needed. */
+	free(system->fallback_path);
 
 	/* Closes the faces and frees their files. */
 	for (face = 0; face < TEXT_FACES; face++) {
@@ -450,7 +485,6 @@ text_system_use_face(
 	int *changed)
 {
 	struct text_face *slot;
-	size_t index;
 	int error;
 
 	/* The face it is already. */
@@ -467,13 +501,7 @@ text_system_use_face(
 		truetype_close(slot->face);
 	text_bytes_release(slot->bytes);
 	memset(slot, 0, sizeof(*slot));
-	for (index = 0; index < system->cache_capacity; index++) {
-		if (system->cache[index] == NULL)
-			continue;
-		font_entry_free(system->cache[index]);
-		system->cache[index] = NULL;
-	}
-	system->cache_count = 0;
+	font_cache_clear(system);
 
 	/* No face from now on. */
 	if (bytes == NULL)
@@ -489,6 +517,29 @@ text_system_use_face(
 
 	/* Succeeded: the face is the other system's, its glyphs drawn anew. */
 	return 0;
+}
+
+/*
+ * Forgets every cached glyph when they hold more than limit bytes (their
+ * bitmaps are freed: a caller must hold none of them, and a renderer that
+ * keeps places of glyph bitmaps starts over when generation changes).
+ * Reports 1 when it forgot them, 0 otherwise.
+ */
+int
+text_system_trim(
+	struct text_system *system,
+	size_t limit)
+{
+	/* Under the limit: nothing is forgotten and the generation stays. */
+	if (system->cache_bytes <= limit)
+		return 0;
+
+	/* Over it: all of them go, counted. */
+	font_cache_clear(system);
+	wb_stats_add(WB_STAT_FONT_FLUSHES_COUNT, 1);
+
+	/* Succeeded: the cache is empty. */
+	return 1;
 }
 
 /*
@@ -606,7 +657,8 @@ text_font_char_widths(
  * Finds the glyph of a code point in a font (or, when the font lacks it,
  * in the fallback), with its advance and, when asked, its bitmap.
  *
- * The glyph stays valid until the text system is closed.
+ * The glyph's bitmap stays valid until the text system is closed or trimmed
+ * (text_system_trim) or one of its faces changes (text_system_use_face).
  */
 int
 text_glyph(
@@ -657,9 +709,10 @@ text_glyph(
 			return error;
 		}
 
-		/* The cache owns this glyph until system close; its count preserves the load bound. */
+		/* The cache owns this glyph until it is forgotten; its count preserves the load bound. */
 		*slot = entry;
 		system->cache_count++;
+		system->cache_bytes += sizeof(*entry);
 		wb_stats_memory_add(WB_MEMORY_FONT, (int64_t)sizeof(*entry));
 		wb_stats_add(WB_STAT_FONT_GLYPHS_COUNT, 1);
 	}
@@ -825,6 +878,10 @@ font_measure(
 	/* A no-break space a face lacks is its space (a fallback face would change the line's height). */
 	if (index == 0 && code_point == 0xa0U)
 		index = truetype_glyph_index(system->faces[face_index].face, 0x20U);
+
+	/* A character the font lacks is the first to need the fallback, which opens now. */
+	if (index == 0)
+		font_fallback_open(system);
 	if (index == 0 && system->faces[TEXT_FACE_FALLBACK].open) {
 		index = truetype_glyph_index(system->faces[TEXT_FACE_FALLBACK].face, code_point);
 		if (index != 0)
@@ -938,6 +995,7 @@ font_draw(
 	/* Publishes the bitmap: the stride is the width plus one, which the glyph's width now is. */
 	entry->pixels = pixels;
 	entry->pixel_bytes = size;
+	system->cache_bytes += size;
 	wb_stats_memory_add(WB_MEMORY_FONT, (int64_t)size);
 	entry->glyph.width = width + 1;
 	entry->glyph.bitmap = pixels;
@@ -997,7 +1055,7 @@ font_table(
 	return NULL;
 }
 
-/* Reads a font file and opens its first face. */
+/* Takes a hold on a font file's bytes and opens its first face. */
 static int
 font_open_face(
 	struct text_face *face,
@@ -1005,19 +1063,12 @@ font_open_face(
 {
 	int error;
 
-	/* Reads the file. */
-	face->bytes = calloc(1, sizeof(*face->bytes));
-	if (face->bytes == NULL)
-		return ENOMEM;
-	face->bytes->refs = 1U;
-	wb_buffer_init(&face->bytes->data);
-	error = wb_file_read(path, &face->bytes->data);
+	/* The file's bytes, read once for the process. */
+	error = font_file_get(path, &face->bytes);
 	if (error != 0) {
-		text_bytes_release(face->bytes);
 		face->bytes = NULL;
 		return error;
 	}
-	font_bytes_count(face->bytes);
 
 	/* Opens the face; the data stays with it. */
 	error = truetype_open(face->bytes->data.data, face->bytes->data.length, 0, &face->face);
@@ -1030,6 +1081,180 @@ font_open_face(
 	/* Succeeded: the face is open. */
 	face->open = 1;
 	return 0;
+}
+
+/*
+ * Takes a hold on the bytes of a font file.  The first request for a path
+ * reads the file into the process's table, which keeps the bytes for the
+ * life of the program; the others share them.  A path the table has no
+ * room for (or cannot take) is read for the caller alone.
+ */
+static int
+font_file_get(
+	const char *path,
+	struct text_bytes **bytes)
+{
+	struct text_bytes *made;
+	char *copy;
+	size_t length;
+	size_t index;
+	int locked;
+	int different;
+	int error;
+
+	/* The table is used under its lock; a lock that cannot be taken leaves the file to the caller alone. */
+	locked = 0;
+	error = wb_static_mutex_lock(&font_files_lock);
+	if (error == 0)
+		locked = 1;
+
+	/* Looks for the path among the files already read. */
+	if (locked) {
+		for (index = 0; index < font_file_count; index++) {
+			different = strcmp(font_files[index].path, path);
+			if (different != 0)
+				continue;
+
+			/* One hold more for the caller; the table keeps its own. */
+			__atomic_fetch_add(&font_files[index].bytes->refs, 1U, __ATOMIC_RELAXED);
+			*bytes = font_files[index].bytes;
+			wb_static_mutex_unlock(&font_files_lock);
+
+			/* Succeeded: the file's bytes are shared. */
+			return 0;
+		}
+	}
+
+	/* Not read yet: reads it, which the table's lock holds up only once for each path. */
+	error = font_file_read(path, &made);
+	if (error != 0) {
+		if (locked)
+			wb_static_mutex_unlock(&font_files_lock);
+
+		/* A file that cannot be read stays out of the table; the next request reads it again. */
+		return error;
+	}
+
+	/* Puts it in the table when there is room for it and its path; the table's hold is the second. */
+	if (locked && font_file_count < FONT_FILES) {
+		length = strlen(path);
+		copy = malloc(length + 1U);
+		if (copy != NULL) {
+			memcpy(copy, path, length + 1U);
+			font_files[font_file_count].path = copy;
+			font_files[font_file_count].bytes = made;
+			font_file_count++;
+			__atomic_fetch_add(&made->refs, 1U, __ATOMIC_RELAXED);
+		}
+	}
+	if (locked)
+		wb_static_mutex_unlock(&font_files_lock);
+
+	/* Succeeded: the caller holds the bytes. */
+	*bytes = made;
+	return 0;
+}
+
+/* Reads a font file into bytes held once and counts it as the process's font memory. */
+static int
+font_file_read(
+	const char *path,
+	struct text_bytes **bytes)
+{
+	struct text_bytes *made;
+	int error;
+
+	/* The record of the bytes, held once by the caller. */
+	made = calloc(1, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+	made->refs = 1U;
+	wb_buffer_init(&made->data);
+
+	/* Reads the file. */
+	error = wb_file_read(path, &made->data);
+	if (error != 0) {
+		text_bytes_release(made);
+		return error;
+	}
+	font_bytes_count(made);
+
+	/* Succeeded: the bytes are read and counted. */
+	*bytes = made;
+	return 0;
+}
+
+/*
+ * Opens the fallback font, once, when a character first needs it: the file
+ * is the process's, so this costs a face and no file read after the first
+ * system.  A fallback that does not open stays absent.
+ */
+static void
+font_fallback_open(
+	struct text_system *system)
+{
+	char *path;
+	int error;
+
+	/* Opened or tried already, or none to open. */
+	if (system->fallback_path == NULL)
+		return;
+
+	/* Takes the path first: the attempt is made only once. */
+	path = system->fallback_path;
+	system->fallback_path = NULL;
+
+	/* The fallback is optional: a file that does not open leaves the face closed. */
+	error = font_open_face(&system->faces[TEXT_FACE_FALLBACK], path);
+	if (error != 0)
+		system->faces[TEXT_FACE_FALLBACK].open = 0;
+	free(path);
+
+	/* Nothing to report: the face is open or absent. */
+	return;
+}
+
+/* Forgets every cached glyph (their bitmaps are freed), the table with them, and takes a new generation. */
+static void
+font_cache_clear(
+	struct text_system *system)
+{
+	size_t index;
+
+	/* Frees every cached glyph. */
+	for (index = 0; index < system->cache_capacity; index++) {
+		if (system->cache[index] == NULL)
+			continue;
+
+		/* The bitmap and the entry. */
+		font_entry_free(system->cache[index]);
+	}
+
+	/* Then the table, which the next glyph makes again. */
+	free(system->cache);
+	system->cache = NULL;
+	system->cache_capacity = 0;
+	system->cache_count = 0;
+	system->cache_bytes = 0;
+
+	/* A renderer that keeps places of the bitmaps starts over. */
+	system->generation = font_generation_next();
+
+	/* Nothing to report: the cache is empty. */
+	return;
+}
+
+/* Takes a number no text system had (never 0). */
+static uint64_t
+font_generation_next(void)
+{
+	uint64_t generation;
+
+	/* One more than the last, atomically. */
+	generation = __atomic_add_fetch(&font_generations, 1U, __ATOMIC_RELAXED);
+
+	/* Succeeded: the system's own number. */
+	return generation;
 }
 
 /* Makes the default fonts' paths from the directory of the system's bundled data. */
