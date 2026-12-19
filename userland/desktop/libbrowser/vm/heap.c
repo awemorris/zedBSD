@@ -522,17 +522,25 @@ vm_heap_remove_tracer(
 	void *context)
 {
 	struct vm_tracer_entry *entries;
+	size_t last;
 	size_t index;
 
-	/* Finds the tracer and moves the last one into its place. */
+	/*
+	 * Finds the tracer and moves the last one into its place.  The search
+	 * starts from the last tracer added: a native operation removes its
+	 * tracers in the reverse order it added them, after the long-lived
+	 * ones the realms and the page registered, so the usual removal is a
+	 * pop of the last entry.
+	 */
 	entries = heap->tracers.items;
-	for (index = 0; index < heap->tracers.count; index++) {
+	last = heap->tracers.count;
+	for (index = last; index > 0; index--) {
 		/* Keeps looking past other tracers. */
-		if (entries[index].tracer != tracer || entries[index].context != context)
+		if (entries[index - 1U].tracer != tracer || entries[index - 1U].context != context)
 			continue;
 
 		/* Closes the gap with the last tracer. */
-		entries[index] = entries[heap->tracers.count - 1U];
+		entries[index - 1U] = entries[last - 1U];
 		wb_vector_pop(&heap->tracers);
 		return;
 	}

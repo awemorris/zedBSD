@@ -278,6 +278,60 @@ vm_code_position(
 }
 
 /*
+ * Makes the table of inline caches: about two entries for each property
+ * instruction, a power of two.  Without memory the unit runs uncached.
+ */
+static void
+code_make_caches(
+	struct vm_code *code)
+{
+	uint32_t offset;
+	uint32_t sites;
+	uint32_t size;
+
+	/* Counts the property instructions. */
+	code->cache_state = 1U;
+	sites = 0;
+	offset = 0;
+	while (offset < code->word_count) {
+		if (code->words[offset] == VM_OP_GET_PROP || code->words[offset] == VM_OP_PUT_PROP)
+			sites++;
+		offset += 1U + vm_opcodes[code->words[offset]].operand_count;
+	}
+	if (sites == 0)
+		return;
+
+	/* A power of two of at least twice the sites, so that sites seldom share an entry. */
+	size = 2U;
+	while (size < sites * 2U && size < (1U << 24))
+		size *= 2U;
+	code->caches = calloc(size, sizeof(*code->caches));
+	if (code->caches == NULL)
+		return;
+	code->cache_mask = size - 1U;
+}
+
+/*
+ * Finds the inline cache entry of the instruction at a word offset, making
+ * the table the first time; NULL when the unit has none.  A site that
+ * shares its entry with another is told by the entry's tag.
+ */
+struct vm_inline_cache *
+vm_code_cache(
+	struct vm_code *code,
+	uint32_t offset)
+{
+	/* The table made the first time a property instruction runs. */
+	if (code->cache_state == 0)
+		code_make_caches(code);
+	if (code->caches == NULL)
+		return NULL;
+
+	/* The entry the offset hashes to. */
+	return &code->caches[((offset * 0x9E3779B1U) >> 8) & code->cache_mask];
+}
+
+/*
  * Writes a code unit as text, one instruction a line, for the tests and
  * for debugging.
  */
@@ -362,6 +416,8 @@ code_finalize(
 	free(code->constants);
 	free(code->handlers);
 	free(code->positions);
+	free(code->caches);
+	code->caches = NULL;
 	code->words = NULL;
 	code->constants = NULL;
 	code->handlers = NULL;
