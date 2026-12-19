@@ -57,6 +57,10 @@ struct position_block {
 struct position_entry {
 	const struct layout_box *box;
 	int z;
+	/* Whether the box makes a stacking context of its own (an integer z-index). */
+	int context;
+	/* The depth to search the box's descendants at. */
+	int depth;
 };
 
 static int position_walk(struct layout_tree *tree, struct layout_box *box, const struct position_block *containing, const struct position_block *viewport, int depth);
@@ -76,7 +80,8 @@ static void position_padding_box(const struct layout_box *box, struct position_b
 static int position_offset(const struct css_length *length, layout_unit size, layout_unit *value);
 static layout_unit position_frame(const struct layout_box *box);
 static layout_unit position_outer_height(const struct layout_box *box);
-static int position_collect(const struct layout_box *box, struct wb_vector *entries, int depth, int constrained, int outer_z);
+static int position_collect(const struct layout_box *box, struct wb_vector *entries, int depth);
+static int position_emit(const struct layout_box *root, int depth, struct wb_vector *boxes, size_t *flow_index);
 static layout_unit position_inline_floats(const struct layout_box *box, int depth);
 static void position_min_content_sizes(const struct layout_box *box, struct css_length *sizes);
 static int position_min_content_kept(const struct layout_tree *tree, const struct layout_box *box);
@@ -166,6 +171,26 @@ layout_stacking_order(
 	struct wb_vector *boxes,
 	size_t *flow_index)
 {
+	/* The root's own stacking context. */
+	*flow_index = 0;
+	if (tree->root == NULL)
+		return 0;
+	return position_emit(tree->root, 0, boxes, flow_index);
+}
+
+/*
+ * Lists the positioned boxes of one stacking context in painting order:
+ * sorted by z-index (stably, so tree order among equals), and each box
+ * that makes a context of its own is followed by what that context holds.
+ * flow_index is set only for the root's context.
+ */
+static int
+position_emit(
+	const struct layout_box *root,
+	int depth,
+	struct wb_vector *boxes,
+	size_t *flow_index)
+{
 	struct wb_vector entries;
 	struct position_entry *entry;
 	struct position_entry moved;
@@ -173,12 +198,9 @@ layout_stacking_order(
 	size_t place;
 	int error;
 
-	/* The positioned boxes in tree order. */
-	*flow_index = 0;
+	/* The positioned boxes of the context in tree order. */
 	wb_vector_init(&entries, sizeof(struct position_entry));
-	error = 0;
-	if (tree->root != NULL)
-		error = position_collect(tree->root, &entries, 0, 0, 0);
+	error = position_collect(root, &entries, depth);
 	if (error != 0) {
 		wb_vector_release(&entries);
 		return error;
@@ -199,16 +221,20 @@ layout_stacking_order(
 		*(struct position_entry *)wb_vector_at(&entries, place) = moved;
 	}
 
-	/* The boxes in that order; the normal flow goes after the negative ones. */
+	/* The boxes in that order, each context's own boxes after its root. */
 	for (index = 0; index < entries.count; index++) {
 		entry = wb_vector_at(&entries, index);
-		if (entry->z < 0)
-			*flow_index = index + 1U;
 		error = wb_vector_push(boxes, &entry->box);
+		if (error == 0 && entry->context)
+			error = position_emit(entry->box, entry->depth, boxes, NULL);
 		if (error != 0) {
 			wb_vector_release(&entries);
 			return error;
 		}
+
+		/* The normal flow goes after the negative ones (and what they hold). */
+		if (flow_index != NULL && entry->z < 0)
+			*flow_index = boxes->count;
 	}
 
 	/* Succeeded: the order is listed. */
@@ -755,6 +781,32 @@ layout_content_width(
 			width = layout_content_width(child, depth + 1);
 		} else if (child->style.width.unit == CSS_UNIT_PERCENT) {
 			width = layout_content_width(child, depth + 1);
+		}
+
+		/*
+		 * A measured content width is clamped by the child's own pixel
+		 * max-width and min-width (min-width wins), as the width the box
+		 * will take is: its contribution is its content width limited that way.
+		 */
+		if (child->style.width.unit == CSS_UNIT_AUTO || child->style.width.unit == CSS_UNIT_PERCENT) {
+			layout_unit limit;
+
+			if (child->style.max_width.unit == CSS_UNIT_PX) {
+				limit = layout_from_px(child->style.max_width.value);
+				if (child->style.box_sizing == CSS_BOX_SIZING_BORDER)
+					limit -= position_frame(child);
+				if (limit < 0)
+					limit = 0;
+				if (width > limit)
+					width = limit;
+			}
+			if (child->style.min_width.unit == CSS_UNIT_PX) {
+				limit = layout_from_px(child->style.min_width.value);
+				if (child->style.box_sizing == CSS_BOX_SIZING_BORDER)
+					limit -= position_frame(child);
+				if (width < limit)
+					width = limit;
+			}
 		}
 
 		/*
@@ -1824,28 +1876,23 @@ position_outer_height(
 }
 
 /*
- * Adds the positioned boxes under a box (not the root) to the entries, in
- * tree order.  An explicit z-index starts a stacking level: positioned
- * descendants keep its outer z-index instead of escaping above or below
- * the level's siblings.
+ * Adds the positioned boxes under a box (not the box itself) to the
+ * entries, in tree order: those of the stacking context the box belongs to.
+ * A positioned box with an explicit z-index makes a context of its own, so
+ * it is listed but not searched here; its descendants are listed with it.
  */
 static int
 position_collect(
 	const struct layout_box *box,
 	struct wb_vector *entries,
-	int depth,
-	int constrained,
-	int outer_z)
+	int depth)
 {
 	struct position_entry entry;
 	const struct layout_box *child;
 	const struct layout_box **ordered;
 	size_t count;
 	size_t slot_index;
-	int child_constrained;
-	int child_outer_z;
 	int child_z;
-	int positioned;
 	int error;
 
 	/* Stops at the depth the layout stops at. */
@@ -1881,7 +1928,7 @@ position_collect(
 		}
 	}
 
-	/* Each child: a positioned one is listed at its outer stacking level, then searched. */
+	/* Each child: a positioned one is listed, then searched unless it is a context of its own. */
 	slot_index = 0;
 	for (child = box->first_child; ordered != NULL ? slot_index < count : child != NULL;
 	    slot_index++, child = ordered != NULL ? NULL : child->next) {
@@ -1890,32 +1937,27 @@ position_collect(
 		/* What position-visibility hides stacks nowhere. */
 		if (child->anchor_hidden)
 			continue;
-		positioned = layout_is_layered(child);
-		child_z = child->style.z_index;
-		if (child->style.z_index_auto)
-			child_z = 0;
-		child_constrained = constrained;
-		child_outer_z = outer_z;
-		if (positioned) {
+		if (layout_is_layered(child)) {
+			child_z = child->style.z_index;
+			if (child->style.z_index_auto)
+				child_z = 0;
 			entry.box = child;
 			entry.z = child_z;
-			if (constrained)
-				entry.z = outer_z;
+			entry.context = !child->style.z_index_auto;
+			entry.depth = depth + 1;
 			error = wb_vector_push(entries, &entry);
 			if (error != 0) {
 				free(ordered);
 				return error;
 			}
 
-			/* The first explicit z-index contains all the levels below it. */
-			if (!constrained && !child->style.z_index_auto) {
-				child_constrained = 1;
-				child_outer_z = child_z;
-			}
+			/* An explicit z-index holds its descendants in a context of its own. */
+			if (entry.context)
+				continue;
 		}
 
 		/* Its descendants. */
-		error = position_collect(child, entries, depth + 1, child_constrained, child_outer_z);
+		error = position_collect(child, entries, depth + 1);
 		if (error != 0) {
 			free(ordered);
 			return error;
