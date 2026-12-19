@@ -77,3 +77,7 @@ $(LIBC_TRACKED_OBJS): CC += -MMD -MP
 ALL_PROGRAM_STAMPS := $(foreach d,$(ALL_PROGRAM_DIRS),$(BUILD)/packages/$(notdir $(patsubst %/,%,$(d)))/.stamp)
 
 $(ALL_PROGRAM_STAMPS) $(ALL_PROGRAM_DIRS) $(patsubst %/,%,$(ALL_PROGRAM_DIRS)): | $(SYSROOT_COMPLETE_STAMP)
+
+# A change to an installed header makes each package's own make run, which
+# rebuilds only the objects that include it.
+$(ALL_PROGRAM_STAMPS): $(HEADERS_INSTALLED_STAMP)

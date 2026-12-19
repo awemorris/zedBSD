@@ -398,17 +398,17 @@ endif
 # The required shared libraries whose packages are in the tree, each made once if missing.
 $(foreach req,$(5),$(if $(call standalone_makeable_so,$(req)),$(call STANDALONE_REQUIRED_RULE,$(call standalone_required_so,$(req)),$(call standalone_required_dir,$(req)))))
 
-# Each source to its own object, following its headers and the flags; the sources are prepared first.
+# Each source to its own object, following its headers (the system ones from the sysroot too) and the flags; the sources are prepared first.
 $$(STANDALONE_OBJ_DIR_$(1))/%.o: $$(REPO_ROOT)/%.c $$(STANDALONE_FLAGS_STAMP_$(1)) | patch
 	$$(call standalone_log,CC,$$*.c)
 	$$(Q)mkdir -p "$$(@D)"
-	$$(Q)$$(CC) $$(STANDALONE_CFLAGS_$(1)) -MMD -MP -c $$< -o $$@
+	$$(Q)$$(CC) $$(STANDALONE_CFLAGS_$(1)) -MD -MP -c $$< -o $$@
 
 # A source given by its absolute path (one made outside the tree).
 $$(STANDALONE_OBJ_DIR_$(1))/_abs/%.o: /%.c $$(STANDALONE_FLAGS_STAMP_$(1)) | patch
 	$$(call standalone_log,CC,/$$*.c)
 	$$(Q)mkdir -p "$$(@D)"
-	$$(Q)$$(CC) $$(STANDALONE_CFLAGS_$(1)) -MMD -MP -c $$< -o $$@
+	$$(Q)$$(CC) $$(STANDALONE_CFLAGS_$(1)) -MD -MP -c $$< -o $$@
 
 # The flags the objects were compiled with, replaced only when they change.
 $$(STANDALONE_FLAGS_STAMP_$(1)): FORCE

@@ -18,7 +18,7 @@ HEADERS_INSTALLED_STAMP := $(SYSROOT)/.headers-installed
 .PHONY: sysroot-platform
 sysroot-platform: $(SYSROOT_COMPLETE_STAMP)
 
-# Install public headers into sysroot
+# Install public headers into sysroot (only those whose contents changed, so the others keep their time)
 $(HEADERS_INSTALLED_STAMP): $(PUBLIC_HEADERS)
 	@mkdir -p $(SYSROOT_INC)
 	@for header in $(PUBLIC_HEADERS); do \
@@ -29,7 +29,7 @@ $(HEADERS_INSTALLED_STAMP): $(PUBLIC_HEADERS)
 		*) continue ;; \
 		esac; \
 		mkdir -p "$$(dirname "$(SYSROOT_INC)/$$relative")"; \
-		cp -f "$$header" "$(SYSROOT_INC)/$$relative"; \
+		cmp -s "$$header" "$(SYSROOT_INC)/$$relative" || cp -f "$$header" "$(SYSROOT_INC)/$$relative"; \
 	done
 	@touch $@
 
