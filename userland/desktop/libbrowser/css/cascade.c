@@ -216,7 +216,7 @@ struct css_engine {
 	struct wb_vector container_uses;
 	/*
 	 * How many times a style computed met a query container (it counts
-	 * on for the engine's life), and whether the style css_engine_compute
+	 * on until the page clears it), and whether the style css_engine_compute
 	 * gave last did.
 	 */
 	uint32_t container_lookups;
@@ -347,6 +347,7 @@ static int cascade_scope_root_compute(struct css_engine *engine, struct dom_elem
 static int cascade_in_scope(struct css_engine *engine, struct dom_element *element, struct dom_element *root, const struct css_scope *scope);
 static int cascade_compare(const void *left, const void *right);
 static int cascade_customs(struct css_engine *engine, struct css_style *style, const struct cascade_match *matches, size_t count);
+static int cascade_customs_equal(const struct css_custom *left, const struct css_custom *right);
 static int cascade_substitute(const struct css_custom *list, const struct css_token *tokens, size_t count, int depth, struct wb_vector *out);
 static const struct css_custom *cascade_custom_find(const struct css_custom *list, const struct css_token *name);
 static int cascade_keep_tokens(struct css_engine *engine, const struct css_token *tokens, size_t count, const struct css_token **kept);
@@ -1054,7 +1055,7 @@ css_engine_container_use(
 
 /*
  * Tells how many times a style the engine computed met a query container,
- * whose size it then depends on (a count that only grows).
+ * whose size it then depends on, since the count was last cleared.
  */
 uint32_t
 css_engine_container_lookups(
@@ -1062,6 +1063,14 @@ css_engine_container_lookups(
 {
 	/* The count. */
 	return engine->container_lookups;
+}
+
+/* Starts the count of the times a computed style met a query container over (the page does so as a layout starts, so that it tells what the layout before it met). */
+void
+css_engine_container_lookups_clear(
+	struct css_engine *engine)
+{
+	engine->container_lookups = 0U;
 }
 
 /*
@@ -1123,6 +1132,9 @@ css_engine_compute(
 	if (!cascade_animation_suppressed) {
 		cached = engine->style_capacity != 0 ? cascade_style_slot(engine, element) : NULL;
 		if (cached != NULL && cached->element != NULL) {
+			/* A list of custom properties made anew with the same content is the one kept (the pointers would tell the styles apart). */
+			if (style->custom != cached->style->custom && cascade_customs_equal(style->custom, cached->style->custom))
+				style->custom = cached->style->custom;
 			same = memcmp(cached->style, style, sizeof(*style)) == 0;
 			if (!same)
 				*cached->style = *style;
@@ -2959,6 +2971,51 @@ cascade_substitute(
 	return 0;
 }
 
+/*
+ * Tells whether two lists of custom properties hold the same: the same
+ * names, the same validity and the same tokens (their kind, extent, text and
+ * number), in the same order.  A list the two share from some node on is the
+ * same from there.
+ */
+static int
+cascade_customs_equal(
+	const struct css_custom *left,
+	const struct css_custom *right)
+{
+	size_t index;
+
+	/* Node by node, until the lists meet or end. */
+	while (left != right) {
+		if (left == NULL || right == NULL)
+			return 0;
+		if (left->count != right->count || left->invalid != right->invalid)
+			return 0;
+		if (left->name != right->name && !vm_string_equal(left->name, right->name))
+			return 0;
+
+		/* The tokens. */
+		for (index = 0; index < left->count; index++) {
+			if (left->tokens[index].type != right->tokens[index].type ||
+			    left->tokens[index].source_start != right->tokens[index].source_start ||
+			    left->tokens[index].source_end != right->tokens[index].source_end ||
+			    left->tokens[index].length != right->tokens[index].length ||
+			    left->tokens[index].number != right->tokens[index].number ||
+			    left->tokens[index].integer != right->tokens[index].integer ||
+			    left->tokens[index].delim != right->tokens[index].delim ||
+			    left->tokens[index].hash_is_id != right->tokens[index].hash_is_id)
+				return 0;
+			if (left->tokens[index].length != 0U && left->tokens[index].text != right->tokens[index].text &&
+			    memcmp(left->tokens[index].text, right->tokens[index].text, left->tokens[index].length * sizeof(uint16_t)) != 0)
+				return 0;
+		}
+		left = left->next;
+		right = right->next;
+	}
+
+	/* Both ended, or both are the same list from here. */
+	return 1;
+}
+
 /* Finds the valid custom property a name token names in a list (NULL when it has none). */
 static const struct css_custom *
 cascade_custom_find(
@@ -4720,7 +4777,8 @@ cascade_drop_tree(
  * for what its change can reach: with CSS_RESTYLE_SUBTREE its descendants
  * (the trees of its shadow roots too), with CSS_RESTYLE_SIBLINGS its
  * following siblings and theirs, with CSS_RESTYLE_ALL every style (dropped
- * at once).  A style retired is computed again when asked for and compared
+ * at once), with CSS_RESTYLE_RETIRE_ALL every style (kept, to be compared).
+ * A style retired is computed again when asked for and compared
  * with the one that was kept (the engine tells of one that came out
  * different); with CSS_RESTYLE_DROP it is dropped for good instead.  The
  * others are given as before.
@@ -4732,11 +4790,23 @@ css_engine_invalidate(
 	unsigned scope)
 {
 	const struct dom_node *sibling;
+	size_t index;
 	int too_deep;
 	int drop;
 
 	/* For good (an element that left the document), or to be compared with the next. */
 	drop = (scope & CSS_RESTYLE_DROP) != 0U;
+
+	/* Every style, kept to be compared with the one computed next. */
+	if ((scope & CSS_RESTYLE_RETIRE_ALL) != 0U) {
+		for (index = 0; index < engine->style_capacity; index++) {
+			if (engine->style_table[index].element == NULL || engine->style_table[index].stale)
+				continue;
+			engine->style_table[index].stale = 1;
+			engine->stat_dropped++;
+		}
+		return;
+	}
 
 	/* Every style. */
 	if ((scope & CSS_RESTYLE_ALL) != 0U) {
