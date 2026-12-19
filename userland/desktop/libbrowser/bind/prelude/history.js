@@ -856,10 +856,15 @@
       }, 0);
       return true;
     }
-    class History {
-      constructor(key) { if (key !== KEY) throw new TypeError('Illegal constructor'); }
-      get length() {
+    // History's steps over this window's session history.  A History object keeps its window's steps, so that a method of another
+    // window's realm (the same class in form) called on it works on its document, as the standard's "this's associated Document" says.
+    function notActive(what) {
+      return domError('SecurityError', what + ": May not use a History object associated with a Document that is not fully active");
+    }
+    var historySteps = {
+      length: function () {
         var t, j;
+        if (!native.fullyActive()) throw notActive("Failed to read the 'length' property from 'History'");
         try {
           t = g.top;
           j = t && t.__zedJoint;
@@ -867,25 +872,52 @@
           if (j) return entries.length + j.pos;
         } catch (e) { }
         return entries.length;
-      }
-      get state() { return classicState; }
-      get scrollRestoration() { return entries[current].scrollMode; }
-      set scrollRestoration(v) { v = String(v); if (v === 'auto' || v === 'manual') entries[current].scrollMode = v; }
-      go(delta) {
-        delta = delta === undefined ? 0 : Number(delta) | 0;
+      },
+      state: function () { return classicState; },
+      scrollRestoration: function () {
+        if (!native.fullyActive()) throw notActive("Failed to read the 'scrollRestoration' property from 'History'");
+        return entries[current].scrollMode;
+      },
+      setScrollRestoration: function (v) {
+        if (!native.fullyActive()) throw notActive("Failed to set the 'scrollRestoration' property on 'History'");
+        if (v === 'auto' || v === 'manual') entries[current].scrollMode = v;
+      },
+      go: function (delta, what) {
+        if (!native.fullyActive()) throw notActive("Failed to execute '" + what + "' on 'History'");
         if (delta === 0) { locationReload(); return; }
         if (g.top === g && g.__zedJoint && jointGo(delta)) return;
         traverse(function () { return entries[current + delta] || null; });
+      },
+      pushOrReplace: function (data, url, handling) {
+        if (!native.fullyActive()) throw notActive("Failed to execute '" + handling + "State' on 'History'");
+        pushOrReplace(data, url, handling);
       }
-      back() { this.go(-1); }
-      forward() { this.go(1); }
+    };
+    function stepsOf(h) {
+      if (h === null || typeof h !== 'object' || !Object.prototype.hasOwnProperty.call(h, '__zedHistory')) throw new TypeError('Illegal invocation');
+      return h.__zedHistory;
+    }
+    class History {
+      constructor(key) {
+        if (key !== KEY) throw new TypeError('Illegal constructor');
+        Object.defineProperty(this, '__zedHistory', { value: historySteps });
+      }
+      get length() { return stepsOf(this).length(); }
+      get state() { return stepsOf(this).state(); }
+      get scrollRestoration() { return stepsOf(this).scrollRestoration(); }
+      set scrollRestoration(v) { var s = stepsOf(this); s.setScrollRestoration(String(v)); }
+      go(delta) { var s = stepsOf(this); s.go(delta === undefined ? 0 : Number(delta) | 0, 'go'); }
+      back() { stepsOf(this).go(-1, 'back'); }
+      forward() { stepsOf(this).go(1, 'forward'); }
       pushState(data, unused, url) {
+        var s = stepsOf(this);
         if (arguments.length < 2) throw new TypeError("Failed to execute 'pushState' on 'History': 2 arguments required.");
-        pushOrReplace(data, url, 'push');
+        s.pushOrReplace(data, url, 'push');
       }
       replaceState(data, unused, url) {
+        var s = stepsOf(this);
         if (arguments.length < 2) throw new TypeError("Failed to execute 'replaceState' on 'History': 2 arguments required.");
-        pushOrReplace(data, url, 'replace');
+        s.pushOrReplace(data, url, 'replace');
       }
     }
     tag(History, 'History');
@@ -1175,7 +1207,9 @@
       var svg = link.namespaceURI === 'http://www.w3.org/2000/svg', href, target, u, download;
       href = link.getAttribute('href');
       if (href === null && svg) href = link.getAttributeNS('http://www.w3.org/1999/xlink', 'href');
-      if (href === null || !link.isConnected) return;
+      if (href === null) return;
+      if (link.ownerDocument !== g.document) return;
+      if (!link.isConnected && !svg && link.localName === 'area') return;
       target = link.getAttribute('target');
       u = resolveURL(href);
       if (u === null) return;
