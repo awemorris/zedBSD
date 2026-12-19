@@ -104,13 +104,14 @@ static uint64_t flex_memo_state(const struct layout_box *box);
 static int flex_memo_usable(const struct layout_tree *tree, const struct layout_box *child);
 static int flex_memo_length_free(const struct css_length *length);
 static int flex_memo_height_free(const struct layout_box *box, int depth);
+static int flex_definite_free(const struct layout_box *box, int depth, int forced);
 static int flex_memo_neutral(struct layout_memo *record, const struct layout_box *item);
 static int flex_memo_measured(struct layout_memo *record, const struct layout_box *item, uint64_t context, const struct flex_final *final);
 static void flex_pack_add(struct flex_pack *pack, const void *data, size_t size);
-static void flex_pack_box(struct flex_pack *pack, const struct layout_box *box, const struct layout_box *top, int depth);
+static void flex_pack_box(struct flex_pack *pack, const struct layout_box *box, const struct layout_box *top, int depth, int unrecorded);
 static void flex_pack_free(struct flex_pack *pack);
 static int flex_memo_verifying(void);
-static void flex_pack_differ(const struct flex_pack *before, const struct flex_pack *after, int measured);
+static void flex_pack_differ(const struct flex_pack *before, const struct flex_pack *after, int kind);
 static int flex_item_tidy(struct layout_box *child);
 static int flex_item_layout(struct layout_tree *tree, struct layout_box *child, int shrink, layout_unit room, int tidy, const struct flex_final *final);
 
@@ -130,7 +131,9 @@ static int flex_item_layout(struct layout_tree *tree, struct layout_box *child, 
  * is one laid out at the height the same layout measured it at, when that
  * height is all the layout was not given: the height of the content, the
  * minimum and the maximum left out, the margins what they came out as.  The
- * record holds for the layout of the root and not beyond.
+ * record holds for the pass it was made in (the layout of the root, or the placing of the boxes out of the flow) and not beyond.
+ * An item that a flex container stretches to the height it already has is left as it is as well, when nothing in it reads
+ * the height it is given (flex_definite_free).
  */
 
 /* The seed of the hashes of a record. */
@@ -309,6 +312,89 @@ flex_memo_height_free(
 }
 
 /*
+ * Tells whether a box below an item (or the item, at depth 0) does not read whether the height the flex
+ * container gives the item is definite, or what it is.  Only the boxes that height reaches are looked at: the
+ * item, the boxes with a percentage height (or minimum or maximum) below a box it reaches, and all the in-flow
+ * items of a flex container or children of display: contents it reaches (the definite main and cross sizes pass
+ * on to them; forced says the box is one of those).  Below a block of a height that is auto or a length it does
+ * not reach, and a box out of the flow has its containing block the same at the same height.  A size that is a
+ * percentage, a replaced box or one with a ratio, or a layout that is not the block and flex layout of the
+ * plain horizontal flow in what it reaches reads it.
+ */
+static int
+flex_definite_free(
+	const struct layout_box *box,
+	int depth,
+	int forced)
+{
+	const struct layout_box *child;
+	int passes;
+
+	if (depth > LAYOUT_DEPTH_MAX)
+		return 0;
+	switch (box->style->display) {
+	case CSS_DISPLAY_INLINE:
+	case CSS_DISPLAY_BLOCK:
+	case CSS_DISPLAY_INLINE_BLOCK:
+	case CSS_DISPLAY_LIST_ITEM:
+	case CSS_DISPLAY_FLEX:
+	case CSS_DISPLAY_INLINE_FLEX:
+	case CSS_DISPLAY_NONE:
+	case CSS_DISPLAY_CONTENTS:
+		break;
+	default:
+		return 0;
+	}
+	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB || box->logical_root != 0 || box->physical_style != NULL ||
+	    box->style->column_count != 0 || layout_multicol_wanted(box))
+		return 0;
+	if (depth > 0 && (box->replaced || box->style->aspect_ratio > 0.0f))
+		return 0;
+
+	/* Whether the height reaches the children: 0 no, 1 those with a size from it, 2 all of them. */
+	passes = 0;
+	if (depth == 0 || forced)
+		passes = 1;
+	else if (box->out_of_flow)
+		passes = 0;
+	else if (!flex_memo_length_free(&box->style->height) || !flex_memo_length_free(&box->style->min_height) ||
+	    !flex_memo_length_free(&box->style->max_height))
+		passes = 1;
+	if (passes != 0 && (box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX ||
+	    box->style->display == CSS_DISPLAY_CONTENTS))
+		passes = 2;
+	if (passes == 0)
+		return 1;
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow)
+			continue;
+		if (child->replaced || child->style->aspect_ratio > 0.0f)
+			return 0;
+		if (!flex_memo_length_free(&child->style->height) || !flex_memo_length_free(&child->style->min_height) ||
+		    !flex_memo_length_free(&child->style->max_height) || !flex_memo_length_free(&child->style->flex_basis))
+			return 0;
+		if (passes == 2 || child->style->display == CSS_DISPLAY_CONTENTS) {
+			if (!flex_definite_free(child, depth + 1, 1))
+				return 0;
+			continue;
+		}
+		switch (child->style->display) {
+		case CSS_DISPLAY_INLINE:
+		case CSS_DISPLAY_BLOCK:
+		case CSS_DISPLAY_INLINE_BLOCK:
+		case CSS_DISPLAY_LIST_ITEM:
+		case CSS_DISPLAY_FLEX:
+		case CSS_DISPLAY_INLINE_FLEX:
+		case CSS_DISPLAY_NONE:
+			break;
+		default:
+			return 0;
+		}
+	}
+	return 1;
+}
+
+/*
  * Tells whether laying an item out at the height it was measured at (its container's main axis, the item's
  * height and minimum and maximum given as lengths and the container's main size not definite) comes out as the
  * measurement did.  That holds for an item that is a block, or a column of flex items that already fill
@@ -439,13 +525,14 @@ flex_pack_add(
 	pack->size += size;
 }
 
-/* Appends a box and its lines, then the boxes below it. */
+/* Appends a box and its lines, then the boxes below it; unrecorded leaves out what a layout records of the conditions of the last one (what a layout left out under other conditions need not have). */
 static void
 flex_pack_box(
 	struct flex_pack *pack,
 	const struct layout_box *box,
 	const struct layout_box *top,
-	int depth)
+	int depth,
+	int unrecorded)
 {
 	struct layout_box copy;
 	struct layout_line line;
@@ -496,6 +583,11 @@ flex_pack_box(
 	copy.reuse_width = 0;
 	copy.reuse_height = 0;
 	copy.reuse_inputs = 0U;
+	if (unrecorded) {
+		copy.reuse_recorded = 0;
+		copy.reuse_plain = 0;
+		copy.reuse_skipped = 0;
+	}
 
 	/* A run of text is placed by the fragments of its lines; the origin its own box keeps is moved along with what holds it and is read by nothing. */
 	if (box->kind == LAYOUT_TEXT) {
@@ -528,7 +620,7 @@ flex_pack_box(
 		}
 	}
 	for (child = box->first_child; child != NULL; child = child->next)
-		flex_pack_box(pack, child, top, depth + 1);
+		flex_pack_box(pack, child, top, depth + 1, unrecorded);
 }
 
 /* Frees a pack. */
@@ -563,8 +655,9 @@ static void
 flex_pack_differ(
 	const struct flex_pack *before,
 	const struct flex_pack *after,
-	int measured)
+	int kind)
 {
+	static const char *const names[] = { "same call", "measured height", "stretch to the height it has" };
 	size_t index;
 	size_t at;
 	size_t limit;
@@ -577,7 +670,7 @@ flex_pack_differ(
 			break;
 	}
 	fprintf(stderr, "layout memo: a layout left out (%s) differs at byte %zu of %zu (box %zu of %zu, kind %d, at %zu in it; sizes %zu and %zu)\n",
-	    measured ? "measured height" : "same call", at, limit, index == 0 ? (size_t)0 : index - 1U, before->count,
+	    names[kind], at, limit, index == 0 ? (size_t)0 : index - 1U, before->count,
 	    index == 0 ? -1 : before->boxes[index - 1]->kind, index == 0 ? (size_t)0 : at - before->starts[index - 1], before->size,
 	    after->size);
 	abort();
@@ -677,7 +770,7 @@ flex_item_layout(
 					tree->memo_same++;
 				return 0;
 			}
-			flex_pack_box(&before, child, child, 0);
+			flex_pack_box(&before, child, child, 0, 0);
 		}
 	}
 
@@ -689,7 +782,7 @@ flex_item_layout(
 	/* What was left out, laid out all the same, is what it was. */
 	if (same) {
 		memset(&after, 0, sizeof(after));
-		flex_pack_box(&after, child, child, 0);
+		flex_pack_box(&after, child, child, 0, 0);
 		if (error == 0 && !before.failed && !after.failed &&
 		    (before.size != after.size || memcmp(before.data, after.data, before.size) != 0))
 			flex_pack_differ(&before, &after, measured);
@@ -3083,8 +3176,12 @@ flex_relay_cross(
 	layout_unit height;
 	layout_unit limit;
 	layout_unit ratio_cross;
+	struct flex_pack before;
+	struct flex_pack after;
 	size_t index;
 	int align;
+	int stretched;
+	int same;
 	int error;
 
 	/* A single-line column's cross axis is width, which the normal width layout already resolves. */
@@ -3101,6 +3198,7 @@ flex_relay_cross(
 		    child->padding[CSS_BOTTOM] + child->border[CSS_BOTTOM];
 
 		/* A definite percentage, or an automatic cross size stretched to the line. */
+		stretched = 0;
 		if (child->style->height.unit == CSS_UNIT_PERCENT && percentage_basis >= 0) {
 			height = flex_length(&child->style->height, percentage_basis);
 			if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
@@ -3124,6 +3222,7 @@ flex_relay_cross(
 			}
 
 			/* Ordinary line stretch remains available when cross sizing is indefinite. */
+			stretched = 1;
 			height = line_cross - child->margin[CSS_TOP] - child->margin[CSS_BOTTOM] - frame;
 
 			/* A percentage limit of the container's definite height holds the stretch. */
@@ -3157,9 +3256,32 @@ flex_relay_cross(
 		if (height < 0)
 			height = 0;
 
+		/*
+		 * An item stretched to the height it already has, that was last laid out as it is now (its record holds)
+		 * and has nothing that reads the height it is given, is as the layout at that height leaves it.  When
+		 * verifying it is laid out all the same and compared.
+		 */
+		same = stretched && child->style->aspect_ratio <= 0.0f && child->style->display != CSS_DISPLAY_TABLE &&
+		    child->style->display != CSS_DISPLAY_INLINE_TABLE &&
+		    (child->style->min_height.unit == CSS_UNIT_AUTO || child->style->min_height.unit == CSS_UNIT_PX) &&
+		    (child->style->max_height.unit == CSS_UNIT_NONE || child->style->max_height.unit == CSS_UNIT_PX) &&
+		    height == child->height && flex_memo_usable(tree, child) && child->memo != NULL && child->memo->valid &&
+		    child->memo->epoch == tree->memo_epoch && child->memo->state == flex_memo_state(child) &&
+		    flex_definite_free(child, 0, 0);
+		memset(&before, 0, sizeof(before));
+		if (same) {
+			if (!flex_memo_verifying()) {
+				tree->memo_stretch++;
+				continue;
+			}
+			flex_pack_box(&before, child, child, 0, 1);
+		}
+
 		own = layout_style_w(tree, child);
-		if (own == NULL)
+		if (own == NULL) {
+			flex_pack_free(&before);
 			return ENOMEM;
+		}
 
 		/* Keep the flexed content width while giving layout_block a definite content height. */
 		saved.box_sizing = own->box_sizing;
@@ -3201,6 +3323,18 @@ flex_relay_cross(
 		own->min_height = saved.min_height;
 		own->max_height = saved.max_height;
 		memcpy(own->margin, saved.margin, sizeof(saved.margin));
+
+		/* What was left out, laid out all the same, is what it was. */
+		if (same) {
+			memset(&after, 0, sizeof(after));
+			flex_pack_box(&after, child, child, 0, 1);
+			if (error == 0 && !before.failed && !after.failed &&
+			    (before.size != after.size || memcmp(before.data, after.data, before.size) != 0))
+				flex_pack_differ(&before, &after, 2);
+			flex_pack_free(&before);
+			flex_pack_free(&after);
+			tree->memo_stretch++;
+		}
 		if (error != 0)
 			return error;
 	}
