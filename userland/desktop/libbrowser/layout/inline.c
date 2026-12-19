@@ -29,11 +29,16 @@
 #include "layout/layout.h"
 
 #include <errno.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 /* How many spaces a tab stands for in preserved whitespace. */
 #define INLINE_TAB_SPACES	8
+
+/* The alignment of what a line store hands out (the arena's), and the least size of a store. */
+#define LAYOUT_STORE_ALIGN	16U
+#define LAYOUT_STORE_MIN	256U
 
 /*
  * One piece of inline content: a word (or a run that cannot break), a
@@ -87,7 +92,8 @@ static const uint16_t inline_space[1] = { 0x20U };
 
 static void inline_collect(struct inline_cutter *cutter, struct layout_box *box);
 static void inline_add_edge(struct inline_cutter *cutter, struct layout_box *box, int edge);
-static int inline_decorations(struct layout_tree *tree, struct layout_line *line, size_t count);
+static int inline_decorations(struct layout_tree *tree, struct layout_box *box, struct layout_line *line, size_t count);
+static void *inline_store_take(struct layout_tree *tree, struct layout_box *box, size_t size, int clear);
 static void inline_cut_text(struct inline_cutter *cutter, struct layout_box *box);
 static void inline_add_replaced(struct inline_cutter *cutter, struct layout_box *box);
 static void inline_add_atomic(struct inline_cutter *cutter, struct layout_box *box);
@@ -1008,6 +1014,57 @@ inline_wraps(
 	return 1;
 }
 
+/*
+ * Takes size bytes of a block's line store (zeroed when clear is set).  The
+ * store is the block's own memory for its lines: a layout starts it again
+ * from its beginning.  When it is too small, a larger one (at least twice the
+ * size, so the memory taken over many layouts stays within twice the most one
+ * needs) is taken from the arena; what was made in the old one stays where it is
+ * until the lines are made again.  Returns NULL when memory runs out.
+ */
+static void *
+inline_store_take(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	size_t size,
+	int clear)
+{
+	struct layout_line_store *store;
+	unsigned char *piece;
+	size_t rounded;
+	size_t capacity;
+
+	/* Rounds the size to the arena's alignment, and refuses one whose rounding overflows. */
+	if (size > (SIZE_MAX / 2U) - LAYOUT_STORE_ALIGN)
+		return NULL;
+	rounded = (size + LAYOUT_STORE_ALIGN - 1U) & ~(size_t)(LAYOUT_STORE_ALIGN - 1U);
+
+	/* Takes a larger store when this one has no room. */
+	store = &box->line_store;
+	if (store->base == NULL || store->capacity - store->used < rounded) {
+		capacity = store->capacity * 2U;
+		if (capacity < rounded)
+			capacity = rounded;
+		if (capacity < LAYOUT_STORE_MIN)
+			capacity = LAYOUT_STORE_MIN;
+		store->base = wb_arena_alloc(&tree->arena, capacity);
+		if (store->base == NULL) {
+			store->capacity = 0;
+			store->used = 0;
+			return NULL;
+		}
+		store->capacity = capacity;
+		store->used = 0;
+	}
+
+	/* Carves the piece from the free end. */
+	piece = store->base + store->used;
+	store->used += rounded;
+	if (clear)
+		memset(piece, 0, size);
+	return piece;
+}
+
 /* Packs pieces into lines greedily and stores the lines in the block. */
 static int
 inline_build_lines(
@@ -1033,6 +1090,11 @@ inline_build_lines(
 	int wrap_lines;
 	int wraps;
 	int error;
+
+	/* The block's lines are made again from the start of its store; the lines it had are gone. */
+	box->line_store.used = 0;
+	box->lines = NULL;
+	box->line_count = 0;
 
 	/* Lines wrap unless the block's white-space forbids it. */
 	wrap_lines = !box->vertical_inline && inline_wraps(box);
@@ -1172,7 +1234,7 @@ inline_build_lines(
 	box->line_count = lines.count;
 	box->lines = NULL;
 	if (lines.count != 0) {
-		box->lines = wb_arena_alloc(&tree->arena, lines.count * sizeof(struct layout_line));
+		box->lines = inline_store_take(tree, box, lines.count * sizeof(struct layout_line), 0);
 		if (box->lines == NULL) {
 			wb_vector_release(&lines);
 			return ENOMEM;
@@ -1261,7 +1323,7 @@ inline_finish_line(
 	/* Allocates the fragments of a line that has any. */
 	reach = NULL;
 	if (count != 0) {
-		line.fragments = wb_arena_zalloc(&tree->arena, count * sizeof(struct layout_fragment));
+		line.fragments = inline_store_take(tree, box, count * sizeof(struct layout_fragment), 1);
 		if (line.fragments == NULL)
 			return ENOMEM;
 
@@ -1416,7 +1478,7 @@ inline_finish_line(
 		inline_reorder(&line, piece_count);
 
 	/* The inline boxes with a background, borders or padding take their share of the line. */
-	error = inline_decorations(tree, &line, piece_count);
+	error = inline_decorations(tree, box, &line, piece_count);
 	if (error != 0)
 		return error;
 
@@ -2076,6 +2138,7 @@ inline_decorated(
 static int
 inline_decorations(
 	struct layout_tree *tree,
+	struct layout_box *box,
 	struct layout_line *line,
 	size_t count)
 {
@@ -2186,7 +2249,7 @@ inline_decorations(
 	line->decorations = NULL;
 	line->decoration_count = 0;
 	if (used != 0) {
-		line->decorations = wb_arena_alloc(&tree->arena, used * sizeof(*list));
+		line->decorations = inline_store_take(tree, box, used * sizeof(*list), 0);
 		if (line->decorations == NULL) {
 			free(list);
 			return ENOMEM;

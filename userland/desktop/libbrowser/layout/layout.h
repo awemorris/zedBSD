@@ -132,6 +132,18 @@ struct layout_line {
 };
 
 /*
+ * The memory a block's lines (the line array, their fragments and decorations)
+ * are made in.  It is the block's own, taken from the arena and used again
+ * whenever the block's lines are made again, so laying a block out over and
+ * over does not take memory each time.
+ */
+struct layout_line_store {
+	unsigned char *base;
+	size_t capacity;
+	size_t used;
+};
+
+/*
  * A box: a block (or anonymous block), an inline element, a run of text,
  * or a line break.
  *
@@ -209,6 +221,7 @@ struct layout_box {
 	/* The lines of a block with inline children. */
 	struct layout_line *lines;
 	size_t line_count;
+	struct layout_line_store line_store;
 	/* A bounded vertical-lr text-only line mapping; line coordinates are logical until painted. */
 	int vertical_inline;
 	/* An in-flow item of a horizontal grid whose writing mode is vertical; its inline room is the row's height (negative: unbounded). */

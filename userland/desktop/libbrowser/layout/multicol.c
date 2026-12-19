@@ -21,6 +21,8 @@
 
 #include "layout/layout.h"
 
+#include <string.h>
+
 /* The deepest tree the walks follow. */
 #define MULTICOL_DEPTH	64
 
@@ -540,6 +542,7 @@ multicol_cut_block(
 			clone->last_child = NULL;
 			clone->lines = NULL;
 			clone->line_count = 0;
+			memset(&clone->line_store, 0, sizeof(clone->line_store));
 			clone->next = after->next;
 			after->next = clone;
 			if (box->parent->last_child == after)
