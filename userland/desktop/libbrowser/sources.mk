@@ -139,6 +139,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/shadow.c \
 	$(LIBBROWSER_DIR)/bind/media.c \
 	$(LIBBROWSER_DIR)/bind/mse.c \
+	$(LIBBROWSER_DIR)/bind/html-elements.c \
 	$(LIBBROWSER_DIR)/bind/computed.c \
 	$(LIBBROWSER_DIR)/bind/exception.c \
 	$(LIBBROWSER_DIR)/bind/node.c \

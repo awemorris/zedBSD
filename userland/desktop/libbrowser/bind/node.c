@@ -1676,9 +1676,9 @@ node_prototype_index(
 			return form;
 		}
 
-		/* All other HTML elements retain the ordinary HTMLElement interface. */
+		/* All other HTML elements get the interface their tag names (HTMLElement for most semantic tags). */
 		if (element->ns == DOM_NS_HTML)
-			return BIND_HTML_ELEMENT;
+			return bind_html_interface_of(element);
 		return BIND_ELEMENT;
 	case DOM_TEXT:
 		return BIND_TEXT;

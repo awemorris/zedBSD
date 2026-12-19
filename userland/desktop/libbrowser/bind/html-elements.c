@@ -1,0 +1,406 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The interfaces of the HTML elements that have no members of the binding's
+ * own (they inherit everything from HTMLElement), and the choice of an
+ * HTML element's interface from its tag.
+ */
+
+#include "bind/internal.h"
+
+/*
+ * The interfaces, in the order of enum bind_interface_index.  Each table is
+ * constant for the life of the program, and has no constructor (a script
+ * cannot make one with new).
+ */
+const struct bind_interface bind_html_base_element_interface = {
+	"HTMLBaseElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_body_element_interface = {
+	"HTMLBodyElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_br_element_interface = {
+	"HTMLBRElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_data_element_interface = {
+	"HTMLDataElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_data_list_element_interface = {
+	"HTMLDataListElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_directory_element_interface = {
+	"HTMLDirectoryElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_div_element_interface = {
+	"HTMLDivElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_dlist_element_interface = {
+	"HTMLDListElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_embed_element_interface = {
+	"HTMLEmbedElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_field_set_element_interface = {
+	"HTMLFieldSetElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_font_element_interface = {
+	"HTMLFontElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_frame_element_interface = {
+	"HTMLFrameElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_frame_set_element_interface = {
+	"HTMLFrameSetElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_head_element_interface = {
+	"HTMLHeadElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_heading_element_interface = {
+	"HTMLHeadingElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_hr_element_interface = {
+	"HTMLHRElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_html_element_interface = {
+	"HTMLHtmlElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_legend_element_interface = {
+	"HTMLLegendElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_li_element_interface = {
+	"HTMLLIElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_map_element_interface = {
+	"HTMLMapElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_marquee_element_interface = {
+	"HTMLMarqueeElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_menu_element_interface = {
+	"HTMLMenuElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_meter_element_interface = {
+	"HTMLMeterElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_mod_element_interface = {
+	"HTMLModElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_olist_element_interface = {
+	"HTMLOListElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_output_element_interface = {
+	"HTMLOutputElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_paragraph_element_interface = {
+	"HTMLParagraphElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_param_element_interface = {
+	"HTMLParamElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_picture_element_interface = {
+	"HTMLPictureElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_pre_element_interface = {
+	"HTMLPreElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_progress_element_interface = {
+	"HTMLProgressElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_quote_element_interface = {
+	"HTMLQuoteElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_slot_element_interface = {
+	"HTMLSlotElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_source_element_interface = {
+	"HTMLSourceElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_span_element_interface = {
+	"HTMLSpanElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_table_cell_element_interface = {
+	"HTMLTableCellElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_table_col_element_interface = {
+	"HTMLTableColElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_time_element_interface = {
+	"HTMLTimeElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_title_element_interface = {
+	"HTMLTitleElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_track_element_interface = {
+	"HTMLTrackElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_ulist_element_interface = {
+	"HTMLUListElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+const struct bind_interface bind_html_unknown_element_interface = {
+	"HTMLUnknownElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+};
+
+/*
+ * Reports whether a local name is a valid custom element name: a lower
+ * case letter, then lower case letters, digits, '-', '.' and '_' with at
+ * least one '-', and not one of the names the platform reserves.
+ */
+static int
+html_custom_name(
+	const struct vm_string *name)
+{
+	static const char *const reserved[] = {
+		"annotation-xml", "color-profile", "font-face", "font-face-src",
+		"font-face-uri", "font-face-format", "font-face-name", "missing-glyph"
+	};
+	size_t length;
+	size_t index;
+	uint16_t unit;
+	int hyphen;
+
+	/* The first character is a lower case letter. */
+	length = name->length;
+	if (length < 3)
+		return 0;
+	unit = vm_string_at(name, 0);
+	if (unit < 'a' || unit > 'z')
+		return 0;
+
+	/* The rest are the allowed characters, one at least a hyphen. */
+	hyphen = 0;
+	for (index = 1; index < length; index++) {
+		unit = vm_string_at(name, index);
+		if (unit == '-')
+			hyphen = 1;
+		else if (!((unit >= 'a' && unit <= 'z') || (unit >= '0' && unit <= '9') || unit == '.' || unit == '_'))
+			return 0;
+	}
+	if (!hyphen)
+		return 0;
+
+	/* The reserved names are not custom element names. */
+	for (index = 0; index < sizeof(reserved) / sizeof(reserved[0]); index++) {
+		if (vm_string_equal_ascii(name, reserved[index]))
+			return 0;
+	}
+
+	/* Succeeded: a valid custom element name. */
+	return 1;
+}
+
+/*
+ * Reports the interface of a known tag's element that has a table of its
+ * own, or BIND_HTML_ELEMENT for a tag that has none.
+ */
+static int
+html_tag_interface(
+	int tag)
+{
+	/* The tag decides. */
+	switch (tag) {
+	case DOM_TAG_BASE:
+		return BIND_HTML_BASE_ELEMENT;
+	case DOM_TAG_BODY:
+		return BIND_HTML_BODY_ELEMENT;
+	case DOM_TAG_BR:
+		return BIND_HTML_BR_ELEMENT;
+	case DOM_TAG_DATA:
+		return BIND_HTML_DATA_ELEMENT;
+	case DOM_TAG_DATALIST:
+		return BIND_HTML_DATA_LIST_ELEMENT;
+	case DOM_TAG_DIR:
+		return BIND_HTML_DIRECTORY_ELEMENT;
+	case DOM_TAG_DIV:
+		return BIND_HTML_DIV_ELEMENT;
+	case DOM_TAG_DL:
+		return BIND_HTML_DLIST_ELEMENT;
+	case DOM_TAG_EMBED:
+		return BIND_HTML_EMBED_ELEMENT;
+	case DOM_TAG_FIELDSET:
+		return BIND_HTML_FIELD_SET_ELEMENT;
+	case DOM_TAG_FONT:
+		return BIND_HTML_FONT_ELEMENT;
+	case DOM_TAG_FRAME:
+		return BIND_HTML_FRAME_ELEMENT;
+	case DOM_TAG_FRAMESET:
+		return BIND_HTML_FRAME_SET_ELEMENT;
+	case DOM_TAG_HEAD:
+		return BIND_HTML_HEAD_ELEMENT;
+	case DOM_TAG_H1:
+	case DOM_TAG_H2:
+	case DOM_TAG_H3:
+	case DOM_TAG_H4:
+	case DOM_TAG_H5:
+	case DOM_TAG_H6:
+		return BIND_HTML_HEADING_ELEMENT;
+	case DOM_TAG_HR:
+		return BIND_HTML_HR_ELEMENT;
+	case DOM_TAG_HTML:
+		return BIND_HTML_HTML_ELEMENT;
+	case DOM_TAG_LEGEND:
+		return BIND_HTML_LEGEND_ELEMENT;
+	case DOM_TAG_LI:
+		return BIND_HTML_LI_ELEMENT;
+	case DOM_TAG_MAP:
+		return BIND_HTML_MAP_ELEMENT;
+	case DOM_TAG_MARQUEE:
+		return BIND_HTML_MARQUEE_ELEMENT;
+	case DOM_TAG_MENU:
+		return BIND_HTML_MENU_ELEMENT;
+	case DOM_TAG_METER:
+		return BIND_HTML_METER_ELEMENT;
+	case DOM_TAG_DEL:
+	case DOM_TAG_INS:
+		return BIND_HTML_MOD_ELEMENT;
+	case DOM_TAG_OL:
+		return BIND_HTML_OLIST_ELEMENT;
+	case DOM_TAG_OUTPUT:
+		return BIND_HTML_OUTPUT_ELEMENT;
+	case DOM_TAG_P:
+		return BIND_HTML_PARAGRAPH_ELEMENT;
+	case DOM_TAG_PARAM:
+		return BIND_HTML_PARAM_ELEMENT;
+	case DOM_TAG_PICTURE:
+		return BIND_HTML_PICTURE_ELEMENT;
+	case DOM_TAG_PRE:
+	case DOM_TAG_LISTING:
+	case DOM_TAG_XMP:
+		return BIND_HTML_PRE_ELEMENT;
+	case DOM_TAG_PROGRESS:
+		return BIND_HTML_PROGRESS_ELEMENT;
+	case DOM_TAG_BLOCKQUOTE:
+	case DOM_TAG_Q:
+		return BIND_HTML_QUOTE_ELEMENT;
+	case DOM_TAG_SLOT:
+		return BIND_HTML_SLOT_ELEMENT;
+	case DOM_TAG_SOURCE:
+		return BIND_HTML_SOURCE_ELEMENT;
+	case DOM_TAG_SPAN:
+		return BIND_HTML_SPAN_ELEMENT;
+	case DOM_TAG_TD:
+	case DOM_TAG_TH:
+		return BIND_HTML_TABLE_CELL_ELEMENT;
+	case DOM_TAG_COL:
+	case DOM_TAG_COLGROUP:
+		return BIND_HTML_TABLE_COL_ELEMENT;
+	case DOM_TAG_TIME:
+		return BIND_HTML_TIME_ELEMENT;
+	case DOM_TAG_TITLE:
+		return BIND_HTML_TITLE_ELEMENT;
+	case DOM_TAG_TRACK:
+		return BIND_HTML_TRACK_ELEMENT;
+	case DOM_TAG_UL:
+		return BIND_HTML_ULIST_ELEMENT;
+
+	/* The obsolete elements the platform no longer gives an interface of their own. */
+	case DOM_TAG_APPLET:
+	case DOM_TAG_BGSOUND:
+	case DOM_TAG_BLINK:
+	case DOM_TAG_ISINDEX:
+	case DOM_TAG_KEYGEN:
+	case DOM_TAG_MENUITEM:
+	case DOM_TAG_MULTICOL:
+	case DOM_TAG_NEXTID:
+	case DOM_TAG_SPACER:
+
+	/* The elements of the foreign vocabularies, which mean nothing in the HTML namespace. */
+	case DOM_TAG_ANNOTATION_XML:
+	case DOM_TAG_DESC:
+	case DOM_TAG_FOREIGNOBJECT:
+	case DOM_TAG_IMAGE:
+	case DOM_TAG_MALIGNMARK:
+	case DOM_TAG_MATH:
+	case DOM_TAG_MGLYPH:
+	case DOM_TAG_MI:
+	case DOM_TAG_MN:
+	case DOM_TAG_MO:
+	case DOM_TAG_MS:
+	case DOM_TAG_MTEXT:
+	case DOM_TAG_SVG:
+		return BIND_HTML_UNKNOWN_ELEMENT;
+	default:
+		break;
+	}
+
+	/* Every other known tag is a plain HTMLElement. */
+	return BIND_HTML_ELEMENT;
+}
+
+/*
+ * Chooses the interface of an element in the HTML namespace that has no
+ * native interface of its own (node.c's other cases come first).  The
+ * element's local name must be exactly its tag's name: an element of an
+ * upper case name made with createElementNS is unknown.  A name that is
+ * not a known tag is a custom element's (HTMLElement) when it is a valid
+ * custom element name, and an unknown element's otherwise.
+ */
+int
+bind_html_interface_of(
+	const struct dom_element *element)
+{
+	const char *name;
+	int same;
+
+	/* A name that is not a known tag. */
+	if (element->tag == DOM_TAG_UNKNOWN) {
+		same = html_custom_name(element->local_name);
+		if (same)
+			return BIND_HTML_ELEMENT;
+		return BIND_HTML_UNKNOWN_ELEMENT;
+	}
+
+	/* A known tag only by its exact lower case local name. */
+	name = dom_tag_name(element->tag);
+	same = vm_string_equal_ascii(element->local_name, name);
+	if (!same)
+		return BIND_HTML_UNKNOWN_ELEMENT;
+
+	/* Succeeded: the tag's table. */
+	return html_tag_interface(element->tag);
+}

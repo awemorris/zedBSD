@@ -130,6 +130,48 @@ enum bind_interface_index {
 	BIND_SHADOW_ROOT,
 	BIND_HTML_ANCHOR_ELEMENT,
 	BIND_HTML_AREA_ELEMENT,
+	BIND_HTML_BASE_ELEMENT,
+	BIND_HTML_BODY_ELEMENT,
+	BIND_HTML_BR_ELEMENT,
+	BIND_HTML_DATA_ELEMENT,
+	BIND_HTML_DATA_LIST_ELEMENT,
+	BIND_HTML_DIRECTORY_ELEMENT,
+	BIND_HTML_DIV_ELEMENT,
+	BIND_HTML_DLIST_ELEMENT,
+	BIND_HTML_EMBED_ELEMENT,
+	BIND_HTML_FIELD_SET_ELEMENT,
+	BIND_HTML_FONT_ELEMENT,
+	BIND_HTML_FRAME_ELEMENT,
+	BIND_HTML_FRAME_SET_ELEMENT,
+	BIND_HTML_HEAD_ELEMENT,
+	BIND_HTML_HEADING_ELEMENT,
+	BIND_HTML_HR_ELEMENT,
+	BIND_HTML_HTML_ELEMENT,
+	BIND_HTML_LEGEND_ELEMENT,
+	BIND_HTML_LI_ELEMENT,
+	BIND_HTML_MAP_ELEMENT,
+	BIND_HTML_MARQUEE_ELEMENT,
+	BIND_HTML_MENU_ELEMENT,
+	BIND_HTML_METER_ELEMENT,
+	BIND_HTML_MOD_ELEMENT,
+	BIND_HTML_OLIST_ELEMENT,
+	BIND_HTML_OUTPUT_ELEMENT,
+	BIND_HTML_PARAGRAPH_ELEMENT,
+	BIND_HTML_PARAM_ELEMENT,
+	BIND_HTML_PICTURE_ELEMENT,
+	BIND_HTML_PRE_ELEMENT,
+	BIND_HTML_PROGRESS_ELEMENT,
+	BIND_HTML_QUOTE_ELEMENT,
+	BIND_HTML_SLOT_ELEMENT,
+	BIND_HTML_SOURCE_ELEMENT,
+	BIND_HTML_SPAN_ELEMENT,
+	BIND_HTML_TABLE_CELL_ELEMENT,
+	BIND_HTML_TABLE_COL_ELEMENT,
+	BIND_HTML_TIME_ELEMENT,
+	BIND_HTML_TITLE_ELEMENT,
+	BIND_HTML_TRACK_ELEMENT,
+	BIND_HTML_ULIST_ELEMENT,
+	BIND_HTML_UNKNOWN_ELEMENT,
 	BIND_INTERFACES
 };
 
@@ -425,6 +467,50 @@ extern const struct bind_interface bind_html_details_element_interface;
 extern const struct bind_interface bind_html_dialog_element_interface;
 extern const struct bind_interface bind_html_anchor_element_interface;
 extern const struct bind_interface bind_html_area_element_interface;
+
+/* The interfaces of the other HTML elements, which have no members of their own (html-elements.c). */
+extern const struct bind_interface bind_html_base_element_interface;
+extern const struct bind_interface bind_html_body_element_interface;
+extern const struct bind_interface bind_html_br_element_interface;
+extern const struct bind_interface bind_html_data_element_interface;
+extern const struct bind_interface bind_html_data_list_element_interface;
+extern const struct bind_interface bind_html_directory_element_interface;
+extern const struct bind_interface bind_html_div_element_interface;
+extern const struct bind_interface bind_html_dlist_element_interface;
+extern const struct bind_interface bind_html_embed_element_interface;
+extern const struct bind_interface bind_html_field_set_element_interface;
+extern const struct bind_interface bind_html_font_element_interface;
+extern const struct bind_interface bind_html_frame_element_interface;
+extern const struct bind_interface bind_html_frame_set_element_interface;
+extern const struct bind_interface bind_html_head_element_interface;
+extern const struct bind_interface bind_html_heading_element_interface;
+extern const struct bind_interface bind_html_hr_element_interface;
+extern const struct bind_interface bind_html_html_element_interface;
+extern const struct bind_interface bind_html_legend_element_interface;
+extern const struct bind_interface bind_html_li_element_interface;
+extern const struct bind_interface bind_html_map_element_interface;
+extern const struct bind_interface bind_html_marquee_element_interface;
+extern const struct bind_interface bind_html_menu_element_interface;
+extern const struct bind_interface bind_html_meter_element_interface;
+extern const struct bind_interface bind_html_mod_element_interface;
+extern const struct bind_interface bind_html_olist_element_interface;
+extern const struct bind_interface bind_html_output_element_interface;
+extern const struct bind_interface bind_html_paragraph_element_interface;
+extern const struct bind_interface bind_html_param_element_interface;
+extern const struct bind_interface bind_html_picture_element_interface;
+extern const struct bind_interface bind_html_pre_element_interface;
+extern const struct bind_interface bind_html_progress_element_interface;
+extern const struct bind_interface bind_html_quote_element_interface;
+extern const struct bind_interface bind_html_slot_element_interface;
+extern const struct bind_interface bind_html_source_element_interface;
+extern const struct bind_interface bind_html_span_element_interface;
+extern const struct bind_interface bind_html_table_cell_element_interface;
+extern const struct bind_interface bind_html_table_col_element_interface;
+extern const struct bind_interface bind_html_time_element_interface;
+extern const struct bind_interface bind_html_title_element_interface;
+extern const struct bind_interface bind_html_track_element_interface;
+extern const struct bind_interface bind_html_ulist_element_interface;
+extern const struct bind_interface bind_html_unknown_element_interface;
 extern const struct bind_interface bind_html_canvas_element_interface;
 extern const struct bind_interface bind_html_label_element_interface;
 extern const struct bind_interface bind_html_meta_element_interface;
@@ -517,6 +603,7 @@ extern const struct bind_interface bind_dom_exception_interface;
 
 /* Native node classification and range/options construction share these entry points. */
 int bind_svg_node_interface(const struct dom_element *element);
+int bind_html_interface_of(const struct dom_element *element);
 int bind_create_range(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_select_options(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 
