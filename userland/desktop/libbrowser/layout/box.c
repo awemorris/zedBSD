@@ -165,6 +165,8 @@ box_build_tree(
 	tree->memo_on = 0;
 	wb_stats_add(WB_STAT_LAYOUT_MEMO_SAME_COUNT, (int64_t)tree->memo_same);
 	wb_stats_add(WB_STAT_LAYOUT_MEMO_MEASURED_COUNT, (int64_t)tree->memo_measured);
+	tree->memo_same = 0;
+	tree->memo_measured = 0;
 	if (error != 0)
 		return error;
 	root->x = root->margin[CSS_LEFT];
@@ -181,8 +183,15 @@ box_build_tree(
 	    root->padding[CSS_BOTTOM] + root->border[CSS_BOTTOM] + root->margin[CSS_BOTTOM];
 	tree->document_height = total;
 
-	/* The boxes out of the flow go to their containing blocks (the document grows to hold them). */
+	/* The boxes out of the flow go to their containing blocks (the document grows to hold them); the flex containers remember what they lay out in this pass too, but not what the root's pass made. */
+	tree->memo_epoch++;
+	tree->memo_on = 1;
 	error = layout_position(tree);
+	tree->memo_on = 0;
+	wb_stats_add(WB_STAT_LAYOUT_MEMO_SAME_COUNT, (int64_t)tree->memo_same);
+	wb_stats_add(WB_STAT_LAYOUT_MEMO_MEASURED_COUNT, (int64_t)tree->memo_measured);
+	tree->memo_same = 0;
+	tree->memo_measured = 0;
 	if (error != 0)
 		return error;
 
