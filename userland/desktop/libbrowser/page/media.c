@@ -135,6 +135,11 @@ static int media_equal_nocase(const char *text, size_t length, const char *lower
 static int media_digits(const char *text, size_t count, int64_t *value);
 static int media_read_at(void *context, uint64_t offset, void *data, size_t size);
 static int media_follow(struct page_media *media, unsigned before);
+static void media_source_add(struct page_media *media);
+static void media_source_remove(struct page_media *media);
+static void media_source_sync(struct page_media *media);
+static int media_present_events(struct page_media *media, unsigned events);
+static int media_present(struct page_media *media);
 static int media_follow_take(struct page_media *media);
 static int media_take_gpu(struct page_media *media, struct media_frame *frame);
 static int media_take_cpu(struct page_media *media, struct media_frame *frame);
@@ -200,6 +205,8 @@ page_media_release(
 		media = *(struct page_media **)wb_vector_at(&page->media, index);
 		media_mse_release(media);
 		media_engine_stop(media);
+		if (media->board && page->video != NULL)
+			view_video_retire(page->video, media->layer_id);
 		media_fetch_clear(media);
 		vm_heap_remove_root(page->heap, (struct vm_cell **)&media->element);
 		img_bitmap_release(&media->bitmap);
@@ -337,7 +344,7 @@ page_media_timeout(
 			return 0;
 		if (media->engine == NULL || media->status.state != MEDIA_PLAYING)
 			continue;
-		if (media->status.has_video)
+		if (media->status.has_video && !media->presenting)
 			timeout = 10;
 		else if (timeout < 0)
 			timeout = 250;
@@ -352,6 +359,9 @@ page_media_timeout(
  * the engine's reads asked for are fetched, and the engine's state moves
  * the element on, the size its video came with (the page is laid out
  * again), and the picture whose time has come (the page is painted again).
+ * A video whose engine the view's presenter takes pictures from does not
+ * take them here: the page follows only the first picture, the size of
+ * the pictures and the route they go by.
  */
 void
 page_media_process(
@@ -359,6 +369,7 @@ page_media_process(
 {
 	struct page_media *media;
 	unsigned before;
+	unsigned events;
 	size_t index;
 	int drawn;
 
@@ -374,13 +385,24 @@ page_media_process(
 		if (media->engine == NULL)
 			continue;
 
+		/* What the presenter did since the last round, read before the engine's state so that the state counts the pictures it tells of. */
+		events = 0U;
+		if (media->presenting)
+			events = view_video_source_events(page->video, media->engine);
+
 		/* The engine's state, the picture, and the element that follows. */
 		before = media->status.state;
 		media_engine_status(media->engine, &media->status);
 		if (media->mse != NULL)
 			media_mse_note(media, &media->status);
+		drawn = 0;
+		if (media->presenting)
+			drawn = media_present_events(media, events);
 		media_route_update(media);
-		drawn = media_follow(media, before);
+		if (media->presenting)
+			drawn |= media_present(media);
+		else
+			drawn = media_follow(media, before);
 		media_element_follow(media, before);
 		if (drawn)
 			page->media_generation++;
@@ -848,6 +870,9 @@ media_engine_stop(
 	struct media_status last;
 	int slot;
 
+	/* The presenter takes nothing from the engine from here on (a take under way is finished first), before its layer ends. */
+	media_source_remove(media);
+
 	/* A video shown in a layer ends it with the engine, and the next engine starts with the pictures scaled into the bitmap. */
 	media_layer_end(media);
 
@@ -1074,6 +1099,9 @@ media_open_engine(
 		media_sound_close(media);
 		return error;
 	}
+
+	/* A video's pictures are taken by the view's presenter. */
+	media_source_add(media);
 	return 0;
 }
 
@@ -1108,6 +1136,9 @@ media_open_feed(
 		media_sound_close(media);
 		return error;
 	}
+
+	/* A video's pictures are taken by the view's presenter. */
+	media_source_add(media);
 
 	/* Succeeded: the engine plays what the feed hands over. */
 	return 0;
@@ -1219,24 +1250,27 @@ static media_wake_function
 media_waker(
 	const struct page_media *media)
 {
-	/* A page without a loader has nobody to ring. */
-	if (media->page->loader == NULL)
+	/* A page without a loader has nobody to ring, but a video the presenter takes pictures from. */
+	if (media->page->loader == NULL && (media->page->video == NULL || media->layer_id == 0U))
 		return NULL;
 
-	/* The loader's ring. */
+	/* The loader's ring, and the presenter's wake. */
 	return media_wake;
 }
 
-/* An engine's wake, on the engine's thread or the page's: the page's loader is rung. */
+/* An engine's wake, on the engine's thread or the page's: the presenter is woken and the page's loader is rung. */
 static void
 media_wake(
 	void *context)
 {
 	struct page_media *media;
 
-	/* The loader tells the view. */
+	/* The presenter looks at the engines' pictures, and the loader tells the view. */
 	media = context;
-	net_loader_ring(media->page->loader);
+	if (media->page->video != NULL && media->layer_id != 0U)
+		view_video_source_wake(media->page->video);
+	if (media->page->loader != NULL)
+		net_loader_ring(media->page->loader);
 }
 
 /* The loader's callback for a media: its body played when it came (a failure, or a status other than 2xx, fails the element). */
@@ -2275,6 +2309,157 @@ media_take_cpu(
 }
 
 /*
+ * Registers the engine of a video with the view's presenter, which takes
+ * its pictures from then on, on its own thread (a script that keeps the
+ * page's thread busy does not stop them).  Only a video of a view that has
+ * a presenter, and without the controls the page draws over its picture
+ * (their picture is the page's own), has its pictures taken so; others
+ * stay with the page (media_follow).
+ */
+static void
+media_source_add(
+	struct page_media *media)
+{
+	int error;
+
+	/* Not registered yet. */
+	media->presenting = 0;
+	media->source_route = VIEW_VIDEO_ROUTE_CPU;
+	if (media->page->video == NULL || media->layer_id == 0U || media->controls || media->engine == NULL)
+		return;
+
+	/* The pictures go as the CPU's until the page asks for a layer. */
+	error = view_video_source_add(media->page->video, media->engine, media->layer_id, VIEW_VIDEO_ROUTE_CPU, 0, 0);
+	if (error != 0)
+		return;
+	media->presenting = 1;
+	media->board = 1;
+}
+
+/*
+ * Takes the engine out of the presenter's table, after the take under way
+ * (the engine may be closed after it).
+ */
+static void
+media_source_remove(
+	struct page_media *media)
+{
+	/* A video the page follows has nothing to take out. */
+	if (!media->presenting)
+		return;
+	view_video_source_remove(media->page->video, media->engine);
+	media->presenting = 0;
+}
+
+/*
+ * Tells the presenter how the engine's pictures go: those the GPU holds go
+ * to the layer while the video asks for one (or has it), the others are
+ * the drawing's.
+ */
+static void
+media_source_sync(
+	struct page_media *media)
+{
+	int want;
+
+	/* A video the presenter takes from, whose route differs from the one it was given. */
+	if (!media->presenting)
+		return;
+	want = VIEW_VIDEO_ROUTE_CPU;
+	if (media->route == PAGE_MEDIA_ASK_GPU || media->route == PAGE_MEDIA_LAYER)
+		want = VIEW_VIDEO_ROUTE_LAYER;
+	if (want == media->source_route)
+		return;
+	if (view_video_source_update(media->page->video, media->engine, want, 0, 0) == 0)
+		media->source_route = want;
+}
+
+/*
+ * Follows what the presenter did with the pictures: the first picture the
+ * GPU holds shown in the layer makes the layer's route, one in the CPU's
+ * memory that came after it (or after the layer was given up) ends the
+ * layer, and a picture the layer could not show gives it up.  Returns 1
+ * when the page is to be painted again.
+ */
+static int
+media_present_events(
+	struct page_media *media,
+	unsigned events)
+{
+	int changed;
+
+	/* The layer shows the first picture. */
+	changed = 0;
+	if ((events & VIEW_VIDEO_EVENT_GPU_SHOWN) != 0U && media->route == PAGE_MEDIA_ASK_GPU) {
+		media->route = PAGE_MEDIA_LAYER;
+		media->ineligible_since_us = wb_stats_now_us();
+		changed = 1;
+	}
+
+	/* A picture the program cannot show: given up for the CPU's pictures, and not asked for again (the presenter counted it). */
+	if ((events & VIEW_VIDEO_EVENT_REFUSED) != 0U && !media->layer_refused &&
+	    (media->route == PAGE_MEDIA_ASK_GPU || media->route == PAGE_MEDIA_LAYER)) {
+		media->layer_refused = 1;
+		media_layer_demote(media, PAGE_MEDIA_ASK_CPU);
+	}
+
+	/* The first picture in the CPU's memory after the layer's (or the layer's given up): the layer ends with it. */
+	if ((events & VIEW_VIDEO_EVENT_CPU) != 0U && (media->route == PAGE_MEDIA_LAYER || media->route == PAGE_MEDIA_ASK_CPU)) {
+		view_video_unclaim(media->page->video, media->layer_id);
+		media->route = PAGE_MEDIA_TAKE_CPU;
+		media_source_sync(media);
+		changed = 1;
+	}
+	return changed;
+}
+
+/*
+ * The video's picture for the page whose engine's pictures the presenter
+ * takes: the bitmap is the stand-in the page's list paints a video item
+ * for (the video's size, no pixels), made when the engine has told its
+ * size.  The first picture lays the page out again at the video's size,
+ * and a change of the size the pictures come in is told to the item.  The
+ * pictures themselves do not touch the page.  Returns 1 when the page is
+ * to be painted again.
+ */
+static int
+media_present(
+	struct page_media *media)
+{
+	int changed;
+
+	/* The stand-in, at the size the video came with. */
+	changed = 0;
+	if (media->bitmap.width == 0 && media->status.width > 0 && media->status.height > 0) {
+		media->bitmap.width = media->status.width;
+		media->bitmap.height = media->status.height;
+		media->bitmap.layer = media->layer_id;
+		img_bitmap_renew(&media->bitmap);
+		media->sized = 1;
+	}
+	if (media->bitmap.layer == 0U || media->status.picture == 0U)
+		return 0;
+
+	/* The first picture: the page is laid out again at the video's size. */
+	if (media->sized) {
+		media->sized = 0;
+		media->page->images_generation++;
+		dom_note_change(&media->page->document->node, DOM_CHANGE_RESOURCE, NULL, NULL);
+		changed = 1;
+	}
+
+	/* The pictures come in another size: the item is painted with it. */
+	if (media->status.width > 0 && media->status.height > 0 &&
+	    (media->bitmap.width != media->status.width || media->bitmap.height != media->status.height)) {
+		media->bitmap.width = media->status.width;
+		media->bitmap.height = media->status.height;
+		img_bitmap_renew(&media->bitmap);
+		changed = 1;
+	}
+	return changed;
+}
+
+/*
  * Decides, once each round, whether the video's pictures go to a layer:
  * a video the page's list says a layer could show for a second, that plays,
  * while the program can show an NV12 layer below its frame and no other
@@ -2312,8 +2497,9 @@ media_route_update(
 			return;
 		if (!view_video_claim(video, media->layer_id))
 			return;
-		(void)media_engine_set_gpu(media->engine, 1U);
 		media->route = PAGE_MEDIA_ASK_GPU;
+		media_source_sync(media);
+		(void)media_engine_set_gpu(media->engine, 1U);
 		view_video_count(video, VIEW_VIDEO_COUNT_PROMOTION);
 		return;
 	}
@@ -2348,9 +2534,10 @@ media_layer_demote(
 	struct page_media *media,
 	int route)
 {
-	/* The engine gives the pictures the page scales again. */
-	(void)media_engine_set_gpu(media->engine, 0U);
+	/* The engine gives the pictures in the CPU's memory again (the presenter wants no others). */
 	media->route = route;
+	media_source_sync(media);
+	(void)media_engine_set_gpu(media->engine, 0U);
 	if (route == PAGE_MEDIA_TAKE_CPU)
 		view_video_unclaim(media->page->video, media->layer_id);
 	view_video_count(media->page->video, VIEW_VIDEO_COUNT_DEMOTION);
@@ -2368,7 +2555,10 @@ media_layer_end(
 {
 	/* The board's pictures and the claim, for a video that had a layer asked for. */
 	if (media->page->video != NULL && media->layer_id != 0U && media->route != PAGE_MEDIA_BITMAP) {
-		view_video_retire(media->page->video, media->layer_id);
+		if (media->board)
+			view_video_layer_release(media->page->video, media->layer_id);
+		else
+			view_video_retire(media->page->video, media->layer_id);
 		view_video_unclaim(media->page->video, media->layer_id);
 	}
 	media->route = PAGE_MEDIA_BITMAP;

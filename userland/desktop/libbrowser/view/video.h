@@ -78,6 +78,7 @@ void view_video_unclaim(struct view_video *video, uint32_t layer);
 struct browser_video_picture *view_video_picture_new(struct media_frame *frame);
 void view_video_post(struct view_video *video, uint32_t layer, struct browser_video_picture *picture);
 void view_video_retire(struct view_video *video, uint32_t layer);
+void view_video_layer_release(struct view_video *video, uint32_t layer);
 void view_video_gauges(struct view_video *video, unsigned hold, uint64_t waits, int readback);
 void view_video_count(struct view_video *video, int what);
 
@@ -123,6 +124,19 @@ struct view_video_work {
 int view_video_source_add(struct view_video *video, struct media_engine *engine, uint32_t layer, int route, int width, int height);
 int view_video_source_update(struct view_video *video, struct media_engine *engine, int route, int width, int height);
 void view_video_source_remove(struct view_video *video, struct media_engine *engine);
+
+/*
+ * What the presenter tells the page of a registered engine's pictures: a picture the GPU holds was posted to its layer, the
+ * a picture in the CPU's memory came after one the GPU held (or while the engine's route is the CPU's, ending the layer's
+ * side when it was shown), or a picture could not be shown by the layer.  The page asks for them (and forgets them) once in its round.
+ */
+#define VIEW_VIDEO_EVENT_GPU_SHOWN		1U
+#define VIEW_VIDEO_EVENT_CPU			2U
+#define VIEW_VIDEO_EVENT_REFUSED		4U
+
+void view_video_source_note(struct view_video *video, struct media_engine *engine, unsigned event);
+void view_video_source_cpu(struct view_video *video, struct media_engine *engine);
+unsigned view_video_source_events(struct view_video *video, struct media_engine *engine);
 
 /* The engine's wake (a media_wake_function whose context is the board): every registered engine is looked at again at once. */
 void view_video_source_wake(void *video);
