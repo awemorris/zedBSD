@@ -400,9 +400,8 @@ bind_window_detach(
 		bind_requests_cancel(window);
 	bind_webauthn_end(window, 1);
 	window->timers.count = 0;
-	window->realm->jobs.count = 0;
+	vm_jobs_retire(window->realm);
 	window->mutation_notify_queued = 0;
-	window->realm->rejections.count = 0;
 	bind_environment_disconnect(window);
 
 	/* Succeeded: saved Window/Document/function references retain quiet state. */
@@ -691,39 +690,10 @@ window_report_stop(
 	wb_buffer_release(&line);
 }
 
-/* The first window of the tree of frames below a window, the window itself included, that has jobs queued (other than skip). */
-static struct bind_window *
-window_find_jobs(
-	struct bind_window *window,
-	const struct bind_window *skip)
-{
-	struct bind_window *child;
-	struct bind_window *found;
-	const struct dom_node *walk;
-
-	/* Its own queue, unless it is draining it already. */
-	if (window != skip && !window->detached && !window->checkpoint_running && window->realm->jobs.count != 0)
-		return window;
-
-	/* The frames' queues. */
-	if (window->context_depth >= 64U)
-		return NULL;
-	walk = window->document->node.first_child;
-	while (walk != NULL) {
-		child = bind_frame_child(walk);
-		if (child != NULL) {
-			found = window_find_jobs(child, skip);
-			if (found != NULL)
-				return found;
-		}
-		walk = bind_following(walk, &window->document->node);
-	}
-	return NULL;
-}
-
 /*
- * Runs a microtask checkpoint: every queued microtask, each exception
- * reported through the Window and its console default.
+ * Runs a microtask checkpoint: every queued microtask of the agent (the
+ * frames of a page share one queue), each exception reported through the
+ * Window of the realm it was thrown in and its console default.
  */
 int
 bind_checkpoint(
@@ -781,20 +751,18 @@ window_checkpoint_run(
 	struct bind_window *window)
 {
 	struct vm_cell *realm_root;
-	struct bind_window *related;
 	int registered;
 	int status;
 
 	/* A detached context never delivers work queued by later saved functions. */
 	if (window->detached) {
-		window->realm->jobs.count = 0;
+		vm_jobs_retire(window->realm);
 		window->mutation_notify_queued = 0;
-		window->realm->rejections.count = 0;
 		return 0;
 	}
 
-	/* HTML's checkpoint flag prevents an error listener from running the same active microtask again. */
-	if (window->checkpoint_running)
+	/* HTML's checkpoint flag (the agent's) prevents an error listener from running the same active microtask again. */
+	if (vm_jobs_running(window->realm->heap))
 		return 0;
 
 	/* Foreign callbacks can retire this child while its native checkpoint still owns the Window record. */
@@ -808,9 +776,6 @@ window_checkpoint_run(
 		registered = 1;
 	}
 
-	/* Drain the real jobs once while nested checkpoints are suppressed. */
-	window->checkpoint_running = 1;
-
 	/* Observers that wait with no notification queued (its microtask was dropped) get one. */
 	status = bind_mutation_requeue(window);
 	if (status == 0)
@@ -823,25 +788,7 @@ window_checkpoint_run(
 		goto cleanup;
 	}
 
-	/* The frames of the same page share one agent: a promise of one window settled by another's code queues jobs in its own realm. */
-	while (status == 0) {
-		related = window;
-		while (related->frame != NULL && related->frame->node.document->view != NULL && related->frame->node.document->view != related)
-			related = related->frame->node.document->view;
-		related = window_find_jobs(related, window);
-		if (related == NULL)
-			break;
-		status = bind_checkpoint(related);
-
-		/* What that queued for this window runs before the next look. */
-		if (status == 0 && window->realm->jobs.count != 0) {
-			status = vm_run_jobs(window->realm, window_report_job, window);
-			window->mutation_notify_queued = 0;
-		}
-	}
-
 	/* Host frame processing follows the completed checkpoint and may legitimately request another one. */
-	window->checkpoint_running = 0;
 	if (status == 0 &&
 	    !window->detached &&
 	    window->realm->depth == 0 &&
@@ -849,8 +796,7 @@ window_checkpoint_run(
 		status = window->host.checkpoint(window->host.context);
 
 cleanup:
-	/* Every failure resets the guard and releases the same managed-owner edge. */
-	window->checkpoint_running = 0;
+	/* Every failure releases the same managed-owner edge. */
 	if (registered)
 		vm_heap_remove_root(window->realm->heap, &realm_root);
 
@@ -875,10 +821,9 @@ bind_window_terminated(
 {
 	uint32_t task;
 
-	/* Nothing the task queued runs. */
-	wb_vector_clear(&window->realm->jobs);
+	/* Nothing the task queued runs (the frames of a page share the queue, and the task). */
+	vm_jobs_clear(window->realm->heap);
 	window->mutation_notify_queued = 0;
-	wb_vector_clear(&window->realm->rejections);
 	window->terminated = 1;
 
 	/* One line for the task. */
@@ -2421,10 +2366,10 @@ window_report_job(
 {
 	struct bind_window *window;
 
-	UNUSED_PARAMETER(realm);
-
-	/* To the console, as uncaught. */
+	/* To the console of the window of the realm it was thrown in (a frame's own), as uncaught. */
 	window = context;
+	if (realm->host != NULL)
+		window = realm->host;
 	bind_report_exception(window, exception);
 }
 

@@ -162,6 +162,12 @@ struct vm_heap {
 
 	/* The steps of long native functions counted (vm_heap_count_step), the heap's thread's alone. */
 	uint32_t steps;
+
+	/* The agent's one microtask queue (struct vm_job), the realms with rejections to report, whether a checkpoint is running, and how often the queue was dropped. */
+	struct wb_vector jobs;
+	struct wb_vector rejecting;
+	int jobs_running;
+	uint64_t jobs_generation;
 };
 
 /* The states of a generator (or of an async function's run). */
@@ -312,6 +318,12 @@ int vm_generator_continue(struct vm_realm *realm, struct vm_generator *generator
 /* Promises (promise.c). */
 int vm_promise_await(struct vm_realm *realm, vm_value value, struct vm_generator *generator);
 void vm_promise_trace_rejections(struct vm_heap *heap, struct vm_realm *realm);
+
+/* The agent's microtask queue (realm.c): made and released with the heap, marked with its roots, and a realm's list of rejections joins it. */
+void vm_jobs_init(struct vm_heap *heap);
+void vm_jobs_release(struct vm_heap *heap);
+void vm_jobs_trace(struct vm_heap *heap);
+int vm_jobs_add_rejection(struct vm_realm *realm, vm_value promise);
 
 /* The atom table (atom.c). */
 void vm_atom_table_trace(struct vm_heap *heap);

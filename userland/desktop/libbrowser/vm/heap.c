@@ -124,6 +124,7 @@ vm_heap_create(
 	wb_vector_init(&created->roots, sizeof(struct vm_cell **));
 	wb_vector_init(&created->tracers, sizeof(struct vm_tracer_entry));
 	wb_vector_init(&created->mark_stack, sizeof(struct vm_cell *));
+	vm_jobs_init(created);
 
 	/* Succeeded: the heap is ready for its first cell. */
 	*heap = created;
@@ -191,6 +192,7 @@ vm_heap_destroy(
 	wb_vector_release(&heap->roots);
 	wb_vector_release(&heap->tracers);
 	wb_vector_release(&heap->mark_stack);
+	vm_jobs_release(heap);
 	free(heap);
 }
 
@@ -1484,6 +1486,9 @@ heap_mark_roots(
 	slots = heap->roots.items;
 	for (index = 0; index < heap->roots.count; index++)
 		vm_heap_mark(heap, *slots[index]);
+
+	/* The agent's microtasks and the realms with rejections waiting. */
+	vm_jobs_trace(heap);
 
 	/* Lets each subsystem mark the cells it holds. */
 	entries = heap->tracers.items;

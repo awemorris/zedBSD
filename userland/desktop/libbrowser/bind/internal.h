@@ -278,8 +278,6 @@ struct bind_window {
 	/* Error dispatch and extraction are separately bounded across reentrant reporting. */
 	int reporting_error;
 	unsigned exception_reports;
-	/* A checkpoint cannot recursively run its still-active microtask queue. */
-	int checkpoint_running;
 	/*
 	 * A task of the window's scripts was asked to end (VM_TERMINATED) at
 	 * least once: terminated stays set for the window's life, and
@@ -349,6 +347,8 @@ struct bind_window {
 	struct wb_vector mutation_notifying;
 	/* Whether the notification microtask is queued (HTML's mutation observer microtask queued), and its function (NULL until first needed, traced). */
 	int mutation_notify_queued;
+	/* The count of drops of the agent's queue (vm_jobs_generation) when it was queued: a queue dropped since lost the notification. */
+	uint64_t mutation_notify_generation;
 	struct vm_cell *mutation_notify;
 	uint64_t mutation_priority;
 	/* The prelude's function that follows a clicked hyperlink (NULL until the prelude sets it). */

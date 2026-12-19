@@ -987,8 +987,8 @@ mutation_notify_queue(
 	struct vm_function *notify;
 	int status;
 
-	/* One notification serves all the observers of the window. */
-	if (window->mutation_notify_queued)
+	/* One notification serves all the observers of the window (unless the queue was dropped since). */
+	if (window->mutation_notify_queued && window->mutation_notify_generation == vm_jobs_generation(window->realm->heap))
 		return 0;
 
 	/* The function is made once for the window. */
@@ -1002,6 +1002,7 @@ mutation_notify_queue(
 	if (status != 0)
 		return status;
 	window->mutation_notify_queued = 1;
+	window->mutation_notify_generation = vm_jobs_generation(window->realm->heap);
 
 	/* Succeeded: the observers are notified when the microtasks run. */
 	return 0;
