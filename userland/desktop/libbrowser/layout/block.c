@@ -65,6 +65,9 @@ layout_block(
 	int wanted;
 	int error;
 
+	/* What a flex container remembers of this box, and of the boxes it is in, no longer holds. */
+	layout_memo_touch(tree, box);
+
 	/* A measuring layout invalidates any previous layout record. */
 	if (tree->measuring != 0)
 		box->reuse_recorded = 0;

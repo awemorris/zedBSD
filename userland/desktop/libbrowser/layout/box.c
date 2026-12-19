@@ -157,8 +157,13 @@ box_build_tree(
 	if (tree->vertical_seen || root->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		box_mark_vertical(tree);
 
-	/* Lays the root out in the viewport and makes every position absolute. */
+	/* Lays the root out in the viewport and makes every position absolute; the flex containers remember what they laid out while it is done. */
+	tree->memo_epoch++;
+	tree->memo_on = 1;
 	error = layout_block(tree, root, tree->viewport_width);
+	tree->memo_on = 0;
+	wb_stats_add(WB_STAT_LAYOUT_MEMO_SAME_COUNT, (int64_t)tree->memo_same);
+	wb_stats_add(WB_STAT_LAYOUT_MEMO_MEASURED_COUNT, (int64_t)tree->memo_measured);
 	if (error != 0)
 		return error;
 	root->x = root->margin[CSS_LEFT];
