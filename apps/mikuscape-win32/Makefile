@@ -211,7 +211,8 @@ MIKUSCAPE_LICENSES = \
 	DroidSansFallback-LICENSE.txt=userland/desktop/fonts/droid-sans-fallback/LICENSE.txt \
 	WHATWG-entities.txt=userland/base/licenses/browser/WHATWG-entities \
 	Unicode-License-V3.txt=userland/base/licenses/browser/Unicode-License-V3 \
-	ca-certificates-MPL-2.0.txt=userland/base/ca-certificates/MPL-2.0.txt
+	ca-certificates-MPL-2.0.txt=userland/base/ca-certificates/MPL-2.0.txt \
+	Public-Suffix-List-MPL-2.0.txt=userland/base/licenses/browser/Public-Suffix-List-MPL-2.0
 MIKUSCAPE_LICENSE_COPIES := $(foreach pair,$(MIKUSCAPE_LICENSES),$(MIKUSCAPE_WIN32_DIST)/share/licenses/$(word 1,$(subst =, ,$(pair))))
 
 MIKUSCAPE_ZIP := $(MIKUSCAPE_WIN32_BUILD)/Mikuscape-$(MIKUSCAPE_VERSION)-$(WIN32_NAME).zip

@@ -469,7 +469,8 @@ set(MIKUSCAPE_SHARE
 	"licenses/DroidSansFallback-LICENSE.txt=${MIKUSCAPE_ROOT}/userland/desktop/fonts/droid-sans-fallback/LICENSE.txt"
 	"licenses/WHATWG-entities.txt=${MIKUSCAPE_ROOT}/userland/base/licenses/browser/WHATWG-entities"
 	"licenses/Unicode-License-V3.txt=${MIKUSCAPE_ROOT}/userland/base/licenses/browser/Unicode-License-V3"
-	"licenses/ca-certificates-MPL-2.0.txt=${MIKUSCAPE_ROOT}/userland/base/ca-certificates/MPL-2.0.txt")
+	"licenses/ca-certificates-MPL-2.0.txt=${MIKUSCAPE_ROOT}/userland/base/ca-certificates/MPL-2.0.txt"
+	"licenses/Public-Suffix-List-MPL-2.0.txt=${MIKUSCAPE_ROOT}/userland/base/licenses/browser/Public-Suffix-List-MPL-2.0")
 set(MIKUSCAPE_STAGE ${MIKUSCAPE_BIN}/stage)
 set(MIKUSCAPE_STAGE_OUTPUTS)
 foreach(pair IN LISTS MIKUSCAPE_SHARE)

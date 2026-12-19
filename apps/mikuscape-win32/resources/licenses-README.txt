@@ -34,3 +34,7 @@ Unicode-License-V3.txt
 ca-certificates-MPL-2.0.txt
     The trusted roots in share/certs/ca-certificates.pem, Mozilla's: the
     Mozilla Public License 2.0.
+
+Public-Suffix-List-MPL-2.0.txt
+    The Public Suffix List in the browser's engine, used to check the
+    sites a security key may sign for: the Mozilla Public License 2.0.
