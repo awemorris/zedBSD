@@ -125,6 +125,15 @@ size_t heap_allocator_peak(const struct heap_allocator *heap);
 size_t heap_allocator_largest_failed(const struct heap_allocator *heap);
 size_t heap_allocator_error_count(const struct heap_allocator *heap);
 size_t heap_allocator_largest_free(const struct heap_allocator *heap);
+/*
+ * Reads the heap's totals: the bytes handed out apart from the blocks that have
+ * a mapping of their own (in_use, the sizes asked for), the bytes of the grown
+ * memory and of every mapping the heap took (mapped), and the mappings of one
+ * large block each (dedicated_count and dedicated_bytes, which are part of
+ * mapped).  Any pointer may be NULL.  The caller holds the heap's lock.
+ */
+void heap_allocator_totals(const struct heap_allocator *heap, size_t *in_use,
+    size_t *mapped, size_t *dedicated_count, size_t *dedicated_bytes);
 int heap_allocator_validate(const struct heap_allocator *heap);
 #ifdef KERN_KERNEL_HEAP_TRACE
 int heap_allocator_trace_validate(const struct heap_allocator *heap);
@@ -147,6 +156,8 @@ void heap_free_active(void *pointer);
 /* Gives the calling thread's cached small blocks back to the heap (pthread_exit). */
 void __libc_heap_thread_exit(void);
 size_t heap_usable_size_active(void *pointer);
+/* Reads the totals of the active heap (heap_allocator_totals) under the heap's lock. */
+void heap_active_totals(size_t *in_use, size_t *mapped, size_t *dedicated_count, size_t *dedicated_bytes);
 size_t heap_active_current(void);
 size_t heap_active_peak(void);
 size_t heap_active_error_count(void);

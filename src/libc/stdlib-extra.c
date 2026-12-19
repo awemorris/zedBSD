@@ -562,6 +562,38 @@ malloc_usable_size(
 	return usable;
 }
 
+/*
+ * Reports the allocator's totals (<malloc.h>; the GNU library's mallinfo2):
+ * the bytes it took from the system, the bytes handed out and not freed,
+ * and the mappings taken for one large block each.
+ */
+struct mallinfo2
+mallinfo2(
+	void)
+{
+	struct mallinfo2 info;
+	size_t in_use;
+	size_t mapped;
+	size_t large_count;
+	size_t large_bytes;
+
+	/* The fields the allocator has no account of are zero. */
+	memset(&info, 0, sizeof(info));
+
+	/* Reads the totals under the lock that guards the heap's changes. */
+	heap_active_totals(&in_use, &mapped, &large_count, &large_bytes);
+
+	/* The arena is what the heap took apart from the large blocks' mappings. */
+	info.arena = mapped > large_bytes ? mapped - large_bytes : 0;
+	info.uordblks = in_use;
+	info.fordblks = info.arena > in_use ? info.arena - in_use : 0;
+	info.hblks = large_count;
+	info.hblkhd = large_bytes;
+
+	/* Reports the totals. */
+	return info;
+}
+
 /* qsort, qsort_r, heapsort and mergesort are in sort.c. */
 void *bsearch(const void *key, const void *base, size_t count, size_t size,
     int (*compare)(const void *, const void *))

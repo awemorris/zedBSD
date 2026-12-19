@@ -1,0 +1,68 @@
+.TH MALLINFO2 3
+.SH NAME
+mallinfo2 \- the totals of the memory allocator
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <malloc.h>
+.PP
+.B struct mallinfo2 mallinfo2(void);
+.fi
+.SH DESCRIPTION
+.B mallinfo2
+returns the totals of the allocator behind
+.BR malloc (3),
+as a structure with these fields, all counted in bytes except where noted:
+.TP
+.I arena
+The memory the allocator took from the system for its heap and for the
+mappings that hold small blocks.
+.TP
+.I uordblks
+The bytes handed out and not freed, as the sizes that were asked for, apart
+from the large blocks.
+.TP
+.I fordblks
+.I arena
+less
+.IR uordblks .
+.TP
+.I hblks
+The number of mappings the allocator took for one large block each.
+.TP
+.I hblkhd
+The bytes of those mappings.
+.PP
+Every byte handed out is therefore counted in
+.I uordblks
+or in
+.IR hblkhd ,
+and
+.I uordblks
+plus
+.I hblkhd
+is the allocator's account of the memory in use.
+The other fields,
+.IR ordblks ,
+.IR smblks ,
+.IR usmblks ,
+.I fsmblks
+and
+.IR keepcost ,
+are zero.
+.PP
+A thread keeps a cache of small blocks, and gives its count to the totals when
+it next takes the allocator's lock, so
+.I uordblks
+may lag a little behind the calls of other threads.
+.SH RETURN VALUE
+The structure of totals.
+The function does not fail and does not set
+.IR errno .
+.SH STANDARDS
+This function is an extension that the GNU library has; it is not in POSIX
+or C.
+.SH SEE ALSO
+.BR malloc (3),
+.BR malloc_usable_size (3)

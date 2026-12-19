@@ -17,7 +17,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
-#if defined(__GLIBC__)
+#if defined(__GLIBC__) || defined(__ZEDBSD__)
 #include <malloc.h>
 #endif
 #include <stddef.h>
@@ -340,7 +340,7 @@ int
 wb_os_heap_in_use(
 	size_t *bytes)
 {
-#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 33))
+#if defined(__ZEDBSD__) || (defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 33)))
 	struct mallinfo2 info;
 
 	/* Refuses a call that names no place for the answer. */

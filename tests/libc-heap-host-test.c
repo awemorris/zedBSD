@@ -130,6 +130,7 @@ static int fake_page_mapped(const void *address);
 static uint8_t *fake_mapping_end(const void *address);
 static size_t fake_round_up(size_t bytes);
 static size_t fake_table_bytes(void);
+static void test_totals(void);
 static void fake_commit_add(size_t bytes);
 static void fake_fill(uint8_t *start, size_t length, unsigned seed);
 static int fake_verify(const uint8_t *start, size_t length, unsigned seed);
@@ -160,6 +161,7 @@ main(void)
 	test_growth_at_the_end();
 	test_dedicated_mapping();
 	test_dedicated_realloc();
+	test_totals();
 	test_doubling_realloc_with_ops();
 	test_aligned();
 	test_invalid_pointers();
@@ -876,6 +878,74 @@ test_dedicated_mapping(void)
 }
 
 /*
+ * The totals count the bytes handed out apart from the blocks that have a
+ * mapping of their own, the grown memory and every mapping, and those
+ * mappings of one block each.
+ */
+static void
+test_totals(void)
+{
+	uint8_t *small;
+	uint8_t *large;
+	size_t committed;
+	size_t in_use;
+	size_t mapped;
+	size_t large_count;
+	size_t large_bytes;
+
+	/* A heap with nothing handed out holds its first arena only. */
+	fake_start((size_t)16 << 20);
+	fake_enable_ops();
+	committed = fake.commit;
+	heap_allocator_totals(&heap, &in_use, &mapped, &large_count, &large_bytes);
+	CHECK(in_use == 0);
+	CHECK(mapped == FAKE_ARENA);
+	CHECK(large_count == 0);
+	CHECK(large_bytes == 0);
+
+	/* A small block is in use, and the grown memory is the same size. */
+	small = malloc(1000);
+	CHECK(small != NULL);
+	heap_allocator_totals(&heap, &in_use, &mapped, &large_count, &large_bytes);
+	CHECK(in_use == 1000);
+	CHECK(mapped == fake.brk_size);
+	CHECK(large_count == 0);
+
+	/* A large block has a mapping of its own: counted there, not in use. */
+	large = malloc(100 * 1024);
+	CHECK(large != NULL);
+	heap_allocator_totals(&heap, &in_use, &mapped, &large_count, &large_bytes);
+	CHECK(in_use == 1000);
+	CHECK(large_count == 1);
+	CHECK(large_bytes >= 100U * 1024U);
+	CHECK(large_bytes % fake.page == 0);
+	CHECK(large_bytes == fake.commit - committed - fake_table_bytes());
+	CHECK(mapped == fake.brk_size + large_bytes);
+
+	/* A null pointer is skipped, and the answers are the same. */
+	heap_allocator_totals(&heap, NULL, &mapped, NULL, NULL);
+	CHECK(mapped == fake.brk_size + large_bytes);
+
+	/* Freeing the large block takes its mapping out of the totals. */
+	free(large);
+	heap_allocator_totals(&heap, &in_use, &mapped, &large_count, &large_bytes);
+	CHECK(in_use == 1000);
+	CHECK(large_count == 0);
+	CHECK(large_bytes == 0);
+	CHECK(mapped == fake.brk_size);
+
+	/* Freeing the small block leaves nothing in use. */
+	free(small);
+	heap_allocator_totals(&heap, &in_use, &mapped, &large_count, &large_bytes);
+	CHECK(in_use == 0);
+	CHECK(heap_allocator_error_count(&heap) == 0);
+
+	/* A heap that is not there has no totals. */
+	heap_allocator_totals(NULL, &in_use, &mapped, &large_count, &large_bytes);
+	CHECK(in_use == 0 && mapped == 0 && large_count == 0 && large_bytes == 0);
+}
+
+/*
  * A mapping of its own is resized as a mapping: it takes the free pages after
  * it, moves when something is there, and gives pages back when it shrinks, and
  * a failure to give them back still succeeds.
@@ -1297,6 +1367,9 @@ test_small_blocks_past_the_brk(void)
 	size_t count;
 	size_t index;
 	size_t total;
+	size_t in_use;
+	size_t mapped;
+	size_t large_count;
 
 	/* A grown memory of 256 KiB, filled four times over with 64-byte blocks. */
 	limit = (size_t)256 << 10;
@@ -1319,6 +1392,12 @@ test_small_blocks_past_the_brk(void)
 	CHECK(total == count);
 	CHECK(heap.segment_count > 0);
 	CHECK(heap_allocator_validate(&heap));
+
+	/* The totals count every block, and the mappings beyond the grown memory (no large block). */
+	heap_allocator_totals(&heap, &in_use, &mapped, &large_count, NULL);
+	CHECK(in_use == count * BLOCK_SIZE);
+	CHECK(large_count == 0);
+	CHECK(mapped == fake.commit - fake_table_bytes());
 
 	/* The contents survived, and each block is the one that was written. */
 	for (index = 0; index < total; index++)

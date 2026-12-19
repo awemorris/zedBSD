@@ -1994,6 +1994,62 @@ heap_allocator_largest_free(const struct heap_allocator *heap)
 	return largest;
 }
 
+void
+heap_allocator_totals(
+	const struct heap_allocator *heap,
+	size_t *in_use,
+	size_t *mapped,
+	size_t *dedicated_count,
+	size_t *dedicated_bytes)
+{
+	const struct heap_segment *segment;
+	size_t index;
+	size_t size;
+	size_t bytes;
+	size_t large_used;
+	size_t large_count;
+	size_t large_bytes;
+	size_t total;
+
+	/* Starts from the grown memory. */
+	total = 0;
+	bytes = 0;
+	large_used = 0;
+	large_count = 0;
+	large_bytes = 0;
+	if (heap != NULL) {
+		if (heap->end > heap->begin)
+			total = (size_t)(heap->end - heap->begin);
+		bytes = heap->current_bytes;
+
+		/* Adds each mapping the heap took, and sets the large blocks apart. */
+		for (index = 0; index < heap->segment_count; index++) {
+			segment = &heap->segments[index];
+			size = (size_t)(segment->map_end - segment->map_begin);
+			total += size;
+			if (segment->kind != HEAP_SEGMENT_DEDICATED)
+				continue;
+			large_count++;
+			large_bytes += size;
+			if (segment->first != NULL && segment->first->state == HEAP_USED)
+				large_used += segment->first->used;
+		}
+	}
+
+	/* The large blocks' sizes are counted with their mappings, not with the bytes in use. */
+	bytes = bytes > large_used ? bytes - large_used : 0;
+
+	/* Reports what was asked for. */
+	if (in_use != NULL)
+		*in_use = bytes;
+	if (mapped != NULL)
+		*mapped = total;
+	if (dedicated_count != NULL)
+		*dedicated_count = large_count;
+	if (dedicated_bytes != NULL)
+		*dedicated_bytes = large_bytes;
+}
+
 /*
  * Walks one chain of blocks, from its first block to the end of the memory it
  * lies in, and totals what it finds.  It reports 1 when the chain is sound:
@@ -2301,6 +2357,24 @@ heap_usable_size_active(
 
 	/* Reports the bytes. */
 	return usable;
+}
+
+/*
+ * Reads the totals of the active heap.
+ */
+void
+heap_active_totals(
+	size_t *in_use,
+	size_t *mapped,
+	size_t *dedicated_count,
+	size_t *dedicated_bytes)
+{
+	/* Reads the heap under the lock that guards its changes. */
+	__libc_heap_lock();
+
+	heap_allocator_totals(active_heap, in_use, mapped, dedicated_count, dedicated_bytes);
+
+	__libc_heap_unlock();
 }
 
 void heap_free_active(void *pointer)
