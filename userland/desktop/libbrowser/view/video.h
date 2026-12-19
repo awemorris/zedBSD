@@ -20,6 +20,13 @@
  * are wanted at, and the presenter claims the engines whose pictures are
  * due, one at a time, and posts what it took.  The table is guarded by the
  * board's lock.
+ *
+ * A picture in the CPU's memory is left for the drawing thread: the
+ * presenter posts the newest of a layer (view_video_cpu_post), and the
+ * drawing thread scales it to the size its item is drawn at, when it draws
+ * (view_video_cpu_picture, which the drawing's state gives the renderers),
+ * so that the picture changes with the program's redraw (the board's
+ * redraw call, view_video_set_redraw) and not with the page's frames.
  */
 
 #ifndef KEILAND_BROWSER_VIEW_VIDEO_H
@@ -35,6 +42,7 @@
 struct view_video;
 struct media_engine;
 struct media_frame;
+struct img_bitmap;
 
 /* What the program can show, as the page's media read it: nothing, something that is not an NV12 layer below the frame, or that. */
 #define VIEW_VIDEO_CAPS_NONE		0
@@ -72,6 +80,30 @@ void view_video_post(struct view_video *video, uint32_t layer, struct browser_vi
 void view_video_retire(struct view_video *video, uint32_t layer);
 void view_video_gauges(struct view_video *video, unsigned hold, uint64_t waits, int readback);
 void view_video_count(struct view_video *video, int what);
+
+/*
+ * The pictures in the CPU's memory.  view_video_cpu_post gives a layer its
+ * newest picture (the one posted and not drawn before is let go); it
+ * returns 0 with the picture the board's, ENOSPC when the board has no
+ * room for another layer, or ECANCELED for a layer that ended (the
+ * picture is still the caller's).  view_video_cpu_info tells whether the
+ * layer has one and the size of the newest (the video's own, in pixels)
+ * with how many were posted, 0 for a layer that has none or ended, for the
+ * page to follow the video's size by.  A layer's pictures end with
+ * view_video_retire.
+ */
+int view_video_cpu_post(struct view_video *video, uint32_t layer, struct media_frame *frame);
+int view_video_cpu_info(struct view_video *video, uint32_t layer, int *width, int *height, uint64_t *posted);
+
+/* The call that asks the program to draw the latest committed frame again (its frame_wake), made when a picture came; any thread, no call into the view. */
+void view_video_set_redraw(struct view_video *video, void (*redraw)(void *context), void *context);
+
+/*
+ * The drawing's own (paint_video_state.picture, the board as its context):
+ * the layer's newest picture scaled to a width and height in pixels, drawn
+ * again only when the picture or the size changed; NULL for none.
+ */
+const struct img_bitmap *view_video_cpu_picture(void *video, uint32_t layer, int width, int height);
 
 /*
  * The presenter's table.  An engine is registered by the page's thread with
@@ -117,6 +149,9 @@ struct view_video_counts {
 	int64_t gpu_readback;
 	int64_t presented;
 	int64_t unwanted;
+	int64_t cpu_posted;
+	int64_t cpu_replaced;
+	int64_t cpu_scaled;
 };
 
 void view_video_counts(const struct view_video *video, struct view_video_counts *counts);

@@ -36,7 +36,7 @@ static void software_video(struct paint_bitmap *bitmap, const struct paint_item 
 static int software_backdrop(struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip);
 static size_t software_group_end(const struct paint_list *list, size_t start, size_t last);
 static int software_items(const struct paint_list *list, struct text_system *text, size_t first, size_t last, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, struct paint_video_state *video);
-static int software_group(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, const struct paint_clip *clip);
+static int software_group(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, const struct paint_clip *clip, const struct paint_video_state *video);
 static void software_filter_colors(float *pixels, float *alpha, int count, const struct css_filter *filters, int filter_count);
 static int software_region(const struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, int *first_x, int *first_y, int *width, int *height);
 static void software_blend(struct paint_bitmap *bitmap, int x, int y, uint32_t color, float coverage, int nearest);
@@ -158,7 +158,7 @@ software_items(
 		/* A filtered group: what is inside is painted apart, filtered and laid over the page. */
 		if (item->kind == PAINT_GROUP) {
 			end = software_group_end(list, index, last);
-			error = software_group(list, text, index, end, scroll, bitmap, paint_clips_top(&clips));
+			error = software_group(list, text, index, end, scroll, bitmap, paint_clips_top(&clips), video);
 			if (error != 0)
 				return error;
 			index = end;
@@ -636,9 +636,11 @@ software_group(
 	size_t end,
 	const struct paint_scroll *scroll,
 	struct paint_bitmap *bitmap,
-	const struct paint_clip *clip)
+	const struct paint_clip *clip,
+	const struct paint_video_state *video)
 {
 	const struct paint_item *group;
+	struct paint_video_state inner;
 	struct paint_bitmap dark;
 	struct paint_bitmap light;
 	float *pixels;
@@ -680,9 +682,14 @@ software_group(
 		dark.pixels[at] = 0xff000000U;
 		light.pixels[at] = 0xffffffffU;
 	}
-	error = software_items(list, text, start + 1, end, scroll, &dark, NULL);
+	memset(&inner, 0, sizeof(inner));
+	if (video != NULL) {
+		inner.picture = video->picture;
+		inner.picture_context = video->picture_context;
+	}
+	error = software_items(list, text, start + 1, end, scroll, &dark, &inner);
 	if (error == 0)
-		error = software_items(list, text, start + 1, end, scroll, &light, NULL);
+		error = software_items(list, text, start + 1, end, scroll, &light, &inner);
 
 	/* Each pixel's color and alpha, from how far white shows through. */
 	count = width * height;
@@ -993,7 +1000,48 @@ paint_video_hole(
 	return 1;
 }
 
-/* Draws a video item: transparent where a layer shows it, a black rectangle where none does. */
+/*
+ * Finds the picture the CPU holds for a video item (the drawing's state
+ * gives it): scaled to the whole pixels the item's rectangle covers, but
+ * not beyond the size of the video itself (the image stretches it over the
+ * rectangle).  NULL when the drawing shows none, or the layer has none.
+ */
+const struct img_bitmap *
+paint_video_picture(
+	const struct paint_item *item,
+	layout_unit scroll_y,
+	struct paint_video_state *video)
+{
+	float origin_x;
+	float origin_y;
+	float far_x;
+	float far_y;
+	int width;
+	int height;
+
+	/* A drawing that shows no picture of the CPU's, or an item with no layer. */
+	if (video == NULL || video->picture == NULL || item->layer == 0U)
+		return NULL;
+
+	/* The rectangle's edges on whole pixels, as an image's are. */
+	origin_x = floorf(layout_to_px(item->x) + 0.5f);
+	origin_y = floorf(layout_to_px(item->y - scroll_y) + 0.5f);
+	far_x = floorf(layout_to_px(item->x + item->width) + 0.5f);
+	far_y = floorf(layout_to_px(item->y - scroll_y + item->height) + 0.5f);
+	if (far_x <= origin_x || far_y <= origin_y)
+		return NULL;
+	width = (int)(far_x - origin_x);
+	height = (int)(far_y - origin_y);
+
+	/* No larger than the video: more pixels would add nothing. */
+	if (item->video_width > 0 && width > item->video_width)
+		width = item->video_width;
+	if (item->video_height > 0 && height > item->video_height)
+		height = item->video_height;
+	return video->picture(video->picture_context, item->layer, width, height);
+}
+
+/* Draws a video item: transparent where a layer shows it, the picture the CPU holds where there is one, a black rectangle where none does. */
 static void
 software_video(
 	struct paint_bitmap *bitmap,
@@ -1002,7 +1050,9 @@ software_video(
 	const struct paint_clip *clip,
 	struct paint_video_state *video)
 {
+	const struct img_bitmap *picture;
 	struct paint_item black;
+	struct paint_item shown;
 	int first_x;
 	int first_y;
 	int last_x;
@@ -1016,6 +1066,16 @@ software_video(
 			for (x = first_x; x < last_x && x < bitmap->width; x++)
 				bitmap->pixels[(size_t)y * (size_t)bitmap->width + (size_t)x] = 0U;
 		}
+		return;
+	}
+
+	/* The picture the CPU holds is drawn as an image over the rectangle. */
+	picture = paint_video_picture(item, scroll_y, video);
+	if (picture != NULL) {
+		shown = *item;
+		shown.kind = PAINT_IMAGE;
+		shown.image = picture;
+		software_image(bitmap, &shown, scroll_y, clip);
 		return;
 	}
 

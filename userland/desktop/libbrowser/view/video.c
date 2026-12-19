@@ -28,11 +28,22 @@
  * holes, and reads the layers and the next picture.  One lock guards the
  * layers, the caps, the wake and the allowance; the wake and the release
  * of a picture are always called outside it.
+ *
+ * A picture in the CPU's memory goes to a slot of the layer's in a table of
+ * its own (struct video_cpu): the presenter's thread posts the newest, the
+ * drawing thread takes it when it draws, scales it to the size the item is
+ * drawn at (a bitmap it keeps with the picture and draws again only when
+ * either changed) and hands that to the renderer.  The posting side's
+ * fields are guarded by the lock; the rest of a slot is the drawing
+ * thread's alone, and only the drawing thread moves the slots (it drops
+ * the ended ones when it opens a drawing), so that a slot it holds stays
+ * where it is while it draws.
  */
 
 #include "view/video.h"
 #include "base/os-time.h"
 #include "base/thread.h"
+#include "image/image.h"
 
 #include "userland/desktop/libmedia/media.h"
 
@@ -89,6 +100,28 @@ struct video_layer {
 };
 
 /*
+ * One layer's pictures in the CPU's memory: its number, the newest picture
+ * posted and not taken, how many were posted and the video's own size in
+ * the newest, whether the page ended the layer (these are guarded by the
+ * lock); and the drawing thread's own: the picture it took, which posting
+ * that was, the scaler and the bitmap it scaled the picture into, and which
+ * posting the bitmap shows.
+ */
+struct video_cpu {
+	uint32_t id;
+	struct media_frame *pending;
+	uint64_t posted;
+	int width;
+	int height;
+	int retired;
+	struct media_frame *frame;
+	uint64_t taken;
+	struct media_scaler *scaler;
+	struct img_bitmap bitmap;
+	uint64_t scaled;
+};
+
+/*
  * One engine of the presenter's table: what the page registered it with, the
  * time (monotonic nanoseconds) its next picture is due at, whether it has
  * one (a picture or a wake is awaited otherwise), whether the presenter
@@ -133,6 +166,10 @@ struct view_video {
 	uint32_t owner;
 	struct video_layer layers[VIDEO_LAYERS];
 	size_t count;
+	struct video_cpu cpus[VIDEO_LAYERS];
+	size_t cpu_count;
+	void (*redraw)(void *context);
+	void *redraw_context;
 	uint64_t scene_serial;
 	uint32_t ready[VIDEO_LAYERS];
 	struct paint_video_layer holes[VIDEO_LAYERS];
@@ -155,6 +192,8 @@ static void video_empty(struct video_garbage *garbage);
 static void video_call_wake(struct view_video *video);
 static void video_set_last(struct video_layer *layer, struct browser_video_picture *picture, struct video_garbage *garbage);
 static struct video_source *video_source_find(struct view_video *video, struct media_engine *engine);
+static struct video_cpu *video_cpu_find(struct view_video *video, uint32_t id);
+static void video_cpu_release(struct video_cpu *cpu);
 
 /*
  * Makes the board of a view, with no layer and no caps.
@@ -220,6 +259,11 @@ view_video_destroy(
 	}
 	video->count = 0;
 	video_empty(&garbage);
+
+	/* Each layer's pictures in the CPU's memory. */
+	for (index = 0; index < video->cpu_count; index++)
+		video_cpu_release(&video->cpus[index]);
+	video->cpu_count = 0;
 
 	/* The board. */
 	wb_cond_destroy(&video->source_idle);
@@ -394,13 +438,24 @@ view_video_retire(
 {
 	struct video_garbage garbage;
 	struct video_layer *found;
+	struct video_cpu *cpu;
+	struct media_frame *dropped;
 
 	/* The layer, when it was ever posted to. */
 	garbage.count = 0;
+	dropped = NULL;
 	wb_mutex_lock(&video->lock);
 
 	if (video->owner == layer)
 		video->owner = 0U;
+
+	/* Its pictures in the CPU's memory end too (the drawing thread drops the slot when it opens its next drawing). */
+	cpu = video_cpu_find(video, layer);
+	if (cpu != NULL) {
+		cpu->retired = 1;
+		dropped = cpu->pending;
+		cpu->pending = NULL;
+	}
 	found = video_find(video, layer);
 	if (found != NULL) {
 		found->retired = 1;
@@ -416,6 +471,7 @@ view_video_retire(
 
 	/* What was let go, and the drawing thread's call. */
 	video_empty(&garbage);
+	media_frame_free(&dropped);
 	video_call_wake(video);
 }
 
@@ -477,6 +533,194 @@ view_video_counts(
 	counts->gpu_readback = __atomic_load_n(&video->counts.gpu_readback, __ATOMIC_RELAXED);
 	counts->presented = __atomic_load_n(&video->counts.presented, __ATOMIC_RELAXED);
 	counts->unwanted = __atomic_load_n(&video->counts.unwanted, __ATOMIC_RELAXED);
+	counts->cpu_posted = __atomic_load_n(&video->counts.cpu_posted, __ATOMIC_RELAXED);
+	counts->cpu_replaced = __atomic_load_n(&video->counts.cpu_replaced, __ATOMIC_RELAXED);
+	counts->cpu_scaled = __atomic_load_n(&video->counts.cpu_scaled, __ATOMIC_RELAXED);
+}
+
+/*
+ * Gives a layer its newest picture in the CPU's memory, for the drawing
+ * thread (the program is asked to draw again).  Returns 0 with the picture
+ * the board's from now on (the one before it that was not drawn is let
+ * go), ENOSPC when the board has no room for another layer, or ECANCELED
+ * for a layer that ended; the picture is the caller's still then.
+ */
+int
+view_video_cpu_post(
+	struct view_video *video,
+	uint32_t layer,
+	struct media_frame *frame)
+{
+	struct video_cpu *cpu;
+	struct media_frame *replaced;
+	void (*redraw)(void *context);
+	void *context;
+	int width;
+	int height;
+	int error;
+
+	/* The video's own size, read before the picture is handed over. */
+	media_frame_size(frame, &width, &height);
+
+	/* The layer's slot, made at its first picture. */
+	replaced = NULL;
+	redraw = NULL;
+	context = NULL;
+	error = 0;
+	wb_mutex_lock(&video->lock);
+
+	cpu = video_cpu_find(video, layer);
+	if (cpu == NULL) {
+		if (video->cpu_count >= VIDEO_LAYERS) {
+			error = ENOSPC;
+		} else {
+			cpu = &video->cpus[video->cpu_count++];
+			memset(cpu, 0, sizeof(*cpu));
+			cpu->id = layer;
+		}
+	}
+	if (error == 0 && cpu->retired)
+		error = ECANCELED;
+
+	/* The newest picture replaces the one that nobody drew. */
+	if (error == 0) {
+		replaced = cpu->pending;
+		cpu->pending = frame;
+		cpu->posted++;
+		cpu->width = width;
+		cpu->height = height;
+		redraw = video->redraw;
+		context = video->redraw_context;
+	}
+
+	wb_mutex_unlock(&video->lock);
+	if (error != 0)
+		return error;
+
+	/* What was replaced goes, and the program draws again (with nothing held). */
+	if (replaced != NULL) {
+		media_frame_free(&replaced);
+		__atomic_fetch_add(&video->counts.cpu_replaced, 1, __ATOMIC_RELAXED);
+	}
+	__atomic_fetch_add(&video->counts.cpu_posted, 1, __ATOMIC_RELAXED);
+	if (redraw != NULL)
+		redraw(context);
+	return 0;
+}
+
+/*
+ * Tells whether a layer has had a picture in the CPU's memory posted and
+ * not ended: 1 with the video's own size in the newest and how many were
+ * posted, or 0.
+ */
+int
+view_video_cpu_info(
+	struct view_video *video,
+	uint32_t layer,
+	int *width,
+	int *height,
+	uint64_t *posted)
+{
+	struct video_cpu *cpu;
+	int found;
+
+	/* The slot. */
+	found = 0;
+	wb_mutex_lock(&video->lock);
+
+	cpu = video_cpu_find(video, layer);
+	if (cpu != NULL && !cpu->retired && cpu->posted != 0U) {
+		found = 1;
+		*width = cpu->width;
+		*height = cpu->height;
+		*posted = cpu->posted;
+	}
+
+	wb_mutex_unlock(&video->lock);
+	return found;
+}
+
+/*
+ * Gives the board the call that asks the program to draw again when a
+ * picture in the CPU's memory came (NULL for none).
+ */
+void
+view_video_set_redraw(
+	struct view_video *video,
+	void (*redraw)(void *context),
+	void *context)
+{
+	/* The call and its context, together. */
+	wb_mutex_lock(&video->lock);
+
+	video->redraw = redraw;
+	video->redraw_context = context;
+
+	wb_mutex_unlock(&video->lock);
+}
+
+/*
+ * The drawing thread's picture of a layer at a size (the renderers ask for
+ * it through the drawing's state): the newest picture posted is taken,
+ * and scaled into the layer's bitmap when it or the size is not the one the
+ * bitmap shows (a bitmap with a serial of its own, so that the GPU takes it
+ * anew).  NULL when the layer has none, it ended, or the scaling failed.
+ */
+const struct img_bitmap *
+view_video_cpu_picture(
+	void *context,
+	uint32_t layer,
+	int width,
+	int height)
+{
+	struct view_video *video;
+	struct video_cpu *cpu;
+	struct media_frame *old;
+	int error;
+
+	/* The slot, and the newest picture posted in place of the one taken before. */
+	video = context;
+	old = NULL;
+	wb_mutex_lock(&video->lock);
+
+	cpu = video_cpu_find(video, layer);
+	if (cpu == NULL || cpu->retired) {
+		wb_mutex_unlock(&video->lock);
+		return NULL;
+	}
+	if (cpu->pending != NULL) {
+		old = cpu->frame;
+		cpu->frame = cpu->pending;
+		cpu->pending = NULL;
+		cpu->taken = cpu->posted;
+	}
+
+	wb_mutex_unlock(&video->lock);
+
+	/* The one before goes, with nothing held. */
+	media_frame_free(&old);
+	if (cpu->frame == NULL || width <= 0 || height <= 0)
+		return NULL;
+
+	/* A bitmap of the size asked for. */
+	if (cpu->bitmap.pixels == NULL || cpu->bitmap.width != width || cpu->bitmap.height != height) {
+		img_bitmap_release(&cpu->bitmap);
+		error = img_bitmap_create(&cpu->bitmap, width, height);
+		if (error != 0)
+			return NULL;
+		cpu->scaled = 0U;
+	}
+
+	/* The picture scaled into it, once for each picture. */
+	if (cpu->scaled != cpu->taken) {
+		error = media_frame_scale(cpu->frame, &cpu->scaler, cpu->bitmap.pixels, (size_t)width * sizeof(uint32_t), width, height);
+		if (error != 0)
+			return NULL;
+		img_bitmap_renew(&cpu->bitmap);
+		cpu->scaled = cpu->taken;
+		__atomic_fetch_add(&video->counts.cpu_scaled, 1, __ATOMIC_RELAXED);
+	}
+	return &cpu->bitmap;
 }
 
 /*
@@ -758,11 +1002,26 @@ view_video_state_open(
 	uint64_t serial,
 	struct paint_video_state *state)
 {
+	struct video_cpu ended[VIDEO_LAYERS];
+	size_t ended_count;
 	size_t index;
 	size_t ready;
 
 	/* The layers with a picture. */
+	ended_count = 0;
 	wb_mutex_lock(&video->lock);
+
+	/* The slots of the pictures in the CPU's memory whose layers ended go (the drawing thread alone moves them). */
+	index = 0;
+	while (index < video->cpu_count) {
+		if (video->cpus[index].retired) {
+			ended[ended_count++] = video->cpus[index];
+			memmove(&video->cpus[index], &video->cpus[index + 1U], (video->cpu_count - index - 1U) * sizeof(video->cpus[0]));
+			video->cpu_count--;
+		} else {
+			index++;
+		}
+	}
 
 	if (serial != video->scene_serial) {
 		video->scene_serial = serial;
@@ -782,6 +1041,10 @@ view_video_state_open(
 
 	wb_mutex_unlock(&video->lock);
 
+	/* What the ended slots held goes, with nothing held. */
+	for (index = 0; index < ended_count; index++)
+		video_cpu_release(&ended[index]);
+
 	/* The state the renderer is given; the holes are not valid until it is closed. */
 	video->holes_valid = 0;
 	video->hole_count = 0;
@@ -790,6 +1053,8 @@ view_video_state_open(
 	state->layers = video->holes;
 	state->capacity = VIDEO_LAYERS;
 	state->count = 0;
+	state->picture = view_video_cpu_picture;
+	state->picture_context = video;
 }
 
 /*
@@ -1291,4 +1556,36 @@ video_source_find(
 
 	/* Not registered. */
 	return NULL;
+}
+
+/* Finds a layer's slot of the pictures in the CPU's memory (NULL when there is none); the board's lock is held. */
+static struct video_cpu *
+video_cpu_find(
+	struct view_video *video,
+	uint32_t id)
+{
+	size_t index;
+
+	/* Each slot. */
+	for (index = 0; index < video->cpu_count; index++) {
+		if (video->cpus[index].id == id)
+			return &video->cpus[index];
+	}
+
+	/* None. */
+	return NULL;
+}
+
+/* Lets go of what a slot holds: the picture posted and not taken, the one the drawing thread took, its scaler and its bitmap. */
+static void
+video_cpu_release(
+	struct video_cpu *cpu)
+{
+	/* The picture, the scaler and the bitmap. */
+	media_frame_free(&cpu->frame);
+	media_frame_free(&cpu->pending);
+	if (cpu->scaler != NULL)
+		media_scaler_free(cpu->scaler);
+	cpu->scaler = NULL;
+	img_bitmap_release(&cpu->bitmap);
 }

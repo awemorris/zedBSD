@@ -1666,9 +1666,11 @@ front_run(
 			view_attach_front(view, front);
 			front->view = view;
 
-			/* The presenter thread of the view's videos (a view whose presenter could not start has its pages take the pictures themselves). */
-			if (view_video_of(view) != NULL)
+			/* The presenter thread of the view's videos (a view whose presenter could not start has its pages take the pictures themselves); the program draws again when it leaves a picture. */
+			if (view_video_of(view) != NULL) {
+				view_video_set_redraw(view_video_of(view), front->options.frame_wake, front->options.frame_wake_context);
 				(void)view_presenter_start(view_video_of(view), &front->presenter);
+			}
 			view_frames_set_view(front->frames, view);
 			front_publish(front);
 		}
