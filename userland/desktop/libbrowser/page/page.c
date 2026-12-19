@@ -1111,6 +1111,7 @@ page_layout_work(
 	page->laid_out_images = page->images_generation;
 	page->laid_out_gathered = page->gathered;
 	css_engine_set_container_lookup(page->css, page_container_size, page);
+	css_engine_container_lookups_clear(page->css);
 	page->cache.layouts++;
 	error = layout_build_reusing(&page->layout, previous, page_cache_mode() != PAGE_CACHE_OFF, page->css, &page->text, page->document, page_image_of, page_image_by_url, page, args->width, args->height, layout_from_px((float)page->scroll_x), layout_from_px((float)page->scroll_y), page->transition_on ? &page->transition : NULL);
 	page->laid_out = 1;
@@ -1183,7 +1184,7 @@ page_layout_previous(
 	if (page->visits_generation != page->reuse_visits || page->transition_on || page->transition_generation != page->reuse_transition)
 		return NULL;
 
-	/* A page whose styles ask for the sizes of query containers is laid out whole (the sizes are read from the previous tree). */
+	/* A page whose last layout (and the styles computed since) asked for the sizes of query containers is laid out whole (the sizes are read from the previous tree). */
 	if (css_engine_container_lookups(page->css) != 0U)
 		return NULL;
 	return &page->previous_layout;
@@ -1816,6 +1817,7 @@ page_update_styles(
 	struct page *page)
 {
 	int pending;
+	int everything;
 	int error;
 
 	/* Styles that are up to date stay. */
@@ -1836,7 +1838,11 @@ page_update_styles(
 
 	/* The styles the engine kept, less what the changes since reach (the cache of style and layout). */
 	if (page_styles_reusable(page)) {
+		/* A change that asks for every style retires them all (each is computed again and compared with the one kept). */
+		everything = page->document->change_full_style != 0U;
 		(void)dom_changes_take_style(page->document, page_style_visit, page);
+		if (everything)
+			css_engine_invalidate(page->css, NULL, CSS_RESTYLE_RETIRE_ALL);
 		page->styled_generation = page_generation(page);
 		return 0;
 	}
@@ -1853,8 +1859,7 @@ page_update_styles(
 /*
  * Tells whether the engine's kept styles can be used after the changes since
  * they were made, the ones the changes reach dropped (the cache is on, no
- * sheet may have changed, nothing asks for everything, and the engine has not
- * kept too much).
+ * sheet may have changed, and the engine has not kept too much).
  */
 static int
 page_styles_reusable(
@@ -1866,8 +1871,8 @@ page_styles_reusable(
 	if (page->styled_visits != page->visits_generation || page->styled_sheets != page->sheets_generation)
 		return 0;
 
-	/* The changes since: no sheet may be new or gone, and none may ask for every style. */
-	if (dom_change_needs_sheets(page->document) || page->document->change_full_style != 0U)
+	/* The changes since: no sheet may be new or gone (one that asks for every style retires them). */
+	if (dom_change_needs_sheets(page->document))
 		return 0;
 
 	/* An engine that kept a lot is made again (what custom properties took of its arena stays until it goes). */

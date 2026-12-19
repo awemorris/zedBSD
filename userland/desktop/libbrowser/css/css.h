@@ -1388,6 +1388,7 @@ void css_engine_set_container_lookup(struct css_engine *engine, css_container_lo
 int css_engine_container_missed(const struct css_engine *engine);
 size_t css_engine_container_uses(const struct css_engine *engine);
 uint32_t css_engine_container_lookups(const struct css_engine *engine);
+void css_engine_container_lookups_clear(struct css_engine *engine);
 int css_engine_computed_contained(const struct css_engine *engine);
 void css_engine_container_use(const struct css_engine *engine, size_t index, const struct dom_element **container, float *width, float *height);
 void css_engine_forget_styles(struct css_engine *engine);
@@ -1406,6 +1407,8 @@ size_t css_engine_sweep_values(struct css_engine *engine);
 #define CSS_RESTYLE_ALL		DOM_RESTYLE_ALL
 /* With the others: drop the kept styles for good (an element that left the document) instead of keeping them to compare with the new ones. */
 #define CSS_RESTYLE_DROP	0x10U
+/* Alone: every kept style is retired (computed again when asked for and compared with the kept one), none is forgotten. */
+#define CSS_RESTYLE_RETIRE_ALL	0x20U
 unsigned css_engine_change_scope(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute);
 void css_engine_invalidate(struct css_engine *engine, struct dom_element *element, unsigned scope);
 int css_engine_style_current(struct css_engine *engine, const struct dom_element *element);
