@@ -317,6 +317,7 @@ void vm_atom_table_trace(struct vm_heap *heap);
 void vm_atom_table_release(struct vm_heap *heap);
 
 /* Strings (string.c). */
+size_t vm_heap_cell_size(size_t size);
 struct vm_string *vm_string_alloc(struct vm_heap *heap, size_t length, int wide);
 unsigned char *vm_string_latin1_mutable(struct vm_string *string);
 uint16_t *vm_string_units_mutable(struct vm_string *string);
