@@ -82,7 +82,7 @@
 /* How long a started target may take to show its window before another commit starts it again. */
 #define CORNER_LAUNCH_WAIT_MS	5000U
 
-/* Which top corner is swiped: top-right brings Notes, top-left brings Chromium. */
+/* Which top corner is swiped: top-right brings Notes, top-left brings Browser. */
 enum corner_side {
 	CORNER_NONE = -1,
 	CORNER_RIGHT = 0,
@@ -108,10 +108,9 @@ static const struct corner_target corner_targets[2] = {
 		"Notes", 1, NULL, NULL
 	},
 	[CORNER_LEFT] = {
-		"chromium", "org.chromium.Chromium", "chromium",
-		"/usr/local/bin/chromium", "/usr/local/bin/chromium",
-		"Chromium", 0,
-		"/usr/bin/chromium", "/usr/bin/chromium"
+		"browser", "browser", NULL,
+		KEILAND_BINDIR "/browser", KEILAND_BINDIR "/browser",
+		"Browser", 0, NULL, NULL
 	}
 };
 
