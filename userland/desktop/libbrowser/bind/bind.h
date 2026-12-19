@@ -457,6 +457,8 @@ struct bind_host {
 	void (*scroll_to)(void *context, double x, double y);
 	/* The animation frames of a round of timers are about to run their callbacks: the rendering update before the first of them happens (may be NULL). */
 	void (*rendering)(void *context);
+	/* Whether a round of timers should end now, its rest left for the next round (an input waits; may be NULL: never). */
+	int (*yield)(void *context);
 	/* How many frames were presented, when the animation frames wait for them: 1 and the count, or 0 when they come by the clock (may be NULL: by the clock). */
 	int (*frame_count)(void *context, uint64_t *count);
 	int (*node_inserted)(void *context, struct dom_node *node);

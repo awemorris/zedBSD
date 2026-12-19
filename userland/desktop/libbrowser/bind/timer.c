@@ -17,6 +17,7 @@
  */
 
 #include "bind/internal.h"
+#include "base/stats.h"
 
 #include <errno.h>
 #include <string.h>
@@ -30,10 +31,14 @@
 /* The most arguments a timer passes on to its callback. */
 #define TIMER_ARGUMENTS_MAX 16U
 
+/* How long a round of timers runs before it ends for a waiting input or frame, in microseconds. */
+#define TIMER_ROUND_BUDGET_US 16000
+
 static int timer_add(struct vm_realm *realm, const vm_value *args, unsigned count, int repeat, vm_value *result);
 static int timer_find_due(const struct bind_window *window, uint64_t limit, size_t *index);
 static int timer_run(struct bind_window *window, const struct bind_timer *timer);
 static int timer_run_due(struct bind_window *window);
+
 static int timer_waits_frame(const struct bind_window *window, const struct bind_timer *timer);
 static int timer_run_children(struct bind_window *window);
 
@@ -558,6 +563,7 @@ timer_run_due(
 	struct bind_timer *last;
 	struct bind_timer timer;
 	uint64_t limit;
+	int64_t started;
 	size_t index;
 	int rendered;
 	int found;
@@ -572,6 +578,7 @@ timer_run_due(
 	/* Only the timers made before this round run in it. */
 	limit = window->next_sequence;
 	rendered = 0;
+	started = wb_stats_now_us();
 	for (;;) {
 		/* Chooses the next eligible timer from this round's original generation. */
 		found = timer_find_due(window, limit, &index);
@@ -603,6 +610,12 @@ timer_run_due(
 		status = timer_run(window, &timer);
 		if (status != 0)
 			return status;
+
+		/* A round that ran long while an input or a frame waits ends here: the timers left, in their order, run in the next round. */
+		if (!timer.animation && window->host.yield != NULL && wb_stats_now_us() - started > TIMER_ROUND_BUDGET_US) {
+			if (window->host.yield(window->host.context))
+				break;
+		}
 	}
 
 	/* Succeeded: no timer made before the round is due. */

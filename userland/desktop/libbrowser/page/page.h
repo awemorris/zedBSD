@@ -324,6 +324,10 @@ struct page {
 	int scroll_requested;
 	/* Set while the page is laid out for a rendering update (the position options that last fit are remembered then). */
 	int rendering;
+	/* Asks the embedder whether a round of timers should end early (NULL: never), and the settle that must not (while it runs). */
+	int (*yield)(void *context);
+	void *yield_context;
+	int settling;
 	uint32_t layout_serial;
 	struct page_box_slot *box_index;
 	size_t box_index_capacity;
@@ -515,6 +519,8 @@ void page_set_color_scheme(struct page *page, int dark);
 void page_set_fonts(struct page *page, const struct text_font_paths *paths);
 void page_set_font_companions(struct page *page, const struct text_font_companions *companions);
 void page_set_frames_presented(struct page *page, int presented);
+void page_set_yield(struct page *page, int (*yield)(void *context), void *context);
+int page_yield(void *context);
 void page_frame_presented(struct page *page);
 int page_frame_count(void *context, uint64_t *count);
 int page_sticky_sync(struct page *page, layout_unit scroll_y);

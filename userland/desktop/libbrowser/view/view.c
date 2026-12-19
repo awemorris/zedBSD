@@ -79,6 +79,9 @@
  */
 #define VIEW_DISPATCH_NS	50000000U
 
+/* The same when an input or a frame owed waits for the script thread, in nanoseconds. */
+#define VIEW_DISPATCH_BUSY_NS	16000000U
+
 /* The most pages kept for Back and Forward (a page left stays as it was, and comes back at once). */
 #define VIEW_KEPT_MAX		3U
 
@@ -434,6 +437,7 @@ static void view_scroll_pages(struct browser_view *view, int pages);
 static void view_scroll_to(struct browser_view *view, int place);
 static layout_unit view_drawn_scroll(const struct browser_view *view);
 static void view_process_round(struct browser_view *view);
+static int view_page_yield(void *context);
 static void view_stats_poll(struct browser_view *view);
 static int view_draw_software(const struct paint_list *list, struct text_system *text, layout_unit scroll_y, struct paint_bitmap *bitmap, struct paint_video_state *video);
 static void view_stats_gauges(struct browser_view *view);
@@ -1117,6 +1121,7 @@ static void
 view_process_round(
 	struct browser_view *view)
 {
+	uint64_t budget;
 	int changed;
 	int error;
 
@@ -1129,8 +1134,12 @@ view_process_round(
 
 	/* The loader's news: the callbacks of the requests that ended, for a while (the rest at the next call). */
 	view->dispatch_left = 0;
-	if (view->loader != NULL)
-		view->dispatch_left = net_loader_dispatch_until(view->loader, wb_os_monotonic_ns() + VIEW_DISPATCH_NS);
+	if (view->loader != NULL) {
+		budget = VIEW_DISPATCH_NS;
+		if (view_front_yield_wanted(view))
+			budget = VIEW_DISPATCH_BUSY_NS;
+		view->dispatch_left = net_loader_dispatch_until(view->loader, wb_os_monotonic_ns() + budget);
+	}
 
 	/* A parsed document whose sheets came is shown. */
 	view_finish_check(view);
@@ -1175,6 +1184,15 @@ view_process_round(
 	/* The redraw, which lays the page out again, and the title the scripts may have set. */
 	view_redraw(view);
 	view_update_title(view);
+}
+
+/* Tells the page's timers (a view of its own threads) whether to end their round early: an input or a frame owed waits. */
+static int
+view_page_yield(
+	void *context)
+{
+	/* The view's script thread knows. */
+	return view_front_yield_wanted(context);
 }
 
 /* Reports the clock of the page shown, in milliseconds since it began (its timers' time), for the iframes' threads. */
@@ -3993,6 +4011,7 @@ view_make_page(
 	/* In a view of its own threads its animation frames wait for the drawing thread's presents, and its iframes run on threads of their own. */
 	if (view->front != NULL) {
 		page_set_frames_presented(made, 1);
+		page_set_yield(made, view_page_yield, view);
 		page_set_frame_calls(made, view_frames_calls(), view_front_frames(view->front));
 	}
 
