@@ -21,7 +21,11 @@
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _MSC_VER
+#include <io.h>
+#else
 #include <unistd.h>
+#endif
 
 /* The record introducers. */
 #define GIF_IMAGE_INTRODUCER		0x2C

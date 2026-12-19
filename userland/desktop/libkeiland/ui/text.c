@@ -37,7 +37,11 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <truetype/truetype.h>
+#ifdef _MSC_VER
+#include <io.h>
+#else
 #include <unistd.h>
+#endif
 
 /* How many slots the glyph cache has (a power of two: a slot is a hash's low bits); it is emptied when three quarters are used. */
 #define TEXT_CACHE_SIZE		4096U
