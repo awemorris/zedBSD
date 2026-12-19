@@ -482,7 +482,7 @@ cleanup:
 	return 0;
 }
 
-/* Function.prototype.toString(): native code for every function for now. */
+/* Function.prototype.toString(): native code for every function for now; a class says so. */
 static int
 function_to_string(
 	struct vm_realm *realm,
@@ -498,6 +498,7 @@ function_to_string(
 	vm_value value;
 	int callable;
 	int is_string;
+	int is_class;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -521,9 +522,16 @@ function_to_string(
 		return 0;
 	}
 
-	/* function NAME() { [native code] }, the name when it is a string. */
+	/* A class constructor is told from a plain function by its code flag. */
+	is_class = 0;
+	if (object->kind == VM_KIND_FUNCTION &&
+	    ((struct vm_function *)object)->code != NULL &&
+	    (((struct vm_function *)object)->code->flags & VM_CODE_CLASS) != 0U)
+		is_class = 1;
+
+	/* function NAME() { [native code] } or class NAME { [native code] }, the name when it is a string. */
 	wb_buffer_init(&text);
-	status = wb_buffer_append_string(&text, "function ");
+	status = wb_buffer_append_string(&text, is_class ? "class " : "function ");
 	if (status != 0)
 		goto cleanup;
 	key = vm_key_from_ascii(realm->heap, "name");
@@ -544,8 +552,13 @@ function_to_string(
 			goto cleanup;
 	}
 
-	/* The rest of the text, as a string. */
-	status = wb_buffer_append_string(&text, "() { [native code] }");
+	/* The rest of the text, as a string; an anonymous class has no name between the keyword and the body. */
+	if (is_class && text.length == 6U)
+		status = wb_buffer_append_string(&text, "{ [native code] }");
+	else if (is_class)
+		status = wb_buffer_append_string(&text, " { [native code] }");
+	else
+		status = wb_buffer_append_string(&text, "() { [native code] }");
 	if (status != 0)
 		goto cleanup;
 	status = js_builtin_string(realm, wb_buffer_string(&text), result);
