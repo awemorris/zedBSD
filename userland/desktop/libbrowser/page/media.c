@@ -377,6 +377,8 @@ page_media_process(
 		/* The engine's state, the picture, and the element that follows. */
 		before = media->status.state;
 		media_engine_status(media->engine, &media->status);
+		if (media->mse != NULL)
+			media_mse_note(media, &media->status);
 		media_route_update(media);
 		drawn = media_follow(media, before);
 		media_element_follow(media, before);

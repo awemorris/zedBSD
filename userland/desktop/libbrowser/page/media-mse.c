@@ -20,6 +20,7 @@
 
 #include "page/media-private.h"
 #include "base/media-type.h"
+#include "base/stats.h"
 
 #include <errno.h>
 #include <math.h>
@@ -459,6 +460,7 @@ mse_append(
 	struct media_mse *mse;
 	struct page_media *media;
 	struct mse_append stored;
+	struct media_status now;
 	double highest;
 	int slot;
 	int ready;
@@ -526,9 +528,50 @@ mse_append(
 		media_element_network(media, MEDIA_NET_BYTES);
 	}
 
+	/* The append is counted, and how far ahead of the position the frames reach is noted for the diagnostics. */
+	wb_stats_add(WB_STAT_MSE_APPEND_COUNT, 1);
+	if (media->engine != NULL) {
+		media_engine_status(media->engine, &now);
+		media_mse_note(media, &now);
+	} else {
+		media_mse_note(media, NULL);
+	}
+
 	/* Succeeded: what the append did. */
 	append->flags = stored.flags;
 	return 0;
+}
+
+/*
+ * Notes for the diagnostics (mse.ahead.ms) the end of the frames the media
+ * source holds against the element's position, which is the engine's
+ * status's when there is one (status NULL: the element's own, standing).
+ */
+void
+media_mse_note(
+	struct page_media *media,
+	const struct media_status *status)
+{
+	double highest;
+	double position;
+	int64_t rate_milli;
+
+	/* Frames to speak of. */
+	if (media->mse == NULL || media->mse->source == NULL)
+		return;
+	highest = mse_source_highest(media->mse->source);
+	if (isnan(highest))
+		return;
+
+	/* The position, and the rate it moves at while the engine plays on. */
+	position = media->current_time;
+	rate_milli = 0;
+	if (status != NULL) {
+		position = status->position;
+		if (status->state == MEDIA_PLAYING && !status->waiting)
+			rate_milli = (int64_t)(media->playback_rate * 1000.0);
+	}
+	wb_stats_mse_note((int64_t)(highest * 1000.0), (int64_t)(position * 1000.0), rate_milli);
 }
 
 /* Gives a SourceBuffer's buffered ranges as pairs of doubles. */

@@ -52,6 +52,7 @@
 #include "view/frames.h"
 #include "view/stats.h"
 #include "view/video.h"
+#include "userland/desktop/libmedia/media.h"
 #include "base/os-error.h"
 
 #include <browser/browser.h>
@@ -2722,6 +2723,7 @@ browser_view_stats(
 	int64_t effects;
 	unsigned script_count;
 	struct view_video_counts video_counts;
+	struct media_counters media_counts;
 	struct wb_mutex *lock;
 
 	/* Refuses a call that names no view or no place for the answer. */
@@ -2818,6 +2820,13 @@ browser_view_stats(
 		view_stats_put(stats, "video.gpu.waits.count", video_counts.gpu_waits);
 		view_stats_put(stats, "video.gpu.readback.count", video_counts.gpu_readback);
 	}
+
+	/* The engines' counters (the whole process's): the pictures taken more than 100 ms late, and the waits for sound and for picture with their time. */
+	media_counters(&media_counts);
+	view_stats_put(stats, "video.present.late.count", (int64_t)media_counts.late);
+	view_stats_put(stats, "media.wait.sound.count", (int64_t)media_counts.wait_sound);
+	view_stats_put(stats, "media.wait.video.count", (int64_t)media_counts.wait_video);
+	view_stats_put(stats, "media.wait.ms", (int64_t)media_counts.wait_ms);
 
 	/* The scripts that ran longest, copied under the lock their writer holds. */
 	lock = (struct wb_mutex *)&view->stats_lock;
