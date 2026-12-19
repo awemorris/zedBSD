@@ -604,9 +604,11 @@ window_pad_push(
 	event->time = (uint32_t)(input->time_us / 1000U);
 	event->arrival = input->arrival_us;
 
-	/* A move's distance at the browser's scale. */
-	if (type == SHELL_TOUCH_PAD)
+	/* A move's distances at the browser's scale. */
+	if (type == SHELL_TOUCH_PAD) {
+		event->x = (float)(input->dx / WINDOW_SCROLL_UNIT * (double)WINDOW_SCROLL_SCALE);
 		event->y = (float)(input->dy / WINDOW_SCROLL_UNIT * (double)WINDOW_SCROLL_SCALE);
+	}
 }
 
 /* Queues a touch input with its time and when it was read; a full queue drops it. */

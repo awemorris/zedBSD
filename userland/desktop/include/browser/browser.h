@@ -756,10 +756,10 @@ uint64_t browser_view_snapshot_serial(const struct browser_view *view);
  * GPU's errors as browser_view_record does.  Drawing calls of several
  * threads take turns.  browser_view_presented tells the view the frame of
  * a number was presented: the page's animation frames
- * (requestAnimationFrame) wait for it, so that they stop while nothing is
- * drawn; nothing in a view of the caller's thread.  A number of 0 is the
- * frame the view drew last for the drawing thread (browser_view_render,
- * _render_pixels).
+ * (requestAnimationFrame) wait for it, so that they stop while the window
+ * is not presented; nothing in a view of the caller's thread.  A number
+ * of 0 is the frame the view drew last for the drawing thread
+ * (browser_view_render, _render_pixels).
  */
 int browser_view_render_pixels(struct browser_view *view, uint32_t *pixels, unsigned width, unsigned height, size_t stride);
 int browser_view_render(struct browser_view *view, const struct browser_target *target, VkCommandBuffer commands, uint64_t *serial);

@@ -348,7 +348,8 @@ struct page {
 /*
  * One input of the pointer for the page: its place in the document and in
  * the viewport (pixels), the DOM's button number, the modifiers held
- * (BIND_MOD_*), and a wheel's distances in pixels.
+ * (BIND_MOD_*), the buttons held (the DOM's bit for each), and a wheel's
+ * distances in pixels.
  */
 struct page_pointer {
 	int x;
@@ -356,6 +357,7 @@ struct page_pointer {
 	int client_x;
 	int client_y;
 	int button;
+	unsigned buttons;
 	unsigned modifiers;
 	double delta_x;
 	double delta_y;

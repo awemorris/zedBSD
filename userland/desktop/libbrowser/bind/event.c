@@ -68,6 +68,10 @@ static int event_stop_propagation(struct vm_realm *realm, vm_value this_value, c
 static int event_stop_immediate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_client_x(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_client_y(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int event_offset(struct vm_realm *realm, vm_value this_value, int vertical, vm_value *result);
+static int event_offset_x(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int event_offset_y(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int event_buttons(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_page_x(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_page_y(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_button(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -187,7 +191,10 @@ static const struct bind_attribute mouse_event_attributes[] = {
 	{ "y", event_client_y, NULL },
 	{ "pageX", event_page_x, NULL },
 	{ "pageY", event_page_y, NULL },
+	{ "offsetX", event_offset_x, NULL },
+	{ "offsetY", event_offset_y, NULL },
 	{ "button", event_button, NULL },
+	{ "buttons", event_buttons, NULL },
 	{ "shiftKey", bind_event_shift_key, NULL },
 	{ "ctrlKey", bind_event_ctrl_key, NULL },
 	{ "altKey", bind_event_alt_key, NULL },
@@ -2428,6 +2435,128 @@ event_page_y(
 
 	/* Succeeded: the place is reported. */
 	*result = vm_value_number(event->mouse.page_y);
+	return 0;
+}
+
+/*
+ * Reports the pointer's place in the padding edge of the event's target,
+ * horizontally or vertically (offsetX, offsetY): the place in the
+ * viewport less where the target's padding box starts.  The page's place
+ * stands for a target that is no element or has no box.
+ */
+static int
+event_offset(
+	struct vm_realm *realm,
+	vm_value this_value,
+	int vertical,
+	vm_value *result)
+{
+	struct bind_event *event;
+	struct bind_window *window;
+	struct dom_node *node;
+	double origin_x;
+	double origin_y;
+	int status;
+
+	/* The event. */
+	status = event_this(realm, this_value, &event);
+	if (status != 0)
+		return status;
+
+	/* The place in the document, unless the target says more. */
+	if (vertical)
+		*result = vm_value_number(event->mouse.page_y);
+	else
+		*result = vm_value_number(event->mouse.page_x);
+
+	/* The target, or its parent element for a text. */
+	node = bind_node_of(event->target);
+	if (node != NULL && node->type != DOM_ELEMENT)
+		node = node->parent;
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return 0;
+
+	/* Where the target's padding box starts; without a box, the place in the document. */
+	window = bind_window_of(realm);
+	if (!bind_element_padding_origin(window, (struct dom_element *)node, &origin_x, &origin_y))
+		return 0;
+
+	/* Succeeded: the place in the target. */
+	if (vertical)
+		*result = vm_value_number(event->mouse.client_y - origin_y);
+	else
+		*result = vm_value_number(event->mouse.client_x - origin_x);
+	return 0;
+}
+
+/* Reports the pointer's horizontal place in the target (offsetX). */
+static int
+event_offset_x(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The place. */
+	status = event_offset(realm, this_value, 0, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the place is reported. */
+	return 0;
+}
+
+/* Reports the pointer's vertical place in the target (offsetY). */
+static int
+event_offset_y(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The place. */
+	status = event_offset(realm, this_value, 1, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the place is reported. */
+	return 0;
+}
+
+/* Reports the buttons held (buttons: a bit for each, 1 the main one). */
+static int
+event_buttons(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The event. */
+	status = event_this(realm, this_value, &event);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the buttons are reported. */
+	*result = vm_value_int32((int32_t)event->mouse.buttons);
 	return 0;
 }
 
