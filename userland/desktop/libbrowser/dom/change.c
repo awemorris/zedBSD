@@ -28,7 +28,8 @@
  * The summary: change_sheets (the set of style sheets may have changed),
  * change_full_style and change_full_layout (compute everything again), and
  * change_count (how many changes are recorded; past DOM_CHANGE_LIMIT the
- * record stops telling them apart and asks for everything).
+ * record stops telling them apart and asks for everything; a subtree that
+ * goes out of the document is told to change_removed all the same).
  */
 
 #include "dom/dom.h"
@@ -119,6 +120,10 @@ dom_note_change(
 		return;
 	}
 
+	/* A subtree that went out of the document: the style engine drops what it kept for it (past the limit too, so that it never keeps an element that left). */
+	if (kind == DOM_CHANGE_CHILDREN && child != NULL && child->parent == NULL && document->change_removed != NULL)
+		document->change_removed(document->change_scope_context, child);
+
 	/* Too many changes of the tree to tell apart: everything is computed again. */
 	document->change_count++;
 	if (document->change_count > DOM_CHANGE_LIMIT) {
@@ -128,10 +133,6 @@ dom_note_change(
 			change_clear_subtree(child);
 		return;
 	}
-
-	/* A subtree that went out of the document: the style engine drops what it kept for it. */
-	if (kind == DOM_CHANGE_CHILDREN && child != NULL && child->parent == NULL && document->change_removed != NULL)
-		document->change_removed(document->change_scope_context, child);
 
 	/* A change inside a shadow tree is one of its host's whole subtree. */
 	if (anchor != node) {

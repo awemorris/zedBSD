@@ -2271,12 +2271,12 @@ page_gather_styles(
 	page->styled_generation = page_generation(page);
 	page->styled_visits = page->visits_generation;
 
-	/* The changes recorded so far are in this engine's styles (it computed them whole); with the cache on, the later ones tell what to drop. */
+	/* The changes recorded so far are in this engine's styles (it computed them whole); a subtree that leaves is dropped from them, and with the cache on the later changes tell what else to drop. */
 	(void)dom_changes_take_style(page->document, NULL, NULL);
+	page->document->change_removed = page_change_removed;
+	page->document->change_scope_context = page;
 	if (page_cache_mode() != PAGE_CACHE_OFF) {
 		page->document->change_scope = page_change_scope;
-		page->document->change_removed = page_change_removed;
-		page->document->change_scope_context = page;
 		css_engine_set_changed(page->css, page_style_changed, page);
 	}
 
