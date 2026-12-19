@@ -86,6 +86,9 @@
 /* The page the window opens on when none is named (ws074-p228, 2026-10-14 user). */
 #define MAIN_HOME_PAGE		"https://www.google.com/"
 
+/* The search for words typed into the location: the URL the encoded words are appended to. */
+#define MAIN_SEARCH_PAGE	"https://www.google.com/search?q="
+
 /*
  * How long the headless modes let a page's timers run, in virtual
  * milliseconds (the budget the Chromium references are made with).
@@ -278,6 +281,7 @@ browser_main(
 	/* Opens the window (on the start page when no page is named) and stays in it until it closes. */
 	if (options.shell.start == NULL)
 		options.shell.start = MAIN_HOME_PAGE;
+	options.shell.search = MAIN_SEARCH_PAGE;
 	options.shell.fonts = &options.fonts;
 	status = shell_run(&options.shell);
 	if (status != 0)

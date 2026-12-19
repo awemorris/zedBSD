@@ -41,12 +41,14 @@
  * What the command line asked of the window: the display, the page to
  * open, the window's size, the fonts, and whether to draw with the CPU
  * and not try the GPU (no_gpu; a window whose GPU cannot be used draws with
- * the CPU anyway).
+ * the CPU anyway).  search is the URL a search for words typed into the
+ * location begins with, to which the words are appended.
  */
 struct shell_options {
 	int no_gpu;
 	const char *display;
 	const char *start;
+	const char *search;
 	unsigned width;
 	unsigned height;
 	const struct browser_fonts *fonts;
