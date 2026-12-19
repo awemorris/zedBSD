@@ -813,6 +813,7 @@ page_run_script_element(
 	const struct dom_character_data *data;
 	struct wb_units text;
 	const char *name;
+	char *owned;
 	int runs;
 	int error;
 
@@ -875,15 +876,22 @@ page_run_script_element(
 		error = wb_units_append(&text, data->data.data, data->data.length);
 	}
 
-	/* The text runs, named after the page's file. */
+	/* The text runs, named after a copy of the page's file: the script may change the page's URL. */
 	name = "(inline)";
-	if (page->base != NULL)
-		name = page->base;
+	owned = NULL;
+	if (error == 0 && page->base != NULL) {
+		owned = strdup(page->base);
+		if (owned == NULL)
+			error = ENOMEM;
+		else
+			name = owned;
+	}
 	bind_window_set_current_script(page->window, &script->node);
 	if (error == 0)
 		error = bind_run_script_source(page->window, text.data, text.length, name, 1);
 	bind_window_set_current_script(page->window, NULL);
 	wb_units_release(&text);
+	free(owned);
 	if (error != 0)
 		return error;
 
@@ -1050,6 +1058,7 @@ script_prepare_dynamic(
 	const struct dom_character_data *data;
 	struct wb_units text;
 	const char *name;
+	char *owned;
 	int runs;
 	int error;
 
@@ -1080,15 +1089,22 @@ script_prepare_dynamic(
 		error = wb_units_append(&text, data->data.data, data->data.length);
 	}
 
-	/* The inline source runs under the page's name. */
-	name = page->base;
-	if (name == NULL)
-		name = "(inline)";
+	/* The inline source runs under a copy of the page's name: the script may change the page's URL. */
+	name = "(inline)";
+	owned = NULL;
+	if (error == 0 && page->base != NULL) {
+		owned = strdup(page->base);
+		if (owned == NULL)
+			error = ENOMEM;
+		else
+			name = owned;
+	}
 	bind_window_set_current_script(page->window, &script->node);
 	if (error == 0)
 		error = bind_run_script_source(page->window, text.data, text.length, name, 1);
 	bind_window_set_current_script(page->window, NULL);
 	wb_units_release(&text);
+	free(owned);
 
 	/* Succeeded, or memory ran out. */
 	return error;

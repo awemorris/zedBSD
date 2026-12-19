@@ -570,6 +570,9 @@ bind_run_script(
  * Runs a classic script with explicit native knowledge that its source is inline.
  *
  * Only actual inline loader paths set known_inline; diagnostic names never establish origin.
+ *
+ * The name must stay valid for the whole call, even when the script changes the document's URL;
+ * a caller that takes it from mutable page state passes its own copy.
  */
 int
 bind_run_script_source(
