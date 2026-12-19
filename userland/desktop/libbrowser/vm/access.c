@@ -114,6 +114,7 @@ static int access_descriptor_field(struct vm_realm *realm, vm_value object, cons
 static int access_descriptor_put(struct vm_realm *realm, struct vm_object *object, const char *name, vm_value value);
 static void access_read_trace(struct vm_heap *heap, void *context);
 static int access_get_receiver(struct vm_realm *realm, vm_value base, vm_value key, vm_value receiver, vm_value *result);
+static int access_get_plain(vm_value base, vm_value key, vm_value *result);
 static int access_has_property(struct vm_realm *realm, struct vm_object *object, vm_value key, int *found);
 static int access_proxy_has(struct vm_realm *realm, struct vm_proxy *proxy, vm_value key, int *found);
 static int access_proxy_get(struct vm_realm *realm, struct vm_proxy *proxy, vm_value key, vm_value receiver, vm_value *result);
@@ -417,6 +418,10 @@ vm_get_receiver(
 		status = vm_throw_range_error(realm, "Maximum property recursion exceeded");
 		return status;
 	}
+
+	/* A data property of plain objects calls no script and allocates nothing, so it needs no tracer. */
+	if (vm_value_is_object(base) && access_get_plain(base, key, result))
+		return 0;
 
 	/* This native frame owns one property-operation depth until it returns. */
 	realm->property_depth++;
@@ -2754,6 +2759,51 @@ access_base_error(
 	wb_buffer_release(&name);
 	status = vm_throw_type_error(realm, text);
 	return status;
+}
+
+/*
+ * Reads a property along a chain of plain objects (no Proxy and no native
+ * view) whose property is a data property or absent.
+ *
+ * Returns 1 with the value (undefined when no object has the key), or 0
+ * when the read needs the general path: a Proxy, a native view or an
+ * accessor is on the chain.  Nothing here allocates a cell or calls script,
+ * so a collection cannot happen and no input needs a tracer.
+ */
+static int
+access_get_plain(
+	vm_value base,
+	vm_value key,
+	vm_value *result)
+{
+	struct vm_property property;
+	struct vm_object *holder;
+	int found;
+
+	/* Each object of the chain, from the base. */
+	holder = (struct vm_object *)vm_value_as_cell(base);
+	while (holder != NULL) {
+		/* A Proxy or a native view answers for itself. */
+		if (holder->kind == VM_KIND_PROXY || holder->native_operations != NULL)
+			return 0;
+
+		/* The own property, or the prototype's. */
+		found = vm_object_get_own_ordinary(holder, key, &property);
+		if (!found) {
+			holder = holder->prototype;
+			continue;
+		}
+
+		/* An accessor calls its getter, which the general path guards. */
+		if ((property.attributes & VM_PROPERTY_ACCESSOR) != 0U)
+			return 0;
+		*result = *property.value;
+		return 1;
+	}
+
+	/* No object of the chain has the key. */
+	*result = VM_VALUE_UNDEFINED;
+	return 1;
 }
 
 /* Looks up a value using the receiver established by the original access operation. */
