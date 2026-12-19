@@ -109,6 +109,12 @@
 /* The bytes read from a connection at a time. */
 #define LOADER_CHUNK		16384U
 
+/* The most bytes of a response one step reads before it gives way to the other connections. */
+#define LOADER_STEP_BYTES	((size_t)65536U)
+
+/* What a step of a request returns when it read its share and has more to read. */
+#define LOADER_YIELD		(-1)
+
 /* The most connections open to one scheme, host and port at a time. */
 #define LOADER_PER_HOST		6
 
@@ -220,7 +226,11 @@ struct loader_entry {
  * ended, for a waited one) are under the loader's lock; aborted is the
  * client's thread's (what asked_cancel said when the request came back).
  * timing is when its steps happened (the network thread writes it; it is
- * read once the request has ended).
+ * read once the request has ended).  The network thread's own besides:
+ * wait_order is the place of the request among those waiting for their
+ * place (the order they began to wait in), step_round the round of the
+ * loader's last step of it, step_bytes how much of the response that step
+ * read, and resume that the step gave way with more to read.
  */
 struct net_request {
 	struct net_loader *loader;
@@ -271,6 +281,10 @@ struct net_request {
 	int has_body;
 	int plain;
 	struct net_timing timing;
+	uint64_t wait_order;
+	uint64_t step_round;
+	size_t step_bytes;
+	int resume;
 };
 
 /*
@@ -310,8 +324,10 @@ struct net_loader_client {
  * that ended since it last handed them over (ended to ended_last, in the
  * order they ended), the pool of idle connections, the memory cache (most
  * recently used first) with the bytes of its bodies, the next request's
- * number, the items of its wait (items, room for items_capacity), and
- * whether net_loader_ring rang since the caller was last told (rang).
+ * number, the next place in the order of the waiting requests (next_wait),
+ * the round of the network thread (round), the items of its wait (items,
+ * room for items_capacity), and whether net_loader_ring rang since the
+ * caller was last told (rang).
  *
  * The resolver's thread has its queue of jobs, its list of answers and
  * resolver_stopping under resolver_lock (resolver_wake tells it a job is
@@ -341,6 +357,8 @@ struct net_loader {
 	struct loader_entry *cache;
 	size_t cache_bytes;
 	uint64_t next_number;
+	uint64_t next_wait;
+	uint64_t round;
 	struct wb_os_poll_item *items;
 	size_t items_capacity;
 	int rang;
@@ -1603,7 +1621,17 @@ loader_ready(
 	/* The resolver's answers. */
 	loader_answers(loader);
 
-	/* Each ready connection takes its next steps. */
+	/* A new round: a request steps once in it. */
+	loader->round++;
+
+	/* The requests that gave way at the last round read on first (they did not wait for their socket). */
+	for (request = loader->requests; request != NULL; request = request->next) {
+		if (request->cancelled || !request->resume || request->state == LOADER_ENDED)
+			continue;
+		loader_step(request);
+	}
+
+	/* Each ready connection takes its next steps (not a request that stepped already in this round). */
 	for (index = 2U; index < count; index++) {
 		if (loader->items[index].found == 0)
 			continue;
@@ -1612,7 +1640,8 @@ loader_ready(
 		for (request = loader->requests; request != NULL; request = request->next) {
 			if (request->cancelled || request->socket != loader->items[index].socket)
 				continue;
-			loader_step(request);
+			if (request->step_round != loader->round)
+				loader_step(request);
 			break;
 		}
 	}
@@ -1934,7 +1963,7 @@ loader_timeout(
 	for (request = loader->requests; request != NULL; request = request->next) {
 		if (request->cancelled || request->state == LOADER_ENDED || request->state == LOADER_WAITING)
 			continue;
-		if (request->state == LOADER_READY)
+		if (request->state == LOADER_READY || request->resume)
 			return 0;
 		if (!found || request->deadline < earliest)
 			earliest = request->deadline;
@@ -2074,6 +2103,12 @@ loader_begin(
 		if (!request->timing.waited_for_host)
 			wb_stats_add(WB_STAT_NET_HOST_WAITS_COUNT, 1);
 		request->timing.waited_for_host = 1;
+
+		/* Its place among the waiting ones is the order they began to wait in; a start that waits again keeps it. */
+		if (request->state != LOADER_WAITING) {
+			request->wait_order = loader->next_wait;
+			loader->next_wait++;
+		}
 		request->state = LOADER_WAITING;
 		request->wants = 0;
 		request->deadline = LOADER_NEVER;
@@ -2230,6 +2265,11 @@ loader_step(
 {
 	int error;
 
+	/* This round's step: it reads at most its share of the response. */
+	request->step_round = request->loader->round;
+	request->step_bytes = 0;
+	request->resume = 0;
+
 	/* The step of each state, until one must wait (EAGAIN) or the request ends. */
 	error = 0;
 	while (error == 0 && !request->cancelled && request->state != LOADER_ENDED) {
@@ -2251,6 +2291,12 @@ loader_step(
 			error = EAGAIN;
 			break;
 		}
+	}
+
+	/* A request that read its share goes on at the next round, after the other connections had their turn. */
+	if (error == LOADER_YIELD) {
+		request->resume = 1;
+		return;
 	}
 
 	/* Waiting is not a failure; anything else ends the request. */
@@ -2466,6 +2512,7 @@ loader_receive(
 	if (error != 0)
 		return error;
 	wb_stats_add(WB_STAT_NET_RAW_BYTES, (int64_t)received);
+	request->step_bytes += received;
 
 	/* A response its framing says is complete ends here, its connection kept when it may be. */
 	request->deadline = loader_clock() + LOADER_TIMEOUT;
@@ -2474,6 +2521,10 @@ loader_receive(
 		error = loader_finish(request);
 		return error;
 	}
+
+	/* A step that read its share gives way; the rest is read at the next round. */
+	if (request->step_bytes >= LOADER_STEP_BYTES)
+		return LOADER_YIELD;
 
 	/* Succeeded: more may come. */
 	return 0;
@@ -2490,7 +2541,9 @@ loader_finish(
 	struct wb_buffer location;
 	struct wb_buffer url_text;
 	struct net_url next;
+	char old_key[LOADER_KEY_MAX];
 	long number;
+	int differs;
 	int recording;
 	int redirected;
 	int is_web;
@@ -2597,12 +2650,18 @@ loader_finish(
 		request->has_body = 0;
 	}
 
-	/* The request starts again there, its times from the start. */
+	/* The request starts again there, its times from the start; the place it held is given up, which another request may take. */
 	net_url_release(&request->url);
 	request->url = next;
 	request->redirects++;
 	memset(&request->timing, 0, sizeof(request->timing));
+	snprintf(old_key, sizeof(old_key), "%s", request->key);
+	request->state = LOADER_READY;
+	request->wants = 0;
 	error = loader_begin(request);
+	differs = strcmp(old_key, request->key);
+	if (differs != 0)
+		loader_release_place(request->loader, old_key);
 	if (error != 0)
 		return error;
 
@@ -2951,13 +3010,33 @@ loader_connections(
 	return count;
 }
 
-/* Starts the first request that waits for a place, when the place has room again. */
+/*
+ * Tells what a request is worth in the order of those that wait for a
+ * place: 0 for a document, a style sheet, a script or what a script
+ * fetches, 1 for an image (the lower goes first).
+ */
+static int
+loader_priority(
+	const struct net_request *request)
+{
+	/* An image waits for what the page is made of. */
+	if (request->kind == NET_FETCH_IMAGE)
+		return 1;
+	return 0;
+}
+
+/*
+ * Starts the request that waits for the place and goes first, when the
+ * place has room again: the one of the highest priority, and among those
+ * the one that began to wait first; one that cannot start fails.
+ */
 static void
 loader_release_place(
 	struct net_loader *loader,
 	const char *key)
 {
 	struct net_request *request;
+	struct net_request *first;
 	int differs;
 	int error;
 
@@ -2965,18 +3044,25 @@ loader_release_place(
 	if (key[0] == '\0')
 		return;
 
-	/* The first request waiting for the place starts; one that cannot fails. */
+	/* The request that goes first among those waiting for the place. */
+	first = NULL;
 	for (request = loader->requests; request != NULL; request = request->next) {
 		if (request->cancelled || request->state != LOADER_WAITING)
 			continue;
 		differs = strcmp(request->key, key);
 		if (differs != 0)
 			continue;
-		error = loader_begin(request);
-		if (error != 0)
-			loader_end(request, error);
-		break;
+		if (first == NULL || loader_priority(request) < loader_priority(first)
+		    || (loader_priority(request) == loader_priority(first) && request->wait_order < first->wait_order))
+			first = request;
 	}
+
+	/* It starts. */
+	if (first == NULL)
+		return;
+	error = loader_begin(first);
+	if (error != 0)
+		loader_end(first, error);
 }
 
 /* Puts a request's connection in the pool of idle connections (the request no longer holds it). */
