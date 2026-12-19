@@ -1212,6 +1212,12 @@ struct css_style {
 	int content_kind;
 	const struct css_content *content;
 	int pseudo_elements;
+	/*
+	 * For an element: a sum that tells which rules for its pseudo-elements match it (it differs
+	 * when the set differs), so a change of that set shows in a comparison of two styles; 0 for a
+	 * pseudo-element's own style.
+	 */
+	uint32_t pseudo_rules;
 
 	/* Flexible boxes: the container's, then the item's. */
 	int flex_direction;
@@ -1385,6 +1391,8 @@ void css_engine_set_owner(struct css_engine *engine, struct dom_element *owner);
 void css_engine_set_shadow_scopes(struct css_engine *engine);
 size_t css_engine_sheet_count(const struct css_engine *engine);
 int css_engine_names_attribute(const struct css_engine *engine, const struct vm_string *name);
+/* Tells whether an attr() of one of the engine's sheets may read the attribute (NULL: any attribute). */
+int css_engine_names_generated_attribute(const struct css_engine *engine, const struct vm_string *name);
 void css_engine_set_owner_from(struct css_engine *engine, size_t first, struct dom_element *owner);
 
 /* Turns off (1) or on (0) the value an @keyframes animation gives to the filters and the grid tracks of a computed style (a script reading the unanimated value). */
@@ -1419,6 +1427,8 @@ size_t css_engine_sweep_values(struct css_engine *engine);
 #define CSS_RESTYLE_SUBTREE	DOM_RESTYLE_SUBTREE
 #define CSS_RESTYLE_SIBLINGS	DOM_RESTYLE_SIBLINGS
 #define CSS_RESTYLE_ALL		DOM_RESTYLE_ALL
+/* With the others: the attribute is one an attr() of a sheet reads, so the boxes generated from it are made again. */
+#define CSS_RESTYLE_LAYOUT	DOM_RESTYLE_LAYOUT
 /* With the others: drop the kept styles for good (an element that left the document) instead of keeping them to compare with the new ones. */
 #define CSS_RESTYLE_DROP	0x10U
 /* Alone: every kept style is retired (computed again when asked for and compared with the kept one), none is forgotten. */

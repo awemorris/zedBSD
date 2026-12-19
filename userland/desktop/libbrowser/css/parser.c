@@ -178,6 +178,8 @@ static struct vm_string *parser_atom(struct vm_heap *heap, const struct css_toke
 static struct token_range parser_trim(struct token_range range);
 static int parser_keep_data_names(struct css_sheet *sheet, const struct css_token *tokens, size_t count);
 static int parser_data_name(const struct css_token *token);
+static int parser_keep_attr_names(struct css_sheet *sheet, const struct css_token *tokens, size_t count);
+static size_t parser_attr_name(const struct css_token *tokens, size_t count, size_t index);
 
 /*
  * Parses a style sheet into its rules.
@@ -205,6 +207,11 @@ css_parse_sheet(
 
 	/* The identifiers that may name a data-* attribute, wherever they are. */
 	error = parser_keep_data_names(sheet, tokens, count);
+	if (error != 0)
+		return error;
+
+	/* The identifiers attr() reads attributes by, wherever they are. */
+	error = parser_keep_attr_names(sheet, tokens, count);
 	if (error != 0)
 		return error;
 
@@ -4077,6 +4084,83 @@ parser_keep_data_names(
 
 	/* Succeeded: the names are kept. */
 	return 0;
+}
+
+/*
+ * Keeps in the sheet the identifier tokens that name the attribute an attr()
+ * reads (any attribute), wherever the function is written: the text of
+ * generated content comes from the attribute, so a change to it must make
+ * the boxes again.  A name with the same text elsewhere only makes the
+ * list longer.
+ */
+static int
+parser_keep_attr_names(
+	struct css_sheet *sheet,
+	const struct css_token *tokens,
+	size_t count)
+{
+	size_t index;
+	size_t found;
+	size_t name;
+
+	/* How many there are. */
+	found = 0;
+	for (index = 0; index < count; index++) {
+		name = parser_attr_name(tokens, count, index);
+		if (name != 0)
+			found++;
+	}
+
+	/* A sheet with no attr() keeps nothing. */
+	if (found == 0)
+		return 0;
+
+	/* The room for them in the sheet's arena. */
+	sheet->attr_names = wb_arena_alloc(&sheet->arena, found * sizeof(*sheet->attr_names));
+	if (sheet->attr_names == NULL)
+		return ENOMEM;
+
+	/* Each of them, in the order of the text. */
+	for (index = 0; index < count; index++) {
+		name = parser_attr_name(tokens, count, index);
+		if (name != 0) {
+			sheet->attr_names[sheet->attr_name_count] = &tokens[name];
+			sheet->attr_name_count++;
+		}
+	}
+
+	/* Succeeded: the names are kept. */
+	return 0;
+}
+
+/*
+ * Gives the index of the identifier that names the attribute when the token
+ * at index opens an attr() (the first token after it that is not white
+ * space); 0 when it does not (the first token cannot be that name).
+ */
+static size_t
+parser_attr_name(
+	const struct css_token *tokens,
+	size_t count,
+	size_t index)
+{
+	size_t name;
+	int is_attribute;
+
+	/* Only the function attr. */
+	if (tokens[index].type != CSS_TOKEN_FUNCTION)
+		return 0;
+	is_attribute = css_ident_equal(&tokens[index], "attr");
+	if (!is_attribute)
+		return 0;
+
+	/* Its first argument, past the white space, when it is an identifier. */
+	name = index + 1U;
+	while (name < count && tokens[name].type == CSS_TOKEN_WHITESPACE)
+		name++;
+	if (name >= count || tokens[name].type != CSS_TOKEN_IDENT)
+		return 0;
+	return name;
 }
 
 /*
