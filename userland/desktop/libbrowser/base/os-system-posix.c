@@ -11,7 +11,6 @@
 
 #include "base/os-system.h"
 
-#include "include/kern/os-name.h"
 #include "userland/desktop/paths.h"
 
 #include <dlfcn.h>
@@ -49,13 +48,13 @@
 #define OS_RANDOM_DEVICE	"/dev/urandom"
 
 /*
- * The value of navigator.platform: the operating system's name and the
+ * The value of navigator.platform: the name browsers on Linux report and the
  * processor, composed from the pieces at build time.
  */
-static const char os_platform_name[] = ZEDBSD_OS_NAME " " OS_MACHINE_NAME;
+static const char os_platform_name[] = "Linux " OS_MACHINE_NAME;
 
 /* The system part of the User-Agent that browsers on these systems send. */
-static const char os_user_agent_system[] = "X11; Linux x86_64";
+static const char os_user_agent_system[] = "X11; Linux " OS_MACHINE_NAME;
 
 /*
  * Allocates memory whose address is a multiple of alignment.
@@ -288,7 +287,7 @@ const char *
 wb_os_platform_name(
 	void)
 {
-	/* The static string composed from the operating system's name and the processor. */
+	/* The static string composed from the name Linux browsers report and the processor. */
 	return os_platform_name;
 }
 
