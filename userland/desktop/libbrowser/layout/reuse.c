@@ -478,6 +478,10 @@ layout_reuse_take(
 	if (document->change_full_layout != 0U || (element->node.change & (DOM_CHANGED_LAYOUT | DOM_CHANGED_LAYOUT_BELOW)) != 0U)
 		return NULL;
 
+	/* Not one in a shadow tree: what changes there is recorded on the host, so the marks of the element say nothing of it. */
+	if (dom_tree_root(&element->node) != &document->node)
+		return NULL;
+
 	/* The element's one box in the previous tree, a plain block that was laid out, without an animation. */
 	entry = reuse_find(tree->reuse, &element->node);
 	if (entry == NULL || entry->ambiguous)

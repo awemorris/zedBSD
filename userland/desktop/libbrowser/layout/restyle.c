@@ -1,0 +1,168 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Making the styles current before the boxes are made.
+ *
+ * The style engine keeps the style of every element it computed, and tells the
+ * page (the changed function) when a new computation comes out different from
+ * the one kept; the page then marks the element for a new layout.  Computed as
+ * the boxes are built, a style found different is known only after the boxes
+ * above it were taken from the previous tree.  Here the styles of every element
+ * the tree would be made of are brought up to date first, walking the flat tree
+ * as box_build_children does: by the time the boxes are made, each element's
+ * style is current and each difference has been told.
+ */
+
+#include "layout/layout.h"
+
+#include <errno.h>
+#include <stdlib.h>
+
+/* What the walk carries: the engine and the one style it computes into (the kept style is what the walk goes on with). */
+struct restyle_walk {
+	struct css_engine *css;
+	struct css_style *scratch;
+};
+
+static int restyle_element(struct restyle_walk *walk, struct dom_element *element, const struct css_style *parent_style, int depth);
+
+/* Brings the styles of the element a child stands for current, and of what is below it. */
+static int
+restyle_child(
+	struct restyle_walk *walk,
+	struct dom_node *child,
+	const struct css_style *style,
+	int depth)
+{
+	/* Only elements have styles. */
+	if (child->type != DOM_ELEMENT)
+		return 0;
+	return restyle_element(walk, (struct dom_element *)child, style, depth);
+}
+
+/* Walks the children of a node as box_build_children does: a shadow tree's children, the nodes a slot was given (its own children when none), or the ordinary children. */
+static int
+restyle_children(
+	struct restyle_walk *walk,
+	struct dom_node *node,
+	const struct css_style *style,
+	int depth)
+{
+	struct dom_element *host;
+	struct dom_node *child;
+	int assigned;
+	int error;
+
+	/* An element with a shadow tree stands for the shadow tree's children. */
+	if (node->type == DOM_ELEMENT && ((struct dom_element *)node)->shadow_root != NULL) {
+		for (child = ((struct dom_element *)node)->shadow_root->first_child; child != NULL; child = child->next) {
+			error = restyle_child(walk, child, style, depth);
+			if (error != 0)
+				return error;
+		}
+		return 0;
+	}
+
+	/* A slot of a shadow tree stands for the nodes its host gave it. */
+	if (dom_element_is(node, DOM_NS_HTML, DOM_TAG_SLOT)) {
+		host = dom_shadow_host(dom_tree_root(node));
+		if (host != NULL) {
+			assigned = 0;
+			for (child = host->node.first_child; child != NULL; child = child->next) {
+				if (dom_slot_of(child) != (struct dom_element *)node)
+					continue;
+				assigned = 1;
+				error = restyle_child(walk, child, style, depth);
+				if (error != 0)
+					return error;
+			}
+			if (assigned)
+				return 0;
+		}
+	}
+
+	/* Each child. */
+	for (child = node->first_child; child != NULL; child = child->next) {
+		error = restyle_child(walk, child, style, depth);
+		if (error != 0)
+			return error;
+	}
+	return 0;
+}
+
+/* Brings the style of an element current, and the styles below it unless no box of theirs is made. */
+static int
+restyle_element(
+	struct restyle_walk *walk,
+	struct dom_element *element,
+	const struct css_style *parent_style,
+	int depth)
+{
+	const struct css_style *style;
+	int contents;
+	int error;
+
+	/* Boxes past the depth limit are dropped (the depth is counted as box_build_element does). */
+	if (depth > LAYOUT_DEPTH_MAX)
+		return 0;
+
+	/* The style, current: kept by the engine (ENOENT when it keeps none). */
+	error = css_engine_restyle(walk->css, element, parent_style, walk->scratch, &style);
+	if (error != 0)
+		return error;
+
+	/* display: none makes no box, for the element or its children (a table column neither). */
+	if (style->display == CSS_DISPLAY_NONE || style->display == CSS_DISPLAY_TABLE_COLUMN)
+		return 0;
+
+	/* An element without boxes for its children (display: contents lets the root keep its own box, as box_build_element does). */
+	contents = style->display == CSS_DISPLAY_CONTENTS && depth > 0;
+	if (layout_element_childless(element, contents))
+		return 0;
+
+	/* The children inherit from this style (a display: contents element's children do too). */
+	return restyle_children(walk, &element->node, style, depth + 1);
+}
+
+/*
+ * Brings the style of every element a tree of the document would be made of up
+ * to date, in the order and with the parents' styles the tree is built with.
+ * An element whose style comes out different from the one kept is told to the
+ * page by the engine (css_engine_set_changed) as it is made.  The walk goes
+ * on past it: it is not stopped by a change.  The elements of an <svg> and of
+ * an <object> shown as an image are walked too (the images are not looked up
+ * here), which can only make more styles current than the tree needs.
+ * Returns 0 when every style is current, ENOENT when the engine keeps no
+ * styles (the walk stops: nothing was gained), or the error of a computation.
+ */
+int
+layout_restyle(
+	struct css_engine *css,
+	struct dom_document *document)
+{
+	struct restyle_walk walk;
+	struct dom_node *node;
+	int error;
+
+	/* The one style the walk computes into. */
+	walk.css = css;
+	walk.scratch = malloc(sizeof(*walk.scratch));
+	if (walk.scratch == NULL)
+		return ENOMEM;
+
+	/* The root element is the first element of the document (box_build_tree takes it too). */
+	error = 0;
+	for (node = document->node.first_child; node != NULL; node = node->next) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		error = restyle_element(&walk, (struct dom_element *)node, NULL, 0);
+		break;
+	}
+	free(walk.scratch);
+	return error;
+}
