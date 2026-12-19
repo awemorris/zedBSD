@@ -1682,7 +1682,13 @@ node_set_attribute(
 		name = attribute->name;
 		attribute->value = value;
 		dom_select_attribute_changed(element, name, 1, 1);
-		node_attribute_changed(element, DOM_NS_NONE, name);
+		if (vm_string_equal(old_value, value)) {
+			/* The same value again: no style or layout can differ, so only the quiet generation grows. */
+			element->node.document->generation++;
+			element->node.document->quiet_generation++;
+		} else {
+			node_attribute_changed(element, DOM_NS_NONE, name);
+		}
 	} else {
 		/* Append publishes all native attribute edges before any notification can allocate. */
 		error = dom_element_add_attribute(element, DOM_NS_NONE, NULL, name, value);

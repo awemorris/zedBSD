@@ -50,7 +50,7 @@ static void change_clear_subtree(struct dom_node *root);
  * child is the node that came in or went out for DOM_CHANGE_CHILDREN (NULL
  * when it is not known), attribute the changed attribute's name for
  * DOM_CHANGE_ATTRIBUTE (it may be NULL).  A node outside the document's
- * tree only grows the generation.  What a change of an attribute or a state
+ * tree only grows the generation and its quiet part.  What a change of an attribute or a state
  * restyles is the document's change_scope hook's answer (the style engine
  * knows which attributes and states its selectors look at), and everything
  * below the element without one.
@@ -115,6 +115,9 @@ dom_note_change(
 	/* The node, or the host a shadow tree's change is recorded on; a tree outside the document records nothing. */
 	anchor = change_anchor(node, &connected);
 	if (!connected) {
+		/* Nothing of the document changes now; going into the document records the change of the parent. */
+		if (kind != DOM_CHANGE_RESOURCE)
+			document->quiet_generation++;
 		if (kind == DOM_CHANGE_CHILDREN && child != NULL && child->parent == NULL)
 			change_clear_subtree(child);
 		return;
