@@ -41,6 +41,8 @@ static int document_default_view(struct vm_realm *realm, vm_value this_value, co
 static int document_get_element_by_id(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_create_element(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_create_element_ns(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int document_import_node(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int document_adopt_node(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_element_name_valid(const struct vm_string *name);
 static int document_prefix_valid(const struct vm_string *prefix);
 static int document_namespace_id(const struct vm_string *uri);
@@ -116,6 +118,8 @@ static const struct bind_operation document_operations[] = {
 	{ "getElementsByClassName", 1, bind_get_elements_by_class_name },
 	{ "createElement", 1, document_create_element },
 	{ "createElementNS", 2, document_create_element_ns },
+	{ "importNode", 1, document_import_node },
+	{ "adoptNode", 1, document_adopt_node },
 	{ "createTextNode", 1, document_create_text_node },
 	{ "createComment", 1, document_create_comment },
 	{ "createDocumentFragment", 0, document_create_fragment },
@@ -1887,6 +1891,123 @@ document_create_element(
 		return status;
 
 	/* Succeeded: the element is made. */
+	return 0;
+}
+
+/* Copies a node of another document into this one, with its descendants when asked (importNode). */
+static int
+document_import_node(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_document *document;
+	struct dom_node *node;
+	struct dom_node *clone;
+	struct vm_cell *clone_root;
+	int deep;
+	int status;
+
+	/* The document and the node, which is neither a document nor a shadow root. */
+	status = document_this(realm, this_value, &document);
+	if (status != 0)
+		return status;
+	status = bind_argument_node(realm, js_argument(args, count, 0), &node);
+	if (status != 0)
+		return status;
+	if (node->type == DOM_DOCUMENT || dom_shadow_of(node) != NULL) {
+		status = bind_throw_dom(realm, "NotSupportedError", "The node to be imported is a document or a shadow root.");
+		return status;
+	}
+
+	/* Native graphs of separate heaps cannot be copied into each other. */
+	if (node->document->heap != realm->heap || document->heap != realm->heap) {
+		status = bind_throw_dom(realm, "NotSupportedError", "The node belongs to another window.");
+		return status;
+	}
+	deep = vm_to_boolean(js_argument(args, count, 1));
+
+	/* The copy is complete and rooted before it changes documents. */
+	status = bind_clone_node(realm, node, deep, &clone);
+	if (status != 0)
+		return status;
+	clone_root = &clone->cell;
+	status = vm_heap_add_root(realm->heap, &clone_root);
+	if (status != 0)
+		return status;
+
+	/* The copy belongs to this document, and its object is made. */
+	status = 0;
+	if (clone->document != document)
+		status = dom_adopt(document, clone);
+	if (status == 0)
+		status = bind_wrap(bind_window_of(realm), clone, result);
+	vm_heap_remove_root(realm->heap, &clone_root);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the copy is detached and belongs to this document. */
+	return 0;
+}
+
+/* Moves a node, with its descendants, out of its parent and into this document (adoptNode). */
+static int
+document_adopt_node(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_document *document;
+	struct dom_node *node;
+	struct dom_node *parent;
+	struct vm_cell *node_root;
+	int status;
+
+	/* The document and the node, which is neither a document nor a shadow root. */
+	status = document_this(realm, this_value, &document);
+	if (status != 0)
+		return status;
+	status = bind_argument_node(realm, js_argument(args, count, 0), &node);
+	if (status != 0)
+		return status;
+	if (node->type == DOM_DOCUMENT) {
+		status = bind_throw_dom(realm, "NotSupportedError", "The node to be adopted is a document.");
+		return status;
+	}
+	if (dom_shadow_of(node) != NULL) {
+		status = bind_throw_dom(realm, "HierarchyRequestError", "The node to be adopted is a shadow root.");
+		return status;
+	}
+
+	/* Native graphs of separate heaps cannot be moved into each other. */
+	if (node->document->heap != realm->heap || document->heap != realm->heap) {
+		status = bind_throw_dom(realm, "NotSupportedError", "The node belongs to another window.");
+		return status;
+	}
+
+	/* The node leaves its parent and joins this document, observers hearing of the removal. */
+	window = bind_window_of(realm);
+	if (node->document->view != NULL)
+		window = node->document->view;
+	parent = node->parent;
+	node_root = &node->cell;
+	status = vm_heap_add_root(realm->heap, &node_root);
+	if (status != 0)
+		return status;
+	status = dom_adopt(document, node);
+	if (status == 0 && parent != NULL)
+		status = bind_environment_child_mutation(window, parent, NULL, node);
+	vm_heap_remove_root(realm->heap, &node_root);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the node is reported. */
+	*result = js_argument(args, count, 0);
 	return 0;
 }
 
