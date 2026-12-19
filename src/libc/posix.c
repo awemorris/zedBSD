@@ -169,14 +169,54 @@ static struct timezone_rule timezone_end = {TZ_RULE_MONTH, 11, 1, 0, 2 * 3600};
 static volatile uint32_t timezone_lock;
 
 /*
- * The longest TZ text whose parse is remembered, and the text the state
- * above is the parse of.  The state starts as the parse of "UTC0".  tzset
- * parses again only when the text of TZ is not the remembered one, so that a
- * program whose TZ does not change never writes the state after the first
- * call and the zone names that localtime_r hands out stay as they were.
+ * The file that names the system's time zone, which a process whose TZ is
+ * not set follows.  It holds the zone's name on its first line.
+ */
+#ifndef LIBC_TIMEZONE_FILE
+#define LIBC_TIMEZONE_FILE "/etc/timezone"
+#endif
+
+/* The longest zone name the file may hold, as Settings and account-admin write it. */
+#define TIMEZONE_NAME_MAX 64
+
+/* How many nanoseconds pass at least between two looks at the file. */
+#define TIMEZONE_CHECK_NS 1000000000LL
+
+/*
+ * The longest key whose parse is remembered, and the key the state above is
+ * the parse of.  The key tells where the text came from and what it was:
+ * "E" and the text of TZ, "F" and the name the file holds, or "U" when
+ * neither names a zone.  The state starts as the parse of "UTC0", which is
+ * what "U" stands for.  A key that does not fit is empty and is never the
+ * remembered one.  tzset parses again only when the key is not the
+ * remembered one, so that a program whose zone does not change never
+ * writes the state after the first call and the zone names that
+ * localtime_r hands out stay as they were.
  */
 #define TIMEZONE_CACHE_SIZE 128
-static char timezone_cached[TIMEZONE_CACHE_SIZE] = "UTC0";
+static char timezone_cached[TIMEZONE_CACHE_SIZE] = "U";
+
+/*
+ * What was seen of the file that names the system's time zone, kept under
+ * the lock of the state above.  known is 0 until the file was looked at
+ * once.  present, dev, ino, size and mtim are what stat said of it at the
+ * last look, so that a look that sees the same file does not read it
+ * again, and name is the zone name the file held then (empty when it was
+ * missing or held no valid name).  checked is the monotonic time of the
+ * last look, which keeps a program that asks for the time often from
+ * looking at the file more than once a second.
+ */
+struct timezone_file_state {
+	int known;
+	int present;
+	dev_t dev;
+	ino_t ino;
+	off_t size;
+	struct timespec mtim;
+	struct timespec checked;
+	char name[TIMEZONE_NAME_MAX + 1];
+};
+static struct timezone_file_state timezone_file;
 
 /* A copy of the time zone state that a reader takes under the lock. */
 struct timezone_snapshot {
@@ -302,7 +342,13 @@ static const char *timezone_number(const char *text, int *number);
 static void timezone_acquire(void);
 static void timezone_release(void);
 static void timezone_parse(const char *text);
-static void timezone_update_locked(void);
+static int timezone_posix_valid(const char *text);
+static const char *timezone_resolve(const char *text);
+static int timezone_name_valid(const char *name);
+static void timezone_file_read(char *name);
+static void timezone_file_check(int force, char *name);
+static void timezone_prepare(int force, char *key, const char **text);
+static void timezone_update_locked(const char *key, const char *text);
 static void timezone_capture(struct timezone_snapshot *snapshot);
 static int timezone_is_daylight(const struct timezone_snapshot *snapshot, time_t value);
 static struct tm *timezone_localtime(const time_t *value, struct tm *result, const struct timezone_snapshot *snapshot);
@@ -7187,33 +7233,330 @@ timezone_parse(
 }
 
 /*
- * Brings the time zone state up to date with TZ.  The caller holds the lock.
+ * Tells whether a text reads as a POSIX TZ string: a zone name followed by
+ * an offset, which is what timezone_parse needs to take it.
+ */
+static int
+timezone_posix_valid(
+	const char *text)
+{
+	char scratch[16];
+	const char *at;
+	long east;
+
+	at = timezone_name(text, scratch, sizeof(scratch));
+
+	/* Handles a text that does not begin with a zone name. */
+	if (at == NULL)
+		return 0;
+
+	/* Returns whether an offset follows the name. */
+	return timezone_offset(at, &east) != NULL;
+}
+
+/*
+ * Tells the POSIX TZ string that the value of TZ stands for.  A value that
+ * is one is used as it is.  Otherwise the value is a zone name (a leading
+ * ':' is not part of it) that the table of timezone-table.c turns into a
+ * string.  An empty value and a name the table does not know are UTC.
+ */
+static const char *
+timezone_resolve(
+	const char *text)
+{
+	const char *found;
+
+	/* An empty value is UTC. */
+	if (*text == '\0')
+		return "UTC0";
+
+	/* A value that begins with ':' is a zone name, whatever follows. */
+	if (*text == ':') {
+		found = __libc_timezone_lookup(text + 1);
+
+		/* Handles a name the table does not know. */
+		if (found == NULL)
+			return "UTC0";
+
+		/* Returns the string of the zone. */
+		return found;
+	}
+
+	/* A POSIX TZ string is used as it is. */
+	if (timezone_posix_valid(text))
+		return text;
+
+	/* Anything else is looked up as a zone name. */
+	found = __libc_timezone_lookup(text);
+
+	/* Handles a name the table does not know. */
+	if (found == NULL)
+		return "UTC0";
+
+	/* Returns the string of the zone. */
+	return found;
+}
+
+/*
+ * Tells whether a name may be a zone name in the file: 1 to
+ * TIMEZONE_NAME_MAX bytes of letters, digits, '/', '_', '+' and '-', not
+ * beginning with '/' or '-', and with no ".." and no "//" in it.  This is
+ * the rule of the programs that write the file.
+ */
+static int
+timezone_name_valid(
+	const char *name)
+{
+	size_t length;
+	size_t i;
+	char c;
+
+	length = strlen(name);
+
+	/* Handles a name that is empty or too long. */
+	if (length == 0U || length > TIMEZONE_NAME_MAX)
+		return 0;
+
+	/* Handles a name that is a path or an option. */
+	if (name[0] == '/' || name[0] == '-')
+		return 0;
+
+	/* Checks each byte of the name. */
+	for (i = 0; i < length; i++) {
+		c = name[i];
+
+		/* Handles a byte the name may hold. */
+		if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+		    (c >= '0' && c <= '9') || c == '/' || c == '_' ||
+		    c == '+' || c == '-')
+			continue;
+
+		/* A byte the name may not hold. */
+		return 0;
+	}
+
+	/* Handles a parent directory step. */
+	if (strstr(name, "..") != NULL)
+		return 0;
+
+	/* Handles an empty component. */
+	if (strstr(name, "//") != NULL)
+		return 0;
+
+	/* Returns that the name is allowed. */
+	return 1;
+}
+
+/*
+ * Reads the zone name from the first line of the file into name (at least
+ * TIMEZONE_NAME_MAX + 1 bytes).  The name is empty when the file is
+ * missing, empty, or holds no valid name.  It takes no lock.
+ */
+static void
+timezone_file_read(
+	char *name)
+{
+	char buffer[TIMEZONE_NAME_MAX + 4];
+	ssize_t got;
+	size_t length;
+	int fd;
+
+	name[0] = '\0';
+	fd = open(LIBC_TIMEZONE_FILE, O_RDONLY | O_CLOEXEC);
+
+	/* Handles a file that cannot be opened. */
+	if (fd < 0)
+		return;
+
+	/* The system call itself, because localtime is not a cancellation point and read is. */
+	got = (ssize_t)call(KERN_SYS_read, (uintptr_t)fd, (uintptr_t)buffer,
+	    sizeof(buffer) - 1U, 0, 0, 0);
+	close(fd);
+
+	/* Handles a file that is empty or cannot be read. */
+	if (got <= 0)
+		return;
+	buffer[got] = '\0';
+
+	/* The first line, without its end. */
+	length = 0;
+
+	/* Continue while the operation condition remains true. */
+	while (buffer[length] != '\0' && buffer[length] != '\n' &&
+	       buffer[length] != '\r')
+		length++;
+	buffer[length] = '\0';
+
+	/* Handles a name the rule refuses. */
+	if (!timezone_name_valid(buffer))
+		return;
+	memcpy(name, buffer, length + 1U);
+}
+
+/*
+ * Tells the zone name the file holds into name (at least
+ * TIMEZONE_NAME_MAX + 1 bytes), empty when there is none.  The file is
+ * looked at when force is set, when it was never looked at, or when a
+ * second has passed since the last look; and it is read again only when
+ * its device, inode, size or modification time differ from the last look.
+ * It does its input and output outside the lock, which is only a spinlock,
+ * and leaves errno as it was.
+ */
+static void
+timezone_file_check(
+	int force,
+	char *name)
+{
+	struct timezone_file_state before;
+	struct timespec now;
+	struct stat found;
+	long long passed;
+	int saved_errno;
+	int clock_ok;
+	int due;
+	int present;
+	int changed;
+
+	saved_errno = errno;
+	clock_ok = clock_gettime(CLOCK_MONOTONIC, &now) == 0;
+
+	/* Decides under the lock whether this call looks at the file. */
+	timezone_acquire();
+	before = timezone_file;
+	due = force || !before.known || !clock_ok;
+
+	/* Handles a call that is not forced and has seen the file. */
+	if (!due) {
+		passed = ((long long)now.tv_sec - (long long)before.checked.tv_sec) *
+		    1000000000LL + ((long long)now.tv_nsec -
+		    (long long)before.checked.tv_nsec);
+
+		/* A clock that went back is also a reason to look. */
+		due = passed < 0 || passed >= TIMEZONE_CHECK_NS;
+	}
+
+	/* Handles a call that looks: the time of the look is taken now. */
+	if (due && clock_ok)
+		timezone_file.checked = now;
+	timezone_release();
+
+	/* Handles a call that is not due: the name of the last look stands. */
+	if (!due) {
+		memcpy(name, before.name, sizeof(before.name));
+		errno = saved_errno;
+		return;
+	}
+	present = stat(LIBC_TIMEZONE_FILE, &found) == 0;
+	changed = !before.known || present != before.present;
+
+	/* Handles a file that was there and is there: is it the same one. */
+	if (!changed && present) {
+		changed = found.st_dev != before.dev ||
+		    found.st_ino != before.ino ||
+		    found.st_size != before.size ||
+		    found.st_mtim.tv_sec != before.mtim.tv_sec ||
+		    found.st_mtim.tv_nsec != before.mtim.tv_nsec;
+	}
+
+	/* Handles the same file: the name of the last look stands. */
+	if (!changed) {
+		memcpy(name, before.name, sizeof(before.name));
+		errno = saved_errno;
+		return;
+	}
+	name[0] = '\0';
+
+	/* Handles a file that is there: its name is read. */
+	if (present)
+		timezone_file_read(name);
+
+	/* Remembers what was seen and read, under the lock. */
+	timezone_acquire();
+	timezone_file.known = 1;
+	timezone_file.present = present;
+
+	/* Handles a file that is there. */
+	if (present) {
+		timezone_file.dev = found.st_dev;
+		timezone_file.ino = found.st_ino;
+		timezone_file.size = found.st_size;
+		timezone_file.mtim = found.st_mtim;
+	}
+	memcpy(timezone_file.name, name, TIMEZONE_NAME_MAX + 1U);
+	timezone_release();
+	errno = saved_errno;
+}
+
+/*
+ * Works out, without the lock, where the zone comes from and what it is:
+ * the key that tells the source (see timezone_cached, TIMEZONE_CACHE_SIZE
+ * bytes) and the POSIX TZ string to parse.  The zone is the one TZ names
+ * when TZ is set (UTC when it is empty), and otherwise the one the file
+ * names, or UTC when there is none or the table does not know it.  force
+ * makes the call look at the file even within a second of the last look.
+ */
+static void
+timezone_prepare(
+	int force,
+	char *key,
+	const char **text)
+{
+	char name[TIMEZONE_NAME_MAX + 1];
+	const char *value;
+	const char *found;
+	size_t length;
+
+	value = getenv("TZ");
+
+	/* Handles a TZ that is set: it decides, and the file is not looked at. */
+	if (value != NULL) {
+		*text = timezone_resolve(value);
+		length = strlen(value);
+
+		/* Handles a value too long to be remembered. */
+		if (length + 2U > TIMEZONE_CACHE_SIZE) {
+			key[0] = '\0';
+			return;
+		}
+		key[0] = 'E';
+		memcpy(key + 1, value, length + 1U);
+		return;
+	}
+	timezone_file_check(force, name);
+
+	/* Handles a system that has no zone named: UTC. */
+	if (name[0] == '\0') {
+		key[0] = 'U';
+		key[1] = '\0';
+		*text = "UTC0";
+		return;
+	}
+	key[0] = 'F';
+	memcpy(key + 1, name, strlen(name) + 1U);
+	found = __libc_timezone_lookup(name);
+
+	/* Handles a name the table does not know: UTC. */
+	if (found == NULL)
+		found = "UTC0";
+	*text = found;
+}
+
+/*
+ * Brings the time zone state up to date with the key and the text that
+ * timezone_prepare worked out.  The caller holds the lock.
  */
 static void
 timezone_update_locked(
-	void)
+	const char *key,
+	const char *text)
 {
-	const char *text;
-	size_t length;
-
-	text = getenv("TZ");
-
-	/* Handles the text availability. */
-	if (text == NULL || *text == '\0')
-		text = "UTC0";
-	length = strlen(text);
-
-	/* A text that is the one already parsed leaves the state alone. */
-	if (length < sizeof(timezone_cached) &&
-	    strcmp(text, timezone_cached) == 0)
+	/* A key that is the one already parsed leaves the state alone. */
+	if (key[0] != '\0' && strcmp(key, timezone_cached) == 0)
 		return;
 	timezone_parse(text);
 
-	/* Remembers the text, or forgets the old one when this is too long. */
-	if (length < sizeof(timezone_cached))
-		memcpy(timezone_cached, text, length + 1U);
-	else
-		timezone_cached[0] = '\0';
+	/* Remembers the key, or forgets the old one when this is too long. */
+	strcpy(timezone_cached, key);
 }
 
 /*
@@ -7223,8 +7566,12 @@ void
 tzset(
 	void)
 {
+	char key[TIMEZONE_CACHE_SIZE];
+	const char *text;
+
+	timezone_prepare(1, key, &text);
 	timezone_acquire();
-	timezone_update_locked();
+	timezone_update_locked(key, text);
 	timezone_release();
 }
 
@@ -7237,8 +7584,12 @@ static void
 timezone_capture(
 	struct timezone_snapshot *snapshot)
 {
+	char key[TIMEZONE_CACHE_SIZE];
+	const char *text;
+
+	timezone_prepare(0, key, &text);
 	timezone_acquire();
-	timezone_update_locked();
+	timezone_update_locked(key, text);
 	snapshot->east = timezone_east;
 	snapshot->daylight_east = timezone_daylight_east;
 	snapshot->has_daylight = timezone_has_daylight;
@@ -9813,9 +10164,9 @@ timezone_rule_yday(
 		  (unsigned)next_month, 1) -
 	  first);
 
-		/* Continue while the operation condition remains true. */
-		while (day + 7 <= month_days)
-			day += 7;
+		/* The fifth is the last, which is the fourth when the month has no fifth. */
+		while (day > month_days)
+			day -= 7;
 	}
 
 	/* Computes the function result. */

@@ -22,4 +22,11 @@
  */
 void __libc_timezone_names(char *standard, char *daylight, size_t size);
 
+/*
+ * Tells the POSIX TZ text of a zone given by name (Asia/Tokyo), from the
+ * table of timezone-table.c: the text, or NULL when the name is not in the
+ * table.
+ */
+const char *__libc_timezone_lookup(const char *name);
+
 #endif

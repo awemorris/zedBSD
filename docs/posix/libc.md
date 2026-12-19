@@ -794,7 +794,7 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `ttyname_r` | unistd.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:4706`) |
 | `twalk` | search.h | XSI | supported | H | same test as `tsearch()` |
 | `tzname` | time.h | XSI | supported | R | set by `tzset()` |
-| `tzset` | time.h | XSI | supported | R | src/libc/posix.c: parses a POSIX `TZ` string with the `Mm.w.d`, `Jn` and `n` rules and a US default rule; there is no time zone database, so `TZ=Asia/Tokyo` is read as UTC |
+| `tzset` | time.h | XSI | supported | R | src/libc/posix.c: parses a POSIX `TZ` string with the `Mm.w.d`, `Jn` and `n` rules and a US default rule; there is no time zone database yet, but the 30 zones Settings offers and `Etc/UTC` are in a table (`src/libc/timezone-table.c`, the footer rule of tzdata 2026f), so `TZ=Asia/Tokyo` and `TZ=:Asia/Tokyo` give the zone of that name and any other name is UTC; when `TZ` is not set the zone is the name on the first line of `/etc/timezone` (UTC when the file is missing or holds a name the table does not know), looked at again at most once a second and at every `tzset()`, and `TZ=""` is UTC; checked in a host test (`tests/timezone-system-host-test.sh`) against the host's own zones |
 | `ungetc` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6115`) |
 | `ungetwc` | stdio.h, wchar.h | Base | supported | P | declared, defined in libc |
 | `unsetenv` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/environment.c:233`) |
