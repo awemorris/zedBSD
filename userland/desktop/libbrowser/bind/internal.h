@@ -352,6 +352,8 @@ struct bind_window {
 	struct vm_cell *remote_maker;
 	struct vm_cell *remote_write;
 	struct vm_cell *remote_read;
+	/* The prelude's object of the message ports' hooks (port.c; NULL until the prelude sets it). */
+	struct vm_cell *port_hooks;
 	int remote_framed;
 	int remote_parent_is_top;
 	struct vm_cell *remote_parent;
@@ -634,6 +636,14 @@ int bind_frame_install(struct bind_window *parent, struct dom_element *element, 
 int bind_remote_child(struct bind_window *viewer, struct dom_element *element, vm_value *result);
 int bind_remote_relative(struct bind_window *window, int kind, vm_value *result);
 void bind_remote_trace(struct vm_heap *heap, struct bind_window *window);
+int bind_remote_ready(struct bind_window *window);
+int bind_remote_tape_write(struct vm_realm *realm, vm_value array, struct bind_tape *tape);
+int bind_remote_tape_read(struct vm_realm *realm, const struct bind_tape *tape, vm_value *array);
+int bind_port_natives(struct vm_realm *realm, struct vm_object *natives);
+int bind_port_kind(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_port_export(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_port_adopt(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+void bind_port_forget(struct bind_window *window);
 int bind_run_inline_script(struct bind_window *window, struct dom_element *script);
 int bind_reflection_base(struct dom_document *document, struct net_url *base);
 int bind_reflect_url_get(struct vm_realm *realm, vm_value receiver, int tag, const char *name, vm_value *result);

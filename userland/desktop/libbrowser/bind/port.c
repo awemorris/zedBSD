@@ -1,0 +1,540 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The message ports that cross agents.
+ *
+ * A MessageChannel of one heap is a pair of objects of the prelude
+ * (prelude/messaging.js) that reach each other directly.  A port that is
+ * transferred to a window of another agent becomes an end of a pair the
+ * embedder keeps (bind_remote_calls's port_*): the messages sent over it
+ * are written out of the sender's heap as tapes (bind/remote.c) and read
+ * into the heap of the window the other end is at home in.
+ *
+ * The prelude's natives of this file:
+ *
+ * - portHooks(hooks): the prelude's functions kind(port) (0 not a port,
+ *   1 a port, 2 a port that was transferred), carry(port) (the number of
+ *   the end that carries it), adopt(end) (the port of this heap for an end
+ *   that arrived) and receive(end, data, ports) (a message that arrived).
+ * - portOpen(): the numbers of a new pair of ends, [stay, move].
+ * - portClaim(end): makes this window the home of an end; false when the
+ *   end is closed.
+ * - portPost(end, value, transfer, source): sends a message from an end.
+ * - portMove(end), portClose(end).
+ */
+
+#include "bind/internal.h"
+#include "js/builtin.h"
+
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int port_open(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int port_claim(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int port_post(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int port_move(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int port_close(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int port_hooks(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int port_call(struct bind_window *window, const char *name, const vm_value *args, unsigned count, vm_value *result);
+static int port_end(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, uint64_t *id);
+
+/* A native of the table below: its name, the arguments it takes and its function. */
+struct port_native {
+	const char *name;
+	unsigned length;
+	vm_native function;
+};
+
+/* The natives this file adds to the prelude's (constant, as long as the program). */
+static const struct port_native port_natives[] = {
+	{ "portHooks", 1, port_hooks },
+	{ "portOpen", 0, port_open },
+	{ "portClaim", 1, port_claim },
+	{ "portPost", 4, port_post },
+	{ "portMove", 1, port_move },
+	{ "portClose", 1, port_close }
+};
+
+/* Adds the natives of the message ports to the prelude's. */
+int
+bind_port_natives(
+	struct vm_realm *realm,
+	struct vm_object *natives)
+{
+	struct vm_function *function;
+	size_t index;
+	int status;
+
+	/* Each native, made and put on the prelude's object by its name. */
+	status = 0;
+	for (index = 0; status == 0 && index < sizeof(port_natives) / sizeof(port_natives[0]); index++) {
+		status = js_builtin_function(realm, port_natives[index].name, port_natives[index].length, port_natives[index].function, NULL, &function);
+		if (status == 0)
+			status = js_builtin_value(realm, natives, port_natives[index].name, vm_value_cell(function), JS_BUILTIN_METHOD);
+	}
+
+	/* Reports why a native could not be added. */
+	return status;
+}
+
+/* Closes the ends a tape's head carries (a message nobody reads). */
+void
+bind_port_drop(
+	struct bind_window *window,
+	const struct bind_tape *tape)
+{
+	uint64_t *ids;
+	size_t count;
+	size_t index;
+
+	/* A window that reaches no other agent has none. */
+	if (window->host.remote == NULL || window->host.remote->port_close == NULL)
+		return;
+	count = bind_tape_ports(tape, NULL, 0);
+	if (count == 0)
+		return;
+	ids = malloc(count * sizeof(*ids));
+	if (ids == NULL)
+		return;
+	(void)bind_tape_ports(tape, ids, count);
+
+	/* Each end. */
+	for (index = 0; index < count; index++)
+		window->host.remote->port_close(window->host.remote_context, ids[index]);
+	free(ids);
+}
+
+/* Closes the ends that are at home in a window that goes. */
+void
+bind_port_forget(
+	struct bind_window *window)
+{
+	/* Only a window with the embedder's calls has ends there. */
+	if (window->host.remote == NULL || window->host.remote->port_forget == NULL)
+		return;
+	window->host.remote->port_forget(window->host.remote_context, window);
+}
+
+/*
+ * Delivers a message that came over a message port's end to the window the
+ * end is at home in (a task of the window's thread): the tape is read into
+ * the window's heap, and the prelude's hook gives the message to the port.
+ * A message that cannot be read is dropped, with the console told, and
+ * the ports it carries are closed.  Reports 0, or a fatal error.
+ */
+int
+bind_port_deliver(
+	struct bind_window *window,
+	uint64_t id,
+	const struct bind_tape *tape)
+{
+	struct vm_realm *realm;
+	struct vm_cell *roots[2];
+	vm_value array;
+	vm_value read;
+	vm_value arguments[3];
+	vm_value ignored;
+	unsigned registered;
+	unsigned index;
+	int status;
+
+	/* A window gone takes nothing; neither does one that never read a message from another agent. */
+	if (window->detached || window->port_hooks == NULL) {
+		bind_port_drop(window, tape);
+		return 0;
+	}
+	realm = window->realm;
+	status = bind_remote_ready(window);
+	if (status != 0) {
+		bind_port_drop(window, tape);
+		return status;
+	}
+
+	/* The temporary roots: the tape's array and what the reader made of it. */
+	roots[0] = NULL;
+	roots[1] = NULL;
+	registered = 0;
+	for (index = 0; index < 2U; index++) {
+		status = vm_heap_add_root(realm->heap, &roots[index]);
+		if (status != 0) {
+			bind_port_drop(window, tape);
+			goto done;
+		}
+		registered++;
+	}
+
+	/* The message, read in the window's heap. */
+	status = bind_remote_tape_read(realm, tape, &array);
+	if (status != 0) {
+		bind_port_drop(window, tape);
+		goto done;
+	}
+	roots[0] = vm_value_as_cell(array);
+	status = vm_call(realm, vm_value_cell(window->remote_read), VM_VALUE_UNDEFINED, &array, 1, &read);
+	if (status == VM_THROWN) {
+		realm->exception = VM_VALUE_UNDEFINED;
+		bind_console(window, BIND_CONSOLE_ERROR, "A message over a port from another agent could not be read");
+		bind_port_drop(window, tape);
+		status = 0;
+		goto done;
+	}
+	if (status != 0) {
+		bind_port_drop(window, tape);
+		goto done;
+	}
+	roots[1] = vm_value_as_cell(read);
+
+	/* The prelude's hook gives the value and the ports to the port the end is. */
+	arguments[0] = vm_value_number((double)id);
+	status = vm_get(realm, read, vm_value_int32(0), &arguments[1]);
+	if (status == 0)
+		status = vm_get(realm, read, vm_value_int32(1), &arguments[2]);
+	if (status == 0)
+		status = port_call(window, "receive", arguments, 3, &ignored);
+	if (status == VM_THROWN) {
+		realm->exception = VM_VALUE_UNDEFINED;
+		status = 0;
+	}
+
+done:
+	/* The roots go on either outcome. */
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(realm->heap, &roots[registered]);
+	}
+	return status;
+}
+
+/* kind(port) for the remote prelude: 0 for what is no message port, 1 for a port, 2 for one that was transferred. */
+int
+bind_port_kind(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value argument;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only an object can be a port; a window without the prelude's hooks has none. */
+	*result = vm_value_int32(0);
+	window = bind_window_of(realm);
+	argument = js_argument(args, count, 0);
+	if (!vm_value_is_object(argument) || window->port_hooks == NULL)
+		return 0;
+
+	/* The prelude's answer (a failing one counts as no port). */
+	status = port_call(window, "kind", &argument, 1, result);
+	if (status == VM_THROWN) {
+		realm->exception = VM_VALUE_UNDEFINED;
+		*result = vm_value_int32(0);
+		return 0;
+	}
+	return status;
+}
+
+/* export(port) for the remote prelude: the number of the end that carries a transferred port. */
+int
+bind_port_export(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value argument;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The prelude's answer. */
+	*result = vm_value_int32(0);
+	window = bind_window_of(realm);
+	if (window->port_hooks == NULL)
+		return 0;
+	argument = js_argument(args, count, 0);
+	return port_call(window, "carry", &argument, 1, result);
+}
+
+/* adopt(end) for the remote prelude: the port of this heap an end that arrived is. */
+int
+bind_port_adopt(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value argument;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The prelude's answer. */
+	*result = VM_VALUE_NULL;
+	window = bind_window_of(realm);
+	if (window->port_hooks == NULL)
+		return 0;
+	argument = js_argument(args, count, 0);
+	return port_call(window, "adopt", &argument, 1, result);
+}
+
+/* Calls one of the prelude's hooks of a window by its name. */
+static int
+port_call(
+	struct bind_window *window,
+	const char *name,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_realm *realm;
+	vm_value function;
+	int status;
+
+	/* The hook, then its call with the hooks' object as this. */
+	realm = window->realm;
+	status = vm_get(realm, vm_value_cell(window->port_hooks), vm_value_cell(vm_atom_from_ascii(realm->heap, name)), &function);
+	if (status != 0)
+		return status;
+	if (!vm_value_is_callable(function))
+		return vm_throw_type_error(realm, "A message port hook is missing.");
+	return vm_call(realm, function, vm_value_cell(window->port_hooks), args, count, result);
+}
+
+/* Reads an argument as the number of an end. */
+static int
+port_end(
+	struct vm_realm *realm,
+	const vm_value *args,
+	unsigned count,
+	unsigned index,
+	uint64_t *id)
+{
+	double number;
+	int status;
+
+	/* The script's number (the prelude only passes what it was given). */
+	status = vm_to_number(realm, js_argument(args, count, index), &number);
+	if (status != 0)
+		return status;
+	if (number < 1.0 || number > 9007199254740991.0)
+		return vm_throw_type_error(realm, "Not a message port.");
+	*id = (uint64_t)number;
+	return 0;
+}
+
+/* portHooks(hooks): the prelude's functions. */
+static int
+port_hooks(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* An object with the functions. */
+	*result = VM_VALUE_UNDEFINED;
+	if (!vm_value_is_object(js_argument(args, count, 0)))
+		return vm_throw_type_error(realm, "portHooks: a parameter is not an object.");
+	window = bind_window_of(realm);
+	window->port_hooks = vm_value_as_cell(args[0]);
+	return 0;
+}
+
+/* portOpen(): a new pair of ends, in transit: [stay, move]. */
+static int
+port_open(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value ends[2];
+	uint64_t stay;
+	uint64_t move;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* A window that reaches no other agent has no pairs to open. */
+	window = bind_window_of(realm);
+	if (window->host.remote == NULL || window->host.remote->port_open == NULL)
+		return vm_throw_type_error(realm, "A message port cannot be sent to another agent here.");
+	status = window->host.remote->port_open(window->host.remote_context, &stay, &move);
+	if (status != 0)
+		return status;
+
+	/* The numbers. */
+	ends[0] = vm_value_number((double)stay);
+	ends[1] = vm_value_number((double)move);
+	return js_builtin_array(realm, ends, 2, result);
+}
+
+/* portClaim(end): this window is the home of the end; false when the end is closed. */
+static int
+port_claim(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	uint64_t id;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The end, and the embedder's registry. */
+	*result = VM_VALUE_FALSE;
+	window = bind_window_of(realm);
+	if (window->host.remote == NULL || window->host.remote->port_claim == NULL)
+		return 0;
+	status = port_end(realm, args, count, 0, &id);
+	if (status != 0)
+		return status;
+
+	/* An end that is gone is closed. */
+	status = window->host.remote->port_claim(window->host.remote_context, window, id);
+	if (status == 0)
+		*result = VM_VALUE_TRUE;
+	else if (status != ENOENT)
+		return status;
+	return 0;
+}
+
+/* portPost(end, value, transfer, source): sends a message from an end to its other end. */
+static int
+port_post(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct bind_tape tape;
+	struct vm_string *name;
+	struct vm_cell *root;
+	vm_value written;
+	vm_value arguments[4];
+	uint64_t id;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The end and the embedder's registry. */
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	if (window->host.remote == NULL || window->host.remote->port_send == NULL || window->detached)
+		return 0;
+	status = port_end(realm, args, count, 0, &id);
+	if (status != 0)
+		return status;
+	status = bind_remote_ready(window);
+	if (status != 0)
+		return status;
+
+	/* The message written out of this heap (the ports it transfers leave their objects here), as the tape's array. */
+	arguments[0] = js_argument(args, count, 1);
+	arguments[1] = js_argument(args, count, 2);
+	arguments[2] = js_argument(args, count, 3);
+	name = vm_string_from_utf8(realm->heap, "MessagePort", 11);
+	if (name == NULL)
+		return ENOMEM;
+	arguments[3] = vm_value_cell(name);
+	status = vm_call(realm, vm_value_cell(window->remote_write), VM_VALUE_UNDEFINED, arguments, 4, &written);
+	if (status != 0)
+		return status;
+
+	/* The array is copied out of the heap into the tape; the tape is the registry's from then on. */
+	root = NULL;
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+	root = vm_value_as_cell(written);
+	bind_tape_init(&tape);
+	status = bind_remote_tape_write(realm, written, &tape);
+	vm_heap_remove_root(realm->heap, &root);
+	if (status != 0) {
+		bind_port_drop(window, &tape);
+		bind_tape_release(&tape);
+		return status;
+	}
+	return window->host.remote->port_send(window->host.remote_context, id, &tape);
+}
+
+/* portMove(end): the end is carried in a message. */
+static int
+port_move(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	uint64_t id;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The end and the embedder's registry. */
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	if (window->host.remote == NULL || window->host.remote->port_move == NULL)
+		return 0;
+	status = port_end(realm, args, count, 0, &id);
+	if (status != 0)
+		return status;
+	status = window->host.remote->port_move(window->host.remote_context, id);
+	if (status == ENOENT)
+		status = 0;
+	return status;
+}
+
+/* portClose(end): the end is closed. */
+static int
+port_close(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	uint64_t id;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The end and the embedder's registry. */
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	if (window->host.remote == NULL || window->host.remote->port_close == NULL)
+		return 0;
+	status = port_end(realm, args, count, 0, &id);
+	if (status != 0)
+		return status;
+	window->host.remote->port_close(window->host.remote_context, id);
+	return 0;
+}
