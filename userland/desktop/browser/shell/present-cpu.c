@@ -54,7 +54,9 @@ shell_cpu_resize(
  * Shows a frame the drawing thread drew in the window, on the window's
  * thread.  A frame of another size than the window's is not shown (it was
  * drawn before the window's last resize; the drawing thread draws one of
- * the new size).
+ * the new size).  The video under the window is placed first, so that the
+ * window's commit shows the frame's hole with the video in it, and is told
+ * that commit was sent once the frame is shown.
  *
  * Returns 0 once the frame is shown or dropped (*dropped says which),
  * EAGAIN or EBUSY when the window cannot take it now (the caller shows it
@@ -64,10 +66,14 @@ int
 shell_cpu_show(
 	struct shell_cpu *cpu,
 	struct shell_window *window,
-	const struct shell_cpu_frame *frame,
+	struct shell_video *video,
+	struct shell_cpu_frame *frame,
 	int *dropped)
 {
 	int error;
+
+	/* The video's place, whether or not the frame is shown (its pictures are the video's from now on). */
+	shell_video_cpu_place(video, &frame->video);
 
 	/* A frame of an old size. */
 	*dropped = 0;
@@ -80,6 +86,9 @@ shell_cpu_show(
 	error = kl_window_present(window->kui, frame->pixels, (size_t)frame->width);
 	if (error != 0)
 		return error;
+
+	/* The commit of the window was sent: the video shows its pictures by itself from now on. */
+	shell_video_cpu_placed(video);
 
 	/* Succeeded: the frame is in the window. */
 	return 0;

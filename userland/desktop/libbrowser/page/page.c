@@ -1444,6 +1444,9 @@ page_paint(
 	/* The shared style values no kept style holds any more go (no other copy of one is held here). */
 	css_engine_sweep_values(page->css);
 
+	/* The videos the list has, and whether a layer could show each (before the list goes into a scene). */
+	page_media_note_list(page);
+
 	/* Succeeded: the page has its display list. */
 	return 0;
 }

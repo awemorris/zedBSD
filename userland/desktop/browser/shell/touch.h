@@ -140,7 +140,7 @@ struct shell_touch {
 /* The touch screen (touch.c). */
 int shell_touch_open(struct shell_touch *touch);
 void shell_touch_close(struct shell_touch *touch);
-void shell_touch_layout(struct shell_touch *touch, unsigned long token, double scroll, double largest, double height);
+void shell_touch_layout(struct shell_touch *touch, unsigned long token, double scroll, double largest, double height, int pending);
 void shell_touch_event(struct shell_touch *touch, const struct shell_touch_event *event);
 int shell_touch_tick(struct shell_touch *touch, uint64_t now);
 int shell_touch_scroll(struct shell_touch *touch, double *scroll, double *overscroll);

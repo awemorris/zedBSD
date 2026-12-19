@@ -141,6 +141,7 @@ struct front_item {
 	double dx;
 	double dy;
 	uint64_t session;
+	uint64_t sequence;
 	char *text;
 	char *code;
 	char *typed;
@@ -239,6 +240,8 @@ struct view_front {
 	int heard;
 	int dirty;
 	uint64_t serial;
+	uint64_t scroll_sent;
+	uint64_t scroll_done;
 	uint64_t commit_serial;
 	struct view_style *style;
 	struct view_frames *frames;
@@ -582,6 +585,7 @@ view_front_scroll_to(
 	double y)
 {
 	const struct view_snapshot *shown;
+	struct view_front *front;
 	struct front_item item;
 	int error;
 
@@ -590,14 +594,17 @@ view_front_scroll_to(
 	if (shown->url == NULL)
 		return ENOENT;
 
-	/* The entry. */
+	/* The entry, numbered in the order the program placed them. */
+	front = view_front_of(view);
 	memset(&item, 0, sizeof(item));
 	item.kind = FRONT_SCROLL_TO;
 	item.x = x;
 	item.y = y;
+	item.sequence = front->scroll_sent + 1U;
 	error = front_push(view, &item);
 	if (error != 0)
 		return error;
+	front->scroll_sent++;
 
 	/* Succeeded: the scroll is queued. */
 	return 0;
@@ -1046,6 +1053,22 @@ view_front_stop_script(
 
 	/* Succeeded: the task is asked to end. */
 	return 0;
+}
+
+/* Tells whether a scroll the program placed has not reached the state it reads (the script thread has not run it, or has not published it yet). */
+int
+view_front_scroll_pending(
+	const struct browser_view *view)
+{
+	const struct view_front *front;
+
+	/* A view of the caller's thread has no front. */
+	front = view_front_of(view);
+	if (front == NULL)
+		return 0;
+
+	/* The numbers of the scrolls placed and of the ones the shown state has run. */
+	return front->scroll_sent != front->shown.scroll_done;
 }
 
 /* Reports the state the program's getters read (the one browser_view_process brought up last). */
@@ -1674,6 +1697,7 @@ front_execute(
 		break;
 	case FRONT_SCROLL_TO:
 		error = browser_view_scroll_to(view, item->x, item->y);
+		front->scroll_done = item->sequence;
 		break;
 	case FRONT_OVERSCROLL:
 		error = browser_view_set_overscroll(view, item->dx, item->dy);
@@ -1804,6 +1828,7 @@ front_publish(
 		front_snapshot_free(&next);
 		return;
 	}
+	next.scroll_done = front->scroll_done;
 
 	/* A committed frame at the view's size, when the page changed and the drawing thread is ready for one. */
 	painted = 0;
@@ -2470,6 +2495,8 @@ front_snapshot_same(
 	if (left->has_context != right->has_context || left->cursor != right->cursor)
 		return 0;
 	if (left->purpose != right->purpose || left->hints != right->hints)
+		return 0;
+	if (left->scroll_done != right->scroll_done)
 		return 0;
 
 	/* The same. */

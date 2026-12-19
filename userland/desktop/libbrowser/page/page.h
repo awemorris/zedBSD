@@ -46,6 +46,7 @@ struct net_request;
 struct net_cookie_jar;
 struct net_cache;
 struct browser_instance;
+struct view_video;
 struct net_response;
 struct page_box_slot;
 struct net_url;
@@ -310,6 +311,8 @@ struct page {
 	struct wb_vector media;
 	uint32_t media_generation;
 	uint32_t painted_media;
+	/* The board of the view's video layers the page's videos post to (NULL: none, a video is drawn into the frame). */
+	struct view_video *video;
 	struct css_engine *query_css;
 	const struct text_font_paths *font_paths;
 	const struct text_font_companions *font_companions;
@@ -449,6 +452,7 @@ int page_page_transition(struct page *page, const char *type, int persisted);
 int page_unload(struct page *page);
 int page_activate_focused(struct page *page, struct wb_buffer *href, int *found);
 int page_click_control(struct page *page, int x, int y, struct wb_buffer *href, int *found);
+int page_click_follow(struct page *page, int x, int y, int frames_only, int *handled);
 int page_focus_pressable(struct page *page);
 int page_focus_rect(struct page *page, struct layout_rect *rect);
 int page_needs_paint(const struct page *page);
@@ -577,6 +581,9 @@ void page_media_process(struct page *page);
 int page_media_play(struct page *page, const struct dom_element *element, int play);
 int page_media_host(void *context, struct dom_element *element, int request, double value, struct bind_media *state);
 int page_media_click(struct page *page, struct dom_element *element, int x, int y);
+/* The board of video layers the page's videos may show in (NULL for none), and the list the page painted, whose videos tell which may (media.c). */
+void page_set_video(struct page *page, struct view_video *video);
+void page_media_note_list(struct page *page);
 /* The window's calls for a media element's time ranges and text (bind_host.media_ranges and media_text). */
 int page_media_ranges(void *context, struct dom_element *element, int which, struct wb_vector *ranges);
 int page_media_text(void *context, struct dom_element *element, int which, struct wb_buffer *text);

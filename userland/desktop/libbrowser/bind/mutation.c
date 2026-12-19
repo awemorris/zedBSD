@@ -1,0 +1,2696 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * MutationObserver, MutationRecord and the registered observer lists.
+ *
+ * A node that is watched owns a list of registrations (node->observers):
+ * which observer watches it, with which options, and whether the
+ * registration is a transient one left behind on a node that was removed
+ * from a watched subtree.  The node (through its list and registrations)
+ * holds its observers strongly, so a page may drop every other reference to
+ * an observer that still has work to do.  An observer holds its nodes only
+ * weakly: its core (a C structure counted by the observer and by every
+ * registration) names the lists that hold its registrations, and a list
+ * removes itself from that count when its node is collected.  Nothing here
+ * reads another cell when a cell is finalized, so the collector may finalize
+ * the observer, the lists and the nodes in any order.
+ *
+ * A mutation finds its observers by walking the inclusive ancestors of the
+ * changed node (a shadow root has no parent, so the walk stops there).  A
+ * node nobody watches costs one pointer test per ancestor and allocates
+ * nothing.  A record is a small cell that remembers what changed; the
+ * script's MutationRecord object and its addedNodes and removedNodes lists
+ * are made when the record is delivered or first read.
+ *
+ * Records wait in their observer until the microtask checkpoint, which
+ * delivers them in the order the observers were created and then drops the
+ * transient registrations of the delivered observers.
+ */
+
+#include "bind/internal.h"
+#include "js/builtin.h"
+
+#include <assert.h>
+#include <errno.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* The kinds of mutation a registration asks for (the members of the observe options). */
+#define MUTATION_CHILD_LIST		0x01U
+#define MUTATION_SUBTREE		0x02U
+#define MUTATION_ATTRIBUTES		0x04U
+#define MUTATION_ATTRIBUTE_OLD		0x08U
+#define MUTATION_CHARACTER_DATA		0x10U
+#define MUTATION_CHARACTER_OLD		0x20U
+
+/* How many participants of one mutation are rooted without a heap allocation. */
+#define MUTATION_STACK_ROOTS		12U
+
+/* How many distinct observers one mutation is matched against without a heap allocation. */
+#define MUTATION_STACK_MATCHES		8U
+
+/* What a record reports. */
+enum mutation_record_kind {
+	MUTATION_RECORD_ATTRIBUTES,
+	MUTATION_RECORD_CHILD_LIST,
+	MUTATION_RECORD_CHARACTER_DATA
+};
+
+/* Which registrations of one observer a purge removes from a list. */
+enum mutation_purge {
+	MUTATION_PURGE_ALL,
+	MUTATION_PURGE_TRANSIENT,
+	MUTATION_PURGE_SOURCE
+};
+
+/*
+ * The unpublished options of one observe call.  The attribute filter is a
+ * private copy that the caller keeps rooted until the registration owns it.
+ */
+struct mutation_settings {
+	unsigned options;
+	struct vm_cell *attribute_filter;
+};
+
+/*
+ * What an observer and its registrations share, as C memory.
+ *
+ * The observer and every registration hold one reference each, so the core
+ * outlives whichever of them is finalized last, in whatever order.  observer
+ * is NULL once the observer was finalized.  lists names (without owning)
+ * every list that holds a registration of this observer, once for each
+ * registration, so disconnect can find them.  next_id numbers the
+ * registrations, so a registration is named without a pointer.
+ */
+struct mutation_core {
+	size_t references;
+	struct mutation_observer *observer;
+	struct wb_vector lists;
+	size_t transient_count;
+	uint32_t next_id;
+};
+
+/*
+ * One MutationObserver: its callback, the records waiting for delivery and
+ * the place it was made in the creation order of its window.
+ *
+ * It is kept alive by the registrations of the nodes it watches and, while
+ * it has records or transient registrations to settle, by its window's
+ * pending list.
+ */
+struct mutation_observer {
+	struct vm_cell cell;
+	struct vm_object *wrapper;
+	vm_value callback;
+	struct vm_object *owner_global;
+	struct wb_vector records;
+	struct mutation_core *core;
+	uint64_t priority;
+	int pending;
+};
+
+/*
+ * One registration of an observer on a node.
+ *
+ * A transient registration has the options of the registration it came from
+ * (source_id), and lasts until the observer's next delivery.
+ */
+struct mutation_registration {
+	struct mutation_core *core;
+	struct vm_cell *filter;
+	uint32_t id;
+	uint32_t source_id;
+	unsigned options;
+	int transient;
+};
+
+/*
+ * The registrations on one node.  The node holds it, and it holds the node
+ * back, so the pair is collected together.
+ */
+struct mutation_list {
+	struct vm_cell cell;
+	struct dom_node *node;
+	struct wb_vector entries;
+};
+
+/* The nodes one side of a childList record names: none, one (kept inline) or many. */
+struct mutation_nodes {
+	size_t count;
+	struct dom_node *one;
+	struct dom_node **many;
+};
+
+/*
+ * What one mutation changed, for one observer.
+ *
+ * The script's object for it and its node lists are made when they are
+ * first needed; until then it is this small cell in its observer's queue.
+ */
+struct mutation_record {
+	struct vm_cell cell;
+	int kind;
+	int ns;
+	int old_wanted;
+	struct dom_node *target;
+	struct mutation_nodes added;
+	struct mutation_nodes removed;
+	struct dom_node *previous;
+	struct dom_node *next;
+	struct vm_string *name;
+	struct vm_string *namespace_uri;
+	struct vm_string *old_value;
+	struct vm_object *added_list;
+	struct vm_object *removed_list;
+};
+
+/* One observer a mutation reaches, and whether any of its registrations asks for the old value. */
+struct mutation_match {
+	struct mutation_observer *observer;
+	int old_value;
+};
+
+/* The observers one mutation reaches, in the order the registrations were met. */
+struct mutation_matches {
+	struct mutation_match small[MUTATION_STACK_MATCHES];
+	struct mutation_match *items;
+	size_t count;
+	size_t capacity;
+};
+
+/* The trace and finalize functions the cell types name (a constant table needs them declared first). */
+static void mutation_observer_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void mutation_observer_finalize(struct vm_heap *heap, struct vm_cell *cell);
+static void mutation_list_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void mutation_list_finalize(struct vm_heap *heap, struct vm_cell *cell);
+static void mutation_record_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void mutation_record_finalize(struct vm_heap *heap, struct vm_cell *cell);
+
+/* Observers keep their callback, records and window through this payload of their object. */
+static const struct vm_cell_type mutation_observer_type = {
+	"mutation-observer", mutation_observer_trace, mutation_observer_finalize
+};
+
+/* A node's registrations keep the observers they name and the node they belong to. */
+static const struct vm_cell_type mutation_list_type = {
+	"mutation-list", mutation_list_trace, mutation_list_finalize
+};
+
+/* A record keeps the nodes and strings it reports until it is delivered or collected. */
+static const struct vm_cell_type mutation_record_type = {
+	"mutation-record", mutation_record_trace, mutation_record_finalize
+};
+
+/* Only the object an observer's constructor made carries this operation identity. */
+static const struct vm_native_operations mutation_observer_native = {
+	NULL, NULL, NULL, NULL, NULL
+};
+
+/* Only the object a record was published as carries this operation identity. */
+static const struct vm_native_operations mutation_record_native = {
+	NULL, NULL, NULL, NULL, NULL
+};
+
+static int mutation_observer_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int mutation_observer_observe(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int mutation_observer_disconnect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int mutation_observer_take_records(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int mutation_record_type_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int mutation_record_target_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int mutation_record_added_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int mutation_record_removed_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int mutation_record_previous_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int mutation_record_next_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int mutation_record_name_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int mutation_record_namespace_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int mutation_record_old_value_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+
+/* The methods of every MutationObserver, which hold no per-observer state of their own. */
+static const struct bind_operation mutation_observer_operations[] = {
+	{ "observe", 1, mutation_observer_observe },
+	{ "disconnect", 0, mutation_observer_disconnect },
+	{ "takeRecords", 0, mutation_observer_take_records },
+	{ NULL, 0, NULL }
+};
+
+/* A MutationObserver's callback is its one constructor argument; observing starts only with observe. */
+const struct bind_interface bind_mutation_observer_interface = {
+	"MutationObserver", BIND_NO_PARENT, 1, mutation_observer_construct, NULL, mutation_observer_operations, NULL
+};
+
+/* The nine members every record has; the ones a kind of mutation does not use read as null or empty. */
+static const struct bind_attribute mutation_record_attributes[] = {
+	{ "type", mutation_record_type_get, NULL },
+	{ "target", mutation_record_target_get, NULL },
+	{ "addedNodes", mutation_record_added_get, NULL },
+	{ "removedNodes", mutation_record_removed_get, NULL },
+	{ "previousSibling", mutation_record_previous_get, NULL },
+	{ "nextSibling", mutation_record_next_get, NULL },
+	{ "attributeName", mutation_record_name_get, NULL },
+	{ "attributeNamespace", mutation_record_namespace_get, NULL },
+	{ "oldValue", mutation_record_old_value_get, NULL },
+	{ NULL, NULL, NULL }
+};
+
+/* A record is only made by a mutation, so the interface has no constructor. */
+const struct bind_interface bind_mutation_record_interface = {
+	"MutationRecord", BIND_NO_PARENT, 0, NULL, mutation_record_attributes, NULL, NULL
+};
+
+static void mutation_core_release(struct mutation_core *core);
+static void mutation_core_unlist(struct mutation_core *core, struct mutation_list *list);
+static void mutation_registration_drop(struct mutation_list *list, struct mutation_registration *registration);
+static void mutation_list_remove(struct mutation_list *list, size_t index);
+static void mutation_list_purge(struct mutation_list *list, struct mutation_core *core, int mode, uint32_t source_id);
+static int mutation_list_attach(struct dom_node *node, struct mutation_list **list);
+static int mutation_list_add(struct mutation_list *list, struct mutation_core *core, unsigned options, struct vm_cell *filter, uint32_t id, int transient, uint32_t source_id);
+static int mutation_purge_core(struct mutation_core *core, int mode, uint32_t source_id);
+static struct bind_window *mutation_owner_window(struct mutation_observer *observer);
+static int mutation_pending_add(struct bind_window *window, struct mutation_observer *observer);
+static int mutation_matches_add(struct mutation_matches *matches, struct mutation_observer *observer, int old_value);
+static void mutation_matches_release(struct mutation_matches *matches);
+static int mutation_observed(struct dom_node *node);
+static int mutation_character_matches(struct dom_node *node, struct mutation_matches *matches);
+static int mutation_transient_add(struct dom_node *node, const struct mutation_registration *source);
+static int mutation_record_create(struct vm_heap *heap, int kind, struct dom_node *target, struct mutation_record **record);
+static int mutation_nodes_set(struct mutation_nodes *nodes, struct dom_node *const *source, size_t count);
+static struct dom_node *const *mutation_nodes_array(const struct mutation_nodes *nodes);
+static int mutation_record_publish(struct mutation_observer *observer, struct bind_window *owner, struct mutation_record *record);
+static int mutation_record_of(struct vm_realm *realm, vm_value receiver, struct mutation_record **record);
+static int mutation_observer_of(struct vm_realm *realm, vm_value receiver, struct mutation_observer **observer);
+static struct bind_window *mutation_window_for(struct vm_realm *realm, struct dom_node *node);
+static int mutation_record_list(struct vm_realm *realm, struct mutation_record *record, int removed, vm_value *result);
+static int mutation_node_list(struct bind_window *window, struct dom_node *const *nodes, size_t count, vm_value *result);
+static int mutation_observe(struct mutation_observer *observer, struct dom_node *node, const struct mutation_settings *settings);
+static int mutation_options(struct vm_realm *realm, vm_value options, struct mutation_settings *settings, struct vm_cell **filter);
+static int mutation_boolean(struct vm_realm *realm, vm_value options, const char *name, int *present, int *enabled);
+static int mutation_filter(struct vm_realm *realm, vm_value source, struct vm_cell **filter);
+static int mutation_compare_priority(const void *left, const void *right);
+
+/*
+ * Marks the observers a window is holding records or transient registrations for.
+ */
+void
+bind_mutation_trace(
+	struct vm_heap *heap,
+	struct bind_window *window)
+{
+	struct vm_cell **pending;
+	size_t index;
+
+	/* Each pending observer keeps its callback and records until the checkpoint delivers them. */
+	pending = window->mutation_pending.items;
+	for (index = 0; index < window->mutation_pending.count; index++)
+		vm_heap_mark(heap, pending[index]);
+
+	/* Succeeded: the pending observers are reachable. */
+	return;
+}
+
+/*
+ * Drops the records and transient registrations waiting in a retired window.
+ */
+void
+bind_mutation_disconnect(
+	struct bind_window *window)
+{
+	struct mutation_observer *observer;
+	struct vm_cell **pending;
+	size_t index;
+
+	/* A saved observer object stays usable, but nothing it holds is delivered any more. */
+	pending = window->mutation_pending.items;
+	for (index = 0; index < window->mutation_pending.count; index++) {
+		observer = (struct mutation_observer *)pending[index];
+		wb_vector_clear(&observer->records);
+		mutation_purge_core(observer->core, MUTATION_PURGE_TRANSIENT, 0);
+		observer->pending = 0;
+	}
+
+	/* Succeeded: no observer of the window waits for a checkpoint. */
+	wb_vector_clear(&window->mutation_pending);
+	return;
+}
+
+/*
+ * Frees the C storage a window keeps for its observers, without reading any cell.
+ */
+void
+bind_mutation_release(
+	struct bind_window *window)
+{
+	/* The pending observers are cells that may already be finalized, so only the vector goes. */
+	wb_vector_release(&window->mutation_pending);
+
+	/* Succeeded: the window owns no observer storage. */
+	return;
+}
+
+/*
+ * Queues the records of one attribute change for the observers that watch the element.
+ *
+ * The strings are lent by the caller, which has not allocated since it made them.
+ */
+int
+bind_mutation_attribute(
+	struct dom_document *document,
+	struct dom_element *element,
+	struct vm_string *name,
+	int ns,
+	struct vm_string *namespace_uri,
+	struct vm_string *old_value)
+{
+	struct mutation_matches matches;
+	struct mutation_registration *registrations;
+	struct mutation_observer *observer;
+	struct mutation_record *record;
+	struct mutation_list *list;
+	struct bind_window *owner;
+	struct dom_node *ancestor;
+	struct vm_string *filter_name;
+	struct vm_object *filter;
+	struct vm_heap *heap;
+	struct vm_cell *roots[4];
+	size_t index;
+	size_t position;
+	unsigned registered;
+	unsigned slot;
+	int allowed;
+	int same;
+	int status;
+
+	/* The common case watches nothing: no ancestor has a list, and nothing is allocated. */
+	status = mutation_observed(&element->node);
+	if (!status)
+		return 0;
+
+	/* Meet the registrations of the element and of the ancestors that watch their subtree. */
+	matches.items = matches.small;
+	matches.count = 0;
+	matches.capacity = MUTATION_STACK_MATCHES;
+	status = 0;
+	for (ancestor = &element->node;
+	     ancestor != NULL && status == 0;
+	     ancestor = ancestor->parent) {
+		list = (struct mutation_list *)ancestor->observers;
+		if (list == NULL)
+			continue;
+		registrations = list->entries.items;
+		for (index = 0; index < list->entries.count && status == 0; index++) {
+			/* Only registrations of attribute changes see this change. */
+			if ((registrations[index].options & MUTATION_ATTRIBUTES) == 0U)
+				continue;
+
+			/* An ancestor's registration needs the subtree option. */
+			if (ancestor != &element->node &&
+			    (registrations[index].options & MUTATION_SUBTREE) == 0U)
+				continue;
+
+			/* A filter names attributes of no namespace, with exact names; an empty one watches none. */
+			if (registrations[index].filter != NULL) {
+				if (ns != DOM_NS_NONE)
+					continue;
+				filter = (struct vm_object *)registrations[index].filter;
+				allowed = 0;
+				for (position = 0; position < filter->length; position++) {
+					filter_name = (struct vm_string *)vm_value_as_cell(filter->elements[position]);
+					same = vm_string_equal(filter_name, name);
+					if (same) {
+						allowed = 1;
+						break;
+					}
+				}
+				if (!allowed)
+					continue;
+			}
+
+			/* The observer of a live registration is alive; the same observer is met once. */
+			observer = registrations[index].core->observer;
+			if (observer == NULL)
+				continue;
+			status = mutation_matches_add(&matches, observer, (registrations[index].options & MUTATION_ATTRIBUTE_OLD) != 0U);
+		}
+	}
+
+	/* Nobody asked for this change: nothing to build. */
+	if (status != 0 || matches.count == 0) {
+		mutation_matches_release(&matches);
+		return status;
+	}
+
+	/* The element and the lent strings stay alive while the records are allocated. */
+	heap = document->heap;
+	roots[0] = &element->node.cell;
+	roots[1] = &name->cell;
+	roots[2] = NULL;
+	if (old_value != NULL)
+		roots[2] = &old_value->cell;
+	roots[3] = NULL;
+	if (namespace_uri != NULL)
+		roots[3] = &namespace_uri->cell;
+	registered = 0;
+	status = 0;
+	for (slot = 0; slot < 4U; slot++) {
+		status = vm_heap_add_root(heap, &roots[slot]);
+		if (status != 0)
+			break;
+		registered++;
+	}
+
+	/* One record per observer, each with its own wish for the old value. */
+	for (index = 0; index < matches.count && status == 0; index++) {
+		observer = matches.items[index].observer;
+		owner = mutation_owner_window(observer);
+		if (owner == NULL)
+			continue;
+		status = mutation_record_create(owner->realm->heap, MUTATION_RECORD_ATTRIBUTES, &element->node, &record);
+		if (status != 0)
+			break;
+		record->ns = ns;
+		record->name = name;
+		record->namespace_uri = namespace_uri;
+		record->old_value = old_value;
+		record->old_wanted = matches.items[index].old_value;
+		status = mutation_record_publish(observer, owner, record);
+	}
+
+	/* The temporary roots end after the last record owns what it reports. */
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(heap, &roots[registered]);
+	}
+	mutation_matches_release(&matches);
+
+	/* A failure keeps its precise status; the change itself is already committed. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: every interested observer holds a record of the change. */
+	return 0;
+}
+
+/*
+ * Meets the observers that watch the character data of a node: those registered
+ * on it and on the ancestors that watch their subtree.
+ *
+ * The caller releases the matches.
+ */
+static int
+mutation_character_matches(
+	struct dom_node *node,
+	struct mutation_matches *matches)
+{
+	struct mutation_registration *registrations;
+	struct mutation_observer *observer;
+	struct mutation_list *list;
+	struct dom_node *ancestor;
+	size_t index;
+	int status;
+
+	/* No registration is met until the walk finds one. */
+	matches->items = matches->small;
+	matches->count = 0;
+	matches->capacity = MUTATION_STACK_MATCHES;
+	status = 0;
+	for (ancestor = node;
+	     ancestor != NULL && status == 0;
+	     ancestor = ancestor->parent) {
+		list = (struct mutation_list *)ancestor->observers;
+		if (list == NULL)
+			continue;
+		registrations = list->entries.items;
+		for (index = 0; index < list->entries.count && status == 0; index++) {
+			/* Only registrations of character data changes see this change. */
+			if ((registrations[index].options & MUTATION_CHARACTER_DATA) == 0U)
+				continue;
+
+			/* An ancestor's registration needs the subtree option. */
+			if (ancestor != node &&
+			    (registrations[index].options & MUTATION_SUBTREE) == 0U)
+				continue;
+
+			/* The observer of a live registration is alive; the same observer is met once. */
+			observer = registrations[index].core->observer;
+			if (observer == NULL)
+				continue;
+			status = mutation_matches_add(matches, observer, (registrations[index].options & MUTATION_CHARACTER_OLD) != 0U);
+		}
+	}
+
+	/* A failure keeps its precise status. */
+	return status;
+}
+
+/*
+ * Tells what the observers of a node's character data need to know before it changes.
+ *
+ * Returns 0 when nobody watches it, 1 when somebody does and none of them asks for
+ * the old data, and 2 when at least one of them does.  Nothing is allocated for the
+ * common case of a node nobody watches.
+ */
+int
+bind_mutation_character_interest(
+	struct dom_node *node)
+{
+	struct mutation_matches matches;
+	size_t index;
+	int interest;
+	int status;
+
+	/* The common case watches nothing: no ancestor has a list. */
+	status = mutation_observed(node);
+	if (!status)
+		return 0;
+
+	/* Meet the observers; an allocation failure reports the stronger answer, so the old data is kept. */
+	status = mutation_character_matches(node, &matches);
+	interest = 0;
+	if (status != 0)
+		interest = 2;
+	if (matches.count != 0 && interest == 0)
+		interest = 1;
+	for (index = 0; index < matches.count; index++) {
+		if (matches.items[index].old_value)
+			interest = 2;
+	}
+	mutation_matches_release(&matches);
+
+	/* Succeeded: the interest is reported. */
+	return interest;
+}
+
+/*
+ * Queues the records of one character data change for the observers that watch the node.
+ *
+ * The old data is lent by the caller, which has not allocated since it made it.
+ */
+int
+bind_mutation_character_data(
+	struct dom_document *document,
+	struct dom_node *node,
+	struct vm_string *old_value)
+{
+	struct mutation_matches matches;
+	struct mutation_observer *observer;
+	struct mutation_record *record;
+	struct bind_window *owner;
+	struct vm_heap *heap;
+	struct vm_cell *roots[2];
+	size_t index;
+	unsigned registered;
+	unsigned slot;
+	int status;
+
+	/* The common case watches nothing: no ancestor has a list, and nothing is allocated. */
+	status = mutation_observed(node);
+	if (!status)
+		return 0;
+
+	/* Meet the registrations of the node and of the ancestors that watch their subtree. */
+	status = mutation_character_matches(node, &matches);
+
+	/* Nobody asked for this change: nothing to build. */
+	if (status != 0 || matches.count == 0) {
+		mutation_matches_release(&matches);
+		return status;
+	}
+
+	/* The node and the lent data stay alive while the records are allocated. */
+	heap = document->heap;
+	roots[0] = &node->cell;
+	roots[1] = NULL;
+	if (old_value != NULL)
+		roots[1] = &old_value->cell;
+	registered = 0;
+	status = 0;
+	for (slot = 0; slot < 2U; slot++) {
+		status = vm_heap_add_root(heap, &roots[slot]);
+		if (status != 0)
+			break;
+		registered++;
+	}
+
+	/* One record per observer, each with its own wish for the old data. */
+	for (index = 0; index < matches.count && status == 0; index++) {
+		observer = matches.items[index].observer;
+		owner = mutation_owner_window(observer);
+		if (owner == NULL)
+			continue;
+		status = mutation_record_create(owner->realm->heap, MUTATION_RECORD_CHARACTER_DATA, node, &record);
+		if (status != 0)
+			break;
+		record->old_value = old_value;
+		record->old_wanted = matches.items[index].old_value;
+		status = mutation_record_publish(observer, owner, record);
+	}
+
+	/* The temporary roots end after the last record owns what it reports. */
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(heap, &roots[registered]);
+	}
+	mutation_matches_release(&matches);
+
+	/* A failure keeps its precise status; the change itself is already committed. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: every interested observer holds a record of the change. */
+	return 0;
+}
+
+/*
+ * Queues the records of one child-list change for the observers that watch the parent.
+ *
+ * The arrays are borrowed for this call.  The nodes are kept alive through the whole call,
+ * since the removed ones are no longer reachable from the tree.
+ */
+int
+bind_mutation_children(
+	struct bind_window *window,
+	struct dom_node *parent,
+	struct dom_node *const *added,
+	size_t added_count,
+	struct dom_node *const *removed,
+	size_t removed_count,
+	struct dom_node *previous,
+	struct dom_node *next)
+{
+	struct mutation_matches matches;
+	struct mutation_registration *registrations;
+	struct mutation_registration copy;
+	struct mutation_observer *observer;
+	struct mutation_record *record;
+	struct mutation_list *list;
+	struct bind_window *owner;
+	struct dom_node *ancestor;
+	struct vm_cell *stack_roots[MUTATION_STACK_ROOTS];
+	struct vm_cell **roots;
+	struct vm_heap *heap;
+	size_t total;
+	size_t index;
+	size_t position;
+	size_t node_index;
+	size_t registered;
+	int status;
+
+	UNUSED_PARAMETER(window);
+
+	/* The common case watches nothing: no ancestor has a list, and nothing is allocated. */
+	status = mutation_observed(parent);
+	if (!status)
+		return 0;
+
+	/* Meet the registrations of the parent and of the ancestors that watch their subtree. */
+	matches.items = matches.small;
+	matches.count = 0;
+	matches.capacity = MUTATION_STACK_MATCHES;
+	status = 0;
+	for (ancestor = parent;
+	     ancestor != NULL && status == 0;
+	     ancestor = ancestor->parent) {
+		list = (struct mutation_list *)ancestor->observers;
+		if (list == NULL)
+			continue;
+		registrations = list->entries.items;
+		for (index = 0; index < list->entries.count && status == 0; index++) {
+			/* Only registrations of child-list changes see this change. */
+			if ((registrations[index].options & MUTATION_CHILD_LIST) == 0U)
+				continue;
+
+			/* An ancestor's registration needs the subtree option. */
+			if (ancestor != parent &&
+			    (registrations[index].options & MUTATION_SUBTREE) == 0U)
+				continue;
+
+			/* The observer of a live registration is alive; the same observer is met once. */
+			observer = registrations[index].core->observer;
+			if (observer == NULL)
+				continue;
+			status = mutation_matches_add(&matches, observer, 0);
+		}
+	}
+
+	/* Without a record to make and without a removed node to leave a registration on, there is nothing to do. */
+	if (status != 0 || (matches.count == 0 && removed_count == 0)) {
+		mutation_matches_release(&matches);
+		return status;
+	}
+
+	/* Reject slot-count overflow before sizing the participants' roots. */
+	if (added_count > SIZE_MAX - 3U ||
+	    removed_count > SIZE_MAX - 3U - added_count) {
+		mutation_matches_release(&matches);
+		return ENOMEM;
+	}
+
+	/* The parent, both siblings and every node of both lists stay alive through the whole call. */
+	total = added_count + removed_count + 3U;
+	roots = stack_roots;
+	if (total > MUTATION_STACK_ROOTS) {
+		roots = calloc(total, sizeof(*roots));
+		if (roots == NULL) {
+			mutation_matches_release(&matches);
+			return ENOMEM;
+		}
+	}
+	memset(roots, 0, total * sizeof(*roots));
+	heap = parent->document->heap;
+	roots[0] = &parent->cell;
+	if (previous != NULL)
+		roots[1] = &previous->cell;
+	if (next != NULL)
+		roots[2] = &next->cell;
+	for (index = 0; index < added_count; index++)
+		roots[index + 3U] = &added[index]->cell;
+	for (index = 0; index < removed_count; index++)
+		roots[index + 3U + added_count] = &removed[index]->cell;
+	registered = 0;
+	status = 0;
+	for (index = 0; index < total; index++) {
+		status = vm_heap_add_root(heap, &roots[index]);
+		if (status != 0)
+			break;
+		registered++;
+	}
+
+	/* A removed node keeps a transient registration of every subtree registration above it. */
+	for (node_index = 0; node_index < removed_count && status == 0; node_index++) {
+		for (ancestor = parent;
+		     ancestor != NULL && status == 0;
+		     ancestor = ancestor->parent) {
+			list = (struct mutation_list *)ancestor->observers;
+			if (list == NULL)
+				continue;
+			for (position = 0; position < list->entries.count && status == 0; position++) {
+				registrations = list->entries.items;
+				if ((registrations[position].options & MUTATION_SUBTREE) == 0U)
+					continue;
+
+				/* The list of the removed node is allocated next, so the registration is copied first. */
+				copy = registrations[position];
+				status = mutation_transient_add(removed[node_index], &copy);
+			}
+		}
+	}
+
+	/* One record per observer, each with its own copy of the node lists. */
+	for (index = 0; index < matches.count && status == 0; index++) {
+		observer = matches.items[index].observer;
+		owner = mutation_owner_window(observer);
+		if (owner == NULL)
+			continue;
+		status = mutation_record_create(owner->realm->heap, MUTATION_RECORD_CHILD_LIST, parent, &record);
+		if (status != 0)
+			break;
+		record->previous = previous;
+		record->next = next;
+		status = mutation_nodes_set(&record->added, added, added_count);
+		if (status == 0)
+			status = mutation_nodes_set(&record->removed, removed, removed_count);
+		if (status == 0)
+			status = mutation_record_publish(observer, owner, record);
+	}
+
+	/* The temporary roots end after the last record owns what it reports. */
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(heap, &roots[registered]);
+	}
+	if (roots != stack_roots)
+		free(roots);
+	mutation_matches_release(&matches);
+
+	/* A failure keeps its precise status; the change itself is already committed. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: every interested observer holds a record of the change. */
+	return 0;
+}
+
+/*
+ * Turns the records of every observer of a window into queued callbacks.
+ *
+ * The observers are served in the order they were made; each serving also removes the transient
+ * registrations the observer left on removed nodes.  queued reports whether a callback was queued.
+ */
+int
+bind_mutation_checkpoint(
+	struct bind_window *window,
+	int *queued)
+{
+	struct mutation_observer *observer;
+	struct vm_cell **pending;
+	struct vm_cell *array_root;
+	struct vm_realm *realm;
+	vm_value array;
+	size_t done;
+	size_t remaining;
+	size_t count;
+	int status;
+
+	/* Most checkpoints find no observer with work. */
+	*queued = 0;
+	count = window->mutation_pending.count;
+	if (count == 0)
+		return 0;
+
+	/* A retired window delivers nothing. */
+	if (window->detached) {
+		bind_mutation_disconnect(window);
+		return 0;
+	}
+
+	/* Observers are served in the order they were created. */
+	pending = window->mutation_pending.items;
+	qsort(pending, count, sizeof(*pending), mutation_compare_priority);
+
+	/* Serve each observer: settle its transient registrations and queue its records as one callback. */
+	realm = window->realm;
+	done = 0;
+	status = 0;
+	while (done < count) {
+		observer = (struct mutation_observer *)pending[done];
+
+		/* The registrations left on removed nodes last until their observer is served. */
+		if (observer->core->transient_count != 0U) {
+			status = mutation_purge_core(observer->core, MUTATION_PURGE_TRANSIENT, 0);
+			if (status != 0)
+				break;
+		}
+
+		/* The records leave the observer as one array, and the callback is queued. */
+		if (observer->records.count != 0) {
+			status = js_builtin_array(realm, observer->records.items, (uint32_t)observer->records.count, &array);
+			if (status != 0)
+				break;
+			array_root = vm_value_as_cell(array);
+			status = vm_heap_add_root(realm->heap, &array_root);
+			if (status != 0)
+				break;
+			status = bind_observer_job(realm, observer->callback, vm_value_cell(observer->wrapper), array);
+			vm_heap_remove_root(realm->heap, &array_root);
+			if (status != 0)
+				break;
+			wb_vector_clear(&observer->records);
+			*queued = 1;
+		}
+
+		/* The observer waits for no checkpoint now. */
+		observer->pending = 0;
+		done++;
+	}
+
+	/* The served observers leave the list; a failure leaves the rest for the next checkpoint. */
+	remaining = count - done;
+	if (remaining != 0)
+		memmove(pending, pending + done, remaining * sizeof(*pending));
+	window->mutation_pending.count = remaining;
+
+	/* Report why serving stopped early. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: every observer with work has its callback queued. */
+	return 0;
+}
+
+/* Marks what an observer keeps: its object, callback, window and waiting records. */
+static void
+mutation_observer_trace(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	struct mutation_observer *observer;
+	vm_value *records;
+	size_t index;
+
+	/* The object is the receiver of the callback, so it lives as long as the observer. */
+	observer = (struct mutation_observer *)cell;
+	if (observer->wrapper != NULL)
+		vm_heap_mark(heap, &observer->wrapper->cell);
+	vm_heap_mark_value(heap, observer->callback);
+	if (observer->owner_global != NULL)
+		vm_heap_mark(heap, &observer->owner_global->cell);
+
+	/* The waiting records are delivered later, so they must survive until then. */
+	records = observer->records.items;
+	for (index = 0; index < observer->records.count; index++)
+		vm_heap_mark_value(heap, records[index]);
+
+	/* Succeeded: the observer's graph is reachable. */
+	return;
+}
+
+/* Lets the observer's core know the observer is gone, and frees the observer's C storage. */
+static void
+mutation_observer_finalize(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	struct mutation_observer *observer;
+
+	UNUSED_PARAMETER(heap);
+
+	/* No other cell is read: the core is C memory the registrations still count. */
+	observer = (struct mutation_observer *)cell;
+	wb_vector_release(&observer->records);
+	if (observer->core != NULL) {
+		observer->core->observer = NULL;
+		mutation_core_release(observer->core);
+		observer->core = NULL;
+	}
+
+	/* Succeeded: the dead observer owns no C storage. */
+	return;
+}
+
+/* Marks the node a list belongs to, and the observers and filters its registrations name. */
+static void
+mutation_list_trace(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	struct mutation_list *list;
+	struct mutation_registration *registrations;
+	size_t index;
+
+	/* The list and its node are collected together, so each keeps the other. */
+	list = (struct mutation_list *)cell;
+	if (list->node != NULL)
+		vm_heap_mark(heap, &list->node->cell);
+
+	/* A registration keeps its observer and its filter alive for as long as it exists. */
+	registrations = list->entries.items;
+	for (index = 0; index < list->entries.count; index++) {
+		if (registrations[index].core->observer != NULL)
+			vm_heap_mark(heap, &registrations[index].core->observer->cell);
+		if (registrations[index].filter != NULL)
+			vm_heap_mark(heap, registrations[index].filter);
+	}
+
+	/* Succeeded: the list's graph is reachable. */
+	return;
+}
+
+/* Gives back what the registrations of a dead list counted, without reading its node or observers. */
+static void
+mutation_list_finalize(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	struct mutation_list *list;
+	struct mutation_registration *registrations;
+	size_t index;
+
+	UNUSED_PARAMETER(heap);
+
+	/* Each registration unnames the list from its core and gives back its reference. */
+	list = (struct mutation_list *)cell;
+	registrations = list->entries.items;
+	for (index = 0; index < list->entries.count; index++)
+		mutation_registration_drop(list, &registrations[index]);
+	wb_vector_release(&list->entries);
+
+	/* Succeeded: the dead list owns no C storage. */
+	return;
+}
+
+/* Marks the nodes, strings and lists a record reports. */
+static void
+mutation_record_trace(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	struct mutation_record *record;
+	size_t index;
+
+	/* The target and the two siblings. */
+	record = (struct mutation_record *)cell;
+	if (record->target != NULL)
+		vm_heap_mark(heap, &record->target->cell);
+	if (record->previous != NULL)
+		vm_heap_mark(heap, &record->previous->cell);
+	if (record->next != NULL)
+		vm_heap_mark(heap, &record->next->cell);
+
+	/* The nodes that were added and removed. */
+	if (record->added.count == 1U) {
+		vm_heap_mark(heap, &record->added.one->cell);
+	} else {
+		for (index = 0; index < record->added.count; index++)
+			vm_heap_mark(heap, &record->added.many[index]->cell);
+	}
+	if (record->removed.count == 1U) {
+		vm_heap_mark(heap, &record->removed.one->cell);
+	} else {
+		for (index = 0; index < record->removed.count; index++)
+			vm_heap_mark(heap, &record->removed.many[index]->cell);
+	}
+
+	/* The attribute's name, namespace and old value. */
+	if (record->name != NULL)
+		vm_heap_mark(heap, &record->name->cell);
+	if (record->namespace_uri != NULL)
+		vm_heap_mark(heap, &record->namespace_uri->cell);
+	if (record->old_value != NULL)
+		vm_heap_mark(heap, &record->old_value->cell);
+
+	/* The lists the script has already read stay the same objects. */
+	if (record->added_list != NULL)
+		vm_heap_mark(heap, &record->added_list->cell);
+	if (record->removed_list != NULL)
+		vm_heap_mark(heap, &record->removed_list->cell);
+
+	/* Succeeded: the record's graph is reachable. */
+	return;
+}
+
+/* Frees the arrays of a record that named many nodes. */
+static void
+mutation_record_finalize(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	struct mutation_record *record;
+
+	UNUSED_PARAMETER(heap);
+
+	/* The inline single node needs nothing. */
+	record = (struct mutation_record *)cell;
+	if (record->added.count > 1U)
+		free(record->added.many);
+	if (record->removed.count > 1U)
+		free(record->removed.many);
+
+	/* Succeeded: the dead record owns no C storage. */
+	return;
+}
+
+/* Gives back one reference to a core, and frees it when the observer and every registration let go. */
+static void
+mutation_core_release(
+	struct mutation_core *core)
+{
+	/* Every caller gives back exactly one reference it holds. */
+	assert(core->references != 0U);
+	core->references--;
+	if (core->references != 0U)
+		return;
+
+	/* Nothing counts the core any more. */
+	wb_vector_release(&core->lists);
+	free(core);
+
+	/* Succeeded: the core is gone. */
+	return;
+}
+
+/* Removes one mention of a list from a core's list of lists. */
+static void
+mutation_core_unlist(
+	struct mutation_core *core,
+	struct mutation_list *list)
+{
+	struct mutation_list **lists;
+	size_t index;
+
+	/* The last mention fills the gap; the order of the lists does not matter. */
+	lists = core->lists.items;
+	for (index = core->lists.count; index > 0; index--) {
+		if (lists[index - 1U] != list)
+			continue;
+		lists[index - 1U] = lists[core->lists.count - 1U];
+		wb_vector_pop(&core->lists);
+		return;
+	}
+
+	/* Succeeded: the list is not named once more than it has registrations. */
+	return;
+}
+
+/* Gives back what one registration of a list counted in its core, without touching the list's node. */
+static void
+mutation_registration_drop(
+	struct mutation_list *list,
+	struct mutation_registration *registration)
+{
+	struct mutation_core *core;
+
+	/* The core stops naming the list for this registration, then loses the registration's reference. */
+	core = registration->core;
+	if (registration->transient)
+		core->transient_count--;
+	mutation_core_unlist(core, list);
+	mutation_core_release(core);
+
+	/* Succeeded: the registration counts for nothing. */
+	return;
+}
+
+/* Removes one registration from a list, and takes an emptied list off its node. */
+static void
+mutation_list_remove(
+	struct mutation_list *list,
+	size_t index)
+{
+	struct mutation_registration *registrations;
+	struct mutation_registration gone;
+
+	/* The registration leaves the list before its core is given back. */
+	registrations = list->entries.items;
+	gone = registrations[index];
+	if (index + 1U < list->entries.count)
+		memmove(&registrations[index], &registrations[index + 1U], (list->entries.count - index - 1U) * sizeof(*registrations));
+	list->entries.count--;
+	mutation_registration_drop(list, &gone);
+
+	/* A node nobody watches has no list, so the common test stays one pointer. */
+	if (list->entries.count == 0 && list->node != NULL && list->node->observers == &list->cell)
+		list->node->observers = NULL;
+
+	/* Succeeded: the registration is gone. */
+	return;
+}
+
+/* Removes the registrations of one core from a list that the mode names. */
+static void
+mutation_list_purge(
+	struct mutation_list *list,
+	struct mutation_core *core,
+	int mode,
+	uint32_t source_id)
+{
+	struct mutation_registration *registrations;
+	size_t index;
+	int wanted;
+
+	/* The registrations are walked from the end, so removing one does not move the rest to be seen. */
+	for (index = list->entries.count; index > 0; index--) {
+		registrations = list->entries.items;
+		if (registrations[index - 1U].core != core)
+			continue;
+		wanted = 0;
+		if (mode == MUTATION_PURGE_ALL)
+			wanted = 1;
+		else if (mode == MUTATION_PURGE_TRANSIENT)
+			wanted = registrations[index - 1U].transient;
+		else if (registrations[index - 1U].transient && registrations[index - 1U].source_id == source_id)
+			wanted = 1;
+		if (wanted)
+			mutation_list_remove(list, index - 1U);
+	}
+
+	/* Succeeded: no registration of the core that the mode names is left in the list. */
+	return;
+}
+
+/* Reports the list of a node, making it when the node has none. */
+static int
+mutation_list_attach(
+	struct dom_node *node,
+	struct mutation_list **list)
+{
+	struct mutation_list *made;
+	struct vm_cell *root;
+	int status;
+
+	/* A watched node keeps its list. */
+	if (node->observers != NULL) {
+		*list = (struct mutation_list *)node->observers;
+		return 0;
+	}
+
+	/* The node stays alive while the list is allocated. */
+	root = &node->cell;
+	status = vm_heap_add_root(node->document->heap, &root);
+	if (status != 0)
+		return status;
+
+	/* The new list names its node and is published at once, so the node's trace finds it. */
+	made = vm_heap_alloc(node->document->heap, &mutation_list_type, sizeof(*made));
+	if (made == NULL) {
+		vm_heap_remove_root(node->document->heap, &root);
+		return ENOMEM;
+	}
+	made->node = node;
+	wb_vector_init(&made->entries, sizeof(struct mutation_registration));
+	node->observers = &made->cell;
+	vm_heap_remove_root(node->document->heap, &root);
+
+	/* Succeeded: the node has its list. */
+	*list = made;
+	return 0;
+}
+
+/* Adds one registration to a list, counting it in its core. */
+static int
+mutation_list_add(
+	struct mutation_list *list,
+	struct mutation_core *core,
+	unsigned options,
+	struct vm_cell *filter,
+	uint32_t id,
+	int transient,
+	uint32_t source_id)
+{
+	struct mutation_registration made;
+	int status;
+
+	/* The core names the list first, so a failure of the second step has one thing to undo. */
+	status = wb_vector_push(&core->lists, &list);
+	if (status != 0)
+		return status;
+
+	/* The registration. */
+	made.core = core;
+	made.filter = filter;
+	made.id = id;
+	made.source_id = source_id;
+	made.options = options;
+	made.transient = transient;
+	status = wb_vector_push(&list->entries, &made);
+	if (status != 0) {
+		wb_vector_pop(&core->lists);
+		return status;
+	}
+
+	/* The registration counts in the core until it is removed. */
+	core->references++;
+	if (transient)
+		core->transient_count++;
+
+	/* Succeeded: the list holds the registration. */
+	return 0;
+}
+
+/* Removes registrations of a core from every list that holds one. */
+static int
+mutation_purge_core(
+	struct mutation_core *core,
+	int mode,
+	uint32_t source_id)
+{
+	struct mutation_list **snapshot;
+	struct mutation_list **lists;
+	size_t count;
+	size_t index;
+
+	/* Removing a registration changes the core's lists, so a copy of them is walked. */
+	count = core->lists.count;
+	if (count == 0)
+		return 0;
+	snapshot = malloc(count * sizeof(*snapshot));
+	if (snapshot == NULL)
+		return ENOMEM;
+	lists = core->lists.items;
+	memcpy(snapshot, lists, count * sizeof(*snapshot));
+
+	/* Every list is purged; one that was named more than once has nothing left the second time. */
+	for (index = 0; index < count; index++)
+		mutation_list_purge(snapshot[index], core, mode, source_id);
+	free(snapshot);
+
+	/* Succeeded: the registrations the mode names are gone. */
+	return 0;
+}
+
+/* Reports the window an observer delivers in, or NULL when it is gone or retired. */
+static struct bind_window *
+mutation_owner_window(
+	struct mutation_observer *observer)
+{
+	struct bind_window *window;
+	struct vm_realm *realm;
+
+	/* The owner global's payload is the realm of the window the observer was made in. */
+	if (observer->owner_global == NULL || !vm_value_is_cell(observer->owner_global->internal))
+		return NULL;
+	realm = (struct vm_realm *)vm_value_as_cell(observer->owner_global->internal);
+
+	/* A window that released its host or was retired takes no more records. */
+	window = bind_window_of(realm);
+	if (window == NULL || window->detached)
+		return NULL;
+
+	/* Succeeded: the window that delivers this observer's records. */
+	return window;
+}
+
+/* Puts an observer on its window's list of observers to serve at the next checkpoint. */
+static int
+mutation_pending_add(
+	struct bind_window *window,
+	struct mutation_observer *observer)
+{
+	struct vm_cell *cell;
+	int status;
+
+	/* An observer already waiting is served once. */
+	if (observer->pending)
+		return 0;
+
+	/* The window's trace keeps the observer alive from here on. */
+	cell = &observer->cell;
+	status = wb_vector_push(&window->mutation_pending, &cell);
+	if (status != 0)
+		return status;
+	observer->pending = 1;
+
+	/* Succeeded: the observer is served at the next checkpoint. */
+	return 0;
+}
+
+/* Remembers an observer a mutation reaches, once, and whether any registration wants the old value. */
+static int
+mutation_matches_add(
+	struct mutation_matches *matches,
+	struct mutation_observer *observer,
+	int old_value)
+{
+	struct mutation_match *grown;
+	size_t index;
+	size_t capacity;
+
+	/* A second registration of the same observer asks for the same record. */
+	for (index = 0; index < matches->count; index++) {
+		if (matches->items[index].observer != observer)
+			continue;
+		if (old_value)
+			matches->items[index].old_value = 1;
+		return 0;
+	}
+
+	/* More observers than the inline room move to the heap. */
+	if (matches->count == matches->capacity) {
+		capacity = matches->capacity * 2U;
+		grown = malloc(capacity * sizeof(*grown));
+		if (grown == NULL)
+			return ENOMEM;
+		memcpy(grown, matches->items, matches->count * sizeof(*grown));
+		if (matches->items != matches->small)
+			free(matches->items);
+		matches->items = grown;
+		matches->capacity = capacity;
+	}
+
+	/* The new observer. */
+	matches->items[matches->count].observer = observer;
+	matches->items[matches->count].old_value = old_value;
+	matches->count++;
+
+	/* Succeeded: the observer is remembered. */
+	return 0;
+}
+
+/* Frees the observers a mutation reached, when they outgrew the inline room. */
+static void
+mutation_matches_release(
+	struct mutation_matches *matches)
+{
+	/* Only a grown array was allocated. */
+	if (matches->items != matches->small)
+		free(matches->items);
+	matches->items = matches->small;
+	matches->count = 0;
+
+	/* Succeeded: nothing is held. */
+	return;
+}
+
+/* Reports whether the node or one of its ancestors is watched by any observer. */
+static int
+mutation_observed(
+	struct dom_node *node)
+{
+	struct dom_node *ancestor;
+
+	/* The shadow root ends the walk, since it has no parent. */
+	for (ancestor = node; ancestor != NULL; ancestor = ancestor->parent) {
+		if (ancestor->observers != NULL)
+			return 1;
+	}
+
+	/* Succeeded: no observer watches the node. */
+	return 0;
+}
+
+/* Leaves a transient registration on a removed node for the observer a subtree registration belongs to. */
+static int
+mutation_transient_add(
+	struct dom_node *node,
+	const struct mutation_registration *source)
+{
+	struct mutation_registration *registrations;
+	struct mutation_observer *observer;
+	struct mutation_list *list;
+	struct bind_window *owner;
+	uint32_t source_id;
+	size_t index;
+	int status;
+
+	/* A registration whose observer is gone or whose window is retired leaves nothing to settle. */
+	observer = source->core->observer;
+	if (observer == NULL)
+		return 0;
+	owner = mutation_owner_window(observer);
+	if (owner == NULL)
+		return 0;
+
+	/* A transient registration names the registration it ultimately came from. */
+	source_id = source->id;
+	if (source->transient)
+		source_id = source->source_id;
+
+	/* The same source leaves one registration on a node, however often the node is removed. */
+	list = (struct mutation_list *)node->observers;
+	if (list != NULL) {
+		registrations = list->entries.items;
+		for (index = 0; index < list->entries.count; index++) {
+			if (registrations[index].core == source->core &&
+			    registrations[index].transient &&
+			    registrations[index].source_id == source_id)
+				return 0;
+		}
+	}
+
+	/* The registration. */
+	status = mutation_list_attach(node, &list);
+	if (status != 0)
+		return status;
+	status = mutation_list_add(list, source->core, source->options, source->filter, 0, 1, source_id);
+	if (status != 0)
+		return status;
+
+	/* The observer is served at the next checkpoint, which removes the registration again. */
+	status = mutation_pending_add(owner, observer);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the removed node reports changes to its old subtree's observer until then. */
+	return 0;
+}
+
+/* Makes the cell of one record for an observer's heap, with nothing filled but its kind and target. */
+static int
+mutation_record_create(
+	struct vm_heap *heap,
+	int kind,
+	struct dom_node *target,
+	struct mutation_record **record)
+{
+	struct mutation_record *made;
+
+	/* The cell comes zeroed, so every other field starts empty. */
+	made = vm_heap_alloc(heap, &mutation_record_type, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+	made->kind = kind;
+	made->target = target;
+
+	/* Succeeded: the caller fills the rest before publishing the record. */
+	*record = made;
+	return 0;
+}
+
+/* Copies a list of nodes into a record's side of a child-list change. */
+static int
+mutation_nodes_set(
+	struct mutation_nodes *nodes,
+	struct dom_node *const *source,
+	size_t count)
+{
+	struct dom_node **many;
+
+	/* An empty side stays empty, and one node needs no storage. */
+	if (count == 0)
+		return 0;
+	if (count == 1U) {
+		nodes->one = source[0];
+		nodes->count = 1U;
+		return 0;
+	}
+
+	/* Several nodes get an array of their own, which the record frees when it is collected. */
+	many = malloc(count * sizeof(*many));
+	if (many == NULL)
+		return ENOMEM;
+	memcpy(many, source, count * sizeof(*many));
+	nodes->many = many;
+	nodes->count = count;
+
+	/* Succeeded: the record owns its copy. */
+	return 0;
+}
+
+/* Reports the nodes of one side of a record as an array. */
+static struct dom_node *const *
+mutation_nodes_array(
+	const struct mutation_nodes *nodes)
+{
+	/* One node is kept inline. */
+	if (nodes->count == 1U)
+		return &nodes->one;
+
+	/* Succeeded: the array of several nodes (NULL for none). */
+	return nodes->many;
+}
+
+/* Makes the record's object and puts it in its observer's queue. */
+static int
+mutation_record_publish(
+	struct mutation_observer *observer,
+	struct bind_window *owner,
+	struct mutation_record *record)
+{
+	struct vm_object *wrapper;
+	struct vm_cell *root;
+	vm_value value;
+	int status;
+
+	/* The record stays alive while its object is allocated. */
+	root = &record->cell;
+	status = vm_heap_add_root(owner->realm->heap, &root);
+	if (status != 0)
+		return status;
+
+	/* The object is an instance of the owner window's MutationRecord. */
+	wrapper = vm_object_create(owner->realm->heap, owner->prototypes[BIND_MUTATION_RECORD]);
+	if (wrapper == NULL) {
+		vm_heap_remove_root(owner->realm->heap, &root);
+		return ENOMEM;
+	}
+	wrapper->kind = VM_KIND_PLATFORM;
+	wrapper->internal = vm_value_cell(record);
+	wrapper->native_operations = &mutation_record_native;
+
+	/* The observer's queue keeps the object, and the object keeps the record. */
+	value = vm_value_cell(wrapper);
+	status = wb_vector_push(&observer->records, &value);
+	vm_heap_remove_root(owner->realm->heap, &root);
+	if (status != 0)
+		return status;
+
+	/* The observer is served at the next checkpoint. */
+	status = mutation_pending_add(owner, observer);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the record waits for delivery. */
+	return 0;
+}
+
+/* Reports the record a receiver stands for, or throws the error of a receiver that is not a record. */
+static int
+mutation_record_of(
+	struct vm_realm *realm,
+	vm_value receiver,
+	struct mutation_record **record)
+{
+	struct vm_object *object;
+	struct vm_cell *cell;
+	int status;
+
+	/* Only an object that was published as a record, never a lookalike with the same prototype. */
+	if (!vm_value_is_object(receiver)) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+	object = (struct vm_object *)vm_value_as_cell(receiver);
+	if (object->native_operations != &mutation_record_native || !vm_value_is_cell(object->internal)) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+	cell = vm_value_as_cell(object->internal);
+	if (cell->type != &mutation_record_type) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* Succeeded: the receiver's record. */
+	*record = (struct mutation_record *)cell;
+	return 0;
+}
+
+/* Reports the observer a receiver stands for, or throws the error of a receiver that is not an observer. */
+static int
+mutation_observer_of(
+	struct vm_realm *realm,
+	vm_value receiver,
+	struct mutation_observer **observer)
+{
+	struct vm_object *object;
+	struct vm_cell *cell;
+	int status;
+
+	/* Only an object that a MutationObserver constructor made. */
+	if (!vm_value_is_object(receiver)) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+	object = (struct vm_object *)vm_value_as_cell(receiver);
+	if (object->native_operations != &mutation_observer_native || !vm_value_is_cell(object->internal)) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+	cell = vm_value_as_cell(object->internal);
+	if (cell->type != &mutation_observer_type) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* Succeeded: the receiver's observer. */
+	*observer = (struct mutation_observer *)cell;
+	return 0;
+}
+
+/* Reports the window that owns the objects made for a node: its document's, or the running realm's. */
+static struct bind_window *
+mutation_window_for(
+	struct vm_realm *realm,
+	struct dom_node *node)
+{
+	struct bind_window *window;
+
+	/* The node's own document knows its window. */
+	window = node->document->view;
+	if (window != NULL)
+		return window;
+
+	/* A document without a view is served by the realm that is asking. */
+	window = bind_window_of(realm);
+
+	/* Succeeded: the window to make objects in (NULL when there is none). */
+	return window;
+}
+
+/* Reports the addedNodes or removedNodes list of a record, making it the first time it is read. */
+static int
+mutation_record_list(
+	struct vm_realm *realm,
+	struct mutation_record *record,
+	int removed,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct mutation_nodes *nodes;
+	struct vm_object **slot;
+	vm_value made;
+	int status;
+
+	/* A list that was read once is the same object again. */
+	slot = &record->added_list;
+	nodes = &record->added;
+	if (removed) {
+		slot = &record->removed_list;
+		nodes = &record->removed;
+	}
+	if (*slot != NULL) {
+		*result = vm_value_cell(*slot);
+		return 0;
+	}
+
+	/* The lists belong to the window of the changed node. */
+	window = mutation_window_for(realm, record->target);
+	if (window == NULL)
+		return EINVAL;
+
+	/* An attribute or character data change has an empty NodeList; a child-list change has a snapshot of its nodes. */
+	if (record->kind != MUTATION_RECORD_CHILD_LIST) {
+		status = bind_empty_node_list(window, &made);
+	} else {
+		status = mutation_node_list(window, mutation_nodes_array(nodes), nodes->count, &made);
+	}
+	if (status != 0)
+		return status;
+
+	/* The record keeps the list from now on. */
+	*slot = (struct vm_object *)vm_value_as_cell(made);
+	*result = made;
+
+	/* Succeeded: the list is reported. */
+	return 0;
+}
+
+/* Makes a complete static NodeList-shaped sequence under explicit temporary ownership. */
+static int
+mutation_node_list(
+	struct bind_window *window,
+	struct dom_node *const *nodes,
+	size_t count,
+	vm_value *result)
+{
+	struct vm_realm *realm;
+	struct vm_object *constructor;
+	struct vm_object *list;
+	struct vm_cell *roots[4];
+	vm_value sequence;
+	vm_value name;
+	size_t position;
+	unsigned index;
+	unsigned registered;
+	int status;
+
+	/* Native ownership retains a newly wrapped node without relying on caller stack scanning. */
+	realm = window->realm;
+	memset(roots, 0, sizeof(roots));
+
+	/* Empty slots retain every newborn before the next VM allocation. */
+	registered = 0;
+	status = 0;
+	for (index = 0; index < 4U; index++) {
+		status = vm_heap_add_root(realm->heap, &roots[index]);
+		if (status != 0)
+			break;
+		registered++;
+	}
+
+	/* List publication is delayed until every constructor decoration succeeds. */
+	if (status == 0) {
+		do {
+			/* Start with an empty sequence while the record retains all input native nodes. */
+			status = js_builtin_array(realm, NULL, 0, &sequence);
+			if (status != 0)
+				break;
+
+			/* Retain the sequence before constructing any node wrapper. */
+			list = (struct vm_object *)vm_value_as_cell(sequence);
+			roots[1] = &list->cell;
+
+			/* Snapshot every native node in order without exposing a partially constructed list. */
+			for (position = 0; position < count; position++) {
+				status = bind_array_push_node(window, list, nodes[position]);
+				if (status != 0)
+					break;
+			}
+
+			/* A failed wrapper or array property leaves the collection unpublished. */
+			if (status != 0)
+				break;
+
+			/* The constructor object is protected before its name is allocated. */
+			constructor = vm_object_create(realm->heap, realm->object_prototype);
+			if (constructor == NULL) {
+				status = ENOMEM;
+				break;
+			}
+
+			/* A fallible name or property-key allocation cannot reclaim either collection object. */
+			roots[2] = &constructor->cell;
+			status = bind_string(realm, "NodeList", &name);
+			if (status != 0)
+				break;
+			roots[3] = vm_value_as_cell(name);
+
+			/* The collection exposes its constructor's name. */
+			status = js_builtin_value(realm, constructor, "name", name, VM_PROPERTY_DEFAULT);
+			if (status != 0)
+				break;
+
+			/* Attach the complete constructor before publishing the decorated list. */
+			status = js_builtin_value(realm, list, "constructor", vm_value_cell(constructor), VM_PROPERTY_DEFAULT);
+			if (status != 0)
+				break;
+			*result = sequence;
+		} while (0);
+	}
+
+	/* Release every slot actually registered, including allocation-failure paths. */
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(realm->heap, &roots[registered]);
+	}
+
+	/* Report why no complete collection could be published. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the caller receives one fully decorated independent collection. */
+	return 0;
+}
+
+/* Reports a record's type: "attributes", "characterData" or "childList". */
+static int
+mutation_record_type_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct mutation_record *record;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only a record has a type. */
+	status = mutation_record_of(realm, this_value, &record);
+	if (status != 0)
+		return status;
+
+	/* The three kinds have their own names. */
+	if (record->kind == MUTATION_RECORD_ATTRIBUTES) {
+		status = bind_string(realm, "attributes", result);
+	} else if (record->kind == MUTATION_RECORD_CHARACTER_DATA) {
+		status = bind_string(realm, "characterData", result);
+	} else {
+		status = bind_string(realm, "childList", result);
+	}
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the type is reported. */
+	return 0;
+}
+
+/* Reports the node whose attributes or children changed. */
+static int
+mutation_record_target_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct mutation_record *record;
+	struct bind_window *window;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only a record has a target. */
+	status = mutation_record_of(realm, this_value, &record);
+	if (status != 0)
+		return status;
+
+	/* The object of the node, made the first time a script asks for it. */
+	window = mutation_window_for(realm, record->target);
+	if (window == NULL)
+		return EINVAL;
+	status = bind_wrap(window, record->target, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the target is reported. */
+	return 0;
+}
+
+/* Reports the nodes a child-list change added (an empty list for an attribute change). */
+static int
+mutation_record_added_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct mutation_record *record;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only a record has node lists. */
+	status = mutation_record_of(realm, this_value, &record);
+	if (status != 0)
+		return status;
+	status = mutation_record_list(realm, record, 0, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the list is reported. */
+	return 0;
+}
+
+/* Reports the nodes a child-list change removed (an empty list for an attribute change). */
+static int
+mutation_record_removed_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct mutation_record *record;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only a record has node lists. */
+	status = mutation_record_of(realm, this_value, &record);
+	if (status != 0)
+		return status;
+	status = mutation_record_list(realm, record, 1, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the list is reported. */
+	return 0;
+}
+
+/* Reports the sibling before the added or removed nodes, or null. */
+static int
+mutation_record_previous_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct mutation_record *record;
+	struct bind_window *window;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only a record has siblings. */
+	status = mutation_record_of(realm, this_value, &record);
+	if (status != 0)
+		return status;
+
+	/* An attribute change names no sibling. */
+	*result = VM_VALUE_NULL;
+	if (record->previous == NULL)
+		return 0;
+
+	/* The object of the sibling. */
+	window = mutation_window_for(realm, record->previous);
+	if (window == NULL)
+		return EINVAL;
+	status = bind_wrap(window, record->previous, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the sibling is reported. */
+	return 0;
+}
+
+/* Reports the sibling after the added or removed nodes, or null. */
+static int
+mutation_record_next_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct mutation_record *record;
+	struct bind_window *window;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only a record has siblings. */
+	status = mutation_record_of(realm, this_value, &record);
+	if (status != 0)
+		return status;
+
+	/* An attribute change names no sibling. */
+	*result = VM_VALUE_NULL;
+	if (record->next == NULL)
+		return 0;
+
+	/* The object of the sibling. */
+	window = mutation_window_for(realm, record->next);
+	if (window == NULL)
+		return EINVAL;
+	status = bind_wrap(window, record->next, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the sibling is reported. */
+	return 0;
+}
+
+/* Reports the name of the attribute that changed, or null. */
+static int
+mutation_record_name_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct mutation_record *record;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only a record has an attribute name. */
+	status = mutation_record_of(realm, this_value, &record);
+	if (status != 0)
+		return status;
+
+	/* A child-list change names no attribute. */
+	*result = VM_VALUE_NULL;
+	if (record->name != NULL)
+		*result = vm_value_cell(record->name);
+
+	/* Succeeded: the name is reported. */
+	return 0;
+}
+
+/* Reports the namespace of the attribute that changed, or null. */
+static int
+mutation_record_namespace_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct mutation_record *record;
+	const char *builtin;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only a record has an attribute namespace. */
+	status = mutation_record_of(realm, this_value, &record);
+	if (status != 0)
+		return status;
+
+	/* A child-list change, and an attribute of no namespace, have none. */
+	*result = VM_VALUE_NULL;
+	if (record->name == NULL)
+		return 0;
+
+	/* The attribute's own namespace, or the one its class implies. */
+	if (record->namespace_uri != NULL) {
+		*result = vm_value_cell(record->namespace_uri);
+		return 0;
+	}
+	builtin = dom_namespace_uri_ascii(record->ns);
+	if (builtin == NULL)
+		return 0;
+	status = bind_string(realm, builtin, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the namespace is reported. */
+	return 0;
+}
+
+/* Reports the attribute's value before the change when the observer asked for it, or null. */
+static int
+mutation_record_old_value_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct mutation_record *record;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only a record has an old value. */
+	status = mutation_record_of(realm, this_value, &record);
+	if (status != 0)
+		return status;
+
+	/* Each observer asked for the old value or not when it registered. */
+	*result = VM_VALUE_NULL;
+	if (record->old_wanted && record->old_value != NULL)
+		*result = vm_value_cell(record->old_value);
+
+	/* Succeeded: the old value is reported. */
+	return 0;
+}
+
+/* Makes an observer: its object is the receiver of the callback, and nothing is watched until observe. */
+static int
+mutation_observer_construct(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct mutation_observer *observer;
+	struct mutation_core *core;
+	struct vm_object *prototype;
+	struct vm_object *wrapper;
+	struct vm_cell *roots[3];
+	vm_value callback;
+	unsigned index;
+	unsigned registered;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The one argument is the function that receives the records. */
+	*result = VM_VALUE_UNDEFINED;
+	callback = js_argument(args, count, 0);
+	if (!vm_value_is_callable(callback))
+		return vm_throw_type_error(realm, "The MutationObserver callback is not a function.");
+
+	/* The callback and the objects made below stay alive across the allocations. */
+	window = bind_window_of(realm);
+	memset(roots, 0, sizeof(roots));
+	registered = 0;
+	status = 0;
+	for (index = 0; index < 3U; index++) {
+		status = vm_heap_add_root(realm->heap, &roots[index]);
+		if (status != 0)
+			break;
+		registered++;
+	}
+
+	/* The object is an instance of the interface, or of the subclass that was constructed. */
+	if (status == 0) {
+		do {
+			roots[0] = vm_value_as_cell(callback);
+			status = vm_construct_prototype(realm, realm->new_target, window->prototypes[BIND_MUTATION_OBSERVER], &prototype);
+			if (status != 0)
+				break;
+			roots[1] = &prototype->cell;
+
+			/* The core is C memory counted by the observer and its registrations. */
+			core = calloc(1, sizeof(*core));
+			if (core == NULL) {
+				status = ENOMEM;
+				break;
+			}
+			core->references = 1U;
+			wb_vector_init(&core->lists, sizeof(struct mutation_list *));
+
+			/* The observer cell, complete before anything else is allocated. */
+			observer = vm_heap_alloc(realm->heap, &mutation_observer_type, sizeof(*observer));
+			if (observer == NULL) {
+				wb_vector_release(&core->lists);
+				free(core);
+				status = ENOMEM;
+				break;
+			}
+			observer->core = core;
+			core->observer = observer;
+			observer->callback = callback;
+			observer->owner_global = realm->global;
+			wb_vector_init(&observer->records, sizeof(vm_value));
+			window->mutation_priority++;
+			observer->priority = window->mutation_priority;
+			roots[2] = &observer->cell;
+
+			/* The object the script holds. */
+			wrapper = vm_object_create(realm->heap, prototype);
+			if (wrapper == NULL) {
+				status = ENOMEM;
+				break;
+			}
+			wrapper->kind = VM_KIND_PLATFORM;
+			wrapper->internal = vm_value_cell(observer);
+			wrapper->native_operations = &mutation_observer_native;
+			observer->wrapper = wrapper;
+			*result = vm_value_cell(wrapper);
+		} while (0);
+	}
+
+	/* The temporary roots end whether construction finished or failed. */
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(realm->heap, &roots[registered]);
+	}
+
+	/* Report why no observer was made. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the new observer. */
+	return 0;
+}
+
+/* Starts watching a node, or changes the options of an existing registration on it. */
+static int
+mutation_observer_observe(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct mutation_observer *observer;
+	struct mutation_settings settings;
+	struct dom_node *node;
+	struct vm_cell *roots[4];
+	vm_value target;
+	vm_value options;
+	unsigned index;
+	unsigned registered;
+	int status;
+
+	/* Reject a borrowed receiver before running any option getter. */
+	*result = VM_VALUE_UNDEFINED;
+	status = mutation_observer_of(realm, this_value, &observer);
+	if (status != 0)
+		return status;
+
+	/* Only a Node can be watched. */
+	target = js_argument(args, count, 0);
+	node = bind_node_of(target);
+	if (node == NULL)
+		return vm_throw_type_error(realm, "The observation target is not a Node.");
+
+	/* Getter and iterator calls keep the target, the dictionary, the unpublished filter and the observer alive. */
+	options = js_argument(args, count, 1);
+	memset(&settings, 0, sizeof(settings));
+	memset(roots, 0, sizeof(roots));
+	roots[0] = vm_value_as_cell(target);
+	if (vm_value_is_cell(options))
+		roots[1] = vm_value_as_cell(options);
+	roots[3] = &observer->cell;
+	registered = 0;
+	status = 0;
+	for (index = 0; index < 4U; index++) {
+		status = vm_heap_add_root(realm->heap, &roots[index]);
+		if (status != 0)
+			break;
+		registered++;
+	}
+
+	/* An invalid dictionary changes nothing: the options are read before any registration is touched. */
+	if (status == 0) {
+		status = mutation_options(realm, options, &settings, &roots[2]);
+		if (status == 0)
+			status = mutation_observe(observer, node, &settings);
+	}
+
+	/* Every temporary root is retired before this call returns. */
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(realm->heap, &roots[registered]);
+	}
+
+	/* Conversion, allocation and property failures keep their status. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the node is watched with the new options. */
+	return 0;
+}
+
+/* Registers an observer on a node, replacing the options of its registration there when it has one. */
+static int
+mutation_observe(
+	struct mutation_observer *observer,
+	struct dom_node *node,
+	const struct mutation_settings *settings)
+{
+	struct mutation_registration *registrations;
+	struct mutation_list *list;
+	struct mutation_core *core;
+	size_t index;
+	uint32_t id;
+	int status;
+
+	/* The registration this observer already has on the node, if any. */
+	core = observer->core;
+	list = (struct mutation_list *)node->observers;
+	if (list != NULL) {
+		registrations = list->entries.items;
+		for (index = 0; index < list->entries.count; index++) {
+			if (registrations[index].core == core && !registrations[index].transient)
+				break;
+		}
+
+		/* A registration that is replaced leaves no transient registration behind. */
+		if (index < list->entries.count) {
+			id = registrations[index].id;
+			status = mutation_purge_core(core, MUTATION_PURGE_SOURCE, id);
+			if (status != 0)
+				return status;
+
+			/* The purge may have moved the registrations of this very list. */
+			registrations = list->entries.items;
+			for (index = 0; index < list->entries.count; index++) {
+				if (registrations[index].core == core && !registrations[index].transient)
+					break;
+			}
+			assert(index < list->entries.count);
+
+			/* The options replace the old ones; a new number tells the old transients apart. */
+			core->next_id++;
+			registrations[index].id = core->next_id;
+			registrations[index].options = settings->options;
+			registrations[index].filter = settings->attribute_filter;
+
+			/* Succeeded: the registration has the new options. */
+			return 0;
+		}
+	}
+
+	/* A node with no registration of this observer gets one. */
+	status = mutation_list_attach(node, &list);
+	if (status != 0)
+		return status;
+	core->next_id++;
+	status = mutation_list_add(list, core, settings->options, settings->attribute_filter, core->next_id, 0, 0);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the node is watched. */
+	return 0;
+}
+
+/* Stops watching every node, and forgets the records that were not delivered. */
+static int
+mutation_observer_disconnect(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct mutation_observer *observer;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only an observer disconnects. */
+	*result = VM_VALUE_UNDEFINED;
+	status = mutation_observer_of(realm, this_value, &observer);
+	if (status != 0)
+		return status;
+
+	/* Every registration, the transient ones too, and the queue. */
+	status = mutation_purge_core(observer->core, MUTATION_PURGE_ALL, 0);
+	if (status != 0)
+		return status;
+	wb_vector_clear(&observer->records);
+
+	/* Succeeded: the observer watches nothing and holds no record. */
+	return 0;
+}
+
+/* Hands the waiting records to the script, which empties the queue. */
+static int
+mutation_observer_take_records(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct mutation_observer *observer;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only an observer has records. */
+	status = mutation_observer_of(realm, this_value, &observer);
+	if (status != 0)
+		return status;
+
+	/* The records leave the queue as an array, and nothing is delivered for them later. */
+	status = js_builtin_array(realm, observer->records.items, (uint32_t)observer->records.count, result);
+	if (status != 0)
+		return status;
+	wb_vector_clear(&observer->records);
+
+	/* Succeeded: the array of records. */
+	return 0;
+}
+
+/* Reads the options the observe dictionary spells, in the order WebIDL reads its members. */
+static int
+mutation_options(
+	struct vm_realm *realm,
+	vm_value options,
+	struct mutation_settings *settings,
+	struct vm_cell **filter)
+{
+	vm_value value;
+	int filter_present;
+	int old_present;
+	int attributes_present;
+	int character_present;
+	int character_old_present;
+	int character_data;
+	int character_old_value;
+	int attribute_old_value;
+	int attributes;
+	int child_list;
+	int subtree;
+	int present;
+	int status;
+
+	/* Dictionary members are read in WebIDL lexicographic order, treating undefined as absent. */
+	memset(settings, 0, sizeof(*settings));
+	status = bind_get_option(realm, options, "attributeFilter", &filter_present, &value);
+	if (status != 0)
+		return status;
+
+	/* Sequence conversion happens before any later dictionary getter can run. */
+	if (filter_present) {
+		status = mutation_filter(realm, value, filter);
+		if (status != 0)
+			return status;
+	}
+
+	/* A present old-value option also affects the default attributes flag. */
+	status = mutation_boolean(realm, options, "attributeOldValue", &old_present, &attribute_old_value);
+	if (status != 0)
+		return status;
+
+	/* An explicit attributes value must not be confused with its omitted default. */
+	status = mutation_boolean(realm, options, "attributes", &attributes_present, &attributes);
+	if (status != 0)
+		return status;
+
+	/* Character data is registered, and its changes make records. */
+	status = mutation_boolean(realm, options, "characterData", &character_present, &character_data);
+	if (status != 0)
+		return status;
+
+	/* Its dictionary validation follows the same optional-boolean default rule. */
+	status = mutation_boolean(realm, options, "characterDataOldValue", &character_old_present, &character_old_value);
+	if (status != 0)
+		return status;
+
+	/* Child-list registration keeps its ordinary default and scope. */
+	status = mutation_boolean(realm, options, "childList", &present, &child_list);
+	if (status != 0)
+		return status;
+
+	/* Subtree applies independently to the enabled mutation kinds. */
+	status = mutation_boolean(realm, options, "subtree", &present, &subtree);
+	if (status != 0)
+		return status;
+
+	/* Presence, including false oldValue and an empty filter, enables an omitted attributes flag. */
+	if (!attributes_present && (old_present || filter_present))
+		attributes = 1;
+
+	/* Character-data default inference. */
+	if (!character_present && character_old_present)
+		character_data = 1;
+
+	/* A dictionary with no enabled mutation kind cannot establish an observation. */
+	if (!child_list && !attributes && !character_data) {
+		status = vm_throw_type_error(realm, "MutationObserver has no enabled mutation type.");
+		return status;
+	}
+
+	/* Explicitly disabling attributes is incompatible with requesting old attribute values. */
+	if (attribute_old_value && !attributes) {
+		status = vm_throw_type_error(realm, "attributeOldValue requires attributes.");
+		return status;
+	}
+
+	/* A present filter likewise requires attribute observation, even when it is empty. */
+	if (filter_present && !attributes) {
+		status = vm_throw_type_error(realm, "attributeFilter requires attributes.");
+		return status;
+	}
+
+	/* The character-data options cannot contradict their own enabled flag. */
+	if (character_old_value && !character_data) {
+		status = vm_throw_type_error(realm, "characterDataOldValue requires characterData.");
+		return status;
+	}
+
+	/* The flags become one registration's options. */
+	if (child_list)
+		settings->options |= MUTATION_CHILD_LIST;
+	if (subtree)
+		settings->options |= MUTATION_SUBTREE;
+	if (attributes)
+		settings->options |= MUTATION_ATTRIBUTES;
+	if (attribute_old_value)
+		settings->options |= MUTATION_ATTRIBUTE_OLD;
+	if (character_data)
+		settings->options |= MUTATION_CHARACTER_DATA;
+	if (character_old_value)
+		settings->options |= MUTATION_CHARACTER_OLD;
+
+	/* Succeeded: every flag is valid and the caller still roots the copied sequence. */
+	settings->attribute_filter = NULL;
+	if (filter_present)
+		settings->attribute_filter = *filter;
+	return 0;
+}
+
+/* Converts one optional Boolean without conflating undefined with a present false value. */
+static int
+mutation_boolean(
+	struct vm_realm *realm,
+	vm_value options,
+	const char *name,
+	int *present,
+	int *enabled)
+{
+	vm_value value;
+	int status;
+
+	/* Dictionary lookup runs the actual inherited getter exactly once. */
+	*enabled = 0;
+	status = bind_get_option(realm, options, name, present, &value);
+	if (status != 0)
+		return status;
+
+	/* Only a defined member contributes its Boolean conversion. */
+	if (*present)
+		*enabled = vm_to_boolean(value);
+
+	/* Succeeded: absence and the converted value remain independent outputs. */
+	return 0;
+}
+
+/* Copies an iterable sequence while preserving conversion and abrupt completion ordering. */
+static int
+mutation_filter(
+	struct vm_realm *realm,
+	vm_value source,
+	struct vm_cell **filter)
+{
+	struct vm_cell *roots[4];
+	struct vm_object *array;
+	struct vm_string *name;
+	vm_value iterator;
+	vm_value member;
+	vm_value made;
+	unsigned index;
+	unsigned registered;
+	int object;
+	int cell;
+	int done;
+	int status;
+
+	/* WebIDL sequences require an object before consulting its iterator. */
+	object = vm_value_is_object(source);
+	if (!object) {
+		status = vm_throw_type_error(realm, "attributeFilter must be an iterable object.");
+		return status;
+	}
+
+	/* The source, iterator, yielded value and converted string survive callbacks. */
+	memset(roots, 0, sizeof(roots));
+	roots[0] = vm_value_as_cell(source);
+	registered = 0;
+	status = 0;
+	for (index = 0; index < 4U; index++) {
+		status = vm_heap_add_root(realm->heap, &roots[index]);
+		if (status != 0)
+			break;
+		registered++;
+	}
+
+	/* Conversion publishes only a private caller-rooted array, never the original sequence. */
+	if (status == 0) {
+		do {
+			status = vm_iter_start(realm, source, &iterator);
+			if (status != 0)
+				break;
+			roots[1] = vm_value_as_cell(iterator);
+
+			/* The copied sequence becomes rooted before converting its first member. */
+			status = js_builtin_array(realm, NULL, 0, &made);
+			if (status != 0)
+				break;
+			*filter = vm_value_as_cell(made);
+			array = (struct vm_object *)*filter;
+
+			/* Each member becomes a string before the next observable iterator step. */
+			for (;;) {
+				roots[2] = NULL;
+				roots[3] = NULL;
+				status = vm_iter_next(realm, iterator, &member, &done);
+				if (status != 0 || done)
+					break;
+				cell = vm_value_is_cell(member);
+				if (cell)
+					roots[2] = vm_value_as_cell(member);
+
+				/* A user conversion may allocate, mutate the original sequence, or throw. */
+				status = vm_to_string(realm, member, &name);
+				if (status != 0)
+					break;
+				roots[3] = &name->cell;
+
+				/* The private array uses the VM's bounded integer-index representation. */
+				if (array->length > INT32_MAX) {
+					status = EOVERFLOW;
+					break;
+				}
+
+				/* Store the converted string, not the original mutable member. */
+				status = vm_object_define(realm->heap, array, vm_value_int32((int32_t)array->length), vm_value_cell(name), VM_PROPERTY_DEFAULT);
+				if (status != 0)
+					break;
+			}
+		} while (0);
+	}
+
+	/* Every root has stable storage until the iteration or conversion has ended. */
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(realm->heap, &roots[registered]);
+	}
+
+	/* Preserve conversion, iteration and allocation failures precisely. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the caller owns an independent sequence of converted names. */
+	return 0;
+}
+
+/* Orders two observers of a window by the order they were made in. */
+static int
+mutation_compare_priority(
+	const void *left,
+	const void *right)
+{
+	const struct mutation_observer *first;
+	const struct mutation_observer *second;
+
+	/* The older observer sorts first. */
+	first = *(struct mutation_observer *const *)left;
+	second = *(struct mutation_observer *const *)right;
+	if (first->priority < second->priority)
+		return -1;
+	if (first->priority > second->priority)
+		return 1;
+
+	/* Succeeded: observers are never made twice with one number. */
+	return 0;
+}

@@ -1,0 +1,961 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The board of a view's video layers, and the program's calls that read it
+ * (browser_view_set_video_caps, _set_video_wake, _video_allow,
+ * _video_layers, _video_next, browser_video_picture_*).
+ *
+ * A video the GPU decodes is not drawn into the page's frame: the page's
+ * media post each picture they take from the engine to a layer of the
+ * board (view_video_post), the frame's display list has a hole where the
+ * layer's video is, and the drawing thread hands the program the picture
+ * with the place of the hole to show under the window.  A layer keeps two
+ * pictures: pending, the newest the page posted and the drawing thread did
+ * not take yet, and last, the one it took last (which the program still
+ * shows).  The pictures are counted (struct browser_video_picture), so
+ * the page's thread, the drawing thread and the program's video each hold
+ * the references they need and the last one gives the engine's picture
+ * back.
+ *
+ * Which thread touches what: the page's thread posts, retires, claims and
+ * reads the caps; the program sets the caps and the wake from any thread;
+ * the drawing thread alone opens and closes the renderer's state, allows
+ * holes, and reads the layers and the next picture.  One lock guards the
+ * layers, the caps, the wake and the allowance; the wake and the release
+ * of a picture are always called outside it.
+ */
+
+#include "view/video.h"
+#include "base/thread.h"
+
+#include "userland/desktop/libmedia/media.h"
+
+#include <uapi/gpu.h>
+
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* The most layers the board keeps at once (a video that has a picture, or is still shown, and has not ended). */
+#define VIDEO_LAYERS		8U
+
+/* The most pictures one call lets go of after it drops its lock (a layer's two, for each layer). */
+#define VIDEO_GARBAGE		(VIDEO_LAYERS * 2U + 2U)
+
+/*
+ * A decoded picture the GPU holds: the engine's frame (freed with the last
+ * reference), what the system says of its image (the descriptor, the
+ * scanout capability and the image's description), and the count of the
+ * references to it.
+ */
+struct browser_video_picture {
+	unsigned refs;
+	struct media_frame *frame;
+	struct media_gpu_picture gpu;
+	struct media_gpu_scanout scanout;
+	struct gpu_image_descriptor image;
+};
+
+/*
+ * One layer of the board: its number, the newest picture posted and not
+ * taken, the picture taken last, whether the page ended it, whether the
+ * frame drawn last had a hole for it (placed) and where, and whether the
+ * drawing thread was told that a picture waits for a hole (asked).
+ */
+struct video_layer {
+	uint32_t id;
+	struct browser_video_picture *pending;
+	struct browser_video_picture *last;
+	int retired;
+	int placed;
+	int asked;
+	int32_t x;
+	int32_t y;
+	uint32_t width;
+	uint32_t height;
+	double src_x;
+	double src_y;
+	double src_width;
+	double src_height;
+};
+
+/*
+ * The pictures a call has let go of while it held the lock, released when
+ * the lock is let go (a release can free the engine's picture).
+ */
+struct video_garbage {
+	struct browser_video_picture *items[VIDEO_GARBAGE];
+	size_t count;
+};
+
+/*
+ * A view's board.  The layers and the first fields are guarded by lock;
+ * the drawing thread's own (scene_serial, ready, holes, hole_count and
+ * holes_valid) only by being the drawing thread.  The counters are changed
+ * atomically.
+ */
+struct view_video {
+	struct wb_mutex lock;
+	int has_caps;
+	struct browser_video_caps caps;
+	browser_wake wake;
+	void *wake_context;
+	int allow;
+	uint32_t next_id;
+	uint32_t owner;
+	struct video_layer layers[VIDEO_LAYERS];
+	size_t count;
+	uint64_t scene_serial;
+	uint32_t ready[VIDEO_LAYERS];
+	struct paint_video_layer holes[VIDEO_LAYERS];
+	size_t hole_count;
+	int holes_valid;
+	struct view_video_counts counts;
+};
+
+static struct video_layer *video_find(struct view_video *video, uint32_t id);
+static struct video_layer *video_add(struct view_video *video, uint32_t id);
+static void video_remove(struct view_video *video, struct video_layer *layer, struct video_garbage *garbage);
+static void video_discard(struct video_garbage *garbage, struct browser_video_picture *picture);
+static void video_empty(struct video_garbage *garbage);
+static void video_call_wake(struct view_video *video);
+static void video_set_last(struct video_layer *layer, struct browser_video_picture *picture, struct video_garbage *garbage);
+
+/*
+ * Makes the board of a view, with no layer and no caps.
+ */
+int
+view_video_create(
+	struct view_video **video)
+{
+	struct view_video *made;
+	int error;
+
+	/* The board, empty. */
+	*video = NULL;
+	made = calloc(1, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+	error = wb_mutex_init(&made->lock);
+	if (error != 0) {
+		free(made);
+		return error;
+	}
+
+	/* The first layer is number 1: 0 is no layer. */
+	made->next_id = 1U;
+
+	/* Succeeded: the board. */
+	*video = made;
+	return 0;
+}
+
+/*
+ * Ends a board: the pictures its layers still hold are let go.  The page's
+ * media and the drawing thread no longer use it.
+ */
+void
+view_video_destroy(
+	struct view_video *video)
+{
+	struct video_garbage garbage;
+	size_t index;
+
+	/* Nothing to end. */
+	if (video == NULL)
+		return;
+
+	/* Each layer's pictures. */
+	garbage.count = 0;
+	for (index = 0; index < video->count; index++) {
+		video_discard(&garbage, video->layers[index].pending);
+		video_discard(&garbage, video->layers[index].last);
+		video->layers[index].pending = NULL;
+		video->layers[index].last = NULL;
+	}
+	video->count = 0;
+	video_empty(&garbage);
+
+	/* The board. */
+	wb_mutex_destroy(&video->lock);
+	free(video);
+}
+
+/*
+ * Makes the number of a layer, which no other layer of the view has.
+ */
+uint32_t
+view_video_layer_new(
+	struct view_video *video)
+{
+	uint32_t id;
+
+	/* The next number (it only grows). */
+	wb_mutex_lock(&video->lock);
+
+	id = video->next_id++;
+
+	wb_mutex_unlock(&video->lock);
+	return id;
+}
+
+/*
+ * Tells what the program can show: VIEW_VIDEO_CAPS_*.
+ */
+int
+view_video_caps(
+	struct view_video *video)
+{
+	int caps;
+
+	/* The caps as the program last told them. */
+	wb_mutex_lock(&video->lock);
+
+	caps = VIEW_VIDEO_CAPS_NONE;
+	if (video->has_caps) {
+		caps = VIEW_VIDEO_CAPS_OTHER;
+		if ((video->caps.formats & BROWSER_VIDEO_NV12) != 0U && (video->caps.flags & BROWSER_VIDEO_BELOW) != 0U)
+			caps = VIEW_VIDEO_CAPS_NV12_BELOW;
+	}
+
+	wb_mutex_unlock(&video->lock);
+	return caps;
+}
+
+/*
+ * Lets a layer be the view's one layer: 1 when it is (or becomes) the
+ * owner, 0 when another layer is.
+ */
+int
+view_video_claim(
+	struct view_video *video,
+	uint32_t layer)
+{
+	int claimed;
+
+	/* One layer at a time. */
+	wb_mutex_lock(&video->lock);
+
+	claimed = 0;
+	if (video->owner == 0U || video->owner == layer) {
+		video->owner = layer;
+		claimed = 1;
+	}
+
+	wb_mutex_unlock(&video->lock);
+	return claimed;
+}
+
+/*
+ * Lets go of the claim of a layer that has it.
+ */
+void
+view_video_unclaim(
+	struct view_video *video,
+	uint32_t layer)
+{
+	/* Only the owner gives it up. */
+	wb_mutex_lock(&video->lock);
+
+	if (video->owner == layer)
+		video->owner = 0U;
+
+	wb_mutex_unlock(&video->lock);
+}
+
+/*
+ * Wraps a picture the engine gave (taken from it, the GPU's) in a counted
+ * picture with a reference for the caller, asking the system for what the
+ * program needs to import its image: the descriptor, the scanout
+ * capability and the description.  Returns NULL, the frame still the
+ * caller's, when the picture is not one a layer can show.
+ */
+struct browser_video_picture *
+view_video_picture_new(
+	struct media_frame *frame)
+{
+	struct browser_video_picture *picture;
+
+	/* The record, then what the system says of the image. */
+	picture = calloc(1, sizeof(*picture));
+	if (picture == NULL)
+		return NULL;
+	if (media_frame_gpu(frame, &picture->gpu) != 0 ||
+	    media_frame_gpu_scanout(frame, &picture->scanout) != 0 ||
+	    media_frame_gpu_scanout_image(frame, &picture->image) != 0 ||
+	    picture->scanout.scanout_fd < 0) {
+		free(picture);
+		return NULL;
+	}
+
+	/* The frame is the picture's from now on. */
+	picture->frame = frame;
+	picture->refs = 1U;
+	return picture;
+}
+
+/*
+ * Posts a picture to a layer for the drawing thread (the caller's
+ * reference is the board's from now on): the one posted and not taken
+ * before is let go.  A layer that ended takes nothing.
+ */
+void
+view_video_post(
+	struct view_video *video,
+	uint32_t layer,
+	struct browser_video_picture *picture)
+{
+	struct video_garbage garbage;
+	struct video_layer *found;
+
+	/* The layer, made at its first picture. */
+	garbage.count = 0;
+	wb_mutex_lock(&video->lock);
+
+	found = video_find(video, layer);
+	if (found == NULL)
+		found = video_add(video, layer);
+
+	/* A layer that cannot be had or has ended gives the picture back. */
+	if (found == NULL || found->retired) {
+		video_discard(&garbage, picture);
+	} else {
+		/* The picture before it that nobody took is replaced. */
+		if (found->pending != NULL) {
+			video_discard(&garbage, found->pending);
+			__atomic_fetch_add(&video->counts.replaced, 1, __ATOMIC_RELAXED);
+		}
+		found->pending = picture;
+		__atomic_fetch_add(&video->counts.posted, 1, __ATOMIC_RELAXED);
+	}
+
+	wb_mutex_unlock(&video->lock);
+
+	/* What was let go, and the drawing thread's call. */
+	video_empty(&garbage);
+	video_call_wake(video);
+}
+
+/*
+ * Ends a layer: what it waits with is let go, and a layer the last frame
+ * showed is reported as hidden by the next browser_view_video_layers.
+ */
+void
+view_video_retire(
+	struct view_video *video,
+	uint32_t layer)
+{
+	struct video_garbage garbage;
+	struct video_layer *found;
+
+	/* The layer, when it was ever posted to. */
+	garbage.count = 0;
+	wb_mutex_lock(&video->lock);
+
+	if (video->owner == layer)
+		video->owner = 0U;
+	found = video_find(video, layer);
+	if (found != NULL) {
+		found->retired = 1;
+		video_discard(&garbage, found->pending);
+		found->pending = NULL;
+
+		/* One that was never shown goes now; a shown one goes when it was told hidden. */
+		if (!found->placed)
+			video_remove(video, found, &garbage);
+	}
+
+	wb_mutex_unlock(&video->lock);
+
+	/* What was let go, and the drawing thread's call. */
+	video_empty(&garbage);
+	video_call_wake(video);
+}
+
+/*
+ * Keeps the numbers of the engine's pictures the GPU holds, for the
+ * counters.
+ */
+void
+view_video_gauges(
+	struct view_video *video,
+	unsigned hold,
+	uint64_t waits,
+	int readback)
+{
+	/* The latest values, read without a lock. */
+	__atomic_store_n(&video->counts.gpu_hold, (int64_t)hold, __ATOMIC_RELAXED);
+	__atomic_store_n(&video->counts.gpu_waits, (int64_t)waits, __ATOMIC_RELAXED);
+	__atomic_store_n(&video->counts.gpu_readback, (int64_t)readback, __ATOMIC_RELAXED);
+}
+
+/*
+ * Counts a layer's start, end or refusal (VIEW_VIDEO_COUNT_*).
+ */
+void
+view_video_count(
+	struct view_video *video,
+	int what)
+{
+	/* The counter of the event. */
+	if (what == VIEW_VIDEO_COUNT_PROMOTION)
+		__atomic_fetch_add(&video->counts.promotions, 1, __ATOMIC_RELAXED);
+	else if (what == VIEW_VIDEO_COUNT_DEMOTION)
+		__atomic_fetch_add(&video->counts.demotions, 1, __ATOMIC_RELAXED);
+	else if (what == VIEW_VIDEO_COUNT_REFUSED)
+		__atomic_fetch_add(&video->counts.refused, 1, __ATOMIC_RELAXED);
+}
+
+/*
+ * Reads the board's counters.
+ */
+void
+view_video_counts(
+	const struct view_video *video,
+	struct view_video_counts *counts)
+{
+	/* Each is read on its own, without a lock. */
+	counts->layer_frames = __atomic_load_n(&video->counts.layer_frames, __ATOMIC_RELAXED);
+	counts->posted = __atomic_load_n(&video->counts.posted, __ATOMIC_RELAXED);
+	counts->replaced = __atomic_load_n(&video->counts.replaced, __ATOMIC_RELAXED);
+	counts->promotions = __atomic_load_n(&video->counts.promotions, __ATOMIC_RELAXED);
+	counts->demotions = __atomic_load_n(&video->counts.demotions, __ATOMIC_RELAXED);
+	counts->refused = __atomic_load_n(&video->counts.refused, __ATOMIC_RELAXED);
+	counts->gpu_hold = __atomic_load_n(&video->counts.gpu_hold, __ATOMIC_RELAXED);
+	counts->gpu_waits = __atomic_load_n(&video->counts.gpu_waits, __ATOMIC_RELAXED);
+	counts->gpu_readback = __atomic_load_n(&video->counts.gpu_readback, __ATOMIC_RELAXED);
+}
+
+/*
+ * Starts a drawing's state: the layers that have a picture (when the
+ * program has told its caps and allows holes) and room for the holes the
+ * renderer makes.  A frame of a number the drawing did not see before asks
+ * again for the layers that wait for a hole.
+ */
+void
+view_video_state_open(
+	struct view_video *video,
+	uint64_t serial,
+	struct paint_video_state *state)
+{
+	size_t index;
+	size_t ready;
+
+	/* The layers with a picture. */
+	wb_mutex_lock(&video->lock);
+
+	if (serial != video->scene_serial) {
+		video->scene_serial = serial;
+		for (index = 0; index < video->count; index++)
+			video->layers[index].asked = 0;
+	}
+	ready = 0;
+	if (video->allow && video->has_caps) {
+		for (index = 0; index < video->count; index++) {
+			if (video->layers[index].retired)
+				continue;
+			if (video->layers[index].pending == NULL && video->layers[index].last == NULL)
+				continue;
+			video->ready[ready++] = video->layers[index].id;
+		}
+	}
+
+	wb_mutex_unlock(&video->lock);
+
+	/* The state the renderer is given; the holes are not valid until it is closed. */
+	video->holes_valid = 0;
+	video->hole_count = 0;
+	state->ready = video->ready;
+	state->ready_count = ready;
+	state->layers = video->holes;
+	state->capacity = VIDEO_LAYERS;
+	state->count = 0;
+}
+
+/*
+ * Ends a drawing's state: the holes the renderer made are the ones the
+ * next browser_view_video_layers reports, when the drawing succeeded.
+ */
+void
+view_video_state_close(
+	struct view_video *video,
+	const struct paint_video_state *state,
+	int drawn)
+{
+	/* The holes, valid for a drawing that was made. */
+	video->hole_count = state->count;
+	video->holes_valid = drawn != 0;
+	if (drawn && state->count != 0)
+		__atomic_fetch_add(&video->counts.layer_frames, 1, __ATOMIC_RELAXED);
+}
+
+/*
+ * Tells the board what the program can show (browser_view_set_video_caps):
+ * NULL for nothing.
+ */
+void
+browser_view_set_video_caps(
+	struct browser_view *view,
+	const struct browser_video_caps *caps)
+{
+	struct view_video *video;
+
+	/* A view of the caller's thread shows no layer. */
+	if (view == NULL)
+		return;
+	video = view_video_of(view);
+	if (video == NULL)
+		return;
+
+	/* The caps, copied. */
+	wb_mutex_lock(&video->lock);
+
+	video->has_caps = caps != NULL;
+	if (caps != NULL)
+		video->caps = *caps;
+
+	wb_mutex_unlock(&video->lock);
+
+	/* The page's media read them at their next round. */
+	video_call_wake(video);
+}
+
+/*
+ * Gives the board the call that tells the drawing thread of news
+ * (browser_view_set_video_wake).
+ */
+void
+browser_view_set_video_wake(
+	struct browser_view *view,
+	browser_wake wake,
+	void *context)
+{
+	struct view_video *video;
+
+	/* A view of the caller's thread shows no layer. */
+	if (view == NULL)
+		return;
+	video = view_video_of(view);
+	if (video == NULL)
+		return;
+
+	/* The call and its context, together. */
+	wb_mutex_lock(&video->lock);
+
+	video->wake = wake;
+	video->wake_context = context;
+
+	wb_mutex_unlock(&video->lock);
+}
+
+/*
+ * Says that holes may be drawn (browser_view_video_allow): a change asks
+ * again for the layers that wait for a hole.
+ */
+void
+browser_view_video_allow(
+	struct browser_view *view,
+	int allow)
+{
+	struct view_video *video;
+	size_t index;
+
+	/* A view of the caller's thread shows no layer. */
+	if (view == NULL)
+		return;
+	video = view_video_of(view);
+	if (video == NULL)
+		return;
+
+	/* The allowance; a change makes every layer ask again. */
+	wb_mutex_lock(&video->lock);
+
+	if ((video->allow != 0) != (allow != 0)) {
+		video->allow = allow != 0;
+		for (index = 0; index < video->count; index++)
+			video->layers[index].asked = 0;
+	}
+
+	wb_mutex_unlock(&video->lock);
+}
+
+/*
+ * Reports what the frame drawn last did for the layers
+ * (browser_view_video_layers): the holes it made with the picture each
+ * has to show, and the layers it hid.
+ */
+int
+browser_view_video_layers(
+	struct browser_view *view,
+	struct browser_video_layer *layers,
+	size_t capacity,
+	size_t *count)
+{
+	struct view_video *video;
+	struct video_garbage garbage;
+	struct video_layer *layer;
+	struct browser_video_layer *out;
+	const struct paint_video_layer *hole;
+	size_t written;
+	size_t index;
+	size_t other;
+	int seen;
+
+	/* A call that names no place for its answer. */
+	if (view == NULL || count == NULL || (layers == NULL && capacity != 0))
+		return EINVAL;
+
+	/* A view of the caller's thread shows no layer; a drawing that made none has nothing to say. */
+	*count = 0;
+	video = view_video_of(view);
+	if (video == NULL || !video->holes_valid)
+		return 0;
+
+	/* The frame is told once. */
+	garbage.count = 0;
+	written = 0;
+	wb_mutex_lock(&video->lock);
+
+	video->holes_valid = 0;
+
+	/* A hole for each layer that has one: its place, and the picture it shows when that is new. */
+	for (index = 0; index < video->hole_count && written < capacity; index++) {
+		hole = &video->holes[index];
+		layer = video_find(video, hole->id);
+		if (layer == NULL || layer->retired)
+			continue;
+		out = &layers[written++];
+		memset(out, 0, sizeof(*out));
+		out->id = hole->id;
+		out->shown = 1;
+		out->x = hole->x;
+		out->y = hole->y;
+		out->width = (uint32_t)hole->width;
+		out->height = (uint32_t)hole->height;
+		out->src_x = hole->src_x;
+		out->src_y = hole->src_y;
+		out->src_width = hole->src_width;
+		out->src_height = hole->src_height;
+
+		/* The picture posted and not taken is the caller's; a layer shown again after it was hidden shows the one it showed last. */
+		if (layer->pending != NULL) {
+			out->picture = layer->pending;
+			layer->pending = NULL;
+			video_set_last(layer, out->picture, &garbage);
+		} else if (!layer->placed && layer->last != NULL) {
+			browser_video_picture_retain(layer->last);
+			out->picture = layer->last;
+		}
+
+		/* Where it is shown, for a picture that comes later. */
+		layer->placed = 1;
+		layer->x = out->x;
+		layer->y = out->y;
+		layer->width = out->width;
+		layer->height = out->height;
+		layer->src_x = out->src_x;
+		layer->src_y = out->src_y;
+		layer->src_width = out->src_width;
+		layer->src_height = out->src_height;
+	}
+
+	/* A layer that was shown and has no hole now is hidden. */
+	for (index = 0; index < video->count && written < capacity; index++) {
+		layer = &video->layers[index];
+		if (!layer->placed)
+			continue;
+		seen = 0;
+		for (other = 0; other < video->hole_count; other++) {
+			if (video->holes[other].id == layer->id)
+				seen = 1;
+		}
+		if (seen)
+			continue;
+		out = &layers[written++];
+		memset(out, 0, sizeof(*out));
+		out->id = layer->id;
+		out->shown = 0;
+		layer->placed = 0;
+	}
+
+	/* The layers that ended and were told hidden go. */
+	index = 0;
+	while (index < video->count) {
+		layer = &video->layers[index];
+		if (layer->retired && !layer->placed)
+			video_remove(video, layer, &garbage);
+		else
+			index++;
+	}
+
+	wb_mutex_unlock(&video->lock);
+
+	/* What was let go. */
+	video_empty(&garbage);
+
+	/* Succeeded: the frame's layers. */
+	*count = written;
+	return 0;
+}
+
+/*
+ * Reports the next picture for the drawing thread (browser_view_video_next).
+ */
+int
+browser_view_video_next(
+	struct browser_view *view,
+	struct browser_video_layer *out)
+{
+	struct view_video *video;
+	struct video_garbage garbage;
+	struct video_layer *layer;
+	size_t index;
+	int result;
+
+	/* A call that names no place for its answer; a view of the caller's thread has nothing. */
+	if (view == NULL || out == NULL)
+		return 0;
+	video = view_video_of(view);
+	if (video == NULL)
+		return 0;
+
+	/* The first layer with a new picture. */
+	garbage.count = 0;
+	result = 0;
+	wb_mutex_lock(&video->lock);
+
+	for (index = 0; index < video->count && result == 0; index++) {
+		layer = &video->layers[index];
+		if (layer->retired || layer->pending == NULL)
+			continue;
+
+		/* A layer with a hole shows it where the hole is. */
+		if (layer->placed) {
+			memset(out, 0, sizeof(*out));
+			out->id = layer->id;
+			out->shown = 1;
+			out->x = layer->x;
+			out->y = layer->y;
+			out->width = layer->width;
+			out->height = layer->height;
+			out->src_x = layer->src_x;
+			out->src_y = layer->src_y;
+			out->src_width = layer->src_width;
+			out->src_height = layer->src_height;
+			out->picture = layer->pending;
+			layer->pending = NULL;
+			video_set_last(layer, out->picture, &garbage);
+			result = 1;
+			continue;
+		}
+
+		/* One without a hole asks for a frame, once for each frame and each change of the allowance. */
+		if (video->has_caps && !layer->asked) {
+			layer->asked = 1;
+			result = 2;
+		}
+	}
+
+	wb_mutex_unlock(&video->lock);
+
+	/* What was let go. */
+	video_empty(&garbage);
+	return result;
+}
+
+/*
+ * Describes a picture for the program's video: the descriptor of its
+ * image, the system's description of it, and the picture's place and
+ * colour in it.  The picture is not changed.
+ */
+int
+browser_video_picture_scanout(
+	const struct browser_video_picture *picture,
+	struct browser_video_scanout *scanout)
+{
+	/* A call that names a picture and a place for the answer. */
+	if (picture == NULL || scanout == NULL)
+		return EINVAL;
+
+	/* What the picture's image is. */
+	memset(scanout, 0, sizeof(*scanout));
+	scanout->fd = picture->scanout.scanout_fd;
+	scanout->description = &picture->image;
+	scanout->description_size = sizeof(picture->image);
+	scanout->image_width = picture->gpu.image_width;
+	scanout->image_height = picture->gpu.image_height;
+	scanout->x = picture->gpu.x;
+	scanout->y = picture->gpu.y;
+	scanout->width = picture->gpu.width;
+	scanout->height = picture->gpu.height;
+	scanout->colour = picture->gpu.colour;
+	scanout->full_range = picture->gpu.full_range;
+	scanout->identity = picture->gpu.identity;
+	scanout->slot = (uint32_t)picture->gpu.slot;
+	return 0;
+}
+
+/*
+ * Adds a reference to a picture.
+ */
+void
+browser_video_picture_retain(
+	struct browser_video_picture *picture)
+{
+	/* One more holder. */
+	if (picture == NULL)
+		return;
+	__atomic_fetch_add(&picture->refs, 1U, __ATOMIC_RELAXED);
+}
+
+/*
+ * Ends a reference to a picture: the last gives the engine's picture back.
+ */
+void
+browser_video_picture_release(
+	struct browser_video_picture *picture)
+{
+	unsigned refs;
+
+	/* Nothing held. */
+	if (picture == NULL)
+		return;
+
+	/* One holder less; others still hold it. */
+	refs = __atomic_sub_fetch(&picture->refs, 1U, __ATOMIC_ACQ_REL);
+	if (refs != 0U)
+		return;
+
+	/* The last: the engine's picture goes back, and the record goes. */
+	media_frame_free(&picture->frame);
+	free(picture);
+}
+
+/* Finds a layer of the board by its number (the lock held). */
+static struct video_layer *
+video_find(
+	struct view_video *video,
+	uint32_t id)
+{
+	size_t index;
+
+	/* Each layer. */
+	for (index = 0; index < video->count; index++) {
+		if (video->layers[index].id == id)
+			return &video->layers[index];
+	}
+
+	/* None. */
+	return NULL;
+}
+
+/* Adds a layer to the board (the lock held); NULL when the board is full. */
+static struct video_layer *
+video_add(
+	struct view_video *video,
+	uint32_t id)
+{
+	struct video_layer *layer;
+
+	/* A full board takes no more. */
+	if (video->count >= VIDEO_LAYERS)
+		return NULL;
+
+	/* The layer, with nothing yet. */
+	layer = &video->layers[video->count++];
+	memset(layer, 0, sizeof(*layer));
+	layer->id = id;
+	return layer;
+}
+
+/* Takes a layer off the board (the lock held), its pictures going to the garbage. */
+static void
+video_remove(
+	struct view_video *video,
+	struct video_layer *layer,
+	struct video_garbage *garbage)
+{
+	size_t index;
+
+	/* Its pictures. */
+	video_discard(garbage, layer->pending);
+	video_discard(garbage, layer->last);
+
+	/* The layers after it move up. */
+	index = (size_t)(layer - video->layers);
+	for (; index + 1U < video->count; index++)
+		video->layers[index] = video->layers[index + 1U];
+	video->count--;
+}
+
+/* Puts a picture to be released once the lock is let go (NULL is nothing). */
+static void
+video_discard(
+	struct video_garbage *garbage,
+	struct browser_video_picture *picture)
+{
+	/* Nothing to release. */
+	if (picture == NULL)
+		return;
+
+	/* The garbage has room for every layer's two, and the one a call replaces. */
+	if (garbage->count < VIDEO_GARBAGE) {
+		garbage->items[garbage->count++] = picture;
+		return;
+	}
+
+	/* No room: released at once, though the lock is held (the engine's frame's free does not call the board). */
+	browser_video_picture_release(picture);
+}
+
+/* Releases what the garbage holds (the lock not held). */
+static void
+video_empty(
+	struct video_garbage *garbage)
+{
+	size_t index;
+
+	/* Each picture, one reference. */
+	for (index = 0; index < garbage->count; index++)
+		browser_video_picture_release(garbage->items[index]);
+	garbage->count = 0;
+}
+
+/* Calls the program's wake, outside the lock. */
+static void
+video_call_wake(
+	struct view_video *video)
+{
+	browser_wake wake;
+	void *context;
+
+	/* The call and its context, read together. */
+	wb_mutex_lock(&video->lock);
+
+	wake = video->wake;
+	context = video->wake_context;
+
+	wb_mutex_unlock(&video->lock);
+
+	/* Called with nothing held. */
+	if (wake != NULL)
+		wake(context);
+}
+
+/* Makes a picture the layer's last one (it holds a reference of its own); the one before goes to the garbage. */
+static void
+video_set_last(
+	struct video_layer *layer,
+	struct browser_video_picture *picture,
+	struct video_garbage *garbage)
+{
+	/* The picture's reference that was the layer's pending one goes to the caller; the layer takes one of its own. */
+	browser_video_picture_retain(picture);
+	video_discard(garbage, layer->last);
+	layer->last = picture;
+}

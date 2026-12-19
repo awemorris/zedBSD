@@ -3,7 +3,89 @@
 // SPDX-License-Identifier: Zlib
 
   // ---- Small objects scripts probe for
-  if (!('isSecureContext' in g)) def(g, 'isSecureContext', location.protocol === 'https:');
+  // A secure context: https, a file, or a host that is the machine itself (localhost, 127.x.x.x, ::1).
+  // The page's address is not known when this runs (the window starts at about:blank), so it is asked at each use.
+  function secureContext() {
+    var host = String(location.hostname || '').toLowerCase();
+    if (location.protocol === 'https:' || location.protocol === 'file:') return true;
+    if (location.protocol !== 'http:') return false;
+    return host === 'localhost' || /\.localhost$/.test(host) || /^127\.\d+\.\d+\.\d+$/.test(host) || host === '[::1]';
+  }
+  if (!('isSecureContext' in g)) {
+    Object.defineProperty(g, 'isSecureContext', {
+      get: function isSecureContext() { return secureContext(); },
+      set: function (v) { Object.defineProperty(g, 'isSecureContext', { value: v, writable: true, configurable: true, enumerable: true }); },
+      configurable: true, enumerable: true
+    });
+  }
+  // navigator.userAgentData: the browser's brands, as the Sec-CH-UA headers say them (undefined outside a secure context).
+  if (g.navigator) (function () {
+    var info = String(native.agentData()).split('|');
+    var major = info[0], greaseBrand = info[1], greaseMajor = info[2], family = info[3], bits = info[4], osVersion = info[5], osName = info[6];
+    var token = {};
+    var order = ['architecture', 'bitness', 'brands', 'formFactors', 'fullVersionList', 'mobile', 'model', 'platform', 'platformVersion', 'uaFullVersion', 'wow64'];
+    function list(grease, chrome) {
+      return [{ brand: greaseBrand, version: grease }, { brand: 'Chromium', version: chrome }, { brand: 'Google Chrome', version: chrome }];
+    }
+    var values = {
+      architecture: function () { return family; },
+      bitness: function () { return bits; },
+      brands: function () { return list(greaseMajor, major); },
+      formFactors: function () { return ['Desktop']; },
+      fullVersionList: function () { return list(greaseMajor + '.0.0.0', major + '.0.0.0'); },
+      mobile: function () { return false; },
+      model: function () { return ''; },
+      platform: function () { return osName; },
+      platformVersion: function () { return osVersion; },
+      uaFullVersion: function () { return major + '.0.0.0'; },
+      wow64: function () { return false; }
+    };
+    function checkReceiver(self) {
+      if (!(self instanceof NavigatorUAData)) throw new TypeError('Illegal invocation');
+    }
+    class NavigatorUAData {
+      constructor() {
+        if (arguments[0] !== token) throw new TypeError('Illegal constructor');
+      }
+      get brands() { checkReceiver(this); return Object.freeze(values.brands()); }
+      get mobile() { checkReceiver(this); return false; }
+      get platform() { checkReceiver(this); return osName; }
+      getHighEntropyValues(hints) {
+        var out = {}, asked, i;
+        try {
+          checkReceiver(this);
+          if (arguments.length < 1) throw new TypeError("Failed to execute 'getHighEntropyValues' on 'NavigatorUAData': 1 argument required, but only 0 present.");
+          if (hints === null || typeof hints !== 'object' || typeof hints[Symbol.iterator] !== 'function') {
+            throw new TypeError("Failed to execute 'getHighEntropyValues' on 'NavigatorUAData': The provided value cannot be converted to a sequence.");
+          }
+          asked = Array.from(hints, String);
+          for (i = 0; i < order.length; i++) {
+            if (order[i] === 'brands' || order[i] === 'mobile' || order[i] === 'platform' || asked.indexOf(order[i]) >= 0) out[order[i]] = values[order[i]]();
+          }
+          // The answer comes after the calls that fail, as a browser's does (it asks its process for the values).
+          return new Promise(function (resolve) { Promise.resolve().then(function () { resolve(out); }); });
+        } catch (e) {
+          return Promise.reject(e);
+        }
+      }
+      toJSON() {
+        checkReceiver(this);
+        return { brands: values.brands(), mobile: false, platform: osName };
+      }
+    }
+    // The members in the order the interface lists them, the constructor last.
+    delete NavigatorUAData.prototype.constructor;
+    Object.defineProperties(NavigatorUAData.prototype, {
+      brands: { enumerable: true }, mobile: { enumerable: true }, platform: { enumerable: true },
+      getHighEntropyValues: { enumerable: true }, toJSON: { enumerable: true },
+      constructor: { value: NavigatorUAData, writable: true, configurable: true, enumerable: false }
+    });
+    tag(NavigatorUAData, 'NavigatorUAData');
+    def(g, 'NavigatorUAData', NavigatorUAData);
+    Object.defineProperty(g.Navigator ? g.Navigator.prototype : Object.getPrototypeOf(g.navigator), 'userAgentData', {
+      get: function userAgentData() { return secureContext() ? new NavigatorUAData(token) : undefined; }, enumerable: true, configurable: true
+    });
+  })();
   if (!g.open) def(g, 'open', function open() { return null; });
   if (!g.close) def(g, 'close', function close() {});
   if (!g.focus) { def(g, 'focus', function focus() {}); def(g, 'blur', function blur() {}); }

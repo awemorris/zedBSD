@@ -224,6 +224,8 @@ static _Thread_local struct vm_string *computed_pseudo_name;
 static void computed_trace(struct vm_heap *heap, struct vm_cell *cell);
 static int computed_box_shorthand(struct vm_realm *realm, struct dom_element *element, const struct vm_string *name, vm_value *result, int *found);
 static int computed_find(const struct vm_string *name, int *property);
+static int computed_value_of(struct vm_realm *realm, struct dom_element *element, int property, vm_value *result);
+static int computed_fallback_value(struct vm_realm *realm, struct dom_element *element, const struct vm_string *name, vm_value *result);
 static int computed_write_grid(struct bind_window *window, struct dom_element *element, const struct css_style *style, int property, struct wb_units *out, int *handled);
 static int computed_write_subgrid(struct bind_window *window, struct dom_element *element, const struct css_style *style, int columns, struct wb_units *out);
 static int computed_write(struct bind_window *window, struct dom_element *element, int property, struct wb_units *out);
@@ -275,6 +277,76 @@ static int computed_filter_list(const struct css_filter *filters, int count, str
 
 /* The state of a computed declaration, which marks its element's object. */
 static const struct vm_cell_type computed_ref_type = { "computed-style", computed_trace, NULL };
+
+/*
+ * Properties the style engine does not read but the CSSOM still lists, with
+ * the value a computed declaration reports for them: the initial value of
+ * the property in a desktop browser.  A page's own setting is not reflected.
+ * The table is constant for the life of the program.
+ */
+struct computed_fallback {
+	const char *name;
+	const char *value;
+};
+
+static const struct computed_fallback computed_fallbacks[] = {
+	{ "letter-spacing", "normal" },
+	{ "word-spacing", "0px" },
+	{ "text-overflow", "clip" },
+	{ "word-break", "normal" },
+	{ "overflow-wrap", "normal" },
+	{ "word-wrap", "normal" },
+	{ "line-break", "auto" },
+	{ "unicode-bidi", "normal" },
+	{ "text-align-last", "auto" },
+	{ "text-underline-offset", "auto" },
+	{ "text-wrap", "wrap" },
+	{ "white-space-collapse", "collapse" },
+	{ "-webkit-line-clamp", "none" },
+	{ "text-size-adjust", "auto" },
+	{ "-webkit-text-size-adjust", "auto" },
+	{ "tab-size", "8" },
+	{ "hyphens", "manual" },
+	{ "font-variant", "normal" },
+	{ "font-stretch", "100%" },
+	{ "font-kerning", "auto" },
+	{ "font-feature-settings", "normal" },
+	{ "font-variation-settings", "normal" },
+	{ "font-optical-sizing", "auto" },
+	{ "text-rendering", "auto" },
+	{ "-webkit-font-smoothing", "auto" },
+	{ "user-select", "auto" },
+	{ "-webkit-user-select", "auto" },
+	{ "touch-action", "auto" },
+	{ "scroll-behavior", "auto" },
+	{ "overscroll-behavior", "auto" },
+	{ "scrollbar-width", "auto" },
+	{ "scrollbar-gutter", "auto" },
+	{ "resize", "none" },
+	{ "color-scheme", "normal" },
+	{ "accent-color", "auto" },
+	{ "forced-color-adjust", "auto" },
+	{ "print-color-adjust", "economy" },
+	{ "image-rendering", "auto" },
+	{ "backface-visibility", "visible" },
+	{ "perspective", "none" },
+	{ "transform-style", "flat" },
+	{ "translate", "none" },
+	{ "rotate", "none" },
+	{ "scale", "none" },
+	{ "mask-image", "none" },
+	{ "quotes", "auto" },
+	{ "counter-reset", "none" },
+	{ "list-style-image", "none" },
+	{ "empty-cells", "show" },
+	{ "table-layout", "auto" },
+	{ "fill", "rgb(0, 0, 0)" },
+	{ "stroke", "none" },
+	{ "stroke-width", "1px" },
+	/* The caret takes the text color (its value "auto" is currentcolor). */
+	{ "caret-color", NULL },
+	{ NULL, NULL }
+};
 
 /*
  * The properties, in the order item() lists them.  The table is constant
@@ -811,8 +883,6 @@ bind_computed_value(
 	const struct vm_string *name,
 	vm_value *result)
 {
-	struct bind_window *window;
-	struct wb_units units;
 	int property;
 	int found;
 	int status;
@@ -822,12 +892,24 @@ bind_computed_value(
 	if (status != 0 || found)
 		return status;
 
-	/* A property not reported is empty. */
+	/* A property not reported has its initial value if the table lists it, else it is empty. */
 	found = computed_find(name, &property);
-	if (!found) {
-		status = bind_string(realm, "", result);
-		return status;
-	}
+	if (!found)
+		return computed_fallback_value(realm, element, name, result);
+	return computed_value_of(realm, element, property, result);
+}
+
+/* Reports the resolved value of one of the table's properties as a string. */
+static int
+computed_value_of(
+	struct vm_realm *realm,
+	struct dom_element *element,
+	int property,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct wb_units units;
+	int status;
 
 	/* Uses the element's owning Document even for a borrowed parent method. */
 	window = bind_window_of(realm);
@@ -872,6 +954,53 @@ bind_computed_name(
 
 	/* Succeeded: the name. */
 	return computed_entries[index].name;
+}
+
+/* Reports the name of the fallback property at a place of its list, or NULL past its end. */
+const char *
+bind_computed_fallback_name(
+	size_t index)
+{
+	size_t count;
+
+	/* Past the end there is none. */
+	count = sizeof(computed_fallbacks) / sizeof(computed_fallbacks[0]) - 1U;
+	if (index >= count)
+		return NULL;
+
+	/* Succeeded: the name. */
+	return computed_fallbacks[index].name;
+}
+
+/*
+ * Reports the value of a property the style engine does not read: its
+ * initial value if the table lists it, else the empty string.
+ */
+static int
+computed_fallback_value(
+	struct vm_realm *realm,
+	struct dom_element *element,
+	const struct vm_string *name,
+	vm_value *result)
+{
+	size_t index;
+
+	/* Each entry's name. */
+	for (index = 0; computed_fallbacks[index].name != NULL; index++) {
+		if (!vm_string_equal_ascii(name, computed_fallbacks[index].name))
+			continue;
+
+		/* The caret's color is the element's text color. */
+		if (computed_fallbacks[index].value == NULL) {
+			return computed_value_of(realm, element, COMPUTED_COLOR, result);
+		}
+
+		/* Succeeded: the initial value. */
+		return bind_string(realm, computed_fallbacks[index].value, result);
+	}
+
+	/* No such property: empty. */
+	return bind_string(realm, "", result);
 }
 
 /* Marks the element's object a computed declaration holds. */

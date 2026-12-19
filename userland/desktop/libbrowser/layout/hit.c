@@ -9,13 +9,14 @@
  * Hit testing: the box under a point of the laid out page.
  *
  * A point on a line's fragment hits the text box the fragment was cut
- * from, which is what a click on a link needs; a point on no text hits the
- * deepest block around it.  The positioned boxes are searched first, the
- * one painted last first (layout_stacking_order), then the normal flow,
- * then the positioned boxes painted below it.  An inline block is searched
- * like a float among its line's content.  A box with pointer-events: none
- * or visibility: hidden is never the one hit (what is under it is), though
- * its descendants may be.
+ * from; a point on no text hits the deepest block around it (a click's
+ * target and the link under a point are found this way).  The positioned
+ * boxes are searched first, the one painted last first
+ * (layout_stacking_order), then the normal flow, then the positioned boxes
+ * painted below it.  An inline block is searched like a float among its
+ * line's content.  A box with pointer-events: none or visibility: hidden
+ * is never the one hit (what is under it is), though its descendants may
+ * be.
  */
 
 #include "layout/layout.h"

@@ -59,6 +59,10 @@ struct decoder_held {
  *
  * deblock: the deblocking filter the program chose (MEDIA_DEBLOCK_*),
  * given again to a back end that takes over.
+ *
+ * gpu_given: 1 when the open gave the decoder its own number of pictures
+ * the program keeps (MEDIA_DECODER_GPU_HOLD), gpu_hold: that number, given
+ * again to a back end that takes over.
  */
 struct media_decoder {
 	const struct media_decoder_ops *ops;
@@ -78,6 +82,8 @@ struct media_decoder {
 	unsigned deblock;
 	struct media_threads threads;
 	int threads_given;
+	int gpu_given;
+	unsigned gpu_hold;
 };
 
 /*
@@ -109,6 +115,7 @@ static const struct media_decoder_ops *const decoder_backends[] = {
 
 static int decoder_try(const struct media_track *track, const struct media_threads *threads, size_t start, size_t *index, void **state);
 static int decoder_refusal(int status);
+static int decoder_apply_hold(const struct media_decoder_ops *ops, void *state, unsigned hold);
 static int decoder_switch(struct media_decoder *decoder, const struct media_packet *packet, int status, int *resend);
 static void decoder_collect(struct media_decoder *decoder);
 static void decoder_hold(struct media_decoder *decoder, const struct media_decoder_ops *ops, void *picture, int64_t time_us);
@@ -175,6 +182,33 @@ media_decoder_open_threads(
 	const struct media_threads *threads,
 	struct media_decoder **decoder)
 {
+	struct media_decoder_options options;
+	int status;
+
+	/* No option but the threads. */
+	memset(&options, 0, sizeof(options));
+	options.threads = threads;
+	status = media_decoder_open_options(track, &options, decoder);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the track has a decoder. */
+	return 0;
+}
+
+/*
+ * Opens a decoder for a track with options (media-decoder.h): as
+ * media_decoder_open_threads, and with MEDIA_DECODER_GPU_HOLD the decoder
+ * is given its own number of pictures the program keeps at once before it
+ * takes a packet, and again when a back end takes over from it.
+ */
+int
+media_decoder_open_options(
+	const struct media_track *track,
+	const struct media_decoder_options *options,
+	struct media_decoder **decoder)
+{
+	const struct media_threads *threads;
 	struct media_decoder *opened;
 	void *state;
 	size_t index;
@@ -182,9 +216,19 @@ media_decoder_open_threads(
 
 	/* The first back end that opens the track. */
 	*decoder = NULL;
+	threads = options->threads;
 	status = decoder_try(track, threads, 0U, &index, &state);
 	if (status != 0)
 		return status;
+
+	/* The decoder's own number of pictures held, before its first packet. */
+	if ((options->flags & MEDIA_DECODER_GPU_HOLD) != 0U) {
+		status = decoder_apply_hold(decoder_backends[index], state, options->gpu_hold);
+		if (status != 0) {
+			decoder_backends[index]->close(state);
+			return status;
+		}
+	}
 
 	/* The decoder, keeping its back end. */
 	opened = calloc(1U, sizeof(*opened));
@@ -213,6 +257,10 @@ media_decoder_open_threads(
 	opened->ops = decoder_backends[index];
 	opened->state = state;
 	opened->index = index;
+	if ((options->flags & MEDIA_DECODER_GPU_HOLD) != 0U) {
+		opened->gpu_given = 1;
+		opened->gpu_hold = options->gpu_hold;
+	}
 
 	/* The caller's way of making threads, for the back ends opened later. */
 	if (threads != NULL) {
@@ -669,6 +717,44 @@ media_decoder_gpu_hold(
 	return decoder_gpu_hold;
 }
 
+/*
+ * Tells whether the next picture can be decoded now: 1 when the back end
+ * has no limit on its pictures (its pictures are in the CPU's memory, or it
+ * is between sequences), the back end's answer otherwise.  Pictures drained
+ * from a replaced back end hold no slot.
+ */
+int
+media_decoder_room(
+	struct media_decoder *decoder)
+{
+	int room;
+
+	/* Nothing is decoded while packets wait for a key frame, and the back end may not say. */
+	if (decoder->dropping || decoder->ops->room == NULL)
+		return 1;
+
+	/* The back end's. */
+	room = decoder->ops->room(decoder->state);
+	return room;
+}
+
+/*
+ * Reports the pictures the GPU holds of a decoder (media-decoder.h).
+ */
+void
+media_decoder_gpu_status(
+	const struct media_decoder *decoder,
+	unsigned *hold,
+	int *gpu)
+{
+	/* A back end that does not tell gives pictures in the CPU's memory. */
+	*hold = 0U;
+	*gpu = 0;
+	if (decoder == NULL || decoder->ops->gpu_info == NULL)
+		return;
+	decoder->ops->gpu_info(decoder->state, hold, gpu);
+}
+
 #include "picture.h"
 
 /*
@@ -791,6 +877,24 @@ decoder_try(
 	return first;
 }
 
+/* Gives a back end's decoder the number of pictures the program keeps at once; a back end without the choice takes none. */
+static int
+decoder_apply_hold(
+	const struct media_decoder_ops *ops,
+	void *state,
+	unsigned hold)
+{
+	int status;
+
+	/* A back end whose pictures are never held by the GPU. */
+	if (ops->gpu_hold == NULL)
+		return 0;
+
+	/* The back end's. */
+	status = ops->gpu_hold(state, hold);
+	return status;
+}
+
 /* Reports whether a send's error means the back end refuses the stream and another may take it. */
 static int
 decoder_refusal(
@@ -843,6 +947,15 @@ decoder_switch(
 		if (error < MEDIA_PROBLEM_MISSING)
 			return error;
 		return status;
+	}
+
+	/* The new back end holds the number of pictures the decoder was given. */
+	if (decoder->gpu_given) {
+		error = decoder_apply_hold(decoder_backends[index], state, decoder->gpu_hold);
+		if (error != 0) {
+			decoder_backends[index]->close(state);
+			return error;
+		}
 	}
 
 	/* After packets were accepted, the pictures the old back end holds come out first. */

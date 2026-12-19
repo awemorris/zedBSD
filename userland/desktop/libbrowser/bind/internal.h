@@ -130,6 +130,56 @@ enum bind_interface_index {
 	BIND_SHADOW_ROOT,
 	BIND_HTML_ANCHOR_ELEMENT,
 	BIND_HTML_AREA_ELEMENT,
+	BIND_HTML_BASE_ELEMENT,
+	BIND_HTML_BODY_ELEMENT,
+	BIND_HTML_BR_ELEMENT,
+	BIND_HTML_DATA_ELEMENT,
+	BIND_HTML_DATA_LIST_ELEMENT,
+	BIND_HTML_DIRECTORY_ELEMENT,
+	BIND_HTML_DIV_ELEMENT,
+	BIND_HTML_DLIST_ELEMENT,
+	BIND_HTML_EMBED_ELEMENT,
+	BIND_HTML_FIELD_SET_ELEMENT,
+	BIND_HTML_FONT_ELEMENT,
+	BIND_HTML_FRAME_ELEMENT,
+	BIND_HTML_FRAME_SET_ELEMENT,
+	BIND_HTML_HEAD_ELEMENT,
+	BIND_HTML_HEADING_ELEMENT,
+	BIND_HTML_HR_ELEMENT,
+	BIND_HTML_HTML_ELEMENT,
+	BIND_HTML_LEGEND_ELEMENT,
+	BIND_HTML_LI_ELEMENT,
+	BIND_HTML_MAP_ELEMENT,
+	BIND_HTML_MARQUEE_ELEMENT,
+	BIND_HTML_MENU_ELEMENT,
+	BIND_HTML_METER_ELEMENT,
+	BIND_HTML_MOD_ELEMENT,
+	BIND_HTML_OLIST_ELEMENT,
+	BIND_HTML_OUTPUT_ELEMENT,
+	BIND_HTML_PARAGRAPH_ELEMENT,
+	BIND_HTML_PARAM_ELEMENT,
+	BIND_HTML_PICTURE_ELEMENT,
+	BIND_HTML_PRE_ELEMENT,
+	BIND_HTML_PROGRESS_ELEMENT,
+	BIND_HTML_QUOTE_ELEMENT,
+	BIND_HTML_SLOT_ELEMENT,
+	BIND_HTML_SOURCE_ELEMENT,
+	BIND_HTML_SPAN_ELEMENT,
+	BIND_HTML_TABLE_CELL_ELEMENT,
+	BIND_HTML_TABLE_COL_ELEMENT,
+	BIND_HTML_TIME_ELEMENT,
+	BIND_HTML_TITLE_ELEMENT,
+	BIND_HTML_TRACK_ELEMENT,
+	BIND_HTML_ULIST_ELEMENT,
+	BIND_HTML_UNKNOWN_ELEMENT,
+	BIND_PAGE_TRANSITION_EVENT,
+	BIND_HTML_DOCUMENT,
+	BIND_ATTR,
+	BIND_NAMED_NODE_MAP,
+	BIND_MUTATION_OBSERVER,
+	BIND_MUTATION_RECORD,
+	BIND_INTERSECTION_OBSERVER,
+	BIND_RESIZE_OBSERVER,
 	BIND_INTERFACES
 };
 
@@ -204,8 +254,6 @@ struct html_parser;
 
 struct bind_request_pending;
 
-struct environment_mutation_observer;
-
 /*
  * The window of a page: the realm whose global object it is, the
  * document, the host, the prototypes of the interfaces, the window's own
@@ -264,6 +312,12 @@ struct bind_window {
 	double now;
 	int viewport_width;
 	int viewport_height;
+	/* The size the window's resize event last reported (valid once viewport_reported is set; it follows the size until the load event has ended). */
+	int viewport_reported;
+	int reported_width;
+	int reported_height;
+	/* The viewport or the color scheme changed since the media query hook last ran. */
+	int media_changed;
 	/* Nonzero when the view's color scheme is dark (prefers-color-scheme, matchMedia). */
 	int dark;
 	/* A frame's document is holding its painting (a view transition's update callback is running): the page shows the last one. */
@@ -282,7 +336,12 @@ struct bind_window {
 	struct vm_object *session_storage;
 	struct bind_request_pending *requests;
 	unsigned long next_request;
-	struct environment_mutation_observer *mutation_observers;
+	/*
+	 * The MutationObservers that hold records or transient registrations to settle at the next checkpoint
+	 * (cells of this window's observers, traced), and the count that gives each new observer its creation order.
+	 */
+	struct wb_vector mutation_pending;
+	uint64_t mutation_priority;
 	/* The prelude's function that follows a clicked hyperlink (NULL until the prelude sets it). */
 	struct vm_cell *follow_hyperlink;
 	/* A top-level window's navigation to another document a script asked for, which the program carries out (NULL for none). */
@@ -290,6 +349,8 @@ struct bind_window {
 	int top_navigation_replace;
 	/* The prelude's function that starts and stops the animation events of the page's elements (NULL until the prelude sets it). */
 	struct vm_cell *animation_hook;
+	/* The prelude's function that tells the media query lists whose result changed (NULL until the prelude sets it). */
+	struct vm_cell *media_query_hook;
 	/* The prelude's function that takes what a media element's host saw: events to queue, play() promises to settle (NULL until the prelude sets it). */
 	struct vm_cell *media_hook;
 	/* The prelude's function that gives a restricted view of another window (postMessage only), for an opaque origin (NULL until the prelude sets it). */
@@ -306,6 +367,8 @@ struct bind_window {
 	struct vm_cell *remote_maker;
 	struct vm_cell *remote_write;
 	struct vm_cell *remote_read;
+	/* The prelude's object of the message ports' hooks (port.c; NULL until the prelude sets it). */
+	struct vm_cell *port_hooks;
 	int remote_framed;
 	int remote_parent_is_top;
 	struct vm_cell *remote_parent;
@@ -404,6 +467,8 @@ struct bind_event {
 	struct vm_string *key;
 	struct vm_string *code;
 	int repeat;
+	/* PageTransitionEvent.persisted. */
+	int persisted;
 };
 
 /* Native canonical SVG node classification and text-content interfaces. */
@@ -425,6 +490,52 @@ extern const struct bind_interface bind_html_details_element_interface;
 extern const struct bind_interface bind_html_dialog_element_interface;
 extern const struct bind_interface bind_html_anchor_element_interface;
 extern const struct bind_interface bind_html_area_element_interface;
+
+/* The interfaces of the other HTML elements, which have no members of their own (html-elements.c). */
+extern const struct bind_interface bind_html_base_element_interface;
+extern const struct bind_interface bind_html_body_element_interface;
+extern const struct bind_interface bind_html_br_element_interface;
+extern const struct bind_interface bind_html_data_element_interface;
+extern const struct bind_interface bind_html_data_list_element_interface;
+extern const struct bind_interface bind_html_directory_element_interface;
+extern const struct bind_interface bind_html_div_element_interface;
+extern const struct bind_interface bind_html_dlist_element_interface;
+extern const struct bind_interface bind_html_embed_element_interface;
+extern const struct bind_interface bind_html_field_set_element_interface;
+extern const struct bind_interface bind_html_font_element_interface;
+extern const struct bind_interface bind_html_frame_element_interface;
+extern const struct bind_interface bind_html_frame_set_element_interface;
+extern const struct bind_interface bind_html_head_element_interface;
+extern const struct bind_interface bind_html_heading_element_interface;
+extern const struct bind_interface bind_html_hr_element_interface;
+extern const struct bind_interface bind_html_html_element_interface;
+extern const struct bind_interface bind_html_legend_element_interface;
+extern const struct bind_interface bind_html_li_element_interface;
+extern const struct bind_interface bind_html_map_element_interface;
+extern const struct bind_interface bind_html_marquee_element_interface;
+extern const struct bind_interface bind_html_menu_element_interface;
+extern const struct bind_interface bind_html_meter_element_interface;
+extern const struct bind_interface bind_html_mod_element_interface;
+extern const struct bind_interface bind_html_olist_element_interface;
+extern const struct bind_interface bind_html_output_element_interface;
+extern const struct bind_interface bind_html_paragraph_element_interface;
+extern const struct bind_interface bind_html_param_element_interface;
+extern const struct bind_interface bind_html_picture_element_interface;
+extern const struct bind_interface bind_html_pre_element_interface;
+extern const struct bind_interface bind_html_progress_element_interface;
+extern const struct bind_interface bind_html_quote_element_interface;
+extern const struct bind_interface bind_html_slot_element_interface;
+extern const struct bind_interface bind_html_source_element_interface;
+extern const struct bind_interface bind_html_span_element_interface;
+extern const struct bind_interface bind_html_table_cell_element_interface;
+extern const struct bind_interface bind_html_table_col_element_interface;
+extern const struct bind_interface bind_html_time_element_interface;
+extern const struct bind_interface bind_html_title_element_interface;
+extern const struct bind_interface bind_html_track_element_interface;
+extern const struct bind_interface bind_html_ulist_element_interface;
+extern const struct bind_interface bind_html_unknown_element_interface;
+extern const struct bind_interface bind_attr_interface;
+extern const struct bind_interface bind_named_node_map_interface;
 extern const struct bind_interface bind_html_canvas_element_interface;
 extern const struct bind_interface bind_html_label_element_interface;
 extern const struct bind_interface bind_html_meta_element_interface;
@@ -473,6 +584,7 @@ extern const struct bind_interface bind_pi_interface;
 extern const struct bind_interface bind_comment_interface;
 extern const struct bind_interface bind_document_interface;
 extern const struct bind_interface bind_xml_document_interface;
+extern const struct bind_interface bind_html_document_interface;
 extern const struct bind_interface bind_dom_implementation_interface;
 extern const struct bind_interface bind_document_type_interface;
 extern const struct bind_interface bind_document_fragment_interface;
@@ -487,6 +599,7 @@ extern const struct bind_interface bind_mouse_event_interface;
 extern const struct bind_interface bind_custom_event_interface;
 extern const struct bind_interface bind_message_event_interface;
 extern const struct bind_interface bind_error_event_interface;
+extern const struct bind_interface bind_page_transition_event_interface;
 extern const struct bind_interface bind_keyboard_event_interface;
 extern const struct bind_interface bind_focus_event_interface;
 extern const struct bind_interface bind_wheel_event_interface;
@@ -496,6 +609,12 @@ extern const struct bind_interface bind_performance_interface;
 extern const struct bind_interface bind_performance_entry_interface;
 extern const struct bind_interface bind_performance_mark_interface;
 extern const struct bind_interface bind_performance_observer_interface;
+
+/* The observer interfaces (mutation.c, environment.c). */
+extern const struct bind_interface bind_mutation_observer_interface;
+extern const struct bind_interface bind_mutation_record_interface;
+extern const struct bind_interface bind_intersection_observer_interface;
+extern const struct bind_interface bind_resize_observer_interface;
 extern const struct bind_interface bind_performance_observer_entry_list_interface;
 extern const struct bind_interface bind_location_interface;
 extern const struct bind_interface bind_html_image_element_interface;
@@ -517,6 +636,7 @@ extern const struct bind_interface bind_dom_exception_interface;
 
 /* Native node classification and range/options construction share these entry points. */
 int bind_svg_node_interface(const struct dom_element *element);
+int bind_html_interface_of(const struct dom_element *element);
 int bind_create_range(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_select_options(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 
@@ -537,6 +657,14 @@ int bind_frame_install(struct bind_window *parent, struct dom_element *element, 
 int bind_remote_child(struct bind_window *viewer, struct dom_element *element, vm_value *result);
 int bind_remote_relative(struct bind_window *window, int kind, vm_value *result);
 void bind_remote_trace(struct vm_heap *heap, struct bind_window *window);
+int bind_remote_ready(struct bind_window *window);
+int bind_remote_tape_write(struct vm_realm *realm, vm_value array, struct bind_tape *tape);
+int bind_remote_tape_read(struct vm_realm *realm, const struct bind_tape *tape, vm_value *array);
+int bind_port_natives(struct vm_realm *realm, struct vm_object *natives);
+int bind_port_kind(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_port_export(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_port_adopt(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+void bind_port_forget(struct bind_window *window);
 int bind_run_inline_script(struct bind_window *window, struct dom_element *script);
 int bind_reflection_base(struct dom_document *document, struct net_url *base);
 int bind_reflect_url_get(struct vm_realm *realm, vm_value receiver, int tag, const char *name, vm_value *result);
@@ -598,8 +726,20 @@ void bind_style_context_release(struct bind_window *window);
 void bind_environment_release(struct bind_window *window);
 void bind_environment_trace(struct vm_heap *heap, struct bind_window *window);
 void bind_environment_disconnect(struct bind_window *window);
-int bind_environment_checkpoint(struct bind_window *window, int *queued);
-int bind_environment_attribute_mutation(struct dom_document *document, struct dom_element *element, struct vm_string *name, struct vm_string *old_value);
+int bind_observer_job(struct vm_realm *realm, vm_value callback, vm_value observer, vm_value argument);
+
+/* The registered observer lists, the records and their delivery (mutation.c). */
+void bind_mutation_trace(struct vm_heap *heap, struct bind_window *window);
+void bind_mutation_disconnect(struct bind_window *window);
+void bind_mutation_release(struct bind_window *window);
+int bind_mutation_checkpoint(struct bind_window *window, int *queued);
+int bind_mutation_attribute(struct dom_document *document, struct dom_element *element, struct vm_string *name, int ns, struct vm_string *namespace_uri, struct vm_string *old_value);
+int bind_character_data_replace(struct dom_node *node, size_t offset, size_t count, const uint16_t *units, size_t length);
+int bind_mutation_character_interest(struct dom_node *node);
+int bind_mutation_character_data(struct dom_document *document, struct dom_node *node, struct vm_string *old_value);
+int bind_mutation_children(struct bind_window *window, struct dom_node *parent, struct dom_node *const *added, size_t added_count, struct dom_node *const *removed, size_t removed_count, struct dom_node *previous, struct dom_node *next);
+int bind_environment_attribute_mutation(struct dom_document *document, struct dom_element *element, struct vm_string *name, int ns, struct vm_string *namespace_uri, struct vm_string *old_value);
+int bind_environment_character_mutation(struct dom_document *document, struct dom_node *node, struct vm_string *old_value);
 int bind_empty_node_list(struct bind_window *window, vm_value *result);
 int bind_environment_children_mutation(struct bind_window *window, struct dom_node *parent, struct dom_node *const *added, size_t added_count, struct dom_node *const *removed, size_t removed_count, struct dom_node *previous, struct dom_node *next);
 int bind_environment_child_mutation(struct bind_window *window, struct dom_node *parent, struct dom_node *added, struct dom_node *removed);
@@ -631,6 +771,7 @@ int bind_computed_element(vm_value value, struct dom_element **element);
 int bind_computed_value(struct vm_realm *realm, struct dom_element *element, const struct vm_string *name, vm_value *result);
 size_t bind_computed_count(void);
 const char *bind_computed_name(size_t index);
+const char *bind_computed_fallback_name(size_t index);
 int bind_style(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_style_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
@@ -640,6 +781,14 @@ int bind_query_selector_all(struct vm_realm *realm, vm_value this_value, const v
 int bind_matches(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_closest(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_class_list(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_sandbox_list_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_sandbox_list_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_link_rel_list_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_link_rel_list_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_anchor_rel_list_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_anchor_rel_list_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_output_for_list_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_output_for_list_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_dataset(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_split_classes(struct vm_realm *realm, const struct vm_string *classes, struct vm_object *names);
 
@@ -686,7 +835,9 @@ int bind_string(struct vm_realm *realm, const char *ascii, vm_value *value);
 int bind_install_prelude(struct bind_window *window);
 void bind_requests_release(struct bind_window *window);
 void bind_requests_cancel(struct bind_window *window);
-int bind_follow_hyperlink(struct bind_window *window, struct dom_element *element);
+int bind_follow_hyperlink(struct bind_window *window, struct dom_element *element, int user);
+int bind_viewport_steps_pending(const struct bind_window *window);
+int bind_viewport_steps(struct bind_window *window);
 int bind_animation_sync(struct bind_window *window, int op, struct dom_element *element, const struct vm_string *name, double delay, double duration, double iterations);
 int bind_units(struct vm_realm *realm, const uint16_t *units, size_t length, vm_value *value);
 int bind_to_string(struct vm_realm *realm, vm_value value, struct vm_string **string);
@@ -701,12 +852,29 @@ int bind_create_tree_walker(struct vm_realm *realm, vm_value this_value, const v
 
 /* Script-created documents share checked namespace creation and binding snapshots. */
 int bind_create_element_ns(struct vm_realm *realm, struct dom_document *document, struct vm_string *uri, struct vm_string *qualified, struct dom_element **created);
+int bind_validate_and_extract(struct vm_realm *realm, struct vm_string *uri, struct vm_string *qualified, int attribute, struct vm_string **prefix, struct vm_string **local);
+
+/* Attr, NamedNodeMap and the Element methods that take or give attributes (attr.c). */
+int bind_named_node_map(struct vm_realm *realm, struct dom_element *element, vm_value *result);
+int bind_attribute_qualified(struct vm_realm *realm, const struct dom_attribute *attribute, struct vm_string **qualified);
+int bind_attribute_local_name_valid(const struct vm_string *name);
+int bind_get_attribute_node(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_get_attribute_node_ns(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_set_attribute_node(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_remove_attribute_node(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_set_attribute_ns(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_remove_attribute_ns(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+
+/* A legacy platform object's indices and names (collection.c). */
+int bind_legacy_index_key(vm_value key, uint32_t *index);
+int bind_legacy_name_visible(struct vm_object *object, vm_value key);
 int bind_document_implementation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* Nodes (node.c). */
 int bind_wrap(struct bind_window *window, struct dom_node *node, vm_value *value);
 int bind_wrap_or_null(struct bind_window *window, struct dom_node *node, vm_value *value);
 struct dom_node *bind_node_of(vm_value value);
+int bind_interface_prototype(struct bind_window *window, struct dom_document *document, int index, struct vm_object **prototype);
 int bind_this_node(struct vm_realm *realm, vm_value this_value, struct dom_node **node);
 int bind_argument_node(struct vm_realm *realm, vm_value value, struct dom_node **node);
 int bind_text_content(const struct dom_node *node, struct wb_units *units);
@@ -715,11 +883,14 @@ int bind_validate_insert(struct vm_realm *realm, struct dom_node *parent, struct
 int bind_split_text(struct vm_realm *realm, struct dom_node *node, uint32_t offset, struct dom_node **created);
 int bind_clone_node(struct vm_realm *realm, struct dom_node *source, int deep, struct dom_node **created);
 int bind_insert(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node, struct dom_node *reference);
+int bind_adopt_with_removal(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node);
 int bind_array_create(struct vm_realm *realm, struct vm_object **array);
 /* Adds the media natives (mediaState, mediaCall, ...) to the object the prelude is given (media.c). */
 int bind_media_natives(struct vm_realm *realm, struct vm_object *natives);
 /* Adds the Media Source Extensions natives (mseAttach, mseAppend, ...) to the object the prelude is given (mse.c). */
 int bind_mse_natives(struct vm_realm *realm, struct vm_object *natives);
+/* Adds the native that tells the prelude what navigator.userAgentData is made of (environment.c). */
+int bind_navigator_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_array_push_node(struct bind_window *window, struct vm_object *array, struct dom_node *node);
 int bind_throw_dom(struct vm_realm *realm, const char *name, const char *message);
 struct dom_node *bind_following(const struct dom_node *node, const struct dom_node *root);
@@ -747,7 +918,6 @@ struct bind_event *bind_event_of(vm_value value);
 int bind_event_create(struct bind_window *window, int interface, struct vm_string *type, vm_value *value, struct bind_event **event);
 int bind_submit_event(struct bind_window *window, struct dom_element *form, struct dom_element *submitter, int *canceled);
 int bind_click(struct bind_window *window, struct dom_element *element);
-int bind_click_follow(struct bind_window *window, struct dom_element *element);
 int bind_dispatch(struct bind_window *window, vm_value target, vm_value event_value, int *canceled);
 int bind_event_prepare(struct bind_window *window, struct dom_node *target, int interface, const char *type, unsigned flags, vm_value *event_value, vm_value *target_value, struct bind_event **event);
 int bind_event_construct(struct vm_realm *realm, int interface, const vm_value *args, unsigned count, vm_value *result, struct bind_event **event);

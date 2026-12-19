@@ -32,7 +32,6 @@ struct mixin_node_snapshot {
 
 static int mixin_snapshot_capture(struct dom_node *node, int children, struct mixin_node_snapshot *snapshot);
 static void mixin_snapshot_release(struct mixin_node_snapshot *snapshot);
-static int mixin_adopt_replacement(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node);
 static int mixin_move_replacement(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node);
 static int mixin_insert_values(struct vm_realm *realm, struct dom_node *parent, const vm_value *args, unsigned count, struct dom_node *reference);
 static int mixin_element_link(struct vm_realm *realm, struct dom_node *node, vm_value *result);
@@ -926,9 +925,9 @@ mixin_snapshot_release(
 	return;
 }
 
-/* Adopts a replacement node and records its original parent removal before target replacement. */
-static int
-mixin_adopt_replacement(
+/* Adopts a node into the parent's Document and records the removal from its original parent, ahead of any record for the later insertion. */
+int
+bind_adopt_with_removal(
 	struct vm_realm *realm,
 	struct dom_node *parent,
 	struct dom_node *node)
@@ -1039,7 +1038,7 @@ mixin_move_replacement(
 		window = parent->document->view;
 
 	/* Adoption records the node's own source-parent removal before insertion. */
-	status = mixin_adopt_replacement(realm, parent, node);
+	status = bind_adopt_with_removal(realm, parent, node);
 	if (status != 0)
 		return status;
 

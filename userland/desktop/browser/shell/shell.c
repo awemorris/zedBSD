@@ -36,6 +36,7 @@
  */
 
 #include "shell/internal.h"
+#include "shell/location.h"
 #include "../../picture/png-write.h"
 #include "../../libbrowser/base/os-error.h"
 
@@ -50,9 +51,6 @@
 
 /* How long a frame the window cannot take yet waits before it is shown again, in milliseconds. */
 #define SHELL_RETRY_MS		8
-
-/* The longest location typed into the URL's field that is opened (a longer one is cut). */
-#define SHELL_LOCATION_MAX	4096U
 
 /* The evdev codes of the keys of the shell's own shortcuts. */
 #define SHELL_KEY_Q		16U
@@ -121,7 +119,8 @@
  * keeps it (NULL until it is shown), owned until the view is gone, while
  * failure_wanted says it was asked for and is not shown yet, and
  * failure_location the start page it stands for: while the page is shown
- * the titlebar shows that location, and reload tries it again.
+ * the titlebar shows that location, and reload tries it again.  search is
+ * the URL a search for typed words begins with (the options').
  *
  * instance is the engine's instance the view belongs to, which keeps the
  * cookies and localStorage in the user's data directory (shell_instance;
@@ -152,6 +151,7 @@ struct shell_state {
 	uint32_t height;
 	int ready;
 	struct shell_render render;
+	struct shell_video video;
 	unsigned long frames_seen;
 	int cpu_waiting;
 	struct shell_latency latency;
@@ -168,6 +168,7 @@ struct shell_state {
 	char load_failure[SHELL_FAILURE_MAX];
 	char loading[SHELL_LOCATION_MAX + 1U];
 	const char *start;
+	const char *search;
 	int started;
 	char *failure_page;
 	int failure_wanted;
@@ -209,7 +210,6 @@ static int shell_surface_open(struct shell_state *state, const struct shell_opti
 static int shell_window_up(struct shell_state *state, const struct shell_options *options, unsigned present);
 static int shell_surface_resize(struct shell_state *state);
 static void shell_resize_live(void *data, uint32_t width, uint32_t height);
-static int shell_path_is_absolute(const char *typed);
 static int shell_render_up(struct shell_state *state);
 static int shell_frames(struct shell_state *state);
 static int shell_cpu_frame(struct shell_state *state);
@@ -273,6 +273,7 @@ shell_run(
 
 	/* Keeps the page the window opens on. */
 	state.start = options->start;
+	state.search = options->search;
 
 	/* The connection to the compositor: its application names the program's data directory. */
 	status = shell_window_connect(&state.window, options->display);
@@ -364,6 +365,10 @@ shell_run(
 		shell_release(&state);
 		return 1;
 	}
+
+	/* The video under the window, where the compositor can show one and the program was not told not to. */
+	if (!options->no_video_layer)
+		shell_video_open(&state.video, &state.window, state.view, state.use_cpu ? NULL : &state.present, &state.render, shell_wake, &state);
 
 	/* The page at the window's size, and the drawing thread that draws it. */
 	status = shell_resize_view(&state);
@@ -1005,68 +1010,30 @@ shell_follow(
 }
 
 /*
- * Tells whether a typed location is an absolute path: from the root
- * ("/usr/..."), a drive's ("C:\x" or "C:/x") or a network share's
- * ("\\host\x").  Both forms are paths on every system; nobody types a
- * URL of that shape.
- */
-static int
-shell_path_is_absolute(
-	const char *typed)
-{
-	/* From the root. */
-	if (typed[0] == '/')
-		return 1;
-
-	/* A network share: two separators. */
-	if (typed[0] == '\\' && (typed[1] == '\\' || typed[1] == '/'))
-		return 1;
-
-	/* A drive: a letter, a colon and a separator. */
-	if (isalpha((unsigned char)typed[0]) && typed[1] == ':' && (typed[2] == '\\' || typed[2] == '/'))
-		return 1;
-
-	/* Anything else is resolved against the page. */
-	return 0;
-}
-
-/*
- * Opens what was typed into the URL's field (BUG-240): an absolute path
- * (shell_path_is_absolute) is a local file whatever page is shown, so it
- * opens as file://; anything else is resolved against the page as before.
+ * Opens what was typed into the URL's field, or handed over by a later
+ * start.  What it means is shell_location_typed's: a host name is a site, an
+ * absolute path a local file, a URL as it is and anything else a search, so
+ * that the page shown does not make a link of it; the location opened is
+ * always absolute.  Nothing typed opens nothing and leaves the field's text.
  */
 static void
 shell_follow_typed(
 	struct shell_state *state,
 	const char *typed)
 {
-	static char location[sizeof("file://") + SHELL_LOCATION_MAX + 1U];
-	size_t index;
-	int written;
+	char location[SHELL_LOCATION_OUT_MAX];
+	enum shell_typed_kind kind;
+	int error;
 
-	/* Anything but an absolute path: as typed. */
-	if (!shell_path_is_absolute(typed)) {
-		shell_follow(state, typed);
+	/* What was typed, as an absolute location. */
+	error = shell_location_typed(typed, state->search, location, sizeof(location), &kind);
+	if (error != 0) {
+		printf("ZBROWSER ERROR location typed=%s error=%s\n", typed, wb_os_error_text(error));
+		fflush(stdout);
 		return;
 	}
-
-	/* An absolute path: a local file, not a path of the page's site.  A drive's path is /C:/x with its separators turned, a network share's is //host/x. */
-	if (typed[0] == '/') {
-		written = snprintf(location, sizeof(location), "file://%s", typed);
-	} else if (typed[0] == '\\') {
-		written = snprintf(location, sizeof(location), "file:%s", typed);
-	} else {
-		written = snprintf(location, sizeof(location), "file:///%s", typed);
-	}
-	if (written < 0)
-		location[0] = '\0';
-	if (typed[0] != '/') {
-		for (index = 0; location[index] != '\0'; index++) {
-			if (location[index] == '\\')
-				location[index] = '/';
-		}
-	}
-	printf("ZBROWSER location typed=path url=%s\n", location);
+	printf("ZBROWSER location typed=%s url=%s\n", shell_location_kind_name(kind), location);
+	fflush(stdout);
 	shell_follow(state, location);
 }
 
@@ -1140,6 +1107,10 @@ shell_frames(
 		status = shell_cpu_frame(state);
 		if (status != 0)
 			return status;
+
+		/* The video's pictures that came since, shown under the window; a layer that waits for its hole asks for the frame to be drawn again. */
+		if (shell_video_cpu_step(&state->video))
+			shell_render_redraw(&state->render);
 		return 0;
 	}
 
@@ -1162,7 +1133,7 @@ static int
 shell_cpu_frame(
 	struct shell_state *state)
 {
-	const struct shell_cpu_frame *frame;
+	struct shell_cpu_frame *frame;
 	int dropped;
 	int fresh;
 	int error;
@@ -1175,7 +1146,7 @@ shell_cpu_frame(
 		return 0;
 
 	/* Shown; an old size's is dropped (the drawing thread draws the new size). */
-	error = shell_cpu_show(&state->cpu, &state->window, frame, &dropped);
+	error = shell_cpu_show(&state->cpu, &state->window, &state->video, frame, &dropped);
 	if (error == EAGAIN || error == EBUSY)
 		return 2;
 	state->cpu_waiting = 0;
@@ -1244,7 +1215,7 @@ shell_surface_open(
 
 	/* The Vulkan presenter in the window. */
 	if (!options->no_gpu) {
-		result = shell_present_open(&state->present, &state->window, state->view);
+		result = shell_present_open(&state->present, &state->window, state->view, !options->no_video_layer);
 		if (result == VK_SUCCESS) {
 			state->width = state->present.extent.width;
 			state->height = state->present.extent.height;
@@ -1459,6 +1430,11 @@ shell_release(
 	shell_render_stop(&state->render, &state->window);
 	state->window.render = NULL;
 	shell_prompt_close(&state->prompt);
+
+	/* The pictures of the video the CPU's frames still hold, and the window's video, before the presenter and the window it is shown in. */
+	shell_render_video_release(&state->render);
+	state->window.video = NULL;
+	shell_video_close(&state->video);
 
 	/* The presenter before the window whose surface it draws. */
 	shell_present_close(&state->present, state->view);
@@ -1736,7 +1712,7 @@ shell_touch_round(
 	if (error != 0)
 		largest_y = 0.0;
 	shell_touch_layout(&state->touch, state->page_number, browser_view_scroll_y(state->view), largest_y,
-	    (double)state->height);
+	    (double)state->height, browser_view_scroll_pending(state->view));
 
 	/* The fingers' events. */
 	for (index = 0; index < state->window.touch_count; index++)

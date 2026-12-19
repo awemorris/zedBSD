@@ -46,6 +46,7 @@ static int node_before(const struct dom_node *first, const struct dom_node *seco
 static int node_clone(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int node_link(struct vm_realm *realm, vm_value this_value, struct dom_node *linked, vm_value *result);
 static int node_prototype_index(const struct dom_node *node);
+static int node_attr_value_set(struct vm_realm *realm, struct dom_node *node, vm_value value);
 
 /*
  * The attributes of Node.  The table is constant for the life of the
@@ -116,6 +117,50 @@ const struct bind_interface bind_node_interface = {
 };
 
 /*
+ * Finds the prototype of an interface for the objects a document's nodes make:
+ * the document's own snapshot when it has one, else its window's.
+ */
+int
+bind_interface_prototype(
+	struct bind_window *window,
+	struct dom_document *document,
+	int index,
+	struct vm_object **prototype)
+{
+	vm_value snapshot;
+	int status;
+
+	/* A borrowed method still creates objects in the Document's owning realm. */
+	if (document->view != NULL)
+		window = document->view;
+
+	/* XML factory nodes use a traced snapshot even through another realm's method. */
+	if (document->binding_prototypes != NULL) {
+		status = vm_object_get(document->binding_prototypes, vm_value_int32(index), &snapshot);
+		if (status != 0)
+			return status;
+
+		/* Only the private snapshot's object entries can supply a native prototype. */
+		if (snapshot == VM_VALUE_UNDEFINED)
+			return EINVAL;
+
+		/* The retained owning snapshot supplies this exact native interface prototype. */
+		*prototype = (struct vm_object *)vm_value_as_cell(snapshot);
+		return 0;
+	}
+
+	/* Ordinary parser nodes still require their existing live binding owner. */
+	if (window == NULL)
+		return EINVAL;
+
+	/* Ordinary owning Windows expose the same interface table identities. */
+	*prototype = window->prototypes[index];
+
+	/* Succeeded: the prototype is found. */
+	return 0;
+}
+
+/*
  * Reports the script's object for a node, making it the first time.
  */
 int
@@ -128,7 +173,6 @@ bind_wrap(
 	struct vm_object *prototype;
 	struct vm_heap *heap;
 	struct vm_cell *node_root;
-	vm_value snapshot;
 	int status;
 	int index;
 
@@ -145,38 +189,12 @@ bind_wrap(
 	if (status != 0)
 		return status;
 
-	/* A borrowed method still creates wrappers in the Document's owning realm. */
-	if (node->document->view != NULL)
-		window = node->document->view;
-
 	/* The object, with the prototype of the node's most specific interface. */
 	index = node_prototype_index(node);
-
-	/* XML factory nodes use a traced snapshot even through another realm's method. */
-	if (node->document->binding_prototypes != NULL) {
-		status = vm_object_get(node->document->binding_prototypes, vm_value_int32(index), &snapshot);
-		if (status != 0) {
-			vm_heap_remove_root(heap, &node_root);
-			return status;
-		}
-
-		/* Only the private snapshot's object entries can supply a native prototype. */
-		if (snapshot == VM_VALUE_UNDEFINED) {
-			vm_heap_remove_root(heap, &node_root);
-			return EINVAL;
-		}
-
-		/* The retained owning snapshot supplies this exact native interface prototype. */
-		prototype = (struct vm_object *)vm_value_as_cell(snapshot);
-	} else {
-		/* Ordinary parser nodes still require their existing live binding owner. */
-		if (window == NULL) {
-			vm_heap_remove_root(heap, &node_root);
-			return EINVAL;
-		}
-
-		/* Ordinary owning Windows expose the same interface table identities. */
-		prototype = window->prototypes[index];
+	status = bind_interface_prototype(window, node->document, index, &prototype);
+	if (status != 0) {
+		vm_heap_remove_root(heap, &node_root);
+		return status;
 	}
 
 	/* Allocates in the shared owning heap without a raw Window lifetime dependency. */
@@ -362,8 +380,8 @@ bind_insert(
 	if (reference == node)
 		reference = node->next;
 
-	/* Checked adoption preserves original removal notifications and updates all current owners first. */
-	status = dom_adopt(parent->document, node);
+	/* Checked adoption preserves original removal notifications and updates all current owners first; moving a node records its removal from the old parent. */
+	status = bind_adopt_with_removal(realm, parent, node);
 	if (status != 0)
 		return status;
 
@@ -544,6 +562,7 @@ node_name_get(
 	vm_value *result)
 {
 	struct dom_node *node;
+	struct vm_string *qualified;
 	const char *name;
 	vm_value key;
 	int status;
@@ -568,6 +587,15 @@ node_name_get(
 	/* A DOCTYPE's is its name. */
 	if (node->type == DOM_DOCUMENT_TYPE) {
 		*result = vm_value_cell(((struct dom_doctype *)node)->name);
+		return 0;
+	}
+
+	/* An Attr's is its qualified name. */
+	if (node->type == DOM_ATTRIBUTE) {
+		status = bind_attribute_qualified(realm, dom_attr_record((struct dom_attr *)node), &qualified);
+		if (status != 0)
+			return status;
+		*result = vm_value_cell(qualified);
 		return 0;
 	}
 
@@ -619,6 +647,12 @@ node_value_get(
 	if (status != 0)
 		return status;
 
+	/* An Attr's value is its attribute's. */
+	if (node->type == DOM_ATTRIBUTE) {
+		*result = vm_value_cell(dom_attr_record((struct dom_attr *)node)->value);
+		return 0;
+	}
+
 	/* Only character data has a value. */
 	if (node->type != DOM_TEXT &&
 	    node->type != DOM_CDATA_SECTION &&
@@ -659,6 +693,12 @@ node_value_set(
 	if (status != 0)
 		return status;
 
+	/* An Attr's value is its attribute's (null is the empty string). */
+	if (node->type == DOM_ATTRIBUTE) {
+		status = node_attr_value_set(realm, node, js_argument(args, count, 0));
+		return status;
+	}
+
 	/* Only character data has a value to set. */
 	if (node->type != DOM_TEXT &&
 	    node->type != DOM_CDATA_SECTION &&
@@ -679,8 +719,8 @@ node_value_set(
 		}
 	}
 
-	/* The node takes it. */
-	status = dom_text_set(node, units.data, units.length);
+	/* The node takes it, and its observers hear of it. */
+	status = bind_character_data_replace(node, 0, ((struct dom_character_data *)node)->data.length, units.data, units.length);
 	wb_units_release(&units);
 	if (status != 0)
 		return status;
@@ -710,11 +750,12 @@ node_text_content_get(
 	if (status != 0)
 		return status;
 
-	/* Character data reports its data, as nodeValue does. */
+	/* Character data and an Attr report their data, as nodeValue does. */
 	if (node->type == DOM_TEXT ||
 	    node->type == DOM_CDATA_SECTION ||
 	    node->type == DOM_PROCESSING_INSTRUCTION ||
-	    node->type == DOM_COMMENT) {
+	    node->type == DOM_COMMENT ||
+	    node->type == DOM_ATTRIBUTE) {
 		status = node_value_get(realm, this_value, args, count, result);
 		return status;
 	}
@@ -763,11 +804,12 @@ node_text_content_set(
 		return status;
 	window = bind_window_of(realm);
 
-	/* Character data sets its data, as nodeValue does. */
+	/* Character data and an Attr set their data, as nodeValue does. */
 	if (node->type == DOM_TEXT ||
 	    node->type == DOM_CDATA_SECTION ||
 	    node->type == DOM_PROCESSING_INSTRUCTION ||
-	    node->type == DOM_COMMENT) {
+	    node->type == DOM_COMMENT ||
+	    node->type == DOM_ATTRIBUTE) {
 		status = node_value_set(realm, this_value, args, count, result);
 		return status;
 	}
@@ -1533,6 +1575,38 @@ node_link(
 	return 0;
 }
 
+/* Gives an Attr a new value; null is the empty string. */
+static int
+node_attr_value_set(
+	struct vm_realm *realm,
+	struct dom_node *node,
+	vm_value value)
+{
+	struct vm_string *string;
+	vm_value empty;
+	int status;
+
+	/* The value as a string. */
+	if (value == VM_VALUE_NULL) {
+		status = bind_string(realm, "", &empty);
+		if (status != 0)
+			return status;
+		string = (struct vm_string *)vm_value_as_cell(empty);
+	} else {
+		status = bind_to_string(realm, value, &string);
+		if (status != 0)
+			return status;
+	}
+
+	/* The Attr (and the element it is on) takes it. */
+	status = dom_attr_set_value((struct dom_attr *)node, string);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the value is set. */
+	return 0;
+}
+
 /* Reports the interface whose prototype a node's object gets. */
 static int
 node_prototype_index(
@@ -1676,9 +1750,9 @@ node_prototype_index(
 			return form;
 		}
 
-		/* All other HTML elements retain the ordinary HTMLElement interface. */
+		/* All other HTML elements get the interface their tag names (HTMLElement for most semantic tags). */
 		if (element->ns == DOM_NS_HTML)
-			return BIND_HTML_ELEMENT;
+			return bind_html_interface_of(element);
 		return BIND_ELEMENT;
 	case DOM_TEXT:
 		return BIND_TEXT;
@@ -1693,10 +1767,12 @@ node_prototype_index(
 		if (node->document->content != DOM_CONTENT_HTML)
 			return BIND_XML_DOCUMENT;
 
-		/* Parser-created HTML documents retain their existing interface. */
-		return BIND_DOCUMENT;
+		/* HTML documents are HTMLDocument objects. */
+		return BIND_HTML_DOCUMENT;
 	case DOM_DOCUMENT_TYPE:
 		return BIND_DOCUMENT_TYPE;
+	case DOM_ATTRIBUTE:
+		return BIND_ATTR;
 	default:
 		break;
 	}

@@ -2,7 +2,7 @@
 .SH NAME
 browser \- Web browser of the desktop
 .SH SYNOPSIS
-\fBbrowser\fR [\fB\-\-display=\fR\fIname\fR] [\fB\-\-width=\fR\fIn\fR] [\fB\-\-height=\fR\fIn\fR] [\fB\-\-ca\-file=\fR\fIpem\fR] [\fB\-\-no\-gpu\fR] [\fIurl\fR]
+\fBbrowser\fR [\fB\-\-display=\fR\fIname\fR] [\fB\-\-width=\fR\fIn\fR] [\fB\-\-height=\fR\fIn\fR] [\fB\-\-ca\-file=\fR\fIpem\fR] [\fB\-\-no\-gpu\fR] [\fB\-\-no\-video\-layer\fR] [\fIurl\fR]
 .br
 \fBbrowser\fR \fB\-\-dump=dom\fR | \fBstyle\fR | \fBlayout\fR | \fBpaint\fR [\fIoptions\fR] \fIfile\fR
 .br
@@ -14,7 +14,7 @@ browser \- Web browser of the desktop
 .br
 \fBbrowser\fR \fB\-\-version\fR | \fB\-\-help\fR
 .SH DESCRIPTION
-The first form opens a window of the desktop on \fIurl\fR, or on the home page \fBhttps://www.google.com/\fR if none is given. The engine (HTML, CSS, JavaScript and the network) is the library \fBlibbrowser\fR, which the program uses through its API; the window is a shell with a title bar and location. The page's scripts run and its animation frames are drawn with the GPU, or on the CPU with \fB\-\-no\-gpu\fR (also when Vulkan cannot show the window). The window keeps its own shortcuts, which the page never sees: \fBCtrl+L\fR edits the location, and \fBCtrl+W\fR and \fBCtrl+Q\fR close the window. The page's data (such as \fBlocalStorage\fR) is kept in \fB$XDG_DATA_HOME/keiland/browser\fR (\fB~/.local/share/keiland/browser\fR).
+The first form opens a window of the desktop on \fIurl\fR, or on the home page \fBhttps://www.google.com/\fR if none is given. The engine (HTML, CSS, JavaScript and the network) is the library \fBlibbrowser\fR, which the program uses through its API; the window is a shell with a title bar and location. The page's scripts run and its animation frames are drawn with the GPU, or on the CPU with \fB\-\-no\-gpu\fR (also when Vulkan cannot show the window). The window keeps its own shortcuts, which the page never sees: \fBCtrl+L\fR edits the location, and \fBCtrl+W\fR and \fBCtrl+Q\fR close the window. What is typed into the location is taken for a path of a file (when it is absolute), a URL (when it has a scheme), a host name or address (\fByoutube.com\fR opens \fBhttps://youtube.com/\fR; \fBlocalhost:8080\fR and addresses use \fBhttp://\fR) or else words to search for; a file name such as \fBindex.html\fR is taken for a host name, so a relative file is typed with its path. The page's data (such as \fBlocalStorage\fR) is kept in \fB$XDG_DATA_HOME/keiland/browser\fR (\fB~/.local/share/keiland/browser\fR).
 .PP
 The other forms do not open a window; they are for the development and the tests of the engine. They load \fIfile\fR (or a URL) through a view as the window does, run its scripts, run its timers on a virtual clock for 5000 milliseconds, and then dump or draw the result: \fB\-\-dump=\fR writes the DOM, the style, the layout or the paint tree; \fB\-\-run\fR runs the page and writes its console to standard output (the other modes write it to standard error); \fB\-\-render\fR draws the page with the CPU, and \fB\-\-render\-gpu\fR with the GPU, into the PPM file of \fB\-\-output=\fR; \fB\-\-dump=ast\fR, \fB\-\-dump=code\fR and \fB\-\-js\fR take a JavaScript file and write its syntax tree, its bytecode, or run it. Each reports failure with a nonzero exit status and one line on standard error.
 .SH OPTIONS
@@ -30,6 +30,9 @@ Trust the certificate authorities of this PEM file as well as the system's, for 
 .TP
 \fB\-\-no\-gpu\fR
 Draw the window with the CPU.
+.TP
+\fB\-\-no\-video\-layer\fR
+Keep a video in the page's frame, and never show it under the window where the desktop could.
 .TP
 \fB\-\-font=\fR\fIpath\fR, \fB\-\-mono\-font=\fR\fIpath\fR, \fB\-\-fallback\-font=\fR\fIpath\fR
 The fonts of the headless modes.
@@ -64,6 +67,9 @@ If set and not empty, the window writes the counters of the view to standard out
 .TP
 \fBBROWSER_AUTOPILOT\fR
 The path of a file of commands that the window carries out as input to the page, one command a line, after it has opened (a line beginning with \fB#\fR is a comment): \fBsettle\fR \fIms\fR, \fBmove\fR, \fBdown\fR, \fBup\fR, \fBclick\fR, \fBdblclick\fR, \fBrclick\fR \fItarget\fR, \fBdrag\fR \fItarget target\fR, \fBwheel\fR \fItarget dx dy\fR, \fBkey\fR \fIname\fR, \fBtype\fR \fItext\fR, \fBtab\fR, \fBleave\fR, \fBload\fR \fIurl\fR, \fBwait\-load\fR \fIms\fR, \fBmark\fR \fIname\fR, \fBstats\fR, \fBinteractive\fR \fItarget ms\fR and \fBquit\fR. A target is \fIx\fR,\fIy\fR in the view, or \fB#\fR\fIid\fR of an element the page reported with a console line \fB@@RECT\fR \fIid x y w h\fR. Each command is written as \fBZBROWSER AUTOPILOT >>\fR before it runs.
+.TP
+\fBBROWSER_FAIL_SWAPCHAIN\fR
+A diagnostic for the test of a window whose swapchain cannot be made for lack of memory: \fIn\fR makes the \fIn\fRth creation of a swapchain (the first is the window's own, a resize makes the next) fail as if the device's memory ran out, and \fIn\fR:\fIk\fR makes \fIk\fR creations from the \fIn\fRth fail. The window then keeps its last frame, the page runs on, and the swapchain is tried again after 100 ms, then 200 ms and on up to 2 s apart.
 .SH FILES
 .TP
 ~/.local/share/keiland/browser

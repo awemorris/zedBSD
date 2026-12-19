@@ -18,6 +18,7 @@
  */
 
 #include "net/net.h"
+#include "base/browser-agent.h"
 #include "base/os-file.h"
 #include "base/os-system.h"
 #include "base/thread.h"
@@ -2095,6 +2096,6 @@ url_agent_make(
 	snprintf(
 		url_agent,
 		sizeof(url_agent),
-		"Mozilla/5.0 (%s) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36",
+		"Mozilla/5.0 (%s) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" WB_AGENT_FULL " Safari/537.36",
 		system);
 }

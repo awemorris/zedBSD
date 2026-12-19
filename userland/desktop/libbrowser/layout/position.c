@@ -57,11 +57,17 @@ struct position_block {
 struct position_entry {
 	const struct layout_box *box;
 	int z;
+	/* Whether the box makes a stacking context of its own (an integer z-index). */
+	int context;
+	/* The depth to search the box's descendants at. */
+	int depth;
 };
 
 static int position_walk(struct layout_tree *tree, struct layout_box *box, const struct position_block *containing, const struct position_block *viewport, int depth);
 static int position_place(struct layout_tree *tree, struct layout_box *box, const struct position_block *containing);
 static int position_place_once(struct layout_tree *tree, struct layout_box *box, const struct position_block *containing);
+static int position_height_limit(const struct css_length *limit, layout_unit area_height, layout_unit frame, layout_unit *bound);
+static void position_content_width(struct css_length *length, layout_unit area_width, layout_unit frame);
 static int position_place_fallbacks(struct layout_tree *tree, struct layout_box *box, const struct position_block *containing);
 static void position_restore(struct layout_box *box, const struct layout_box *saved);
 static int position_fits(const struct layout_box *box, const struct position_block *containing);
@@ -75,7 +81,8 @@ static void position_padding_box(const struct layout_box *box, struct position_b
 static int position_offset(const struct css_length *length, layout_unit size, layout_unit *value);
 static layout_unit position_frame(const struct layout_box *box);
 static layout_unit position_outer_height(const struct layout_box *box);
-static int position_collect(const struct layout_box *box, struct wb_vector *entries, int depth, int constrained, int outer_z);
+static int position_collect(const struct layout_box *box, struct wb_vector *entries, int depth);
+static int position_emit(const struct layout_box *root, int depth, struct wb_vector *boxes, size_t *flow_index);
 static layout_unit position_inline_floats(const struct layout_box *box, int depth);
 static void position_min_content_sizes(const struct layout_box *box, struct css_length *sizes);
 static int position_min_content_kept(const struct layout_tree *tree, const struct layout_box *box);
@@ -165,6 +172,26 @@ layout_stacking_order(
 	struct wb_vector *boxes,
 	size_t *flow_index)
 {
+	/* The root's own stacking context. */
+	*flow_index = 0;
+	if (tree->root == NULL)
+		return 0;
+	return position_emit(tree->root, 0, boxes, flow_index);
+}
+
+/*
+ * Lists the positioned boxes of one stacking context in painting order:
+ * sorted by z-index (stably, so tree order among equals), and each box
+ * that makes a context of its own is followed by what that context holds.
+ * flow_index is set only for the root's context.
+ */
+static int
+position_emit(
+	const struct layout_box *root,
+	int depth,
+	struct wb_vector *boxes,
+	size_t *flow_index)
+{
 	struct wb_vector entries;
 	struct position_entry *entry;
 	struct position_entry moved;
@@ -172,12 +199,9 @@ layout_stacking_order(
 	size_t place;
 	int error;
 
-	/* The positioned boxes in tree order. */
-	*flow_index = 0;
+	/* The positioned boxes of the context in tree order. */
 	wb_vector_init(&entries, sizeof(struct position_entry));
-	error = 0;
-	if (tree->root != NULL)
-		error = position_collect(tree->root, &entries, 0, 0, 0);
+	error = position_collect(root, &entries, depth);
 	if (error != 0) {
 		wb_vector_release(&entries);
 		return error;
@@ -198,16 +222,20 @@ layout_stacking_order(
 		*(struct position_entry *)wb_vector_at(&entries, place) = moved;
 	}
 
-	/* The boxes in that order; the normal flow goes after the negative ones. */
+	/* The boxes in that order, each context's own boxes after its root. */
 	for (index = 0; index < entries.count; index++) {
 		entry = wb_vector_at(&entries, index);
-		if (entry->z < 0)
-			*flow_index = index + 1U;
 		error = wb_vector_push(boxes, &entry->box);
+		if (error == 0 && entry->context)
+			error = position_emit(entry->box, entry->depth, boxes, NULL);
 		if (error != 0) {
 			wb_vector_release(&entries);
 			return error;
 		}
+
+		/* The normal flow goes after the negative ones (and what they hold). */
+		if (flow_index != NULL && entry->z < 0)
+			*flow_index = boxes->count;
 	}
 
 	/* Succeeded: the order is listed. */
@@ -757,6 +785,32 @@ layout_content_width(
 		}
 
 		/*
+		 * A measured content width is clamped by the child's own pixel
+		 * max-width and min-width (min-width wins), as the width the box
+		 * will take is: its contribution is its content width limited that way.
+		 */
+		if (child->style->width.unit == CSS_UNIT_AUTO || child->style->width.unit == CSS_UNIT_PERCENT) {
+			layout_unit limit;
+
+			if (child->style->max_width.unit == CSS_UNIT_PX) {
+				limit = layout_from_px(child->style->max_width.value);
+				if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
+					limit -= position_frame(child);
+				if (limit < 0)
+					limit = 0;
+				if (width > limit)
+					width = limit;
+			}
+			if (child->style->min_width.unit == CSS_UNIT_PX) {
+				limit = layout_from_px(child->style->min_width.value);
+				if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
+					limit -= position_frame(child);
+				if (width < limit)
+					width = limit;
+			}
+		}
+
+		/*
 		 * The child's margins, borders and paddings go around it.  An auto
 		 * margin contributes zero to an intrinsic size; its resolved value
 		 * only places the child in the deliberately very wide measuring box.
@@ -1217,6 +1271,58 @@ position_fits(
 	return left >= box->imcb[0] && top >= box->imcb[2] && right <= box->imcb[1] && bottom <= box->imcb[3];
 }
 
+/*
+ * Reads a min-height or max-height (pixels, or a percentage of the containing block's height) as the least or most
+ * content height it allows; the frame is what a border-box limit includes.  Returns 0 for a limit that is not set.
+ */
+static int
+position_height_limit(
+	const struct css_length *limit,
+	layout_unit area_height,
+	layout_unit frame,
+	layout_unit *bound)
+{
+	/* Pixels, or a percentage with its pixels. */
+	if (limit->unit == CSS_UNIT_PX)
+		*bound = layout_from_px(limit->value);
+	else if (limit->unit == CSS_UNIT_PERCENT)
+		*bound = (layout_unit)((float)area_height * limit->value / 100.0f) + layout_from_px(limit->offset);
+	else
+		return 0;
+
+	/* The content's share of it. */
+	*bound -= frame;
+	if (*bound < 0)
+		*bound = 0;
+	return 1;
+}
+
+/* Turns a border-box width (or its minimum or maximum) of pixels or a percentage into the content-box pixels it stands for. */
+static void
+position_content_width(
+	struct css_length *length,
+	layout_unit area_width,
+	layout_unit frame)
+{
+	layout_unit width;
+
+	/* Another unit is left as it is. */
+	if (length->unit != CSS_UNIT_PX && length->unit != CSS_UNIT_PERCENT)
+		return;
+
+	/* The border box's width less the frame, from zero up. */
+	if (length->unit == CSS_UNIT_PX)
+		width = layout_from_px(length->value);
+	else
+		width = (layout_unit)((float)area_width * length->value / 100.0f) + layout_from_px(length->offset);
+	width -= frame;
+	if (width < 0)
+		width = 0;
+	length->unit = CSS_UNIT_PX;
+	length->value = layout_to_px(width);
+	length->offset = 0;
+}
+
 /* Lays out and places one box out of the flow in its containing block. */
 static int
 position_place_once(
@@ -1244,10 +1350,14 @@ position_place_once(
 	struct css_length saved_style_height;
 	struct css_length saved_box_width;
 	struct css_length saved_box_min_width;
-	struct css_length saved_box_min_height;
+	struct css_length saved_box_max_width;
+	struct css_length saved_min_height;
+	struct css_length saved_max_height;
 	layout_unit frame_width;
 	layout_unit frame_height;
+	layout_unit bound;
 	int width_converted;
+	int height_converted;
 	int saved_sizing;
 	int saved_width_sizing;
 	struct css_length saved_width;
@@ -1392,45 +1502,60 @@ position_place_once(
 	tree->containing_height = area_height;
 	tree->containing_height_definite = 1;
 
-	/* A flex or grid container of an auto height between a top and a bottom lays its items out in that definite height. */
+	/*
+	 * A box of an auto height between a top and a bottom has a definite height, the room between them (less its
+	 * max-height and more its min-height), for the percentage heights of its children.
+	 */
 	saved_style_height = box->style->height;
+	saved_orthogonal_height = box->style->height;
 	saved_sizing = box->style->box_sizing;
+	saved_min_height = box->style->min_height;
+	saved_max_height = box->style->max_height;
 	width_converted = 0;
-	if (box->style->height.unit == CSS_UNIT_AUTO && has_top && has_bottom &&
-	    (box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX ||
-	    box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID)) {
+	height_converted = 0;
+	if (box->style->height.unit == CSS_UNIT_AUTO && has_top && has_bottom && !box->replaced &&
+	    !((box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) != (tree->logical_mode == CSS_WRITING_HORIZONTAL_TB) &&
+	    layout_logical_wanted(tree, box))) {
+		height_converted = 1;
 		layout_box_model(box, area_width);
-		height = area_height - top - bottom - box->margin[CSS_TOP] - box->margin[CSS_BOTTOM] -
-		    box->border[CSS_TOP] - box->padding[CSS_TOP] - box->padding[CSS_BOTTOM] - box->border[CSS_BOTTOM];
+		frame_width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+		frame_height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+		height = area_height - top - bottom - box->margin[CSS_TOP] - box->margin[CSS_BOTTOM] - frame_height;
+
+		/* The max-height lowers it, then the min-height raises it (which wins when they conflict). */
+		if (position_height_limit(&box->style->max_height, area_height, saved_sizing == CSS_BOX_SIZING_BORDER ? frame_height : 0, &bound) &&
+		    height > bound)
+			height = bound;
+		if (position_height_limit(&box->style->min_height, area_height, saved_sizing == CSS_BOX_SIZING_BORDER ? frame_height : 0, &bound) &&
+		    height < bound)
+			height = bound;
 		if (height < 0)
 			height = 0;
 		box->style->height.unit = CSS_UNIT_PX;
 		box->style->height.value = layout_to_px(height);
 		box->style->height.offset = 0;
 
+		/* The limits are applied: the layout sees none (as a flex item's measuring does). */
+		if (box->style->min_height.unit == CSS_UNIT_PX || box->style->min_height.unit == CSS_UNIT_PERCENT)
+			box->style->min_height.unit = CSS_UNIT_AUTO;
+		if (box->style->max_height.unit == CSS_UNIT_PX || box->style->max_height.unit == CSS_UNIT_PERCENT)
+			box->style->max_height.unit = CSS_UNIT_NONE;
+
 		/* The box now sizes its content: a border-box width is the content width less the frame. */
 		if (saved_sizing == CSS_BOX_SIZING_BORDER) {
-			frame_width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
-			frame_height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
 			saved_box_width = box->style->width;
 			saved_box_min_width = box->style->min_width;
-			saved_box_min_height = box->style->min_height;
+			saved_box_max_width = box->style->max_width;
 			width_converted = 1;
-			if (box->style->width.unit == CSS_UNIT_PX)
-				box->style->width.value -= layout_to_px(frame_width);
-			if (box->style->width.unit == CSS_UNIT_PX && box->style->width.value < 0)
-				box->style->width.value = 0;
-			if (box->style->min_width.unit == CSS_UNIT_PX)
-				box->style->min_width.value -= layout_to_px(frame_width);
-			if (box->style->min_height.unit == CSS_UNIT_PX)
-				box->style->min_height.value -= layout_to_px(frame_height);
+			position_content_width(&box->style->width, area_width, frame_width);
+			position_content_width(&box->style->min_width, area_width, frame_width);
+			position_content_width(&box->style->max_width, area_width, frame_width);
 		}
 		box->style->box_sizing = CSS_BOX_SIZING_CONTENT;
 	}
 
 	/* An orthogonal box between a left and a right (or a top and a bottom) fills the room with its block (inline) size. */
 	saved_width = width_converted ? saved_box_width : box->style->width;
-	saved_orthogonal_height = box->style->height;
 	saved_width_sizing = -1;
 	if (!box->replaced && (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) != (tree->logical_mode == CSS_WRITING_HORIZONTAL_TB) &&
 	    ((box->style->width.unit == CSS_UNIT_AUTO && has_left && has_right) ||
@@ -1463,7 +1588,7 @@ position_place_once(
 	if (box->style->width.unit != CSS_UNIT_AUTO || (has_left && has_right)) {
 		/* A percentage width is of the containing block, not of the room between the offsets. */
 		error = layout_block(tree, box,
-		    box->style->width.unit == CSS_UNIT_PERCENT ? area_width : room);
+		    saved_width.unit == CSS_UNIT_PERCENT ? area_width : room);
 	} else {
 		error = layout_shrink_to_fit(tree, box, room);
 	}
@@ -1472,7 +1597,11 @@ position_place_once(
 	box->style->width = saved_width;
 	if (width_converted) {
 		box->style->min_width = saved_box_min_width;
-		box->style->min_height = saved_box_min_height;
+		box->style->max_width = saved_box_max_width;
+	}
+	if (height_converted) {
+		box->style->min_height = saved_min_height;
+		box->style->max_height = saved_max_height;
 	}
 	box->style->height = saved_orthogonal_height;
 	if (saved_width_sizing >= 0)
@@ -1485,7 +1614,7 @@ position_place_once(
 		return error;
 
 	/* A height left auto between a top and a bottom fills the room between them. */
-	if (box->style->height.unit == CSS_UNIT_AUTO && has_top && has_bottom) {
+	if (box->style->height.unit == CSS_UNIT_AUTO && has_top && has_bottom && !height_converted) {
 		height = area_height - top - bottom - box->margin[CSS_TOP] - box->margin[CSS_BOTTOM] -
 		    box->border[CSS_TOP] - box->padding[CSS_TOP] - box->padding[CSS_BOTTOM] - box->border[CSS_BOTTOM];
 		if (height < 0)
@@ -1572,7 +1701,7 @@ placed_x:
 	}
 
 	/* Auto margins down take the room between both insets for a box of a height (centering it when both are auto). */
-	if (has_top && has_bottom && box->style->height.unit != CSS_UNIT_AUTO && !position_aligned(box->style->align_self) &&
+	if (has_top && has_bottom && (box->style->height.unit != CSS_UNIT_AUTO || height_converted) && !position_aligned(box->style->align_self) &&
 	    (box->style->margin[CSS_TOP].unit == CSS_UNIT_AUTO || box->style->margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO)) {
 		layout_unit free_room;
 		int auto_top;
@@ -1595,7 +1724,7 @@ placed_x:
 	}
 
 	/* Vertically: from the top, from the bottom, or where it would have been. */
-	if (has_top && has_bottom && box->style->height.unit != CSS_UNIT_AUTO && position_aligned(box->style->align_self)) {
+	if (has_top && has_bottom && (box->style->height.unit != CSS_UNIT_AUTO || height_converted) && position_aligned(box->style->align_self)) {
 		y = position_align(box->style->align_self, area_top + top, area_top + area_height - bottom,
 		    box->margin[CSS_TOP], box->margin[CSS_BOTTOM], position_outer_height(box));
 	} else if (has_top && !box->area_inset_y) {
@@ -1767,28 +1896,23 @@ position_outer_height(
 }
 
 /*
- * Adds the positioned boxes under a box (not the root) to the entries, in
- * tree order.  An explicit z-index starts a stacking level: positioned
- * descendants keep its outer z-index instead of escaping above or below
- * the level's siblings.
+ * Adds the positioned boxes under a box (not the box itself) to the
+ * entries, in tree order: those of the stacking context the box belongs to.
+ * A positioned box with an explicit z-index makes a context of its own, so
+ * it is listed but not searched here; its descendants are listed with it.
  */
 static int
 position_collect(
 	const struct layout_box *box,
 	struct wb_vector *entries,
-	int depth,
-	int constrained,
-	int outer_z)
+	int depth)
 {
 	struct position_entry entry;
 	const struct layout_box *child;
 	const struct layout_box **ordered;
 	size_t count;
 	size_t slot_index;
-	int child_constrained;
-	int child_outer_z;
 	int child_z;
-	int positioned;
 	int error;
 
 	/* Stops at the depth the layout stops at. */
@@ -1824,7 +1948,7 @@ position_collect(
 		}
 	}
 
-	/* Each child: a positioned one is listed at its outer stacking level, then searched. */
+	/* Each child: a positioned one is listed, then searched unless it is a context of its own. */
 	slot_index = 0;
 	for (child = box->first_child; ordered != NULL ? slot_index < count : child != NULL;
 	    slot_index++, child = ordered != NULL ? NULL : child->next) {
@@ -1833,32 +1957,27 @@ position_collect(
 		/* What position-visibility hides stacks nowhere. */
 		if (child->anchor_hidden)
 			continue;
-		positioned = layout_is_layered(child);
-		child_z = child->style->z_index;
-		if (child->style->z_index_auto)
-			child_z = 0;
-		child_constrained = constrained;
-		child_outer_z = outer_z;
-		if (positioned) {
+		if (layout_is_layered(child)) {
+			child_z = child->style->z_index;
+			if (child->style->z_index_auto)
+				child_z = 0;
 			entry.box = child;
 			entry.z = child_z;
-			if (constrained)
-				entry.z = outer_z;
+			entry.context = !child->style->z_index_auto;
+			entry.depth = depth + 1;
 			error = wb_vector_push(entries, &entry);
 			if (error != 0) {
 				free(ordered);
 				return error;
 			}
 
-			/* The first explicit z-index contains all the levels below it. */
-			if (!constrained && !child->style->z_index_auto) {
-				child_constrained = 1;
-				child_outer_z = child_z;
-			}
+			/* An explicit z-index holds its descendants in a context of its own. */
+			if (entry.context)
+				continue;
 		}
 
 		/* Its descendants. */
-		error = position_collect(child, entries, depth + 1, child_constrained, child_outer_z);
+		error = position_collect(child, entries, depth + 1);
 		if (error != 0) {
 			free(ordered);
 			return error;

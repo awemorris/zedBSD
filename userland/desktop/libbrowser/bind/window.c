@@ -196,13 +196,63 @@ static const struct bind_interface *const window_interfaces[BIND_INTERFACES] = {
 	&bind_error_event_interface,
 	&bind_shadow_root_interface,
 	&bind_html_anchor_element_interface,
-	&bind_html_area_element_interface
+	&bind_html_area_element_interface,
+	&bind_html_base_element_interface,
+	&bind_html_body_element_interface,
+	&bind_html_br_element_interface,
+	&bind_html_data_element_interface,
+	&bind_html_data_list_element_interface,
+	&bind_html_directory_element_interface,
+	&bind_html_div_element_interface,
+	&bind_html_dlist_element_interface,
+	&bind_html_embed_element_interface,
+	&bind_html_field_set_element_interface,
+	&bind_html_font_element_interface,
+	&bind_html_frame_element_interface,
+	&bind_html_frame_set_element_interface,
+	&bind_html_head_element_interface,
+	&bind_html_heading_element_interface,
+	&bind_html_hr_element_interface,
+	&bind_html_html_element_interface,
+	&bind_html_legend_element_interface,
+	&bind_html_li_element_interface,
+	&bind_html_map_element_interface,
+	&bind_html_marquee_element_interface,
+	&bind_html_menu_element_interface,
+	&bind_html_meter_element_interface,
+	&bind_html_mod_element_interface,
+	&bind_html_olist_element_interface,
+	&bind_html_output_element_interface,
+	&bind_html_paragraph_element_interface,
+	&bind_html_param_element_interface,
+	&bind_html_picture_element_interface,
+	&bind_html_pre_element_interface,
+	&bind_html_progress_element_interface,
+	&bind_html_quote_element_interface,
+	&bind_html_slot_element_interface,
+	&bind_html_source_element_interface,
+	&bind_html_span_element_interface,
+	&bind_html_table_cell_element_interface,
+	&bind_html_table_col_element_interface,
+	&bind_html_time_element_interface,
+	&bind_html_title_element_interface,
+	&bind_html_track_element_interface,
+	&bind_html_ulist_element_interface,
+	&bind_html_unknown_element_interface,
+	&bind_page_transition_event_interface,
+	&bind_html_document_interface,
+	&bind_attr_interface,
+	&bind_named_node_map_interface,
+	&bind_mutation_observer_interface,
+	&bind_mutation_record_interface,
+	&bind_intersection_observer_interface,
+	&bind_resize_observer_interface
 };
 
 static int window_run_source(struct bind_window *window, const uint16_t *source, size_t length, int known_inline, vm_value *completion, struct js_syntax_error *syntax);
 static struct vm_cell *window_exception_cell(vm_value value);
 static int window_report_event(struct bind_window *window, vm_value exception, vm_value source, const struct wb_buffer *message, uint32_t line, uint32_t column, int *canceled);
-static int window_error_event_tag(struct vm_realm *realm, struct vm_object *prototype);
+static int window_define_tag(struct vm_realm *realm, struct vm_object *object, const char *name);
 static int window_make_interface(struct bind_window *window, int index, struct vm_function **constructors);
 static int window_enumerate_dom_member(struct vm_realm *realm, struct vm_object *prototype, const char *name);
 static int window_define_globals(struct bind_window *window);
@@ -267,6 +317,7 @@ bind_window_create(
 	made->next_timer_id = 1;
 	made->ready_state = "loading";
 	wb_vector_init(&made->timers, sizeof(struct bind_timer));
+	wb_vector_init(&made->mutation_pending, sizeof(struct vm_cell *));
 
 	/* Lets the heap see the cells the window holds. */
 	error = vm_heap_add_tracer(realm->heap, window_trace, made);
@@ -338,6 +389,9 @@ bind_window_detach(
 	window->detached = 1;
 	bind_frames_detach(window);
 
+	/* The message ports that cross agents and are at home here are closed. */
+	bind_port_forget(window);
+
 	/* This context no longer delivers its own queued tasks, nor its requests' callbacks. */
 	if (window->realm->managed)
 		bind_requests_cancel(window);
@@ -399,6 +453,17 @@ bind_window_set_viewport(
 	int width,
 	int height)
 {
+	/* The sizes before the document has loaded are the one the page starts with, which no resize event reports. */
+	if (!window->viewport_reported || !window->load_ended) {
+		window->viewport_reported = 1;
+		window->reported_width = width;
+		window->reported_height = height;
+	}
+
+	/* The media query lists are asked again when the size changes. */
+	if (width != window->viewport_width || height != window->viewport_height)
+		window->media_changed = 1;
+
 	/* The two sizes. */
 	window->viewport_width = width;
 	window->viewport_height = height;
@@ -413,6 +478,10 @@ bind_window_set_color_scheme(
 	struct bind_window *window,
 	int dark)
 {
+	/* The media query lists are asked again when the scheme changes. */
+	if ((dark != 0) != (window->dark != 0))
+		window->media_changed = 1;
+
 	/* The scheme as 0 or 1. */
 	window->dark = 0;
 	if (dark)
@@ -430,6 +499,33 @@ bind_window_set_ready_state(
 {
 	/* The string itself is kept. */
 	window->ready_state = state;
+}
+
+/*
+ * Moves the document's readiness to "interactive" or "complete" and tells
+ * the scripts: readystatechange fires at the document (it does not
+ * bubble) when the state changes.
+ */
+int
+bind_window_update_ready_state(
+	struct bind_window *window,
+	const char *state)
+{
+	int canceled;
+	int status;
+
+	/* A state that is already current is no change. */
+	if (window->ready_state == state || strcmp(window->ready_state, state) == 0)
+		return 0;
+	window->ready_state = state;
+
+	/* The change is heard at the document. */
+	status = bind_fire_event(window, &window->document->node, "readystatechange", 0, &canceled);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the state is set and announced. */
+	return 0;
 }
 
 /*
@@ -474,6 +570,9 @@ bind_run_script(
  * Runs a classic script with explicit native knowledge that its source is inline.
  *
  * Only actual inline loader paths set known_inline; diagnostic names never establish origin.
+ *
+ * The name must stay valid for the whole call, even when the script changes the document's URL;
+ * a caller that takes it from mutable page state passes its own copy.
  */
 int
 bind_run_script_source(
@@ -638,7 +737,7 @@ bind_checkpoint(
 
 	/* Mutation delivery can queue more jobs, but cannot start another concurrent drain. */
 	for (;;) {
-		status = bind_environment_checkpoint(window, &queued);
+		status = bind_mutation_checkpoint(window, &queued);
 		if (status != 0 || !queued)
 			break;
 		status = vm_run_jobs(window->realm, window_report_job, window);
@@ -1207,6 +1306,7 @@ bind_window_install(
 	struct bind_window *window)
 {
 	struct vm_function *constructors[BIND_INTERFACES];
+	struct vm_object *properties;
 	int index;
 	int error;
 
@@ -1217,7 +1317,14 @@ bind_window_install(
 			return error;
 	}
 
-	/* The global object is a Window. */
+	/* The global object is a Window, whose prototype chain passes through the WindowProperties object. */
+	properties = vm_object_create(window->realm->heap, window->prototypes[BIND_EVENT_TARGET]);
+	if (properties == NULL)
+		return ENOMEM;
+	window->prototypes[BIND_WINDOW]->prototype = properties;
+	error = window_define_tag(window->realm, properties, "WindowProperties");
+	if (error != 0)
+		return error;
 	window->realm->global->prototype = window->prototypes[BIND_WINDOW];
 
 	/* Its own properties: window, self, document and the console. */
@@ -1517,11 +1624,12 @@ window_enumerate_dom_member(
 	return 0;
 }
 
-/* Publishes the native ErrorEvent brand label while retaining the newborn string through allocation. */
+/* Publishes an object's Symbol.toStringTag label while retaining the newborn string through allocation. */
 static int
-window_error_event_tag(
+window_define_tag(
 	struct vm_realm *realm,
-	struct vm_object *prototype)
+	struct vm_object *object,
+	const char *name)
 {
 	struct vm_cell *root;
 	vm_value label;
@@ -1535,11 +1643,11 @@ window_error_event_tag(
 		return status;
 
 	/* The native interface label is descriptive and supplies no receiver branding. */
-	status = bind_string(realm, "ErrorEvent", &label);
+	status = bind_string(realm, name, &label);
 	if (status == 0) {
 		root = vm_value_as_cell(label);
 		key = vm_symbol_key(realm, VM_SYMBOL_TO_STRING_TAG);
-		status = vm_object_define(realm->heap, prototype, key, label, VM_PROPERTY_CONFIGURABLE);
+		status = vm_object_define(realm->heap, object, key, label, VM_PROPERTY_CONFIGURABLE);
 	}
 
 	/* Both publication and failure release the same temporary root. */
@@ -1602,12 +1710,10 @@ window_make_interface(
 		}
 	}
 
-	/* ErrorEvent supplies its WebIDL class label on the actual native prototype. */
-	if (index == BIND_ERROR_EVENT) {
-		error = window_error_event_tag(realm, prototype);
-		if (error != 0)
-			return error;
-	}
+	/* Every interface prototype supplies its WebIDL class label. */
+	error = window_define_tag(realm, prototype, table->name);
+	if (error != 0)
+		return error;
 
 	/* The operations, methods on the prototype. */
 	for (operation = table->operations; operation != NULL && operation->name != NULL; operation++) {
@@ -1740,6 +1846,11 @@ window_make_console(
 		error = js_builtin_method(realm, console, "error", 0, window_console_error);
 	if (error == 0)
 		error = js_builtin_method(realm, console, "debug", 0, window_console_debug);
+	if (error != 0)
+		return error;
+
+	/* Its tag names the namespace. */
+	error = window_define_tag(realm, console, "console");
 	if (error != 0)
 		return error;
 
@@ -2307,6 +2418,8 @@ window_trace(
 		vm_heap_mark(heap, window->animation_hook);
 	if (window->media_hook != NULL)
 		vm_heap_mark(heap, window->media_hook);
+	if (window->media_query_hook != NULL)
+		vm_heap_mark(heap, window->media_query_hook);
 	if (window->window_wrapper != NULL)
 		vm_heap_mark(heap, window->window_wrapper);
 	if (window->frame_proxy_maker != NULL)

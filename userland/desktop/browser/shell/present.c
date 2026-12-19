@@ -39,6 +39,11 @@
 /* The most swapchain images the presenter takes. */
 #define PRESENT_IMAGES_MAX	8U
 
+/* The most instance extensions the presenter names: the window's and the three of the present fences. */
+#define PRESENT_EXTENSIONS_MAX	32U
+
+
+static void present_fail_parse(struct shell_present *present);
 static VkResult present_device(struct shell_present *present);
 static VkResult present_swapchain(struct shell_present *present, uint32_t width, uint32_t height, VkSwapchainKHR old);
 static VkResult present_targets(struct shell_present *present);
@@ -48,6 +53,10 @@ static VkResult present_wait(struct shell_present *present);
 static VkResult present_overlay(struct shell_present *present, const struct shell_overlay *overlay, VkImage image);
 static VkResult present_overlay_fit(struct shell_present *present, VkDeviceSize size);
 static void present_overlay_free(struct shell_present *present);
+static int present_instance_extensions(const char *const *base, uint32_t base_count, const char **names, uint32_t *count);
+static int present_device_fences(struct shell_present *present);
+static void present_fences_free(struct shell_present *present);
+static void present_fences_clear(struct shell_present *present);
 
 /*
  * Makes the Vulkan objects of the window: the instance and surface, the
@@ -58,7 +67,8 @@ VkResult
 shell_present_open(
 	struct shell_present *present,
 	struct shell_window *window,
-	struct browser_view *view)
+	struct browser_view *view,
+	int fences)
 {
 	VkApplicationInfo application;
 	VkInstanceCreateInfo instance;
@@ -66,13 +76,16 @@ shell_present_open(
 	struct browser_gpu gpu;
 	struct browser_gpu_failure failure;
 	const char *const *extensions;
+	const char *names[PRESENT_EXTENSIONS_MAX];
 	uint32_t extension_count;
+	uint32_t name_count;
 	VkResult error;
 	int failed;
 	int status;
 
 	/* Nothing is owned yet. */
 	memset(present, 0, sizeof(*present));
+	present_fail_parse(present);
 
 	/* The instance, with the surface extensions the window needs. */
 	failed = kl_window_vulkan_extensions(&extensions, &extension_count);
@@ -84,6 +97,14 @@ shell_present_open(
 	application.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
 	application.pApplicationName = SHELL_PRODUCT_NAME;
 	application.apiVersion = VK_API_VERSION_1_0;
+
+	/* The extensions of the present fences are named too when the program wants them and the instance has all three. */
+	name_count = 0U;
+	if (fences && present_instance_extensions(extensions, extension_count, names, &name_count)) {
+		extensions = names;
+		extension_count = name_count;
+		present->fences_ok = 1;
+	}
 	memset(&instance, 0, sizeof(instance));
 	instance.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
 	instance.pApplicationInfo = &application;
@@ -152,8 +173,27 @@ shell_present_open(
 }
 
 /*
+ * Whether a result says the memory ran out (the device's, the host's or
+ * the pool's): a swapchain that could not be made for that is made again
+ * later, once memory is back, and the window is not given up for it.
+ */
+int
+shell_present_memory_error(
+	VkResult result)
+{
+	/* The memory kinds of failure. */
+	if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY || result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_FRAGMENTED_POOL)
+		return 1;
+
+	/* Any other failure is not one that waiting mends. */
+	return 0;
+}
+
+/*
  * Replaces the swapchain with one of a new size (the view forgets the
- * framebuffers it made over the old images).
+ * framebuffers it made over the old images).  A failure leaves no
+ * swapchain (swapchain NULL, extent 0 by 0, no targets) and the next call
+ * makes one without an old chain.
  */
 VkResult
 shell_present_resize(
@@ -163,6 +203,7 @@ shell_present_resize(
 	uint32_t height)
 {
 	VkSwapchainKHR old;
+	VkSemaphoreCreateInfo semaphore;
 	VkResult error;
 
 	/* Nothing may still use the old images. */
@@ -172,6 +213,22 @@ shell_present_resize(
 		return error;
 	present->in_flight = 0;
 
+	/* A frame that failed after its acquire left the semaphore signaled: a new one replaces it. */
+	if (present->acquire_stale) {
+		if (present->acquired != VK_NULL_HANDLE)
+			vkDestroySemaphore(present->device, present->acquired, NULL);
+		present->acquired = VK_NULL_HANDLE;
+		memset(&semaphore, 0, sizeof(semaphore));
+		semaphore.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+		present->operation = "vkCreateSemaphore";
+		error = vkCreateSemaphore(present->device, &semaphore, NULL, &present->acquired);
+		if (error != VK_SUCCESS) {
+			shell_present_drop(present, view);
+			return error;
+		}
+		present->acquire_stale = 0;
+	}
+
 	/* The view's framebuffers over the old images go, then the images' views, and the new chain replaces the old one. */
 	browser_view_release_targets(view);
 	present_targets_free(present);
@@ -179,16 +236,49 @@ shell_present_resize(
 	present->swapchain = VK_NULL_HANDLE;
 	error = present_swapchain(present, width, height, old);
 	vkDestroySwapchainKHR(present->device, old, NULL);
-	if (error != VK_SUCCESS)
-		return error;
+
+	/* The old chain's presents have signaled their fences by now, or were never made: the fences are free. */
+	present_fences_clear(present);
 
 	/* Views and semaphores for the new images. */
-	error = present_targets(present);
-	if (error != VK_SUCCESS)
+	if (error == VK_SUCCESS)
+		error = present_targets(present);
+
+	/* A failure leaves no swapchain, with the call that failed still named. */
+	if (error != VK_SUCCESS) {
+		shell_present_drop(present, view);
 		return error;
+	}
 
 	/* Succeeded: the next frame is shown at the new size. */
 	return VK_SUCCESS;
+}
+
+/*
+ * Lets the swapchain go, with its images' objects, and leaves the state
+ * of no swapchain (swapchain NULL, extent 0 by 0): the memory of its images
+ * is given back, and the next shell_present_resize makes one.
+ */
+void
+shell_present_drop(
+	struct shell_present *present,
+	struct browser_view *view)
+{
+	/* Nothing may still use the images. */
+	(void)vkDeviceWaitIdle(present->device);
+	present->in_flight = 0;
+
+	/* The view's framebuffers, the images' objects and the chain. */
+	browser_view_release_targets(view);
+	present_targets_free(present);
+	if (present->swapchain != VK_NULL_HANDLE)
+		vkDestroySwapchainKHR(present->device, present->swapchain, NULL);
+	present->swapchain = VK_NULL_HANDLE;
+	present_fences_clear(present);
+
+	/* No extent: the next round makes a swapchain, whatever the window's size. */
+	present->extent.width = 0U;
+	present->extent.height = 0U;
 }
 
 /*
@@ -208,16 +298,21 @@ shell_present_frame(
 	struct shell_present *present,
 	struct browser_view *view,
 	const struct shell_overlay *overlay,
+	struct shell_video *video,
 	uint64_t *serial)
 {
 	VkCommandBufferBeginInfo begin;
 	struct browser_target target;
 	struct browser_gpu_failure failure;
+	VkSwapchainPresentFenceInfoEXT fences;
 	VkPipelineStageFlags stage;
 	VkPresentInfoKHR info;
 	VkSubmitInfo submit;
+	VkFence fence;
 	uint32_t image;
 	VkResult error;
+	int wanted;
+	int slot;
 	int status;
 
 	/* The last frame's work, which used the view's instances and atlas and this command buffer, has finished. */
@@ -231,6 +326,9 @@ shell_present_frame(
 	error = vkAcquireNextImageKHR(present->device, present->swapchain, PRESENT_ACQUIRE_TIMEOUT, present->acquired, VK_NULL_HANDLE, &image);
 	if (error != VK_SUCCESS && error != VK_SUBOPTIMAL_KHR)
 		return error;
+
+	/* The semaphore is signaled until the submission below waits for it. */
+	present->acquire_stale = 1;
 
 	/* The frame's command buffer, started over. */
 	present->operation = "vkResetCommandBuffer";
@@ -261,6 +359,14 @@ shell_present_frame(
 		if (status == EIO)
 			return failure.result;
 		return VK_ERROR_INITIALIZATION_FAILED;
+	}
+
+	/* The video under the window, placed before the present whose commit shows the hole it fills; a fence tells when that commit was sent. */
+	slot = -1;
+	if (video != NULL) {
+		wanted = shell_video_gpu_layers(video);
+		if (wanted)
+			slot = shell_present_fence_take(present);
 	}
 
 	/* The picture over the page (the question's card), copied into the image's middle when there is one. */
@@ -294,8 +400,9 @@ shell_present_frame(
 	if (error != VK_SUCCESS)
 		return error;
 
-	/* The frame runs; the next one waits for its fence first. */
+	/* The frame runs; the next one waits for its fence first, and the acquire semaphore is its to wait for. */
 	present->in_flight = 1;
+	present->acquire_stale = 0;
 
 	/* Presents the image to the window. */
 	memset(&info, 0, sizeof(info));
@@ -305,8 +412,22 @@ shell_present_frame(
 	info.swapchainCount = 1U;
 	info.pSwapchains = &present->swapchain;
 	info.pImageIndices = &image;
+
+	/* The fence the present signals once its commit was sent, when one was taken. */
+	if (slot >= 0) {
+		fence = present->video_fence[slot];
+		memset(&fences, 0, sizeof(fences));
+		fences.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT;
+		fences.swapchainCount = 1U;
+		fences.pFences = &fence;
+		info.pNext = &fences;
+	}
 	present->operation = "vkQueuePresentKHR";
 	error = vkQueuePresentKHR(present->queue, &info);
+
+	/* A present that failed signals its fence too, so the fence stays out of use until it is seen done; the video does not wait for it. */
+	if (slot >= 0)
+		shell_video_gpu_sent(video, slot, error == VK_SUCCESS || error == VK_SUBOPTIMAL_KHR);
 	if (error != VK_SUCCESS && error != VK_SUBOPTIMAL_KHR)
 		return error;
 
@@ -345,6 +466,9 @@ shell_present_close(
 			vkDestroySemaphore(present->device, present->acquired, NULL);
 		if (present->swapchain != VK_NULL_HANDLE)
 			vkDestroySwapchainKHR(present->device, present->swapchain, NULL);
+
+		/* The fences of the presents, once the chain they were made on is gone. */
+		present_fences_free(present);
 		vkDestroyDevice(present->device, NULL);
 	}
 
@@ -358,6 +482,38 @@ shell_present_close(
 	memset(present, 0, sizeof(*present));
 }
 
+/*
+ * Reads BROWSER_FAIL_SWAPCHAIN (a diagnostic): "N" makes the Nth creation of
+ * a swapchain (the first is the window's own) fail as if the device's memory
+ * ran out, "N:K" makes K creations from the Nth fail.
+ */
+static void
+present_fail_parse(
+	struct shell_present *present)
+{
+	const char *asked;
+	char *end;
+	unsigned long at;
+	unsigned long count;
+
+	/* Nothing fails unless asked for. */
+	asked = getenv("BROWSER_FAIL_SWAPCHAIN");
+	if (asked == NULL || asked[0] == '\0')
+		return;
+	at = strtoul(asked, &end, 10);
+	if (at == 0UL)
+		return;
+	count = 1UL;
+	if (*end == ':')
+		count = strtoul(end + 1, NULL, 10);
+	if (count == 0UL)
+		return;
+
+	/* The creations that fail. */
+	present->fail_at = (unsigned)at;
+	present->fail_count = (unsigned)count;
+}
+
 /* Chooses a physical device and a queue family that draws and presents to the surface, and makes the device. */
 static VkResult
 present_device(
@@ -367,7 +523,8 @@ present_device(
 	VkQueueFamilyProperties families[16];
 	VkDeviceQueueCreateInfo queue;
 	VkDeviceCreateInfo create;
-	const char *extension;
+	VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT maintenance;
+	const char *extensions[2];
 	float priority;
 	uint32_t count;
 	uint32_t family_count;
@@ -415,20 +572,30 @@ present_device(
 		return VK_ERROR_INITIALIZATION_FAILED;
 	}
 
-	/* One queue of that family and the swapchain extension. */
+	/* One queue of that family, the swapchain extension, and the present fences where the device has them. */
 	priority = 1.0f;
 	memset(&queue, 0, sizeof(queue));
 	queue.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
 	queue.queueFamilyIndex = present->family;
 	queue.queueCount = 1U;
 	queue.pQueuePriorities = &priority;
-	extension = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+	extensions[0] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+	extensions[1] = VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME;
+	memset(&maintenance, 0, sizeof(maintenance));
+	maintenance.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT;
+	maintenance.swapchainMaintenance1 = VK_TRUE;
+	if (present->fences_ok && !present_device_fences(present))
+		present->fences_ok = 0;
 	memset(&create, 0, sizeof(create));
 	create.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
 	create.queueCreateInfoCount = 1U;
 	create.pQueueCreateInfos = &queue;
 	create.enabledExtensionCount = 1U;
-	create.ppEnabledExtensionNames = &extension;
+	if (present->fences_ok) {
+		create.pNext = &maintenance;
+		create.enabledExtensionCount = 2U;
+	}
+	create.ppEnabledExtensionNames = extensions;
 	present->operation = "vkCreateDevice";
 	error = vkCreateDevice(present->physical, &create, NULL, &present->device);
 	if (error != VK_SUCCESS)
@@ -538,16 +705,31 @@ present_swapchain(
 	create.clipped = VK_TRUE;
 	create.oldSwapchain = old;
 
-	/* Opaque when the surface takes it; the page is opaque, so premultiplied alpha shows the same. */
+	/* Opaque when the surface takes it (the page is opaque, so premultiplied alpha shows the same), premultiplied while a video is shown under the window. */
+	present->premultiply_ok = (capabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR) != 0U;
 	create.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
 	if ((capabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) == 0U)
 		create.compositeAlpha = VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
+	if (present->premultiplied) {
+		if (!present->premultiply_ok) {
+			present->operation = "finding premultiplied alpha";
+			return VK_ERROR_FEATURE_NOT_PRESENT;
+		}
+		create.compositeAlpha = VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
+	}
 
-	/* The chain. */
+	/* The chain (a diagnostic failure takes the place of a creation it is asked for). */
 	present->operation = "vkCreateSwapchainKHR";
-	error = vkCreateSwapchainKHR(present->device, &create, NULL, &present->swapchain);
-	if (error != VK_SUCCESS)
+	present->creations++;
+	if (present->fail_count != 0U && present->creations >= present->fail_at && present->creations - present->fail_at < present->fail_count) {
+		error = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+	} else {
+		error = vkCreateSwapchainKHR(present->device, &create, NULL, &present->swapchain);
+	}
+	if (error != VK_SUCCESS) {
+		present->swapchain = VK_NULL_HANDLE;
 		return error;
+	}
 
 	/* Succeeded: the chain at the window's size. */
 	return VK_SUCCESS;
@@ -637,6 +819,7 @@ present_commands(
 	VkCommandPoolCreateInfo pool;
 	VkCommandBufferAllocateInfo command;
 	VkFenceCreateInfo fence;
+	unsigned index;
 	VkResult error;
 
 	/* A pool whose one buffer is reset every frame. */
@@ -667,6 +850,14 @@ present_commands(
 	error = vkCreateFence(present->device, &fence, NULL, &present->fence);
 	if (error != VK_SUCCESS)
 		return error;
+
+	/* The two fences a present that places the video signals (unsignaled until one is attached). */
+	for (index = 0U; present->fences_ok && index < 2U; index++) {
+		present->operation = "vkCreateFence";
+		error = vkCreateFence(present->device, &fence, NULL, &present->video_fence[index]);
+		if (error != VK_SUCCESS)
+			return error;
+	}
 
 	/* Succeeded: frames can be recorded. */
 	return VK_SUCCESS;
@@ -735,11 +926,11 @@ present_overlay(
 	if (error != VK_SUCCESS)
 		return error;
 
-	/* Each row of the part, in the image's order of bytes (blue first as the words are, or red first). */
+	/* Each row of the part, in the image's order of bytes (blue first as the words are, or red first), and opaque (the card is not a hole under which a video shows). */
 	words = present->overlay_mapped;
 	for (row = 0; row < place.height; row++) {
 		for (column = 0; column < place.width; column++) {
-			pixel = overlay->pixels[(size_t)row * overlay->width + (size_t)column];
+			pixel = overlay->pixels[(size_t)row * overlay->width + (size_t)column] | 0xff000000U;
 			index = (size_t)row * (size_t)place.width + (size_t)column;
 			if (present->format == VK_FORMAT_R8G8B8A8_UNORM) {
 				words[index] = (pixel & 0xff00ff00U) | ((pixel >> 16) & 0xffU) | ((pixel & 0xffU) << 16);
@@ -869,4 +1060,269 @@ present_overlay_free(
 	present->overlay_memory = VK_NULL_HANDLE;
 	present->overlay_mapped = NULL;
 	present->overlay_size = 0U;
+}
+
+/*
+ * Takes one of the two fences for a present that places the video: one
+ * not attached to a present that was not seen done (a fence seen
+ * signaled is reset first).  Returns its index, or -1 when both wait
+ * (the present then goes without, and the video stays in step with the
+ * window's commits).
+ */
+int
+shell_present_fence_take(
+	struct shell_present *present)
+{
+	int index;
+
+	/* A device without present fences has none. */
+	if (!present->fences_ok)
+		return -1;
+
+	/* The first of the two that is free. */
+	for (index = 0; index < 2; index++) {
+		if (present->video_busy[index] && vkGetFenceStatus(present->device, present->video_fence[index]) == VK_SUCCESS) {
+			(void)vkResetFences(present->device, 1U, &present->video_fence[index]);
+			present->video_busy[index] = 0;
+		}
+		if (!present->video_busy[index]) {
+			present->video_busy[index] = 1;
+			return index;
+		}
+	}
+
+	/* Both wait. */
+	return -1;
+}
+
+/*
+ * Whether the present a fence was attached to is done, without waiting:
+ * 1 when it is, 0 while it is not, and -1 when the fence was given up (the
+ * swapchain its present was made on went) and tells nothing.
+ */
+int
+shell_present_fence_signaled(
+	struct shell_present *present,
+	int index)
+{
+	/* A fence that is not named, or was given up. */
+	if (index < 0 || index >= 2 || !present->video_busy[index])
+		return -1;
+	if (vkGetFenceStatus(present->device, present->video_fence[index]) == VK_SUCCESS)
+		return 1;
+	return 0;
+}
+
+/*
+ * Waits for the present a fence was attached to, up to some time in
+ * nanoseconds; the answer is the same as shell_present_fence_signaled's.
+ */
+int
+shell_present_fence_wait(
+	struct shell_present *present,
+	int index,
+	uint64_t nanoseconds)
+{
+	/* A fence that is not named, or was given up. */
+	if (index < 0 || index >= 2 || !present->video_busy[index])
+		return -1;
+	if (vkWaitForFences(present->device, 1U, &present->video_fence[index], VK_TRUE, nanoseconds) == VK_SUCCESS)
+		return 1;
+	return 0;
+}
+
+/*
+ * Makes the swapchain again with premultiplied alpha (on) or opaque, at the
+ * size it has: the compositor then reads the frame's alpha, where the video
+ * shows through a hole of it, or ignores it.  The next frame is drawn into
+ * the new chain, so the caller draws one at once.
+ */
+VkResult
+shell_present_premultiply(
+	struct shell_present *present,
+	struct browser_view *view,
+	int on)
+{
+	VkResult error;
+
+	/* Nothing changes. */
+	if ((present->premultiplied != 0) == (on != 0))
+		return VK_SUCCESS;
+
+	/* A surface that takes none cannot show a hole. */
+	if (on && !present->premultiply_ok) {
+		present->operation = "finding premultiplied alpha";
+		return VK_ERROR_FEATURE_NOT_PRESENT;
+	}
+
+	/* No chain now: the one made next takes it. */
+	if (present->swapchain == VK_NULL_HANDLE) {
+		present->premultiplied = on != 0;
+		return VK_SUCCESS;
+	}
+
+	/* The chain made again at its size; a failure leaves the way it was. */
+	present->premultiplied = on != 0;
+	error = shell_present_resize(present, view, present->extent.width, present->extent.height);
+	if (error != VK_SUCCESS && present->swapchain != VK_NULL_HANDLE)
+		present->premultiplied = !present->premultiplied;
+	return error;
+}
+
+/*
+ * Frees the two fences once the swapchain their presents were made on is
+ * destroyed: a present of it has signaled its fence by then, or was never
+ * made (its fence is unsignaled and no longer waited for).
+ */
+static void
+present_fences_clear(
+	struct shell_present *present)
+{
+	int index;
+
+	/* Each fence in use, reset when it signaled. */
+	for (index = 0; index < 2; index++) {
+		if (!present->video_busy[index] || present->video_fence[index] == VK_NULL_HANDLE)
+			continue;
+		if (vkGetFenceStatus(present->device, present->video_fence[index]) == VK_SUCCESS)
+			(void)vkResetFences(present->device, 1U, &present->video_fence[index]);
+		present->video_busy[index] = 0;
+	}
+}
+
+/* Releases the fences of the presents. */
+static void
+present_fences_free(
+	struct shell_present *present)
+{
+	int index;
+
+	/* Each fence made. */
+	for (index = 0; index < 2; index++) {
+		if (present->video_fence[index] != VK_NULL_HANDLE)
+			vkDestroyFence(present->device, present->video_fence[index], NULL);
+		present->video_fence[index] = VK_NULL_HANDLE;
+		present->video_busy[index] = 0;
+	}
+}
+
+/*
+ * Whether the device has the present fences of swapchain maintenance:
+ * the extension, and the feature it names.  The instance has the queries.
+ */
+static int
+present_device_fences(
+	struct shell_present *present)
+{
+	VkExtensionProperties *properties;
+	VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT maintenance;
+	VkPhysicalDeviceFeatures2 features;
+	PFN_vkGetPhysicalDeviceFeatures2KHR query;
+	uint32_t count;
+	uint32_t index;
+	int found;
+
+	/* The extensions of the device. */
+	count = 0U;
+	if (vkEnumerateDeviceExtensionProperties(present->physical, NULL, &count, NULL) != VK_SUCCESS || count == 0U)
+		return 0;
+	properties = calloc(count, sizeof(properties[0]));
+	if (properties == NULL)
+		return 0;
+	found = 0;
+	if (vkEnumerateDeviceExtensionProperties(present->physical, NULL, &count, properties) == VK_SUCCESS) {
+		for (index = 0U; index < count; index++) {
+			if (strcmp(properties[index].extensionName, VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME) == 0)
+				found = 1;
+		}
+	}
+	free(properties);
+	if (!found)
+		return 0;
+
+	/* The feature, asked through the instance's extensible query. */
+	query = (PFN_vkGetPhysicalDeviceFeatures2KHR)vkGetInstanceProcAddr(present->instance, "vkGetPhysicalDeviceFeatures2KHR");
+	if (query == NULL)
+		return 0;
+	memset(&maintenance, 0, sizeof(maintenance));
+	maintenance.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT;
+	memset(&features, 0, sizeof(features));
+	features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+	features.pNext = &maintenance;
+	query(present->physical, &features);
+	return maintenance.swapchainMaintenance1 == VK_TRUE;
+}
+
+/*
+ * Names the instance extensions the window needs and the three of the
+ * present fences (surface capabilities 2, surface maintenance and the
+ * physical device properties 2) in names, when the instance has all three
+ * (those the window names already are not named twice).  Returns nonzero
+ * with the count in *count; zero leaves names alone.
+ */
+static int
+present_instance_extensions(
+	const char *const *base,
+	uint32_t base_count,
+	const char **names,
+	uint32_t *count)
+{
+	static const char *const wanted[3] = {
+		VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME,
+		VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME,
+		VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME
+	};
+	VkExtensionProperties *properties;
+	uint32_t available;
+	uint32_t total;
+	uint32_t index;
+	uint32_t other;
+	int has;
+	int ok;
+
+	/* The window's own names come first. */
+	if (base_count + 3U > PRESENT_EXTENSIONS_MAX)
+		return 0;
+
+	/* The extensions the instance has. */
+	available = 0U;
+	if (vkEnumerateInstanceExtensionProperties(NULL, &available, NULL) != VK_SUCCESS || available == 0U)
+		return 0;
+	properties = calloc(available, sizeof(properties[0]));
+	if (properties == NULL)
+		return 0;
+	if (vkEnumerateInstanceExtensionProperties(NULL, &available, properties) != VK_SUCCESS) {
+		free(properties);
+		return 0;
+	}
+
+	/* Each of the three, there or not. */
+	ok = 1;
+	for (index = 0U; index < 3U; index++) {
+		has = 0;
+		for (other = 0U; other < available; other++) {
+			if (strcmp(properties[other].extensionName, wanted[index]) == 0)
+				has = 1;
+		}
+		if (!has)
+			ok = 0;
+	}
+	free(properties);
+	if (!ok)
+		return 0;
+
+	/* The window's names, and the three that are not among them. */
+	for (total = 0U; total < base_count; total++)
+		names[total] = base[total];
+	for (index = 0U; index < 3U; index++) {
+		has = 0;
+		for (other = 0U; other < base_count; other++) {
+			if (strcmp(base[other], wanted[index]) == 0)
+				has = 1;
+		}
+		if (!has)
+			names[total++] = wanted[index];
+	}
+	*count = total;
+	return 1;
 }

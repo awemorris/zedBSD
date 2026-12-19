@@ -36,7 +36,8 @@ static const struct layout_box *link_image_box(const struct layout_tree *tree, c
 /*
  * Finds the link under a point of the page (pixels from the top left of
  * the document) and writes its href as UTF-8; *found says whether there
- * was one.
+ * was one.  The link is the nearest <a> among the ancestors of the node a
+ * click there would target, not only of the text under the point.
  */
 int
 page_link_at(
@@ -46,7 +47,6 @@ page_link_at(
 	struct wb_buffer *href,
 	int *found)
 {
-	const struct layout_box *box;
 	const struct dom_node *node;
 	const struct dom_attribute *attribute;
 	struct vm_string *name;
@@ -61,9 +61,9 @@ page_link_at(
 	if (!page->laid_out)
 		return 0;
 
-	/* The text under the point. */
-	box = layout_hit(&page->layout, (layout_unit)x * LAYOUT_UNIT, (layout_unit)y * LAYOUT_UNIT);
-	if (box == NULL || box->node == NULL)
+	/* The node under the point, as a click's target is found. */
+	node = layout_hit_node(&page->layout, (layout_unit)x * LAYOUT_UNIT, (layout_unit)y * LAYOUT_UNIT);
+	if (node == NULL)
 		return 0;
 
 	/* The attribute's name, as the atom the elements keep. */
@@ -71,8 +71,7 @@ page_link_at(
 	if (name == NULL)
 		return ENOMEM;
 
-	/* The nearest <a> with an href among the text's ancestors. */
-	node = box->node;
+	/* The nearest <a> with an href among its inclusive ancestors. */
 	for (depth = 0; node != NULL && depth < LINK_DEPTH; depth++) {
 		/* An HTML <a> element with an href is the link. */
 		is_link = dom_element_is(node, DOM_NS_HTML, DOM_TAG_A);

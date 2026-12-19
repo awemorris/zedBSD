@@ -9,6 +9,7 @@
 {
 	global:
 		browser_view_*;
+		browser_video_*;
 		browser_offscreen_*;
 		browser_instance_*;
 		browser_storage_*;

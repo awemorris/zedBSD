@@ -55,6 +55,8 @@ struct paint_gpu {
 	VkDescriptorSetLayout set_layout;
 	VkPipelineLayout layout;
 	VkPipeline pipeline;
+	/* The pipeline of the holes of video layers: it writes its color as it is (no blending). */
+	VkPipeline hole_pipeline;
 	VkDescriptorPool descriptor_pool;
 	VkDescriptorSet set;
 	VkSampler sampler;
@@ -67,6 +69,8 @@ struct paint_gpu {
 	void *instance_map;
 	size_t instance_capacity;
 	struct wb_vector staged;
+	/* The index in staged of each instance that is a hole (size_t), in order. */
+	struct wb_vector holes;
 
 	/* The atlas: a linear, host-written image, mapped for good, and whether it left its first layout. */
 	VkImage atlas;
@@ -132,9 +136,9 @@ struct paint_offscreen {
 
 /* The GPU renderer (vulkan.c). */
 VkResult paint_gpu_open(struct paint_gpu *gpu, VkInstance instance, VkPhysicalDevice physical, uint32_t family, VkDevice device, VkFormat format, VkImageLayout final_layout);
-VkResult paint_gpu_prepare(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, layout_unit scroll_y, VkExtent2D extent);
+VkResult paint_gpu_prepare(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, layout_unit scroll_y, VkExtent2D extent, struct paint_video_state *video);
 void paint_gpu_record(struct paint_gpu *gpu, VkCommandBuffer commands, const struct paint_list *list, VkFramebuffer framebuffer, VkExtent2D extent);
-VkResult paint_gpu_draw(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, layout_unit scroll_y, VkFramebuffer framebuffer, VkExtent2D extent, VkSemaphore wait, VkSemaphore signal);
+VkResult paint_gpu_draw(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, layout_unit scroll_y, VkFramebuffer framebuffer, VkExtent2D extent, VkSemaphore wait, VkSemaphore signal, struct paint_video_state *video);
 void paint_gpu_forget_glyphs(struct paint_gpu *gpu);
 void paint_gpu_close(struct paint_gpu *gpu);
 

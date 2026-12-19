@@ -22,6 +22,11 @@ static int text_data_get(struct vm_realm *realm, vm_value this_value, const vm_v
 static int text_data_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int text_length(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int text_append_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int text_insert_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int text_delete_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int text_replace_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int text_substring_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int text_replace_checked(struct vm_realm *realm, struct dom_character_data *text, uint32_t offset, uint32_t length, struct vm_string *data);
 static int text_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int comment_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int text_make(struct vm_realm *realm, int type, const vm_value *args, unsigned count, vm_value *result);
@@ -49,7 +54,11 @@ static const struct bind_attribute character_data_attributes[] = {
  * constant for the life of the program.
  */
 static const struct bind_operation character_data_operations[] = {
+	{ "substringData", 2, text_substring_data },
 	{ "appendData", 1, text_append_data },
+	{ "insertData", 2, text_insert_data },
+	{ "deleteData", 2, text_delete_data },
+	{ "replaceData", 3, text_replace_data },
 	{ "remove", 0, bind_remove },
 	{ NULL, 0, NULL }
 };
@@ -226,7 +235,7 @@ bind_split_text(
 	}
 
 	/* Suffix truncation needs no allocation after the new Text has been inserted. */
-	status = dom_text_truncate(node, offset);
+	status = bind_character_data_replace(node, offset, text->data.length - offset, NULL, 0);
 	if (status != 0) {
 		text_unroot(realm->heap, roots, 2);
 		return status;
@@ -447,8 +456,8 @@ text_data_set(
 		}
 	}
 
-	/* The node takes them. */
-	status = dom_text_set(&text->node, units.data, units.length);
+	/* The node takes them, and its observers hear of it. */
+	status = bind_character_data_replace(&text->node, 0, text->data.length, units.data, units.length);
 	wb_units_release(&units);
 	if (status != 0)
 		return status;
@@ -509,12 +518,292 @@ text_append_data(
 	wb_units_init(&units);
 	status = vm_string_append_units(string, &units);
 	if (status == 0)
-		status = dom_text_append(&text->node, units.data, units.length);
+		status = bind_character_data_replace(&text->node, text->data.length, 0, units.data, units.length);
 	wb_units_release(&units);
 	if (status != 0)
 		return status;
 
 	/* Succeeded: the characters are appended. */
+	return 0;
+}
+
+/*
+ * Replaces an interval of the characters of a text-like node, and tells the observers
+ * that watch the node (the "replace data" steps).
+ *
+ * The old characters are copied only for an observer that asks for them, and a node
+ * nobody watches costs nothing more than the replacement itself.
+ */
+int
+bind_character_data_replace(
+	struct dom_node *node,
+	size_t offset,
+	size_t count,
+	const uint16_t *units,
+	size_t length)
+{
+	struct dom_character_data *text;
+	struct bind_window *window;
+	struct vm_string *old_value;
+	vm_value value;
+	int interest;
+	int status;
+
+	/* A node of a retired or standalone Document has no observer to tell. */
+	window = node->document->view;
+	if (window == NULL || window->detached) {
+		status = dom_text_replace(node, offset, count, units, length);
+		return status;
+	}
+
+	/* A node nobody watches is just replaced. */
+	interest = bind_mutation_character_interest(node);
+	if (interest == 0) {
+		status = dom_text_replace(node, offset, count, units, length);
+		return status;
+	}
+
+	/* The characters before the change, for an observer that asks for them. */
+	old_value = NULL;
+	if (interest == 2) {
+		text = (struct dom_character_data *)node;
+		status = bind_units(window->realm, text->data.data, text->data.length, &value);
+		if (status != 0)
+			return status;
+		old_value = (struct vm_string *)vm_value_as_cell(value);
+	}
+
+	/* The characters change, and then the observers get their records. */
+	status = dom_text_replace(node, offset, count, units, length);
+	if (status != 0)
+		return status;
+	status = bind_environment_character_mutation(node->document, node, old_value);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the characters are replaced and every interested observer holds a record. */
+	return 0;
+}
+
+/* Checks an offset against the node's current length and replaces the interval with a string's characters. */
+static int
+text_replace_checked(
+	struct vm_realm *realm,
+	struct dom_character_data *text,
+	uint32_t offset,
+	uint32_t length,
+	struct vm_string *data)
+{
+	struct wb_units units;
+	size_t count;
+	int status;
+
+	/* Conversions may have changed the node, so the bounds are those of now. */
+	if (offset > text->data.length) {
+		status = bind_throw_dom(realm, "IndexSizeError", "The offset exceeds the length of the data.");
+		return status;
+	}
+
+	/* An interval that runs past the end stops at the end. */
+	count = length;
+	if (count > text->data.length - offset)
+		count = text->data.length - offset;
+
+	/* The replacement characters. */
+	wb_units_init(&units);
+	if (data != NULL) {
+		status = vm_string_append_units(data, &units);
+		if (status != 0) {
+			wb_units_release(&units);
+			return status;
+		}
+	}
+
+	/* The node takes them. */
+	status = bind_character_data_replace(&text->node, offset, count, units.data, units.length);
+	wb_units_release(&units);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the interval is replaced. */
+	return 0;
+}
+
+/* Reads a required offset and, when wanted, a count and a string, in the order the arguments were given. */
+static int
+text_insert_data(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_character_data *text;
+	struct vm_string *data;
+	uint32_t offset;
+	int status;
+
+	/* The node and the required arguments. */
+	*result = VM_VALUE_UNDEFINED;
+	status = text_this(realm, this_value, &text);
+	if (status != 0)
+		return status;
+	if (count < 2U) {
+		status = vm_throw_type_error(realm, "CharacterData.insertData requires an offset and data.");
+		return status;
+	}
+
+	/* The offset and the string, converted in order. */
+	status = vm_to_uint32(realm, args[0], &offset);
+	if (status != 0)
+		return status;
+	status = bind_to_string(realm, args[1], &data);
+	if (status != 0)
+		return status;
+
+	/* Nothing is deleted, and the string goes in at the offset. */
+	status = text_replace_checked(realm, text, offset, 0, data);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the data is inserted. */
+	return 0;
+}
+
+/* Removes an interval of the node's characters (deleteData). */
+static int
+text_delete_data(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_character_data *text;
+	uint32_t offset;
+	uint32_t length;
+	int status;
+
+	/* The node and the required arguments. */
+	*result = VM_VALUE_UNDEFINED;
+	status = text_this(realm, this_value, &text);
+	if (status != 0)
+		return status;
+	if (count < 2U) {
+		status = vm_throw_type_error(realm, "CharacterData.deleteData requires an offset and a count.");
+		return status;
+	}
+
+	/* The offset and the count, converted in order. */
+	status = vm_to_uint32(realm, args[0], &offset);
+	if (status != 0)
+		return status;
+	status = vm_to_uint32(realm, args[1], &length);
+	if (status != 0)
+		return status;
+
+	/* The interval goes. */
+	status = text_replace_checked(realm, text, offset, length, NULL);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the interval is deleted. */
+	return 0;
+}
+
+/* Replaces an interval of the node's characters with a string (replaceData). */
+static int
+text_replace_data(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_character_data *text;
+	struct vm_string *data;
+	uint32_t offset;
+	uint32_t length;
+	int status;
+
+	/* The node and the required arguments. */
+	*result = VM_VALUE_UNDEFINED;
+	status = text_this(realm, this_value, &text);
+	if (status != 0)
+		return status;
+	if (count < 3U) {
+		status = vm_throw_type_error(realm, "CharacterData.replaceData requires an offset, a count and data.");
+		return status;
+	}
+
+	/* The offset, the count and the string, converted in order. */
+	status = vm_to_uint32(realm, args[0], &offset);
+	if (status != 0)
+		return status;
+	status = vm_to_uint32(realm, args[1], &length);
+	if (status != 0)
+		return status;
+	status = bind_to_string(realm, args[2], &data);
+	if (status != 0)
+		return status;
+
+	/* The interval is replaced. */
+	status = text_replace_checked(realm, text, offset, length, data);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the interval is replaced. */
+	return 0;
+}
+
+/* Reports an interval of the node's characters (substringData). */
+static int
+text_substring_data(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_character_data *text;
+	uint32_t offset;
+	uint32_t length;
+	size_t take;
+	int status;
+
+	/* The node and the required arguments. */
+	*result = VM_VALUE_UNDEFINED;
+	status = text_this(realm, this_value, &text);
+	if (status != 0)
+		return status;
+	if (count < 2U) {
+		status = vm_throw_type_error(realm, "CharacterData.substringData requires an offset and a count.");
+		return status;
+	}
+
+	/* The offset and the count, converted in order. */
+	status = vm_to_uint32(realm, args[0], &offset);
+	if (status != 0)
+		return status;
+	status = vm_to_uint32(realm, args[1], &length);
+	if (status != 0)
+		return status;
+
+	/* Conversions may have changed the node, so the bounds are those of now. */
+	if (offset > text->data.length) {
+		status = bind_throw_dom(realm, "IndexSizeError", "The offset exceeds the length of the data.");
+		return status;
+	}
+
+	/* An interval that runs past the end stops at the end. */
+	take = length;
+	if (take > text->data.length - offset)
+		take = text->data.length - offset;
+	status = bind_units(realm, text->data.data + offset, take, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the characters are reported. */
 	return 0;
 }
 

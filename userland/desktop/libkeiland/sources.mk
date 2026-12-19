@@ -47,6 +47,8 @@ LIBKEILAND_SOURCES := userland/desktop/libkeiland/version.c userland/desktop/lib
 	userland/desktop/libkeiland/ui/present-damage.c \
 	userland/desktop/libkeiland/ui/trace.c \
 	userland/desktop/libkeiland/ui/present-shm.c \
+	userland/desktop/libkeiland/ui/video.c \
+	userland/desktop/libkeiland/ui/video-place.c \
 	userland/desktop/libkeiland/ui/clipboard.c \
 	userland/desktop/libkeiland/ui/primary.c \
 	userland/desktop/libkeiland/ui/text-input.c \

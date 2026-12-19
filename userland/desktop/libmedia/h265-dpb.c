@@ -285,6 +285,45 @@ h265_dpb_take_slot(
 }
 
 /*
+ * Tells whether a slot is free for a picture (the condition of
+ * h265_dpb_take_slot), without taking one.
+ */
+int
+h265_dpb_room(
+	const struct h265_dpb *dpb,
+	uint32_t busy)
+{
+	uint32_t taken;
+	unsigned index;
+	unsigned limit;
+	unsigned slot;
+
+	/* The slots the entries hold and the slots a reader still holds. */
+	taken = dpb->busy | busy;
+	for (index = 0U; index < H265_DPB_PICTURES; index++) {
+		if (dpb->entry[index].used == 0)
+			continue;
+		if (dpb->entry[index].slot < 0)
+			continue;
+		if (dpb->entry[index].slot >= (int)H265_DPB_MAX_SLOTS)
+			continue;
+		taken |= (uint32_t)1U << dpb->entry[index].slot;
+	}
+
+	/* A slot nobody holds. */
+	limit = dpb->slots;
+	if (limit > H265_DPB_MAX_SLOTS)
+		limit = H265_DPB_MAX_SLOTS;
+	for (slot = 0U; slot < limit; slot++) {
+		if ((taken & ((uint32_t)1U << slot)) == 0U)
+			return 1;
+	}
+
+	/* Every slot is held. */
+	return 0;
+}
+
+/*
  * Stores the decoded current picture and bumps after it (C.5.2.3).
  *
  * The caller's mistakes are refused before anything is changed, so a

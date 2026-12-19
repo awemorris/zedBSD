@@ -30,8 +30,10 @@
 #include "page/media-private.h"
 #include "base/os-file.h"
 #include "base/os-time.h"
+#include "base/stats.h"
 #include "base/thread.h"
 #include "net/net.h"
+#include "view/video.h"
 
 #include "userland/desktop/libmedia/media.h"
 
@@ -68,6 +70,9 @@
 
 /* The longest validator kept (a longer one is not sent). */
 #define MEDIA_VALIDATOR_MAX	200U
+
+/* How long a video stays where a layer could show it (or where one could not) before the page asks for a layer (or gives it up), in microseconds. */
+#define MEDIA_LAYER_HOLD_US	1000000
 
 /* What an element's preload attribute asks: nothing until played, the start (and the end where the index lies), or ahead too. */
 #define MEDIA_PRELOAD_NONE	0U
@@ -130,6 +135,14 @@ static int media_equal_nocase(const char *text, size_t length, const char *lower
 static int media_digits(const char *text, size_t count, int64_t *value);
 static int media_read_at(void *context, uint64_t offset, void *data, size_t size);
 static int media_follow(struct page_media *media, unsigned before);
+static int media_follow_take(struct page_media *media);
+static int media_take_gpu(struct page_media *media, struct media_frame *frame);
+static int media_take_cpu(struct page_media *media, struct media_frame *frame);
+static int media_picture_done(struct page_media *media);
+static void media_route_update(struct page_media *media);
+static void media_layer_demote(struct page_media *media, int route);
+static void media_layer_end(struct page_media *media);
+static void media_layer_refuse(struct page_media *media);
 static void media_log_line(void *context, const char *line);
 static void media_controls(struct page_media *media);
 static int media_bar_height(int height);
@@ -227,9 +240,80 @@ page_media_bitmap(
 
 	/* The element's media with a picture. */
 	media = media_find(page, element);
-	if (media == NULL || media->bitmap.pixels == NULL)
+	if (media == NULL || (media->bitmap.pixels == NULL && media->bitmap.layer == 0))
 		return NULL;
 	return &media->bitmap;
+}
+
+/*
+ * Gives the page the board of the view's video layers its videos may be
+ * shown in (NULL: none, every video is drawn into the frame).  The page's
+ * media made after it have a layer's number.
+ */
+void
+page_set_video(
+	struct page *page,
+	struct view_video *video)
+{
+	/* The board of the view the page is shown in. */
+	page->video = video;
+}
+
+/*
+ * Reads the display list the page painted for what a layer could show: each
+ * video the list has an item for (an image drawn from its bitmap, or the
+ * hole of its layer) says whether a layer could show it where it is, and a
+ * video the list does not have cannot be.  The time the answer changed is
+ * kept, for the decision to ask for a layer or to give it up.
+ */
+void
+page_media_note_list(
+	struct page *page)
+{
+	struct page_media *media;
+	const struct paint_item *item;
+	int64_t now;
+	size_t index;
+	size_t other;
+	int listed;
+	int ok;
+
+	/* Only a page with a board and videos in it. */
+	if (page->video == NULL || !page->painted || page->paint_taken)
+		return;
+	now = wb_stats_now_us();
+
+	/* Each video that has a layer's number. */
+	for (index = 0; index < page->media.count; index++) {
+		media = *(struct page_media **)wb_vector_at(&page->media, index);
+		if (media->layer_id == 0U)
+			continue;
+
+		/* Its items: any that could be a layer's. */
+		listed = 0;
+		ok = 0;
+		for (other = 0; other < page->paint.items.count; other++) {
+			item = wb_vector_at(&page->paint.items, other);
+			if (item->layer != media->layer_id)
+				continue;
+			if (item->kind != PAINT_IMAGE && item->kind != PAINT_VIDEO)
+				continue;
+			listed = 1;
+			if (item->layer_ok)
+				ok = 1;
+		}
+
+		/* The answer, with the time it changed. */
+		if (listed && ok) {
+			if (!media->layer_eligible) {
+				media->layer_eligible = 1;
+				media->eligible_since_us = now;
+			}
+		} else if (media->layer_eligible) {
+			media->layer_eligible = 0;
+			media->ineligible_since_us = now;
+		}
+	}
 }
 
 /*
@@ -293,6 +377,7 @@ page_media_process(
 		/* The engine's state, the picture, and the element that follows. */
 		before = media->status.state;
 		media_engine_status(media->engine, &media->status);
+		media_route_update(media);
 		drawn = media_follow(media, before);
 		media_element_follow(media, before);
 		if (drawn)
@@ -607,6 +692,10 @@ media_add(
 	media->element = element;
 	media->page = page;
 
+	/* A video the view can show in a layer has the layer's number. */
+	if (page->video != NULL && element->tag == DOM_TAG_VIDEO)
+		media->layer_id = view_video_layer_new(page->video);
+
 	/* The element's defaults, and its controls. */
 	media_element_init(media);
 	wb_buffer_init(&value);
@@ -756,6 +845,9 @@ media_engine_stop(
 {
 	struct media_status last;
 	int slot;
+
+	/* A video shown in a layer ends it with the engine, and the next engine starts with the pictures scaled into the bitmap. */
+	media_layer_end(media);
 
 	/* The pictures the engine counted are kept for the element's quality (the count of a closed engine is not added twice). */
 	if (media->engine != NULL) {
@@ -1952,8 +2044,9 @@ media_find(
 /*
  * Draws an engine's picture: when it opened, the video's picture of its
  * size is made; then the picture whose time has come is scaled into it.
- * The engine's state (before: the round before's) is read already.
- * Returns 1 when the bitmap was drawn.
+ * The engine's state (before: the round before's) is read already.  A video
+ * whose pictures are taken as they are (a layer asked for, or shown) takes
+ * them instead (media_follow_take).  Returns 1 when the bitmap was drawn.
  */
 static int
 media_follow(
@@ -1964,14 +2057,20 @@ media_follow(
 	int drawn;
 	int error;
 
-	/* Opened: the video's picture of its size. */
+	/* Opened: the video's picture of its size, which the video's layer's number marks for the list. */
 	if (before == MEDIA_OPENING && media->status.state == MEDIA_PAUSED) {
 		if (media->status.width > 0 && media->status.height > 0 && media->bitmap.pixels == NULL) {
 			error = img_bitmap_create(&media->bitmap, media->status.width, media->status.height);
-			if (error == 0)
+			if (error == 0) {
+				media->bitmap.layer = media->layer_id;
 				media->sized = 1;
+			}
 		}
 	}
+
+	/* The pictures taken as they are. */
+	if (media->route != PAGE_MEDIA_BITMAP)
+		return media_follow_take(media);
 
 	/* The picture whose time has come, into the bitmap (a new serial: the GPU takes it anew). */
 	if (media->bitmap.pixels == NULL)
@@ -1992,6 +2091,19 @@ media_follow(
 	if (!drawn)
 		return 0;
 
+	/* The controls over it, the new serial, and the first picture's layout. */
+	return media_picture_done(media);
+}
+
+/*
+ * Finishes a picture drawn into the bitmap: the controls over it, a serial
+ * the GPU takes it anew by, and for the first picture the page laid out
+ * again at the video's size.  Returns 1 (drawn).
+ */
+static int
+media_picture_done(
+	struct page_media *media)
+{
 	/* The controls over it. */
 	if (media->controls)
 		media_controls(media);
@@ -2006,6 +2118,284 @@ media_follow(
 
 	/* Drawn. */
 	return 1;
+}
+
+/*
+ * Takes the picture whose time has come as the engine has it (a video whose
+ * pictures are not scaled by the engine): one the GPU holds goes to the
+ * view's layer, one in the CPU's memory is scaled into the bitmap.  Returns
+ * 1 when the bitmap changed (the page is painted again).
+ */
+static int
+media_follow_take(
+	struct page_media *media)
+{
+	struct media_gpu_picture described;
+	struct media_frame *frame;
+	double next;
+	int taken;
+	int drawn;
+	int error;
+
+	/* The picture, the latest that is due. */
+	frame = NULL;
+	taken = media_engine_take(media->engine, &frame, &next);
+	if (taken > 0 && frame != NULL) {
+		if (media_frame_gpu(frame, &described) == 0)
+			return media_take_gpu(media, frame);
+		return media_take_cpu(media, frame);
+	}
+
+	/* The controls changed without a new picture: the last picture in the CPU's memory again under them. */
+	if (!media->controls || media->last_cpu == NULL || media->bitmap.pixels == NULL)
+		return 0;
+	if (media->drawn_state == media->status.state && media->drawn_position == (int)(media->status.position * 4.0))
+		return 0;
+	error = img_bitmap_writable(&media->bitmap);
+	if (error != 0)
+		return 0;
+	drawn = media_frame_scale(media->last_cpu, &media->scaler, media->bitmap.pixels, (size_t)media->bitmap.width * sizeof(uint32_t),
+	    media->bitmap.width, media->bitmap.height) == 0;
+	if (!drawn)
+		return 0;
+	return media_picture_done(media);
+}
+
+/*
+ * Takes a picture the GPU holds: while the video has no layer asked for it
+ * is not wanted (the engine is still being asked to give pictures in the
+ * CPU's memory), otherwise it goes to the layer, and the bitmap becomes the
+ * layer's stand-in (its size, no pixels) at the first.  A picture the
+ * compositor cannot show (no scanout capability) is given back and the
+ * layer is refused.  Returns 1 when the bitmap became the stand-in.
+ */
+static int
+media_take_gpu(
+	struct page_media *media,
+	struct media_frame *frame)
+{
+	struct browser_video_picture *picture;
+	int width;
+	int height;
+	int drawn;
+
+	/* Pictures after the engine was asked for the CPU's again are not wanted. */
+	if (media->route == PAGE_MEDIA_ASK_CPU || media->route == PAGE_MEDIA_TAKE_CPU || media->page->video == NULL) {
+		media_frame_free(&frame);
+		return 0;
+	}
+
+	/* A picture the layer cannot show: back, and the layer is given up. */
+	picture = view_video_picture_new(frame);
+	if (picture == NULL) {
+		media_frame_free(&frame);
+		media_layer_refuse(media);
+		return 0;
+	}
+
+	/* The first picture: the bitmap keeps its size and loses its pixels, which the list paints a hole for. */
+	drawn = 0;
+	if (media->bitmap.pixels != NULL) {
+		width = media->bitmap.width;
+		height = media->bitmap.height;
+		img_bitmap_release(&media->bitmap);
+		media->bitmap.width = width;
+		media->bitmap.height = height;
+		media->bitmap.layer = media->layer_id;
+		img_bitmap_renew(&media->bitmap);
+		media_frame_free(&media->last_cpu);
+		drawn = 1;
+	}
+	media->route = PAGE_MEDIA_LAYER;
+	media->ineligible_since_us = wb_stats_now_us();
+
+	/* The picture is the layer's (and the page is told of the change when the bitmap changed). */
+	view_video_post(media->page->video, media->layer_id, picture);
+	return drawn;
+}
+
+/*
+ * Takes a picture in the CPU's memory: scaled into the bitmap (made again
+ * when it was the layer's stand-in), and the layer, when there was one,
+ * ends.  The picture is kept for the controls to be drawn over it again.
+ * Returns 1 when the bitmap changed.
+ */
+static int
+media_take_cpu(
+	struct page_media *media,
+	struct media_frame *frame)
+{
+	int width;
+	int height;
+	int error;
+
+	/* The bitmap, made again when the layer's stand-in has none (at its size, with the layer's number the list reads). */
+	if (media->bitmap.pixels == NULL) {
+		width = media->bitmap.width;
+		height = media->bitmap.height;
+		if (width <= 0 || height <= 0) {
+			media_frame_free(&frame);
+			return 0;
+		}
+		error = img_bitmap_create(&media->bitmap, width, height);
+		if (error != 0) {
+			media->bitmap.width = width;
+			media->bitmap.height = height;
+			media->bitmap.layer = media->layer_id;
+			media_frame_free(&frame);
+			return 0;
+		}
+		media->bitmap.layer = media->layer_id;
+	}
+
+	/* Pixels a committed frame still draws are not drawn over. */
+	error = img_bitmap_writable(&media->bitmap);
+	if (error == 0)
+		error = media_frame_scale(frame, &media->scaler, media->bitmap.pixels, (size_t)media->bitmap.width * sizeof(uint32_t),
+		    media->bitmap.width, media->bitmap.height);
+	if (error != 0) {
+		media_frame_free(&frame);
+		return 0;
+	}
+
+	/* The picture is kept, the one before goes. */
+	media_frame_free(&media->last_cpu);
+	media->last_cpu = frame;
+
+	/* A layer that was shown ends with the first picture the page draws itself. */
+	if (media->route == PAGE_MEDIA_LAYER || media->route == PAGE_MEDIA_ASK_CPU) {
+		view_video_retire(media->page->video, media->layer_id);
+		media->route = PAGE_MEDIA_TAKE_CPU;
+	}
+
+	/* The controls over it, the serial, and the layout. */
+	return media_picture_done(media);
+}
+
+/*
+ * Decides, once each round, whether the video's pictures go to a layer:
+ * a video the page's list says a layer could show for a second, that plays,
+ * while the program can show an NV12 layer below its frame and no other
+ * video of the view has the layer, is asked of the engine as pictures the
+ * GPU holds; a layer that cannot be shown for a second, or that the program
+ * cannot show any more, is given up (the engine is asked for pictures in
+ * the CPU's memory again, which come from its next key frame).
+ */
+static void
+media_route_update(
+	struct page_media *media)
+{
+	struct view_video *video;
+	int64_t now;
+	int caps;
+
+	/* Only a video with a layer's number and an engine. */
+	video = media->page->video;
+	if (video == NULL || media->layer_id == 0U || media->engine == NULL)
+		return;
+	now = wb_stats_now_us();
+	caps = view_video_caps(video);
+
+	/* The numbers of the pictures the GPU holds, for the view's counters. */
+	if (media->route != PAGE_MEDIA_BITMAP)
+		view_video_gauges(video, media->status.gpu_hold, media->status.gpu_waits, media->status.gpu_readback);
+
+	/* A video that draws itself asks for a layer when it can have one for a second. */
+	if (media->route == PAGE_MEDIA_BITMAP || media->route == PAGE_MEDIA_TAKE_CPU) {
+		if (caps != VIEW_VIDEO_CAPS_NV12_BELOW || !media->layer_eligible || media->layer_refused || media->gpu_denied)
+			return;
+		if (media->status.state != MEDIA_PLAYING || !media->status.has_video)
+			return;
+		if (now - media->eligible_since_us < MEDIA_LAYER_HOLD_US)
+			return;
+		if (!view_video_claim(video, media->layer_id))
+			return;
+		(void)media_engine_set_gpu(media->engine, 1U);
+		media->route = PAGE_MEDIA_ASK_GPU;
+		view_video_count(video, VIEW_VIDEO_COUNT_PROMOTION);
+		return;
+	}
+
+	/* The engine was asked for pictures the GPU holds and read them back instead: not asked again. */
+	if (media->route == PAGE_MEDIA_ASK_GPU) {
+		if (media->status.gpu_readback) {
+			media->gpu_denied = 1;
+			media_layer_demote(media, PAGE_MEDIA_TAKE_CPU);
+			return;
+		}
+		if (caps == VIEW_VIDEO_CAPS_NONE || (!media->layer_eligible && now - media->ineligible_since_us >= MEDIA_LAYER_HOLD_US))
+			media_layer_demote(media, PAGE_MEDIA_TAKE_CPU);
+		return;
+	}
+
+	/* A layer that cannot be shown any more is given up. */
+	if (media->route == PAGE_MEDIA_LAYER) {
+		if (caps == VIEW_VIDEO_CAPS_NONE || (!media->layer_eligible && now - media->ineligible_since_us >= MEDIA_LAYER_HOLD_US))
+			media_layer_demote(media, PAGE_MEDIA_ASK_CPU);
+	}
+}
+
+/*
+ * Gives a layer up: the engine is asked for pictures in the CPU's memory,
+ * the claim is let go and the route is the one told (ASK_CPU for a layer
+ * that was shown, which ends with the first picture in the CPU's memory;
+ * TAKE_CPU for one that never showed a picture).
+ */
+static void
+media_layer_demote(
+	struct page_media *media,
+	int route)
+{
+	/* The engine gives the pictures the page scales again. */
+	(void)media_engine_set_gpu(media->engine, 0U);
+	media->route = route;
+	if (route == PAGE_MEDIA_TAKE_CPU)
+		view_video_unclaim(media->page->video, media->layer_id);
+	view_video_count(media->page->video, VIEW_VIDEO_COUNT_DEMOTION);
+}
+
+/*
+ * Ends the video's layer with its engine: what the board has of it is let
+ * go, the claim too, and the next engine starts with its pictures scaled
+ * into the bitmap (the layer's stand-in, which has no pixels, gets them at
+ * the next engine's open).  The pictures the page kept are freed.
+ */
+static void
+media_layer_end(
+	struct page_media *media)
+{
+	/* The board's pictures and the claim, for a video that had a layer asked for. */
+	if (media->page->video != NULL && media->layer_id != 0U && media->route != PAGE_MEDIA_BITMAP) {
+		view_video_retire(media->page->video, media->layer_id);
+		view_video_unclaim(media->page->video, media->layer_id);
+	}
+	media->route = PAGE_MEDIA_BITMAP;
+	media->layer_refused = 0;
+	media->gpu_denied = 0;
+
+	/* The picture kept in the CPU's memory and its scaler. */
+	media_frame_free(&media->last_cpu);
+	if (media->scaler != NULL) {
+		media_scaler_free(media->scaler);
+		media->scaler = NULL;
+	}
+}
+
+/*
+ * Gives a layer up for a picture the program cannot show: the engine is
+ * asked for pictures in the CPU's memory and the video is not asked for a
+ * layer again with this engine.
+ */
+static void
+media_layer_refuse(
+	struct page_media *media)
+{
+	/* Not asked again. */
+	media->layer_refused = 1;
+	view_video_count(media->page->video, VIEW_VIDEO_COUNT_REFUSED);
+
+	/* The engine's pictures come in the CPU's memory from its next key frame; the layer ends at the first. */
+	media_layer_demote(media, PAGE_MEDIA_ASK_CPU);
 }
 
 /*

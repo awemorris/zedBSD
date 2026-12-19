@@ -7,7 +7,7 @@
   // (the last three from a MutationObserver, so a little after the change).
   if (!g.customElements && typeof g.HTMLElement === 'function' && typeof document !== 'undefined') (function () {
     var Native = g.HTMLElement, NS = 'http://www.w3.org/1999/xhtml';
-    var byName = new Map(), byCtor = new Map(), waiting = new Map(), pending = null, observed = new WeakSet();
+    var byName = new Map(), byCtor = new Map(), waiting = new Map(), pending = null, observed = new WeakSet(), live = new WeakSet(), touched = null;
     var createElement = document.createElement, createElementNS = document.createElementNS;
     function validName(name) {
       return /^[a-z][-.0-9_a-z]*-[-.0-9_a-z]*$/.test(name) &&
@@ -36,11 +36,28 @@
     Object.setPrototypeOf(HTMLElementCtor, Object.getPrototypeOf(Native));
     Object.defineProperty(HTMLElementCtor, 'name', { value: 'HTMLElement', configurable: true });
     def(g, 'HTMLElement', HTMLElementCtor);
+    // The element interfaces made from the native HTMLElement inherit from the one just defined (HTMLAnchorElement's parent is HTMLElement).
+    Object.getOwnPropertyNames(g).forEach(function (key) {
+      var C;
+      if (!/^HTML.*Element$/.test(key) || key === 'HTMLElement') return;
+      C = g[key];
+      if (typeof C === 'function' && Object.getPrototypeOf(C) === Native) Object.setPrototypeOf(C, HTMLElementCtor);
+    });
 
     function callback(element, name, args) {
       var f = element._ce && element._ce.callbacks[name];
       if (typeof f !== 'function') return;
       try { f.apply(element, args); } catch (e) { report(e); }
+    }
+    function connect(element) {
+      if (live.has(element)) return;
+      live.add(element);
+      callback(element, 'connectedCallback', []);
+    }
+    function disconnect(element) {
+      if (!live.has(element)) return;
+      live.delete(element);
+      callback(element, 'disconnectedCallback', []);
     }
     function upgrade(element) {
       var definition = byName.get(element.localName), attributes, i, a;
@@ -60,10 +77,10 @@
         attributes = element.attributes;
         for (i = 0; i < attributes.length; i++) {
           a = attributes[i];
-          if (definition.observedAttributes.indexOf(a.name) >= 0) callback(element, 'attributeChangedCallback', [a.name, null, a.value, null]);
+          if (definition.observedAttributes.indexOf(a.localName) >= 0) callback(element, 'attributeChangedCallback', [a.localName, null, a.value, a.namespaceURI]);
         }
       }
-      if (element.isConnected) callback(element, 'connectedCallback', []);
+      if (element.isConnected) connect(element);
     }
     function walk(root, visit) {
       var list, i, e;
@@ -81,21 +98,27 @@
       if (root.nodeType === 1 && root.shadowRoot) { watch(root.shadowRoot); walk(root.shadowRoot, visit); }
     }
     function upgradeTree(root) { walk(root, function (e) { if (byName.has(e.localName)) upgrade(e); }); }
-    function connectedTree(root) { walk(root, function (e) { if (e._ce) callback(e, 'connectedCallback', []); else if (byName.has(e.localName)) upgrade(e); }); }
-    function disconnectedTree(root) { walk(root, function (e) { if (e._ce) callback(e, 'disconnectedCallback', []); }); }
+    function connectedTree(root) { walk(root, function (e) { if (!e._ce && byName.has(e.localName)) upgrade(e); if (e._ce) { touched.push(e); if (e.isConnected) connect(e); } }); }
+    function disconnectedTree(root) { walk(root, function (e) { if (e._ce) { touched.push(e); disconnect(e); } }); }
     function handle(records) {
-      var i, j, r, n;
+      var i, j, r, n, e;
+      touched = [];
       for (i = 0; i < records.length; i++) {
         r = records[i];
         if (r.type === 'attributes') {
           n = r.target;
           if (n._ce && n._ce.observedAttributes.indexOf(r.attributeName) >= 0)
-            callback(n, 'attributeChangedCallback', [r.attributeName, r.oldValue, n.getAttribute(r.attributeName), null]);
+            callback(n, 'attributeChangedCallback', [r.attributeName, r.oldValue, r.attributeNamespace === null ? n.getAttribute(r.attributeName) : n.getAttributeNS(r.attributeNamespace, r.attributeName), r.attributeNamespace]);
           continue;
         }
-        for (j = 0; j < r.removedNodes.length; j++) if (r.removedNodes[j].nodeType === 1 && !r.removedNodes[j].isConnected) disconnectedTree(r.removedNodes[j]);
+        for (j = 0; j < r.removedNodes.length; j++) if (r.removedNodes[j].nodeType === 1) disconnectedTree(r.removedNodes[j]);
         for (j = 0; j < r.addedNodes.length; j++) if (r.addedNodes[j].nodeType === 1 && r.addedNodes[j].isConnected) connectedTree(r.addedNodes[j]);
       }
+      for (i = 0; i < touched.length; i++) {
+        e = touched[i];
+        if (e.isConnected) connect(e); else disconnect(e);
+      }
+      touched = null;
     }
     // The trees are watched from the first definition on: until then there is nothing to upgrade or call, and the records an observer
     // keeps until they are delivered would keep removed nodes alive.  A shadow root attached before then waits in early.
@@ -166,8 +189,19 @@
       return element;
     };
     var createElementNSOriginal = createElementNS;
+    // importNode of this document builds its custom elements before it returns, in tree order (a template's content stamped into the page).
+    var importDescriptor = g.Document && Object.getOwnPropertyDescriptor(g.Document.prototype, 'importNode');
+    if (importDescriptor && typeof importDescriptor.value === 'function') {
+      var importNodeOriginal = importDescriptor.value;
+      importDescriptor.value = { importNode: function importNode(node) {
+        var imported = importNodeOriginal.apply(this, arguments);
+        if (this === document && byName.size && imported) upgradeTree(imported);
+        return imported;
+      } }.importNode;
+      Object.defineProperty(g.Document.prototype, 'importNode', importDescriptor);
+    }
     // The document's parsed elements are upgraded when the page has been read, and a shadow root attached later is watched.
     var attach = g.Element && g.Element.prototype.attachShadow;
     if (attach) def(g.Element.prototype, 'attachShadow', function attachShadow() { var root = attach.apply(this, arguments); watch(root); return root; });
-    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function () { upgradeTree(document); });
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function () { if (byName.size) upgradeTree(document); });
   })();

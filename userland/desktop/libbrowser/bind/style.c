@@ -127,6 +127,8 @@ static int style_decoration_get(struct vm_realm *realm, const struct style_list 
 static int style_decoration_expand(struct vm_realm *realm, struct style_list *list);
 static int style_property_name(struct vm_realm *realm, vm_value value, struct vm_string **name);
 static int style_accessor(struct bind_window *window, const char *name, struct vm_string *property);
+static int style_engine_knows(const char *name);
+static int style_install_name(struct bind_window *window, const char *name);
 static void style_camel_case(const char *name, int capital, char out[STYLE_NAME_MAX]);
 static int style_is_space(uint16_t unit);
 static int style_member_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -135,10 +137,66 @@ static int style_css_supports(struct vm_realm *realm, vm_value this_value, const
 static int style_factor_name(const struct vm_string *name);
 static int style_canonical_factor(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 
+/* Reports whether the style engine reads a property of this CSS name. */
+static int
+style_engine_knows(
+	const char *name)
+{
+	const char *known;
+	size_t index;
+
+	/* Each name the engine knows. */
+	for (index = 0;; index++) {
+		known = css_property_name(index);
+		if (known == NULL)
+			return 0;
+		if (strcmp(known, name) == 0)
+			return 1;
+	}
+}
+
+/* Adds the accessors of one property: its CSS name, its camel-case name and, for -webkit-, its Webkit name. */
+static int
+style_install_name(
+	struct bind_window *window,
+	const char *name)
+{
+	struct vm_string *property;
+	char camel[STYLE_NAME_MAX];
+	size_t length;
+	int status;
+
+	/* A name too long for the buffers is left out. */
+	length = strlen(name);
+	if (length + 1U > STYLE_NAME_MAX)
+		return 0;
+
+	/* The property's name, which the accessors keep. */
+	property = vm_atom_from_ascii(window->realm->heap, name);
+	if (property == NULL)
+		return ENOMEM;
+
+	/* The CSS name, then the camel-case one. */
+	status = style_accessor(window, name, property);
+	if (status != 0)
+		return status;
+	style_camel_case(name, 0, camel);
+	status = style_accessor(window, camel, property);
+	if (status != 0)
+		return status;
+
+	/* A -webkit- name also has its "Webkit" form. */
+	if (strncmp(name, "-webkit-", 8) != 0)
+		return 0;
+	style_camel_case(name, 1, camel);
+	return style_accessor(window, camel, property);
+}
+
 /*
  * Adds an accessor to CSSStyleDeclaration's prototype for each property
- * the style engine knows: by its CSS name, its camel-case name, and for a
- * -webkit- name also the camel-case name that starts with "Webkit".
+ * the style engine knows, and for each one only the computed style lists:
+ * by its CSS name, its camel-case name, and for a -webkit- name also the
+ * camel-case name that starts with "Webkit".
  */
 int
 bind_style_install(
@@ -147,10 +205,7 @@ bind_style_install(
 	struct vm_object *css;
 	struct vm_string *property;
 	const char *name;
-	char camel[STYLE_NAME_MAX];
 	size_t index;
-	size_t length;
-	int webkit;
 	int status;
 
 	/* Each name the engine knows. */
@@ -158,30 +213,19 @@ bind_style_install(
 		name = css_property_name(index);
 		if (name == NULL)
 			break;
-		length = strlen(name);
-		if (length + 1U > STYLE_NAME_MAX)
-			continue;
-
-		/* The property's name, which the accessors keep. */
-		property = vm_atom_from_ascii(window->realm->heap, name);
-		if (property == NULL)
-			return ENOMEM;
-
-		/* The CSS name, then the camel-case one. */
-		status = style_accessor(window, name, property);
+		status = style_install_name(window, name);
 		if (status != 0)
 			return status;
-		style_camel_case(name, 0, camel);
-		status = style_accessor(window, camel, property);
-		if (status != 0)
-			return status;
+	}
 
-		/* A -webkit- name also has its "Webkit" form. */
-		webkit = strncmp(name, "-webkit-", 8) == 0;
-		if (!webkit)
+	/* Each name only the computed style lists, unless the engine knows it too. */
+	for (index = 0;; index++) {
+		name = bind_computed_fallback_name(index);
+		if (name == NULL)
+			break;
+		if (style_engine_knows(name))
 			continue;
-		style_camel_case(name, 1, camel);
-		status = style_accessor(window, camel, property);
+		status = style_install_name(window, name);
 		if (status != 0)
 			return status;
 	}

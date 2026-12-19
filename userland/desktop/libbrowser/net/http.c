@@ -23,6 +23,7 @@
 
 #include "net/net.h"
 #include "net/record.h"
+#include "base/browser-agent.h"
 #include "base/os-net.h"
 #include "base/os-time.h"
 #include "base/stats.h"
@@ -393,6 +394,14 @@ net_http_request_text_send(
 		error = wb_buffer_printf(request, ":%d", url->port);
 	if (error == 0)
 		error = wb_buffer_printf(request, "\r\nUser-Agent: %s\r\n", net_user_agent());
+
+	/* The low entropy client hints, which a secure connection carries (never plain http). */
+	if (error == 0 && strcmp(url->scheme, "https") == 0)
+		error = wb_buffer_append_string(
+			request,
+			"sec-ch-ua: " WB_AGENT_HINT_BRANDS "\r\n"
+			"sec-ch-ua-mobile: ?0\r\n"
+			"sec-ch-ua-platform: \"" WB_AGENT_PLATFORM "\"\r\n");
 
 	/* The fixed headers; a script's request keeps its own Accept and Accept-Language. */
 	if (error == 0 && kind == NET_FETCH_SCRIPT_API) {

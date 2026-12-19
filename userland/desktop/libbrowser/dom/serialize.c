@@ -227,6 +227,9 @@ serialize_node(
 
 		/* Succeeded: the DOCTYPE is written. */
 		return 0;
+	case DOM_ATTRIBUTE:
+		/* An Attr is no node of a tree: it has no markup of its own to write. */
+		return EINVAL;
 	default:
 		break;
 	}

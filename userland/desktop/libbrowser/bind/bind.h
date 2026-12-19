@@ -366,6 +366,14 @@ struct bind_tape {
 	struct wb_vector items;
 };
 
+/*
+ * A tape starts with its head: the number of message ports it carries and
+ * their ids (plain numbers), then the value's items.  Lists up to max of
+ * the head's ids and reports how many ports the head counts (0 for a tape
+ * without a head).
+ */
+size_t bind_tape_ports(const struct bind_tape *tape, uint64_t *ids, size_t max);
+
 /* What a window of another agent is to the caller (struct bind_remote_calls). */
 #define BIND_REMOTE_CHILD	0
 #define BIND_REMOTE_PARENT	1
@@ -385,12 +393,29 @@ struct bind_tape {
  * sender's; navigate points the window at a URL (resolved already); info
  * tells whether it is closed or how many frames it has.  The calls are
  * made on the caller's thread with its agent held.
+ *
+ * The message ports that cross agents are ends of a pair the embedder
+ * keeps (an end is a number; the other end of a pair is the number with its
+ * lowest bit flipped).  port_open makes a pair, both ends in transit;
+ * port_claim makes a window the home of an end (0, or ENOENT when the end is
+ * closed) and lets the messages that waited for it come; port_send takes a
+ * message's tape (the callee's then, released on either outcome) for the
+ * other end of the end it is sent from; port_move takes an end out of its
+ * home to carry it in a message; port_close closes an end (the messages
+ * that waited for it and the ends they carry are let go); port_forget closes
+ * the ends a window is the home of.
  */
 struct bind_remote_calls {
 	int (*post)(void *context, struct bind_window *from, int kind, uint64_t frame, struct bind_tape *tape, const char *target_origin, const char *origin);
 	int (*navigate)(void *context, struct bind_window *from, int kind, uint64_t frame, const char *url, int replace);
 	int (*info)(void *context, int kind, uint64_t frame, int what);
 	uint64_t (*frame)(void *context, const struct dom_element *element);
+	int (*port_open)(void *context, uint64_t *stay, uint64_t *move);
+	int (*port_send)(void *context, uint64_t id, struct bind_tape *tape);
+	int (*port_move)(void *context, uint64_t id);
+	int (*port_claim)(void *context, struct bind_window *window, uint64_t id);
+	void (*port_close)(void *context, uint64_t id);
+	void (*port_forget)(void *context, struct bind_window *window);
 };
 
 struct bind_host {
@@ -531,6 +556,8 @@ int bind_remote_deliver(struct bind_window *window, const struct bind_tape *tape
     struct dom_element *source_element);
 int bind_frame_foreign(struct bind_window *parent, const char *url, size_t length);
 int bind_window_request_navigation(struct bind_window *window, const char *url, int replace);
+int bind_port_deliver(struct bind_window *window, uint64_t id, const struct bind_tape *tape);
+void bind_port_drop(struct bind_window *window, const struct bind_tape *tape);
 void bind_frame_retire(struct bind_window *parent, struct dom_element *element);
 
 /* The window (window.c). */
@@ -544,6 +571,7 @@ void bind_window_set_time(struct bind_window *window, double now);
 void bind_window_set_viewport(struct bind_window *window, int width, int height);
 void bind_window_set_color_scheme(struct bind_window *window, int dark);
 void bind_window_set_ready_state(struct bind_window *window, const char *state);
+int bind_window_update_ready_state(struct bind_window *window, const char *state);
 void bind_window_set_load_ended(struct bind_window *window);
 void bind_window_set_unloading(struct bind_window *window);
 void bind_window_set_current_script(struct bind_window *window, struct dom_node *script);
@@ -590,6 +618,7 @@ int bind_frames_waiting(const struct bind_window *window);
 int bind_fire_event(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, int *canceled);
 int bind_fire_page_transition(struct bind_window *window, const char *type, int persisted);
 int bind_fire_mouse_event(struct bind_window *window, struct dom_node *target, const char *type, const struct bind_mouse *mouse, int *canceled);
+int bind_click_follow(struct bind_window *window, struct dom_element *element, int user);
 
 /* The events of the keyboard, the wheel and the focus (input.c). */
 int bind_fire_key_event(struct bind_window *window, struct dom_node *target, const char *type, const struct bind_key *key, int *canceled);

@@ -29,7 +29,7 @@ HEADER = "// zedBSD\n// Copyright (C) 2026 Awe Morris\n// SPDX-License-Identifie
 
 # The order matters: the files are joined as they are listed.
 PARTS = [
-    "head", "abort", "url", "language", "intl", "messaging", "history", "window-misc", "hyperlink",
+    "head", "abort", "url", "language", "intl", "messaging", "media-query", "history", "window-misc", "hyperlink",
     "form-reflection", "probes", "lcp", "event-timing", "custom-elements", "events", "geometry-misc",
     "cssom", "focus", "iterables", "view-transitions", "import", "animation", "fonts", "range-rects",
     "caret", "html-unsafe", "iframe", "storage-access", "frames", "popover", "document-misc", "canvas",

@@ -106,6 +106,8 @@ clone_shallow(
 	struct dom_element *copy_element;
 	struct dom_character_data *text;
 	struct dom_doctype *doctype;
+	struct dom_attribute *record;
+	struct dom_attr *made;
 	struct dom_node *copy;
 	size_t index;
 	int error;
@@ -177,6 +179,14 @@ clone_shallow(
 		break;
 	case DOM_DOCUMENT_FRAGMENT:
 		copy = dom_fragment_create(source->document);
+		break;
+	case DOM_ATTRIBUTE:
+		/* The copy is an Attr on no element, with the source's names and its current value. */
+		record = dom_attr_record((struct dom_attr *)source);
+		made = dom_attr_create(source->document, record->ns, record->namespace_uri, record->prefix, record->name, record->value);
+		copy = NULL;
+		if (made != NULL)
+			copy = &made->node;
 		break;
 	default:
 		/* Unsupported native kinds must not masquerade as empty DocumentFragments. */

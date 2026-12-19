@@ -50,6 +50,7 @@
 #include "view/remote.h"
 #include "view/frames.h"
 #include "view/stats.h"
+#include "view/video.h"
 #include "base/os-error.h"
 
 #include <browser/browser.h>
@@ -325,6 +326,8 @@ struct browser_view {
 	 */
 	struct view_stats stats;
 	struct wb_mutex stats_lock;
+	/* The board of the video layers (NULL for a view of the caller's thread), made with the front and ended with the view. */
+	struct view_video *video;
 };
 
 /*
@@ -432,7 +435,7 @@ static void view_scroll_to(struct browser_view *view, int place);
 static layout_unit view_drawn_scroll(const struct browser_view *view);
 static void view_process_round(struct browser_view *view);
 static void view_stats_poll(struct browser_view *view);
-static int view_draw_software(const struct paint_list *list, struct text_system *text, layout_unit scroll_y, struct paint_bitmap *bitmap);
+static int view_draw_software(const struct paint_list *list, struct text_system *text, layout_unit scroll_y, struct paint_bitmap *bitmap, struct paint_video_state *video);
 static void view_stats_gauges(struct browser_view *view);
 static uint32_t view_document_generation(const struct browser_view *view);
 static int view_pointer_button_run(struct browser_view *view, float x, float y, int button, int pressed, uint32_t modifiers);
@@ -596,7 +599,6 @@ browser_view_destroy(
 	if (view->render_text_open)
 		text_system_close(&view->render_text);
 	wb_mutex_destroy(&view->render_lock);
-	wb_mutex_destroy(&view->stats_lock);
 
 	/* The scene made last. */
 	paint_scene_release(view->scene);
@@ -607,6 +609,9 @@ browser_view_destroy(
 		view_kept_remove(view, view->kept_count - 1U, 1);
 	page_destroy(view->page);
 	free(view->path);
+
+	/* The pages' media are gone, so no picture is posted any more: the board's pictures go back to the engines. */
+	view_video_destroy(view->video);
 
 	/* The history's paths. */
 	for (index = 0; index < view->history_count; index++)
@@ -620,6 +625,13 @@ browser_view_destroy(
 	wb_buffer_release(&view->title);
 	wb_buffer_release(&view->arrived);
 	view_prefetch_free(&view->prefetches);
+
+	/*
+	 * The statistics lock goes last: the threads of other agents' frames take
+	 * it to record their script time until the pages, the kept pages and the
+	 * frames above have joined them.
+	 */
+	wb_mutex_destroy(&view->stats_lock);
 
 	/* The instance has one view less: at none it may be destroyed. */
 	view->instance->view_count--;
@@ -1191,6 +1203,17 @@ browser_view_scroll_y(
 
 	/* The scroll in pixels. */
 	return (double)layout_to_px(view->scroll_y);
+}
+
+/* Tells whether a scroll the program placed has not yet reached the scroll browser_view_scroll_y reports. */
+int
+browser_view_scroll_pending(
+	const struct browser_view *view)
+{
+	/* Only a view of its own threads runs the program's scroll later. */
+	if (!view_front_window(view))
+		return 0;
+	return view_front_scroll_pending(view);
 }
 
 /*
@@ -2214,7 +2237,7 @@ browser_view_draw_pixels(
 		bitmap.pixels = pixels;
 		bitmap.width = (int)width;
 		bitmap.height = (int)height;
-		error = view_draw_software(&view->page->paint, &view->page->text, view_drawn_scroll(view), &bitmap);
+		error = view_draw_software(&view->page->paint, &view->page->text, view_drawn_scroll(view), &bitmap, NULL);
 		if (error != 0)
 			return error;
 
@@ -2226,7 +2249,7 @@ browser_view_draw_pixels(
 	error = paint_bitmap_create(&bitmap, (int)width, (int)height);
 	if (error != 0)
 		return error;
-	error = view_draw_software(&view->page->paint, &view->page->text, view_drawn_scroll(view), &bitmap);
+	error = view_draw_software(&view->page->paint, &view->page->text, view_drawn_scroll(view), &bitmap, NULL);
 	if (error != 0) {
 		paint_bitmap_release(&bitmap);
 		return error;
@@ -2472,7 +2495,7 @@ browser_view_draw(
 	extent.width = target->width;
 	extent.height = target->height;
 	view_gpu_glyphs(view, &view->page->text);
-	result = paint_gpu_draw(&view->gpu, &view->page->paint, &view->page->text, view_drawn_scroll(view), framebuffer, extent, wait, signal);
+	result = paint_gpu_draw(&view->gpu, &view->page->paint, &view->page->text, view_drawn_scroll(view), framebuffer, extent, wait, signal, NULL);
 	if (result != VK_SUCCESS) {
 		error = view_gpu_failed(view, view->gpu.operation, result);
 		return error;
@@ -2537,7 +2560,7 @@ browser_view_record(
 	extent.width = target->width;
 	extent.height = target->height;
 	view_gpu_glyphs(view, &view->page->text);
-	result = paint_gpu_prepare(&view->gpu, &view->page->paint, &view->page->text, view_drawn_scroll(view), extent);
+	result = paint_gpu_prepare(&view->gpu, &view->page->paint, &view->page->text, view_drawn_scroll(view), extent, NULL);
 	if (result != VK_SUCCESS) {
 		error = view_gpu_failed(view, view->gpu.operation, result);
 		return error;
@@ -2635,6 +2658,7 @@ browser_view_stats(
 	int64_t samples;
 	int64_t effects;
 	unsigned script_count;
+	struct view_video_counts video_counts;
 	struct wb_mutex *lock;
 
 	/* Refuses a call that names no view or no place for the answer. */
@@ -2710,6 +2734,20 @@ browser_view_stats(
 	value = __atomic_load_n(&view->stats.commit_count, __ATOMIC_RELAXED);
 	view_stats_put(stats, "commit.count", value);
 
+	/* The video layers: the frames that had a hole, the pictures posted and replaced unseen, the layers asked for and given up, and the engine's GPU pictures. */
+	if (view->video != NULL) {
+		view_video_counts(view->video, &video_counts);
+		view_stats_put(stats, "video.layer.frames.count", video_counts.layer_frames);
+		view_stats_put(stats, "video.posted.count", video_counts.posted);
+		view_stats_put(stats, "video.replaced.count", video_counts.replaced);
+		view_stats_put(stats, "video.promotions.count", video_counts.promotions);
+		view_stats_put(stats, "video.demotions.count", video_counts.demotions);
+		view_stats_put(stats, "video.refused.count", video_counts.refused);
+		view_stats_put(stats, "video.gpu.hold.count", video_counts.gpu_hold);
+		view_stats_put(stats, "video.gpu.waits.count", video_counts.gpu_waits);
+		view_stats_put(stats, "video.gpu.readback.count", video_counts.gpu_readback);
+	}
+
 	/* The scripts that ran longest, copied under the lock their writer holds. */
 	lock = (struct wb_mutex *)&view->stats_lock;
 	wb_mutex_lock(lock);
@@ -2747,6 +2785,7 @@ view_render_gpu(
 	struct view_commit *commit;
 	struct paint_scene *scene;
 	struct paint_drawing drawing;
+	struct paint_video_state video;
 	const struct paint_list *list;
 	VkFramebuffer framebuffer;
 	VkExtent2D extent;
@@ -2780,7 +2819,11 @@ view_render_gpu(
 	extent.height = target->height;
 	list = paint_drawing_list(scene, &drawing);
 	view_gpu_glyphs(view, &view->render_text);
-	result = paint_gpu_prepare(&view->gpu, list, &view->render_text, commit->scroll_y, extent);
+	if (view->video != NULL)
+		view_video_state_open(view->video, commit->serial, &video);
+	result = paint_gpu_prepare(&view->gpu, list, &view->render_text, commit->scroll_y, extent, view->video != NULL ? &video : NULL);
+	if (view->video != NULL)
+		view_video_state_close(view->video, &video, result == VK_SUCCESS);
 	if (result != VK_SUCCESS) {
 		paint_drawing_release(&drawing);
 		view_commit_release(commit);
@@ -2819,6 +2862,7 @@ view_render_cpu(
 	struct view_commit *commit;
 	struct paint_drawing drawing;
 	struct paint_bitmap bitmap;
+	struct paint_video_state video;
 	const struct paint_list *list;
 	unsigned char *row_start;
 	unsigned row;
@@ -2856,9 +2900,13 @@ view_render_cpu(
 		}
 	}
 
-	/* Draws the scene's display list into the bitmap. */
+	/* Draws the scene's display list into the bitmap, leaving the holes the video layers show through. */
 	list = paint_drawing_list(commit->scene, &drawing);
-	error = view_draw_software(list, &view->render_text, commit->scroll_y, &bitmap);
+	if (view->video != NULL)
+		view_video_state_open(view->video, commit->serial, &video);
+	error = view_draw_software(list, &view->render_text, commit->scroll_y, &bitmap, view->video != NULL ? &video : NULL);
+	if (view->video != NULL)
+		view_video_state_close(view->video, &video, error == 0);
 
 	/* A packed bitmap is copied into the caller's rows and goes. */
 	if (bitmap.pixels != pixels) {
@@ -3601,6 +3649,18 @@ view_attach_front(
 {
 	/* The front, set once. */
 	view->front = front;
+
+	/* A view of its own threads can show a video in a layer below its frame; without the board it shows none. */
+	(void)view_video_create(&view->video);
+}
+
+/* Reports a view's board of video layers (NULL for a view of the caller's thread). */
+struct view_video *
+view_video_of(
+	const struct browser_view *view)
+{
+	/* The board made with the front. */
+	return view->video;
 }
 
 /* Reports the front a view runs under (NULL for a view of the caller's thread). */
@@ -3948,6 +4008,9 @@ view_make_page(
 	/* Its http and https images come through the loader (without one, they are read at once), with the instance's cookies and storage. */
 	page_set_loader(made, view->loader);
 	page_set_instance(made, view->instance);
+
+	/* Its videos may be shown in the layers of the view's board. */
+	page_set_video(made, view->video);
 
 	/* Succeeded: the page is empty. */
 	*page = made;
@@ -5406,6 +5469,15 @@ view_click(
 	if (error != 0)
 		return error;
 
+	/* A click in an iframe's document is that document's. */
+	error = page_click_follow(view->page, pointer.x, pointer.y, 1, &found);
+	if (error != 0)
+		return error;
+	if (found) {
+		view_changed(view);
+		return 0;
+	}
+
 	/* A form control under the click does what it does (a submit button's form goes where it submits). */
 	wb_buffer_init(&href);
 	error = page_click_control(view->page, pointer.x, pointer.y, &href, &found);
@@ -5811,14 +5883,15 @@ view_draw_software(
 	const struct paint_list *list,
 	struct text_system *text,
 	layout_unit scroll_y,
-	struct paint_bitmap *bitmap)
+	struct paint_bitmap *bitmap,
+	struct paint_video_state *video)
 {
 	int64_t started;
 	int error;
 
 	/* The drawing, and its time. */
 	started = wb_stats_now_us();
-	error = paint_software(list, text, scroll_y, bitmap);
+	error = paint_software(list, text, scroll_y, bitmap, video);
 	wb_stats_add(WB_STAT_CPU_DRAW_US, wb_stats_now_us() - started);
 	return error;
 }

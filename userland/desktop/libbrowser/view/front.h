@@ -72,7 +72,9 @@ struct view_commit {
  * page), the view's size, the text input's session and target (has_target
  * with the caret) and what is around the caret (has_context with the
  * value's text, cut to VIEW_SNAPSHOT_TEXT_MAX, the caret's offset in it, the
- * purpose and the hints), and the state's number.
+ * purpose and the hints), the number of the program's last scroll the
+ * script thread has run (scroll_done, for browser_view_scroll_pending) and
+ * the state's number.
  */
 struct view_snapshot {
 	char *url;
@@ -95,6 +97,7 @@ struct view_snapshot {
 	size_t cursor;
 	int purpose;
 	unsigned hints;
+	uint64_t scroll_done;
 	uint64_t serial;
 };
 
@@ -135,6 +138,9 @@ int view_front_stop_script(struct browser_view *view, uint32_t task);
 
 /* The program's getters, from the published state (front.c). */
 const struct view_snapshot *view_front_snapshot(const struct browser_view *view);
+
+/* Whether a scroll the program placed has not reached the state its getters read (0 on the caller's own thread's view). */
+int view_front_scroll_pending(const struct browser_view *view);
 int view_front_text_context(const struct browser_view *view, char *text, size_t size, size_t *cursor, int *purpose, unsigned *hints);
 void view_front_process(struct browser_view *view);
 

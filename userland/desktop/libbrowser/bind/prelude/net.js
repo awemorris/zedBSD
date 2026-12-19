@@ -223,6 +223,7 @@
     get lastModified() { return this._modified; }
   }
   tag(File, 'File');
+  tag(Blob, 'Blob');
   if (!g.Blob) def(g, 'Blob', Blob);
   if (!g.File) def(g, 'File', File);
 
@@ -565,6 +566,7 @@
       get total() { return this._total; }
       get lengthComputable() { return this._computable; }
     }
+    tag(ProgressEvent, 'ProgressEvent');
     def(g, 'ProgressEvent', ProgressEvent);
   }
   var XHR_EVENTS = ['loadstart', 'progress', 'abort', 'error', 'load', 'timeout', 'loadend'];
@@ -647,6 +649,8 @@
     }
   }
   class XMLHttpRequestUpload extends XMLHttpRequestEventTarget {}
+  tag(XMLHttpRequestEventTarget, 'XMLHttpRequestEventTarget');
+  tag(XMLHttpRequestUpload, 'XMLHttpRequestUpload');
   class XMLHttpRequest extends XMLHttpRequestEventTarget {
     constructor() {
       super();
