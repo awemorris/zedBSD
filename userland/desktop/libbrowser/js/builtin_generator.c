@@ -116,6 +116,19 @@ js_builtin_install_generator(
 	if (error != 0)
 		return error;
 
+	/* %AsyncFromSyncIteratorPrototype%, whose methods wrap a synchronous iterator's results in promises. */
+	function_prototype = vm_object_create(realm->heap, async_iterator_prototype);
+	if (function_prototype == NULL)
+		return ENOMEM;
+	realm->intrinsics[VM_INTRINSIC_ASYNC_FROM_SYNC_ITERATOR_PROTOTYPE] = function_prototype;
+	error = js_builtin_method(realm, function_prototype, "next", 1, vm_async_from_sync_next);
+	if (error == 0)
+		error = js_builtin_method(realm, function_prototype, "return", 1, vm_async_from_sync_return);
+	if (error == 0)
+		error = js_builtin_method(realm, function_prototype, "throw", 1, vm_async_from_sync_throw);
+	if (error != 0)
+		return error;
+
 	/* Succeeded: the prototypes are installed. */
 	return 0;
 }

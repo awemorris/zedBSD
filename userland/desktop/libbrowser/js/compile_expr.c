@@ -64,6 +64,7 @@ static void expr_optional_chain(struct js_function_compiler *fc, struct js_node 
 static void expr_optional_check(struct js_function_compiler *fc, const struct js_node *node, uint32_t value);
 static void expr_tagged_template(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_delegate(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
+static void expr_delegate_async(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_yield(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_await(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_await_register(struct js_function_compiler *fc, uint32_t value, uint32_t target);
@@ -2588,10 +2589,111 @@ expr_delegate(
 }
 
 /*
+ * Lowers yield* in an async generator: each round forwards what the
+ * generator was resumed with to the iterator (an async-from-sync iterator
+ * when the operand has only a synchronous one), awaits what that gave,
+ * and yields the result's value without awaiting it.  A return that
+ * resumes the generator is awaited first, and a rejection there turns it
+ * into a throw.
+ */
+static void
+expr_delegate_async(
+	struct js_function_compiler *fc,
+	struct js_node *node,
+	uint32_t target)
+{
+	uint32_t value;
+	uint32_t state;
+	uint32_t sent;
+	uint32_t how;
+	uint32_t outcome;
+	uint32_t test;
+	uint32_t result;
+	uint32_t done;
+	uint32_t rejected;
+	uint32_t loop;
+	uint32_t not_close;
+	uint32_t not_plain;
+	uint32_t finished;
+	uint32_t resumed;
+	uint32_t not_return;
+
+	/* Evaluate the operand once and get its async iterator record. */
+	value = js_temp(fc);
+	state = js_temp(fc);
+	sent = js_temp(fc);
+	how = js_temp(fc);
+	outcome = js_temp(fc);
+	test = js_temp(fc);
+	result = js_temp(fc);
+	done = js_temp(fc);
+	rejected = js_temp(fc);
+	js_compile_expression(fc, node->first, value);
+	js_emit2(fc, VM_OP_ASYNC_DELEGATE_START, state, value);
+	js_load_value(fc, sent, VM_VALUE_UNDEFINED);
+	js_emit2(fc, VM_OP_LOAD_INT, how, VM_RESUME_NEXT);
+
+	/* Each round forwards the resumption to the iterator. */
+	loop = js_label_new(fc);
+	not_close = js_label_new(fc);
+	not_plain = js_label_new(fc);
+	finished = js_label_new(fc);
+	resumed = js_label_new(fc);
+	not_return = js_label_new(fc);
+	js_label_place(fc, loop);
+	js_emit5(fc, VM_OP_ASYNC_DELEGATE_CALL, result, state, sent, how, outcome);
+
+	/* A throw the iterator cannot take closes it: its return is awaited and checked, and then a TypeError is thrown. */
+	js_emit2(fc, VM_OP_LOAD_INT, test, 1);
+	js_emit3(fc, VM_OP_STRICT_EQ, test, outcome, test);
+	js_emit_jump(fc, VM_OP_JUMP_IF_FALSE, test, not_close);
+	expr_await_register(fc, result, result);
+	js_emit1(fc, VM_OP_CHECK_OBJECT, result);
+	js_emit_throw_error(fc, VM_ERROR_TYPE, "yield* iterator has no throw method");
+	js_label_place(fc, not_close);
+
+	/* A return the iterator has no method for returns the value, awaited. */
+	js_emit2(fc, VM_OP_LOAD_INT, test, 2);
+	js_emit3(fc, VM_OP_STRICT_EQ, test, outcome, test);
+	js_emit_jump(fc, VM_OP_JUMP_IF_FALSE, test, not_plain);
+	expr_await_register(fc, result, result);
+	js_emit_return(fc, result);
+	js_label_place(fc, not_plain);
+
+	/* What the iterator gave is awaited and must be an object; done ends the delegation. */
+	expr_await_register(fc, result, result);
+	js_emit1(fc, VM_OP_CHECK_OBJECT, result);
+	js_emit3(fc, VM_OP_ITER_RESULT, target, done, result);
+	js_emit_jump(fc, VM_OP_JUMP_IF_TRUE, done, finished);
+
+	/* The value is yielded as it is; resumed, what came and how are in sent and how. */
+	js_emit3(fc, VM_OP_SUSPEND, target, sent, how);
+
+	/* A return is awaited first: a rejection there is a throw at the yield*. */
+	js_emit2(fc, VM_OP_LOAD_INT, test, VM_RESUME_RETURN);
+	js_emit3(fc, VM_OP_STRICT_EQ, test, how, test);
+	js_emit_jump(fc, VM_OP_JUMP_IF_FALSE, test, resumed);
+	js_emit3(fc, VM_OP_AWAIT, sent, sent, rejected);
+	js_emit_jump(fc, VM_OP_JUMP_IF_FALSE, rejected, resumed);
+	js_emit2(fc, VM_OP_LOAD_INT, how, VM_RESUME_THROW);
+	js_label_place(fc, resumed);
+	js_emit_jump(fc, VM_OP_JUMP, 0, loop);
+
+	/* The iterator is done: a return it was asked for returns the value (awaited), the others give the expression its value. */
+	js_label_place(fc, finished);
+	js_emit2(fc, VM_OP_LOAD_INT, test, VM_RESUME_RETURN);
+	js_emit3(fc, VM_OP_STRICT_EQ, test, how, test);
+	js_emit_jump(fc, VM_OP_JUMP_IF_FALSE, test, not_return);
+	expr_await_register(fc, target, target);
+	js_emit_return(fc, target);
+	js_label_place(fc, not_return);
+}
+
+/*
  * Compiles yield in a generator (ws074-p086): the generator suspends with
  * the value; resumed, the expression's value is what next sent, a throw
  * throws what came, and a return returns it through the finally blocks
- * around.  Delegating yield uses the synchronous iterator protocol below.
+ * around.  Delegating yield uses the iterator protocols above.
  */
 static void
 expr_yield(
@@ -2611,8 +2713,10 @@ expr_yield(
 
 	/* Delegation has its own completion loop and preserves iterator result identity. */
 	if ((node->flags & JS_FLAG_DELEGATE) != 0U) {
-		if (async)
-			js_compile_unsupported(fc->compiler, node, "async generators");
+		if (async) {
+			expr_delegate_async(fc, node, target);
+			return;
+		}
 		expr_delegate(fc, node, target);
 		return;
 	}

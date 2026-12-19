@@ -250,6 +250,7 @@ struct vm_promise {
 #define VM_JOB_THENABLE			1U
 #define VM_JOB_AWAIT			2U
 #define VM_JOB_ASYNC_GEN_RETURN		3U
+#define VM_JOB_ITER_UNWRAP		4U
 
 /*
  * A job a promise queues, in a cell so the realm's queue holds it like a
@@ -264,12 +265,18 @@ struct vm_promise {
  * their promise's list (next) and are queued once it settles, with
  * rejected saying which way.  A thenable job (VM_JOB_THENABLE) resolves
  * derived by calling then (on_fulfilled) on the thenable (its argument).
+ * An iterator unwrap job (VM_JOB_ITER_UNWRAP) settles derived with the
+ * iterator result of an async-from-sync iterator: on_fulfilled holds the
+ * synchronous iterator, done is the result's done, and closes says a
+ * rejection closes the iterator first.
  */
 struct vm_promise_job {
 	struct vm_cell cell;
 	struct vm_promise_job *next;
 	uint32_t kind;
 	uint32_t rejected;
+	uint32_t done;
+	uint32_t closes;
 	vm_value on_fulfilled;
 	vm_value on_rejected;
 	vm_value derived;
@@ -329,6 +336,9 @@ int vm_generator_continue(struct vm_realm *realm, struct vm_generator *generator
 /* Promises (promise.c). */
 int vm_promise_await(struct vm_realm *realm, vm_value value, struct vm_generator *generator, uint32_t kind);
 int vm_async_generator_return(struct vm_realm *realm, struct vm_generator *generator, vm_value value, int rejected);
+int vm_promise_coerce(struct vm_realm *realm, vm_value value, vm_value *promise);
+int vm_promise_unwrap_then(struct vm_realm *realm, vm_value promise, vm_value derived, vm_value iterator, int done, int closes);
+int vm_async_unwrap_run(struct vm_realm *realm, struct vm_promise_job *job, vm_value argument);
 void vm_promise_trace_rejections(struct vm_heap *heap, struct vm_realm *realm);
 
 /* The agent's microtask queue (realm.c): made and released with the heap, marked with its roots, and a realm's list of rejections joins it. */

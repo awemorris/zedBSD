@@ -769,6 +769,9 @@ interpreter_step_js(
 		return status;
 	case VM_OP_DELEGATE_START:
 	case VM_OP_DELEGATE_STEP:
+	case VM_OP_ASYNC_DELEGATE_START:
+	case VM_OP_ASYNC_DELEGATE_CALL:
+	case VM_OP_ITER_RESULT:
 	case VM_OP_ASYNC_ITER_START:
 	case VM_OP_CHECK_OBJECT:
 	case VM_OP_ITER_START:
@@ -1979,6 +1982,29 @@ interpreter_spread(
 		/* Publish both outputs only after callbacks and getters have finished. */
 		registers = &realm->stack[run->base + FRAME_HEADER];
 		registers[words[5]] = vm_value_int32(outcome);
+		break;
+	case VM_OP_ASYNC_DELEGATE_START:
+		status = vm_async_delegate_start(realm, registers[words[2]], &value);
+		break;
+	case VM_OP_ASYNC_DELEGATE_CALL:
+		/* Decode the completion before invoking user iterator methods. */
+		how = vm_value_as_int32(registers[words[4]]);
+		status = vm_async_delegate_call(realm, registers[words[2]], registers[words[3]], how, &value, &outcome);
+		if (status != 0)
+			return status;
+
+		/* Publish both outputs only after callbacks have finished. */
+		registers = &realm->stack[run->base + FRAME_HEADER];
+		registers[words[5]] = vm_value_int32(outcome);
+		break;
+	case VM_OP_ITER_RESULT:
+		status = vm_iter_result(realm, registers[words[3]], &value, &done);
+		if (status != 0)
+			return status;
+
+		/* Both outputs are written once the getters have returned. */
+		registers = &realm->stack[run->base + FRAME_HEADER];
+		registers[words[2]] = vm_value_boolean(done);
 		break;
 	case VM_OP_ITER_START:
 		status = vm_iter_start(realm, registers[words[2]], &value);

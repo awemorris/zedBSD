@@ -158,6 +158,9 @@ enum vm_opcode {
 	VM_OP_CHECK_OBJECT,	/* R value: a TypeError unless the value is an object (an iterator's result) */
 	VM_OP_SET_FUNCTION_NAME,	/* R function, R key, I prefix (0 none, 1 get, 2 set): an anonymous function named after its key */
 	VM_OP_AWAIT,		/* R value, R sent, R how: an async function or generator awaits the value; resumed like VM_OP_SUSPEND */
+	VM_OP_ASYNC_DELEGATE_START,	/* R state, R iterable: native record of an async generator's yield* iterator (GetIterator, async) */
+	VM_OP_ASYNC_DELEGATE_CALL,	/* R result, R state, R sent, R how, R outcome: the call that forwards a resumption (0 awaited next, 1 close then TypeError, 2 return the value) */
+	VM_OP_ITER_RESULT,	/* R value, R done, R result: done then value of an iterator result */
 
 	/* Wasm (raw values). */
 	VM_OP_I32_CONST,	/* R dst, I value */
