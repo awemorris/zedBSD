@@ -184,6 +184,7 @@ enum computed_property {
 	COMPUTED_TEXT_OVERFLOW,
 	COMPUTED_WORD_BREAK,
 	COMPUTED_OVERFLOW_WRAP,
+	COMPUTED_TOUCH_ACTION,
 
 	/* The flow-relative properties, six families of four (inline-start, inline-end, block-start, block-end): margin, padding, inset, border width, style and color. */
 	COMPUTED_LOGICAL_FIRST,
@@ -275,6 +276,7 @@ static int computed_color(uint32_t color, struct wb_units *out);
 static int computed_ascii(const char *ascii, struct wb_units *out);
 static int computed_decoration_append(struct wb_units *out, const struct wb_units *part);
 static int computed_decoration(const struct css_style *style, struct wb_units *out);
+static int computed_touch_action(const struct css_style *style, struct wb_units *out);
 static int computed_text_shadow(const struct css_style *style, struct wb_units *out);
 static int computed_backdrop_filter(const struct css_style *style, struct wb_units *out);
 static int computed_filter_list(const struct css_filter *filters, int count, struct wb_units *out);
@@ -317,7 +319,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "-webkit-font-smoothing", "auto" },
 	{ "user-select", "auto" },
 	{ "-webkit-user-select", "auto" },
-	{ "touch-action", "auto" },
 	{ "scroll-behavior", "auto" },
 	{ "overscroll-behavior", "auto" },
 	{ "scrollbar-width", "auto" },
@@ -355,6 +356,7 @@ static const struct computed_fallback computed_fallbacks[] = {
 static const struct computed_entry computed_entries[] = {
 	{ "content", COMPUTED_CONTENT },
 	{ "-webkit-text-stroke-width", COMPUTED_TEXT_STROKE_WIDTH },
+	{ "touch-action", COMPUTED_TOUCH_ACTION },
 	{ "border-top-left-radius", COMPUTED_RADIUS_FIRST + 0 },
 	{ "border-top-right-radius", COMPUTED_RADIUS_FIRST + 1 },
 	{ "border-bottom-right-radius", COMPUTED_RADIUS_FIRST + 2 },
@@ -2025,6 +2027,9 @@ computed_write_keyword(
 	case COMPUTED_CONTENT:
 		error = computed_write_content(style, out);
 		break;
+	case COMPUTED_TOUCH_ACTION:
+		error = computed_touch_action(style, out);
+		break;
 	case COMPUTED_TEXT_STROKE_WIDTH:
 		error = computed_pixels(style->text_stroke_width, out);
 		break;
@@ -3525,6 +3530,60 @@ computed_name(
 	/* Succeeded: its name. */
 	error = computed_ascii(names[value], out);
 	return error;
+}
+
+/* Writes touch-action: auto, none or manipulation alone, else the pan-x group, the pan-y group, then pinch-zoom, separated by spaces. */
+static int
+computed_touch_action(
+	const struct css_style *style,
+	struct wb_units *out)
+{
+	static const struct {
+		unsigned bit;
+		const char *name;
+	} names[] = {
+		{ CSS_TOUCH_ACTION_PAN_X, "pan-x" },
+		{ CSS_TOUCH_ACTION_PAN_LEFT, "pan-left" },
+		{ CSS_TOUCH_ACTION_PAN_RIGHT, "pan-right" },
+		{ CSS_TOUCH_ACTION_PAN_Y, "pan-y" },
+		{ CSS_TOUCH_ACTION_PAN_UP, "pan-up" },
+		{ CSS_TOUCH_ACTION_PAN_DOWN, "pan-down" },
+		{ CSS_TOUCH_ACTION_PINCH_ZOOM, "pinch-zoom" }
+	};
+	uint16_t space;
+	unsigned bits;
+	size_t index;
+	int written;
+	int error;
+
+	/* The keywords that stand alone. */
+	bits = style->touch_action;
+	if (bits == 0U)
+		return computed_ascii("auto", out);
+	if ((bits & CSS_TOUCH_ACTION_NONE) != 0U)
+		return computed_ascii("none", out);
+	if ((bits & CSS_TOUCH_ACTION_MANIPULATION) != 0U)
+		return computed_ascii("manipulation", out);
+
+	/* Each combinable keyword in the order of its group. */
+	space = (uint16_t)' ';
+	written = 0;
+	for (index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
+		if ((bits & names[index].bit) == 0U)
+			continue;
+		if (written) {
+			error = wb_units_append(out, &space, 1);
+			if (error != 0)
+				return error;
+		}
+		error = computed_ascii(names[index].name, out);
+		if (error != 0)
+			return error;
+		written = 1;
+	}
+
+	/* Succeeded: the keywords are appended. */
+	return 0;
 }
 
 /* Writes a computed length: pixels, a percentage (with the pixels calc() added), or a keyword. */

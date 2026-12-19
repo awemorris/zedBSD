@@ -1051,6 +1051,8 @@ struct css_style {
 	int will_change_contains;
 	/* contain: size 1, layout 2, paint 4, style 8, inline-size 16. */
 	unsigned contain;
+	/* touch-action: the specified keywords as CSS_TOUCH_ACTION_* bits; 0 is auto. Not inherited. */
+	unsigned touch_action;
 	/* One inherited sharp text shadow; blur and lists are added by a later phase. */
 	struct css_shadow text_shadow;
 	int text_shadow_set;
@@ -1429,6 +1431,28 @@ extern const char *const css_blend_names[];
 int css_engine_apply_text(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const char *text);
 int css_engine_compute_vt_pseudo(struct css_engine *engine, struct dom_element *element, int pseudo, const struct vm_string *name, const struct vm_string *classes, int siblings, const struct css_style *parent, struct css_style *style);
 void css_initial_style(struct css_style *style);
+
+/* The keywords a touch-action declaration names, as the bits of css_style.touch_action (0 is auto). */
+#define CSS_TOUCH_ACTION_NONE 0x001U
+#define CSS_TOUCH_ACTION_PAN_X 0x002U
+#define CSS_TOUCH_ACTION_PAN_LEFT 0x004U
+#define CSS_TOUCH_ACTION_PAN_RIGHT 0x008U
+#define CSS_TOUCH_ACTION_PAN_Y 0x010U
+#define CSS_TOUCH_ACTION_PAN_UP 0x020U
+#define CSS_TOUCH_ACTION_PAN_DOWN 0x040U
+#define CSS_TOUCH_ACTION_PINCH_ZOOM 0x080U
+#define CSS_TOUCH_ACTION_MANIPULATION 0x100U
+
+/* The movements a touch-action value leaves to the browser, as the bits of css_touch_action_allowed. */
+#define CSS_TOUCH_ALLOW_PAN_LEFT 0x1U
+#define CSS_TOUCH_ALLOW_PAN_RIGHT 0x2U
+#define CSS_TOUCH_ALLOW_PAN_UP 0x4U
+#define CSS_TOUCH_ALLOW_PAN_DOWN 0x8U
+#define CSS_TOUCH_ALLOW_PINCH_ZOOM 0x10U
+#define CSS_TOUCH_ALLOW_ALL 0x1FU
+
+/* Maps the specified touch-action keyword bits to the CSS_TOUCH_ALLOW_* movements they allow: auto allows all, none allows none. */
+unsigned css_touch_action_allowed(unsigned specified);
 void css_engine_query_begin(struct css_engine *engine);
 void css_engine_query_scope(struct css_engine *engine, struct dom_element *element);
 int css_engine_query_matches(struct css_engine *engine, struct dom_element *element, const struct css_query *query);
