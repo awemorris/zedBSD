@@ -98,6 +98,25 @@ struct media_mse {
 };
 
 /*
+ * How a video's pictures reach the page (page_media's route).  BITMAP: the
+ * engine scales each into the element's bitmap (media_engine_picture).  The
+ * others take the engine's pictures as they are (media_engine_take): ASK_GPU,
+ * the engine was asked for pictures the GPU holds and the ones in the CPU's
+ * memory that came before are scaled into the bitmap; LAYER, a picture the
+ * GPU holds goes to the view's board and the bitmap is the stand-in the
+ * list paints a hole for; ASK_CPU, the engine was asked for pictures in the
+ * CPU's memory again and the layer ends at the first; TAKE_CPU, pictures in
+ * the CPU's memory, taken and scaled.
+ */
+enum page_media_route {
+	PAGE_MEDIA_BITMAP,
+	PAGE_MEDIA_ASK_GPU,
+	PAGE_MEDIA_LAYER,
+	PAGE_MEDIA_ASK_CPU,
+	PAGE_MEDIA_TAKE_CPU
+};
+
+/*
  * One media element of the page: the element (a root of the page's heap
  * while the page lives), its location, the request while it is fetched,
  * the bytes it was fetched into (the engine's source reads them), the
@@ -170,6 +189,20 @@ struct page_media {
 	int readying;			/* the ready state is being moved (set_ready is under way) */
 	uint64_t quality_decoded;	/* the pictures decoded by the engines closed since the load */
 	uint64_t quality_dropped;	/* the pictures those engines dropped unseen */
+
+	/* The video layer: its number in the view's board (0 for none), and how the pictures reach the page (page_media_route). */
+	uint32_t layer_id;
+	int route;
+	/* Whether the page's last list painted the video where a layer could show it, since when it did (and when it stopped), in microseconds. */
+	int layer_eligible;
+	int64_t eligible_since_us;
+	int64_t ineligible_since_us;
+	/* The layer was refused (a picture the compositor cannot show), or the decoder gives no pictures the GPU holds: not asked for again until the next engine. */
+	int layer_refused;
+	int gpu_denied;
+	/* The scaler and the last picture in the CPU's memory taken (the controls are drawn over it again). */
+	struct media_scaler *scaler;
+	struct media_frame *last_cpu;
 };
 
 /* The element's state (media-element.c). */

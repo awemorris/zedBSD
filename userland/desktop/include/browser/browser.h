@@ -533,6 +533,119 @@ int browser_view_render(struct browser_view *view, const struct browser_target *
 void browser_view_presented(struct browser_view *view, uint64_t serial);
 
 /*
+ * A video shown under the window (a view of its own threads).
+ *
+ * Where the program can show a decoded picture on a layer below its
+ * window, the view leaves a hole (a see-through rectangle of premultiplied
+ * alpha 0) in the frame it draws where the video is, and hands the program
+ * the picture and where the hole is; the program shows the picture under
+ * the window.  The video is shown this way only while the program tells
+ * what it can show (browser_view_set_video_caps) and lets holes be drawn
+ * (browser_view_video_allow), and only for a video the page lays out
+ * where a hole is possible (not in a filter, under a backdrop filter, in
+ * an iframe, with controls, or smaller than 160 by 90 pixels); at most one
+ * video of a view is shown this way at a time.  Otherwise the video is
+ * drawn into the frame as before, and a video that stops fitting is drawn
+ * so again from its next key frame.  The view's options and
+ * BROWSER_API_VERSION are unchanged (calls added).
+ *
+ * browser_view_set_video_caps tells what the program can show (from any
+ * thread; NULL for nothing: a video shown this way goes back into the
+ * frame).  formats is BROWSER_VIDEO_NV12 or 0, flags BROWSER_VIDEO_BELOW
+ * (a layer below the window's frame), and the largest picture and the
+ * largest place, in pixels.  Caps with formats 0 keep a layer already
+ * shown and start no new one.
+ *
+ * browser_view_set_video_wake gives the call the view makes, from its own
+ * thread, when a picture came or a layer ended, so that the drawing
+ * thread calls browser_view_video_next; it must not call into the view and
+ * may be called when nothing changed.  browser_view_video_allow says that
+ * the drawing thread is ready to have holes drawn (0 until the program
+ * says so; the frame must be one whose alpha the program composes as
+ * premultiplied); from the drawing thread.
+ *
+ * browser_view_video_layers, called by the drawing thread after each
+ * browser_view_render or _render_pixels, tells what the frame drew: one
+ * entry per hole, shown 1, its place in the frame's pixels (x, y, width,
+ * height) and the part of the picture it shows as shares of the picture's
+ * size (src_x and src_y from the top left, src_width and src_height, each
+ * 0 to 1), and one entry with shown 0 for each layer that was shown by
+ * the frame before and has no hole now.  picture is a picture the caller
+ * has a reference to and must browser_video_picture_release (or pass on
+ * to its video), or NULL when the one shown stays; a layer that is shown
+ * again after it was hidden gets the one it showed last.  *count is the
+ * number of entries; at most capacity are written (the others are told
+ * by the next call).  Reports 0, or EINVAL.
+ *
+ * browser_view_video_next, called by the drawing thread when the wake came
+ * (or after a frame), reports 1 with *layer when the shown layer has a new
+ * picture (its place the frame's, shown 1, picture a reference), 2 when a
+ * layer has a picture but no hole in the frame drawn last (the drawing
+ * thread draws the frame again; told once for each new frame and each
+ * change of browser_view_video_allow, so that a video that cannot have a
+ * hole is not asked for again and again), and 0 when nothing is new.
+ *
+ * A picture is counted and holds only the decoded picture of the video
+ * (its decoder keeps it from decoding again over it until the last
+ * reference is released): browser_video_picture_scanout describes it
+ * (a descriptor of its image and the description the system gave for it,
+ * which stay valid while the picture does), _retain adds a reference
+ * and _release ends one, from any thread.
+ */
+#define BROWSER_VIDEO_NV12	1U
+#define BROWSER_VIDEO_BELOW	1U
+
+struct browser_video_caps {
+	unsigned formats;
+	unsigned flags;
+	uint32_t max_src_width;
+	uint32_t max_src_height;
+	uint32_t max_dst_width;
+	uint32_t max_dst_height;
+};
+
+struct browser_video_picture;
+
+struct browser_video_scanout {
+	int fd;
+	const void *description;
+	size_t description_size;
+	uint32_t image_width;
+	uint32_t image_height;
+	uint32_t x;
+	uint32_t y;
+	uint32_t width;
+	uint32_t height;
+	unsigned colour;
+	int full_range;
+	uint64_t identity;
+	uint32_t slot;
+};
+
+struct browser_video_layer {
+	uint32_t id;
+	int shown;
+	int32_t x;
+	int32_t y;
+	uint32_t width;
+	uint32_t height;
+	double src_x;
+	double src_y;
+	double src_width;
+	double src_height;
+	struct browser_video_picture *picture;
+};
+
+void browser_view_set_video_caps(struct browser_view *view, const struct browser_video_caps *caps);
+void browser_view_set_video_wake(struct browser_view *view, browser_wake wake, void *context);
+void browser_view_video_allow(struct browser_view *view, int allow);
+int browser_view_video_layers(struct browser_view *view, struct browser_video_layer *layers, size_t capacity, size_t *count);
+int browser_view_video_next(struct browser_view *view, struct browser_video_layer *layer);
+int browser_video_picture_scanout(const struct browser_video_picture *picture, struct browser_video_scanout *scanout);
+void browser_video_picture_retain(struct browser_video_picture *picture);
+void browser_video_picture_release(struct browser_video_picture *picture);
+
+/*
  * The diagnostic counters of a view and of the engine it runs on, for
  * measuring (a diagnostic interface: nothing in the engine depends on
  * them).  A program sets stats->version to BROWSER_STATS_VERSION and
