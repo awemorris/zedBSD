@@ -374,13 +374,17 @@ struct vm_string {
  *
  * Units below used never change, so a string that points here keeps its
  * characters whatever is appended later; only the string whose length is
- * used (the last one made from this buffer) may add to it.  A buffer
- * refers to no other cell.
+ * used (the last one made from this buffer) may add to it.  generation is
+ * how many buffers were made before this one by growing, fixed when this
+ * one is made; grown is set once a larger buffer has been made from this
+ * one's used units.  A buffer refers to no other cell.
  */
 struct vm_string_buffer {
 	struct vm_cell cell;
 	uint32_t capacity;
 	uint32_t used;
+	uint16_t generation;
+	uint16_t grown;
 };
 
 /*

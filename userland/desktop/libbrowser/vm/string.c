@@ -22,19 +22,29 @@
  *   2. The units below used are written once and never change; appending
  *      writes only at used and above, and then advances used.
  *   3. A string appends in place only when its length is the buffer's used
- *      (it is the last string made from the buffer), the room is enough,
- *      and the form fits (the buffer is wide, or both it and the new text
- *      are narrow).  The new text is read before used moves, so a string
- *      may append itself.
+ *      (it is the last string made from the buffer), the buffer is not
+ *      grown (see 5), the room is enough, and the form fits (the buffer is
+ *      wide, or both it and the new text are narrow).  The new text is read
+ *      before used moves, so a string may append itself.
  *   4. The string is wide exactly when its buffer is.  A wide buffer was
  *      made for text with a unit above 0xff, and every string that points
  *      to it is at least as long as that text, so it holds such a unit:
  *      the form is still the one the makers would have chosen.
  *   5. A buffer is never grown; a new one is made and the old one is
- *      left to the strings that point to it.
+ *      left to the strings that point to it.  A new one is made from the
+ *      used units of a buffer only once: the buffer is then marked grown,
+ *      and a string that points to it concatenates into an ordinary string
+ *      from then on, so strings that branch off one buffer do not each
+ *      take a buffer of their own.
  *   6. Only the thread that owns the heap appends.  Another thread that
  *      reads a string reads below its length, which no append writes.
  *   7. The string's trace marks its buffer; the buffer refers to no cell.
+ *   8. generation is fixed when the buffer is made: the number of buffers
+ *      made by growing before it, up to STRING_GROWTH_EXACT.  Below that
+ *      the capacity is what the buffer's heap cell has room for anyway (so
+ *      a concatenation made once wastes nothing); from there on it is twice
+ *      the length, so a string built by appending copies its characters a
+ *      constant number of times in all.
  */
 
 #include "vm/internal.h"
@@ -48,11 +58,15 @@
 /* A concatenation at least this long (in units) is made in a buffer that appending can go on in. */
 #define STRING_BUFFER_MIN	1024U
 
+/* The generation from which a new buffer has twice the room (below it, only what its heap cell holds anyway). */
+#define STRING_GROWTH_EXACT	8U
+
 static int string_fits_latin1(const uint16_t *units, size_t length);
 static void string_trace(struct vm_heap *heap, struct vm_cell *cell);
 static struct vm_string *string_concat_flat(struct vm_heap *heap, const struct vm_string *left, const struct vm_string *right, size_t length, int is_wide);
 static struct vm_string *string_concat_in_place(struct vm_heap *heap, const struct vm_string *left, const struct vm_string *right, size_t length);
-static struct vm_string *string_concat_buffered(struct vm_heap *heap, const struct vm_string *left, const struct vm_string *right, size_t length, int is_wide, int room);
+static struct vm_string *string_concat_buffered(struct vm_heap *heap, const struct vm_string *left, const struct vm_string *right, size_t length, int is_wide, unsigned generation);
+static struct vm_string_buffer *string_buffer_alloc(struct vm_heap *heap, size_t capacity, size_t unit_size);
 static void string_copy_units(void *destination, int destination_wide, const struct vm_string *source);
 static const void *string_characters(const struct vm_string *string);
 
@@ -172,14 +186,17 @@ vm_string_from_utf8(
  * again is cheap (VM_STRING_BUFFERED):
  *   - left is the last string made from its buffer and the buffer has room:
  *     the text is written into the buffer and only a small header is made;
- *   - left is that last string but the buffer is full: a new buffer with
- *     twice the room is made, so a string built by appending copies its
+ *   - left is that last string but the buffer is full: a new buffer is made
+ *     (once for the buffer: it is then marked grown).  It has the room of
+ *     its heap cell for the first few such buffers in a row and twice the
+ *     length after that, so a string built by appending copies its
  *     characters a constant number of times in all;
  *   - left is some earlier string of its buffer (the text was appended to
- *     twice): an ordinary string of exactly the size needed;
+ *     twice), or the buffer is grown already: an ordinary string of exactly
+ *     the size needed;
  *   - left is an ordinary string and the result is at least
- *     STRING_BUFFER_MIN units: a buffer of exactly the size needed, so a
- *     concatenation made once costs only the headers, and the next append
+ *     STRING_BUFFER_MIN units: a buffer with the room of its heap cell, so
+ *     a concatenation made once costs only the headers, and the next append
  *     is the one that makes room.
  */
 struct vm_string *
@@ -189,6 +206,9 @@ vm_string_concat(
 	const struct vm_string *right)
 {
 	const struct vm_string_buffered *buffered;
+	struct vm_string_buffer *buffer;
+	struct vm_string *result;
+	unsigned generation;
 	size_t length;
 	int is_wide;
 
@@ -211,16 +231,25 @@ vm_string_concat(
 	/* A string that was made from a buffer: appends in place or into a bigger buffer when it is the buffer's last. */
 	if ((left->flags & VM_STRING_BUFFERED) != 0) {
 		buffered = (const struct vm_string_buffered *)left;
-		if (left->length != buffered->buffer->used)
+		buffer = buffered->buffer;
+		if (left->length != buffer->used || buffer->grown != 0U)
 			return string_concat_flat(heap, left, right, length, is_wide);
-		if (length <= buffered->buffer->capacity && (is_wide == 0 || (left->flags & VM_STRING_WIDE) != 0))
+		if (length <= buffer->capacity && (is_wide == 0 || (left->flags & VM_STRING_WIDE) != 0))
 			return string_concat_in_place(heap, left, right, length);
-		return string_concat_buffered(heap, left, right, length, is_wide, 1);
+
+		/* Makes the next buffer; only when it exists is this one marked grown (the mark is written after the allocations, which may collect). */
+		generation = buffer->generation + 1U;
+		if (generation > STRING_GROWTH_EXACT)
+			generation = STRING_GROWTH_EXACT;
+		result = string_concat_buffered(heap, left, right, length, is_wide, generation);
+		if (result != NULL)
+			buffer->grown = 1U;
+		return result;
 	}
 
-	/* A long result starts a buffer of exactly its size. */
+	/* A long result starts a buffer (with the room its heap cell has anyway). */
 	if (length >= STRING_BUFFER_MIN)
-		return string_concat_buffered(heap, left, right, length, is_wide, 0);
+		return string_concat_buffered(heap, left, right, length, is_wide, 0U);
 
 	/* A short result is an ordinary string. */
 	return string_concat_flat(heap, left, right, length, is_wide);
@@ -297,9 +326,10 @@ string_concat_in_place(
 }
 
 /*
- * Makes the string of left followed by right in a new buffer: room for
- * exactly length units, or twice as many when room is set (falling back to
- * exactly length when the heap cannot give that much).
+ * Makes the string of left followed by right in a new buffer whose
+ * generation is given.  Its room is length units, or twice as many from
+ * STRING_GROWTH_EXACT on (falling back to length when the heap cannot give
+ * that much), and then as many units as its heap cell holds anyway.
  */
 static struct vm_string *
 string_concat_buffered(
@@ -308,7 +338,7 @@ string_concat_buffered(
 	const struct vm_string *right,
 	size_t length,
 	int is_wide,
-	int room)
+	unsigned generation)
 {
 	struct vm_string_buffered *header;
 	struct vm_string_buffer *buffer;
@@ -317,23 +347,26 @@ string_concat_buffered(
 	size_t capacity;
 	size_t unit_size;
 
-	/* The capacity: twice the length when asked and still a string's length, else the length. */
+	/* The capacity: twice the length from the last generation on (still a string's length), else the length. */
 	unit_size = is_wide ? 2U : 1U;
 	capacity = length;
-	if (room) {
+	if (generation >= STRING_GROWTH_EXACT) {
 		capacity = length * 2U;
 		if (capacity > STRING_MAX_LENGTH)
 			capacity = STRING_MAX_LENGTH;
 	}
 
-	/* The buffer; when the larger one cannot be had, the exact one. */
-	buffer = vm_heap_alloc(heap, &string_buffer_type, sizeof(*buffer) + capacity * unit_size);
+	/* The buffer, with all the room its heap cell has; when the larger one cannot be had, the exact one. */
+	buffer = string_buffer_alloc(heap, capacity, unit_size);
 	if (buffer == NULL && capacity > length) {
 		capacity = length;
-		buffer = vm_heap_alloc(heap, &string_buffer_type, sizeof(*buffer) + capacity * unit_size);
+		buffer = string_buffer_alloc(heap, capacity, unit_size);
 	}
 	if (buffer == NULL)
 		return NULL;
+	capacity = (vm_heap_cell_size(sizeof(*buffer) + capacity * unit_size) - sizeof(*buffer)) / unit_size;
+	if (capacity > STRING_MAX_LENGTH)
+		capacity = STRING_MAX_LENGTH;
 
 	/* Keeps the buffer while the header is allocated (that may collect, and the buffer is in no cell yet). */
 	guard = &buffer->cell;
@@ -350,6 +383,8 @@ string_concat_buffered(
 	string_copy_units(characters + (size_t)left->length * unit_size, is_wide, right);
 	buffer->capacity = (uint32_t)capacity;
 	buffer->used = (uint32_t)length;
+	buffer->generation = (uint16_t)generation;
+	buffer->grown = 0U;
 
 	/* The header is the string of the whole buffer. */
 	header->string.length = (uint32_t)length;
@@ -358,6 +393,16 @@ string_concat_buffered(
 
 	/* Succeeded: the string holds both sides. */
 	return &header->string;
+}
+
+/* Allocates a buffer cell with room for capacity units. */
+static struct vm_string_buffer *
+string_buffer_alloc(
+	struct vm_heap *heap,
+	size_t capacity,
+	size_t unit_size)
+{
+	return vm_heap_alloc(heap, &string_buffer_type, sizeof(struct vm_string_buffer) + capacity * unit_size);
 }
 
 /*

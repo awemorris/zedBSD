@@ -1058,6 +1058,25 @@ heap_size_class(
 	return 0;
 }
 
+/*
+ * Tells how many bytes a cell of the given size occupies: the size of the
+ * smallest class that holds it when it is small, else the size itself.
+ * Allocates nothing and never collects.
+ */
+size_t
+vm_heap_cell_size(
+	size_t size)
+{
+	unsigned size_class;
+
+	/* A small cell takes the whole of its class. */
+	if (heap_size_class(size, &size_class))
+		return heap_class_sizes[size_class];
+
+	/* A large cell is exactly its size. */
+	return size;
+}
+
 /* Adds a block for a size class and puts all its cells on the class's free list. */
 static int
 heap_add_block(
