@@ -8,7 +8,7 @@
 /*
  * browser: the Web browser of the zedBSD desktop.
  *
- *   browser [--display=NAME] [--width=N] [--height=N] [--ca-file=PEM] [--no-gpu] [URL]
+ *   browser [--display=NAME] [--width=N] [--height=N] [--ca-file=PEM] [--no-gpu] [--no-video-layer] [URL]
  *   browser --dump=dom|style|layout|paint [--width=N] [--height=N] [--font=PATH] FILE
  *   browser --run [--width=N] [--height=N] FILE
  *   browser --dump=ast [--module] [--strict] FILE.js
@@ -19,7 +19,9 @@
  *
  * Without a headless mode it opens a compositor window on URL, or on the
  * home page (MAIN_HOME_PAGE, https://www.google.com/); --no-gpu draws the
- * window with the CPU (as it does when Vulkan cannot show the window).  The headless
+ * window with the CPU (as it does when Vulkan cannot show the window), and
+ * --no-video-layer keeps a video in the page's frame where it could be shown
+ * under the window.  The headless
  * modes (added with the engine, one per phase) draw or dump a page, or run
  * a script, without a window; the tests use them on the host and in the
  * guest.  The modes that load a page do it through a view (<browser/browser.h>),
@@ -1319,6 +1321,13 @@ main_parse(
 			continue;
 		}
 
+		/* A video kept in the page's frame, never shown under the window. */
+		differs = strcmp(argv[index], "--no-video-layer");
+		if (differs == 0) {
+			options->shell.no_video_layer = 1;
+			continue;
+		}
+
 		/* The Wayland display to connect to. */
 		value = main_value(argv[index], "--display=");
 		if (value != NULL) {
@@ -1460,7 +1469,7 @@ main_usage(
 {
 	/* Lists the forms of the command line. */
 	fprintf(stream,
-		"usage: browser [--display=NAME] [--width=N] [--height=N] [--ca-file=PEM] [--no-gpu] [URL]\n"
+		"usage: browser [--display=NAME] [--width=N] [--height=N] [--ca-file=PEM] [--no-gpu] [--no-video-layer] [URL]\n"
 		"       browser --dump=dom|style|layout|paint [--width=N] [--height=N] [--font=PATH]\n"
 		"                        [--mono-font=PATH] [--fallback-font=PATH] FILE\n"
 		"       browser --run [--width=N] [--height=N] FILE\n"

@@ -2,7 +2,7 @@
 .SH NAME
 browser \- Web browser of the desktop
 .SH SYNOPSIS
-\fBbrowser\fR [\fB\-\-display=\fR\fIname\fR] [\fB\-\-width=\fR\fIn\fR] [\fB\-\-height=\fR\fIn\fR] [\fB\-\-ca\-file=\fR\fIpem\fR] [\fB\-\-no\-gpu\fR] [\fIurl\fR]
+\fBbrowser\fR [\fB\-\-display=\fR\fIname\fR] [\fB\-\-width=\fR\fIn\fR] [\fB\-\-height=\fR\fIn\fR] [\fB\-\-ca\-file=\fR\fIpem\fR] [\fB\-\-no\-gpu\fR] [\fB\-\-no\-video\-layer\fR] [\fIurl\fR]
 .br
 \fBbrowser\fR \fB\-\-dump=dom\fR | \fBstyle\fR | \fBlayout\fR | \fBpaint\fR [\fIoptions\fR] \fIfile\fR
 .br
@@ -30,6 +30,9 @@ Trust the certificate authorities of this PEM file as well as the system's, for 
 .TP
 \fB\-\-no\-gpu\fR
 Draw the window with the CPU.
+.TP
+\fB\-\-no\-video\-layer\fR
+Keep a video in the page's frame, and never show it under the window where the desktop could.
 .TP
 \fB\-\-font=\fR\fIpath\fR, \fB\-\-mono\-font=\fR\fIpath\fR, \fB\-\-fallback\-font=\fR\fIpath\fR
 The fonts of the headless modes.

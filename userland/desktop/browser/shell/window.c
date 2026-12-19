@@ -357,6 +357,11 @@ window_event(
 		if (input->code == SHELL_POST_ACK && window->render != NULL)
 			shell_render_ack(window->render);
 		break;
+	case KL_WINDOW_VIDEO_CAPS:
+		/* What the compositor can show under the window changed: the view is told. */
+		if (window->video != NULL)
+			shell_video_caps(window->video);
+		break;
 	case KL_WINDOW_ACTION:
 	case KL_WINDOW_CONTROL_DONE:
 		/* A titlebar's control, for the main loop (titlebar.c). */

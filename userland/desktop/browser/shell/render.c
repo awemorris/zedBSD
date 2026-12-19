@@ -60,8 +60,9 @@ enum render_ack {
 /*
  * What one round of the drawing thread does, taken from the shared state
  * under the lock: whether to end, the size to draw at, the configure to
- * acknowledge before it (configure, serial), and whether anything was
- * committed yet.
+ * acknowledge before it (configure, serial), whether anything was
+ * committed yet, and whether a frame is drawn (without one, the round is
+ * the video's alone: it has news, or an allowance to give back).
  */
 struct render_round {
 	int stop;
@@ -70,11 +71,13 @@ struct render_round {
 	int configure;
 	uint32_t serial;
 	int has_commit;
+	int frame;
 };
 
 static void render_run(void *argument);
 static void render_wait(struct shell_render *render, int retry, struct render_round *round);
 static int render_gpu(struct shell_render *render, const struct render_round *round, int *retry);
+static int render_video(struct shell_render *render, int *retry);
 static int render_cpu(struct shell_render *render, const struct render_round *round);
 static int render_ask_ack(struct shell_render *render, uint32_t serial);
 static void render_requeue(struct shell_render *render, uint32_t serial);
@@ -333,12 +336,12 @@ shell_render_place_overlay(
  * frame shown before goes back to the drawing thread), else the one taken
  * before (*fresh 0).  The frame is the window's until the next call.
  */
-const struct shell_cpu_frame *
+struct shell_cpu_frame *
 shell_render_cpu_frame(
 	struct shell_render *render,
 	int *fresh)
 {
-	const struct shell_cpu_frame *frame;
+	struct shell_cpu_frame *frame;
 	unsigned shown;
 
 	/* The window's thread reads the state from here on: a later frame wakes it again. */
@@ -453,9 +456,11 @@ shell_render_close(
 	if (!render->made)
 		return;
 
-	/* The CPU's frames. */
-	for (index = 0U; index < SHELL_CPU_FRAMES; index++)
+	/* The CPU's frames, and the pictures of the video they still hold. */
+	for (index = 0U; index < SHELL_CPU_FRAMES; index++) {
+		shell_video_frame_release(&render->frames[index].video);
 		free(render->frames[index].pixels);
+	}
 
 	/* The pictures copied over the frames. */
 	free(render->overlay.pixels);
@@ -465,6 +470,38 @@ shell_render_close(
 	kl_cond_destroy(&render->changed);
 	kl_mutex_destroy(&render->lock);
 	memset(render, 0, sizeof(*render));
+}
+
+/*
+ * Asks for the frame to be drawn again (on the window's thread, when the
+ * video has a layer that waits for a hole in it).
+ */
+void
+shell_render_redraw(
+	struct shell_render *render)
+{
+	/* The drawing thread told. */
+	kl_mutex_lock(&render->lock);
+
+	render->committed = 1;
+	kl_cond_broadcast(&render->changed);
+
+	kl_mutex_unlock(&render->lock);
+}
+
+/*
+ * Gives back the pictures of the video the CPU's frames hold (the drawing
+ * thread stopped).
+ */
+void
+shell_render_video_release(
+	struct shell_render *render)
+{
+	unsigned index;
+
+	/* Each frame's layers. */
+	for (index = 0U; index < SHELL_CPU_FRAMES; index++)
+		shell_video_frame_release(&render->frames[index].video);
 }
 
 /*
@@ -566,12 +603,15 @@ render_wait(
 	int retry,
 	struct render_round *round)
 {
+	int frame;
+	int wait;
 	int due;
 
 	/* The state, once there is work. */
 	kl_mutex_lock(&render->lock);
 
 	/* Waits for the stop or the work. */
+	frame = 0;
 	for (;;) {
 		if (render->stop)
 			break;
@@ -582,9 +622,25 @@ render_wait(
 			due = 0;
 		if (render->configure)
 			due = 1;
+		frame = due;
+
+		/* The video under the window: news from the view. */
+		if (render->video_pending && render->has_commit)
+			due = 1;
 		if (due)
 			break;
-		kl_cond_wait(&render->changed, &render->lock);
+
+		/* The GPU's allowance of holes is given back after a while without a layer. */
+		wait = -1;
+		if (render->present != NULL && render->video != NULL)
+			wait = shell_video_gpu_deadline(render->video);
+		if (wait < 0) {
+			kl_cond_wait(&render->changed, &render->lock);
+			continue;
+		}
+		if (wait == 0)
+			break;
+		(void)kl_cond_wait_for(&render->changed, &render->lock, (unsigned)wait);
 	}
 
 	/* What the round does: the size, the configure, and nothing new left behind. */
@@ -594,9 +650,11 @@ render_wait(
 	round->configure = render->configure;
 	round->serial = render->configure_serial;
 	round->has_commit = render->has_commit;
+	round->frame = frame;
 	render->committed = 0;
 	render->sized = 0;
 	render->configure = 0;
+	render->video_pending = 0;
 
 	kl_mutex_unlock(&render->lock);
 
@@ -655,8 +713,14 @@ render_gpu(
 	if (!round->has_commit)
 		return 0;
 
-	/* The frame. */
-	result = shell_present_frame(present, render->view, &render->drawn_overlay, &serial);
+	/* News of the video alone draws no frame. */
+	if (render->video != NULL && !round->frame) {
+		error = render_video(render, retry);
+		return error;
+	}
+
+	/* The frame, with the video placed before it is presented. */
+	result = shell_present_frame(present, render->view, &render->drawn_overlay, render->video, &serial);
 
 	/* The compositor gave no image back in time: once more (the stop is looked at between). */
 	if (result == VK_TIMEOUT || result == VK_NOT_READY) {
@@ -700,7 +764,38 @@ render_gpu(
 	kl_mutex_unlock(&render->lock);
 	render_tell(render);
 
+	/* The video's news since: the pictures to show, the layers that wait for a hole. */
+	if (render->video != NULL)
+		return render_video(render, retry);
+
 	/* Succeeded: the frame is in the window. */
+	return 0;
+}
+
+/*
+ * The video under the window, with the GPU, on the drawing thread: shows what
+ * the view has for it.  *retry asks for the frame to be drawn again (a layer
+ * waits for its hole, the swapchain was made again, or the window's commit
+ * of a place is not awaited).  Returns 0, or 1 after saying why the drawing
+ * failed.
+ */
+static int
+render_video(
+	struct shell_render *render,
+	int *retry)
+{
+	int redraw;
+	int error;
+
+	/* The video's step. */
+	redraw = 0;
+	error = shell_video_gpu_step(render->video, &redraw);
+	if (error != 0)
+		return 1;
+	if (redraw)
+		*retry = 1;
+
+	/* Succeeded. */
 	return 0;
 }
 
@@ -715,8 +810,10 @@ render_cpu(
 	struct shell_render *render,
 	const struct render_round *round)
 {
+	struct shell_video_frame stolen;
 	struct shell_cpu_frame *frame;
 	unsigned drawn;
+	int older;
 	int error;
 
 	/* Nothing to draw before the page committed a frame, nor in a window minimized. */
@@ -741,6 +838,24 @@ render_cpu(
 	if (error != 0) {
 		fprintf(stderr, "browser: cannot draw a frame: %s\n", strerror(error));
 		return 1;
+	}
+
+	/* The video's layers this frame drew, which the window's thread places as it shows the frame. */
+	if (render->video != NULL) {
+		shell_video_cpu_layers(render->video, &frame->video);
+
+		/* A frame that was not shown is replaced by this one: its pictures come along unless this has newer ones. */
+		kl_mutex_lock(&render->lock);
+
+		older = render->fresh;
+		if (older) {
+			stolen = render->frames[render->ready].video;
+			render->frames[render->ready].video.count = 0;
+		}
+
+		kl_mutex_unlock(&render->lock);
+		if (older)
+			shell_video_cpu_merge(&stolen, &frame->video);
 	}
 
 	/* The picture over it (the question's card), when there is one. */
