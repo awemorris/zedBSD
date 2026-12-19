@@ -53,6 +53,20 @@ struct media_decoder_ops {
 	void (*picture_aspect)(const void *picture, int *num, int *den);
 	int (*picture_gpu)(const void *picture, struct media_gpu_picture *gpu);
 	int (*deblock)(void *state, unsigned mode);
+
+	/*
+	 * Optional.  gpu_hold gives the decoder the pictures the program keeps
+	 * at once (zero: pictures in the CPU's memory) before its first send;
+	 * a decoder already made for another number makes itself again.
+	 * Returns 0 or a MEDIA_PROBLEM_* or errno value.  room tells whether
+	 * the next picture can be decoded now (1), or that every slot it could
+	 * be decoded into is in use (0): a back end without it always has room.
+	 * gpu_info reports the hold the decoder was made for and whether it
+	 * gives pictures the GPU holds.
+	 */
+	int (*gpu_hold)(void *state, unsigned hold);
+	int (*room)(const void *state);
+	void (*gpu_info)(const void *state, unsigned *hold, int *gpu);
 };
 
 /* The pictures held at once a program asked the GPU's decoders for (media_decoder_gpu_pictures), zero for none. */

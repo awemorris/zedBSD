@@ -357,7 +357,7 @@ static struct media_os_once vkvideo_loader_once = MEDIA_OS_ONCE_INIT;
 static uint32_t vkvideo_gpu_identity;
 
 static void vkvideo_loader(void);
-static int vkvideo_runtime_open(const struct vkvideo_shape *shape, unsigned reorder, struct vkvideo_runtime **runtime);
+static int vkvideo_runtime_open(const struct vkvideo_shape *shape, unsigned reorder, unsigned hold, struct vkvideo_runtime **runtime);
 static int vkvideo_runtime_make(const struct vkvideo_shape *shape, unsigned reorder, unsigned hold, struct vkvideo_runtime **runtime);
 static int vkvideo_parameters(struct vkvideo_runtime *video, const void *create);
 static int vkvideo_submit(struct vkvideo_runtime *video, const struct vkvideo_job *job, struct media_picture *output, uint32_t *ticket);
@@ -404,6 +404,7 @@ int
 media_vkvideo_runtime_open(
 	const StdVideoH264SequenceParameterSet *sps,
 	unsigned reorder,
+	unsigned hold,
 	struct vkvideo_runtime **runtime)
 {
 	struct vkvideo_shape shape;
@@ -418,7 +419,7 @@ media_vkvideo_runtime_open(
 	shape.references = sps->max_num_ref_frames;
 	if (shape.references == 0U)
 		shape.references = 1U;
-	return vkvideo_runtime_open(&shape, reorder, runtime);
+	return vkvideo_runtime_open(&shape, reorder, hold, runtime);
 }
 
 /*
@@ -430,6 +431,7 @@ int
 media_vkvideo_runtime_open_h265(
 	const struct vkvideo_shape *shape,
 	unsigned reorder,
+	unsigned hold,
 	struct vkvideo_runtime **runtime)
 {
 	struct vkvideo_shape copy;
@@ -439,17 +441,17 @@ media_vkvideo_runtime_open_h265(
 	copy.codec = VKVIDEO_H265;
 	if (copy.references == 0U)
 		copy.references = 1U;
-	return vkvideo_runtime_open(&copy, reorder, runtime);
+	return vkvideo_runtime_open(&copy, reorder, hold, runtime);
 }
 
-/* Opens a context of a shape: the one the program asked for, else one whose pictures are read back. */
+/* Opens a context of a shape holding hold pictures of the program's: the one the program asked for, else one whose pictures are read back. */
 static int
 vkvideo_runtime_open(
 	const struct vkvideo_shape *shape,
 	unsigned reorder,
+	unsigned hold,
 	struct vkvideo_runtime **runtime)
 {
-	unsigned hold;
 	int error;
 
 	/* The loader is optional; native media reports unavailable video without loading FFmpeg. */
@@ -461,7 +463,6 @@ vkvideo_runtime_open(
 	}
 
 	/* The context the program asked for. */
-	hold = media_decoder_gpu_hold();
 	error = vkvideo_runtime_make(shape, reorder, hold, runtime);
 
 	/* A context whose pictures the GPU would hold but that could not be made is made again, read back. */
@@ -2829,6 +2830,55 @@ vkvideo_complete_all(
 }
 
 /*
+ * Sizes the slots of a context whose pictures the GPU holds: the
+ * references, the pictures waiting for their turn (reorder), those in
+ * flight, the pictures the program holds, and the one decoded into, at most
+ * limit of them.  When they do not fit, the pictures in flight go down
+ * first (to two), then the pictures held (to MEDIA_GPU_HOLD_MIN).  Returns
+ * 0 with the flights, the hold and the slots used, or ENOSPC with the slots
+ * the fewest would take (the pictures are then read back).  No device is
+ * asked.
+ */
+int
+media_vkvideo_gpu_fit(
+	unsigned references,
+	unsigned reorder,
+	unsigned flights,
+	unsigned hold,
+	unsigned limit,
+	unsigned *flights_used,
+	unsigned *hold_used,
+	unsigned *slots_used)
+{
+	unsigned slots;
+
+	/* Everything asked for. */
+	slots = references + reorder + flights + hold + 1U;
+
+	/* Fewer pictures in flight (down to two) when the images would not fit otherwise. */
+	while (slots > limit && flights > 2U) {
+		flights--;
+		slots--;
+	}
+
+	/* Then fewer held by the program (down to the fewest that keeps the decoding going). */
+	while (slots > limit && hold > MEDIA_GPU_HOLD_MIN) {
+		hold--;
+		slots--;
+	}
+
+	/* The slots as far as they go. */
+	*flights_used = flights;
+	*hold_used = hold;
+	*slots_used = slots;
+	if (slots > limit)
+		return ENOSPC;
+
+	/* Succeeded: the slots fit. */
+	return 0;
+}
+
+/*
  * Decides whether this context gives pictures the GPU holds: the program
  * asked for them, the device exports memory, decodes into its references
  * (the output is the DPB picture), and offers sampled NV12 images whose
@@ -2846,6 +2896,7 @@ vkvideo_gpu_capabilities(
 	uint32_t slots;
 	uint32_t limit;
 	uint32_t flights;
+	uint32_t hold;
 	int error;
 
 	/* None asked for, none given. */
@@ -2878,22 +2929,20 @@ vkvideo_gpu_capabilities(
 		limit = VKVIDEO_SLOTS;
 	if (limit > MEDIA_GPU_SLOTS)
 		limit = MEDIA_GPU_SLOTS;
-	slots = video->max_references + video->reorder + video->flights + video->gpu_hold + 1U;
 
-	/* Fewer pictures in flight (down to two) when the images would not fit otherwise. */
-	flights = video->flights;
-	while (slots > limit && flights > 2U) {
-		flights--;
-		slots--;
-	}
+	/* Fewer pictures in flight, then fewer held, when the images would not fit otherwise. */
+	error = media_vkvideo_gpu_fit(video->max_references, video->reorder, video->flights, video->gpu_hold, limit, &flights, &hold, &slots);
 
 	/* Still too many: the pictures are read back, with every picture in flight. */
-	if (slots > limit) {
+	if (error != 0) {
 		media_log("Vulkan Video: %u slots for pictures the GPU holds, more than %u; pictures are read back", slots, limit);
 		return;
 	}
 
 	/* Succeeded: the images are sampled ones, and there are enough of them. */
+	if (hold != video->gpu_hold)
+		media_log("Vulkan Video: the pictures held by the program go down from %u to %u to fit %u slots", video->gpu_hold, hold, limit);
+	video->gpu_hold = hold;
 	video->flights = flights;
 	video->slots = slots;
 	video->reference_usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
@@ -3109,6 +3158,22 @@ media_vkvideo_runtime_gpu(
 
 	/* Succeeded: its pictures hold their images. */
 	return 1;
+}
+
+/*
+ * Reports the pictures the program keeps at once that the context was made
+ * for, after any lowering (zero when it reads its pictures back).
+ */
+unsigned
+media_vkvideo_runtime_hold(
+	const struct vkvideo_runtime *video)
+{
+	/* A context that reads its pictures back holds none. */
+	if (video == NULL || !video->gpu)
+		return 0U;
+
+	/* Succeeded: the number the slots were sized for. */
+	return video->gpu_hold;
 }
 
 /* Reports the monotonic clock in nanoseconds. */

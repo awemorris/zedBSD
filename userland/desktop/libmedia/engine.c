@@ -127,13 +127,18 @@
  * A video packet read ahead of its decoding: a copy of the container's
  * packet whose bytes the queue owns, or the end of the video track (which
  * drains the decoder).  sent says that the decoder has taken it; it stays
- * in the queue until the decoder's output after it is taken.
+ * in the queue until the decoder's output after it is taken.  reopen marks
+ * an end of the track that is followed by a key frame for a decoder of the
+ * other kind of pictures (the GPU's or the CPU's): once it is done the
+ * decoder is opened again, and what follows it in the queue is sent to the
+ * new one.
  */
 struct engine_queued {
 	struct media_packet packet;
 	unsigned char *bytes;
 	int end;
 	int sent;
+	int reopen;
 };
 
 /*
@@ -187,6 +192,18 @@ struct engine_queued {
  * requests (a seek, the end of the thread), the numbers of pictures
  * decoded and dropped, the number of the latest picture taken, and the
  * size of each picture waiting.
+ *
+ * The pictures the GPU holds (media_engine_set_gpu): gpu_managed says that
+ * the engine chooses the video decoder's number of pictures the caller
+ * keeps (else the process-wide choice of media_decoder_gpu_pictures
+ * stands), gpu_wanted what it was last asked for, gpu_active what the
+ * decoder was opened for, and gpu_hold, gpu_readback and gpu_waits what
+ * media_status tells.  The thread's own: room_wait, 1 while the next packet
+ * is held back because the decoder has no slot to decode into (the thread
+ * looks again after a short wait), and reopen_ready, 1 once the decoder was
+ * drained for the other kind of pictures and waits to be opened again.
+ * Under the lock: the caller's took, 1 once a picture was taken (the first
+ * one is taken at once, whatever its time).
  */
 struct media_engine {
 	struct media_os_thread thread;
@@ -262,6 +279,15 @@ struct media_engine {
 	double duration;
 	int has_video;
 	int has_audio;
+	int took;
+	int gpu_managed;
+	int gpu_wanted;
+	int gpu_active;
+	unsigned gpu_hold;
+	int gpu_readback;
+	uint64_t gpu_waits;
+	int room_wait;
+	int reopen_ready;
 	struct media_frame *pictures[ENGINE_PICTURES];
 	double picture_times[ENGINE_PICTURES];
 	int picture_widths[ENGINE_PICTURES];
@@ -341,6 +367,11 @@ static int engine_pull_video(struct media_engine *engine, int *progress);
 static int engine_stash_put(struct media_engine *engine, const struct media_packet *packet, uint64_t generation);
 static void engine_stash_free(struct media_engine *engine);
 static int engine_feed_switch(struct media_engine *engine);
+static int engine_reopen(struct media_engine *engine);
+static int engine_gpu_due(struct media_engine *engine);
+static int engine_enqueue_video(struct media_engine *engine, const struct media_packet *packet);
+static int engine_pick(struct media_engine *engine, struct media_frame **frame, double *next, int mark);
+static void engine_gpu_note(struct media_engine *engine, const struct media_frame *picture);
 static int engine_fail_decoder(struct media_engine *engine, int problem);
 static void engine_feed_settle(struct media_engine *engine);
 static int engine_wait_begin(struct media_engine *engine);
@@ -359,6 +390,8 @@ static int engine_drain(struct media_engine *engine, struct media_decoder *decod
 static int engine_picture(struct media_engine *engine, struct media_frame *picture, double time);
 static int engine_place(struct media_engine *engine);
 static int engine_video_pump(struct media_engine *engine);
+static int engine_video_pump_run(struct media_engine *engine, int *blocked);
+static int engine_gpu_is_active(struct media_engine *engine);
 static int engine_enqueue(struct media_engine *engine, const struct media_packet *packet);
 static void engine_dequeue(struct media_engine *engine);
 static void engine_video_reset(struct media_engine *engine);
@@ -637,6 +670,10 @@ media_engine_status(
 	status->decoded = engine->decoded;
 	status->dropped = engine->dropped;
 	status->seeked = engine->seek_done;
+	status->gpu = engine->gpu_active;
+	status->gpu_hold = engine->gpu_hold;
+	status->gpu_readback = engine->gpu_readback;
+	status->gpu_waits = engine->gpu_waits;
 
 	media_os_mutex_unlock(&engine->lock);
 }
@@ -737,113 +774,14 @@ media_engine_picture(
 	double *next)
 {
 	struct media_frame *taken;
-	double clock;
-	unsigned slot;
 	int status;
 	int drawn;
-	int taken_width;
-	int taken_height;
-	double taken_time;
-	double late_ms;
-	int write_line;
-	uint64_t line_count;
-	double line_mean_ms;
-	double line_min_ms;
-	double line_max_ms;
-	double line_clock;
-	uint64_t line_decoded;
-	uint64_t line_dropped;
-	uint64_t now_ns;
 
 	/* The latest due: it replaces the ones before it. */
 	taken = NULL;
-	taken_width = 0;
-	taken_height = 0;
-	taken_time = 0.0;
-	write_line = 0;
-	line_count = 0U;
-	line_mean_ms = 0.0;
-	line_min_ms = 0.0;
-	line_max_ms = 0.0;
-	line_clock = 0.0;
-	line_decoded = 0U;
-	line_dropped = 0U;
-	*next = -1.0;
-	media_os_mutex_lock(&engine->lock);
-	clock = engine_clock(engine);
-	while (engine->picture_count > 0U) {
-		/* Not due yet: when the next is. */
-		slot = engine->picture_first;
-		if (engine->picture_times[slot] > clock && !(engine->shown == NULL && taken == NULL)) {
-			*next = engine->picture_times[slot] - clock;
-			break;
-		}
-
-		/* Due (or the first of all, shown at once); the one it replaces was never seen. */
-		if (taken != NULL)
-			engine->dropped++;
-		media_frame_free(&taken);
-		taken = engine->pictures[slot];
-		taken_width = engine->picture_widths[slot];
-		taken_height = engine->picture_heights[slot];
-		taken_time = engine->picture_times[slot];
-		engine->pictures[slot] = NULL;
-		engine->picture_first = (slot + 1U) % ENGINE_PICTURES;
-		engine->picture_count--;
-	}
-
-	/* A new one is counted, and its size is the picture's size from now on; the thread may decode on. */
-	if (taken != NULL) {
-		engine->taken++;
-		if (taken_width > 0 && taken_height > 0) {
-			engine->width = taken_width;
-			engine->height = taken_height;
-		}
-	}
-
-	/*
-	 * The diagnostic line: how late the picture was taken, by the clock, is added to the second's tally; the tally
-	 * is copied out once a second and cleared, to be written after the lock is let go.
-	 */
-	if (engine->av_trace) {
-		if (taken != NULL) {
-			late_ms = (clock - taken_time) * 1000.0;
-			if (engine->av_count == 0U) {
-				engine->av_min_ms = late_ms;
-				engine->av_max_ms = late_ms;
-			}
-			if (late_ms < engine->av_min_ms)
-				engine->av_min_ms = late_ms;
-			if (late_ms > engine->av_max_ms)
-				engine->av_max_ms = late_ms;
-			engine->av_sum_ms += late_ms;
-			engine->av_count++;
-		}
-		now_ns = media_os_clock_ns();
-		if (engine->av_count > 0U && now_ns - engine->av_last_ns >= 1000000000ULL) {
-			write_line = 1;
-			line_count = engine->av_count;
-			line_mean_ms = engine->av_sum_ms / (double)engine->av_count;
-			line_min_ms = engine->av_min_ms;
-			line_max_ms = engine->av_max_ms;
-			line_clock = clock;
-			line_decoded = engine->decoded;
-			line_dropped = engine->dropped;
-			engine->av_last_ns = now_ns;
-			engine->av_count = 0U;
-			engine->av_sum_ms = 0.0;
-			engine->av_min_ms = 0.0;
-			engine->av_max_ms = 0.0;
-		}
-	}
-	media_os_cond_broadcast(&engine->ready);
-	media_os_mutex_unlock(&engine->lock);
-
-	/* Writes the diagnostic line, outside the lock, as one call. */
-	if (write_line)
-		fprintf(stderr, "MEDIA AV t_ms=%llu n=%llu late_min=%.1f late_mean=%.1f late_max=%.1f clock=%.3f decoded=%llu dropped=%llu\n",
-		    (unsigned long long)(now_ns / 1000000ULL), (unsigned long long)line_count, line_min_ms, line_mean_ms,
-		    line_max_ms, line_clock, (unsigned long long)line_decoded, (unsigned long long)line_dropped);
+	status = engine_pick(engine, &taken, next, 0);
+	if (status < 0)
+		return 0;
 
 	/* A new picture is kept for drawing again. */
 	if (taken != NULL) {
@@ -868,6 +806,59 @@ media_engine_picture(
 
 	/* Whether the pixels were drawn. */
 	return drawn;
+}
+
+/*
+ * Takes the picture media_engine_picture would take, and gives it to the
+ * caller as it is (media.h).
+ */
+int
+media_engine_take(
+	struct media_engine *engine,
+	struct media_frame **frame,
+	double *next)
+{
+	int status;
+
+	/* A frame to put the picture in, and an engine to take it from. */
+	if (engine == NULL || frame == NULL || next == NULL)
+		return -EINVAL;
+	*frame = NULL;
+	*next = -1.0;
+
+	/* The latest due, which the caller owns from now on; the first of all is due at once. */
+	status = engine_pick(engine, frame, next, 1);
+	if (status < 0)
+		return status;
+
+	/* Whether there is one. */
+	if (*frame == NULL)
+		return 0;
+	return 1;
+}
+
+/*
+ * Asks the video decoder for pictures the GPU holds, or in the CPU's
+ * memory, from the next key frame on (media.h).
+ */
+int
+media_engine_set_gpu(
+	struct media_engine *engine,
+	unsigned on)
+{
+	/* No engine. */
+	if (engine == NULL)
+		return EINVAL;
+
+	/* The thread looks at it at the next key frame it reads, and a decoder that is not open yet is opened for it. */
+	media_os_mutex_lock(&engine->lock);
+	engine->gpu_managed = 1;
+	engine->gpu_wanted = on != 0U;
+	media_os_cond_broadcast(&engine->ready);
+	media_os_mutex_unlock(&engine->lock);
+
+	/* Succeeded: asked. */
+	return 0;
 }
 
 /*
@@ -931,6 +922,136 @@ media_engine_close(
 	media_os_mutex_destroy(&engine->lock);
 	free(engine->path);
 	free(engine);
+}
+
+/*
+ * Takes from the ring the latest picture whose time has come into *frame
+ * (NULL when none is due), counting the pictures it passes over as
+ * dropped, and notes in *next the time until the next one is due (-1 when
+ * none waits).  The first picture is due at once when the caller has
+ * none yet: nothing was shown (media_engine_picture) and none was taken
+ * (media_engine_take, which sets mark so that only the first is at once).
+ * Returns 0, or a negative errno value.
+ */
+static int
+engine_pick(
+	struct media_engine *engine,
+	struct media_frame **frame,
+	double *next,
+	int mark)
+{
+	struct media_frame *taken;
+	double clock;
+	unsigned slot;
+	int taken_width;
+	int taken_height;
+	double taken_time;
+	double late_ms;
+	int write_line;
+	uint64_t line_count;
+	double line_mean_ms;
+	double line_min_ms;
+	double line_max_ms;
+	double line_clock;
+	uint64_t line_decoded;
+	uint64_t line_dropped;
+	uint64_t now_ns;
+
+	/* The latest due: it replaces the ones before it. */
+	taken = NULL;
+	taken_width = 0;
+	taken_height = 0;
+	taken_time = 0.0;
+	write_line = 0;
+	line_count = 0U;
+	line_mean_ms = 0.0;
+	line_min_ms = 0.0;
+	line_max_ms = 0.0;
+	line_clock = 0.0;
+	line_decoded = 0U;
+	line_dropped = 0U;
+	*next = -1.0;
+	media_os_mutex_lock(&engine->lock);
+	clock = engine_clock(engine);
+	while (engine->picture_count > 0U) {
+		/* Not due yet: when the next is. */
+		slot = engine->picture_first;
+		if (engine->picture_times[slot] > clock && !(engine->shown == NULL && !engine->took && taken == NULL)) {
+			*next = engine->picture_times[slot] - clock;
+			break;
+		}
+
+		/* Due (or the first of all, shown at once); the one it replaces was never seen. */
+		if (taken != NULL)
+			engine->dropped++;
+		media_frame_free(&taken);
+		taken = engine->pictures[slot];
+		taken_width = engine->picture_widths[slot];
+		taken_height = engine->picture_heights[slot];
+		taken_time = engine->picture_times[slot];
+		engine->pictures[slot] = NULL;
+		engine->picture_first = (slot + 1U) % ENGINE_PICTURES;
+		engine->picture_count--;
+	}
+
+	/* A new one is counted, and its size is the picture's size from now on; the thread may decode on. */
+	if (taken != NULL) {
+		engine->taken++;
+		if (mark)
+			engine->took = 1;
+		if (taken_width > 0 && taken_height > 0) {
+			engine->width = taken_width;
+			engine->height = taken_height;
+		}
+	}
+
+	/*
+	 * The diagnostic line: how late the picture was taken, by the clock, is added to the second's tally; the tally
+	 * is copied out once a second and cleared, to be written after the lock is let go.
+	 */
+	if (engine->av_trace) {
+		if (taken != NULL) {
+			late_ms = (clock - taken_time) * 1000.0;
+			if (engine->av_count == 0U) {
+				engine->av_min_ms = late_ms;
+				engine->av_max_ms = late_ms;
+			}
+			if (late_ms < engine->av_min_ms)
+				engine->av_min_ms = late_ms;
+			if (late_ms > engine->av_max_ms)
+				engine->av_max_ms = late_ms;
+			engine->av_sum_ms += late_ms;
+			engine->av_count++;
+		}
+		now_ns = media_os_clock_ns();
+		if (engine->av_count > 0U && now_ns - engine->av_last_ns >= 1000000000ULL) {
+			write_line = 1;
+			line_count = engine->av_count;
+			line_mean_ms = engine->av_sum_ms / (double)engine->av_count;
+			line_min_ms = engine->av_min_ms;
+			line_max_ms = engine->av_max_ms;
+			line_clock = clock;
+			line_decoded = engine->decoded;
+			line_dropped = engine->dropped;
+			engine->av_last_ns = now_ns;
+			engine->av_count = 0U;
+			engine->av_sum_ms = 0.0;
+			engine->av_min_ms = 0.0;
+			engine->av_max_ms = 0.0;
+		}
+	}
+	media_os_cond_broadcast(&engine->ready);
+	media_os_mutex_unlock(&engine->lock);
+
+	/* Writes the diagnostic line, outside the lock, as one call. */
+	if (write_line)
+		fprintf(stderr, "MEDIA AV t_ms=%llu n=%llu late_min=%.1f late_mean=%.1f late_max=%.1f clock=%.3f decoded=%llu dropped=%llu\n",
+		    (unsigned long long)(now_ns / 1000000ULL), (unsigned long long)line_count, line_min_ms, line_mean_ms,
+		    line_max_ms, line_clock, (unsigned long long)line_decoded, (unsigned long long)line_dropped);
+
+	/* Succeeded: the picture due, or none. */
+	*frame = taken;
+	return 0;
 }
 
 /* The thread (the caller's or the system's): opens the file, then reads, decodes and queues until it is told to end. */
@@ -1047,6 +1168,13 @@ engine_step(
 	if (status != 0)
 		return 0;
 
+	/* A decoder drained for the other kind of pictures is opened again (1: the engine failed). */
+	status = engine_reopen(engine);
+	if (status < 0)
+		return status;
+	if (status != 0)
+		return 0;
+
 	/* The whole file is read: the last pictures are placed, and the playing ends. */
 	if (engine->eof) {
 		status = engine_finish(engine);
@@ -1079,7 +1207,7 @@ engine_step(
 	 */
 	status = 0;
 	if (engine->video != NULL && packet.track == engine->video_track)
-		status = engine_enqueue(engine, &packet);
+		status = engine_enqueue_video(engine, &packet);
 	else if (engine->sound != NULL && engine->sink_writes && packet.track == engine->sound_track)
 		status = engine_feed(engine, engine->sound, &packet);
 
@@ -1230,7 +1358,6 @@ engine_decoder(
 	unsigned *track)
 {
 	const struct media_track *found;
-	const struct media_threads *threads;
 	unsigned count;
 	unsigned index;
 	int problem;
@@ -1246,10 +1373,7 @@ engine_decoder(
 			continue;
 
 		/* Its decoder, whose threads are made the way the engine's was. */
-		threads = NULL;
-		if (engine->threads_given)
-			threads = &engine->threads;
-		status = media_decoder_open_threads(found, threads, result);
+		status = engine_open_track(engine, found, result);
 		if (status == 0) {
 			*track = index;
 			return 0;
@@ -1355,6 +1479,10 @@ engine_create(
 	made->wake_context = wake_context;
 	made->flags = flags;
 	made->state = MEDIA_OPENING;
+	if ((flags & MEDIA_GPU_PICTURES) != 0U) {
+		made->gpu_managed = 1;
+		made->gpu_wanted = 1;
+	}
 	made->rate = 1.0;
 	made->late_since = -1.0;
 	made->calm_since = -1.0;
@@ -1420,7 +1548,11 @@ engine_launch(
 
 /*
  * Opens the decoder of a track, by the threads the engine's own were made
- * with.  Returns 0, or the last MEDIA_PROBLEM_* problem or an errno value.
+ * with.  A video decoder of an engine that chooses its pictures the GPU
+ * holds (MEDIA_GPU_PICTURES, media_engine_set_gpu) is opened for what the
+ * engine is asked for now, and for the CPU's pictures when it cannot be
+ * opened for the GPU's; the engine notes what it was opened for.  Returns
+ * 0, or the last MEDIA_PROBLEM_* problem or an errno value.
  */
 static int
 engine_open_track(
@@ -1428,18 +1560,59 @@ engine_open_track(
 	const struct media_track *track,
 	struct media_decoder **decoder)
 {
-	const struct media_threads *threads;
+	struct media_decoder_options options;
+	unsigned hold;
+	int gpu;
+	int video;
+	int managed;
 	int status;
 
 	/* The decoder's threads are made the way the engine's was. */
-	threads = NULL;
+	memset(&options, 0, sizeof(options));
 	if (engine->threads_given)
-		threads = &engine->threads;
+		options.threads = &engine->threads;
+
+	/* A video decoder of an engine that chooses its pictures is given its own number of pictures kept. */
+	video = track->kind == MEDIA_TRACK_VIDEO;
+	gpu = 0;
+	media_os_mutex_lock(&engine->lock);
+	managed = video && engine->gpu_managed;
+	if (managed) {
+		gpu = engine->gpu_wanted;
+		options.flags = MEDIA_DECODER_GPU_HOLD;
+		if (gpu)
+			options.gpu_hold = MEDIA_GPU_HOLD;
+	}
+	media_os_mutex_unlock(&engine->lock);
 
 	/* The decoder. */
-	status = media_decoder_open_threads(track, threads, decoder);
+	status = media_decoder_open_options(track, &options, decoder);
+	if (status != 0 && gpu) {
+		/* One that cannot hold pictures on the GPU is tried for pictures in the CPU's memory, and is not asked again. */
+		media_log("MEDIA gpu pictures refused (%d); pictures are in the CPU's memory", status);
+		gpu = 0;
+		options.gpu_hold = 0U;
+		media_os_mutex_lock(&engine->lock);
+		engine->gpu_wanted = 0;
+		media_os_mutex_unlock(&engine->lock);
+		status = media_decoder_open_options(track, &options, decoder);
+	}
 	if (status != 0)
 		return status;
+
+	/* What the decoder was opened for (what a video decoder gives is noted with its pictures). */
+	if (video) {
+		hold = 0U;
+		if (gpu)
+			media_decoder_gpu_status(*decoder, &hold, &gpu);
+		media_os_mutex_lock(&engine->lock);
+		engine->gpu_active = options.gpu_hold != 0U;
+		engine->gpu_hold = hold;
+		engine->gpu_readback = 0;
+		media_os_mutex_unlock(&engine->lock);
+		if (managed)
+			media_log("MEDIA gpu on=%u hold=%u", options.gpu_hold != 0U ? 1U : 0U, options.gpu_hold);
+	}
 
 	/* Succeeded: the decoder is open. */
 	return 0;
@@ -1612,6 +1785,13 @@ engine_feed_step(
 	if (status != 0)
 		return 0;
 
+	/* A decoder drained for the other kind of pictures is opened again (1: the engine failed). */
+	status = engine_reopen(engine);
+	if (status < 0)
+		return status;
+	if (status != 0)
+		return 0;
+
 	/* A decoder drained for a frame of another generation is replaced (1: the engine failed). */
 	status = engine_feed_switch(engine);
 	if (status < 0)
@@ -1701,6 +1881,10 @@ engine_feed_video_wanted(
 
 	/* Something waits to be decoded, or a picture waits for room. */
 	if (engine->queue_count > 0U || engine->held != NULL)
+		return 0;
+
+	/* The decoder has no slot for another picture: the frame is read when one is freed. */
+	if (engine->video != NULL && !media_decoder_room(engine->video))
 		return 0;
 
 	/* The ring's room. */
@@ -2077,7 +2261,7 @@ engine_pull_video(
 
 	/* A frame of the decoder's generation goes to the decoder; another waits aside, behind the end of the track. */
 	if (generation == engine->video_generation && engine->video != NULL) {
-		result = engine_enqueue(engine, &packet);
+		result = engine_enqueue_video(engine, &packet);
 	} else {
 		result = engine_stash_put(engine, &packet, generation);
 		if (result == 0 && engine->video != NULL)
@@ -2742,6 +2926,9 @@ engine_picture(
 	int playing;
 	int status;
 
+	/* What the decoder gives of the pictures the GPU holds is noted for the caller's status. */
+	engine_gpu_note(engine, picture);
+
 	/* A picture before the time sought is passed over. */
 	if (time < engine->skip_before) {
 		media_frame_free(&picture);
@@ -2839,10 +3026,37 @@ static int
 engine_video_pump(
 	struct media_engine *engine)
 {
+	int blocked;
+	int status;
+
+	/* The pumping, and whether it stopped for want of a slot to decode the next packet into. */
+	blocked = 0;
+	status = engine_video_pump_run(engine, &blocked);
+
+	/* A wait is counted when it begins; the thread looks again after a short wait (engine_wait_room). */
+	if (blocked && !engine->room_wait) {
+		media_os_mutex_lock(&engine->lock);
+		engine->gpu_waits++;
+		media_os_mutex_unlock(&engine->lock);
+	}
+	engine->room_wait = blocked;
+	return status;
+}
+
+/*
+ * The pumping of engine_video_pump; *blocked is set when the next packet is
+ * held back because the decoder has no slot to decode its picture into.
+ */
+static int
+engine_video_pump_run(
+	struct media_engine *engine,
+	int *blocked)
+{
 	struct engine_queued *head;
 	const struct media_packet *packet;
 	int tries;
 	int status;
+	int room;
 
 	/* Without pictures there is nothing to decode. */
 	if (engine->video == NULL)
@@ -2867,11 +3081,14 @@ engine_video_pump(
 
 		/* The packet sent last is done with once the output it gave is taken. */
 		head = &engine->queue[engine->queue_first];
-		if (engine->queue_count > 0U && head->sent)
+		if (engine->queue_count > 0U && head->sent) {
+			if (head->reopen)
+				engine->reopen_ready = 1;
 			engine_dequeue(engine);
+		}
 
-		/* Nothing more is read ahead. */
-		if (engine->queue_count == 0U)
+		/* Nothing more is read ahead, or the decoder was drained to be opened again: what follows waits for it. */
+		if (engine->queue_count == 0U || engine->reopen_ready)
 			return 0;
 
 		/* The next packet, or NULL at the end of the track, which drains the decoder. */
@@ -2879,13 +3096,31 @@ engine_video_pump(
 		packet = &head->packet;
 		if (head->end)
 			packet = NULL;
+
+		/*
+		 * A packet is sent only when the decoder has a slot to decode its picture into; the pictures the caller
+		 * frees make room, which the thread waits for (a short wait, or a picture taken, ends it).
+		 */
+		if (packet != NULL) {
+			room = media_decoder_room(engine->video);
+			if (!room) {
+				*blocked = 1;
+				return 0;
+			}
+		}
 		status = media_decoder_send(engine->video, packet);
 
 		/* A full decoder gives its pictures first, then takes the packet, once. */
 		if (status == EAGAIN) {
 			tries++;
-			if (tries >= 2)
+			if (tries >= 2) {
+				/* A decoder that holds pictures on the GPU may be full of them: it takes the packet when one is freed. */
+				if (engine_gpu_is_active(engine)) {
+					*blocked = 1;
+					return 0;
+				}
 				return -EAGAIN;
+			}
 			continue;
 		}
 
@@ -2897,6 +3132,20 @@ engine_video_pump(
 		tries = 0;
 		head->sent = 1;
 	}
+}
+
+/* Tells whether the video decoder was opened for pictures the GPU holds. */
+static int
+engine_gpu_is_active(
+	struct media_engine *engine)
+{
+	int active;
+
+	/* The state is shared with the caller's status and set_gpu. */
+	media_os_mutex_lock(&engine->lock);
+	active = engine->gpu_active;
+	media_os_mutex_unlock(&engine->lock);
+	return active;
 }
 
 /*
@@ -2941,6 +3190,139 @@ engine_enqueue(
 	return 0;
 }
 
+/*
+ * Adds a video packet to the queue read ahead.  A key frame that comes
+ * while the decoder is not of the kind of pictures the engine is asked for
+ * (the GPU's or the CPU's, media_engine_set_gpu) is put behind the end of
+ * the track, which drains the decoder and marks it to be opened again, so
+ * the key frame is the first picture the new decoder is given.  Returns 0
+ * or -ENOMEM.
+ */
+static int
+engine_enqueue_video(
+	struct media_engine *engine,
+	const struct media_packet *packet)
+{
+	int due;
+	int status;
+
+	/* The decoder is changed at a key frame only. */
+	due = 0;
+	if (packet->keyframe && engine->video != NULL && !engine->switching)
+		due = engine_gpu_due(engine);
+	if (due) {
+		/* The end of the track, marked, then the key frame. */
+		status = engine_enqueue(engine, NULL);
+		if (status < 0)
+			return status;
+		engine->queue[(engine->queue_first + engine->queue_count - 1U) % ENGINE_PACKETS].reopen = 1;
+		media_log("MEDIA gpu change at a key frame");
+	}
+
+	/* The packet. */
+	status = engine_enqueue(engine, packet);
+	return status;
+}
+
+/* Tells whether the engine is asked for another kind of pictures than its video decoder was opened for. */
+static int
+engine_gpu_due(
+	struct media_engine *engine)
+{
+	int due;
+
+	/* What it was asked for last and what the decoder was opened for. */
+	media_os_mutex_lock(&engine->lock);
+	due = engine->gpu_managed && engine->gpu_wanted != engine->gpu_active;
+	media_os_mutex_unlock(&engine->lock);
+	return due;
+}
+
+/*
+ * Opens the video decoder again once it was drained for the other kind of
+ * pictures (the end of the track marked to reopen was done and its pictures
+ * are placed): the decoder of the same track is opened for what the engine
+ * is asked for now, and the packets queued behind the mark are its.
+ * Returns 0, 1 when the engine failed (published here), or a negative
+ * errno value.
+ */
+static int
+engine_reopen(
+	struct media_engine *engine)
+{
+	struct media_track track;
+	const struct media_track *found;
+	uint64_t actual;
+	int status;
+
+	/* Only a decoder that gave everything. */
+	if (!engine->reopen_ready || engine->held != NULL)
+		return 0;
+
+	/* The track the decoder was opened for. */
+	if (engine->feed_mode) {
+		status = engine->feed.track(engine->feed.context, MEDIA_TRACK_VIDEO, engine->video_generation, &actual, &track);
+		if (status != 0)
+			return -status;
+	} else {
+		found = media_file_track(engine->file, engine->video_track);
+		if (found == NULL)
+			return -EINVAL;
+		track = *found;
+	}
+
+	/* The old decoder goes; a new one is opened for what is asked for. */
+	media_decoder_close(engine->video);
+	engine->video = NULL;
+	engine->reopen_ready = 0;
+	status = engine_open_track(engine, &track, &engine->video);
+	if (status != 0) {
+		status = engine_fail_decoder(engine, status);
+		return status;
+	}
+
+	/* The pictures come by the filter the old decoder's came by. */
+	if (engine->deblock != MEDIA_DEBLOCK_EXACT && !engine->deblock_fixed) {
+		status = media_decoder_deblock(engine->video, engine->deblock);
+		if (status != 0)
+			engine->deblock_fixed = 1;
+	}
+
+	/* Succeeded: the packets behind the mark are decoded by the new decoder. */
+	return 0;
+}
+
+/*
+ * Notes for the caller's status what the decoder gives of the pictures the
+ * GPU holds, from a picture it gave: whether it is one the GPU holds (else,
+ * for a decoder opened for them, they are read back) and how many the
+ * decoder was made to have held.
+ */
+static void
+engine_gpu_note(
+	struct media_engine *engine,
+	const struct media_frame *picture)
+{
+	struct media_gpu_picture described;
+	unsigned hold;
+	int active;
+	int gpu;
+	int readback;
+
+	/* Only for a decoder opened for them. */
+	active = engine_gpu_is_active(engine);
+	if (!active || engine->video == NULL)
+		return;
+
+	/* A picture the GPU holds describes its image; one in the CPU's memory does not. */
+	readback = media_frame_gpu(picture, &described) != 0;
+	media_decoder_gpu_status(engine->video, &hold, &gpu);
+	media_os_mutex_lock(&engine->lock);
+	engine->gpu_hold = hold;
+	engine->gpu_readback = readback;
+	media_os_mutex_unlock(&engine->lock);
+}
+
 /* Removes the oldest packet read ahead and frees its bytes. */
 static void
 engine_dequeue(
@@ -2974,6 +3356,8 @@ engine_video_reset(
 	media_frame_free(&engine->held);
 	engine_stash_free(engine);
 	engine->switching = 0;
+	engine->reopen_ready = 0;
+	engine->room_wait = 0;
 	engine->video_ended = 0;
 }
 
@@ -2982,8 +3366,8 @@ static int
 engine_queue_full(
 	const struct media_engine *engine)
 {
-	/* By count, then by bytes. */
-	if (engine->queue_count >= ENGINE_PACKETS)
+	/* By count (one place is kept for the end of the track a change of the pictures' kind puts before a key frame), then by bytes. */
+	if (engine->queue_count + 1U >= ENGINE_PACKETS)
 		return 1;
 	if (engine->queue_bytes >= ENGINE_PACKET_BYTES)
 		return 1;
@@ -2997,9 +3381,9 @@ static void
 engine_wait_room(
 	struct media_engine *engine)
 {
-	/* Woken by a picture taken or a request, or after the wait. */
+	/* Woken by a picture taken or a request, or after the wait; a decoder with no slot to decode into is looked at again after it. */
 	media_os_mutex_lock(&engine->lock);
-	if (engine->picture_count >= ENGINE_PICTURES && !engine->quit && !engine->seek_wanted)
+	if ((engine->picture_count >= ENGINE_PICTURES || engine->room_wait) && !engine->quit && !engine->seek_wanted)
 		media_os_cond_wait_for(&engine->ready, &engine->lock, ENGINE_WAIT_MS);
 	media_os_mutex_unlock(&engine->lock);
 }

@@ -99,6 +99,9 @@ static size_t h264sw_backend_sound(void *state, int16_t *samples, size_t capacit
 static void h264sw_backend_flush(void *state);
 static void h264sw_backend_close(void *state);
 static int h264sw_backend_deblock(void *state, unsigned mode);
+static int h264sw_backend_gpu_hold(void *state, unsigned hold);
+static int h264sw_backend_room(const void *state);
+static void h264sw_backend_gpu_info(const void *state, unsigned *hold, int *gpu);
 static void h264sw_backend_pump(struct h264sw_backend *backend);
 static void h264sw_backend_take(struct h264sw_backend *backend);
 static void h264sw_backend_keep(struct h264sw_backend *backend);
@@ -132,7 +135,10 @@ const struct media_decoder_ops media_h264sw_ops = {
 	NULL,
 	media_picture_aspect,
 	media_picture_gpu,
-	h264sw_backend_deblock
+	h264sw_backend_deblock,
+	h264sw_backend_gpu_hold,
+	h264sw_backend_room,
+	h264sw_backend_gpu_info
 };
 
 /*
@@ -517,6 +523,73 @@ h264sw_backend_deblock(
 
 	/* Succeeded: the decoder filters as chosen from its next picture on. */
 	return 0;
+}
+
+/*
+ * Gives the decoder the pictures the program keeps at once (media-private.h).
+ * The decoder makes no set of images before its first picture, so its
+ * state is made again for the number; one that already has a set is not
+ * (EINVAL: the number is given before the first packet).
+ */
+static int
+h264sw_backend_gpu_hold(
+	void *state,
+	unsigned hold)
+{
+	struct h264sw_backend *backend;
+
+	/* Recovers the back end from the caller's opaque state. */
+	backend = state;
+
+	/* The same number: nothing to do. */
+	if (hold == backend->gpu.hold)
+		return 0;
+
+	/* A set of images or a pool that exists would be lost. */
+	if (backend->gpu.slots != NULL || backend->gpu.pool != NULL || backend->gpu.row != NULL)
+		return EINVAL;
+
+	/* The pictures the GPU holds start again with the number. */
+	h264sw_gpu_init(&backend->gpu, hold);
+
+	/* Succeeded: the first picture makes its set for the number. */
+	return 0;
+}
+
+/*
+ * Tells whether the next frame has an image to be copied into: always
+ * when its pictures are in the CPU's memory.
+ */
+static int
+h264sw_backend_room(
+	const void *state)
+{
+	const struct h264sw_backend *backend;
+	int room;
+
+	/* The set's room, which is one for pictures in the CPU's memory. */
+	backend = state;
+	room = h264sw_gpu_room(&backend->gpu);
+	return room;
+}
+
+/* Reports the pictures the GPU holds of the back end (media-private.h). */
+static void
+h264sw_backend_gpu_info(
+	const void *state,
+	unsigned *hold,
+	int *gpu)
+{
+	const struct h264sw_backend *backend;
+
+	/* None when the GPU's pictures are off (none asked for, no provider, or one that failed). */
+	backend = state;
+	*hold = 0U;
+	*gpu = 0;
+	if (backend->gpu.off)
+		return;
+	*gpu = 1;
+	*hold = backend->gpu.hold;
 }
 
 /* Frees everything; pictures handed out stay valid, as their pool lives until the last is released. */

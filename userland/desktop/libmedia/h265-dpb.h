@@ -257,6 +257,13 @@ int h265_dpb_begin(struct h265_dpb *dpb, const struct h265sw_sps *sps, const str
 int h265_dpb_take_slot(struct h265_dpb *dpb, struct h265_dpb_plan *plan);
 
 /*
+ * Tells whether h265_dpb_take_slot would find a slot now, with busy as the
+ * slots a reader still holds besides the DPB's own: 1 or 0.  Changes
+ * nothing.
+ */
+int h265_dpb_room(const struct h265_dpb *dpb, uint32_t busy);
+
+/*
  * Stores the decoded current picture and bumps after it (C.5.2.3).
  *
  * plan is the one begin and take_slot filled (setup_slot not

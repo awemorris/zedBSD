@@ -59,8 +59,10 @@ struct vkvideo_job {
 };
 
 struct vkvideo_runtime;
-int media_vkvideo_runtime_open(const StdVideoH264SequenceParameterSet *sps, unsigned reorder, struct vkvideo_runtime **runtime);
-int media_vkvideo_runtime_open_h265(const struct vkvideo_shape *shape, unsigned reorder, struct vkvideo_runtime **runtime);
+int media_vkvideo_runtime_open(const StdVideoH264SequenceParameterSet *sps, unsigned reorder, unsigned hold, struct vkvideo_runtime **runtime);
+int media_vkvideo_runtime_open_h265(const struct vkvideo_shape *shape, unsigned reorder, unsigned hold, struct vkvideo_runtime **runtime);
+int media_vkvideo_gpu_fit(unsigned references, unsigned reorder, unsigned flights, unsigned hold, unsigned limit, unsigned *flights_used, unsigned *hold_used, unsigned *slots_used);
+unsigned media_vkvideo_runtime_hold(const struct vkvideo_runtime *runtime);
 int media_vkvideo_runtime_gpu(const struct vkvideo_runtime *runtime);
 int media_vkvideo_runtime_parameters(struct vkvideo_runtime *runtime, const struct h264_stream *stream);
 int media_vkvideo_runtime_parameters_h265(struct vkvideo_runtime *runtime, const VkVideoDecodeH265SessionParametersAddInfoKHR *add);
