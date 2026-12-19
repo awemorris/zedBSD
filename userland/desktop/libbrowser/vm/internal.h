@@ -242,6 +242,7 @@ struct vm_promise {
 #define VM_JOB_REACTION			0U
 #define VM_JOB_THENABLE			1U
 #define VM_JOB_AWAIT			2U
+#define VM_JOB_ASYNC_GEN_RETURN		3U
 
 /*
  * A job a promise queues, in a cell so the realm's queue holds it like a
@@ -319,7 +320,8 @@ extern const struct vm_cell_type vm_generator_type;
 int vm_generator_continue(struct vm_realm *realm, struct vm_generator *generator, vm_value value, int how);
 
 /* Promises (promise.c). */
-int vm_promise_await(struct vm_realm *realm, vm_value value, struct vm_generator *generator);
+int vm_promise_await(struct vm_realm *realm, vm_value value, struct vm_generator *generator, uint32_t kind);
+int vm_async_generator_return(struct vm_realm *realm, struct vm_generator *generator, vm_value value, int rejected);
 void vm_promise_trace_rejections(struct vm_heap *heap, struct vm_realm *realm);
 
 /* The atom table (atom.c). */

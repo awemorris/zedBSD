@@ -380,12 +380,17 @@ vm_closure_create(
 			goto cleanup;
 
 		/* The completed generator properties permit publishing its intrinsic parent. */
-		if (realm->intrinsics[VM_INTRINSIC_GENERATOR_FUNCTION_PROTOTYPE] != NULL)
+		if ((code->flags & VM_CODE_ASYNC) != 0U) {
+			if (realm->intrinsics[VM_INTRINSIC_ASYNC_GENERATOR_FUNCTION_PROTOTYPE] != NULL)
+				function->object.prototype = realm->intrinsics[VM_INTRINSIC_ASYNC_GENERATOR_FUNCTION_PROTOTYPE];
+		} else if (realm->intrinsics[VM_INTRINSIC_GENERATOR_FUNCTION_PROTOTYPE] != NULL) {
 			function->object.prototype = realm->intrinsics[VM_INTRINSIC_GENERATOR_FUNCTION_PROTOTYPE];
+		}
 	}
 
 	/* An async function inherits from the realm's async function prototype. */
-	if ((code->flags & VM_CODE_ASYNC) != 0U && realm->intrinsics[VM_INTRINSIC_ASYNC_FUNCTION_PROTOTYPE] != NULL)
+	if ((code->flags & VM_CODE_ASYNC) != 0U && (code->flags & VM_CODE_GENERATOR) == 0U &&
+	    realm->intrinsics[VM_INTRINSIC_ASYNC_FUNCTION_PROTOTYPE] != NULL)
 		function->object.prototype = realm->intrinsics[VM_INTRINSIC_ASYNC_FUNCTION_PROTOTYPE];
 
 cleanup:
@@ -1539,8 +1544,12 @@ function_add_generator_prototype(
 
 	/* Chooses the realm's ordinary prototype before allocating the private child. */
 	parent = realm->object_prototype;
-	if (realm->intrinsics[VM_INTRINSIC_GENERATOR_PROTOTYPE] != NULL)
+	if ((function->code->flags & VM_CODE_ASYNC) != 0U) {
+		if (realm->intrinsics[VM_INTRINSIC_ASYNC_GENERATOR_PROTOTYPE] != NULL)
+			parent = realm->intrinsics[VM_INTRINSIC_ASYNC_GENERATOR_PROTOTYPE];
+	} else if (realm->intrinsics[VM_INTRINSIC_GENERATOR_PROTOTYPE] != NULL) {
 		parent = realm->intrinsics[VM_INTRINSIC_GENERATOR_PROTOTYPE];
+	}
 	prototype = vm_object_create(heap, parent);
 	if (prototype == NULL) {
 		error = ENOMEM;

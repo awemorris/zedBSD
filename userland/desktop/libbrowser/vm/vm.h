@@ -263,6 +263,10 @@ enum vm_intrinsic {
 	VM_INTRINSIC_SET_PROTOTYPE,
 	VM_INTRINSIC_WEAK_MAP_PROTOTYPE,
 	VM_INTRINSIC_WEAK_SET_PROTOTYPE,
+	VM_INTRINSIC_ASYNC_ITERATOR_PROTOTYPE,
+	VM_INTRINSIC_ASYNC_GENERATOR_PROTOTYPE,
+	VM_INTRINSIC_ASYNC_GENERATOR_FUNCTION_PROTOTYPE,
+	VM_INTRINSIC_ASYNC_FROM_SYNC_ITERATOR_PROTOTYPE,
 	VM_INTRINSICS
 };
 
@@ -327,7 +331,8 @@ enum vm_object_kind {
 	VM_KIND_SET,
 	VM_KIND_WEAK_MAP,
 	VM_KIND_WEAK_SET,
-	VM_KIND_PROXY
+	VM_KIND_PROXY,
+	VM_KIND_ASYNC_GENERATOR
 };
 
 /* Heap and cell identity precede the callbacks that refer to them. */
@@ -938,6 +943,7 @@ int vm_promise_run_job(struct vm_realm *realm, vm_value job, vm_value argument);
 /* Generators and async functions (generator.c). */
 int vm_generator_call(struct vm_realm *realm, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int vm_generator_resume(struct vm_realm *realm, vm_value generator, vm_value value, int how, vm_value *result, int *done, int *direct_result);
+int vm_async_generator_enqueue(struct vm_realm *realm, vm_value generator, int how, vm_value value, vm_value *promise);
 int vm_delegate_start(struct vm_realm *realm, vm_value iterable, vm_value *result);
 int vm_delegate_step(struct vm_realm *realm, vm_value state, vm_value sent, int how, vm_value *result, int *outcome);
 int vm_code_is_suspendable(const struct vm_function *function);

@@ -896,10 +896,8 @@ js_compile_function(
 	uint32_t how;
 	uint32_t flags;
 
-	/* What the language does not have in this compiler yet. */
+	/* The function's scope information. */
 	info = node->scope->function;
-	if ((node->flags & JS_FLAG_GENERATOR) != 0U && (node->flags & JS_FLAG_ASYNC) != 0U)
-		js_compile_unsupported(compiler, node, "async generators");
 
 	/* The function's state, in the arena, the innermost being compiled. */
 	fc = wb_arena_zalloc(compiler->arena, sizeof(*fc));
@@ -2323,6 +2321,10 @@ compile_return(
 	value = js_temp(fc);
 	if (node->first != NULL) {
 		js_compile_expression(fc, node->first, value);
+
+		/* An async generator awaits the value it returns. */
+		if (!fc->info->program && (fc->info->node->flags & (JS_FLAG_GENERATOR | JS_FLAG_ASYNC)) == (JS_FLAG_GENERATOR | JS_FLAG_ASYNC))
+			compile_await_value(fc, value);
 	} else {
 		js_load_value(fc, value, VM_VALUE_UNDEFINED);
 	}

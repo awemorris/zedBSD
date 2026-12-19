@@ -302,7 +302,8 @@ int
 vm_promise_await(
 	struct vm_realm *realm,
 	vm_value value,
-	struct vm_generator *generator)
+	struct vm_generator *generator,
+	uint32_t kind)
 {
 	struct vm_promise_job *job;
 	vm_value promise;
@@ -340,7 +341,7 @@ vm_promise_await(
 	}
 
 	/* The job that resumes the run once the promise settles. */
-	job = promise_job_create(realm, VM_JOB_AWAIT);
+	job = promise_job_create(realm, kind);
 	if (job == NULL)
 		return ENOMEM;
 	job->generator = generator;
@@ -376,6 +377,10 @@ vm_promise_run_job(
 		if (job->rejected)
 			how = VM_RESUME_THROW;
 		status = vm_generator_continue(realm, job->generator, argument, how);
+		break;
+	case VM_JOB_ASYNC_GEN_RETURN:
+		/* An async generator's return value settled: its request completes with it. */
+		status = vm_async_generator_return(realm, job->generator, argument, (int)job->rejected);
 		break;
 	case VM_JOB_THENABLE:
 		status = promise_run_thenable(realm, job, argument);
