@@ -685,7 +685,7 @@ bind_fire_page_transition(
 	int status;
 
 	/* The event and its target. */
-	status = bind_event_prepare(window, NULL, BIND_PAGE_TRANSITION_EVENT, type, BIND_EVENT_DOCUMENT, &event_value, &target_value, &event);
+	status = bind_event_prepare(window, NULL, BIND_PAGE_TRANSITION_EVENT, type, BIND_EVENT_DOCUMENT | BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE, &event_value, &target_value, &event);
 	if (status != 0)
 		return status;
 
