@@ -599,8 +599,9 @@ struct vm_function {
  * and embedding Documents retain it. Only GC releases its stack and host hooks.
  * depth counts how many times the interpreter is entered from C, which a
  * native function calling a script function does.  host is what the
- * embedder keeps with the realm (the DOM binding's window), and jobs the
- * queue of microtasks (struct vm_job) the next checkpoint runs.
+ * embedder keeps with the realm (the DOM binding's window).  The
+ * microtasks the next checkpoint runs wait in the heap's one queue (the
+ * agent's), each with the realm it runs in.
  * lexicals holds the top-level let and const of every script run in the
  * realm (the global declarative record, which the scripts share and which
  * is not the global object): a const is a property that is not writable,
@@ -647,9 +648,12 @@ struct vm_realm {
 	/* Counts realm-aware property calls so native fallback chains cannot recurse without a bound. */
 	unsigned property_depth;
 	void *host;
-	struct wb_vector jobs;
 	/* Where the microtasks of a retired realm are queued instead (a live realm that drains them), or NULL. */
 	struct vm_realm *job_target;
+	/* Set once the realm is retired: its own microtasks and rejections are dropped. */
+	int jobs_retired;
+	/* Set while the realm is on the heap's list of realms with rejections to report. */
+	int rejection_listed;
 	struct wb_vector rejections;
 	int reporting_rejection;
 };
@@ -658,11 +662,13 @@ struct vm_realm {
  * One microtask: a function to call with one argument (queueMicrotask's
  * callback), or a promise's job (a cell of vm_promise_job_type: a
  * reaction, or the resolution of a promise with a thenable) with its
- * argument.
+ * argument.  realm is the realm the job runs in (the one of the handler
+ * it calls), and VM_VALUE_EMPTY as callback marks a job that was dropped.
  */
 struct vm_job {
 	vm_value callback;
 	vm_value argument;
+	struct vm_realm *realm;
 };
 
 /*
@@ -818,6 +824,11 @@ int vm_realm_create_managed(struct vm_heap *heap, struct vm_realm **realm);
 void vm_realm_destroy(struct vm_realm *realm);
 int vm_enqueue_job(struct vm_realm *realm, vm_value callback, vm_value argument);
 int vm_run_jobs(struct vm_realm *realm, vm_job_report report, void *context);
+size_t vm_jobs_pending(const struct vm_heap *heap);
+int vm_jobs_running(const struct vm_heap *heap);
+uint64_t vm_jobs_generation(const struct vm_heap *heap);
+void vm_jobs_retire(struct vm_realm *realm);
+void vm_jobs_clear(struct vm_heap *heap);
 
 /* Numbers and their decimal text (number.c). */
 int vm_number_to_text(double number, int radix, struct wb_buffer *out);

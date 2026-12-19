@@ -606,7 +606,7 @@ promise_settle(
 
 	/* A rejection nothing handles yet is kept for the checkpoint's report. */
 	if (state == VM_PROMISE_REJECTED && !object->handled) {
-		status = wb_vector_push(&realm->rejections, &promise);
+		status = vm_jobs_add_rejection(realm, promise);
 		if (status != 0)
 			return status;
 	}

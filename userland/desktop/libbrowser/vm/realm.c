@@ -56,6 +56,10 @@ static void realm_trace(struct vm_heap *heap, void *context);
 static int realm_empty_function(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int realm_define_value(struct vm_realm *realm, const char *name, vm_value value);
 static void realm_report_rejections(struct vm_realm *realm, vm_job_report report, void *context);
+static struct vm_realm *realm_callable_realm(vm_value value, struct vm_realm *fallback);
+static struct vm_realm *realm_job_owner(struct vm_realm *realm, vm_value callback);
+static void realm_jobs_drop(struct vm_heap *heap);
+static void realm_jobs_forget(struct vm_realm *realm);
 static int realm_make_symbols(struct vm_realm *realm);
 
 /*
@@ -107,6 +111,10 @@ vm_realm_destroy(
 	if (realm == NULL || realm->managed)
 		return;
 
+	/* The agent's queue no longer refers to it. */
+	vm_jobs_retire(realm);
+	realm_jobs_forget(realm);
+
 	/* Drops the primary tracer before freeing its C resources and record. */
 	vm_heap_remove_tracer(realm->heap, realm_trace, realm);
 	realm_release(realm);
@@ -117,7 +125,90 @@ vm_realm_destroy(
 }
 
 /*
- * Adds a callback microtask to the end of a realm's queue for the next checkpoint.
+ * Tells the realm a callable value runs in: a bound function's target's,
+ * and the fallback when the value is not a function with a realm of its
+ * own (a proxy, a value that cannot be called).
+ */
+static struct vm_realm *
+realm_callable_realm(
+	vm_value value,
+	struct vm_realm *fallback)
+{
+	struct vm_function *function;
+	struct vm_object *object;
+	unsigned hops;
+
+	/* A bound function is followed to its target, a bounded number of times. */
+	for (hops = 0; hops < 16U; hops++) {
+		if (!vm_value_is_callable(value))
+			return fallback;
+		object = (struct vm_object *)vm_value_as_cell(value);
+		if (object->kind == VM_KIND_PROXY)
+			return fallback;
+		function = (struct vm_function *)object;
+		if (function->bound_target != VM_VALUE_UNDEFINED) {
+			value = function->bound_target;
+			continue;
+		}
+
+		/* The function's own realm. */
+		if (function->realm == NULL)
+			return fallback;
+		return function->realm;
+	}
+
+	/* A chain too long to follow runs where it was queued. */
+	return fallback;
+}
+
+/*
+ * Tells the realm a microtask runs in: the realm of the function it
+ * calls (of the handler a promise's reaction runs, of the async function
+ * an await resumes), the realm it was queued in when it has none.
+ */
+static struct vm_realm *
+realm_job_owner(
+	struct vm_realm *realm,
+	vm_value callback)
+{
+	struct vm_promise_job *job;
+	struct vm_cell *cell;
+	struct vm_realm *owner;
+	vm_value handler;
+
+	/* A job that is not a cell is not a function either. */
+	if (!vm_value_is_cell(callback))
+		return realm;
+
+	/* A function to call. */
+	cell = vm_value_as_cell(callback);
+	if (cell->type != &vm_promise_job_type) {
+		owner = realm_callable_realm(callback, realm);
+		return owner->jobs_retired ? realm : owner;
+	}
+
+	/* An await resumes its async function in the function's realm. */
+	job = (struct vm_promise_job *)cell;
+	if (job->kind == VM_JOB_AWAIT) {
+		if (job->generator == NULL || job->generator->function == NULL || job->generator->function->realm == NULL)
+			return realm;
+		owner = job->generator->function->realm;
+		return owner->jobs_retired ? realm : owner;
+	}
+
+	/* A reaction or a thenable's job runs the handler it calls in the handler's realm. */
+	handler = job->on_fulfilled;
+	if (job->rejected)
+		handler = job->on_rejected;
+	owner = realm_callable_realm(handler, realm);
+
+	/* A retired realm's functions run where its microtasks were taken over. */
+	return owner->jobs_retired ? realm : owner;
+}
+
+/*
+ * Adds a callback microtask to the end of the agent's queue for the next
+ * checkpoint.  The microtask runs in the realm of the function it calls.
  */
 int
 vm_enqueue_job(
@@ -132,10 +223,15 @@ vm_enqueue_job(
 	while (realm->job_target != NULL)
 		realm = realm->job_target;
 
-	/* The job goes to the end of the queue, which the realm's tracer keeps alive. */
+	/* A realm that was retired itself queues nothing. */
+	if (realm->jobs_retired)
+		return 0;
+
+	/* The job goes to the end of the queue, which the heap keeps alive. */
 	job.callback = callback;
 	job.argument = argument;
-	error = wb_vector_push(&realm->jobs, &job);
+	job.realm = realm_job_owner(realm, callback);
+	error = wb_vector_push(&realm->heap->jobs, &job);
 	if (error != 0)
 		return error;
 
@@ -144,11 +240,235 @@ vm_enqueue_job(
 }
 
 /*
- * Runs every queued microtask in order, including new jobs, until the queue is empty.
+ * Makes the agent's queue of a heap.
+ */
+void
+vm_jobs_init(
+	struct vm_heap *heap)
+{
+	/* An empty queue and an empty list of realms with rejections. */
+	wb_vector_init(&heap->jobs, sizeof(struct vm_job));
+	wb_vector_init(&heap->rejecting, sizeof(struct vm_realm *));
+	heap->jobs_running = 0;
+	heap->jobs_generation = 0;
+}
+
+/*
+ * Releases the agent's queue of a heap.
+ */
+void
+vm_jobs_release(
+	struct vm_heap *heap)
+{
+	/* The buffers only: the cells they name belong to the heap. */
+	wb_vector_release(&heap->jobs);
+	wb_vector_release(&heap->rejecting);
+}
+
+/*
+ * Marks what the agent's queue holds: the callbacks and arguments, the
+ * realms the jobs run in and the realms with rejections waiting.
+ */
+void
+vm_jobs_trace(
+	struct vm_heap *heap)
+{
+	struct vm_realm **listed;
+	struct vm_job *job;
+	size_t index;
+
+	/* The microtasks waiting for a checkpoint, and the managed realms they run in. */
+	for (index = 0; index < heap->jobs.count; index++) {
+		job = wb_vector_at(&heap->jobs, index);
+		vm_heap_mark_value(heap, job->callback);
+		vm_heap_mark_value(heap, job->argument);
+		if (job->realm != NULL && job->realm->managed)
+			vm_heap_mark(heap, &job->realm->cell);
+	}
+
+	/* The realms whose rejections the end of the checkpoint reports. */
+	for (index = 0; index < heap->rejecting.count; index++) {
+		listed = wb_vector_at(&heap->rejecting, index);
+		if ((*listed)->managed)
+			vm_heap_mark(heap, &(*listed)->cell);
+	}
+}
+
+/*
+ * Tells how many microtasks wait in the agent's queue (dropped ones included).
+ */
+size_t
+vm_jobs_pending(
+	const struct vm_heap *heap)
+{
+	/* The queue's count. */
+	return heap->jobs.count;
+}
+
+/*
+ * Tells whether a microtask checkpoint is running on the agent.
+ */
+int
+vm_jobs_running(
+	const struct vm_heap *heap)
+{
+	/* HTML's performing a microtask checkpoint flag. */
+	return heap->jobs_running;
+}
+
+/*
+ * Tells how many times the agent's queue was dropped as a whole, so that
+ * a holder of "my microtask is queued" can tell it was lost.
+ */
+uint64_t
+vm_jobs_generation(
+	const struct vm_heap *heap)
+{
+	/* The count of drops. */
+	return heap->jobs_generation;
+}
+
+/*
+ * Retires a realm: the microtasks that run in it are dropped (they may be
+ * waiting or running; the places in the queue stay), the ones queued for
+ * it later are refused, and the rejections it holds are forgotten.
+ */
+void
+vm_jobs_retire(
+	struct vm_realm *realm)
+{
+	struct vm_job *job;
+	size_t index;
+
+	/* The realm queues nothing from now on. */
+	realm->jobs_retired = 1;
+
+	/* Its microtasks keep their place and do nothing. */
+	for (index = 0; index < realm->heap->jobs.count; index++) {
+		job = wb_vector_at(&realm->heap->jobs, index);
+		if (job->realm == realm)
+			job->callback = VM_VALUE_EMPTY;
+	}
+
+	/* A rejection of a retired realm is not reported. */
+	wb_vector_clear(&realm->rejections);
+
+	/* Succeeded: the realm's work is gone. */
+	return;
+}
+
+/*
+ * Drops the whole queue and the rejections waiting, as a task that ended
+ * leaves nothing behind.
+ */
+void
+vm_jobs_clear(
+	struct vm_heap *heap)
+{
+	/* Everything is dropped and the drop counted. */
+	realm_jobs_drop(heap);
+}
+
+/*
+ * Removes every trace of a realm from the agent's queue before its record
+ * is freed.
+ */
+static void
+realm_jobs_forget(
+	struct vm_realm *realm)
+{
+	struct vm_realm **listed;
+	struct vm_job *job;
+	size_t index;
+
+	/* No job names the realm any more (its own jobs were dropped, the others run elsewhere). */
+	for (index = 0; index < realm->heap->jobs.count; index++) {
+		job = wb_vector_at(&realm->heap->jobs, index);
+		if (job->realm == realm)
+			job->realm = NULL;
+	}
+
+	/* It is not waiting to report rejections. */
+	for (index = 0; index < realm->heap->rejecting.count; index++) {
+		listed = wb_vector_at(&realm->heap->rejecting, index);
+		if (*listed != realm)
+			continue;
+		for (; index + 1U < realm->heap->rejecting.count; index++)
+			*(struct vm_realm **)wb_vector_at(&realm->heap->rejecting, index) = *(struct vm_realm **)wb_vector_at(&realm->heap->rejecting, index + 1U);
+		wb_vector_pop(&realm->heap->rejecting);
+		break;
+	}
+	realm->rejection_listed = 0;
+}
+
+/*
+ * Drops the queue, the rejections waiting and everything that expected a
+ * microtask to come, and counts the drop.
+ */
+static void
+realm_jobs_drop(
+	struct vm_heap *heap)
+{
+	struct vm_realm **listed;
+	size_t index;
+
+	/* The queue goes, and with it the realms' waiting rejections. */
+	wb_vector_clear(&heap->jobs);
+	for (index = 0; index < heap->rejecting.count; index++) {
+		listed = wb_vector_at(&heap->rejecting, index);
+		(*listed)->rejection_listed = 0;
+		wb_vector_clear(&(*listed)->rejections);
+	}
+	wb_vector_clear(&heap->rejecting);
+	heap->jobs_generation++;
+
+	/* Succeeded: nothing waits. */
+	return;
+}
+
+/*
+ * Records a promise rejected while unhandled in a realm's list for the
+ * checkpoint's report, and puts the realm on the agent's list of realms
+ * with rejections.
+ */
+int
+vm_jobs_add_rejection(
+	struct vm_realm *realm,
+	vm_value promise)
+{
+	int error;
+
+	/* A retired realm reports nothing. */
+	if (realm->jobs_retired)
+		return 0;
+
+	/* The promise, in the order it was rejected. */
+	error = wb_vector_push(&realm->rejections, &promise);
+	if (error != 0)
+		return error;
+
+	/* The realm, once. */
+	if (realm->rejection_listed)
+		return 0;
+	error = wb_vector_push(&realm->heap->rejecting, &realm);
+	if (error != 0) {
+		wb_vector_pop(&realm->rejections);
+		return error;
+	}
+	realm->rejection_listed = 1;
+
+	/* Succeeded: the checkpoint reports it unless a handler comes. */
+	return 0;
+}
+
+/*
+ * Runs every queued microtask of the agent in order, including new jobs,
+ * until the queue is empty: the microtask checkpoint.  realm names the heap.
  *
- * A job that throws is reported to report (with context) and the rest
- * still run.  Returns 0, ENOMEM when a job ran out of memory, or
- * VM_TERMINATED when the task was asked to end (the rest are dropped).
+ * A job that throws is reported to report (with the realm it ran in and
+ * context) and the rest still run.  Returns 0, ENOMEM when a job ran out of
+ * memory, or VM_TERMINATED when the task was asked to end (the rest are
+ * dropped).  A checkpoint that is running already does nothing.
  */
 int
 vm_run_jobs(
@@ -156,60 +476,79 @@ vm_run_jobs(
 	vm_job_report report,
 	void *context)
 {
+	struct vm_heap *heap;
+	struct vm_realm **listed;
+	struct vm_realm *owner;
 	struct vm_job *queued;
 	struct vm_job job;
 	vm_value ignored;
 	struct vm_cell *cell;
 	size_t next;
+	size_t index;
 	int is_promise_job;
-	int is_cell;
 	int status;
+
+	/* One checkpoint at a time: a job's own call for one waits. */
+	heap = realm->heap;
+	if (heap->jobs_running)
+		return 0;
+	heap->jobs_running = 1;
 
 	/* Takes the jobs from the front while there are any (a job may queue more at the end). */
 	next = 0;
-	while (next < realm->jobs.count) {
+	while (next < heap->jobs.count) {
 		/* A task asked to end runs no more of them: the queue is dropped. */
-		status = vm_termination_poll(realm->heap);
+		status = vm_termination_poll(heap);
 		if (status != 0) {
-			wb_vector_clear(&realm->jobs);
+			realm_jobs_drop(heap);
+			heap->jobs_running = 0;
 			return status;
 		}
 
-		/* The job at the front. */
-		queued = wb_vector_at(&realm->jobs, next);
+		/* The job at the front; a dropped one is passed. */
+		queued = wb_vector_at(&heap->jobs, next);
 		job = *queued;
 		next++;
+		if (job.callback == VM_VALUE_EMPTY)
+			continue;
 
 		/* A promise's job (ws074-p086) is a cell of its own type rather than a function. */
+		owner = job.realm;
 		is_promise_job = 0;
-		is_cell = vm_value_is_cell(job.callback);
-		if (is_cell) {
+		if (vm_value_is_cell(job.callback)) {
 			cell = vm_value_as_cell(job.callback);
 			if (cell->type == &vm_promise_job_type)
 				is_promise_job = 1;
 		}
 
-		/* Runs the job: a promise's, or a function to call. */
+		/* Runs the job in its own realm: a promise's, or a function to call. */
 		if (is_promise_job) {
-			status = vm_promise_run_job(realm, job.callback, job.argument);
+			status = vm_promise_run_job(owner, job.callback, job.argument);
 		} else {
-			status = vm_call(realm, job.callback, VM_VALUE_UNDEFINED, &job.argument, 1, &ignored);
+			status = vm_call(owner, job.callback, VM_VALUE_UNDEFINED, &job.argument, 1, &ignored);
 		}
 
 		/* An exception is reported and cleared; any other failure ends the checkpoint. */
 		if (status == VM_THROWN) {
 			if (report != NULL)
-				report(realm, realm->exception, context);
-			realm->exception = VM_VALUE_UNDEFINED;
+				report(owner, owner->exception, context);
+			owner->exception = VM_VALUE_UNDEFINED;
 		} else if (status != 0) {
-			wb_vector_clear(&realm->jobs);
+			realm_jobs_drop(heap);
+			heap->jobs_running = 0;
 			return status;
 		}
 	}
 
-	/* The queue is empty; the rejections nothing handled are reported. */
-	wb_vector_clear(&realm->jobs);
-	realm_report_rejections(realm, report, context);
+	/* The queue is empty; the rejections nothing handled are reported, realm by realm. */
+	wb_vector_clear(&heap->jobs);
+	for (index = 0; index < heap->rejecting.count; index++) {
+		listed = wb_vector_at(&heap->rejecting, index);
+		(*listed)->rejection_listed = 0;
+		realm_report_rejections(*listed, report, context);
+	}
+	wb_vector_clear(&heap->rejecting);
+	heap->jobs_running = 0;
 
 	/* Succeeded: the queue is empty. */
 	return 0;
@@ -328,8 +667,7 @@ realm_create(
 	/* No realm-aware property operation is active before the realm is published. */
 	made->property_depth = 0;
 
-	/* Initialize ordinary job ownership before the realm can execute script. */
-	wb_vector_init(&made->jobs, sizeof(struct vm_job));
+	/* Initialize the rejection list before the realm can execute script. */
 	wb_vector_init(&made->rejections, sizeof(vm_value));
 
 	/* Reserves the non-moving stack before any execution or tracing. */
@@ -423,7 +761,6 @@ realm_release(
 	struct vm_realm *realm)
 {
 	/* These buffers contain values but cleanup never reads the referenced cells. */
-	wb_vector_release(&realm->jobs);
 	wb_vector_release(&realm->rejections);
 	free(realm->stack);
 
@@ -443,7 +780,6 @@ realm_trace(
 	void *context)
 {
 	struct vm_realm *realm;
-	struct vm_job *job;
 	uint32_t slot;
 	uint32_t index;
 
@@ -482,13 +818,6 @@ realm_trace(
 	/* The realm that takes the retired realm's microtasks stays alive with it. */
 	if (realm->job_target != NULL && realm->job_target->managed)
 		vm_heap_mark(heap, &realm->job_target->cell);
-
-	/* The microtasks waiting for a checkpoint. */
-	for (index = 0; index < realm->jobs.count; index++) {
-		job = wb_vector_at(&realm->jobs, index);
-		vm_heap_mark_value(heap, job->callback);
-		vm_heap_mark_value(heap, job->argument);
-	}
 
 	/* The promises rejected while unhandled, waiting for the checkpoint's report. */
 	vm_promise_trace_rejections(heap, realm);
