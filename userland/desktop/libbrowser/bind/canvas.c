@@ -106,7 +106,23 @@ enum canvas_op {
 	CANVAS_OP_ROUND_RECT,
 	CANVAS_OP_FILL,
 	CANVAS_OP_CLIP,
-	CANVAS_OP_IS_POINT_IN_PATH
+	CANVAS_OP_IS_POINT_IN_PATH,
+	CANVAS_OP_STROKE,
+	CANVAS_OP_IS_POINT_IN_STROKE,
+	CANVAS_OP_LINE_GET,
+	CANVAS_OP_LINE_SET,
+	CANVAS_OP_DASH_CLEAR,
+	CANVAS_OP_DASH_PUSH,
+	CANVAS_OP_DASH_GET
+};
+
+/* Which member of the line's style CANVAS_OP_LINE_GET and CANVAS_OP_LINE_SET name: the prelude uses the same numbers. */
+enum canvas_line_member {
+	CANVAS_LINE_WIDTH,
+	CANVAS_LINE_CAP,
+	CANVAS_LINE_JOIN,
+	CANVAS_LINE_MITER_LIMIT,
+	CANVAS_LINE_DASH_OFFSET
 };
 
 /* How many numbers the canvasOp native reads after the operation. */
@@ -136,6 +152,8 @@ static int canvas_native_write(struct vm_realm *realm, vm_value this_value, cons
 static int canvas_native_attributes(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_native_measure(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_native_encode(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static double canvas_line_member_get(const struct canvas_state *state, int member);
+static void canvas_line_member_set(struct canvas_state *state, int member, double value);
 static int canvas_native_op(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_global_alpha_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_global_alpha_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -789,10 +807,65 @@ canvas_global_alpha_set(
 	return 0;
 }
 
+/* Reads a member of the line's style as a number (the words are numbered as the enumerations of the stroker are). */
+static double
+canvas_line_member_get(
+	const struct canvas_state *state,
+	int member)
+{
+	switch (member) {
+	case CANVAS_LINE_WIDTH:
+		return (double)state->line_width;
+	case CANVAS_LINE_CAP:
+		return (double)state->line_cap;
+	case CANVAS_LINE_JOIN:
+		return (double)state->line_join;
+	case CANVAS_LINE_MITER_LIMIT:
+		return (double)state->miter_limit;
+	case CANVAS_LINE_DASH_OFFSET:
+		return (double)state->dash_offset;
+	default:
+		return 0.0;
+	}
+}
+
+/* Sets a member of the line's style; a value the member cannot take changes nothing (the prelude has checked it already). */
+static void
+canvas_line_member_set(
+	struct canvas_state *state,
+	int member,
+	double value)
+{
+	switch (member) {
+	case CANVAS_LINE_WIDTH:
+		if (value > 0.0 && value <= 1.0e30)
+			state->line_width = (float)value;
+		break;
+	case CANVAS_LINE_CAP:
+		if (value >= 0.0 && value <= 2.0)
+			state->line_cap = (enum vec_cap)(int)value;
+		break;
+	case CANVAS_LINE_JOIN:
+		if (value >= 0.0 && value <= 2.0)
+			state->line_join = (enum vec_join)(int)value;
+		break;
+	case CANVAS_LINE_MITER_LIMIT:
+		if (value > 0.0 && value <= 1.0e30)
+			state->miter_limit = (float)value;
+		break;
+	case CANVAS_LINE_DASH_OFFSET:
+		if (value >= -1.0e30 && value <= 1.0e30)
+			state->dash_offset = (float)value;
+		break;
+	default:
+		break;
+	}
+}
+
 /*
  * Does one of the transform's, state's and path's operations (canvasOp):
  * the numbers the prelude converted are the operation's arguments, in the
- * order of the method that asked.  Only fill draws, and tells the page.
+ * order of the method that asked.  Fill and stroke draw, and tell the page.
  * isPointInPath gives a boolean, the others undefined.
  */
 static int
@@ -891,6 +964,33 @@ canvas_native_op(
 	case CANVAS_OP_IS_POINT_IN_PATH:
 		inside = canvas_path_contains(surface, n[0], n[1], n[2] != 0.0 ? VEC_FILL_EVENODD : VEC_FILL_NONZERO);
 		*result = inside ? VM_VALUE_TRUE : VM_VALUE_FALSE;
+		break;
+	case CANVAS_OP_STROKE:
+		canvas_path_stroke(surface, &note);
+		canvas_notify(realm, context, note);
+		break;
+	case CANVAS_OP_IS_POINT_IN_STROKE:
+		inside = canvas_path_stroke_contains(surface, n[0], n[1]);
+		*result = inside ? VM_VALUE_TRUE : VM_VALUE_FALSE;
+		break;
+	case CANVAS_OP_LINE_GET:
+		*result = vm_value_number(canvas_line_member_get(&surface->state, (int)n[0]));
+		break;
+	case CANVAS_OP_LINE_SET:
+		canvas_line_member_set(&surface->state, (int)n[0], n[1]);
+		break;
+	case CANVAS_OP_DASH_CLEAR:
+		surface->state.dash_count = 0;
+		break;
+	case CANVAS_OP_DASH_PUSH:
+		if (surface->state.dash_count < VEC_DASHES_MAX)
+			surface->state.dashes[surface->state.dash_count++] = (float)n[0];
+		break;
+	case CANVAS_OP_DASH_GET:
+		if (n[0] < 0.0)
+			*result = vm_value_number((double)surface->state.dash_count);
+		else if (n[0] < (double)surface->state.dash_count)
+			*result = vm_value_number((double)surface->state.dashes[(size_t)n[0]]);
 		break;
 	default:
 		break;

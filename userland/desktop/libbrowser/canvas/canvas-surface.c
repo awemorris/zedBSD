@@ -46,6 +46,11 @@ canvas_state_reset(
 	state->fill.color = CANVAS_BLACK;
 	state->stroke.color = CANVAS_BLACK;
 	state->line_width = 1.0f;
+	state->line_cap = VEC_CAP_BUTT;
+	state->line_join = VEC_JOIN_MITER;
+	state->miter_limit = 10.0f;
+	state->dash_count = 0;
+	state->dash_offset = 0.0f;
 
 	/* The text: 10px sans-serif, aligned at its start from its alphabetic baseline, in the direction of the canvas. */
 	memset(&state->font, 0, sizeof(state->font));
@@ -89,6 +94,7 @@ canvas_surface_release(
 	surface->capacity = 0;
 	vec_path_release(&surface->path);
 	vec_lines_release(&surface->lines);
+	vec_lines_release(&surface->outline);
 	vec_coverage_release(&surface->cover);
 	vec_coverage_release(&surface->scratch);
 
