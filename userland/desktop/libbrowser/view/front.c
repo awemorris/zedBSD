@@ -273,6 +273,7 @@ static int front_commit_allowed(struct view_front *front, const struct view_snap
 static void front_commit_deadline(struct view_front *front, int *timeout);
 static int front_push(struct browser_view *view, struct front_item *item);
 static int front_input_kind(int kind);
+static int front_scroll_superseded(const struct wb_vector *taken, size_t index);
 static void front_task_noted(struct view_stats *stats, int64_t started_us);
 static void front_navigation(struct view_front *front);
 static int front_note(struct view_front *front, struct front_note *note);
@@ -1569,7 +1570,10 @@ front_loop(
 		for (index = 0; index < taken.count; index++) {
 			item = wb_vector_at(&taken, index);
 			ending = __atomic_load_n(&front->ending, __ATOMIC_ACQUIRE);
-			if (!ending) {
+			if (!ending && front_scroll_superseded(&taken, index)) {
+				/* A scroll a later one of the round replaces (only the shift past an end between): not run, but counted as done in its order. */
+				front->scroll_done = item->sequence;
+			} else if (!ending) {
 				started = wb_stats_now_us();
 				vm_agent_task_begin(&front->agent);
 				front_execute(front, item);
@@ -2261,6 +2265,38 @@ front_push(
 		__atomic_fetch_add(&view_stats_of(view)->input_count, 1, __ATOMIC_RELAXED);
 
 	/* Succeeded: the entry waits for the script thread. */
+	return 0;
+}
+
+/*
+ * Tells whether the scroll entry at the index of the round's entries is
+ * replaced by a scroll after it, with nothing but the shifts past an end
+ * between (any other entry between, a click for one, sees the page where
+ * the scroll put it, so the scroll is run).
+ */
+static int
+front_scroll_superseded(
+	const struct wb_vector *taken,
+	size_t index)
+{
+	const struct front_item *item;
+	size_t next;
+
+	/* Only a scroll is replaced. */
+	item = wb_vector_at(taken, index);
+	if (item->kind != FRONT_SCROLL_TO)
+		return 0;
+
+	/* The entries after it: a scroll replaces it, a shift past an end is passed over, any other entry keeps it. */
+	for (next = index + 1; next < taken->count; next++) {
+		item = wb_vector_at(taken, next);
+		if (item->kind == FRONT_SCROLL_TO)
+			return 1;
+		if (item->kind != FRONT_OVERSCROLL)
+			return 0;
+	}
+
+	/* Nothing replaces it. */
 	return 0;
 }
 
