@@ -233,6 +233,9 @@ struct shell_present {
 
 	/* The Vulkan call that failed last, for the error line. */
 	const char *operation;
+
+	/* How long the frames waited for the last frame's fence, in microseconds in all (the drawing thread's; render.c copies it for the statistics). */
+	uint64_t fence_wait_us;
 };
 
 /*
@@ -309,6 +312,20 @@ struct shell_cpu_frame {
  * told is set (atomically) when the drawing thread woke the window's
  * thread and cleared by the window's thread before it reads the state, so
  * that a run of frames wakes it once.
+ *
+ * The counters of the statistics (stats.c), under lock like the state above:
+ *
+ * - presents: how many frames were presented (the GPU's way by the drawing
+ *   thread, the CPU's by the window's thread, shell_render_presented).
+ * - wake_us: when the view's frame_wake first told of a frame that has not
+ *   been presented since (0: none waits), by the clock of libkeiland.
+ * - late and wait_max_us: how many presents came more than 33 ms after
+ *   their wake, and the longest time from a wake to its present, in
+ *   microseconds.
+ * - fence_wait_us: how long the GPU's way waited for its fences in all, in
+ *   microseconds.
+ * - copy_shm_bytes: how many bytes the CPU's way copied into the window's
+ *   shared memory in all.
  */
 struct shell_render {
 	struct browser_view *view;
@@ -345,6 +362,12 @@ struct shell_render {
 	int overlay_changed;
 	struct shell_overlay drawn_overlay;
 	int told;
+	uint64_t presents;
+	uint64_t wake_us;
+	uint64_t late;
+	uint64_t wait_max_us;
+	uint64_t fence_wait_us;
+	uint64_t copy_shm_bytes;
 };
 
 /*
@@ -407,6 +430,34 @@ struct shell_latency {
 	unsigned long over_20ms;
 	unsigned long over_100ms;
 };
+
+/*
+ * The window's counters for the diagnostic lines (stats.c, on when the
+ * environment has BROWSER_STATS): the lines of the view's counters and of
+ * the marks of its navigations, which the window's thread writes while it
+ * runs.  started_us and last_line_us are the clock of libkeiland (when the
+ * counting began, and when the last STATS line was written).  marks_nav is
+ * the navigation the marks written belong to, and marks_written says for
+ * each of its marks whether its line was written.  read is the last reading
+ * of the counters, kept here because it is large.
+ *
+ * It is the window's thread's, and lives for the whole run.
+ */
+struct shell_stats {
+	int on;
+	uint64_t started_us;
+	uint64_t last_line_us;
+	int64_t marks_nav;
+	int marks_written[8];
+	struct browser_stats read;
+};
+
+/* The script of the window's input for the tests (autopilot.c): its state is private to it. */
+struct shell_autopilot;
+
+/* What the script asks of the window's loop (the bits of the round's requests). */
+#define SHELL_AUTOPILOT_STATS	0x1U
+#define SHELL_AUTOPILOT_QUIT	0x2U
 
 /* The titlebar's controls. */
 #define SHELL_CONTROL_BACK	1U
@@ -526,6 +577,7 @@ void shell_render_overlay(struct shell_render *render, const uint32_t *pixels, u
 void shell_render_place_overlay(const struct shell_overlay *overlay, uint32_t width, uint32_t height, struct kl_rect *place);
 void shell_render_stop(struct shell_render *render, struct shell_window *window);
 void shell_render_close(struct shell_render *render);
+void shell_render_presented(struct shell_render *render, uint64_t copied_bytes);
 
 /* The question about a page that does not respond (prompt.c). */
 void shell_prompt_open(struct shell_prompt *prompt, const struct browser_fonts *fonts, const char *language);
@@ -541,5 +593,18 @@ void shell_prompt_close(struct shell_prompt *prompt);
 int shell_latency_start(struct shell_latency *latency, struct kl_app *app);
 void shell_latency_take(struct shell_latency *latency);
 void shell_latency_stop(struct shell_latency *latency);
+
+/* The counters of the diagnostic lines (stats.c). */
+int shell_stats_open(struct shell_stats *stats);
+int shell_stats_round(struct shell_stats *stats, struct browser_view *view, struct shell_render *render, uint64_t now_us);
+void shell_stats_line(struct shell_stats *stats, struct browser_view *view, struct shell_render *render, const char *word);
+
+/* The script of the window's input for the tests (autopilot.c). */
+int shell_autopilot_open(struct shell_autopilot **autopilot);
+int shell_autopilot_round(struct shell_autopilot *autopilot, struct browser_view *view, uint64_t now_us, unsigned *requests);
+void shell_autopilot_load(struct shell_autopilot *autopilot, enum browser_load_state load);
+void shell_autopilot_committed(struct shell_autopilot *autopilot);
+void shell_autopilot_rect(struct shell_autopilot *autopilot, const char *text, size_t length);
+void shell_autopilot_close(struct shell_autopilot *autopilot);
 
 #endif

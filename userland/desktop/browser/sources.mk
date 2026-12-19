@@ -16,6 +16,8 @@ KEILAND_BROWSER_SOURCES := $(KEILAND_BROWSER_DIR)/main.c \
 	$(KEILAND_BROWSER_DIR)/shell/audio.c \
 	$(KEILAND_BROWSER_DIR)/shell/render.c \
 	$(KEILAND_BROWSER_DIR)/shell/latency.c \
+	$(KEILAND_BROWSER_DIR)/shell/stats.c \
+	$(KEILAND_BROWSER_DIR)/shell/autopilot.c \
 	$(KEILAND_BROWSER_DIR)/shell/prompt.c \
 	$(KEILAND_BROWSER_DIR)/shell/unresponsive.c \
 	userland/desktop/libbrowser/base/os-error.c \

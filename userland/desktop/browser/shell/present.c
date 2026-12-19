@@ -663,15 +663,18 @@ static VkResult
 present_wait(
 	struct shell_present *present)
 {
+	uint64_t begin;
 	VkResult error;
 
 	/* No frame runs. */
 	if (!present->in_flight)
 		return VK_SUCCESS;
 
-	/* Its fence. */
+	/* Its fence, and how long the wait for it took (the statistics add it up). */
 	present->operation = "vkWaitForFences";
+	begin = kl_clock_us();
 	error = vkWaitForFences(present->device, 1U, &present->fence, VK_TRUE, PRESENT_TIMEOUT);
+	present->fence_wait_us += kl_clock_us() - begin;
 	if (error != VK_SUCCESS)
 		return error;
 

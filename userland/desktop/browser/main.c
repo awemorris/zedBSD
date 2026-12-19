@@ -34,6 +34,11 @@
  * --async fetches the page and its images without blocking, through the
  * view's loader, and waits for them; without it they are read at once.
  *
+ * --stats (in the modes that load a page) writes the counters of the view
+ * to standard error as the window writes them with BROWSER_STATS: a MARK
+ * line for each mark of a navigation after its page settled, and one STATS
+ * line (final) when the last page settled.
+ *
  * --follow=N carries out up to N navigations the page's scripts ask for
  * (a location set, a reload, a form's submit) as the window does, each
  * page settled in turn; without it the first page is the one used.
@@ -55,6 +60,7 @@
 
 #include "browser-main.h"
 #include "shell/shell.h"
+#include "stats-line.h"
 #include "../libbrowser/base/os-error.h"
 
 #include <browser/browser.h>
@@ -120,6 +126,7 @@ struct main_options {
 	double settle_budget;
 	int async;
 	int threads;
+	int stats;
 	unsigned follow;
 };
 
@@ -134,6 +141,11 @@ struct main_options {
  * (woken) and whether the drawer is to end (ending); allowed counts the
  * navigations of the page's scripts the link callback let through (on the
  * view's script thread, atomically), settled those a settle followed.
+ *
+ * With --stats: the view's counters as last read (stats, NULL without
+ * --stats or when there was no memory for it), the engine's clock when the
+ * view was made (stats_start_us, which the STATS line's time counts from),
+ * and what was written of the marks (stats_nav, stats_written).
  */
 struct main_page {
 	const struct main_options *options;
@@ -149,6 +161,10 @@ struct main_page {
 	int ending;
 	unsigned allowed;
 	unsigned settled;
+	struct browser_stats *stats;
+	int64_t stats_start_us;
+	int64_t stats_nav;
+	int stats_written[STATS_MARKS];
 };
 
 /*
@@ -180,6 +196,9 @@ static int main_run_page(const struct main_options *options);
 static int main_open(const struct main_options *options, const void *stack_base, unsigned flags, struct main_page *page);
 static int main_settle(struct main_page *page, unsigned flags);
 static void main_close(struct main_page *page);
+static void main_stats_start(struct main_page *page);
+static void main_stats_marks(struct main_page *page);
+static void main_stats_final(struct main_page *page);
 static int main_drawer_start(struct main_page *page);
 static void main_drawer_stop(struct main_page *page);
 static void main_drawer_run(void *argument);
@@ -493,6 +512,10 @@ main_open(
 		return 1;
 	}
 
+	/* The counters of the view, when asked for. */
+	if (options->stats)
+		main_stats_start(page);
+
 	/* The stand-in for the window's drawing, while the page settles. */
 	if (options->threads) {
 		error = main_drawer_start(page);
@@ -524,6 +547,9 @@ main_open(
 		return 1;
 	}
 
+	/* The counters of the view after its last page settled (the drawing is still, so that none moves under the line). */
+	main_stats_final(page);
+
 	/* Succeeded: the page is ready for the mode. */
 	return 0;
 }
@@ -550,6 +576,9 @@ main_settle(
 	options = page->options;
 	error = browser_view_settle(page->view, options->settle_budget, flags);
 
+	/* The marks the first page reached. */
+	main_stats_marks(page);
+
 	/* Each navigation the scripts asked for, while --follow allows. */
 	for (followed = 0; error == 0 && followed < options->follow; followed++) {
 		/* A view of its own threads followed it already: a page that came since the last settle is settled again. */
@@ -559,6 +588,7 @@ main_settle(
 				break;
 			page->settled = allowed;
 			error = browser_view_settle(page->view, options->settle_budget, flags);
+			main_stats_marks(page);
 			continue;
 		}
 
@@ -568,6 +598,7 @@ main_settle(
 		if (page->started == started)
 			break;
 		error = browser_view_settle(page->view, options->settle_budget, flags);
+		main_stats_marks(page);
 	}
 
 	/* A settle that failed. */
@@ -591,6 +622,10 @@ main_close(
 		browser_view_destroy(page->view);
 	page->view = NULL;
 
+	/* The counters read last. */
+	free(page->stats);
+	page->stats = NULL;
+
 	/* The drawing's lock and condition. */
 	if (page->cond != NULL)
 		page->table->cond_destroy(page->table->context, page->cond);
@@ -598,6 +633,73 @@ main_close(
 		page->table->mutex_destroy(page->table->context, page->lock);
 	page->cond = NULL;
 	page->lock = NULL;
+}
+
+/* Makes the place the counters are read into (they are large) and notes the engine's clock, which the STATS line counts from. */
+static void
+main_stats_start(
+	struct main_page *page)
+{
+	int error;
+
+	/* The place for a reading. */
+	page->stats = calloc(1U, sizeof(*page->stats));
+	if (page->stats == NULL) {
+		fprintf(stderr, "browser: no memory for the statistics: %s\n", wb_os_error_text(ENOMEM));
+		return;
+	}
+
+	/* The engine's clock now. */
+	page->stats->version = BROWSER_STATS_VERSION;
+	error = browser_view_stats(page->view, page->stats);
+	if (error != 0)
+		return;
+	page->stats_start_us = stats_value(page->stats, "clock.now.us", 0);
+}
+
+/* Writes the MARK lines of the marks the page reached that were not written, after a settle (with --stats). */
+static void
+main_stats_marks(
+	struct main_page *page)
+{
+	int error;
+
+	/* Nothing is written without --stats. */
+	if (page->stats == NULL)
+		return;
+
+	/* The counters now. */
+	page->stats->version = BROWSER_STATS_VERSION;
+	error = browser_view_stats(page->view, page->stats);
+	if (error != 0)
+		return;
+
+	/* The marks. */
+	stats_marks_write(stderr, page->stats, &page->stats_nav, page->stats_written);
+}
+
+/* Writes the marks not written yet and the STATS line (final) of the counters, after the last page settled (with --stats). */
+static void
+main_stats_final(
+	struct main_page *page)
+{
+	int64_t now;
+	int error;
+
+	/* Nothing is written without --stats. */
+	if (page->stats == NULL)
+		return;
+
+	/* The counters now. */
+	page->stats->version = BROWSER_STATS_VERSION;
+	error = browser_view_stats(page->view, page->stats);
+	if (error != 0)
+		return;
+
+	/* The marks that came after the last settle, then the line. */
+	stats_marks_write(stderr, page->stats, &page->stats_nav, page->stats_written);
+	now = stats_value(page->stats, "clock.now.us", page->stats_start_us);
+	stats_line_write(stderr, page->stats, "final", (uint64_t)(now - page->stats_start_us), NULL, 0U);
 }
 
 /* Starts the stand-in for the window's drawing thread of a view of its own threads; reports 0 or why not. */
@@ -1138,6 +1240,13 @@ main_parse(
 			continue;
 		}
 
+		/* The headless modes write the counters of the view to standard error. */
+		differs = strcmp(argv[index], "--stats");
+		if (differs == 0) {
+			options->stats = 1;
+			continue;
+		}
+
 		/* How many navigations of the page's scripts a headless mode carries out. */
 		value = main_value(argv[index], "--follow=");
 		if (value != NULL) {
@@ -1357,5 +1466,5 @@ main_usage(
 		"       browser --js [--strict] FILE.js\n"
 		"       browser --dump=code [--strict] FILE.js\n"
 		"       browser --version | --help\n"
-		"       headless page modes: [--settle-ms=0..60000] (default 5000) [--follow=0..9] (default 0) [--threads]\n");
+		"       headless page modes: [--settle-ms=0..60000] (default 5000) [--follow=0..9] (default 0) [--threads] [--stats]\n");
 }
