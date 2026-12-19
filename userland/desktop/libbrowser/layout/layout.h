@@ -666,6 +666,7 @@ int layout_box_put_tracks(struct layout_tree *tree, struct layout_box *box, cons
 int layout_anchor_hides(const struct layout_tree *tree, const struct layout_box *box);
 int layout_anchor_wanted(const struct layout_box *box);
 int layout_anchor_try(struct layout_tree *tree, struct layout_box *box, int entry);
+/* Each of these writes the box's style and returns 0 or ENOMEM. */
 int layout_anchor_center(struct layout_tree *tree, struct layout_box *box, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 int layout_anchor_area(struct layout_tree *tree, struct layout_box *box, int cb_mode, int cb_direction, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 int layout_anchor_resolve(struct layout_tree *tree, struct layout_box *box, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
@@ -724,6 +725,7 @@ int layout_first_baseline(const struct layout_box *box, layout_unit *baseline);
 int layout_last_baseline(const struct layout_box *box, layout_unit *baseline);
 int layout_flex(struct layout_tree *tree, struct layout_box *box);
 int layout_grid(struct layout_tree *tree, struct layout_box *box);
+/* Resolves the lines of a grid container's children.  Returns 0 or ENOMEM. */
 int layout_grid_names(struct layout_tree *tree, struct layout_box *box);
 int layout_physical_mode(const struct layout_box *box);
 /* Reorders four sides (top, right, bottom, left) of a box laid out in a writing mode's coordinates into physical ones. */

@@ -593,7 +593,7 @@ layout_box_own_tracks(
 	return box_own_rooms(tree, box, style);
 }
 
-/* Gives a box and the style it was given its own copies of the style's tracks (layout_box_own_tracks).  Returns 0 or ENOMEM. */
+/* Gives a box its own copies of the tracks of a style (its own copy of the box's style) and points the style at them (layout_box_own_tracks).  Returns 0 or ENOMEM. */
 static int
 box_own_rooms(
 	struct layout_tree *tree,
