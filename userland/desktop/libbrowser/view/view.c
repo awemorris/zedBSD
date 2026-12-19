@@ -5458,6 +5458,15 @@ view_click(
 	if (error != 0)
 		return error;
 
+	/* A click in an iframe's document is that document's. */
+	error = page_click_follow(view->page, pointer.x, pointer.y, 1, &found);
+	if (error != 0)
+		return error;
+	if (found) {
+		view_changed(view);
+		return 0;
+	}
+
 	/* A form control under the click does what it does (a submit button's form goes where it submits). */
 	wb_buffer_init(&href);
 	error = page_click_control(view->page, pointer.x, pointer.y, &href, &found);

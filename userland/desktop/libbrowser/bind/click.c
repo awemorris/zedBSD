@@ -144,7 +144,7 @@ bind_click(
 	}
 
 	/* A link the click landed in is followed. */
-	status = bind_click_follow(window, element);
+	status = bind_click_follow(window, element, 0);
 	if (status != 0) {
 		status = click_finish(window, element, roots, 3U, status);
 		return status;
@@ -168,7 +168,8 @@ bind_click(
 int
 bind_click_follow(
 	struct bind_window *window,
-	struct dom_element *element)
+	struct dom_element *element,
+	int user)
 {
 	struct dom_node *walk;
 	int status;
@@ -188,7 +189,7 @@ bind_click_follow(
 		return 0;
 
 	/* The session history navigates. */
-	status = bind_follow_hyperlink(window, (struct dom_element *)walk);
+	status = bind_follow_hyperlink(window, (struct dom_element *)walk, user);
 	if (status != 0)
 		return status;
 

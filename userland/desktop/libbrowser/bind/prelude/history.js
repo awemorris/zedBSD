@@ -1009,11 +1009,18 @@
       }
       return null;
     }
-    function navigateTarget(name, u, source, formData) {
+    // An ancestor of another origin is navigated through its location's href (a frame of another agent's proxy).
+    function otherOrigin(w, u) {
+      if (!w || w === g) return null;
+      try { w.location.href = u; } catch (e) { return null; }
+      return true;
+    }
+    function navigateTarget(name, u, source, formData, user) {
       var w;
-      if (/^\s*_top\s*$/i.test(name)) w = sameOriginWindow(g.top);
-      else if (/^\s*_parent\s*$/i.test(name)) w = sameOriginWindow(g.parent);
+      if (/^\s*_top\s*$/i.test(name)) w = sameOriginWindow(g.top) || (user ? otherOrigin(g.top, u) : null);
+      else if (/^\s*_parent\s*$/i.test(name)) w = sameOriginWindow(g.parent) || (user ? otherOrigin(g.parent, u) : null);
       else w = namedFrame(name);
+      if (w === true) return true;
       if (!w) return false;
       // The element that started it, for the navigate event of the window that is navigated.
       if (source) Object.defineProperty(w, '__zedSource', { value: source, writable: true, configurable: true, enumerable: false });
@@ -1203,7 +1210,7 @@
       }
     })();
     // A link a script clicks (an a or area element, or SVG's a) navigates; a download link only fires its navigate event.
-    native.setHyperlinkFollower(function (link) {
+    native.setHyperlinkFollower(function (link, user) {
       var svg = link.namespaceURI === 'http://www.w3.org/2000/svg', href, target, u, download;
       href = link.getAttribute('href');
       if (href === null && svg) href = link.getAttributeNS('http://www.w3.org/1999/xlink', 'href');
@@ -1214,7 +1221,7 @@
       u = resolveURL(href);
       if (u === null) return;
       if (target !== null && !/^\s*(_self)?\s*$/i.test(target) && !(/^\s*_(top|parent)\s*$/i.test(target) && g.top === g)) {
-        navigateTarget(target, u, link);
+        navigateTarget(target, u, link, undefined, user === true);
         return;
       }
       download = !svg && link.hasAttribute('download') ? link.getAttribute('download') : null;

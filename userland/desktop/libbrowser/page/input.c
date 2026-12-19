@@ -556,6 +556,27 @@ page_click_control(
 	return 0;
 }
 
+/* Follows the link a click landed in by the activation of the clicked element's own window. */
+int
+page_click_follow(
+	struct page *page,
+	int x,
+	int y,
+	int frames_only,
+	int *handled)
+{
+	struct dom_node *target;
+
+	*handled = 0;
+	target = input_element_at(page, x, y, 1);
+	if (target == NULL || target->type != DOM_ELEMENT)
+		return 0;
+	if (frames_only && target->document == page->document)
+		return 0;
+	*handled = 1;
+	return bind_click_follow(input_window_of(page, target), (struct dom_element *)target, 1);
+}
+
 /*
  * Tells whether the focused element is pressed by Space: a button, a
  * checkbox or a radio button (Space scrolls the page otherwise).

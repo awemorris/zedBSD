@@ -2094,6 +2094,10 @@ remote_input(
 	if (error == 0 && found && href.length != 0)
 		(void)remote_navigate_self(remote, wb_buffer_string(&href), 0);
 	wb_buffer_release(&href);
+
+	/* The link the click landed in, by the frame's own window's activation. */
+	if (error == 0 && !found)
+		(void)page_click_follow(page, pointer.x, pointer.y, 0, &found);
 }
 
 /* Tells the parent's agent once that the frame's document loaded (its window's load ran). */

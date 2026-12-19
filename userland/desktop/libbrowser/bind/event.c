@@ -1350,7 +1350,7 @@ event_dispatch_method(
 	node = bind_node_of(target);
 	if (!canceled && event->interface == BIND_MOUSE_EVENT && node != NULL && node->type == DOM_ELEMENT &&
 	    vm_string_equal_ascii(event->type, "click")) {
-		status = bind_click_follow(window, (struct dom_element *)node);
+		status = bind_click_follow(window, (struct dom_element *)node, 0);
 		if (status != 0)
 			return status;
 	}
