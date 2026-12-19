@@ -16,6 +16,7 @@
  * properties read undefined.
  */
 
+#include "vm/bytecode.h"
 #include "vm/internal.h"
 
 #include <errno.h>
@@ -448,6 +449,207 @@ vm_get_receiver(
 		return status;
 
 	/* Succeeded: the result belongs to the completed property access. */
+	return 0;
+}
+
+/*
+ * Tells whether an object stores its properties itself: neither a Proxy nor
+ * an object with a native view of its properties answers for them.
+ */
+static int
+access_cache_plain(
+	const struct vm_object *object)
+{
+	/* The kind and the view are not part of the shape, so they are checked on every use. */
+	if (object->kind == VM_KIND_PROXY || object->native_operations != NULL)
+		return 0;
+	return 1;
+}
+
+/*
+ * Reads a property along a chain of plain objects and remembers where the
+ * value was found in an instruction's cache.
+ *
+ * Returns 1 with the value (undefined when no object has the key), or 0
+ * when the general path must read: a Proxy, a native view or an accessor is
+ * on the chain.  Nothing here allocates a cell or calls script.
+ */
+static int
+access_get_fill(
+	struct vm_inline_cache *cache,
+	uint32_t offset,
+	struct vm_object *object,
+	vm_value key,
+	vm_value *result)
+{
+	struct vm_object *chain[VM_INLINE_CACHE_DEPTH_MAX + 1U];
+	struct vm_object *holder;
+	uint32_t attributes;
+	uint32_t index;
+	uint32_t slot;
+	uint32_t level;
+	int found;
+
+	/* An index may be in the elements, which no shape names. */
+	if (vm_value_is_array_index(key, &index))
+		return access_get_plain(vm_value_cell(object), key, result);
+
+	/* Each object of the chain, from the receiver; the first that has the key holds it. */
+	holder = object;
+	level = 0;
+	found = 0;
+	while (holder != NULL) {
+		/* A Proxy or a native view answers for itself. */
+		if (!access_cache_plain(holder))
+			return 0;
+		if (level <= VM_INLINE_CACHE_DEPTH_MAX)
+			chain[level] = holder;
+		found = vm_shape_find(holder->shape, key, &slot, &attributes);
+		if (found)
+			break;
+		holder = holder->prototype;
+		level++;
+	}
+
+	/* Nothing has the key. */
+	if (!found) {
+		*result = VM_VALUE_UNDEFINED;
+		return 1;
+	}
+
+	/* An accessor calls its getter, which the general path guards. */
+	if ((attributes & VM_PROPERTY_ACCESSOR) != 0U)
+		return 0;
+	*result = holder->slots[slot];
+
+	/* A property beyond the cache's reach is read without being remembered. */
+	if (cache == NULL || level > VM_INLINE_CACHE_DEPTH_MAX)
+		return 1;
+	cache->tag = offset + 1U;
+	cache->slot = slot;
+	cache->depth = level;
+	cache->shapes[0] = object->shape;
+	for (index = 1; index <= level; index++) {
+		cache->objects[index - 1U] = chain[index];
+		cache->shapes[index] = chain[index]->shape;
+	}
+	return 1;
+}
+
+/*
+ * Gets a property for the get_prop instruction at a word offset of a code
+ * unit: the data property an earlier read found, when the receiver and the
+ * prototypes it was found through still have the shapes it was found with;
+ * otherwise the general read.
+ */
+int
+vm_get_cached(
+	struct vm_realm *realm,
+	struct vm_code *code,
+	uint32_t offset,
+	vm_value base,
+	vm_value key,
+	vm_value *result)
+{
+	struct vm_inline_cache *cache;
+	struct vm_object *object;
+	struct vm_object *holder;
+	uint32_t level;
+	int status;
+
+	/* Only objects have shapes; a property read at the native depth limit takes the general path to report it. */
+	if (!vm_value_is_object(base) || realm->property_depth >= ACCESS_RECURSION_MAX) {
+		status = vm_get(realm, base, key, result);
+		return status;
+	}
+	object = (struct vm_object *)vm_value_as_cell(base);
+	cache = vm_code_cache(code, offset);
+
+	/* The receiver of the shape the entry was made for. */
+	if (cache != NULL && cache->tag == offset + 1U && object->shape == cache->shapes[0] && access_cache_plain(object)) {
+		/* Each prototype up to the one with the property is the cached one, of the cached shape. */
+		holder = object;
+		for (level = 0; level < cache->depth; level++) {
+			holder = holder->prototype;
+			if (holder != cache->objects[level] || holder->shape != cache->shapes[level + 1U] || !access_cache_plain(holder))
+				goto miss;
+		}
+
+		/* The value in its slot. */
+		*result = holder->slots[cache->slot];
+		return 0;
+	}
+
+miss:
+	/* A plain chain is read, and remembered, with no tracer. */
+	if (access_get_fill(cache, offset, object, key, result))
+		return 0;
+
+	/* A Proxy, a native view or an accessor is on the chain. */
+	status = vm_get(realm, base, key, result);
+	return status;
+}
+
+/*
+ * Puts a property for the put_prop instruction at a word offset of a code
+ * unit: an existing writable data property of the receiver takes the value
+ * when the receiver still has the shape an earlier write found it with;
+ * otherwise the general assignment.
+ */
+int
+vm_set_cached(
+	struct vm_realm *realm,
+	struct vm_code *code,
+	uint32_t offset,
+	vm_value base,
+	vm_value key,
+	vm_value value,
+	int strict)
+{
+	struct vm_inline_cache *cache;
+	struct vm_object *object;
+	uint32_t attributes;
+	uint32_t index;
+	uint32_t slot;
+	int status;
+
+	/* Only objects have shapes; a write at the native depth limit takes the general path to report it. */
+	if (!vm_value_is_object(base) || realm->property_depth >= ACCESS_RECURSION_MAX) {
+		status = vm_set(realm, base, key, value, strict);
+		return status;
+	}
+	object = (struct vm_object *)vm_value_as_cell(base);
+	cache = vm_code_cache(code, offset);
+
+	/*
+	 * The receiver of the shape the entry was made for.  An array's
+	 * length and a typed array's elements have rules of their own.
+	 */
+	if (cache != NULL && cache->tag == offset + 1U && object->shape == cache->shapes[0] &&
+	    access_cache_plain(object) && object->kind != VM_KIND_TYPED_ARRAY && (object->flags & VM_OBJECT_ARRAY) == 0U) {
+		object->slots[cache->slot] = value;
+		return 0;
+	}
+
+	/* The general assignment, which may run a setter or add the property. */
+	status = vm_set(realm, base, key, value, strict);
+	if (status != 0)
+		return status;
+
+	/* Remembers an own writable data property of an ordinary object (what is there after the write, whichever way it came). */
+	if (cache == NULL || !access_cache_plain(object) || object->kind == VM_KIND_TYPED_ARRAY ||
+	    (object->flags & VM_OBJECT_ARRAY) != 0U || vm_value_is_array_index(key, &index))
+		return 0;
+	if (!vm_shape_find(object->shape, key, &slot, &attributes))
+		return 0;
+	if ((attributes & (VM_PROPERTY_ACCESSOR | VM_PROPERTY_WRITABLE)) != VM_PROPERTY_WRITABLE)
+		return 0;
+	cache->tag = offset + 1U;
+	cache->slot = slot;
+	cache->depth = 0;
+	cache->shapes[0] = object->shape;
+
+	/* Succeeded: the next write of an object of this shape stores into the slot. */
 	return 0;
 }
 

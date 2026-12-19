@@ -1035,10 +1035,10 @@ interpreter_property(
 		registers[words[1]] = vm_value_cell(object);
 		return 0;
 	case VM_OP_GET_PROP:
-		status = vm_get(realm, registers[words[2]], run->code->constants[words[3]], &value);
+		status = vm_get_cached(realm, run->code, (uint32_t)(words - run->code->words), registers[words[2]], run->code->constants[words[3]], &value);
 		break;
 	case VM_OP_PUT_PROP:
-		status = vm_set(realm, registers[words[1]], run->code->constants[words[2]], registers[words[3]], strict);
+		status = vm_set_cached(realm, run->code, (uint32_t)(words - run->code->words), registers[words[1]], run->code->constants[words[2]], registers[words[3]], strict);
 		return status;
 	case VM_OP_GET_ELEM:
 		/* The base must have properties before the key is converted. */
