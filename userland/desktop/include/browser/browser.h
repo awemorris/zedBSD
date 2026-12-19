@@ -1131,6 +1131,50 @@ int browser_view_key(struct browser_view *view, const char *key, const char *cod
 int browser_view_focus(struct browser_view *view, int focused);
 
 /*
+ * A finger on the view, apart from the pointer: the finger the program calls contact (a number it gives each
+ * finger that goes down, never 0, and not used again while the finger is down) goes down, moves, is lifted, or is
+ * taken away (BROWSER_TOUCH_*), at a place of the view's pixels from its top left.  The page gets the pointer
+ * events of a touch finger (pointerdown, pointermove, pointerup or pointercancel, with the ones that go with
+ * them); the finger is the page's own from its first event on, and what the program does with it besides (scroll,
+ * zoom) is its own to decide, with browser_view_touch_action.  A tap that the program takes from the fingers' own
+ * gesture is told with browser_view_touch_tap, after the finger's up, as the mouse events of a button pressed
+ * and let go there (mouseover, mousemove, mousedown, mouseup, click); BROWSER_BUTTON_* is the button (the
+ * secondary one for a long press).  A tap is not a pointer event: the page has them from the finger.  Each
+ * reports 0, or an errno value when the page's scripts or its layout failed.
+ */
+#define BROWSER_TOUCH_DOWN	0
+#define BROWSER_TOUCH_MOVE	1
+#define BROWSER_TOUCH_UP	2
+#define BROWSER_TOUCH_CANCEL	3
+
+/*
+ * What a finger may do besides the page's events, by the touch-action of the elements under it where it went down
+ * (what every one of them allows): the directions the page may scroll in (PAN_DOWN is the page scrolling down, with
+ * the finger moving up, as the CSS pan-down; likewise for the others), the pinch zoom and the double tap's zoom.
+ * The one with all of them is the auto of CSS.
+ */
+#define BROWSER_TOUCH_PAN_LEFT		0x01U
+#define BROWSER_TOUCH_PAN_RIGHT		0x02U
+#define BROWSER_TOUCH_PAN_UP		0x04U
+#define BROWSER_TOUCH_PAN_DOWN		0x08U
+#define BROWSER_TOUCH_PINCH		0x10U
+#define BROWSER_TOUCH_DOUBLE_TAP	0x20U
+#define BROWSER_TOUCH_AUTO		0x3FU
+
+int browser_view_touch(struct browser_view *view, int kind, uint32_t contact, float x, float y, uint32_t modifiers);
+int browser_view_touch_tap(struct browser_view *view, uint32_t contact, float x, float y, int button, uint32_t modifiers);
+
+/*
+ * What the page answered for the finger that went down as contact, in *actions (BROWSER_TOUCH_*): 1 when it has,
+ * 0 when it has not yet (in a view of its own threads the answer comes when the view's thread has run the finger's
+ * going down and the program has taken the state it published; the last few answers are kept).  A page whose
+ * elements have no touch-action but auto answers all of them; browser_view_touch_actions_used tells whether the
+ * page shown has any element with another touch-action, and when it has none the answer need not be waited for.
+ */
+int browser_view_touch_action(const struct browser_view *view, uint32_t contact, unsigned *actions);
+int browser_view_touch_actions_used(const struct browser_view *view);
+
+/*
  * An input method: whether the focused element takes its text (a text
  * field or a textarea; a password field takes keys only), with the
  * caret's rectangle in the view's pixels (x, y, width, height) for

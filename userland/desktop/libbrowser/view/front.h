@@ -37,6 +37,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* How many of the page's answers to the fingers' going down the published state keeps (the newest replace the oldest). */
+#define VIEW_TOUCH_ANSWERS	16U
+
+/* What the page answered for the finger that went down as contact: what its touch-action leaves to the program (BROWSER_TOUCH_*). */
+struct view_touch_answer {
+	uint32_t contact;
+	unsigned actions;
+};
+
 /* The most bytes of the focused field's value the published state keeps (browser_view_text_context). */
 #define VIEW_SNAPSHOT_TEXT_MAX	8192U
 
@@ -109,8 +118,11 @@ struct view_place {
  * with the caret) and what is around the caret (has_context with the
  * value's text, cut to VIEW_SNAPSHOT_TEXT_MAX, the caret's offset in it, the
  * purpose and the hints), the number of the program's last scroll the
- * script thread has run (scroll_done, for browser_view_scroll_pending) and
- * the state's number.
+ * script thread has run (scroll_done, for browser_view_scroll_pending), the
+ * page's answers to the last fingers that went down (touch_answers, a ring
+ * whose next place is touch_answer_next; a contact of 0 is empty) and whether
+ * the page has an element with a touch-action other than auto, and the
+ * state's number.
  */
 struct view_snapshot {
 	char *url;
@@ -134,6 +146,9 @@ struct view_snapshot {
 	int purpose;
 	unsigned hints;
 	uint64_t scroll_done;
+	struct view_touch_answer touch_answers[VIEW_TOUCH_ANSWERS];
+	unsigned touch_answer_next;
+	int touch_actions_used;
 	uint64_t serial;
 };
 
@@ -156,6 +171,8 @@ int view_front_pointer_move(struct browser_view *view, float x, float y, uint32_
 int view_front_pointer_button(struct browser_view *view, float x, float y, int button, int pressed, uint32_t modifiers);
 int view_front_pointer_leave(struct browser_view *view);
 int view_front_wheel(struct browser_view *view, float x, float y, float delta_x, float delta_y, uint32_t modifiers);
+int view_front_touch(struct browser_view *view, int kind, uint32_t contact, float x, float y, uint32_t modifiers);
+int view_front_touch_tap(struct browser_view *view, uint32_t contact, float x, float y, int button, uint32_t modifiers);
 int view_front_key(struct browser_view *view, const char *key, const char *code, const char *text, int pressed, int repeat, uint32_t modifiers);
 int view_front_focus(struct browser_view *view, int focused);
 int view_front_focus_field(struct browser_view *view, const char *autocomplete);

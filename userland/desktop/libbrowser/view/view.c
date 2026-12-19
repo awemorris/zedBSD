@@ -236,7 +236,9 @@ struct view_prefetch_script {
  * DOM's bit for each), and whether the caller's program has the
  * focus (a new page starts with it).  page_serial counts the pages shown,
  * which with the document's compose_session makes the text input's
- * session (browser_view_text_session).
+ * session (browser_view_text_session).  The page's answers to the fingers
+ * that went down (touch_answers, a ring that touch_answer_next counts the
+ * places of) are kept for browser_view_touch_action.
  */
 /* A request for an authenticator the program has not answered: its number and the window that asked. */
 struct view_authentication {
@@ -309,6 +311,8 @@ struct browser_view {
 	int pointer_inside;
 	int press_button;
 	unsigned buttons_down;
+	struct view_touch_answer touch_answers[VIEW_TOUCH_ANSWERS];
+	unsigned touch_answer_next;
 	float press_x;
 	float press_y;
 	int has_focus;
@@ -476,7 +480,10 @@ static int view_draw_software(const struct paint_list *list, struct text_system 
 static int view_draw_software_at(const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, struct paint_video_state *video);
 static void view_stats_gauges(struct browser_view *view);
 static uint32_t view_document_generation(const struct browser_view *view);
-static int view_pointer_button_run(struct browser_view *view, float x, float y, int button, int pressed, uint32_t modifiers);
+static int view_pointer_button_run(struct browser_view *view, float x, float y, int button, int pressed, uint32_t modifiers, uint32_t contact);
+static int view_button_effect(struct browser_view *view, float x, float y, int button, int pressed, uint32_t modifiers, uint32_t contact);
+static int view_touch_run(struct browser_view *view, int kind, uint32_t contact, float x, float y, uint32_t modifiers);
+static void view_touch_record(struct browser_view *view, uint32_t contact, unsigned actions);
 
 /*
  * Makes a view of an instance with its loader and no page.
@@ -1558,9 +1565,6 @@ browser_view_pointer_button(
 	int pressed,
 	uint32_t modifiers)
 {
-	uint32_t generation;
-	int64_t navigations;
-	int64_t now;
 	int error;
 	int windowed;
 
@@ -1571,6 +1575,66 @@ browser_view_pointer_button(
 		return error;
 	}
 
+	/* The button, as a view of this thread carries it out. */
+	error = view_button_effect(view, x, y, button, pressed, modifiers, 0U);
+	return error;
+}
+
+/*
+ * A finger's tap: the page gets the mouse events of a button pressed and let go at the place (a click when nothing
+ * moved it), after the pointer events of the finger itself, which browser_view_touch has told.
+ */
+int
+browser_view_touch_tap(
+	struct browser_view *view,
+	uint32_t contact,
+	float x,
+	float y,
+	int button,
+	uint32_t modifiers)
+{
+	int error;
+	int windowed;
+
+	/* A finger has a number. */
+	if (contact == 0U)
+		return EINVAL;
+
+	/* A view of its own threads: the program's thread only queues the tap. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		error = view_front_touch_tap(view, contact, x, y, button, modifiers);
+		return error;
+	}
+
+	/* The press, then the release at the same place. */
+	error = view_button_effect(view, x, y, button, 1, modifiers, contact);
+	if (error != 0)
+		return error;
+	error = view_button_effect(view, x, y, button, 0, modifiers, contact);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the tap is carried out. */
+	return 0;
+}
+
+/* Carries out a pointer button of the mouse, or of a tap (contact is the finger's number, 0 for the mouse), on the view's own thread. */
+static int
+view_button_effect(
+	struct browser_view *view,
+	float x,
+	float y,
+	int button,
+	int pressed,
+	uint32_t modifiers,
+	uint32_t contact)
+{
+	uint32_t generation;
+	int64_t navigations;
+	int64_t now;
+	int error;
+
 	/* The page's clock first: its handlers read it. */
 	view_page_time_sync(view);
 
@@ -1579,7 +1643,7 @@ browser_view_pointer_button(
 	navigations = portable_atomic_load(&view->stats.nav_count, PORTABLE_ACQUIRE);
 
 	/* The button, as a view of this thread carries it out. */
-	error = view_pointer_button_run(view, x, y, button, pressed, modifiers);
+	error = view_pointer_button_run(view, x, y, button, pressed, modifiers, contact);
 
 	/* A release that changed the document or began a navigation was a click with an effect. */
 	if (!pressed) {
@@ -1595,7 +1659,7 @@ browser_view_pointer_button(
 	return error;
 }
 
-/* Carries out a pointer button on the view's own thread (browser_view_pointer_button). */
+/* Carries out a pointer button on the view's own thread (browser_view_pointer_button; contact is the finger's number of a tap, 0 for the mouse). */
 static int
 view_pointer_button_run(
 	struct browser_view *view,
@@ -1603,7 +1667,8 @@ view_pointer_button_run(
 	float y,
 	int button,
 	int pressed,
-	uint32_t modifiers)
+	uint32_t modifiers,
+	uint32_t contact)
 {
 	struct page_pointer pointer;
 	float distance_x;
@@ -1663,10 +1728,14 @@ view_pointer_button_run(
 		if (error != 0)
 			return error;
 		view_pointer_at(view, x, y, button, modifiers, &pointer);
-		if (pressed)
+		if (contact != 0U) {
+			/* A tap's press or release: the mouse events only (the finger's pointer events were told). */
+			error = page_pointer_compat(view->page, pressed ? PAGE_POINTER_PRESS : PAGE_POINTER_RELEASE, contact, &pointer, &canceled);
+		} else if (pressed) {
 			error = page_pointer_mouse(view->page, PAGE_POINTER_PRESS, &pointer, &canceled);
-		else
+		} else {
 			error = page_pointer_mouse(view->page, PAGE_POINTER_RELEASE, &pointer, &canceled);
+		}
 		if (error != 0)
 			return error;
 	}
@@ -1745,6 +1814,158 @@ browser_view_pointer_leave(
 
 	/* Succeeded: the pointer is gone. */
 	return 0;
+}
+
+/* A finger goes down, moves, is lifted or is taken away: the page gets the pointer events of it. */
+int
+browser_view_touch(
+	struct browser_view *view,
+	int kind,
+	uint32_t contact,
+	float x,
+	float y,
+	uint32_t modifiers)
+{
+	int error;
+	int windowed;
+
+	/* A kind there is, and a finger has a number. */
+	if (kind < BROWSER_TOUCH_DOWN || kind > BROWSER_TOUCH_CANCEL || contact == 0U)
+		return EINVAL;
+
+	/* A view of its own threads: the program's thread only queues the finger. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		error = view_front_touch(view, kind, contact, x, y, modifiers);
+		return error;
+	}
+
+	/* The finger, as a view of this thread carries it out. */
+	error = view_touch_run(view, kind, contact, x, y, modifiers);
+	return error;
+}
+
+/* Carries out a finger on the view's own thread (browser_view_touch). */
+static int
+view_touch_run(
+	struct browser_view *view,
+	int kind,
+	uint32_t contact,
+	float x,
+	float y,
+	uint32_t modifiers)
+{
+	struct page_pointer pointer;
+	unsigned actions;
+	int error;
+
+	/* The page's clock first: its handlers read it. */
+	view_page_time_sync(view);
+
+	/* A page that cannot be asked leaves the finger to the program. */
+	actions = BROWSER_TOUCH_AUTO;
+	if (view->page == NULL) {
+		if (kind == BROWSER_TOUCH_DOWN)
+			view_touch_record(view, contact, actions);
+		return 0;
+	}
+
+	/* The boxes the finger is over are the page's as it is now. */
+	error = view_update(view);
+	if (error != 0) {
+		if (kind == BROWSER_TOUCH_DOWN)
+			view_touch_record(view, contact, actions);
+		return error;
+	}
+
+	/* The page's pointer events; the answer to a finger that went down is kept (the page's bits are the program's). */
+	view_pointer_at(view, x, y, 0, modifiers, &pointer);
+	error = page_pointer_touch(view->page, kind, contact, &pointer, &actions);
+	if (kind == BROWSER_TOUCH_DOWN)
+		view_touch_record(view, contact, actions);
+	if (error != 0)
+		return error;
+
+	/* The page as the listeners left it is drawn again. */
+	view_changed(view);
+
+	/* Succeeded: the finger is told. */
+	return 0;
+}
+
+/* Keeps the page's answer for a finger that went down (the oldest of the ring goes). */
+static void
+view_touch_record(
+	struct browser_view *view,
+	uint32_t contact,
+	unsigned actions)
+{
+	struct view_touch_answer *answer;
+
+	/* The next place of the ring. */
+	answer = &view->touch_answers[view->touch_answer_next % VIEW_TOUCH_ANSWERS];
+	answer->contact = contact;
+	answer->actions = actions;
+	view->touch_answer_next++;
+}
+
+/* Reports what the page answered for a finger that went down (1), or that it has not (0). */
+int
+browser_view_touch_action(
+	const struct browser_view *view,
+	uint32_t contact,
+	unsigned *actions)
+{
+	const struct view_touch_answer *answers;
+	const struct view_snapshot *shown;
+	unsigned next;
+	unsigned index;
+	int windowed;
+
+	/* A finger has a number; a view of its own threads has the state it published. */
+	if (contact == 0U)
+		return 0;
+	windowed = view_front_window(view);
+	if (windowed) {
+		shown = view_front_snapshot(view);
+		answers = shown->touch_answers;
+		next = shown->touch_answer_next;
+	} else {
+		answers = view->touch_answers;
+		next = view->touch_answer_next;
+	}
+
+	/* The newest answer for the number. */
+	for (index = 1; index <= VIEW_TOUCH_ANSWERS && index <= next; index++) {
+		if (answers[(next - index) % VIEW_TOUCH_ANSWERS].contact == contact) {
+			*actions = answers[(next - index) % VIEW_TOUCH_ANSWERS].actions;
+			return 1;
+		}
+	}
+
+	/* Not answered (yet). */
+	return 0;
+}
+
+/* Reports whether the page shown has an element with a touch-action other than auto. */
+int
+browser_view_touch_actions_used(
+	const struct browser_view *view)
+{
+	const struct view_snapshot *shown;
+	int windowed;
+
+	/* A view of its own threads has the state it published. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		shown = view_front_snapshot(view);
+		return shown->touch_actions_used;
+	}
+
+	/* The page as it is laid out now. */
+	if (view->page == NULL)
+		return 0;
+	return view->page->touch_actions_used;
 }
 
 /*
@@ -4073,6 +4294,12 @@ view_fill_snapshot(
 	snapshot->range_error = browser_view_scroll_range(view, &snapshot->largest_x, &snapshot->largest_y);
 	snapshot->width = view->width;
 	snapshot->height = view->height;
+
+	/* The page's answers to the fingers that went down, and whether it has a touch-action. */
+	memcpy(snapshot->touch_answers, view->touch_answers, sizeof(snapshot->touch_answers));
+	snapshot->touch_answer_next = view->touch_answer_next;
+	if (view->page != NULL)
+		snapshot->touch_actions_used = view->page->touch_actions_used;
 
 	/* The text input: its session, its caret, and the value around the caret. */
 	snapshot->text_session = browser_view_text_session(view);
