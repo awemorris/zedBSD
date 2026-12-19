@@ -6,7 +6,7 @@
  */
 
 /*
- * The network side of browser (plan/ws074/design.md §9): the
+ * The network side of browser: the
  * URL (the WHATWG URL Standard's parser and serializer, url.c), its hosts
  * (host.c: domains, IPv4 and IPv6 addresses, the punycode of
  * internationalized domains), data: URLs (data.c), HTTP/1.1 (http.c), TLS
@@ -91,13 +91,13 @@ struct net_response {
 	int no_store;
 	int no_cache;
 	struct wb_buffer etag;
-	/* The response headers but Set-Cookie, one "Name: value" per line, each ending in LF (ws074-p232). */
+	/* The response headers but Set-Cookie, one "Name: value" per line, each ending in LF. */
 	struct wb_buffer headers;
 	char reason[NET_TLS_REASON_MAX];
 };
 
 /*
- * What a script's request adds to a plain GET (ws074-p232): the method
+ * What a script's request adds to a plain GET: the method
  * (NULL is GET), extra header lines (each "Name: value" ending in CR LF,
  * NULL for none; the fixed headers a name replaces are left out, and
  * the connection's own, such as Host, are ignored) and the body (NULL for none).
@@ -140,6 +140,23 @@ struct wb_storage_queue;
 struct net_cache;
 struct wb_storage_cache_entry;
 
+/*
+ * When the steps of a request of the loader happened (microseconds of the
+ * engine's monotonic clock; 0 for a step that did not happen, such as the
+ * lookup of a kept connection or the TLS of http).  The times are of the
+ * last redirect's request.
+ */
+struct net_timing {
+	int64_t begun_us;
+	int64_t resolved_us;
+	int64_t connected_us;
+	int64_t secured_us;
+	int64_t sent_us;
+	int64_t first_byte_us;
+	int64_t finished_us;
+	int waited_for_host;
+};
+
 /* A request's callback: called once when it ends (net_request_error tells how), from net_loader_dispatch. */
 typedef void (*net_request_done)(void *context, struct net_request *request);
 
@@ -173,7 +190,7 @@ int net_http_request_text(struct net_cookie_jar *jar, const struct net_url *url,
 int net_http_request_text_kind(struct net_cookie_jar *jar, const struct net_url *url, struct wb_buffer *request, int keep_alive, const char *extra, int kind);
 int net_http_request_text_send(struct net_cookie_jar *jar, const struct net_url *url, struct wb_buffer *request, int keep_alive, const char *extra, int kind, const struct net_send *send);
 
-/* What a request is for: the Accept header follows it (ws074-p230). */
+/* What a request is for: the Accept header follows it. */
 #define NET_FETCH_DOCUMENT	0
 #define NET_FETCH_IMAGE		1
 #define NET_FETCH_SCRIPT_API	2
@@ -210,6 +227,8 @@ int net_loader_fetch(struct net_loader *loader, const char *url, net_request_don
 int net_loader_fetch_kind(struct net_loader *loader, const char *url, int kind, net_request_done done, void *context, struct net_request **request);
 int net_loader_send(struct net_loader *loader, const char *url, int kind, const struct net_send *send, net_request_done done, void *context, struct net_request **request);
 void net_request_cancel(struct net_request *request);
+/* Copies a request's times; any thread that holds the request may ask. */
+void net_request_timing(const struct net_request *request, struct net_timing *timing);
 int net_request_error(const struct net_request *request);
 const struct net_response *net_request_response(const struct net_request *request);
 const char *net_request_reason(const struct net_request *request);
