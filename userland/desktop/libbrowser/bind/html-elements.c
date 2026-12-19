@@ -118,8 +118,13 @@ const struct bind_interface bind_html_olist_element_interface = {
 	"HTMLOListElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
 };
 
+static const struct bind_attribute output_attributes[] = {
+	{ "htmlFor", bind_output_for_list_get, bind_output_for_list_set },
+	{ NULL, NULL, NULL }
+};
+
 const struct bind_interface bind_html_output_element_interface = {
-	"HTMLOutputElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+	"HTMLOutputElement", BIND_HTML_ELEMENT, 0, NULL, output_attributes, NULL, NULL
 };
 
 const struct bind_interface bind_html_paragraph_element_interface = {

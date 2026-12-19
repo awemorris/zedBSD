@@ -153,6 +153,7 @@ link_href_set(struct vm_realm *realm, vm_value this_value, const vm_value *args,
 static const struct bind_attribute link_attributes[] = {
 	{ "href", link_href_get, link_href_set },
 	{ "rel", link_rel_get, link_rel_set },
+	{ "relList", bind_link_rel_list_get, bind_link_rel_list_set },
 	{ "media", link_media_get, link_media_set },
 	{ "type", link_type_get, link_type_set },
 	{ "as", link_as_get, link_as_set },

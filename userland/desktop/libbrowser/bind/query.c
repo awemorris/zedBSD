@@ -14,8 +14,10 @@
  * a style engine the host keeps for scripts.  querySelectorAll's list is
  * static, an array like getElementsByTagName's.
  *
- * classList is a DOMTokenList over the element's class attribute: each
- * change reads the attribute's words, changes the set and writes it back.
+ * classList is a DOMTokenList over the element's class attribute (and the
+ * sandbox, relList and htmlFor lists are the same over their own attributes,
+ * with the tokens supports() knows): each change reads the attribute's
+ * words, changes the set and writes it back.
  * dataset is a DOMStringMap with an accessor for each data-* attribute the
  * element has when it is asked for; the engine has no exotic objects, so a
  * name set on it that the element did not have does not become an
@@ -36,6 +38,52 @@
 /* The length of that prefix. */
 #define QUERY_DATA_PREFIX_LENGTH	5U
 
+/*
+ * The kinds of DOMTokenList: the attribute a list reflects and the tokens
+ * supports() knows (a table ending in NULL, or NULL for a list with none).
+ * A list keeps the number of its kind in its object's reserved field.
+ */
+struct token_list_kind {
+	const char *attribute;
+	const char *const *supported;
+};
+
+/* The kinds, in the order the numbers below give. */
+#define TOKEN_LIST_CLASS	0U
+#define TOKEN_LIST_SANDBOX	1U
+#define TOKEN_LIST_REL_LINK	2U
+#define TOKEN_LIST_REL_ANCHOR	3U
+#define TOKEN_LIST_HTML_FOR	4U
+#define TOKEN_LIST_KINDS	5U
+
+/* The sandboxing tokens an iframe's sandbox list supports. */
+static const char *const token_list_sandbox_tokens[] = {
+	"allow-downloads", "allow-forms", "allow-modals", "allow-orientation-lock", "allow-pointer-lock",
+	"allow-popups", "allow-popups-to-escape-sandbox", "allow-presentation", "allow-same-origin",
+	"allow-scripts", "allow-storage-access-by-user-activation", "allow-top-navigation",
+	"allow-top-navigation-by-user-activation", NULL
+};
+
+/* The link types a link element's relList supports. */
+static const char *const token_list_link_tokens[] = {
+	"alternate", "canonical", "compression-dictionary", "dns-prefetch", "icon", "manifest", "modulepreload",
+	"next", "preconnect", "prefetch", "preload", "prerender", "stylesheet", "apple-touch-icon", NULL
+};
+
+/* The link types an a or area element's relList supports. */
+static const char *const token_list_anchor_tokens[] = {
+	"noopener", "noreferrer", "opener", NULL
+};
+
+/* The table of the kinds, indexed by their numbers. */
+static const struct token_list_kind token_list_kinds[TOKEN_LIST_KINDS] = {
+	{ "class", NULL },
+	{ "sandbox", token_list_sandbox_tokens },
+	{ "rel", token_list_link_tokens },
+	{ "rel", token_list_anchor_tokens },
+	{ "for", NULL }
+};
+
 static int token_list_length(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int token_list_value_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int token_list_value_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -45,6 +93,7 @@ static int token_list_add(struct vm_realm *realm, vm_value this_value, const vm_
 static int token_list_remove(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int token_list_toggle(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int token_list_replace(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int token_list_supports(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /*
  * The attributes of DOMTokenList.  The table is constant for the life of
@@ -67,6 +116,7 @@ static const struct bind_operation token_list_operations[] = {
 	{ "remove", 0, token_list_remove },
 	{ "toggle", 1, token_list_toggle },
 	{ "replace", 2, token_list_replace },
+	{ "supports", 1, token_list_supports },
 	{ "toString", 0, token_list_value_get },
 	{ NULL, 0, NULL }
 };
@@ -91,9 +141,12 @@ static int query_engine(struct bind_window *window, struct css_engine **engine);
 static int query_root(struct vm_realm *realm, vm_value this_value, struct dom_node **root);
 static int query_element_this(struct vm_realm *realm, vm_value this_value, struct dom_element **element);
 static int query_find(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, int all, vm_value *result);
-static int token_list_element(struct vm_realm *realm, vm_value this_value, struct dom_element **element);
-static int token_list_read(struct vm_realm *realm, struct dom_element *element, struct vm_object **tokens);
-static int token_list_write(struct vm_realm *realm, struct dom_element *element, struct vm_object *tokens);
+static int token_list_element(struct vm_realm *realm, vm_value this_value, struct dom_element **element, const struct token_list_kind **kind);
+static int token_list_read(struct vm_realm *realm, struct dom_element *element, const struct token_list_kind *kind, struct vm_object **tokens);
+static int token_list_write(struct vm_realm *realm, struct dom_element *element, const struct token_list_kind *kind, struct vm_object *tokens);
+static int token_list_make(struct vm_realm *realm, vm_value this_value, unsigned kind, vm_value *result);
+static int token_list_assign(struct vm_realm *realm, struct dom_element *element, const struct token_list_kind *kind, const vm_value *args, unsigned count);
+static int token_list_supported(const struct vm_string *token, const char *name);
 static int token_list_index(const struct vm_object *tokens, const struct vm_string *token, uint32_t *index);
 static int token_list_append(struct vm_realm *realm, struct vm_object *tokens, struct vm_string *token);
 static int token_list_remove_at(struct vm_realm *realm, struct vm_object *tokens, uint32_t index);
@@ -284,23 +337,20 @@ bind_closest(
 }
 
 /*
- * Makes the DOMTokenList of an element's class attribute (classList).
+ * Makes the DOMTokenList of a kind over an element: it keeps the element's
+ * object and the number of the kind.
  */
-int
-bind_class_list(
+static int
+token_list_make(
 	struct vm_realm *realm,
 	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
+	unsigned kind,
 	vm_value *result)
 {
 	struct bind_window *window;
 	struct dom_element *element;
 	struct vm_object *list;
 	int status;
-
-	UNUSED_PARAMETER(args);
-	UNUSED_PARAMETER(count);
 
 	/* The element. */
 	window = bind_window_of(realm);
@@ -313,12 +363,58 @@ bind_class_list(
 	if (list == NULL)
 		return ENOMEM;
 	list->kind = VM_KIND_PLATFORM;
+	list->reserved = kind;
 	list->internal = this_value;
 
 	/* Succeeded: the list. */
 	*result = vm_value_cell(list);
 	return 0;
 }
+
+/*
+ * Makes the DOMTokenList of an element's class attribute (classList).
+ */
+int
+bind_class_list(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The list of the class attribute. */
+	return token_list_make(realm, this_value, TOKEN_LIST_CLASS, result);
+}
+
+/*
+ * The getter and setter of a member that is a DOMTokenList over an attribute: the getter makes the list, and the
+ * setter forwards the value to the attribute as a string (PutForwards=value).
+ */
+#define TOKEN_LIST_MEMBER(function, kind) \
+	int bind_##function##_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result) \
+	{ \
+		UNUSED_PARAMETER(args); \
+		UNUSED_PARAMETER(count); \
+		return token_list_make(realm, this_value, kind, result); \
+	} \
+	int bind_##function##_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result) \
+	{ \
+		struct dom_element *element; \
+		int status; \
+		*result = VM_VALUE_UNDEFINED; \
+		status = query_element_this(realm, this_value, &element); \
+		if (status != 0) \
+			return status; \
+		return token_list_assign(realm, element, &token_list_kinds[kind], args, count); \
+	}
+
+TOKEN_LIST_MEMBER(sandbox_list, TOKEN_LIST_SANDBOX)
+TOKEN_LIST_MEMBER(link_rel_list, TOKEN_LIST_REL_LINK)
+TOKEN_LIST_MEMBER(anchor_rel_list, TOKEN_LIST_REL_ANCHOR)
+TOKEN_LIST_MEMBER(output_for_list, TOKEN_LIST_HTML_FOR)
 
 /*
  * Makes the DOMStringMap of an element's data-* attributes (dataset), with
@@ -662,7 +758,8 @@ static int
 token_list_element(
 	struct vm_realm *realm,
 	vm_value this_value,
-	struct dom_element **element)
+	struct dom_element **element,
+	const struct token_list_kind **kind)
 {
 	struct vm_object *object;
 	struct dom_node *node;
@@ -690,23 +787,31 @@ token_list_element(
 		return status;
 	}
 
-	/* Succeeded: the element. */
+	/* The kind the list was made with. */
+	if (object->reserved >= TOKEN_LIST_KINDS) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* Succeeded: the element and the kind. */
 	*element = (struct dom_element *)node;
+	*kind = &token_list_kinds[object->reserved];
 	return 0;
 }
 
-/* Reads an element's class words into a new array, each once, in order. */
+/* Reads an element's attribute words into a new array, each once, in order. */
 static int
 token_list_read(
 	struct vm_realm *realm,
 	struct dom_element *element,
+	const struct token_list_kind *kind,
 	struct vm_object **tokens)
 {
 	struct dom_attribute *attribute;
 	struct vm_object *words;
 	struct vm_object *unique;
 	struct vm_cell *roots[2];
-	struct vm_string *class_atom;
+	struct vm_string *attribute_atom;
 	struct vm_string *word;
 	uint32_t index;
 	uint32_t found;
@@ -731,14 +836,14 @@ token_list_read(
 	if (status != 0)
 		goto cleanup;
 	roots[0] = &words->cell;
-	class_atom = vm_atom_from_ascii(realm->heap, "class");
-	if (class_atom == NULL) {
+	attribute_atom = vm_atom_from_ascii(realm->heap, kind->attribute);
+	if (attribute_atom == NULL) {
 		status = ENOMEM;
 		goto cleanup;
 	}
 
 	/* Existing class text supplies the words to split. */
-	attribute = dom_element_find_attribute(element, DOM_NS_NONE, class_atom);
+	attribute = dom_element_find_attribute(element, DOM_NS_NONE, attribute_atom);
 	if (attribute != NULL) {
 		status = bind_split_classes(realm, attribute->value, words);
 		if (status != 0)
@@ -776,15 +881,16 @@ cleanup:
 	return status;
 }
 
-/* Writes a set of words to an element's class attribute, separated by spaces. */
+/* Writes a set of words to an element's attribute, separated by spaces. */
 static int
 token_list_write(
 	struct vm_realm *realm,
 	struct dom_element *element,
+	const struct token_list_kind *kind,
 	struct vm_object *tokens)
 {
 	static const uint16_t space = 0x20U;
-	struct vm_string *class_atom;
+	struct vm_string *attribute_atom;
 	struct vm_string *value;
 	struct vm_string *word;
 	struct vm_cell *roots[2];
@@ -834,14 +940,14 @@ token_list_write(
 	roots[1] = &value->cell;
 
 	/* The attribute takes it. */
-	class_atom = vm_atom_from_ascii(realm->heap, "class");
-	if (class_atom == NULL) {
+	attribute_atom = vm_atom_from_ascii(realm->heap, kind->attribute);
+	if (attribute_atom == NULL) {
 		status = ENOMEM;
 		goto cleanup;
 	}
 
 	/* Publish the joined text on its owner element. */
-	status = dom_element_set_attribute(element, class_atom, value);
+	status = dom_element_set_attribute(element, attribute_atom, value);
 
 cleanup:
 	/* A completed attribute owns the value after these temporary roots end. */
@@ -995,6 +1101,7 @@ token_list_length(
 	vm_value *result)
 {
 	struct dom_element *element;
+	const struct token_list_kind *kind;
 	struct vm_object *tokens;
 	int status;
 
@@ -1002,10 +1109,10 @@ token_list_length(
 	UNUSED_PARAMETER(count);
 
 	/* The element's set. */
-	status = token_list_element(realm, this_value, &element);
+	status = token_list_element(realm, this_value, &element, &kind);
 	if (status != 0)
 		return status;
-	status = token_list_read(realm, element, &tokens);
+	status = token_list_read(realm, element, kind, &tokens);
 	if (status != 0)
 		return status;
 
@@ -1014,7 +1121,7 @@ token_list_length(
 	return 0;
 }
 
-/* Reports the class attribute's value, or the empty string (value and toString). */
+/* Reports the list's attribute value, or the empty string (value and toString). */
 static int
 token_list_value_get(
 	struct vm_realm *realm,
@@ -1024,21 +1131,22 @@ token_list_value_get(
 	vm_value *result)
 {
 	struct dom_element *element;
+	const struct token_list_kind *kind;
 	struct dom_attribute *attribute;
-	struct vm_string *class_atom;
+	struct vm_string *attribute_atom;
 	int status;
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
 	/* The element and its attribute. */
-	status = token_list_element(realm, this_value, &element);
+	status = token_list_element(realm, this_value, &element, &kind);
 	if (status != 0)
 		return status;
-	class_atom = vm_atom_from_ascii(realm->heap, "class");
-	if (class_atom == NULL)
+	attribute_atom = vm_atom_from_ascii(realm->heap, kind->attribute);
+	if (attribute_atom == NULL)
 		return ENOMEM;
-	attribute = dom_element_find_attribute(element, DOM_NS_NONE, class_atom);
+	attribute = dom_element_find_attribute(element, DOM_NS_NONE, attribute_atom);
 
 	/* No attribute is the empty string. */
 	if (attribute == NULL) {
@@ -1051,26 +1159,21 @@ token_list_value_get(
 	return 0;
 }
 
-/* Sets the class attribute to a value's string (value). */
+/* Sets an element's attribute to a value's string, as it is. */
 static int
-token_list_value_set(
+token_list_assign(
 	struct vm_realm *realm,
-	vm_value this_value,
+	struct dom_element *element,
+	const struct token_list_kind *kind,
 	const vm_value *args,
-	unsigned count,
-	vm_value *result)
+	unsigned count)
 {
-	struct dom_element *element;
-	struct vm_string *class_atom;
+	struct vm_string *attribute_atom;
 	struct vm_string *value;
 	struct vm_cell *value_root;
 	int status;
 
-	/* The element and the new value. */
-	*result = VM_VALUE_UNDEFINED;
-	status = token_list_element(realm, this_value, &element);
-	if (status != 0)
-		return status;
+	/* The new value. */
 	status = bind_to_string(realm, js_argument(args, count, 0), &value);
 	if (status != 0)
 		return status;
@@ -1080,19 +1183,111 @@ token_list_value_set(
 		return status;
 
 	/* The attribute takes it as it is. */
-	class_atom = vm_atom_from_ascii(realm->heap, "class");
-	if (class_atom == NULL) {
+	attribute_atom = vm_atom_from_ascii(realm->heap, kind->attribute);
+	if (attribute_atom == NULL) {
 		vm_heap_remove_root(realm->heap, &value_root);
 		return ENOMEM;
 	}
 
 	/* The value remains protected until the element accepts it. */
-	status = dom_element_set_attribute(element, class_atom, value);
+	status = dom_element_set_attribute(element, attribute_atom, value);
 	vm_heap_remove_root(realm->heap, &value_root);
 	if (status != 0)
 		return status;
 
 	/* Succeeded: the attribute is set. */
+	return 0;
+}
+
+/* Sets the list's attribute to a value's string (value). */
+static int
+token_list_value_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	const struct token_list_kind *kind;
+	int status;
+
+	/* The element, and the attribute takes the value. */
+	*result = VM_VALUE_UNDEFINED;
+	status = token_list_element(realm, this_value, &element, &kind);
+	if (status != 0)
+		return status;
+	status = token_list_assign(realm, element, kind, args, count);
+	return status;
+}
+
+/* Tells whether a token is one of a table's, comparing it as ASCII lower case. */
+static int
+token_list_supported(
+	const struct vm_string *token,
+	const char *name)
+{
+	size_t index;
+	uint16_t unit;
+
+	/* Each unit of the token against the name's. */
+	for (index = 0; index < token->length; index++) {
+		unit = vm_string_at(token, index);
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (uint16_t)(unit - 'A' + 'a');
+		if (name[index] == '\0' || (uint16_t)(unsigned char)name[index] != unit)
+			return 0;
+	}
+
+	/* Succeeded: it matches when the name ends there too. */
+	return name[index] == '\0';
+}
+
+/* Tells whether a token is one the list's attribute supports (supports). */
+static int
+token_list_supports(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	const struct token_list_kind *kind;
+	struct vm_string *token;
+	size_t index;
+	int status;
+
+	/* The element and the kind. */
+	status = token_list_element(realm, this_value, &element, &kind);
+	if (status != 0)
+		return status;
+
+	/* A list that has no supported tokens does not answer. */
+	if (kind->supported == NULL) {
+		status = vm_throw_type_error(realm, "Failed to execute 'supports' on 'DOMTokenList': DOMTokenList has no supported tokens.");
+		return status;
+	}
+
+	/* The token, which the call must give. */
+	if (count < 1U) {
+		status = vm_throw_type_error(realm, "Failed to execute 'supports' on 'DOMTokenList': 1 argument required, but only 0 present.");
+		return status;
+	}
+	status = bind_to_string(realm, args[0], &token);
+	if (status != 0)
+		return status;
+
+	/* Whether the table has it. */
+	*result = VM_VALUE_FALSE;
+	for (index = 0; kind->supported[index] != NULL; index++) {
+		if (token_list_supported(token, kind->supported[index])) {
+			*result = VM_VALUE_TRUE;
+			break;
+		}
+	}
+
+	/* Succeeded: the answer. */
 	return 0;
 }
 
@@ -1106,18 +1301,19 @@ token_list_item(
 	vm_value *result)
 {
 	struct dom_element *element;
+	const struct token_list_kind *kind;
 	struct vm_object *tokens;
 	uint32_t index;
 	int status;
 
 	/* The element's set and the place. */
-	status = token_list_element(realm, this_value, &element);
+	status = token_list_element(realm, this_value, &element, &kind);
 	if (status != 0)
 		return status;
 	status = vm_to_uint32(realm, js_argument(args, count, 0), &index);
 	if (status != 0)
 		return status;
-	status = token_list_read(realm, element, &tokens);
+	status = token_list_read(realm, element, kind, &tokens);
 	if (status != 0)
 		return status;
 
@@ -1142,6 +1338,7 @@ token_list_contains(
 	vm_value *result)
 {
 	struct dom_element *element;
+	const struct token_list_kind *kind;
 	struct vm_object *tokens;
 	struct vm_string *token;
 	struct vm_cell *token_root;
@@ -1150,7 +1347,7 @@ token_list_contains(
 	int status;
 
 	/* The element's set and the word, which is not checked. */
-	status = token_list_element(realm, this_value, &element);
+	status = token_list_element(realm, this_value, &element, &kind);
 	if (status != 0)
 		return status;
 	status = bind_to_string(realm, js_argument(args, count, 0), &token);
@@ -1160,7 +1357,7 @@ token_list_contains(
 	status = vm_heap_add_root(realm->heap, &token_root);
 	if (status != 0)
 		return status;
-	status = token_list_read(realm, element, &tokens);
+	status = token_list_read(realm, element, kind, &tokens);
 	if (status != 0) {
 		vm_heap_remove_root(realm->heap, &token_root);
 		return status;
@@ -1183,6 +1380,7 @@ token_list_add(
 	vm_value *result)
 {
 	struct dom_element *element;
+	const struct token_list_kind *kind;
 	struct vm_object *tokens;
 	struct vm_object *added;
 	struct vm_cell *added_root;
@@ -1194,7 +1392,7 @@ token_list_add(
 
 	/* The element, and every argument checked before anything changes. */
 	*result = VM_VALUE_UNDEFINED;
-	status = token_list_element(realm, this_value, &element);
+	status = token_list_element(realm, this_value, &element, &kind);
 	if (status != 0)
 		return status;
 	status = bind_array_create(realm, &added);
@@ -1214,7 +1412,7 @@ token_list_add(
 	}
 
 	/* The set, with each new word at its end. */
-	status = token_list_read(realm, element, &tokens);
+	status = token_list_read(realm, element, kind, &tokens);
 	if (status != 0)
 		goto cleanup_add;
 	for (index = 0; index < added->length; index++) {
@@ -1230,7 +1428,7 @@ token_list_add(
 	}
 
 	/* Succeeded: the attribute holds the set. */
-	status = token_list_write(realm, element, tokens);
+	status = token_list_write(realm, element, kind, tokens);
 
 cleanup_add:
 	/* Every argument remains reachable until validation and mutation finish. */
@@ -1250,12 +1448,13 @@ token_list_remove(
 	vm_value *result)
 {
 	struct dom_element *element;
+	const struct token_list_kind *kind;
 	struct dom_attribute *attribute;
 	struct vm_object *tokens;
 	struct vm_object *removed;
 	struct vm_cell *removed_root;
 	struct vm_cell *tokens_root;
-	struct vm_string *class_atom;
+	struct vm_string *attribute_atom;
 	struct vm_string *token;
 	uint32_t index;
 	uint32_t found;
@@ -1266,7 +1465,7 @@ token_list_remove(
 
 	/* The element, and every argument checked before anything changes. */
 	*result = VM_VALUE_UNDEFINED;
-	status = token_list_element(realm, this_value, &element);
+	status = token_list_element(realm, this_value, &element, &kind);
 	if (status != 0)
 		return status;
 	status = bind_array_create(realm, &removed);
@@ -1287,7 +1486,7 @@ token_list_remove(
 	}
 
 	/* The set, without each word. */
-	status = token_list_read(realm, element, &tokens);
+	status = token_list_read(realm, element, kind, &tokens);
 	if (status != 0)
 		goto cleanup_remove;
 	tokens_root = &tokens->cell;
@@ -1308,21 +1507,21 @@ token_list_remove(
 	}
 
 	/* An element without the attribute and with nothing left is not given one. */
-	class_atom = vm_atom_from_ascii(realm->heap, "class");
-	if (class_atom == NULL) {
+	attribute_atom = vm_atom_from_ascii(realm->heap, kind->attribute);
+	if (attribute_atom == NULL) {
 		status = ENOMEM;
 		goto cleanup_remove;
 	}
 
 	/* Empty absent classes stay absent after removal. */
-	attribute = dom_element_find_attribute(element, DOM_NS_NONE, class_atom);
+	attribute = dom_element_find_attribute(element, DOM_NS_NONE, attribute_atom);
 	if (attribute == NULL && tokens->length == 0) {
 		status = 0;
 		goto cleanup_remove;
 	}
 
 	/* Succeeded: the attribute holds the set. */
-	status = token_list_write(realm, element, tokens);
+	status = token_list_write(realm, element, kind, tokens);
 
 cleanup_remove:
 	/* Every argument remains reachable until validation and mutation finish. */
@@ -1348,6 +1547,7 @@ token_list_toggle(
 	vm_value *result)
 {
 	struct dom_element *element;
+	const struct token_list_kind *kind;
 	struct vm_object *tokens;
 	struct vm_string *token;
 	struct vm_cell *token_root;
@@ -1357,7 +1557,7 @@ token_list_toggle(
 	int status;
 
 	/* The element, the word and the set. */
-	status = token_list_element(realm, this_value, &element);
+	status = token_list_element(realm, this_value, &element, &kind);
 	if (status != 0)
 		return status;
 	status = token_list_token(realm, js_argument(args, count, 0), &token);
@@ -1367,7 +1567,7 @@ token_list_toggle(
 	status = vm_heap_add_root(realm->heap, &token_root);
 	if (status != 0)
 		return status;
-	status = token_list_read(realm, element, &tokens);
+	status = token_list_read(realm, element, kind, &tokens);
 	if (status != 0) {
 		vm_heap_remove_root(realm->heap, &token_root);
 		return status;
@@ -1402,7 +1602,7 @@ token_list_toggle(
 	}
 
 	/* The attribute holds the set. */
-	status = token_list_write(realm, element, tokens);
+	status = token_list_write(realm, element, kind, tokens);
 	vm_heap_remove_root(realm->heap, &token_root);
 	if (status != 0)
 		return status;
@@ -1426,6 +1626,7 @@ token_list_replace(
 	vm_value *result)
 {
 	struct dom_element *element;
+	const struct token_list_kind *kind;
 	struct vm_object *tokens;
 	struct vm_string *old_token;
 	struct vm_string *new_token;
@@ -1438,7 +1639,7 @@ token_list_replace(
 	int status;
 
 	/* The element, both words and the set. */
-	status = token_list_element(realm, this_value, &element);
+	status = token_list_element(realm, this_value, &element, &kind);
 	if (status != 0)
 		return status;
 	status = token_list_token(realm, js_argument(args, count, 0), &old_token);
@@ -1463,7 +1664,7 @@ token_list_replace(
 	}
 
 	/* Read the current set after both conversions can run user code. */
-	status = token_list_read(realm, element, &tokens);
+	status = token_list_read(realm, element, kind, &tokens);
 	if (status != 0) {
 		vm_heap_remove_root(realm->heap, &new_root);
 		vm_heap_remove_root(realm->heap, &old_root);
@@ -1500,7 +1701,7 @@ token_list_replace(
 	}
 
 	/* The attribute holds the set. */
-	status = token_list_write(realm, element, tokens);
+	status = token_list_write(realm, element, kind, tokens);
 	vm_heap_remove_root(realm->heap, &new_root);
 	vm_heap_remove_root(realm->heap, &old_root);
 	if (status != 0)
@@ -1652,10 +1853,11 @@ string_map_element(
 	vm_value this_value,
 	struct dom_element **element)
 {
+	const struct token_list_kind *kind;
 	int status;
 
 	/* The map keeps its element's object as a token list does. */
-	status = token_list_element(realm, this_value, element);
+	status = token_list_element(realm, this_value, element, &kind);
 	if (status != 0)
 		return status;
 

@@ -41,6 +41,7 @@ static const struct bind_attribute frame_attributes[] = {
 	{ "width", bind_iframe_width_get, bind_iframe_width_set },
 	{ "height", bind_iframe_height_get, bind_iframe_height_set },
 	{ "allow", bind_iframe_allow_get, bind_iframe_allow_set },
+	{ "sandbox", bind_sandbox_list_get, bind_sandbox_list_set },
 	{ NULL, NULL, NULL }
 };
 

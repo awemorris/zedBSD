@@ -214,12 +214,17 @@ const struct bind_interface bind_html_canvas_element_interface = {
 };
 
 /* The a and area elements have their own interfaces (their members, the hyperlink utilities, are made by the prelude). */
+static const struct bind_attribute anchor_attributes[] = {
+	{ "relList", bind_anchor_rel_list_get, bind_anchor_rel_list_set },
+	{ NULL, NULL, NULL }
+};
+
 const struct bind_interface bind_html_anchor_element_interface = {
-	"HTMLAnchorElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+	"HTMLAnchorElement", BIND_HTML_ELEMENT, 0, NULL, anchor_attributes, NULL, NULL
 };
 
 const struct bind_interface bind_html_area_element_interface = {
-	"HTMLAreaElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+	"HTMLAreaElement", BIND_HTML_ELEMENT, 0, NULL, anchor_attributes, NULL, NULL
 };
 
 /*
