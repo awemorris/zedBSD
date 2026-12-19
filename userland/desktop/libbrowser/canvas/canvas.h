@@ -27,6 +27,7 @@
 #define KEILAND_BROWSER_CANVAS_H
 
 #include "image/image.h"
+#include "text/text.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -43,16 +44,66 @@
 /* The longest side of a canvas, in pixels. */
 #define CANVAS_SIDE_MAX		16384
 
+/* How many font families a canvas font names, the longest name kept (in UTF-16 units) and the longest text of a font. */
+#define CANVAS_FAMILIES_MAX	8
+#define CANVAS_FAMILY_UNITS	64
+#define CANVAS_FONT_TEXT	320
+
+/* The values of textAlign, textBaseline and direction. */
+enum canvas_align {
+	CANVAS_ALIGN_START,
+	CANVAS_ALIGN_END,
+	CANVAS_ALIGN_LEFT,
+	CANVAS_ALIGN_RIGHT,
+	CANVAS_ALIGN_CENTER
+};
+
+enum canvas_baseline {
+	CANVAS_BASELINE_ALPHABETIC,
+	CANVAS_BASELINE_TOP,
+	CANVAS_BASELINE_HANGING,
+	CANVAS_BASELINE_MIDDLE,
+	CANVAS_BASELINE_IDEOGRAPHIC,
+	CANVAS_BASELINE_BOTTOM
+};
+
+enum canvas_direction {
+	CANVAS_DIRECTION_LTR,
+	CANVAS_DIRECTION_RTL,
+	CANVAS_DIRECTION_INHERIT
+};
+
+/*
+ * The font a context measures text with: its size in pixels, its weight
+ * and style, the family names (UTF-16, in order) and the text the font
+ * attribute reads as.  monospace is set when the last generic family
+ * named is monospace.
+ */
+struct canvas_font {
+	float size;
+	int weight;
+	int italic;
+	int monospace;
+	size_t family_count;
+	size_t family_length[CANVAS_FAMILIES_MAX];
+	uint16_t family[CANVAS_FAMILIES_MAX][CANVAS_FAMILY_UNITS];
+	char text[CANVAS_FONT_TEXT];
+};
+
 /* What a shape is painted with: a color (0xAARRGGBB, straight alpha). */
 struct canvas_paint {
 	uint32_t color;
 };
 
-/* The state the drawing operations read: how fills and strokes are painted. */
+/* The state the drawing operations read: how fills and strokes are painted, and how text is measured. */
 struct canvas_state {
 	struct canvas_paint fill;
 	struct canvas_paint stroke;
 	float line_width;
+	struct canvas_font font;
+	int align;
+	int baseline;
+	int direction;
 };
 
 /*
@@ -66,6 +117,8 @@ struct canvas_surface {
 	int width;
 	int height;
 	int opaque;
+	/* Cleared when something of another origin was drawn on the canvas: its pixels may then not be read out of the page. */
+	int origin_clean;
 	struct canvas_state state;
 };
 
@@ -82,5 +135,13 @@ void canvas_write(struct canvas_surface *surface, const uint8_t *rgba, int64_t i
 void canvas_fill_rect(struct canvas_surface *surface, double x, double y, double width, double height, int *note);
 void canvas_clear_rect(struct canvas_surface *surface, double x, double y, double width, double height, int *note);
 void canvas_stroke_rect(struct canvas_surface *surface, double x, double y, double width, double height, int *note);
+uint32_t canvas_composite_pixel(uint32_t destination, uint32_t color, unsigned coverage);
+
+/* A picture drawn onto the canvas (canvas-image.c). */
+void canvas_draw_image(struct canvas_surface *surface, const struct img_bitmap *source, double sx, double sy, double sw, double sh, double dx, double dy, double dw, double dh, int *note);
+
+/* Measuring text (canvas-text.c): the twelve numbers of a TextMetrics, in the order of its members. */
+#define CANVAS_METRICS 12
+int canvas_measure(const struct canvas_state *state, int rtl, struct text_system *system, const struct text_font *font, const uint32_t *code_points, size_t count, double metrics[CANVAS_METRICS]);
 
 #endif

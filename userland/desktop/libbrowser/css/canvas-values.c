@@ -8,12 +8,68 @@
 /*
  * The CSS values a canvas's 2D context reads from strings a script gives
  * it, parsed outside any style sheet: the color of fillStyle and
- * strokeStyle.
+ * strokeStyle, and the font of the font attribute.
  */
 
 #include "css/internal.h"
 
 #include <errno.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+/* A keyword of the font shorthand and what it stands for. */
+struct canvas_keyword {
+	const char *name;
+	int value;
+};
+
+/* The keywords of the font's size, in pixels at the default size of 16. */
+static const struct canvas_keyword canvas_font_sizes[] = {
+	{ "xx-small", 9 },
+	{ "x-small", 10 },
+	{ "small", 13 },
+	{ "medium", 16 },
+	{ "large", 18 },
+	{ "x-large", 24 },
+	{ "xx-large", 32 },
+	{ "xxx-large", 48 },
+	{ NULL, 0 }
+};
+
+/* The keywords before the size that set the weight (a number is one too). */
+static const struct canvas_keyword canvas_font_weights[] = {
+	{ "bold", 700 },
+	{ "bolder", 700 },
+	{ "lighter", 300 },
+	{ NULL, 0 }
+};
+
+/* The keywords before the size that set nothing a canvas uses. */
+static const char *const canvas_font_ignored[] = {
+	"normal", "small-caps", "ultra-condensed", "extra-condensed", "condensed", "semi-condensed", "semi-expanded", "expanded", "extra-expanded", "ultra-expanded", NULL
+};
+
+/* The unit of a dimension and how many pixels one of it is (the font-relative units are the caller's). */
+static const struct { const char *name; double pixels; } canvas_font_units[] = {
+	{ "px", 1.0 },
+	{ "pt", 4.0 / 3.0 },
+	{ "pc", 16.0 },
+	{ "in", 96.0 },
+	{ "cm", 96.0 / 2.54 },
+	{ "mm", 96.0 / 25.4 },
+	{ "q", 96.0 / 101.6 },
+	{ NULL, 0.0 }
+};
+
+static int canvas_text_is(const struct css_token *token, const char *name);
+static int canvas_token_is(const struct css_token *token, const char *name);
+static const struct canvas_keyword *canvas_keyword_find(const struct css_token *token, const struct canvas_keyword *table);
+static int canvas_font_size(const struct css_token *token, float relative, float root, float *size, int *keyword);
+static void canvas_font_family_add(struct css_canvas_font *font, const uint16_t *units, size_t length, int quoted, char *text, size_t *used);
+static void canvas_text_append(char *text, size_t *used, const char *more, size_t length);
+static int canvas_name_plain(const uint16_t *units, size_t length);
+static int canvas_name_is(const uint16_t *units, size_t length, const char *word);
 
 /*
  * Parses a color a script gave a canvas (a named color, transparent,
@@ -63,4 +119,458 @@ css_canvas_color(
 	/* Succeeded: the color. */
 	*color = parsed;
 	return 0;
+}
+
+/* Tells whether a token's text (an identifier, or a dimension's unit) spells a name, ASCII letters folded to lower case. */
+static int
+canvas_text_is(
+	const struct css_token *token,
+	const char *name)
+{
+	size_t index;
+	uint16_t unit;
+
+	/* Each unit against the name's character. */
+	for (index = 0; index < token->length; index++) {
+		unit = token->text[index];
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (uint16_t)(unit - 'A' + 'a');
+		if (name[index] == '\0' || unit != (uint16_t)(unsigned char)name[index])
+			return 0;
+	}
+	return name[token->length] == '\0';
+}
+
+/* Tells whether a token is an identifier that spells a name. */
+static int
+canvas_token_is(
+	const struct css_token *token,
+	const char *name)
+{
+	return token->type == CSS_TOKEN_IDENT && canvas_text_is(token, name);
+}
+
+/* Finds the entry of a keyword table an identifier token names, or NULL. */
+static const struct canvas_keyword *
+canvas_keyword_find(
+	const struct css_token *token,
+	const struct canvas_keyword *table)
+{
+	size_t index;
+
+	for (index = 0; table[index].name != NULL; index++) {
+		if (canvas_token_is(token, table[index].name))
+			return &table[index];
+	}
+	return NULL;
+}
+
+/*
+ * Reads a font size token: a length (em and ex of the relative size, rem
+ * of the root's), a percentage of the relative size, 0, or a keyword
+ * (*keyword is then set, since the monospace family scales the keyword
+ * sizes).  Returns EINVAL for anything else, and for a negative size.
+ */
+static int
+canvas_font_size(
+	const struct css_token *token,
+	float relative,
+	float root,
+	float *size,
+	int *keyword)
+{
+	const struct canvas_keyword *found;
+	size_t index;
+	double pixels;
+
+	/* A keyword, or the relative sizes. */
+	*keyword = 0;
+	if (token->type == CSS_TOKEN_IDENT) {
+		found = canvas_keyword_find(token, canvas_font_sizes);
+		if (found != NULL) {
+			*size = (float)found->value;
+			*keyword = 1;
+			return 0;
+		}
+		if (canvas_token_is(token, "smaller")) {
+			*size = relative / 1.2f;
+			return 0;
+		}
+		if (canvas_token_is(token, "larger")) {
+			*size = relative * 1.2f;
+			return 0;
+		}
+		return EINVAL;
+	}
+
+	/* A percentage of the relative size. */
+	if (token->type == CSS_TOKEN_PERCENTAGE) {
+		if (token->number < 0.0)
+			return EINVAL;
+		*size = (float)((double)relative * token->number / 100.0);
+		return 0;
+	}
+
+	/* A number is a size only as 0. */
+	if (token->type == CSS_TOKEN_NUMBER) {
+		if (token->number != 0.0)
+			return EINVAL;
+		*size = 0.0f;
+		return 0;
+	}
+	if (token->type != CSS_TOKEN_DIMENSION || token->number < 0.0 || !isfinite(token->number))
+		return EINVAL;
+
+	/* The units of the font itself. */
+	if (canvas_text_is(token, "em")) {
+		*size = (float)((double)relative * token->number);
+		return 0;
+	}
+	if (canvas_text_is(token, "ex")) {
+		*size = (float)((double)relative * token->number / 2.0);
+		return 0;
+	}
+	if (canvas_text_is(token, "rem")) {
+		*size = (float)((double)root * token->number);
+		return 0;
+	}
+
+	/* The absolute units. */
+	for (index = 0; canvas_font_units[index].name != NULL; index++) {
+		if (canvas_text_is(token, canvas_font_units[index].name)) {
+			pixels = canvas_font_units[index].pixels * token->number;
+			*size = (float)pixels;
+			return 0;
+		}
+	}
+	return EINVAL;
+}
+
+/*
+ * Parses what a script gave a canvas's font attribute, the font
+ * shorthand: [italic | oblique] [small-caps] [weight] [stretch] size
+ * [/ line-height] family[, family...], with white space allowed around it.
+ * The line height and the stretch a canvas does not use are read and
+ * dropped (small-caps is kept in the reading but not drawn with).  relative is what an em of the size stands for (the canvas's
+ * own font size), root what a rem stands for.
+ *
+ * Returns 0 with the font, or EINVAL for text that is not a font, or
+ * ENOMEM.
+ */
+int
+css_canvas_font(
+	const uint16_t *units,
+	size_t length,
+	float relative,
+	float root,
+	struct css_canvas_font *font)
+{
+	struct wb_arena arena;
+	struct css_token *tokens;
+	struct css_canvas_font made;
+	const struct canvas_keyword *weight;
+	const struct css_token *token;
+	size_t count;
+	size_t index;
+	size_t used;
+	size_t item;
+	size_t name_length;
+	uint16_t name[CSS_CANVAS_FAMILY_UNITS * 2U];
+	char prefix[48];
+	char families[CSS_CANVAS_FONT_TEXT];
+	char text[CSS_CANVAS_FONT_TEXT];
+	float size;
+	int keyword;
+	int quoted;
+	int pieces;
+	int ignored;
+	int small_caps;
+	int error;
+
+	/* The text as tokens, without the end that every list has. */
+	small_caps = 0;
+	wb_arena_init(&arena, 0);
+	error = css_tokenize(&arena, units, length, &tokens, &count);
+	if (error != 0) {
+		wb_arena_release(&arena);
+		return error;
+	}
+	if (count > 0 && tokens[count - 1U].type == CSS_TOKEN_EOF)
+		count--;
+
+	/* The words before the size: style, variant, weight and stretch, in any order. */
+	memset(&made, 0, sizeof(made));
+	made.weight = 400;
+	index = 0;
+	error = EINVAL;
+	for (;;) {
+		while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
+			index++;
+		if (index >= count)
+			goto done;
+		token = &tokens[index];
+		if (canvas_token_is(token, "italic") || canvas_token_is(token, "oblique")) {
+			made.italic = 1;
+			index++;
+			continue;
+		}
+		weight = canvas_keyword_find(token, canvas_font_weights);
+		if (weight != NULL) {
+			made.weight = weight->value;
+			index++;
+			continue;
+		}
+		if (token->type == CSS_TOKEN_NUMBER && token->number >= 1.0 && token->number <= 1000.0) {
+			made.weight = (int)(token->number + 0.5);
+			index++;
+			continue;
+		}
+		ignored = 0;
+		for (item = 0; canvas_font_ignored[item] != NULL; item++) {
+			if (canvas_token_is(token, canvas_font_ignored[item]))
+				ignored = 1;
+		}
+		if (canvas_token_is(token, "small-caps"))
+			small_caps = 1;
+		if (!ignored)
+			break;
+		index++;
+	}
+
+	/* The size, and a line height after a slash that is read past. */
+	if (canvas_font_size(&tokens[index], relative, root, &size, &keyword) != 0)
+		goto done;
+	index++;
+	while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
+		index++;
+	if (index < count && tokens[index].type == CSS_TOKEN_DELIM && tokens[index].delim == '/') {
+		index++;
+		while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
+			index++;
+		if (index >= count)
+			goto done;
+		if (tokens[index].type != CSS_TOKEN_NUMBER && tokens[index].type != CSS_TOKEN_DIMENSION && tokens[index].type != CSS_TOKEN_PERCENTAGE && !canvas_token_is(&tokens[index], "normal"))
+			goto done;
+		index++;
+		while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
+			index++;
+	}
+	if (index >= count)
+		goto done;
+
+	/* The reading's start: the style, the weight and the size; the families follow. */
+	used = 0;
+	prefix[0] = '\0';
+	if (made.italic)
+		strcat(prefix, "italic ");
+	if (small_caps)
+		strcat(prefix, "small-caps ");
+	if (made.weight == 700)
+		strcat(prefix, "bold ");
+	else if (made.weight != 400)
+		snprintf(prefix + strlen(prefix), sizeof(prefix) - strlen(prefix), "%d ", made.weight);
+	made.size = size;
+	families[0] = '\0';
+
+	/* The families: names between commas, each an identifier run or one string. */
+	pieces = 0;
+	name_length = 0;
+	quoted = 0;
+	for (;;) {
+		if (index >= count || tokens[index].type == CSS_TOKEN_COMMA) {
+			/* A name ends: it must have some. */
+			while (name_length > 0 && name[name_length - 1U] == ' ')
+				name_length--;
+			if (name_length == 0)
+				goto done;
+			canvas_font_family_add(&made, name, name_length, quoted, families, &used);
+			name_length = 0;
+			quoted = 0;
+			pieces = 0;
+			if (index >= count)
+				break;
+			index++;
+			continue;
+		}
+		token = &tokens[index];
+		if (token->type == CSS_TOKEN_STRING) {
+			/* A string stands alone between its commas. */
+			if (pieces != 0)
+				goto done;
+			quoted = 1;
+		} else if (token->type == CSS_TOKEN_IDENT) {
+			if (quoted)
+				goto done;
+			if (name_length != 0 && name_length < sizeof(name) / sizeof(name[0]))
+				name[name_length++] = ' ';
+		} else if (token->type != CSS_TOKEN_WHITESPACE) {
+			goto done;
+		}
+		if (token->type == CSS_TOKEN_STRING || token->type == CSS_TOKEN_IDENT) {
+			for (item = 0; item < token->length && name_length < sizeof(name) / sizeof(name[0]); item++)
+				name[name_length++] = token->text[item];
+			pieces++;
+		}
+		index++;
+	}
+
+	/* A keyword size follows the monospace family's smaller default. */
+	if (keyword && made.monospace)
+		made.size = made.size * 13.0f / 16.0f;
+
+	/* The font's reading: its prefix, its size and its families. */
+	if (made.size < 100000.0f && made.size == (float)(int)made.size)
+		snprintf(text, sizeof(text), "%s%dpx %s", prefix, (int)made.size, families);
+	else
+		snprintf(text, sizeof(text), "%s%gpx %s", prefix, (double)made.size, families);
+	memcpy(made.text, text, sizeof(made.text));
+	*font = made;
+	error = 0;
+
+done:
+	wb_arena_release(&arena);
+	return error;
+}
+
+/*
+ * Adds a family name to the font: its units (cut to the length that is
+ * kept) as a name to look for, and its reading to the text of the
+ * families (separated by ", ", quoted when it is not a plain identifier
+ * run).  A generic family sets whether the font is monospace; names past
+ * the most kept, or past the room of the text, are read but not kept.
+ */
+static void
+canvas_font_family_add(
+	struct css_canvas_font *font,
+	const uint16_t *units,
+	size_t length,
+	int quoted,
+	char *text,
+	size_t *used)
+{
+	char one[8];
+	size_t index;
+	size_t kept;
+	uint32_t code;
+	int plain;
+
+	/* A generic family decides the family the text is set in. */
+	if (canvas_name_is(units, length, "monospace"))
+		font->monospace = 1;
+	else if (canvas_name_is(units, length, "sans-serif") || canvas_name_is(units, length, "serif"))
+		font->monospace = 0;
+
+	/* The most that are kept. */
+	if (font->family_count >= CSS_CANVAS_FAMILIES)
+		return;
+	kept = length;
+	if (kept > CSS_CANVAS_FAMILY_UNITS)
+		kept = CSS_CANVAS_FAMILY_UNITS;
+	for (index = 0; index < kept; index++)
+		font->family[font->family_count][index] = units[index];
+	font->family_length[font->family_count] = kept;
+	font->family_count++;
+
+	/* The separator, and a name that is not a plain run (a space, a quote, a name a generic family has) between quotes. */
+	if (*used != 0U)
+		canvas_text_append(text, used, ", ", 2U);
+	plain = canvas_name_plain(units, length);
+	if (quoted && (canvas_name_is(units, length, "serif") || canvas_name_is(units, length, "sans-serif") || canvas_name_is(units, length, "monospace") ||
+	    canvas_name_is(units, length, "cursive") || canvas_name_is(units, length, "fantasy") || canvas_name_is(units, length, "system-ui")))
+		plain = 0;
+	if (!plain)
+		canvas_text_append(text, used, "\"", 1U);
+	for (index = 0; index < length; index++) {
+		code = units[index];
+		if (code >= 0xd800U && code < 0xdc00U && index + 1U < length && units[index + 1U] >= 0xdc00U && units[index + 1U] < 0xe000U) {
+			code = 0x10000U + ((code - 0xd800U) << 10) + (units[index + 1U] - 0xdc00U);
+			index++;
+		}
+		if (code == '"' || code == '\\') {
+			one[0] = '\\';
+			one[1] = (char)code;
+			canvas_text_append(text, used, one, 2U);
+		} else if (code < 0x80U) {
+			one[0] = (char)code;
+			canvas_text_append(text, used, one, 1U);
+		} else if (code < 0x800U) {
+			one[0] = (char)(0xc0U | (code >> 6));
+			one[1] = (char)(0x80U | (code & 0x3fU));
+			canvas_text_append(text, used, one, 2U);
+		} else if (code < 0x10000U) {
+			one[0] = (char)(0xe0U | (code >> 12));
+			one[1] = (char)(0x80U | ((code >> 6) & 0x3fU));
+			one[2] = (char)(0x80U | (code & 0x3fU));
+			canvas_text_append(text, used, one, 3U);
+		} else {
+			one[0] = (char)(0xf0U | (code >> 18));
+			one[1] = (char)(0x80U | ((code >> 12) & 0x3fU));
+			one[2] = (char)(0x80U | ((code >> 6) & 0x3fU));
+			one[3] = (char)(0x80U | (code & 0x3fU));
+			canvas_text_append(text, used, one, 4U);
+		}
+	}
+	if (!plain)
+		canvas_text_append(text, used, "\"", 1U);
+}
+
+/* Appends to the families' text while it has room (it keeps its end NUL). */
+static void
+canvas_text_append(
+	char *text,
+	size_t *used,
+	const char *more,
+	size_t length)
+{
+	/* What does not fit is dropped whole. */
+	if (*used + length + 1U > CSS_CANVAS_FONT_TEXT - 64U)
+		return;
+	memcpy(text + *used, more, length);
+	*used += length;
+	text[*used] = '\0';
+}
+
+/* Tells whether a family name is a run of letters, digits, hyphens and underscores (or non-ASCII) that does not start with a digit or a hyphen and a digit: a CSS identifier. */
+static int
+canvas_name_plain(
+	const uint16_t *units,
+	size_t length)
+{
+	size_t index;
+	uint16_t unit;
+
+	/* An identifier does not start with a digit, nor with a hyphen and a digit. */
+	if (length == 0U)
+		return 0;
+	if (units[0] >= '0' && units[0] <= '9')
+		return 0;
+	if (units[0] == '-' && (length == 1U || (units[1] >= '0' && units[1] <= '9') || units[1] == '-'))
+		return 0;
+
+	/* Every unit a name character (a space between words is not one). */
+	for (index = 0; index < length; index++) {
+		unit = units[index];
+		if (unit >= 0x80U)
+			continue;
+		if ((unit >= 'a' && unit <= 'z') || (unit >= 'A' && unit <= 'Z') || (unit >= '0' && unit <= '9') || unit == '-' || unit == '_')
+			continue;
+		return 0;
+	}
+	return 1;
+}
+
+/* Tells whether a family name spells an ASCII word exactly. */
+static int
+canvas_name_is(
+	const uint16_t *units,
+	size_t length,
+	const char *word)
+{
+	size_t index;
+
+	for (index = 0; index < length; index++) {
+		if (word[index] == '\0' || units[index] != (uint16_t)(unsigned char)word[index])
+			return 0;
+	}
+	return word[length] == '\0';
 }

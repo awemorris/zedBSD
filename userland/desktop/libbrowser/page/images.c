@@ -23,6 +23,7 @@
 #include "page/page.h"
 #include "net/net.h"
 
+#include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -48,6 +49,13 @@ struct page_image {
 	char *location;
 	struct img_bitmap bitmap;
 	int failed;
+	/*
+	 * Where the picture came from against the page: of the page's own origin (or inline, as a data: URL), and whether its
+	 * response let the page's origin read it (Access-Control-Allow-Origin) without and with credentials.
+	 */
+	int same_origin;
+	int cors_anonymous;
+	int cors_credentials;
 	struct page *page;
 	struct net_request *request;
 	/* A vector picture's markup, kept to draw it again at the size it is shown at, and those drawings. */
@@ -68,7 +76,12 @@ static int images_source(struct page *page, const struct dom_element *element, c
 static struct page_image *images_find(const struct page *page, const char *location);
 static int images_load(struct page *page, const struct dom_element *element, const struct vm_string *src);
 static const struct img_bitmap *images_svg(struct page *page, const struct dom_element *element);
-static int images_fetch(struct page *page, const char *location, struct page_image **loaded);
+static int images_fetch(struct page *page, const char *location, int cors, struct page_image **loaded);
+static void images_origin_record(struct page *page, struct page_image *image, const char *final_url, const char *headers, size_t headers_length);
+static int images_origin_text(const char *url, int *web, struct wb_buffer *origin);
+static const char *images_header_value(const char *headers, size_t length, const char *name, size_t *value_length);
+static int images_clean(const struct page_image *image, const struct dom_element *element);
+static struct page_image *images_of_element(struct page *page, const struct dom_element *element);
 static int images_defer(struct page *page, const char *location);
 static void images_arrived(void *context, struct net_request *request);
 static int images_decode(struct page *page, struct page_image *image, const unsigned char *bytes, size_t length);
@@ -105,7 +118,7 @@ page_images_fetch_deferred(
 	/* Each location, fetched when it is still new (a failure stays in its entry, or leaves it to the next layout). */
 	for (index = 0; index < page->images_deferred.count; index++) {
 		location = wb_vector_at(&page->images_deferred, index);
-		(void)images_fetch(page, *location, &image);
+		(void)images_fetch(page, *location, 0, &image);
 		free(*location);
 	}
 
@@ -234,7 +247,7 @@ page_image_by_url(
 	}
 
 	/* The image of that location, loaded now when it is new. */
-	error = images_fetch(page, wb_buffer_string(&location), &image);
+	error = images_fetch(page, wb_buffer_string(&location), 0, &image);
 	wb_buffer_release(&location);
 	if (error != 0 || image->failed || image->request != NULL)
 		return NULL;
@@ -421,7 +434,7 @@ images_load(
 	}
 
 	/* The location's image, fetched when it is new. */
-	error = images_fetch(page, wb_buffer_string(&location), &known);
+	error = images_fetch(page, wb_buffer_string(&location), dom_attribute_ascii(element, "crossorigin") != NULL, &known);
 	wb_buffer_release(&location);
 	if (error != 0)
 		return error;
@@ -438,11 +451,19 @@ static int
 images_fetch(
 	struct page *page,
 	const char *location,
+	int cors,
 	struct page_image **loaded)
 {
 	struct page_image *image;
 	struct page_image *known;
 	struct wb_buffer bytes;
+	struct wb_buffer final;
+	struct wb_buffer origin;
+	struct net_response response;
+	struct net_send send;
+	const struct net_send *with;
+	char header[320];
+	int web;
 	int borrower;
 	int remote;
 	int error;
@@ -478,19 +499,49 @@ images_fetch(
 
 	/* An http or https image with a loader is fetched without blocking; it waits in the table meanwhile. */
 	image->page = page;
+	/* An image asked for with a crossorigin attribute tells its server which origin asks, so that it may say whether the image may be read. */
+	with = NULL;
+	if (cors && remote && page->base != NULL) {
+		wb_buffer_init(&origin);
+		web = 0;
+		if (images_origin_text(page->base, &web, &origin) == 0 && web) {
+			snprintf(header, sizeof(header), "Origin: %s\r\n", wb_buffer_string(&origin));
+			memset(&send, 0, sizeof(send));
+			send.headers = header;
+			with = &send;
+		}
+		wb_buffer_release(&origin);
+	}
 	if (page->loader != NULL && remote) {
-		error = net_loader_client_send(page_client(page), image->location, NET_FETCH_IMAGE, NULL, images_arrived, image, &image->request);
+		error = net_loader_client_send(page_client(page), image->location, NET_FETCH_IMAGE, with, images_arrived, image, &image->request);
+		if (error != 0)
+			image->failed = 1;
+	} else if (remote) {
+		/* An http or https image of a page without a loader is read at once; its response says whether the page's origin may read it. */
+		net_response_init(&response);
+		net_http_set_kind(NET_FETCH_IMAGE);
+		error = net_http_fetch_send(page_cookies(page), image->location, with, &response);
+		net_http_set_kind(NET_FETCH_DOCUMENT);
+		if (error == 0 && (response.status < 200 || response.status > 299))
+			error = EINVAL;
+		if (error == 0)
+			error = images_decode(page, image, response.body.data, response.body.length);
+		if (error == 0)
+			images_origin_record(page, image, response.url.length != 0 ? wb_buffer_string(&response.url) : image->location, (const char *)response.headers.data, response.headers.length);
+		net_response_release(&response);
 		if (error != 0)
 			image->failed = 1;
 	} else {
 		/* The bytes, then the decoding; either failing marks the image failed. */
 		wb_buffer_init(&bytes);
-		net_http_set_kind(NET_FETCH_IMAGE);
-		error = page_fetch(page_cookies(page), page->base, image->location, &bytes, NULL);
-		net_http_set_kind(NET_FETCH_DOCUMENT);
+		wb_buffer_init(&final);
+		error = page_fetch(page_cookies(page), page->base, image->location, &bytes, &final);
 		if (error == 0)
 			error = images_decode(page, image, bytes.data, bytes.length);
+		if (error == 0)
+			images_origin_record(page, image, final.length != 0 ? wb_buffer_string(&final) : image->location, NULL, 0);
 		wb_buffer_release(&bytes);
+		wb_buffer_release(&final);
 		if (error != 0)
 			image->failed = 1;
 	}
@@ -683,6 +734,8 @@ images_arrived(
 		error = EINVAL;
 	if (error == 0)
 		error = images_decode(image->page, image, response->body.data, response->body.length);
+	if (error == 0)
+		images_origin_record(image->page, image, response->url.length != 0 ? wb_buffer_string(&response->url) : image->location, (const char *)response->headers.data, response->headers.length);
 	if (error != 0)
 		image->failed = 1;
 
@@ -809,7 +862,7 @@ page_image_host(
 	}
 
 	/* Its image, fetched when it is new. */
-	error = images_fetch(page, wb_buffer_string(&location), &image);
+	error = images_fetch(page, wb_buffer_string(&location), dom_attribute_ascii(element, "crossorigin") != NULL, &image);
 	if (error == 0 && (restart || !element->image_watched))
 		error = images_watch(page, element, wb_buffer_string(&location));
 	wb_buffer_release(&location);
@@ -1015,4 +1068,265 @@ images_unwatch(
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&watch->element);
 	free(watch->location);
 	free(watch);
+}
+
+/*
+ * Writes an origin's text ("scheme://host:port", as the URL interface
+ * gives it) for a URL; *web says whether the URL is an http or https one.
+ * A URL that has no origin to speak of (data:, file:) writes its scheme.
+ */
+static int
+images_origin_text(
+	const char *url,
+	int *web,
+	struct wb_buffer *origin)
+{
+	struct net_url parsed;
+	int error;
+
+	/* The URL, parsed. */
+	*web = 0;
+	memset(&parsed, 0, sizeof(parsed));
+	error = net_url_parse(url, strlen(url), NULL, &parsed);
+	if (error != 0)
+		return error;
+
+	/* A web URL has an origin; any other, only its scheme. */
+	*web = net_http_is_web(parsed.scheme);
+	if (*web)
+		error = net_url_component(&parsed, NET_URL_ORIGIN, origin);
+	else
+		error = wb_buffer_append_string(origin, parsed.scheme);
+	net_url_release(&parsed);
+	return error;
+}
+
+/*
+ * Finds a header's value in the lines of a response's headers ("Name:
+ * value", each ending in a line feed), the name matched without regard
+ * to case and the value stripped of white space around it; NULL when the
+ * response has no such header.
+ */
+static const char *
+images_header_value(
+	const char *headers,
+	size_t length,
+	const char *name,
+	size_t *value_length)
+{
+	const char *line;
+	const char *end;
+	const char *value;
+	size_t name_length;
+	size_t index;
+	size_t span;
+	int same;
+
+	/* Each line. */
+	name_length = strlen(name);
+	line = headers;
+	while (line != NULL && (size_t)(line - headers) < length) {
+		end = memchr(line, '\n', length - (size_t)(line - headers));
+		span = end != NULL ? (size_t)(end - line) : length - (size_t)(line - headers);
+		if (span > name_length && line[name_length] == ':') {
+			same = 1;
+			for (index = 0; index < name_length; index++) {
+				if (tolower((unsigned char)line[index]) != tolower((unsigned char)name[index]))
+					same = 0;
+			}
+			if (same) {
+				value = line + name_length + 1U;
+				span -= name_length + 1U;
+				while (span > 0 && (*value == ' ' || *value == '\t')) {
+					value++;
+					span--;
+				}
+				while (span > 0 && (value[span - 1U] == ' ' || value[span - 1U] == '\t' || value[span - 1U] == '\r'))
+					span--;
+				*value_length = span;
+				return value;
+			}
+		}
+		line = end != NULL ? end + 1 : NULL;
+	}
+	return NULL;
+}
+
+/*
+ * Notes where a picture came from (the URL it ended at after redirects)
+ * against the page's origin, and what its response said of letting that
+ * origin read it: what a canvas needs to know whether drawing the picture
+ * keeps the canvas's pixels readable.  A picture whose origin cannot be
+ * told is of another one.
+ */
+static void
+images_origin_record(
+	struct page *page,
+	struct page_image *image,
+	const char *final_url,
+	const char *headers,
+	size_t headers_length)
+{
+	struct wb_buffer target;
+	struct wb_buffer owner;
+	const char *value;
+	size_t value_length;
+	int target_web;
+	int owner_web;
+	int same;
+
+	/* Nothing is known until it is told. */
+	image->same_origin = 0;
+	image->cors_anonymous = 0;
+	image->cors_credentials = 0;
+
+	/* A data: URL's bytes are the page's own, and so are those of an object URL the page made. */
+	if (strncmp(final_url, "data:", 5U) == 0 || strncmp(final_url, "blob:", 5U) == 0) {
+		image->same_origin = 1;
+		return;
+	}
+	if (page->base == NULL)
+		return;
+	wb_buffer_init(&target);
+	wb_buffer_init(&owner);
+	target_web = 0;
+	owner_web = 0;
+	if (images_origin_text(final_url, &target_web, &target) != 0 || images_origin_text(page->base, &owner_web, &owner) != 0)
+		goto done;
+
+	/* A local file of a local page is the profile the page's frames have; the same web origin is the page's. */
+	same = strcmp(wb_buffer_string(&target), wb_buffer_string(&owner)) == 0;
+	if ((same && !target_web && strcmp(wb_buffer_string(&target), "file") == 0) || (same && target_web && owner_web)) {
+		image->same_origin = 1;
+		goto done;
+	}
+
+	/* Another origin's picture says in its response whether the page's origin may read it. */
+	if (headers == NULL || !target_web)
+		goto done;
+	value = images_header_value(headers, headers_length, "Access-Control-Allow-Origin", &value_length);
+	if (value == NULL)
+		goto done;
+	if (value_length == 1U && value[0] == '*') {
+		image->cors_anonymous = 1;
+		goto done;
+	}
+	if (value_length == owner.length && memcmp(value, owner.data, value_length) == 0) {
+		image->cors_anonymous = 1;
+		value = images_header_value(headers, headers_length, "Access-Control-Allow-Credentials", &value_length);
+		if (value != NULL && value_length == 4U && memcmp(value, "true", 4U) == 0)
+			image->cors_credentials = 1;
+	}
+
+done:
+	wb_buffer_release(&target);
+	wb_buffer_release(&owner);
+}
+
+/*
+ * Tells whether a picture an element shows may be drawn on a canvas
+ * without making the canvas unreadable: it is of the page's origin, or
+ * the element asked for it with the crossorigin attribute and the server
+ * allowed it.
+ */
+static int
+images_clean(
+	const struct page_image *image,
+	const struct dom_element *element)
+{
+	const struct vm_string *mode;
+
+	/* The page's own picture. */
+	if (image->same_origin)
+		return 1;
+
+	/* Another's, read by the element's CORS mode: credentials need a server that allows them. */
+	mode = dom_attribute_ascii(element, "crossorigin");
+	if (mode == NULL)
+		return 0;
+	if (vm_string_equal_ascii(mode, "use-credentials"))
+		return image->cors_credentials;
+	return image->cors_anonymous;
+}
+
+/* Finds the table's image an <img> element shows, or NULL. */
+static struct page_image *
+images_of_element(
+	struct page *page,
+	const struct dom_element *element)
+{
+	struct vm_string *src;
+	struct wb_buffer location;
+	struct page_image *image;
+	int found;
+	int error;
+
+	/* The source's location, and what the table has for it. */
+	src = vm_atom_from_ascii(page->heap, "src");
+	if (src == NULL)
+		return NULL;
+	wb_buffer_init(&location);
+	error = images_source(page, element, src, &location, &found);
+	if (error != 0 || !found) {
+		wb_buffer_release(&location);
+		return NULL;
+	}
+	image = images_find(page, wb_buffer_string(&location));
+	wb_buffer_release(&location);
+	return image;
+}
+
+/*
+ * Gives a canvas the picture of an <img> to draw (bind_host.element_bitmap;
+ * its context is the page), starting the load of its source when it has
+ * not started.  NULL when the image is not loaded yet or has no source;
+ * *flags says when it failed to load (BIND_PICTURE_BROKEN) and when it is
+ * of another origin (BIND_PICTURE_TAINTED).
+ */
+const struct img_bitmap *
+page_element_bitmap(
+	void *context,
+	struct dom_element *element,
+	unsigned *flags)
+{
+	struct page *page;
+	struct page_image *image;
+	struct bind_image state;
+	int error;
+
+	/* Only an <img> of this page's document has a picture here. */
+	page = context;
+	*flags = 0;
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG)
+		return NULL;
+	error = page_image_host(page, element, 0, &state);
+	if (error != 0)
+		return NULL;
+
+	/* Not there yet, or never to be. */
+	if (state.state == BIND_IMAGE_BROKEN) {
+		*flags |= BIND_PICTURE_BROKEN;
+		return NULL;
+	}
+	if (state.state != BIND_IMAGE_LOADED)
+		return NULL;
+
+	/* The decoded picture, and where it came from. */
+	image = images_of_element(page, element);
+	if (image == NULL || image->failed || image->request != NULL)
+		return NULL;
+	if (!images_clean(image, element))
+		*flags |= BIND_PICTURE_TAINTED;
+	return &image->bitmap;
+}
+
+/* Gives the fonts a canvas measures its text with (bind_host.text_system; its context is the page). */
+struct text_system *
+page_text_system(
+	void *context)
+{
+	struct page *page;
+
+	page = context;
+	return &page->text;
 }

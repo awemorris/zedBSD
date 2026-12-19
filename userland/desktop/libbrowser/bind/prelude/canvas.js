@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 
-  // ---- Canvas: width and height reflect the attributes (300 by 150 when absent or not a number); setting one starts the 2D context again
+  // ---- Canvas: width and height reflect the attributes (300 by 150 when absent or not a number); setting one starts the 2D context again; toDataURL and toBlob give the picture as a PNG
   if (typeof g.HTMLCanvasElement === 'function') (function () {
     var P = g.HTMLCanvasElement.prototype;
     [['width', 300], ['height', 150]].forEach(function (d) {
@@ -19,6 +19,37 @@
         },
         configurable: true, enumerable: true
       });
+    });
+    var exports = {
+      toDataURL: function toDataURL(type, quality) {
+        // Only PNG is made: any other type is PNG too. A canvas with no area, or none that can have pixels, gives the empty data URL.
+        var url = native.canvasEncode(this, 0);
+        return url === undefined ? 'data:,' : url;
+      },
+      toBlob: function toBlob(callback, type, quality) {
+        if (arguments.length < 1) throw new TypeError("Failed to execute 'toBlob' on 'HTMLCanvasElement': 1 argument required, but only 0 present.");
+        if (typeof callback !== 'function') throw new TypeError("Failed to execute 'toBlob' on 'HTMLCanvasElement': The callback provided as parameter 1 is not a function.");
+        // The picture is taken now; the callback comes in a task of its own, with a Blob (null when there was no picture).
+        var buffer = native.canvasEncode(this, 1);
+        g.setTimeout(function () {
+          callback(buffer === undefined ? null : new g.Blob([new Uint8Array(buffer)], { type: 'image/png' }));
+        }, 0);
+      }
+    };
+    Object.keys(exports).forEach(function (name) {
+      Object.defineProperty(P, name, { value: exports[name], writable: true, configurable: true, enumerable: true });
+    });
+  })();
+  // ---- Image: crossOrigin reflects the crossorigin attribute (a picture asked for with it may be read back from a canvas when its server allows)
+  if (typeof g.HTMLImageElement === 'function' && !('crossOrigin' in g.HTMLImageElement.prototype)) (function () {
+    Object.defineProperty(g.HTMLImageElement.prototype, 'crossOrigin', {
+      get: function () {
+        var value = this.getAttribute('crossorigin');
+        if (value === null) return null;
+        return value.toLowerCase() === 'use-credentials' ? 'use-credentials' : 'anonymous';
+      },
+      set: function (value) { if (value === null) this.removeAttribute('crossorigin'); else this.setAttribute('crossorigin', String(value)); },
+      configurable: true, enumerable: true
     });
   })();
   // ---- ImageData and the 2D context's pixel operations (getImageData, putImageData, createImageData, getContextAttributes)
@@ -105,15 +136,40 @@
     tag(ImageData, 'ImageData');
     if (!g.ImageData) def(g, 'ImageData', ImageData);
 
+    // A TextMetrics: twelve read-only numbers a context's measureText measured; a script cannot make one.
+    var metricsState = new WeakMap();
+    var metricsToken = {};
+    var METRIC_NAMES = ['width', 'actualBoundingBoxLeft', 'actualBoundingBoxRight', 'fontBoundingBoxAscent', 'fontBoundingBoxDescent', 'actualBoundingBoxAscent', 'actualBoundingBoxDescent', 'emHeightAscent', 'emHeightDescent', 'hangingBaseline', 'alphabeticBaseline', 'ideographicBaseline'];
+    class TextMetrics {
+      constructor(token, numbers) {
+        if (token !== metricsToken) throw new TypeError('Illegal constructor');
+        metricsState.set(this, numbers);
+      }
+    }
+    METRIC_NAMES.forEach(function (name, index) {
+      Object.defineProperty(TextMetrics.prototype, name, {
+        get: function () {
+          var numbers = metricsState.get(this);
+          if (numbers === undefined) illegal();
+          return numbers[index];
+        },
+        configurable: true, enumerable: true
+      });
+    });
+    tag(TextMetrics, 'TextMetrics');
+    if (!g.TextMetrics) def(g, 'TextMetrics', TextMetrics);
+
     var O = 'CanvasRenderingContext2D';
     var methods = {
       getImageData(sx, sy, sw, sh, settings = undefined) {
         var m = 'getImageData', data;
-        native.canvasAttributes(this);
+        var bits = native.canvasAttributes(this);
         if (arguments.length < 4) throw new TypeError("Failed to execute 'getImageData' on '" + O + "': 4 arguments required, but only " + arguments.length + " present.");
         sx = toLong(sx, O, m, 1); sy = toLong(sy, O, m, 2); sw = toLong(sw, O, m, 3); sh = toLong(sh, O, m, 4);
         settingsSpace(settings, O, m);
         if (sw === 0 || sh === 0) throw canvasDOM("Failed to execute 'getImageData' on '" + O + "': The source width or height is 0.", 'IndexSizeError');
+        // A canvas something of another origin was drawn on may not be read.
+        if ((bits & 4) !== 0) throw canvasDOM("Failed to execute 'getImageData' on '" + O + "': The canvas has been tainted by cross-origin data.", 'SecurityError');
         if (sw < 0) { sx += sw; sw = -sw; }
         if (sh < 0) { sy += sh; sh = -sh; }
         data = pixelArray(sw, sh, O, m);
@@ -152,6 +208,13 @@
         settingsSpace(third, O, m);
         if (sw === 0 || sh === 0) throw canvasDOM("Failed to execute 'createImageData' on '" + O + "': The source width or height is 0.", 'IndexSizeError');
         return new ImageData(Math.abs(sw), Math.abs(sh));
+      },
+      measureText(text) {
+        var numbers = new Float64Array(12), out = new Array(12), i;
+        if (arguments.length < 1) throw new TypeError("Failed to execute 'measureText' on '" + O + "': 1 argument required, but only 0 present.");
+        native.canvasMeasure(this, text, numbers);
+        for (i = 0; i < 12; i++) out[i] = numbers[i];
+        return new TextMetrics(metricsToken, out);
       },
       getContextAttributes() {
         var bits = native.canvasAttributes(this);

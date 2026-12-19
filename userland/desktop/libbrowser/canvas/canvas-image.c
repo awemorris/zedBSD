@@ -1,0 +1,328 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The canvas's drawImage: a rectangle of a picture (an image, or another
+ * canvas) drawn into a rectangle of the surface, scaled and smoothed by
+ * bilinear sampling.
+ *
+ * Each pixel of the destination rectangle takes the picture's color at the
+ * point its center (cut to the rectangle) maps back to, the four nearest
+ * pixels of the picture weighted by their alpha so that a transparent
+ * pixel has no color to give.  The picture's pixels the source rectangle
+ * does not reach are never read: the sampling is held inside it.  The
+ * pixel is painted over the canvas's with the exact area of the
+ * destination rectangle it covers, as a rectangle fill is.
+ */
+
+#include "canvas/canvas.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Where a source rectangle's pixels are: row by row from pixels, whose first is the picture's pixel (left, top). */
+struct canvas_samples {
+	const uint32_t *pixels;
+	size_t stride;
+	int left;
+	int top;
+	int right;
+	int bottom;
+};
+
+static uint32_t canvas_sample(const struct canvas_samples *samples, double x, double y);
+static double canvas_overlap_span(double low, double high, int pixel);
+
+/*
+ * Draws the rectangle (sx, sy, sw, sh) of a picture into the rectangle
+ * (dx, dy, dw, dh) of the surface.  A negative width or height names the
+ * same rectangle as its positive one.  A rectangle with no area, or a
+ * value that is not a number, draws nothing; the part of the source
+ * outside the picture is cut away together with the proportional part of
+ * the destination.
+ */
+void
+canvas_draw_image(
+	struct canvas_surface *surface,
+	const struct img_bitmap *source,
+	double sx,
+	double sy,
+	double sw,
+	double sh,
+	double dx,
+	double dy,
+	double dw,
+	double dh,
+	int *note)
+{
+	struct canvas_samples samples;
+	uint32_t *copy;
+	uint32_t *pixels;
+	double scale_x;
+	double scale_y;
+	double source_low_x;
+	double source_high_x;
+	double source_low_y;
+	double source_high_y;
+	double left;
+	double right;
+	double top;
+	double bottom;
+	double cover_x;
+	double cover_y;
+	double center_x;
+	double center_y;
+	double u;
+	double v;
+	double span_low;
+	double span_high;
+	unsigned level;
+	uint32_t color;
+	int first_row;
+	int last_row;
+	int first_column;
+	int last_column;
+	int row;
+	int column;
+	int index;
+	int error;
+
+	/* A rectangle with no area or no number, or a picture without pixels, draws nothing. */
+	*note = CANVAS_NOTE_NONE;
+	if (source->pixels == NULL || source->width <= 0 || source->height <= 0)
+		return;
+	if (!isfinite(sx) || !isfinite(sy) || !isfinite(sw) || !isfinite(sh) || !isfinite(dx) || !isfinite(dy) || !isfinite(dw) || !isfinite(dh))
+		return;
+	if (sw == 0.0 || sh == 0.0 || dw == 0.0 || dh == 0.0)
+		return;
+
+	/* A negative width or height is the same rectangle (the picture is not mirrored by it). */
+	if (sw < 0.0) {
+		sx += sw;
+		sw = -sw;
+	}
+	if (sh < 0.0) {
+		sy += sh;
+		sh = -sh;
+	}
+	if (dw < 0.0) {
+		dx += dw;
+		dw = -dw;
+	}
+	if (dh < 0.0) {
+		dy += dh;
+		dh = -dh;
+	}
+
+	/* How a point of the source maps to the destination: d = origin + (s - source origin) * scale. */
+	scale_x = dw / sw;
+	scale_y = dh / sh;
+
+	/* The source rectangle cut to the picture. */
+	source_low_x = sx;
+	source_high_x = sx + sw;
+	source_low_y = sy;
+	source_high_y = sy + sh;
+	if (source_low_x < 0.0)
+		source_low_x = 0.0;
+	if (source_low_y < 0.0)
+		source_low_y = 0.0;
+	if (source_high_x > (double)source->width)
+		source_high_x = (double)source->width;
+	if (source_high_y > (double)source->height)
+		source_high_y = (double)source->height;
+	if (source_high_x <= source_low_x || source_high_y <= source_low_y)
+		return;
+
+	/* The destination of that part, as a rectangle. */
+	left = dx + (source_low_x - sx) * scale_x;
+	right = dx + (source_high_x - sx) * scale_x;
+	top = dy + (source_low_y - sy) * scale_y;
+	bottom = dy + (source_high_y - sy) * scale_y;
+
+	/* Only what lies on the canvas is drawn. */
+	if (left < 0.0)
+		first_column = 0;
+	else
+		first_column = (int)floor(left);
+	if (top < 0.0)
+		first_row = 0;
+	else
+		first_row = (int)floor(top);
+	if (right >= (double)surface->width)
+		last_column = surface->width;
+	else
+		last_column = (int)ceil(right);
+	if (bottom >= (double)surface->height)
+		last_row = surface->height;
+	else
+		last_row = (int)ceil(bottom);
+	if (last_column <= first_column || last_row <= first_row || right <= left || bottom <= top)
+		return;
+	if (right <= 0.0 || bottom <= 0.0 || left >= (double)surface->width || top >= (double)surface->height)
+		return;
+
+	/* The pixels the sampling may read: those of the source rectangle (a pixel the rectangle only touches is in it). */
+	samples.left = (int)floor(source_low_x);
+	samples.top = (int)floor(source_low_y);
+	samples.right = (int)ceil(source_high_x);
+	samples.bottom = (int)ceil(source_high_y);
+	samples.stride = (size_t)source->width;
+	samples.pixels = source->pixels;
+
+	/* A picture that is the canvas's own pixels is copied (the drawing changes them, and a frame's hold may be swapped). */
+	copy = NULL;
+	if (source->pixels == surface->bitmap.pixels) {
+		samples.stride = (size_t)(samples.right - samples.left);
+		copy = malloc(samples.stride * (size_t)(samples.bottom - samples.top) * sizeof(*copy));
+		if (copy == NULL)
+			return;
+		for (index = samples.top; index < samples.bottom; index++)
+			memcpy(copy + (size_t)(index - samples.top) * samples.stride, source->pixels + (size_t)index * (size_t)source->width + (size_t)samples.left, samples.stride * sizeof(*copy));
+		samples.pixels = copy;
+	} else {
+		samples.pixels = source->pixels + (size_t)samples.top * (size_t)source->width + (size_t)samples.left;
+	}
+
+	/* The pixels, the canvas's own. */
+	error = canvas_touch(surface, note);
+	if (error != 0) {
+		*note = CANVAS_NOTE_NONE;
+		free(copy);
+		return;
+	}
+
+	/* Each pixel of the destination the picture reaches. */
+	for (row = first_row; row < last_row; row++) {
+		cover_y = canvas_overlap_span(top, bottom, row);
+		if (cover_y <= 0.0)
+			continue;
+		span_low = top > (double)row ? top : (double)row;
+		span_high = bottom < (double)row + 1.0 ? bottom : (double)row + 1.0;
+		center_y = (span_low + span_high) / 2.0;
+		v = sy + (center_y - dy) / scale_y;
+		pixels = surface->bitmap.pixels + (size_t)row * (size_t)surface->bitmap.width;
+		for (column = first_column; column < last_column; column++) {
+			cover_x = canvas_overlap_span(left, right, column);
+			if (cover_x <= 0.0)
+				continue;
+			level = (unsigned)(cover_x * cover_y * 255.0 + 0.5);
+			if (level == 0U)
+				continue;
+			if (level > 255U)
+				level = 255U;
+			span_low = left > (double)column ? left : (double)column;
+			span_high = right < (double)column + 1.0 ? right : (double)column + 1.0;
+			center_x = (span_low + span_high) / 2.0;
+			u = sx + (center_x - dx) / scale_x;
+			color = canvas_sample(&samples, u, v);
+			if ((color >> 24) == 0U)
+				continue;
+			pixels[column] = canvas_composite_pixel(pixels[column], color, level);
+		}
+	}
+	free(copy);
+}
+
+/*
+ * Reads the picture's color at a point (in the picture's pixels, the
+ * pixel (i, j) covering i to i + 1 and j to j + 1): the four pixels around
+ * it by the weights of the point's distances, each weighted again by its
+ * alpha.  The pixels are those of the samples, the edge ones standing for
+ * what lies beyond them.
+ */
+static uint32_t
+canvas_sample(
+	const struct canvas_samples *samples,
+	double x,
+	double y)
+{
+	double fx;
+	double fy;
+	double tx;
+	double ty;
+	double weight;
+	double alpha;
+	double red;
+	double green;
+	double blue;
+	double total;
+	uint32_t pixel;
+	int x0;
+	int y0;
+	int px;
+	int py;
+	int corner;
+
+	/* The pixel centers are the half points: the point is between the pixels x0 and x0 + 1. */
+	fx = x - 0.5;
+	fy = y - 0.5;
+	x0 = (int)floor(fx);
+	y0 = (int)floor(fy);
+	tx = fx - (double)x0;
+	ty = fy - (double)y0;
+
+	/* A point on a pixel's center is that pixel's color. */
+	total = 0.0;
+	red = 0.0;
+	green = 0.0;
+	blue = 0.0;
+	alpha = 0.0;
+	for (corner = 0; corner < 4; corner++) {
+		px = x0 + (corner & 1);
+		py = y0 + (corner >> 1);
+		weight = ((corner & 1) != 0 ? tx : 1.0 - tx) * ((corner >> 1) != 0 ? ty : 1.0 - ty);
+		if (weight <= 0.0)
+			continue;
+		if (px < samples->left)
+			px = samples->left;
+		if (px >= samples->right)
+			px = samples->right - 1;
+		if (py < samples->top)
+			py = samples->top;
+		if (py >= samples->bottom)
+			py = samples->bottom - 1;
+		pixel = samples->pixels[(size_t)(py - samples->top) * samples->stride + (size_t)(px - samples->left)];
+		total += weight;
+		alpha += weight * (double)(pixel >> 24);
+		red += weight * (double)(pixel >> 24) * (double)((pixel >> 16) & 0xffU);
+		green += weight * (double)(pixel >> 24) * (double)((pixel >> 8) & 0xffU);
+		blue += weight * (double)(pixel >> 24) * (double)(pixel & 0xffU);
+	}
+
+	/* Nothing seen, or nothing opaque. */
+	if (total <= 0.0 || alpha <= 0.0)
+		return 0;
+	red /= alpha;
+	green /= alpha;
+	blue /= alpha;
+	alpha /= total;
+	return ((uint32_t)(alpha + 0.5) << 24) | ((uint32_t)(red + 0.5) << 16) | ((uint32_t)(green + 0.5) << 8) | (uint32_t)(blue + 0.5);
+}
+
+/* Measures how much of the pixel starting at pixel (one unit long) a span from low to high covers: 0 to 1. */
+static double
+canvas_overlap_span(
+	double low,
+	double high,
+	int pixel)
+{
+	double start;
+	double end;
+
+	/* The span cut to the pixel. */
+	start = low;
+	if (start < (double)pixel)
+		start = (double)pixel;
+	end = high;
+	if (end > (double)pixel + 1.0)
+		end = (double)pixel + 1.0;
+	if (end <= start)
+		return 0.0;
+	return end - start;
+}

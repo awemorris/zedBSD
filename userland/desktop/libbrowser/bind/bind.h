@@ -82,6 +82,11 @@ enum bind_location_part_index {
 
 struct css_engine;
 struct css_style;
+struct text_system;
+
+/* What element_bitmap says of a picture besides its pixels. */
+#define BIND_PICTURE_BROKEN	0x1U
+#define BIND_PICTURE_TAINTED	0x2U
 
 /*
  * Where a node is on the laid out page, for the geometry scripts ask for
@@ -502,6 +507,14 @@ struct bind_host {
 	int (*image)(void *context, struct dom_element *element, int restart, struct bind_image *state);
 	/* A canvas's picture changed: resized 1 when its bitmap came, went or changed size (the page is laid out again), 0 when it was only drawn on (painted again; may be NULL). */
 	void (*canvas_changed)(void *context, struct dom_element *element, int resized);
+	/*
+	 * The picture an element gives a canvas to draw (an <img>): its decoded bitmap, or NULL when it has none to draw now
+	 * (not loaded yet, or no source).  *flags is set to BIND_PICTURE_BROKEN for an image that failed to load, and
+	 * BIND_PICTURE_TAINTED when the picture is of another origin (drawing it makes the canvas's pixels unreadable).  May be NULL.
+	 */
+	const struct img_bitmap *(*element_bitmap)(void *context, struct dom_element *element, unsigned *flags);
+	/* The fonts a canvas's text is measured with (may be NULL: none). */
+	struct text_system *(*text_system)(void *context);
 	/* The style of a view transition pseudo-element of the root (CSS_PSEUDO_ELEMENT_VT_*; name NULL for any) for getComputedStyle; ENOENT for an element that has none. */
 	int (*vt_pseudo_style)(void *context, struct dom_element *element, int pseudo, const struct vm_string *name, struct css_style *style);
 	/* Tells whether a view transition is active (for :active-view-transition) and its types. */

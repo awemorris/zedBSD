@@ -5234,7 +5234,7 @@ static const char prelude_source_16[] =
 	"      configurable: true, enumerable: true\n"
 	"    });\n"
 	"  })();\n"
-	"  // ---- Canvas: width and height reflect the attributes (300 by 150 when absent or not a number); setting one starts the 2D context again\n"
+	"  // ---- Canvas: width and height reflect the attributes (300 by 150 when absent or not a number); setting one starts the 2D context again; toDataURL and toBlob give the picture as a PNG\n"
 	"  if (typeof g.HTMLCanvasElement === 'function') (function () {\n"
 	"    var P = g.HTMLCanvasElement.prototype;\n"
 	"    [['width', 300], ['height', 150]].forEach(function (d) {\n"
@@ -5251,6 +5251,38 @@ static const char prelude_source_16[] =
 	"        },\n"
 	"        configurable: true, enumerable: true\n"
 	"      });\n"
+	"    });\n"
+	"    var exports = {\n"
+	"      toDataURL: function toDataURL(type, quality) {\n"
+	"        // Only PNG is made: any other type is PNG too. A canvas with no area, or none that can have pixels, gives the empty data URL.\n"
+	"        var url = native.canvasEncode(this, 0);\n"
+	"        return url === undefined ? 'data:,' : url;\n"
+	"      },\n"
+	"      toBlob: function toBlob(callback, type, quality) {\n"
+	"        if (arguments.length < 1) throw new TypeError(\"Failed to execute 'toBlob' on 'HTMLCanvasElement': 1 argument required, but only 0 present.\");\n"
+	"        if (typeof callback !== 'function') throw new TypeError(\"Failed to execute 'toBlob' on 'HTMLCanvasElement': The callback provided as parameter 1 is not a function.\");\n"
+	"        // The picture is taken now; the callback comes in a task of its own, with a Blob (null when there was no picture).\n"
+	"        var buffer = native.canvasEncode(this, 1);\n"
+	"        g.setTimeout(function () {\n";
+static const char prelude_source_17[] =
+	"          callback(buffer === undefined ? null : new g.Blob([new Uint8Array(buffer)], { type: 'image/png' }));\n"
+	"        }, 0);\n"
+	"      }\n"
+	"    };\n"
+	"    Object.keys(exports).forEach(function (name) {\n"
+	"      Object.defineProperty(P, name, { value: exports[name], writable: true, configurable: true, enumerable: true });\n"
+	"    });\n"
+	"  })();\n"
+	"  // ---- Image: crossOrigin reflects the crossorigin attribute (a picture asked for with it may be read back from a canvas when its server allows)\n"
+	"  if (typeof g.HTMLImageElement === 'function' && !('crossOrigin' in g.HTMLImageElement.prototype)) (function () {\n"
+	"    Object.defineProperty(g.HTMLImageElement.prototype, 'crossOrigin', {\n"
+	"      get: function () {\n"
+	"        var value = this.getAttribute('crossorigin');\n"
+	"        if (value === null) return null;\n"
+	"        return value.toLowerCase() === 'use-credentials' ? 'use-credentials' : 'anonymous';\n"
+	"      },\n"
+	"      set: function (value) { if (value === null) this.removeAttribute('crossorigin'); else this.setAttribute('crossorigin', String(value)); },\n"
+	"      configurable: true, enumerable: true\n"
 	"    });\n"
 	"  })();\n"
 	"  // ---- ImageData and the 2D context's pixel operations (getImageData, putImageData, createImageData, getContextAttributes)\n"
@@ -5337,15 +5369,40 @@ static const char prelude_source_16[] =
 	"    tag(ImageData, 'ImageData');\n"
 	"    if (!g.ImageData) def(g, 'ImageData', ImageData);\n"
 	"\n"
+	"    // A TextMetrics: twelve read-only numbers a context's measureText measured; a script cannot make one.\n"
+	"    var metricsState = new WeakMap();\n"
+	"    var metricsToken = {};\n"
+	"    var METRIC_NAMES = ['width', 'actualBoundingBoxLeft', 'actualBoundingBoxRight', 'fontBoundingBoxAscent', 'fontBoundingBoxDescent', 'actualBoundingBoxAscent', 'actualBoundingBoxDescent', 'emHeightAscent', 'emHeightDescent', 'hangingBaseline', 'alphabeticBaseline', 'ideographicBaseline'];\n"
+	"    class TextMetrics {\n"
+	"      constructor(token, numbers) {\n"
+	"        if (token !== metricsToken) throw new TypeError('Illegal constructor');\n"
+	"        metricsState.set(this, numbers);\n"
+	"      }\n"
+	"    }\n"
+	"    METRIC_NAMES.forEach(function (name, index) {\n"
+	"      Object.defineProperty(TextMetrics.prototype, name, {\n"
+	"        get: function () {\n"
+	"          var numbers = metricsState.get(this);\n"
+	"          if (numbers === undefined) illegal();\n"
+	"          return numbers[index];\n"
+	"        },\n"
+	"        configurable: true, enumerable: true\n"
+	"      });\n"
+	"    });\n"
+	"    tag(TextMetrics, 'TextMetrics');\n"
+	"    if (!g.TextMetrics) def(g, 'TextMetrics', TextMetrics);\n"
+	"\n"
 	"    var O = 'CanvasRenderingContext2D';\n"
 	"    var methods = {\n"
 	"      getImageData(sx, sy, sw, sh, settings = undefined) {\n"
 	"        var m = 'getImageData', data;\n"
-	"        native.canvasAttributes(this);\n"
+	"        var bits = native.canvasAttributes(this);\n"
 	"        if (arguments.length < 4) throw new TypeError(\"Failed to execute 'getImageData' on '\" + O + \"': 4 arguments required, but only \" + arguments.length + \" present.\");\n"
 	"        sx = toLong(sx, O, m, 1); sy = toLong(sy, O, m, 2); sw = toLong(sw, O, m, 3); sh = toLong(sh, O, m, 4);\n"
 	"        settingsSpace(settings, O, m);\n"
 	"        if (sw === 0 || sh === 0) throw canvasDOM(\"Failed to execute 'getImageData' on '\" + O + \"': The source width or height is 0.\", 'IndexSizeError');\n"
+	"        // A canvas something of another origin was drawn on may not be read.\n"
+	"        if ((bits & 4) !== 0) throw canvasDOM(\"Failed to execute 'getImageData' on '\" + O + \"': The canvas has been tainted by cross-origin data.\", 'SecurityError');\n"
 	"        if (sw < 0) { sx += sw; sw = -sw; }\n"
 	"        if (sh < 0) { sy += sh; sh = -sh; }\n"
 	"        data = pixelArray(sw, sh, O, m);\n"
@@ -5385,6 +5442,13 @@ static const char prelude_source_16[] =
 	"        if (sw === 0 || sh === 0) throw canvasDOM(\"Failed to execute 'createImageData' on '\" + O + \"': The source width or height is 0.\", 'IndexSizeError');\n"
 	"        return new ImageData(Math.abs(sw), Math.abs(sh));\n"
 	"      },\n"
+	"      measureText(text) {\n"
+	"        var numbers = new Float64Array(12), out = new Array(12), i;\n"
+	"        if (arguments.length < 1) throw new TypeError(\"Failed to execute 'measureText' on '\" + O + \"': 1 argument required, but only 0 present.\");\n"
+	"        native.canvasMeasure(this, text, numbers);\n"
+	"        for (i = 0; i < 12; i++) out[i] = numbers[i];\n"
+	"        return new TextMetrics(metricsToken, out);\n"
+	"      },\n"
 	"      getContextAttributes() {\n"
 	"        var bits = native.canvasAttributes(this);\n"
 	"        return { alpha: (bits & 1) !== 0, colorSpace: 'srgb', desynchronized: false, willReadFrequently: (bits & 2) !== 0 };\n"
@@ -5410,8 +5474,7 @@ static const char prelude_source_16[] =
 	"      configurable: true, enumerable: true\n"
 	"    });\n"
 	"    def(P, 'show', function show() {\n"
-	"      if (isOpen(this)) {\n";
-static const char prelude_source_17[] =
+	"      if (isOpen(this)) {\n"
 	"        if (modal(this)) throw new DOMException(\"Failed to execute 'show' on 'HTMLDialogElement': The dialog is already open as a modal dialog, and therefore cannot be opened as a non-modal dialog.\", 'InvalidStateError');\n"
 	"        return;\n"
 	"      }\n"
@@ -5467,7 +5530,8 @@ static const char prelude_source_17[] =
 	"    function desiredSize(c) {\n"
 	"      var s = c._stream;\n"
 	"      if (s._state === 'errored') return null;\n"
-	"      if (s._state === 'closed') return 0;\n"
+	"      if (s._state === 'closed') return 0;\n";
+static const char prelude_source_18[] =
 	"      return c._hwm - c._queueTotalSize;\n"
 	"    }\n"
 	"    function shouldCallPull(c) {\n"
@@ -5742,8 +5806,7 @@ static const char prelude_source_17[] =
 	"    var index;\n"
 	"    if (args.length < 1) throw new TypeError(\"Failed to execute '\" + which + \"' on 'TimeRanges': 1 argument required, but only 0 present.\");\n"
 	"    index = Number(args[0]) >>> 0;\n"
-	"    if (index >= ranges._r.length / 2) {\n";
-static const char prelude_source_18[] =
+	"    if (index >= ranges._r.length / 2) {\n"
 	"      throw new DOMException(\"Failed to execute '\" + which + \"' on 'TimeRanges': The index provided (\" + index + ') is greater than or equal to the maximum bound (' + ranges._r.length / 2 + ').', 'IndexSizeError');\n"
 	"    }\n"
 	"    return index;\n"
@@ -5785,7 +5848,8 @@ static const char prelude_source_18[] =
 	"    hidden(this, '_total', total);\n"
 	"    hidden(this, '_dropped', dropped);\n"
 	"  }\n"
-	"  Object.defineProperty(VideoPlaybackQuality.prototype, 'creationTime', { get: function () { return this._time; }, enumerable: true, configurable: true });\n"
+	"  Object.defineProperty(VideoPlaybackQuality.prototype, 'creationTime', { get: function () { return this._time; }, enumerable: true, configurable: true });\n";
+static const char prelude_source_19[] =
 	"  Object.defineProperty(VideoPlaybackQuality.prototype, 'droppedVideoFrames', { get: function () { return this._dropped; }, enumerable: true, configurable: true });\n"
 	"  Object.defineProperty(VideoPlaybackQuality.prototype, 'totalVideoFrames', { get: function () { return this._total; }, enumerable: true, configurable: true });\n"
 	"  Object.defineProperty(VideoPlaybackQuality.prototype, 'corruptedVideoFrames', { get: function () { return 0; }, enumerable: true, configurable: true });\n"
@@ -6015,8 +6079,7 @@ static const char prelude_source_18[] =
 	"    Object.defineProperty(N, 'mediaCapabilities', { get: function () { return capabilities; }, enumerable: true, configurable: true });\n"
 	"  })();\n"
 	"  function Audio(src) {\n"
-	"    var audio;\n";
-static const char prelude_source_19[] =
+	"    var audio;\n"
 	"    if (!new.target) throw new TypeError(\"Failed to construct 'Audio': Please use the 'new' operator, this DOM object constructor cannot be called as a function.\");\n"
 	"    audio = document.createElement('audio');\n"
 	"    audio.preload = 'auto';\n"
@@ -6076,7 +6139,8 @@ static const char prelude_source_19[] =
 	"      hidden(this, '_n', 0);\n"
 	"      hidden(this, '_h', {});\n"
 	"    }\n"
-	"    get length() { return this._items.length; }\n"
+	"    get length() { return this._items.length; }\n";
+static const char prelude_source_20[] =
 	"    item(index) {\n"
 	"      var i = Number(index) >>> 0;\n"
 	"      return i < this._items.length ? this._items[i] : null;\n"
@@ -6330,8 +6394,7 @@ static const char prelude_source_19[] =
 	"      native.mseSetDuration(this._id, duration);\n"
 	"    }\n"
 	"    addSourceBuffer(type) {\n"
-	"      var text, id, sb;\n";
-static const char prelude_source_20[] =
+	"      var text, id, sb;\n"
 	"      if (arguments.length < 1) throw new TypeError(\"Failed to execute 'addSourceBuffer' on 'MediaSource': 1 argument required, but only 0 present.\");\n"
 	"      text = String(type);\n"
 	"      if (text === '') throw new TypeError(\"Failed to execute 'addSourceBuffer' on 'MediaSource': The type provided is empty.\");\n"
@@ -6368,7 +6431,8 @@ static const char prelude_source_20[] =
 	"      mseEndSteps(this, error === 'network' ? 1 : error === 'decode' ? 2 : 0);\n"
 	"    }\n"
 	"    setLiveSeekableRange(start, end) {\n"
-	"      var begin, finish;\n"
+	"      var begin, finish;\n";
+static const char prelude_source_21[] =
 	"      if (arguments.length < 2) throw new TypeError(\"Failed to execute 'setLiveSeekableRange' on 'MediaSource': 2 arguments required, but only \" + arguments.length + ' present.');\n"
 	"      begin = Number(start);\n"
 	"      finish = Number(end);\n"
@@ -6626,8 +6690,7 @@ static const char prelude_source_20[] =
 	"    if (rk < 0) rk = sel.requireResidentKey ? 2 : 0;\n"
 	"    waItem(out, 6, [rk]);\n"
 	"    waItem(out, 4, [sel.userVerification === undefined ? 1 : waEnum(sel.userVerification, waVerification, 1)]);\n"
-	"    waItem(out, 12, [pk.attestation === undefined ? 0 : waEnum(pk.attestation, waAttestations, 0)]);\n";
-static const char prelude_source_21[] =
+	"    waItem(out, 12, [pk.attestation === undefined ? 0 : waEnum(pk.attestation, waAttestations, 0)]);\n"
 	"    ext = waDictionary(pk.extensions, 'extensions');\n"
 	"    if (ext.credProps) waItem(out, 14, [1]);\n"
 	"    return { credProps: !!ext.credProps };\n"
@@ -6684,7 +6747,8 @@ static const char prelude_source_21[] =
 	"      return { alg: -7, key: null };\n"
 	"    }\n"
 	"  }\n"
-	"\n"
+	"\n";
+static const char prelude_source_22[] =
 	"  // ---- The interfaces\n"
 	"  class Credential {\n"
 	"    constructor(key) { if (key !== WA_KEY) throw new TypeError('Illegal constructor'); }\n"
@@ -6926,4 +6990,5 @@ static const struct prelude_piece prelude_source[] = {
 	{ prelude_source_19, sizeof(prelude_source_19) - 1U },
 	{ prelude_source_20, sizeof(prelude_source_20) - 1U },
 	{ prelude_source_21, sizeof(prelude_source_21) - 1U },
+	{ prelude_source_22, sizeof(prelude_source_22) - 1U },
 };

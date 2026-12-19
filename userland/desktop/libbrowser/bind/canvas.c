@@ -7,9 +7,10 @@
 
 /*
  * HTMLCanvasElement's getContext and the 2D context (CanvasRenderingContext2D)
- * a canvas gives: its state (fillStyle, strokeStyle) and its rectangles
- * (fillRect, clearRect, strokeRect).  The picture and the drawing are the
- * canvas module's (canvas/); this file turns a script's values into its
+ * a canvas gives: its state (fillStyle, strokeStyle, font, textAlign,
+ * textBaseline, direction), its rectangles (fillRect, clearRect,
+ * strokeRect) and drawImage.  The picture and the drawing are the canvas
+ * module's (canvas/); this file turns a script's values into its
  * arguments and tells the page when the picture changed.
  *
  * The context is a platform object whose cell owns the picture (struct
@@ -18,8 +19,9 @@
  * time and the page can reach the bitmap to show.
  *
  * The prelude (prelude/canvas.js) makes what is easier to say in script:
- * ImageData, getImageData, putImageData, createImageData and
- * getContextAttributes, over the natives this file adds:
+ * ImageData, TextMetrics, measureText, getImageData, putImageData,
+ * createImageData, getContextAttributes, toDataURL and toBlob, over the
+ * natives this file adds:
  *
  * - canvasReset(canvas): the canvas's width or height was set; the context
  *   it has starts again at the attributes' size.
@@ -29,13 +31,20 @@
  *   dirtyY, dirtyWidth, dirtyHeight): the dirty rectangle of the RGBA
  *   bytes onto the picture.
  * - canvasAttributes(context): 1 when the context keeps alpha, plus 2 when
- *   it was made with willReadFrequently.
+ *   it was made with willReadFrequently, plus 4 when something of another
+ *   origin was drawn on it (its pixels may not be read).
+ * - canvasMeasure(context, text, numbers): the twelve numbers of a
+ *   TextMetrics for the text, into the Float64Array.
+ * - canvasEncode(canvas, kind): the canvas's picture as a PNG, a data: URL
+ *   (kind 0) or an ArrayBuffer (kind 1); undefined when the canvas has no
+ *   area.  A canvas that may not be read throws a SecurityError.
  */
 
 #include "bind/internal.h"
 #include "canvas/canvas.h"
 #include "css/css.h"
 #include "js/builtin.h"
+#include "text/text.h"
 
 #include <errno.h>
 #include <math.h>
@@ -67,6 +76,13 @@ struct canvas_native {
 	int (*function)(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 };
 
+/* Which of the state's words an attribute reads and sets. */
+enum canvas_word_kind {
+	CANVAS_WORD_ALIGN,
+	CANVAS_WORD_BASELINE,
+	CANVAS_WORD_DIRECTION
+};
+
 /* Which rectangle operation a native does. */
 enum canvas_rect_kind {
 	CANVAS_RECT_FILL,
@@ -89,6 +105,24 @@ static int canvas_native_reset(struct vm_realm *realm, vm_value this_value, cons
 static int canvas_native_read(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_native_write(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_native_attributes(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_native_measure(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_native_encode(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_draw_image_method(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_font_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_font_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_text_align_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_text_align_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_text_baseline_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_text_baseline_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_direction_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_direction_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_word_get(struct vm_realm *realm, vm_value this_value, enum canvas_word_kind kind, vm_value *result);
+static int canvas_word_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, enum canvas_word_kind kind);
+static int canvas_draw_source(struct vm_realm *realm, struct canvas_context *context, struct dom_element *source, const struct img_bitmap **bitmap, unsigned *flags, int *skip);
+static int canvas_computed_style(struct vm_realm *realm, struct dom_element *element, struct css_style *style);
+static int canvas_text_font(struct vm_realm *realm, const struct canvas_state *state, struct text_system *system, struct text_font *font);
+static int canvas_argument_units(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, struct wb_units *units);
+static int canvas_base64(struct wb_buffer *out, const unsigned char *bytes, size_t length);
 static int canvas_context_of(struct vm_realm *realm, vm_value value, struct canvas_context **context);
 static int canvas_style_get(struct vm_realm *realm, vm_value this_value, int stroke, vm_value *result);
 static int canvas_style_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, int stroke);
@@ -110,7 +144,9 @@ static const struct canvas_native canvas_natives[] = {
 	{ "canvasReset", 1, canvas_native_reset },
 	{ "canvasRead", 6, canvas_native_read },
 	{ "canvasWrite", 10, canvas_native_write },
-	{ "canvasAttributes", 1, canvas_native_attributes }
+	{ "canvasAttributes", 1, canvas_native_attributes },
+	{ "canvasMeasure", 3, canvas_native_measure },
+	{ "canvasEncode", 2, canvas_native_encode }
 };
 
 /*
@@ -132,6 +168,10 @@ static const struct bind_attribute canvas_context_attributes[] = {
 	{ "canvas", canvas_context_canvas_get, NULL },
 	{ "fillStyle", canvas_fill_style_get, canvas_fill_style_set },
 	{ "strokeStyle", canvas_stroke_style_get, canvas_stroke_style_set },
+	{ "font", canvas_font_get, canvas_font_set },
+	{ "textAlign", canvas_text_align_get, canvas_text_align_set },
+	{ "textBaseline", canvas_text_baseline_get, canvas_text_baseline_set },
+	{ "direction", canvas_direction_get, canvas_direction_set },
 	{ NULL, NULL, NULL }
 };
 
@@ -140,6 +180,7 @@ static const struct bind_operation canvas_context_operations[] = {
 	{ "fillRect", 4, canvas_fill_rect_method },
 	{ "clearRect", 4, canvas_clear_rect_method },
 	{ "strokeRect", 4, canvas_stroke_rect_method },
+	{ "drawImage", 3, canvas_draw_image_method },
 	{ NULL, 0, NULL }
 };
 
@@ -783,7 +824,7 @@ canvas_native_write(
 	return 0;
 }
 
-/* Reports what the context was made with: 1 for alpha, 2 for willReadFrequently (canvasAttributes). */
+/* Reports what the context was made with and has had drawn on it: 1 for alpha, 2 for willReadFrequently, 4 for another origin's picture (canvasAttributes). */
 static int
 canvas_native_attributes(
 	struct vm_realm *realm,
@@ -809,6 +850,8 @@ canvas_native_attributes(
 		bits |= 1;
 	if (context->will_read_frequently)
 		bits |= 2;
+	if (!context->surface.origin_clean)
+		bits |= 4;
 	*result = vm_value_int32(bits);
 	return 0;
 }
@@ -865,26 +908,46 @@ canvas_current_color(
 	struct dom_element *element,
 	uint32_t *color)
 {
-	struct bind_window *window;
 	struct css_style *style;
 	int error;
 
 	/* Black unless the host gives a style. */
 	*color = 0xff000000U;
-	window = bind_window_of(realm);
-	if (window->host.computed_style == NULL || element->node.document != window->document)
-		return 0;
-
-	/* The element's computed style (large, so on the heap). */
 	style = malloc(sizeof(*style));
 	if (style == NULL)
 		return ENOMEM;
-	error = window->host.computed_style(window->host.context, element, style);
+	error = canvas_computed_style(realm, element, style);
 	if (error == 0)
 		*color = style->color;
 	free(style);
 
 	/* Succeeded: the color, or black. */
+	return 0;
+}
+
+/*
+ * Reads the element's computed style into *style (large: the caller keeps
+ * it on the heap).  Returns ENOENT when the element has none (it is not in
+ * the document, or the window has no host to say), or ENOMEM.
+ */
+static int
+canvas_computed_style(
+	struct vm_realm *realm,
+	struct dom_element *element,
+	struct css_style *style)
+{
+	struct bind_window *window;
+	int error;
+
+	/* Only a window with a host, and an element of its document. */
+	window = bind_window_of(realm);
+	if (window->host.computed_style == NULL || element->node.document != window->document)
+		return ENOENT;
+
+	/* The host's. */
+	error = window->host.computed_style(window->host.context, element, style);
+	if (error != 0)
+		return error == ENOMEM ? ENOMEM : ENOENT;
 	return 0;
 }
 
@@ -1018,5 +1081,795 @@ canvas_integer_argument(
 	*value = 0;
 	if (number > -9007199254740992.0 && number < 9007199254740992.0)
 		*value = (int64_t)number;
+	return 0;
+}
+
+/* The names of the words a context's textAlign, textBaseline and direction take, in the order of the state's numbers. */
+static const char *const canvas_align_names[] = { "start", "end", "left", "right", "center", NULL };
+static const char *const canvas_baseline_names[] = { "alphabetic", "top", "hanging", "middle", "ideographic", "bottom", NULL };
+static const char *const canvas_direction_names[] = { "ltr", "rtl", "inherit", NULL };
+
+/* Reports the font as the text it was set from, normalized (font). */
+static int
+canvas_font_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct canvas_context *context;
+	struct vm_string *string;
+	int note;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The context's font, after its attributes' size is the picture's. */
+	status = canvas_context_of(realm, this_value, &context);
+	if (status != 0)
+		return status;
+	canvas_sync_size(context, 0, &note);
+	canvas_notify(realm, context, note);
+	string = vm_string_from_utf8(realm->heap, context->surface.state.font.text, strlen(context->surface.state.font.text));
+	if (string == NULL)
+		return ENOMEM;
+	*result = vm_value_cell(string);
+	return 0;
+}
+
+/*
+ * Sets the font from a font shorthand; text that is not one changes
+ * nothing.  An em is the canvas's own font size (10 pixels when it has no
+ * style) and a rem the document's default.
+ */
+static int
+canvas_font_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct canvas_context *context;
+	struct css_canvas_font *parsed;
+	struct css_style *style;
+	struct wb_units units;
+	float relative;
+	size_t index;
+	int note;
+	int status;
+
+	/* The context, and the value as units. */
+	*result = VM_VALUE_UNDEFINED;
+	status = canvas_context_of(realm, this_value, &context);
+	if (status != 0)
+		return status;
+	if (count < 1U) {
+		status = vm_throw_type_error(realm, "Failed to set the 'font' property on 'CanvasRenderingContext2D': 1 argument required, but only 0 present.");
+		return status;
+	}
+	wb_units_init(&units);
+	status = canvas_argument_units(realm, args, count, 0, &units);
+	if (status != 0) {
+		wb_units_release(&units);
+		return status;
+	}
+
+	/* What an em stands for: the canvas's computed font size, when it has one. */
+	relative = 10.0f;
+	style = malloc(sizeof(*style));
+	if (style == NULL) {
+		wb_units_release(&units);
+		return ENOMEM;
+	}
+	if (canvas_computed_style(realm, context->element, style) == 0)
+		relative = style->font_size;
+	free(style);
+
+	/* The font; text that is not one changes nothing. */
+	parsed = malloc(sizeof(*parsed));
+	if (parsed == NULL) {
+		wb_units_release(&units);
+		return ENOMEM;
+	}
+	status = css_canvas_font(units.data, units.length, relative, 16.0f, parsed);
+	wb_units_release(&units);
+	if (status != 0) {
+		free(parsed);
+		return status == ENOMEM ? ENOMEM : 0;
+	}
+
+	/* A canvas whose attributes changed starts again first, so the new font is the new picture's. */
+	canvas_sync_size(context, 0, &note);
+	canvas_notify(realm, context, note);
+
+	/* The font of the state. */
+	context->surface.state.font.size = parsed->size;
+	context->surface.state.font.weight = parsed->weight;
+	context->surface.state.font.italic = parsed->italic;
+	context->surface.state.font.monospace = parsed->monospace;
+	context->surface.state.font.family_count = parsed->family_count;
+	for (index = 0; index < CANVAS_FAMILIES_MAX; index++) {
+		context->surface.state.font.family_length[index] = parsed->family_length[index];
+		memcpy(context->surface.state.font.family[index], parsed->family[index], sizeof(context->surface.state.font.family[index]));
+	}
+	memcpy(context->surface.state.font.text, parsed->text, sizeof(context->surface.state.font.text));
+	free(parsed);
+	return 0;
+}
+
+/* Reports the text alignment (textAlign). */
+static int
+canvas_text_align_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	return canvas_word_get(realm, this_value, CANVAS_WORD_ALIGN, result);
+}
+
+/* Sets the text alignment; a word that is not one changes nothing (textAlign). */
+static int
+canvas_text_align_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	*result = VM_VALUE_UNDEFINED;
+	return canvas_word_set(realm, this_value, args, count, CANVAS_WORD_ALIGN);
+}
+
+/* Reports the text baseline (textBaseline). */
+static int
+canvas_text_baseline_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	return canvas_word_get(realm, this_value, CANVAS_WORD_BASELINE, result);
+}
+
+/* Sets the text baseline; a word that is not one changes nothing (textBaseline). */
+static int
+canvas_text_baseline_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	*result = VM_VALUE_UNDEFINED;
+	return canvas_word_set(realm, this_value, args, count, CANVAS_WORD_BASELINE);
+}
+
+/* Reports the text direction (direction). */
+static int
+canvas_direction_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	return canvas_word_get(realm, this_value, CANVAS_WORD_DIRECTION, result);
+}
+
+/* Sets the text direction; a word that is not one changes nothing (direction). */
+static int
+canvas_direction_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	*result = VM_VALUE_UNDEFINED;
+	return canvas_word_set(realm, this_value, args, count, CANVAS_WORD_DIRECTION);
+}
+
+/* Reports one of the state's words as its name. */
+static int
+canvas_word_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	enum canvas_word_kind kind,
+	vm_value *result)
+{
+	struct canvas_context *context;
+	const char *const *names;
+	int value;
+	int note;
+	int status;
+
+	/* The word's value, after the size is synced (a reset puts the words back). */
+	status = canvas_context_of(realm, this_value, &context);
+	if (status != 0)
+		return status;
+	canvas_sync_size(context, 0, &note);
+	canvas_notify(realm, context, note);
+	names = canvas_align_names;
+	value = context->surface.state.align;
+	if (kind == CANVAS_WORD_BASELINE) {
+		names = canvas_baseline_names;
+		value = context->surface.state.baseline;
+	} else if (kind == CANVAS_WORD_DIRECTION) {
+		names = canvas_direction_names;
+		value = context->surface.state.direction;
+	}
+
+	/* Its name. */
+	status = bind_string(realm, names[value], result);
+	return status;
+}
+
+/* Sets one of the state's words from a value converted to a string; one that names none of the words changes nothing. */
+static int
+canvas_word_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	enum canvas_word_kind kind)
+{
+	struct canvas_context *context;
+	struct vm_string *string;
+	const char *const *names;
+	int index;
+	int note;
+	int status;
+
+	/* The context, and the value as a string. */
+	status = canvas_context_of(realm, this_value, &context);
+	if (status != 0)
+		return status;
+	if (count < 1U) {
+		status = vm_throw_type_error(realm, "Failed to set the property on 'CanvasRenderingContext2D': 1 argument required, but only 0 present.");
+		return status;
+	}
+	status = bind_to_string(realm, args[0], &string);
+	if (status != 0)
+		return status;
+
+	/* The words of the kind. */
+	names = canvas_align_names;
+	if (kind == CANVAS_WORD_BASELINE)
+		names = canvas_baseline_names;
+	else if (kind == CANVAS_WORD_DIRECTION)
+		names = canvas_direction_names;
+	for (index = 0; names[index] != NULL; index++) {
+		if (vm_string_equal_ascii(string, names[index]))
+			break;
+	}
+	if (names[index] == NULL)
+		return 0;
+
+	/* A canvas whose attributes changed starts again first. */
+	canvas_sync_size(context, 0, &note);
+	canvas_notify(realm, context, note);
+	if (kind == CANVAS_WORD_ALIGN)
+		context->surface.state.align = index;
+	else if (kind == CANVAS_WORD_BASELINE)
+		context->surface.state.baseline = index;
+	else
+		context->surface.state.direction = index;
+	return 0;
+}
+
+/*
+ * Draws a picture onto the canvas (drawImage): drawImage(image, dx, dy),
+ * drawImage(image, dx, dy, dw, dh) or drawImage(image, sx, sy, sw, sh,
+ * dx, dy, dw, dh).  The image is an <img> or another <canvas>; a video is
+ * drawn as nothing yet.  A picture of another origin makes the canvas
+ * unreadable.
+ */
+static int
+canvas_draw_image_method(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct canvas_context *context;
+	struct dom_node *node;
+	struct dom_element *source;
+	const struct img_bitmap *bitmap;
+	char message[200];
+	double numbers[8];
+	unsigned index;
+	unsigned flags;
+	int skip;
+	int note;
+	int resize_note;
+	int status;
+
+	/* The context, and the number of arguments. */
+	*result = VM_VALUE_UNDEFINED;
+	status = canvas_context_of(realm, this_value, &context);
+	if (status != 0)
+		return status;
+	if (count < 3U) {
+		snprintf(message, sizeof(message), "Failed to execute 'drawImage' on 'CanvasRenderingContext2D': 3 arguments required, but only %u present.", count);
+		status = vm_throw_type_error(realm, message);
+		return status;
+	}
+	if (count != 3U && count != 5U && count != 9U) {
+		snprintf(message, sizeof(message), "Failed to execute 'drawImage' on 'CanvasRenderingContext2D': Valid arities are: [3, 5, 9], but %u arguments provided.", count);
+		status = vm_throw_type_error(realm, message);
+		return status;
+	}
+
+	/* The image: an element of a kind that has a picture. */
+	node = bind_node_of(args[0]);
+	source = NULL;
+	if (node != NULL && node->type == DOM_ELEMENT)
+		source = (struct dom_element *)node;
+	if (source == NULL || source->ns != DOM_NS_HTML || (source->tag != DOM_TAG_IMG && source->tag != DOM_TAG_CANVAS && source->tag != DOM_TAG_VIDEO)) {
+		status = vm_throw_type_error(realm, "Failed to execute 'drawImage' on 'CanvasRenderingContext2D': The provided value is not of type '(CSSImageValue or HTMLImageElement or SVGImageElement or HTMLVideoElement or HTMLCanvasElement or ImageBitmap or OffscreenCanvas or VideoFrame)'.");
+		return status;
+	}
+
+	/* The numbers, all converted before any is used. */
+	for (index = 1; index < count; index++) {
+		status = vm_to_number(realm, args[index], &numbers[index - 1U]);
+		if (status != 0)
+			return status;
+	}
+
+	/* A canvas whose attributes changed starts again first. */
+	canvas_sync_size(context, 0, &resize_note);
+	canvas_notify(realm, context, resize_note);
+
+	/* The picture; one not to be drawn (not loaded yet, or a video) ends the call without drawing. */
+	status = canvas_draw_source(realm, context, source, &bitmap, &flags, &skip);
+	if (status != 0)
+		return status;
+	if (skip)
+		return 0;
+
+	/* The rectangles: the whole picture at (dx, dy), at a size, or a part of it. */
+	if (count == 3U) {
+		numbers[2] = (double)bitmap->width;
+		numbers[3] = (double)bitmap->height;
+		numbers[4] = numbers[0];
+		numbers[5] = numbers[1];
+		numbers[6] = numbers[2];
+		numbers[7] = numbers[3];
+		numbers[0] = 0.0;
+		numbers[1] = 0.0;
+	} else if (count == 5U) {
+		numbers[4] = numbers[0];
+		numbers[5] = numbers[1];
+		numbers[6] = numbers[2];
+		numbers[7] = numbers[3];
+		numbers[0] = 0.0;
+		numbers[1] = 0.0;
+		numbers[2] = (double)bitmap->width;
+		numbers[3] = (double)bitmap->height;
+	}
+
+	/* A value that is not a number, or an empty source rectangle, draws nothing. */
+	for (index = 0; index < 8U; index++) {
+		if (!isfinite(numbers[index]))
+			return 0;
+	}
+	if (numbers[2] == 0.0 || numbers[3] == 0.0)
+		return 0;
+
+	/* A picture of another origin makes the canvas unreadable. */
+	if ((flags & BIND_PICTURE_TAINTED) != 0U)
+		context->surface.origin_clean = 0;
+
+	/* The drawing. */
+	note = CANVAS_NOTE_NONE;
+	canvas_draw_image(&context->surface, bitmap, numbers[0], numbers[1], numbers[2], numbers[3], numbers[4], numbers[5], numbers[6], numbers[7], &note);
+	canvas_notify(realm, context, note);
+	return 0;
+}
+
+/*
+ * Finds the picture an element gives drawImage: its bitmap, whether it is
+ * of another origin (*flags), and whether the call ends without drawing
+ * (*skip: the picture is not there yet, or is a video, which is not
+ * drawn yet).  Throws InvalidStateError for an image that failed to load
+ * and for a canvas with no area.
+ */
+static int
+canvas_draw_source(
+	struct vm_realm *realm,
+	struct canvas_context *context,
+	struct dom_element *source,
+	const struct img_bitmap **bitmap,
+	unsigned *flags,
+	int *skip)
+{
+	struct bind_window *window;
+	const struct canvas_context *from;
+	int width;
+	int height;
+	int status;
+
+	UNUSED_PARAMETER(context);
+
+	/* Nothing yet. */
+	*bitmap = NULL;
+	*flags = 0;
+	*skip = 1;
+	window = bind_window_of(realm);
+
+	/* A video's frame is not drawn yet. */
+	if (source->tag == DOM_TAG_VIDEO)
+		return 0;
+
+	/* An <img>: the host's decoded picture. */
+	if (source->tag == DOM_TAG_IMG) {
+		if (window->host.element_bitmap == NULL)
+			return 0;
+		*bitmap = window->host.element_bitmap(window->host.context, source, flags);
+		if ((*flags & BIND_PICTURE_BROKEN) != 0U) {
+			*bitmap = NULL;
+			status = bind_throw_dom(realm, "InvalidStateError", "Failed to execute 'drawImage' on 'CanvasRenderingContext2D': The HTMLImageElement provided is in the 'broken' state.");
+			return status;
+		}
+		if (*bitmap == NULL)
+			return 0;
+		if ((*bitmap)->pixels == NULL || (*bitmap)->width <= 0 || (*bitmap)->height <= 0) {
+			*bitmap = NULL;
+			return 0;
+		}
+		*skip = 0;
+		return 0;
+	}
+
+	/* A <canvas>: the picture its context has drawn, at the size its attributes give. */
+	width = canvas_dimension(source, "width", CANVAS_DEFAULT_WIDTH);
+	height = canvas_dimension(source, "height", CANVAS_DEFAULT_HEIGHT);
+	if (width == 0 || height == 0) {
+		status = bind_throw_dom(realm, "InvalidStateError", "Failed to execute 'drawImage' on 'CanvasRenderingContext2D': The image argument is a canvas element with a width or height of 0.");
+		return status;
+	}
+	if (source->canvas_context == NULL)
+		return 0;
+	from = (const struct canvas_context *)vm_value_as_cell(source->canvas_context->internal);
+	if (!from->surface.origin_clean)
+		*flags |= BIND_PICTURE_TAINTED;
+	*bitmap = bind_canvas_bitmap(source);
+	if (*bitmap == NULL)
+		return 0;
+	*skip = 0;
+	return 0;
+}
+
+/*
+ * Converts the argument at index to a string and appends its UTF-16
+ * units (call with an initialized list).
+ */
+static int
+canvas_argument_units(
+	struct vm_realm *realm,
+	const vm_value *args,
+	unsigned count,
+	unsigned index,
+	struct wb_units *units)
+{
+	struct vm_string *string;
+	int status;
+
+	/* The value as a string, then its units. */
+	status = bind_to_string(realm, js_argument(args, count, index), &string);
+	if (status != 0)
+		return status;
+	status = vm_string_append_units(string, units);
+	return status;
+}
+
+/*
+ * Chooses the font a context's text is measured with: the system's face
+ * for the size, weight and generic family, then the first of the named
+ * families the page has a face for.
+ */
+static int
+canvas_text_font(
+	struct vm_realm *realm,
+	const struct canvas_state *state,
+	struct text_system *system,
+	struct text_font *font)
+{
+	struct vm_string *family;
+	size_t index;
+	int found;
+
+	/* The default face of the generic family. */
+	text_select_font(system, state->font.monospace, state->font.size, state->font.weight, font);
+
+	/* A web font of one of the named families takes its place. */
+	if (system->family_count == 0)
+		return 0;
+	for (index = 0; index < state->font.family_count; index++) {
+		family = vm_atom_from_units(realm->heap, state->font.family[index], state->font.family_length[index]);
+		if (family == NULL)
+			return ENOMEM;
+		found = text_select_family(system, family, state->font.weight, state->font.italic, font);
+		if (found)
+			return 0;
+	}
+	return 0;
+}
+
+/*
+ * Measures a text (canvasMeasure(context, text, numbers)): the twelve
+ * numbers of its TextMetrics, with the context's font, alignment and
+ * baseline, into a Float64Array.  Without fonts they are all 0.
+ */
+static int
+canvas_native_measure(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct canvas_context *context;
+	struct bind_window *window;
+	struct text_system *system;
+	struct text_font font;
+	struct css_style *style;
+	struct wb_units units;
+	uint32_t *points;
+	double metrics[CANVAS_METRICS];
+	unsigned char *bytes;
+	size_t length;
+	size_t index;
+	size_t used;
+	uint32_t code;
+	int rtl;
+	int note;
+	int typed;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The context, the text and the array to fill. */
+	*result = VM_VALUE_UNDEFINED;
+	status = canvas_context_of(realm, js_argument(args, count, 0), &context);
+	if (status != 0)
+		return status;
+	bytes = NULL;
+	length = 0;
+	typed = js_typed_bytes(js_argument(args, count, 2), &bytes, &length);
+	if (!typed || length < sizeof(metrics)) {
+		status = vm_throw_type_error(realm, "The metrics array is too small.");
+		return status;
+	}
+	wb_units_init(&units);
+	status = canvas_argument_units(realm, args, count, 1, &units);
+	if (status != 0) {
+		wb_units_release(&units);
+		return status;
+	}
+
+	/* A canvas whose attributes changed starts again first (the font goes back to its default). */
+	canvas_sync_size(context, 0, &note);
+	canvas_notify(realm, context, note);
+
+	/* Everything is 0 for a window without fonts. */
+	memset(metrics, 0, sizeof(metrics));
+	window = bind_window_of(realm);
+	system = NULL;
+	if (window->host.text_system != NULL)
+		system = window->host.text_system(window->host.context);
+	if (system != NULL) {
+		/* The text as code points: a surrogate pair is one, and white space is a space. */
+		points = malloc((units.length + 1U) * sizeof(*points));
+		if (points == NULL) {
+			wb_units_release(&units);
+			return ENOMEM;
+		}
+		used = 0;
+		for (index = 0; index < units.length; index++) {
+			code = units.data[index];
+			if (code >= 0xd800U && code < 0xdc00U && index + 1U < units.length && units.data[index + 1U] >= 0xdc00U && units.data[index + 1U] < 0xe000U) {
+				code = 0x10000U + ((code - 0xd800U) << 10) + (units.data[index + 1U] - 0xdc00U);
+				index++;
+			}
+			if (code == '\t' || code == '\n' || code == '\f' || code == '\r')
+				code = ' ';
+			points[used++] = code;
+		}
+
+		/* The direction: the canvas's own when the context's is inherit. */
+		rtl = context->surface.state.direction == CANVAS_DIRECTION_RTL;
+		if (context->surface.state.direction == CANVAS_DIRECTION_INHERIT) {
+			style = malloc(sizeof(*style));
+			if (style == NULL) {
+				free(points);
+				wb_units_release(&units);
+				return ENOMEM;
+			}
+			if (canvas_computed_style(realm, context->element, style) == 0)
+				rtl = style->direction == CSS_DIRECTION_RTL;
+			free(style);
+		}
+
+		/* The font, and the measure. */
+		status = canvas_text_font(realm, &context->surface.state, system, &font);
+		if (status == 0)
+			status = canvas_measure(&context->surface.state, rtl, system, &font, points, used, metrics);
+		free(points);
+		if (status == ENOMEM) {
+			wb_units_release(&units);
+			return status;
+		}
+		if (status != 0)
+			memset(metrics, 0, sizeof(metrics));
+	}
+	wb_units_release(&units);
+
+	/* The numbers into the array (a negative zero is a zero). */
+	for (index = 0; index < CANVAS_METRICS; index++) {
+		if (metrics[index] == 0.0)
+			metrics[index] = 0.0;
+	}
+	memcpy(bytes, metrics, sizeof(metrics));
+	return 0;
+}
+
+/*
+ * Encodes a canvas's picture as a PNG (canvasEncode(canvas, kind)): a
+ * "data:image/png;base64," string for kind 0, an ArrayBuffer for kind 1.
+ * A canvas with no area, or one too large to have pixels, gives
+ * undefined.  A canvas that something of another origin was drawn on
+ * throws a SecurityError.
+ */
+static int
+canvas_native_encode(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	struct dom_element *element;
+	struct canvas_context *context;
+	struct wb_buffer png;
+	struct wb_buffer text;
+	const uint32_t *pixels;
+	double kind;
+	int width;
+	int height;
+	int note;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The canvas element. */
+	*result = VM_VALUE_UNDEFINED;
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+	element = (struct dom_element *)node;
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_CANVAS) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+	status = vm_to_number(realm, js_argument(args, count, 1), &kind);
+	if (status != 0)
+		return status;
+
+	/* A canvas whose attributes changed starts again first. */
+	context = NULL;
+	if (element->canvas_context != NULL) {
+		context = (struct canvas_context *)vm_value_as_cell(element->canvas_context->internal);
+		canvas_sync_size(context, 0, &note);
+		canvas_notify(realm, context, note);
+	}
+
+	/* Another origin's picture may not leave the page. */
+	if (context != NULL && !context->surface.origin_clean) {
+		status = bind_throw_dom(realm, "SecurityError", "Failed to execute 'toDataURL' on 'HTMLCanvasElement': Tainted canvases may not be exported.");
+		return status;
+	}
+
+	/* A canvas without area, or too large for pixels, has nothing to encode. */
+	width = canvas_dimension(element, "width", CANVAS_DEFAULT_WIDTH);
+	height = canvas_dimension(element, "height", CANVAS_DEFAULT_HEIGHT);
+	if (width <= 0 || height <= 0 || width > CANVAS_SIDE_MAX || height > CANVAS_SIDE_MAX || (size_t)width * (size_t)height > IMG_PIXELS_MAX)
+		return 0;
+
+	/* The pixels (none for a canvas nobody drew on: it is transparent). */
+	pixels = NULL;
+	if (context != NULL && context->surface.bitmap.pixels != NULL && context->surface.bitmap.width == width && context->surface.bitmap.height == height)
+		pixels = context->surface.bitmap.pixels;
+	wb_buffer_init(&png);
+	status = img_png_encode(pixels, width, height, &png);
+	if (status != 0) {
+		wb_buffer_release(&png);
+		return status;
+	}
+
+	/* An ArrayBuffer of the bytes. */
+	if (kind == 1.0) {
+		status = js_typed_buffer_from(realm, png.data, png.length, result);
+		wb_buffer_release(&png);
+		return status;
+	}
+
+	/* A data: URL of them. */
+	wb_buffer_init(&text);
+	status = wb_buffer_append_string(&text, "data:image/png;base64,");
+	if (status == 0)
+		status = canvas_base64(&text, png.data, png.length);
+	wb_buffer_release(&png);
+	if (status == 0)
+		status = bind_string(realm, wb_buffer_string(&text), result);
+	wb_buffer_release(&text);
+	return status;
+}
+
+/* Appends the Base64 text of some bytes. */
+static int
+canvas_base64(
+	struct wb_buffer *out,
+	const unsigned char *bytes,
+	size_t length)
+{
+	static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	char group[4];
+	uint32_t value;
+	size_t index;
+	size_t rest;
+	int error;
+
+	/* Reserved at once. */
+	error = wb_buffer_reserve(out, (length + 2U) / 3U * 4U + 1U);
+	if (error != 0)
+		return error;
+
+	/* Three bytes to four characters. */
+	for (index = 0; index + 3U <= length; index += 3U) {
+		value = ((uint32_t)bytes[index] << 16) | ((uint32_t)bytes[index + 1U] << 8) | bytes[index + 2U];
+		group[0] = alphabet[(value >> 18) & 0x3fU];
+		group[1] = alphabet[(value >> 12) & 0x3fU];
+		group[2] = alphabet[(value >> 6) & 0x3fU];
+		group[3] = alphabet[value & 0x3fU];
+		error = wb_buffer_append(out, group, 4U);
+		if (error != 0)
+			return error;
+	}
+
+	/* The last one or two bytes, padded. */
+	rest = length - index;
+	if (rest != 0U) {
+		value = (uint32_t)bytes[index] << 16;
+		if (rest == 2U)
+			value |= (uint32_t)bytes[index + 1U] << 8;
+		group[0] = alphabet[(value >> 18) & 0x3fU];
+		group[1] = alphabet[(value >> 12) & 0x3fU];
+		group[2] = rest == 2U ? alphabet[(value >> 6) & 0x3fU] : '=';
+		group[3] = '=';
+		error = wb_buffer_append(out, group, 4U);
+		if (error != 0)
+			return error;
+	}
 	return 0;
 }
