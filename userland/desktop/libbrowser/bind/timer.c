@@ -545,6 +545,7 @@ timer_run_due(
 	struct bind_timer timer;
 	uint64_t limit;
 	size_t index;
+	int rendered;
 	int found;
 	int status;
 
@@ -556,6 +557,7 @@ timer_run_due(
 
 	/* Only the timers made before this round run in it. */
 	limit = window->next_sequence;
+	rendered = 0;
 	for (;;) {
 		/* Chooses the next eligible timer from this round's original generation. */
 		found = timer_find_due(window, limit, &index);
@@ -574,6 +576,13 @@ timer_run_due(
 			last = wb_vector_at(&window->timers, window->timers.count - 1U);
 			*queued = *last;
 			wb_vector_pop(&window->timers);
+		}
+
+		/* The rendering update comes once in the round, before its first animation frame's callback. */
+		if (timer.animation && !rendered) {
+			rendered = 1;
+			if (window->host.rendering != NULL)
+				window->host.rendering(window->host.context);
 		}
 
 		/* The callback. */
@@ -707,8 +716,6 @@ timer_run(
 	/* A function gets the time (an animation frame's) or the arguments given with it. */
 	count = 0;
 	if (timer->animation) {
-		if (window->host.rendering != NULL)
-			window->host.rendering(window->host.context);
 		arguments[0] = vm_value_number(window->now);
 		count = 1;
 	} else if (timer->arguments != VM_VALUE_UNDEFINED) {
