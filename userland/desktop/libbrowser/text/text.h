@@ -130,7 +130,10 @@ struct text_metrics {
  * its index, its advance (in whole pixels, and in 1/64 pixels from the
  * font's design units at the font's fractional size) and, once drawn, its
  * coverage bitmap (one byte a pixel, width by height, placed left and top
- * from the pen and baseline).
+ * from the pen and baseline).  The box (width, height, left and top) is
+ * known before the bitmap is drawn: width is the bitmap's stride, a pixel
+ * wider than the outline, and width and height are zero for a glyph
+ * without ink.
  */
 struct text_glyph {
 	int face;
