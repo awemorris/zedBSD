@@ -631,6 +631,7 @@ int bind_computed_element(vm_value value, struct dom_element **element);
 int bind_computed_value(struct vm_realm *realm, struct dom_element *element, const struct vm_string *name, vm_value *result);
 size_t bind_computed_count(void);
 const char *bind_computed_name(size_t index);
+const char *bind_computed_fallback_name(size_t index);
 int bind_style(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_style_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
