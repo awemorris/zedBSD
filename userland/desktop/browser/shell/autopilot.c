@@ -15,11 +15,14 @@
  *
  *   settle MS | move T | down T [button] | up T [button] | click T | dblclick T | rclick T
  *   drag T1 T2 | wheel T DX DY | key NAME [shift] [ctrl] [alt] [meta] | type TEXT | tab [shift]
- *   leave | shot NAME | load URL | wait-load MS | mark NAME | stats | interactive T MS | quit
+ *   leave | shot NAME | load URL | wait-load MS | mark NAME | stats | interactive T MS | pad DY | quit
  *
  * A target T is "X,Y" (a place in the view), "#id" (the middle of the
  * element the page reported with a "@@RECT id x y w h" console line) or
- * "#id@DX,DY" (DX,DY from its top left corner).  The input is given to the
+ * "#id@DX,DY" (DX,DY from its top left corner).  "pad DY" places the scroll
+ * DY pixels further, as a finger does (browser_view_scroll_to, then
+ * browser_view_set_overscroll 0: the pair the touch round places); it takes
+ * no target.  The input is given to the
  * view with the calls the window's input is (browser_view_pointer_move and
  * the rest), in the view's own pixels.
  *
@@ -129,6 +132,8 @@ struct shell_autopilot {
 	uint64_t deadline_us;
 	int load;
 	int committed;
+	double pad_y;
+	int pad_set;
 	int64_t load_navigation;
 	int load_was_done;
 	float click_x;
@@ -301,6 +306,7 @@ shell_autopilot_committed(
 {
 	/* The page of the navigation under way is shown from now on. */
 	autopilot->committed = 1;
+	autopilot->pad_set = 0;
 }
 
 /*
@@ -592,6 +598,8 @@ autopilot_command(
 	unsigned count;
 	uint32_t modifiers;
 	int found;
+	double largest_x;
+	double largest_y;
 	int error;
 	int differs;
 
@@ -710,6 +718,26 @@ autopilot_command(
 	differs = strcmp(words[0], "quit");
 	if (differs == 0 && count == 1U) {
 		*requests |= SHELL_AUTOPILOT_QUIT;
+		return;
+	}
+
+	/* Places the scroll further, as a finger does: from the page's scroll the first time, within its range. */
+	differs = strcmp(words[0], "pad");
+	if (differs == 0 && count == 2U) {
+		if (!autopilot->pad_set) {
+			autopilot->pad_y = browser_view_scroll_y(view);
+			autopilot->pad_set = 1;
+		}
+		error = browser_view_scroll_range(view, &largest_x, &largest_y);
+		if (error != 0)
+			largest_y = 0.0;
+		autopilot->pad_y += atof(words[1]);
+		if (autopilot->pad_y > largest_y)
+			autopilot->pad_y = largest_y;
+		if (autopilot->pad_y < 0.0)
+			autopilot->pad_y = 0.0;
+		(void)browser_view_scroll_to(view, 0.0, autopilot->pad_y);
+		(void)browser_view_set_overscroll(view, 0.0, 0.0);
 		return;
 	}
 
