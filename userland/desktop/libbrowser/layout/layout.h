@@ -380,6 +380,9 @@ struct layout_box {
 	/* How far a sticky box is moved from where the flow put it (sticky.c). */
 	layout_unit sticky_dx;
 	layout_unit sticky_dy;
+	/* The pin of a fixed or sticky box of the tree whose build is pin_serial (an index in layout_tree.pins; 0: none). */
+	uint32_t pin;
+	uint64_t pin_serial;
 	/* A fixed box's static position was moved to the scroll the tree was built for (position.c). */
 	int static_scrolled;
 	/* A box placed by an anchor follows it when the page scrolls, even a fixed one (set by the anchor functions). */
@@ -486,6 +489,37 @@ struct layout_transition {
  * percentage of the containing width is indefinite, and a flex basis given
  * in percent is the content's size instead.
  */
+/* How a pin moves the boxes it holds with the page's scroll (sticky.c, pin.c). */
+#define LAYOUT_PIN_NONE		0
+#define LAYOUT_PIN_FIXED	1
+#define LAYOUT_PIN_STICKY	2
+
+/*
+ * A pin: how far the page's sticky pass moves a box down at a scroll of
+ * the page (layout_pin_shift), and how far it had moved it (baked) when
+ * the pin was taken.  A fixed box moves by the scroll plus lead (lead is
+ * the tree's scroll, negated).  A sticky box moves as sticky_axis moves it
+ * against the viewport: lead is its top offset less the top of its margin
+ * box where the flow put it (has_lead: a top offset), trail the viewport's
+ * height less its bottom offset less the bottom of that box (has_trail),
+ * low and high the limits its parent's content box gives.
+ */
+struct layout_pin {
+	int kind;
+	int has_lead;
+	int has_trail;
+	layout_unit lead;
+	layout_unit trail;
+	layout_unit low;
+	layout_unit high;
+	layout_unit baked;
+};
+
+/* Why the drawing may not move a tree's boxes by their pins (layout_tree.pin_flags). */
+#define LAYOUT_PIN_NESTED	0x1U	/* a sticky box moved inside another moving box, or held by a scrollport another box moves the box against */
+#define LAYOUT_PIN_FOLLOW	0x2U	/* a box an anchor inside a sticky box places (it follows the sticky box from outside it) */
+#define LAYOUT_PIN_ODD		0x4U	/* a fixed or sticky box the painting does not paint as a layer of its own (not a block) inside a moving box */
+
 struct layout_tree;
 struct paint_frame;
 typedef int (*layout_frame_paint)(void *context, const struct dom_element *element, layout_unit width, layout_unit height, float zoom, struct paint_frame **out);
@@ -518,6 +552,11 @@ struct layout_tree {
 	size_t sticky_count;
 	layout_unit sticky_scroll;
 	layout_unit sticky_scroll_x;
+	/* The pins of the sticky boxes (pins[0] none, pins[i + 1] the sticky[i]'s), the index of each one's nearest sticky box above it (-1: none), and why the drawing may not move them (LAYOUT_PIN_*).  Set together with sticky and sticky_count: pins and pin_up are not NULL while sticky_count is not 0. */
+	struct layout_pin *pins;
+	uint32_t pin_count;
+	int32_t *pin_up;
+	unsigned pin_flags;
 	/* The scroll of the viewport the tree is built for (fixed boxes are placed in the viewport at that scroll); sticky.c moves them from it. */
 	layout_unit scroll_x;
 	layout_unit scroll_y;
@@ -638,6 +677,10 @@ void layout_try_remember(int remember);
 int layout_try_remembers(void);
 int layout_sticky_build(struct layout_tree *tree);
 int layout_sticky_apply(struct layout_tree *tree, layout_unit scroll_x, layout_unit scroll_y);
+layout_unit layout_pin_shift(const struct layout_pin *pin, layout_unit scroll_y);
+void layout_pin_sticky(struct layout_pin *pin, layout_unit start, layout_unit end, layout_unit viewport_height,
+    int has_lead, layout_unit lead_inset, int has_trail, layout_unit trail_inset, layout_unit limit_start, layout_unit limit_end);
+uint32_t layout_pin_of(const struct layout_tree *tree, const struct layout_box *box);
 
 /* Centers a button's content in the height it has beyond content_height (block.c). */
 void layout_center_button(struct layout_box *box, layout_unit content_height);

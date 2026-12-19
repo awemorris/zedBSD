@@ -6,17 +6,17 @@
  */
 
 /*
- * position: sticky against the scroll of the page (ws074-p235).
+ * position: sticky against the scroll of the page.
  *
  * A sticky box is laid out where it would be in the flow (it is a positioned
  * box); this pass then moves it, with everything inside it, so that its
  * margin box stays inside the scrollport shrunk by its top, right, bottom and
- * left offsets, as trail as its parent's content box allows.  The scrollport is
+ * left offsets, as far as its parent's content box allows.  The scrollport is
  * the viewport at the page's scroll, or, for a box inside an element that
  * clips, that element's padding box (the engine scrolls only the page, so
  * such an element is taken at scroll zero).  The pass can be run again for
  * another scroll without laying the page out again: each box remembers how
- * trail it is moved.
+ * far it is moved.
  */
 
 #include "layout/layout.h"
@@ -27,7 +27,10 @@
 /* The most nested boxes searched. */
 #define STICKY_DEPTH	256
 
-static int sticky_collect(struct layout_tree *tree, struct layout_box *box, struct wb_vector *found, int depth);
+static int sticky_collect(struct layout_tree *tree, struct layout_box *box, struct wb_vector *found, int depth, int inside);
+static int sticky_followed(const struct layout_box *box, const struct layout_box *sticky, int depth);
+static int sticky_anchors(const struct layout_box *box, int depth);
+static int sticky_inside(const struct layout_box *box, const struct layout_box *outer);
 static void sticky_shift(struct layout_box *box, layout_unit dx, layout_unit dy, int depth);
 static void sticky_follow(struct layout_box *box, const struct layout_box *sticky, layout_unit dx, layout_unit dy, int depth);
 static int sticky_edge(const struct css_length *length, layout_unit size, layout_unit *result);
@@ -35,28 +38,42 @@ static layout_unit sticky_clamp(layout_unit shift, layout_unit low, layout_unit 
 static void sticky_axis(layout_unit start, layout_unit end, layout_unit port_start, layout_unit port_end, const struct css_length *lead, const struct css_length *trail, layout_unit limit_start, layout_unit limit_end, layout_unit *shift);
 
 /*
- * Finds the sticky boxes of a laid out tree (in tree order) and places them
- * for a page scrolled by scroll_y.
+ * Finds the sticky boxes of a laid out tree (in tree order), makes their pins
+ * (pin.c: how far the drawing moves what they hold) and places them for a
+ * page scrolled by scroll_y.
  */
 int
 layout_sticky_build(
 	struct layout_tree *tree)
 {
 	struct wb_vector found;
+	struct layout_box **boxes;
+	struct layout_box *box;
+	struct layout_pin *pins;
+	int32_t *pin_up;
+	const struct layout_box *up;
 	size_t index;
+	int anchors;
+	int followed;
+	int depth;
 	int error;
 
-	/* The boxes, in tree order. */
+	/* The boxes, in tree order, and the pins the drawing moves them by (none yet). */
 	tree->sticky = NULL;
 	tree->sticky_count = 0;
 	tree->sticky_scroll = -1;
 	tree->sticky_scroll_x = -1;
+	tree->pins = NULL;
+	tree->pin_count = 0;
+	tree->pin_up = NULL;
+	tree->pin_flags = 0;
 	if (tree->root == NULL)
 		return 0;
 	wb_vector_init(&found, sizeof(struct layout_box *));
-	error = sticky_collect(tree, tree->root, &found, 0);
+	error = sticky_collect(tree, tree->root, &found, 0, 0);
 	if (error != 0) {
 		wb_vector_release(&found);
+		tree->pin_flags = 0;
 		return error;
 	}
 	if (found.count == 0) {
@@ -65,15 +82,63 @@ layout_sticky_build(
 	}
 
 	/* They live as long as the tree. */
-	tree->sticky = wb_arena_alloc(&tree->arena, found.count * sizeof(struct layout_box *));
-	if (tree->sticky == NULL) {
+	boxes = wb_arena_alloc(&tree->arena, found.count * sizeof(struct layout_box *));
+	if (boxes == NULL) {
 		wb_vector_release(&found);
+		tree->pin_flags = 0;
 		return ENOMEM;
 	}
+	pins = wb_arena_alloc(&tree->arena, (found.count + 1U) * sizeof(struct layout_pin));
+	if (pins == NULL) {
+		wb_vector_release(&found);
+		tree->pin_flags = 0;
+		return ENOMEM;
+	}
+	pin_up = wb_arena_alloc(&tree->arena, found.count * sizeof(int32_t));
+	if (pin_up == NULL) {
+		wb_vector_release(&found);
+		tree->pin_flags = 0;
+		return ENOMEM;
+	}
+
+	/* The boxes, none of them moving yet. */
 	for (index = 0; index < found.count; index++)
-		tree->sticky[index] = *(struct layout_box **)wb_vector_at(&found, index);
+		boxes[index] = *(struct layout_box **)wb_vector_at(&found, index);
+	memset(pins, 0, (found.count + 1U) * sizeof(struct layout_pin));
+	memset(pin_up, 0, found.count * sizeof(int32_t));
+	tree->sticky = boxes;
 	tree->sticky_count = found.count;
+	tree->pins = pins;
+	tree->pin_count = (uint32_t)found.count + 1U;
+	tree->pin_up = pin_up;
 	wb_vector_release(&found);
+
+	/* The nearest sticky or fixed box above each (a fixed box does not move what is inside it with the box above it). */
+	for (index = 0; index < tree->sticky_count; index++) {
+		box = tree->sticky[index];
+		pin_up[index] = -1;
+		depth = 0;
+		for (up = box->parent; up != NULL && depth <= STICKY_DEPTH; up = up->parent) {
+			depth++;
+			if (up->pin_serial == tree->serial && up->pin != 0) {
+				pin_up[index] = (int32_t)up->pin - 1;
+				break;
+			}
+			if (up->out_of_flow && up->style->position == CSS_POSITION_FIXED)
+				break;
+		}
+	}
+
+	/* A box a sticky box does not hold but an anchor ties to it follows it from outside: the drawing cannot move that alike. */
+	anchors = sticky_anchors(tree->root, 0);
+	for (index = 0; anchors && index < tree->sticky_count; index++) {
+		box = tree->sticky[index];
+		if (box->style->position == CSS_POSITION_FIXED)
+			continue;
+		followed = sticky_followed(tree->root, box, 0);
+		if (followed)
+			tree->pin_flags |= LAYOUT_PIN_FOLLOW;
+	}
 
 	/* Placed for the scroll. */
 	layout_sticky_apply(tree, tree->scroll_x, tree->scroll_y);
@@ -82,7 +147,8 @@ layout_sticky_build(
 
 /*
  * Moves the sticky boxes for a page scrolled by scroll_y; reports whether
- * any box moved (the display list is then built again).
+ * any box moved (the display list is then built again).  Each box's pin is
+ * made with the move: how far the boxes it holds move for any other scroll.
  */
 int
 layout_sticky_apply(
@@ -93,12 +159,17 @@ layout_sticky_apply(
 	struct layout_box *box;
 	struct layout_box *block;
 	struct layout_box *clip;
+	struct layout_pin own;
+	struct layout_pin effective;
+	const struct layout_pin *above;
 	layout_unit port_left;
 	layout_unit port_right;
 	layout_unit port_top;
 	layout_unit port_bottom;
 	layout_unit natural_x;
 	layout_unit natural_y;
+	layout_unit lead_inset;
+	layout_unit trail_inset;
 	layout_unit left;
 	layout_unit right;
 	layout_unit top;
@@ -106,6 +177,10 @@ layout_sticky_apply(
 	layout_unit dx;
 	layout_unit dy;
 	size_t index;
+	int32_t up;
+	int above_moves;
+	int has_lead;
+	int has_trail;
 	int moved;
 
 	/* The same scroll leaves the boxes where they are. */
@@ -114,13 +189,33 @@ layout_sticky_apply(
 		return 0;
 	tree->sticky_scroll = scroll_y;
 	tree->sticky_scroll_x = scroll_x;
+
+	/* The boxes in tree order, so that the one above a box has its pin before it. */
+	tree->pin_flags &= ~LAYOUT_PIN_NESTED;
 	for (index = 0; index < tree->sticky_count; index++) {
 		box = tree->sticky[index];
+
+		/* What moves the boxes around this one: the pin of the box above it, when that one moves. */
+		memset(&effective, 0, sizeof(effective));
+		above = NULL;
+		above_moves = 0;
+		up = tree->pin_up[index];
+		if (up >= 0) {
+			above = &tree->pins[(size_t)up + 1U];
+			if (above->kind != LAYOUT_PIN_NONE)
+				above_moves = 1;
+		}
 
 		/* A fixed box was placed in the viewport at the scroll the tree was built for; it moves with any further scroll so that it stays there (one an anchor places scrolls with the anchor). */
 		if (box->style->position == CSS_POSITION_FIXED) {
 			dx = box->anchored ? 0 : scroll_x - tree->scroll_x;
 			dy = box->anchored ? 0 : scroll_y - tree->scroll_y;
+			if (!box->anchored) {
+				effective.kind = LAYOUT_PIN_FIXED;
+				effective.lead = -tree->scroll_y;
+				effective.baked = dy;
+			}
+			tree->pins[index + 1U] = effective;
 			if (dx == box->sticky_dx && dy == box->sticky_dy)
 				continue;
 			sticky_shift(box, dx - box->sticky_dx, dy - box->sticky_dy, 0);
@@ -134,8 +229,13 @@ layout_sticky_apply(
 		block = box->parent;
 		while (block != NULL && block->kind != LAYOUT_BLOCK && block->kind != LAYOUT_ANONYMOUS_BLOCK)
 			block = block->parent;
-		if (block == NULL)
+		if (block == NULL) {
+			/* Not moved by itself: what is inside it moves with the box above, if any. */
+			if (above_moves)
+				effective = *above;
+			tree->pins[index + 1U] = effective;
 			continue;
+		}
 		clip = block;
 		while (clip != NULL && !layout_clips(clip))
 			clip = clip->parent;
@@ -163,9 +263,44 @@ layout_sticky_apply(
 		sticky_axis(natural_x - box->margin[CSS_LEFT],
 		    natural_x + box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT] + box->margin[CSS_RIGHT],
 		    port_left, port_right, &box->style->offset[CSS_LEFT], &box->style->offset[CSS_RIGHT], left, right, &dx);
-		sticky_axis(natural_y - box->margin[CSS_TOP],
-		    natural_y + box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM] + box->margin[CSS_BOTTOM],
-		    port_top, port_bottom, &box->style->offset[CSS_TOP], &box->style->offset[CSS_BOTTOM], top, bottom, &dy);
+		if (clip != NULL) {
+			/* A clipping box is the scrollport at scroll zero: the box moves the same for every scroll of the page. */
+			sticky_axis(natural_y - box->margin[CSS_TOP],
+			    natural_y + box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM] + box->margin[CSS_BOTTOM],
+			    port_top, port_bottom, &box->style->offset[CSS_TOP], &box->style->offset[CSS_BOTTOM], top, bottom, &dy);
+			if (above_moves) {
+				if (sticky_inside(clip, tree->sticky[up]))
+					effective = *above;
+				else
+					tree->pin_flags |= LAYOUT_PIN_NESTED;
+			}
+		} else {
+			/* The viewport is the scrollport: the pin says where the box is for any scroll, and gives this one. */
+			lead_inset = 0;
+			trail_inset = 0;
+			has_trail = sticky_edge(&box->style->offset[CSS_BOTTOM], tree->viewport_height, &trail_inset);
+			has_lead = sticky_edge(&box->style->offset[CSS_TOP], tree->viewport_height, &lead_inset);
+			memset(&own, 0, sizeof(own));
+			layout_pin_sticky(&own,
+			    natural_y - box->margin[CSS_TOP],
+			    natural_y + box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM] + box->margin[CSS_BOTTOM],
+			    tree->viewport_height, has_lead, lead_inset, has_trail, trail_inset, top, bottom);
+			dy = layout_pin_shift(&own, scroll_y);
+			own.baked = dy;
+
+			/* What the box holds moves as the box does when nothing around it moves, as the box above does when this one stays, and as a fixed box above does (this box stays in it). */
+			if (!has_lead && !has_trail) {
+				if (above_moves)
+					effective = *above;
+			} else if (!above_moves) {
+				effective = own;
+			} else if (above->kind == LAYOUT_PIN_FIXED) {
+				effective = *above;
+			} else {
+				tree->pin_flags |= LAYOUT_PIN_NESTED;
+			}
+		}
+		tree->pins[index + 1U] = effective;
 		if (dx == box->sticky_dx && dy == box->sticky_dy)
 			continue;
 
@@ -213,37 +348,169 @@ sticky_follow(
 		sticky_follow(child, sticky, dx, dy, depth + 1);
 }
 
-/* Finds the sticky boxes under a box, in tree order. */
+/*
+ * Finds the sticky boxes under a box, in tree order, and gives each its pin's
+ * number.  inside says that a box that moves is above this one: a box the
+ * drawing could not paint as a layer of its own there (a fixed box that is
+ * not a block, or a box that is not a plain block) is noted, since it would
+ * not move with the pin of the box that holds it.
+ */
 static int
 sticky_collect(
 	struct layout_tree *tree,
 	struct layout_box *box,
 	struct wb_vector *found,
-	int depth)
+	int depth,
+	int inside)
 {
 	struct layout_box *child;
+	int block;
+	int held;
 	int error;
 
 	if (depth > STICKY_DEPTH)
 		return 0;
 
 	/* A block or an inline block with the position (the lines of an inline box are not boxes to move); a fixed box stays where the viewport is. */
+	held = 0;
+	block = box->kind == LAYOUT_BLOCK || box->kind == LAYOUT_ANONYMOUS_BLOCK;
 	if (((box->style->position == CSS_POSITION_STICKY && !box->out_of_flow) ||
-	    (box->style->position == CSS_POSITION_FIXED && box->out_of_flow)) &&
-	    (box->kind == LAYOUT_BLOCK || box->kind == LAYOUT_ANONYMOUS_BLOCK)) {
+	    (box->style->position == CSS_POSITION_FIXED && box->out_of_flow)) && block) {
+		held = 1;
 		box->sticky_dx = 0;
 		box->sticky_dy = 0;
+
+		/* The pin is the next one in the tree's table (the first is none). */
+		box->pin = (uint32_t)found->count + 1U;
+		box->pin_serial = tree->serial;
 		error = wb_vector_push(found, &box);
 		if (error != 0)
 			return error;
+
+		/* Only a plain block is painted as a layer of its own. */
+		if (inside && box->kind != LAYOUT_BLOCK)
+			tree->pin_flags |= LAYOUT_PIN_ODD;
+	} else if (inside && box->style->position == CSS_POSITION_FIXED && box->out_of_flow) {
+		/* A fixed box that is not a block is not moved by the pass, and not by its parent's move either. */
+		tree->pin_flags |= LAYOUT_PIN_ODD;
 	}
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (layout_reuse_frozen(tree, child))
 			continue;
-		error = sticky_collect(tree, child, found, depth + 1);
+		error = sticky_collect(tree, child, found, depth + 1, inside || held);
 		if (error != 0)
 			return error;
 	}
+	return 0;
+}
+
+/* Reports whether a box is a box or inside it. */
+static int
+sticky_inside(
+	const struct layout_box *box,
+	const struct layout_box *outer)
+{
+	const struct layout_box *up;
+	int depth;
+
+	/* Walks up from the box to the outer one. */
+	depth = 0;
+	for (up = box; up != NULL && depth <= STICKY_DEPTH; up = up->parent) {
+		depth++;
+		if (up == outer)
+			return 1;
+	}
+
+	/* Not under it. */
+	return 0;
+}
+
+/* Reports whether any box under a box (the box too) is placed by an anchor. */
+static int
+sticky_anchors(
+	const struct layout_box *box,
+	int depth)
+{
+	const struct layout_box *child;
+	int found;
+
+	if (depth > STICKY_DEPTH)
+		return 0;
+	if (box->anchored && box->anchor_box != NULL)
+		return 1;
+	for (child = box->first_child; child != NULL; child = child->next) {
+		found = sticky_anchors(child, depth + 1);
+		if (found)
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * Reports whether a sticky box has a box that follows it from outside (the
+ * boxes sticky_follow moves), without moving anything.
+ */
+static int
+sticky_followed(
+	const struct layout_box *box,
+	const struct layout_box *sticky,
+	int depth)
+{
+	const struct layout_box *child;
+	const struct layout_box *up;
+	int inside;
+	int found;
+
+	if (depth > STICKY_DEPTH)
+		return 0;
+	if (box->anchored && box->anchor_box != NULL && box != sticky) {
+		inside = 0;
+		for (up = box->anchor_box; up != NULL; up = up->parent) {
+			if (up == sticky) {
+				inside = 1;
+				break;
+			}
+		}
+		for (up = box; inside && up != NULL; up = up->parent) {
+			if (up == sticky)
+				inside = 0;
+		}
+		if (inside)
+			return 1;
+	}
+	for (child = box->first_child; child != NULL; child = child->next) {
+		found = sticky_followed(child, sticky, depth + 1);
+		if (found)
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * Gives the pin of the box that moves the box (the box's own, or the nearest
+ * one around it that is a sticky or fixed box of the tree): 0 for none.  A
+ * fixed box that is not one of the tree's boxes does not move what is inside
+ * it, so the search stops there.
+ */
+uint32_t
+layout_pin_of(
+	const struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	const struct layout_box *up;
+	int depth;
+
+	/* Walks up from the box to the first that has a pin of this tree. */
+	depth = 0;
+	for (up = box; up != NULL && depth <= STICKY_DEPTH; up = up->parent) {
+		depth++;
+		if (up->pin != 0 && up->pin_serial == tree->serial && up->pin < tree->pin_count)
+			return up->pin;
+		if (up->out_of_flow && up->style->position == CSS_POSITION_FIXED)
+			return 0;
+	}
+
+	/* No box that moves holds it. */
 	return 0;
 }
 

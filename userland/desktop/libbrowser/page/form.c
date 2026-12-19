@@ -466,6 +466,9 @@ page_paint_caret(
 {
 	struct dom_element *element;
 	struct dom_control *control;
+	const struct layout_box *box;
+	size_t first;
+	uint32_t pin;
 	int error;
 
 	/* A caret only in a focused text control, while the view has the focus. */
@@ -479,9 +482,17 @@ page_paint_caret(
 		return 0;
 
 	/* The caret, a pixel wide, in the text's color. */
+	first = page->paint.items.count;
 	error = paint_add_rect(&page->paint, control->caret_x, control->caret_top, LAYOUT_UNIT, control->caret_height, control->caret_color);
 	if (error != 0)
 		return error;
+
+	/* The caret moves as the box of its control does. */
+	pin = 0;
+	box = layout_box_of(&page->layout, &element->node);
+	if (box != NULL)
+		pin = layout_pin_of(&page->layout, box);
+	paint_pin_items(&page->paint, first, pin);
 
 	/* Succeeded: the caret is drawn. */
 	return 0;

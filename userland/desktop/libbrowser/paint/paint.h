@@ -61,9 +61,9 @@ enum paint_kind {
 
 /*
  * Why a list's items may not be moved by the drawing with another scroll
- * than the one the list was committed at (paint_list.pin_flags).
+ * than the one the list was committed at (paint_list.pin_flags): the tree's
+ * LAYOUT_PIN_* (0x1 to 0x4) and this one.
  */
-#define PAINT_PIN_UNPINNED	0x100U	/* the page has fixed or sticky boxes, which stay with the viewport and have no pins yet */
 #define PAINT_PIN_TRANSITION	0x200U	/* a view transition is shown (its items are in the viewport's coordinates) */
 
 /* The deepest nesting of clips the renderers keep (deeper clips are ignored). */
@@ -99,6 +99,8 @@ struct paint_item {
 	layout_unit width;
 	layout_unit height;
 	uint32_t color;
+	/* The index of the pin of the box the item was painted for in the list's pins (0: none). */
+	uint32_t pin;
 	struct text_font font;
 	const struct paint_glyph *glyphs;
 	size_t glyph_count;
@@ -136,6 +138,9 @@ struct paint_list {
 	size_t stats_bytes;
 	/* Why the drawing may not scroll the list's items by a scroll other than the committed one (PAINT_PIN_*; 0: it may). */
 	unsigned pin_flags;
+	/* How far the boxes that stay with the viewport move for another scroll, by the items' pin (in the arena; pins[0] is none; a drawing's resolved list has none: the scene's list is the one to read). */
+	const struct layout_pin *pins;
+	uint32_t pin_count;
 };
 
 /* One frame's document painted into a list: kept as long as the list is. */
@@ -293,6 +298,7 @@ struct paint_scroll {
 
 /* The display list (list.c) and its scenes (scene.c). */
 layout_unit paint_item_scroll(const struct paint_scroll *scroll, const struct paint_item *item);
+void paint_pin_items(struct paint_list *list, size_t first, uint32_t pin);
 int paint_transition_capture(const struct layout_tree *tree, const struct layout_transition *transition, const struct layout_box *box, struct paint_snapshot **out);
 void paint_snapshot_release(struct paint_snapshot *snapshot);
 int paint_build(struct paint_list *list, const struct layout_tree *tree);

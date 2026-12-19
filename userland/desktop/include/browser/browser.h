@@ -517,8 +517,11 @@ uint64_t browser_view_snapshot_serial(const struct browser_view *view);
  * canvas color).  Until the view's thread runs the scroll and the shift
  * past an end the program placed last (browser_view_scroll_to,
  * _set_overscroll), the drawing draws the latest committed frame at them,
- * kept inside the frame's document as the view keeps them; a frame whose
- * page has boxes that stay with the viewport (fixed or sticky ones) or
+ * kept inside the frame's document as the view keeps them, the boxes that
+ * stay with the viewport (fixed and sticky ones) moved as the view would
+ * move them; a frame whose page has boxes the drawing cannot move so (a
+ * sticky box inside another moving box, a box an anchor in a sticky box
+ * places, a positioned box that is not a block inside a moving one) or
  * shows a view transition is drawn at its own scroll.
  * browser_view_drawn_scroll_y reports the scroll of the drawing made last.
  *

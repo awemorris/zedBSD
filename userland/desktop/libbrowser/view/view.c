@@ -2858,6 +2858,10 @@ view_render_place(
 		over = view_overscroll_shift(draw->over, commit->height);
 	scroll->scroll_y = layout - over;
 	scroll->pin_scroll = layout;
+
+	/* The boxes that stay with the viewport are moved as the view would move them. */
+	scroll->pins = list->pins;
+	scroll->pin_count = list->pin_count;
 	return 1;
 }
 
@@ -3145,7 +3149,7 @@ view_route_at(
 	const struct paint_item *item;
 	const struct paint_list *list;
 	struct view_commit *commit;
-	layout_unit base;
+	struct paint_scroll scroll;
 	uint64_t found;
 	float document_y;
 	float left;
@@ -3161,19 +3165,25 @@ view_route_at(
 	if (commit == NULL)
 		return 0;
 
-	/* Where the frame items are: at the view's scroll now when the list lets the drawing move them (what the person saw when the input was made: the view's thread runs the inputs in order), else at the committed frame's. */
+	/* Where the frame items are: at the committed frame's scroll, or at the view's scroll now, with its pins, when the list lets the drawing move them (what the person saw when the input was made: the view's thread runs the inputs in order). */
 	list = &commit->scene->list;
-	base = commit->scroll_y;
-	if (list->pin_flags == 0)
-		base = view_drawn_scroll(view);
+	memset(&scroll, 0, sizeof(scroll));
+	scroll.scroll_y = commit->scroll_y;
+	scroll.pin_scroll = commit->layout_scroll;
+	if (list->pin_flags == 0) {
+		scroll.scroll_y = view_drawn_scroll(view);
+		scroll.pin_scroll = view->scroll_y;
+		scroll.pins = list->pins;
+		scroll.pin_count = list->pin_count;
+	}
 
 	/* The last frame item under the place (the one painted on top). */
 	found = 0;
-	document_y = y + layout_to_px(base);
 	for (index = 0; index < commit->scene->list.items.count; index++) {
 		item = wb_vector_at(&commit->scene->list.items, index);
 		if (item->kind != PAINT_FRAME)
 			continue;
+		document_y = y + layout_to_px(paint_item_scroll(&scroll, item));
 		left = layout_to_px(item->x);
 		top = layout_to_px(item->y);
 		right = left + layout_to_px(item->width);

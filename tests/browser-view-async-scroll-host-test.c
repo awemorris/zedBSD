@@ -14,8 +14,11 @@
  * scroll and the frame is drawn (the placed scroll, asynchronously); once
  * the view's thread has caught up the frame is drawn again (the scroll
  * the page committed).  Both pictures must be the same, pixel by pixel.  A
- * page with a fixed box (which stays with the viewport) must not be moved
- * by the drawing: it is drawn at the committed frame's scroll.
+ * page with a fixed box is moved by the drawing as the view's thread moves
+ * it: both pictures are the same.  Pages with fixed and sticky boxes in the
+ * shapes the drawing handles (and the ones it refuses) are checked the same
+ * way, and so are a page that shows a view transition and, when a GPU is
+ * given (lavapipe), the drawing on it.
  *
  *   browser-view-async-scroll-host-test BUILD_DIR
  *
@@ -43,7 +46,6 @@
 #define SHOWN_LIMIT_MS	15000.0
 #define DONE_LIMIT_MS	15000.0
 #define PIXELS		(WIDTH * HEIGHT)
-#define FLAG_UNPINNED	0x100
 
 static unsigned checks;
 static unsigned failures;
@@ -150,24 +152,80 @@ stat_of(struct browser_view *view, const char *name)
 	return -1;
 }
 
+/* How many pixels of a color a picture has (the color 0xRRGGBB, the alpha ignored). */
+static unsigned
+count_color(const uint32_t *picture, uint32_t rgb)
+{
+	unsigned count;
+	unsigned index;
+
+	count = 0;
+	for (index = 0; index < PIXELS; index++)
+		if ((picture[index] & 0xFFFFFFU) == rgb)
+			count++;
+	return count;
+}
+
+/* The color of the band of a number. */
+static uint32_t
+band_color(int band)
+{
+	uint32_t red;
+	uint32_t green;
+	uint32_t blue;
+
+	red = (uint32_t)(band * 37 + 40) & 255U;
+	green = (uint32_t)(band * 91 + 80) & 255U;
+	blue = (uint32_t)(band * 53 + 120) & 255U;
+	return (red << 16) | (green << 8) | blue;
+}
+
+/* Starts a page: its keydown handler holds the view's thread up for a key (a: SPIN_MS, b: twice that); more is what the page adds to its head and its script. */
+static void
+page_head(FILE *file, const char *more_script, const char *more_head)
+{
+	fprintf(file, "<!DOCTYPE html><html><head><script>"
+	    "document.onkeydown=function(e){%s"
+	    "var n=e.key=='a'?%d:(e.key=='b'?%d:0);if(!n)return;var t=Date.now();while(Date.now()-t<n);};"
+	    "</script>%s</head><body style=\"margin:0\">", more_script, SPIN_MS, 2 * SPIN_MS, more_head);
+}
+
+/* Ends a page. */
+static void
+page_tail(FILE *file)
+{
+	fprintf(file, "</body></html>\n");
+}
+
+/* Writes bands of 50 pixels, numbered from *next, which moves on. */
+static void
+bands(FILE *file, int *next, int count)
+{
+	int index;
+	uint32_t color;
+
+	for (index = 0; index < count; index++) {
+		color = band_color(*next);
+		fprintf(file, "<div style=\"height:50px;background:#%06x\">row %d</div>", (unsigned)color, *next);
+		(*next)++;
+	}
+}
+
 static int
 write_page(const char *path, int fixed)
 {
 	FILE *file;
-	int band;
+	int next;
 
 	file = fopen(path, "w");
 	if (file == NULL)
 		return -1;
-	fprintf(file, "<!DOCTYPE html><html><head><script>"
-	    "document.onkeydown=function(){var t=Date.now();while(Date.now()-t<%d);};"
-	    "</script></head><body style=\"margin:0\">", SPIN_MS);
+	next = 0;
+	page_head(file, "", "");
 	if (fixed)
 		fprintf(file, "<div style=\"position:fixed;top:0;left:0;width:600px;height:40px;background:#123456\"></div>");
-	for (band = 0; band < BANDS; band++)
-		fprintf(file, "<div style=\"height:50px;background:#%02x%02x%02x\">row %d</div>",
-		    (band * 37 + 40) & 255, (band * 91 + 80) & 255, (band * 53 + 120) & 255, band);
-	fprintf(file, "</body></html>\n");
+	bands(file, &next, BANDS);
+	page_tail(file);
 	return fclose(file);
 }
 
@@ -258,19 +316,31 @@ settle_at(struct browser_view *view, double y, uint32_t *picture)
 	check(render(view, picture) == 0, "settle: the frame is drawn");
 }
 
-/* A key whose handler spins holds the view's thread up. */
+/* The key held down now, which shot_caught lets go of. */
+static const char *held_key = "a";
+static const char *held_code = "KeyA";
+
+/* A key whose handler spins holds the view's thread up (a: SPIN_MS, b: twice that). */
 static int
-busy(struct browser_view *view)
+busy_key(struct browser_view *view, const char *key, const char *code)
 {
 	int index;
 
-	(void)browser_view_key(view, "a", "KeyA", "a", 1, 0, 0);
+	held_key = key;
+	held_code = code;
+	(void)browser_view_key(view, key, code, key, 1, 0, 0);
 	for (index = 0; index < 500; index++) {
 		if (script_running(view))
 			return 1;
 		usleep(2000);
 	}
 	return 0;
+}
+
+static int
+busy(struct browser_view *view)
+{
+	return busy_key(view, "a", "KeyA");
 }
 
 /*
@@ -296,7 +366,7 @@ shot_async(struct browser_view *view, double y, double over, uint32_t *picture)
 static void
 shot_caught(struct browser_view *view, uint32_t *picture)
 {
-	(void)browser_view_key(view, "a", "KeyA", "a", 0, 0, 0);
+	(void)browser_view_key(view, held_key, held_code, held_key, 0, 0, 0);
 	(void)wait_for(view, scroll_done, DONE_LIMIT_MS);
 	(void)wait_for(view, script_idle, DONE_LIMIT_MS);
 	quiesce(view);
@@ -437,6 +507,422 @@ test_plain(const struct browser_fonts *fonts, const char *page)
 	free(at_1000);
 }
 
+/* The pages of the table below: each writes the part of its body that makes its shape (the head is the common one). */
+typedef void (*page_writer)(FILE *file);
+
+static void
+page_fixed_header(FILE *file)
+{
+	int next;
+
+	next = 0;
+	fprintf(file, "<div style=\"position:fixed;top:0;left:0;width:600px;height:60px;background:#ff00ff\"></div>");
+	bands(file, &next, BANDS);
+}
+
+static void
+page_sticky_top(FILE *file)
+{
+	int next;
+
+	next = 0;
+	bands(file, &next, 6);
+	fprintf(file, "<div style=\"height:1200px\"><div style=\"position:sticky;top:10px;height:80px;background:#00ff00\"></div>");
+	bands(file, &next, 22);
+	fprintf(file, "</div>");
+	bands(file, &next, 90);
+}
+
+static void
+page_sticky_bottom(FILE *file)
+{
+	int next;
+
+	next = 0;
+	bands(file, &next, 30);
+	fprintf(file, "<div style=\"height:600px\"><div style=\"height:500px\"></div>"
+	    "<div style=\"position:sticky;bottom:0;height:80px;background:#0000ff\"></div><div style=\"height:20px\"></div></div>");
+	bands(file, &next, 78);
+}
+
+static void
+page_sticky_both(FILE *file)
+{
+	int next;
+
+	next = 0;
+	bands(file, &next, 6);
+	fprintf(file, "<div style=\"height:2000px\"><div style=\"height:900px\"></div>"
+	    "<div style=\"position:sticky;top:20px;bottom:20px;height:80px;background:#ffff00\"></div><div style=\"height:1020px\"></div></div>");
+	bands(file, &next, 74);
+}
+
+static void
+page_sticky_clip(FILE *file)
+{
+	int next;
+
+	next = 0;
+	bands(file, &next, 12);
+	fprintf(file, "<div style=\"overflow-x:hidden;height:1000px\"><div style=\"height:400px\"></div>"
+	    "<div style=\"position:sticky;top:0;height:80px;background:#00ffff\"></div></div>");
+	bands(file, &next, 88);
+}
+
+static void
+page_sticky_nested(FILE *file)
+{
+	int next;
+
+	next = 0;
+	fprintf(file, "<div style=\"height:2000px\"><div style=\"position:sticky;top:0;height:200px;background:#ff8800\">"
+	    "<div style=\"height:100px\"></div><div style=\"position:sticky;top:0;height:40px;background:#8800ff\"></div></div>");
+	bands(file, &next, 36);
+	fprintf(file, "</div>");
+	bands(file, &next, 80);
+}
+
+static void
+page_fixed_sticky(FILE *file)
+{
+	int next;
+
+	next = 0;
+	fprintf(file, "<div style=\"position:fixed;top:0;left:0;width:600px;height:100px;background:#123456\"><div style=\"height:50px\"></div>"
+	    "<div style=\"position:sticky;top:0;height:30px;background:#ff8800\"></div></div>");
+	bands(file, &next, BANDS);
+}
+
+static void
+page_frame(FILE *file)
+{
+	int next;
+
+	next = 0;
+	fprintf(file, "<div style=\"position:fixed;top:0;left:0;width:600px;height:30px;background:#ffaa00\"></div>");
+	bands(file, &next, 9);
+	fprintf(file, "<iframe src=\"frame.html\" style=\"display:block;width:600px;height:200px;border:0\"></iframe>");
+	bands(file, &next, 100);
+}
+
+static void
+page_clip_absolute(FILE *file)
+{
+	int next;
+
+	next = 0;
+	fprintf(file, "<div style=\"overflow:hidden;height:300px;background:#eeeeee\">"
+	    "<div style=\"position:fixed;top:0;left:0;width:600px;height:60px;background:#123456\">"
+	    "<div style=\"position:absolute;top:10px;left:10px;width:100px;height:30px;background:#ff00ff\"></div></div></div>");
+	bands(file, &next, 114);
+}
+
+static void
+page_focus_ring(FILE *file)
+{
+	int next;
+
+	next = 0;
+	fprintf(file, "<div style=\"position:fixed;top:0;left:0;width:600px;height:60px;background:#123456\"><button style=\"margin:15px\">ok</button></div>");
+	bands(file, &next, BANDS);
+}
+
+static void
+page_sticky_percent(FILE *file)
+{
+	int next;
+
+	next = 0;
+	bands(file, &next, 6);
+	fprintf(file, "<div style=\"height:1700px\"><div style=\"position:sticky;top:10%%;height:80px;background:#00ff00\"></div>");
+	bands(file, &next, 33);
+	fprintf(file, "</div>");
+	bands(file, &next, 80);
+}
+
+static void
+page_transform(FILE *file)
+{
+	int next;
+
+	next = 0;
+	fprintf(file, "<div style=\"transform:translateX(10px)\"><div style=\"position:fixed;top:0;width:300px;height:50px;background:#00aa55\"></div></div>");
+	bands(file, &next, BANDS);
+}
+
+static void
+page_odd(FILE *file)
+{
+	int next;
+
+	next = 0;
+	fprintf(file, "<div style=\"position:fixed;top:0;left:0;width:600px;height:60px;background:#123456\">"
+	    "<img style=\"position:fixed;top:0;left:200px;width:40px;height:40px\" "
+	    "src=\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==\"></div>");
+	bands(file, &next, BANDS);
+}
+
+static void
+page_follow(FILE *file)
+{
+	int next;
+
+	next = 0;
+	fprintf(file, "<div style=\"height:2000px\"><div style=\"position:sticky;top:0;height:60px;background:#ff8800\"><span style=\"anchor-name:--a\">x</span></div>");
+	bands(file, &next, 39);
+	fprintf(file, "</div><div style=\"position:absolute;position-anchor:--a;top:anchor(bottom);left:0;width:100px;height:20px;background:#8800ff\"></div>");
+	bands(file, &next, 80);
+}
+
+static void
+page_fixed_clip(FILE *file)
+{
+	int next;
+
+	next = 0;
+	fprintf(file, "<div style=\"position:fixed;top:0;left:0;width:600px;height:100px;background:#123456\"><div style=\"overflow:hidden;height:80px\">"
+	    "<div style=\"height:20px\"></div><div style=\"position:sticky;top:0;height:30px;background:#ff8800\"></div></div></div>");
+	bands(file, &next, BANDS);
+}
+
+static void
+page_fixed_flex(FILE *file)
+{
+	int next;
+
+	next = 0;
+	fprintf(file, "<div style=\"position:fixed;top:0;left:0;width:600px;height:60px;display:flex;background:#123456\">"
+	    "<div style=\"z-index:1;width:100px;background:#ff8800\"></div></div>");
+	bands(file, &next, BANDS);
+}
+
+/* The page a frame shows: a fixed header of its own over bands. */
+static void
+page_frame_inside(FILE *file)
+{
+	int next;
+
+	next = 0;
+	fprintf(file, "<div style=\"position:fixed;top:0;left:0;width:600px;height:40px;background:#00ffff\"></div>");
+	bands(file, &next, 20);
+}
+
+/* What the drawing does with a page: moves its items by their pins (and the two pictures are the same), or refuses (and draws the frame's own scroll), or either (the shape may or may not be the one that is refused). */
+#define EXPECT_ASYNC	0
+#define EXPECT_REFUSE	1
+#define EXPECT_EITHER	2
+
+/* One placement of a case: the scroll the view settles at first (NaN: none before it), the scroll it is settled at, the scroll and the shift placed while the view's thread is held up, and the colors that must be in the settled picture and in the caught one (0: the page's). */
+struct pair {
+	double before;
+	double from;
+	double to;
+	double over;
+	uint32_t color_from;
+	uint32_t color_to;
+};
+
+#define PAIRS_MAX	4U
+
+/* A page of the table: its writer, the color of what it moves, what is expected and the placements. */
+struct page_case {
+	const char *name;
+	page_writer write;
+	uint32_t color;
+	int expect;
+	unsigned flag;
+	int tab;
+	unsigned count;
+	struct pair pairs[PAIRS_MAX];
+};
+
+static const struct page_case cases[] = {
+	{ "f1-fixed", page_fixed_header, 0xff00ff, EXPECT_ASYNC, 0, 0, 3, {
+	    { NAN, 0.0, 700.5, NAN, 0, 0 }, { NAN, 700.5, 0.0, NAN, 0, 0 }, { NAN, 700.0, 700.0, 37.5, 0, 0 } } },
+	{ "f2-sticky-top", page_sticky_top, 0x00ff00, EXPECT_ASYNC, 0, 0, 4, {
+	    { 100.0, 150.0, 600.0, NAN, 0, 0 }, { NAN, 600.0, 1450.0, NAN, 0, 0 }, { NAN, 1450.0, 600.0, NAN, 0, 0 }, { NAN, 0.0, 200.0, NAN, 0, 0 } } },
+	{ "f3-sticky-bottom", page_sticky_bottom, 0x0000ff, EXPECT_ASYNC, 0, 0, 3, {
+	    { NAN, 1150.0, 1500.0, NAN, 0, 0 }, { NAN, 1500.0, 1700.0, NAN, 0, 0 }, { NAN, 1700.0, 1150.0, NAN, 0, 0 } } },
+	{ "f4-sticky-both", page_sticky_both, 0xffff00, EXPECT_ASYNC, 0, 0, 3, {
+	    { NAN, 500.0, 1000.0, NAN, 0, 0 }, { NAN, 1000.0, 1500.0, NAN, 0, 0 }, { NAN, 1500.0, 500.0, NAN, 0, 0 } } },
+	{ "f5-sticky-clip", page_sticky_clip, 0x00ffff, EXPECT_ASYNC, 0, 0, 1, {
+	    { NAN, 700.0, 900.0, NAN, 0, 0 } } },
+	{ "f6-sticky-nested", page_sticky_nested, 0xff8800, EXPECT_REFUSE, 0x1, 0, 1, {
+	    { NAN, 0.0, 800.0, NAN, 0, 0 } } },
+	{ "f7-fixed-sticky", page_fixed_sticky, 0xff8800, EXPECT_ASYNC, 0, 0, 1, {
+	    { NAN, 0.0, 900.0, NAN, 0, 0 } } },
+	{ "f8-frame", page_frame, 0x00ffff, EXPECT_ASYNC, 0, 0, 1, {
+	    { NAN, 100.0, 300.0, NAN, 0, 0 } } },
+	{ "f9-clip-absolute", page_clip_absolute, 0xff00ff, EXPECT_ASYNC, 0, 0, 2, {
+	    { NAN, 0.0, 150.0, NAN, 0, 0 }, { NAN, 0.0, 500.0, NAN, 0xff00ff, 0x123456 } } },
+	{ "f10-focus-ring", page_focus_ring, 0x1a73e8, EXPECT_ASYNC, 0, 1, 1, {
+	    { NAN, 0.0, 600.0, NAN, 0, 0 } } },
+	{ "f11-sticky-percent", page_sticky_percent, 0x00ff00, EXPECT_ASYNC, 0, 0, 1, {
+	    { NAN, 0.0, 700.0, NAN, 0, 0 } } },
+	{ "f12-transform", page_transform, 0x00aa55, EXPECT_ASYNC, 0, 0, 1, {
+	    { NAN, 0.0, 600.0, NAN, 0, 0 } } },
+	{ "f13-odd", page_odd, 0x123456, EXPECT_EITHER, 0x4, 0, 1, {
+	    { NAN, 0.0, 900.0, NAN, 0, 0 } } },
+	{ "f14-follow", page_follow, 0xff8800, EXPECT_EITHER, 0x2, 0, 1, {
+	    { NAN, 0.0, 800.0, NAN, 0, 0 } } },
+	{ "f15-fixed-clip", page_fixed_clip, 0xff8800, EXPECT_ASYNC, 0, 0, 1, {
+	    { NAN, 0.0, 900.0, NAN, 0, 0 } } },
+	{ "f16-fixed-flex", page_fixed_flex, 0xff8800, EXPECT_ASYNC, 0, 0, 1, {
+	    { NAN, 0.0, 900.0, NAN, 0, 0 } } },
+};
+
+/* Gives the view the picture of a drawing held up by a key: when the view's thread has already caught up, once more with a key that holds it twice as long.  Returns 1 when the drawing went ahead of the view's thread. */
+static int
+async_round(struct browser_view *view, const struct pair *pair, uint32_t *settled, uint32_t *async_picture, const char *what)
+{
+	char text[256];
+	int attempt;
+	int held;
+	int ahead;
+
+	/* The settled picture, then the held up drawing; the second attempt holds the thread longer. */
+	ahead = 0;
+	for (attempt = 0; attempt < 2 && !ahead; attempt++) {
+		if (!isnan(pair->before))
+			settle_at(view, pair->before, settled);
+		settle_at(view, pair->from, settled);
+		if (attempt == 0)
+			held = busy(view);
+		else
+			held = busy_key(view, "b", "KeyB");
+		snprintf(text, sizeof(text), "%s: the view's thread is held up", what);
+		check(held, text);
+		ahead = shot_async(view, pair->to, pair->over, async_picture);
+		if (!ahead && attempt == 0)
+			shot_caught(view, async_picture);
+	}
+	snprintf(text, sizeof(text), "%s: the drawing went ahead of the view's thread", what);
+	check(ahead, text);
+	return ahead;
+}
+
+/* Runs the placements of a case on a view that shows its page. */
+static void
+run_case(struct browser_view *view, const struct page_case *page, uint32_t *a, uint32_t *b, uint32_t *c)
+{
+	const struct pair *pair;
+	char what[256];
+	char text[320];
+	unsigned index;
+	unsigned colored;
+	long long async_before;
+	long long async_after;
+	long long refused_before;
+	long long refused_after;
+	long long flags;
+	uint32_t color_from;
+	uint32_t color_to;
+	int refused;
+
+	/* Each placement. */
+	for (index = 0; index < page->count; index++) {
+		pair = &page->pairs[index];
+		snprintf(what, sizeof(what), "%s %u (%.1f to %.1f over %.1f)", page->name, index + 1U, pair->from, pair->to, pair->over);
+		color_from = pair->color_from != 0 ? pair->color_from : page->color;
+		color_to = pair->color_to != 0 ? pair->color_to : page->color;
+
+		/* The counters before the held up drawing (read again at its end: the retry may have drawn too). */
+		async_before = stat_of(view, "scroll.async.count");
+		refused_before = stat_of(view, "scroll.async.refused.count");
+		async_round(view, pair, a, b, what);
+		async_after = stat_of(view, "scroll.async.count");
+		refused_after = stat_of(view, "scroll.async.refused.count");
+		flags = stat_of(view, "scroll.async.flags");
+		shot_caught(view, c);
+
+		/* What the pictures must show: what the page moves is on the screen at both scrolls (a test that shows nothing says nothing). */
+		colored = count_color(a, color_from);
+		snprintf(text, sizeof(text), "%s: the settled picture shows what the page moves (%u pixels)", what, colored);
+		check(colored >= 50U, text);
+		colored = count_color(c, color_to);
+		snprintf(text, sizeof(text), "%s: the caught picture shows what the page moves (%u pixels)", what, colored);
+		check(colored >= 50U, text);
+
+		/* Refused: drawn at the frame's own scroll, and the counters and flags say why. */
+		refused = refused_after > refused_before;
+		if (page->expect == EXPECT_REFUSE || (page->expect == EXPECT_EITHER && refused)) {
+			snprintf(text, sizeof(text), "%s: the drawing was refused the placed scroll", what);
+			check(refused, text);
+			snprintf(text, sizeof(text), "%s: the flags say why (0x%llx)", what, flags);
+			check((flags & (long long)page->flag) != 0, text);
+			snprintf(text, sizeof(text), "%s: drawn at the frame's own scroll", what);
+			check_same(b, a, text);
+			continue;
+		}
+
+		/* Moved by the pins: the two pictures are the same. */
+		if (page->expect == EXPECT_EITHER)
+			printf("  %s: not refused (the shape did not meet the flag 0x%x)\n", what, page->flag);
+		snprintf(text, sizeof(text), "%s: the drawing was made at the placed scroll", what);
+		check(async_before >= 0 && async_after > async_before, text);
+		snprintf(text, sizeof(text), "%s: the drawing was not refused", what);
+		check(!refused, text);
+		snprintf(text, sizeof(text), "%s: the placed scroll", what);
+		check_same(b, c, text);
+
+		/* The same scroll and no shift is the settled picture itself. */
+		if (pair->from == pair->to && isnan(pair->over)) {
+			snprintf(text, sizeof(text), "%s: no move", what);
+			check_same(b, a, text);
+		}
+	}
+}
+
+/* Loads a page of the table into a new view and runs it. */
+static void
+test_case(const struct browser_fonts *fonts, const char *directory, const struct page_case *page)
+{
+	struct browser_view *view;
+	char path[1100];
+	uint32_t *a;
+	uint32_t *b;
+	uint32_t *c;
+	int error;
+
+	a = calloc(PIXELS, sizeof(uint32_t));
+	b = calloc(PIXELS, sizeof(uint32_t));
+	c = calloc(PIXELS, sizeof(uint32_t));
+	if (a == NULL || b == NULL || c == NULL) {
+		check(0, "memory for the pictures");
+		free(a);
+		free(b);
+		free(c);
+		return;
+	}
+	snprintf(path, sizeof(path), "%s/%s.html", directory, page->name);
+	error = make_view(&view, fonts);
+	check(error == 0, "case: view made");
+	if (error != 0) {
+		free(a);
+		free(b);
+		free(c);
+		return;
+	}
+	error = browser_view_load(view, path);
+	check(error == 0, "case: view loads");
+	check(wait_for(view, page_shown, SHOWN_LIMIT_MS), "case: the page is shown");
+	quiesce(view);
+
+	/* The keyboard moves the focus to the first control, the ring showing. */
+	if (page->tab) {
+		(void)browser_view_focus(view, 1);
+		(void)browser_view_key(view, "Tab", "Tab", NULL, 1, 0, 0);
+		(void)browser_view_key(view, "Tab", "Tab", NULL, 0, 0, 0);
+		quiesce(view);
+	}
+	run_case(view, page, a, b, c);
+	browser_view_destroy(view);
+	free(a);
+	free(b);
+	free(c);
+}
+
+/* A page with a fixed box is moved by the drawing as the view's thread moves it. */
 static void
 test_fixed(const struct browser_fonts *fonts, const char *page)
 {
@@ -444,10 +930,11 @@ test_fixed(const struct browser_fonts *fonts, const char *page)
 	uint32_t *a;
 	uint32_t *b;
 	uint32_t *c;
-	unsigned first;
+	unsigned colored;
 	long long before;
 	long long after;
-	long long flags;
+	long long refused_before;
+	long long refused_after;
 	int ahead;
 	int error;
 
@@ -459,7 +946,7 @@ test_fixed(const struct browser_fonts *fonts, const char *page)
 		return;
 	}
 
-	/* 11: a page with a fixed box is drawn at the committed frame's scroll. */
+	/* 11: the fixed box stays at the top of the viewport, in the drawing at the placed scroll as in the view's own frame. */
 	error = make_view(&view, fonts);
 	check(error == 0, "fixed: view made");
 	if (error != 0)
@@ -470,21 +957,158 @@ test_fixed(const struct browser_fonts *fonts, const char *page)
 	quiesce(view);
 	settle_at(view, 500.0, a);
 	check(busy(view), "11: the view's thread is held up");
-	before = stat_of(view, "scroll.async.refused.count");
+	before = stat_of(view, "scroll.async.count");
+	refused_before = stat_of(view, "scroll.async.refused.count");
 	ahead = shot_async(view, 900.0, NAN, b);
-	after = stat_of(view, "scroll.async.refused.count");
-	flags = stat_of(view, "scroll.async.flags");
+	after = stat_of(view, "scroll.async.count");
+	refused_after = stat_of(view, "scroll.async.refused.count");
 	check(ahead, "11: the drawing went ahead of the view's thread");
-	check(before >= 0 && after > before, "11: the drawing was refused the placed scroll");
-	check((flags & FLAG_UNPINNED) != 0, "11: the flags say the page has boxes that stay with the viewport");
-	check_same(b, a, "11: the frame's own scroll");
-	check(stat_of(view, "scroll.async.count") == 0, "11: no drawing was made at a placed scroll");
+	check(before >= 0 && after > before, "11: the drawing was made at the placed scroll");
+	check(refused_after == refused_before, "11: the drawing was not refused");
 	shot_caught(view, c);
-	check(differ(c, a, &first) != 0, "11: the view's thread then moved to the scroll");
+	check_same(b, c, "11: the placed scroll with a fixed box");
+	colored = count_color(a, 0x123456);
+	check(colored >= 50U, "11: the fixed box is in the settled picture");
+	colored = count_color(c, 0x123456);
+	check(colored >= 50U, "11: the fixed box is in the caught picture");
 	browser_view_destroy(view);
 	free(a);
 	free(b);
 	free(c);
+}
+
+/* Waits for a time, bringing the view's state up to date. */
+static void
+pass_time(struct browser_view *view, double milliseconds)
+{
+	double end;
+
+	end = now_ms() + milliseconds;
+	while (now_ms() < end) {
+		browser_view_process(view);
+		usleep(5000);
+	}
+}
+
+/* A page that shows a view transition: the frame is drawn at its own scroll while it does, and moved by the pins once it is over. */
+static void
+test_transition(const struct browser_fonts *fonts, const char *page)
+{
+	struct browser_view *view;
+	uint32_t *a;
+	uint32_t *b;
+	uint32_t *c;
+	long long async_before;
+	long long async_after;
+	long long refused_before;
+	long long refused_after;
+	long long flags;
+	int error;
+
+	a = calloc(PIXELS, sizeof(uint32_t));
+	b = calloc(PIXELS, sizeof(uint32_t));
+	c = calloc(PIXELS, sizeof(uint32_t));
+	if (a == NULL || b == NULL || c == NULL) {
+		check(0, "memory for the pictures");
+		return;
+	}
+	error = make_view(&view, fonts);
+	check(error == 0, "transition: view made");
+	if (error != 0)
+		return;
+	error = browser_view_load(view, page);
+	check(error == 0, "transition: view loads");
+	check(wait_for(view, page_shown, SHOWN_LIMIT_MS), "transition: the page is shown");
+	quiesce(view);
+	settle_at(view, 300.0, a);
+
+	/* The transition starts: it is shown while its animation runs, and the drawing is refused the placed scroll. */
+	(void)browser_view_key(view, "v", "KeyV", "v", 1, 0, 0);
+	(void)browser_view_key(view, "v", "KeyV", "v", 0, 0, 0);
+	pass_time(view, 300.0);
+	check(busy(view), "transition: the view's thread is held up");
+	refused_before = stat_of(view, "scroll.async.refused.count");
+	check(shot_async(view, 600.0, NAN, b), "transition: the drawing went ahead of the view's thread");
+	refused_after = stat_of(view, "scroll.async.refused.count");
+	flags = stat_of(view, "scroll.async.flags");
+	check(refused_before >= 0 && refused_after > refused_before, "transition: the drawing was refused the placed scroll");
+	check((flags & 0x200) != 0, "transition: the flags say a view transition is shown");
+	shot_caught(view, c);
+
+	/* The transition is over: the pins move the boxes again. */
+	pass_time(view, 2500.0);
+	quiesce(view);
+	check(busy(view), "transition over: the view's thread is held up");
+	async_before = stat_of(view, "scroll.async.count");
+	refused_before = stat_of(view, "scroll.async.refused.count");
+	check(shot_async(view, 900.0, NAN, b), "transition over: the drawing went ahead of the view's thread");
+	async_after = stat_of(view, "scroll.async.count");
+	refused_after = stat_of(view, "scroll.async.refused.count");
+	shot_caught(view, c);
+	check(async_after > async_before, "transition over: the drawing was made at the placed scroll");
+	check(refused_after == refused_before, "transition over: the drawing was not refused");
+	check_same(b, c, "transition over: the placed scroll");
+	browser_view_destroy(view);
+	free(a);
+	free(b);
+	free(c);
+}
+
+/* Writes a page of the table, or the page of a frame. */
+static int
+write_case(const char *directory, const char *name, page_writer write)
+{
+	char path[1100];
+	FILE *file;
+
+	snprintf(path, sizeof(path), "%s/%s.html", directory, name);
+	file = fopen(path, "w");
+	if (file == NULL)
+		return -1;
+	page_head(file, "", "");
+	write(file);
+	page_tail(file);
+	return fclose(file);
+}
+
+/* Writes the page of the view transition test. */
+static int
+write_transition(const char *path)
+{
+	FILE *file;
+	int next;
+
+	file = fopen(path, "w");
+	if (file == NULL)
+		return -1;
+	next = 0;
+	page_head(file, "if(e.key=='v'){document.startViewTransition(function(){document.getElementById('h').style.background='#654321';});return;}",
+	    "<style>::view-transition-old(root),::view-transition-new(root){animation-duration:2s}</style>");
+	fprintf(file, "<div id=\"h\" style=\"position:fixed;top:0;left:0;width:600px;height:60px;background:#123456\">"
+	    "<div style=\"position:relative;overflow:hidden;height:40px\">"
+	    "<div style=\"position:absolute;top:5px;left:5px;width:50px;height:20px;background:#ab0000\"></div></div></div>"
+	    "<div style=\"overflow:hidden;height:300px;background:#eeeeee\">"
+	    "<div style=\"position:fixed;top:100px;left:0;width:600px;height:60px;background:#124578\">"
+	    "<div style=\"position:absolute;top:10px;left:10px;width:100px;height:30px;background:#ff00ff\"></div></div></div>");
+	bands(file, &next, 114);
+	page_tail(file);
+	return fclose(file);
+}
+
+/* No band has the color of a thing the pages move (a picture that shows nothing of it could not tell). */
+static void
+check_colors(void)
+{
+	unsigned index;
+	int band;
+	int clash;
+
+	clash = 0;
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++)
+		for (band = 0; band < BANDS; band++)
+			if (band_color(band) == cases[index].color)
+				clash = 1;
+	check(!clash, "no band has the color of what a page moves");
 }
 
 int
@@ -493,6 +1117,8 @@ main(int argc, char **argv)
 	struct browser_fonts fonts;
 	char plain[1024];
 	char fixed[1024];
+	char transition[1024];
+	unsigned index;
 	int error;
 
 	if (argc < 2) {
@@ -508,8 +1134,19 @@ main(int argc, char **argv)
 	setenv("XDG_DATA_HOME", argv[1], 1);
 	snprintf(plain, sizeof(plain), "%s/plain.html", argv[1]);
 	snprintf(fixed, sizeof(fixed), "%s/fixed.html", argv[1]);
-	if (write_page(plain, 0) != 0 || write_page(fixed, 1) != 0) {
+	snprintf(transition, sizeof(transition), "%s/vt.html", argv[1]);
+	if (write_page(plain, 0) != 0 || write_page(fixed, 1) != 0 || write_transition(transition) != 0) {
 		printf("FAIL: the pages were not written\n");
+		return 2;
+	}
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		if (write_case(argv[1], cases[index].name, cases[index].write) != 0) {
+			printf("FAIL: the page %s was not written\n", cases[index].name);
+			return 2;
+		}
+	}
+	if (write_case(argv[1], "frame", page_frame_inside) != 0) {
+		printf("FAIL: the page of the frame was not written\n");
 		return 2;
 	}
 	memset(&fonts, 0, sizeof(fonts));
@@ -517,8 +1154,12 @@ main(int argc, char **argv)
 	fonts.mono = "userland/desktop/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf";
 	fonts.fallback = "userland/desktop/fonts/droid-sans-fallback/DroidSansFallbackFull.ttf";
 
+	check_colors();
 	test_plain(&fonts, plain);
 	test_fixed(&fonts, fixed);
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++)
+		test_case(&fonts, argv[1], &cases[index]);
+	test_transition(&fonts, transition);
 
 	printf("browser-view-async-scroll-host-test: %u checks, %u failed\n", checks, failures);
 	if (failures != 0) {

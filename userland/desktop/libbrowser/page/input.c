@@ -670,7 +670,11 @@ page_paint_focus(
 	struct page *page)
 {
 	struct layout_rect rect;
+	struct dom_element *element;
+	const struct layout_box *box;
 	layout_unit gap;
+	size_t first;
+	uint32_t pin;
 	int found;
 	int error;
 
@@ -689,6 +693,7 @@ page_paint_focus(
 		return 0;
 
 	/* The ring, a little outside it. */
+	first = page->paint.items.count;
 	gap = INPUT_RING_GAP * LAYOUT_UNIT;
 	error = paint_add_ring(
 		&page->paint,
@@ -700,6 +705,16 @@ page_paint_focus(
 		INPUT_RING_COLOR);
 	if (error != 0)
 		return error;
+
+	/* The ring moves as the box of the focused element does (a fixed header's button keeps its ring with it). */
+	pin = 0;
+	element = input_focused(page);
+	box = NULL;
+	if (element != NULL)
+		box = layout_box_of(&page->layout, &element->node);
+	if (box != NULL)
+		pin = layout_pin_of(&page->layout, box);
+	paint_pin_items(&page->paint, first, pin);
 
 	/* Succeeded: the ring is drawn over the page. */
 	return 0;
