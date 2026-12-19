@@ -1109,9 +1109,10 @@ list_box_own(
 		return;
 	}
 
-	/* A replaced block's image fills its content box. */
+	/* A replaced block's image, or the document an <iframe> shows, fills its content box. */
 	if (part != LIST_BOX_INLINE && visible && box->replaced) {
 		list_image(walk, box, box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT], box->y + box->border[CSS_TOP] + box->padding[CSS_TOP]);
+		list_frame(walk, box, box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT], box->y + box->border[CSS_TOP] + box->padding[CSS_TOP]);
 		return;
 	}
 
@@ -1806,7 +1807,9 @@ list_replaced(
 /*
  * Paints the document an <iframe> shows into its content box (x and y
  * are its top left): the frame's own list, moved there, inside a clip of
- * the content box, over the canvas color the frame's document gave.
+ * the content box, over the canvas color the frame's document gave.  An
+ * inline or inline-block <iframe> comes here from list_replaced, any other
+ * display (block, float, positioned, a flex or grid item) from list_box_own.
  */
 static void
 list_frame(

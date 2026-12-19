@@ -787,7 +787,7 @@ box_build_element(
 			kind = LAYOUT_REPLACED;
 	}
 
-	/* An <iframe> is a replaced box of 300 by 150 pixels unless its style says otherwise; its document is not drawn in it. */
+	/* An <iframe> is a replaced box of 300 by 150 pixels unless its style says otherwise; the paint list draws its document in its content box. */
 	if (is_iframe && !replaced) {
 		replaced = 1;
 		if (kind == LAYOUT_INLINE || style->display == CSS_DISPLAY_INLINE_BLOCK)
