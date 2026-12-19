@@ -5506,7 +5506,8 @@ static const char prelude_source_17[] =
 	"        first = init === undefined || init === null ? undefined : init[names[i][0]];\n"
 	"        second = init === undefined || init === null ? undefined : init[names[i][1]];\n"
 	"        if (first !== undefined) first = Number(first);\n"
-	"        if (second !== undefined) second = Number(second);\n"
+	"        if (second !== undefined) second = Number(second);\n";
+static const char prelude_source_18[] =
 	"        if (first !== undefined && second !== undefined && !Object.is(first, second)) throw new TypeError(\"Failed to execute 'setTransform' on '\" + O + \"': The \" + names[i][0] + \" and \" + names[i][1] + \" members are both present and not the same.\");\n"
 	"        list[i] = first !== undefined ? first : second !== undefined ? second : names[i][2];\n"
 	"        if (!isFinite(list[i])) return null;\n"
@@ -5514,8 +5515,7 @@ static const char prelude_source_17[] =
 	"      return list;\n"
 	"    }\n"
 	"    var drawing = {\n"
-	"      save() { native.canvasAttributes(this); call(this, OP.save, []); },\n";
-static const char prelude_source_18[] =
+	"      save() { native.canvasAttributes(this); call(this, OP.save, []); },\n"
 	"      restore() { native.canvasAttributes(this); call(this, OP.restore, []); },\n"
 	"      scale: numeric('scale', 2, function (self, v) { call(self, OP.transform, [v[0], 0, 0, v[1], 0, 0]); }),\n"
 	"      rotate: numeric('rotate', 1, function (self, v) { var c = Math.cos(v[0]), s = Math.sin(v[0]); call(self, OP.transform, [c, s, -s, c, 0, 0]); }),\n"
@@ -5666,8 +5666,7 @@ static const char prelude_source_18[] =
 	"    function rsError(stream, e) {\n"
 	"      var reader = stream._reader, requests, c = stream._controller;\n"
 	"      stream._state = 'errored';\n"
-	"      stream._storedError = e;\n";
-static const char prelude_source_18[] =
+	"      stream._storedError = e;\n"
 	"      c._queue = [];\n"
 	"      c._queueTotalSize = 0;\n"
 	"      if (reader) {\n"
@@ -5804,7 +5803,8 @@ static const char prelude_source_18[] =
 	"        if (!s) return;\n"
 	"        e = new TypeError('This readable stream reader has been released and cannot be used to monitor the stream\\'s state');\n"
 	"        if (s._state === 'readable') this._closedReject(e);\n"
-	"        else { this._closedPromise = Promise.reject(e); this._closedPromise.catch(noop); }\n"
+	"        else { this._closedPromise = Promise.reject(e); this._closedPromise.catch(noop); }\n";
+static const char prelude_source_19[] =
 	"        requests = this._requests;\n"
 	"        this._requests = [];\n"
 	"        requests.forEach(function (r) { r.reject(e); });\n"
@@ -5816,8 +5816,7 @@ static const char prelude_source_18[] =
 	"        return rsCancel(this._stream, reason);\n"
 	"      }\n"
 	"    }\n"
-	"    tag(ReadableStreamDefaultReader, 'ReadableStreamDefaultReader');\n";
-static const char prelude_source_19[] =
+	"    tag(ReadableStreamDefaultReader, 'ReadableStreamDefaultReader');\n"
 	"    def(g, 'ReadableStreamDefaultReader', ReadableStreamDefaultReader);\n"
 	"\n"
 	"    class ReadableStream {\n"
@@ -5992,8 +5991,7 @@ static const char prelude_source_19[] =
 	"  tag(TextTrackList, 'TextTrackList');\n"
 	"  def(g, 'TextTrackList', TextTrackList);\n"
 	"  // The counts of a video's pictures since its load (the host's: decoded and dropped, over every engine of the load).\n"
-	"  function VideoPlaybackQuality(token, time, total, dropped) {\n";
-static const char prelude_source_19[] =
+	"  function VideoPlaybackQuality(token, time, total, dropped) {\n"
 	"    if (token !== mediaQualityToken) throw new TypeError('Illegal constructor');\n"
 	"    hidden(this, '_time', time);\n"
 	"    hidden(this, '_total', total);\n"
@@ -6097,7 +6095,8 @@ static const char prelude_source_19[] =
 	"      return new Promise(function (resolve, reject) {\n"
 	"        var entry = [resolve, reject], list = mediaPending.get(element), at;\n"
 	"        if (!list) { list = []; mediaPending.set(element, list); }\n"
-	"        list.push(entry);\n"
+	"        list.push(entry);\n";
+static const char prelude_source_20[] =
 	"        try {\n"
 	"          native.mediaCall(element, MEDIA_PLAY, 0);\n"
 	"        } catch (e) {\n"
@@ -6109,8 +6108,7 @@ static const char prelude_source_19[] =
 	"      });\n"
 	"    });\n"
 	"    mediaAccessor(V, 'videoWidth', function () { return mediaState(this)[14]; });\n"
-	"    mediaAccessor(V, 'videoHeight', function () { return mediaState(this)[15]; });\n";
-static const char prelude_source_20[] =
+	"    mediaAccessor(V, 'videoHeight', function () { return mediaState(this)[15]; });\n"
 	"    mediaMethod(V, 'getVideoPlaybackQuality', function getVideoPlaybackQuality() {\n"
 	"      var state = mediaState(this);\n"
 	"      return new VideoPlaybackQuality(mediaQualityToken, g.performance ? g.performance.now() : Date.now() - mediaStart, state[16], state[17]);\n"
@@ -6279,8 +6277,7 @@ static const char prelude_source_20[] =
 	"    for (i = 0; i < list._items.length; i++) {\n"
 	"      Object.defineProperty(list, i, { value: list._items[i], writable: false, enumerable: true, configurable: true });\n"
 	"    }\n"
-	"    for (i = list._items.length; i < old; i++) delete list[i];\n";
-static const char prelude_source_20[] =
+	"    for (i = list._items.length; i < old; i++) delete list[i];\n"
 	"    list._n = list._items.length;\n"
 	"  }\n"
 	"  class SourceBufferList extends EventTarget {\n"
@@ -6400,7 +6397,8 @@ static const char prelude_source_20[] =
 	"      mediaHeld = [];\n"
 	"      try {\n"
 	"        flags = native.mseAppend(ms._id, this._id, data, this._offset, this._windowStart, this._windowEnd);\n"
-	"      } catch (e) {\n"
+	"      } catch (e) {\n";
+static const char prelude_source_21[] =
 	"        held = mediaHeld;\n"
 	"        mediaHeld = null;\n"
 	"        for (i = 0; i < held.length; i++) mediaPost(held[i]);\n"
@@ -6413,8 +6411,7 @@ static const char prelude_source_20[] =
 	"      this._updating = true;\n"
 	"      mseFire(this, 'updatestart');\n"
 	"      if (flags < 0) {\n"
-	"        // The append error: the parser was reset, and the stream ends with a decode error.\n";
-static const char prelude_source_21[] =
+	"        // The append error: the parser was reset, and the stream ends with a decode error.\n"
 	"        this._inSegment = false;\n"
 	"        for (i = 0; i < held.length; i++) mediaPost(held[i]);\n"
 	"        mediaPost(function () {\n"
@@ -6578,8 +6575,7 @@ static const char prelude_source_21[] =
 	"    endOfStream(error) {\n"
 	"      if (error !== undefined && error !== 'network' && error !== 'decode') {\n"
 	"        throw new TypeError(\"Failed to execute 'endOfStream' on 'MediaSource': The provided value '\" + String(error) + \"' is not a valid enum value of type EndOfStreamError.\");\n"
-	"      }\n";
-static const char prelude_source_21[] =
+	"      }\n"
 	"      if (this._state !== 'open' || mseUpdating(this)) throw mseDOM(\"Failed to execute 'endOfStream' on 'MediaSource': The MediaSource's readyState is not 'open', or a SourceBuffer is updating.\", 'InvalidStateError');\n"
 	"      mseEndSteps(this, error === 'network' ? 1 : error === 'decode' ? 2 : 0);\n"
 	"    }\n"
@@ -6711,7 +6707,8 @@ static const char prelude_source_21[] =
 	"  var waAlphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';\n"
 	"  function waBase64url(bytes) {\n"
 	"    var out = '', i, a, b, c;\n"
-	"    for (i = 0; i < bytes.length; i += 3) {\n"
+	"    for (i = 0; i < bytes.length; i += 3) {\n";
+static const char prelude_source_22[] =
 	"      a = bytes[i]; b = i + 1 < bytes.length ? bytes[i + 1] : 0; c = i + 2 < bytes.length ? bytes[i + 2] : 0;\n"
 	"      out += waAlphabet.charAt(a >> 2) + waAlphabet.charAt(((a & 3) << 4) | (b >> 4));\n"
 	"      if (i + 1 < bytes.length) out += waAlphabet.charAt(((b & 15) << 2) | (c >> 6));\n"
@@ -6722,8 +6719,7 @@ static const char prelude_source_21[] =
 	"  function waFromBase64url(s) {\n"
 	"    var out = [], bits = 0, count = 0, i, v;\n"
 	"    s = String(s);\n"
-	"    for (i = 0; i < s.length; i++) {\n";
-static const char prelude_source_22[] =
+	"    for (i = 0; i < s.length; i++) {\n"
 	"      v = waAlphabet.indexOf(s.charAt(i));\n"
 	"      if (v < 0) throw waError('InvalidCharacterError', 'The string is not correctly base64url encoded.');\n"
 	"      bits = (bits << 6) | v; count += 6;\n"
@@ -6889,8 +6885,7 @@ static const char prelude_source_22[] =
 	"          .concat(Array.from(key[-2]), Array.from(key[-3]));\n"
 	"      } else if (key[1] === 1 && key[-1] === 6) {\n"
 	"        spki = [0x30, 0x2a, 0x30, 5, 6, 3, 0x2b, 0x65, 0x70, 3, 0x21, 0].concat(Array.from(key[-2]));\n"
-	"      } else if (key[1] === 3) {\n";
-static const char prelude_source_22[] =
+	"      } else if (key[1] === 3) {\n"
 	"        var rsa = waDer(0x30, waDerInteger(key[-1]).concat(waDerInteger(key[-2])));\n"
 	"        spki = waDer(0x30, [0x30, 0x0d, 6, 9, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 1, 5, 0].concat(waDer(3, [0].concat(rsa))));\n"
 	"      } else {\n"
@@ -7021,7 +7016,8 @@ static const char prelude_source_22[] =
 	"    return new Promise(function (resolve, reject) {\n"
 	"      var record = [], begun, items, request = { id: 0, timer: null, signal: signal, cleanup: null }, clientData, finished = false;\n"
 	"      if (signal && signal.aborted) { reject(signal.reason); return; }\n"
-	"      if (waCurrent !== null) { reject(waError('OperationError', 'A request is already pending.')); return; }\n"
+	"      if (waCurrent !== null) { reject(waError('OperationError', 'A request is already pending.')); return; }\n";
+static const char prelude_source_23[] =
 	"      var info = create ? waCreateRecord(pk, record) : waGetRecord(pk, record);\n"
 	"      extras.appid = info.appid; extras.credProps = info.credProps;\n"
 	"\n"
@@ -7031,8 +7027,7 @@ static const char prelude_source_22[] =
 	"        finished = true;\n"
 	"        if (request.timer !== null) waClearTimeout(request.timer);\n"
 	"        if (signal && request.onabort) signal.removeEventListener('abort', request.onabort);\n"
-	"        if (waCurrent === request) waCurrent = null;\n";
-static const char prelude_source_23[] =
+	"        if (waCurrent === request) waCurrent = null;\n"
 	"        if (items[10]) { reject(waError(waString(items[10]), items[11] ? waString(items[11]) : '')); return; }\n"
 	"        resolve(waCredential(create, waBuffer(clientData), items, extras));\n"
 	"      }\n"
