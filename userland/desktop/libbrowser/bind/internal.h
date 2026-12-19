@@ -341,6 +341,11 @@ struct bind_window {
 	 * (cells of this window's observers, traced), and the count that gives each new observer its creation order.
 	 */
 	struct wb_vector mutation_pending;
+	/* The observers being served by the running notification (traced), so records a callback adds wait for the next one. */
+	struct wb_vector mutation_notifying;
+	/* Whether the notification microtask is queued (HTML's mutation observer microtask queued), and its function (NULL until first needed, traced). */
+	int mutation_notify_queued;
+	struct vm_cell *mutation_notify;
 	uint64_t mutation_priority;
 	/* The prelude's function that follows a clicked hyperlink (NULL until the prelude sets it). */
 	struct vm_cell *follow_hyperlink;
@@ -732,7 +737,7 @@ int bind_observer_job(struct vm_realm *realm, vm_value callback, vm_value observ
 void bind_mutation_trace(struct vm_heap *heap, struct bind_window *window);
 void bind_mutation_disconnect(struct bind_window *window);
 void bind_mutation_release(struct bind_window *window);
-int bind_mutation_checkpoint(struct bind_window *window, int *queued);
+int bind_mutation_requeue(struct bind_window *window);
 int bind_mutation_attribute(struct dom_document *document, struct dom_element *element, struct vm_string *name, int ns, struct vm_string *namespace_uri, struct vm_string *old_value);
 int bind_character_data_replace(struct dom_node *node, size_t offset, size_t count, const uint16_t *units, size_t length);
 int bind_mutation_character_interest(struct dom_node *node);

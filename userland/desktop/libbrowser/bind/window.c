@@ -318,6 +318,7 @@ bind_window_create(
 	made->ready_state = "loading";
 	wb_vector_init(&made->timers, sizeof(struct bind_timer));
 	wb_vector_init(&made->mutation_pending, sizeof(struct vm_cell *));
+	wb_vector_init(&made->mutation_notifying, sizeof(struct vm_cell *));
 
 	/* Lets the heap see the cells the window holds. */
 	error = vm_heap_add_tracer(realm->heap, window_trace, made);
@@ -397,6 +398,7 @@ bind_window_detach(
 		bind_requests_cancel(window);
 	window->timers.count = 0;
 	window->realm->jobs.count = 0;
+	window->mutation_notify_queued = 0;
 	window->realm->rejections.count = 0;
 	bind_environment_disconnect(window);
 
@@ -702,12 +704,12 @@ bind_checkpoint(
 	struct vm_cell *realm_root;
 	struct bind_window *related;
 	int registered;
-	int queued;
 	int status;
 
 	/* A detached context never delivers work queued by later saved functions. */
 	if (window->detached) {
 		window->realm->jobs.count = 0;
+		window->mutation_notify_queued = 0;
 		window->realm->rejections.count = 0;
 		return 0;
 	}
@@ -729,20 +731,17 @@ bind_checkpoint(
 
 	/* Drain the real jobs once while nested checkpoints are suppressed. */
 	window->checkpoint_running = 1;
-	status = vm_run_jobs(window->realm, window_report_job, window);
+
+	/* Observers that wait with no notification queued (its microtask was dropped) get one. */
+	status = bind_mutation_requeue(window);
+	if (status == 0)
+		status = vm_run_jobs(window->realm, window_report_job, window);
+
+	/* The queue is empty after a run, so no notification microtask is queued any more. */
+	window->mutation_notify_queued = 0;
 	if (status != 0) {
 		window_report_stop(window, status);
 		goto cleanup;
-	}
-
-	/* Mutation delivery can queue more jobs, but cannot start another concurrent drain. */
-	for (;;) {
-		status = bind_mutation_checkpoint(window, &queued);
-		if (status != 0 || !queued)
-			break;
-		status = vm_run_jobs(window->realm, window_report_job, window);
-		if (status != 0)
-			break;
 	}
 
 	/* The frames of the same page share one agent: a promise of one window settled by another's code queues jobs in its own realm. */
@@ -756,8 +755,10 @@ bind_checkpoint(
 		status = bind_checkpoint(related);
 
 		/* What that queued for this window runs before the next look. */
-		if (status == 0 && window->realm->jobs.count != 0)
+		if (status == 0 && window->realm->jobs.count != 0) {
 			status = vm_run_jobs(window->realm, window_report_job, window);
+			window->mutation_notify_queued = 0;
+		}
 	}
 
 	/* Host frame processing follows the completed checkpoint and may legitimately request another one. */
@@ -797,6 +798,7 @@ bind_window_terminated(
 
 	/* Nothing the task queued runs. */
 	wb_vector_clear(&window->realm->jobs);
+	window->mutation_notify_queued = 0;
 	wb_vector_clear(&window->realm->rejections);
 	window->terminated = 1;
 

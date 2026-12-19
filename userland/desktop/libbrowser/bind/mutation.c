@@ -309,6 +309,13 @@ bind_mutation_trace(
 	for (index = 0; index < window->mutation_pending.count; index++)
 		vm_heap_mark(heap, pending[index]);
 
+	/* The observers being served stay reachable until their turn is over. */
+	pending = window->mutation_notifying.items;
+	for (index = 0; index < window->mutation_notifying.count; index++)
+		vm_heap_mark(heap, pending[index]);
+	if (window->mutation_notify != NULL)
+		vm_heap_mark(heap, window->mutation_notify);
+
 	/* Succeeded: the pending observers are reachable. */
 	return;
 }
@@ -333,7 +340,17 @@ bind_mutation_disconnect(
 		observer->pending = 0;
 	}
 
-	/* Succeeded: no observer of the window waits for a checkpoint. */
+	/* The observers a notification is serving lose their records too; it stops at its next turn. */
+	pending = window->mutation_notifying.items;
+	for (index = 0; index < window->mutation_notifying.count; index++) {
+		observer = (struct mutation_observer *)pending[index];
+		wb_vector_clear(&observer->records);
+		mutation_purge_core(observer->core, MUTATION_PURGE_TRANSIENT, 0);
+		observer->pending = 0;
+	}
+	wb_vector_clear(&window->mutation_notifying);
+
+	/* Succeeded: no observer of the window waits for a notification. */
 	wb_vector_clear(&window->mutation_pending);
 	return;
 }
@@ -347,6 +364,7 @@ bind_mutation_release(
 {
 	/* The pending observers are cells that may already be finalized, so only the vector goes. */
 	wb_vector_release(&window->mutation_pending);
+	wb_vector_release(&window->mutation_notifying);
 
 	/* Succeeded: the window owns no observer storage. */
 	return;
@@ -836,48 +854,74 @@ bind_mutation_children(
 }
 
 /*
- * Turns the records of every observer of a window into queued callbacks.
+ * Notifies the mutation observers of a window (the DOM standard's notify mutation observers).
  *
- * The observers are served in the order they were made; each serving also removes the transient
- * registrations the observer left on removed nodes.  queued reports whether a callback was queued.
+ * It is the mutation observer microtask: the observers are served in the order they were made, each
+ * one at its turn (its transient registrations settled, its records taken, its callback called).  A
+ * callback that changes the page queues the next notification as a microtask of its own.
  */
-int
-bind_mutation_checkpoint(
-	struct bind_window *window,
-	int *queued)
+static int
+mutation_notify(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
 {
+	struct bind_window *window;
 	struct mutation_observer *observer;
-	struct vm_cell **pending;
+	struct vm_cell **items;
 	struct vm_cell *array_root;
-	struct vm_realm *realm;
 	vm_value array;
-	size_t done;
-	size_t remaining;
-	size_t count;
+	vm_value arguments[2];
+	vm_value ignored;
+	size_t index;
+	size_t total;
 	int status;
 
-	/* Most checkpoints find no observer with work. */
-	*queued = 0;
-	count = window->mutation_pending.count;
-	if (count == 0)
-		return 0;
+	(void)this_value;
+	(void)args;
+	(void)count;
+	*result = VM_VALUE_UNDEFINED;
 
-	/* A retired window delivers nothing. */
+	/* The window whose observers wait; a window that is gone has none. */
+	window = bind_window_of(realm);
+	if (window == NULL)
+		return 0;
+	window->mutation_notify_queued = 0;
 	if (window->detached) {
 		bind_mutation_disconnect(window);
 		return 0;
 	}
 
-	/* Observers are served in the order they were created. */
-	pending = window->mutation_pending.items;
-	qsort(pending, count, sizeof(*pending), mutation_compare_priority);
-
-	/* Serve each observer: settle its transient registrations and queue its records as one callback. */
-	realm = window->realm;
-	done = 0;
+	/* The observers with work leave the list now, so a callback's changes wait for the next notification. */
+	total = window->mutation_pending.count;
+	window->mutation_notifying.count = 0;
+	for (index = 0; index < total; index++) {
+		items = window->mutation_pending.items;
+		status = wb_vector_push(&window->mutation_notifying, &items[index]);
+		if (status != 0) {
+			/* Nothing was taken: the list is served by the next notification. */
+			window->mutation_notifying.count = 0;
+			return status;
+		}
+	}
+	items = window->mutation_pending.items;
+	for (index = 0; index < total; index++)
+		((struct mutation_observer *)items[index])->pending = 0;
+	window->mutation_pending.count = 0;
 	status = 0;
-	while (done < count) {
-		observer = (struct mutation_observer *)pending[done];
+	items = window->mutation_notifying.items;
+	qsort(items, total, sizeof(*items), mutation_compare_priority);
+
+	/* Each observer is served at its turn; a callback may retire the window, which empties the list. */
+	for (index = 0; index < window->mutation_notifying.count; index++) {
+		if (window->detached) {
+			bind_mutation_disconnect(window);
+			return 0;
+		}
+		items = window->mutation_notifying.items;
+		observer = (struct mutation_observer *)items[index];
 
 		/* The registrations left on removed nodes last until their observer is served. */
 		if (observer->core->transient_count != 0U) {
@@ -885,41 +929,98 @@ bind_mutation_checkpoint(
 			if (status != 0)
 				break;
 		}
+		if (observer->records.count == 0)
+			continue;
 
-		/* The records leave the observer as one array, and the callback is queued. */
-		if (observer->records.count != 0) {
-			status = js_builtin_array(realm, observer->records.items, (uint32_t)observer->records.count, &array);
-			if (status != 0)
-				break;
-			array_root = vm_value_as_cell(array);
-			status = vm_heap_add_root(realm->heap, &array_root);
-			if (status != 0)
-				break;
-			status = bind_observer_job(realm, observer->callback, vm_value_cell(observer->wrapper), array);
-			vm_heap_remove_root(realm->heap, &array_root);
-			if (status != 0)
-				break;
-			wb_vector_clear(&observer->records);
-			*queued = 1;
+		/* The records leave the observer as one array. */
+		status = js_builtin_array(realm, observer->records.items, (uint32_t)observer->records.count, &array);
+		if (status != 0)
+			break;
+		wb_vector_clear(&observer->records);
+		array_root = vm_value_as_cell(array);
+		status = vm_heap_add_root(realm->heap, &array_root);
+		if (status != 0)
+			break;
+
+		/* The callback is called with the records and the observer, and the observer as this. */
+		arguments[0] = array;
+		arguments[1] = vm_value_cell(observer->wrapper);
+		status = vm_call(realm, observer->callback, arguments[1], arguments, 2, &ignored);
+		vm_heap_remove_root(realm->heap, &array_root);
+
+		/* A callback's exception is reported and the next observer is served. */
+		if (status == VM_THROWN) {
+			bind_report_exception(window, realm->exception);
+			realm->exception = VM_VALUE_UNDEFINED;
+			status = 0;
 		}
-
-		/* The observer waits for no checkpoint now. */
-		observer->pending = 0;
-		done++;
+		if (status != 0)
+			break;
 	}
 
-	/* The served observers leave the list; a failure leaves the rest for the next checkpoint. */
-	remaining = count - done;
-	if (remaining != 0)
-		memmove(pending, pending + done, remaining * sizeof(*pending));
-	window->mutation_pending.count = remaining;
+	/* A failure leaves the observers not yet served on the list for the next notification. */
+	if (status != 0 && !window->detached) {
+		index++;
+		while (index < window->mutation_notifying.count) {
+			items = window->mutation_notifying.items;
+			observer = (struct mutation_observer *)items[index];
+			if (wb_vector_push(&window->mutation_pending, &items[index]) == 0)
+				observer->pending = 1;
+			index++;
+		}
+	}
+	wb_vector_clear(&window->mutation_notifying);
 
 	/* Report why serving stopped early. */
 	if (status != 0)
 		return status;
 
-	/* Succeeded: every observer with work has its callback queued. */
+	/* Succeeded: every observer with work was served. */
 	return 0;
+}
+
+/* Queues the notification microtask unless it is queued already. */
+static int
+mutation_notify_queue(
+	struct bind_window *window)
+{
+	struct vm_function *notify;
+	int status;
+
+	/* One notification serves all the observers of the window. */
+	if (window->mutation_notify_queued)
+		return 0;
+
+	/* The function is made once for the window. */
+	if (window->mutation_notify == NULL) {
+		status = js_builtin_function(window->realm, "notify", 0, mutation_notify, NULL, &notify);
+		if (status != 0)
+			return status;
+		window->mutation_notify = (struct vm_cell *)notify;
+	}
+	status = vm_enqueue_job(window->realm, vm_value_cell(window->mutation_notify), VM_VALUE_UNDEFINED);
+	if (status != 0)
+		return status;
+	window->mutation_notify_queued = 1;
+
+	/* Succeeded: the observers are notified when the microtasks run. */
+	return 0;
+}
+
+/*
+ * Queues the notification again when observers wait but no microtask is queued for them (the queue
+ * of microtasks was dropped by an error or a retired task).
+ */
+int
+bind_mutation_requeue(
+	struct bind_window *window)
+{
+	/* Nothing waits. */
+	if (window->mutation_pending.count == 0 || window->detached)
+		return 0;
+
+	/* The notification serves what waits. */
+	return mutation_notify_queue(window);
 }
 
 /* Marks what an observer keeps: its object, callback, window and waiting records. */
@@ -1344,7 +1445,7 @@ mutation_owner_window(
 	return window;
 }
 
-/* Puts an observer on its window's list of observers to serve at the next checkpoint. */
+/* Puts an observer on its window's list of observers to serve by the notification microtask. */
 static int
 mutation_pending_add(
 	struct bind_window *window,
@@ -1352,6 +1453,11 @@ mutation_pending_add(
 {
 	struct vm_cell *cell;
 	int status;
+
+	/* A change queues the notification microtask once, whether or not its observer already waits. */
+	status = mutation_notify_queue(window);
+	if (status != 0)
+		return status;
 
 	/* An observer already waiting is served once. */
 	if (observer->pending)
@@ -1364,7 +1470,7 @@ mutation_pending_add(
 		return status;
 	observer->pending = 1;
 
-	/* Succeeded: the observer is served at the next checkpoint. */
+	/* Succeeded: the observer is served by the notification microtask. */
 	return 0;
 }
 
