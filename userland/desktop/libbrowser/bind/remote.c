@@ -22,8 +22,11 @@
  * objects, Map, Set, Date, RegExp, the wrappers of primitives, Errors,
  * ArrayBuffers and their views, references to an object met before), an
  * ArrayBuffer of the transfer list is copied and its sender's detached,
- * and anything else (a MessagePort among them) is a DataCloneError.  The
- * receiver's heap reads the tape back as a task of its own thread.
+ * a MessagePort of the transfer list goes as the number of the end of a pair
+ * the embedder keeps (the tape's head: how many, and their numbers; the port
+ * is no more in the sender's heap) and anything else is a DataCloneError.
+ * The receiver's heap reads the tape back (the ports as ports of its own) as
+ * a task of its own thread.
  *
  * The proxies and the tape's writer and reader are written in the page's
  * own language (remote_source), run in a window the first time it needs
@@ -41,7 +44,6 @@
 /* The most items one message's tape may have. */
 #define REMOTE_TAPE_MAX		(1U << 22)
 
-static int remote_ready(struct bind_window *window);
 static int remote_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_post(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_navigate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -49,8 +51,6 @@ static int remote_info(struct vm_realm *realm, vm_value this_value, const vm_val
 static int remote_detach(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_detached(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_make(struct bind_window *window, int kind, uint64_t frame, vm_value owner, vm_value *result);
-static int remote_tape_write(struct vm_realm *realm, vm_value array, struct bind_tape *tape);
-static int remote_tape_read(struct vm_realm *realm, const struct bind_tape *tape, vm_value *array);
 static int remote_origin(struct bind_window *window, struct wb_buffer *origin);
 static int remote_utf8(struct vm_realm *realm, vm_value value, struct wb_buffer *out);
 
@@ -64,18 +64,27 @@ static const char remote_source[] =
 	"  function blocked() { return new DOMException('Blocked a frame from accessing a cross-origin frame.', 'SecurityError'); }\n"
 	"  function fail(what) { return new DOMException(what + ' could not be cloned.', 'DataCloneError'); }\n"
 	"  var CHILD = 0;\n"
-	"  function write(value, transfer) {\n"
-	"    var tape = [], seen = new Map(), next = 0, list = [], i, t;\n"
+	"  function write(value, transfer, source, what) {\n"
+	"    var tape = [], seen = new Map(), next = 0, list = [], ports = [], ids = [], i, t, kind;\n"
+	"    var pre = \"Failed to execute 'postMessage' on '\" + (what || 'Window') + \"': \";\n"
 	"    if (transfer !== undefined && transfer !== null) {\n"
 	"      if (typeof transfer !== 'object' || typeof transfer[Symbol.iterator] !== 'function')\n"
-	"        throw new TypeError(\"Failed to execute 'postMessage' on 'Window': The provided value cannot be converted to a sequence.\");\n"
+	"        throw new TypeError(pre + 'The provided value cannot be converted to a sequence.');\n"
 	"      list = Array.from(transfer);\n"
 	"    }\n"
 	"    for (i = 0; i < list.length; i++) {\n"
 	"      t = list[i];\n"
-	"      if (!(t instanceof g.ArrayBuffer)) throw new DOMException('Value at index ' + i + ' does not have a transferable type.', 'DataCloneError');\n"
-	"      if (list.indexOf(t) !== i) throw new DOMException('ArrayBuffer at index ' + i + ' is a duplicate of an earlier ArrayBuffer.', 'DataCloneError');\n"
-	"      if (native.detached(t)) throw new DOMException('ArrayBuffer at index ' + i + ' is already detached.', 'DataCloneError');\n"
+	"      kind = native.portKind(t);\n"
+	"      if (kind !== 0) {\n"
+	"        if (t === source) throw new DOMException(pre + 'Port at index ' + i + ' contains the source port.', 'DataCloneError');\n"
+	"        if (list.indexOf(t) !== i) throw new DOMException(pre + 'Message port at index ' + i + ' is a duplicate of an earlier port.', 'DataCloneError');\n"
+	"        if (kind === 2) throw new DOMException(pre + 'Port at index ' + i + ' is already neutered.', 'DataCloneError');\n"
+	"        ports.push(t);\n"
+	"        continue;\n"
+	"      }\n"
+	"      if (!(t instanceof g.ArrayBuffer)) throw new DOMException(pre + 'Value at index ' + i + ' does not have a transferable type.', 'DataCloneError');\n"
+	"      if (list.indexOf(t) !== i) throw new DOMException(pre + 'ArrayBuffer at index ' + i + ' is a duplicate of an earlier ArrayBuffer.', 'DataCloneError');\n"
+	"      if (native.detached(t)) throw new DOMException(pre + 'ArrayBuffer at index ' + i + ' is already detached.', 'DataCloneError');\n"
 	"    }\n"
 	"    function bytes(b) {\n"
 	"      var a = new Uint8Array(b), s = '', i, n = 4096;\n"
@@ -93,6 +102,12 @@ static const char remote_source[] =
 	"      case 'bigint': tape.push('i', String(x)); return;\n"
 	"      case 'function': throw fail(String(x));\n"
 	"      case 'symbol': throw fail('Symbol()');\n"
+	"      }\n"
+	"      if (native.portKind(x) !== 0) {\n"
+	"        i = ports.indexOf(x);\n"
+	"        if (i < 0) throw new DOMException(pre + 'A MessagePort could not be cloned because it was not transferred.', 'DataCloneError');\n"
+	"        tape.push('P', i);\n"
+	"        return;\n"
 	"      }\n"
 	"      if (seen.has(x)) { tape.push('r', seen.get(x)); return; }\n"
 	"      tag = Object.prototype.toString.call(x);\n"
@@ -134,8 +149,9 @@ static const char remote_source[] =
 	"      for (i = 0; i < keys.length; i++) { tape.push(keys[i]); put(x[keys[i]]); }\n"
 	"    }\n"
 	"    put(value);\n"
-	"    for (i = 0; i < list.length; i++) native.detach(list[i]);\n"
-	"    return tape;\n"
+	"    for (i = 0; i < ports.length; i++) ids.push(native.portExport(ports[i]));\n"
+	"    for (i = 0; i < list.length; i++) if (list[i] instanceof g.ArrayBuffer) native.detach(list[i]);\n"
+	"    return [ports.length].concat(ids, tape);\n"
 	"  }\n"
 	"  var HOLE = {};\n"
 	"  var ERRORS = { Error: g.Error, EvalError: g.EvalError, RangeError: g.RangeError, ReferenceError: g.ReferenceError,\n"
@@ -143,7 +159,8 @@ static const char remote_source[] =
 	"  var VIEWS = ['Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array',\n"
 	"    'Float32Array', 'Float64Array', 'BigInt64Array', 'BigUint64Array'];\n"
 	"  function read(tape) {\n"
-	"    var at = 0, refs = [];\n"
+	"    var at = 0, refs = [], ports = [], count = tape[at++], j, r;\n"
+	"    for (j = 0; j < count; j++) ports.push(native.portAdopt(tape[at++]));\n"
 	"    function own(o, k, v) { Object.defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true }); }\n"
 	"    function get() {\n"
 	"      var tag = tape[at++], r, n, i, id, k, v, s, b, u, name, off;\n"
@@ -157,6 +174,7 @@ static const char remote_source[] =
 	"      case 'i': return g.BigInt(tape[at++]);\n"
 	"      case 'r': return refs[tape[at++]];\n"
 	"      case 'h': return HOLE;\n"
+	"      case 'P': return ports[tape[at++]];\n"
 	"      case 'a':\n"
 	"        n = tape[at++]; r = new Array(n); refs.push(r);\n"
 	"        for (i = 0; i < n; i++) { v = get(); if (v !== HOLE) r[i] = v; }\n"
@@ -197,7 +215,8 @@ static const char remote_source[] =
 	"      }\n"
 	"      throw fail('A message');\n"
 	"    }\n"
-	"    return get();\n"
+	"    r = get();\n"
+	"    return [r, Object.freeze(ports)];\n"
 	"  }\n"
 	"  function make(kind, frame, owner) {\n"
 	"    var proxy, location, post, replace, noop;\n"
@@ -300,6 +319,35 @@ bind_tape_release(
 	wb_vector_release(&tape->items);
 }
 
+/* Lists the ids of the message ports a tape's head carries (up to max); reports how many it counts. */
+size_t
+bind_tape_ports(
+	const struct bind_tape *tape,
+	uint64_t *ids,
+	size_t max)
+{
+	const struct bind_tape_item *item;
+	size_t count;
+	size_t index;
+
+	/* The head's count, a number first; a tape without a head carries none. */
+	if (tape->items.count == 0)
+		return 0;
+	item = wb_vector_at(&tape->items, 0);
+	if (item->type != BIND_TAPE_NUMBER || item->number < 1.0 || item->number > 4096.0)
+		return 0;
+	count = (size_t)item->number;
+	if (count + 1U > tape->items.count)
+		return 0;
+
+	/* The ids follow it. */
+	for (index = 0; index < count && index < max; index++) {
+		item = wb_vector_at(&tape->items, index + 1U);
+		ids[index] = item->type == BIND_TAPE_NUMBER ? (uint64_t)item->number : 0;
+	}
+	return count;
+}
+
 /*
  * Makes a window reach windows of other agents through the embedder's
  * calls; framed says it is the top-level window of a frame of another agent
@@ -334,6 +382,8 @@ bind_remote_trace(
 		vm_heap_mark(heap, window->remote_write);
 	if (window->remote_read != NULL)
 		vm_heap_mark(heap, window->remote_read);
+	if (window->port_hooks != NULL)
+		vm_heap_mark(heap, window->port_hooks);
 	if (window->remote_parent != NULL)
 		vm_heap_mark(heap, window->remote_parent);
 	if (window->remote_top != NULL)
@@ -420,8 +470,8 @@ bind_remote_relative(
  * Delivers a message from a window of another agent to a window (a task
  * of the window's thread): unless the window's origin is not the one the
  * message may go to, its value is read from the tape into the window's
- * heap and a trusted MessageEvent with the sender's origin and its proxy
- * as the source is dispatched at the window.  The source is the proxy of
+ * heap and a trusted MessageEvent with the sender's origin, its proxy as
+ * the source and the message ports it carries is dispatched at the window.  The source is the proxy of
  * the sender as the window sees it: its parent's or its top's
  * (source_kind), or the frame an iframe element of its agent shows
  * (source_element).  Reports 0 (a message that may not go there, or whose
@@ -442,7 +492,9 @@ bind_remote_deliver(
 	struct vm_cell *roots[3];
 	struct wb_buffer own;
 	vm_value array;
+	vm_value read;
 	vm_value value;
+	vm_value ports;
 	vm_value event_value;
 	vm_value source;
 	unsigned registered;
@@ -450,9 +502,11 @@ bind_remote_deliver(
 	int canceled;
 	int status;
 
-	/* A window gone, or of another origin than the one the message may go to. */
-	if (window->detached)
+	/* A window gone, or of another origin than the one the message may go to (the ports the message carries are closed). */
+	if (window->detached) {
+		bind_port_drop(window, tape);
 		return 0;
+	}
 	realm = window->realm;
 	if (strcmp(target_origin, "*") != 0) {
 		wb_buffer_init(&own);
@@ -461,42 +515,56 @@ bind_remote_deliver(
 			target_origin = origin;
 		if (status != 0 || strcmp(wb_buffer_string(&own), target_origin) != 0) {
 			wb_buffer_release(&own);
+			bind_port_drop(window, tape);
 			return status == ENOMEM ? ENOMEM : 0;
 		}
 		wb_buffer_release(&own);
 	}
-	status = remote_ready(window);
-	if (status != 0)
+	status = bind_remote_ready(window);
+	if (status != 0) {
+		bind_port_drop(window, tape);
 		return status;
+	}
 
-	/* The temporary roots: the tape's array, the value and the event. */
+	/* The temporary roots: the tape's array, what the reader made of it (the value and the ports) and the event. */
 	roots[0] = NULL;
 	roots[1] = NULL;
 	roots[2] = NULL;
 	registered = 0;
 	for (index = 0; index < 3U; index++) {
 		status = vm_heap_add_root(realm->heap, &roots[index]);
-		if (status != 0)
+		if (status != 0) {
+			bind_port_drop(window, tape);
 			goto done;
+		}
 		registered++;
 	}
 
-	/* The value, read in the window's heap (one it cannot read is dropped, the console told). */
-	status = remote_tape_read(realm, tape, &array);
-	if (status != 0)
+	/* The value and the ports, read in the window's heap (one it cannot read is dropped, the console told). */
+	status = bind_remote_tape_read(realm, tape, &array);
+	if (status != 0) {
+		bind_port_drop(window, tape);
 		goto done;
+	}
 	roots[0] = vm_value_as_cell(array);
-	status = vm_call(realm, vm_value_cell(window->remote_read), VM_VALUE_UNDEFINED, &array, 1, &value);
+	status = vm_call(realm, vm_value_cell(window->remote_read), VM_VALUE_UNDEFINED, &array, 1, &read);
 	if (status == VM_THROWN) {
 		realm->exception = VM_VALUE_UNDEFINED;
 		bind_console(window, BIND_CONSOLE_ERROR, "A message from a frame of another origin could not be read");
+		bind_port_drop(window, tape);
 		status = 0;
 		goto done;
 	}
+	if (status != 0) {
+		bind_port_drop(window, tape);
+		goto done;
+	}
+	roots[1] = vm_value_as_cell(read);
+	status = vm_get(realm, read, vm_value_int32(0), &value);
+	if (status == 0)
+		status = vm_get(realm, read, vm_value_int32(1), &ports);
 	if (status != 0)
 		goto done;
-	if (vm_value_is_cell(value))
-		roots[1] = vm_value_as_cell(value);
 
 	/* The source as the window sees it. */
 	if (source_element != NULL)
@@ -506,7 +574,7 @@ bind_remote_deliver(
 	if (status != 0)
 		goto done;
 
-	/* The event: its data, its origin, its source, no ports. */
+	/* The event: its data, its origin, its source, its ports. */
 	type = vm_atom_from_ascii(realm->heap, "message");
 	if (type == NULL) {
 		status = ENOMEM;
@@ -524,9 +592,7 @@ bind_remote_deliver(
 		status = ENOMEM;
 		goto done;
 	}
-	status = js_builtin_array(realm, NULL, 0, &event->ports);
-	if (status != 0)
-		goto done;
+	event->ports = ports;
 
 	/* Dispatched now: this is the task. */
 	status = bind_dispatch(window, vm_value_cell(realm->global), event_value, &canceled);
@@ -577,8 +643,8 @@ bind_window_request_navigation(
 }
 
 /* Runs the remote prelude in a window the first time it needs it (its natives are this file's). */
-static int
-remote_ready(
+int
+bind_remote_ready(
 	struct bind_window *window)
 {
 	static const struct {
@@ -592,6 +658,9 @@ remote_ready(
 		{ "info", 3, remote_info },
 		{ "detach", 1, remote_detach },
 		{ "detached", 1, remote_detached },
+		{ "portKind", 1, bind_port_kind },
+		{ "portExport", 1, bind_port_export },
+		{ "portAdopt", 1, bind_port_adopt },
 	};
 	struct vm_realm *realm;
 	struct vm_object *object;
@@ -699,7 +768,7 @@ remote_post(
 	bind_tape_init(&tape);
 	wb_buffer_init(&target);
 	wb_buffer_init(&origin);
-	status = remote_tape_write(realm, js_argument(args, count, 2), &tape);
+	status = bind_remote_tape_write(realm, js_argument(args, count, 2), &tape);
 	if (status == 0)
 		status = remote_utf8(realm, js_argument(args, count, 3), &target);
 	if (status == 0)
@@ -862,7 +931,7 @@ remote_make(
 
 	/* The maker, run with the window's natives. */
 	*result = VM_VALUE_NULL;
-	status = remote_ready(window);
+	status = bind_remote_ready(window);
 	if (status != 0)
 		return status;
 	args[0] = vm_value_int32(kind);
@@ -878,8 +947,8 @@ remote_make(
 }
 
 /* Copies the prelude's tape (an array of plain items) out of the heap. */
-static int
-remote_tape_write(
+int
+bind_remote_tape_write(
 	struct vm_realm *realm,
 	vm_value array,
 	struct bind_tape *tape)
@@ -945,8 +1014,8 @@ remote_tape_write(
 }
 
 /* Makes an array of a heap of a tape's items. */
-static int
-remote_tape_read(
+int
+bind_remote_tape_read(
 	struct vm_realm *realm,
 	const struct bind_tape *tape,
 	vm_value *array)

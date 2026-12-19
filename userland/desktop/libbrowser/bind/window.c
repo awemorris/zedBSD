@@ -389,6 +389,9 @@ bind_window_detach(
 	window->detached = 1;
 	bind_frames_detach(window);
 
+	/* The message ports that cross agents and are at home here are closed. */
+	bind_port_forget(window);
+
 	/* This context no longer delivers its own queued tasks, nor its requests' callbacks. */
 	if (window->realm->managed)
 		bind_requests_cancel(window);
@@ -481,6 +484,33 @@ bind_window_set_ready_state(
 {
 	/* The string itself is kept. */
 	window->ready_state = state;
+}
+
+/*
+ * Moves the document's readiness to "interactive" or "complete" and tells
+ * the scripts: readystatechange fires at the document (it does not
+ * bubble) when the state changes.
+ */
+int
+bind_window_update_ready_state(
+	struct bind_window *window,
+	const char *state)
+{
+	int canceled;
+	int status;
+
+	/* A state that is already current is no change. */
+	if (window->ready_state == state || strcmp(window->ready_state, state) == 0)
+		return 0;
+	window->ready_state = state;
+
+	/* The change is heard at the document. */
+	status = bind_fire_event(window, &window->document->node, "readystatechange", 0, &canceled);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the state is set and announced. */
+	return 0;
 }
 
 /*

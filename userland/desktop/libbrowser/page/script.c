@@ -1347,7 +1347,9 @@ page_fire_load(
 	int error;
 
 	/* The document is interactive, and its DOMContentLoaded bubbles to the window. */
-	bind_window_set_ready_state(page->window, "interactive");
+	error = bind_window_update_ready_state(page->window, "interactive");
+	if (error != 0)
+		return error;
 	error = bind_fire_event(page->window, &page->document->node, "DOMContentLoaded", BIND_EVENT_BUBBLES, &canceled);
 
 	/* The time DOMContentLoaded was dispatched, for the view's marks. */
@@ -1507,7 +1509,9 @@ page_fire_load_events(
 	int error;
 
 	/* The document is complete, and the window's load fires. */
-	bind_window_set_ready_state(page->window, "complete");
+	error = bind_window_update_ready_state(page->window, "complete");
+	if (error != 0)
+		return error;
 	error = bind_fire_event(page->window, NULL, "load", BIND_EVENT_DOCUMENT, &canceled);
 	bind_window_set_load_ended(page->window);
 

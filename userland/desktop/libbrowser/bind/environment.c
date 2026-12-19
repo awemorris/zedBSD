@@ -23,6 +23,7 @@
  */
 
 #include "bind/internal.h"
+#include "base/browser-agent.h"
 #include "base/os-system.h"
 #include "base/os-time.h"
 #include "js/builtin.h"
@@ -34,6 +35,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#if !defined(_WIN32)
+#include <sys/utsname.h>
+#endif
 
 /* The colour depth of the screen, in bits per pixel (the surfaces are 32-bit, with 24 bits of colour). */
 #define ENVIRONMENT_COLOR_DEPTH	24
@@ -156,6 +160,7 @@ static int environment_performance_clear_marks(struct vm_realm *realm, vm_value 
 static int environment_install_navigator(struct bind_window *window);
 static int environment_install_screen(struct bind_window *window);
 static int environment_install_location(struct bind_window *window);
+static int environment_navigator_agent_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_app_version(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_user_agent(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_languages(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -206,7 +211,7 @@ static const struct environment_string environment_navigator_strings[] = {
 	{ "platform", NULL },
 	{ "product", "Gecko" },
 	{ "productSub", "20030107" },
-	{ "vendor", "" },
+	{ "vendor", "Google Inc." },
 	{ "vendorSub", "" },
 	{ "language", "en-US" },
 	{ NULL, NULL }
@@ -1276,6 +1281,30 @@ environment_instance(
 	return 0;
 }
 
+/*
+ * Adds the native that tells the prelude what navigator.userAgentData is
+ * made of (agentData) to the object the prelude is given.
+ */
+int
+bind_navigator_natives(
+	struct vm_realm *realm,
+	struct vm_object *natives)
+{
+	struct vm_function *function;
+	int error;
+
+	/* The native, made and put on the prelude's object. */
+	error = js_builtin_function(realm, "agentData", 0, environment_navigator_agent_data, NULL, &function);
+	if (error != 0)
+		return error;
+	error = js_builtin_value(realm, natives, "agentData", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the prelude has the native. */
+	return 0;
+}
+
 /* Defines each string of a table on an object. */
 static int
 environment_strings(
@@ -1506,6 +1535,83 @@ environment_navigator_app_version(
 		return error;
 
 	/* Succeeded: the version is reported. */
+	return 0;
+}
+
+/*
+ * Reports what navigator.userAgentData is made of, in one string the
+ * prelude splits at the bars: the major version, the grease brand and its
+ * major version, the processor's family, the width of its words in bits,
+ * the operating system's version and its name.
+ */
+static int
+environment_navigator_agent_data(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	char text[256];
+	const char *machine;
+	const char *family;
+	const char *bits;
+	char version[64];
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The processor's family and its word, by the name navigator.platform ends with. */
+	machine = wb_os_platform_name();
+	family = "";
+	bits = "64";
+	if (strstr(machine, "x86_64") != NULL || strstr(machine, "Win32") != NULL)
+		family = "x86";
+	else if (strstr(machine, "aarch64") != NULL)
+		family = "arm";
+	else if (strstr(machine, "i686") != NULL) {
+		family = "x86";
+		bits = "32";
+	}
+
+	/* The kernel's release up to its third number (empty where the system does not tell). */
+	version[0] = '\0';
+#if !defined(_WIN32)
+	{
+		struct utsname name;
+		int major;
+		int minor;
+		int patch;
+		int found;
+
+		if (uname(&name) == 0) {
+			patch = 0;
+			found = sscanf(name.release, "%d.%d.%d", &major, &minor, &patch);
+			if (found >= 2)
+				snprintf(version, sizeof(version), "%d.%d.%d", major, minor, patch);
+		}
+	}
+#endif
+
+	/* The fields, one string. */
+	snprintf(
+		text,
+		sizeof(text),
+		"%s|%s|%s|%s|%s|%s|%s",
+		WB_AGENT_MAJOR,
+		WB_AGENT_GREASE_BRAND,
+		WB_AGENT_GREASE_MAJOR,
+		family,
+		bits,
+		version,
+		WB_AGENT_PLATFORM);
+	error = bind_string(realm, text, result);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the data is reported. */
 	return 0;
 }
 

@@ -104,19 +104,20 @@ wb_os_function wb_os_library_symbol(struct wb_os_library *library, const char *n
 void wb_os_library_close(struct wb_os_library *library);
 
 /*
- * The value of navigator.platform: POSIX gives the operating system's name
- * and the processor ("zedBSD x86_64" on zedBSD, from include/kern/os-name.h
- * and the compiler's target, exactly the engine's value today); Windows
- * gives "Win32" on every processor (what browsers on Windows report).
+ * The value of navigator.platform: POSIX gives "Linux" and the processor
+ * ("Linux x86_64", from the compiler's target, what browsers on Linux
+ * report); Windows gives "Win32" on every processor (what browsers on
+ * Windows report).
  * Returns a static string; never NULL.
  */
 const char *wb_os_platform_name(void);
 
 /*
  * The system part of the User-Agent (the text between the first
- * parentheses): POSIX gives "X11; Linux x86_64" (the engine's value today
- * on every POSIX system); Windows gives "Windows NT 10.0; Win64; x64" on
- * every processor (what browsers on Windows send, arm64 included).
+ * parentheses): POSIX gives "X11; Linux" and the processor ("X11; Linux
+ * x86_64", the same processor navigator.platform names); Windows gives
+ * "Windows NT 10.0; Win64; x64" on every processor (what browsers on
+ * Windows send, arm64 included).
  * Returns a static string; never NULL.
  */
 const char *wb_os_user_agent_system(void);

@@ -1344,6 +1344,8 @@ document_ready_state(
 
 	/* Borrowed accessors report the Document's owner, not the callee's Window. */
 	window = document->view;
+	if (window == NULL && bind_window_of(realm) != NULL && bind_window_of(realm)->document == document)
+		window = bind_window_of(realm);
 	state = "complete";
 	if (window != NULL)
 		state = window->ready_state;

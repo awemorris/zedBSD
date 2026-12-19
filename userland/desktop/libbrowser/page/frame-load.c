@@ -1671,7 +1671,9 @@ frame_load_events(
 	int error;
 
 	/* Document readiness becomes interactive only after actual supported parsing. */
-	bind_window_set_ready_state(window, "interactive");
+	error = bind_window_update_ready_state(window, "interactive");
+	if (error != 0)
+		return error;
 	error = bind_fire_event(window, &window->document->node, "DOMContentLoaded", BIND_EVENT_BUBBLES, &canceled);
 	if (error != 0)
 		return error;
@@ -1680,7 +1682,9 @@ frame_load_events(
 		return 0;
 
 	/* A callback may have removed or superseded the native attempt before Window completion. */
-	bind_window_set_ready_state(window, "complete");
+	error = bind_window_update_ready_state(window, "complete");
+	if (error != 0)
+		return error;
 	error = bind_fire_event(window, NULL, "load", BIND_EVENT_DOCUMENT, &canceled);
 	if (error != 0)
 		return error;
