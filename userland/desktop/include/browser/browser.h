@@ -823,6 +823,15 @@ double browser_view_scroll_y(const struct browser_view *view);
  * callback.  The first two report ENOENT when no page is shown.
  */
 int browser_view_scroll_to(struct browser_view *view, double x, double y);
+
+/*
+ * Tells whether a scroll browser_view_scroll_to placed has not reached what
+ * browser_view_scroll_y reports yet: 1 from the call until the view's
+ * thread has run it and the program has taken the state it published, 0
+ * after, and always 0 for a view that runs on the caller's thread.  While
+ * it is 1 the reported scroll is older than the one the program placed.
+ */
+int browser_view_scroll_pending(const struct browser_view *view);
 int browser_view_scroll_range(struct browser_view *view, double *largest_x, double *largest_y);
 int browser_view_set_overscroll(struct browser_view *view, double dx, double dy);
 

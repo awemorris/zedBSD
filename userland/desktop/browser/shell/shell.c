@@ -1712,7 +1712,7 @@ shell_touch_round(
 	if (error != 0)
 		largest_y = 0.0;
 	shell_touch_layout(&state->touch, state->page_number, browser_view_scroll_y(state->view), largest_y,
-	    (double)state->height);
+	    (double)state->height, browser_view_scroll_pending(state->view));
 
 	/* The fingers' events. */
 	for (index = 0; index < state->window.touch_count; index++)
