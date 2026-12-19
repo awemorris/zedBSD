@@ -32,7 +32,7 @@ PARTS = [
     "head", "abort", "url", "language", "intl", "messaging", "media-query", "history", "window-misc", "hyperlink",
     "form-reflection", "probes", "lcp", "event-timing", "custom-elements", "events", "geometry-misc",
     "cssom", "focus", "iterables", "view-transitions", "import", "animation", "fonts", "range-rects",
-    "caret", "html-unsafe", "iframe", "storage-access", "frames", "popover", "document-misc", "canvas",
+    "caret", "html-unsafe", "iframe", "storage-access", "frames", "popover", "document-misc", "inner-text", "canvas",
     "dialog", "streams", "media", "mse", "tail",
 ]
 

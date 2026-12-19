@@ -302,6 +302,9 @@ struct layout_box {
 	/* A flex item's margin box along its container's main axis before it flexed (flex.c). */
 	layout_unit flex_hypothetical;
 
+	/* A flex item's max-content contribution to the row container being measured: what the container's content width sums (flex.c). */
+	layout_unit flex_contribution;
+
 	/* A grid container's (or a table's) columns and gaps at their content's sizes, which its content is as wide as (grid.c, table.c). */
 	layout_unit grid_content;
 

@@ -711,7 +711,7 @@ flex_static_positions(
 
 /*
  * Measures the width a laid out row flex container's content needs: its
- * items' hypothetical margin boxes side by side, with the gaps between.
+ * items' max-content contributions side by side, with the gaps between.
  */
 layout_unit
 layout_flex_content_width(
@@ -722,13 +722,13 @@ layout_flex_content_width(
 	layout_unit gap;
 	int items;
 
-	/* Each item's margin box before it flexed. */
+	/* Each item's margin box contribution before it flexed. */
 	width = 0;
 	items = 0;
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (child->out_of_flow)
 			continue;
-		width += child->flex_hypothetical;
+		width += child->flex_contribution;
 		items++;
 	}
 
@@ -741,8 +741,8 @@ layout_flex_content_width(
 	if (box->style->flex_wrap != CSS_FLEX_NOWRAP && box->width < width) {
 		width = 0;
 		for (child = box->first_child; child != NULL; child = child->next) {
-			if (!child->out_of_flow && child->flex_hypothetical > width)
-				width = child->flex_hypothetical;
+			if (!child->out_of_flow && child->flex_contribution > width)
+				width = child->flex_contribution;
 		}
 	}
 
@@ -1301,6 +1301,34 @@ flex_base_size(
 
 	/* The container's measure of its content counts the item's margin box at that size. */
 	child->flex_hypothetical = item->size + item->frame + item->margin_start + item->margin_end;
+	child->flex_contribution = child->flex_hypothetical;
+
+	/*
+	 * A row container being measured counts the item's max-content contribution: its width when it is given, else its content's
+	 * width, kept to its base when it does not grow (or not above it when it does not shrink), then within its minimum and maximum.
+	 */
+	if (tree->measuring != 0 && row) {
+		layout_unit content;
+		layout_unit part;
+
+		if (own->width.unit == CSS_UNIT_PX) {
+			content = layout_from_px(own->width.value) - sizing;
+		} else {
+			error = layout_max_content(tree, child, &content);
+			if (error != 0)
+				return error;
+		}
+		part = content;
+		if (child->style->flex_grow <= 0 && part > item->base)
+			part = item->base;
+		if (child->style->flex_shrink <= 0 && part < item->base)
+			part = item->base;
+		if (item->maximum >= 0 && part > item->maximum)
+			part = item->maximum;
+		if (part < item->minimum)
+			part = item->minimum;
+		child->flex_contribution = part + item->frame + item->margin_start + item->margin_end;
+	}
 
 	/* Succeeded: the item has its hypothetical size. */
 	return 0;
@@ -1994,6 +2022,8 @@ flex_auto_minimums(
 		if (items[index].size < items[index].minimum) {
 			items[index].size = items[index].minimum;
 			child->flex_hypothetical = items[index].size + items[index].frame + items[index].margin_start + items[index].margin_end;
+			if (child->flex_contribution < child->flex_hypothetical)
+				child->flex_contribution = child->flex_hypothetical;
 		}
 	}
 
