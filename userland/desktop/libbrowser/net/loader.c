@@ -3012,14 +3012,16 @@ loader_connections(
 
 /*
  * Tells what a request is worth in the order of those that wait for a
- * place: 0 for a document, a style sheet, a script or what a script
- * fetches, 1 for an image (the lower goes first).
+ * place (the lower goes first): 0 for a document, a style sheet or a
+ * script, 1 for an image, 2 for what a script fetches (a beacon among it).
  */
 static int
 loader_priority(
 	const struct net_request *request)
 {
-	/* An image waits for what the page is made of. */
+	/* An image waits for what the page is made of; what a script sends waits for the images too. */
+	if (request->kind == NET_FETCH_SCRIPT_API)
+		return 2;
 	if (request->kind == NET_FETCH_IMAGE)
 		return 1;
 	return 0;
