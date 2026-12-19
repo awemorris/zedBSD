@@ -6,6 +6,7 @@
 #
 #   html/entities-table.c        the WHATWG HTML Standard's named character references (CC BY 4.0)
 #   base/unicode-case-table.c    the Unicode Character Database 16.0.0's case mappings (Unicode License V3)
+#   js/unicode-props-table.c     the Unicode Character Database 17.0.0's properties of \p{...} (Unicode License V3)
 #
 # The notices of both licences are installed with the program (userland/base/licenses/browser/).
 # Changing a list means changing its URL and SHA-256 here and committing the regenerated table.
@@ -38,7 +39,32 @@ fetch https://www.unicode.org/Public/16.0.0/ucd/UnicodeData.txt \
 fetch https://www.unicode.org/Public/16.0.0/ucd/SpecialCasing.txt \
 	8d5de354eef79f2395a54c9c7dcebbaf3d30fc962d0f85611ea97aa973a0c451 SpecialCasing-16.0.0.txt
 
+ucd=https://www.unicode.org/Public/17.0.0/ucd
+fetch $ucd/UnicodeData.txt \
+	2e1efc1dcb59c575eedf5ccae60f95229f706ee6d031835247d843c11d96470c UnicodeData-17.0.0.txt
+fetch $ucd/PropList.txt \
+	130dcddcaadaf071008bdfce1e7743e04fdfbc910886f017d9f9ac931d8c64dd PropList-17.0.0.txt
+fetch $ucd/DerivedCoreProperties.txt \
+	24c7fed1195c482faaefd5c1e7eb821c5ee1fb6de07ecdbaa64b56a99da22c08 DerivedCoreProperties-17.0.0.txt
+fetch $ucd/DerivedNormalizationProps.txt \
+	71fd6a206a2c0cdd41feb6b7f656aa31091db45e9cedc926985d718397f9e488 DerivedNormalizationProps-17.0.0.txt
+fetch $ucd/extracted/DerivedBinaryProperties.txt \
+	13dd09d35a9377e33eb388a01e6581d4bfec6b2685316078c341982fa444071a DerivedBinaryProperties-17.0.0.txt
+fetch $ucd/emoji/emoji-data.txt \
+	2cb2bb9455cda83e8481541ecf5b6dfda66a3bb89efa3fa7c5297eccf607b72b emoji-data-17.0.0.txt
+fetch $ucd/Scripts.txt \
+	9f5e50d3abaee7d6ce09480f325c706f485ae3240912527e651954d2d6b035bf Scripts-17.0.0.txt
+fetch $ucd/ScriptExtensions.txt \
+	ec2107e58825a1586acee8e0911ce18260394ac8b87e535ca325f1ccbeb06bc6 ScriptExtensions-17.0.0.txt
+fetch $ucd/PropertyValueAliases.txt \
+	64e9a5f76f7a1e8b5a47d6a1f9a26522a251208f5276bdfa1559dac7cf2e827a PropertyValueAliases-17.0.0.txt
+
 python3 "$src/tools/gen-entities.py" "$lists/entities.json" "$src/html/entities-table.c"
 python3 "$src/tools/gen-unicode-case.py" "$lists/UnicodeData-16.0.0.txt" "$lists/SpecialCasing-16.0.0.txt" \
 	"$src/base/unicode-case-table.c"
-echo "regenerate: $src/html/entities-table.c and $src/base/unicode-case-table.c"
+python3 "$src/tools/gen-unicode-props.py" "$lists/UnicodeData-17.0.0.txt" "$lists/PropList-17.0.0.txt" \
+	"$lists/DerivedCoreProperties-17.0.0.txt" "$lists/DerivedNormalizationProps-17.0.0.txt" \
+	"$lists/DerivedBinaryProperties-17.0.0.txt" "$lists/emoji-data-17.0.0.txt" "$lists/Scripts-17.0.0.txt" \
+	"$lists/ScriptExtensions-17.0.0.txt" "$lists/PropertyValueAliases-17.0.0.txt" \
+	"$src/js/unicode-props-table.c" "$src/js/unicode-props.h"
+echo "regenerate: $src/html/entities-table.c, $src/base/unicode-case-table.c and $src/js/unicode-props-table.c"
