@@ -70,6 +70,8 @@ static int event_page_y(struct vm_realm *realm, vm_value this_value, const vm_va
 static int event_button(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_init(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_init_ui(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int event_init_custom(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int event_init_mouse(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_ui_detail(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_view(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_detail(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -190,11 +192,17 @@ static const struct bind_attribute mouse_event_attributes[] = {
 	{ NULL, NULL, NULL }
 };
 
+/* The legacy pointer initializer of MouseEvent. */
+static const struct bind_operation mouse_event_operations[] = {
+	{ "initMouseEvent", 1, event_init_mouse },
+	{ NULL, 0, NULL }
+};
+
 /*
  * The MouseEvent interface.
  */
 const struct bind_interface bind_mouse_event_interface = {
-	"MouseEvent", BIND_UI_EVENT, 1, event_construct_mouse, mouse_event_attributes, NULL, NULL
+	"MouseEvent", BIND_UI_EVENT, 1, event_construct_mouse, mouse_event_attributes, mouse_event_operations, NULL
 };
 
 /*
@@ -206,11 +214,17 @@ static const struct bind_attribute custom_event_attributes[] = {
 	{ NULL, NULL, NULL }
 };
 
+/* The legacy initializer of CustomEvent. */
+static const struct bind_operation custom_event_operations[] = {
+	{ "initCustomEvent", 1, event_init_custom },
+	{ NULL, 0, NULL }
+};
+
 /*
  * The CustomEvent interface.
  */
 const struct bind_interface bind_custom_event_interface = {
-	"CustomEvent", BIND_EVENT, 1, event_construct_custom, custom_event_attributes, NULL, NULL
+	"CustomEvent", BIND_EVENT, 1, event_construct_custom, custom_event_attributes, custom_event_operations, NULL
 };
 
 /*
@@ -911,8 +925,28 @@ cleanup:
 	return 0;
 }
 
+/* The interface names createEvent accepts, in their folded spelling. */
+static const struct {
+	const char *name;
+	int interface;
+} create_event_names[] = {
+	{ "event", BIND_EVENT },
+	{ "events", BIND_EVENT },
+	{ "htmlevents", BIND_EVENT },
+	{ "svgevents", BIND_EVENT },
+	{ "uievent", BIND_UI_EVENT },
+	{ "uievents", BIND_UI_EVENT },
+	{ "customevent", BIND_CUSTOM_EVENT },
+	{ "mouseevent", BIND_MOUSE_EVENT },
+	{ "mouseevents", BIND_MOUSE_EVENT },
+	{ "keyboardevent", BIND_KEYBOARD_EVENT },
+	{ "focusevent", BIND_FOCUS_EVENT },
+	{ "messageevent", BIND_MESSAGE_EVENT },
+	{ NULL, 0 }
+};
+
 /*
- * Creates an uninitialized legacy Event or UIEvent for a branded Document.
+ * Creates an uninitialized legacy event of the named interface for a branded Document.
  */
 int
 bind_document_create_event(
@@ -930,6 +964,7 @@ bind_document_create_event(
 	int interface;
 	int matched;
 	int error;
+	size_t index;
 
 	/* A borrowed factory still requires an actual Document receiver. */
 	node = bind_node_of(this_value);
@@ -953,36 +988,15 @@ bind_document_create_event(
 	if (error != 0)
 		return error;
 
-	/* The implemented Event aliases are the standard legacy spellings. */
+	/* The accepted legacy names, matched ASCII case-insensitively, select an interface. */
 	interface = BIND_NO_PARENT;
-	matched = vm_string_equal_ascii(name, "event");
-	if (matched)
-		interface = BIND_EVENT;
-
-	/* The historical plural aliases still produce an ordinary Event. */
-	matched = vm_string_equal_ascii(name, "events");
-	if (matched)
-		interface = BIND_EVENT;
-
-	/* HTML and SVG event aliases do not select separate interfaces. */
-	matched = vm_string_equal_ascii(name, "htmlevents");
-	if (matched)
-		interface = BIND_EVENT;
-
-	/* SVGEvents also aliases the base Event interface. */
-	matched = vm_string_equal_ascii(name, "svgevents");
-	if (matched)
-		interface = BIND_EVENT;
-
-	/* UIEvent names select the interface with view, detail and initUIEvent. */
-	matched = vm_string_equal_ascii(name, "uievent");
-	if (matched)
-		interface = BIND_UI_EVENT;
-
-	/* Its historical plural is accepted with the same ASCII case folding. */
-	matched = vm_string_equal_ascii(name, "uievents");
-	if (matched)
-		interface = BIND_UI_EVENT;
+	for (index = 0; create_event_names[index].name != NULL; index++) {
+		matched = vm_string_equal_ascii(name, create_event_names[index].name);
+		if (matched) {
+			interface = create_event_names[index].interface;
+			break;
+		}
+	}
 
 	/* Other legacy factories remain outside this scoped foundation. */
 	if (interface == BIND_NO_PARENT) {
@@ -2447,6 +2461,175 @@ event_init_ui(
 	event->detail = vm_value_int32(detail);
 
 	/* Succeeded: both base and UI fields describe the newly initialized event. */
+	return 0;
+}
+
+/* Initializes a CustomEvent: the base fields and the detail, after every conversion has succeeded. */
+static int
+event_init_custom(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+	struct vm_string *type;
+	vm_value detail;
+	int bubbles;
+	int cancelable;
+	int error;
+
+	/* The receiver must be a genuine CustomEvent. */
+	*result = VM_VALUE_UNDEFINED;
+	error = event_this(realm, this_value, &event);
+	if (error != 0)
+		return error;
+	if (event->interface != BIND_CUSTOM_EVENT) {
+		error = bind_throw_illegal(realm);
+		if (error != 0)
+			return error;
+
+		/* A host without a published exception still cannot accept a false brand. */
+		return EINVAL;
+	}
+
+	/* The type is required. */
+	if (count < 1U) {
+		error = vm_throw_type_error(realm, "initCustomEvent requires a type.");
+		return error;
+	}
+
+	/* Converts the type, then the flags; a missing detail is null. */
+	error = bind_to_atom(realm, args[0], 0, &type);
+	if (error != 0)
+		return error;
+	bubbles = vm_to_boolean(js_argument(args, count, 1));
+	cancelable = vm_to_boolean(js_argument(args, count, 2));
+	detail = js_argument(args, count, 3);
+	if (detail == VM_VALUE_UNDEFINED)
+		detail = VM_VALUE_NULL;
+
+	/* An event being dispatched keeps its state. */
+	if (event->dispatching)
+		return 0;
+
+	/* Publishes the base fields and the detail together. */
+	event_initialize(event, type, bubbles, cancelable);
+	event->detail = detail;
+
+	/* Succeeded: the event may be dispatched. */
+	return 0;
+}
+
+/* Initializes a MouseEvent from the legacy positional arguments. */
+static int
+event_init_mouse(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+	struct vm_string *type;
+	vm_value view;
+	double client_x;
+	double client_y;
+	int32_t detail;
+	int32_t button;
+	int32_t screen;
+	int32_t place;
+	int bubbles;
+	int cancelable;
+	int ctrl;
+	int alt;
+	int shift;
+	int meta;
+	int error;
+
+	/* The receiver must be a genuine MouseEvent (or one derived from it). */
+	*result = VM_VALUE_UNDEFINED;
+	error = event_this(realm, this_value, &event);
+	if (error != 0)
+		return error;
+	if (event->interface != BIND_MOUSE_EVENT && event->interface != BIND_WHEEL_EVENT) {
+		error = bind_throw_illegal(realm);
+		if (error != 0)
+			return error;
+
+		/* A host without a published exception still cannot accept a false brand. */
+		return EINVAL;
+	}
+
+	/* The type is required. */
+	if (count < 1U) {
+		error = vm_throw_type_error(realm, "initMouseEvent requires a type.");
+		return error;
+	}
+
+	/* Converts the arguments in order before anything is stored. */
+	error = bind_to_atom(realm, args[0], 0, &type);
+	if (error != 0)
+		return error;
+	bubbles = vm_to_boolean(js_argument(args, count, 1));
+	cancelable = vm_to_boolean(js_argument(args, count, 2));
+	error = event_window_value(realm, js_argument(args, count, 3), &view);
+	if (error != 0)
+		return error;
+	error = vm_to_int32(realm, js_argument(args, count, 4), &detail);
+	if (error != 0)
+		return error;
+
+	/* The screen place (arguments 5 and 6) is converted and not kept. */
+	error = vm_to_int32(realm, js_argument(args, count, 5), &screen);
+	if (error != 0)
+		return error;
+	error = vm_to_int32(realm, js_argument(args, count, 6), &screen);
+	if (error != 0)
+		return error;
+
+	/* The client place becomes the page place too, as there is no scroll to add. */
+	error = vm_to_int32(realm, js_argument(args, count, 7), &place);
+	if (error != 0)
+		return error;
+	client_x = (double)place;
+	error = vm_to_int32(realm, js_argument(args, count, 8), &place);
+	if (error != 0)
+		return error;
+	client_y = (double)place;
+	ctrl = vm_to_boolean(js_argument(args, count, 9));
+	alt = vm_to_boolean(js_argument(args, count, 10));
+	shift = vm_to_boolean(js_argument(args, count, 11));
+	meta = vm_to_boolean(js_argument(args, count, 12));
+	error = vm_to_int32(realm, js_argument(args, count, 13), &button);
+	if (error != 0)
+		return error;
+
+	/* An event being dispatched keeps its state. */
+	if (event->dispatching)
+		return 0;
+
+	/* Publishes the base, UI and pointer fields together. */
+	event_initialize(event, type, bubbles, cancelable);
+	event->view = view;
+	event->detail = vm_value_int32(detail);
+	event->mouse.client_x = client_x;
+	event->mouse.client_y = client_y;
+	event->mouse.page_x = client_x;
+	event->mouse.page_y = client_y;
+	event->mouse.button = button;
+	event->mouse.modifiers = 0;
+	if (shift)
+		event->mouse.modifiers |= BIND_MOD_SHIFT;
+	if (ctrl)
+		event->mouse.modifiers |= BIND_MOD_CTRL;
+	if (alt)
+		event->mouse.modifiers |= BIND_MOD_ALT;
+	if (meta)
+		event->mouse.modifiers |= BIND_MOD_META;
+
+	/* Succeeded: the event may be dispatched. */
 	return 0;
 }
 
