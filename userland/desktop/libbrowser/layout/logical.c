@@ -383,6 +383,11 @@ logical_convert(
 	if (kept == NULL)
 		return ENOMEM;
 	memcpy(kept, &box->style, sizeof(*kept));
+
+	/* The kept style has tracks of its own, which the layout of the box does not write. */
+	error = layout_style_keep_tracks(tree, kept, box);
+	if (error != 0)
+		return error;
 	box->physical_style = kept;
 
 	/* The logical one in its place (a max-content or min-content width measured in physical coordinates no longer holds). */
@@ -862,6 +867,9 @@ logical_restore(
 	if (box->physical_style == NULL)
 		return;
 	memcpy(&box->style, box->physical_style, sizeof(box->style));
+
+	/* The box's tracks are its own copies again, with what the kept style had in them. */
+	layout_box_put_tracks(box, box->physical_style);
 	box->physical_style = NULL;
 	box->max_content_known = 0;
 	box->min_content_known = 0;

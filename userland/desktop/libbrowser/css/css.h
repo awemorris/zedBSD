@@ -1015,13 +1015,14 @@ struct css_style {
 	 */
 	struct css_length radius[4][2];
 	float opacity;
-	struct css_shadow shadows[CSS_SHADOWS];
+	/* box-shadow: the shadows, the engine's shared values (css/intern.h; NULL for none) or a layout box's own copy. */
+	const struct css_shadow *shadows;
 	int shadow_count;
-	/* backdrop-filter: the functions applied to what is painted behind the box. */
-	struct css_filter backdrop_filters[CSS_FILTERS];
+	/* backdrop-filter: the functions applied to what is painted behind the box (shared or the box's own, as the shadows). */
+	const struct css_filter *backdrop_filters;
 	int backdrop_filter_count;
-	/* filter: the functions applied to the box's own painting (its border box, over what was painted). */
-	struct css_filter filters[CSS_FILTERS];
+	/* filter: the functions applied to the box's own painting (its border box, over what was painted; shared or the box's own). */
+	const struct css_filter *filters;
 	int filter_count;
 	/* will-change names a property that makes the box a containing block of fixed and absolute boxes (bit 0: transform, filter...) or a backdrop root (bit 1: those and opacity, clip-path, mask, mix-blend-mode). */
 	int will_change_contains;
@@ -1183,9 +1184,10 @@ struct css_style {
 	struct css_length column_gap;
 
 	/* Grids: the container's templates, then the item's places. */
-	struct css_track columns[CSS_TRACKS];
+	/* The templates' tracks: the engine's shared values (css/intern.h; NULL for none), or a layout box's own copy (layout_box_own_tracks). */
+	const struct css_track *columns;
 	int column_count;
-	struct css_track rows[CSS_TRACKS];
+	const struct css_track *rows;
 	int row_count;
 	struct css_track_repeat column_repeat;
 	struct css_track_repeat row_repeat;
@@ -1210,9 +1212,9 @@ struct css_style {
 	const struct css_grid_areas *outer_areas;
 	int outer_area_columns;
 	int outer_area_rows;
-	struct css_track auto_columns[CSS_TRACKS];
+	const struct css_track *auto_columns;
 	int auto_column_count;
-	struct css_track auto_rows[CSS_TRACKS];
+	const struct css_track *auto_rows;
 	int auto_row_count;
 	int grid_auto_flow;
 	struct css_grid_place grid_column;
@@ -1362,6 +1364,14 @@ uint32_t css_engine_container_lookups(const struct css_engine *engine);
 int css_engine_computed_contained(const struct css_engine *engine);
 void css_engine_container_use(const struct css_engine *engine, size_t index, const struct dom_element **container, float *width, float *height);
 void css_engine_forget_styles(struct css_engine *engine);
+
+/*
+ * Frees the shared values (css/intern.h) no kept style holds any more, when
+ * enough were added since the last time; to be called where no copy of a
+ * style the engine computed is held outside its kept styles and the layout
+ * trees (after a display list was built).  Returns how many were freed.
+ */
+size_t css_engine_sweep_values(struct css_engine *engine);
 /* What a change of an element's attribute (kind DOM_CHANGE_ATTRIBUTE, the name given) or state (DOM_CHANGE_STATE) can restyle: CSS_RESTYLE_*. */
 #define CSS_RESTYLE_NONE	DOM_RESTYLE_NONE
 #define CSS_RESTYLE_SUBTREE	DOM_RESTYLE_SUBTREE

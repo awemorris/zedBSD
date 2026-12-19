@@ -125,6 +125,7 @@ static int gpu_shelf(struct paint_gpu *gpu, uint32_t width, uint32_t height, uin
 static struct paint_gpu_slot *gpu_slot(struct paint_gpu *gpu, const uint8_t *bitmap);
 static int gpu_slots_grow(struct paint_gpu *gpu);
 static void gpu_atlas_reset(struct paint_gpu *gpu);
+static int gpu_atlas_empty(const struct paint_gpu *gpu);
 static void gpu_color(uint32_t color, float *out);
 static void gpu_record(struct paint_gpu *gpu, VkCommandBuffer commands, VkFramebuffer framebuffer, VkExtent2D extent, uint32_t canvas);
 static VkResult gpu_submit_commands(VkDevice device, VkQueue queue, VkCommandBuffer command, VkFence fence, VkSemaphore wait, VkSemaphore signal, const char **operation);
@@ -134,7 +135,9 @@ static VkResult offscreen_commands(struct paint_offscreen *offscreen);
 
 /*
  * Makes the renderer's objects on a device: the pass for a color format
- * that ends in a layout, the pipeline, the atlas and the buffers.
+ * that ends in a layout, the pipeline, the atlas and the buffers.  Every
+ * pipeline the renderer draws with is made here, so that
+ * browser_view_prepare_gpu makes them all before the first frame.
  */
 VkResult
 paint_gpu_open(
@@ -230,6 +233,7 @@ gpu_prepare(
 	VkExtent2D extent)
 {
 	int status;
+	int fresh;
 	VkResult error;
 
 	/* An atlas that filled up in the last frame, or whose glyphs were forgotten, starts over. */
@@ -237,7 +241,16 @@ gpu_prepare(
 		gpu_atlas_reset(gpu);
 
 	/* The frame's instances, with any new glyph copied into the atlas. */
+	fresh = gpu_atlas_empty(gpu);
 	status = gpu_stage(gpu, list, text, scroll_y, extent);
+
+	/* The atlas filled up with earlier frames' glyphs: it starts over, and the frame is staged again from an empty atlas. */
+	if (status == 0 && gpu->full && !fresh) {
+		gpu_atlas_reset(gpu);
+		status = gpu_stage(gpu, list, text, scroll_y, extent);
+	}
+
+	/* Still full: the frame alone needs more than the atlas; what did not fit is left out, and the next frame starts over. */
 	if (status != 0) {
 		gpu->operation = "staging the display list";
 		return VK_ERROR_OUT_OF_HOST_MEMORY;
@@ -1387,20 +1400,15 @@ gpu_stage_text(
 	gpu_color(item->color, instance.color);
 	instance.atlas[2] = item->vertical == 2 ? GPU_KIND_UP_GLYPH : item->vertical ? GPU_KIND_VERTICAL_GLYPH : GPU_KIND_GLYPH;
 	for (index = 0; index < item->glyph_count; index++) {
-		error = text_glyph(text, &item->font, item->glyphs[index].code_point, 1, &glyph);
+		error = text_glyph(text, &item->font, item->glyphs[index].code_point, 0, &glyph);
 		if (error != 0)
 			return error;
 
 		/* A glyph without ink (a space) draws nothing. */
-		if (glyph.bitmap == NULL)
+		if (glyph.width <= 0 || glyph.height <= 0)
 			continue;
 
-		/* Its place in the atlas; a glyph the full atlas cannot take is left out of this frame. */
-		placed = gpu_place(gpu, &glyph, &atlas_x, &atlas_y);
-		if (!placed)
-			continue;
-
-		/* The bitmap's top left, from the pen and the baseline, on whole pixels. */
+		/* The box's top left, from the pen and the baseline, on whole pixels. */
 		if (item->vertical == 2) {
 			origin_x = (int)floorf(layout_to_px(item->x) + 0.5f) - glyph.top;
 			origin_y = baseline -
@@ -1428,6 +1436,16 @@ gpu_stage_text(
 		if (bottom > clip->pixel_bottom)
 			bottom = clip->pixel_bottom;
 		if (right <= left || bottom <= top)
+			continue;
+
+		/* Its bitmap and its place in the atlas, only for a glyph inside the clip; a glyph the full atlas cannot take is left out of this frame. */
+		error = text_glyph(text, &item->font, item->glyphs[index].code_point, 1, &glyph);
+		if (error != 0)
+			return error;
+		if (glyph.bitmap == NULL)
+			continue;
+		placed = gpu_place(gpu, &glyph, &atlas_x, &atlas_y);
+		if (!placed)
 			continue;
 
 		/* The cut rectangle; sideways glyphs retain the uncut origin for rotation. */
@@ -1906,6 +1924,14 @@ gpu_atlas_reset(
 	gpu->shelf_height = 0U;
 	gpu->full = 0;
 	wb_stats_add(WB_STAT_GPU_ATLAS_RESETS_COUNT, 1);
+}
+
+/* Tells whether the atlas holds nothing: no glyph or image is placed. */
+static int
+gpu_atlas_empty(
+	const struct paint_gpu *gpu)
+{
+	return gpu->slot_count == 0 && gpu->images.count == 0 && gpu->shelf_x == 0U && gpu->shelf_y == 0U;
 }
 
 /* Converts a 0xAARRGGBB color to red, green, blue and alpha from 0 to 1. */

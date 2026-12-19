@@ -837,6 +837,10 @@ page_layout(
 		page->painted = 0;
 	}
 
+	/* The glyphs the page cached go when they hold too much (none of them is held between layouts). */
+	if (page->text_open)
+		(void)text_system_trim(&page->text, TEXT_GLYPH_CACHE_BYTES);
+
 	/*
 	 * The layout: the old one is kept while the new one is made, for the
 	 * sizes of the query containers of the container-relative units
@@ -1436,6 +1440,9 @@ page_paint(
 	wb_stats_add(WB_STAT_PAINT_US, wb_stats_now_us() - started);
 	if (error != 0)
 		return error;
+
+	/* The shared style values no kept style holds any more go (no other copy of one is held here). */
+	css_engine_sweep_values(page->css);
 
 	/* Succeeded: the page has its display list. */
 	return 0;

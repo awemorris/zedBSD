@@ -944,13 +944,24 @@ position_place_fallbacks(
 		if (box->try_base == NULL)
 			return ENOMEM;
 		*box->try_base = box->style;
+
+		/* The base keeps tracks of its own: the layout writes the box's, and each pass starts from these. */
+		error = layout_style_keep_tracks(tree, box->try_base, box);
+		if (error != 0)
+			return error;
 	} else {
 		box->style = *box->try_base;
+		layout_box_put_tracks(box, box->try_base);
 	}
 	saved = wb_arena_alloc(&tree->arena, sizeof(*saved));
 	if (saved == NULL)
 		return ENOMEM;
 	*saved = *box;
+
+	/* The saved box keeps tracks of its own too, for the box to be put back from. */
+	error = layout_style_keep_tracks(tree, &saved->style, box);
+	if (error != 0)
+		return error;
 	if (!position_remember)
 		tree->try_pending = 1;
 
@@ -966,6 +977,7 @@ position_place_fallbacks(
 			return error;
 	}
 	*box = *saved;
+	layout_box_put_tracks(box, &saved->style);
 	error = position_place_once(tree, box, containing);
 	if (error != 0 || position_fits(box, containing)) {
 		/* The base position fits: nothing is remembered. */
@@ -984,6 +996,7 @@ position_place_fallbacks(
 	if (saved->style.position_try_order != 0) {
 		for (entry = 0; entry < saved->style.position_try->count; entry++) {
 			*box = *saved;
+			layout_box_put_tracks(box, &saved->style);
 			metric[entry] = -1;
 			if (!layout_anchor_try(tree, box, entry))
 				continue;
@@ -1019,6 +1032,7 @@ position_place_fallbacks(
 	for (index = 0; index < saved->style.position_try->count; index++) {
 		entry = order[index];
 		*box = *saved;
+		layout_box_put_tracks(box, &saved->style);
 		if (!layout_anchor_try(tree, box, entry))
 			continue;
 		error = position_place_once(tree, box, containing);
@@ -1034,10 +1048,12 @@ position_place_fallbacks(
 
 	/* None fits: the last that did when the list is the same, else the box as it was. */
 	*box = *saved;
+	layout_box_put_tracks(box, &saved->style);
 	if (element != NULL && element->anchor_last > 0 && element->anchor_last_key == key &&
 	    element->anchor_last <= saved->style.position_try->count && layout_anchor_try(tree, box, element->anchor_last - 1))
 		return position_place_once(tree, box, containing);
 	*box = *saved;
+	layout_box_put_tracks(box, &saved->style);
 	box->anchor_flip = 0;
 	return position_place_once(tree, box, containing);
 }
