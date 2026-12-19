@@ -26,9 +26,17 @@
  * Case-insensitive matching compares Canonicalize: the one-unit uppercase
  * of a character without the u flag (never from beyond ASCII into it), and
  * a simple case folding from the simple mappings with it.  Not in this
- * pass: the v flag, the modifiers ((?i:...)) and duplicate group names.
+ * pass: strings in a v class (\q{...} and the properties of strings), the
+ * modifiers ((?i:...)) and duplicate group names.
  *
- * Under the u flag \p{...} and \P{...} take a binary property, a
+ * The v flag reads the pattern as u does, with a class that nests and
+ * combines: a class is built as a set of code points (a union, an
+ * intersection or a subtraction of its operands, the complement for [^
+ * and for \D, \S, \W and \P), and under i every set holds the canonical form
+ * of its members too, so that a match looks for the input's canonical
+ * character in the set.
+ *
+ * Under the u and v flags \p{...} and \P{...} take a binary property, a
  * General_Category value, or Script and Script_Extensions with a value; the
  * ranges of each come from a generated table (unicode-props-table.c) and are
  * copied into the class of the escape.
@@ -121,6 +129,23 @@ struct regexp_class {
 	int negated;
 };
 
+/* What a v class's contents are joined by (and what a set operation does): none yet, a union, an intersection or a subtraction. */
+enum regexp_set_operation {
+	REGEXP_SET_NONE,
+	REGEXP_SET_UNION,
+	REGEXP_SET_INTERSECT,
+	REGEXP_SET_SUBTRACT
+};
+
+/*
+ * A set of code points that the v flag's class syntax builds up: its
+ * sorted, merged ranges, which a union, an intersection, a subtraction and
+ * a complement of two sets work on.
+ */
+struct regexp_charset {
+	struct wb_vector ranges;
+};
+
 /* A named capture: its number and its name in the name units. */
 struct regexp_name {
 	uint32_t capture;
@@ -185,7 +210,8 @@ struct js_regexp_program {
 
 /*
  * The parser of a pattern: the pattern and where it has got to, the flags
- * (unicode says whether the pattern is read as code points), whether the
+ * (unicode says whether the pattern is read as code points, as under u or v,
+ * and sets whether it has the v flag's class syntax), whether the
  * pattern has a named group (Annex B's \k), the number of captures a
  * pre-scan counted and the number opened so far, how deep the groups are,
  * the nodes, classes, ranges and names made so far, and the message of a
@@ -197,6 +223,7 @@ struct regexp_parser {
 	size_t position;
 	unsigned flags;
 	int unicode;
+	int sets;
 	int named;
 	uint32_t capture_total;
 	uint32_t capture_count;
@@ -293,11 +320,31 @@ static int regexp_class_node(struct regexp_parser *parser, uint32_t range_first,
 static int regexp_parse_property(struct regexp_parser *parser, uint32_t *code);
 static int regexp_property_node(struct regexp_parser *parser, uint32_t code, int32_t *result);
 static int regexp_add_atom_set(struct regexp_parser *parser, uint32_t code, int set);
+static int regexp_parse_class_v(struct regexp_parser *parser, int32_t *result);
+static int regexp_parse_class_sets(struct regexp_parser *parser, struct regexp_charset *set);
+static int regexp_parse_class_contents(struct regexp_parser *parser, struct regexp_charset *set, struct regexp_charset *operand);
+static int regexp_parse_class_operand(struct regexp_parser *parser, struct regexp_charset *set, int *single, uint32_t *code_point);
+static int regexp_parse_set_character(struct regexp_parser *parser, uint32_t *code_point);
+static int regexp_sets_node(struct regexp_parser *parser, int kind, uint32_t code, int32_t *result);
+static int regexp_charset_node(struct regexp_parser *parser, const struct regexp_charset *set, int32_t *result);
+static int regexp_charset_leaf(struct regexp_parser *parser, struct regexp_charset *set, int kind, uint32_t code);
+static int regexp_charset_range(struct regexp_parser *parser, struct regexp_charset *set, uint32_t first, uint32_t last);
+static void regexp_charset_init(struct regexp_charset *set);
+static void regexp_charset_release(struct regexp_charset *set);
+static int regexp_charset_add(struct regexp_charset *set, uint32_t first, uint32_t last);
+static void regexp_charset_normalize(struct regexp_charset *set);
+static int regexp_charset_has(const struct regexp_charset *set, uint32_t code_point);
+static int regexp_charset_combine(struct regexp_charset *left, const struct regexp_charset *right, int operation);
+static int regexp_charset_complement(struct regexp_charset *set);
+static int regexp_charset_fold(struct regexp_charset *set);
+static int regexp_charset_fold_table(const struct regexp_charset *set, struct regexp_charset *extra, const struct wb_case_simple *table, size_t count);
+static int regexp_is_unicode(unsigned flags);
 static int regexp_add_property(struct regexp_parser *parser, uint32_t code);
 static const struct js_property *regexp_find_property(uint32_t kind, const char *name);
 static int regexp_add_range(struct regexp_parser *parser, uint32_t first, uint32_t last);
 static int regexp_add_set(struct regexp_parser *parser, int letter);
 static void regexp_finish_class(struct regexp_parser *parser, uint32_t range_first);
+static size_t regexp_merge_ranges(struct regexp_range *ranges, size_t count);
 static int regexp_compare_ranges(const void *left, const void *right);
 static int regexp_resolve_names(struct regexp_parser *parser);
 static int regexp_emit(struct regexp_compiler *compiler, uint32_t word);
@@ -438,19 +485,17 @@ js_regexp_compile(
 	uint32_t *first;
 	int error;
 
-	/* The v flag's class syntax is not in this pass. */
+	/* No message until there is an error. */
 	*message = NULL;
-	if ((flags & JS_REGEXP_UNICODE_SETS) != 0) {
-		*message = "the v flag is not supported";
-		return EINVAL;
-	}
 
 	/* The parser, and the captures the pattern has (a \N is a reference only when there are that many). */
 	memset(&parser, 0, sizeof(parser));
 	parser.pattern = pattern;
 	parser.length = length;
 	parser.flags = flags;
-	parser.unicode = (flags & JS_REGEXP_UNICODE) != 0;
+	parser.unicode = regexp_is_unicode(flags);
+	if ((flags & JS_REGEXP_UNICODE_SETS) != 0)
+		parser.sets = 1;
 	parser.capture_count = 1;
 	wb_vector_init(&parser.nodes, sizeof(struct regexp_node));
 	wb_vector_init(&parser.classes, sizeof(struct regexp_class));
@@ -617,6 +662,7 @@ js_regexp_match(
 	uint32_t unit;
 	uint32_t next;
 	int sticky;
+	int unicode;
 	int found;
 	int error;
 
@@ -672,7 +718,8 @@ js_regexp_match(
 
 		/* The next position; under u a surrogate pair is one step. */
 		next = position + 1U;
-		if ((program->flags & JS_REGEXP_UNICODE) != 0 && position + 1U < input->length) {
+		unicode = regexp_is_unicode(program->flags);
+		if (unicode && position + 1U < input->length) {
 			unit = regexp_input_unit(input, position);
 			if (unit >= 0xD800U && unit <= 0xDBFFU) {
 				unit = regexp_input_unit(input, position + 1U);
@@ -1213,7 +1260,13 @@ regexp_parse_atom(
 		error = regexp_parse_group(parser, result);
 		return error;
 	case '[':
-		error = regexp_parse_class(parser, result);
+		/* The v flag's class syntax nests and has set operations. */
+		if (parser->sets) {
+			error = regexp_parse_class_v(parser, result);
+		} else {
+			error = regexp_parse_class(parser, result);
+		}
+
 		return error;
 	case '\\':
 		error = regexp_parse_atom_escape(parser, result);
@@ -1414,15 +1467,25 @@ regexp_parse_atom_escape(
 	case 'W':
 		/* A class escape. */
 		parser->position++;
-		error = regexp_set_node(parser, unit, result);
+		if (parser->sets) {
+			error = regexp_sets_node(parser, 1, (uint32_t)unit, result);
+		} else {
+			error = regexp_set_node(parser, unit, result);
+		}
+
 		return error;
 	case 'p':
 	case 'P':
-		/* A Unicode property escape under u; without u they are the letters. */
+		/* A Unicode property escape under u or v; without them they are the letters. */
 		if (parser->unicode) {
 			error = regexp_parse_property(parser, &number);
 			if (error != 0)
 				return error;
+			if (parser->sets) {
+				error = regexp_sets_node(parser, 2, number, result);
+				return error;
+			}
+
 			return regexp_property_node(parser, number, result);
 		}
 
@@ -2361,6 +2424,844 @@ regexp_add_atom_set(
 	return regexp_add_set(parser, (int)code);
 }
 
+/*
+ * Tells whether the flags read a pattern and its input as code points (u
+ * or v) and not as code units.
+ */
+static int
+regexp_is_unicode(
+	unsigned flags)
+{
+	/* u. */
+	if ((flags & JS_REGEXP_UNICODE) != 0)
+		return 1;
+
+	/* v. */
+	if ((flags & JS_REGEXP_UNICODE_SETS) != 0)
+		return 1;
+
+	/* Neither: code units. */
+	return 0;
+}
+
+/* Prepares an empty set of code points. */
+static void
+regexp_charset_init(
+	struct regexp_charset *set)
+{
+	/* No ranges yet. */
+	wb_vector_init(&set->ranges, sizeof(struct regexp_range));
+}
+
+/* Frees a set's ranges. */
+static void
+regexp_charset_release(
+	struct regexp_charset *set)
+{
+	/* The ranges go; the set is empty again. */
+	wb_vector_release(&set->ranges);
+}
+
+/* Adds a range at the end of a set (the set is sorted and merged again by regexp_charset_normalize). */
+static int
+regexp_charset_add(
+	struct regexp_charset *set,
+	uint32_t first,
+	uint32_t last)
+{
+	struct regexp_range range;
+	int error;
+
+	/* The range at the end. */
+	range.first = first;
+	range.last = last;
+	error = wb_vector_push(&set->ranges, &range);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the range is added. */
+	return 0;
+}
+
+/* Sorts a set's ranges and merges those that overlap or touch. */
+static void
+regexp_charset_normalize(
+	struct regexp_charset *set)
+{
+	struct regexp_range *ranges;
+	size_t count;
+
+	/* Nothing to merge in fewer than two. */
+	count = set->ranges.count;
+	if (count < 2U)
+		return;
+
+	/* The merged ranges are the set. */
+	ranges = set->ranges.items;
+	set->ranges.count = regexp_merge_ranges(ranges, count);
+}
+
+/* Tells whether a set holds a code point (a binary search of its sorted ranges). */
+static int
+regexp_charset_has(
+	const struct regexp_charset *set,
+	uint32_t code_point)
+{
+	const struct regexp_range *ranges;
+	size_t low;
+	size_t high;
+	size_t middle;
+
+	/* The half of the ranges the code point can be in, again and again. */
+	ranges = set->ranges.items;
+	low = 0;
+	high = set->ranges.count;
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		if (code_point < ranges[middle].first) {
+			high = middle;
+		} else if (code_point > ranges[middle].last) {
+			low = middle + 1U;
+		} else {
+			return 1;
+		}
+	}
+
+	/* In no range. */
+	return 0;
+}
+
+/*
+ * Replaces the left set with its union with, its intersection with or its
+ * difference from the right set (both sorted and merged).
+ */
+static int
+regexp_charset_combine(
+	struct regexp_charset *left,
+	const struct regexp_charset *right,
+	int operation)
+{
+	struct regexp_charset made;
+	const struct regexp_range *a;
+	const struct regexp_range *b;
+	size_t a_count;
+	size_t b_count;
+	size_t i;
+	size_t j;
+	size_t k;
+	uint32_t first;
+	uint32_t last;
+	uint32_t start;
+	int error;
+
+	/* The two sets' ranges. */
+	a = left->ranges.items;
+	a_count = left->ranges.count;
+	b = right->ranges.items;
+	b_count = right->ranges.count;
+
+	/* A union: the right ranges join the left, and the whole is merged. */
+	error = 0;
+	if (operation == REGEXP_SET_UNION) {
+		for (j = 0; j < b_count; j++) {
+			error = regexp_charset_add(left, b[j].first, b[j].last);
+			if (error != 0)
+				return error;
+		}
+
+		/* Succeeded: the merged union. */
+		regexp_charset_normalize(left);
+		return 0;
+	}
+
+	/* An intersection: where one range of each set overlap. */
+	regexp_charset_init(&made);
+	if (operation == REGEXP_SET_INTERSECT) {
+		i = 0;
+		j = 0;
+		while (error == 0 && i < a_count && j < b_count) {
+			first = a[i].first;
+			if (b[j].first > first)
+				first = b[j].first;
+			last = a[i].last;
+			if (b[j].last < last)
+				last = b[j].last;
+			if (first <= last)
+				error = regexp_charset_add(&made, first, last);
+
+			/* The range that ends first is done with. */
+			if (a[i].last < b[j].last) {
+				i++;
+			} else {
+				j++;
+			}
+		}
+	} else {
+		/* A difference: each left range with the right ranges cut out of it. */
+		j = 0;
+		for (i = 0; error == 0 && i < a_count; i++) {
+			start = a[i].first;
+			last = a[i].last;
+
+			/* The right ranges that end before this one starts cannot touch it. */
+			while (j < b_count && b[j].last < start)
+				j++;
+
+			/* The right ranges inside it cut it into pieces. */
+			for (k = j; error == 0 && k < b_count && b[k].first <= last; k++) {
+				if (b[k].first > start)
+					error = regexp_charset_add(&made, start, b[k].first - 1U);
+				if (b[k].last >= last) {
+					start = last + 1U;
+					break;
+				}
+
+				/* The piece after this cut. */
+				start = b[k].last + 1U;
+			}
+
+			/* What is left of the range. */
+			if (error == 0 && start <= last)
+				error = regexp_charset_add(&made, start, last);
+		}
+	}
+
+	/* A failure to build the result. */
+	if (error != 0) {
+		regexp_charset_release(&made);
+		return error;
+	}
+
+	/* Succeeded: the result takes the left set's place. */
+	regexp_charset_release(left);
+	*left = made;
+	return 0;
+}
+
+/* Replaces a set with the code points it does not hold (of all of them, 0 to 10FFFF). */
+static int
+regexp_charset_complement(
+	struct regexp_charset *set)
+{
+	struct regexp_charset made;
+	const struct regexp_range *ranges;
+	size_t index;
+	uint32_t next;
+	int error;
+
+	/* The gap before each range, and the gap after the last. */
+	regexp_charset_init(&made);
+	ranges = set->ranges.items;
+	next = 0;
+	error = 0;
+	for (index = 0; error == 0 && index < set->ranges.count; index++) {
+		if (ranges[index].first > next)
+			error = regexp_charset_add(&made, next, ranges[index].first - 1U);
+		next = ranges[index].last + 1U;
+	}
+
+	/* The last gap runs to the last code point. */
+	if (error == 0 && next <= REGEXP_CODE_POINT_MAX)
+		error = regexp_charset_add(&made, next, REGEXP_CODE_POINT_MAX);
+	if (error != 0) {
+		regexp_charset_release(&made);
+		return error;
+	}
+
+	/* Succeeded: the gaps are the set. */
+	regexp_charset_release(set);
+	*set = made;
+	return 0;
+}
+
+/*
+ * Adds, to a set, the canonical form of each member that case folding
+ * changes (under v and i a class holds canonical characters, and a match
+ * looks for the input's canonical character in it).  Only the characters
+ * a case table maps can change, so those are the ones tried.
+ */
+static int
+regexp_charset_fold(
+	struct regexp_charset *set)
+{
+	struct regexp_charset extra;
+	int error;
+
+	/* An empty set has nothing to fold. */
+	if (set->ranges.count == 0)
+		return 0;
+
+	/* The canonical forms of the members that change, from the two tables. */
+	regexp_charset_init(&extra);
+	error = regexp_charset_fold_table(set, &extra, wb_case_upper, wb_case_upper_count);
+	if (error == 0)
+		error = regexp_charset_fold_table(set, &extra, wb_case_lower, wb_case_lower_count);
+	if (error == 0) {
+		regexp_charset_normalize(&extra);
+		error = regexp_charset_combine(set, &extra, REGEXP_SET_UNION);
+	}
+
+	/* The extra forms are in the set now (or the fold failed). */
+	regexp_charset_release(&extra);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the set holds the canonical forms too. */
+	return 0;
+}
+
+/* Adds to extra the canonical form of each character of a case table that the set holds and that changes. */
+static int
+regexp_charset_fold_table(
+	const struct regexp_charset *set,
+	struct regexp_charset *extra,
+	const struct wb_case_simple *table,
+	size_t count)
+{
+	uint32_t code_point;
+	uint32_t canonical;
+	size_t index;
+	int has;
+	int error;
+
+	/* Each character the table maps. */
+	for (index = 0; index < count; index++) {
+		code_point = table[index].code_point;
+		has = regexp_charset_has(set, code_point);
+		if (!has)
+			continue;
+
+		/* A character that is its own canonical form adds nothing. */
+		canonical = regexp_canonicalize(code_point, 1);
+		if (canonical == code_point)
+			continue;
+		error = regexp_charset_add(extra, canonical, canonical);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the canonical forms are in extra. */
+	return 0;
+}
+
+/* Makes the set of the range first to last of a v class (with its canonical forms when case does not matter). */
+static int
+regexp_charset_range(
+	struct regexp_parser *parser,
+	struct regexp_charset *set,
+	uint32_t first,
+	uint32_t last)
+{
+	int error;
+
+	/* The range. */
+	wb_vector_clear(&set->ranges);
+	error = regexp_charset_add(set, first, last);
+	if (error != 0)
+		return error;
+
+	/* Its canonical forms. */
+	if ((parser->flags & JS_REGEXP_IGNORE_CASE) != 0) {
+		error = regexp_charset_fold(set);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the set. */
+	return 0;
+}
+
+/*
+ * Makes the set of a class escape (kind 1, the code its letter) or a
+ * property (kind 2, the code its index) under v.  The set is of the
+ * escape's own characters with their canonical forms when case does not
+ * matter, and for \D, \S, \W and \P the code points that are not in it.
+ */
+static int
+regexp_charset_leaf(
+	struct regexp_parser *parser,
+	struct regexp_charset *set,
+	int kind,
+	uint32_t code)
+{
+	const struct regexp_range *range;
+	uint32_t range_first;
+	size_t index;
+	int letter;
+	int negated;
+	int error;
+
+	/* The escape's own ranges, made at the table's end. */
+	range_first = (uint32_t)parser->ranges.count;
+	negated = 0;
+	if (kind == 1) {
+		letter = (int)code;
+		if (letter == 'D' || letter == 'S' || letter == 'W') {
+			negated = 1;
+			letter = letter - 'A' + 'a';
+		}
+
+		error = regexp_add_set(parser, letter);
+	} else {
+		if ((code & REGEXP_PROPERTY_NEGATED) != 0)
+			negated = 1;
+		error = regexp_add_property(parser, code & ~REGEXP_PROPERTY_NEGATED);
+	}
+
+	/* A failure to make the ranges. */
+	if (error != 0)
+		return error;
+
+	/* The ranges move to the set. */
+	wb_vector_clear(&set->ranges);
+	for (index = range_first; index < parser->ranges.count; index++) {
+		range = wb_vector_at(&parser->ranges, index);
+		error = regexp_charset_add(set, range->first, range->last);
+		if (error != 0)
+			return error;
+	}
+
+	/* The table is as it was. */
+	parser->ranges.count = range_first;
+	regexp_charset_normalize(set);
+
+	/* The canonical forms are in before the complement is taken. */
+	if ((parser->flags & JS_REGEXP_IGNORE_CASE) != 0) {
+		error = regexp_charset_fold(set);
+		if (error != 0)
+			return error;
+	}
+
+	/* \D, \S, \W and \P are what the set lacks. */
+	if (negated) {
+		error = regexp_charset_complement(set);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the set. */
+	return 0;
+}
+
+/* Makes the class node of a set. */
+static int
+regexp_charset_node(
+	struct regexp_parser *parser,
+	const struct regexp_charset *set,
+	int32_t *result)
+{
+	struct regexp_class made;
+	const struct regexp_range *ranges;
+	size_t index;
+	int32_t node;
+	int error;
+
+	/* The set's ranges join the table. */
+	memset(&made, 0, sizeof(made));
+	made.range_first = (uint32_t)parser->ranges.count;
+	ranges = set->ranges.items;
+	for (index = 0; index < set->ranges.count; index++) {
+		error = regexp_add_range(parser, ranges[index].first, ranges[index].last);
+		if (error != 0)
+			return error;
+	}
+
+	/* The class. */
+	made.range_count = (uint32_t)set->ranges.count;
+	error = wb_vector_push(&parser->classes, &made);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the class's node. */
+	error = regexp_node_new(parser, REGEXP_NODE_CLASS, &node);
+	if (error != 0)
+		return error;
+	regexp_node(parser, node)->value = (uint32_t)(parser->classes.count - 1U);
+	*result = node;
+	return 0;
+}
+
+/* Makes the node of a class escape (kind 1) or a property (kind 2) outside a class under v. */
+static int
+regexp_sets_node(
+	struct regexp_parser *parser,
+	int kind,
+	uint32_t code,
+	int32_t *result)
+{
+	struct regexp_charset set;
+	int error;
+
+	/* The set of the escape, and its node. */
+	regexp_charset_init(&set);
+	error = regexp_charset_leaf(parser, &set, kind, code);
+	if (error == 0)
+		error = regexp_charset_node(parser, &set, result);
+	regexp_charset_release(&set);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the node. */
+	return 0;
+}
+
+/* Parses a character class under v (at its [) into a node. */
+static int
+regexp_parse_class_v(
+	struct regexp_parser *parser,
+	int32_t *result)
+{
+	struct regexp_charset set;
+	int error;
+
+	/* The class's set, and its node. */
+	regexp_charset_init(&set);
+	error = regexp_parse_class_sets(parser, &set);
+	if (error == 0)
+		error = regexp_charset_node(parser, &set, result);
+	regexp_charset_release(&set);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the node. */
+	return 0;
+}
+
+/*
+ * Parses a class under v, from its [ to its ], into a set (nested classes
+ * come through here again).  A [^ class is the set's complement.
+ */
+static int
+regexp_parse_class_sets(
+	struct regexp_parser *parser,
+	struct regexp_charset *set)
+{
+	struct regexp_charset operand;
+	int32_t unit;
+	int negated;
+	int error;
+
+	/* Too deep a nesting is refused rather than run out of stack. */
+	if (parser->depth >= REGEXP_DEPTH_MAX)
+		return regexp_fail(parser, "regular expression too large");
+
+	/* [^ negates the class. */
+	parser->position++;
+	negated = 0;
+	unit = regexp_unit(parser, 0);
+	if (unit == '^') {
+		negated = 1;
+		parser->position++;
+	}
+
+	/* What is in the class, up to the ]. */
+	wb_vector_clear(&set->ranges);
+	regexp_charset_init(&operand);
+	parser->depth++;
+	error = regexp_parse_class_contents(parser, set, &operand);
+	parser->depth--;
+	regexp_charset_release(&operand);
+	if (error != 0)
+		return error;
+
+	/* The ] ends the class. */
+	parser->position++;
+	if (negated) {
+		error = regexp_charset_complement(set);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the set. */
+	return 0;
+}
+
+/*
+ * Parses what a v class holds, up to its ] (which stays): one run of
+ * operands and ranges (a union), or operands joined by && (an
+ * intersection) or by -- (a subtraction).  The two kinds of operator do
+ * not mix in one class, and an operator's operands are not ranges.
+ */
+static int
+regexp_parse_class_contents(
+	struct regexp_parser *parser,
+	struct regexp_charset *set,
+	struct regexp_charset *operand)
+{
+	uint32_t code_point;
+	uint32_t high;
+	size_t count;
+	int32_t unit;
+	int32_t next;
+	int operator;
+	int mode;
+	int first_range;
+	int single;
+	int error;
+
+	/* Nothing is read yet, and no operator seen. */
+	count = 0;
+	mode = REGEXP_SET_NONE;
+	first_range = 0;
+
+	/* Each operand, range or operator up to the ]. */
+	for (;;) {
+		unit = regexp_unit(parser, 0);
+		next = regexp_unit(parser, 1);
+		if (unit < 0)
+			return regexp_fail(parser, "unterminated character class");
+		if (unit == ']')
+			break;
+
+		/* && and -- join operands. */
+		operator = REGEXP_SET_NONE;
+		if (unit == '&' && next == '&')
+			operator = REGEXP_SET_INTERSECT;
+		if (unit == '-' && next == '-')
+			operator = REGEXP_SET_SUBTRACT;
+		if (operator != REGEXP_SET_NONE) {
+			/* An operator needs a first operand (not a range) and the same operator throughout. */
+			if (count == 0)
+				return regexp_fail(parser, "invalid set operation in character class");
+			if (mode == REGEXP_SET_NONE) {
+				if (count != 1U || first_range)
+					return regexp_fail(parser, "invalid set operation in character class");
+				mode = operator;
+			} else if (mode != operator) {
+				return regexp_fail(parser, "invalid set operation in character class");
+			}
+
+			/* No & may follow &&. */
+			parser->position += 2U;
+			unit = regexp_unit(parser, 0);
+			if (operator == REGEXP_SET_INTERSECT && unit == '&')
+				return regexp_fail(parser, "invalid set operation in character class");
+
+			/* The right operand, which is no range. */
+			error = regexp_parse_class_operand(parser, operand, &single, &code_point);
+			if (error != 0)
+				return error;
+			if (single) {
+				error = regexp_charset_range(parser, operand, code_point, code_point);
+				if (error != 0)
+					return error;
+			}
+
+			/* The set takes the operator. */
+			error = regexp_charset_combine(set, operand, operator);
+			if (error != 0)
+				return error;
+			count++;
+			continue;
+		}
+
+		/* After the operands of an operator only another operator or the ] may come. */
+		if (mode == REGEXP_SET_INTERSECT || mode == REGEXP_SET_SUBTRACT)
+			return regexp_fail(parser, "invalid set operation in character class");
+
+		/* A second element makes a union. */
+		if (count >= 1U)
+			mode = REGEXP_SET_UNION;
+
+		/* The element: an operand, or a range when a character is followed by a - that is no --. */
+		error = regexp_parse_class_operand(parser, operand, &single, &code_point);
+		if (error != 0)
+			return error;
+		if (single) {
+			unit = regexp_unit(parser, 0);
+			next = regexp_unit(parser, 1);
+			if (unit == '-' && next != '-') {
+				/* The - is taken; the range's other end follows. */
+				parser->position++;
+				error = regexp_parse_set_character(parser, &high);
+				if (error != 0)
+					return error;
+				if (code_point > high)
+					return regexp_fail(parser, "range out of order in character class");
+				error = regexp_charset_range(parser, operand, code_point, high);
+				if (count == 0)
+					first_range = 1;
+			} else {
+				error = regexp_charset_range(parser, operand, code_point, code_point);
+			}
+
+			/* A failure to make the element's set. */
+			if (error != 0)
+				return error;
+		}
+
+		/* The element joins the set. */
+		error = regexp_charset_combine(set, operand, REGEXP_SET_UNION);
+		if (error != 0)
+			return error;
+		count++;
+	}
+
+	/* Succeeded: the set holds the class. */
+	return 0;
+}
+
+/*
+ * Parses one operand of a v class: a nested class or a class escape (its
+ * set is made in *set), or a character (*single is 1 and *code_point the
+ * character, the set left empty).
+ */
+static int
+regexp_parse_class_operand(
+	struct regexp_parser *parser,
+	struct regexp_charset *set,
+	int *single,
+	uint32_t *code_point)
+{
+	uint32_t code;
+	int32_t unit;
+	int32_t letter;
+	int error;
+
+	/* The set starts empty. */
+	*single = 0;
+	wb_vector_clear(&set->ranges);
+
+	/* A nested class. */
+	unit = regexp_unit(parser, 0);
+	if (unit == '[') {
+		error = regexp_parse_class_sets(parser, set);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the nested class's set. */
+		return 0;
+	}
+
+	/* A class escape or a property. */
+	letter = regexp_unit(parser, 1);
+	if (unit == '\\') {
+		switch (letter) {
+		case 'd':
+		case 'D':
+		case 's':
+		case 'S':
+		case 'w':
+		case 'W':
+			parser->position += 2U;
+			error = regexp_charset_leaf(parser, set, 1, (uint32_t)letter);
+			if (error != 0)
+				return error;
+
+			/* Succeeded: the escape's set. */
+			return 0;
+		case 'p':
+		case 'P':
+			parser->position++;
+			error = regexp_parse_property(parser, &code);
+			if (error != 0)
+				return error;
+			error = regexp_charset_leaf(parser, set, 2, code);
+			if (error != 0)
+				return error;
+
+			/* Succeeded: the property's set. */
+			return 0;
+		case 'q':
+			/* A set of strings is not parsed yet. */
+			return regexp_fail(parser, "\\q is not supported");
+		default:
+			break;
+		}
+	}
+
+	/* A character. */
+	error = regexp_parse_set_character(parser, code_point);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: a character. */
+	*single = 1;
+	return 0;
+}
+
+/*
+ * Parses one character of a v class (a ClassSetCharacter): one that is no
+ * syntax character and does not start a doubled punctuator, or an escape
+ * (a character escape, \b, or a backslash and a reserved punctuator).
+ */
+static int
+regexp_parse_set_character(
+	struct regexp_parser *parser,
+	uint32_t *code_point)
+{
+	size_t size;
+	int32_t unit;
+	int32_t next;
+	int error;
+
+	/* The character, or the \ of an escape. */
+	unit = regexp_unit(parser, 0);
+	if (unit < 0)
+		return regexp_fail(parser, "unterminated character class");
+	if (unit != '\\') {
+		/* These characters have a meaning of their own in a class. */
+		if (unit != 0 && unit < 0x80 && strchr("()[]{}/-\\|", unit) != NULL)
+			return regexp_fail(parser, "invalid character in character class");
+
+		/* A punctuation character may not be doubled. */
+		next = regexp_unit(parser, 1);
+		if (unit != 0 && unit < 0x80 && next == unit && strchr("&!#$%*+,.:;<=>?@^`~", unit) != NULL)
+			return regexp_fail(parser, "invalid set operation in character class");
+
+		/* The character, a surrogate pair being one. */
+		*code_point = regexp_peek(parser, &size);
+		parser->position += size;
+
+		/* Succeeded: the character. */
+		return 0;
+	}
+
+	/* An escape. */
+	parser->position++;
+	unit = regexp_unit(parser, 0);
+	if (unit < 0)
+		return regexp_fail(parser, "\\ at end of pattern");
+
+	/* Backspace. */
+	if (unit == 'b') {
+		parser->position++;
+		*code_point = 0x08;
+
+		/* Succeeded: backspace. */
+		return 0;
+	}
+
+	/* A punctuation character that may be escaped. */
+	if (unit != 0 && unit < 0x80 && strchr("&-!#%,:;<=>@`~", unit) != NULL) {
+		parser->position++;
+		*code_point = (uint32_t)unit;
+
+		/* Succeeded: the punctuation character. */
+		return 0;
+	}
+
+	/* A digit: only \0 not followed by another digit is an escape. */
+	if (unit >= '0' && unit <= '9') {
+		next = regexp_unit(parser, 1);
+		if (unit != '0' || (next >= '0' && next <= '9'))
+			return regexp_fail(parser, "invalid class escape");
+		parser->position++;
+		*code_point = 0;
+
+		/* Succeeded: NUL. */
+		return 0;
+	}
+
+	/* Any other character escape. */
+	error = regexp_parse_character_escape(parser, 1, code_point);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the escaped character. */
+	return 0;
+}
+
 /* Adds a property's ranges to the class being built, or for \P the ranges between them. */
 static int
 regexp_add_property(
@@ -2523,16 +3424,27 @@ regexp_finish_class(
 {
 	struct regexp_range *ranges;
 	size_t count;
-	size_t read;
-	size_t write;
 
 	/* Nothing to merge in fewer than two. */
 	count = parser->ranges.count - range_first;
 	if (count < 2U)
 		return;
 
-	/* Sorted by their first code point. */
+	/* The table ends after the merged ranges. */
 	ranges = wb_vector_at(&parser->ranges, range_first);
+	parser->ranges.count = range_first + regexp_merge_ranges(ranges, count);
+}
+
+/* Sorts ranges by their first code point and merges those that overlap or touch; returns how many are left. */
+static size_t
+regexp_merge_ranges(
+	struct regexp_range *ranges,
+	size_t count)
+{
+	size_t read;
+	size_t write;
+
+	/* Sorted by their first code point. */
 	qsort(ranges, count, sizeof(*ranges), regexp_compare_ranges);
 
 	/* Overlapping and adjacent ranges become one. */
@@ -2549,8 +3461,8 @@ regexp_finish_class(
 		ranges[write] = ranges[read];
 	}
 
-	/* The table ends after the merged ranges. */
-	parser->ranges.count = range_first + write + 1U;
+	/* The merged ranges. */
+	return write + 1U;
 }
 
 /* Orders two ranges by their first code point (qsort). */
@@ -3107,8 +4019,8 @@ regexp_is_word_char(
 	if ((code_point >= '0' && code_point <= '9') || code_point == '_')
 		return 1;
 
-	/* Under u and i, ſ and the Kelvin sign, which fold into them. */
-	if ((program->flags & JS_REGEXP_UNICODE) != 0 && (program->flags & JS_REGEXP_IGNORE_CASE) != 0) {
+	/* Under u or v and i, ſ and the Kelvin sign, which fold into them. */
+	if (regexp_is_unicode(program->flags) && (program->flags & JS_REGEXP_IGNORE_CASE) != 0) {
 		if (code_point == 0x017FU || code_point == 0x212AU)
 			return 1;
 	}
@@ -3244,10 +4156,24 @@ regexp_class_matches(
 	uint32_t other;
 	int has;
 
+	/* Under v and i a class holds canonical characters only: the character's canonical form is the one to look for. */
+	if (fold && (program->flags & JS_REGEXP_UNICODE_SETS) != 0) {
+		other = regexp_canonicalize(code_point, 1);
+		has = regexp_class_has(program, class_index, other);
+		if (program->classes[class_index].negated) {
+			if (has)
+				return 0;
+			return 1;
+		}
+
+		/* The set's answer. */
+		return has;
+	}
+
 	/* The character itself, or its case variants when case does not matter. */
 	has = regexp_class_has(program, class_index, code_point);
 	if (!has && fold) {
-		other = regexp_canonicalize(code_point, (program->flags & JS_REGEXP_UNICODE) != 0);
+		other = regexp_canonicalize(code_point, regexp_is_unicode(program->flags));
 		has = regexp_class_has(program, class_index, other);
 		if (!has) {
 			other = regexp_simple_map(wb_case_lower, wb_case_lower_count, code_point);
@@ -3307,7 +4233,7 @@ regexp_read(
 	/* The unit next to the position. */
 	input = matcher->input;
 	position = matcher->position;
-	unicode = (matcher->program->flags & JS_REGEXP_UNICODE) != 0;
+	unicode = regexp_is_unicode(matcher->program->flags);
 	if (!backward) {
 		if (position >= input->length)
 			return 0;
@@ -3450,7 +4376,7 @@ regexp_step(
 
 		/* Or that character canonically. */
 		if (operation == REGEXP_OP_CHAR_FOLD) {
-			code_point = regexp_canonicalize(code_point, (program->flags & JS_REGEXP_UNICODE) != 0);
+			code_point = regexp_canonicalize(code_point, regexp_is_unicode(program->flags));
 			if (code_point != words[1]) {
 				*outcome = REGEXP_FAIL;
 				return 0;
@@ -3724,7 +4650,7 @@ regexp_step_backref(
 	/* The same units next to the position (canonically equal when case does not matter). */
 	backward = (words[0] & REGEXP_OP_BACKWARD) != 0;
 	fold = (matcher->program->flags & JS_REGEXP_IGNORE_CASE) != 0;
-	unicode = (matcher->program->flags & JS_REGEXP_UNICODE) != 0;
+	unicode = regexp_is_unicode(matcher->program->flags);
 	if (backward) {
 		if (matcher->position < length) {
 			*outcome = REGEXP_FAIL;
