@@ -4,7 +4,7 @@
 # the tree.  The drawing on a GPU is checked on lavapipe (VK_DRIVER_FILES).
 # With ASYNC_SCROLL_SANITIZE=1 libbrowser and the test are built with
 # AddressSanitizer and UndefinedBehaviorSanitizer into their own directories
-# and the GPU is left out.  Last line: PASS or FAIL.
+# and the GPU is left out (use CC=gcc: the host's clang has no sanitizer runtime).  Last line: PASS or FAIL.
 #   sh tests/browser-view-async-scroll-host-test.sh [BUILD_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
@@ -14,11 +14,12 @@ mkdir -p "$out"
 compiler=${CC:-cc}
 if [ "${ASYNC_SCROLL_SANITIZE:-0}" = 1 ]; then
 	sanitize="-fsanitize=address,undefined -fno-sanitize-recover=all"
-	lib=build/browser-linux-asan/lib
+	asan_build=build/browser-linux-asan-$(basename -- "$compiler")
+	lib=$asan_build/lib
 	out=${1:-build/tmp/browser-view-async-scroll-asan}
 	mkdir -p "$out"
 	make -f apps/browser-linux/Makefile -j4 CC="$compiler" BROWSER_LINUX_SANITIZE=address,undefined \
-	    BROWSER_LINUX_BUILD=build/browser-linux-asan browser >"$out/make.log" 2>&1 ||
+	    BROWSER_LINUX_BUILD=$asan_build browser >"$out/make.log" 2>&1 ||
 		{ echo "FAIL (libbrowser build, see $out/make.log)"; exit 1; }
 	ASYNC_SCROLL_NO_GPU=1
 	export ASYNC_SCROLL_NO_GPU

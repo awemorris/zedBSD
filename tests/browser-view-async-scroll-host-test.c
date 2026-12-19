@@ -282,7 +282,7 @@ check_same(const uint32_t *left, const uint32_t *right, const char *what)
 {
 	unsigned first;
 	unsigned count;
-	char text[256];
+	char text[512];
 
 	count = differ(left, right, &first);
 	if (count != 0) {
@@ -382,7 +382,7 @@ shot_caught(struct browser_view *view, uint32_t *picture)
 static void
 case_same(struct browser_view *view, const char *what, double y, double over, uint32_t *async_picture, uint32_t *caught_picture)
 {
-	char text[256];
+	char text[512];
 	int ahead;
 	long long before;
 	long long after;
@@ -809,7 +809,7 @@ static const struct page_case cases[] = {
 static int
 async_round(struct browser_view *view, const struct pair *pair, uint32_t *settled, uint32_t *async_picture, const char *what)
 {
-	char text[256];
+	char text[512];
 	int attempt;
 	int held;
 	int ahead;
@@ -841,7 +841,7 @@ run_case(struct browser_view *view, const struct page_case *page, uint32_t *a, u
 {
 	const struct pair *pair;
 	char what[256];
-	char text[320];
+	char text[512];
 	unsigned index;
 	unsigned colored;
 	long long async_before;
@@ -1236,7 +1236,7 @@ check_close(const uint32_t *gpu, const uint32_t *cpu, const char *what)
 {
 	unsigned over;
 	unsigned index;
-	char text[256];
+	char text[512];
 
 	over = 0;
 	for (index = 0; index < PIXELS; index++)
@@ -1274,7 +1274,7 @@ test_gpu_pair(const struct browser_fonts *fonts, const char *directory, const st
 	const struct pair *pair;
 	char path[1100];
 	char what[256];
-	char text[320];
+	char text[512];
 	uint32_t *scratch;
 	uint32_t *a;
 	uint32_t *b;
