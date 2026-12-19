@@ -67,7 +67,7 @@ static int images_walk(struct page *page, const struct dom_node *node, const str
 static int images_source(struct page *page, const struct dom_element *element, const struct vm_string *src, struct wb_buffer *location, int *found);
 static struct page_image *images_find(const struct page *page, const char *location);
 static int images_load(struct page *page, const struct dom_element *element, const struct vm_string *src);
-static const struct img_bitmap *images_svg(struct page *page, const struct dom_element *element);
+static const struct img_bitmap *images_svg(struct page *page, const struct dom_element *element, const struct css_style *style);
 static int images_fetch(struct page *page, const char *location, struct page_image **loaded);
 static int images_defer(struct page *page, const char *location);
 static void images_arrived(void *context, struct net_request *request);
@@ -151,7 +151,8 @@ page_load_images(
 const struct img_bitmap *
 page_image_of(
 	void *context,
-	const struct dom_element *element)
+	const struct dom_element *element,
+	const struct css_style *style)
 {
 	struct page *page;
 	struct page_image *image;
@@ -172,7 +173,7 @@ page_image_of(
 
 	/* An inline <svg> is drawn once into a bitmap the table keeps (ws074-p228). */
 	if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG)
-		return images_svg(page, element);
+		return images_svg(page, element, style);
 
 	/* The element's source or data, resolved against the page's location. */
 	source_name = "src";
@@ -693,20 +694,38 @@ images_arrived(
 
 /*
  * Finds the bitmap of an inline <svg> element, drawing it the first time (the
- * table keeps it under the element's address; a later change of the svg's
- * markup is not drawn again).  NULL for one that could not be drawn.
+ * table keeps it under the element's address and the paint its style gives
+ * it, so a change of color is drawn again as another entry; a later change of
+ * the svg's markup is not drawn again).  NULL for one that could not be drawn.
  */
 static const struct img_bitmap *
 images_svg(
 	struct page *page,
-	const struct dom_element *element)
+	const struct dom_element *element,
+	const struct css_style *style)
 {
 	struct page_image *image;
-	char location[48];
+	struct page_svg_paint paint;
+	char location[128];
 	int error;
 
+	/* The paint the page's style gives the svg: black fill, no stroke when it has none. */
+	memset(&paint, 0, sizeof(paint));
+	paint.color = 0xff000000U;
+	paint.fill = 0xff000000U;
+	paint.fill_kind = CSS_PAINT_COLOR;
+	paint.stroke_kind = CSS_PAINT_NONE;
+	if (style != NULL) {
+		paint.color = style->color;
+		paint.fill = style->fill_color;
+		paint.stroke = style->stroke_color;
+		paint.fill_kind = style->fill_kind;
+		paint.stroke_kind = style->stroke_kind;
+	}
+
 	/* Drawn before. */
-	snprintf(location, sizeof(location), "svg:%p", (const void *)element);
+	snprintf(location, sizeof(location), "svg:%p:%08x:%08x:%08x:%d:%d", (const void *)element, (unsigned)paint.color,
+	    (unsigned)paint.fill, (unsigned)paint.stroke, paint.fill_kind, paint.stroke_kind);
 	image = images_find(page, location);
 	if (image != NULL) {
 		if (image->failed)
@@ -724,7 +743,7 @@ images_svg(
 		return NULL;
 	}
 	image->page = page;
-	error = page_svg_render(element, &image->bitmap, 0, 0);
+	error = page_svg_render(element, &image->bitmap, 0, 0, &paint);
 	if (error != 0)
 		image->failed = 1;
 
