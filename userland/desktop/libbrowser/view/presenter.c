@@ -100,6 +100,7 @@ presenter_run(
 {
 	struct view_presenter *presenter;
 	struct view_video_work work;
+	struct media_status status;
 	struct media_frame *frame;
 	double next;
 	int taken;
@@ -115,6 +116,13 @@ presenter_run(
 		/* It goes on by the route. */
 		if (taken > 0 && frame != NULL)
 			presenter_deliver(presenter->video, &work, frame);
+
+		/* An engine that does not play has no next picture to wait for (its clock stands still): a wake is awaited. */
+		if (next >= 0.0 && !(taken > 0 && frame != NULL)) {
+			media_engine_status(work.engine, &status);
+			if (status.state != MEDIA_PLAYING)
+				next = -1.0;
+		}
 
 		/* The engine is the page's again (a removal may be waiting), with when to look at it next. */
 		view_video_source_done(presenter->video, work.engine, taken > 0 && frame != NULL, next);
@@ -146,16 +154,19 @@ presenter_deliver(
 		if (picture == NULL) {
 			media_frame_free(&frame);
 			view_video_count(video, VIEW_VIDEO_COUNT_REFUSED);
+			view_video_source_note(video, work->engine, VIEW_VIDEO_EVENT_REFUSED);
 			return;
 		}
 		view_video_post(video, work->layer, picture);
+		view_video_source_note(video, work->engine, VIEW_VIDEO_EVENT_GPU_SHOWN);
 		view_video_count(video, VIEW_VIDEO_COUNT_PRESENTED);
 		return;
 	}
 
-	/* A picture in the CPU's memory is the drawing thread's to scale and draw. */
+	/* A picture in the CPU's memory is the drawing thread's to scale and draw; it ends the layer's picture the GPU held. */
 	if (media_frame_gpu(frame, &described) != 0) {
 		if (view_video_cpu_post(video, work->layer, frame) == 0) {
+			view_video_source_cpu(video, work->engine);
 			view_video_count(video, VIEW_VIDEO_COUNT_PRESENTED);
 			return;
 		}

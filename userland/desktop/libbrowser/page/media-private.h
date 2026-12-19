@@ -10,7 +10,8 @@
  * fetching and the pictures; page/media-element.c: the state machine of a
  * media element, HTML's media element algorithms).  Only these files
  * include this header.  Every function runs on the page's (script's)
- * thread.
+ * thread; the pictures of a video the view's presenter thread takes from
+ * (media->presenting) are the presenter's, not the page's.
  */
 
 #ifndef KEILAND_BROWSER_PAGE_MEDIA_PRIVATE_H
@@ -203,6 +204,14 @@ struct page_media {
 	/* The scaler and the last picture in the CPU's memory taken (the controls are drawn over it again). */
 	struct media_scaler *scaler;
 	struct media_frame *last_cpu;
+	/*
+	 * The video is registered with the view's presenter (its pictures are taken from the engine by that thread and shown
+	 * from the board, never by the page), the presenter's route it was last given, and whether the board ever held its
+	 * pictures (its layer is then ended with the engine on the layer's side alone, and with the element for good).
+	 */
+	int presenting;
+	int source_route;
+	int board;
 };
 
 /* The element's state (media-element.c). */

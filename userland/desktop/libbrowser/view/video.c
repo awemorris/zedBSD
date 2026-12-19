@@ -127,7 +127,10 @@ struct video_cpu {
  * time (monotonic nanoseconds) its next picture is due at, whether it has
  * one (a picture or a wake is awaited otherwise), whether the presenter
  * is taking from it now, and whether the page is removing it (it is not
- * claimed again, so that the removal gets its turn).
+ * claimed again, so that the removal gets its turn).  What the presenter
+ * did that the page follows its route by is kept as events (view_video_source_events),
+ * and live is 1 while a picture the GPU holds is posted to the layer and
+ * the layer has not ended since.
  */
 struct video_source {
 	struct media_engine *engine;
@@ -139,6 +142,8 @@ struct video_source {
 	int due_valid;
 	int busy;
 	int removing;
+	int live;
+	unsigned events;
 };
 
 /*
@@ -429,6 +434,34 @@ view_video_post(
 }
 
 /*
+ * Ends a layer's side of the pictures the GPU holds, under the lock: the
+ * claim goes, what the layer waits with is let go (into the garbage), and
+ * the layer is removed when it was never shown (a shown one goes when it
+ * was told hidden).
+ */
+static void
+video_layer_retire(
+	struct view_video *video,
+	uint32_t layer,
+	struct video_garbage *garbage)
+{
+	struct video_layer *found;
+
+	if (video->owner == layer)
+		video->owner = 0U;
+	found = video_find(video, layer);
+	if (found != NULL) {
+		found->retired = 1;
+		video_discard(garbage, found->pending);
+		found->pending = NULL;
+
+		/* One that was never shown goes now; a shown one goes when it was told hidden. */
+		if (!found->placed)
+			video_remove(video, found, garbage);
+	}
+}
+
+/*
  * Ends a layer: what it waits with is let go, and a layer the last frame
  * showed is reported as hidden by the next browser_view_video_layers.
  */
@@ -438,7 +471,6 @@ view_video_retire(
 	uint32_t layer)
 {
 	struct video_garbage garbage;
-	struct video_layer *found;
 	struct video_cpu *cpu;
 	struct media_frame *dropped;
 
@@ -447,9 +479,6 @@ view_video_retire(
 	dropped = NULL;
 	wb_mutex_lock(&video->lock);
 
-	if (video->owner == layer)
-		video->owner = 0U;
-
 	/* Its pictures in the CPU's memory end too (the drawing thread drops the slot when it opens its next drawing). */
 	cpu = video_cpu_find(video, layer);
 	if (cpu != NULL) {
@@ -457,22 +486,39 @@ view_video_retire(
 		dropped = cpu->pending;
 		cpu->pending = NULL;
 	}
-	found = video_find(video, layer);
-	if (found != NULL) {
-		found->retired = 1;
-		video_discard(&garbage, found->pending);
-		found->pending = NULL;
-
-		/* One that was never shown goes now; a shown one goes when it was told hidden. */
-		if (!found->placed)
-			video_remove(video, found, &garbage);
-	}
+	video_layer_retire(video, layer, &garbage);
 
 	wb_mutex_unlock(&video->lock);
 
 	/* What was let go, and the drawing thread's call. */
 	video_empty(&garbage);
 	media_frame_free(&dropped);
+	video_call_wake(video);
+}
+
+/*
+ * Ends only a layer's side of the pictures the GPU holds: the pictures in
+ * the CPU's memory go on (the last one stays shown), which is what a video
+ * whose engine ended leaves, and what a layer given up for the CPU's
+ * pictures leaves to show them.
+ */
+void
+view_video_layer_release(
+	struct view_video *video,
+	uint32_t layer)
+{
+	struct video_garbage garbage;
+
+	/* The layer, when it was ever posted to. */
+	garbage.count = 0;
+	wb_mutex_lock(&video->lock);
+
+	video_layer_retire(video, layer, &garbage);
+
+	wb_mutex_unlock(&video->lock);
+
+	/* What was let go, and the drawing thread's call. */
+	video_empty(&garbage);
 	video_call_wake(video);
 }
 
@@ -836,6 +882,100 @@ view_video_source_remove(
 	}
 
 	wb_mutex_unlock(&video->lock);
+}
+
+/*
+ * What the presenter tells the page of a registered engine's pictures
+ * (VIEW_VIDEO_EVENT_*): a picture the GPU holds was posted to the layer, or
+ * could not be shown by it.  Remembered until the page asks.
+ */
+void
+view_video_source_note(
+	struct view_video *video,
+	struct media_engine *engine,
+	unsigned event)
+{
+	struct video_source *source;
+
+	/* The entry, which a removal waits to take away while the presenter is in it. */
+	wb_mutex_lock(&video->lock);
+
+	source = video_source_find(video, engine);
+	if (source != NULL) {
+		source->events |= event;
+		if (event == VIEW_VIDEO_EVENT_GPU_SHOWN)
+			source->live = 1;
+	}
+
+	wb_mutex_unlock(&video->lock);
+}
+
+/*
+ * A picture in the CPU's memory was posted for the engine: when a picture
+ * the GPU holds is still shown in the layer (the engine gives the CPU's
+ * pictures again), the layer's side of it ends so that these show, and the
+ * page is told.
+ */
+void
+view_video_source_cpu(
+	struct view_video *video,
+	struct media_engine *engine)
+{
+	struct video_source *source;
+	struct video_garbage garbage;
+	uint32_t layer;
+	int ended;
+
+	/* The entry, and whether the layer was shown. */
+	garbage.count = 0;
+	ended = 0;
+	layer = 0U;
+	wb_mutex_lock(&video->lock);
+
+	source = video_source_find(video, engine);
+	if (source != NULL && (source->live || source->route == VIEW_VIDEO_ROUTE_CPU))
+		source->events |= VIEW_VIDEO_EVENT_CPU;
+	if (source != NULL && source->live) {
+		source->live = 0;
+		layer = source->layer;
+		video_layer_retire(video, layer, &garbage);
+		ended = 1;
+	}
+
+	wb_mutex_unlock(&video->lock);
+
+	/* What was let go, and the drawing thread's call. */
+	video_empty(&garbage);
+	if (ended)
+		video_call_wake(video);
+}
+
+/*
+ * Gives the page what the presenter told of a registered engine since the
+ * last call (VIEW_VIDEO_EVENT_*, 0 for nothing), and forgets it.  The page
+ * reads it before the engine's state, so that a picture it tells of is
+ * counted in the state.
+ */
+unsigned
+view_video_source_events(
+	struct view_video *video,
+	struct media_engine *engine)
+{
+	struct video_source *source;
+	unsigned events;
+
+	/* The entry's events. */
+	events = 0U;
+	wb_mutex_lock(&video->lock);
+
+	source = video_source_find(video, engine);
+	if (source != NULL) {
+		events = source->events;
+		source->events = 0U;
+	}
+
+	wb_mutex_unlock(&video->lock);
+	return events;
 }
 
 /*
