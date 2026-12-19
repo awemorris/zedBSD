@@ -410,6 +410,7 @@ static int view_render_gpu(struct browser_view *view, const struct browser_targe
 static int view_render_cpu(struct browser_view *view, uint32_t *pixels, unsigned width, unsigned height, size_t stride);
 static int view_render_text(struct browser_view *view, struct text_bytes *const *faces, int *changed);
 static void view_gpu_glyphs(struct browser_view *view, const struct text_system *text);
+static void view_trim_page_text(struct browser_view *view);
 static void view_render_frames(struct browser_view *view, const struct paint_scene *scene, struct paint_drawing *drawing);
 static uint64_t view_route_at(struct browser_view *view, float x, float y, struct page_pointer *pointer);
 static int view_route_pointer(struct browser_view *view, float x, float y, const char *type, int button, uint32_t modifiers, float delta_x, float delta_y);
@@ -2202,6 +2203,9 @@ browser_view_draw_pixels(
 	if (error != 0)
 		return error;
 
+	/* The glyphs the page cached go when they hold too much (the drawing below holds none yet). */
+	view_trim_page_text(view);
+
 	/* The frame this call draws is the navigation's frame, when it is the first or shows the first content. */
 	view_stats_note_list(&view->stats, &view->page->paint, view_drawn_scroll(view), view->height);
 
@@ -2453,6 +2457,9 @@ browser_view_draw(
 	if (error != 0)
 		return error;
 
+	/* The glyphs the page cached go when they hold too much (the drawing below holds none yet). */
+	view_trim_page_text(view);
+
 	/* The renderer for the target's format and layout, and the framebuffer over the target. */
 	error = view_gpu_ready(view, target);
 	if (error != 0)
@@ -2511,6 +2518,9 @@ browser_view_record(
 	error = view_update(view);
 	if (error != 0)
 		return error;
+
+	/* The glyphs the page cached go when they hold too much (the drawing below holds none yet). */
+	view_trim_page_text(view);
 
 	/* The frame this call records is the navigation's frame, when it is the first or shows the first content. */
 	view_stats_note_list(&view->stats, &view->page->paint, view_drawn_scroll(view), view->height);
@@ -2920,6 +2930,15 @@ view_render_text(
 
 	/* Succeeded: the faces are the scene's. */
 	return 0;
+}
+
+/* Forgets the page's cached glyphs when they hold more than the limit (a view of the caller's, before a drawing). */
+static void
+view_trim_page_text(
+	struct browser_view *view)
+{
+	if (view->page->text_open)
+		(void)text_system_trim(&view->page->text, TEXT_GLYPH_CACHE_BYTES);
 }
 
 /*
