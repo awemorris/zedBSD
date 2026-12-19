@@ -40,6 +40,12 @@ struct frame_cache_entry {
 	unsigned generation;
 };
 
+/* An iframe element of the page's own document, and how deep it is in it (the depth the walk of the generations counts from). */
+struct frame_element {
+	const struct dom_element *element;
+	int depth;
+};
+
 static void frame_load_release(struct frame_load *load);
 static void frame_load_done(void *context, struct net_request *request);
 static int frame_load_drain(struct page *page, int error);
@@ -69,6 +75,8 @@ page_frames_init(
 	/* Stable allocated records, rather than movable vector slots, own VM root addresses. */
 	wb_vector_init(&page->frame_loads, sizeof(struct frame_load *));
 	wb_vector_init(&page->frame_cache, sizeof(struct frame_cache_entry));
+	wb_vector_init(&page->frame_elements, sizeof(struct frame_element));
+	page->frame_elements_valid = 0;
 	page->frames_running = 0;
 
 	/* Succeeded: no resource task or temporary root exists yet. */
@@ -283,6 +291,10 @@ page_frames_release(
 		layout_transition_release(&((struct frame_cache_entry *)wb_vector_at(&page->frame_cache, index))->transition);
 	}
 	wb_vector_release(&page->frame_cache);
+
+	/* The iframe elements it found in its document. */
+	wb_vector_release(&page->frame_elements);
+	page->frame_elements_valid = 0;
 
 	/* Succeeded: loader completion cannot call this Page again. */
 	return;
@@ -1977,7 +1989,7 @@ frame_generation_walk(
 /* The sum of the generations of the documents in the page's iframes, which the page's layout notes (the frames are painted into it). */
 uint64_t
 page_frames_generation(
-	const struct page *page)
+	struct page *page)
 {
 	uint64_t sum;
 	size_t iframes;
@@ -1990,23 +2002,137 @@ page_frames_generation(
 }
 
 /*
- * Computes page_frames_generation and counts the iframe elements of the page's document (and of theirs) in
- * *iframes; a document of no iframe element walked again before it changes gives the same sum without them.
+ * Finds the iframe elements of a document the way frame_generation_walk meets them (the same depth limit), in the
+ * order of the tree; ENOMEM when one cannot be kept.
  */
-uint64_t
-page_frames_generation_count(
+static int
+frame_elements_walk(
+	const struct dom_node *node,
+	int depth,
+	struct wb_vector *list)
+{
+	const struct dom_node *child;
+	const struct dom_element *element;
+	struct frame_element found;
+	int error;
+
+	/* A node too deep is not looked at, nor is what is below it. */
+	if (depth > 64)
+		return 0;
+
+	/* An iframe element of the document. */
+	if (node->type == DOM_ELEMENT) {
+		element = (const struct dom_element *)node;
+		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME) {
+			found.element = element;
+			found.depth = depth;
+			error = wb_vector_push(list, &found);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* What is below it. */
+	for (child = node->first_child; child != NULL; child = child->next) {
+		error = frame_elements_walk(child, depth + 1, list);
+		if (error != 0)
+			return error;
+	}
+	return 0;
+}
+
+/*
+ * Adds up the generations of the documents the page's own iframe elements hold (kept in frame_elements), and those of
+ * the frames the page painted, and counts the iframe elements met in *iframes.
+ */
+static uint64_t
+frame_elements_sum(
 	const struct page *page,
 	size_t *iframes)
 {
+	const struct frame_element *found;
+	const struct dom_element *element;
+	const struct vm_realm *realm;
+	const struct bind_window *window;
 	uint64_t sum;
 	size_t index;
+
+	/* The documents the iframes hold. */
+	sum = 0;
+	for (index = 0; index < page->frame_elements.count; index++) {
+		found = wb_vector_at(&page->frame_elements, index);
+		element = found->element;
+		(*iframes)++;
+		if (element->child_context == NULL)
+			continue;
+		realm = (const struct vm_realm *)element->child_context;
+		window = realm->host;
+		if (window != NULL && !window->detached && window->document != NULL) {
+			sum += window->document->generation + 1U + (window->frame_hold ? 1000003U : 0U);
+			sum += frame_generation_walk(&window->document->node, found->depth + 1, iframes);
+		}
+	}
+
+	/* The frames the page painted. */
+	for (index = 0; index < page->frame_cache.count; index++)
+		sum += ((const struct frame_cache_entry *)wb_vector_at(&page->frame_cache, index))->generation;
+	return sum;
+}
+
+/*
+ * Computes page_frames_generation and counts the iframe elements of the page's document (and of theirs) in
+ * *iframes; a document of no iframe element walked again before it changes gives the same sum without them.
+ *
+ * The iframe elements of the page's own document are found by walking it once for each generation it has (any change
+ * to its tree grows it), and the sum is then taken over them alone; the documents they hold are walked as they are.
+ */
+uint64_t
+page_frames_generation_count(
+	struct page *page,
+	size_t *iframes)
+{
+	uint64_t sum;
+	uint64_t whole;
+	size_t whole_iframes;
+	size_t index;
+	int error;
 
 	*iframes = 0;
 	if (page->document == NULL)
 		return 0;
-	sum = frame_generation_walk(&page->document->node, 0, iframes);
-	for (index = 0; index < page->frame_cache.count; index++)
-		sum += ((const struct frame_cache_entry *)wb_vector_at(&page->frame_cache, index))->generation;
+
+	/* The iframe elements of the document as it is now. */
+	error = 0;
+	if (!page->frame_elements_valid || page->frame_elements_generation != page->document->generation) {
+		wb_vector_clear(&page->frame_elements);
+		page->frame_elements_valid = 0;
+		error = frame_elements_walk(&page->document->node, 0, &page->frame_elements);
+		if (error == 0) {
+			page->frame_elements_generation = page->document->generation;
+			page->frame_elements_valid = 1;
+		}
+	}
+
+	/* The documents they hold, or the whole document walked as it was before they were kept (out of memory). */
+	if (page->frame_elements_valid) {
+		sum = frame_elements_sum(page, iframes);
+	} else {
+		sum = frame_generation_walk(&page->document->node, 0, iframes);
+		for (index = 0; index < page->frame_cache.count; index++)
+			sum += ((const struct frame_cache_entry *)wb_vector_at(&page->frame_cache, index))->generation;
+	}
+
+	/* Verifying: the whole document is walked and compared. */
+	if (page_cache_mode() == PAGE_CACHE_VERIFY && page->frame_elements_valid) {
+		whole_iframes = 0;
+		whole = frame_generation_walk(&page->document->node, 0, &whole_iframes);
+		for (index = 0; index < page->frame_cache.count; index++)
+			whole += ((const struct frame_cache_entry *)wb_vector_at(&page->frame_cache, index))->generation;
+		if (whole != sum || whole_iframes != *iframes) {
+			page->cache.mismatches++;
+			fprintf(stderr, "layout-cache: frames mismatch cached=%llu/%zu whole=%llu/%zu\n", (unsigned long long)sum, *iframes, (unsigned long long)whole, whole_iframes);
+		}
+	}
 	return sum;
 }
 

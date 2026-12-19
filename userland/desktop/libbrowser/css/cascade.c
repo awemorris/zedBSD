@@ -62,13 +62,6 @@ struct cascade_scope_memo {
 	int result;
 };
 
-/* What the selectors of an engine's sheets look at, which decides what a change of an attribute or a state can restyle. */
-#define CASCADE_FEATURE_HAS		0x1U
-#define CASCADE_FEATURE_SIBLING		0x2U
-#define CASCADE_FEATURE_NTH_OF		0x4U
-#define CASCADE_FEATURE_STRUCTURE	0x8U
-#define CASCADE_FEATURE_UA_STRUCTURE	0x10U
-
 /* How deep a subtree is searched to drop its styles before every kept style is dropped instead. */
 #define CASCADE_DROP_DEPTH		2000U
 
@@ -384,7 +377,6 @@ static size_t cascade_style_home(const struct css_engine *engine, const struct d
 static void cascade_style_drop(struct css_engine *engine, const struct dom_element *element);
 static int cascade_drop_tree(struct css_engine *engine, const struct dom_node *node, unsigned depth, int drop);
 static void cascade_style_retire(struct css_engine *engine, const struct dom_element *element, int drop);
-static void cascade_features_selector(const struct css_selector *selector, unsigned *features);
 static unsigned cascade_features(struct css_engine *engine);
 static struct dom_element *cascade_parent_element(struct dom_element *element);
 static struct dom_element *cascade_selector_parent(const struct css_engine *engine, struct dom_element *element);
@@ -4766,97 +4758,25 @@ css_engine_invalidate(
 	}
 }
 
-/* Adds to the features what a selector (and the selectors it holds) looks at. */
-static void
-cascade_features_selector(
-	const struct css_selector *selector,
-	unsigned *features)
-{
-	const struct css_compound *compound;
-	const struct css_simple *simple;
-	size_t index;
-	size_t at;
-	size_t argument;
-
-	/* Each compound, with the combinator that joins it to the one before. */
-	for (index = 0; index < selector->count; index++) {
-		compound = &selector->compounds[index];
-		if (compound->combinator == CSS_COMBINATOR_NEXT || compound->combinator == CSS_COMBINATOR_SUBSEQUENT)
-			*features |= CASCADE_FEATURE_SIBLING;
-
-		/* Each simple selector of it. */
-		for (at = 0; at < compound->count; at++) {
-			simple = &compound->simples[at];
-			if (simple->kind == CSS_SIMPLE_PSEUDO_CLASS) {
-				switch (simple->pseudo) {
-				case CSS_PSEUDO_HAS:
-					*features |= CASCADE_FEATURE_HAS;
-					break;
-				case CSS_PSEUDO_NTH_CHILD:
-				case CSS_PSEUDO_NTH_LAST_CHILD:
-				case CSS_PSEUDO_NTH_OF_TYPE:
-				case CSS_PSEUDO_NTH_LAST_OF_TYPE:
-					/* An "of S" counts the siblings that match S, before and after the element. */
-					if (simple->argument_count != 0)
-						*features |= CASCADE_FEATURE_NTH_OF;
-					*features |= CASCADE_FEATURE_STRUCTURE;
-					break;
-				case CSS_PSEUDO_FIRST_CHILD:
-				case CSS_PSEUDO_LAST_CHILD:
-				case CSS_PSEUDO_ONLY_CHILD:
-				case CSS_PSEUDO_FIRST_OF_TYPE:
-				case CSS_PSEUDO_LAST_OF_TYPE:
-				case CSS_PSEUDO_ONLY_OF_TYPE:
-				case CSS_PSEUDO_EMPTY:
-					/* The number of children, and whether there are any, decide it. */
-					*features |= CASCADE_FEATURE_STRUCTURE;
-					break;
-				default:
-					break;
-				}
-			}
-
-			/* The selectors it holds (:is, :not, :has, :nth-child(of S), ::slotted). */
-			for (argument = 0; argument < simple->argument_count; argument++)
-				cascade_features_selector(&simple->arguments[argument], features);
-		}
-	}
-}
-
-/* Tells what the selectors of the engine's sheets (and the @scope roots and limits among them) look at, once for the sheets it has. */
+/* Tells what the selectors of the engine's sheets (and the @scope roots and limits among them) look at: what each sheet found when it was indexed, put together once for the sheets the engine has. */
 static unsigned
 cascade_features(
 	struct css_engine *engine)
 {
 	const struct cascade_sheet *entry;
-	const struct css_rule *rule;
-	const struct css_scope *scope;
 	unsigned features;
 	unsigned part;
 	size_t sheet;
-	size_t index;
-	size_t at;
 
 	/* Found already for these sheets. */
 	if (engine->features_valid)
 		return engine->features;
 
-	/* Every selector of every rule. */
+	/* What each sheet looks at. */
 	features = 0U;
 	for (sheet = 0; sheet < engine->sheets.count; sheet++) {
 		entry = wb_vector_at(&engine->sheets, sheet);
-		part = 0U;
-		for (index = 0; index < entry->sheet->rule_count; index++) {
-			rule = &entry->sheet->rules[index];
-			for (at = 0; at < rule->selector_count; at++)
-				cascade_features_selector(&rule->selectors[at], &part);
-			for (scope = rule->scope; scope != NULL; scope = scope->parent) {
-				for (at = 0; at < scope->root_count; at++)
-					cascade_features_selector(&scope->roots[at], &part);
-				for (at = 0; at < scope->limit_count; at++)
-					cascade_features_selector(&scope->limits[at], &part);
-			}
-		}
+		part = entry->sheet->features;
 
 		/* The user agent's own counting is told apart (it is of the children of a details element only). */
 		if (entry->sheet->origin == CSS_ORIGIN_USER_AGENT && (part & CASCADE_FEATURE_STRUCTURE) != 0U)
