@@ -1219,6 +1219,10 @@ node_trace(
 	if (node->listeners != NULL)
 		vm_heap_mark(heap, node->listeners);
 
+	/* Registered mutation observers live and die with the node they watch. */
+	if (node->observers != NULL)
+		vm_heap_mark(heap, node->observers);
+
 	/* Cached live children must preserve identity even without a saved script list. */
 	if (node->children_collection != NULL)
 		vm_heap_mark(heap, &node->children_collection->cell);

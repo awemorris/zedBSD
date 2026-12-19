@@ -74,29 +74,6 @@ struct environment_part {
 	int part;
 };
 
-/* One MutationObserver and its current target and pending records. */
-struct environment_mutation_observer {
-	struct vm_cell *observer;
-	struct vm_cell *callback;
-	struct vm_cell *target;
-	struct vm_cell *records;
-	int child_list;
-	int subtree;
-	int attributes;
-	int attribute_old_value;
-	struct vm_cell *attribute_filter;
-	struct environment_mutation_observer *next;
-};
-
-/* Unpublished observe options borrow a caller-rooted, independently converted name filter. */
-struct environment_mutation_settings {
-	int child_list;
-	int subtree;
-	int attributes;
-	int attribute_old_value;
-	struct vm_cell *attribute_filter;
-};
-
 /* One ancestor selected before a beforematch handler can change the DOM. */
 struct environment_reveal_entry {
 	struct vm_cell *node;
@@ -142,6 +119,19 @@ struct environment_performance_list {
 	struct wb_vector entries;
 };
 
+/* An IntersectionObserver or ResizeObserver: its callback and which of the two it is (1 or 2); it watches nothing after its initial report. */
+struct environment_layout_observer {
+	struct vm_cell cell;
+	vm_value callback;
+	int type;
+};
+
+static void environment_layout_observer_trace(struct vm_heap *heap, struct vm_cell *cell);
+static int environment_intersection_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_resize_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_layout_observe(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_layout_disconnect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_layout_take_records(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static void environment_performance_observer_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void environment_performance_observer_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static void environment_performance_list_trace(struct vm_heap *heap, struct vm_cell *cell);
@@ -328,6 +318,43 @@ static const struct vm_native_operations environment_performance_list_native = {
 	NULL, NULL, NULL, NULL, NULL
 };
 
+/* Layout observers keep their callback through this payload of their object. */
+static const struct vm_cell_type environment_layout_observer_type = {
+	"layout-observer", environment_layout_observer_trace, NULL
+};
+
+/* Only the object a layout observer's constructor made carries this operation identity. */
+static const struct vm_native_operations environment_layout_observer_native = {
+	NULL, NULL, NULL, NULL, NULL
+};
+
+/* IntersectionObserver reports the target once on observe; unobserve and disconnect have nothing to stop. */
+static const struct bind_operation environment_intersection_operations[] = {
+	{ "observe", 1, environment_layout_observe },
+	{ "unobserve", 1, environment_layout_disconnect },
+	{ "disconnect", 0, environment_layout_disconnect },
+	{ "takeRecords", 0, environment_layout_take_records },
+	{ NULL, 0, NULL }
+};
+
+/* ResizeObserver reports the target once on observe, and has no takeRecords. */
+static const struct bind_operation environment_resize_operations[] = {
+	{ "observe", 1, environment_layout_observe },
+	{ "unobserve", 1, environment_layout_disconnect },
+	{ "disconnect", 0, environment_layout_disconnect },
+	{ NULL, 0, NULL }
+};
+
+/* Constructing retains a callback; watching starts with observe. */
+const struct bind_interface bind_intersection_observer_interface = {
+	"IntersectionObserver", BIND_NO_PARENT, 1, environment_intersection_construct, NULL, environment_intersection_operations, NULL
+};
+
+/* Constructing retains a callback; watching starts with observe. */
+const struct bind_interface bind_resize_observer_interface = {
+	"ResizeObserver", BIND_NO_PARENT, 1, environment_resize_construct, NULL, environment_resize_operations, NULL
+};
+
 /* Real native registrations consume genuine produced marks and dispatch asynchronously. */
 static const struct bind_operation environment_performance_observer_operations[] = {
 	{ "observe", 0, environment_performance_observe },
@@ -470,7 +497,6 @@ static int environment_install_entry_tag(struct vm_realm *realm, struct vm_objec
 static int environment_install_mark_fields(struct bind_window *window);
 static int environment_install_performance(struct bind_window *window);
 static int environment_install_image(struct bind_window *window);
-static int environment_install_observers(struct bind_window *window);
 static int environment_install_window(struct bind_window *window);
 static int environment_instance(struct bind_window *window, int interface, const char *global, struct vm_object **object);
 static int environment_strings(struct vm_realm *realm, struct vm_object *object, const struct environment_string *table);
@@ -488,25 +514,10 @@ static int environment_image_construct(struct vm_realm *realm, vm_value this_val
 static int environment_outer_size(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_atob(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_btoa(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int environment_observer_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int environment_observer_observe(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int environment_observer_disconnect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int environment_observer_records(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_observer_entry(struct bind_window *window, vm_value target, int type, vm_value *entry);
-static int environment_observer_job(struct vm_realm *realm, vm_value callback, vm_value observer, vm_value argument);
 static int environment_observer_deliver(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_observer_rect(struct vm_realm *realm, double x, double y, double width, double height, vm_value *result);
 static int environment_observer_size(struct vm_realm *realm, double width, double height, vm_value *result);
-static int environment_mutation_add(struct bind_window *window, struct vm_object *observer, vm_value callback);
-static struct environment_mutation_observer *environment_mutation_find(struct bind_window *window, vm_value observer);
-static void environment_mutation_clear(struct bind_window *window, struct environment_mutation_observer *observer, int discard_records);
-static int environment_root(struct bind_window *window, struct vm_cell **slot);
-static int environment_mutation_options(struct vm_realm *realm, vm_value options, struct environment_mutation_settings *settings, struct vm_cell **filter);
-static int environment_mutation_boolean(struct vm_realm *realm, vm_value options, const char *name, int *present, int *enabled);
-static int environment_mutation_filter(struct vm_realm *realm, vm_value source, struct vm_cell **filter);
-static int environment_attribute_record(struct bind_window *window, struct environment_mutation_observer *observer, struct dom_element *element, struct vm_string *name, int ns, struct vm_string *namespace_uri, struct vm_string *old_value);
-static int environment_mutation_record(struct bind_window *window, struct environment_mutation_observer *observer, struct dom_node *parent, struct dom_node *const *added, size_t added_count, struct dom_node *const *removed, size_t removed_count, struct dom_node *previous, struct dom_node *next);
-static int environment_node_list(struct bind_window *window, struct dom_node *const *nodes, size_t count, vm_value *result);
 static int environment_base64_value(uint16_t unit);
 
 /*
@@ -517,20 +528,10 @@ bind_environment_trace(
 	struct vm_heap *heap,
 	struct bind_window *window)
 {
-	struct environment_mutation_observer *observer;
+	/* Observers with records or transient registrations to settle belong to the window until the checkpoint. */
+	bind_mutation_trace(heap, window);
 
-	/* Managed observer cycles are collectible with their detached context. */
-	for (observer = window->mutation_observers;
-	     observer != NULL;
-	     observer = observer->next) {
-		vm_heap_mark(heap, observer->observer);
-		vm_heap_mark(heap, observer->callback);
-		vm_heap_mark(heap, observer->target);
-		vm_heap_mark(heap, observer->records);
-		vm_heap_mark(heap, observer->attribute_filter);
-	}
-
-	/* Succeeded: every registered observer's references are visible. */
+	/* Succeeded: every pending observer's references are visible. */
 	return;
 }
 
@@ -541,16 +542,10 @@ void
 bind_environment_disconnect(
 	struct bind_window *window)
 {
-	struct environment_mutation_observer *observer;
+	/* Saved observer objects can still inspect or change their backend later, but nothing waits for delivery. */
+	bind_mutation_disconnect(window);
 
-	/* Saved observer objects can still inspect or change their backend later. */
-	for (observer = window->mutation_observers;
-	     observer != NULL;
-	     observer = observer->next) {
-		environment_mutation_clear(window, observer, 1);
-	}
-
-	/* Succeeded: there are no pending targets or records to deliver. */
+	/* Succeeded: there are no pending records to deliver. */
 	return;
 }
 
@@ -592,11 +587,6 @@ bind_environment_install(
 	if (error != 0)
 		return error;
 
-	/* The observation APIs used to reveal and resize page components. */
-	error = environment_install_observers(window);
-	if (error != 0)
-		return error;
-
 	/* The window's own plain properties. */
 	error = environment_install_window(window);
 	if (error != 0)
@@ -624,19 +614,6 @@ bind_environment_attribute_mutation(
 	struct vm_string *old_value)
 {
 	struct bind_window *window;
-	struct vm_heap *heap;
-	struct environment_mutation_observer *observer;
-	struct vm_object *filter;
-	struct vm_string *wanted;
-	struct dom_node *target;
-	struct dom_node *ancestor;
-	struct vm_cell *roots[4];
-	size_t position;
-	unsigned index;
-	unsigned registered;
-	int matched;
-	int allowed;
-	int same;
 	int status;
 
 	/* Detached or standalone Documents have no active native callback owner. */
@@ -667,123 +644,12 @@ bind_environment_attribute_mutation(
 			return status;
 	}
 
-	/* The DOM commit lent these retired strings without any intervening VM allocation. */
-	heap = window->realm->heap;
-	roots[0] = &element->node.cell;
-	roots[1] = &name->cell;
-	roots[2] = NULL;
-	if (old_value != NULL)
-		roots[2] = &old_value->cell;
-	roots[3] = NULL;
-	if (namespace_uri != NULL)
-		roots[3] = &namespace_uri->cell;
-	registered = 0;
-	status = 0;
-	for (index = 0; index < 4U; index++) {
-		status = vm_heap_add_root(heap, &roots[index]);
-		if (status != 0)
-			break;
-		registered++;
-	}
-
-	/* A single native mutation produces independent records in normal registration order. */
-	if (status == 0) {
-		for (observer = window->mutation_observers;
-		     observer != NULL;
-		     observer = observer->next) {
-			/* Disabled kinds and disconnected targets cannot observe this ordinary attribute. */
-			if (!observer->attributes || observer->target == NULL)
-				continue;
-
-			/* Match the current inclusive ancestors without crossing a shadow root boundary. */
-			target = bind_node_of(vm_value_cell(observer->target));
-			matched = 0;
-			for (ancestor = &element->node;
-			     ancestor != NULL;
-			     ancestor = ancestor->parent) {
-				/* The registered target is either this element or a permitted subtree ancestor. */
-				if (ancestor == target) {
-					matched = 1;
-					break;
-				}
-
-				/* A non-subtree registration never consults the element's parents. */
-				if (!observer->subtree)
-					break;
-			}
-
-			/* A registration in a different branch has no matching record. */
-			if (!matched)
-				continue;
-
-			/* A filter names attributes of no namespace only. */
-			if (observer->attribute_filter != NULL && ns != DOM_NS_NONE)
-				continue;
-
-			/* A copied filter uses exact names; an empty list intentionally observes none. */
-			if (observer->attribute_filter != NULL) {
-				filter = (struct vm_object *)observer->attribute_filter;
-				allowed = 0;
-				for (position = 0; position < filter->length; position++) {
-					wanted = (struct vm_string *)vm_value_as_cell(filter->elements[position]);
-					same = vm_string_equal(wanted, name);
-					if (same) {
-						allowed = 1;
-						break;
-					}
-				}
-
-				/* Excluded attribute names never allocate or enqueue a record. */
-				if (!allowed)
-					continue;
-			}
-
-			/* Only a complete payload enters the already owned microtask record array. */
-			status = environment_attribute_record(window, observer, element, name, ns, namespace_uri, old_value);
-			if (status != 0)
-				break;
-		}
-	}
-
-	/* Borrowed retired strings leave temporary ownership only after every observer attempt. */
-	while (registered != 0) {
-		registered--;
-		vm_heap_remove_root(heap, &roots[registered]);
-	}
-
-	/* An allocation failure retains its precise native status after the committed mutation. */
+	/* The observers registered on the element and on the ancestors that watch its subtree get their records. */
+	status = bind_mutation_attribute(document, element, name, ns, namespace_uri, old_value);
 	if (status != 0)
 		return status;
 
-	/* Succeeded: all matching ordinary attribute registrations own complete snapshots. */
-	return 0;
-}
-
-/* Makes the three observation constructors used by responsive pages. */
-static int
-environment_install_observers(
-	struct bind_window *window)
-{
-	static const char *const names[] = { "MutationObserver", "IntersectionObserver", "ResizeObserver" };
-	struct vm_realm *realm;
-	struct vm_function *constructor;
-	size_t index;
-	int error;
-
-	/* Each constructor records its observer kind in its native function. */
-	realm = window->realm;
-	for (index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
-		error = js_builtin_function(realm, names[index], 1, bind_illegal_constructor,
-		    environment_observer_construct, &constructor);
-		if (error != 0)
-			return error;
-		constructor->data = vm_value_int32((int32_t)index);
-		error = js_builtin_value(realm, realm->global, names[index], vm_value_cell(constructor), JS_BUILTIN_METHOD);
-		if (error != 0)
-			return error;
-	}
-
-	/* Succeeded: every observer constructor is global. */
+	/* Succeeded: all matching ordinary attribute registrations own their records. */
 	return 0;
 }
 
@@ -3315,824 +3181,11 @@ void
 bind_environment_release(
 	struct bind_window *window)
 {
-	struct environment_mutation_observer *observer_next;
-	struct environment_mutation_observer *observer;
-
 	/* Each remaining host request has already been cancelled by the page. */
 	bind_requests_release(window);
 
-	/* Mutation observers retain their objects, callbacks, targets and pending records. */
-	observer = window->mutation_observers;
-	while (observer != NULL) {
-		observer_next = observer->next;
-		environment_mutation_clear(window, observer, 1);
-		vm_heap_remove_root(window->realm->heap, &observer->callback);
-		vm_heap_remove_root(window->realm->heap, &observer->observer);
-		free(observer);
-		observer = observer_next;
-	}
-
-	/* The window no longer owns an observer. */
-	window->mutation_observers = NULL;
-}
-
-/* Makes an observer whose callback is kept by its observe method. */
-static int
-environment_observer_construct(
-	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
-	vm_value *result)
-{
-	struct vm_function *callee;
-	struct vm_function *method;
-	struct vm_object *observer;
-	vm_value data_values[2];
-	vm_value data;
-	vm_value callback;
-	int callable;
-	int type;
-	int status;
-
-	UNUSED_PARAMETER(this_value);
-
-	/* The first argument is the callable notified by observe. */
-	callback = js_argument(args, count, 0);
-	callable = vm_value_is_callable(callback);
-	if (!callable)
-		return vm_throw_type_error(realm, "The observer callback is not a function.");
-	callee = js_builtin_callee(realm);
-	type = vm_value_as_int32(callee->data);
-	data_values[0] = callback;
-	data_values[1] = vm_value_int32(type);
-	status = js_builtin_array(realm, data_values, 2, &data);
-	if (status != 0)
-		return status;
-
-	/* The observer's methods; observe keeps the callback and kind in its function data. */
-	observer = vm_object_create(realm->heap, realm->object_prototype);
-	if (observer == NULL)
-		return ENOMEM;
-	status = js_builtin_function(realm, "observe", 1, environment_observer_observe, NULL, &method);
-	if (status == 0) {
-		method->data = data;
-		status = js_builtin_value(realm, observer, "observe", vm_value_cell(method), JS_BUILTIN_METHOD);
-	}
-
-	/* The other methods do not need per-observer state. */
-	if (status == 0)
-		status = js_builtin_method(realm, observer, "unobserve", 1, environment_observer_disconnect);
-	if (status == 0)
-		status = js_builtin_method(realm, observer, "disconnect", 0, environment_observer_disconnect);
-	if (status == 0)
-		status = js_builtin_method(realm, observer, "takeRecords", 0, environment_observer_records);
-	if (status == 0 && type == 0)
-		status = environment_mutation_add(bind_window_of(realm), observer, callback);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: new reports the observer object. */
-	*result = vm_value_cell(observer);
-	return 0;
-}
-
-/* Begins observing one target and queues its initial layout observation. */
-static int
-environment_observer_observe(
-	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
-	vm_value *result)
-{
-	struct environment_mutation_observer *observer;
-	struct environment_mutation_settings settings;
-	struct bind_window *window;
-	struct dom_node *node;
-	struct vm_function *callee;
-	struct vm_object *data;
-	struct vm_cell *roots[4];
-	vm_value entry;
-	vm_value entries;
-	vm_value callback;
-	vm_value options;
-	vm_value target;
-	unsigned index;
-	unsigned registered;
-	int is_cell;
-	int type;
-	int status;
-
-	/* Constructor-owned data distinguishes mutation registration from layout observation. */
-	*result = VM_VALUE_UNDEFINED;
-	callee = js_builtin_callee(realm);
-	data = (struct vm_object *)vm_value_as_cell(callee->data);
-	callback = data->elements[0];
-	type = vm_value_as_int32(data->elements[1]);
-	window = bind_window_of(realm);
-	if (type == 0) {
-		/* Reject a borrowed receiver before running any option getter. */
-		observer = environment_mutation_find(window, this_value);
-		if (observer == NULL) {
-			status = bind_throw_illegal(realm);
-			if (status != VM_THROWN)
-				return status;
-
-			/* Succeeded: the invalid receiver is refused by its native exception. */
-			return VM_THROWN;
-		}
-
-		/* Attribute and child-list registration both require an actual Node. */
-		target = js_argument(args, count, 0);
-		node = bind_node_of(target);
-		if (node == NULL) {
-			status = vm_throw_type_error(realm, "The observation target is not a Node.");
-			if (status != VM_THROWN)
-				return status;
-
-			/* Succeeded: a non-Node target is refused. */
-			return VM_THROWN;
-		}
-
-		/* Getter/iterator calls retain the receiver, target, dictionary and unpublished filter. */
-		options = js_argument(args, count, 1);
-		memset(&settings, 0, sizeof(settings));
-		memset(roots, 0, sizeof(roots));
-		roots[0] = vm_value_as_cell(target);
-		is_cell = vm_value_is_cell(options);
-		if (is_cell)
-			roots[1] = vm_value_as_cell(options);
-		roots[3] = observer->observer;
-		registered = 0;
-		status = 0;
-		for (index = 0; index < 4U; index++) {
-			status = vm_heap_add_root(realm->heap, &roots[index]);
-			if (status != 0)
-				break;
-			registered++;
-		}
-
-		/* No invalid conversion can discard an earlier registration or its pending records. */
-		if (status == 0) {
-			do {
-				status = environment_mutation_options(realm, options, &settings, &roots[2]);
-				if (status != 0)
-					break;
-
-				/* This native implementation updates its one registration without deleting queued records. */
-				environment_mutation_clear(window, observer, 0);
-				observer->target = roots[0];
-				status = environment_root(window, &observer->target);
-				if (status != 0) {
-					observer->target = NULL;
-					break;
-				}
-
-				/* Only a completely copied filter enters persistent or managed ownership. */
-				observer->attribute_filter = settings.attribute_filter;
-				if (observer->attribute_filter != NULL) {
-					status = environment_root(window, &observer->attribute_filter);
-					if (status != 0) {
-						observer->attribute_filter = NULL;
-						environment_mutation_clear(window, observer, 0);
-						break;
-					}
-				}
-
-				/* All flags become visible together after conversion and ownership succeed. */
-				observer->child_list = settings.child_list;
-				observer->subtree = settings.subtree;
-				observer->attributes = settings.attributes;
-				observer->attribute_old_value = settings.attribute_old_value;
-			} while (0);
-		}
-
-		/* Every temporary native slot is retired before this C invocation returns. */
-		while (registered != 0) {
-			registered--;
-			vm_heap_remove_root(realm->heap, &roots[registered]);
-		}
-
-		/* Allocation, conversion or property failures keep their original status. */
-		if (status != 0)
-			return status;
-
-		/* Succeeded: the requested ordinary mutation flags and copied filter are registered. */
-		return 0;
-	}
-
-	/* Layout observations retain their existing initial-entry delivery path. */
-	target = js_argument(args, count, 0);
-	status = environment_observer_entry(window, target, type, &entry);
-	if (status != 0)
-		return status;
-
-	/* The initial entry is the one argument of the ordinary queued layout callback. */
-	status = js_builtin_array(realm, &entry, 1, &entries);
-	if (status != 0)
-		return status;
-
-	/* The callback runs as a microtask, given the entries and the observer (its this too). */
-	status = environment_observer_job(realm, callback, this_value, entries);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the initial layout-observer callback is queued. */
-	return 0;
-}
-
-/* Stops a MutationObserver; the layout observers have no retained target. */
-static int
-environment_observer_disconnect(
-	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
-	vm_value *result)
-{
-	struct environment_mutation_observer *observer;
-	struct bind_window *window;
-
-	UNUSED_PARAMETER(args);
-	UNUSED_PARAMETER(count);
-
-	/* Layout observers retain their existing no-op disconnect; mutation observers release registrations. */
-	*result = VM_VALUE_UNDEFINED;
-	window = bind_window_of(realm);
-	observer = environment_mutation_find(window, this_value);
-	if (observer != NULL)
-		environment_mutation_clear(window, observer, 1);
-
-	/* Succeeded: any mutation target, filter and undelivered records are disconnected. */
-	return 0;
-}
-
-/* Takes a MutationObserver's pending records, or an empty list. */
-static int
-environment_observer_records(
-	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
-	vm_value *result)
-{
-	struct environment_mutation_observer *observer;
-	struct vm_cell *records;
-
-	UNUSED_PARAMETER(args);
-	UNUSED_PARAMETER(count);
-	observer = environment_mutation_find(bind_window_of(realm), this_value);
-	if (observer != NULL && observer->records != NULL) {
-		records = observer->records;
-		vm_heap_remove_root(realm->heap, &observer->records);
-		observer->records = NULL;
-		*result = vm_value_cell(records);
-		return 0;
-	}
-
-	/* An observer without pending records returns an empty sequence. */
-	return js_builtin_array(realm, NULL, 0, result);
-}
-
-/* Keeps primary observers rooted and managed observers in their window graph. */
-static int
-environment_root(
-	struct bind_window *window,
-	struct vm_cell **slot)
-{
-	int status;
-
-	/* The owned window's trace supplies reachability without a permanent root. */
-	if (window->realm->managed)
-		return 0;
-
-	/* Explicit primary ownership retains its existing observer-root contract. */
-	status = vm_heap_add_root(window->realm->heap, slot);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the primary observer reference remains globally rooted. */
-	return 0;
-}
-
-/* Retains one newly constructed MutationObserver and its callback. */
-static int
-environment_mutation_add(
-	struct bind_window *window,
-	struct vm_object *observer,
-	vm_value callback)
-{
-	struct environment_mutation_observer *made;
-	struct environment_mutation_observer **link;
-	int status;
-
-	/* The registered observer remains alive even when the script drops its last reference. */
-	made = calloc(1, sizeof(*made));
-	if (made == NULL)
-		return ENOMEM;
-	made->observer = &observer->cell;
-	made->callback = vm_value_as_cell(callback);
-	status = environment_root(window, &made->observer);
-	if (status == 0)
-		status = environment_root(window, &made->callback);
-	if (status != 0) {
-		if (made->observer != NULL)
-			vm_heap_remove_root(window->realm->heap, &made->observer);
-		free(made);
-		return status;
-	}
-
-	/* Registration order is callback delivery order. */
-	link = &window->mutation_observers;
-	while (*link != NULL)
-		link = &(*link)->next;
-	*link = made;
-	return 0;
-}
-
-/* Finds the state belonging to a MutationObserver object. */
-static struct environment_mutation_observer *
-environment_mutation_find(
-	struct bind_window *window,
-	vm_value observer)
-{
-	struct environment_mutation_observer *entry;
-	struct vm_cell *cell;
-	int is_object;
-
-	/* Only the exact object made by this constructor has state. */
-	is_object = vm_value_is_object(observer);
-	if (!is_object)
-		return NULL;
-	cell = vm_value_as_cell(observer);
-	for (entry = window->mutation_observers; entry != NULL; entry = entry->next) {
-		if (entry->observer == cell)
-			return entry;
-	}
-
-	/* No registered observer owns this object. */
-	return NULL;
-}
-
-/* Drops a MutationObserver's target and any records not delivered yet. */
-static void
-environment_mutation_clear(
-	struct bind_window *window,
-	struct environment_mutation_observer *observer,
-	int discard_records)
-{
-	/* The old target is no longer an active observation edge. */
-	if (observer->target != NULL) {
-		vm_heap_remove_root(window->realm->heap, &observer->target);
-		observer->target = NULL;
-	}
-
-	/* A copied name filter has the same owner policy as the registered target. */
-	if (observer->attribute_filter != NULL) {
-		vm_heap_remove_root(window->realm->heap, &observer->attribute_filter);
-		observer->attribute_filter = NULL;
-	}
-
-	/* Disconnect discards records; updating one registration preserves already queued snapshots. */
-	if (discard_records && observer->records != NULL) {
-		vm_heap_remove_root(window->realm->heap, &observer->records);
-		observer->records = NULL;
-	}
-
-	/* A later observe call supplies a complete new set of flags. */
-	observer->child_list = 0;
-	observer->subtree = 0;
-	observer->attributes = 0;
-	observer->attribute_old_value = 0;
-}
-
-/* Reads the MutationObserver options implemented by this pass. */
-static int
-environment_mutation_options(
-	struct vm_realm *realm,
-	vm_value options,
-	struct environment_mutation_settings *settings,
-	struct vm_cell **filter)
-{
-	vm_value value;
-	int filter_present;
-	int old_present;
-	int attributes_present;
-	int character_present;
-	int character_old_present;
-	int character_data;
-	int character_old_value;
-	int present;
-	int status;
-
-	/* Dictionary members are read in WebIDL lexicographic order, treating undefined as absent. */
-	memset(settings, 0, sizeof(*settings));
-	status = bind_get_option(realm, options, "attributeFilter", &filter_present, &value);
-	if (status != 0)
-		return status;
-
-	/* Sequence conversion happens before any later dictionary getter can run. */
-	if (filter_present) {
-		status = environment_mutation_filter(realm, value, filter);
-		if (status != 0)
-			return status;
-	}
-
-	/* A present old-value option also affects the default attributes flag. */
-	status = environment_mutation_boolean(realm, options, "attributeOldValue", &old_present, &settings->attribute_old_value);
-	if (status != 0)
-		return status;
-
-	/* An explicit attributes value must not be confused with its omitted default. */
-	status = environment_mutation_boolean(realm, options, "attributes", &attributes_present, &settings->attributes);
-	if (status != 0)
-		return status;
-
-	/* Character data remains a recognized but separately unimplemented notification kind. */
-	status = environment_mutation_boolean(realm, options, "characterData", &character_present, &character_data);
-	if (status != 0)
-		return status;
-
-	/* Its dictionary validation follows the same optional-boolean default rule. */
-	status = environment_mutation_boolean(realm, options, "characterDataOldValue", &character_old_present, &character_old_value);
-	if (status != 0)
-		return status;
-
-	/* Existing child-list registration keeps its ordinary default and scope. */
-	status = environment_mutation_boolean(realm, options, "childList", &present, &settings->child_list);
-	if (status != 0)
-		return status;
-
-	/* Subtree applies independently to the enabled ordinary mutation kinds. */
-	status = environment_mutation_boolean(realm, options, "subtree", &present, &settings->subtree);
-	if (status != 0)
-		return status;
-
-	/* Presence, including false oldValue and an empty filter, enables an omitted attributes flag. */
-	if (!attributes_present && (old_present || filter_present))
-		settings->attributes = 1;
-
-	/* Character-data default inference validates options without claiming record support. */
-	if (!character_present && character_old_present)
-		character_data = 1;
-
-	/* A dictionary with no enabled mutation kind cannot establish an observation. */
-	if (!settings->child_list && !settings->attributes && !character_data) {
-		status = vm_throw_type_error(realm, "MutationObserver has no enabled mutation type.");
-		if (status != VM_THROWN)
-			return status;
-
-		/* Succeeded: the empty observation request is refused. */
-		return VM_THROWN;
-	}
-
-	/* Explicitly disabling attributes is incompatible with requesting old attribute values. */
-	if (settings->attribute_old_value && !settings->attributes) {
-		status = vm_throw_type_error(realm, "attributeOldValue requires attributes.");
-		if (status != VM_THROWN)
-			return status;
-
-		/* Succeeded: the contradictory old-value request is refused. */
-		return VM_THROWN;
-	}
-
-	/* A present filter likewise requires attribute observation, even when it is empty. */
-	if (filter_present && !settings->attributes) {
-		status = vm_throw_type_error(realm, "attributeFilter requires attributes.");
-		if (status != VM_THROWN)
-			return status;
-
-		/* Succeeded: the contradictory filter request is refused. */
-		return VM_THROWN;
-	}
-
-	/* The recognized character-data options cannot contradict their own enabled flag. */
-	if (character_old_value && !character_data) {
-		status = vm_throw_type_error(realm, "characterDataOldValue requires characterData.");
-		if (status != VM_THROWN)
-			return status;
-
-		/* Succeeded: the contradictory character-data dictionary is refused. */
-		return VM_THROWN;
-	}
-
-	/* Succeeded: every flag is valid and the caller still roots the copied sequence. */
-	settings->attribute_filter = *filter;
-	return 0;
-}
-
-/* Converts one optional Boolean without conflating undefined with a present false value. */
-static int
-environment_mutation_boolean(
-	struct vm_realm *realm,
-	vm_value options,
-	const char *name,
-	int *present,
-	int *enabled)
-{
-	vm_value value;
-	int status;
-
-	/* Dictionary lookup runs the actual inherited getter exactly once. */
-	*enabled = 0;
-	status = bind_get_option(realm, options, name, present, &value);
-	if (status != 0)
-		return status;
-
-	/* Only a defined member contributes its Boolean conversion. */
-	if (*present)
-		*enabled = vm_to_boolean(value);
-
-	/* Succeeded: absence and the converted value remain independent outputs. */
-	return 0;
-}
-
-/* Copies an iterable sequence while preserving conversion and abrupt completion ordering. */
-static int
-environment_mutation_filter(
-	struct vm_realm *realm,
-	vm_value source,
-	struct vm_cell **filter)
-{
-	struct vm_cell *roots[4];
-	struct vm_object *array;
-	struct vm_string *name;
-	vm_value iterator;
-	vm_value member;
-	vm_value made;
-	unsigned index;
-	unsigned registered;
-	int object;
-	int cell;
-	int done;
-	int status;
-
-	/* WebIDL sequences require an object before consulting its iterator. */
-	object = vm_value_is_object(source);
-	if (!object) {
-		status = vm_throw_type_error(realm, "attributeFilter must be an iterable object.");
-		if (status != VM_THROWN)
-			return status;
-
-		/* Succeeded: a primitive filter is refused by the required native exception. */
-		return VM_THROWN;
-	}
-
-	/* The source, iterator, yielded value and converted string survive callbacks. */
-	memset(roots, 0, sizeof(roots));
-	roots[0] = vm_value_as_cell(source);
-	registered = 0;
-	status = 0;
-	for (index = 0; index < 4U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
-		if (status != 0)
-			break;
-		registered++;
-	}
-
-	/* Conversion publishes only a private caller-rooted array, never the original sequence. */
-	if (status == 0) {
-		do {
-			status = vm_iter_start(realm, source, &iterator);
-			if (status != 0)
-				break;
-			roots[1] = vm_value_as_cell(iterator);
-
-			/* The copied sequence becomes rooted before converting its first member. */
-			status = js_builtin_array(realm, NULL, 0, &made);
-			if (status != 0)
-				break;
-			*filter = vm_value_as_cell(made);
-			array = (struct vm_object *)*filter;
-
-			/* Each member becomes a string before the next observable iterator step. */
-			for (;;) {
-				roots[2] = NULL;
-				roots[3] = NULL;
-				status = vm_iter_next(realm, iterator, &member, &done);
-				if (status != 0 || done)
-					break;
-				cell = vm_value_is_cell(member);
-				if (cell)
-					roots[2] = vm_value_as_cell(member);
-
-				/* A user conversion may allocate, mutate the original sequence, or throw. */
-				status = vm_to_string(realm, member, &name);
-				if (status != 0)
-					break;
-				roots[3] = &name->cell;
-
-				/* The private array uses the VM's bounded integer-index representation. */
-				if (array->length > INT32_MAX) {
-					status = EOVERFLOW;
-					break;
-				}
-
-				/* Store the converted string, not the original mutable member. */
-				status = vm_object_define(realm->heap, array, vm_value_int32((int32_t)array->length), vm_value_cell(name), VM_PROPERTY_DEFAULT);
-				if (status != 0)
-					break;
-			}
-		} while (0);
-	}
-
-	/* Every root has stable storage until the iteration or conversion has ended. */
-	while (registered != 0) {
-		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
-	}
-
-	/* Preserve conversion, iteration and allocation failures precisely. */
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the caller owns an independent sequence of converted names. */
-	return 0;
-}
-
-/* Publishes one ordinary attribute snapshot with genuine immutable empty NodeLists. */
-static int
-environment_attribute_record(
-	struct bind_window *window,
-	struct environment_mutation_observer *observer,
-	struct dom_element *element,
-	struct vm_string *name,
-	int ns,
-	struct vm_string *namespace_uri,
-	struct vm_string *old_value)
-{
-	struct vm_realm *realm;
-	struct vm_object *record;
-	struct vm_object *array;
-	struct vm_cell *roots[6];
-	const char *builtin;
-	vm_value target;
-	vm_value added;
-	vm_value removed;
-	vm_value type;
-	vm_value value;
-	vm_value pending;
-	unsigned index;
-	unsigned registered;
-	int new_pending;
-	int status;
-
-	/* The caller retains the native target and retired strings through all allocations. */
-	realm = window->realm;
-	memset(roots, 0, sizeof(roots));
-	registered = 0;
-	new_pending = 0;
-	status = 0;
-	for (index = 0; index < 6U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
-		if (status != 0)
-			break;
-		registered++;
-	}
-
-	/* No incomplete record reaches the observer's pending sequence. */
-	if (status == 0) {
-		do {
-			status = bind_wrap(window, &element->node, &target);
-			if (status != 0)
-				break;
-			roots[0] = vm_value_as_cell(target);
-
-			/* Independent native lists preserve their real NodeList prototype and owner. */
-			status = bind_empty_node_list(window, &added);
-			if (status != 0)
-				break;
-			roots[1] = vm_value_as_cell(added);
-
-			/* Removed nodes are independently empty for an attribute mutation. */
-			status = bind_empty_node_list(window, &removed);
-			if (status != 0)
-				break;
-			roots[2] = vm_value_as_cell(removed);
-
-			/* The type string remains rooted while property names are allocated. */
-			status = bind_string(realm, "attributes", &type);
-			if (status != 0)
-				break;
-			roots[3] = vm_value_as_cell(type);
-
-			/* Construct the complete snapshot before publishing it. */
-			record = vm_object_create(realm->heap, realm->object_prototype);
-			if (record == NULL) {
-				status = ENOMEM;
-				break;
-			}
-
-			/* Keep the unpublished payload alive while each property key is allocated. */
-			roots[4] = &record->cell;
-
-			/* Identify the ordinary attribute mutation. */
-			status = js_builtin_value(realm, record, "type", type, VM_PROPERTY_DEFAULT);
-			if (status != 0)
-				break;
-
-			/* Retain the actual changed element wrapper. */
-			status = js_builtin_value(realm, record, "target", target, VM_PROPERTY_DEFAULT);
-			if (status != 0)
-				break;
-
-			/* Attribute changes add no children. */
-			status = js_builtin_value(realm, record, "addedNodes", added, VM_PROPERTY_DEFAULT);
-			if (status != 0)
-				break;
-
-			/* Attribute changes remove no children. */
-			status = js_builtin_value(realm, record, "removedNodes", removed, VM_PROPERTY_DEFAULT);
-			if (status != 0)
-				break;
-
-			/* Attribute changes have no preceding child boundary. */
-			status = js_builtin_value(realm, record, "previousSibling", VM_VALUE_NULL, VM_PROPERTY_DEFAULT);
-			if (status != 0)
-				break;
-
-			/* Attribute changes have no following child boundary. */
-			status = js_builtin_value(realm, record, "nextSibling", VM_VALUE_NULL, VM_PROPERTY_DEFAULT);
-			if (status != 0)
-				break;
-
-			/* Preserve the committed ordinary attribute name. */
-			status = js_builtin_value(realm, record, "attributeName", vm_value_cell(name), VM_PROPERTY_DEFAULT);
-			if (status != 0)
-				break;
-
-			/* The attribute's namespace: its own URI, the one its class implies, or none. */
-			value = VM_VALUE_NULL;
-			if (namespace_uri != NULL) {
-				value = vm_value_cell(namespace_uri);
-			} else {
-				builtin = dom_namespace_uri_ascii(ns);
-				if (builtin != NULL) {
-					status = bind_string(realm, builtin, &value);
-					if (status != 0)
-						break;
-					roots[5] = vm_value_as_cell(value);
-				}
-			}
-			status = js_builtin_value(realm, record, "attributeNamespace", value, VM_PROPERTY_DEFAULT);
-			if (status != 0)
-				break;
-
-			/* Each observer independently requests or suppresses the retired value. */
-			value = VM_VALUE_NULL;
-			if (observer->attribute_old_value && old_value != NULL)
-				value = vm_value_cell(old_value);
-			status = js_builtin_value(realm, record, "oldValue", value, VM_PROPERTY_DEFAULT);
-			if (status != 0)
-				break;
-
-			/* Allocate pending ownership only after every payload field is complete. */
-			if (observer->records == NULL) {
-				status = js_builtin_array(realm, NULL, 0, &pending);
-				if (status != 0)
-					break;
-				observer->records = vm_value_as_cell(pending);
-				status = environment_root(window, &observer->records);
-				if (status != 0) {
-					observer->records = NULL;
-					break;
-				}
-
-				/* A failed first append must undo this newly established pending ownership. */
-				new_pending = 1;
-			}
-
-			/* Guard the VM's integer-index limit before appending the completed payload. */
-			array = (struct vm_object *)observer->records;
-			if (array->length > INT32_MAX) {
-				status = EOVERFLOW;
-				break;
-			}
-
-			/* The observer now retains the complete record and both independent native lists. */
-			status = vm_object_define(realm->heap, array, vm_value_int32((int32_t)array->length), vm_value_cell(record), VM_PROPERTY_DEFAULT);
-		} while (0);
-	}
-
-	/* A failed first publication must not schedule an empty observer callback. */
-	if (status != 0 && new_pending) {
-		vm_heap_remove_root(realm->heap, &observer->records);
-		observer->records = NULL;
-	}
-
-	/* Temporary payload roots end only after successful publication or complete failure. */
-	while (registered != 0) {
-		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
-	}
-
-	/* Preserve the exact allocation or property-definition failure. */
-	if (status != 0)
-		return status;
-
-	/* Succeeded: a matching observer owns its requested attribute snapshot. */
-	return 0;
+	/* The window's list of observers waiting for a checkpoint is C storage; the observers are not read. */
+	bind_mutation_release(window);
 }
 
 /*
@@ -4183,403 +3236,14 @@ bind_environment_children_mutation(
 	struct dom_node *previous,
 	struct dom_node *next)
 {
-	struct environment_mutation_observer *observer;
-	struct dom_node *target;
-	struct vm_cell **roots;
-	struct vm_heap *heap;
-	size_t total;
-	size_t index;
-	size_t registered;
-	int matches;
 	int status;
 
-	/* No observer can retain a record, so no allocation is needed in the common case. */
-	if (window->mutation_observers == NULL)
-		return 0;
-
-	/* Reject native slot-count overflow before computing the allocation size. */
-	if (added_count > SIZE_MAX - 3U)
-		return ENOMEM;
-
-	/* Parent and both sibling boundaries receive fixed slots before the two sequences. */
-	total = added_count + 3U;
-	if (removed_count > SIZE_MAX - total)
-		return ENOMEM;
-
-	/* calloc checks multiplication overflow and keeps unused sibling slots empty. */
-	total += removed_count;
-	roots = calloc(total, sizeof(*roots));
-	if (roots == NULL)
-		return ENOMEM;
-
-	/* All arrays have stable storage until the last matching observer finishes. */
-	heap = window->realm->heap;
-	roots[0] = &parent->cell;
-	if (previous != NULL)
-		roots[1] = &previous->cell;
-
-	/* The next boundary can be absent independently of the previous one. */
-	if (next != NULL)
-		roots[2] = &next->cell;
-
-	/* Retain every addition even when the source fragment has already been emptied. */
-	for (index = 0; index < added_count; index++)
-		roots[index + 3U] = &added[index]->cell;
-
-	/* Removed nodes no longer have a destination parent edge. */
-	for (index = 0; index < removed_count; index++)
-		roots[index + 3U + added_count] = &removed[index]->cell;
-
-	/* Publish all ownership slots before any VM object or property key allocation. */
-	registered = 0;
-	for (index = 0; index < total; index++) {
-		status = vm_heap_add_root(heap, &roots[index]);
-		if (status != 0)
-			goto cleanup;
-
-		/* The cleanup count tracks successful registrations rather than input nodes. */
-		registered++;
-	}
-
-	/* Each observer receives exactly one record for this complete mutation in its scope. */
-	for (observer = window->mutation_observers; observer != NULL; observer = observer->next) {
-		/* Disconnected and non-child-list observers do not match this mutation kind. */
-		if (!observer->child_list || observer->target == NULL)
-			continue;
-
-		/* Match the registered target or its requested subtree without invoking script. */
-		target = bind_node_of(vm_value_cell(observer->target));
-		matches = 0;
-		if (target == parent)
-			matches = 1;
-
-		/* A subtree registration also observes descendant parents. */
-		if (!matches && observer->subtree)
-			matches = dom_is_inclusive_ancestor(target, parent);
-
-		/* Unrelated targets have no record for this operation. */
-		if (!matches)
-			continue;
-
-		/* Build independent complete snapshots before publishing to this observer. */
-		status = environment_mutation_record(window, observer, parent, added, added_count, removed, removed_count, previous, next);
-		if (status != 0)
-			goto cleanup;
-	}
-
-	/* Every matching observer has accepted the record, including the no-match case. */
-	status = 0;
-
-cleanup:
-	/* Native node ownership lasts through the final record-publication attempt. */
-	while (registered != 0) {
-		registered--;
-		vm_heap_remove_root(heap, &roots[registered]);
-	}
-
-	/* Stable native storage leaves only after every heap slot has been unregistered. */
-	free(roots);
-
-	/* Allocation or publication failure retains the precise error for the caller. */
+	/* The observers registered on the parent and on the ancestors that watch its subtree get their records. */
+	status = bind_mutation_children(window, parent, added, added_count, removed, removed_count, previous, next);
 	if (status != 0)
 		return status;
 
-	/* Succeeded: every interested observer owns an independent complete record. */
-	return 0;
-}
-
-/* Queues callbacks for MutationObservers that have accumulated records. */
-int
-bind_environment_checkpoint(
-	struct bind_window *window,
-	int *queued)
-{
-	struct environment_mutation_observer *observer;
-	struct vm_cell *records;
-	int status;
-
-	/* Each pending array becomes one callback job. */
-	*queued = 0;
-	for (observer = window->mutation_observers; observer != NULL; observer = observer->next) {
-		if (observer->records == NULL)
-			continue;
-		records = observer->records;
-		status = environment_observer_job(window->realm, vm_value_cell(observer->callback), vm_value_cell(observer->observer), vm_value_cell(records));
-		if (status != 0)
-			return status;
-		vm_heap_remove_root(window->realm->heap, &observer->records);
-		observer->records = NULL;
-		*queued = 1;
-	}
-
-	/* All pending arrays are now jobs. */
-	return 0;
-}
-
-/* Appends a completely constructed childList record while retaining every native participant. */
-static int
-environment_mutation_record(
-	struct bind_window *window,
-	struct environment_mutation_observer *observer,
-	struct dom_node *parent,
-	struct dom_node *const *added,
-	size_t added_count,
-	struct dom_node *const *removed,
-	size_t removed_count,
-	struct dom_node *previous,
-	struct dom_node *next)
-{
-	struct vm_realm *realm;
-	struct vm_object *array;
-	struct vm_object *record;
-	struct vm_cell *roots[7];
-	vm_value added_nodes;
-	vm_value removed_nodes;
-	vm_value target;
-	vm_value type;
-	vm_value records;
-	vm_value sibling;
-	unsigned index;
-	unsigned registered;
-	int status;
-
-	/* Retain inputs before even the pending-array allocation can trigger collection. */
-	realm = window->realm;
-	memset(roots, 0, sizeof(roots));
-	roots[0] = &parent->cell;
-	/* Empty newborn slots acquire objects immediately after each successful allocation. */
-	registered = 0;
-	status = 0;
-	for (index = 0; index < 7U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
-		if (status != 0)
-			break;
-		registered++;
-	}
-
-	/* Every construction failure follows the same bounded root-release path. */
-	if (status == 0) {
-		do {
-			/* The pending array retains the existing primary or managed observer ownership. */
-			if (observer->records == NULL) {
-				status = js_builtin_array(realm, NULL, 0, &records);
-				if (status != 0)
-					break;
-				observer->records = vm_value_as_cell(records);
-				status = environment_root(window, &observer->records);
-				if (status != 0) {
-					observer->records = NULL;
-					break;
-				}
-			}
-
-			/* The rooted native parent retains the target wrapper produced here. */
-			status = bind_wrap(window, parent, &target);
-			if (status != 0)
-				break;
-
-			/* Retain the added list before construction of the independent removed list. */
-			status = environment_node_list(window, added, added_count, &added_nodes);
-			if (status != 0)
-				break;
-			roots[3] = vm_value_as_cell(added_nodes);
-
-			/* Retain the removed list before the type string and record allocations. */
-			status = environment_node_list(window, removed, removed_count, &removed_nodes);
-			if (status != 0)
-				break;
-			roots[4] = vm_value_as_cell(removed_nodes);
-
-			/* Keep the type string alive while the record object is allocated. */
-			status = bind_string(realm, "childList", &type);
-			if (status != 0)
-				break;
-			roots[5] = vm_value_as_cell(type);
-
-			/* The newborn record remains unpublished through all fallible property definitions. */
-			record = vm_object_create(realm->heap, realm->object_prototype);
-			if (record == NULL) {
-				status = ENOMEM;
-				break;
-			}
-
-			/* Property-key allocation may collect before the complete record reaches the array. */
-			roots[6] = &record->cell;
-
-			/* Describe the existing child-list mutation kind. */
-			status = js_builtin_value(realm, record, "type", type, VM_PROPERTY_DEFAULT);
-			if (status != 0)
-				break;
-
-			/* Retain the actual changed parent wrapper. */
-			status = js_builtin_value(realm, record, "target", target, VM_PROPERTY_DEFAULT);
-			if (status != 0)
-				break;
-
-			/* Publish the independent completed added-node sequence. */
-			status = js_builtin_value(realm, record, "addedNodes", added_nodes, VM_PROPERTY_DEFAULT);
-			if (status != 0)
-				break;
-
-			/* Publish the independent completed removed-node sequence. */
-			status = js_builtin_value(realm, record, "removedNodes", removed_nodes, VM_PROPERTY_DEFAULT);
-			if (status != 0)
-				break;
-
-			/* Preserve the actual boundary captured before source removal. */
-			status = bind_wrap_or_null(window, previous, &sibling);
-			if (status != 0)
-				break;
-
-			/* The source boundary node retains its wrapper through property publication. */
-			status = js_builtin_value(realm, record, "previousSibling", sibling, VM_PROPERTY_DEFAULT);
-			if (status != 0)
-				break;
-
-			/* The following boundary is independent of the previous sibling. */
-			status = bind_wrap_or_null(window, next, &sibling);
-			if (status != 0)
-				break;
-
-			/* Publish the complete following boundary on the record. */
-			status = js_builtin_value(realm, record, "nextSibling", sibling, VM_PROPERTY_DEFAULT);
-			if (status != 0)
-				break;
-
-			/* Child-list records carry no attribute name. */
-			status = js_builtin_value(realm, record, "attributeName", VM_VALUE_NULL, VM_PROPERTY_DEFAULT);
-			if (status != 0)
-				break;
-
-			/* Child-list records carry no attribute namespace. */
-			status = js_builtin_value(realm, record, "attributeNamespace", VM_VALUE_NULL, VM_PROPERTY_DEFAULT);
-			if (status != 0)
-				break;
-
-			/* Child-list records carry no previous character or attribute value. */
-			status = js_builtin_value(realm, record, "oldValue", VM_VALUE_NULL, VM_PROPERTY_DEFAULT);
-			if (status != 0)
-				break;
-
-			/* Only the complete record is appended to the observer-owned array. */
-			array = (struct vm_object *)observer->records;
-			status = vm_object_define(
-			    realm->heap,
-			    array,
-			    vm_value_int32((int32_t)array->length),
-			    vm_value_cell(record),
-			    VM_PROPERTY_DEFAULT);
-		} while (0);
-	}
-
-	/* Temporary ownership ends whether construction or final publication failed or succeeded. */
-	while (registered != 0) {
-		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
-	}
-
-	/* Preserve the precise allocation or property-publication failure. */
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the observer owns the complete record and its independent lists. */
-	return 0;
-}
-
-/* Makes a complete static NodeList-shaped sequence under explicit temporary ownership. */
-static int
-environment_node_list(
-	struct bind_window *window,
-	struct dom_node *const *nodes,
-	size_t count,
-	vm_value *result)
-{
-	struct vm_realm *realm;
-	struct vm_object *constructor;
-	struct vm_object *list;
-	struct vm_cell *roots[4];
-	vm_value sequence;
-	vm_value name;
-	size_t position;
-	unsigned index;
-	unsigned registered;
-	int status;
-
-	/* Native ownership retains a newly wrapped node without relying on caller stack scanning. */
-	realm = window->realm;
-	memset(roots, 0, sizeof(roots));
-
-	/* Empty slots retain every newborn before the next VM allocation. */
-	registered = 0;
-	status = 0;
-	for (index = 0; index < 4U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
-		if (status != 0)
-			break;
-		registered++;
-	}
-
-	/* List publication is delayed until every constructor decoration succeeds. */
-	if (status == 0) {
-		do {
-			/* Start with an empty sequence while the caller retains all input native nodes. */
-			status = js_builtin_array(realm, NULL, 0, &sequence);
-			if (status != 0)
-				break;
-
-			/* Retain the sequence before constructing any node wrapper. */
-			list = (struct vm_object *)vm_value_as_cell(sequence);
-			roots[1] = &list->cell;
-
-			/* Snapshot every native node in order without exposing a partially constructed list. */
-			for (position = 0; position < count; position++) {
-				status = bind_array_push_node(window, list, nodes[position]);
-				if (status != 0)
-					break;
-			}
-
-			/* A failed wrapper or array property leaves the collection unpublished. */
-			if (status != 0)
-				break;
-
-			/* The constructor object is protected before its name is allocated. */
-			constructor = vm_object_create(realm->heap, realm->object_prototype);
-			if (constructor == NULL) {
-				status = ENOMEM;
-				break;
-			}
-
-			/* A fallible name or property-key allocation cannot reclaim either collection object. */
-			roots[2] = &constructor->cell;
-			status = bind_string(realm, "NodeList", &name);
-			if (status != 0)
-				break;
-			roots[3] = vm_value_as_cell(name);
-
-			/* The existing observer collection exposes its constructor's name. */
-			status = js_builtin_value(realm, constructor, "name", name, VM_PROPERTY_DEFAULT);
-			if (status != 0)
-				break;
-
-			/* Attach the complete constructor before publishing the decorated list. */
-			status = js_builtin_value(realm, list, "constructor", vm_value_cell(constructor), VM_PROPERTY_DEFAULT);
-			if (status != 0)
-				break;
-			*result = sequence;
-		} while (0);
-	}
-
-	/* Release every slot actually registered, including allocation-failure paths. */
-	while (registered != 0) {
-		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
-	}
-
-	/* Report why no complete collection could be published. */
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the caller receives one fully decorated independent collection. */
+	/* Succeeded: every interested observer owns its record. */
 	return 0;
 }
 
@@ -4588,8 +3252,8 @@ environment_node_list(
  * observers' callbacks are called: with the records or entries and the
  * observer, and the observer as this.
  */
-static int
-environment_observer_job(
+int
+bind_observer_job(
 	struct vm_realm *realm,
 	vm_value callback,
 	vm_value observer,
@@ -4648,6 +3312,277 @@ environment_observer_deliver(
 		return status;
 
 	/* Succeeded: the callback ran. */
+	return 0;
+}
+
+/* Marks the callback of a layout observer. */
+static void
+environment_layout_observer_trace(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	struct environment_layout_observer *observer;
+
+	/* The callback is run later, so the observer keeps it. */
+	observer = (struct environment_layout_observer *)cell;
+	vm_heap_mark_value(heap, observer->callback);
+
+	/* Succeeded: the observer's callback is reachable. */
+	return;
+}
+
+/* Reports the layout observer a receiver stands for, or throws the error of a receiver that is not one. */
+static int
+environment_layout_of(
+	struct vm_realm *realm,
+	vm_value receiver,
+	struct environment_layout_observer **observer)
+{
+	struct vm_object *object;
+	struct vm_cell *cell;
+	int status;
+
+	/* Only an object that a layout observer's constructor made. */
+	if (!vm_value_is_object(receiver)) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+	object = (struct vm_object *)vm_value_as_cell(receiver);
+	if (object->native_operations != &environment_layout_observer_native || !vm_value_is_cell(object->internal)) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+	cell = vm_value_as_cell(object->internal);
+	if (cell->type != &environment_layout_observer_type) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* Succeeded: the receiver's observer. */
+	*observer = (struct environment_layout_observer *)cell;
+	return 0;
+}
+
+/* Makes an IntersectionObserver or a ResizeObserver (type 1 or 2) of the interface at index. */
+static int
+environment_layout_construct(
+	struct vm_realm *realm,
+	const vm_value *args,
+	unsigned count,
+	int type,
+	int index,
+	vm_value *result)
+{
+	struct environment_layout_observer *observer;
+	struct vm_object *prototype;
+	struct vm_object *wrapper;
+	struct vm_cell *roots[3];
+	vm_value callback;
+	unsigned slot;
+	unsigned registered;
+	int status;
+
+	/* The one argument is the function that receives the entries. */
+	*result = VM_VALUE_UNDEFINED;
+	callback = js_argument(args, count, 0);
+	if (!vm_value_is_callable(callback))
+		return vm_throw_type_error(realm, "The observer callback is not a function.");
+
+	/* The callback and the objects made below stay alive across the allocations. */
+	memset(roots, 0, sizeof(roots));
+	registered = 0;
+	status = 0;
+	for (slot = 0; slot < 3U; slot++) {
+		status = vm_heap_add_root(realm->heap, &roots[slot]);
+		if (status != 0)
+			break;
+		registered++;
+	}
+
+	/* The object is an instance of the interface, or of the subclass that was constructed. */
+	if (status == 0) {
+		do {
+			roots[0] = vm_value_as_cell(callback);
+			status = vm_construct_prototype(realm, realm->new_target, bind_window_of(realm)->prototypes[index], &prototype);
+			if (status != 0)
+				break;
+			roots[1] = &prototype->cell;
+
+			/* The payload that keeps the callback. */
+			observer = vm_heap_alloc(realm->heap, &environment_layout_observer_type, sizeof(*observer));
+			if (observer == NULL) {
+				status = ENOMEM;
+				break;
+			}
+			observer->callback = callback;
+			observer->type = type;
+			roots[2] = &observer->cell;
+
+			/* The object the script holds. */
+			wrapper = vm_object_create(realm->heap, prototype);
+			if (wrapper == NULL) {
+				status = ENOMEM;
+				break;
+			}
+			wrapper->kind = VM_KIND_PLATFORM;
+			wrapper->internal = vm_value_cell(observer);
+			wrapper->native_operations = &environment_layout_observer_native;
+			*result = vm_value_cell(wrapper);
+		} while (0);
+	}
+
+	/* The temporary roots end whether construction finished or failed. */
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(realm->heap, &roots[registered]);
+	}
+
+	/* Report why no observer was made. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the new observer. */
+	return 0;
+}
+
+/* Makes an IntersectionObserver. */
+static int
+environment_intersection_construct(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Type 1 reports intersections. */
+	status = environment_layout_construct(realm, args, count, 1, BIND_INTERSECTION_OBSERVER, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the new observer. */
+	return 0;
+}
+
+/* Makes a ResizeObserver. */
+static int
+environment_resize_construct(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Type 2 reports sizes. */
+	status = environment_layout_construct(realm, args, count, 2, BIND_RESIZE_OBSERVER, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the new observer. */
+	return 0;
+}
+
+/* Queues the initial report of one target, which is all a layout observer reports. */
+static int
+environment_layout_observe(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct environment_layout_observer *observer;
+	struct bind_window *window;
+	vm_value target;
+	vm_value entry;
+	vm_value entries;
+	int status;
+
+	/* Only a layout observer observes. */
+	*result = VM_VALUE_UNDEFINED;
+	status = environment_layout_of(realm, this_value, &observer);
+	if (status != 0)
+		return status;
+
+	/* The initial entry of the target. */
+	window = bind_window_of(realm);
+	target = js_argument(args, count, 0);
+	status = environment_observer_entry(window, target, observer->type, &entry);
+	if (status != 0)
+		return status;
+
+	/* The initial entry is the one argument of the ordinary queued callback. */
+	status = js_builtin_array(realm, &entry, 1, &entries);
+	if (status != 0)
+		return status;
+
+	/* The callback runs as a microtask, given the entries and the observer (its this too). */
+	status = bind_observer_job(realm, observer->callback, this_value, entries);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the initial callback is queued. */
+	return 0;
+}
+
+/* Stops watching a target; a layout observer keeps no target, so there is nothing to stop. */
+static int
+environment_layout_disconnect(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct environment_layout_observer *observer;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only a layout observer disconnects. */
+	*result = VM_VALUE_UNDEFINED;
+	status = environment_layout_of(realm, this_value, &observer);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: nothing is watched. */
+	return 0;
+}
+
+/* Reports the entries not yet delivered, which a layout observer never has. */
+static int
+environment_layout_take_records(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct environment_layout_observer *observer;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only a layout observer has entries. */
+	status = environment_layout_of(realm, this_value, &observer);
+	if (status != 0)
+		return status;
+
+	/* An empty sequence. */
+	status = js_builtin_array(realm, NULL, 0, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: no entries are waiting. */
 	return 0;
 }
 

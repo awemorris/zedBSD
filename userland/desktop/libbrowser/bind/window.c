@@ -242,7 +242,11 @@ static const struct bind_interface *const window_interfaces[BIND_INTERFACES] = {
 	&bind_page_transition_event_interface,
 	&bind_html_document_interface,
 	&bind_attr_interface,
-	&bind_named_node_map_interface
+	&bind_named_node_map_interface,
+	&bind_mutation_observer_interface,
+	&bind_mutation_record_interface,
+	&bind_intersection_observer_interface,
+	&bind_resize_observer_interface
 };
 
 static int window_run_source(struct bind_window *window, const uint16_t *source, size_t length, int known_inline, vm_value *completion, struct js_syntax_error *syntax);
@@ -313,6 +317,7 @@ bind_window_create(
 	made->next_timer_id = 1;
 	made->ready_state = "loading";
 	wb_vector_init(&made->timers, sizeof(struct bind_timer));
+	wb_vector_init(&made->mutation_pending, sizeof(struct vm_cell *));
 
 	/* Lets the heap see the cells the window holds. */
 	error = vm_heap_add_tracer(realm->heap, window_trace, made);
@@ -684,7 +689,7 @@ bind_checkpoint(
 
 	/* Mutation delivery can queue more jobs, but cannot start another concurrent drain. */
 	for (;;) {
-		status = bind_environment_checkpoint(window, &queued);
+		status = bind_mutation_checkpoint(window, &queued);
 		if (status != 0 || !queued)
 			break;
 		status = vm_run_jobs(window->realm, window_report_job, window);

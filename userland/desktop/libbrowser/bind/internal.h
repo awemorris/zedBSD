@@ -176,6 +176,10 @@ enum bind_interface_index {
 	BIND_HTML_DOCUMENT,
 	BIND_ATTR,
 	BIND_NAMED_NODE_MAP,
+	BIND_MUTATION_OBSERVER,
+	BIND_MUTATION_RECORD,
+	BIND_INTERSECTION_OBSERVER,
+	BIND_RESIZE_OBSERVER,
 	BIND_INTERFACES
 };
 
@@ -249,8 +253,6 @@ struct bind_style_context;
 struct html_parser;
 
 struct bind_request_pending;
-
-struct environment_mutation_observer;
 
 /*
  * The window of a page: the realm whose global object it is, the
@@ -328,7 +330,12 @@ struct bind_window {
 	struct vm_object *session_storage;
 	struct bind_request_pending *requests;
 	unsigned long next_request;
-	struct environment_mutation_observer *mutation_observers;
+	/*
+	 * The MutationObservers that hold records or transient registrations to settle at the next checkpoint
+	 * (cells of this window's observers, traced), and the count that gives each new observer its creation order.
+	 */
+	struct wb_vector mutation_pending;
+	uint64_t mutation_priority;
 	/* The prelude's function that follows a clicked hyperlink (NULL until the prelude sets it). */
 	struct vm_cell *follow_hyperlink;
 	/* A top-level window's navigation to another document a script asked for, which the program carries out (NULL for none). */
@@ -592,6 +599,12 @@ extern const struct bind_interface bind_performance_interface;
 extern const struct bind_interface bind_performance_entry_interface;
 extern const struct bind_interface bind_performance_mark_interface;
 extern const struct bind_interface bind_performance_observer_interface;
+
+/* The observer interfaces (mutation.c, environment.c). */
+extern const struct bind_interface bind_mutation_observer_interface;
+extern const struct bind_interface bind_mutation_record_interface;
+extern const struct bind_interface bind_intersection_observer_interface;
+extern const struct bind_interface bind_resize_observer_interface;
 extern const struct bind_interface bind_performance_observer_entry_list_interface;
 extern const struct bind_interface bind_location_interface;
 extern const struct bind_interface bind_html_image_element_interface;
@@ -695,7 +708,15 @@ void bind_style_context_release(struct bind_window *window);
 void bind_environment_release(struct bind_window *window);
 void bind_environment_trace(struct vm_heap *heap, struct bind_window *window);
 void bind_environment_disconnect(struct bind_window *window);
-int bind_environment_checkpoint(struct bind_window *window, int *queued);
+int bind_observer_job(struct vm_realm *realm, vm_value callback, vm_value observer, vm_value argument);
+
+/* The registered observer lists, the records and their delivery (mutation.c). */
+void bind_mutation_trace(struct vm_heap *heap, struct bind_window *window);
+void bind_mutation_disconnect(struct bind_window *window);
+void bind_mutation_release(struct bind_window *window);
+int bind_mutation_checkpoint(struct bind_window *window, int *queued);
+int bind_mutation_attribute(struct dom_document *document, struct dom_element *element, struct vm_string *name, int ns, struct vm_string *namespace_uri, struct vm_string *old_value);
+int bind_mutation_children(struct bind_window *window, struct dom_node *parent, struct dom_node *const *added, size_t added_count, struct dom_node *const *removed, size_t removed_count, struct dom_node *previous, struct dom_node *next);
 int bind_environment_attribute_mutation(struct dom_document *document, struct dom_element *element, struct vm_string *name, int ns, struct vm_string *namespace_uri, struct vm_string *old_value);
 int bind_empty_node_list(struct bind_window *window, vm_value *result);
 int bind_environment_children_mutation(struct bind_window *window, struct dom_node *parent, struct dom_node *const *added, size_t added_count, struct dom_node *const *removed, size_t removed_count, struct dom_node *previous, struct dom_node *next);
