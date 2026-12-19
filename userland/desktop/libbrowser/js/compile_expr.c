@@ -66,6 +66,7 @@ static void expr_tagged_template(struct js_function_compiler *fc, struct js_node
 static void expr_delegate(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_yield(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_await(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
+static void expr_await_register(struct js_function_compiler *fc, uint32_t value, uint32_t target);
 static void expr_template_strings(struct js_function_compiler *fc, struct js_node *template, uint32_t target);
 static void expr_unsupported(struct js_function_compiler *fc, struct js_node *node);
 
@@ -2603,9 +2604,15 @@ expr_yield(
 	uint32_t test;
 	uint32_t goes_on;
 	uint32_t returns;
+	int async;
+
+	/* An async generator awaits what it yields, and what a return resumes it with. */
+	async = !fc->info->program && (fc->info->node->flags & JS_FLAG_ASYNC) != 0U;
 
 	/* Delegation has its own completion loop and preserves iterator result identity. */
 	if ((node->flags & JS_FLAG_DELEGATE) != 0U) {
+		if (async)
+			js_compile_unsupported(fc->compiler, node, "async generators");
 		expr_delegate(fc, node, target);
 		return;
 	}
@@ -2618,6 +2625,8 @@ expr_yield(
 	} else {
 		js_load_value(fc, value, VM_VALUE_UNDEFINED);
 	}
+	if (async)
+		expr_await_register(fc, value, value);
 
 	/* The suspension; resumed, target has what came and how says how it came. */
 	js_emit3(fc, VM_OP_SUSPEND, value, target, how);
@@ -2634,6 +2643,8 @@ expr_yield(
 	js_emit_jump(fc, VM_OP_JUMP_IF_TRUE, test, returns);
 	js_emit1(fc, VM_OP_THROW, target);
 	js_label_place(fc, returns);
+	if (async)
+		expr_await_register(fc, target, target);
 	js_emit_return(fc, target);
 
 	/* The generator goes on here with the value in target. */
@@ -2652,16 +2663,26 @@ expr_await(
 	uint32_t target)
 {
 	uint32_t value;
-	uint32_t how;
-	uint32_t goes_on;
 
 	/* The value awaited. */
 	value = js_temp(fc);
-	how = js_temp(fc);
 	js_compile_expression(fc, node->first, value);
+	expr_await_register(fc, value, target);
+}
+
+/* Awaits the value in a register: target has what it was fulfilled with, or its reason is thrown. */
+static void
+expr_await_register(
+	struct js_function_compiler *fc,
+	uint32_t value,
+	uint32_t target)
+{
+	uint32_t how;
+	uint32_t goes_on;
 
 	/* The suspension; resumed, target has the value or the reason. */
-	js_emit3(fc, VM_OP_SUSPEND, value, target, how);
+	how = js_temp(fc);
+	js_emit3(fc, VM_OP_AWAIT, value, target, how);
 
 	/* A fulfilled promise goes on with its value; a rejected one throws its reason. */
 	goes_on = js_label_new(fc);

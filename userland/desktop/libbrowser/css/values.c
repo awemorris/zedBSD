@@ -295,6 +295,10 @@ static const struct values_name values_names[] = {
 	{ "page-break-before", CSS_PROP_BREAK_BEFORE },
 	{ "page-break-after", CSS_PROP_BREAK_AFTER },
 	{ "page-break-inside", CSS_PROP_BREAK_INSIDE },
+	{ "text-overflow", CSS_PROP_TEXT_OVERFLOW },
+	{ "word-break", CSS_PROP_WORD_BREAK },
+	{ "overflow-wrap", CSS_PROP_OVERFLOW_WRAP },
+	{ "word-wrap", CSS_PROP_OVERFLOW_WRAP },
 	{ "backdrop-filter", CSS_PROP_BACKDROP_FILTER },
 	{ "will-change", CSS_PROP_WILL_CHANGE },
 	{ "contain", CSS_PROP_CONTAIN },
@@ -789,6 +793,31 @@ static const struct values_keyword values_text_transform[] = {
 	{ "capitalize", CSS_TEXT_TRANSFORM_CAPITALIZE },
 	{ "uppercase", CSS_TEXT_TRANSFORM_UPPERCASE },
 	{ "lowercase", CSS_TEXT_TRANSFORM_LOWERCASE },
+	{ NULL, 0 }
+};
+
+/* The keywords of text-overflow: one keyword, the two-value form is not accepted. */
+static const struct values_keyword values_text_overflow[] = {
+	{ "clip", CSS_TEXT_OVERFLOW_CLIP },
+	{ "ellipsis", CSS_TEXT_OVERFLOW_ELLIPSIS },
+	{ NULL, 0 }
+};
+
+/* The keywords of word-break. */
+static const struct values_keyword values_word_break[] = {
+	{ "normal", CSS_WORD_BREAK_NORMAL },
+	{ "break-all", CSS_WORD_BREAK_BREAK_ALL },
+	{ "keep-all", CSS_WORD_BREAK_KEEP_ALL },
+	{ "break-word", CSS_WORD_BREAK_BREAK_WORD },
+	{ "auto-phrase", CSS_WORD_BREAK_AUTO_PHRASE },
+	{ NULL, 0 }
+};
+
+/* The keywords of overflow-wrap and of its alias word-wrap. */
+static const struct values_keyword values_overflow_wrap[] = {
+	{ "normal", CSS_OVERFLOW_WRAP_NORMAL },
+	{ "break-word", CSS_OVERFLOW_WRAP_BREAK_WORD },
+	{ "anywhere", CSS_OVERFLOW_WRAP_ANYWHERE },
 	{ NULL, 0 }
 };
 
@@ -3097,6 +3126,15 @@ values_single(
 		break;
 	case CSS_PROP_WHITE_SPACE:
 		table = values_white_space;
+		break;
+	case CSS_PROP_TEXT_OVERFLOW:
+		table = values_text_overflow;
+		break;
+	case CSS_PROP_WORD_BREAK:
+		table = values_word_break;
+		break;
+	case CSS_PROP_OVERFLOW_WRAP:
+		table = values_overflow_wrap;
 		break;
 	case CSS_PROP_TEXT_DECORATION_STYLE:
 		table = values_decoration_styles;

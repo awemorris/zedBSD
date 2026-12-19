@@ -319,6 +319,14 @@ js_builtin_install_tags(
 	if (error != 0)
 		return error;
 
+	/* Identifies async generators and their functions the same way. */
+	error = js_builtin_tag(realm, realm->intrinsics[VM_INTRINSIC_ASYNC_GENERATOR_PROTOTYPE], "AsyncGenerator");
+	if (error != 0)
+		return error;
+	error = js_builtin_tag(realm, realm->intrinsics[VM_INTRINSIC_ASYNC_GENERATOR_FUNCTION_PROTOTYPE], "AsyncGeneratorFunction");
+	if (error != 0)
+		return error;
+
 	/* The constructors with a species. */
 	for (index = 0; index < 3; index++) {
 		key = vm_key_from_ascii(realm->heap, species[index]);

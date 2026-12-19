@@ -443,6 +443,9 @@ enum css_property {
 	CSS_PROP_BREAK_BEFORE,
 	CSS_PROP_BREAK_AFTER,
 	CSS_PROP_BREAK_INSIDE,
+	CSS_PROP_TEXT_OVERFLOW,
+	CSS_PROP_WORD_BREAK,
+	CSS_PROP_OVERFLOW_WRAP,
 	CSS_PROP_COUNT
 };
 
@@ -835,6 +838,13 @@ struct css_keyframes_rule {
 	size_t frame_count;
 };
 
+/* What the selectors of a sheet look at (found once, when the sheet is indexed), which decides what a change of an attribute or a state can restyle. */
+#define CASCADE_FEATURE_HAS		0x1U
+#define CASCADE_FEATURE_SIBLING		0x2U
+#define CASCADE_FEATURE_NTH_OF		0x4U
+#define CASCADE_FEATURE_STRUCTURE	0x8U
+#define CASCADE_FEATURE_UA_STRUCTURE	0x10U
+
 struct css_sheet {
 	struct wb_arena arena;
 	struct css_rule *rules;
@@ -858,6 +868,13 @@ struct css_sheet {
 	 */
 	const struct css_token **data_names;
 	size_t data_name_count;
+	/*
+	 * What the sheet's selectors look at (CASCADE_FEATURE_*, the user agent's
+	 * counting not told apart), found by css_index_build with the index: an
+	 * engine that borrows the sheet adds the features up instead of walking
+	 * every selector of the sheet again.
+	 */
+	unsigned features;
 };
 
 /*

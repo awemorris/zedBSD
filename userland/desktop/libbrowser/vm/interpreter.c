@@ -674,6 +674,7 @@ interpreter_step(
 		return status;
 	case VM_OP_SUSPEND:
 	case VM_OP_SUSPEND_RESULT:
+	case VM_OP_AWAIT:
 		status = interpreter_suspend(run, words, registers, next);
 		return status;
 	default:
@@ -1035,10 +1036,10 @@ interpreter_property(
 		registers[words[1]] = vm_value_cell(object);
 		return 0;
 	case VM_OP_GET_PROP:
-		status = vm_get(realm, registers[words[2]], run->code->constants[words[3]], &value);
+		status = vm_get_cached(realm, run->code, (uint32_t)(words - run->code->words), registers[words[2]], run->code->constants[words[3]], &value);
 		break;
 	case VM_OP_PUT_PROP:
-		status = vm_set(realm, registers[words[1]], run->code->constants[words[2]], registers[words[3]], strict);
+		status = vm_set_cached(realm, run->code, (uint32_t)(words - run->code->words), registers[words[1]], run->code->constants[words[2]], registers[words[3]], strict);
 		return status;
 	case VM_OP_GET_ELEM:
 		/* The base must have properties before the key is converted. */
@@ -1853,6 +1854,11 @@ interpreter_suspend(
 	generator->direct_result = 0;
 	if (words[0] == VM_OP_SUSPEND_RESULT)
 		generator->direct_result = 1;
+
+	/* What the run waits for: an await, or a yield. */
+	generator->suspend_kind = VM_SUSPEND_YIELD;
+	if (words[0] == VM_OP_AWAIT)
+		generator->suspend_kind = VM_SUSPEND_AWAIT;
 
 	/* The frame is popped, and the run ends with the value. */
 	run->result = registers[words[1]];

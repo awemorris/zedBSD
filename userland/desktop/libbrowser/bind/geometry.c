@@ -1253,6 +1253,35 @@ geometry_box(
 	return 1;
 }
 
+/*
+ * Finds where an element's padding box starts in the viewport, in CSS
+ * pixels (the box less the scroll, past the border); reports whether the
+ * element has a box.
+ */
+int
+bind_element_padding_origin(
+	struct bind_window *window,
+	struct dom_element *element,
+	double *x,
+	double *y)
+{
+	struct bind_box box;
+	double scroll_x;
+	double scroll_y;
+
+	/* Nowhere without a box. */
+	if (!geometry_box(window, element, &box))
+		return 0;
+
+	/* The box in the viewport, inside its border. */
+	geometry_scroll(window, &scroll_x, &scroll_y);
+	*x = box.x - scroll_x + box.border_left;
+	*y = box.y - scroll_y + box.border_top;
+
+	/* Succeeded: the origin. */
+	return 1;
+}
+
 /* Tells whether an element is the document's root element (the html element). */
 static int
 geometry_is_root(

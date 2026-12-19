@@ -122,7 +122,12 @@ struct jpeg_plane {
  */
 struct jpeg_pool_block {
 	struct jpeg_pool_block *next;
-	max_align_t align;
+	union {
+		long long integer;
+		long double real;
+		void *pointer;
+		void (*function)(void);
+	} align;
 };
 
 /*

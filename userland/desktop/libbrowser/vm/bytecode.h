@@ -157,6 +157,7 @@ enum vm_opcode {
 	VM_OP_ASYNC_ITER_START,	/* R iterator, R sync, R value: the iterator of a for await (sync is true when it is the value's synchronous one) */
 	VM_OP_CHECK_OBJECT,	/* R value: a TypeError unless the value is an object (an iterator's result) */
 	VM_OP_SET_FUNCTION_NAME,	/* R function, R key, I prefix (0 none, 1 get, 2 set): an anonymous function named after its key */
+	VM_OP_AWAIT,		/* R value, R sent, R how: an async function or generator awaits the value; resumed like VM_OP_SUSPEND */
 
 	/* Wasm (raw values). */
 	VM_OP_I32_CONST,	/* R dst, I value */
@@ -212,6 +213,32 @@ struct vm_position {
 };
 
 /*
+ * The inline cache of one property instruction (get_prop, put_prop).
+ *
+ * tag is the instruction's word offset plus one (zero for an unused
+ * entry).  A shape names every property of the objects that have it, so
+ * an object of the cached shape has the property at slot.  For a read,
+ * depth is how far up the prototype chain the property is found: shapes[0]
+ * is the receiver's shape and objects[level - 1] and shapes[level] are the
+ * prototype and its shape at each level, whose last one holds the value; the
+ * objects between name no such property because their shapes are cached.
+ * A write caches only an existing writable data property of the receiver
+ * itself (depth zero).  Shapes are never freed while the heap lives, and a
+ * prototype is only compared with the receiver's current one, so nothing
+ * the cache keeps needs marking.
+ */
+#define VM_INLINE_CACHE_DEPTH_MAX	2U
+
+struct vm_inline_cache {
+	uint32_t tag;
+	uint32_t slot;
+	uint32_t depth;
+	uint32_t reserved;
+	struct vm_shape *shapes[VM_INLINE_CACHE_DEPTH_MAX + 1U];
+	struct vm_object *objects[VM_INLINE_CACHE_DEPTH_MAX];
+};
+
+/*
  * A code unit: one function's instructions and what they refer to.
  *
  * The words, the constants and the handlers are malloc'd copies freed with
@@ -235,6 +262,10 @@ struct vm_code {
 	uint32_t arguments_register;
 	uint32_t length;
 	struct vm_string *name;
+	/* The property instructions' inline caches, made when the code first runs one (a table of cache_mask + 1 entries). */
+	struct vm_inline_cache *caches;
+	uint32_t cache_mask;
+	uint32_t cache_state;
 };
 
 /* The code is strict mode code (this is not replaced; a failed assignment throws). */
@@ -292,6 +323,11 @@ extern const struct vm_cell_type vm_code_type;
 int vm_code_create(struct vm_heap *heap, const struct vm_code *model, struct vm_code **code, uint32_t *bad_offset);
 int vm_code_dump(const struct vm_code *code, struct wb_buffer *out);
 int vm_code_position(const struct vm_code *code, uint32_t offset, uint32_t *line, uint32_t *column);
+struct vm_inline_cache *vm_code_cache(struct vm_code *code, uint32_t offset);
+
+/* Property reads and writes through an instruction's inline cache (access.c). */
+int vm_get_cached(struct vm_realm *realm, struct vm_code *code, uint32_t offset, vm_value base, vm_value key, vm_value *result);
+int vm_set_cached(struct vm_realm *realm, struct vm_code *code, uint32_t offset, vm_value base, vm_value key, vm_value value, int strict);
 
 /* Bytecode functions and environments (function.c). */
 extern const struct vm_cell_type vm_env_type;

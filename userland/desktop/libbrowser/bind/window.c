@@ -321,6 +321,9 @@ bind_window_create(
 	made->next_timer_id = 1;
 	made->ready_state = "loading";
 	wb_vector_init(&made->timers, sizeof(struct bind_timer));
+	wb_vector_init(&made->frame_callbacks, sizeof(struct bind_timer));
+	wb_vector_init(&made->layout_pending, sizeof(struct vm_cell *));
+	wb_vector_init(&made->layout_serving, sizeof(struct vm_cell *));
 	wb_vector_init(&made->mutation_pending, sizeof(struct vm_cell *));
 	wb_vector_init(&made->mutation_notifying, sizeof(struct vm_cell *));
 

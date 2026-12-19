@@ -140,25 +140,25 @@ static HRESULT STDMETHODCALLTYPE store_text(ITextStoreACP *iface, LONG start, LO
 static HRESULT STDMETHODCALLTYPE store_set_text(ITextStoreACP *iface, DWORD flags, LONG start, LONG end, const WCHAR *text, ULONG count, TS_TEXTCHANGE *change);
 static HRESULT STDMETHODCALLTYPE store_formatted(ITextStoreACP *iface, LONG start, LONG end, IDataObject **object);
 static HRESULT STDMETHODCALLTYPE store_embedded(ITextStoreACP *iface, LONG position, REFGUID service, REFIID id, IUnknown **out);
-static HRESULT STDMETHODCALLTYPE store_query_embedded(ITextStoreACP *iface, const GUID *service, const FORMATETC *format, WINBOOL *insertable);
+static HRESULT STDMETHODCALLTYPE store_query_embedded(ITextStoreACP *iface, const GUID *service, const FORMATETC *format, BOOL *insertable);
 static HRESULT STDMETHODCALLTYPE store_insert_embedded(ITextStoreACP *iface, DWORD flags, LONG start, LONG end, IDataObject *object, TS_TEXTCHANGE *change);
 static HRESULT STDMETHODCALLTYPE store_insert(ITextStoreACP *iface, DWORD flags, const WCHAR *text, ULONG count, LONG *start, LONG *end, TS_TEXTCHANGE *change);
 static HRESULT STDMETHODCALLTYPE store_insert_embedded_here(ITextStoreACP *iface, DWORD flags, IDataObject *object, LONG *start, LONG *end, TS_TEXTCHANGE *change);
 static HRESULT STDMETHODCALLTYPE store_attributes(ITextStoreACP *iface, DWORD flags, ULONG count, const TS_ATTRID *filter);
 static HRESULT STDMETHODCALLTYPE store_attributes_at(ITextStoreACP *iface, LONG position, ULONG count, const TS_ATTRID *filter, DWORD flags);
 static HRESULT STDMETHODCALLTYPE store_attributes_changing(ITextStoreACP *iface, LONG position, ULONG count, const TS_ATTRID *filter, DWORD flags);
-static HRESULT STDMETHODCALLTYPE store_attribute_next(ITextStoreACP *iface, LONG start, LONG halt, ULONG count, const TS_ATTRID *filter, DWORD flags, LONG *next, WINBOOL *found, LONG *offset);
+static HRESULT STDMETHODCALLTYPE store_attribute_next(ITextStoreACP *iface, LONG start, LONG halt, ULONG count, const TS_ATTRID *filter, DWORD flags, LONG *next, BOOL *found, LONG *offset);
 static HRESULT STDMETHODCALLTYPE store_attribute_values(ITextStoreACP *iface, ULONG count, TS_ATTRVAL *values, ULONG *fetched);
 static HRESULT STDMETHODCALLTYPE store_end(ITextStoreACP *iface, LONG *end);
 static HRESULT STDMETHODCALLTYPE store_view(ITextStoreACP *iface, TsViewCookie *view);
 static HRESULT STDMETHODCALLTYPE store_at_point(ITextStoreACP *iface, TsViewCookie view, const POINT *point, DWORD flags, LONG *position);
-static HRESULT STDMETHODCALLTYPE store_extent(ITextStoreACP *iface, TsViewCookie view, LONG start, LONG end, RECT *rectangle, WINBOOL *clipped);
+static HRESULT STDMETHODCALLTYPE store_extent(ITextStoreACP *iface, TsViewCookie view, LONG start, LONG end, RECT *rectangle, BOOL *clipped);
 static HRESULT STDMETHODCALLTYPE store_screen(ITextStoreACP *iface, TsViewCookie view, RECT *rectangle);
 static HRESULT STDMETHODCALLTYPE store_window(ITextStoreACP *iface, TsViewCookie view, HWND *handle);
 static HRESULT STDMETHODCALLTYPE sink_query(ITfContextOwnerCompositionSink *iface, REFIID id, void **out);
 static ULONG STDMETHODCALLTYPE sink_add(ITfContextOwnerCompositionSink *iface);
 static ULONG STDMETHODCALLTYPE sink_release(ITfContextOwnerCompositionSink *iface);
-static HRESULT STDMETHODCALLTYPE sink_start(ITfContextOwnerCompositionSink *iface, ITfCompositionView *view, WINBOOL *ok);
+static HRESULT STDMETHODCALLTYPE sink_start(ITfContextOwnerCompositionSink *iface, ITfCompositionView *view, BOOL *ok);
 static HRESULT STDMETHODCALLTYPE sink_update(ITfContextOwnerCompositionSink *iface, ITfCompositionView *view, ITfRange *range);
 static HRESULT STDMETHODCALLTYPE sink_end(ITfContextOwnerCompositionSink *iface, ITfCompositionView *view);
 
@@ -1465,7 +1465,7 @@ store_query_embedded(
 	ITextStoreACP *iface,
 	const GUID *service,
 	const FORMATETC *format,
-	WINBOOL *insertable)
+	BOOL *insertable)
 {
 	(void)iface;
 	(void)service;
@@ -1638,7 +1638,7 @@ store_attribute_next(
 	const TS_ATTRID *filter,
 	DWORD flags,
 	LONG *next,
-	WINBOOL *found,
+	BOOL *found,
 	LONG *offset)
 {
 	(void)iface;
@@ -1743,7 +1743,7 @@ store_extent(
 	LONG start,
 	LONG end,
 	RECT *rectangle,
-	WINBOOL *clipped)
+	BOOL *clipped)
 {
 	struct ime_store *store;
 	POINT corner;
@@ -1872,7 +1872,7 @@ static HRESULT STDMETHODCALLTYPE
 sink_start(
 	ITfContextOwnerCompositionSink *iface,
 	ITfCompositionView *view,
-	WINBOOL *ok)
+	BOOL *ok)
 {
 	struct ime_store *store;
 

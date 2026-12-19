@@ -175,6 +175,13 @@ struct vm_heap {
 #define VM_GENERATOR_SUSPENDED		1U
 #define VM_GENERATOR_RUNNING		2U
 #define VM_GENERATOR_DONE		3U
+#define VM_GENERATOR_AWAITING_RETURN	4U
+
+/* What a suspended run waits for: a yield (the value goes to the caller) or an await (a promise's settlement resumes it). */
+#define VM_SUSPEND_YIELD		0U
+#define VM_SUSPEND_AWAIT		1U
+
+struct vm_async_request;
 
 /* A managed Proxy keeps its target and handler alive until revocation clears both edges. */
 struct vm_proxy {
@@ -214,6 +221,9 @@ struct vm_generator {
 	uint32_t value_register;
 	uint32_t how_register;
 	uint32_t direct_result; /* The suspension already supplied an iterator result, so the caller must preserve its identity. */
+	uint32_t suspend_kind; /* VM_SUSPEND_*: what the last suspend instruction was. */
+	struct vm_async_request *queue_first; /* An async generator's waiting requests, in the order they came. */
+	struct vm_async_request *queue_last;
 };
 
 /*
@@ -239,6 +249,7 @@ struct vm_promise {
 #define VM_JOB_REACTION			0U
 #define VM_JOB_THENABLE			1U
 #define VM_JOB_AWAIT			2U
+#define VM_JOB_ASYNC_GEN_RETURN		3U
 
 /*
  * A job a promise queues, in a cell so the realm's queue holds it like a
@@ -316,7 +327,8 @@ extern const struct vm_cell_type vm_generator_type;
 int vm_generator_continue(struct vm_realm *realm, struct vm_generator *generator, vm_value value, int how);
 
 /* Promises (promise.c). */
-int vm_promise_await(struct vm_realm *realm, vm_value value, struct vm_generator *generator);
+int vm_promise_await(struct vm_realm *realm, vm_value value, struct vm_generator *generator, uint32_t kind);
+int vm_async_generator_return(struct vm_realm *realm, struct vm_generator *generator, vm_value value, int rejected);
 void vm_promise_trace_rejections(struct vm_heap *heap, struct vm_realm *realm);
 
 /* The agent's microtask queue (realm.c): made and released with the heap, marked with its roots, and a realm's list of rejections joins it. */

@@ -547,6 +547,28 @@ enum css_text_transform {
 	CSS_TEXT_TRANSFORM_LOWERCASE
 };
 
+/* The computed keywords of text-overflow retained by each native style. */
+enum css_text_overflow {
+	CSS_TEXT_OVERFLOW_CLIP,
+	CSS_TEXT_OVERFLOW_ELLIPSIS
+};
+
+/* The computed keywords of word-break retained by each native style. */
+enum css_word_break {
+	CSS_WORD_BREAK_NORMAL,
+	CSS_WORD_BREAK_BREAK_ALL,
+	CSS_WORD_BREAK_KEEP_ALL,
+	CSS_WORD_BREAK_BREAK_WORD,
+	CSS_WORD_BREAK_AUTO_PHRASE
+};
+
+/* The computed keywords of overflow-wrap (and its alias word-wrap) retained by each native style. */
+enum css_overflow_wrap {
+	CSS_OVERFLOW_WRAP_NORMAL,
+	CSS_OVERFLOW_WRAP_BREAK_WORD,
+	CSS_OVERFLOW_WRAP_ANYWHERE
+};
+
 /* Lines recorded by text-decoration-line; the four ordinary lines may combine. */
 enum css_decoration_line {
 	CSS_DECORATION_UNDERLINE = 1,
@@ -1148,6 +1170,9 @@ struct css_style {
 	int break_inside;
 	int white_space;
 	int text_transform;
+	int text_overflow;
+	int word_break;
+	int overflow_wrap;
 	int cursor;
 	/* pointer-events: 0 auto (and the SVG values, which hit like it here), 1 none (the box is not the target of the pointer). */
 	int pointer_events;

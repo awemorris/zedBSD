@@ -63,13 +63,6 @@ struct cascade_scope_memo {
 	int result;
 };
 
-/* What the selectors of an engine's sheets look at, which decides what a change of an attribute or a state can restyle. */
-#define CASCADE_FEATURE_HAS		0x1U
-#define CASCADE_FEATURE_SIBLING		0x2U
-#define CASCADE_FEATURE_NTH_OF		0x4U
-#define CASCADE_FEATURE_STRUCTURE	0x8U
-#define CASCADE_FEATURE_UA_STRUCTURE	0x10U
-
 /* How deep a subtree is searched to drop its styles before every kept style is dropped instead. */
 #define CASCADE_DROP_DEPTH		2000U
 
@@ -385,7 +378,6 @@ static size_t cascade_style_home(const struct css_engine *engine, const struct d
 static void cascade_style_drop(struct css_engine *engine, const struct dom_element *element);
 static int cascade_drop_tree(struct css_engine *engine, const struct dom_node *node, unsigned depth, int drop);
 static void cascade_style_retire(struct css_engine *engine, const struct dom_element *element, int drop);
-static void cascade_features_selector(const struct css_selector *selector, unsigned *features);
 static unsigned cascade_features(struct css_engine *engine);
 static struct dom_element *cascade_parent_element(struct dom_element *element);
 static struct dom_element *cascade_selector_parent(const struct css_engine *engine, struct dom_element *element);
@@ -1471,6 +1463,8 @@ cascade_compute(
 		style->caption_side = parent->caption_side;
 		style->white_space = parent->white_space;
 		style->text_transform = parent->text_transform;
+		style->word_break = parent->word_break;
+		style->overflow_wrap = parent->overflow_wrap;
 		style->cursor = parent->cursor;
 		style->pointer_events = parent->pointer_events;
 		style->visibility = parent->visibility;
@@ -1799,6 +1793,9 @@ css_initial_style(
 	style->text_align = CSS_TEXT_ALIGN_START;
 	style->white_space = CSS_WHITE_SPACE_NORMAL;
 	style->text_transform = CSS_TEXT_TRANSFORM_NONE;
+	style->text_overflow = CSS_TEXT_OVERFLOW_CLIP;
+	style->word_break = CSS_WORD_BREAK_NORMAL;
+	style->overflow_wrap = CSS_OVERFLOW_WRAP_NORMAL;
 	style->cursor = CSS_CURSOR_AUTO;
 	style->list_style = CSS_LIST_DISC;
 	style->z_index_auto = 1;
@@ -4767,97 +4764,25 @@ css_engine_invalidate(
 	}
 }
 
-/* Adds to the features what a selector (and the selectors it holds) looks at. */
-static void
-cascade_features_selector(
-	const struct css_selector *selector,
-	unsigned *features)
-{
-	const struct css_compound *compound;
-	const struct css_simple *simple;
-	size_t index;
-	size_t at;
-	size_t argument;
-
-	/* Each compound, with the combinator that joins it to the one before. */
-	for (index = 0; index < selector->count; index++) {
-		compound = &selector->compounds[index];
-		if (compound->combinator == CSS_COMBINATOR_NEXT || compound->combinator == CSS_COMBINATOR_SUBSEQUENT)
-			*features |= CASCADE_FEATURE_SIBLING;
-
-		/* Each simple selector of it. */
-		for (at = 0; at < compound->count; at++) {
-			simple = &compound->simples[at];
-			if (simple->kind == CSS_SIMPLE_PSEUDO_CLASS) {
-				switch (simple->pseudo) {
-				case CSS_PSEUDO_HAS:
-					*features |= CASCADE_FEATURE_HAS;
-					break;
-				case CSS_PSEUDO_NTH_CHILD:
-				case CSS_PSEUDO_NTH_LAST_CHILD:
-				case CSS_PSEUDO_NTH_OF_TYPE:
-				case CSS_PSEUDO_NTH_LAST_OF_TYPE:
-					/* An "of S" counts the siblings that match S, before and after the element. */
-					if (simple->argument_count != 0)
-						*features |= CASCADE_FEATURE_NTH_OF;
-					*features |= CASCADE_FEATURE_STRUCTURE;
-					break;
-				case CSS_PSEUDO_FIRST_CHILD:
-				case CSS_PSEUDO_LAST_CHILD:
-				case CSS_PSEUDO_ONLY_CHILD:
-				case CSS_PSEUDO_FIRST_OF_TYPE:
-				case CSS_PSEUDO_LAST_OF_TYPE:
-				case CSS_PSEUDO_ONLY_OF_TYPE:
-				case CSS_PSEUDO_EMPTY:
-					/* The number of children, and whether there are any, decide it. */
-					*features |= CASCADE_FEATURE_STRUCTURE;
-					break;
-				default:
-					break;
-				}
-			}
-
-			/* The selectors it holds (:is, :not, :has, :nth-child(of S), ::slotted). */
-			for (argument = 0; argument < simple->argument_count; argument++)
-				cascade_features_selector(&simple->arguments[argument], features);
-		}
-	}
-}
-
-/* Tells what the selectors of the engine's sheets (and the @scope roots and limits among them) look at, once for the sheets it has. */
+/* Tells what the selectors of the engine's sheets (and the @scope roots and limits among them) look at: what each sheet found when it was indexed, put together once for the sheets the engine has. */
 static unsigned
 cascade_features(
 	struct css_engine *engine)
 {
 	const struct cascade_sheet *entry;
-	const struct css_rule *rule;
-	const struct css_scope *scope;
 	unsigned features;
 	unsigned part;
 	size_t sheet;
-	size_t index;
-	size_t at;
 
 	/* Found already for these sheets. */
 	if (engine->features_valid)
 		return engine->features;
 
-	/* Every selector of every rule. */
+	/* What each sheet looks at. */
 	features = 0U;
 	for (sheet = 0; sheet < engine->sheets.count; sheet++) {
 		entry = wb_vector_at(&engine->sheets, sheet);
-		part = 0U;
-		for (index = 0; index < entry->sheet->rule_count; index++) {
-			rule = &entry->sheet->rules[index];
-			for (at = 0; at < rule->selector_count; at++)
-				cascade_features_selector(&rule->selectors[at], &part);
-			for (scope = rule->scope; scope != NULL; scope = scope->parent) {
-				for (at = 0; at < scope->root_count; at++)
-					cascade_features_selector(&scope->roots[at], &part);
-				for (at = 0; at < scope->limit_count; at++)
-					cascade_features_selector(&scope->limits[at], &part);
-			}
-		}
+		part = entry->sheet->features;
 
 		/* The user agent's own counting is told apart (it is of the children of a details element only). */
 		if (entry->sheet->origin == CSS_ORIGIN_USER_AGENT && (part & CASCADE_FEATURE_STRUCTURE) != 0U)
@@ -5573,6 +5498,8 @@ cascade_apply(
 		    property == CSS_PROP_TEXT_INDENT ||
 		    property == CSS_PROP_WHITE_SPACE ||
 		    property == CSS_PROP_TEXT_TRANSFORM ||
+		    property == CSS_PROP_WORD_BREAK ||
+		    property == CSS_PROP_OVERFLOW_WRAP ||
 		    property == CSS_PROP_TEXT_SHADOW ||
 		    property == CSS_PROP_TEXT_DECORATION_SKIP_INK ||
 		    property == CSS_PROP_CURSOR ||
@@ -6046,6 +5973,15 @@ cascade_apply(
 	case CSS_PROP_TEXT_TRANSFORM:
 		/* Retain the specified keyword without changing the underlying DOM text. */
 		style->text_transform = value->keyword;
+		break;
+	case CSS_PROP_TEXT_OVERFLOW:
+		style->text_overflow = value->keyword;
+		break;
+	case CSS_PROP_WORD_BREAK:
+		style->word_break = value->keyword;
+		break;
+	case CSS_PROP_OVERFLOW_WRAP:
+		style->overflow_wrap = value->keyword;
 		break;
 	case CSS_PROP_WHITE_SPACE:
 		style->white_space = value->keyword;
@@ -6760,6 +6696,15 @@ cascade_inherit(
 	case CSS_PROP_TEXT_TRANSFORM:
 		/* Explicit inheritance and initial/unset use the same native computed field. */
 		style->text_transform = parent->text_transform;
+		break;
+	case CSS_PROP_TEXT_OVERFLOW:
+		style->text_overflow = parent->text_overflow;
+		break;
+	case CSS_PROP_WORD_BREAK:
+		style->word_break = parent->word_break;
+		break;
+	case CSS_PROP_OVERFLOW_WRAP:
+		style->overflow_wrap = parent->overflow_wrap;
 		break;
 	case CSS_PROP_WHITE_SPACE:
 		style->white_space = parent->white_space;

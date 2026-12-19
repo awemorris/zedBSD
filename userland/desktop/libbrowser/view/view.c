@@ -232,7 +232,8 @@ struct view_prefetch_script {
  *
  * The input: where the pointer is (pointer_inside says it is over the
  * view), the button held down and where (press_button is -1 when none;
- * its release nearby is a click), and whether the caller's program has the
+ * its release nearby is a click), the buttons held down (buttons_down: the
+ * DOM's bit for each), and whether the caller's program has the
  * focus (a new page starts with it).  page_serial counts the pages shown,
  * which with the document's compose_session makes the text input's
  * session (browser_view_text_session).
@@ -307,6 +308,7 @@ struct browser_view {
 	float pointer_y;
 	int pointer_inside;
 	int press_button;
+	unsigned buttons_down;
 	float press_x;
 	float press_y;
 	int has_focus;
@@ -451,6 +453,7 @@ static int view_route_pointer(struct browser_view *view, float x, float y, const
 static void view_gpu_close(struct browser_view *view);
 static int view_framebuffer(struct browser_view *view, const struct browser_target *target, VkFramebuffer *framebuffer);
 static int view_gpu_failed(struct browser_view *view, const char *operation, VkResult result);
+static unsigned view_button_bit(int button);
 static void view_pointer_at(const struct browser_view *view, float x, float y, int button, uint32_t modifiers, struct page_pointer *pointer);
 static unsigned view_bind_modifiers(uint32_t modifiers);
 static void view_changed(struct browser_view *view);
@@ -1468,7 +1471,7 @@ browser_view_set_overscroll(
 	return 0;
 }
 
-/* The pointer moves over the view: its place is kept for the wheel and the buttons. */
+/* The pointer moves over the view: its place is kept for the wheel and the buttons, and the page gets mousemove there. */
 int
 browser_view_pointer_move(
 	struct browser_view *view,
@@ -1476,10 +1479,11 @@ browser_view_pointer_move(
 	float y,
 	uint32_t modifiers)
 {
+	struct page_pointer pointer;
+	int canceled;
+	int routed;
 	int windowed;
 	int error;
-
-	UNUSED_PARAMETER(modifiers);
 
 	/* A view of its own threads: the program's thread only queues the move. */
 	windowed = view_front_window(view);
@@ -1494,9 +1498,27 @@ browser_view_pointer_move(
 	view->pointer_inside = 1;
 
 	/* Over a frame of another agent, the frame's move. */
-	(void)view_route_pointer(view, x, y, "mousemove", 0, modifiers, 0.0f, 0.0f);
+	routed = view_route_pointer(view, x, y, "mousemove", 0, modifiers, 0.0f, 0.0f);
+	if (routed)
+		return 0;
 
-	/* Succeeded: the place is kept. */
+	/* No page, nothing to tell. */
+	if (view->page == NULL)
+		return 0;
+
+	/* The page gets mousemove at the place (the boxes are the page's as it is now). */
+	error = view_update(view);
+	if (error != 0)
+		return error;
+	view_pointer_at(view, x, y, 0, modifiers, &pointer);
+	error = page_mouse_event(view->page, "mousemove", &pointer, &canceled);
+	if (error != 0)
+		return error;
+
+	/* The page as the listeners left it is drawn again. */
+	view_changed(view);
+
+	/* Succeeded: the place is kept and the page told. */
 	return 0;
 }
 
@@ -1565,10 +1587,18 @@ view_pointer_button_run(
 	float distance_x;
 	float distance_y;
 	const char *type;
+	unsigned bit;
 	int clicked;
 	int canceled;
 	int error;
 	int routed;
+
+	/* The buttons held, as the events of this press or release see them. */
+	bit = view_button_bit(button);
+	if (pressed)
+		view->buttons_down |= bit;
+	else
+		view->buttons_down &= ~bit;
 
 	/* Over a frame of another agent, the frame's press or release (a press there sends it the keys too). */
 	if (pressed)
@@ -1672,6 +1702,7 @@ browser_view_pointer_leave(
 	/* Nothing is pressed or pointed at any more. */
 	view->pointer_inside = 0;
 	view->press_button = -1;
+	view->buttons_down = 0U;
 
 	/* Succeeded: the pointer is gone. */
 	return 0;
@@ -3431,6 +3462,22 @@ view_frame_opportunity(
 
 	/* The page counts the chance. */
 	page_frame_presented(view->page);
+}
+
+/* Tells whether an animation frame of the page shown waits for a present (on the script thread). */
+int
+view_animation_waiting(
+	struct browser_view *view)
+{
+	int waits;
+
+	/* No page has no animation frames. */
+	if (view->page == NULL)
+		return 0;
+
+	/* The page's timers know. */
+	waits = bind_frames_waiting(view->page->window);
+	return waits;
 }
 
 /*
@@ -5776,7 +5823,29 @@ view_pointer_at(
 
 	/* The button and the modifiers. */
 	pointer->button = button;
+	pointer->buttons = view->buttons_down;
 	pointer->modifiers = view_bind_modifiers(modifiers);
+}
+
+/* The DOM's bit of a pointer button in the buttons held (main 1, secondary 2, middle 4, back 8, forward 16). */
+static unsigned
+view_button_bit(
+	int button)
+{
+	/* The buttons the DOM numbers. */
+	if (button == BROWSER_BUTTON_PRIMARY)
+		return 1U;
+	if (button == BROWSER_BUTTON_SECONDARY)
+		return 2U;
+	if (button == BROWSER_BUTTON_MIDDLE)
+		return 4U;
+	if (button == BROWSER_BUTTON_BACK)
+		return 8U;
+	if (button == BROWSER_BUTTON_FORWARD)
+		return 16U;
+
+	/* Any other holds no bit. */
+	return 0U;
 }
 
 /* Turns the view's modifier bits into the binding's. */
