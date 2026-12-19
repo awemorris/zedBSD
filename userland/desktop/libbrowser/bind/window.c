@@ -384,6 +384,9 @@ bind_window_detach(
 	window->detached = 1;
 	bind_frames_detach(window);
 
+	/* The message ports that cross agents and are at home here are closed. */
+	bind_port_forget(window);
+
 	/* This context no longer delivers its own queued tasks, nor its requests' callbacks. */
 	if (window->realm->managed)
 		bind_requests_cancel(window);
