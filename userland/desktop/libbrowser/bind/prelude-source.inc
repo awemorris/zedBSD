@@ -6206,9 +6206,9 @@ static const char prelude_source_19[] =
 	"      save() { native.canvasAttributes(this); call(this, OP.save, []); },\n"
 	"      restore() { native.canvasAttributes(this); call(this, OP.restore, []); },\n"
 	"      scale: numeric('scale', 2, function (self, v) { call(self, OP.transform, [v[0], 0, 0, v[1], 0, 0]); }),\n"
-	"      rotate: numeric('rotate', 1, function (self, v) { var c = Math.cos(v[0]), s = Math.sin(v[0]); call(self, OP.transform, [c, s, -s, c, 0, 0]); }),\n"
-	"      translate: numeric('translate', 2, function (self, v) { call(self, OP.transform, [1, 0, 0, 1, v[0], v[1]]); }),\n";
+	"      rotate: numeric('rotate', 1, function (self, v) { var c = Math.cos(v[0]), s = Math.sin(v[0]); call(self, OP.transform, [c, s, -s, c, 0, 0]); }),\n";
 static const char prelude_source_20[] =
+	"      translate: numeric('translate', 2, function (self, v) { call(self, OP.transform, [1, 0, 0, 1, v[0], v[1]]); }),\n"
 	"      transform: numeric('transform', 6, function (self, v) { call(self, OP.transform, v); }),\n"
 	"      setTransform() {\n"
 	"        var n = arguments.length, list;\n"
@@ -6478,8 +6478,7 @@ static const char prelude_source_20[] =
 	"      get desiredSize() { return desiredSize(this); }\n"
 	"      enqueue(chunk) {\n"
 	"        var s = this._stream, request, size = 1;\n"
-	"        if (this._closeRequested || s._state !== 'readable') throw new TypeError('Failed to execute \\'enqueue\\' on \\'ReadableStreamDefaultController\\': Cannot enqueue a chunk into a closed or closing stream');\n";
-static const char prelude_source_19[] =
+	"        if (this._closeRequested || s._state !== 'readable') throw new TypeError('Failed to execute \\'enqueue\\' on \\'ReadableStreamDefaultController\\': Cannot enqueue a chunk into a closed or closing stream');\n"
 	"        if (s._reader && s._reader._requests.length > 0) {\n"
 	"          request = s._reader._requests.shift();\n"
 	"          request.resolve({ value: chunk, done: false });\n"
@@ -6495,7 +6494,8 @@ static const char prelude_source_19[] =
 	"      }\n"
 	"      close() {\n"
 	"        var s = this._stream;\n"
-	"        if (this._closeRequested || s._state !== 'readable') throw new TypeError('Failed to execute \\'close\\' on \\'ReadableStreamDefaultController\\': The stream is not in a state that permits close');\n"
+	"        if (this._closeRequested || s._state !== 'readable') throw new TypeError('Failed to execute \\'close\\' on \\'ReadableStreamDefaultController\\': The stream is not in a state that permits close');\n";
+static const char prelude_source_21[] =
 	"        this._closeRequested = true;\n"
 	"        if (this._queue.length === 0) rsClose(s);\n"
 	"      }\n"
@@ -6565,8 +6565,7 @@ static const char prelude_source_19[] =
 	"    class ReadableStream {\n"
 	"      constructor(underlyingSource, strategy) {\n"
 	"        var source = underlyingSource === undefined || underlyingSource === null ? {} : underlyingSource, c, start, hwm = 1, size;\n"
-	"        if (typeof source !== 'object' && typeof source !== 'function') throw new TypeError(\"Failed to construct 'ReadableStream': The underlying source is not an object\");\n";
-static const char prelude_source_21[] =
+	"        if (typeof source !== 'object' && typeof source !== 'function') throw new TypeError(\"Failed to construct 'ReadableStream': The underlying source is not an object\");\n"
 	"        if (source.type !== undefined) throw new RangeError(\"Failed to construct 'ReadableStream': Invalid type is specified\");\n"
 	"        if (strategy !== undefined && strategy !== null) {\n"
 	"          if (strategy.highWaterMark !== undefined) hwm = Number(strategy.highWaterMark);\n"
@@ -6779,8 +6778,7 @@ static const char prelude_source_21[] =
 	"    mediaAccessor(P, 'networkState', function () { return mediaState(this)[1]; });\n"
 	"    mediaAccessor(P, 'readyState', function () { return mediaState(this)[2]; });\n"
 	"    mediaAccessor(P, 'seeking', function () { return mediaState(this)[5] !== 0; });\n"
-	"    mediaAccessor(P, 'paused', function () { return mediaState(this)[3] !== 0; });\n";
-static const char prelude_source_20[] =
+	"    mediaAccessor(P, 'paused', function () { return mediaState(this)[3] !== 0; });\n"
 	"    mediaAccessor(P, 'ended', function () { return mediaState(this)[4] !== 0; });\n"
 	"    mediaAccessor(P, 'duration', function () { return mediaState(this)[7]; });\n"
 	"    mediaAccessor(P, 'currentTime',\n"
@@ -6793,7 +6791,8 @@ static const char prelude_source_20[] =
 	"      function () { return mediaState(this)[9]; },\n"
 	"      function (value) { native.mediaCall(this, MEDIA_DEFAULT_RATE, mediaDouble(value, 'HTMLMediaElement', 'defaultPlaybackRate')); });\n"
 	"    mediaAccessor(P, 'preservesPitch',\n"
-	"      function () { return mediaState(this)[12] !== 0; },\n"
+	"      function () { return mediaState(this)[12] !== 0; },\n";
+static const char prelude_source_22[] =
 	"      function (value) { native.mediaCall(this, MEDIA_PRESERVES_PITCH, value ? 1 : 0); });\n"
 	"    mediaAccessor(P, 'volume',\n"
 	"      function () { return mediaState(this)[10]; },\n"
@@ -6859,8 +6858,7 @@ static const char prelude_source_20[] =
 	"    });\n"
 	"    mediaAccessor(V, 'poster', function () { return mediaResolve(this, 'poster'); }, function (value) { this.setAttribute('poster', String(value)); });\n"
 	"    mediaReflectBool(V, 'playsInline', 'playsinline');\n"
-	"  })();\n";
-static const char prelude_source_22[] =
+	"  })();\n"
 	"  // ---- MediaCapabilities (decodingInfo): the answer is the browser's type check (mediaDecoding) for each configuration given.\n"
 	"  function mediaCapUnsigned(value, bits) {\n"
 	"    var n = Number(value);\n"
@@ -7092,8 +7090,7 @@ static const char prelude_source_22[] =
 	"      if (this._inSegment) throw mseDOM(\"Failed to set the 'mode' property on 'SourceBuffer': The mode may not be changed while the parser is within a media segment.\", 'InvalidStateError');\n"
 	"      if (mode === 'sequence') throw mseDOM(\"Failed to set the 'mode' property on 'SourceBuffer': The 'sequence' mode is not supported.\", 'NotSupportedError');\n"
 	"    }\n"
-	"    get updating() { return this._updating; }\n";
-static const char prelude_source_21[] =
+	"    get updating() { return this._updating; }\n"
 	"    get buffered() {\n"
 	"      if (this._id === 0) throw mseDOM(\"Failed to read the 'buffered' property from 'SourceBuffer': This SourceBuffer has been removed from the parent media source.\", 'InvalidStateError');\n"
 	"      return new TimeRanges(mediaRangesToken, native.mseBuffered(this._parent._id, this._id));\n"
@@ -7104,7 +7101,8 @@ static const char prelude_source_21[] =
 	"      if (!isFinite(offset)) throw new TypeError(\"Failed to set the 'timestampOffset' property on 'SourceBuffer': The provided double value is non-finite.\");\n"
 	"      if (this._id === 0 || this._updating) throw mseDOM(\"Failed to set the 'timestampOffset' property on 'SourceBuffer': This SourceBuffer is still processing an 'appendBuffer' or 'remove' operation, or has been removed.\", 'InvalidStateError');\n"
 	"      if (ms._state === 'ended') {\n"
-	"        ms._state = 'open';\n"
+	"        ms._state = 'open';\n";
+static const char prelude_source_23[] =
 	"        mseFire(ms, 'sourceopen');\n"
 	"        native.mseEnd(ms._id, -1);\n"
 	"      }\n"
@@ -7170,8 +7168,7 @@ static const char prelude_source_21[] =
 	"        });\n"
 	"        mseEndSteps(ms, 2);\n"
 	"        return;\n"
-	"      }\n";
-static const char prelude_source_23[] =
+	"      }\n"
 	"      this._inSegment = (flags & MSE_APPEND_IN_SEGMENT) !== 0;\n"
 	"      if ((flags & MSE_APPEND_FIRST_INIT) !== 0) mseListAdd(ms._active, this);\n"
 	"      for (i = 0; i < held.length; i++) mediaPost(held[i]);\n"
@@ -7376,8 +7373,7 @@ static const char prelude_source_23[] =
 	"      buffers[i]._operation.cancelled = true;\n"
 	"      buffers[i]._updating = false;\n"
 	"      buffers[i]._removing = false;\n"
-	"      buffers[i]._id = 0;\n";
-static const char prelude_source_22[] =
+	"      buffers[i]._id = 0;\n"
 	"      buffers[i]._parent = null;\n"
 	"    }\n"
 	"    if (ms._active._items.length > 0) {\n"
@@ -7397,7 +7393,8 @@ static const char prelude_source_22[] =
 	"  // without any has neither navigator.credentials nor the interfaces.  The request and the answer travel as records of\n"
 	"  // items (a tag byte, four bytes of length, the bytes): see bind/webauthn.c for the tags.\n"
 	"  var waSetTimeout = g.setTimeout, waClearTimeout = g.clearTimeout;\n"
-	"  var WA_KEY = {};\n"
+	"  var WA_KEY = {};\n";
+static const char prelude_source_24[] =
 	"  var waCurrent = null;\n"
 	"  var waContainer = null;\n"
 	"  var waTransportBits = { usb: 1, nfc: 2, ble: 4, hybrid: 8, internal: 16 };\n"
@@ -7476,8 +7473,7 @@ static const char prelude_source_22[] =
 	"\n"
 	"  // The records.\n"
 	"  function waItem(out, tag, bytes) {\n"
-	"    var n = bytes.length, i;\n";
-static const char prelude_source_24[] =
+	"    var n = bytes.length, i;\n"
 	"    out.push(tag, (n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255);\n"
 	"    for (i = 0; i < n; i++) out.push(bytes[i]);\n"
 	"  }\n"
@@ -7697,8 +7693,7 @@ static const char prelude_source_24[] =
 	"        response = { authenticatorData: waBase64url(new Uint8Array(r.authenticatorData)), clientDataJSON: waBase64url(new Uint8Array(r.clientDataJSON)),\n"
 	"          signature: waBase64url(new Uint8Array(r.signature)) };\n"
 	"        if (r.userHandle !== null) response.userHandle = waBase64url(new Uint8Array(r.userHandle));\n"
-	"      }\n";
-static const char prelude_source_23[] =
+	"      }\n"
 	"      json = {};\n"
 	"      if (this.authenticatorAttachment !== null) json.authenticatorAttachment = this.authenticatorAttachment;\n"
 	"      json.clientExtensionResults = this.getClientExtensionResults();\n"
@@ -7712,7 +7707,8 @@ static const char prelude_source_23[] =
 	"    static isConditionalMediationAvailable() { return Promise.resolve(false); }\n"
 	"    static getClientCapabilities() {\n"
 	"      return Promise.resolve({ conditionalCreate: false, conditionalGet: false, hybridTransport: false, passkeyPlatformAuthenticator: false,\n"
-	"        userVerifyingPlatformAuthenticator: false, relatedOrigins: false, signalAllAcceptedCredentials: false, signalCurrentUserDetails: false,\n"
+	"        userVerifyingPlatformAuthenticator: false, relatedOrigins: false, signalAllAcceptedCredentials: false, signalCurrentUserDetails: false,\n";
+static const char prelude_source_25[] =
 	"        signalUnknownCredential: false, 'extension:appid': true, 'extension:credProps': true });\n"
 	"    }\n"
 	"    static parseCreationOptionsFromJSON(json) {\n"
@@ -7783,8 +7779,7 @@ static const char prelude_source_23[] =
 	"        finished = true;\n"
 	"        if (request.timer !== null) waClearTimeout(request.timer);\n"
 	"        if (signal && request.onabort) signal.removeEventListener('abort', request.onabort);\n"
-	"        if (waCurrent === request) waCurrent = null;\n";
-static const char prelude_source_25[] =
+	"        if (waCurrent === request) waCurrent = null;\n"
 	"        native.webauthnCancel(request.id);\n"
 	"        reject(error);\n"
 	"      }\n"
