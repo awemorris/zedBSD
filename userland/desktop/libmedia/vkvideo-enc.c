@@ -20,7 +20,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _MSC_VER
+#include <io.h>
+#else
 #include <unistd.h>
+#endif
 #include <vulkan/vulkan.h>
 #ifdef __ZEDBSD__
 #include <vulkan/vulkan_video.h>

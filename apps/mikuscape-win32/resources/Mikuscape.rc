@@ -15,6 +15,11 @@
 
 #include <winver.h>
 
+/* The version's numbers come from the command line (the Makefile's build) or from a header (CMake's). */
+#ifndef MIKUSCAPE_VERSION_TEXT
+#include "mikuscape-version.h"
+#endif
+
 1 24 "Mikuscape.manifest"
 
 1 ICON "Mikuscape.ico"
