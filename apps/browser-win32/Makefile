@@ -41,7 +41,7 @@ endif
 
 BROWSER_WIN32_OBJ := $(BROWSER_WIN32_BUILD)/obj
 # The directory of the zip's contents (what a user runs).
-BROWSER_WIN32_DIST := $(BROWSER_WIN32_BUILD)/OmniGrammaton
+BROWSER_WIN32_DIST := $(BROWSER_WIN32_BUILD)/Mikuscape
 # Where the fetched tarballs are kept (fetch).
 BROWSER_WIN32_SOURCES ?= $(BROWSER_WIN32_BUILD)/sources
 
@@ -162,20 +162,20 @@ BROWSER_UI_SOURCES := $(filter-out $(KEILAND_BROWSER_DIR)/main-posix.c,$(KEILAND
 	apps/browser-win32/protect.c
 BROWSER_UI_OBJECTS := $(patsubst %.c,$(BROWSER_WIN32_OBJ)/%.o,$(BROWSER_UI_SOURCES))
 WIN32_SOURCES_browser-ui := $(BROWSER_UI_SOURCES)
-$(BROWSER_UI_OBJECTS): WIN32_CFLAGS += -I$(KEILAND_BROWSER_DIR) -DSHELL_APPLICATION_ID=\"OmniGrammaton\"
+$(BROWSER_UI_OBJECTS): WIN32_CFLAGS += -I$(KEILAND_BROWSER_DIR) -DSHELL_APPLICATION_ID=\"Mikuscape\"
 
 include apps/browser-win32/version.mk
-OMNIGRAMMATON_SOURCES := apps/browser-win32/main.c apps/browser-win32/single.c
-OMNIGRAMMATON_OBJECTS := $(patsubst %.c,$(BROWSER_WIN32_OBJ)/%.o,$(OMNIGRAMMATON_SOURCES)) \
-	$(BROWSER_WIN32_OBJ)/apps/browser-win32/resources/OmniGrammaton.res.o
-OMNIGRAMMATON_PROGRAM := $(BROWSER_WIN32_BUILD)/OmniGrammaton.exe
+MIKUSCAPE_SOURCES := apps/browser-win32/main.c apps/browser-win32/single.c
+MIKUSCAPE_OBJECTS := $(patsubst %.c,$(BROWSER_WIN32_OBJ)/%.o,$(MIKUSCAPE_SOURCES)) \
+	$(BROWSER_WIN32_OBJ)/apps/browser-win32/resources/Mikuscape.res.o
+MIKUSCAPE_PROGRAM := $(BROWSER_WIN32_BUILD)/Mikuscape.exe
 
-OMNIGRAMMATON_FULL := $(BROWSER_WIN32_OBJ)/OmniGrammaton-full.exe
-OMNIGRAMMATON_DEBUG := $(BROWSER_WIN32_BUILD)/OmniGrammaton.dbg
+MIKUSCAPE_FULL := $(BROWSER_WIN32_OBJ)/Mikuscape-full.exe
+MIKUSCAPE_DEBUG := $(BROWSER_WIN32_BUILD)/Mikuscape.dbg
 WIN32_OBJCOPY ?= $(WIN32_TOOL_PREFIX)objcopy
-OMNIGRAMMATON_VERSION_WORDS := $(subst ., ,$(OMNIGRAMMATON_VERSION))
+MIKUSCAPE_VERSION_WORDS := $(subst ., ,$(MIKUSCAPE_VERSION))
 WIN32_WINDRES ?= $(WIN32_TOOL_PREFIX)windres
-OMNIGRAMMATON_SHARE := \
+MIKUSCAPE_SHARE := \
 	fonts/keiland.ttf=userland/desktop/fonts/mahora/Mahora-Regular.ttf \
 	fonts/keiland-bold.ttf=userland/desktop/fonts/mahora/Mahora-Bold.ttf \
 	fonts/keiland-mono.ttf=userland/desktop/fonts/mahora/Mahora-Mono.ttf \
@@ -184,10 +184,10 @@ OMNIGRAMMATON_SHARE := \
 	browser/start.html=$(KEILAND_BROWSER_DIR)/data/start.html \
 	browser/about.html=$(KEILAND_BROWSER_DIR)/data/about.html \
 	browser/text.html=$(KEILAND_BROWSER_DIR)/data/text.html
-OMNIGRAMMATON_SHARE_COPIES := $(foreach pair,$(OMNIGRAMMATON_SHARE),$(BROWSER_WIN32_DIST)/share/$(word 1,$(subst =, ,$(pair))))
+MIKUSCAPE_SHARE_COPIES := $(foreach pair,$(MIKUSCAPE_SHARE),$(BROWSER_WIN32_DIST)/share/$(word 1,$(subst =, ,$(pair))))
 
 HOST_CC ?= cc
-OMNIGRAMMATON_ICON := $(BROWSER_WIN32_OBJ)/OmniGrammaton.ico
+MIKUSCAPE_ICON := $(BROWSER_WIN32_OBJ)/Mikuscape.ico
 MAKE_ICO := $(BROWSER_WIN32_OBJ)/host/make-ico
 MAKE_ICO_SOURCES = apps/browser-win32/tools/make-ico.c apps/browser-win32/tools/ico.c \
 	userland/desktop/wayland/icons.c userland/desktop/picture/png-write.c $(LIBZ_COMPAT_SOURCES)
@@ -203,7 +203,7 @@ CA_CERTIFICATES_FILE := $(BROWSER_WIN32_SOURCES)/$(CA_CERTIFICATES_ARCHIVE)
 
 WIN32_TOOLCHAIN_ROOT := $(abspath $(dir $(shell command -v $(WIN32_CC) 2>/dev/null || echo $(WIN32_CC)))..)
 WIN32_MINGW_LICENSES := $(WIN32_TOOLCHAIN_ROOT)/$(WIN32_TRIPLE)/share/mingw32
-OMNIGRAMMATON_LICENSES = \
+MIKUSCAPE_LICENSES = \
 	README.txt=apps/browser-win32/resources/licenses-README.txt \
 	zedBSD-LICENSE.txt=LICENSE \
 	Mahora-LICENSE.txt=userland/desktop/fonts/mahora/LICENSE.txt \
@@ -212,9 +212,9 @@ OMNIGRAMMATON_LICENSES = \
 	WHATWG-entities.txt=userland/base/licenses/browser/WHATWG-entities \
 	Unicode-License-V3.txt=userland/base/licenses/browser/Unicode-License-V3 \
 	ca-certificates-MPL-2.0.txt=userland/base/ca-certificates/MPL-2.0.txt
-OMNIGRAMMATON_LICENSE_COPIES := $(foreach pair,$(OMNIGRAMMATON_LICENSES),$(BROWSER_WIN32_DIST)/share/licenses/$(word 1,$(subst =, ,$(pair))))
+MIKUSCAPE_LICENSE_COPIES := $(foreach pair,$(MIKUSCAPE_LICENSES),$(BROWSER_WIN32_DIST)/share/licenses/$(word 1,$(subst =, ,$(pair))))
 
-OMNIGRAMMATON_ZIP := $(BROWSER_WIN32_BUILD)/OmniGrammaton-$(OMNIGRAMMATON_VERSION)-$(WIN32_NAME).zip
+MIKUSCAPE_ZIP := $(BROWSER_WIN32_BUILD)/Mikuscape-$(MIKUSCAPE_VERSION)-$(WIN32_NAME).zip
 
 WIN32_SOURCES_browser := $(LIBBROWSER_CORE_SOURCES) \
 	$(filter-out $(LIBBROWSER_CORE_SOURCES),$(filter userland/desktop/libbrowser/%,$(BROWSER_WIN32_LAYER_SOURCES)))
@@ -275,11 +275,11 @@ WIN32_VULKAN_LIBRARY := $(BROWSER_WIN32_OBJ)/libvulkan-1.a
 
 .PHONY: zip icon program dist keiland-objects all layers libbrowser-core libbrowser-script script-core libraries vulkan headers tls fetch flags clean test-program
 all: layers libbrowser-core libraries vulkan $(BROWSER_WIN32_OBJ)/toolchain.txt program dist
-program: $(OMNIGRAMMATON_PROGRAM) $(OMNIGRAMMATON_DEBUG)
-dist: $(BROWSER_WIN32_DIST)/OmniGrammaton.exe $(OMNIGRAMMATON_SHARE_COPIES) $(OMNIGRAMMATON_LICENSE_COPIES) \
+program: $(MIKUSCAPE_PROGRAM) $(MIKUSCAPE_DEBUG)
+dist: $(BROWSER_WIN32_DIST)/Mikuscape.exe $(MIKUSCAPE_SHARE_COPIES) $(MIKUSCAPE_LICENSE_COPIES) \
 	$(BROWSER_WIN32_DIST)/share/certs/ca-certificates.pem
-zip: $(OMNIGRAMMATON_ZIP)
-icon: $(OMNIGRAMMATON_ICON)
+zip: $(MIKUSCAPE_ZIP)
+icon: $(MIKUSCAPE_ICON)
 
 layers: $(BROWSER_WIN32_LAYER_OBJECTS)
 libbrowser-core: $(LIBBROWSER_CORE_OBJECTS)
@@ -301,7 +301,7 @@ $(BROWSER_WIN32_OBJ)/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(WIN32_CC) $(WIN32_CFLAGS) -c $< -o $@
 
-$(LIBBROWSER_CORE_OBJECTS) $(BROWSER_UI_OBJECTS) $(OMNIGRAMMATON_OBJECTS): | $(WIN32_COMPAT_HEADER_COPIES) $(WIN32_VULKAN_HEADERS)
+$(LIBBROWSER_CORE_OBJECTS) $(BROWSER_UI_OBJECTS) $(MIKUSCAPE_OBJECTS): | $(WIN32_COMPAT_HEADER_COPIES) $(WIN32_VULKAN_HEADERS)
 $(LIBMEDIA_CORE_OBJECTS): | $(WIN32_VULKAN_HEADERS) $(WIN32_MEDIA_HEADER_COPIES)
 # Windows has no <sys/ioctl.h>, so the uapi headers use their own ioctl macros.
 $(LIBMEDIA_CORE_OBJECTS): WIN32_CFLAGS += -DKERN_UAPI_NATIVE
@@ -352,30 +352,30 @@ $(eval $(call WIN32_PROGRAM,$(BROWSER_WIN32_TESTS)/$(TEST_PROGRAM).exe,$(TEST_PR
 $(TEST_PROGRAM_OBJECTS): | $(WIN32_COMPAT_HEADER_COPIES) $(WIN32_VULKAN_HEADERS)
 endif
 
-# OmniGrammaton.exe (wWinMain: -municode).
-$(eval $(call WIN32_PROGRAM,$(OMNIGRAMMATON_FULL),$(OMNIGRAMMATON_OBJECTS),-mwindows -municode))
+# Mikuscape.exe (wWinMain: -municode).
+$(eval $(call WIN32_PROGRAM,$(MIKUSCAPE_FULL),$(MIKUSCAPE_OBJECTS),-mwindows -municode))
 
 # The split: the debug information to its own file, the .exe without it and with the link to that file
 # (the symbol table stays, so a stack still has names without the .dbg).
-$(OMNIGRAMMATON_PROGRAM): $(OMNIGRAMMATON_FULL)
+$(MIKUSCAPE_PROGRAM): $(MIKUSCAPE_FULL)
 	@mkdir -p $(dir $@)
-	$(WIN32_OBJCOPY) --only-keep-debug $< $(OMNIGRAMMATON_DEBUG)
-	$(WIN32_OBJCOPY) --strip-debug --add-gnu-debuglink=$(OMNIGRAMMATON_DEBUG) $< $@.new
+	$(WIN32_OBJCOPY) --only-keep-debug $< $(MIKUSCAPE_DEBUG)
+	$(WIN32_OBJCOPY) --strip-debug --add-gnu-debuglink=$(MIKUSCAPE_DEBUG) $< $@.new
 	mv -f $@.new $@
-$(OMNIGRAMMATON_DEBUG): $(OMNIGRAMMATON_PROGRAM) ;
+$(MIKUSCAPE_DEBUG): $(MIKUSCAPE_PROGRAM) ;
 
 # The resources, compiled with the version's numbers and the icon.
-$(BROWSER_WIN32_OBJ)/apps/browser-win32/resources/OmniGrammaton.res.o: apps/browser-win32/resources/OmniGrammaton.rc \
-	apps/browser-win32/resources/OmniGrammaton.manifest apps/browser-win32/version.mk $(OMNIGRAMMATON_ICON)
+$(BROWSER_WIN32_OBJ)/apps/browser-win32/resources/Mikuscape.res.o: apps/browser-win32/resources/Mikuscape.rc \
+	apps/browser-win32/resources/Mikuscape.manifest apps/browser-win32/version.mk $(MIKUSCAPE_ICON)
 	@mkdir -p $(dir $@)
 	$(WIN32_WINDRES) -I apps/browser-win32/resources -I $(BROWSER_WIN32_OBJ) \
-		-DOMNIGRAMMATON_VERSION_MAJOR=$(word 1,$(OMNIGRAMMATON_VERSION_WORDS)) \
-		-DOMNIGRAMMATON_VERSION_MINOR=$(word 2,$(OMNIGRAMMATON_VERSION_WORDS)) \
-		-DOMNIGRAMMATON_VERSION_PATCH=$(word 3,$(OMNIGRAMMATON_VERSION_WORDS)) \
-		'-DOMNIGRAMMATON_VERSION_TEXT=\"$(OMNIGRAMMATON_VERSION)\"' -i $< -o $@
+		-DMIKUSCAPE_VERSION_MAJOR=$(word 1,$(MIKUSCAPE_VERSION_WORDS)) \
+		-DMIKUSCAPE_VERSION_MINOR=$(word 2,$(MIKUSCAPE_VERSION_WORDS)) \
+		-DMIKUSCAPE_VERSION_PATCH=$(word 3,$(MIKUSCAPE_VERSION_WORDS)) \
+		'-DMIKUSCAPE_VERSION_TEXT=\"$(MIKUSCAPE_VERSION)\"' -i $< -o $@
 
 # The directory a user runs the program from.
-$(BROWSER_WIN32_DIST)/OmniGrammaton.exe: $(OMNIGRAMMATON_PROGRAM)
+$(BROWSER_WIN32_DIST)/Mikuscape.exe: $(MIKUSCAPE_PROGRAM)
 	@mkdir -p $(dir $@)
 	cp $< $@
 define WIN32_SHARE_COPY
@@ -383,13 +383,13 @@ $(BROWSER_WIN32_DIST)/share/$(word 1,$(subst =, ,$(1))): $(word 2,$(subst =, ,$(
 	@mkdir -p $$(dir $$@)
 	cp $$< $$@
 endef
-$(foreach pair,$(OMNIGRAMMATON_SHARE),$(eval $(call WIN32_SHARE_COPY,$(pair))))
+$(foreach pair,$(MIKUSCAPE_SHARE),$(eval $(call WIN32_SHARE_COPY,$(pair))))
 define WIN32_LICENSE_COPY
 $(BROWSER_WIN32_DIST)/share/licenses/$(word 1,$(subst =, ,$(1))): $(word 2,$(subst =, ,$(1)))
 	@mkdir -p $$(dir $$@)
 	cp $$< $$@
 endef
-$(foreach pair,$(OMNIGRAMMATON_LICENSES),$(eval $(call WIN32_LICENSE_COPY,$(pair))))
+$(foreach pair,$(MIKUSCAPE_LICENSES),$(eval $(call WIN32_LICENSE_COPY,$(pair))))
 $(BROWSER_WIN32_DIST)/share/certs/ca-certificates.pem: $(CA_CERTIFICATES_FILE)
 	@mkdir -p $(dir $@)
 	cp $< $@
@@ -407,13 +407,13 @@ $(MAKE_ICO): $(MAKE_ICO_SOURCES) | $(WIN32_COMPAT_HEADER_COPIES)
 	@mkdir -p $(dir $@)
 	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -I. -I$(BROWSER_WIN32_OBJ)/include -Iuserland/base/libz-compat \
 		-o $@ $(MAKE_ICO_SOURCES) -lm
-$(OMNIGRAMMATON_ICON): $(MAKE_ICO)
+$(MIKUSCAPE_ICON): $(MAKE_ICO)
 	@mkdir -p $(dir $@)
 	$(MAKE_ICO) $@.new
 	mv -f $@.new $@
 
 # The zip of the directory (made afresh whenever a file of it is newer).
-$(OMNIGRAMMATON_ZIP): dist apps/browser-win32/tools/make-zip.py
+$(MIKUSCAPE_ZIP): dist apps/browser-win32/tools/make-zip.py
 	python3 -I apps/browser-win32/tools/make-zip.py $(BROWSER_WIN32_DIST) $@
 
 # script-core.exe: the script core's library alone, with the system's libraries, no thread library (the
@@ -480,6 +480,6 @@ clean:
 FORCE:
 
 -include $(BROWSER_WIN32_LAYER_OBJECTS:.o=.d) $(LIBBROWSER_CORE_OBJECTS:.o=.d) $(LIBMEDIA_CORE_OBJECTS:.o=.d) \
-	$(LIBKEILAND_WIN32_OBJECTS:.o=.d) $(BROWSER_UI_OBJECTS:.o=.d) $(OMNIGRAMMATON_OBJECTS:.o=.d) \
+	$(LIBKEILAND_WIN32_OBJECTS:.o=.d) $(BROWSER_UI_OBJECTS:.o=.d) $(MIKUSCAPE_OBJECTS:.o=.d) \
 	$(WIN32_COMPAT_OBJECTS:.o=.d) $(WIN32_TLS_OBJECTS:.o=.d) \
 	$(TEST_PROGRAM_OBJECTS:.o=.d) $(SCRIPT_CORE_OBJECTS:.o=.d)
