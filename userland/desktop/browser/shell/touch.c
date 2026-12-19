@@ -6,11 +6,12 @@
  */
 
 /*
- * The touch screen of the browser's window (ws081-p006): the fingers
- * scroll the page with libkeiland's gestures and scroller, stretch it past
- * its ends, and play the pointer's buttons for taps and long presses
- * (touch.h).  The lines starting with "ZBROWSER TOUCH" (on standard
- * output, as the shell's own) are what the tests read.
+ * The touch screen of the browser's window (ws081-p006): the fingers are
+ * the page's touch pointers and scroll the page with libkeiland's
+ * gestures and scroller (whichever the page's touch-action leaves to
+ * them), stretch it past its ends, and tell the page of taps and long
+ * presses (touch.h).  The lines starting with "ZBROWSER TOUCH" (on
+ * standard output, as the shell's own) are what the tests read.
  */
 
 #include "shell/touch.h"
@@ -39,8 +40,17 @@ static void touch_bounds(struct shell_touch *touch);
 static void touch_press(struct shell_touch *touch, uint64_t now);
 static void touch_place(struct shell_touch *touch, double y);
 static void touch_gestures(struct shell_touch *touch, uint64_t now);
-static void touch_pointer(struct shell_touch *touch, unsigned kind, int button, double x, double y);
-static void touch_click(struct shell_touch *touch, int button, double x, double y);
+static struct shell_touch_finger *touch_finger_find(struct shell_touch *touch, int32_t id);
+static struct shell_touch_finger *touch_finger_add(struct shell_touch *touch, int32_t id);
+static void touch_page(struct shell_touch *touch, unsigned kind, uint32_t contact, int button, double x, double y);
+static void touch_tap(struct shell_touch *touch, int button, double x, double y);
+static void touch_begin(struct shell_touch *touch, uint64_t now);
+static void touch_judge(struct shell_touch *touch, uint64_t now);
+static void touch_to_scroll(struct shell_touch *touch, uint64_t now, unsigned actions);
+static void touch_to_page(struct shell_touch *touch, uint64_t now, unsigned actions);
+static unsigned touch_direction(double dx, double dy);
+static uint32_t touch_first_contact(const struct shell_touch *touch);
+static void touch_cancel_fingers(struct shell_touch *touch);
 
 /*
  * Makes the gestures and the scroller.
@@ -163,12 +173,15 @@ shell_touch_event(
 	struct shell_touch *touch,
 	const struct shell_touch_event *event)
 {
+	struct shell_touch_finger *finger;
 	uint64_t time;
+	int first;
 	int error;
 
 	/* Nothing without the gestures. */
 	if (touch->gesture == NULL)
 		return;
+	first = 0;
 
 	/* The event's time. */
 	time = touch_time(event);
@@ -177,7 +190,8 @@ shell_touch_event(
 	switch (event->type) {
 	case SHELL_TOUCH_DOWN:
 		/* The first finger presses the scroller (catching a glide), and its place is a long press's. */
-		if (touch->followed == 0U) {
+		first = (touch->followed == 0U);
+		if (first) {
 			touch->held = 0;
 			touch->press_x = event->x;
 			touch->press_y = event->y;
@@ -188,9 +202,35 @@ shell_touch_event(
 		error = kl_gesture_down(touch->gesture, event->id, time, event->arrival, event->x, event->y);
 		if (error == 0)
 			touch->followed++;
+
+		/* A first finger starts a touch: nobody has decided who scrolls yet. */
+		if (error == 0 && first) {
+			touch->owner = SHELL_TOUCH_OWNER_UNDECIDED;
+			touch->page_uses = touch->uses;
+			touch->down_us = event->arrival;
+			touch->last_contact = 0U;
+		}
+
+		/* The page has the finger (unless the scroller has the touch). */
+		if (error == 0 && touch->owner != SHELL_TOUCH_OWNER_SCROLL) {
+			finger = touch_finger_add(touch, event->id);
+			if (finger != NULL) {
+				finger->x = event->x;
+				finger->y = event->y;
+				touch_page(touch, SHELL_TOUCH_PAGE_DOWN, finger->contact, 0, event->x, event->y);
+			}
+		}
 		break;
 	case SHELL_TOUCH_MOTION:
 		(void)kl_gesture_motion(touch->gesture, event->id, time, event->arrival, event->x, event->y);
+
+		/* The page's finger moves. */
+		finger = touch_finger_find(touch, event->id);
+		if (finger != NULL) {
+			finger->x = event->x;
+			finger->y = event->y;
+			touch_page(touch, SHELL_TOUCH_PAGE_MOVE, finger->contact, 0, event->x, event->y);
+		}
 		break;
 	case SHELL_TOUCH_UP:
 		/* The gestures hear the lift. */
@@ -198,10 +238,18 @@ shell_touch_event(
 		if (error == 0 && touch->followed > 0U)
 			touch->followed--;
 
+		/* The page's finger is lifted (before the tap it may make). */
+		finger = touch_finger_find(touch, event->id);
+		if (finger != NULL) {
+			touch_page(touch, SHELL_TOUCH_PAGE_UP, finger->contact, 0, event->x, event->y);
+			touch->last_contact = finger->contact;
+			finger->used = 0;
+		}
+
 		/* The last finger of a long press that did not move: a click of the secondary button where it pressed. */
 		if (touch->followed == 0U && touch->held) {
 			touch->held = 0;
-			touch_click(touch, SHELL_TOUCH_SECONDARY, touch->press_x, touch->press_y);
+			touch_tap(touch, SHELL_TOUCH_SECONDARY, touch->press_x, touch->press_y);
 			printf("ZBROWSER TOUCH context x=%.0f y=%.0f\n", (double)touch->press_x, (double)touch->press_y);
 			fflush(stdout);
 		}
@@ -221,6 +269,7 @@ shell_touch_event(
 		kl_gesture_cancel(touch->gesture);
 		touch->followed = 0;
 		touch->held = 0;
+		touch_cancel_fingers(touch);
 		printf("ZBROWSER TOUCH cancel\n");
 		fflush(stdout);
 		break;
@@ -259,6 +308,10 @@ shell_touch_tick(
 
 	/* The gestures found by now (a long press among them). */
 	touch_gestures(touch, now);
+
+	/* A drag waiting for the page's answer: it came, or it has waited long enough. */
+	if (touch->owner == SHELL_TOUCH_OWNER_WAITING)
+		touch_judge(touch, now);
 
 	/* A scroll taken over under a finger: the drag goes on from it. */
 	if (touch->repress) {
@@ -332,27 +385,89 @@ shell_touch_scroll(
 }
 
 /*
- * Takes the oldest pointer event the fingers made.  Returns 1 with one, 0
- * when there is none.
+ * Takes whether the page shown has any touch-action (the main loop gives
+ * it each round): where it has none, a drag scrolls without asking the
+ * page.
+ */
+void
+shell_touch_page_uses(
+	struct shell_touch *touch,
+	int uses)
+{
+	touch->uses = uses;
+}
+
+/*
+ * Takes the page's answer for the finger that went down as contact: what
+ * its touch-action leaves the fingers to do (SHELL_TOUCH_PAN_* and the
+ * rest).  An answer for a finger that is not down is dropped.
+ */
+void
+shell_touch_answer(
+	struct shell_touch *touch,
+	uint32_t contact,
+	unsigned actions)
+{
+	unsigned index;
+
+	/* The finger the answer is for. */
+	for (index = 0; index < SHELL_TOUCH_FINGERS; index++) {
+		if (!touch->fingers[index].used || touch->fingers[index].contact != contact)
+			continue;
+		touch->fingers[index].answered = 1;
+		touch->fingers[index].actions = actions & SHELL_TOUCH_ACTIONS_ALL;
+		return;
+	}
+}
+
+/*
+ * Gives the contacts of the fingers the page was told of whose answer has
+ * not come, at most max of them.  Returns how many.
+ */
+unsigned
+shell_touch_unanswered(
+	const struct shell_touch *touch,
+	uint32_t *contacts,
+	unsigned max)
+{
+	unsigned count;
+	unsigned index;
+
+	/* Every finger that is down and has no answer. */
+	count = 0U;
+	for (index = 0; index < SHELL_TOUCH_FINGERS && count < max; index++) {
+		if (!touch->fingers[index].used || touch->fingers[index].answered)
+			continue;
+		contacts[count] = touch->fingers[index].contact;
+		count++;
+	}
+
+	/* How many. */
+	return count;
+}
+
+/*
+ * Takes the oldest event the fingers made for the page.  Returns 1 with
+ * one, 0 when there is none.
  */
 int
-shell_touch_take_pointer(
+shell_touch_take_page(
 	struct shell_touch *touch,
-	struct shell_touch_pointer *pointer)
+	struct shell_touch_page *event)
 {
 	unsigned index;
 
 	/* None waits. */
-	if (touch->pointer_count == 0U)
+	if (touch->page_count == 0U)
 		return 0;
 
 	/* The oldest, and the rest move up. */
-	*pointer = touch->pointers[0];
-	for (index = 1; index < touch->pointer_count; index++)
-		touch->pointers[index - 1U] = touch->pointers[index];
+	*event = touch->pages[0];
+	for (index = 1; index < touch->page_count; index++)
+		touch->pages[index - 1U] = touch->pages[index];
 
 	/* One fewer waits. */
-	touch->pointer_count--;
+	touch->page_count--;
 
 	/* Succeeded: one taken. */
 	return 1;
@@ -514,9 +629,9 @@ touch_gestures(
 		/* Does what the gesture means. */
 		switch (gesture.kind) {
 		case KL_GESTURE_TAP:
-			/* A click of the primary button there, unless the touch caught a glide. */
+			/* A tap of the primary button there, unless the touch caught a glide. */
 			if (!touch->caught)
-				touch_click(touch, SHELL_TOUCH_PRIMARY, gesture.x, gesture.y);
+				touch_tap(touch, SHELL_TOUCH_PRIMARY, gesture.x, gesture.y);
 
 			/* The tests' line. */
 			printf("ZBROWSER TOUCH tap x=%.0f y=%.0f caught=%d\n", gesture.x, gesture.y, touch->caught);
@@ -535,11 +650,11 @@ touch_gestures(
 			/* Nothing else. */
 			break;
 		case KL_GESTURE_DRAG_BEGIN:
-			/* The drag scrolls (a long press before it clicks nothing). */
+			/* The drag scrolls, or the page keeps the fingers (a long press before it clicks nothing). */
 			touch->held = 0;
-			touch->dragging = 1;
 			printf("ZBROWSER TOUCH drag fingers=%u scroll=%.0f largest=%.0f\n", touch->followed, touch->scroll, touch->largest);
 			fflush(stdout);
+			touch_begin(touch, now);
 			break;
 		case KL_GESTURE_DRAG_END:
 			/* The page glides on at the fingers' velocity. */
@@ -574,44 +689,331 @@ touch_gestures(
 		touch->pressed = 0;
 		touch->dragging = 0;
 	}
+
+	/* The touch is over with its last finger. */
+	if (touch->followed == 0U) {
+		touch->owner = SHELL_TOUCH_OWNER_NONE;
+		memset(touch->fingers, 0, sizeof(touch->fingers));
+	}
 }
 
-/* Makes a pointer event at a place, for the main loop (a full queue drops it). */
+/* Finds the finger the page was told of by wl_touch's id (NULL when there is none). */
+static struct shell_touch_finger *
+touch_finger_find(
+	struct shell_touch *touch,
+	int32_t id)
+{
+	unsigned index;
+
+	/* The finger of that id. */
+	for (index = 0; index < SHELL_TOUCH_FINGERS; index++) {
+		if (touch->fingers[index].used && touch->fingers[index].id == id)
+			return &touch->fingers[index];
+	}
+
+	/* None. */
+	return NULL;
+}
+
+/* Takes a place for a finger the page is told of and numbers it (NULL when all places are taken). */
+static struct shell_touch_finger *
+touch_finger_add(
+	struct shell_touch *touch,
+	int32_t id)
+{
+	struct shell_touch_finger *finger;
+	unsigned index;
+
+	/* A finger already down under that id is the same one. */
+	finger = touch_finger_find(touch, id);
+	if (finger != NULL)
+		return NULL;
+
+	/* The first place that is free. */
+	for (index = 0; index < SHELL_TOUCH_FINGERS; index++) {
+		if (touch->fingers[index].used)
+			continue;
+		finger = &touch->fingers[index];
+		memset(finger, 0, sizeof(*finger));
+		finger->used = 1;
+		finger->id = id;
+
+		/* The number of the contact: not 0, and a new one each time. */
+		touch->next_contact++;
+		if (touch->next_contact == 0U)
+			touch->next_contact = 1U;
+		finger->contact = touch->next_contact;
+		return finger;
+	}
+
+	/* No place. */
+	return NULL;
+}
+
+/*
+ * Makes an event for the page, for the main loop.  A move replaces the
+ * move before it of the same finger; a full queue drops a move, and makes
+ * room for another event by dropping the oldest move.
+ */
 static void
-touch_pointer(
+touch_page(
 	struct shell_touch *touch,
 	unsigned kind,
+	uint32_t contact,
 	int button,
 	double x,
 	double y)
 {
-	struct shell_touch_pointer *pointer;
+	struct shell_touch_page *event;
+	unsigned index;
+
+	/* A move over the move before it. */
+	if (kind == SHELL_TOUCH_PAGE_MOVE &&
+	    touch->page_count > 0U) {
+		event = &touch->pages[touch->page_count - 1U];
+		if (event->kind == SHELL_TOUCH_PAGE_MOVE && event->contact == contact) {
+			event->x = (float)x;
+			event->y = (float)y;
+			return;
+		}
+	}
 
 	/* Room for it. */
-	if (touch->pointer_count >= SHELL_TOUCH_POINTERS)
-		return;
+	if (touch->page_count >= SHELL_TOUCH_PAGES) {
+		if (kind == SHELL_TOUCH_PAGE_MOVE)
+			return;
+		for (index = 0; index < touch->page_count; index++) {
+			if (touch->pages[index].kind == SHELL_TOUCH_PAGE_MOVE)
+				break;
+		}
+		if (index == touch->page_count)
+			return;
+		for (; index + 1U < touch->page_count; index++)
+			touch->pages[index] = touch->pages[index + 1U];
+		touch->page_count--;
+	}
 
 	/* The event, after the ones before it. */
-	pointer = &touch->pointers[touch->pointer_count];
-	touch->pointer_count++;
-	pointer->kind = kind;
-	pointer->button = button;
-	pointer->x = (float)x;
-	pointer->y = (float)y;
+	event = &touch->pages[touch->page_count];
+	touch->page_count++;
+	event->kind = kind;
+	event->contact = contact;
+	event->button = button;
+	event->x = (float)x;
+	event->y = (float)y;
 }
 
-/* Makes a click of a button at a place: the pointer comes there, presses and releases. */
+/* Makes a tap of a button at a place, for the page, by the finger lifted last (a touch that told the page of no finger makes none). */
 static void
-touch_click(
+touch_tap(
 	struct shell_touch *touch,
 	int button,
 	double x,
 	double y)
 {
-	/* The three events, in order. */
-	touch_pointer(touch, SHELL_TOUCH_POINTER_MOTION, button, x, y);
-	touch_pointer(touch, SHELL_TOUCH_POINTER_PRESS, button, x, y);
-	touch_pointer(touch, SHELL_TOUCH_POINTER_RELEASE, button, x, y);
+	/* The page was told of the finger that tapped. */
+	if (touch->last_contact == 0U)
+		return;
+	touch_page(touch, SHELL_TOUCH_PAGE_TAP, touch->last_contact, button, x, y);
+}
+
+/* The contact of the first finger the page was told of (0 when there is none). */
+static uint32_t
+touch_first_contact(
+	const struct shell_touch *touch)
+{
+	unsigned index;
+
+	/* The first place in use. */
+	for (index = 0; index < SHELL_TOUCH_FINGERS; index++) {
+		if (touch->fingers[index].used)
+			return touch->fingers[index].contact;
+	}
+
+	/* None. */
+	return 0U;
+}
+
+/* Tells the page the fingers it has were taken away, and lets them go. */
+static void
+touch_cancel_fingers(
+	struct shell_touch *touch)
+{
+	unsigned index;
+
+	/* Each finger the page was told of, in the order of its places. */
+	for (index = 0; index < SHELL_TOUCH_FINGERS; index++) {
+		if (!touch->fingers[index].used)
+			continue;
+		touch_page(touch, SHELL_TOUCH_PAGE_CANCEL, touch->fingers[index].contact, 0, touch->fingers[index].x, touch->fingers[index].y);
+		printf("ZBROWSER TOUCH page-cancel contact=%u\n", (unsigned)touch->fingers[index].contact);
+		fflush(stdout);
+		touch->fingers[index].used = 0;
+	}
+
+	/* Nobody has the fingers any more. */
+	touch->owner = SHELL_TOUCH_OWNER_NONE;
+}
+
+/* Which way the page scrolls for a drag of the fingers by (dx, dy): a bit of SHELL_TOUCH_PAN_* (the fingers up scroll it down). */
+static unsigned
+touch_direction(
+	double dx,
+	double dy)
+{
+	/* The longer way is the one. */
+	if (fabs(dy) >= fabs(dx)) {
+		if (dy < 0.0)
+			return SHELL_TOUCH_PAN_DOWN;
+		return SHELL_TOUCH_PAN_UP;
+	}
+	if (dx < 0.0)
+		return SHELL_TOUCH_PAN_RIGHT;
+	return SHELL_TOUCH_PAN_LEFT;
+}
+
+/*
+ * The drag began: notes how far the fingers have moved and decides who
+ * scrolls, or waits for the page's answer.
+ */
+static void
+touch_begin(
+	struct shell_touch *touch,
+	uint64_t now)
+{
+	int error;
+
+	/* Only a touch that is not decided yet has a drag to decide. */
+	if (touch->owner != SHELL_TOUCH_OWNER_UNDECIDED)
+		return;
+
+	/* The drag's way so far. */
+	touch->begin_us = now;
+	touch->drag_x = 0.0;
+	touch->drag_y = 0.0;
+	error = kl_gesture_drag_offset(touch->gesture, now, &touch->drag_x, &touch->drag_y);
+	if (error != 0) {
+		touch->drag_x = 0.0;
+		touch->drag_y = 0.0;
+	}
+
+	/* Decided, or waiting. */
+	touch_judge(touch, now);
+}
+
+/*
+ * Decides who scrolls from what the page answered for each finger it has:
+ * the scroller when the page has no touch-action, when the answers allow
+ * the drag's direction, or when they have not come in time; the page when
+ * they do not allow it; and waits while an answer is still due.
+ */
+static void
+touch_judge(
+	struct shell_touch *touch,
+	uint64_t now)
+{
+	unsigned actions;
+	unsigned unanswered;
+	unsigned sent;
+	unsigned index;
+	unsigned way;
+
+	/* A page with no touch-action asks nothing: the scroller scrolls at once. */
+	actions = SHELL_TOUCH_ACTIONS_ALL;
+	if (!touch->page_uses) {
+		touch_to_scroll(touch, now, actions);
+		return;
+	}
+
+	/* What every finger's answer allows, and how many have none yet. */
+	sent = 0U;
+	unanswered = 0U;
+	for (index = 0; index < SHELL_TOUCH_FINGERS; index++) {
+		if (!touch->fingers[index].used)
+			continue;
+		sent++;
+		if (touch->fingers[index].answered)
+			actions &= touch->fingers[index].actions;
+		else
+			unanswered++;
+	}
+
+	/* No finger of the page's: nothing it could keep. */
+	if (sent == 0U) {
+		touch_to_scroll(touch, now, actions);
+		return;
+	}
+
+	/* An answer is due: waits for it, a while. */
+	if (unanswered > 0U) {
+		if (now > touch->down_us && now - touch->down_us > SHELL_TOUCH_ANSWER_WAIT_US) {
+			touch_to_scroll(touch, now, actions);
+			return;
+		}
+		touch->owner = SHELL_TOUCH_OWNER_WAITING;
+		return;
+	}
+
+	/* The drag's direction is allowed: the scroller; else the page. */
+	way = touch_direction(touch->drag_x, touch->drag_y);
+	if ((actions & way) != 0U)
+		touch_to_scroll(touch, now, actions);
+	else
+		touch_to_page(touch, now, actions);
+}
+
+/* The scroller has the fingers: the page is told it lost them, and the drag scrolls. */
+static void
+touch_to_scroll(
+	struct shell_touch *touch,
+	uint64_t now,
+	unsigned actions)
+{
+	uint64_t waited;
+	int was_waiting;
+
+	/* How long the drag waited for the page. */
+	was_waiting = (touch->owner == SHELL_TOUCH_OWNER_WAITING);
+	waited = 0U;
+	if (was_waiting && now > touch->begin_us)
+		waited = (now - touch->begin_us) / 1000U;
+	printf("ZBROWSER TOUCH owner=scroll contact=%u actions=0x%02x waited=%llu\n", (unsigned)touch_first_contact(touch),
+	    actions, (unsigned long long)waited);
+	fflush(stdout);
+
+	/* The page's fingers are taken away. */
+	touch_cancel_fingers(touch);
+
+	/* The drag scrolls; after a wait it goes on from where the fingers are now (the page does not jump). */
+	touch->owner = SHELL_TOUCH_OWNER_SCROLL;
+	touch->dragging = 1;
+	if (was_waiting)
+		touch_press(touch, now);
+}
+
+/* The page has the fingers: the scroller is let go still and does nothing more with them. */
+static void
+touch_to_page(
+	struct shell_touch *touch,
+	uint64_t now,
+	unsigned actions)
+{
+	uint64_t waited;
+
+	/* How long the drag waited for the page. */
+	waited = 0U;
+	if (touch->owner == SHELL_TOUCH_OWNER_WAITING && now > touch->begin_us)
+		waited = (now - touch->begin_us) / 1000U;
+	printf("ZBROWSER TOUCH owner=page contact=%u actions=0x%02x waited=%llu\n", (unsigned)touch_first_contact(touch), actions,
+	    (unsigned long long)waited);
+	fflush(stdout);
+
+	/* The scroller rests where the page is. */
+	touch->owner = SHELL_TOUCH_OWNER_PAGE;
+	if (touch->pressed)
+		kl_scroller_release(touch->scroller, now, 0.0, 0.0);
+	touch->pressed = 0;
+	touch->dragging = 0;
 }
 
 /*

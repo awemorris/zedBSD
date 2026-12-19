@@ -16,6 +16,7 @@
  *   settle MS | move T | down T [button] | up T [button] | click T | dblclick T | rclick T
  *   drag T1 T2 | wheel T DX DY | key NAME [shift] [ctrl] [alt] [meta] | type TEXT | tab [shift]
  *   leave | shot NAME | load URL | wait-load MS | mark NAME | stats | interactive T MS | pad DY | quit
+ *   touch-down ID T | touch-move ID T | touch-up ID | touch-cancel
  *
  * A target T is "X,Y" (a place in the view), "#id" (the middle of the
  * element the page reported with a "@@RECT id x y w h" console line) or
@@ -24,7 +25,11 @@
  * browser_view_set_overscroll 0: the pair the touch round places); it takes
  * no target.  The input is given to the
  * view with the calls the window's input is (browser_view_pointer_move and
- * the rest), in the view's own pixels.
+ * the rest), in the view's own pixels.  The fingers' commands (ID is a
+ * number naming the finger) are queued as the window queues the screen's
+ * wl_touch events, so that the fingers' gestures, the scroller and the
+ * decision who has the fingers (touch.c) carry them out as they carry the
+ * screen's; a wait (settle) between them gives the time a finger takes.
  *
  * Each command is written as "ZBROWSER AUTOPILOT >> <line>" before it runs.
  * A command that waits (settle, wait-load, interactive) does not hold the
@@ -169,8 +174,10 @@ static const struct autopilot_key autopilot_keys[] = {
 static int autopilot_waiting(struct shell_autopilot *autopilot, struct browser_view *view, uint64_t now_us, int *next);
 static void autopilot_wait_interactive(struct shell_autopilot *autopilot, struct browser_view *view, uint64_t now_us, int *finished, int *next);
 static const char *autopilot_load_state(struct shell_autopilot *autopilot, struct browser_view *view, uint64_t now_us);
-static int autopilot_next(struct shell_autopilot *autopilot, struct browser_view *view, uint64_t now_us, unsigned *requests);
-static void autopilot_command(struct shell_autopilot *autopilot, struct browser_view *view, char *line, uint64_t now_us, unsigned *requests);
+static int autopilot_next(struct shell_autopilot *autopilot, struct shell_window *window, struct browser_view *view, uint64_t now_us, unsigned *requests);
+static void autopilot_command(struct shell_autopilot *autopilot, struct shell_window *window, struct browser_view *view, char *line, uint64_t now_us, unsigned *requests);
+static void autopilot_touch(struct shell_autopilot *autopilot, struct shell_window *window, char **words, unsigned count);
+static void autopilot_touch_push(struct shell_window *window, unsigned type, int32_t id, float x, float y);
 static void autopilot_pointer(struct shell_autopilot *autopilot, struct browser_view *view, char **words, unsigned count);
 static void autopilot_interactive(struct shell_autopilot *autopilot, struct browser_view *view, char **words, uint64_t now_us);
 static void autopilot_mark(struct shell_autopilot *autopilot, struct browser_view *view, const char *name);
@@ -236,6 +243,7 @@ shell_autopilot_open(
 int
 shell_autopilot_round(
 	struct shell_autopilot *autopilot,
+	struct shell_window *window,
 	struct browser_view *view,
 	uint64_t now_us,
 	unsigned *requests)
@@ -266,7 +274,7 @@ shell_autopilot_round(
 		}
 
 		/* The next command. */
-		more = autopilot_next(autopilot, view, now_us, requests);
+		more = autopilot_next(autopilot, window, view, now_us, requests);
 		if (!more) {
 			printf("ZBROWSER AUTOPILOT done\n");
 			fflush(stdout);
@@ -552,6 +560,7 @@ autopilot_wait_interactive(
 static int
 autopilot_next(
 	struct shell_autopilot *autopilot,
+	struct shell_window *window,
 	struct browser_view *view,
 	uint64_t now_us,
 	unsigned *requests)
@@ -574,7 +583,7 @@ autopilot_next(
 		/* Writes the line, then carries it out. */
 		printf("ZBROWSER AUTOPILOT >> %s\n", line);
 		fflush(stdout);
-		autopilot_command(autopilot, view, line, now_us, requests);
+		autopilot_command(autopilot, window, view, line, now_us, requests);
 		return 1;
 	}
 }
@@ -587,6 +596,7 @@ autopilot_next(
 static void
 autopilot_command(
 	struct shell_autopilot *autopilot,
+	struct shell_window *window,
 	struct browser_view *view,
 	char *line,
 	uint64_t now_us,
@@ -741,8 +751,95 @@ autopilot_command(
 		return;
 	}
 
+	/* The fingers' commands go through the window's touch queue. */
+	if (strncmp(words[0], "touch-", 6) == 0) {
+		autopilot_touch(autopilot, window, words, count);
+		return;
+	}
+
 	/* The rest of the commands have a target. */
 	autopilot_pointer(autopilot, view, words, count);
+}
+
+/*
+ * Carries out a finger's command: touch-down ID T and touch-move ID T put
+ * the finger ID at the target, touch-up ID lifts it, touch-cancel takes
+ * every finger away.  Queued as the window queues the screen's touches,
+ * with the clock's time as their arrival and compositor time.
+ */
+static void
+autopilot_touch(
+	struct shell_autopilot *autopilot,
+	struct shell_window *window,
+	char **words,
+	unsigned count)
+{
+	float x;
+	float y;
+	int error;
+	int32_t id;
+
+	/* Every finger taken away. */
+	if (strcmp(words[0], "touch-cancel") == 0 && count == 1U) {
+		autopilot_touch_push(window, SHELL_TOUCH_CANCEL, -1, 0.0f, 0.0f);
+		return;
+	}
+
+	/* A finger lifted. */
+	if (strcmp(words[0], "touch-up") == 0 && count == 2U) {
+		autopilot_touch_push(window, SHELL_TOUCH_UP, (int32_t)strtol(words[1], NULL, 10), 0.0f, 0.0f);
+		return;
+	}
+
+	/* A finger put at a place: down, or moved. */
+	if ((strcmp(words[0], "touch-down") == 0 || strcmp(words[0], "touch-move") == 0) && count == 3U) {
+		id = (int32_t)strtol(words[1], NULL, 10);
+		error = autopilot_resolve(autopilot, words[2], &x, &y);
+		if (error != 0) {
+			printf("ZBROWSER AUTOPILOT norect %s\n", words[2]);
+			fflush(stdout);
+			return;
+		}
+		if (strcmp(words[0], "touch-down") == 0)
+			autopilot_touch_push(window, SHELL_TOUCH_DOWN, id, x, y);
+		else
+			autopilot_touch_push(window, SHELL_TOUCH_MOTION, id, x, y);
+		return;
+	}
+
+	/* Anything else is no command. */
+	autopilot_bad(autopilot);
+}
+
+/* Queues one touch input of a finger in the window's queue (a full queue drops it, as the window's). */
+static void
+autopilot_touch_push(
+	struct shell_window *window,
+	unsigned type,
+	int32_t id,
+	float x,
+	float y)
+{
+	struct shell_touch_event *event;
+	uint64_t arrival;
+
+	/* A full queue drops the input. */
+	if (window->touch_count >= SHELL_WINDOW_TOUCHES)
+		return;
+
+	/* The input, after the ones before it; the compositor's time is the arrival's milliseconds. */
+	arrival = shell_touch_clock();
+	event = &window->touches[window->touch_count];
+	window->touch_count++;
+	memset(event, 0, sizeof(*event));
+	event->type = type;
+	event->id = id;
+	event->x = x;
+	event->y = y;
+	event->time = (uint32_t)(arrival / 1000U);
+	event->arrival = arrival;
+	if (type == SHELL_TOUCH_CANCEL)
+		event->time = 0U;
 }
 
 /*

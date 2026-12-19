@@ -761,7 +761,7 @@ void shell_stats_line(struct shell_stats *stats, struct browser_view *view, stru
 
 /* The script of the window's input for the tests (autopilot.c). */
 int shell_autopilot_open(struct shell_autopilot **autopilot);
-int shell_autopilot_round(struct shell_autopilot *autopilot, struct browser_view *view, uint64_t now_us, unsigned *requests);
+int shell_autopilot_round(struct shell_autopilot *autopilot, struct shell_window *window, struct browser_view *view, uint64_t now_us, unsigned *requests);
 void shell_autopilot_load(struct shell_autopilot *autopilot, enum browser_load_state load);
 void shell_autopilot_committed(struct shell_autopilot *autopilot);
 void shell_autopilot_rect(struct shell_autopilot *autopilot, const char *text, size_t length);
