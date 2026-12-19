@@ -27,6 +27,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/base/file.c \
 	$(LIBBROWSER_DIR)/base/unicode.c \
 	$(LIBBROWSER_DIR)/base/unicode-case-table.c \
+	$(LIBBROWSER_DIR)/js/unicode-props-table.c \
 	$(LIBBROWSER_DIR)/vm/heap.c \
 	$(LIBBROWSER_DIR)/vm/string.c \
 	$(LIBBROWSER_DIR)/vm/atom.c \

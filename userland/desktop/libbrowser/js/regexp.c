@@ -26,11 +26,16 @@
  * Case-insensitive matching compares Canonicalize: the one-unit uppercase
  * of a character without the u flag (never from beyond ASCII into it), and
  * a simple case folding from the simple mappings with it.  Not in this
- * pass: the v flag, Unicode property escapes (\p, \P), the modifiers
- * ((?i:...)) and duplicate group names.
+ * pass: the v flag, the modifiers ((?i:...)) and duplicate group names.
+ *
+ * Under the u flag \p{...} and \P{...} take a binary property, a
+ * General_Category value, or Script and Script_Extensions with a value; the
+ * ranges of each come from a generated table (unicode-props-table.c) and are
+ * copied into the class of the escape.
  */
 
 #include "js/regexp.h"
+#include "js/unicode-props.h"
 #include "base/base.h"
 #include "base/unicode.h"
 
@@ -284,6 +289,12 @@ static int regexp_parse_class(struct regexp_parser *parser, int32_t *result);
 static int regexp_parse_class_atom(struct regexp_parser *parser, uint32_t *code_point, int *set);
 static int regexp_char_node(struct regexp_parser *parser, uint32_t code_point, int32_t *result);
 static int regexp_set_node(struct regexp_parser *parser, int letter, int32_t *result);
+static int regexp_class_node(struct regexp_parser *parser, uint32_t range_first, int32_t *result);
+static int regexp_parse_property(struct regexp_parser *parser, uint32_t *code);
+static int regexp_property_node(struct regexp_parser *parser, uint32_t code, int32_t *result);
+static int regexp_add_atom_set(struct regexp_parser *parser, uint32_t code, int set);
+static int regexp_add_property(struct regexp_parser *parser, uint32_t code);
+static const struct js_property *regexp_find_property(uint32_t kind, const char *name);
 static int regexp_add_range(struct regexp_parser *parser, uint32_t first, uint32_t last);
 static int regexp_add_set(struct regexp_parser *parser, int letter);
 static void regexp_finish_class(struct regexp_parser *parser, uint32_t range_first);
@@ -1407,9 +1418,14 @@ regexp_parse_atom_escape(
 		return error;
 	case 'p':
 	case 'P':
-		/* Unicode property escapes are not in this pass; without u they are the letters. */
-		if (parser->unicode)
-			return regexp_fail(parser, "invalid property name");
+		/* A Unicode property escape under u; without u they are the letters. */
+		if (parser->unicode) {
+			error = regexp_parse_property(parser, &number);
+			if (error != 0)
+				return error;
+			return regexp_property_node(parser, number, result);
+		}
+
 		break;
 	case 'k':
 		/* A named reference under u or with named groups; the letter otherwise. */
@@ -1901,8 +1917,8 @@ regexp_parse_class(
 		unit = regexp_unit(parser, 0);
 		next = regexp_unit(parser, 1);
 		if (unit != '-' || next == ']' || next < 0) {
-			if (low_set) {
-				error = regexp_add_set(parser, (int)low);
+			if (low_set != 0) {
+				error = regexp_add_atom_set(parser, low, low_set);
 			} else {
 				error = regexp_add_range(parser, low, low);
 			}
@@ -1923,8 +1939,8 @@ regexp_parse_class(
 		if (low_set || high_set) {
 			if (parser->unicode)
 				return regexp_fail(parser, "invalid character class");
-			if (low_set) {
-				error = regexp_add_set(parser, (int)low);
+			if (low_set != 0) {
+				error = regexp_add_atom_set(parser, low, low_set);
 			} else {
 				error = regexp_add_range(parser, low, low);
 			}
@@ -1932,8 +1948,8 @@ regexp_parse_class(
 			/* The - itself, then the other end. */
 			if (error == 0)
 				error = regexp_add_range(parser, '-', '-');
-			if (error == 0 && high_set) {
-				error = regexp_add_set(parser, (int)high);
+			if (error == 0 && high_set != 0) {
+				error = regexp_add_atom_set(parser, high, high_set);
 			} else if (error == 0) {
 				error = regexp_add_range(parser, high, high);
 			}
@@ -2013,9 +2029,12 @@ regexp_parse_class_atom(
 		return 0;
 	case 'p':
 	case 'P':
-		/* Unicode property escapes are not in this pass. */
-		if (parser->unicode)
-			return regexp_fail(parser, "invalid property name");
+		/* A Unicode property escape under u (*set is 2 and *code_point names the property); the letters without it. */
+		if (parser->unicode) {
+			*set = 2;
+			return regexp_parse_property(parser, code_point);
+		}
+
 		break;
 	case 'b':
 		/* Backspace. */
@@ -2107,17 +2126,32 @@ regexp_set_node(
 	int letter,
 	int32_t *result)
 {
-	struct regexp_class made;
 	uint32_t range_first;
-	int32_t node;
 	int error;
 
 	/* The class of the escape's ranges. */
-	memset(&made, 0, sizeof(made));
 	range_first = (uint32_t)parser->ranges.count;
 	error = regexp_add_set(parser, letter);
 	if (error != 0)
 		return error;
+
+	/* Succeeded: the node. */
+	return regexp_class_node(parser, range_first, result);
+}
+
+/* Makes the node of the class whose ranges (sorted and merged here) start at range_first in the table. */
+static int
+regexp_class_node(
+	struct regexp_parser *parser,
+	uint32_t range_first,
+	int32_t *result)
+{
+	struct regexp_class made;
+	int32_t node;
+	int error;
+
+	/* The class of the ranges. */
+	memset(&made, 0, sizeof(made));
 	regexp_finish_class(parser, range_first);
 	made.range_first = range_first;
 	made.range_count = (uint32_t)parser->ranges.count - range_first;
@@ -2131,6 +2165,245 @@ regexp_set_node(
 		return error;
 	regexp_node(parser, node)->value = (uint32_t)(parser->classes.count - 1U);
 	*result = node;
+	return 0;
+}
+
+/* The bit of a property code (what regexp_parse_property gives) that says \P. */
+#define REGEXP_PROPERTY_NEGATED	0x80000000U
+
+/* The longest name or value of a property the parser reads. */
+#define REGEXP_PROPERTY_NAME_MAX	48U
+
+/* Tells whether a code unit may be in a property's name (a letter or _), or with digits, in its value. */
+static int
+regexp_property_char(
+	int32_t unit,
+	int digits)
+{
+	if ((unit >= 'a' && unit <= 'z') || (unit >= 'A' && unit <= 'Z') || unit == '_')
+		return 1;
+	if (digits && unit >= '0' && unit <= '9')
+		return 1;
+	return 0;
+}
+
+/*
+ * Reads a property's name or value (up to the = or the }) into text.
+ * Returns the length, or 0 when there is none or it is too long.
+ */
+static size_t
+regexp_read_property_text(
+	struct regexp_parser *parser,
+	int digits,
+	char *text)
+{
+	size_t length;
+	int32_t unit;
+
+	length = 0;
+	for (;;) {
+		unit = regexp_unit(parser, 0);
+		if (unit < 0 || !regexp_property_char(unit, digits))
+			break;
+		if (length >= REGEXP_PROPERTY_NAME_MAX)
+			return 0;
+		text[length] = (char)unit;
+		length++;
+		parser->position++;
+	}
+
+	/* The text, ended. */
+	text[length] = '\0';
+	return length;
+}
+
+/*
+ * Parses a property escape from the p or P after the \ (under u): sets *code to the
+ * property's index in the table (with REGEXP_PROPERTY_NEGATED for \P).  Its name is a
+ * binary property or a General_Category value, or General_Category, Script or Script_Extensions
+ * (or their short names), an = and a value, all spelled exactly; anything else is an error.
+ */
+static int
+regexp_parse_property(
+	struct regexp_parser *parser,
+	uint32_t *code)
+{
+	char name[REGEXP_PROPERTY_NAME_MAX + 1U];
+	char value[REGEXP_PROPERTY_NAME_MAX + 1U];
+	const struct js_property *property;
+	uint32_t kind;
+	size_t length;
+	int negated;
+
+	/* The p or P, and the { after it. */
+	negated = 0;
+	if (regexp_unit(parser, 0) == 'P')
+		negated = 1;
+	parser->position++;
+	if (regexp_unit(parser, 0) != '{')
+		return regexp_fail(parser, "invalid property name");
+	parser->position++;
+
+	/* A name (with digits, a lone value may have them; the name before an = may not). */
+	length = regexp_read_property_text(parser, 1, name);
+	if (length == 0)
+		return regexp_fail(parser, "invalid property name");
+
+	/* The name and a value, or a lone value. */
+	if (regexp_unit(parser, 0) == '=') {
+		parser->position++;
+		if (!regexp_property_char(name[0], 0) || strpbrk(name, "0123456789") != NULL)
+			return regexp_fail(parser, "invalid property name");
+		length = regexp_read_property_text(parser, 1, value);
+		if (length == 0)
+			return regexp_fail(parser, "invalid property name");
+		if (strcmp(name, "General_Category") == 0 || strcmp(name, "gc") == 0) {
+			kind = JS_PROPERTY_GENERAL_CATEGORY;
+		} else if (strcmp(name, "Script") == 0 || strcmp(name, "sc") == 0) {
+			kind = JS_PROPERTY_SCRIPT;
+		} else if (strcmp(name, "Script_Extensions") == 0 || strcmp(name, "scx") == 0) {
+			kind = JS_PROPERTY_SCRIPT_EXTENSIONS;
+		} else {
+			return regexp_fail(parser, "invalid property name");
+		}
+
+		property = regexp_find_property(kind, value);
+	} else {
+		property = regexp_find_property(JS_PROPERTY_GENERAL_CATEGORY, name);
+		if (property == NULL)
+			property = regexp_find_property(JS_PROPERTY_BINARY, name);
+	}
+
+	/* A name the tables do not have. */
+	if (property == NULL)
+		return regexp_fail(parser, "invalid property name");
+
+	/* The }. */
+	if (regexp_unit(parser, 0) != '}')
+		return regexp_fail(parser, "invalid property name");
+	parser->position++;
+
+	/* Succeeded: the property. */
+	*code = (uint32_t)(property - js_properties);
+	if (negated)
+		*code |= REGEXP_PROPERTY_NEGATED;
+	return 0;
+}
+
+/* Finds a property of a kind by its exact name (a binary search of the sorted table), or NULL. */
+static const struct js_property *
+regexp_find_property(
+	uint32_t kind,
+	const char *name)
+{
+	size_t low;
+	size_t high;
+	size_t middle;
+	int order;
+
+	/* The table is sorted by kind, then name. */
+	low = 0;
+	high = js_property_count;
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		order = 0;
+		if (kind < js_properties[middle].kind) {
+			order = -1;
+		} else if (kind > js_properties[middle].kind) {
+			order = 1;
+		} else {
+			order = strcmp(name, &js_property_names[js_properties[middle].name]);
+		}
+
+		/* The half the name is in. */
+		if (order < 0) {
+			high = middle;
+		} else if (order > 0) {
+			low = middle + 1U;
+		} else {
+			return &js_properties[middle];
+		}
+	}
+
+	/* No such name. */
+	return NULL;
+}
+
+/* Makes the node of a property escape outside a class. */
+static int
+regexp_property_node(
+	struct regexp_parser *parser,
+	uint32_t code,
+	int32_t *result)
+{
+	uint32_t range_first;
+	int error;
+
+	/* The class of the property's ranges. */
+	range_first = (uint32_t)parser->ranges.count;
+	error = regexp_add_property(parser, code);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the node. */
+	return regexp_class_node(parser, range_first, result);
+}
+
+/* Adds the atom of a class (set is 1 for a \d-like escape, 2 for a property) to the class being built. */
+static int
+regexp_add_atom_set(
+	struct regexp_parser *parser,
+	uint32_t code,
+	int set)
+{
+	if (set == 2)
+		return regexp_add_property(parser, code);
+	return regexp_add_set(parser, (int)code);
+}
+
+/* Adds a property's ranges to the class being built, or for \P the ranges between them. */
+static int
+regexp_add_property(
+	struct regexp_parser *parser,
+	uint32_t code)
+{
+	const struct js_property *property;
+	const struct js_property_range *range;
+	uint32_t next;
+	uint32_t index;
+	int error;
+
+	/* The property's slice of the table. */
+	property = &js_properties[code & ~REGEXP_PROPERTY_NEGATED];
+	next = 0;
+	for (index = 0; index < property->count; index++) {
+		range = &js_property_ranges[property->first + index];
+		if ((code & REGEXP_PROPERTY_NEGATED) == 0) {
+			error = regexp_add_range(parser, range->first, range->last);
+			if (error != 0)
+				return error;
+			continue;
+		}
+
+		/* \P: the gap before this range. */
+		if (range->first > next) {
+			error = regexp_add_range(parser, next, range->first - 1U);
+			if (error != 0)
+				return error;
+		}
+
+		/* The next gap starts after this range. */
+		next = range->last + 1U;
+	}
+
+	/* \P: the last gap runs to the last code point. */
+	if ((code & REGEXP_PROPERTY_NEGATED) != 0 && next <= REGEXP_CODE_POINT_MAX) {
+		error = regexp_add_range(parser, next, REGEXP_CODE_POINT_MAX);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the ranges are added. */
 	return 0;
 }
 
