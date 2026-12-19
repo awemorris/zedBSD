@@ -377,6 +377,8 @@ struct bind_window {
 	struct vm_cell *media_query_hook;
 	/* The prelude's function that takes what a media element's host saw: events to queue, play() promises to settle (NULL until the prelude sets it). */
 	struct vm_cell *media_hook;
+	/* The prelude's function that gives the bytes of the Blob an object URL names, or null (NULL until the prelude sets it). */
+	struct vm_cell *object_url_reader;
 	/* The prelude's function that gives a restricted view of another window (postMessage only), for an opaque origin (NULL until the prelude sets it). */
 	struct vm_cell *window_wrapper;
 	/* The prelude's function that gives the one window proxy an <iframe> element has (it follows the element's current document) (NULL until the prelude sets it). */
@@ -926,6 +928,8 @@ int bind_adopt_with_removal(struct vm_realm *realm, struct dom_node *parent, str
 int bind_array_create(struct vm_realm *realm, struct vm_object **array);
 /* Adds the media natives (mediaState, mediaCall, ...) to the object the prelude is given (media.c). */
 int bind_media_natives(struct vm_realm *realm, struct vm_object *natives);
+/* Adds the object URL natives (setObjectUrlReader) to the object the prelude is given (object-url.c). */
+int bind_object_url_natives(struct vm_realm *realm, struct vm_object *natives);
 /* Adds the canvas natives (canvasReset, canvasRead, ...) to the object the prelude is given (canvas.c). */
 int bind_canvas_natives(struct vm_realm *realm, struct vm_object *natives);
 /* Adds the Media Source Extensions natives (mseAttach, mseAppend, ...) to the object the prelude is given (mse.c). */

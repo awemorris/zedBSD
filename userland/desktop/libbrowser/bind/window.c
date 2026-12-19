@@ -2449,6 +2449,8 @@ window_trace(
 		vm_heap_mark(heap, window->animation_hook);
 	if (window->media_hook != NULL)
 		vm_heap_mark(heap, window->media_hook);
+	if (window->object_url_reader != NULL)
+		vm_heap_mark(heap, window->object_url_reader);
 	if (window->media_query_hook != NULL)
 		vm_heap_mark(heap, window->media_query_hook);
 	if (window->window_wrapper != NULL)

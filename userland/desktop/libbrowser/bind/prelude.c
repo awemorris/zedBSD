@@ -2270,6 +2270,8 @@ bind_install_prelude(
 	if (status == 0)
 		status = bind_media_natives(realm, natives);
 	if (status == 0)
+		status = bind_object_url_natives(realm, natives);
+	if (status == 0)
 		status = bind_mse_natives(realm, natives);
 	if (status == 0)
 		status = bind_canvas_natives(realm, natives);

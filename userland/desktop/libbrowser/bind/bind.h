@@ -662,6 +662,13 @@ void bind_window_set_current_script(struct bind_window *window, struct dom_node 
  * throws is reported and taken as 0.
  */
 int bind_media_notify(struct bind_window *window, struct dom_element *element, int what, const char *text, int *answer);
+/*
+ * Appends the bytes of the Blob an object URL (blob:...) names to *out.
+ * Returns 0; ENOENT when the URL names no Blob (revoked, never made, or a
+ * MediaSource); ENOMEM; or EIO when the script side threw.  Runs script:
+ * call it from the page's thread only.
+ */
+int bind_object_url_bytes(struct bind_window *window, const char *url, struct wb_buffer *out);
 /* Borrows active child cascade/viewport until its next DOM mutation; caller roots its Document. */
 int bind_window_child_styles(struct bind_window *window, struct css_engine **engine, int *width, int *height);
 struct dom_document *bind_window_child_document(struct bind_window *window);

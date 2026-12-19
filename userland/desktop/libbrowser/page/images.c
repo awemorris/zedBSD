@@ -467,6 +467,7 @@ images_fetch(
 	int web;
 	int borrower;
 	int remote;
+	int blob;
 	int error;
 
 	/* A location loaded before, well or not, is not fetched again. */
@@ -479,7 +480,8 @@ images_fetch(
 	/* The style thread starts no fetch: an http or https image it meets new waits for its lender's thread (not yet, for the layout). */
 	remote = net_loader_takes(location);
 	borrower = vm_thread_is_borrower();
-	if (page->loader != NULL && remote && borrower) {
+	blob = strncmp(location, "blob:", 5U) == 0;
+	if ((page->loader != NULL && remote && borrower) || (blob && borrower)) {
 		error = images_defer(page, location);
 		if (error != 0)
 			return error;
@@ -513,7 +515,20 @@ images_fetch(
 		}
 		wb_buffer_release(&origin);
 	}
-	if (page->loader != NULL && remote) {
+	if (blob) {
+		/* An object URL's Blob is the page's own: its bytes come from the script side, here on the page's thread (an unknown or revoked URL fails). */
+		wb_buffer_init(&bytes);
+		error = ENOENT;
+		if (page->window != NULL)
+			error = bind_object_url_bytes(page->window, image->location, &bytes);
+		if (error == 0)
+			error = images_decode(page, image, bytes.data, bytes.length);
+		if (error == 0)
+			images_origin_record(page, image, image->location, NULL, 0);
+		wb_buffer_release(&bytes);
+		if (error != 0)
+			image->failed = 1;
+	} else if (page->loader != NULL && remote) {
 		error = net_loader_client_send(page_client(page), image->location, NET_FETCH_IMAGE, with, images_arrived, image, &image->request);
 		if (error != 0)
 			image->failed = 1;
