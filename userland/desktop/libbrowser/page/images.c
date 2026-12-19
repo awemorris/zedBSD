@@ -166,6 +166,10 @@ page_image_of(
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_VIDEO)
 		return page_media_bitmap(page, element);
 
+	/* A <canvas> shows the picture its 2D context drew, when it has drawn one. */
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_CANVAS)
+		return bind_canvas_bitmap(element);
+
 	/* An inline <svg> is drawn once into a bitmap the table keeps (ws074-p228). */
 	if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG)
 		return images_svg(page, element);
@@ -733,6 +737,37 @@ images_svg(
 	if (image->failed)
 		return NULL;
 	return &image->bitmap;
+}
+
+/*
+ * Takes a canvas's change (bind_host.canvas_changed; its context is the
+ * page): a picture that came, went or changed size lays the page out
+ * again (the box's image is another), one only drawn on paints it again.
+ * A canvas of another document is not this page's to show.
+ */
+void
+page_canvas_changed(
+	void *context,
+	struct dom_element *element,
+	int resized)
+{
+	struct page *page;
+
+	/* Only the page's own document is shown by it. */
+	page = context;
+	if (element->node.document != page->document)
+		return;
+
+	/* A drawn-on picture is painted again. */
+	if (!resized) {
+		page->canvas_generation++;
+		return;
+	}
+
+	/* A bitmap that came or changed size: laid out again, as an image that arrived. */
+	page->images_generation++;
+	page->canvas_generation++;
+	dom_note_change(&page->document->node, DOM_CHANGE_RESOURCE, NULL, NULL);
 }
 
 /*

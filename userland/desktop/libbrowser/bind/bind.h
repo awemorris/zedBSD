@@ -23,6 +23,7 @@
 #define KEILAND_BROWSER_BIND_H
 
 #include "dom/dom.h"
+#include "image/image.h"
 #include "js/js.h"
 
 /*
@@ -499,6 +500,8 @@ struct bind_host {
 	const struct bind_mse_calls *mse;
 	/* An <img>'s state (BIND_IMAGE_*); restart loads its source again, a load or error event to follow. */
 	int (*image)(void *context, struct dom_element *element, int restart, struct bind_image *state);
+	/* A canvas's picture changed: resized 1 when its bitmap came, went or changed size (the page is laid out again), 0 when it was only drawn on (painted again; may be NULL). */
+	void (*canvas_changed)(void *context, struct dom_element *element, int resized);
 	/* The style of a view transition pseudo-element of the root (CSS_PSEUDO_ELEMENT_VT_*; name NULL for any) for getComputedStyle; ENOENT for an element that has none. */
 	int (*vt_pseudo_style)(void *context, struct dom_element *element, int pseudo, const struct vm_string *name, struct css_style *style);
 	/* Tells whether a view transition is active (for :active-view-transition) and its types. */
@@ -587,6 +590,8 @@ void bind_port_drop(struct bind_window *window, const struct bind_tape *tape);
 void bind_frame_retire(struct bind_window *parent, struct dom_element *element);
 
 /* The window (window.c). */
+/* The picture a canvas element shows (its context's bitmap), or NULL when it has none now; only reads (canvas.c). */
+const struct img_bitmap *bind_canvas_bitmap(const struct dom_element *element);
 int bind_window_create(struct vm_realm *realm, struct dom_document *document, const struct bind_host *host, struct bind_window **window);
 int bind_document_fonts_settle(struct dom_document *document);
 /* Explicit primary windows are destroyed here; managed windows belong to GC. */

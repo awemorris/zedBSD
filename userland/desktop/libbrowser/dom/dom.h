@@ -400,6 +400,8 @@ struct dom_element {
 	struct vm_cell *style_sheet;
 	/* The binding owns a traced SameObject scalar SVG rect width graph. */
 	struct vm_cell *svg_width;
+	/* A canvas keeps the 2D context object a script made for it (SameObject), which owns the picture. */
+	struct vm_object *canvas_context;
 	/* A form retains the SameObject wrapper for its live associated controls. */
 	struct vm_object *controls_collection;
 	/* Element.attributes retains one live indexed wrapper for this element. */

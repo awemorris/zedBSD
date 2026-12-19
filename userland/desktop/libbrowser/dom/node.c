@@ -1342,6 +1342,10 @@ element_trace(
 	if (element->svg_width != NULL)
 		vm_heap_mark(heap, element->svg_width);
 
+	/* A canvas retains its 2D context, which owns its picture. */
+	if (element->canvas_context != NULL)
+		vm_heap_mark(heap, &element->canvas_context->cell);
+
 	/* A frame element keeps the window proxy its scripts were given. */
 	if (element->frame_proxy != NULL)
 		vm_heap_mark(heap, element->frame_proxy);

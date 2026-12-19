@@ -1511,6 +1511,7 @@ page_paint_work(
 	page->paint_generation = portable_atomic_add_fetch(&page_paint_next, 1U, PORTABLE_RELAXED);
 	page->paint_taken = 0;
 	page->painted_media = page->media_generation;
+	page->painted_canvas = page->canvas_generation;
 
 	/* The focus ring over it, when the keyboard put the focus somewhere. */
 	error = page_paint_focus(page);

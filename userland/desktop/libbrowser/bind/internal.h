@@ -180,6 +180,7 @@ enum bind_interface_index {
 	BIND_MUTATION_RECORD,
 	BIND_INTERSECTION_OBSERVER,
 	BIND_RESIZE_OBSERVER,
+	BIND_CANVAS_RENDERING_CONTEXT_2D,
 	BIND_INTERFACES
 };
 
@@ -624,6 +625,7 @@ extern const struct bind_interface bind_mutation_observer_interface;
 extern const struct bind_interface bind_mutation_record_interface;
 extern const struct bind_interface bind_intersection_observer_interface;
 extern const struct bind_interface bind_resize_observer_interface;
+extern const struct bind_interface bind_canvas_rendering_context_2d_interface;
 extern const struct bind_interface bind_performance_observer_entry_list_interface;
 extern const struct bind_interface bind_location_interface;
 extern const struct bind_interface bind_html_image_element_interface;
@@ -896,6 +898,8 @@ int bind_adopt_with_removal(struct vm_realm *realm, struct dom_node *parent, str
 int bind_array_create(struct vm_realm *realm, struct vm_object **array);
 /* Adds the media natives (mediaState, mediaCall, ...) to the object the prelude is given (media.c). */
 int bind_media_natives(struct vm_realm *realm, struct vm_object *natives);
+/* Adds the canvas natives (canvasReset, canvasRead, ...) to the object the prelude is given (canvas.c). */
+int bind_canvas_natives(struct vm_realm *realm, struct vm_object *natives);
 /* Adds the Media Source Extensions natives (mseAttach, mseAppend, ...) to the object the prelude is given (mse.c). */
 int bind_mse_natives(struct vm_realm *realm, struct vm_object *natives);
 /* Adds the WebAuthn natives (webauthnAvailable, webauthnBegin, webauthnCancel) to the object the prelude is given (webauthn.c). */
