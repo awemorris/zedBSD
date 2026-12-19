@@ -179,8 +179,12 @@ struct engine_queued {
  * decoder counts the sound it is given, so a gap between frames is made up
  * before them, sound_inserted).
  *
- * The caller's own: the picture shown, its scaler, and the size it was
- * last scaled to.
+ * The presenting thread's own (media.h): the picture shown, its scaler,
+ * and the size it was last scaled to.  Only media_engine_picture,
+ * media_engine_redraw, the test for the first picture in engine_pick and
+ * media_engine_close touch them, without the lock; nothing the controlling
+ * threads call (play, pause, seek, rate, status) does, nor the engine's
+ * thread.
  *
  * Under the lock: the state and why it failed, what is known of the file,
  * the pictures waiting (a ring of references with their times), the end

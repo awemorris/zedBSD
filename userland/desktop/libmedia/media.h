@@ -43,6 +43,25 @@
  * engine's own; media_engine_clock and media_engine_kick may be called
  * from any thread.
  *
+ * The caller's threads.  An engine is used from its own thread and from
+ * the caller's, which have two roles (they may be one thread or two):
+ * - Controlling: media_engine_play, _pause, _seek, _set_rate, _set_gpu,
+ *   _status, _clock and _kick.  Any thread may call them, at once from
+ *   several; they touch only what the engine's lock guards.
+ * - Presenting: media_engine_take, _picture and _redraw.  One thread
+ *   calls them at a time (the caller hands the role from a thread to
+ *   another only when no call of them is going on); they are not called
+ *   at once with each other.  The picture shown (media_engine_picture),
+ *   its scaler and the size it was last scaled to belong to this role
+ *   alone and are kept without a lock: no call of the controlling role
+ *   (a seek, a play, a pause) reads or writes them, and the engine's
+ *   thread never does.
+ * - media_engine_close is called at no moment when another call on the
+ *   engine is going on, media_engine_kick and the presenting role's
+ *   calls included.  A caller whose presenting thread is not the one that
+ *   closes first takes the engine away from it and waits for the call it
+ *   is in, then closes.
+ *
  * The library's internal API, for the desktop's programs; not a part of
  * any SDK.
  */
