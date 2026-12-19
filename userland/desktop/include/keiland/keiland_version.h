@@ -181,6 +181,8 @@ extern "C" {
  *      making a buffer when it could not be made
  * 119: a video shown under a window, kl_video_*, kl_window_video_caps and KL_WINDOW_VIDEO_CAPS
  *      (<keiland/keiland_video.h>)
+ * 120: the security keys, kl_security_key_* (<keiland/keiland_security_key.h>), in process and with
+ *      no compositor extension
  *
  * The file chooser of KL_VERSION 12 moved to the widgets with KL_VERSION 16:
  * kl_file_chooser_* of <keiland/keiland_file_chooser.h>, made of the
@@ -190,7 +192,7 @@ extern "C" {
  * are kl_settings_* of <keiland/keiland_settings.h>, and desktop.conf is the
  * compositor's own file.
  */
-#define KL_VERSION 119U
+#define KL_VERSION 120U
 
 /*
  * Reports the interface version of the library that was loaded.

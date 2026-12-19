@@ -100,5 +100,6 @@
 #include <keiland/keiland_media_picker.h>
 #include <keiland/keiland_audio.h>
 #include <keiland/keiland_video.h>
+#include <keiland/keiland_security_key.h>
 
 #endif

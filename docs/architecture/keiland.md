@@ -279,6 +279,17 @@ of a buffer and the capabilities of the compositor's overlay plane. This is
 the one place where the zedBSD compositor's graphics path is not shared with
 an ordinary Wayland compositor.
 
+The security keys (`kl_security_key_*`, `<keiland/keiland_security_key.h>`) are
+the one area that does not go through the compositor. An operation (a WebAuthn
+sign-in or registration) is carried out inside the application's process:
+libkeiland opens the key's raw HID node itself (`/dev/input/hidrawN`) and speaks
+CTAP2 and U2F to it with libpasskey, on threads of its own, so a key's wait for
+a touch never blocks the application's main loop. The library only tells what
+is needed (insert a key, touch it, a PIN is asked, no credential on the key,
+the end) as events the application takes after the wake it gave; what is
+shown is the application's. There is no extension and no helper process.
+Where the system has no keys to offer, `kl_security_key_capabilities` answers 0.
+
 ### 2. On Keiland's compositor for Linux and FreeBSD
 
 The Linux and FreeBSD builds ([apps/keiland-linux](../../apps/keiland-linux/),
@@ -314,6 +325,12 @@ which gives the window and the input from the system and fills in the rest:
   [Audio, section 6.3](audio.md#63-libkeiland-without-a-keiland-compositor));
   the Windows and Android layers do not have it yet, and their audio calls
   are stubs.
+- **Security keys** are in process and need no compositor, so the Linux layers
+  (Keiland's and the ordinary Wayland one) open `/dev/hidrawN` and serve them
+  like zedBSD does. Hot plug is found by listing the nodes again every 500 ms
+  while an operation waits. The Windows and Android layers answer "not
+  supported" and report no capabilities (Windows can later put the system's
+  own sheet behind `KL_SECURITY_KEY_PLATFORM_UI`).
 - **Every other device area** (Bluetooth, Wi-Fi control, the phone, printers
   and so on) is answered "not supported". For each function of the public
   headers that the layer does not implement, `unsupported.c` has a stub: a
