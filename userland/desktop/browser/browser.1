@@ -46,6 +46,9 @@ Fetch the page and its images without blocking, as the window does.
 \fB\-\-threads\fR
 Run the page on the threads of the view, as the window does.
 .TP
+\fB\-\-stats\fR
+In the headless modes, write the counters of the view to standard error after the page has settled: a \fBZBROWSER MARK\fR line for each mark of a navigation (\fBnav=\fR\fIn\fR \fBname=\fR\fIname\fR \fBt_ms=\fR\fIms\fR) and one \fBZBROWSER STATS final\fR line with every counter as \fIname\fR=\fIvalue\fR.
+.TP
 \fB\-\-module\fR, \fB\-\-strict\fR
 For the script modes: read the file as a module, or in strict mode.
 .TP
@@ -54,6 +57,13 @@ Write the version (\fB0.1 (ws074)\fR).
 .TP
 \fB\-\-help\fR
 Write the usage.
+.SH ENVIRONMENT
+.TP
+\fBBROWSER_STATS\fR
+If set and not empty, the window writes the counters of the view to standard output as it runs: a \fBZBROWSER MARK\fR line when a navigation reaches a mark, a \fBZBROWSER STATS\fR line with every counter once a second, and one \fBZBROWSER STATS final\fR line when the window closes. The \fBshell.\fR counters of the window's drawing follow those of the view.
+.TP
+\fBBROWSER_AUTOPILOT\fR
+The path of a file of commands that the window carries out as input to the page, one command a line, after it has opened (a line beginning with \fB#\fR is a comment): \fBsettle\fR \fIms\fR, \fBmove\fR, \fBdown\fR, \fBup\fR, \fBclick\fR, \fBdblclick\fR, \fBrclick\fR \fItarget\fR, \fBdrag\fR \fItarget target\fR, \fBwheel\fR \fItarget dx dy\fR, \fBkey\fR \fIname\fR, \fBtype\fR \fItext\fR, \fBtab\fR, \fBleave\fR, \fBload\fR \fIurl\fR, \fBwait\-load\fR \fIms\fR, \fBmark\fR \fIname\fR, \fBstats\fR, \fBinteractive\fR \fItarget ms\fR and \fBquit\fR. A target is \fIx\fR,\fIy\fR in the view, or \fB#\fR\fIid\fR of an element the page reported with a console line \fB@@RECT\fR \fIid x y w h\fR. Each command is written as \fBZBROWSER AUTOPILOT >>\fR before it runs.
 .SH FILES
 .TP
 ~/.local/share/keiland/browser

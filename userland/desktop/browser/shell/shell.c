@@ -131,6 +131,10 @@
  * the titlebar shows from the click on, before its page is shown, while
  * its box fills as the load goes on (browser_view_load_progress).
  *
+ * stats and autopilot are the diagnostic lines of the counters (stats.c) and
+ * the script of the window's input for the tests (autopilot.c; NULL when
+ * the environment gives none), both the window's thread's.
+ *
  * The view's wake runs on the view's threads: wake_app is the
  * application it posts to (NULL until the window is up; written and read
  * with atomic operations), and wake_missed is set when a wake could not
@@ -168,6 +172,8 @@ struct shell_state {
 	char *failure_page;
 	int failure_wanted;
 	const char *failure_location;
+	struct shell_stats stats;
+	struct shell_autopilot *autopilot;
 	struct kl_app *wake_app;
 	int wake_missed;
 };
@@ -249,6 +255,9 @@ shell_run(
 	int timeout;
 	int mail_due;
 	int prompt_due;
+	int stats_due;
+	int autopilot_due;
+	unsigned requests;
 	int missed;
 	int retry;
 	int status;
@@ -396,8 +405,19 @@ shell_run(
 	if (state.latency.thread != NULL)
 		state.window.latency = &state.latency;
 
+	/* The lines of the view's counters, when asked for. */
+	(void)shell_stats_open(&state.stats);
+
+	/* The script of input, when asked for; one that cannot be read is said and the window goes on without it. */
+	error = shell_autopilot_open(&state.autopilot);
+	if (error != 0) {
+		printf("ZBROWSER ERROR autopilot error=%d\n", error);
+		fflush(stdout);
+	}
+
 	/* Takes the window's events and hands them to the view, until the window closes. */
 	shown_serial = 0;
+	stats_due = -1;
 	while (!state.window.closed) {
 		/* A new size for the drawing thread, and the page laid out again at it. */
 		if (state.window.resized) {
@@ -447,6 +467,24 @@ shell_run(
 		if (prompt_due >= 0 && (timeout < 0 || prompt_due < timeout))
 			timeout = prompt_due;
 
+		/* The script of input: what is due now, and when it looks again. */
+		autopilot_due = -1;
+		if (state.autopilot != NULL) {
+			autopilot_due = shell_autopilot_round(state.autopilot, state.view, kl_clock_us(), &requests);
+
+			/* A STATS line the script asked for, and the end of the window it asked for. */
+			if ((requests & SHELL_AUTOPILOT_STATS) != 0U)
+				shell_stats_line(&state.stats, state.view, &state.render, "");
+			if ((requests & SHELL_AUTOPILOT_QUIT) != 0U)
+				break;
+		}
+		if (autopilot_due >= 0 && (timeout < 0 || autopilot_due < timeout))
+			timeout = autopilot_due;
+
+		/* The time left to the next line of the counters, as the last round said. */
+		if (stats_due >= 0 && (timeout < 0 || stats_due < timeout))
+			timeout = stats_due;
+
 		/* A frame that waits for the window is tried again after a short wait. */
 		if (retry && (timeout < 0 || timeout > SHELL_RETRY_MS))
 			timeout = SHELL_RETRY_MS;
@@ -491,6 +529,9 @@ shell_run(
 		browser_view_process(state.view);
 		shell_titlebar_progress(&state.titlebar, browser_view_load_progress(state.view));
 
+		/* The marks the page reached and the counters' line, when asked for (and when the next line is due). */
+		stats_due = shell_stats_round(&state.stats, state.view, &state.render, kl_clock_us());
+
 		/* The window's text input follows the page's state: on while the page's focus takes an input method's text. */
 		serial = browser_view_snapshot_serial(state.view);
 		if (serial != shown_serial) {
@@ -498,6 +539,10 @@ shell_run(
 			shell_text_input(&state);
 		}
 	}
+
+	/* The last line of the counters, when asked for, before anything is closed. */
+	if (state.stats.on)
+		shell_stats_line(&state.stats, state.view, &state.render, "final");
 
 	/* Closes everything. */
 	shell_release(&state);
@@ -1143,8 +1188,9 @@ shell_cpu_frame(
 	if (dropped)
 		return 0;
 
-	/* The page's animation frames run on the present, and the line the tests read. */
+	/* The page's animation frames run on the present, the frame is counted with the bytes it copied into the window's memory, and the line the tests read. */
 	browser_view_presented(state->view, 0);
+	shell_render_presented(&state->render, (uint64_t)frame->width * (uint64_t)frame->height * 4U);
 	shell_frame_line(state, frame->width, frame->height);
 
 	/* Succeeded: the frame is in the window. */
@@ -1405,6 +1451,10 @@ shell_release(
 	shell_latency_stop(&state->latency);
 	state->window.latency = NULL;
 
+	/* The script of input, whose callbacks end with the view. */
+	shell_autopilot_close(state->autopilot);
+	state->autopilot = NULL;
+
 	/* The drawing thread, stopped before what it draws with goes, and the question it drew the card of. */
 	shell_render_stop(&state->render, &state->window);
 	state->window.render = NULL;
@@ -1476,6 +1526,10 @@ shell_committed(
 	state = context;
 	state->started = 1;
 
+	/* The script of input, which may wait for a page to be shown. */
+	if (state->autopilot != NULL)
+		shell_autopilot_committed(state->autopilot);
+
 	/* The page that says why the start page did not open, shown: its location as the view keeps it tells later that it is shown. */
 	if (state->failure_wanted) {
 		state->failure_wanted = 0;
@@ -1515,6 +1569,10 @@ shell_load(
 	if (state == BROWSER_LOAD_FAILED)
 		printf("ZBROWSER ERROR load path=%s error=%s tls=%s\n", url, wb_os_error_text(error), reason);
 	fflush(stdout);
+
+	/* The script of input, which may wait for the load to end. */
+	if (shell->autopilot != NULL)
+		shell_autopilot_load(shell->autopilot, state);
 
 	/* The reason of a failure, kept for the page that says why the start page did not open (cut to what fits). */
 	if (state == BROWSER_LOAD_FAILED)
@@ -1563,11 +1621,17 @@ shell_console(
 	const char *text,
 	size_t length)
 {
+	struct shell_state *shell;
+
 	/* The level's number and the text. */
-	UNUSED_PARAMETER(context);
 	UNUSED_PARAMETER(view);
+	shell = context;
 	printf("ZBROWSER CONSOLE level=%d %.*s\n", level, (int)length, text);
 	fflush(stdout);
+
+	/* The script of input takes the places of the page's elements from the lines the page's logger writes. */
+	if (shell->autopilot != NULL)
+		shell_autopilot_rect(shell->autopilot, text, length);
 }
 
 /*

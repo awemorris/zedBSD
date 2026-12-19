@@ -47,6 +47,9 @@
 /* How long the window's thread waits for the drawing thread's end between takings of the window's events, in milliseconds. */
 #define RENDER_STOP_MS		10U
 
+/* How long after a frame's wake its present is late, in microseconds (two frames of a 60 Hz window). */
+#define RENDER_LATE_US		33000U
+
 /* The states of an acknowledgement asked of the window's thread. */
 enum render_ack {
 	RENDER_ACK_NONE,
@@ -123,6 +126,10 @@ shell_render_frame_wake(
 	void *context)
 {
 	struct shell_render *render;
+	uint64_t now;
+
+	/* When the frame was committed, by the clock the present's wait is measured with. */
+	now = kl_clock_us();
 
 	/* The drawing thread's state. */
 	render = context;
@@ -132,6 +139,10 @@ shell_render_frame_wake(
 	render->committed = 1;
 	render->has_commit = 1;
 	kl_cond_broadcast(&render->changed);
+
+	/* The oldest frame that has not been presented is the one whose wait counts. */
+	if (render->wake_us == 0U)
+		render->wake_us = now;
 
 	kl_mutex_unlock(&render->lock);
 }
@@ -456,6 +467,47 @@ shell_render_close(
 	memset(render, 0, sizeof(*render));
 }
 
+/*
+ * Counts a frame presented for the statistics: how many were presented, how
+ * long the oldest frame the view committed since the last present waited
+ * for this one (late when it was more than 33 ms), and how many bytes
+ * the present copied into the window's shared memory (0 for the GPU's way).
+ * For the drawing thread (the GPU's way) and the window's thread (the CPU's).
+ */
+void
+shell_render_presented(
+	struct shell_render *render,
+	uint64_t copied_bytes)
+{
+	uint64_t now;
+	uint64_t waited;
+
+	/* When the frame was presented. */
+	now = kl_clock_us();
+
+	/* The counters, under the lock the view's wake writes the wake's time with. */
+	kl_mutex_lock(&render->lock);
+
+	render->presents++;
+	render->copy_shm_bytes += copied_bytes;
+
+	/* How long the frame waited, when the view told of one. */
+	if (render->wake_us != 0U) {
+		waited = 0U;
+		if (now > render->wake_us)
+			waited = now - render->wake_us;
+		if (waited > RENDER_LATE_US)
+			render->late++;
+		if (waited > render->wait_max_us)
+			render->wait_max_us = waited;
+	}
+
+	/* The next frame the view commits starts a wait of its own. */
+	render->wake_us = 0U;
+
+	kl_mutex_unlock(&render->lock);
+}
+
 /* The drawing thread: waits for something to draw, draws it, until it is stopped or the drawing fails. */
 static void
 render_run(
@@ -634,9 +686,13 @@ render_gpu(
 	/* The page's animation frames run on the present. */
 	browser_view_presented(render->view, serial);
 
+	/* The frame is counted for the statistics, with the time the fences cost. */
+	shell_render_presented(render, 0U);
+
 	/* The window's thread hears of the frame (its FRAME line and its text input). */
 	kl_mutex_lock(&render->lock);
 
+	render->fence_wait_us = present->fence_wait_us;
 	render->shown++;
 	render->shown_width = present->extent.width;
 	render->shown_height = present->extent.height;
