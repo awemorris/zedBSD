@@ -26,15 +26,18 @@
  * Case-insensitive matching compares Canonicalize: the one-unit uppercase
  * of a character without the u flag (never from beyond ASCII into it), and
  * a simple case folding from the simple mappings with it.  Not in this
- * pass: strings in a v class (\q{...} and the properties of strings), the
- * modifiers ((?i:...)) and duplicate group names.
+ * pass: the properties of strings in a v class, the modifiers ((?i:...))
+ * and duplicate group names.
  *
  * The v flag reads the pattern as u does, with a class that nests and
  * combines: a class is built as a set of code points (a union, an
  * intersection or a subtraction of its operands, the complement for [^
  * and for \D, \S, \W and \P), and under i every set holds the canonical form
  * of its members too, so that a match looks for the input's canonical
- * character in the set.
+ * character in the set.  A \q{...} makes strings of code points a set
+ * holds beside its characters; a class with strings becomes a node that
+ * tries its strings longest first, then its characters, then the empty
+ * string, leaving the shorter ways as choice points.
  *
  * Under the u and v flags \p{...} and \P{...} take a binary property, a
  * General_Category value, or Script and Script_Extensions with a value; the
@@ -85,7 +88,8 @@ enum regexp_node_kind {
 	REGEXP_NODE_WORD_BOUNDARY,
 	REGEXP_NODE_NOT_WORD_BOUNDARY,
 	REGEXP_NODE_LOOK,
-	REGEXP_NODE_REPEAT
+	REGEXP_NODE_REPEAT,
+	REGEXP_NODE_STRING_SET
 };
 
 /* The kinds of lookaround (a LOOK node's value). */
@@ -138,12 +142,41 @@ enum regexp_set_operation {
 };
 
 /*
- * A set of code points that the v flag's class syntax builds up: its
- * sorted, merged ranges, which a union, an intersection, a subtraction and
- * a complement of two sets work on.
+ * A string of code points in a v class (\q{...}): where its code points
+ * start in the string points, and how many there are.
+ */
+struct regexp_string {
+	uint32_t offset;
+	uint32_t length;
+};
+
+/*
+ * The strings of a v class in a program: the class of its one-character
+ * members, the slice of the strings in the program's table (those of two or
+ * more code points, sorted by their code points), the longest of them in code
+ * points, and whether the empty string is a member.
+ */
+struct regexp_string_set {
+	uint32_t class_index;
+	uint32_t string_first;
+	uint32_t string_count;
+	uint32_t max_length;
+	int has_empty;
+};
+
+/*
+ * A set that the v flag's class syntax builds up: its sorted, merged ranges
+ * and its strings (of no or of two or more code points, sorted by their code
+ * points and without a repeat; the points they refer to are the parser's), which
+ * a union, an intersection, a subtraction and a complement of two sets work on, and
+ * whether the class's text could stand for a string (which the syntax asks and
+ * the members do not tell).
  */
 struct regexp_charset {
 	struct wb_vector ranges;
+	struct wb_vector strings;
+	const struct wb_vector *points;
+	int may_contain_strings;
 };
 
 /* A named capture: its number and its name in the name units. */
@@ -179,7 +212,8 @@ enum regexp_op {
 	REGEXP_OP_REPEAT,		/* counter, min, max, greedy, exit */
 	REGEXP_OP_REPEAT_ENTER,		/* counter, first slot, end slot */
 	REGEXP_OP_REPEAT_NEXT,		/* counter, min, head */
-	REGEXP_OP_MATCH			/* - */
+	REGEXP_OP_MATCH,		/* - */
+	REGEXP_OP_STRING_SET		/* string set */
 };
 
 /* The direction bit of an instruction, and the mask of its operation. */
@@ -206,6 +240,12 @@ struct js_regexp_program {
 	size_t name_count;
 	uint16_t *name_units;
 	int32_t first_unit;
+	struct regexp_string_set *string_sets;
+	size_t string_set_count;
+	struct regexp_string *strings;
+	size_t string_count;
+	uint32_t *string_points;
+	size_t candidate_max;
 };
 
 /*
@@ -232,6 +272,9 @@ struct regexp_parser {
 	struct wb_vector classes;
 	struct wb_vector ranges;
 	struct wb_vector names;
+	struct wb_vector string_sets;
+	struct wb_vector strings;
+	struct wb_vector string_points;
 	struct wb_units name_units;
 	const char *message;
 };
@@ -241,6 +284,12 @@ struct regexp_compiler {
 	const struct regexp_parser *parser;
 	struct wb_vector code;
 	uint32_t counters;
+};
+
+/* A way a string set can match at the position: how many code points and code units it takes. */
+struct regexp_candidate {
+	uint32_t length;
+	size_t units;
 };
 
 /* The kinds of entry on the matcher's stack. */
@@ -278,6 +327,7 @@ struct regexp_matcher {
 	size_t *counters;
 	size_t *starts;
 	struct regexp_frame *stack;
+	struct regexp_candidate *candidates;
 	size_t depth;
 	size_t capacity;
 	uint32_t pc;
@@ -329,7 +379,15 @@ static int regexp_sets_node(struct regexp_parser *parser, int kind, uint32_t cod
 static int regexp_charset_node(struct regexp_parser *parser, const struct regexp_charset *set, int32_t *result);
 static int regexp_charset_leaf(struct regexp_parser *parser, struct regexp_charset *set, int kind, uint32_t code);
 static int regexp_charset_range(struct regexp_parser *parser, struct regexp_charset *set, uint32_t first, uint32_t last);
-static void regexp_charset_init(struct regexp_charset *set);
+static void regexp_charset_init(struct regexp_charset *set, const struct wb_vector *points);
+static int regexp_parse_class_strings(struct regexp_parser *parser, struct regexp_charset *set);
+static int regexp_charset_class(struct regexp_parser *parser, const struct regexp_charset *set, uint32_t *class_index);
+static int regexp_charset_combine_ranges(struct regexp_charset *left, const struct regexp_charset *right, int operation);
+static int regexp_charset_combine_strings(struct regexp_charset *left, const struct regexp_charset *right, int operation);
+static int regexp_charset_add_string(struct regexp_charset *set, uint32_t offset, uint32_t length);
+static int regexp_charset_normalize_strings(struct regexp_charset *set);
+static int regexp_sort_strings(const uint32_t *points, struct regexp_string *items, size_t count);
+static int regexp_string_compare(const uint32_t *points, const struct regexp_string *left, const struct regexp_string *right);
 static void regexp_charset_release(struct regexp_charset *set);
 static int regexp_charset_add(struct regexp_charset *set, uint32_t first, uint32_t last);
 static void regexp_charset_normalize(struct regexp_charset *set);
@@ -363,6 +421,9 @@ static int regexp_class_has(const struct js_regexp_program *program, uint32_t cl
 static int regexp_class_matches(const struct js_regexp_program *program, uint32_t class_index, uint32_t code_point, int fold);
 static uint32_t regexp_input_unit(const struct js_regexp_input *input, size_t index);
 static int regexp_read(const struct regexp_matcher *matcher, int backward, uint32_t *code_point, size_t *size);
+static int regexp_read_at(const struct js_regexp_program *program, const struct js_regexp_input *input, size_t position, int backward, uint32_t *code_point, size_t *size);
+static int regexp_step_strings(struct regexp_matcher *matcher, const uint32_t *words, int *outcome);
+static int regexp_string_match(const struct regexp_matcher *matcher, const struct regexp_string *string, int backward, size_t *units);
 static int regexp_push(struct regexp_matcher *matcher, uint32_t kind, uint32_t index, uint32_t extra, size_t value);
 static int regexp_set_slot(struct regexp_matcher *matcher, uint32_t slot, size_t value);
 static int regexp_step(struct regexp_matcher *matcher, int *outcome);
@@ -374,7 +435,7 @@ static int regexp_attempt(struct regexp_matcher *matcher, size_t start, int *mat
 
 /* The operand counts of the instructions, in the order of enum regexp_op. */
 static const unsigned regexp_operands[] = {
-	1, 1, 0, 0, 1, 1, 0, 0, 0, 0, 2, 1, 1, 1, 2, 0, 1, 5, 3, 3, 0
+	1, 1, 0, 0, 1, 1, 0, 0, 0, 0, 2, 1, 1, 1, 2, 0, 1, 5, 3, 3, 0, 1
 };
 
 /* The ranges of \d. */
@@ -483,6 +544,7 @@ js_regexp_compile(
 	struct js_regexp_program *made;
 	int32_t root;
 	uint32_t *first;
+	size_t index;
 	int error;
 
 	/* No message until there is an error. */
@@ -501,6 +563,9 @@ js_regexp_compile(
 	wb_vector_init(&parser.classes, sizeof(struct regexp_class));
 	wb_vector_init(&parser.ranges, sizeof(struct regexp_range));
 	wb_vector_init(&parser.names, sizeof(struct regexp_name));
+	wb_vector_init(&parser.string_sets, sizeof(struct regexp_string_set));
+	wb_vector_init(&parser.strings, sizeof(struct regexp_string));
+	wb_vector_init(&parser.string_points, sizeof(uint32_t));
 	wb_units_init(&parser.name_units);
 	regexp_prescan(&parser);
 
@@ -536,6 +601,9 @@ js_regexp_compile(
 		wb_vector_release(&parser.classes);
 		wb_vector_release(&parser.ranges);
 		wb_vector_release(&parser.names);
+		wb_vector_release(&parser.string_sets);
+		wb_vector_release(&parser.strings);
+		wb_vector_release(&parser.string_points);
 		wb_units_release(&parser.name_units);
 		return error;
 	}
@@ -553,7 +621,19 @@ js_regexp_compile(
 	made->names = parser.names.items;
 	made->name_count = parser.names.count;
 	made->name_units = parser.name_units.data;
+	made->string_sets = parser.string_sets.items;
+	made->string_set_count = parser.string_sets.count;
+	made->strings = parser.strings.items;
+	made->string_count = parser.strings.count;
+	made->string_points = parser.string_points.items;
 	wb_vector_release(&parser.nodes);
+
+	/* A string set matches in at most one way for each length of its strings, with its one-character members and the empty string. */
+	made->candidate_max = 0;
+	for (index = 0; index < made->string_set_count; index++) {
+		if ((size_t)made->string_sets[index].max_length + 2U > made->candidate_max)
+			made->candidate_max = (size_t)made->string_sets[index].max_length + 2U;
+	}
 
 	/* A match that must start with one code unit (case-sensitively) is looked for by that unit. */
 	made->first_unit = -1;
@@ -583,6 +663,9 @@ js_regexp_free(
 	free(program->ranges);
 	free(program->names);
 	free(program->name_units);
+	free(program->string_sets);
+	free(program->strings);
+	free(program->string_points);
 	free(program);
 }
 
@@ -688,6 +771,17 @@ js_regexp_match(
 		return ENOMEM;
 	}
 
+	/* The ways a string set matches at a position (when the pattern has one). */
+	if (program->candidate_max != 0) {
+		matcher.candidates = malloc(program->candidate_max * sizeof(*matcher.candidates));
+		if (matcher.candidates == NULL) {
+			free(matcher.starts);
+			free(matcher.counters);
+			free(matcher.slots);
+			return ENOMEM;
+		}
+	}
+
 	/* Each position from the start, or only the start when the program is sticky. */
 	*matched = 0;
 	error = 0;
@@ -740,6 +834,7 @@ js_regexp_match(
 
 	/* The matcher's arrays go. */
 	free(matcher.stack);
+	free(matcher.candidates);
 	free(matcher.starts);
 	free(matcher.counters);
 	free(matcher.slots);
@@ -2444,22 +2539,27 @@ regexp_is_unicode(
 	return 0;
 }
 
-/* Prepares an empty set of code points. */
+/* Prepares an empty set (its strings, if any, refer to the points). */
 static void
 regexp_charset_init(
-	struct regexp_charset *set)
+	struct regexp_charset *set,
+	const struct wb_vector *points)
 {
-	/* No ranges yet. */
+	/* No ranges or strings yet. */
 	wb_vector_init(&set->ranges, sizeof(struct regexp_range));
+	wb_vector_init(&set->strings, sizeof(struct regexp_string));
+	set->points = points;
+	set->may_contain_strings = 0;
 }
 
-/* Frees a set's ranges. */
+/* Frees a set's ranges and strings. */
 static void
 regexp_charset_release(
 	struct regexp_charset *set)
 {
-	/* The ranges go; the set is empty again. */
+	/* They go; the set is empty again. */
 	wb_vector_release(&set->ranges);
+	wb_vector_release(&set->strings);
 }
 
 /* Adds a range at the end of a set (the set is sorted and merged again by regexp_charset_normalize). */
@@ -2541,6 +2641,27 @@ regexp_charset_combine(
 	const struct regexp_charset *right,
 	int operation)
 {
+	int error;
+
+	/* The ranges, then the strings. */
+	error = regexp_charset_combine_ranges(left, right, operation);
+	if (error != 0)
+		return error;
+	error = regexp_charset_combine_strings(left, right, operation);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the combined set. */
+	return 0;
+}
+
+/* Combines the ranges of two sets (the left set's ranges are replaced). */
+static int
+regexp_charset_combine_ranges(
+	struct regexp_charset *left,
+	const struct regexp_charset *right,
+	int operation)
+{
 	struct regexp_charset made;
 	const struct regexp_range *a;
 	const struct regexp_range *b;
@@ -2575,7 +2696,7 @@ regexp_charset_combine(
 	}
 
 	/* An intersection: where one range of each set overlap. */
-	regexp_charset_init(&made);
+	regexp_charset_init(&made, left->points);
 	if (operation == REGEXP_SET_INTERSECT) {
 		i = 0;
 		j = 0;
@@ -2632,9 +2753,10 @@ regexp_charset_combine(
 		return error;
 	}
 
-	/* Succeeded: the result takes the left set's place. */
-	regexp_charset_release(left);
-	*left = made;
+	/* Succeeded: the result takes the left set's ranges' place. */
+	wb_vector_release(&left->ranges);
+	left->ranges = made.ranges;
+	wb_vector_release(&made.strings);
 	return 0;
 }
 
@@ -2650,7 +2772,7 @@ regexp_charset_complement(
 	int error;
 
 	/* The gap before each range, and the gap after the last. */
-	regexp_charset_init(&made);
+	regexp_charset_init(&made, set->points);
 	ranges = set->ranges.items;
 	next = 0;
 	error = 0;
@@ -2668,9 +2790,326 @@ regexp_charset_complement(
 		return error;
 	}
 
-	/* Succeeded: the gaps are the set. */
+	/* Succeeded: the gaps are the set (a complement holds no strings). */
 	regexp_charset_release(set);
 	*set = made;
+	return 0;
+}
+
+/* Orders two strings by their code points (a string that is the start of the other comes first). */
+static int
+regexp_string_compare(
+	const uint32_t *points,
+	const struct regexp_string *left,
+	const struct regexp_string *right)
+{
+	uint32_t length;
+	uint32_t index;
+	uint32_t a;
+	uint32_t b;
+
+	/* The first code point that differs. */
+	length = left->length;
+	if (right->length < length)
+		length = right->length;
+	for (index = 0; index < length; index++) {
+		a = points[left->offset + index];
+		b = points[right->offset + index];
+		if (a < b)
+			return -1;
+		if (a > b)
+			return 1;
+	}
+
+	/* The same start: the shorter string comes first. */
+	if (left->length < right->length)
+		return -1;
+	if (left->length > right->length)
+		return 1;
+	return 0;
+}
+
+/* Sorts strings by their code points (a merge sort, which needs no state beside the points). */
+static int
+regexp_sort_strings(
+	const uint32_t *points,
+	struct regexp_string *items,
+	size_t count)
+{
+	struct regexp_string *buffer;
+	struct regexp_string *from;
+	struct regexp_string *to;
+	struct regexp_string *swap;
+	size_t width;
+	size_t low;
+	size_t middle;
+	size_t high;
+	size_t i;
+	size_t j;
+	size_t k;
+
+	/* Nothing to sort in fewer than two. */
+	if (count < 2U)
+		return 0;
+	buffer = malloc(count * sizeof(*buffer));
+	if (buffer == NULL)
+		return ENOMEM;
+
+	/* Runs of 1, 2, 4... strings, merged in pairs from one array into the other. */
+	from = items;
+	to = buffer;
+	for (width = 1; width < count; width *= 2U) {
+		for (low = 0; low < count; low += 2U * width) {
+			middle = low + width;
+			if (middle > count)
+				middle = count;
+			high = low + 2U * width;
+			if (high > count)
+				high = count;
+			i = low;
+			j = middle;
+			for (k = low; k < high; k++) {
+				if (i < middle && (j >= high || regexp_string_compare(points, &from[i], &from[j]) <= 0)) {
+					to[k] = from[i];
+					i++;
+				} else {
+					to[k] = from[j];
+					j++;
+				}
+			}
+		}
+
+		/* The merged runs are the next round's input. */
+		swap = from;
+		from = to;
+		to = swap;
+	}
+
+	/* The sorted strings are in the buffer when an odd number of rounds went. */
+	if (from != items)
+		memcpy(items, from, count * sizeof(*items));
+	free(buffer);
+
+	/* Succeeded: sorted. */
+	return 0;
+}
+
+/* Adds a string (a slice of the points) at the end of a set's strings (regexp_charset_normalize_strings sorts them). */
+static int
+regexp_charset_add_string(
+	struct regexp_charset *set,
+	uint32_t offset,
+	uint32_t length)
+{
+	struct regexp_string string;
+	int error;
+
+	/* The string at the end. */
+	string.offset = offset;
+	string.length = length;
+	error = wb_vector_push(&set->strings, &string);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the string is added. */
+	return 0;
+}
+
+/* Sorts a set's strings and drops the repeats. */
+static int
+regexp_charset_normalize_strings(
+	struct regexp_charset *set)
+{
+	const uint32_t *points;
+	struct regexp_string *strings;
+	size_t count;
+	size_t read;
+	size_t write;
+	int error;
+
+	/* Nothing to sort in fewer than two. */
+	count = set->strings.count;
+	if (count < 2U)
+		return 0;
+
+	/* Sorted by code points. */
+	points = set->points->items;
+	strings = set->strings.items;
+	error = regexp_sort_strings(points, strings, count);
+	if (error != 0)
+		return error;
+
+	/* A string equal to the one before it goes. */
+	write = 0;
+	for (read = 1; read < count; read++) {
+		if (regexp_string_compare(points, &strings[write], &strings[read]) == 0)
+			continue;
+		write++;
+		strings[write] = strings[read];
+	}
+
+	/* The distinct strings are the set's. */
+	set->strings.count = write + 1U;
+	return 0;
+}
+
+/* Combines the strings of two sets (the left set's strings are replaced). */
+static int
+regexp_charset_combine_strings(
+	struct regexp_charset *left,
+	const struct regexp_charset *right,
+	int operation)
+{
+	struct wb_vector made;
+	const uint32_t *points;
+	const struct regexp_string *a;
+	const struct regexp_string *b;
+	size_t a_count;
+	size_t b_count;
+	size_t i;
+	size_t j;
+	int order;
+	int keep;
+	int error;
+
+	/* No strings on either side: nothing changes. */
+	a = left->strings.items;
+	a_count = left->strings.count;
+	b = right->strings.items;
+	b_count = right->strings.count;
+	if (a_count == 0 && b_count == 0)
+		return 0;
+
+	/* A subtraction or an intersection with no strings to subtract or keep needs no merge. */
+	if (b_count == 0 && operation == REGEXP_SET_SUBTRACT)
+		return 0;
+
+	/* Both lists are sorted; they are walked together. */
+	points = left->points->items;
+	wb_vector_init(&made, sizeof(struct regexp_string));
+	i = 0;
+	j = 0;
+	error = 0;
+	while (error == 0 && (i < a_count || j < b_count)) {
+		if (i >= a_count) {
+			order = 1;
+		} else if (j >= b_count) {
+			order = -1;
+		} else {
+			order = regexp_string_compare(points, &a[i], &b[j]);
+		}
+
+		/* A string only on the left stays for a union and a subtraction; one only on the right joins a union; one on both stays for a union and an intersection. */
+		keep = 0;
+		if (order < 0 && (operation == REGEXP_SET_UNION || operation == REGEXP_SET_SUBTRACT))
+			keep = 1;
+		if (order > 0 && operation == REGEXP_SET_UNION)
+			keep = 1;
+		if (order == 0 && (operation == REGEXP_SET_UNION || operation == REGEXP_SET_INTERSECT))
+			keep = 1;
+		if (keep) {
+			if (order > 0) {
+				error = wb_vector_push(&made, &b[j]);
+			} else {
+				error = wb_vector_push(&made, &a[i]);
+			}
+		}
+
+		/* The walk moves past the string (or both). */
+		if (order <= 0)
+			i++;
+		if (order >= 0)
+			j++;
+	}
+
+	/* A failure to build the result. */
+	if (error != 0) {
+		wb_vector_release(&made);
+		return error;
+	}
+
+	/* Succeeded: the result takes the left set's strings' place. */
+	wb_vector_release(&left->strings);
+	left->strings = made;
+	return 0;
+}
+
+/*
+ * Parses a \q{...} string disjunction of a v class (at its \q): the strings
+ * of one code point join the set's ranges, the others (and the empty string)
+ * its strings, with their code points canonical when case does not matter.
+ */
+static int
+regexp_parse_class_strings(
+	struct regexp_parser *parser,
+	struct regexp_charset *set)
+{
+	struct wb_vector *points;
+	uint32_t code_point;
+	uint32_t start;
+	uint32_t length;
+	int32_t unit;
+	int fold;
+	int error;
+
+	/* The \q takes a { and a disjunction up to its }. */
+	parser->position += 2U;
+	unit = regexp_unit(parser, 0);
+	if (unit != '{')
+		return regexp_fail(parser, "invalid escape");
+	parser->position++;
+	fold = (parser->flags & JS_REGEXP_IGNORE_CASE) != 0;
+	points = &parser->string_points;
+	start = (uint32_t)points->count;
+	length = 0;
+
+	/* Each code point, up to the | or } that ends the string. */
+	for (;;) {
+		unit = regexp_unit(parser, 0);
+		if (unit < 0)
+			return regexp_fail(parser, "unterminated character class");
+		if (unit != '|' && unit != '}') {
+			error = regexp_parse_set_character(parser, &code_point);
+			if (error != 0)
+				return error;
+			if (fold)
+				code_point = regexp_canonicalize(code_point, 1);
+			error = wb_vector_push(points, &code_point);
+			if (error != 0)
+				return error;
+			length++;
+			continue;
+		}
+
+		/* A string of one code point is a member like any character; any other is a string of its own. */
+		if (length == 1U) {
+			code_point = *(const uint32_t *)wb_vector_at(points, start);
+			error = regexp_charset_add(set, code_point, code_point);
+			points->count = start;
+		} else {
+			error = regexp_charset_add_string(set, start, length);
+			set->may_contain_strings = 1;
+		}
+
+		/* A failure to add it. */
+		if (error != 0)
+			return error;
+
+		/* The } ends the disjunction; the | starts another string. */
+		parser->position++;
+		if (unit == '}')
+			break;
+		start = (uint32_t)points->count;
+		length = 0;
+	}
+
+	/* The members, as the set's sorted ranges and strings. */
+	regexp_charset_normalize(set);
+	error = regexp_charset_normalize_strings(set);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the set. */
 	return 0;
 }
 
@@ -2692,13 +3131,13 @@ regexp_charset_fold(
 		return 0;
 
 	/* The canonical forms of the members that change, from the two tables. */
-	regexp_charset_init(&extra);
+	regexp_charset_init(&extra, set->points);
 	error = regexp_charset_fold_table(set, &extra, wb_case_upper, wb_case_upper_count);
 	if (error == 0)
 		error = regexp_charset_fold_table(set, &extra, wb_case_lower, wb_case_lower_count);
 	if (error == 0) {
 		regexp_charset_normalize(&extra);
-		error = regexp_charset_combine(set, &extra, REGEXP_SET_UNION);
+		error = regexp_charset_combine_ranges(set, &extra, REGEXP_SET_UNION);
 	}
 
 	/* The extra forms are in the set now (or the fold failed). */
@@ -2843,17 +3282,16 @@ regexp_charset_leaf(
 	return 0;
 }
 
-/* Makes the class node of a set. */
+/* Makes the class of a set's ranges (in the table); gives its index. */
 static int
-regexp_charset_node(
+regexp_charset_class(
 	struct regexp_parser *parser,
 	const struct regexp_charset *set,
-	int32_t *result)
+	uint32_t *class_index)
 {
 	struct regexp_class made;
 	const struct regexp_range *ranges;
 	size_t index;
-	int32_t node;
 	int error;
 
 	/* The set's ranges join the table. */
@@ -2872,11 +3310,69 @@ regexp_charset_node(
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the class's node. */
-	error = regexp_node_new(parser, REGEXP_NODE_CLASS, &node);
+	/* Succeeded: the class's index. */
+	*class_index = (uint32_t)(parser->classes.count - 1U);
+	return 0;
+}
+
+/* Makes the node of a set: a class node, or a string set node when the set holds strings. */
+static int
+regexp_charset_node(
+	struct regexp_parser *parser,
+	const struct regexp_charset *set,
+	int32_t *result)
+{
+	struct regexp_string_set made;
+	const struct regexp_string *strings;
+	uint32_t class_index;
+	size_t index;
+	int32_t node;
+	int error;
+
+	/* The class of the one-character members. */
+	error = regexp_charset_class(parser, set, &class_index);
 	if (error != 0)
 		return error;
-	regexp_node(parser, node)->value = (uint32_t)(parser->classes.count - 1U);
+
+	/* A set without strings is a class. */
+	if (set->strings.count == 0) {
+		error = regexp_node_new(parser, REGEXP_NODE_CLASS, &node);
+		if (error != 0)
+			return error;
+		regexp_node(parser, node)->value = class_index;
+		*result = node;
+		return 0;
+	}
+
+	/* The strings join the table (the empty one, which sorts first, is a flag). */
+	memset(&made, 0, sizeof(made));
+	made.class_index = class_index;
+	made.string_first = (uint32_t)parser->strings.count;
+	strings = set->strings.items;
+	for (index = 0; index < set->strings.count; index++) {
+		if (strings[index].length == 0) {
+			made.has_empty = 1;
+			continue;
+		}
+
+		error = wb_vector_push(&parser->strings, &strings[index]);
+		if (error != 0)
+			return error;
+		made.string_count++;
+		if (strings[index].length > made.max_length)
+			made.max_length = strings[index].length;
+	}
+
+	/* The string set, and its node. */
+	error = wb_vector_push(&parser->string_sets, &made);
+	if (error != 0)
+		return error;
+	error = regexp_node_new(parser, REGEXP_NODE_STRING_SET, &node);
+	if (error != 0)
+		return error;
+	regexp_node(parser, node)->value = (uint32_t)(parser->string_sets.count - 1U);
+
+	/* Succeeded: the string set's node. */
 	*result = node;
 	return 0;
 }
@@ -2893,7 +3389,7 @@ regexp_sets_node(
 	int error;
 
 	/* The set of the escape, and its node. */
-	regexp_charset_init(&set);
+	regexp_charset_init(&set, &parser->string_points);
 	error = regexp_charset_leaf(parser, &set, kind, code);
 	if (error == 0)
 		error = regexp_charset_node(parser, &set, result);
@@ -2915,7 +3411,7 @@ regexp_parse_class_v(
 	int error;
 
 	/* The class's set, and its node. */
-	regexp_charset_init(&set);
+	regexp_charset_init(&set, &parser->string_points);
 	error = regexp_parse_class_sets(parser, &set);
 	if (error == 0)
 		error = regexp_charset_node(parser, &set, result);
@@ -2956,7 +3452,8 @@ regexp_parse_class_sets(
 
 	/* What is in the class, up to the ]. */
 	wb_vector_clear(&set->ranges);
-	regexp_charset_init(&operand);
+	wb_vector_clear(&set->strings);
+	regexp_charset_init(&operand, &parser->string_points);
 	parser->depth++;
 	error = regexp_parse_class_contents(parser, set, &operand);
 	parser->depth--;
@@ -2967,6 +3464,9 @@ regexp_parse_class_sets(
 	/* The ] ends the class. */
 	parser->position++;
 	if (negated) {
+		/* A class that could hold strings has no complement. */
+		if (set->may_contain_strings)
+			return regexp_fail(parser, "negated character class may contain strings");
 		error = regexp_charset_complement(set);
 		if (error != 0)
 			return error;
@@ -2997,12 +3497,19 @@ regexp_parse_class_contents(
 	int mode;
 	int first_range;
 	int single;
+	int may;
+	int first_may;
+	int union_may;
+	int intersect_may;
 	int error;
 
 	/* Nothing is read yet, and no operator seen. */
 	count = 0;
 	mode = REGEXP_SET_NONE;
 	first_range = 0;
+	first_may = 0;
+	union_may = 0;
+	intersect_may = 1;
 
 	/* Each operand, range or operator up to the ]. */
 	for (;;) {
@@ -3045,6 +3552,14 @@ regexp_parse_class_contents(
 				error = regexp_charset_range(parser, operand, code_point, code_point);
 				if (error != 0)
 					return error;
+			}
+
+			/* Whether the operand could hold strings, for the class's own answer. */
+			may = operand->may_contain_strings;
+			if (may) {
+				union_may = 1;
+			} else {
+				intersect_may = 0;
 			}
 
 			/* The set takes the operator. */
@@ -3090,6 +3605,16 @@ regexp_parse_class_contents(
 				return error;
 		}
 
+		/* Whether the element could hold strings (the first one decides a subtraction). */
+		may = operand->may_contain_strings;
+		if (count == 0)
+			first_may = may;
+		if (may) {
+			union_may = 1;
+		} else {
+			intersect_may = 0;
+		}
+
 		/* The element joins the set. */
 		error = regexp_charset_combine(set, operand, REGEXP_SET_UNION);
 		if (error != 0)
@@ -3097,13 +3622,22 @@ regexp_parse_class_contents(
 		count++;
 	}
 
+	/* A union could hold strings when an element could, an intersection when all could, a subtraction when the first could. */
+	if (mode == REGEXP_SET_INTERSECT) {
+		set->may_contain_strings = intersect_may;
+	} else if (mode == REGEXP_SET_SUBTRACT) {
+		set->may_contain_strings = first_may;
+	} else {
+		set->may_contain_strings = union_may;
+	}
+
 	/* Succeeded: the set holds the class. */
 	return 0;
 }
 
 /*
- * Parses one operand of a v class: a nested class or a class escape (its
- * set is made in *set), or a character (*single is 1 and *code_point the
+ * Parses one operand of a v class: a nested class, a class escape or a
+ * \q{...} disjunction of strings (its set is made in *set), or a character (*single is 1 and *code_point the
  * character, the set left empty).
  */
 static int
@@ -3118,9 +3652,11 @@ regexp_parse_class_operand(
 	int32_t letter;
 	int error;
 
-	/* The set starts empty. */
+	/* The set starts empty, and holds no strings as far as the syntax says. */
 	*single = 0;
 	wb_vector_clear(&set->ranges);
+	wb_vector_clear(&set->strings);
+	set->may_contain_strings = 0;
 
 	/* A nested class. */
 	unit = regexp_unit(parser, 0);
@@ -3163,8 +3699,13 @@ regexp_parse_class_operand(
 			/* Succeeded: the property's set. */
 			return 0;
 		case 'q':
-			/* A set of strings is not parsed yet. */
-			return regexp_fail(parser, "\\q is not supported");
+			/* A disjunction of strings. */
+			error = regexp_parse_class_strings(parser, set);
+			if (error != 0)
+				return error;
+
+			/* Succeeded: the strings' set. */
+			return 0;
 		default:
 			break;
 		}
@@ -3631,6 +4172,12 @@ regexp_compile_node(
 		if (error == 0)
 			error = regexp_emit(compiler, node.value);
 		break;
+	case REGEXP_NODE_STRING_SET:
+		/* The strings of a set, or a character of it, or nothing. */
+		error = regexp_emit(compiler, REGEXP_OP_STRING_SET | direction);
+		if (error == 0)
+			error = regexp_emit(compiler, node.value);
+		break;
 	case REGEXP_NODE_SEQUENCE:
 		error = regexp_compile_sequence(compiler, node.first, backward);
 		break;
@@ -3961,6 +4508,7 @@ regexp_can_be_empty(
 	int32_t index)
 {
 	const struct regexp_node *node;
+	const struct regexp_string_set *set;
 	int32_t child;
 	int empty;
 
@@ -3999,6 +4547,10 @@ regexp_can_be_empty(
 			return 1;
 		empty = regexp_can_be_empty(parser, node->first);
 		return empty;
+	case REGEXP_NODE_STRING_SET:
+		/* Only when the empty string is a member. */
+		set = wb_vector_at(&parser->string_sets, node->value);
+		return set->has_empty;
 	default:
 		break;
 	}
@@ -4224,16 +4776,29 @@ regexp_read(
 	uint32_t *code_point,
 	size_t *size)
 {
-	const struct js_regexp_input *input;
+	int present;
+
+	/* The character next to the matcher's position. */
+	present = regexp_read_at(matcher->program, matcher->input, matcher->position, backward, code_point, size);
+	return present;
+}
+
+/* Reads the character after a position of the input (or before it, backwards), as regexp_read does. */
+static int
+regexp_read_at(
+	const struct js_regexp_program *program,
+	const struct js_regexp_input *input,
+	size_t position,
+	int backward,
+	uint32_t *code_point,
+	size_t *size)
+{
 	uint32_t unit;
 	uint32_t other;
-	size_t position;
 	int unicode;
 
 	/* The unit next to the position. */
-	input = matcher->input;
-	position = matcher->position;
-	unicode = regexp_is_unicode(matcher->program->flags);
+	unicode = regexp_is_unicode(program->flags);
 	if (!backward) {
 		if (position >= input->length)
 			return 0;
@@ -4514,12 +5079,211 @@ regexp_step(
 	case REGEXP_OP_MATCH:
 		*outcome = REGEXP_MATCHED;
 		return 0;
+	case REGEXP_OP_STRING_SET:
+		error = regexp_step_strings(matcher, words, outcome);
+		return error;
 	default:
 		break;
 	}
 
 	/* An instruction the compiler never makes. */
 	return EINVAL;
+}
+
+/*
+ * Tells whether a string of a set is next to the position (before it,
+ * backwards), its code points being the input's characters (canonically
+ * when case does not matter); *units is how many code units it takes.
+ */
+static int
+regexp_string_match(
+	const struct regexp_matcher *matcher,
+	const struct regexp_string *string,
+	int backward,
+	size_t *units)
+{
+	const struct js_regexp_program *program;
+	size_t position;
+	size_t size;
+	uint32_t index;
+	uint32_t want;
+	uint32_t code_point;
+	int fold;
+	int present;
+
+	/* Each code point, from the near end of the string in the direction of the match. */
+	program = matcher->program;
+	fold = (program->flags & JS_REGEXP_IGNORE_CASE) != 0;
+	position = matcher->position;
+	for (index = 0; index < string->length; index++) {
+		if (backward) {
+			want = program->string_points[string->offset + string->length - 1U - index];
+		} else {
+			want = program->string_points[string->offset + index];
+		}
+
+		/* The input's character must be it. */
+		present = regexp_read_at(program, matcher->input, position, backward, &code_point, &size);
+		if (!present)
+			return 0;
+		if (fold)
+			code_point = regexp_canonicalize(code_point, 1);
+		if (code_point != want)
+			return 0;
+
+		/* The next character. */
+		if (backward) {
+			position -= size;
+		} else {
+			position += size;
+		}
+	}
+
+	/* Succeeded: the string is there. */
+	if (backward) {
+		*units = matcher->position - position;
+	} else {
+		*units = position - matcher->position;
+	}
+
+	return 1;
+}
+
+/*
+ * Matches a set of strings: each string next to the position, the longest
+ * first, then a character of the set's class, then the empty string.  The
+ * longest that matches is taken, and the others are left as choice points
+ * (the next longest on top).
+ */
+static int
+regexp_step_strings(
+	struct regexp_matcher *matcher,
+	const uint32_t *words,
+	int *outcome)
+{
+	const struct js_regexp_program *program;
+	const struct regexp_string_set *set;
+	const struct regexp_string *strings;
+	struct regexp_candidate *candidates;
+	struct regexp_candidate swap;
+	uint32_t code_point;
+	uint32_t first;
+	size_t count;
+	size_t units;
+	size_t size;
+	size_t low;
+	size_t high;
+	size_t middle;
+	size_t index;
+	size_t other;
+	size_t next;
+	int backward;
+	int fold;
+	int present;
+	int found;
+	int error;
+
+	/* The set, and the ways it matches, collected from the shortest. */
+	program = matcher->program;
+	set = &program->string_sets[words[1]];
+	strings = &program->strings[set->string_first];
+	candidates = matcher->candidates;
+	backward = (words[0] & REGEXP_OP_BACKWARD) != 0;
+	fold = (program->flags & JS_REGEXP_IGNORE_CASE) != 0;
+	count = 0;
+
+	/* The empty string. */
+	if (set->has_empty) {
+		candidates[count].length = 0;
+		candidates[count].units = 0;
+		count++;
+	}
+
+	/* A character of the class. */
+	present = regexp_read(matcher, backward, &code_point, &size);
+	if (present) {
+		found = regexp_class_matches(program, set->class_index, code_point, fold);
+		if (found) {
+			candidates[count].length = 1;
+			candidates[count].units = size;
+			count++;
+		}
+	}
+
+	/* Forwards the strings that start with the character are those of one run (the strings are sorted); backwards each is tried. */
+	low = 0;
+	high = set->string_count;
+	if (present && !backward) {
+		first = code_point;
+		if (fold)
+			first = regexp_canonicalize(code_point, 1);
+		while (low < high) {
+			middle = low + (high - low) / 2U;
+			if (program->string_points[strings[middle].offset] < first) {
+				low = middle + 1U;
+			} else {
+				high = middle;
+			}
+		}
+
+		/* The run ends after the strings that start with it. */
+		high = low;
+		while (high < set->string_count && program->string_points[strings[high].offset] == first)
+			high++;
+	} else if (!backward) {
+		high = 0;
+	}
+
+	/* Each string to try that is there. */
+	for (index = low; index < high; index++) {
+		found = regexp_string_match(matcher, &strings[index], backward, &units);
+		if (!found)
+			continue;
+		candidates[count].length = strings[index].length;
+		candidates[count].units = units;
+		count++;
+	}
+
+	/* The candidates by their length, the shortest first. */
+	for (index = 1; index < count; index++) {
+		other = index;
+		while (other > 0 && candidates[other - 1U].length > candidates[other].length) {
+			swap = candidates[other - 1U];
+			candidates[other - 1U] = candidates[other];
+			candidates[other] = swap;
+			other--;
+		}
+	}
+
+	/* None matches. */
+	if (count == 0) {
+		*outcome = REGEXP_FAIL;
+		return 0;
+	}
+
+	/* The shorter ones wait as choice points, the next longest on top. */
+	for (index = 0; index + 1U < count; index++) {
+		if (backward) {
+			next = matcher->position - candidates[index].units;
+		} else {
+			next = matcher->position + candidates[index].units;
+		}
+
+		error = regexp_push(matcher, REGEXP_FRAME_CHOICE, matcher->pc + 2U, 0, next);
+		if (error != 0)
+			return error;
+	}
+
+	/* The longest is taken. */
+	if (backward) {
+		matcher->position -= candidates[count - 1U].units;
+	} else {
+		matcher->position += candidates[count - 1U].units;
+	}
+
+	/* The next instruction. */
+	matcher->pc += 2U;
+	return 0;
 }
 
 /* Runs the instructions of a counted loop. */
