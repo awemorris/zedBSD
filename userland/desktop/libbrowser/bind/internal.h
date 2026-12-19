@@ -173,6 +173,7 @@ enum bind_interface_index {
 	BIND_HTML_ULIST_ELEMENT,
 	BIND_HTML_UNKNOWN_ELEMENT,
 	BIND_PAGE_TRANSITION_EVENT,
+	BIND_HTML_DOCUMENT,
 	BIND_INTERFACES
 };
 
@@ -562,6 +563,7 @@ extern const struct bind_interface bind_pi_interface;
 extern const struct bind_interface bind_comment_interface;
 extern const struct bind_interface bind_document_interface;
 extern const struct bind_interface bind_xml_document_interface;
+extern const struct bind_interface bind_html_document_interface;
 extern const struct bind_interface bind_dom_implementation_interface;
 extern const struct bind_interface bind_document_type_interface;
 extern const struct bind_interface bind_document_fragment_interface;
