@@ -468,6 +468,7 @@ page_start_scripts(
 	host.request_sync = script_request_sync;
 	host.element_at = page_element_at;
 	host.child_element_at = page_child_element_at;
+	host.pointer_capture = page_pointer_capture;
 	host.document_write = script_document_write;
 	host.media = page_media_host;
 	host.media_ranges = page_media_ranges;
