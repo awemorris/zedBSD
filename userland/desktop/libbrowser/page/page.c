@@ -837,6 +837,10 @@ page_layout(
 		page->painted = 0;
 	}
 
+	/* The glyphs the page cached go when they hold too much (none of them is held between layouts). */
+	if (page->text_open)
+		(void)text_system_trim(&page->text, TEXT_GLYPH_CACHE_BYTES);
+
 	/*
 	 * The layout: the old one is kept while the new one is made, for the
 	 * sizes of the query containers of the container-relative units
