@@ -502,8 +502,11 @@ struct dom_doctype {
  * that its style and layout are out of date.  quiet_generation grows with
  * it for each change to a data-* attribute that attribute_styled (the
  * page's, called with attribute_styled_context; NULL when there is no
- * page) says no style sheet names: such a change cannot change a style,
- * and the page leaves it out.
+ * page) says no style sheet names, for an attribute written with the
+ * value it already has, and for a change of a tree that is not in the
+ * document: such a change cannot change a style or a layout (a tree
+ * that goes into the document is recorded then), and the page leaves
+ * it out.
  *
  * compose_session grows each time the focus moves to another element and
  * each time the page itself ends what an input method was composing (a
