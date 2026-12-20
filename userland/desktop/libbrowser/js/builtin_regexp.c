@@ -6,11 +6,12 @@
  */
 
 /*
- * RegExp (ws074-p027): the constructor, RegExp.prototype's exec, test,
- * toString, compile (Annex B) and the flag and source getters, and the
- * algorithms of its @@match, @@replace, @@search and @@split that
- * String.prototype's match, replace, replaceAll, search and split use
- * (there are no symbols yet: a RegExp object is what IsRegExp finds).
+ * RegExp: the constructor, RegExp.prototype's exec, test, toString,
+ * compile (Annex B) and the flag and source getters, and the algorithms of
+ * its @@match, @@replace, @@search, @@split and @@matchAll that
+ * String.prototype's match, replace, replaceAll, search, split and
+ * matchAll use.  IsRegExp reads @@match, and a RegExp object is what it
+ * finds when that is undefined.
  *
  * A RegExp object is an ordinary object of kind VM_KIND_REGEXP whose
  * internal value is a state cell: the pattern and flags it was made with
@@ -65,6 +66,8 @@ static int regexp_symbol_match_method(struct vm_realm *realm, vm_value this_valu
 static int regexp_symbol_replace_method(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int regexp_symbol_search_method(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int regexp_symbol_split_method(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int regexp_symbol_match_all_method(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int regexp_species(struct vm_realm *realm, vm_value regexp, vm_value *constructor);
 static int regexp_symbol_string(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, struct vm_string **string);
 static int regexp_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int regexp_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -178,7 +181,7 @@ js_builtin_install_regexp(
 	if (error != 0)
 		return error;
 
-	/* The methods String.prototype's match, replace, search and split call (ws074-p087). */
+	/* The methods String.prototype's match, replace, search, split and matchAll call. */
 	error = regexp_symbol_method(realm, prototype, VM_SYMBOL_MATCH, "[Symbol.match]", 1, regexp_symbol_match_method);
 	if (error == 0)
 		error = regexp_symbol_method(realm, prototype, VM_SYMBOL_REPLACE, "[Symbol.replace]", 2, regexp_symbol_replace_method);
@@ -186,6 +189,8 @@ js_builtin_install_regexp(
 		error = regexp_symbol_method(realm, prototype, VM_SYMBOL_SEARCH, "[Symbol.search]", 1, regexp_symbol_search_method);
 	if (error == 0)
 		error = regexp_symbol_method(realm, prototype, VM_SYMBOL_SPLIT, "[Symbol.split]", 2, regexp_symbol_split_method);
+	if (error == 0)
+		error = regexp_symbol_method(realm, prototype, VM_SYMBOL_MATCH_ALL, "[Symbol.matchAll]", 1, regexp_symbol_match_all_method);
 	if (error != 0)
 		return error;
 
@@ -193,7 +198,7 @@ js_builtin_install_regexp(
 	return 0;
 }
 
-/* Tells whether a value is a regular expression (IsRegExp: a RegExp object, as there is no Symbol.match yet). */
+/* Tells whether a value is a RegExp object (one that has a [[RegExpMatcher]]). */
 int
 js_regexp_is(
 	vm_value value)
@@ -210,6 +215,40 @@ js_regexp_is(
 		return 1;
 
 	/* Anything else. */
+	return 0;
+}
+
+/*
+ * IsRegExp: an object's @@match decides when it is not undefined, and a
+ * RegExp object is one otherwise.
+ */
+int
+js_regexp_is_regexp(
+	struct vm_realm *realm,
+	vm_value value,
+	int *is_regexp)
+{
+	vm_value matcher;
+	int is_object;
+	int error;
+
+	/* Only an object can be one; its @@match is read once. */
+	*is_regexp = 0;
+	is_object = vm_value_is_object(value);
+	if (!is_object)
+		return 0;
+	error = vm_get(realm, value, vm_symbol_key(realm, VM_SYMBOL_MATCH), &matcher);
+	if (error != 0)
+		return error;
+
+	/* A @@match that is not undefined is its own answer. */
+	if (matcher != VM_VALUE_UNDEFINED) {
+		*is_regexp = vm_to_boolean(matcher);
+		return 0;
+	}
+
+	/* Without one, a RegExp object is. */
+	*is_regexp = js_regexp_is(value);
 	return 0;
 }
 
@@ -310,6 +349,52 @@ js_regexp_symbol_match(
 
 	/* Succeeded: the matches. */
 	*result = list;
+	return 0;
+}
+
+/*
+ * Takes one step of a matchAll iterator: the next match of a regular
+ * expression (null for none).  With g an empty match moves lastIndex on by
+ * one character (kind has JS_MATCH_ALL_GLOBAL and JS_MATCH_ALL_UNICODE
+ * from the flags the iterator was made with).
+ */
+int
+js_regexp_match_all_step(
+	struct vm_realm *realm,
+	vm_value regexp,
+	struct vm_string *string,
+	uint32_t kind,
+	vm_value *result)
+{
+	struct vm_string *matched;
+	vm_value value;
+	double index;
+	int error;
+
+	/* The match; no match, or any match without g, is the result as it is. */
+	error = regexp_exec_generic(realm, regexp, string, result);
+	if (error != 0)
+		return error;
+	if (*result == VM_VALUE_NULL || (kind & JS_MATCH_ALL_GLOBAL) == 0)
+		return 0;
+
+	/* An empty match moves lastIndex on by one character. */
+	error = regexp_get_match(realm, *result, &matched);
+	if (error != 0)
+		return error;
+	if (matched->length != 0)
+		return 0;
+	error = regexp_get(realm, regexp, "lastIndex", &value);
+	if (error == 0)
+		error = regexp_to_length(realm, value, &index);
+	if (error == 0) {
+		index = (double)regexp_advance(string, (size_t)index, (kind & JS_MATCH_ALL_UNICODE) != 0);
+		error = regexp_set(realm, regexp, "lastIndex", vm_value_number(index));
+	}
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the match. */
 	return 0;
 }
 
@@ -2491,5 +2576,120 @@ regexp_symbol_split_method(
 		return status;
 
 	/* Succeeded: the parts. */
+	return 0;
+}
+
+/* RegExp.prototype[Symbol.matchAll](string): an iterator of the matches of a copy of this. */
+static int
+regexp_symbol_match_all_method(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_string *string;
+	struct vm_string *flags_string;
+	vm_value constructor;
+	vm_value arguments[2];
+	vm_value matcher;
+	vm_value value;
+	double index;
+	uint32_t kind;
+	size_t position;
+	uint16_t unit;
+	int status;
+
+	/* The string, the species constructor and the flags. */
+	*result = VM_VALUE_UNDEFINED;
+	status = regexp_symbol_string(realm, this_value, args, count, &string);
+	if (status == 0)
+		status = regexp_species(realm, this_value, &constructor);
+	if (status == 0)
+		status = regexp_get_string(realm, this_value, "flags", &flags_string);
+	if (status != 0)
+		return status;
+
+	/* A matcher made from this and the flags, continuing from this's lastIndex. */
+	arguments[0] = this_value;
+	arguments[1] = vm_value_cell(flags_string);
+	status = vm_construct(realm, constructor, arguments, 2, constructor, &matcher);
+	if (status == 0)
+		status = regexp_get(realm, this_value, "lastIndex", &value);
+	if (status == 0)
+		status = regexp_to_length(realm, value, &index);
+	if (status == 0)
+		status = regexp_set(realm, matcher, "lastIndex", vm_value_number(index));
+	if (status != 0)
+		return status;
+
+	/* g and u (or v) of the flags the matcher was made with. */
+	kind = 0;
+	for (position = 0; position < flags_string->length; position++) {
+		unit = vm_string_at(flags_string, position);
+		if (unit == 'g')
+			kind |= JS_MATCH_ALL_GLOBAL;
+		if (unit == 'u' || unit == 'v')
+			kind |= JS_MATCH_ALL_UNICODE;
+	}
+
+	/* The iterator. */
+	status = js_iterator_create_regexp_string(realm, matcher, string, kind, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the iterator. */
+	return 0;
+}
+
+/*
+ * Finds the constructor a copy of a regular expression is made with
+ * (SpeciesConstructor): its constructor's @@species, RegExp by default.
+ */
+static int
+regexp_species(
+	struct vm_realm *realm,
+	vm_value regexp,
+	vm_value *constructor)
+{
+	vm_value species;
+	int is_constructor;
+	int is_object;
+	int status;
+
+	/* The constructor property; undefined gives RegExp. */
+	status = regexp_get(realm, regexp, "constructor", constructor);
+	if (status != 0)
+		return status;
+	if (*constructor == VM_VALUE_UNDEFINED) {
+		*constructor = vm_value_cell(realm->intrinsics[VM_INTRINSIC_REGEXP]);
+		return 0;
+	}
+
+	/* Anything else must be an object. */
+	is_object = vm_value_is_object(*constructor);
+	if (!is_object) {
+		status = vm_throw_type_error(realm, "The .constructor property is not an object");
+		return status;
+	}
+
+	/* Its @@species: undefined or null give RegExp. */
+	status = vm_get(realm, *constructor, vm_symbol_key(realm, VM_SYMBOL_SPECIES), &species);
+	if (status != 0)
+		return status;
+	if (species == VM_VALUE_UNDEFINED || species == VM_VALUE_NULL) {
+		*constructor = vm_value_cell(realm->intrinsics[VM_INTRINSIC_REGEXP]);
+		return 0;
+	}
+
+	/* A species must be a constructor. */
+	is_constructor = vm_value_is_constructor(species);
+	if (!is_constructor) {
+		status = vm_throw_type_error(realm, "object.constructor[Symbol.species] is not a constructor");
+		return status;
+	}
+
+	/* Succeeded: the species. */
+	*constructor = species;
 	return 0;
 }
