@@ -129,7 +129,8 @@ static VkResult gpu_instances(struct paint_gpu *gpu, size_t count);
 static void gpu_instances_free(struct paint_gpu *gpu);
 static VkResult gpu_pipeline(struct paint_gpu *gpu);
 static VkResult gpu_prepare(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, VkExtent2D extent, struct paint_video_state *video);
-static int gpu_stage_group(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, size_t start, size_t end, VkExtent2D extent, const struct paint_clip *clip, const struct paint_video_state *video);
+static int gpu_stage_group(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, size_t start, size_t end, VkExtent2D extent, const struct paint_clip *clip, const struct paint_video_state *video, int *skipped);
+static int gpu_group_shows_layer(const struct paint_list *list, size_t start, size_t end, const struct paint_video_state *video);
 static uint64_t gpu_group_hash(const uint32_t *pixels, size_t count);
 static VkResult gpu_module(struct paint_gpu *gpu, const uint32_t *code, size_t size, VkShaderModule *module);
 static VkResult gpu_commands(struct paint_gpu *gpu);
@@ -1322,6 +1323,7 @@ gpu_stage(
 	layout_unit item_scroll;
 	size_t index;
 	size_t end;
+	int skipped;
 	int status;
 
 	/* Starts the frame's instances empty, and no hole is made yet. */
@@ -1348,13 +1350,23 @@ gpu_stage(
 			continue;
 		}
 
-		/* A filtered group is drawn apart by the CPU renderer and staged as one image. */
+		/*
+		 * A filtered group is drawn apart by the CPU renderer and staged as one image.  A group that changes nothing, or
+		 * that holds a video a layer shows (the layer is a hole in the page, which the CPU drawing cannot make), or that
+		 * the CPU has no memory to draw, is only its items.
+		 */
 		if (item->kind == PAINT_GROUP) {
+			if (!paint_group_draws(item))
+				continue;
 			end = paint_group_end(list, index, list->items.count);
-			status = gpu_stage_group(gpu, list, text, scroll, index, end, extent, paint_clips_top(&clips), video);
+			if (gpu_group_shows_layer(list, index, end, video))
+				continue;
+			skipped = 0;
+			status = gpu_stage_group(gpu, list, text, scroll, index, end, extent, paint_clips_top(&clips), video, &skipped);
 			if (status != 0)
 				return status;
-			index = end;
+			if (!skipped)
+				index = end;
 			continue;
 		}
 
@@ -1417,6 +1429,32 @@ gpu_group_hash(
 	return hash;
 }
 
+/* Reports whether a group holds a video that a layer shows. */
+static int
+gpu_group_shows_layer(
+	const struct paint_list *list,
+	size_t start,
+	size_t end,
+	const struct paint_video_state *video)
+{
+	const struct paint_item *item;
+	size_t index;
+	size_t layer;
+
+	if (video == NULL)
+		return 0;
+	for (index = start + 1; index < end; index++) {
+		item = wb_vector_at(&list->items, index);
+		if (item->kind != PAINT_VIDEO || !item->layer_ok)
+			continue;
+		for (layer = 0; layer < video->ready_count; layer++) {
+			if (video->ready[layer] == item->layer)
+				return 1;
+		}
+	}
+	return 0;
+}
+
 /*
  * Stages a filtered group: drawn apart by the CPU renderer (the filters work on its pixels) and put on the page as an
  * image over the group's rectangle.  The same pixels as an earlier frame's get the same serial, so the atlas keeps them.
@@ -1431,7 +1469,8 @@ gpu_stage_group(
 	size_t end,
 	VkExtent2D extent,
 	const struct paint_clip *clip,
-	const struct paint_video_state *video)
+	const struct paint_video_state *video,
+	int *skipped)
 {
 	const struct paint_item *group;
 	struct paint_group_picture picture;
@@ -1451,7 +1490,13 @@ gpu_stage_group(
 		inner.picture = video->picture;
 		inner.picture_context = video->picture_context;
 	}
+	*skipped = 0;
 	status = paint_software_group(list, text, start, end, scroll, (int)extent.width, (int)extent.height, clip, &inner, &picture);
+	if (status == ENOMEM) {
+		/* No memory to draw it apart: the caller stages its items as they are. */
+		*skipped = 1;
+		return 0;
+	}
 	if (status != 0)
 		return status;
 	if (picture.width == 0)
