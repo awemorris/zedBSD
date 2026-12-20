@@ -1471,11 +1471,11 @@ document_cookie_get(
 	if (status != 0)
 		return status;
 
-	/* The host writes the cookies. */
+	/* The host writes the cookies; a document of an opaque origin has none. */
 	window = bind_window_of(realm);
 	wb_buffer_init(&text);
 	status = 0;
-	if (window->host.cookie_get != NULL)
+	if (window->host.cookie_get != NULL && !window->opaque)
 		status = window->host.cookie_get(window->host.context, &text);
 	if (status != 0) {
 		wb_buffer_release(&text);
@@ -1508,11 +1508,15 @@ document_cookie_set(
 	struct wb_buffer text;
 	int status;
 
-	/* The document and the text. */
+	/* The document; a document of an opaque origin drops the cookie unread. */
 	*result = VM_VALUE_UNDEFINED;
 	status = document_this(realm, this_value, &document);
 	if (status != 0)
 		return status;
+	if (bind_window_of(realm)->opaque)
+		return 0;
+
+	/* The text. */
 	status = bind_to_string(realm, js_argument(args, count, 0), &value);
 	if (status != 0)
 		return status;

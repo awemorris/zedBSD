@@ -796,6 +796,10 @@ int bind_document_fonts_settle(struct dom_document *document);
 void bind_window_destroy(struct bind_window *window);
 /* Cancels detached context tasks while saved script references remain valid. */
 void bind_window_detach(struct bind_window *window);
+/* Adds sandboxing flags (those a document's response sets) to a window's, before its document's first script runs. */
+void bind_window_sandbox_add(struct bind_window *window, unsigned flags);
+/* The sandboxing flags a list of sandbox tokens sets: a sandbox attribute's value, or a policy's sandbox directive's (frame.c). */
+unsigned bind_sandbox_tokens_flags(const char *text, size_t length);
 void bind_window_set_time(struct bind_window *window, double now);
 /* Moves the window's time and its frames' (the nested ones too) forward without running a timer or a script. */
 void bind_window_advance_time(struct bind_window *window, double now);

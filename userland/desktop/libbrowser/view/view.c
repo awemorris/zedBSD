@@ -339,8 +339,9 @@ struct browser_view {
 	 */
 	struct page *finishing;
 	char *finishing_url;
-	/* Whether the document that arrived last came with no-store, and the pages kept for Back and Forward, the oldest first. */
+	/* Whether the document that arrived last came with no-store, the sandboxing flags its headers set, and the pages kept for Back and Forward, the oldest first. */
 	int arrived_no_store;
+	unsigned arrived_sandbox;
 	struct view_kept kept[VIEW_KEPT_MAX];
 	size_t kept_count;
 	/* The page shown heard that the view closes (view_close_page): it does not hear it twice. */
@@ -5152,6 +5153,7 @@ view_start_load(
 	if (copy == NULL)
 		return ENOMEM;
 	view->arrived_no_store = 0;
+	view->arrived_sandbox = 0;
 
 	/* The request. */
 	error = page_net_fetch(view->loader, path, NET_FETCH_DOCUMENT, view_document_arrived, view, &view->pending);
@@ -5218,6 +5220,7 @@ view_document_arrived(
 	mime = wb_buffer_string(&response->content_type);
 	mime_length = response->content_type.length;
 	view->arrived_no_store = response->no_store;
+	view->arrived_sandbox = page_policy_sandbox((const char *)response->headers.data, response->headers.length);
 
 	/* A strict XHTML document has no HTML parser-blocking script prefetch in this scope. */
 	error = page_document_content(mime, mime_length, &content);
@@ -5268,10 +5271,12 @@ view_commit_document(
 	history_index = view->pending_index;
 	view->pending_path = NULL;
 
-	/* A new page, which knows whether its document may be kept. */
+	/* A new page, which knows whether its document may be kept, in the sandbox the document's headers set. */
 	error = view_make_page(view, &page);
-	if (error == 0)
+	if (error == 0) {
 		page->no_store = view->arrived_no_store;
+		page_sandbox_add(page, view->arrived_sandbox);
+	}
 
 	/* The scripts fetched ahead, for its parser. */
 	if (error == 0 && scripts != NULL) {

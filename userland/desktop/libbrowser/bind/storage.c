@@ -78,8 +78,10 @@ bind_local_storage(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* The window's object for the area. */
+	/* The window's object for the area; a document of an opaque origin has no storage. */
 	window = bind_window_of(realm);
+	if (window->opaque)
+		return bind_throw_dom(realm, "SecurityError", "Failed to read the 'localStorage' property from 'Window': The document is sandboxed and lacks the 'allow-same-origin' flag.");
 	status = storage_object(window, BIND_STORAGE_LOCAL, result);
 	if (status != 0)
 		return status;
@@ -106,8 +108,10 @@ bind_session_storage(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* The window's object for the area. */
+	/* The window's object for the area; a document of an opaque origin has no storage. */
 	window = bind_window_of(realm);
+	if (window->opaque)
+		return bind_throw_dom(realm, "SecurityError", "Failed to read the 'sessionStorage' property from 'Window': The document is sandboxed and lacks the 'allow-same-origin' flag.");
 	status = storage_object(window, BIND_STORAGE_SESSION, result);
 	if (status != 0)
 		return status;
