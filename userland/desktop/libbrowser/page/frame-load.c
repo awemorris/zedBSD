@@ -264,9 +264,9 @@ frame_threads_walk(
 
 /*
  * Tells whether the documents an iframe or object shows are to hear
- * beforeunload before a load of target replaces them: a frame of another
- * agent's, a document loaded from a resource, or an initial about:blank
- * that has frames and is not completed in place.
+ * beforeunload before a load of target replaces them: all but an initial
+ * about:blank the load completes in place (an object without data loads
+ * nothing).
  */
 static int
 frame_load_asks(
@@ -274,7 +274,6 @@ frame_load_asks(
 	struct vm_string *target)
 {
 	struct bind_window *child;
-	struct dom_node *walk;
 	int blank;
 
 	/* A frame of another agent. */
@@ -300,16 +299,8 @@ frame_load_asks(
 	if (blank)
 		return 0;
 
-	/* An initial about:blank with frames of its own: they are left. */
-	walk = child->document->node.first_child;
-	while (walk != NULL) {
-		if (walk->type == DOM_ELEMENT && ((struct dom_element *)walk)->frame_remote != NULL)
-			return 1;
-		if (bind_frame_child(walk) != NULL)
-			return 1;
-		walk = bind_following(walk, &child->document->node);
-	}
-	return 0;
+	/* Any other initial about:blank is left too, and so are its frames. */
+	return 1;
 }
 
 /*
@@ -456,7 +447,7 @@ frame_load_ask_unload(
 		}
 		child = bind_frame_child(&element->node);
 		if (child != NULL)
-			error = frame_unload_collect(&windows, &remotes, child, child->document->resource_url != NULL);
+			error = frame_unload_collect(&windows, &remotes, child, 1);
 	}
 	if (error == 0)
 		error = frame_unload_fire(page, &windows, &remotes);
@@ -1287,15 +1278,17 @@ frame_load_activate(
 		}
 
 		/*
-		 * The document that is left for good is unloaded (pagehide, not
-		 * persisted, then unload), and then it is replaced if the frame is
-		 * still this attempt's.
+		 * The document that is left for good, an initial about:blank one
+		 * too, is unloaded (pagehide, not persisted, visibilitychange to
+		 * hidden, then unload), then the documents of its frames; then it
+		 * is replaced if the frame is still this attempt's (a blank load
+		 * the initial document completes in place above leaves nothing).
 		 */
 		realm = (struct vm_realm *)load->element->child_context;
 		leaving = NULL;
 		if (realm != NULL)
 			leaving = realm->host;
-		if (leaving != NULL && leaving->document->resource_url != NULL) {
+		if (leaving != NULL) {
 			bind_window_set_unloading(leaving);
 			error = bind_fire_page_transition(leaving, "pagehide", 0);
 			if (error != 0)
@@ -1304,8 +1297,24 @@ frame_load_activate(
 			if (!current)
 				goto release_roots;
 
-			/* unload, with the document as its target, once pagehide's listeners left the frame to this attempt. */
+			/* The document left is hidden, as a page left is. */
+			error = bind_window_set_hidden(leaving, 1);
+			if (error != 0)
+				goto release_roots;
+			current = frame_load_current(load);
+			if (!current)
+				goto release_roots;
+
+			/* unload, with the document as its target, once the listeners left the frame to this attempt. */
 			error = bind_fire_event(leaving, NULL, "unload", BIND_EVENT_DOCUMENT, &canceled);
+			if (error != 0)
+				goto release_roots;
+			current = frame_load_current(load);
+			if (!current)
+				goto release_roots;
+
+			/* The documents of its frames are left with it. */
+			error = bind_window_unload_frames(leaving);
 			if (error != 0)
 				goto release_roots;
 			current = frame_load_current(load);
@@ -1387,8 +1396,8 @@ frame_load_remote(
 	if (realm != NULL)
 		leaving = realm->host;
 
-	/* Fires pagehide and unload on the document that is left, unless a later attempt took the frame meanwhile. */
-	if (leaving != NULL && leaving->document->resource_url != NULL) {
+	/* Fires pagehide, visibilitychange and unload on the document that is left (an initial about:blank one too), then on its frames', unless a later attempt took the frame meanwhile. */
+	if (leaving != NULL) {
 		bind_window_set_unloading(leaving);
 		error = bind_fire_page_transition(leaving, "pagehide", 0);
 		if (error != 0)
@@ -1396,7 +1405,19 @@ frame_load_remote(
 		current = frame_load_current(load);
 		if (!current)
 			return 0;
+		error = bind_window_set_hidden(leaving, 1);
+		if (error != 0)
+			return error;
+		current = frame_load_current(load);
+		if (!current)
+			return 0;
 		error = bind_fire_event(leaving, NULL, "unload", BIND_EVENT_DOCUMENT, &canceled);
+		if (error != 0)
+			return error;
+		current = frame_load_current(load);
+		if (!current)
+			return 0;
+		error = bind_window_unload_frames(leaving);
 		if (error != 0)
 			return error;
 		current = frame_load_current(load);

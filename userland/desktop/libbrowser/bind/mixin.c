@@ -245,6 +245,11 @@ bind_replace_children(
 		return status;
 	}
 
+	/* The frames in the children that go are unloaded first, before anything is converted. */
+	status = bind_frames_unload(parent, 0);
+	if (status != 0)
+		return status;
+
 	/* Stable slots must not move after registration with the owning heap. */
 	heap = parent->document->heap;
 	converted = NULL;
@@ -427,6 +432,11 @@ bind_remove(
 	/* The node. */
 	*result = VM_VALUE_UNDEFINED;
 	status = bind_this_node(realm, this_value, &node);
+	if (status != 0)
+		return status;
+
+	/* The frames in it are unloaded before it goes. */
+	status = bind_frames_unload(node, 1);
 	if (status != 0)
 		return status;
 
@@ -1106,6 +1116,7 @@ mixin_insert_values(
 {
 	struct dom_node *node;
 	struct vm_cell *node_root;
+	struct vm_cell *reference_root;
 	struct vm_string *string;
 	struct wb_units units;
 	unsigned index;
@@ -1116,6 +1127,14 @@ mixin_insert_values(
 	status = vm_heap_add_root(realm->heap, &node_root);
 	if (status != 0)
 		return status;
+
+	/* The place survives the listeners that the insertions run. */
+	reference_root = reference != NULL ? &reference->cell : NULL;
+	status = vm_heap_add_root(realm->heap, &reference_root);
+	if (status != 0) {
+		vm_heap_remove_root(realm->heap, &node_root);
+		return status;
+	}
 
 	/* Each argument in order. */
 	for (index = 0; index < count; index++) {
@@ -1147,6 +1166,7 @@ mixin_insert_values(
 		node_root = &node->cell;
 		if (reference == node)
 			reference = node->next;
+		reference_root = reference != NULL ? &reference->cell : NULL;
 		status = bind_insert(realm, parent, node, reference);
 		if (status != 0)
 			goto cleanup;
@@ -1157,7 +1177,8 @@ mixin_insert_values(
 	status = 0;
 
 cleanup:
-	/* The one native slot outlives no insertion attempt. */
+	/* The native slots outlive no insertion attempt. */
+	vm_heap_remove_root(realm->heap, &reference_root);
 	vm_heap_remove_root(realm->heap, &node_root);
 
 	/* Failed conversion or insertion reports the error after cleanup. */

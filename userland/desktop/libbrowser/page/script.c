@@ -1513,8 +1513,9 @@ page_page_transition(
  * history (HTML's unload a document, its salvageable state false):
  * pagehide with persisted false when its page is showing, then unload at
  * the window with the document as its target, each followed by the
- * microtasks its listeners queued.  A navigation its listeners ask for is
- * not taken, as the page goes.
+ * microtasks its listeners queued; then the documents of its frames the
+ * same way, each before its own frames', which are retired.  A navigation
+ * its listeners ask for is not taken, as the page goes.
  */
 int
 page_unload(
@@ -1542,6 +1543,11 @@ page_unload(
 
 	/* The microtasks it queued. */
 	error = bind_checkpoint(page->window);
+	if (error != 0)
+		return error;
+
+	/* Then the documents of its frames, each before its own frames' (they are retired then). */
+	error = bind_window_unload_frames(page->window);
 	if (error != 0)
 		return error;
 
