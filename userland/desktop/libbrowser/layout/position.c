@@ -482,6 +482,41 @@ layout_max_content(
 	return 0;
 }
 
+/*
+ * Measures a box's max-content width with its own pixel max-width set aside:
+ * the max-width limits the size the box takes, not its content, which is
+ * laid out without it and clamped by the caller.
+ */
+int
+layout_max_content_unlimited(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	layout_unit *width)
+{
+	struct css_style *own;
+	struct css_length maximum;
+	int hidden;
+	int error;
+
+	/* Only a pixel max-width of a box in its parent's writing mode is set aside (an orthogonal box's width is its block size). */
+	if (box->style->max_width.unit != CSS_UNIT_PX || box->grid_orthogonal ||
+	    (box->parent != NULL && box->style->writing_mode != box->parent->style->writing_mode))
+		return layout_max_content(tree, box, width);
+
+	/* The content measured with the max-width set aside, then the style and the mark put back. */
+	own = layout_style_w(tree, box);
+	if (own == NULL)
+		return ENOMEM;
+	maximum = own->max_width;
+	hidden = box->max_width_hidden;
+	own->max_width.unit = CSS_UNIT_NONE;
+	box->max_width_hidden = 1;
+	error = layout_max_content(tree, box, width);
+	box->max_width_hidden = hidden;
+	own->max_width = maximum;
+	return error;
+}
+
 /* Measures the narrowest content width with every permitted line break taken. */
 int
 layout_min_content(

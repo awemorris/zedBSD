@@ -1861,7 +1861,7 @@ flex_base_size(
 			}
 
 			/* The content's width without a limit (measured once, its percentages indefinite). */
-			error = layout_max_content(tree, child, &item->base);
+			error = layout_max_content_unlimited(tree, child, &item->base);
 			if (orthogonal) {
 				child->grid_orthogonal = 0;
 				child->grid_room = -1;
@@ -2047,7 +2047,7 @@ flex_base_size(
 		if (own->width.unit == CSS_UNIT_PX) {
 			content = layout_from_px(own->width.value) - sizing;
 		} else {
-			error = layout_max_content(tree, child, &content);
+			error = layout_max_content_unlimited(tree, child, &content);
 			if (error != 0)
 				return error;
 		}

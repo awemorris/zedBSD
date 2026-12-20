@@ -3791,7 +3791,7 @@ grid_column_item_contribution(
 		if (own->box_sizing == CSS_BOX_SIZING_BORDER)
 			content -= frame;
 	} else if (kind == GRID_CONTRIBUTION_MAX_CONTENT) {
-		error = layout_max_content(tree, item, &content);
+		error = layout_max_content_unlimited(tree, item, &content);
 		if (error == 0)
 			layout_box_model(item, 0);
 	} else {
@@ -4149,7 +4149,7 @@ grid_lay_item(
 	}
 	intrinsic = 0;
 	if (justify != CSS_ALIGN_STRETCH) {
-		error = layout_max_content(tree, item, &intrinsic);
+		error = layout_max_content_unlimited(tree, item, &intrinsic);
 		if (error != 0)
 			return error;
 	}
