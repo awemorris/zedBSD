@@ -161,6 +161,7 @@ static const struct bind_attribute link_attributes[] = {
 	{ "integrity", link_integrity_get, link_integrity_set },
 	{ "hreflang", link_hreflang_get, link_hreflang_set },
 	{ "sizes", link_sizes_get, link_sizes_set },
+	{ "sheet", bind_cssom_link_sheet, NULL },
 	{ NULL, NULL, NULL }
 };
 

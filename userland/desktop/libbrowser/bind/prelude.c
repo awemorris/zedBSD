@@ -1625,6 +1625,37 @@ prelude_rule_info(
 	return bind_cssom_rule_info(realm, args[0], args + 1, count - 1U, result);
 }
 
+/* sheetMedia(sheet): the media text of a sheet; sheetMediaSet(sheet, text) sets it. */
+static int
+prelude_sheet_media(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	if (count < 1U)
+		return 0;
+	return bind_cssom_media_text(realm, args[0], args + 1, count - 1U, result);
+}
+
+static int
+prelude_sheet_media_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	if (count < 2U)
+		return 0;
+	return bind_cssom_media_set(realm, args[0], args + 1, count - 1U, result);
+}
+
 /* ruleReplace(sheet, index, text): replaces a rule of a sheet and gives its new identity. */
 static int
 prelude_rule_replace(
@@ -2804,6 +2835,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "ruleReplace", 3, prelude_rule_replace, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "ruleReplace", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "sheetMedia", 1, prelude_sheet_media, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "sheetMedia", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "sheetMediaSet", 2, prelude_sheet_media_set, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "sheetMediaSet", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "viewTransition", 2, prelude_view_transition, NULL, &function);
 	if (status == 0)

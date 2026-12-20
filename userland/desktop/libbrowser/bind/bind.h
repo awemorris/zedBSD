@@ -482,6 +482,29 @@ struct bind_intersection {
 	double rect[4];
 };
 
+/*
+ * What a <link> of a document says about the style sheet it names: NONE (it names no style sheet in use: its rel, disabled or
+ * href rule it out, or it is not in a page), PENDING (the sheet, or one it imports, has not come yet), LOADED, or FAILED (it
+ * could not be fetched or parsed: a sheet without rules).
+ */
+enum bind_link_status { BIND_LINK_NONE, BIND_LINK_PENDING, BIND_LINK_LOADED, BIND_LINK_FAILED };
+
+/*
+ * A link's sheet as the host keeps it.  For LOADED and FAILED, location is the key of the host's table (valid while the
+ * host lives); for LOADED, bytes and length are the sheet's text (UTF-8, no byte order mark); clean says whether the
+ * document may read the sheet's rules (the sheet is of the document's origin, or its CORS check passed).
+ */
+struct bind_link_state {
+	enum bind_link_status status;
+	const char *location;
+	const unsigned char *bytes;
+	size_t length;
+	int clean;
+};
+
+/* What a link's sheet is for the cascade: as fetched, switched off, or as the CSSOM edited it. */
+enum bind_sheet_use { BIND_SHEET_ORIGINAL, BIND_SHEET_DISABLED, BIND_SHEET_EDITED };
+
 struct bind_host {
 	void *context;
 	void (*console)(void *context, int level, const char *text, size_t length);
@@ -643,6 +666,11 @@ struct bind_host {
 	 */
 	int (*link_sheet)(void *context, struct css_engine *engine, struct dom_element *element, const char *base);
 	uint32_t (*sheets_generation)(void *context);
+	/*
+	 * Tells what the sheet of a <link> of the window's document is (a location the host has not met is fetched).  It is
+	 * called from the thread that runs the document's scripts only.  May be NULL: no link has a sheet.  0 or ENOMEM.
+	 */
+	int (*link_sheet_state)(void *context, struct dom_element *element, struct bind_link_state *state);
 };
 
 /*
@@ -797,6 +825,13 @@ int bind_window_child_styles(struct bind_window *window, struct css_engine **eng
 struct dom_document *bind_window_child_document(struct bind_window *window);
 /* Appends actual inline source for primary or managed-child rendering without DOM mutation. */
 int bind_style_sheet_source(struct dom_element *element, struct wb_units *units);
+/*
+ * What the cascade does with the sheet of a <link> that names location: BIND_SHEET_EDITED (units then has the sheet's text as
+ * the CSSOM left it), DISABLED, or ORIGINAL (also when the link has no CSSOM sheet for that location yet).  Makes no sheet.
+ */
+int bind_link_sheet_use(struct dom_element *element, const char *location, struct wb_units *units, enum bind_sheet_use *use);
+/* Appends the media text of a <style> or <link> that applies now (the CSSOM's, until the attribute changes); *present says there is one. */
+int bind_style_sheet_media(struct dom_element *element, struct wb_units *units, int *present);
 int bind_run_script(struct bind_window *window, const uint16_t *source, size_t length, const char *name);
 char *bind_take_navigation(struct bind_window *window, int *replace);
 int bind_navigation_pending(const struct bind_window *window);

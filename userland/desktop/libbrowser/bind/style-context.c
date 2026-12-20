@@ -442,36 +442,26 @@ style_context_add(
 	return 0;
 }
 
-/* Parses a style element's media attribute, with absence meaning all media. */
+/* Parses a style element's media text, with absence meaning all media. */
 static int
 style_context_media(
 	struct bind_style_context *context,
 	struct dom_element *element,
 	const struct css_media **media)
 {
-	struct vm_string *attribute;
 	struct wb_units units;
-	size_t index;
-	uint32_t point;
+	int present;
 	int error;
 
-	/* A missing media attribute imposes no condition on the sheet. */
+	/* A missing media text imposes no condition on the sheet. */
 	*media = NULL;
 
-	/* An absent attribute selects the unconditional author-sheet media list. */
-	attribute = dom_attribute_ascii(element, "media");
-	if (attribute == NULL)
-		return 0;
-
-	/* Reads the VM string without assuming its encoding or contiguity. */
+	/* Reads the media text the sheet has now (what the CSSOM set, or the attribute); absent selects the unconditional media list. */
 	wb_units_init(&units);
-	for (index = 0; index < attribute->length; index++) {
-		point = vm_string_at(attribute, index);
-		error = wb_units_append_code_point(&units, point);
-		if (error != 0) {
-			wb_units_release(&units);
-			return error;
-		}
+	error = bind_style_sheet_media(element, &units, &present);
+	if (error != 0 || !present) {
+		wb_units_release(&units);
+		return error;
 	}
 
 	/* The engine keeps the parsed list in its own arena. */
@@ -481,7 +471,7 @@ style_context_media(
 		return error;
 	}
 
-	/* The arena-backed media list no longer needs the temporary attribute buffer. */
+	/* The arena-backed media list no longer needs the temporary text buffer. */
 	wb_units_release(&units);
 
 	/* Succeeded: the list is available until the context is released. */

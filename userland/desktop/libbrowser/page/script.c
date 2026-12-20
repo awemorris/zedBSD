@@ -213,6 +213,7 @@ page_scripts_release(
 		free(prefetched->location);
 		free(prefetched->final_url);
 		wb_buffer_release(&prefetched->mime);
+		wb_buffer_release(&prefetched->headers);
 		wb_buffer_release(&prefetched->bytes);
 		free(prefetched);
 	}
@@ -358,8 +359,8 @@ page_scan_scripts(
 
 /*
  * Keeps a script or a style sheet the view fetched before the document
- * was parsed: how its fetch ended (an errno value, or the status and the
- * Content-Type of the response, NULL for none) and its bytes, under the
+ * was parsed: how its fetch ended (an errno value, or the status, the
+ * Content-Type and the headers of the response, NULL for none) and its bytes, under the
  * location it was fetched from; the parser and the sheets take it from
  * here instead of fetching it.  final_url (NULL for none) is the URL the
  * response came from after its redirects.
@@ -372,6 +373,8 @@ page_add_prefetched(
 	int error,
 	int response_status,
 	const char *mime,
+	const char *headers,
+	size_t headers_length,
 	const unsigned char *bytes,
 	size_t length)
 {
@@ -405,13 +408,17 @@ page_add_prefetched(
 	entry->error = error;
 	entry->status = response_status;
 	wb_buffer_init(&entry->mime);
+	wb_buffer_init(&entry->headers);
 	status = 0;
 	if (mime != NULL)
 		status = wb_buffer_append(&entry->mime, mime, strlen(mime));
+	if (status == 0 && headers != NULL && headers_length != 0)
+		status = wb_buffer_append(&entry->headers, headers, headers_length);
 	if (status == 0)
 		status = wb_buffer_append(&entry->bytes, bytes, length);
 	if (status != 0) {
 		wb_buffer_release(&entry->mime);
+		wb_buffer_release(&entry->headers);
 		wb_buffer_release(&entry->bytes);
 		free(entry->final_url);
 		free(entry->location);
@@ -423,6 +430,7 @@ page_add_prefetched(
 	status = wb_vector_push(&page->prefetched, &entry);
 	if (status != 0) {
 		wb_buffer_release(&entry->mime);
+		wb_buffer_release(&entry->headers);
 		wb_buffer_release(&entry->bytes);
 		free(entry->final_url);
 		free(entry->location);
@@ -557,6 +565,7 @@ page_start_scripts(
 	host.import_module = page_import_module;
 	host.view_transition_names = page_view_transition_names;
 	host.link_sheet = page_sheets_link;
+	host.link_sheet_state = page_sheets_link_state;
 	host.sheets_generation = page_sheets_frame_generation;
 	error = bind_window_create(page->realm, page->document, &host, &page->window);
 	if (error != 0)
