@@ -1203,8 +1203,6 @@ images_origin_record(
 {
 	struct wb_buffer target;
 	struct wb_buffer owner;
-	const char *value;
-	size_t value_length;
 	int target_web;
 	int owner_web;
 	int same;
@@ -1238,23 +1236,81 @@ images_origin_record(
 	/* Another origin's picture says in its response whether the page's origin may read it. */
 	if (headers == NULL || !target_web)
 		goto done;
-	value = images_header_value(headers, headers_length, "Access-Control-Allow-Origin", &value_length);
-	if (value == NULL)
-		goto done;
-	if (value_length == 1U && value[0] == '*') {
-		image->cors_anonymous = 1;
-		goto done;
-	}
-	if (value_length == owner.length && memcmp(value, owner.data, value_length) == 0) {
-		image->cors_anonymous = 1;
-		value = images_header_value(headers, headers_length, "Access-Control-Allow-Credentials", &value_length);
-		if (value != NULL && value_length == 4U && memcmp(value, "true", 4U) == 0)
-			image->cors_credentials = 1;
-	}
+	image->cors_anonymous = page_cors_allows(page, headers, headers_length, 0);
+	image->cors_credentials = page_cors_allows(page, headers, headers_length, 1);
 
 done:
 	wb_buffer_release(&target);
 	wb_buffer_release(&owner);
+}
+
+/*
+ * Writes the serialization of the page's origin ("scheme://host:port" for a
+ * web page, "null" for any other), as an Origin header carries it.
+ */
+int
+page_origin_text(
+	const struct page *page,
+	struct wb_buffer *origin)
+{
+	struct wb_buffer text;
+	int web;
+	int error;
+
+	/* A web page's origin; any other page's is opaque. */
+	web = 0;
+	wb_buffer_init(&text);
+	error = page->base != NULL ? images_origin_text(page->base, &web, &text) : EINVAL;
+	if (error == ENOMEM) {
+		wb_buffer_release(&text);
+		return error;
+	}
+	if (error == 0 && web)
+		error = wb_buffer_append(origin, text.data, text.length);
+	else
+		error = wb_buffer_append_string(origin, "null");
+	wb_buffer_release(&text);
+	return error;
+}
+
+/*
+ * Tells whether the headers of another origin's response ("Name: value"
+ * lines, each ending in a line feed) let the page's origin read it: its
+ * Access-Control-Allow-Origin is "*" or the page's origin, or, for a request
+ * made with credentials, exactly the page's origin with
+ * Access-Control-Allow-Credentials "true".
+ */
+int
+page_cors_allows(
+	const struct page *page,
+	const char *headers,
+	size_t length,
+	int credentials)
+{
+	struct wb_buffer owner;
+	const char *value;
+	size_t value_length;
+	int allowed;
+
+	/* The origin the response names. */
+	if (headers == NULL)
+		return 0;
+	value = images_header_value(headers, length, "Access-Control-Allow-Origin", &value_length);
+	if (value == NULL)
+		return 0;
+	if (!credentials && value_length == 1U && value[0] == '*')
+		return 1;
+
+	/* Exactly the page's origin, and the credentials allowed for a request that had them. */
+	wb_buffer_init(&owner);
+	allowed = page_origin_text(page, &owner) == 0 && value_length == owner.length &&
+	    memcmp(value, owner.data, value_length) == 0;
+	wb_buffer_release(&owner);
+	if (allowed && credentials) {
+		value = images_header_value(headers, length, "Access-Control-Allow-Credentials", &value_length);
+		allowed = value != NULL && value_length == 4U && memcmp(value, "true", 4U) == 0;
+	}
+	return allowed;
 }
 
 /*

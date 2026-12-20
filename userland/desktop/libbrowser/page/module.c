@@ -25,6 +25,8 @@ struct page_inline_module {
 	/* The script element of an external root, which hears load or error, and its integrity attribute (NULL when it has none). */
 	struct dom_element *element;
 	char *integrity;
+	/* Whether an external root is fetched with credentials (crossorigin="use-credentials"). */
+	int credentials;
 };
 
 static int module_resolve(void *context, const char *base, const uint16_t *specifier,
@@ -32,7 +34,10 @@ static int module_resolve(void *context, const char *base, const uint16_t *speci
 static int module_fetch(void *context, const char *url, struct wb_units *source);
 static int module_fetch_json(void *context, const char *url, struct wb_units *source);
 static int module_json_mime(const struct wb_buffer *type);
-static int module_same_origin(const char *owner, const char *candidate);
+static int module_fetch_response(struct page *page, const char *url, struct net_response *response);
+static int module_fetch_blob(struct page *page, const char *url, struct net_response *response);
+static int module_specifier_relative(const char *specifier);
+static int module_ascii_equal(const char *text, const char *lower);
 static int module_javascript_mime(const struct wb_buffer *type);
 static void module_report(struct page *page, const struct page_inline_module *entry,
 	int status, const struct js_syntax_error *syntax);
@@ -121,6 +126,16 @@ page_module_enqueue(
 					if (entry->integrity == NULL)
 						status = ENOMEM;
 				}
+				wb_buffer_release(&href);
+			}
+			for (integrity = 0; status == 0 && integrity < script->attribute_count; integrity++) {
+				if (script->attributes[integrity].ns != DOM_NS_NONE ||
+				    !vm_string_equal_ascii(script->attributes[integrity].name, "crossorigin"))
+					continue;
+				wb_buffer_init(&href);
+				status = vm_string_to_utf8(script->attributes[integrity].value, &href);
+				if (status == 0)
+					entry->credentials = module_ascii_equal(wb_buffer_string(&href), "use-credentials");
 				wb_buffer_release(&href);
 			}
 			if (status == 0)
@@ -247,7 +262,11 @@ page_import_module(
 	return vm_throw_error(page->realm, VM_ERROR_TYPE, "Failed to fetch dynamically imported module");
 }
 
-/* Resolves a dependency against its owning module, within the document origin. */
+/*
+ * Resolves a dependency against its owning module: with no import map, a
+ * specifier that starts with "/", "./" or "../" is relative to the module, any
+ * other must be an absolute URL.  One that names no URL throws a TypeError.
+ */
 static int
 module_resolve(
 	void *context,
@@ -257,16 +276,29 @@ module_resolve(
 	struct wb_buffer *url)
 {
 	struct page *page;
+	struct net_url parsed;
 	struct wb_buffer href;
+	struct wb_buffer message;
 	int status;
 
 	page = context;
 	wb_buffer_init(&href);
 	status = wb_units_to_utf8(specifier, length, &href);
+	if (status == 0 && !module_specifier_relative(wb_buffer_string(&href))) {
+		memset(&parsed, 0, sizeof(parsed));
+		status = net_url_parse(wb_buffer_string(&href), href.length, NULL, &parsed);
+		if (status == 0)
+			net_url_release(&parsed);
+	}
 	if (status == 0)
 		status = page_resolve_location(base, wb_buffer_string(&href), url);
-	if (status == 0)
-		status = module_same_origin(page->base, wb_buffer_string(url));
+	if (status != 0 && status != ENOMEM) {
+		wb_buffer_init(&message);
+		status = wb_buffer_printf(&message, "Failed to resolve module specifier \"%s\"", wb_buffer_string(&href));
+		if (status == 0)
+			status = vm_throw_error(page->realm, VM_ERROR_TYPE, wb_buffer_string(&message));
+		wb_buffer_release(&message);
+	}
 	wb_buffer_release(&href);
 	return status;
 }
@@ -293,10 +325,7 @@ module_fetch(
 			return wb_units_append(source, entry->source.data, entry->source.length);
 	}
 
-	status = module_same_origin(page->base, url);
-	if (status != 0)
-		return status;
-	status = page_fetch_response(page_cookies(page), url, url, &response);
+	status = module_fetch_response(page, url, &response);
 	if (status != 0)
 		return status;
 	if (response.status < 200 || response.status > 299 ||
@@ -337,14 +366,9 @@ module_fetch_json(
 	size_t length;
 	int status;
 
-	/* Within the document's origin. */
+	/* A successful response of a JSON type, read as a module is. */
 	page = context;
-	status = module_same_origin(page->base, url);
-	if (status != 0)
-		return status;
-
-	/* A successful response of a JSON type. */
-	status = page_fetch_response(page_cookies(page), url, url, &response);
+	status = module_fetch_response(page, url, &response);
 	if (status != 0)
 		return status;
 	if (response.status < 200 || response.status > 299 || !module_json_mime(&response.content_type)) {
@@ -402,42 +426,119 @@ module_json_mime(
 	return 0;
 }
 
-/* Rejects a dependency outside the document's HTTP origin. */
+/*
+ * Fetches a module's URL as a module script is fetched (the CORS mode): the
+ * page's own (its origin, a data: URL, its object URL) is read as it is;
+ * another origin's is asked for with the page's Origin, without the page's
+ * cookies unless its root asked for credentials, and must allow the page's
+ * origin to read it.  Returns 0 or an errno value (EACCES: not allowed).
+ */
 static int
-module_same_origin(
-	const char *owner,
-	const char *candidate)
+module_fetch_response(
+	struct page *page,
+	const char *url,
+	struct net_response *response)
 {
-	struct net_url document_url;
-	struct net_url module_url;
-	struct wb_buffer document_origin;
-	struct wb_buffer module_origin;
+	struct page_inline_module *entry;
+	struct wb_buffer origin;
+	struct wb_buffer header;
+	struct wb_buffer message;
+	struct net_send send;
+	size_t index;
+	int credentials;
 	int status;
 
-	if (owner == NULL || candidate == NULL)
-		return EINVAL;
-	memset(&document_url, 0, sizeof(document_url));
-	memset(&module_url, 0, sizeof(module_url));
-	wb_buffer_init(&document_origin);
-	wb_buffer_init(&module_origin);
-	status = net_url_parse(owner, strlen(owner), NULL, &document_url);
+	/* An object URL's Blob, and the page's own origin. */
+	net_response_init(response);
+	if (strncmp(url, "blob:", 5U) == 0)
+		return module_fetch_blob(page, url, response);
+	if (page_url_own_origin(page, url))
+		return page_fetch_response(strncmp(url, "data:", 5U) == 0 ? NULL : page_cookies(page), url, url, response);
+
+	/* Another origin's, with the credentials its root asked for. */
+	credentials = 0;
+	for (index = 0; index < page->module_scripts.count; index++) {
+		entry = *(struct page_inline_module **)wb_vector_at(&page->module_scripts, index);
+		if (entry->external && entry->credentials && strcmp(entry->url, url) == 0)
+			credentials = 1;
+	}
+	wb_buffer_init(&origin);
+	wb_buffer_init(&header);
+	status = page_origin_text(page, &origin);
 	if (status == 0)
-		status = net_url_parse(candidate, strlen(candidate), NULL, &module_url);
-	if (status == 0 && (!net_http_is_web(document_url.scheme) ||
-	    !net_http_is_web(module_url.scheme)))
-		status = EINVAL;
-	if (status == 0)
-		status = net_url_component(&document_url, NET_URL_ORIGIN, &document_origin);
-	if (status == 0)
-		status = net_url_component(&module_url, NET_URL_ORIGIN, &module_origin);
-	if (status == 0 && (document_origin.length != module_origin.length ||
-	    memcmp(document_origin.data, module_origin.data, document_origin.length) != 0))
+		status = wb_buffer_printf(&header, "Origin: %s\r\n", wb_buffer_string(&origin));
+	if (status == 0) {
+		memset(&send, 0, sizeof(send));
+		send.headers = wb_buffer_string(&header);
+		status = net_http_fetch_send(credentials ? page_cookies(page) : NULL, url, &send, response);
+	}
+	wb_buffer_release(&header);
+
+	/* Its response must let the page's origin read it. */
+	if (status == 0 && !page_cors_allows(page, (const char *)response->headers.data, response->headers.length, credentials)) {
+		net_response_release(response);
+		net_response_init(response);
+		wb_buffer_init(&message);
+		if (wb_buffer_printf(&message, "Access to the module script at %s from origin %s was blocked: the response does not allow it (Access-Control-Allow-Origin)",
+		    url, wb_buffer_string(&origin)) == 0)
+			bind_console(page->window, BIND_CONSOLE_ERROR, wb_buffer_string(&message));
+		wb_buffer_release(&message);
 		status = EACCES;
-	wb_buffer_release(&document_origin);
-	wb_buffer_release(&module_origin);
-	net_url_release(&document_url);
-	net_url_release(&module_url);
+	}
+	wb_buffer_release(&origin);
 	return status;
+}
+
+/* Reads the Blob an object URL names as a response: its bytes, its type, the URL. */
+static int
+module_fetch_blob(
+	struct page *page,
+	const char *url,
+	struct net_response *response)
+{
+	int status;
+
+	if (page->window == NULL)
+		return ENOENT;
+	status = bind_object_url_bytes(page->window, url, &response->body);
+	if (status == 0)
+		status = bind_object_url_type(page->window, url, &response->content_type);
+	if (status == 0)
+		status = wb_buffer_append_string(&response->url, url);
+	if (status != 0) {
+		net_response_release(response);
+		net_response_init(response);
+		return status;
+	}
+	response->status = 200;
+	return 0;
+}
+
+/* Tells whether a specifier is a URL relative to its module ("/", "./" or "../" first). */
+static int
+module_specifier_relative(
+	const char *specifier)
+{
+	return strncmp(specifier, "/", 1U) == 0 || strncmp(specifier, "./", 2U) == 0 ||
+	    strncmp(specifier, "../", 3U) == 0;
+}
+
+/* Compares a text with a lower-case ASCII word, without regard to ASCII case. */
+static int
+module_ascii_equal(
+	const char *text,
+	const char *lower)
+{
+	unsigned char unit;
+
+	for (; *text != '\0' && *lower != '\0'; text++, lower++) {
+		unit = (unsigned char)*text;
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (unsigned char)(unit + 0x20U);
+		if (unit != (unsigned char)*lower)
+			return 0;
+	}
+	return *text == '\0' && *lower == '\0';
 }
 
 /* Recognizes the JavaScript MIME essence, allowing ordinary parameters. */
