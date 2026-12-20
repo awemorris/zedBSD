@@ -67,6 +67,8 @@ static unsigned long count_accesses(const struct ir_func *func, enum ir_op op, u
 static const struct ir_call *nth_call(const struct ir_func *func, unsigned long number);
 static const struct ir_inst *first_inst(const struct ir_func *func, enum ir_op op);
 static unsigned long count_of_type(const struct ir_func *func, enum ir_type type);
+static int defining_op(const struct ir_func *func, const struct ir_operand *operand);
+static void test_irgen_va_list_abi(void);
 
 /*
  * Runs every case on every target and checks the exit status and the output.
@@ -572,6 +574,115 @@ test_irgen_calls(void)
 
 	run_cases(cases, sizeof(cases) / sizeof(cases[0]));
 	run_cases_on(lp64_cases, sizeof(lp64_cases) / sizeof(lp64_cases[0]), LP64_TARGET_COUNT);
+}
+
+/*
+ * Returns the operation of the instruction that defines a vreg operand, or -1 when no instruction does.
+ */
+static int
+defining_op(
+	const struct ir_func *func,
+	const struct ir_operand *operand)
+{
+	const struct ir_block *block;
+	const struct ir_inst *inst;
+	uint32_t block_number;
+	uint32_t index;
+
+	/* Only a vreg has a definition. */
+	if (operand->kind != IR_OPD_VREG)
+		return -1;
+
+	/* Walks every instruction of every block until one defines the vreg. */
+	for (block_number = 0;
+	     block_number < ir_block_count(func);
+	     block_number++) {
+		block = ir_block_at(func, block_number);
+		for (index = 0;
+		     index < ir_inst_count(block);
+		     index++) {
+			inst = ir_inst_at(block, index);
+			if (inst->result == operand->u.vreg)
+				return (int)inst->op;
+		}
+	}
+
+	/* A parameter, or a vreg no instruction defines. */
+	return -1;
+}
+
+/*
+ * Checks how a va_list is handed to a function and read in it: a pointer
+ * (i386, ppc64, m68k, riscv64) is passed by its value and read through the
+ * address of the parameter's object; an array (x86_64, ppc32) is passed as
+ * the address of its element, which is the list the callee reads.
+ */
+static void
+test_irgen_va_list_abi(void)
+{
+	static const char source[] =
+	    "int vf(const char *f, __builtin_va_list ap);\n"
+	    "int f(const char *s, ...) { __builtin_va_list ap; int r; __builtin_va_start(ap, s); r = vf(s, ap); __builtin_va_end(ap); return r; }\n"
+	    "int take(__builtin_va_list ap) { return __builtin_va_arg(ap, int); }\n";
+	static const char *const names[] = {"x86_64", "riscv64", "i386", "ppc32", "ppc64", "m68k"};
+	static const int by_value[] = {0, 1, 1, 0, 1, 1};
+	struct fe_test_unit unit;
+	const struct fe_symbol *symbol;
+	const struct ir_func *func;
+	const struct ir_call *call;
+	const struct ir_inst *fetch;
+	unsigned index;
+	int status;
+
+	/* Each target, with the form of its va_list. */
+	for (index = 0;
+	     index < sizeof(names) / sizeof(names[0]);
+	     index++) {
+		status = fe_test_open(&unit, names[index], source, 0);
+		CHECK_I64(status, 0);
+		if (status != 0)
+			continue;
+
+		status = fe_test_parse(&unit);
+		CHECK_I64(status, 0);
+		if (status != 0) {
+			fe_test_close(&unit);
+			continue;
+		}
+
+		/* The caller: the second argument is the loaded pointer, or the address of the array's element. */
+		symbol = find_function(&unit, "f");
+		status = fe_irgen_function(&unit.ctx, (struct fe_symbol *)symbol, symbol->function);
+		CHECK_I64(status, 0);
+		func = ir_symbol_at(&unit.module, symbol->ir_symbol - 1)->func;
+		call = nth_call(func, 0);
+		CHECK(call != NULL);
+		if (call != NULL) {
+			CHECK_U64(call->arg_count, 2);
+			CHECK_U64(call->args[1].type, ir_pointer_type(&unit.module));
+			if (by_value[index] != 0)
+				CHECK_I64(defining_op(func, &call->args[1].value), (int)IR_LOAD);
+			else
+				CHECK_I64(defining_op(func, &call->args[1].value), (int)IR_SLOTADDR);
+		}
+
+		/* The callee: va_arg walks the parameter's own object (its slot), or the array whose address the parameter holds (loaded from its slot). */
+		symbol = find_function(&unit, "take");
+		status = fe_irgen_function(&unit.ctx, (struct fe_symbol *)symbol, symbol->function);
+		CHECK_I64(status, 0);
+		func = ir_symbol_at(&unit.module, symbol->ir_symbol - 1)->func;
+		fetch = first_inst(func, IR_VAARG);
+		CHECK(fetch != NULL);
+		if (fetch != NULL) {
+			if (by_value[index] != 0)
+				CHECK_I64(defining_op(func, &fetch->a[0]), (int)IR_SLOTADDR);
+			else
+				CHECK_I64(defining_op(func, &fetch->a[0]), (int)IR_LOAD);
+		}
+
+		CHECK_U64(fe_test_error_count(&unit), 0);
+		fe_test_close(&unit);
+	}
 }
 
 /*
@@ -1228,6 +1339,7 @@ main(void)
 	test_irgen_structs();
 	test_irgen_calls();
 	test_irgen_varargs();
+	test_irgen_va_list_abi();
 	test_irgen_floats();
 	test_irgen_locals_init();
 	test_irgen_pointer_type();
