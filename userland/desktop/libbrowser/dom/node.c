@@ -1197,6 +1197,10 @@ node_style_reset_tree(
 	while (walk != NULL) {
 		node_style_reset(walk);
 
+		/* A link's sheet is made again once the link is in a document again. */
+		if (walk->type == DOM_ELEMENT && ((struct dom_element *)walk)->ns == DOM_NS_HTML && ((struct dom_element *)walk)->tag == DOM_TAG_LINK)
+			((struct dom_element *)walk)->style_sheet = NULL;
+
 		/* Descend before following siblings so every nested style observes its connection change. */
 		if (walk->first_child != NULL) {
 			walk = walk->first_child;
