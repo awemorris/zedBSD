@@ -46,6 +46,38 @@
       }
       return -1;
     }
+    // The state of the contenteditable attribute: 'true' (also the empty value), 'false', 'plaintext-only', or 'inherit'
+    // (absent or any other value).  The keywords are matched in ASCII case-insensitively.
+    function editableState(el) {
+      var v = el.getAttribute('contenteditable');
+      if (v === null) return 'inherit';
+      v = asciiLower(v);
+      if (v === '' || v === 'true') return 'true';
+      if (v === 'false' || v === 'plaintext-only') return v;
+      return 'inherit';
+    }
+    function asciiLower(v) {
+      return v.replace(/[A-Z]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) + 32); });
+    }
+    // Whether an HTML element is editable or an editing host: the nearest of it and its ancestors with a state of its own
+    // decides, and the walk ends (not editable) at a parent that is not an HTML element (an SVG or MathML element, a
+    // shadow root, a fragment or the document).
+    function isEditable(el) {
+      var e, state;
+      for (e = el; e && e.nodeType === 1 && e.namespaceURI === NS_HTML; e = e.parentNode) {
+        state = editableState(e);
+        if (state === 'true' || state === 'plaintext-only') return true;
+        if (state === 'false') return false;
+      }
+      return false;
+    }
+    // An editing host that focus() takes: an HTML element that is made editable by its own attribute, inside no editable
+    // HTML parent (a host nested in an editable region is part of it, as in Chromium).
+    function isEditingHost(el) {
+      var state = editableState(el), p = el.parentNode;
+      if (state !== 'true' && state !== 'plaintext-only') return false;
+      return !(p && p.nodeType === 1 && p.namespaceURI === NS_HTML && isEditable(p));
+    }
     // Whether focus() can focus an element: a tabindex that parses, or an element focusable by its kind.
     function canFocus(el) {
       var ns = el.namespaceURI, name = el.localName, type;
@@ -59,7 +91,7 @@
         }
         if (name === 'iframe') return true;
         if (name === 'summary' && isDetailsSummary(el)) return true;
-        return el.isContentEditable === true;
+        return isEditingHost(el);
       }
       if (ns === NS_SVG && name === 'a') return el.hasAttribute('href') || el.hasAttributeNS(NS_XLINK, 'href');
       return false;
@@ -129,8 +161,34 @@
         fire(old, 'blur', null);
       });
     }
+    // HTMLElement's contentEditable (the enumerated attribute) and isContentEditable.
+    function installEditable(C) {
+      var P = C && C.prototype;
+      if (!P || Object.prototype.hasOwnProperty.call(P, 'contentEditable')) return;
+      function check(el) {
+        if (!(el instanceof C)) throw new TypeError('Illegal invocation');
+      }
+      accessor(P, 'contentEditable', function () {
+        check(this);
+        return editableState(this);
+      }, function (v) {
+        var key;
+        check(this);
+        v = '' + v;
+        key = asciiLower(v);
+        if (key === 'inherit') this.removeAttribute('contenteditable');
+        else if (key === 'true' || key === 'false' || key === 'plaintext-only') this.setAttribute('contenteditable', key);
+        else throw new DOMException("Failed to set the 'contentEditable' property on 'HTMLElement': The value provided ('" + v +
+          "') is not one of 'true', 'false', 'plaintext-only', or 'inherit'.", 'SyntaxError');
+      });
+      accessor(P, 'isContentEditable', function () {
+        check(this);
+        return isEditable(this);
+      }, undefined);
+    }
     if (typeof document === 'undefined') return;
     install(g.HTMLElement);
+    installEditable(g.HTMLElement);
     install(g.SVGElement);
     install(g.MathMLElement);
     if (!('activeElement' in document)) {
