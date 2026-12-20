@@ -19,7 +19,7 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-INCLUDE = os.path.join(HERE, "..", "include")
+INCLUDE = os.path.join(HERE, "..", "..", "..", "include", "libc")
 ENTRY = os.path.join(INCLUDE, "keiland", "keiland.h")
 MAP = os.path.join(HERE, "exports.map")
 
