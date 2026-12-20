@@ -2106,6 +2106,49 @@ test_sema_nesting_limit(void)
 }
 
 /*
+ * Checks that the address-of operator does not take a type past the depth
+ * limit: each declaration takes the address of the one before it.
+ */
+static void
+test_sema_address_chain(void)
+{
+	struct fe_test_unit unit;
+	struct zc_buf source;
+	char line[64];
+	unsigned long index;
+	unsigned long errors;
+	int status;
+
+	/* A chain of 1100 declarations, each typed as the address of the previous one. */
+	zc_buf_init(&source);
+	zc_buf_puts(&source, "int p0;\n");
+	for (index = 0; index < 1100; index++) {
+		sprintf(line, "extern typeof(&p%lu) p%lu;\n", index, index + 1);
+		zc_buf_puts(&source, line);
+	}
+
+	zc_buf_putc(&source, 0);
+	status = fe_test_open(&unit, "x86_64", (const char *)source.data, FE_TEST_NO_CODEGEN);
+	zc_buf_free(&source);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return;
+
+	/* typeof needs C23; the unit is opened as C90, so the standard and the keyword table are changed before the first token. */
+	unit.options.standard = FE_STD_C23;
+	unit.pp_options.standard = PP_STD_C23;
+	fe_lexer_init(&unit.ctx.lexer, unit.pp, &unit.ctx.arena, unit.target, &unit.options, &unit.diag);
+	fe_test_parse(&unit);
+
+	/* The first address past the limit is reported, and so is every one after it, which cannot be typed either. */
+	errors = fe_test_error_count(&unit);
+	CHECK(errors >= 1);
+	CHECK_I64(fe_test_diag_contains(&unit, "type is nested too deeply"), 1);
+	CHECK_U64(unit.ctx.nesting, 0);
+	fe_test_close(&unit);
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -2126,6 +2169,7 @@ main(void)
 	test_sema_va();
 	test_sema_errors();
 	test_sema_nesting_limit();
+	test_sema_address_chain();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_sema");

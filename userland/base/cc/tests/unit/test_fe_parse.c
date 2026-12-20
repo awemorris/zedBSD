@@ -1128,7 +1128,7 @@ test_parse_nesting_limit(void)
 	CHECK_U64(errors, 0);
 	CHECK_I64(found, 0);
 	errors = nesting_errors("void f(int a){", "if(a)", 1024, ";", "", "}\n", &found);
-	CHECK(errors >= 1);
+	CHECK_U64(errors, 2);
 	CHECK_I64(found, 1);
 
 	/* Parenthesized declarators. */
@@ -1144,7 +1144,7 @@ test_parse_nesting_limit(void)
 	CHECK_U64(errors, 0);
 	CHECK_I64(found, 0);
 	errors = nesting_errors("", "struct { ", 1024, "int x;", " } m;", "\n", &found);
-	CHECK(errors >= 1);
+	CHECK_U64(errors, 2);
 	CHECK_I64(found, 1);
 }
 
@@ -1175,6 +1175,13 @@ test_parse_nesting_deep(void)
 	CHECK_I64(found, 1);
 	errors = nesting_errors("void f(int a){", "{", 100000, "", "}", "}\n", &found);
 	CHECK_U64(errors, 1);
+	CHECK_I64(found, 1);
+	/* Statements that follow the one past the limit in its block are skipped with it, so they add no error. */
+	errors = nesting_errors("void f(int a){", "{", 1024, "a;", "}", "}\n", &found);
+	CHECK_U64(errors, 1);
+	CHECK_I64(found, 1);
+	errors = nesting_errors("void f(int a){ if(a); ", "else if(a); ", 100000, "", "", "}\n", &found);
+	CHECK(errors >= 1 && errors <= 3);
 	CHECK_I64(found, 1);
 	errors = nesting_errors("void f(int a){", "while(a)", 100000, ";", "", "}\n", &found);
 	CHECK(errors >= 1 && errors <= 3);

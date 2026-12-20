@@ -73,6 +73,7 @@ static struct fe_stmt *parse_expression_statement(struct fe_ctx *ctx);
 static struct fe_expr *full_expression(struct fe_ctx *ctx, struct fe_expr *expr);
 static int check_case_duplicates(struct fe_ctx *ctx, struct fe_switch_info *info);
 static void skip_statement(struct fe_ctx *ctx);
+static void skip_to_block_end(struct fe_ctx *ctx);
 static void dump_stmt(const struct fe_stmt *stmt, unsigned depth, struct zc_buf *out);
 static int parse_block_item_c99(struct fe_ctx *ctx, struct zc_vec *items, struct zc_vec *locals);
 static void parse_block_items(struct fe_ctx *ctx, struct fe_stmt *block, int open_scope, int stop_at_section);
@@ -118,8 +119,9 @@ fe_parse_statement(
 	loc = fe_peek(&ctx->lexer, 0)->loc;
 
 	/* A statement nested past the limit is an error and reads as a null statement; the place is reset as the body would. */
-	status = fe_nest_enter(ctx, "statement");
+	status = fe_nest_enter_at(ctx, &loc, "statement");
 	if (status != 0) {
+		skip_to_block_end(ctx);
 		ctx->omp_statement_place = FE_OMP_AS_SUBSTATEMENT;
 		return null_statement(ctx, &loc);
 	}
@@ -1369,6 +1371,46 @@ check_case_duplicates(
 
 	/* Succeeded: every case value is different. */
 	return 0;
+}
+
+/*
+ * Skips what is left of the block that holds a statement nested too deeply.
+ *
+ * Unlike skip_statement, a semicolon at the outermost level does not end it:
+ * the rest of the block would otherwise be read as statements one level up,
+ * each adding an error.  It stops at the end of the input or at a closer of
+ * an outer level, which it leaves for the construct that owns it.
+ */
+static void
+skip_to_block_end(
+	struct fe_ctx *ctx)
+{
+	const struct fe_token *token;
+	unsigned long depth;
+
+	/* Reads tokens, keeping the brackets balanced. */
+	depth = 0;
+	for (;;) {
+		token = fe_peek(&ctx->lexer, 0);
+		if (token->kind == FE_T_EOF)
+			return;
+		if (token->kind == FE_T_PUNCT) {
+			if (token->punct == FE_P_LPAREN ||
+			    token->punct == FE_P_LBRACKET ||
+			    token->punct == FE_P_LBRACE) {
+				depth++;
+			} else if (token->punct == FE_P_RPAREN ||
+			           token->punct == FE_P_RBRACKET ||
+			           token->punct == FE_P_RBRACE) {
+				if (depth == 0)
+					return;
+				depth--;
+			}
+		}
+
+		/* A pragma is claimed by fe_skip_token, which fe_advance would diagnose. */
+		fe_skip_token(&ctx->lexer);
+	}
 }
 
 /*
