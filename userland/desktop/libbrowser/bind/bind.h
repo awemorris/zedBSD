@@ -304,7 +304,8 @@ struct bind_image {
  * (each "Name: value" ending in CR LF, or NULL) and the body (NULL for none;
  * the bytes are sent as they are).  credentials and mode are what the script
  * asked for (a BIND_CREDENTIALS_* and a BIND_MODE_*): the host applies them
- * (cookies and the CORS check); a host that does not yet leaves them unused.
+ * (the cookies sent and kept, and the CORS check of another origin's
+ * response: refused, or opaque for no-cors).
  */
 struct bind_request {
 	const char *method;

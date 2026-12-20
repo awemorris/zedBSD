@@ -714,7 +714,7 @@ loader_start(
 	/* What a script added: the method, the header lines and the body, copied. */
 	if (send != NULL) {
 		made->plain = (send->method == NULL || strcmp(send->method, "GET") == 0) && send->headers == NULL && send->body == NULL
-		    && send->credentials == NET_CREDENTIALS_INCLUDE;
+		    && send->credentials != NET_CREDENTIALS_OMIT;
 		made->credentials = send->credentials;
 		made->cookies_off = send->credentials == NET_CREDENTIALS_OMIT;
 		if (send->method != NULL)
@@ -2031,7 +2031,7 @@ loader_begin(
 
 	/* The URL's entry, in memory or else in the persistent cache, answering when it is fresh. */
 	entry = NULL;
-	if (request->plain) {
+	if (request->plain && !request->cookies_off) {
 		entry = loader_cache_find(loader, wb_buffer_string(&url));
 		if (entry == NULL)
 			entry = loader_cache_load(loader, wb_buffer_string(&url));
@@ -3292,9 +3292,9 @@ loader_cache_store(
 	int keep;
 	int error;
 
-	/* Only the 200 of a plain GET concerns the cache. */
+	/* Only the 200 of a plain GET that went with its cookies concerns the cache. */
 	loader = request->loader;
-	if (!request->plain || request->response.status != 200)
+	if (!request->plain || request->cookies_off || request->response.status != 200)
 		return;
 
 	/* The URL, the key. */

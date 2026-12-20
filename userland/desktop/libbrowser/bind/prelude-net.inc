@@ -538,7 +538,7 @@ static const char prelude_net_source_1[] =
 	"      if (signal && signal.aborted) { reject(abortReason()); return; }\n"
 	"      headers = new Headers(request._headers);\n"
 	"      if (!headers.has('referer') && g.location && /^https?:/.test(g.location.href)) headers.set('referer', g.location.href.split('#')[0]);\n"
-	"      if (!headers.has('origin') && g.location && /^https?:/.test(g.location.href) && (request._method !== 'GET' && request._method !== 'HEAD' || !sameOrigin(request._url)))\n"
+	"      if (!headers.has('origin') && g.location && /^https?:/.test(g.location.href) && (request._method !== 'GET' && request._method !== 'HEAD' || request._mode === 'cors'))\n"
 	"        headers.set('origin', g.location.origin);\n"
 	"      body = request._body;\n"
 	"      if (/^(data|blob|file):/i.test(request._url)) headers = new Headers();\n"
@@ -546,6 +546,14 @@ static const char prelude_net_source_1[] =
 	"        if (finished) return;\n"
 	"        finished = true;\n"
 	"        if (error !== 0) { if (signal && onabort) signal.removeEventListener('abort', onabort); reject(networkError()); return; }\n"
+	"        if (status === 0 && request._mode === 'no-cors') {\n"
+	"          // Another origin's response to a no-cors request: opaque (no status, headers, URL or body).\n"
+	"          if (signal && onabort) signal.removeEventListener('abort', onabort);\n"
+	"          response = new Response(null, { status: 200, headers: new Headers() });\n"
+	"          response._status = 0; response._statusText = ''; response._url = ''; response._type = 'opaque';\n"
+	"          resolve(response);\n"
+	"          return;\n"
+	"        }\n"
 	"        response = new Response(null, { status: status < 200 ? 200 : status, headers: new Headers() });\n"
 	"        if (!(status === 204 || status === 205 || status === 304 || request._method === 'HEAD')) { response._body = new Uint8Array(buffer); response._owned = true; }\n"
 	"        if (signal && onabort && response._body === null) signal.removeEventListener('abort', onabort);\n"
@@ -554,7 +562,7 @@ static const char prelude_net_source_1[] =
 	"        response._headers = parseHeaderLines(lines);\n"
 	"        response._url = finalUrl;\n"
 	"        response._redirected = finalUrl !== request._url.split('#')[0] && finalUrl !== request._url;\n"
-	"        response._type = sameOrigin(request._url) ? 'basic' : 'cors';\n"
+	"        response._type = sameOrigin(request._url) && sameOrigin(finalUrl) ? 'basic' : 'cors';\n"
 	"        if (response._headers.get('content-type') === null && /^data:/i.test(request._url)) {\n"
 	"          response._headers.set('content-type', dataUrlType(request._url));\n"
 	"        }\n"
@@ -569,7 +577,8 @@ static const char prelude_net_source_1[] =
 	"              response._abortReason = abortReason();\n"
 	"              if (response._stream && response._stream._state === 'readable') response._stream._controller.error(response._abortReason);\n"
 	"            }\n"
-	"            return;\n"
+	"            return;\n";
+static const char prelude_net_source_2[] =
 	"          }\n"
 	"          finished = true;\n"
 	"          native.cancel(id);\n"
@@ -582,8 +591,7 @@ static const char prelude_net_source_1[] =
 	"  if (g.navigator && !g.navigator.sendBeacon) {\n"
 	"    def(g.navigator, 'sendBeacon', function sendBeacon(url, data) {\n"
 	"      var b = extractBody(data), h = new Headers();\n"
-	"      if (b.type && !(data instanceof Blob && !data.type)) h.set('content-type', b.type);\n";
-static const char prelude_net_source_2[] =
+	"      if (b.type && !(data instanceof Blob && !data.type)) h.set('content-type', b.type);\n"
 	"      try { startRequest('POST', new g.URL(String(url), apiBase()).href, headerLines(h), b.src === null ? '' : b.src, function () {}); } catch (e) { return false; }\n"
 	"      return true;\n"
 	"    });\n"
@@ -858,7 +866,7 @@ static const char prelude_net_source_2[] =
 	"      if (b.src !== null && !headers.has('content-type') && b.type) headers.set('content-type', b.type);\n"
 	"      if (!headers.has('x-requested-with') && false) headers.set('x-requested-with', 'XMLHttpRequest');\n"
 	"      if (!headers.has('referer') && /^https?:/.test(g.location.href)) headers.set('referer', g.location.href.split('#')[0]);\n"
-	"      if (!headers.has('origin') && /^https?:/.test(g.location.href) && (this._method !== 'GET' && this._method !== 'HEAD' || !sameOrigin(this._url)))\n"
+	"      if (!headers.has('origin') && /^https?:/.test(g.location.href))\n"
 	"        headers.set('origin', g.location.origin);\n"
 	"      if (/^(data|blob|file):/i.test(this._url)) headers = new Headers();\n"
 	"      this._sent = true;\n"
@@ -872,7 +880,8 @@ static const char prelude_net_source_2[] =
 	"          return;\n"
 	"        }\n"
 	"        if (this._method !== 'GET') throw new DOMException(\"Failed to execute 'send' on 'XMLHttpRequest': Failed to load '\" + this._url + \"'.\", 'NetworkError');\n"
-	"        got = native.syncGet(this._url);\n"
+	"        got = native.syncGet(this._url);\n";
+static const char prelude_net_source_3[] =
 	"        if (got === null) { this._finish(1); throw new DOMException(\"Failed to execute 'send' on 'XMLHttpRequest': Failed to load '\" + this._url + \"'.\", 'NetworkError'); }\n"
 	"        this._finish(0, 200, got[0], '', got[1]);\n"
 	"        return;\n"
@@ -882,8 +891,7 @@ static const char prelude_net_source_2[] =
 	"          self._timer = 0;\n"
 	"          if (self._id) { native.cancel(self._id); self._id = 0; }\n"
 	"          self._status = 0; self._clear();\n"
-	"          setState(self, 4);\n";
-static const char prelude_net_source_3[] =
+	"          setState(self, 4);\n"
 	"          fire(self, 'timeout');\n"
 	"          fire(self, 'loadend');\n"
 	"        }, this._timeout);\n"

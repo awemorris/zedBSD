@@ -159,8 +159,8 @@ page_send_response_now(
 			plain = 0;
 	}
 
-	/* Sends a request of its own at once from this thread. */
-	if (page->loader == NULL && remote && !plain) {
+	/* Sends a request of its own at once from this thread (a script's carries its headers and its cookie choice). */
+	if (page->loader == NULL && remote && (!plain || send != NULL)) {
 		error = net_http_fetch_send(page_cookies(page), location, send, response);
 		return error;
 	}
