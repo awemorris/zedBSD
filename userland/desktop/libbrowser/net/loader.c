@@ -43,10 +43,12 @@
  *
  * The memory cache keeps the 200 responses that say they may be kept
  * (Cache-Control max-age, or an ETag to revalidate them; not no-store), by
- * URL, up to LOADER_CACHE_MAX bytes of bodies (the least recently used go
- * first).  A fresh entry answers a request without the network; a stale
+ * URL, up to LOADER_CACHE_MAX bytes of bodies and header lines (the least
+ * recently used go first).  A fresh entry answers a request without the
+ * network, with the Content-Type, the body and the header lines it kept
+ * (all but the ones a cache does not keep, such as Set-Cookie); a stale
  * one with an ETag is revalidated with If-None-Match, and a 304 answers
- * with the kept body.  Behind it an instance's persistent cache (cache.c),
+ * with the kept body, its header lines updated by the 304's.  Behind it an instance's persistent cache (cache.c),
  * when the loader has one, keeps the same responses across runs: a
  * response put in the memory cache is queued to be stored too, a URL the
  * memory cache lacks is looked for there (the network thread waits for the
@@ -181,8 +183,8 @@ struct loader_connection {
 
 /*
  * A response of the memory cache: its URL (the key), what it gives back
- * (the Content-Type and the body), its ETag, when it was stored or last
- * revalidated, and how long it stays fresh (max-age in seconds, -1 for
+ * (the Content-Type, the body and the header lines), its ETag, when it was
+ * stored or last revalidated, and how long it stays fresh (max-age in seconds, -1 for
  * none; no_cache revalidates it every time).
  *
  * The time is kept twice: stored_at on the loader's monotonic clock, and
@@ -198,6 +200,9 @@ struct loader_entry {
 	struct wb_buffer content_type;
 	struct wb_buffer body;
 	struct wb_buffer etag;
+
+	/* The header lines kept: those of the response but the ones a cache does not keep. */
+	struct wb_buffer headers;
 	uint64_t stored_at;
 	int64_t stored_wall;
 	int wall_clock;
@@ -441,6 +446,12 @@ static void loader_cache_free(struct net_loader *loader, struct loader_entry *en
 static struct loader_entry *loader_cache_insert(struct net_loader *loader, const char *url, const struct wb_storage_cache_entry *record);
 static struct loader_entry *loader_cache_load(struct net_loader *loader, const char *url);
 static void loader_cache_persist(struct net_loader *loader, const struct loader_entry *entry);
+static size_t loader_entry_bytes(const struct loader_entry *entry);
+static void loader_cache_trim(struct net_loader *loader, const struct loader_entry *keep);
+static size_t loader_header_next(const unsigned char *data, size_t length, size_t at, size_t *name_length);
+static int loader_header_named(const unsigned char *name, size_t length, const char *const *names, size_t count, const char *const *prefixes, size_t prefix_count);
+static int loader_headers_keep(const struct wb_buffer *headers, struct wb_buffer *kept);
+static int loader_headers_merge(const struct wb_buffer *stored, const struct wb_buffer *fresh, struct wb_buffer *merged, int *cache_control);
 static int64_t loader_wall(void);
 
 /*
@@ -2553,14 +2564,18 @@ loader_finish(
 {
 	struct wb_buffer location;
 	struct wb_buffer url_text;
+	struct wb_buffer merged;
+	struct wb_buffer old_headers;
 	struct net_url next;
 	char old_key[LOADER_KEY_MAX];
+	int64_t delta;
 	long number;
 	int differs;
 	int recording;
 	int redirected;
 	int is_web;
 	int post;
+	int cache_control;
 	int error;
 
 	/* The connection goes back to the pool when the response left it open, else it is closed. */
@@ -2604,12 +2619,38 @@ loader_finish(
 
 	/* A 304 to a revalidation is the kept body, fresh again. */
 	if (request->response.status == 304 && request->validating != NULL) {
+		/* The kept header lines, updated by the 304's. */
+		wb_buffer_init(&merged);
+		cache_control = 0;
+		error = loader_headers_merge(&request->validating->headers, &request->response.headers, &merged, &cache_control);
+		if (error != 0) {
+			wb_buffer_release(&merged);
+			wb_buffer_release(&location);
+			return error;
+		}
+
+		/* The entry has the merged lines; the cache's size follows. */
+		delta = (int64_t)merged.length - (int64_t)request->validating->headers.length;
+		request->loader->cache_bytes = (size_t)((int64_t)request->loader->cache_bytes + delta);
+		wb_stats_memory_add(WB_MEMORY_NET, delta);
+		old_headers = request->validating->headers;
+		request->validating->headers = merged;
+		wb_buffer_release(&old_headers);
+
+		/* Fresh again, for as long as the 304 says (when it says). */
 		request->validating->stored_at = loader_clock();
 		request->validating->stored_wall = loader_wall();
 		request->validating->wall_clock = 0;
 		request->revalidated = 1;
-		if (request->response.max_age >= 0)
+		if (cache_control) {
 			request->validating->max_age = request->response.max_age;
+			request->validating->no_cache = request->response.no_cache;
+		} else if (request->response.max_age >= 0) {
+			request->validating->max_age = request->response.max_age;
+		}
+
+		/* The larger lines may push the least recently used out; the entry stays. */
+		loader_cache_trim(request->loader, request->validating);
 		error = loader_cache_answer(request, request->validating);
 		if (error != 0) {
 			wb_buffer_release(&location);
@@ -3189,7 +3230,7 @@ loader_cache_fresh(
 	return 0;
 }
 
-/* Answers a request from a cache entry: a 200 with its Content-Type and body. */
+/* Answers a request from a cache entry: a 200 with its Content-Type, header lines and body. */
 static int
 loader_cache_answer(
 	struct net_request *request,
@@ -3201,10 +3242,13 @@ loader_cache_answer(
 	request->response.status = 200;
 	wb_buffer_clear(&request->response.content_type);
 	wb_buffer_clear(&request->response.body);
+	wb_buffer_clear(&request->response.headers);
 	wb_buffer_clear(&request->response.url);
 	error = wb_buffer_append(&request->response.content_type, entry->content_type.data, entry->content_type.length);
 	if (error == 0)
 		error = wb_buffer_append(&request->response.body, entry->body.data, entry->body.length);
+	if (error == 0)
+		error = wb_buffer_append(&request->response.headers, entry->headers.data, entry->headers.length);
 	if (error == 0)
 		error = net_url_serialize(&request->url, 0, &request->response.url);
 	if (error != 0)
@@ -3217,7 +3261,9 @@ loader_cache_answer(
 /*
  * Keeps a request's final 200 response in the cache when it may be kept
  * (a max-age or an ETag, and not no-store), in place of an older one of
- * the same URL; the least recently used go when the bodies are too many.
+ * the same URL; the least recently used go when the bodies and header
+ * lines are too many.  The response's own header lines stay as they are;
+ * the entry keeps a copy without the ones a cache does not keep.
  * A 200 that may not be kept still takes the URL's older response out of
  * the memory and the persistent cache: the server has sent a newer one,
  * so the older is not to answer for the URL again (a revalidation that
@@ -3232,6 +3278,7 @@ loader_cache_store(
 	struct loader_entry *entry;
 	struct net_cache *disk;
 	struct wb_buffer url;
+	struct wb_buffer kept;
 	int keep;
 	int error;
 
@@ -3263,7 +3310,15 @@ loader_cache_store(
 	keep = !request->response.no_store;
 	if (request->response.max_age <= 0 && request->response.etag.length == 0)
 		keep = 0;
-	if (request->response.body.length > LOADER_CACHE_MAX)
+
+	/* The header lines it keeps; one that cannot be copied is not kept. */
+	wb_buffer_init(&kept);
+	if (keep) {
+		error = loader_headers_keep(&request->response.headers, &kept);
+		if (error != 0)
+			keep = 0;
+	}
+	if (request->response.body.length + kept.length > LOADER_CACHE_MAX)
 		keep = 0;
 
 	/* One that may not be kept leaves the URL out of the persistent cache too. */
@@ -3271,6 +3326,7 @@ loader_cache_store(
 		disk = loader_disk(loader);
 		if (disk != NULL)
 			net_cache_remove(disk, wb_buffer_string(&url), url.length);
+		wb_buffer_release(&kept);
 		wb_buffer_release(&url);
 		return;
 	}
@@ -3283,6 +3339,8 @@ loader_cache_store(
 	record.content_type_length = request->response.content_type.length;
 	record.etag = (const char *)request->response.etag.data;
 	record.etag_length = request->response.etag.length;
+	record.headers = (const char *)kept.data;
+	record.headers_length = kept.length;
 	record.stored = loader_wall();
 	record.max_age = request->response.max_age;
 	if (record.max_age < -1)
@@ -3293,6 +3351,7 @@ loader_cache_store(
 
 	/* The memory cache takes it, the least recently used going when the bodies are too many. */
 	entry = loader_cache_insert(loader, record.url, &record);
+	wb_buffer_release(&kept);
 	if (entry == NULL) {
 		wb_buffer_release(&url);
 		return;
@@ -3305,11 +3364,11 @@ loader_cache_store(
 
 /*
  * Puts a response in the memory cache, at the front, and drops the least
- * recently used entries until the bodies fit.  The entry's URL, type,
- * ETag and body are copies; its time is the response's stored time on
+ * recently used entries until the bodies and header lines fit.  The
+ * entry's URL, type, ETag, header lines and body are copies; its time is the response's stored time on
  * the wall clock and now on the monotonic one.  Returns the entry, or
- * NULL for lack of memory (nothing is kept).  The response's body is at
- * most LOADER_CACHE_MAX.
+ * NULL for lack of memory (nothing is kept).  The response's body and
+ * header lines are at most LOADER_CACHE_MAX together.
  */
 static struct loader_entry *
 loader_cache_insert(
@@ -3318,7 +3377,6 @@ loader_cache_insert(
 	const struct wb_storage_cache_entry *record)
 {
 	struct loader_entry *entry;
-	struct loader_entry *last;
 	int error;
 
 	/* The entry. */
@@ -3326,11 +3384,12 @@ loader_cache_insert(
 	if (entry == NULL)
 		return NULL;
 
-	/* Its URL, type, body and ETag. */
+	/* Its URL, type, body, ETag and header lines. */
 	entry->url = strdup(url);
 	wb_buffer_init(&entry->content_type);
 	wb_buffer_init(&entry->body);
 	wb_buffer_init(&entry->etag);
+	wb_buffer_init(&entry->headers);
 	error = ENOMEM;
 	if (entry->url != NULL)
 		error = wb_buffer_append(&entry->content_type, record->content_type, record->content_type_length);
@@ -3338,6 +3397,8 @@ loader_cache_insert(
 		error = wb_buffer_append(&entry->body, record->body, record->body_length);
 	if (error == 0)
 		error = wb_buffer_append(&entry->etag, record->etag, record->etag_length);
+	if (error == 0)
+		error = wb_buffer_append(&entry->headers, record->headers, record->headers_length);
 
 	/* Its time and freshness. */
 	entry->stored_at = loader_clock();
@@ -3348,22 +3409,15 @@ loader_cache_insert(
 	/* At the front; an entry that could not be made is dropped. */
 	entry->next = loader->cache;
 	loader->cache = entry;
-	loader->cache_bytes += entry->body.length;
-	wb_stats_memory_add(WB_MEMORY_NET, (int64_t)entry->body.length);
+	loader->cache_bytes += loader_entry_bytes(entry);
+	wb_stats_memory_add(WB_MEMORY_NET, (int64_t)loader_entry_bytes(entry));
 	if (error != 0) {
 		loader_cache_free(loader, entry);
 		return NULL;
 	}
 
-	/* The least recently used go until the bodies fit (the new entry, at the front, stays). */
-	while (loader->cache_bytes > LOADER_CACHE_MAX) {
-		last = loader->cache;
-		while (last->next != NULL)
-			last = last->next;
-		if (last == entry)
-			break;
-		loader_cache_free(loader, last);
-	}
+	/* The least recently used go until the bodies and header lines fit (the new entry, at the front, stays). */
+	loader_cache_trim(loader, entry);
 
 	/* Succeeded: the memory cache has the entry. */
 	return entry;
@@ -3404,7 +3458,7 @@ loader_cache_load(
 
 	/* The record, which the cache has decoded once already. */
 	error = wb_storage_cache_decode(bytes.data, bytes.length, &record);
-	if (error != 0 || record.body_length > LOADER_CACHE_MAX) {
+	if (error != 0 || record.body_length + record.headers_length > LOADER_CACHE_MAX) {
 		wb_buffer_release(&bytes);
 		return NULL;
 	}
@@ -3446,6 +3500,8 @@ loader_cache_persist(
 	record.content_type_length = entry->content_type.length;
 	record.etag = (const char *)entry->etag.data;
 	record.etag_length = entry->etag.length;
+	record.headers = (const char *)entry->headers.data;
+	record.headers_length = entry->headers.length;
 	record.stored = entry->stored_wall;
 	record.max_age = entry->max_age;
 	if (record.max_age < -1)
@@ -3515,13 +3571,377 @@ loader_cache_free(
 	}
 
 	/* Its bytes, then it. */
-	loader->cache_bytes -= entry->body.length;
-	wb_stats_memory_add(WB_MEMORY_NET, -(int64_t)entry->body.length);
+	loader->cache_bytes -= loader_entry_bytes(entry);
+	wb_stats_memory_add(WB_MEMORY_NET, -(int64_t)loader_entry_bytes(entry));
 	free(entry->url);
 	wb_buffer_release(&entry->content_type);
 	wb_buffer_release(&entry->body);
 	wb_buffer_release(&entry->etag);
+	wb_buffer_release(&entry->headers);
 	free(entry);
+}
+
+/* Tells how many bytes of the cache an entry takes: its body and its header lines. */
+static size_t
+loader_entry_bytes(
+	const struct loader_entry *entry)
+{
+	/* The bytes the entry holds that count against LOADER_CACHE_MAX. */
+	return entry->body.length + entry->headers.length;
+}
+
+/* Drops the least recently used entries until the bodies and header lines fit; the entry to keep is never dropped. */
+static void
+loader_cache_trim(
+	struct net_loader *loader,
+	const struct loader_entry *keep)
+{
+	struct loader_entry *last;
+
+	/* The last entry of the list goes, while the cache is too large. */
+	while (loader->cache_bytes > LOADER_CACHE_MAX) {
+		last = loader->cache;
+		while (last->next != NULL)
+			last = last->next;
+		if (last == keep)
+			break;
+		loader_cache_free(loader, last);
+	}
+}
+
+/* Tells how a character sorts among the ASCII letters: its lower case, or itself. */
+static int
+loader_ascii_lower(
+	int character)
+{
+	/* An upper case letter. */
+	if (character >= 'A' && character <= 'Z')
+		return character - 'A' + 'a';
+
+	/* Anything else is as it is. */
+	return character;
+}
+
+/* Tells whether a name of length bytes is the lower case word (ASCII, without regard to case). */
+static int
+loader_header_is(
+	const unsigned char *name,
+	size_t length,
+	const char *word)
+{
+	size_t at;
+
+	/* Each character of the name against the word's. */
+	for (at = 0;
+	     at < length;
+	     at++) {
+		if (word[at] == '\0')
+			return 0;
+		if (loader_ascii_lower(name[at]) != word[at])
+			return 0;
+	}
+
+	/* The word must end where the name does. */
+	if (word[length] != '\0')
+		return 0;
+
+	/* Succeeded: the name is the word. */
+	return 1;
+}
+
+/* Tells whether a name of length bytes starts with the lower case prefix (ASCII, without regard to case). */
+static int
+loader_header_starts(
+	const unsigned char *name,
+	size_t length,
+	const char *prefix)
+{
+	size_t at;
+
+	/* Each character of the prefix against the name's. */
+	for (at = 0;
+	     prefix[at] != '\0';
+	     at++) {
+		if (at >= length)
+			return 0;
+		if (loader_ascii_lower(name[at]) != prefix[at])
+			return 0;
+	}
+
+	/* Succeeded: the name starts with the prefix. */
+	return 1;
+}
+
+/*
+ * Finds where the header field that starts at `at` ends: after its LF,
+ * and after the lines that follow it when they start with a space or a tab
+ * (a folded field).  *name_length is the length of the name before the
+ * first ':' (0 for a field without one).
+ */
+static size_t
+loader_header_next(
+	const unsigned char *data,
+	size_t length,
+	size_t at,
+	size_t *name_length)
+{
+	size_t end;
+
+	/* The name ends at the first ':' of the field's first line, which ends at its LF. */
+	*name_length = 0;
+	end = at;
+	while (end < length && data[end] != '\n') {
+		if (data[end] == ':' && *name_length == 0)
+			*name_length = end - at;
+		end++;
+	}
+	if (end < length)
+		end++;
+
+	/* A line that starts with a space or a tab goes on with the field. */
+	while (end < length && (data[end] == ' ' || data[end] == '\t')) {
+		while (end < length && data[end] != '\n')
+			end++;
+		if (end < length)
+			end++;
+	}
+
+	/* Succeeded: the field is [at, end). */
+	return end;
+}
+
+/* Tells whether a header name is one of the names, or starts with one of the prefixes (all lower case). */
+static int
+loader_header_named(
+	const unsigned char *name,
+	size_t length,
+	const char *const *names,
+	size_t count,
+	const char *const *prefixes,
+	size_t prefix_count)
+{
+	size_t index;
+	int same;
+
+	/* A name that is listed. */
+	for (index = 0;
+	     index < count;
+	     index++) {
+		same = loader_header_is(name, length, names[index]);
+		if (same)
+			return 1;
+	}
+
+	/* A name that starts like a listed prefix. */
+	for (index = 0;
+	     index < prefix_count;
+	     index++) {
+		same = loader_header_starts(name, length, prefixes[index]);
+		if (same)
+			return 1;
+	}
+
+	/* Succeeded: the name is not listed. */
+	return 0;
+}
+
+/* The header fields a cache does not keep: those of one connection or one exchange, cookies and security state of the origin. */
+static const char *const loader_unstored[] = {
+	"connection",
+	"proxy-connection",
+	"keep-alive",
+	"te",
+	"trailer",
+	"transfer-encoding",
+	"upgrade",
+	"www-authenticate",
+	"proxy-authenticate",
+	"proxy-authentication-info",
+	"set-cookie",
+	"set-cookie2",
+	"clear-site-data",
+	"strict-transport-security"
+};
+
+/* The header fields a 304 does not replace in the kept response. */
+static const char *const loader_not_updated[] = {
+	"content-location",
+	"content-md5",
+	"etag",
+	"content-encoding",
+	"content-range",
+	"content-type",
+	"content-length",
+	"x-frame-options",
+	"x-xss-protection"
+};
+
+/* The prefixes of the header fields a 304 does not replace. */
+static const char *const loader_not_updated_prefixes[] = {
+	"x-content-",
+	"x-webkit-"
+};
+
+/* Tells whether a field of a 304 replaces the kept response's field of its name: it has a name that neither table excludes. */
+static int
+loader_header_updates(
+	const unsigned char *name,
+	size_t length)
+{
+	int listed;
+
+	/* A field without a name replaces nothing. */
+	if (length == 0)
+		return 0;
+
+	/* A field a cache does not keep. */
+	listed = loader_header_named(name, length, loader_unstored, sizeof(loader_unstored) / sizeof(loader_unstored[0]), NULL, 0);
+	if (listed)
+		return 0;
+
+	/* A field a 304 does not replace. */
+	listed = loader_header_named(name, length, loader_not_updated, sizeof(loader_not_updated) / sizeof(loader_not_updated[0]), loader_not_updated_prefixes, sizeof(loader_not_updated_prefixes) / sizeof(loader_not_updated_prefixes[0]));
+	if (listed)
+		return 0;
+
+	/* Succeeded: the field updates. */
+	return 1;
+}
+
+/* Tells whether two header names are the same, without regard to the case of ASCII letters. */
+static int
+loader_header_same(
+	const unsigned char *left,
+	size_t left_length,
+	const unsigned char *right,
+	size_t right_length)
+{
+	size_t at;
+
+	/* Names of different lengths differ. */
+	if (left_length != right_length)
+		return 0;
+
+	/* Each character. */
+	for (at = 0;
+	     at < left_length;
+	     at++) {
+		if (loader_ascii_lower(left[at]) != loader_ascii_lower(right[at]))
+			return 0;
+	}
+
+	/* Succeeded: the names are the same. */
+	return 1;
+}
+
+/*
+ * Copies the header lines of a response that a cache keeps into kept
+ * (appending): every field but the ones named in loader_unstored, and a
+ * line without a name.  Returns 0 or ENOMEM.
+ */
+static int
+loader_headers_keep(
+	const struct wb_buffer *headers,
+	struct wb_buffer *kept)
+{
+	size_t at;
+	size_t end;
+	size_t name_length;
+	int unstored;
+	int error;
+
+	/* Each field in turn. */
+	at = 0;
+	while (at < headers->length) {
+		end = loader_header_next(headers->data, headers->length, at, &name_length);
+
+		/* A field that has a name and is not one a cache leaves out is copied. */
+		unstored = 1;
+		if (name_length != 0) {
+			unstored = loader_header_named(headers->data + at, name_length, loader_unstored, sizeof(loader_unstored) / sizeof(loader_unstored[0]), NULL, 0);
+		}
+		if (!unstored) {
+			error = wb_buffer_append(kept, headers->data + at, end - at);
+			if (error != 0)
+				return error;
+		}
+		at = end;
+	}
+
+	/* Succeeded: kept has the fields. */
+	return 0;
+}
+
+/*
+ * Makes the header lines of a kept response after a 304: the kept fields
+ * the 304 does not replace, then the 304's fields that update (all values
+ * of a name replace all the kept ones).  *cache_control is set to 1 when
+ * the 304 gave a Cache-Control field.  Returns 0 or ENOMEM.
+ */
+static int
+loader_headers_merge(
+	const struct wb_buffer *stored,
+	const struct wb_buffer *fresh,
+	struct wb_buffer *merged,
+	int *cache_control)
+{
+	size_t at;
+	size_t end;
+	size_t name_length;
+	size_t fresh_at;
+	size_t fresh_end;
+	size_t fresh_name_length;
+	int replaced;
+	int updates;
+	int same;
+	int error;
+
+	/* Each kept field stays unless a field of the 304 replaces it. */
+	at = 0;
+	while (at < stored->length) {
+		end = loader_header_next(stored->data, stored->length, at, &name_length);
+
+		/* Looked for among the 304's fields that update. */
+		replaced = 0;
+		fresh_at = 0;
+		while (!replaced && name_length != 0 && fresh_at < fresh->length) {
+			fresh_end = loader_header_next(fresh->data, fresh->length, fresh_at, &fresh_name_length);
+			updates = loader_header_updates(fresh->data + fresh_at, fresh_name_length);
+			if (updates) {
+				same = loader_header_same(stored->data + at, name_length, fresh->data + fresh_at, fresh_name_length);
+				if (same)
+					replaced = 1;
+			}
+			fresh_at = fresh_end;
+		}
+
+		/* A field nothing replaces. */
+		if (!replaced) {
+			error = wb_buffer_append(merged, stored->data + at, end - at);
+			if (error != 0)
+				return error;
+		}
+		at = end;
+	}
+
+	/* The 304's fields that update follow. */
+	at = 0;
+	while (at < fresh->length) {
+		end = loader_header_next(fresh->data, fresh->length, at, &name_length);
+		updates = loader_header_updates(fresh->data + at, name_length);
+		if (updates) {
+			error = wb_buffer_append(merged, fresh->data + at, end - at);
+			if (error != 0)
+				return error;
+			same = loader_header_is(fresh->data + at, name_length, "cache-control");
+			if (same)
+				*cache_control = 1;
+		}
+		at = end;
+	}
+
+	/* Succeeded: merged has the fields. */
+	return 0;
 }
 
 /* Does a client's dispatch (net_loader_client_dispatch_until), each callback between the units begin and end make, when given. */
