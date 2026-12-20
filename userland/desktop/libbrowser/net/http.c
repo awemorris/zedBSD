@@ -49,6 +49,13 @@
 /* The largest response a fetch reads, in bytes. */
 #define NET_HTTP_MAX_RESPONSE	((size_t)256U * 1024U * 1024U)
 
+/*
+ * The largest header section of a response, in bytes: the status line, the
+ * header lines and the empty line after them.  Other browsers' clients
+ * refuse the same (256 KiB, as the field section of an HTTP/2 response).
+ */
+#define NET_HTTP_MAX_HEADERS	((size_t)256U * 1024U)
+
 /* The language lines of every request: Japanese, then English. */
 #define NET_HTTP_LANGUAGE	"Accept-Language: ja,en-US;q=0.9,en;q=0.8\r\n"
 
@@ -541,7 +548,9 @@ net_http_framing_init(
  * length or the chunks, Connection), then the body, and sets done when the
  * response is complete.  A response whose body ends with the connection
  * is never done here (the end of the connection completes it), and its
- * connection is not kept.
+ * connection is not kept.  Headers that grow past NET_HTTP_MAX_HEADERS
+ * without their end are done too, with the connection not kept: the parse
+ * refuses them.
  */
 void
 net_http_framing_update(
@@ -566,6 +575,8 @@ net_http_framing_update(
 		end = NULL;
 		if (length >= 4U)
 			end = (const unsigned char *)wb_memmem(raw, length, "\r\n\r\n", 4U);
+		if (end == NULL && length > NET_HTTP_MAX_HEADERS)
+			framing->done = 1;
 		if (end == NULL)
 			return;
 		header_end = (size_t)(end - raw);
@@ -1038,7 +1049,8 @@ http_is_web(
 /*
  * Parses a whole response: the status line, the headers (cookies kept in
  * the jar, NULL for none; a redirect's Location into location), and the
- * body (cut by its length or decoded from chunks).
+ * body (cut by its length or decoded from chunks).  A header section larger
+ * than NET_HTTP_MAX_HEADERS is EMSGSIZE.
  */
 int
 net_http_parse_response(
@@ -1082,6 +1094,10 @@ net_http_parse_response(
 		newline = memchr(line, '\n', (size_t)(end - line));
 		if (newline == NULL)
 			newline = end;
+		if ((size_t)(newline - text) + 1U > NET_HTTP_MAX_HEADERS) {
+			error = EMSGSIZE;
+			break;
+		}
 		line_length = (size_t)(newline - line);
 		if (line_length > 0 && line[line_length - 1U] == '\r')
 			line_length--;
@@ -1095,7 +1111,7 @@ net_http_parse_response(
 		line = newline + 1;
 	}
 
-	/* A buffer that could not grow, or a cookie that could not be kept. */
+	/* A buffer that could not grow, a cookie that could not be kept, or headers too large. */
 	if (error != 0)
 		return error;
 
