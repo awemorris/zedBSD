@@ -1987,6 +1987,7 @@ prelude_focused(
 {
 	struct bind_window *window;
 	struct dom_element *element;
+	struct dom_node *node;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -2004,7 +2005,8 @@ prelude_focused(
 	element = window->host.focused(window->host.context, window->document);
 	if (element == NULL)
 		return 0;
-	status = bind_wrap(window, &element->node, result);
+	node = dom_retarget(&element->node, &window->document->node);
+	status = bind_wrap(window, node, result);
 	if (status != 0)
 		return status;
 

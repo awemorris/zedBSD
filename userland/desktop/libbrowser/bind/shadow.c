@@ -19,6 +19,7 @@ static int shadow_this(struct vm_realm *realm, vm_value this_value, struct dom_s
 static int shadow_mode_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int shadow_host_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int shadow_false_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int shadow_active_element_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int shadow_slot_assignment_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* The attributes of ShadowRoot (the fragment's ParentNode ones are inherited). */
@@ -31,6 +32,7 @@ static const struct bind_attribute shadow_attributes[] = {
 	{ "slotAssignment", shadow_slot_assignment_get, NULL },
 	{ "innerHTML", bind_inner_html_get, bind_inner_html_set },
 	{ "styleSheets", bind_cssom_shadow_sheets, NULL },
+	{ "activeElement", shadow_active_element_get, NULL },
 	{ NULL, NULL, NULL }
 };
 
@@ -83,6 +85,46 @@ shadow_mode_get(
 		return ENOMEM;
 	*result = vm_value_cell(text);
 	return 0;
+}
+
+/*
+ * Reports the element of the tree that has the focus, or the host of the shadow tree inside it that has it, or null
+ * (activeElement): the focused element retargeted against the root, when the root is the root of what that gives.
+ */
+static int
+shadow_active_element_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_shadow_root *root;
+	struct bind_window *window;
+	struct dom_element *element;
+	struct dom_node *node;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	status = shadow_this(realm, this_value, &root);
+	if (status != 0)
+		return status;
+
+	/* The focused element of the root's document, when the page keeps the focus of this window. */
+	*result = VM_VALUE_NULL;
+	window = bind_window_of(realm);
+	if (window->host.focused == NULL || root->node.document == NULL)
+		return 0;
+	element = window->host.focused(window->host.context, root->node.document);
+	if (element == NULL)
+		return 0;
+
+	/* Seen from the root: only one in its tree. */
+	node = dom_retarget(&element->node, &root->node);
+	if (dom_tree_root(node) != &root->node)
+		return 0;
+	return bind_wrap(window, node, result);
 }
 
 /* Reports "named" (slotAssignment). */

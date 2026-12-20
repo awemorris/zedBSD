@@ -646,8 +646,9 @@ struct bind_host {
 	/*
 	 * The focus of the window's document, which the page keeps (both may be NULL: the window's scripts keep it
 	 * themselves).  focused gives a document's active element (the element that has the focus, or the iframe of the
-	 * document the focus is in), or NULL (the body stands for it); focus does what an
-	 * element's focus() asks (how: BIND_FOCUS_SCRIPT, _SHOWN or _HIDDEN, whether the ring shows) or its blur()
+	 * document the focus is in), or NULL (the body stands for it).  The element is not retargeted: one in a shadow
+	 * tree is given as it is, and the binding retargets it against the document or shadow root asked about.  focus
+	 * does what an element's focus() asks (how: BIND_FOCUS_SCRIPT, _SHOWN or _HIDDEN, whether the ring shows) or its blur()
 	 * (BIND_FOCUS_BLUR: the focus leaves the element if it has it), or moves it into a dialog or a popover that was
 	 * just shown (BIND_FOCUS_DIALOG, _POPOVER: to the element of it that takes it, which settles the document's
 	 * autofocus).  Nothing happens for an element that cannot be focused; the events run before focus returns.
