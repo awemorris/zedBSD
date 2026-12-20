@@ -80,6 +80,7 @@ sslc_hs12_server_hello(
 	struct sslc_hs_actions *actions)
 {
 	int differs;
+	int error;
 
 	UNUSED_PARAMETER(actions);
 
@@ -111,6 +112,13 @@ sslc_hs12_server_hello(
 	if ((hello->seen & SSLC_SEEN_SERVER_NAME) != 0U && hs->config->server_name == NULL) {
 		hs->alert = SSLC_ALERT_UNSUPPORTED_EXTENSION;
 		return EPROTO;
+	}
+
+	/* The ALPN answer: the one protocol the server selected, from the offered list. */
+	if ((hello->seen & SSLC_SEEN_ALPN) != 0U) {
+		error = sslc_hs_take_alpn(hs, hello->alpn, hello->alpn_size);
+		if (error != 0)
+			return error;
 	}
 
 	/*

@@ -82,6 +82,9 @@ static int sslc_msg_fail(unsigned *alert, unsigned description, int error);
 /* Reads one extension (its type and its data as a reader) from an extensions block. */
 static int sslc_msg_next_extension(struct sslc_reader *block, uint32_t *type, struct sslc_reader *data);
 
+/* Takes in the data of a server's ALPN extension: a list of exactly one name. */
+static int sslc_msg_parse_alpn(struct sslc_reader *data, const uint8_t **name, size_t *size, unsigned *alert);
+
 /* Checks the syntax of an extensions block whose extensions are not used. */
 static int sslc_msg_skip_extensions(const struct sslc_reader *block, unsigned *alert);
 
@@ -266,8 +269,8 @@ sslc_msg_parse_server_hello(
 
 /*
  * Parses an EncryptedExtensions body (4.3.1): an extensions block, each
- * well formed, no type twice; allowed: server_name (empty) and
- * supported_groups (a list, ignored, 4.2.7); another extension the client
+ * well formed, no type twice; allowed: server_name (empty),
+ * supported_groups (a list, ignored, 4.2.7) and ALPN (one name); another extension the client
  * sends in its ClientHello is illegal_parameter (4.2: recognized, not
  * specified for this message), any other unsupported_extension.
  */
@@ -275,7 +278,7 @@ int
 sslc_msg_parse_encrypted_extensions(
 	const uint8_t *body,
 	size_t size,
-	int *server_name_ack,
+	struct sslc_encrypted_extensions *extensions,
 	unsigned *alert)
 {
 	struct sslc_reader reader;
@@ -286,13 +289,17 @@ sslc_msg_parse_encrypted_extensions(
 	size_t left;
 	int seen_name;
 	int seen_groups;
+	int seen_alpn;
 	int error;
 
 	/* Starts with nothing found and no alert. */
-	*server_name_ack = 0;
+	extensions->server_name_ack = 0;
+	extensions->alpn = NULL;
+	extensions->alpn_size = 0;
 	*alert = 0;
 	seen_name = 0;
 	seen_groups = 0;
+	seen_alpn = 0;
 
 	/* The extensions block is the whole body. */
 	sslc_reader_init(&reader, body, size);
@@ -311,8 +318,20 @@ sslc_msg_parse_encrypted_extensions(
 			return sslc_msg_fail(alert, SSLC_ALERT_DECODE_ERROR, EINVAL);
 
 		/* An extension that has no place here (one the client offered) or that the client did not offer. */
-		if (type != SSLC_EXT_SERVER_NAME && type != SSLC_EXT_SUPPORTED_GROUPS)
+		if (type != SSLC_EXT_SERVER_NAME && type != SSLC_EXT_SUPPORTED_GROUPS && type != SSLC_EXT_ALPN)
 			return sslc_msg_fail(alert, sslc_msg_misplaced_alert(type), EPROTO);
+
+		/* The ALPN answer: the one protocol the server selected. */
+		if (type == SSLC_EXT_ALPN) {
+			if (seen_alpn)
+				return sslc_msg_fail(alert, SSLC_ALERT_DECODE_ERROR, EINVAL);
+			seen_alpn = 1;
+			error = sslc_msg_parse_alpn(&data, &extensions->alpn, &extensions->alpn_size, alert);
+			if (error != 0)
+				return error;
+			left = sslc_reader_left(&block);
+			continue;
+		}
 
 		/* The server_name acknowledgement carries no data. */
 		if (type == SSLC_EXT_SERVER_NAME) {
@@ -322,7 +341,7 @@ sslc_msg_parse_encrypted_extensions(
 			error = sslc_reader_finish(&data);
 			if (error != 0)
 				return sslc_msg_fail(alert, SSLC_ALERT_DECODE_ERROR, EINVAL);
-			*server_name_ack = 1;
+			extensions->server_name_ack = 1;
 			left = sslc_reader_left(&block);
 			continue;
 		}
@@ -863,6 +882,74 @@ sslc_msg_next_extension(
 }
 
 /*
+ * Tells whether list is an ALPN offer (see the header).
+ */
+int
+sslc_msg_alpn_valid(
+	const uint8_t *list,
+	size_t size)
+{
+	size_t index;
+	size_t length;
+
+	/* The empty offer sends no extension. */
+	if (size == 0U)
+		return 1;
+
+	/* An offer needs bytes, and no more than the handshake keeps. */
+	if (list == NULL || size > SSLC_ALPN_LIST_MAX)
+		return 0;
+
+	/* Each name: a length of at least 1 that fits what is left. */
+	index = 0;
+	while (index < size) {
+		length = list[index];
+		if (length == 0U || length > size - index - 1U)
+			return 0;
+		index += length + 1U;
+	}
+
+	/* The names end exactly at the end of the list. */
+	return 1;
+}
+
+/*
+ * Takes in the data of a server's ALPN extension (RFC 7301 3.1): a
+ * ProtocolNameList<2..2^16-1> of exactly one ProtocolName<1..255>, nothing
+ * after.  Gives the name as a view.  Any other form is decode_error.
+ */
+static int
+sslc_msg_parse_alpn(
+	struct sslc_reader *data,
+	const uint8_t **name,
+	size_t *size,
+	unsigned *alert)
+{
+	struct sslc_reader list;
+	struct sslc_reader entry;
+	int error;
+
+	/* The list: its length byte and a name of at least one byte. */
+	error = sslc_reader_vector(data, 2, 2, SSLC_ALPN_NAME_MAX + 1U, &list);
+	if (error != 0)
+		return sslc_msg_fail(alert, SSLC_ALERT_DECODE_ERROR, EINVAL);
+	error = sslc_reader_finish(data);
+	if (error != 0)
+		return sslc_msg_fail(alert, SSLC_ALERT_DECODE_ERROR, EINVAL);
+
+	/* The list holds the one name and no more. */
+	error = sslc_reader_vector(&list, 1, 1, SSLC_ALPN_NAME_MAX, &entry);
+	if (error != 0)
+		return sslc_msg_fail(alert, SSLC_ALERT_DECODE_ERROR, EINVAL);
+	error = sslc_reader_finish(&list);
+	if (error != 0)
+		return sslc_msg_fail(alert, SSLC_ALERT_DECODE_ERROR, EINVAL);
+	*name = entry.data;
+	*size = entry.size;
+	return 0;
+}
+
+/*
  * Checks the syntax of an extensions block whose extensions are not used:
  * each is a type and data that fits.
  */
@@ -895,8 +982,9 @@ sslc_msg_skip_extensions(
  * Checks a ClientHello's fields for the inconsistencies its writer
  * refuses: a version outside the two spoken, no suite, group or scheme,
  * a list too long for its length field, a session id over 32 bytes, a
- * share or a cookie without TLS 1.3, an empty or oversize key, and a
- * server name that is empty or over CRYC_NAME_HOST_MAX.
+ * share or a cookie without TLS 1.3, an empty or oversize key, a
+ * server name that is empty or over CRYC_NAME_HOST_MAX, and an ALPN list
+ * that is not whole names.
  */
 static int
 sslc_msg_check_client_hello(
@@ -960,6 +1048,10 @@ sslc_msg_check_client_hello(
 			return EINVAL;
 	}
 
+	/* The ALPN offer: whole names of 1 to 255 bytes each, within the limit. */
+	if (!sslc_msg_alpn_valid(hello->alpn, hello->alpn_size))
+		return EINVAL;
+
 	/* The fields agree. */
 	return 0;
 }
@@ -1003,6 +1095,16 @@ sslc_msg_write_extensions(
 		sslc_writer_u16(writer, hello->groups[index]);
 	sslc_writer_end(writer);
 	sslc_writer_end(writer);
+
+	/* application_layer_protocol_negotiation: the names offered, in preference order. */
+	if (hello->alpn_size > 0U) {
+		sslc_writer_u16(writer, SSLC_EXT_ALPN);
+		sslc_writer_begin(writer, 2);
+		sslc_writer_begin(writer, 2);
+		sslc_writer_bytes(writer, hello->alpn, hello->alpn_size);
+		sslc_writer_end(writer);
+		sslc_writer_end(writer);
+	}
 
 	/* TLS 1.2: the point format list with uncompressed alone, and the extended master secret. */
 	if (offer12) {
@@ -1100,6 +1202,8 @@ sslc_msg_hello_extension(
 		bit = SSLC_SEEN_EC_POINT_FORMATS;
 	else if (type == SSLC_EXT_SERVER_NAME)
 		bit = SSLC_SEEN_SERVER_NAME;
+	else if (type == SSLC_EXT_ALPN)
+		bit = SSLC_SEEN_ALPN;
 
 	/* Any other extension has no place in this message (one the client offered) or was not asked for. */
 	if (bit == 0U)
@@ -1184,6 +1288,10 @@ sslc_msg_hello_extension(
 			return sslc_msg_fail(alert, SSLC_ALERT_ILLEGAL_PARAMETER, EPROTO);
 		return 0;
 	}
+
+	/* ALPN: the one protocol the server selected. */
+	if (type == SSLC_EXT_ALPN)
+		return sslc_msg_parse_alpn(data, &hello->alpn, &hello->alpn_size, alert);
 
 	/* extended_master_secret and server_name: the server's answer carries no data. */
 	error = sslc_reader_finish(data);

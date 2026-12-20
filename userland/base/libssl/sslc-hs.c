@@ -163,6 +163,8 @@ sslc_hs_start(
 	hs->hello.schemes = hs->schemes;
 	hs->hello.scheme_count = sizeof(sslc_hs_offered_schemes) / sizeof(sslc_hs_offered_schemes[0]);
 	hs->hello.server_name = config->server_name;
+	hs->hello.alpn = config->alpn;
+	hs->hello.alpn_size = config->alpn_size;
 
 	/* The client random, the first draw. */
 	error = sslc_hs_draw(config, hs->hello.random, SSLC_HS_RANDOM_SIZE);
@@ -715,6 +717,48 @@ sslc_hs_shared_secret(
 
 	/* Any other group was never offered. */
 	cryc_wipe(shared, SSLC_HS_SHARED_MAX);
+	hs->alert = SSLC_ALERT_ILLEGAL_PARAMETER;
+	return EPROTO;
+}
+
+/*
+ * Takes the protocol the server selected in ALPN: it must answer an offer,
+ * and name one of the protocols offered.
+ */
+int
+sslc_hs_take_alpn(
+	struct sslc_hs *hs,
+	const uint8_t *name,
+	size_t size)
+{
+	size_t index;
+	size_t length;
+
+	/* An answer to an offer the client did not make (RFC 8446 4.2). */
+	if (hs->config->alpn_size == 0U) {
+		hs->alert = SSLC_ALERT_UNSUPPORTED_EXTENSION;
+		return EPROTO;
+	}
+
+	/* The parser holds the name to 1 to 255 bytes. */
+	if (name == NULL || size < 1U || size > SSLC_ALPN_NAME_MAX) {
+		hs->alert = SSLC_ALERT_ILLEGAL_PARAMETER;
+		return EPROTO;
+	}
+
+	/* The name must be one the client offered (the list is whole names, checked when the ClientHello was written). */
+	index = 0;
+	while (index < hs->config->alpn_size) {
+		length = hs->config->alpn[index];
+		if (length == size && memcmp(hs->config->alpn + index + 1U, name, size) == 0) {
+			memcpy(hs->alpn_selected, name, size);
+			hs->alpn_selected_size = size;
+			return 0;
+		}
+		index += length + 1U;
+	}
+
+	/* A name outside the list (OpenSSL's alert for it). */
 	hs->alert = SSLC_ALERT_ILLEGAL_PARAMETER;
 	return EPROTO;
 }

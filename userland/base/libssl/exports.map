@@ -35,6 +35,9 @@
 		SSL_ctrl;
 		SSL_set1_host;
 		SSL_get0_param;
+		SSL_set_alpn_protos;
+		SSL_CTX_set_alpn_protos;
+		SSL_get0_alpn_selected;
 		SSL_connect;
 		SSL_accept;
 		SSL_read;
