@@ -163,7 +163,36 @@ struct regexp_string_set {
 	uint32_t string_first;
 	uint32_t string_count;
 	uint32_t max_length;
+	uint32_t back_first;
 	int has_empty;
+};
+
+/* How many properties of strings are cached for a pattern (the ones with a lower index than this). */
+#define REGEXP_STRING_CACHE_MAX 16U
+
+/*
+ * What a property of strings made once in a pattern is: its sorted ranges and strings
+ * (in the parser's cache tables), and, once a set of exactly those strings has been made a
+ * node of, that set's slice of the program's string table with its longest string and its
+ * place in the index by last code point, which another set of the same strings shares.
+ */
+struct regexp_string_cache {
+	int made;
+	uint32_t range_first;
+	uint32_t range_count;
+	uint32_t string_first;
+	uint32_t string_count;
+	int has_slice;
+	uint32_t slice_first;
+	uint32_t slice_count;
+	uint32_t max_length;
+	uint32_t back_first;
+};
+
+/* A string of a set by its last code point (sorted, for finding the strings that end with a code point). */
+struct regexp_back_key {
+	uint32_t key;
+	uint32_t index;
 };
 
 /*
@@ -247,6 +276,8 @@ struct js_regexp_program {
 	struct regexp_string *strings;
 	size_t string_count;
 	uint32_t *string_points;
+	uint32_t *string_back;
+	size_t string_back_count;
 	size_t candidate_max;
 };
 
@@ -277,6 +308,10 @@ struct regexp_parser {
 	struct wb_vector string_sets;
 	struct wb_vector strings;
 	struct wb_vector string_points;
+	struct wb_vector string_back;
+	struct wb_vector cache_ranges;
+	struct wb_vector cache_strings;
+	struct regexp_string_cache string_cache[REGEXP_STRING_CACHE_MAX];
 	struct wb_units name_units;
 	const char *message;
 };
@@ -569,6 +604,9 @@ js_regexp_compile(
 	wb_vector_init(&parser.string_sets, sizeof(struct regexp_string_set));
 	wb_vector_init(&parser.strings, sizeof(struct regexp_string));
 	wb_vector_init(&parser.string_points, sizeof(uint32_t));
+	wb_vector_init(&parser.string_back, sizeof(uint32_t));
+	wb_vector_init(&parser.cache_ranges, sizeof(struct regexp_range));
+	wb_vector_init(&parser.cache_strings, sizeof(struct regexp_string));
 	wb_units_init(&parser.name_units);
 	regexp_prescan(&parser);
 
@@ -607,6 +645,9 @@ js_regexp_compile(
 		wb_vector_release(&parser.string_sets);
 		wb_vector_release(&parser.strings);
 		wb_vector_release(&parser.string_points);
+		wb_vector_release(&parser.string_back);
+		wb_vector_release(&parser.cache_ranges);
+		wb_vector_release(&parser.cache_strings);
 		wb_units_release(&parser.name_units);
 		return error;
 	}
@@ -629,6 +670,10 @@ js_regexp_compile(
 	made->strings = parser.strings.items;
 	made->string_count = parser.strings.count;
 	made->string_points = parser.string_points.items;
+	made->string_back = parser.string_back.items;
+	made->string_back_count = parser.string_back.count;
+	wb_vector_release(&parser.cache_ranges);
+	wb_vector_release(&parser.cache_strings);
 	wb_vector_release(&parser.nodes);
 
 	/* A string set matches in at most one way for each length of its strings, with its one-character members and the empty string. */
@@ -669,6 +714,7 @@ js_regexp_free(
 	free(program->string_sets);
 	free(program->strings);
 	free(program->string_points);
+	free(program->string_back);
 	free(program);
 }
 
@@ -3236,6 +3282,120 @@ regexp_charset_range(
 	return 0;
 }
 
+/* Keeps the ranges and strings of a property of strings that a set holds (the cache is not marked made when it cannot be kept whole). */
+static void
+regexp_charset_cache(
+	struct regexp_parser *parser,
+	struct regexp_string_cache *cache,
+	const struct regexp_charset *set)
+{
+	size_t ranges_before;
+	size_t strings_before;
+	size_t index;
+	const struct regexp_range *ranges;
+	const struct regexp_string *strings;
+
+	/* Pushed at the tables' ends; a failure takes what was pushed back. */
+	ranges_before = parser->cache_ranges.count;
+	strings_before = parser->cache_strings.count;
+	ranges = set->ranges.items;
+	for (index = 0; index < set->ranges.count; index++) {
+		if (wb_vector_push(&parser->cache_ranges, &ranges[index]) != 0) {
+			parser->cache_ranges.count = ranges_before;
+			return;
+		}
+	}
+
+	strings = set->strings.items;
+	for (index = 0; index < set->strings.count; index++) {
+		if (wb_vector_push(&parser->cache_strings, &strings[index]) != 0) {
+			parser->cache_ranges.count = ranges_before;
+			parser->cache_strings.count = strings_before;
+			return;
+		}
+	}
+
+	/* The cache. */
+	memset(cache, 0, sizeof(*cache));
+	cache->range_first = (uint32_t)ranges_before;
+	cache->range_count = (uint32_t)set->ranges.count;
+	cache->string_first = (uint32_t)strings_before;
+	cache->string_count = (uint32_t)set->strings.count;
+	cache->made = 1;
+}
+
+/* Compares two keys of the index by last code point (qsort), by the code point and then the string's index. */
+static int
+regexp_compare_back_keys(
+	const void *left,
+	const void *right)
+{
+	const struct regexp_back_key *a;
+	const struct regexp_back_key *b;
+
+	/* By the last code point. */
+	a = left;
+	b = right;
+	if (a->key != b->key)
+		return a->key < b->key ? -1 : 1;
+
+	/* Then by the index. */
+	if (a->index != b->index)
+		return a->index < b->index ? -1 : 1;
+	return 0;
+}
+
+/*
+ * Adds to the index by last code point the strings of a slice of the string table: the
+ * indexes (in the slice) of its strings, sorted by their last code point, which a match
+ * backwards finds its strings by.  *first is where they begin in the index.
+ */
+static int
+regexp_strings_back_index(
+	struct regexp_parser *parser,
+	uint32_t slice_first,
+	uint32_t slice_count,
+	uint32_t *first)
+{
+	struct regexp_back_key *keys;
+	const struct regexp_string *strings;
+	const uint32_t *points;
+	uint32_t index;
+	int error;
+
+	/* Nothing to index in an empty slice. */
+	*first = (uint32_t)parser->string_back.count;
+	if (slice_count == 0)
+		return 0;
+
+	/* Each string by its last code point. */
+	keys = malloc((size_t)slice_count * sizeof(*keys));
+	if (keys == NULL)
+		return ENOMEM;
+	strings = (const struct regexp_string *)parser->strings.items + slice_first;
+	points = parser->string_points.items;
+	for (index = 0; index < slice_count; index++) {
+		keys[index].key = points[strings[index].offset + strings[index].length - 1U];
+		keys[index].index = index;
+	}
+
+	qsort(keys, slice_count, sizeof(*keys), regexp_compare_back_keys);
+
+	/* The sorted indexes join the index. */
+	for (index = 0; index < slice_count; index++) {
+		error = wb_vector_push(&parser->string_back, &keys[index].index);
+		if (error != 0) {
+			parser->string_back.count = *first;
+			free(keys);
+			return error;
+		}
+	}
+
+	/* Succeeded: the strings are indexed. */
+	free(keys);
+	return 0;
+}
+
 /*
  * Makes the set of a property of strings (an index of js_string_properties) under v: its
  * one-code-point members as ranges and its other strings (with their code points canonical
@@ -3250,6 +3410,9 @@ regexp_charset_strings_leaf(
 	const struct js_string_property *property;
 	const struct js_property_range *range;
 	struct wb_vector *points;
+	struct regexp_string_cache *cache;
+	const struct regexp_range *ranges;
+	const struct regexp_string *strings;
 	uint32_t code_point;
 	uint32_t start;
 	uint32_t end;
@@ -3260,7 +3423,30 @@ regexp_charset_strings_leaf(
 
 	/* The members of one code point. */
 	property = &js_string_properties[index];
+	cache = index < REGEXP_STRING_CACHE_MAX ? &parser->string_cache[index] : NULL;
 	wb_vector_clear(&set->ranges);
+	wb_vector_clear(&set->strings);
+
+	/* Made before in the pattern: its sorted ranges and strings again. */
+	if (cache != NULL && cache->made) {
+		ranges = parser->cache_ranges.items;
+		for (item = 0; item < cache->range_count; item++) {
+			error = wb_vector_push(&set->ranges, &ranges[cache->range_first + item]);
+			if (error != 0)
+				return error;
+		}
+
+		strings = parser->cache_strings.items;
+		for (item = 0; item < cache->string_count; item++) {
+			error = wb_vector_push(&set->strings, &strings[cache->string_first + item]);
+			if (error != 0)
+				return error;
+		}
+
+		set->may_contain_strings = 1;
+		return 0;
+	}
+
 	for (item = 0; item < property->range_count; item++) {
 		range = &js_property_ranges[property->range_first + item];
 		error = regexp_charset_add(set, range->first, range->last);
@@ -3271,7 +3457,6 @@ regexp_charset_strings_leaf(
 	/* The strings' code points join the parser's pool, and the strings the set. */
 	fold = (parser->flags & JS_REGEXP_IGNORE_CASE) != 0;
 	points = &parser->string_points;
-	wb_vector_clear(&set->strings);
 	for (number = 0; number < property->string_count; number++) {
 		start = (uint32_t)points->count;
 		end = js_property_string_offsets[property->string_first + number + 1U];
@@ -3299,6 +3484,10 @@ regexp_charset_strings_leaf(
 		if (error != 0)
 			return error;
 	}
+
+	/* Kept for the next time the pattern has the property (the points it refers to only grow); a failure to keep it only means making it again. */
+	if (cache != NULL)
+		regexp_charset_cache(parser, cache, set);
 
 	/* Succeeded: the set, which the syntax says could hold strings. */
 	set->may_contain_strings = 1;
@@ -3422,7 +3611,9 @@ regexp_charset_node(
 	int32_t *result)
 {
 	struct regexp_string_set made;
+	struct regexp_string_cache *cache;
 	const struct regexp_string *strings;
+	const struct regexp_string *cached;
 	uint32_t class_index;
 	size_t index;
 	int32_t node;
@@ -3443,23 +3634,55 @@ regexp_charset_node(
 		return 0;
 	}
 
-	/* The strings join the table (the empty one, which sorts first, is a flag). */
+	/* The strings join the table (the empty one, which sorts first, is a flag), unless a set of these very strings has been made. */
 	memset(&made, 0, sizeof(made));
 	made.class_index = class_index;
 	made.string_first = (uint32_t)parser->strings.count;
 	strings = set->strings.items;
-	for (index = 0; index < set->strings.count; index++) {
-		if (strings[index].length == 0) {
-			made.has_empty = 1;
-			continue;
+	cache = NULL;
+	for (index = 0; index < REGEXP_STRING_CACHE_MAX; index++) {
+		cache = &parser->string_cache[index];
+		if (cache->made && cache->string_count == set->strings.count) {
+			cached = (const struct regexp_string *)parser->cache_strings.items + cache->string_first;
+			if (memcmp(cached, strings, set->strings.count * sizeof(*strings)) == 0)
+				break;
 		}
 
-		error = wb_vector_push(&parser->strings, &strings[index]);
+		cache = NULL;
+	}
+
+	if (cache != NULL && cache->has_slice) {
+		made.has_empty = strings[0].length == 0;
+		made.string_first = cache->slice_first;
+		made.string_count = cache->slice_count;
+		made.max_length = cache->max_length;
+		made.back_first = cache->back_first;
+	} else {
+		for (index = 0; index < set->strings.count; index++) {
+			if (strings[index].length == 0) {
+				made.has_empty = 1;
+				continue;
+			}
+
+			error = wb_vector_push(&parser->strings, &strings[index]);
+			if (error != 0)
+				return error;
+			made.string_count++;
+			if (strings[index].length > made.max_length)
+				made.max_length = strings[index].length;
+		}
+
+		/* A match backwards finds them by their last code points. */
+		error = regexp_strings_back_index(parser, made.string_first, made.string_count, &made.back_first);
 		if (error != 0)
 			return error;
-		made.string_count++;
-		if (strings[index].length > made.max_length)
-			made.max_length = strings[index].length;
+		if (cache != NULL) {
+			cache->has_slice = 1;
+			cache->slice_first = made.string_first;
+			cache->slice_count = made.string_count;
+			cache->max_length = made.max_length;
+			cache->back_first = made.back_first;
+		}
 	}
 
 	/* The string set, and its node. */
@@ -5248,6 +5471,25 @@ regexp_string_match(
 	return 1;
 }
 
+/* The code point a string of a set is found by: its first (by its position in the sorted strings), or, through the index by last code point, its last. */
+static uint32_t
+regexp_string_edge(
+	const struct js_regexp_program *program,
+	const struct regexp_string *strings,
+	const uint32_t *back,
+	size_t index)
+{
+	const struct regexp_string *string;
+
+	/* Forwards the first code point of the index'th string. */
+	if (back == NULL)
+		return program->string_points[strings[index].offset];
+
+	/* Backwards the last code point of the string the index'th entry names. */
+	string = &strings[back[index]];
+	return program->string_points[string->offset + string->length - 1U];
+}
+
 /*
  * Matches a set of strings: each string next to the position, the longest
  * first, then a character of the set's class, then the empty string.  The
@@ -5263,6 +5505,7 @@ regexp_step_strings(
 	const struct js_regexp_program *program;
 	const struct regexp_string_set *set;
 	const struct regexp_string *strings;
+	const uint32_t *back;
 	struct regexp_candidate *candidates;
 	struct regexp_candidate swap;
 	uint32_t code_point;
@@ -5309,36 +5552,44 @@ regexp_step_strings(
 		}
 	}
 
-	/* Forwards the strings that start with the character are those of one run (the strings are sorted); backwards each is tried. */
+	/*
+	 * The strings that start with the character (that end with it, backwards) are those of one
+	 * run: forwards the strings are sorted by their code points, backwards the index by last code
+	 * point is.
+	 */
 	low = 0;
 	high = set->string_count;
-	if (present && !backward) {
+	back = NULL;
+	if (backward && set->string_count != 0)
+		back = &program->string_back[set->back_first];
+	if (!present || set->string_count == 0) {
+		high = 0;
+	} else {
 		first = code_point;
 		if (fold)
 			first = regexp_canonicalize(code_point, 1);
 		while (low < high) {
 			middle = low + (high - low) / 2U;
-			if (program->string_points[strings[middle].offset] < first) {
+			if (regexp_string_edge(program, strings, back, middle) < first) {
 				low = middle + 1U;
 			} else {
 				high = middle;
 			}
 		}
 
-		/* The run ends after the strings that start with it. */
+		/* The run ends after the strings that start (end) with it. */
 		high = low;
-		while (high < set->string_count && program->string_points[strings[high].offset] == first)
+		while (high < set->string_count && regexp_string_edge(program, strings, back, high) == first)
 			high++;
-	} else if (!backward) {
-		high = 0;
 	}
 
 	/* Each string to try that is there. */
 	for (index = low; index < high; index++) {
-		found = regexp_string_match(matcher, &strings[index], backward, &units);
+		other = back != NULL ? back[index] : index;
+		found = regexp_string_match(matcher, &strings[other], backward, &units);
 		if (!found)
 			continue;
-		candidates[count].length = strings[index].length;
+		candidates[count].length = strings[other].length;
 		candidates[count].units = units;
 		count++;
 	}
