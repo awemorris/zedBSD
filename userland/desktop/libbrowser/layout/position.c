@@ -2099,7 +2099,7 @@ position_collect(
  * context: its integer z-index where one applies (a positioned box, or a
  * flex or grid item in the flow), else 0.  context tells whether the box
  * makes a stacking context of its own: an integer z-index that applies, or
- * an opacity under one.
+ * an opacity under one or a filter.
  */
 static int
 position_level(
@@ -2112,8 +2112,8 @@ position_level(
 		return box->style->z_index;
 	}
 
-	/* Else level 0, a context of its own when translucent. */
-	*context = box->style->opacity < 1.0f;
+	/* Else level 0, a context of its own when translucent or filtered. */
+	*context = box->style->opacity < 1.0f || box->style->filter_count != 0;
 	return 0;
 }
 
