@@ -5,11 +5,13 @@
   // ---- URLSearchParams and URL
   // The object URLs made by URL.createObjectURL: URL to the Blob or MediaSource it names (the media element's choice of a resource reads it).
   var objectUrls = new Map();
+  // The bytes and type of each Blob an object URL names, kept when the URL is made (a Blob never changes): the host's reader reads only these, so it runs no code of the page (it is called while a layout is under way).
+  var objectUrlBlobs = Object.create(null);
   // What the host asks of an object URL: the bytes of the Blob it names (its type when what is 'type'), or null (a MediaSource, a URL revoked or never made).
   native.setObjectUrlReader(function (url, what) {
-    var object = objectUrls.get(url);
-    if (!(g.Blob && object instanceof g.Blob)) return null;
-    return what === 'type' ? object._type : object._bytes;
+    var record = objectUrlBlobs[url];
+    if (record === undefined) return null;
+    return what === 'type' ? record[1] : record[0];
   });
   // A version 4 UUID in text, from the crypto's random bytes when there are some.
   function objectUuid() {
@@ -133,11 +135,13 @@
       }
       url = 'blob:' + g.location.origin + '/' + objectUuid();
       objectUrls.set(url, object);
+      if (g.Blob && object instanceof g.Blob && ArrayBuffer.isView(object._bytes)) objectUrlBlobs[url] = [object._bytes, String(object._type)];
       return url;
     }
     static revokeObjectURL(url) {
       if (arguments.length < 1) throw new TypeError("Failed to execute 'revokeObjectURL' on 'URL': 1 argument required, but only 0 present.");
       objectUrls.delete(String(url));
+      delete objectUrlBlobs[String(url)];
     }
     _setSearch(s) {
       var h = this._r[0], i = h.indexOf('#'), hash = i < 0 ? '' : h.slice(i), rest = i < 0 ? h : h.slice(0, i), q = rest.indexOf('?');
