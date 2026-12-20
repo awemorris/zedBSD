@@ -27,6 +27,7 @@ struct xml_parser {
 	struct xml_units doctype;
 	int doctype_seen;
 	int xhtml_nbsp;
+	unsigned flags;
 };
 
 static int xml_decode(struct wb_units *units, const unsigned char *bytes, size_t length);
@@ -67,6 +68,21 @@ xml_document_parse(
 	struct xml_document **document,
 	const unsigned char *bytes,
 	size_t length,
+	struct xml_error *error)
+{
+	/* Raw bytes need a declared encoding the decoder understands. */
+	return xml_document_parse_flags(document, bytes, length, 0U, error);
+}
+
+/*
+ * Parses like xml_document_parse with the behavior the flags select.
+ */
+int
+xml_document_parse_flags(
+	struct xml_document **document,
+	const unsigned char *bytes,
+	size_t length,
+	unsigned flags,
 	struct xml_error *error)
 {
 	struct xml_document *made;
@@ -116,6 +132,7 @@ xml_document_parse(
 	memset(&parser, 0, sizeof(parser));
 	parser.document = made;
 	parser.open = &made->node;
+	parser.flags = flags;
 	status = xml_parse_tree(&parser);
 	if (status != 0) {
 		error->offset = parser.offset;
@@ -1346,7 +1363,8 @@ xml_declaration(
 
 			/* Only this finite encoding profile can decode actual incoming bytes. */
 			matched = xml_ascii(value, "UTF-8", 1);
-			if (!matched)
+			/* Text decoded before parsing keeps any well-formed declared encoding name. */
+			if (!matched && (parser->flags & XML_PARSE_DECODED) == 0U)
 				return ENOTSUP;
 			parser->document->encoding = value;
 			stage = 2;

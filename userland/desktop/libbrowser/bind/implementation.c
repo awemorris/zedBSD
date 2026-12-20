@@ -12,8 +12,12 @@
  */
 
 #include "bind/internal.h"
+#include "html/html.h"
+#include "js/builtin.h"
+#include "xml/dom.h"
 
 #include <errno.h>
+#include <string.h>
 
 /* One collectible implementation retains its associated Document and realm prototypes. */
 struct implementation_state {
@@ -26,6 +30,8 @@ static void implementation_trace(struct vm_heap *heap, struct vm_cell *cell);
 static int implementation_document(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int implementation_html_document(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int implementation_doctype(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int implementation_parse(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int implementation_settle(struct dom_node *root, int connected, int depth);
 
 /* Implementation cells trace their associated graph until the last wrapper is dropped. */
 static const struct vm_cell_type implementation_type = {
@@ -661,5 +667,296 @@ cleanup:
 		return status;
 
 	/* Succeeded: the new detached DocumentType is available. */
+	return 0;
+}
+
+/* The URI of the namespace a failed XML parse names its error element in. */
+#define IMPLEMENTATION_PARSER_ERROR_URI "http://www.mozilla.org/newlayout/xml/parsererror.xml"
+
+/* Whether a script element has something to run when it joins a document: a src or a non-empty text. */
+static int
+implementation_script_has_source(
+	struct dom_element *script,
+	int *has)
+{
+	struct dom_node *child;
+	struct vm_string *name;
+	const struct dom_character_data *data;
+
+	/* A src attribute names the source. */
+	*has = 0;
+	name = vm_atom_from_ascii(script->node.document->heap, "src");
+	if (name == NULL)
+		return ENOMEM;
+	if (dom_element_find_attribute(script, DOM_NS_NONE, name) != NULL) {
+		*has = 1;
+		return 0;
+	}
+
+	/* Otherwise a text child with characters does. */
+	for (child = script->node.first_child; child != NULL; child = child->next) {
+		if (child->type != DOM_TEXT && child->type != DOM_CDATA_SECTION)
+			continue;
+		data = (const struct dom_character_data *)child;
+		if (data->data.length != 0) {
+			*has = 1;
+			return 0;
+		}
+	}
+
+	/* Succeeded: the script is empty. */
+	return 0;
+}
+
+/*
+ * Marks what a parse made for a document that has no browsing context: a
+ * script in the tree that has a source is already started, so it stays inert
+ * when it moves; every other element stops being parser-created, so a later
+ * insertion treats it as an ordinary one.  A template's contents and a shadow
+ * tree are walked too.
+ */
+static int
+implementation_settle(
+	struct dom_node *root,
+	int connected,
+	int depth)
+{
+	struct dom_element *element;
+	struct dom_node *node;
+	int script;
+	int has;
+	int status;
+
+	/* Stops at the parser's maximum nesting. */
+	if (depth > 512)
+		return 0;
+
+	/* Visits every node below the root in tree order. */
+	for (node = bind_following(root, root); node != NULL; node = bind_following(node, root)) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		element = (struct dom_element *)node;
+
+		/* A script with a source in the tree is already started; any other script is left for a later insertion. */
+		script = dom_element_is(node, DOM_NS_HTML, DOM_TAG_SCRIPT) || dom_element_is(node, DOM_NS_SVG, DOM_TAG_SCRIPT);
+		if (script && connected) {
+			status = implementation_script_has_source(element, &has);
+			if (status != 0)
+				return status;
+			if (has)
+				node->flags |= DOM_NODE_SCRIPT_STARTED;
+			else
+				node->flags &= (uint16_t)~DOM_NODE_PARSER_CREATED;
+		} else {
+			node->flags &= (uint16_t)~DOM_NODE_PARSER_CREATED;
+		}
+
+		/* A template's contents are never connected; a shadow tree is as connected as its host. */
+		if (element->content != NULL) {
+			status = implementation_settle(element->content, 0, depth + 1);
+			if (status != 0)
+				return status;
+		}
+		if (element->shadow_root != NULL) {
+			status = implementation_settle(element->shadow_root, connected, depth + 1);
+			if (status != 0)
+				return status;
+		}
+	}
+
+	/* Succeeded: every script and element is marked. */
+	return 0;
+}
+
+/*
+ * parseDocument(string, type, unsafe): the document a DOMParser makes, with
+ * no browsing context and no script run.  The unsafe form (what
+ * Document.parseHTMLUnsafe asks for) makes declarative shadow roots and has
+ * the URL about:blank.
+ */
+static int
+implementation_parse(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct implementation_state *state;
+	struct bind_window *window;
+	struct dom_document *owner;
+	struct dom_document *document;
+	struct html_parser *parser;
+	struct xml_document *model;
+	struct xml_error failure;
+	struct vm_string *text;
+	struct vm_string *type;
+	struct vm_string *href;
+	struct vm_cell *roots[4];
+	struct wb_units units;
+	struct wb_buffer utf8;
+	enum dom_document_content content;
+	vm_value wrapper;
+	unsigned index;
+	unsigned registered;
+	int xml;
+	int unsafe;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Roots the converted strings, the new document and the implementation's wrapper. */
+	roots[0] = NULL;
+	roots[1] = NULL;
+	roots[2] = NULL;
+	roots[3] = NULL;
+	registered = 0;
+	wb_units_init(&units);
+	wb_buffer_init(&utf8);
+	for (index = 0; index < 4U; index++) {
+		status = vm_heap_add_root(realm->heap, &roots[index]);
+		if (status != 0)
+			goto cleanup;
+		registered++;
+	}
+
+	/* The page's own document supplies the prototypes, through the implementation its script cannot replace. */
+	window = bind_window_of(realm);
+	owner = window->document;
+	status = bind_wrap(window, &owner->node, &wrapper);
+	if (status != 0)
+		goto cleanup;
+	status = bind_document_implementation(realm, wrapper, NULL, 0, &wrapper);
+	if (status != 0)
+		goto cleanup;
+	roots[3] = vm_value_as_cell(wrapper);
+	status = implementation_this(realm, wrapper, &state);
+	if (status != 0)
+		goto cleanup;
+
+	/* Converts the string and then the type, in the order of the arguments. */
+	status = bind_to_string(realm, js_argument(args, count, 0), &text);
+	if (status != 0)
+		goto cleanup;
+	roots[0] = &text->cell;
+	status = bind_to_string(realm, js_argument(args, count, 1), &type);
+	if (status != 0)
+		goto cleanup;
+	roots[1] = &type->cell;
+
+	/* Only the five supported types are accepted, spelled exactly. */
+	xml = 1;
+	if (vm_string_equal_ascii(type, "text/html")) {
+		xml = 0;
+		content = DOM_CONTENT_HTML;
+	} else if (vm_string_equal_ascii(type, "text/xml") || vm_string_equal_ascii(type, "application/xml")) {
+		content = DOM_CONTENT_XML;
+	} else if (vm_string_equal_ascii(type, "application/xhtml+xml")) {
+		content = DOM_CONTENT_XHTML;
+	} else if (vm_string_equal_ascii(type, "image/svg+xml")) {
+		content = DOM_CONTENT_SVG;
+	} else {
+		status = vm_throw_type_error(realm, "The provided value is not a valid enum value of type DOMParserSupportedType.");
+		goto cleanup;
+	}
+	unsafe = js_argument(args, count, 2) == VM_VALUE_TRUE;
+
+	/* The text as UTF-16 units, for either parser. */
+	status = vm_string_append_units(text, &units);
+	if (status != 0)
+		goto cleanup;
+
+	/* HTML: the whole-document parser with scripting off, and no script hook. */
+	document = NULL;
+	if (!xml) {
+		document = dom_document_create(owner->heap);
+		if (document == NULL) {
+			status = ENOMEM;
+			goto cleanup;
+		}
+		roots[2] = &document->node.cell;
+		status = html_parser_create(&parser, document, 0);
+		if (status != 0)
+			goto cleanup;
+		html_parser_set_shadow_roots(parser, unsafe);
+		status = html_parser_feed(parser, units.data, units.length);
+		if (status == 0)
+			status = html_parser_finish(parser);
+		html_parser_destroy(parser);
+		if (status != 0)
+			goto cleanup;
+	} else {
+		/* XML: the strict parser over the text as UTF-8, whose declared encoding name is not a promise about bytes. */
+		status = wb_units_to_utf8(units.data, units.length, &utf8);
+		if (status != 0)
+			goto cleanup;
+		model = NULL;
+		memset(&failure, 0, sizeof(failure));
+		status = xml_document_parse_flags(&model, utf8.data, utf8.length, XML_PARSE_DECODED, &failure);
+		if (status == 0) {
+			status = xml_document_project(owner->heap, model, content, &document);
+			xml_document_destroy(model);
+		} else if (status != ENOMEM) {
+			status = xml_document_error(owner->heap, &failure, IMPLEMENTATION_PARSER_ERROR_URI, content, &document);
+		}
+		if (status != 0)
+			goto cleanup;
+		roots[2] = &document->node.cell;
+	}
+
+	/* Prototypes and context follow the page's; the view stays NULL, so scripting is off and defaultView is null. */
+	document->binding_prototypes = state->prototypes;
+	document->context = owner->context;
+	document->resource_mime = type;
+
+	/* The URL is the page's, except for the unsafe form, which is about:blank. */
+	if (!unsafe) {
+		href = owner->resource_url;
+		if (href == NULL) {
+			status = bind_location_part(window, BIND_LOCATION_HREF, &wrapper);
+			if (status != 0)
+				goto cleanup;
+			status = bind_to_string(realm, wrapper, &href);
+			if (status != 0)
+				goto cleanup;
+		}
+		document->resource_url = href;
+	}
+
+	/* Scripts and elements are marked, and the document is published. */
+	status = implementation_settle(&document->node, 1, 0);
+	if (status != 0)
+		goto cleanup;
+	status = bind_wrap(window, &document->node, result);
+
+cleanup:
+	/* The published wrapper or DOM tree now owns each completed cell. */
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(realm->heap, &roots[registered]);
+	}
+	wb_units_release(&units);
+	wb_buffer_release(&utf8);
+	return status;
+}
+
+/* Adds the native that makes a DOMParser's document (parseDocument) to the object the prelude is given. */
+int
+bind_implementation_natives(
+	struct vm_realm *realm,
+	struct vm_object *natives)
+{
+	struct vm_function *function;
+	int status;
+
+	/* The native, made and put on the prelude's object. */
+	status = js_builtin_function(realm, "parseDocument", 3, implementation_parse, NULL, &function);
+	if (status != 0)
+		return status;
+	status = js_builtin_value(realm, natives, "parseDocument", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the prelude has the native. */
 	return 0;
 }
