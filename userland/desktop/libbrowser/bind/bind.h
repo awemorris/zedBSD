@@ -694,6 +694,8 @@ int bind_media_notify(struct bind_window *window, struct dom_element *element, i
  * call it from the page's thread only.
  */
 int bind_object_url_bytes(struct bind_window *window, const char *url, struct wb_buffer *out);
+/* Appends the type of the Blob an object URL names to *out, as bind_object_url_bytes does its bytes. */
+int bind_object_url_type(struct bind_window *window, const char *url, struct wb_buffer *out);
 /* Borrows active child cascade/viewport until its next DOM mutation; caller roots its Document. */
 int bind_window_child_styles(struct bind_window *window, struct css_engine **engine, int *width, int *height);
 struct dom_document *bind_window_child_document(struct bind_window *window);
