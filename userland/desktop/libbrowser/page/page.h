@@ -409,6 +409,8 @@ struct page {
 	char failure_reason[NET_TLS_REASON_MAX];
 	/* Defer nested ready-script drains while the outer insertion-order loop runs. */
 	int scripts_running;
+	/* How many external scripts are running (document.write is ignored in them once the parse has ended). */
+	int ignore_writes;
 	struct wb_vector fonts;
 	uint32_t fonts_generation;
 	/* The last number given to a document's web fonts. */
@@ -598,6 +600,9 @@ int page_script_classic(const struct dom_element *script);
 int page_integrity_matches(const char *metadata, const unsigned char *data, size_t length);
 int page_import_module(void *context, struct bind_window *window, const char *url, int json, vm_value *namespace_object);
 int page_deferred_run(struct page *page);
+/* Runs the parser-inserted async scripts that waited for the parse to end, and tells whether one has yet to run (script.c). */
+int page_scripts_run_ready(struct page *page);
+int page_scripts_pending(const struct page *page);
 int page_sheets_fire_links(struct page *page);
 /* What the sheet of a <link> of the page's document is, for the CSSOM (struct bind_host's link_sheet_state). */
 int page_sheets_link_state(void *context, struct dom_element *element, struct bind_link_state *state);
