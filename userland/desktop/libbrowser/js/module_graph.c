@@ -343,8 +343,9 @@ module_graph_link(
 	if (entry->link_state < 0 || entry->load_state < 0)
 		return module_graph_failure(graph, entry);
 	entry->link_state = 1;
-	status = 0;
-	for (index = 0; index < entry->dependency_count; index++) {
+	/* The module's function declarations exist from its link on (a cycle may call them before it runs). */
+	status = js_module_instantiate(entry->module);
+	for (index = 0; status == 0 && index < entry->dependency_count; index++) {
 		status = js_module_import_at(entry->module, index, &info);
 		if (status != 0)
 			break;

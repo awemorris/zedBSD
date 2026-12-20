@@ -45,7 +45,6 @@ struct js_module_export {
 	size_t length;
 	struct js_binding *binding;
 	uint32_t slot;
-	int lexical;
 };
 
 /* One static named import waiting for the host to link its indirect binding. */
@@ -145,6 +144,13 @@ struct js_module {
 	/* Whether the module reads import.meta, and the slot of its environment that holds the object. */
 	int has_meta;
 	uint32_t meta_slot;
+	/* The function declarations of the module's body, made when it is linked: each one's code (a constant of the body's code) and its slot. */
+	struct js_module_function {
+		uint32_t constant;
+		uint32_t slot;
+	} *functions;
+	size_t function_count;
+	int instantiated;
 	int env_rooted;
 	int function_rooted;
 	int evaluated;
@@ -188,6 +194,7 @@ static void compile_module_export_target(struct js_compiler *compiler, struct js
 static void compile_module_export_unique(struct js_compiler *compiler, struct js_module *module, const uint16_t *name, size_t length, struct js_node *node);
 static void compile_module_reexport(struct js_compiler *compiler, struct js_module *module, struct js_node *exported, const uint16_t *imported, size_t imported_length, int namespace, size_t request, struct js_node *node);
 static void compile_module_imports(struct js_compiler *compiler, struct js_function_info *info, struct js_module *module);
+static void compile_module_function(struct js_compiler *compiler, struct js_module *module, uint32_t constant, uint32_t slot);
 static void compile_module_export_from(struct js_compiler *compiler, struct js_module *module, struct js_node *item);
 static struct js_module_import *compile_module_import_entry(struct js_compiler *compiler, struct js_module *module, struct js_node *specifier, struct js_node *local, struct js_node *imported, struct js_node *attributes, struct js_binding *binding);
 static void compile_prepare(struct js_function_compiler *fc);
@@ -296,6 +303,7 @@ compile_program(
 	struct vm_function *made;
 	struct vm_code *code;
 	struct js_binding *meta;
+	struct js_binding *binding;
 	struct vm_env *env;
 	size_t index;
 	int jumped;
@@ -312,6 +320,7 @@ compile_program(
 	compiler->arena = &program->arena;
 	compiler->error = error;
 	compiler->module_instance = module != NULL;
+	compiler->module = module;
 	if (site != NULL) {
 		compiler->eval_code = 1;
 		compiler->eval_record = site->record;
@@ -377,9 +386,9 @@ compile_program(
 		if (env == NULL)
 			return ENOMEM;
 		module->env = env;
-		for (index = 0; index < module->export_count; index++) {
-			if (module->exports[index].lexical)
-				vm_env_slots(env)[module->exports[index].slot] = VM_VALUE_EMPTY;
+		for (binding = info->scope->bindings; binding != NULL; binding = binding->next) {
+			if ((binding->kind == JS_BINDING_LET || binding->kind == JS_BINDING_CONST) && binding->in_env)
+				vm_env_slots(env)[binding->location] = VM_VALUE_EMPTY;
 		}
 	}
 
@@ -643,7 +652,6 @@ compile_module_export_name(
 	entry->name[exported_length] = 0;
 	entry->length = exported_length;
 	entry->binding = binding;
-	entry->lexical = binding->kind == JS_BINDING_LET || binding->kind == JS_BINDING_CONST;
 	module->export_count++;
 
 	/* An export lives in the module's retained environment, even without a closure. */
@@ -970,13 +978,64 @@ js_module_create(
 	return 0;
 }
 
+/* Records a function declaration of the module's body, made when the module is linked. */
+static void
+compile_module_function(
+	struct js_compiler *compiler,
+	struct js_module *module,
+	uint32_t constant,
+	uint32_t slot)
+{
+	struct js_module_function *functions;
+
+	functions = realloc(module->functions, (module->function_count + 1U) * sizeof(*functions));
+	if (functions == NULL)
+		js_compile_out_of_memory(compiler);
+	module->functions = functions;
+	functions[module->function_count].constant = constant;
+	functions[module->function_count].slot = slot;
+	module->function_count++;
+}
+
+/*
+ * Makes the function declarations of a module's body in its environment, once. Called after
+ * js_module_set_source (the closures inherit its source) and before the module is evaluated, so a
+ * module of a cycle may call them before it runs. On ENOMEM the closures already made stay in the
+ * environment and a later call makes them again; the graph does not link a failed module again.
+ */
+int
+js_module_instantiate(
+	struct js_module *module)
+{
+	struct vm_function *closure;
+	struct vm_code *code;
+	size_t index;
+
+	/* The link and the evaluation both call this; the declarations are made only once. */
+	if (module->instantiated)
+		return 0;
+	/* Each declaration gets one closure, so the object seen before and after the evaluation is the same. */
+	for (index = 0; index < module->function_count; index++) {
+		code = (struct vm_code *)vm_value_as_cell(module->function->code->constants[module->functions[index].constant]);
+		closure = vm_closure_create(module->realm, code, module->env);
+		/* Out of memory: the module fails to link. */
+		if (closure == NULL)
+			return ENOMEM;
+		closure->source = module->function->source;
+		closure->scope = module->function->scope;
+		vm_env_slots(module->env)[module->functions[index].slot] = vm_value_cell(closure);
+	}
+	module->instantiated = 1;
+	return 0;
+}
+
 /* Attaches source metadata to a module's code, before it is evaluated: the closures made in it inherit it. */
 void
 js_module_set_source(
 	struct js_module *module,
 	vm_value source)
 {
-	/* The module body's function makes every function of the module, the hoisted ones when it is evaluated. */
+	/* The module body's function makes every function of the module; the hoisted ones are made when the module is linked. */
 	module->function->source = source;
 }
 
@@ -996,6 +1055,9 @@ js_module_evaluate(
 		if (!module->imports[index].linked)
 			return EAGAIN;
 	}
+	status = js_module_instantiate(module);
+	if (status != 0)
+		return status;
 	module->evaluated = 1;
 	status = vm_call(module->realm, vm_value_cell(module->function), VM_VALUE_UNDEFINED, NULL, 0, &completion);
 	module->eval_status = status;
@@ -1743,6 +1805,7 @@ js_module_release(
 		free(module->imports[index].type);
 	}
 	free(module->imports);
+	free(module->functions);
 	free(module);
 }
 
@@ -2262,6 +2325,7 @@ compile_hoisted(
 	struct js_hoisted *hoisted;
 	struct js_global_name *global;
 	struct js_global_lexical *lexical;
+	struct js_binding *binding;
 	struct vm_code *code;
 	uint32_t mark;
 	uint32_t closure;
@@ -2282,6 +2346,15 @@ compile_hoisted(
 			continue;
 		code = js_compile_function(fc->compiler, fc, hoisted->node, NULL, 0);
 		constant = js_constant(fc, vm_value_cell(code));
+		if (fc->compiler->module != NULL && info->program) {
+			binding = js_scope_find(info->scope, hoisted->node->text, hoisted->node->text_length);
+			if (binding != NULL && binding->in_env
+			    && (binding->kind == JS_BINDING_FUNCTION || binding->kind == JS_BINDING_VAR)) {
+				compile_module_function(fc->compiler, fc->compiler->module, constant, binding->location);
+				fc->temp_top = mark;
+				continue;
+			}
+		}
 		closure = js_temp(fc);
 		js_emit3(fc, VM_OP_NEW_CLOSURE, closure, constant, fc->env_register);
 

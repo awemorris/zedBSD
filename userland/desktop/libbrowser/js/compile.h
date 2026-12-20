@@ -363,6 +363,8 @@ struct js_compiler {
 	int status;
 	struct js_function_compiler *current;
 	int module_instance;
+	/* The module being compiled, or NULL. */
+	struct js_module *module;
 	uint32_t module_env_count;
 	/* While the scope pass visits an instance field's initializer: the constructor whose code runs it. */
 	struct js_function_info *field_function;
