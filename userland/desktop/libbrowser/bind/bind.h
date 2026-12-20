@@ -594,7 +594,7 @@ struct bind_host {
 	void (*view_transition_time)(void *context, double milliseconds);
 	void (*view_transition_time_of)(void *context, double milliseconds, int pseudo, const struct vm_string *name);
 	/* Loads, links and evaluates a module (a JSON module when json) at a URL for import(); gives its namespace, or throws. */
-	int (*import_module)(void *context, const char *url, int json, vm_value *namespace_object);
+	int (*import_module)(void *context, struct bind_window *window, const char *url, int json, vm_value *namespace_object);
 	/* Appends the shown transition's names, "name flags" per line (1: old snapshot, 2: new snapshot). */
 	int (*view_transition_names)(void *context, struct wb_units *units);
 	void (*view_transition_style)(void *context, int pseudo, const struct vm_string *name, const char *text);
@@ -628,6 +628,14 @@ struct bind_host {
 	const struct bind_authenticator_calls *authenticator;
 	/* Tells that a classic script (named name; known_inline when it is inline) took microseconds to compile and run (may be NULL). */
 	void (*script_time)(void *context, const char *name, int known_inline, int64_t microseconds);
+	/*
+	 * A <link> of a frame's document (link_sheet): when it names a style sheet in use, that sheet and the ones its @import
+	 * rules name are added to engine after the sheets added before it, its href resolved against base (the document's base
+	 * URL); a location met the first time is fetched.  sheets_generation changes whenever such a sheet came or failed (the
+	 * frame's cascade is then made again).  Both may be NULL: a frame's links name no sheet.
+	 */
+	int (*link_sheet)(void *context, struct css_engine *engine, struct dom_element *element, const char *base);
+	uint32_t (*sheets_generation)(void *context);
 };
 
 /*

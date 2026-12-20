@@ -1951,6 +1951,10 @@ frame_load_activate(
 			error = frame_load_xml_scripts(window);
 		}
 
+		/* The document's modules run once it is parsed, before its DOMContentLoaded. */
+		if (error == 0 && !window->detached)
+			error = page_modules_run(load->page, window);
+
 		/* A parser or interpreter failure suppresses completion events. */
 		if (error != 0)
 			goto release_roots;
@@ -1965,6 +1969,11 @@ frame_load_activate(
 			if (error != 0)
 				goto release_roots;
 		}
+
+		/* The sheets its links name start loading; its load waits for them. */
+		error = page_sheets_frame_start(load->page, window->document);
+		if (error != 0)
+			goto release_roots;
 		error = frame_load_events(window);
 		if (error != 0)
 			goto release_roots;
@@ -2440,8 +2449,40 @@ frame_load_inline(
 		return 0;
 	}
 
-	/* A source that names nothing is not the document's own text: the script does not run. */
+	/* A module waits in its window's graph until the document is parsed (a blank src is the graph's error). */
 	source = dom_attribute_ascii(script, "src");
+	if (page_script_module(script) && window->host.context != NULL) {
+		struct dom_node *child;
+		int empty;
+
+		empty = source == NULL;
+		for (child = script->node.first_child; empty && child != NULL; child = child->next) {
+			if ((child->type == DOM_TEXT || child->type == DOM_CDATA_SECTION) &&
+			    ((const struct dom_character_data *)child)->data.length != 0)
+				empty = 0;
+		}
+		if (empty) {
+			script->node.flags &= (uint16_t)~DOM_NODE_PARSER_CREATED;
+			return 0;
+		}
+		script->node.flags |= DOM_NODE_SCRIPT_STARTED;
+		error = page_module_enqueue(window->host.context, window, script);
+		return error == ENOMEM ? error : 0;
+	}
+
+	/* A type that is neither a classic script nor a module is not run, whatever its src. */
+	if (!page_script_classic(script)) {
+		script->node.flags |= DOM_NODE_SCRIPT_STARTED;
+		return 0;
+	}
+
+	/* A classic script for browsers without modules does not run. */
+	if (dom_attribute_ascii(script, "nomodule") != NULL) {
+		script->node.flags |= DOM_NODE_SCRIPT_STARTED;
+		return 0;
+	}
+
+	/* A source that names nothing is not the document's own text: the script does not run. */
 	if (source != NULL && frame_load_blank(source)) {
 		script->node.flags |= DOM_NODE_SCRIPT_STARTED;
 		return 0;
@@ -2589,6 +2630,14 @@ frame_load_finish(
 	if (!current || window->detached)
 		return 0;
 
+	/* The links whose sheets are in (or failed) tell it, before the document completes. */
+	error = page_sheets_frame_fire(load->page, window);
+	if (error != 0)
+		return error;
+	current = frame_load_current(load);
+	if (!current || window->detached)
+		return 0;
+
 	/* A callback may have removed or superseded the native attempt before Window completion. */
 	error = bind_window_update_ready_state(window, "complete");
 	if (error != 0)
@@ -2653,6 +2702,10 @@ frame_load_waiting(
 			return 1;
 		walk = bind_following(walk, &window->document->node);
 	}
+
+	/* A sheet its links name is on its way. */
+	if (page_sheets_frame_pending(page, window->document))
+		return 1;
 
 	/* Nothing is on its way. */
 	return 0;
@@ -3185,12 +3238,16 @@ page_frames_generation_count(
 			sum += ((const struct frame_cache_entry *)wb_vector_at(&page->frame_cache, index))->generation;
 	}
 
+	/* A sheet of a frame's link came or failed: the frames are laid out again. */
+	sum += page->frame_sheets_generation;
+
 	/* Verifying: the whole document is walked and compared. */
 	if (page_cache_mode() == PAGE_CACHE_VERIFY && page->frame_elements_valid) {
 		whole_iframes = 0;
 		whole = frame_generation_walk(&page->document->node, 0, &whole_iframes);
 		for (index = 0; index < page->frame_cache.count; index++)
 			whole += ((const struct frame_cache_entry *)wb_vector_at(&page->frame_cache, index))->generation;
+		whole += page->frame_sheets_generation;
 		if (whole != sum || whole_iframes != *iframes) {
 			page->cache.mismatches++;
 			fprintf(stderr, "layout-cache: frames mismatch cached=%llu/%zu whole=%llu/%zu\n", (unsigned long long)sum, *iframes, (unsigned long long)whole, whole_iframes);

@@ -44,6 +44,7 @@ static int box_root_flow(struct layout_tree *tree, struct layout_box *root);
 static int box_wants_own_tracks(const struct css_style *style);
 static struct css_track *box_copy_tracks(struct layout_tree *tree, const struct css_track *tracks, int count, int capacity);
 static int box_own_effects(struct layout_tree *tree, struct css_style *style);
+static int box_find_layer_images(struct layout_tree *tree, struct layout_box *box);
 static int box_own_rooms(struct layout_tree *tree, struct layout_box *box, struct css_style *style);
 static int box_intrinsic_unit(int unit);
 static int box_writable(const struct css_style *style, const struct dom_node *node, const struct layout_box *parent, int replaced, int out_of_flow, int floating, int atomic);
@@ -1864,6 +1865,13 @@ box_new(
 	if (kind != LAYOUT_TEXT && style->background_image != NULL && tree->url_lookup != NULL)
 		box->background = tree->url_lookup(tree->image_context, style->background_image);
 
+	/* A background with several layers: each layer after the first finds its own image. */
+	if (kind != LAYOUT_TEXT && css_background_layer_count(style) > 1) {
+		error = box_find_layer_images(tree, box);
+		if (error != 0)
+			return NULL;
+	}
+
 	/* What the box is, counted. */
 	wb_stats_add(WB_STAT_LAYOUT_BOXES_MADE_COUNT, 1);
 	wb_stats_add(WB_STAT_LAYOUT_STYLES_OWNED_COUNT, 1);
@@ -1913,6 +1921,71 @@ box_own_effects(
 	}
 
 	/* Succeeded: the box points at nothing of the engine's. */
+	return 0;
+}
+
+/*
+ * Finds the image of every layer of a box's multiple background and keeps them in the tree's arena (the first
+ * layer's is the one the box found already).  Returns 0 or ENOMEM.
+ */
+static int
+box_find_layer_images(
+	struct layout_tree *tree,
+	struct layout_box *box)
+{
+	struct css_background_layer layer;
+	const struct img_bitmap **images;
+	int layers;
+	int index;
+
+	/* One entry for each layer, empty until an image is found. */
+	layers = css_background_layer_count(box->style);
+	images = wb_arena_zalloc(&tree->arena, (size_t)layers * sizeof(*images));
+	if (images == NULL)
+		return ENOMEM;
+
+	/* The first layer is the box's own background; the others look their URL up. */
+	images[0] = box->background;
+	for (index = 1; index < layers; index++) {
+		css_background_layer(box->style, index, &layer);
+		if (layer.image == NULL || tree->url_lookup == NULL)
+			continue;
+		images[index] = tree->url_lookup(tree->image_context, layer.image);
+	}
+
+	/* Succeeded: the box has the images of its layers. */
+	box->background_layers = images;
+	return 0;
+}
+
+/* Tells whether a box paints a background image or gradient in any layer (a background color is not asked). */
+int
+layout_box_has_background(
+	const struct layout_box *box)
+{
+	struct css_background_layer layer;
+	int layers;
+	int index;
+
+	/* The first layer's image. */
+	if (box->background != NULL)
+		return 1;
+
+	/* One layer: the style's own gradient. */
+	if (box->style->background_more == NULL)
+		return box->style->background_gradient != NULL;
+
+	/* A gradient or an image in any layer. */
+	layers = css_background_layer_count(box->style);
+	for (index = 0; index < layers; index++) {
+		css_background_layer(box->style, index, &layer);
+		if (layer.gradient != NULL)
+			return 1;
+		if (index > 0 && box->background_layers != NULL && box->background_layers[index] != NULL)
+			return 1;
+	}
+
+	/* None. */
 	return 0;
 }
 

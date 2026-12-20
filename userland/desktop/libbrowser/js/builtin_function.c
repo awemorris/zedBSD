@@ -176,6 +176,9 @@ function_call_constructor(
 		status = vm_to_string(realm, args[index], &part);
 		if (status != 0)
 			goto cleanup;
+		status = vm_string_room(realm, source.length, part->length);
+		if (status != 0)
+			goto cleanup;
 		status = vm_string_append_units(part, &source);
 		if (status != 0)
 			goto cleanup;
@@ -189,6 +192,9 @@ function_call_constructor(
 		status = vm_to_string(realm, args[count - 1U], &part);
 		if (status != 0)
 			goto cleanup;
+		status = vm_string_room(realm, source.length, part->length);
+		if (status != 0)
+			goto cleanup;
 		status = vm_string_append_units(part, &source);
 		if (status != 0)
 			goto cleanup;
@@ -200,11 +206,9 @@ function_call_constructor(
 		goto cleanup;
 
 	/* The source as a string, evaluated in the global scope. */
-	text = vm_string_from_units(realm->heap, source.data, source.length);
-	if (text == NULL) {
-		status = ENOMEM;
+	status = vm_units_string(realm, source.data, source.length, &text);
+	if (status != 0)
 		goto cleanup;
-	}
 
 	/* Evaluation reads the completed UTF-16 source and publishes its result. */
 	status = js_builtin_evaluate_dynamic(realm, text, 0, result);

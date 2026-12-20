@@ -410,7 +410,7 @@ page_finish_html(
 	error = page_deferred_run(page);
 	if (error != 0)
 		return error;
-	error = page_modules_run(page);
+	error = page_modules_run(page, NULL);
 	if (error != 0)
 		return error;
 	error = page_fire_load(page);
@@ -1208,6 +1208,7 @@ page_lend(
 	if (!borrower && page->lending == 0) {
 		(void)page_images_fetch_deferred(page);
 		page_fonts_fetch_wanted(page);
+		page_sheets_fetch_deferred(page);
 	}
 	if (error != 0)
 		return error;

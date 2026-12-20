@@ -107,6 +107,7 @@ static void access_write_trace(struct vm_heap *heap, void *context);
 static void access_descriptor_of(const struct vm_property *property, struct vm_descriptor *descriptor);
 static int access_set_own_property(struct vm_realm *realm, struct vm_object *object, vm_value key, struct vm_descriptor *descriptor, int *found);
 static int access_set_receiver(struct vm_realm *realm, struct vm_object *object, vm_value key, vm_value value, vm_value receiver, int *done);
+static int access_set_exotic(const struct vm_object *object);
 static int access_proxy_set(struct vm_realm *realm, struct vm_proxy *proxy, vm_value key, vm_value value, vm_value receiver, int *done);
 static int access_proxy_define(struct vm_realm *realm, struct vm_proxy *proxy, vm_value key, const struct vm_descriptor *descriptor, int *done);
 static int access_proxy_get_own(struct vm_realm *realm, struct vm_proxy *proxy, vm_value key, struct vm_descriptor *descriptor, int *found);
@@ -814,12 +815,12 @@ vm_set_receiver(
 
 	/* One native operation depth covers both Proxy and ordinary dispatch. */
 	realm->property_depth++;
-	if (object->kind == VM_KIND_PROXY) {
-		status = access_proxy_set(realm, (struct vm_proxy *)object, key, value, receiver, done);
-	} else if (object->kind == VM_KIND_TYPED_ARRAY) {
-		status = access_set_typed(realm, object, key, value, receiver, done);
-	} else {
+	if (!access_set_exotic(object)) {
 		status = access_set_receiver(realm, object, key, value, receiver, done);
+	} else if (object->kind == VM_KIND_PROXY) {
+		status = access_proxy_set(realm, (struct vm_proxy *)object, key, value, receiver, done);
+	} else {
+		status = access_set_typed(realm, object, key, value, receiver, done);
 	}
 
 	/* Neither a thrown trap nor a refused ordinary definition may leak depth or input ownership. */
@@ -4098,6 +4099,13 @@ access_set_own_property(
 	return 0;
 }
 
+/* Proxy and TypedArray objects own their [[Set]]; every other object is walked as an ordinary holder. */
+static int
+access_set_exotic(const struct vm_object *object)
+{
+	return object->kind == VM_KIND_PROXY || object->kind == VM_KIND_TYPED_ARRAY;
+}
+
 /* Applies ordinary receiver-aware Set without invoking a getter or losing the target descriptor snapshot. */
 static int
 access_set_receiver(
@@ -4113,6 +4121,7 @@ access_set_receiver(
 	struct vm_descriptor existing;
 	struct vm_descriptor change;
 	struct vm_object *receiver_object;
+	struct vm_object *holder;
 	vm_value ignored;
 	int present;
 	int is_object;
@@ -4127,15 +4136,26 @@ access_set_receiver(
 	status = vm_heap_add_tracer(realm->heap, access_descriptor_trace, &roots);
 	if (status != 0)
 		return status;
-	status = access_set_own_property(realm, object, key, &current, &present);
-	if (status != 0)
-		goto cleanup;
-	if (!present) {
-		if (object->prototype != NULL) {
-			status = vm_set_receiver(realm, object->prototype, key, value, receiver, done);
+
+	/* Ordinary holders are walked without nesting; only an object with its own [[Set]] owns the rest of the assignment. */
+	holder = object;
+	for (;;) {
+		/* The holder whose descriptor is read stays owned by this frame while a native view allocates. */
+		roots.source = vm_value_cell(holder);
+		status = access_set_own_property(realm, holder, key, &current, &present);
+		if (status != 0)
+			goto cleanup;
+		if (present || holder->prototype == NULL)
+			break;
+		holder = holder->prototype;
+
+		/* A Proxy or a TypedArray prototype answers with its own [[Set]] and the original receiver. */
+		if (access_set_exotic(holder)) {
+			status = vm_set_receiver(realm, holder, key, value, receiver, done);
 			goto cleanup;
 		}
-
+	}
+	if (!present) {
 		/* At the chain's end, an absent property acts as a writable data property. */
 		current.has = VM_HAS_VALUE | VM_HAS_WRITABLE;
 		current.attributes = VM_PROPERTY_WRITABLE;

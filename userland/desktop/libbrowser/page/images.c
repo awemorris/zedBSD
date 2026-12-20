@@ -121,24 +121,27 @@ page_images_fetch_deferred(
 	struct page *page)
 {
 	struct page_image *image;
+	struct wb_vector taken;
 	char **location;
 	size_t index;
 	int settled;
 	int error;
 
-	/* Each location, fetched when it is still new (a failure stays in its entry, or leaves it to the next layout). */
+	/* The locations are taken out of the page before any is fetched (a fetch may lead to a layout that defers and fetches again; what it defers waits for the next round). */
 	settled = 0;
-	for (index = 0; index < page->images_deferred.count; index++) {
-		location = wb_vector_at(&page->images_deferred, index);
-		error = images_fetch(page, *location, 0, &image);
-		/* One decided at once (an object URL's Blob, or a request that could not start) gets no loader's callback. */
-		if (error == 0 && image->request == NULL)
-			settled = 1;
-		free(*location);
+	while (page->images_deferred.count != 0) {
+		taken = page->images_deferred;
+		wb_vector_init(&page->images_deferred, sizeof(char *));
+		for (index = 0; index < taken.count; index++) {
+			location = wb_vector_at(&taken, index);
+			error = images_fetch(page, *location, 0, &image);
+			/* One decided at once (an object URL's Blob, or a request that could not start) gets no loader's callback. */
+			if (error == 0 && image->request == NULL)
+				settled = 1;
+			free(*location);
+		}
+		wb_vector_release(&taken);
 	}
-
-	/* None waits any more. */
-	wb_vector_clear(&page->images_deferred);
 
 	/* The page is laid out again with the images decided now (once for them all), as images_arrived does for each that comes later. */
 	if (settled) {
