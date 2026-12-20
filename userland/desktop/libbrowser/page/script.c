@@ -3091,8 +3091,10 @@ script_url_set(
 	struct net_url current;
 	struct net_url next;
 	struct wb_buffer serialized;
+	struct wb_buffer before;
 	char *copy;
 	int local;
+	int same;
 	int error;
 
 	/* The new URL, resolved against the page's. */
@@ -3115,17 +3117,25 @@ script_url_set(
 
 	/* A page that is not a local file does not become one (its location decides what local files it reads). */
 	local = strcmp(current.scheme, "file") == 0;
-	net_url_release(&current);
 	if (!local && strcmp(next.scheme, "file") == 0) {
+		net_url_release(&current);
 		net_url_release(&next);
 		return EACCES;
 	}
 
-	/* Its text. */
+	/* Its text, and the page's when its location is a path. */
 	wb_buffer_init(&serialized);
+	wb_buffer_init(&before);
 	error = net_url_serialize(&next, 0, &serialized);
+	if (error == 0 && wb_os_path_is_absolute(page->base))
+		error = net_url_serialize(&current, 0, &before);
+	net_url_release(&current);
 	net_url_release(&next);
-	if (error != 0) {
+
+	/* A page read from a path keeps the path when its URL stays the same (its location keeps its form). */
+	same = error == 0 && before.length != 0 && strcmp(wb_buffer_string(&before), wb_buffer_string(&serialized)) == 0;
+	wb_buffer_release(&before);
+	if (error != 0 || same) {
 		wb_buffer_release(&serialized);
 		return error;
 	}
