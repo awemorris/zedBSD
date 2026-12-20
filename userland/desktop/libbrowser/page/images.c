@@ -1258,6 +1258,42 @@ done:
 }
 
 /*
+ * Tells whether a location is of the page's own origin: a data: or blob:
+ * URL, a web URL of the page's web origin, or a local file when the page
+ * is one.  What a canvas needs to know of a video it draws.
+ */
+int
+page_url_own_origin(
+	const struct page *page,
+	const char *url)
+{
+	struct wb_buffer target;
+	struct wb_buffer owner;
+	int target_web;
+	int owner_web;
+	int same;
+	int own;
+
+	if (strncmp(url, "data:", 5U) == 0 || strncmp(url, "blob:", 5U) == 0)
+		return 1;
+	if (page->base == NULL)
+		return 0;
+	own = 0;
+	wb_buffer_init(&target);
+	wb_buffer_init(&owner);
+	target_web = 0;
+	owner_web = 0;
+	if (images_origin_text(url, &target_web, &target) == 0 && images_origin_text(page->base, &owner_web, &owner) == 0) {
+		same = strcmp(wb_buffer_string(&target), wb_buffer_string(&owner)) == 0;
+		if ((same && !target_web && strcmp(wb_buffer_string(&target), "file") == 0) || (same && target_web && owner_web))
+			own = 1;
+	}
+	wb_buffer_release(&target);
+	wb_buffer_release(&owner);
+	return own;
+}
+
+/*
  * Tells whether a picture an element shows may be drawn on a canvas
  * without making the canvas unreadable: it is of the page's origin, or
  * the element asked for it with the crossorigin attribute and the server
@@ -1328,9 +1364,13 @@ page_element_bitmap(
 	struct bind_image state;
 	int error;
 
-	/* Only an <img> of this page's document has a picture here. */
+	/* A <video> gives the frame its element holds. */
 	page = context;
 	*flags = 0;
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_VIDEO)
+		return page_media_picture(page, element, flags);
+
+	/* Only an <img> of this page's document has a picture here. */
 	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG)
 		return NULL;
 	error = page_image_host(page, element, 0, &state);

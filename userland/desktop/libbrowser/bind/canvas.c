@@ -113,7 +113,9 @@ enum canvas_op {
 	CANVAS_OP_LINE_SET,
 	CANVAS_OP_DASH_CLEAR,
 	CANVAS_OP_DASH_PUSH,
-	CANVAS_OP_DASH_GET
+	CANVAS_OP_DASH_GET,
+	CANVAS_OP_SMOOTHING_GET,
+	CANVAS_OP_SMOOTHING_SET
 };
 
 /* Which member of the line's style CANVAS_OP_LINE_GET and CANVAS_OP_LINE_SET name: the prelude uses the same numbers. */
@@ -123,6 +125,17 @@ enum canvas_line_member {
 	CANVAS_LINE_JOIN,
 	CANVAS_LINE_MITER_LIMIT,
 	CANVAS_LINE_DASH_OFFSET
+};
+
+/*
+ * A gradient or a pattern: the cell a canvas's paint refers to, with the
+ * object the script holds.  Whatever state refers to it keeps it alive (the
+ * context traces its paints); it keeps its object.
+ */
+struct canvas_source_cell {
+	struct vm_cell cell;
+	struct canvas_source source;
+	struct vm_object *object;
 };
 
 /* How many numbers the canvasOp native reads after the operation. */
@@ -137,6 +150,18 @@ enum canvas_rect_kind {
 
 static void canvas_context_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void canvas_context_finalize(struct vm_heap *heap, struct vm_cell *cell);
+static void canvas_source_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void canvas_source_finalize(struct vm_heap *heap, struct vm_cell *cell);
+static void canvas_trace_paint(struct vm_heap *heap, const struct canvas_paint *paint);
+static int canvas_source_make(struct vm_realm *realm, enum canvas_source_kind kind, struct canvas_source_cell **made);
+static struct canvas_source_cell *canvas_source_cell_of(vm_value value);
+static int canvas_create_gradient(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, enum canvas_source_kind kind, const char *name, vm_value *result);
+static int canvas_create_linear_gradient(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_create_radial_gradient(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_create_conic_gradient(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_create_pattern(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_gradient_add_color_stop(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_native_pattern_matrix(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_get_context(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_context_canvas_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_fill_style_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -168,7 +193,7 @@ static int canvas_direction_get(struct vm_realm *realm, vm_value this_value, con
 static int canvas_direction_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_word_get(struct vm_realm *realm, vm_value this_value, enum canvas_word_kind kind, vm_value *result);
 static int canvas_word_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, enum canvas_word_kind kind);
-static int canvas_draw_source(struct vm_realm *realm, struct canvas_context *context, struct dom_element *source, const struct img_bitmap **bitmap, unsigned *flags, int *skip);
+static int canvas_draw_source(struct vm_realm *realm, struct canvas_context *context, struct dom_element *source, const char *method, const struct img_bitmap **bitmap, unsigned *flags, int *skip);
 static int canvas_computed_style(struct vm_realm *realm, struct dom_element *element, struct css_style *style);
 static int canvas_text_font(struct vm_realm *realm, const struct canvas_state *state, struct text_system *system, struct text_font *font);
 static int canvas_argument_units(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, struct wb_units *units);
@@ -186,6 +211,9 @@ static int canvas_integer_argument(struct vm_realm *realm, const vm_value *args,
 /* The state of a context: its cell traces the element it belongs to, and lets go of its pixels at its end. */
 static const struct vm_cell_type canvas_context_type = { "canvas-context", canvas_context_trace, canvas_context_finalize };
 
+/* A gradient or a pattern: its cell traces its object and element, and lets go of its stops or picture at its end. */
+static const struct vm_cell_type canvas_source_type = { "canvas-source", canvas_source_trace, canvas_source_finalize };
+
 /*
  * The natives of the prelude that this file adds.  The table is constant
  * and lives as long as the program.
@@ -197,7 +225,8 @@ static const struct canvas_native canvas_natives[] = {
 	{ "canvasAttributes", 1, canvas_native_attributes },
 	{ "canvasMeasure", 3, canvas_native_measure },
 	{ "canvasEncode", 2, canvas_native_encode },
-	{ "canvasOp", 14, canvas_native_op }
+	{ "canvasOp", 14, canvas_native_op },
+	{ "canvasPatternMatrix", 7, canvas_native_pattern_matrix }
 };
 
 /*
@@ -233,12 +262,32 @@ static const struct bind_operation canvas_context_operations[] = {
 	{ "clearRect", 4, canvas_clear_rect_method },
 	{ "strokeRect", 4, canvas_stroke_rect_method },
 	{ "drawImage", 3, canvas_draw_image_method },
+	{ "createLinearGradient", 4, canvas_create_linear_gradient },
+	{ "createRadialGradient", 6, canvas_create_radial_gradient },
+	{ "createConicGradient", 3, canvas_create_conic_gradient },
+	{ "createPattern", 2, canvas_create_pattern },
 	{ NULL, 0, NULL }
 };
 
 /* The CanvasRenderingContext2D interface: it cannot be constructed, a canvas gives one. */
 const struct bind_interface bind_canvas_rendering_context_2d_interface = {
 	"CanvasRenderingContext2D", BIND_NO_PARENT, 0, NULL, canvas_context_attributes, canvas_context_operations, NULL
+};
+
+/* The operations of CanvasGradient.  The table is constant for the life of the program. */
+static const struct bind_operation canvas_gradient_operations[] = {
+	{ "addColorStop", 2, canvas_gradient_add_color_stop },
+	{ NULL, 0, NULL }
+};
+
+/* The CanvasGradient interface: it cannot be constructed, a context gives one. */
+const struct bind_interface bind_canvas_gradient_interface = {
+	"CanvasGradient", BIND_NO_PARENT, 0, NULL, NULL, canvas_gradient_operations, NULL
+};
+
+/* The CanvasPattern interface: it cannot be constructed, a context gives one (its setTransform is the prelude's). */
+const struct bind_interface bind_canvas_pattern_interface = {
+	"CanvasPattern", BIND_NO_PARENT, 0, NULL, NULL, NULL, NULL
 };
 
 /*
@@ -309,11 +358,53 @@ canvas_context_trace(
 	struct vm_cell *cell)
 {
 	struct canvas_context *context;
+	size_t index;
 
 	/* The element's cell. */
 	context = (struct canvas_context *)cell;
 	if (context->element != NULL)
 		vm_heap_mark(heap, &context->element->node.cell);
+
+	/* The gradients and patterns the paints of the state in use, and of the states put away, refer to. */
+	canvas_trace_paint(heap, &context->surface.state.fill);
+	canvas_trace_paint(heap, &context->surface.state.stroke);
+	for (index = 0; index < context->surface.depth; index++) {
+		canvas_trace_paint(heap, &context->surface.stack[index].fill);
+		canvas_trace_paint(heap, &context->surface.stack[index].stroke);
+	}
+}
+
+/* Marks the cell of the gradient or pattern a paint refers to. */
+static void
+canvas_trace_paint(
+	struct vm_heap *heap,
+	const struct canvas_paint *paint)
+{
+	if (paint->source != NULL && paint->source->handle != NULL)
+		vm_heap_mark(heap, (struct vm_cell *)paint->source->handle);
+}
+
+/* Marks the object of a gradient or pattern. */
+static void
+canvas_source_trace(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	struct canvas_source_cell *source;
+
+	source = (struct canvas_source_cell *)cell;
+	if (source->object != NULL)
+		vm_heap_mark_value(heap, vm_value_cell(source->object));
+}
+
+/* Lets go of a gradient's stops or a pattern's picture. */
+static void
+canvas_source_finalize(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	UNUSED_PARAMETER(heap);
+	canvas_source_release(&((struct canvas_source_cell *)cell)->source);
 }
 
 /* Lets go of a context's pixels. */
@@ -537,6 +628,7 @@ canvas_style_get(
 	vm_value *result)
 {
 	struct canvas_context *context;
+	const struct canvas_paint *paint;
 	char text[64];
 	uint32_t color;
 	unsigned alpha;
@@ -552,9 +644,14 @@ canvas_style_get(
 		return status;
 	canvas_sync_size(context, 0, &note);
 	canvas_notify(realm, context, note);
-	color = context->surface.state.fill.color;
-	if (stroke)
-		color = context->surface.state.stroke.color;
+	paint = stroke ? &context->surface.state.stroke : &context->surface.state.fill;
+
+	/* A gradient or a pattern is its own object. */
+	if (paint->source != NULL && paint->source->handle != NULL) {
+		*result = vm_value_cell(((struct canvas_source_cell *)paint->source->handle)->object);
+		return 0;
+	}
+	color = paint->color;
 	alpha = color >> 24;
 
 	/* An opaque color is hexadecimal. */
@@ -594,6 +691,7 @@ canvas_style_set(
 	int stroke)
 {
 	struct canvas_context *context;
+	struct canvas_source_cell *made;
 	struct vm_string *string;
 	struct wb_units units;
 	uint32_t color;
@@ -608,6 +706,20 @@ canvas_style_set(
 	if (count < 1U) {
 		status = vm_throw_type_error(realm, "Failed to set the style property on 'CanvasRenderingContext2D': 1 argument required, but only 0 present.");
 		return status;
+	}
+
+	/* A gradient or a pattern is the paint itself. */
+	made = canvas_source_cell_of(args[0]);
+	if (made != NULL) {
+		canvas_sync_size(context, 0, &note);
+		canvas_notify(realm, context, note);
+		if (made->source.kind == CANVAS_SOURCE_PATTERN && !made->source.origin_clean)
+			context->surface.origin_clean = 0;
+		if (stroke)
+			context->surface.state.stroke.source = &made->source;
+		else
+			context->surface.state.fill.source = &made->source;
+		return 0;
 	}
 	status = bind_to_string(realm, args[0], &string);
 	if (status != 0)
@@ -641,10 +753,13 @@ canvas_style_set(
 	canvas_notify(realm, context, note);
 
 	/* Succeeded: the paint. */
-	if (stroke)
+	if (stroke) {
 		context->surface.state.stroke.color = color;
-	else
+		context->surface.state.stroke.source = NULL;
+	} else {
 		context->surface.state.fill.color = color;
+		context->surface.state.fill.source = NULL;
+	}
 	return 0;
 }
 
@@ -991,6 +1106,15 @@ canvas_native_op(
 			*result = vm_value_number((double)surface->state.dash_count);
 		else if (n[0] < (double)surface->state.dash_count)
 			*result = vm_value_number((double)surface->state.dashes[(size_t)n[0]]);
+		break;
+	case CANVAS_OP_SMOOTHING_GET:
+		*result = vm_value_number(n[0] == 0.0 ? (double)surface->state.smoothing : (double)surface->state.smoothing_quality);
+		break;
+	case CANVAS_OP_SMOOTHING_SET:
+		if (n[0] == 0.0)
+			surface->state.smoothing = n[1] != 0.0;
+		else if (n[1] >= 0.0 && n[1] <= 2.0)
+			surface->state.smoothing_quality = (int)n[1];
 		break;
 	default:
 		break;
@@ -1681,8 +1805,7 @@ canvas_word_set(
 /*
  * Draws a picture onto the canvas (drawImage): drawImage(image, dx, dy),
  * drawImage(image, dx, dy, dw, dh) or drawImage(image, sx, sy, sw, sh,
- * dx, dy, dw, dh).  The image is an <img> or another <canvas>; a video is
- * drawn as nothing yet.  A picture of another origin makes the canvas
+ * dx, dy, dw, dh).  The image is an <img>, a <video> or another <canvas>.  A picture of another origin makes the canvas
  * unreadable.
  */
 static int
@@ -1744,7 +1867,7 @@ canvas_draw_image_method(
 	canvas_notify(realm, context, resize_note);
 
 	/* The picture; one not to be drawn (not loaded yet, or a video) ends the call without drawing. */
-	status = canvas_draw_source(realm, context, source, &bitmap, &flags, &skip);
+	status = canvas_draw_source(realm, context, source, "drawImage", &bitmap, &flags, &skip);
 	if (status != 0)
 		return status;
 	if (skip)
@@ -1793,21 +1916,24 @@ canvas_draw_image_method(
 /*
  * Finds the picture an element gives drawImage: its bitmap, whether it is
  * of another origin (*flags), and whether the call ends without drawing
- * (*skip: the picture is not there yet, or is a video, which is not
- * drawn yet).  Throws InvalidStateError for an image that failed to load
- * and for a canvas with no area.
+ * (*skip: the picture is not there yet, or a video has no frame the page
+ * holds).  Throws InvalidStateError for an image that failed to load
+ * and for a canvas with no area, naming the method (drawImage or
+ * createPattern) in its message.
  */
 static int
 canvas_draw_source(
 	struct vm_realm *realm,
 	struct canvas_context *context,
 	struct dom_element *source,
+	const char *method,
 	const struct img_bitmap **bitmap,
 	unsigned *flags,
 	int *skip)
 {
 	struct bind_window *window;
 	const struct canvas_context *from;
+	char message[200];
 	int width;
 	int height;
 	int status;
@@ -1820,18 +1946,15 @@ canvas_draw_source(
 	*skip = 1;
 	window = bind_window_of(realm);
 
-	/* A video's frame is not drawn yet. */
-	if (source->tag == DOM_TAG_VIDEO)
-		return 0;
-
-	/* An <img>: the host's decoded picture. */
-	if (source->tag == DOM_TAG_IMG) {
+	/* An <img>, or a <video>: the host's decoded picture, or the frame the video holds (none while it has not one). */
+	if (source->tag == DOM_TAG_IMG || source->tag == DOM_TAG_VIDEO) {
 		if (window->host.element_bitmap == NULL)
 			return 0;
 		*bitmap = window->host.element_bitmap(window->host.context, source, flags);
 		if ((*flags & BIND_PICTURE_BROKEN) != 0U) {
 			*bitmap = NULL;
-			status = bind_throw_dom(realm, "InvalidStateError", "Failed to execute 'drawImage' on 'CanvasRenderingContext2D': The HTMLImageElement provided is in the 'broken' state.");
+			snprintf(message, sizeof(message), "Failed to execute '%s' on 'CanvasRenderingContext2D': The HTMLImageElement provided is in the 'broken' state.", method);
+			status = bind_throw_dom(realm, "InvalidStateError", message);
 			return status;
 		}
 		if (*bitmap == NULL)
@@ -1848,7 +1971,8 @@ canvas_draw_source(
 	width = canvas_dimension(source, "width", CANVAS_DEFAULT_WIDTH);
 	height = canvas_dimension(source, "height", CANVAS_DEFAULT_HEIGHT);
 	if (width == 0 || height == 0) {
-		status = bind_throw_dom(realm, "InvalidStateError", "Failed to execute 'drawImage' on 'CanvasRenderingContext2D': The image argument is a canvas element with a width or height of 0.");
+		snprintf(message, sizeof(message), "Failed to execute '%s' on 'CanvasRenderingContext2D': The image argument is a canvas element with a width or height of 0.", method);
+		status = bind_throw_dom(realm, "InvalidStateError", message);
 		return status;
 	}
 	if (source->canvas_context == NULL)
@@ -1860,6 +1984,381 @@ canvas_draw_source(
 	if (*bitmap == NULL)
 		return 0;
 	*skip = 0;
+	return 0;
+}
+
+/*
+ * Makes a gradient or a pattern for a context: its cell and the object the
+ * script holds, the pattern's picture and the gradient's stops still to be
+ * given.
+ */
+static int
+canvas_source_make(
+	struct vm_realm *realm,
+	enum canvas_source_kind kind,
+	struct canvas_source_cell **made)
+{
+	struct bind_window *window;
+	struct canvas_source_cell *cell;
+	struct vm_object *object;
+
+	/* The cell, and the object of the interface it belongs to. */
+	window = bind_window_of(realm);
+	cell = vm_heap_alloc(realm->heap, &canvas_source_type, sizeof(*cell));
+	if (cell == NULL)
+		return ENOMEM;
+	canvas_source_init(&cell->source, kind);
+	cell->source.handle = cell;
+	object = vm_object_create(realm->heap, window->prototypes[kind == CANVAS_SOURCE_PATTERN ? BIND_CANVAS_PATTERN : BIND_CANVAS_GRADIENT]);
+	if (object == NULL)
+		return ENOMEM;
+	object->kind = VM_KIND_PLATFORM;
+	object->internal = vm_value_cell(cell);
+	cell->object = object;
+	*made = cell;
+	return 0;
+}
+
+/* Finds the gradient or pattern a script value stands for; NULL for any other value. */
+static struct canvas_source_cell *
+canvas_source_cell_of(
+	vm_value value)
+{
+	struct vm_object *object;
+	struct vm_cell *cell;
+
+	if (!vm_value_is_object(value))
+		return NULL;
+	object = (struct vm_object *)vm_value_as_cell(value);
+	if (object->kind != VM_KIND_PLATFORM || !vm_value_is_cell(object->internal))
+		return NULL;
+	cell = vm_value_as_cell(object->internal);
+	if (cell->type != &canvas_source_type)
+		return NULL;
+	return (struct canvas_source_cell *)cell;
+}
+
+/*
+ * Makes a gradient (createLinearGradient, createRadialGradient,
+ * createConicGradient): the numbers are all converted, then each must be
+ * finite, and a radius must not be negative.
+ */
+static int
+canvas_create_gradient(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	enum canvas_source_kind kind,
+	const char *name,
+	vm_value *result)
+{
+	struct canvas_context *context;
+	struct canvas_source_cell *made;
+	char message[200];
+	double n[6];
+	unsigned required;
+	unsigned index;
+	int status;
+
+	/* The context, and the numbers. */
+	*result = VM_VALUE_UNDEFINED;
+	status = canvas_context_of(realm, this_value, &context);
+	if (status != 0)
+		return status;
+	required = kind == CANVAS_SOURCE_LINEAR ? 4U : kind == CANVAS_SOURCE_RADIAL ? 6U : 3U;
+	if (count < required) {
+		snprintf(message, sizeof(message), "Failed to execute '%s' on 'CanvasRenderingContext2D': %u arguments required, but only %u present.", name, required, count);
+		status = vm_throw_type_error(realm, message);
+		return status;
+	}
+	for (index = 0; index < required; index++) {
+		status = vm_to_number(realm, args[index], &n[index]);
+		if (status != 0)
+			return status;
+	}
+	for (index = 0; index < required; index++) {
+		if (!isfinite(n[index])) {
+			snprintf(message, sizeof(message), "Failed to execute '%s' on 'CanvasRenderingContext2D': The provided double value is non-finite.", name);
+			status = vm_throw_type_error(realm, message);
+			return status;
+		}
+	}
+	if (kind == CANVAS_SOURCE_RADIAL && (n[2] < 0.0 || n[5] < 0.0)) {
+		snprintf(message, sizeof(message), "Failed to execute '%s' on 'CanvasRenderingContext2D': The radius provided (%g) is negative.", name, n[2] < 0.0 ? n[2] : n[5]);
+		status = bind_throw_dom(realm, "IndexSizeError", message);
+		return status;
+	}
+
+	/* The gradient, with its geometry. */
+	status = canvas_source_make(realm, kind, &made);
+	if (status != 0)
+		return status;
+	if (kind == CANVAS_SOURCE_LINEAR) {
+		made->source.x0 = n[0];
+		made->source.y0 = n[1];
+		made->source.x1 = n[2];
+		made->source.y1 = n[3];
+	} else if (kind == CANVAS_SOURCE_RADIAL) {
+		made->source.x0 = n[0];
+		made->source.y0 = n[1];
+		made->source.r0 = n[2];
+		made->source.x1 = n[3];
+		made->source.y1 = n[4];
+		made->source.r1 = n[5];
+	} else {
+		made->source.r0 = n[0];
+		made->source.x0 = n[1];
+		made->source.y0 = n[2];
+	}
+	*result = vm_value_cell(made->object);
+	return 0;
+}
+
+/* Makes a linear gradient (createLinearGradient). */
+static int
+canvas_create_linear_gradient(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	return canvas_create_gradient(realm, this_value, args, count, CANVAS_SOURCE_LINEAR, "createLinearGradient", result);
+}
+
+/* Makes a radial gradient (createRadialGradient). */
+static int
+canvas_create_radial_gradient(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	return canvas_create_gradient(realm, this_value, args, count, CANVAS_SOURCE_RADIAL, "createRadialGradient", result);
+}
+
+/* Makes a conic gradient (createConicGradient). */
+static int
+canvas_create_conic_gradient(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	return canvas_create_gradient(realm, this_value, args, count, CANVAS_SOURCE_CONIC, "createConicGradient", result);
+}
+
+/*
+ * Makes a pattern of a picture (createPattern): a copy of the picture an
+ * <img>, a <video> or a <canvas> has now, repeated as the second argument
+ * says.  A picture that is not there yet gives null.
+ */
+static int
+canvas_create_pattern(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct canvas_context *context;
+	struct canvas_source_cell *made;
+	struct dom_node *node;
+	struct dom_element *element;
+	struct vm_string *string;
+	const struct img_bitmap *bitmap;
+	char message[200];
+	unsigned flags;
+	int repeat_x;
+	int repeat_y;
+	int skip;
+	int status;
+
+	/* The context, and the two arguments. */
+	*result = VM_VALUE_UNDEFINED;
+	status = canvas_context_of(realm, this_value, &context);
+	if (status != 0)
+		return status;
+	if (count < 2U) {
+		snprintf(message, sizeof(message), "Failed to execute 'createPattern' on 'CanvasRenderingContext2D': 2 arguments required, but only %u present.", count);
+		status = vm_throw_type_error(realm, message);
+		return status;
+	}
+	node = bind_node_of(args[0]);
+	element = NULL;
+	if (node != NULL && node->type == DOM_ELEMENT)
+		element = (struct dom_element *)node;
+	if (element == NULL || element->ns != DOM_NS_HTML || (element->tag != DOM_TAG_IMG && element->tag != DOM_TAG_CANVAS && element->tag != DOM_TAG_VIDEO)) {
+		status = vm_throw_type_error(realm, "Failed to execute 'createPattern' on 'CanvasRenderingContext2D': The provided value is not of type '(CSSImageValue or HTMLImageElement or SVGImageElement or HTMLVideoElement or HTMLCanvasElement or ImageBitmap or OffscreenCanvas or VideoFrame)'.");
+		return status;
+	}
+
+	/* The directions' text, converted before the picture is looked at: the empty string and null are both ways. */
+	string = NULL;
+	if (args[1] != VM_VALUE_NULL) {
+		status = bind_to_string(realm, args[1], &string);
+		if (status != 0)
+			return status;
+	}
+
+	/* A canvas whose attributes changed starts again first, then the picture: an image not there yet gives null. */
+	canvas_sync_size(context, 0, &skip);
+	canvas_notify(realm, context, skip);
+	*result = VM_VALUE_NULL;
+	status = canvas_draw_source(realm, context, element, "createPattern", &bitmap, &flags, &skip);
+	if (status != 0)
+		return status;
+	if (skip && element->tag != DOM_TAG_CANVAS)
+		return 0;
+
+	/* The directions. */
+	repeat_x = 1;
+	repeat_y = 1;
+	if (string != NULL) {
+		if (vm_string_equal_ascii(string, "repeat-x")) {
+			repeat_y = 0;
+		} else if (vm_string_equal_ascii(string, "repeat-y")) {
+			repeat_x = 0;
+		} else if (vm_string_equal_ascii(string, "no-repeat")) {
+			repeat_x = 0;
+			repeat_y = 0;
+		} else if (!vm_string_equal_ascii(string, "repeat") && !vm_string_equal_ascii(string, "")) {
+			status = bind_throw_dom(realm, "SyntaxError", "Failed to execute 'createPattern' on 'CanvasRenderingContext2D': The provided type is not one of 'repeat', 'repeat-x', 'repeat-y', or 'no-repeat'.");
+			return status;
+		}
+	}
+
+	/* The pattern, with its own copy of the picture. */
+	status = canvas_source_make(realm, CANVAS_SOURCE_PATTERN, &made);
+	if (status != 0)
+		return status;
+	if (skip) {
+		/* A canvas nothing was drawn on is a transparent picture of the size its attributes give. */
+		status = canvas_source_set_blank(&made->source, canvas_dimension(element, "width", CANVAS_DEFAULT_WIDTH), canvas_dimension(element, "height", CANVAS_DEFAULT_HEIGHT), repeat_x, repeat_y);
+	} else {
+		status = canvas_source_set_image(&made->source, bitmap, repeat_x, repeat_y, (flags & BIND_PICTURE_TAINTED) == 0U);
+	}
+	if (status != 0)
+		return status == ENOMEM ? ENOMEM : 0;
+	*result = vm_value_cell(made->object);
+	return 0;
+}
+
+/*
+ * Adds a color stop to a gradient (addColorStop): an offset from 0 to 1
+ * and a color.  An offset out of range is an IndexSizeError, a string that
+ * is not a color a SyntaxError.
+ */
+static int
+canvas_gradient_add_color_stop(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct canvas_source_cell *gradient;
+	struct vm_string *string;
+	struct wb_units units;
+	char message[200];
+	double offset;
+	uint32_t color;
+	int current;
+	int status;
+
+	/* The gradient, and the two arguments. */
+	*result = VM_VALUE_UNDEFINED;
+	gradient = canvas_source_cell_of(this_value);
+	if (gradient == NULL || gradient->source.kind == CANVAS_SOURCE_PATTERN) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+	if (count < 2U) {
+		snprintf(message, sizeof(message), "Failed to execute 'addColorStop' on 'CanvasGradient': 2 arguments required, but only %u present.", count);
+		status = vm_throw_type_error(realm, message);
+		return status;
+	}
+	status = vm_to_number(realm, args[0], &offset);
+	if (status != 0)
+		return status;
+	if (!isfinite(offset)) {
+		status = vm_throw_type_error(realm, "Failed to execute 'addColorStop' on 'CanvasGradient': The provided double value is non-finite.");
+		return status;
+	}
+	status = bind_to_string(realm, args[1], &string);
+	if (status != 0)
+		return status;
+	if (offset < 0.0 || offset > 1.0) {
+		status = bind_throw_dom(realm, "IndexSizeError", "Failed to execute 'addColorStop' on 'CanvasGradient': The provided value is outside the range (0.0, 1.0).");
+		return status;
+	}
+
+	/* The color. */
+	wb_units_init(&units);
+	status = vm_string_append_units(string, &units);
+	if (status != 0) {
+		wb_units_release(&units);
+		return status;
+	}
+	status = css_canvas_color(units.data, units.length, &color, &current);
+	wb_units_release(&units);
+	if (status == ENOMEM)
+		return status;
+	if (status != 0) {
+		status = bind_throw_dom(realm, "SyntaxError", "Failed to execute 'addColorStop' on 'CanvasGradient': The value provided could not be parsed as a color.");
+		return status;
+	}
+	if (current)
+		color = 0xff000000U;
+
+	/* The stop; the most a gradient takes is kept, the rest ignored. */
+	status = canvas_source_add_stop(&gradient->source, offset, color);
+	if (status == ENOMEM)
+		return status;
+	return 0;
+}
+
+/*
+ * Sets a pattern's transform (canvasPatternMatrix): the pattern and the six
+ * numbers of the matrix (a number that is not finite makes a pattern that
+ * paints nothing).
+ */
+static int
+canvas_native_pattern_matrix(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct canvas_source_cell *pattern;
+	double n[6];
+	unsigned index;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The pattern, and the numbers. */
+	*result = VM_VALUE_UNDEFINED;
+	pattern = canvas_source_cell_of(js_argument(args, count, 0));
+	if (pattern == NULL || pattern->source.kind != CANVAS_SOURCE_PATTERN) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+	for (index = 0; index < 6U; index++) {
+		status = vm_to_number(realm, js_argument(args, count, index + 1U), &n[index]);
+		if (status != 0)
+			return status;
+	}
+	pattern->source.matrix.a = (float)n[0];
+	pattern->source.matrix.b = (float)n[1];
+	pattern->source.matrix.c = (float)n[2];
+	pattern->source.matrix.d = (float)n[3];
+	pattern->source.matrix.e = (float)n[4];
+	pattern->source.matrix.f = (float)n[5];
 	return 0;
 }
 

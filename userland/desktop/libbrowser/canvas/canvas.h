@@ -28,6 +28,7 @@
 
 #include "image/image.h"
 #include "text/text.h"
+#include "vector/vec-gradient.h"
 #include "vector/vec-raster.h"
 #include "vector/vec-stroke.h"
 
@@ -95,9 +96,53 @@ struct canvas_font {
 	char text[CANVAS_FONT_TEXT];
 };
 
-/* What a shape is painted with: a color (0xAARRGGBB, straight alpha). */
+/* The kinds of source a shape can be painted from besides a color. */
+enum canvas_source_kind {
+	CANVAS_SOURCE_LINEAR,
+	CANVAS_SOURCE_RADIAL,
+	CANVAS_SOURCE_CONIC,
+	CANVAS_SOURCE_PATTERN
+};
+
+/*
+ * A gradient or a pattern: what createLinearGradient, createRadialGradient,
+ * createConicGradient and createPattern make.  A paint refers to one
+ * without owning it; whoever made it (the binding) keeps it alive for as
+ * long as any state refers to it, and frees it with canvas_source_release.
+ *
+ * A gradient's geometry is in the user's space of the moment it paints:
+ * linear (x0, y0) to (x1, y1); radial the circle (x0, y0, r0) to the
+ * circle (x1, y1, r1); conic its center (x0, y0) and start angle (r0, in
+ * radians from the positive x axis, clockwise).  Its stops are kept in
+ * order of offset, those at one offset in the order they were added.  A
+ * pattern has its own copy of the picture, the directions it repeats in
+ * and its transform (pattern space to the user's space).
+ */
+struct canvas_source {
+	enum canvas_source_kind kind;
+	/* The binding's own handle for this source (the cell it lives in); not used here. */
+	void *handle;
+	double x0;
+	double y0;
+	double r0;
+	double x1;
+	double y1;
+	double r1;
+	struct vec_stop *stops;
+	size_t stop_count;
+	size_t stop_capacity;
+	struct img_bitmap image;
+	int repeat_x;
+	int repeat_y;
+	struct vec_matrix matrix;
+	/* Cleared when the picture of a pattern is of another origin: painting with it makes the canvas unreadable. */
+	int origin_clean;
+};
+
+/* What a shape is painted with: a color (0xAARRGGBB, straight alpha), or a source (a gradient or a pattern) when there is one. */
 struct canvas_paint {
 	uint32_t color;
+	struct canvas_source *source;
 };
 
 /*
@@ -128,6 +173,9 @@ struct canvas_state {
 	int align;
 	int baseline;
 	int direction;
+	/* imageSmoothingEnabled, and imageSmoothingQuality (0 low, 1 medium, 2 high). */
+	int smoothing;
+	int smoothing_quality;
 };
 
 /*
@@ -165,6 +213,23 @@ enum canvas_operation {
 
 /* Gives the color a pixel of a shape is painted with (0xAARRGGBB; none for an alpha of 0): the pixel's column and row. */
 typedef uint32_t (*canvas_shader)(void *context, int x, int y);
+
+/*
+ * What painting with a gradient or a pattern needs, made for one drawing
+ * by canvas_paint_shader: canvas_shading_color is the shader that reads
+ * it.  The user releases it with canvas_shading_release.
+ */
+struct canvas_shading {
+	const struct canvas_source *source;
+	struct vec_gradient gradient;
+	uint32_t *ramp;
+	int ramp_width;
+	/* Painted nowhere (a gradient without stops, or one the numbers make empty). */
+	int empty;
+	/* A pattern: the device pixel to the picture's pixel, and whether the pixels are blended. */
+	struct vec_matrix inverse;
+	int smooth;
+};
 
 /* The surface (canvas-surface.c). */
 void canvas_state_reset(struct canvas_state *state);
@@ -207,7 +272,18 @@ int canvas_path_stroke_contains(struct canvas_surface *surface, double x, double
 void canvas_stroke_rect_shape(struct canvas_surface *surface, double x, double y, double width, double height, int *note);
 int canvas_stroke_is_plain(const struct canvas_state *state);
 int canvas_rects_coverage(struct canvas_surface *surface, const double outer[4], const double inner[4]);
-void canvas_paint_rects(struct canvas_surface *surface, enum canvas_operation operation, uint32_t color, const double outer[4], const double inner[4], int *note);
+void canvas_paint_rects(struct canvas_surface *surface, enum canvas_operation operation, const struct canvas_paint *paint, const double outer[4], const double inner[4], int *note);
+
+/* Gradients and patterns (canvas-source.c). */
+void canvas_source_init(struct canvas_source *source, enum canvas_source_kind kind);
+void canvas_source_release(struct canvas_source *source);
+int canvas_source_add_stop(struct canvas_source *source, double offset, uint32_t color);
+int canvas_source_set_image(struct canvas_source *source, const struct img_bitmap *image, int repeat_x, int repeat_y, int origin_clean);
+int canvas_source_set_blank(struct canvas_source *source, int width, int height, int repeat_x, int repeat_y);
+void canvas_shading_init(struct canvas_shading *shading);
+void canvas_shading_release(struct canvas_shading *shading);
+int canvas_paint_shader(struct canvas_surface *surface, const struct canvas_paint *paint, struct canvas_shading *shading, canvas_shader *shader);
+uint32_t canvas_shading_color(void *context, int x, int y);
 
 /* A picture drawn onto the canvas (canvas-image.c). */
 void canvas_draw_image(struct canvas_surface *surface, const struct img_bitmap *source, double sx, double sy, double sw, double sh, double dx, double dy, double dw, double dh, int *note);

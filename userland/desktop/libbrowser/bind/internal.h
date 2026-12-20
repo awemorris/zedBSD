@@ -182,6 +182,8 @@ enum bind_interface_index {
 	BIND_INTERSECTION_OBSERVER,
 	BIND_RESIZE_OBSERVER,
 	BIND_CANVAS_RENDERING_CONTEXT_2D,
+	BIND_CANVAS_GRADIENT,
+	BIND_CANVAS_PATTERN,
 	BIND_INTERFACES
 };
 
@@ -652,6 +654,8 @@ extern const struct bind_interface bind_mutation_record_interface;
 extern const struct bind_interface bind_intersection_observer_interface;
 extern const struct bind_interface bind_resize_observer_interface;
 extern const struct bind_interface bind_canvas_rendering_context_2d_interface;
+extern const struct bind_interface bind_canvas_gradient_interface;
+extern const struct bind_interface bind_canvas_pattern_interface;
 extern const struct bind_interface bind_performance_observer_entry_list_interface;
 extern const struct bind_interface bind_location_interface;
 extern const struct bind_interface bind_html_image_element_interface;

@@ -233,6 +233,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/canvas/canvas-image.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-text.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-path.c \
+	$(LIBBROWSER_DIR)/canvas/canvas-source.c \
 	$(LIBBROWSER_DIR)/image/png-encode.c \
 	$(LIBBROWSER_DIR)/image/jpeg.c \
 	$(LIBBROWSER_DIR)/image/png.c \

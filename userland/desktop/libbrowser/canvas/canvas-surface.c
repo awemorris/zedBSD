@@ -44,7 +44,11 @@ canvas_state_reset(
 
 	/* The paints are opaque black, the width one pixel. */
 	state->fill.color = CANVAS_BLACK;
+	state->fill.source = NULL;
 	state->stroke.color = CANVAS_BLACK;
+	state->stroke.source = NULL;
+	state->smoothing = 1;
+	state->smoothing_quality = 0;
 	state->line_width = 1.0f;
 	state->line_cap = VEC_CAP_BUTT;
 	state->line_join = VEC_JOIN_MITER;

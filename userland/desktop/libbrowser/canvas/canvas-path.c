@@ -45,6 +45,7 @@ static int canvas_rasterize_lines(struct canvas_surface *surface, const struct v
 static int canvas_lines_contain(const struct vec_lines *lines, double x, double y, enum vec_fill_rule rule);
 static int canvas_stroke_outline(struct canvas_surface *surface);
 static void canvas_stroke_paint(struct canvas_surface *surface, int *note);
+static void canvas_composite_paint(struct canvas_surface *surface, enum canvas_operation operation, const struct canvas_paint *paint, int *note);
 static void canvas_prune_lines(struct vec_lines *lines);
 static void canvas_push_rect(struct canvas_surface *surface, const double rect[4]);
 
@@ -486,7 +487,7 @@ canvas_path_fill(
 		return;
 
 	/* The paint. */
-	canvas_composite_coverage(surface, CANVAS_OPERATION_PAINT, surface->state.fill.color, NULL, NULL, &surface->cover, note);
+	canvas_composite_paint(surface, CANVAS_OPERATION_PAINT, &surface->state.fill, note);
 }
 
 /*
@@ -581,7 +582,7 @@ canvas_stroke_paint(
 	usable = canvas_rasterize_lines(surface, &surface->outline, VEC_FILL_NONZERO);
 	if (!usable)
 		return;
-	canvas_composite_coverage(surface, CANVAS_OPERATION_PAINT, surface->state.stroke.color, NULL, NULL, &surface->cover, note);
+	canvas_composite_paint(surface, CANVAS_OPERATION_PAINT, &surface->state.stroke, note);
 }
 
 /*
@@ -844,7 +845,7 @@ void
 canvas_paint_rects(
 	struct canvas_surface *surface,
 	enum canvas_operation operation,
-	uint32_t color,
+	const struct canvas_paint *paint,
 	const double outer[4],
 	const double inner[4],
 	int *note)
@@ -858,7 +859,36 @@ canvas_paint_rects(
 		return;
 
 	/* The paint or the clear. */
-	canvas_composite_coverage(surface, operation, color, NULL, NULL, &surface->cover, note);
+	canvas_composite_paint(surface, operation, paint, note);
+}
+
+/*
+ * Composites the surface's cover with a paint (NULL: a clear, which has
+ * none): a color, or the colors of a gradient or a pattern.  A source that
+ * cannot paint leaves the surface as it is.
+ */
+static void
+canvas_composite_paint(
+	struct canvas_surface *surface,
+	enum canvas_operation operation,
+	const struct canvas_paint *paint,
+	int *note)
+{
+	struct canvas_shading shading;
+	canvas_shader shader;
+	int error;
+
+	/* A color, or a clear. */
+	*note = CANVAS_NOTE_NONE;
+	if (paint == NULL) {
+		canvas_composite_coverage(surface, operation, 0, NULL, NULL, &surface->cover, note);
+		return;
+	}
+	canvas_shading_init(&shading);
+	error = canvas_paint_shader(surface, paint, &shading, &shader);
+	if (error == 0)
+		canvas_composite_coverage(surface, operation, paint->color, shader, &shading, &surface->cover, note);
+	canvas_shading_release(&shading);
 }
 
 /* Adds the rectangle left, top, right, bottom of the user's space, mapped by the transform, as a contour of the lines. */

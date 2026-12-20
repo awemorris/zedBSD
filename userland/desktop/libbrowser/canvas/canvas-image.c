@@ -6,9 +6,10 @@
  */
 
 /*
- * The canvas's drawImage: a rectangle of a picture (an image, or another
- * canvas) drawn into a rectangle of the surface, scaled and smoothed by
- * bilinear sampling.
+ * The canvas's drawImage: a rectangle of a picture (an image, a video's
+ * frame or another canvas) drawn into a rectangle of the surface, scaled
+ * and smoothed by bilinear sampling (the nearest pixel when
+ * imageSmoothingEnabled is off).
  *
  * Each pixel of the destination rectangle takes the picture's color at the
  * point its center (cut to the rectangle) maps back to, the four nearest
@@ -40,6 +41,8 @@ struct canvas_samples {
 	int top;
 	int right;
 	int bottom;
+	/* Whether the pixels are blended by the distances (imageSmoothingEnabled), or the nearest is taken. */
+	int smooth;
 };
 
 /* What a pixel of a transformed drawing needs to find its color in the picture. */
@@ -305,6 +308,21 @@ canvas_sample(
 	int py;
 	int corner;
 
+	/* Without smoothing, the pixel the point is in (held inside the samples). */
+	if (!samples->smooth) {
+		px = (int)floor(x);
+		py = (int)floor(y);
+		if (px < samples->left)
+			px = samples->left;
+		if (px >= samples->right)
+			px = samples->right - 1;
+		if (py < samples->top)
+			py = samples->top;
+		if (py >= samples->bottom)
+			py = samples->bottom - 1;
+		return samples->pixels[(size_t)(py - samples->top) * samples->stride + (size_t)(px - samples->left)];
+	}
+
 	/* The pixel centers are the half points: the point is between the pixels x0 and x0 + 1. */
 	fx = x - 0.5;
 	fy = y - 0.5;
@@ -394,6 +412,7 @@ canvas_samples_prepare(
 
 	/* The rectangle of pixels. */
 	*copy = NULL;
+	samples->smooth = surface->state.smoothing;
 	samples->left = (int)floor(low_x);
 	samples->top = (int)floor(low_y);
 	samples->right = (int)ceil(high_x);

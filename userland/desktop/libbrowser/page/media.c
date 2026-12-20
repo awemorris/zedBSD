@@ -253,6 +253,34 @@ page_media_bitmap(
 }
 
 /*
+ * Gives a canvas the frame a <video> holds, when the page has its pixels
+ * (a video shown by a layer or by the presenter has none here: NULL).  A
+ * video with controls has them drawn into its pixels, so what is held is
+ * not the frame: NULL for it too.
+ * *flags says when the video may not be read back out of a canvas
+ * (BIND_PICTURE_TAINTED): an answer has not come, or one came from another
+ * origin than the page's (the final URL, after the redirects).
+ */
+const struct img_bitmap *
+page_media_picture(
+	const struct page *page,
+	const struct dom_element *element,
+	unsigned *flags)
+{
+	struct page_media *media;
+
+	*flags = 0;
+	media = media_find(page, element);
+	if (media == NULL || media->bitmap.pixels == NULL || media->bitmap.width <= 0 || media->bitmap.height <= 0)
+		return NULL;
+	if (media->controls)
+		return NULL;
+	if (media->object == 0 && media->local == 0 && (!media->answered || media->foreign))
+		*flags |= BIND_PICTURE_TAINTED;
+	return &media->bitmap;
+}
+
+/*
  * Gives the page the board of the view's video layers its videos may be
  * shown in (NULL: none, every video is drawn into the frame).  The page's
  * media made after it have a layer's number.
@@ -798,6 +826,8 @@ media_fetch_start(
 	wb_buffer_init(&value);
 	error = page_fetch(page_cookies(page), page->base, media->location, &value, NULL);
 	if (error == 0) {
+		media->answered = 1;
+		media->foreign = !page_url_own_origin(page, media->location);
 		media_start(media, value.data, value.length);
 		media_element_network(media, MEDIA_NET_DONE);
 	} else {
@@ -926,6 +956,8 @@ media_fetch_clear(
 
 	/* How it was being fetched. */
 	media->local = 0;
+	media->answered = 0;
+	media->foreign = 0;
 	media->preload = 0U;
 	media->range_started = 0;
 	media->range_mode = MEDIA_RANGE_UNKNOWN;
@@ -1273,6 +1305,24 @@ media_wake(
 		net_loader_ring(media->page->loader);
 }
 
+/*
+ * Notes the origin a response of the media came from (the final URL, after
+ * the redirects): the media is of the page's origin only while every answer
+ * so far was.  What a canvas needs to know of a video it draws.
+ */
+static void
+media_note_origin(
+	struct page_media *media,
+	const struct net_response *response)
+{
+	const char *url;
+
+	url = response->url.length != 0U ? wb_buffer_string(&response->url) : media->location;
+	media->answered = 1;
+	if (url == NULL || !page_url_own_origin(media->page, url))
+		media->foreign = 1;
+}
+
 /* The loader's callback for a media: its body played when it came (a failure, or a status other than 2xx, fails the element). */
 static void
 media_arrived(
@@ -1290,6 +1340,8 @@ media_arrived(
 	/* A response with the media's bytes. */
 	error = net_request_error(request);
 	response = net_request_response(request);
+	if (error == 0)
+		media_note_origin(media, response);
 	if (error == 0 && (response->status < 200 || response->status > 299))
 		error = EINVAL;
 	if (error != 0) {
@@ -1524,6 +1576,8 @@ media_range_arrived(
 	fetch->request = NULL;
 	error = net_request_error(request);
 	response = net_request_response(request);
+	if (error == 0)
+		media_note_origin(media, response);
 
 	/* The answer by how the media is read: the first, or a later one; an answer after the media was given up is ignored. */
 	if (media->range_mode == MEDIA_RANGE_UNKNOWN)
