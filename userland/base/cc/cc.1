@@ -1419,6 +1419,45 @@ An atomic object of 1, 2, 4 or 8 bytes is lock-free, which means that it is read
 written with instructions of the target; any other size, the 16 bytes of a
 .B "long double"
 included, is not, and is reached through the generic functions of the C library.
+.PP
+The GNU spellings of the atomic operations are accepted on an object that need not
+be atomic:
+.BR __atomic_load_n ,
+.BR __atomic_store_n ,
+.BR __atomic_exchange_n ,
+.BR __atomic_compare_exchange_n ,
+.BR __atomic_fetch_add ,
+.BR __atomic_fetch_sub ,
+.BR __atomic_fetch_and ,
+.BR __atomic_fetch_or ,
+.BR __atomic_fetch_xor ,
+.BR __atomic_add_fetch ,
+.BR __atomic_sub_fetch ,
+.BR __atomic_and_fetch ,
+.BR __atomic_or_fetch ,
+.BR __atomic_xor_fetch ,
+.BR __atomic_thread_fence ,
+.BR __atomic_signal_fence ,
+.B __atomic_always_lock_free
+and
+.BR __atomic_is_lock_free ,
+with the macros
+.BR __ATOMIC_RELAXED ,
+.BR __ATOMIC_CONSUME ,
+.BR __ATOMIC_ACQUIRE ,
+.BR __ATOMIC_RELEASE ,
+.B __ATOMIC_ACQ_REL
+and
+.BR __ATOMIC_SEQ_CST
+(0 to 5).
+The weak argument of
+.B __atomic_compare_exchange_n
+is an integer constant.
+The operations that add to or subtract from a pointer object are an error.
+A name that the program declares is an ordinary function.
+An undeclared name that begins with
+.B __atomic_
+and is not one of these is an error.
 A read or write of an object of a scalar type of 8 bytes or less that is
 qualified with
 .B volatile

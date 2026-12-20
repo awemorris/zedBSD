@@ -182,8 +182,13 @@ static const char *const month_names[12] = {
  * width of long and pointers, the byte order or the long double format: the
  * system's marks, the sizes of the types that have the same size on every
  * target, the 8-, 16- and 32-bit integer types and limits and the
- * character types.  The rest comes from the tables below, chosen by
+ * character types, and the values of the memory order names the GNU atomic
+ * builtins take.  The rest comes from the tables below, chosen by
  * pp_options_init.
+ *
+ * Values referenced: [C17] 7.17.1 (the order of memory_order) and the GCC user
+ * documentation "Built-in Functions for Memory Model Aware Atomic Operations"
+ * (the names and values of __ATOMIC_*).
  */
 static const char *const pp_common_predefines[] = {
 	"__ZEDBSD__=1",
@@ -246,6 +251,12 @@ static const char *const pp_common_predefines[] = {
 	"__UINT16_C_SUFFIX__=",
 	"__UINT32_C_SUFFIX__=U",
 	"__FLT_EVAL_METHOD__=0",
+	"__ATOMIC_RELAXED=0",
+	"__ATOMIC_CONSUME=1",
+	"__ATOMIC_ACQUIRE=2",
+	"__ATOMIC_RELEASE=3",
+	"__ATOMIC_ACQ_REL=4",
+	"__ATOMIC_SEQ_CST=5",
 	NULL
 };
 
