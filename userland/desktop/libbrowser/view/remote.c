@@ -93,6 +93,8 @@ struct remote_entry {
 	size_t mime_length;
 	unsigned char *body;
 	size_t length;
+	char *ancestor_urls;
+	size_t ancestor_urls_length;
 	struct bind_tape tape;
 	uint64_t port;
 	uint64_t serial;
@@ -455,8 +457,10 @@ view_remotes_load(
 		body_size = 1U;
 	entry.body = malloc(body_size);
 	entry.length = response->length;
+	entry.ancestor_urls = remote_strdup(response->ancestor_urls != NULL ? response->ancestor_urls : "", response->ancestor_urls != NULL ? response->ancestor_urls_length : 0);
+	entry.ancestor_urls_length = response->ancestor_urls != NULL ? response->ancestor_urls_length : 0;
 	bind_tape_init(&entry.tape);
-	if (entry.url == NULL || entry.mime == NULL || entry.body == NULL) {
+	if (entry.url == NULL || entry.mime == NULL || entry.body == NULL || entry.ancestor_urls == NULL) {
 		remote_entry_free(&entry);
 		return ENOMEM;
 	}
@@ -1882,6 +1886,7 @@ remote_entry_free(
 	free(entry->url);
 	free(entry->mime);
 	free(entry->body);
+	free(entry->ancestor_urls);
 	bind_tape_release(&entry->tape);
 	free(entry->origin);
 	free(entry->target);
@@ -2146,6 +2151,15 @@ remote_show(
 	error = view_make_remote_page(remotes->view, PORTABLE_FRAME_ADDRESS(), width, height, remote->dark, &made);
 	if (error != 0)
 		return;
+
+	/* The documents that embed the frame, which its iframes may not name again. */
+	if (entry->ancestor_urls_length != 0) {
+		error = wb_buffer_append(&made->embedder_urls, entry->ancestor_urls, entry->ancestor_urls_length);
+		if (error != 0) {
+			page_destroy(made);
+			return;
+		}
+	}
 	if (remote->tally != NULL)
 		page_set_frame_tally(made, remote->tally);
 	bind_window_set_remote(made->window, &remote_child_calls, remote, 1, parent_is_top);
