@@ -905,10 +905,9 @@ stream_complete(
 	 */
 	if (stream->has_body && !stream->request_done) {
 		error = stream_queue_reset(session, stream->id, H2_CANCEL, 0);
-		if (error != 0) {
-			error = h2_connection_oom(session);
-			return error;
-		}
+
+		/* Without memory the reset is given up: the response is complete, and the server stops sending the request's end on its own. */
+		(void)error;
 	}
 
 	/* The response is complete whatever became of the request. */
@@ -933,17 +932,26 @@ stream_reset(
 	struct h2_session *session,
 	struct h2_stream *stream)
 {
+	uint32_t id;
 	int error;
 
-	/* Tells the server to stop sending. */
-	error = stream_queue_reset(session, stream->id, H2_CANCEL, 1);
-	if (error != 0)
-		return error;
-
-	/* Forgets the stream; the octets it owed are credited to the connection. */
+	/*
+	 * Forgets the stream first, so that nothing that goes wrong after
+	 * names it again; the octets it owed are credited to the connection.
+	 */
+	id = stream->id;
 	error = stream_finish(session, stream, NULL, 1);
 	if (error != 0)
 		return error;
+
+	/*
+	 * Tells the server to stop sending, as the client's own frame like the
+	 * RST_STREAM of a cancel: it is not counted as an answer, and without
+	 * memory it is given up (what the server sends for the stream is
+	 * discarded as on any closed stream).
+	 */
+	error = stream_queue_reset(session, id, H2_CANCEL, 0);
+	(void)error;
 
 	/* Succeeded: the stream is reset. */
 	return 0;

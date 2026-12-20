@@ -369,7 +369,9 @@ void h2_session_destroy(struct h2_session *session);
  *    past its limit (EOVERFLOW): connection error ENHANCE_YOUR_CALM
  *    (10.5); a decoded list above header_list: the
  *    stream (if open) ends with RST_STREAM CANCEL and closed with error
- *    EMSGSIZE, by_peer 0;
+ *    EMSGSIZE, by_peer 0 (when that RST_STREAM, an answer, cannot be
+ *    queued, the connection ends instead, and closed's error is EPROTO
+ *    for output_limit, ENOMEM for memory);
  *  - the section: the first HEADERS of a stream, and every HEADERS while
  *    only interim responses came, is a response section; its :status
  *    100 or 102 to 199 makes it interim (at most 8 may come: the 9th is a
