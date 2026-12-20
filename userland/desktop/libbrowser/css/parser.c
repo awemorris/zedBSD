@@ -42,6 +42,8 @@ struct token_range {
 struct parser_state {
 	struct vm_heap *heap;
 	struct css_sheet *sheet;
+	/* The text of the sheet the tokens were read from (their offsets index it); NULL if it is not kept. */
+	const uint16_t *units;
 	struct wb_vector rules;
 	struct wb_vector imports;
 	struct wb_vector import_media;
@@ -143,6 +145,7 @@ static int parser_font_descriptor(struct parser_state *state, const struct css_t
 static int parser_font_family(struct parser_state *state, const struct css_token *tokens, size_t count, struct vm_string **family);
 static int parser_font_sources(struct parser_state *state, const struct css_token *tokens, size_t count, struct css_font_face *face);
 static int parser_font_weight(const struct css_token *token, int *weight);
+static int parser_font_ranges(struct parser_state *state, const struct css_token *tokens, size_t count, struct css_font_face *face);
 static int parser_font_format(const struct css_token *format);
 static int parser_keep_font_faces(struct parser_state *state);
 static int parser_add_rule(struct parser_state *state, struct token_range prelude, struct token_range block, const struct css_media *media);
@@ -218,6 +221,7 @@ css_parse_sheet(
 	/* Reads the rules, the ones in @media and @supports blocks too. */
 	state.heap = heap;
 	state.sheet = sheet;
+	state.units = units;
 	state.scope = NULL;
 	state.container = NULL;
 	state.layer = 0;
@@ -3678,7 +3682,7 @@ parser_trim(
 
 /*
  * Reads an @font-face rule's descriptors (ws074-p070): font-family,
- * font-weight (a weight or a range), font-style and src.  A face without a
+ * font-weight (a weight or a range), font-style, unicode-range and src.  A face without a
  * family or a source is not kept.
  */
 static int
@@ -3750,6 +3754,7 @@ parser_font_descriptor(
 	int is_weight;
 	int is_style;
 	int is_src;
+	int is_range;
 	int is_italic;
 	int error;
 
@@ -3809,7 +3814,98 @@ parser_font_descriptor(
 		return error;
 	}
 
-	/* A descriptor this pass does not use (font-display, unicode-range, ...). */
+	/* unicode-range: the code points the face covers. */
+	is_range = css_ident_equal(name, "unicode-range");
+	if (is_range) {
+		error = parser_font_ranges(state, tokens, count, face);
+		return error;
+	}
+
+	/* A descriptor this pass does not use (font-display, ...). */
+	return 0;
+}
+
+/*
+ * Reads a unicode-range descriptor: <urange> values joined by commas.  One
+ * that does not read makes the whole descriptor invalid, and it is passed
+ * by (the face keeps the ranges it had).  Otherwise the ranges, sorted and
+ * joined, replace the face's ranges.  Gives ENOMEM when memory runs out.
+ */
+static int
+parser_font_ranges(
+	struct parser_state *state,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_font_face *face)
+{
+	struct wb_vector found;
+	struct css_unicode_range range;
+	struct css_unicode_range *kept;
+	size_t start;
+	size_t end;
+	size_t last;
+	size_t joined;
+	size_t index;
+	int error;
+
+	/* The sheet's text is what the ranges are read from. */
+	if (state->units == NULL)
+		return 0;
+
+	/* Each comma-separated group is one range. */
+	wb_vector_init(&found, sizeof(struct css_unicode_range));
+	start = 0;
+	while (start <= count) {
+		end = start;
+		while (end < count && tokens[end].type != CSS_TOKEN_COMMA)
+			end++;
+
+		/* The group without the whitespace around it; it is empty or has whitespace inside when invalid. */
+		last = end;
+		while (start < last && tokens[start].type == CSS_TOKEN_WHITESPACE)
+			start++;
+		while (last > start && tokens[last - 1U].type == CSS_TOKEN_WHITESPACE)
+			last--;
+		if (start == last) {
+			wb_vector_release(&found);
+			return 0;
+		}
+		for (index = start; index < last; index++) {
+			if (tokens[index].type == CSS_TOKEN_WHITESPACE) {
+				wb_vector_release(&found);
+				return 0;
+			}
+		}
+
+		/* Reads the group from the sheet's text. */
+		error = css_urange_parse(state->units + tokens[start].source_start, tokens[last - 1U].source_end - tokens[start].source_start, &range.first, &range.last);
+		if (error != 0) {
+			wb_vector_release(&found);
+			return 0;
+		}
+		error = wb_vector_push(&found, &range);
+		if (error != 0) {
+			wb_vector_release(&found);
+			return error;
+		}
+
+		/* The next group starts after the comma. */
+		start = end + 1U;
+	}
+
+	/* Sorts and joins them, and keeps them in the sheet's arena. */
+	joined = css_urange_normalize(found.items, found.count);
+	kept = wb_arena_alloc(&state->sheet->arena, joined * sizeof(struct css_unicode_range));
+	if (kept == NULL) {
+		wb_vector_release(&found);
+		return ENOMEM;
+	}
+	memcpy(kept, found.items, joined * sizeof(struct css_unicode_range));
+	wb_vector_release(&found);
+
+	/* A later descriptor replaces an earlier one. */
+	face->ranges = kept;
+	face->range_count = joined;
 	return 0;
 }
 
