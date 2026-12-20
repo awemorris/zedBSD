@@ -46,6 +46,15 @@ struct view_touch_answer {
 	unsigned actions;
 };
 
+/* How many of the view's answers to the program's scroll gestures the published state keeps (the newest replace the oldest). */
+#define VIEW_SCROLL_ANSWERS	4U
+
+/* What the view answered for the program's scroll gesture (BROWSER_SCROLL_TARGET_*; a gesture of 0 is empty). */
+struct view_scroll_answer {
+	uint32_t gesture;
+	struct browser_scroll_target target;
+};
+
 /* The most bytes of the focused field's value the published state keeps (browser_view_text_context). */
 #define VIEW_SNAPSHOT_TEXT_MAX	8192U
 
@@ -149,6 +158,8 @@ struct view_snapshot {
 	struct view_touch_answer touch_answers[VIEW_TOUCH_ANSWERS];
 	unsigned touch_answer_next;
 	int touch_actions_used;
+	struct view_scroll_answer scroll_answers[VIEW_SCROLL_ANSWERS];
+	unsigned scroll_answer_next;
 	uint64_t serial;
 };
 
@@ -173,6 +184,7 @@ int view_front_pointer_leave(struct browser_view *view);
 int view_front_wheel(struct browser_view *view, float x, float y, float delta_x, float delta_y, uint32_t modifiers);
 int view_front_touch(struct browser_view *view, int kind, uint32_t contact, float x, float y, uint32_t modifiers);
 int view_front_touch_tap(struct browser_view *view, uint32_t contact, float x, float y, int button, uint32_t modifiers);
+int view_front_scroll_gesture(struct browser_view *view, int step, uint32_t gesture, float x, float y, float dx, float dy);
 int view_front_key(struct browser_view *view, const char *key, const char *code, const char *text, int pressed, int repeat, uint32_t modifiers);
 int view_front_focus(struct browser_view *view, int focused);
 int view_front_focus_field(struct browser_view *view, const char *autocomplete);

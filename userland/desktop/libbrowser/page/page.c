@@ -211,6 +211,8 @@ page_create(
 
 	/* Keeps the autofocus candidates alive as roots (none yet), and watches the document's insertions for them. */
 	error = page_autofocus_init(created);
+	if (error == 0)
+		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->scroll_latch);
 	if (error != 0) {
 		vm_heap_destroy(created->heap);
 		free(created);
