@@ -105,6 +105,7 @@ static struct dom_element *handler_body(const struct bind_window *window);
 static int handler_attribute_name(struct vm_realm *realm, const struct vm_string *type, struct vm_string **name);
 static int handler_scope(struct bind_window *window, struct dom_element *element, struct vm_object **scope, struct vm_cell **root);
 static int handler_compile(struct bind_window *window, struct dom_node *node, struct vm_string *type, const struct vm_string *source, vm_value *handler);
+static int handler_scripting(struct bind_window *window, vm_value current);
 
 /*
  * Defines the event handler attributes (onclick and the like) an
@@ -285,6 +286,42 @@ handler_append(
 }
 
 /*
+ * Tells whether a target's handler text may be compiled: the document
+ * of its content attributes (the element's node document, or the
+ * window's own) must have a window that is not retired, and that
+ * window's frame, if any, must let scripts run.
+ */
+static int
+handler_scripting(
+	struct bind_window *window,
+	vm_value current)
+{
+	struct bind_window *view;
+	struct dom_node *node;
+
+	/* The window's handlers are of its own document; a target that is not a node has no content attributes. */
+	if (current == vm_value_cell(window->realm->global)) {
+		view = window->document->view;
+	} else {
+		node = bind_node_of(current);
+		if (node == NULL)
+			return 1;
+		view = node->document->view;
+	}
+
+	/* A document without a window, or with a retired one, compiles no handler text. */
+	if (view == NULL || view->detached)
+		return 0;
+
+	/* Nor does the document of a frame whose sandbox lacks allow-scripts. */
+	if (view->frame != NULL && !bind_frame_scripts_allowed(view->frame))
+		return 0;
+
+	/* Succeeded: scripting is enabled for the document. */
+	return 1;
+}
+
+/*
  * Makes a target's handler of a type current: an uncompiled content
  * attribute (one the parser set, or one changed since) is compiled now.
  */
@@ -300,6 +337,10 @@ bind_handler_prepare(
 	size_t index;
 	int found;
 	int status;
+
+	/* Scripting disabled: the text stays uncompiled, to be compiled once its element is in a document that runs scripts. */
+	if (!handler_scripting(window, current))
+		return 0;
 
 	/* The handler listener, made from a parsed attribute when there is one. */
 	status = handler_slot(window, current, type, &listeners, &index, &found);

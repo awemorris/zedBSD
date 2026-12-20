@@ -940,9 +940,9 @@ vm_add(
 		status = vm_to_string(realm, right_primitive, &right_string);
 		if (status != 0)
 			return status;
-		joined = vm_string_concat(realm->heap, left_string, right_string);
-		if (joined == NULL)
-			return ENOMEM;
+		status = vm_concat(realm, left_string, right_string, &joined);
+		if (status != 0)
+			return status;
 		*result = vm_value_cell(joined);
 		return 0;
 	}
@@ -1247,6 +1247,11 @@ vm_error_create(
 		return ENOMEM;
 	error_object->kind = VM_KIND_ERROR;
 
+	/* Its own stack property, which tells the call stack when read (before the message, as V8 orders them). */
+	status = vm_error_stack_define(realm, error_object);
+	if (status != 0)
+		return status;
+
 	/* The message: writable and configurable, not enumerable. */
 	if (message[0] != '\0') {
 		text = vm_string_from_utf8(realm->heap, message, strlen(message));
@@ -1322,8 +1327,57 @@ vm_stack_limit(
 }
 
 /*
+ * Gives an Error object its own stack accessor, whose getter and setter
+ * every error shares (the accessor tells the call stack kept by
+ * vm_error_capture when it is read).  A realm without Error gives none.
+ * Returns 0 or ENOMEM.
+ */
+int
+vm_error_stack_define(
+	struct vm_realm *realm,
+	struct vm_object *error_object)
+{
+	struct vm_accessor *accessor;
+	struct vm_cell *accessor_root;
+	struct vm_object *getter;
+	struct vm_object *setter;
+	vm_value key;
+	int status;
+
+	/* Without Error there is no stack property to tell it. */
+	if (realm->intrinsics[VM_INTRINSIC_ERROR] == NULL)
+		return 0;
+
+	/* The own stack accessor, whose getter and setter every error shares. */
+	getter = realm->intrinsics[VM_INTRINSIC_ERROR_STACK_GETTER];
+	setter = realm->intrinsics[VM_INTRINSIC_ERROR_STACK_SETTER];
+	if (getter == NULL || setter == NULL)
+		return 0;
+	accessor = vm_accessor_create(realm->heap, vm_value_cell(getter), vm_value_cell(setter));
+	if (accessor == NULL)
+		return ENOMEM;
+
+	/* The pair is held while the key is made and the property is published. */
+	accessor_root = &accessor->cell;
+	status = vm_heap_add_root(realm->heap, &accessor_root);
+	if (status != 0)
+		return status;
+	key = vm_key_from_ascii(realm->heap, "stack");
+	if (key == VM_VALUE_EMPTY) {
+		vm_heap_remove_root(realm->heap, &accessor_root);
+		return ENOMEM;
+	}
+	status = vm_object_define(realm->heap, error_object, key, vm_value_cell(accessor),
+	    VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE);
+	vm_heap_remove_root(realm->heap, &accessor_root);
+
+	/* Reports the definition. */
+	return status;
+}
+
+/*
  * Keeps the call stack of the realm in an Error object (its stack
- * property tells it when it is read), as many frames as the limit says.
+ * accessor tells it when it is read), as many frames as the limit says.
  * A realm without Error keeps none.  Returns 0 or ENOMEM.
  */
 int
@@ -1449,6 +1503,159 @@ vm_throw_uninitialized(
 	/* Reports the throw. */
 	status = vm_throw_reference_error(realm, text);
 	return status;
+}
+
+/*
+ * Throws the TypeError of a property definition an object refused (a class
+ * field on an object that takes no new property or has a fixed one of the
+ * key, or a proxy whose trap said no).
+ */
+int
+vm_throw_define_refused(
+	struct vm_realm *realm,
+	struct vm_object *object,
+	vm_value key)
+{
+	struct vm_descriptor current;
+	struct wb_buffer name;
+	struct vm_string *string;
+	struct vm_symbol *symbol;
+	char text[200];
+	int is_string;
+	int is_cell;
+	int found;
+	int status;
+
+	/* The key as UTF-8: a string, an index, or a symbol's description. */
+	wb_buffer_init(&name);
+	status = 0;
+	is_string = vm_value_is_string(key);
+	is_cell = vm_value_is_cell(key);
+	if (is_string) {
+		string = (struct vm_string *)vm_value_as_cell(key);
+		status = vm_string_to_utf8(string, &name);
+	} else if (vm_value_is_int32(key)) {
+		snprintf(text, sizeof(text), "%d", (int)vm_value_as_int32(key));
+		status = wb_buffer_append(&name, text, strlen(text));
+	} else if (is_cell && vm_value_as_cell(key)->type == &vm_symbol_type) {
+		symbol = (struct vm_symbol *)vm_value_as_cell(key);
+		status = wb_buffer_append(&name, "Symbol(", 7);
+		if (status == 0 && vm_value_is_string(symbol->description))
+			status = vm_string_to_utf8((struct vm_string *)vm_value_as_cell(symbol->description), &name);
+		if (status == 0)
+			status = wb_buffer_append(&name, ")", 1);
+	}
+	if (status != 0) {
+		wb_buffer_release(&name);
+		return status;
+	}
+
+	/* The message, as Chromium words it. */
+	found = 1;
+	if (object->kind != VM_KIND_PROXY)
+		found = vm_get_own_descriptor(object, key, &current);
+	if (object->kind == VM_KIND_PROXY) {
+		snprintf(text, sizeof(text), "'defineProperty' on proxy: trap returned falsish for property '%.120s'", wb_buffer_string(&name));
+	} else if (found == 0 && (object->flags & VM_OBJECT_NOT_EXTENSIBLE) != 0U) {
+		snprintf(text, sizeof(text), "Cannot define property %.120s, object is not extensible", wb_buffer_string(&name));
+	} else {
+		snprintf(text, sizeof(text), "Cannot redefine property: %.120s", wb_buffer_string(&name));
+	}
+	wb_buffer_release(&name);
+
+	/* Reports the throw. */
+	status = vm_throw_type_error(realm, text);
+	return status;
+}
+
+/*
+ * Throws the RangeError of a string longer than a string may be.
+ */
+int
+vm_throw_string_length(
+	struct vm_realm *realm)
+{
+	int status;
+
+	/* As Chromium words it. */
+	status = vm_throw_range_error(realm, "Invalid string length");
+	return status;
+}
+
+/*
+ * Checks that a string of length units can take extra more; the RangeError
+ * of a string too long when it cannot.
+ */
+int
+vm_string_room(
+	struct vm_realm *realm,
+	size_t length,
+	size_t extra)
+{
+	int status;
+
+	/* Too long. */
+	if (length > VM_STRING_LENGTH_MAX || extra > VM_STRING_LENGTH_MAX - length) {
+		status = vm_throw_string_length(realm);
+		return status;
+	}
+
+	/* Succeeded: there is room. */
+	return 0;
+}
+
+/*
+ * Makes the string of left followed by right: the RangeError of a result
+ * too long, or ENOMEM.
+ */
+int
+vm_concat(
+	struct vm_realm *realm,
+	const struct vm_string *left,
+	const struct vm_string *right,
+	struct vm_string **result)
+{
+	int status;
+
+	/* A result too long is the script's error. */
+	status = vm_string_room(realm, left->length, right->length);
+	if (status != 0)
+		return status;
+
+	/* Otherwise only memory can fail. */
+	*result = vm_string_concat(realm->heap, left, right);
+	if (*result == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the joined string. */
+	return 0;
+}
+
+/*
+ * Makes a string of length UTF-16 units: the RangeError of a string too
+ * long, or ENOMEM.
+ */
+int
+vm_units_string(
+	struct vm_realm *realm,
+	const uint16_t *units,
+	size_t length,
+	struct vm_string **result)
+{
+	int status;
+
+	/* A string too long is the script's error. */
+	status = vm_string_room(realm, length, 0);
+	if (status != 0)
+		return status;
+
+	/* Otherwise only memory can fail. */
+	*result = vm_string_from_units(realm->heap, units, length);
+	if (*result == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the string. */
+	return 0;
 }
 
 /*

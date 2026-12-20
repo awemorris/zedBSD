@@ -93,6 +93,10 @@ struct remote_entry {
 	size_t mime_length;
 	unsigned char *body;
 	size_t length;
+	char *ancestor_urls;
+	size_t ancestor_urls_length;
+	char *ancestor_origins;
+	size_t ancestor_origins_length;
 	/* The frame's target name (a response). */
 	char *name;
 	struct bind_tape tape;
@@ -174,6 +178,7 @@ struct view_remote {
 	int height;
 	int sized;
 	struct paint_scene *scene;
+	uint64_t scene_generation;
 	layout_unit scroll_x;
 	layout_unit scroll_y;
 	int frames_count;
@@ -181,6 +186,8 @@ struct view_remote {
 	int top_count;
 	int parent_is_top;
 	int dark;
+	int screen_width;
+	int screen_height;
 	struct page *own;
 	int told;
 	uint64_t epoch_ns;
@@ -459,8 +466,12 @@ view_remotes_load(
 		body_size = 1U;
 	entry.body = malloc(body_size);
 	entry.length = response->length;
+	entry.ancestor_urls = remote_strdup(response->ancestor_urls != NULL ? response->ancestor_urls : "", response->ancestor_urls != NULL ? response->ancestor_urls_length : 0);
+	entry.ancestor_urls_length = response->ancestor_urls != NULL ? response->ancestor_urls_length : 0;
+	entry.ancestor_origins = remote_strdup(response->ancestor_origins != NULL ? response->ancestor_origins : "", response->ancestor_origins != NULL ? response->ancestor_origins_length : 0);
+	entry.ancestor_origins_length = response->ancestor_origins != NULL ? response->ancestor_origins_length : 0;
 	bind_tape_init(&entry.tape);
-	if (entry.url == NULL || entry.mime == NULL || entry.body == NULL || (response->name != NULL && entry.name == NULL)) {
+	if (entry.url == NULL || entry.mime == NULL || entry.body == NULL || entry.ancestor_urls == NULL || entry.ancestor_origins == NULL || (response->name != NULL && entry.name == NULL)) {
 		remote_entry_free(&entry);
 		return ENOMEM;
 	}
@@ -511,6 +522,8 @@ view_remotes_load(
 	remote->attached = 1;
 	remote->parent_is_top = element->node.document->view == page->window;
 	remote->dark = page->dark;
+	remote->screen_width = page->screen_width;
+	remote->screen_height = page->screen_height;
 	remote->tally = page->frame_tally;
 	bind_frame_tally_retain(remote->tally);
 	remote->parent_count = remote_count_document(element->node.document);
@@ -1887,6 +1900,8 @@ remote_entry_free(
 	free(entry->mime);
 	free(entry->name);
 	free(entry->body);
+	free(entry->ancestor_urls);
+	free(entry->ancestor_origins);
 	bind_tape_release(&entry->tape);
 	free(entry->origin);
 	free(entry->target);
@@ -2121,6 +2136,8 @@ remote_show(
 	struct vm_agent *agent;
 	int width;
 	int height;
+	int screen_width;
+	int screen_height;
 	int parent_is_top;
 	int error;
 
@@ -2143,14 +2160,32 @@ remote_show(
 	width = remote->width > 0 ? remote->width : 300;
 	height = remote->height > 0 ? remote->height : 150;
 	parent_is_top = remote->parent_is_top;
+	screen_width = remote->screen_width;
+	screen_height = remote->screen_height;
 	remote->sized = 0;
 
 	wb_mutex_unlock(&remotes->lock);
 
 	/* The new page, its heap's stack this thread's. */
-	error = view_make_remote_page(remotes->view, PORTABLE_FRAME_ADDRESS(), width, height, remote->dark, &made);
+	error = view_make_remote_page(remotes->view, PORTABLE_FRAME_ADDRESS(), width, height, remote->dark, screen_width, screen_height, &made);
 	if (error != 0)
 		return;
+
+	/* The documents that embed the frame, which its iframes may not name again. */
+	if (entry->ancestor_urls_length != 0) {
+		error = wb_buffer_append(&made->embedder_urls, entry->ancestor_urls, entry->ancestor_urls_length);
+		if (error != 0) {
+			page_destroy(made);
+			return;
+		}
+	}
+	if (entry->ancestor_origins_length != 0) {
+		error = wb_buffer_append(&made->embedder_origins, entry->ancestor_origins, entry->ancestor_origins_length);
+		if (error != 0) {
+			page_destroy(made);
+			return;
+		}
+	}
 	if (remote->tally != NULL)
 		page_set_frame_tally(made, remote->tally);
 	bind_window_set_remote(made->window, &remote_child_calls, remote, 1, parent_is_top);
@@ -2399,7 +2434,8 @@ remote_commit(
 		kept = 0;
 		if (error == 0 && page_paint_kept(page)) {
 			/* The layout stood as it was: the list, or the scene made of it, is the page's still. */
-			kept = page->paint_taken && remote->scene != NULL;
+			page_paint_skip(page);
+			kept = page->paint_taken && remote->scene != NULL && remote->scene_generation == page->paint_generation;
 		} else if (error == 0) {
 			error = page_paint(page);
 		}
@@ -2439,6 +2475,7 @@ remote_commit(
 
 	old = remote->scene;
 	remote->scene = made;
+	remote->scene_generation = page->paint_generation;
 	remote->scroll_x = layout_from_px((float)page->scroll_x);
 	remote->scroll_y = layout_from_px((float)page->scroll_y);
 

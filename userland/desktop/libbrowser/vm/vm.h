@@ -74,6 +74,9 @@
 /* The bits of the canonical NaN, the one NaN a value holds. */
 #define VM_VALUE_NAN_BITS 0x7FF8000000000000ULL
 
+/* The longest string, in UTF-16 units (Chromium's; a longer one is a RangeError). */
+#define VM_STRING_LENGTH_MAX ((1U << 29) - 24U)
+
 /* The attributes of a property. */
 #define VM_PROPERTY_WRITABLE 0x1U
 #define VM_PROPERTY_ENUMERABLE 0x2U
@@ -272,6 +275,8 @@ enum vm_intrinsic {
 	VM_INTRINSIC_EVAL,
 	VM_INTRINSIC_REGEXP_STRING_ITERATOR_PROTOTYPE,
 	VM_INTRINSIC_ERROR,
+	VM_INTRINSIC_ERROR_STACK_GETTER,
+	VM_INTRINSIC_ERROR_STACK_SETTER,
 	VM_INTRINSICS
 };
 
@@ -678,6 +683,12 @@ struct vm_stack_trace {
  */
 typedef int (*vm_direct_eval)(struct vm_realm *realm, vm_value source, vm_value record, vm_value env, vm_value this_value, struct vm_function *caller, vm_value *result);
 
+/* An array Array.prototype.join or toLocaleString is joining, on the C stack of the call, with the one it is nested in. */
+struct vm_join_frame {
+	const struct vm_join_frame *outer;
+	vm_value object;
+};
+
 /*
  * A realm: the global object and the intrinsic objects a script's objects
  * are made from, the exception being thrown, and the VM stack its code
@@ -742,6 +753,8 @@ struct vm_realm {
 	unsigned depth;
 	/* Counts realm-aware property calls so native fallback chains cannot recurse without a bound. */
 	unsigned property_depth;
+	/* The arrays being joined now, innermost first: one met again joins as empty (a cycle). */
+	const struct vm_join_frame *joining;
 	void *host;
 	/* Where the microtasks of a retired realm are queued instead (a live realm that drains them), or NULL. */
 	struct vm_realm *job_target;
@@ -802,6 +815,7 @@ int vm_heap_create(struct vm_heap **heap, size_t limit);
 void vm_heap_destroy(struct vm_heap *heap);
 void vm_heap_set_stack_base(struct vm_heap *heap, const void *base);
 const void *vm_heap_stack_base(const struct vm_heap *heap);
+int vm_stack_check(struct vm_realm *realm);
 void *vm_heap_alloc(struct vm_heap *heap, const struct vm_cell_type *type, size_t size);
 void vm_heap_collect(struct vm_heap *heap);
 void vm_heap_set_stress(struct vm_heap *heap, int on);
@@ -995,6 +1009,7 @@ int vm_typeof(struct vm_realm *realm, vm_value value, vm_value *result);
 int vm_throw_error(struct vm_realm *realm, int kind, const char *message);
 int vm_error_create(struct vm_realm *realm, int kind, const char *message, vm_value *error_value);
 int vm_stack_limit(struct vm_realm *realm, uint32_t *limit, int *kept);
+int vm_error_stack_define(struct vm_realm *realm, struct vm_object *error_object);
 int vm_error_capture(struct vm_realm *realm, struct vm_object *error_object);
 int vm_throw_type_error(struct vm_realm *realm, const char *message);
 int vm_throw_range_error(struct vm_realm *realm, const char *message);
@@ -1002,6 +1017,11 @@ int vm_throw_reference_error(struct vm_realm *realm, const char *message);
 int vm_throw_not_defined(struct vm_realm *realm, vm_value key);
 int vm_throw_uninitialized(struct vm_realm *realm, vm_value key);
 int vm_throw_redeclared(struct vm_realm *realm, vm_value key);
+int vm_throw_define_refused(struct vm_realm *realm, struct vm_object *object, vm_value key);
+int vm_throw_string_length(struct vm_realm *realm);
+int vm_string_room(struct vm_realm *realm, size_t length, size_t extra);
+int vm_concat(struct vm_realm *realm, const struct vm_string *left, const struct vm_string *right, struct vm_string **result);
+int vm_units_string(struct vm_realm *realm, const uint16_t *units, size_t length, struct vm_string **result);
 int vm_is_space(uint16_t unit);
 
 /* Properties of any value, globals and enumeration (access.c). */

@@ -658,6 +658,32 @@ page_set_color_scheme(
 }
 
 /*
+ * Tells the page the screen's size in CSS pixels (0 and 0 when it is not
+ * known): its media queries (device-width) and its scripts' screen see it.
+ */
+void
+page_set_screen(
+	struct page *page,
+	int width,
+	int height)
+{
+	/* Not known as a pair. */
+	if (width <= 0 || height <= 0) {
+		width = 0;
+		height = 0;
+	}
+	page->screen_width = width;
+	page->screen_height = height;
+	bind_window_set_screen(page->window, width, height);
+
+	/* The engines made already test the new screen. */
+	if (page->css != NULL)
+		css_engine_set_screen(page->css, (float)width, (float)height);
+	if (page->query_css != NULL)
+		css_engine_set_screen(page->query_css, (float)width, (float)height);
+}
+
+/*
  * Tells the page the fonts its view draws with, which a script's question
  * about the geometry lays the page out with (the paths must outlive the
  * page).
@@ -1103,8 +1129,8 @@ page_layout(
 	page->laid_out_visits = page->visits_generation;
 	page->layout_serial++;
 
-	/* A new layout moves what an IntersectionObserver watches (a failure for memory only loses this evaluation). */
-	(void)bind_intersection_note(page->window);
+	/* A new layout moves what an observer watches (a failure for memory only loses this evaluation). */
+	(void)bind_layout_observer_note(page->window);
 
 	/* The changes recorded so far are in this layout (a style pass has taken the style ones already). */
 	dom_changes_clear_layout(page->document);
@@ -1210,6 +1236,13 @@ page_lend_layout(
 {
 	struct page_tree_args args;
 	int error;
+
+	/* A frame's document has its own web fonts (the page is laid out again to open the new ones). */
+	if (document != page->document) {
+		error = page_fonts_add_frame(page, document, engine);
+		if (error != 0)
+			return error;
+	}
 
 	/* The tree's arguments, lent. */
 	args.page = page;
@@ -1538,6 +1571,7 @@ page_engine_fresh(
 			css_engine_set_visited_lookup(page->css, page_link_visited, page);
 		css_engine_set_view_transition(page->css, page->vt_active, page->vt_types, page->vt_type_count);
 		css_engine_set_color_scheme(page->css, page->dark);
+		css_engine_set_screen(page->css, (float)page->screen_width, (float)page->screen_height);
 		css_engine_set_container_lookup(page->css, page_container_size, page);
 		error = page_sheets_add(page);
 	}
@@ -1859,6 +1893,18 @@ page_paint(
 
 	/* Succeeded: the page has its display list. */
 	return 0;
+}
+
+/*
+ * Takes the place of page_paint when the display list stood (page_paint_kept):
+ * the shared style values no kept style holds any more go all the same.
+ */
+void
+page_paint_skip(
+	struct page *page)
+{
+	/* The same sweep page_paint ends with. */
+	css_engine_sweep_values(page->css);
 }
 
 /*
@@ -2680,6 +2726,7 @@ page_gather_styles(
 		css_engine_set_visited_lookup(page->css, page_link_visited, page);
 	css_engine_set_view_transition(page->css, page->vt_active, page->vt_types, page->vt_type_count);
 	css_engine_set_color_scheme(page->css, page->dark);
+	css_engine_set_screen(page->css, (float)page->screen_width, (float)page->screen_height);
 
 	/* The document's sheets, parsed once and lent to the engine. */
 	error = page_sheets_add(page);

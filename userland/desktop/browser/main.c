@@ -10,7 +10,7 @@
  *
  *   browser [--display=NAME] [--width=N] [--height=N] [--ca-file=PEM] [--no-gpu] [--no-video-layer] [URL]
  *   browser --dump=dom|style|layout|paint [--width=N] [--height=N] [--font=PATH] FILE
- *   browser --run [--width=N] [--height=N] FILE
+ *   browser --run [--width=N] [--height=N] [--screen=WxH] FILE
  *   browser --dump=ast [--module] [--strict] FILE.js
  *   browser --js [--strict] FILE.js
  *   browser --dump=code [--strict] FILE.js
@@ -134,6 +134,8 @@ struct main_options {
 	int threads;
 	int stats;
 	unsigned follow;
+	unsigned screen_width;
+	unsigned screen_height;
 };
 
 /*
@@ -217,6 +219,7 @@ static void main_console_err(void *context, struct browser_view *view, int level
 static int main_draw_gpu(struct browser_view *view, int threads, uint32_t *pixels, unsigned width, unsigned height);
 static int main_write_ppm(const char *path, const uint32_t *pixels, unsigned width, unsigned height);
 static int main_parse_size(const char *text, unsigned *size);
+static int main_parse_screen(const char *text, unsigned *width, unsigned *height);
 static int main_parse_budget(const char *text, double *budget);
 static const char *main_value(const char *argument, const char *name);
 static void main_usage(FILE *stream);
@@ -518,6 +521,10 @@ main_open(
 		main_close(page);
 		return 1;
 	}
+
+	/* The screen's size the pages see, when --screen gave it. */
+	if (options->screen_width != 0U)
+		browser_view_set_screen(page->view, options->screen_width, options->screen_height);
 
 	/* The counters of the view, when asked for. */
 	if (options->stats)
@@ -1356,6 +1363,16 @@ main_parse(
 			continue;
 		}
 
+		/* The screen's size in CSS pixels (device-width, screen). */
+		value = main_value(argv[index], "--screen=");
+		if (value != NULL) {
+			error = main_parse_screen(value, &options->screen_width, &options->screen_height);
+			if (error != 0)
+				return error;
+
+			continue;
+		}
+
 		/* An unknown option is refused. */
 		if (argv[index][0] == '-') {
 			fprintf(stderr, "browser: unknown option %s\n", argv[index]);
@@ -1444,6 +1461,43 @@ main_parse_size(
 	return 0;
 }
 
+/* Reads a screen size, WIDTHxHEIGHT in pixels. */
+static int
+main_parse_screen(
+	const char *text,
+	unsigned *width,
+	unsigned *height)
+{
+	unsigned long first;
+	unsigned long second;
+	char *end;
+
+	/* The width, then the x, then the height, which must end the word. */
+	errno = 0;
+	first = strtoul(text, &end, 10);
+	if (errno != 0 || end == text || *end != 'x') {
+		fprintf(stderr, "browser: %s is not a screen size\n", text);
+		return EINVAL;
+	}
+	text = end + 1;
+	second = strtoul(text, &end, 10);
+	if (errno != 0 || end == text || *end != '\0') {
+		fprintf(stderr, "browser: %s is not a screen size\n", text);
+		return EINVAL;
+	}
+
+	/* Refuses a size of nothing or past what a window can be. */
+	if (first == 0 || second == 0 || first > MAIN_MAX_SIZE || second > MAIN_MAX_SIZE) {
+		fprintf(stderr, "browser: screen size is out of range\n");
+		return EINVAL;
+	}
+
+	/* Succeeded: the size fits. */
+	*width = (unsigned)first;
+	*height = (unsigned)second;
+	return 0;
+}
+
 /* Finds the value after name= in an argument, or NULL when the argument is another option. */
 static const char *
 main_value(
@@ -1473,7 +1527,7 @@ main_usage(
 		"usage: browser [--display=NAME] [--width=N] [--height=N] [--ca-file=PEM] [--no-gpu] [--no-video-layer] [URL]\n"
 		"       browser --dump=dom|style|layout|paint [--width=N] [--height=N] [--font=PATH]\n"
 		"                        [--mono-font=PATH] [--fallback-font=PATH] FILE\n"
-		"       browser --run [--width=N] [--height=N] FILE\n"
+		"       browser --run [--width=N] [--height=N] [--screen=WxH] FILE\n"
 		"       browser --render|--render-gpu --output=OUT.ppm [--width=N] [--height=N] [--font=PATH] [--async]\n"
 		"                        [--mono-font=PATH] [--fallback-font=PATH] FILE\n"
 		"       browser --dump=ast [--module] [--strict] FILE.js\n"

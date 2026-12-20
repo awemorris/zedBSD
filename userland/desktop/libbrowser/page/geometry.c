@@ -102,6 +102,7 @@ page_selector_engine(
 	/* Succeeded: the engine, told of the active view transition and the color scheme. */
 	css_engine_set_view_transition(page->query_css, page->vt_active, page->vt_types, page->vt_type_count);
 	css_engine_set_color_scheme(page->query_css, page->dark);
+	css_engine_set_screen(page->query_css, (float)page->screen_width, (float)page->screen_height);
 	return page->query_css;
 }
 
@@ -343,7 +344,6 @@ page_intersections(
 	const struct layout_box *root_box;
 	const struct layout_box *first;
 	const struct layout_box *up;
-	const struct layout_box *start;
 	const struct layout_box **firsts;
 	struct geometry_target *targets;
 	struct layout_rect bounds;
@@ -454,14 +454,7 @@ page_intersections(
 		if (geometry_own_place(first)) {
 			geometry_edges_of(first, 0, clip);
 		} else {
-			start = tree->root;
-			for (up = first->parent; up != NULL; up = up->parent) {
-				if (up->kind == LAYOUT_BLOCK && up->node != NULL && !dom_is_inclusive_ancestor(node, up->node)) {
-					start = up;
-					break;
-				}
-			}
-			if (!layout_node_bounds_within(start, node, &bounds))
+			if (!layout_node_bounds_from(tree, first, node, &bounds))
 				continue;
 			clip[0] = layout_to_px(bounds.x);
 			clip[1] = layout_to_px(bounds.y);
@@ -548,7 +541,7 @@ page_node_rects(
 		return 0;
 	if (max > sizeof(lines) / sizeof(lines[0]))
 		max = sizeof(lines) / sizeof(lines[0]);
-	found = layout_node_line_rects(&page->layout, node, lines, max);
+	found = layout_node_line_rects(&page->layout, first, node, lines, max);
 	if (found == 0)
 		return 0;
 
@@ -1082,8 +1075,11 @@ page_scroll_to(
 
 	/* The boxes that stay with the viewport (fixed ones) move with the scroll now, and the display list is built again. */
 	moved = x != page->scroll_x || y != page->scroll_y;
-	if (laid_out && layout_sticky_apply(&page->layout, layout_from_px((float)x), layout_from_px((float)y)))
+	if (laid_out && layout_sticky_apply(&page->layout, layout_from_px((float)x), layout_from_px((float)y)) && page->painted) {
+		/* The list the boxes were painted into goes (a list a scene took holds nothing here). */
+		paint_release(&page->paint);
 		page->painted = 0;
+	}
 
 	/* Succeeded: the view takes it. */
 	page->scroll_x = x;
@@ -1332,7 +1328,10 @@ geometry_tree_box(
 		rect.width = first->border[CSS_LEFT] + first->padding[CSS_LEFT] + first->width + first->padding[CSS_RIGHT] + first->border[CSS_RIGHT];
 		rect.height = first->border[CSS_TOP] + first->padding[CSS_TOP] + first->height + first->padding[CSS_BOTTOM] + first->border[CSS_BOTTOM];
 	} else {
-		found = layout_node_bounds(tree, node, &rect);
+		/* No box: nothing to measure (display: none or contents). */
+		if (first == NULL)
+			return 0;
+		found = layout_node_bounds_from(tree, first, node, &rect);
 		if (!found)
 			return 0;
 	}
@@ -1375,6 +1374,8 @@ geometry_tree_box(
 		box->padding_bottom = layout_to_px(first->padding[2]);
 		box->padding_left = layout_to_px(first->padding[3]);
 		box->zoom = first->style->zoom_eff;
+		box->device_zoom = first->style->zoom_eff;
+		box->vertical = first->style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
 		box->inset_known = first->used_inset_known;
 		box->inset[0] = layout_to_px(first->used_inset[0]);
 		box->inset[1] = layout_to_px(first->used_inset[1]);

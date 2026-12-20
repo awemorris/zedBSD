@@ -77,6 +77,7 @@ enum front_kind {
 	FRONT_STOP,
 	FRONT_RESIZE,
 	FRONT_SCHEME,
+	FRONT_SCREEN,
 	FRONT_SCROLL_TO,
 	FRONT_OVERSCROLL,
 	FRONT_MOVE,
@@ -649,6 +650,23 @@ view_front_color_scheme(
 	memset(&item, 0, sizeof(item));
 	item.kind = FRONT_SCHEME;
 	item.number = scheme;
+	(void)front_push(view, &item);
+}
+
+/* Queues the screen's size. */
+void
+view_front_screen(
+	struct browser_view *view,
+	unsigned width,
+	unsigned height)
+{
+	struct front_item item;
+
+	/* The entry (only a lack of memory loses it). */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_SCREEN;
+	item.width = width;
+	item.height = height;
 	(void)front_push(view, &item);
 }
 
@@ -2060,6 +2078,9 @@ front_execute(
 	case FRONT_SCHEME:
 		browser_view_set_color_scheme(view, (enum browser_color_scheme)item->number);
 		break;
+	case FRONT_SCREEN:
+		browser_view_set_screen(view, item->width, item->height);
+		break;
 	case FRONT_SCROLL_TO:
 		error = browser_view_scroll_to(view, item->x, item->y);
 		front->scroll_done = item->sequence;
@@ -2616,8 +2637,8 @@ front_push(
 	if (front->items.count != 0)
 		last = wb_vector_at(&front->items, front->items.count - 1U);
 	if (last != NULL && last->kind == item->kind) {
-		if (item->kind == FRONT_MOVE || item->kind == FRONT_RESIZE || item->kind == FRONT_SCHEME) {
-			/* The newer move, size or scheme stands for both, with the older times (the wait of the first). */
+		if (item->kind == FRONT_MOVE || item->kind == FRONT_RESIZE || item->kind == FRONT_SCHEME || item->kind == FRONT_SCREEN) {
+			/* The newer move, size, scheme or screen stands for both, with the older times (the wait of the first). */
 			older_pushed_us = last->pushed_us;
 			older_stamp_us = last->stamp_us;
 			*last = *item;

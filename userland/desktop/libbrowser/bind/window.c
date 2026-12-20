@@ -246,6 +246,8 @@ static const struct bind_interface *const window_interfaces[BIND_INTERFACES] = {
 	&bind_intersection_observer_interface,
 	&bind_resize_observer_interface,
 	&bind_intersection_observer_entry_interface,
+	&bind_resize_observer_entry_interface,
+	&bind_resize_observer_size_interface,
 	&bind_canvas_rendering_context_2d_interface,
 	&bind_canvas_gradient_interface,
 	&bind_canvas_pattern_interface,
@@ -323,6 +325,7 @@ bind_window_create(
 	made->frame = host->frame;
 	made->opaque = host->frame != NULL && bind_frame_sandboxed(host->frame);
 	made->next_timer_id = 1;
+	made->device_scale = 1.0;
 	made->ready_state = "loading";
 	wb_vector_init(&made->timers, sizeof(struct bind_timer));
 	wb_vector_init(&made->frame_callbacks, sizeof(struct bind_timer));
@@ -482,8 +485,42 @@ bind_window_set_hidden(
 }
 
 /*
+ * Tells the window the size of the viewport, in CSS pixels: the whole
+ * numbers innerWidth and innerHeight report, and the real sizes
+ * visualViewport and the media queries see.
+ */
+void
+bind_window_set_viewport_exact(
+	struct bind_window *window,
+	int width,
+	int height,
+	double exact_width,
+	double exact_height)
+{
+	/* The sizes before the document has loaded are the one the page starts with, which no resize event reports. */
+	if (!window->viewport_reported || !window->load_ended) {
+		window->viewport_reported = 1;
+		window->reported_width = width;
+		window->reported_height = height;
+		window->reported_exact_width = exact_width;
+		window->reported_exact_height = exact_height;
+	}
+
+	/* The media query lists are asked again when a size changes. */
+	if (width != window->viewport_width || height != window->viewport_height ||
+	    exact_width != window->viewport_exact_width || exact_height != window->viewport_exact_height)
+		window->media_changed = 1;
+
+	/* The sizes. */
+	window->viewport_width = width;
+	window->viewport_height = height;
+	window->viewport_exact_width = exact_width;
+	window->viewport_exact_height = exact_height;
+}
+
+/*
  * Tells the window the size of the viewport, in CSS pixels
- * (innerWidth and innerHeight).
+ * (innerWidth and innerHeight), a whole number of them.
  */
 void
 bind_window_set_viewport(
@@ -491,20 +528,50 @@ bind_window_set_viewport(
 	int width,
 	int height)
 {
-	/* The sizes before the document has loaded are the one the page starts with, which no resize event reports. */
-	if (!window->viewport_reported || !window->load_ended) {
-		window->viewport_reported = 1;
-		window->reported_width = width;
-		window->reported_height = height;
+	bind_window_set_viewport_exact(window, width, height, (double)width, (double)height);
+}
+
+/*
+ * Tells the window how many device pixels one CSS pixel is
+ * (devicePixelRatio, and the resolution media queries); a value that is
+ * not a positive number is 1.
+ */
+void
+bind_window_set_device_scale(
+	struct bind_window *window,
+	double scale)
+{
+	/* Not a positive number (a NaN fails the test too). */
+	if (!(scale > 0.0))
+		scale = 1.0;
+
+	/* The media query lists are asked again when the ratio changes. */
+	if (scale != window->device_scale)
+		window->media_changed = 1;
+	window->device_scale = scale;
+}
+
+/*
+ * Tells the window the size of the screen in CSS pixels (0 and 0 when it
+ * is not known), which screen and device-width see.
+ */
+void
+bind_window_set_screen(
+	struct bind_window *window,
+	int width,
+	int height)
+{
+	/* Not known: the viewport stands for it. */
+	if (width <= 0 || height <= 0) {
+		width = 0;
+		height = 0;
 	}
 
 	/* The media query lists are asked again when the size changes. */
-	if (width != window->viewport_width || height != window->viewport_height)
+	if (width != window->screen_width || height != window->screen_height)
 		window->media_changed = 1;
-
-	/* The two sizes. */
-	window->viewport_width = width;
-	window->viewport_height = height;
+	window->screen_width = width;
+	window->screen_height = height;
 }
 
 /*
@@ -826,10 +893,10 @@ bind_checkpoint(
 	status = window_checkpoint_run(window);
 	bind_unit_end(unit);
 
-	/* A script that changed the document moves what an IntersectionObserver watches. */
-	if (status == 0 && window->intersection_count != 0 && window->document != NULL &&
-	    window->document->generation != window->intersection_generation)
-		status = bind_intersection_note(window);
+	/* A script that changed the document moves what an observer watches. */
+	if (status == 0 && (window->intersection_count != 0 || window->resize_count != 0) && window->document != NULL &&
+	    window->document->generation != window->observer_generation)
+		status = bind_layout_observer_note(window);
 
 	/* Reports how the checkpoint ended. */
 	if (status != 0)
@@ -1074,6 +1141,63 @@ bind_report_exception_at(
 cleanup:
 	wb_buffer_release(&filename);
 	vm_heap_remove_root(realm->heap, &root);
+}
+
+/*
+ * Reports an error the engine found that no script threw: an error event at the window with the message, the
+ * document's URL, line and column 0 and a null error; the console gets the message unless a listener cancels it.
+ */
+void
+bind_report_message(
+	struct bind_window *window,
+	const char *message)
+{
+	struct vm_script_source *origin;
+	struct vm_string *url;
+	struct vm_realm *realm;
+	struct vm_cell *root;
+	struct wb_buffer filename;
+	struct wb_buffer text;
+	int saved;
+	int canceled;
+
+	/* The document's URL names the place. */
+	realm = window->realm;
+	root = NULL;
+	canceled = 0;
+	wb_buffer_init(&filename);
+	wb_buffer_init(&text);
+	if (window->detached || vm_heap_add_root(realm->heap, &root) != 0)
+		goto release;
+	if (bind_document_url(window->document, 0, &filename) != 0)
+		goto cleanup;
+	url = vm_string_from_utf8(realm->heap, wb_buffer_string(&filename), filename.length);
+	if (url == NULL)
+		goto cleanup;
+	root = &url->cell;
+	origin = vm_script_source_create(realm->heap, url, NULL, 0);
+	if (origin == NULL)
+		goto cleanup;
+	root = &origin->cell;
+	if (wb_buffer_append_string(&text, message) != 0)
+		goto cleanup;
+
+	/* A report made while an error is being reported is only said on the console. */
+	if (!window->reporting_error) {
+		saved = window->reporting_error;
+		window->reporting_error = 1;
+		if (window_report_event(window, VM_VALUE_NULL, vm_value_cell(origin), &text, 0, 0, &canceled) != 0)
+			canceled = 0;
+		window->reporting_error = saved;
+	}
+	if (!canceled && !window->detached)
+		bind_console(window, BIND_CONSOLE_ERROR, message);
+
+cleanup:
+	vm_heap_remove_root(realm->heap, &root);
+release:
+	wb_buffer_release(&text);
+	wb_buffer_release(&filename);
 }
 
 /* Retains one managed value without treating immediate values as heap pointers. */
@@ -2771,6 +2895,8 @@ window_trace(
 		vm_heap_mark(heap, window->object_url_reader);
 	if (window->media_query_hook != NULL)
 		vm_heap_mark(heap, window->media_query_hook);
+	if (window->viewport_hook != NULL)
+		vm_heap_mark(heap, window->viewport_hook);
 	if (window->window_wrapper != NULL)
 		vm_heap_mark(heap, window->window_wrapper);
 	if (window->frame_proxy_maker != NULL)

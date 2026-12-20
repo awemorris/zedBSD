@@ -1400,6 +1400,7 @@ void css_engine_set_owner(struct css_engine *engine, struct dom_element *owner);
 /* Tells the engine that a page has shadow trees, so its selectors stay in their own tree. */
 void css_engine_set_shadow_scopes(struct css_engine *engine);
 size_t css_engine_sheet_count(const struct css_engine *engine);
+const struct css_sheet *css_engine_sheet(const struct css_engine *engine, size_t index);
 int css_engine_names_attribute(const struct css_engine *engine, const struct vm_string *name);
 /* Tells whether an attr() of one of the engine's sheets may read the attribute (NULL: any attribute). */
 int css_engine_names_generated_attribute(const struct css_engine *engine, const struct vm_string *name);
@@ -1410,9 +1411,20 @@ void css_animation_off(int off);
 int css_animation_is_off(void);
 void css_engine_set_scope(struct css_engine *engine, struct dom_node *scope);
 int css_engine_parse_media(struct css_engine *engine, const uint16_t *units, size_t length, const struct css_media **media);
-int css_media_text_matches(const uint16_t *units, size_t length, float width, float height, int dark, int *matches);
+/* What a media query is tested against: the viewport (CSS pixels), the color scheme, the resolution (dppx) and the screen (CSS pixels; 0 or less: the viewport stands for it). */
+struct css_media_env {
+	float width;
+	float height;
+	int dark;
+	float resolution;
+	float device_width;
+	float device_height;
+};
+int css_media_text_matches(const uint16_t *units, size_t length, const struct css_media_env *env, int *matches);
 void css_engine_set_viewport(struct css_engine *engine, float width, float height);
 void css_engine_set_color_scheme(struct css_engine *engine, int dark);
+/* Tells the engine the screen's size in CSS pixels (device-width, device-height); 0 and 0 when not known. */
+void css_engine_set_screen(struct css_engine *engine, float width, float height);
 int css_engine_has_keyframes(const struct css_engine *engine, const struct vm_string *name);
 void css_engine_set_base_zoom(struct css_engine *engine, float zoom);
 float css_engine_base_zoom(const struct css_engine *engine);

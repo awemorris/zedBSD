@@ -303,16 +303,20 @@ vm_set_function_name(
 		name = (struct vm_string *)vm_value_as_cell(symbol->description);
 	} else {
 		head = vm_string_from_utf8(realm->heap, "[", 1);
-		if (head != NULL) {
+		if (head == NULL) {
+			status = ENOMEM;
+		} else {
 			roots[0] = &head->cell;
-			head = vm_string_concat(realm->heap, head, (struct vm_string *)vm_value_as_cell(symbol->description));
+			status = vm_concat(realm, head, (struct vm_string *)vm_value_as_cell(symbol->description), &head);
 		}
-		if (head != NULL) {
+		if (status == 0) {
 			roots[0] = &head->cell;
 			name = vm_string_from_utf8(realm->heap, "]", 1);
+			if (name == NULL)
+				status = ENOMEM;
 		}
-		if (name != NULL)
-			name = vm_string_concat(realm->heap, head, name);
+		if (status == 0)
+			status = vm_concat(realm, head, name, &name);
 	}
 	if (status != 0)
 		goto cleanup;
@@ -326,12 +330,12 @@ vm_set_function_name(
 		head = name;
 		roots[0] = &head->cell;
 		name = vm_string_from_utf8(realm->heap, prefix == 1U ? "get " : "set ", 4);
-		if (name != NULL)
-			name = vm_string_concat(realm->heap, name, head);
-		if (name == NULL) {
+		if (name == NULL)
 			status = ENOMEM;
+		else
+			status = vm_concat(realm, name, head, &name);
+		if (status != 0)
 			goto cleanup;
-		}
 	}
 
 	/* The name, configurable and neither writable nor enumerable. */

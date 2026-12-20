@@ -71,6 +71,8 @@ static int prelude_is_opaque(struct vm_realm *realm, vm_value this_value, const 
 static int prelude_set_animation_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_media_matches(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_media_query_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_viewport_exact(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_viewport_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_hold(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_view_transition(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_view_transition_active(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1024,6 +1026,7 @@ prelude_media_matches(
 	struct bind_window *window;
 	struct vm_string *text;
 	struct wb_units units;
+	struct css_media_env env;
 	vm_value argument;
 	size_t index;
 	int matches;
@@ -1051,9 +1054,15 @@ prelude_media_matches(
 		}
 	}
 
-	/* The list tested at the viewport. */
+	/* The list tested at the viewport, the resolution and the screen. */
 	matches = 0;
-	status = css_media_text_matches(units.data, units.length, (float)window->viewport_width, (float)window->viewport_height, window->dark, &matches);
+	env.width = (float)window->viewport_exact_width;
+	env.height = (float)window->viewport_exact_height;
+	env.dark = window->dark;
+	env.resolution = (float)window->device_scale;
+	env.device_width = (float)window->screen_width;
+	env.device_height = (float)window->screen_height;
+	status = css_media_text_matches(units.data, units.length, &env, &matches);
 	wb_units_release(&units);
 	if (status != 0)
 		return status;
@@ -1085,6 +1094,57 @@ prelude_set_media_query_hook(
 	return 0;
 }
 
+/* setViewportHook(function): the function the window calls when the viewport's real size changed (visualViewport's resize). */
+static int
+prelude_set_viewport_hook(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value hook;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	hook = js_argument(args, count, 0);
+	if (!vm_value_is_callable(hook))
+		return vm_throw_type_error(realm, "setViewportHook: parameter 1 is not a function.");
+	window = bind_window_of(realm);
+	window->viewport_hook = vm_value_as_cell(hook);
+	return 0;
+}
+
+/* viewportExact(): the viewport's width and height in CSS pixels as real numbers, in a new array. */
+static int
+prelude_viewport_exact(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value sizes[2];
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* A frame's viewport is its element's content box now. */
+	window = bind_window_of(realm);
+	status = bind_frame_viewport(window);
+	if (status != 0)
+		return status;
+
+	/* The two sizes. */
+	sizes[0] = vm_value_number(window->viewport_exact_width);
+	sizes[1] = vm_value_number(window->viewport_exact_height);
+	return js_builtin_array(realm, sizes, 2, result);
+}
+
 /*
  * Tells whether the steps of a rendering update that follow a change of
  * the viewport are waiting: a resize event not yet fired, or media query
@@ -1102,6 +1162,11 @@ bind_viewport_steps_pending(
 	if (window->viewport_width != window->reported_width || window->viewport_height != window->reported_height)
 		return 1;
 
+	/* The real size differs from the one visualViewport's resize last reported. */
+	if (window->viewport_hook != NULL &&
+	    (window->viewport_exact_width != window->reported_exact_width || window->viewport_exact_height != window->reported_exact_height))
+		return 1;
+
 	/* The media query lists, when the prelude has the hook to ask them. */
 	if (window->media_changed && window->media_query_hook != NULL)
 		return 1;
@@ -1110,8 +1175,9 @@ bind_viewport_steps_pending(
 
 /*
  * Runs the steps of a rendering update that follow a change of the
- * viewport: the window's resize event, then the media query lists whose
- * result changed fire their change events (in the order they were made).
+ * viewport: the window's resize event, visualViewport's resize event, then
+ * the media query lists whose result changed fire their change events (in
+ * the order they were made).
  */
 int
 bind_viewport_steps(
@@ -1130,6 +1196,20 @@ bind_viewport_steps(
 		window->reported_width = window->viewport_width;
 		window->reported_height = window->viewport_height;
 		status = bind_fire_event(window, NULL, "resize", 0, &canceled);
+		if (status != 0)
+			return status;
+		status = bind_checkpoint(window);
+		if (status != 0)
+			return status;
+	}
+
+	/* visualViewport's resize, after the window's. */
+	if (window->viewport_hook != NULL &&
+	    (window->viewport_exact_width != window->reported_exact_width || window->viewport_exact_height != window->reported_exact_height)) {
+		window->reported_exact_width = window->viewport_exact_width;
+		window->reported_exact_height = window->viewport_exact_height;
+		status = vm_call(window->realm, vm_value_cell(window->viewport_hook), VM_VALUE_UNDEFINED, NULL, 0, &returned);
+		status = bind_callback_status(window, status, "a visualViewport listener");
 		if (status != 0)
 			return status;
 		status = bind_checkpoint(window);
@@ -2730,6 +2810,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setMediaQueryHook", 1, prelude_set_media_query_hook, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setMediaQueryHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setViewportHook", 1, prelude_set_viewport_hook, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "setViewportHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "viewportExact", 0, prelude_viewport_exact, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "viewportExact", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "frameHold", 1, prelude_frame_hold, NULL, &function);
 	if (status == 0)

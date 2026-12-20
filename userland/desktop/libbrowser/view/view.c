@@ -263,6 +263,9 @@ struct browser_view {
 	unsigned height;
 	int resized;
 	int dark;
+	/* The screen's size in CSS pixels the program told (0 and 0: not known). */
+	unsigned screen_width;
+	unsigned screen_height;
 	struct text_font_paths fonts;
 	struct text_font_companions companions;
 	const void *stack_base;
@@ -1096,6 +1099,48 @@ browser_view_set_color_scheme(
 	page_set_color_scheme(view->page, dark);
 
 	/* The page is laid out again when it is drawn next. */
+	view->resized = 1;
+	view_redraw(view);
+}
+
+/*
+ * Gives the view the size of the screen it is on, in CSS pixels (the
+ * pages' screen and device-width media queries see it); 0 and 0 is not
+ * known.
+ */
+void
+browser_view_set_screen(
+	struct browser_view *view,
+	unsigned width,
+	unsigned height)
+{
+	int windowed;
+
+	/* A view of its own threads: the program's thread only queues the size. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		view_front_screen(view, width, height);
+		return;
+	}
+
+	/* A size past what a pair of whole numbers holds is not known. */
+	if (width == 0U || height == 0U || width > (unsigned)INT_MAX || height > (unsigned)INT_MAX) {
+		width = 0U;
+		height = 0U;
+	}
+
+	/* Nothing changes when the size is the one known. */
+	if (view->screen_width == width && view->screen_height == height)
+		return;
+
+	/* The view's pages from now on, and the one shown at once. */
+	view->screen_width = width;
+	view->screen_height = height;
+	if (view->page == NULL)
+		return;
+	page_set_screen(view->page, (int)width, (int)height);
+
+	/* The page is styled again when it is drawn next. */
 	view->resized = 1;
 	view_redraw(view);
 }
@@ -4845,6 +4890,7 @@ view_make_page(
 	/* Its scripts see the view's size and its fonts, write their console through the view, and count time from now. */
 	page_set_viewport(made, (int)view->width, (int)view->height);
 	page_set_color_scheme(made, view->dark);
+	page_set_screen(made, (int)view->screen_width, (int)view->screen_height);
 	page_set_fonts(made, &view->fonts);
 	page_set_font_companions(made, &view->companions);
 	page_set_console(made, view_console, view);
@@ -4878,6 +4924,8 @@ view_make_remote_page(
 	int width,
 	int height,
 	int dark,
+	int screen_width,
+	int screen_height,
 	struct page **page)
 {
 	struct page *made;
@@ -4895,6 +4943,7 @@ view_make_remote_page(
 	/* Its scripts see its size, its parent's color scheme and the view's fonts, write their console through the view. */
 	page_set_viewport(made, width, height);
 	page_set_color_scheme(made, dark);
+	page_set_screen(made, screen_width, screen_height);
 	page_set_fonts(made, &view->fonts);
 	page_set_font_companions(made, &view->companions);
 	page_set_console(made, view_console, view);
@@ -5819,6 +5868,8 @@ view_update_page(
 		error = page_paint(view->page);
 		if (error != 0)
 			return error;
+	} else {
+		page_paint_skip(view->page);
 	}
 
 	/* The page fits the view now, and the scroll stays inside the new document. */

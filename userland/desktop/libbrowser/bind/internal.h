@@ -182,6 +182,8 @@ enum bind_interface_index {
 	BIND_INTERSECTION_OBSERVER,
 	BIND_RESIZE_OBSERVER,
 	BIND_INTERSECTION_OBSERVER_ENTRY,
+	BIND_RESIZE_OBSERVER_ENTRY,
+	BIND_RESIZE_OBSERVER_SIZE,
 	BIND_CANVAS_RENDERING_CONTEXT_2D,
 	BIND_CANVAS_GRADIENT,
 	BIND_CANVAS_PATTERN,
@@ -344,9 +346,10 @@ struct bind_window {
 	/* The task that delivers the IntersectionObservers' entries is queued, and its function (NULL until first needed, traced). */
 	int intersection_task_queued;
 	struct vm_cell *intersection_notify;
-	/* The (observer, target) pairs IntersectionObservers watch, and the document's generation their last update saw. */
+	/* The (observer, target) pairs IntersectionObservers and ResizeObservers watch, and the document's generation the last rendering update's observers saw. */
 	size_t intersection_count;
-	uint32_t intersection_generation;
+	size_t resize_count;
+	uint32_t observer_generation;
 	uint32_t next_timer_id;
 	uint64_t next_sequence;
 	double now;
@@ -356,6 +359,16 @@ struct bind_window {
 	int viewport_reported;
 	int reported_width;
 	int reported_height;
+	/* The pixels per CSS pixel the document is drawn at (devicePixelRatio; 1 until the host says otherwise). */
+	double device_scale;
+	/* The screen's size in CSS pixels (0 while not known: the viewport stands for it). */
+	int screen_width;
+	int screen_height;
+	/* The viewport's size in CSS pixels as real numbers (visualViewport), and the one its resize event last reported. */
+	double viewport_exact_width;
+	double viewport_exact_height;
+	double reported_exact_width;
+	double reported_exact_height;
 	/* The viewport or the color scheme changed since the media query hook last ran. */
 	int media_changed;
 	/* Nonzero when the view's color scheme is dark (prefers-color-scheme, matchMedia). */
@@ -407,6 +420,8 @@ struct bind_window {
 	struct vm_cell *animation_hook;
 	/* The prelude's function that tells the media query lists whose result changed (NULL until the prelude sets it). */
 	struct vm_cell *media_query_hook;
+	/* The prelude's function that fires visualViewport's resize event (NULL until the prelude sets it). */
+	struct vm_cell *viewport_hook;
 	/* The prelude's function that takes what a media element's host saw: events to queue, play() promises to settle (NULL until the prelude sets it). */
 	struct vm_cell *media_hook;
 	/* The prelude's function that gives the bytes of the Blob an object URL names, or null (NULL until the prelude sets it). */
@@ -702,6 +717,8 @@ extern const struct bind_interface bind_mutation_observer_interface;
 extern const struct bind_interface bind_mutation_record_interface;
 extern const struct bind_interface bind_intersection_observer_interface;
 extern const struct bind_interface bind_intersection_observer_entry_interface;
+extern const struct bind_interface bind_resize_observer_entry_interface;
+extern const struct bind_interface bind_resize_observer_size_interface;
 extern const struct bind_interface bind_resize_observer_interface;
 extern const struct bind_interface bind_canvas_rendering_context_2d_interface;
 extern const struct bind_interface bind_canvas_gradient_interface;
@@ -826,6 +843,11 @@ void bind_environment_disconnect(struct bind_window *window);
 int bind_environment_rendering(struct bind_window *window);
 /* Asks for a rendering update when none is asked for (timer.c). */
 int bind_rendering_request(struct bind_window *window);
+/*
+ * Reports an error the engine found that no script threw: an error event at the window with the message, the
+ * document's URL, line and column 0 and a null error; the console gets the message unless a listener cancels it (window.c).
+ */
+void bind_report_message(struct bind_window *window, const char *message);
 
 /* The registered observer lists, the records and their delivery (mutation.c). */
 void bind_mutation_trace(struct vm_heap *heap, struct bind_window *window);
@@ -1050,6 +1072,15 @@ int bind_previous_element_sibling(struct vm_realm *realm, vm_value this_value, c
 int bind_next_element_sibling(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_get_elements_by_tag_name(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_get_elements_by_class_name(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+
+/* Live collections of the document-order queries and of child nodes (collection.c, mixin.c). */
+int bind_collection_tag_name(struct vm_realm *realm, struct dom_node *root, struct vm_string *name, struct vm_string *lower, vm_value *result);
+int bind_collection_class_name(struct vm_realm *realm, struct dom_node *root, struct vm_object *names, vm_value *result);
+int bind_collection_element_name(struct vm_realm *realm, struct dom_node *root, struct vm_string *name, vm_value *result);
+int bind_child_nodes(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* Makes a static NodeList of the given nodes, owned by the owner's Document (collection.c). */
+int bind_static_node_list(struct vm_realm *realm, struct dom_node *owner, struct dom_node *const *nodes, size_t count, vm_value *result);
+int bind_qualified_name_matches(const struct dom_element *element, const struct vm_string *name, const struct vm_string *lower);
 
 /* Elements (element.c). */
 int bind_element_has_class(const struct dom_element *element, const struct vm_string *name);

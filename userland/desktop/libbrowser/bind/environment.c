@@ -31,6 +31,7 @@
 
 #include <errno.h>
 #include <float.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -123,11 +124,33 @@ struct environment_performance_list {
 	struct wb_vector entries;
 };
 
+/* The boxes a ResizeObserver can watch. */
+enum {
+	ENVIRONMENT_BOX_CONTENT,
+	ENVIRONMENT_BOX_BORDER,
+	ENVIRONMENT_BOX_DEVICE_PIXEL
+};
+
+/*
+ * What a ResizeObserver keeps of one target (parallel to its targets): the box it watches, the inline and block
+ * size of that box it last reported (-1 before the first report, so every target is reported once), and whether
+ * the gathering of the running rendering update found it to report.
+ */
+struct environment_resize_observation {
+	double inline_size;
+	double block_size;
+	int box;
+	int active;
+};
+
 /*
  * An IntersectionObserver or ResizeObserver: its callback, its object, which of the two it is (1 or 2), the targets
- * it watches (a ResizeObserver's wait for their first report) and (an IntersectionObserver) the entries that wait
- * for their task.  An IntersectionObserver keeps watching, and reports a target when the threshold its share of
- * the root has reached changes.  The window lists it while something waits.
+ * it watches and the entries that wait for their task (or, for a ResizeObserver, for the callback).  An
+ * IntersectionObserver keeps watching, and reports a target when the threshold its share of the root has reached
+ * changes; a ResizeObserver keeps watching, and reports a target when the size of the box it watches differs from
+ * the last one reported.  The window lists it while something waits.
+ *
+ * A ResizeObserver's also: what it keeps of each target (environment_resize_observation, parallel to targets).
  *
  * An IntersectionObserver's also: the threshold index each target last reported (int, parallel to targets; -1 before
  * the first), its root (an Element or a Document; VM_VALUE_NULL for the implicit root), the margins of the root and
@@ -143,6 +166,7 @@ struct environment_layout_observer {
 	int type;
 	int listed;
 	struct wb_vector previous;
+	struct wb_vector observations;
 	vm_value root;
 	struct bind_margins root_margin;
 	struct bind_margins scroll_margin;
@@ -161,8 +185,41 @@ struct environment_intersection_entry {
 	vm_value intersection;
 };
 
+/* What a ResizeObserverEntry keeps: its target, its content rectangle (a DOMRect) and its three size arrays. */
+struct environment_resize_entry {
+	struct vm_cell cell;
+	vm_value target;
+	vm_value content_rect;
+	vm_value border_box_size;
+	vm_value content_box_size;
+	vm_value device_box_size;
+};
+
+/* What a ResizeObserverSize keeps: the inline and the block size of a box. */
+struct environment_resize_size {
+	struct vm_cell cell;
+	double inline_size;
+	double block_size;
+};
+
+/* The sizes of an element's boxes a ResizeObserver reports: inline and block of each box, and the content rectangle. */
+struct environment_resize_sizes {
+	double content[2];
+	double border[2];
+	double device[2];
+	double rect[4];		/* padding-left, padding-top, content width, content height (physical) */
+};
+
 static void environment_layout_observer_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void environment_intersection_entry_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void environment_resize_entry_trace(struct vm_heap *heap, struct vm_cell *cell);
+static int environment_resize_entry_target_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_resize_entry_rect_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_resize_entry_border_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_resize_entry_content_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_resize_entry_device_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_resize_size_inline_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_resize_size_block_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_intersection_root_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_intersection_root_margin_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_intersection_scroll_margin_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -418,7 +475,44 @@ static const struct bind_attribute environment_entry_attributes[] = {
 	{ NULL, NULL, NULL }
 };
 
-/* ResizeObserver reports the target once, in the rendering update after observe, and has no takeRecords. */
+/* A ResizeObserverEntry keeps its target, its rectangle and its sizes through this payload of its object. */
+static const struct vm_cell_type environment_resize_entry_type = {
+	"resize-entry", environment_resize_entry_trace, NULL
+};
+
+/* A ResizeObserverSize holds two numbers and no other value. */
+static const struct vm_cell_type environment_resize_size_type = {
+	"resize-size", NULL, NULL
+};
+
+/* Only the object a ResizeObserver's update made carries this operation identity. */
+static const struct vm_native_operations environment_resize_entry_native = {
+	NULL, NULL, NULL, NULL, NULL
+};
+
+/* Only the object a ResizeObserver's update made carries this operation identity. */
+static const struct vm_native_operations environment_resize_size_native = {
+	NULL, NULL, NULL, NULL, NULL
+};
+
+/* The members of a ResizeObserverEntry; only an update of an observer makes one. */
+static const struct bind_attribute environment_resize_entry_attributes[] = {
+	{ "target", environment_resize_entry_target_get, NULL },
+	{ "contentRect", environment_resize_entry_rect_get, NULL },
+	{ "borderBoxSize", environment_resize_entry_border_get, NULL },
+	{ "contentBoxSize", environment_resize_entry_content_get, NULL },
+	{ "devicePixelContentBoxSize", environment_resize_entry_device_get, NULL },
+	{ NULL, NULL, NULL }
+};
+
+/* The members of a ResizeObserverSize. */
+static const struct bind_attribute environment_resize_size_attributes[] = {
+	{ "inlineSize", environment_resize_size_inline_get, NULL },
+	{ "blockSize", environment_resize_size_block_get, NULL },
+	{ NULL, NULL, NULL }
+};
+
+/* ResizeObserver reports a target in the rendering update after observe and whenever the size of the box it watches changes; it has no takeRecords. */
 static const struct bind_operation environment_resize_operations[] = {
 	{ "observe", 1, environment_layout_observe },
 	{ "unobserve", 1, environment_layout_unobserve },
@@ -439,6 +533,16 @@ const struct bind_interface bind_intersection_observer_entry_interface = {
 /* Constructing retains a callback; watching starts with observe. */
 const struct bind_interface bind_resize_observer_interface = {
 	"ResizeObserver", BIND_NO_PARENT, 1, environment_resize_construct, NULL, environment_resize_operations, NULL
+};
+
+/* An entry is only made by an observer, so the interface has no constructor. */
+const struct bind_interface bind_resize_observer_entry_interface = {
+	"ResizeObserverEntry", BIND_NO_PARENT, 0, NULL, environment_resize_entry_attributes, NULL, NULL
+};
+
+/* A size is only made by an entry, so the interface has no constructor. */
+const struct bind_interface bind_resize_observer_size_interface = {
+	"ResizeObserverSize", BIND_NO_PARENT, 0, NULL, environment_resize_size_attributes, NULL, NULL
 };
 
 /* Real native registrations consume genuine produced marks and dispatch asynchronously. */
@@ -593,6 +697,8 @@ static int environment_empty_array(struct vm_realm *realm, vm_value *value);
 static int environment_screen_size(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_name_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_name_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_device_pixel_ratio(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_device_pixel_ratio_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_location_part(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_fragment_target(struct bind_window *window, const struct wb_buffer *fragment, struct dom_node **target);
 static int environment_reveal_target(struct bind_window *window, struct dom_node *target);
@@ -602,9 +708,6 @@ static int environment_image_construct(struct vm_realm *realm, vm_value this_val
 static int environment_outer_size(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_atob(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_btoa(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int environment_observer_entry(struct bind_window *window, vm_value target, int type, vm_value *entry);
-static int environment_observer_rect(struct vm_realm *realm, double x, double y, double width, double height, vm_value *result);
-static int environment_observer_size(struct vm_realm *realm, double width, double height, vm_value *result);
 static int environment_base64_value(uint16_t unit);
 
 /*
@@ -656,10 +759,12 @@ bind_environment_disconnect(
 		observer = (struct environment_layout_observer *)pending[index];
 		wb_vector_clear(&observer->targets);
 		wb_vector_clear(&observer->previous);
+		wb_vector_clear(&observer->observations);
 		wb_vector_clear(&observer->records);
 		observer->listed = 0;
 	}
 	window->intersection_count = 0;
+	window->resize_count = 0;
 	wb_vector_clear(&window->layout_pending);
 	wb_vector_clear(&window->layout_serving);
 	wb_vector_clear(&window->scroll_pending);
@@ -1519,10 +1624,10 @@ environment_install_window(
 	struct vm_object *global;
 	int error;
 
-	/* One device pixel is one CSS pixel. */
+	/* The device pixels per CSS pixel the document is drawn at: a replaceable accessor, as the global object has it elsewhere. */
 	realm = window->realm;
 	global = realm->global;
-	error = js_builtin_value(realm, global, "devicePixelRatio", vm_value_int32(1), VM_PROPERTY_DEFAULT);
+	error = environment_part_accessor(realm, global, "devicePixelRatio", environment_device_pixel_ratio, environment_device_pixel_ratio_set, 0);
 	if (error != 0)
 		return error;
 
@@ -2124,6 +2229,8 @@ environment_screen_size(
 {
 	struct bind_window *window;
 	struct vm_function *callee;
+	int width;
+	int height;
 	int part;
 
 	UNUSED_PARAMETER(this_value);
@@ -2135,14 +2242,63 @@ environment_screen_size(
 	part = vm_value_as_int32(callee->data);
 	window = bind_window_of(realm);
 
+	/* The screen's size when the host gave it, otherwise the viewport's. */
+	width = window->viewport_width;
+	height = window->viewport_height;
+	if (window->screen_width > 0 && window->screen_height > 0) {
+		width = window->screen_width;
+		height = window->screen_height;
+	}
+
 	/* The height. */
 	if (part == 1) {
-		*result = vm_value_int32(window->viewport_height);
+		*result = vm_value_int32(height);
 		return 0;
 	}
 
 	/* Succeeded: the width. */
-	*result = vm_value_int32(window->viewport_width);
+	*result = vm_value_int32(width);
+	return 0;
+}
+
+/* Reports devicePixelRatio: the device pixels per CSS pixel the document is drawn at. */
+static int
+environment_device_pixel_ratio(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Succeeded: the ratio. */
+	*result = vm_value_number(bind_window_of(realm)->device_scale);
+	return 0;
+}
+
+/* Sets devicePixelRatio: [Replaceable], so the value replaces the accessor with an ordinary property. */
+static int
+environment_device_pixel_ratio_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The own property of the global object becomes the value. */
+	error = js_builtin_value(realm, realm->global, "devicePixelRatio", js_argument(args, count, 0), VM_PROPERTY_DEFAULT);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the value is kept. */
 	return 0;
 }
 
@@ -3846,6 +4002,7 @@ environment_layout_observer_finalize(
 	wb_vector_release(&observer->targets);
 	wb_vector_release(&observer->records);
 	wb_vector_release(&observer->previous);
+	wb_vector_release(&observer->observations);
 	wb_vector_release(&observer->thresholds);
 
 	/* Succeeded: the observer's storage is released. */
@@ -3940,6 +4097,7 @@ environment_layout_construct(
 			wb_vector_init(&observer->targets, sizeof(vm_value));
 			wb_vector_init(&observer->records, sizeof(vm_value));
 			wb_vector_init(&observer->previous, sizeof(int));
+			wb_vector_init(&observer->observations, sizeof(struct environment_resize_observation));
 			wb_vector_init(&observer->thresholds, sizeof(double));
 			observer->root = VM_VALUE_NULL;
 			observer->callback = callback;
@@ -4855,7 +5013,86 @@ environment_layout_list(
 	return 0;
 }
 
-/* Starts watching a target: its entry is made in the next rendering update, which this asks for. */
+/* Reads the box a ResizeObserver is asked to watch from the options of observe (content-box when there is none). */
+static int
+environment_resize_box(
+	struct vm_realm *realm,
+	vm_value options,
+	int *box)
+{
+	struct vm_string *name;
+	vm_value key;
+	vm_value value;
+	int status;
+
+	/* No options, or no box in them, watch the content box. */
+	*box = ENVIRONMENT_BOX_CONTENT;
+	if (options == VM_VALUE_UNDEFINED || options == VM_VALUE_NULL)
+		return 0;
+	if (!vm_value_is_object(options))
+		return vm_throw_type_error(realm, "The options are not an object.");
+	key = vm_key_from_ascii(realm->heap, "box");
+	if (key == VM_VALUE_EMPTY)
+		return ENOMEM;
+	status = vm_get(realm, options, key, &value);
+	if (status != 0)
+		return status;
+	if (value == VM_VALUE_UNDEFINED)
+		return 0;
+
+	/* One of the three names. */
+	status = vm_to_string(realm, value, &name);
+	if (status != 0)
+		return status;
+	if (vm_string_equal_ascii(name, "content-box"))
+		*box = ENVIRONMENT_BOX_CONTENT;
+	else if (vm_string_equal_ascii(name, "border-box"))
+		*box = ENVIRONMENT_BOX_BORDER;
+	else if (vm_string_equal_ascii(name, "device-pixel-content-box"))
+		*box = ENVIRONMENT_BOX_DEVICE_PIXEL;
+	else
+		return vm_throw_type_error(realm, "The box is not content-box, border-box or device-pixel-content-box.");
+
+	/* Succeeded: the box. */
+	return 0;
+}
+
+/* Takes the target at a position off an observer, with what the observer keeps of it, and off the window's count. */
+static void
+environment_layout_remove(
+	struct bind_window *window,
+	struct environment_layout_observer *observer,
+	size_t position)
+{
+	struct environment_resize_observation *observations;
+	vm_value *targets;
+	int *levels;
+
+	/* The target leaves the ones that wait. */
+	targets = observer->targets.items;
+	memmove(targets + position, targets + position + 1U, (observer->targets.count - position - 1U) * sizeof(*targets));
+	observer->targets.count--;
+
+	/* What the observer reported of it goes with it. */
+	if (observer->type == 1) {
+		levels = observer->previous.items;
+		memmove(levels + position, levels + position + 1U, (observer->previous.count - position - 1U) * sizeof(*levels));
+		observer->previous.count--;
+		if (window->intersection_count != 0)
+			window->intersection_count--;
+	} else {
+		observations = observer->observations.items;
+		memmove(observations + position, observations + position + 1U, (observer->observations.count - position - 1U) * sizeof(*observations));
+		observer->observations.count--;
+		if (window->resize_count != 0)
+			window->resize_count--;
+	}
+
+	/* Succeeded: the target is gone. */
+	return;
+}
+
+/* Starts watching a target: it is reported in the next rendering update, which this asks for. */
 static int
 environment_layout_observe(
 	struct vm_realm *realm,
@@ -4865,9 +5102,13 @@ environment_layout_observe(
 	vm_value *result)
 {
 	struct environment_layout_observer *observer;
+	struct environment_resize_observation observation;
+	struct environment_resize_observation *known;
 	struct bind_window *window;
 	struct dom_node *node;
 	vm_value target;
+	size_t position;
+	int box;
 	int status;
 
 	/* Only a layout observer observes. */
@@ -4876,18 +5117,31 @@ environment_layout_observe(
 	if (status != 0)
 		return status;
 
-	/* Only an element is a target. */
+	/* Only an element is a target, and a ResizeObserver reads the box to watch. */
 	target = js_argument(args, count, 0);
 	status = environment_layout_element(realm, target, &node);
 	if (status != 0)
 		return status;
+	box = ENVIRONMENT_BOX_CONTENT;
+	if (observer->type == 2) {
+		status = environment_resize_box(realm, js_argument(args, count, 1), &box);
+		if (status != 0)
+			return status;
+	}
 
-	/* A target the observer has already waits for its report. */
+	/* A target the observer has already is kept; a ResizeObserver asked for another box of it watches that one anew. */
 	window = bind_window_of(realm);
 	if (window->detached)
 		return 0;
-	if (environment_layout_find(observer, node) < observer->targets.count)
-		return 0;
+	position = environment_layout_find(observer, node);
+	if (position < observer->targets.count) {
+		if (observer->type == 1)
+			return 0;
+		known = wb_vector_at(&observer->observations, position);
+		if (known->box == box)
+			return 0;
+		environment_layout_remove(window, observer, position);
+	}
 
 	/* The target waits on the observer, which waits on the window. */
 	status = wb_vector_push(&observer->targets, &target);
@@ -4904,10 +5158,24 @@ environment_layout_observe(
 			return status;
 		}
 		window->intersection_count++;
+	} else {
+		/* A ResizeObserver remembers the box and the size it reported: none yet, so the first evaluation reports. */
+		observation.inline_size = -1.0;
+		observation.block_size = -1.0;
+		observation.box = box;
+		observation.active = 0;
+		status = wb_vector_push(&observer->observations, &observation);
+		if (status != 0) {
+			observer->targets.count--;
+			return status;
+		}
+		window->resize_count++;
 	}
 	status = environment_layout_list(window, observer);
-	if (status != 0)
+	if (status != 0) {
+		environment_layout_remove(window, observer, observer->targets.count - 1U);
 		return status;
+	}
 
 	/* The rendering update that is running reaches it itself; otherwise the next one is asked for. */
 	if (!window->rendering_active) {
@@ -4920,7 +5188,7 @@ environment_layout_observe(
 	return 0;
 }
 
-/* Stops watching a target that has not been reported yet. */
+/* Stops watching a target. */
 static int
 environment_layout_unobserve(
 	struct vm_realm *realm,
@@ -4930,9 +5198,7 @@ environment_layout_unobserve(
 	vm_value *result)
 {
 	struct environment_layout_observer *observer;
-	struct bind_window *window;
 	struct dom_node *node;
-	vm_value *targets;
 	size_t position;
 	int status;
 
@@ -4945,24 +5211,10 @@ environment_layout_unobserve(
 	if (status != 0)
 		return status;
 
-	/* The target leaves the ones that wait. */
+	/* The target leaves the ones that are watched. */
 	position = environment_layout_find(observer, node);
-	if (position < observer->targets.count) {
-		targets = observer->targets.items;
-		memmove(targets + position, targets + position + 1U, (observer->targets.count - position - 1U) * sizeof(*targets));
-		observer->targets.count--;
-		if (observer->type == 1) {
-			int *levels;
-
-			/* What it reported of the target goes with it. */
-			levels = observer->previous.items;
-			memmove(levels + position, levels + position + 1U, (observer->previous.count - position - 1U) * sizeof(*levels));
-			observer->previous.count--;
-			window = bind_window_of(realm);
-			if (window->intersection_count != 0)
-				window->intersection_count--;
-		}
-	}
+	if (position < observer->targets.count)
+		environment_layout_remove(bind_window_of(realm), observer, position);
 
 	/* Succeeded: the target is not reported. */
 	return 0;
@@ -4991,15 +5243,21 @@ environment_layout_disconnect(
 		return status;
 
 	/* Nothing it watched is reported. */
+	window = bind_window_of(realm);
 	if (observer->type == 1) {
-		window = bind_window_of(realm);
 		if (window->intersection_count >= observer->targets.count)
 			window->intersection_count -= observer->targets.count;
 		else
 			window->intersection_count = 0;
+	} else {
+		if (window->resize_count >= observer->targets.count)
+			window->resize_count -= observer->targets.count;
+		else
+			window->resize_count = 0;
 	}
 	wb_vector_clear(&observer->targets);
 	wb_vector_clear(&observer->previous);
+	wb_vector_clear(&observer->observations);
 	wb_vector_clear(&observer->records);
 
 	/* Succeeded: nothing is watched. */
@@ -5165,7 +5423,7 @@ environment_layout_deliver(
 	return 0;
 }
 
-/* Counts the ancestors of a node. */
+/* Counts the ancestors of a node in the flat tree (a shadow root's host is its parent, a slotted node's slot is). */
 static size_t
 environment_layout_depth(
 	const struct dom_node *node)
@@ -5174,47 +5432,585 @@ environment_layout_depth(
 
 	/* One for each parent up to the root. */
 	depth = 0;
-	while (node->parent != NULL) {
+	for (node = dom_flat_parent(node); node != NULL; node = dom_flat_parent(node))
 		depth++;
-		node = node->parent;
-	}
 
 	/* Succeeded: the depth. */
 	return depth;
 }
 
+/* Marks what a ResizeObserverEntry keeps: its target, its rectangle and its three size arrays. */
+static void
+environment_resize_entry_trace(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	struct environment_resize_entry *entry;
+
+	/* The values are the script's objects. */
+	entry = (struct environment_resize_entry *)cell;
+	vm_heap_mark_value(heap, entry->target);
+	vm_heap_mark_value(heap, entry->content_rect);
+	vm_heap_mark_value(heap, entry->border_box_size);
+	vm_heap_mark_value(heap, entry->content_box_size);
+	vm_heap_mark_value(heap, entry->device_box_size);
+
+	/* Succeeded: the entry's graph is reachable. */
+	return;
+}
+
+/* Reports the ResizeObserverEntry a receiver stands for, or throws the error of a receiver that is not one. */
+static int
+environment_resize_entry_of(
+	struct vm_realm *realm,
+	vm_value receiver,
+	struct environment_resize_entry **entry)
+{
+	struct vm_object *object;
+	struct vm_cell *cell;
+
+	/* Only an object an observer's update made. */
+	if (!vm_value_is_object(receiver))
+		return bind_throw_illegal(realm);
+	object = (struct vm_object *)vm_value_as_cell(receiver);
+	if (object->native_operations != &environment_resize_entry_native || !vm_value_is_cell(object->internal))
+		return bind_throw_illegal(realm);
+	cell = vm_value_as_cell(object->internal);
+	if (cell->type != &environment_resize_entry_type)
+		return bind_throw_illegal(realm);
+
+	/* Succeeded: the receiver's entry. */
+	*entry = (struct environment_resize_entry *)cell;
+	return 0;
+}
+
+/* Reports the target of a ResizeObserverEntry. */
+static int
+environment_resize_entry_target_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct environment_resize_entry *entry;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only an entry has a target. */
+	status = environment_resize_entry_of(realm, this_value, &entry);
+	if (status != 0)
+		return status;
+	*result = entry->target;
+
+	/* Succeeded: the target. */
+	return 0;
+}
+
+/* Reports the content rectangle of a ResizeObserverEntry. */
+static int
+environment_resize_entry_rect_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct environment_resize_entry *entry;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only an entry has one. */
+	status = environment_resize_entry_of(realm, this_value, &entry);
+	if (status != 0)
+		return status;
+	*result = entry->content_rect;
+
+	/* Succeeded: the rectangle. */
+	return 0;
+}
+
+/* Reports the border box sizes of a ResizeObserverEntry. */
+static int
+environment_resize_entry_border_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct environment_resize_entry *entry;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only an entry has them. */
+	status = environment_resize_entry_of(realm, this_value, &entry);
+	if (status != 0)
+		return status;
+	*result = entry->border_box_size;
+
+	/* Succeeded: the sizes. */
+	return 0;
+}
+
+/* Reports the content box sizes of a ResizeObserverEntry. */
+static int
+environment_resize_entry_content_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct environment_resize_entry *entry;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only an entry has them. */
+	status = environment_resize_entry_of(realm, this_value, &entry);
+	if (status != 0)
+		return status;
+	*result = entry->content_box_size;
+
+	/* Succeeded: the sizes. */
+	return 0;
+}
+
+/* Reports the device pixel content box sizes of a ResizeObserverEntry. */
+static int
+environment_resize_entry_device_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct environment_resize_entry *entry;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only an entry has them. */
+	status = environment_resize_entry_of(realm, this_value, &entry);
+	if (status != 0)
+		return status;
+	*result = entry->device_box_size;
+
+	/* Succeeded: the sizes. */
+	return 0;
+}
+
+/* Reports the ResizeObserverSize a receiver stands for, or throws the error of a receiver that is not one. */
+static int
+environment_resize_size_of(
+	struct vm_realm *realm,
+	vm_value receiver,
+	struct environment_resize_size **size)
+{
+	struct vm_object *object;
+	struct vm_cell *cell;
+
+	/* Only an object an entry's making made. */
+	if (!vm_value_is_object(receiver))
+		return bind_throw_illegal(realm);
+	object = (struct vm_object *)vm_value_as_cell(receiver);
+	if (object->native_operations != &environment_resize_size_native || !vm_value_is_cell(object->internal))
+		return bind_throw_illegal(realm);
+	cell = vm_value_as_cell(object->internal);
+	if (cell->type != &environment_resize_size_type)
+		return bind_throw_illegal(realm);
+
+	/* Succeeded: the receiver's size. */
+	*size = (struct environment_resize_size *)cell;
+	return 0;
+}
+
+/* Reports the inline size of a ResizeObserverSize. */
+static int
+environment_resize_size_inline_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct environment_resize_size *size;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only a size has one. */
+	status = environment_resize_size_of(realm, this_value, &size);
+	if (status != 0)
+		return status;
+	*result = vm_value_number(size->inline_size);
+
+	/* Succeeded: the inline size. */
+	return 0;
+}
+
+/* Reports the block size of a ResizeObserverSize. */
+static int
+environment_resize_size_block_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct environment_resize_size *size;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only a size has one. */
+	status = environment_resize_size_of(realm, this_value, &size);
+	if (status != 0)
+		return status;
+	*result = vm_value_number(size->block_size);
+
+	/* Succeeded: the block size. */
+	return 0;
+}
+
 /*
- * Reports the ResizeObservers' targets: each observer's callback gets the targets deeper than the ones
- * the pass before delivered, and what is left is reported in the next rendering update.
+ * Measures an element for a ResizeObserver: the inline and block size of its content, border and device pixel
+ * content boxes, and its content rectangle.  An element with no box (not rendered, not connected, inline) is all 0.
+ */
+static void
+environment_resize_measure(
+	struct bind_window *window,
+	struct dom_node *node,
+	struct environment_resize_sizes *sizes)
+{
+	struct bind_box box;
+	double content_left;
+	double content_top;
+	double content_width;
+	double content_height;
+	double left;
+	double top;
+	double swap;
+	int found;
+
+	/* Nothing is known of an element that has no block box. */
+	memset(sizes, 0, sizeof(*sizes));
+	memset(&box, 0, sizeof(box));
+	found = 0;
+	if (window->host.node_box != NULL)
+		found = window->host.node_box(window->host.context, node, &box);
+	if (!found || !box.block)
+		return;
+
+	/* The content box is what the borders and the padding leave. */
+	content_left = box.border_left + box.padding_left;
+	content_top = box.border_top + box.padding_top;
+	content_width = box.width - content_left - box.border_right - box.padding_right;
+	content_height = box.height - content_top - box.border_bottom - box.padding_bottom;
+	if (content_width < 0.0)
+		content_width = 0.0;
+	if (content_height < 0.0)
+		content_height = 0.0;
+	sizes->rect[0] = box.padding_left;
+	sizes->rect[1] = box.padding_top;
+	sizes->rect[2] = content_width;
+	sizes->rect[3] = content_height;
+	sizes->content[0] = content_width;
+	sizes->content[1] = content_height;
+	sizes->border[0] = box.width;
+	sizes->border[1] = box.height;
+
+	/* The device pixel box is the content box with its edges rounded to device pixels, in the document's coordinates. */
+	left = (box.x + content_left) * window->device_scale;
+	top = (box.y + content_top) * window->device_scale;
+	sizes->device[0] = floor(left + content_width * window->device_scale + 0.5) - floor(left + 0.5);
+	sizes->device[1] = floor(top + content_height * window->device_scale + 0.5) - floor(top + 0.5);
+
+	/* In a vertical writing mode the inline axis is the vertical one. */
+	if (box.vertical) {
+		swap = sizes->content[0];
+		sizes->content[0] = sizes->content[1];
+		sizes->content[1] = swap;
+		swap = sizes->border[0];
+		sizes->border[0] = sizes->border[1];
+		sizes->border[1] = swap;
+		swap = sizes->device[0];
+		sizes->device[0] = sizes->device[1];
+		sizes->device[1] = swap;
+	}
+
+	/* Succeeded: the sizes. */
+	return;
+}
+
+/* Gives the inline and block size of the box (ENVIRONMENT_BOX_*) a ResizeObserver watches. */
+static void
+environment_resize_pair(
+	const struct environment_resize_sizes *sizes,
+	int box,
+	double *inline_size,
+	double *block_size)
+{
+	const double *pair;
+
+	/* The three boxes keep their sizes as pairs. */
+	if (box == ENVIRONMENT_BOX_BORDER)
+		pair = sizes->border;
+	else if (box == ENVIRONMENT_BOX_DEVICE_PIXEL)
+		pair = sizes->device;
+	else
+		pair = sizes->content;
+	*inline_size = pair[0];
+	*block_size = pair[1];
+
+	/* Succeeded: the pair. */
+	return;
+}
+
+/* Makes the frozen array of one ResizeObserverSize that an entry's size attributes report. */
+static int
+environment_resize_size_array(
+	struct bind_window *window,
+	double inline_size,
+	double block_size,
+	vm_value *result)
+{
+	struct environment_resize_size *size;
+	struct vm_object *wrapper;
+	struct vm_object *array;
+	struct vm_cell *roots[2];
+	vm_value key;
+	unsigned registered;
+	unsigned slot;
+	int done;
+	int status;
+
+	/* The size's cell, then its object and the array, are kept alive while the next is made. */
+	size = vm_heap_alloc(window->realm->heap, &environment_resize_size_type, sizeof(*size));
+	if (size == NULL)
+		return ENOMEM;
+	size->inline_size = inline_size;
+	size->block_size = block_size;
+	roots[0] = &size->cell;
+	roots[1] = NULL;
+	registered = 0;
+	status = 0;
+	for (slot = 0; slot < 2U; slot++) {
+		status = vm_heap_add_root(window->realm->heap, &roots[slot]);
+		if (status != 0)
+			break;
+		registered++;
+	}
+	if (status == 0) {
+		wrapper = vm_object_create(window->realm->heap, window->prototypes[BIND_RESIZE_OBSERVER_SIZE]);
+		if (wrapper == NULL) {
+			status = ENOMEM;
+		} else {
+			wrapper->kind = VM_KIND_PLATFORM;
+			wrapper->internal = vm_value_cell(size);
+			wrapper->native_operations = &environment_resize_size_native;
+			roots[0] = &wrapper->cell;
+
+			/* The array has the one size, and cannot change. */
+			array = vm_array_create(window->realm->heap, window->realm->array_prototype);
+			if (array == NULL) {
+				status = ENOMEM;
+			} else {
+				roots[1] = &array->cell;
+				status = vm_object_define(window->realm->heap, array, vm_value_int32(0), vm_value_cell(wrapper), VM_PROPERTY_ENUMERABLE);
+				if (status == 0) {
+					key = vm_key_from_ascii(window->realm->heap, "length");
+					if (key == VM_VALUE_EMPTY)
+						status = ENOMEM;
+				}
+				if (status == 0)
+					status = vm_object_define(window->realm->heap, array, key, vm_value_int32(1), 0U);
+				if (status == 0)
+					status = vm_object_prevent_extensions(array, &done);
+				if (status == 0 && !done)
+					status = EINVAL;
+				if (status == 0)
+					*result = vm_value_cell(array);
+			}
+		}
+	}
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(window->realm->heap, &roots[registered]);
+	}
+
+	/* Succeeded: the array of the size, or the reason there is none. */
+	return status;
+}
+
+/*
+ * Makes the ResizeObserverEntry of a target (its rectangle and sizes were measured).  The entry's object is not
+ * kept by anything until the caller stores it.
+ */
+static int
+environment_resize_entry_make(
+	struct bind_window *window,
+	vm_value target,
+	const struct environment_resize_sizes *sizes,
+	vm_value *result)
+{
+	struct environment_resize_entry *entry;
+	struct vm_object *wrapper;
+	struct vm_cell *root;
+	int status;
+
+	/* The state: kept alive while the rectangle, the sizes and the object are made. */
+	entry = vm_heap_alloc(window->realm->heap, &environment_resize_entry_type, sizeof(*entry));
+	if (entry == NULL)
+		return ENOMEM;
+	entry->target = target;
+	entry->content_rect = VM_VALUE_UNDEFINED;
+	entry->border_box_size = VM_VALUE_UNDEFINED;
+	entry->content_box_size = VM_VALUE_UNDEFINED;
+	entry->device_box_size = VM_VALUE_UNDEFINED;
+	root = &entry->cell;
+	status = vm_heap_add_root(window->realm->heap, &root);
+	if (status != 0)
+		return status;
+
+	/* The rectangle and the three arrays, each made once (the attributes give the same object). */
+	status = bind_rect_create(window, sizes->rect[0], sizes->rect[1], sizes->rect[2], sizes->rect[3], &entry->content_rect);
+	if (status == 0)
+		status = environment_resize_size_array(window, sizes->border[0], sizes->border[1], &entry->border_box_size);
+	if (status == 0)
+		status = environment_resize_size_array(window, sizes->content[0], sizes->content[1], &entry->content_box_size);
+	if (status == 0)
+		status = environment_resize_size_array(window, sizes->device[0], sizes->device[1], &entry->device_box_size);
+
+	/* The object of the interface. */
+	wrapper = NULL;
+	if (status == 0) {
+		wrapper = vm_object_create(window->realm->heap, window->prototypes[BIND_RESIZE_OBSERVER_ENTRY]);
+		if (wrapper == NULL)
+			status = ENOMEM;
+	}
+	vm_heap_remove_root(window->realm->heap, &root);
+	if (status != 0)
+		return status;
+	wrapper->kind = VM_KIND_PLATFORM;
+	wrapper->internal = vm_value_cell(entry);
+	wrapper->native_operations = &environment_resize_entry_native;
+	*result = vm_value_cell(wrapper);
+
+	/* Succeeded: the entry. */
+	return 0;
+}
+
+/*
+ * Marks, for each ResizeObserver, the targets whose watched box differs from the one last reported and that are
+ * deeper than depth (all when not limited); *active: some target is marked; *skipped: one that changed is not
+ * deep enough.
+ */
+static int
+environment_resize_gather(
+	struct bind_window *window,
+	int limited,
+	size_t depth,
+	int *active,
+	int *skipped)
+{
+	struct environment_layout_observer *observer;
+	struct environment_resize_observation *observations;
+	struct environment_resize_sizes sizes;
+	struct vm_cell **serving;
+	struct dom_node *node;
+	vm_value *targets;
+	double inline_size;
+	double block_size;
+	size_t index;
+	size_t target;
+	int status;
+
+	/* The observers with targets, in the order they were made. */
+	*active = 0;
+	*skipped = 0;
+	status = environment_layout_collect(window, 2, 0);
+	if (status != 0)
+		return status;
+
+	/* A target is reported when its watched box has another size than the last report. */
+	serving = window->layout_serving.items;
+	for (index = 0; index < window->layout_serving.count; index++) {
+		observer = (struct environment_layout_observer *)serving[index];
+		observations = observer->observations.items;
+		targets = observer->targets.items;
+		for (target = 0; target < observer->targets.count; target++) {
+			observations[target].active = 0;
+			node = bind_node_of(targets[target]);
+			environment_resize_measure(window, node, &sizes);
+			environment_resize_pair(&sizes, observations[target].box, &inline_size, &block_size);
+			if (inline_size == observations[target].inline_size && block_size == observations[target].block_size)
+				continue;
+			if (limited && environment_layout_depth(node) <= depth) {
+				*skipped = 1;
+				continue;
+			}
+			observations[target].active = 1;
+			*active = 1;
+		}
+	}
+
+	/* Succeeded: the targets to report are marked. */
+	return 0;
+}
+
+/*
+ * Reports the ResizeObservers' targets: each pass gathers the targets whose size changed and that are deeper than
+ * the shallowest one the pass before reported, then each observer's callback gets its own; *skipped: a changed
+ * target was left for the next rendering update (and the page is told).
  */
 static int
 environment_resize_broadcast(
-	struct bind_window *window)
+	struct bind_window *window,
+	int *skipped)
 {
 	struct environment_layout_observer *observer;
+	struct environment_resize_observation *observations;
+	struct environment_resize_sizes sizes;
 	struct vm_cell **serving;
+	struct dom_node *node;
 	vm_value *targets;
 	vm_value entry;
 	size_t shallowest;
-	size_t lowest;
 	size_t depth;
 	size_t index;
 	size_t target;
-	size_t kept;
+	size_t level;
 	int limited;
-	int delivered;
-	int skipped;
+	int active;
 	int status;
 
-	/* Each pass delivers only what is deeper than the shallowest target of the pass before. */
-	shallowest = 0;
+	/* Each pass reports only what is deeper than the shallowest target of the pass before. */
+	*skipped = 0;
 	limited = 0;
+	depth = 0;
 	for (;;) {
-		status = environment_layout_collect(window, 2, 0);
-		if (status != 0)
+		status = environment_resize_gather(window, limited, depth, &active, skipped);
+		if (status != 0) {
+			wb_vector_clear(&window->layout_serving);
 			return status;
-		delivered = 0;
-		lowest = 0;
+		}
+		if (!active)
+			break;
+
+		/* Each observer gets the entries of its marked targets, measured again as the callbacks go on. */
+		shallowest = (size_t)-1;
 		for (index = 0; index < window->layout_serving.count; index++) {
 			if (window->detached) {
 				wb_vector_clear(&window->layout_serving);
@@ -5222,42 +6018,30 @@ environment_resize_broadcast(
 			}
 			serving = window->layout_serving.items;
 			observer = (struct environment_layout_observer *)serving[index];
-
-			/* The entries of the targets that are deep enough. */
 			wb_vector_clear(&observer->records);
-			targets = observer->targets.items;
 			for (target = 0; target < observer->targets.count; target++) {
-				depth = environment_layout_depth(bind_node_of(targets[target]));
-				if (limited && depth <= shallowest)
+				observations = observer->observations.items;
+				if (!observations[target].active)
 					continue;
-				status = environment_observer_entry(window, targets[target], 2, &entry);
+				observations[target].active = 0;
+				targets = observer->targets.items;
+				node = bind_node_of(targets[target]);
+				environment_resize_measure(window, node, &sizes);
+				status = environment_resize_entry_make(window, targets[target], &sizes, &entry);
+				if (status == 0)
+					status = wb_vector_push(&observer->records, &entry);
 				if (status != 0) {
 					wb_vector_clear(&observer->records);
+					wb_vector_clear(&window->layout_serving);
 					return status;
 				}
-				status = wb_vector_push(&observer->records, &entry);
-				if (status != 0) {
-					wb_vector_clear(&observer->records);
-					return status;
-				}
-				if (!delivered || depth < lowest)
-					lowest = depth;
-				delivered = 1;
+				environment_resize_pair(&sizes, observations[target].box, &observations[target].inline_size, &observations[target].block_size);
+				level = environment_layout_depth(node);
+				if (level < shallowest)
+					shallowest = level;
 			}
 			if (observer->records.count == 0)
 				continue;
-
-			/* The targets that were reported leave the observer, so the callback may watch them again. */
-			targets = observer->targets.items;
-			kept = 0;
-			for (target = 0; target < observer->targets.count; target++) {
-				depth = environment_layout_depth(bind_node_of(targets[target]));
-				if (limited && depth <= shallowest) {
-					targets[kept] = targets[target];
-					kept++;
-				}
-			}
-			observer->targets.count = kept;
 			status = environment_layout_deliver(window, observer);
 			if (status != 0) {
 				wb_vector_clear(&window->layout_serving);
@@ -5266,23 +6050,17 @@ environment_resize_broadcast(
 		}
 		wb_vector_clear(&window->layout_serving);
 
-		/* No target was deep enough: the pass loop ends. */
-		if (!delivered)
-			break;
-		shallowest = lowest;
-		limited = 1;
+		/* The next pass reports only what is deeper than what this one did. */
+		if (shallowest != (size_t)-1) {
+			depth = shallowest;
+			limited = 1;
+		}
 	}
+	wb_vector_clear(&window->layout_serving);
 
-	/* A target that was not deep enough waits for the next rendering update, and the page is told. */
-	skipped = 0;
-	serving = window->layout_pending.items;
-	for (index = 0; index < window->layout_pending.count; index++) {
-		observer = (struct environment_layout_observer *)serving[index];
-		if (observer->type == 2 && observer->targets.count != 0)
-			skipped = 1;
-	}
-	if (skipped)
-		bind_console(window, BIND_CONSOLE_ERROR, "ResizeObserver loop completed with undelivered notifications.");
+	/* A changed target that was not deep enough waits for the next rendering update, and the page is told. */
+	if (*skipped)
+		bind_report_message(window, "ResizeObserver loop completed with undelivered notifications.");
 	environment_layout_compact(window);
 
 	/* Succeeded: the targets are reported. */
@@ -5389,6 +6167,19 @@ bind_intersection_note(
 	return bind_rendering_request(window);
 }
 
+/* Asks for a rendering update when an IntersectionObserver or a ResizeObserver watches something in the window and none runs. */
+int
+bind_layout_observer_note(
+	struct bind_window *window)
+{
+	/* Nothing watches, or the update that runs reaches what changed itself. */
+	if (window == NULL || window->detached || window->rendering_active)
+		return 0;
+	if (window->intersection_count == 0 && window->resize_count == 0)
+		return 0;
+	return bind_rendering_request(window);
+}
+
 /* Finds the threshold index of a share: the position of the first threshold above it (the count when none is). */
 static int
 environment_threshold_index(
@@ -5476,13 +6267,16 @@ environment_intersection_measure(
 		previous = wb_vector_at(&observer->previous, index);
 		if (*previous == level)
 			continue;
-		*previous = level;
 		status = environment_intersection_entry_make(window, targets[index], ratio, level > 0, root_rect,
 		    items[index].target_rect, items[index].rect, &entry);
 		if (status == 0)
 			status = wb_vector_push(&observer->records, &entry);
-		if (status == 0)
+
+		/* The level is remembered once its entry waits, so a failure leaves the change to be reported again. */
+		if (status == 0) {
+			*previous = level;
 			*made = 1;
+		}
 	}
 
 	/* Succeeded: the entries wait for their task. */
@@ -5519,10 +6313,6 @@ environment_intersection_update(
 	if (window->detached)
 		return 0;
 
-	/* What the measures saw of the document: a later change asks for a measure again. */
-	if (window->document != NULL)
-		window->intersection_generation = window->document->generation;
-
 	/* The entries are delivered in a task, which the next round runs. */
 	if (made) {
 		status = environment_intersection_schedule(window);
@@ -5544,9 +6334,7 @@ int
 bind_environment_rendering(
 	struct bind_window *window)
 {
-	struct environment_layout_observer *observer;
-	struct vm_cell **pending;
-	size_t index;
+	int skipped;
 	int status;
 
 	/* Nothing waits in a retired window. */
@@ -5554,7 +6342,7 @@ bind_environment_rendering(
 		return 0;
 
 	/* The ResizeObservers, then the IntersectionObservers. */
-	status = environment_resize_broadcast(window);
+	status = environment_resize_broadcast(window, &skipped);
 	if (status != 0)
 		return status;
 	if (window->detached)
@@ -5562,153 +6350,22 @@ bind_environment_rendering(
 	status = environment_intersection_update(window);
 	if (status != 0)
 		return status;
+	if (window->detached)
+		return 0;
 
-	/* What a ResizeObserver left waiting is reported in the next update. */
-	pending = window->layout_pending.items;
-	for (index = 0; index < window->layout_pending.count; index++) {
-		observer = (struct environment_layout_observer *)pending[index];
-		if (observer->type == 2 && observer->targets.count != 0) {
-			status = bind_rendering_request(window);
-			if (status != 0)
-				return status;
-			break;
-		}
+	/* What the observers saw of the document: a later change asks for an evaluation again. */
+	if (window->document != NULL)
+		window->observer_generation = window->document->generation;
+
+	/* What a ResizeObserver left is reported in the next update. */
+	if (skipped) {
+		status = bind_rendering_request(window);
+		if (status != 0)
+			return status;
 	}
 
 	/* Succeeded: the observers have reported. */
 	return 0;
-}
-
-/* Makes the ResizeObserver entry for a target (type 2). */
-static int
-environment_observer_entry(
-	struct bind_window *window,
-	vm_value target,
-	int type,
-	vm_value *entry)
-{
-	struct vm_realm *realm;
-	struct vm_object *record;
-	struct dom_node *node;
-	struct bind_box box;
-	vm_value rect;
-	vm_value sizes;
-	double scroll_x;
-	double scroll_y;
-	double x;
-	double y;
-	int status;
-
-	/* Observers only accept elements. */
-	realm = window->realm;
-	node = bind_node_of(target);
-	if (node == NULL || node->type != DOM_ELEMENT)
-		return vm_throw_type_error(realm, "The observation target is not an Element.");
-
-	/* Its border box in viewport coordinates. */
-	memset(&box, 0, sizeof(box));
-	if (window->host.node_box != NULL)
-		(void)window->host.node_box(window->host.context, node, &box);
-	scroll_x = 0.0;
-	scroll_y = 0.0;
-	bind_window_scroll(window, &scroll_x, &scroll_y);
-	x = box.x - scroll_x;
-	y = box.y - scroll_y;
-	status = environment_observer_rect(realm, x, y, box.width, box.height, &rect);
-	if (status != 0)
-		return status;
-
-	/* Every record names the observed element. */
-	record = vm_object_create(realm->heap, realm->object_prototype);
-	if (record == NULL)
-		return ENOMEM;
-	status = js_builtin_value(realm, record, "target", target, VM_PROPERTY_DEFAULT);
-	if (status != 0)
-		return status;
-
-	/* Resize records include the content rectangle and all three size arrays. */
-	if (type == 2) {
-		status = js_builtin_value(realm, record, "contentRect", rect, VM_PROPERTY_DEFAULT);
-		if (status == 0)
-			status = environment_observer_size(realm, box.width, box.height, &sizes);
-		if (status == 0)
-			status = js_builtin_value(realm, record, "contentBoxSize", sizes, VM_PROPERTY_DEFAULT);
-		if (status == 0)
-			status = js_builtin_value(realm, record, "borderBoxSize", sizes, VM_PROPERTY_DEFAULT);
-		if (status == 0)
-			status = js_builtin_value(realm, record, "devicePixelContentBoxSize", sizes, VM_PROPERTY_DEFAULT);
-	}
-
-	/* An allocation or property failure stops delivery. */
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the microtask owns the record through its array. */
-	*entry = vm_value_cell(record);
-	return 0;
-}
-
-/* Makes a DOMRect-shaped plain object. */
-static int
-environment_observer_rect(
-	struct vm_realm *realm,
-	double x,
-	double y,
-	double width,
-	double height,
-	vm_value *result)
-{
-	struct vm_object *rect;
-	int status;
-
-	/* Each DOMRect field is an ordinary number. */
-	rect = vm_object_create(realm->heap, realm->object_prototype);
-	if (rect == NULL)
-		return ENOMEM;
-	status = js_builtin_value(realm, rect, "x", vm_value_number(x), VM_PROPERTY_DEFAULT);
-	if (status == 0)
-		status = js_builtin_value(realm, rect, "y", vm_value_number(y), VM_PROPERTY_DEFAULT);
-	if (status == 0)
-		status = js_builtin_value(realm, rect, "width", vm_value_number(width), VM_PROPERTY_DEFAULT);
-	if (status == 0)
-		status = js_builtin_value(realm, rect, "height", vm_value_number(height), VM_PROPERTY_DEFAULT);
-	if (status == 0)
-		status = js_builtin_value(realm, rect, "top", vm_value_number(y), VM_PROPERTY_DEFAULT);
-	if (status == 0)
-		status = js_builtin_value(realm, rect, "right", vm_value_number(x + width), VM_PROPERTY_DEFAULT);
-	if (status == 0)
-		status = js_builtin_value(realm, rect, "bottom", vm_value_number(y + height), VM_PROPERTY_DEFAULT);
-	if (status == 0)
-		status = js_builtin_value(realm, rect, "left", vm_value_number(x), VM_PROPERTY_DEFAULT);
-	if (status != 0)
-		return status;
-	*result = vm_value_cell(rect);
-	return 0;
-}
-
-/* Makes the one-item ResizeObserverSize sequence. */
-static int
-environment_observer_size(
-	struct vm_realm *realm,
-	double width,
-	double height,
-	vm_value *result)
-{
-	struct vm_object *size;
-	vm_value item;
-	int status;
-
-	/* One size record is enough for a single CSS box. */
-	size = vm_object_create(realm->heap, realm->object_prototype);
-	if (size == NULL)
-		return ENOMEM;
-	status = js_builtin_value(realm, size, "inlineSize", vm_value_number(width), VM_PROPERTY_DEFAULT);
-	if (status == 0)
-		status = js_builtin_value(realm, size, "blockSize", vm_value_number(height), VM_PROPERTY_DEFAULT);
-	if (status != 0)
-		return status;
-	item = vm_value_cell(size);
-	return js_builtin_array(realm, &item, 1, result);
 }
 
 /* Reports a Base64 alphabet character's six-bit value, or -1. */
@@ -5738,12 +6395,20 @@ environment_outer_size(
 	unsigned count,
 	vm_value *result)
 {
-	int error;
+	struct bind_window *window;
+	struct vm_function *callee;
 
-	/* The window's outer size is the screen's in this pass. */
-	error = environment_screen_size(realm, this_value, args, count, result);
-	if (error != 0)
-		return error;
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The window's outer size is the viewport's (its frame is not counted). */
+	callee = js_builtin_callee(realm);
+	window = bind_window_of(realm);
+	if (vm_value_as_int32(callee->data) == 1)
+		*result = vm_value_int32(window->viewport_height);
+	else
+		*result = vm_value_int32(window->viewport_width);
 
 	/* Succeeded: the size is reported. */
 	return 0;

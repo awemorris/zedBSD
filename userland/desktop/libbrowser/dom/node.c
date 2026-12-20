@@ -1235,6 +1235,8 @@ node_trace(
 	/* Cached live children must preserve identity even without a saved script list. */
 	if (node->children_collection != NULL)
 		vm_heap_mark(heap, &node->children_collection->cell);
+	if (node->child_nodes_collection != NULL)
+		vm_heap_mark(heap, &node->child_nodes_collection->cell);
 
 	/* Marks the document, the parent, the neighbours and the children's ends. */
 	if (node->document != NULL) {

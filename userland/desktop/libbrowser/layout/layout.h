@@ -597,6 +597,8 @@ struct layout_tree {
 	struct wb_arena arena;
 	struct layout_box *root;
 	struct text_system *text;
+	/* The scope of the document's web fonts, which its styles' families are looked up in. */
+	uint32_t font_scope;
 	layout_unit viewport_width;
 	layout_unit viewport_height;
 	layout_unit document_height;
@@ -872,8 +874,8 @@ int layout_dump(const struct layout_tree *tree, struct wb_buffer *out);
 const struct layout_box *layout_hit(const struct layout_tree *tree, layout_unit x, layout_unit y);
 struct dom_node *layout_hit_node(const struct layout_tree *tree, layout_unit x, layout_unit y);
 int layout_node_bounds(const struct layout_tree *tree, const struct dom_node *node, struct layout_rect *rect);
-int layout_node_bounds_within(const struct layout_box *start, const struct dom_node *node, struct layout_rect *rect);
-size_t layout_node_line_rects(const struct layout_tree *tree, const struct dom_node *node, struct layout_rect *rects, size_t max);
+int layout_node_bounds_from(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, struct layout_rect *rect);
+size_t layout_node_line_rects(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, struct layout_rect *rects, size_t max);
 const struct layout_box *layout_box_of(const struct layout_tree *tree, const struct dom_node *node);
 void layout_strut(const struct layout_tree *tree, const struct css_style *style, layout_unit *ascent, layout_unit *descent, layout_unit *above);
 int layout_caret_rect(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, size_t offset, struct layout_rect *rect);

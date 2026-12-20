@@ -21,7 +21,6 @@
 static int mixin_move_replacement(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node);
 static int mixin_insert_values(struct vm_realm *realm, struct dom_node *parent, const vm_value *args, unsigned count, struct dom_node *reference);
 static int mixin_element_link(struct vm_realm *realm, struct dom_node *node, vm_value *result);
-static int mixin_name_matches(const struct dom_element *element, const struct vm_string *name, const struct vm_string *lower);
 
 /*
  * Reports a parent's first element child (firstElementChild).
@@ -519,8 +518,8 @@ bind_next_element_sibling(
 }
 
 /*
- * Reports the descendant elements with a qualified name, or all of them
- * for "*", in tree order (getElementsByTagName).
+ * Reports the live collection of descendant elements with a qualified name,
+ * or all of them for "*", in tree order (getElementsByTagName).
  */
 int
 bind_get_elements_by_tag_name(
@@ -530,33 +529,27 @@ bind_get_elements_by_tag_name(
 	unsigned count,
 	vm_value *result)
 {
-	struct bind_window *window;
 	struct dom_node *root;
-	struct dom_node *walk;
 	struct vm_string *name;
 	struct vm_string *lower;
-	struct vm_object *array;
-	struct vm_cell *roots[4];
+	struct vm_cell *roots[3];
 	unsigned index;
 	unsigned registered;
-	int matches;
 	int status;
 
-	/* The root, the name as it is and folded, and an empty list. */
-	window = bind_window_of(realm);
+	/* The root, and the name as it is and folded. */
 	status = bind_this_node(realm, this_value, &root);
 	if (status != 0)
 		return status;
 
-	/* Retain query strings and the unpublished result across wrapper allocations. */
+	/* Retain the query strings across the collection allocation. */
 	roots[0] = NULL;
 	if (realm->managed)
 		roots[0] = &realm->cell;
 	roots[1] = NULL;
 	roots[2] = NULL;
-	roots[3] = NULL;
 	registered = 0;
-	for (index = 0; index < 4U; index++) {
+	for (index = 0; index < 3U; index++) {
 		status = vm_heap_add_root(realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
@@ -565,7 +558,7 @@ bind_get_elements_by_tag_name(
 		registered++;
 	}
 
-	/* Both query spellings stay live until the descendant walk finishes. */
+	/* Both query spellings stay live until the collection holds them. */
 	status = bind_to_atom(realm, js_argument(args, count, 0), 0, &name);
 	if (status != 0)
 		goto cleanup;
@@ -574,45 +567,28 @@ bind_get_elements_by_tag_name(
 	if (status != 0)
 		goto cleanup;
 	roots[2] = &lower->cell;
-	status = bind_array_create(realm, &array);
-	if (status != 0)
-		goto cleanup;
-	roots[3] = &array->cell;
 
-	/* Each descendant element whose name matches. */
-	for (walk = bind_following(root, root); walk != NULL; walk = bind_following(walk, root)) {
-		if (walk->type != DOM_ELEMENT)
-			continue;
-		matches = mixin_name_matches((const struct dom_element *)walk, name, lower);
-		if (!matches)
-			continue;
-		status = bind_array_push_node(window, array, walk);
-		if (status != 0)
-			goto cleanup;
-	}
-
-	/* Succeeded: the list is reported. */
-	*result = vm_value_cell(array);
-	status = 0;
+	/* The collection looks at the tree each time it is read. */
+	status = bind_collection_tag_name(realm, root, name, lower, result);
 
 cleanup:
-	/* No temporary query or result root outlives this native call. */
+	/* No temporary query root outlives this native call. */
 	while (registered != 0) {
 		registered--;
 		vm_heap_remove_root(realm->heap, &roots[registered]);
 	}
 
-	/* A failed conversion or wrapper append never reports a complete list. */
+	/* A failed conversion or allocation never reports a collection. */
 	if (status != 0)
 		return status;
 
-	/* Succeeded: the caller owns the completed element list. */
+	/* Succeeded: the caller owns the live collection. */
 	return 0;
 }
 
 /*
- * Reports the descendant elements that have every class of a
- * space-separated list, in tree order (getElementsByClassName).
+ * Reports the live collection of descendant elements that have every class
+ * of a space-separated list, in tree order (getElementsByClassName).
  */
 int
 bind_get_elements_by_class_name(
@@ -622,35 +598,27 @@ bind_get_elements_by_class_name(
 	unsigned count,
 	vm_value *result)
 {
-	struct bind_window *window;
 	struct dom_node *root;
-	struct dom_node *walk;
 	struct vm_string *classes;
-	struct vm_string *name;
 	struct vm_object *names;
-	struct vm_object *array;
-	struct vm_cell *roots[4];
-	uint32_t index;
+	struct vm_cell *roots[3];
 	unsigned slot;
 	unsigned registered;
-	int has;
 	int status;
 
-	/* The root, the class names, and an empty list. */
-	window = bind_window_of(realm);
+	/* The root, and the class names. */
 	status = bind_this_node(realm, this_value, &root);
 	if (status != 0)
 		return status;
 
-	/* Retain the fresh query string, token list and unpublished output. */
+	/* Retain the fresh query string and token list. */
 	roots[0] = NULL;
 	if (realm->managed)
 		roots[0] = &realm->cell;
 	roots[1] = NULL;
 	roots[2] = NULL;
-	roots[3] = NULL;
 	registered = 0;
-	for (slot = 0; slot < 4U; slot++) {
+	for (slot = 0; slot < 3U; slot++) {
 		status = vm_heap_add_root(realm->heap, &roots[slot]);
 		if (status != 0)
 			goto cleanup;
@@ -659,7 +627,7 @@ bind_get_elements_by_class_name(
 		registered++;
 	}
 
-	/* Tokenize the original string before walking any descendant. */
+	/* Tokenize the original string once, when the collection is made. */
 	status = bind_to_string(realm, js_argument(args, count, 0), &classes);
 	if (status != 0)
 		goto cleanup;
@@ -671,41 +639,9 @@ bind_get_elements_by_class_name(
 	status = bind_split_classes(realm, classes, names);
 	if (status != 0)
 		goto cleanup;
-	status = bind_array_create(realm, &array);
-	if (status != 0)
-		goto cleanup;
-	roots[3] = &array->cell;
 
-	/* No class names match nothing. */
-	if (names->length == 0) {
-		*result = vm_value_cell(array);
-		status = 0;
-		goto cleanup;
-	}
-
-	/* Each descendant element that has every class. */
-	for (walk = bind_following(root, root); walk != NULL; walk = bind_following(walk, root)) {
-		if (walk->type != DOM_ELEMENT)
-			continue;
-
-		/* The element must have each name. */
-		has = 1;
-		for (index = 0; has && index < names->length; index++) {
-			name = (struct vm_string *)vm_value_as_cell(names->elements[index]);
-			has = bind_element_has_class((const struct dom_element *)walk, name);
-		}
-
-		/* An element with all of them is listed. */
-		if (!has)
-			continue;
-		status = bind_array_push_node(window, array, walk);
-		if (status != 0)
-			goto cleanup;
-	}
-
-	/* Succeeded: the list is reported. */
-	*result = vm_value_cell(array);
-	status = 0;
+	/* No class names make a collection that stays empty. */
+	status = bind_collection_class_name(realm, root, names, result);
 
 cleanup:
 	/* Return no root that points into the native query frame. */
@@ -714,11 +650,11 @@ cleanup:
 		vm_heap_remove_root(realm->heap, &roots[registered]);
 	}
 
-	/* A failed token split or descendant wrapping cannot report a full list. */
+	/* A failed token split or allocation cannot report a collection. */
 	if (status != 0)
 		return status;
 
-	/* Succeeded: the caller owns the completed class match list. */
+	/* Succeeded: the caller owns the live collection. */
 	return 0;
 }
 
@@ -1196,8 +1132,8 @@ mixin_element_link(
 }
 
 /* Tells whether a qualified name matches using the owning Document's case policy. */
-static int
-mixin_name_matches(
+int
+bind_qualified_name_matches(
 	const struct dom_element *element,
 	const struct vm_string *name,
 	const struct vm_string *lower)

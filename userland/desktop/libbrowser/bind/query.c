@@ -11,8 +11,9 @@
  * querySelector and querySelectorAll (of documents, fragments and
  * elements), matches and closest parse the script's selector list with
  * the style engine's parser and match it with the cascade's matching, in
- * a style engine the host keeps for scripts.  querySelectorAll's list is
- * static, an array like getElementsByTagName's.
+ * a style engine the host keeps for scripts.  querySelectorAll's list is a
+ * static NodeList of the matches found when it is asked for; a member gets
+ * its object when it is read.
  *
  * classList is a DOMTokenList over the element's class attribute (and the
  * sandbox, relList and htmlFor lists are the same over their own attributes,
@@ -508,8 +509,7 @@ query_find(
 	struct bind_window *window;
 	struct css_engine *engine;
 	struct css_query *query;
-	struct vm_object *array;
-	struct vm_cell *array_root;
+	struct wb_vector found;
 	struct dom_node *root;
 	struct dom_node *walk;
 	const char *method;
@@ -545,24 +545,8 @@ query_find(
 	if (engine != NULL && root->type == DOM_ELEMENT)
 		css_engine_query_scope(engine, (struct dom_element *)root);
 
-	/* The list querySelectorAll fills. */
-	array = NULL;
-	array_root = NULL;
-	if (all) {
-		status = bind_array_create(realm, &array);
-		if (status != 0) {
-			css_query_destroy(query);
-			return status;
-		}
-
-		/* The partial result remains live while each matched node is wrapped. */
-		array_root = &array->cell;
-		status = vm_heap_add_root(realm->heap, &array_root);
-		if (status != 0) {
-			css_query_destroy(query);
-			return status;
-		}
-	}
+	/* The matches querySelectorAll collects; no script runs while they are found. */
+	wb_vector_init(&found, sizeof(struct dom_node *));
 
 	/* Each descendant element in tree order; without an engine nothing matches. */
 	walk = NULL;
@@ -579,9 +563,9 @@ query_find(
 
 		/* querySelectorAll lists every match. */
 		if (matches) {
-			status = bind_array_push_node(window, array, walk);
+			status = wb_vector_push(&found, &walk);
 			if (status != 0) {
-				vm_heap_remove_root(realm->heap, &array_root);
+				wb_vector_release(&found);
 				css_query_destroy(query);
 				return status;
 			}
@@ -596,10 +580,11 @@ query_find(
 
 	/* querySelectorAll's list. */
 	if (all) {
-		*result = vm_value_cell(array);
-		vm_heap_remove_root(realm->heap, &array_root);
-		return 0;
+		status = bind_static_node_list(realm, root, (struct dom_node *const *)found.items, found.count, result);
+		wb_vector_release(&found);
+		return status;
 	}
+	wb_vector_release(&found);
 
 	/* Succeeded: querySelector's element, or null. */
 	status = bind_wrap_or_null(window, walk, result);
