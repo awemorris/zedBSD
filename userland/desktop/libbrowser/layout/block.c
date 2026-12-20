@@ -859,6 +859,12 @@ block_max_width_free(
 	if (box->parent->kind != LAYOUT_BLOCK || box->parent->children_inline)
 		return 0;
 	display = box->parent->style->display;
+
+	/* An item of a column flex container that does not wrap is a block in the flow of the container's width. */
+	if ((display == CSS_DISPLAY_FLEX || display == CSS_DISPLAY_INLINE_FLEX) &&
+	    (box->parent->style->flex_direction == CSS_FLEX_COLUMN || box->parent->style->flex_direction == CSS_FLEX_COLUMN_REVERSE) &&
+	    box->parent->style->writing_mode == CSS_WRITING_HORIZONTAL_TB && box->parent->style->flex_wrap == CSS_FLEX_NOWRAP)
+		return 1;
 	if (display != CSS_DISPLAY_BLOCK && display != CSS_DISPLAY_INLINE_BLOCK && display != CSS_DISPLAY_LIST_ITEM &&
 	    display != CSS_DISPLAY_TABLE_CELL && display != CSS_DISPLAY_TABLE_CAPTION)
 		return 0;
