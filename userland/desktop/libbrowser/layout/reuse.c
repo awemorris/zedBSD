@@ -30,6 +30,14 @@
  *
  * The previous tree is not read as a whole: the boxes of the elements whose
  * boxes the new tree builds are searched for the ones they hold.
+ *
+ * An element of a box in the previous tree may have been freed by the collector
+ * since that tree was made: the index only compares its address and never reads
+ * it.  An element made later at the same address that finds such a box does not
+ * take it: an element that entered the document carries a change bit, and an
+ * element with no style held has its layout bit set when its style is computed.
+ * This is an invariant to keep: no code may read the node of a box of the
+ * previous tree.
  */
 
 #include "layout/layout.h"
@@ -163,7 +171,10 @@ layout_reuse_frozen(
 	return tree->reuse_boxes != 0 && box->born != tree->serial && box->reuse_recorded && box->reuse_plain;
 }
 
-/* Enters a box of the previous tree in the index (the box of an element; a second one of the same element makes it ambiguous). */
+/*
+ * Enters a box of the previous tree in the index (the box of an element; a second one of the same element makes it ambiguous).
+ * The box's element is not read: it may have been freed since the previous tree was made.
+ */
 static int
 reuse_note(
 	struct layout_reuse *reuse,
@@ -175,7 +186,7 @@ reuse_note(
 	size_t index;
 	size_t slot;
 
-	if (box->node == NULL || box->node->type != DOM_ELEMENT)
+	if (!box->node_element)
 		return 0;
 
 	/* Grows the table when adding would fill more than half of it. */

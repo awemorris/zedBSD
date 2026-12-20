@@ -1449,8 +1449,8 @@ page_gate_verify_work(
 /*
  * Gives the tree a layout may take the boxes of its blocks from: the last
  * complete one, when it was laid out for the style engine, sheets, fonts,
- * images, links and view transition the page has now, and the cache is on;
- * otherwise NULL (the page is laid out whole).
+ * images, links and view transition the page has now, and the cache is on, and
+ * no change since asks for everything; otherwise NULL (the page is laid out whole).
  */
 static struct layout_tree *
 page_layout_previous(
@@ -1461,6 +1461,10 @@ page_layout_previous(
 
 	/* Boxes are taken only when the styles were made current first (the marks of what changed are then all there). */
 	if (!page->restyled)
+		return NULL;
+
+	/* A layout that asks for everything takes no box (layout_reuse_take refuses them all): no index of the previous tree is made. */
+	if (page->document->change_full_layout != 0U)
 		return NULL;
 	if (page->css != page->reuse_engine || page->gathered != page->reuse_gathered)
 		return NULL;

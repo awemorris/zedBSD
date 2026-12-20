@@ -192,6 +192,8 @@ struct layout_box {
 	int kind;
 	/* Whether the layout writes the box's style, as found when it was made (LAYOUT_WRITABLE_*). */
 	unsigned char writable;
+	/* Whether the box's node was an element when the box was made (a tree keeps no node alive: the collector may free it later, and only the pointer is compared then). */
+	unsigned char node_element;
 	struct dom_node *node;
 	/* The computed style the box was built with, which the layout reads: its own copy (own_style) in the tree's arena. */
 	const struct css_style *style;
