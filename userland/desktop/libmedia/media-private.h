@@ -76,10 +76,14 @@ unsigned media_decoder_gpu_hold(void);
 /* Opens a decoder for a track as media_decoder_open does, its back end's threads made through threads (NULL: the system's); the engine's path. */
 int media_decoder_open_threads(const struct media_track *track, const struct media_threads *threads, struct media_decoder **decoder);
 
-/* A retained native picture owns its backend operation table and CPU representation until media_frame_free. */
+/*
+ * A retained native picture owns its backend operation table and CPU representation until the last reference is let go
+ * (media_frame_retain adds one, media_frame_free lets one go; the picture is freed with the last).
+ */
 struct media_frame {
 	const struct media_decoder_ops *ops;
 	void *picture;
+	unsigned refs;
 };
 
 /*

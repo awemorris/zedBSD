@@ -207,6 +207,16 @@ struct page_media {
 	struct media_scaler *scaler;
 	struct media_frame *last_cpu;
 	/*
+	 * The picture a canvas draws (page_media_picture): the frame at the video's own size without the controls, where it
+	 * came from (MEDIA_STILL_*) and the serial of the frame it shows, and its scaler.  pictures counts the pictures the
+	 * page took itself (0: none yet).
+	 */
+	struct img_bitmap still;
+	int still_from;
+	uint64_t still_serial;
+	struct media_scaler *still_scaler;
+	uint64_t pictures;
+	/*
 	 * The video is registered with the view's presenter (its pictures are taken from the engine by that thread and shown
 	 * from the board, never by the page), the presenter's route it was last given, and whether the board ever held its
 	 * pictures (its layer is then ended with the engine on the layer's side alone, and with the element for good).

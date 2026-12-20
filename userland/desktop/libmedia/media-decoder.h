@@ -194,7 +194,8 @@ void media_decoder_flush(struct media_decoder *decoder);
 int media_decoder_deblock(struct media_decoder *decoder, unsigned mode);
 void media_decoder_close(struct media_decoder *decoder);
 
-/* A picture taken from a decoder, and the scaler that draws it. */
+/* A picture taken from a decoder, and the scaler that draws it; media_frame_retain adds a reference (any thread), media_frame_free lets one go. */
+struct media_frame *media_frame_retain(struct media_frame *frame);
 void media_frame_free(struct media_frame **frame);
 void media_frame_aspect(const struct media_frame *frame, int *num, int *den);
 void media_frame_size(const struct media_frame *frame, int *width, int *height);

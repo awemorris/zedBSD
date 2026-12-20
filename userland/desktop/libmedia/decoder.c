@@ -442,6 +442,7 @@ media_decoder_picture(
 	/* The back end and its picture. */
 	frame->ops = ops;
 	frame->picture = picture;
+	frame->refs = 1U;
 
 	/* Succeeded: the picture. */
 	return frame;
@@ -503,7 +504,20 @@ media_decoder_close(
 }
 
 /*
- * Frees a picture (NULL is left alone) and empties the caller's pointer.
+ * Adds a reference to a picture, which media_frame_free lets go of (the last one frees it); any thread.  Returns the
+ * picture.
+ */
+struct media_frame *
+media_frame_retain(
+	struct media_frame *frame)
+{
+	portable_atomic_fetch_add(&frame->refs, 1U, PORTABLE_RELAXED);
+	return frame;
+}
+
+/*
+ * Lets go of the caller's reference to a picture (NULL is left alone), which frees it with the last one, and empties the
+ * caller's pointer.
  */
 void
 media_frame_free(
@@ -513,9 +527,11 @@ media_frame_free(
 	if (*frame == NULL)
 		return;
 
-	/* The back end's picture, then the frame. */
-	(*frame)->ops->picture_free((*frame)->picture);
-	free(*frame);
+	/* The last reference: the back end's picture, then the frame. */
+	if (portable_atomic_sub_fetch(&(*frame)->refs, 1U, PORTABLE_ACQ_REL) == 0U) {
+		(*frame)->ops->picture_free((*frame)->picture);
+		free(*frame);
+	}
 	*frame = NULL;
 }
 

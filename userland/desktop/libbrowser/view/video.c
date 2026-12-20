@@ -37,7 +37,9 @@
  * fields are guarded by the lock; the rest of a slot is the drawing
  * thread's alone, and only the drawing thread moves the slots (it drops
  * the ended ones when it opens a drawing), so that a slot it holds stays
- * where it is while it draws.
+ * where it is while it draws.  The picture the drawing thread took is
+ * also read by the page's thread, which borrows a reference to it under
+ * the lock (view_video_cpu_hold); it is written under the lock only.
  */
 
 #include "view/video.h"
@@ -104,8 +106,9 @@ struct video_layer {
  * One layer's pictures in the CPU's memory: its number, the newest picture
  * posted and not taken, how many were posted and the video's own size in
  * the newest, whether the page ended the layer (these are guarded by the
- * lock); and the drawing thread's own: the picture it took, which posting
- * that was, the scaler and the bitmap it scaled the picture into, and which
+ * lock); and the drawing thread's own: the picture it took (written under
+ * the lock, which the page's thread reads to borrow it), which posting that
+ * was, the scaler and the bitmap it scaled the picture into, and which
  * posting the bitmap shows.
  */
 struct video_cpu {
@@ -681,6 +684,42 @@ view_video_cpu_info(
 		*width = cpu->width;
 		*height = cpu->height;
 		*posted = cpu->posted;
+	}
+
+	wb_mutex_unlock(&video->lock);
+	return found;
+}
+
+/*
+ * Lends the page's thread the newest picture in the CPU's memory a layer has (the one posted and not drawn yet, else the
+ * one the drawing thread took last): 1 with *frame a reference of the caller's (freed with media_frame_free, on any
+ * thread) and *serial the number of the posting it came with, or 0 when the layer has none or ended.
+ */
+int
+view_video_cpu_hold(
+	struct view_video *video,
+	uint32_t layer,
+	struct media_frame **frame,
+	uint64_t *serial)
+{
+	struct video_cpu *cpu;
+	int found;
+
+	/* The slot, and a reference to the newest picture in it. */
+	found = 0;
+	wb_mutex_lock(&video->lock);
+
+	cpu = video_cpu_find(video, layer);
+	if (cpu != NULL && !cpu->retired) {
+		if (cpu->pending != NULL) {
+			*frame = media_frame_retain(cpu->pending);
+			*serial = cpu->posted;
+			found = 1;
+		} else if (cpu->frame != NULL) {
+			*frame = media_frame_retain(cpu->frame);
+			*serial = cpu->taken;
+			found = 1;
+		}
 	}
 
 	wb_mutex_unlock(&video->lock);
