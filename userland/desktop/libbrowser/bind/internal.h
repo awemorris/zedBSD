@@ -719,6 +719,7 @@ int bind_frame_scripts_allowed(struct dom_element *element);
 int bind_window_view(struct bind_window *viewer, struct bind_window *target, vm_value *result);
 int bind_window_reachable(struct bind_window *viewer, struct bind_window *target);
 int bind_frame_install(struct bind_window *parent, struct dom_element *element, struct dom_document *document, struct bind_window **window);
+int bind_frame_initial(struct bind_window *parent, struct dom_element *element, struct bind_window **window);
 int bind_remote_child(struct bind_window *viewer, struct dom_element *element, vm_value *result);
 int bind_remote_relative(struct bind_window *window, int kind, vm_value *result);
 void bind_remote_trace(struct vm_heap *heap, struct bind_window *window);

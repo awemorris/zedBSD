@@ -1004,7 +1004,10 @@ script_node_inserted(
 		if (error != 0)
 			return error;
 	}
-	return script_walk_inserted(page, window, node, 0);
+	error = script_walk_inserted(page, window, node, 0);
+	if (error != 0)
+		return error;
+	return page_frames_inserted(page, node);
 }
 
 /* Inserts a document write into the parser owned by the current load. */
