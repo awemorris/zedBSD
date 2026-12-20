@@ -5432,7 +5432,7 @@ cascade_class_atoms(
 	/* A string met before has its atoms. */
 	slot = cascade_class_slot(engine, classes);
 	if (slot->classes != NULL) {
-		*atoms = (struct vm_string *const *)engine->class_atoms.items + slot->start;
+		*atoms = engine->class_atoms.items == NULL ? NULL : (struct vm_string *const *)engine->class_atoms.items + slot->start;
 		*count = slot->count;
 		return 0;
 	}
