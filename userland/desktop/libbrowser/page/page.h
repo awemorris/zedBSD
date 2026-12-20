@@ -502,7 +502,7 @@ void page_frame_detach(void *context, struct dom_element *element);
 void page_frames_suspend(struct page *page);
 int page_frames_resume(struct page *page);
 uint64_t page_frame_remote(void *context, const struct dom_element *element, layout_unit width, layout_unit height, float zoom);
-void page_remote_loading(struct page *page);
+void page_remote_loading(struct page *page, struct dom_element *element);
 int page_remote_loaded(struct page *page, struct dom_element *element, int fire);
 int page_remote_navigate(struct page *page, struct dom_element *element, const char *url);
 int page_before_unload(struct page *page);

@@ -32,6 +32,8 @@ struct frame_load {
 	int error;
 	int blank;
 	int srcdoc;
+	/* The document is parsed and its DOMContentLoaded fired; its load waits for its own frames. */
+	int parsed;
 };
 
 /* The painted frame of an iframe the page keeps (the last one made), for a frame whose painting is held. */
@@ -72,7 +74,10 @@ static int frame_load_metadata(struct frame_load *load, struct dom_document *doc
 static int frame_load_html(struct bind_window *window, const struct wb_buffer *body);
 static int frame_load_inline(void *context, struct dom_element *script);
 static int frame_load_xml_scripts(struct bind_window *window);
-static int frame_load_events(struct frame_load *load, struct bind_window *window);
+static int frame_load_events(struct bind_window *window);
+static int frame_load_finish(struct frame_load *load, struct bind_window *window);
+static int frame_load_waiting(struct page *page, const struct frame_load *load, const struct bind_window *window);
+static int frame_load_finish_held(struct page *page);
 static void frame_ring(struct page *page, void *runner);
 static int frame_load_remote(struct frame_load *load);
 static int frame_threads_walk(struct page *page, struct bind_window *window, int resume);
@@ -796,6 +801,16 @@ frame_load_drain(
 		if (load == NULL)
 			continue;
 
+		/* A parsed document waiting for its frames is finished below; one its frame left is dropped. */
+		if (load->parsed) {
+			current = frame_load_current(load);
+			if (!current) {
+				*slot = NULL;
+				frame_load_release(load);
+			}
+			continue;
+		}
+
 		/* A response of a frame of another thread is activated there, which is woken for it. */
 		current = frame_load_current(load);
 		if (current && load->ready) {
@@ -817,12 +832,23 @@ frame_load_drain(
 					frame_load_release(load);
 					continue;
 				}
+
+				/* A document whose frames are still loading keeps its task (and the loads above it wait). */
+				if (load->parsed) {
+					slot = wb_vector_at(&page->frame_loads, index);
+					*slot = load;
+					continue;
+				}
 			}
 
 			/* Releases the terminal record after its callbacks have unwound. */
 			frame_load_release(load);
 		}
 	}
+
+	/* The parsed documents whose frames are all loaded now finish (their load events), deepest first. */
+	if (error == 0)
+		error = frame_load_finish_held(page);
 
 	/* Compact only after the snapshot so callbacks never change an outstanding loop index. */
 	kept = 0;
@@ -1372,6 +1398,7 @@ frame_load_activate(
 	int sandboxed;
 	int foreign;
 	int current;
+	int waiting;
 	int error;
 
 	/* Network failures remain failed resources rather than forged successful child loads. */
@@ -1541,9 +1568,28 @@ frame_load_activate(
 			if (error != 0)
 				goto release_roots;
 		}
-		error = frame_load_events(load, window);
+		error = frame_load_events(window);
 		if (error != 0)
 			goto release_roots;
+
+		/* A loaded document's frames start now; while one is on its way its load waits (an initial blank one's does not). */
+		current = frame_load_current(load);
+		if (current && !window->detached) {
+			waiting = 0;
+			if (!load->blank) {
+				error = frame_load_scan(load->page, window, NULL);
+				if (error != 0)
+					goto release_roots;
+				waiting = frame_load_waiting(load->page, load, window);
+			}
+			if (waiting) {
+				load->parsed = 1;
+			} else {
+				error = frame_load_finish(load, window);
+				if (error != 0)
+					goto release_roots;
+			}
+		}
 	}
 
 release_roots:
@@ -1671,10 +1717,12 @@ page_frame_remote(
 /* A frame of another agent the page shows started to load a document: the window's load waits for it (the page's tasks held). */
 void
 page_remote_loading(
-	struct page *page)
+	struct page *page,
+	struct dom_element *element)
 {
-	/* One more. */
+	/* One more, and its iframe's document waits for it. */
 	page->remote_loads++;
+	element->frame_remote_loading = 1;
 }
 
 /*
@@ -1690,13 +1738,14 @@ page_remote_loaded(
 	int fire)
 {
 	struct bind_window *parent;
-	void *runner;
 	int canceled;
 	int error;
 
 	/* One less; a frame that ended (inside the removal of its iframe, say) leaves the rest to the page's own thread's next round. */
 	if (page->remote_loads != 0)
 		page->remote_loads--;
+	if (element != NULL)
+		element->frame_remote_loading = 0;
 	if (!fire) {
 		frame_ring(page, NULL);
 		return 0;
@@ -1710,22 +1759,8 @@ page_remote_loaded(
 			return error;
 	}
 
-	/* Finds the thread this runs on: a frame's thread, or none for the page's own. */
-	runner = bind_thread_runner();
-
-	/* The window's, on the page's own thread. */
-	if (runner != NULL) {
-		frame_ring(page, NULL);
-		return 0;
-	}
-
-	/* Fires the window's load on the page's own thread. */
-	error = page_fire_load_resume(page);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the frame's load and the window's are fired. */
-	return 0;
+	/* A frame's document that waited for it finishes, and the window's load fires once nothing else is waited for (on the page's own thread). */
+	return page_frames_checkpoint(page);
 }
 
 /*
@@ -2176,16 +2211,12 @@ frame_load_xml_scripts(
 	return 0;
 }
 
-/* Dispatches actual child completion and then its still-connected embedding load event. */
+/* Dispatches a parsed child document's DOMContentLoaded. */
 static int
 frame_load_events(
-	struct frame_load *load,
 	struct bind_window *window)
 {
-	struct bind_window *parent;
 	int canceled;
-	int current;
-	int present;
 	int error;
 
 	/* Document readiness becomes interactive only after actual supported parsing. */
@@ -2195,6 +2226,24 @@ frame_load_events(
 	error = bind_fire_event(window, &window->document->node, "DOMContentLoaded", BIND_EVENT_BUBBLES, &canceled);
 	if (error != 0)
 		return error;
+
+	/* Succeeded: the document is interactive. */
+	return 0;
+}
+
+/* Completes a child document: its load, then its still-connected embedding element's. */
+static int
+frame_load_finish(
+	struct frame_load *load,
+	struct bind_window *window)
+{
+	struct bind_window *parent;
+	int canceled;
+	int current;
+	int present;
+	int error;
+
+	/* A callback may have removed or superseded the native attempt since the document was parsed. */
 	current = frame_load_current(load);
 	if (!current || window->detached)
 		return 0;
@@ -2226,6 +2275,104 @@ frame_load_events(
 		return error;
 
 	/* Succeeded: the real current resource completed exactly one native load task. */
+	return 0;
+}
+
+/* Tells whether a frame of a parsed child document (its own task aside) is still loading, one of this agent or of another. */
+static int
+frame_load_waiting(
+	struct page *page,
+	const struct frame_load *load,
+	const struct bind_window *window)
+{
+	struct dom_node *walk;
+	struct frame_load *other;
+	size_t index;
+	int current;
+
+	/* A task of this agent for an element of the document, a waiting parsed one included, is a frame still loading. */
+	for (index = 0; index < page->frame_loads.count; index++) {
+		other = *(struct frame_load **)wb_vector_at(&page->frame_loads, index);
+		if (other == NULL || other == load)
+			continue;
+		if (other->element->node.document != window->document)
+			continue;
+		current = frame_load_current(other);
+		if (current)
+			return 1;
+	}
+
+	/* A frame of another agent that has not loaded its document yet. */
+	walk = window->document->node.first_child;
+	while (walk != NULL) {
+		if (walk->type == DOM_ELEMENT && ((struct dom_element *)walk)->frame_remote_loading)
+			return 1;
+		walk = bind_following(walk, &window->document->node);
+	}
+
+	/* Nothing is on its way. */
+	return 0;
+}
+
+/* Finishes the parsed child documents none of whose frames is loading any more, deepest first, until none is left to finish. */
+static int
+frame_load_finish_held(
+	struct page *page)
+{
+	struct frame_load **slot;
+	struct frame_load *load;
+	struct bind_window *window;
+	struct vm_realm *realm;
+	void *element_runner;
+	size_t index;
+	int progress;
+	int current;
+	int waiting;
+	int error;
+
+	/* A finished document can free the one above it, so the pass repeats while it makes progress. */
+	do {
+		progress = 0;
+		for (index = page->frame_loads.count; index-- > 0;) {
+			slot = wb_vector_at(&page->frame_loads, index);
+			load = *slot;
+			if (load == NULL || !load->parsed)
+				continue;
+
+			/* A document still in its frame waits while a frame of its own is loading. */
+			window = NULL;
+			current = frame_load_current(load);
+			if (current) {
+				realm = (struct vm_realm *)load->element->child_context;
+				if (realm != NULL)
+					window = realm->host;
+				if (window != NULL && !window->detached) {
+					waiting = frame_load_waiting(page, load, window);
+					if (waiting)
+						continue;
+				}
+
+				/* A frame of another thread is finished there, which is woken for it. */
+				element_runner = bind_element_runner(load->element);
+				if (element_runner != bind_thread_runner()) {
+					frame_ring(page, element_runner);
+					continue;
+				}
+			}
+
+			/* The task leaves the vector before its events run; one whose frame left only ends. */
+			*slot = NULL;
+			progress = 1;
+			error = 0;
+			if (current && window != NULL && !window->detached)
+				error = frame_load_finish(load, window);
+			frame_load_release(load);
+			if (error != 0)
+				return error;
+		}
+	} while (progress);
+
+	/* Succeeded: every document whose frames are done has completed. */
 	return 0;
 }
 
