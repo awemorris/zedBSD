@@ -31,6 +31,7 @@ static int finish_object(struct fe_ctx *ctx, struct fe_symbol *entity);
 static int emit_functions(struct fe_ctx *ctx);
 static void warn_unused(struct fe_ctx *ctx);
 static int extension_is_standard(enum fe_standard standard, unsigned extension);
+static void skip_nested(struct fe_ctx *ctx);
 
 /*
  * Sets the default options: C89 with the E1 extensions accepted silently, _Bool accepted, no -Wall, everything else 0.
@@ -79,6 +80,10 @@ fe_translate(
 	status = fe_parse_translation_unit(&ctx);
 	if (status != 0)
 		failed = 1;
+
+	/* Every level the parser opened was closed; a miss is the front end's own mistake. */
+	if (ctx.nesting != 0)
+		zc_internal_error(__FILE__, __LINE__, "nesting count not back to 0");
 
 	/* The syntax-only mode stops after the reading; the other modes finish the unit when it read cleanly. */
 	if (failed == 0 &&
@@ -676,5 +681,100 @@ warn_unused(
 
 		if (entity->kind == FE_SYM_OBJECT && is_defined != 0)
 			zc_warning(ctx->diag, &entity->loc, "'%s' defined but not used", entity->name);
+	}
+}
+
+/*
+ * Opens one nesting level at the current token: 0, or -1 after a diagnostic
+ * when FE_NESTING_MAX levels are open, with the rest of the construct skipped.
+ */
+int
+fe_nest_enter(
+	struct fe_ctx *ctx,
+	const char *what)
+{
+	const struct fe_token *token;
+
+	/* A level within the limit is counted. */
+	if (ctx->nesting < FE_NESTING_MAX) {
+		ctx->nesting++;
+		return 0;
+	}
+
+	/* Too deep: diagnoses it at the current token and skips what the construct would read, so the levels around it do not repeat the error. */
+	token = fe_peek(&ctx->lexer, 0);
+	zc_error(ctx->diag, &token->loc, "%s is nested too deeply (the limit is %u levels)", what, (unsigned)FE_NESTING_MAX);
+	skip_nested(ctx);
+	return -1;
+}
+
+/*
+ * Opens one nesting level at loc: 0, or -1 after a diagnostic when FE_NESTING_MAX levels are open.
+ */
+int
+fe_nest_enter_at(
+	struct fe_ctx *ctx,
+	const struct zc_loc *loc,
+	const char *what)
+{
+	/* A level within the limit is counted. */
+	if (ctx->nesting < FE_NESTING_MAX) {
+		ctx->nesting++;
+		return 0;
+	}
+
+	/* Too deep: diagnoses it at loc; the tree is already read, so no token is skipped. */
+	zc_error(ctx->diag, loc, "%s is nested too deeply (the limit is %u levels)", what, (unsigned)FE_NESTING_MAX);
+	return -1;
+}
+
+/*
+ * Closes one nesting level.
+ */
+void
+fe_nest_leave(
+	struct fe_ctx *ctx)
+{
+	/* A leave with nothing open is the front end's own mistake. */
+	if (ctx->nesting == 0)
+		zc_internal_error(__FILE__, __LINE__, "nesting count is 0 at a leave");
+	ctx->nesting--;
+}
+
+/*
+ * Skips tokens up to a closer or a semicolon that the nested construct would not have read itself, so the callers can go on reading.
+ */
+static void
+skip_nested(
+	struct fe_ctx *ctx)
+{
+	const struct fe_token *token;
+	unsigned long depth;
+
+	/* Reads tokens, keeping the brackets balanced. */
+	depth = 0;
+	for (;;) {
+		token = fe_peek(&ctx->lexer, 0);
+		if (token->kind == FE_T_EOF)
+			return;
+		if (token->kind == FE_T_PUNCT) {
+			if (token->punct == FE_P_LPAREN ||
+			    token->punct == FE_P_LBRACKET ||
+			    token->punct == FE_P_LBRACE) {
+				depth++;
+			} else if (token->punct == FE_P_RPAREN ||
+			           token->punct == FE_P_RBRACKET ||
+			           token->punct == FE_P_RBRACE) {
+				/* A closer of an outer level is left for the outer construct. */
+				if (depth == 0)
+					return;
+				depth--;
+			} else if (token->punct == FE_P_SEMICOLON && depth == 0) {
+				return;
+			}
+		}
+
+		/* A pragma is claimed by fe_skip_token, which fe_advance would diagnose. */
+		fe_skip_token(&ctx->lexer);
 	}
 }

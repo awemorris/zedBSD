@@ -453,9 +453,17 @@ sheets_imports_settled(
 		wb_buffer_init(&text);
 		wb_buffer_init(&location);
 		error = vm_string_to_utf8(css_sheet_import(entry->sheet, index), &text);
+
+		/* An import that names nothing, or no URL, is not waited for. */
+		if (error == 0 && page_url_blank(wb_buffer_string(&text)))
+			error = EINVAL;
 		if (error == 0)
 			error = page_resolve_location(base, wb_buffer_string(&text), &location);
 		wb_buffer_release(&text);
+		if (error == EINVAL) {
+			wb_buffer_release(&location);
+			continue;
+		}
 		imported = NULL;
 		if (error == 0)
 			imported = sheets_find_location(page, wb_buffer_string(&location));
@@ -507,6 +515,10 @@ sheets_add_link(
 	wb_buffer_init(&href);
 	wb_buffer_init(&location);
 	error = vm_string_to_utf8(attribute->value, &href);
+
+	/* An href that names nothing is not the page's own document. */
+	if (error == 0 && page_url_blank(wb_buffer_string(&href)))
+		error = EINVAL;
 	if (error == 0)
 		error = page_resolve_location(page->base, wb_buffer_string(&href), &location);
 	wb_buffer_release(&href);
@@ -717,6 +729,10 @@ sheets_add_loaded(
 		wb_buffer_init(&text);
 		wb_buffer_init(&location);
 		error = vm_string_to_utf8(css_sheet_import(entry->sheet, index), &text);
+
+		/* An import that names nothing is skipped. */
+		if (error == 0 && page_url_blank(wb_buffer_string(&text)))
+			error = EINVAL;
 		if (error == 0)
 			error = page_resolve_location(base, wb_buffer_string(&text), &location);
 		wb_buffer_release(&text);
@@ -802,13 +818,15 @@ sheets_external(
 			entry->failed = 1;
 	} else if (page->loader != NULL && remote) {
 		entry->client = page_client(page);
-		error = net_loader_client_send(entry->client, entry->location, NET_FETCH_DOCUMENT, NULL, sheets_arrived, entry, &entry->request);
+		error = net_loader_client_send(entry->client, entry->location, NET_FETCH_STYLE, NULL, sheets_arrived, entry, &entry->request);
 		if (error != 0)
 			entry->failed = 1;
 	} else {
 		/* The bytes, then the parse; either failing marks the sheet failed. */
 		wb_buffer_init(&bytes);
+		net_http_set_kind(NET_FETCH_STYLE);
 		error = page_fetch(page_cookies(page), page->base, entry->location, &bytes, NULL);
+		net_http_set_kind(NET_FETCH_DOCUMENT);
 		if (error == 0)
 			error = sheets_parse(page, entry, bytes.data, bytes.length);
 		wb_buffer_release(&bytes);
@@ -927,6 +945,10 @@ sheets_resolve_url(
 	wb_buffer_init(&location);
 	wb_units_init(&units);
 	error = vm_string_to_utf8(url, &text);
+
+	/* A URL that names nothing stays as written, for its user to skip. */
+	if (error == 0 && page_url_blank(wb_buffer_string(&text)))
+		error = EINVAL;
 	if (error == 0)
 		error = page_resolve_location(resolving->location, wb_buffer_string(&text), &location);
 
@@ -1079,6 +1101,10 @@ sheets_fetch_imports(
 	for (index = 0; index < count; index++) {
 		wb_buffer_init(&location);
 		error = vm_string_to_utf8(css_sheet_import(entry->sheet, index), &location);
+		if (error == 0 && page_url_blank(wb_buffer_string(&location))) {
+			wb_buffer_release(&location);
+			continue;
+		}
 		if (error == 0)
 			error = sheets_external(page, wb_buffer_string(&location), &imported);
 		wb_buffer_release(&location);

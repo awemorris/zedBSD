@@ -373,6 +373,8 @@ struct bind_window {
 	uint64_t mutation_priority;
 	/* The prelude's function that follows a clicked hyperlink (NULL until the prelude sets it). */
 	struct vm_cell *follow_hyperlink;
+	/* The prelude's function that carries out a form's submission after its submit event (NULL until the prelude sets it). */
+	struct vm_cell *submit_form;
 	/* A top-level window's navigation to another document a script asked for, which the program carries out (NULL for none). */
 	char *top_navigation;
 	int top_navigation_replace;
@@ -634,6 +636,22 @@ extern const struct bind_interface bind_element_interface;
 extern const struct bind_interface bind_html_element_interface;
 extern const struct bind_interface bind_mathml_element_interface;
 int bind_details_queue_toggle(struct bind_window *window, struct dom_element *element);
+
+/*
+ * The selection API of input and textarea (html-input.c): what op does
+ * (BIND_TEXT_*) for the receiver, an HTMLTextAreaElement when textarea is
+ * set, else an HTMLInputElement.
+ */
+#define BIND_TEXT_START_GET		0
+#define BIND_TEXT_START_SET		1
+#define BIND_TEXT_END_GET		2
+#define BIND_TEXT_END_SET		3
+#define BIND_TEXT_DIRECTION_GET		4
+#define BIND_TEXT_DIRECTION_SET		5
+#define BIND_TEXT_SET_RANGE		6
+#define BIND_TEXT_SET_RANGE_TEXT	7
+#define BIND_TEXT_SELECT		8
+int bind_text_selection(struct vm_realm *realm, vm_value receiver, int textarea, int op, const vm_value *args, unsigned count, vm_value *result);
 extern const struct bind_interface bind_window_interface;
 extern const struct bind_interface bind_event_interface;
 extern const struct bind_interface bind_submit_event_interface;
@@ -701,6 +719,7 @@ int bind_frame_scripts_allowed(struct dom_element *element);
 int bind_window_view(struct bind_window *viewer, struct bind_window *target, vm_value *result);
 int bind_window_reachable(struct bind_window *viewer, struct bind_window *target);
 int bind_frame_install(struct bind_window *parent, struct dom_element *element, struct dom_document *document, struct bind_window **window);
+int bind_frame_initial(struct bind_window *parent, struct dom_element *element, struct bind_window **window);
 int bind_remote_child(struct bind_window *viewer, struct dom_element *element, vm_value *result);
 int bind_remote_relative(struct bind_window *window, int kind, vm_value *result);
 void bind_remote_trace(struct vm_heap *heap, struct bind_window *window);
@@ -720,6 +739,7 @@ int bind_object_document(struct vm_realm *realm, vm_value receiver, const vm_val
 int bind_object_svg_document(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 void bind_frames_attach(struct bind_window *window);
 void bind_frames_detach(struct bind_window *window);
+int bind_frames_unload(struct dom_node *root, int with_root);
 void bind_frames_release(struct bind_window *window);
 int bind_frame_parent(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 struct bind_window *bind_frame_child(const struct dom_node *node);
@@ -847,6 +867,8 @@ int bind_split_classes(struct vm_realm *realm, const struct vm_string *classes, 
 /* The geometry of elements and the window's scrolling (geometry.c). */
 int bind_geometry_install(struct bind_window *window);
 int bind_element_padding_origin(struct bind_window *window, struct dom_element *element, double *x, double *y);
+void bind_window_scroll(const struct bind_window *window, double *x, double *y);
+void bind_window_scroll_move(struct bind_window *window, double x, double y);
 int bind_get_bounding_client_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_get_client_rects(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_client_width(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -921,6 +943,7 @@ int bind_remove_attribute_ns(struct vm_realm *realm, vm_value this_value, const 
 /* A legacy platform object's indices and names (collection.c). */
 int bind_legacy_index_key(vm_value key, uint32_t *index);
 int bind_legacy_name_visible(struct vm_object *object, vm_value key);
+extern const struct vm_native_operations bind_form_native;
 int bind_document_implementation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* Nodes (node.c). */
@@ -938,6 +961,20 @@ int bind_validate_insert(struct vm_realm *realm, struct dom_node *parent, struct
 int bind_split_text(struct vm_realm *realm, struct dom_node *node, uint32_t offset, struct dom_node **created);
 int bind_clone_node(struct vm_realm *realm, struct dom_node *source, int deep, struct dom_node **created);
 int bind_insert(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node, struct dom_node *reference);
+
+/*
+ * A rooted list of nodes that outlives their tree edges: a node's children, or the node itself (mixin.c).
+ * Every registered root belongs to heap until release, including partially acquired snapshots.
+ */
+struct bind_node_snapshot {
+	struct vm_heap *heap;
+	struct dom_node **nodes;
+	struct vm_cell **roots;
+	size_t count;
+	size_t registered;
+};
+int bind_node_snapshot_capture(struct dom_node *node, int children, struct bind_node_snapshot *snapshot);
+void bind_node_snapshot_release(struct bind_node_snapshot *snapshot);
 int bind_adopt_with_removal(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node);
 int bind_array_create(struct vm_realm *realm, struct vm_object **array);
 /* Adds the media natives (mediaState, mediaCall, ...) to the object the prelude is given (media.c). */
@@ -1004,7 +1041,7 @@ int bind_listeners_find_handler(const struct bind_listeners *listeners, const st
 void bind_listeners_remove(struct bind_listeners *listeners, size_t index);
 
 /* Event handlers (handler.c). */
-int bind_define_handlers(struct bind_window *window, struct vm_object *prototype);
+int bind_define_handlers(struct bind_window *window, struct vm_object *prototype, int interface);
 int bind_handler_prepare(struct bind_window *window, vm_value current, struct vm_string *type);
 int bind_handler_attribute_type(const struct dom_element *element, const struct vm_string *name);
 int bind_handler_attribute_changed(struct bind_window *window, struct dom_element *element, int type_index, int existed);

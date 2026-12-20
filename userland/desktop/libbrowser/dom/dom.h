@@ -30,7 +30,7 @@
 /* A link's stylesheet has loaded (or failed) and its load or error event has been queued. */
 #define DOM_NODE_LINK_LOADED 0x0004U
 
-/* The element was made by a document's parser (not a fragment's): a style sheet it links blocks the parser's scripts. */
+/* Made by a document's parser (not a fragment's) and, for a script, not given up by it: a style sheet it links blocks the parser's scripts, and insertion does not prepare such a script. */
 #define DOM_NODE_PARSER_CREATED 0x0008U
 
 /*
@@ -326,7 +326,9 @@ struct dom_attr {
  * and lives as long as its element (the element's finalizer frees it).
  * value is the control's value once dirty says it no longer follows the
  * element's value attribute (or a textarea's text); caret is an offset
- * into the value in UTF-16 units.  checked is a checkbox's or radio
+ * into the value in UTF-16 units, and anchor the selection's other end (the
+ * selection runs between them, none when they are equal; backward says the
+ * caret is at its start, as setSelectionRange can ask of an empty one too).  checked is a checkbox's or radio
  * button's checkedness once checked_dirty says it no longer follows the
  * checked attribute.  preedit is the text an input method is composing
  * at the caret (UTF-16, not part of the value; empty when none), drawn
@@ -343,6 +345,8 @@ struct dom_control {
 	struct wb_units value;
 	int dirty;
 	size_t caret;
+	size_t anchor;
+	int backward;
 	int checked;
 	int checked_dirty;
 	/* Group unchecking can establish current state without changing the dirty flag. */
@@ -363,6 +367,19 @@ struct dom_control {
 	int32_t caret_top;
 	int32_t caret_height;
 	uint32_t caret_color;
+};
+
+/* One entry of a form's past names map: a name that found exactly one of its elements. */
+struct dom_past_name {
+	struct vm_string *name;
+	struct dom_element *element;
+};
+
+/* A form's past names map, oldest entry first (a malloc'd array the form owns). */
+struct dom_past_names {
+	size_t count;
+	size_t capacity;
+	struct dom_past_name *entries;
 };
 
 /*
@@ -404,6 +421,8 @@ struct dom_element {
 	struct vm_object *canvas_context;
 	/* A form retains the SameObject wrapper for its live associated controls. */
 	struct vm_object *controls_collection;
+	/* A form's past names map, made when it first remembers a name (form.c). */
+	struct dom_past_names *past_names;
 	/* Element.attributes retains one live indexed wrapper for this element. */
 	struct vm_object *attributes_collection;
 	/* A select retains its SameObject live native options wrapper. */
@@ -449,6 +468,8 @@ struct dom_element {
 	int frame_refused;
 	/* The browsing context of another agent the iframe shows (the embedder's; NULL for none), whose number the frame's window proxy names. */
 	void *frame_remote;
+	/* That frame is loading a document (its parent's load waits for it). */
+	int frame_remote_loading;
 	/* How far a scroll container's content is scrolled, in CSS pixels (the document's is the page's). */
 	double scroll_x;
 	double scroll_y;
@@ -521,6 +542,9 @@ struct dom_document {
 	struct vm_cell *context;
 	/* Binding view hooks are opaque to DOM; managed context traces their owner. */
 	void *view;
+	/* How far a frame's document is scrolled, in its CSS pixels (the page's own document scrolls with the page). */
+	double scroll_x;
+	double scroll_y;
 	void (*removed)(struct dom_document *document, struct dom_node *node);
 	/*
 	 * Told of a node inserted into one of the document's trees, with what is below it, once its links are complete
@@ -729,6 +753,9 @@ int dom_is_inclusive_ancestor(const struct dom_node *ancestor, const struct dom_
 int dom_form_listed(const struct dom_element *element);
 int dom_form_control_member(const struct dom_element *element);
 struct dom_element *dom_form_owner(const struct dom_element *element);
+int dom_form_past_name_set(struct dom_element *form, struct vm_string *name, struct dom_element *element);
+struct dom_element *dom_form_past_name_get(struct dom_element *form, const struct vm_string *name);
+void dom_form_past_names_prune(struct dom_element *form);
 
 /* Editing hosts, disabling and :read-write (form.c). */
 int dom_element_editable(const struct dom_element *element);
@@ -746,6 +773,10 @@ int dom_control_value(struct dom_element *element, struct wb_units *out);
 int dom_input_set_value(struct dom_element *element, const uint16_t *units, size_t length);
 int dom_input_clone_value(struct dom_element *destination, const struct dom_element *source);
 int dom_control_set_value(struct dom_element *element, const uint16_t *units, size_t length);
+void dom_control_select(struct dom_control *control, size_t start, size_t end, int backward);
+void dom_control_collapse(struct dom_control *control, size_t offset);
+void dom_control_clamp(struct dom_control *control, size_t length);
+void dom_control_selection(const struct dom_control *control, size_t length, size_t *start, size_t *end, int *backward);
 int dom_control_label(const struct dom_element *element, struct wb_units *out);
 int dom_option_text(const struct dom_element *option, struct wb_units *out);
 struct dom_element *dom_select_chosen(struct dom_element *select);

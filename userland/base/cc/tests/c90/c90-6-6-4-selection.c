@@ -15,6 +15,21 @@
 
 #include "c90check.h"
 
+/*
+ * The labels of the switch on a long: values past the range of int where
+ * long is wider than int (the LP64 targets), and the extremes of long where
+ * it is as wide as int (the ILP32 targets).  LONG_LABEL_OTHER has no label.
+ */
+#if ULONG_MAX > 0xffffffffUL
+#define LONG_LABEL_HIGH 0x100000001L
+#define LONG_LABEL_LOW (-0x100000000L)
+#define LONG_LABEL_OTHER 0x100000005L
+#else
+#define LONG_LABEL_HIGH 0x7fffffffL
+#define LONG_LABEL_LOW (-0x7fffffffL - 1L)
+#define LONG_LABEL_OTHER 0x7ffffffdL
+#endif
+
 /* An enumerated type whose constants are the labels of a switch. */
 enum direction {
 	DIRECTION_NORTH,
@@ -376,12 +391,12 @@ on_long(
 	/* Starts with a value for no arm. */
 	result = 0;
 
-	/* 6.6.4.2: a controlling expression of type long compares with labels that do not fit in an int. */
+	/* 6.6.4.2: a controlling expression of type long compares with labels of type long, which do not fit in an int where long is wider. */
 	switch (value) {
-	case 0x100000001L:
+	case LONG_LABEL_HIGH:
 		result = 1;
 		break;
-	case -0x100000000L:
+	case LONG_LABEL_LOW:
 		result = 2;
 		break;
 	case 5:
@@ -663,13 +678,13 @@ sparse_table(
 	case 1073741824:
 		result = 4;
 		break;
-	case 0x7fffffffffffffffL:
+	case LONG_MAX:
 		result = 5;
 		break;
 	case -1000:
 		result = 6;
 		break;
-	case (-0x7fffffffffffffffL - 1L):
+	case LONG_MIN:
 		result = 7;
 		break;
 	default:
@@ -872,11 +887,11 @@ check_switch(void)
 	C90_CHECK(on_unsigned_int(0) == 2);
 	C90_CHECK(on_unsigned_int(3000000000U) == 3);
 	C90_CHECK(on_unsigned_int(7) == 4);
-	C90_CHECK(on_long(0x100000001L) == 1);
-	C90_CHECK(on_long(-0x100000000L) == 2);
+	C90_CHECK(on_long(LONG_LABEL_HIGH) == 1);
+	C90_CHECK(on_long(LONG_LABEL_LOW) == 2);
 	C90_CHECK(on_long(5) == 3);
 	C90_CHECK(on_long(1) == 4);
-	C90_CHECK(on_long(0x100000005L) == 4);
+	C90_CHECK(on_long(LONG_LABEL_OTHER) == 4);
 
 	/* 6.6.4.2: the labels can be the constants of an enumeration. */
 	C90_CHECK(on_enum(DIRECTION_NORTH) == 10);
@@ -899,9 +914,9 @@ check_switch(void)
 	C90_CHECK(sparse_table(1000) == 2);
 	C90_CHECK(sparse_table(1000000) == 3);
 	C90_CHECK(sparse_table(1073741824L) == 4);
-	C90_CHECK(sparse_table(0x7fffffffffffffffL) == 5);
+	C90_CHECK(sparse_table(LONG_MAX) == 5);
 	C90_CHECK(sparse_table(-1000) == 6);
-	C90_CHECK(sparse_table(-0x7fffffffffffffffL - 1L) == 7);
+	C90_CHECK(sparse_table(LONG_MIN) == 7);
 	C90_CHECK(sparse_table(2) == -1);
 	C90_CHECK(sparse_table(1073741825L) == -1);
 

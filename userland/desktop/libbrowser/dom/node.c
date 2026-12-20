@@ -1362,6 +1362,14 @@ element_trace(
 	/* A form alone retains its cached live controls list across collection. */
 	if (element->controls_collection != NULL)
 		vm_heap_mark(heap, &element->controls_collection->cell);
+
+	/* A form's past names keep their names and elements. */
+	if (element->past_names != NULL) {
+		for (index = 0; index < element->past_names->count; index++) {
+			vm_heap_mark(heap, &element->past_names->entries[index].name->cell);
+			vm_heap_mark(heap, &element->past_names->entries[index].element->node.cell);
+		}
+	}
 	if (element->attributes_collection != NULL)
 		vm_heap_mark(heap, &element->attributes_collection->cell);
 
@@ -1436,6 +1444,10 @@ element_finalize(
 	/* The strings are cells of their own; only the array and a control's state are the element's. */
 	element = (struct dom_element *)cell;
 	free(element->attributes);
+	if (element->past_names != NULL) {
+		free(element->past_names->entries);
+		free(element->past_names);
+	}
 	dom_control_free(element);
 	wb_stats_memory_add(WB_MEMORY_DOM, -(int64_t)sizeof(*element));
 }

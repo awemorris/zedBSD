@@ -79,6 +79,8 @@
 #define VM_PROPERTY_ENUMERABLE 0x2U
 #define VM_PROPERTY_CONFIGURABLE 0x4U
 #define VM_PROPERTY_ACCESSOR 0x8U
+/* A native view's named property, which assignment does not see (only a virtual property carries it). */
+#define VM_PROPERTY_NAMED 0x10U
 
 /* The attributes of a property made by assignment. */
 #define VM_PROPERTY_DEFAULT (VM_PROPERTY_WRITABLE | VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE)
@@ -267,6 +269,8 @@ enum vm_intrinsic {
 	VM_INTRINSIC_ASYNC_GENERATOR_PROTOTYPE,
 	VM_INTRINSIC_ASYNC_GENERATOR_FUNCTION_PROTOTYPE,
 	VM_INTRINSIC_ASYNC_FROM_SYNC_ITERATOR_PROTOTYPE,
+	VM_INTRINSIC_EVAL,
+	VM_INTRINSIC_REGEXP_STRING_ITERATOR_PROTOTYPE,
 	VM_INTRINSICS
 };
 
@@ -550,6 +554,7 @@ struct vm_descriptor {
  * Get-own reports missing 0, found 1 or negative errno; other hooks return errno.
  * Virtual data belongs in property.temporary with value pointing to that member.
  * Define receives NULL realm for the heap-level assignment API; it cannot run JS.
+ * Get-own may mark a named property VM_PROPERTY_NAMED, which assignment skips.
  * Define/delete may leave handled false for ordinary fallback; own keys append
  * a prefix whose ordering is native policy. Callbacks cannot run user script.
  */
@@ -595,6 +600,25 @@ struct vm_function {
 };
 
 /*
+ * The flags in the first unit of a direct eval's record (the rest is the
+ * compiler's): the calling code is strict, it is scoped (its names may
+ * be its function's scope objects'), and it is an arrow function (its this
+ * is passed in a register).
+ */
+#define VM_EVAL_RECORD_STRICT	0x1U
+#define VM_EVAL_RECORD_SCOPED	0x2U
+#define VM_EVAL_RECORD_ARROW	0x4U
+
+/*
+ * Runs the source of a direct eval (the compiler's, which the realm's eval
+ * installs): the record of the call's scopes (a string constant of the
+ * calling code), the environment the call runs in, the this the code
+ * sees, and the calling function (for its scope objects and its source);
+ * stores the completion value.
+ */
+typedef int (*vm_direct_eval)(struct vm_realm *realm, vm_value source, vm_value record, vm_value env, vm_value this_value, struct vm_function *caller, vm_value *result);
+
+/*
  * A realm: the global object and the intrinsic objects a script's objects
  * are made from, the exception being thrown, and the VM stack its code
  * runs on.
@@ -635,6 +659,8 @@ struct vm_realm {
 	struct vm_object *function_prototype;
 	struct vm_object *array_prototype;
 	struct vm_object *intrinsics[VM_INTRINSICS];
+	/* What runs a direct eval of the intrinsic eval (NULL until the global functions are installed). */
+	vm_direct_eval direct_eval;
 	struct vm_symbol *symbols[VM_SYMBOLS];
 	struct vm_object *lexicals;
 	vm_value exception;
@@ -777,6 +803,7 @@ void vm_heap_mark_value(struct vm_heap *heap, vm_value value);
 int vm_value_is_object(vm_value value);
 int vm_value_is_string(vm_value value);
 int vm_value_is_array_index(vm_value key, uint32_t *index);
+int vm_key_array_index(vm_value key, uint32_t *index);
 int vm_key_from_string(struct vm_heap *heap, struct vm_string *string, vm_value *key);
 vm_value vm_key_from_ascii(struct vm_heap *heap, const char *ascii);
 
@@ -793,6 +820,7 @@ struct vm_accessor *vm_accessor_create(struct vm_heap *heap, vm_value getter, vm
 int vm_object_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
 int vm_object_get_own_ordinary(struct vm_object *object, vm_value key, struct vm_property *property);
 int vm_object_find(struct vm_object *object, vm_value key, struct vm_property *property);
+int vm_object_lookup_ends(const struct vm_object *object, vm_value key, int *ends);
 int vm_object_define(struct vm_heap *heap, struct vm_object *object, vm_value key, vm_value value, uint32_t attributes);
 int vm_object_get(struct vm_object *object, vm_value key, vm_value *value);
 int vm_object_set(struct vm_heap *heap, struct vm_object *object, vm_value key, vm_value value, int *done);

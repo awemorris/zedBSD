@@ -104,6 +104,8 @@ static int access_proxy_extensibility(struct vm_realm *realm, struct vm_proxy *p
 static int access_set_typed(struct vm_realm *realm, struct vm_object *object, vm_value key, vm_value value, vm_value receiver, int *done);
 static int access_define_typed(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
 static void access_write_trace(struct vm_heap *heap, void *context);
+static void access_descriptor_of(const struct vm_property *property, struct vm_descriptor *descriptor);
+static int access_set_own_property(struct vm_realm *realm, struct vm_object *object, vm_value key, struct vm_descriptor *descriptor, int *found);
 static int access_set_receiver(struct vm_realm *realm, struct vm_object *object, vm_value key, vm_value value, vm_value receiver, int *done);
 static int access_proxy_set(struct vm_realm *realm, struct vm_proxy *proxy, vm_value key, vm_value value, vm_value receiver, int *done);
 static int access_proxy_define(struct vm_realm *realm, struct vm_proxy *proxy, vm_value key, const struct vm_descriptor *descriptor, int *done);
@@ -1632,6 +1634,29 @@ vm_to_object(
 	return 0;
 }
 
+/* Makes the descriptor of a found property; a native view's named mark is not part of it. */
+static void
+access_descriptor_of(
+	const struct vm_property *property,
+	struct vm_descriptor *descriptor)
+{
+	struct vm_accessor *accessor;
+
+	/* An accessor's getter and setter, or a data property's value and writability. */
+	descriptor->attributes = property->attributes & (VM_PROPERTY_WRITABLE | VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
+	descriptor->has = VM_HAS_ENUMERABLE | VM_HAS_CONFIGURABLE;
+	if ((property->attributes & VM_PROPERTY_ACCESSOR) != 0U) {
+		accessor = (struct vm_accessor *)vm_value_as_cell(*property->value);
+		descriptor->getter = accessor->getter;
+		descriptor->setter = accessor->setter;
+		descriptor->has |= VM_HAS_GET | VM_HAS_SET;
+		descriptor->attributes &= ~VM_PROPERTY_WRITABLE;
+	} else {
+		descriptor->value = *property->value;
+		descriptor->has |= VM_HAS_VALUE | VM_HAS_WRITABLE;
+	}
+}
+
 /*
  * Reads an object's own property as a descriptor; reports whether it has
  * one.
@@ -1643,7 +1668,6 @@ vm_get_own_descriptor(
 	struct vm_descriptor *descriptor)
 {
 	struct vm_property property;
-	struct vm_accessor *accessor;
 	int found;
 
 	/* The own property. */
@@ -1657,18 +1681,7 @@ vm_get_own_descriptor(
 		return 0;
 
 	/* An accessor's getter and setter, or a data property's value and writability. */
-	descriptor->attributes = property.attributes & (VM_PROPERTY_WRITABLE | VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
-	descriptor->has = VM_HAS_ENUMERABLE | VM_HAS_CONFIGURABLE;
-	if ((property.attributes & VM_PROPERTY_ACCESSOR) != 0U) {
-		accessor = (struct vm_accessor *)vm_value_as_cell(*property.value);
-		descriptor->getter = accessor->getter;
-		descriptor->setter = accessor->setter;
-		descriptor->has |= VM_HAS_GET | VM_HAS_SET;
-		descriptor->attributes &= ~VM_PROPERTY_WRITABLE;
-	} else {
-		descriptor->value = *property.value;
-		descriptor->has |= VM_HAS_VALUE | VM_HAS_WRITABLE;
-	}
+	access_descriptor_of(&property, descriptor);
 
 	/* It has the property. */
 	return 1;
@@ -1814,7 +1827,7 @@ vm_define_own_property(
 	}
 
 	/* An array takes no index past a length that cannot change. */
-	is_index = vm_value_is_array_index(key, &index);
+	is_index = vm_key_array_index(key, &index);
 	if (is_array &&
 	    is_index &&
 	    !found &&
@@ -3023,6 +3036,7 @@ access_get_receiver(
 	int is_object;
 	int is_string;
 	int found;
+	int ends;
 	int status;
 
 	/* undefined and null have no properties. */
@@ -3073,6 +3087,13 @@ access_get_receiver(
 			return -found;
 		if (found)
 			break;
+
+		/* A typed array answers canonical numeric keys itself: an invalid index is undefined, with no prototype lookup. */
+		status = vm_object_lookup_ends(holder, key, &ends);
+		if (status != 0)
+			return status;
+		if (ends)
+			return 0;
 		holder = holder->prototype;
 	}
 
@@ -3273,6 +3294,7 @@ access_has_property(
 {
 	struct vm_property property;
 	int present;
+	int ends;
 	int status;
 
 	/* Presence never invokes an ordinary accessor's getter. */
@@ -3295,6 +3317,13 @@ access_has_property(
 			*found = 1;
 			return 0;
 		}
+
+		/* A typed array answers canonical numeric keys itself: an invalid index is absent, with no prototype lookup. */
+		status = vm_object_lookup_ends(object, key, &ends);
+		if (status != 0)
+			return status;
+		if (ends)
+			return 0;
 
 		/* A missing own descriptor continues on the ordinary prototype chain. */
 		object = object->prototype;
@@ -3978,6 +4007,51 @@ cleanup:
 	return 0;
 }
 
+/*
+ * Reads the own property an assignment sees: a native view's named
+ * properties are left out, so the assignment goes on to the prototype.
+ */
+static int
+access_set_own_property(
+	struct vm_realm *realm,
+	struct vm_object *object,
+	vm_value key,
+	struct vm_descriptor *descriptor,
+	int *found)
+{
+	struct vm_property property;
+	int present;
+	int status;
+
+	/* Objects without a native view, and Proxies, use the ordinary operation. */
+	if (object->kind == VM_KIND_PROXY || object->native_operations == NULL || object->native_operations->get_own == NULL) {
+		status = vm_get_own_property(realm, object, key, descriptor, found);
+		return status;
+	}
+
+	/* The hook is called once: a named property is no own property for the assignment. */
+	present = object->native_operations->get_own(object, key, &property);
+	if (present < 0)
+		return -present;
+	*found = 0;
+	memset(descriptor, 0, sizeof(*descriptor));
+	if (present != 0) {
+		if ((property.attributes & VM_PROPERTY_NAMED) == 0U) {
+			access_descriptor_of(&property, descriptor);
+			*found = 1;
+		}
+		return 0;
+	}
+
+	/* The view has none; the object's own storage may. */
+	present = vm_object_get_own_ordinary(object, key, &property);
+	if (present != 0) {
+		access_descriptor_of(&property, descriptor);
+		*found = 1;
+	}
+	return 0;
+}
+
 /* Applies ordinary receiver-aware Set without invoking a getter or losing the target descriptor snapshot. */
 static int
 access_set_receiver(
@@ -4007,7 +4081,7 @@ access_set_receiver(
 	status = vm_heap_add_tracer(realm->heap, access_descriptor_trace, &roots);
 	if (status != 0)
 		return status;
-	status = vm_get_own_property(realm, object, key, &current, &present);
+	status = access_set_own_property(realm, object, key, &current, &present);
 	if (status != 0)
 		goto cleanup;
 	if (!present) {

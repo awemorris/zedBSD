@@ -19,6 +19,7 @@ enum collection_kind {
 	COLLECTION_FORMS,
 	COLLECTION_CONTROLS,
 	COLLECTION_RADIO,
+	COLLECTION_RADIO_IMAGES,
 	COLLECTION_TABLE_BODIES,
 	COLLECTION_TABLE_ROWS,
 	COLLECTION_SECTION_ROWS,
@@ -58,6 +59,10 @@ static int table_bodies(struct vm_realm *realm, vm_value receiver, const vm_valu
 static int table_rows(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int section_rows(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int row_cells(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int form_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
+static int form_own_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);
+static int form_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
+static int form_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *handled, int *deleted);
 
 /* No raw realm or Window lifetime participates in collection reachability. */
 static const struct vm_cell_type collection_type = { "html-collection", collection_trace, NULL };
@@ -68,6 +73,15 @@ static const struct vm_native_operations collection_native = {
 	collection_own_keys,
 	collection_define,
 	collection_delete,
+	collection_prevent_extensions
+};
+
+/* A form's wrapper shows its controls by index and its controls and images by name, before its prototype's members. */
+const struct vm_native_operations bind_form_native = {
+	form_get_own,
+	form_own_keys,
+	form_define,
+	form_delete,
 	collection_prevent_extensions
 };
 
@@ -221,6 +235,11 @@ static int collection_table_html(const struct dom_node *node, int tag);
 static int collection_section_rank(const struct dom_node *node);
 static struct dom_node *collection_table_next(struct collection_state *state, struct dom_node *node);
 static int collection_table_get(struct vm_realm *realm, vm_value receiver, enum collection_kind kind, vm_value *result);
+static int collection_radio(enum collection_kind kind);
+static void form_count(struct dom_element *form, struct vm_string *name, int counts[2], struct dom_node *first[2]);
+static int form_named(struct dom_element *form, struct vm_string *name, vm_value *result);
+static int form_supported(struct dom_element *form, struct vm_string *name);
+static int form_name_key(struct vm_heap *heap, struct vm_object *object, struct vm_string *name, struct wb_vector *keys);
 
 /*
  * Reports the next actual row using the live table collection's native logical order.
@@ -617,7 +636,7 @@ collection_create(
 	index = BIND_HTML_COLLECTION;
 	if (kind == COLLECTION_CONTROLS)
 		index = BIND_HTML_FORM_CONTROLS_COLLECTION;
-	if (kind == COLLECTION_RADIO)
+	if (collection_radio(kind))
 		index = BIND_RADIO_NODE_LIST;
 
 	/* Attribute mutations own empty NodeLists with the genuine base prototype. */
@@ -760,7 +779,7 @@ collection_this(
 	/* NodeList and HTMLCollection are independent brands despite shared storage helpers. */
 	if (list) {
 		/* NodeList operations accept both duplicate live lists and immutable empty lists. */
-		if (((struct collection_state *)cell)->kind != COLLECTION_RADIO &&
+		if (!collection_radio(((struct collection_state *)cell)->kind) &&
 		    ((struct collection_state *)cell)->kind != COLLECTION_EMPTY_NODE_LIST) {
 			status = bind_throw_illegal(realm);
 			if (status != VM_THROWN)
@@ -771,7 +790,7 @@ collection_this(
 		}
 
 		/* Radio-only accessors reject a genuine base NodeList as well as lookalikes. */
-		if (list == 2 && ((struct collection_state *)cell)->kind != COLLECTION_RADIO) {
+		if (list == 2 && !collection_radio(((struct collection_state *)cell)->kind)) {
 			status = bind_throw_illegal(realm);
 			if (status != VM_THROWN)
 				return status;
@@ -781,7 +800,7 @@ collection_this(
 		}
 	} else {
 		/* HTMLCollection methods cannot read either genuine NodeList kind. */
-		if (((struct collection_state *)cell)->kind == COLLECTION_RADIO ||
+		if (collection_radio(((struct collection_state *)cell)->kind) ||
 		    ((struct collection_state *)cell)->kind == COLLECTION_EMPTY_NODE_LIST) {
 			status = bind_throw_illegal(realm);
 			if (status != VM_THROWN)
@@ -828,7 +847,7 @@ collection_next(
 	/* Owner-based lists include outside controls in the form's current tree root. */
 	root = collection_root(state);
 	if (node == NULL) {
-		if (state->kind == COLLECTION_CONTROLS || state->kind == COLLECTION_RADIO)
+		if (state->kind == COLLECTION_CONTROLS || collection_radio(state->kind))
 			return root;
 		return root->first_child;
 	}
@@ -920,6 +939,20 @@ collection_matches(
 
 	/* Ordinary live form ownership can include controls outside the form subtree. */
 	element = (struct dom_element *)node;
+	if (state->kind == COLLECTION_RADIO_IMAGES) {
+		same = vm_string_equal_ascii(element->local_name, "img");
+		if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG || !same)
+			return 0;
+		owner = dom_form_owner(element);
+		if (owner != (struct dom_element *)state->root)
+			return 0;
+		same = collection_name_matches(node, state->name);
+		if (!same)
+			return 0;
+
+		/* Succeeded: this image of the form has the list's name. */
+		return 1;
+	}
 	if (state->kind == COLLECTION_CONTROLS || state->kind == COLLECTION_RADIO) {
 		member = dom_form_control_member(element);
 		if (!member)
@@ -1158,7 +1191,7 @@ collection_get_own(
 		attributes |= VM_PROPERTY_ENUMERABLE;
 	} else {
 		/* Duplicate lists expose indices only, leaving every nonindex key ordinary. */
-		if (state->kind == COLLECTION_RADIO)
+		if (collection_radio(state->kind))
 			return 0;
 
 		/* Symbols are ordinary expandos rather than legacy member names. */
@@ -1280,7 +1313,7 @@ collection_own_keys(
 	}
 
 	/* NodeList has no legacy supported property names. */
-	if (state->kind == COLLECTION_RADIO)
+	if (collection_radio(state->kind))
 		return 0;
 
 	/* Each current member contributes its id, followed by its HTML namespace name. */
@@ -1351,7 +1384,7 @@ collection_define(
 
 	/* NodeList permits ordinary string expandos even when they match member ids or names. */
 	state = (struct collection_state *)vm_value_as_cell(object->internal);
-	if (state->kind == COLLECTION_RADIO)
+	if (collection_radio(state->kind))
 		return 0;
 
 	/* A supported member name has no named setter even when a prototype hides it. */
@@ -1634,7 +1667,7 @@ collection_root(
 
 	/* Ordinary descendant collections keep their original explicit root. */
 	root = state->root;
-	if (state->kind != COLLECTION_CONTROLS && state->kind != COLLECTION_RADIO)
+	if (state->kind != COLLECTION_CONTROLS && !collection_radio(state->kind))
 		return root;
 
 	/* Connected external controls and detached subtree controls share this actual root. */
@@ -2369,5 +2402,384 @@ row_cells(
 		return status;
 
 	/* Succeeded: the correctly branded root supplies its complete SameObject live collection. */
+	return 0;
+}
+
+/* Tells whether a kind is a RadioNodeList: a form's controls or images of one name. */
+static int
+collection_radio(
+	enum collection_kind kind)
+{
+	/* Both lists filter a form's members by a captured name. */
+	if (kind == COLLECTION_RADIO || kind == COLLECTION_RADIO_IMAGES)
+		return 1;
+	return 0;
+}
+
+/*
+ * Counts, up to two, a form's controls that have a name as their id or
+ * name, and its images that have it, in one walk, and reports the first of
+ * each.
+ */
+static void
+form_count(
+	struct dom_element *form,
+	struct vm_string *name,
+	int counts[2],
+	struct dom_node *first[2])
+{
+	struct collection_state state;
+	struct dom_node *node;
+	struct dom_element *element;
+	int which;
+
+	/* The walk of the form's tree that form.elements uses. */
+	memset(&state, 0, sizeof(state));
+	state.root = &form->node;
+	state.kind = COLLECTION_CONTROLS;
+	counts[0] = 0;
+	counts[1] = 0;
+	first[0] = NULL;
+	first[1] = NULL;
+	node = collection_next(&state, NULL);
+	while (node != NULL && counts[0] < 2) {
+		if (node->type == DOM_ELEMENT) {
+			element = (struct dom_element *)node;
+			which = -1;
+			if (dom_form_control_member(element))
+				which = 0;
+			else if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG && vm_string_equal_ascii(element->local_name, "img"))
+				which = 1;
+
+			/* The name is compared before the owner, which costs more to find. */
+			if (which >= 0 && counts[which] < 2 && collection_name_matches(node, name) && dom_form_owner(element) == form) {
+				if (counts[which] == 0)
+					first[which] = node;
+				counts[which]++;
+			}
+		}
+		node = collection_next(&state, node);
+	}
+}
+
+/*
+ * Finds what a form's named getter gives for a name: 1 with the result, 0
+ * for none, or a negative errno.  One element found is remembered in the
+ * form's past names map.
+ */
+static int
+form_named(
+	struct dom_element *form,
+	struct vm_string *name,
+	vm_value *result)
+{
+	struct dom_node *firsts[2];
+	struct dom_node *first;
+	struct dom_element *past;
+	struct vm_object *wrapper;
+	enum collection_kind kind;
+	int counts[2];
+	int count;
+	int status;
+
+	/* Controls first, then images. */
+	if (name->length == 0)
+		return 0;
+	form_count(form, name, counts, firsts);
+	kind = COLLECTION_RADIO;
+	count = counts[0];
+	first = firsts[0];
+	if (count == 0) {
+		kind = COLLECTION_RADIO_IMAGES;
+		count = counts[1];
+		first = firsts[1];
+	}
+
+	/* More than one: a live list of them. */
+	if (count > 1) {
+		status = collection_create(NULL, &form->node, kind, name, &wrapper);
+		if (status != 0)
+			return -status;
+		*result = vm_value_cell(wrapper);
+		return 1;
+	}
+
+	/* Exactly one: it, remembered under the name. */
+	if (count == 1) {
+		status = bind_wrap(NULL, first, result);
+		if (status != 0)
+			return -status;
+		status = dom_form_past_name_set(form, name, (struct dom_element *)first);
+		if (status != 0)
+			return -status;
+		return 1;
+	}
+
+	/* None: what the name found before, while the form still owns it. */
+	past = dom_form_past_name_get(form, name);
+	if (past == NULL)
+		return 0;
+	status = bind_wrap(NULL, &past->node, result);
+	if (status != 0)
+		return -status;
+
+	/* Succeeded: the past element. */
+	return 1;
+}
+
+/* Tells whether a name is one of a form's supported property names. */
+static int
+form_supported(
+	struct dom_element *form,
+	struct vm_string *name)
+{
+	struct dom_node *firsts[2];
+	struct dom_element *past;
+	int counts[2];
+
+	/* The empty string is never a name. */
+	if (name->length == 0)
+		return 0;
+	form_count(form, name, counts, firsts);
+	if (counts[0] != 0 || counts[1] != 0)
+		return 1;
+	past = dom_form_past_name_get(form, name);
+	if (past != NULL)
+		return 1;
+
+	/* No element and no past entry has the name. */
+	return 0;
+}
+
+/* Reports a form's indexed control or named member, which hides its prototype's member but not its own property. */
+static int
+form_get_own(
+	struct vm_object *object,
+	vm_value key,
+	struct vm_property *property)
+{
+	struct collection_state state;
+	struct dom_element *form;
+	struct dom_node *node;
+	struct vm_property own;
+	uint32_t index;
+	int found;
+	int status;
+
+	/* An index is a member of form.elements, or nothing; it never is a name. */
+	form = (struct dom_element *)vm_value_as_cell(object->internal);
+	found = bind_legacy_index_key(key, &index);
+	if (found) {
+		memset(&state, 0, sizeof(state));
+		state.root = &form->node;
+		state.kind = COLLECTION_CONTROLS;
+		node = collection_index(&state, index);
+		if (node == NULL)
+			return 0;
+		status = bind_wrap(NULL, node, &property->temporary);
+		if (status != 0)
+			return -status;
+		property->holder = object;
+		property->value = &property->temporary;
+		property->attributes = VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE;
+		return 1;
+	}
+
+	/* Symbols and the form's own properties are ordinary. */
+	if (!vm_value_is_string(key))
+		return 0;
+	found = vm_object_get_own_ordinary(object, key, &own);
+	if (found != 0)
+		return 0;
+	found = form_named(form, (struct vm_string *)vm_value_as_cell(key), &property->temporary);
+	if (found <= 0)
+		return found;
+
+	/* Succeeded: a named member, which assignment does not see. */
+	property->holder = object;
+	property->value = &property->temporary;
+	property->attributes = VM_PROPERTY_CONFIGURABLE | VM_PROPERTY_NAMED;
+	return 1;
+}
+
+/* Appends a form's name that no own property hides. */
+static int
+form_name_key(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	struct vm_string *name,
+	struct wb_vector *keys)
+{
+	struct vm_property own;
+	vm_value key;
+	int found;
+	int status;
+
+	/* The empty string is never a name. */
+	if (name == NULL || name->length == 0)
+		return 0;
+	status = vm_key_from_string(heap, name, &key);
+	if (status != 0)
+		return status;
+	found = vm_object_get_own_ordinary(object, key, &own);
+	if (found != 0)
+		return 0;
+
+	/* Succeeded: the VM keeps the first of equal keys. */
+	status = wb_vector_push(keys, &key);
+	return status;
+}
+
+/* Lists a form's indices, then its names in tree order (an element's id, name, then past names, youngest first). */
+static int
+form_own_keys(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	struct wb_vector *keys)
+{
+	struct collection_state state;
+	struct dom_element *form;
+	struct dom_element *element;
+	struct dom_node *node;
+	vm_value key;
+	uint32_t index;
+	size_t past;
+	int member;
+	int status;
+
+	/* The indices of form.elements. */
+	form = (struct dom_element *)vm_value_as_cell(object->internal);
+	memset(&state, 0, sizeof(state));
+	state.root = &form->node;
+	state.kind = COLLECTION_CONTROLS;
+	index = 0;
+	node = collection_next(&state, NULL);
+	while (node != NULL) {
+		if (collection_matches(&state, node)) {
+			if (index > INT32_MAX)
+				return EOVERFLOW;
+			key = vm_value_int32((int32_t)index);
+			status = wb_vector_push(keys, &key);
+			if (status != 0)
+				return status;
+			index++;
+		}
+		node = collection_next(&state, node);
+	}
+
+	/* The names of the controls and images the form owns, and the past names of each. */
+	dom_form_past_names_prune(form);
+	node = collection_next(&state, NULL);
+	while (node != NULL) {
+		if (node->type == DOM_ELEMENT) {
+			element = (struct dom_element *)node;
+			member = dom_form_control_member(element);
+			if (!member)
+				member = element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG && vm_string_equal_ascii(element->local_name, "img");
+			if (member && dom_form_owner(element) == form) {
+				status = form_name_key(heap, object, dom_attribute_ascii(element, "id"), keys);
+				if (status != 0)
+					return status;
+				status = form_name_key(heap, object, dom_attribute_ascii(element, "name"), keys);
+				if (status != 0)
+					return status;
+				for (past = form->past_names == NULL ? 0 : form->past_names->count; past > 0; past--) {
+					if (form->past_names->entries[past - 1U].element != element)
+						continue;
+					status = form_name_key(heap, object, form->past_names->entries[past - 1U].name, keys);
+					if (status != 0)
+						return status;
+				}
+			}
+		}
+		node = collection_next(&state, node);
+	}
+
+	/* Succeeded: the VM appends the stored keys. */
+	return 0;
+}
+
+/* Refuses every index and every supported name, the form having no setter. */
+static int
+form_define(
+	struct vm_realm *realm,
+	struct vm_object *object,
+	vm_value key,
+	const struct vm_descriptor *descriptor,
+	int *handled,
+	int *done)
+{
+	struct dom_element *form;
+	uint32_t index;
+	int is_index;
+	int supported;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(descriptor);
+
+	/* An index is refused whether or not a control has it. */
+	*handled = 0;
+	*done = 0;
+	is_index = bind_legacy_index_key(key, &index);
+	if (is_index) {
+		*handled = 1;
+		return 0;
+	}
+
+	/* A supported name is refused even over an own property, the form overriding its members. */
+	if (!vm_value_is_string(key))
+		return 0;
+	form = (struct dom_element *)vm_value_as_cell(object->internal);
+	supported = form_supported(form, (struct vm_string *)vm_value_as_cell(key));
+	if (supported)
+		*handled = 1;
+
+	/* Succeeded: other keys are ordinary. */
+	return 0;
+}
+
+/* Keeps a present index or a visible name, the form having no deleter. */
+static int
+form_delete(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	vm_value key,
+	int *handled,
+	int *deleted)
+{
+	struct collection_state state;
+	struct dom_element *form;
+	struct vm_property own;
+	uint32_t index;
+	int is_index;
+	int found;
+
+	UNUSED_PARAMETER(heap);
+
+	/* A present index stays; an absent one is deleted already. */
+	*handled = 1;
+	*deleted = 1;
+	form = (struct dom_element *)vm_value_as_cell(object->internal);
+	is_index = bind_legacy_index_key(key, &index);
+	if (is_index) {
+		memset(&state, 0, sizeof(state));
+		state.root = &form->node;
+		state.kind = COLLECTION_CONTROLS;
+		if (collection_index(&state, index) != NULL)
+			*deleted = 0;
+		return 0;
+	}
+
+	/* A name no own property hides stays. */
+	if (vm_value_is_string(key)) {
+		found = vm_object_get_own_ordinary(object, key, &own);
+		if (found == 0 && form_supported(form, (struct vm_string *)vm_value_as_cell(key))) {
+			*deleted = 0;
+			return 0;
+		}
+	}
+
+	/* Succeeded: the own storage decides. */
+	*handled = 0;
 	return 0;
 }

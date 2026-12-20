@@ -193,6 +193,7 @@ static void list_lines(struct list_walk *walk, const struct layout_box *box, con
 static void list_inline_decoration(struct list_walk *walk, const struct layout_decoration *decoration, layout_unit left, layout_unit baseline);
 static void list_inline_decoration_vertical(struct list_walk *walk, const struct layout_decoration *decoration, const struct layout_line *line,
     layout_unit left, layout_unit top, layout_unit height, int mode);
+static int list_push_text(struct list_walk *walk, const struct paint_item *item);
 static void list_fragment(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit x, layout_unit baseline, int vertical);
 static void list_rect(struct list_walk *walk, layout_unit x, layout_unit y, layout_unit width, layout_unit height, uint32_t color);
 static void list_replaced(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
@@ -1682,6 +1683,60 @@ list_inline_decoration_vertical(
 	list_borders(walk, &placed);
 }
 
+/*
+ * Adds a text item.  A font that draws from a composite face is split: each
+ * run of glyphs the same face draws becomes an item of its own whose font is
+ * that face, so that a drawing thread (which holds the faces' bytes only)
+ * draws each glyph from the face the page chose.  Reports 0 or an error.
+ */
+static int
+list_push_text(
+	struct list_walk *walk,
+	const struct paint_item *item)
+{
+	struct paint_item run;
+	struct text_glyph glyph;
+	size_t start;
+	size_t index;
+	int run_face;
+	int error;
+
+	/* A font without a composite is one item, as it is. */
+	if (item->font.composite == 0 || item->glyph_count == 0) {
+		run = *item;
+		run.font.composite = 0;
+		error = wb_vector_push(&walk->list->items, &run);
+		return error;
+	}
+
+	/* Each run of glyphs that one face draws. */
+	start = 0;
+	run_face = -1;
+	for (index = 0; index <= item->glyph_count; index++) {
+		/* The face this glyph is drawn from (past the last glyph, none: it ends the run). */
+		glyph.face = -1;
+		if (index < item->glyph_count) {
+			error = text_glyph(walk->text, &item->font, item->glyphs[index].code_point, 0, &glyph);
+			if (error != 0)
+				return error;
+		}
+		if (index > start && glyph.face != run_face) {
+			/* The run before it is complete. */
+			run = *item;
+			run.font.face = run_face;
+			run.font.composite = 0;
+			run.glyphs = item->glyphs + start;
+			run.glyph_count = index - start;
+			error = wb_vector_push(&walk->list->items, &run);
+			if (error != 0)
+				return error;
+			start = index;
+		}
+		run_face = glyph.face;
+	}
+	return 0;
+}
+
 /* Adds a fragment's glyphs as a text item, and its underline. */
 static void
 list_fragment(
@@ -1791,13 +1846,13 @@ list_fragment(
 		if (opacity < 1.0f)
 			shadow.color = (shadow.color & 0x00ffffffU) |
 			    ((uint32_t)((float)(shadow.color >> 24) * opacity + 0.5f) << 24);
-		error = wb_vector_push(&walk->list->items, &shadow);
+		error = list_push_text(walk, &shadow);
 		if (error != 0) {
 			walk->error = error;
 			return;
 		}
 	}
-	error = wb_vector_push(&walk->list->items, &item);
+	error = list_push_text(walk, &item);
 	if (error != 0) {
 		walk->error = error;
 		return;
@@ -1961,8 +2016,8 @@ list_frame(
 	for (index = 0; index < frame->list.items.count && walk->error == 0; index++) {
 		source = wb_vector_at(&frame->list.items, index);
 		item = *source;
-		item.x += x;
-		item.y += y;
+		item.x += x - frame->tree->scroll_x;
+		item.y += y - frame->tree->scroll_y;
 		item.layer_ok = 0;
 		error = wb_vector_push(&walk->list->items, &item);
 		if (error != 0)
@@ -2387,8 +2442,7 @@ list_caret_offset(
 	}
 
 	/* A caret past the value's end comes back to it. */
-	if (control->caret > value.length)
-		control->caret = value.length;
+	dom_control_clamp(control, value.length);
 
 	/* A password's caret is after as many bullets. */
 	if (box->control == DOM_CONTROL_PASSWORD) {
@@ -2461,8 +2515,7 @@ list_textarea(
 	}
 
 	/* A caret past the value's end comes back to it. */
-	if (control->caret > value.length)
-		control->caret = value.length;
+	dom_control_clamp(control, value.length);
 
 	/* While an input method composes, its text shows at the caret, and the caret at its cursor. */
 	caret = control->caret;

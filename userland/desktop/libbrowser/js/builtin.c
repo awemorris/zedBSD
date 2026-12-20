@@ -523,6 +523,47 @@ js_builtin_integer(
 }
 
 /*
+ * LengthOfArrayLike: the length property converted by ToLength, from 0 up to 2^53 - 1.
+ *
+ * Unlike js_builtin_length, a length of 2^31 or more is accepted.
+ */
+int
+js_builtin_to_length(
+	struct vm_realm *realm,
+	vm_value object,
+	uint64_t *length)
+{
+	vm_value key;
+	vm_value value;
+	double number;
+	int status;
+
+	/* The length property. */
+	*length = 0;
+	key = vm_key_from_ascii(realm->heap, "length");
+	if (key == VM_VALUE_EMPTY)
+		return ENOMEM;
+
+	/* Reads length only after its native property key is available. */
+	status = vm_get(realm, object, key, &value);
+	if (status != 0)
+		return status;
+
+	/* As an integer, below zero as zero and above 2^53 - 1 as 2^53 - 1. */
+	status = js_builtin_integer(realm, value, &number);
+	if (status != 0)
+		return status;
+	if (number <= 0.0)
+		return 0;
+	if (number > 9007199254740991.0)
+		number = 9007199254740991.0;
+
+	/* Succeeded: the length. */
+	*length = (uint64_t)number;
+	return 0;
+}
+
+/*
  * Reads an array-like object's accepted native list length.
  *
  * The converted length property is capped at the engine's Array bound.

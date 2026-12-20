@@ -194,6 +194,10 @@ int net_http_request_text_send(struct net_cookie_jar *jar, const struct net_url 
 #define NET_FETCH_DOCUMENT	0
 #define NET_FETCH_IMAGE		1
 #define NET_FETCH_SCRIPT_API	2
+#define NET_FETCH_STYLE		3	/* a style sheet: a link, an @import */
+#define NET_FETCH_SCRIPT	4	/* a classic or module script's file */
+#define NET_FETCH_FONT		5
+#define NET_FETCH_MEDIA		6	/* audio, video */
 void net_response_init(struct net_response *response);
 void net_http_framing_init(struct net_http_framing *framing);
 void net_http_framing_update(struct net_http_framing *framing, const unsigned char *raw, size_t length);

@@ -73,7 +73,11 @@ check_arithmetic(void)
 	/* Gives the operands values that show the result type and the wrap. */
 	five = 5;
 	zero_unsigned = 0;
+#if ULONG_MAX > 0xffffffffUL
 	big = 4000000000L;
+#else
+	big = 1000000000L;
+#endif
 	real = 2.5;
 
 	/* 6.3.6: the sum and the difference of integers are the mathematical ones when they fit. */
@@ -81,8 +85,13 @@ check_arithmetic(void)
 	C90_CHECK(five - 7 == -2);
 	C90_CHECK(-five - five == -10);
 	C90_CHECK(five - -five == 10);
+#if ULONG_MAX > 0xffffffffUL
 	C90_CHECK(big + big == 8000000000L);
 	C90_CHECK(big - 4000000001L == -1L);
+#else
+	C90_CHECK(big + big == 2000000000L);
+	C90_CHECK(big - 1000000001L == -1L);
+#endif
 
 	/* 6.3.6: the sum of unsigned operands is reduced modulo one more than the maximum. */
 	C90_CHECK(zero_unsigned - 1U == UINT_MAX);

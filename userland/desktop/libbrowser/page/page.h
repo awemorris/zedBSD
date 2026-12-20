@@ -407,6 +407,10 @@ struct page {
 	double scroll_x;
 	double scroll_y;
 	int scroll_requested;
+	/* The URL's fragment was scrolled to after the parse, and where that put the scroll: the window's load scrolls to it
+	 * again (what loaded since may have moved it), unless the scroll moved in between. */
+	int fragment_pending;
+	double fragment_y;
 	/* Set while the page is laid out for a rendering update (the position options that last fit are remembered then). */
 	int rendering;
 	/* Asks the embedder whether a round of timers should end early (NULL: never), and the settle that must not (while it runs). */
@@ -490,6 +494,7 @@ int page_title(const struct page *page, struct wb_buffer *out);
 void page_frames_init(struct page *page);
 void page_frames_release(struct page *page);
 int page_frames_checkpoint(struct page *page);
+int page_frames_inserted(struct page *page, struct dom_node *node);
 void page_frames_size(struct page *page);
 void page_set_frame_calls(struct page *page, const struct page_frame_calls *calls, void *context);
 int page_frame_attach(void *context, struct dom_element *element);
@@ -497,7 +502,7 @@ void page_frame_detach(void *context, struct dom_element *element);
 void page_frames_suspend(struct page *page);
 int page_frames_resume(struct page *page);
 uint64_t page_frame_remote(void *context, const struct dom_element *element, layout_unit width, layout_unit height, float zoom);
-void page_remote_loading(struct page *page);
+void page_remote_loading(struct page *page, struct dom_element *element);
 int page_remote_loaded(struct page *page, struct dom_element *element, int fire);
 int page_remote_navigate(struct page *page, struct dom_element *element, const char *url);
 int page_before_unload(struct page *page);
@@ -510,6 +515,8 @@ void page_scripts_release(struct page *page);
 void page_modules_init(struct page *page);
 void page_modules_release(struct page *page);
 int page_module_enqueue(struct page *page, struct dom_element *script);
+int page_module_prepare(struct page *page, struct dom_element *script, char **url);
+int page_module_run(struct page *page, const char *url, struct dom_element *element);
 int page_modules_run(struct page *page);
 int page_integrity_matches(const char *metadata, const unsigned char *data, size_t length);
 int page_import_module(void *context, const char *url, int json, vm_value *namespace_object);
@@ -517,7 +524,7 @@ int page_deferred_run(struct page *page);
 int page_sheets_fire_links(struct page *page);
 
 /* The parser-blocking scripts and the style sheets fetched before a document is parsed (script.c). */
-int page_scan_scripts(const char *base, const unsigned char *bytes, size_t length, struct wb_vector *locations);
+int page_scan_scripts(const char *base, const unsigned char *bytes, size_t length, struct wb_vector *locations, struct wb_vector *kinds);
 int page_add_prefetched(struct page *page, const char *location, int error, int response_status, const char *mime, const unsigned char *bytes, size_t length);
 const struct page_prefetched *page_prefetched_find(const struct page *page, const char *location);
 
@@ -532,7 +539,8 @@ void page_sheets_release(struct page *page);
 /* Web fonts (fonts.c). */
 void page_fonts_init(struct page *page);
 int page_fonts_add_sheet(struct page *page, const struct css_sheet *sheet);
-void page_fonts_install(struct page *page);
+int page_fonts_install(struct page *page);
+void page_fonts_fetch_wanted(struct page *page);
 int page_fonts_pending(const struct page *page);
 void page_fonts_release(struct page *page);
 
@@ -618,6 +626,8 @@ int page_link_at(struct page *page, int x, int y, struct wb_buffer *href, int *f
 int page_image_at(struct page *page, int x, int y, const struct img_bitmap **bitmap, struct wb_buffer *source);
 int page_resolve_file(const char *base, const char *href, struct wb_buffer *out);
 int page_resolve_location(const char *base, const char *href, struct wb_buffer *out);
+int page_url_blank(const char *text);
+int page_resolve_document(const char *base, const char *href, struct wb_buffer *out);
 int page_record_visited(struct page *page, const struct wb_buffer *url);
 void page_images_init(struct page *page);
 int page_images_fetch_deferred(struct page *page);
@@ -636,7 +646,7 @@ size_t page_net_pending(const struct net_loader *loader);
 void page_net_wait(struct net_loader *loader, int timeout);
 void page_net_process(struct net_loader *loader);
 int page_net_is_remote(const char *location);
-int page_net_fetch(struct net_loader *loader, const char *location, page_request_done done, void *context, struct net_request **request);
+int page_net_fetch(struct net_loader *loader, const char *location, int kind, page_request_done done, void *context, struct net_request **request);
 void page_net_cancel(struct net_request *request);
 int page_net_result(const struct net_request *request, const unsigned char **bytes, size_t *length, const char **url);
 const char *page_net_reason(const struct net_request *request);
@@ -693,6 +703,12 @@ void page_rendering(void *context);
 int page_layout_current(struct page *page);
 struct dom_node *page_element_at(void *context, double x, double y);
 struct dom_node *page_child_element_at(void *context, struct bind_window *window, double x, double y);
+void page_child_document_size(void *context, struct bind_window *window, double *width, double *height);
+void page_child_scroll_to(void *context, struct bind_window *window, double x, double y);
+void page_scroll_limits(const struct layout_tree *tree, double width, double height, double *low_x, double *high_x, double *low_y, double *high_y);
+void page_scroll_clamp(double *value, double low, double high);
+int page_frame_wheel(struct page *page, int x, int y, double delta_x, double delta_y);
+int page_frame_scroll_by(struct page *page, struct dom_document *document, double delta_x, double delta_y);
 
 /* Web Storage (storage.c): the window's calls, and the release of an instance's areas. */
 const struct bind_storage_calls *page_storage_calls(void);

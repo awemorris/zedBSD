@@ -455,6 +455,70 @@ test_expr_divide_by_zero(void)
 }
 
 /*
+ * Builds a .quad directive in the data section into text: count opening
+ * parentheses, each followed by prefix, then 1 and the closing parentheses.
+ */
+static void
+nested_expression(
+	struct zc_buf *text,
+	unsigned long count,
+	const char *prefix)
+{
+	unsigned long index;
+
+	zc_buf_puts(text, ".data\n.quad ");
+	for (index = 0; index < count; index++) {
+		zc_buf_putc(text, '(');
+		zc_buf_puts(text, prefix);
+	}
+
+	zc_buf_putc(text, '1');
+	for (index = 0; index < count; index++)
+		zc_buf_putc(text, ')');
+
+	zc_buf_puts(text, "\n");
+	zc_buf_putc(text, 0);
+}
+
+/* Checks that parentheses, and operators with them, nest to 256 levels and that deeper input is an error, not a crash. */
+static void
+test_expr_nesting_limit(void)
+{
+	static const unsigned long depths[] = { 256, 257, 100000 };
+	struct zc_buf text;
+	struct run result;
+	unsigned which;
+	int said;
+
+	for (which = 0; which < ZC_COUNTOF(depths); which++) {
+		zc_buf_init(&text);
+		nested_expression(&text, depths[which], "");
+		run_toy(&result, (const char *)text.data);
+		zc_buf_free(&text);
+		said = run_said(&result, "nested too deeply");
+		if (depths[which] <= 256) {
+			CHECK_I64(result.status, 0);
+			CHECK_I64(said, 0);
+		} else {
+			CHECK_I64(result.status, -1);
+			CHECK_I64(said, 1);
+		}
+
+		run_free(&result);
+	}
+
+	/* An operator before each parenthesis opens a level as well, so the product of the two limits is not a way past it. */
+	zc_buf_init(&text);
+	nested_expression(&text, 256, "---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------");
+	run_toy(&result, (const char *)text.data);
+	zc_buf_free(&text);
+	CHECK_I64(result.status, -1);
+	said = run_said(&result, "nested too deeply");
+	CHECK_I64(said, 1);
+	run_free(&result);
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -471,6 +535,7 @@ main(void)
 	test_expr_dot();
 	test_expr_modifier();
 	test_expr_divide_by_zero();
+	test_expr_nesting_limit();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_as_expr");

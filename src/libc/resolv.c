@@ -20,7 +20,9 @@
 #include <sys/time.h>
 #include <arpa/inet.h>
 #include <errno.h>
+#include <limits.h>
 #include <netdb.h>
+#include <poll.h>
 #include <resolv.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -84,22 +86,29 @@ res_init(
 	unsigned index;
 
 	memset(&_res, 0, sizeof(_res));
-	_res.retrans = 2;
-	_res.retry = 2;
-	_res.ndots = 1;
 	_res.options = RES_DEFAULT | RES_INIT;
 	_res.id = (unsigned short)(getpid() & 0xffff);
 
 	/* Takes the servers the system was configured with. */
-	if (resolver_load_config(&config) == 0) {
-		for (index = 0; index < config.count && index < MAXNS;
-		     index++) {
-			_res.nsaddr_list[index].sin_family = AF_INET;
-			_res.nsaddr_list[index].sin_port = htons(53);
-			_res.nsaddr_list[index].sin_addr = config.servers[index];
-			_res.nscount++;
-		}
+	(void)resolver_load_config(&config);
+	for (index = 0; index < config.count && index < MAXNS; index++) {
+		_res.nsaddr_list[index].sin_family = AF_INET;
+		_res.nsaddr_list[index].sin_port = htons(53);
+		_res.nsaddr_list[index].sin_addr = config.servers[index];
+		_res.nscount++;
 	}
+
+	/* Its options and search list; the local domain is the list's first. */
+	_res.ndots = (int)config.ndots;
+	_res.retrans = (int)(config.timeout_ms / 1000U);
+	_res.retry = (int)config.attempts;
+	for (index = 0; index < config.search_count && index < MAXDNSRCH; index++) {
+		memcpy(_res.dnsrch_storage[index], config.search[index], strlen(config.search[index]) + 1U);
+		_res.dnsrch[index] = _res.dnsrch_storage[index];
+	}
+	_res.dnsrch[index] = NULL;
+	if (index != 0U)
+		memcpy(_res.defdname, config.search[0], strlen(config.search[0]) + 1U);
 
 	/* Falls back to the local host, which is where a server often is. */
 	if (_res.nscount == 0) {
@@ -108,7 +117,6 @@ res_init(
 		_res.nsaddr_list[0].sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 		_res.nscount = 1;
 	}
-	_res.dnsrch[0] = NULL;
 
 	/* Reports successful completion. */
 	return 0;
@@ -363,8 +371,10 @@ res_mkquery(
 /*
  * Supports the stream exchange operation.
  *
- * A reply too large for a datagram is asked for again over a stream, where
- * it is preceded by its length.
+ * Asks one server over a stream, where the question and the reply are each
+ * preceded by their length, within wait_ms in all.  Only the reply to the
+ * question asked counts.  Returns its length, or -1; answer may then hold
+ * part of what came.
  */
 static int
 stream_exchange(
@@ -372,69 +382,121 @@ stream_exchange(
 	const unsigned char *query,
 	int query_length,
 	unsigned char *answer,
-	int size)
+	int size,
+	unsigned wait_ms)
 {
-	unsigned char framed[2];
-	struct timeval timeout;
+	unsigned char frame[2 + NS_PACKETSZ];
+	unsigned char *framed;
+	ssize_t length;
+
+	/* The question after its length: on the stack, or for a long one from the heap. */
+	framed = frame;
+	if (query_length > NS_PACKETSZ) {
+		if (query_length > 65535)
+			return -1;
+		framed = malloc((size_t)query_length + 2U);
+		if (framed == NULL)
+			return -1;
+	}
+	ns_put16((unsigned)query_length, framed);
+	memcpy(framed + 2, query, (size_t)query_length);
+	length = resolver_stream_exchange((const struct sockaddr *)server, sizeof(*server), framed, (size_t)query_length + 2U, answer, (size_t)size, wait_ms);
+	if (framed != frame)
+		free(framed);
+
+	/* Handles a reply that did not come or is not to this question. */
+	if (length <= 0 || !resolver_dns_answers(query, (size_t)query_length, answer, (size_t)length))
+		return -1;
+
+	/* Returns the computed result. */
+	return (int)length;
+}
+
+/*
+ * Supports the datagram exchange operation.
+ *
+ * Sends the question once on a new socket and waits wait_ms for the reply
+ * to it.  A datagram from elsewhere, or one that is not the reply to this
+ * question, is dropped and the wait goes on to the same end.  Returns the
+ * reply's length; -1 when none came; -2 when there is no socket.  On -1,
+ * answer may hold a dropped datagram.
+ */
+static int
+datagram_exchange(
+	const struct sockaddr_in *server,
+	const unsigned char *query,
+	int query_length,
+	unsigned char *answer,
+	int size,
+	unsigned wait_ms)
+{
+	struct sockaddr_in source;
+	struct pollfd poller;
+	socklen_t source_length;
+	int64_t deadline;
+	int64_t remaining;
 	ssize_t count;
 	int descriptor;
-	int expected;
-	int received;
+	int ready;
+	int result;
 
-	descriptor = socket(AF_INET, SOCK_STREAM, 0);
+	descriptor = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP);
 
 	/* Checks the file descriptor. */
 	if (descriptor < 0)
-		return -1;
-	timeout.tv_sec = _res.retrans > 0 ? _res.retrans : 2;
-	timeout.tv_usec = 0;
-	(void)setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout,
-			 sizeof(timeout));
-	if (connect(descriptor, (const struct sockaddr *)server,
-		    sizeof(*server)) != 0) {
-		(void)close(descriptor);
-		return -1;
-	}
-	ns_put16((unsigned)query_length, framed);
-	if (write(descriptor, framed, 2) != 2 ||
-	    write(descriptor, query, (size_t)query_length) != query_length) {
+		return -2;
+	if (sendto(descriptor, query, (size_t)query_length, 0, (const struct sockaddr *)server, sizeof(*server)) < 0) {
 		(void)close(descriptor);
 		return -1;
 	}
 
-	/* Reads the length that precedes the reply. */
-	if (read(descriptor, framed, 2) != 2) {
-		(void)close(descriptor);
-		return -1;
-	}
-	expected = (int)ns_get16(framed);
-	if (expected > size) {
-		(void)close(descriptor);
-		return -1;
-	}
+	/* The datagrams, until the reply or the end of the wait. */
+	result = -1;
+	deadline = resolver_now_ms() + (int64_t)wait_ms;
+	while (result < 0) {
+		remaining = deadline - resolver_now_ms();
+		if (remaining <= 0)
+			break;
+		if (remaining > INT_MAX)
+			remaining = INT_MAX;
+		poller.fd = descriptor;
+		poller.events = POLLIN;
+		poller.revents = 0;
+		ready = poll(&poller, 1, (int)remaining);
+		if (ready < 0 && errno == EINTR)
+			continue;
+		if (ready <= 0)
+			break;
+		source_length = sizeof(source);
+		memset(&source, 0, sizeof(source));
+		count = recvfrom(descriptor, answer, (size_t)size, MSG_DONTWAIT, (struct sockaddr *)&source, &source_length);
+		if (count < 0 && (errno == EAGAIN || errno == EINTR))
+			continue;
+		if (count < 0)
+			break;
 
-	/* Continue while the operation condition remains true. */
-	received = 0;
-	while (received < expected) {
-		count = read(descriptor, answer + received,
-			     (size_t)(expected - received));
-		if (count <= 0) {
-			(void)close(descriptor);
-			return -1;
-		}
-		received += (int)count;
+		/* Only the server's reply to this question. */
+		if (source.sin_family != AF_INET ||
+		    source.sin_addr.s_addr != server->sin_addr.s_addr ||
+		    source.sin_port != server->sin_port)
+			continue;
+		if (!resolver_dns_answers(query, (size_t)query_length, answer, (size_t)count))
+			continue;
+		result = (int)count;
 	}
 	(void)close(descriptor);
 
 	/* Returns the computed result. */
-	return received;
+	return result;
 }
 
 /*
  * Implements the res send operation.
  *
- * Each server is asked in turn, and a truncated reply is asked for again
- * over a stream unless the caller said not to bother.
+ * Each server is asked in turn, up to retry times, each time waiting
+ * retrans seconds for its reply.  A truncated reply is asked for again
+ * over a stream unless the caller said not to bother; when the stream
+ * gives no reply, the next server is asked.
  */
 int
 res_send(
@@ -443,79 +505,50 @@ res_send(
 	unsigned char *answer,
 	int size)
 {
-	struct sockaddr_in source;
-	struct timeval timeout;
-	socklen_t source_length;
-	ssize_t count;
-	int descriptor;
-	int server;
+	const struct sockaddr_in *server;
+	unsigned wait_ms;
+	int attempts;
 	int attempt;
+	int index;
 	int result;
 
 	/* Handles the arguments availability. */
-	if (query == NULL || answer == NULL || query_length <= 0 || size <= 0)
+	if (query == NULL || answer == NULL || query_length < NS_HFIXEDSZ || size < NS_HFIXEDSZ)
 		return -1;
 	if ((_res.options & RES_INIT) == 0 && res_init() != 0)
 		return -1;
 
+	/* The tries of each server and the wait of each try. */
+	attempts = _res.retry > 0 ? _res.retry : 2;
+	wait_ms = _res.retrans <= 0 ? 2000U : _res.retrans > INT_MAX / 1000 ? (unsigned)INT_MAX : (unsigned)_res.retrans * 1000U;
+
 	/* Process each remaining element. */
-	for (server = 0; server < _res.nscount; server++) {
+	for (index = 0; index < _res.nscount && index < MAXNS; index++) {
+		server = &_res.nsaddr_list[index];
+
 		/* A caller may insist on a stream from the start. */
 		if ((_res.options & RES_USEVC) != 0) {
-			result = stream_exchange(&_res.nsaddr_list[server],
-						 query, query_length, answer,
-						 size);
+			result = stream_exchange(server, query, query_length, answer, size, wait_ms);
 			if (result > 0)
 				return result;
 			continue;
 		}
 
 		/* Process each remaining element. */
-		for (attempt = 0; attempt < (_res.retry > 0 ? _res.retry : 2);
-		     attempt++) {
-			descriptor = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-			if (descriptor < 0)
+		for (attempt = 0; attempt < attempts; attempt++) {
+			result = datagram_exchange(server, query, query_length, answer, size, wait_ms);
+			if (result == -2)
 				return -1;
-			timeout.tv_sec = _res.retrans > 0 ? _res.retrans : 2;
-			timeout.tv_usec = 0;
-			(void)setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO,
-					 &timeout, sizeof(timeout));
-			if (sendto(descriptor, query, (size_t)query_length, 0,
-			    (const struct sockaddr *)&_res.nsaddr_list[server],
-			    sizeof(_res.nsaddr_list[server])) < 0) {
-				(void)close(descriptor);
+			if (result < 0)
 				continue;
-			}
-			source_length = sizeof(source);
-			count = recvfrom(descriptor, answer, (size_t)size, 0,
-					 (struct sockaddr *)&source,
-					 &source_length);
-			(void)close(descriptor);
+			if ((answer[2] & 0x02U) == 0 || (_res.options & RES_IGNTC) != 0)
+				return result;
 
-			/* Ignores anything that did not come from the server. */
-			if (count < NS_HFIXEDSZ ||
-			    source.sin_addr.s_addr !=
-			    _res.nsaddr_list[server].sin_addr.s_addr ||
-			    source.sin_port !=
-			    _res.nsaddr_list[server].sin_port)
-				continue;
-
-			/* Ignores a reply to some other question. */
-			if (ns_get16(answer) != ns_get16(query))
-				continue;
-
-			/* A truncated reply is asked for again over a stream. */
-			if ((answer[2] & 0x02U) != 0 &&
-			    (_res.options & RES_IGNTC) == 0) {
-				result = stream_exchange(
-				    &_res.nsaddr_list[server], query,
-				    query_length, answer, size);
-				if (result > 0)
-					return result;
-			}
-
-			/* Returns the computed result. */
-			return (int)count;
+			/* A truncated reply: the whole one over a stream, or on to the next server. */
+			result = stream_exchange(server, query, query_length, answer, size, wait_ms);
+			if (result > 0)
+				return result;
+			break;
 		}
 	}
 
@@ -645,9 +678,12 @@ res_querydomain(
 /*
  * Implements the res search operation.
  *
- * A name with enough dots in it is asked for as it stands; one without is
- * tried against each domain in the search list first, which is what makes a
- * short name mean the local one.
+ * Asks for each name resolver_search_names makes of the name, in turn: a
+ * name with enough dots as it stands first, one with fewer after the
+ * domains of the search list, and one that ends in a dot alone.  The search
+ * list is used for a name without a dot only with RES_DEFNAMES, and for one
+ * with a dot only with RES_DNSRCH.  A name the server says is not there, or
+ * has no such record, goes on to the next; any other failure ends it.
  */
 int
 res_search(
@@ -657,11 +693,15 @@ res_search(
 	unsigned char *answer,
 	int size)
 {
+	char names[MAXDNSRCH + 1][RESOLVER_NAME_LENGTH];
+	const char *domains[MAXDNSRCH];
 	const char *walk;
-	int dots;
-	int index;
+	unsigned domain_count;
+	unsigned count;
+	unsigned index;
+	int dotted;
+	int nodata;
 	int result;
-	int saved;
 
 	/* Handles the name availability. */
 	if (name == NULL) {
@@ -673,39 +713,36 @@ res_search(
 		return -1;
 	}
 
-	/* Counts what makes the name qualified already. */
-	dots = 0;
+	/* The search list, when the options allow it for this name. */
+	dotted = 0;
 	for (walk = name; *walk != '\0'; walk++)
 		if (*walk == '.')
-			dots++;
-
-	/* A name that ends in a dot names the root and is never completed. */
-	if (dots >= _res.ndots || (walk != name && walk[-1] == '.')) {
-		result = res_query(name, class_value, type, answer, size);
-		if (result >= 0)
-			return result;
-	}
-
-	/* Process each remaining element. */
-	saved = h_errno;
-	if ((_res.options & RES_DNSRCH) != 0) {
-		for (index = 0; index < MAXDNSRCH &&
-		     _res.dnsrch[index] != NULL; index++) {
-			result = res_querydomain(name, _res.dnsrch[index],
-						 class_value, type, answer,
-						 size);
-			if (result >= 0)
-				return result;
+			dotted = 1;
+	domain_count = 0;
+	if ((!dotted && (_res.options & RES_DEFNAMES) != 0) ||
+	    (dotted && (_res.options & RES_DNSRCH) != 0)) {
+		while (domain_count < MAXDNSRCH && _res.dnsrch[domain_count] != NULL) {
+			domains[domain_count] = _res.dnsrch[domain_count];
+			domain_count++;
 		}
 	}
+	if (resolver_search_names(name, _res.ndots > 0 ? (unsigned)_res.ndots : 0U, domains, domain_count, names, MAXDNSRCH + 1U, &count) != 0) {
+		h_errno = HOST_NOT_FOUND;
+		return -1;
+	}
 
-	/* A name not yet asked for on its own is asked for last. */
-	if (dots < _res.ndots) {
-		result = res_query(name, class_value, type, answer, size);
+	/* Each name until one is answered. */
+	nodata = 0;
+	for (index = 0; index < count; index++) {
+		result = res_query(names[index], class_value, type, answer, size);
 		if (result >= 0)
 			return result;
+		if (h_errno == NO_DATA)
+			nodata = 1;
+		else if (h_errno != HOST_NOT_FOUND)
+			return -1;
 	}
-	h_errno = saved != 0 ? saved : HOST_NOT_FOUND;
+	h_errno = nodata ? NO_DATA : HOST_NOT_FOUND;
 
 	/* Reports operation failure. */
 	return -1;

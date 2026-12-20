@@ -223,6 +223,18 @@ struct js_module_import_info {
 	int unknown_key;
 };
 int js_compile(struct vm_realm *realm, struct js_program *program, struct vm_function **function, struct js_syntax_error *error);
+
+/*
+ * Where an eval's code is compiled: the record of the scopes around a
+ * direct eval's call (NULL for an indirect eval) and the environment of
+ * the call (NULL for none).
+ */
+struct js_eval_site {
+	const struct vm_string *record;
+	struct vm_env *env;
+};
+
+int js_compile_eval(struct vm_realm *realm, struct js_program *program, const struct js_eval_site *site, struct vm_function **function, struct js_syntax_error *error);
 int js_run_script(struct vm_realm *realm, const uint16_t *source, size_t length, unsigned how, vm_value *result, struct js_syntax_error *error);
 int js_module_create(struct vm_realm *realm, const uint16_t *source, size_t length, struct js_module **module, struct js_syntax_error *error);
 int js_module_evaluate(struct js_module *module);
@@ -278,6 +290,7 @@ int js_builtin_string(struct vm_realm *realm, const char *text, vm_value *value)
 int js_builtin_array(struct vm_realm *realm, const vm_value *values, uint32_t count, vm_value *array);
 int js_builtin_integer(struct vm_realm *realm, vm_value value, double *integer);
 int js_builtin_length(struct vm_realm *realm, vm_value object, uint32_t *length);
+int js_builtin_to_length(struct vm_realm *realm, vm_value object, uint64_t *length);
 
 /* The script shell's own functions (script.c). */
 int js_define_print(struct vm_realm *realm);

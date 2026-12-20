@@ -809,7 +809,7 @@ browser_view_load(
 
 	/* The location resolved against it, as a link would be. */
 	wb_buffer_init(&path);
-	error = page_resolve_location(wb_buffer_string(&base), location, &path);
+	error = page_resolve_document(wb_buffer_string(&base), location, &path);
 	wb_buffer_release(&base);
 	if (error == 0) {
 		view_before_unload(view);
@@ -842,7 +842,7 @@ browser_view_follow(
 
 	/* The target's location. */
 	wb_buffer_init(&path);
-	error = page_resolve_location(view->path, target, &path);
+	error = page_resolve_document(view->path, target, &path);
 	if (error != 0) {
 		wb_buffer_release(&path);
 		return error;
@@ -2107,6 +2107,12 @@ browser_view_wheel(
 	/* A canceled wheel does not scroll. */
 	if (canceled)
 		return 0;
+
+	/* A frame's document under the point that can move takes it, and is drawn again. */
+	if (page_frame_wheel(view->page, pointer.x, pointer.y, (double)delta_x, (double)delta_y)) {
+		view_changed(view);
+		return 0;
+	}
 
 	/* The scroll, by the vertical distance (the page does not scroll sideways yet). */
 	view_scroll(view, layout_from_px(delta_y));
@@ -4903,7 +4909,7 @@ view_start_load(
 	view->arrived_no_store = 0;
 
 	/* The request. */
-	error = page_net_fetch(view->loader, path, view_document_arrived, view, &view->pending);
+	error = page_net_fetch(view->loader, path, NET_FETCH_DOCUMENT, view_document_arrived, view, &view->pending);
 	if (error != 0) {
 		view_failed(view, path, error, "");
 		free(copy);
@@ -5293,6 +5299,7 @@ view_prefetch_start(
 {
 	struct view_prefetch_script *script;
 	struct wb_vector locations;
+	struct wb_vector kinds;
 	char *location;
 	size_t index;
 	int error;
@@ -5302,7 +5309,8 @@ view_prefetch_start(
 
 	/* The scripts the document names (a failure to scan leaves the parser to read them). */
 	wb_vector_init(&locations, sizeof(char *));
-	error = page_scan_scripts(url, bytes, length, &locations);
+	wb_vector_init(&kinds, sizeof(int));
+	error = page_scan_scripts(url, bytes, length, &locations, &kinds);
 
 	/* None: the document need not wait. */
 	if (error != 0 || locations.count == 0) {
@@ -5311,8 +5319,9 @@ view_prefetch_start(
 			free(location);
 		}
 
-		/* Releases the locations vector. */
+		/* Releases the locations vector and the kinds. */
 		wb_vector_release(&locations);
+		wb_vector_release(&kinds);
 		return error;
 	}
 
@@ -5357,7 +5366,7 @@ view_prefetch_start(
 		}
 
 		/* Its request; one that does not start leaves the parser to read it (the entry is dropped). */
-		error = page_net_fetch(view->loader, location, view_prefetch_arrived, script, &script->request);
+		error = page_net_fetch(view->loader, location, *(const int *)wb_vector_at(&kinds, index), view_prefetch_arrived, script, &script->request);
 		if (error != 0) {
 			script->request = NULL;
 			view->prefetches.count--;
@@ -5374,8 +5383,9 @@ view_prefetch_start(
 		view->prefetch_waiting++;
 	}
 
-	/* Releases the locations vector. */
+	/* Releases the locations vector and the kinds. */
 	wb_vector_release(&locations);
+	wb_vector_release(&kinds);
 
 	/* Without memory the waiting ends: the scripts started are cancelled and the parser reads them. */
 	if (error != 0) {
@@ -6440,7 +6450,7 @@ view_script_navigation(
 
 	/* Its page, resolved against the page shown, in place of the step shown. */
 	wb_buffer_init(&path);
-	error = page_resolve_location(view->path, location, &path);
+	error = page_resolve_document(view->path, location, &path);
 	free(location);
 	if (error == 0) {
 		view_before_unload(view);
@@ -6627,11 +6637,6 @@ view_move_focus(
 	if (error != 0)
 		return error;
 	view_changed(view);
-
-	/* The focused element in view. */
-	error = view_scroll_into_view(view);
-	if (error != 0)
-		return error;
 
 	/* Succeeded: the focus moved. */
 	return 0;

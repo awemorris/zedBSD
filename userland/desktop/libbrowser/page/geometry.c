@@ -60,6 +60,7 @@ struct geometry_cascade_args {
 
 static int geometry_tree_box(const struct layout_tree *tree, const struct layout_box *first, struct dom_node *node, struct bind_box *box);
 static int geometry_child_box(struct page *page, struct dom_node *node, struct bind_box *box);
+static int geometry_child_tree(struct page *page, struct bind_window *window, struct layout_tree *tree, int *width, int *height);
 static void geometry_overflow(const struct layout_box *box, int depth, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
 static void geometry_scroll_size(const struct layout_box *first, struct bind_box *box);
 static void geometry_lines_overflow(const struct layout_box *box, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
@@ -556,9 +557,9 @@ page_child_element_at(
 	if (vm_heap_add_root(page->heap, &root) != 0)
 		return NULL;
 	memset(&tree, 0, sizeof(tree));
-	status = page_lend_layout(page, &tree, engine, document, width, height, 0, 0, NULL);
+	status = page_lend_layout(page, &tree, engine, document, width, height, layout_from_px((float)document->scroll_x), layout_from_px((float)document->scroll_y), NULL);
 	if (status == 0 && bind_window_child_document(window) == document) {
-		node = layout_hit_node(&tree, (layout_unit)(x * LAYOUT_UNIT), (layout_unit)(y * LAYOUT_UNIT));
+		node = layout_hit_node(&tree, (layout_unit)((x + document->scroll_x) * LAYOUT_UNIT), (layout_unit)((y + document->scroll_y) * LAYOUT_UNIT));
 		while (node != NULL && node->type != DOM_ELEMENT)
 			node = node->parent;
 	}
@@ -714,7 +715,6 @@ page_scroll_to(
 	double y)
 {
 	struct page *page;
-	struct bind_box extent;
 	double low_x;
 	double high_x;
 	double low_y;
@@ -729,47 +729,13 @@ page_scroll_to(
 	high_x = 0.0;
 	low_y = 0.0;
 	high_y = 0.0;
-	memset(&extent, 0, sizeof(extent));
 	laid_out = geometry_layout(page);
-	if (laid_out) {
-		high_y = layout_to_px(page->layout.document_height) - page->viewport_height;
-		if (page->layout.root != NULL) {
-			geometry_scroll_size(page->layout.root, &extent);
-			high_x = extent.scroll_width - page->viewport_width;
-			if (extent.scroll_flip_y || extent.scroll_height - page->viewport_height > high_y)
-				high_y = extent.scroll_height - page->viewport_height;
-		}
-		if (extent.scroll_flip_x) {
-			low_x = -high_x;
-			high_x = 0.0;
-		}
-		if (extent.scroll_flip_y) {
-			low_y = -high_y;
-			high_y = 0.0;
-		}
-	}
-	if (high_x < 0.0)
-		high_x = 0.0;
-	if (high_y < 0.0)
-		high_y = 0.0;
-	if (low_x > 0.0)
-		low_x = 0.0;
-	if (low_y > 0.0)
-		low_y = 0.0;
+	if (laid_out)
+		page_scroll_limits(&page->layout, page->viewport_width, page->viewport_height, &low_x, &high_x, &low_y, &high_y);
 
 	/* The place, within the limits (a number that is not one is the origin). */
-	if (x != x)
-		x = 0.0;
-	if (y != y)
-		y = 0.0;
-	if (x < low_x)
-		x = low_x;
-	if (x > high_x)
-		x = high_x;
-	if (y < low_y)
-		y = low_y;
-	if (y > high_y)
-		y = high_y;
+	page_scroll_clamp(&x, low_x, high_x);
+	page_scroll_clamp(&y, low_y, high_y);
 
 	/* The boxes that stay with the viewport (fixed ones) move with the scroll now, and the display list is built again. */
 	moved = x != page->scroll_x || y != page->scroll_y;
@@ -793,6 +759,138 @@ page_scroll_to(
 
 	/* Succeeded: the view will consume the bounded scroll request. */
 	return;
+}
+
+/*
+ * Finds how far a document laid out in a tree scrolls in a viewport of a size (in the tree's pixels): from the scroll
+ * origin up to the overflow on each axis, or down to minus it when the root's writing mode and direction start that
+ * axis at the far edge.
+ */
+void
+page_scroll_limits(
+	const struct layout_tree *tree,
+	double width,
+	double height,
+	double *low_x,
+	double *high_x,
+	double *low_y,
+	double *high_y)
+{
+	struct bind_box extent;
+
+	*low_x = 0.0;
+	*high_x = 0.0;
+	*low_y = 0.0;
+	*high_y = layout_to_px(tree->document_height) - height;
+	memset(&extent, 0, sizeof(extent));
+	if (tree->root != NULL) {
+		geometry_scroll_size(tree->root, &extent);
+		*high_x = extent.scroll_width - width;
+		if (extent.scroll_flip_y || extent.scroll_height - height > *high_y)
+			*high_y = extent.scroll_height - height;
+	}
+	if (extent.scroll_flip_x) {
+		*low_x = -*high_x;
+		*high_x = 0.0;
+	}
+	if (extent.scroll_flip_y) {
+		*low_y = -*high_y;
+		*high_y = 0.0;
+	}
+	if (*high_x < 0.0)
+		*high_x = 0.0;
+	if (*high_y < 0.0)
+		*high_y = 0.0;
+	if (*low_x > 0.0)
+		*low_x = 0.0;
+	if (*low_y > 0.0)
+		*low_y = 0.0;
+}
+
+/* Puts a scroll inside its limits (a number that is not one is the origin). */
+void
+page_scroll_clamp(
+	double *value,
+	double low,
+	double high)
+{
+	if (*value != *value)
+		*value = 0.0;
+	if (*value < low)
+		*value = low;
+	if (*value > high)
+		*value = high;
+}
+
+/*
+ * Finds the laid-out size of a frame's document for bind_host.child_document_size: its viewport's width and the
+ * document's height (zero when it cannot be laid out).
+ */
+void
+page_child_document_size(
+	void *context,
+	struct bind_window *window,
+	double *width,
+	double *height)
+{
+	struct layout_tree tree;
+	int viewport_width;
+	int viewport_height;
+
+	*width = 0.0;
+	*height = 0.0;
+	if (!geometry_child_tree(context, window, &tree, &viewport_width, &viewport_height))
+		return;
+	*width = layout_to_px(tree.viewport_width);
+	*height = layout_to_px(tree.document_height);
+	layout_release(&tree);
+}
+
+/*
+ * Moves a frame's document's scroll within the document for bind_host.child_scroll_to, as page_scroll_to does the
+ * page's; a change is noted on the document, so that the page paints the frame again.
+ */
+void
+page_child_scroll_to(
+	void *context,
+	struct bind_window *window,
+	double x,
+	double y)
+{
+	struct dom_document *document;
+	struct layout_tree tree;
+	double low_x;
+	double high_x;
+	double low_y;
+	double high_y;
+	int width;
+	int height;
+
+	/* The document's limits, from a layout of it at its viewport's size (none: the origin). */
+	document = bind_window_child_document(window);
+	if (document == NULL)
+		return;
+	low_x = 0.0;
+	high_x = 0.0;
+	low_y = 0.0;
+	high_y = 0.0;
+	if (geometry_child_tree(context, window, &tree, &width, &height)) {
+		page_scroll_limits(&tree, (double)width, (double)height, &low_x, &high_x, &low_y, &high_y);
+		layout_release(&tree);
+	}
+	if (bind_window_child_document(window) != document)
+		return;
+
+	/* The place, within them. */
+	page_scroll_clamp(&x, low_x, high_x);
+	page_scroll_clamp(&y, low_y, high_y);
+	if (x == document->scroll_x && y == document->scroll_y)
+		return;
+
+	/* Succeeded: the document is scrolled, and painted again. */
+	document->scroll_x = x;
+	document->scroll_y = y;
+	dom_note_change(&document->node, DOM_CHANGE_SCROLL, NULL, NULL);
 }
 
 /*
@@ -1227,10 +1325,10 @@ geometry_child_box(
 	    width <= INT_MAX / LAYOUT_UNIT &&
 	    height <= INT_MAX / LAYOUT_UNIT) {
 		/*
-		 * A frame's document is laid out, painted and hit at its own scroll, which is the origin (frame_tree, page_child_element_at):
+		 * A frame's document is laid out, painted and hit at its own scroll (frame_tree, page_child_element_at):
 		 * the page's scroll is the top document's and does not place the frame's fixed and sticky boxes.
 		 */
-		status = page_lend_layout(page, &tree, engine, document, width, height, 0, 0, NULL);
+		status = page_lend_layout(page, &tree, engine, document, width, height, layout_from_px((float)document->scroll_x), layout_from_px((float)document->scroll_y), NULL);
 		if (status != 0) {
 			layout_release(&tree);
 			goto release_roots;
@@ -1258,6 +1356,48 @@ release_roots:
 		return 0;
 
 	/* Succeeded: actual child layout supplied a copied native box without retained storage. */
+	return 1;
+}
+
+/*
+ * Lays a frame's document out at its viewport's size and its scroll into a tree the caller releases, and gives that
+ * size; returns 0 (no tree) when the window has no document, cascade or viewport.
+ */
+static int
+geometry_child_tree(
+	struct page *page,
+	struct bind_window *window,
+	struct layout_tree *tree,
+	int *width,
+	int *height)
+{
+	struct dom_document *document;
+	struct css_engine *engine;
+	struct vm_cell *root;
+	int status;
+
+	*width = 0;
+	*height = 0;
+	document = bind_window_child_document(window);
+	if (document == NULL || !geometry_layout(page))
+		return 0;
+	status = bind_window_child_styles(window, &engine, width, height);
+	if (status != 0 || engine == NULL || bind_window_child_document(window) != document)
+		return 0;
+	if (*width <= 0 || *height <= 0 || *width > INT_MAX / LAYOUT_UNIT || *height > INT_MAX / LAYOUT_UNIT)
+		return 0;
+
+	/* The document stays alive while it is laid out. */
+	root = &document->node.cell;
+	if (vm_heap_add_root(page->heap, &root) != 0)
+		return 0;
+	memset(tree, 0, sizeof(*tree));
+	status = page_lend_layout(page, tree, engine, document, *width, *height, layout_from_px((float)document->scroll_x), layout_from_px((float)document->scroll_y), NULL);
+	vm_heap_remove_root(page->heap, &root);
+	if (status != 0) {
+		layout_release(tree);
+		return 0;
+	}
 	return 1;
 }
 

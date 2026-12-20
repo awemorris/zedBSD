@@ -107,6 +107,7 @@ static int form_option_value(const struct dom_element *option, struct wb_units *
 static const struct dom_node *form_next(const struct dom_node *node, const struct dom_node *root);
 static int form_equal_folded(const struct vm_string *string, const char *ascii);
 static int form_delete_around(struct dom_element *element, uint32_t before, uint32_t after, int *changed);
+static int form_cut_selection(struct dom_element *element, int *changed);
 static size_t form_utf8_length(const struct wb_units *units, size_t start, size_t end);
 
 /*
@@ -264,6 +265,12 @@ page_activate_control(
 			if (canceled)
 				return 0;
 		}
+	}
+
+	/* A form in an iframe's document is submitted by that document's window (the view navigates the page's only). */
+	if (form->node.document != page->document) {
+		error = bind_submit_form(page_input_window(page, &form->node), form, submitter, &canceled);
+		return error;
 	}
 
 	/* The submission. */
@@ -430,7 +437,7 @@ page_place_caret(
 		return error;
 
 	/* The caret moves there, which the page paints again. */
-	control->caret = best;
+	dom_control_collapse(control, best);
 	page->focus_generation++;
 
 	/* Succeeded: the caret is placed. */
@@ -462,7 +469,7 @@ page_caret_to_end(
 	wb_units_init(&value);
 	error = dom_control_value(element, &value);
 	if (error == 0)
-		control->caret = value.length;
+		dom_control_collapse(control, value.length);
 	wb_units_release(&value);
 	if (error != 0)
 		return error;
@@ -677,6 +684,7 @@ page_compose(
 	size_t length;
 	size_t index;
 	size_t kept;
+	int cut;
 	int error;
 
 	/* Only a control an input method composes in shows it. */
@@ -742,8 +750,23 @@ page_compose(
 		wb_units_release(&chosen);
 	}
 
+	/* Composed text takes the place of what is selected. */
+	cut = 0;
+	if (control->preedit.length != 0) {
+		error = form_cut_selection(element, &cut);
+		if (error != 0)
+			return error;
+	}
+
 	/* The control is painted again with them. */
 	page->focus_generation++;
+
+	/* A cut is a change the page hears of. */
+	if (cut) {
+		error = form_changed(page, element);
+		if (error != 0)
+			return error;
+	}
 
 	/* Succeeded: the composed text is shown at the caret. */
 	return 0;
@@ -765,6 +788,7 @@ page_commit_text(
 	struct dom_element *element;
 	struct dom_control *control;
 	int changed;
+	int cut;
 	int error;
 
 	/* Only a control an input method composes in takes it. */
@@ -783,10 +807,14 @@ page_commit_text(
 		page->focus_generation++;
 	}
 
-	/* The bytes around the caret it asks to delete. */
+	/* What is selected goes, then the bytes around the caret it asks to delete. */
+	error = form_cut_selection(element, &cut);
+	if (error != 0)
+		return error;
 	error = form_delete_around(element, before, after, &changed);
 	if (error != 0)
 		return error;
+	changed |= cut;
 
 	/* The text goes in like typing, which fires input. */
 	if (text[0] != '\0') {
@@ -992,7 +1020,9 @@ form_insert(
 	size_t index;
 	size_t kept;
 	size_t caret;
+	size_t end;
 	size_t inserted;
+	int backward;
 	int single_line;
 	int kind;
 	int error;
@@ -1035,9 +1065,12 @@ form_insert(
 		return error;
 	}
 
-	/* A caret past the value's end comes back to it. */
-	if (control->caret > value.length)
-		control->caret = value.length;
+	/* What is selected goes first: the text takes its place (an empty selection is the caret). */
+	dom_control_selection(control, value.length, &caret, &end, &backward);
+	if (end > caret) {
+		memmove(value.data + caret, value.data + end, (value.length - end) * sizeof(uint16_t));
+		value.length -= end - caret;
+	}
 
 	/* No more than maxlength leaves room for. */
 	limit = form_limit(element);
@@ -1048,7 +1081,6 @@ form_insert(
 		typed.length = room;
 
 	/* The new value: the part before the caret, the text, the part after. */
-	caret = control->caret;
 	inserted = typed.length;
 	error = wb_units_reserve(&value, inserted);
 	if (error == 0) {
@@ -1064,7 +1096,7 @@ form_insert(
 	if (error == 0)
 		error = dom_control_set_value(element, value.data, value.length);
 	if (error == 0)
-		control->caret = caret + inserted;
+		dom_control_collapse(control, caret + inserted);
 	wb_units_release(&value);
 	if (error != 0)
 		return error;
@@ -1090,6 +1122,9 @@ form_edit(
 	size_t caret;
 	size_t start;
 	size_t end;
+	size_t selected_start;
+	size_t selected_end;
+	int backward;
 	int changed;
 	int error;
 
@@ -1112,6 +1147,22 @@ form_edit(
 	/* The range an edit removes (none for a move), and where the caret goes. */
 	start = caret;
 	end = caret;
+	dom_control_selection(control, value.length, &selected_start, &selected_end, &backward);
+	if (selected_end > selected_start && edit != FORM_EDIT_NEWLINE) {
+		/* With a selection, a deletion takes it, the arrows go to its ends, Home and End as ever. */
+		caret = selected_start;
+		if (edit == FORM_EDIT_BACKSPACE || edit == FORM_EDIT_DELETE) {
+			start = selected_start;
+			end = selected_end;
+		} else if (edit == FORM_EDIT_RIGHT) {
+			caret = selected_end;
+		} else if (edit == FORM_EDIT_HOME) {
+			caret = 0;
+		} else if (edit == FORM_EDIT_END) {
+			caret = value.length;
+		}
+		edit = FORM_EDIT_NONE;
+	}
 	switch (edit) {
 	case FORM_EDIT_BACKSPACE:
 		/* The character before the caret. */
@@ -1162,7 +1213,7 @@ form_edit(
 		return error;
 
 	/* The caret's new place, which the page paints again. */
-	control->caret = caret;
+	dom_control_collapse(control, caret);
 	page->focus_generation++;
 
 	/* A removal is a change the page hears of. */
@@ -2091,7 +2142,7 @@ form_delete_around(
 		value.length -= end - start;
 		error = dom_control_set_value(element, value.data, value.length);
 		if (error == 0) {
-			control->caret = start;
+			dom_control_collapse(control, start);
 			*changed = 1;
 		}
 	}
@@ -2102,6 +2153,58 @@ form_delete_around(
 		return error;
 
 	/* Succeeded: the bytes asked for are deleted. */
+	return 0;
+}
+
+/* Takes what is selected in a control out of its value, the caret at its place; *changed says something went. */
+static int
+form_cut_selection(
+	struct dom_element *element,
+	int *changed)
+{
+	struct dom_control *control;
+	struct wb_units value;
+	size_t start;
+	size_t end;
+	int backward;
+	int error;
+
+	/* Nothing selected, nothing goes. */
+	*changed = 0;
+	control = dom_control_of(element);
+	if (control == NULL)
+		return ENOMEM;
+	if (control->caret == control->anchor)
+		return 0;
+
+	/* The value and the selection in it. */
+	wb_units_init(&value);
+	error = dom_control_value(element, &value);
+	if (error != 0) {
+		wb_units_release(&value);
+		return error;
+	}
+	dom_control_selection(control, value.length, &start, &end, &backward);
+
+	/* The selection goes, and the caret stays at its start. */
+	if (end > start) {
+		memmove(value.data + start, value.data + end, (value.length - end) * sizeof(uint16_t));
+		value.length -= end - start;
+		error = dom_control_set_value(element, value.data, value.length);
+		if (error == 0) {
+			dom_control_collapse(control, start);
+			*changed = 1;
+		}
+	} else {
+		dom_control_collapse(control, start);
+	}
+
+	/* The value is the control's own again. */
+	wb_units_release(&value);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: nothing is selected. */
 	return 0;
 }
 

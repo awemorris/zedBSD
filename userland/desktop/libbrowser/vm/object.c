@@ -15,7 +15,8 @@
  * for now).  An index property with the default attributes lives in the
  * elements, unless the elements would be too sparse; every other property
  * lives in a slot the shape names.  An array's length is its first named
- * property, kept equal to the length field.
+ * property, kept equal to the length field and reaching past every index,
+ * whether its key is an int32 or an atom.
  *
  * The functions that only need data properties are here; calling an
  * accessor's getter or setter needs the interpreter, so a
@@ -72,8 +73,6 @@ static int object_store_named(struct vm_heap *heap, struct vm_object *object, vm
 static int object_reshape(struct vm_heap *heap, struct vm_object *object, vm_value skip, vm_value change, uint32_t attributes);
 static int object_is_length(struct vm_object *object, vm_value key);
 static void object_sync_length(struct vm_heap *heap, struct vm_object *object);
-static int object_key_compare(const void *left, const void *right);
-static int object_array_index(vm_value key, uint32_t *index);
 static int object_array_shrink_keys(struct vm_object *array, uint32_t length, struct wb_vector *keys);
 static int object_named_scan(const struct vm_object *object, int *has_index, int *length_writable);
 static int object_array_key_compare(const void *left, const void *right);
@@ -157,7 +156,8 @@ vm_value_is_string(
 
 /*
  * Tells whether a key is an array index (an int32 key that is not
- * negative) and reports the index.
+ * negative) and reports the index.  An index of 2^31 or more is an atom
+ * key, which only vm_key_array_index recognizes.
  */
 int
 vm_value_is_array_index(
@@ -702,6 +702,36 @@ vm_object_get_own_ordinary(
 }
 
 /*
+ * Reports whether a property lookup of a key stops at this object even when it has no such own
+ * property: a typed array answers every canonical numeric key itself and never consults its prototype.
+ * Returns zero or a positive errno.
+ */
+int
+vm_object_lookup_ends(
+	const struct vm_object *object,
+	vm_value key,
+	int *ends)
+{
+	double number;
+	int canonical;
+	int status;
+
+	/* Only integer-indexed exotic objects end the lookup. */
+	*ends = 0;
+	if (object->kind != VM_KIND_TYPED_ARRAY)
+		return 0;
+
+	/* A canonical numeric key that is no valid index reads as absent. */
+	status = vm_canonical_numeric_index(key, &number, &canonical);
+	if (status != 0)
+		return status;
+	*ends = canonical;
+
+	/* Succeeded: the caller stops walking the prototype chain when ends is set. */
+	return 0;
+}
+
+/*
  * Finds a property of a key on an object or its prototypes; zero when
  * none has it.
  */
@@ -712,6 +742,8 @@ vm_object_find(
 	struct vm_property *property)
 {
 	int found;
+	int ends;
+	int status;
 
 	/* Each object of the chain, from the object itself. */
 	while (object != NULL) {
@@ -720,6 +752,13 @@ vm_object_find(
 			return found;
 		if (found)
 			return 1;
+
+		/* A typed array answers canonical numeric keys itself. */
+		status = vm_object_lookup_ends(object, key, &ends);
+		if (status != 0)
+			return -status;
+		if (ends)
+			return 0;
 
 		/* Its prototype next. */
 		object = object->prototype;
@@ -743,11 +782,13 @@ vm_object_define(
 	uint32_t attributes)
 {
 	uint32_t index;
+	uint32_t position;
 	uint32_t slot;
 	uint32_t old_attributes;
 	double number;
 	uint32_t length;
 	int is_index;
+	int is_position;
 	int existing;
 	int is_length;
 	int is_number;
@@ -855,10 +896,11 @@ vm_object_define(
 	 * An array's length reaches past an index kept in a slot.  A plain
 	 * object's sparse numeric slot must not move its dense-elements watermark.
 	 */
-	if (is_index &&
+	is_position = vm_key_array_index(key, &position);
+	if (is_position &&
 	    (object->flags & VM_OBJECT_ARRAY) != 0U &&
-	    index >= object->length) {
-		object->length = index + 1U;
+	    position >= object->length) {
+		object->length = position + 1U;
 		object_sync_length(heap, object);
 	}
 
@@ -1072,7 +1114,7 @@ vm_array_set_length(
 	kept = 0;
 	for (item = 0; item < keys.count; item++) {
 		key = ((vm_value *)keys.items)[item];
-		is_index = object_array_index(key, &index);
+		is_index = vm_key_array_index(key, &index);
 		if (is_index && index >= length) {
 			((vm_value *)keys.items)[kept] = key;
 			kept++;
@@ -1096,7 +1138,7 @@ vm_array_set_length(
 			goto cleanup;
 		if (!deleted) {
 			/* The failed index bounds the actual length after the already completed higher deletions. */
-			is_index = object_array_index(key, &index);
+			is_index = vm_key_array_index(key, &index);
 			array->length = index + 1U;
 			object_sync_length(heap, array);
 			error = EPERM;
@@ -1179,7 +1221,7 @@ object_array_shrink_keys(
 	/* Index keys stored in slots, whether int32 or atom-backed. */
 	error = 0;
 	for (index = 0; error == 0 && index < count; index++) {
-		is_index = object_array_index(named_keys[index], &value);
+		is_index = vm_key_array_index(named_keys[index], &value);
 		if (is_index)
 			error = wb_vector_push(keys, &named_keys[index]);
 	}
@@ -1232,7 +1274,7 @@ object_named_scan(
 
 	/* Index keys, and the length's writability. */
 	for (index = 0; index < count; index++) {
-		is_index = object_array_index(named_keys[index], &value);
+		is_index = vm_key_array_index(named_keys[index], &value);
 		if (is_index) {
 			*has_index = 1;
 			continue;
@@ -1374,6 +1416,8 @@ vm_object_own_keys(
 	size_t prior;
 	int duplicate;
 	vm_value key;
+	uint32_t position;
+	uint32_t slotted;
 	int pass;
 	int is_index;
 	int is_symbol;
@@ -1423,23 +1467,25 @@ vm_object_own_keys(
 		error = wb_vector_push(keys, &key);
 	}
 
-	/* Then the ones kept in slots. */
+	/* Then the ones kept in slots, whether int32 or atom-backed. */
+	slotted = 0;
 	for (index = 0; error == 0 && index < count; index++) {
-		is_index = vm_value_is_int32(named_keys[index]);
+		is_index = vm_key_array_index(named_keys[index], &position);
 		if (!is_index)
 			continue;
 		error = wb_vector_push(keys, &named_keys[index]);
+		slotted++;
 	}
 
-	/* All the indices sorted together. */
-	if (error == 0 && keys->count - first > 1U)
-		qsort((vm_value *)keys->items + first, keys->count - first, sizeof(vm_value), object_key_compare);
+	/* All the indices sorted together, numerically; the elements alone are already in order. */
+	if (error == 0 && slotted != 0 && keys->count - first > 1U)
+		qsort((vm_value *)keys->items + first, keys->count - first, sizeof(vm_value), object_array_key_compare);
 
 	/* Then the strings, then the symbols, each in the order added. */
 	for (pass = 0; error == 0 && pass < 2; pass++) {
 		for (index = 0; error == 0 && index < count; index++) {
 			/* The indices are listed already. */
-			is_index = vm_value_is_int32(named_keys[index]);
+			is_index = vm_key_array_index(named_keys[index], &position);
 			if (is_index)
 				continue;
 
@@ -1883,29 +1929,6 @@ object_sync_length(
 	object->slots[0] = vm_value_number((double)object->length);
 }
 
-/* Orders two int32 keys by their index, for qsort. */
-static int
-object_key_compare(
-	const void *left,
-	const void *right)
-{
-	int32_t first;
-	int32_t second;
-
-	/* The two indices. */
-	first = vm_value_as_int32(*(const vm_value *)left);
-	second = vm_value_as_int32(*(const vm_value *)right);
-
-	/* The smaller first. */
-	if (first < second)
-		return -1;
-	if (first > second)
-		return 1;
-
-	/* Equal keys. */
-	return 0;
-}
-
 /* Marks ordinary object storage and the two Proxy protocol ownership edges. */
 static void
 object_proxy_trace(
@@ -1932,10 +1955,10 @@ object_array_key_compare(
 	int is_index;
 
 	/* Enumeration filtering guarantees both keys are indices; normalization is pure and cannot run script. */
-	is_index = object_array_index(*(const vm_value *)left, &first);
+	is_index = vm_key_array_index(*(const vm_value *)left, &first);
 	if (!is_index)
 		return 0;
-	is_index = object_array_index(*(const vm_value *)right, &second);
+	is_index = vm_key_array_index(*(const vm_value *)right, &second);
 	if (!is_index)
 		return 0;
 
@@ -1964,9 +1987,13 @@ object_array_keys_trace(
 		vm_heap_mark_value(heap, ((vm_value *)keys->items)[item]);
 }
 
-/* Recognizes actual uint32 array-index spellings without widening the ordinary storage key representation. */
-static int
-object_array_index(
+/*
+ * Recognizes actual uint32 array-index spellings without widening the ordinary storage key representation:
+ * an int32 key that is not negative, or an atom spelling an index of 2^31 or more.  This is the test of an
+ * array index that tracks a length; vm_value_is_array_index only names the keys the elements are indexed by.
+ */
+int
+vm_key_array_index(
 	vm_value key,
 	uint32_t *index)
 {

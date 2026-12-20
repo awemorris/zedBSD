@@ -703,6 +703,17 @@ bind_environment_attribute_mutation(
 	if (status != 0)
 		return status;
 
+	/* A script element that gains a src is prepared, through the insertion hook. */
+	if (ns == DOM_NS_NONE && old_value == NULL &&
+	    element->ns == DOM_NS_HTML && element->tag == DOM_TAG_SCRIPT &&
+	    window->host.node_inserted != NULL &&
+	    vm_string_equal_ascii(name, "src") &&
+	    dom_element_find_attribute(element, DOM_NS_NONE, name) != NULL) {
+		status = window->host.node_inserted(window->host.context, &element->node);
+		if (status != 0)
+			return status;
+	}
+
 	/* An event handler content attribute's change reaches its handler. */
 	if (handler_type >= 0) {
 		status = bind_handler_attribute_changed(window, element, handler_type, existed);
@@ -801,7 +812,8 @@ bind_location_part(
  * Scrolls to the element a fragment names, revealing its hidden ancestors.
  *
  * The fragment is UTF-8 text with or without its leading number sign; *found
- * says whether an element has the decoded fragment as its id.
+ * says whether an element has the fragment, or else the decoded fragment, as
+ * its id, or an a element as its name.
  */
 int
 bind_scroll_to_fragment(
@@ -838,14 +850,93 @@ bind_scroll_to_fragment(
 	error = environment_reveal_target(window, target);
 	if (error == 0 &&
 	    dom_is_inclusive_ancestor(&window->document->node, target) &&
-	    window->host.node_box != NULL && window->host.scroll_to != NULL &&
+	    window->host.node_box != NULL &&
 	    window->host.node_box(window->host.context, target, &box))
-		window->host.scroll_to(window->host.context, 0.0, box.y);
+		bind_window_scroll_move(window, 0.0, box.y);
 	vm_heap_remove_root(window->realm->heap, &target_root);
 	if (error != 0)
 		return error;
 
 	/* Succeeded: the target is shown. */
+	return 0;
+}
+
+/*
+ * Scrolls to the fragment of the document's URL, as a document that has just been parsed does: the element it names
+ * becomes the target, is revealed and scrolled to; an empty fragment or "top" (ASCII case-insensitively, once
+ * decoded) that names no element scrolls to the top.  *present says whether the URL has a fragment at all (one
+ * without changes nothing).
+ */
+int
+bind_scroll_to_url_fragment(
+	struct bind_window *window,
+	int *present)
+{
+	struct wb_buffer text;
+	struct wb_buffer fragment;
+	struct wb_buffer decoded;
+	struct net_url url;
+	int found;
+	int top;
+	int error;
+
+	*present = 0;
+	if (window->document == NULL || window->detached)
+		return 0;
+
+	/* The document's URL, and its fragment. */
+	wb_buffer_init(&text);
+	error = bind_document_url(window->document, 0, &text);
+	if (error == 0)
+		error = net_url_parse(wb_buffer_string(&text), text.length, NULL, &url);
+	wb_buffer_release(&text);
+	if (error == EINVAL)
+		return 0;
+	if (error != 0)
+		return error;
+	if (url.fragment == NULL) {
+		net_url_release(&url);
+		return 0;
+	}
+	*present = 1;
+	wb_buffer_init(&fragment);
+	error = wb_buffer_append_string(&fragment, url.fragment);
+	net_url_release(&url);
+	if (error != 0) {
+		wb_buffer_release(&fragment);
+		return error;
+	}
+
+	/* The element it names becomes the target and is scrolled to. */
+	found = 0;
+	error = bind_scroll_to_fragment(window, &fragment, &found);
+	if (error != 0) {
+		wb_buffer_release(&fragment);
+		return error;
+	}
+
+	/* None: an empty fragment or "top" is the top of the document. */
+	top = 0;
+	if (!found) {
+		top = fragment.length == 0U;
+		if (!top) {
+			wb_buffer_init(&decoded);
+			error = net_percent_decode(wb_buffer_string(&fragment), fragment.length, &decoded);
+			if (error == 0)
+				top = decoded.length == 3U &&
+				    (((unsigned char)decoded.data[0] | 0x20U) == 't') &&
+				    (((unsigned char)decoded.data[1] | 0x20U) == 'o') &&
+				    (((unsigned char)decoded.data[2] | 0x20U) == 'p');
+			wb_buffer_release(&decoded);
+		}
+	}
+	wb_buffer_release(&fragment);
+	if (error != 0)
+		return error;
+	if (top && window->host.scroll_to != NULL)
+		window->host.scroll_to(window->host.context, 0.0, 0.0);
+
+	/* Succeeded: the fragment is scrolled to. */
 	return 0;
 }
 
@@ -3049,18 +3140,75 @@ environment_open_details(
 	return error;
 }
 
-/* Finds the first connected element with the decoded fragment's id. */
+/*
+ * Finds the element a fragment's bytes name: the first element in tree order with them as its id, or else the first
+ * a element with them as its name.
+ */
+static int
+environment_fragment_find(
+	struct bind_window *window,
+	const char *bytes,
+	size_t length,
+	struct dom_node **target)
+{
+	struct dom_node *walk;
+	struct dom_node *named;
+	struct dom_element *element;
+	struct vm_string *value;
+	struct wb_buffer text;
+	int error;
+
+	*target = NULL;
+	named = NULL;
+	for (walk = bind_following(&window->document->node, &window->document->node);
+	     walk != NULL;
+	     walk = bind_following(walk, &window->document->node)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		element = (struct dom_element *)walk;
+
+		/* An id that is the fragment ends the search. */
+		value = dom_attribute_ascii(element, "id");
+		if (value != NULL) {
+			wb_buffer_init(&text);
+			error = vm_string_to_utf8(value, &text);
+			if (error == 0 && text.length == length && memcmp(text.data, bytes, length) == 0)
+				*target = walk;
+			wb_buffer_release(&text);
+			if (error != 0)
+				return error;
+			if (*target != NULL)
+				return 0;
+		}
+
+		/* The first a element whose name is the fragment is kept in case no id is. */
+		if (named != NULL || element->ns != DOM_NS_HTML || element->tag != DOM_TAG_A)
+			continue;
+		value = dom_attribute_ascii(element, "name");
+		if (value == NULL)
+			continue;
+		wb_buffer_init(&text);
+		error = vm_string_to_utf8(value, &text);
+		if (error == 0 && text.length == length && memcmp(text.data, bytes, length) == 0)
+			named = walk;
+		wb_buffer_release(&text);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the a element, or none. */
+	*target = named;
+	return 0;
+}
+
+/* Finds the element a fragment names: as it is written first, then percent-decoded. */
 static int
 environment_fragment_target(
 	struct bind_window *window,
 	const struct wb_buffer *fragment,
 	struct dom_node **target)
 {
-	struct dom_node *walk;
-	struct dom_element *element;
-	struct vm_string *id;
 	struct wb_buffer decoded;
-	struct wb_buffer text;
 	const char *hash;
 	size_t length;
 	int error;
@@ -3076,30 +3224,17 @@ environment_fragment_target(
 	}
 	if (length == 0U)
 		return 0;
+
+	/* As it is written. */
+	error = environment_fragment_find(window, hash, length, target);
+	if (error != 0 || *target != NULL)
+		return error;
+
+	/* Else decoded. */
 	wb_buffer_init(&decoded);
 	error = net_percent_decode(hash, length, &decoded);
-	if (error != 0) {
-		wb_buffer_release(&decoded);
-		return error;
-	}
-	for (walk = bind_following(&window->document->node, &window->document->node);
-	     walk != NULL;
-	     walk = bind_following(walk, &window->document->node)) {
-		if (walk->type != DOM_ELEMENT)
-			continue;
-		element = (struct dom_element *)walk;
-		id = dom_attribute_ascii(element, "id");
-		if (id == NULL)
-			continue;
-		wb_buffer_init(&text);
-		error = vm_string_to_utf8(id, &text);
-		if (error == 0 && text.length == decoded.length &&
-		    memcmp(text.data, decoded.data, text.length) == 0)
-			*target = walk;
-		wb_buffer_release(&text);
-		if (error != 0 || *target != NULL)
-			break;
-	}
+	if (error == 0)
+		error = environment_fragment_find(window, (const char *)decoded.data, decoded.length, target);
 	wb_buffer_release(&decoded);
 	return error;
 }
@@ -4430,8 +4565,7 @@ environment_observer_entry(
 		found = window->host.node_box(window->host.context, node, &box);
 	scroll_x = 0.0;
 	scroll_y = 0.0;
-	if (window->host.scroll != NULL)
-		window->host.scroll(window->host.context, &scroll_x, &scroll_y);
+	bind_window_scroll(window, &scroll_x, &scroll_y);
 	x = box.x - scroll_x;
 	y = box.y - scroll_y;
 	status = environment_observer_rect(realm, x, y, box.width, box.height, &rect);

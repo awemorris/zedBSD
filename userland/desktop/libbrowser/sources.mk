@@ -110,6 +110,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/xml/dom.c \
 	$(LIBBROWSER_DIR)/css/tokenizer.c \
 	$(LIBBROWSER_DIR)/css/parser.c \
+	$(LIBBROWSER_DIR)/css/urange.c \
 	$(LIBBROWSER_DIR)/css/rule-model.c \
 	$(LIBBROWSER_DIR)/css/values.c \
 	$(LIBBROWSER_DIR)/css/canvas-values.c \

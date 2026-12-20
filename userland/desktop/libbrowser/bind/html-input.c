@@ -10,6 +10,7 @@
 #include "bind/internal.h"
 
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 
 /* Current value modes distinguish owned text, reflected defaults and empty file state. */
@@ -37,6 +38,15 @@ static int input_disabled_get(struct vm_realm *realm, vm_value receiver, const v
 static int input_disabled_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int input_indeterminate_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int input_indeterminate_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int input_selection_start_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int input_selection_start_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int input_selection_end_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int input_selection_end_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int input_selection_direction_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int input_selection_direction_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int input_select(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int input_set_range_text(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int input_set_selection_range(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 
 /* Canonical type keywords are constant and preserve exact invalid/missing text fallback. */
 static const char *const input_types[] = {
@@ -55,12 +65,23 @@ static const struct bind_attribute input_attributes[] = {
 	{ "checked", input_checked_get, input_checked_set },
 	{ "disabled", input_disabled_get, input_disabled_set },
 	{ "indeterminate", input_indeterminate_get, input_indeterminate_set },
+	{ "selectionStart", input_selection_start_get, input_selection_start_set },
+	{ "selectionEnd", input_selection_end_get, input_selection_end_set },
+	{ "selectionDirection", input_selection_direction_get, input_selection_direction_set },
 	{ NULL, NULL, NULL }
+};
+
+/* The selection API's methods.  Constant for the program's life. */
+static const struct bind_operation input_operations[] = {
+	{ "select", 0, input_select },
+	{ "setRangeText", 1, input_set_range_text },
+	{ "setSelectionRange", 2, input_set_selection_range },
+	{ NULL, 0, NULL }
 };
 
 /* Only actual input nodes receive this prototype; native construction remains illegal. */
 const struct bind_interface bind_html_input_element_interface = {
-	"HTMLInputElement", BIND_HTML_ELEMENT, 0, NULL, input_attributes, NULL, NULL
+	"HTMLInputElement", BIND_HTML_ELEMENT, 0, NULL, input_attributes, input_operations, NULL
 };
 
 static int input_this(struct vm_realm *realm, vm_value receiver, struct dom_element **out);
@@ -893,4 +914,677 @@ input_indeterminate_set(
 	control->indeterminate = indeterminate;
 	dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
 	return 0;
+}
+
+/* The selection API's selection_start_get (bind_text_selection). */
+static int
+input_selection_start_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	return bind_text_selection(realm, receiver, 0, BIND_TEXT_START_GET, args, count, result);
+}
+
+/* The selection API's selection_start_set (bind_text_selection). */
+static int
+input_selection_start_set(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	return bind_text_selection(realm, receiver, 0, BIND_TEXT_START_SET, args, count, result);
+}
+
+/* The selection API's selection_end_get (bind_text_selection). */
+static int
+input_selection_end_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	return bind_text_selection(realm, receiver, 0, BIND_TEXT_END_GET, args, count, result);
+}
+
+/* The selection API's selection_end_set (bind_text_selection). */
+static int
+input_selection_end_set(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	return bind_text_selection(realm, receiver, 0, BIND_TEXT_END_SET, args, count, result);
+}
+
+/* The selection API's selection_direction_get (bind_text_selection). */
+static int
+input_selection_direction_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	return bind_text_selection(realm, receiver, 0, BIND_TEXT_DIRECTION_GET, args, count, result);
+}
+
+/* The selection API's selection_direction_set (bind_text_selection). */
+static int
+input_selection_direction_set(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	return bind_text_selection(realm, receiver, 0, BIND_TEXT_DIRECTION_SET, args, count, result);
+}
+
+/* The selection API's select (bind_text_selection). */
+static int
+input_select(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	return bind_text_selection(realm, receiver, 0, BIND_TEXT_SELECT, args, count, result);
+}
+
+/* The selection API's set_range_text (bind_text_selection). */
+static int
+input_set_range_text(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	return bind_text_selection(realm, receiver, 0, BIND_TEXT_SET_RANGE_TEXT, args, count, result);
+}
+
+/* The selection API's set_selection_range (bind_text_selection). */
+static int
+input_set_selection_range(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	return bind_text_selection(realm, receiver, 0, BIND_TEXT_SET_RANGE, args, count, result);
+}
+
+/* What the selection API does for a control: nothing, only select(), or all of it. */
+enum text_kind {
+	TEXT_NONE,
+	TEXT_SELECT,
+	TEXT_ALL
+};
+
+/* The ends and the direction of a control's selection. */
+struct text_range {
+	size_t start;
+	size_t end;
+	int backward;
+};
+
+static int text_this(struct vm_realm *realm, vm_value receiver, int textarea, struct dom_element **out);
+static int text_kind(const struct dom_element *element, int textarea);
+static int text_offset(struct vm_realm *realm, vm_value value, uint32_t *out);
+static int text_current(struct dom_element *element, size_t *length, struct text_range *range);
+static int text_apply(struct bind_window *window, struct dom_element *element, size_t start, size_t end, int backward, const struct text_range *before);
+static int text_unsupported(struct vm_realm *realm, int textarea, struct dom_element *element, const char *member, int setter);
+static int text_select_task(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int text_set_range_text(struct vm_realm *realm, struct dom_element *element, int textarea, const vm_value *args, unsigned count);
+static int text_select(struct vm_realm *realm, struct dom_element *element, int textarea);
+
+/*
+ * Does what the selection API of input and textarea asks (op, BIND_TEXT_*):
+ * the offsets are in UTF-16 units of the control's value, as the control
+ * keeps them.  An input whose type has no selection reads null and throws
+ * InvalidStateError on the rest; select() focuses it all the same.
+ */
+int
+bind_text_selection(
+	struct vm_realm *realm,
+	vm_value receiver,
+	int textarea,
+	int op,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct vm_string *text;
+	struct text_range range;
+	vm_value argument;
+	uint32_t start;
+	uint32_t end;
+	size_t length;
+	int backward;
+	int status;
+
+	/* Only an actual control of the interface, before any conversion. */
+	*result = VM_VALUE_UNDEFINED;
+	status = text_this(realm, receiver, textarea, &element);
+	if (status != 0)
+		return status;
+
+	switch (op) {
+	case BIND_TEXT_START_GET:
+	case BIND_TEXT_END_GET:
+	case BIND_TEXT_DIRECTION_GET:
+		/* null for a type without a selection. */
+		if (text_kind(element, textarea) != TEXT_ALL) {
+			*result = VM_VALUE_NULL;
+			return 0;
+		}
+		status = text_current(element, &length, &range);
+		if (status != 0)
+			return status;
+		if (op == BIND_TEXT_START_GET)
+			*result = vm_value_number((double)range.start);
+		else if (op == BIND_TEXT_END_GET)
+			*result = vm_value_number((double)range.end);
+		else
+			status = bind_string(realm, range.backward ? "backward" : "forward", result);
+		return status;
+
+	case BIND_TEXT_START_SET:
+	case BIND_TEXT_END_SET:
+		/* The offset (null is 0), then whether the type has a selection. */
+		status = text_offset(realm, js_argument(args, count, 0), &start);
+		if (status != 0)
+			return status;
+		if (text_kind(element, textarea) != TEXT_ALL)
+			return text_unsupported(realm, textarea, element, op == BIND_TEXT_START_SET ? "selectionStart" : "selectionEnd", 1);
+		status = text_current(element, &length, &range);
+		if (status != 0)
+			return status;
+
+		/* The start keeps the end unless it passes it; the end keeps the start. */
+		if (op == BIND_TEXT_START_SET) {
+			end = range.end < start ? start : (uint32_t)range.end;
+			return text_apply(bind_window_of(realm), element, start, end, range.backward, &range);
+		}
+		return text_apply(bind_window_of(realm), element, range.start, start, range.backward, &range);
+
+	case BIND_TEXT_DIRECTION_SET:
+		/* "backward" is backward; anything else (null too) is forward. */
+		argument = js_argument(args, count, 0);
+		backward = 0;
+		if (argument != VM_VALUE_NULL) {
+			status = bind_to_string(realm, argument, &text);
+			if (status != 0)
+				return status;
+			backward = vm_string_equal_ascii(text, "backward");
+		}
+		if (text_kind(element, textarea) != TEXT_ALL)
+			return text_unsupported(realm, textarea, element, "selectionDirection", 1);
+		status = text_current(element, &length, &range);
+		if (status != 0)
+			return status;
+		return text_apply(bind_window_of(realm), element, range.start, range.end, backward, &range);
+
+	case BIND_TEXT_SET_RANGE:
+		/* setSelectionRange(start, end, direction). */
+		if (count < 2U)
+			return vm_throw_type_error(realm, "setSelectionRange requires 2 arguments.");
+		status = vm_to_uint32(realm, args[0], &start);
+		if (status != 0)
+			return status;
+		status = vm_to_uint32(realm, args[1], &end);
+		if (status != 0)
+			return status;
+		backward = 0;
+		if (count > 2U && args[2] != VM_VALUE_UNDEFINED) {
+			status = bind_to_string(realm, args[2], &text);
+			if (status != 0)
+				return status;
+			backward = vm_string_equal_ascii(text, "backward");
+		}
+		if (text_kind(element, textarea) != TEXT_ALL)
+			return text_unsupported(realm, textarea, element, "setSelectionRange", 0);
+		status = text_current(element, &length, &range);
+		if (status != 0)
+			return status;
+		return text_apply(bind_window_of(realm), element, start, end, backward, &range);
+
+	case BIND_TEXT_SET_RANGE_TEXT:
+		return text_set_range_text(realm, element, textarea, args, count);
+
+	case BIND_TEXT_SELECT:
+		return text_select(realm, element, textarea);
+
+	default:
+		break;
+	}
+
+	/* Succeeded: nothing else is asked. */
+	return 0;
+}
+
+/* Takes the receiver when it is an actual HTML input (or textarea, when textarea is set), else throws. */
+static int
+text_this(
+	struct vm_realm *realm,
+	vm_value receiver,
+	int textarea,
+	struct dom_element **out)
+{
+	struct dom_node *node;
+	struct dom_element *element;
+	int same;
+	int status;
+
+	/* An input is branded as its other members are. */
+	if (!textarea)
+		return input_this(realm, receiver, out);
+
+	/* A textarea by its exact local name. */
+	status = bind_this_node(realm, receiver, &node);
+	if (status != 0)
+		return status;
+	if (node->type != DOM_ELEMENT)
+		return bind_throw_illegal(realm);
+	element = (struct dom_element *)node;
+	same = vm_string_equal_ascii(element->local_name, "textarea");
+	if (element->ns != DOM_NS_HTML || !same)
+		return bind_throw_illegal(realm);
+
+	/* Succeeded: the textarea. */
+	*out = element;
+	return 0;
+}
+
+/* Tells what the selection API does for a control by its type now. */
+static int
+text_kind(
+	const struct dom_element *element,
+	int textarea)
+{
+	static const char *const all[] = { "text", "search", "url", "tel", "password" };
+	const char *type;
+	size_t index;
+
+	/* A textarea has all of it. */
+	if (textarea)
+		return TEXT_ALL;
+
+	/* The text types have all of it; email and number only select(). */
+	type = input_type(element);
+	for (index = 0; index < sizeof(all) / sizeof(all[0]); index++) {
+		if (strcmp(type, all[index]) == 0)
+			return TEXT_ALL;
+	}
+	if (strcmp(type, "email") == 0 || strcmp(type, "number") == 0)
+		return TEXT_SELECT;
+
+	/* The others have none. */
+	return TEXT_NONE;
+}
+
+/* Converts an offset (an unsigned long, null being 0). */
+static int
+text_offset(
+	struct vm_realm *realm,
+	vm_value value,
+	uint32_t *out)
+{
+	/* null is the start. */
+	*out = 0;
+	if (value == VM_VALUE_NULL)
+		return 0;
+
+	/* As WebIDL's unsigned long. */
+	return vm_to_uint32(realm, value, out);
+}
+
+/* Reads a control's value length and its selection within it (nothing selected at 0 before it has a state). */
+static int
+text_current(
+	struct dom_element *element,
+	size_t *length,
+	struct text_range *range)
+{
+	struct wb_units value;
+	int status;
+
+	/* The value's length. */
+	wb_units_init(&value);
+	status = dom_control_value(element, &value);
+	*length = value.length;
+	wb_units_release(&value);
+	if (status != 0)
+		return status;
+
+	/* The selection. */
+	range->start = 0;
+	range->end = 0;
+	range->backward = 0;
+	if (element->control != NULL)
+		dom_control_selection(element->control, *length, &range->start, &range->end, &range->backward);
+
+	/* Succeeded: the selection is read. */
+	return 0;
+}
+
+/*
+ * Sets a control's selection (the HTML Standard's "set the selection
+ * range"): ends past the value go to its end, a start past the end to the
+ * end.  When it differs from before, the page draws it again and select
+ * is queued at the control.
+ */
+static int
+text_apply(
+	struct bind_window *window,
+	struct dom_element *element,
+	size_t start,
+	size_t end,
+	int backward,
+	const struct text_range *before)
+{
+	struct dom_control *control;
+	struct vm_function *function;
+	struct vm_cell *roots[2];
+	struct text_range now;
+	vm_value arguments[2];
+	vm_value timer_id;
+	size_t length;
+	unsigned registered;
+	int status;
+
+	/* Within the value. */
+	status = text_current(element, &length, &now);
+	if (status != 0)
+		return status;
+	if (end > length)
+		end = length;
+	if (start > end)
+		start = end;
+
+	/* The control keeps it. */
+	control = dom_control_of(element);
+	if (control == NULL)
+		return ENOMEM;
+	dom_control_select(control, start, end, backward);
+	if (start == before->start && end == before->end && backward == before->backward)
+		return 0;
+
+	/* Drawn again where it is now. */
+	dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
+
+	/* select, once for each change, after the task. */
+	roots[0] = &element->node.cell;
+	roots[1] = NULL;
+	registered = 0U;
+	status = vm_heap_add_root(window->realm->heap, &roots[0]);
+	if (status != 0)
+		return status;
+	registered++;
+	status = js_builtin_function(window->realm, "select event task", 0, text_select_task, NULL, &function);
+	if (status != 0)
+		goto cleanup;
+	roots[1] = &function->object.cell;
+	status = vm_heap_add_root(window->realm->heap, &roots[1]);
+	if (status != 0)
+		goto cleanup;
+	registered++;
+	function->data = vm_value_cell(element);
+	arguments[0] = vm_value_cell(function);
+	arguments[1] = vm_value_int32(0);
+	status = bind_set_timeout(window->realm, VM_VALUE_UNDEFINED, arguments, 2U, &timer_id);
+
+cleanup:
+	while (registered != 0U) {
+		registered--;
+		vm_heap_remove_root(window->realm->heap, &roots[registered]);
+	}
+	return status;
+}
+
+/* Fires select at the control the task was queued for (it bubbles, and cannot be canceled). */
+static int
+text_select_task(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_function *callee;
+	struct dom_element *element;
+	int canceled;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	*result = VM_VALUE_UNDEFINED;
+	callee = js_builtin_callee(realm);
+	element = (struct dom_element *)vm_value_as_cell(callee->data);
+	canceled = 0;
+	return bind_fire_event(bind_window_of(realm), &element->node, "select", BIND_EVENT_BUBBLES, &canceled);
+}
+
+/* Throws InvalidStateError for an input whose type has no selection. */
+static int
+text_unsupported(
+	struct vm_realm *realm,
+	int textarea,
+	struct dom_element *element,
+	const char *member,
+	int setter)
+{
+	char message[192];
+
+	/* As Chromium words it. */
+	snprintf(message, sizeof(message), "Failed to %s '%s' %s '%s': The input element's type ('%s') does not support selection.",
+	    setter ? "set the" : "execute", member, setter ? "property on" : "on", textarea ? "HTMLTextAreaElement" : "HTMLInputElement",
+	    textarea ? "textarea" : input_type(element));
+	return bind_throw_dom(realm, "InvalidStateError", message);
+}
+
+/*
+ * setRangeText(replacement) and setRangeText(replacement, start, end,
+ * selectionMode): the replacement takes the place of the selection or of
+ * the range, the value becomes the control's own (no input fires), and the
+ * selection goes as the mode says.
+ */
+static int
+text_set_range_text(
+	struct vm_realm *realm,
+	struct dom_element *element,
+	int textarea,
+	const vm_value *args,
+	unsigned count)
+{
+	static const char *const modes[] = { "select", "start", "end", "preserve" };
+	struct vm_string *text;
+	struct text_range range;
+	struct wb_units replacement;
+	struct wb_units value;
+	size_t length;
+	size_t index;
+	size_t start;
+	size_t end;
+	size_t new_end;
+	size_t old_length;
+	size_t added;
+	size_t selected_start;
+	size_t selected_end;
+	uint32_t from;
+	uint32_t to;
+	uint16_t unit;
+	int mode;
+	int status;
+	char message[160];
+
+	/* One argument, or three or four. */
+	if (count == 0U || count == 2U)
+		return vm_throw_type_error(realm, count == 0U ? "setRangeText requires at least 1 argument." : "setRangeText requires 1, 3 or 4 arguments.");
+
+	/* The replacement's units, kept apart from the heap before the other conversions run. */
+	status = bind_to_string(realm, args[0], &text);
+	if (status != 0)
+		return status;
+	wb_units_init(&replacement);
+	for (index = 0; index < text->length; index++) {
+		unit = vm_string_at(text, index);
+		status = wb_units_append(&replacement, &unit, 1);
+		if (status != 0) {
+			wb_units_release(&replacement);
+			return status;
+		}
+	}
+
+	/* The range and the mode. */
+	from = 0;
+	to = 0;
+	mode = 3;
+	if (count >= 3U) {
+		status = vm_to_uint32(realm, args[1], &from);
+		if (status == 0)
+			status = vm_to_uint32(realm, args[2], &to);
+		if (status == 0 && count > 3U && args[3] != VM_VALUE_UNDEFINED) {
+			status = bind_to_string(realm, args[3], &text);
+			if (status == 0) {
+				for (mode = 0; mode < 4; mode++) {
+					if (vm_string_equal_ascii(text, modes[mode]))
+						break;
+				}
+				if (mode == 4)
+					status = vm_throw_type_error(realm, "The provided value is not a valid enum value of type SelectionMode.");
+			}
+		}
+	}
+	if (status != 0) {
+		wb_units_release(&replacement);
+		return status;
+	}
+
+	/* Only a type with a selection. */
+	if (text_kind(element, textarea) != TEXT_ALL) {
+		wb_units_release(&replacement);
+		return text_unsupported(realm, textarea, element, "setRangeText", 0);
+	}
+
+	/* The value and the selection as they are. */
+	wb_units_init(&value);
+	status = dom_control_value(element, &value);
+	if (status != 0)
+		goto done;
+	length = value.length;
+	range.start = 0;
+	range.end = 0;
+	range.backward = 0;
+	if (element->control != NULL)
+		dom_control_selection(element->control, length, &range.start, &range.end, &range.backward);
+
+	/* The range: the selection, or the one given, which may not run backward. */
+	start = range.start;
+	end = range.end;
+	if (count >= 3U) {
+		if (from > to) {
+			snprintf(message, sizeof(message), "The provided start value (%lu) is larger than the provided end value (%lu).", (unsigned long)from, (unsigned long)to);
+			status = bind_throw_dom(realm, "IndexSizeError", message);
+			goto done;
+		}
+		start = from > length ? length : from;
+		end = to > length ? length : to;
+	}
+
+	/* The replacement takes the range's place. */
+	old_length = end - start;
+	status = wb_units_reserve(&value, replacement.length);
+	if (status != 0)
+		goto done;
+	memmove(value.data + start + replacement.length, value.data + end, (value.length - end) * sizeof(uint16_t));
+	memcpy(value.data + start, replacement.data, replacement.length * sizeof(uint16_t));
+	value.length = value.length - old_length + replacement.length;
+	new_end = start + replacement.length;
+
+	/* The new value (an input's type drops its line breaks), the control's own. */
+	if (!textarea)
+		input_strip_lines(&value, input_type(element));
+	status = dom_input_set_value(element, value.data, value.length);
+	if (status != 0)
+		goto done;
+
+	/* The selection as the mode says. */
+	added = replacement.length;
+	switch (mode) {
+	case 0:
+		status = text_apply(bind_window_of(realm), element, start, new_end, 0, &range);
+		break;
+	case 1:
+		status = text_apply(bind_window_of(realm), element, start, start, 0, &range);
+		break;
+	case 2:
+		status = text_apply(bind_window_of(realm), element, new_end, new_end, 0, &range);
+		break;
+	default:
+		/* preserve: past the range it moves by the change; within it, to the range's ends. */
+		selected_start = range.start;
+		selected_end = range.end;
+		if (selected_start > end)
+			selected_start = selected_start + added - old_length;
+		else if (selected_start > start)
+			selected_start = start;
+		if (selected_end > end)
+			selected_end = selected_end + added - old_length;
+		else if (selected_end > start)
+			selected_end = new_end;
+		status = text_apply(bind_window_of(realm), element, selected_start, selected_end, 0, &range);
+		break;
+	}
+
+done:
+	wb_units_release(&value);
+	wb_units_release(&replacement);
+	return status;
+}
+
+/*
+ * select(): the control takes the focus as focus() gives it, and then all
+ * its text is selected (an empty field has none to select, and a type
+ * without text only takes the focus).
+ */
+static int
+text_select(
+	struct vm_realm *realm,
+	struct dom_element *element,
+	int textarea)
+{
+	struct bind_window *window;
+	struct text_range range;
+	size_t length;
+	int status;
+
+	/* The focus, which the page keeps (a frame's window has none to move). */
+	window = bind_window_of(realm);
+	if (window->host.focus != NULL && element->node.document == window->document) {
+		status = window->host.focus(window->host.context, element, BIND_FOCUS_SCRIPT);
+		if (status != 0)
+			return status;
+	}
+
+	/* All the text of a type that has it (its listeners may have changed it). */
+	if (text_kind(element, textarea) == TEXT_NONE)
+		return 0;
+	status = text_current(element, &length, &range);
+	if (status != 0)
+		return status;
+	if (!textarea && length == 0)
+		return 0;
+	return text_apply(window, element, 0, length, 0, &range);
 }

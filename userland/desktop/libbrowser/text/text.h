@@ -16,9 +16,15 @@
  * a serif font.  Bold is the regular glyph widened by a pixel; there is no
  * kerning or shaping yet.
  *
- * A page adds the faces its @font-face rules load after
- * those: each under its family, weights and style, which a style's
- * font-family finds before the sans font.
+ * A page declares the faces its @font-face rules name, each with the
+ * family, weights, style and unicode-range of its rule, and the faces that
+ * share a family, weights and style (the rules that differ only in their
+ * unicode-range) make up one composite face.  A declared face is not
+ * fetched until a character in its range is measured or drawn: the text
+ * system marks it wanted and the page fetches it, then opens it with
+ * text_load_face.  Until it is open the character comes from the next
+ * member of the composite that has it or from the fallback.  A style's
+ * font-family finds a composite before the sans font.
  *
  * The files of the default fonts are read once for the process and every
  * text system opens its faces on the same bytes (a web font's file stays
@@ -38,8 +44,11 @@
 #define TEXT_FACE_MONO		1
 #define TEXT_FACE_FALLBACK	2
 #define TEXT_FACE_WEB		3
-#define TEXT_WEB_FACES		24
+#define TEXT_WEB_FACES		256
 #define TEXT_FACES		(TEXT_FACE_WEB + TEXT_WEB_FACES)
+
+/* The most faces a text system holds declared (and composites): the glyph cache's key keeps a composite's number in 14 bits. */
+#define TEXT_DECLARED_MAX	8192
 
 /* The default companions of the sans face (text_default_path): its bold face and the monospaced fallback of its signs. */
 #define TEXT_PATH_BOLD		TEXT_FACE_WEB
@@ -92,26 +101,67 @@ struct text_face {
 	int open;
 };
 
+/* A range of code points, first to last inclusive. */
+struct text_range {
+	uint32_t first;
+	uint32_t last;
+};
+
+/* Where a declared web face is. */
+enum text_declared_state {
+	/* Known, not needed yet. */
+	TEXT_DECLARED_UNLOADED,
+	/* A character in its range needs it; the page fetches it. */
+	TEXT_DECLARED_WANTED,
+	/* The page took it and fetches it. */
+	TEXT_DECLARED_LOADING,
+	/* Open in its slot of faces. */
+	TEXT_DECLARED_LOADED,
+	TEXT_DECLARED_FAILED
+};
+
 /*
- * A web font's face in its family: the family's key (an
- * opaque pointer the caller matches by identity, the page's atom of the
- * name), the weights the face covers, whether it is italic, and the face.
+ * A declared web face (one @font-face rule): the family's key (an opaque
+ * pointer the caller matches by identity, the page's atom of the name), the
+ * composite it belongs to and the member declared before it in the same
+ * composite (-1 for none), the code points it covers (sorted and joined,
+ * owned; none for every code point), where it is, and its slot of faces
+ * once it is open (-1 until then).
  */
 struct text_family {
-	const void *family;
-	int weight_min;
-	int weight_max;
-	int italic;
+	int composite;
+	int previous;
+	struct text_range *ranges;
+	size_t range_count;
+	int state;
 	int face;
 };
 
 /*
- * A font as a style selects it: a face, its size (in pixels, fractional:
- * the layout measures with it), the whole pixel size its glyphs are drawn
- * at, and whether it is drawn bold.
+ * The declared faces that share a family, weights and style: the composite
+ * face a style selects.  Its members are listed from the last declared
+ * back (the rule defined last is looked at first), and live counts the
+ * members that have not failed.
+ */
+struct text_composite {
+	const void *family;
+	int weight_min;
+	int weight_max;
+	int italic;
+	int last;
+	int live;
+};
+
+/*
+ * A font as a style selects it: a face (the one that gives its vertical
+ * measures), the composite whose members draw the characters the face lacks
+ * (the number of the composite plus one; 0 for none), its size (in pixels,
+ * fractional: the layout measures with it), the whole pixel size its glyphs
+ * are drawn at, and whether it is drawn bold.
  */
 struct text_font {
 	int face;
+	int composite;
 	float size;
 	unsigned pixels;
 	int bold;
@@ -153,8 +203,16 @@ struct text_glyph {
  */
 struct text_system {
 	struct text_face faces[TEXT_FACES];
-	struct text_family families[TEXT_WEB_FACES];
+	/* The declared faces (family_count of them, in the order they were declared) and the composites they make up. */
+	struct text_family *families;
 	int family_count;
+	int family_capacity;
+	struct text_composite *composites;
+	int composite_count;
+	int composite_capacity;
+	/* How many web faces are open (the slots of faces used), and how many declared faces are wanted and not yet taken. */
+	int web_count;
+	int wanted;
 	struct text_glyph_entry **cache;
 	size_t cache_capacity;
 	size_t cache_count;
@@ -176,8 +234,12 @@ int text_system_open_with(struct text_system *system, const struct text_font_pat
 const char *text_default_path(int face);
 void text_system_close(struct text_system *system);
 void text_select_font(const struct text_system *system, int monospace, float size, int weight, struct text_font *font);
-int text_add_face(struct text_system *system, const void *family, int weight_min, int weight_max, int italic, struct wb_buffer *data);
-int text_select_family(const struct text_system *system, const void *family, int weight, int italic, struct text_font *font);
+int text_declare_face(struct text_system *system, const void *family, int weight_min, int weight_max, int italic, const struct text_range *ranges, size_t range_count, int *entry);
+void text_faces_declared(struct text_system *system);
+int text_load_face(struct text_system *system, int entry, struct wb_buffer *data);
+void text_fail_face(struct text_system *system, int entry);
+int text_take_wanted(struct text_system *system, int entry);
+int text_select_family(struct text_system *system, const void *family, int weight, int italic, struct text_font *font);
 struct text_bytes *text_face_bytes(const struct text_system *system, int face);
 void text_bytes_release(struct text_bytes *bytes);
 int text_system_use_face(struct text_system *system, int face, struct text_bytes *bytes, int *changed);

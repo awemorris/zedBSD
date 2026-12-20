@@ -1066,8 +1066,8 @@ inline_advance(
 		return 0;
 	}
 
-	/* A glyph the font's own face lacks came from the fallback face. */
-	if (glyph.face != cutter->font.face)
+	/* A glyph the font's own face lacks came from the fallback face (a member of the font's composite is not a fallback). */
+	if (glyph.face != cutter->font.face && glyph.face < TEXT_FACE_WEB)
 		cutter->word_fallback = 1;
 
 	/* Reports the advance in layout units. */
@@ -1595,10 +1595,17 @@ inline_finish_line(
 			align = CSS_TEXT_ALIGN_LEFT;
 	}
 
-	/* The room goes half to each side, or all to the left. */
+	/* A line too long for its room starts at its start edge and overflows its end edge, whatever its alignment. */
+	if (room < 0) {
+		align = CSS_TEXT_ALIGN_LEFT;
+		if (box->style->direction == CSS_DIRECTION_RTL)
+			align = CSS_TEXT_ALIGN_RIGHT;
+	}
+
+	/* The room goes half to each side, or all to the left (a right-to-left line too long for it overflows to the left). */
 	if (room > 0 && align == CSS_TEXT_ALIGN_CENTER)
 		line.left = line_left + room / 2;
-	if (room > 0 && align == CSS_TEXT_ALIGN_RIGHT)
+	if (align == CSS_TEXT_ALIGN_RIGHT)
 		line.left = line_left + room;
 
 	/* Stacks the line under the ones before. */
@@ -2312,6 +2319,7 @@ inline_piece_extent(
 	/* The fallback face at the piece's size raises the extent where it reaches further. */
 	fallback = piece->font;
 	fallback.face = TEXT_FACE_FALLBACK;
+	fallback.composite = 0;
 	inline_font_extent(tree, &fallback, piece->box->style, &fallback_above, &fallback_below);
 	if (fallback_above > *above)
 		*above = fallback_above;

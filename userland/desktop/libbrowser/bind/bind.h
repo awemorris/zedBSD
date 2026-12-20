@@ -342,7 +342,7 @@ typedef void (*bind_request_done)(void *context, int error, int status, const ch
  * script asks for (scroll_to, in CSS pixels; the host keeps it inside the
  * document, and scroll reports where it went).  A NULL callback reads as nothing and
  * writes nothing: no engine matches selectors, and missing layout supplies no geometry proof.
- * node_inserted is told after a script changes a DOM tree; checkpoint is
+ * node_inserted is told after a script changes a DOM tree, or gives a script element a src; checkpoint is
  * called after the outermost script task and its microtasks have finished.
  *
  * The Window copies this record. Its context, user_agent and optional storage
@@ -454,6 +454,8 @@ struct bind_authenticator_calls {
 #define BIND_FOCUS_HIDDEN	3
 #define BIND_FOCUS_DIALOG	4
 #define BIND_FOCUS_POPOVER	5
+/* Or-ed into a focus()'s how: the scroll stays (preventScroll); otherwise the element is brought into view. */
+#define BIND_FOCUS_KEEP_SCROLL	0x100
 
 struct bind_host {
 	void *context;
@@ -517,6 +519,9 @@ struct bind_host {
 	struct dom_node *(*element_at)(void *context, double x, double y);
 	/* The same for a frame's document: the top element of that window's own layout (NULL when it has none). */
 	struct dom_node *(*child_element_at)(void *context, struct bind_window *window, double x, double y);
+	/* The same for a frame's document: its laid out width and height, and a scroll its scripts ask for (kept inside the document, in its scroll_x and scroll_y). */
+	void (*child_document_size)(void *context, struct bind_window *window, double *width, double *height);
+	void (*child_scroll_to)(void *context, struct bind_window *window, double x, double y);
 	/*
 	 * An element's capture of a pointer (BIND_CAPTURE_*): set it, release it, or tell whether it holds it (*answer).  ENOENT
 	 * says the pointer is not active, EINVAL that the element is not in a document (may be NULL: no pointer is active).
@@ -678,13 +683,19 @@ void bind_window_set_time(struct bind_window *window, double now);
 /* Moves the window's time and its frames' (the nested ones too) forward without running a timer or a script. */
 void bind_window_advance_time(struct bind_window *window, double now);
 void bind_window_set_viewport(struct bind_window *window, int width, int height);
+/* Scrolls so that an element is in view as focus() does (its scroll containers, document and frames, centered where it is out of view, to the nearer edge where it is partly in it). */
+void bind_scroll_focus_into_view(struct bind_window *window, struct dom_element *element);
 void bind_window_set_color_scheme(struct bind_window *window, int dark);
 void bind_window_set_ready_state(struct bind_window *window, const char *state);
 int bind_window_update_ready_state(struct bind_window *window, const char *state);
 void bind_window_set_load_ended(struct bind_window *window);
+/* Scrolls to the fragment of the document's URL after its parse (environment.c). */
+int bind_scroll_to_url_fragment(struct bind_window *window, int *present);
 void bind_window_set_unloading(struct bind_window *window);
 /* Sets the visibility state of the window's document ("hidden" or "visible"), firing visibilitychange at it when it changes. */
 int bind_window_set_hidden(struct bind_window *window, int hidden);
+/* Unloads the documents of the frames below the window's document (each before its own frames'), then retires them. */
+int bind_window_unload_frames(struct bind_window *window);
 void bind_window_set_current_script(struct bind_window *window, struct dom_node *script);
 /*
  * Tells a media element's script side what the host saw (BIND_MEDIA_NOTIFY_*
@@ -740,6 +751,7 @@ int bind_fire_page_transition(struct bind_window *window, const char *type, int 
 int bind_fire_mouse_event(struct bind_window *window, struct dom_node *target, const char *type, const struct bind_mouse *mouse, int *canceled);
 int bind_fire_mouse_event_ex(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, struct dom_node *related, int *canceled);
 int bind_click_follow(struct bind_window *window, struct dom_element *element, int user);
+int bind_submit_form(struct bind_window *window, struct dom_element *form, struct dom_element *submitter, int *canceled);
 int bind_element_disabled(struct dom_element *element);
 
 /* The events of the keyboard, the wheel and the focus (input.c). */

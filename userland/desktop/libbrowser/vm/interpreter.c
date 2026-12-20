@@ -113,7 +113,9 @@ static int interpreter_args_rest(struct vm_realm *realm, vm_value arguments, uin
 static struct vm_function *interpreter_function(const struct vm_realm *realm, uint32_t base);
 static void interpreter_note_stack(const struct interpreter *run);
 static int interpreter_is_strict(const struct interpreter *run);
+static int interpreter_direct_eval(struct interpreter *run, const uint32_t *words, vm_value *registers, struct vm_function *function, vm_value *result);
 static int interpreter_find_scope(struct vm_realm *realm, vm_value scope, vm_value key, vm_value *found);
+static int interpreter_has_binding(struct vm_realm *realm, struct vm_object *object, vm_value key, int *has);
 static double interpreter_f64(vm_value bits);
 static vm_value interpreter_bits(double number);
 
@@ -1167,9 +1169,45 @@ interpreter_property(
 }
 
 /*
- * Finds the first of a function's scope objects that has a name and does
- * not hide it with Symbol.unscopables (an object environment of a with,
- * as an event handler's element, form and document are); false when none.
+ * Tells whether an object environment binds a name (HasBinding of a with
+ * statement's object, or of a scope object): the object has the property
+ * and its Symbol.unscopables does not hide it.
+ */
+static int
+interpreter_has_binding(
+	struct vm_realm *realm,
+	struct vm_object *object,
+	vm_value key,
+	int *has)
+{
+	vm_value unscopables;
+	vm_value blocked;
+	int status;
+
+	/* The property, own or inherited. */
+	status = vm_has_property(realm, object, key, has);
+	if (status != 0 || !*has)
+		return status;
+
+	/* An object of unscopables whose property for the name is true hides it. */
+	status = vm_get(realm, vm_value_cell(object), vm_symbol_key(realm, VM_SYMBOL_UNSCOPABLES), &unscopables);
+	if (status != 0)
+		return status;
+	if (!vm_value_is_object(unscopables))
+		return 0;
+	status = vm_get(realm, unscopables, key, &blocked);
+	if (status != 0)
+		return status;
+	if (vm_to_boolean(blocked))
+		*has = 0;
+
+	/* Succeeded: whether it binds the name. */
+	return 0;
+}
+
+/*
+ * Finds the first of a function's scope objects that binds a name (an
+ * event handler's element, form and document); false when none.
  */
 static int
 interpreter_find_scope(
@@ -1180,8 +1218,6 @@ interpreter_find_scope(
 {
 	struct vm_object *objects;
 	struct vm_object *object;
-	vm_value unscopables;
-	vm_value blocked;
 	uint32_t index;
 	int has;
 	int status;
@@ -1194,25 +1230,64 @@ interpreter_find_scope(
 		if (!vm_value_is_object(objects->elements[index]))
 			continue;
 		object = (struct vm_object *)vm_value_as_cell(objects->elements[index]);
-		status = vm_has_property(realm, object, key, &has);
+		status = interpreter_has_binding(realm, object, key, &has);
 		if (status != 0)
 			return status;
 		if (!has)
 			continue;
-		status = vm_get(realm, vm_value_cell(object), vm_symbol_key(realm, VM_SYMBOL_UNSCOPABLES), &unscopables);
-		if (status != 0)
-			return status;
-		if (vm_value_is_object(unscopables)) {
-			status = vm_get(realm, unscopables, key, &blocked);
-			if (status != 0)
-				return status;
-			if (vm_to_boolean(blocked))
-				continue;
-		}
 		*found = vm_value_cell(object);
 		return 0;
 	}
 	return 0;
+}
+
+/*
+ * Runs a direct eval: a source that is not a string is the value itself;
+ * a string is compiled in the scopes the record describes and run with
+ * the environment of the call and the caller's this (the running frame's,
+ * as sloppy code sees it, or for an arrow function the register's).
+ */
+static int
+interpreter_direct_eval(
+	struct interpreter *run,
+	const uint32_t *words,
+	vm_value *registers,
+	struct vm_function *function,
+	vm_value *result)
+{
+	struct vm_realm *realm;
+	const struct vm_string *record;
+	vm_value source;
+	vm_value this_value;
+	int status;
+
+	/* Anything but a string is its own value. */
+	realm = run->realm;
+	source = registers[words[2]];
+	*result = source;
+	if (!vm_value_is_string(source))
+		return 0;
+	if (realm->direct_eval == NULL)
+		return EINVAL;
+
+	/* The this the code sees: an arrow function's from its register, any other's the frame's (still empty before a derived constructor's super call). */
+	record = (const struct vm_string *)vm_value_as_cell(run->code->constants[words[5]]);
+	if ((vm_string_at(record, 0) & VM_EVAL_RECORD_ARROW) != 0U) {
+		this_value = registers[words[3]];
+	} else {
+		this_value = realm->stack[run->base + FRAME_THIS];
+		if (!interpreter_is_strict(run) && (this_value == VM_VALUE_UNDEFINED || this_value == VM_VALUE_NULL)) {
+			this_value = vm_value_cell(realm->global);
+		} else if (!interpreter_is_strict(run) && this_value != VM_VALUE_EMPTY) {
+			status = vm_to_object(realm, this_value, &this_value);
+			if (status != 0)
+				return status;
+		}
+	}
+
+	/* The compiler runs it. */
+	status = realm->direct_eval(realm, source, run->code->constants[words[5]], registers[words[4]], this_value, function, result);
+	return status;
 }
 
 /* Runs one instruction on the scope: globals, environments, closures, this and the callee. */
@@ -1228,11 +1303,13 @@ interpreter_scope(
 	struct vm_env *env;
 	struct vm_env *parent;
 	struct vm_import_binding *import;
+	struct vm_object *made;
 	struct vm_cell *cell;
 	vm_value *frame;
 	vm_value *place;
 	vm_value value;
 	int is_cell;
+	int has;
 	int strict;
 	int status;
 
@@ -1260,6 +1337,43 @@ interpreter_scope(
 		break;
 	case VM_OP_FIND_SCOPE:
 		status = interpreter_find_scope(realm, function->scope, run->code->constants[words[2]], &value);
+		break;
+	case VM_OP_TO_OBJECT:
+		status = vm_to_object(realm, registers[words[2]], &value);
+		break;
+	case VM_OP_HAS_BINDING:
+		/* The object register holds what TO_OBJECT made; anything else is a compiler fault, not a crash. */
+		if (!vm_value_is_object(registers[words[2]])) {
+			status = vm_throw_type_error(realm, "with statement object is not an object");
+			return status;
+		}
+		status = interpreter_has_binding(realm, (struct vm_object *)vm_value_as_cell(registers[words[2]]), run->code->constants[words[3]], &has);
+		value = has ? VM_VALUE_TRUE : VM_VALUE_FALSE;
+		break;
+	case VM_OP_EVAL_VARS:
+		/* The function's eval var object, made (without a prototype) the first time eval code declares a var. */
+		status = interpreter_env(registers[words[2]], words[3], words[4], &place);
+		if (status != 0)
+			return status;
+		value = *place;
+		if (!vm_value_is_object(value)) {
+			made = vm_object_create(realm->heap, NULL);
+			if (made == NULL)
+				return ENOMEM;
+			value = vm_value_cell(made);
+			*place = value;
+		}
+		break;
+	case VM_OP_IS_EVAL:
+		/* The realm's own eval (another realm's is called as any function). */
+		value = VM_VALUE_FALSE;
+		if (realm->intrinsics[VM_INTRINSIC_EVAL] != NULL &&
+		    registers[words[2]] == vm_value_cell(realm->intrinsics[VM_INTRINSIC_EVAL]))
+			value = VM_VALUE_TRUE;
+		status = 0;
+		break;
+	case VM_OP_DIRECT_EVAL:
+		status = interpreter_direct_eval(run, words, registers, function, &value);
 		break;
 	case VM_OP_CHECK_INIT:
 		/* A let or const binding read or written before its declaration ran. */

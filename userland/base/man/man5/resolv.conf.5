@@ -30,7 +30,7 @@ and is not found in
 (see
 .BR hosts (5)).
 .SS Syntax
-Each line that matters has the form
+The line that names a server has the form
 .PP
 .RS
 .EX
@@ -53,18 +53,72 @@ as a number or a name, such as
 the line is not used when the interface does not exist.
 A line whose address is neither is not used.
 .PP
-Spaces and tabs before a line are skipped.
-A line that begins with
-.B #
-and an empty line are skipped.
-Every other line, whatever keyword it begins with, is ignored; the file
-may hold a
-.B search
-line, but the resolver does not use it.
+Two more keywords are read.
 .PP
-A line is read with a buffer of 128 bytes.
+.RS
+.EX
+domain name
+search name ...
+.EE
+.RE
+.PP
+Both set the search list that completes a name with too few dots (see
+.BR getaddrinfo (3)).
+.B domain
+takes one name;
+.B search
+takes up to six, in the order they are tried.
+Whichever of the two comes last in the file is the one used.
+A final dot of a name is dropped; a name that is empty, longer than 253
+characters, begins with a dot or holds two dots in a row is skipped, and so
+is any name past the sixth.
+.PP
+The line
+.PP
+.RS
+.EX
+options option ...
+.EE
+.RE
+.PP
+sets the options named on it, and the options of every
+.B options
+line add up.
+Four are read:
+.TP
+.BI ndots: n
+A name with at least
+.I n
+dots is asked for as it stands before the search list is tried; one with
+fewer is asked for last.
+The default is 1, the most 15.
+.TP
+.BI timeout: n
+The seconds each try over UDP waits for an answer.
+The default is 2, the least 1 and the most 30.
+.TP
+.BI attempts: n
+How many times a question is sent to one server.
+The default is 2, the least 1 and the most 5.
+.TP
+.B rotate
+The first server asked changes from one lookup to the next, in turn.
+.PP
+Any other option, a number with a character after its digits, and every
+other keyword, such as
+.BR sortlist ,
+is ignored.
+.PP
+Spaces and tabs before a line are skipped.
+A
+.B #
+starts a comment wherever it is on the line.
+An empty line and a line that begins with
+.B ;
+are skipped.
+A line of more than 1023 bytes is ignored as a whole.
 At most three servers are taken, the first three in the file, and they are
-asked in that order.
+asked in that order; the lines after the third server are still read.
 .PP
 When the file does not exist, or holds no usable server, a lookup fails with
 .BR EAI_AGAIN .

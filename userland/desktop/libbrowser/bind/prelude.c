@@ -55,6 +55,7 @@ static int prelude_frame_element(struct vm_realm *realm, vm_value this_value, co
 static int prelude_scroll_fragment(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fire(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_follower(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_submitter(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_node_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_focus(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_focused(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -737,6 +738,32 @@ prelude_set_follower(
 	/* Succeeded: the window keeps it (its trace marks it). */
 	window = bind_window_of(realm);
 	window->follow_hyperlink = vm_value_as_cell(follower);
+	return 0;
+}
+
+/* setFormSubmitter(function): the function bind_submit_form calls with a form and its submitter after the submit event. */
+static int
+prelude_set_submitter(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value submitter;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only a function can submit forms. */
+	*result = VM_VALUE_UNDEFINED;
+	submitter = js_argument(args, count, 0);
+	if (!vm_value_is_callable(submitter))
+		return vm_throw_type_error(realm, "setFormSubmitter: parameter 1 is not a function.");
+
+	/* Succeeded: the window keeps it (its trace marks it). */
+	window = bind_window_of(realm);
+	window->submit_form = vm_value_as_cell(submitter);
 	return 0;
 }
 
@@ -1630,8 +1657,7 @@ prelude_node_rect(
 	/* The page's place less the scroll. */
 	scroll_x = 0.0;
 	scroll_y = 0.0;
-	if (window->host.scroll != NULL)
-		window->host.scroll(window->host.context, &scroll_x, &scroll_y);
+	bind_window_scroll(window, &scroll_x, &scroll_y);
 	part[0] = box.x - scroll_x;
 	part[1] = box.y - scroll_y;
 	part[2] = box.width;
@@ -1919,7 +1945,7 @@ prelude_send(
 	if (status == 0)
 		status = prelude_choice_argument(realm, args, count, 6, prelude_mode_names, 4, &mode);
 	pending = NULL;
-	if (status == 0 && (!has_href || window->host.request == NULL || window->detached))
+	if (status == 0 && !has_href)
 		status = EINVAL;
 	if (status == 0) {
 		pending = calloc(1, sizeof(*pending));
@@ -1949,7 +1975,9 @@ prelude_send(
 		request.credentials = credentials;
 		request.mode = mode;
 		handle = NULL;
-		status = window->host.request(window->host.context, &request, prelude_request_done, pending, &handle);
+		status = ENOSYS;
+		if (window->host.request != NULL && !window->detached)
+			status = window->host.request(window->host.context, &request, prelude_request_done, pending, &handle);
 		if (getenv("BROWSER_NET_DUMP") != NULL)
 			fprintf(stderr, "request %lu: %s %.200s (body %lu) credentials=%d mode=%d -> start %d\n", id, request.method, request.href,
 			    (unsigned long)body.length, request.credentials, request.mode, status);
@@ -2324,6 +2352,71 @@ bind_follow_hyperlink(
 	return 0;
 }
 
+/*
+ * Submits a form the user activated in a window: fires submit at it (a
+ * SubmitEvent with the submitter, NULL for none) and, unless a listener
+ * cancels it, hands the form to the prelude, which navigates the window
+ * its target names.  *canceled says the submission was canceled.
+ */
+int
+bind_submit_form(
+	struct bind_window *window,
+	struct dom_element *form,
+	struct dom_element *submitter,
+	int *canceled)
+{
+	struct vm_cell *roots[2];
+	struct vm_realm *realm;
+	vm_value arguments[2];
+	vm_value returned;
+	int status;
+
+	/* The window of the form's document, whose prelude submits it. */
+	*canceled = 1;
+	if (form->node.document->view != NULL)
+		window = form->node.document->view;
+	realm = window->realm;
+
+	/* The form and the submitter stay alive through the listeners and the wrapping (no stack is scanned). */
+	roots[0] = &form->node.cell;
+	roots[1] = NULL;
+	if (submitter != NULL)
+		roots[1] = &submitter->node.cell;
+	status = vm_heap_add_root(realm->heap, &roots[0]);
+	if (status != 0)
+		return status;
+	status = vm_heap_add_root(realm->heap, &roots[1]);
+	if (status != 0) {
+		vm_heap_remove_root(realm->heap, &roots[0]);
+		return status;
+	}
+
+	/* The submit event, which a listener may cancel. */
+	status = bind_submit_event(window, form, submitter, canceled);
+
+	/* The prelude's function, with the form's and the submitter's objects, unless canceled or not set yet. */
+	if (status == 0 && !*canceled && window->submit_form != NULL) {
+		arguments[1] = VM_VALUE_NULL;
+		status = bind_wrap(window, &form->node, &arguments[0]);
+		if (status == 0 && submitter != NULL)
+			status = bind_wrap(window, &submitter->node, &arguments[1]);
+		if (status == 0)
+			status = vm_call(realm, vm_value_cell(window->submit_form), VM_VALUE_UNDEFINED, arguments, 2, &returned);
+
+		/* A script's exception is the console's, not an error of the page. */
+		if (status == VM_THROWN) {
+			bind_report_exception(window, realm->exception);
+			realm->exception = VM_VALUE_UNDEFINED;
+			status = 0;
+		}
+	}
+
+	/* The roots, released whatever happened. */
+	vm_heap_remove_root(realm->heap, &roots[1]);
+	vm_heap_remove_root(realm->heap, &roots[0]);
+	return status;
+}
+
 /* Cancels the window's pending script requests with its host and forgets them (their callbacks are not called). */
 void
 bind_requests_cancel(
@@ -2476,6 +2569,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setHyperlinkFollower", 1, prelude_set_follower, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setHyperlinkFollower", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setFormSubmitter", 1, prelude_set_submitter, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "setFormSubmitter", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "nodeRect", 1, prelude_node_rect, NULL, &function);
 	if (status == 0)
