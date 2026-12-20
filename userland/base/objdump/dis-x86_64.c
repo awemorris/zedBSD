@@ -986,8 +986,9 @@ x64_resolve_x87(
  *
  * Returns 0, or -1 when an operand cannot be.
  *
- * Values referenced: [SDM2] Section 2.5 (Control Registers: CR0, CR2, CR3, CR4
- * and CR8 in 64-bit mode) and Section 17.2 (Debug Registers: DR0 to DR7).
+ * Values referenced: [SDM3] Vol. 3A Section 2.5 (Control Registers: CR0, CR2,
+ * CR3, CR4 and CR8 in 64-bit mode) and Vol. 3B Section 20.2 (Debug Registers:
+ * DR0 to DR7).
  */
 static int
 x64_check_operands(

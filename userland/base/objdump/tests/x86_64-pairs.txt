@@ -735,6 +735,7 @@ DD 5C 24 08	fstpl 0x8(%rsp)	FSTP m64fp = DD /3: ModRM 01 011 100 = 5C, SIB 24, d
 48 D9 00	-	REX.W on an x87 instruction changes nothing
 66 D9 00	-	an operand-size prefix on an x87 instruction changes nothing
 # --- x87 on registers: the ModRM byte (mod 11) chooses (Tables A-7 to A-10) ---
+# In the AT&T spelling the names of fsub, fsubr, fdiv and fdivr (and the p forms) with a register destination (DC and DE) are swapped against the manual (existing behaviour of the assembler of the system and of GNU and LLVM).
 9B	fwait	FWAIT = 9B
 D8 C1	fadd %st(1), %st	FADD ST(0),ST(i) = D8 C0+i: C1 is i=1
 D8 CA	fmul %st(2), %st	FMUL ST(0),ST(i) = D8 C8+i: CA is i=2
@@ -794,10 +795,10 @@ DB E9	fucomi %st(1), %st	FUCOMI ST,ST(i) = DB E8+i
 DB F2	fcomi %st(2), %st	FCOMI ST,ST(i) = DB F0+i
 DC C1	fadd %st, %st(1)	FADD ST(i),ST(0) = DC C0+i
 DC CA	fmul %st, %st(2)	FMUL ST(i),ST(0) = DC C8+i
-DC E3	fsubr %st, %st(3)	FSUBR ST(i),ST(0) = DC E0+i (the manual swaps the names against D8)
-DC EC	fsub %st, %st(4)	FSUB ST(i),ST(0) = DC E8+i
-DC F5	fdivr %st, %st(5)	FDIVR ST(i),ST(0) = DC F0+i
-DC FE	fdiv %st, %st(6)	FDIV ST(i),ST(0) = DC F8+i
+DC E3	fsub %st, %st(3)	DC E0+i is FSUBR ST(i),ST(0) in the manual and fsub in the AT&T spelling (the names are swapped, as the assembler does); E3 is i=3
+DC EC	fsubr %st, %st(4)	DC E8+i is FSUB ST(i),ST(0) in the manual and fsubr in the AT&T spelling; EC is i=4
+DC F5	fdiv %st, %st(5)	DC F0+i is FDIVR ST(i),ST(0) in the manual and fdiv in the AT&T spelling; F5 is i=5
+DC FE	fdivr %st, %st(6)	DC F8+i is FDIV ST(i),ST(0) in the manual and fdivr in the AT&T spelling; FE is i=6
 DC D1	-	DC D0+i is not an instruction (FCOM2 is reserved)
 DD C3	ffree %st(3)	FFREE ST(i) = DD C0+i
 DD D2	fst %st(2)	FST ST(i) = DD D0+i
@@ -808,10 +809,10 @@ DE C1	faddp %st, %st(1)	FADDP ST(i),ST(0) = DE C0+i
 DE C9	fmulp %st, %st(1)	FMULP ST(i),ST(0) = DE C8+i
 DE D9	fcompp	FCOMPP = DE D9
 DE D1	-	DE D1 is not an instruction
-DE E1	fsubrp %st, %st(1)	FSUBRP ST(i),ST(0) = DE E0+i
-DE E9	fsubp %st, %st(1)	FSUBP ST(i),ST(0) = DE E8+i
-DE F1	fdivrp %st, %st(1)	FDIVRP ST(i),ST(0) = DE F0+i
-DE F9	fdivp %st, %st(1)	FDIVP ST(i),ST(0) = DE F8+i
+DE E1	fsubp %st, %st(1)	DE E0+i is FSUBRP ST(i),ST(0) in the manual and fsubp in the AT&T spelling; E1 is i=1
+DE E9	fsubrp %st, %st(1)	DE E8+i is FSUBP ST(i),ST(0) in the manual and fsubrp in the AT&T spelling; E9 is i=1
+DE F1	fdivp %st, %st(1)	DE F0+i is FDIVRP ST(i),ST(0) in the manual and fdivp in the AT&T spelling; F1 is i=1
+DE F9	fdivrp %st, %st(1)	DE F8+i is FDIVP ST(i),ST(0) in the manual and fdivrp in the AT&T spelling; F9 is i=1
 DF E0	fnstsw %ax	FNSTSW AX = DF E0
 DF E9	fucomip %st(1), %st	FUCOMIP ST,ST(i) = DF E8+i
 DF F1	fcomip %st(1), %st	FCOMIP ST,ST(i) = DF F0+i

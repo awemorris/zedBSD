@@ -938,7 +938,11 @@ const size_t dis_x86_64_exact_count = sizeof(dis_x86_64_exact) / sizeof(dis_x86_
 
 /*
  * The x87 instructions with a register operand, by the opcode D8 to DF and the range of the ModRM byte.
- * The operands are in the order of the manual (destination first).
+ * The operands are in the order of the manual (destination first).  In the AT&T
+ * spelling the names of the subtractions and divisions with the register as
+ * the destination (DC and DE, fsub fsubr fdiv fdivr and the p forms) are the
+ * other way round from the manual: DC E0+i is fsub where the manual says FSUBR
+ * (the spelling the assembler of the system and the GNU and LLVM tools use).
  *
  * Values referenced: [SDM2] Appendix A, Tables A-7 to A-10 (Escape Opcode Instruction Tables, ModR/M
  * byte values C0H to FFH) and the instruction pages of Chapter 3 for the order of the operands.
@@ -1003,13 +1007,13 @@ const struct dis_x86_64_modrm_row dis_x86_64_x87_register[] = {
 	{ 0xDB, 0xE8, 0xEF, "fucomi", { DIS_X64_OP_ST0, DIS_X64_OP_STi } },
 	{ 0xDB, 0xF0, 0xF7, "fcomi", { DIS_X64_OP_ST0, DIS_X64_OP_STi } },
 
-	/* DC: arithmetic with a register, the result in the register; the manual lists the reversed subtractions and divisions at the other places than D8 does. */
+	/* DC: arithmetic with a register, the result in the register; the AT&T names of the subtractions and divisions are swapped against the manual. */
 	{ 0xDC, 0xC0, 0xC7, "fadd", { DIS_X64_OP_STi, DIS_X64_OP_ST0 } },
 	{ 0xDC, 0xC8, 0xCF, "fmul", { DIS_X64_OP_STi, DIS_X64_OP_ST0 } },
-	{ 0xDC, 0xE0, 0xE7, "fsubr", { DIS_X64_OP_STi, DIS_X64_OP_ST0 } },
-	{ 0xDC, 0xE8, 0xEF, "fsub", { DIS_X64_OP_STi, DIS_X64_OP_ST0 } },
-	{ 0xDC, 0xF0, 0xF7, "fdivr", { DIS_X64_OP_STi, DIS_X64_OP_ST0 } },
-	{ 0xDC, 0xF8, 0xFF, "fdiv", { DIS_X64_OP_STi, DIS_X64_OP_ST0 } },
+	{ 0xDC, 0xE0, 0xE7, "fsub", { DIS_X64_OP_STi, DIS_X64_OP_ST0 } },
+	{ 0xDC, 0xE8, 0xEF, "fsubr", { DIS_X64_OP_STi, DIS_X64_OP_ST0 } },
+	{ 0xDC, 0xF0, 0xF7, "fdiv", { DIS_X64_OP_STi, DIS_X64_OP_ST0 } },
+	{ 0xDC, 0xF8, 0xFF, "fdivr", { DIS_X64_OP_STi, DIS_X64_OP_ST0 } },
 
 	/* DD: free, store and unordered compare of a register. */
 	{ 0xDD, 0xC0, 0xC7, "ffree", { DIS_X64_OP_STi, DIS_X64_OP_NONE } },
@@ -1018,14 +1022,14 @@ const struct dis_x86_64_modrm_row dis_x86_64_x87_register[] = {
 	{ 0xDD, 0xE0, 0xE7, "fucom", { DIS_X64_OP_STi, DIS_X64_OP_NONE } },
 	{ 0xDD, 0xE8, 0xEF, "fucomp", { DIS_X64_OP_STi, DIS_X64_OP_NONE } },
 
-	/* DE: arithmetic with a register and a pop, and the compare of two pops. */
+	/* DE: arithmetic with a register and a pop (the AT&T names swapped as in DC), and the compare of two pops. */
 	{ 0xDE, 0xC0, 0xC7, "faddp", { DIS_X64_OP_STi, DIS_X64_OP_ST0 } },
 	{ 0xDE, 0xC8, 0xCF, "fmulp", { DIS_X64_OP_STi, DIS_X64_OP_ST0 } },
 	{ 0xDE, 0xD9, 0xD9, "fcompp", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
-	{ 0xDE, 0xE0, 0xE7, "fsubrp", { DIS_X64_OP_STi, DIS_X64_OP_ST0 } },
-	{ 0xDE, 0xE8, 0xEF, "fsubp", { DIS_X64_OP_STi, DIS_X64_OP_ST0 } },
-	{ 0xDE, 0xF0, 0xF7, "fdivrp", { DIS_X64_OP_STi, DIS_X64_OP_ST0 } },
-	{ 0xDE, 0xF8, 0xFF, "fdivp", { DIS_X64_OP_STi, DIS_X64_OP_ST0 } },
+	{ 0xDE, 0xE0, 0xE7, "fsubp", { DIS_X64_OP_STi, DIS_X64_OP_ST0 } },
+	{ 0xDE, 0xE8, 0xEF, "fsubrp", { DIS_X64_OP_STi, DIS_X64_OP_ST0 } },
+	{ 0xDE, 0xF0, 0xF7, "fdivp", { DIS_X64_OP_STi, DIS_X64_OP_ST0 } },
+	{ 0xDE, 0xF8, 0xFF, "fdivrp", { DIS_X64_OP_STi, DIS_X64_OP_ST0 } },
 
 	/* DF: the status word to ax, and the compares that set the flags with a pop. */
 	{ 0xDF, 0xE0, 0xE0, "fnstsw", { DIS_X64_OP_AX, DIS_X64_OP_NONE } },
