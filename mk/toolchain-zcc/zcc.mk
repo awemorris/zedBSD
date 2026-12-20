@@ -1,45 +1,81 @@
-TARGET_ZCC_BIN := $(abspath build/zcc/bin)
-ZEDBSD_TARGET_ZCC_BIN := $(TARGET_ZCC_BIN)
+# zedBSD
+# Copyright (C) 2026 Awe Morris
+#
+# SPDX-License-Identifier: Zlib
 
-# Target Triple
-ifeq ($(ARCHITECTURE),x86_64)
-TARGET_TRIPLE  := x86_64-unknown-zedbsd
-else ifeq ($(ARCHITECTURE),i386)
-TARGET_TRIPLE  := i386-unknown-zedbsd
-else ifeq ($(ARCHITECTURE),arm64)
-TARGET_TRIPLE  := aarch64-unknown-zedbsd
-else ifeq ($(ARCHITECTURE),armv7)
-TARGET_TRIPLE  := armv7-unknown-zedbsd
-else ifeq ($(ARCHITECTURE),riscv64)
-TARGET_TRIPLE  := riscv64-unknown-zedbsd
-else ifeq ($(ARCHITECTURE),riscv32)
-TARGET_TRIPLE  := riscv32-unknown-zedbsd
-else ifeq ($(ARCHITECTURE),mips64)
-TARGET_TRIPLE  := mips64-unknown-zedbsd
-else ifeq ($(ARCHITECTURE),mips32)
-TARGET_TRIPLE  := mips-unknown-zedbsd
-else ifeq ($(ARCHITECTURE),ppc32)
-TARGET_TRIPLE  := powerpc-unknown-zedbsd
-else ifeq ($(ARCHITECTURE),ppc64)
-TARGET_TRIPLE  := powerpc64-unknown-zedbsd
+#
+# zcc toolchain
+#
+# zedBSD's own C compiler and binary tools (userland/base/cc, ar, nm and
+# strip), built as host programs with the host compiler and installed under
+# build/zcc/bin.  They are cross tools: they run on the build host and make
+# code for the target.  The userland uses them instead of LLVM when
+# USERLAND_TOOLCHAIN is zcc.
+#
+
+ZCC_MK_DIR := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))
+REPO_ROOT ?= $(abspath $(ZCC_MK_DIR)/../..)
+
+ZCC_DIR := $(REPO_ROOT)/build/zcc
+ZCC_BIN := $(ZCC_DIR)/bin
+ZEDBSD_TARGET_ZCC_BIN := $(ZCC_BIN)
+HOST_CC ?= cc
+
+ZCC_CC    := $(ZCC_BIN)/cc
+ZCC_CPP   := $(ZCC_BIN)/cpp
+ZCC_AS    := $(ZCC_BIN)/as
+ZCC_LD    := $(ZCC_BIN)/ld
+ZCC_AR    := $(ZCC_BIN)/ar
+ZCC_NM    := $(ZCC_BIN)/nm
+ZCC_STRIP := $(ZCC_BIN)/strip
+
+# cc, cpp, as and ld come from one script that builds the compiler's
+# sources in strict C89 and links the four programs.
+ZCC_CC_SOURCES := $(wildcard $(REPO_ROOT)/userland/base/cc/*/*.c $(REPO_ROOT)/userland/base/cc/*/*.h)
+
+$(ZCC_DIR)/.cc-stamp: $(ZCC_CC_SOURCES) $(REPO_ROOT)/userland/base/cc/tests/manifest.txt $(REPO_ROOT)/userland/base/cc/tests/build-host-tools.sh
+	@mkdir -p $(ZCC_BIN) $(ZCC_DIR)/cc-build
+	sh $(REPO_ROOT)/userland/base/cc/tests/build-host-tools.sh $(ZCC_DIR)/cc-build > $(ZCC_DIR)/cc-build.log 2>&1 || { cat $(ZCC_DIR)/cc-build.log; exit 1; }
+	@tail -n 1 $(ZCC_DIR)/cc-build.log | grep -q '^build-host-tools: PASS' || { cat $(ZCC_DIR)/cc-build.log; exit 1; }
+	for t in cc cpp as ld; do cp $(ZCC_DIR)/cc-build/$$t $(ZCC_BIN)/$$t.tmp && mv -f $(ZCC_BIN)/$$t.tmp $(ZCC_BIN)/$$t || exit 1; done
+	@touch $@
+
+# ar, nm and strip are the userland's own programs, built for the host.
+ZCC_HOST_TOOLS := ar nm strip
+
+ZCC_HOST_SRCS_ar := userland/base/ar/main.c userland/base/common/archive.c userland/base/common/archive_index.c userland/base/common/elf_symbols.c
+ZCC_HOST_SRCS_nm := userland/base/nm/main.c userland/base/common/archive.c userland/base/common/elf_symbols.c
+ZCC_HOST_SRCS_strip := userland/base/strip/main.c userland/base/common/archive.c userland/base/common/archive_index.c userland/base/common/elf_strip.c userland/base/common/elf_symbols.c
+
+ZCC_HOST_CFLAGS := -std=c11 -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -O1 -Wall -Wextra -Werror -I$(REPO_ROOT)
+
+define ZCC_HOST_TOOL_RULE
+$$(ZCC_BIN)/$(1): $$(addprefix $$(REPO_ROOT)/,$$(ZCC_HOST_SRCS_$(1))) $$(wildcard $$(REPO_ROOT)/userland/base/common/*.h)
+	@mkdir -p $$(ZCC_BIN)
+	$$(HOST_CC) $$(ZCC_HOST_CFLAGS) -o $$@.tmp $$(addprefix $$(REPO_ROOT)/,$$(ZCC_HOST_SRCS_$(1)))
+	@mv -f $$@.tmp $$@
+endef
+
+$(foreach t,$(ZCC_HOST_TOOLS),$(eval $(call ZCC_HOST_TOOL_RULE,$(t))))
+
+.PHONY: toolchain-zcc
+toolchain-zcc: $(ZCC_DIR)/.cc-stamp $(addprefix $(ZCC_BIN)/,$(ZCC_HOST_TOOLS))
+
+# The userland's commands, chosen by USERLAND_TOOLCHAIN.  Only these
+# variables change; the commands that build the sysroot and the kernel
+# stay LLVM's.
+USERLAND_AR_ARG :=
+ifeq ($(USERLAND_TOOLCHAIN),zcc)
+USERLAND_CC      := $(ZCC_CC)
+USERLAND_AS      := $(ZCC_CC)
+USERLAND_LD      := $(ZCC_LD)
+USERLAND_AR      := $(ZCC_AR)
+USERLAND_NM      := $(ZCC_NM)
+USERLAND_STRIP   := $(ZCC_STRIP)
+USERLAND_AR_ARG  := AR="$(ZCC_AR)"
+# Not written yet: the LLVM ones stand in until zcc has its own.
+USERLAND_RANLIB  := $(REPO_ROOT)/build/llvm/bin/llvm-ranlib
+USERLAND_OBJCOPY := $(REPO_ROOT)/build/llvm/bin/llvm-objcopy
+USERLAND_OBJDUMP := $(REPO_ROOT)/build/llvm/bin/llvm-objdump
+USERLAND_READELF := $(REPO_ROOT)/build/llvm/bin/llvm-readelf
 endif
-
-TARGET_SYSROOT := $(abspath $(or $(BUILD),build/$(PLATFORM))/sysroot)
-
-# Toolchain Commands
-CC      := $(TARGET_ZCC_BIN)/cc
-AS      := $(CC)
-LD      := $(TARGET_LLVM_BIN)/ld
-AR      := $(TARGET_LLVM_BIN)/ar
-RANLIB  := $(TARGET_LLVM_BIN)/ranlib
-NM      := $(TARGET_LLVM_BIN)/nm
-OBJCOPY := $(TARGET_LLVM_BIN)/objcopy
-OBJDUMP := $(TARGET_LLVM_BIN)/objdump
-READELF := $(TARGET_LLVM_BIN)/readelf
-STRIP   := $(TARGET_LLVM_BIN)/strip
-CFLAGS  := --target=$(TARGET_TRIPLE) --sysroot=$(TARGET_SYSROOT)
-
-REPO_ROOT ?= $(abspath $(LLVM_DIR)/../..)
-include $(REPO_ROOT)/mk/build-jobs.mk
-
-toolchain-zcc:

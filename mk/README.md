@@ -77,13 +77,14 @@ command line (`PLATFORM=`, `CONFIG_X=y`, and so on) also reach the platform make
 | `help` | none | (printed by the top-level `Makefile`; lists only some targets: `world`, `toolchain`, `vmunix`, `userland` and `disk`) |
 | `toolchain` | none | `toolchain-platform` |
 | `toolchain-cached` | none | `toolchain-cached-platform` (fetch a prebuilt toolchain) |
+| `toolchain-zcc` | none | `toolchain-platform-zcc` (build zedBSD's own cc and binary tools for the host; x86_64 only) |
 | `firmware` | `toolchain` | `firmware-platform` |
 | `firmware-licenses`, `firmware-licenses-pending` | none | `firmware-licenses-platform`, `firmware-licenses-pending-platform` (the latter is defined only by `rpi4` and `rpi5`, each depending on its own board's `*-boot-firmware-license-pending` target) |
 | `bootloader` | `firmware` | `bootloader-platform` |
 | `libc` | `toolchain` | `libc-platform` |
 | `sysroot` | `libc` | `sysroot-platform` |
 | `vmunix` | `sysroot` | `vmunix-platform` |
-| `userland` | `sysroot` | `programs` (`mk/userland.mk`) |
+| `userland` | `sysroot` (and `toolchain-zcc` when `USERLAND_TOOLCHAIN=zcc`) | `programs` (`mk/userland.mk`) |
 | `rootfs` | `vmunix`, `userland` | `rootfs-platform` |
 | `disk` | `vmunix`, `rootfs`, `firmware`, `bootloader` | `image-platform` |
 
@@ -364,7 +365,24 @@ This builds a GNU toolchain from GNU release tarballs, for architectures that LL
 The make files that read `gcc.mk` are `mk/toolchain.mk` (which `platform-macppc32` and `platform-macppc64` read) and
 `mk/platform-mac68k/Makefile`.
 
-### 5.3 `mk/tools/`
+### 5.3 `mk/toolchain-zcc/`
+
+This builds zedBSD's own C compiler and binary tools as host programs (cross tools), with the host compiler, and
+installs them into `build/zcc/bin/`: `cc`, `cpp`, `as` and `ld` (from `userland/base/cc`, by its
+`tests/build-host-tools.sh`) and `ar`, `nm` and `strip` (from `userland/base/{ar,nm,strip}`).
+
+| File | Contents |
+|---|---|
+| `zcc.mk` | `toolchain-zcc` (build the tools above) and the switch of the userland's commands: with `USERLAND_TOOLCHAIN=zcc`, `USERLAND_CC`, `USERLAND_AS`, `USERLAND_LD`, `USERLAND_AR`, `USERLAND_NM` and `USERLAND_STRIP` name these tools (`ranlib`, `objcopy`, `objdump` and `readelf` are still LLVM's) |
+| `Makefile` | A stand-alone entry point (`make -C mk/toolchain-zcc`, which builds `toolchain-zcc`) |
+
+`USERLAND_TOOLCHAIN` (`llvm` by default, set in `config.mk`) chooses the commands that build the userland programs in
+`userland.mk`; only the programs change, and the libc, the sysroot and the kernel are still built with LLVM. With `zcc`
+the top-level `Makefile` builds into `build/<platform>-zcc` and `userland` depends on `toolchain-zcc`. Only
+`platform-x86_64` defines `toolchain-platform-zcc` for now. The make files that read `zcc.mk` are
+`mk/platform-x86_64/Makefile` and `mk/toolchain.mk`.
+
+### 5.4 `mk/tools/`
 
 Host-side scripts and C tools called from make. They are grouped below by purpose, with the main calling platforms in
 parentheses.

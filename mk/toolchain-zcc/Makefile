@@ -7,4 +7,6 @@
 
 ZEDBSD_REPO_ROOT := $(abspath ../..)
 
+include $(ZEDBSD_REPO_ROOT)/mk/toolchain-zcc/zcc.mk
+
 .DEFAULT_GOAL := toolchain-zcc
