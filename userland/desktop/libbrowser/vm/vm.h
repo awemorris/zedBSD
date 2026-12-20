@@ -998,6 +998,7 @@ void vm_complete_property_descriptor(struct vm_descriptor *descriptor);
 int vm_get_own_property(struct vm_realm *realm, struct vm_object *object, vm_value key, struct vm_descriptor *descriptor, int *found);
 int vm_get_own_descriptor(struct vm_object *object, vm_value key, struct vm_descriptor *descriptor);
 int vm_define_own_property(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *done);
+int vm_define_ordinary_property(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *done);
 int vm_same_value(vm_value left, vm_value right);
 int vm_for_in_start(struct vm_realm *realm, vm_value value, vm_value *iterator);
 int vm_for_in_next(struct vm_realm *realm, vm_value iterator, vm_value *key, int *done);

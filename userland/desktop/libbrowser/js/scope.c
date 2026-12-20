@@ -110,6 +110,7 @@ const uint16_t js_with_name[JS_WITH_NAME_LENGTH] = {
 /* The name of a derived class's default constructor's rest parameter (a constant for the life of the program). */
 static const uint16_t scope_args_name[4] = { 'a', 'r', 'g', 's' };
 static void scope_arguments_var(struct js_function_info *info);
+static void scope_mapped_arguments(struct js_function_info *info);
 
 /*
  * Runs the scope pass over a program: every function node, the program
@@ -363,12 +364,14 @@ scope_function(
 		scope_arguments_var(info);
 		scope_visit_parameters(compiler, info);
 		scope_visit(compiler, info->scope, node->second);
+		scope_mapped_arguments(info);
 	} else {
 		scope_declarations(compiler, info, node->second);
 		scope_declare_lexicals(compiler, info->scope, node->second);
 		scope_arguments_var(info);
 		scope_visit_parameters(compiler, info);
 		scope_visit_list(compiler, info->scope, node->second);
+		scope_mapped_arguments(info);
 	}
 
 	/* Succeeded: the function's information. */
@@ -1761,6 +1764,30 @@ scope_arguments_var(
 	/* The var is the arguments object's binding. */
 	binding->kind = JS_BINDING_ARGUMENTS;
 	info->arguments = binding;
+}
+
+/*
+ * Notes that a function's arguments object follows its parameters (sloppy
+ * code with only plain parameters that uses arguments): its parameters
+ * live in its environment, where the object finds them.
+ */
+static void
+scope_mapped_arguments(
+	struct js_function_info *info)
+{
+	struct js_binding *binding;
+
+	/* Strict code, other parameters, no arguments object or no parameter: nothing follows. */
+	if (info->strict || !info->simple_parameters || info->arguments == NULL || info->node->first == NULL)
+		return;
+
+	/* Each parameter in the environment. */
+	info->mapped_arguments = 1;
+	info->has_env = 1;
+	for (binding = info->scope->bindings; binding != NULL; binding = binding->next) {
+		if (binding->kind == JS_BINDING_PARAMETER)
+			binding->captured = 1;
+	}
 }
 
 /* Tells whether a function has an arguments object of its own (the program and arrow functions do not). */

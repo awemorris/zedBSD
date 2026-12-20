@@ -197,6 +197,8 @@ struct js_function_info {
 	int program;
 	int strict;
 	int has_env;
+	/* Its arguments object follows its parameters (sloppy code with plain parameters that uses it): they live in its environment. */
+	int mapped_arguments;
 };
 
 /*

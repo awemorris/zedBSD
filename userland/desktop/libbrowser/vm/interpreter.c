@@ -110,6 +110,37 @@ static int interpreter_class(struct interpreter *run, const uint32_t *words, vm_
 static int interpreter_super_construct(struct interpreter *run, const vm_value *args, unsigned count, vm_value *result);
 static int interpreter_super_construct_array(struct interpreter *run, vm_value array, vm_value *result);
 static int interpreter_args_rest(struct vm_realm *realm, vm_value arguments, uint32_t first, vm_value *result);
+static int interpreter_map_arguments(struct vm_realm *realm, vm_value arguments, vm_value env, vm_value slots, uint32_t count);
+static void interpreter_arguments_map_trace(struct vm_heap *heap, struct vm_cell *cell);
+static int interpreter_arguments_slot(struct vm_object *object, vm_value key, uint32_t *index, vm_value **place);
+static void interpreter_arguments_unmap(struct vm_object *object, uint32_t index);
+static int interpreter_arguments_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
+static int interpreter_arguments_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
+static int interpreter_arguments_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *handled, int *deleted);
+
+/*
+ * The map of an arguments object that follows its function's parameters
+ * (its internal value): the environment that holds them, how many indices
+ * it covers and how many still follow, then for each index its slot in the
+ * environment (ARGUMENTS_UNMAPPED once it no longer follows).
+ */
+struct interpreter_arguments_map {
+	struct vm_cell cell;
+	struct vm_env *env;
+	uint32_t count;
+	uint32_t mapped;
+	uint32_t slots[];
+};
+
+#define ARGUMENTS_UNMAPPED	0xffffffffU
+
+static const struct vm_cell_type interpreter_arguments_map_type = {
+	"arguments map", interpreter_arguments_map_trace, NULL
+};
+
+static const struct vm_native_operations interpreter_arguments_operations = {
+	interpreter_arguments_get_own, NULL, interpreter_arguments_define, interpreter_arguments_delete, NULL
+};
 static struct vm_function *interpreter_function(const struct vm_realm *realm, uint32_t base);
 static void interpreter_note_stack(const struct interpreter *run);
 static int interpreter_is_strict(const struct interpreter *run);
@@ -442,8 +473,9 @@ interpreter_push(
 /*
  * Makes the arguments object of a call: an object from Object.prototype
  * with the arguments as its elements, its length, and (for sloppy code)
- * the function as callee.  It does not follow the parameters (the mapped
- * arguments of sloppy code come later).
+ * the function as callee.  It does not follow the parameters by itself:
+ * sloppy code with plain parameters then runs map_arguments, which makes
+ * the object follow them.
  */
 static int
 interpreter_arguments(
@@ -787,6 +819,7 @@ interpreter_step_js(
 	case VM_OP_CONSTRUCT_ARRAY:
 	case VM_OP_CHECK_COERCIBLE:
 	case VM_OP_ARGS_REST:
+	case VM_OP_MAP_ARGUMENTS:
 		status = interpreter_spread(run, words, registers);
 		return status;
 	case VM_OP_LOAD_NEW_TARGET:
@@ -2155,6 +2188,10 @@ interpreter_spread(
 	case VM_OP_ARGS_REST:
 		status = interpreter_args_rest(realm, registers[words[2]], words[3], &value);
 		break;
+	case VM_OP_MAP_ARGUMENTS:
+		status = interpreter_map_arguments(realm, registers[words[1]], registers[words[2]],
+		    run->code->constants[words[3]], (uint32_t)realm->stack[run->base + FRAME_ARGC]);
+		return status;
 	default:
 		return EINVAL;
 	}
@@ -2534,4 +2571,203 @@ interpreter_note_stack(
 	}
 	if (getenv("BROWSER_STACK_ALL") != NULL)
 		fprintf(stderr, "throw: %s\n", realm->throw_stack);
+}
+
+/*
+ * Makes an arguments object follow its function's parameters: the indices
+ * below both the argument count and the slots' length whose unit names a
+ * slot of the environment read and write that slot from now on.
+ */
+static int
+interpreter_map_arguments(
+	struct vm_realm *realm,
+	vm_value arguments,
+	vm_value env,
+	vm_value slots,
+	uint32_t count)
+{
+	struct interpreter_arguments_map *map;
+	const struct vm_string *units;
+	struct vm_object *object;
+	uint32_t index;
+	uint32_t mapped;
+	uint16_t unit;
+
+	/* Only indices that have both an argument and a parameter follow. */
+	units = (const struct vm_string *)vm_value_as_cell(slots);
+	if (count > units->length)
+		count = units->length;
+	mapped = 0;
+	for (index = 0; index < count; index++) {
+		if (vm_string_at(units, index) != 0U)
+			mapped++;
+	}
+	if (mapped == 0)
+		return 0;
+	if (!vm_value_is_object(arguments) || !vm_value_is_cell(env) || vm_value_as_cell(env)->type != &vm_env_type)
+		return EINVAL;
+
+	/* The map (the object and the environment are in registers while it is made). */
+	map = vm_heap_alloc(realm->heap, &interpreter_arguments_map_type, sizeof(*map) + (size_t)count * sizeof(uint32_t));
+	if (map == NULL)
+		return ENOMEM;
+	map->env = (struct vm_env *)vm_value_as_cell(env);
+	map->count = count;
+	map->mapped = mapped;
+	for (index = 0; index < count; index++) {
+		unit = vm_string_at(units, index);
+		map->slots[index] = ARGUMENTS_UNMAPPED;
+		if (unit != 0U)
+			map->slots[index] = (uint32_t)unit - 1U;
+	}
+
+	/* The object reads and writes through it. */
+	object = (struct vm_object *)vm_value_as_cell(arguments);
+	object->internal = vm_value_cell(&map->cell);
+	object->native_operations = &interpreter_arguments_operations;
+	return 0;
+}
+
+/* Marks the environment an arguments map follows. */
+static void
+interpreter_arguments_map_trace(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	struct interpreter_arguments_map *map;
+
+	map = (struct interpreter_arguments_map *)cell;
+	if (map->env != NULL)
+		vm_heap_mark(heap, &map->env->cell);
+}
+
+/* Finds the environment slot a key of a following arguments object reads (0 when the key does not follow). */
+static int
+interpreter_arguments_slot(
+	struct vm_object *object,
+	vm_value key,
+	uint32_t *index,
+	vm_value **place)
+{
+	struct interpreter_arguments_map *map;
+
+	if (!vm_value_is_cell(object->internal))
+		return 0;
+	map = (struct interpreter_arguments_map *)vm_value_as_cell(object->internal);
+	if (!vm_value_is_array_index(key, index) || *index >= map->count || map->slots[*index] == ARGUMENTS_UNMAPPED)
+		return 0;
+	if (map->slots[*index] >= map->env->count)
+		return 0;
+	*place = &vm_env_slots(map->env)[map->slots[*index]];
+	return 1;
+}
+
+/* Stops an index of an arguments object following its parameter; with none left, it is an ordinary object again. */
+static void
+interpreter_arguments_unmap(
+	struct vm_object *object,
+	uint32_t index)
+{
+	struct interpreter_arguments_map *map;
+
+	map = (struct interpreter_arguments_map *)vm_value_as_cell(object->internal);
+	map->slots[index] = ARGUMENTS_UNMAPPED;
+	map->mapped--;
+	if (map->mapped == 0) {
+		object->native_operations = NULL;
+		object->internal = VM_VALUE_UNDEFINED;
+	}
+}
+
+/* [[GetOwnProperty]]: an index that follows its parameter has the parameter's value. */
+static int
+interpreter_arguments_get_own(
+	struct vm_object *object,
+	vm_value key,
+	struct vm_property *property)
+{
+	vm_value *place;
+	uint32_t index;
+	int found;
+
+	if (!interpreter_arguments_slot(object, key, &index, &place))
+		return 0;
+	found = vm_object_get_own_ordinary(object, key, property);
+	if (found <= 0 || (property->attributes & VM_PROPERTY_ACCESSOR) != 0U)
+		return found;
+	property->temporary = *place;
+	property->value = &property->temporary;
+	return 1;
+}
+
+/* [[DefineOwnProperty]]: the ordinary definition, then the parameter takes the value or stops following. */
+static int
+interpreter_arguments_define(
+	struct vm_realm *realm,
+	struct vm_object *object,
+	vm_value key,
+	const struct vm_descriptor *descriptor,
+	int *handled,
+	int *done)
+{
+	vm_value *place;
+	uint32_t index;
+	int status;
+
+	*handled = 0;
+	*done = 0;
+	if (!interpreter_arguments_slot(object, key, &index, &place))
+		return 0;
+
+	/* Without a realm (an assignment from C), the parameter takes the value and the ordinary write follows. */
+	if (realm == NULL) {
+		if ((descriptor->has & VM_HAS_VALUE) != 0U)
+			*place = descriptor->value;
+		return 0;
+	}
+
+	/* The ordinary definition (an absent value is the parameter's, which the property reads). */
+	*handled = 1;
+	status = vm_define_ordinary_property(realm, object, key, descriptor, done);
+	if (status != 0 || !*done)
+		return status;
+
+	/* An accessor or a read-only property stops following; a value goes to the parameter. */
+	if ((descriptor->has & (VM_HAS_GET | VM_HAS_SET)) != 0U) {
+		interpreter_arguments_unmap(object, index);
+		return 0;
+	}
+	if ((descriptor->has & VM_HAS_VALUE) != 0U)
+		*place = descriptor->value;
+	if ((descriptor->has & VM_HAS_WRITABLE) != 0U && (descriptor->attributes & VM_PROPERTY_WRITABLE) == 0U)
+		interpreter_arguments_unmap(object, index);
+	return 0;
+}
+
+/* [[Delete]]: a configurable index stops following, then the ordinary deletion. */
+static int
+interpreter_arguments_delete(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	vm_value key,
+	int *handled,
+	int *deleted)
+{
+	struct vm_property property;
+	vm_value *place;
+	uint32_t index;
+	int found;
+
+	UNUSED_PARAMETER(heap);
+	*handled = 0;
+	if (!interpreter_arguments_slot(object, key, &index, &place))
+		return 0;
+	found = vm_object_get_own_ordinary(object, key, &property);
+	if (found > 0 && (property.attributes & VM_PROPERTY_CONFIGURABLE) == 0U) {
+		*handled = 1;
+		*deleted = 0;
+		return 0;
+	}
+	interpreter_arguments_unmap(object, index);
+	return 0;
 }

@@ -88,6 +88,7 @@ static void compile_prepare(struct js_function_compiler *fc);
 static void compile_place_binding(struct js_function_compiler *fc, struct js_scope *scope, struct js_binding *binding, uint32_t *env_count);
 static void compile_prologue(struct js_function_compiler *fc, uint32_t env_count);
 static void compile_hoisted(struct js_function_compiler *fc);
+static void compile_map_arguments(struct js_function_compiler *fc);
 static uint32_t compile_flags(const struct js_function_info *info);
 static void compile_statement(struct js_function_compiler *fc, struct js_node *node);
 static void compile_variables(struct js_function_compiler *fc, struct js_node *node);
@@ -1258,6 +1259,10 @@ compile_prologue(
 			js_emit4(fc, VM_OP_PUT_ENV, fc->env_register, 0, binding->location, fc->arguments_register);
 	}
 
+	/* Sloppy code's arguments object follows the parameters in the environment. */
+	if (info->mapped_arguments)
+		compile_map_arguments(fc);
+
 	/* A named function expression's own name is the function. */
 	for (scope = info->scopes; scope != NULL; scope = scope->next_in_function) {
 		if (scope->kind != JS_SCOPE_CALLEE)
@@ -1287,6 +1292,36 @@ compile_prologue(
 
 	/* The function declarations, made before anything runs. */
 	compile_hoisted(fc);
+}
+
+/*
+ * Makes the arguments object follow the parameters: for each argument's
+ * index, the environment slot of its parameter (the last of a repeated
+ * name), as a string constant whose unit is the slot plus 1 (0 for none).
+ */
+static void
+compile_map_arguments(
+	struct js_function_compiler *fc)
+{
+	struct js_binding *binding;
+	uint16_t *units;
+	uint32_t constant;
+
+	/* One unit for each parameter, 0 until a binding claims it. */
+	units = wb_arena_zalloc(fc->compiler->arena, fc->parameter_count * sizeof(uint16_t));
+	if (units == NULL)
+		js_compile_out_of_memory(fc->compiler);
+	for (binding = fc->info->scope->bindings; binding != NULL; binding = binding->next) {
+		if (binding->kind != JS_BINDING_PARAMETER || !binding->in_env)
+			continue;
+		if (binding->location >= 0xffffU)
+			js_compile_fail(fc->compiler, fc->info->node, "too many bindings for an arguments object");
+		units[binding->parameter] = (uint16_t)(binding->location + 1U);
+	}
+
+	/* The instruction. */
+	constant = js_constant_string(fc, units, fc->parameter_count);
+	js_emit3(fc, VM_OP_MAP_ARGUMENTS, fc->arguments_register, fc->env_register, constant);
 }
 
 /* Makes the function declarations of a function (the program's become globals, its vars too). */

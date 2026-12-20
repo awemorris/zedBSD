@@ -134,6 +134,7 @@ enum vm_opcode {
 	VM_OP_CONSTRUCT_ARRAY,	/* R dst, R constructor, R arguments (an array) */
 	VM_OP_CHECK_COERCIBLE,	/* R value: a TypeError for undefined and null (an object pattern's value) */
 	VM_OP_ARGS_REST,	/* R dst, R arguments object, I first: an array of the arguments from the first (a rest parameter) */
+	VM_OP_MAP_ARGUMENTS,	/* R arguments object, R environment, C slots (a string: unit i is parameter i's slot plus 1, 0 for none): the object follows the parameters */
 	VM_OP_LOAD_NEW_TARGET,	/* R dst: new.target (undefined in a call, ws074-p080) */
 	VM_OP_CLASS_SETUP,	/* R dst prototype, R constructor, R parent (the empty value without extends) */
 	VM_OP_DEFINE_METHOD,	/* R home object, R key, R function, I kind (0 method, 1 getter, 2 setter) */
