@@ -338,9 +338,11 @@ vm_interpret_resume(
 	run.pc = generator->pc;
 	run.generator = generator;
 	realm->depth++;
+	realm->heap->script_depth++;
 	wb_stats_js_enter();
 	status = interpreter_run(&run);
 	wb_stats_js_leave();
+	realm->heap->script_depth--;
 	realm->depth--;
 	*result = run.result;
 	*suspended = run.suspended;
@@ -491,9 +493,11 @@ interpreter_enter(
 
 	/* Runs it, one more entry from C while it runs. */
 	realm->depth++;
+	realm->heap->script_depth++;
 	wb_stats_js_enter();
 	status = interpreter_run(run);
 	wb_stats_js_leave();
+	realm->heap->script_depth--;
 	realm->depth--;
 	if (status != 0) {
 		run->result = VM_VALUE_UNDEFINED;
