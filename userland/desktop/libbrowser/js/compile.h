@@ -147,7 +147,7 @@ struct js_binding {
  * function whose code runs in it; the chain of parents reaches the
  * program's scope.  Scopes live in the program's arena.
  *
- * A block scope whose bindings a nested function captures has an
+ * A block or catch clause scope whose bindings a nested function captures has an
  * environment of its own (has_env), made each time the block is entered
  * (so each run of a loop's body has its own), with env_count slots, kept
  * in the register env_register; functions lists the function
@@ -363,6 +363,8 @@ PORTABLE_NORETURN void js_compile_out_of_memory(struct js_compiler *compiler);
 
 /* The scope pass (scope.c). */
 struct js_function_info *js_scope_analyze(struct js_compiler *compiler, struct js_node *program);
+int js_scope_has_env_kind(const struct js_scope *scope);
+int js_scope_passes_env(const struct js_scope *scope);
 struct js_binding *js_scope_resolve(const struct js_function_compiler *fc, const uint16_t *name, size_t length, uint32_t *hops);
 struct js_binding *js_scope_with(const struct js_function_compiler *fc, const uint16_t *name, size_t length, uint32_t index, uint32_t *hops);
 int js_is_direct_eval(const struct js_node *node);

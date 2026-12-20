@@ -147,6 +147,22 @@ js_scope_analyze(
 	return info;
 }
 
+/* Tells whether a scope of this kind (a block or a catch clause) can have an environment of its own. */
+int
+js_scope_has_env_kind(
+	const struct js_scope *scope)
+{
+	return scope->kind == JS_SCOPE_BLOCK || scope->kind == JS_SCOPE_CATCH;
+}
+
+/* Tells whether leaving a scope passes an environment of its own (made each time the block or clause is entered). */
+int
+js_scope_passes_env(
+	const struct js_scope *scope)
+{
+	return js_scope_has_env_kind(scope) && scope->has_env;
+}
+
 /*
  * Resolves a name from the scope the code pass is in: the binding that
  * declares it (NULL for a global) and, for a captured one, how many
@@ -179,8 +195,8 @@ js_scope_resolve(
 		if (binding != NULL)
 			return binding;
 
-		/* Leaving a block with an environment of its own passes that environment. */
-		if (scope->kind == JS_SCOPE_BLOCK && scope->has_env)
+		/* Leaving a block or catch clause with an environment of its own passes that environment. */
+		if (js_scope_passes_env(scope))
 			(*hops)++;
 	}
 
@@ -235,8 +251,8 @@ js_scope_with(
 			index--;
 		}
 
-		/* Leaving a block with an environment of its own passes that environment. */
-		if (scope->kind == JS_SCOPE_BLOCK && scope->has_env)
+		/* Leaving a block or catch clause with an environment of its own passes that environment. */
+		if (js_scope_passes_env(scope))
 			(*hops)++;
 	}
 
@@ -323,7 +339,7 @@ scope_function(
 	node->scope = info->scope;
 
 	/* A declaration in a block that has a scope is made when the block is entered. */
-	if (node->kind == JS_NODE_FUNCTION_DECLARATION && parent != NULL && parent->kind == JS_SCOPE_BLOCK) {
+	if (node->kind == JS_NODE_FUNCTION_DECLARATION && parent != NULL && js_scope_has_env_kind(parent)) {
 		node->flags |= JS_FLAG_BLOCK_FUNCTION;
 		scope_block_function(compiler, parent, node);
 	}
@@ -908,11 +924,11 @@ scope_reference(
 			}
 		}
 
-		/* The scope that declares it; a function's binding used by another is captured (in the block's environment for a block's). */
+		/* The scope that declares it; a function's binding used by another is captured (in the block's or clause's environment for theirs). */
 		if (binding != NULL) {
 			if (search->function != scope->function) {
 				binding->captured = 1;
-				if (search->kind == JS_SCOPE_BLOCK) {
+				if (js_scope_has_env_kind(search)) {
 					search->has_env = 1;
 				} else {
 					search->function->has_env = 1;
@@ -1934,7 +1950,7 @@ scope_direct_eval(
 			continue;
 		for (binding = search->bindings; binding != NULL; binding = binding->next)
 			binding->captured = 1;
-		if (search->kind == JS_SCOPE_BLOCK) {
+		if (js_scope_has_env_kind(search)) {
 			search->has_env = 1;
 		} else {
 			search->function->has_env = 1;

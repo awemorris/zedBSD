@@ -1164,7 +1164,7 @@ compile_prepare(
 	for (scope = info->scopes; scope != NULL; scope = scope->next_in_function) {
 		for (binding = scope->bindings; binding != NULL; binding = binding->next)
 			compile_place_binding(fc, scope, binding, &env_count);
-		if (scope->kind == JS_SCOPE_BLOCK && scope->has_env) {
+		if (js_scope_passes_env(scope)) {
 			scope->env_register = fc->local_count;
 			fc->local_count++;
 		}
@@ -1205,8 +1205,8 @@ compile_place_binding(
 		fc->local_count++;
 	}
 
-	/* A captured binding of a block lives in the block's environment. */
-	if (binding->captured && scope->kind == JS_SCOPE_BLOCK) {
+	/* A captured binding of a block or catch clause lives in its environment. */
+	if (binding->captured && js_scope_has_env_kind(scope)) {
 		binding->in_env = 1;
 		binding->location = scope->env_count;
 		scope->env_count++;
@@ -2600,6 +2600,7 @@ compile_catch(
 {
 	struct js_scope *outer;
 	struct js_node *parameter;
+	uint32_t saved_env;
 	uint32_t end;
 	uint32_t caught;
 	uint32_t landing;
@@ -2617,8 +2618,7 @@ compile_catch(
 	js_emit_handler(fc, start, end, landing, caught);
 
 	/* The clause's scope, with its parameter bound to the exception. */
-	outer = fc->scope;
-	fc->scope = node->scope;
+	js_scope_enter(fc, node->scope, &outer, &saved_env);
 	parameter = node->second;
 	if (parameter != NULL && parameter->kind != JS_NODE_IDENTIFIER)
 		js_bind_pattern(fc, parameter, caught, JS_BIND_VAR);
@@ -2628,7 +2628,7 @@ compile_catch(
 
 	/* The clause's block, then the scope around it again. */
 	compile_statement(fc, node->third);
-	fc->scope = outer;
+	js_scope_leave(fc, outer, saved_env);
 }
 
 /* Writes what follows a finally block: a throw, a return, or a jump by the completion code; the normal completion falls through. */
