@@ -248,7 +248,9 @@ static const struct bind_interface *const window_interfaces[BIND_INTERFACES] = {
 	&bind_mutation_record_interface,
 	&bind_intersection_observer_interface,
 	&bind_resize_observer_interface,
-	&bind_canvas_rendering_context_2d_interface
+	&bind_canvas_rendering_context_2d_interface,
+	&bind_canvas_gradient_interface,
+	&bind_canvas_pattern_interface
 };
 
 static int window_script_run(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline);

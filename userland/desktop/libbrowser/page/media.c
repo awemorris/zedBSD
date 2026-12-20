@@ -253,6 +253,29 @@ page_media_bitmap(
 }
 
 /*
+ * Gives a canvas the frame a <video> holds, when the page has its pixels
+ * (a video shown by a layer or by the presenter has none here: NULL).
+ * *flags says when the video may not be read back out of a canvas
+ * (BIND_PICTURE_TAINTED): its location is not of the page's origin.
+ */
+const struct img_bitmap *
+page_media_picture(
+	const struct page *page,
+	const struct dom_element *element,
+	unsigned *flags)
+{
+	struct page_media *media;
+
+	*flags = 0;
+	media = media_find(page, element);
+	if (media == NULL || media->bitmap.pixels == NULL || media->bitmap.width <= 0 || media->bitmap.height <= 0)
+		return NULL;
+	if (media->object == 0 && media->local == 0 && (media->location == NULL || !page_url_own_origin(page, media->location)))
+		*flags |= BIND_PICTURE_TAINTED;
+	return &media->bitmap;
+}
+
+/*
  * Gives the page the board of the view's video layers its videos may be
  * shown in (NULL: none, every video is drawn into the frame).  The page's
  * media made after it have a layer's number.
