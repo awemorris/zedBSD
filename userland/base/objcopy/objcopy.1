@@ -1,0 +1,74 @@
+.TH OBJCOPY 1
+.SH NAME
+objcopy \- copy and change an ELF file
+.SH SYNOPSIS
+\fBobjcopy\fR [\fB\-O binary\fR] [\fB\-j\fR \fIsection\fR]... [\fB\-R\fR \fIsection\fR]... [\fB\-S\fR] [\fB\-g\fR]
+.br
+\0\0\0\0\0\0\0 [\fB\-\-redefine\-sym\fR \fIold\fR=\fInew\fR]... [\fB\-\-redefine\-syms\fR=\fIfile\fR] \fIinput\fR [\fIoutput\fR]
+.SH DESCRIPTION
+Copy the ELF file \fIinput\fR to \fIoutput\fR, changing it as the options ask. When \fIoutput\fR is left out, \fIinput\fR is replaced; the new file is made beside the old one and renamed over it, and it keeps the permissions of the old one.
+.PP
+Without \fB\-O\fR the output is an ELF file of the same class and byte order as the input. The parts of the file that a loader maps keep their place in the file, so an executable still runs; sections that are not mapped are written after them.
+.PP
+With \fB\-O binary\fR the output is a flat image of what a loader that knows no ELF would put in memory. The image holds every section that occupies memory (\fBSHF_ALLOC\fR), has contents in the file (not \fBSHT_NOBITS\fR) and is not empty. Each section goes to its load address, which is the address of the program header segment that holds it (\fBp_paddr\fR) and not the address it runs at. Byte 0 of the image is the lowest load address. The bytes between sections are zero. When no section qualifies the image is empty. When the sections are more than 1 GiB apart no image is made.
+.SH OPTIONS
+.TP
+\fB\-O\fR \fIformat\fR, \fB\-\-output\-target\fR=\fIformat\fR
+The output format. The only format that can be named is \fBbinary\fR.
+.TP
+\fB\-j\fR \fIname\fR, \fB\-\-only\-section\fR=\fIname\fR
+Keep only the sections of this name (and, in an ELF output, the section name table). The option can be given more than once. Everything else is removed as if by \fB\-R\fR.
+.TP
+\fB\-R\fR \fIname\fR, \fB\-\-remove\-section\fR=\fIname\fR
+Remove the sections of this name. The option can be given more than once. A relocation section goes with the section it applies to. The section name table cannot be removed.
+.IP
+A section cannot be removed while a symbol refers to it, or a relocation, a section group or another section that stays. The refusal names the section, as in \fBcannot remove '.data': symbols refer to it\fR. The section symbol of a removed section is the one exception: it is dropped, if no relocation names it. The sections after a removed one change their numbers, and the section headers, symbols, relocations and groups are changed to match. The program headers are not changed, so a section that is mapped can not be removed from an executable or a shared object.
+.TP
+\fB\-\-redefine\-sym\fR \fIold\fR=\fInew\fR
+Rename the symbol \fIold\fR of the symbol table (\fB.symtab\fR) to \fInew\fR. The option can be given more than once, but no \fIold\fR can be named twice. A name that matches no symbol is ignored. The names in the dynamic symbol table are not changed. The string table of the symbols is made again; it must not be shared with another section.
+.TP
+\fB\-\-redefine\-syms\fR=\fIfile\fR
+Rename the symbols named in \fIfile\fR, each line of which holds an old name and a new name separated by white space. Blank lines are skipped, and so is everything from a \fB#\fR to the end of its line.
+.TP
+\fB\-S\fR, \fB\-\-strip\-all\fR
+Remove what the \fBstrip\fR command removes: the debugging sections, and from an executable or a shared object the symbol table too.
+.TP
+\fB\-g\fR, \fB\-\-strip\-debug\fR
+Remove the debugging sections (\fB.debug*\fR, \fB.zdebug*\fR, \fB.line\fR and \fB.stab*\fR) and the relocation sections that apply to them.
+.SH OPERANDS
+.TP
+\fIinput\fR
+An ELF file. An archive is refused.
+.TP
+\fIoutput\fR
+The file to write. When it is left out the input is replaced.
+.SH EXIT STATUS
+.TP
+0
+The output was written.
+.TP
+1
+The input could not be read or converted, or the output could not be written.
+.TP
+2
+The usage was wrong.
+.SH NOTES
+An ELF file with 0xff00 sections or more, or with an extended section index table, is not rewritten. The \fB\-O\fR formats of other names, and the options that choose the input format or the architecture, are not supported.
+.SH EXAMPLES
+Make the flat image of a boot loader's code:
+.RS
+.EX
+objcopy \-O binary \-j .text loader.elf loader.bin
+.EE
+.RE
+.PP
+Remove the comment of an object file, and give a function another name:
+.RS
+.EX
+objcopy \-R .comment \-\-redefine\-sym main=app_main app.o
+.EE
+.RE
+.SH SEE ALSO
+.BR nm (1),
+.BR strip (1),
+.BR ar (1)

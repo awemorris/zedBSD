@@ -185,6 +185,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	nologin \
 	nslookup \
 	ntpdate \
+	objcopy \
 	od \
 	passkey-fido2 \
 	passkey \
