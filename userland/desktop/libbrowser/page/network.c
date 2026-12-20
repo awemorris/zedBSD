@@ -32,7 +32,7 @@ static PORTABLE_THREAD_LOCAL struct net_loader_client *network_thread_client;
  * its own thread while this thread waits for the request (the waiting
  * thread never touches a socket), anything else, or any resource of a
  * page without a loader, read as page_fetch reads it.  href is resolved
- * against the page's base; bytes receives the body and final_url (which
+ * against the document's base URL; bytes receives the body and final_url (which
  * may be NULL) the URL after the redirects.  An empty href names the
  * document's own URL (a script's request means that); an element's
  * source is checked by its caller with page_url_blank first.  Returns 0
@@ -57,7 +57,7 @@ page_fetch_now(
 
 	/* The location, and whether the loader takes it. */
 	wb_buffer_init(&location);
-	error = page_resolve_location(page->base, href, &location);
+	error = page_resolve_href(page, href, &location);
 	if (error != 0) {
 		wb_buffer_release(&location);
 		return error;
@@ -68,10 +68,15 @@ page_fetch_now(
 
 	/* Without the loader, or a local or data resource: read at once. */
 	if (page->loader == NULL || !remote) {
+		/* As a URL (a path would turn a file: URL of a web page into the web's), read against the document's location for what it may read. */
+		wb_buffer_clear(&location);
+		error = page_resolve_href_url(page, href, &location);
+		if (error == 0) {
+			net_http_set_kind(kind);
+			error = page_fetch(page_cookies(page), page->base, wb_buffer_string(&location), bytes, final_url);
+			net_http_set_kind(NET_FETCH_DOCUMENT);
+		}
 		wb_buffer_release(&location);
-		net_http_set_kind(kind);
-		error = page_fetch(page_cookies(page), page->base, href, bytes, final_url);
-		net_http_set_kind(NET_FETCH_DOCUMENT);
 		return error;
 	}
 

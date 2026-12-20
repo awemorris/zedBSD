@@ -75,7 +75,7 @@ enum fonts_state {
 	FONTS_FAILED
 };
 
-static int fonts_add_face(struct page *page, uint32_t scope, const struct css_font_face *face);
+static int fonts_add_face(struct page *page, uint32_t scope, const struct css_font_face *face, int own);
 static int fonts_source_readable(const struct css_font_face *face, size_t index);
 static int fonts_url_ends(const struct vm_string *url, const char *ending);
 static int fonts_same(const struct page_font *left, const struct page_font *right);
@@ -125,7 +125,7 @@ page_fonts_add_sheet(
 
 	/* Each rule's face. */
 	for (index = 0; index < count; index++) {
-		error = fonts_add_face(page, document->font_scope, css_sheet_font_face(sheet, index));
+		error = fonts_add_face(page, document->font_scope, css_sheet_font_face(sheet, index), document == page->document);
 		if (error != 0)
 			return error;
 	}
@@ -327,8 +327,10 @@ static int
 fonts_add_face(
 	struct page *page,
 	uint32_t scope,
-	const struct css_font_face *face)
+	const struct css_font_face *face,
+	int own)
 {
+	struct wb_buffer resolved;
 	struct page_font *font;
 	struct page_font *other;
 	struct wb_buffer location;
@@ -380,7 +382,14 @@ fonts_add_face(
 			wb_buffer_release(&location);
 			continue;
 		}
-		font->sources[font->source_count] = strdup(wb_buffer_string(&location));
+
+		/* A source of the page's own document is made absolute against the document's base URL (a frame's was by its own sheets). */
+		wb_buffer_init(&resolved);
+		if (own && page_resolve_href(page, wb_buffer_string(&location), &resolved) == 0)
+			font->sources[font->source_count] = strdup(wb_buffer_string(&resolved));
+		else
+			font->sources[font->source_count] = strdup(wb_buffer_string(&location));
+		wb_buffer_release(&resolved);
 		wb_buffer_release(&location);
 		if (font->sources[font->source_count] == NULL) {
 			fonts_free(font);

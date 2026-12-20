@@ -2140,6 +2140,7 @@ input_link_of(
 	int *found)
 {
 	struct dom_attribute *attribute;
+	struct wb_buffer absolute;
 	int is_link;
 	int present;
 	int depth;
@@ -2175,6 +2176,21 @@ input_link_of(
 	error = vm_string_to_utf8(attribute->value, href);
 	if (error != 0)
 		return error;
+
+	/* Made absolute against the document's base URL, when the page's own document holds the link. */
+	if (node->document == page->document) {
+		wb_buffer_init(&absolute);
+		error = page_resolve_href_url(page, wb_buffer_string(href), &absolute);
+		if (error == 0) {
+			wb_buffer_clear(href);
+			error = wb_buffer_append(href, wb_buffer_string(&absolute), absolute.length);
+		} else if (error == EINVAL) {
+			error = 0;
+		}
+		wb_buffer_release(&absolute);
+		if (error != 0)
+			return error;
+	}
 
 	/* Succeeded: the link is found. */
 	*found = 1;
@@ -2231,7 +2247,8 @@ input_compare_stops(
 
 /*
  * Told of a node inserted into a tree of the document (its inserted hook:
- * no allocation, no script): the elements with autofocus it brings into
+ * no allocation, no script): whether a <base> element is brought in is
+ * noted, and the elements with autofocus it brings into
  * the document become candidates, in tree order, while the document's
  * autofocus is not settled.  A candidate taken out again stays until the
  * flush, which passes over it.
@@ -2246,8 +2263,18 @@ input_autofocus_inserted(
 	struct page *page;
 	int connected;
 
-	/* A settled document takes no more. */
+	/* A <base> element brought in changes what the document's relative URLs resolve against. */
 	page = context;
+	if (!page->base_elements) {
+		for (walk = node; walk != NULL; walk = input_next(walk, node)) {
+			if (dom_element_is(walk, DOM_NS_HTML, DOM_TAG_BASE)) {
+				page->base_elements = 1;
+				break;
+			}
+		}
+	}
+
+	/* A settled document takes no more. */
 	if (page->autofocus_done)
 		return;
 

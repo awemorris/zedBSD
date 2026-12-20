@@ -94,7 +94,7 @@ static int sheets_add_link(struct page *page, struct dom_element *element);
 static int sheets_is_stylesheet_link(const struct dom_element *element);
 static int sheets_word_in(const struct vm_string *list, const char *word);
 static int sheets_add_loaded(struct page *page, struct css_engine *engine, struct page_sheet *entry, const struct css_media **chain, size_t depth);
-static int sheets_imports_settled(const struct page *page, const struct page_sheet *entry, size_t depth, int *failed);
+static int sheets_imports_settled(struct page *page, const struct page_sheet *entry, size_t depth, int *failed);
 static int sheets_element_media(struct css_engine *engine, const struct dom_element *element, const struct css_media **chain);
 static int sheets_external(struct page *page, const char *location, struct page_sheet **found);
 static struct page_sheet *sheets_find_location(const struct page *page, const char *location);
@@ -452,12 +452,13 @@ sheets_add_style(
  */
 static int
 sheets_imports_settled(
-	const struct page *page,
+	struct page *page,
 	const struct page_sheet *entry,
 	size_t depth,
 	int *failed)
 {
 	const struct page_sheet *imported;
+	struct wb_buffer held;
 	struct wb_buffer text;
 	struct wb_buffer location;
 	const char *base;
@@ -473,9 +474,22 @@ sheets_imports_settled(
 	base = entry->location;
 	if (base == NULL)
 		base = entry->base;
-	if (base == NULL)
-		base = page->base;
-	for (index = 0; index < count && depth < SHEETS_IMPORT_DEPTH && base != NULL; index++) {
+
+	/* Otherwise the document's base URL, copied: the walk below may ask for it again. */
+	wb_buffer_init(&held);
+	if (base == NULL && count > 0) {
+		error = page_document_base(page, &base);
+		if (error == 0 && base != NULL) {
+			error = wb_buffer_append_string(&held, base);
+			base = wb_buffer_string(&held);
+		}
+		if (error != 0) {
+			wb_buffer_release(&held);
+			return 0;
+		}
+	}
+	settled = 1;
+	for (index = 0; index < count && depth < SHEETS_IMPORT_DEPTH && base != NULL && settled; index++) {
 		wb_buffer_init(&text);
 		wb_buffer_init(&location);
 		error = vm_string_to_utf8(css_sheet_import(entry->sheet, index), &text);
@@ -494,17 +508,21 @@ sheets_imports_settled(
 		if (error == 0)
 			imported = sheets_find_location(page, wb_buffer_string(&location));
 		wb_buffer_release(&location);
-		if (imported == NULL)
-			return 0;
+		if (imported == NULL) {
+			settled = 0;
+			continue;
+		}
 		if (imported->failed)
 			*failed = 1;
-		if (imported->sheet == NULL && !imported->failed)
-			return 0;
-		settled = sheets_imports_settled(page, imported, depth + 1U, failed);
-		if (!settled)
-			return 0;
+		if (imported->sheet == NULL && !imported->failed) {
+			settled = 0;
+			continue;
+		}
+		if (!sheets_imports_settled(page, imported, depth + 1U, failed))
+			settled = 0;
 	}
-	return 1;
+	wb_buffer_release(&held);
+	return settled;
 }
 
 /* Adds the sheet a <link rel=stylesheet href> names, fetching it the first time. */
@@ -546,7 +564,7 @@ sheets_add_link(
 	if (error == 0 && page_url_blank(wb_buffer_string(&href)))
 		error = EINVAL;
 	if (error == 0)
-		error = page_resolve_location(page->base, wb_buffer_string(&href), &location);
+		error = page_resolve_href(page, wb_buffer_string(&href), &location);
 	wb_buffer_release(&href);
 	if (error == EINVAL) {
 		wb_buffer_release(&location);
@@ -716,7 +734,7 @@ sheets_element_media(
 
 /*
  * Lends the sheets a sheet's @import rules name to the engine, resolved
- * against base (the page's when NULL), each after its own imports (a
+ * against base (the document's base URL when NULL), each after its own imports (a
  * sheet still fetched, or one that failed, adds nothing); they apply under
  * the depth media lists of chain (the sheet's element's and those of the
  * imports that led to it).  blocking is whether the imports block the
@@ -733,16 +751,27 @@ sheets_add_imports(
 	size_t depth)
 {
 	struct page_sheet *imported;
+	struct wb_buffer held;
 	struct wb_buffer text;
 	struct wb_buffer location;
 	size_t count;
 	size_t index;
 	int error;
 
-	/* The imported sheets, resolved against the sheet's location, not too deep. */
+	/* The imported sheets, resolved against the sheet's location (a copy of the document's base URL when it has none), not too deep. */
 	count = css_sheet_import_count(sheet);
-	if (base == NULL)
-		base = page->base;
+	wb_buffer_init(&held);
+	if (base == NULL && count > 0) {
+		error = page_document_base(page, &base);
+		if (error == 0 && base != NULL) {
+			error = wb_buffer_append_string(&held, base);
+			base = wb_buffer_string(&held);
+		}
+		if (error != 0) {
+			wb_buffer_release(&held);
+			return error;
+		}
+	}
 	for (index = 0; index < count && depth < SHEETS_IMPORT_DEPTH && base != NULL; index++) {
 		wb_buffer_init(&text);
 		wb_buffer_init(&location);
@@ -762,19 +791,24 @@ sheets_add_imports(
 		wb_buffer_release(&location);
 		if (error == EINVAL)
 			continue;
-		if (error != 0)
+		if (error != 0) {
+			wb_buffer_release(&held);
 			return error;
+		}
 		if (blocking)
 			imported->blocking = 1;
 
 		/* Its own imports and rules, under the import's media list too. */
 		chain[depth] = css_sheet_import_media(sheet, index);
 		error = sheets_add_loaded(page, engine, imported, chain, depth + 1U);
-		if (error != 0)
+		if (error != 0) {
+			wb_buffer_release(&held);
 			return error;
+		}
 	}
 
 	/* Succeeded: the imports are in the engine. */
+	wb_buffer_release(&held);
 	return 0;
 }
 
@@ -1792,6 +1826,7 @@ page_sheets_link_state(
 	struct page_sheet *entry;
 	struct net_url url;
 	struct wb_buffer base;
+	const char *text;
 	struct wb_buffer location;
 	int failed;
 	int settled;
@@ -1808,7 +1843,9 @@ page_sheets_link_state(
 	wb_buffer_init(&location);
 	error = 0;
 	if (element->node.document == page->document) {
-		error = wb_buffer_append(&base, page->base, strlen(page->base));
+		error = page_document_base(page, &text);
+		if (error == 0)
+			error = wb_buffer_append(&base, text, strlen(text));
 	} else {
 		error = bind_reflection_base(element->node.document, &url);
 		if (error == 0) {

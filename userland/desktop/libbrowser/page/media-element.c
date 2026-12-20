@@ -964,7 +964,7 @@ media_element_select_resource(
 		return;
 	}
 	wb_buffer_init(&location);
-	error = page_resolve_location(media->page->base, text, &location);
+	error = page_resolve_href(media->page, text, &location);
 	if (error != 0) {
 		wb_buffer_release(&location);
 		media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");

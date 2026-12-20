@@ -272,7 +272,7 @@ page_image_by_url(
 
 	/* Its location against the page's. */
 	if (error == 0)
-		error = page_resolve_location(page->base, wb_buffer_string(&text), &location);
+		error = page_resolve_href(page, wb_buffer_string(&text), &location);
 	wb_buffer_release(&text);
 	if (error != 0) {
 		wb_buffer_release(&location);
@@ -415,7 +415,7 @@ images_source(
 	}
 
 	/* The location it names; a source that is not a URL has none. */
-	error = page_resolve_location(page->base, wb_buffer_string(&href), location);
+	error = page_resolve_href(page, wb_buffer_string(&href), location);
 	wb_buffer_release(&href);
 	if (error == EINVAL)
 		return 0;

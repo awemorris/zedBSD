@@ -88,6 +88,27 @@ modules_realm(
 	return m->window != NULL ? m->window->realm : m->page->realm;
 }
 
+/* Writes a base URL as a module state keeps it (a local file's path, any other URL as it is); about:blank when it cannot. */
+static int
+modules_base_text(
+	struct net_url *url,
+	struct wb_buffer *out)
+{
+	int status;
+
+	status = net_url_file_path(url, out);
+	if (status == EPROTONOSUPPORT || status == ENOENT) {
+		wb_buffer_clear(out);
+		status = net_url_serialize(url, 0, out);
+	}
+	net_url_release(url);
+	if (status != 0 && status != ENOMEM) {
+		wb_buffer_clear(out);
+		status = wb_buffer_append_string(out, "about:blank");
+	}
+	return status;
+}
+
 /* Writes the base URL of a module state's document (a local file by its path, as the page's base is). */
 static int
 modules_base(
@@ -95,28 +116,37 @@ modules_base(
 	struct wb_buffer *out)
 {
 	struct net_url url;
+	const char *text;
 	int status;
 
+	/* The page's own document: its base URL, which is its location unless a <base> says otherwise. */
 	if (m->window == NULL) {
-		if (m->page->base != NULL)
-			return wb_buffer_append_string(out, m->page->base);
-		return wb_buffer_append_string(out, "about:blank");
+		status = page_document_base(m->page, &text);
+		if (status != 0)
+			return status;
+		if (text == NULL)
+			return wb_buffer_append_string(out, "about:blank");
+		if (text == m->page->base)
+			return wb_buffer_append_string(out, text);
+		memset(&url, 0, sizeof(url));
+		status = net_url_parse(text, strlen(text), NULL, &url);
+		if (status != 0) {
+			if (status == ENOMEM)
+				return status;
+			return wb_buffer_append_string(out, "about:blank");
+		}
+		return modules_base_text(&url, out);
 	}
+
+	/* A frame's: its document's. */
 	memset(&url, 0, sizeof(url));
 	status = bind_reflection_base(m->window->document, &url);
-	if (status == 0) {
-		status = net_url_file_path(&url, out);
-		if (status == EPROTONOSUPPORT || status == ENOENT) {
-			wb_buffer_clear(out);
-			status = net_url_serialize(&url, 0, out);
-		}
-		net_url_release(&url);
+	if (status != 0) {
+		if (status == ENOMEM)
+			return status;
+		return wb_buffer_append_string(out, "about:blank");
 	}
-	if (status != 0 && status != ENOMEM) {
-		wb_buffer_clear(out);
-		status = wb_buffer_append_string(out, "about:blank");
-	}
-	return status;
+	return modules_base_text(&url, out);
 }
 
 /* Finds the module state of a window (the page's own for NULL or the page's window), making one for a frame when create is set; ENOENT: its window is detached. */

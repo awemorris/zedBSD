@@ -16,11 +16,13 @@
  */
 
 #include "page/page.h"
+#include "bind/internal.h"
 #include "base/os-file.h"
 #include "net/net.h"
 
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* The deepest element nesting searched for a link (the parser caps nesting too). */
@@ -49,6 +51,7 @@ page_link_at(
 {
 	const struct dom_node *node;
 	const struct dom_attribute *attribute;
+	struct wb_buffer absolute;
 	struct vm_string *name;
 	int is_link;
 	int depth;
@@ -93,6 +96,21 @@ page_link_at(
 	error = vm_string_to_utf8(attribute->value, href);
 	if (error != 0)
 		return error;
+
+	/* Made absolute against the document's base URL, when the page's own document holds the link. */
+	if (node->document == page->document) {
+		wb_buffer_init(&absolute);
+		error = page_resolve_href_url(page, wb_buffer_string(href), &absolute);
+		if (error == 0) {
+			wb_buffer_clear(href);
+			error = wb_buffer_append(href, wb_buffer_string(&absolute), absolute.length);
+		} else if (error == EINVAL) {
+			error = 0;
+		}
+		wb_buffer_release(&absolute);
+		if (error != 0)
+			return error;
+	}
 
 	/* Publishes the copied href as a genuine hit-tested link. */
 	*found = 1;
@@ -743,7 +761,6 @@ page_image_at(
 	const struct layout_box *box;
 	const struct dom_attribute *attribute;
 	struct wb_buffer written;
-	struct net_url target;
 	struct vm_string *name;
 	int is_element;
 	int error;
@@ -779,17 +796,11 @@ page_image_at(
 	}
 
 	/*
-	 * Made an absolute URL against the page's location, a local file's a
+	 * Made an absolute URL against the document's base URL, a local file's a
 	 * file: URL (ws189-p002 F3: another program takes the text as a URL,
 	 * not a path); as written when it cannot be.
 	 */
-	error = EINVAL;
-	if (page->base != NULL)
-		error = link_resolve(page->base, wb_buffer_string(&written), &target);
-	if (error == 0) {
-		error = net_url_serialize(&target, 0, source);
-		net_url_release(&target);
-	}
+	error = page_resolve_href_url(page, wb_buffer_string(&written), source);
 
 	/* As written, when it could not be made a URL. */
 	if (error != 0) {
@@ -846,4 +857,133 @@ link_image_box(
 
 	/* Succeeded: the image found, or NULL. */
 	return found;
+}
+
+/*
+ * Finds the document's base URL: the page's location, or the one the first
+ * HTML <base href> of the document names against it.
+ *
+ * The pointer written stays valid until the next call after the document
+ * or the page's location changes.  A page whose document never held a
+ * <base> answers its location at once; otherwise the URL found is kept
+ * for the document's generation.  Style threads call this too: the work
+ * that lends the page's heap waits for them, so the keeping is exclusive.
+ *
+ * Returns ENOMEM when a copy cannot be made.
+ */
+int
+page_document_base(
+	struct page *page,
+	const char **base)
+{
+	struct net_url url;
+	struct wb_buffer text;
+	char *copy;
+	char *from;
+	int error;
+
+	/* Without a <base> ever inserted, the location is the base. */
+	*base = page->base;
+	if (page->base == NULL || page->document == NULL || !page->base_elements)
+		return 0;
+
+	/* The one found for this generation of the document and this location. */
+	if (page->base_url != NULL && page->base_url_generation == page->document->generation && strcmp(page->base_url_location, page->base) == 0) {
+		*base = page->base_url;
+		return 0;
+	}
+
+	/* Found afresh; the location when the document cannot tell. */
+	error = bind_reflection_base(page->document, &url);
+	if (error == ENOMEM)
+		return error;
+	if (error != 0)
+		return 0;
+	wb_buffer_init(&text);
+	error = net_url_serialize(&url, 0, &text);
+	net_url_release(&url);
+	if (error != 0) {
+		wb_buffer_release(&text);
+		return error;
+	}
+	copy = strdup(wb_buffer_string(&text));
+	wb_buffer_release(&text);
+	from = strdup(page->base);
+	if (copy == NULL || from == NULL) {
+		free(copy);
+		free(from);
+		return ENOMEM;
+	}
+
+	/* Kept in place of the earlier one. */
+	free(page->base_url);
+	free(page->base_url_location);
+	page->base_url = copy;
+	page->base_url_location = from;
+	page->base_url_generation = page->document->generation;
+	*base = page->base_url;
+
+	/* Succeeded: the base URL of the document. */
+	return 0;
+}
+
+/*
+ * Resolves a target against the document's base URL, as
+ * page_resolve_location does against a location: a local file's path,
+ * or the URL.
+ *
+ * Returns EINVAL when the page has no location.
+ */
+int
+page_resolve_href(
+	struct page *page,
+	const char *href,
+	struct wb_buffer *out)
+{
+	const char *base;
+	int error;
+
+	/* The document's base URL. */
+	error = page_document_base(page, &base);
+	if (error != 0)
+		return error;
+	if (base == NULL)
+		return EINVAL;
+
+	/* Succeeded or failed as the resolving does. */
+	return page_resolve_location(base, href, out);
+}
+
+/*
+ * Resolves a target against the document's base URL and writes the
+ * absolute URL (a local file stays a file: URL).
+ *
+ * Returns EINVAL when the page has no location or the target is not a URL.
+ */
+int
+page_resolve_href_url(
+	struct page *page,
+	const char *href,
+	struct wb_buffer *out)
+{
+	struct net_url target;
+	const char *base;
+	int error;
+
+	/* The document's base URL. */
+	error = page_document_base(page, &base);
+	if (error != 0)
+		return error;
+	if (base == NULL)
+		return EINVAL;
+
+	/* The URL it names. */
+	error = link_resolve(base, href, &target);
+	if (error != 0)
+		return error;
+	error = net_url_serialize(&target, 0, out);
+	net_url_release(&target);
+
+	/* Succeeded or failed as the serializing does. */
+	return error;
 }
