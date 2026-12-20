@@ -439,6 +439,7 @@ static layout_unit view_scroll_limit(layout_unit document_height, unsigned heigh
 static layout_unit view_scroll_clamped(layout_unit scroll, layout_unit document_height, unsigned height);
 static layout_unit view_overscroll_shift(double dy, unsigned height);
 static void view_update_title(struct browser_view *view);
+static int view_update_location(struct browser_view *view);
 static void view_scroll(struct browser_view *view, layout_unit distance);
 static void view_redraw(struct browser_view *view);
 static void view_failed(struct browser_view *view, const char *url, int error, const char *reason);
@@ -1365,8 +1366,9 @@ view_process_round(
 	if (view->page == NULL)
 		return;
 
-	/* A navigation the scripts asked for (a location, a form's submit, a link they clicked) goes like a followed link. */
+	/* A navigation the scripts asked for (a location, a form's submit, a link they clicked) goes like a followed link, from the URL they gave the page. */
 	phase = view_front_unit_begin(view, 1);
+	(void)view_update_location(view);
 	view_script_navigation(view);
 	view_front_unit_end(phase);
 	if (view->page == NULL)
@@ -4075,6 +4077,7 @@ view_rendering_checkpoint(
 {
 	void *phase;
 	int changed;
+	int moved;
 	int error;
 
 	/* No page has no jobs. */
@@ -4090,12 +4093,13 @@ view_rendering_checkpoint(
 	if (view->page == NULL)
 		return 0;
 
-	/* A page they left as it was needs nothing more. */
+	/* A URL they gave the page is the view's; a page they left as it was needs nothing more. */
+	moved = view_update_location(view);
 	changed = page_needs_layout(view->page);
 	if (!changed)
 		changed = page_needs_paint(view->page);
 	if (!changed)
-		return 0;
+		return moved;
 
 	/* The redraw, and the title they may have set (a phase of its own). */
 	phase = view_front_unit_begin(view, 1);
@@ -6036,6 +6040,47 @@ view_update_title(
 	view->title = title;
 	if (view->callbacks.title != NULL)
 		view->callbacks.title(view->callbacks.context, view, wb_buffer_string(&view->title));
+}
+
+/*
+ * Takes the page's URL again when its scripts changed it within the
+ * document (pushState, replaceState, a fragment, a traversal of its own
+ * entries): the location shown and the history's step shown take it, so
+ * that a reload and the page kept for the step go to it.  Reports whether
+ * it changed (an allocation that fails leaves it for the next look).
+ */
+static int
+view_update_location(
+	struct browser_view *view)
+{
+	char *path;
+	char *step;
+
+	/* The same URL is no change. */
+	if (view->page == NULL || view->page->base == NULL || view->path == NULL)
+		return 0;
+	if (strcmp(view->page->base, view->path) == 0)
+		return 0;
+
+	/* The copies, before either is replaced. */
+	path = strdup(view->page->base);
+	step = strdup(view->page->base);
+	if (path == NULL || step == NULL) {
+		free(path);
+		free(step);
+		return 0;
+	}
+
+	/* The location and the step shown. */
+	free(view->path);
+	view->path = path;
+	if (view->history_index < view->history_count) {
+		free(view->history[view->history_index]);
+		view->history[view->history_index] = step;
+	} else {
+		free(step);
+	}
+	return 1;
 }
 
 /* Moves the scroll by a distance, kept between the top and the last view's worth of the document. */
