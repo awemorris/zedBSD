@@ -658,6 +658,32 @@ page_set_color_scheme(
 }
 
 /*
+ * Tells the page the screen's size in CSS pixels (0 and 0 when it is not
+ * known): its media queries (device-width) and its scripts' screen see it.
+ */
+void
+page_set_screen(
+	struct page *page,
+	int width,
+	int height)
+{
+	/* Not known as a pair. */
+	if (width <= 0 || height <= 0) {
+		width = 0;
+		height = 0;
+	}
+	page->screen_width = width;
+	page->screen_height = height;
+	bind_window_set_screen(page->window, width, height);
+
+	/* The engines made already test the new screen. */
+	if (page->css != NULL)
+		css_engine_set_screen(page->css, (float)width, (float)height);
+	if (page->query_css != NULL)
+		css_engine_set_screen(page->query_css, (float)width, (float)height);
+}
+
+/*
  * Tells the page the fonts its view draws with, which a script's question
  * about the geometry lays the page out with (the paths must outlive the
  * page).
@@ -1538,6 +1564,7 @@ page_engine_fresh(
 			css_engine_set_visited_lookup(page->css, page_link_visited, page);
 		css_engine_set_view_transition(page->css, page->vt_active, page->vt_types, page->vt_type_count);
 		css_engine_set_color_scheme(page->css, page->dark);
+		css_engine_set_screen(page->css, (float)page->screen_width, (float)page->screen_height);
 		css_engine_set_container_lookup(page->css, page_container_size, page);
 		error = page_sheets_add(page);
 	}
@@ -2680,6 +2707,7 @@ page_gather_styles(
 		css_engine_set_visited_lookup(page->css, page_link_visited, page);
 	css_engine_set_view_transition(page->css, page->vt_active, page->vt_types, page->vt_type_count);
 	css_engine_set_color_scheme(page->css, page->dark);
+	css_engine_set_screen(page->css, (float)page->screen_width, (float)page->screen_height);
 
 	/* The document's sheets, parsed once and lent to the engine. */
 	error = page_sheets_add(page);

@@ -429,7 +429,11 @@ bind_frame_viewport(
 		status = EOVERFLOW;
 	} else {
 		/* Exact zero stays zero; the established viewport contract uses integral CSS pixels. */
-		bind_window_set_viewport(window, (int)width, (int)height);
+		bind_window_set_viewport_exact(window, (int)width, (int)height, width, height);
+
+		/* The document in a zoomed frame draws at the frame's zoom: its device pixels per CSS pixel. */
+		if (found && box.device_zoom > 0.0)
+			bind_window_set_device_scale(window, box.device_zoom);
 	}
 
 	/* No managed ownership edge is registered beyond this one geometry observation. */

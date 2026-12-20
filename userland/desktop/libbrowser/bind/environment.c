@@ -591,6 +591,8 @@ static int environment_flags(struct vm_realm *realm, struct vm_object *object, c
 static int environment_part_accessor(struct vm_realm *realm, struct vm_object *object, const char *name, vm_native getter, vm_native setter, int part);
 static int environment_empty_array(struct vm_realm *realm, vm_value *value);
 static int environment_screen_size(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_device_pixel_ratio(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_device_pixel_ratio_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_location_part(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_fragment_target(struct bind_window *window, const struct wb_buffer *fragment, struct dom_node **target);
 static int environment_reveal_target(struct bind_window *window, struct dom_node *target);
@@ -1518,10 +1520,10 @@ environment_install_window(
 	vm_value self;
 	int error;
 
-	/* One device pixel is one CSS pixel. */
+	/* The device pixels per CSS pixel the document is drawn at: a replaceable accessor, as the global object has it elsewhere. */
 	realm = window->realm;
 	global = realm->global;
-	error = js_builtin_value(realm, global, "devicePixelRatio", vm_value_int32(1), VM_PROPERTY_DEFAULT);
+	error = environment_part_accessor(realm, global, "devicePixelRatio", environment_device_pixel_ratio, environment_device_pixel_ratio_set, 0);
 	if (error != 0)
 		return error;
 
@@ -2062,6 +2064,8 @@ environment_screen_size(
 {
 	struct bind_window *window;
 	struct vm_function *callee;
+	int width;
+	int height;
 	int part;
 
 	UNUSED_PARAMETER(this_value);
@@ -2073,14 +2077,63 @@ environment_screen_size(
 	part = vm_value_as_int32(callee->data);
 	window = bind_window_of(realm);
 
+	/* The screen's size when the host gave it, otherwise the viewport's. */
+	width = window->viewport_width;
+	height = window->viewport_height;
+	if (window->screen_width > 0 && window->screen_height > 0) {
+		width = window->screen_width;
+		height = window->screen_height;
+	}
+
 	/* The height. */
 	if (part == 1) {
-		*result = vm_value_int32(window->viewport_height);
+		*result = vm_value_int32(height);
 		return 0;
 	}
 
 	/* Succeeded: the width. */
-	*result = vm_value_int32(window->viewport_width);
+	*result = vm_value_int32(width);
+	return 0;
+}
+
+/* Reports devicePixelRatio: the device pixels per CSS pixel the document is drawn at. */
+static int
+environment_device_pixel_ratio(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Succeeded: the ratio. */
+	*result = vm_value_number(bind_window_of(realm)->device_scale);
+	return 0;
+}
+
+/* Sets devicePixelRatio: [Replaceable], so the value replaces the accessor with an ordinary property. */
+static int
+environment_device_pixel_ratio_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The own property of the global object becomes the value. */
+	error = js_builtin_value(realm, realm->global, "devicePixelRatio", js_argument(args, count, 0), VM_PROPERTY_DEFAULT);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the value is kept. */
 	return 0;
 }
 
@@ -5676,12 +5729,20 @@ environment_outer_size(
 	unsigned count,
 	vm_value *result)
 {
-	int error;
+	struct bind_window *window;
+	struct vm_function *callee;
 
-	/* The window's outer size is the screen's in this pass. */
-	error = environment_screen_size(realm, this_value, args, count, result);
-	if (error != 0)
-		return error;
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The window's outer size is the viewport's (its frame is not counted). */
+	callee = js_builtin_callee(realm);
+	window = bind_window_of(realm);
+	if (vm_value_as_int32(callee->data) == 1)
+		*result = vm_value_int32(window->viewport_height);
+	else
+		*result = vm_value_int32(window->viewport_width);
 
 	/* Succeeded: the size is reported. */
 	return 0;

@@ -176,6 +176,7 @@ int view_front_go(struct browser_view *view, int steps);
 void view_front_stop(struct browser_view *view);
 int view_front_resize(struct browser_view *view, unsigned width, unsigned height);
 void view_front_color_scheme(struct browser_view *view, int scheme);
+void view_front_screen(struct browser_view *view, unsigned width, unsigned height);
 int view_front_scroll_to(struct browser_view *view, double x, double y);
 int view_front_overscroll(struct browser_view *view, double dx, double dy);
 int view_front_pointer_move(struct browser_view *view, float x, float y, uint32_t modifiers);

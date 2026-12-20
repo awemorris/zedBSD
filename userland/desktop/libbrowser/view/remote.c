@@ -181,6 +181,8 @@ struct view_remote {
 	int top_count;
 	int parent_is_top;
 	int dark;
+	int screen_width;
+	int screen_height;
 	struct page *own;
 	int told;
 	uint64_t epoch_ns;
@@ -511,6 +513,8 @@ view_remotes_load(
 	remote->attached = 1;
 	remote->parent_is_top = element->node.document->view == page->window;
 	remote->dark = page->dark;
+	remote->screen_width = page->screen_width;
+	remote->screen_height = page->screen_height;
 	remote->tally = page->frame_tally;
 	bind_frame_tally_retain(remote->tally);
 	remote->parent_count = remote_count_document(element->node.document);
@@ -2121,6 +2125,8 @@ remote_show(
 	struct vm_agent *agent;
 	int width;
 	int height;
+	int screen_width;
+	int screen_height;
 	int parent_is_top;
 	int error;
 
@@ -2143,12 +2149,14 @@ remote_show(
 	width = remote->width > 0 ? remote->width : 300;
 	height = remote->height > 0 ? remote->height : 150;
 	parent_is_top = remote->parent_is_top;
+	screen_width = remote->screen_width;
+	screen_height = remote->screen_height;
 	remote->sized = 0;
 
 	wb_mutex_unlock(&remotes->lock);
 
 	/* The new page, its heap's stack this thread's. */
-	error = view_make_remote_page(remotes->view, PORTABLE_FRAME_ADDRESS(), width, height, remote->dark, &made);
+	error = view_make_remote_page(remotes->view, PORTABLE_FRAME_ADDRESS(), width, height, remote->dark, screen_width, screen_height, &made);
 	if (error != 0)
 		return;
 
