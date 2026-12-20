@@ -920,12 +920,17 @@ script_node_inserted(
 {
 	struct page *page;
 	struct dom_node *ancestor;
+	int error;
 
-	/* Only insertion into the page's document prepares scripts. */
+	/* Only insertion into the page's document prepares scripts; then its iframes get their documents. */
 	page = context;
 	for (ancestor = node; ancestor != NULL; ancestor = ancestor->parent) {
-		if (ancestor == &page->document->node)
-			return script_walk_inserted(page, node, 0);
+		if (ancestor == &page->document->node) {
+			error = script_walk_inserted(page, node, 0);
+			if (error != 0)
+				return error;
+			return page_frames_inserted(page, node);
+		}
 	}
 
 	/* A detached subtree does not prepare its scripts until it is connected. */

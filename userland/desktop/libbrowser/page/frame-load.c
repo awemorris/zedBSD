@@ -60,6 +60,9 @@ static int frame_unload_collect(struct wb_vector *windows, struct wb_vector *rem
 static int frame_unload_fire(struct page *page, struct wb_vector *windows, struct wb_vector *remotes);
 static int frame_load_start(struct page *page, struct dom_element *element, struct vm_string *source);
 static int frame_load_blank(const struct vm_string *source);
+static int frame_path_blank(const char *path);
+static int frame_source_blank(struct dom_element *element, struct vm_string *source, int *blank);
+static int frame_iframe_inserted(struct page *page, struct dom_element *element);
 static int frame_load_allowed(struct dom_document *document, const struct wb_buffer *location, int foreign, int *allowed);
 static int frame_load_current(struct frame_load *load);
 static int frame_load_activate(struct frame_load *load);
@@ -596,6 +599,179 @@ page_frames_checkpoint(
 	return 0;
 }
 
+/* Tells whether a URL path is blank, ignoring case, or blank followed by a slash. */
+static int
+frame_path_blank(
+	const char *path)
+{
+	static const char word[] = "blank";
+	unsigned index;
+	char unit;
+
+	/* Matches the five letters, ignoring ASCII case. */
+	if (path == NULL)
+		return 0;
+	for (index = 0; index < 5U; index++) {
+		unit = path[index];
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (char)(unit - 'A' + 'a');
+		if (unit != word[index])
+			return 0;
+	}
+
+	/* Nothing may follow, or only a slash. */
+	if (path[5] == '\0')
+		return 1;
+	return path[5] == '/' && path[6] == '\0';
+}
+
+/* Tells whether an iframe's source names the initial blank document: none, empty, or about:blank (with a fragment only after a query, as a fragment alone only navigates within the document). */
+static int
+frame_source_blank(
+	struct dom_element *element,
+	struct vm_string *source,
+	int *blank)
+{
+	struct net_url base;
+	struct net_url parsed;
+	struct wb_buffer raw;
+	int error;
+
+	/* No source, or one of only spaces, is blank. */
+	*blank = 0;
+	if (source == NULL || frame_load_blank(source)) {
+		*blank = 1;
+		return 0;
+	}
+
+	/* Resolves the text against the document's base as a navigation would. */
+	wb_buffer_init(&raw);
+	memset(&base, 0, sizeof(base));
+	memset(&parsed, 0, sizeof(parsed));
+	error = vm_string_to_utf8(source, &raw);
+	if (error == 0)
+		error = bind_reflection_base(element->node.document, &base);
+	if (error == 0)
+		error = net_url_parse(wb_buffer_string(&raw), raw.length, &base, &parsed);
+	if (error == 0 && parsed.scheme != NULL && strcmp(parsed.scheme, "about") == 0 && parsed.host == NULL && (parsed.fragment == NULL || parsed.query != NULL))
+		*blank = frame_path_blank(parsed.path);
+
+	/* Only exhaustion is an error; an unparsable source is not blank. */
+	net_url_release(&base);
+	net_url_release(&parsed);
+	wb_buffer_release(&raw);
+	if (error == ENOMEM)
+		return error;
+	return 0;
+}
+
+/* Gives a just inserted blank iframe its initial document at once and fires its load event, as the insertion steps of an iframe do. */
+static int
+frame_iframe_inserted(
+	struct page *page,
+	struct dom_element *element)
+{
+	struct bind_window *owner;
+	struct bind_window *child;
+	struct vm_string *source;
+	int blank;
+	int canceled;
+	int error;
+
+	/* An attempt already started, or a frame of another agent, is left to the scan. */
+	if (element->child_load_seen || element->child_navigation != NULL || element->frame_remote != NULL)
+		return 0;
+
+	/* Only a connected iframe of a live document of this page. */
+	owner = element->node.document->view;
+	if (owner == NULL || owner->detached || owner->host.context != (void *)page)
+		return 0;
+	if (!dom_is_inclusive_ancestor(&owner->document->node, &element->node))
+		return 0;
+
+	/* A srcdoc document loads later. */
+	if (dom_attribute_ascii(element, "srcdoc") != NULL)
+		return 0;
+
+	/* Only a source naming the blank document loads at once. */
+	source = dom_attribute_ascii(element, "src");
+	error = frame_source_blank(element, source, &blank);
+	if (error != 0 || !blank)
+		return error;
+
+	/* The attempt's generation is taken before the context is made, which records it as the loaded one. */
+	element->child_epoch++;
+	error = bind_frame_initial(owner, element, &child);
+	if (error != 0)
+		return error;
+	if (child == NULL || child->document->resource_url != NULL)
+		return 0;
+
+	/* The scan then sees this source as loaded, as after a load of the blank document. */
+	element->child_loaded_epoch = element->child_epoch;
+	element->child_attribute = source;
+	element->child_source = source;
+	element->child_load_seen = 1;
+	bind_window_set_load_ended(child);
+
+	/* Only the element hears the event: the blank document was complete from its start. */
+	return bind_fire_event(owner, &element->node, "load", 0, &canceled);
+}
+
+/*
+ * A DOM operation inserted a subtree: the connected iframes in it (in tree
+ * order, whatever the listeners do meanwhile) get their initial documents.
+ */
+int
+page_frames_inserted(
+	struct page *page,
+	struct dom_node *node)
+{
+	struct dom_node *walk;
+	struct dom_element **list;
+	size_t count;
+	size_t index;
+	size_t rooted;
+	int error;
+
+	/* Counts the iframes in the subtree; most insertions have none. */
+	count = 0;
+	for (walk = node; walk != NULL; walk = bind_following(walk, node)) {
+		if (dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IFRAME))
+			count++;
+	}
+	if (count == 0)
+		return 0;
+
+	/* A copy in tree order survives whatever a listener does to the subtree. */
+	list = calloc(count, sizeof(*list));
+	if (list == NULL)
+		return ENOMEM;
+	index = 0;
+	for (walk = node; walk != NULL; walk = bind_following(walk, node)) {
+		if (dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IFRAME))
+			list[index++] = (struct dom_element *)walk;
+	}
+	error = 0;
+	for (rooted = 0; rooted < count; rooted++) {
+		error = vm_heap_add_root(page->heap, (struct vm_cell **)&list[rooted]);
+		if (error != 0)
+			break;
+	}
+
+	/* Each still-eligible iframe is handled in turn; the first error stops. */
+	for (index = 0; error == 0 && index < count; index++)
+		error = frame_iframe_inserted(page, list[index]);
+
+	/* Registered slots leave the heap before the list is freed. */
+	while (rooted != 0) {
+		rooted--;
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&list[rooted]);
+	}
+	free(list);
+	return error;
+}
+
 /* Drains a finite task snapshot and restores the outer checkpoint state on either outcome. */
 static int
 frame_load_drain(
@@ -916,13 +1092,9 @@ frame_load_start(
 		blank = 0;
 	} else if (element->tag == DOM_TAG_IFRAME) {
 		/* Absence, empty source and about:blank use the genuine initial blank owner. */
-		if (source == NULL) {
-			blank = 1;
-		} else if (frame_load_blank(source)) {
-			blank = 1;
-		} else {
-			blank = vm_string_equal_ascii(source, "about:blank");
-		}
+		error = frame_source_blank(element, source, &blank);
+		if (error != 0)
+			return error;
 	}
 
 	/* Objects without a usable data source have no resource to navigate. */
