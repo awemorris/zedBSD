@@ -12,7 +12,9 @@
  * from; a point on no text hits the topmost block around it (a click's
  * target and the link under a point are found this way).  The layers
  * (the positioned boxes, and the blocks under an opacity below one) are
- * searched first, the one painted last first (layout_stacking_order), then
+ * searched first, the one painted last first (layout_stacking_order; a
+ * context with negative layers has a background turn and a content turn,
+ * searched in the order they are painted in), then
  * the normal flow, then the layers painted below it; a layer is searched
  * only inside the clips it is painted in.  Blocks are searched by painting
  * phase as in the normal flow: the in-flow blocks, then the floats over them,
@@ -62,6 +64,7 @@ static int hit_item(const struct layout_box *item, layout_unit x, layout_unit y,
 static int hit_slot_compare(const void *first, const void *second);
 static const struct layout_box *hit_lines(const struct layout_box *box, layout_unit x, layout_unit y);
 static const struct layout_box *hit_in(const struct layout_box *box, layout_unit x, layout_unit y, int what);
+static const struct layout_box *hit_turn(const struct layout_stack_entry *turn, layout_unit x, layout_unit y, int what);
 static const struct layout_box *hit_inline_floats(const struct layout_box *box, layout_unit x, layout_unit y, int depth);
 static const struct layout_box *hit_ordered(const struct layout_tree *tree, layout_unit x, layout_unit y, int what);
 static int hit_target(const struct layout_box *box);
@@ -555,6 +558,40 @@ hit_in(
 	return found;
 }
 
+/* Searches one turn of a layer: the whole box, its own border box only (its background turn), or what is inside it (its content turn). */
+static const struct layout_box *
+hit_turn(
+	const struct layout_stack_entry *turn,
+	layout_unit x,
+	layout_unit y,
+	int what)
+{
+	const struct layout_box *box;
+	const struct layout_box *found;
+	layout_unit width;
+	layout_unit height;
+
+	/* The whole box. */
+	box = turn->box;
+	if (turn->part == LAYOUT_STACK_WHOLE)
+		return hit_in(box, x, y, what);
+
+	/* The content: its text and the blocks inside it, the box itself being hit in its background turn. */
+	if (turn->part == LAYOUT_STACK_CONTENT) {
+		found = hit_in(box, x, y, what);
+		return found == box ? NULL : found;
+	}
+
+	/* The background: the box itself when its border box holds the point and a block is wanted. */
+	if (what != HIT_ANY || box->anchor_hidden || !hit_target(box))
+		return NULL;
+	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+	if (x < box->x || x >= box->x + width || y < box->y || y >= box->y + height)
+		return NULL;
+	return box;
+}
+
 /* Searches the layers from the one painted last down to the first, the normal flow in its place among them. */
 static const struct layout_box *
 hit_ordered(
@@ -564,14 +601,14 @@ hit_ordered(
 	int what)
 {
 	const struct layout_box *found;
-	const struct layout_box *layer;
+	const struct layout_stack_entry *turn;
 	struct wb_vector order;
 	size_t flow_index;
 	size_t index;
 	int error;
 
 	/* The positioned boxes in painting order (without them, only the flow is searched). */
-	wb_vector_init(&order, sizeof(const struct layout_box *));
+	wb_vector_init(&order, sizeof(struct layout_stack_entry));
 	error = layout_stacking_order(tree, &order, &flow_index);
 	if (error != 0) {
 		wb_vector_clear(&order);
@@ -581,18 +618,18 @@ hit_ordered(
 	/* From the top: the layers above the flow, the flow, then the layers below it. */
 	found = NULL;
 	for (index = order.count; found == NULL && index > flow_index; index--) {
-		layer = *(const struct layout_box **)wb_vector_at(&order, index - 1U);
-		if (hit_unclipped(layer, x, y))
-			found = hit_in(layer, x, y, what);
+		turn = wb_vector_at(&order, index - 1U);
+		if (hit_unclipped(turn->box, x, y))
+			found = hit_turn(turn, x, y, what);
 	}
 
 	/* The flow, then the layers under it. */
 	if (found == NULL)
 		found = hit_in(tree->root, x, y, what);
 	for (index = flow_index; found == NULL && index > 0; index--) {
-		layer = *(const struct layout_box **)wb_vector_at(&order, index - 1U);
-		if (hit_unclipped(layer, x, y))
-			found = hit_in(layer, x, y, what);
+		turn = wb_vector_at(&order, index - 1U);
+		if (hit_unclipped(turn->box, x, y))
+			found = hit_turn(turn, x, y, what);
 	}
 
 	/* The box found, or NULL. */

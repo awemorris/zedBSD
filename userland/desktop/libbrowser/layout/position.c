@@ -28,6 +28,9 @@
  * ancestor's siblings.  Within a level, tree order keeps an ancestor
  * before its positioned descendants.  The negative levels are painted
  * first, then the normal flow, then level zero and the positive levels.
+ * A context other than the page's is painted as its root's background and
+ * borders, its negative levels, its root's content, then its level zero
+ * and positive levels.
  */
 
 #include "layout/layout.h"
@@ -88,6 +91,7 @@ static layout_unit position_outer_height(const struct layout_box *box);
 static int position_collect(const struct layout_box *box, struct wb_vector *entries, int depth);
 static int position_emit(const struct layout_box *root, int depth, struct wb_vector *boxes, size_t *flow_index);
 static int position_level(const struct layout_box *box, int *context);
+static int position_splits(const struct layout_box *box);
 static layout_unit position_inline_floats(const struct layout_box *box, int depth);
 static void position_min_content_sizes(const struct layout_box *box, struct css_length *sizes);
 static int position_min_content_kept(const struct layout_tree *tree, const struct layout_box *box);
@@ -188,7 +192,8 @@ layout_stacking_order(
  * Lists the positioned boxes of one stacking context in painting order:
  * sorted by z-index (stably, so tree order among equals), and each box
  * that makes a context of its own is followed by what that context holds.
- * flow_index is set only for the root's context.
+ * flow_index is set only for the root's context; any other context root
+ * is listed here, split around its negative layers when it has some.
  */
 static int
 position_emit(
@@ -200,8 +205,10 @@ position_emit(
 	struct wb_vector entries;
 	struct position_entry *entry;
 	struct position_entry moved;
+	struct layout_stack_entry turn;
 	size_t index;
 	size_t place;
+	int split;
 	int error;
 
 	/* The positioned boxes of the context in tree order. */
@@ -227,12 +234,40 @@ position_emit(
 		*(struct position_entry *)wb_vector_at(&entries, place) = moved;
 	}
 
-	/* The boxes in that order, each context's own boxes after its root. */
+	/* A context root other than the page's is painted first: whole, or only its background and borders when negative layers go over them. */
+	split = 0;
+	if (flow_index == NULL) {
+		entry = entries.count != 0 ? wb_vector_at(&entries, 0) : NULL;
+		split = entry != NULL && entry->z < 0 && position_splits(root);
+		turn.box = root;
+		turn.part = split ? LAYOUT_STACK_BACKGROUND : LAYOUT_STACK_WHOLE;
+		error = wb_vector_push(boxes, &turn);
+		if (error != 0) {
+			wb_vector_release(&entries);
+			return error;
+		}
+	}
+
+	/* The boxes in that order, each context's own boxes after its root, the context's content after the negative ones. */
 	for (index = 0; index < entries.count; index++) {
 		entry = wb_vector_at(&entries, index);
-		error = wb_vector_push(boxes, &entry->box);
-		if (error == 0 && entry->context)
+		if (split && entry->z >= 0) {
+			turn.box = root;
+			turn.part = LAYOUT_STACK_CONTENT;
+			error = wb_vector_push(boxes, &turn);
+			split = 0;
+			if (error != 0) {
+				wb_vector_release(&entries);
+				return error;
+			}
+		}
+		if (entry->context) {
 			error = position_emit(entry->box, entry->depth, boxes, NULL);
+		} else {
+			turn.box = entry->box;
+			turn.part = LAYOUT_STACK_WHOLE;
+			error = wb_vector_push(boxes, &turn);
+		}
 		if (error != 0) {
 			wb_vector_release(&entries);
 			return error;
@@ -243,9 +278,28 @@ position_emit(
 			*flow_index = boxes->count;
 	}
 
+	/* The content is last when no box of the context is above it. */
+	if (split) {
+		turn.box = root;
+		turn.part = LAYOUT_STACK_CONTENT;
+		error = wb_vector_push(boxes, &turn);
+		if (error != 0) {
+			wb_vector_release(&entries);
+			return error;
+		}
+	}
+
 	/* Succeeded: the order is listed. */
 	wb_vector_release(&entries);
 	return 0;
+}
+
+/* Tells whether a context root's background and borders can be painted apart from its content: a block that is not a form control, a replaced box or a view transition's image. */
+static int
+position_splits(
+	const struct layout_box *box)
+{
+	return box->kind == LAYOUT_BLOCK && box->control == DOM_CONTROL_NONE && !box->replaced && box->vt_old == NULL && box->vt_new == NULL;
 }
 
 /*
