@@ -472,7 +472,15 @@ images_mode(
 	if (value->length != sizeof(credentials) - 1U)
 		return IMAGES_MODE_ANONYMOUS;
 	for (index = 0; index < value->length; index++) {
-		if (tolower((unsigned char)vm_string_at(value, index)) != (unsigned char)credentials[index] || vm_string_at(value, index) > 0x7fU)
+		unsigned int unit;
+
+		/* Only ASCII letters fold; anything above is no match. */
+		unit = vm_string_at(value, index);
+		if (unit > 0x7fU)
+			return IMAGES_MODE_ANONYMOUS;
+		if (unit >= 'A' && unit <= 'Z')
+			unit += 'a' - 'A';
+		if (unit != (unsigned char)credentials[index])
 			return IMAGES_MODE_ANONYMOUS;
 	}
 	return IMAGES_MODE_CREDENTIALS;

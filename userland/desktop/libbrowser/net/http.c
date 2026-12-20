@@ -260,7 +260,8 @@ net_http_fetch_send(
 
 /*
  * Whether two URLs are of the same origin.  An origin that cannot be
- * written (out of memory) counts as different.
+ * written (out of memory) counts as different, and so does an opaque
+ * origin ("null"), which is the same as no other.
  */
 int
 net_url_same_origin(
@@ -276,7 +277,8 @@ net_url_same_origin(
 	wb_buffer_init(&right);
 	same = 0;
 	if (net_url_component(a, NET_URL_ORIGIN, &left) == 0 && net_url_component(b, NET_URL_ORIGIN, &right) == 0)
-		same = strcmp(wb_buffer_string(&left), wb_buffer_string(&right)) == 0;
+		same = strcmp(wb_buffer_string(&left), wb_buffer_string(&right)) == 0 &&
+		    strcmp(wb_buffer_string(&left), "null") != 0;
 	wb_buffer_release(&left);
 	wb_buffer_release(&right);
 	return same;
