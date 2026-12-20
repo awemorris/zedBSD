@@ -291,6 +291,73 @@ question_same_name(
 	return 1;
 }
 
+/*
+ * Makes the names a lookup asks for, in their order, from a name, ndots and
+ * a search list.  A name that ends in a dot is whole: it alone, without the
+ * dot.  Otherwise a name with ndots dots or more comes first as it stands,
+ * then the name completed by each domain, and a name with fewer dots comes
+ * last as it stands.  A completed name too long for the DNS is left out.
+ * Returns 0, or EAI_NONAME for a name that cannot be asked for (empty, too
+ * long, or ending in two dots).
+ */
+int
+resolver_search_names(
+	const char *name,
+	unsigned ndots,
+	const char *const *domains,
+	unsigned domain_count,
+	char (*names)[RESOLVER_NAME_LENGTH],
+	unsigned capacity,
+	unsigned *count)
+{
+	const char *walk;
+	size_t length;
+	size_t domain_length;
+	unsigned dots;
+	unsigned index;
+
+	/* The name's length, without a final dot. */
+	*count = 0;
+	if (name == NULL || capacity == 0U)
+		return EAI_NONAME;
+	length = strlen(name);
+	if (length != 0U && name[length - 1U] == '.') {
+		length--;
+		if (length == 0U || name[length - 1U] == '.' || length > RESOLVER_NAME_LENGTH - 1U)
+			return EAI_NONAME;
+		memcpy(names[0], name, length);
+		names[0][length] = '\0';
+		*count = 1;
+		return 0;
+	}
+	if (length == 0U || length > RESOLVER_NAME_LENGTH - 1U)
+		return EAI_NONAME;
+
+	/* As it stands first, when it has dots enough. */
+	dots = 0;
+	for (walk = name; *walk != '\0'; walk++)
+		if (*walk == '.')
+			dots++;
+	if (dots >= ndots)
+		memcpy(names[(*count)++], name, length + 1U);
+
+	/* Completed by each domain that leaves it short enough. */
+	for (index = 0; index < domain_count && *count < capacity; index++) {
+		domain_length = strlen(domains[index]);
+		if (domain_length == 0U || length + 1U + domain_length > RESOLVER_NAME_LENGTH - 1U)
+			continue;
+		memcpy(names[*count], name, length);
+		names[*count][length] = '.';
+		memcpy(names[*count] + length + 1U, domains[index], domain_length + 1U);
+		(*count)++;
+	}
+
+	/* As it stands last, when it has fewer dots. */
+	if (dots < ndots && *count < capacity)
+		memcpy(names[(*count)++], name, length + 1U);
+	return 0;
+}
+
 /* Supports the write16 operation. */
 static void
 write16(

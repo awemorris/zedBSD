@@ -84,22 +84,29 @@ res_init(
 	unsigned index;
 
 	memset(&_res, 0, sizeof(_res));
-	_res.retrans = 2;
-	_res.retry = 2;
-	_res.ndots = 1;
 	_res.options = RES_DEFAULT | RES_INIT;
 	_res.id = (unsigned short)(getpid() & 0xffff);
 
 	/* Takes the servers the system was configured with. */
-	if (resolver_load_config(&config) == 0) {
-		for (index = 0; index < config.count && index < MAXNS;
-		     index++) {
-			_res.nsaddr_list[index].sin_family = AF_INET;
-			_res.nsaddr_list[index].sin_port = htons(53);
-			_res.nsaddr_list[index].sin_addr = config.servers[index];
-			_res.nscount++;
-		}
+	(void)resolver_load_config(&config);
+	for (index = 0; index < config.count && index < MAXNS; index++) {
+		_res.nsaddr_list[index].sin_family = AF_INET;
+		_res.nsaddr_list[index].sin_port = htons(53);
+		_res.nsaddr_list[index].sin_addr = config.servers[index];
+		_res.nscount++;
 	}
+
+	/* Its options and search list; the local domain is the list's first. */
+	_res.ndots = (int)config.ndots;
+	_res.retrans = (int)(config.timeout_ms / 1000U);
+	_res.retry = (int)config.attempts;
+	for (index = 0; index < config.search_count && index < MAXDNSRCH; index++) {
+		memcpy(_res.dnsrch_storage[index], config.search[index], strlen(config.search[index]) + 1U);
+		_res.dnsrch[index] = _res.dnsrch_storage[index];
+	}
+	_res.dnsrch[index] = NULL;
+	if (index != 0U)
+		memcpy(_res.defdname, config.search[0], strlen(config.search[0]) + 1U);
 
 	/* Falls back to the local host, which is where a server often is. */
 	if (_res.nscount == 0) {
@@ -108,7 +115,6 @@ res_init(
 		_res.nsaddr_list[0].sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 		_res.nscount = 1;
 	}
-	_res.dnsrch[0] = NULL;
 
 	/* Reports successful completion. */
 	return 0;
@@ -645,9 +651,12 @@ res_querydomain(
 /*
  * Implements the res search operation.
  *
- * A name with enough dots in it is asked for as it stands; one without is
- * tried against each domain in the search list first, which is what makes a
- * short name mean the local one.
+ * Asks for each name resolver_search_names makes of the name, in turn: a
+ * name with enough dots as it stands first, one with fewer after the
+ * domains of the search list, and one that ends in a dot alone.  The search
+ * list is used for a name without a dot only with RES_DEFNAMES, and for one
+ * with a dot only with RES_DNSRCH.  A name the server says is not there, or
+ * has no such record, goes on to the next; any other failure ends it.
  */
 int
 res_search(
@@ -657,11 +666,15 @@ res_search(
 	unsigned char *answer,
 	int size)
 {
+	char names[MAXDNSRCH + 1][RESOLVER_NAME_LENGTH];
+	const char *domains[MAXDNSRCH];
 	const char *walk;
-	int dots;
-	int index;
+	unsigned domain_count;
+	unsigned count;
+	unsigned index;
+	int dotted;
+	int nodata;
 	int result;
-	int saved;
 
 	/* Handles the name availability. */
 	if (name == NULL) {
@@ -673,39 +686,36 @@ res_search(
 		return -1;
 	}
 
-	/* Counts what makes the name qualified already. */
-	dots = 0;
+	/* The search list, when the options allow it for this name. */
+	dotted = 0;
 	for (walk = name; *walk != '\0'; walk++)
 		if (*walk == '.')
-			dots++;
-
-	/* A name that ends in a dot names the root and is never completed. */
-	if (dots >= _res.ndots || (walk != name && walk[-1] == '.')) {
-		result = res_query(name, class_value, type, answer, size);
-		if (result >= 0)
-			return result;
-	}
-
-	/* Process each remaining element. */
-	saved = h_errno;
-	if ((_res.options & RES_DNSRCH) != 0) {
-		for (index = 0; index < MAXDNSRCH &&
-		     _res.dnsrch[index] != NULL; index++) {
-			result = res_querydomain(name, _res.dnsrch[index],
-						 class_value, type, answer,
-						 size);
-			if (result >= 0)
-				return result;
+			dotted = 1;
+	domain_count = 0;
+	if ((!dotted && (_res.options & RES_DEFNAMES) != 0) ||
+	    (dotted && (_res.options & RES_DNSRCH) != 0)) {
+		while (domain_count < MAXDNSRCH && _res.dnsrch[domain_count] != NULL) {
+			domains[domain_count] = _res.dnsrch[domain_count];
+			domain_count++;
 		}
 	}
+	if (resolver_search_names(name, _res.ndots > 0 ? (unsigned)_res.ndots : 0U, domains, domain_count, names, MAXDNSRCH + 1U, &count) != 0) {
+		h_errno = HOST_NOT_FOUND;
+		return -1;
+	}
 
-	/* A name not yet asked for on its own is asked for last. */
-	if (dots < _res.ndots) {
-		result = res_query(name, class_value, type, answer, size);
+	/* Each name until one is answered. */
+	nodata = 0;
+	for (index = 0; index < count; index++) {
+		result = res_query(names[index], class_value, type, answer, size);
 		if (result >= 0)
 			return result;
+		if (h_errno == NO_DATA)
+			nodata = 1;
+		else if (h_errno != HOST_NOT_FOUND)
+			return -1;
 	}
-	h_errno = saved != 0 ? saved : HOST_NOT_FOUND;
+	h_errno = nodata ? NO_DATA : HOST_NOT_FOUND;
 
 	/* Reports operation failure. */
 	return -1;

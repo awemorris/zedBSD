@@ -51,12 +51,35 @@ struct resolver_server {
 	uint32_t scope;
 };
 
-/* The IPv4 name servers (servers, count; nslookup's), and every name server in resolv.conf's order. */
+/* A name's text with its NUL, and the most domains a search list holds (resolv.h's MAXDNSRCH). */
+#define RESOLVER_NAME_LENGTH	254U
+#define RESOLVER_SEARCH_MAX	6U
+
+/* resolv.conf's options: their defaults and the most each takes. */
+#define RESOLVER_NDOTS_DEFAULT		1U
+#define RESOLVER_NDOTS_MAX		15U
+#define RESOLVER_TIMEOUT_MS_DEFAULT	2000U
+#define RESOLVER_TIMEOUT_MAX		30U
+#define RESOLVER_ATTEMPTS_DEFAULT	2U
+#define RESOLVER_ATTEMPTS_MAX		5U
+
+/*
+ * What resolv.conf says: the IPv4 name servers (servers, count; nslookup's),
+ * every name server in its order, the search list (from a search or a
+ * domain line), and the options: ndots, the wait of each try over UDP, the
+ * tries of each server, and rotate.
+ */
 struct resolver_config {
 	struct in_addr servers[DNS_MAX_NAMESERVERS];
 	unsigned count;
 	struct resolver_server list[DNS_MAX_NAMESERVERS];
 	unsigned list_count;
+	char search[RESOLVER_SEARCH_MAX][RESOLVER_NAME_LENGTH];
+	unsigned search_count;
+	unsigned ndots;
+	unsigned timeout_ms;
+	unsigned attempts;
+	int rotate;
 };
 
 int resolver_dns_build_query(uint8_t *, size_t, uint16_t, const char *,
@@ -66,6 +89,9 @@ int resolver_dns_parse(const uint8_t *, size_t, uint16_t, const char *,
 int resolver_dns_matches(const uint8_t *, size_t, uint16_t, const char *,
 			 uint16_t);
 int resolver_load_config(struct resolver_config *);
+int resolver_search_names(const char *name, unsigned ndots, const char *const *domains,
+			  unsigned domain_count, char (*names)[RESOLVER_NAME_LENGTH],
+			  unsigned capacity, unsigned *count);
 int resolver_query_server(const char *, uint16_t, const struct in_addr *,
 			  uint16_t, struct resolver_result *);
 int resolver_query(const char *, uint16_t, struct resolver_result *);

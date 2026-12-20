@@ -260,15 +260,36 @@ lines of
 .IR /etc/resolv.conf ;
 an IPv6 address may carry an interface suffix such as
 .IR fe80::1%ue0 .
-Lines beginning with
-.BR search ,
-.B domain
+Queries use port 53, UDP first, then TCP when an answer is cut.
+An address and a name found in
+.I /etc/hosts
+are never completed by the search list.
+.PP
+A name that is asked of the name servers is completed by the
+.B search
+(or
+.BR domain )
+line of
+.IR /etc/resolv.conf ,
+up to 6 domains, as
+.BR resolv.conf (5)
+describes.
+A name that ends in a dot is asked for as it stands, without the dot, and is not completed.
+A name with at least
+.B ndots
+(default 1) dots is asked for as it stands first, then with each domain;
+one with fewer dots is asked for with each domain first, then as it stands.
+The next name is tried only when the DNS says the name, or an address of the family asked for, is not there;
+a failure of the server or a time-out ends the lookup with that error.
+The
+.BR attempts:n ,
+.B timeout:n
 and
+.B rotate
+options of the
 .B options
-are ignored, and
-.B #
-starts a comment.
-Queries use port 53, UDP first (two attempts with a 2 second receive timeout), then TCP.
+line are used, and the canonical name is the name that gave the address.
+.PP
 .I /etc/hosts
 holds lines of the form
 .IR "ADDRESS NAME [ALIAS...]" ,
