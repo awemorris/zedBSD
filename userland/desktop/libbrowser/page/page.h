@@ -704,6 +704,7 @@ int page_frame_view_transition(void *context, struct dom_element *element, int s
 double page_frame_view_transition_duration(void *context, struct dom_element *element);
 double page_transition_longest(const struct layout_box *box, int depth);
 int page_frame_capture(void *context, struct dom_element *element);
+int page_document_shown(const struct page *page, const struct dom_document *document);
 uint64_t page_frames_generation(struct page *page);
 uint64_t page_frames_generation_count(struct page *page, size_t *iframes);
 int page_frame_paint(void *context, const struct dom_element *element, layout_unit width, layout_unit height, float zoom, struct paint_frame **out);
