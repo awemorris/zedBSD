@@ -20,6 +20,10 @@
  * currentColor is the element's color.  Strokes, clip paths, masks, filters,
  * text and CSS rules from style sheets for the descendants are not drawn.
  *
+ * A <use> whose target holds it, or holds a <use> being drawn, draws
+ * nothing.  A picture stops at limits on nesting, on the elements it visits and
+ * on the layers it allocates; what was drawn by then is the picture.
+ *
  * Shapes are filled by scanlines with SVG_SUBLINES sub-scanlines per row and
  * exact horizontal coverage, nonzero or even-odd.
  */
@@ -48,6 +52,19 @@
 /* How many line segments a curve is cut into, and the most points of one shape. */
 #define SVG_CURVE_STEPS		24
 #define SVG_POINTS_MAX		200000
+
+/* The most nested <use> elements drawn, and the most clip paths drawn at once. */
+#define SVG_USE_DEPTH		16
+#define SVG_CLIP_DEPTH		16
+
+/* The most ancestors followed from one element when looking for a cycle. */
+#define SVG_ANCESTORS_MAX	(SVG_DEPTH * 4)
+
+/* The most elements one picture visits (children walked and <use> elements expanded). */
+#define SVG_VISITS_MAX		(1UL << 18)
+
+/* The most pixels of layers one picture allocates, summed over all of them. */
+#define SVG_LAYER_PIXELS_MAX	(1UL << 28)
 
 /* A fill rule. */
 enum svg_rule {
@@ -114,12 +131,23 @@ struct svg_shape {
 static PORTABLE_THREAD_LOCAL float svg_view_width;
 static PORTABLE_THREAD_LOCAL float svg_view_height;
 
+/* What one picture's drawing has done so far: the <use> and clip paths being drawn, and its totals. */
+struct svg_run {
+	const struct dom_element *uses[SVG_USE_DEPTH];
+	int use_count;
+	const struct dom_element *clips[SVG_CLIP_DEPTH];
+	int clip_count;
+	unsigned long visits;
+	unsigned long layer_pixels;
+};
+
 /* The bitmap being drawn: premultiplied float RGBA, and a row's coverage. */
 struct svg_canvas {
 	float *pixels;
 	float *coverage;
 	int width;
 	int height;
+	struct svg_run *run;
 };
 
 /* One edge for the scanline: its upper end first, and its direction. */
@@ -186,6 +214,9 @@ static int svg_overflow_clips(const struct dom_element *element);
 static int svg_draw_viewport(struct svg_canvas *canvas, const struct dom_element *element, const struct dom_element *use, const struct svg_matrix *matrix, const struct svg_style *style, int depth);
 static int svg_composite_masked(struct svg_canvas *canvas, const struct svg_canvas *layer, const struct svg_canvas *mask);
 static int svg_canvas_like(struct svg_canvas *canvas, const struct svg_canvas *model);
+static int svg_visit(struct svg_run *run);
+static int svg_layers_allowed(const struct svg_canvas *canvas, int count);
+static int svg_use_circular(const struct svg_run *run, const struct dom_element *use, const struct dom_element *target);
 
 /*
  * Draws an <svg> element into a new bitmap at its width and height (its
@@ -204,6 +235,7 @@ page_svg_render(
 {
 	struct wb_buffer buffer;
 	struct svg_canvas canvas;
+	struct svg_run run;
 	struct svg_matrix matrix;
 	struct svg_style style;
 	const char *text;
@@ -381,6 +413,8 @@ page_svg_render(
 	matrix.f = shift_y;
 
 	/* The canvas: transparent. */
+	memset(&run, 0, sizeof(run));
+	canvas.run = &run;
 	canvas.width = pixel_width;
 	canvas.height = pixel_height;
 	canvas.pixels = calloc((size_t)pixel_width * (size_t)pixel_height * 4U, sizeof(float));
@@ -503,6 +537,7 @@ svg_walk(
 	struct wb_buffer buffer;
 	const struct dom_element *clip;
 	const char *text;
+	int index;
 	int hidden;
 	int error;
 
@@ -516,6 +551,10 @@ svg_walk(
 		element = (const struct dom_element *)child;
 		if (element->ns != DOM_NS_SVG)
 			continue;
+
+		/* A picture visits only so many elements. */
+		if (!svg_visit(canvas->run))
+			return 0;
 
 		/* What is not drawn: definitions and the elements that only describe. */
 		if (svg_name_is(element, "defs") ||
@@ -550,6 +589,11 @@ svg_walk(
 
 		/* A clip path (clip-path="url(#id)", as an attribute or in the style attribute) masks what the element draws. */
 		clip = svg_clip_path_of(element);
+		for (index = 0; clip != NULL && index < canvas->run->clip_count; index++) {
+			/* A clip path inside its own drawing is not applied. */
+			if (canvas->run->clips[index] == clip)
+				clip = NULL;
+		}
 		if (clip != NULL) {
 			error = svg_draw_clipped(canvas, element, &matrix, &style, clip, depth);
 		} else {
@@ -2429,12 +2473,70 @@ svg_canvas_like(
 {
 	canvas->width = model->width;
 	canvas->height = model->height;
+	canvas->run = model->run;
 	canvas->pixels = calloc((size_t)model->width * (size_t)model->height * 4U, sizeof(float));
 	canvas->coverage = calloc((size_t)model->width + 2U, sizeof(float));
 	if (canvas->pixels == NULL || canvas->coverage == NULL) {
 		free(canvas->pixels);
 		free(canvas->coverage);
 		return ENOMEM;
+	}
+	return 0;
+}
+
+/* Counts one more element visited; 0 when the picture has visited its share. */
+static int
+svg_visit(struct svg_run *run)
+{
+	if (run->visits >= SVG_VISITS_MAX)
+		return 0;
+	run->visits++;
+	return 1;
+}
+
+/* Counts count layers of the canvas's size; 0 when the picture has allocated its share. */
+static int
+svg_layers_allowed(
+	const struct svg_canvas *canvas,
+	int count)
+{
+	unsigned long cost;
+
+	cost = (unsigned long)count * (unsigned long)canvas->width * (unsigned long)canvas->height;
+	if (cost > SVG_LAYER_PIXELS_MAX || canvas->run->layer_pixels > SVG_LAYER_PIXELS_MAX - cost)
+		return 0;
+	canvas->run->layer_pixels += cost;
+	return 1;
+}
+
+/*
+ * Whether the target holds the use or a <use> being drawn, so that drawing
+ * it would draw it again.  The ancestors are followed through the SVG
+ * elements only; more of them than a drawing nests is taken as a cycle.
+ */
+static int
+svg_use_circular(
+	const struct svg_run *run,
+	const struct dom_element *use,
+	const struct dom_element *target)
+{
+	const struct dom_node *node;
+	const struct dom_element *host;
+	int index;
+	int steps;
+
+	for (index = -1; index < run->use_count; index++) {
+		host = index < 0 ? use : run->uses[index];
+		node = &host->node;
+		steps = 0;
+		while (node != NULL && node->type == DOM_ELEMENT &&
+		    ((const struct dom_element *)node)->ns == DOM_NS_SVG) {
+			if (node == &target->node)
+				return 1;
+			if (++steps > SVG_ANCESTORS_MAX)
+				return 1;
+			node = node->parent;
+		}
 	}
 	return 0;
 }
@@ -2459,6 +2561,9 @@ svg_draw_clipped(
 	struct svg_style plain;
 	int error;
 
+	/* Clip paths nested too deep, or layers past the picture's share, draw nothing. */
+	if (canvas->run->clip_count >= SVG_CLIP_DEPTH || !svg_layers_allowed(canvas, 2))
+		return 0;
 	error = svg_canvas_like(&layer, canvas);
 	if (error != 0)
 		return error;
@@ -2478,7 +2583,9 @@ svg_draw_clipped(
 		plain.stroke_none = 1;
 		plain.stroke_width = 1.0f;
 		plain.stroke_opacity = 1.0f;
+		canvas->run->clips[canvas->run->clip_count++] = clip;
 		error = svg_walk(&mask, &clip->node, matrix, &plain, depth + 1);
+		canvas->run->clip_count--;
 	}
 	if (error == 0)
 		error = svg_composite_masked(canvas, &layer, &mask);
@@ -2542,7 +2649,13 @@ svg_draw_use(
 		top = top->parent;
 	target = svg_find_id(top, text + 1, 0);
 	wb_buffer_release(&buffer);
-	if (target == NULL || target == element)
+	if (target == NULL || target == element || target->ns != DOM_NS_SVG)
+		return 0;
+
+	/* Nested too deep, past the picture's share of elements, or holding itself, draws nothing. */
+	if (canvas->run->use_count >= SVG_USE_DEPTH || !svg_visit(canvas->run))
+		return 0;
+	if (svg_use_circular(canvas->run, element, target))
 		return 0;
 
 	/* The use's x and y move the target. */
@@ -2568,9 +2681,12 @@ svg_draw_use(
 	svg_style_read(target, &own, &hidden, 0);
 	if (hidden)
 		return 0;
+	canvas->run->uses[canvas->run->use_count++] = element;
 	if (svg_name_is(target, "svg") || svg_name_is(target, "symbol"))
-		return svg_draw_viewport(canvas, target, element, &placed, &own, depth + 1);
-	error = svg_draw_node(canvas, target, &placed, &own, depth + 1);
+		error = svg_draw_viewport(canvas, target, element, &placed, &own, depth + 1);
+	else
+		error = svg_draw_node(canvas, target, &placed, &own, depth + 1);
+	canvas->run->use_count--;
 	return error;
 }
 
@@ -2845,6 +2961,10 @@ svg_draw_viewport(
 	saved_height = svg_view_height;
 	svg_view_width = view > 0 ? box[2] : width;
 	svg_view_height = view > 0 ? box[3] : height;
+
+	/* Past the picture's budget of layers the children are drawn unclipped, which keeps an icon that stays in its box. */
+	if (clips && !svg_layers_allowed(canvas, 2))
+		clips = 0;
 	if (!clips) {
 		error = svg_walk(canvas, &element->node, &inner, style, depth + 1);
 	} else {
