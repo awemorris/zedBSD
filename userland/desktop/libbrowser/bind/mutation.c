@@ -286,7 +286,6 @@ static int mutation_record_of(struct vm_realm *realm, vm_value receiver, struct 
 static int mutation_observer_of(struct vm_realm *realm, vm_value receiver, struct mutation_observer **observer);
 static struct bind_window *mutation_window_for(struct vm_realm *realm, struct dom_node *node);
 static int mutation_record_list(struct vm_realm *realm, struct mutation_record *record, int removed, vm_value *result);
-static int mutation_node_list(struct bind_window *window, struct dom_node *const *nodes, size_t count, vm_value *result);
 static int mutation_observe(struct mutation_observer *observer, struct dom_node *node, const struct mutation_settings *settings);
 static int mutation_options(struct vm_realm *realm, vm_value options, struct mutation_settings *settings, struct vm_cell **filter);
 static int mutation_boolean(struct vm_realm *realm, vm_value options, const char *name, int *present, int *enabled);
@@ -1829,7 +1828,7 @@ mutation_record_list(
 	if (record->kind != MUTATION_RECORD_CHILD_LIST) {
 		status = bind_empty_node_list(window, &made);
 	} else {
-		status = mutation_node_list(window, mutation_nodes_array(nodes), nodes->count, &made);
+		status = bind_static_node_list(window->realm, record->target, mutation_nodes_array(nodes), nodes->count, &made);
 	}
 	if (status != 0)
 		return status;
@@ -1839,103 +1838,6 @@ mutation_record_list(
 	*result = made;
 
 	/* Succeeded: the list is reported. */
-	return 0;
-}
-
-/* Makes a complete static NodeList-shaped sequence under explicit temporary ownership. */
-static int
-mutation_node_list(
-	struct bind_window *window,
-	struct dom_node *const *nodes,
-	size_t count,
-	vm_value *result)
-{
-	struct vm_realm *realm;
-	struct vm_object *constructor;
-	struct vm_object *list;
-	struct vm_cell *roots[4];
-	vm_value sequence;
-	vm_value name;
-	size_t position;
-	unsigned index;
-	unsigned registered;
-	int status;
-
-	/* Native ownership retains a newly wrapped node without relying on caller stack scanning. */
-	realm = window->realm;
-	memset(roots, 0, sizeof(roots));
-
-	/* Empty slots retain every newborn before the next VM allocation. */
-	registered = 0;
-	status = 0;
-	for (index = 0; index < 4U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
-		if (status != 0)
-			break;
-		registered++;
-	}
-
-	/* List publication is delayed until every constructor decoration succeeds. */
-	if (status == 0) {
-		do {
-			/* Start with an empty sequence while the record retains all input native nodes. */
-			status = js_builtin_array(realm, NULL, 0, &sequence);
-			if (status != 0)
-				break;
-
-			/* Retain the sequence before constructing any node wrapper. */
-			list = (struct vm_object *)vm_value_as_cell(sequence);
-			roots[1] = &list->cell;
-
-			/* Snapshot every native node in order without exposing a partially constructed list. */
-			for (position = 0; position < count; position++) {
-				status = bind_array_push_node(window, list, nodes[position]);
-				if (status != 0)
-					break;
-			}
-
-			/* A failed wrapper or array property leaves the collection unpublished. */
-			if (status != 0)
-				break;
-
-			/* The constructor object is protected before its name is allocated. */
-			constructor = vm_object_create(realm->heap, realm->object_prototype);
-			if (constructor == NULL) {
-				status = ENOMEM;
-				break;
-			}
-
-			/* A fallible name or property-key allocation cannot reclaim either collection object. */
-			roots[2] = &constructor->cell;
-			status = bind_string(realm, "NodeList", &name);
-			if (status != 0)
-				break;
-			roots[3] = vm_value_as_cell(name);
-
-			/* The collection exposes its constructor's name. */
-			status = js_builtin_value(realm, constructor, "name", name, VM_PROPERTY_DEFAULT);
-			if (status != 0)
-				break;
-
-			/* Attach the complete constructor before publishing the decorated list. */
-			status = js_builtin_value(realm, list, "constructor", vm_value_cell(constructor), VM_PROPERTY_DEFAULT);
-			if (status != 0)
-				break;
-			*result = sequence;
-		} while (0);
-	}
-
-	/* Release every slot actually registered, including allocation-failure paths. */
-	while (registered != 0) {
-		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
-	}
-
-	/* Report why no complete collection could be published. */
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the caller receives one fully decorated independent collection. */
 	return 0;
 }
 
