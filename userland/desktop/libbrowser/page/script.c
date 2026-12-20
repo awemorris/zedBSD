@@ -79,11 +79,14 @@ struct page_script {
  * whether its credentials mode is include, and the cookies the network
  * sends and keeps for it (a NET_CREDENTIALS_*).
  */
+#define SCRIPT_ORIGIN_MAX 512
+
 struct script_access {
 	int own;
 	int mode;
 	int include;
 	int credentials;
+	char origin[SCRIPT_ORIGIN_MAX];
 };
 
 /* One Fetch API request using the page's asynchronous network loader. */
@@ -171,7 +174,8 @@ static int script_request_sync(void *context, const struct bind_request *request
 static void script_fetch_arrived(void *context, struct net_request *request);
 static int script_access_start(struct page *page, const struct bind_request *request, const char *location, struct script_access *access);
 static int script_access_check(struct page *page, const struct script_access *access, const char *location, const char *url, const char *headers, size_t length, int *opaque);
-static void script_access_refused(struct page *page, const char *location, const char *why);
+static void script_access_refused(struct page *page, const struct script_access *access, const char *location, const char *why);
+static int script_access_owns(struct page *page, const struct script_access *access, const char *url);
 static void script_fetch_remove(struct page_fetch_request *entry);
 static void script_fetch_unlink(struct page_fetch_request *entry);
 static int script_node_inserted(void *context, struct dom_node *node);
@@ -689,17 +693,23 @@ script_fetch_sync(
 static void
 script_access_refused(
 	struct page *page,
+	const struct script_access *access,
 	const char *location,
 	const char *why)
 {
 	struct wb_buffer origin;
 	struct wb_buffer message;
+	int error;
 
 	if (page->window == NULL)
 		return;
 	wb_buffer_init(&origin);
 	wb_buffer_init(&message);
-	if (page_origin_text(page, &origin) == 0 &&
+	if (access->origin[0] != '\0')
+		error = wb_buffer_append_string(&origin, access->origin);
+	else
+		error = page_origin_text(page, &origin);
+	if (error == 0 &&
 	    wb_buffer_printf(&message, "Access to %s from origin %s was blocked: %s", location, wb_buffer_string(&origin), why) == 0)
 		bind_console(page->window, BIND_CONSOLE_ERROR, wb_buffer_string(&message));
 	wb_buffer_release(&message);
@@ -718,7 +728,16 @@ script_access_start(
 	const char *location,
 	struct script_access *access)
 {
-	access->own = page_url_own_origin(page, location);
+	access->origin[0] = '\0';
+	if (request->origin == NULL) {
+		access->own = page_url_own_origin(page, location);
+	} else {
+		if (strlen(request->origin) < sizeof(access->origin))
+			strcpy(access->origin, request->origin);
+		else
+			strcpy(access->origin, "null");
+		access->own = script_access_owns(page, access, location);
+	}
 	access->mode = request->mode;
 	access->include = request->credentials == BIND_CREDENTIALS_INCLUDE;
 	if (request->credentials == BIND_CREDENTIALS_INCLUDE)
@@ -728,10 +747,22 @@ script_access_start(
 	else
 		access->credentials = NET_CREDENTIALS_SAME_ORIGIN;
 	if (request->mode == BIND_MODE_SAME_ORIGIN && !access->own) {
-		script_access_refused(page, location, "the request's mode is same-origin");
+		script_access_refused(page, access, location, "the request's mode is same-origin");
 		return EACCES;
 	}
 	return 0;
+}
+
+/* Tells whether a URL is of the origin a script's request is made from. */
+static int
+script_access_owns(
+	struct page *page,
+	const struct script_access *access,
+	const char *url)
+{
+	if (access->origin[0] == '\0')
+		return page_url_own_origin(page, url);
+	return page_origin_owns(access->origin, url);
 }
 
 /*
@@ -752,19 +783,20 @@ script_access_check(
 	int *opaque)
 {
 	*opaque = 0;
-	if (access->own && (url == NULL || url[0] == '\0' || page_url_own_origin(page, url)))
+	if (access->own && url != NULL && url[0] != '\0' && script_access_owns(page, access, url))
 		return 0;
 	if (access->mode == BIND_MODE_NO_CORS) {
 		*opaque = 1;
 		return 0;
 	}
 	if (access->mode == BIND_MODE_SAME_ORIGIN) {
-		script_access_refused(page, location, "the request's mode is same-origin and it was redirected to another origin");
+		script_access_refused(page, access, location, "the request's mode is same-origin and it was redirected to another origin");
 		return EACCES;
 	}
-	if (page_cors_allows(page, headers, length, access->include))
+	if (access->origin[0] != '\0' ? page_cors_allows_origin(access->origin, headers, length, access->include) :
+	    page_cors_allows(page, headers, length, access->include))
 		return 0;
-	script_access_refused(page, location, access->include ?
+	script_access_refused(page, access, location, access->include ?
 	    "the response does not allow it with credentials (Access-Control-Allow-Origin, Access-Control-Allow-Credentials)" :
 	    "the response does not allow it (Access-Control-Allow-Origin)");
 	return EACCES;
@@ -952,6 +984,8 @@ script_request(
 		wb_buffer_clear(&location);
 		error = page_resolve_href_url(page, request->href, &location);
 	}
+	if (error == 0 && request->origin != NULL && strncmp(wb_buffer_string(&location), "data:", 5U) != 0)
+		error = EACCES;
 	if (error == 0)
 		error = page_fetch(page_cookies(page), page->base, wb_buffer_string(&location), &bytes, &final_url);
 	response_status = 0;
