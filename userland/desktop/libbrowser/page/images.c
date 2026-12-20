@@ -103,7 +103,7 @@ static int images_source(struct page *page, const struct dom_element *element, c
 static int images_mode(const struct dom_element *element);
 static struct page_image *images_find(const struct page *page, const char *location, int mode);
 static int images_load(struct page *page, const struct dom_element *element, const struct vm_string *src);
-static const struct img_bitmap *images_svg(struct page *page, const struct dom_element *element, const struct css_style *style);
+static const struct img_bitmap *images_svg(struct page *page, struct css_engine *css, const struct dom_element *element, const struct css_style *style);
 static int images_fetch(struct page *page, const char *location, int mode, struct page_image **loaded);
 static void images_origin_record(struct page *page, struct page_image *image, const char *final_url, const char *headers, size_t headers_length);
 static int images_origin_text(const char *url, int *web, struct wb_buffer *origin);
@@ -210,6 +210,7 @@ page_load_images(
 const struct img_bitmap *
 page_image_of(
 	void *context,
+	struct css_engine *css,
 	const struct dom_element *element,
 	const struct css_style *style)
 {
@@ -232,7 +233,7 @@ page_image_of(
 
 	/* An inline <svg> is drawn once into a bitmap the table keeps (ws074-p228). */
 	if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG)
-		return images_svg(page, element, style);
+		return images_svg(page, css, element, style);
 
 	/* The element's source or data, resolved against the page's location. */
 	source_name = "src";
@@ -883,6 +884,7 @@ images_arrived(
 static const struct img_bitmap *
 images_svg(
 	struct page *page,
+	struct css_engine *css,
 	const struct dom_element *element,
 	const struct css_style *style)
 {
@@ -903,6 +905,8 @@ images_svg(
 		paint.stroke = style->stroke_color;
 		paint.fill_kind = style->fill_kind;
 		paint.stroke_kind = style->stroke_kind;
+		paint.css = css;
+		paint.style = style;
 	}
 
 	/* Drawn before. */

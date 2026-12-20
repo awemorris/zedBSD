@@ -17,8 +17,14 @@
  * display, from attributes and the style attribute, inherited through g; a
  * gradient fill by its first stop.  The root element's fill, stroke and color
  * come from the page's CSS (which also reads the root's attributes), and
- * currentColor is the element's color.  Strokes, clip paths, masks, filters,
- * text and CSS rules from style sheets for the descendants are not drawn.
+ * currentColor is the element's color.  Clip paths are drawn; masks, filters,
+ * text and CSS rules from style sheets for the descendants are not.
+ *
+ * A <foreignObject> draws the HTML elements directly inside it as blocks
+ * stacked from its top: each one's background color and gradient images,
+ * sized by its computed width and height, are drawn, clipped to the
+ * foreignObject's rectangle.  Text, margins, borders, rounded corners and
+ * filters of the HTML are not drawn.
  *
  * An element's opacity composites what it draws as a group, on a layer of its
  * own; past a few nested ones, or where nothing can overlap itself, it scales
@@ -139,6 +145,20 @@ struct svg_shape {
 static PORTABLE_THREAD_LOCAL float svg_view_width;
 static PORTABLE_THREAD_LOCAL float svg_view_height;
 
+/*
+ * A bitmap a shape is filled from instead of a color: the bitmap covers the
+ * rectangle (x, y, width, height) of the user space, and a device pixel finds
+ * its texel through the inverse of the transform it was drawn with.
+ */
+struct svg_source {
+	const struct img_bitmap *bitmap;
+	struct svg_matrix inverse;
+	float x;
+	float y;
+	float width;
+	float height;
+};
+
 /* What one picture's drawing has done so far: the <use> and clip paths being drawn, and its totals. */
 struct svg_run {
 	const struct dom_element *uses[SVG_USE_DEPTH];
@@ -149,6 +169,10 @@ struct svg_run {
 	unsigned long layer_pixels;
 	/* The opacity layers being drawn. */
 	int fades;
+	/* What styles the HTML inside a <foreignObject>: the page's engine, the root's own style and the root (all NULL when the picture has none). */
+	struct css_engine *css;
+	const struct css_style *root_style;
+	const struct dom_element *root;
 };
 
 /* The bitmap being drawn: premultiplied float RGBA, and a row's coverage. */
@@ -216,8 +240,13 @@ static int svg_shape_ellipse(struct svg_shape *shape, const struct svg_matrix *m
 static int svg_shape_rect(struct svg_shape *shape, const struct svg_matrix *matrix, float x, float y, float width, float height, float rx, float ry);
 static int svg_shape_points(struct svg_shape *shape, const struct svg_matrix *matrix, const char *text);
 static int svg_fill(struct svg_canvas *canvas, const struct svg_shape *shape, uint32_t color, float alpha, enum svg_rule rule);
+static int svg_fill_source(struct svg_canvas *canvas, const struct svg_shape *shape, uint32_t color, float alpha, enum svg_rule rule, const struct svg_source *source);
+static int svg_matrix_invert(const struct svg_matrix *matrix, struct svg_matrix *inverse);
+static int svg_css_style(struct svg_run *run, struct dom_element *node, struct css_style *scratch, const struct css_style **out);
+static int svg_draw_foreign(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style);
+static int svg_draw_foreign_block(struct svg_canvas *canvas, const struct svg_matrix *matrix, const struct svg_style *style, const struct css_style *block, const float box[4], const float clip[4]);
 static int svg_stroke(struct svg_canvas *canvas, const struct svg_shape *shape, const struct svg_matrix *matrix, const struct svg_style *style, uint32_t color, float alpha);
-static void svg_composite_row(struct svg_canvas *canvas, int row, uint32_t color, float alpha);
+static void svg_composite_row(struct svg_canvas *canvas, int row, uint32_t color, float alpha, const struct svg_source *source);
 static struct dom_element *svg_find_root(struct dom_node *node, int depth);
 static const struct dom_element *svg_find_id(const struct dom_node *node, const char *id, int depth);
 static uint32_t svg_gradient_color(const struct dom_element *svg, const char *reference, uint32_t fallback, int *found);
@@ -444,6 +473,13 @@ page_svg_render(
 	canvas.top = pixel_height;
 	canvas.bottom = 0;
 
+	/* The HTML inside a <foreignObject> is styled by the page's engine, from the root's own style. */
+	if (paint != NULL && paint->css != NULL && paint->style != NULL) {
+		run.css = paint->css;
+		run.root_style = paint->style;
+		run.root = svg;
+	}
+
 	/* The initial style: black fill, opaque. */
 	style.fill = 0xff000000U;
 	style.fill_none = 0;
@@ -587,7 +623,6 @@ svg_walk(
 		    svg_name_is(element, "style") ||
 		    svg_name_is(element, "title") ||
 		    svg_name_is(element, "desc") ||
-		    svg_name_is(element, "foreignObject") ||
 		    svg_name_is(element, "symbol") ||
 		    svg_name_is(element, "pattern"))
 			continue;
@@ -1959,6 +1994,19 @@ svg_fill(
 	float alpha,
 	enum svg_rule rule)
 {
+	return svg_fill_source(canvas, shape, color, alpha, rule, NULL);
+}
+
+/* Fills a shape with a color, or with the texels of a source bitmap when there is one (then the color is not used). */
+static int
+svg_fill_source(
+	struct svg_canvas *canvas,
+	const struct svg_shape *shape,
+	uint32_t color,
+	float alpha,
+	enum svg_rule rule,
+	const struct svg_source *source)
+{
 	struct svg_edge *edges;
 	float *crossings_x;
 	int *crossings_direction;
@@ -2099,7 +2147,7 @@ svg_fill(
 			}
 		}
 		if (touched)
-			svg_composite_row(canvas, row, color, alpha);
+			svg_composite_row(canvas, row, color, alpha, source);
 	}
 
 	/* Succeeded: the shape is drawn. */
@@ -2109,13 +2157,14 @@ svg_fill(
 	return 0;
 }
 
-/* Composites a color over a row with the row's coverage (premultiplied "over"). */
+/* Composites a color (or the texels of a source bitmap) over a row with the row's coverage (premultiplied "over"). */
 static void
 svg_composite_row(
 	struct svg_canvas *canvas,
 	int row,
 	uint32_t color,
-	float alpha)
+	float alpha,
+	const struct svg_source *source)
 {
 	float *pixel;
 	float source_alpha;
@@ -2123,6 +2172,11 @@ svg_composite_row(
 	float green;
 	float blue;
 	float cover;
+	float user_x;
+	float user_y;
+	uint32_t texel;
+	int texel_x;
+	int texel_y;
 	int column;
 
 	red = (float)((color >> 16) & 0xffU) / 255.0f;
@@ -2140,12 +2194,287 @@ svg_composite_row(
 		if (cover > 1.0f)
 			cover = 1.0f;
 		source_alpha = cover * alpha;
+
+		/* A source bitmap gives the pixel's color: the texel under the pixel's centre. */
+		if (source != NULL) {
+			user_x = source->inverse.a * ((float)column + 0.5f) + source->inverse.c * ((float)row + 0.5f) + source->inverse.e;
+			user_y = source->inverse.b * ((float)column + 0.5f) + source->inverse.d * ((float)row + 0.5f) + source->inverse.f;
+			texel_x = (int)floorf((user_x - source->x) * (float)source->bitmap->width / source->width);
+			texel_y = (int)floorf((user_y - source->y) * (float)source->bitmap->height / source->height);
+			if (texel_x < 0)
+				texel_x = 0;
+			if (texel_x >= source->bitmap->width)
+				texel_x = source->bitmap->width - 1;
+			if (texel_y < 0)
+				texel_y = 0;
+			if (texel_y >= source->bitmap->height)
+				texel_y = source->bitmap->height - 1;
+			texel = source->bitmap->pixels[(size_t)texel_y * (size_t)source->bitmap->width + (size_t)texel_x];
+			red = (float)((texel >> 16) & 0xffU) / 255.0f;
+			green = (float)((texel >> 8) & 0xffU) / 255.0f;
+			blue = (float)(texel & 0xffU) / 255.0f;
+			source_alpha = cover * alpha * (float)(texel >> 24) / 255.0f;
+		}
 		pixel = &canvas->pixels[((size_t)row * (size_t)canvas->width + (size_t)column) * 4U];
 		pixel[0] = red * source_alpha + pixel[0] * (1.0f - source_alpha);
 		pixel[1] = green * source_alpha + pixel[1] * (1.0f - source_alpha);
 		pixel[2] = blue * source_alpha + pixel[2] * (1.0f - source_alpha);
 		pixel[3] = source_alpha + pixel[3] * (1.0f - source_alpha);
 	}
+}
+
+/* Inverts an affine transform; 0 when it has no inverse (it collapses the plane). */
+static int
+svg_matrix_invert(
+	const struct svg_matrix *matrix,
+	struct svg_matrix *inverse)
+{
+	float determinant;
+
+	/* A transform that flattens the picture has no inverse. */
+	determinant = matrix->a * matrix->d - matrix->b * matrix->c;
+	if (fabsf(determinant) < 1.0e-12f)
+		return 0;
+	inverse->a = matrix->d / determinant;
+	inverse->b = -matrix->b / determinant;
+	inverse->c = -matrix->c / determinant;
+	inverse->d = matrix->a / determinant;
+	inverse->e = (matrix->c * matrix->f - matrix->d * matrix->e) / determinant;
+	inverse->f = (matrix->b * matrix->e - matrix->a * matrix->f) / determinant;
+	return 1;
+}
+
+/*
+ * Gets the computed style of an HTML element inside the svg: the styles of
+ * the elements from the root down to it are worked out in turn (the engine
+ * keeps them for later), two scratch styles taking turns so that a parent's
+ * is not overwritten.  ENOENT when the picture has no engine, or the element
+ * is not below the root within the limit.
+ */
+static int
+svg_css_style(
+	struct svg_run *run,
+	struct dom_element *node,
+	struct css_style *scratch,
+	const struct css_style **out)
+{
+	struct dom_element *chain[SVG_ANCESTORS_MAX];
+	struct dom_node *up;
+	const struct css_style *parent;
+	const struct css_style *got;
+	int count;
+	int index;
+	int turn;
+	int error;
+
+	/* The ancestors up to the root, the nearest first. */
+	if (run->css == NULL || run->root_style == NULL || run->root == NULL)
+		return ENOENT;
+	count = 0;
+	up = &node->node;
+	while (up != NULL && up != &run->root->node) {
+		if (up->type != DOM_ELEMENT || count >= SVG_ANCESTORS_MAX)
+			return ENOENT;
+		chain[count] = (struct dom_element *)up;
+		count++;
+		up = up->parent;
+	}
+	if (up == NULL)
+		return ENOENT;
+
+	/* Each one's style from the root's down. */
+	parent = run->root_style;
+	turn = 0;
+	for (index = count - 1; index >= 0; index--) {
+		error = css_engine_restyle(run->css, chain[index], parent, &scratch[turn], &got);
+		if (error == ENOENT) {
+			error = css_engine_compute(run->css, chain[index], parent, &scratch[turn]);
+			got = &scratch[turn];
+		}
+		if (error != 0)
+			return error;
+		parent = got;
+		turn ^= 1;
+	}
+
+	/* Succeeded: the element's style. */
+	*out = parent;
+	return 0;
+}
+
+/*
+ * Draws a <foreignObject>: the HTML elements directly inside it, each a block
+ * stacked below the one before, with their backgrounds (see the file's head).
+ * What the blocks cover is cut to the foreignObject's rectangle.
+ */
+static int
+svg_draw_foreign(
+	struct svg_canvas *canvas,
+	const struct dom_element *element,
+	const struct svg_matrix *matrix,
+	const struct svg_style *style)
+{
+	struct css_style *scratch;
+	const struct css_style *block;
+	const struct dom_node *child;
+	float clip[4];
+	float box[4];
+	float cursor;
+	int error;
+
+	/* Without an engine to style the HTML, nothing is drawn. */
+	if (canvas->run->css == NULL || canvas->run->root_style == NULL)
+		return 0;
+
+	/* The foreignObject's rectangle. */
+	clip[0] = svg_parse_attribute_number(element, "x", 0.0f);
+	clip[1] = svg_parse_attribute_number(element, "y", 0.0f);
+	clip[2] = svg_parse_attribute_number(element, "width", 0.0f);
+	clip[3] = svg_parse_attribute_number(element, "height", 0.0f);
+	if (clip[2] <= 0.0f || clip[3] <= 0.0f)
+		return 0;
+	scratch = malloc(2U * sizeof(*scratch));
+	if (scratch == NULL)
+		return ENOMEM;
+
+	/* The blocks, stacked from the top. */
+	error = 0;
+	cursor = 0.0f;
+	for (child = element->node.first_child; child != NULL && error == 0; child = child->next) {
+		if (child->type != DOM_ELEMENT || ((const struct dom_element *)child)->ns != DOM_NS_HTML)
+			continue;
+		if (!svg_visit(canvas->run))
+			break;
+		if (svg_css_style(canvas->run, (struct dom_element *)child, scratch, &block) != 0)
+			continue;
+		if (block->display == CSS_DISPLAY_NONE)
+			continue;
+
+		/* Its width: a length, a share of the foreignObject's, or all of it. */
+		box[0] = clip[0];
+		box[1] = clip[1] + cursor;
+		box[2] = clip[2];
+		if (block->width.unit == CSS_UNIT_PX)
+			box[2] = block->width.value;
+		else if (block->width.unit == CSS_UNIT_PERCENT)
+			box[2] = block->width.value * clip[2] / 100.0f + block->width.offset;
+
+		/* Its height: a length or a share of the foreignObject's; without text laid out, no height means nothing to draw. */
+		box[3] = 0.0f;
+		if (block->height.unit == CSS_UNIT_PX)
+			box[3] = block->height.value;
+		else if (block->height.unit == CSS_UNIT_PERCENT)
+			box[3] = block->height.value * clip[3] / 100.0f + block->height.offset;
+
+		/* Drawn; the next block starts below it. */
+		error = svg_draw_foreign_block(canvas, matrix, style, block, box, clip);
+		cursor += box[3];
+	}
+	free(scratch);
+	return error;
+}
+
+/* Draws one block's background color and gradient layers (the last layer lowest) in box, cut to clip; both are x, y, width, height of the user space. */
+static int
+svg_draw_foreign_block(
+	struct svg_canvas *canvas,
+	const struct svg_matrix *matrix,
+	const struct svg_style *style,
+	const struct css_style *block,
+	const float box[4],
+	const float clip[4])
+{
+	struct svg_shape shape;
+	struct svg_source source;
+	struct css_background_layer layer;
+	struct wb_arena arena;
+	struct img_bitmap bitmap;
+	float left;
+	float top;
+	float right;
+	float bottom;
+	float alpha;
+	int pixel_width;
+	int pixel_height;
+	int index;
+	int error;
+
+	/* The part of the block inside the foreignObject. */
+	if (box[2] <= 0.0f || box[3] <= 0.0f)
+		return 0;
+	left = box[0] > clip[0] ? box[0] : clip[0];
+	top = box[1] > clip[1] ? box[1] : clip[1];
+	right = box[0] + box[2] < clip[0] + clip[2] ? box[0] + box[2] : clip[0] + clip[2];
+	bottom = box[1] + box[3] < clip[1] + clip[3] ? box[1] + box[3] : clip[1] + clip[3];
+	if (right <= left || bottom <= top)
+		return 0;
+	alpha = style->opacity * block->opacity;
+	if (alpha <= 0.0f)
+		return 0;
+
+	/* The background color. */
+	if ((block->background_color >> 24) != 0U) {
+		memset(&shape, 0, sizeof(shape));
+		error = svg_shape_rect(&shape, matrix, left, top, right - left, bottom - top, 0.0f, 0.0f);
+		if (error == 0 && shape.count > 0)
+			shape.points[0].closed = 1;
+		if (error == 0 && shape.count >= 3U)
+			error = svg_fill(canvas, &shape, block->background_color, alpha, SVG_NONZERO);
+		free(shape.points);
+		if (error != 0)
+			return error;
+	}
+
+	/* The gradient layers, the lowest (the last) first. */
+	memset(&source, 0, sizeof(source));
+	if (!svg_matrix_invert(matrix, &source.inverse))
+		return 0;
+	source.x = box[0];
+	source.y = box[1];
+	source.width = box[2];
+	source.height = box[3];
+	for (index = css_background_layer_count(block) - 1; index >= 0; index--) {
+		css_background_layer(block, index, &layer);
+		if (layer.gradient == NULL)
+			continue;
+
+		/* The gradient drawn at the block's size in CSS pixels. */
+		pixel_width = (int)(box[2] + 0.5f);
+		pixel_height = (int)(box[3] + 0.5f);
+		if (pixel_width < 1)
+			pixel_width = 1;
+		if (pixel_height < 1)
+			pixel_height = 1;
+		if ((size_t)pixel_width * (size_t)pixel_height > IMG_PIXELS_MAX)
+			continue;
+		wb_arena_init(&arena, 0);
+		memset(&bitmap, 0, sizeof(bitmap));
+		error = paint_gradient_render(&arena, layer.gradient, pixel_width, pixel_height, &bitmap);
+		if (error == ENOMEM) {
+			wb_arena_release(&arena);
+			return error;
+		}
+		if (error != 0) {
+			wb_arena_release(&arena);
+			continue;
+		}
+
+		/* Filled from it over the part inside the foreignObject. */
+		source.bitmap = &bitmap;
+		memset(&shape, 0, sizeof(shape));
+		error = svg_shape_rect(&shape, matrix, left, top, right - left, bottom - top, 0.0f, 0.0f);
+		if (error == 0 && shape.count > 0)
+			shape.points[0].closed = 1;
+		if (error == 0 && shape.count >= 3U)
+			error = svg_fill_source(canvas, &shape, 0xffffffffU, alpha, SVG_NONZERO, &source);
+		free(shape.points);
+		wb_arena_release(&arena);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the block is drawn. */
+	return 0;
 }
 
 /*
@@ -2421,6 +2750,8 @@ svg_draw_node(
 		return svg_walk(canvas, &element->node, matrix, style, depth + 1);
 	if (svg_name_is(element, "use"))
 		return svg_draw_use(canvas, element, matrix, style, depth);
+	if (svg_name_is(element, "foreignObject"))
+		return svg_draw_foreign(canvas, element, matrix, style);
 	return svg_draw_element(canvas, element, matrix, style);
 }
 
@@ -2739,7 +3070,8 @@ svg_needs_layer(
 	    svg_name_is(element, "ellipse") || svg_name_is(element, "polygon") || svg_name_is(element, "polyline"))
 		return !style->fill_none && !style->stroke_none && style->stroke_width > 0.0f;
 	return svg_name_is(element, "g") || svg_name_is(element, "a") || svg_name_is(element, "switch") ||
-	    svg_name_is(element, "svg") || svg_name_is(element, "symbol") || svg_name_is(element, "use");
+	    svg_name_is(element, "svg") || svg_name_is(element, "symbol") || svg_name_is(element, "use") ||
+	    svg_name_is(element, "foreignObject");
 }
 
 /*
