@@ -82,7 +82,7 @@ enum remote_entry_kind {
  * One entry of a frame's inbox: a response to show (url, mime, body), a
  * message (its tape, the sender's origin, the origin it may go to and what
  * the sender is to the frame), a message for a message port at home in the
- * frame (its tape and the end's number), a pointer's input (type, pointer)
+ * frame (its tape, the end's number and the message's number), a pointer's input (type, pointer)
  * or a key's (type, key, code, repeat, modifiers), or a beforeunload asked
  * for (its serial).
  */
@@ -101,6 +101,7 @@ struct remote_entry {
 	char *name;
 	struct bind_tape tape;
 	uint64_t port;
+	int64_t seq;
 	uint64_t serial;
 	char *origin;
 	char *target;
@@ -127,7 +128,7 @@ enum remote_up_kind {
  * BIND_REMOTE_CHILD), of its parent or of its top, or the end of its load;
  * the runner is the thread that delivers it.  A message for a message port
  * at home in a window of the view's agent has no frame (remote is NULL): its
- * tape and the end's number.
+ * tape, the end's number and the message's number.
  */
 struct remote_up {
 	struct view_remote *remote;
@@ -136,6 +137,7 @@ struct remote_up {
 	int target;
 	struct bind_tape tape;
 	uint64_t port;
+	int64_t seq;
 	char *origin;
 	char *target_origin;
 	char *url;
@@ -230,20 +232,22 @@ static int child_post(void *context, struct bind_window *from, int kind, uint64_
 static int child_navigate(void *context, struct bind_window *from, int kind, uint64_t frame, const char *url, int replace);
 static int child_info(void *context, int kind, uint64_t frame, int what);
 static uint64_t child_frame_number(void *context, const struct dom_element *element);
-static int remote_port_open(void *context, uint64_t *stay, uint64_t *move);
+static int remote_port_open(void *context, uint64_t reserve, uint64_t *stay, uint64_t *move);
 static int remote_port_send(void *context, uint64_t id, struct bind_tape *tape);
-static int remote_port_move(void *context, uint64_t id);
-static int remote_port_claim(void *context, struct bind_window *window, uint64_t id);
+static int remote_port_requeue(void *context, uint64_t id, int64_t seq, struct bind_tape *tape);
+static int remote_port_move(void *context, uint64_t id, int64_t next);
+static int remote_port_claim(void *context, struct bind_window *window, uint64_t id, int64_t *next);
 static void remote_port_close(void *context, uint64_t id);
 static void remote_port_forget(void *context, struct bind_window *window);
-static int child_port_open(void *context, uint64_t *stay, uint64_t *move);
+static int child_port_open(void *context, uint64_t reserve, uint64_t *stay, uint64_t *move);
 static int child_port_send(void *context, uint64_t id, struct bind_tape *tape);
-static int child_port_move(void *context, uint64_t id);
-static int child_port_claim(void *context, struct bind_window *window, uint64_t id);
+static int child_port_requeue(void *context, uint64_t id, int64_t seq, struct bind_tape *tape);
+static int child_port_move(void *context, uint64_t id, int64_t next);
+static int child_port_claim(void *context, struct bind_window *window, uint64_t id, int64_t *next);
 static void child_port_close(void *context, uint64_t id);
 static void child_port_forget(void *context, struct bind_window *window);
-static int remote_route_view(void *context, void *runner, uint64_t id, struct bind_tape *tape);
-static int remote_route_frame(void *context, uint64_t frame, uint64_t id, struct bind_tape *tape);
+static int remote_route_view(void *context, void *runner, uint64_t id, int64_t seq, struct bind_tape *tape);
+static int remote_route_frame(void *context, uint64_t frame, uint64_t id, int64_t seq, struct bind_tape *tape);
 static void remote_forget_page(struct view_remote *remote);
 static void remote_deliver_port(struct view_remotes *remotes, void *runner, struct remote_up *up);
 static void remote_round_port(struct view_remote *remote, struct remote_entry *entry);
@@ -255,6 +259,7 @@ static void remote_drop_tape(struct view_remotes *remotes, const struct bind_tap
 static void remote_up_discard(struct view_remotes *remotes, struct remote_up *up);
 static void remote_entry_free(struct remote_entry *entry);
 static void remote_entry_discard(struct view_remotes *remotes, struct remote_entry *entry);
+static void remote_entry_resend(struct view_remotes *remotes, struct remote_entry *entry);
 static void remote_notify(void *context);
 static void remote_run(void *argument);
 static void remote_round(struct view_remote *remote, struct wb_vector *taken);
@@ -286,6 +291,7 @@ const struct bind_remote_calls view_remote_parent_calls = {
 	remote_frame_number,
 	remote_port_open,
 	remote_port_send,
+	remote_port_requeue,
 	remote_port_move,
 	remote_port_claim,
 	remote_port_close,
@@ -300,6 +306,7 @@ static const struct bind_remote_calls remote_child_calls = {
 	child_frame_number,
 	child_port_open,
 	child_port_send,
+	child_port_requeue,
 	child_port_move,
 	child_port_claim,
 	child_port_close,
@@ -696,6 +703,8 @@ remote_end(
 	struct view_remotes *remotes;
 	struct view_remote **slot;
 	struct remote_up *up;
+	struct remote_entry *entry;
+	struct wb_vector ported;
 	size_t index;
 	size_t kept;
 
@@ -731,6 +740,32 @@ remote_end(
 
 	/* Keeps only the entries of other frames. */
 	remotes->up.count = kept;
+
+	/*
+	 * The messages for message ports that wait in the frame's inbox are sent again, each under its number: an end that
+	 * moved on out of the frame gets them at its home now (an end at home here was closed above).  They are taken out
+	 * of the inbox under the frame's lock, then sent with the frames' lock alone.
+	 */
+	wb_vector_init(&ported, sizeof(struct remote_entry));
+	wb_mutex_lock(&remote->lock);
+
+	kept = 0;
+	for (index = 0; index < remote->inbox.count; index++) {
+		entry = wb_vector_at(&remote->inbox, index);
+		if (entry->kind == REMOTE_ENTRY_PORT && wb_vector_push(&ported, entry) == 0)
+			continue;
+		*(struct remote_entry *)wb_vector_at(&remote->inbox, kept) = *entry;
+		kept++;
+	}
+	remote->inbox.count = kept;
+
+	wb_mutex_unlock(&remote->lock);
+	for (index = 0; index < ported.count; index++) {
+		entry = wb_vector_at(&ported, index);
+		view_ports_resend(remotes->ports, entry->port, entry->seq, &entry->tape);
+		remote_entry_free(entry);
+	}
+	wb_vector_release(&ported);
 
 	wb_mutex_unlock(&remotes->lock);
 
@@ -1464,6 +1499,7 @@ child_frame_number(
 static int
 remote_ports_open(
 	struct view_remotes *remotes,
+	uint64_t reserve,
 	uint64_t *stay,
 	uint64_t *move)
 {
@@ -1472,7 +1508,7 @@ remote_ports_open(
 	/* The registry, under the lock. */
 	wb_mutex_lock(&remotes->lock);
 
-	status = view_ports_open(remotes->ports, stay, move);
+	status = view_ports_open(remotes->ports, reserve, stay, move);
 
 	wb_mutex_unlock(&remotes->lock);
 	return status;
@@ -1496,18 +1532,38 @@ remote_ports_send(
 	return status;
 }
 
-/* Takes a message port's end out of its home (the frames' lock taken here). */
+/* Sends a message again to a message port's end under its number (the frames' lock taken here). */
 static int
-remote_ports_move(
+remote_ports_requeue(
 	struct view_remotes *remotes,
-	uint64_t id)
+	uint64_t id,
+	int64_t seq,
+	struct bind_tape *tape)
 {
 	int status;
 
 	/* The registry, under the lock. */
 	wb_mutex_lock(&remotes->lock);
 
-	status = view_ports_move(remotes->ports, id);
+	status = view_ports_requeue(remotes->ports, id, seq, tape);
+
+	wb_mutex_unlock(&remotes->lock);
+	return status;
+}
+
+/* Takes a message port's end out of its home (the frames' lock taken here). */
+static int
+remote_ports_move(
+	struct view_remotes *remotes,
+	uint64_t id,
+	int64_t next)
+{
+	int status;
+
+	/* The registry, under the lock. */
+	wb_mutex_lock(&remotes->lock);
+
+	status = view_ports_move(remotes->ports, id, next);
 
 	wb_mutex_unlock(&remotes->lock);
 	return status;
@@ -1520,14 +1576,15 @@ remote_ports_claim(
 	uint64_t id,
 	struct bind_window *window,
 	uint64_t frame,
-	void *runner)
+	void *runner,
+	int64_t *next)
 {
 	int status;
 
 	/* The registry, under the lock. */
 	wb_mutex_lock(&remotes->lock);
 
-	status = view_ports_claim(remotes->ports, id, window, frame, runner);
+	status = view_ports_claim(remotes->ports, id, window, frame, runner, next);
 
 	wb_mutex_unlock(&remotes->lock);
 	return status;
@@ -1565,11 +1622,12 @@ remote_ports_forget(
 static int
 remote_port_open(
 	void *context,
+	uint64_t reserve,
 	uint64_t *stay,
 	uint64_t *move)
 {
 	/* The view's registry. */
-	return remote_ports_open(view_frames_remotes(context), stay, move);
+	return remote_ports_open(view_frames_remotes(context), reserve, stay, move);
 }
 
 static int
@@ -1583,22 +1641,35 @@ remote_port_send(
 }
 
 static int
-remote_port_move(
+remote_port_requeue(
 	void *context,
-	uint64_t id)
+	uint64_t id,
+	int64_t seq,
+	struct bind_tape *tape)
 {
 	/* The view's registry. */
-	return remote_ports_move(view_frames_remotes(context), id);
+	return remote_ports_requeue(view_frames_remotes(context), id, seq, tape);
+}
+
+static int
+remote_port_move(
+	void *context,
+	uint64_t id,
+	int64_t next)
+{
+	/* The view's registry. */
+	return remote_ports_move(view_frames_remotes(context), id, next);
 }
 
 static int
 remote_port_claim(
 	void *context,
 	struct bind_window *window,
-	uint64_t id)
+	uint64_t id,
+	int64_t *next)
 {
 	/* At home in the view's agent, on the thread that runs the window. */
-	return remote_ports_claim(view_frames_remotes(context), id, window, 0, bind_window_runner(window));
+	return remote_ports_claim(view_frames_remotes(context), id, window, 0, bind_window_runner(window), next);
 }
 
 static void
@@ -1623,6 +1694,7 @@ remote_port_forget(
 static int
 child_port_open(
 	void *context,
+	uint64_t reserve,
 	uint64_t *stay,
 	uint64_t *move)
 {
@@ -1630,7 +1702,7 @@ child_port_open(
 
 	/* The view's registry, which the frame reaches. */
 	remote = context;
-	return remote_ports_open(remote->remotes, stay, move);
+	return remote_ports_open(remote->remotes, reserve, stay, move);
 }
 
 static int
@@ -1647,28 +1719,44 @@ child_port_send(
 }
 
 static int
-child_port_move(
+child_port_requeue(
 	void *context,
-	uint64_t id)
+	uint64_t id,
+	int64_t seq,
+	struct bind_tape *tape)
 {
 	struct view_remote *remote;
 
 	/* The view's registry, which the frame reaches. */
 	remote = context;
-	return remote_ports_move(remote->remotes, id);
+	return remote_ports_requeue(remote->remotes, id, seq, tape);
+}
+
+static int
+child_port_move(
+	void *context,
+	uint64_t id,
+	int64_t next)
+{
+	struct view_remote *remote;
+
+	/* The view's registry, which the frame reaches. */
+	remote = context;
+	return remote_ports_move(remote->remotes, id, next);
 }
 
 static int
 child_port_claim(
 	void *context,
 	struct bind_window *window,
-	uint64_t id)
+	uint64_t id,
+	int64_t *next)
 {
 	struct view_remote *remote;
 
 	/* At home in the frame. */
 	remote = context;
-	return remote_ports_claim(remote->remotes, id, window, remote->number, NULL);
+	return remote_ports_claim(remote->remotes, id, window, remote->number, NULL, next);
 }
 
 static void
@@ -1717,6 +1805,7 @@ remote_route_view(
 	void *context,
 	void *runner,
 	uint64_t id,
+	int64_t seq,
 	struct bind_tape *tape)
 {
 	struct view_remotes *remotes;
@@ -1729,6 +1818,7 @@ remote_route_view(
 	up.kind = REMOTE_UP_PORT;
 	up.runner = runner;
 	up.port = id;
+	up.seq = seq;
 	up.tape = *tape;
 	status = wb_vector_push(&remotes->up, &up);
 	if (status != 0)
@@ -1746,6 +1836,7 @@ remote_route_frame(
 	void *context,
 	uint64_t frame,
 	uint64_t id,
+	int64_t seq,
 	struct bind_tape *tape)
 {
 	struct view_remotes *remotes;
@@ -1763,6 +1854,7 @@ remote_route_frame(
 	memset(&entry, 0, sizeof(entry));
 	entry.kind = REMOTE_ENTRY_PORT;
 	entry.port = id;
+	entry.seq = seq;
 	entry.tape = *tape;
 	status = remote_queue(remote, &entry, 1);
 	if (status != 0)
@@ -1792,7 +1884,7 @@ remote_deliver_port(
 
 	window = view_ports_home(remotes->ports, up->port, 0, runner, 1);
 	if (window == NULL)
-		view_ports_resend(remotes->ports, up->port, &up->tape);
+		view_ports_resend(remotes->ports, up->port, up->seq, &up->tape);
 
 	wb_mutex_unlock(&remotes->lock);
 	if (window == NULL)
@@ -1801,7 +1893,7 @@ remote_deliver_port(
 	/* The message is a task of the window's agent. */
 	agent = vm_heap_agent(window->realm->heap);
 	vm_agent_task_begin(agent);
-	(void)bind_port_deliver(window, up->port, &up->tape);
+	(void)bind_port_deliver(window, up->port, up->seq, &up->tape);
 	vm_agent_task_end(agent);
 }
 
@@ -1820,14 +1912,14 @@ remote_round_port(
 
 	window = view_ports_home(remotes->ports, entry->port, remote->number, NULL, 0);
 	if (window == NULL)
-		view_ports_resend(remotes->ports, entry->port, &entry->tape);
+		view_ports_resend(remotes->ports, entry->port, entry->seq, &entry->tape);
 
 	wb_mutex_unlock(&remotes->lock);
 	if (window == NULL)
 		return;
 
 	/* The window is the frame's own (its page's or one of its iframes'). */
-	(void)bind_port_deliver(window, entry->port, &entry->tape);
+	(void)bind_port_deliver(window, entry->port, entry->seq, &entry->tape);
 }
 
 /* Finds a live frame by its number (the frames' lock held). */
@@ -1963,8 +2055,29 @@ remote_entry_discard(
 	struct view_remotes *remotes,
 	struct remote_entry *entry)
 {
+	/* A message for an end is sent again (the end may have moved on, and the message keeps its place there). */
+	if (entry->kind == REMOTE_ENTRY_PORT) {
+		remote_entry_resend(remotes, entry);
+		return;
+	}
+
 	/* The ends first, then the entry. */
 	remote_drop_tape(remotes, &entry->tape);
+	remote_entry_free(entry);
+}
+
+/* Sends an inbox's entry for a message port's end again, and lets go of it (the frames' lock not held). */
+static void
+remote_entry_resend(
+	struct view_remotes *remotes,
+	struct remote_entry *entry)
+{
+	/* To the end's home now, kept for it, or dropped, under the lock. */
+	wb_mutex_lock(&remotes->lock);
+
+	view_ports_resend(remotes->ports, entry->port, entry->seq, &entry->tape);
+
+	wb_mutex_unlock(&remotes->lock);
 	remote_entry_free(entry);
 }
 

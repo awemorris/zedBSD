@@ -34,6 +34,12 @@ enum port_state {
 	PORT_CLOSED
 };
 
+/* A message that waits for an end in transit: its number and its tape. */
+struct view_port_message {
+	int64_t seq;
+	struct bind_tape tape;
+};
+
 /*
  * One end of a pair of message ports.
  *
@@ -41,11 +47,15 @@ enum port_state {
  * for the view's agent) and the thread that runs it (the runner of the view's
  * agent; NULL for the page's own thread and for a frame of another agent).
  * An end in transit keeps the messages sent to it, in order, until a window
- * claims it.
+ * claims it.  The messages sent to an end are numbered, from 1, in the order
+ * they are sent (next_seq is the number of the next); next_deliver is the
+ * number of the message the end's next home receives first.
  */
 struct view_port_end {
 	uint64_t id;
 	int state;
+	int64_t next_seq;
+	int64_t next_deliver;
 	struct bind_window *window;
 	uint64_t frame;
 	void *runner;
@@ -61,7 +71,7 @@ struct view_ports {
 };
 
 static struct view_port_end *ports_find(struct view_ports *ports, uint64_t id);
-static void ports_route(struct view_ports *ports, uint64_t id, struct bind_tape *tape);
+static void ports_route(struct view_ports *ports, uint64_t id, int64_t seq, struct bind_tape *tape);
 static void ports_discard(struct view_ports *ports, struct bind_tape *tape);
 static void ports_forget_dead(struct view_ports *ports, uint64_t id);
 
@@ -95,7 +105,7 @@ view_ports_destroy(
 	struct view_ports *ports)
 {
 	struct view_port_end *end;
-	struct bind_tape *tape;
+	struct view_port_message *message;
 	size_t index;
 	size_t at;
 
@@ -107,8 +117,8 @@ view_ports_destroy(
 	for (index = 0; index < ports->ends.count; index++) {
 		end = wb_vector_at(&ports->ends, index);
 		for (at = 0; at < end->pending.count; at++) {
-			tape = wb_vector_at(&end->pending, at);
-			bind_tape_release(tape);
+			message = wb_vector_at(&end->pending, at);
+			bind_tape_release(&message->tape);
 		}
 
 		/* The end's own list. */
@@ -124,27 +134,32 @@ view_ports_destroy(
 int
 view_ports_open(
 	struct view_ports *ports,
+	uint64_t reserve,
 	uint64_t *first,
 	uint64_t *second)
 {
 	struct view_port_end end;
 	int status;
 
-	/* The first end of the pair is the even number. */
+	/* The first end of the pair is the even number; the numbers of what is sent to it follow the messages that wait already. */
 	*first = 0;
 	*second = 0;
 	end.id = ports->next_pair * 2U;
 	end.state = PORT_TRANSIT;
+	end.next_seq = 1 + (int64_t)reserve;
+	end.next_deliver = end.next_seq;
 	end.window = NULL;
 	end.frame = 0;
 	end.runner = NULL;
-	wb_vector_init(&end.pending, sizeof(struct bind_tape));
+	wb_vector_init(&end.pending, sizeof(struct view_port_message));
 	status = wb_vector_push(&ports->ends, &end);
 	if (status != 0)
 		return status;
 
-	/* The second end is the odd number after it. */
+	/* The second end is the odd number after it, the one that is carried: nothing waits for it. */
 	end.id = ports->next_pair * 2U + 1U;
+	end.next_seq = 1;
+	end.next_deliver = 1;
 	status = wb_vector_push(&ports->ends, &end);
 	if (status != 0) {
 		ports->ends.count--;
@@ -165,14 +180,34 @@ view_ports_send(
 	uint64_t from,
 	struct bind_tape *tape)
 {
+	struct view_port_end *end;
+
 	/* No end sends from nowhere: such a message is dropped. */
 	if (from == 0) {
 		ports_discard(ports, tape);
 		return 0;
 	}
 
-	/* The other end of the pair gets it, or drops it. */
-	ports_route(ports, from ^ 1U, tape);
+	/* The other end of the pair gets it, numbered under the lock, or drops it. */
+	end = ports_find(ports, from ^ 1U);
+	if (end == NULL || end->state == PORT_CLOSED) {
+		ports_discard(ports, tape);
+		return 0;
+	}
+	ports_route(ports, from ^ 1U, end->next_seq++, tape);
+	return 0;
+}
+
+/* Sends a message again to an end, under its number. */
+int
+view_ports_requeue(
+	struct view_ports *ports,
+	uint64_t id,
+	int64_t seq,
+	struct bind_tape *tape)
+{
+	/* The number it had. */
+	ports_route(ports, id, seq, tape);
 	return 0;
 }
 
@@ -180,7 +215,8 @@ view_ports_send(
 int
 view_ports_move(
 	struct view_ports *ports,
-	uint64_t id)
+	uint64_t id,
+	int64_t next)
 {
 	struct view_port_end *end;
 
@@ -191,6 +227,7 @@ view_ports_move(
 
 	/* In transit from now on: what is sent to it waits. */
 	end->state = PORT_TRANSIT;
+	end->next_deliver = next;
 	end->window = NULL;
 	end->frame = 0;
 	end->runner = NULL;
@@ -204,18 +241,21 @@ view_ports_claim(
 	uint64_t id,
 	struct bind_window *window,
 	uint64_t frame,
-	void *runner)
+	void *runner,
+	int64_t *next)
 {
 	struct view_port_end *end;
 	struct wb_vector waiting;
-	struct bind_tape *tape;
-	struct bind_tape taken;
+	struct view_port_message *message;
+	struct view_port_message taken;
 	size_t index;
 
 	/* A closed end has no home. */
+	*next = 0;
 	end = ports_find(ports, id);
 	if (end == NULL || end->state == PORT_CLOSED)
 		return ENOENT;
+	*next = end->next_deliver;
 
 	/* The home, and the messages that waited, taken out of the end. */
 	end->state = PORT_HOME;
@@ -223,13 +263,16 @@ view_ports_claim(
 	end->frame = frame;
 	end->runner = runner;
 	waiting = end->pending;
-	wb_vector_init(&end->pending, sizeof(struct bind_tape));
+	wb_vector_init(&end->pending, sizeof(struct view_port_message));
 
-	/* Each in the order it was sent: the end is at home now, so each goes to the home's queue. */
+	/*
+	 * Each in the order it was kept: the end is at home now, so each goes to the home's queue (a message that is
+	 * lost closes the end, which moves the list of ends: end is not used again).
+	 */
 	for (index = 0; index < waiting.count; index++) {
-		tape = wb_vector_at(&waiting, index);
-		taken = *tape;
-		ports_route(ports, id, &taken);
+		message = wb_vector_at(&waiting, index);
+		taken = *message;
+		ports_route(ports, id, taken.seq, &taken.tape);
 	}
 
 	/* The list of the messages is let go; the tapes went on. */
@@ -245,8 +288,8 @@ view_ports_close(
 {
 	struct view_port_end *end;
 	struct wb_vector waiting;
-	struct bind_tape *tape;
-	struct bind_tape taken;
+	struct view_port_message *message;
+	struct view_port_message taken;
 	size_t index;
 
 	/* An end that is gone is closed. */
@@ -260,11 +303,11 @@ view_ports_close(
 	end->frame = 0;
 	end->runner = NULL;
 	waiting = end->pending;
-	wb_vector_init(&end->pending, sizeof(struct bind_tape));
+	wb_vector_init(&end->pending, sizeof(struct view_port_message));
 	for (index = 0; index < waiting.count; index++) {
-		tape = wb_vector_at(&waiting, index);
-		taken = *tape;
-		ports_discard(ports, &taken);
+		message = wb_vector_at(&waiting, index);
+		taken = *message;
+		ports_discard(ports, &taken.tape);
 	}
 	wb_vector_release(&waiting);
 
@@ -345,10 +388,11 @@ void
 view_ports_resend(
 	struct view_ports *ports,
 	uint64_t id,
+	int64_t seq,
 	struct bind_tape *tape)
 {
-	/* To the end's home now, or kept, or dropped. */
-	ports_route(ports, id, tape);
+	/* To the end's home now, or kept, or dropped; under the number it has. */
+	ports_route(ports, id, seq, tape);
 }
 
 /* Closes the ends a tape's head carries. */
@@ -396,14 +440,23 @@ ports_find(
 	return NULL;
 }
 
-/* Routes a message to an end by the end's state; the tape is the registry's from now on (gone, kept or queued). */
+/*
+ * Routes a message to an end by the end's state; the tape is the registry's
+ * from now on (gone, kept or queued).  A message that cannot be kept or
+ * queued for an end that is alive is dropped and the end closed: the numbers
+ * would have a gap, and the end's home would wait for the message for ever.
+ * The list of ends may move then, so no caller uses a pointer to an end after
+ * the call.
+ */
 static void
 ports_route(
 	struct view_ports *ports,
 	uint64_t id,
+	int64_t seq,
 	struct bind_tape *tape)
 {
 	struct view_port_end *end;
+	struct view_port_message message;
 	uint64_t frame;
 	void *runner;
 	int status;
@@ -417,13 +470,11 @@ ports_route(
 
 	/* In transit the message waits, in order, up to the bound. */
 	if (end->state == PORT_TRANSIT) {
-		if (end->pending.count >= PORTS_PENDING_MAX) {
+		message.seq = seq;
+		message.tape = *tape;
+		if (end->pending.count >= PORTS_PENDING_MAX || wb_vector_push(&end->pending, &message) != 0) {
 			ports_discard(ports, tape);
-			return;
-		}
-		status = wb_vector_push(&end->pending, tape);
-		if (status != 0) {
-			ports_discard(ports, tape);
+			view_ports_close(ports, id);
 			return;
 		}
 
@@ -436,11 +487,13 @@ ports_route(
 	frame = end->frame;
 	runner = end->runner;
 	if (frame == 0)
-		status = ports->route->to_view(ports->context, runner, id, tape);
+		status = ports->route->to_view(ports->context, runner, id, seq, tape);
 	else
-		status = ports->route->to_frame(ports->context, frame, id, tape);
-	if (status != 0)
+		status = ports->route->to_frame(ports->context, frame, id, seq, tape);
+	if (status != 0) {
 		ports_discard(ports, tape);
+		view_ports_close(ports, id);
+	}
 }
 
 /* Drops a message: the ends it carries are closed, its tape let go. */
