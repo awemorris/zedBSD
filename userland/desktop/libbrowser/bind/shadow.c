@@ -21,6 +21,8 @@ static int shadow_host_get(struct vm_realm *realm, vm_value this_value, const vm
 static int shadow_delegates_focus_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int shadow_false_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int shadow_active_element_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int shadow_element_from_point(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int shadow_elements_from_point(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int shadow_slot_assignment_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* The attributes of ShadowRoot (the fragment's ParentNode ones are inherited). */
@@ -39,6 +41,8 @@ static const struct bind_attribute shadow_attributes[] = {
 
 /* The operations of ShadowRoot. */
 static const struct bind_operation shadow_operations[] = {
+	{ "elementFromPoint", 2, shadow_element_from_point },
+	{ "elementsFromPoint", 2, shadow_elements_from_point },
 	{ NULL, 0, NULL }
 };
 
@@ -126,6 +130,42 @@ shadow_active_element_get(
 	if (dom_tree_root(node) != &root->node)
 		return 0;
 	return bind_wrap(window, node, result);
+}
+
+/* Reports the top element at a viewport point seen from the shadow root (elementFromPoint). */
+static int
+shadow_element_from_point(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_shadow_root *root;
+	int status;
+
+	status = shadow_this(realm, this_value, &root);
+	if (status != 0)
+		return status;
+	return bind_elements_from_point(realm, &root->node, "elementFromPoint", "ShadowRoot", args, count, 0, result);
+}
+
+/* Reports the elements at a viewport point seen from the shadow root, from the top (elementsFromPoint). */
+static int
+shadow_elements_from_point(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_shadow_root *root;
+	int status;
+
+	status = shadow_this(realm, this_value, &root);
+	if (status != 0)
+		return status;
+	return bind_elements_from_point(realm, &root->node, "elementsFromPoint", "ShadowRoot", args, count, 1, result);
 }
 
 /* Reports "named" (slotAssignment). */

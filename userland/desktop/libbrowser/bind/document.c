@@ -15,6 +15,7 @@
 #include "html/html.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -640,6 +641,126 @@ document_write_text(
 	return 0;
 }
 
+/*
+ * Reports the elements at a point of the viewport seen from a document or shadow root (scope): the top one, or all of
+ * them from the top as an array, each as the scope sees it.  The point's two coordinates use JavaScript's numeric
+ * conversion and must be finite.
+ * https://drafts.csswg.org/cssom-view/#dom-document-elementsfrompoint
+ */
+int
+bind_elements_from_point(
+	struct vm_realm *realm,
+	struct dom_node *scope,
+	const char *method,
+	const char *interface,
+	const vm_value *args,
+	unsigned count,
+	int all,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct bind_window *view;
+	struct dom_document *document;
+	struct dom_node *node;
+	struct dom_node *last;
+	struct dom_node *target;
+	struct dom_element *root_element;
+	struct vm_object *list;
+	struct vm_cell *list_root;
+	struct wb_vector hits;
+	char message[200];
+	vm_value value;
+	double point[2];
+	size_t index;
+	unsigned which;
+	int status;
+
+	if (count < 2U) {
+		snprintf(message, sizeof(message), "Failed to execute '%s' on '%s': 2 arguments required, but only %u present.", method, interface, count);
+		return vm_throw_type_error(realm, message);
+	}
+	for (which = 0; which < 2U; which++) {
+		status = vm_to_number(realm, args[which], &point[which]);
+		if (status != 0)
+			return status;
+		if (!isfinite(point[which])) {
+			snprintf(message, sizeof(message), "Failed to execute '%s' on '%s': The provided double value is non-finite.", method, interface);
+			return vm_throw_type_error(realm, message);
+		}
+	}
+
+	window = bind_window_of(realm);
+	document = scope->type == DOM_DOCUMENT ? (struct dom_document *)scope : scope->document;
+	view = document != NULL ? document->view : NULL;
+	wb_vector_init(&hits, sizeof(struct dom_node *));
+	target = NULL;
+	status = ENOENT;
+	if (view != NULL && !view->detached) {
+		if (view->frame != NULL && view->host.child_elements_at != NULL)
+			status = view->host.child_elements_at(view->host.context, view, point[0], point[1], &hits, &target);
+		else if (view->frame == NULL && view->host.elements_at != NULL)
+			status = view->host.elements_at(view->host.context, point[0], point[1], &hits, &target);
+	}
+	if (status != 0 && status != ENOENT) {
+		wb_vector_release(&hits);
+		return status;
+	}
+	root_element = NULL;
+	if (status == 0) {
+		root_element = bind_first_element_child(&document->node);
+		node = NULL;
+		if (hits.count > 0)
+			node = *(struct dom_node **)wb_vector_at(&hits, hits.count - 1U);
+		if (root_element != NULL && node != &root_element->node) {
+			node = &root_element->node;
+			status = wb_vector_push(&hits, &node);
+			if (status != 0) {
+				wb_vector_release(&hits);
+				return status;
+			}
+		}
+	}
+
+	if (!all) {
+		/* The element a click would target, else the top one. */
+		node = target;
+		if (node == NULL && hits.count > 0)
+			node = *(struct dom_node **)wb_vector_at(&hits, 0);
+		if (node != NULL)
+			node = dom_retarget(node, scope);
+		wb_vector_release(&hits);
+		return bind_wrap_or_null(window, node, result);
+	}
+
+	status = bind_array_create(realm, &list);
+	if (status != 0) {
+		wb_vector_release(&hits);
+		return status;
+	}
+	list_root = &list->cell;
+	status = vm_heap_add_root(realm->heap, &list_root);
+	if (status != 0) {
+		wb_vector_release(&hits);
+		return status;
+	}
+	last = NULL;
+	for (index = 0; status == 0 && index < hits.count; index++) {
+		node = dom_retarget(*(struct dom_node **)wb_vector_at(&hits, index), scope);
+		if (node == last)
+			continue;
+		last = node;
+		status = bind_wrap(window, node, &value);
+		if (status == 0)
+			status = vm_object_define(realm->heap, list, vm_value_int32((int32_t)list->length), value, VM_PROPERTY_DEFAULT);
+	}
+	vm_heap_remove_root(realm->heap, &list_root);
+	wb_vector_release(&hits);
+	if (status != 0)
+		return status;
+	*result = vm_value_cell(list);
+	return 0;
+}
+
 /* Finds the top element at a viewport point, or null when none is there. */
 static int
 document_element_from_point(
@@ -649,36 +770,16 @@ document_element_from_point(
 	unsigned count,
 	vm_value *result)
 {
-	struct bind_window *window;
 	struct dom_document *document;
-	struct dom_node *node;
-	double x;
-	double y;
 	int status;
 
-	/* This must be a Document, and both coordinates use JavaScript's numeric conversion. */
 	status = document_this(realm, this_value, &document);
 	if (status != 0)
 		return status;
-	status = vm_to_number(realm, js_argument(args, count, 0), &x);
-	if (status == 0)
-		status = vm_to_number(realm, js_argument(args, count, 1), &y);
-	if (status != 0)
-		return status;
-
-	/* The host owns the current layout and hit testing. */
-	window = bind_window_of(realm);
-	node = NULL;
-	if (document->view != NULL && ((struct bind_window *)document->view)->frame != NULL && window->host.child_element_at != NULL)
-		node = window->host.child_element_at(window->host.context, (struct bind_window *)document->view, x, y);
-	else if (window->frame != NULL && window->host.child_element_at != NULL)
-		node = window->host.child_element_at(window->host.context, window, x, y);
-	else if (window->host.element_at != NULL)
-		node = window->host.element_at(window->host.context, x, y);
-	return bind_wrap_or_null(window, node, result);
+	return bind_elements_from_point(realm, &document->node, "elementFromPoint", "Document", args, count, 0, result);
 }
 
-/* Reports the top element at a viewport point as the first item of an array. */
+/* Reports the elements at a viewport point from the top as an array. */
 static int
 document_elements_from_point(
 	struct vm_realm *realm,
@@ -687,16 +788,13 @@ document_elements_from_point(
 	unsigned count,
 	vm_value *result)
 {
-	vm_value element;
+	struct dom_document *document;
 	int status;
 
-	/* This first implementation exposes the top painted element. */
-	status = document_element_from_point(realm, this_value, args, count, &element);
+	status = document_this(realm, this_value, &document);
 	if (status != 0)
 		return status;
-	if (element == VM_VALUE_NULL)
-		return js_builtin_array(realm, NULL, 0, result);
-	return js_builtin_array(realm, &element, 1, result);
+	return bind_elements_from_point(realm, &document->node, "elementsFromPoint", "Document", args, count, 1, result);
 }
 
 /* Reports the MIME content kind retained by the actual Document. */

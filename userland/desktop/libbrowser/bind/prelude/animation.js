@@ -103,7 +103,10 @@
       var self = this;
       return Array.from(all).filter(function (a) { return a._target === self && (a._state === 'running' || a._state === 'paused'); });
     });
-    def(g.Document.prototype, 'getAnimations', function getAnimations() { return Array.from(all).filter(function (a) { return a._state === 'running' || a._state === 'paused'; }); });
+    // The animations whose target is in the tree of a document or shadow root (not in the shadow trees inside it).
+    function animationsIn(root) { return Array.from(all).filter(function (a) { return (a._state === 'running' || a._state === 'paused') && a._target && a._target.getRootNode() === root; }); }
+    def(g.Document.prototype, 'getAnimations', function getAnimations() { return animationsIn(this); });
+    if (typeof g.ShadowRoot === 'function') def(g.ShadowRoot.prototype, 'getAnimations', function getAnimations() { if (!(this instanceof g.ShadowRoot)) throw new TypeError('Illegal invocation'); return animationsIn(this); });
     def(g, 'Animation', Animation);
     // The helpers of the animations' effect on the computed style (the effect itself is in interpolate.js).
     function camelOf(name) { return name.replace(/-([a-z])/g, function (m, c) { return c.toUpperCase(); }); }
