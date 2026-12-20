@@ -181,6 +181,7 @@ enum bind_interface_index {
 	BIND_MUTATION_RECORD,
 	BIND_INTERSECTION_OBSERVER,
 	BIND_RESIZE_OBSERVER,
+	BIND_INTERSECTION_OBSERVER_ENTRY,
 	BIND_CANVAS_RENDERING_CONTEXT_2D,
 	BIND_CANVAS_GRADIENT,
 	BIND_CANVAS_PATTERN,
@@ -341,6 +342,9 @@ struct bind_window {
 	/* The task that delivers the IntersectionObservers' entries is queued, and its function (NULL until first needed, traced). */
 	int intersection_task_queued;
 	struct vm_cell *intersection_notify;
+	/* The (observer, target) pairs IntersectionObservers watch, and the document's generation their last update saw. */
+	size_t intersection_count;
+	uint32_t intersection_generation;
 	uint32_t next_timer_id;
 	uint64_t next_sequence;
 	double now;
@@ -695,6 +699,7 @@ extern const struct bind_interface bind_performance_observer_interface;
 extern const struct bind_interface bind_mutation_observer_interface;
 extern const struct bind_interface bind_mutation_record_interface;
 extern const struct bind_interface bind_intersection_observer_interface;
+extern const struct bind_interface bind_intersection_observer_entry_interface;
 extern const struct bind_interface bind_resize_observer_interface;
 extern const struct bind_interface bind_canvas_rendering_context_2d_interface;
 extern const struct bind_interface bind_canvas_gradient_interface;
@@ -1022,6 +1027,8 @@ int bind_navigator_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_implementation_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_array_push_node(struct bind_window *window, struct vm_object *array, struct dom_node *node);
 int bind_throw_dom(struct vm_realm *realm, const char *name, const char *message);
+/* Makes a DOMRect (geometry.c). */
+int bind_rect_create(struct bind_window *window, double x, double y, double width, double height, vm_value *value);
 struct dom_node *bind_following(const struct dom_node *node, const struct dom_node *root);
 struct dom_element *bind_first_element_child(const struct dom_node *node);
 
