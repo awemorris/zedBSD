@@ -1324,6 +1324,11 @@ function_run_native(
 	vm_value saved[2];
 	int status;
 
+	/* A native nested too deep for the C stack is a stack overflow for the script. */
+	status = vm_stack_check(realm);
+	if (status != 0)
+		return status;
+
 	/* Retains suspended callee and new.target edges before temporarily replacing them. */
 	saved[0] = realm->callee;
 	saved[1] = realm->new_target;

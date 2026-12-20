@@ -2790,6 +2790,11 @@ array_flatten(
 	int is_cell;
 	int status;
 
+	/* A source nested too deep for the C stack is a stack overflow for the script. */
+	status = vm_stack_check(realm);
+	if (status != 0)
+		return status;
+
 	/* Each present element. */
 	value_root = NULL;
 	status = vm_heap_add_root(realm->heap, &value_root);
@@ -3117,6 +3122,19 @@ array_join_with(
 	uint64_t index;
 	int is_cell;
 	int status;
+	struct vm_join_frame frame;
+	const struct vm_join_frame *entered;
+
+	/* An array already being joined further out is a cycle: it joins as empty. */
+	for (entered = realm->joining; entered != NULL; entered = entered->outer) {
+		if (entered->object == object) {
+			joined = vm_string_from_utf8(realm->heap, "", 0);
+			if (joined == NULL)
+				return ENOMEM;
+			*result = vm_value_cell(joined);
+			return 0;
+		}
+	}
 
 	/* The separator and current value survive reentrant string conversion. */
 	separator_root = &separator->cell;
@@ -3130,7 +3148,10 @@ array_join_with(
 		return status;
 	}
 
-	/* Each element's string after the separator. */
+	/* Each element's string after the separator, with this array on the list of those being joined. */
+	frame.outer = realm->joining;
+	frame.object = object;
+	realm->joining = &frame;
 	wb_units_init(&text);
 	status = 0;
 	for (index = 0; status == 0 && index < length; index++) {
@@ -3166,6 +3187,9 @@ array_join_with(
 		if (status == 0)
 			status = vm_string_append_units(part, &text);
 	}
+
+	/* The array is no longer being joined, whether or not an element failed. */
+	realm->joining = frame.outer;
 
 	/* A failure leaves nothing. */
 	if (status != 0) {

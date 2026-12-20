@@ -289,6 +289,11 @@ vm_interpret_resume(
 		return status;
 	}
 
+	/* Nor may the C stack be nearly used up. */
+	status = vm_stack_check(realm);
+	if (status != 0)
+		return status;
+
 	/* A generator that never suspended has no frame to go back to. */
 	if (generator->registers == NULL || generator->register_count != code->register_count)
 		return EINVAL;
@@ -369,6 +374,11 @@ interpreter_enter(
 		status = vm_throw_range_error(realm, "Maximum call stack size exceeded");
 		return status;
 	}
+
+	/* Nor may the C stack be nearly used up. */
+	status = vm_stack_check(realm);
+	if (status != 0)
+		return status;
 
 	/* The entry frame: no caller. */
 	run->entry = realm->stack_top;

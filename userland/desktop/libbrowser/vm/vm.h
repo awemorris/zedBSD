@@ -618,6 +618,12 @@ struct vm_function {
  */
 typedef int (*vm_direct_eval)(struct vm_realm *realm, vm_value source, vm_value record, vm_value env, vm_value this_value, struct vm_function *caller, vm_value *result);
 
+/* An array Array.prototype.join or toLocaleString is joining, on the C stack of the call, with the one it is nested in. */
+struct vm_join_frame {
+	const struct vm_join_frame *outer;
+	vm_value object;
+};
+
 /*
  * A realm: the global object and the intrinsic objects a script's objects
  * are made from, the exception being thrown, and the VM stack its code
@@ -680,6 +686,8 @@ struct vm_realm {
 	unsigned depth;
 	/* Counts realm-aware property calls so native fallback chains cannot recurse without a bound. */
 	unsigned property_depth;
+	/* The arrays being joined now, innermost first: one met again joins as empty (a cycle). */
+	const struct vm_join_frame *joining;
 	void *host;
 	/* Where the microtasks of a retired realm are queued instead (a live realm that drains them), or NULL. */
 	struct vm_realm *job_target;
@@ -740,6 +748,7 @@ int vm_heap_create(struct vm_heap **heap, size_t limit);
 void vm_heap_destroy(struct vm_heap *heap);
 void vm_heap_set_stack_base(struct vm_heap *heap, const void *base);
 const void *vm_heap_stack_base(const struct vm_heap *heap);
+int vm_stack_check(struct vm_realm *realm);
 void *vm_heap_alloc(struct vm_heap *heap, const struct vm_cell_type *type, size_t size);
 void vm_heap_collect(struct vm_heap *heap);
 void vm_heap_set_stress(struct vm_heap *heap, int on);
