@@ -2104,13 +2104,8 @@ position_level(
 	const struct layout_box *box,
 	int *context)
 {
-	int display;
-
 	/* An integer z-index applies to a positioned box and to a flex or grid item. */
-	display = box->parent != NULL ? box->parent->style->display : CSS_DISPLAY_BLOCK;
-	if (!box->style->z_index_auto && (layout_is_positioned(box) || (!box->out_of_flow &&
-	    (display == CSS_DISPLAY_FLEX || display == CSS_DISPLAY_INLINE_FLEX ||
-	    display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID)))) {
+	if (layout_z_index_applies(box)) {
 		*context = 1;
 		return box->style->z_index;
 	}

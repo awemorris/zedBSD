@@ -14,12 +14,12 @@
  * (the positioned boxes, and the blocks under an opacity below one) are
  * searched first, the one painted last first (layout_stacking_order), then
  * the normal flow, then the layers painted below it; a layer is searched
- * only inside the clips it is painted in.  An inline block is searched like a float among its
- * line's content.  A box with pointer-events: none or visibility: hidden
- * is never the one hit (what is under it is), though its descendants may
- * be.  Floats that overflow a block are searched too, unless it
- * clips its overflow.  A fragment moved by relatively positioned inline
- * boxes is hit where it is painted.
+ * only inside the clips it is painted in.  An inline block is searched
+ * like a float among its line's content.  A box with pointer-events: none
+ * or visibility: hidden is never the one hit (what is under it is), though
+ * its descendants may be.  Floats that overflow a block are searched too,
+ * unless it clips its overflow.  A fragment moved by relatively positioned
+ * inline boxes is hit where it is painted.
  */
 
 #include "layout/layout.h"
@@ -27,9 +27,6 @@
 /* What a search looks for: text only, or text and then the deepest block. */
 #define HIT_TEXT	0
 #define HIT_ANY		1
-
-/* The most clipping boxes a layer is searched inside of. */
-#define HIT_CLIP_DEPTH	64
 
 static const struct layout_box *hit_box(const struct layout_box *box, layout_unit x, layout_unit y, int depth);
 static const struct layout_box *hit_block(const struct layout_box *box, layout_unit x, layout_unit y, int depth, int floats_only);
@@ -567,7 +564,7 @@ hit_unclipped(
 	layout_unit x,
 	layout_unit y)
 {
-	const struct layout_box *around[HIT_CLIP_DEPTH];
+	const struct layout_box *around[LAYOUT_CLIP_DEPTH];
 	const struct layout_box *box;
 	layout_unit left;
 	layout_unit top;
@@ -575,7 +572,7 @@ hit_unclipped(
 	int index;
 
 	/* Each clipping box's padding box must hold the point. */
-	count = layout_layer_clips(layer, around, HIT_CLIP_DEPTH);
+	count = layout_layer_clips(layer, around, LAYOUT_CLIP_DEPTH);
 	for (index = 0; index < count; index++) {
 		box = around[index];
 		left = box->x + box->border[CSS_LEFT];
