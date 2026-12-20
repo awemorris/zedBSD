@@ -810,8 +810,6 @@ layout_grid(
 		if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB ||
 		    (item->box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB &&
 		    !item->box->grid_orthogonal) ||
-		    item->box->style->min_width.unit == CSS_UNIT_PERCENT ||
-		    item->box->style->max_width.unit == CSS_UNIT_PERCENT ||
 		    (item->box->replaced && (item->box->style->min_width.unit != CSS_UNIT_AUTO ||
 		    item->box->style->max_width.unit != CSS_UNIT_NONE)))
 			justify = CSS_ALIGN_STRETCH;
@@ -1091,8 +1089,6 @@ layout_grid(
 		if (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
 		    (child->style->width.unit != CSS_UNIT_AUTO ||
 		    ((child->style->writing_mode == CSS_WRITING_HORIZONTAL_TB || child->grid_orthogonal) &&
-		    child->style->min_width.unit != CSS_UNIT_PERCENT &&
-		    child->style->max_width.unit != CSS_UNIT_PERCENT &&
 		    (!child->replaced || (child->style->min_width.unit == CSS_UNIT_AUTO && child->style->max_width.unit == CSS_UNIT_NONE)) &&
 		    child->style->margin[CSS_LEFT].unit != CSS_UNIT_AUTO &&
 		    child->style->margin[CSS_RIGHT].unit != CSS_UNIT_AUTO))) {
@@ -4136,6 +4132,7 @@ grid_lay_item(
 	layout_unit remaining;
 	layout_unit frame;
 	layout_unit sizing;
+	layout_unit bound;
 	struct css_length saved_height;
 	int left_auto;
 	int right_auto;
@@ -4188,24 +4185,6 @@ grid_lay_item(
 	if (content < 0)
 		content = 0;
 
-	/* A stretched width stays within the item's pixel maximum and minimum. */
-	if (justify == CSS_ALIGN_STRETCH) {
-		frame = item->border[CSS_LEFT] + item->padding[CSS_LEFT] + item->padding[CSS_RIGHT] + item->border[CSS_RIGHT];
-		sizing = saved.box_sizing == CSS_BOX_SIZING_BORDER ? frame : 0;
-		if (saved.max_width.unit == CSS_UNIT_PX && content > layout_from_px(saved.max_width.value) - sizing)
-			content = layout_from_px(saved.max_width.value) - sizing;
-		if (saved.min_width.unit == CSS_UNIT_PX && content < layout_from_px(saved.min_width.value) - sizing)
-			content = layout_from_px(saved.min_width.value) - sizing;
-		if (saved.min_width.unit == CSS_UNIT_PERCENT) {
-			/* A percentage minimum is of the area. */
-			minimum = (layout_unit)((float)width * saved.min_width.value / 100.0f) +
-			    layout_from_px(saved.min_width.offset) - sizing;
-			if (content < minimum)
-				content = minimum;
-		}
-		if (content < 0)
-			content = 0;
-	}
 	if (justify != CSS_ALIGN_STRETCH && content > intrinsic)
 		content = intrinsic;
 	if (justify != CSS_ALIGN_STRETCH && content < intrinsic) {
@@ -4225,17 +4204,17 @@ grid_lay_item(
 			content = intrinsic;
 	}
 
-	/* A shrunk width too stays within the item's pixel maximum and minimum. */
-	if (justify != CSS_ALIGN_STRETCH) {
-		frame = item->border[CSS_LEFT] + item->padding[CSS_LEFT] + item->padding[CSS_RIGHT] + item->border[CSS_RIGHT];
-		sizing = saved.box_sizing == CSS_BOX_SIZING_BORDER ? frame : 0;
-		if (saved.max_width.unit == CSS_UNIT_PX && content > layout_from_px(saved.max_width.value) - sizing)
-			content = layout_from_px(saved.max_width.value) - sizing;
-		if (saved.min_width.unit == CSS_UNIT_PX && content < layout_from_px(saved.min_width.value) - sizing)
-			content = layout_from_px(saved.min_width.value) - sizing;
-		if (content < 0)
-			content = 0;
-	}
+	/* The width stays within the item's maximum and minimum (percentages are of the area), the minimum winning. */
+	frame = item->border[CSS_LEFT] + item->padding[CSS_LEFT] + item->padding[CSS_RIGHT] + item->border[CSS_RIGHT];
+	sizing = saved.box_sizing == CSS_BOX_SIZING_BORDER ? frame : 0;
+	bound = grid_item_bound(&saved.max_width, width);
+	if (bound >= 0 && content > bound - sizing)
+		content = bound - sizing;
+	bound = grid_item_bound(&saved.min_width, width);
+	if (bound >= 0 && content < bound - sizing)
+		content = bound - sizing;
+	if (content < 0)
+		content = 0;
 
 	/* The layout at that width. */
 	own->box_sizing = CSS_BOX_SIZING_CONTENT;
