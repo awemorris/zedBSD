@@ -772,6 +772,7 @@ resolver_exchange(
 	size_t length[2];
 	uint16_t id[2];
 	int answered[2];
+	int sent_now[2];
 	int truncated[2];
 	int64_t deadline;
 	int64_t remaining;
@@ -814,7 +815,7 @@ resolver_exchange(
 				open++;
 		if (open == 0U)
 			break;
-		descriptor = socket(server->sa_family, SOCK_DGRAM, IPPROTO_UDP);
+		descriptor = socket(server->sa_family, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP);
 		if (descriptor < 0) {
 			for (index = 0; index < count; index++) {
 				if (!answered[index]) {
@@ -828,15 +829,19 @@ resolver_exchange(
 		/* The open questions out. */
 		sent = 0;
 		for (index = 0; index < count; index++) {
+			sent_now[index] = 0;
 			if (answered[index])
 				continue;
-			if (sendto(descriptor, query[index], length[index], 0, server, server_length) >= 0)
+			if (sendto(descriptor, query[index], length[index], 0, server, server_length) >= 0) {
+				sent_now[index] = 1;
 				sent++;
+			}
 		}
 		if (sent == 0U) {
 			close(descriptor);
 			continue;
 		}
+		open = sent;
 
 		/* The answers, until each open one is in or the wait is over. */
 		deadline = resolver_now_ms() + (int64_t)wait_ms;
@@ -864,7 +869,7 @@ resolver_exchange(
 			if (!resolver_same_peer(server, &source))
 				continue;
 			for (index = 0; index < count; index++) {
-				if (answered[index])
+				if (answered[index] || !sent_now[index])
 					continue;
 				if (resolver_dns_matches(response, (size_t)received, id[index], name, pending[index]->type))
 					break;
@@ -1386,7 +1391,7 @@ gai_source(
 	int status;
 
 	/* A socket of the address's family. */
-	descriptor = socket(item->family, SOCK_DGRAM, IPPROTO_UDP);
+	descriptor = socket(item->family, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP);
 	if (descriptor < 0)
 		return 0;
 
@@ -1504,7 +1509,7 @@ gai_configured(
 	/* A socket to ask on, and the interfaces' names. */
 	*have4 = 0;
 	*have6 = 0;
-	descriptor = socket(AF_INET, SOCK_DGRAM, 0);
+	descriptor = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
 	if (descriptor < 0)
 		return -1;
 	memset(&list, 0, sizeof(list));
