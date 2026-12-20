@@ -1314,8 +1314,8 @@ geometry_layout(
 	int changed;
 	int error;
 
-	/* A gated layout being verified: the tree that stood answers (a layout started now would move it from under the verify). */
-	if (page->gate_verifying)
+	/* A gated layout being verified, or display lists being built: the tree that stands answers (a layout started now would free or move the boxes being read). */
+	if (page->gate_verifying || page->painting != 0)
 		return page->laid_out;
 
 	/* A page laid out as it is now. */

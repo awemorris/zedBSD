@@ -266,6 +266,8 @@ struct page {
 	int layout_gated;
 	/* Set while a gated layout is being verified (the display lists of the verify ask the geometry of the tree that stood; no layout may start then). */
 	int gate_verifying;
+	/* How many display lists of this page are being built now (their iframes ask the geometry of the tree that stands; no layout may start then). */
+	int painting;
 	/* Whether its animation frames wait for the presents of a drawing thread (frames_presented), and how many came. */
 	int frames_presented;
 	uint64_t frames;
