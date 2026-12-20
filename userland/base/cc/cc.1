@@ -132,14 +132,17 @@ The options
 .BR \-U ,
 .BR \-I ,
 .BR \-isystem ,
+.BR \-iquote ,
+.BR \-idirafter ,
 .BR \-L ,
 .BR \-l ,
 .BR \-o ,
 .BR \-R ,
 .BR \-x ,
-.B \-MF
-and
+.BR \-MF ,
 .B \-MT
+and
+.B \-MQ
 take their argument either attached to the option (\fB\-Idir\fR) or as the next
 word (\fB\-I\fR \fIdir\fR).
 The other options that take an argument say which form they accept.
@@ -283,6 +286,34 @@ and
 .B \-MMD
 does not list it.
 .TP
+.BI \-iquote " dir"
+Search the directory
+.I dir
+for the headers named with quotes only, after the directory of the including
+file and before the
+.B \-I
+directories.
+The directories are searched in the order they are written.
+.TP
+.BI \-idirafter " dir"
+Search the directory
+.I dir
+for headers, whether they are named with quotes or with angle brackets, after
+the standard directory, and treat what is found in it as a system header.
+The directories are searched in the order they are written.
+.TP
+.BI \-include " file"
+Read
+.I file
+before the first line of each C source, as if the source began with
+.BI #include\ \(dq file \(dq .
+The file is looked for in the current directory first, then like a header named
+with quotes.
+A file that cannot be found is an error.
+The files are read in the order they are written.
+The argument is the next word.
+The option has no effect on a preprocessed source (\fB\-x c-cpp-output\fR).
+.TP
 .B \-nostdinc
 Do not search the standard directory of headers (the
 .B usr/include
@@ -322,6 +353,47 @@ Write the dependency rule to
 Use
 .I target
 as the target of the dependency rule.
+.TP
+.BI \-MQ " target"
+Use
+.I target
+as the target of the dependency rule, with the characters that make reads as
+syntax quoted: a
+.B $
+is written as
+.BR $$ ,
+and a space and a
+.B #
+are preceded by a backslash.
+.B \-MT
+quotes the same characters.
+.TP
+.BI \-Wp, list
+Read the words of
+.I list
+(separated by commas) as options of the preprocessor.
+Only these words are taken:
+.BR \-MD ,
+.BR \-MMD ,
+.BR \-MP ,
+.BR \-MF ,
+.BR \-MT ,
+.BR \-MQ ,
+.BR \-D ,
+.BR \-U
+and
+.BR \-I ;
+the argument of the last six is attached to the word or is the next word of the
+list.
+A word after
+.B \-MD
+or
+.B \-MMD
+that does not begin with a hyphen names the dependency file, so that
+.B \-Wp,\-MD,dep.d
+is
+.B \-MD \-MF dep.d .
+Any other word is an error.
 .TP
 .B \-MP
 Add an empty rule for every header listed, so that removing a header does not
@@ -450,6 +522,25 @@ and an empty or unknown level are the same as
 .B \-g
 Accepted.
 The symbol names are kept as usual, but no debugging information is produced.
+.BR \-ggdb ,
+.BR \-g1 ,
+.BR \-g2 ,
+.BR \-g3 ,
+.B \-gdwarf
+and
+.B \-gdwarf\-2
+to
+.B \-gdwarf\-5
+are the same as
+.BR \-g ;
+.B \-g0
+cancels an earlier one of them.
+.TP
+.B \-pthread
+.TQ
+.B \-pipe
+Accepted, and do nothing.
+The thread library is part of the C library, and no temporary file is made.
 .TP
 .B \-fPIC
 .TQ
@@ -837,7 +928,7 @@ Every word that begins with
 .B \-f
 or
 .B \-W
-and is not one of the options above is accepted, and does nothing.
+and is not one of the options above (\fB\-Wp,\fR included) is accepted, and does nothing.
 A misspelled option of these kinds is therefore not reported.
 .SH OPERANDS
 An operand that is not an option is an input file.

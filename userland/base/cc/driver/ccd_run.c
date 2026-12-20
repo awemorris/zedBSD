@@ -335,6 +335,20 @@ open_preprocessor(
 		*directory = *(const char *const *)zc_vec_at(&options->system_dirs, index);
 	}
 
+	/* Copies the -iquote and -idirafter directories and the -include files. */
+	for (index = 0; index < options->quote_dirs.count; index++) {
+		directory = zc_vec_push(&pp_options->quote_dirs);
+		*directory = *(const char *const *)zc_vec_at(&options->quote_dirs, index);
+	}
+	for (index = 0; index < options->after_dirs.count; index++) {
+		directory = zc_vec_push(&pp_options->after_dirs);
+		*directory = *(const char *const *)zc_vec_at(&options->after_dirs, index);
+	}
+	for (index = 0; index < options->forced_includes.count; index++) {
+		directory = zc_vec_push(&pp_options->forced_includes);
+		*directory = *(const char *const *)zc_vec_at(&options->forced_includes, index);
+	}
+
 	/* Opens the file; a file that cannot be read was reported. */
 	verbose_line(options, "cpp %s", path);
 	pp = pp_open(pp_options, path, diag);
@@ -1035,7 +1049,7 @@ take_object(
 	return 0;
 }
 
-/* Appends a file name as make reads it in a rule: a space and a '$' are escaped. */
+/* Appends a file name as make reads it in a rule: a space, a '$' and a '#' are escaped. */
 static void
 append_make_name(
 	struct zc_buf *text,
@@ -1047,6 +1061,8 @@ append_make_name(
 	for (index = 0; name[index] != '\0'; index++) {
 		if (name[index] == ' ')
 			zc_buf_puts(text, "\\ ");
+		else if (name[index] == '#')
+			zc_buf_puts(text, "\\#");
 		else if (name[index] == '$')
 			zc_buf_puts(text, "$$");
 		else

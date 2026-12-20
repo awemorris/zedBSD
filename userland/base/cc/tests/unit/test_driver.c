@@ -789,7 +789,6 @@ test_usage_errors(void)
 {
 	/* An option no table row has. */
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -bogus a.c", "unknown option");
-	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -pipe a.c", "unknown option");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -Mx a.c", "unknown option");
 
 	/* An option without its argument. */
@@ -1577,6 +1576,15 @@ test_dependency_text(void)
 	CHECK_STR((const char *)text.data, expected);
 	zc_buf_free(&text);
 
+	/* -MQ names the target the same way: a '$' is doubled, and a space and a '#' are escaped. */
+	options.dependency_target = "q$ #.o";
+	status = write_dependencies(&options, pp, "a.c", "a.o", &diag);
+	CHECK_I64(status, 0);
+	read_text(dependency, &text);
+	snprintf(expected, sizeof(expected), "q$$\\ \\#.o: a.c \\\n %s \\\n %s\n", header, system_header);
+	CHECK_STR((const char *)text.data, expected);
+	zc_buf_free(&text);
+
 	/* Without -MF the file is next to the object file. */
 	options.dependency_file = NULL;
 	options.dependency_target = NULL;
@@ -1609,6 +1617,193 @@ test_dependency_text(void)
 	}
 	pp_options_free(&pp_options);
 	ccd_options_free(&options);
+}
+
+/* Checks -pthread, -pipe, the -g variants, -iquote, -idirafter, -include, -MQ and -Wp,. */
+static void
+test_extra_options(void)
+{
+	static const char *const debug_on[] = {
+		"-g", "-ggdb", "-g1", "-g2", "-g3", "-gdwarf", "-gdwarf-2", "-gdwarf-3", "-gdwarf-4", "-gdwarf-5"
+	};
+	struct session session;
+	char line[256];
+	size_t index;
+	int status;
+
+	/* -pthread and -pipe are accepted and change nothing: the operand is the only difference from the empty command. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-pthread -pipe -c a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.mode, CCD_MODE_COMPILE);
+	CHECK_U64(session.options.operands.count, 1);
+	CHECK_I64(session.options.debug, 0);
+	CHECK_I64(session.options.optimize, 1);
+	session_stop(&session);
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -pthread -pipe a.c");
+
+	/* Every -g variant is -g; -g0 turns it off, whichever side of -g it is on. */
+	for (index = 0; index < ZC_COUNTOF(debug_on); index++) {
+		session_start(&session, CCD_UTILITY_CC);
+		snprintf(line, sizeof(line), "%s -c a.c", debug_on[index]);
+		status = session_parse(&session, line);
+		CHECK_I64(status, 0);
+		CHECK_I64(session.options.debug, 1);
+		session_stop(&session);
+	}
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-g -g0 -c a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.debug, 0);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-g0 -g3 -c a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.debug, 1);
+	session_stop(&session);
+
+	/* -iquote and -idirafter take the attached or the next word; -include only the next word; each keeps its order. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-iquote q1 -iquoteq2 -idirafter a1 -idirafter a2 -include f1.h -include f2.h -c a.c");
+	CHECK_I64(status, 0);
+	CHECK_U64(session.options.quote_dirs.count, 2);
+	CHECK_U64(session.options.after_dirs.count, 2);
+	CHECK_U64(session.options.forced_includes.count, 2);
+	CHECK_U64(session.options.include_dirs.count, 0);
+	if (session.options.quote_dirs.count == 2 && session.options.after_dirs.count == 2 && session.options.forced_includes.count == 2) {
+		CHECK_STR(string_at(&session.options.quote_dirs, 0), "q1");
+		CHECK_STR(string_at(&session.options.quote_dirs, 1), "q2");
+		CHECK_STR(string_at(&session.options.after_dirs, 0), "a1");
+		CHECK_STR(string_at(&session.options.after_dirs, 1), "a2");
+		CHECK_STR(string_at(&session.options.forced_includes, 0), "f1.h");
+		CHECK_STR(string_at(&session.options.forced_includes, 1), "f2.h");
+	}
+	session_stop(&session);
+	expect_usage_error(CCD_UTILITY_CC, "-include", "needs an argument");
+
+	/* -MQ is the target of the dependency file, attached or next. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-MD -MQ a$b -c a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.dependencies, CCD_DEPS_ALL);
+	CHECK(session.options.dependency_target != NULL);
+	if (session.options.dependency_target != NULL)
+		CHECK_STR(session.options.dependency_target, "a$b");
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-MQx.o -c a.c");
+	CHECK_I64(status, 0);
+	CHECK(session.options.dependency_target != NULL);
+	if (session.options.dependency_target != NULL)
+		CHECK_STR(session.options.dependency_target, "x.o");
+	session_stop(&session);
+
+	/* -Wp,-MD,FILE is -MD -MF FILE; -MMD likewise. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-Wp,-MD,dep.d -c a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.dependencies, CCD_DEPS_ALL);
+	CHECK(session.options.dependency_file != NULL);
+	if (session.options.dependency_file != NULL)
+		CHECK_STR(session.options.dependency_file, "dep.d");
+	CHECK_U64(session.options.operands.count, 1);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-Wp,-MMD,dep2.d,-MP -c a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.dependencies, CCD_DEPS_USER);
+	CHECK_I64(session.options.dependency_phony, 1);
+	CHECK(session.options.dependency_file != NULL);
+	if (session.options.dependency_file != NULL)
+		CHECK_STR(session.options.dependency_file, "dep2.d");
+	session_stop(&session);
+
+	/* -MD with no file after it leaves the file to the default; the other words take the attached or the next comma word. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-Wp,-MD,-MF,m.d,-MT,t.o,-MQ,u$.o,-DX=1,-U,Y,-D,Z,-Iinc,-I,inc2 -c a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.dependencies, CCD_DEPS_ALL);
+	CHECK(session.options.dependency_file != NULL);
+	if (session.options.dependency_file != NULL)
+		CHECK_STR(session.options.dependency_file, "m.d");
+	CHECK(session.options.dependency_target != NULL);
+	if (session.options.dependency_target != NULL)
+		CHECK_STR(session.options.dependency_target, "u$.o");
+	CHECK_U64(session.options.defines.count, 3);
+	CHECK_U64(session.options.include_dirs.count, 2);
+	if (session.options.defines.count == 3 && session.options.include_dirs.count == 2) {
+		CHECK_STR(((const struct pp_define *)zc_vec_at(&session.options.defines, 0))->text, "X=1");
+		CHECK_I64(((const struct pp_define *)zc_vec_at(&session.options.defines, 1))->undefine, 1);
+		CHECK_STR(((const struct pp_define *)zc_vec_at(&session.options.defines, 1))->text, "Y");
+		CHECK_STR(((const struct pp_define *)zc_vec_at(&session.options.defines, 2))->text, "Z");
+		CHECK_STR(string_at(&session.options.include_dirs, 0), "inc");
+		CHECK_STR(string_at(&session.options.include_dirs, 1), "inc2");
+	}
+	session_stop(&session);
+
+	/* A word of -Wp, outside the list is an error, and so is one that lacks its argument; -W of any other kind is still ignored. */
+	expect_usage_error(CCD_UTILITY_CC, "-Wp,-foo -c a.c", "unsupported -Wp option `-foo'");
+	expect_usage_error(CCD_UTILITY_CC, "-Wp,-MD,x.d,-E -c a.c", "unsupported -Wp option `-E'");
+	expect_usage_error(CCD_UTILITY_CC, "-Wp,-MF -c a.c", "needs an argument");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -Wextra -Wno-unused -c a.c");
+}
+
+/* Checks that the driver hands -iquote, -idirafter and -include to the preprocessor it opens. */
+static void
+test_extra_options_preprocessor(void)
+{
+	struct session session;
+	struct ccd_target_paths paths;
+	struct pp_options pp_options;
+	struct pp_state *pp;
+	struct pp_token token;
+	char directory[PATH_MAX_TEST];
+	char quote_directory[PATH_MAX_TEST];
+	char after_directory[PATH_MAX_TEST];
+	char source[PATH_MAX_TEST];
+	char forced[PATH_MAX_TEST];
+	char line[PATH_MAX_TEST * 4];
+	int status;
+
+	/* A main file that includes q.h by "..." and z.h by <...>, and a forced header that defines X. */
+	snprintf(directory, sizeof(directory), "%s/extraopts", work_directory);
+	snprintf(quote_directory, sizeof(quote_directory), "%s/quoted", directory);
+	snprintf(after_directory, sizeof(after_directory), "%s/after", directory);
+	snprintf(source, sizeof(source), "%s/main.c", directory);
+	snprintf(forced, sizeof(forced), "%s/forced.h", directory);
+	make_directory(directory);
+	make_directory(quote_directory);
+	make_directory(after_directory);
+	snprintf(line, sizeof(line), "%s/q.h", quote_directory);
+	write_file(line, "int from_quote;\n");
+	snprintf(line, sizeof(line), "%s/z.h", after_directory);
+	write_file(line, "int from_after;\n");
+	write_file(forced, "#define X 3\n");
+	write_file(source, "#include \"q.h\"\n#include <z.h>\nint y = X;\n");
+
+	/* Opens it through the driver's own function with the three options. */
+	session_start(&session, CCD_UTILITY_CC);
+	snprintf(line, sizeof(line), "--sysroot=/nonexistent --target x86_64 -nostdinc -iquote %s -idirafter %s -include %s -E %s", quote_directory, after_directory, forced, source);
+	status = session_parse(&session, line);
+	CHECK_I64(status, 0);
+	status = ccd_target_paths(&session.options, &paths);
+	CHECK_I64(status, 0);
+	pp = open_preprocessor(&session.options, &paths, source, CCD_LANG_C, &pp_options, &session.diag);
+	CHECK(pp != NULL);
+	if (pp != NULL) {
+		/* int from_quote ; int from_after ; int y = 3 ; */
+		status = 0;
+		while (pp_next(pp, &token) == 1) {
+			if (strcmp(token.spelling, "3") == 0)
+				status = 1;
+		}
+		CHECK_I64(status, 1);
+		CHECK_U64(session.diag.error_count, 0);
+		pp_close(pp);
+		pp_options_free(&pp_options);
+	}
+	ccd_target_paths_release();
+	session_stop(&session);
 }
 
 /* Builds the command that runs a tool of the host build in the directory directory. */
@@ -2698,6 +2893,69 @@ test_runtime_lowering_end_to_end(void)
 	}
 }
 
+/* Checks the cc program with -pthread, -pipe, -g variants, -include, -Wp, (no files of the target are needed: nothing is linked and no header of the system is read). */
+static void
+test_extra_options_end_to_end(void)
+{
+	char command[PATH_MAX_TEST];
+	char path[PATH_MAX_TEST];
+	struct zc_buf plain;
+	struct zc_buf other;
+	const char *host_bin;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_extra_options_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+	make_directory_in_run("extra");
+	snprintf(path, sizeof(path), "%s/extra", run_directory);
+	write_file_in_run("extra/a.c", "int a = 1;\n");
+	write_file_in_run("extra/h.h", "#define X 3\n");
+	write_file_in_run("extra/b.c", "int y = X;\n");
+
+	/* -pthread, -pipe and -ggdb make the same object as the command without them. */
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -c a.c -o plain.o > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -pthread -pipe -ggdb -c a.c -o flags.o > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/plain.o", path);
+	read_binary(command, &plain);
+	snprintf(command, sizeof(command), "%s/flags.o", path);
+	read_binary(command, &other);
+	CHECK(plain.length > 0);
+	CHECK_U64(other.length, plain.length);
+	if (other.length == plain.length)
+		CHECK(memcmp(plain.data, other.data, plain.length) == 0);
+	zc_buf_free(&plain);
+	zc_buf_free(&other);
+
+	/* -include h.h gives the macro X to the main file. */
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -E -include h.h b.c > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/out.txt", path);
+	read_text(command, &plain);
+	CHECK(strstr((const char *)plain.data, "int y = 3;") != NULL);
+	zc_buf_free(&plain);
+
+	/* -Wp,-MD,dep.d writes dep.d. */
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -c -Wp,-MD,dep.d a.c -o w.o > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/dep.d", path);
+	CHECK_I64(file_exists(command), 1);
+
+	/* -Wp,-foo is a usage error (status 2). */
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -c -Wp,-foo a.c > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 2);
+}
+
 /* Checks the cc program: usage errors, the stages, the objects and executables it makes, and that it builds every C90 test. */
 static void
 test_end_to_end(void)
@@ -3178,6 +3436,8 @@ main(void)
 	test_find_library();
 	test_output_names();
 	test_dependency_text();
+	test_extra_options();
+	test_extra_options_preprocessor();
 	test_machine_i386();
 	test_machine_ppc32();
 	test_machine_ppc64();
@@ -3188,6 +3448,7 @@ main(void)
 	test_machine_pic_and_link();
 	test_machine_end_to_end();
 	test_runtime_lowering_end_to_end();
+	test_extra_options_end_to_end();
 	test_end_to_end();
 
 	/* Prints the summary line the test runner reads. */
