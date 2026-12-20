@@ -27,7 +27,7 @@ Write the symbol tables, the static one (\fB.symtab\fR) and the dynamic one (\fB
 Write the dynamic symbol table only.
 .TP
 \fB\-r\fR, \fB\-\-relocs\fR
-Write each relocation table: offset, type, the symbol the entry refers to, and the addend as a signed decimal number (a dash for a table that has no addends). The type is written by its name for x86_64 and as a number for the other machines.
+Write each relocation table: offset, type, the symbol the entry refers to, and the addend as a signed decimal number (a dash for a table that has no addends). The type is written by its name for i386, m68k, PowerPC, PowerPC64, x86_64, AArch64 and RISC-V, and as a hexadecimal number (\fB0x\fIN\fR) for a machine or a type without a name.
 .TP
 \fB\-d\fR, \fB\-\-dynamic\fR
 Write the dynamic array: the tag and the value. The value of \fBNEEDED\fR, \fBSONAME\fR, \fBRPATH\fR and \fBRUNPATH\fR is the string it refers to; the values that are sizes are written in decimal.

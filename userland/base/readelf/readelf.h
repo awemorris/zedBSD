@@ -47,7 +47,8 @@ const char *readelf_name_dynamic_tag(int64_t tag);
 /*
  * Names a relocation type of a machine, the low half of r_info.
  *
- * Only x86_64 (EM_X86_64) has a table; every other machine yields NULL.
+ * Every machine the tool describes has a table (i386, m68k, PowerPC, PowerPC64,
+ * x86_64, AArch64 and RISC-V); a machine of any other number yields NULL.
  */
 const char *readelf_name_relocation(uint16_t machine, uint32_t type);
 

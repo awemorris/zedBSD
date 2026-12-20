@@ -59,6 +59,15 @@ for source in "$source_dir"/*.s; do
 	fi
 done
 
+# The objects of the relocation tests, one for each target the tool names.
+for source in "$source_dir"/reloc/*.s; do
+	name=$(basename "$source" .s)
+	if ! "$zcc_bin/as" --target="$name" -o "$fixtures/reloc-$name.o" "$source"; then
+		echo "readelf-tests: FAIL (assembling $source)"
+		exit 1
+	fi
+done
+
 if ! "$zcc_bin/ld" -shared -soname libc.so -o "$fixtures/libc.so" "$fixtures/stub-libc.o"; then
 	echo "readelf-tests: FAIL (linking the stub C library)"
 	exit 1
