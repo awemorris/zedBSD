@@ -152,6 +152,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	nice \
 	nl \
 	nm \
+	readelf \
 	noct \
 	nohup \
 	nslookup \
