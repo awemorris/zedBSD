@@ -93,6 +93,7 @@ static int tls_add_roots(void);
 static void tls_add_bundle(void);
 static void tls_set_reason(char *buffer, const char *format, ...) PORTABLE_PRINTF(2, 3);
 static int tls_attach(SSL *ssl, wb_os_socket socket, char *reason);
+static int tls_start(wb_os_socket socket, const char *host, const unsigned char *protos, size_t protos_length, char *reason, struct net_tls **tls);
 static int tls_make_context(void);
 static int tls_set_host(SSL *ssl, const char *host);
 static int tls_is_address(const char *host);
@@ -270,12 +271,75 @@ net_tls_write(
 /*
  * Starts TLS over a connected socket without waiting (the asynchronous
  * loader's way): the connection's state with its names set; the handshake
- * is then driven by net_tls_handshake as the socket becomes ready.
+ * is then driven by net_tls_handshake as the socket becomes ready.  The
+ * ClientHello offers no ALPN protocol.
  */
 int
 net_tls_start(
 	wb_os_socket socket,
 	const char *host,
+	char *reason,
+	struct net_tls **tls)
+{
+	return tls_start(socket, host, NULL, 0, reason, tls);
+}
+
+/*
+ * net_tls_start with the protocols the ClientHello offers in ALPN:
+ * NET_TLS_OFFER_H1 offers "http/1.1" and NET_TLS_OFFER_H2 offers "h2" then
+ * "http/1.1".  Returns as net_tls_start, or EINVAL for any other offer.
+ */
+int
+net_tls_start_offer(
+	wb_os_socket socket,
+	const char *host,
+	int offer,
+	char *reason,
+	struct net_tls **tls)
+{
+	/* The offered names in ALPN's wire form: a length byte and the name, in preference order. */
+	static const unsigned char offer_h1[] = { 8, 'h', 't', 't', 'p', '/', '1', '.', '1' };
+	static const unsigned char offer_h2[] = { 2, 'h', '2', 8, 'h', 't', 't', 'p', '/', '1', '.', '1' };
+
+	*tls = NULL;
+	if (offer == NET_TLS_OFFER_H1)
+		return tls_start(socket, host, offer_h1, sizeof(offer_h1), reason, tls);
+	if (offer == NET_TLS_OFFER_H2)
+		return tls_start(socket, host, offer_h2, sizeof(offer_h2), reason, tls);
+	return EINVAL;
+}
+
+/*
+ * The protocol the server chose in ALPN once the handshake is done:
+ * NET_TLS_PROTOCOL_H2 for "h2", NET_TLS_PROTOCOL_H1 for "http/1.1", for any
+ * other name and when the server answered none.
+ */
+int
+net_tls_protocol(
+	const struct net_tls *tls)
+{
+	const unsigned char *name;
+	unsigned int length;
+
+	name = NULL;
+	length = 0;
+	SSL_get0_alpn_selected(tls->ssl, &name, &length);
+	if (name != NULL && length == 2 && name[0] == 'h' && name[1] == '2')
+		return NET_TLS_PROTOCOL_H2;
+	return NET_TLS_PROTOCOL_H1;
+}
+
+/*
+ * The start both entry points share: the connection's state with its
+ * socket and names set and, when protos_length is not 0, the ALPN names
+ * (wire form) its ClientHello offers.
+ */
+static int
+tls_start(
+	wb_os_socket socket,
+	const char *host,
+	const unsigned char *protos,
+	size_t protos_length,
 	char *reason,
 	struct net_tls **tls)
 {
@@ -313,6 +377,13 @@ net_tls_start(
 		tls_fail(reason, "setup", made->ssl, 0);
 		net_tls_close(made);
 		return error;
+	}
+
+	/* The protocols the ClientHello offers. */
+	if (protos_length != 0 && SSL_set_alpn_protos(made->ssl, protos, (unsigned int)protos_length) != 0) {
+		tls_fail(reason, "setup", made->ssl, 0);
+		net_tls_close(made);
+		return EPROTO;
 	}
 
 	/* Succeeded: the handshake can start. */
