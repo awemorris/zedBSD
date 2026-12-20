@@ -2279,8 +2279,7 @@ compile_async_close(
 	skip = js_label_new(fc);
 	start = js_here(fc);
 	js_emit3(fc, VM_OP_GET_PROP, method, iterator, compile_ascii_key(fc, "return"));
-	js_load_value(fc, test, VM_VALUE_NULL);
-	js_emit3(fc, VM_OP_LOOSE_EQ, test, method, test);
+	js_emit2(fc, VM_OP_IS_NULLISH, test, method);
 	js_emit_jump(fc, VM_OP_JUMP_IF_TRUE, test, skip);
 
 	/* Its call, then its result awaited. */

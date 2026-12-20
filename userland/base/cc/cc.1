@@ -1880,9 +1880,11 @@ accepts are
 .BR visibility ,
 .BR section ,
 .BR used ,
-.B unused
-and
+.BR unused ,
 .BR noreturn ,
+.B constructor
+and
+.BR destructor ,
 which are carried out, and
 .BR format ,
 .BR format_arg ,
@@ -1919,13 +1921,51 @@ and
 .BR fallthrough ,
 which are accepted and have no effect.
 .BR alias ,
-.BR constructor ,
-.BR destructor ,
 .BR cleanup ,
 .B vector_size
 and
 .B mode
 are errors (\(lqnot supported\(rq), and any other name gives a warning and is skipped.
+.PP
+A function with
+.B constructor
+or
+.B destructor
+(with a priority from 0 to 65535 in parentheses, or none) is listed by an object of one
+pointer in the section
+.B .init_array
+or
+.BR .fini_array ,
+which the dynamic loader runs when it loads and unloads the object.
+A priority is part of the section name (as in
+.IR .init_array.00101 ),
+but the linker does not order the functions by it: they run in the order of the
+objects given to the linker.
+The functions of a program that is linked statically are not run by the C library.
+A static function with one of the two is kept even if nothing calls it.
+.PP
+The builtins
+.BR __builtin_frame_address ,
+.B __builtin_unwind_init
+and the three
+.BR __builtin_add_overflow ,
+.B __builtin_sub_overflow
+and
+.B __builtin_mul_overflow
+are accepted, as are the alignment operators
+.B __alignof__
+and
+.BR __alignof ,
+which take a type name or an expression.
+.B __builtin_frame_address
+takes the level 0 only and gives the frame pointer of the function (x86_64, arm64 and
+riscv64; the other targets report an error).
+.B __builtin_unwind_init
+makes the prologue of the function save every register that a call preserves.
+The overflow builtins take two integers of any types up to 64 bits and a pointer to the
+integer that receives the result.
+They give 1 when the result in mathematics does not fit that integer, and in any case store
+the result cut to its width.
 .PP
 .B \-pedantic
 also reports a lone semicolon outside a function or in a member list, the

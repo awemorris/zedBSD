@@ -2163,9 +2163,11 @@ prelude_send(
 	struct wb_buffer href;
 	struct wb_buffer headers;
 	struct wb_buffer body;
+	struct wb_buffer origin;
 	vm_value callback;
 	void *handle;
 	unsigned long id;
+	int has_origin;
 	int has_method;
 	int has_href;
 	int has_headers;
@@ -2194,6 +2196,10 @@ prelude_send(
 		status = prelude_choice_argument(realm, args, count, 5, prelude_credentials_names, 3, &credentials);
 	if (status == 0)
 		status = prelude_choice_argument(realm, args, count, 6, prelude_mode_names, 4, &mode);
+	wb_buffer_init(&origin);
+	has_origin = 0;
+	if (status == 0)
+		status = bind_window_request_origin(window, &origin, &has_origin);
 	pending = NULL;
 	if (status == 0 && !has_href)
 		status = EINVAL;
@@ -2224,6 +2230,7 @@ prelude_send(
 		request.body_length = body.length;
 		request.credentials = credentials;
 		request.mode = mode;
+		request.origin = has_origin ? wb_buffer_string(&origin) : NULL;
 		handle = NULL;
 		status = ENOSYS;
 		if (window->host.request != NULL && !window->detached)
@@ -2252,6 +2259,7 @@ prelude_send(
 	wb_buffer_release(&href);
 	wb_buffer_release(&headers);
 	wb_buffer_release(&body);
+	wb_buffer_release(&origin);
 	return status;
 }
 
@@ -2296,7 +2304,9 @@ prelude_sync_get(
 	struct wb_buffer href;
 	struct wb_buffer bytes;
 	struct wb_buffer final_url;
+	struct wb_buffer origin;
 	vm_value parts[2];
+	int given;
 	int present;
 	int status;
 
@@ -2306,8 +2316,16 @@ prelude_sync_get(
 	wb_buffer_init(&href);
 	wb_buffer_init(&bytes);
 	wb_buffer_init(&final_url);
+	wb_buffer_init(&origin);
+	given = 0;
 	status = prelude_utf8_argument(args, count, 0, &href, &present);
-	if (status == 0 && present && window->host.fetch_sync != NULL)
+
+	/* A frame of its own origin reads no local resource (a data: URL carries its own bytes). */
+	if (status == 0 && present)
+		status = bind_window_request_origin(window, &origin, &given);
+	if (status == 0 && given && strncmp(wb_buffer_string(&href), "data:", 5U) != 0)
+		status = EACCES;
+	else if (status == 0 && present && window->host.fetch_sync != NULL)
 		status = window->host.fetch_sync(window->host.context, wb_buffer_string(&href), &bytes, &final_url);
 	else if (status == 0)
 		status = ENOSYS;
@@ -2324,6 +2342,7 @@ prelude_sync_get(
 	wb_buffer_release(&href);
 	wb_buffer_release(&bytes);
 	wb_buffer_release(&final_url);
+	wb_buffer_release(&origin);
 	return status;
 }
 
@@ -2383,8 +2402,10 @@ prelude_sync_send(
 	struct wb_buffer href;
 	struct wb_buffer headers;
 	struct wb_buffer body;
+	struct wb_buffer origin;
 	struct vm_string *strings[2];
 	vm_value parts[4];
+	int has_origin;
 	int has_method;
 	int has_href;
 	int has_headers;
@@ -2404,6 +2425,8 @@ prelude_sync_send(
 	wb_buffer_init(&href);
 	wb_buffer_init(&headers);
 	wb_buffer_init(&body);
+	wb_buffer_init(&origin);
+	has_origin = 0;
 
 	/* The arguments as UTF-8. */
 	status = prelude_utf8_argument(args, count, 0, &method, &has_method);
@@ -2419,6 +2442,8 @@ prelude_sync_send(
 		status = prelude_choice_argument(realm, args, count, 5, prelude_mode_names, 4, &mode);
 	if (status == 0 && (!has_href || window->host.request_sync == NULL || window->detached))
 		status = ENOSYS;
+	if (status == 0)
+		status = bind_window_request_origin(window, &origin, &has_origin);
 
 	/* The request, waited for; done copies the response into got. */
 	if (status == 0) {
@@ -2430,6 +2455,7 @@ prelude_sync_send(
 		request.body_length = body.length;
 		request.credentials = credentials;
 		request.mode = mode;
+		request.origin = has_origin ? wb_buffer_string(&origin) : NULL;
 		got.error = ENOSYS;
 		status = window->host.request_sync(window->host.context, &request, prelude_sync_done, &got);
 		if (status == 0)
@@ -2464,6 +2490,7 @@ prelude_sync_send(
 	wb_buffer_release(&href);
 	wb_buffer_release(&headers);
 	wb_buffer_release(&body);
+	wb_buffer_release(&origin);
 	return status;
 }
 

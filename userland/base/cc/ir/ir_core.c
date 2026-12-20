@@ -62,7 +62,7 @@ static const char *const op_names[] = {
 	"icmp", "fcmp",
 	"sext", "zext", "trunc",
 	"sitofp", "uitofp", "fptosi", "fptoui", "fpext", "fptrunc",
-	"load", "store", "memcpy", "memset", "alloca", "stacksave", "stackrestore",
+	"load", "store", "memcpy", "memset", "alloca", "stacksave", "stackrestore", "frameaddr",
 	"atomic.load", "atomic.store", "atomic.rmw", "cmpxchg", "fence",
 	"call", "vastart", "vaarg", "vacopy", "vaend",
 	"br", "cbr", "switch", "ret", "unreachable"
@@ -1438,6 +1438,27 @@ ir_emit_stacksave(
 	builder->func->calls_alloca = 1;
 
 	/* Succeeded: the register holding the position. */
+	return result;
+}
+
+/*
+ * Emits a read of the frame pointer of the current function.
+ */
+ir_vreg
+ir_emit_frameaddr(
+	struct ir_builder *builder)
+{
+	struct ir_inst *inst;
+	ir_vreg result;
+	enum ir_type pointer;
+
+	/* Makes the register and emits the read into it. */
+	pointer = ir_pointer_type(builder->module);
+	result = ir_vreg_new(builder->func, pointer);
+	inst = builder_append(builder, IR_FRAMEADDR, pointer);
+	inst->result = result;
+
+	/* Succeeded: the register holding the frame pointer. */
 	return result;
 }
 

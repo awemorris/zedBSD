@@ -3753,6 +3753,29 @@ test_lower_c17_operations(void)
 	expect_function("c17 operations", ir, "f", -1, expected);
 }
 
+/* Checks the frame address: the frame pointer register is copied into the result. */
+static void
+test_lower_frameaddr(void)
+{
+	static const char *const ir[] = {
+		"func $f global () -> i64 {",
+		"b0:",
+		"  v1 = frameaddr",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: JMP b1",
+		"1: MOV v0.8, %rbp.8",
+		"1: MOV %rax.8, v0.8",
+		"1: RET mask=1",
+		NULL
+	};
+
+	expect_function("frame address", ir, "f", -1, expected);
+}
+
 /* Checks every ir opcode covered: every IR operation has a lowering test. */
 static void
 test_every_ir_opcode_covered(void)
@@ -3821,6 +3844,7 @@ main(void)
 	test_lower_allocates_with_target_tables();
 	test_lower_floating_operations();
 	test_lower_c17_operations();
+	test_lower_frameaddr();
 	test_every_ir_opcode_covered();
 
 	/* Prints the summary line the test runner reads. */

@@ -574,6 +574,8 @@ struct dom_document {
 	struct vm_object *images_collection;
 	/* SameObject scripts retains one live native HTML script query rooted at this Document. */
 	struct vm_object *scripts_collection;
+	/* SameObject all retains the live list of every element rooted at this Document. */
+	struct vm_object *all_collection;
 	/* The current native inline stylesheet query retains its SameObject wrapper. */
 	struct vm_object *style_sheets;
 	/* A fragment of the style elements of the constructed sheets the document adopted. */
@@ -770,6 +772,9 @@ struct dom_element *dom_slot_first(const struct dom_node *shadow, const struct v
 struct dom_element *dom_slot_of(const struct dom_node *node);
 const struct vm_string *dom_slot_name(const struct dom_node *node);
 struct dom_node *dom_flat_parent(const struct dom_node *node);
+struct dom_node *dom_event_parent(const struct dom_node *node, const struct dom_node *origin, int composed);
+int dom_shadow_including_ancestor(const struct dom_node *a, const struct dom_node *b);
+struct dom_node *dom_retarget(struct dom_node *a, const struct dom_node *b);
 int dom_is_connected(const struct dom_node *node);
 struct dom_node *dom_adopted_sheets(struct dom_node *root, int create);
 void dom_adopted_set(struct dom_node *root, struct dom_node **nodes, size_t count);

@@ -20,11 +20,18 @@
  *                     net_loader_ring, from any thread, for a media
  *                     engine's news); runs every request's states, the
  *                     pool and the cache, and the time outs.
- *   browser-resolve   one: the system's resolver, which blocks; the answer
- *                     comes back through its waker.
+ *   browser-resolve   LOADER_RESOLVERS of them: the system's resolver, which
+ *                     blocks; they take the lookups in the order they were
+ *                     asked and each answer comes back through the waker.
  *
- * A request's states: its host's addresses looked up on the resolver's
- * thread, a non-blocking connect
+ * The names looked up are kept: the lookups of one host and port are
+ * made as one (the requests that wait for it all take its answer), the
+ * addresses of an answer are used again for LOADER_NAME_TTL, a lookup that
+ * failed is not kept, and a name whose addresses all failed to connect is
+ * dropped so that the next request looks it up again.
+ *
+ * A request's states: its host's addresses looked up on the resolvers'
+ * threads, a non-blocking connect
  * to each address in turn, the TLS handshake for https, the request sent,
  * and the response read until its framing (its length, its last chunk, or
  * the end of the connection) says it is complete.  The response is parsed
@@ -139,6 +146,15 @@
 /* The most clients a loader has at once (its own among them). */
 #define LOADER_CLIENTS_MAX	96U
 
+/* The threads that look host names up. */
+#define LOADER_RESOLVERS	4U
+
+/* How long a host's addresses are kept after its lookup answered, in milliseconds. */
+#define LOADER_NAME_TTL		60000U
+
+/* The most host names whose addresses the loader keeps (lookups under way may pass it). */
+#define LOADER_NAMES_MAX	128U
+
 /* The deadline of a request that waits for a connection (it does not time out while it waits). */
 #define LOADER_NEVER		((uint64_t)-1)
 
@@ -154,15 +170,43 @@ enum loader_state {
 	LOADER_ENDED
 };
 
+/* What a name's lookup came to. */
+enum loader_name_state {
+	LOADER_NAME_PENDING,
+	LOADER_NAME_READY,
+	LOADER_NAME_FAILED
+};
+
 /*
- * A lookup for the resolver's thread: the request it is for (by number,
- * since the request may be gone when the answer comes), the host and the
+ * A host and port the loader looks up: in the loader's list (most recently
+ * used first) while it is linked.  The state says whether its lookup is
+ * under way, answered (addresses, until expires on the loader's clock) or
+ * failed.  refs counts the holders: the list while the name is linked, each
+ * request that waits for the name or uses its addresses, and each walk of
+ * the answers.  The network thread alone touches a name and its
+ * references.
+ */
+struct loader_name {
+	struct loader_name *next;
+	char host[256];
+	char port[16];
+	int state;
+	int linked;
+	unsigned refs;
+	struct wb_os_addresses *addresses;
+	uint64_t expires;
+};
+
+/*
+ * A lookup for a resolver's thread: the name it is for, the host and the
  * port; then the answer.  Jobs wait in the loader's queue and answers in
- * its list of results, both under its lock.
+ * its list of results, both under its lock.  A resolver's thread touches
+ * the host, the port, the addresses and the status, never the name, which
+ * the network thread alone uses when it takes the answer.
  */
 struct loader_job {
 	struct loader_job *next;
-	uint64_t number;
+	struct loader_name *name;
 	char host[256];
 	char port[16];
 	struct wb_os_addresses *addresses;
@@ -239,7 +283,10 @@ struct loader_entry {
  * wait_order is the place of the request among those waiting for their
  * place (the order they began to wait in), step_round the round of the
  * loader's last step of it, step_bytes how much of the response that step
- * read, and resume that the step gave way with more to read.
+ * read, and resume that the step gave way with more to read; name is the
+ * name its lookup waits for or whose addresses it connects to (the
+ * request's addresses are the name's, borrowed), which the network thread
+ * lets go of when the connection is made or the request closes.
  */
 struct net_request {
 	struct net_loader *loader;
@@ -261,6 +308,7 @@ struct net_request {
 	int dropped;
 	struct net_url url;
 	int redirects;
+	struct loader_name *name;
 	struct wb_os_addresses *addresses;
 	size_t address_index;
 	size_t address_count;
@@ -341,9 +389,13 @@ struct net_loader_client {
  * room for items_capacity), and whether net_loader_ring rang since the
  * caller was last told (rang).
  *
- * The resolver's thread has its queue of jobs, its list of answers and
- * resolver_stopping under resolver_lock (resolver_wake tells it a job is
- * there), and rings the answers waker for each answer.
+ * The names looked up (names, most recently used first, name_count of
+ * them) are the network thread's.
+ *
+ * The resolvers' threads have the queue of jobs (jobs to jobs_last, in the
+ * order they were made), the list of answers and resolver_stopping under
+ * resolver_lock (resolver_wake tells them a job is there), and ring the
+ * answers waker for each answer.
  *
  * Under lock, the clients' threads and the network thread meet: the
  * requests started and not yet taken by the network thread (incoming),
@@ -374,10 +426,13 @@ struct net_loader {
 	struct wb_os_poll_item *items;
 	size_t items_capacity;
 	int rang;
-	struct wb_thread resolver;
+	struct loader_name *names;
+	size_t name_count;
+	struct wb_thread resolvers[LOADER_RESOLVERS];
 	struct wb_mutex resolver_lock;
 	struct wb_cond resolver_wake;
 	struct loader_job *jobs;
+	struct loader_job *jobs_last;
 	struct loader_job *answers;
 	int resolver_stopping;
 	struct wb_os_waker *answers_waker;
@@ -409,6 +464,13 @@ static void loader_unlink_live(struct net_request *request);
 static int loader_locks(struct net_loader *loader);
 static void loader_locks_release(struct net_loader *loader);
 static void loader_resolver(void *argument);
+static void loader_name_put(struct loader_name *name);
+static void loader_name_unlink(struct net_loader *loader, struct loader_name *name);
+static struct loader_name *loader_name_find(struct net_loader *loader, const char *host, const char *port, uint64_t now);
+static struct loader_name *loader_name_add(struct net_loader *loader, const char *host, const char *port);
+static void loader_name_release(struct net_request *request);
+static void loader_names_expire(struct net_loader *loader, uint64_t now);
+static int loader_resolved(struct net_request *request);
 static void loader_run(void *argument);
 static void loader_ready(struct net_loader *loader, size_t count);
 static int loader_intake(struct net_loader *loader);
@@ -457,7 +519,7 @@ static int loader_headers_merge(const struct wb_buffer *stored, const struct wb_
 static int64_t loader_wall(void);
 
 /*
- * Makes a loader and starts its resolver's thread and its network thread.
+ * Makes a loader and starts its resolvers' threads and its network thread.
  * notify (which may be NULL) is called with context from the network
  * thread when there is news for net_loader_dispatch: once, until the
  * caller has run net_loader_dispatch.
@@ -469,6 +531,7 @@ net_loader_create(
 	struct net_loader **loader)
 {
 	struct net_loader *made;
+	size_t index;
 	int status;
 
 	/* The loader, with no waker yet. */
@@ -515,11 +578,13 @@ net_loader_create(
 		return status;
 	}
 
-	/* The resolver's thread. */
-	status = wb_thread_start("browser-resolve", 0, loader_resolver, made, &made->resolver);
-	if (status != 0) {
-		loader_release(made);
-		return status;
+	/* The resolvers' threads. */
+	for (index = 0; index < LOADER_RESOLVERS; index++) {
+		status = wb_thread_start("browser-resolve", 0, loader_resolver, made, &made->resolvers[index]);
+		if (status != 0) {
+			loader_release(made);
+			return status;
+		}
 	}
 
 	/* It runs, and the network thread starts. */
@@ -1349,7 +1414,7 @@ loader_clock(void)
 	return wb_os_monotonic_ns() / 1000000U;
 }
 
-/* The resolver's thread: each job's lookup, answered through the list and the waker, until the loader stops. */
+/* A resolver's thread: each job's lookup, answered through the list and the waker, until the loader stops. */
 static void
 loader_resolver(
 	void *argument)
@@ -1369,8 +1434,11 @@ loader_resolver(
 		while (loader->jobs == NULL && !loader->resolver_stopping)
 			wb_cond_wait(&loader->resolver_wake, &loader->resolver_lock);
 		job = loader->jobs;
-		if (job != NULL)
+		if (job != NULL) {
 			loader->jobs = job->next;
+			if (loader->jobs == NULL)
+				loader->jobs_last = NULL;
+		}
 
 		wb_mutex_unlock(&loader->resolver_lock);
 
@@ -1407,7 +1475,7 @@ loader_poke(
 /*
  * Stops the loader's threads (those that started) and frees everything it
  * holds: the requests in every list, the jobs and answers, the idle
- * connections, the cache, the wakers and the loader.
+ * connections, the names, the cache, the wakers and the loader.
  */
 static void
 loader_release(
@@ -1416,6 +1484,7 @@ loader_release(
 	struct net_loader_client *client;
 	struct net_request *request;
 	struct loader_job *job;
+	size_t index;
 
 	/* The network thread, told to stop; it ends after its round. */
 	wb_mutex_lock(&loader->lock);
@@ -1429,16 +1498,17 @@ loader_release(
 		loader_poke(loader);
 	wb_thread_join(&loader->thread);
 
-	/* The resolver's thread, told to stop. */
+	/* The resolvers' threads, told to stop. */
 	wb_mutex_lock(&loader->resolver_lock);
 
 	loader->resolver_stopping = 1;
-	wb_cond_signal(&loader->resolver_wake);
+	wb_cond_broadcast(&loader->resolver_wake);
 
 	wb_mutex_unlock(&loader->resolver_lock);
 
-	/* It ends after its current lookup. */
-	wb_thread_join(&loader->resolver);
+	/* They end after their current lookups (a thread that never started is passed over). */
+	for (index = 0; index < LOADER_RESOLVERS; index++)
+		wb_thread_join(&loader->resolvers[index]);
 
 	/* The requests the network thread ran. */
 	while (loader->requests != NULL) {
@@ -1464,6 +1534,7 @@ loader_release(
 		loader->jobs = job->next;
 		free(job);
 	}
+	loader->jobs_last = NULL;
 
 	/* The answers nobody took. */
 	while (loader->answers != NULL) {
@@ -1475,6 +1546,10 @@ loader_release(
 
 	/* The idle connections. */
 	loader_expire_idle(loader, LOADER_NEVER);
+
+	/* The names (no request holds one any more). */
+	while (loader->names != NULL)
+		loader_name_unlink(loader, loader->names);
 
 	/* The cache. */
 	while (loader->cache != NULL)
@@ -1742,8 +1817,9 @@ loader_tick(
 			loader_end(request, 0);
 	}
 
-	/* The idle connections kept too long. */
+	/* The idle connections kept too long, and the names whose addresses are old. */
 	loader_expire_idle(loader, now);
+	loader_names_expire(loader, now);
 
 	/* The requests that made no progress in time. */
 	for (request = loader->requests; request != NULL; request = request->next) {
@@ -1987,8 +2063,8 @@ loader_timeout(
 /*
  * Starts a request at its URL: answered by the cache when it holds the URL
  * fresh; else over a kept connection to the place, or, when fewer than
- * LOADER_PER_HOST are open there, over a new one (the host's lookup given
- * to the resolver's thread); else it waits for one to end.
+ * LOADER_PER_HOST are open there, over a new one (the host's addresses,
+ * kept or looked up on a resolver's thread); else it waits for one to end.
  */
 static int
 loader_begin(
@@ -1999,7 +2075,10 @@ loader_begin(
 	struct loader_connection *kept;
 	struct loader_entry *entry;
 	struct loader_job *job;
+	struct loader_name *name;
 	struct wb_buffer url;
+	char host[256];
+	char port_text[16];
 	size_t length;
 	size_t running;
 	uint64_t now;
@@ -2116,40 +2195,62 @@ loader_begin(
 		return 0;
 	}
 
-	/* The job: the host without an IPv6 address's brackets, and the port or the scheme's. */
-	job = calloc(1, sizeof(*job));
-	if (job == NULL)
-		return ENOMEM;
-	job->number = request->number;
-	length = strlen(request->url.host);
-	if (length >= sizeof(job->host)) {
-		free(job);
-		return ENAMETOOLONG;
-	}
-
 	/* The host, without an IPv6 address's brackets. */
-	memcpy(job->host, request->url.host, length + 1U);
-	if (length >= 2U && job->host[0] == '[') {
-		memmove(job->host, job->host + 1, length - 2U);
-		job->host[length - 2U] = '\0';
+	length = strlen(request->url.host);
+	if (length >= sizeof(host))
+		return ENAMETOOLONG;
+	memcpy(host, request->url.host, length + 1U);
+	if (length >= 2U && host[0] == '[') {
+		memmove(host, host + 1, length - 2U);
+		host[length - 2U] = '\0';
 	}
 
 	/* The port, or the scheme's. */
-	snprintf(job->port, sizeof(job->port), "%d", port);
+	snprintf(port_text, sizeof(port_text), "%d", port);
+
+	/* The name: the one a lookup is under way for or has answered, or a new one with a lookup of its own. */
+	loader_name_release(request);
+	name = loader_name_find(loader, host, port_text, now);
+	if (name == NULL) {
+		name = loader_name_add(loader, host, port_text);
+		if (name == NULL)
+			return ENOMEM;
+		job = calloc(1, sizeof(*job));
+		if (job == NULL) {
+			loader_name_unlink(loader, name);
+			return ENOMEM;
+		}
+		job->name = name;
+		memcpy(job->host, host, strlen(host) + 1U);
+		memcpy(job->port, port_text, strlen(port_text) + 1U);
+		wb_stats_add(WB_STAT_NET_DNS_LOOKUPS_COUNT, 1);
+
+		/* The job to the threads, after those before it. */
+		wb_mutex_lock(&loader->resolver_lock);
+
+		job->next = NULL;
+		if (loader->jobs_last != NULL)
+			loader->jobs_last->next = job;
+		else
+			loader->jobs = job;
+		loader->jobs_last = job;
+		wb_cond_signal(&loader->resolver_wake);
+
+		wb_mutex_unlock(&loader->resolver_lock);
+	}
+
+	/* The request holds the name. */
+	name->refs++;
+	request->name = name;
+
+	/* A name answered already: the request connects at once (its failure ends it, in the caller). */
+	if (name->state == LOADER_NAME_READY)
+		return loader_resolved(request);
 
 	/* The request waits for the answer, for as long as a request may be silent. */
 	request->state = LOADER_RESOLVING;
 	request->wants = 0;
 	request->deadline = loader_clock() + LOADER_TIMEOUT;
-
-	/* The job to the thread. */
-	wb_mutex_lock(&loader->resolver_lock);
-
-	job->next = loader->jobs;
-	loader->jobs = job;
-	wb_cond_signal(&loader->resolver_wake);
-
-	wb_mutex_unlock(&loader->resolver_lock);
 
 	/* Succeeded: the lookup is under way. */
 	return 0;
@@ -2199,13 +2300,35 @@ loader_replay(
 	return 0;
 }
 
-/* Takes the resolver's answers: each request that waits for one starts to connect (or fails). */
+/*
+ * Starts the connection of a request whose name has its addresses: they
+ * are tried in turn from the first.  Returns 0 or why no connection could
+ * be started (the caller ends the request).
+ */
+static int
+loader_resolved(
+	struct net_request *request)
+{
+	/* The addresses of the name, borrowed, and when the lookup answered. */
+	request->timing.resolved_us = wb_stats_now_us();
+	request->addresses = request->name->addresses;
+	request->address_index = 0;
+	request->address_count = wb_os_addresses_count(request->addresses);
+	request->connect_deadline = loader_clock() + LOADER_TIMEOUT;
+	request->state = LOADER_CONNECTING;
+
+	/* The connection goes on when its socket becomes writable. */
+	return loader_connect(request);
+}
+
+/* Takes the resolvers' answers: each request that waits for one starts to connect (or fails). */
 static void
 loader_answers(
 	struct net_loader *loader)
 {
 	struct loader_job *answers;
 	struct loader_job *job;
+	struct loader_name *name;
 	struct net_request *request;
 	int error;
 
@@ -2220,43 +2343,208 @@ loader_answers(
 
 	wb_mutex_unlock(&loader->resolver_lock);
 
-	/* Each answer to its request, when it is still there and waiting. */
+	/* Each answer to its name, and to the requests that wait for it. */
 	while (answers != NULL) {
 		job = answers;
 		answers = job->next;
-		for (request = loader->requests; request != NULL; request = request->next) {
-			if (request->number == job->number)
-				break;
-		}
 
-		/* An answer nobody waits for any more. */
-		if (request == NULL || request->cancelled || request->state != LOADER_RESOLVING) {
+		/* The name is held through the walk: a request that ends in it may begin another, which must not take a new name for this one. */
+		name = job->name;
+		name->refs++;
+
+		/* The addresses are kept for a while; a host that has no address fails (and is not kept). */
+		if (job->status == 0 && job->addresses != NULL) {
+			name->addresses = job->addresses;
+			name->state = LOADER_NAME_READY;
+			name->expires = loader_clock() + LOADER_NAME_TTL;
+		} else {
 			wb_os_addresses_free(job->addresses);
-			free(job);
-			continue;
+			name->state = LOADER_NAME_FAILED;
+			loader_name_unlink(loader, name);
 		}
-
-		/* A host that has no address fails the request. */
-		if (job->status != 0 || job->addresses == NULL) {
-			wb_os_addresses_free(job->addresses);
-			free(job);
-			loader_end(request, EHOSTUNREACH);
-			continue;
-		}
-
-		/* The addresses, tried in turn from the first, and when the lookup answered. */
-		request->timing.resolved_us = wb_stats_now_us();
-		request->addresses = job->addresses;
-		request->address_index = 0;
-		request->address_count = wb_os_addresses_count(job->addresses);
-		request->connect_deadline = loader_clock() + LOADER_TIMEOUT;
 		free(job);
-		request->state = LOADER_CONNECTING;
-		error = loader_connect(request);
-		if (error != 0)
-			loader_end(request, error);
 
-		/* The connection goes on when its socket becomes writable. */
+		/* Each request that still waits for the name. */
+		for (request = loader->requests; request != NULL; request = request->next) {
+			if (request->cancelled || request->state != LOADER_RESOLVING || request->name != name)
+				continue;
+
+			/* A host that has no address fails the request. */
+			if (name->state == LOADER_NAME_FAILED) {
+				loader_end(request, EHOSTUNREACH);
+				continue;
+			}
+
+			/* The addresses, tried in turn from the first. */
+			error = loader_resolved(request);
+			if (error != 0)
+				loader_end(request, error);
+		}
+		loader_name_put(name);
+	}
+}
+
+/* Lets go of a hold on a name: the last one frees it and its addresses. */
+static void
+loader_name_put(
+	struct loader_name *name)
+{
+	/* Held still. */
+	name->refs--;
+	if (name->refs != 0)
+		return;
+
+	/* Nobody holds it. */
+	wb_os_addresses_free(name->addresses);
+	free(name);
+}
+
+/* Takes a name out of the loader's list, and lets go of the hold the list had. */
+static void
+loader_name_unlink(
+	struct net_loader *loader,
+	struct loader_name *name)
+{
+	struct loader_name **link;
+
+	/* Only once. */
+	if (!name->linked)
+		return;
+
+	/* Out of the list. */
+	for (link = &loader->names; *link != NULL; link = &(*link)->next) {
+		if (*link == name)
+			break;
+	}
+	if (*link != NULL)
+		*link = name->next;
+	name->next = NULL;
+	name->linked = 0;
+	loader->name_count--;
+	loader_name_put(name);
+}
+
+/*
+ * Finds the name of a host and port that a lookup is under way for or has
+ * answered (the names whose addresses are old are let go on the way), and
+ * makes it the most recently used.  NULL if there is none.
+ */
+static struct loader_name *
+loader_name_find(
+	struct net_loader *loader,
+	const char *host,
+	const char *port,
+	uint64_t now)
+{
+	struct loader_name **link;
+	struct loader_name *name;
+	int differs;
+
+	/* Each name. */
+	link = &loader->names;
+	while (*link != NULL) {
+		name = *link;
+
+		/* Addresses too old are looked up again. */
+		if (name->state == LOADER_NAME_READY && now >= name->expires) {
+			loader_name_unlink(loader, name);
+			link = &loader->names;
+			continue;
+		}
+		differs = strcmp(name->host, host);
+		if (differs == 0)
+			differs = strcmp(name->port, port);
+		if (differs != 0) {
+			link = &name->next;
+			continue;
+		}
+
+		/* Found: the most recently used. */
+		*link = name->next;
+		name->next = loader->names;
+		loader->names = name;
+		return name;
+	}
+
+	/* None. */
+	return NULL;
+}
+
+/*
+ * Makes the name of a host and port, its lookup pending, first in the
+ * list; past LOADER_NAMES_MAX the answered name used least recently goes
+ * (one with a lookup under way never does).  Returns NULL without memory.
+ */
+static struct loader_name *
+loader_name_add(
+	struct net_loader *loader,
+	const char *host,
+	const char *port)
+{
+	struct loader_name *name;
+	struct loader_name *oldest;
+
+	/* The name, pending, held by the list. */
+	name = calloc(1, sizeof(*name));
+	if (name == NULL)
+		return NULL;
+	snprintf(name->host, sizeof(name->host), "%s", host);
+	snprintf(name->port, sizeof(name->port), "%s", port);
+	name->state = LOADER_NAME_PENDING;
+	name->linked = 1;
+	name->refs = 1;
+	name->next = loader->names;
+	loader->names = name;
+	loader->name_count++;
+
+	/* Too many: the answered name nearest the end of the list goes. */
+	if (loader->name_count > LOADER_NAMES_MAX) {
+		oldest = NULL;
+		for (name = loader->names->next; name != NULL; name = name->next) {
+			if (name->state == LOADER_NAME_READY)
+				oldest = name;
+		}
+		if (oldest != NULL)
+			loader_name_unlink(loader, oldest);
+	}
+
+	/* The new name, first. */
+	return loader->names;
+}
+
+/* Lets a request go of its name and of the addresses it borrowed from it. */
+static void
+loader_name_release(
+	struct net_request *request)
+{
+	/* The addresses are the name's. */
+	request->addresses = NULL;
+	request->address_index = 0;
+	request->address_count = 0;
+
+	/* The hold on the name. */
+	if (request->name != NULL)
+		loader_name_put(request->name);
+	request->name = NULL;
+}
+
+/* Lets go of the names whose addresses are older than LOADER_NAME_TTL (those requests hold stay with them). */
+static void
+loader_names_expire(
+	struct net_loader *loader,
+	uint64_t now)
+{
+	struct loader_name *name;
+
+	/* Each name; the walk starts over after one is let go. */
+	name = loader->names;
+	while (name != NULL) {
+		if (name->state == LOADER_NAME_READY && now >= name->expires) {
+			loader_name_unlink(loader, name);
+			name = loader->names;
+			continue;
+		}
+		name = name->next;
 	}
 }
 
@@ -2395,10 +2683,7 @@ loader_connected(
 
 	/* The addresses are no longer needed. */
 	request->timing.connected_us = wb_stats_now_us();
-	wb_os_addresses_free(request->addresses);
-	request->addresses = NULL;
-	request->address_index = 0;
-	request->address_count = 0;
+	loader_name_release(request);
 
 	/* The request's text. */
 	error = loader_prepare(request);
@@ -2732,7 +3017,11 @@ loader_finish(
 	return EAGAIN;
 }
 
-/* Closes a request's connection and frees its addresses (it may start another). */
+/*
+ * Closes a request's connection and lets go of its name and addresses (it
+ * may start another).  Only the network thread lets go of a name: a request
+ * a client's thread frees has been closed there first, or never began.
+ */
 static void
 loader_close(
 	struct net_request *request)
@@ -2745,11 +3034,8 @@ loader_close(
 	request->socket = WB_OS_SOCKET_NONE;
 	request->wants = 0;
 
-	/* The addresses of the lookup. */
-	wb_os_addresses_free(request->addresses);
-	request->addresses = NULL;
-	request->address_index = 0;
-	request->address_count = 0;
+	/* The name of the lookup and its addresses. */
+	loader_name_release(request);
 }
 
 /*
@@ -2814,6 +3100,10 @@ loader_end(
 		if (kept[0] != '\0')
 			snprintf(request->reason, sizeof(request->reason), "%s", kept);
 	}
+
+	/* A name none of whose addresses connected may be an old one: the next request looks it up again. */
+	if (error != 0 && request->state == LOADER_CONNECTING && request->name != NULL)
+		loader_name_unlink(request->loader, request->name);
 
 	/* The connection closes, and the request has ended. */
 	loader_close(request);

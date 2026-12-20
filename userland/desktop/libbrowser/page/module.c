@@ -1042,14 +1042,30 @@ module_fetch_response(
 	struct net_send send;
 	size_t index;
 	int credentials;
+	int given;
+	int own;
 	int status;
 
-	/* An object URL's Blob, and the page's own origin. */
+	/* An object URL's Blob, and the page's own origin (or the frame's, when its requests are not the page's). */
 	page = m->page;
 	net_response_init(response);
 	if (strncmp(url, "blob:", 5U) == 0)
 		return module_fetch_blob(m, url, response);
-	if (page_url_own_origin(page, url)) {
+	wb_buffer_init(&origin);
+	given = 0;
+	if (m->window != NULL) {
+		status = bind_window_request_origin(m->window, &origin, &given);
+		if (status != 0) {
+			wb_buffer_release(&origin);
+			return status;
+		}
+	}
+	if (given)
+		own = strncmp(url, "data:", 5U) == 0 || page_origin_owns(wb_buffer_string(&origin), url);
+	else
+		own = page_url_own_origin(page, url);
+	if (own) {
+		wb_buffer_release(&origin);
 		net_http_set_kind(NET_FETCH_SCRIPT);
 		status = page_fetch_response(strncmp(url, "data:", 5U) == 0 ? NULL : page_cookies(page), url, url, response);
 		net_http_set_kind(NET_FETCH_DOCUMENT);
@@ -1063,9 +1079,8 @@ module_fetch_response(
 		if (entry->external && entry->credentials && strcmp(entry->url, url) == 0)
 			credentials = 1;
 	}
-	wb_buffer_init(&origin);
 	wb_buffer_init(&header);
-	status = page_origin_text(page, &origin);
+	status = given ? 0 : page_origin_text(page, &origin);
 	if (status == 0)
 		status = wb_buffer_printf(&header, "Origin: %s\r\n", wb_buffer_string(&origin));
 	if (status == 0) {
@@ -1076,7 +1091,7 @@ module_fetch_response(
 	wb_buffer_release(&header);
 
 	/* Its response must let the page's origin read it. */
-	if (status == 0 && !page_cors_allows(page, (const char *)response->headers.data, response->headers.length, credentials)) {
+	if (status == 0 && !page_cors_allows_origin(wb_buffer_string(&origin), (const char *)response->headers.data, response->headers.length, credentials)) {
 		net_response_release(response);
 		net_response_init(response);
 		wb_buffer_init(&message);
@@ -1090,7 +1105,7 @@ module_fetch_response(
 	return status;
 }
 
-/* Reads the Blob an object URL names as a response: its bytes, its type, the URL (a frame's graph reads the page's own too: a parent made it). */
+/* Reads the Blob an object URL names as a response: its bytes, its type, the URL (a frame's graph reads the page's own too when it is of the page's origin). */
 static int
 module_fetch_blob(
 	struct page_modules *m,
@@ -1098,15 +1113,27 @@ module_fetch_blob(
 	struct net_response *response)
 {
 	struct bind_window *window;
+	struct wb_buffer origin;
+	int given;
 	int status;
 
 	window = modules_window(m);
 	if (window == NULL)
 		return ENOENT;
 	status = bind_object_url_bytes(window, url, &response->body);
+
+	/* The page's own object URLs only for a frame that is of the page's origin. */
 	if (status == ENOENT && m->window != NULL && m->page->window != NULL) {
-		window = m->page->window;
-		status = bind_object_url_bytes(window, url, &response->body);
+		wb_buffer_init(&origin);
+		given = 0;
+		status = bind_window_request_origin(m->window, &origin, &given);
+		wb_buffer_release(&origin);
+		if (status == 0 && !given) {
+			window = m->page->window;
+			status = bind_object_url_bytes(window, url, &response->body);
+		} else if (status == 0) {
+			status = ENOENT;
+		}
 	}
 	if (status == 0)
 		status = bind_object_url_type(window, url, &response->content_type);

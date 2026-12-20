@@ -1045,9 +1045,9 @@ box_build_element(
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_CANVAS)
 		replaced = 1;
 	if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG && tree->image_lookup != NULL)
-		replaced = tree->image_lookup(tree->image_context, element, style) != NULL;
+		replaced = tree->image_lookup(tree->image_context, css, element, style) != NULL;
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT && tree->image_lookup != NULL)
-		replaced = tree->image_lookup(tree->image_context, element, style) != NULL;
+		replaced = tree->image_lookup(tree->image_context, css, element, style) != NULL;
 	if (replaced && (kind == LAYOUT_INLINE || style->display == CSS_DISPLAY_INLINE_BLOCK))
 		kind = LAYOUT_REPLACED;
 
@@ -1121,7 +1121,7 @@ box_build_element(
 	if (replaced && !is_control) {
 		box->replaced = 1;
 		if (tree->image_lookup != NULL)
-			box->image = tree->image_lookup(tree->image_context, element, box->style);
+			box->image = tree->image_lookup(tree->image_context, css, element, box->style);
 	}
 
 	/* A control's box has the natural size of its text and attributes instead. */

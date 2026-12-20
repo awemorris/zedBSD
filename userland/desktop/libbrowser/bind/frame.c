@@ -1774,6 +1774,80 @@ frame_web_origin(
 }
 
 /*
+ * Writes the origin a window's requests are made from when it is not the page's own, and sets *given: "null" for an
+ * opaque frame (a blank or srcdoc one takes its parent's), or a frame's web origin.  *given is 0 for the page's own
+ * window and for a frame whose location has no web origin of its own (a file, or one that does not parse).
+ */
+int
+bind_window_request_origin(
+	struct bind_window *window,
+	struct wb_buffer *origin,
+	int *given)
+{
+	struct bind_window *parent;
+	struct wb_buffer href;
+	struct wb_buffer text;
+	struct net_url url;
+	int inherits;
+	int error;
+
+	/* The page's own window, and the frames whose origin goes with another's, walked up. */
+	*given = 0;
+	for (;;) {
+		if (!window->owned)
+			return 0;
+		if (window->opaque) {
+			*given = 1;
+			return wb_buffer_append_string(origin, "null");
+		}
+		wb_buffer_init(&href);
+		error = bind_document_url(window->document, 0, &href);
+		inherits = error == 0 && (strncmp(wb_buffer_string(&href), "about:srcdoc", 12U) == 0 ||
+		    strncmp(wb_buffer_string(&href), "about:blank", 11U) == 0);
+		wb_buffer_release(&href);
+		if (error != 0)
+			return error;
+		if (!inherits)
+			break;
+		parent = window->frame != NULL ? window->frame->node.document->view : NULL;
+		if (parent == NULL || parent->detached) {
+			*given = 1;
+			return wb_buffer_append_string(origin, "null");
+		}
+		window = parent;
+	}
+
+	/* A frame's own resource: its web origin; the page's profile for a file; "null" for any other scheme. */
+	wb_buffer_init(&href);
+	wb_buffer_init(&text);
+	memset(&url, 0, sizeof(url));
+	error = bind_document_url(window->document, 0, &href);
+	if (error == 0)
+		error = net_url_parse(wb_buffer_string(&href), href.length, NULL, &url);
+	if (error == 0) {
+		if (net_http_is_web(url.scheme)) {
+			error = net_url_component(&url, NET_URL_ORIGIN, &text);
+			if (error == 0 && frame_web_origin(&text)) {
+				error = wb_buffer_append(origin, text.data, text.length);
+				if (error == 0)
+					*given = 1;
+			}
+		} else if (url.scheme != NULL && strcmp(url.scheme, "file") != 0) {
+			error = wb_buffer_append_string(origin, "null");
+			if (error == 0)
+				*given = 1;
+		}
+	} else if (error != ENOMEM) {
+		/* A location that does not parse (a local path) is left to the page. */
+		error = 0;
+	}
+	net_url_release(&url);
+	wb_buffer_release(&text);
+	wb_buffer_release(&href);
+	return error;
+}
+
+/*
  * Counts the frames of one top-level page and every document embedded in it, so that one page cannot make
  * more than a fixed number.  One instance is shared by the page and its embedded documents; each frame
  * element that was admitted and each holder of the tally keeps it alive until the last one lets go.

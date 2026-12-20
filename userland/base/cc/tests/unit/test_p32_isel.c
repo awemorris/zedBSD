@@ -1641,6 +1641,46 @@ test_p32_tls_general_dynamic_refused(void)
 	fixture_close(&fx);
 }
 
+/* Lowers a frame address, which this target refuses with a report that names the builtin. */
+static void
+test_p32_frameaddr_refused(void)
+{
+	static const char *const ir[] = {
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = frameaddr",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	struct fixture fx;
+	char line[512];
+	int status;
+	int found;
+
+	fixture_parse(&fx, ir);
+	if (fx.parsed) {
+		fx.ir = fixture_function(&fx, "f");
+		cg_func_init(&fx.func, &fx.arena, "f");
+		fx.lowered = 1;
+		status = p32_cg_target_ops.lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+		CHECK_I64(status, -1);
+
+		/* The report names the builtin. */
+		fflush(fx.log);
+		rewind(fx.log);
+		found = 0;
+		while (fgets(line, (int)sizeof(line), fx.log) != NULL) {
+			if (strstr(line, "__builtin_frame_address is not supported") != NULL)
+				found = 1;
+		}
+
+		CHECK(found);
+	}
+
+	fixture_close(&fx);
+}
+
 /*
  * Compiles the module to assembly text and assembles it, and checks the relocations of the code in order: the types
  * are those of the local-exec sequence, each at the half-word of its instruction (the instruction's offset plus 2),
@@ -6901,6 +6941,7 @@ main(void)
 	test_p32_tls_initial_exec();
 	test_p32_tls_general_dynamic();
 	test_p32_tls_general_dynamic_refused();
+	test_p32_frameaddr_refused();
 	test_p32_tls_relocations();
 	test_p32_tls_dynamic_relocations();
 	test_text_aggregate();

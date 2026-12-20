@@ -112,14 +112,27 @@ extern void __libc_atomic_fork_parent(void);
 extern void __libc_atomic_fork_child(void);
 extern void __pthread_initialize_main(void) __attribute__((weak));
 #if !defined(KERN_DYNAMIC_LIBC)
-void __rtld_process_fini(void) __attribute__((weak));
-void __rtld_startup_init(void) __attribute__((weak));
+/*
+ * The function tables of a static program (the ELF gABI's preinit, init
+ * and fini arrays).  The link editor defines each pair as the two ends of
+ * its output section, and as one address when the program has no such
+ * section, so a program without these functions has empty tables.  In a
+ * dynamic program the runtime loader runs them instead.
+ */
+typedef void (*static_table_function)(void);
+extern static_table_function __preinit_array_start[];
+extern static_table_function __preinit_array_end[];
+extern static_table_function __init_array_start[];
+extern static_table_function __init_array_end[];
+extern static_table_function __fini_array_start[];
+extern static_table_function __fini_array_end[];
 
-/* Static executables retain no unresolved weak rtld symbols.  A linked
- * runtime loader provides strong definitions and replaces these no-op
- * defaults. */
-void __rtld_process_fini(void) {}
-void __rtld_startup_init(void) {}
+/*
+ * The entries of the fini table not yet run, counted from its start; 0
+ * until start-up has finished.  It has no lock: it assumes the program
+ * leaves through exit from one thread.
+ */
+static size_t static_fini_left;
 #endif
 
 static uintptr_t process_break;
@@ -275,6 +288,11 @@ static struct heap_memory_ops user_heap_ops;
 
 static intptr_t call(uint32_t number, uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5);
 static void cancel_point(void);
+#if !defined(KERN_DYNAMIC_LIBC)
+static void static_table_run(static_table_function *start, static_table_function *end);
+static void static_startup_init(void);
+static void static_process_fini(void);
+#endif
 static ssize_t positional_vector_io(int fd, const struct iovec *iov, int count, off_t offset, int writing);
 static int ioctl_has_argument(unsigned long request);
 static int ttyname_match(const char *path, const struct stat *wanted, char *buffer, size_t size);
@@ -8505,8 +8523,8 @@ exit(
 	__rtld_exports.process_fini();
 #else
 
-	/* Runs the loader's process teardown, a no-op in a static program. */
-	__rtld_process_fini();
+	/* Runs the program's fini table, last to first. */
+	static_process_fini();
 #endif
 	(void)fflush(NULL);
 	_exit(status);
@@ -8668,10 +8686,79 @@ __libc_init(
 	__rtld_exports.startup_init();
 #else
 
-	/* Runs the loader's start-up hook, a no-op in a static program. */
-	__rtld_startup_init();
+	/* Runs the program's preinit and init tables. */
+	static_startup_init();
 #endif
 }
+
+#if !defined(KERN_DYNAMIC_LIBC)
+/* Calls each function of a table, first to last; an empty slot is skipped, as the loader does. */
+static void
+static_table_run(
+	static_table_function *start,
+	static_table_function *end)
+{
+	size_t count;
+	size_t index;
+
+	/* The ends are compared as numbers: they name two places in one section, or one address. */
+	count = ((uintptr_t)end - (uintptr_t)start) / sizeof(*start);
+
+	/* Visits the slots in the order the link editor laid them out. */
+	for (index = 0; index < count; index++) {
+		/* A slot the link editor left empty has nothing to call. */
+		if (start[index] != NULL)
+			start[index]();
+	}
+}
+
+/*
+ * Runs a static program's start-up functions: the preinit table, then the
+ * init table, as the loader does for a program and its objects.  The fini
+ * table is armed only afterwards, as the loader adds an object to its fini
+ * order once its init functions have returned.
+ */
+static void
+static_startup_init(
+	void)
+{
+	/* Runs the functions that must precede every other initialization. */
+	static_table_run(__preinit_array_start, __preinit_array_end);
+
+	/* Runs the initialization functions of the program and its objects. */
+	static_table_run(__init_array_start, __init_array_end);
+
+	/* Counts the fini entries, which are due from now on. */
+	static_fini_left = ((uintptr_t)__fini_array_end -
+	    (uintptr_t)__fini_array_start) / sizeof(__fini_array_start[0]);
+}
+
+/* Runs the fini table last to first; each entry runs at most once, even if one of them calls exit. */
+static void
+static_process_fini(
+	void)
+{
+	static_table_function function;
+	size_t index;
+
+	/* Takes the last entry not yet run, until none is left. */
+	for (;;) {
+		/* Reads the count once, so the index stays inside the table. */
+		index = static_fini_left;
+		if (index == 0)
+			return;
+		index--;
+
+		/* Records the entry as taken before calling it, so a nested exit skips it. */
+		static_fini_left = index;
+		function = __fini_array_start[index];
+
+		/* A slot the link editor left empty has nothing to call. */
+		if (function != NULL)
+			function();
+	}
+}
+#endif
 
 /* Supports the call operation. */
 static intptr_t

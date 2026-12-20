@@ -108,7 +108,7 @@ static struct fe_expr *parse_storage_literal(struct fe_ctx *ctx, const struct zc
 static const char *literal_type_problem(const struct fe_type *type);
 static void skip_to_closing_parenthesis(struct fe_ctx *ctx);
 static struct fe_expr *parse_generic(struct fe_ctx *ctx);
-static struct fe_expr *parse_alignof(struct fe_ctx *ctx);
+static struct fe_expr *parse_alignof(struct fe_ctx *ctx, int is_gnu);
 static int token_is_punct(struct fe_ctx *ctx, unsigned distance, enum fe_punct punct);
 static void expect_closing(struct fe_ctx *ctx, enum fe_punct punct, const char *context, unsigned long errors_before);
 static struct fe_expr *error_expression(struct fe_ctx *ctx, const struct zc_loc *loc);
@@ -576,6 +576,7 @@ parse_unary_nested(
 	int has_storage;
 	int is_paren;
 	int is_brace;
+	int is_gnu;
 
 	token = fe_peek(&ctx->lexer, 0);
 	loc = token->loc;
@@ -619,12 +620,14 @@ parse_unary_nested(
 		}
 	}
 
-	/* Later standards add _Alignof, which has the form of sizeof. */
+	/* Later standards add _Alignof, which has the form of sizeof; the GNU spellings are read in every standard. */
 	if (token->kind == FE_T_KEYWORD &&
-	    token->keyword == FE_KW_ALIGNOF &&
-	    ctx->options->standard != FE_STD_C89) {
-		node = parse_alignof(ctx);
-		return node;
+	    token->keyword == FE_KW_ALIGNOF) {
+		is_gnu = (token->spelling[0] == '_' && token->spelling[1] == '_');
+		if (is_gnu != 0 || ctx->options->standard != FE_STD_C89) {
+			node = parse_alignof(ctx, is_gnu);
+			return node;
+		}
 	}
 
 	/* Anything but sizeof is a postfix expression. */
@@ -1512,6 +1515,11 @@ dump_expr(
 		dump_operator("generic", expr->left, NULL, NULL, out);
 		break;
 	case FE_E_ALIGNOF:
+		if (expr->left != NULL) {
+			dump_operator("alignof", expr->left, NULL, NULL, out);
+			break;
+		}
+
 		zc_buf_puts(out, "(alignof ");
 		dump_type(expr->type_operand, out);
 		zc_buf_putc(out, ')');
@@ -2122,14 +2130,19 @@ parse_generic(
 /*
  * Parses _Alignof ( type-name ), from the keyword (C17 6.5.3.4).
  *
+ * The GNU spellings __alignof__ and __alignof (is_gnu) also take a unary
+ * expression, the alignment of whose type is the value, as sizeof does.
+ *
  * Procedure referenced: [C17] 6.5.3.4 paragraph 1 (the operand of _Alignof is
  * a parenthesized type name; an expression operand is not standard).
  */
 static struct fe_expr *
 parse_alignof(
-	struct fe_ctx *ctx)
+	struct fe_ctx *ctx,
+	int is_gnu)
 {
 	struct fe_expr *node;
+	struct fe_expr *operand;
 	const struct fe_token *token;
 	struct zc_loc loc;
 	unsigned long errors_before;
@@ -2146,6 +2159,15 @@ parse_alignof(
 	starts_type = 0;
 	if (is_paren != 0)
 		starts_type = fe_is_type_name_start(ctx, 1);
+
+	if (starts_type == 0 && is_gnu != 0) {
+		operand = parse_unary(ctx);
+		node = fe_expr_new(ctx, FE_E_ALIGNOF, &loc);
+		node->left = operand;
+
+		/* Succeeded: the alignment of the type of an expression. */
+		return node;
+	}
 
 	if (starts_type == 0) {
 		token = fe_peek(&ctx->lexer, 0);

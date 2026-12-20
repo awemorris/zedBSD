@@ -105,6 +105,7 @@ struct parse_state {
 	const char *last_file;		/* the file name of the last position read, to share it */
 	enum ir_rmw_op rmw_op;		/* the operation named by an atomic.rmw opcode */
 	int signal_fence;		/* the opcode was fence.signal */
+	int saves_all;			/* the attribute words just read held saves_all */
 };
 
 static int parse_line(struct parse_state *state);
@@ -585,9 +586,15 @@ parse_object(
 	if (status != 0)
 		return status;
 
+	state->saves_all = 0;
 	status = parse_attrs(state, symbol);
 	if (status != 0)
 		return status;
+
+	if (state->saves_all) {
+		parse_error(state, "saves_all belongs to a function with a body");
+		return -1;
+	}
 
 	/* Gives the object its image: a zero-filled one, or a body of bytes and pointers. */
 	state->data = ir_data_new(state->module, index, size, (unsigned)align);
@@ -757,9 +764,15 @@ parse_declare(
 		return -1;
 	}
 
+	state->saves_all = 0;
 	status = parse_attrs(state, symbol);
 	if (status != 0)
 		return status;
+
+	if (state->saves_all) {
+		parse_error(state, "saves_all belongs to a function with a body");
+		return -1;
+	}
 
 	/* Succeeded: the symbol carries its attributes. */
 	return 0;
@@ -809,6 +822,7 @@ parse_func_head(
 	if (status != 0)
 		return status;
 
+	state->saves_all = 0;
 	status = parse_attrs(state, symbol);
 	if (status != 0)
 		return status;
@@ -920,6 +934,7 @@ parse_func_head(
 	 * its own line).
 	 */
 	func = ir_func_new(state->module, index, ret_type, ret_agg, variadic);
+	func->saves_all_callee_saved = state->saves_all;
 	zc_vec_truncate(&state->slot_state, 0);
 	for (position = 0;
 	     position < params.count;
@@ -1568,6 +1583,10 @@ parse_inst(
 
 	case IR_STACKSAVE:
 		state->func->calls_alloca = 1;
+		status = 0;
+		break;
+
+	case IR_FRAMEADDR:
 		status = 0;
 		break;
 
@@ -3288,6 +3307,9 @@ parse_attrs(
 		} else if (at_word(state, "tls")) {
 			expect_word(state, "tls");
 			symbol->thread_local = 1;
+		} else if (at_word(state, "saves_all")) {
+			expect_word(state, "saves_all");
+			state->saves_all = 1;
 		} else if (at_word(state, "discardable")) {
 			expect_word(state, "discardable");
 			symbol->discardable = 1;
@@ -3639,6 +3661,7 @@ result_type_of(
 	case IR_GLOBALADDR:
 	case IR_ALLOCA:
 	case IR_STACKSAVE:
+	case IR_FRAMEADDR:
 		return pointer;
 
 	case IR_ICMP:
@@ -3710,6 +3733,7 @@ fixed_type_of(
 	case IR_GLOBALADDR:
 	case IR_ALLOCA:
 	case IR_STACKSAVE:
+	case IR_FRAMEADDR:
 		return pointer;
 
 	case IR_MEMCPY:

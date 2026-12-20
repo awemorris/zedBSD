@@ -161,6 +161,8 @@ struct vm_agent {
 #define VM_OBJECT_ARRAY 0x1U
 #define VM_OBJECT_NOT_EXTENSIBLE 0x2U
 #define VM_OBJECT_TYPED_BIGINT 0x4U
+/* An object that behaves as undefined under typeof, ToBoolean and == (document.all). */
+#define VM_OBJECT_HTMLDDA 0x8U
 
 /* The hints of ToPrimitive: which of valueOf and toString is tried first. */
 #define VM_HINT_DEFAULT 0
@@ -889,6 +891,7 @@ struct vm_string *vm_atom_find_units(struct vm_heap *heap, const uint16_t *units
 /* Values and keys (object.c). */
 void vm_heap_mark_value(struct vm_heap *heap, vm_value value);
 int vm_value_is_object(vm_value value);
+int vm_value_is_htmldda(vm_value value);
 int vm_value_is_string(vm_value value);
 int vm_value_is_array_index(vm_value key, uint32_t *index);
 int vm_key_array_index(vm_value key, uint32_t *index);

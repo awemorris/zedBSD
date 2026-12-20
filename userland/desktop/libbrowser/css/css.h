@@ -1148,6 +1148,9 @@ struct css_style {
 	uint32_t outline_color;
 	float outline_offset;
 
+	/* Whether a declaration of the cascade gave outline-style a value (the user agent's focus ring then yields to the author's outline). */
+	int outline_style_declared;
+
 	/*
 	 * clip-path: inset(): whether the box's painting is clipped,
 	 * and how far in from each side of its border box (top, right, bottom,

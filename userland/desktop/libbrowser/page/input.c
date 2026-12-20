@@ -1308,6 +1308,11 @@ input_paint_ring(
 	if (!found)
 		return 0;
 
+	/* An element whose outline the author styled shows that outline, not the ring (outline: none hides it). */
+	box = layout_box_of(tree, input_box_node(element));
+	if (box != NULL && box->node == &element->node && box->style->outline_style_declared)
+		return 0;
+
 	/* The ring, a little outside it. */
 	first = list->items.count;
 	gap = INPUT_RING_GAP * LAYOUT_UNIT;
@@ -1324,7 +1329,6 @@ input_paint_ring(
 
 	/* The ring moves as the box of the focused element does (a fixed header's button keeps its ring with it). */
 	pin = 0;
-	box = layout_box_of(tree, input_box_node(element));
 	if (box != NULL)
 		pin = layout_pin_of(tree, box);
 	paint_pin_items(list, first, pin);
@@ -2164,8 +2168,8 @@ input_link_of(
 				break;
 		}
 
-		/* Otherwise its parent. */
-		node = node->parent;
+		/* Otherwise its parent in an event's path. */
+		node = dom_event_parent(node, node, 1);
 	}
 
 	/* No link around the node. */

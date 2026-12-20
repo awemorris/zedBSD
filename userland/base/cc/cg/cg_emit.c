@@ -371,6 +371,13 @@ emit_section_switch(
 		type_name = "nobits";
 	}
 
+	/* The lists of start-up and termination functions, with or without a priority in the name, have types of their own, which the linker gathers them by. */
+	if (kind == SECTION_DATA && (strcmp(section, ".init_array") == 0 || strncmp(section, ".init_array.", 12) == 0))
+		type_name = "init_array";
+
+	if (kind == SECTION_DATA && (strcmp(section, ".fini_array") == 0 || strncmp(section, ".fini_array.", 12) == 0))
+		type_name = "fini_array";
+
 	marker = type_marker(module);
 	zc_buf_printf(out, "\t.section %s,\"%s\",%s%s\n", section, flags, marker, type_name);
 }

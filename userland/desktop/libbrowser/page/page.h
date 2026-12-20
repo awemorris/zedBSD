@@ -409,6 +409,8 @@ struct page {
 	char failure_reason[NET_TLS_REASON_MAX];
 	/* Defer nested ready-script drains while the outer insertion-order loop runs. */
 	int scripts_running;
+	/* How many external scripts are running (document.write is ignored in them once the parse has ended). */
+	int ignore_writes;
 	struct wb_vector fonts;
 	uint32_t fonts_generation;
 	/* The last number given to a document's web fonts. */
@@ -598,6 +600,9 @@ int page_script_classic(const struct dom_element *script);
 int page_integrity_matches(const char *metadata, const unsigned char *data, size_t length);
 int page_import_module(void *context, struct bind_window *window, const char *url, int json, vm_value *namespace_object);
 int page_deferred_run(struct page *page);
+/* Runs the parser-inserted async scripts that waited for the parse to end, and tells whether one has yet to run (script.c). */
+int page_scripts_run_ready(struct page *page);
+int page_scripts_pending(const struct page *page);
 int page_sheets_fire_links(struct page *page);
 /* What the sheet of a <link> of the page's document is, for the CSSOM (struct bind_host's link_sheet_state). */
 int page_sheets_link_state(void *context, struct dom_element *element, struct bind_link_state *state);
@@ -853,7 +858,7 @@ void page_set_authenticator(struct page *page, const struct bind_authenticator_c
 extern const struct bind_authenticator_calls page_authenticator_calls;
 void page_set_script_time(struct page *page, page_script_time script_time, void *context);
 const char *page_failure_reason(const struct page *page);
-const struct img_bitmap *page_image_of(void *context, const struct dom_element *element, const struct css_style *style);
+const struct img_bitmap *page_image_of(void *context, struct css_engine *css, const struct dom_element *element, const struct css_style *style);
 
 /* What an inline svg's root takes from the page's style: its color (for currentColor) and its fill and stroke (css_paint_kind and the color of each). */
 struct page_svg_paint {
@@ -862,7 +867,11 @@ struct page_svg_paint {
 	uint32_t stroke;
 	int fill_kind;
 	int stroke_kind;
+	/* The engine and the svg element's own style: the HTML inside a <foreignObject> is styled by them (both NULL for none). */
+	struct css_engine *css;
+	const struct css_style *style;
 };
+uint64_t page_svg_style_digest(const struct dom_element *svg, const struct page_svg_paint *paint);
 int page_svg_render(const struct dom_element *svg, struct img_bitmap *bitmap, int width, int height, const struct page_svg_paint *paint);
 int page_svg_decode(struct page *page, const unsigned char *bytes, size_t length, struct img_bitmap *bitmap, int width, int height);
 const struct img_bitmap *page_image_variant(void *context, const struct img_bitmap *image, int width, int height);
@@ -887,6 +896,8 @@ const struct img_bitmap *page_media_picture(struct page *page, const struct dom_
 int page_url_own_origin(const struct page *page, const char *url);
 int page_origin_text(const struct page *page, struct wb_buffer *origin);
 int page_cors_allows(const struct page *page, const char *headers, size_t length, int credentials);
+int page_cors_allows_origin(const char *origin, const char *headers, size_t length, int credentials);
+int page_origin_owns(const char *origin, const char *url);
 int page_media_timeout(const struct page *page);
 void page_media_process(struct page *page);
 int page_media_play(struct page *page, const struct dom_element *element, int play);

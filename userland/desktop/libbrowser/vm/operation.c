@@ -313,6 +313,10 @@ vm_to_boolean(
 	if (big != NULL)
 		return !vm_bigint_is_zero(big);
 
+	/* An HTMLDDA object is false. */
+	if (vm_value_is_htmldda(value))
+		return 0;
+
 	/* Objects and symbols are true. */
 	return 1;
 }
@@ -787,6 +791,16 @@ vm_loose_equals(
 			return 0;
 		}
 
+		/* An HTMLDDA object equals null and undefined (either side). */
+		if (left_type <= OPERATION_NULL && vm_value_is_htmldda(right)) {
+			*equal = 1;
+			return 0;
+		}
+		if (right_type <= OPERATION_NULL && vm_value_is_htmldda(left)) {
+			*equal = 1;
+			return 0;
+		}
+
 		/* null and undefined equal each other and nothing else. */
 		if (left_type <= OPERATION_NULL && right_type <= OPERATION_NULL) {
 			*equal = 1;
@@ -1174,6 +1188,8 @@ vm_typeof(
 	callable = vm_value_is_callable(value);
 	if (callable)
 		name = "function";
+	if (vm_value_is_htmldda(value))
+		name = "undefined";
 
 	/* The name as an atom (the same few strings every time). */
 	key = vm_key_from_ascii(realm->heap, name);
