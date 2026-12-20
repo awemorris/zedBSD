@@ -557,6 +557,8 @@ page_start_scripts(
 	host.view_transition_time_of = page_view_transition_time_of;
 	host.import_module = page_import_module;
 	host.view_transition_names = page_view_transition_names;
+	host.link_sheet = page_sheets_link;
+	host.sheets_generation = page_sheets_frame_generation;
 	error = bind_window_create(page->realm, page->document, &host, &page->window);
 	if (error != 0)
 		return error;

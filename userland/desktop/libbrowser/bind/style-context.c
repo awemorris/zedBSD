@@ -10,15 +10,24 @@
 #include "bind/internal.h"
 #include "css/css.h"
 
+#include "net/net.h"
+
 #include <errno.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* One Window owns this C cache; its sheets lend storage to the engine. */
 struct bind_style_context {
 	struct css_engine *engine;
 	struct wb_vector sheets;
 	uint32_t generation;
+	uint32_t sheets_generation;
+	struct vm_heap *heap;
+	struct net_url base;
+	int has_base;
 };
+
+static int style_context_resolve_url(void *argument, const struct vm_string *url, struct vm_string **resolved);
 
 /*
  * The cascade of an element's ancestors down to it, lent to the style thread
@@ -90,6 +99,7 @@ bind_style_context_engine(
 {
 	struct bind_style_context *context;
 	struct bind_style_context *old;
+	uint32_t sheets;
 	int error;
 
 	/* Primary hosts and retired child Documents have no fallback cascade. */
@@ -112,7 +122,8 @@ bind_style_context_engine(
 
 	/* Reuses only a cache built from the current Document generation. */
 	context = window->style_context;
-	if (context == NULL || context->generation != window->document->generation) {
+	sheets = window->host.sheets_generation != NULL ? window->host.sheets_generation(window->host.context) : 0U;
+	if (context == NULL || context->generation != window->document->generation || context->sheets_generation != sheets) {
 		/* Allocates the replacement without disturbing the current C cache. */
 		context = calloc(1, sizeof(*context));
 		if (context == NULL)
@@ -121,12 +132,23 @@ bind_style_context_engine(
 		/* The vector owns parsed sheets after their successful insertion. */
 		wb_vector_init(&context->sheets, sizeof(struct css_sheet *));
 		context->generation = window->document->generation;
+		context->sheets_generation = sheets;
 
 		/* Creates the existing engine with its ordinary UA defaults. */
 		error = css_engine_create(&context->engine, window->realm->heap);
 		if (error != 0) {
 			style_context_destroy(context);
 			return error;
+		}
+		context->heap = window->realm->heap;
+		error = bind_reflection_base(window->document, &context->base);
+		if (error == ENOMEM) {
+			style_context_destroy(context);
+			return error;
+		}
+		if (error == 0) {
+			context->has_base = 1;
+			css_engine_set_url_resolver(context->engine, style_context_resolve_url, context);
 		}
 
 		/* Collects this Document's author sheets in connected tree order. */
@@ -301,6 +323,9 @@ style_context_destroy(
 		css_sheet_destroy(sheet);
 	}
 
+	if (context->has_base)
+		net_url_release(&context->base);
+
 	/* Discards the owning vector and the cache itself. */
 	wb_vector_release(&context->sheets);
 	free(context);
@@ -309,7 +334,7 @@ style_context_destroy(
 	return;
 }
 
-/* Collects inline author sheets in tree order without recursive C traversal. */
+/* Collects inline author sheets and the sheets links name in tree order without recursive C traversal. */
 static int
 style_context_gather(
 	struct bind_style_context *context,
@@ -318,28 +343,36 @@ style_context_gather(
 	struct dom_node *root;
 	struct dom_node *walk;
 	struct dom_element *element;
+	struct wb_buffer text;
 	int error;
+
+	/* The document's base URL, the links' hrefs resolve against it. */
+	error = 0;
+	wb_buffer_init(&text);
+	if (context->has_base)
+		error = net_url_serialize(&context->base, 1, &text);
 
 	/* Walks only the active Document tree, excluding detached and template trees. */
 	root = &window->document->node;
 	walk = bind_following(root, root);
-	while (walk != NULL) {
-		/* Only HTML style elements contribute inline author sheets. */
+	while (error == 0 && walk != NULL) {
+		/* Only HTML style and link elements contribute author sheets. */
 		if (walk->type == DOM_ELEMENT) {
 			element = (struct dom_element *)walk;
-			if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_STYLE) {
+			if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_STYLE)
 				error = style_context_add(context, element);
-				if (error != 0)
-					return error;
-			}
+			else if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_LINK &&
+			    window->host.link_sheet != NULL && text.length != 0)
+				error = window->host.link_sheet(window->host.context, context->engine, element, wb_buffer_string(&text));
 		}
 
 		/* Advances to the next connected node in document order. */
 		walk = bind_following(walk, root);
 	}
 
-	/* Succeeded: every inline author sheet is ready. */
-	return 0;
+	/* Every author sheet is ready, or the error that stopped the walk. */
+	wb_buffer_release(&text);
+	return error;
 }
 
 /* Parses one style element and lends its sheet to the context's engine. */
@@ -378,6 +411,15 @@ style_context_add(
 
 	/* The parsed sheet owns its source data independently of this temporary buffer. */
 	wb_units_release(&units);
+
+	/* Its url() values name what the document's base URL says, not the page's. */
+	if (context->has_base) {
+		error = css_sheet_resolve_urls(sheet, style_context_resolve_url, context);
+		if (error != 0) {
+			css_sheet_destroy(sheet);
+			return error;
+		}
+	}
 
 	/* Transfers ownership before the engine starts borrowing the parsed sheet. */
 	error = wb_vector_push(&context->sheets, &sheet);
@@ -454,4 +496,50 @@ bind_window_child_document(
 	if (window == NULL || window->detached)
 		return NULL;
 	return window->document;
+}
+
+/*
+ * Makes a url() of the document's styling absolute against its base URL (an atom of the heap).  A value that is
+ * empty or cannot be resolved is left as it is (EINVAL and the like); only ENOMEM stops the caller.
+ */
+static int
+style_context_resolve_url(
+	void *argument,
+	const struct vm_string *url,
+	struct vm_string **resolved)
+{
+	struct bind_style_context *context;
+	struct wb_buffer text;
+	struct wb_buffer out;
+	struct wb_units units;
+	struct net_url parsed;
+	int error;
+
+	context = argument;
+	*resolved = NULL;
+	wb_buffer_init(&text);
+	wb_buffer_init(&out);
+	wb_units_init(&units);
+	memset(&parsed, 0, sizeof(parsed));
+	error = vm_string_to_utf8(url, &text);
+	if (error == 0 && text.length == 0)
+		error = EINVAL;
+	if (error == 0) {
+		error = net_url_parse(wb_buffer_string(&text), text.length, &context->base, &parsed);
+		if (error == 0) {
+			error = net_url_serialize(&parsed, 0, &out);
+			net_url_release(&parsed);
+		}
+	}
+	if (error == 0)
+		error = wb_utf8_to_units((const unsigned char *)out.data, out.length, &units);
+	if (error == 0) {
+		*resolved = vm_atom_from_units(context->heap, units.data, units.length);
+		if (*resolved == NULL)
+			error = ENOMEM;
+	}
+	wb_buffer_release(&text);
+	wb_buffer_release(&out);
+	wb_units_release(&units);
+	return error;
 }

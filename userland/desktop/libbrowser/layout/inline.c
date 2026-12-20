@@ -2493,7 +2493,7 @@ inline_decorated(
 {
 	int side;
 
-	if ((box->style->background_color >> 24) != 0 || box->background != NULL)
+	if ((box->style->background_color >> 24) != 0 || layout_box_has_background(box))
 		return 1;
 	for (side = 0; side < 4; side++) {
 		if (box->border[side] != 0 || box->padding[side] != 0)
