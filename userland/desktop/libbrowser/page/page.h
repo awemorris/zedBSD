@@ -352,6 +352,8 @@ struct page {
 	uint32_t sheets_generation;
 	/* A sheet of a frame's link came or failed (the frames are laid out again, the page's own styling stays). */
 	uint32_t frame_sheets_generation;
+	/* The number the last external sheet of the table was given (a frame's cascade names the sheets it waits for by theirs). */
+	uint32_t sheet_numbers;
 	uint32_t styled_sheets;
 	/* How many times the sheets were gathered, and the count the layout was made with (a gathering outside a layout makes it stale). */
 	uint32_t gathered;
@@ -609,8 +611,9 @@ const struct page_prefetched *page_prefetched_find(const struct page *page, cons
 void page_sheets_init(struct page *page);
 int page_sheets_add(struct page *page);
 /* The host's callbacks for the links of a frame's document, and what the frame's load does with them. */
-int page_sheets_link(void *context, struct css_engine *engine, struct dom_element *element, const char *base);
+int page_sheets_link(void *context, struct css_engine *engine, struct dom_element *element, const char *base, struct bind_sheet_waits *waits);
 uint32_t page_sheets_frame_generation(void *context);
+int page_sheets_came(void *context, const struct wb_vector *numbers);
 void page_sheets_fetch_deferred(struct page *page);
 int page_sheets_frame_start(struct page *page, struct dom_document *document);
 int page_sheets_frame_pending(struct page *page, struct dom_document *document);

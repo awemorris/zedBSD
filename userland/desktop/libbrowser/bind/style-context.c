@@ -22,6 +22,8 @@ struct bind_style_context {
 	struct wb_vector sheets;
 	uint32_t generation;
 	uint32_t sheets_generation;
+	/* The sheets of its links still on their way when it was made: it is made again when one of them comes. */
+	struct bind_sheet_waits waits;
 	struct vm_heap *heap;
 	struct net_url base;
 	int has_base;
@@ -100,6 +102,7 @@ bind_style_context_engine(
 	struct bind_style_context *context;
 	struct bind_style_context *old;
 	uint32_t sheets;
+	int stale;
 	int error;
 
 	/* Primary hosts and retired child Documents have no fallback cascade. */
@@ -123,7 +126,18 @@ bind_style_context_engine(
 	/* Reuses only a cache built from the current Document generation. */
 	context = window->style_context;
 	sheets = window->host.sheets_generation != NULL ? window->host.sheets_generation(window->host.context) : 0U;
-	if (context == NULL || context->generation != window->document->generation || context->sheets_generation != sheets) {
+	stale = context == NULL || context->generation != window->document->generation;
+
+	/* A sheet of a frame's link came or failed: only one this cascade was made without makes it again. */
+	if (!stale && context->sheets_generation != sheets) {
+		if (context->waits.lost || window->host.sheets_came == NULL)
+			stale = 1;
+		else if (context->waits.numbers.count != 0)
+			stale = window->host.sheets_came(window->host.context, &context->waits.numbers);
+		if (!stale)
+			context->sheets_generation = sheets;
+	}
+	if (stale) {
 		/* Allocates the replacement without disturbing the current C cache. */
 		context = calloc(1, sizeof(*context));
 		if (context == NULL)
@@ -131,6 +145,7 @@ bind_style_context_engine(
 
 		/* The vector owns parsed sheets after their successful insertion. */
 		wb_vector_init(&context->sheets, sizeof(struct css_sheet *));
+		wb_vector_init(&context->waits.numbers, sizeof(uint32_t));
 		context->generation = window->document->generation;
 		context->sheets_generation = sheets;
 
@@ -328,6 +343,7 @@ style_context_destroy(
 
 	/* Discards the owning vector and the cache itself. */
 	wb_vector_release(&context->sheets);
+	wb_vector_release(&context->waits.numbers);
 	free(context);
 
 	/* Succeeded: all resources owned by this C cache have been released. */
@@ -363,7 +379,7 @@ style_context_gather(
 				error = style_context_add(context, element);
 			else if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_LINK &&
 			    window->host.link_sheet != NULL && text.length != 0)
-				error = window->host.link_sheet(window->host.context, context->engine, element, wb_buffer_string(&text));
+				error = window->host.link_sheet(window->host.context, context->engine, element, wb_buffer_string(&text), &context->waits);
 		}
 
 		/* Advances to the next connected node in document order. */

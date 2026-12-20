@@ -602,6 +602,7 @@ page_start_scripts(
 	host.link_sheet = page_sheets_link;
 	host.link_sheet_state = page_sheets_link_state;
 	host.sheets_generation = page_sheets_frame_generation;
+	host.sheets_came = page_sheets_came;
 	error = bind_window_create(page->realm, page->document, &host, &page->window);
 	if (error != 0)
 		return error;
