@@ -191,6 +191,13 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/net/data.c \
 	$(LIBBROWSER_DIR)/net/http.c \
 	$(LIBBROWSER_DIR)/net/tls.c \
+	$(LIBBROWSER_DIR)/net/hpack.c \
+	$(LIBBROWSER_DIR)/net/hpack-huffman.c \
+	$(LIBBROWSER_DIR)/net/h2-frame.c \
+	$(LIBBROWSER_DIR)/net/h2-fields.c \
+	$(LIBBROWSER_DIR)/net/h2.c \
+	$(LIBBROWSER_DIR)/net/h2-stream.c \
+	$(LIBBROWSER_DIR)/net/h2-message.c \
 	$(LIBBROWSER_DIR)/net/cookie.c \
 	$(LIBBROWSER_DIR)/net/cache.c \
 	$(LIBBROWSER_DIR)/net/loader.c \
