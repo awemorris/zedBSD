@@ -878,8 +878,9 @@ images_arrived(
 /*
  * Finds the bitmap of an inline <svg> element, drawing it the first time (the
  * table keeps it under the element's address and the paint its style gives
- * it, so a change of color is drawn again as another entry; a later change of
- * the svg's markup is not drawn again).  NULL for one that could not be drawn.
+ * it, and for HTML inside a <foreignObject> the style the page gives that, so
+ * a change of color or of that style is drawn again as another entry; a later
+ * change of the svg's markup is not drawn again).  NULL for one that could not be drawn.
  */
 static const struct img_bitmap *
 images_svg(
@@ -890,7 +891,8 @@ images_svg(
 {
 	struct page_image *image;
 	struct page_svg_paint paint;
-	char location[128];
+	char location[160];
+	uint64_t digest;
 	int error;
 
 	/* The paint the page's style gives the svg: black fill, no stroke when it has none. */
@@ -909,9 +911,10 @@ images_svg(
 		paint.style = style;
 	}
 
-	/* Drawn before. */
-	snprintf(location, sizeof(location), "svg:%p:%08x:%08x:%08x:%d:%d", (const void *)element, (unsigned)paint.color,
-	    (unsigned)paint.fill, (unsigned)paint.stroke, paint.fill_kind, paint.stroke_kind);
+	/* Drawn before: the key has the paint and, for HTML inside a <foreignObject>, what the page's style gives it (0 when there is none). */
+	digest = page_svg_style_digest(element, &paint);
+	snprintf(location, sizeof(location), "svg:%p:%08x:%08x:%08x:%d:%d:%016llx", (const void *)element, (unsigned)paint.color,
+	    (unsigned)paint.fill, (unsigned)paint.stroke, paint.fill_kind, paint.stroke_kind, (unsigned long long)digest);
 	image = images_find(page, location, IMAGES_MODE_NONE);
 	if (image != NULL) {
 		if (image->failed)

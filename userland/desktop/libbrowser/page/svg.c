@@ -17,8 +17,9 @@
  * display, from attributes and the style attribute, inherited through g; a
  * gradient fill by its first stop.  The root element's fill, stroke and color
  * come from the page's CSS (which also reads the root's attributes), and
- * currentColor is the element's color.  Clip paths are drawn; masks, filters,
- * text and CSS rules from style sheets for the descendants are not.
+ * currentColor is the element's color.  Clip paths are drawn; masks, filters
+ * and text are not, and the style sheets' rules do not reach the svg's own
+ * descendants (only the HTML inside a <foreignObject> is styled by them).
  *
  * A <foreignObject> draws the HTML elements directly inside it as blocks
  * stacked from its top: each one's background color and gradient images,
@@ -245,6 +246,9 @@ static int svg_matrix_invert(const struct svg_matrix *matrix, struct svg_matrix 
 static int svg_css_style(struct svg_run *run, struct dom_element *node, struct css_style *scratch, const struct css_style **out);
 static int svg_draw_foreign(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style);
 static int svg_draw_foreign_block(struct svg_canvas *canvas, const struct svg_matrix *matrix, const struct svg_style *style, const struct css_style *block, const float box[4], const float clip[4]);
+static uint64_t svg_hash_bytes(uint64_t hash, const void *data, size_t length);
+static uint64_t svg_hash_block(uint64_t hash, const struct css_style *block);
+static int svg_digest_walk(struct svg_run *run, struct dom_node *first, struct css_style *scratch, uint64_t *hash, int depth);
 static int svg_stroke(struct svg_canvas *canvas, const struct svg_shape *shape, const struct svg_matrix *matrix, const struct svg_style *style, uint32_t color, float alpha);
 static void svg_composite_row(struct svg_canvas *canvas, int row, uint32_t color, float alpha, const struct svg_source *source);
 static struct dom_element *svg_find_root(struct dom_node *node, int depth);
@@ -2174,9 +2178,9 @@ svg_composite_row(
 	float cover;
 	float user_x;
 	float user_y;
+	float texel_x;
+	float texel_y;
 	uint32_t texel;
-	int texel_x;
-	int texel_y;
 	int column;
 
 	red = (float)((color >> 16) & 0xffU) / 255.0f;
@@ -2199,17 +2203,19 @@ svg_composite_row(
 		if (source != NULL) {
 			user_x = source->inverse.a * ((float)column + 0.5f) + source->inverse.c * ((float)row + 0.5f) + source->inverse.e;
 			user_y = source->inverse.b * ((float)column + 0.5f) + source->inverse.d * ((float)row + 0.5f) + source->inverse.f;
-			texel_x = (int)floorf((user_x - source->x) * (float)source->bitmap->width / source->width);
-			texel_y = (int)floorf((user_y - source->y) * (float)source->bitmap->height / source->height);
-			if (texel_x < 0)
-				texel_x = 0;
-			if (texel_x >= source->bitmap->width)
-				texel_x = source->bitmap->width - 1;
-			if (texel_y < 0)
-				texel_y = 0;
-			if (texel_y >= source->bitmap->height)
-				texel_y = source->bitmap->height - 1;
-			texel = source->bitmap->pixels[(size_t)texel_y * (size_t)source->bitmap->width + (size_t)texel_x];
+			texel_x = floorf((user_x - source->x) * (float)source->bitmap->width / source->width);
+			texel_y = floorf((user_y - source->y) * (float)source->bitmap->height / source->height);
+
+			/* Kept inside the bitmap while still a float (a value out of range or not a number cannot be turned into an int). */
+			if (!(texel_x >= 0.0f))
+				texel_x = 0.0f;
+			if (texel_x > (float)(source->bitmap->width - 1))
+				texel_x = (float)(source->bitmap->width - 1);
+			if (!(texel_y >= 0.0f))
+				texel_y = 0.0f;
+			if (texel_y > (float)(source->bitmap->height - 1))
+				texel_y = (float)(source->bitmap->height - 1);
+			texel = source->bitmap->pixels[(size_t)(int)texel_y * (size_t)source->bitmap->width + (size_t)(int)texel_x];
 			red = (float)((texel >> 16) & 0xffU) / 255.0f;
 			green = (float)((texel >> 8) & 0xffU) / 255.0f;
 			blue = (float)(texel & 0xffU) / 255.0f;
@@ -2316,7 +2322,7 @@ svg_draw_foreign(
 {
 	struct css_style *scratch;
 	const struct css_style *block;
-	const struct dom_node *child;
+	struct dom_node *child;
 	float clip[4];
 	float box[4];
 	float cursor;
@@ -2341,7 +2347,7 @@ svg_draw_foreign(
 	error = 0;
 	cursor = 0.0f;
 	for (child = element->node.first_child; child != NULL && error == 0; child = child->next) {
-		if (child->type != DOM_ELEMENT || ((const struct dom_element *)child)->ns != DOM_NS_HTML)
+		if (child->type != DOM_ELEMENT || ((struct dom_element *)child)->ns != DOM_NS_HTML)
 			continue;
 		if (!svg_visit(canvas->run))
 			break;
@@ -2400,7 +2406,9 @@ svg_draw_foreign_block(
 	int error;
 
 	/* The part of the block inside the foreignObject. */
-	if (box[2] <= 0.0f || box[3] <= 0.0f)
+	if (!(box[2] > 0.0f) || !(box[3] > 0.0f))
+		return 0;
+	if (!(box[2] <= (float)IMG_PIXELS_MAX) || !(box[3] <= (float)IMG_PIXELS_MAX))
 		return 0;
 	left = box[0] > clip[0] ? box[0] : clip[0];
 	top = box[1] > clip[1] ? box[1] : clip[1];
@@ -2475,6 +2483,163 @@ svg_draw_foreign_block(
 
 	/* Succeeded: the block is drawn. */
 	return 0;
+}
+
+/*
+ * Works out a digest of what the page's style gives the HTML inside the
+ * svg's <foreignObject> elements (what its picture depends on besides the
+ * svg's own markup and paint); 0 when the picture has none or no engine.
+ * The digest follows the values drawn (colors, sizes, the gradients' own
+ * content), never an address, so a style that changed gives another digest.
+ */
+uint64_t
+page_svg_style_digest(
+	const struct dom_element *svg,
+	const struct page_svg_paint *paint)
+{
+	struct svg_run run;
+	struct css_style *scratch;
+	uint64_t hash;
+	int found;
+
+	/* Without an engine and the root's style, nothing inside is styled. */
+	if (paint == NULL || paint->css == NULL || paint->style == NULL)
+		return 0;
+	memset(&run, 0, sizeof(run));
+	run.css = paint->css;
+	run.root_style = paint->style;
+	run.root = svg;
+	scratch = malloc(2U * sizeof(*scratch));
+	if (scratch == NULL)
+		return 0;
+
+	/* The FNV-1a offset basis, then every block's values. */
+	hash = 14695981039346656037ULL;
+	found = svg_digest_walk(&run, svg->node.first_child, scratch, &hash, 0);
+	free(scratch);
+	if (!found)
+		return 0;
+
+	/* Succeeded: a digest that is never 0. */
+	return hash | 1U;
+}
+
+/* Folds bytes into an FNV-1a hash. */
+static uint64_t
+svg_hash_bytes(
+	uint64_t hash,
+	const void *data,
+	size_t length)
+{
+	const unsigned char *bytes;
+	size_t index;
+
+	bytes = data;
+	for (index = 0; index < length; index++) {
+		hash ^= (uint64_t)bytes[index];
+		hash *= 1099511628211ULL;
+	}
+	return hash;
+}
+
+/* Folds what a block's drawing reads of its style into the hash: the background color, the size, the opacity, the display and each layer's gradient. */
+static uint64_t
+svg_hash_block(
+	uint64_t hash,
+	const struct css_style *block)
+{
+	struct css_background_layer layer;
+	const struct css_gradient *gradient;
+	int count;
+	int index;
+	unsigned stop;
+
+	/* The values the block is drawn from. */
+	hash = svg_hash_bytes(hash, &block->background_color, sizeof(block->background_color));
+	hash = svg_hash_bytes(hash, &block->display, sizeof(block->display));
+	hash = svg_hash_bytes(hash, &block->opacity, sizeof(block->opacity));
+	hash = svg_hash_bytes(hash, &block->width.value, sizeof(block->width.value));
+	hash = svg_hash_bytes(hash, &block->width.unit, sizeof(block->width.unit));
+	hash = svg_hash_bytes(hash, &block->width.offset, sizeof(block->width.offset));
+	hash = svg_hash_bytes(hash, &block->height.value, sizeof(block->height.value));
+	hash = svg_hash_bytes(hash, &block->height.unit, sizeof(block->height.unit));
+	hash = svg_hash_bytes(hash, &block->height.offset, sizeof(block->height.offset));
+
+	/* Each layer's gradient by its content: an address is reused once the engine frees the value. */
+	count = css_background_layer_count(block);
+	hash = svg_hash_bytes(hash, &count, sizeof(count));
+	for (index = 0; index < count; index++) {
+		css_background_layer(block, index, &layer);
+		gradient = layer.gradient;
+		if (gradient == NULL) {
+			hash = svg_hash_bytes(hash, "n", 1);
+			continue;
+		}
+		hash = svg_hash_bytes(hash, &gradient->kind, sizeof(gradient->kind));
+		hash = svg_hash_bytes(hash, &gradient->angle, sizeof(gradient->angle));
+		hash = svg_hash_bytes(hash, &gradient->corner, sizeof(gradient->corner));
+		hash = svg_hash_bytes(hash, &gradient->repeating, sizeof(gradient->repeating));
+		hash = svg_hash_bytes(hash, &gradient->circle, sizeof(gradient->circle));
+		hash = svg_hash_bytes(hash, gradient->extent, sizeof(gradient->extent));
+		for (stop = 0; stop < 2U; stop++) {
+			hash = svg_hash_bytes(hash, &gradient->radius[stop].percent, sizeof(float));
+			hash = svg_hash_bytes(hash, &gradient->radius[stop].pixels, sizeof(float));
+			hash = svg_hash_bytes(hash, &gradient->at[stop].percent, sizeof(float));
+			hash = svg_hash_bytes(hash, &gradient->at[stop].pixels, sizeof(float));
+		}
+		hash = svg_hash_bytes(hash, &gradient->count, sizeof(gradient->count));
+		for (stop = 0; stop < gradient->count; stop++) {
+			hash = svg_hash_bytes(hash, &gradient->stops[stop].color, sizeof(uint32_t));
+			hash = svg_hash_bytes(hash, &gradient->stops[stop].position, sizeof(float));
+			hash = svg_hash_bytes(hash, &gradient->stops[stop].unit, sizeof(int));
+			hash = svg_hash_bytes(hash, &gradient->stops[stop].hint, sizeof(int));
+		}
+	}
+	return hash;
+}
+
+/* Folds every <foreignObject>'s HTML children among the nodes from first on (and below them) into the hash; 1 when there is one. */
+static int
+svg_digest_walk(
+	struct svg_run *run,
+	struct dom_node *first,
+	struct css_style *scratch,
+	uint64_t *hash,
+	int depth)
+{
+	struct dom_node *child;
+	struct dom_node *inner;
+	const struct css_style *block;
+	int found;
+
+	/* Nested too deep, or past the visits a picture may make, is left out. */
+	if (depth > SVG_DEPTH)
+		return 0;
+	found = 0;
+	for (child = first; child != NULL; child = child->next) {
+		if (child->type != DOM_ELEMENT || ((struct dom_element *)child)->ns != DOM_NS_SVG)
+			continue;
+		if (!svg_visit(run))
+			break;
+
+		/* A foreignObject: its HTML children's styles. */
+		if (svg_name_is((struct dom_element *)child, "foreignObject")) {
+			found = 1;
+			for (inner = child->first_child; inner != NULL; inner = inner->next) {
+				if (inner->type != DOM_ELEMENT || ((struct dom_element *)inner)->ns != DOM_NS_HTML)
+					continue;
+				if (svg_css_style(run, (struct dom_element *)inner, scratch, &block) != 0)
+					continue;
+				*hash = svg_hash_block(*hash, block);
+			}
+			continue;
+		}
+
+		/* Any other element: what is below it. */
+		if (svg_digest_walk(run, child->first_child, scratch, hash, depth + 1))
+			found = 1;
+	}
+	return found;
 }
 
 /*

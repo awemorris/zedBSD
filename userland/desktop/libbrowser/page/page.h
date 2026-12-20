@@ -864,6 +864,7 @@ struct page_svg_paint {
 	struct css_engine *css;
 	const struct css_style *style;
 };
+uint64_t page_svg_style_digest(const struct dom_element *svg, const struct page_svg_paint *paint);
 int page_svg_render(const struct dom_element *svg, struct img_bitmap *bitmap, int width, int height, const struct page_svg_paint *paint);
 int page_svg_decode(struct page *page, const unsigned char *bytes, size_t length, struct img_bitmap *bitmap, int width, int height);
 const struct img_bitmap *page_image_variant(void *context, const struct img_bitmap *image, int width, int height);

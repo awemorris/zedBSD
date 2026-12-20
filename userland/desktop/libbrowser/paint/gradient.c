@@ -264,14 +264,10 @@ gradient_radial_radii(
 	}
 
 	/* The distances from the center to the nearest and to the farthest side on each axis. */
-	near_x = fminf(center_x, (float)width - center_x);
-	near_y = fminf(center_y, (float)height - center_y);
+	near_x = fminf(fabsf(center_x), fabsf((float)width - center_x));
+	near_y = fminf(fabsf(center_y), fabsf((float)height - center_y));
 	far_x = fmaxf(center_x, (float)width - center_x);
 	far_y = fmaxf(center_y, (float)height - center_y);
-	if (near_x < 0.0f)
-		near_x = 0.0f;
-	if (near_y < 0.0f)
-		near_y = 0.0f;
 
 	/* Which side or corner the shape reaches. */
 	closest = gradient->extent[0] == CSS_GRADIENT_CLOSEST_SIDE || gradient->extent[0] == CSS_GRADIENT_CLOSEST_CORNER;
