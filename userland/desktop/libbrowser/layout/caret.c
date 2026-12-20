@@ -1,0 +1,968 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Places in the text of the laid out page, the other way round from the
+ * boxes: where a boundary point of the DOM (a node and an offset) is drawn,
+ * which boundary point lies under a pixel, and what the rectangles of a part
+ * of a text node are.
+ *
+ * Each fragment of a line knows where its text starts in its text node's data
+ * (layout_fragment.source) and how many units of the data it stands for, and a
+ * line ended by a forced break knows the box of the break.  So a position in
+ * a text node is found by the fragment that holds it, and a position in an
+ * element (before or after a <br>, a replaced box, an empty block) by the box
+ * itself.  A position that is not drawn (collapsed whitespace, a node of no
+ * box) is moved to the nearest one that is.
+ */
+
+#include "layout/layout.h"
+
+#include <string.h>
+
+/* Where a search for the line under a point has got to. */
+struct caret_best {
+	const struct layout_box *block;
+	const struct layout_line *line;
+	layout_unit vertical;
+	layout_unit horizontal;
+	int found;
+};
+
+static size_t caret_index(const struct dom_node *node);
+static size_t caret_text_length(const struct dom_node *node);
+static const struct layout_box *caret_block_of(const struct layout_box *box);
+static const struct layout_box *caret_block_node(const struct layout_box *box);
+static int caret_inside(const struct dom_node *root, const struct layout_box *box);
+static int caret_is_text(const struct layout_fragment *fragment);
+static int caret_is_atom(const struct layout_fragment *fragment);
+static int caret_is_atom_box(const struct layout_box *box);
+static layout_unit caret_advance(const struct layout_tree *tree, const struct layout_fragment *fragment, size_t count);
+static void caret_origin(const struct layout_box *block, layout_unit *left, layout_unit *top);
+static void caret_fragment_rect(const struct layout_box *block, const struct layout_line *line, const struct layout_fragment *fragment, layout_unit advance, struct layout_rect *rect);
+static void caret_strut_rect(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, layout_unit advance, struct layout_rect *rect);
+static void caret_line_end(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, struct layout_rect *rect);
+static void caret_line_start(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, struct layout_rect *rect);
+static int caret_text_rect(const struct layout_tree *tree, const struct dom_node *node, size_t offset, struct layout_rect *rect);
+static int caret_break_rect(const struct layout_tree *tree, const struct dom_node *node, int after, struct layout_rect *rect);
+static int caret_atom_rect(const struct layout_tree *tree, const struct dom_node *node, int after, struct layout_rect *rect);
+static int caret_empty_rect(const struct layout_tree *tree, const struct dom_node *node, struct layout_rect *rect);
+static int caret_edge_rect(const struct layout_tree *tree, const struct dom_node *node, int after, struct layout_rect *rect, int depth);
+static void caret_scan(const struct layout_box *box, const struct dom_node *root, layout_unit x, layout_unit y, struct caret_best *best, int depth);
+static void caret_nearest(const struct layout_box *block, const struct layout_line **line_out, layout_unit y);
+static int caret_pick(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, layout_unit x, struct dom_node **node, size_t *offset);
+static int caret_pick_text(const struct layout_tree *tree, const struct layout_fragment *fragment, layout_unit x, struct dom_node **node, size_t *offset);
+
+/* Counts the siblings before a node: its index among its parent's children. */
+static size_t
+caret_index(
+	const struct dom_node *node)
+{
+	const struct dom_node *sibling;
+	size_t index;
+
+	index = 0;
+	for (sibling = node->previous; sibling != NULL; sibling = sibling->previous)
+		index++;
+	return index;
+}
+
+/* Reports the length of a text node's data in UTF-16 units. */
+static size_t
+caret_text_length(
+	const struct dom_node *node)
+{
+	return ((const struct dom_character_data *)node)->data.length;
+}
+
+/* Finds the block whose lines hold a box's fragments: its nearest ancestor (itself included) that is a block with inline children. */
+static const struct layout_box *
+caret_block_of(
+	const struct layout_box *box)
+{
+	int depth;
+
+	for (depth = 0; box != NULL && depth < LAYOUT_DEPTH_MAX; depth++) {
+		if (box->children_inline && (box->kind == LAYOUT_BLOCK || box->kind == LAYOUT_ANONYMOUS_BLOCK))
+			return box;
+		box = box->parent;
+	}
+	return NULL;
+}
+
+/* Finds the nearest box of a node at or above a box: an anonymous block stands for its parent's node. */
+static const struct layout_box *
+caret_block_node(
+	const struct layout_box *box)
+{
+	int depth;
+
+	for (depth = 0; box != NULL && depth < LAYOUT_DEPTH_MAX; depth++) {
+		if (box->node != NULL)
+			return box;
+		box = box->parent;
+	}
+	return NULL;
+}
+
+/* Tells whether a box belongs to the subtree of a root node (any box when the root is NULL). */
+static int
+caret_inside(
+	const struct dom_node *root,
+	const struct layout_box *box)
+{
+	box = caret_block_node(box);
+	if (box == NULL)
+		return 0;
+	if (root == NULL)
+		return 1;
+	return dom_is_inclusive_ancestor(root, box->node);
+}
+
+/* Tells whether a fragment is drawn text of a text node, a place where a caret can stand inside the text. */
+static int
+caret_is_text(
+	const struct layout_fragment *fragment)
+{
+	if (fragment->box == NULL || fragment->edge != 0)
+		return 0;
+	if (fragment->box->kind != LAYOUT_TEXT || fragment->box->node == NULL)
+		return 0;
+	if (fragment->box->node->type != DOM_TEXT)
+		return 0;
+	return fragment->text != NULL && fragment->source_length != 0;
+}
+
+/* Tells whether a fragment is an atomic piece of a line (a replaced box or an inline block). */
+static int
+caret_is_atom(
+	const struct layout_fragment *fragment)
+{
+	if (fragment->box == NULL || fragment->edge != 0)
+		return 0;
+	return caret_is_atom_box(fragment->box);
+}
+
+/* Tells whether a box is replaced (an image, a control) or atomic (an inline block), which a caret stands before or after but not in. */
+static int
+caret_is_atom_box(
+	const struct layout_box *box)
+{
+	if (box->node == NULL || box->node->type != DOM_ELEMENT)
+		return 0;
+	return box->replaced || box->kind == LAYOUT_REPLACED || box->atomic;
+}
+
+/* Measures the advance of the first count units of a fragment's text as the paint places them (a tab as eight spaces). */
+static layout_unit
+caret_advance(
+	const struct layout_tree *tree,
+	const struct layout_fragment *fragment,
+	size_t count)
+{
+	struct text_glyph glyph;
+	uint32_t code_point;
+	layout_unit pen;
+	size_t position;
+	size_t used;
+
+	pen = 0;
+	position = 0;
+	if (count > fragment->length)
+		count = fragment->length;
+	while (position < count) {
+		used = wb_utf16_decode(fragment->text + position, fragment->length - position, &code_point);
+		position += used;
+		if (code_point == 0x09U) {
+			if (text_glyph(tree->text, &fragment->font, 0x20U, 0, &glyph) == 0)
+				pen += (layout_unit)glyph.advance_units * 8;
+			continue;
+		}
+		if (text_glyph(tree->text, &fragment->font, code_point, 0, &glyph) == 0)
+			pen += (layout_unit)glyph.advance_units;
+	}
+	return pen;
+}
+
+/* Gives the origin a block's lines are placed from: its content box's top left. */
+static void
+caret_origin(
+	const struct layout_box *block,
+	layout_unit *left,
+	layout_unit *top)
+{
+	*left = block->x + block->border[CSS_LEFT] + block->padding[CSS_LEFT];
+	*top = block->y + block->border[CSS_TOP] + block->padding[CSS_TOP];
+}
+
+/* Makes the caret's rectangle (no width) at an advance into a fragment: as tall as the fragment's font. */
+static void
+caret_fragment_rect(
+	const struct layout_box *block,
+	const struct layout_line *line,
+	const struct layout_fragment *fragment,
+	layout_unit advance,
+	struct layout_rect *rect)
+{
+	layout_unit left;
+	layout_unit top;
+
+	caret_origin(block, &left, &top);
+	rect->x = left + line->left + fragment->x + advance;
+	rect->y = top + line->y + line->baseline + fragment->shift - fragment->ascent;
+	rect->width = 0;
+	rect->height = fragment->ascent + fragment->descent;
+}
+
+/* Makes the caret's rectangle at an advance into a line that has no fragment to take the height from: as tall as the block's font. */
+static void
+caret_strut_rect(
+	const struct layout_tree *tree,
+	const struct layout_box *block,
+	const struct layout_line *line,
+	layout_unit advance,
+	struct layout_rect *rect)
+{
+	layout_unit ascent;
+	layout_unit descent;
+	layout_unit above;
+	layout_unit left;
+	layout_unit top;
+
+	caret_origin(block, &left, &top);
+	layout_strut(tree, block->style, &ascent, &descent, &above);
+	rect->x = left + line->left + advance;
+	rect->y = top + line->y + line->baseline - ascent;
+	rect->width = 0;
+	rect->height = ascent + descent;
+}
+
+/* Makes the caret's rectangle at the end of a line's content (where a forced break ends the line). */
+static void
+caret_line_end(
+	const struct layout_tree *tree,
+	const struct layout_box *block,
+	const struct layout_line *line,
+	struct layout_rect *rect)
+{
+	const struct layout_fragment *fragment;
+	size_t item;
+
+	for (item = line->fragment_count; item > 0; item--) {
+		fragment = &line->fragments[item - 1U];
+		if (caret_is_text(fragment) || caret_is_atom(fragment)) {
+			caret_fragment_rect(block, line, fragment, fragment->width, rect);
+			return;
+		}
+	}
+	caret_strut_rect(tree, block, line, 0, rect);
+}
+
+/* Makes the caret's rectangle at the start of a line's content. */
+static void
+caret_line_start(
+	const struct layout_tree *tree,
+	const struct layout_box *block,
+	const struct layout_line *line,
+	struct layout_rect *rect)
+{
+	const struct layout_fragment *fragment;
+	size_t item;
+
+	for (item = 0; item < line->fragment_count; item++) {
+		fragment = &line->fragments[item];
+		if (caret_is_text(fragment) || caret_is_atom(fragment)) {
+			caret_fragment_rect(block, line, fragment, 0, rect);
+			return;
+		}
+	}
+	caret_strut_rect(tree, block, line, 0, rect);
+}
+
+/*
+ * Finds the caret's rectangle at an offset of a text node: on the fragment
+ * whose text holds the offset, else at the end of the last fragment before
+ * it, else at the start of the first one after it.  A preserved line feed
+ * ends its line, so the offset of it is at the line's end and the offset
+ * after it at the next line's start.  Returns 0 when the text is not drawn.
+ */
+static int
+caret_text_rect(
+	const struct layout_tree *tree,
+	const struct dom_node *node,
+	size_t offset,
+	struct layout_rect *rect)
+{
+	const struct layout_box *text_box;
+	const struct layout_box *block;
+	const struct layout_line *line;
+	const struct layout_fragment *fragment;
+	const struct layout_fragment *before;
+	const struct layout_fragment *after;
+	const struct layout_line *before_line;
+	const struct layout_line *after_line;
+	layout_unit advance;
+	size_t index;
+	size_t item;
+
+	text_box = layout_box_of(tree, node);
+	if (text_box == NULL || text_box->kind != LAYOUT_TEXT)
+		return 0;
+	block = caret_block_of(text_box);
+	if (block == NULL || block->vertical_inline)
+		return 0;
+
+	/* The fragment that holds the offset, else the nearest ones around it. */
+	before = NULL;
+	before_line = NULL;
+	after = NULL;
+	after_line = NULL;
+	for (index = 0; index < block->line_count; index++) {
+		line = &block->lines[index];
+		for (item = 0; item < line->fragment_count; item++) {
+			fragment = &line->fragments[item];
+			if (!caret_is_text(fragment) || fragment->box->node != node)
+				continue;
+
+			/* Within a word the advance of the units before the offset, within a collapsed run of spaces none or all of it. */
+			if (offset >= fragment->source && offset < fragment->source + fragment->source_length) {
+				advance = 0;
+				if (fragment->length == fragment->source_length)
+					advance = caret_advance(tree, fragment, offset - fragment->source);
+				else if (offset > fragment->source)
+					advance = fragment->width;
+				caret_fragment_rect(block, line, fragment, advance, rect);
+				return 1;
+			}
+			if (fragment->source + fragment->source_length <= offset) {
+				before = fragment;
+				before_line = line;
+			} else if (after == NULL) {
+				after = fragment;
+				after_line = line;
+			}
+		}
+
+		/* A preserved line feed of this text: before it is the line's end, after it the next line's start. */
+		if (line->break_box != NULL && line->break_box->kind == LAYOUT_TEXT && line->break_box->node == node) {
+			if (offset == line->break_source) {
+				caret_line_end(tree, block, line, rect);
+				return 1;
+			}
+			if (offset == line->break_source + 1U && index + 1U < block->line_count) {
+				caret_line_start(tree, block, &block->lines[index + 1U], rect);
+				return 1;
+			}
+		}
+	}
+
+	/* The end of the text before the offset, else the start of the text after it. */
+	if (before != NULL) {
+		caret_fragment_rect(block, before_line, before, before->width, rect);
+		return 1;
+	}
+	if (after != NULL) {
+		caret_fragment_rect(block, after_line, after, 0, rect);
+		return 1;
+	}
+	return 0;
+}
+
+/* Finds the caret's rectangle before or after a <br>: at the end of the line it ends, or at the start of the next. */
+static int
+caret_break_rect(
+	const struct layout_tree *tree,
+	const struct dom_node *node,
+	int after,
+	struct layout_rect *rect)
+{
+	const struct layout_box *box;
+	const struct layout_box *block;
+	size_t index;
+
+	box = layout_box_of(tree, node);
+	if (box == NULL || box->kind != LAYOUT_LINE_BREAK)
+		return 0;
+	block = caret_block_of(box);
+	if (block == NULL || block->vertical_inline)
+		return 0;
+	for (index = 0; index < block->line_count; index++) {
+		if (block->lines[index].break_box != box)
+			continue;
+		if (after && index + 1U < block->line_count)
+			caret_line_start(tree, block, &block->lines[index + 1U], rect);
+		else
+			caret_line_end(tree, block, &block->lines[index], rect);
+		return 1;
+	}
+	return 0;
+}
+
+/* Finds the caret's rectangle before or after a replaced or atomic box: at its left or right edge, as tall as its box. */
+static int
+caret_atom_rect(
+	const struct layout_tree *tree,
+	const struct dom_node *node,
+	int after,
+	struct layout_rect *rect)
+{
+	const struct layout_box *box;
+	const struct layout_box *block;
+	const struct layout_line *line;
+	const struct layout_fragment *fragment;
+	layout_unit left;
+	layout_unit top;
+	size_t index;
+	size_t item;
+
+	box = layout_box_of(tree, node);
+	if (box == NULL)
+		return 0;
+
+	/* Among a line's content it is a fragment of the line, whose margin box the fragment is. */
+	block = NULL;
+	if (box->parent != NULL && box->parent->children_inline && !box->floating && !box->out_of_flow)
+		block = box->parent;
+	if (block != NULL && !block->vertical_inline) {
+		caret_origin(block, &left, &top);
+		for (index = 0; index < block->line_count; index++) {
+			line = &block->lines[index];
+			for (item = 0; item < line->fragment_count; item++) {
+				fragment = &line->fragments[item];
+				if (fragment->box != box || fragment->edge != 0)
+					continue;
+				rect->x = left + line->left + fragment->x + box->margin[CSS_LEFT];
+				if (after)
+					rect->x += fragment->width - box->margin[CSS_LEFT] - box->margin[CSS_RIGHT];
+				rect->y = top + line->y + line->baseline + fragment->shift - fragment->ascent + box->margin[CSS_TOP];
+				rect->width = 0;
+				rect->height = fragment->ascent + fragment->descent - box->margin[CSS_TOP] - box->margin[CSS_BOTTOM];
+				return 1;
+			}
+		}
+	}
+
+	/* Otherwise it stands as a block, and its border box is its place. */
+	rect->x = box->x;
+	if (after)
+		rect->x += box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+	rect->y = box->y;
+	rect->width = 0;
+	rect->height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+	return 1;
+}
+
+/* Finds the caret's rectangle in a block that draws nothing: at its content box's top left, as tall as its font. */
+static int
+caret_empty_rect(
+	const struct layout_tree *tree,
+	const struct dom_node *node,
+	struct layout_rect *rect)
+{
+	const struct layout_box *box;
+	layout_unit ascent;
+	layout_unit descent;
+	layout_unit above;
+	layout_unit left;
+	layout_unit top;
+
+	if (node->type != DOM_ELEMENT)
+		return 0;
+	box = layout_box_of(tree, node);
+	if (box == NULL || (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_ANONYMOUS_BLOCK))
+		return 0;
+	caret_origin(box, &left, &top);
+	layout_strut(tree, box->style, &ascent, &descent, &above);
+	rect->x = left;
+	rect->y = top + above - ascent;
+	rect->width = 0;
+	rect->height = ascent + descent;
+	return 1;
+}
+
+/*
+ * Finds the caret's rectangle at the start (after is 0) or the end of a node,
+ * in the first descendant that is drawn: a text's first or last unit, a
+ * line break, a replaced box's edge.  Returns 0 when nothing in the node is.
+ */
+static int
+caret_edge_rect(
+	const struct layout_tree *tree,
+	const struct dom_node *node,
+	int after,
+	struct layout_rect *rect,
+	int depth)
+{
+	const struct dom_node *child;
+	const struct dom_element *element;
+	const struct layout_box *box;
+
+	if (depth > LAYOUT_DEPTH_MAX)
+		return 0;
+	if (node->type == DOM_TEXT)
+		return caret_text_rect(tree, node, after ? caret_text_length(node) : 0, rect);
+	if (node->type != DOM_ELEMENT)
+		return 0;
+	element = (const struct dom_element *)node;
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_BR)
+		return caret_break_rect(tree, node, after, rect);
+
+	/* A replaced or atomic box is not entered. */
+	box = layout_box_of(tree, node);
+	if (box != NULL && caret_is_atom_box(box))
+		return caret_atom_rect(tree, node, after, rect);
+
+	/* The first (or last) child that is drawn. */
+	if (!after) {
+		for (child = node->first_child; child != NULL; child = child->next) {
+			if (caret_edge_rect(tree, child, 0, rect, depth + 1))
+				return 1;
+		}
+	} else {
+		for (child = node->last_child; child != NULL; child = child->previous) {
+			if (caret_edge_rect(tree, child, 1, rect, depth + 1))
+				return 1;
+		}
+	}
+
+	/* A block with nothing drawn in it has its own place. */
+	return caret_empty_rect(tree, node, rect);
+}
+
+/*
+ * Finds the caret's rectangle (zero wide) at a boundary point, in layout
+ * units from the document's top left.  A text node's offset is the unit's
+ * place in the text; an element's offset is between its children, which is
+ * the start of the child at the offset, else the end of the one before it,
+ * else the element's own place when it draws nothing.  What is not drawn is
+ * moved to the nearest position that is.  Returns 0 when the page has none.
+ */
+int
+layout_caret_rect(
+	const struct layout_tree *tree,
+	const struct dom_node *node,
+	size_t offset,
+	struct layout_rect *rect)
+{
+	const struct dom_node *child;
+	const struct dom_node *skip;
+	size_t index;
+	int depth;
+
+	memset(rect, 0, sizeof(*rect));
+	if (tree->root == NULL)
+		return 0;
+
+	/* A text node's offset is a place in its text; a text that is not drawn is the place between its siblings. */
+	if (node->type == DOM_TEXT) {
+		if (caret_text_rect(tree, node, offset, rect))
+			return 1;
+		if (node->parent == NULL)
+			return 0;
+		offset = caret_index(node) + (offset > 0 ? 1U : 0U);
+		node = node->parent;
+	}
+
+	/* The point between the children of the node, then between the node and its siblings, and so on up. */
+	skip = NULL;
+	for (depth = 0; node != NULL && depth < LAYOUT_DEPTH_MAX; depth++) {
+		child = node->first_child;
+		for (index = 0; child != NULL && index < offset; index++)
+			child = child->next;
+
+		/* The children from the offset on, from their start. */
+		while (child != NULL) {
+			if (child != skip && caret_edge_rect(tree, child, 0, rect, 0))
+				return 1;
+			child = child->next;
+		}
+
+		/* The children before the offset, from the one nearest, from its end. */
+		child = node->first_child;
+		for (index = 0; child != NULL && index < offset; index++)
+			child = child->next;
+		child = child != NULL ? child->previous : node->last_child;
+		while (child != NULL) {
+			if (child != skip && caret_edge_rect(tree, child, 1, rect, 0))
+				return 1;
+			child = child->previous;
+		}
+
+		/* A block that draws nothing is its own place. */
+		if (caret_empty_rect(tree, node, rect))
+			return 1;
+
+		/* Nothing near is drawn: the place between the node and its siblings. */
+		skip = node;
+		offset = caret_index(node);
+		node = node->parent;
+	}
+	return 0;
+}
+
+/* Lists the rectangles of the part [start, end) of a text node's data, one for each line (the union of that line's fragments' parts). */
+size_t
+layout_text_rects(
+	const struct layout_tree *tree,
+	const struct dom_node *node,
+	size_t start,
+	size_t end,
+	struct layout_rect *rects,
+	size_t max)
+{
+	const struct layout_box *text_box;
+	const struct layout_box *block;
+	const struct layout_line *line;
+	const struct layout_fragment *fragment;
+	struct layout_rect piece;
+	struct layout_rect line_rect;
+	layout_unit from;
+	layout_unit to;
+	layout_unit right;
+	layout_unit bottom;
+	size_t count;
+	size_t index;
+	size_t item;
+	int found;
+
+	count = 0;
+	if (tree->root == NULL || node->type != DOM_TEXT || start >= end)
+		return 0;
+	text_box = layout_box_of(tree, node);
+	if (text_box == NULL || text_box->kind != LAYOUT_TEXT)
+		return 0;
+	block = caret_block_of(text_box);
+	if (block == NULL || block->vertical_inline)
+		return 0;
+
+	for (index = 0; index < block->line_count && count < max; index++) {
+		line = &block->lines[index];
+		found = 0;
+		memset(&line_rect, 0, sizeof(line_rect));
+		for (item = 0; item < line->fragment_count; item++) {
+			fragment = &line->fragments[item];
+			if (!caret_is_text(fragment) || fragment->box->node != node)
+				continue;
+			if (start >= fragment->source + fragment->source_length || end <= fragment->source)
+				continue;
+
+			/* The part of the fragment: all of it, or from and to the units of the range inside it. */
+			from = 0;
+			to = fragment->width;
+			if (fragment->length == fragment->source_length) {
+				if (start > fragment->source)
+					from = caret_advance(tree, fragment, start - fragment->source);
+				if (end < fragment->source + fragment->source_length)
+					to = caret_advance(tree, fragment, end - fragment->source);
+			}
+			caret_fragment_rect(block, line, fragment, from, &piece);
+			piece.width = to - from;
+
+			/* The union with the line's other parts. */
+			if (!found) {
+				line_rect = piece;
+				found = 1;
+				continue;
+			}
+			right = line_rect.x + line_rect.width;
+			bottom = line_rect.y + line_rect.height;
+			if (piece.x + piece.width > right)
+				right = piece.x + piece.width;
+			if (piece.y + piece.height > bottom)
+				bottom = piece.y + piece.height;
+			if (piece.x < line_rect.x)
+				line_rect.x = piece.x;
+			if (piece.y < line_rect.y)
+				line_rect.y = piece.y;
+			line_rect.width = right - line_rect.x;
+			line_rect.height = bottom - line_rect.y;
+		}
+		if (found) {
+			rects[count] = line_rect;
+			count++;
+		}
+	}
+	return count;
+}
+
+/* Finds the line of a block whose band is nearest a y (the one holding it, when one does). */
+static void
+caret_nearest(
+	const struct layout_box *block,
+	const struct layout_line **line_out,
+	layout_unit y)
+{
+	const struct layout_line *line;
+	const struct layout_line *best;
+	layout_unit top;
+	layout_unit left;
+	layout_unit distance;
+	layout_unit best_distance;
+	size_t index;
+
+	caret_origin(block, &left, &top);
+	best = NULL;
+	best_distance = 0;
+	for (index = 0; index < block->line_count; index++) {
+		line = &block->lines[index];
+		if (y < top + line->y)
+			distance = top + line->y - y;
+		else if (y >= top + line->y + line->height)
+			distance = y - (top + line->y + line->height) + 1;
+		else
+			distance = 0;
+		if (best == NULL || distance < best_distance) {
+			best = line;
+			best_distance = distance;
+		}
+	}
+	*line_out = best;
+}
+
+/* Walks the boxes for the line nearest a point, in the blocks inside the root: the one by the vertical distance, then the horizontal. */
+static void
+caret_scan(
+	const struct layout_box *box,
+	const struct dom_node *root,
+	layout_unit x,
+	layout_unit y,
+	struct caret_best *best,
+	int depth)
+{
+	const struct layout_box *child;
+	const struct layout_line *line;
+	layout_unit left;
+	layout_unit top;
+	layout_unit vertical;
+	layout_unit horizontal;
+	size_t index;
+
+	if (depth > LAYOUT_DEPTH_MAX)
+		return;
+	if (box->children_inline && !box->vertical_inline && box->line_count != 0 && caret_inside(root, box)) {
+		caret_origin(box, &left, &top);
+		if (x < left)
+			horizontal = left - x;
+		else if (x >= left + box->width)
+			horizontal = x - (left + box->width) + 1;
+		else
+			horizontal = 0;
+		for (index = 0; index < box->line_count; index++) {
+			line = &box->lines[index];
+			if (y < top + line->y)
+				vertical = top + line->y - y;
+			else if (y >= top + line->y + line->height)
+				vertical = y - (top + line->y + line->height) + 1;
+			else
+				vertical = 0;
+			if (!best->found || vertical < best->vertical || (vertical == best->vertical && horizontal < best->horizontal)) {
+				best->block = box;
+				best->line = line;
+				best->vertical = vertical;
+				best->horizontal = horizontal;
+				best->found = 1;
+			}
+		}
+	}
+	for (child = box->first_child; child != NULL; child = child->next)
+		caret_scan(child, root, x, y, best, depth + 1);
+}
+
+/* Finds the boundary point in a text fragment nearest an x (from the line's start): the unit boundary whose place is closest. */
+static int
+caret_pick_text(
+	const struct layout_tree *tree,
+	const struct layout_fragment *fragment,
+	layout_unit x,
+	struct dom_node **node,
+	size_t *offset)
+{
+	struct text_glyph glyph;
+	uint32_t code_point;
+	layout_unit pen;
+	layout_unit advance;
+	size_t position;
+	size_t used;
+
+	*node = fragment->box->node;
+
+	/* Before the fragment's text, or past it. */
+	if (x <= fragment->x) {
+		*offset = fragment->source;
+		return 1;
+	}
+	if (x >= fragment->x + fragment->width) {
+		*offset = fragment->source + fragment->source_length;
+		return 1;
+	}
+
+	/* The boundary before the first unit whose middle the point has not passed. */
+	pen = 0;
+	position = 0;
+	while (position < fragment->length) {
+		used = wb_utf16_decode(fragment->text + position, fragment->length - position, &code_point);
+		advance = 0;
+		if (code_point == 0x09U) {
+			if (text_glyph(tree->text, &fragment->font, 0x20U, 0, &glyph) == 0)
+				advance = (layout_unit)glyph.advance_units * 8;
+		} else if (text_glyph(tree->text, &fragment->font, code_point, 0, &glyph) == 0) {
+			advance = (layout_unit)glyph.advance_units;
+		}
+		if (x - fragment->x < pen + advance / 2)
+			break;
+		pen += advance;
+		position += used;
+	}
+
+	/* Maps the unit in the fragment's text to the node's data: where the text was collapsed, to the start or end of the run. */
+	if (fragment->length == fragment->source_length)
+		*offset = fragment->source + position;
+	else if (position * 2U < fragment->length)
+		*offset = fragment->source;
+	else
+		*offset = fragment->source + fragment->source_length;
+	return 1;
+}
+
+/* Finds the boundary point on a line nearest an x (from the line's content box's left). */
+static int
+caret_pick(
+	const struct layout_tree *tree,
+	const struct layout_box *block,
+	const struct layout_line *line,
+	layout_unit x,
+	struct dom_node **node,
+	size_t *offset)
+{
+	const struct layout_fragment *fragment;
+	const struct layout_fragment *last;
+	const struct layout_box *owner;
+	struct dom_node *atom;
+	size_t item;
+
+	/* The first drawn fragment whose right edge the point has not passed, else the last one. */
+	last = NULL;
+	for (item = 0; item < line->fragment_count; item++) {
+		fragment = &line->fragments[item];
+		if (!caret_is_text(fragment) && !caret_is_atom(fragment))
+			continue;
+		last = fragment;
+		if (x < fragment->x + fragment->width)
+			break;
+	}
+
+	/* A line of nothing drawn: the line break that ends it, else the start of the block. */
+	if (last == NULL) {
+		if (line->break_box != NULL && line->break_box->kind == LAYOUT_LINE_BREAK && line->break_box->node != NULL && line->break_box->node->parent != NULL) {
+			*node = line->break_box->node->parent;
+			*offset = caret_index(line->break_box->node);
+			return 1;
+		}
+		if (line->break_box != NULL && line->break_box->kind == LAYOUT_TEXT && line->break_box->node != NULL && line->break_box->node->type == DOM_TEXT) {
+			*node = line->break_box->node;
+			*offset = line->break_source;
+			return 1;
+		}
+		owner = caret_block_node(block);
+		if (owner == NULL)
+			return 0;
+		*node = owner->node;
+		*offset = 0;
+		return 1;
+	}
+
+	/* An atomic piece: before it, or after it when the point is on its right half. */
+	if (caret_is_atom(last)) {
+		atom = last->box->node;
+		if (atom->parent == NULL)
+			return 0;
+		*node = atom->parent;
+		*offset = caret_index(atom);
+		if (x >= last->x + last->width / 2)
+			(*offset)++;
+		return 1;
+	}
+	return caret_pick_text(tree, last, x, node, offset);
+}
+
+/*
+ * Finds the boundary point nearest a point (document coordinates in layout
+ * units), the one a click there puts a caret at: the line of the text under
+ * the point, else the nearest line by its height and then its distance
+ * across; the fragment on it; the boundary of the units in it.  Only the
+ * boxes inside the root node are looked at (all, when it is NULL).  A line
+ * of nothing but a <br> is the point before the <br>, and a block of no lines
+ * is its start.  Returns 0 when the page has no line there.
+ */
+int
+layout_position_at(
+	const struct layout_tree *tree,
+	const struct dom_node *root,
+	layout_unit x,
+	layout_unit y,
+	struct dom_node **node,
+	size_t *offset)
+{
+	struct caret_best best;
+	const struct layout_box *box;
+	const struct layout_box *block;
+	const struct layout_line *line;
+	struct dom_node *hit;
+	layout_unit left;
+	layout_unit top;
+
+	if (tree->root == NULL)
+		return 0;
+
+	/* The box the point is on decides the block: a text or a replaced box among a line's content, or a block of lines. */
+	block = NULL;
+	hit = layout_hit_node(tree, x, y);
+	box = NULL;
+	if (hit != NULL && (root == NULL || dom_is_inclusive_ancestor(root, hit)))
+		box = layout_box_of(tree, hit);
+	if (box != NULL) {
+		if (box->kind == LAYOUT_TEXT || box->kind == LAYOUT_REPLACED || box->kind == LAYOUT_INLINE || box->kind == LAYOUT_LINE_BREAK) {
+			block = caret_block_of(box);
+		} else if (box->replaced && box->kind == LAYOUT_BLOCK && hit->type == DOM_ELEMENT && hit->parent != NULL) {
+			/* A replaced box that stands as a block: before it, or after it when the point is on its right half. */
+			*node = hit->parent;
+			*offset = caret_index(hit);
+			if (x >= box->x + (box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT]) / 2)
+				(*offset)++;
+			return 1;
+		} else if ((box->kind == LAYOUT_BLOCK || box->kind == LAYOUT_ANONYMOUS_BLOCK) && box->line_count == 0 &&
+		    (box->children_inline || box->first_child == NULL) && hit->type == DOM_ELEMENT) {
+			/* A block that draws nothing: its start. */
+			*node = hit;
+			*offset = 0;
+			return 1;
+		} else if (box->children_inline) {
+			block = box;
+		}
+	}
+	if (block != NULL && (block->line_count == 0 || block->vertical_inline || !caret_inside(root, block)))
+		block = NULL;
+
+	/* A point on no line of its own: the nearest line of the boxes inside the root. */
+	line = NULL;
+	if (block == NULL) {
+		memset(&best, 0, sizeof(best));
+		caret_scan(tree->root, root, x, y, &best, 0);
+		if (!best.found)
+			return 0;
+		block = best.block;
+		line = best.line;
+	} else {
+		caret_nearest(block, &line, y);
+	}
+	if (line == NULL)
+		return 0;
+
+	/* The place across the line, from the content box's left edge less the line's own left. */
+	caret_origin(block, &left, &top);
+	return caret_pick(tree, block, line, x - left - line->left, node, offset);
+}

@@ -227,6 +227,101 @@ page_node_rects(
 	return 1;
 }
 
+/* Finds the caret's rectangle at a boundary point for bind_host.caret_rect. */
+int
+page_caret_rect(
+	void *context,
+	struct dom_node *node,
+	uint32_t offset,
+	struct bind_rect *rect)
+{
+	struct page *page;
+	struct layout_rect caret;
+
+	page = context;
+	if (node->document != page->document || !geometry_layout(page))
+		return 0;
+	if (!layout_caret_rect(&page->layout, node, offset, &caret))
+		return 0;
+	rect->x = layout_to_px(caret.x);
+	rect->y = layout_to_px(caret.y);
+	rect->width = 0;
+	rect->height = layout_to_px(caret.height);
+	return 1;
+}
+
+/* Finds the boundary point nearest a point of the viewport for bind_host.position_at. */
+int
+page_position_at(
+	void *context,
+	struct dom_node *root,
+	double x,
+	double y,
+	struct dom_node **node,
+	uint32_t *offset)
+{
+	struct page *page;
+	size_t found;
+
+	/* Only the primary document has a layout to look into. */
+	page = context;
+	if (root != NULL && root->document != page->document)
+		return 0;
+	if (!geometry_layout(page))
+		return 0;
+
+	/* Layout uses document coordinates. */
+	x += page->scroll_x;
+	y += page->scroll_y;
+	found = 0;
+	if (!layout_position_at(&page->layout, root, layout_from_px((float)x), layout_from_px((float)y), node, &found))
+		return 0;
+	if (found > 4294967295U)
+		return 0;
+	*offset = (uint32_t)found;
+	return 1;
+}
+
+/* Lists the rectangles of a part of a text node for bind_host.text_rects. */
+int
+page_text_rects(
+	void *context,
+	struct dom_node *node,
+	uint32_t start,
+	uint32_t end,
+	struct bind_rect *rects,
+	size_t max,
+	size_t *count)
+{
+	struct page *page;
+	struct layout_rect lines[64];
+	size_t found;
+	size_t index;
+
+	/* Only the primary document's text is laid out here. */
+	page = context;
+	*count = 0;
+	if (node->document != page->document || !geometry_layout(page))
+		return 0;
+	if (max > sizeof(lines) / sizeof(lines[0]))
+		max = sizeof(lines) / sizeof(lines[0]);
+	found = layout_text_rects(&page->layout, node, start, end, lines, max);
+	if (found == 0)
+		return 0;
+
+	/* The rectangles in pixels. */
+	for (index = 0; index < found; index++) {
+		rects[index].x = layout_to_px(lines[index].x);
+		rects[index].y = layout_to_px(lines[index].y);
+		rects[index].width = layout_to_px(lines[index].width);
+		rects[index].height = layout_to_px(lines[index].height);
+	}
+	*count = found;
+
+	/* Succeeded: one rectangle for each line. */
+	return 1;
+}
+
 /*
  * Copies a primary Grid's final used tracks into caller-owned native storage.
  * No borrowed arena pointer escapes the query or a later layout generation.

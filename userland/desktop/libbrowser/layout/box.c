@@ -562,7 +562,7 @@ layout_clips(
  */
 void
 layout_font_of(
-	struct layout_tree *tree,
+	const struct layout_tree *tree,
 	const struct css_style *style,
 	struct text_font *font)
 {
@@ -1218,6 +1218,7 @@ box_first_letter_in(
 			return ENOMEM;
 		letter->text = child->text;
 		letter->text_length = end;
+		letter->text_source = child->text_source;
 		letter->parent = parent;
 		letter->next = child;
 		if (parent->first_child == child) {
@@ -1230,6 +1231,7 @@ box_first_letter_in(
 		}
 		child->text += end;
 		child->text_length -= end;
+		child->text_source += end;
 		*done = 1;
 		return 0;
 	}

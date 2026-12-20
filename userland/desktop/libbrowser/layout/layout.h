@@ -98,6 +98,9 @@ struct layout_fragment {
 	layout_unit shift;
 	/* A fragment of no text that stands for an inline box's left or right margin, border and padding (1 left, 2 right). */
 	int edge;
+	/* Where the fragment's text starts in its text node's data, and how many units of the data it stands for (a collapsed space: its whole run). */
+	size_t source;
+	size_t source_length;
 };
 
 /*
@@ -129,6 +132,9 @@ struct layout_line {
 	size_t fragment_count;
 	struct layout_decoration *decorations;
 	size_t decoration_count;
+	/* The box whose forced break ended the line (a <br>, or a text box's preserved line feed at break_source), or NULL. */
+	const struct layout_box *break_box;
+	size_t break_source;
 };
 
 /*
@@ -300,6 +306,8 @@ struct layout_box {
 	/* The text of a text box, whitespace kept as it came (the lines collapse it). */
 	const uint16_t *text;
 	size_t text_length;
+	/* Where text starts in the text node's data (past a ::first-letter's part). */
+	size_t text_source;
 
 	/* The list marker of a list item ("•" or "1."), empty when none. */
 	uint16_t marker[8];
@@ -844,13 +852,17 @@ int layout_logical_wanted(const struct layout_tree *tree, const struct layout_bo
 int layout_logical(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
 int layout_table(struct layout_tree *tree, struct layout_box *box);
 layout_unit layout_flex_content_width(const struct layout_box *box);
-void layout_font_of(struct layout_tree *tree, const struct css_style *style, struct text_font *font);
+void layout_font_of(const struct layout_tree *tree, const struct css_style *style, struct text_font *font);
 int layout_dump(const struct layout_tree *tree, struct wb_buffer *out);
 const struct layout_box *layout_hit(const struct layout_tree *tree, layout_unit x, layout_unit y);
 struct dom_node *layout_hit_node(const struct layout_tree *tree, layout_unit x, layout_unit y);
 int layout_node_bounds(const struct layout_tree *tree, const struct dom_node *node, struct layout_rect *rect);
 size_t layout_node_line_rects(const struct layout_tree *tree, const struct dom_node *node, struct layout_rect *rects, size_t max);
 const struct layout_box *layout_box_of(const struct layout_tree *tree, const struct dom_node *node);
+void layout_strut(const struct layout_tree *tree, const struct css_style *style, layout_unit *ascent, layout_unit *descent, layout_unit *above);
+int layout_caret_rect(const struct layout_tree *tree, const struct dom_node *node, size_t offset, struct layout_rect *rect);
+int layout_position_at(const struct layout_tree *tree, const struct dom_node *root, layout_unit x, layout_unit y, struct dom_node **node, size_t *offset);
+size_t layout_text_rects(const struct layout_tree *tree, const struct dom_node *node, size_t start, size_t end, struct layout_rect *rects, size_t max);
 layout_unit layout_from_px(float px);
 float layout_to_px(layout_unit value);
 

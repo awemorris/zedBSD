@@ -267,6 +267,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/layout/dump.c \
 	$(LIBBROWSER_DIR)/layout/hit.c \
 	$(LIBBROWSER_DIR)/layout/bounds.c \
+	$(LIBBROWSER_DIR)/layout/caret.c \
 	$(LIBBROWSER_DIR)/vector/vec-base.c \
 	$(LIBBROWSER_DIR)/vector/vec-path.c \
 	$(LIBBROWSER_DIR)/vector/vec-flatten.c \

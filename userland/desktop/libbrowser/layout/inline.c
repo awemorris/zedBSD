@@ -56,6 +56,8 @@ struct inline_piece {
 	int uses_fallback;
 	int edge;
 	struct text_font font;
+	size_t source;
+	size_t source_length;
 };
 
 /*
@@ -140,6 +142,8 @@ static void inline_replaced_extent(const struct layout_box *box, layout_unit *ab
 static layout_unit inline_margin_height(const struct layout_box *box);
 static void inline_flush_word(struct inline_cutter *cutter);
 static void inline_add_piece(struct inline_cutter *cutter, const uint16_t *text, size_t length, layout_unit width, int space, int forced_break);
+static void inline_piece_source(struct inline_cutter *cutter, size_t source, size_t length);
+static void inline_piece_extend(struct inline_cutter *cutter, const struct layout_box *box, size_t source, size_t length);
 static layout_unit inline_advance(struct inline_cutter *cutter, uint32_t code_point);
 static int inline_build_lines(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t count);
 static int inline_finish_line(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t start, size_t end, const struct inline_bidi_context *bidi, layout_unit *cursor, struct wb_vector *lines, int first_line, layout_unit line_left, layout_unit line_width);
@@ -148,7 +152,7 @@ static void inline_room(struct layout_tree *tree, struct layout_box *box, layout
 static int inline_line_settled(struct layout_tree *tree, const struct layout_box *box, const struct wb_vector *lines, layout_unit before, layout_unit line_left, layout_unit line_width);
 static int inline_wraps(const struct layout_box *box);
 static void inline_line_height(struct layout_tree *tree, const struct css_style *style, layout_unit *above, layout_unit *below);
-static void inline_font_extent(struct layout_tree *tree, const struct text_font *font, const struct css_style *style, layout_unit *above, layout_unit *below);
+static void inline_font_extent(const struct layout_tree *tree, const struct text_font *font, const struct css_style *style, layout_unit *above, layout_unit *below);
 static void inline_piece_extent(struct layout_tree *tree, const struct inline_piece *piece, layout_unit *above, layout_unit *below);
 static int inline_vertical_absolute_grid(const struct layout_box *box);
 static int inline_vertical_simple(const struct layout_box *box, int depth, int mode, int direction);
@@ -662,6 +666,7 @@ inline_cut_text(
 		if (code_point == 0x0aU && (preserve || box->style->white_space == CSS_WHITE_SPACE_PRE_LINE)) {
 			inline_flush_word(cutter);
 			inline_add_piece(cutter, NULL, 0, 0, 0, 1);
+			inline_piece_source(cutter, box->text_source + offset, used);
 			cutter->after_space = 1;
 			cutter->previous = 0;
 			offset += used;
@@ -671,8 +676,12 @@ inline_cut_text(
 		/* Collapsible whitespace becomes one space, and none after another. */
 		if (space && !preserve) {
 			inline_flush_word(cutter);
-			if (!cutter->after_space)
+			if (!cutter->after_space) {
 				inline_add_piece(cutter, inline_space, 1, inline_advance(cutter, 0x20U), 1, 0);
+				inline_piece_source(cutter, box->text_source + offset, used);
+			} else {
+				inline_piece_extend(cutter, box, box->text_source + offset, used);
+			}
 			cutter->after_space = 1;
 			cutter->previous = 0x20U;
 			offset += used;
@@ -964,8 +973,10 @@ inline_flush_word(
 	if (cutter->word == NULL)
 		return;
 
-	/* Adds the word. */
+	/* Adds the word, which starts where it is in its box's text. */
 	inline_add_piece(cutter, cutter->word, cutter->word_length, cutter->word_width, 0, 0);
+	if (cutter->error == 0)
+		inline_piece_source(cutter, cutter->box->text_source + (size_t)(cutter->word - cutter->box->text), cutter->word_length);
 	cutter->word = NULL;
 	cutter->word_length = 0;
 	cutter->word_width = 0;
@@ -1003,6 +1014,40 @@ inline_add_piece(
 	error = wb_vector_push(&cutter->pieces, &piece);
 	if (error != 0)
 		cutter->error = error;
+}
+
+/* Records where the last piece's text is in its text node's data. */
+static void
+inline_piece_source(
+	struct inline_cutter *cutter,
+	size_t source,
+	size_t length)
+{
+	struct inline_piece *piece;
+
+	if (cutter->error != 0 || cutter->pieces.count == 0)
+		return;
+	piece = wb_vector_at(&cutter->pieces, cutter->pieces.count - 1U);
+	piece->source = source;
+	piece->source_length = length;
+}
+
+/* Lets the last piece, a collapsed space of the same box, stand for one more character of whitespace. */
+static void
+inline_piece_extend(
+	struct inline_cutter *cutter,
+	const struct layout_box *box,
+	size_t source,
+	size_t length)
+{
+	struct inline_piece *piece;
+
+	if (cutter->error != 0 || cutter->pieces.count == 0)
+		return;
+	piece = wb_vector_at(&cutter->pieces, cutter->pieces.count - 1U);
+	if (!piece->space || piece->box != box || piece->source + piece->source_length != source)
+		return;
+	piece->source_length += length;
 }
 
 /* Measures a code point's advance in the current font, in layout units. */
@@ -1201,6 +1246,8 @@ inline_build_lines(
 				wb_vector_release(&lines);
 				return error;
 			}
+			((struct layout_line *)lines.items)[lines.count - 1U].break_box = pieces[index].box;
+			((struct layout_line *)lines.items)[lines.count - 1U].break_source = pieces[index].source;
 
 			/* A line whose own height narrows the room beside shaped floats is made again in the room its height has. */
 			if (retries < 3 && !inline_line_settled(tree, box, &lines, before, line_left, line_width)) {
@@ -1397,6 +1444,8 @@ inline_finish_line(
 			fragment->color = box->first_line_style->paint_color;
 		fragment->underline = pieces[index].box->style->underline && pieces[index].edge == 0;
 		fragment->edge = pieces[index].edge;
+		fragment->source = pieces[index].source;
+		fragment->source_length = pieces[index].source_length;
 		fragment->x = x;
 		fragment->width = pieces[index].width;
 
@@ -2203,6 +2252,35 @@ inline_line_height(
 }
 
 /*
+ * Measures a style's strut for the caret: the font's ascent and descent, and how far the style's line reaches
+ * above the baseline (the caret's top is that far above the baseline less the ascent).
+ */
+void
+layout_strut(
+	const struct layout_tree *tree,
+	const struct css_style *style,
+	layout_unit *ascent,
+	layout_unit *descent,
+	layout_unit *above)
+{
+	struct text_metrics metrics;
+	struct text_font font;
+	layout_unit below;
+
+	/* The style's own font and line height. */
+	layout_font_of(tree, style, &font);
+	inline_font_extent(tree, &font, style, above, &below);
+
+	/* The glyphs' own extent, as the fragments carry it. */
+	*ascent = 0;
+	*descent = 0;
+	if (style->font_size == 0.0f || text_font_metrics(tree->text, &font, &metrics) != 0)
+		return;
+	*ascent = (layout_unit)metrics.ascent * LAYOUT_UNIT;
+	*descent = (layout_unit)metrics.descent * LAYOUT_UNIT;
+}
+
+/*
  * Measures how far a piece's line reaches above and below the baseline.
  *
  * With line-height: normal, a word drawn partly in the fallback face also
@@ -2244,7 +2322,7 @@ inline_piece_extent(
 /* Measures how far a font's line reaches above and below the baseline under a style's line-height. */
 static void
 inline_font_extent(
-	struct layout_tree *tree,
+	const struct layout_tree *tree,
 	const struct text_font *font,
 	const struct css_style *style,
 	layout_unit *above,

@@ -449,6 +449,9 @@ page_start_scripts(
 	host.frame_view_transition = page_frame_view_transition;
 	host.frame_view_transition_duration = page_frame_view_transition_duration;
 	host.node_rects = page_node_rects;
+	host.caret_rect = page_caret_rect;
+	host.position_at = page_position_at;
+	host.text_rects = page_text_rects;
 	host.grid_tracks = page_grid_tracks;
 	host.document_size = page_document_size;
 	host.scroll = page_scroll;
