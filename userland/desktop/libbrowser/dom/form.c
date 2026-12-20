@@ -9,10 +9,15 @@
 
 #include "dom/dom.h"
 
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+
 static int form_html(const struct dom_element *element, int tag);
 static struct dom_node *form_root(struct dom_node *node);
 static struct dom_node *form_next(struct dom_node *node, struct dom_node *root);
 static int form_image(const struct dom_element *element);
+static void form_past_remove(struct dom_past_names *names, size_t index);
 
 /*
  * Classifies built-in listed controls by actual namespace and exact local name.
@@ -168,6 +173,122 @@ dom_form_owner(
 
 	/* Exhausted: no actual form ancestor currently owns this associated built-in. */
 	return NULL;
+}
+
+/*
+ * Maps a name to the one element it found in a form's past names map,
+ * replacing an entry with the same name (the new entry is the youngest).
+ */
+int
+dom_form_past_name_set(
+	struct dom_element *form,
+	struct vm_string *name,
+	struct dom_element *element)
+{
+	struct dom_past_names *names;
+	struct dom_past_name *grown;
+	size_t capacity;
+	size_t index;
+	int same;
+
+	/* The map is made the first time a name is remembered. */
+	names = form->past_names;
+	if (names == NULL) {
+		names = calloc(1U, sizeof(*names));
+		if (names == NULL)
+			return ENOMEM;
+		form->past_names = names;
+	}
+
+	/* An entry with the same name is replaced; the same mapping stays where it is. */
+	for (index = 0; index < names->count; index++) {
+		same = vm_string_equal(names->entries[index].name, name);
+		if (!same)
+			continue;
+		if (names->entries[index].element == element && index + 1U == names->count)
+			return 0;
+		form_past_remove(names, index);
+		break;
+	}
+
+	/* Room for one more entry. */
+	if (names->count == names->capacity) {
+		capacity = names->capacity == 0 ? 4U : names->capacity * 2U;
+		grown = realloc(names->entries, capacity * sizeof(*grown));
+		if (grown == NULL)
+			return ENOMEM;
+		names->entries = grown;
+		names->capacity = capacity;
+	}
+
+	/* Succeeded: the entry is the youngest. */
+	names->entries[names->count].name = name;
+	names->entries[names->count].element = element;
+	names->count++;
+	return 0;
+}
+
+/*
+ * Finds the element a name maps to in a form's past names map, NULL for
+ * none; entries of an element the form no longer owns are dropped first.
+ */
+struct dom_element *
+dom_form_past_name_get(
+	struct dom_element *form,
+	const struct vm_string *name)
+{
+	size_t index;
+	int same;
+
+	/* An element that changed its form owner leaves the map. */
+	dom_form_past_names_prune(form);
+	if (form->past_names == NULL)
+		return NULL;
+	for (index = 0; index < form->past_names->count; index++) {
+		same = vm_string_equal(form->past_names->entries[index].name, name);
+		if (same)
+			return form->past_names->entries[index].element;
+	}
+
+	/* No entry has the name. */
+	return NULL;
+}
+
+/*
+ * Drops the entries of elements whose form owner is no longer the form.
+ */
+void
+dom_form_past_names_prune(
+	struct dom_element *form)
+{
+	struct dom_past_names *names;
+	size_t index;
+
+	/* A form that remembered no name has nothing to drop. */
+	names = form->past_names;
+	if (names == NULL)
+		return;
+
+	/* Each entry in turn; a removed entry's successor takes its index. */
+	index = 0;
+	while (index < names->count) {
+		if (dom_form_owner(names->entries[index].element) != form) {
+			form_past_remove(names, index);
+			continue;
+		}
+		index++;
+	}
+}
+
+/* Removes one entry, keeping the order of the others. */
+static void
+form_past_remove(
+	struct dom_past_names *names,
+	size_t index)
+{
+	/* The younger entries move down by one. */
+	memmove(&names->entries[index], &names->entries[index + 1U], (names->count - index - 1U) * sizeof(*names->entries));
+	names->count--;
 }
 
 /* The internal tag enum is folded, so an XML uppercase local name needs an extra check. */

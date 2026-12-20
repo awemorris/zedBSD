@@ -150,6 +150,7 @@ static const struct array_entry array_methods[] = {
 
 static int array_flatten(struct vm_realm *realm, vm_value target, vm_value source, uint32_t source_length, double depth, vm_value mapper, vm_value this_arg);
 static int array_is_concat_spreadable(struct vm_realm *realm, vm_value value, int *spreadable);
+static int array_install_unscopables(struct vm_realm *realm);
 
 /*
  * Installs Array.
@@ -181,7 +182,49 @@ js_builtin_install_array(
 			return error;
 	}
 
+	/* The names a with statement over an array does not bind. */
+	error = array_install_unscopables(realm);
+	if (error != 0)
+		return error;
+
 	/* Succeeded: Array is installed. */
+	return 0;
+}
+
+/*
+ * Installs Array.prototype[Symbol.unscopables]: an object without a
+ * prototype whose properties name the methods newer than the code that
+ * used with over arrays, each true.
+ */
+static int
+array_install_unscopables(
+	struct vm_realm *realm)
+{
+	static const char *const names[] = {
+		"at", "copyWithin", "entries", "fill", "find", "findIndex", "findLast", "findLastIndex",
+		"flat", "flatMap", "includes", "keys", "toReversed", "toSorted", "toSpliced", "values", NULL
+	};
+	struct vm_object *unscopables;
+	size_t index;
+	int error;
+
+	/* The object, reachable from the prototype before its properties are made. */
+	unscopables = vm_object_create(realm->heap, NULL);
+	if (unscopables == NULL)
+		return ENOMEM;
+	error = js_builtin_symbol_value(realm, realm->array_prototype, VM_SYMBOL_UNSCOPABLES, vm_value_cell(unscopables),
+	    VM_PROPERTY_CONFIGURABLE);
+	if (error != 0)
+		return error;
+
+	/* Each name, true. */
+	for (index = 0; names[index] != NULL; index++) {
+		error = js_builtin_value(realm, unscopables, names[index], VM_VALUE_TRUE, VM_PROPERTY_DEFAULT);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the object is installed. */
 	return 0;
 }
 
