@@ -151,15 +151,22 @@ static const char typed_prelude[] =
 	"  function make(self, n) { return new self.constructor(n); }\n"
 	"  def(P, 'map', { map(f, thisArg) {\n"
 	"    A(this);\n"
-	"    var n = this.length, r = make(this, n), i;\n"
-	"    for (i = 0; i < n; i++) r[i] = f.call(thisArg, this[i], i, this);\n"
+	"    var n = apply(lengthOf, this, []), r, i;\n"
+	"    callable(f);\n"
+	"    r = make(this, n);\n"
+	"    if (thisArg === undefined) for (i = 0; i < n; i++) r[i] = f(this[i], i, this);\n"
+	"    else for (i = 0; i < n; i++) r[i] = apply(f, thisArg, [this[i], i, this]);\n"
 	"    return r;\n"
 	"  } }.map);\n"
 	"  def(P, 'filter', { filter(f, thisArg) {\n"
 	"    A(this);\n"
-	"    var n = this.length, kept = [], i, v;\n"
-	"    for (i = 0; i < n; i++) { v = this[i]; if (f.call(thisArg, v, i, this)) kept.push(v); }\n"
-	"    var r = make(this, kept.length);\n"
+	"    var n = apply(lengthOf, this, []), kept = [], i, v, r;\n"
+	"    callable(f);\n"
+	"    for (i = 0; i < n; i++) {\n"
+	"      v = this[i];\n"
+	"      if (thisArg === undefined ? f(v, i, this) : apply(f, thisArg, [v, i, this])) kept[kept.length] = v;\n"
+	"    }\n"
+	"    r = make(this, kept.length);\n"
 	"    for (i = 0; i < kept.length; i++) r[i] = kept[i];\n"
 	"    return r;\n"
 	"  } }.filter);\n"
@@ -454,20 +461,15 @@ js_typed_detach(
 	buffer->detached = 1;
 }
 
-/* Tells whether a typed array or DataView has a detached buffer. */
+/* Tells whether a typed array has a detached buffer. */
 int
 js_typed_view_detached(
 	vm_value value)
 {
-	struct vm_object *object;
 	struct typed_view *view;
 
+	/* A DataView is not asked: an iterator over a detached one ends at once. */
 	view = typed_view_of(value);
-	if (view == NULL && vm_value_is_object(value)) {
-		object = (struct vm_object *)vm_value_as_cell(value);
-		if (object->kind == VM_KIND_DATA_VIEW)
-			view = (struct typed_view *)vm_value_as_cell(object->internal);
-	}
 	return view != NULL && view->buffer->detached;
 }
 
