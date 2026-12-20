@@ -1169,13 +1169,24 @@ error.
 .PP
 In a
 .B #if
-line a constant with no prefix, with the prefix
-.B L
-and (from C23) with the prefix
-.B u8
-has the value it has in the program, so
+line a character constant of any prefix has the value it has in the
+program, with the same diagnostics, so
 .B #if \(aq\e377\(aq < 0
 is true only on x86_64.
+Its type is taken as the 64-bit integer type of the signedness of the type of
+the constant: signed with no prefix, the signedness of
+.B wchar_t
+with the prefix
+.B L
+(signed on x86_64 and riscv64, unsigned on arm64), and unsigned with the
+prefixes
+.BR u ,
+.B U
+and
+.BR u8 ,
+so
+.B #if u\(aqa\(aq > \-1
+is false.
 .SS Integers
 Integers are two's complement.
 Converting a value to a signed type that cannot hold it keeps the low-order

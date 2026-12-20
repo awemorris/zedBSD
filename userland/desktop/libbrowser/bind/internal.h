@@ -260,6 +260,15 @@ struct html_parser;
 struct bind_request_pending;
 struct bind_webauthn_pending;
 
+/* A scroll event a rendering update fires: its target (a document node or an element) and its kind. */
+#define BIND_SCROLL_EVENT	0
+#define BIND_SCROLL_END		1
+#define BIND_SCROLL_SETTLING	2
+struct bind_scroll_pending {
+	struct dom_node *target;
+	int kind;
+};
+
 /*
  * The window of a page: the realm whose global object it is, the
  * document, the host, the prototypes of the interfaces, the window's own
@@ -316,6 +325,14 @@ struct bind_window {
 	/* The IntersectionObservers and ResizeObservers that wait to report (cells of this window's observers, traced), and the ones being served. */
 	struct wb_vector layout_pending;
 	struct wb_vector layout_serving;
+	/*
+	 * The scroll events the next rendering update fires (struct bind_scroll_pending, in the order
+	 * they came, each pair of a target and a type once; the targets traced), when the user's scrolls
+	 * settle (their scrollend), and whether a listener or handler of scroll or scrollend was added.
+	 */
+	struct wb_vector scroll_pending;
+	double scroll_settle_due;
+	int scroll_watched;
 	/* The count that gives each new layout observer its creation order. */
 	uint64_t layout_sequence;
 	/* A rendering update is asked for (an animation timer without a callback is queued for it), and one is running. */
@@ -348,6 +365,8 @@ struct bind_window {
 	int unloading;
 	/* Set while the window's document is hidden (visibilityState "hidden"): from its page's pagehide until it is shown again. */
 	int hidden;
+	/* Set while a frame's document's page is showing: from its pageshow, or its completion in place, to its pagehide. */
+	int showing;
 	struct dom_node *current_script;
 	struct vm_object *location;
 	double time_origin;
@@ -913,6 +932,12 @@ void bind_requests_cancel(struct bind_window *window);
 int bind_follow_hyperlink(struct bind_window *window, struct dom_element *element, int user);
 int bind_viewport_steps_pending(const struct bind_window *window);
 int bind_viewport_steps(struct bind_window *window);
+/* The scroll events (geometry.c): fired in a rendering update, the user's scrollend once settled, and the listeners that ask for them. */
+int bind_scroll_steps(struct bind_window *window);
+int bind_scroll_settle(struct bind_window *window);
+int bind_scroll_settle_due(const struct bind_window *window, double *due);
+void bind_scroll_watch(struct bind_window *window, vm_value target, const struct vm_string *type);
+void bind_scroll_trace(struct vm_heap *heap, struct bind_window *window);
 int bind_animation_sync(struct bind_window *window, int op, struct dom_element *element, const struct vm_string *name, double delay, double duration, double iterations);
 int bind_units(struct vm_realm *realm, const uint16_t *units, size_t length, vm_value *value);
 int bind_to_string(struct vm_realm *realm, vm_value value, struct vm_string **string);

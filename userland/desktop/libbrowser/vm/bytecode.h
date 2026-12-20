@@ -134,6 +134,7 @@ enum vm_opcode {
 	VM_OP_CONSTRUCT_ARRAY,	/* R dst, R constructor, R arguments (an array) */
 	VM_OP_CHECK_COERCIBLE,	/* R value: a TypeError for undefined and null (an object pattern's value) */
 	VM_OP_ARGS_REST,	/* R dst, R arguments object, I first: an array of the arguments from the first (a rest parameter) */
+	VM_OP_MAP_ARGUMENTS,	/* R arguments object, R environment, C slots (a string: unit i is parameter i's slot plus 1, 0 for none): the object follows the parameters */
 	VM_OP_LOAD_NEW_TARGET,	/* R dst: new.target (undefined in a call, ws074-p080) */
 	VM_OP_CLASS_SETUP,	/* R dst prototype, R constructor, R parent (the empty value without extends) */
 	VM_OP_DEFINE_METHOD,	/* R home object, R key, R function, I kind (0 method, 1 getter, 2 setter) */
@@ -164,6 +165,9 @@ enum vm_opcode {
 	VM_OP_FIND_SCOPE,	/* R dst, C key: the running function's scope object that has the name, or false */
 	VM_OP_TO_OBJECT,	/* R dst, R value: ToObject (a TypeError for undefined and null), a with statement's object */
 	VM_OP_HAS_BINDING,	/* R dst, R object, C key: whether a with statement's object binds the name (has it, and its Symbol.unscopables does not hide it) */
+	VM_OP_EVAL_VARS,	/* R dst, R environment, I hops outwards, I slot: the object a function's eval code declares its vars in, made when the slot holds none yet */
+	VM_OP_IS_EVAL,		/* R dst, R value: whether the value is the realm's own eval function */
+	VM_OP_DIRECT_EVAL,	/* R dst, R source, R this (an arrow function's), R environment, C record of the call's scopes: a direct eval */
 
 	/* Wasm (raw values). */
 	VM_OP_I32_CONST,	/* R dst, I value */

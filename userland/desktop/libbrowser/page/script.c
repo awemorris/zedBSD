@@ -37,6 +37,9 @@
 /* The task-round limit that detects loops without virtual-clock progress. */
 #define SCRIPT_SETTLE_ROUNDS	10000
 
+/* The most actual milliseconds one settle waits for the network. */
+#define SCRIPT_SETTLE_NETWORK_MS	30000.0
+
 /* What a script element's type says it is (script_kind). */
 #define SCRIPT_KIND_NONE	0
 #define SCRIPT_KIND_CLASSIC	1
@@ -122,6 +125,7 @@ static const char *const script_types[] = {
 
 static int script_settle_network(struct page *page, double wait, double *elapsed);
 static int script_settle_rounds(struct page *page, double budget);
+static int script_requests_waiting(const struct page *page);
 static int page_fire_load_events(struct page *page);
 static void script_console(void *context, int level, const char *text, size_t length);
 static void script_time(void *context, const char *name, int known_inline, int64_t microseconds);
@@ -488,6 +492,9 @@ page_start_scripts(
 	host.frame_view_transition = page_frame_view_transition;
 	host.frame_view_transition_duration = page_frame_view_transition_duration;
 	host.node_rects = page_node_rects;
+	host.caret_rect = page_caret_rect;
+	host.position_at = page_position_at;
+	host.text_rects = page_text_rects;
 	host.grid_tracks = page_grid_tracks;
 	host.document_size = page_document_size;
 	host.scroll = page_scroll;
@@ -1738,7 +1745,10 @@ page_fire_load_resume(
  * them) or for a page left for good (not persisted), then the microtasks
  * its listeners queued.  A pagehide fires only while the page is showing.
  * A pagehide hides the document (visibilitychange follows it), a pageshow
- * from the kept pages shows it again before the event.
+ * from the kept pages shows it again before the event.  Put in or shown
+ * again from the kept pages, the documents of its frames hear it too (all
+ * the pagehide or pageshow events first, parents before children, then the
+ * visibility changes; on a show the visibility changes come first).
  */
 int
 page_page_transition(
@@ -1763,9 +1773,12 @@ page_page_transition(
 		page->showing = 1;
 	}
 
-	/* A page shown again from the kept pages is visible before its event. */
+	/* A page shown again from the kept pages is visible before its event, and so are its frames' documents. */
 	if (not_hide != 0 && persisted) {
 		error = bind_window_set_hidden(page->window, 0);
+		if (error != 0)
+			return error;
+		error = bind_window_frames_set_hidden(page->window, 0);
 		if (error != 0)
 			return error;
 	}
@@ -1780,6 +1793,13 @@ page_page_transition(
 	if (error != 0)
 		return error;
 
+	/* Put in or shown again from the kept pages: the documents of its frames hear it too, each before its own frames'. */
+	if (persisted) {
+		error = bind_window_frames_page_transition(page->window, not_hide != 0, 1);
+		if (error != 0)
+			return error;
+	}
+
 	/* A page that was hidden has its document hidden, and the microtasks that queued. */
 	if (not_hide == 0) {
 		error = bind_window_set_hidden(page->window, 1);
@@ -1788,6 +1808,11 @@ page_page_transition(
 		error = bind_checkpoint(page->window);
 		if (error != 0)
 			return error;
+		if (persisted) {
+			error = bind_window_frames_set_hidden(page->window, 1);
+			if (error != 0)
+				return error;
+		}
 	}
 
 	/* Succeeded: the event has run. */
@@ -2019,10 +2044,12 @@ script_settle_rounds(
 	double wait;
 	double elapsed;
 	double network_waited;
+	double limit;
 	double next;
 	int rounds;
 	int found;
 	int images;
+	int requests;
 	int error;
 
 	/* Only actual child work slows virtual jumps; ordinary timer-only settling stays fast. */
@@ -2040,19 +2067,27 @@ script_settle_rounds(
 		found = page_next_timer(page, &due);
 
 		/* An image on its way is waited for within the bound, but does not keep the page unsettled past it. */
-		images = (page_images_waiting(page) || page->load_pending) && page->now < budget && network_waited < 30000 && page->loader != NULL;
+		images = (page_images_waiting(page) || page->load_pending) && page->now < budget && network_waited < SCRIPT_SETTLE_NETWORK_MS && page->loader != NULL;
+
+		/* A script's request on its way is waited for past the clock's bound, as the window's clock does. */
+		requests = page->loader != NULL && script_requests_waiting(page);
 
 		/* Pending real responses need descriptor progress before the virtual clock can leap ahead. */
-		if (page->frame_loads.count != 0 || images) {
+		if (page->frame_loads.count != 0 || images || requests) {
 			/* Unfinished real work cannot be reported as settled at an exhausted bound. */
-			if (page->now >= budget || network_waited >= 30000)
+			limit = SCRIPT_SETTLE_NETWORK_MS;
+			if (requests && budget > 0)
+				limit += budget;
+			if (network_waited >= limit)
+				return ETIMEDOUT;
+			if (page->frame_loads.count != 0 && page->now >= budget)
 				return ETIMEDOUT;
 
 			/* A short wait yields to due timers, including source replacement or cancellation. */
 			wait = budget - page->now;
-			if (wait > 10)
+			if (wait > 10 || wait <= 0)
 				wait = 10;
-			if (found && due - page->now < wait)
+			if (found && due <= budget && due - page->now < wait)
 				wait = due - page->now;
 			if (wait < 0)
 				wait = 0;
@@ -2082,11 +2117,36 @@ script_settle_rounds(
 	/* A request or eligible timer surviving the task bound is an explicit incomplete run. */
 	if (page->frame_loads.count != 0)
 		return ETIMEDOUT;
+	if (page->loader != NULL && script_requests_waiting(page))
+		return ETIMEDOUT;
 	found = page_next_timer(page, &due);
 	if (found && due <= budget)
 		return ETIMEDOUT;
 
 	/* Succeeded: no eligible timer or actual pending child work remains. */
+	return 0;
+}
+
+/* Tells whether a request of the page's scripts is on its way: a fetch or XMLHttpRequest, or an inserted script's source. */
+static int
+script_requests_waiting(
+	const struct page *page)
+{
+	const struct page_script *entry;
+	size_t index;
+
+	/* A request of the Fetch API or of an XMLHttpRequest. */
+	if (page->fetches.count != 0)
+		return 1;
+
+	/* An inserted script whose source is being fetched. */
+	for (index = 0; index < page->scripts.count; index++) {
+		entry = *(struct page_script *const *)wb_vector_at(&page->scripts, index);
+		if (entry->request != NULL)
+			return 1;
+	}
+
+	/* None. */
 	return 0;
 }
 

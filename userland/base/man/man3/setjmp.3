@@ -110,12 +110,10 @@ after the function that called
 .B setjmp
 has returned is undefined; the library does not detect it.
 .PP
-The size of
+The
 .B jmp_buf
-depends on the architecture: 21 words on aarch64, 26 words on riscv and arm,
-and a small block of 5 words and an
-.B int
-on the others.
+buffer holds 32 machine words (64 on PowerPC) of saved registers, followed by the
+flag that tells whether the signal mask is kept and the mask itself.
 .SH SEE ALSO
 .BR sigaction (2),
 .BR sigprocmask (2),

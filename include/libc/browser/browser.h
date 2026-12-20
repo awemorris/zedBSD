@@ -1083,8 +1083,9 @@ double browser_view_drawn_scroll_y(const struct browser_view *view);
 /*
  * The scroll placed by the program.  browser_view_scroll_to places
  * the scroll at a point of the document in pixels, kept inside the
- * document, with no wheel event to the page (the page gets no scroll
- * event yet, as for the wheel and the keys);
+ * document, with no wheel event to the page (the page gets its scroll
+ * event in the next rendering update, and scrollend once the program's
+ * scrolls stop for a while);
  * browser_view_scroll_range reports how far the page scrolls at most,
  * the document as it is laid out now less the view;
  * browser_view_set_overscroll draws the content shifted by a distance
@@ -1275,9 +1276,11 @@ uint64_t browser_view_text_session(const struct browser_view *view);
 
 /*
  * The side without a window: the page brought to rest (the page being
- * fetched has arrived, its timers have run on a virtual clock up to budget
- * milliseconds, and with BROWSER_SETTLE_LAYOUT it is laid out with the
- * images its layout asked for), drawn with the CPU into 0xAARRGGBB pixels
+ * fetched has arrived, the requests its scripts started have ended (each
+ * pass waits for them at most 30 s past budget, then ETIMEDOUT), its timers
+ * have run on a virtual clock up to budget milliseconds, and with
+ * BROWSER_SETTLE_LAYOUT it is laid out with the images its layout asked
+ * for), drawn with the CPU into 0xAARRGGBB pixels
  * whose rows are stride bytes apart, or dumped as text (*text is the
  * program's to free with browser_free).
  *

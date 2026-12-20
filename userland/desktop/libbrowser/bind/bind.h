@@ -481,6 +481,12 @@ struct bind_host {
 	 * (at most max) when the node is laid out as inline content, 0 when its one box is its rectangle.
 	 */
 	int (*node_rects)(void *context, struct dom_node *node, struct bind_rect *rects, size_t max, size_t *count);
+	/* The caret's rectangle at a boundary point, in the page's pixels; 0 when it has none. */
+	int (*caret_rect)(void *context, struct dom_node *node, uint32_t offset, struct bind_rect *rect);
+	/* The boundary point nearest a point of the viewport among the boxes inside the root node (all when NULL); 0 when the page has no line there. */
+	int (*position_at)(void *context, struct dom_node *root, double x, double y, struct dom_node **node, uint32_t *offset);
+	/* The rectangles of the part [start, end) of a text node's data, one for each line, in the page's pixels: returns 1 and the count (at most max). */
+	int (*text_rects)(void *context, struct dom_node *node, uint32_t start, uint32_t end, struct bind_rect *rects, size_t max, size_t *count);
 	/*
 	 * Appends used CSS-pixel Grid tracks to a caller-owned double vector and
 	 * reports how many implicit ones come before the explicit grid and how
@@ -677,6 +683,8 @@ void bind_window_set_time(struct bind_window *window, double now);
 /* Moves the window's time and its frames' (the nested ones too) forward without running a timer or a script. */
 void bind_window_advance_time(struct bind_window *window, double now);
 void bind_window_set_viewport(struct bind_window *window, int width, int height);
+/* A document's viewport (the document node) or an element was scrolled; user: by the user (its scrollend waits until the scrolls settle). 0 or ENOMEM. */
+int bind_note_scroll(struct dom_node *target, int user);
 /* Scrolls so that an element is in view as focus() does (its scroll containers, document and frames, centered where it is out of view, to the nearer edge where it is partly in it). */
 void bind_scroll_focus_into_view(struct bind_window *window, struct dom_element *element);
 void bind_window_set_color_scheme(struct bind_window *window, int dark);
@@ -690,6 +698,10 @@ void bind_window_set_unloading(struct bind_window *window);
 int bind_window_set_hidden(struct bind_window *window, int hidden);
 /* Unloads the documents of the frames below the window's document (each before its own frames'), then retires them. */
 int bind_window_unload_frames(struct bind_window *window);
+/* Fires pageshow (show) or pagehide, persisted as asked, at the documents of the frames below the window's document whose page is not showing or is (each before its own frames'). */
+int bind_window_frames_page_transition(struct bind_window *window, int show, int persisted);
+/* Sets the visibility state of the documents of the frames below the window's document (each before its own frames'). */
+int bind_window_frames_set_hidden(struct bind_window *window, int hidden);
 void bind_window_set_current_script(struct bind_window *window, struct dom_node *script);
 /*
  * Tells a media element's script side what the host saw (BIND_MEDIA_NOTIFY_*

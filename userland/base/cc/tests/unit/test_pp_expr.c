@@ -483,6 +483,9 @@ test_char_constants(void)
 	/* An escape that C90 does not define is a warning and stands for the character. */
 	expect_value_with(&config, "'\\q' == 113", 1, 0, 1);
 
+	/* C90 has no universal character names: \\u is an unknown escape, and the rest are characters. */
+	expect_value_with(&config, "'\\u0041' == 0x30303431", 1, 0, 3);
+
 	/* A wide constant is the value of its one element as a wchar_t: signed on x86_64, unsigned on arm64. */
 	expect_value_with(&config, "L'a' == 97", 1, 0, 0);
 	expect_value_with(&config, "L'\\xffffffff' < 0", 1, 0, 0);

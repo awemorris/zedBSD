@@ -90,6 +90,7 @@ static void expect_kind(const struct run_result *result, unsigned index, enum pp
 static void check_undefined(enum pp_standard standard, const char *name);
 static void probe_pragma_token(const char *source, const char *include_dir, struct pp_token *found, char *spelling, size_t size);
 static void tree_setup(void);
+static void test_long_long_in_if(void);
 static int define_option_status(enum pp_standard standard, const char *text);
 
 /*
@@ -1202,6 +1203,47 @@ test_zedbsd_cc_predefine(void)
 	expect_text(&result, "1", 0, 0);
 }
 
+/* Checks that -pedantic reports a long long constant in #if only in C90. */
+static void
+test_long_long_in_if(void)
+{
+	static const enum pp_standard standards[] = { PP_STD_C99, PP_STD_C11, PP_STD_C17, PP_STD_C23 };
+	struct run_result result;
+	struct run_config config;
+	unsigned index;
+
+	/* long long is in the standard from C99 on: no warning, and no error with -pedantic-errors. */
+	for (index = 0; index < sizeof(standards) / sizeof(standards[0]); index++) {
+		memset(&config, 0, sizeof(config));
+		config.standard = standards[index];
+		config.pedantic = 1;
+		config.source = "#if 1LL == 1 && 1ULL == 1 && 1llu == 1\nT\n#else\nF\n#endif\n";
+		run_text(&config, &result);
+		expect_text(&result, "T", 0, 0);
+		config.pedantic_errors = 1;
+		run_text(&config, &result);
+		expect_text(&result, "T", 0, 0);
+	}
+
+	/* C90 has no long long: -pedantic warns, once for each constant, and -pedantic-errors makes it an error. */
+	memset(&config, 0, sizeof(config));
+	config.standard = PP_STD_C89;
+	config.pedantic = 1;
+	config.source = "#if 1LL == 1\nT\n#else\nF\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "T", 0, 1);
+	config.pedantic_errors = 1;
+	run_text(&config, &result);
+	CHECK_U64(result.errors, 1);
+
+	/* Without -pedantic C90 says nothing. */
+	memset(&config, 0, sizeof(config));
+	config.standard = PP_STD_C89;
+	config.source = "#if 1LL == 1\nT\n#else\nF\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "T", 0, 0);
+}
+
 /*
  * Checks that _Pragma operators nested far past the limit stop the run with an
  * error and do not exhaust the stack, and that the nesting the limit allows is
@@ -1265,6 +1307,7 @@ main(void)
 	test_pragma_operator_output();
 	test_zedbsd_cc_predefine();
 	test_pragma_operator_nesting();
+	test_long_long_in_if();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_pp_c99");

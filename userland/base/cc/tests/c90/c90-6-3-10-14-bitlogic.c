@@ -80,7 +80,11 @@ check_bitwise(void)
 	left = 0xf0;
 	right = 0x3c;
 	unsigned_left = 0xff00ff0fU;
+#if ULONG_MAX > 0xffffffffUL
 	wide = 0x1ffffffffUL;
+#else
+	wide = 0x1ffffUL;
+#endif
 	byte = 0xaa;
 
 	/* 6.3.10: the bitwise and has a bit set where both operands have it set. */
@@ -88,7 +92,11 @@ check_bitwise(void)
 	C90_CHECK((left & 0) == 0);
 	C90_CHECK((left & left) == left);
 	C90_CHECK((unsigned_left & 0x0ff00ff0U) == 0x0f000f00U);
+#if ULONG_MAX > 0xffffffffUL
 	C90_CHECK((wide & 0xffffffffUL) == 0xffffffffUL);
+#else
+	C90_CHECK((wide & 0xffffUL) == 0xffffUL);
+#endif
 	C90_CHECK((byte & 0x0f) == 0x0a);
 
 	/* 6.3.11: the exclusive or has a bit set where the operands differ. */

@@ -1759,20 +1759,6 @@ vm_define_own_property(
 	const struct vm_descriptor *descriptor,
 	int *done)
 {
-	struct vm_descriptor current;
-	struct vm_accessor *accessor;
-	struct vm_cell *accessor_root;
-	vm_value length_key;
-	vm_value getter;
-	vm_value setter;
-	vm_value value;
-	uint32_t attributes;
-	uint32_t index;
-	int found;
-	int allowed;
-	int is_index;
-	int is_accessor;
-	int is_array;
 	int status;
 	int handled;
 
@@ -1803,6 +1789,36 @@ vm_define_own_property(
 		if (handled)
 			return 0;
 	}
+
+	/* The ordinary definition. */
+	status = vm_define_ordinary_property(realm, object, key, descriptor, done);
+	return status;
+}
+
+/* ValidateAndApplyPropertyDescriptor on an object, without its exotic or native policy. */
+int
+vm_define_ordinary_property(
+	struct vm_realm *realm,
+	struct vm_object *object,
+	vm_value key,
+	const struct vm_descriptor *descriptor,
+	int *done)
+{
+	struct vm_descriptor current;
+	struct vm_accessor *accessor;
+	struct vm_cell *accessor_root;
+	vm_value length_key;
+	vm_value getter;
+	vm_value setter;
+	vm_value value;
+	uint32_t attributes;
+	uint32_t index;
+	int found;
+	int allowed;
+	int is_index;
+	int is_accessor;
+	int is_array;
+	int status;
 
 	/* The property there now. */
 	*done = 0;

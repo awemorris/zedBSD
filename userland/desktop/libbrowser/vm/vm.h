@@ -269,6 +269,7 @@ enum vm_intrinsic {
 	VM_INTRINSIC_ASYNC_GENERATOR_PROTOTYPE,
 	VM_INTRINSIC_ASYNC_GENERATOR_FUNCTION_PROTOTYPE,
 	VM_INTRINSIC_ASYNC_FROM_SYNC_ITERATOR_PROTOTYPE,
+	VM_INTRINSIC_EVAL,
 	VM_INTRINSIC_REGEXP_STRING_ITERATOR_PROTOTYPE,
 	VM_INTRINSICS
 };
@@ -599,6 +600,25 @@ struct vm_function {
 };
 
 /*
+ * The flags in the first unit of a direct eval's record (the rest is the
+ * compiler's): the calling code is strict, it is scoped (its names may
+ * be its function's scope objects'), and it is an arrow function (its this
+ * is passed in a register).
+ */
+#define VM_EVAL_RECORD_STRICT	0x1U
+#define VM_EVAL_RECORD_SCOPED	0x2U
+#define VM_EVAL_RECORD_ARROW	0x4U
+
+/*
+ * Runs the source of a direct eval (the compiler's, which the realm's eval
+ * installs): the record of the call's scopes (a string constant of the
+ * calling code), the environment the call runs in, the this the code
+ * sees, and the calling function (for its scope objects and its source);
+ * stores the completion value.
+ */
+typedef int (*vm_direct_eval)(struct vm_realm *realm, vm_value source, vm_value record, vm_value env, vm_value this_value, struct vm_function *caller, vm_value *result);
+
+/*
  * A realm: the global object and the intrinsic objects a script's objects
  * are made from, the exception being thrown, and the VM stack its code
  * runs on.
@@ -639,6 +659,8 @@ struct vm_realm {
 	struct vm_object *function_prototype;
 	struct vm_object *array_prototype;
 	struct vm_object *intrinsics[VM_INTRINSICS];
+	/* What runs a direct eval of the intrinsic eval (NULL until the global functions are installed). */
+	vm_direct_eval direct_eval;
 	struct vm_symbol *symbols[VM_SYMBOLS];
 	struct vm_object *lexicals;
 	vm_value exception;
@@ -998,6 +1020,7 @@ void vm_complete_property_descriptor(struct vm_descriptor *descriptor);
 int vm_get_own_property(struct vm_realm *realm, struct vm_object *object, vm_value key, struct vm_descriptor *descriptor, int *found);
 int vm_get_own_descriptor(struct vm_object *object, vm_value key, struct vm_descriptor *descriptor);
 int vm_define_own_property(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *done);
+int vm_define_ordinary_property(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *done);
 int vm_same_value(vm_value left, vm_value right);
 int vm_for_in_start(struct vm_realm *realm, vm_value value, vm_value *iterator);
 int vm_for_in_next(struct vm_realm *realm, vm_value iterator, vm_value *key, int *done);

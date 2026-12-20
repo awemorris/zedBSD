@@ -63,8 +63,38 @@ enum js_binding_kind {
 	JS_BINDING_CONST,
 	JS_BINDING_IMPORT,
 	JS_BINDING_HOME,
-	JS_BINDING_WITH
+	JS_BINDING_WITH,
+	JS_BINDING_EVAL
 };
+
+/*
+ * The name of the hidden binding of a sloppy function that holds the
+ * object its direct eval code declares vars in (undefined until the first
+ * is declared), and its length.
+ */
+#define JS_EVAL_NAME_LENGTH	5U
+extern const uint16_t js_eval_name[JS_EVAL_NAME_LENGTH];
+
+/*
+ * Where the vars and function declarations of an eval's code go (the
+ * eval of a js_function_info, 0 for code that is not an eval's): the
+ * global object (sloppy code whose var scope is the script's), the
+ * object of the calling function's eval var binding (sloppy code inside a
+ * function), or bindings of its own (strict code).
+ */
+#define JS_EVAL_GLOBAL		1
+#define JS_EVAL_FUNCTION	2
+#define JS_EVAL_OWN		3
+
+/* The marks of a direct eval's record of the scopes around its call (after the first unit, the VM_EVAL_RECORD flags). */
+#define JS_EVAL_RECORD_FUNCTION	'F'
+#define JS_EVAL_RECORD_SCOPE	'S'
+
+/* The flags after a function's mark in the record. */
+#define JS_EVAL_RECORD_HAS_ENV	0x1U
+#define JS_EVAL_RECORD_STRICT	0x2U
+#define JS_EVAL_RECORD_PROGRAM	0x4U
+#define JS_EVAL_RECORD_ARROW	0x8U
 
 /*
  * The name of the hidden binding that keeps a with statement's object, in
@@ -117,7 +147,7 @@ struct js_binding {
  * function whose code runs in it; the chain of parents reaches the
  * program's scope.  Scopes live in the program's arena.
  *
- * A block scope whose bindings a nested function captures has an
+ * A block or catch clause scope whose bindings a nested function captures has an
  * environment of its own (has_env), made each time the block is entered
  * (so each run of a loop's body has its own), with env_count slots, kept
  * in the register env_register; functions lists the function
@@ -142,6 +172,7 @@ struct js_scope {
 	int has_env;
 	uint32_t env_count;
 	uint32_t env_register;
+	/* A with's body: its object's binding; a sloppy function that runs direct eval code: its eval var object's binding (JS_BINDING_EVAL). */
 	struct js_binding *with;
 };
 
@@ -180,6 +211,9 @@ struct js_global_lexical {
  * scopes, the declarations to hoist, and whether it needs an environment.
  */
 struct js_function_info {
+	/* eval: the code of an eval; outer: a function around a direct eval, made from its record (its bindings are in environments already). */
+	int eval;
+	int outer;
 	struct js_node *node;
 	struct js_function_info *parent;
 	struct js_scope *scope;
@@ -197,6 +231,8 @@ struct js_function_info {
 	int program;
 	int strict;
 	int has_env;
+	/* Its arguments object follows its parameters (sloppy code with plain parameters that uses it): they live in its environment. */
+	int mapped_arguments;
 };
 
 /*
@@ -317,6 +353,9 @@ struct js_compiler {
 	uint32_t module_env_count;
 	int scoped;
 	int has_with;
+	/* Compiling the code of an eval (direct when record is the record of its call's scopes). */
+	int eval_code;
+	const struct vm_string *eval_record;
 };
 
 /* Failing (compile.c). */
@@ -326,8 +365,14 @@ PORTABLE_NORETURN void js_compile_out_of_memory(struct js_compiler *compiler);
 
 /* The scope pass (scope.c). */
 struct js_function_info *js_scope_analyze(struct js_compiler *compiler, struct js_node *program);
+int js_scope_has_env_kind(const struct js_scope *scope);
+int js_scope_passes_env(const struct js_scope *scope);
 struct js_binding *js_scope_resolve(const struct js_function_compiler *fc, const uint16_t *name, size_t length, uint32_t *hops);
 struct js_binding *js_scope_with(const struct js_function_compiler *fc, const uint16_t *name, size_t length, uint32_t index, uint32_t *hops);
+int js_is_direct_eval(const struct js_node *node);
+uint32_t js_eval_record(struct js_function_compiler *fc);
+int js_vars_are_global(const struct js_function_info *info);
+struct js_binding *js_scope_find(const struct js_scope *scope, const uint16_t *name, size_t length);
 
 /* Writing code (emit.c). */
 void js_emit_begin(struct js_function_compiler *fc);

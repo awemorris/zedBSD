@@ -2108,7 +2108,7 @@ test_text_variadic(void)
 		"2: MR %r3.4, v2.4",
 		"2: BLR mask=1",
 		"3: RLWINM v9.4, v8.4, $2, mb=0 me=29",
-		"3: ADDI v10.4, [s1+0].4",
+		"3: LOAD v10.4, [v1+8].4",
 		"3: ADD v7.4, v10.4, v9.4",
 		"3: ADDI v11.4, v8.4, $1",
 		"3: STORE [v1+0].1, v11.4",
@@ -2170,7 +2170,7 @@ test_text_variadic(void)
 		"2: MR %r4.4, v0.4",
 		"2: BLR mask=3",
 		"3: RLWINM v12.4, v11.4, $2, mb=0 me=29",
-		"3: ADDI v13.4, [s1+0].4",
+		"3: LOAD v13.4, [v3+8].4",
 		"3: ADD v8.4, v13.4, v12.4",
 		"3: ADDI v14.4, v11.4, $2",
 		"3: STORE [v3+0].1, v14.4",
@@ -2232,17 +2232,50 @@ test_text_variadic(void)
 		"2: FMR %f1.8, v2.8",
 		"2: BLR mask=4",
 		"3: RLWINM v9.4, v8.4, $3, mb=0 me=28",
-		"3: ADDI v10.4, [s1+32].4",
-		"3: ADD v7.4, v10.4, v9.4",
-		"3: ADDI v11.4, v8.4, $1",
-		"3: STORE [v1+1].1, v11.4",
+		"3: LOAD v10.4, [v1+8].4",
+		"3: ADDI v11.4, v10.4, $32",
+		"3: ADD v7.4, v11.4, v9.4",
+		"3: ADDI v12.4, v8.4, $1",
+		"3: STORE [v1+1].1, v12.4",
 		"3: B b2",
-		"4: LOAD v12.4, [v1+4].4",
-		"4: ADDI v13.4, v12.4, $7",
-		"4: RLWINM v14.4, v13.4, $0, mb=0 me=28",
-		"4: MR v7.4, v14.4",
-		"4: ADDI v15.4, v14.4, $8",
-		"4: STORE [v1+4].4, v15.4",
+		"4: LOAD v13.4, [v1+4].4",
+		"4: ADDI v14.4, v13.4, $7",
+		"4: RLWINM v15.4, v14.4, $0, mb=0 me=28",
+		"4: MR v7.4, v15.4",
+		"4: ADDI v16.4, v15.4, $8",
+		"4: STORE [v1+4].4, v16.4",
+		"4: B b2",
+		NULL
+	};
+
+	static const char *const given_ir[] = {
+		"func $f global (i32 v1) -> i32 {",
+		"b0:",
+		"  v2 = vaarg.i32 [v1]",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const given_expected[] = {
+		"0: MR v0.4, %r3.4",
+		"0: B b1",
+		"1: LOAD v3.4, [v0+0].1",
+		"1: CMPLI v3.4, $8",
+		"1: BC lt, b3",
+		"1: B b4",
+		"2: LOAD v1.4, [v2+0].4",
+		"2: MR %r3.4, v1.4",
+		"2: BLR mask=1",
+		"3: RLWINM v4.4, v3.4, $2, mb=0 me=29",
+		"3: LOAD v5.4, [v0+8].4",
+		"3: ADD v2.4, v5.4, v4.4",
+		"3: ADDI v6.4, v3.4, $1",
+		"3: STORE [v0+0].1, v6.4",
+		"3: B b2",
+		"4: LOAD v7.4, [v0+4].4",
+		"4: MR v2.4, v7.4",
+		"4: ADDI v8.4, v7.4, $4",
+		"4: STORE [v0+4].4, v8.4",
 		"4: B b2",
 		NULL
 	};
@@ -2250,6 +2283,7 @@ test_text_variadic(void)
 	expect_function("vaarg word", word_ir, "f", word_expected);
 	expect_function("vaarg pair", pair_ir, "f", pair_expected);
 	expect_function("vaarg double", double_ir, "f", double_expected);
+	expect_function("vaarg given list", given_ir, "f", given_expected);
 }
 
 /* Checks the switch on a 64-bit value: a chain of equality compares, each in a block of its own. */
@@ -5434,6 +5468,27 @@ test_semantic_vaarg(void)
 		"}",
 		NULL
 	};
+	static const char *const given[] = {
+		"agg A0 size 12 align 4",
+		"func $f global (i32 v1, i32 v2) -> void {",
+		"b0:",
+		"  v3 = vaarg.i32 [v2]",
+		"  v4 = vaarg.i64 [v2]",
+		"  v5 = vaarg.f64 [v2]",
+		"  v6 = vaarg.i32 [v2]",
+		"  v7 = vaarg.i64 [v2]",
+		"  v8 = vaarg.f64 [v2]",
+		"  vaarg.blk A0 [v2], [v1]",
+		"  store.i32 [v1+16], v3 align 4",
+		"  store.i64 [v1+24], v4 align 8",
+		"  store.f64 [v1+32], v5 align 8",
+		"  store.i32 [v1+40], v6 align 4",
+		"  store.i64 [v1+48], v7 align 8",
+		"  store.f64 [v1+56], v8 align 8",
+		"  ret",
+		"}",
+		NULL
+	};
 	static const char *const aggregate[] = {
 		"agg A0 size 12 align 4",
 		"func $f global (i32 v1, ...) -> void {",
@@ -5552,6 +5607,55 @@ test_semantic_vaarg(void)
 		if (machine_run(m, "vaarg named float") == 0) {
 			CHECK_U64(guest_read(m, out + 0, 8), Q(0x40000000U, 2));
 			CHECK_U64(guest_read(m, out + 8, 8), Q(0x40080000U, 3));
+		}
+	}
+
+	fixture_close(&fx);
+
+	/* A list made elsewhere: the save area is the one the list points to, not a slot of this function. */
+	if (prepare_lines(&fx, given)) {
+		machine_start(m, &fx);
+		guest_write(m, 0x26000U, 1, 5);
+		guest_write(m, 0x26001U, 1, 7);
+		guest_write(m, 0x26004U, 4, 0x27000U);
+		guest_write(m, 0x26008U, 4, 0x26100U);
+		for (number = 0;
+		     number < 8;
+		     number++)
+			guest_write(m, 0x26100U + 4 * number, 4, 0x50000000U + number);
+		guest_write(m, 0x26100U + 32 + 56, 4, 0x40220000U);
+		guest_write(m, 0x26100U + 32 + 60, 4, 0x77777777U);
+		guest_write(m, 0x27000U, 4, 0x61000001U);
+		guest_write(m, 0x27004U, 4, 0xdeadbeefU);
+		guest_write(m, 0x27008U, 4, 0x62000002U);
+		guest_write(m, 0x2700cU, 4, 0x63000003U);
+		guest_write(m, 0x27010U, 4, 0x40240000U);
+		guest_write(m, 0x27014U, 4, 0x88888888U);
+		guest_write(m, 0x27018U, 4, 0x25000U);
+		for (number = 0;
+		     number < 12;
+		     number++)
+			guest_write(m, 0x25000U + number, 1, 0x30U + number);
+		registers[0] = out;
+		registers[1] = 0x26000U;
+		machine_arguments(m, registers, 2, NULL, 0);
+		if (machine_run(m, "vaarg given list") == 0) {
+			CHECK_U64(guest_read(m, out + 16, 4), 0x50000005U);
+			CHECK_U64(guest_read(m, out + 24, 4), 0x50000006U);
+			CHECK_U64(guest_read(m, out + 28, 4), 0x50000007U);
+			CHECK_U64(guest_read(m, out + 32, 8), Q(0x40220000U, 0x77777777U));
+			CHECK_U64(guest_read(m, out + 40, 4), 0x61000001U);
+			CHECK_U64(guest_read(m, out + 48, 4), 0x62000002U);
+			CHECK_U64(guest_read(m, out + 52, 4), 0x63000003U);
+			CHECK_U64(guest_read(m, out + 56, 8), Q(0x40240000U, 0x88888888U));
+			for (number = 0;
+			     number < 12;
+			     number++)
+				CHECK_U64(guest_read(m, out + number, 1), 0x30U + number);
+			CHECK_U64(guest_read(m, 0x26000U, 1), 8);
+			CHECK_U64(guest_read(m, 0x26001U, 1), 8);
+			CHECK_U64(guest_read(m, 0x26004U, 4), 0x2701cU);
+			CHECK_U64(guest_read(m, 0x26008U, 4), 0x26100U);
 		}
 	}
 

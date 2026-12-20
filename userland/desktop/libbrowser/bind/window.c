@@ -256,7 +256,7 @@ static const struct bind_interface *const window_interfaces[BIND_INTERFACES] = {
 
 static int window_script_run(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline);
 static int window_checkpoint_run(struct bind_window *window);
-static int window_run_source(struct bind_window *window, const uint16_t *source, size_t length, int known_inline, vm_value *completion, struct js_syntax_error *syntax);
+static int window_run_source(struct bind_window *window, const uint16_t *source, size_t length, int known_inline, vm_value *completion, struct js_syntax_error *syntax, int *rejected);
 static struct vm_cell *window_exception_cell(vm_value value);
 static int window_report_event(struct bind_window *window, vm_value exception, vm_value source, const struct wb_buffer *message, uint32_t line, uint32_t column, int *canceled);
 static int window_define_tag(struct vm_realm *realm, struct vm_object *object, const char *name);
@@ -327,6 +327,7 @@ bind_window_create(
 	wb_vector_init(&made->frame_callbacks, sizeof(struct bind_timer));
 	wb_vector_init(&made->layout_pending, sizeof(struct vm_cell *));
 	wb_vector_init(&made->layout_serving, sizeof(struct vm_cell *));
+	wb_vector_init(&made->scroll_pending, sizeof(struct bind_scroll_pending));
 	wb_vector_init(&made->mutation_pending, sizeof(struct vm_cell *));
 	wb_vector_init(&made->mutation_notifying, sizeof(struct vm_cell *));
 
@@ -649,16 +650,17 @@ window_script_run(
 	const char *reason;
 	int64_t started;
 	int format_error;
+	int rejected;
 	int status;
 
 	/* Runs the script, and tells the host how long that took. */
 	started = wb_stats_now_us();
-	status = window_run_source(window, source, length, known_inline, &completion, &syntax);
+	status = window_run_source(window, source, length, known_inline, &completion, &syntax, &rejected);
 	if (!window->detached && window->host.script_time != NULL)
 		window->host.script_time(window->host.context, name, known_inline, wb_stats_now_us() - started);
 
 	/* A script that does not parse, or uses what the engine does not support yet, is reported. */
-	if (status == EINVAL) {
+	if (status == EINVAL && rejected) {
 		wb_buffer_init(&line);
 		status = wb_buffer_printf(&line, "Uncaught SyntaxError: %s (%s:%u:%u)", syntax.message, name,
 					  (unsigned)syntax.line, (unsigned)syntax.column);
@@ -1240,7 +1242,8 @@ window_run_source(
 	size_t length,
 	int known_inline,
 	vm_value *completion,
-	struct js_syntax_error *syntax)
+	struct js_syntax_error *syntax,
+	int *rejected)
 {
 	struct vm_realm *realm;
 	struct vm_function *function;
@@ -1254,6 +1257,7 @@ window_run_source(
 
 	/* A retired owner cannot compile or run saved source. */
 	*completion = VM_VALUE_UNDEFINED;
+	*rejected = 0;
 	if (window->detached)
 		return 0;
 
@@ -1277,12 +1281,16 @@ window_run_source(
 
 	/* The ordinary production parser and compiler remain unchanged. */
 	status = js_parse(source, length, 0, &program, syntax);
-	if (status != 0)
+	if (status != 0) {
+		*rejected = status == EINVAL;
 		goto cleanup;
+	}
 	status = js_compile(realm, &program, &function, syntax);
 	js_program_release(&program);
-	if (status != 0)
+	if (status != 0) {
+		*rejected = status == EINVAL;
 		goto cleanup;
+	}
 	roots[1] = &function->object.cell;
 
 	/* Only actual inline loader paths create known source metadata, using the Document URL rather than base. */
