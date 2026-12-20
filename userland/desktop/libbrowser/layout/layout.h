@@ -495,6 +495,8 @@ struct layout_box {
 	layout_unit min_content_containing;
 	int min_content_definite;
 	int min_content_indefinite;
+	/* The box's own width as that measurement left it (a table's is at least its columns' least). */
+	layout_unit min_content_box;
 
 	/* A box of the view transition tree (transition.c): in the tree; the old or new image of a name. */
 	int vt_tree;
