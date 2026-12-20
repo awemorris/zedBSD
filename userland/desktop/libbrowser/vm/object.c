@@ -74,6 +74,7 @@ static int object_is_length(struct vm_object *object, vm_value key);
 static void object_sync_length(struct vm_heap *heap, struct vm_object *object);
 static int object_key_compare(const void *left, const void *right);
 static int object_array_index(vm_value key, uint32_t *index);
+static int object_array_shrink_keys(struct vm_object *array, uint32_t length, struct wb_vector *keys);
 static int object_array_key_compare(const void *left, const void *right);
 static void object_array_keys_trace(struct vm_heap *heap, void *context);
 
@@ -1060,8 +1061,11 @@ vm_array_set_length(
 		goto cleanup;
 	}
 
-	/* Snapshot present own keys before publishing the shorter metadata; absent indices need no deletion. */
-	error = vm_object_own_keys(heap, array, &keys);
+	/* Only indices from the new length up to the old one, and index keys kept in slots, can need deletion; a native key policy still lists everything. */
+	if (array->native_operations != NULL && array->native_operations->own_keys != NULL)
+		error = vm_object_own_keys(heap, array, &keys);
+	else
+		error = object_array_shrink_keys(array, length, &keys);
 	if (error != 0)
 		goto cleanup;
 	kept = 0;
@@ -1113,6 +1117,75 @@ cleanup:
 
 	/* Succeeded: metadata and the remaining own elements agree with the requested length. */
 	return 0;
+}
+
+/*
+ * Adds the own index keys of an array that deleting from a shorter length can
+ * affect: the present elements from the new length up to the current length,
+ * and every index key kept in a slot.  The caller drops the slot keys that lie
+ * below the new length.
+ */
+static int
+object_array_shrink_keys(
+	struct vm_object *array,
+	uint32_t length,
+	struct wb_vector *keys)
+{
+	vm_value *named_keys;
+	uint32_t *slots;
+	uint32_t *attributes;
+	uint32_t count;
+	uint32_t index;
+	uint32_t value;
+	uint32_t end;
+	vm_value key;
+	int is_index;
+	int error;
+
+	/* Elements are only present below the array's length, which stays unchanged until the caller publishes the new one. */
+	end = array->length;
+	if (end > array->element_capacity)
+		end = array->element_capacity;
+	for (index = length; index < end; index++) {
+		if (array->elements[index] == VM_VALUE_EMPTY)
+			continue;
+		key = vm_value_int32((int32_t)index);
+		error = wb_vector_push(keys, &key);
+		if (error != 0)
+			return error;
+	}
+
+	/* An array's only named property is normally its length. */
+	count = vm_shape_count(array->shape);
+	if (count <= 1U)
+		return 0;
+	named_keys = calloc((size_t)count + 1U, sizeof(*named_keys));
+	if (named_keys == NULL)
+		return ENOMEM;
+	slots = calloc((size_t)count + 1U, sizeof(*slots));
+	if (slots == NULL) {
+		free(named_keys);
+		return ENOMEM;
+	}
+	attributes = calloc((size_t)count + 1U, sizeof(*attributes));
+	if (attributes == NULL) {
+		free(named_keys);
+		free(slots);
+		return ENOMEM;
+	}
+	vm_shape_keys(array->shape, named_keys, slots, attributes);
+
+	/* Index keys stored in slots, whether int32 or atom-backed. */
+	error = 0;
+	for (index = 0; error == 0 && index < count; index++) {
+		is_index = object_array_index(named_keys[index], &value);
+		if (is_index)
+			error = wb_vector_push(keys, &named_keys[index]);
+	}
+	free(named_keys);
+	free(slots);
+	free(attributes);
+	return error;
 }
 
 /*
