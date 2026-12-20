@@ -1061,9 +1061,11 @@ The types of characters are these:
 Signed on x86_64; unsigned on arm64 and riscv64.
 .TP
 .B wchar_t
-An
+A 32-bit integer type:
 .B int
-on all three: signed on x86_64 and riscv64, unsigned on arm64.
+on x86_64 and riscv64,
+.B "unsigned int"
+on arm64.
 .TP
 .BR char16_t ", " char32_t
 .B char16_t
@@ -1197,11 +1199,22 @@ targets:
 and pointers 8.
 In a constant expression that must be evaluated at translation time an overflow,
 a division by zero and a shift by the width of the type or more are errors.
-An enumeration constant must fit an
+Before C23 an enumeration constant must fit an
 .BR int ,
 and an enumeration type is an
+.BR int .
+From C23 on, an enumeration with no underlying type of its own whose values do
+not all fit an
 .B int
-(from C23 an enumeration may name its own underlying type).
+has the first of
+.BR "unsigned int" ,
+.BR long ,
+.BR "unsigned long" ,
+.B "long long"
+and
+.B "unsigned long long"
+that holds every value as its type, and its constants then have the
+enumeration type; an enumeration may also name its underlying type.
 .SS Floating point
 .B float
 is the IEEE 754 binary32 format and
@@ -1240,8 +1253,10 @@ with no scaling of the parts and no step that recovers an infinity or a not-a-nu
 from a result that is not a number, so a quotient whose
 .I cc + dd
 overflows is not what the mathematics gives.
-A real operand is not turned into a complex one: the other value is multiplied
-or divided part by part.
+A real operand is not turned into a complex one: a complex value that is
+multiplied by a real one, or divided by a real one, has its two parts multiplied
+or divided; a real value divided by a complex one is computed with the formula of the
+quotient above.
 The constants the compiler folds are computed in the same way.
 .SS Arrays and pointers
 .B size_t
@@ -1318,8 +1333,9 @@ type is signed, and the sign of a plain
 bit-field is the sign of
 .B char
 of the target (signed on x86_64, unsigned on arm64 and riscv64).
-An enumeration type is unsigned when it has no negative enumerator (and no
-underlying type of its own), and signed otherwise; a
+A bit-field of an enumeration type is unsigned when the enumeration has no
+negative enumeration constant and no underlying type of its own, has the sign
+of the underlying type when it has one, and is signed otherwise; a
 .B _Bool
 bit-field is unsigned.
 .PP
@@ -1368,10 +1384,11 @@ The value of a bit-field of a
 .B _BitInt
 type is converted to that type itself, whatever the width.
 .PP
-An enumeration type is
+Before C23 an enumeration type is
 .BR int :
-the size of its values is 4 and the enumerators have the type
+its size is 4 and its enumeration constants have the type
 .BR int .
+From C23 on it may be another type, as the section on integers says.
 .SS Qualifiers
 An atomic type has the size of the type it qualifies.
 Its alignment is its size when the size is 1, 2, 4, 8 or 16 bytes (so an atomic
@@ -1383,18 +1400,26 @@ An atomic object of 1, 2, 4 or 8 bytes is lock-free, which means that it is read
 written with instructions of the target; any other size, the 16 bytes of a
 .B "long double"
 included, is not, and is reached through the generic functions of the C library.
-A read or write of an object of a type qualified with
+A read or write of an object of a scalar type of 8 bytes or less that is
+qualified with
 .B volatile
 is carried out once for each time it is evaluated, as one access of the size of
 the object (for a bit-field, of the storage unit), and is not combined with
 another or dropped.
+An object of a larger type (a structure, a union, an array, a
+.B "long double"
+or a complex type) is read and written in pieces of 8 bytes or less, in an order
+that is not defined: a
+.B "long double"
+of x86_64 is read as 8 bytes and 2 bytes, and one of arm64 as 8 bytes twice.
 An expression statement that is only such an object reads it once.
 In
 .B v += 2
 the object is read once and written once.
 .SS Declarators
-The compiler sets no limit on the number of pointer, array and function
-declarators that modify a type, except that the memory is finite.
+The compiler sets no fixed limit on the number of pointer, array and function
+declarators that modify a type; the depth of the nesting is limited by the stack
+of the compiler.
 .SS Statements
 The compiler sets no limit on the number of
 .B case
@@ -1509,8 +1534,10 @@ C17
 C23
 202311L
 .PP
-C11 is read by the rules of C17 (the differences between them are only in the
-name that the diagnostics give to the revision).
+C11 is read by the rules of C17 (apart from
+.BR __STDC_VERSION__ ,
+the differences between them are only in the name that the diagnostics give to
+the revision).
 The implementation is a hosted one:
 .B __STDC_HOSTED__
 is 1 from C99 on.
@@ -1542,7 +1569,7 @@ It is a keyword from C99 on; in C89 only the spellings
 .B __restrict
 and
 .B __restrict__
-are accepted.
+are accepted, and they are never reported.
 .TP
 .B inline
 The function specifier, accepted as a keyword in C89 as well unless
