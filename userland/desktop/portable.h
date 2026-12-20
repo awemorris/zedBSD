@@ -11,7 +11,9 @@
  * (Visual Studio); this header gives each thing the program needs one name.
  * The first compilers get their own attributes and builtins unchanged; cl.exe
  * gets the matching __declspec, the intrinsics of <intrin.h> or nothing where
- * the thing only helps a diagnostic.
+ * the thing only helps a diagnostic.  The libraries of the base system that
+ * the desktop programs and the ports of other systems build from the same
+ * sources (libcrypto) include this header too.
  *
  * PORTABLE_MSVC is defined when the compiler is cl.exe itself.  clang-cl takes
  * the GNU spellings (it is clang), and a test may define PORTABLE_MSVC on the

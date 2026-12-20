@@ -31,16 +31,6 @@
  * Secrets in registers and in the stack the compiler uses for them are not
  * wiped.  The arrays this file declares (the keystream bytes of a partial
  * block) are.
- *
- * Procedure referenced: Intel, "Intel Advanced Encryption Standard (AES)
- * New Instructions Set" white paper (the order of the round keys for
- * AESENC, and AESIMC for the inverse cipher's round keys); S. Gueron and
- * M. Kounavis, "Intel Carry-Less Multiplication Instruction and its Usage
- * for Computing the GCM Mode" (white paper, rev. 2.02, 2014) (the carry-less
- * product, the reflection of the product by one bit, the reduction and the
- * aggregated reduction); Intel 64 and IA-32 Architectures Software
- * Developer's Manual, Volume 2 (AESENC, AESENCLAST, AESDEC, AESDECLAST,
- * AESIMC, PCLMULQDQ, PSHUFB, CPUID leaf 1).  The algorithms only.
  */
 
 #include <string.h>
@@ -54,6 +44,15 @@
 #endif
 
 #ifdef PORTABLE_X86_VECTORS
+
+/* The round keys of both directions fit the schedule (a negative array size is an error). */
+typedef char ni_schedule_fits[(CRYC_AESNI_INVERSE_OFFSET + 16U * 15U <= CRYC_AES_SCHEDULE_WORDS * 8U) ? 1 : -1];
+
+/*
+ * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+ * Manual, Volume 2, CPUID leaf 01H: the feature bits of ECX are PCLMULQDQ
+ * (bit 1), SSSE3 (bit 9) and AES (bit 25).
+ */
 
 /* The bits of CPUID.01H:ECX this code needs: PCLMULQDQ (bit 1), SSSE3 (bit 9) and AES (bit 25). */
 #define NI_CPUID_ECX_PCLMULQDQ	0x00000002U
@@ -155,6 +154,13 @@ cryc_aesni_available(void)
 /*
  * Puts the round keys of the cipher in the schedule, and makes those of the
  * inverse cipher after them (FIPS 197 5.3.5).
+ *
+ * Procedure referenced: Intel, "Intel Advanced Encryption Standard (AES)
+ * New Instructions Set" white paper: the round keys are used by AESENC in
+ * the order of FIPS 197 5.2, and the round keys of the inverse cipher
+ * (AESDEC) are those of the cipher in reverse order with AESIMC
+ * (InvMixColumns) applied to all but the first and the last.  The
+ * algorithm only.
  */
 PORTABLE_X86_TARGET void
 cryc_aesni_expand(
@@ -616,6 +622,14 @@ ni_product_add(
  * with the left shifts by 127, 126 and 121, which only the low 64-bit lane
  * feeds.  The shifts of a 128-bit value are the shifts of the two 64-bit
  * lanes with the bits that leave one lane put into the other.
+ *
+ * Procedure referenced: S. Gueron and M. Kounavis, "Intel Carry-Less
+ * Multiplication Instruction and its Usage for Computing the GCM Mode"
+ * (Intel white paper, rev. 2.02, 2014): the carry-less product of 128-bit
+ * values from PCLMULQDQ by Karatsuba's splitting, the shift of the product
+ * by one bit (the reflection of the bit order), the reduction modulo
+ * x^128 + x^7 + x^2 + x + 1 and its aggregation over several blocks.  The
+ * algorithms only.
  */
 static PORTABLE_X86_TARGET portable_v128
 ni_product_finish(
