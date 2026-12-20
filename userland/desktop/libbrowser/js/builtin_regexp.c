@@ -104,6 +104,8 @@ static int regexp_poll(void *context);
 static int regexp_slice(struct vm_realm *realm, const struct vm_string *string, size_t start, size_t end, vm_value *result);
 static size_t regexp_advance(const struct vm_string *string, size_t index, int unicode);
 static int regexp_append(struct wb_units *units, const struct vm_string *string, size_t start, size_t end);
+static int regexp_append_room(struct vm_realm *realm, struct wb_units *units, const struct vm_string *string, size_t start, size_t end);
+static int regexp_append_unit(struct vm_realm *realm, struct wb_units *units, uint16_t unit);
 static int regexp_push_value(struct vm_realm *realm, vm_value array, vm_value value);
 static int regexp_units_value(struct vm_realm *realm, const struct wb_units *units, vm_value *result);
 static int regexp_escape_source(struct vm_realm *realm, const struct vm_string *source, vm_value *result);
@@ -872,28 +874,28 @@ js_regexp_substitution(
 		if (index + 1U < length)
 			next = vm_string_at(replacement, index + 1U);
 		if (unit != '$' || index + 1U >= length) {
-			error = wb_units_append(&out, &unit, 1);
+			error = regexp_append_unit(realm, &out, unit);
 			continue;
 		}
 
 		/* What follows the $. */
 		switch (next) {
 		case '$':
-			error = wb_units_append(&out, &unit, 1);
+			error = regexp_append_unit(realm, &out, unit);
 			index++;
 			break;
 		case '&':
-			error = regexp_append(&out, matched, 0, matched->length);
+			error = regexp_append_room(realm, &out, matched, 0, matched->length);
 			index++;
 			break;
 		case '`':
-			error = regexp_append(&out, string, 0, position);
+			error = regexp_append_room(realm, &out, string, 0, position);
 			index++;
 			break;
 		case '\'':
 			tail = position + matched->length;
 			if (tail < string->length)
-				error = regexp_append(&out, string, tail, string->length);
+				error = regexp_append_room(realm, &out, string, tail, string->length);
 			index++;
 			break;
 		case '<':
@@ -908,7 +910,7 @@ js_regexp_substitution(
 
 			/* Without named captures or a >, the $ is literal. */
 			if (named == VM_VALUE_UNDEFINED || close >= length) {
-				error = wb_units_append(&out, &unit, 1);
+				error = regexp_append_unit(realm, &out, unit);
 				break;
 			}
 
@@ -925,7 +927,7 @@ js_regexp_substitution(
 			if (error == 0 && value != VM_VALUE_UNDEFINED) {
 				error = vm_to_string(realm, value, &text);
 				if (error == 0)
-					error = regexp_append(&out, text, 0, text->length);
+					error = regexp_append_room(realm, &out, text, 0, text->length);
 			}
 
 			/* The pattern ends at the >. */
@@ -934,7 +936,7 @@ js_regexp_substitution(
 		default:
 			/* $n or $nn: two digits unless they name no capture, then one; the $ is literal when neither does. */
 			if (next < '0' || next > '9') {
-				error = wb_units_append(&out, &unit, 1);
+				error = regexp_append_unit(realm, &out, unit);
 				break;
 			}
 
@@ -954,7 +956,7 @@ js_regexp_substitution(
 
 			/* A capture that does not exist leaves the $ literal. */
 			if (number < 1U || number > capture_count) {
-				error = wb_units_append(&out, &unit, 1);
+				error = regexp_append_unit(realm, &out, unit);
 				break;
 			}
 
@@ -963,7 +965,7 @@ js_regexp_substitution(
 			value = captures[number - 1U];
 			if (value != VM_VALUE_UNDEFINED) {
 				text = (struct vm_string *)vm_value_as_cell(value);
-				error = regexp_append(&out, text, 0, text->length);
+				error = regexp_append_room(realm, &out, text, 0, text->length);
 			}
 
 			break;
@@ -2313,6 +2315,42 @@ regexp_advance(
 
 	/* Anything else is one. */
 	return index + 1U;
+}
+
+/* Appends a range of a string's units, failing once the result would pass the string length limit. */
+static int
+regexp_append_room(
+	struct vm_realm *realm,
+	struct wb_units *units,
+	const struct vm_string *string,
+	size_t start,
+	size_t end)
+{
+	int error;
+
+	/* The range, clamped. */
+	if (end > string->length)
+		end = string->length;
+	if (start >= end)
+		return 0;
+
+	/* The limit before any unit is added. */
+	error = vm_string_room(realm, units->length, end - start);
+	if (error != 0)
+		return error;
+	return regexp_append(units, string, start, end);
+}
+
+/* Appends one unit, failing once the result would pass the string length limit. */
+static int
+regexp_append_unit(struct vm_realm *realm, struct wb_units *units, uint16_t unit)
+{
+	int error;
+
+	error = vm_string_room(realm, units->length, 1);
+	if (error != 0)
+		return error;
+	return wb_units_append(units, &unit, 1);
 }
 
 /* Appends a range of a string's units (end clamped to its length). */

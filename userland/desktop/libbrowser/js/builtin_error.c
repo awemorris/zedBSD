@@ -27,6 +27,7 @@
 #include "js/builtin.h"
 
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 
 /*
@@ -46,7 +47,9 @@ static int error_stack_get(struct vm_realm *realm, vm_value this_value, const vm
 static int error_stack_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int error_capture_stack_trace(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int error_stack_format(struct vm_realm *realm, vm_value target, const struct vm_stack_trace *trace, struct vm_string **text);
-static int error_stack_frame(struct wb_buffer *out, const struct vm_stack_frame *frame);
+static int error_stack_string(struct vm_realm *realm, struct wb_units *out, const struct vm_string *string);
+static int error_stack_ascii(struct vm_realm *realm, struct wb_units *out, const char *text);
+static int error_stack_frame(struct vm_realm *realm, struct wb_units *out, const struct vm_stack_frame *frame);
 static int error_stack_define(struct vm_realm *realm, vm_value target, vm_value value, int *done);
 
 /*
@@ -520,6 +523,51 @@ error_capture_stack_trace(
 	return 0;
 }
 
+/* Appends a string's units to the text of a call stack: the RangeError of a text too long. */
+static int
+error_stack_string(
+	struct vm_realm *realm,
+	struct wb_units *out,
+	const struct vm_string *string)
+{
+	int status;
+
+	status = vm_string_room(realm, out->length, string->length);
+	if (status != 0)
+		return status;
+	status = vm_string_append_units(string, out);
+	return status;
+}
+
+/* Appends ASCII text to the text of a call stack: the RangeError of a text too long. */
+static int
+error_stack_ascii(
+	struct vm_realm *realm,
+	struct wb_units *out,
+	const char *text)
+{
+	size_t index;
+	size_t length;
+	uint16_t unit;
+	int status;
+
+	length = strlen(text);
+	status = vm_string_room(realm, out->length, length);
+	if (status != 0)
+		return status;
+
+	/* Each byte is one unit. */
+	for (index = 0; index < length; index++) {
+		unit = (uint16_t)(unsigned char)text[index];
+		status = wb_units_append(out, &unit, 1);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: the text. */
+	return 0;
+}
+
 /* Writes the text of a call stack: the error string of the target, then a line for each frame. */
 static int
 error_stack_format(
@@ -528,7 +576,7 @@ error_stack_format(
 	const struct vm_stack_trace *trace,
 	struct vm_string **text)
 {
-	struct wb_buffer out;
+	struct wb_units out;
 	vm_value header;
 	uint32_t index;
 	int status;
@@ -543,20 +591,17 @@ error_stack_format(
 		*text = trace->text;
 		return 0;
 	}
-	wb_buffer_init(&out);
-	status = vm_string_to_utf8((const struct vm_string *)vm_value_as_cell(header), &out);
+	wb_units_init(&out);
+	status = error_stack_string(realm, &out, (const struct vm_string *)vm_value_as_cell(header));
 
 	/* A line for each frame, the innermost first. */
 	for (index = 0; status == 0 && index < trace->count; index++)
-		status = error_stack_frame(&out, &trace->frames[index]);
+		status = error_stack_frame(realm, &out, &trace->frames[index]);
 
 	/* The text as a string. */
-	if (status == 0) {
-		*text = vm_string_from_utf8(realm->heap, wb_buffer_string(&out), out.length);
-		if (*text == NULL)
-			status = ENOMEM;
-	}
-	wb_buffer_release(&out);
+	if (status == 0)
+		status = vm_units_string(realm, out.data, out.length, text);
+	wb_units_release(&out);
 	if (status != 0)
 		return status;
 
@@ -573,43 +618,41 @@ error_stack_format(
  */
 static int
 error_stack_frame(
-	struct wb_buffer *out,
+	struct vm_realm *realm,
+	struct wb_units *out,
 	const struct vm_stack_frame *frame)
 {
 	const struct vm_script_source *script;
-	struct wb_buffer where;
+	char position[32];
 	int status;
 
+	/* The frame's function. */
+	status = error_stack_ascii(realm, out, "\n    at ");
+	if (status == 0 && frame->name != NULL) {
+		if ((frame->flags & VM_FRAME_CONSTRUCT) != 0U)
+			status = error_stack_ascii(realm, out, "new ");
+		if (status == 0)
+			status = error_stack_string(realm, out, frame->name);
+		if (status == 0)
+			status = error_stack_ascii(realm, out, " (");
+	}
+
 	/* Where the frame stands: the script's URL when the script is known and not made at run time. */
-	wb_buffer_init(&where);
 	script = vm_script_source_of(frame->source);
-	status = 0;
-	if (script != NULL && script->url != NULL && (script->flags & VM_SOURCE_DYNAMIC) == 0U) {
-		status = vm_string_to_utf8(script->url, &where);
-	} else {
-		status = wb_buffer_append_string(&where, "<anonymous>");
+	if (status == 0) {
+		if (script != NULL && script->url != NULL && (script->flags & VM_SOURCE_DYNAMIC) == 0U)
+			status = error_stack_string(realm, out, script->url);
+		else
+			status = error_stack_ascii(realm, out, "<anonymous>");
 	}
 
 	/* The position, in a script that was made by the page. */
-	if (status == 0 && script != NULL && frame->line != 0U)
-		status = wb_buffer_printf(&where, ":%u:%u", (unsigned)frame->line, (unsigned)frame->column);
-
-	/* The frame's function. */
-	if (status == 0)
-		status = wb_buffer_append_string(out, "\n    at ");
-	if (status == 0 && frame->name != NULL) {
-		if ((frame->flags & VM_FRAME_CONSTRUCT) != 0U)
-			status = wb_buffer_append_string(out, "new ");
-		if (status == 0)
-			status = vm_string_to_utf8(frame->name, out);
-		if (status == 0)
-			status = wb_buffer_append_string(out, " (");
+	if (status == 0 && script != NULL && frame->line != 0U) {
+		snprintf(position, sizeof(position), ":%u:%u", (unsigned)frame->line, (unsigned)frame->column);
+		status = error_stack_ascii(realm, out, position);
 	}
-	if (status == 0)
-		status = wb_buffer_append_string(out, wb_buffer_string(&where));
 	if (status == 0 && frame->name != NULL)
-		status = wb_buffer_append_string(out, ")");
-	wb_buffer_release(&where);
+		status = error_stack_ascii(realm, out, ")");
 	if (status != 0)
 		return status;
 
