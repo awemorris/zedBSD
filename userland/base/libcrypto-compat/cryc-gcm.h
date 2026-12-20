@@ -11,10 +11,13 @@
  *
  * Constant time.  The key, the hash subkey H, the plaintext and the GHASH
  * state are secret.  The GHASH multiplication (6.3, Algorithm 1) is done
- * without a table indexed by H or by the data: the intended form is
- * Algorithm 1 itself, with each "if x_i = 1" and "if LSB1(V) = 1" turned
- * into a mask; any faster form the implementer chooses keeps that
- * property.  Tags are compared with cryc_ct_equal.
+ * without a table indexed by H or by the data and without a branch on
+ * them: on a machine whose integer multiplication takes the same time for
+ * every operand (x86-64, arm64, riscv64) as a carry-less product made from
+ * integer multiplications of numbers with holes in them, and on any other
+ * machine as the bit-by-bit loop of Algorithm 1, with each "if x_i = 1" and
+ * "if LSB1(V) = 1" turned into a mask.  Both give the product of Algorithm 1.  Tags are
+ * compared with cryc_ct_equal.
  *
  * Only 16-byte tags are produced and checked (TLS uses no shorter tag).
  */
