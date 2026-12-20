@@ -20,13 +20,30 @@
  * A group with fewer than four blocks has zero bytes in the unused lanes
  * and nothing is read back from them.
  *
+ * Getting into and out of that form.  The 64 bytes of a group are read as
+ * eight little-endian 64-bit words (word k holds bytes 8k to 8k + 7).
+ * Bit i of byte j of word k sits at bit 8j + i of word k.  Slice i needs it
+ * at bit 8k + j.  That is the transposition of an 8 x 8 matrix of bits
+ * inside every word (bit 8j + i to bit 8i + j), followed by the
+ * transposition of an 8 x 8 matrix of bytes between the eight words (byte i
+ * of word k to byte k of word i).  Both are done with swaps of masked
+ * fields (delta swaps); the way out is the same two steps in the opposite
+ * order, as each of them is its own inverse.
+ *
  * The round keys.  schedule[8 * k + i] is slice i of round key k with the
  * same round key in all four lanes (bit 16 * b + n is bit i of byte n of
  * round key k).  Words after the last round key are zero.
  *
  * Nothing here indexes memory or branches with a key byte or a state byte:
- * the S-box and its inverse are circuits of AND and XOR on the slices.  The loop bounds
- * and the indices are the sizes and the round numbers, which are public.
+ * the S-box and its inverse are circuits of AND and XOR on the slices.  The
+ * loop bounds and the indices are the sizes and the round numbers, which are
+ * public.
+ *
+ * Secrets in local arrays.  The helpers that work on slices keep only
+ * scalar locals: the state they change is an array of the function that
+ * calls them.  A function that is an entry of this file (key expansion,
+ * block encryption and decryption, the counter mode) owns the arrays that
+ * hold the state and the bytes, and wipes them once, before it returns.
  */
 
 #include <string.h>
@@ -58,6 +75,10 @@
 #define AES_ROWS_LOW		CRYC_U64(0x77777777U, 0x77777777U)
 #define AES_ROWS_HIGH		AES_ROW3
 
+/* The bits in rows 0 and 1 and in rows 2 and 3, the targets of the rotation by two rows. */
+#define AES_ROWS_01		CRYC_U64(0x33333333U, 0x33333333U)
+#define AES_ROWS_23		CRYC_U64(0xccccccccU, 0xccccccccU)
+
 /*
  * The bits of columns r to 3 and of columns 0 to r - 1 in every lane, for
  * the rows r = 1, 2 and 3 of ShiftRows: the part of a row that moves right
@@ -71,24 +92,19 @@
 #define AES_COLUMNS_BELOW3	CRYC_U64(0x0fff0fffU, 0x0fff0fffU)
 
 /*
- * The constant added in the affine transformation of the S-box: bit i of c
- * is the constant of equation (5.3) for output bit i, and a slice whose
- * bit of c is 1 is complemented.
- *
- * Values referenced: FIPS 197 (May 2023 update) 5.1.1, equation (5.3) and
- * equation (5.4), c = {63} = 01100011 (bits 0, 1, 5 and 6 set).
+ * The masks of the three delta swaps that transpose the 8 x 8 bits of a
+ * word (bit 8j + i to bit 8i + j), and the shifts they use (7, 14, 28):
+ * the pairs of bits that are exchanged are those whose row and column
+ * differ.
  */
-#define AES_SBOX_AFFINE		0x63U
+#define AES_BITS_MASK1		CRYC_U64(0x00aa00aaU, 0x00aa00aaU)
+#define AES_BITS_MASK2		CRYC_U64(0x0000ccccU, 0x0000ccccU)
+#define AES_BITS_MASK4		CRYC_U64(0x00000000U, 0xf0f0f0f0U)
 
-/*
- * The constant of the inverse affine transformation of InvSubBytes: bit i
- * of d is added to output bit i, which is the XOR of the input bits i + 2,
- * i + 5 and i + 7 (mod 8).
- *
- * Values referenced: FIPS 197 (May 2023 update) 5.3.2, equation (5.16),
- * d = {05} = 00000101 (bits 0 and 2 set).
- */
-#define AES_INV_SBOX_AFFINE	0x05U
+/* The masks of the swaps of bytes between words, for the shifts 8, 16 and 32. */
+#define AES_BYTES_MASK1		CRYC_U64(0x00ff00ffU, 0x00ff00ffU)
+#define AES_BYTES_MASK2		CRYC_U64(0x0000ffffU, 0x0000ffffU)
+#define AES_BYTES_MASK4		CRYC_U64(0x00000000U, 0xffffffffU)
 
 /*
  * The reduction polynomial of GF(2^8) without its top term: m(x) = x^8 +
@@ -97,26 +113,20 @@
  */
 #define AES_REDUCTION		0x1bU
 
-/* Multiplies two field elements held as eight slices each: out = left * right in GF(2^8) (4.2). */
-static void aes_field_multiply(uint64_t *out, const uint64_t *left, const uint64_t *right);
-
-/* Squares a field element held as eight slices (4.2, equation (4.2) with both factors equal; squaring is linear). */
-static void aes_field_square(uint64_t *out, const uint64_t *in);
-
-/* Replaces every byte of the slices by its multiplicative inverse in GF(2^8) (4.4; 0 stays 0). */
-static void aes_invert_slices(uint64_t *slices);
-
-/* Applies the S-box of 5.1.1 to every byte of the slices at once: the inverse of 4.4 then the affine transformation (5.3). */
+/* Applies the S-box of 5.1.1 to every byte of the slices at once (a Boolean circuit of 128 gates). */
 static void aes_sub_slices(uint64_t *slices);
+
+/* Applies the inverse affine transformation of 5.3.2 to every byte of the slices (equation (5.16)). */
+static void aes_inverse_affine(uint64_t *slices);
 
 /* Applies the inverse S-box of 5.3.2 to every byte of the slices: the inverse affine transformation (5.16), then the inverse of 4.4. */
 static void aes_inv_sub_slices(uint64_t *slices);
 
-/* Multiplies every byte of eight slices by {02} (XTIMES, 4.5), from in to out (out may not be in). */
-static void aes_xtimes(uint64_t *out, const uint64_t *in);
-
 /* Rotates the bytes of every column up by one row: the byte of row r + 1 moves to row r (the row 0 byte moves to row 3). */
 static uint64_t aes_rotate_rows(uint64_t slice);
+
+/* Rotates the bytes of every column by two rows: the bytes of rows 2 and 3 move to rows 0 and 1, and the other way. */
+static uint64_t aes_rotate_rows2(uint64_t slice);
 
 /* Applies ShiftRows to the slices (5.1.2). */
 static void aes_shift_rows(uint64_t *slices);
@@ -130,17 +140,29 @@ static void aes_inv_shift_rows(uint64_t *slices);
 /* Applies InvMixColumns to the slices (5.3.3). */
 static void aes_inv_mix_columns(uint64_t *slices);
 
-/* Reads size bytes (at most 64) into the slices; the bytes beyond are zero. */
-static void aes_load(uint64_t *slices, const uint8_t *in, size_t size);
+/* Exchanges the bits of x that mask selects with the bits shift places higher (one delta swap). */
+static uint64_t aes_delta_swap(uint64_t x, uint64_t mask, unsigned int shift);
 
-/* Writes size bytes (at most 64) from the slices. */
-static void aes_store(const uint64_t *slices, uint8_t *out, size_t size);
+/* Exchanges the bits of *high that mask selects with the bits of *low shift places higher (a swap of masked fields between two words). */
+static void aes_swap_move(uint64_t *low, uint64_t *high, uint64_t mask, unsigned int shift);
+
+/* Transposes the 8 x 8 bits of a word: bit 8j + i moves to bit 8i + j. */
+static uint64_t aes_transpose_bits(uint64_t word);
+
+/* Transposes the 8 x 8 bytes of eight words: byte i of word k moves to byte k of word i. */
+static void aes_transpose_bytes(uint64_t *words);
+
+/* Reads 64 bytes into the slices. */
+static void aes_pack(uint64_t *slices, const uint8_t *in);
+
+/* Turns the slices into the eight little-endian words of the 64 bytes they hold; the slices are used up. */
+static void aes_unpack(uint64_t *slices);
 
 /* Makes the slices of a round key (16 bytes) with the key in all four lanes. */
 static void aes_load_round_key(uint64_t *slices, const uint8_t *round_key);
 
-/* Applies SubWord (5.2) to a word: the S-box on each of its four bytes. */
-static uint32_t aes_sub_word(uint32_t word);
+/* Applies SubWord (5.2) to a word: the S-box on each of its four bytes, with eight words of scratch. */
+static uint32_t aes_sub_word(uint32_t word, uint64_t *scratch);
 
 /* Encrypts up to four blocks held as slices with the round keys (Algorithm 1, 5.1). */
 static void aes_cipher_slices(const struct cryc_aes *aes, uint64_t *slices);
@@ -149,222 +171,244 @@ static void aes_cipher_slices(const struct cryc_aes *aes, uint64_t *slices);
 static void aes_inv_cipher_slices(const struct cryc_aes *aes, uint64_t *slices);
 
 /*
- * Multiplies two elements of GF(2^8) (4.2) held in slice form: the product
- * polynomial is the sum of left_i * right_j * x^(i + j), the AND of two
- * slices and an XOR into the slice i + j, and the terms of degree 8 to 14
- * are folded down with x^8 = x^4 + x^3 + x + 1 (4.1).
- */
-static void
-aes_field_multiply(
-	uint64_t *out,
-	const uint64_t *left,
-	const uint64_t *right)
-{
-	uint64_t product[15];
-	unsigned int i;
-	unsigned int j;
-
-	/* Starts the product with no terms. */
-	for (i = 0; i < 15U; i++)
-		product[i] = 0;
-
-	/* Adds every partial product of the schoolbook multiplication. */
-	for (i = 0; i < AES_SLICES; i++) {
-		for (j = 0; j < AES_SLICES; j++)
-			product[i + j] ^= left[i] & right[j];
-	}
-
-	/*
-	 * Folds the high terms into the low ones from the top down, so that a
-	 * term produced by a fold (degrees 10 to 12) is folded in turn.
-	 */
-	for (i = 14U; i >= AES_SLICES; i--) {
-		product[i - 8U] ^= product[i];
-		product[i - 7U] ^= product[i];
-		product[i - 5U] ^= product[i];
-		product[i - 4U] ^= product[i];
-	}
-
-	/* Takes the low eight terms. */
-	for (i = 0; i < AES_SLICES; i++)
-		out[i] = product[i];
-
-	/* The partial products are secret. */
-	cryc_wipe(product, sizeof(product));
-}
-
-/*
- * Squares an element of GF(2^8) held in slice form.  The square of b is
- * the sum of b_i * x^(2 * i); reducing x^0, x^2, ... x^14 modulo m(x) gives
- * the bytes 01, 04, 10, 40, 1b, 6c, ab and 9a, so output bit j is the XOR
- * of the input bits i whose byte has bit j set.
- */
-static void
-aes_field_square(
-	uint64_t *out,
-	const uint64_t *in)
-{
-	uint64_t squared[8];
-	unsigned int i;
-
-	/*
-	 * The output bits, from the table of the reduced powers: x^8 = 1b is
-	 * 00011011, x^10 = 6c is 01101100, x^12 = ab is 10101011 and x^14 = 9a
-	 * is 10011010.
-	 */
-	squared[0] = in[0] ^ in[4] ^ in[6];
-	squared[1] = in[4] ^ in[6] ^ in[7];
-	squared[2] = in[1] ^ in[5];
-	squared[3] = in[4] ^ in[5] ^ in[6] ^ in[7];
-	squared[4] = in[2] ^ in[4] ^ in[7];
-	squared[5] = in[5] ^ in[6];
-	squared[6] = in[3] ^ in[5];
-	squared[7] = in[6] ^ in[7];
-
-	/* Copies the result, so that out may be in, and wipes the local copy of the secret slices. */
-	for (i = 0; i < AES_SLICES; i++)
-		out[i] = squared[i];
-	cryc_wipe(squared, sizeof(squared));
-}
-
-/*
- * Replaces every byte by its multiplicative inverse (4.4; 0 maps to 0):
- * the power 254 of the byte (the group of nonzero elements has order
- * 255), found with the addition chain 2, 3, 12, 15, 240, 252, 254 using
- * four multiplications and seven squarings.
- */
-static void
-aes_invert_slices(
-	uint64_t *slices)
-{
-	uint64_t power2[8];
-	uint64_t power3[8];
-	uint64_t power12[8];
-	uint64_t power15[8];
-	uint64_t power240[8];
-	uint64_t power252[8];
-	uint64_t temp[8];
-
-	/* The powers 2 and 3 of the byte. */
-	aes_field_square(power2, slices);
-	aes_field_multiply(power3, power2, slices);
-
-	/* The power 12, the square of the square of the power 3. */
-	aes_field_square(temp, power3);
-	aes_field_square(power12, temp);
-
-	/* The power 15 = 12 + 3. */
-	aes_field_multiply(power15, power12, power3);
-
-	/* The power 240 = 15 * 16, four squarings. */
-	aes_field_square(temp, power15);
-	aes_field_square(temp, temp);
-	aes_field_square(temp, temp);
-	aes_field_square(power240, temp);
-
-	/* The power 252 = 240 + 12 and the power 254 = 252 + 2, the inverse, in place. */
-	aes_field_multiply(power252, power240, power12);
-	aes_field_multiply(slices, power252, power2);
-
-	/* The intermediate powers are secret. */
-	cryc_wipe(power2, sizeof(power2));
-	cryc_wipe(power3, sizeof(power3));
-	cryc_wipe(power12, sizeof(power12));
-	cryc_wipe(power15, sizeof(power15));
-	cryc_wipe(power240, sizeof(power240));
-	cryc_wipe(power252, sizeof(power252));
-	cryc_wipe(temp, sizeof(temp));
-}
-
-/*
- * Applies the S-box: the multiplicative inverse of 4.4, then the affine
- * transformation of equation (5.3): output bit i is the XOR of the
- * inverse's bits i, i + 4, i + 5, i + 6 and i + 7 (mod 8), complemented
- * where c has bit i.
+ * Applies the S-box of 5.1.1 to every byte of the slices: the
+ * multiplicative inverse in GF(2^8) of 4.4 (0 maps to 0), then the affine
+ * transformation of equation (5.3).
+ *
+ * The circuit has 128 gates, of which 34 are AND, and a depth of 16 gates:
+ * it is the depth-16 circuit of Boyar and Peralta.  Its last linear layer
+ * includes the affine transformation.  Its eight inputs U0 to U7 are the
+ * bits of the byte from the most significant (U0 is slice 7), and its
+ * outputs are written in the same order.  The four XNOR gates (the
+ * complemented outputs) add the constant c = {63} of (5.3).  Every gate
+ * works on all 64 bytes of the group at once.
+ *
+ * Procedure referenced: J. Boyar and R. Peralta, "A depth-16 circuit for
+ * the AES S-box", in Information Security and Privacy Research, SEC 2012,
+ * IFIP AICT 376, Springer, 2012 (IACR ePrint 2011/332); the first version
+ * of the technique is in "A new combinational logic minimization technique
+ * with applications to cryptology", SEA 2010, LNCS 6049 (IACR ePrint
+ * 2009/191).  The unit tests compare all 256 bytes with Table 4 of
+ * FIPS 197.
  */
 static void
 aes_sub_slices(
 	uint64_t *slices)
 {
-	uint64_t inverse[8];
-	uint64_t complement;
-	unsigned int i;
+	uint64_t U0, U1, U2, U3, U4, U5, U6, U7;
+	uint64_t T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14;
+	uint64_t T15, T16, T17, T18, T19, T20, T21, T22, T23, T24, T25, T26, T27;
+	uint64_t M1, M2, M3, M4, M5, M6, M7, M8, M9, M10, M11, M12, M13, M14, M15, M16, M17, M18, M19, M20, M21;
+	uint64_t M22, M23, M24, M25, M26, M27, M28, M29, M30, M31, M32, M33, M34, M35, M36, M37, M38, M39, M40, M41, M42;
+	uint64_t M43, M44, M45, M46, M47, M48, M49, M50, M51, M52, M53, M54, M55, M56, M57, M58, M59, M60, M61, M62, M63;
+	uint64_t L0, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13, L14, L15;
+	uint64_t L16, L17, L18, L19, L20, L21, L22, L23, L24, L25, L26, L27, L28, L29;
 
-	/* The inverse of every byte. */
-	for (i = 0; i < AES_SLICES; i++)
-		inverse[i] = slices[i];
-	aes_invert_slices(inverse);
+	/* The eight slices are the inputs of the circuit, the most significant bit first. */
+	U0 = slices[7];
+	U1 = slices[6];
+	U2 = slices[5];
+	U3 = slices[4];
+	U4 = slices[3];
+	U5 = slices[2];
+	U6 = slices[1];
+	U7 = slices[0];
 
-	/* The affine transformation, slice by slice. */
-	for (i = 0; i < AES_SLICES; i++) {
-		slices[i] = inverse[i] ^
-		    inverse[(i + 4U) & 7U] ^
-		    inverse[(i + 5U) & 7U] ^
-		    inverse[(i + 6U) & 7U] ^
-		    inverse[(i + 7U) & 7U];
+	/* The top linear layer: sums of input bits. */
+	T1 = U0 ^ U3;
+	T2 = U0 ^ U5;
+	T3 = U0 ^ U6;
+	T4 = U3 ^ U5;
+	T5 = U4 ^ U6;
+	T6 = T1 ^ T5;
+	T7 = U1 ^ U2;
+	T8 = U7 ^ T6;
+	T9 = U7 ^ T7;
+	T10 = T6 ^ T7;
+	T11 = U1 ^ U5;
+	T12 = U2 ^ U5;
+	T13 = T3 ^ T4;
+	T14 = T6 ^ T11;
+	T15 = T5 ^ T11;
+	T16 = T5 ^ T12;
+	T17 = T9 ^ T16;
+	T18 = U3 ^ U7;
+	T19 = T7 ^ T18;
+	T20 = T1 ^ T19;
+	T21 = U6 ^ U7;
+	T22 = T7 ^ T21;
+	T23 = T2 ^ T22;
+	T24 = T2 ^ T10;
+	T25 = T20 ^ T17;
+	T26 = T3 ^ T16;
+	T27 = T1 ^ T12;
 
-		/* A slice is complemented where the constant c has a 1. */
-		complement = 0 - (uint64_t)((AES_SBOX_AFFINE >> i) & 1U);
-		slices[i] ^= complement;
-	}
+	/* The nonlinear middle: the inversion, from the AND gates and the sums between them. */
+	M1 = T13 & T6;
+	M2 = T23 & T8;
+	M3 = T14 ^ M1;
+	M4 = T19 & U7;
+	M5 = M4 ^ M1;
+	M6 = T3 & T16;
+	M7 = T22 & T9;
+	M8 = T26 ^ M6;
+	M9 = T20 & T17;
+	M10 = M9 ^ M6;
+	M11 = T1 & T15;
+	M12 = T4 & T27;
+	M13 = M12 ^ M11;
+	M14 = T2 & T10;
+	M15 = M14 ^ M11;
+	M16 = M3 ^ M2;
+	M17 = M5 ^ T24;
+	M18 = M8 ^ M7;
+	M19 = M10 ^ M15;
+	M20 = M16 ^ M13;
+	M21 = M17 ^ M15;
+	M22 = M18 ^ M13;
+	M23 = M19 ^ T25;
+	M24 = M22 ^ M23;
+	M25 = M22 & M20;
+	M26 = M21 ^ M25;
+	M27 = M20 ^ M21;
+	M28 = M23 ^ M25;
+	M29 = M28 & M27;
+	M30 = M26 & M24;
+	M31 = M20 & M23;
+	M32 = M27 & M31;
+	M33 = M27 ^ M25;
+	M34 = M21 & M22;
+	M35 = M24 & M34;
+	M36 = M24 ^ M25;
+	M37 = M21 ^ M29;
+	M38 = M32 ^ M33;
+	M39 = M23 ^ M30;
+	M40 = M35 ^ M36;
+	M41 = M38 ^ M40;
+	M42 = M37 ^ M39;
+	M43 = M37 ^ M38;
+	M44 = M39 ^ M40;
+	M45 = M42 ^ M41;
+	M46 = M44 & T6;
+	M47 = M40 & T8;
+	M48 = M39 & U7;
+	M49 = M43 & T16;
+	M50 = M38 & T9;
+	M51 = M37 & T17;
+	M52 = M42 & T15;
+	M53 = M45 & T27;
+	M54 = M41 & T10;
+	M55 = M44 & T13;
+	M56 = M40 & T23;
+	M57 = M39 & T19;
+	M58 = M43 & T3;
+	M59 = M38 & T22;
+	M60 = M37 & T20;
+	M61 = M42 & T1;
+	M62 = M45 & T4;
+	M63 = M41 & T2;
 
-	/* The inverse is secret. */
-	cryc_wipe(inverse, sizeof(inverse));
+	/* The bottom linear layer, which includes the affine transformation of (5.3). */
+	L0 = M61 ^ M62;
+	L1 = M50 ^ M56;
+	L2 = M46 ^ M48;
+	L3 = M47 ^ M55;
+	L4 = M54 ^ M58;
+	L5 = M49 ^ M61;
+	L6 = M62 ^ L5;
+	L7 = M46 ^ L3;
+	L8 = M51 ^ M59;
+	L9 = M52 ^ M53;
+	L10 = M53 ^ L4;
+	L11 = M60 ^ L2;
+	L12 = M48 ^ M51;
+	L13 = M50 ^ L0;
+	L14 = M52 ^ M61;
+	L15 = M55 ^ L1;
+	L16 = M56 ^ L0;
+	L17 = M57 ^ L1;
+	L18 = M58 ^ L8;
+	L19 = M63 ^ L4;
+	L20 = L0 ^ L1;
+	L21 = L1 ^ L7;
+	L22 = L3 ^ L12;
+	L23 = L18 ^ L2;
+	L24 = L15 ^ L9;
+	L25 = L6 ^ L10;
+	L26 = L7 ^ L9;
+	L27 = L8 ^ L10;
+	L28 = L11 ^ L14;
+	L29 = L11 ^ L17;
+
+	/* The output slices, the constant {63} of (5.3) as complements. */
+	slices[7] = L6 ^ L24;
+	slices[6] = ~(L16 ^ L26);
+	slices[5] = ~(L19 ^ L28);
+	slices[4] = L6 ^ L21;
+	slices[3] = L20 ^ L22;
+	slices[2] = L25 ^ L29;
+	slices[1] = ~(L13 ^ L27);
+	slices[0] = ~(L6 ^ L23);
+}
+
+/*
+ * The inverse affine transformation of InvSubBytes, equation (5.16):
+ * output bit i is the XOR of the input bits i + 2, i + 5 and i + 7 (mod 8),
+ * complemented where d has bit i.
+ *
+ * Values referenced: FIPS 197 (May 2023 update) 5.3.2, equation (5.16),
+ * d = {05} = 00000101 (bits 0 and 2 set).
+ */
+static void
+aes_inverse_affine(
+	uint64_t *slices)
+{
+	uint64_t n0;
+	uint64_t n1;
+	uint64_t n2;
+	uint64_t n3;
+	uint64_t n4;
+	uint64_t n5;
+	uint64_t n6;
+	uint64_t n7;
+
+	/* Bits 0 and 2 of the output are complemented, as bits 0 and 2 of d are 1. */
+	n0 = ~(slices[2] ^ slices[5] ^ slices[7]);
+	n1 = slices[3] ^ slices[6] ^ slices[0];
+	n2 = ~(slices[4] ^ slices[7] ^ slices[1]);
+	n3 = slices[5] ^ slices[0] ^ slices[2];
+	n4 = slices[6] ^ slices[1] ^ slices[3];
+	n5 = slices[7] ^ slices[2] ^ slices[4];
+	n6 = slices[0] ^ slices[3] ^ slices[5];
+	n7 = slices[1] ^ slices[4] ^ slices[6];
+
+	/* Replaces the slices. */
+	slices[0] = n0;
+	slices[1] = n1;
+	slices[2] = n2;
+	slices[3] = n3;
+	slices[4] = n4;
+	slices[5] = n5;
+	slices[6] = n6;
+	slices[7] = n7;
 }
 
 /*
  * Applies the inverse S-box (5.3.2): the inverse of the affine
- * transformation, equation (5.16): output bit i is the XOR of the input
- * bits i + 2, i + 5 and i + 7 (mod 8), complemented where d has bit i;
- * then the multiplicative inverse of 4.4.
+ * transformation (5.16), then the multiplicative inverse of 4.4.  The
+ * multiplicative inverse of y is the inverse of the affine transformation
+ * of the S-box of y, as the S-box is that inverse followed by the affine
+ * transformation; so the S-box circuit is run on the result of (5.16) and
+ * its output goes through (5.16) again.
  */
 static void
 aes_inv_sub_slices(
 	uint64_t *slices)
 {
-	uint64_t affine[8];
-	uint64_t complement;
-	unsigned int i;
-
-	/* The inverse affine transformation, slice by slice. */
-	for (i = 0; i < AES_SLICES; i++) {
-		affine[i] = slices[(i + 2U) & 7U] ^
-		    slices[(i + 5U) & 7U] ^
-		    slices[(i + 7U) & 7U];
-
-		/* A slice is complemented where the constant d has a 1. */
-		complement = 0 - (uint64_t)((AES_INV_SBOX_AFFINE >> i) & 1U);
-		affine[i] ^= complement;
-	}
-
-	/* The inverse of every byte. */
-	for (i = 0; i < AES_SLICES; i++)
-		slices[i] = affine[i];
-	aes_invert_slices(slices);
-
-	/* The intermediate bytes are secret. */
-	cryc_wipe(affine, sizeof(affine));
-}
-
-/*
- * Multiplies every byte by {02} (XTIMES, 4.5): the slices move up one
- * bit, and the top bit is folded back with m(x) (slice 0 takes slice 7,
- * slices 1, 3 and 4 also add it).
- */
-static void
-aes_xtimes(
-	uint64_t *out,
-	const uint64_t *in)
-{
-	/* The shifted slices, with the reduction of the top bit. */
-	out[0] = in[7];
-	out[1] = in[0] ^ in[7];
-	out[2] = in[1];
-	out[3] = in[2] ^ in[7];
-	out[4] = in[3] ^ in[7];
-	out[5] = in[4];
-	out[6] = in[5];
-	out[7] = in[6];
+	/* The inverse affine transformation, the S-box, the inverse affine transformation. */
+	aes_inverse_affine(slices);
+	aes_sub_slices(slices);
+	aes_inverse_affine(slices);
 }
 
 /*
@@ -381,6 +425,25 @@ aes_rotate_rows(
 	/* Rows 1, 2 and 3 take the place of rows 0, 1 and 2; row 0 becomes row 3. */
 	rotated = (slice >> 1) & AES_ROWS_LOW;
 	rotated |= (slice << 3) & AES_ROWS_HIGH;
+
+	/* Reports the lane with every row moved. */
+	return rotated;
+}
+
+/*
+ * Moves the byte of row r + 2 of every column to row r (mod 4): bit p of
+ * the result is bit p + 2 of the input for the rows 0 and 1, and bit p - 2
+ * for the rows 2 and 3.
+ */
+static uint64_t
+aes_rotate_rows2(
+	uint64_t slice)
+{
+	uint64_t rotated;
+
+	/* Rows 2 and 3 take the place of rows 0 and 1, rows 0 and 1 that of rows 2 and 3. */
+	rotated = (slice >> 2) & AES_ROWS_01;
+	rotated |= (slice << 2) & AES_ROWS_23;
 
 	/* Reports the lane with every row moved. */
 	return rotated;
@@ -426,50 +489,51 @@ aes_shift_rows(
 
 /*
  * MixColumns (5.1.3): s'[r] = {02} * s[r] + {03} * s[r + 1] + s[r + 2] +
- * s[r + 3] (indices mod 4) in every column, which is {02} * (s[r] + s[r +
- * 1]) + s[r + 1] + s[r + 2] + s[r + 3].  The multiplication by {02} is
- * XTIMES (4.5) on the slices: slice 0 takes slice 7 of the operand and
- * slices 1, 3 and 4 also add it.
+ * s[r + 3] (indices mod 4) in every column.  With a[r] = s[r] + s[r + 1]
+ * that is {02} * a[r] + s[r + 1] + a[r + 2], since s[r + 2] + s[r + 3] is
+ * a[r + 2].  The multiplication by {02} is XTIMES (4.5) on the slices:
+ * output slice i takes slice i - 1 of the operand (slice 0 takes slice 7),
+ * and slices 1, 3 and 4 also add slice 7, which is the reduction by m(x).
+ * So output slice i is a_(i-1) + [i in {1, 3, 4}] a_7 + rot1(s_i) +
+ * rot2(a_i), where rot1 and rot2 bring the byte of row r + 1 and of row
+ * r + 2 to row r.
  */
 static void
 aes_mix_columns(
 	uint64_t *slices)
 {
-	uint64_t next1[8];
-	uint64_t next2[8];
-	uint64_t next3[8];
-	uint64_t sum[8];
-	uint64_t mixed[8];
-	unsigned int i;
+	uint64_t r0, r1, r2, r3, r4, r5, r6, r7;
+	uint64_t a0, a1, a2, a3, a4, a5, a6, a7;
 
-	/* The bytes one, two and three rows further down in the column. */
-	for (i = 0; i < AES_SLICES; i++) {
-		next1[i] = aes_rotate_rows(slices[i]);
-		next2[i] = aes_rotate_rows(next1[i]);
-		next3[i] = aes_rotate_rows(next2[i]);
-		sum[i] = slices[i] ^ next1[i];
-	}
+	/* The bytes one row further down in the column. */
+	r0 = aes_rotate_rows(slices[0]);
+	r1 = aes_rotate_rows(slices[1]);
+	r2 = aes_rotate_rows(slices[2]);
+	r3 = aes_rotate_rows(slices[3]);
+	r4 = aes_rotate_rows(slices[4]);
+	r5 = aes_rotate_rows(slices[5]);
+	r6 = aes_rotate_rows(slices[6]);
+	r7 = aes_rotate_rows(slices[7]);
 
-	/* {02} * (s[r] + s[r + 1]) by XTIMES (4.5): shift up one bit, and fold the top bit back by m(x). */
-	mixed[0] = sum[7];
-	mixed[1] = sum[0] ^ sum[7];
-	mixed[2] = sum[1];
-	mixed[3] = sum[2] ^ sum[7];
-	mixed[4] = sum[3] ^ sum[7];
-	mixed[5] = sum[4];
-	mixed[6] = sum[5];
-	mixed[7] = sum[6];
+	/* a[r] = s[r] + s[r + 1]. */
+	a0 = slices[0] ^ r0;
+	a1 = slices[1] ^ r1;
+	a2 = slices[2] ^ r2;
+	a3 = slices[3] ^ r3;
+	a4 = slices[4] ^ r4;
+	a5 = slices[5] ^ r5;
+	a6 = slices[6] ^ r6;
+	a7 = slices[7] ^ r7;
 
-	/* Adds s[r + 1], s[r + 2] and s[r + 3]. */
-	for (i = 0; i < AES_SLICES; i++)
-		slices[i] = mixed[i] ^ next1[i] ^ next2[i] ^ next3[i];
-
-	/* The state is secret. */
-	cryc_wipe(next1, sizeof(next1));
-	cryc_wipe(next2, sizeof(next2));
-	cryc_wipe(next3, sizeof(next3));
-	cryc_wipe(sum, sizeof(sum));
-	cryc_wipe(mixed, sizeof(mixed));
+	/* The output slices, with the reduction of the top bit in slices 0, 1, 3 and 4. */
+	slices[0] = a7 ^ r0 ^ aes_rotate_rows2(a0);
+	slices[1] = a0 ^ a7 ^ r1 ^ aes_rotate_rows2(a1);
+	slices[2] = a1 ^ r2 ^ aes_rotate_rows2(a2);
+	slices[3] = a2 ^ a7 ^ r3 ^ aes_rotate_rows2(a3);
+	slices[4] = a3 ^ a7 ^ r4 ^ aes_rotate_rows2(a4);
+	slices[5] = a4 ^ r5 ^ aes_rotate_rows2(a5);
+	slices[6] = a5 ^ r6 ^ aes_rotate_rows2(a6);
+	slices[7] = a6 ^ r7 ^ aes_rotate_rows2(a7);
 }
 
 /*
@@ -519,84 +583,175 @@ aes_inv_shift_rows(
  * {03}{04} + {01}{05} = {09}.  So each byte first takes s[r] + {04} * (s[r]
  * + s[r + 2]), and MixColumns follows (circulant matrices commute, so the
  * order does not matter).
+ *
+ * With b = s[r] + s[r + 2], the multiplication by {04} is XTIMES (4.5)
+ * twice; written out on the slices, output slice 0 is b6, slice 1 is
+ * b6 + b7, slice 2 is b0 + b7, slice 3 is b1 + b6, slice 4 is b2 + b6 + b7,
+ * slice 5 is b3 + b7, slice 6 is b4 and slice 7 is b5.
  */
 static void
 aes_inv_mix_columns(
 	uint64_t *slices)
 {
-	uint64_t sum[8];
-	uint64_t twice[8];
-	uint64_t four_times[8];
-	uint64_t next1;
-	uint64_t next2;
-	unsigned int i;
+	uint64_t b0, b1, b2, b3, b4, b5, b6, b7;
 
-	/* s[r] + s[r + 2]: the byte two rows further down is two row rotations away. */
-	for (i = 0; i < AES_SLICES; i++) {
-		next1 = aes_rotate_rows(slices[i]);
-		next2 = aes_rotate_rows(next1);
-		sum[i] = slices[i] ^ next2;
-	}
+	/* b = s[r] + s[r + 2]: the byte two rows further down is a rotation by two rows. */
+	b0 = slices[0] ^ aes_rotate_rows2(slices[0]);
+	b1 = slices[1] ^ aes_rotate_rows2(slices[1]);
+	b2 = slices[2] ^ aes_rotate_rows2(slices[2]);
+	b3 = slices[3] ^ aes_rotate_rows2(slices[3]);
+	b4 = slices[4] ^ aes_rotate_rows2(slices[4]);
+	b5 = slices[5] ^ aes_rotate_rows2(slices[5]);
+	b6 = slices[6] ^ aes_rotate_rows2(slices[6]);
+	b7 = slices[7] ^ aes_rotate_rows2(slices[7]);
 
-	/* {04} * (s[r] + s[r + 2]), two XTIMES. */
-	aes_xtimes(twice, sum);
-	aes_xtimes(four_times, twice);
+	/* Adds {04} * b to every byte. */
+	slices[0] ^= b6;
+	slices[1] ^= b6 ^ b7;
+	slices[2] ^= b0 ^ b7;
+	slices[3] ^= b1 ^ b6;
+	slices[4] ^= b2 ^ b6 ^ b7;
+	slices[5] ^= b3 ^ b7;
+	slices[6] ^= b4;
+	slices[7] ^= b5;
 
-	/* Adds it to every byte, then MixColumns. */
-	for (i = 0; i < AES_SLICES; i++)
-		slices[i] ^= four_times[i];
+	/* Then MixColumns. */
 	aes_mix_columns(slices);
-
-	/* The state is secret. */
-	cryc_wipe(sum, sizeof(sum));
-	cryc_wipe(twice, sizeof(twice));
-	cryc_wipe(four_times, sizeof(four_times));
 }
 
 /*
- * Puts bit i of byte p into bit p of slice i.  The positions are public
- * (the byte index and the bit index), the values are only shifted.
+ * One delta swap: the bit of x at a position that mask selects and the bit
+ * shift places higher change places.  Written as the XOR of the two bits
+ * (t) added to both, which is the exchange when they differ and nothing
+ * when they are equal.
+ *
+ * Procedure referenced: H. S. Warren, Hacker's Delight, 2nd ed., section
+ * 7-3 (transposing a bit matrix), and D. E. Knuth, The Art of Computer
+ * Programming 4A, section 7.1.3 (delta swaps).
+ */
+static uint64_t
+aes_delta_swap(
+	uint64_t x,
+	uint64_t mask,
+	unsigned int shift)
+{
+	uint64_t t;
+
+	/* The positions where the bit and the one shift places higher differ. */
+	t = (x ^ (x >> shift)) & mask;
+
+	/* Adds the difference to both of the bits. */
+	return x ^ t ^ (t << shift);
+}
+
+/*
+ * A swap of masked fields between two words: the bits of *high that mask
+ * selects change places with the bits of *low that are shift places
+ * higher (the same computation as aes_delta_swap, with the two bits in two
+ * words).
  */
 static void
-aes_load(
+aes_swap_move(
+	uint64_t *low,
+	uint64_t *high,
+	uint64_t mask,
+	unsigned int shift)
+{
+	uint64_t t;
+
+	/* The positions where the two bits differ. */
+	t = ((*low >> shift) ^ *high) & mask;
+
+	/* Adds the difference to both of the bits. */
+	*high ^= t;
+	*low ^= t << shift;
+}
+
+/*
+ * Transposes the 8 x 8 matrix of bits a word holds, bit 8j + i going to bit
+ * 8i + j: three delta swaps, of the bits that are 1, 2 and 4 rows and
+ * columns apart.
+ */
+static uint64_t
+aes_transpose_bits(
+	uint64_t word)
+{
+	/* The bits one row and one column apart (a difference of 7 places). */
+	word = aes_delta_swap(word, AES_BITS_MASK1, 7U);
+
+	/* Two rows and two columns apart (14 places). */
+	word = aes_delta_swap(word, AES_BITS_MASK2, 14U);
+
+	/* Four rows and four columns apart (28 places). */
+	word = aes_delta_swap(word, AES_BITS_MASK4, 28U);
+
+	/* Reports the transposed word. */
+	return word;
+}
+
+/*
+ * Transposes the 8 x 8 matrix of bytes the eight words hold, byte i of
+ * word k going to byte k of word i: swaps of fields of 8, 16 and 32 bits
+ * between the words 1, 2 and 4 apart.
+ */
+static void
+aes_transpose_bytes(
+	uint64_t *words)
+{
+	/* Words 1 apart, bytes 1 apart. */
+	aes_swap_move(&words[0], &words[1], AES_BYTES_MASK1, 8U);
+	aes_swap_move(&words[2], &words[3], AES_BYTES_MASK1, 8U);
+	aes_swap_move(&words[4], &words[5], AES_BYTES_MASK1, 8U);
+	aes_swap_move(&words[6], &words[7], AES_BYTES_MASK1, 8U);
+
+	/* Words 2 apart, bytes 2 apart. */
+	aes_swap_move(&words[0], &words[2], AES_BYTES_MASK2, 16U);
+	aes_swap_move(&words[1], &words[3], AES_BYTES_MASK2, 16U);
+	aes_swap_move(&words[4], &words[6], AES_BYTES_MASK2, 16U);
+	aes_swap_move(&words[5], &words[7], AES_BYTES_MASK2, 16U);
+
+	/* Words 4 apart, bytes 4 apart. */
+	aes_swap_move(&words[0], &words[4], AES_BYTES_MASK4, 32U);
+	aes_swap_move(&words[1], &words[5], AES_BYTES_MASK4, 32U);
+	aes_swap_move(&words[2], &words[6], AES_BYTES_MASK4, 32U);
+	aes_swap_move(&words[3], &words[7], AES_BYTES_MASK4, 32U);
+}
+
+/*
+ * Reads the 64 bytes of a group as eight little-endian words (so the result
+ * is the same on a big-endian machine) and transposes them into the
+ * slices.  The bytes are read through cryc_load_le64, never through a cast
+ * of the pointer to a 64-bit type, as the bytes may be unaligned.
+ */
+static void
+aes_pack(
 	uint64_t *slices,
-	const uint8_t *in,
-	size_t size)
+	const uint8_t *in)
 {
-	size_t position;
-	unsigned int i;
+	unsigned int k;
 
-	/* Starts with zero slices. */
-	for (i = 0; i < AES_SLICES; i++)
-		slices[i] = 0;
+	/* The words, each transposed in itself. */
+	for (k = 0; k < AES_SLICES; k++)
+		slices[k] = aes_transpose_bits(cryc_load_le64(in + 8U * k));
 
-	/* Each byte contributes one bit to every slice. */
-	for (position = 0; position < size; position++) {
-		for (i = 0; i < AES_SLICES; i++)
-			slices[i] |= (uint64_t)((in[position] >> i) & 1U) << position;
-	}
+	/* Then the bytes between the words. */
+	aes_transpose_bytes(slices);
 }
 
 /*
- * Collects bit p of the slices into byte p.
+ * The way out: the same two transpositions in the opposite order give the
+ * eight little-endian words of the bytes.
  */
 static void
-aes_store(
-	const uint64_t *slices,
-	uint8_t *out,
-	size_t size)
+aes_unpack(
+	uint64_t *slices)
 {
-	size_t position;
-	unsigned int value;
-	unsigned int i;
+	unsigned int k;
 
-	/* Each byte is rebuilt from one bit of every slice. */
-	for (position = 0; position < size; position++) {
-		value = 0;
-		for (i = 0; i < AES_SLICES; i++)
-			value |= (unsigned int)((slices[i] >> position) & 1U) << i;
-		out[position] = (uint8_t)value;
-	}
+	/* The bytes between the words, then the bits in each word. */
+	aes_transpose_bytes(slices);
+	for (k = 0; k < AES_SLICES; k++)
+		slices[k] = aes_transpose_bits(slices[k]);
 }
 
 /*
@@ -624,28 +779,40 @@ aes_load_round_key(
 
 /*
  * SubWord (5.2): the four bytes of the word go through the S-box circuit
- * as the first four byte positions of one group of slices.
+ * as the first four byte positions of one group of slices (bit n of slice
+ * i is bit i of the n-th byte of the word, the most significant first).
+ * The eight words of scratch belong to the caller, who wipes them.
  */
 static uint32_t
 aes_sub_word(
-	uint32_t word)
+	uint32_t word,
+	uint64_t *scratch)
 {
-	uint64_t slices[8];
-	uint8_t bytes[4];
 	uint32_t result;
+	uint32_t byte;
+	unsigned int n;
+	unsigned int i;
 
-	/* The word as bytes in the order of 3.4, the first byte the most significant. */
-	cryc_store_be32(bytes, word);
+	/* The slices of the four bytes. */
+	for (i = 0; i < AES_SLICES; i++) {
+		scratch[i] = 0;
+		for (n = 0; n < 4U; n++) {
+			byte = (word >> (24U - 8U * n)) & 0xffU;
+			scratch[i] |= (uint64_t)((byte >> i) & 1U) << n;
+		}
+	}
 
 	/* The S-box on each byte. */
-	aes_load(slices, bytes, sizeof(bytes));
-	aes_sub_slices(slices);
-	aes_store(slices, bytes, sizeof(bytes));
-	result = cryc_load_be32(bytes);
+	aes_sub_slices(scratch);
 
-	/* The bytes come from the key. */
-	cryc_wipe(slices, sizeof(slices));
-	cryc_wipe(bytes, sizeof(bytes));
+	/* The word back from the slices. */
+	result = 0;
+	for (n = 0; n < 4U; n++) {
+		byte = 0;
+		for (i = 0; i < AES_SLICES; i++)
+			byte |= (uint32_t)((scratch[i] >> n) & 1U) << i;
+		result |= byte << (24U - 8U * n);
+	}
 
 	/* Reports the substituted word. */
 	return result;
@@ -734,6 +901,7 @@ cryc_aes_init(
 	size_t key_size)
 {
 	uint32_t words[AES_MAX_WORDS];
+	uint64_t scratch[AES_SLICES];
 	uint8_t round_key[CRYC_AES_BLOCK];
 	uint32_t temp;
 	uint32_t rcon;
@@ -775,14 +943,14 @@ cryc_aes_init(
 		if (word_index % key_words == 0U) {
 			/* RotWord, SubWord, then the round constant in the first byte. */
 			temp = (temp << 8) | (temp >> 24);
-			temp = aes_sub_word(temp);
+			temp = aes_sub_word(temp, scratch);
 			temp ^= rcon << 24;
 			rcon <<= 1;
 			if ((rcon & 0x100U) != 0U)
 				rcon = (rcon ^ 0x100U) ^ AES_REDUCTION;
 		} else if (key_words > 6U && word_index % key_words == 4U) {
 			/* AES-256 only: a SubWord in the middle of the group. */
-			temp = aes_sub_word(temp);
+			temp = aes_sub_word(temp, scratch);
 		}
 
 		/* The new word is the one a key length back, combined with the transformed one. */
@@ -796,8 +964,9 @@ cryc_aes_init(
 		aes_load_round_key(aes->schedule + AES_SLICES * round, round_key);
 	}
 
-	/* The words and the bytes are the key. */
+	/* The words, the scratch slices and the bytes are the key. */
 	cryc_wipe(words, sizeof(words));
+	cryc_wipe(scratch, sizeof(scratch));
 	cryc_wipe(round_key, sizeof(round_key));
 
 	/* Succeeded: *aes holds the round keys. */
@@ -815,28 +984,47 @@ cryc_aes_encrypt_blocks(
 	uint8_t *out,
 	size_t count)
 {
-	uint64_t slices[8];
+	uint64_t slices[AES_SLICES];
+	uint8_t bytes[AES_GROUP_BYTES];
 	size_t group;
+	size_t size;
+	unsigned int k;
 
 	/* Each group is read completely before it is written, so in may be out. */
 	while (count > 0) {
 		group = count;
 		if (group > AES_GROUP_BLOCKS)
 			group = AES_GROUP_BLOCKS;
+		size = group * CRYC_AES_BLOCK;
 
-		/* Encrypts the group. */
-		aes_load(slices, in, group * CRYC_AES_BLOCK);
-		aes_cipher_slices(aes, slices);
-		aes_store(slices, out, group * CRYC_AES_BLOCK);
+		if (group == AES_GROUP_BLOCKS) {
+			/* A whole group, straight from in to out. */
+			aes_pack(slices, in);
+			aes_cipher_slices(aes, slices);
+			aes_unpack(slices);
+			for (k = 0; k < AES_SLICES; k++)
+				cryc_store_le64(out + 8U * k, slices[k]);
+		} else {
+			/* A short group goes through a zero-padded buffer. */
+			memset(bytes, 0, sizeof(bytes));
+			memcpy(bytes, in, size);
+			aes_pack(slices, bytes);
+			aes_cipher_slices(aes, slices);
+			aes_unpack(slices);
+			for (k = 0; k < AES_SLICES; k++)
+				cryc_store_le64(bytes + 8U * k, slices[k]);
+			memcpy(out, bytes, size);
+		}
 
 		/* Moves on to the next group. */
-		in += group * CRYC_AES_BLOCK;
-		out += group * CRYC_AES_BLOCK;
+		in += size;
+		out += size;
 		count -= group;
 	}
 
-	/* The slices hold plaintext and ciphertext. */
+	/* The slices and the buffer hold plaintext and ciphertext. */
 	cryc_wipe(slices, sizeof(slices));
+	cryc_wipe(bytes, sizeof(bytes));
 }
 
 /*
@@ -850,34 +1038,57 @@ cryc_aes_decrypt_blocks(
 	uint8_t *out,
 	size_t count)
 {
-	uint64_t slices[8];
+	uint64_t slices[AES_SLICES];
+	uint8_t bytes[AES_GROUP_BYTES];
 	size_t group;
+	size_t size;
+	unsigned int k;
 
 	/* Each group is read completely before it is written, so in may be out. */
 	while (count > 0) {
 		group = count;
 		if (group > AES_GROUP_BLOCKS)
 			group = AES_GROUP_BLOCKS;
+		size = group * CRYC_AES_BLOCK;
 
-		/* Decrypts the group. */
-		aes_load(slices, in, group * CRYC_AES_BLOCK);
-		aes_inv_cipher_slices(aes, slices);
-		aes_store(slices, out, group * CRYC_AES_BLOCK);
+		if (group == AES_GROUP_BLOCKS) {
+			/* A whole group, straight from in to out. */
+			aes_pack(slices, in);
+			aes_inv_cipher_slices(aes, slices);
+			aes_unpack(slices);
+			for (k = 0; k < AES_SLICES; k++)
+				cryc_store_le64(out + 8U * k, slices[k]);
+		} else {
+			/* A short group goes through a zero-padded buffer. */
+			memset(bytes, 0, sizeof(bytes));
+			memcpy(bytes, in, size);
+			aes_pack(slices, bytes);
+			aes_inv_cipher_slices(aes, slices);
+			aes_unpack(slices);
+			for (k = 0; k < AES_SLICES; k++)
+				cryc_store_le64(bytes + 8U * k, slices[k]);
+			memcpy(out, bytes, size);
+		}
 
 		/* Moves on to the next group. */
-		in += group * CRYC_AES_BLOCK;
-		out += group * CRYC_AES_BLOCK;
+		in += size;
+		out += size;
 		count -= group;
 	}
 
-	/* The slices hold ciphertext and plaintext. */
+	/* The slices and the buffer hold ciphertext and plaintext. */
 	cryc_wipe(slices, sizeof(slices));
+	cryc_wipe(bytes, sizeof(bytes));
 }
 
 /*
  * XORs size bytes of in with the keystream E(CB), E(inc32(CB)), ... (SP
- * 800-38D 6.5, GCTR).  Up to four counter blocks are made and encrypted
- * together; inc32 (6.2) adds 1 modulo 2^32 to the last four bytes.
+ * 800-38D 6.5, GCTR).  Four counter blocks are made and encrypted together
+ * in every pass, whether or not all of them are used; inc32 (6.2) adds 1
+ * modulo 2^32 to the last four bytes.  Nothing here branches on the
+ * counter: the passes are counted by size, and the 32-bit counter is
+ * added to and stored, never compared (when the IV of GCM is not 96 bits
+ * long, the counter comes from GHASH under the secret H).
  */
 void
 cryc_aes_ctr32_xor(
@@ -887,13 +1098,14 @@ cryc_aes_ctr32_xor(
 	uint8_t *out,
 	size_t size)
 {
-	uint8_t blocks[AES_GROUP_BYTES];
-	uint8_t keystream[AES_GROUP_BYTES];
+	uint8_t bytes[AES_GROUP_BYTES];
+	uint64_t slices[AES_SLICES];
 	uint32_t count32;
 	size_t chunk;
 	size_t block_count;
 	size_t block;
 	size_t index;
+	unsigned int k;
 
 	/* With no bytes the counter stays as it is. */
 	if (size == 0)
@@ -909,21 +1121,31 @@ cryc_aes_ctr32_xor(
 			chunk = AES_GROUP_BYTES;
 		block_count = (chunk + CRYC_AES_BLOCK - 1U) / CRYC_AES_BLOCK;
 
-		/* The counter blocks: the first 12 bytes are the counter's, the last four count up. */
-		for (block = 0; block < block_count; block++) {
-			memcpy(blocks + block * CRYC_AES_BLOCK, counter, 12);
-			cryc_store_be32(blocks + block * CRYC_AES_BLOCK + 12, count32 + (uint32_t)block);
+		/* The four counter blocks of the pass: the first 12 bytes are the counter's, the last four count up. */
+		for (block = 0; block < AES_GROUP_BLOCKS; block++) {
+			memcpy(bytes + block * CRYC_AES_BLOCK, counter, 12);
+			cryc_store_be32(bytes + block * CRYC_AES_BLOCK + 12, count32 + (uint32_t)block);
 		}
 
 		/* The counter value after this chunk. */
 		count32 = count32 + (uint32_t)block_count;
 
-		/* The keystream. */
-		cryc_aes_encrypt_blocks(aes, blocks, keystream, block_count);
+		/* The keystream, as eight little-endian words. */
+		aes_pack(slices, bytes);
+		aes_cipher_slices(aes, slices);
+		aes_unpack(slices);
 
-		/* XORs the bytes in use; the rest of the last block's keystream is dropped. */
-		for (index = 0; index < chunk; index++)
-			out[index] = (uint8_t)(in[index] ^ keystream[index]);
+		if (chunk == AES_GROUP_BYTES) {
+			/* A whole pass: XORs a word at a time. */
+			for (k = 0; k < AES_SLICES; k++)
+				cryc_store_le64(out + 8U * k, cryc_load_le64(in + 8U * k) ^ slices[k]);
+		} else {
+			/* The last, short pass: the keystream as bytes, the bytes in use XORed, the rest dropped. */
+			for (k = 0; k < AES_SLICES; k++)
+				cryc_store_le64(bytes + 8U * k, slices[k]);
+			for (index = 0; index < chunk; index++)
+				out[index] = (uint8_t)(in[index] ^ bytes[index]);
+		}
 
 		/* Moves on to the next chunk. */
 		in += chunk;
@@ -935,8 +1157,8 @@ cryc_aes_ctr32_xor(
 	cryc_store_be32(counter + 12, count32);
 
 	/* The keystream is secret. */
-	cryc_wipe(keystream, sizeof(keystream));
-	cryc_wipe(blocks, sizeof(blocks));
+	cryc_wipe(slices, sizeof(slices));
+	cryc_wipe(bytes, sizeof(bytes));
 }
 
 /*

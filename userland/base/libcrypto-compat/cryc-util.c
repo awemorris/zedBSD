@@ -318,6 +318,29 @@ cryc_load_le32(
 }
 
 /*
+ * Reads a 64-bit little-endian integer from bytes[0..7].
+ */
+uint64_t
+cryc_load_le64(
+	const uint8_t *bytes)
+{
+	uint64_t value;
+
+	/* The first byte is the least significant one. */
+	value = (uint64_t)bytes[0];
+	value |= (uint64_t)bytes[1] << 8;
+	value |= (uint64_t)bytes[2] << 16;
+	value |= (uint64_t)bytes[3] << 24;
+	value |= (uint64_t)bytes[4] << 32;
+	value |= (uint64_t)bytes[5] << 40;
+	value |= (uint64_t)bytes[6] << 48;
+	value |= (uint64_t)bytes[7] << 56;
+
+	/* Reports the 64-bit value. */
+	return value;
+}
+
+/*
  * Writes the low 16 bits of value big-endian into bytes[0..1].
  */
 void

@@ -12,23 +12,21 @@
  *
  * Constant time.  The key, the round keys and every state byte are
  * secret.  The implementation has no table indexed by a secret: SubBytes
- * and InvSubBytes are computed, not looked up.  The intended form is
- * bitsliced: several blocks are held as eight 64-bit words (bit i of every
- * state byte of every block in word i), and SubBytes is evaluated as a
- * boolean circuit on the eight words.  The circuit is the S-box of 5.1.1
- * itself: the multiplicative inverse in GF(2^8) modulo m(x) of equation
- * (4.3) (4.4, with 0 mapped to 0), followed by the affine transformation
- * of equation (5.3).  The inverse may be computed as b^254 (equation
- * (4.11)) with the multiplication of 4.2 written as boolean operations on
- * the slices, or by any other circuit the implementer derives from 4.2
- * and 4.4; the unit tests check every one of the 256 inputs against the
- * S-box of Table 4.  ShiftRows and
- * MixColumns are permutations and XORs of the slices.  The key expansion
- * (5.2, Algorithm 2) uses the same SubBytes circuit for SubWord.  The
- * inverse cipher (5.3, Algorithm 3) uses the same round keys in reverse
- * order; InvSubBytes is the inverse affine transformation of equation
- * (5.16) followed by the same inversion circuit, and InvShiftRows and
- * InvMixColumns are permutations and XORs of the slices again.
+ * and InvSubBytes are computed, not looked up.  The form is bitsliced:
+ * several blocks are held as eight 64-bit words (bit i of every state byte
+ * of every block in word i), and SubBytes is evaluated as a boolean
+ * circuit on the eight words.  The circuit computes the S-box of 5.1.1: the
+ * multiplicative inverse in GF(2^8) modulo m(x) of equation (4.3) (4.4,
+ * with 0 mapped to 0), followed by the affine transformation of equation
+ * (5.3); the .c file names the circuit.  The unit tests check every one of
+ * the 256 inputs against the S-box of Table 4.  ShiftRows and MixColumns
+ * are permutations and XORs of the slices.  The key expansion (5.2,
+ * Algorithm 2) uses the same SubBytes circuit for SubWord.  The inverse
+ * cipher (5.3, Algorithm 3) uses the same round keys in reverse order;
+ * InvSubBytes is the inverse affine transformation of equation (5.16),
+ * the same circuit, and the inverse affine transformation again (the S-box
+ * is the inverse followed by the affine transformation), and InvShiftRows
+ * and InvMixColumns are permutations and XORs of the slices again.
  *
  * Inputs and outputs are byte strings in the order of 3.4 (input byte n
  * is s[n mod 4, n / 4]).

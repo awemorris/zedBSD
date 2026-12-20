@@ -210,6 +210,9 @@ uint64_t cryc_load_be64(const uint8_t *bytes);
 /* Reads a 32-bit little-endian integer from bytes[0..3]. */
 uint32_t cryc_load_le32(const uint8_t *bytes);
 
+/* Reads a 64-bit little-endian integer from bytes[0..7], byte by byte (never through a cast of the pointer: bytes may be unaligned). */
+uint64_t cryc_load_le64(const uint8_t *bytes);
+
 /* Writes the low 16 bits of value big-endian into bytes[0..1]. */
 void cryc_store_be16(uint8_t *bytes, uint32_t value);
 
