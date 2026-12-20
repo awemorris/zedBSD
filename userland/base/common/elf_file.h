@@ -225,7 +225,8 @@
 #define ELF_FILE_DT_PREINIT_ARRAYSZ 33
 
 /*
- * The ELF header of an open file, every field widened to 64 bits.
+ * The ELF header of an open file.  The addresses and offsets are widened to
+ * 64 bits; the other fields keep the size they have in the file.
  *
  * The count fields (shnum, phnum) and shstrndx hold what the file says;
  * the escape values are resolved in struct elf_file (section_count,
@@ -240,7 +241,8 @@ struct elf_file_header {
 };
 
 /*
- * One section header of an open file, every field widened to 64 bits.
+ * One section header of an open file.  Fields that are 32 bits in one class
+ * and 64 bits in the other are widened to the larger.
  */
 struct elf_file_section {
 	uint32_t name, type;
@@ -250,7 +252,8 @@ struct elf_file_section {
 };
 
 /*
- * One program header of an open file, every field widened to 64 bits.
+ * One program header of an open file.  Fields that are 32 bits in one class
+ * and 64 bits in the other are widened to the larger.
  */
 struct elf_file_segment {
 	uint32_t type, flags;
@@ -264,7 +267,7 @@ struct elf_file_symbol {
 	uint32_t name;		/* offset in the linked string table */
 	uint64_t value, size;
 	unsigned char bind, type, visibility;
-	uint16_t shndx;		/* SHN_XINDEX is resolved through SHT_SYMTAB_SHNDX when present */
+	uint32_t shndx;		/* SHN_XINDEX is resolved through SHT_SYMTAB_SHNDX when present */
 };
 
 /*
@@ -289,11 +292,12 @@ struct elf_file {
 	size_t size;
 	int is64;			/* 1 for ELFCLASS64 */
 	int big_endian;			/* 1 for ELFDATA2MSB */
-	struct elf_file_header header;	/* e_type .. e_shstrndx, widened to 64 bits */
+	struct elf_file_header header;	/* e_type .. e_shstrndx, as in the file */
 	struct elf_file_section *sections;	/* e_shnum entries, malloc'd */
 	size_t section_count;
 	struct elf_file_segment *segments;	/* e_phnum entries, malloc'd */
 	size_t segment_count;
+	size_t *shndx_sections;		/* per section: its SHT_SYMTAB_SHNDX section, or (size_t)-1; malloc'd */
 };
 
 /*
@@ -332,8 +336,10 @@ const char *elf_file_section_name(const struct elf_file *file, size_t index);
  * Returns 0 and fills symbol, or EINVAL when the section is not a symbol
  * table, its entry size is smaller than a symbol, or the index is out of
  * range.  A shndx of SHN_XINDEX is replaced by the entry of the
- * SHT_SYMTAB_SHNDX section that links to this table when there is one; a
- * resolved index that does not fit 16 bits is refused with EINVAL.
+ * SHT_SYMTAB_SHNDX section that links to this table when there is one, and
+ * stays SHN_XINDEX when there is none; the symbol is refused with EINVAL when
+ * that section has no entry for the index.  The resolved value is kept whole,
+ * so it can be 0xff00 or more.
  */
 int elf_file_symbol(const struct elf_file *file, size_t section, size_t index, struct elf_file_symbol *symbol);
 
@@ -351,9 +357,10 @@ int elf_file_relocation(const struct elf_file *file, size_t section, size_t inde
  *
  * The array is the PT_DYNAMIC segment, or the SHT_DYNAMIC section when
  * there is no segment.  Returns 0 and fills tag and value, or EINVAL when
- * the file has no dynamic array or the index is out of range.  The index
- * counts the entries before the first DT_NULL, so DT_NULL itself is never
- * returned.
+ * the file has no dynamic array or the index is out of range.  The entries
+ * are counted up to and including the first DT_NULL, so the terminator is
+ * the last one returned; an array that has no DT_NULL ends with its last
+ * whole entry.
  */
 int elf_file_dynamic(const struct elf_file *file, size_t index, int64_t *tag, uint64_t *value);
 
@@ -371,7 +378,8 @@ const char *elf_file_string(const struct elf_file *file, size_t string_section, 
  *
  * Only an allocated section (SHF_ALLOC) is looked up in the segments, and
  * it is held by a segment when its whole memory range lies in the memory
- * range (p_vaddr, p_memsz) of the segment.  The first such segment wins.
+ * range (p_vaddr, p_memsz) of the segment; a section of size 0 must also
+ * start before the end of the segment.  The first such segment wins.
  * Returns 0 when the index is out of range.
  */
 uint64_t elf_file_section_load_address(const struct elf_file *file, size_t index);
@@ -384,8 +392,9 @@ uint64_t elf_file_section_load_address(const struct elf_file *file, size_t index
 size_t elf_file_entry_count(const struct elf_file *file, size_t section);
 
 /*
- * Returns the number of entries of the dynamic array, those before the first
- * DT_NULL; 0 when the file has no dynamic array.
+ * Returns the number of entries of the dynamic array, the first DT_NULL
+ * included; 0 when the file has no dynamic array.  An array that has no
+ * DT_NULL counts all its whole entries.
  */
 size_t elf_file_dynamic_count(const struct elf_file *file);
 

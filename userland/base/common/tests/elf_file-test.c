@@ -650,6 +650,7 @@ test_object(
 	int64_t tag;
 	uint64_t value;
 	int error;
+	int missing;
 	static const unsigned char text_bytes[7] = { 0x55, 0xe8, 0, 0, 0, 0, 0xc3 };
 	static const unsigned char data_bytes[8] = { 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11 };
 
@@ -683,9 +684,20 @@ test_object(
 	check(file.section_count >= 7, "x86_64 object: at least 7 sections");
 	check(strcmp(elf_file_section_name(&file, 0), "") == 0, "section 0 has no name");
 	check(file.header.shstrndx == shstrtab, "x86_64 object: e_shstrndx is .shstrtab");
-	if (text == (size_t)-1 || data == (size_t)-1 || rela == (size_t)-1 ||
-	    symtab == (size_t)-1 || strtab == (size_t)-1 ||
-	    shstrtab == (size_t)-1) {
+	missing = 0;
+	if (text == (size_t)-1)
+		missing = 1;
+	if (data == (size_t)-1)
+		missing = 1;
+	if (rela == (size_t)-1)
+		missing = 1;
+	if (symtab == (size_t)-1)
+		missing = 1;
+	if (strtab == (size_t)-1)
+		missing = 1;
+	if (shstrtab == (size_t)-1)
+		missing = 1;
+	if (missing) {
 		elf_file_close(&file);
 		return;
 	}
@@ -976,9 +988,11 @@ test_big32(void)
 	free(copy);
 
 	/* Checks the dynamic section of a file without segments, signed tag. */
-	check(elf_file_dynamic_count(&file) == 1, "ELF32: 1 dynamic entry before DT_NULL");
+	check(elf_file_dynamic_count(&file) == 2, "ELF32: 2 dynamic entries, DT_NULL included");
 	error = elf_file_dynamic(&file, 0, &tag, &value);
 	check(error == 0 && tag == -2 && value == 9, "ELF32: dynamic entry 0 is tag -2, value 9");
+	error = elf_file_dynamic(&file, 1, &tag, &value);
+	check(error == 0 && tag == ELF_FILE_DT_NULL, "ELF32: dynamic entry 1 is DT_NULL");
 	exercise(&file);
 	elf_file_close(&file);
 }
@@ -996,28 +1010,40 @@ test_truncation(
 	size_t size)
 {
 	struct elf_file file;
+	struct elf_file empty;
 	unsigned char *copy;
 	size_t length;
 	size_t refused;
+	size_t left_behind;
+	int different;
 	int error;
 
 	/* Opens every strict prefix, from 1 byte to all but the last. */
+	memset(&empty, 0, sizeof(empty));
 	refused = 0;
+	left_behind = 0;
 	for (length = 1;
 	     length < size;
 	     length++) {
 		copy = malloc(length);
 		memcpy(copy, image, length);
+		memset(&file, 0xa5, sizeof(file));
 		error = elf_file_open(copy, length, &file);
 		if (error == EINVAL)
 			refused++;
+		if (error != 0) {
+			different = memcmp(&file, &empty, sizeof(file));
+			if (different != 0)
+				left_behind++;
+		}
 		if (error == 0)
 			elf_file_close(&file);
 		free(copy);
 	}
 
-	/* Every prefix must have been refused. */
+	/* Every prefix must have been refused, and left file zeroed. */
 	check(refused == size - 1, "every truncated file is refused with EINVAL");
+	check(left_behind == 0, "a refused file is left zeroed");
 }
 
 /*
@@ -1055,11 +1081,12 @@ test_model(void)
 	symtab = find_section(&file, ".symtab");
 	check(text == 1 && outside == 2 && symtab == 3, "model: section names");
 
-	/* Checks the dynamic array: one entry before DT_NULL. */
-	check(elf_file_dynamic_count(&file) == 1, "model: 1 dynamic entry before DT_NULL");
+	/* Checks the dynamic array: the entries up to and including DT_NULL. */
+	check(elf_file_dynamic_count(&file) == 2, "model: 2 dynamic entries, DT_NULL included");
 	error = elf_file_dynamic(&file, 0, &tag, &value);
 	check(error == 0 && tag == ELF_FILE_DT_NEEDED && value == 1, "model: entry 0 is DT_NEEDED 1");
-	check(elf_file_dynamic(&file, 1, &tag, &value) == EINVAL, "model: DT_NULL is not an entry");
+	error = elf_file_dynamic(&file, 1, &tag, &value);
+	check(error == 0 && tag == ELF_FILE_DT_NULL, "model: entry 1 is DT_NULL");
 	check(elf_file_dynamic(&file, 2, &tag, &value) == EINVAL, "model: nothing after DT_NULL is an entry");
 
 	/* Checks the load address: the physical address of the segment plus the
@@ -1099,10 +1126,22 @@ test_model(void)
 	}
 	free(copy);
 
-	/* An extended index that does not fit 16 bits is refused. */
-	error = open_mutated(model_image, model_size, 300, 4, 0x10000, &file, &copy);
+	/* An extended index in the reserved range is kept as it is. */
+	error = open_mutated(model_image, model_size, 300, 4, 0xfff1, &file, &copy);
 	if (error == 0) {
-		check(elf_file_symbol(&file, symtab, 1, &symbol) == EINVAL, "model: an index over 16 bits is refused");
+		error = elf_file_symbol(&file, symtab, 1, &symbol);
+		check(error == 0 && symbol.shndx == 0xfff1, "model: an extended index of 0xfff1 is kept whole");
+		elf_file_close(&file);
+	} else {
+		check(0, "model: the file with a 0xfff1 .shndx entry opens");
+	}
+	free(copy);
+
+	/* An extended index over 16 bits is kept as it is. */
+	error = open_mutated(model_image, model_size, 300, 4, 0x10005, &file, &copy);
+	if (error == 0) {
+		error = elf_file_symbol(&file, symtab, 1, &symbol);
+		check(error == 0 && symbol.shndx == 0x10005, "model: an extended index of 0x10005 is kept whole");
 		elf_file_close(&file);
 	} else {
 		check(0, "model: the file with a wide .shndx entry opens");
@@ -1147,6 +1186,28 @@ test_model(void)
 	check(error == 0, "model: the file with an empty .text past the segment opens");
 	if (error == 0) {
 		check(elf_file_section_load_address(&file, text) == 0x1101, "model: an empty section past the segment is not held");
+		elf_file_close(&file);
+	}
+
+	/* A section of size 0 at the end of the segment is not held. */
+	memcpy(copy, model_image, model_size);
+	put64(copy, 360 + 64 + 16, 0x1100, 0);
+	put64(copy, 360 + 64 + 32, 0, 0);
+	error = elf_file_open(copy, model_size, &file);
+	check(error == 0, "model: the file with an empty .text at the segment end opens");
+	if (error == 0) {
+		check(elf_file_section_load_address(&file, text) == 0x1100, "model: an empty section at the segment end is not held");
+		elf_file_close(&file);
+	}
+
+	/* A section of size 0 inside the segment is held. */
+	memcpy(copy, model_image, model_size);
+	put64(copy, 360 + 64 + 16, 0x10ff, 0);
+	put64(copy, 360 + 64 + 32, 0, 0);
+	error = elf_file_open(copy, model_size, &file);
+	check(error == 0, "model: the file with an empty .text inside the segment opens");
+	if (error == 0) {
+		check(elf_file_section_load_address(&file, text) == 0x80ff, "model: an empty section inside the segment is held");
 		elf_file_close(&file);
 	}
 
@@ -1234,7 +1295,7 @@ test_model(void)
 	error = elf_file_open(copy, model_size, &file);
 	check(error == 0, "model: the file with a dynamic section opens");
 	if (error == 0) {
-		check(elf_file_dynamic_count(&file) == 1, "model: the dynamic section has 1 entry before DT_NULL");
+		check(elf_file_dynamic_count(&file) == 2, "model: the dynamic section has 2 entries, DT_NULL included");
 		error = elf_file_dynamic(&file, 0, &tag, &value);
 		check(error == 0 && tag == ELF_FILE_DT_NEEDED && value == 1, "model: the dynamic section entry 0");
 		elf_file_close(&file);

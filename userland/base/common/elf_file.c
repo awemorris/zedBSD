@@ -40,6 +40,9 @@
 /* The size in bytes of an entry of the SHT_SYMTAB_SHNDX table. */
 #define SYMTAB_SHNDX_SIZE 4
 
+/* Marks a symbol table that has no SHT_SYMTAB_SHNDX section. */
+#define SHNDX_NONE ((size_t)-1)
+
 /* The size in bytes of the identification at the start of every ELF file. */
 #define IDENT_SIZE 16
 
@@ -53,6 +56,7 @@ static int read_header(const unsigned char *data, size_t size, struct elf_file *
 static int read_sections(struct elf_file *file);
 static void read_section(const struct elf_file *file, const unsigned char *entry, struct elf_file_section *section);
 static int read_segments(struct elf_file *file);
+static int read_shndx_sections(struct elf_file *file);
 static void read_segment(const struct elf_file *file, const unsigned char *entry, struct elf_file_segment *segment);
 static int section_names_index(const struct elf_file *file, size_t *index);
 static const unsigned char *entry_pointer(const struct elf_file *file, size_t section, size_t index, uint64_t minimum);
@@ -78,8 +82,10 @@ elf_file_open(
 
 	/* Decodes the identification and the ELF header. */
 	error = read_header(data, size, file);
-	if (error != 0)
+	if (error != 0) {
+		elf_file_close(file);
 		return error;
+	}
 
 	/* Decodes the section header table. */
 	error = read_sections(file);
@@ -90,6 +96,13 @@ elf_file_open(
 
 	/* Decodes the program header table. */
 	error = read_segments(file);
+	if (error != 0) {
+		elf_file_close(file);
+		return error;
+	}
+
+	/* Records which section holds the extended indexes of each table. */
+	error = read_shndx_sections(file);
 	if (error != 0) {
 		elf_file_close(file);
 		return error;
@@ -120,6 +133,9 @@ elf_file_close(
 
 	/* Releases the program header table. */
 	free(file->segments);
+
+	/* Releases the table of extended index sections. */
+	free(file->shndx_sections);
 
 	/* Leaves a closed file that a second close can safely see. */
 	memset(file, 0, sizeof(*file));
@@ -170,10 +186,9 @@ elf_file_symbol(
 	const struct elf_file_section *table;
 	const struct elf_file_section *shndx_table;
 	uint64_t minimum;
-	uint32_t resolved;
 	unsigned char info;
 	unsigned char other;
-	size_t i;
+	size_t shndx_section;
 
 	/* Refuses a section index outside the section table. */
 	if (section >= file->section_count)
@@ -181,9 +196,10 @@ elf_file_symbol(
 
 	/* Refuses a section that is not a symbol table. */
 	table = &file->sections[section];
-	if (table->type != ELF_FILE_SHT_SYMTAB &&
-	    table->type != ELF_FILE_SHT_DYNSYM)
-		return EINVAL;
+	if (table->type != ELF_FILE_SHT_SYMTAB) {
+		if (table->type != ELF_FILE_SHT_DYNSYM)
+			return EINVAL;
+	}
 
 	/* Finds where the entry lies, or refuses an entry that does not exist. */
 	minimum = ELF32_SYMBOL_SIZE;
@@ -223,39 +239,25 @@ elf_file_symbol(
 	}
 
 	/* Looks for the table of extended section indexes of this symbol table. */
-	shndx_table = NULL;
-	for (i = 0;
-	     i < file->section_count;
-	     i++) {
-		if (file->sections[i].type != ELF_FILE_SHT_SYMTAB_SHNDX)
-			continue;
-		if (file->sections[i].link != section)
-			continue;
-		shndx_table = &file->sections[i];
-		break;
-	}
+	shndx_section = file->shndx_sections[section];
 
 	/* Keeps the escape value when the file has no extended index table. */
-	if (shndx_table == NULL) {
+	if (shndx_section == SHNDX_NONE) {
 		/* Succeeded: the escape value is all the file says. */
 		return 0;
 	}
 
 	/* Refuses an extended index table that has no entry for this symbol. */
+	shndx_table = &file->sections[shndx_section];
 	if (index >= shndx_table->size / SYMTAB_SHNDX_SIZE)
 		return EINVAL;
 
 	/* Reads the extended section index of this symbol. */
 	shndx_entry = file->data + shndx_table->offset +
 		      (uint64_t)index * SYMTAB_SHNDX_SIZE;
-	resolved = get32(shndx_entry, file->big_endian);
-
-	/* Refuses an index the 16-bit field cannot hold. */
-	if (resolved > 0xffff)
-		return EINVAL;
+	symbol->shndx = get32(shndx_entry, file->big_endian);
 
 	/* Succeeded: the symbol with its extended section index. */
-	symbol->shndx = (uint16_t)resolved;
 	return 0;
 }
 
@@ -281,9 +283,10 @@ elf_file_relocation(
 
 	/* Refuses a section that is not a relocation table. */
 	table = &file->sections[section];
-	if (table->type != ELF_FILE_SHT_REL &&
-	    table->type != ELF_FILE_SHT_RELA)
-		return EINVAL;
+	if (table->type != ELF_FILE_SHT_REL) {
+		if (table->type != ELF_FILE_SHT_RELA)
+			return EINVAL;
+	}
 
 	/* Chooses the entry size of the table's kind and class. */
 	has_addend = table->type == ELF_FILE_SHT_RELA;
@@ -349,10 +352,10 @@ elf_file_dynamic(
 	if (!found)
 		return EINVAL;
 
-	/* Counts the entries before the terminator. */
+	/* Counts the entries up to and including the terminator. */
 	count = dynamic_entries(file, base, length);
 
-	/* Refuses an index at or past the terminator. */
+	/* Refuses an index past the last entry. */
 	if (index >= count)
 		return EINVAL;
 
@@ -444,6 +447,12 @@ elf_file_section_load_address(
 		if (section->size > segment->memsz - distance)
 			continue;
 
+		/* A section of no size is not held at the end of a segment. */
+		if (section->size == 0) {
+			if (distance >= segment->memsz)
+				continue;
+		}
+
 		/* Succeeded: the section lies at the same distance from p_paddr. */
 		return segment->paddr + distance;
 	}
@@ -480,7 +489,7 @@ elf_file_entry_count(
 }
 
 /*
- * Returns the number of entries of the dynamic array before DT_NULL.
+ * Returns the number of entries of the dynamic array, DT_NULL included.
  */
 size_t
 elf_file_dynamic_count(
@@ -496,10 +505,10 @@ elf_file_dynamic_count(
 	if (!found)
 		return 0;
 
-	/* Counts the entries before the terminator. */
+	/* Counts the entries up to and including the terminator. */
 	count = dynamic_entries(file, base, length);
 
-	/* Succeeded: the number of entries before the terminator. */
+	/* Succeeded: the number of entries. */
 	return count;
 }
 
@@ -663,12 +672,16 @@ read_header(
 		return EINVAL;
 
 	/* Refuses a class that is neither ELFCLASS32 nor ELFCLASS64. */
-	if (data[4] != ELF_FILE_CLASS32 && data[4] != ELF_FILE_CLASS64)
-		return EINVAL;
+	if (data[4] != ELF_FILE_CLASS32) {
+		if (data[4] != ELF_FILE_CLASS64)
+			return EINVAL;
+	}
 
 	/* Refuses a byte order that is neither ELFDATA2LSB nor ELFDATA2MSB. */
-	if (data[5] != ELF_FILE_DATA2LSB && data[5] != ELF_FILE_DATA2MSB)
-		return EINVAL;
+	if (data[5] != ELF_FILE_DATA2LSB) {
+		if (data[5] != ELF_FILE_DATA2MSB)
+			return EINVAL;
+	}
 	file->data = data;
 	file->size = size;
 	file->is64 = data[4] == ELF_FILE_CLASS64;
@@ -918,6 +931,58 @@ read_segments(
 }
 
 /*
+ * Records, for each section, the SHT_SYMTAB_SHNDX section that links to it.
+ *
+ * The first such section of a table is the one used.  A section that has
+ * none gets SHNDX_NONE.
+ */
+static int
+read_shndx_sections(
+	struct elf_file *file)
+{
+	size_t link;
+	size_t i;
+
+	/* Succeeds without a table when there are no sections. */
+	if (file->section_count == 0)
+		return 0;
+
+	/* Allocates one entry for every section. */
+	if (file->section_count > SIZE_MAX / sizeof(*file->shndx_sections))
+		return ENOMEM;
+	file->shndx_sections = malloc(file->section_count * sizeof(*file->shndx_sections));
+	if (file->shndx_sections == NULL)
+		return ENOMEM;
+
+	/* Starts with no extended index section for any table. */
+	for (i = 0;
+	     i < file->section_count;
+	     i++)
+		file->shndx_sections[i] = SHNDX_NONE;
+
+	/* Gives each table the first extended index section that links to it. */
+	for (i = 0;
+	     i < file->section_count;
+	     i++) {
+		if (file->sections[i].type != ELF_FILE_SHT_SYMTAB_SHNDX)
+			continue;
+
+		/* Ignores a link that is not a section. */
+		if (file->sections[i].link >= file->section_count)
+			continue;
+		link = file->sections[i].link;
+
+		/* Keeps the first section found for the table. */
+		if (file->shndx_sections[link] != SHNDX_NONE)
+			continue;
+		file->shndx_sections[link] = i;
+	}
+
+	/* Succeeded: every table knows its extended index section. */
+	return 0;
+}
+
+/*
  * Decodes one program header at the positions of the class of the file.
  */
 static void
@@ -1060,7 +1125,8 @@ dynamic_region(
 }
 
 /*
- * Counts the entries of a dynamic array that come before DT_NULL.
+ * Counts the entries of a dynamic array up to and including the first
+ * DT_NULL.
  *
  * An array with no DT_NULL has as many entries as fit in its length.
  */
@@ -1081,7 +1147,7 @@ dynamic_entries(
 		entry_size = ELF64_DYNAMIC_SIZE;
 	whole = length / entry_size;
 
-	/* Stops at the first entry whose tag is DT_NULL. */
+	/* Stops after the first entry whose tag is DT_NULL. */
 	for (i = 0;
 	     i < whole;
 	     i++) {
@@ -1089,10 +1155,12 @@ dynamic_entries(
 			tag = get64(base + i * entry_size, file->big_endian);
 		else
 			tag = get32(base + i * entry_size, file->big_endian);
-		if (tag == ELF_FILE_DT_NULL)
+		if (tag == ELF_FILE_DT_NULL) {
+			i++;
 			break;
+		}
 	}
 
-	/* Succeeded: the number of entries before the terminator. */
+	/* Succeeded: the number of entries up to the terminator. */
 	return (size_t)i;
 }
