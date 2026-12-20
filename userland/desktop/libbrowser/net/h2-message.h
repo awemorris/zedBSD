@@ -35,7 +35,11 @@
 /* The most fields one request may have: more is taken as a malformed text (EINVAL). */
 #define H2_REQUEST_FIELDS_MAX	256U
 
-/* The largest urgency of RFC 9218 (4.1): 0 is the most urgent, 7 the least. */
+/*
+ * The largest urgency of RFC 9218 (4.1): 0 is the most urgent, 7 the
+ * least.
+ * Value referenced: RFC 9218 section 4.1 (the urgency parameter).
+ */
 #define H2_URGENCY_MAX		7U
 
 /*
@@ -105,7 +109,11 @@ struct h2_request {
  * a name that is not a token, a line ending in a bare CR or LF instead of
  * CR LF, a value holding a NUL or a CR, a line starting with white space
  * (a folded line), no Host line or two of them, no empty line, more than
- * H2_REQUEST_FIELDS_MAX fields); ENOMEM.
+ * H2_REQUEST_FIELDS_MAX fields; a Content-Length line whose value is not
+ * one or more ASCII digits, two Content-Length lines, a Content-Length
+ * that differs from the number of octets after the empty line, or octets
+ * after the empty line without a Content-Length line: what would go out
+ * is a malformed request, RFC 9113 8.1.1); ENOMEM.
  */
 int h2_request_from_text(const struct wb_buffer *text, const char *scheme, struct h2_request *request);
 

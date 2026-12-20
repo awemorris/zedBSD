@@ -35,10 +35,11 @@
 #define H2_FIELDS_TRAILERS	2	/* a trailer section: regular fields only (RFC 9113 8.1) */
 
 /*
- * The largest content-length a response may give (2^62 - 1 octets): a
+ * The largest content-length a response may give (2^62 - 1 octets), a
+ * limit of this implementation: RFC 9110 8.6 takes every non-negative
+ * value as valid and asks a recipient to guard against overflow, so a
  * larger value, or more digits than it has, is taken as malformed rather
- * than computed (RFC 9110 8.6 lets a recipient refuse a value it cannot
- * hold).
+ * than computed, the overflow it would cause being refused.
  */
 #define H2_CONTENT_LENGTH_MAX	((uint64_t)0x3fffffffffffffffU)
 
@@ -84,11 +85,18 @@ void h2_fields_start(struct h2_fields *fields, int kind);
  *    of them 1 to 9 (RFC 9110 15: 100 to 599 are the valid codes; which
  *    of the three-digit values the session accepts is its own check);
  *  - it is a connection-specific field: connection, proxy-connection,
- *    keep-alive, transfer-encoding, upgrade, or te (8.2.2: te is allowed
- *    in a request only, so a response carrying it is malformed);
+ *    keep-alive, transfer-encoding or upgrade, or te with a value other
+ *    than exactly "trailers" (8.2.2 allows te in a request only, with that
+ *    value; a response's "te: trailers" is let through as harmless, and
+ *    any other te is malformed);
  *  - in a header section, it is content-length whose value is not one to
  *    19 ASCII digits, or is above H2_CONTENT_LENGTH_MAX, or differs from
  *    an earlier content-length of the section (8.1.1; RFC 9110 8.6).
+ *    RFC 9110 8.6 lets a recipient either refuse or accept both a repeated
+ *    field and a list of equal values; this check accepts the repeated
+ *    field with the same value (what an intermediary that joins responses
+ *    makes) and refuses a list such as "42, 42" in one value
+ *    (h2_fields_content_length), which HTTP/2 has no reason to carry.
  *    A content-length in a trailer section is checked as any field and
  *    not recorded.
  * Names are compared as octets (they are lower case once valid).

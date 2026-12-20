@@ -145,3 +145,23 @@ hpack_encode_block(
 	/* Not implemented yet. */
 	return ENOSYS;
 }
+
+/*
+ * Makes the pending block final.
+ */
+void
+hpack_encoder_commit(
+	struct hpack_encoder *encoder)
+{
+	UNUSED_PARAMETER(encoder);
+}
+
+/*
+ * Undoes the pending block.
+ */
+void
+hpack_encoder_rollback(
+	struct hpack_encoder *encoder)
+{
+	UNUSED_PARAMETER(encoder);
+}

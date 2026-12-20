@@ -56,7 +56,7 @@
 /* The state of a session (h2_session_state). */
 #define H2_SESSION_OPEN		1	/* new streams may be submitted (up to the limit) */
 #define H2_SESSION_DRAINING	2	/* a GOAWAY was received or sent: the open streams go on, no new one */
-#define H2_SESSION_FAILED	3	/* a connection error: every stream is closed, only the queued GOAWAY is left to take */
+#define H2_SESSION_FAILED	3	/* a connection error: every stream is closed, the rest of h2_session_take is its GOAWAY */
 
 /* Which field section a field belongs to (struct h2_calls). */
 #define H2_SECTION_INFORMATIONAL	1	/* an interim (1xx) response, any number of them (RFC 9113 8.1) */
@@ -90,14 +90,20 @@
  *   most octets of one decoded field section, each field counted as name
  *   + value + 32 (262144; 1 to 2^32 - 1).
  * header_block: the most octets of one field block's fragments, HEADERS
- *   and CONTINUATION together, before decoding (262144; 1 to 2^32 - 1).
+ *   and CONTINUATION together, before decoding (262144; 1 to
+ *   HPACK_INTEGER_LIMIT, the most the decoder takes as one block).
  * encoder_table: the encoder's own table (4096; 0 to
  *   HPACK_ENCODER_SIZE_MAX).
- * output_limit: the most octets the output queue may hold when the
- *   session queues an answer to the server (a SETTINGS or PING
- *   acknowledgement, a WINDOW_UPDATE, a RST_STREAM); DATA is made when
- *   taken and the client's own HEADERS are bounded by the streams, so
- *   neither counts (1048576; 65536 to 2^31 - 1).
+ * output_limit: the most octets of answers to the server that may wait
+ *   in the output queue: the frames h2_session_receive queues in reply to
+ *   what the server sent (SETTINGS and PING acknowledgements, RST_STREAMs
+ *   for stream errors, WINDOW_UPDATEs for credit the session returns
+ *   itself).  They are counted by a counter of their own, which grows when
+ *   one is queued and shrinks as its octets are taken; the rest of the
+ *   queue (the preface, the client's HEADERS, CONTINUATIONs and GOAWAY,
+ *   the RST_STREAMs of cancels, the WINDOW_UPDATEs of h2_session_consume)
+ *   is not counted, so a large request never makes a valid answer look
+ *   abusive (1048576; 65536 to 2^31 - 1).
  * idle_frames: the most frames in a row that move nothing (see
  *   h2_session_receive) before the server is taken as abusive (1000; 1
  *   to 2^31 - 1).
@@ -167,16 +173,22 @@ struct h2_end {
  *   views are valid only during the call.
  * section_end: the section is complete (every field given and the whole
  *   section checked); end_stream is 1 when it also ends the response (a
- *   final response without content, or the trailers).
+ *   final response without content, or the trailers; the content-length
+ *   check of h2_session_receive's HEADERS rules has passed).
  * data: content octets, in order (size may be 0 when only end_stream is
  *   given); end_stream is 1 with the last of them.  The octets are valid
- *   only during the call; the stream's credit comes back when the caller
- *   calls h2_session_consume for them.
+ *   only during the call.  The session counts, per stream, the octets it
+ *   gave to data calls and that h2_session_consume has not yet returned
+ *   (the octets owed); while the stream is open the credit comes back when
+ *   the caller calls h2_session_consume for them, and when the stream ends
+ *   the session returns the connection's credit of the octets still owed
+ *   itself (see closed and h2_session_consume).
  * closed: the stream ended, complete or not (end says how).  Comes exactly
  *   once for every submitted stream, unless the stream was cancelled
  *   (h2_session_cancel) or a call for it returned nonzero; after it no
  *   call names the stream again.  Before it comes the session has dropped
- *   the stream's body (the caller may free it in the call or after).  A
+ *   the stream's body (the caller may free it in the call or after) and
+ *   returned the connection's credit of the octets still owed for it.  A
  *   response is complete with the frame bearing END_STREAM (RFC 9113
  *   8.1): if the request's body is not all sent by then, the session
  *   drops the rest and queues RST_STREAM CANCEL, and the stream still
@@ -185,7 +197,22 @@ struct h2_end {
  *
  * field, section_end and data return 0 to go on, or nonzero to reset the
  * stream (RST_STREAM CANCEL): no call for the stream comes after that, not
- * even closed, as with h2_session_cancel.
+ * even closed, as with h2_session_cancel.  The octets a data call that
+ * returns nonzero was given count as owed, so their connection credit is
+ * returned with the rest of the stream's when it ends.
+ *
+ * The connection's receive credit never leaks: every octet of every DATA
+ * payload the session counted against the connection's window comes back
+ * exactly once, by one of these ways: the Pad Length octet and the
+ * padding when the frame is received; the whole payload of DATA that is
+ * discarded (a closed stream) or that raised a stream error (it is not
+ * given to the data call) when the frame is received; content given to a
+ * data call by h2_session_consume while the stream is open, or by the
+ * session when the stream ends (closed, h2_session_cancel, a nonzero
+ * return, a stream error, the client's RST_STREAM CANCEL for a section too
+ * large).  The stream's own window goes with the stream.  The returned
+ * credit goes out as WINDOW_UPDATE of stream 0 as h2_session_consume
+ * describes.
  */
 struct h2_calls {
 	int (*field)(void *context, void *stream, int section, const struct hpack_field *field);
@@ -237,7 +264,10 @@ void h2_limits_default(struct h2_limits *limits);
  * INITIAL_WINDOW_SIZE (stream_window) and MAX_HEADER_LIST_SIZE
  * (header_list), then a WINDOW_UPDATE of stream 0 by connection_window -
  * 65535 (none when that is 0).  The client may then submit at once,
- * without waiting for the server's preface (RFC 9113 3.4).
+ * without waiting for the server's preface (RFC 9113 3.4).  The buffers a
+ * session needs whatever memory is left later are allocated here: the
+ * DATA buffer and the GOAWAY buffer of the failure (h2_session_take), the
+ * decoder's and the encoder's tables (hpack.h).
  *
  * limits: the limits (copied), or NULL for the defaults.  calls: not NULL,
  * every member not NULL (copied).  context: given to every call.
@@ -264,8 +294,9 @@ void h2_session_destroy(struct h2_session *session);
  *
  * The rules, from RFC 9113 (section numbers below are its).  "Connection
  * error X" queues GOAWAY with code X (last stream 0: the server opens no
- * stream), calls closed for every open stream (error EPROTO, code X,
- * retry 0, by_peer 1) and leaves the session FAILED (5.4.1).  "Stream
+ * stream) as h2_session_take describes, calls closed for every open
+ * stream (error EPROTO, code X, retry 0, by_peer 1) and leaves the
+ * session FAILED (5.4.1).  "Stream
  * error X" queues RST_STREAM with code X for the stream, calls closed for
  * it (error EPROTO, code X, by_peer 0) and the connection goes on
  * (5.4.2).  A frame may break several rules; the first in this list that
@@ -280,7 +311,8 @@ void h2_session_destroy(struct h2_session *session);
  * peer's frame sent before it learnt of the end (5.1, 5.4.2, 6.4): it is
  * discarded, except that a field block is still decoded (4.3), DATA still
  * counts against the connection's window and its credit is returned at
- * once (6.9), and the frame counts as one that moves nothing.  (5.1 also
+ * once (6.9), and the frame counts as one that moves nothing (a field
+ * block on a closed stream too, though it is decoded).  (5.1 also
  * allows a connection error STREAM_CLOSED for a stream closed by
  * END_STREAM, and 6.1 a stream error STREAM_CLOSED; discarding is chosen
  * as the simpler of what 5.1 permits for every closed stream.)
@@ -308,10 +340,17 @@ void h2_session_destroy(struct h2_session *session);
  *    discarded as above;
  *  - before the final response's HEADERS, or after the trailers' HEADERS:
  *    stream error PROTOCOL_ERROR (8.1, 8.1.1);
+ *  - at least one octet of content in the response to a HEAD request or
+ *    in a 204 or 304 response, which have no content (RFC 9110 6.4.1, 9.3.2,
+ *    15.3.5, 15.4.5): stream error PROTOCOL_ERROR (8.1.1: a malformed
+ *    response); an empty DATA, with END_STREAM or not, is valid;
  *  - more content than the content-length of the final response, or, at
  *    END_STREAM, less: stream error PROTOCOL_ERROR (8.1.1), except for
  *    the response to a HEAD request and a 204 or 304 response, whose
  *    content-length is not compared (8.1.1; RFC 9110 6.4.1);
+ *  - a DATA that raises a stream error gives nothing to the data call,
+ *    and its whole payload's connection credit is returned at once, as is
+ *    the connection credit still owed for the stream;
  *  - else the content goes to the data call; END_STREAM completes the
  *    response.
  * HEADERS (6.2):
@@ -337,7 +376,13 @@ void h2_session_destroy(struct h2_session *session);
  *  - the fields are checked as h2_fields_take and h2_fields_finish say
  *    (8.1.1, 8.2, 8.3); a malformed one, an interim HEADERS with
  *    END_STREAM, trailers without END_STREAM, a HEADERS after the
- *    trailers: stream error PROTOCOL_ERROR (8.1).
+ *    trailers: stream error PROTOCOL_ERROR (8.1);
+ *  - a HEADERS with END_STREAM that ends the response (a final response
+ *    without content, or the trailers) when the final response gave a
+ *    content-length other than the content received (0 for a final
+ *    response with END_STREAM): stream error PROTOCOL_ERROR (8.1.1),
+ *    except for the response to a HEAD request and a 204 or 304
+ *    response, as for DATA.
  * PRIORITY (6.3):
  *  - stream 0: connection error PROTOCOL_ERROR; a length other than 5:
  *    stream error FRAME_SIZE_ERROR on an open stream, connection error
@@ -368,8 +413,12 @@ void h2_session_destroy(struct h2_session *session);
  *    16384 to 16777215: connection error PROTOCOL_ERROR (6.5.2), else
  *    noted (the client still sends frames of at most H2_FRAME_SIZE_MIN);
  *    MAX_HEADER_LIST_SIZE noted (advisory, 10.5.1: a request is sent
- *    whatever its size); an unknown identifier is ignored (6.5.2); then
- *    the acknowledgement is queued (6.5.3).
+ *    whatever its size); NO_RFC7540_PRIORITIES other than 0 or 1:
+ *    connection error PROTOCOL_ERROR (RFC 9218 2.1), else ignored (the
+ *    client's priority signals do not depend on it; a change of the value
+ *    is not made an error, which RFC 9218 2.1 allows but does not ask);
+ *    an unknown identifier is ignored (6.5.2); then the acknowledgement is
+ *    queued (6.5.3).
  * PUSH_PROMISE (6.6): connection error PROTOCOL_ERROR, its field block
  *   not decoded (the connection ends): the client disabled push in its
  *   first SETTINGS, which reaches the server before any request a push
@@ -400,19 +449,23 @@ void h2_session_destroy(struct h2_session *session);
  *    open stream (6.9.1).
  * CONTINUATION (6.10): no field block open, or one of another stream:
  *   connection error PROTOCOL_ERROR; else its fragment joins the block.
+ * PRIORITY_UPDATE (RFC 9218 7.1): connection error PROTOCOL_ERROR on any
+ *   stream (a server must not send it, and a client that receives one
+ *   must answer so).
  * An unknown type: discarded (4.1, 5.5).
  *
  * Abuse (10.5).  idle_frames frames in a row that move nothing are a
  * connection error ENHANCE_YOUR_CALM.  A frame moves something when it is
  * DATA with at least one octet of content on an open stream, completes a
- * field block, is the acknowledgement of a SETTINGS or a PING the client
- * waits for, or is a WINDOW_UPDATE that opens the send window of a stream
- * with content left to send, or the connection's while one has; anything
- * else does not (an empty DATA without END_STREAM, PRIORITY, an unknown
- * type, a WINDOW_UPDATE with nothing to send, the server's own PING or
- * SETTINGS, a frame on a closed stream).  Queuing an answer (a SETTINGS
- * or PING acknowledgement, a RST_STREAM) that would take the output queue
- * past output_limit is a connection error ENHANCE_YOUR_CALM.
+ * field block of an open stream, is the acknowledgement of a SETTINGS or
+ * a PING the client waits for, or is a WINDOW_UPDATE that opens the send
+ * window of a stream with content left to send, or the connection's while
+ * one has; anything else does not (an empty DATA without END_STREAM,
+ * PRIORITY, an unknown type, a WINDOW_UPDATE with nothing to send, the
+ * server's own PING or SETTINGS, a frame on a closed stream, a field block
+ * of a closed stream, which costs the decoding).  Queuing an answer that
+ * would take the octets of answers waiting past output_limit (struct
+ * h2_limits) is a connection error ENHANCE_YOUR_CALM.
  *
  * session: not FAILED for the octets to count.  bytes: size octets
  * (untrusted; NULL when size is 0).
@@ -441,7 +494,19 @@ int h2_session_receive(struct h2_session *session, const uint8_t *bytes, size_t 
  * reset of an idle stream, 5.1), and a SETTINGS acknowledgement precedes
  * every field block encoded after the SETTINGS it acknowledges (RFC 7541
  * 4.2).  A frame may be cut by room; the next call goes on from the same
- * octet.  Octets taken are never given again; none are lost.
+ * octet.  Octets taken are never given again; none are lost.  A field
+ * block queued is never dropped from the queue while the session is not
+ * FAILED -- not by h2_session_cancel, a GOAWAY received or sent, or
+ * DRAINING -- since the server's decoder must see every block the
+ * encoder's table counted (RFC 7541 2.2, RFC 9113 4.3).
+ *
+ * When the session fails, the frame being given out (one partly taken,
+ * from the queue or the DATA buffer) is kept and given out to its end,
+ * so that the server reads frames whole; everything queued after it, and
+ * every DATA not yet made, is dropped; then comes the GOAWAY of the
+ * failure.  That GOAWAY's H2_FRAME_HEADER + 8 octets are a buffer of their
+ * own, allocated when the session was made, so the GOAWAY is given even
+ * when the failure is ENOMEM.  After it a FAILED session gives nothing.
  *
  * session: not NULL (a FAILED session still gives its GOAWAY).  out:
  * room octets of the caller's (NULL when room is 0).  Cannot fail.
@@ -454,7 +519,11 @@ size_t h2_session_take(struct h2_session *session, uint8_t *out, size_t room);
  * encoder's table is the order of the output, so blocks are queued in
  * the order they are encoded) and queues the HEADERS and CONTINUATION
  * frames, END_STREAM on the HEADERS when the request has no body.  The
- * body is sent later as DATA (h2_session_take).
+ * body is sent later as DATA (h2_session_take).  The encoding is
+ * committed (hpack_encoder_commit) only once the frames are queued and
+ * the stream recorded; any failure before that rolls it back
+ * (hpack_encoder_rollback), so a block never queued never changes the
+ * table.
  *
  * session: not NULL.  submit: not NULL, as struct h2_submit describes.
  * stream: the caller's value for the stream, given back in every call
@@ -472,9 +541,11 @@ int h2_session_submit(struct h2_session *session, const struct h2_submit *submit
 
 /*
  * Cancels a stream the client no longer wants: queues RST_STREAM CANCEL
- * (after the stream's HEADERS, which may not be sent yet), drops the
- * stream's body and its DATA not yet made at once, and forgets the
- * stream: no call names it again, closed included.  Frames the server
+ * (after the stream's HEADERS, which may not be sent yet; the HEADERS and
+ * CONTINUATIONs stay queued, see h2_session_take), drops the stream's
+ * body and its DATA not yet made at once, returns the connection's credit
+ * of the octets still owed for the stream (struct h2_calls), and forgets
+ * the stream: no call names it again, closed included.  Frames the server
  * sent before it saw the reset are handled as on any closed stream (field
  * blocks decoded, DATA counted and its credit returned, the rest
  * discarded).  An identifier the session does not know, or of a stream
@@ -493,11 +564,13 @@ void h2_session_cancel(struct h2_session *session, uint32_t id);
  * receive windows grow by them, and a WINDOW_UPDATE is queued for a
  * window once the credit owed to it passes half of its size (RFC 9113
  * 6.9; 6.9.1 asks the receiver not to send tiny increments).  The padding
- * and the Pad Length octet of DATA, and DATA discarded on a closed stream,
- * the session returns itself as it receives them; the caller counts only
- * content.  For an identifier the session does not know (a stream that
- * ended), only the connection's credit is returned.  Credit beyond what
- * the data calls gave and was not yet returned is ignored.
+ * and the Pad Length octet of DATA, DATA discarded on a closed stream or
+ * raising a stream error, and the octets still owed for a stream when it
+ * ends, the session returns itself (struct h2_calls); the caller counts
+ * only content of a stream still open.  For an identifier the session
+ * does not know (a stream that ended, whose credit the session has
+ * returned) nothing is done.  Credit beyond the octets owed for the stream
+ * is ignored.
  * session: not NULL, not inside a call.  Cannot fail: a WINDOW_UPDATE is
  * queued even past output_limit (the credit is owed), and without memory
  * for it the credit stays owed and goes out with the next

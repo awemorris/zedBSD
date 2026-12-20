@@ -45,18 +45,27 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* The number of entries of the static table (RFC 7541 2.3.1, Appendix A): indices 1 to 61. */
+/*
+ * The number of entries of the static table (RFC 7541 2.3.1, Appendix
+ * A): indices 1 to 61.
+ * Value referenced: RFC 7541 Appendix A (the static table).
+ */
 #define HPACK_STATIC_ENTRIES	61U
 
-/* What an entry adds to the size of a dynamic table besides its name and value, in octets (RFC 7541 4.1). */
+/*
+ * What an entry adds to the size of a dynamic table besides its name and
+ * value, in octets (RFC 7541 4.1).
+ * Value referenced: RFC 7541 section 4.1 (the size of an entry).
+ */
 #define HPACK_ENTRY_OVERHEAD	32U
 
 /*
  * The largest integer a decoder accepts as an index or a string length
  * (RFC 7541 5.1, 7.4 leave the limit to the implementation).  16 MiB - 1
- * is past anything a field block may hold (the HTTP/2 layer stops a block
- * at 256 KiB) and past any table size a decoder allows; a larger integer
- * is a decoding error.
+ * is at least the size of any field block given to the decoder (the
+ * HTTP/2 layer's limit of a block, header_block of h2.h, is at most this
+ * value) and past any table size a decoder allows; a larger integer is a
+ * decoding error.
  */
 #define HPACK_INTEGER_LIMIT	((uint32_t)0x00ffffffU)
 
@@ -74,6 +83,8 @@
  * The largest table an encoder may use (hpack_encoder_init), in octets:
  * the initial value of SETTINGS_HEADER_TABLE_SIZE (RFC 9113 6.5.2), which
  * every HTTP/2 decoder supports.
+ * Value referenced: RFC 9113 section 6.5.2 (the initial value of
+ * SETTINGS_HEADER_TABLE_SIZE).
  */
 #define HPACK_ENCODER_SIZE_MAX	((size_t)4096U)
 
@@ -158,13 +169,20 @@ struct hpack_decoder {
  * set, update_min is the smallest max_size since the last block and
  * update_to the max_size now.  huffman is one of HPACK_HUFFMAN_*.
  *
- * evicted, evicted_count and added are the record of the block being
- * written, kept so that a block that fails (ENOMEM) leaves the table as
- * it was: the entries the block evicted, oldest first, with their octets
- * still owned (freed once the block is complete), and the number of
- * entries the block added (the newest ones).  evicted has room for
- * table.capacity entries.  Outside hpack_encode_block evicted_count and
- * added are 0.
+ * pending, evicted, evicted_count and added are the undo record of the
+ * last block, kept from hpack_encode_block until hpack_encoder_commit or
+ * hpack_encoder_rollback so that a block the caller cannot send leaves
+ * the encoder as it was.  pending is 1 between those calls, else 0.
+ * added is the number of entries the block added that are still in the
+ * table (the newest ones).  evicted holds, in the order they were evicted
+ * (the oldest first), the entries the block evicted that were in the
+ * table when the block started, their octets still owned; an entry the
+ * block both added and evicted is freed when it is evicted and added
+ * drops by one, so evicted never holds one.  evicted_count is thus at
+ * most the number of entries at the start of the block, which is below
+ * table.capacity, the room of evicted.  Outside a pending block
+ * evicted_count and added are 0.  The pending size updates (update_due,
+ * update_min, update_to) are cleared by the commit only.
  */
 struct hpack_encoder {
 	struct hpack_table table;
@@ -174,6 +192,7 @@ struct hpack_encoder {
 	size_t update_to;
 	int update_due;
 	int huffman;
+	int pending;
 	struct hpack_entry *evicted;
 	size_t evicted_count;
 	size_t added;
@@ -259,7 +278,8 @@ void hpack_decoder_release(struct hpack_decoder *decoder);
  * table in step, the decoder usable); EPROTO or ENOMEM (the table is
  * undefined: the decoder must only be released, and HTTP/2 ends the
  * connection with COMPRESSION_ERROR or INTERNAL_ERROR).  EINVAL for a NULL
- * decoder, sink or scratch.
+ * decoder, sink or scratch, or a NULL block with a size other than 0
+ * (nothing decoded, the table unchanged).
  * RFC 7541 3, 4, 5, 6.
  */
 int hpack_decode_block(struct hpack_decoder *decoder, const uint8_t *block, size_t size, size_t list_limit,
@@ -283,9 +303,10 @@ int hpack_decode_block(struct hpack_decoder *decoder, const uint8_t *block, size
 int hpack_encoder_init(struct hpack_encoder *encoder, size_t size);
 
 /*
- * Frees what an encoder holds (its entries, the ring and the undo record)
- * and leaves it all zero.  encoder: not NULL; one already released or all
- * zero is fine.
+ * Frees what an encoder holds (its entries, the ring and the undo record,
+ * with the entries a pending block evicted) and leaves it all zero.
+ * encoder: not NULL; one already released or all zero is fine, and so is
+ * one with a pending block.
  */
 void hpack_encoder_release(struct hpack_encoder *encoder);
 
@@ -302,8 +323,10 @@ void hpack_encoder_release(struct hpack_encoder *encoder);
  * encoded afterwards follows the acknowledgement on the wire (RFC 7541
  * 4.2: the update follows a settings acknowledgement).
  *
- * encoder: started.  limit: any value (a value above own_size changes
- * nothing past own_size).  Cannot fail: evicting frees memory only.
+ * encoder: started, without a pending block (the HTTP/2 layer commits or
+ * rolls back a block before it returns to its caller, so this holds).
+ * limit: any value (a value above own_size changes nothing past
+ * own_size).  Cannot fail: evicting frees memory only.
  */
 void hpack_encoder_set_peer_limit(struct hpack_encoder *encoder, size_t limit);
 
@@ -341,14 +364,43 @@ void hpack_encoder_set_huffman(struct hpack_encoder *encoder, int mode);
  * value is taken as HPACK_NO_INDEX); name and value lengths each at most
  * HPACK_INTEGER_LIMIT.  out: the caller's buffer, appended to.
  *
- * Returns 0 with the block appended and the pending updates cleared;
- * ENOMEM with out cut back to its length at the call and the table, the
- * pending updates and every other field of the encoder as they were (the
- * entries the block added are removed and the ones it evicted put back);
- * EINVAL (a NULL encoder or out, a NULL fields with a count, a length
- * above HPACK_INTEGER_LIMIT) with nothing changed.
+ * The block is encoded in two steps so that the caller can undo it when
+ * what it does with the octets fails (the HTTP/2 layer queues them as
+ * frames, which needs memory, RFC 9113 4.3: a block the peer never
+ * receives must not change the table).  hpack_encode_block appends the
+ * block and leaves the encoder pending, with the undo record (struct
+ * hpack_encoder); the caller then calls hpack_encoder_commit once the
+ * block is sure to be sent, or hpack_encoder_rollback when it is not.  No
+ * other function but hpack_encoder_release may be called on a pending
+ * encoder.
+ *
+ * Returns 0 with the block appended and the encoder pending; ENOMEM with
+ * out cut back to its length at the call and the encoder as it was, not
+ * pending (the rollback is done here); EINVAL (a NULL encoder or out, a
+ * NULL fields with a count, a length above HPACK_INTEGER_LIMIT, an
+ * encoder already pending) with nothing changed.
  */
 int hpack_encode_block(struct hpack_encoder *encoder, const struct hpack_field *fields, size_t count, struct wb_buffer *out);
+
+/*
+ * Makes the pending block final: frees the entries it evicted, clears
+ * the pending size updates and the undo record (evicted_count and added
+ * become 0, pending 0).  encoder: started; one not pending is left as it
+ * is.  Cannot fail.
+ */
+void hpack_encoder_commit(struct hpack_encoder *encoder);
+
+/*
+ * Undoes the pending block: removes (and frees) the added newest entries,
+ * puts the evicted entries back at the oldest end of the table, the last
+ * evicted first, so the table holds what it held when the block started
+ * (its entries, their order, size), keeps the pending size updates for the
+ * next block, and clears the undo record (pending 0).  The block's octets
+ * the caller appended are its own to cut back.  encoder: started; one not
+ * pending is left as it is.  Cannot fail: the ring has room for every
+ * entry put back and nothing is allocated.
+ */
+void hpack_encoder_rollback(struct hpack_encoder *encoder);
 
 /*
  * The number of octets the Huffman code of size octets takes (RFC 7541

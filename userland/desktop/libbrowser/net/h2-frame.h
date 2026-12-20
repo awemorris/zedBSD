@@ -28,14 +28,25 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* The octets of a frame's header (RFC 9113 4.1). */
+/*
+ * The octets of a frame's header (RFC 9113 4.1).
+ * Value referenced: RFC 9113 section 4.1 (the frame layout).
+ */
 #define H2_FRAME_HEADER		9U
 
-/* The client connection preface (RFC 9113 3.4), 24 octets, sent before the client's first SETTINGS. */
+/*
+ * The client connection preface (RFC 9113 3.4), 24 octets, sent before
+ * the client's first SETTINGS.
+ * Values referenced: RFC 9113 section 3.4 (the connection preface).
+ */
 #define H2_PREFACE		"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
 #define H2_PREFACE_LENGTH	24U
 
-/* Frame types (RFC 9113 6; 11.2 of RFC 7540 is the registry). */
+/*
+ * Frame types (RFC 9113 6).
+ * Values referenced: RFC 9113 sections 6.1 to 6.10 and 11.2 (the frame
+ * types).
+ */
 #define H2_DATA			0x0U
 #define H2_HEADERS		0x1U
 #define H2_PRIORITY		0x2U
@@ -47,14 +58,30 @@
 #define H2_WINDOW_UPDATE	0x8U
 #define H2_CONTINUATION		0x9U
 
-/* Flags (RFC 9113 6); a flag's meaning is the frame type's, and the bits not defined for a type are ignored. */
+/*
+ * The PRIORITY_UPDATE frame of RFC 9218, which only a client sends: the
+ * client never does, and receiving one is a connection error (h2.h).
+ * Value referenced: RFC 9218 section 7.1 (the frame type).
+ */
+#define H2_PRIORITY_UPDATE	0x10U
+
+/*
+ * Flags (RFC 9113 6); a flag's meaning is the frame type's, and the bits
+ * not defined for a type are ignored.
+ * Values referenced: RFC 9113 sections 6.1 to 6.10 (the flags of each
+ * frame).
+ */
 #define H2_FLAG_END_STREAM	0x01U	/* DATA, HEADERS */
 #define H2_FLAG_ACK		0x01U	/* SETTINGS, PING */
 #define H2_FLAG_END_HEADERS	0x04U	/* HEADERS, PUSH_PROMISE, CONTINUATION */
 #define H2_FLAG_PADDED		0x08U	/* DATA, HEADERS, PUSH_PROMISE */
 #define H2_FLAG_PRIORITY	0x20U	/* HEADERS */
 
-/* Error codes (RFC 9113 7); a code not listed here is taken as H2_INTERNAL_ERROR. */
+/*
+ * Error codes (RFC 9113 7); a code not listed here is taken as
+ * H2_INTERNAL_ERROR.
+ * Values referenced: RFC 9113 section 7 (the error codes).
+ */
 #define H2_NO_ERROR		0x0U
 #define H2_PROTOCOL_ERROR	0x1U
 #define H2_INTERNAL_ERROR	0x2U
@@ -70,7 +97,12 @@
 #define H2_INADEQUATE_SECURITY	0xcU
 #define H2_HTTP_1_1_REQUIRED	0xdU
 
-/* Setting identifiers (RFC 9113 6.5.2; RFC 9218 2.1 for 0x9); an unknown identifier is ignored. */
+/*
+ * Setting identifiers (RFC 9113 6.5.2; RFC 9218 2.1 for 0x9); an unknown
+ * identifier is ignored.
+ * Values referenced: RFC 9113 section 6.5.2 (the defined settings) and RFC
+ * 9218 section 2.1 (SETTINGS_NO_RFC7540_PRIORITIES).
+ */
 #define H2_SETTINGS_HEADER_TABLE_SIZE		0x1U
 #define H2_SETTINGS_ENABLE_PUSH			0x2U
 #define H2_SETTINGS_MAX_CONCURRENT_STREAMS	0x3U
@@ -79,28 +111,58 @@
 #define H2_SETTINGS_MAX_HEADER_LIST_SIZE	0x6U
 #define H2_SETTINGS_NO_RFC7540_PRIORITIES	0x9U
 
-/* The octets of one setting in a SETTINGS frame: a 16-bit identifier and a 32-bit value (RFC 9113 6.5.1). */
+/*
+ * The octets of one setting in a SETTINGS frame: a 16-bit identifier and
+ * a 32-bit value (RFC 9113 6.5.1).
+ * Value referenced: RFC 9113 section 6.5.1 (the SETTINGS format).
+ */
 #define H2_SETTING_SIZE		6U
 
-/* The initial flow-control window of a stream and of the connection, in octets (RFC 9113 6.9.2). */
+/*
+ * The initial flow-control window of a stream and of the connection, in
+ * octets (RFC 9113 6.9.2).
+ * Value referenced: RFC 9113 sections 6.5.2 and 6.9.2 (the initial window
+ * size).
+ */
 #define H2_DEFAULT_WINDOW	65535U
 
-/* The largest flow-control window, and the largest WINDOW_UPDATE increment (RFC 9113 6.9, 6.9.1). */
+/*
+ * The largest flow-control window, and the largest WINDOW_UPDATE
+ * increment (RFC 9113 6.9, 6.9.1).
+ * Value referenced: RFC 9113 sections 6.9 and 6.9.1 (2^31 - 1).
+ */
 #define H2_WINDOW_MAX		0x7fffffffU
 
-/* The default and least SETTINGS_MAX_FRAME_SIZE, and the payload every endpoint accepts (RFC 9113 4.2, 6.5.2). */
+/*
+ * The default and least SETTINGS_MAX_FRAME_SIZE, and the payload every
+ * endpoint accepts (RFC 9113 4.2, 6.5.2).
+ * Value referenced: RFC 9113 sections 4.2 and 6.5.2 (2^14).
+ */
 #define H2_FRAME_SIZE_MIN	16384U
 
-/* The largest SETTINGS_MAX_FRAME_SIZE (2^24 - 1, RFC 9113 4.2, 6.5.2). */
+/*
+ * The largest SETTINGS_MAX_FRAME_SIZE (2^24 - 1, RFC 9113 4.2, 6.5.2).
+ * Value referenced: RFC 9113 sections 4.2 and 6.5.2.
+ */
 #define H2_FRAME_SIZE_MAX	16777215U
 
-/* The largest stream identifier (2^31 - 1, RFC 9113 5.1.1). */
+/*
+ * The largest stream identifier (2^31 - 1, RFC 9113 5.1.1).
+ * Value referenced: RFC 9113 sections 4.1 and 5.1.1 (31-bit identifiers).
+ */
 #define H2_STREAM_MAX		0x7fffffffU
 
-/* The octets of the priority fields of HEADERS with the PRIORITY flag: the exclusive bit, the dependency, the weight (RFC 9113 6.2). */
+/*
+ * The octets of the priority fields of HEADERS with the PRIORITY flag:
+ * the exclusive bit, the dependency, the weight (RFC 9113 6.2).
+ * Value referenced: RFC 9113 section 6.2 (the HEADERS frame format).
+ */
 #define H2_PRIORITY_SIZE	5U
 
-/* The octets of a PING frame's payload (RFC 9113 6.7). */
+/*
+ * The octets of a PING frame's payload (RFC 9113 6.7).
+ * Value referenced: RFC 9113 section 6.7.
+ */
 #define H2_PING_SIZE		8U
 
 /*
@@ -231,8 +293,11 @@ int h2_frame_write_window_update(struct wb_buffer *out, uint32_t stream, uint32_
  * first when priority is not NULL (the PRIORITY flag), END_HEADERS on the
  * last frame of the sequence and END_STREAM (when end_stream is 1) on the
  * HEADERS frame (RFC 9113 6.2: CONTINUATIONs belong to it).  The block is
- * split at max_frame octets, never anywhere else (a block that fits is one
- * HEADERS frame; an empty block is one HEADERS frame with END_HEADERS).
+ * split where a frame's payload reaches max_frame octets, never anywhere
+ * else: with priority fields the HEADERS frame's fragment is at most
+ * max_frame - H2_PRIORITY_SIZE octets, each CONTINUATION's at most
+ * max_frame.  A block that fits is one HEADERS frame; an empty block is
+ * one HEADERS frame with END_HEADERS.
  *
  * stream: 1 to H2_STREAM_MAX.  end_stream: 0 or 1.  priority: NULL for
  * none, else exclusive 0 or 1 and dependency at most H2_STREAM_MAX.
