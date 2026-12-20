@@ -589,6 +589,9 @@ struct layout_tree {
 	void *image_context;
 	layout_image_variant image_variant;
 	int measuring;
+	/* The max-content measurement in progress (its measuring count, 0 for none) and the box it measures. */
+	int max_content_level;
+	const struct layout_box *max_content_root;
 	/* The content height of the current containing block, when it is definite. */
 	layout_unit containing_height;
 	int containing_height_definite;

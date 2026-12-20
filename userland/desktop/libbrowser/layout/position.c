@@ -444,6 +444,8 @@ layout_max_content(
 {
 	struct layout_context context;
 	struct wb_vector floats;
+	const struct layout_box *saved_root;
+	int saved_level;
 	int error;
 
 	/* An orthogonal grid item's width is its block size. */
@@ -464,9 +466,19 @@ layout_max_content(
 	 * too, for an intrinsic width).
 	 */
 	tree->measuring++;
+	saved_level = tree->max_content_level;
+	saved_root = tree->max_content_root;
+	tree->max_content_level = 0;
+	tree->max_content_root = NULL;
+	if (tree->logical_mode == CSS_WRITING_HORIZONTAL_TB && box->physical_style == NULL) {
+		tree->max_content_level = tree->measuring;
+		tree->max_content_root = box;
+	}
 	layout_context_begin(tree, &context, &floats);
 	error = layout_block(tree, box, POSITION_MEASURE_WIDTH);
 	layout_context_end(tree, &context);
+	tree->max_content_level = saved_level;
+	tree->max_content_root = saved_root;
 	if (error != 0) {
 		tree->measuring--;
 		return error;
