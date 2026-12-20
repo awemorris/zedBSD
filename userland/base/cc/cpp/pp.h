@@ -226,6 +226,9 @@ const struct zc_vec *pp_dependencies(const struct pp_state *pp);
 /* The deepest nesting of argument pre-expansion; one more stops preprocessing. */
 #define PP_EXPANSION_DEPTH_MAX	256
 
+/* The deepest nesting of _Pragma operators; one more stops preprocessing. */
+#define PP_PRAGMA_DEPTH_MAX	256
+
 /*
  * The largest #embed resource, in bytes, that one directive expands: 4 MiB.
  * A larger resource is the error "#embed resource is too large", unless a
@@ -411,6 +414,7 @@ struct pp_state {
 	char date_text[16];		/* "\"Mmm dd yyyy\"" */
 	char time_text[12];		/* "\"hh:mm:ss\"" */
 	unsigned expansion_depth;	/* nesting of argument pre-expansion, bounded */
+	unsigned pragma_depth;		/* nesting of _Pragma operators being read, bounded by PP_PRAGMA_DEPTH_MAX */
 	int stopped;			/* a fatal error happened: pp_next returns 0 from now on */
 	struct zc_vec file_changes;	/* struct pp_file_change: changes of file not yet written by pp_write_text */
 	int keep_file_changes;		/* pp_write_text is reading with line markers: open_include and pop_source record file_changes */

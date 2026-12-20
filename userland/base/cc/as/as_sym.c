@@ -494,14 +494,16 @@ as_parse_unary_depth(
 	}
 
 	/* Refuses an input that nests operators so deep that the recursion would be a danger. */
-	if (depth >= AS_UNARY_DEPTH_MAX) {
+	if (depth >= AS_UNARY_DEPTH_MAX || ctx->expr_depth >= AS_UNARY_DEPTH_MAX) {
 		zc_error(ctx->diag, &ctx->loc, "expression is nested too deeply");
 		return -1;
 	}
 
-	/* Consumes the operator, which the peek above found, and reads its operand. */
+	/* Consumes the operator, which the peek above found, and reads its operand; the operators count with the parentheses open around them. */
 	as_lex_accept(lex, operator_char);
+	ctx->expr_depth++;
 	status = as_parse_unary_depth(ctx, lex, &operand, depth + 1);
+	ctx->expr_depth--;
 	if (status != 0)
 		return -1;
 
@@ -570,7 +572,15 @@ as_parse_primary(
 
 	/* A parenthesis encloses a whole expression. */
 	if (token.kind == AS_TOK_PUNCT && token.punct == '(') {
+		/* Refuses an input that nests parentheses so deep that the recursion would be a danger. */
+		if (ctx->expr_depth >= AS_UNARY_DEPTH_MAX) {
+			zc_error(ctx->diag, &ctx->loc, "expression is nested too deeply");
+			return -1;
+		}
+
+		ctx->expr_depth++;
 		status = as_parse_or(ctx, lex, out);
+		ctx->expr_depth--;
 		if (status != 0)
 			return -1;
 		closed = as_lex_accept(lex, ')');
