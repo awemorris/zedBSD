@@ -4111,8 +4111,9 @@ view_rendering_checkpoint(
  * is being fetched, no request of the page or of its frames' loads is
  * under way, and either the page's clock reached budget or, before it, no
  * timer of the page is due by budget, no animation frame waits for a
- * present, no image is on its way, no navigation waits and no iframe has a
- * thread (whose timers are its own).
+ * present, no image is on its way, no navigation waits and no iframe's
+ * thread has work left by budget (a request, news, an animation frame
+ * waiting, or a timer due by then).
  * Work under way keeps it from rest up to VIEW_SETTLE_NETWORK_MS past
  * budget.  Reports 0 with *done, and *wait, the most milliseconds before
  * looking again (-1: until news); ENOENT when no page is shown, ETIMEDOUT
@@ -4129,7 +4130,7 @@ view_settle_state(
 	double due;
 	double left;
 	size_t requests;
-	size_t frames;
+	int frames_busy;
 	int fetching;
 	int busy;
 	int images;
@@ -4186,7 +4187,7 @@ view_settle_state(
 	if (busy)
 		return 0;
 
-	/* Images on their way, a navigation, and the iframes' threads keep the page going. */
+	/* Images on their way, a navigation, and work left to the iframes' threads keep the page going. */
 	images = page_images_waiting(view->page);
 	if (images || view->page->load_pending)
 		return 0;
@@ -4196,10 +4197,10 @@ view_settle_state(
 	waiting = bind_frames_waiting(view->page->window);
 	if (waiting)
 		return 0;
-	frames = 0;
+	frames_busy = 0;
 	if (view->front != NULL)
-		frames = view_frames_count(view_front_frames(view->front));
-	if (frames != 0)
+		frames_busy = view_frames_busy(view_front_frames(view->front), budget);
+	if (frames_busy)
 		return 0;
 
 	/* A timer due by budget runs first. */
