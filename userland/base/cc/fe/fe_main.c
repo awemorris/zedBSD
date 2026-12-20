@@ -134,6 +134,9 @@ fe_ctx_init(
 	ctx->pp = pp;
 	ctx->module = module;
 
+	/* The file the unit starts in is its own file; the preprocessor has it open before the first token is read. */
+	ctx->main_file = pp_presumed_file(pp);
+
 	/* The arena holds the types, the syntax tree and the symbols until the translation ends. */
 	zc_arena_init(&ctx->arena, 0);
 
@@ -743,6 +746,10 @@ warn_unused(
 
 		/* A name marked maybe_unused is meant to stay unused (C23 6.7.13.4). */
 		if (entity->attrs.maybe_unused != 0)
+			continue;
+
+		/* A name declared in an included file is the header's business, not the unit's. */
+		if (ctx->main_file == NULL || entity->loc.file != ctx->main_file)
 			continue;
 
 		/* A function is dead when it has a body; a static inline one is meant to be dropped, so it is not warned about. */

@@ -349,6 +349,10 @@ test_attr_underscored(void)
 	/* __maybe_unused__ keeps a name from the unused warning. */
 	check_translated("[[__maybe_unused__]] static int x;\n", FE_TEST_WALL, 0, 0);
 
+	/* The GNU spelling of the same attribute keeps a name from the unused warning too. */
+	check_translated("static int x __attribute__((unused));\n", FE_TEST_WALL, 0, 0);
+	check_translated("[[maybe_unused]] static int y;\n", FE_TEST_WALL, 0, 0);
+
 	/* __noreturn__, _Noreturn and ___Noreturn__ all mark the function. */
 	status = open_unit(&unit, "[[__noreturn__]] void a(void);\n[[_Noreturn]] void b(void);\n[[___Noreturn__]] void c(void);\n", FE_STD_C23, 0);
 	if (status == 0) {

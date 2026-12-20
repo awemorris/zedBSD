@@ -38,8 +38,9 @@
 /*
  * How an attribute name is treated once its underscores are stripped.
  *
- * The first six change the object or the type, the next is read and
- * has no effect on the code, and the last is refused.
+ * The first six change the object or the type, unused marks the declaration
+ * as meant to stay unused, the next is read and has no effect on the code,
+ * and the last is refused.
  */
 enum attribute_kind {
 	ATTRIBUTE_PACKED,
@@ -49,6 +50,7 @@ enum attribute_kind {
 	ATTRIBUTE_SECTION,
 	ATTRIBUTE_USED,
 	ATTRIBUTE_NORETURN,
+	ATTRIBUTE_UNUSED,
 	ATTRIBUTE_IGNORED,
 	ATTRIBUTE_UNSUPPORTED
 };
@@ -79,7 +81,7 @@ static const struct attribute_entry attribute_table[] = {
 	{ "format", ATTRIBUTE_IGNORED },
 	{ "format_arg", ATTRIBUTE_IGNORED },
 	{ "nonnull", ATTRIBUTE_IGNORED },
-	{ "unused", ATTRIBUTE_IGNORED },
+	{ "unused", ATTRIBUTE_UNUSED },
 	{ "const", ATTRIBUTE_IGNORED },
 	{ "pure", ATTRIBUTE_IGNORED },
 	{ "malloc", ATTRIBUTE_IGNORED },
@@ -91,6 +93,25 @@ static const struct attribute_entry attribute_table[] = {
 	{ "hot", ATTRIBUTE_IGNORED },
 	{ "returns_twice", ATTRIBUTE_IGNORED },
 	{ "sentinel", ATTRIBUTE_IGNORED },
+	/* may_alias asks for access through a type that may alias others; no pass here uses the types to prove that two accesses are different, so the meaning holds without anything done. */
+	{ "may_alias", ATTRIBUTE_IGNORED },
+	{ "artificial", ATTRIBUTE_IGNORED },
+	{ "gnu_inline", ATTRIBUTE_IGNORED },
+	{ "leaf", ATTRIBUTE_IGNORED },
+	{ "nothrow", ATTRIBUTE_IGNORED },
+	{ "flatten", ATTRIBUTE_IGNORED },
+	{ "no_sanitize_address", ATTRIBUTE_IGNORED },
+	{ "no_sanitize", ATTRIBUTE_IGNORED },
+	{ "no_instrument_function", ATTRIBUTE_IGNORED },
+	{ "optimize", ATTRIBUTE_IGNORED },
+	{ "target", ATTRIBUTE_IGNORED },
+	{ "returns_nonnull", ATTRIBUTE_IGNORED },
+	{ "alloc_size", ATTRIBUTE_IGNORED },
+	{ "warning", ATTRIBUTE_IGNORED },
+	{ "error", ATTRIBUTE_IGNORED },
+	{ "noclone", ATTRIBUTE_IGNORED },
+	{ "no_stack_protector", ATTRIBUTE_IGNORED },
+	{ "fallthrough", ATTRIBUTE_IGNORED },
 	{ "alias", ATTRIBUTE_UNSUPPORTED },
 	{ "constructor", ATTRIBUTE_UNSUPPORTED },
 	{ "destructor", ATTRIBUTE_UNSUPPORTED },
@@ -855,6 +876,11 @@ parse_one_attribute(
 
 	case ATTRIBUTE_NORETURN:
 		attrs->noreturn = 1;
+		skip_attribute_arguments(ctx);
+		break;
+
+	case ATTRIBUTE_UNUSED:
+		attrs->maybe_unused = 1;
 		skip_attribute_arguments(ctx);
 		break;
 

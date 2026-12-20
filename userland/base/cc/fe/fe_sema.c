@@ -135,6 +135,7 @@ static struct fe_expr *arith_convert(struct fe_ctx *ctx, struct fe_expr *expr, c
 static const struct fe_type *bitfield_promoted(struct fe_ctx *ctx, const struct fe_expr *expr);
 static int pointers_compatible_ignoring_quals(const struct fe_type *left, const struct fe_type *right);
 static int qualifiers_contain(unsigned outer, unsigned inner);
+static int array_pointees_differ_in_quals(const struct fe_type *target_base, const struct fe_type *source_base, unsigned *target_quals, unsigned *source_quals);
 static void mark_address_taken(struct fe_expr *expr);
 static const struct fe_type *implicit_function_type(struct fe_ctx *ctx);
 static struct fe_expr *sema_compound_literal(struct fe_ctx *ctx, struct fe_expr *expr);
@@ -1512,8 +1513,12 @@ assign_to_pointer(
 	const struct fe_type *source_base;
 	int is_null;
 	int is_integer;
+	unsigned target_element_quals;
+	unsigned source_element_quals;
+	const struct fe_type *element;
 	int compatible;
 	int contains;
+	int different;
 
 	source = expr->type;
 
@@ -1557,7 +1562,25 @@ assign_to_pointer(
 	/* A pointer to a compatible type must not lose a qualifier of what it points to. */
 	compatible = pointers_compatible_ignoring_quals(target, source);
 	if (compatible != 0) {
+		/* _Atomic changes the type itself, so pointers that differ in it point to different types. */
+		if (((target_base->quals ^ source_base->quals) & FE_QUAL_ATOMIC) != 0) {
+			report_conversion(ctx, &expr->loc, 0, "incompatible pointer types", context, source, target);
+			converted = fe_sema_convert(ctx, expr, target);
+			return converted;
+		}
+
 		contains = qualifiers_contain(target_base->quals, source_base->quals);
+		if (contains == 0)
+			report_conversion(ctx, &expr->loc, 0, "discards a qualifier of the pointed-to type", context, source, target);
+
+		converted = fe_sema_convert(ctx, expr, target);
+		return converted;
+	}
+
+	/* Pointers to arrays whose elements differ only in qualifiers: the qualifiers of an array are those of its elements, so this is the conversion of the pointer to the more qualified type. */
+	different = array_pointees_differ_in_quals(target_base, source_base, &target_element_quals, &source_element_quals);
+	if (different != 0) {
+		contains = qualifiers_contain(target_element_quals, source_element_quals);
 		if (contains == 0)
 			report_conversion(ctx, &expr->loc, 0, "discards a qualifier of the pointed-to type", context, source, target);
 
@@ -1567,7 +1590,12 @@ assign_to_pointer(
 
 	/* A pointer to void and a pointer to an object or an incomplete type convert to each other. */
 	if (target_base->kind == FE_TY_VOID && source_base->kind != FE_TY_FUNCTION) {
-		contains = qualifiers_contain(target_base->quals, source_base->quals);
+		/* The qualifiers of an array are those of its innermost element; _Atomic is set aside because a pointer to void may hold the address of an atomic object. */
+		element = source_base;
+		while (element->kind == FE_TY_ARRAY)
+			element = element->base;
+
+		contains = qualifiers_contain(target_base->quals, element->quals & ~FE_QUAL_ATOMIC);
 		if (contains == 0)
 			report_conversion(ctx, &expr->loc, 0, "discards a qualifier of the pointed-to type", context, source, target);
 
@@ -3686,6 +3714,67 @@ pointers_compatible_ignoring_quals(
 
 	/* Succeeded: whether the pointed-to types are compatible. */
 	return compatible;
+}
+
+/*
+ * Tells whether two pointed-to types are arrays of the same shape whose innermost elements are compatible and differ in qualifiers: 1 or 0.
+ *
+ * The qualifiers of an array belong to its elements, so the arrays are
+ * compared dimension by dimension down to the element, and the qualifiers of
+ * the two elements are given back.
+ *
+ * Procedure referenced: [C23] 6.7.4.1p10 (the qualifiers of an array type
+ * are those of its element type).
+ */
+static int
+array_pointees_differ_in_quals(
+	const struct fe_type *target_base,
+	const struct fe_type *source_base,
+	unsigned *target_quals,
+	unsigned *source_quals)
+{
+	const struct fe_type *left;
+	const struct fe_type *right;
+	int match;
+
+	/* Only arrays are walked here. */
+	if (target_base->kind != FE_TY_ARRAY || source_base->kind != FE_TY_ARRAY)
+		return 0;
+
+	/* Walks both arrays together to their elements; the lengths must agree where both are known. */
+	left = target_base;
+	right = source_base;
+	while (left->kind == FE_TY_ARRAY && right->kind == FE_TY_ARRAY) {
+		if (left->is_vla != right->is_vla)
+			return 0;
+
+		if (left->is_vla == 0 &&
+		    left->array_complete != 0 &&
+		    right->array_complete != 0 &&
+		    left->array_length != right->array_length)
+			return 0;
+
+		left = left->base;
+		right = right->base;
+	}
+
+	/* Both stopped at an element, which is not an array on either side. */
+	if (left->kind == FE_TY_ARRAY || right->kind == FE_TY_ARRAY)
+		return 0;
+
+	/* The elements are the same type once their qualifiers are set aside. */
+	match = fe_type_compatible_unqualified(left, right);
+	if (match == 0)
+		return 0;
+
+	/* _Atomic changes the type itself, so it cannot differ. */
+	if ((left->quals & FE_QUAL_ATOMIC) != (right->quals & FE_QUAL_ATOMIC))
+		return 0;
+
+	/* Succeeded: the elements' qualifiers. */
+	*target_quals = left->quals;
+	*source_quals = right->quals;
+	return 1;
 }
 
 /*
