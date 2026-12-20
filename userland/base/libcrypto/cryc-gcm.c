@@ -19,11 +19,18 @@
  * halves, every "if" of the algorithm being a mask.  Either way no branch
  * and no address depends on the hash subkey or on the data.  The counter
  * mode is that of cryc-aes.h.  A tag is always 16 bytes (t = 128).
+ *
+ * A key whose AES is in the AES-NI form (struct cryc_aes, impl) also takes
+ * its GHASH from the PCLMULQDQ form of cryc-aes-x86.c.  Which form is
+ * decided by gcm_ghash, from the impl of the key and nothing else; the
+ * exported cryc_gcm_ghash and cryc_gcm_multiply are always the portable
+ * ones.
  */
 
 #include <string.h>
 
 #include "cryc-gcm.h"
+#include "cryc-aes-x86.h"
 
 /* The largest length in bytes whose length in bits still fits 64 bits: 2^61 - 1 (5.2.1.1, len(A) and len(IV) below 2^64 bits). */
 #define GCM_LENGTH_MAX_BYTES	CRYC_U64(0x1fffffffU, 0xffffffffU)
@@ -93,6 +100,9 @@ static void gcm_make_tag(const struct cryc_gcm *gcm, const uint8_t *j0, const ui
 
 /* Adds 1 modulo 2^32 to the last four bytes of a counter block (6.2, inc32). */
 static void gcm_inc32(uint8_t *block);
+
+/* Absorbs data into the GHASH state y with the hash subkey of gcm, in the form of the key. */
+static void gcm_ghash(const struct cryc_gcm *gcm, uint8_t *y, const uint8_t *data, size_t size);
 
 #if GCM_PRODUCTS
 
@@ -272,7 +282,44 @@ cryc_gcm_ghash(
 #endif
 
 /*
- * Expands key (16, 24 or 32 bytes) and computes H.
+ * Absorbs size bytes into the GHASH state y, in the form named by impl.
+ */
+int
+cryc_gcm_ghash_impl(
+	uint8_t *y,
+	const uint8_t *h,
+	const uint8_t *data,
+	size_t size,
+	unsigned impl)
+{
+	/* The best form for AUTO. */
+	if (impl == CRYC_AES_IMPL_AUTO) {
+		if (cryc_aesni_available())
+			impl = CRYC_AES_IMPL_X86;
+		else
+			impl = CRYC_AES_IMPL_BITSLICE;
+	}
+
+	/* The portable form. */
+	if (impl == CRYC_AES_IMPL_BITSLICE) {
+		cryc_gcm_ghash(y, h, data, size);
+		return 0;
+	}
+
+	/* The instructions, on a CPU that has them. */
+	if (impl == CRYC_AES_IMPL_X86) {
+		if (!cryc_aesni_available())
+			return ENOTSUP;
+		cryc_aesni_ghash(y, h, data, size);
+		return 0;
+	}
+
+	/* Not a form. */
+	return EINVAL;
+}
+
+/*
+ * Expands key (16, 24 or 32 bytes) and computes H, in the best form.
  */
 int
 cryc_gcm_init(
@@ -280,14 +327,27 @@ cryc_gcm_init(
 	const uint8_t *key,
 	size_t key_size)
 {
+	return cryc_gcm_init_impl(gcm, key, key_size, CRYC_AES_IMPL_AUTO);
+}
+
+/*
+ * Expands key and computes H, in the form impl.
+ */
+int
+cryc_gcm_init_impl(
+	struct cryc_gcm *gcm,
+	const uint8_t *key,
+	size_t key_size,
+	unsigned impl)
+{
 	uint8_t zero[GCM_BLOCK];
 	int error;
 
 	/* Starts from an all-zero structure, which is also what every failure leaves. */
 	cryc_wipe(gcm, sizeof(*gcm));
 
-	/* Expands the key (a wrong size or a missing key is EINVAL, with the cipher already wiped). */
-	error = cryc_aes_init(&gcm->aes, key, key_size);
+	/* Expands the key (a wrong size, a missing key or a form that is not there is an error, with the cipher already wiped). */
+	error = cryc_aes_init_impl(&gcm->aes, key, key_size, impl);
 	if (error != 0) {
 		cryc_wipe(gcm, sizeof(*gcm));
 		return error;
@@ -495,10 +555,10 @@ gcm_make_j0(
 
 	/* Any other length: J0 = GHASH(IV || 0^(s+64) || [len(IV)]64). */
 	memset(j0, 0, GCM_BLOCK);
-	cryc_gcm_ghash(j0, gcm->h, iv, iv_size);
+	gcm_ghash(gcm, j0, iv, iv_size);
 	memset(length_block, 0, sizeof(length_block));
 	cryc_store_be64(length_block + 8, (uint64_t)iv_size * 8U);
-	cryc_gcm_ghash(j0, gcm->h, length_block, sizeof(length_block));
+	gcm_ghash(gcm, j0, length_block, sizeof(length_block));
 }
 
 /*
@@ -524,13 +584,13 @@ gcm_make_tag(
 
 	/* The additional data, then the ciphertext, each padded to a block boundary. */
 	memset(state, 0, sizeof(state));
-	cryc_gcm_ghash(state, gcm->h, aad, aad_size);
-	cryc_gcm_ghash(state, gcm->h, cipher, size);
+	gcm_ghash(gcm, state, aad, aad_size);
+	gcm_ghash(gcm, state, cipher, size);
 
 	/* The block of the two bit lengths, len(A) then len(C). */
 	cryc_store_be64(length_block, (uint64_t)aad_size * 8U);
 	cryc_store_be64(length_block + 8, (uint64_t)size * 8U);
-	cryc_gcm_ghash(state, gcm->h, length_block, sizeof(length_block));
+	gcm_ghash(gcm, state, length_block, sizeof(length_block));
 
 	/* The block cipher of J0, the mask that hides the GHASH value. */
 	cryc_aes_encrypt_blocks(&gcm->aes, j0, mask, 1);
@@ -542,6 +602,24 @@ gcm_make_tag(
 	/* The GHASH value and the mask are secret until they are the tag. */
 	cryc_wipe(state, sizeof(state));
 	cryc_wipe(mask, sizeof(mask));
+}
+
+/*
+ * Absorbs data into the GHASH state y, with the form of the key: the
+ * instructions when the AES of the key is in the AES-NI form (the CPU was
+ * asked when the key was expanded, not here), the portable form otherwise.
+ */
+static void
+gcm_ghash(
+	const struct cryc_gcm *gcm,
+	uint8_t *y,
+	const uint8_t *data,
+	size_t size)
+{
+	if (gcm->aes.impl == CRYC_AES_IMPL_X86)
+		cryc_aesni_ghash(y, gcm->h, data, size);
+	else
+		cryc_gcm_ghash(y, gcm->h, data, size);
 }
 
 /*

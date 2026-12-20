@@ -11,7 +11,9 @@
  * (Visual Studio); this header gives each thing the program needs one name.
  * The first compilers get their own attributes and builtins unchanged; cl.exe
  * gets the matching __declspec, the intrinsics of <intrin.h> or nothing where
- * the thing only helps a diagnostic.
+ * the thing only helps a diagnostic.  The libraries of the base system that
+ * the desktop programs and the ports of other systems build from the same
+ * sources (libcrypto) include this header too.
  *
  * PORTABLE_MSVC is defined when the compiler is cl.exe itself.  clang-cl takes
  * the GNU spellings (it is clang), and a test may define PORTABLE_MSVC on the
@@ -367,6 +369,65 @@ extern void portable_atomic_type_unsupported(void);
 #define portable_atomic_sub_fetch(pointer, value, order)	PORTABLE_SELECT(pointer, sub_fetch)(pointer, value, order)
 #define portable_atomic_compare_exchange(pointer, expected, desired, weak, success, failure) \
 	PORTABLE_SELECT(pointer, swap)(pointer, expected, desired, weak, success, failure)
+
+#endif
+
+/*
+ * The vector operations of the code that uses the AES and carry-less
+ * multiplication instructions of the x86-64 (AES-NI, PCLMULQDQ) and the
+ * byte shuffle of SSSE3.  They are given only for a compiler that takes the
+ * GNU spellings on an x86-64 target (PORTABLE_X86_VECTORS is then 1);
+ * cl.exe has no such spelling here, and the code that needs them is not
+ * compiled with it.  The builtins are the ones of clang and gcc, which are
+ * not behind a header (the system headers of zedBSD's own build do not have
+ * the intrinsic headers).
+ *
+ * portable_v128 holds two 64-bit integers or sixteen bytes; the operations
+ * work on the type as the name says: 64-bit lanes (SHL64, SHR64), 32-bit
+ * lanes (ADD32) and bytes (SHUFFLE).  A function that uses the AES, the
+ * carry-less multiplication or the shuffle is written with
+ * PORTABLE_X86_TARGET before its type, which lets the compiler use the
+ * instructions in that function only; a function without it runs on any
+ * x86-64 CPU.  The immediate of CLMUL is 0x00 (low halves), 0x11 (high
+ * halves), 0x01 or 0x10 (one of each).  A byte of a shuffle mask with its
+ * top bit set gives a zero byte, and any other gives the byte of the
+ * operand it names (its low four bits).
+ */
+#if !defined(PORTABLE_MSVC) && defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+
+#define PORTABLE_X86_VECTORS	1
+
+/* A function that may use the instructions of AES-NI, PCLMULQDQ and SSSE3; written before the type of the function. */
+#define PORTABLE_X86_TARGET	__attribute__((__target__("aes,pclmul,ssse3")))
+
+/* A vector of 128 bits, and its views as bytes, as 64-bit lanes and as 32-bit lanes. */
+__extension__ typedef long long portable_v128 __attribute__((__vector_size__(16)));
+typedef char portable_v128_bytes __attribute__((__vector_size__(16)));
+__extension__ typedef unsigned long long portable_v128_u64 __attribute__((__vector_size__(16)));
+typedef unsigned int portable_v128_u32 __attribute__((__vector_size__(16)));
+
+/* The bit operations on all 128 bits. */
+#define PORTABLE_V128_XOR(a, b)		((a) ^ (b))
+#define PORTABLE_V128_AND(a, b)		((a) & (b))
+
+/* The shifts of each 64-bit lane by a number of bits below 64, and the sum of each 32-bit lane (no carry from one lane to the next). */
+#define PORTABLE_V128_SHL64(a, bits)	((portable_v128)((portable_v128_u64)(a) << (bits)))
+#define PORTABLE_V128_SHR64(a, bits)	((portable_v128)((portable_v128_u64)(a) >> (bits)))
+#define PORTABLE_V128_ADD32(a, b)	((portable_v128)((portable_v128_u32)(a) + (portable_v128_u32)(b)))
+
+/* The bytes of a, chosen by the bytes of mask (PSHUFB). */
+#define PORTABLE_V128_SHUFFLE(a, mask) \
+	((portable_v128)__builtin_ia32_pshufb128((portable_v128_bytes)(a), (portable_v128_bytes)(mask)))
+
+/* One round of the cipher and of the inverse cipher, the last round of each, and InvMixColumns of a round key (AESENC, AESENCLAST, AESDEC, AESDECLAST, AESIMC). */
+#define PORTABLE_X86_AESENC(a, key)	__builtin_ia32_aesenc128((a), (key))
+#define PORTABLE_X86_AESENCLAST(a, key)	__builtin_ia32_aesenclast128((a), (key))
+#define PORTABLE_X86_AESDEC(a, key)	__builtin_ia32_aesdec128((a), (key))
+#define PORTABLE_X86_AESDECLAST(a, key)	__builtin_ia32_aesdeclast128((a), (key))
+#define PORTABLE_X86_AESIMC(a)		__builtin_ia32_aesimc128(a)
+
+/* The 128-bit carry-less product of two 64-bit lanes, chosen by the immediate (PCLMULQDQ). */
+#define PORTABLE_X86_CLMUL(a, b, immediate)	__builtin_ia32_pclmulqdq128((a), (b), (immediate))
 
 #endif
 

@@ -39,6 +39,12 @@
  * loop bounds and the indices are the sizes and the round numbers, which are
  * public.
  *
+ * Two forms.  The key is expanded in the form chosen when it is expanded
+ * (struct cryc_aes, impl): the bitsliced one of this file, or the AES-NI
+ * one of cryc-aes-x86.c on an x86-64 CPU that has the instructions.  Every
+ * operation looks at impl, a public value, and calls the one form it names.
+ * The CPU is asked once, in cryc_aes_init.
+ *
  * Secrets in local arrays.  The helpers that work on slices keep only
  * scalar locals: the state they change is an array of the function that
  * calls them.  A function that is an entry of this file (key expansion,
@@ -49,6 +55,7 @@
 #include <string.h>
 
 #include "cryc-aes.h"
+#include "cryc-aes-x86.h"
 
 /* The number of bit slices of a state: one per bit of a byte (3.2). */
 #define AES_SLICES		8U
@@ -863,18 +870,20 @@ aes_inv_cipher_slices(
 	uint64_t *slices)
 {
 	unsigned int round;
+	unsigned int round_key;
 	unsigned int i;
 
 	/* Round key Nr. */
 	for (i = 0; i < AES_SLICES; i++)
 		slices[i] ^= aes->schedule[aes->rounds * AES_SLICES + i];
 
-	/* The rounds Nr - 1 down to 1. */
-	for (round = aes->rounds - 1U; round >= 1U; round--) {
+	/* The rounds Nr - 1 down to 1 (none for a wiped key, whose Nr is 0). */
+	for (round = aes->rounds; round > 1U; round--) {
+		round_key = round - 1U;
 		aes_inv_shift_rows(slices);
 		aes_inv_sub_slices(slices);
 		for (i = 0; i < AES_SLICES; i++)
-			slices[i] ^= aes->schedule[round * AES_SLICES + i];
+			slices[i] ^= aes->schedule[round_key * AES_SLICES + i];
 		aes_inv_mix_columns(slices);
 	}
 
@@ -890,8 +899,8 @@ aes_inv_cipher_slices(
  *
  * The words w[0..4 * (Nr + 1) - 1] are made as Algorithm 2 says (the
  * values of RotWord, SubWord and Rcon are those of equations (5.10) and
- * (5.11) and Table 5); every fourth word makes a round key, which is
- * turned into slices.
+ * (5.11) and Table 5), in both forms; every fourth word makes a round key,
+ * which is turned into slices or put in the AES-NI schedule.
  */
 int
 cryc_aes_init(
@@ -899,9 +908,23 @@ cryc_aes_init(
 	const uint8_t *key,
 	size_t key_size)
 {
+	/* The best form this CPU has. */
+	return cryc_aes_init_impl(aes, key, key_size, CRYC_AES_IMPL_AUTO);
+}
+
+/*
+ * Expands key in the form impl.
+ */
+int
+cryc_aes_init_impl(
+	struct cryc_aes *aes,
+	const uint8_t *key,
+	size_t key_size,
+	unsigned impl)
+{
 	uint32_t words[AES_MAX_WORDS];
 	uint64_t scratch[AES_SLICES];
-	uint8_t round_key[CRYC_AES_BLOCK];
+	uint8_t round_keys[AES_MAX_WORDS * 4U];
 	uint32_t temp;
 	uint32_t rcon;
 	unsigned int key_words;
@@ -923,6 +946,19 @@ cryc_aes_init(
 	/* A missing key is a caller's mistake, refused the same way. */
 	if (key == NULL)
 		return EINVAL;
+
+	/* The form: the best one for AUTO, and a form the CPU does not have is refused. */
+	if (impl == CRYC_AES_IMPL_AUTO) {
+		if (cryc_aesni_available())
+			impl = CRYC_AES_IMPL_X86;
+		else
+			impl = CRYC_AES_IMPL_BITSLICE;
+	} else if (impl == CRYC_AES_IMPL_X86) {
+		if (!cryc_aesni_available())
+			return ENOTSUP;
+	} else if (impl != CRYC_AES_IMPL_BITSLICE) {
+		return EINVAL;
+	}
 
 	/* Nk, Nr and the number of words of the expansion. */
 	key_words = (unsigned int)(key_size / 4U);
@@ -963,17 +999,25 @@ cryc_aes_init(
 			group_position = 0;
 	}
 
-	/* Each round key is four words, as 16 bytes, then slices. */
+	/* Each round key is four words, as 16 bytes. */
 	for (round = 0; round <= aes->rounds; round++) {
 		for (part = 0; part < 4U; part++)
-			cryc_store_be32(round_key + 4U * part, words[4U * round + part]);
-		aes_load_round_key(aes->schedule + AES_SLICES * round, round_key);
+			cryc_store_be32(round_keys + 16U * round + 4U * part, words[4U * round + part]);
+	}
+
+	/* Then the form's own: slices, or the round keys of the instructions with those of the inverse cipher. */
+	aes->impl = impl;
+	if (impl == CRYC_AES_IMPL_X86) {
+		cryc_aesni_expand(aes, round_keys);
+	} else {
+		for (round = 0; round <= aes->rounds; round++)
+			aes_load_round_key(aes->schedule + AES_SLICES * round, round_keys + 16U * round);
 	}
 
 	/* The words, the scratch slices and the bytes are the key. */
 	cryc_wipe(words, sizeof(words));
 	cryc_wipe(scratch, sizeof(scratch));
-	cryc_wipe(round_key, sizeof(round_key));
+	cryc_wipe(round_keys, sizeof(round_keys));
 
 	/* Succeeded: *aes holds the round keys. */
 	return 0;
@@ -995,6 +1039,12 @@ cryc_aes_encrypt_blocks(
 	size_t group;
 	size_t size;
 	unsigned int k;
+
+	/* The AES-NI form. */
+	if (aes->impl == CRYC_AES_IMPL_X86) {
+		cryc_aesni_encrypt_blocks(aes, in, out, count);
+		return;
+	}
 
 	/* Each group is read completely before it is written, so in may be out. */
 	while (count > 0) {
@@ -1049,6 +1099,12 @@ cryc_aes_decrypt_blocks(
 	size_t group;
 	size_t size;
 	unsigned int k;
+
+	/* The AES-NI form. */
+	if (aes->impl == CRYC_AES_IMPL_X86) {
+		cryc_aesni_decrypt_blocks(aes, in, out, count);
+		return;
+	}
 
 	/* Each group is read completely before it is written, so in may be out. */
 	while (count > 0) {
@@ -1117,6 +1173,12 @@ cryc_aes_ctr32_xor(
 	if (size == 0)
 		return;
 
+	/* The AES-NI form. */
+	if (aes->impl == CRYC_AES_IMPL_X86) {
+		cryc_aesni_ctr32_xor(aes, counter, in, out, size);
+		return;
+	}
+
 	/* The last four bytes of the counter block are the 32-bit counter. */
 	count32 = cryc_load_be32(counter + 12);
 
@@ -1165,6 +1227,15 @@ cryc_aes_ctr32_xor(
 	/* The keystream is secret. */
 	cryc_wipe(slices, sizeof(slices));
 	cryc_wipe(bytes, sizeof(bytes));
+}
+
+/*
+ * Says whether the AES-NI form is what cryc_aes_init chooses.
+ */
+int
+cryc_aes_hardware(void)
+{
+	return cryc_aesni_available();
 }
 
 /*
