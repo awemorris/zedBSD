@@ -107,7 +107,18 @@ struct net_send {
 	const char *headers;
 	const unsigned char *body;
 	size_t body_length;
+	int credentials;
 };
+
+/*
+ * Whether a request carries and stores cookies (net_send credentials):
+ * on every hop of its redirects (the default, 0), on none, or only while
+ * the hops stay in the origin of the first URL (once a hop leaves it, no
+ * later hop sends or stores cookies, even when it comes back).
+ */
+#define NET_CREDENTIALS_INCLUDE 0
+#define NET_CREDENTIALS_OMIT 1
+#define NET_CREDENTIALS_SAME_ORIGIN 2
 
 /*
  * How far the bytes of a response read so far go (net_http_framing_update):
@@ -173,6 +184,7 @@ int net_url_is_special(const struct net_url *url);
 int net_url_default_port(const char *scheme);
 int net_url_serialize(const struct net_url *url, int exclude_fragment, struct wb_buffer *out);
 int net_url_component(const struct net_url *url, int part, struct wb_buffer *out);
+int net_url_same_origin(const struct net_url *a, const struct net_url *b);
 int net_url_file_path(const struct net_url *url, struct wb_buffer *out);
 int net_url_from_file_path(const char *path, struct wb_buffer *out);
 const char *net_user_agent(void);

@@ -336,7 +336,7 @@ struct page {
 	struct wb_vector images;
 	/* The <img> elements (heap roots) whose load or error event is still to be fired (struct page_image_watch *). */
 	struct wb_vector image_watches;
-	/* The locations (char *) of the http, https and object URL images a work lent to the style thread met new, fetched by the page's thread when the work came back. */
+	/* The locations and CORS modes (struct images_deferred, images.c) of the http, https and object URL images a work lent to the style thread met new, fetched by the page's thread when the work came back. */
 	struct wb_vector images_deferred;
 	struct net_loader *loader;
 	/* The embedder's threads for the iframes (NULL: they run on the page's thread), with their context. */
