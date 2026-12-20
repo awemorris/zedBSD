@@ -2381,7 +2381,7 @@ cascade_presentational(
 	if (error == 0 && font && value != NULL)
 		error = cascade_hint_color(&units, "color", value);
 
-	/* An SVG element's fill, stroke and color attributes are presentation attributes: declarations of specificity zero. */
+	/* An SVG element's fill, stroke, color and opacity attributes are presentation attributes: declarations of specificity zero. */
 	if (error == 0 && element->ns == DOM_NS_SVG) {
 		value = dom_attribute_ascii(element, "fill");
 		if (value != NULL)
@@ -2392,6 +2392,9 @@ cascade_presentational(
 		value = dom_attribute_ascii(element, "color");
 		if (error == 0 && value != NULL)
 			error = cascade_hint_value(&units, "color", value);
+		value = dom_attribute_ascii(element, "opacity");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_value(&units, "opacity", value);
 	}
 
 	/* A line break's clear attribute clears the floats beside it. */

@@ -30,8 +30,9 @@
  * shadow is its box's shape spread and offset, blurred by stacking
  * translucent copies grown and shrunk by up to its blur radius; an outline
  * is four rectangles around the border box; and a box's opacity scales the
- * alpha of the rectangles and text painted for it and its content (an
- * image inside keeps its own), a box of no opacity painting nothing.  A
+ * alpha of the rectangles, text and images painted for it and its content
+ * (an inline replaced box's with the inline boxes' around it), a box of no
+ * opacity painting nothing.  A
  * clip-path inset() clips the box's painting, its shadows included, to its
  * border box moved in (or out) by the inset.
  */
@@ -1916,6 +1917,14 @@ list_replaced(
 	struct layout_box placed;
 	layout_unit width;
 	layout_unit height;
+	size_t first;
+	float opacity;
+
+	/* Its opacity and the inline boxes' around it fade all it paints; none paints nothing. */
+	opacity = box->style->opacity * list_inline_opacity(box);
+	if (opacity <= LIST_OPACITY_NONE)
+		return;
+	first = walk->list->items.count;
 
 	/* The box as if its border box were placed there (the layout places only blocks). */
 	placed = *box;
@@ -1925,6 +1934,8 @@ list_replaced(
 	/* A form control draws itself from its state. */
 	if (box->control != DOM_CONTROL_NONE) {
 		list_control(walk, &placed);
+		if (opacity < 1.0f)
+			list_fade(walk, first, opacity);
 		return;
 	}
 
@@ -1941,6 +1952,8 @@ list_replaced(
 
 	/* The document an <iframe> shows. */
 	list_frame(walk, box, placed.x + box->border[CSS_LEFT] + box->padding[CSS_LEFT], placed.y + box->border[CSS_TOP] + box->padding[CSS_TOP]);
+	if (opacity < 1.0f)
+		list_fade(walk, first, opacity);
 }
 
 /*
@@ -2959,6 +2972,7 @@ list_image_item(
 	/* The item. */
 	memset(&item, 0, sizeof(item));
 	item.kind = PAINT_IMAGE;
+	item.color = 0xff000000U;
 	item.x = x;
 	item.y = y;
 	item.width = width;
@@ -2994,6 +3008,7 @@ list_video_item(
 	/* The item: where the layer shows, which layer, and the video's size. */
 	memset(&item, 0, sizeof(item));
 	item.kind = PAINT_VIDEO;
+	item.color = 0xff000000U;
 	item.x = x;
 	item.y = y;
 	item.width = width;
@@ -3599,7 +3614,7 @@ list_filter_items(
 		walk->error = error;
 }
 
-/* Scales the alpha of the rectangles and text added since an index by an opacity. */
+/* Scales the alpha of the rectangles, text, images and videos added since an index by an opacity. */
 static void
 list_fade(
 	struct list_walk *walk,
@@ -3610,13 +3625,18 @@ list_fade(
 	uint32_t alpha;
 	size_t index;
 
-	/* Each rectangle's and text item's alpha (clips and images keep theirs). */
+	/* Each rectangle's, text item's, image's and video's alpha (clips keep theirs). */
 	for (index = first; index < walk->list->items.count; index++) {
 		item = wb_vector_at(&walk->list->items, index);
-		if (item->kind != PAINT_RECT && item->kind != PAINT_TEXT && item->kind != PAINT_BACKDROP)
+		if (item->kind != PAINT_RECT && item->kind != PAINT_TEXT && item->kind != PAINT_BACKDROP &&
+		    item->kind != PAINT_IMAGE && item->kind != PAINT_VIDEO)
 			continue;
 		alpha = (uint32_t)((float)(item->color >> 24) * opacity + 0.5f);
 		item->color = (item->color & 0x00ffffffU) | (alpha << 24);
+
+		/* A layer below the window shows a video opaque: a faded one is drawn by the page. */
+		if ((item->kind == PAINT_IMAGE || item->kind == PAINT_VIDEO) && item->layer != 0)
+			item->layer_ok = 0;
 	}
 }
 
