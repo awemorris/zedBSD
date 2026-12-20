@@ -1117,6 +1117,7 @@ int bind_throw_dom(struct vm_realm *realm, const char *name, const char *message
 /* Makes a DOMRect (geometry.c). */
 int bind_rect_create(struct bind_window *window, double x, double y, double width, double height, vm_value *value);
 struct dom_node *bind_following(const struct dom_node *node, const struct dom_node *root);
+int bind_element_by_id(struct vm_realm *realm, struct dom_node *root, const vm_value *args, unsigned count, vm_value *result);
 struct dom_element *bind_first_element_child(const struct dom_node *node);
 
 /* The mixins' getters and methods shared by several interfaces (node.c). */
