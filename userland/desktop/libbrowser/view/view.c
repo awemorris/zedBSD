@@ -1129,6 +1129,10 @@ browser_view_set_screen(
 		height = 0U;
 	}
 
+	/* Nothing changes when the size is the one known. */
+	if (view->screen_width == width && view->screen_height == height)
+		return;
+
 	/* The view's pages from now on, and the one shown at once. */
 	view->screen_width = width;
 	view->screen_height = height;
@@ -4920,6 +4924,8 @@ view_make_remote_page(
 	int width,
 	int height,
 	int dark,
+	int screen_width,
+	int screen_height,
 	struct page **page)
 {
 	struct page *made;
@@ -4937,7 +4943,7 @@ view_make_remote_page(
 	/* Its scripts see its size, its parent's color scheme and the view's fonts, write their console through the view. */
 	page_set_viewport(made, width, height);
 	page_set_color_scheme(made, dark);
-	page_set_screen(made, (int)view->screen_width, (int)view->screen_height);
+	page_set_screen(made, screen_width, screen_height);
 	page_set_fonts(made, &view->fonts);
 	page_set_font_companions(made, &view->companions);
 	page_set_console(made, view_console, view);

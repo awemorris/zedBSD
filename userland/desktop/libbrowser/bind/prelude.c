@@ -1146,11 +1146,7 @@ bind_viewport_steps(
 		window->reported_exact_width = window->viewport_exact_width;
 		window->reported_exact_height = window->viewport_exact_height;
 		status = vm_call(window->realm, vm_value_cell(window->viewport_hook), VM_VALUE_UNDEFINED, NULL, 0, &returned);
-		if (status == VM_THROWN) {
-			bind_report_exception(window, window->realm->exception);
-			window->realm->exception = VM_VALUE_UNDEFINED;
-			status = 0;
-		}
+		status = bind_callback_status(window, status, "a visualViewport listener");
 		if (status != 0)
 			return status;
 		status = bind_checkpoint(window);
