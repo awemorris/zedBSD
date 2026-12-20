@@ -222,6 +222,8 @@ struct page_media {
 	 * pictures (its layer is then ended with the engine on the layer's side alone, and with the element for good).
 	 */
 	int presenting;
+	/* The count of pictures the layer's slot had posted when the engine was registered (the board's pictures up to it are an earlier engine's). */
+	uint64_t board_base;
 	int source_route;
 	int board;
 };

@@ -426,6 +426,12 @@ media_still_board(
 
 	if (!view_video_cpu_hold(media->page->video, media->layer_id, &frame, &serial))
 		return NULL;
+
+	/* A picture posted for an earlier engine of the video is not this one's. */
+	if (serial <= media->board_base) {
+		media_frame_free(&frame);
+		return NULL;
+	}
 	still = media_still_frame(media, frame, MEDIA_STILL_BOARD, serial);
 	media_frame_free(&frame);
 	return still;
@@ -1065,6 +1071,9 @@ media_engine_stop(
 		media_scaler_free(media->still_scaler);
 	media->still_scaler = NULL;
 	media->still_from = MEDIA_STILL_NONE;
+
+	/* The next engine has taken no picture yet: the page's canvas shows nothing of this one's. */
+	media->pictures = 0U;
 
 	/* The pictures the engine counted are kept for the element's quality (the count of a closed engine is not added twice). */
 	if (media->engine != NULL) {
@@ -2546,6 +2555,9 @@ media_source_add(
 	struct page_media *media)
 {
 	int error;
+	int width;
+	int height;
+	uint64_t posted;
 
 	/* Not registered yet. */
 	media->presenting = 0;
@@ -2559,6 +2571,11 @@ media_source_add(
 		return;
 	media->presenting = 1;
 	media->board = 1;
+
+	/* The pictures the layer's slot holds from an earlier engine are not this engine's. */
+	media->board_base = 0U;
+	if (view_video_cpu_info(media->page->video, media->layer_id, &width, &height, &posted))
+		media->board_base = posted;
 }
 
 /*
