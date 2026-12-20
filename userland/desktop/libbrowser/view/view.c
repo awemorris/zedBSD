@@ -465,6 +465,7 @@ static unsigned view_bind_modifiers(uint32_t modifiers);
 static void view_changed(struct browser_view *view);
 static int view_click(struct browser_view *view, float x, float y, uint32_t modifiers);
 static void view_follow_link(struct browser_view *view, const char *href);
+static void view_before_unload(struct browser_view *view);
 static int view_key_default(struct browser_view *view, const char *key, uint32_t modifiers);
 static int view_key_named(const char *key);
 static int view_move_focus(struct browser_view *view, int backward);
@@ -648,6 +649,42 @@ view_close_page(
 	vm_agent_clear_deadline(agent);
 }
 
+/*
+ * Asks the page shown, with its frames, whether it may be left as the
+ * view goes to another document (page_before_unload): a second for its
+ * listeners, after which they are stopped; a cancel is not asked about.
+ * A navigation the listeners ask for is dropped.  On the thread that
+ * runs the view's scripts.
+ */
+static void
+view_before_unload(
+	struct browser_view *view)
+{
+	struct vm_agent *agent;
+	struct page *page;
+	char *dropped;
+	int replace;
+	int stopped;
+
+	/* Only a page with a window whose script still runs. */
+	page = view->page;
+	if (page == NULL || page->window == NULL)
+		return;
+	stopped = bind_window_was_terminated(page->window);
+	if (stopped)
+		return;
+
+	/* The listeners' time, in the agent the page's tasks run in. */
+	agent = vm_heap_agent(page->heap);
+	vm_agent_set_deadline(agent, VIEW_UNLOAD_MS);
+	(void)page_before_unload(page);
+	vm_agent_clear_deadline(agent);
+
+	/* A navigation asked for while the page was being left is not taken. */
+	dropped = bind_take_navigation(page->window, &replace);
+	free(dropped);
+}
+
 /* Ends a view: its objects on the caller's GPU, a load under way, the page, the history and the loader, in that order. */
 void
 browser_view_destroy(
@@ -773,8 +810,10 @@ browser_view_load(
 	wb_buffer_init(&path);
 	error = page_resolve_location(wb_buffer_string(&base), location, &path);
 	wb_buffer_release(&base);
-	if (error == 0)
+	if (error == 0) {
+		view_before_unload(view);
 		error = view_navigate(view, wb_buffer_string(&path), VIEW_STEP_NEW, view->history_index);
+	}
 	wb_buffer_release(&path);
 	if (error != 0)
 		return error;
@@ -809,6 +848,7 @@ browser_view_follow(
 	}
 
 	/* Its page, as a new step of the history. */
+	view_before_unload(view);
 	error = view_navigate(view, wb_buffer_string(&path), VIEW_STEP_NEW, view->history_index);
 	wb_buffer_release(&path);
 	if (error != 0)
@@ -899,6 +939,8 @@ browser_view_go(
 		index -= (size_t)-(int64_t)steps;
 	else
 		index += (size_t)steps;
+
+	view_before_unload(view);
 
 	/* A page kept for that step comes back as it was left. */
 	if (steps != 0) {
@@ -6355,8 +6397,10 @@ view_script_navigation(
 	wb_buffer_init(&path);
 	error = page_resolve_location(view->path, location, &path);
 	free(location);
-	if (error == 0)
+	if (error == 0) {
+		view_before_unload(view);
 		(void)view_navigate(view, wb_buffer_string(&path), VIEW_STEP_REPLACE, view->history_index);
+	}
 	wb_buffer_release(&path);
 }
 
