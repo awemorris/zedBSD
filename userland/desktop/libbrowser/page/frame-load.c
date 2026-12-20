@@ -3008,6 +3008,30 @@ frame_generation_walk(
 	return sum;
 }
 
+/*
+ * Tells whether a document is one the page shows: its own, or that of an
+ * iframe of a document it shows (laid out and painted with the page).
+ */
+int
+page_document_shown(
+	const struct page *page,
+	const struct dom_document *document)
+{
+	const struct bind_window *window;
+	unsigned depth;
+
+	/* Up through the frames, as far as their nesting goes. */
+	for (depth = 0; document != NULL && depth <= 64U; depth++) {
+		if (document == page->document)
+			return 1;
+		window = document->view;
+		if (window == NULL || window->detached || window->frame == NULL)
+			return 0;
+		document = window->frame->node.document;
+	}
+	return 0;
+}
+
 /* The sum of the generations of the documents in the page's iframes, which the page's layout notes (the frames are painted into it). */
 uint64_t
 page_frames_generation(
