@@ -245,6 +245,11 @@ bind_replace_children(
 		return status;
 	}
 
+	/* The frames in the children that go are unloaded first, before anything is converted. */
+	status = bind_frames_unload(parent, 0);
+	if (status != 0)
+		return status;
+
 	/* Stable slots must not move after registration with the owning heap. */
 	heap = parent->document->heap;
 	converted = NULL;
@@ -427,6 +432,11 @@ bind_remove(
 	/* The node. */
 	*result = VM_VALUE_UNDEFINED;
 	status = bind_this_node(realm, this_value, &node);
+	if (status != 0)
+		return status;
+
+	/* The frames in it are unloaded before it goes. */
+	status = bind_frames_unload(node, 1);
 	if (status != 0)
 		return status;
 

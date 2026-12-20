@@ -17,6 +17,7 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* Bounds synchronous recursive retirement through nested child Documents. */
@@ -66,6 +67,7 @@ static int frame_origin(struct bind_window *window, struct wb_buffer *origin);
 static int frame_web_origin(const struct wb_buffer *origin);
 static void frame_removed(struct dom_document *document, struct dom_node *node);
 static void frame_remove_subtree(struct dom_node *root);
+static int frame_unload_collect(struct dom_node *root, int with_root, struct bind_window ***list, size_t *count, size_t *capacity, unsigned depth);
 
 /*
  * Tells whether a frame's sandbox lets its document run scripts: no sandbox attribute, or one with the allow-scripts token.
@@ -1087,6 +1089,150 @@ frame_window_this(
 	}
 
 	/* Succeeded: this receiver has a live retained Window record. */
+	return 0;
+}
+
+/*
+ * Fires pagehide, visibilitychange (hidden) and unload at the windows of the
+ * frames in a subtree that is about to leave its document (the root itself
+ * counts when with_root is set), each window before its own frames', then
+ * retires them.  Nothing runs while the windows are collected.
+ */
+int
+bind_frames_unload(
+	struct dom_node *root,
+	int with_root)
+{
+	struct bind_window **list;
+	struct vm_cell **slots;
+	struct vm_heap *heap;
+	struct dom_node *child;
+	struct dom_node *next;
+	size_t count;
+	size_t capacity;
+	size_t index;
+	size_t registered;
+	int canceled;
+	int status;
+
+	/* The windows of the frames, parents before children. */
+	list = NULL;
+	count = 0;
+	capacity = 0;
+	status = frame_unload_collect(root, with_root, &list, &count, &capacity, 0);
+	if (status != 0 || count == 0) {
+		free(list);
+		return status;
+	}
+
+	/* The windows stay alive over the listeners' collections, so they get stable root slots. */
+	slots = calloc(count, sizeof(*slots));
+	if (slots == NULL) {
+		free(list);
+		return ENOMEM;
+	}
+	heap = root->document->heap;
+	registered = 0;
+	for (index = 0; index < count && status == 0; index++) {
+		slots[index] = &list[index]->realm->cell;
+		status = vm_heap_add_root(heap, &slots[index]);
+		if (status == 0)
+			registered++;
+	}
+
+	/* Each window that is still there hears that its document is left. */
+	for (index = 0; index < count && status == 0; index++) {
+		/* A listener has already retired it, or is unloading it. */
+		if (list[index]->detached || list[index]->unloading)
+			continue;
+
+		/* The mark keeps the same window from hearing it twice. */
+		bind_window_set_unloading(list[index]);
+		status = bind_fire_page_transition(list[index], "pagehide", 0);
+		if (status == 0)
+			status = bind_window_set_hidden(list[index], 1);
+		if (status == 0)
+			status = bind_fire_event(list[index], NULL, "unload", BIND_EVENT_DOCUMENT, &canceled);
+	}
+
+	/* The windows that heard it go, whatever the operation does next. */
+	if (status == 0) {
+		if (with_root) {
+			frame_remove_subtree(root);
+		} else {
+			child = root->first_child;
+			while (child != NULL) {
+				next = child->next;
+				frame_remove_subtree(child);
+				child = next;
+			}
+		}
+	}
+
+	/* The root slots go in the reverse order. */
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(heap, &slots[registered]);
+	}
+	free(slots);
+	free(list);
+
+	/* Succeeded or failed as the listeners left it. */
+	return status;
+}
+
+/* Adds the windows of the frames in a subtree (the root itself or not), each before its own frames', to a list. */
+static int
+frame_unload_collect(
+	struct dom_node *root,
+	int with_root,
+	struct bind_window ***list,
+	size_t *count,
+	size_t *capacity,
+	unsigned depth)
+{
+	struct dom_node *walk;
+	struct dom_element *element;
+	struct bind_window *window;
+	struct bind_window **grown;
+	size_t size;
+	int status;
+
+	/* Nested documents go only so deep. */
+	if (depth > FRAME_MAX_DEPTH)
+		return 0;
+
+	/* The subtree in document order. */
+	walk = with_root ? root : bind_following(root, root);
+	while (walk != NULL) {
+		if (walk->type == DOM_ELEMENT) {
+			element = (struct dom_element *)walk;
+			window = NULL;
+			if (element->child_context != NULL)
+				window = ((struct vm_realm *)element->child_context)->host;
+
+			/* A window that is already retired or unloading is not unloaded again. */
+			if (window != NULL && !window->detached && !window->unloading) {
+				if (*count == *capacity) {
+					size = *capacity == 0 ? 4 : *capacity * 2;
+					grown = realloc(*list, size * sizeof(**list));
+					if (grown == NULL)
+						return ENOMEM;
+					*list = grown;
+					*capacity = size;
+				}
+				(*list)[(*count)++] = window;
+
+				/* Its own frames come after it. */
+				status = frame_unload_collect(&window->document->node, 0, list, count, capacity, depth + 1);
+				if (status != 0)
+					return status;
+			}
+		}
+		walk = bind_following(walk, root);
+	}
+
+	/* Succeeded: every window found is in the list. */
 	return 0;
 }
 

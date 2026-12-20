@@ -171,6 +171,11 @@ bind_inner_html_set(
 	}
 	window = bind_window_of(realm);
 
+	/* The frames in the old children are unloaded before they go. */
+	status = bind_frames_unload(target, 0);
+	if (status != 0)
+		return status;
+
 	/* The old children go. */
 	while (target->first_child != NULL) {
 		removed = target->first_child;
@@ -240,6 +245,11 @@ bind_outer_html_set(
 	*result = VM_VALUE_UNDEFINED;
 	window = bind_window_of(realm);
 	status = markup_element_this(realm, this_value, &element);
+	if (status != 0)
+		return status;
+
+	/* The frames in the element are unloaded before it goes. */
+	status = bind_frames_unload(&element->node, 1);
 	if (status != 0)
 		return status;
 	parent = element->node.parent;
