@@ -18,8 +18,9 @@
  * like a float among its line's content.  A box with pointer-events: none
  * or visibility: hidden is never the one hit (what is under it is), though
  * its descendants may be.  Floats that overflow a block are searched too,
- * unless it clips its overflow.  A fragment moved by relatively positioned
- * inline boxes is hit where it is painted.
+ * unless it clips its overflow, whose content is hit only inside its padding
+ * box (its border is the box's own).  A fragment moved by relatively
+ * positioned inline boxes is hit where it is painted.
  */
 
 #include "layout/layout.h"
@@ -41,6 +42,7 @@ static const struct layout_box *hit_inline_float_blocks(const struct layout_box 
 static const struct layout_box *hit_ordered(const struct layout_tree *tree, layout_unit x, layout_unit y, int what);
 static int hit_target(const struct layout_box *box);
 static int hit_unclipped(const struct layout_box *layer, layout_unit x, layout_unit y);
+static int hit_clipped_out(const struct layout_box *box, layout_unit x, layout_unit y);
 
 /*
  * Finds the box of the text under a point in document coordinates (layout
@@ -111,6 +113,10 @@ hit_box(
 
 	/* Only blocks hold lines or blocks. */
 	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_ANONYMOUS_BLOCK)
+		return NULL;
+
+	/* A block that clips its overflow paints none of its content outside its padding box. */
+	if (hit_clipped_out(box, x, y))
 		return NULL;
 
 	/* A block of lines: a float among its content, or the fragment under the point. */
@@ -231,6 +237,7 @@ hit_block(
 	layout_unit width;
 	layout_unit height;
 	int inside;
+	int clipped;
 	int below;
 
 	/* A box position-visibility hides cannot be hit. */
@@ -243,17 +250,25 @@ hit_block(
 	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_ANONYMOUS_BLOCK)
 		return NULL;
 
-	/* The box itself is hit only inside its border box; what overflows it is searched unless the box clips it. */
+	/* The box itself is hit only inside its border box; its content only inside its padding box when it clips its overflow (on the axes it clips). */
 	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
 	inside = x >= box->x && x < box->x + width && y >= box->y && y < box->y + height;
-	if (!inside && layout_clips(box))
+	clipped = hit_clipped_out(box, x, y);
+	if (!inside && clipped)
 		return NULL;
 
 	/* Outside a border box only a float is hit (a block there is not painted over a later sibling); a float's own box holds its content again. */
 	if (box->floating != CSS_FLOAT_NONE)
 		floats_only = 0;
 	below = floats_only || !inside;
+
+	/* On the border of a box that clips its overflow none of its content is painted: only the box itself is hit there. */
+	if (clipped) {
+		if (floats_only || !hit_target(box))
+			return NULL;
+		return box;
+	}
 
 	/* The items of a flex or grid container are painted one by one in order, the last on top: it is searched first. */
 	if (!box->children_inline && hit_is_items(box)) {
@@ -557,7 +572,7 @@ hit_target(
 	return box->style->pointer_events == 0 && box->style->visibility == 0;
 }
 
-/* Tells whether a point is inside the padding boxes of every box that clips a layer's painting. */
+/* Tells whether a point is inside the padding boxes, on the axes each clips, of every box that clips a layer's painting. */
 static int
 hit_unclipped(
 	const struct layout_box *layer,
@@ -565,24 +580,46 @@ hit_unclipped(
 	layout_unit y)
 {
 	const struct layout_box *around[LAYOUT_CLIP_DEPTH];
-	const struct layout_box *box;
-	layout_unit left;
-	layout_unit top;
 	int count;
 	int index;
 
 	/* Each clipping box's padding box must hold the point. */
 	count = layout_layer_clips(layer, around, LAYOUT_CLIP_DEPTH);
 	for (index = 0; index < count; index++) {
-		box = around[index];
-		left = box->x + box->border[CSS_LEFT];
-		top = box->y + box->border[CSS_TOP];
-		if (x < left || x >= left + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT])
-			return 0;
-		if (y < top || y >= top + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM])
+		if (hit_clipped_out(around[index], x, y))
 			return 0;
 	}
 
 	/* No clip leaves it out. */
 	return 1;
+}
+
+/*
+ * Tells whether a point is where a box that clips its overflow paints none of
+ * its content: outside its padding box on an axis it clips (an axis left
+ * visible beside clip is not clipped).
+ */
+static int
+hit_clipped_out(
+	const struct layout_box *box,
+	layout_unit x,
+	layout_unit y)
+{
+	layout_unit left;
+	layout_unit top;
+
+	/* A box that does not clip leaves its overflow everywhere. */
+	if (!layout_clips(box))
+		return 0;
+
+	/* The padding box, on each axis the box clips. */
+	left = box->x + box->border[CSS_LEFT];
+	top = box->y + box->border[CSS_TOP];
+	if (!(box->style->overflow_x == CSS_OVERFLOW_VISIBLE && box->style->overflow_y == CSS_OVERFLOW_CLIP) &&
+	    (x < left || x >= left + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT]))
+		return 1;
+	if (!(box->style->overflow_y == CSS_OVERFLOW_VISIBLE && box->style->overflow_x == CSS_OVERFLOW_CLIP) &&
+	    (y < top || y >= top + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM]))
+		return 1;
+	return 0;
 }
