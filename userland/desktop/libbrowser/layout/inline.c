@@ -59,6 +59,7 @@ struct inline_piece {
 	struct text_font font;
 	size_t source;
 	size_t source_length;
+	size_t unit;
 };
 
 /*
@@ -152,6 +153,7 @@ static layout_unit inline_margin_height(const struct layout_box *box);
 static void inline_flush_word(struct inline_cutter *cutter);
 static void inline_add_piece(struct inline_cutter *cutter, const uint16_t *text, size_t length, layout_unit width, int space, int forced_break);
 static void inline_piece_source(struct inline_cutter *cutter, size_t source, size_t length);
+static void inline_piece_units(struct inline_cutter *cutter, const struct layout_box *box, size_t unit, size_t length);
 static void inline_piece_extend(struct inline_cutter *cutter, const struct layout_box *box, size_t source, size_t length);
 static layout_unit inline_advance(struct inline_cutter *cutter, uint32_t code_point);
 static int inline_wrap_before(struct inline_cutter *cutter, struct layout_box *box, uint32_t first, int atomic);
@@ -641,6 +643,7 @@ inline_add_edge(
 	piece.box = box;
 	piece.width = width;
 	piece.edge = edge;
+	piece.unit = SIZE_MAX;
 	layout_font_of(cutter->tree, box->style, &piece.font);
 	error = wb_vector_push(&cutter->pieces, &piece);
 	if (error != 0) {
@@ -665,6 +668,7 @@ inline_cut_text(
 	uint32_t code_point;
 	size_t offset;
 	size_t used;
+	size_t source;
 	int font_changed;
 	int preserve;
 	int wrap_lines;
@@ -708,7 +712,7 @@ inline_cut_text(
 		if (code_point == 0x0aU && (preserve || box->style->white_space == CSS_WHITE_SPACE_PRE_LINE)) {
 			inline_flush_word(cutter);
 			inline_add_piece(cutter, NULL, 0, 0, 0, 1);
-			inline_piece_source(cutter, box->text_source + offset, used);
+			inline_piece_units(cutter, box, offset, used);
 			cutter->after_space = 1;
 			cutter->previous = 0;
 			memset(&cutter->cluster, 0, sizeof(cutter->cluster));
@@ -726,11 +730,12 @@ inline_cut_text(
 			inline_flush_word(cutter);
 			if (!cutter->after_space) {
 				inline_add_piece(cutter, inline_space, 1, inline_advance(cutter, 0x20U), 1, 0);
-				inline_piece_source(cutter, box->text_source + offset, used);
+				inline_piece_units(cutter, box, offset, used);
 				cutter->space_box = box;
 				cutter->open_edge = SIZE_MAX;
 			} else {
-				inline_piece_extend(cutter, box, box->text_source + offset, used);
+				source = layout_text_source(box, offset, 0);
+				inline_piece_extend(cutter, box, source, layout_text_source(box, offset + used, 1) - source);
 			}
 			cutter->after_space = 1;
 			cutter->previous = 0x20U;
@@ -1034,14 +1039,21 @@ static void
 inline_flush_word(
 	struct inline_cutter *cutter)
 {
+	struct inline_piece *piece;
+	size_t unit;
+
 	/* Nothing gathered is nothing to add. */
 	if (cutter->word == NULL)
 		return;
 
 	/* Adds the word, which starts where it is in its box's text. */
+	unit = (size_t)(cutter->word - cutter->box->text);
 	inline_add_piece(cutter, cutter->word, cutter->word_length, cutter->word_width, 0, 0);
-	if (cutter->error == 0)
-		inline_piece_source(cutter, cutter->box->text_source + (size_t)(cutter->word - cutter->box->text), cutter->word_length);
+	if (cutter->error == 0) {
+		inline_piece_units(cutter, cutter->box, unit, cutter->word_length);
+		piece = wb_vector_at(&cutter->pieces, cutter->pieces.count - 1U);
+		piece->unit = unit;
+	}
 	inline_mark_wrap(cutter, cutter->word_wrap);
 	cutter->previous_atomic = 0;
 	cutter->word = NULL;
@@ -1066,6 +1078,7 @@ inline_add_piece(
 	/* Fills the piece. */
 	memset(&piece, 0, sizeof(piece));
 	piece.box = cutter->box;
+	piece.unit = SIZE_MAX;
 	piece.text = text;
 	piece.length = length;
 	piece.width = width;
@@ -1097,6 +1110,20 @@ inline_piece_source(
 	piece = wb_vector_at(&cutter->pieces, cutter->pieces.count - 1U);
 	piece->source = source;
 	piece->source_length = length;
+}
+
+/* Records where the last piece's text, length units of a text box's text from unit, came from in its text node's data. */
+static void
+inline_piece_units(
+	struct inline_cutter *cutter,
+	const struct layout_box *box,
+	size_t unit,
+	size_t length)
+{
+	size_t source;
+
+	source = layout_text_source(box, unit, 0);
+	inline_piece_source(cutter, source, layout_text_source(box, unit + length, 1) - source);
 }
 
 /* Lets the last piece, a collapsed space of the same box, stand for one more character of whitespace. */
@@ -1360,6 +1387,20 @@ inline_breaks_anywhere(
 	return 0;
 }
 
+/* Tells whether a place in a word is inside what one character of its node's data became, where it is not cut. */
+static int
+inline_inside_expansion(
+	const struct inline_piece *piece,
+	size_t at)
+{
+	size_t unit;
+
+	if (piece->unit == SIZE_MAX || piece->box->text_map == NULL || at == 0 || at >= piece->length)
+		return 0;
+	unit = piece->unit + at;
+	return piece->box->text_map[unit] == piece->box->text_map[unit - 1U];
+}
+
 /*
  * Finds where a word is broken to fill a room: the longest front part that
  * fits, as a number of UTF-16 units and a width, cut between grapheme
@@ -1394,6 +1435,10 @@ inline_split_point(
 	while (offset < piece->length) {
 		/* The cluster: a character and the ones that continue it. */
 		end = text_cluster_end(piece->text, piece->length, offset);
+
+		/* A place inside what one character of the node's data became is not a cut. */
+		while (end < piece->length && inline_inside_expansion(piece, end))
+			end++;
 		cluster = 0;
 		for (at = offset; at < end; at += used) {
 			used = wb_utf16_decode(piece->text + at, piece->length - at, &code_point);
@@ -1594,8 +1639,8 @@ inline_build_lines(
 				} else {
 					pieces[index].length = units;
 					pieces[index].width = head;
-					if (whole.source_length == whole.length)
-						pieces[index].source_length = units;
+					if (whole.unit != SIZE_MAX)
+						pieces[index].source_length = layout_text_source(whole.box, whole.unit + units, 1) - whole.source;
 					error = inline_finish_line(tree, box, pieces, start, index + 1U, bidi, &cursor, &lines, lines.count == 0, line_left, line_width);
 					pieces[index] = whole;
 				}
@@ -1619,9 +1664,10 @@ inline_build_lines(
 				pieces[index].text += units;
 				pieces[index].length -= units;
 				pieces[index].width -= head;
-				if (whole.source_length == whole.length) {
-					pieces[index].source += units;
-					pieces[index].source_length -= units;
+				if (whole.unit != SIZE_MAX) {
+					pieces[index].unit += units;
+					pieces[index].source = layout_text_source(whole.box, pieces[index].unit, 0);
+					pieces[index].source_length = whole.source + whole.source_length - pieces[index].source;
 				}
 				start = index;
 				x = 0;
@@ -1859,6 +1905,7 @@ inline_finish_line(
 		fragment->edge = pieces[index].edge;
 		fragment->source = pieces[index].source;
 		fragment->source_length = pieces[index].source_length;
+		fragment->unit = pieces[index].unit;
 		fragment->x = x;
 		fragment->width = pieces[index].width;
 

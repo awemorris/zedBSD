@@ -101,6 +101,36 @@ wb_case_is_ignorable(
 	return 0;
 }
 
+/*
+ * Maps a code point to its titlecase (the simple mapping): the upper case,
+ * but for the digraphs that have a titlecase letter of their own and the
+ * Georgian Mkhedruli letters, which are their own titlecase.
+ */
+uint32_t
+wb_case_title(
+	uint32_t code_point)
+{
+	const struct wb_case_simple *simple;
+
+	/* DZ with caron, LJ, NJ: each of the three is titlecased to the middle one. */
+	if (code_point >= 0x01c4U && code_point <= 0x01ccU)
+		return 0x01c5U + (code_point - 0x01c4U) / 3U * 3U;
+
+	/* DZ. */
+	if (code_point >= 0x01f1U && code_point <= 0x01f3U)
+		return 0x01f2U;
+
+	/* Mkhedruli. */
+	if ((code_point >= 0x10d0U && code_point <= 0x10faU) || (code_point >= 0x10fdU && code_point <= 0x10ffU))
+		return code_point;
+
+	/* The simple upper case, or the code point itself. */
+	simple = unicode_find_simple(wb_case_upper, wb_case_upper_count, code_point);
+	if (simple != NULL)
+		return simple->mapping;
+	return code_point;
+}
+
 /* Finds a code point's simple mapping in a sorted table. */
 static const struct wb_case_simple *
 unicode_find_simple(

@@ -151,6 +151,13 @@ box_build_tree(
 	if (root == NULL)
 		return 0;
 
+	/* The text text-transform changes is measured and drawn transformed. */
+	if (tree->transform_seen) {
+		error = layout_text_transform(tree, root);
+		if (error != 0)
+			return error;
+	}
+
 	/* An HTML root uses its body's writing mode and direction (its own computed ones still pass to its children). */
 	error = box_root_flow(tree, root);
 	if (error != 0)
@@ -1993,6 +2000,8 @@ box_new(
 	box->born = tree->serial;
 	if (style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		tree->vertical_seen = 1;
+	if (kind == LAYOUT_TEXT && style->text_transform != CSS_TEXT_TRANSFORM_NONE)
+		tree->transform_seen = 1;
 
 	/*
 	 * A grid container, and a box whose style points at shared tracks, has copies of them of its own: the layout

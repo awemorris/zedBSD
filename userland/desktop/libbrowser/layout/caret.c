@@ -43,6 +43,7 @@ static int caret_is_text(const struct layout_fragment *fragment);
 static int caret_is_atom(const struct layout_fragment *fragment);
 static int caret_is_atom_box(const struct layout_box *box);
 static layout_unit caret_advance(const struct layout_tree *tree, const struct layout_fragment *fragment, size_t count);
+static layout_unit caret_source_advance(const struct layout_tree *tree, const struct layout_fragment *fragment, size_t offset);
 static void caret_origin(const struct layout_box *block, layout_unit *left, layout_unit *top);
 static void caret_fragment_rect(const struct layout_box *block, const struct layout_line *line, const struct layout_fragment *fragment, layout_unit advance, struct layout_rect *rect);
 static void caret_strut_rect(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, layout_unit advance, struct layout_rect *rect);
@@ -168,6 +169,25 @@ caret_is_atom_box(
 	if (box->node == NULL || box->node->type != DOM_ELEMENT)
 		return 0;
 	return box->replaced || box->kind == LAYOUT_REPLACED || box->atomic;
+}
+
+/* Measures how far into a fragment a place in its node's data is drawn: in a word, the units its data before the place became; in a collapsed run of whitespace, none or all of it. */
+static layout_unit
+caret_source_advance(
+	const struct layout_tree *tree,
+	const struct layout_fragment *fragment,
+	size_t offset)
+{
+	size_t unit;
+
+	if (offset <= fragment->source)
+		return 0;
+	if (fragment->unit == SIZE_MAX || offset >= fragment->source + fragment->source_length)
+		return fragment->width;
+	unit = layout_text_unit(fragment->box, offset);
+	if (unit <= fragment->unit)
+		return 0;
+	return caret_advance(tree, fragment, unit - fragment->unit);
 }
 
 /* Measures the advance of the first count units of a fragment's text as the paint places them (a tab as eight spaces). */
@@ -344,11 +364,7 @@ caret_text_rect(
 
 			/* Within a word the advance of the units before the offset, within a collapsed run of spaces none or all of it. */
 			if (offset >= fragment->source && offset < fragment->source + fragment->source_length) {
-				advance = 0;
-				if (fragment->length == fragment->source_length)
-					advance = caret_advance(tree, fragment, offset - fragment->source);
-				else if (offset > fragment->source)
-					advance = fragment->width;
+				advance = caret_source_advance(tree, fragment, offset);
 				caret_fragment_rect(block, line, fragment, advance, rect);
 				return 1;
 			}
@@ -673,11 +689,11 @@ layout_text_rects(
 			/* The part of the fragment: all of it, or from and to the units of the range inside it. */
 			from = 0;
 			to = fragment->width;
-			if (fragment->length == fragment->source_length) {
+			if (fragment->unit != SIZE_MAX) {
 				if (start > fragment->source)
-					from = caret_advance(tree, fragment, start - fragment->source);
+					from = caret_source_advance(tree, fragment, start);
 				if (end < fragment->source + fragment->source_length)
-					to = caret_advance(tree, fragment, end - fragment->source);
+					to = caret_source_advance(tree, fragment, end);
 			}
 			caret_fragment_rect(block, line, fragment, from, &piece);
 			piece.width = to - from;
@@ -839,9 +855,13 @@ caret_pick_text(
 	}
 
 	/* Maps the unit in the fragment's text to the node's data: where the text was collapsed, to the start or end of the run. */
-	if (fragment->length == fragment->source_length)
-		*offset = fragment->source + position;
-	else if (position * 2U < fragment->length)
+	if (fragment->unit != SIZE_MAX) {
+		*offset = layout_text_nearest(fragment->box, fragment->unit + position);
+		if (*offset < fragment->source)
+			*offset = fragment->source;
+		if (*offset > fragment->source + fragment->source_length)
+			*offset = fragment->source + fragment->source_length;
+	} else if (position * 2U < fragment->length)
 		*offset = fragment->source;
 	else
 		*offset = fragment->source + fragment->source_length;
