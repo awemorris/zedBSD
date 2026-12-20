@@ -58,7 +58,13 @@ struct input_stop {
 	struct dom_document *document;
 	long order;
 	size_t position;
+	unsigned kind;
 };
+
+#define INPUT_STOP_FOCUS	0x1U
+#define INPUT_STOP_SCOPE	0x2U
+#define INPUT_DEPTH_SCOPES	128
+#define INPUT_SCOPE_ROOM	16U
 
 static struct dom_node *input_key_target(struct page *page);
 static struct dom_element *input_focused(struct page *page);
@@ -69,6 +75,7 @@ static int input_set_focus_in(struct page *page, struct dom_document *document, 
 static int input_paint_ring(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
 static int input_focusable(struct page *page, const struct dom_element *element, long *order);
 static void input_autofocus_inserted(void *context, struct dom_node *node);
+static struct dom_node *input_next_including(const struct dom_node *node, const struct dom_node *root);
 static void input_autofocus_add(struct page *page, struct dom_element *element);
 static void input_autofocus_take(struct page *page, size_t index);
 static void input_autofocus_settle(struct page *page);
@@ -89,6 +96,7 @@ static int input_link_of(struct page *page, const struct dom_node *node, struct 
 static int input_is_button(const struct dom_node *node);
 static int input_compare_stops(const struct input_stop *left, const struct input_stop *right);
 static int input_order(struct page *page, struct dom_document *document, struct input_stop *stops, size_t *count, int depth);
+static int input_scope_order(struct page *page, struct layout_tree *tree, struct dom_node *scope, struct input_stop *stops, size_t *count, int depth, int nesting);
 static int input_activate_control(struct page *page, struct dom_element *element, struct wb_buffer *href, int *found);
 
 /*
@@ -377,6 +385,8 @@ page_focus_move(
  * document of the page's agent stands for that document's own order, or
  * for the document itself (a stop whose document is set) when it has
  * none; one that shows none (another agent's, or none yet) is left out.
+ * It is the document's scope, with the scopes of its shadow hosts and slots
+ * in their places (input_scope_order).
  */
 static int
 input_order(
@@ -387,61 +397,186 @@ input_order(
 	int depth)
 {
 	struct layout_tree *tree;
-	struct input_stop *own;
-	struct input_stop stop;
-	struct dom_document *child;
-	struct dom_element *element;
-	struct dom_node *node;
 	layout_unit left;
 	layout_unit top;
-	size_t own_count;
-	size_t index;
-	size_t moved;
-	size_t position;
-	size_t before;
-	long order;
-	int comparison;
-	int focusable;
-	int rendered;
 	int found;
-	int error;
 
 	/* A document not laid out (an iframe's not painted yet) has no order. */
 	found = page_frame_tree(page, document, &tree, &left, &top);
 	if (!found)
 		return 0;
+	return input_scope_order(page, tree, &document->node, stops, count, depth, 0);
+}
 
-	/* The room for the document's own elements. */
-	own = calloc(INPUT_FOCUS_MAX, sizeof(*own));
-	if (own == NULL)
-		return ENOMEM;
+/* Tells whether an element owns a focus navigation scope of its own: a shadow host, or a slot. */
+static int
+input_scope_owner(
+	const struct dom_element *element)
+{
+	if (element->shadow_root != NULL)
+		return 1;
+	return dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_SLOT);
+}
 
-	/* Its elements, in the document's order. */
-	own_count = 0;
-	position = 0;
-	for (node = document->node.first_child;
-	     node != NULL && own_count < INPUT_FOCUS_MAX;
-	     node = input_next(node, &document->node)) {
-		position++;
+/* Finds the node after another in a scope's tree order, within a root: the subtrees of the scopes it owns are left out. */
+static struct dom_node *
+input_scope_next(
+	const struct dom_node *node,
+	const struct dom_node *root)
+{
+	if (node->first_child != NULL && (node->type != DOM_ELEMENT || !input_scope_owner((const struct dom_element *)node)))
+		return node->first_child;
+	while (node != NULL && node != root) {
+		if (node->next != NULL)
+			return node->next;
+		node = node->parent;
+	}
+	return NULL;
+}
+
+/* Adds the members of a subtree of a scope (from top, top included) to own (own_room of them fit; it grows). */
+static int
+input_scope_gather(
+	struct page *page,
+	struct layout_tree *tree,
+	struct dom_node *top,
+	struct input_stop **own,
+	size_t *own_count,
+	size_t *own_room,
+	size_t *position)
+{
+	struct input_stop *grown;
+	struct dom_element *element;
+	size_t room;
+	struct dom_node *node;
+	long order;
+	long value;
+	int focusable;
+	int owner;
+	int set;
+	int stop;
+
+	for (node = top; node != NULL && *own_count < INPUT_FOCUS_MAX; node = input_scope_next(node, top)) {
+		(*position)++;
 		if (node->type != DOM_ELEMENT)
 			continue;
 
-		/* An element that can be focused with a tabindex that is not negative, and is drawn. */
+		/* A stop: an element that can be focused with a tabindex that is not negative, and is drawn. */
 		element = (struct dom_element *)node;
 		focusable = input_focusable(page, element, &order);
-		if (!focusable || order < 0)
+		stop = focusable && order >= 0 && input_rendered(tree, node);
+		owner = input_scope_owner(element);
+
+		/* An owner of a scope takes its tabindex's place, or the first when it has none; a negative one leaves its scope out too. */
+		if (owner) {
+			set = input_tabindex(page, element, &value);
+			if (set == INPUT_TABINDEX_SET && value < 0)
+				continue;
+			if (!focusable)
+				order = set == INPUT_TABINDEX_SET ? value : 0;
+		}
+		if (!stop && !owner)
 			continue;
-		rendered = input_rendered(tree, node);
-		if (!rendered)
-			continue;
-		own[own_count].element = element;
-		own[own_count].document = NULL;
-		own[own_count].order = order;
-		own[own_count].position = position;
-		own_count++;
+
+		/* The room doubles when it is full. */
+		if (*own_count == *own_room) {
+			room = *own_room * 2U;
+			if (room > INPUT_FOCUS_MAX)
+				room = INPUT_FOCUS_MAX;
+			grown = realloc(*own, room * sizeof(*grown));
+			if (grown == NULL)
+				return ENOMEM;
+			*own = grown;
+			*own_room = room;
+		}
+
+		/* The element in the scope's room. */
+		(*own)[*own_count].element = element;
+		(*own)[*own_count].document = NULL;
+		(*own)[*own_count].order = order;
+		(*own)[*own_count].position = *position;
+		(*own)[*own_count].kind = (stop ? INPUT_STOP_FOCUS : 0) | (owner ? INPUT_STOP_SCOPE : 0);
+		(*own_count)++;
+	}
+	return 0;
+}
+
+/*
+ * Adds the sequential focus order of a focus navigation scope (the document, the
+ * shadow tree of a host, or the nodes assigned to a slot, its own children when
+ * none) to stops: the same order as input_order within the scope, with a host's
+ * and a slot's own scope after it.
+ */
+static int
+input_scope_order(
+	struct page *page,
+	struct layout_tree *tree,
+	struct dom_node *scope,
+	struct input_stop *stops,
+	size_t *count,
+	int depth,
+	int nesting)
+{
+	struct input_stop *own;
+	struct input_stop stop;
+	struct dom_document *child;
+	struct dom_element *element;
+	struct dom_element *host;
+	struct dom_node *node;
+	size_t own_count;
+	size_t own_room;
+	size_t index;
+	size_t moved;
+	size_t position;
+	size_t before;
+	int comparison;
+	int assigned;
+	int error;
+
+	/* Scopes inside each other go only so deep. */
+	if (nesting >= INPUT_DEPTH_SCOPES)
+		return 0;
+
+	/* The room for the scope's own elements. */
+	own_room = INPUT_SCOPE_ROOM;
+	own = calloc(own_room, sizeof(*own));
+	if (own == NULL)
+		return ENOMEM;
+
+	/* The scope's members, in its tree order. */
+	error = 0;
+	own_count = 0;
+	position = 0;
+	if (scope->type == DOM_ELEMENT && ((struct dom_element *)scope)->shadow_root != NULL) {
+		node = ((struct dom_element *)scope)->shadow_root;
+		for (node = node->first_child; node != NULL && error == 0; node = node->next)
+			error = input_scope_gather(page, tree, node, &own, &own_count, &own_room, &position);
+	} else if (scope->type == DOM_ELEMENT) {
+		/* A slot: the host's children that ask for its name when it is the first with that name, otherwise its own. */
+		assigned = 0;
+		host = dom_shadow_host(dom_tree_root(scope));
+		if (host != NULL && dom_slot_is_first((const struct dom_element *)scope)) {
+			for (node = host->node.first_child; node != NULL && error == 0; node = node->next) {
+				if (!dom_slot_assignable((const struct dom_element *)scope, node))
+					continue;
+				assigned = 1;
+				error = input_scope_gather(page, tree, node, &own, &own_count, &own_room, &position);
+			}
+		}
+		if (!assigned) {
+			for (node = scope->first_child; node != NULL && error == 0; node = node->next)
+				error = input_scope_gather(page, tree, node, &own, &own_count, &own_room, &position);
+		}
+	} else {
+		for (node = scope->first_child; node != NULL && error == 0; node = node->next)
+			error = input_scope_gather(page, tree, node, &own, &own_count, &own_room, &position);
+	}
+	if (error != 0) {
+		free(own);
+		return error;
 	}
 
-	/* The order: tabindex 1 and up first, in their order, then the others; ties in the document's order. */
+	/* The order: tabindex 1 and up first, in their order, then the others; ties in the scope's order. */
 	for (index = 1; index < own_count; index++) {
 		stop = own[index];
 
@@ -459,34 +594,39 @@ input_order(
 		own[moved] = stop;
 	}
 
-	/* Into the order, each iframe's document in its place. */
+	/* Into the order, each iframe's document and each owned scope in its place. */
 	error = 0;
 	for (index = 0; index < own_count && *count < INPUT_FOCUS_MAX && error == 0; index++) {
-		/* An element that is not an iframe of the page's agent is a stop. */
 		element = own[index].element;
-		child = NULL;
-		if (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IFRAME))
-			child = page_frame_document(page, element);
-		if (child == NULL) {
+
+		/* An element that is not an iframe of the page's agent is a stop; an iframe's document stands for its own order, or for itself when that is empty. */
+		if ((own[index].kind & INPUT_STOP_FOCUS) != 0) {
+			child = NULL;
 			if (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IFRAME))
-				continue;
-			stops[*count] = own[index];
-			(*count)++;
-			continue;
+				child = page_frame_document(page, element);
+			if (child == NULL) {
+				if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IFRAME)) {
+					stops[*count] = own[index];
+					(*count)++;
+				}
+			} else {
+				before = *count;
+				if (depth < INPUT_DEPTH_FRAMES)
+					error = input_order(page, child, stops, count, depth + 1);
+				if (error == 0 && *count == before && *count < INPUT_FOCUS_MAX) {
+					stops[*count] = own[index];
+					stops[*count].document = child;
+					(*count)++;
+				}
+			}
 		}
 
-		/* An iframe's document: its own order, or the document itself when that is empty. */
-		before = *count;
-		if (depth < INPUT_DEPTH_FRAMES)
-			error = input_order(page, child, stops, count, depth + 1);
-		if (error == 0 && *count == before && *count < INPUT_FOCUS_MAX) {
-			stops[*count] = own[index];
-			stops[*count].document = child;
-			(*count)++;
-		}
+		/* A host's shadow tree or a slot goes after the element itself. */
+		if (error == 0 && (own[index].kind & INPUT_STOP_SCOPE) != 0)
+			error = input_scope_order(page, tree, &element->node, stops, count, depth, nesting + 1);
 	}
 
-	/* The document's own elements are not needed any more. */
+	/* The scope's own elements are not needed any more. */
 	free(own);
 	return error;
 }
@@ -655,10 +795,10 @@ page_focus_fixup(
 
 /*
  * The active element of a document the page shows (bind_host.focused): the
- * focused element when the document has the focus (the host of the shadow
- * tree it is in, seen from the document), the iframe the focus is in when it
- * is in a document one of its iframes shows, or NULL (the body stands for
- * it).
+ * focused element when the document has the focus (as it is: one in a shadow
+ * tree is not retargeted here, the caller does that against the document or
+ * the shadow root it is asked about), the iframe the focus is in when it is
+ * in a document one of its iframes shows, or NULL (the body stands for it).
  */
 struct dom_element *
 page_focused_host(
@@ -690,9 +830,7 @@ page_focused_host(
 	/* The document's active element. */
 	if (walk != document)
 		return NULL;
-	if (active == NULL)
-		return NULL;
-	return (struct dom_element *)dom_retarget(&active->node, &document->node);
+	return active;
 }
 
 /* The focused element (NULL for none), in the page's document or one its iframes of the same agent show. */
@@ -2138,6 +2276,47 @@ input_next(
 	return NULL;
 }
 
+/*
+ * Finds the node after another in shadow-including tree order, within a root (NULL at the end): an element's shadow
+ * tree comes after it and before its children.
+ */
+static struct dom_node *
+input_next_including(
+	const struct dom_node *node,
+	const struct dom_node *root)
+{
+	const struct dom_element *element;
+	struct dom_shadow_root *shadow;
+
+	/* The first node of an element's shadow tree, then the first child. */
+	if (node->type == DOM_ELEMENT) {
+		element = (const struct dom_element *)node;
+		if (element->shadow_root != NULL && element->shadow_root->first_child != NULL)
+			return element->shadow_root->first_child;
+	}
+	if (node->first_child != NULL)
+		return node->first_child;
+
+	/* Otherwise the next sibling of the node or of the nearest ancestor that has one; past a shadow tree, its host's children. */
+	while (node != NULL && node != root) {
+		if (node->next != NULL)
+			return node->next;
+		if (node->parent != NULL) {
+			node = node->parent;
+			continue;
+		}
+		shadow = dom_shadow_of(node);
+		if (shadow == NULL)
+			return NULL;
+		node = &shadow->host->node;
+		if (node->first_child != NULL)
+			return node->first_child;
+	}
+
+	/* The end of the root. */
+	return NULL;
+}
+
 /* Finds the link a node is in (the node itself or an ancestor: an HTML <a href>, or an SVG <a>) and writes its target. */
 static int
 input_link_of(
@@ -2276,7 +2455,7 @@ input_autofocus_inserted(
 
 	/* The HTML, SVG and MathML elements with autofocus, once the node is known to be in the document. */
 	connected = -1;
-	for (walk = node; walk != NULL; walk = input_next(walk, node)) {
+	for (walk = node; walk != NULL; walk = input_next_including(walk, node)) {
 		if (walk->type != DOM_ELEMENT)
 			continue;
 		element = (struct dom_element *)walk;

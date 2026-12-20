@@ -120,6 +120,33 @@ dom_slot_of(
 	return dom_slot_first(host->shadow_root, dom_slot_name(node), NULL);
 }
 
+/* Tells whether a slot of a shadow tree is the one the nodes of its name are assigned to (the first with that name). */
+int
+dom_slot_is_first(
+	const struct dom_element *slot)
+{
+	const struct dom_node *root;
+
+	root = dom_tree_root(&slot->node);
+	if (root == NULL || dom_shadow_of(root) == NULL)
+		return 0;
+	return dom_slot_first(root, shadow_slot_element_name(slot), NULL) == slot;
+}
+
+/*
+ * Tells whether a node of a host asks for a slot's name (the node is assigned to the slot when the slot is the
+ * first with that name, dom_slot_is_first); it only compares the names.
+ */
+int
+dom_slot_assignable(
+	const struct dom_element *slot,
+	const struct dom_node *node)
+{
+	if (node->type != DOM_ELEMENT && node->type != DOM_TEXT)
+		return 0;
+	return shadow_name_equal(shadow_slot_element_name(slot), dom_slot_name(node));
+}
+
 /* Tells whether a node of a host is assigned to a slot of its shadow tree. */
 int
 dom_assigned_to(
