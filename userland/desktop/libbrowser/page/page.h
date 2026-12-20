@@ -717,6 +717,7 @@ int page_document_base(struct page *page, const char **base);
 int page_resolve_href(struct page *page, const char *href, struct wb_buffer *out);
 int page_resolve_href_url(struct page *page, const char *href, struct wb_buffer *out);
 int page_url_blank(const char *text);
+int page_may_open(const char *base, const char *href);
 int page_resolve_document(const char *base, const char *href, struct wb_buffer *out);
 int page_record_visited(struct page *page, const struct wb_buffer *url);
 void page_images_init(struct page *page);

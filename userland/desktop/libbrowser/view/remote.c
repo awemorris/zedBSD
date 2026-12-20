@@ -2453,6 +2453,10 @@ remote_navigate_self(
 	struct wb_buffer path;
 	int error;
 
+	/* A page that is not a local file opens no local file. */
+	if (!page_may_open(remote->own->base, url))
+		return EACCES;
+
 	/* Resolved against the page's location. */
 	wb_buffer_init(&path);
 	error = page_resolve_document(remote->own->base, url, &path);
