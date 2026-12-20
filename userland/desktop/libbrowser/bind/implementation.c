@@ -370,6 +370,7 @@ implementation_document(
 	/* Protect the new Document until its wrapper and root are installed. */
 	roots[1] = &document->node.cell;
 	document->binding_prototypes = state->prototypes;
+	document->attribute_changed = bind_environment_attribute_mutation;
 	document->context = state->document->context;
 	document->content = DOM_CONTENT_XML;
 
@@ -504,6 +505,7 @@ implementation_html_document(
 	}
 	roots[1] = &document->node.cell;
 	document->binding_prototypes = state->prototypes;
+	document->attribute_changed = bind_environment_attribute_mutation;
 	document->context = state->document->context;
 
 	/* The doctype, then the root with its head (and title) and body. */
@@ -906,6 +908,7 @@ implementation_parse(
 
 	/* Prototypes and context follow the page's; the view stays NULL, so scripting is off and defaultView is null. */
 	document->binding_prototypes = state->prototypes;
+	document->attribute_changed = bind_environment_attribute_mutation;
 	document->context = owner->context;
 	document->resource_mime = type;
 
