@@ -215,7 +215,7 @@ int SSL_set1_host(SSL *ssl, const char *host);
 /*
  * Sets the protocols a ClientHello offers in ALPN (RFC 7301 3.1), in the
  * wire format: each name a length byte (1 to 255) and its bytes, in
- * preference order; protos_len 0 (protos may then be NULL) offers none.
+ * preference order; protos_len 0, or protos NULL, offers none.
  * The list is copied.  An SSL made by SSL_new afterwards starts with the
  * context's list.  Returns 0 on success and 1 on failure (OpenSSL's
  * convention): a malformed list (a zero length byte, a name that runs past

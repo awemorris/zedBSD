@@ -228,9 +228,6 @@ static long ssl_version_ctrl(uint16_t *minimum, uint16_t *maximum, int command, 
 /* Sets the SNI name of an SSL from SSL_ctrl's arguments; returns 1 or 0. */
 static long ssl_set_server_name(SSL *ssl, long number, void *pointer);
 
-/* Tells whether protos is a whole ALPN list (names of 1 to 255 bytes each) that fits SSLC_ALPN_LIST_MAX; returns 1 or 0. */
-static int ssl_alpn_valid(const unsigned char *protos, unsigned int protos_len);
-
 /* Tells whether a text is written as an IP address: 0 not, 1 four decimal fields, 2 contains a colon. */
 static int ssl_address_form(const char *text);
 
@@ -762,10 +759,10 @@ SSL_get0_param(
 /*
  * Sets the protocols a ClientHello of SSLs made after offers in ALPN, in
  * the wire form (each name a length byte of 1 to 255 and its bytes, in
- * preference order); protos_len 0 offers none.  The list is copied.
- * Returns 0 on success and 1 on failure, as OpenSSL does: a missing
- * context, a list that is not whole names, a list over SSLC_ALPN_LIST_MAX
- * bytes.
+ * preference order); protos_len 0, or protos NULL, offers none.  The list
+ * is copied.  Returns 0 on success and 1 on failure, as OpenSSL does: a
+ * missing context, a list that is not whole names, a list over
+ * SSLC_ALPN_LIST_MAX bytes.
  */
 int
 SSL_CTX_set_alpn_protos(
@@ -779,8 +776,12 @@ SSL_CTX_set_alpn_protos(
 		return 1;
 	}
 
+	/* NULL clears the list whatever the length says, as OpenSSL does. */
+	if (protos == NULL)
+		protos_len = 0U;
+
 	/* A list that is not whole names, or too long, changes nothing. */
-	if (!ssl_alpn_valid(protos, protos_len)) {
+	if (!sslc_msg_alpn_valid(protos, protos_len)) {
 		ssl_queue(CRYC_R_PASSED_INVALID_ARGUMENT);
 		return 1;
 	}
@@ -817,8 +818,12 @@ SSL_set_alpn_protos(
 		return 1;
 	}
 
+	/* NULL clears the list whatever the length says, as OpenSSL does. */
+	if (protos == NULL)
+		protos_len = 0U;
+
 	/* A list that is not whole names, or too long, changes nothing. */
-	if (!ssl_alpn_valid(protos, protos_len)) {
+	if (!sslc_msg_alpn_valid(protos, protos_len)) {
 		ssl_queue(CRYC_R_PASSED_INVALID_ARGUMENT);
 		return 1;
 	}
@@ -861,12 +866,12 @@ SSL_get0_alpn_selected(
 	/* Only a finished handshake has a selection to report. */
 	if (!ssl->started || (ssl->conn.flags & SSLC_CONN_CONNECTED) == 0U)
 		return;
-	if (ssl->conn.hs.alpn_selected_size == 0U)
+	if (ssl->conn.alpn_selected_size == 0U)
 		return;
 
-	/* Succeeded: the name the handshake kept. */
-	*data = ssl->conn.hs.alpn_selected;
-	*len = (unsigned int)ssl->conn.hs.alpn_selected_size;
+	/* Succeeded: the name the connection kept, which a later failure of the connection leaves alone. */
+	*data = ssl->conn.alpn_selected;
+	*len = (unsigned int)ssl->conn.alpn_selected_size;
 }
 
 /*
@@ -2062,40 +2067,6 @@ ssl_start(
 
 	/* Succeeded: the connection is ready for its first call. */
 	return 0;
-}
-
-/*
- * Tells whether protos is an ALPN list: protos_len bytes of whole names,
- * each a length byte of 1 to 255 and its bytes, at most SSLC_ALPN_LIST_MAX
- * bytes (0 bytes is the empty list, and protos may then be NULL).
- */
-static int
-ssl_alpn_valid(
-	const unsigned char *protos,
-	unsigned int protos_len)
-{
-	unsigned int index;
-	unsigned int length;
-
-	/* The empty list clears the setting. */
-	if (protos_len == 0U)
-		return 1;
-
-	/* A list needs bytes, and as many as the handshake keeps. */
-	if (protos == NULL || protos_len > SSLC_ALPN_LIST_MAX)
-		return 0;
-
-	/* Each name: a length of at least 1 that fits what is left. */
-	index = 0U;
-	while (index < protos_len) {
-		length = protos[index];
-		if (length == 0U || length > protos_len - index - 1U)
-			return 0;
-		index += length + 1U;
-	}
-
-	/* The names end exactly at the end of the list. */
-	return 1;
 }
 
 /*

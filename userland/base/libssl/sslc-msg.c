@@ -882,6 +882,38 @@ sslc_msg_next_extension(
 }
 
 /*
+ * Tells whether list is an ALPN offer (see the header).
+ */
+int
+sslc_msg_alpn_valid(
+	const uint8_t *list,
+	size_t size)
+{
+	size_t index;
+	size_t length;
+
+	/* The empty offer sends no extension. */
+	if (size == 0U)
+		return 1;
+
+	/* An offer needs bytes, and no more than the handshake keeps. */
+	if (list == NULL || size > SSLC_ALPN_LIST_MAX)
+		return 0;
+
+	/* Each name: a length of at least 1 that fits what is left. */
+	index = 0;
+	while (index < size) {
+		length = list[index];
+		if (length == 0U || length > size - index - 1U)
+			return 0;
+		index += length + 1U;
+	}
+
+	/* The names end exactly at the end of the list. */
+	return 1;
+}
+
+/*
  * Takes in the data of a server's ALPN extension (RFC 7301 3.1): a
  * ProtocolNameList<2..2^16-1> of exactly one ProtocolName<1..255>, nothing
  * after.  Gives the name as a view.  Any other form is decode_error.
@@ -1017,17 +1049,8 @@ sslc_msg_check_client_hello(
 	}
 
 	/* The ALPN offer: whole names of 1 to 255 bytes each, within the limit. */
-	if (hello->alpn_size > 0U) {
-		if (hello->alpn == NULL || hello->alpn_size > SSLC_ALPN_LIST_MAX)
-			return EINVAL;
-		index = 0;
-		while (index < hello->alpn_size) {
-			length = hello->alpn[index];
-			if (length == 0U || length > hello->alpn_size - index - 1U)
-				return EINVAL;
-			index += length + 1U;
-		}
-	}
+	if (!sslc_msg_alpn_valid(hello->alpn, hello->alpn_size))
+		return EINVAL;
 
 	/* The fields agree. */
 	return 0;

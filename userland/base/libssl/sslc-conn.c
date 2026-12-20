@@ -773,6 +773,8 @@ sslc_conn_apply(
 			/* CONNECTED lets application data through and ends the handshake's reading. */
 			conn->flags |= SSLC_CONN_CONNECTED;
 			conn->empty = 0;
+			memcpy(conn->alpn_selected, conn->hs.alpn_selected, conn->hs.alpn_selected_size);
+			conn->alpn_selected_size = conn->hs.alpn_selected_size;
 			break;
 		default:
 			/* An action the connection does not know is the handshake's mistake. */

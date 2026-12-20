@@ -202,6 +202,13 @@ void sslc_msg_header(const uint8_t *in, unsigned *type, size_t *length);
 int sslc_msg_write_client_hello(const struct sslc_client_hello *hello, uint8_t *out, size_t room, size_t *written);
 
 /*
+ * Tells whether list is an ALPN offer: size bytes of whole names, each a
+ * length byte of 1 to 255 and its bytes, at most SSLC_ALPN_LIST_MAX bytes.
+ * Size 0 is the empty offer (list may then be NULL).  Returns 1 or 0.
+ */
+int sslc_msg_alpn_valid(const uint8_t *list, size_t size);
+
+/*
  * Parses a ServerHello or HelloRetryRequest body.
  *
  * Syntax (decode_error, EINVAL): the fixed fields, a session id of at
