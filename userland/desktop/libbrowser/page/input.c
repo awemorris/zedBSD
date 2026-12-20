@@ -82,6 +82,9 @@ static void input_autofocus_settle(struct page *page);
 static void input_reveal(struct page *page);
 static int input_takes_focus(struct page *page, struct dom_element *element, int laid_out);
 static struct dom_element *input_delegate(struct page *page, struct dom_element *root, int how, int laid_out);
+static int input_delegates_focus(const struct dom_element *element);
+static struct dom_element *input_area(struct page *page, struct dom_element *element, int laid_out, int nesting);
+static struct dom_element *input_focus_delegate(struct page *page, struct dom_element *host, int laid_out, int nesting);
 static int input_svg_link(struct page *page, const struct dom_element *element, struct dom_attribute **attribute);
 static int input_details_summary(const struct dom_element *element);
 static const struct dom_node *input_box_node(const struct dom_element *element);
@@ -221,8 +224,10 @@ page_focus_at(
 {
 	struct dom_document *document;
 	struct dom_document *shown;
+	struct dom_element *area;
 	struct dom_node *node;
 	long order;
+	int delegated;
 	int offset_x;
 	int offset_y;
 	int depth;
@@ -237,12 +242,21 @@ page_focus_at(
 		document = node->document;
 
 	/* Then its ancestors in that document. */
+	delegated = 0;
 	for (depth = 0; node != NULL && depth < INPUT_DEPTH; depth++) {
 		/* The first element that can be focused takes the focus. */
 		if (node->type == DOM_ELEMENT) {
 			focusable = input_focusable(page, (struct dom_element *)node, &order);
 			if (focusable)
 				break;
+
+			/* A shadow host that delegates the focus gives it to its shadow tree, or nothing has it. */
+			if (input_delegates_focus((struct dom_element *)node)) {
+				area = input_area(page, (struct dom_element *)node, page_layout_current(page), 0);
+				node = area != NULL ? &area->node : NULL;
+				delegated = 1;
+				break;
+			}
 		}
 
 		/* Otherwise its parent in the flat tree. */
@@ -274,9 +288,11 @@ page_focus_at(
 	if (editing) {
 		page->focus_visible = 1;
 		page->focus_generation++;
-		error = page_place_caret(page, x);
-		if (error != 0)
-			return error;
+		if (!delegated) {
+			error = page_place_caret(page, x);
+			if (error != 0)
+				return error;
+		}
 	}
 
 	/* Succeeded: the focus is where the press landed. */
@@ -902,9 +918,12 @@ page_focus_host(
 	keep = (how & BIND_FOCUS_KEEP_SCROLL) != 0;
 	how &= ~BIND_FOCUS_KEEP_SCROLL;
 
-	/* blur(): only the focused element loses the focus. */
+	/* blur(): only the focused element loses the focus, or the host of the shadow tree it is in, seen from the element's tree. */
 	if (how == BIND_FOCUS_BLUR) {
-		if (input_focused(page) != element)
+		control = input_focused(page);
+		if (control == NULL || control->node.document != element->node.document)
+			return 0;
+		if (dom_retarget(&control->node, dom_tree_root(&element->node)) != &element->node)
 			return 0;
 		return input_set_focus(page, NULL, 0);
 	}
@@ -931,6 +950,15 @@ page_focus_host(
 			return 0;
 		element = control;
 		how = BIND_FOCUS_SCRIPT;
+	}
+
+	/* A shadow host that delegates the focus: the element of its shadow tree that takes it (input_area). */
+	if (input_delegates_focus(element)) {
+		laid_out = page_layout_current(page);
+		control = input_area(page, element, laid_out, 0);
+		if (control == NULL)
+			return 0;
+		element = control;
 	}
 
 	/* That can be focused, and is drawn (a document without a layout yet is taken as drawing it). */
@@ -1044,8 +1072,8 @@ page_autofocus_flush(
 	int *moved)
 {
 	struct dom_element *element;
+	struct dom_element *target;
 	int connected;
-	int focusable;
 	int laid_out;
 	int error;
 
@@ -1072,13 +1100,13 @@ page_autofocus_flush(
 		connected = element->node.document == page->document && dom_is_connected(&element->node);
 		if (!connected)
 			continue;
-		focusable = input_takes_focus(page, element, laid_out);
-		if (!focusable)
+		target = input_area(page, element, laid_out, 0);
+		if (target == NULL)
 			continue;
 
 		/* The first that can: the autofocus is settled, and it has the focus. */
 		input_autofocus_settle(page);
-		error = page_focus_host(page, element, BIND_FOCUS_SHOWN);
+		error = page_focus_host(page, target, BIND_FOCUS_SHOWN);
 		if (error != 0)
 			return error;
 		*moved = 1;
@@ -1848,8 +1876,12 @@ input_focusable(
 	int present;
 	int hidden;
 
-	/* A tabindex that is a number decides. */
+	/* A shadow host that delegates the focus never has it itself (input_area finds what takes it). */
 	*order = 0;
+	if (input_delegates_focus(element))
+		return 0;
+
+	/* A tabindex that is a number decides. */
 	tabindex = input_tabindex(page, element, &value);
 	if (tabindex == INPUT_TABINDEX_SET) {
 		*order = value;
@@ -2553,29 +2585,33 @@ input_delegate(
 {
 	struct dom_element *element;
 	struct dom_element *first;
+	struct dom_element *area;
 	struct dom_node *walk;
+	int autofocus;
 	int takes;
 
-	/* A popover's own autofocus. */
+	/* A popover's own autofocus (one that delegates the focus gives it to its shadow tree). */
 	if (how == BIND_FOCUS_POPOVER && dom_attribute_ascii(root, "autofocus") != NULL) {
-		takes = input_takes_focus(page, root, laid_out);
-		if (takes)
-			return root;
+		area = input_area(page, root, laid_out, 0);
+		if (area != NULL)
+			return area;
 	}
 
-	/* The elements in it, in tree order. */
+	/* The elements in it, in tree order: what takes the focus asked of each (input_area). */
 	first = NULL;
 	for (walk = input_next(&root->node, &root->node); walk != NULL; walk = input_next(walk, &root->node)) {
 		if (walk->type != DOM_ELEMENT)
 			continue;
 		element = (struct dom_element *)walk;
-		takes = input_takes_focus(page, element, laid_out);
-		if (!takes)
+		autofocus = dom_attribute_ascii(element, "autofocus") != NULL;
+		if (!autofocus && first != NULL)
 			continue;
-		if (dom_attribute_ascii(element, "autofocus") != NULL)
-			return element;
-		if (first == NULL)
-			first = element;
+		area = input_area(page, element, laid_out, 0);
+		if (area == NULL)
+			continue;
+		if (autofocus)
+			return area;
+		first = area;
 	}
 
 	/* A popover takes only an autofocus; a dialog the first element, or itself. */
@@ -2587,6 +2623,104 @@ input_delegate(
 	if (takes)
 		return root;
 	return NULL;
+}
+
+/* Tells whether an element is a shadow host whose focus goes to an element of its shadow tree (delegatesFocus). */
+static int
+input_delegates_focus(
+	const struct dom_element *element)
+{
+	struct dom_shadow_root *shadow;
+
+	if (element->shadow_root == NULL)
+		return 0;
+	shadow = dom_shadow_of(element->shadow_root);
+	return shadow != NULL && shadow->delegates_focus;
+}
+
+/*
+ * Finds the element that takes a focus asked of an element (HTML's
+ * focusable area of it): the element itself when it takes the focus
+ * (input_takes_focus); for a shadow host that delegates the focus, the
+ * element of the host's document that has the focus when that is in the
+ * host or its shadow tree, else the element of the shadow tree the focus
+ * goes to (input_focus_delegate); otherwise none.
+ */
+static struct dom_element *
+input_area(
+	struct page *page,
+	struct dom_element *element,
+	int laid_out,
+	int nesting)
+{
+	struct dom_element *active;
+	int delegates;
+	int takes;
+	int inside;
+
+	/* The element itself. */
+	takes = input_takes_focus(page, element, laid_out);
+	if (takes)
+		return element;
+	delegates = input_delegates_focus(element);
+	if (!delegates || nesting >= INPUT_DEPTH_SCOPES)
+		return NULL;
+
+	/* The focus already in the host stays where it is. */
+	active = page_focused_host(page, element->node.document);
+	if (active != NULL) {
+		inside = dom_shadow_including_ancestor(&element->node, &active->node);
+		if (inside)
+			return active;
+	}
+
+	/* Otherwise the shadow tree's element. */
+	return input_focus_delegate(page, element, laid_out, nesting + 1);
+}
+
+/*
+ * Finds the element of a shadow host's shadow tree that a focus asked of
+ * the host goes to (HTML's focus delegate): what takes it for the first
+ * element of the tree with autofocus (input_area), else for the first
+ * element of the tree, in tree order, or none.  The host's children that
+ * slots show are not of the tree.
+ */
+static struct dom_element *
+input_focus_delegate(
+	struct page *page,
+	struct dom_element *host,
+	int laid_out,
+	int nesting)
+{
+	struct dom_element *element;
+	struct dom_element *first;
+	struct dom_element *area;
+	struct dom_node *root;
+	struct dom_node *walk;
+	int autofocus;
+
+	/* The elements of the tree, in tree order. */
+	root = host->shadow_root;
+	first = NULL;
+	for (walk = input_next(root, root); walk != NULL; walk = input_next(walk, root)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		element = (struct dom_element *)walk;
+
+		/* After the first that takes it, only one with autofocus. */
+		autofocus = dom_attribute_ascii(element, "autofocus") != NULL;
+		if (!autofocus && first != NULL)
+			continue;
+		area = input_area(page, element, laid_out, nesting);
+		if (area == NULL)
+			continue;
+		if (autofocus)
+			return area;
+		first = area;
+	}
+
+	/* The first, or none. */
+	return first;
 }
 
 /*

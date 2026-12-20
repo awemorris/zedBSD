@@ -18,6 +18,7 @@
 static int shadow_this(struct vm_realm *realm, vm_value this_value, struct dom_shadow_root **root);
 static int shadow_mode_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int shadow_host_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int shadow_delegates_focus_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int shadow_false_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int shadow_active_element_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int shadow_slot_assignment_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -26,7 +27,7 @@ static int shadow_slot_assignment_get(struct vm_realm *realm, vm_value this_valu
 static const struct bind_attribute shadow_attributes[] = {
 	{ "mode", shadow_mode_get, NULL },
 	{ "host", shadow_host_get, NULL },
-	{ "delegatesFocus", shadow_false_get, NULL },
+	{ "delegatesFocus", shadow_delegates_focus_get, NULL },
 	{ "clonable", shadow_false_get, NULL },
 	{ "serializable", shadow_false_get, NULL },
 	{ "slotAssignment", shadow_slot_assignment_get, NULL },
@@ -152,6 +153,27 @@ shadow_slot_assignment_get(
 	return 0;
 }
 
+/* Reports whether a focus asked of the host goes to an element of the tree (delegatesFocus). */
+static int
+shadow_delegates_focus_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_shadow_root *root;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	status = shadow_this(realm, this_value, &root);
+	if (status != 0)
+		return status;
+	*result = vm_value_boolean(root->delegates_focus != 0);
+	return 0;
+}
+
 /* Reports false (the flags no shadow root of this engine has). */
 static int
 shadow_false_get(
@@ -209,6 +231,7 @@ bind_attach_shadow(
 	struct dom_shadow_root *root;
 	struct vm_string *mode;
 	vm_value value;
+	int delegates_focus;
 	int present;
 	int closed;
 	int status;
@@ -221,6 +244,11 @@ bind_attach_shadow(
 	/* The mode is required, and one of two words. */
 	if (!vm_value_is_object(js_argument(args, count, 0)))
 		return vm_throw_type_error(realm, "Failed to execute 'attachShadow' on 'Element': The provided value is not of type 'ShadowRootInit'.");
+	/* The members in the dictionary's order: delegatesFocus, then mode. */
+	status = bind_get_option(realm, js_argument(args, count, 0), "delegatesFocus", &present, &value);
+	if (status != 0)
+		return status;
+	delegates_focus = vm_to_boolean(value);
 	status = bind_get_option(realm, js_argument(args, count, 0), "mode", &present, &value);
 	if (status != 0)
 		return status;
@@ -239,7 +267,7 @@ bind_attach_shadow(
 	/* Not every element may host one, and one that has one cannot get another. */
 	if (!dom_can_attach_shadow((struct dom_element *)node))
 		return bind_throw_dom(realm, "NotSupportedError", "This element does not support attachShadow");
-	root = dom_shadow_attach((struct dom_element *)node, closed);
+	root = dom_shadow_attach((struct dom_element *)node, closed, delegates_focus);
 	if (root == NULL)
 		return ENOMEM;
 	return bind_wrap(bind_window_of(realm), &root->node, result);
