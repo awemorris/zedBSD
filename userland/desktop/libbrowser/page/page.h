@@ -268,6 +268,8 @@ struct page {
 	int gate_verifying;
 	/* How many display lists of this page are being built now (their iframes ask the geometry of the tree that stands; no layout may start then). */
 	int painting;
+	/* How many works of this page are lent now (the caller of the outermost lend starts the fetches its works met). */
+	int lending;
 	/* Whether its animation frames wait for the presents of a drawing thread (frames_presented), and how many came. */
 	int frames_presented;
 	uint64_t frames;
