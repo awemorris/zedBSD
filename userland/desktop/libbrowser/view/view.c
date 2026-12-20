@@ -4117,7 +4117,9 @@ view_rendering_checkpoint(
  * timer of the page is due by budget, no animation frame waits for a
  * present, no image is on its way, no navigation waits and no iframe's
  * thread has work left by budget (a request, news, an animation frame
- * waiting, or a timer due by then).
+ * waiting, or a timer due by then), nor a frame of another agent (an entry
+ * in its inbox or news, a round under way, a request, or a timer due by
+ * then; an entry on its way to the view's agent).
  * Work under way keeps it from rest up to VIEW_SETTLE_NETWORK_MS past
  * budget.  Reports 0 with *done, and *wait, the most milliseconds before
  * looking again (-1: until news); ENOENT when no page is shown, ETIMEDOUT
@@ -4134,6 +4136,7 @@ view_settle_state(
 	double due;
 	double left;
 	size_t requests;
+	uint64_t by_ns;
 	int frames_busy;
 	int fetching;
 	int busy;
@@ -4191,7 +4194,7 @@ view_settle_state(
 	if (busy)
 		return 0;
 
-	/* Images on their way, a navigation, and work left to the iframes' threads keep the page going. */
+	/* Images on their way, a navigation, and work left to the iframes' threads and to the frames of other agents keep the page going. */
 	images = page_images_waiting(view->page);
 	if (images || view->page->load_pending)
 		return 0;
@@ -4202,8 +4205,13 @@ view_settle_state(
 	if (waiting)
 		return 0;
 	frames_busy = 0;
-	if (view->front != NULL)
+	if (view->front != NULL) {
 		frames_busy = view_frames_busy(view_front_frames(view->front), budget);
+		if (!frames_busy) {
+			by_ns = (view->page_epoch + (uint64_t)budget) * 1000000U;
+			frames_busy = view_remotes_working(view_frames_remotes(view_front_frames(view->front)), by_ns);
+		}
+	}
 	if (frames_busy)
 		return 0;
 
