@@ -1951,6 +1951,10 @@ frame_load_activate(
 			error = frame_load_xml_scripts(window);
 		}
 
+		/* The document's modules run once it is parsed, before its DOMContentLoaded. */
+		if (error == 0 && !window->detached)
+			error = page_modules_run(load->page, window);
+
 		/* A parser or interpreter failure suppresses completion events. */
 		if (error != 0)
 			goto release_roots;
@@ -2440,8 +2444,40 @@ frame_load_inline(
 		return 0;
 	}
 
-	/* A source that names nothing is not the document's own text: the script does not run. */
+	/* A module waits in its window's graph until the document is parsed (a blank src is the graph's error). */
 	source = dom_attribute_ascii(script, "src");
+	if (page_script_module(script) && window->host.context != NULL) {
+		struct dom_node *child;
+		int empty;
+
+		empty = source == NULL;
+		for (child = script->node.first_child; empty && child != NULL; child = child->next) {
+			if ((child->type == DOM_TEXT || child->type == DOM_CDATA_SECTION) &&
+			    ((const struct dom_character_data *)child)->data.length != 0)
+				empty = 0;
+		}
+		if (empty) {
+			script->node.flags &= (uint16_t)~DOM_NODE_PARSER_CREATED;
+			return 0;
+		}
+		script->node.flags |= DOM_NODE_SCRIPT_STARTED;
+		error = page_module_enqueue(window->host.context, window, script);
+		return error == ENOMEM ? error : 0;
+	}
+
+	/* A type that is neither a classic script nor a module is not run, whatever its src. */
+	if (!page_script_classic(script)) {
+		script->node.flags |= DOM_NODE_SCRIPT_STARTED;
+		return 0;
+	}
+
+	/* A classic script for browsers without modules does not run. */
+	if (dom_attribute_ascii(script, "nomodule") != NULL) {
+		script->node.flags |= DOM_NODE_SCRIPT_STARTED;
+		return 0;
+	}
+
+	/* A source that names nothing is not the document's own text: the script does not run. */
 	if (source != NULL && frame_load_blank(source)) {
 		script->node.flags |= DOM_NODE_SCRIPT_STARTED;
 		return 0;

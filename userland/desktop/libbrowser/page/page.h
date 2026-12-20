@@ -253,6 +253,20 @@ struct page_link_event {
 	int failed;
 };
 
+/* The module scripts of one window (the page's own, or an in-process frame's): its graph and its roots. */
+struct page_modules {
+	struct page *page;
+	/* NULL: the page's own window. */
+	struct bind_window *window;
+	/* The frame's realm, rooted while this lives (NULL for the page's own). */
+	struct vm_cell *realm_root;
+	struct js_module_graph *graph;
+	/* struct page_inline_module * */
+	struct wb_vector scripts;
+	/* Graph calls under way: this is not released while it is nonzero. */
+	unsigned busy;
+};
+
 struct page {
 	struct vm_heap *heap;
 	struct dom_document *document;
@@ -342,10 +356,10 @@ struct page {
 	/* Whether the styles of the whole document were made current for the layout being made (page_restyle_work): only then may it take boxes of the previous one. */
 	int restyled;
 	struct wb_vector scripts;
-	/* Parser-inserted inline module scripts and their retained URL graph. */
-	struct wb_vector module_scripts;
+	/* The page's own module scripts and their retained URL graph, and those of its in-process frames (struct page_modules *). */
+	struct page_modules modules;
+	struct wb_vector frame_modules;
 	struct wb_vector deferred_scripts;
-	struct js_module_graph *module_graph;
 	struct wb_vector fetches;
 	/* The parser-blocking scripts the view fetched before the document was parsed (struct page_prefetched *). */
 	struct wb_vector prefetched;
@@ -552,12 +566,15 @@ void page_scripts_release(struct page *page);
 /* Parser-inserted inline modules (module.c). */
 void page_modules_init(struct page *page);
 void page_modules_release(struct page *page);
-int page_module_enqueue(struct page *page, struct dom_element *script);
-int page_module_prepare(struct page *page, struct dom_element *script, char **url);
-int page_module_run(struct page *page, const char *url, struct dom_element *element);
-int page_modules_run(struct page *page);
+int page_module_enqueue(struct page *page, struct bind_window *window, struct dom_element *script);
+int page_module_prepare(struct page *page, struct bind_window *window, struct dom_element *script, char **url);
+int page_module_run(struct page *page, struct bind_window *window, const char *url, struct dom_element *element);
+int page_modules_run(struct page *page, struct bind_window *window);
+void page_modules_prune(struct page *page);
+int page_script_module(const struct dom_element *script);
+int page_script_classic(const struct dom_element *script);
 int page_integrity_matches(const char *metadata, const unsigned char *data, size_t length);
-int page_import_module(void *context, const char *url, int json, vm_value *namespace_object);
+int page_import_module(void *context, struct bind_window *window, const char *url, int json, vm_value *namespace_object);
 int page_deferred_run(struct page *page);
 int page_sheets_fire_links(struct page *page);
 

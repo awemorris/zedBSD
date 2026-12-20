@@ -594,7 +594,7 @@ struct bind_host {
 	void (*view_transition_time)(void *context, double milliseconds);
 	void (*view_transition_time_of)(void *context, double milliseconds, int pseudo, const struct vm_string *name);
 	/* Loads, links and evaluates a module (a JSON module when json) at a URL for import(); gives its namespace, or throws. */
-	int (*import_module)(void *context, const char *url, int json, vm_value *namespace_object);
+	int (*import_module)(void *context, struct bind_window *window, const char *url, int json, vm_value *namespace_object);
 	/* Appends the shown transition's names, "name flags" per line (1: old snapshot, 2: new snapshot). */
 	int (*view_transition_names)(void *context, struct wb_units *units);
 	void (*view_transition_style)(void *context, int pseudo, const struct vm_string *name, const char *text);

@@ -410,7 +410,7 @@ page_finish_html(
 	error = page_deferred_run(page);
 	if (error != 0)
 		return error;
-	error = page_modules_run(page);
+	error = page_modules_run(page, NULL);
 	if (error != 0)
 		return error;
 	error = page_fire_load(page);

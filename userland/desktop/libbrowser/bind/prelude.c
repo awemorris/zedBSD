@@ -1410,7 +1410,7 @@ prelude_import_module(
 		wb_buffer_release(&href);
 		return status;
 	}
-	status = window->host.import_module(window->host.context, wb_buffer_string(&href), js_argument(args, count, 1) == vm_value_boolean(1), result);
+	status = window->host.import_module(window->host.context, window, wb_buffer_string(&href), js_argument(args, count, 1) == vm_value_boolean(1), result);
 	wb_buffer_release(&href);
 	return status;
 }

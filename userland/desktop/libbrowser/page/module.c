@@ -8,6 +8,7 @@
 /* Parser-inserted inline modules, deferred until the document is parsed. */
 
 #include "page/page.h"
+#include "bind/internal.h"
 #include "net/net.h"
 #include "base/os-error.h"
 
@@ -33,6 +34,11 @@ struct page_inline_module {
 	int dynamic;
 };
 
+static struct bind_window *modules_window(const struct page_modules *m);
+static struct vm_realm *modules_realm(const struct page_modules *m);
+static int modules_base(const struct page_modules *m, struct wb_buffer *out);
+static int modules_of(struct page *page, struct bind_window *window, int create, struct page_modules **modules);
+static void modules_release(struct page_modules *m);
 static int module_resolve(void *context, const char *base, const uint16_t *specifier,
 	size_t length, struct wb_buffer *url);
 static int module_fetch(void *context, const char *url, struct wb_units *source);
@@ -41,15 +47,15 @@ static int module_source(void *context, const char *url, vm_value *source);
 static int module_meta(void *context, const char *url, struct vm_object *meta);
 static int module_meta_resolve(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int module_json_mime(const struct wb_buffer *type);
-static int module_add(struct page *page, struct dom_element *script, int dynamic, char **copy);
-static int module_graph_ensure(struct page *page);
-static int module_run_root(struct page *page, const char *url, struct dom_element *element);
-static int module_fetch_response(struct page *page, const char *url, struct net_response *response);
-static int module_fetch_blob(struct page *page, const char *url, struct net_response *response);
+static int module_add(struct page_modules *m, struct dom_element *script, int dynamic, char **copy);
+static int module_graph_ensure(struct page_modules *m);
+static int module_run_root(struct page_modules *m, const char *url, struct dom_element *element);
+static int module_fetch_response(struct page_modules *m, const char *url, struct net_response *response);
+static int module_fetch_blob(struct page_modules *m, const char *url, struct net_response *response);
 static int module_specifier_relative(const char *specifier);
 static int module_ascii_equal(const char *text, const char *lower);
 static int module_javascript_mime(const struct wb_buffer *type);
-static void module_report(struct page *page, const char *url,
+static void module_report(struct page_modules *m, const char *url,
 	int status, const struct js_syntax_error *syntax);
 
 /* Starts the page's ordered parser-inserted module list empty. */
@@ -57,8 +63,159 @@ void
 page_modules_init(
 	struct page *page)
 {
-	wb_vector_init(&page->module_scripts, sizeof(struct page_inline_module *));
+	page->modules.page = page;
+	wb_vector_init(&page->modules.scripts, sizeof(struct page_inline_module *));
+	wb_vector_init(&page->frame_modules, sizeof(struct page_modules *));
 	wb_vector_init(&page->deferred_scripts, sizeof(struct dom_element *));
+}
+
+/* Gives the window a module state runs scripts in. */
+static struct bind_window *
+modules_window(
+	const struct page_modules *m)
+{
+	return m->window != NULL ? m->window : m->page->window;
+}
+
+/* Gives the realm a module state's graph is made in. */
+static struct vm_realm *
+modules_realm(
+	const struct page_modules *m)
+{
+	return m->window != NULL ? m->window->realm : m->page->realm;
+}
+
+/* Writes the base URL of a module state's document (a local file by its path, as the page's base is). */
+static int
+modules_base(
+	const struct page_modules *m,
+	struct wb_buffer *out)
+{
+	struct net_url url;
+	int status;
+
+	if (m->window == NULL) {
+		if (m->page->base != NULL)
+			return wb_buffer_append_string(out, m->page->base);
+		return wb_buffer_append_string(out, "about:blank");
+	}
+	memset(&url, 0, sizeof(url));
+	status = bind_reflection_base(m->window->document, &url);
+	if (status == 0) {
+		status = net_url_file_path(&url, out);
+		if (status == EPROTONOSUPPORT || status == ENOENT) {
+			wb_buffer_clear(out);
+			status = net_url_serialize(&url, 0, out);
+		}
+		net_url_release(&url);
+	}
+	if (status != 0 && status != ENOMEM) {
+		wb_buffer_clear(out);
+		status = wb_buffer_append_string(out, "about:blank");
+	}
+	return status;
+}
+
+/* Finds the module state of a window (the page's own for NULL or the page's window), making one for a frame when create is set; ENOENT: its window is detached. */
+static int
+modules_of(
+	struct page *page,
+	struct bind_window *window,
+	int create,
+	struct page_modules **modules)
+{
+	struct page_modules *m;
+	size_t index;
+	int status;
+
+	*modules = NULL;
+	if (window == NULL || window == page->window) {
+		*modules = &page->modules;
+		return 0;
+	}
+	for (index = 0; index < page->frame_modules.count; index++) {
+		m = *(struct page_modules **)wb_vector_at(&page->frame_modules, index);
+		if (m->window == window) {
+			*modules = m;
+			return 0;
+		}
+	}
+	if (!create)
+		return ENOENT;
+	if (window->detached)
+		return ENOENT;
+
+	/* A detached frame's state goes first, so the list stays short. */
+	page_modules_prune(page);
+	m = calloc(1, sizeof(*m));
+	if (m == NULL)
+		return ENOMEM;
+	m->page = page;
+	m->window = window;
+	wb_vector_init(&m->scripts, sizeof(struct page_inline_module *));
+
+	/* The frame's realm is kept while this lives, so its window is not freed under the graph. */
+	m->realm_root = &window->realm->cell;
+	status = vm_heap_add_root(page->heap, &m->realm_root);
+	if (status == 0) {
+		status = wb_vector_push(&page->frame_modules, &m);
+		if (status != 0)
+			vm_heap_remove_root(page->heap, &m->realm_root);
+	}
+	if (status != 0) {
+		wb_vector_release(&m->scripts);
+		free(m);
+		return status;
+	}
+	*modules = m;
+	return 0;
+}
+
+/* Releases a module state: its graph, its roots, and (for a frame's) the state itself. */
+static void
+modules_release(
+	struct page_modules *m)
+{
+	struct page_inline_module *entry;
+	size_t index;
+
+	js_module_graph_release(m->graph);
+	m->graph = NULL;
+	for (index = 0; index < m->scripts.count; index++) {
+		entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
+		wb_units_release(&entry->source);
+		free(entry->url);
+		free(entry->base);
+		free(entry->integrity);
+		free(entry);
+	}
+	wb_vector_release(&m->scripts);
+	if (m->window != NULL) {
+		vm_heap_remove_root(m->page->heap, &m->realm_root);
+		free(m);
+	}
+}
+
+/* Releases the module states of frames that were removed and run nothing now. */
+void
+page_modules_prune(
+	struct page *page)
+{
+	struct page_modules *m;
+	size_t index;
+
+	index = 0;
+	while (index < page->frame_modules.count) {
+		m = *(struct page_modules **)wb_vector_at(&page->frame_modules, index);
+		if (!m->window->detached || m->busy != 0) {
+			index++;
+			continue;
+		}
+		modules_release(m);
+		*(struct page_modules **)wb_vector_at(&page->frame_modules, index) =
+		    *(struct page_modules **)wb_vector_at(&page->frame_modules, page->frame_modules.count - 1U);
+		page->frame_modules.count--;
+	}
 }
 
 /* Removes all module roots before the page's realm and heap are freed. */
@@ -66,20 +223,15 @@ void
 page_modules_release(
 	struct page *page)
 {
-	struct page_inline_module *entry;
+	struct page_modules *m;
 	size_t index;
 
-	js_module_graph_release(page->module_graph);
-	page->module_graph = NULL;
-	for (index = 0; index < page->module_scripts.count; index++) {
-		entry = *(struct page_inline_module **)wb_vector_at(&page->module_scripts, index);
-		wb_units_release(&entry->source);
-		free(entry->url);
-		free(entry->base);
-		free(entry->integrity);
-		free(entry);
+	for (index = 0; index < page->frame_modules.count; index++) {
+		m = *(struct page_modules **)wb_vector_at(&page->frame_modules, index);
+		modules_release(m);
 	}
-	wb_vector_release(&page->module_scripts);
+	wb_vector_release(&page->frame_modules);
+	modules_release(&page->modules);
 	wb_vector_release(&page->deferred_scripts);
 }
 
@@ -87,25 +239,44 @@ page_modules_release(
 int
 page_module_enqueue(
 	struct page *page,
+	struct bind_window *window,
 	struct dom_element *script)
 {
-	return module_add(page, script, 0, NULL);
+	struct page_modules *m;
+	int status;
+
+	status = modules_of(page, window, 1, &m);
+	if (status == ENOENT)
+		return 0;
+	if (status != 0)
+		return status;
+	return module_add(m, script, 0, NULL);
 }
 
 /* Saves a module script a DOM operation inserted; *url is a copy of its root's URL (NULL when its src names none). */
 int
 page_module_prepare(
 	struct page *page,
+	struct bind_window *window,
 	struct dom_element *script,
 	char **url)
 {
-	return module_add(page, script, 1, url);
+	struct page_modules *m;
+	int status;
+
+	*url = NULL;
+	status = modules_of(page, window, 1, &m);
+	if (status == ENOENT)
+		return 0;
+	if (status != 0)
+		return status;
+	return module_add(m, script, 1, url);
 }
 
 /* Saves one module script's root (its source, or its src's URL) in the page's list; a copy of the root's URL goes to *copy when it is given. */
 static int
 module_add(
-	struct page *page,
+	struct page_modules *m,
 	struct dom_element *script,
 	int dynamic,
 	char **copy)
@@ -115,6 +286,7 @@ module_add(
 	struct dom_node *child;
 	struct wb_buffer url;
 	struct wb_buffer href;
+	struct wb_buffer base_text;
 	const char *base;
 	const char *fragment;
 	size_t index;
@@ -124,9 +296,20 @@ module_add(
 
 	if (copy != NULL)
 		*copy = NULL;
+
+	/* The document's base URL, which a root's src resolves against and an inline root keeps. */
+	wb_buffer_init(&base_text);
+	status = modules_base(m, &base_text);
+	if (status != 0) {
+		wb_buffer_release(&base_text);
+		return status;
+	}
+	base = wb_buffer_string(&base_text);
 	entry = calloc(1, sizeof(*entry));
-	if (entry == NULL)
+	if (entry == NULL) {
+		wb_buffer_release(&base_text);
 		return ENOMEM;
+	}
 	entry->dynamic = dynamic;
 	wb_units_init(&entry->source);
 	wb_buffer_init(&url);
@@ -138,9 +321,6 @@ module_add(
 		    vm_string_equal_ascii(script->attributes[index].name, "src")) {
 			wb_buffer_init(&href);
 			status = vm_string_to_utf8(script->attributes[index].value, &href);
-			base = page->base;
-			if (base == NULL)
-				base = "about:blank";
 			blank = status == 0 && page_url_blank(wb_buffer_string(&href));
 			if (status == 0 && !blank)
 				status = page_resolve_location(base, wb_buffer_string(&href), &url);
@@ -184,8 +364,9 @@ module_add(
 					status = ENOMEM;
 			}
 			if (status == 0)
-				status = wb_vector_push(&page->module_scripts, &entry);
+				status = wb_vector_push(&m->scripts, &entry);
 			wb_buffer_release(&url);
+			wb_buffer_release(&base_text);
 			if (status != 0) {
 				if (copy != NULL) {
 					free(*copy);
@@ -211,16 +392,13 @@ module_add(
 	}
 
 	/* A fragment identifies each root while relative imports retain the document URL. */
-	base = page->base;
-	if (base == NULL)
-		base = "about:blank";
 	fragment = strchr(base, '#');
 	if (status == 0 && fragment != NULL)
 		status = wb_buffer_printf(&url, "%.*s#zedbsd-inline-module-%lu",
-		    (int)(fragment - base), base, (unsigned long)page->module_scripts.count);
+		    (int)(fragment - base), base, (unsigned long)m->scripts.count);
 	else if (status == 0)
 		status = wb_buffer_printf(&url, "%s#zedbsd-inline-module-%lu",
-		    base, (unsigned long)page->module_scripts.count);
+		    base, (unsigned long)m->scripts.count);
 	if (status == 0) {
 		entry->url = strdup(wb_buffer_string(&url));
 		if (entry->url == NULL)
@@ -237,8 +415,9 @@ module_add(
 			status = ENOMEM;
 	}
 	if (status == 0)
-		status = wb_vector_push(&page->module_scripts, &entry);
+		status = wb_vector_push(&m->scripts, &entry);
 	wb_buffer_release(&url);
+	wb_buffer_release(&base_text);
 	if (status != 0) {
 		if (copy != NULL) {
 			free(*copy);
@@ -252,27 +431,34 @@ module_add(
 	return status;
 }
 
-/* Runs queued modules after parsing, then leaves their graph alive with the page. */
+/* Runs a window's queued modules after parsing, then leaves their graph alive with the window. */
 int
 page_modules_run(
-	struct page *page)
+	struct page *page,
+	struct bind_window *window)
 {
+	struct page_modules *m;
 	struct page_inline_module *entry;
 	size_t index;
 	int status;
 
-	if (page->module_scripts.count == 0)
+	status = modules_of(page, window, 0, &m);
+	if (status == ENOENT)
 		return 0;
-	status = module_graph_ensure(page);
+	if (status != 0)
+		return status;
+	if (m->scripts.count == 0)
+		return 0;
+	status = module_graph_ensure(m);
 	if (status != 0)
 		return status;
 
 	/* A script inserted a module runs as a task of its own: the ones the parser queued run here. */
-	for (index = 0; index < page->module_scripts.count; index++) {
-		entry = *(struct page_inline_module **)wb_vector_at(&page->module_scripts, index);
+	for (index = 0; index < m->scripts.count; index++) {
+		entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
 		if (entry->dynamic)
 			continue;
-		status = module_run_root(page, entry->url, entry->external ? entry->element : NULL);
+		status = module_run_root(m, entry->url, entry->external ? entry->element : NULL);
 		if (status != 0)
 			return status;
 	}
@@ -283,32 +469,41 @@ page_modules_run(
 int
 page_module_run(
 	struct page *page,
+	struct bind_window *window,
 	const char *url,
 	struct dom_element *element)
 {
-	return module_run_root(page, url, element);
+	struct page_modules *m;
+	int status;
+
+	status = modules_of(page, window, 1, &m);
+	if (status == ENOENT)
+		return 0;
+	if (status != 0)
+		return status;
+	return module_run_root(m, url, element);
 }
 
-/* Makes the page's module graph when it has none. */
+/* Makes a window's module graph when it has none. */
 static int
 module_graph_ensure(
-	struct page *page)
+	struct page_modules *m)
 {
 	int status;
 
-	if (page->module_graph != NULL)
+	if (m->graph != NULL)
 		return 0;
-	status = js_module_graph_create(page->realm, module_resolve, module_fetch,
-	    page, &page->module_graph);
+	status = js_module_graph_create(modules_realm(m), module_resolve, module_fetch,
+	    m, &m->graph);
 	if (status != 0)
 		return status;
-	status = js_module_graph_set_json_fetch(page->module_graph, module_fetch_json);
+	status = js_module_graph_set_json_fetch(m->graph, module_fetch_json);
 	if (status != 0)
 		return status;
-	status = js_module_graph_set_source(page->module_graph, module_source);
+	status = js_module_graph_set_source(m->graph, module_source);
 	if (status != 0)
 		return status;
-	return js_module_graph_set_meta(page->module_graph, module_meta);
+	return js_module_graph_set_meta(m->graph, module_meta);
 }
 
 /*
@@ -325,23 +520,25 @@ module_source(
 	struct page_inline_module *entry;
 	struct vm_script_source *made;
 	struct vm_string *text;
-	struct page *page;
+	struct page_modules *m;
+	struct vm_realm *realm;
 	size_t index;
 
 	/* An inline module's root has no URL of its own. */
-	page = context;
+	m = context;
+	realm = modules_realm(m);
 	*source = VM_VALUE_UNDEFINED;
-	for (index = 0; index < page->module_scripts.count; index++) {
-		entry = *(struct page_inline_module **)wb_vector_at(&page->module_scripts, index);
+	for (index = 0; index < m->scripts.count; index++) {
+		entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
 		if (!entry->external && strcmp(entry->url, url) == 0)
 			return 0;
 	}
 
 	/* Any other module was fetched from its URL (an absolute one); its errors are not muted, as modules are read with CORS. */
-	text = vm_string_from_utf8(page->realm->heap, url, strlen(url));
+	text = vm_string_from_utf8(realm->heap, url, strlen(url));
 	if (text == NULL)
 		return ENOMEM;
-	made = vm_script_source_create(page->realm->heap, text, text, 0);
+	made = vm_script_source_create(realm->heap, text, text, 0);
 	if (made == NULL)
 		return ENOMEM;
 
@@ -366,16 +563,18 @@ module_meta(
 	struct vm_function *resolve;
 	struct vm_string *text;
 	struct wb_buffer from_path;
-	struct page *page;
+	struct page_modules *m;
+	struct vm_realm *realm;
 	const char *base;
 	size_t index;
 	int status;
 
 	/* An inline module's base is the document's; any other module is at its URL. */
-	page = context;
+	m = context;
+	realm = modules_realm(m);
 	base = url;
-	for (index = 0; index < page->module_scripts.count; index++) {
-		entry = *(struct page_inline_module **)wb_vector_at(&page->module_scripts, index);
+	for (index = 0; index < m->scripts.count; index++) {
+		entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
 		if (!entry->external && entry->base != NULL && strcmp(entry->url, url) == 0) {
 			base = entry->base;
 			break;
@@ -390,23 +589,23 @@ module_meta(
 			wb_buffer_release(&from_path);
 			return status;
 		}
-		text = vm_string_from_utf8(page->realm->heap, wb_buffer_string(&from_path), from_path.length);
+		text = vm_string_from_utf8(realm->heap, wb_buffer_string(&from_path), from_path.length);
 		wb_buffer_release(&from_path);
 	} else {
-		text = vm_string_from_utf8(page->realm->heap, base, strlen(base));
+		text = vm_string_from_utf8(realm->heap, base, strlen(base));
 	}
 	if (text == NULL)
 		return ENOMEM;
-	status = js_builtin_value(page->realm, meta, "url", vm_value_cell(text), VM_PROPERTY_DEFAULT);
+	status = js_builtin_value(realm, meta, "url", vm_value_cell(text), VM_PROPERTY_DEFAULT);
 	if (status != 0)
 		return status;
 
 	/* The function keeps the URL it resolves against. */
-	resolve = vm_function_create_native(page->realm, "resolve", 1, module_meta_resolve);
+	resolve = vm_function_create_native(realm, "resolve", 1, module_meta_resolve);
 	if (resolve == NULL)
 		return ENOMEM;
 	resolve->data = vm_value_cell(text);
-	return js_builtin_value(page->realm, meta, "resolve", vm_value_cell(resolve), VM_PROPERTY_DEFAULT);
+	return js_builtin_value(realm, meta, "resolve", vm_value_cell(resolve), VM_PROPERTY_DEFAULT);
 }
 
 /* import.meta.resolve: resolves a module specifier as an import does (no import map), throwing a TypeError when it names no URL. */
@@ -484,59 +683,79 @@ done:
 /* Runs one root's graph, reports its failure, tells its script element, and lets the microtasks run. */
 static int
 module_run_root(
-	struct page *page,
+	struct page_modules *m,
 	const char *url,
 	struct dom_element *element)
 {
 	struct js_syntax_error syntax;
+	struct bind_window *window;
 	int canceled;
 	int blank;
 	int status;
 
-	status = module_graph_ensure(page);
+	status = module_graph_ensure(m);
 	if (status != 0)
 		return status;
 
+	/* The graph is not released while a script it runs removes its own frame. */
+	window = modules_window(m);
+	m->busy++;
+
 	/* A src that names nothing has no URL: nothing is fetched and the element hears error. */
 	blank = url[0] == '\0';
-	status = blank ? ENOENT : js_module_graph_run(page->module_graph, url, &syntax);
-	if (status == ENOMEM)
+	status = blank ? ENOENT : js_module_graph_run(m->graph, url, &syntax);
+	if (status == ENOMEM) {
+		m->busy--;
 		return status;
+	}
 	if (status != 0 && !blank)
-		module_report(page, url, status, &syntax);
+		module_report(m, url, status, &syntax);
 
 	/* A script with a src hears load when its graph fetched (even if it threw), else error. */
 	if (element != NULL) {
-		status = bind_fire_event(page->window, &element->node, status == 0 || status == VM_THROWN ? "load" : "error", 0, &canceled);
-		if (status == ENOMEM)
+		status = bind_fire_event(window, &element->node, status == 0 || status == VM_THROWN ? "load" : "error", 0, &canceled);
+		if (status == ENOMEM) {
+			m->busy--;
 			return status;
+		}
 	}
-	return bind_checkpoint(page->window);
+	status = bind_checkpoint(window);
+	m->busy--;
+	return status;
 }
 
-/* Loads a module for import(): through the page's graph (a SyntaxError or TypeError is thrown for a module that does not load). */
+/* Loads a module for import(): through the calling window's graph (a SyntaxError or TypeError is thrown for a module that does not load). */
 int
 page_import_module(
 	void *context,
+	struct bind_window *window,
 	const char *url,
 	int json,
 	vm_value *namespace_object)
 {
 	struct js_syntax_error syntax;
+	struct page_modules *m;
 	struct page *page;
 	int status;
 
 	page = context;
 	*namespace_object = VM_VALUE_UNDEFINED;
-	status = module_graph_ensure(page);
+	status = modules_of(page, window, 1, &m);
+	if (status == ENOENT)
+		return vm_throw_error(window != NULL ? window->realm : page->realm, VM_ERROR_TYPE, "Failed to fetch dynamically imported module");
 	if (status != 0)
 		return status;
-	status = js_module_graph_import(page->module_graph, url, json, &syntax, namespace_object);
+	status = module_graph_ensure(m);
+	if (status != 0)
+		return status;
+	m->busy++;
+	status = js_module_graph_import(m->graph, url, json, &syntax, namespace_object);
+	m->busy--;
 	if (status == 0 || status == VM_THROWN || status == ENOMEM)
 		return status;
 	if (status == EINVAL && syntax.message[0] != '\0')
-		return vm_throw_error(page->realm, VM_ERROR_SYNTAX, syntax.message);
-	return vm_throw_error(page->realm, VM_ERROR_TYPE, "Failed to fetch dynamically imported module");
+		return vm_throw_error(modules_realm(m), VM_ERROR_SYNTAX, syntax.message);
+	return vm_throw_error(modules_realm(m), VM_ERROR_TYPE, "Failed to fetch dynamically imported module");
 }
 
 /*
@@ -552,13 +771,13 @@ module_resolve(
 	size_t length,
 	struct wb_buffer *url)
 {
-	struct page *page;
+	struct page_modules *m;
 	struct net_url parsed;
 	struct wb_buffer href;
 	struct wb_buffer message;
 	int status;
 
-	page = context;
+	m = context;
 	wb_buffer_init(&href);
 	status = wb_units_to_utf8(specifier, length, &href);
 	if (status == 0 && !module_specifier_relative(wb_buffer_string(&href))) {
@@ -573,7 +792,7 @@ module_resolve(
 		wb_buffer_init(&message);
 		status = wb_buffer_printf(&message, "Failed to resolve module specifier \"%s\"", wb_buffer_string(&href));
 		if (status == 0)
-			status = vm_throw_error(page->realm, VM_ERROR_TYPE, wb_buffer_string(&message));
+			status = vm_throw_error(modules_realm(m), VM_ERROR_TYPE, wb_buffer_string(&message));
 		wb_buffer_release(&message);
 	}
 	wb_buffer_release(&href);
@@ -589,20 +808,20 @@ module_fetch(
 {
 	struct page_inline_module *entry;
 	struct net_response response;
-	struct page *page;
+	struct page_modules *m;
 	const unsigned char *bytes;
 	size_t length;
 	size_t index;
 	int status;
 
-	page = context;
-	for (index = 0; index < page->module_scripts.count; index++) {
-		entry = *(struct page_inline_module **)wb_vector_at(&page->module_scripts, index);
+	m = context;
+	for (index = 0; index < m->scripts.count; index++) {
+		entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
 		if (!entry->external && strcmp(entry->url, url) == 0)
 			return wb_units_append(source, entry->source.data, entry->source.length);
 	}
 
-	status = module_fetch_response(page, url, &response);
+	status = module_fetch_response(m, url, &response);
 	if (status != 0)
 		return status;
 	if (response.status < 200 || response.status > 299 ||
@@ -611,8 +830,8 @@ module_fetch(
 		net_response_release(&response);
 		return EINVAL;
 	}
-	for (index = 0; index < page->module_scripts.count; index++) {
-		entry = *(struct page_inline_module **)wb_vector_at(&page->module_scripts, index);
+	for (index = 0; index < m->scripts.count; index++) {
+		entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
 		if (entry->external && entry->integrity != NULL && strcmp(entry->url, url) == 0 &&
 		    !page_integrity_matches(entry->integrity, response.body.data, response.body.length)) {
 			net_response_release(&response);
@@ -638,14 +857,14 @@ module_fetch_json(
 	struct wb_units *source)
 {
 	struct net_response response;
-	struct page *page;
+	struct page_modules *m;
 	const unsigned char *bytes;
 	size_t length;
 	int status;
 
 	/* A successful response of a JSON type, read as a module is. */
-	page = context;
-	status = module_fetch_response(page, url, &response);
+	m = context;
+	status = module_fetch_response(m, url, &response);
 	if (status != 0)
 		return status;
 	if (response.status < 200 || response.status > 299 || !module_json_mime(&response.content_type)) {
@@ -712,11 +931,12 @@ module_json_mime(
  */
 static int
 module_fetch_response(
-	struct page *page,
+	struct page_modules *m,
 	const char *url,
 	struct net_response *response)
 {
 	struct page_inline_module *entry;
+	struct page *page;
 	struct wb_buffer origin;
 	struct wb_buffer header;
 	struct wb_buffer message;
@@ -726,9 +946,10 @@ module_fetch_response(
 	int status;
 
 	/* An object URL's Blob, and the page's own origin. */
+	page = m->page;
 	net_response_init(response);
 	if (strncmp(url, "blob:", 5U) == 0)
-		return module_fetch_blob(page, url, response);
+		return module_fetch_blob(m, url, response);
 	if (page_url_own_origin(page, url)) {
 		net_http_set_kind(NET_FETCH_SCRIPT);
 		status = page_fetch_response(strncmp(url, "data:", 5U) == 0 ? NULL : page_cookies(page), url, url, response);
@@ -738,8 +959,8 @@ module_fetch_response(
 
 	/* Another origin's, with the credentials its root asked for. */
 	credentials = 0;
-	for (index = 0; index < page->module_scripts.count; index++) {
-		entry = *(struct page_inline_module **)wb_vector_at(&page->module_scripts, index);
+	for (index = 0; index < m->scripts.count; index++) {
+		entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
 		if (entry->external && entry->credentials && strcmp(entry->url, url) == 0)
 			credentials = 1;
 	}
@@ -762,7 +983,7 @@ module_fetch_response(
 		wb_buffer_init(&message);
 		if (wb_buffer_printf(&message, "Access to the module script at %s from origin %s was blocked: the response does not allow it (Access-Control-Allow-Origin)",
 		    url, wb_buffer_string(&origin)) == 0)
-			bind_console(page->window, BIND_CONSOLE_ERROR, wb_buffer_string(&message));
+			bind_console(modules_window(m), BIND_CONSOLE_ERROR, wb_buffer_string(&message));
 		wb_buffer_release(&message);
 		status = EACCES;
 	}
@@ -770,20 +991,26 @@ module_fetch_response(
 	return status;
 }
 
-/* Reads the Blob an object URL names as a response: its bytes, its type, the URL. */
+/* Reads the Blob an object URL names as a response: its bytes, its type, the URL (a frame's graph reads the page's own too: a parent made it). */
 static int
 module_fetch_blob(
-	struct page *page,
+	struct page_modules *m,
 	const char *url,
 	struct net_response *response)
 {
+	struct bind_window *window;
 	int status;
 
-	if (page->window == NULL)
+	window = modules_window(m);
+	if (window == NULL)
 		return ENOENT;
-	status = bind_object_url_bytes(page->window, url, &response->body);
+	status = bind_object_url_bytes(window, url, &response->body);
+	if (status == ENOENT && m->window != NULL && m->page->window != NULL) {
+		window = m->page->window;
+		status = bind_object_url_bytes(window, url, &response->body);
+	}
 	if (status == 0)
-		status = bind_object_url_type(page->window, url, &response->content_type);
+		status = bind_object_url_type(window, url, &response->content_type);
 	if (status == 0)
 		status = wb_buffer_append_string(&response->url, url);
 	if (status != 0) {
@@ -870,31 +1097,35 @@ module_javascript_mime(
 /* Reports a module failure without preventing the other scripts or load event. */
 static void
 module_report(
-	struct page *page,
+	struct page_modules *m,
 	const char *url,
 	int status,
 	const struct js_syntax_error *syntax)
 {
 	struct wb_buffer message;
+	struct bind_window *window;
+	struct vm_realm *realm;
 	int written;
 
+	window = modules_window(m);
+	realm = modules_realm(m);
 	if (status == VM_THROWN) {
-		bind_report_exception_at(page->window, page->realm->exception, 1U, 1U);
-		page->realm->exception = VM_VALUE_UNDEFINED;
+		bind_report_exception_at(window, realm->exception, 1U, 1U);
+		realm->exception = VM_VALUE_UNDEFINED;
 		return;
 	}
 	wb_buffer_init(&message);
 	if (status == EINVAL && syntax->message[0] != '\0') {
 		/* A SyntaxError the window reports, with an error event. */
-		(void)vm_throw_error(page->realm, VM_ERROR_SYNTAX, syntax->message);
-		bind_report_exception_at(page->window, page->realm->exception, (unsigned)syntax->line, (unsigned)syntax->column);
-		page->realm->exception = VM_VALUE_UNDEFINED;
+		(void)vm_throw_error(realm, VM_ERROR_SYNTAX, syntax->message);
+		bind_report_exception_at(window, realm->exception, (unsigned)syntax->line, (unsigned)syntax->column);
+		realm->exception = VM_VALUE_UNDEFINED;
 		wb_buffer_release(&message);
 		return;
 	} else
 		written = wb_buffer_printf(&message, "Failed to load module %s: %s",
 		    url, wb_os_error_text(status));
 	if (written == 0)
-		bind_console(page->window, BIND_CONSOLE_ERROR, wb_buffer_string(&message));
+		bind_console(window, BIND_CONSOLE_ERROR, wb_buffer_string(&message));
 	wb_buffer_release(&message);
 }
