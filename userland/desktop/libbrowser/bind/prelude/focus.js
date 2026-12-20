@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: Zlib
 
   // ---- HTMLOrSVGElement: tabIndex, nonce, autofocus, focus() and blur() of HTMLElement, SVGElement and MathMLElement.
-  // The element a script focuses is document.activeElement and gets focus and blur events.
+  // The page keeps the focus of its document (native.focus and native.focused): the keys, Tab, a press and focus() move
+  // the same one.  A window whose page keeps none (a frame's) keeps it here, as focused.
   (function () {
     var NS_HTML = 'http://www.w3.org/1999/xhtml', NS_SVG = 'http://www.w3.org/2000/svg', NS_XLINK = 'http://www.w3.org/1999/xlink';
     var focused = null;
@@ -146,8 +147,16 @@
         if (nonceObserver) nonceObserver.observe(this, { attributes: true, attributeFilter: ['nonce'] });
       });
       member(P, 'focus', function focus() {
-        var old = focused;
+        var old = focused, options = arguments[0], how = 1, visible;
         check(this);
+        // FocusOptions: focusVisible decides the ring (preventScroll is not read: focus() does not scroll).
+        if (options !== undefined && options !== null) {
+          if (typeof options !== 'object' && typeof options !== 'function')
+            throw new TypeError("Failed to execute 'focus' on '" + C.name + "': The provided value is not of type 'FocusOptions'.");
+          visible = options.focusVisible;
+          if (visible !== undefined) how = visible ? 2 : 3;
+        }
+        if (native.focus(this, how)) return;
         if (!this.isConnected || !canFocus(this) || old === this) return;
         focused = this;
         if (old) fire(old, 'blur', this);
@@ -156,6 +165,7 @@
       member(P, 'blur', function blur() {
         var old = focused;
         check(this);
+        if (native.focus(this, 0)) return;
         if (old !== this) return;
         focused = null;
         fire(old, 'blur', null);
@@ -192,7 +202,11 @@
     install(g.SVGElement);
     install(g.MathMLElement);
     if (!('activeElement' in document)) {
-      Object.defineProperty(document, 'activeElement', { get: function () { return focused && focused.isConnected ? focused : document.body; }, configurable: true });
+      Object.defineProperty(document, 'activeElement', { get: function () {
+        var el = native.focused();
+        if (el === undefined) el = focused && focused.isConnected ? focused : null;
+        return el || document.body;
+      }, configurable: true });
     }
     def(document, 'hasFocus', function hasFocus() { return true; });
   })();

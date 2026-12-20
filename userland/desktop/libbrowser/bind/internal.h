@@ -982,6 +982,7 @@ void bind_unit_end(void *unit);
 int bind_event_prepare(struct bind_window *window, struct dom_node *target, int interface, const char *type, unsigned flags, vm_value *event_value, vm_value *target_value, struct bind_event **event);
 int bind_event_construct(struct vm_realm *realm, int interface, const vm_value *args, unsigned count, vm_value *result, struct bind_event **event);
 int bind_event_init_mouse(struct vm_realm *realm, vm_value init, struct bind_event *event);
+int bind_event_init_related(struct vm_realm *realm, vm_value init, struct bind_event *event);
 int bind_event_is_mouse(int interface);
 
 /* The modifiers' getters of MouseEvent and KeyboardEvent, and the modifiers of an event's init (input.c). */

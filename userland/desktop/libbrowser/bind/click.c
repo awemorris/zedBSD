@@ -197,6 +197,14 @@ bind_click_follow(
 	return 0;
 }
 
+/* Tells whether a form control is disabled, by its own disabled attribute or a disabled fieldset's (outside its first legend). */
+int
+bind_element_disabled(
+	struct dom_element *element)
+{
+	return click_disabled(element);
+}
+
 /* Tells whether an element is a hyperlink: an HTML a or area, or an SVG a. */
 static int
 click_link(

@@ -339,6 +339,7 @@ page_rendering(
 	void *context)
 {
 	struct page *page;
+	int moved;
 
 	page = context;
 	page->rendering = 1;
@@ -346,6 +347,17 @@ page_rendering(
 		dom_note_change(&page->document->node, DOM_CHANGE_DOCUMENT, NULL, NULL);
 	geometry_layout(page);
 	page->rendering = 0;
+
+	/* The focus leaves an element that can no longer have it (the update's focus fixup; a failure leaves it for the next). */
+	(void)page_focus_fixup(page, &moved);
+}
+
+/* Lays the page out when it changed, as a script's geometry query does; returns whether it is laid out. */
+int
+page_layout_current(
+	struct page *page)
+{
+	return geometry_layout(page);
 }
 
 /*

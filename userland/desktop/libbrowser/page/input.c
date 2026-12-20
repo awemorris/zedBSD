@@ -43,6 +43,11 @@
 #define INPUT_TABINDEX_NONE	0
 #define INPUT_TABINDEX_SET	1
 
+/* What an element's contenteditable says of it: nothing of its own, editable, or not editable. */
+#define INPUT_EDIT_INHERIT	0
+#define INPUT_EDIT_ON		1
+#define INPUT_EDIT_OFF		2
+
 /*
  * One element of the sequential focus order: the element and its place in
  * the order (its tabindex when that is 1 or more, else 0), with its place
@@ -58,6 +63,11 @@ static struct dom_node *input_key_target(struct page *page);
 static struct dom_element *input_focused(struct page *page);
 static int input_set_focus(struct page *page, struct dom_element *element, int visible);
 static int input_focusable(struct page *page, const struct dom_element *element, long *order);
+static int input_svg_link(struct page *page, const struct dom_element *element, struct dom_attribute **attribute);
+static int input_details_summary(const struct dom_element *element);
+static int input_edit_state(const struct dom_element *element);
+static int input_editing_host(const struct dom_element *element);
+static const struct dom_node *input_box_node(const struct dom_element *element);
 static int input_tabindex(struct page *page, const struct dom_element *element, long *value);
 static int input_has_attribute(struct page *page, const struct dom_element *element, const char *name, struct dom_attribute **attribute);
 static int input_equal_folded(const struct vm_string *string, const char *ascii);
@@ -276,10 +286,12 @@ page_focus_move(
 		if (node->type != DOM_ELEMENT)
 			continue;
 
-		/* An element that can be focused with a tabindex that is not negative, and is drawn. */
+		/* An element that can be focused with a tabindex that is not negative, and is drawn (an iframe's document is not entered). */
 		element = (struct dom_element *)node;
 		focusable = input_focusable(page, element, &order);
 		if (!focusable || order < 0)
+			continue;
+		if (dom_element_is(node, DOM_NS_HTML, DOM_TAG_IFRAME))
 			continue;
 		rendered = input_rendered(page, node);
 		if (!rendered)
@@ -441,24 +453,154 @@ page_window_focus(
 
 	/* Losing the focus: blur, then focusout. */
 	if (!focused) {
-		error = bind_fire_focus_event(page->window, &element->node, "blur", 0);
+		error = bind_fire_focus_event(page->window, &element->node, "blur", 0, NULL);
 		if (error != 0)
 			return error;
-		error = bind_fire_focus_event(page->window, &element->node, "focusout", 1);
+		error = bind_fire_focus_event(page->window, &element->node, "focusout", 1, NULL);
 		if (error != 0)
 			return error;
 		return 0;
 	}
 
 	/* Having it again: focus, then focusin. */
-	error = bind_fire_focus_event(page->window, &element->node, "focus", 0);
+	error = bind_fire_focus_event(page->window, &element->node, "focus", 0, NULL);
 	if (error != 0)
 		return error;
-	error = bind_fire_focus_event(page->window, &element->node, "focusin", 1);
+	error = bind_fire_focus_event(page->window, &element->node, "focusin", 1, NULL);
 	if (error != 0)
 		return error;
 
 	/* Succeeded: the element heard of it. */
+	return 0;
+}
+
+/*
+ * The focus fixup of the rendering update: the focused element that can no
+ * longer be focused (disabled, its href or contenteditable taken away, no
+ * longer drawn) loses the focus to nothing, with blur and focusout (one
+ * taken out of the document lost it already, without events,
+ * input_focused).  Whether it is drawn is asked only of a layout that is
+ * up to date.  *moved says whether the focus moved.
+ */
+int
+page_focus_fixup(
+	struct page *page,
+	int *moved)
+{
+	struct dom_element *element;
+	long order;
+	int focusable;
+	int error;
+
+	/* Nothing focused stays so. */
+	*moved = 0;
+	element = input_focused(page);
+	if (element == NULL)
+		return 0;
+
+	/* An element that can still be focused keeps the focus. */
+	focusable = input_focusable(page, element, &order);
+
+	/* And is drawn, asked of a layout that is up to date. */
+	if (focusable && page->laid_out && !page_needs_layout(page))
+		focusable = input_rendered(page, &element->node);
+	if (focusable)
+		return 0;
+
+	/* Otherwise nothing has it. */
+	*moved = 1;
+	error = input_set_focus(page, NULL, 0);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the focus left the element. */
+	return 0;
+}
+
+/* The element of the page's document that has the focus, or NULL (bind_host.focused). */
+struct dom_element *
+page_focused_host(
+	void *context)
+{
+	struct page *page;
+
+	page = context;
+	return input_focused(page);
+}
+
+/*
+ * Does what an element's focus() or blur() asks (bind_host.focus): blur()
+ * takes the focus from the element when it has it; focus() moves it to an
+ * element of the document that can be focused and is drawn (the page is
+ * laid out to tell, as Chromium does; a page that cannot be laid out yet is
+ * taken as drawing it), without moving a text control's caret.  The ring
+ * shows as asked, or for a text control, or when it showed where the focus
+ * was.
+ */
+int
+page_focus_host(
+	void *context,
+	struct dom_element *element,
+	int how)
+{
+	struct page *page;
+	long order;
+	int connected;
+	int focusable;
+	int laid_out;
+	int rendered;
+	int visible;
+	int editing;
+	int error;
+
+	/* blur(): only the focused element loses the focus. */
+	page = context;
+	if (how == BIND_FOCUS_BLUR) {
+		if (input_focused(page) != element)
+			return 0;
+		return input_set_focus(page, NULL, 0);
+	}
+
+	/* focus(): an element in the document. */
+	if (element->node.document != page->document)
+		return 0;
+	connected = dom_is_inclusive_ancestor(&page->document->node, &element->node);
+	if (!connected)
+		return 0;
+
+	/* That can be focused, and is drawn. */
+	focusable = input_focusable(page, element, &order);
+	if (!focusable)
+		return 0;
+	laid_out = page_layout_current(page);
+	if (laid_out) {
+		rendered = input_rendered(page, &element->node);
+		if (!rendered)
+			return 0;
+	}
+
+	/* The focused element keeps it, without events. */
+	if (input_focused(page) == element)
+		return 0;
+
+	/* The ring: as asked, else where it showed before. */
+	visible = page->focused != NULL && page->focus_visible;
+	if (how == BIND_FOCUS_SHOWN)
+		visible = 1;
+	else if (how == BIND_FOCUS_HIDDEN)
+		visible = 0;
+	error = input_set_focus(page, element, visible);
+	if (error != 0)
+		return error;
+
+	/* A text control shows its ring whichever way it got the focus (page_focus_at). */
+	editing = page_is_editing(page);
+	if (editing && how == BIND_FOCUS_SCRIPT && !page->focus_visible) {
+		page->focus_visible = 1;
+		page->focus_generation++;
+	}
+
+	/* Succeeded: the focus is where the script asked. */
 	return 0;
 }
 
@@ -628,8 +770,8 @@ page_focus_rect(
 	if (!page->laid_out)
 		return 0;
 
-	/* The element's boxes. */
-	found = layout_node_bounds(&page->layout, &element->node, rect);
+	/* The element's boxes (an SVG element's are its outermost svg's). */
+	found = layout_node_bounds(&page->layout, input_box_node(element), rect);
 
 	/* Reports whether it has any. */
 	return found;
@@ -737,7 +879,7 @@ page_paint_focus(
 	element = input_focused(page);
 	box = NULL;
 	if (element != NULL)
-		box = layout_box_of(&page->layout, &element->node);
+		box = layout_box_of(&page->layout, input_box_node(element));
 	if (box != NULL)
 		pin = layout_pin_of(&page->layout, box);
 	paint_pin_items(&page->paint, first, pin);
@@ -941,6 +1083,7 @@ input_set_focus(
 	int visible)
 {
 	struct dom_element *old;
+	int blocked;
 	int error;
 
 	/* The same element keeps the focus; only whether its ring shows may change. */
@@ -966,37 +1109,53 @@ input_set_focus(
 		return error;
 
 	/*
-	 * The new focus is recorded before the events run, so a listener that
-	 * asks sees it; the generation paints the ring where it now is, and
-	 * the session's change starts the program's input method again for the
-	 * new element (ws177-p019).
+	 * Nothing has the focus while the old element hears that it lost it (a
+	 * listener that asks finds the body, as in Chromium); the generation
+	 * paints the ring where it now is, and the session's change starts the
+	 * program's input method again for the new element.
 	 */
-	page->focused = element;
-	page->focus_visible = visible;
+	page->focused = NULL;
+	page->focus_visible = 0;
 	page->focus_generation++;
 	page->document->compose_session++;
 
-	/* The old element: blur, then focusout. */
-	if (old != NULL) {
-		error = bind_fire_focus_event(page->window, &old->node, "blur", 0);
+	/* The old element: blur, then focusout, while the view has its program's focus (page_window_focus told it otherwise). */
+	if (old != NULL && page->window_focused) {
+		error = bind_fire_focus_event(page->window, &old->node, "blur", 0, element != NULL ? &element->node : NULL);
 		if (error != 0)
 			return error;
-		error = bind_fire_focus_event(page->window, &old->node, "focusout", 1);
+
+		/* A listener of blur that moved the focus itself, or took the new element out of the document, ends this move (focusout then tells of no new element). */
+		blocked = page->focused != NULL;
+		if (element != NULL && !dom_is_inclusive_ancestor(&page->document->node, &element->node))
+			blocked = 1;
+		error = bind_fire_focus_event(page->window, &old->node, "focusout", 1, !blocked && element != NULL ? &element->node : NULL);
 		if (error != 0)
 			return error;
+		if (blocked || page->focused != NULL)
+			return 0;
+		if (element != NULL && !dom_is_inclusive_ancestor(&page->document->node, &element->node))
+			return 0;
 	}
 
 	/* No new element hears nothing more. */
 	if (element == NULL)
 		return 0;
 
+	/* The new element has the focus while it hears of it. */
+	page->focused = element;
+	page->focus_visible = visible;
+	page->focus_generation++;
+
 	/* The new one: focus, then focusin. */
-	error = bind_fire_focus_event(page->window, &element->node, "focus", 0);
-	if (error != 0)
-		return error;
-	error = bind_fire_focus_event(page->window, &element->node, "focusin", 1);
-	if (error != 0)
-		return error;
+	if (page->window_focused) {
+		error = bind_fire_focus_event(page->window, &element->node, "focus", 0, old != NULL ? &old->node : NULL);
+		if (error != 0)
+			return error;
+		error = bind_fire_focus_event(page->window, &element->node, "focusin", 1, old != NULL ? &old->node : NULL);
+		if (error != 0)
+			return error;
+	}
 
 	/* Succeeded: the focus moved. */
 	return 0;
@@ -1006,8 +1165,11 @@ input_set_focus(
  * Tells whether an element can be focused, and its place in the sequential
  * focus order (*order: its tabindex, or 0 without one; negative keeps it
  * out of the order).  A tabindex makes any element focusable; without one,
- * a link with an href, a button, a select and a textarea can be, and an
- * input that is not hidden, unless disabled.
+ * an HTML link or area with an href, an iframe, a details element's
+ * summary, a button, a select, a textarea and an input that is not hidden
+ * (unless disabled, by itself or a fieldset), an editing host, and an SVG
+ * link with an href or an xlink:href can be.  Whether it is drawn is asked
+ * apart (input_rendered).
  */
 static int
 input_focusable(
@@ -1029,7 +1191,13 @@ input_focusable(
 		return 1;
 	}
 
-	/* Only HTML elements are focusable by their kind. */
+	/* An SVG link with its target. */
+	if (element->ns == DOM_NS_SVG) {
+		present = input_svg_link(page, element, &attribute);
+		return present;
+	}
+
+	/* Otherwise only HTML elements are focusable by their kind. */
 	if (element->ns != DOM_NS_HTML)
 		return 0;
 
@@ -1039,13 +1207,21 @@ input_focusable(
 		return present;
 	}
 
-	/* The form controls, unless disabled. */
+	/* An iframe (page_focus_move does not stop at it), and the summary that opens its details. */
+	if (element->tag == DOM_TAG_IFRAME)
+		return 1;
+	if (element->tag == DOM_TAG_SUMMARY)
+		return input_details_summary(element);
+
+	/* An element that is not a form control can be focused as an editing host. */
 	if (element->tag != DOM_TAG_BUTTON &&
 	    element->tag != DOM_TAG_INPUT &&
 	    element->tag != DOM_TAG_SELECT &&
 	    element->tag != DOM_TAG_TEXTAREA)
-		return 0;
-	present = input_has_attribute(page, element, "disabled", &attribute);
+		return input_editing_host(element);
+
+	/* The form controls, unless disabled (a disabled fieldset disables them too). */
+	present = bind_element_disabled((struct dom_element *)element);
 	if (present)
 		return 0;
 
@@ -1063,10 +1239,132 @@ input_focusable(
 	return 1;
 }
 
+/* Tells whether an element is an SVG a with a target (href, or else xlink:href), and finds the attribute. */
+static int
+input_svg_link(
+	struct page *page,
+	const struct dom_element *element,
+	struct dom_attribute **attribute)
+{
+	struct vm_string *atom;
+	int present;
+
+	/* Only SVG's a element. */
+	*attribute = NULL;
+	if (element->ns != DOM_NS_SVG || !vm_string_equal_ascii(element->local_name, "a"))
+		return 0;
+
+	/* SVG 2's href first. */
+	present = input_has_attribute(page, element, "href", attribute);
+	if (present)
+		return 1;
+
+	/* Then the XLink one; without memory, none is found. */
+	atom = vm_atom_from_ascii(page->heap, "href");
+	if (atom == NULL)
+		return 0;
+	*attribute = dom_element_find_attribute(element, DOM_NS_XLINK, atom);
+	if (*attribute == NULL)
+		return 0;
+
+	/* The link has its target. */
+	return 1;
+}
+
+/* Tells whether an element is the summary of its details: the first HTML summary child of an HTML details. */
+static int
+input_details_summary(
+	const struct dom_element *element)
+{
+	const struct dom_node *parent;
+	const struct dom_node *child;
+	int is_details;
+	int is_summary;
+
+	/* An HTML details parent. */
+	parent = element->node.parent;
+	is_details = parent != NULL && dom_element_is(parent, DOM_NS_HTML, DOM_TAG_DETAILS);
+	if (!is_details)
+		return 0;
+
+	/* Its first summary child. */
+	for (child = parent->first_child; child != NULL; child = child->next) {
+		is_summary = dom_element_is(child, DOM_NS_HTML, DOM_TAG_SUMMARY);
+		if (is_summary)
+			return child == &element->node;
+	}
+
+	/* None (not reached: the element is one). */
+	return 0;
+}
+
+/*
+ * Reads an HTML element's contenteditable attribute: INPUT_EDIT_ON (empty,
+ * "true" or "plaintext-only", in any ASCII case), INPUT_EDIT_OFF ("false"),
+ * or INPUT_EDIT_INHERIT (none, or another value).
+ */
+static int
+input_edit_state(
+	const struct dom_element *element)
+{
+	struct vm_string *value;
+
+	/* No attribute inherits. */
+	value = dom_attribute_ascii(element, "contenteditable");
+	if (value == NULL)
+		return INPUT_EDIT_INHERIT;
+
+	/* The keywords. */
+	if (value->length == 0 || input_equal_folded(value, "true") || input_equal_folded(value, "plaintext-only"))
+		return INPUT_EDIT_ON;
+	if (input_equal_folded(value, "false"))
+		return INPUT_EDIT_OFF;
+
+	/* Any other value inherits. */
+	return INPUT_EDIT_INHERIT;
+}
+
+/*
+ * Tells whether an element is an editing host focus can go to: an HTML
+ * element its own contenteditable makes editable, whose HTML parent is not
+ * editable (the nearest of the parent and its HTML ancestors with a state
+ * decides; a host inside an editable region is part of it).
+ */
+static int
+input_editing_host(
+	const struct dom_element *element)
+{
+	const struct dom_node *node;
+	int state;
+
+	/* Its own attribute makes it editable. */
+	if (element->ns != DOM_NS_HTML)
+		return 0;
+	state = input_edit_state(element);
+	if (state != INPUT_EDIT_ON)
+		return 0;
+
+	/* The parent's state, through the HTML ancestors. */
+	for (node = element->node.parent;
+	     node != NULL && node->type == DOM_ELEMENT && ((const struct dom_element *)node)->ns == DOM_NS_HTML;
+	     node = node->parent) {
+		state = input_edit_state((const struct dom_element *)node);
+		if (state == INPUT_EDIT_ON)
+			return 0;
+		if (state == INPUT_EDIT_OFF)
+			return 1;
+	}
+
+	/* No editable parent: the element is a host. */
+	return 1;
+}
+
 /*
  * Reads an element's tabindex as the HTML standard parses an integer:
- * spaces, an optional sign and digits.  Returns INPUT_TABINDEX_SET with the
- * value, or INPUT_TABINDEX_NONE for no tabindex or one that is not a number.
+ * spaces, an optional sign and digits, whatever follows them.  Returns
+ * INPUT_TABINDEX_SET with the value, or INPUT_TABINDEX_NONE for no
+ * tabindex, one that is not a number, or one out of a long's range (as
+ * WebIDL's long: -2147483648 to 2147483647).
  */
 static int
 input_tabindex(
@@ -1076,73 +1374,52 @@ input_tabindex(
 {
 	struct dom_attribute *attribute;
 	const struct vm_string *text;
-	const unsigned char *latin1;
-	unsigned char character;
+	uint16_t character;
 	size_t index;
 	long number;
 	int negative;
 	int digits;
 	int present;
-	int space;
 
 	/* The attribute. */
 	*value = 0;
 	present = input_has_attribute(page, element, "tabindex", &attribute);
 	if (!present)
 		return INPUT_TABINDEX_NONE;
-
-	/* A number is ASCII; a value of wider characters is not one. */
 	text = attribute->value;
-	if ((text->flags & VM_STRING_WIDE) != 0U)
-		return INPUT_TABINDEX_NONE;
-	latin1 = vm_string_latin1(text);
 
 	/* The leading spaces (the standard's ASCII whitespace). */
 	for (index = 0; index < text->length; index++) {
-		character = latin1[index];
-		space = 0;
-
-		/* Which characters are spaces. */
-		switch (character) {
-		case ' ':
-		case '\t':
-		case '\n':
-		case '\f':
-		case '\r':
-			space = 1;
-			break;
-		default:
-			break;
-		}
-
-		/* The first that is not ends them. */
-		if (!space)
+		character = vm_string_at(text, index);
+		if (character != ' ' && character != '\t' && character != '\n' && character != '\f' && character != '\r')
 			break;
 	}
 
 	/* The sign. */
 	negative = 0;
-	if (index < text->length && latin1[index] == '-') {
+	if (index < text->length && vm_string_at(text, index) == '-') {
 		negative = 1;
 		index++;
-	} else if (index < text->length && latin1[index] == '+') {
+	} else if (index < text->length && vm_string_at(text, index) == '+') {
 		index++;
 	}
 
-	/* The digits, as far as they go (a huge value stops growing). */
+	/* The digits, as far as they go (past the range the value stops growing, and is refused below). */
 	number = 0;
 	digits = 0;
 	for (; index < text->length; index++) {
-		character = latin1[index];
+		character = vm_string_at(text, index);
 		if (character < '0' || character > '9')
 			break;
-		if (number < 100000000L)
+		if (number <= 2147483648L)
 			number = number * 10 + (long)(character - '0');
 		digits++;
 	}
 
-	/* No digit is no number. */
+	/* No digit is no number, and one out of the range is none either. */
 	if (digits == 0)
+		return INPUT_TABINDEX_NONE;
+	if (number > 2147483648L || (!negative && number > 2147483647L))
 		return INPUT_TABINDEX_NONE;
 
 	/* Succeeded: the number, with its sign. */
@@ -1265,24 +1542,67 @@ input_has_token(
 	return 0;
 }
 
-/* Tells whether a node has a box on the laid out page. */
+/*
+ * Tells whether an element is drawn on the laid out page: it has a box
+ * that visibility does not hide (an SVG element is drawn with the picture
+ * of its outermost svg, input_box_node).
+ */
 static int
 input_rendered(
 	struct page *page,
 	const struct dom_node *node)
 {
-	struct layout_rect rect;
-	int found;
+	const struct layout_box *box;
+	const struct dom_node *drawn;
 
 	/* A page not laid out draws nothing. */
 	if (!page->laid_out)
 		return 0;
 
-	/* The node's boxes. */
-	found = layout_node_bounds(&page->layout, node, &rect);
+	/* The node whose boxes stand for the element's. */
+	drawn = node;
+	if (node->type == DOM_ELEMENT)
+		drawn = input_box_node((const struct dom_element *)node);
 
-	/* Reports whether it has any. */
-	return found;
+	/* Its first box (the search ends there). */
+	box = layout_box_of(&page->layout, drawn);
+	if (box == NULL)
+		return 0;
+
+	/* visibility: hidden (or collapse) draws a box that cannot be focused. */
+	if (box->style->visibility != 0)
+		return 0;
+
+	/* The element is drawn. */
+	return 1;
+}
+
+/*
+ * Finds the node whose boxes stand for an element's: the element itself,
+ * or for an element inside an inline svg, which is drawn as one picture,
+ * the outermost svg.
+ */
+static const struct dom_node *
+input_box_node(
+	const struct dom_element *element)
+{
+	const struct dom_node *node;
+	int depth;
+
+	/* An element outside SVG has boxes of its own. */
+	node = &element->node;
+	if (element->ns != DOM_NS_SVG)
+		return node;
+
+	/* The SVG ancestors up to the outermost. */
+	for (depth = 0;
+	     depth < INPUT_DEPTH && node->parent != NULL && node->parent->type == DOM_ELEMENT &&
+	     ((const struct dom_element *)node->parent)->ns == DOM_NS_SVG;
+	     depth++)
+		node = node->parent;
+
+	/* The outermost SVG element. */
+	return node;
 }
 
 /* Finds the node after another in the document's order, within a root (NULL at the end). */
@@ -1306,7 +1626,7 @@ input_next(
 	return NULL;
 }
 
-/* Finds the <a href> a node is in (the node itself or an ancestor) and writes its href. */
+/* Finds the link a node is in (the node itself or an ancestor: an HTML <a href>, or an SVG <a>) and writes its target. */
 static int
 input_link_of(
 	struct page *page,
@@ -1327,6 +1647,13 @@ input_link_of(
 		is_link = dom_element_is(node, DOM_NS_HTML, DOM_TAG_A);
 		if (is_link) {
 			present = input_has_attribute(page, (const struct dom_element *)node, "href", &attribute);
+			if (present)
+				break;
+		}
+
+		/* So is an SVG <a> with its target. */
+		if (node->type == DOM_ELEMENT) {
+			present = input_svg_link(page, (const struct dom_element *)node, &attribute);
 			if (present)
 				break;
 		}

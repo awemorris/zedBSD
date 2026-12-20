@@ -466,6 +466,8 @@ page_start_scripts(
 	host.request_cancel = script_request_cancel;
 	host.fetch_sync = script_fetch_sync;
 	host.request_sync = script_request_sync;
+	host.focused = page_focused_host;
+	host.focus = page_focus_host;
 	host.element_at = page_element_at;
 	host.child_element_at = page_child_element_at;
 	host.pointer_capture = page_pointer_capture;

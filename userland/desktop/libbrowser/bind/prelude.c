@@ -56,6 +56,8 @@ static int prelude_scroll_fragment(struct vm_realm *realm, vm_value this_value, 
 static int prelude_fire(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_follower(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_node_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_focus(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_focused(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_popover(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_frame_proxy_maker(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_global(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1347,6 +1349,91 @@ prelude_set_popover(
 	return 0;
 }
 
+
+/*
+ * focus(element, how): asks the page that keeps the window's focus to focus
+ * an element (how: 1 as the page decides the ring, 2 shown, 3 not shown) or
+ * to take the focus from it (0).  Returns true when the page keeps the
+ * focus (whether it moved or not), false when the window's scripts keep it.
+ */
+static int
+prelude_focus(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *node;
+	double how;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* A window whose page keeps no focus leaves it to its scripts. */
+	window = bind_window_of(realm);
+	*result = VM_VALUE_FALSE;
+	if (window->host.focus == NULL)
+		return 0;
+	*result = VM_VALUE_TRUE;
+
+	/* Only an element of this window's document is asked of the page. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT || node->document != window->document)
+		return 0;
+	status = vm_to_number(realm, js_argument(args, count, 1), &how);
+	if (status != 0)
+		return status;
+
+	/* The page moves the focus and runs the events. */
+	status = window->host.focus(window->host.context, (struct dom_element *)node, (int)how);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the page has done what was asked. */
+	return 0;
+}
+
+/*
+ * focused(): the element that has the window's focus, null when none does,
+ * or undefined when the window's scripts keep the focus themselves.
+ */
+static int
+prelude_focused(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_element *element;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* A window whose page keeps no focus. */
+	window = bind_window_of(realm);
+	*result = VM_VALUE_UNDEFINED;
+	if (window->host.focused == NULL)
+		return 0;
+
+	/* The page's focused element, or nothing. */
+	*result = VM_VALUE_NULL;
+	element = window->host.focused(window->host.context);
+	if (element == NULL)
+		return 0;
+	status = bind_wrap(window, &element->node, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the element. */
+	return 0;
+}
+
 /* nodeRect(node): where a node's boxes are in the viewport as [x, y, width, height], or null without a box. */
 static int
 prelude_node_rect(
@@ -2231,6 +2318,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "nodeRect", 1, prelude_node_rect, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "nodeRect", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "focus", 2, prelude_focus, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "focus", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "focused", 0, prelude_focused, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "focused", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setPopover", 2, prelude_set_popover, NULL, &function);
 	if (status == 0)

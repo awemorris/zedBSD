@@ -422,6 +422,7 @@ static void view_prefetch_clear(struct browser_view *view);
 static void view_prefetch_free(struct wb_vector *scripts);
 static void view_commit_document(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length, struct wb_vector *scripts);
 static int view_update(struct browser_view *view);
+static int view_update_page(struct browser_view *view);
 static void view_settle_network(struct browser_view *view);
 static void view_clamp_scroll(struct browser_view *view);
 static layout_unit view_scroll_limit(layout_unit document_height, unsigned height);
@@ -5473,10 +5474,44 @@ view_stop_load(
 /*
  * Lays the page out at the view's size and paints it when it changed or
  * the view was resized since it was last laid out (opening the fonts the
- * first time), and keeps the scroll inside the new document.
+ * first time), and keeps the scroll inside the new document.  The focus
+ * then leaves an element that can no longer have it (the rendering
+ * update's focus fixup); what the listeners of its blur and focusout
+ * changed is laid out again.
  */
 static int
 view_update(
+	struct browser_view *view)
+{
+	int moved;
+	int error;
+
+	/* The page as it is. */
+	error = view_update_page(view);
+	if (error != 0)
+		return error;
+	if (view->page == NULL)
+		return 0;
+
+	/* The focus, which the layout may have hidden. */
+	error = page_focus_fixup(view->page, &moved);
+	if (error != 0)
+		return error;
+	if (!moved)
+		return 0;
+
+	/* The page as the focus's listeners left it (a change they make to the focus waits for the next update). */
+	error = view_update_page(view);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the page is ready to draw. */
+	return 0;
+}
+
+/* Lays the page out at the view's size and paints it when it changed (view_update). */
+static int
+view_update_page(
 	struct browser_view *view)
 {
 	int changed;

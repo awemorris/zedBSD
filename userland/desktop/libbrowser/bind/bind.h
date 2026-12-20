@@ -445,6 +445,12 @@ struct bind_authenticator_calls {
 	void (*cancel)(void *context, struct bind_window *window, uint64_t id);
 };
 
+/* What bind_host.focus is asked: an element's blur(), or its focus() with the ring as the page decides, shown, or not. */
+#define BIND_FOCUS_BLUR		0
+#define BIND_FOCUS_SCRIPT	1
+#define BIND_FOCUS_SHOWN	2
+#define BIND_FOCUS_HIDDEN	3
+
 struct bind_host {
 	void *context;
 	void (*console)(void *context, int level, const char *text, size_t length);
@@ -543,6 +549,15 @@ struct bind_host {
 	/* Appends the shown transition's names, "name flags" per line (1: old snapshot, 2: new snapshot). */
 	int (*view_transition_names)(void *context, struct wb_units *units);
 	void (*view_transition_style)(void *context, int pseudo, const struct vm_string *name, const char *text);
+	/*
+	 * The focus of the window's document, which the page keeps (both may be NULL: the window's scripts keep it
+	 * themselves).  focused gives the element that has it, or NULL (the body stands for it); focus does what an
+	 * element's focus() asks (how: BIND_FOCUS_SCRIPT, _SHOWN or _HIDDEN, whether the ring shows) or its blur()
+	 * (BIND_FOCUS_BLUR: the focus leaves the element if it has it).  Nothing happens for an element that cannot be
+	 * focused; the events run before focus returns.
+	 */
+	struct dom_element *(*focused)(void *context);
+	int (*focus)(void *context, struct dom_element *element, int how);
 	/* The frame element of a child window, known from its creation (its scripts may read it at once). */
 	struct dom_element *frame;
 	/*
@@ -709,11 +724,12 @@ int bind_fire_page_transition(struct bind_window *window, const char *type, int 
 int bind_fire_mouse_event(struct bind_window *window, struct dom_node *target, const char *type, const struct bind_mouse *mouse, int *canceled);
 int bind_fire_mouse_event_ex(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, struct dom_node *related, int *canceled);
 int bind_click_follow(struct bind_window *window, struct dom_element *element, int user);
+int bind_element_disabled(struct dom_element *element);
 
 /* The events of the keyboard, the wheel and the focus (input.c). */
 int bind_fire_key_event(struct bind_window *window, struct dom_node *target, const char *type, const struct bind_key *key, int *canceled);
 int bind_fire_wheel_event(struct bind_window *window, struct dom_node *target, const struct bind_mouse *mouse, int *canceled);
-int bind_fire_focus_event(struct bind_window *window, struct dom_node *target, const char *type, int bubbles);
+int bind_fire_focus_event(struct bind_window *window, struct dom_node *target, const char *type, int bubbles, struct dom_node *related);
 
 /* The pointer events (pointer.c); related is the other target of an enter, leave, over or out, or NULL. */
 int bind_fire_pointer_event(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, const struct bind_pointer *pointer, struct dom_node *related, int *canceled);

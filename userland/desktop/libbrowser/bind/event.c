@@ -883,6 +883,39 @@ cleanup:
 	return 0;
 }
 
+/* Takes an init's relatedTarget (a MouseEvent's or a FocusEvent's): an event target, or nothing (null). */
+int
+bind_event_init_related(
+	struct vm_realm *realm,
+	vm_value init,
+	struct bind_event *event)
+{
+	struct bind_listeners *listeners;
+	vm_value value;
+	int present;
+	int status;
+
+	/* The member, when the init has one that is not null. */
+	status = bind_get_option(realm, init, "relatedTarget", &present, &value);
+	if (status != 0)
+		return status;
+	if (!present || value == VM_VALUE_NULL || value == VM_VALUE_UNDEFINED)
+		return 0;
+
+	/* Only an event target is taken. */
+	status = bind_listeners_of(bind_window_of(realm), value, 0, &listeners);
+	if (status == EINVAL) {
+		status = vm_throw_type_error(realm, "Failed to construct the event: relatedTarget is not of type EventTarget.");
+		return status;
+	}
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the event has its other target. */
+	event->related = value;
+	return 0;
+}
+
 /*
  * Takes a MouseEvent's init (clientX, clientY, button and the modifiers)
  * into an event made by a constructor; the page coordinates copy the
@@ -894,7 +927,6 @@ bind_event_init_mouse(
 	vm_value init,
 	struct bind_event *event)
 {
-	struct bind_listeners *listeners;
 	vm_value value;
 	double number;
 	int present;
@@ -936,19 +968,9 @@ bind_event_init_mouse(
 	}
 
 	/* The other target of a crossing: an event target or nothing. */
-	status = bind_get_option(realm, init, "relatedTarget", &present, &value);
+	status = bind_event_init_related(realm, init, event);
 	if (status != 0)
 		return status;
-	if (present && value != VM_VALUE_NULL && value != VM_VALUE_UNDEFINED) {
-		status = bind_listeners_of(bind_window_of(realm), value, 0, &listeners);
-		if (status == EINVAL) {
-			status = vm_throw_type_error(realm, "Failed to construct the event: relatedTarget is not of type EventTarget.");
-			return status;
-		}
-		if (status != 0)
-			return status;
-		event->related = value;
-	}
 
 	/* The modifiers. */
 	status = bind_event_init_modifiers(realm, init, event);

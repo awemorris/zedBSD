@@ -543,6 +543,9 @@ int page_focus_at(struct page *page, int x, int y);
 int page_focus_move(struct page *page, int backward);
 int page_focus_field(struct page *page, const char *token);
 int page_window_focus(struct page *page, int focused);
+int page_focus_fixup(struct page *page, int *moved);
+struct dom_element *page_focused_host(void *context);
+int page_focus_host(void *context, struct dom_element *element, int how);
 int page_page_transition(struct page *page, const char *type, int persisted);
 int page_unload(struct page *page);
 int page_close(struct page *page);
@@ -649,6 +652,7 @@ int page_cascaded_style(void *context, struct dom_element *element, struct css_s
 void page_box_index_release(struct page *page);
 void page_scroll_to(void *context, double x, double y);
 void page_rendering(void *context);
+int page_layout_current(struct page *page);
 struct dom_node *page_element_at(void *context, double x, double y);
 struct dom_node *page_child_element_at(void *context, struct bind_window *window, double x, double y);
 
