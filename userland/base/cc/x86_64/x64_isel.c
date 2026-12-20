@@ -244,6 +244,7 @@ static void x64_lower_atomic_store(struct x64_isel *isel, const struct ir_inst *
 static void x64_lower_atomic_rmw(struct x64_isel *isel, const struct ir_inst *inst);
 static void x64_lower_cmpxchg(struct x64_isel *isel, const struct ir_inst *inst);
 static void x64_lower_fence(struct x64_isel *isel, const struct ir_inst *inst);
+static void x64_lower_asm(struct x64_isel *isel, const struct ir_inst *inst);
 static void x64_add_offset(struct x64_isel *isel, cg_reg address, int64_t offset);
 
 /* The helpers of this file that the design does not name. */
@@ -272,6 +273,12 @@ static void x64_copy_value(struct x64_isel *isel, enum ir_type type, cg_reg dst,
 static int x64_branch_fused(const struct x64_isel *isel, const struct ir_inst *inst, const struct ir_inst *next);
 static void x64_lower_multiply(struct x64_isel *isel, const struct ir_inst *inst);
 static void x64_lower_unary(struct x64_isel *isel, const struct ir_inst *inst);
+static cg_reg x64_asm_fixed_register(char letter);
+static cg_reg x64_asm_clobber_register(const char *name);
+static cg_reg x64_asm_first_free(const cg_reg *table, uint64_t avoid);
+static int x64_asm_list_has(const cg_reg *list, cg_reg reg);
+static void x64_asm_add(cg_reg *list, cg_reg reg);
+static int x64_asm_choose_registers(struct x64_isel *isel, const struct ir_inst *inst, cg_reg *place);
 static cg_reg x64_widen_to_32(struct x64_isel *isel, const struct ir_operand *operand, enum ir_type type, int is_signed);
 static void x64_lower_constant(struct x64_isel *isel, const struct ir_inst *inst);
 static void x64_lower_copy(struct x64_isel *isel, const struct ir_inst *inst);
@@ -560,6 +567,16 @@ x64_operand_info(
 		info->flags[1] = CG_USE;
 		break;
 
+	case X64_ASM:
+		/* An inline assembly statement reads, writes and destroys the registers its description lists, as a call does. */
+		if (inst->inline_asm == NULL)
+			zc_internal_error(__FILE__, __LINE__, "asm instruction without its description");
+
+		info->implicit_uses = inst->inline_asm->uses;
+		info->implicit_defs = inst->inline_asm->defs;
+		info->clobbers = inst->inline_asm->clobbers;
+		break;
+
 	case X64_TLS_GD:
 		/* The general-dynamic sequence calls the thread-local address function. */
 		info->clobbers = x64_call_clobbers;
@@ -715,6 +732,14 @@ x64_count_uses(
 				     number < inst->call->arg_count;
 				     number++)
 					x64_note_use(isel->use_count, &inst->call->args[number].value);
+			}
+
+			/* An inline assembly statement reads every operand it has. */
+			if (inst->op == IR_ASM && inst->inline_asm != NULL) {
+				for (number = 0;
+				     number < inst->inline_asm->operand_count;
+				     number++)
+					x64_note_use(isel->use_count, &inst->inline_asm->operands[number].value);
 			}
 
 			/* Remembers where the register is defined. */
@@ -1146,6 +1171,10 @@ x64_lower_inst(
 
 	case IR_VAEND:
 		/* The save area needs no release. */
+		break;
+
+	case IR_ASM:
+		x64_lower_asm(isel, inst);
 		break;
 
 	case IR_BR:
@@ -4028,4 +4057,438 @@ x64_lower_fence(
 		return;
 
 	x64_append(isel, X64_MFENCE, 0);
+}
+
+/*
+ * Returns the register a constraint letter names (a, b, c, d, S and D are
+ * rax, rbx, rcx, rdx, rsi and rdi), or CG_REG_NONE for any other letter.
+ *
+ * Values referenced: GCC 14 manual, gcc.gnu.org/onlinedocs/gcc-14.2.0/gcc/
+ * Machine-Constraints.html (the public user documentation, not code), x86 family (a, b, c, d, S and D name rax,
+ * rbx, rcx, rdx, rsi and rdi; x is an SSE register).  The choice of the
+ * other registers is this compiler's own (the allocation order).
+ */
+static cg_reg
+x64_asm_fixed_register(
+	char letter)
+{
+	cg_reg reg;
+
+	/* Each of the six letters names one register. */
+	switch (letter) {
+	case 'a':
+		reg = X64_RAX;
+		break;
+	case 'b':
+		reg = X64_RBX;
+		break;
+	case 'c':
+		reg = X64_RCX;
+		break;
+	case 'd':
+		reg = X64_RDX;
+		break;
+	case 'S':
+		reg = X64_RSI;
+		break;
+	case 'D':
+		reg = X64_RDI;
+		break;
+	default:
+		reg = CG_REG_NONE;
+		break;
+	}
+
+	/* Succeeded: the register, or none. */
+	return reg;
+}
+
+/* Returns the register a clobber name stands for (the 64-bit name of a general register, or an xmm name), or CG_REG_NONE. */
+static cg_reg
+x64_asm_clobber_register(
+	const char *name)
+{
+	cg_reg reg;
+
+	/* The general registers are compared by their 64-bit names. */
+	for (reg = X64_RAX;
+	     reg <= X64_R15;
+	     reg++) {
+		if (strcmp(name, x64_register_name(reg, 8)) == 0)
+			return reg;
+	}
+
+	/* The vector registers have one name whatever the size. */
+	for (reg = X64_XMM0;
+	     reg <= X64_XMM15;
+	     reg++) {
+		if (strcmp(name, x64_register_name(reg, 16)) == 0)
+			return reg;
+	}
+
+	/* Succeeded: the name is no register. */
+	return CG_REG_NONE;
+}
+
+/* Returns the first register of an allocation table that is not in the set avoid (one bit per register), or CG_REG_NONE. */
+static cg_reg
+x64_asm_first_free(
+	const cg_reg *table,
+	uint64_t avoid)
+{
+	unsigned position;
+
+	/* Walks the table in its preference order. */
+	for (position = 0;
+	     table[position] != CG_REG_NONE;
+	     position++) {
+		if (((avoid >> table[position]) & 1U) == 0)
+			return table[position];
+	}
+
+	/* Succeeded: every register of the table is taken. */
+	return CG_REG_NONE;
+}
+
+/* Tells whether a CG_REG_NONE-terminated list holds a register. */
+static int
+x64_asm_list_has(
+	const cg_reg *list,
+	cg_reg reg)
+{
+	unsigned position;
+
+	/* Looks at every entry up to the terminator. */
+	for (position = 0;
+	     list[position] != CG_REG_NONE;
+	     position++) {
+		if (list[position] == reg)
+			return 1;
+	}
+
+	/* Succeeded: the register is not in the list. */
+	return 0;
+}
+
+/* Adds a register to the end of a CG_REG_NONE-terminated list unless it is already there. */
+static void
+x64_asm_add(
+	cg_reg *list,
+	cg_reg reg)
+{
+	unsigned count;
+
+	/* Finds the end, and stops when the register is there already. */
+	for (count = 0;
+	     list[count] != CG_REG_NONE;
+	     count++) {
+		if (list[count] == reg)
+			return;
+	}
+
+	if (count >= CG_ASM_MAX_REGS)
+		zc_internal_error(__FILE__, __LINE__, "asm statement names too many registers");
+
+	/* Appends it; the list stays terminated because the arena is zero-filled. */
+	list[count] = reg;
+	list[count + 1] = CG_REG_NONE;
+}
+
+/*
+ * Chooses the physical register of every operand of an inline assembly
+ * statement into place, in the order the design fixes: the registers of
+ * the clobbers and the lettered operands are taken first, then the outputs,
+ * the matching inputs and the other inputs take the first allocatable
+ * register that no operand and no clobber uses.  Returns 0, or -1 after a
+ * diagnostic when no register is left.
+ */
+static int
+x64_asm_choose_registers(
+	struct x64_isel *isel,
+	const struct ir_inst *inst,
+	cg_reg *place)
+{
+	const struct ir_asm *description;
+	const struct ir_asm_operand *operand;
+	const cg_reg *table;
+	uint64_t clobber_set;
+	uint64_t output_set;
+	uint64_t input_set;
+	uint64_t chosen_set;
+	cg_reg reg;
+	unsigned number;
+
+	description = inst->inline_asm;
+
+	/* The registers the statement destroys. */
+	clobber_set = 0;
+	for (number = 0;
+	     number < description->clobber_count;
+	     number++) {
+		reg = x64_asm_clobber_register(description->clobbers[number]);
+		if (reg == CG_REG_NONE)
+			zc_internal_error(__FILE__, __LINE__, "asm clobber that names no register");
+
+		clobber_set |= (uint64_t)1 << reg;
+	}
+
+	/* The operands whose letter names a register. */
+	output_set = 0;
+	input_set = 0;
+	for (number = 0;
+	     number < description->operand_count;
+	     number++) {
+		operand = &description->operands[number];
+		place[number] = x64_asm_fixed_register(operand->letter);
+		if (place[number] == CG_REG_NONE)
+			continue;
+
+		if (number < description->output_count)
+			output_set |= (uint64_t)1 << place[number];
+		else
+			input_set |= (uint64_t)1 << place[number];
+	}
+
+	/* The outputs that may be in any register take one that nothing else is using. */
+	for (number = 0;
+	     number < description->output_count;
+	     number++) {
+		operand = &description->operands[number];
+		if (operand->letter != 'r' && operand->letter != 'x')
+			continue;
+
+		table = x64_gpr_allocatable;
+		if (operand->letter == 'x')
+			table = x64_xmm_allocatable;
+
+		reg = x64_asm_first_free(table, clobber_set | output_set | input_set);
+		if (reg == CG_REG_NONE) {
+			zc_error(isel->diag, &inst->loc, "%s: no register is left for asm operand %u", isel->out->name, number);
+			return -1;
+		}
+
+		place[number] = reg;
+		output_set |= (uint64_t)1 << reg;
+	}
+
+	/* An input that matches an output is in the register of that output. */
+	for (number = description->output_count;
+	     number < description->operand_count;
+	     number++) {
+		operand = &description->operands[number];
+		if (operand->letter < '0' || operand->letter > '9')
+			continue;
+
+		place[number] = place[operand->letter - '0'];
+		input_set |= (uint64_t)1 << place[number];
+	}
+
+	/* The other inputs and the memory operands take a register that no output, no fixed or matching input and no clobber uses. */
+	chosen_set = 0;
+	for (number = 0;
+	     number < description->operand_count;
+	     number++) {
+		operand = &description->operands[number];
+		if (place[number] != CG_REG_NONE)
+			continue;
+
+		if (operand->letter != 'r' && operand->letter != 'x' && operand->letter != 'm')
+			continue;
+
+		table = x64_gpr_allocatable;
+		if (operand->letter == 'x')
+			table = x64_xmm_allocatable;
+
+		reg = x64_asm_first_free(table, clobber_set | output_set | input_set | chosen_set);
+		if (reg == CG_REG_NONE) {
+			zc_error(isel->diag, &inst->loc, "%s: no register is left for asm operand %u", isel->out->name, number);
+			return -1;
+		}
+
+		place[number] = reg;
+		chosen_set |= (uint64_t)1 << reg;
+	}
+
+	/* Succeeded: every operand that needs a register has one. */
+	return 0;
+}
+
+/*
+ * Lowers an inline assembly statement: the inputs are put into their
+ * registers, one X64_ASM instruction stands for the text, and the outputs
+ * are stored from their registers.  Like a call, the values are all
+ * evaluated before any fixed register is written.
+ */
+static void
+x64_lower_asm(
+	struct x64_isel *isel,
+	const struct ir_inst *inst)
+{
+	const struct ir_asm *description;
+	const struct ir_asm_operand *operand;
+	struct cg_asm *result;
+	struct cg_asm_operand *placed;
+	struct cg_inst *machine;
+	struct cg_operand destination;
+	struct cg_operand values[IR_ASM_MAX_OPERANDS];
+	cg_reg place[IR_ASM_MAX_OPERANDS];
+	uint64_t clobber_set;
+	cg_reg reg;
+	unsigned size;
+	unsigned number;
+	int status;
+
+	description = inst->inline_asm;
+
+	/* Decides every register first, so that nothing is written when none is left. */
+	status = x64_asm_choose_registers(isel, inst, place);
+	if (status != 0)
+		return;
+
+	/* Evaluates every input, and the address of every memory output, before a fixed register is written. */
+	for (number = 0;
+	     number < description->operand_count;
+	     number++) {
+		operand = &description->operands[number];
+		values[number] = cg_opd_none();
+
+		if (operand->letter == 'i' || operand->letter == 'n')
+			continue;
+
+		if (operand->letter == 'm') {
+			values[number] = x64_value(isel, &operand->value, IR_I64);
+			continue;
+		}
+
+		if (number < description->output_count)
+			continue;
+
+		if (operand->value.kind == IR_OPD_IMM)
+			continue;
+
+		values[number] = x64_value(isel, &operand->value, operand->type);
+	}
+
+	/* Puts the inputs in their registers, then the addresses of the memory outputs. */
+	for (number = description->output_count;
+	     number < description->operand_count;
+	     number++) {
+		operand = &description->operands[number];
+		if (operand->letter == 'i' || operand->letter == 'n')
+			continue;
+
+		if (operand->letter == 'm') {
+			x64_emit2(isel, X64_MOV, cg_opd_reg(place[number], 8), values[number]);
+			continue;
+		}
+
+		if (operand->value.kind == IR_OPD_IMM) {
+			x64_move_constant(isel, place[number], operand->value.u.imm, ir_type_size(operand->type));
+			continue;
+		}
+
+		x64_copy_value(isel, operand->type, place[number], &values[number]);
+	}
+
+	for (number = 0;
+	     number < description->output_count;
+	     number++) {
+		if (description->operands[number].letter == 'm')
+			x64_emit2(isel, X64_MOV, cg_opd_reg(place[number], 8), values[number]);
+	}
+
+	/* Describes the statement for allocation and emission. */
+	result = zc_arena_alloc(isel->arena, sizeof(*result), 8);
+	result->text = description->text;
+	result->is_basic = (description->flags & IR_ASM_BASIC) != 0;
+	result->operand_count = description->operand_count;
+	placed = NULL;
+	if (description->operand_count > 0)
+		placed = zc_arena_alloc(isel->arena, (size_t)description->operand_count * sizeof(*placed), 8);
+
+	result->operands = placed;
+	for (number = 0;
+	     number < description->operand_count;
+	     number++) {
+		operand = &description->operands[number];
+		size = ir_type_size(operand->type);
+		if (operand->letter == 'm') {
+			placed[number].kind = CG_ASM_MEM;
+			placed[number].reg = place[number];
+			placed[number].size = 8;
+		} else if (operand->letter == 'i' || operand->letter == 'n') {
+			placed[number].kind = CG_ASM_IMM;
+			placed[number].imm = x64_sign_extend(operand->value.u.imm, size);
+		} else {
+			placed[number].kind = CG_ASM_REG;
+			placed[number].reg = place[number];
+			placed[number].size = size;
+		}
+	}
+
+	/* What the statement reads: the registers of the inputs and the addresses of the memory operands. */
+	for (number = 0;
+	     number < description->operand_count;
+	     number++) {
+		if (placed[number].kind == CG_ASM_MEM)
+			x64_asm_add(result->uses, placed[number].reg);
+		else if (placed[number].kind == CG_ASM_REG && number >= description->output_count)
+			x64_asm_add(result->uses, placed[number].reg);
+	}
+
+	/* What it writes: the registers of the outputs. */
+	for (number = 0;
+	     number < description->output_count;
+	     number++) {
+		if (placed[number].kind == CG_ASM_REG)
+			x64_asm_add(result->defs, placed[number].reg);
+	}
+
+	/* What it destroys, by register number. */
+	clobber_set = 0;
+	for (number = 0;
+	     number < description->clobber_count;
+	     number++)
+		clobber_set |= (uint64_t)1 << x64_asm_clobber_register(description->clobbers[number]);
+
+	for (reg = X64_RAX;
+	     reg <= X64_XMM15;
+	     reg++) {
+		if (((clobber_set >> reg) & 1U) != 0)
+			x64_asm_add(result->clobbers, reg);
+	}
+
+	machine = x64_append(isel, X64_ASM, 0);
+	machine->inline_asm = result;
+
+	/* The outputs are stored from their registers. */
+	for (number = 0;
+	     number < description->output_count;
+	     number++) {
+		operand = &description->operands[number];
+		if (operand->letter == 'm')
+			continue;
+
+		size = ir_type_size(operand->type);
+		destination = x64_address(isel, &operand->value, 0, size);
+		if (operand->type == IR_F32)
+			x64_emit2(isel, X64_MOVSS, destination, cg_opd_reg(place[number], 4));
+		else if (operand->type == IR_F64)
+			x64_emit2(isel, X64_MOVSD, destination, cg_opd_reg(place[number], 8));
+		else
+			x64_emit2(isel, X64_MOV, destination, cg_opd_reg(place[number], size));
+	}
+
+	/* Allocation does not count a fixed register as used, so the callee-saved registers the statement writes or destroys are recorded here for the prologue. */
+	for (reg = X64_RAX;
+	     reg <= X64_R15;
+	     reg++) {
+		if (((x64_classes[X64_CLASS_GPR].callee_saved >> reg) & 1U) == 0)
+			continue;
+
+		if (!x64_asm_list_has(result->uses, reg) && !x64_asm_list_has(result->defs, reg) && !x64_asm_list_has(result->clobbers, reg))
+			continue;
+
+		isel->out->used_callee_saved |= (uint64_t)1 << reg;
+	}
 }

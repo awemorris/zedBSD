@@ -575,6 +575,7 @@ tests/unit/test_rv_isel.c
 tests/unit/test_urun_printf.c
 tests/unit/test_urun_sys.c
 tests/unit/test_x64_abi.c
+tests/unit/test_x64_asm.c
 tests/unit/test_x64_c17.c
 tests/unit/test_x64_dec.c
 tests/unit/test_x64_emit.c
