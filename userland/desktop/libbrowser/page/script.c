@@ -137,7 +137,7 @@ static int script_url_set(void *context, const char *href, size_t length);
 static int script_cookie_get(void *context, struct wb_buffer *out);
 static int script_cookie_set(void *context, const char *text, size_t length);
 static int script_attribute(struct page *page, const struct dom_element *element, const char *name, struct dom_attribute **attribute);
-static int script_run_file(struct page *page, const struct vm_string *src);
+static int script_run_file(struct page *page, const struct vm_string *src, int *failed);
 static int script_range_equal_folded(const struct vm_string *string, size_t start, size_t end, const char *ascii);
 static int script_kind(const struct dom_element *script);
 static int script_request(void *context, const struct bind_request *request, bind_request_done done, void *done_context, void **handle);
@@ -664,7 +664,7 @@ script_fetch_sync(
 	page = context;
 	if (page->base == NULL)
 		return EINVAL;
-	return page_fetch_now(page, href, NET_FETCH_SCRIPT_API, bytes, final_url);
+	return page_fetch_now(page, href, NET_FETCH_SCRIPT_API, bytes, final_url, NULL);
 }
 
 /*
@@ -948,6 +948,8 @@ page_run_script_element(
 	int runs;
 	int module;
 	int empty;
+	int failed;
+	int canceled;
 	int error;
 
 	/* An empty script or one of another type is given up by the parser: a later change can prepare it. */
@@ -1003,10 +1005,16 @@ page_run_script_element(
 			return error;
 		}
 
-		/* A fatal external-script failure must also stop the parser. */
+		/* The element hears error when its script could not be fetched, otherwise load after it ran; it is rooted, as the script may remove it. A fatal external-script failure must also stop the parser. */
+		error = vm_heap_add_root(page->heap, (struct vm_cell **)&script);
+		if (error != 0)
+			return error;
 		bind_window_set_current_script(page->window, &script->node);
-		error = script_run_file(page, src->value);
+		error = script_run_file(page, src->value, &failed);
 		bind_window_set_current_script(page->window, NULL);
+		if (error == 0 && !page->window->detached)
+			error = bind_fire_event(page->window, &script->node, failed ? "error" : "load", 0, &canceled);
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&script);
 		if (error != 0)
 			return error;
 
@@ -1330,6 +1338,7 @@ script_prepare_external(
 	char *location_final;
 	int remote;
 	int blank;
+	int status;
 	int error;
 
 	/* A stable entry owns the source and roots its element while pending. */
@@ -1409,9 +1418,9 @@ script_prepare_external(
 		error = net_loader_client_send(page_client(page), entry->location, NET_FETCH_SCRIPT, NULL, script_arrived, entry, &entry->request);
 	} else {
 		wb_buffer_init(&final);
-		net_http_set_kind(NET_FETCH_SCRIPT);
-		error = page_fetch(page_cookies(page), page->base, entry->location, &bytes, &final);
-		net_http_set_kind(NET_FETCH_DOCUMENT);
+		error = page_fetch_now(page, entry->location, NET_FETCH_SCRIPT, &bytes, &final, &status);
+		if (error == 0 && (status < 200 || status > 299))
+			error = EINVAL;
 		if (error == 0)
 			error = script_decode(entry, bytes.data, bytes.length);
 
@@ -2627,7 +2636,8 @@ script_attribute(
 static int
 script_run_file(
 	struct page *page,
-	const struct vm_string *src)
+	const struct vm_string *src,
+	int *failed)
 {
 	struct wb_buffer href;
 	struct wb_buffer location;
@@ -2640,6 +2650,7 @@ script_run_file(
 	int error;
 
 	/* The src as UTF-8, and the bytes of the file or data: URL it names; location is the URL they came from. */
+	*failed = 0;
 	wb_buffer_init(&href);
 	wb_buffer_init(&location);
 	wb_buffer_init(&path);
@@ -2677,10 +2688,11 @@ script_run_file(
 	if (error == 0)
 		error = wb_utf8_to_units(data, length, &units);
 
-	/* The script runs, or the console says why it could not load. */
+	/* The script runs, or the console says why it could not load (failed tells the caller which). */
 	if (error == 0) {
 		error = bind_run_script_external(page->window, units.data, units.length, wb_buffer_string(&path));
 	} else if (error != ENOMEM) {
+		*failed = 1;
 		error = wb_buffer_printf(&line, "Failed to load the script %s: %s", wb_buffer_string(&href), wb_os_error_text(error));
 		if (error == 0)
 			bind_console(page->window, BIND_CONSOLE_ERROR, wb_buffer_string(&line));
@@ -2754,6 +2766,7 @@ script_location_url(
 /*
  * Reads a parser-blocking script's bytes: the ones fetched before the document was parsed, or else at once.
  * The URL the response came from after its redirects goes to final_url (left empty when it is not known).
+ * A response whose status is not ok is EINVAL.
  */
 static int
 script_fetch_file(
@@ -2764,6 +2777,7 @@ script_fetch_file(
 {
 	const struct page_prefetched *entry;
 	struct wb_buffer location;
+	int status;
 	int error;
 
 	/* The script's location, resolved as the view resolved it when it fetched the scripts ahead. */
@@ -2778,6 +2792,8 @@ script_fetch_file(
 	if (entry != NULL) {
 		if (entry->error != 0)
 			return entry->error;
+		if (entry->status < 200 || entry->status > 299)
+			return EINVAL;
 
 		/* Its bytes, copied for the caller, and the URL they came from. */
 		error = wb_buffer_append(bytes, entry->bytes.data, entry->bytes.length);
@@ -2794,9 +2810,11 @@ script_fetch_file(
 	}
 
 	/* Any other (a local file, or one the scan did not find) is read now: a web one through the loader, waited for. */
-	error = page_fetch_now(page, href, NET_FETCH_SCRIPT, bytes, final_url);
+	error = page_fetch_now(page, href, NET_FETCH_SCRIPT, bytes, final_url, &status);
 	if (error != 0)
 		return error;
+	if (status < 200 || status > 299)
+		return EINVAL;
 
 	/* Succeeded: the bytes are read. */
 	return 0;
@@ -3278,6 +3296,8 @@ page_deferred_run(
 	struct dom_element *script;
 	struct dom_attribute *src;
 	size_t index;
+	int failed;
+	int canceled;
 	int error;
 
 	for (index = 0; index < page->deferred_scripts.count; index++) {
@@ -3285,9 +3305,15 @@ page_deferred_run(
 		error = script_attribute(page, script, "src", &src);
 		if (error != 0 || src == NULL)
 			return error;
+		error = vm_heap_add_root(page->heap, (struct vm_cell **)&script);
+		if (error != 0)
+			return error;
 		bind_window_set_current_script(page->window, &script->node);
-		error = script_run_file(page, src->value);
+		error = script_run_file(page, src->value, &failed);
 		bind_window_set_current_script(page->window, NULL);
+		if (error == 0 && !page->window->detached)
+			error = bind_fire_event(page->window, &script->node, failed ? "error" : "load", 0, &canceled);
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&script);
 		if (error != 0)
 			return error;
 	}

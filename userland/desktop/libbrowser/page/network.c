@@ -35,7 +35,9 @@ static PORTABLE_THREAD_LOCAL struct net_loader_client *network_thread_client;
  * against the document's base URL; bytes receives the body and final_url (which
  * may be NULL) the URL after the redirects.  An empty href names the
  * document's own URL (a script's request means that); an element's
- * source is checked by its caller with page_url_blank first.  Returns 0
+ * source is checked by its caller with page_url_blank first.  status
+ * (NULL for none) receives the response's HTTP status, or 200 for a
+ * local file or a data: URL; it is 0 when the fetch fails.  Returns 0
  * or an errno value.
  */
 int
@@ -44,7 +46,8 @@ page_fetch_now(
 	const char *href,
 	int kind,
 	struct wb_buffer *bytes,
-	struct wb_buffer *final_url)
+	struct wb_buffer *final_url,
+	int *status)
 {
 	struct net_response response;
 	struct wb_buffer location;
@@ -52,6 +55,8 @@ page_fetch_now(
 	int error;
 
 	/* A page with no base resolves nothing. */
+	if (status != NULL)
+		*status = 0;
 	if (page->base == NULL)
 		return EINVAL;
 
@@ -71,10 +76,26 @@ page_fetch_now(
 		/* As a URL (a path would turn a file: URL of a web page into the web's), read against the document's location for what it may read. */
 		wb_buffer_clear(&location);
 		error = page_resolve_href_url(page, href, &location);
-		if (error == 0) {
+		if (error == 0 && remote) {
+			net_http_set_kind(kind);
+			error = page_fetch_response(page_cookies(page), page->base, wb_buffer_string(&location), &response);
+			net_http_set_kind(NET_FETCH_DOCUMENT);
+			if (error == 0) {
+				error = wb_buffer_append(bytes, response.body.data, response.body.length);
+				if (error == 0 && final_url != NULL) {
+					wb_buffer_clear(final_url);
+					error = wb_buffer_append(final_url, response.url.data, response.url.length);
+				}
+				if (error == 0 && status != NULL)
+					*status = response.status;
+				net_response_release(&response);
+			}
+		} else if (error == 0) {
 			net_http_set_kind(kind);
 			error = page_fetch(page_cookies(page), page->base, wb_buffer_string(&location), bytes, final_url);
 			net_http_set_kind(NET_FETCH_DOCUMENT);
+			if (error == 0 && status != NULL)
+				*status = 200;
 		}
 		wb_buffer_release(&location);
 		return error;
@@ -92,6 +113,8 @@ page_fetch_now(
 		wb_buffer_clear(final_url);
 		error = wb_buffer_append(final_url, response.url.data, response.url.length);
 	}
+	if (error == 0 && status != NULL)
+		*status = response.status;
 
 	/* Gives the response back. */
 	net_response_release(&response);

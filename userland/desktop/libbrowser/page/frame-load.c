@@ -2423,6 +2423,9 @@ frame_load_inline(
 	struct wb_buffer final;
 	struct wb_buffer bytes;
 	struct wb_units units;
+	int status;
+	int failed;
+	int canceled;
 	int error;
 
 	/* A frame whose sandbox lacks allow-scripts runs none. */
@@ -2492,11 +2495,32 @@ frame_load_inline(
 		if (error == 0)
 			error = net_url_serialize(&parsed, 0, &location);
 		if (error == 0)
-			error = page_fetch_now(page, wb_buffer_string(&location), NET_FETCH_SCRIPT, &bytes, &final);
+			error = page_fetch_now(page, wb_buffer_string(&location), NET_FETCH_SCRIPT, &bytes, &final, &status);
+		if (error == 0 && (status < 200 || status > 299))
+			error = EINVAL;
 		if (error == 0)
 			error = wb_utf8_to_units(bytes.data, bytes.length, &units);
+
+		/* A source that could not be read is the script's failure: it hears error, and does not run. */
+		failed = 0;
+		if (error != 0 && error != ENOMEM) {
+			failed = 1;
+			error = 0;
+		}
+
+		/* The element hears load after the script ran, or error when it could not be fetched; it is rooted for the run, which may remove it. */
 		if (error == 0)
-			error = bind_run_script_external(window, units.data, units.length, wb_buffer_string(&final));
+			error = vm_heap_add_root(page->heap, (struct vm_cell **)&script);
+		if (error == 0) {
+			if (!failed) {
+				bind_window_set_current_script(window, &script->node);
+				error = bind_run_script_external(window, units.data, units.length, wb_buffer_string(&final));
+				bind_window_set_current_script(window, NULL);
+			}
+			if (error == 0 && !window->detached)
+				error = bind_fire_event(window, &script->node, failed ? "error" : "load", 0, &canceled);
+			vm_heap_remove_root(page->heap, (struct vm_cell **)&script);
+		}
 		net_url_release(&base);
 		net_url_release(&parsed);
 		wb_buffer_release(&raw);
