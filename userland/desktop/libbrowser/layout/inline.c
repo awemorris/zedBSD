@@ -1582,6 +1582,9 @@ inline_build_lines(
 			if (units < whole.length && !(head > line_width - x && line_width < box->width && !line_content)) {
 				before = cursor;
 				if (units == 0) {
+					/* A left edge that the run continues after goes to the next line with what follows it. */
+					while (index > start && pieces[index - 1U].edge == 1)
+						index--;
 					error = inline_finish_line(tree, box, pieces, start, index, bidi, &cursor, &lines, lines.count == 0, line_left, line_width);
 				} else {
 					pieces[index].length = units;
