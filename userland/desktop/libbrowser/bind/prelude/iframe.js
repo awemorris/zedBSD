@@ -19,15 +19,12 @@
       Object.defineProperty(proto, name, {
         get: d.get,
         set: function (v) {
-          var w, url;
+          var url;
           if (this.__zedLoaded && this.isConnected && this.ownerDocument === g.document) {
             try {
-              w = this.contentWindow;
-              if (w && w.navigation && w.navigation._attr) {
-                if (name === 'srcdoc') url = 'about:srcdoc';
-                else if (this.getAttribute('srcdoc') === null) url = new URL(String(v), g.document.baseURI).href;
-                if (url !== undefined && !w.navigation._attr(url)) return;
-              }
+              if (name === 'srcdoc') url = 'about:srcdoc';
+              else if (this.getAttribute('srcdoc') === null) url = new URL(String(v), g.document.baseURI).href;
+              if (url !== undefined && !native.frameAttributeNavigate(this, url)) return;
             } catch (e) { }
           }
           d.set.call(this, v);
