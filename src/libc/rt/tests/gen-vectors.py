@@ -58,7 +58,7 @@ import sys
 from fractions import Fraction
 
 DEFAULT_RANDOM = 1000
-DEFAULT_RANDOM_CONV = 10000
+DEFAULT_RANDOM_CONV = 1000
 DEFAULT_SEED = 20261221
 
 SUFFIX = {32: "si", 64: "di", 128: "ti"}

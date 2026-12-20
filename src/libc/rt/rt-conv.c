@@ -303,7 +303,7 @@ float_from_bits(
 		uint32_t bits;
 	} holder;
 
-	/* Copies the bits into the float through a union, which needs no library call. */
+	/* Copies the bits into the float through a union, which the compiler may do inline or with a block copy. */
 	holder.bits = bits;
 
 	/* Reports the float. */
@@ -322,7 +322,7 @@ bits_from_float(
 		uint32_t bits;
 	} holder;
 
-	/* Copies the float out through a union, which needs no library call. */
+	/* Copies the float out through a union, which the compiler may do inline or with a block copy. */
 	holder.value = value;
 
 	/* Reports the bits. */
@@ -341,7 +341,7 @@ double_from_bits(
 		uint64_t bits;
 	} holder;
 
-	/* Copies the bits into the double through a union, which needs no library call. */
+	/* Copies the bits into the double through a union, which the compiler may do inline or with a block copy. */
 	holder.bits = bits;
 
 	/* Reports the double. */
@@ -360,7 +360,7 @@ bits_from_double(
 		uint64_t bits;
 	} holder;
 
-	/* Copies the double out through a union, which needs no library call. */
+	/* Copies the double out through a union, which the compiler may do inline or with a block copy. */
 	holder.value = value;
 
 	/* Reports the bits. */

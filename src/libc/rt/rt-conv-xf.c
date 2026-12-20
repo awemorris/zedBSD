@@ -34,7 +34,15 @@
 
 #include "rt.h"
 
-#if defined(__x86_64__) || defined(__i386__)
+/* Using the double precision for long double on x86_64 is a mistake in the build flags. */
+#if defined(__x86_64__) && defined(__LDBL_MANT_DIG__) && __LDBL_MANT_DIG__ != 64
+#error "long double must have the x87 extended precision (64-bit significand)"
+#endif
+
+#if (defined(__x86_64__) || defined(__i386__)) && (!defined(__LDBL_MANT_DIG__) || __LDBL_MANT_DIG__ == 64)
+
+/* Fails to compile when the type has no room for the ten bytes of the format. */
+typedef char rt_x87_size_check[(sizeof(long double) >= 10) ? 1 : -1];
 
 /* The exponent bias of the x87 extended type, and the stored exponent that means infinity or NaN. */
 #define X87_BIAS 16383
@@ -387,7 +395,7 @@ x87_from_bytes(
 	     index++)
 		holder.bytes[index] = 0;
 
-	/* Copies the ten bytes in through a union, which needs no library call. */
+	/* Copies the ten bytes in through a union, which the compiler may do inline or with a block copy. */
 	for (index = 0;
 	     index < 10;
 	     index++)
@@ -413,7 +421,7 @@ decode_x87(
 	unsigned int stored_exponent;
 	int index;
 
-	/* Copies the value out through a union, which needs no library call. */
+	/* Copies the value out through a union, which the compiler may do inline or with a block copy. */
 	holder.value = value;
 
 	/* Reads the significand from the first eight bytes, least significant first. */
