@@ -169,6 +169,9 @@ struct page_remote_response {
 	size_t length;
 };
 
+/* How long the listeners of beforeunload of a frame of another agent have, in milliseconds (the page asking waits as long). */
+#define PAGE_UNLOAD_MS		1000U
+
 /*
  * With the threads, how an embedder gives an iframe whose document is of
  * another origin a browsing context in an agent of its own (NULL calls:
@@ -190,6 +193,8 @@ struct page_frame_calls {
 	void (*remote_close)(void *context, struct dom_element *element);
 	uint64_t (*remote_frame)(void *context, const struct dom_element *element, int width, int height);
 	const struct bind_remote_calls *remote;
+	/* Has the frames of other agents some iframes show fire beforeunload, all at once, and waits up to milliseconds for them (the view's agent held). */
+	void (*remote_before_unload)(void *context, struct dom_element *const *elements, size_t count, uint32_t milliseconds);
 };
 
 /*
@@ -479,6 +484,7 @@ uint64_t page_frame_remote(void *context, const struct dom_element *element, lay
 void page_remote_loading(struct page *page);
 int page_remote_loaded(struct page *page, struct dom_element *element, int fire);
 int page_remote_navigate(struct page *page, struct dom_element *element, const char *url);
+int page_before_unload(struct page *page);
 
 /* Dynamic scripts (script.c). */
 void page_scripts_init(struct page *page);

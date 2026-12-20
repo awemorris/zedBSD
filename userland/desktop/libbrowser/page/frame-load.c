@@ -50,7 +50,11 @@ struct frame_element {
 static void frame_load_release(struct frame_load *load);
 static void frame_load_done(void *context, struct net_request *request);
 static int frame_load_drain(struct page *page, int error);
-static int frame_load_scan(struct page *page, struct bind_window *window);
+static int frame_load_scan(struct page *page, struct bind_window *window, struct wb_vector *asked);
+static int frame_load_asks(struct dom_element *element, struct vm_string *target);
+static int frame_load_ask_unload(struct page *page, struct wb_vector *asked);
+static int frame_unload_collect(struct wb_vector *windows, struct wb_vector *remotes, struct bind_window *window, int with_root);
+static int frame_unload_fire(struct page *page, struct wb_vector *windows, struct wb_vector *remotes);
 static int frame_load_start(struct page *page, struct dom_element *element, struct vm_string *source);
 static int frame_load_allowed(struct dom_document *document, const struct wb_buffer *location, int foreign, int *allowed);
 static int frame_load_current(struct frame_load *load);
@@ -255,6 +259,241 @@ frame_threads_walk(
 	return 0;
 }
 
+/*
+ * Tells whether the documents an iframe or object shows are to hear
+ * beforeunload before a load of target replaces them: a frame of another
+ * agent's, a document loaded from a resource, or an initial about:blank
+ * that has frames and is not completed in place.
+ */
+static int
+frame_load_asks(
+	struct dom_element *element,
+	struct vm_string *target)
+{
+	struct bind_window *child;
+	struct dom_node *walk;
+	int blank;
+
+	/* A frame of another agent. */
+	if (element->frame_remote != NULL)
+		return 1;
+
+	/* An object with nothing to load starts no load. */
+	if (element->tag == DOM_TAG_OBJECT && target == NULL)
+		return 0;
+
+	/* No document to leave. */
+	child = bind_frame_child(&element->node);
+	if (child == NULL || child->detached)
+		return 0;
+
+	/* A document loaded from a resource. */
+	if (child->document->resource_url != NULL)
+		return 1;
+
+	/* The initial about:blank that is completed in place: its own document hears nothing. */
+	blank = element->tag == DOM_TAG_IFRAME && dom_attribute_ascii(element, "srcdoc") == NULL &&
+	    (target == NULL || target->length == 0 || vm_string_equal_ascii(target, "about:blank"));
+	if (blank)
+		return 0;
+
+	/* An initial about:blank with frames of its own: they are left. */
+	walk = child->document->node.first_child;
+	while (walk != NULL) {
+		if (walk->type == DOM_ELEMENT && ((struct dom_element *)walk)->frame_remote != NULL)
+			return 1;
+		if (bind_frame_child(walk) != NULL)
+			return 1;
+		walk = bind_following(walk, &child->document->node);
+	}
+	return 0;
+}
+
+/*
+ * Gathers a window's document (with_root) and the documents of its frames,
+ * each before its own frames', into windows, and the iframes among them
+ * that show frames of other agents into remotes; no script runs.
+ */
+static int
+frame_unload_collect(
+	struct wb_vector *windows,
+	struct wb_vector *remotes,
+	struct bind_window *window,
+	int with_root)
+{
+	struct dom_node *walk;
+	struct dom_element *element;
+	struct bind_window *child;
+	int error;
+
+	/* Retired owners and maximum-depth contexts have nothing to leave. */
+	if (window->detached || window->context_depth >= 64U)
+		return 0;
+	if (with_root) {
+		error = wb_vector_push(windows, &window);
+		if (error != 0)
+			return error;
+	}
+
+	/* No script runs, so the native traversal links stay stable. */
+	walk = window->document->node.first_child;
+	while (walk != NULL) {
+		if (walk->type == DOM_ELEMENT) {
+			element = (struct dom_element *)walk;
+			if (element->frame_remote != NULL) {
+				error = wb_vector_push(remotes, &element);
+				if (error != 0)
+					return error;
+			}
+		}
+		child = bind_frame_child(walk);
+		if (child != NULL) {
+			error = frame_unload_collect(windows, remotes, child, 1);
+			if (error != 0)
+				return error;
+		}
+		walk = bind_following(walk, &window->document->node);
+	}
+	return 0;
+}
+
+/*
+ * Fires beforeunload at the windows in order, each followed by the
+ * microtasks its listeners queued (no prompt is shown, so a cancel does not
+ * keep a document, as for one without sticky activation); then the frames
+ * of other agents fire theirs, all at once.  Stops at the first error.
+ */
+static int
+frame_unload_fire(
+	struct page *page,
+	struct wb_vector *windows,
+	struct wb_vector *remotes)
+{
+	struct vm_cell **slots;
+	struct bind_window *window;
+	struct dom_element **elements;
+	size_t total;
+	size_t index;
+	size_t registered;
+	int canceled;
+	int error;
+
+	total = windows->count + remotes->count;
+	if (total == 0)
+		return 0;
+
+	/* The windows and the iframe elements stay alive while the listeners run. */
+	slots = calloc(total, sizeof(*slots));
+	if (slots == NULL)
+		return ENOMEM;
+	registered = 0;
+	error = 0;
+	for (index = 0; index < total; index++) {
+		if (index < windows->count)
+			slots[index] = &(*(struct bind_window **)wb_vector_at(windows, index))->realm->cell;
+		else
+			slots[index] = &(*(struct dom_element **)wb_vector_at(remotes, index - windows->count))->node.cell;
+		error = vm_heap_add_root(page->heap, &slots[index]);
+		if (error != 0)
+			break;
+		registered++;
+	}
+
+	/* The documents of the page's agent, each before its own frames'. */
+	for (index = 0; error == 0 && index < windows->count; index++) {
+		window = *(struct bind_window **)wb_vector_at(windows, index);
+		if (window->detached)
+			continue;
+		error = bind_fire_event(window, NULL, "beforeunload", BIND_EVENT_CANCELABLE, &canceled);
+		if (error == 0)
+			error = bind_checkpoint(window);
+	}
+
+	/* The frames of other agents, all at once. */
+	if (error == 0 && remotes->count != 0 && page->frame_calls != NULL && page->frame_calls->remote_before_unload != NULL) {
+		elements = wb_vector_at(remotes, 0);
+		page->frame_calls->remote_before_unload(page->frame_calls_context, (struct dom_element *const *)elements,
+		    remotes->count, PAGE_UNLOAD_MS);
+	}
+
+	/* The roots are let go in the reverse order. */
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(page->heap, &slots[registered]);
+	}
+	free(slots);
+	return error;
+}
+
+/*
+ * The documents of the frames the scan left waiting hear beforeunload (as
+ * page_before_unload's); an error but running out of memory leaves their
+ * loads to start all the same.
+ */
+static int
+frame_load_ask_unload(
+	struct page *page,
+	struct wb_vector *asked)
+{
+	struct wb_vector windows;
+	struct wb_vector remotes;
+	struct dom_element *element;
+	struct bind_window *child;
+	size_t index;
+	int error;
+
+	wb_vector_init(&windows, sizeof(struct bind_window *));
+	wb_vector_init(&remotes, sizeof(struct dom_element *));
+	error = 0;
+	for (index = 0; error == 0 && index < asked->count; index++) {
+		element = *(struct dom_element **)wb_vector_at(asked, index);
+		if (element->frame_remote != NULL) {
+			error = wb_vector_push(&remotes, &element);
+			continue;
+		}
+		child = bind_frame_child(&element->node);
+		if (child != NULL)
+			error = frame_unload_collect(&windows, &remotes, child, child->document->resource_url != NULL);
+	}
+	if (error == 0)
+		error = frame_unload_fire(page, &windows, &remotes);
+	wb_vector_release(&windows);
+	wb_vector_release(&remotes);
+
+	/* A listener that was stopped does not hold the navigation back. */
+	if (error != ENOMEM)
+		error = 0;
+	return error;
+}
+
+/*
+ * Fires beforeunload at the page's document and the documents of its
+ * frames, each before its own frames' (HTML's checking if unloading is
+ * canceled, without a prompt: a cancel is not asked about), each followed
+ * by its microtasks; then the frames of other agents among them fire theirs
+ * on their threads, all at once, with PAGE_UNLOAD_MS to answer.  Nothing
+ * more after a listener that failed or was stopped (its error is returned).
+ */
+int
+page_before_unload(
+	struct page *page)
+{
+	struct wb_vector windows;
+	struct wb_vector remotes;
+	int error;
+
+	if (page->window == NULL)
+		return 0;
+	wb_vector_init(&windows, sizeof(struct bind_window *));
+	wb_vector_init(&remotes, sizeof(struct dom_element *));
+	error = frame_unload_collect(&windows, &remotes, page->window, 1);
+	if (error == 0)
+		error = frame_unload_fire(page, &windows, &remotes);
+	wb_vector_release(&windows);
+	wb_vector_release(&remotes);
+	return error;
+}
+
 /* Wakes the thread of a runner of the page's (NULL: the page's own) for work there. */
 static void
 frame_ring(
@@ -308,6 +547,7 @@ int
 page_frames_checkpoint(
 	struct page *page)
 {
+	struct wb_vector asked;
 	void *runner;
 	int status;
 	int error;
@@ -318,7 +558,16 @@ page_frames_checkpoint(
 
 	/* Scanning starts actual requests; their borrowed completion callbacks only copy C bytes. */
 	page->frames_running = 1;
-	error = frame_load_scan(page, page->window);
+	wb_vector_init(&asked, sizeof(struct dom_element *));
+	error = frame_load_scan(page, page->window, &asked);
+
+	/* The documents some loads are to replace hear beforeunload first; then those loads start. */
+	if (error == 0 && asked.count != 0) {
+		error = frame_load_ask_unload(page, &asked);
+		if (error == 0)
+			error = frame_load_scan(page, page->window, NULL);
+	}
+	wb_vector_release(&asked);
 	if (error != 0) {
 		/* A failed scan still cancels stale/ready tasks and restores outer execution. */
 		status = frame_load_drain(page, error);
@@ -498,12 +747,20 @@ frame_load_done(
 	return;
 }
 
-/* Walks each actual active Document iteratively, descending only bounded child contexts. */
+/*
+ * Walks each actual active Document iteratively, descending only bounded child contexts.
+ * asked gathers the elements whose documents are to hear beforeunload before their load starts
+ * (neither started nor walked now); NULL starts every load.
+ */
 static int
 frame_load_scan(
 	struct page *page,
-	struct bind_window *window)
+	struct bind_window *window,
+	struct wb_vector *asked)
 {
+	struct vm_string *target;
+	int starts;
+	int asks;
 	struct dom_node *walk;
 	struct dom_element *element;
 	struct vm_string *source;
@@ -542,6 +799,31 @@ frame_load_scan(
 						same = vm_string_equal(source, element->child_attribute);
 					}
 
+					/* The source a load would start from now, if one would (the branches below). */
+					starts = 0;
+					target = source;
+					if (!element->child_load_seen && element->child_navigation != NULL) {
+						starts = 1;
+						target = element->child_navigation;
+					} else if (!element->child_load_seen || !same) {
+						starts = 1;
+					} else if (element->child_navigation != NULL && element->child_navigation != element->child_source) {
+						starts = 1;
+						target = element->child_navigation;
+					}
+
+					/* The documents it would replace hear beforeunload first: it waits for the next scan, its documents not walked. */
+					if (starts && asked != NULL) {
+						asks = frame_load_asks(element, target);
+						if (asks) {
+							error = wb_vector_push(asked, &element);
+							if (error != 0)
+								return error;
+							walk = bind_following(walk, &window->document->node);
+							continue;
+						}
+					}
+
 					/* A frame a script navigated before its first load starts at that location: its initial about:blank never loads. */
 					if (!element->child_load_seen && element->child_navigation != NULL) {
 						element->child_attribute = source;
@@ -568,7 +850,7 @@ frame_load_scan(
 				if (child != NULL) {
 					nested = child->host;
 					if (nested != NULL) {
-						error = frame_load_scan(page, nested);
+						error = frame_load_scan(page, nested, asked);
 						if (error != 0)
 							return error;
 					}

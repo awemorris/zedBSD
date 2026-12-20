@@ -1548,7 +1548,8 @@ page_unload(
 /*
  * Closes the page's document as its view goes (HTML's prompt to unload,
  * its answer ignored, then unload a document): beforeunload at the
- * window, then what page_unload fires, each followed by the microtasks
+ * window and at the documents of its frames (page_before_unload), then
+ * what page_unload fires, each followed by the microtasks
  * its listeners queued.  A page whose script was stopped hears nothing,
  * and nothing after a listener that was stopped.  Its navigations are
  * refused from the start, and its synchronous requests fail.
@@ -1557,7 +1558,6 @@ int
 page_close(
 	struct page *page)
 {
-	int canceled;
 	int stopped;
 	int error;
 
@@ -1572,10 +1572,8 @@ page_close(
 	page->closing = 1;
 	bind_window_set_unloading(page->window);
 
-	/* beforeunload, whose cancel the closing does not ask about. */
-	error = bind_fire_event(page->window, NULL, "beforeunload", BIND_EVENT_CANCELABLE, &canceled);
-	if (error == 0)
-		error = bind_checkpoint(page->window);
+	/* beforeunload at the document, then at its frames' (those of other agents on their threads); the closing does not ask about a cancel. */
+	error = page_before_unload(page);
 	stopped = bind_window_was_terminated(page->window);
 	if (error != 0 || stopped)
 		return error;
