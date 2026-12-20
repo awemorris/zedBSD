@@ -21,15 +21,44 @@ leaves undefined:
 
 Each output line is `function input... expected...` in hexadecimal.
 
+The conversion table (a file named vectors-conv*) holds the conversions
+between 64-bit and 128-bit integers and the three binary floating-point
+formats.  The expected values come from exact rational arithmetic and the
+rules of IEEE 754-2019:
+
+  * an integer converts to the nearest representable value, a tie going to
+    the one with an even last significand bit (4.3.1), and an integer too
+    large for binary32 rounds to infinity;
+  * a floating-point value converts to an integer with its fraction cut off
+    toward zero (5.4.1); a value outside the range of the integer gives the
+    nearest end of the range, a NaN gives 0, and an unsigned result of a
+    negative value is 0;
+  * an x87 extended value is a sign bit, a 15-bit exponent with bias 16383
+    and a 64-bit significand with its leading bit stored (Intel SDM Vol. 1
+    4.2.2, 8.2); a pattern with a stored exponent that is neither 0 nor
+    32767 and a clear leading bit, or with stored exponent 32767 and a clear
+    leading bit, is read as a NaN.
+
+A floating-point value in the table is its bit pattern: 8, 16 or 20
+hexadecimal digits for binary32, binary64 and x87 (sign and exponent in the
+digits above the 64-bit significand).
+
 Usage:
   gen-vectors.py [--random N] [--seed S] OUTPUT   write the table
   gen-vectors.py [--random N] [--seed S] --check FILE   regenerate and compare
+
+The table is chosen by the file name: vectors-conv* is the conversion table,
+anything else the integer table.
 """
 
+import math
+import os
 import random
 import sys
+from fractions import Fraction
 
 DEFAULT_RANDOM = 1000
+DEFAULT_RANDOM_CONV = 1000
 DEFAULT_SEED = 20261221
 
 SUFFIX = {32: "si", 64: "di", 128: "ti"}
@@ -295,8 +324,262 @@ def build(count, seed):
     return "\n".join(table.lines) + "\n"
 
 
+# Floating-point formats: (name, significand bits with the leading bit, exponent bits).
+BINARY32 = ("binary32", 24, 8)
+BINARY64 = ("binary64", 53, 11)
+X87 = ("x87", 64, 15)
+
+
+def format_bias(fmt):
+    return (1 << (fmt[2] - 1)) - 1
+
+
+def format_bits(fmt):
+    """The width of the bit pattern as the table writes it."""
+    if fmt is X87:
+        return 80
+    return 1 + fmt[2] + fmt[1] - 1
+
+
+def encode_float(fmt, negative, exponent, fraction):
+    """The bit pattern of a finite value with the unbiased exponent and the fraction field.
+
+    For x87 the fraction field is the 63 bits below the stored leading bit.
+    """
+    _, precision, exponent_bits = fmt
+    stored = exponent + format_bias(fmt)
+    if fmt is X87:
+        significand = (1 << 63) | fraction
+        return (negative << 79) | (stored << 64) | significand
+    return (negative << (precision - 1 + exponent_bits)) | (stored << (precision - 1)) | fraction
+
+
+def encode_special(fmt, negative, stored, fraction, leading=1):
+    """A pattern with an arbitrary stored exponent, for zeros, subnormals, infinities and NaNs."""
+    _, precision, exponent_bits = fmt
+    if fmt is X87:
+        return (negative << 79) | (stored << 64) | (leading << 63) | fraction
+    return (negative << (precision - 1 + exponent_bits)) | (stored << (precision - 1)) | fraction
+
+
+def decode_float(fmt, bits):
+    """Returns ("nan", None, None), ("inf", negative, None) or ("num", negative, Fraction)."""
+    _, precision, exponent_bits = fmt
+    bias = format_bias(fmt)
+    maximum = (1 << exponent_bits) - 1
+    if fmt is X87:
+        negative = (bits >> 79) & 1
+        stored = (bits >> 64) & maximum
+        significand = bits & ((1 << 64) - 1)
+        leading = significand >> 63
+        if stored == maximum:
+            if leading == 1 and (significand & ((1 << 63) - 1)) == 0:
+                return ("inf", negative, None)
+            return ("nan", None, None)
+        if stored == 0:
+            # Zeros and subnormals: the value is a tiny multiple of 2^(1 - bias - 63).
+            return ("num", negative, Fraction(significand) * Fraction(2) ** (1 - bias - 63))
+        if leading == 0:
+            return ("nan", None, None)
+        return ("num", negative, Fraction(significand) * Fraction(2) ** (stored - bias - 63))
+    fraction_bits = precision - 1
+    negative = (bits >> (fraction_bits + exponent_bits)) & 1
+    stored = (bits >> fraction_bits) & maximum
+    fraction = bits & ((1 << fraction_bits) - 1)
+    if stored == maximum:
+        if fraction == 0:
+            return ("inf", negative, None)
+        return ("nan", None, None)
+    if stored == 0:
+        return ("num", negative, Fraction(fraction) * Fraction(2) ** (1 - bias - fraction_bits))
+    significand = fraction | (1 << fraction_bits)
+    return ("num", negative, Fraction(significand) * Fraction(2) ** (stored - bias - fraction_bits))
+
+
+def round_integer_to_float(fmt, negative, magnitude):
+    """The bit pattern of the nearest value to +-magnitude, a tie going to an even significand."""
+    _, precision, exponent_bits = fmt
+    if magnitude == 0:
+        return 0
+    top = magnitude.bit_length() - 1
+    if top < precision:
+        significand = magnitude << (precision - 1 - top)
+        exponent = top
+    else:
+        # The magnitude in units of the last place of the result, as an exact fraction.
+        scale = Fraction(1, 1 << (top - (precision - 1)))
+        units = Fraction(magnitude) * scale
+        floor = units.numerator // units.denominator
+        rest = units - floor
+        if rest > Fraction(1, 2) or (rest == Fraction(1, 2) and floor % 2 == 1):
+            floor += 1
+        significand = floor
+        exponent = top
+        if significand == 1 << precision:
+            significand >>= 1
+            exponent += 1
+    maximum = (1 << exponent_bits) - 1
+    stored = exponent + format_bias(fmt)
+    if stored >= maximum:
+        # Too large: infinity.
+        return encode_special(fmt, negative, maximum, 0)
+    fraction = significand & ((1 << (precision - 1)) - 1)
+    if fmt is X87:
+        fraction = significand & ((1 << 63) - 1)
+    return encode_float(fmt, negative, exponent, fraction)
+
+
+def float_to_integer(fmt, bits, width, signed):
+    """The integer result of the conversion, as an unsigned pattern of the width."""
+    kind, negative, value = decode_float(fmt, bits)
+    if signed:
+        low, high = -(1 << (width - 1)), (1 << (width - 1)) - 1
+    else:
+        low, high = 0, (1 << width) - 1
+    if kind == "nan":
+        return 0
+    if kind == "inf":
+        return (low if negative else high) & mask(width)
+    magnitude = math.floor(abs(value))
+    result = -magnitude if negative else magnitude
+    result = max(low, min(high, result))
+    return result & mask(width)
+
+
+class ConvTable:
+    def __init__(self, count, seed):
+        self.count = count
+        self.rng = random.Random(seed)
+        self.lines = []
+
+    def emit(self, name, inputs, outputs):
+        fields = [name]
+        fields.extend(hexs(value) for value in inputs)
+        fields.extend(hexs(value) for value in outputs)
+        self.lines.append(" ".join(fields))
+
+    def integer_inputs(self, width):
+        """Integers around the edges of the width, the rounding points of each format and random ones."""
+        top = mask(width)
+        values = set()
+        for base in (0, 1, 2, 3, 5, top, top - 1, 1 << (width - 1), (1 << (width - 1)) - 1,
+                     (1 << (width - 1)) + 1, (1 << (width - 1)) - 2):
+            values.add(base & top)
+        for k in range(width):
+            for delta in (-1, 0, 1):
+                values.add(((1 << k) + delta) & top)
+                values.add(((-(1 << k)) + delta) & top)
+        # Rounding points: for each precision, a significand with a pattern, then the bits below
+        # it at one half less one, exactly one half, one half plus one, with the kept bit odd and even.
+        for precision in (24, 53, 64):
+            for length in range(precision + 1, width + 1):
+                drop = length - precision
+                for pattern in (1 << (precision - 1), (1 << precision) - 1, (1 << (precision - 1)) | 1,
+                                (1 << (precision - 1)) | 0x5555555555555555 & ((1 << (precision - 1)) - 1)):
+                    kept = pattern << drop
+                    half = 1 << (drop - 1)
+                    for below in (0, 1, half - 1, half, half + 1, (1 << drop) - 1):
+                        values.add((kept | below) & top)
+                        values.add((-(kept | below)) & top)
+        # The edge of binary32's range: 2^128 - 2^103 is the midpoint below 2^128.
+        if width == 128:
+            for delta in (-2, -1, 0, 1, 2):
+                values.add(((1 << 128) - (1 << 103) + delta) & top)
+        out = sorted(values)
+        for _ in range(self.count):
+            bits = self.rng.getrandbits(8) % (width + 1)
+            value = self.rng.getrandbits(bits) if bits else 0
+            if self.rng.getrandbits(1):
+                value = (-value) & top
+            out.append(value)
+        return out
+
+    def to_float(self, name, width, signed, fmt):
+        for value in self.integer_inputs(width):
+            if signed:
+                signed_value = to_signed(value, width)
+                negative = 1 if signed_value < 0 else 0
+                magnitude = abs(signed_value)
+            else:
+                negative = 0
+                magnitude = value
+            self.emit(name, (value,), (round_integer_to_float(fmt, negative, magnitude),))
+
+    def float_inputs(self, fmt, width):
+        """Bit patterns around every exponent that matters for an integer of the width, and special ones."""
+        _, precision, exponent_bits = fmt
+        fraction_bits = precision - 1
+        if fmt is X87:
+            fraction_bits = 63
+        maximum = (1 << exponent_bits) - 1
+        bias = format_bias(fmt)
+        fractions = {0, 1, (1 << fraction_bits) - 1, 1 << (fraction_bits - 1),
+                     (1 << (fraction_bits - 1)) - 1, (1 << (fraction_bits - 1)) + 1,
+                     0x5555555555555555 & ((1 << fraction_bits) - 1),
+                     0x2AAAAAAAAAAAAAAA & ((1 << fraction_bits) - 1)}
+        values = []
+        for exponent in range(-3, width + 4):
+            if exponent + bias <= 0 or exponent + bias >= maximum:
+                continue
+            for negative in (0, 1):
+                for fraction in sorted(fractions):
+                    values.append(encode_float(fmt, negative, exponent, fraction))
+        for negative in (0, 1):
+            # Zeros, the smallest and largest subnormals, the smallest normal, and the largest finite value.
+            for fraction in (0, 1, (1 << fraction_bits) - 1):
+                values.append(encode_special(fmt, negative, 0, fraction, 0))
+            values.append(encode_float(fmt, negative, 1 - bias, 0))
+            values.append(encode_float(fmt, negative, maximum - 1 - bias, (1 << fraction_bits) - 1))
+            values.append(encode_special(fmt, negative, maximum, 0))
+            for fraction in (1, 2, (1 << fraction_bits) - 1, 1 << (fraction_bits - 1)):
+                values.append(encode_special(fmt, negative, maximum, fraction))
+            if fmt is X87:
+                # Patterns the format does not define: unnormal numbers, a pseudo-infinity, pseudo-NaNs.
+                for stored in (1, 63, bias, bias + 70, maximum - 1, maximum):
+                    for fraction in (0, 1, (1 << 63) - 1):
+                        values.append(encode_special(fmt, negative, stored, fraction, 0))
+                # A pseudo-denormal: a zero exponent with the leading bit set.
+                for fraction in (0, 1, (1 << 63) - 1):
+                    values.append(encode_special(fmt, negative, 0, fraction, 1))
+        # Random values: a random exponent near the range, a random fraction, and a random sign.
+        for _ in range(self.count):
+            exponent = self.rng.randrange(-2, width + 4)
+            stored = exponent + bias
+            negative = self.rng.getrandbits(1)
+            fraction = self.rng.getrandbits(fraction_bits)
+            if 0 < stored < maximum:
+                values.append(encode_float(fmt, negative, exponent, fraction))
+        return values
+
+    def from_float(self, name, fmt, width, signed):
+        for bits in self.float_inputs(fmt, width):
+            self.emit(name, (bits,), (float_to_integer(fmt, bits, width, signed),))
+
+
+def build_conv(count, seed):
+    table = ConvTable(count, seed)
+    table.to_float("__floattisf", 128, True, BINARY32)
+    table.to_float("__floattidf", 128, True, BINARY64)
+    table.to_float("__floatuntisf", 128, False, BINARY32)
+    table.to_float("__floatuntidf", 128, False, BINARY64)
+    table.to_float("__floatdixf", 64, True, X87)
+    table.to_float("__floatundixf", 64, False, X87)
+    table.to_float("__floattixf", 128, True, X87)
+    table.to_float("__floatuntixf", 128, False, X87)
+    table.from_float("__fixsfti", BINARY32, 128, True)
+    table.from_float("__fixdfti", BINARY64, 128, True)
+    table.from_float("__fixunssfti", BINARY32, 128, False)
+    table.from_float("__fixunsdfti", BINARY64, 128, False)
+    table.from_float("__fixxfdi", X87, 64, True)
+    table.from_float("__fixunsxfdi", X87, 64, False)
+    table.from_float("__fixunsxfsi", X87, 32, False)
+    table.from_float("__fixxfti", X87, 128, True)
+    table.from_float("__fixunsxfti", X87, 128, False)
+    return "\n".join(table.lines) + "\n"
+
+
 def main(argv):
-    count = DEFAULT_RANDOM
+    count = None
     seed = DEFAULT_SEED
     check = False
     path = None
@@ -314,7 +597,10 @@ def main(argv):
     if path is None:
         sys.stderr.write("usage: gen-vectors.py [--random N] [--seed S] [--check] FILE\n")
         return 2
-    text = build(count, seed)
+    if os.path.basename(path).startswith("vectors-conv"):
+        text = build_conv(DEFAULT_RANDOM_CONV if count is None else count, seed)
+    else:
+        text = build(DEFAULT_RANDOM if count is None else count, seed)
     if check:
         with open(path) as handle:
             existing = handle.read()

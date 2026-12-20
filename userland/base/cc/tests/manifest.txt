@@ -96,6 +96,7 @@ ld/ld_out.c
 ld/ld_reloc.c
 ld/ld_sym.c
 ld/ld_tls.c
+ld/ld_version.c
 lib/zc.h
 lib/zc_diag.c
 lib/zc_elf.h
@@ -518,6 +519,7 @@ tests/unit/test_ld_p64_dyn.c
 tests/unit/test_ld_rv.c
 tests/unit/test_ld_stub.c
 tests/unit/test_ld_sym.c
+tests/unit/test_ld_version.c
 tests/unit/test_ld_wide.c
 tests/unit/test_ld_x64.c
 tests/unit/test_m68k_abi.c

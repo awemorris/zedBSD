@@ -98,6 +98,7 @@ struct paint_item {
 	layout_unit y;
 	layout_unit width;
 	layout_unit height;
+	/* An image's or a video's alpha is the opacity it is drawn with (its color is unused). */
 	uint32_t color;
 	/* The index of the pin of the box the item was painted for in the list's pins (0: none). */
 	uint32_t pin;

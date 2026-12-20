@@ -87,6 +87,36 @@
 #define REPRODUCIBLE_VALUE_OK 0
 #endif
 
+/*
+ * 6.7.13.1p4: the alternate spelling with the underscores gives the same value as the attribute; 6.10.2p9: an attribute
+ * that is not known gives 0.  The operator appears only in #if (6.10.2p11), so each comparison is made here.
+ */
+#if __has_c_attribute(__deprecated__) == __has_c_attribute(deprecated)
+#define DEPRECATED_ALTERNATE_OK 1
+#else
+#define DEPRECATED_ALTERNATE_OK 0
+#endif
+#if __has_c_attribute(__fallthrough__) == __has_c_attribute(fallthrough)
+#define FALLTHROUGH_ALTERNATE_OK 1
+#else
+#define FALLTHROUGH_ALTERNATE_OK 0
+#endif
+#if __has_c_attribute(__maybe_unused__) == __has_c_attribute(maybe_unused)
+#define MAYBE_UNUSED_ALTERNATE_OK 1
+#else
+#define MAYBE_UNUSED_ALTERNATE_OK 0
+#endif
+#if __has_c_attribute(__nodiscard__) == __has_c_attribute(nodiscard)
+#define NODISCARD_ALTERNATE_OK 1
+#else
+#define NODISCARD_ALTERNATE_OK 0
+#endif
+#if __has_c_attribute(no_such_attribute_name) == 0
+#define UNKNOWN_ATTRIBUTE_OK 1
+#else
+#define UNKNOWN_ATTRIBUTE_OK 0
+#endif
+
 /* 6.7.13.5 EXAMPLE: a structure, an enumeration, an enumerator and a typedef name that are deprecated. */
 struct [[deprecated]] S {
 	int a;
@@ -388,13 +418,13 @@ check_attribute_values(void)
 	C23_CHECK(REPRODUCIBLE_VALUE_OK == 1);
 
 	/* 6.7.13.1p4: the alternate spelling with the underscores gives the same value as the attribute. */
-	C23_CHECK(__has_c_attribute(__deprecated__) == __has_c_attribute(deprecated));
-	C23_CHECK(__has_c_attribute(__fallthrough__) == __has_c_attribute(fallthrough));
-	C23_CHECK(__has_c_attribute(__maybe_unused__) == __has_c_attribute(maybe_unused));
-	C23_CHECK(__has_c_attribute(__nodiscard__) == __has_c_attribute(nodiscard));
+	C23_CHECK(DEPRECATED_ALTERNATE_OK == 1);
+	C23_CHECK(FALLTHROUGH_ALTERNATE_OK == 1);
+	C23_CHECK(MAYBE_UNUSED_ALTERNATE_OK == 1);
+	C23_CHECK(NODISCARD_ALTERNATE_OK == 1);
 
-	/* 6.10.2: an attribute that is not known gives the value 0. */
-	C23_CHECK(__has_c_attribute(no_such_attribute_name) == 0);
+	/* 6.10.2p9: an attribute that is not known gives the value 0. */
+	C23_CHECK(UNKNOWN_ATTRIBUTE_OK == 1);
 
 	/* Records that this group of checks ran. */
 	groups_run++;

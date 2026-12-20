@@ -3268,6 +3268,8 @@ page_hit_node_in(
 	layout_unit py;
 	layout_unit left;
 	layout_unit top;
+	layout_unit origin_x;
+	layout_unit origin_y;
 	int depth;
 
 	*offset_x = 0;
@@ -3289,10 +3291,12 @@ page_hit_node_in(
 		box = layout_box_of(tree, node);
 		if (entry == NULL || entry->frame == NULL || entry->frame->tree == NULL || box == NULL)
 			break;
+		if (!page_box_content_origin(tree, box, node, &origin_x, &origin_y))
+			break;
 
 		/* The point in the frame's own document: from its content box. */
-		px -= box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
-		py -= box->y + box->border[CSS_TOP] + box->padding[CSS_TOP];
+		px -= origin_x;
+		py -= origin_y;
 		if (px < 0 || py < 0 || px >= box->width || py >= box->height)
 			break;
 		tree = entry->frame->tree;
@@ -3301,8 +3305,8 @@ page_hit_node_in(
 		inner = layout_hit_node(tree, px, py);
 		if (inner == NULL)
 			break;
-		left += box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT] - tree->scroll_x;
-		top += box->y + box->border[CSS_TOP] + box->padding[CSS_TOP] - tree->scroll_y;
+		left += origin_x - tree->scroll_x;
+		top += origin_y - tree->scroll_y;
 		node = inner;
 	}
 	*offset_x = (int)layout_to_px(left);
@@ -3384,8 +3388,8 @@ page_frame_document(
 
 /*
  * Finds the layout a document the page shows was last laid out in (the page's own, or its iframe's as it was painted)
- * and how far that document is from the page's top left, in layout units (an iframe's content box, as page_hit_node_in
- * counts it).  Returns 0 when the document has no layout.
+ * and how far that document is from the page's top left, in layout units (an iframe's content box, from its piece of the
+ * line for an inline iframe, as page_hit_node_in counts it).  Returns 0 when the document has no layout.
  */
 int
 page_frame_tree(
@@ -3401,6 +3405,8 @@ page_frame_tree(
 	const struct layout_box *box;
 	struct frame_cache_entry *entry;
 	struct dom_element *owner;
+	layout_unit origin_x;
+	layout_unit origin_y;
 	int count;
 	int shown;
 
@@ -3435,9 +3441,11 @@ page_frame_tree(
 		entry = frame_cache_find(page, chain[count]);
 		if (box == NULL || entry == NULL || entry->frame == NULL || entry->frame->tree == NULL)
 			return 0;
+		if (!page_box_content_origin(at, box, &chain[count]->node, &origin_x, &origin_y))
+			return 0;
 		at = entry->frame->tree;
-		*left += box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT] - at->scroll_x;
-		*top += box->y + box->border[CSS_TOP] + box->padding[CSS_TOP] - at->scroll_y;
+		*left += origin_x - at->scroll_x;
+		*top += origin_y - at->scroll_y;
 	}
 
 	/* Succeeded: the document's layout. */

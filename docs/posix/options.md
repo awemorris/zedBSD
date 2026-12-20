@@ -43,9 +43,9 @@ The function counts are the rows of the tables [libc](libc.md), [syscalls](sysca
 | `_POSIX_THREAD_ROBUST_PRIO_PROTECT` | Robust mutex priority protection | RPP | `(-1)` | 0 / 0 / 0 / 4 | not provided, reported | consistent. |
 | `_POSIX_THREAD_SPORADIC_SERVER` | Thread sporadic server | TSP | `(-1)` | - | not provided, reported | consistent. |
 | `_POSIX_TYPED_MEMORY_OBJECTS` | Typed memory objects | TYM | `(-1)` | 0 / 0 / 0 / 3 | not provided, reported | the three functions are absent. Consistent. |
-| `_POSIX2_C_DEV` | C-language development utilities | CD | `(-1)` | - | not provided, reported | `c17`, `lex`, `yacc`, `xgettext` have no program. `c17` is required by XSI. |
+| `_POSIX2_C_DEV` | C-language development utilities | CD | `(-1)` | - | not provided, reported | `c17` is installed (`userland/base/cc`); `lex`, `yacc` and `xgettext` have no program, so the option as a whole is not provided. `c17` is required by XSI. |
 | `_POSIX2_FORT_RUN` | FORTRAN runtime utilities | FR | `(-1)` | - | not provided, reported | `asa` has no program. Consistent. |
-| `_POSIX2_SW_DEV` | Software development utilities | SD | `(-1)` | - | not provided, reported | `make` and `ar` exist; `strip` has no program. Consistent. |
+| `_POSIX2_SW_DEV` | Software development utilities | SD | `(-1)` | - | not provided, reported | `make`, `ar` and `strip` are installed. The macro stays `-1`; the option as a whole was not re-examined. |
 | `_POSIX2_UPE` | User portability utilities | UP | `(-1)` | - | mostly provided, not advertised | 10 of the 11 utilities are present (`bg crontab fg jobs fc mailx man more talk vi`); `ex` has no command. Required by XSI. Add it (effort M) and advertise. |
 | `_XOPEN_UUCP` | UUCP utilities | UU | `(-1)` | - | not provided, reported | `uucp`, `uustat`, `uux` have no program. Consistent. |
 
@@ -55,7 +55,7 @@ The utility groups (CD, FR, SD, UP, UU) count programs, not functions; they are 
 
 | Macro | Group | Verdict | Evidence and action |
 | --- | --- | --- | --- |
-| `_XOPEN_UNIX` | XSI option | claimed (`1`), requirements unmet | `_XOPEN_VERSION` is `700` (800 required), `c17` is missing, the UP option is not advertised. **Do not claim** until these are fixed (see [xsi](xsi.md)). |
+| `_XOPEN_UNIX` | XSI option | claimed (`1`), requirements unmet | `_XOPEN_VERSION` is `700` (800 required) and the UP option is not advertised. **Do not claim** until these are fixed (see [xsi](xsi.md)). |
 | `_XOPEN_CRYPT` | Encryption group | claimed (`1`), provided | `crypt` accepts a `$6$` setting and the two-character salt of the traditional DES (see [libc](libc.md)). Keep the claim. |
 | `_XOPEN_ENH_I18N` | Enhanced internationalization group | claimed (`1`) | must not be `-1` on an XSI system. The wide-character limits are in [environment](environment.md). |
 | `_XOPEN_SHM` | Shared memory group | claimed (`1`), provided | must not be `-1` on an XSI system. The System V shared memory functions are in the kernel (see [syscalls](syscalls.md) `shmget`, `shmat`, `shmctl`, `shmdt`). Keep the claim. |
@@ -70,7 +70,7 @@ Judged from the macros above. A group is listed when it is advertised, or when a
 
 | Claim | Why not | To claim it |
 | --- | --- | --- |
-| `_XOPEN_UNIX` (the XSI option) | `_XOPEN_VERSION` is 700; no `c17`; the UP option is not advertised | the three items above |
+| `_XOPEN_UNIX` (the XSI option) | `_XOPEN_VERSION` is 700; the UP option is not advertised | the two items above |
 | `_POSIX_MESSAGE_PASSING` with the value `200809L` | the value is not allowed | value `202405L` |
 | `_XOPEN_REALTIME`, `_XOPEN_REALTIME_THREADS`, `_POSIX_PRIORITY_SCHEDULING`, `_POSIX_MEMLOCK`, `_POSIX_TYPED_MEMORY_OBJECTS`, `_POSIX_THREAD_PRIO_*`, `_POSIX_THREAD_PRIORITY_SCHEDULING`, the CPU-time clocks, sporadic servers | the functions are absent | do not claim; the current `-1` is right |
 

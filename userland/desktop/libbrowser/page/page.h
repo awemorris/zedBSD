@@ -62,7 +62,7 @@ typedef void (*page_request_done)(void *context, struct net_request *request);
  * was parsed (script.c): its location (resolved against the document's
  * URL), the URL the response came from after its redirects (NULL when the
  * fetch gave none), how the fetch ended (0, or an errno value), the
- * response's status and Content-Type, and the bytes it brought.  The page owns it from
+ * response's status, Content-Type and headers (a CORS check reads them), and the bytes it brought.  The page owns it from
  * page_add_prefetched to page_destroy.
  */
 struct page_prefetched {
@@ -71,6 +71,7 @@ struct page_prefetched {
 	int error;
 	int status;
 	struct wb_buffer mime;
+	struct wb_buffer headers;
 	struct wb_buffer bytes;
 };
 
@@ -591,10 +592,12 @@ int page_integrity_matches(const char *metadata, const unsigned char *data, size
 int page_import_module(void *context, struct bind_window *window, const char *url, int json, vm_value *namespace_object);
 int page_deferred_run(struct page *page);
 int page_sheets_fire_links(struct page *page);
+/* What the sheet of a <link> of the page's document is, for the CSSOM (struct bind_host's link_sheet_state). */
+int page_sheets_link_state(void *context, struct dom_element *element, struct bind_link_state *state);
 
 /* The parser-blocking scripts and the style sheets fetched before a document is parsed (script.c). */
 int page_scan_scripts(const char *base, const unsigned char *bytes, size_t length, struct wb_vector *locations, struct wb_vector *kinds);
-int page_add_prefetched(struct page *page, const char *location, const char *final_url, int error, int response_status, const char *mime, const unsigned char *bytes, size_t length);
+int page_add_prefetched(struct page *page, const char *location, const char *final_url, int error, int response_status, const char *mime, const char *headers, size_t headers_length, const unsigned char *bytes, size_t length);
 const struct page_prefetched *page_prefetched_find(const struct page *page, const char *location);
 
 /* Style sheets (sheets.c). */
@@ -770,6 +773,7 @@ struct dom_node *page_hit_node_in(struct page *page, int x, int y, int *offset_x
 struct dom_element *page_frame_owner(struct page *page, const struct dom_document *document, int *shown);
 struct dom_document *page_frame_document(struct page *page, const struct dom_element *element);
 int page_frame_tree(struct page *page, const struct dom_document *document, struct layout_tree **tree, layout_unit *left, layout_unit *top);
+int page_box_content_origin(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, layout_unit *x, layout_unit *y);
 int page_frame_view_transition(void *context, struct dom_element *element, int step);
 double page_frame_view_transition_duration(void *context, struct dom_element *element);
 double page_transition_longest(const struct layout_box *box, int depth);

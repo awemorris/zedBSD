@@ -21,7 +21,7 @@ A utility counts as present when `userland/base` has a program of that name or t
 | `batch` | Base | dir | partial | R | the same program as `at` (userland/base/at/main.c): none of the options of `at` are accepted, only the job from standard input |
 | `bc` | Base | dir | supported | P | installed |
 | `bg` | UP | builtin | supported | H | shell built-in; shell case(s) b53 as expected |
-| `c17` | CD | none | n/a | P | no program of this name; `_POSIX2_C_DEV` is -1 (the CD option is reported unsupported), but XSI conformance requires `c17` (see [xsi](xsi.md)) |
+| `c17` | CD | dir | supported | R | userland/base/cc (`c17` is one of the programs its Makefile installs, in `/usr/bin`); `userland/base/cc/tests/xcu-c17.sh` covers the options `-c -D -E -g -G -I -L -l -O -o -R -s -U -B`, the operands (`.c`, `.i`, `.o`, `.a`, `.so`), the exit status after a compile error and the `_POSIX_C_SOURCE=202405L` POSIX headers (15 cases, plus a 16th when `getconf` is given). `-l l` and `-l y` fail with `cannot find` because no `liblex` or `libyacc` library exists. `_POSIX2_C_DEV` is -1, so the CD option is not claimed: the option also needs `lex` and `yacc`, which are absent (see [xsi](xsi.md)) |
 | `cal` | XSI | dir | supported | P | installed |
 | `cat` | Base | dir | supported | P | installed |
 | `cd` | Base | builtin | supported | H | shell built-in; shell case(s) b33, b34 as expected |
@@ -125,7 +125,7 @@ A utility counts as present when `userland/base` has a program of that name or t
 | `sort` | Base | dir | supported | P | installed |
 | `split` | Base | dir | supported | P | installed |
 | `strings` | Base | dir | supported | P | installed |
-| `strip` | SD | none | n/a | P | no program or built-in of this name; the option is reported unsupported (`_POSIX2_SW_DEV` is -1) |
+| `strip` | SD | dir | supported | R | `userland/base/strip/main.c` (installed in `/usr/bin`): takes file operands only and no options; each operand is an ELF object, executable or shared object, or an archive of such files. `_POSIX2_SW_DEV` is -1, so the SD option is not claimed |
 | `stty` | Base | dir | supported | P | installed |
 | `tabs` | XSI | dir | supported | P | installed |
 | `tail` | Base | dir | supported | P | installed |
@@ -167,7 +167,9 @@ A utility counts as present when `userland/base` has a program of that name or t
 | `yacc` | CD | none | n/a | P | no program or built-in of this name; the option is reported unsupported (`_POSIX2_C_DEV` is -1) |
 | `zcat` | XSI | dir | supported | O | userland/base/compress/main.c: no options, as in the synopsis |
 
-Summary of the 155 utilities: 1 missing, 9 n/a, 8 partial, 137 supported.
+Summary of the 155 utilities: 1 missing, 7 n/a, 8 partial, 139 supported.
+
+`userland/base/cc` installs `cc`, `c89`, `c99`, `c11` and `c23` besides `c17`. These names are not in the utility list of POSIX.1-2024; each is the same driver with a different default language standard, and none of them is a row of the table above.
 
 ### Collating sequence
 

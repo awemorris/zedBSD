@@ -704,6 +704,35 @@ css_engine_add_parsed(
 }
 
 /*
+ * Adds an author sheet the caller parsed after the ones added before it,
+ * applying under every one of media_count media lists (NULL ones hold);
+ * the engine takes the sheet and frees it with itself, and only borrows
+ * the lists.  A sheet it did not take (an error) stays the caller's.
+ */
+int
+css_engine_add_owned(
+	struct css_engine *engine,
+	struct css_sheet *sheet,
+	const struct css_media *const *media,
+	size_t media_count)
+{
+	struct cascade_sheet *sheets;
+	int error;
+
+	/* Appends it as a lent sheet. */
+	error = css_engine_add_parsed(engine, sheet, media, media_count);
+	if (error != 0)
+		return error;
+
+	/* The engine frees it from here. */
+	sheets = engine->sheets.items;
+	sheets[engine->sheets.count - 1U].owned = sheet;
+
+	/* Succeeded: the sheet is the engine's. */
+	return 0;
+}
+
+/*
  * Records the element whose sheet the engine's most recently added sheet
  * is (a <style>), whose parent is the root of the sheet's implicit @scope.
  */
@@ -2352,7 +2381,7 @@ cascade_presentational(
 	if (error == 0 && font && value != NULL)
 		error = cascade_hint_color(&units, "color", value);
 
-	/* An SVG element's fill, stroke and color attributes are presentation attributes: declarations of specificity zero. */
+	/* An SVG element's fill, stroke, color and opacity attributes are presentation attributes: declarations of specificity zero. */
 	if (error == 0 && element->ns == DOM_NS_SVG) {
 		value = dom_attribute_ascii(element, "fill");
 		if (value != NULL)
@@ -2363,6 +2392,9 @@ cascade_presentational(
 		value = dom_attribute_ascii(element, "color");
 		if (error == 0 && value != NULL)
 			error = cascade_hint_value(&units, "color", value);
+		value = dom_attribute_ascii(element, "opacity");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_value(&units, "opacity", value);
 	}
 
 	/* A line break's clear attribute clears the floats beside it. */

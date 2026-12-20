@@ -57,7 +57,7 @@ static int encoding_is_label_space(unsigned unit);
 static int encoding_is_xml_space(unsigned char byte);
 static int encoding_search(const char *label);
 static int encoding_emit(struct wb_units *out, uint32_t code_point);
-static int encoding_emit_error(struct wb_units *out);
+static int encoding_emit_error(struct wb_decoder *decoder, struct wb_units *out);
 static int encoding_step(struct wb_decoder *decoder, int byte, struct wb_units *out);
 static int encoding_step_single_byte(struct wb_decoder *decoder, int byte, struct wb_units *out);
 static int encoding_step_user_defined(int byte, struct wb_units *out);
@@ -339,6 +339,10 @@ wb_decoder_feed(
 	size_t index;
 	int error;
 
+	/* UTF-8 and the encodings with no decoder are not read here. */
+	if (decoder->encoding == WB_ENCODING_UTF_8 || !wb_encoding_decodes(decoder->encoding))
+		return EINVAL;
+
 	/* Reads each byte. */
 	for (index = 0; index < length; index++) {
 		error = encoding_step(decoder, (int)bytes[index], out);
@@ -463,11 +467,13 @@ encoding_emit(
 	return wb_units_append_code_point(out, code_point);
 }
 
-/* Appends the character that stands for a sequence that is an error. */
+/* Counts a sequence that is an error and appends the character that stands for it. */
 static int
 encoding_emit_error(
+	struct wb_decoder *decoder,
 	struct wb_units *out)
 {
+	decoder->errors++;
 	return wb_units_append_code_point(out, ENCODING_REPLACEMENT_CHARACTER);
 }
 
@@ -502,7 +508,7 @@ encoding_step(
 		break;
 	}
 
-	/* An encoding with no decoder reads nothing; wb_encoding_decode never starts one. */
+	/* An encoding with no decoder reads nothing; wb_decoder_feed refuses one, so none comes here. */
 	return 0;
 }
 
@@ -526,7 +532,7 @@ encoding_step_single_byte(
 	/* The table's code point, or an error for a byte that has none. */
 	code_point = wb_encoding_single_byte[decoder->encoding - WB_ENCODING_SINGLE_BYTE_FIRST][byte - 0x80];
 	if (code_point == 0U)
-		return encoding_emit_error(out);
+		return encoding_emit_error(decoder, out);
 	return encoding_emit(out, code_point);
 }
 
@@ -563,7 +569,7 @@ encoding_step_replacement(
 	if (decoder->replaced)
 		return 0;
 	decoder->replaced = 1;
-	return encoding_emit_error(out);
+	return encoding_emit_error(decoder, out);
 }
 
 /* Reads one byte of UTF-16, big or little endian: two bytes make a unit, a pair of units a character. */
@@ -583,7 +589,7 @@ encoding_step_utf16(
 			decoder->have_lead = 0;
 			decoder->lead = 0;
 			decoder->lead_surrogate = 0;
-			return encoding_emit_error(out);
+			return encoding_emit_error(decoder, out);
 		}
 		return 0;
 	}
@@ -609,7 +615,7 @@ encoding_step_utf16(
 		decoder->lead_surrogate = 0;
 		if (unit >= 0xDC00U && unit <= 0xDFFFU)
 			return encoding_emit(out, 0x10000U + ((high - 0xD800U) << 10) + (unit - 0xDC00U));
-		error = encoding_emit_error(out);
+		error = encoding_emit_error(decoder, out);
 		if (error != 0)
 			return error;
 	}
@@ -620,7 +626,7 @@ encoding_step_utf16(
 		return 0;
 	}
 	if (unit >= 0xDC00U && unit <= 0xDFFFU)
-		return encoding_emit_error(out);
+		return encoding_emit_error(decoder, out);
 	return encoding_emit(out, unit);
 }
 
@@ -641,7 +647,7 @@ encoding_step_shift_jis(
 	if (byte < 0) {
 		if (decoder->lead != 0U) {
 			decoder->lead = 0;
-			return encoding_emit_error(out);
+			return encoding_emit_error(decoder, out);
 		}
 		return 0;
 	}
@@ -667,7 +673,7 @@ encoding_step_shift_jis(
 			return encoding_emit(out, wb_encoding_jis0208[pointer]);
 
 		/* An error; a second byte that is ASCII is then read again as a byte of its own. */
-		error = encoding_emit_error(out);
+		error = encoding_emit_error(decoder, out);
 		if (error != 0)
 			return error;
 		if (byte < 0x80)
@@ -690,7 +696,7 @@ encoding_step_shift_jis(
 	}
 
 	/* Any other byte is an error. */
-	return encoding_emit_error(out);
+	return encoding_emit_error(decoder, out);
 }
 
 /* Reads one byte of EUC-JP: single bytes, the half-width katakana and pairs of the JIS X 0208 or 0212 index. */
@@ -710,7 +716,7 @@ encoding_step_euc_jp(
 	if (byte < 0) {
 		if (decoder->lead != 0U) {
 			decoder->lead = 0;
-			return encoding_emit_error(out);
+			return encoding_emit_error(decoder, out);
 		}
 		return 0;
 	}
@@ -751,7 +757,7 @@ encoding_step_euc_jp(
 			return encoding_emit(out, code_point);
 
 		/* An error; a second byte that is ASCII is then read again as a byte of its own. */
-		error = encoding_emit_error(out);
+		error = encoding_emit_error(decoder, out);
 		if (error != 0)
 			return error;
 		if (byte < 0x80)
@@ -770,7 +776,7 @@ encoding_step_euc_jp(
 	}
 
 	/* Any other byte is an error. */
-	return encoding_emit_error(out);
+	return encoding_emit_error(decoder, out);
 }
 
 /* Reads one byte of ISO-2022-JP: ASCII, Roman and Katakana singles and JIS X 0208 pairs, switched by escape sequences. */
@@ -800,7 +806,7 @@ encoding_step_iso2022(
 		decoder->output_flag = 0;
 		if (byte <= 0x7F && byte != 0x0E && byte != 0x0F)
 			return encoding_emit(out, (uint32_t)byte);
-		return encoding_emit_error(out);
+		return encoding_emit_error(decoder, out);
 
 	case ISO2022_ROMAN:
 		/* ESC starts an escape sequence. */
@@ -821,7 +827,7 @@ encoding_step_iso2022(
 			return encoding_emit(out, 0x203EU);
 		if (byte <= 0x7F && byte != 0x0E && byte != 0x0F)
 			return encoding_emit(out, (uint32_t)byte);
-		return encoding_emit_error(out);
+		return encoding_emit_error(decoder, out);
 
 	case ISO2022_KATAKANA:
 		/* ESC starts an escape sequence. */
@@ -838,7 +844,7 @@ encoding_step_iso2022(
 		decoder->output_flag = 0;
 		if (byte >= 0x21 && byte <= 0x5F)
 			return encoding_emit(out, 0xFF61U - 0x21U + (uint32_t)byte);
-		return encoding_emit_error(out);
+		return encoding_emit_error(decoder, out);
 
 	case ISO2022_LEAD:
 		/* ESC starts an escape sequence. */
@@ -858,13 +864,13 @@ encoding_step_iso2022(
 			decoder->state = ISO2022_TRAIL;
 			return 0;
 		}
-		return encoding_emit_error(out);
+		return encoding_emit_error(decoder, out);
 
 	case ISO2022_TRAIL:
 		/* An escape in the middle of a pair is an error, and starts the sequence. */
 		if (byte == 0x1B) {
 			decoder->state = ISO2022_ESCAPE_START;
-			return encoding_emit_error(out);
+			return encoding_emit_error(decoder, out);
 		}
 
 		/* The second byte makes a pointer into the JIS X 0208 index. */
@@ -875,13 +881,13 @@ encoding_step_iso2022(
 			if ((size_t)pointer < wb_encoding_jis0208_count)
 				code_point = wb_encoding_jis0208[pointer];
 			if (code_point == 0U)
-				return encoding_emit_error(out);
+				return encoding_emit_error(decoder, out);
 			return encoding_emit(out, code_point);
 		}
 
 		/* The end of the stream, or another byte, is an error; the end is then read again. */
 		decoder->state = ISO2022_LEAD;
-		error = encoding_emit_error(out);
+		error = encoding_emit_error(decoder, out);
 		if (error != 0)
 			return error;
 		if (byte < 0)
@@ -899,7 +905,7 @@ encoding_step_iso2022(
 		/* Anything else is an error, and is read again in the state before the escape. */
 		decoder->output_flag = 0;
 		decoder->state = decoder->output_state;
-		error = encoding_emit_error(out);
+		error = encoding_emit_error(decoder, out);
 		if (error != 0)
 			return error;
 		return encoding_step_iso2022(decoder, byte, out);
@@ -947,14 +953,14 @@ encoding_iso2022_escape(
 		was_output = decoder->output_flag;
 		decoder->output_flag = 1;
 		if (was_output)
-			return encoding_emit_error(out);
+			return encoding_emit_error(decoder, out);
 		return 0;
 	}
 
 	/* An unknown one is an error; its two bytes are read again in the state before the escape. */
 	decoder->output_flag = 0;
 	decoder->state = decoder->output_state;
-	error = encoding_emit_error(out);
+	error = encoding_emit_error(decoder, out);
 	if (error != 0)
 		return error;
 	error = encoding_step_iso2022(decoder, (int)lead, out);

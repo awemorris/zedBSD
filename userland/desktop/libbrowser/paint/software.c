@@ -811,7 +811,8 @@ software_rect(
 
 /*
  * Draws an image item: each pixel it touches takes the image's pixel under
- * the pixel's centre, weighed by the share of its square the item's
+ * the pixel's centre (its texels' alpha scaled by the item's, the opacity it
+ * is drawn with), weighed by the share of its square the item's
  * rectangle (cut to the clip) covers, as a rectangle's pixels are.  The
  * GPU's fragment shader maps the pixels the same way, in the same
  * single-precision steps.
@@ -835,6 +836,7 @@ software_image(
 	float coverage_x;
 	float coverage_y;
 	uint32_t texel;
+	uint32_t fade;
 	int first_x;
 	int last_x;
 	int first_y;
@@ -848,6 +850,7 @@ software_image(
 	image = item->image;
 	if (image->pixels == NULL)
 		return;
+	fade = item->color >> 24;
 
 	/* The image's place and its texels to a pixel. */
 	origin_x = floorf(layout_to_px(item->x) + 0.5f);
@@ -901,6 +904,8 @@ software_image(
 			if (u > image->width - 1)
 				u = image->width - 1;
 			texel = image->pixels[(size_t)v * (size_t)image->width + (size_t)u];
+			if (fade != 255U)
+				texel = (texel & 0x00ffffffU) | ((((texel >> 24) * fade + 127U) / 255U) << 24);
 			software_blend(bitmap, x, y, texel, coverage_x * coverage_y, 0);
 		}
 	}
@@ -1082,7 +1087,7 @@ software_video(
 	/* No layer: the video's rectangle in black. */
 	black = *item;
 	black.kind = PAINT_RECT;
-	black.color = 0xff000000U;
+	black.color = item->color & 0xff000000U;
 	software_rect(bitmap, &black, scroll_y, clip);
 }
 
