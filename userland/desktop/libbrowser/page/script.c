@@ -37,6 +37,11 @@
 /* The task-round limit that detects loops without virtual-clock progress. */
 #define SCRIPT_SETTLE_ROUNDS	10000
 
+/* What a script element's type says it is (script_kind). */
+#define SCRIPT_KIND_NONE	0
+#define SCRIPT_KIND_CLASSIC	1
+#define SCRIPT_KIND_MODULE	2
+
 /* The deepest inserted subtree searched for scripts. */
 #define SCRIPT_INSERT_DEPTH	512
 
@@ -123,7 +128,8 @@ static int script_type_runs(const struct dom_element *script);
 static int script_type_module(const struct dom_element *script);
 static int script_attribute(struct page *page, const struct dom_element *element, const char *name, struct dom_attribute **attribute);
 static int script_run_file(struct page *page, const struct vm_string *src);
-static int script_ascii_equal_folded(const struct vm_string *string, const char *ascii);
+static int script_range_equal_folded(const struct vm_string *string, size_t start, size_t end, const char *ascii);
+static int script_kind(const struct dom_element *script);
 static int script_request(void *context, const struct bind_request *request, bind_request_done done, void *done_context, void **handle);
 static void script_request_cancel(void *context, void *handle);
 static int script_fetch_file(struct page *page, const char *href, struct wb_buffer *bytes);
@@ -2124,25 +2130,69 @@ script_cookie_set(
 	return 0;
 }
 
-/* Tells whether a parser-inserted script asks for the module path. */
+/* Decides what a script element's type (or language) says it is: a classic script, a module, or neither (a data block). */
+static int
+script_kind(
+	const struct dom_element *script)
+{
+	const struct vm_string *type;
+	const struct vm_string *language;
+	size_t start;
+	size_t end;
+	size_t index;
+	uint16_t unit;
+	int same;
+
+	/* An empty type, or no type and no or an empty language, is JavaScript. */
+	type = dom_attribute_ascii(script, "type");
+	language = dom_attribute_ascii(script, "language");
+	if ((type != NULL && type->length == 0) ||
+	    (type == NULL && (language == NULL || language->length == 0)))
+		return SCRIPT_KIND_CLASSIC;
+
+	/* A type is read without the ASCII whitespace around it, in any case. */
+	if (type != NULL) {
+		start = 0;
+		end = type->length;
+		while (start < end) {
+			unit = vm_string_at(type, start);
+			if (unit != 0x09 && unit != 0x0a && unit != 0x0c && unit != 0x0d && unit != 0x20)
+				break;
+			start++;
+		}
+		while (end > start) {
+			unit = vm_string_at(type, end - 1);
+			if (unit != 0x09 && unit != 0x0a && unit != 0x0c && unit != 0x0d && unit != 0x20)
+				break;
+			end--;
+		}
+		for (index = 0; script_types[index] != NULL; index++) {
+			same = script_range_equal_folded(type, start, end, script_types[index]);
+			if (same)
+				return SCRIPT_KIND_CLASSIC;
+		}
+		if (script_range_equal_folded(type, start, end, "module"))
+			return SCRIPT_KIND_MODULE;
+		return SCRIPT_KIND_NONE;
+	}
+
+	/* Without a type, the language names a text/ type. */
+	for (index = 0; script_types[index] != NULL; index++) {
+		if (strncmp(script_types[index], "text/", 5) != 0)
+			continue;
+		same = script_range_equal_folded(language, 0, language->length, script_types[index] + 5);
+		if (same)
+			return SCRIPT_KIND_CLASSIC;
+	}
+	return SCRIPT_KIND_NONE;
+}
+
+/* Tells whether a script asks for the module path. */
 static int
 script_type_module(
 	const struct dom_element *script)
 {
-	const struct dom_attribute *attribute;
-	size_t index;
-	int same;
-
-	for (index = 0; index < script->attribute_count; index++) {
-		attribute = &script->attributes[index];
-		if (attribute->ns != DOM_NS_NONE)
-			continue;
-		same = vm_string_equal_ascii(attribute->name, "type");
-		if (!same)
-			continue;
-		return script_ascii_equal_folded(attribute->value, "module");
-	}
-	return 0;
+	return script_kind(script) == SCRIPT_KIND_MODULE;
 }
 
 /* Tells whether a script element's type attribute asks for a classic script. */
@@ -2150,37 +2200,7 @@ static int
 script_type_runs(
 	const struct dom_element *script)
 {
-	const struct dom_attribute *attribute;
-	const struct vm_string *type;
-	size_t index;
-	int same;
-
-	/* The type attribute (found by comparing names: the element's atoms are the parser's). */
-	type = NULL;
-	for (index = 0; index < script->attribute_count; index++) {
-		attribute = &script->attributes[index];
-		if (attribute->ns != DOM_NS_NONE)
-			continue;
-		same = vm_string_equal_ascii(attribute->name, "type");
-		if (same) {
-			type = attribute->value;
-			break;
-		}
-	}
-
-	/* No type, or an empty one, is JavaScript. */
-	if (type == NULL || type->length == 0)
-		return 1;
-
-	/* Otherwise one of the JavaScript MIME types, in any case. */
-	for (index = 0; script_types[index] != NULL; index++) {
-		same = script_ascii_equal_folded(type, script_types[index]);
-		if (same)
-			return 1;
-	}
-
-	/* Another type (a module, a template, data) does not run in this pass. */
-	return 0;
+	return script_kind(script) == SCRIPT_KIND_CLASSIC;
 }
 
 /* Finds an element's attribute of no namespace by its ASCII name (*attribute is NULL when it has none). */
@@ -2275,10 +2295,12 @@ script_run_file(
 	return 0;
 }
 
-/* Tells whether a string equals lower-case ASCII text, ignoring the case of its ASCII letters. */
+/* Tells whether a range of a string equals lower-case ASCII text, ignoring the case of its ASCII letters. */
 static int
-script_ascii_equal_folded(
+script_range_equal_folded(
 	const struct vm_string *string,
+	size_t start,
+	size_t end,
 	const char *ascii)
 {
 	uint16_t unit;
@@ -2287,12 +2309,12 @@ script_ascii_equal_folded(
 
 	/* The lengths must match. */
 	length = strlen(ascii);
-	if (string->length != length)
+	if (end - start != length)
 		return 0;
 
 	/* Then every unit, folded. */
-	for (index = 0; index < string->length; index++) {
-		unit = vm_string_at(string, index);
+	for (index = 0; index < length; index++) {
+		unit = vm_string_at(string, start + index);
 		if (unit >= 'A' && unit <= 'Z')
 			unit = (uint16_t)(unit + 0x20U);
 		if (unit != (unsigned char)ascii[index])
