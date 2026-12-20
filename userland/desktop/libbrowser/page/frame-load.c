@@ -59,6 +59,7 @@ static int frame_load_ask_unload(struct page *page, struct wb_vector *asked);
 static int frame_unload_collect(struct wb_vector *windows, struct wb_vector *remotes, struct bind_window *window, int with_root);
 static int frame_unload_fire(struct page *page, struct wb_vector *windows, struct wb_vector *remotes);
 static int frame_load_start(struct page *page, struct dom_element *element, struct vm_string *source);
+static int frame_load_blank(const struct vm_string *source);
 static int frame_load_allowed(struct dom_document *document, const struct wb_buffer *location, int foreign, int *allowed);
 static int frame_load_current(struct frame_load *load);
 static int frame_load_activate(struct frame_load *load);
@@ -296,7 +297,7 @@ frame_load_asks(
 
 	/* The initial about:blank that is completed in place: its own document hears nothing. */
 	blank = element->tag == DOM_TAG_IFRAME && dom_attribute_ascii(element, "srcdoc") == NULL &&
-	    (target == NULL || target->length == 0 || vm_string_equal_ascii(target, "about:blank"));
+	    (target == NULL || frame_load_blank(target) || vm_string_equal_ascii(target, "about:blank"));
 	if (blank)
 		return 0;
 
@@ -869,6 +870,25 @@ frame_load_scan(
 	return 0;
 }
 
+/* Tells whether a source names nothing: every unit is an HTML space (TAB, LF, FF, CR, SPACE), or there are none. */
+static int
+frame_load_blank(
+	const struct vm_string *source)
+{
+	uint16_t unit;
+	size_t index;
+
+	/* Any other unit names something. */
+	for (index = 0; index < source->length; index++) {
+		unit = vm_string_at(source, index);
+		if (unit != 0x09U && unit != 0x0aU && unit != 0x0cU && unit != 0x0dU && unit != 0x20U)
+			return 0;
+	}
+
+	/* Only spaces, or empty. */
+	return 1;
+}
+
 /* Starts one real source attempt with a stable native owner and copied complete URL. */
 static int
 frame_load_start(
@@ -907,7 +927,7 @@ frame_load_start(
 		/* Absence, empty source and about:blank use the genuine initial blank owner. */
 		if (source == NULL) {
 			blank = 1;
-		} else if (source->length == 0) {
+		} else if (frame_load_blank(source)) {
 			blank = 1;
 		} else {
 			blank = vm_string_equal_ascii(source, "about:blank");
@@ -915,7 +935,7 @@ frame_load_start(
 	}
 
 	/* Objects without a usable data source have no resource to navigate. */
-	if (!blank && source == NULL)
+	if (!blank && (source == NULL || frame_load_blank(source)))
 		return 0;
 
 	/* Resolve actual source text using this Document's base, before allocating request storage. */
@@ -1861,9 +1881,15 @@ frame_load_inline(
 		return 0;
 	}
 
-	/* A script with a source is fetched where the parser stands (a web one through the loader, waited for), and run as the page's own are. */
+	/* A source that names nothing is not the document's own text: the script does not run. */
 	source = dom_attribute_ascii(script, "src");
-	if (source != NULL && source->length != 0 && window->host.context != NULL) {
+	if (source != NULL && frame_load_blank(source)) {
+		script->node.flags |= DOM_NODE_SCRIPT_STARTED;
+		return 0;
+	}
+
+	/* A script with a source is fetched where the parser stands (a web one through the loader, waited for), and run as the page's own are. */
+	if (source != NULL && window->host.context != NULL) {
 		struct page *page;
 
 		page = window->host.context;

@@ -1136,6 +1136,7 @@ script_prepare_external(
 	struct wb_buffer bytes;
 	struct page_script *last;
 	int remote;
+	int blank;
 	int error;
 
 	/* A stable entry owns the source and roots its element while pending. */
@@ -1155,10 +1156,13 @@ script_prepare_external(
 	error = vm_string_to_utf8(src, &href);
 	if (error == 0 && page->base == NULL)
 		error = EINVAL;
-	if (error == 0)
+
+	/* A source that names nothing is fetched from nowhere and fails at the next checkpoint. */
+	blank = error == 0 && page_url_blank(wb_buffer_string(&href));
+	if (error == 0 && !blank)
 		error = page_resolve_location(page->base, wb_buffer_string(&href), &location);
 	if (error == 0) {
-		entry->location = strdup(wb_buffer_string(&location));
+		entry->location = strdup(blank ? "" : wb_buffer_string(&location));
 		if (entry->location == NULL)
 			error = ENOMEM;
 	}
@@ -1185,7 +1189,10 @@ script_prepare_external(
 
 	/* Web URLs use the page's asynchronous loader; local bytes are ready for the next checkpoint. */
 	remote = net_loader_takes(entry->location);
-	if (page->loader != NULL && remote) {
+	if (blank) {
+		entry->failed = 1;
+		entry->ready = 1;
+	} else if (page->loader != NULL && remote) {
 		error = net_loader_client_send(page_client(page), entry->location, NET_FETCH_DOCUMENT, NULL, script_arrived, entry, &entry->request);
 	} else {
 		error = page_fetch(page_cookies(page), page->base, entry->location, &bytes, NULL);
@@ -2180,6 +2187,10 @@ script_run_file(
 	error = vm_string_to_utf8(src, &href);
 	if (error == 0 && page->base == NULL)
 		error = EINVAL;
+
+	/* A source that names nothing is not the page's own document. */
+	if (error == 0 && page_url_blank(wb_buffer_string(&href)))
+		error = EINVAL;
 	if (error == 0)
 		error = script_fetch_file(page, wb_buffer_string(&href), &bytes);
 	name_length = href.length;
@@ -2705,6 +2716,10 @@ script_scan_add(
 	int remote;
 	int same;
 	int error;
+
+	/* A src that names nothing is fetched from nowhere. */
+	if (page_url_blank(wb_buffer_string(src)))
+		return 0;
 
 	/* The location the parser would fetch (a src that is no URL is the parser's to report). */
 	wb_buffer_init(&location);

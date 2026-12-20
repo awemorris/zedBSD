@@ -618,6 +618,7 @@ int page_link_at(struct page *page, int x, int y, struct wb_buffer *href, int *f
 int page_image_at(struct page *page, int x, int y, const struct img_bitmap **bitmap, struct wb_buffer *source);
 int page_resolve_file(const char *base, const char *href, struct wb_buffer *out);
 int page_resolve_location(const char *base, const char *href, struct wb_buffer *out);
+int page_url_blank(const char *text);
 int page_record_visited(struct page *page, const struct wb_buffer *url);
 void page_images_init(struct page *page);
 int page_images_fetch_deferred(struct page *page);

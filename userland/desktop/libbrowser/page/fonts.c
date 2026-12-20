@@ -196,6 +196,12 @@ fonts_add_face(
 		return error;
 	}
 
+	/* A source that names nothing is not the document's own bytes. */
+	if (page_url_blank(wb_buffer_string(&location))) {
+		wb_buffer_release(&location);
+		return 0;
+	}
+
 	/* A face the page has already is not loaded again. */
 	font = fonts_find(page, face, wb_buffer_string(&location));
 	if (font != NULL) {

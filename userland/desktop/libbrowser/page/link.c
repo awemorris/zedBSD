@@ -179,6 +179,14 @@ page_resolve_location(
 	return 0;
 }
 
+/* Tells whether a URL attribute's value names nothing: it is empty, or only HTML spaces (TAB, LF, FF, CR, SPACE). */
+int
+page_url_blank(
+	const char *text)
+{
+	return text[strspn(text, " \t\n\f\r")] == '\0';
+}
+
 /*
  * Reads what a URL (resolved against a page's location) names, as a
  * script, a stylesheet or an image would: a data: URL's body, a file:

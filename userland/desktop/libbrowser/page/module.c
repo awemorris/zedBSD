@@ -22,6 +22,8 @@ struct page_inline_module {
 	struct wb_units source;
 	/* A root named by the script's src: fetched like any dependency, not held here. */
 	int external;
+	/* Whether the src names nothing: nothing is fetched and the element hears error. */
+	int blank;
 	/* The script element of an external root, which hears load or error, and its integrity attribute (NULL when it has none). */
 	struct dom_element *element;
 	char *integrity;
@@ -87,6 +89,7 @@ page_module_enqueue(
 	const char *fragment;
 	size_t index;
 	size_t integrity;
+	int blank;
 	int status;
 
 	entry = calloc(1, sizeof(*entry));
@@ -105,11 +108,13 @@ page_module_enqueue(
 			base = page->base;
 			if (base == NULL)
 				base = "about:blank";
-			if (status == 0)
+			blank = status == 0 && page_url_blank(wb_buffer_string(&href));
+			if (status == 0 && !blank)
 				status = page_resolve_location(base, wb_buffer_string(&href), &url);
 			wb_buffer_release(&href);
 			if (status == 0) {
-				entry->url = strdup(wb_buffer_string(&url));
+				entry->url = strdup(blank ? "" : wb_buffer_string(&url));
+				entry->blank = blank;
 				entry->external = 1;
 				entry->element = script;
 				if (entry->url == NULL)
@@ -212,10 +217,10 @@ page_modules_run(
 	}
 	for (index = 0; index < page->module_scripts.count; index++) {
 		entry = *(struct page_inline_module **)wb_vector_at(&page->module_scripts, index);
-		status = js_module_graph_run(page->module_graph, entry->url, &syntax);
+		status = entry->blank ? ENOENT : js_module_graph_run(page->module_graph, entry->url, &syntax);
 		if (status == ENOMEM)
 			return status;
-		if (status != 0)
+		if (status != 0 && !entry->blank)
 			module_report(page, entry, status, &syntax);
 
 		/* A script with a src hears load when its graph fetched (even if it threw), else error. */
