@@ -179,6 +179,7 @@ static int script_fetch_sync(void *context, const char *href, struct wb_buffer *
 static int script_request_sync(void *context, const struct bind_request *request, bind_request_done done, void *done_context);
 static void script_fetch_arrived(void *context, struct net_request *request);
 static int script_access_start(struct page *page, const struct bind_request *request, const char *location, struct script_access *access);
+static int script_request_headers(struct page *page, const struct bind_request *request, const struct script_access *access, struct wb_buffer *lines);
 static int script_access_check(struct page *page, const struct script_access *access, const char *location, const char *url, const char *headers, size_t length, int *opaque);
 static void script_access_refused(struct page *page, const struct script_access *access, const char *location, const char *why);
 static int script_access_owns(struct page *page, const struct script_access *access, const char *url);
@@ -809,6 +810,38 @@ script_access_check(
 }
 
 /*
+ * Writes the header lines a script's request goes out with: the binding's, then the Origin: of a request that is not
+ * a GET or HEAD, or whose mode is CORS to another origin.  The binding has dropped the headers a script may not set.
+ */
+static int
+script_request_headers(
+	struct page *page,
+	const struct bind_request *request,
+	const struct script_access *access,
+	struct wb_buffer *lines)
+{
+	struct wb_buffer origin;
+	const char *method;
+	int error;
+
+	error = 0;
+	if (request->headers != NULL)
+		error = wb_buffer_append_string(lines, request->headers);
+	method = request->method != NULL ? request->method : "GET";
+	if (error == 0 && ((access->mode == BIND_MODE_CORS && !access->own) || (strcmp(method, "GET") != 0 && strcmp(method, "HEAD") != 0))) {
+		wb_buffer_init(&origin);
+		if (access->origin[0] != '\0')
+			error = wb_buffer_append_string(&origin, access->origin);
+		else
+			error = page_origin_text(page, &origin);
+		if (error == 0)
+			error = wb_buffer_printf(lines, "Origin: %s\r\n", wb_buffer_string(&origin));
+		wb_buffer_release(&origin);
+	}
+	return error;
+}
+
+/*
  * Makes a script's request and waits for it (a synchronous XMLHttpRequest):
  * the method, headers and body go with it, done is called before this
  * returns, with the response or the error.  A local or data resource is
@@ -826,6 +859,7 @@ script_request_sync(
 	struct net_send send;
 	struct script_access access;
 	struct wb_buffer location;
+	struct wb_buffer lines;
 	int opaque;
 	int remote;
 	int error;
@@ -835,13 +869,17 @@ script_request_sync(
 	if (page->base == NULL)
 		return EINVAL;
 	wb_buffer_init(&location);
+	wb_buffer_init(&lines);
 	error = page_resolve_href(page, request->href, &location);
 	remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
 	memset(&access, 0, sizeof(access));
 	access.credentials = NET_CREDENTIALS_INCLUDE;
 	if (error == 0 && remote)
 		error = script_access_start(page, request, wb_buffer_string(&location), &access);
+	if (error == 0 && remote)
+		error = script_request_headers(page, request, &access, &lines);
 	if (error != 0) {
+		wb_buffer_release(&lines);
 		wb_buffer_release(&location);
 		return error;
 	}
@@ -849,12 +887,13 @@ script_request_sync(
 	/* The request with its method, headers and body, waited for. */
 	memset(&send, 0, sizeof(send));
 	send.method = request->method;
-	send.headers = request->headers;
+	send.headers = lines.length != 0 ? wb_buffer_string(&lines) : NULL;
 	send.body = request->body;
 	send.body_length = request->body_length;
 	send.credentials = access.credentials;
 	net_response_init(&response);
 	error = page_send_response_now(page, wb_buffer_string(&location), NET_FETCH_SCRIPT_API, &send, &response);
+	wb_buffer_release(&lines);
 	opaque = 0;
 	if (error == 0 && remote)
 		error = script_access_check(page, &access, wb_buffer_string(&location), wb_buffer_string(&response.url),
@@ -894,6 +933,7 @@ script_request(
 	struct wb_buffer location;
 	struct wb_buffer bytes;
 	struct wb_buffer final_url;
+	struct wb_buffer lines;
 	const char *response_url;
 	int response_status;
 	int kept;
@@ -907,12 +947,15 @@ script_request(
 	if (page->base == NULL)
 		return EINVAL;
 	wb_buffer_init(&location);
+	wb_buffer_init(&lines);
 	error = page_resolve_href(page, request->href, &location);
 	remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
 	plain = request->method == NULL || strcmp(request->method, "GET") == 0;
 	memset(&access, 0, sizeof(access));
 	if (error == 0 && remote)
 		error = script_access_start(page, request, wb_buffer_string(&location), &access);
+	if (error == 0 && remote)
+		error = script_request_headers(page, request, &access, &lines);
 
 	/* A web resource runs with the same loader as images and inserted scripts. */
 	if (error == 0 && page->loader != NULL && remote) {
@@ -927,7 +970,7 @@ script_request(
 			entry->access = access;
 			memset(&send, 0, sizeof(send));
 			send.method = request->method;
-			send.headers = request->headers;
+			send.headers = lines.length != 0 ? wb_buffer_string(&lines) : NULL;
 			send.body = request->body;
 			send.body_length = request->body_length;
 			send.credentials = access.credentials;
@@ -948,7 +991,8 @@ script_request(
 			}
 		}
 
-		/* The loader copied the resolved location. */
+		/* The loader copied the resolved location and the header lines. */
+		wb_buffer_release(&lines);
 		wb_buffer_release(&location);
 		return error;
 	}
@@ -960,7 +1004,7 @@ script_request(
 
 		memset(&send, 0, sizeof(send));
 		send.method = request->method;
-		send.headers = request->headers;
+		send.headers = lines.length != 0 ? wb_buffer_string(&lines) : NULL;
 		send.body = request->body;
 		send.body_length = request->body_length;
 		send.credentials = access.credentials;
@@ -977,6 +1021,7 @@ script_request(
 		else
 			done(done_context, error, 0, NULL, "", NULL, 0);
 		net_response_release(&response);
+		wb_buffer_release(&lines);
 		wb_buffer_release(&location);
 		return 0;
 	}
@@ -1005,6 +1050,7 @@ script_request(
 	done(done_context, error, response_status, response_url, "", bytes.data, bytes.length);
 	wb_buffer_release(&bytes);
 	wb_buffer_release(&final_url);
+	wb_buffer_release(&lines);
 	wb_buffer_release(&location);
 	return 0;
 }
