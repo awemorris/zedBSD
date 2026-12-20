@@ -43,6 +43,7 @@ struct function_proxy_roots {
 static void function_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void function_env_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void function_import_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void function_script_source_trace(struct vm_heap *heap, struct vm_cell *cell);
 
 /* The cell type of functions: objects that also hold their realm's objects through the realm's tracer. */
 const struct vm_cell_type vm_function_type = {
@@ -52,6 +53,11 @@ const struct vm_cell_type vm_function_type = {
 /* The cell type of environments: they hold their parent and their slots. */
 const struct vm_cell_type vm_env_type = {
 	"environment", function_env_trace, NULL
+};
+
+/* The cell type of script source metadata: it keeps its script's URL alive, and nothing else. */
+const struct vm_cell_type vm_script_source_type = {
+	"script source", function_script_source_trace, NULL
 };
 
 /* An import binding keeps the target module environment alive. */
@@ -973,6 +979,64 @@ vm_throw_stack(
 	return realm->throw_stack;
 }
 
+/*
+ * Makes the metadata of a script (see struct vm_script_source): its URL
+ * (NULL when not known) and VM_SOURCE_* flags.  Returns NULL without
+ * memory.
+ */
+struct vm_script_source *
+vm_script_source_create(
+	struct vm_heap *heap,
+	struct vm_string *url,
+	uint32_t flags)
+{
+	struct vm_script_source *source;
+	struct vm_cell *root;
+
+	/* The URL stays reachable while the cell is allocated, which may collect. */
+	root = NULL;
+	if (url != NULL) {
+		root = &url->cell;
+		if (vm_heap_add_root(heap, &root) != 0)
+			return NULL;
+	}
+	source = vm_heap_alloc(heap, &vm_script_source_type, sizeof(*source));
+	if (url != NULL)
+		vm_heap_remove_root(heap, &root);
+	if (source == NULL)
+		return NULL;
+	source->url = url;
+	source->flags = flags;
+
+	/* Succeeded: the metadata, not yet attached to any function. */
+	return source;
+}
+
+/*
+ * Reads function->source (or a frame's) as script source metadata; NULL
+ * when the value is not one (undefined when the function has none).
+ */
+const struct vm_script_source *
+vm_script_source_of(
+	vm_value source)
+{
+	struct vm_cell *cell;
+	int managed;
+
+	/* Only a cell can be one. */
+	managed = vm_value_is_cell(source);
+	if (!managed)
+		return NULL;
+
+	/* Only this type of cell is, whatever else the embedder keeps there. */
+	cell = vm_value_as_cell(source);
+	if (cell->type != &vm_script_source_type)
+		return NULL;
+
+	/* Succeeded: the metadata. */
+	return (const struct vm_script_source *)cell;
+}
+
 /* Owns direct invocation values without depending on conservative C-stack scanning. */
 static int
 function_retain(
@@ -1418,6 +1482,23 @@ function_trace(
 	vm_heap_mark_value(heap, function->scope);
 
 	/* Succeeded: the function's owned graph was marked. */
+	return;
+}
+
+/* Marks the URL a source metadata cell holds. */
+static void
+function_script_source_trace(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	struct vm_script_source *source;
+
+	/* The URL is the only cell it refers to; it holds no Document and no realm. */
+	source = (struct vm_script_source *)cell;
+	if (source->url != NULL)
+		vm_heap_mark(heap, &source->url->cell);
+
+	/* Succeeded: the URL is kept. */
 	return;
 }
 

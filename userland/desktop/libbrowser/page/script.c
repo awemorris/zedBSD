@@ -141,6 +141,7 @@ static int script_kind(const struct dom_element *script);
 static int script_request(void *context, const struct bind_request *request, bind_request_done done, void *done_context, void **handle);
 static void script_request_cancel(void *context, void *handle);
 static int script_fetch_file(struct page *page, const char *href, struct wb_buffer *bytes);
+static int script_location_url(const char *location, struct wb_buffer *out);
 static int script_scan_starts(const unsigned char *bytes, size_t length, size_t at, const char *lower);
 static size_t script_scan_find(const unsigned char *bytes, size_t length, size_t at, const char *lower);
 static int script_scan_tag(const unsigned char *bytes, size_t length, size_t *at, const char *first_name, struct wb_buffer *first, int *has_first, const char *second_name, struct wb_buffer *second, int *has_second);
@@ -1547,6 +1548,7 @@ script_finish(
 	struct page_script *entry,
 	struct bind_window *window)
 {
+	struct wb_buffer url;
 	const char *event_type;
 	int canceled;
 	int error;
@@ -1561,11 +1563,16 @@ script_finish(
 		return error;
 	}
 
-	/* Successful bytes run; a fetch failure skips execution. */
+	/* Successful bytes run, as the script of the URL they came from; a fetch failure skips execution. */
 	if (!entry->failed) {
-		bind_window_set_current_script(window, &entry->element->node);
-		error = bind_run_script(window, entry->source.data, entry->source.length, entry->location);
-		bind_window_set_current_script(window, NULL);
+		wb_buffer_init(&url);
+		error = script_location_url(entry->location, &url);
+		if (error == 0) {
+			bind_window_set_current_script(window, &entry->element->node);
+			error = bind_run_script_external(window, entry->source.data, entry->source.length, wb_buffer_string(&url));
+			bind_window_set_current_script(window, NULL);
+		}
+		wb_buffer_release(&url);
 	}
 	event_type = "load";
 	if (entry->failed)
@@ -2476,17 +2483,18 @@ script_run_file(
 	const struct vm_string *src)
 {
 	struct wb_buffer href;
+	struct wb_buffer location;
 	struct wb_buffer path;
 	struct wb_buffer bytes;
 	struct wb_buffer line;
 	struct wb_units units;
 	const unsigned char *data;
 	size_t length;
-	size_t name_length;
 	int error;
 
 	/* The src as UTF-8, and the bytes of the file or data: URL it names. */
 	wb_buffer_init(&href);
+	wb_buffer_init(&location);
 	wb_buffer_init(&path);
 	wb_buffer_init(&bytes);
 	wb_buffer_init(&line);
@@ -2500,11 +2508,14 @@ script_run_file(
 		error = EINVAL;
 	if (error == 0)
 		error = script_fetch_file(page, wb_buffer_string(&href), &bytes);
-	name_length = href.length;
-	if (name_length > SCRIPT_NAME_MAX)
-		name_length = SCRIPT_NAME_MAX;
+
+	/* The script is named by the URL its source resolves to; a data: URL's name is cut short, as only its start tells what it is. */
 	if (error == 0)
-		error = wb_buffer_append(&path, href.data, name_length);
+		error = page_resolve_location(page->base, wb_buffer_string(&href), &location);
+	if (error == 0 && strncmp(wb_buffer_string(&location), "data:", 5U) == 0 && location.length > SCRIPT_NAME_MAX)
+		error = wb_buffer_append(&path, location.data, SCRIPT_NAME_MAX);
+	else if (error == 0)
+		error = script_location_url(wb_buffer_string(&location), &path);
 
 	/* The bytes, as UTF-8 text without a byte order mark. */
 	data = bytes.data;
@@ -2520,7 +2531,7 @@ script_run_file(
 
 	/* The script runs, or the console says why it could not load. */
 	if (error == 0) {
-		error = bind_run_script(page->window, units.data, units.length, wb_buffer_string(&path));
+		error = bind_run_script_external(page->window, units.data, units.length, wb_buffer_string(&path));
 	} else if (error != ENOMEM) {
 		error = wb_buffer_printf(&line, "Failed to load the script %s: %s", wb_buffer_string(&href), wb_os_error_text(error));
 		if (error == 0)
@@ -2529,6 +2540,7 @@ script_run_file(
 
 	/* Frees the buffers. */
 	wb_buffer_release(&href);
+	wb_buffer_release(&location);
 	wb_buffer_release(&path);
 	wb_buffer_release(&bytes);
 	wb_buffer_release(&line);
@@ -2570,6 +2582,25 @@ script_range_equal_folded(
 
 	/* The same text. */
 	return 1;
+}
+
+/* Writes the URL of a script from its location: the absolute path of a local file becomes its file: URL, any other location is a URL already. */
+static int
+script_location_url(
+	const char *location,
+	struct wb_buffer *out)
+{
+	int error;
+
+	/* A local file's path. */
+	if (location[0] == '/') {
+		error = net_url_from_file_path(location, out);
+		return error;
+	}
+
+	/* Already a URL. */
+	error = wb_buffer_append_string(out, location);
+	return error;
 }
 
 /* Reads a parser-blocking script's bytes: the ones fetched before the document was parsed, or else at once. */

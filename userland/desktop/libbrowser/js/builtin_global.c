@@ -32,6 +32,7 @@ static int global_parse_float(struct vm_realm *realm, vm_value this_value, const
 static int global_is_nan(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int global_is_finite(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int global_eval(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int global_evaluate(struct vm_realm *realm, const struct vm_string *source, int strict, vm_value metadata, vm_value *result);
 static uint32_t global_skip_space(const struct vm_string *string, uint32_t index);
 static int global_digit(uint16_t unit, int radix);
 static uint16_t global_unit(const struct vm_string *string, uint32_t index);
@@ -79,13 +80,74 @@ js_builtin_install_global(
 /*
  * Evaluates source text as global code (strict when asked or when it says
  * so) and stores its completion value; a syntax error is thrown as a
- * SyntaxError.
+ * SyntaxError.  The code carries no source metadata.
  */
 int
 js_builtin_evaluate(
 	struct vm_realm *realm,
 	const struct vm_string *source,
 	int strict,
+	vm_value *result)
+{
+	int status;
+
+	/* The code of the browser itself says nowhere it was made. */
+	status = global_evaluate(realm, source, strict, VM_VALUE_UNDEFINED, result);
+	return status;
+}
+
+/*
+ * Evaluates source text made at run time (eval, the Function constructor) as
+ * js_builtin_evaluate does, and gives the code the metadata of the script that
+ * is running: its URL and whether its errors are muted, marked as made at run
+ * time.  When the running script has none (the browser's own code), neither
+ * does the new code.
+ */
+int
+js_builtin_evaluate_dynamic(
+	struct vm_realm *realm,
+	const struct vm_string *source,
+	int strict,
+	vm_value *result)
+{
+	const struct vm_script_source *parent;
+	struct vm_script_source *made;
+	struct vm_cell *root;
+	vm_value metadata;
+	int status;
+
+	/* The script that is running, which the code made here belongs to. */
+	parent = vm_script_source_of(vm_running_source(realm));
+	if (parent == NULL) {
+		status = global_evaluate(realm, source, strict, VM_VALUE_UNDEFINED, result);
+		return status;
+	}
+
+	/* Its metadata, kept while the code is compiled and run. */
+	made = vm_script_source_create(realm->heap, parent->url, VM_SOURCE_DYNAMIC | (parent->flags & VM_SOURCE_MUTED));
+	if (made == NULL)
+		return ENOMEM;
+	root = &made->cell;
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+	metadata = vm_value_cell(made);
+	status = global_evaluate(realm, source, strict, metadata, result);
+	vm_heap_remove_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the completion value. */
+	return 0;
+}
+
+/* Evaluates source text as global code with source metadata (see js_builtin_evaluate). */
+static int
+global_evaluate(
+	struct vm_realm *realm,
+	const struct vm_string *source,
+	int strict,
+	vm_value metadata,
 	vm_value *result)
 {
 	struct wb_units units;
@@ -120,7 +182,7 @@ js_builtin_evaluate(
 	how = 0;
 	if (strict)
 		how = JS_PARSE_STRICT;
-	status = js_run_script(realm, units.data, units.length, how, result, &error);
+	status = js_run_script_source(realm, units.data, units.length, how, metadata, result, &error);
 	wb_units_release(&units);
 
 	/* A syntax error is a SyntaxError; what is not supported yet an Error. */
@@ -407,7 +469,7 @@ global_eval(
 		return 0;
 
 	/* The string as global code. */
-	status = js_builtin_evaluate(realm, (const struct vm_string *)vm_value_as_cell(source), 0, result);
+	status = js_builtin_evaluate_dynamic(realm, (const struct vm_string *)vm_value_as_cell(source), 0, result);
 	if (status != 0)
 		return status;
 

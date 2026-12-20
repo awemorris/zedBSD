@@ -2055,7 +2055,7 @@ frame_load_inline(
 		if (error == 0)
 			error = wb_utf8_to_units(bytes.data, bytes.length, &units);
 		if (error == 0)
-			error = bind_run_script_source(window, units.data, units.length, wb_buffer_string(&location), 0);
+			error = bind_run_script_external(window, units.data, units.length, wb_buffer_string(&location));
 		net_url_release(&base);
 		net_url_release(&parsed);
 		wb_buffer_release(&raw);

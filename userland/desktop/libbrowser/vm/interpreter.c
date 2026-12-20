@@ -65,6 +65,9 @@
 /* What a step reports when the run's entry frame returned. */
 #define INTERPRETER_DONE	(-2)
 
+/* The most frames of a call stack that one error keeps, whatever Error.stackTraceLimit says. */
+#define INTERPRETER_STACK_MAX	100U
+
 /*
  * One run of the interpreter: the realm, the base of the run's entry frame
  * and of the frame running, the offset of the instruction to run in that
@@ -72,7 +75,9 @@
  * generator or an async function has its generator, which the entry
  * frame's suspend instruction saves the frame to; suspended then says the
  * run ended there (result is the value yielded or awaited) rather than by
- * returning.
+ * returning.  outer is the run of the same realm that was running when this
+ * one began (NULL for the first), the one a native function called from
+ * C entered this one from; the realm's running is the innermost.
  */
 struct interpreter {
 	struct vm_realm *realm;
@@ -83,6 +88,7 @@ struct interpreter {
 	vm_value result;
 	struct vm_generator *generator;
 	int suspended;
+	struct interpreter *outer;
 };
 
 static int interpreter_push(struct vm_realm *realm, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, uint32_t caller, uint32_t return_pc, uint64_t result_slot, uint32_t *base);
@@ -112,11 +118,19 @@ static int interpreter_super_construct_array(struct interpreter *run, vm_value a
 static int interpreter_args_rest(struct vm_realm *realm, vm_value arguments, uint32_t first, vm_value *result);
 static struct vm_function *interpreter_function(const struct vm_realm *realm, uint32_t base);
 static void interpreter_note_stack(const struct interpreter *run);
+static void interpreter_stack_trace_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void interpreter_walk(struct vm_realm *realm, vm_value name_key, vm_value skip, uint32_t limit, struct vm_stack_trace *trace, uint32_t *count);
+static struct vm_string *interpreter_frame_name(struct vm_function *function, vm_value name_key);
 static int interpreter_is_strict(const struct interpreter *run);
 static int interpreter_find_scope(struct vm_realm *realm, vm_value scope, vm_value key, vm_value *found);
 static int interpreter_has_binding(struct vm_realm *realm, struct vm_object *object, vm_value key, int *has);
 static double interpreter_f64(vm_value bits);
 static vm_value interpreter_bits(double number);
+
+/* The cell type of a captured call stack: it keeps its frames' names and source metadata and its text. */
+const struct vm_cell_type vm_stack_trace_type = {
+	"stack trace", interpreter_stack_trace_trace, NULL
+};
 
 /*
  * Runs a bytecode function with a this value and arguments, entering the
@@ -297,6 +311,92 @@ vm_interpret_resume(
 		return status;
 
 	/* Succeeded: the value it returned or suspended with. */
+	return 0;
+}
+
+/*
+ * Reports the source metadata of the function the realm's innermost bytecode
+ * frame runs (undefined when the realm runs none, or the function has none).
+ */
+vm_value
+vm_running_source(
+	const struct vm_realm *realm)
+{
+	struct vm_function *function;
+	const struct interpreter *run;
+
+	/* No bytecode runs. */
+	run = realm->running;
+	if (run == NULL)
+		return VM_VALUE_UNDEFINED;
+
+	/* The function of the frame that is running (the one that called the native function, when one runs). */
+	function = interpreter_function(realm, run->base);
+
+	/* Succeeded: what the function was made in. */
+	return function->source;
+}
+
+/*
+ * Captures the call stack of the realm: its innermost frame first, at most
+ * limit frames (and at most INTERPRETER_STACK_MAX).
+ *
+ * When skip is a function, the frames up to and including its innermost
+ * one are left out (none are kept when it is not on the stack), as
+ * Error.captureStackTrace's second argument asks.  A realm with no running
+ * bytecode has a trace of no frames.  Returns 0 with the trace, or ENOMEM.
+ */
+int
+vm_stack_capture(
+	struct vm_realm *realm,
+	uint32_t limit,
+	vm_value skip,
+	struct vm_stack_trace **trace)
+{
+	struct vm_stack_trace *made;
+	struct vm_cell *key_root;
+	vm_value name_key;
+	uint32_t count;
+	int callable;
+	int status;
+
+	/* The most frames kept. */
+	*trace = NULL;
+	if (limit > INTERPRETER_STACK_MAX)
+		limit = INTERPRETER_STACK_MAX;
+
+	/* Only a function is skipped to. */
+	callable = vm_value_is_callable(skip);
+	if (!callable)
+		skip = VM_VALUE_UNDEFINED;
+
+	/* The key a function's own name is read with; its cell is kept while the trace is allocated. */
+	name_key = vm_key_from_ascii(realm->heap, "name");
+	if (name_key == VM_VALUE_EMPTY)
+		return ENOMEM;
+	key_root = vm_value_as_cell(name_key);
+	status = vm_heap_add_root(realm->heap, &key_root);
+	if (status != 0)
+		return status;
+
+	/* The first walk counts the frames to keep. */
+	count = 0;
+	interpreter_walk(realm, name_key, skip, limit, NULL, &count);
+
+	/* The cell for them. */
+	made = vm_heap_alloc(realm->heap, &vm_stack_trace_type, sizeof(*made) + (size_t)count * sizeof(made->frames[0]));
+	if (made == NULL) {
+		vm_heap_remove_root(realm->heap, &key_root);
+		return ENOMEM;
+	}
+
+	/* The second walk fills it, in the same order (it allocates nothing). */
+	made->count = count;
+	interpreter_walk(realm, name_key, skip, limit, made, &count);
+	vm_heap_remove_root(realm->heap, &key_root);
+
+	/* Succeeded: the trace. */
+	*trace = made;
 	return 0;
 }
 
@@ -569,6 +669,10 @@ interpreter_run(
 {
 	int status;
 
+	/* This is the realm's innermost run until it ends; the one it was entered from is outside it. */
+	run->outer = run->realm->running;
+	run->realm->running = run;
+
 	/* One instruction after another. */
 	for (;;) {
 		status = interpreter_step(run);
@@ -576,8 +680,10 @@ interpreter_run(
 			continue;
 
 		/* The entry frame returned. */
-		if (status == INTERPRETER_DONE)
-			return 0;
+		if (status == INTERPRETER_DONE) {
+			status = 0;
+			break;
+		}
 
 		/* An exception looks for a handler; without one it leaves the run (a task asked to end finds none). */
 		if (status == VM_THROWN) {
@@ -585,13 +691,17 @@ interpreter_run(
 			if (status == 0)
 				continue;
 			if (status == VM_THROWN)
-				return VM_THROWN;
+				break;
 		}
 
 		/* Anything else ends the run and drops its frames. */
 		run->realm->stack_top = run->entry;
-		return status;
+		break;
 	}
+
+	/* The run is over: the run it was entered from is the innermost again. */
+	run->realm->running = run->outer;
+	return status;
 }
 
 /* Runs one instruction: the shared ones and those that jump here, the others by their group. */
@@ -2491,6 +2601,150 @@ interpreter_bits(
 
 	/* Reports the bits. */
 	return bits;
+}
+
+/* Marks what a captured call stack keeps: its text, and each frame's function name and source metadata. */
+static void
+interpreter_stack_trace_trace(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	struct vm_stack_trace *trace;
+	uint32_t index;
+
+	/* The text, once the stack was read. */
+	trace = (struct vm_stack_trace *)cell;
+	if (trace->text != NULL)
+		vm_heap_mark(heap, &trace->text->cell);
+
+	/* The frames, until then. */
+	for (index = 0; index < trace->count; index++) {
+		if (trace->frames[index].name != NULL)
+			vm_heap_mark(heap, &trace->frames[index].name->cell);
+		vm_heap_mark_value(heap, trace->frames[index].source);
+	}
+
+	/* Succeeded: what the stack names is kept. */
+	return;
+}
+
+/*
+ * Walks the realm's frames, innermost first: through each run's frames and
+ * on to the run it was entered from.  Stores up to limit frames in the
+ * trace (when it is not NULL) and the number of them in *count.
+ *
+ * A running native function leaves its caller's current instruction at the
+ * call or construction (the running instruction), so the position of a
+ * frame is that of the instruction its run stopped at, and of an outer
+ * frame the call it is waiting for.  When skip is a function, the frames up
+ * to and including the innermost one of that function are not kept (none
+ * are when it is not on the stack).
+ */
+static void
+interpreter_walk(
+	struct vm_realm *realm,
+	vm_value name_key,
+	vm_value skip,
+	uint32_t limit,
+	struct vm_stack_trace *trace,
+	uint32_t *count)
+{
+	struct interpreter *run;
+	struct vm_function *function;
+	struct vm_stack_frame *frame;
+	uint32_t base;
+	uint32_t pc;
+	uint32_t caller;
+	int skipping;
+
+	/* Without a skip every frame counts; with one, none does until it is found. */
+	skipping = skip != VM_VALUE_UNDEFINED;
+	*count = 0;
+	run = realm->running;
+	if (run == NULL)
+		return;
+	base = run->base;
+	pc = run->pc;
+	for (;;) {
+		function = interpreter_function(realm, base);
+
+		/* The frame of the function skipped to ends the skipping. */
+		if (skipping) {
+			if (realm->stack[base + FRAME_FUNCTION] == skip)
+				skipping = 0;
+		} else {
+			/* The frames after the limit are not looked at. */
+			if (*count >= limit)
+				break;
+
+			/* One frame: the function, where it stands, and whether new runs it. */
+			if (trace != NULL) {
+				frame = &trace->frames[*count];
+				frame->name = interpreter_frame_name(function, name_key);
+				frame->source = function->source;
+				frame->line = 0;
+				frame->column = 0;
+				vm_code_position(function->code, pc, &frame->line, &frame->column);
+				frame->flags = 0;
+				if ((realm->stack[base + FRAME_RESULT] & FRAME_CONSTRUCT) != 0U)
+					frame->flags = VM_FRAME_CONSTRUCT;
+			}
+			(*count)++;
+		}
+
+		/* The caller in the same run: it stands at the call that is waiting. */
+		caller = (uint32_t)realm->stack[base + FRAME_CALLER];
+		if (caller != 0U) {
+			pc = (uint32_t)realm->stack[base + FRAME_RETURN] - INTERPRETER_CALL_WORDS;
+			base = caller - 1U;
+			continue;
+		}
+
+		/* The entry frame: the run it was entered from stands where its native function was called. */
+		run = run->outer;
+		if (run == NULL)
+			break;
+		base = run->base;
+		pc = run->pc;
+	}
+
+	/* A function that was not found on the stack leaves no frames. */
+	if (skipping)
+		*count = 0;
+}
+
+/*
+ * Reports the name a frame's function is shown with: the name its code
+ * was given, or else its own name property when that holds a string; NULL
+ * when it has none.
+ */
+static struct vm_string *
+interpreter_frame_name(
+	struct vm_function *function,
+	vm_value name_key)
+{
+	struct vm_property property;
+	struct vm_string *name;
+	int managed;
+	int found;
+
+	/* The name the code was given. */
+	if (function->code->name != NULL && function->code->name->length != 0U)
+		return function->code->name;
+
+	/* A name set later (a function that was named for the variable it was assigned to). */
+	found = vm_object_get_own_ordinary(&function->object, name_key, &property);
+	if (found <= 0 || (property.attributes & VM_PROPERTY_ACCESSOR) != 0U)
+		return NULL;
+	managed = vm_value_is_string(*property.value);
+	if (!managed)
+		return NULL;
+	name = (struct vm_string *)vm_value_as_cell(*property.value);
+	if (name->length == 0U)
+		return NULL;
+
+	/* Succeeded: the name. */
+	return name;
 }
 
 /* Records where each frame stands, from the throwing frame outwards (line:column of its running instruction), for a developer's diagnosis. */

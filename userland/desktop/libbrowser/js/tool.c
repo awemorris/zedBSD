@@ -29,6 +29,7 @@
 
 static int tool_dump_ast(const char *path, unsigned how);
 static int tool_run(const char *path, unsigned how, int dump_code, const void *stack_base);
+static int tool_run_script(struct vm_realm *realm, const char *path, const struct wb_units *units, unsigned how, vm_value *completion, struct js_syntax_error *error);
 static int tool_report(struct vm_realm *realm, const char *path, int status, const struct js_syntax_error *error);
 static void tool_report_job(struct vm_realm *realm, vm_value exception, void *context);
 static int tool_dump_code(struct vm_realm *realm, const struct wb_units *units, unsigned how, struct js_syntax_error *error);
@@ -203,7 +204,7 @@ tool_run(
 	if (dump_code)
 		status = tool_dump_code(realm, &units, how, &error);
 	else
-		status = js_run_script(realm, units.data, units.length, how, &completion, &error);
+		status = tool_run_script(realm, path, &units, how, &completion, &error);
 
 	/* The microtasks the script queued (its promises' reactions and awaits, ws074-p086). */
 	if (!dump_code && status == 0)
@@ -220,6 +221,43 @@ tool_run(
 		return exit_status;
 
 	/* Succeeded: the script ran to its end. */
+	return 0;
+}
+
+/* Runs a script file as a script of its path: its functions say where they came from. */
+static int
+tool_run_script(
+	struct vm_realm *realm,
+	const char *path,
+	const struct wb_units *units,
+	unsigned how,
+	vm_value *completion,
+	struct js_syntax_error *error)
+{
+	struct vm_script_source *source;
+	struct vm_string *url;
+	struct vm_cell *root;
+	int status;
+
+	/* The path, as the script's URL. */
+	url = vm_string_from_utf8(realm->heap, path, strlen(path));
+	if (url == NULL)
+		return ENOMEM;
+	source = vm_script_source_create(realm->heap, url, 0);
+	if (source == NULL)
+		return ENOMEM;
+
+	/* The metadata, kept while the script runs. */
+	root = &source->cell;
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+	status = js_run_script_source(realm, units->data, units->length, how, vm_value_cell(source), completion, error);
+	vm_heap_remove_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the script ran. */
 	return 0;
 }
 
