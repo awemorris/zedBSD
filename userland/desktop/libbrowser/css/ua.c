@@ -9,8 +9,9 @@
  * The user agent's style sheet: the default look of HTML elements, written
  * for browser after the rendering section of the HTML Standard
  * (the first pass: display, margins, fonts, lists and links; and the form
- * controls' look, after Chromium's sheet, ws074-p032).  Scripts always run
- * in this browser, so noscript is never rendered.
+ * controls' look, after Chromium's sheet, ws074-p032).  noscript is not
+ * rendered where scripting is enabled (the scripting media feature); a
+ * document in a sandbox that does not allow scripts has it disabled.
  */
 
 #include "css/internal.h"
@@ -89,7 +90,7 @@ const char css_user_agent_sheet[] =
 	" padding: 0.35em 0.75em 0.625em; }\n"
 	"iframe { border: 2px inset; }\n"
 	"iframe[frameborder=\"0\"], iframe[frameborder=\"no\" i] { border: none; }\n"
-	"noscript { display: none; }\n"
+	"@media (scripting) { noscript { display: none !important; } }\n"
 	"marquee { display: inline-block; text-align: initial; overflow: hidden !important; }\n"
 	"input, textarea, select, button { margin: 0; font-size: 13.333333px; font-family: sans-serif;"
 	" font-weight: normal; font-style: normal; color: black; line-height: normal; text-align: start;"

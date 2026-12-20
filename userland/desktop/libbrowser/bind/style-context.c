@@ -182,6 +182,7 @@ bind_style_context_engine(
 	/* Viewport changes invalidate the engine's own computed-style cache. */
 	css_engine_set_viewport(context->engine, window->viewport_width, window->viewport_height);
 	css_engine_set_color_scheme(context->engine, window->dark);
+	css_engine_set_scripting(context->engine, (window->sandbox & BIND_SANDBOX_SCRIPTS) == 0);
 	css_engine_set_screen(context->engine, (float)window->screen_width, (float)window->screen_height);
 	*engine = context->engine;
 

@@ -490,6 +490,22 @@ bind_frame_viewport(
 }
 
 /*
+ * Tells whether scripting is enabled for a document: it has a window that
+ * is not retired and whose sandbox allows scripts.
+ */
+int
+bind_document_scripting(
+	const struct dom_document *document)
+{
+	const struct bind_window *window;
+
+	window = document->view;
+	if (window == NULL || window->detached)
+		return 0;
+	return (window->sandbox & BIND_SANDBOX_SCRIPTS) == 0;
+}
+
+/*
  * Attaches a completed Window to its Document without a DOM-to-binding include.
  */
 void
