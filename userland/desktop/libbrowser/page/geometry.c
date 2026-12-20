@@ -1396,6 +1396,36 @@ geometry_tree_box(
 	return 1;
 }
 
+/*
+ * Finds where the content box of a node's first box starts in a layout, in layout units from its document's top left:
+ * the box's own place for a block or a replaced box that stands as one, its piece of its line for a replaced box
+ * among inline content.  Returns 0 when it has none.
+ */
+int
+page_box_content_origin(
+	const struct layout_tree *tree,
+	const struct layout_box *box,
+	const struct dom_node *node,
+	layout_unit *x,
+	layout_unit *y)
+{
+	struct layout_rect rect;
+
+	*x = 0;
+	*y = 0;
+	if (box == NULL)
+		return 0;
+	if (geometry_own_place(box)) {
+		rect.x = box->x;
+		rect.y = box->y;
+	} else if (!layout_node_bounds_from(tree, box, node, &rect)) {
+		return 0;
+	}
+	*x = rect.x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
+	*y = rect.y + box->border[CSS_TOP] + box->padding[CSS_TOP];
+	return 1;
+}
+
 /* Adds the extent of a block's lines (their fragments) to a rectangle. */
 static void
 geometry_lines_overflow(
