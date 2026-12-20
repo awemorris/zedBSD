@@ -197,7 +197,13 @@
       headersPush(this, n, v);
     }
     delete(name) { var n = normName(name); if (!headersWrite(this, 'delete', n)) return; if (this._guard === 'request' && forbiddenHeader(n, '')) return; this._list = this._list.filter(function (p) { return p[0] !== n; }); this._index.delete(n); }
-    get(name) { var p = this._index.get(normName(name)); return p !== undefined ? p[1] : null; }
+    get(name) {
+      var n = normName(name), p = this._index.get(n);
+      if (p === undefined) return null;
+      // The entries of set-cookie are kept apart (getSetCookie lists them), but a get joins them like any other name.
+      if (n === 'set-cookie') return this._list.filter(function (q) { return q[0] === n; }).map(function (q) { return q[1]; }).join(', ');
+      return p[1];
+    }
     getSetCookie() { return this._list.filter(function (p) { return p[0] === 'set-cookie'; }).map(function (p) { return p[1]; }); }
     has(name) { return this.get(name) !== null; }
     set(name, value) {

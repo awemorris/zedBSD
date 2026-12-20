@@ -195,7 +195,13 @@ static const char prelude_net_source_0[] =
 	"      headersPush(this, n, v);\n"
 	"    }\n"
 	"    delete(name) { var n = normName(name); if (!headersWrite(this, 'delete', n)) return; if (this._guard === 'request' && forbiddenHeader(n, '')) return; this._list = this._list.filter(function (p) { return p[0] !== n; }); this._index.delete(n); }\n"
-	"    get(name) { var p = this._index.get(normName(name)); return p !== undefined ? p[1] : null; }\n"
+	"    get(name) {\n"
+	"      var n = normName(name), p = this._index.get(n);\n"
+	"      if (p === undefined) return null;\n"
+	"      // The entries of set-cookie are kept apart (getSetCookie lists them), but a get joins them like any other name.\n"
+	"      if (n === 'set-cookie') return this._list.filter(function (q) { return q[0] === n; }).map(function (q) { return q[1]; }).join(', ');\n"
+	"      return p[1];\n"
+	"    }\n"
 	"    getSetCookie() { return this._list.filter(function (p) { return p[0] === 'set-cookie'; }).map(function (p) { return p[1]; }); }\n"
 	"    has(name) { return this.get(name) !== null; }\n"
 	"    set(name, value) {\n"
@@ -273,14 +279,14 @@ static const char prelude_net_source_0[] =
 	"      return new Blob([this._bytes.subarray(s, Math.max(s, e))], { type: type });\n"
 	"    }\n"
 	"  }\n"
-	"  class File extends Blob {\n"
+	"  class File extends Blob {\n";
+static const char prelude_net_source_1[] =
 	"    constructor(parts, name, options) {\n"
 	"      super(parts, options);\n"
 	"      hidden(this, '_name', String(name));\n"
 	"      hidden(this, '_modified', options && options.lastModified !== undefined ? options.lastModified : Date.now());\n"
 	"    }\n"
-	"    get name() { return this._name; }\n";
-static const char prelude_net_source_1[] =
+	"    get name() { return this._name; }\n"
 	"    get lastModified() { return this._modified; }\n"
 	"  }\n"
 	"  tag(File, 'File');\n"
@@ -559,7 +565,8 @@ static const char prelude_net_source_1[] =
 	"    }\n"
 	"    static error() { var r = new Response(null, { status: 200 }); r._status = 0; r._type = 'error'; r._headers._guard = 'immutable'; return r; }\n"
 	"    static json(data, init) {\n"
-	"      var r = new Response(JSON.stringify(data), init);\n"
+	"      var r = new Response(JSON.stringify(data), init);\n";
+static const char prelude_net_source_2[] =
 	"      if (!(init && init.headers && new Headers(init.headers).has('content-type'))) r._headers.set('content-type', 'application/json');\n"
 	"      return r;\n"
 	"    }\n"
@@ -567,8 +574,7 @@ static const char prelude_net_source_1[] =
 	"      var r = new Response(null, { status: status === undefined ? 302 : status });\n"
 	"      r._headers.set('location', new g.URL(url, apiBase()).href);\n"
 	"      r._headers._guard = 'immutable';\n"
-	"      return r;\n";
-static const char prelude_net_source_2[] =
+	"      return r;\n"
 	"    }\n"
 	"  }\n"
 	"  bodyMixin(Response);\n"
@@ -865,14 +871,14 @@ static const char prelude_net_source_2[] =
 	"      return this._textCache;\n"
 	"    }\n"
 	"    // The charset of the override MIME type, else of Content-Type (an unknown label is kept: it means UTF-8).\n"
-	"    _finalCharset() {\n"
+	"    _finalCharset() {\n";
+static const char prelude_net_source_3[] =
 	"      var label = this._mime !== '' ? mimeCharset(this._mime) : null;\n"
 	"      return label !== null ? label : mimeCharset(this._responseHeaders.get('content-type'));\n"
 	"    }\n"
 	"    // The essence of the final MIME type: the override's, else Content-Type's, else text/xml.\n"
 	"    _finalEssence() {\n"
-	"      var essence = mimeEssence(this._mime !== '' ? this._mime : this._responseHeaders.get('content-type'));\n";
-static const char prelude_net_source_3[] =
+	"      var essence = mimeEssence(this._mime !== '' ? this._mime : this._responseHeaders.get('content-type'));\n"
 	"      return essence !== null ? essence : this._mime !== '' ? 'application/octet-stream' : 'text/xml';\n"
 	"    }\n"
 	"    // Forgets the response (a new open, an abort, a timeout, an error).\n"
