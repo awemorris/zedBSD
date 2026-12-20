@@ -1530,7 +1530,7 @@ int css_engine_style_current(struct css_engine *engine, const struct dom_element
 int css_engine_restyle(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *scratch, const struct css_style **style);
 /* How many styles css_engine_restyle found current. */
 uint64_t css_engine_restyle_hits(const struct css_engine *engine);
-/* The bytes of its arena the computed styles of custom properties took since the engine was made (the arena is freed with the engine). */
+/* The bytes the engine keeps until it goes: what it took of its arena for computed values, and the tables that find them. */
 uint64_t css_engine_arena_bytes(const struct css_engine *engine);
 /* Sets the function told of an element whose style came out different from the one kept (or had none kept). */
 void css_engine_set_changed(struct css_engine *engine, void (*changed)(void *context, struct dom_element *element), void *context);
