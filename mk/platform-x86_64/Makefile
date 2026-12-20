@@ -12,6 +12,9 @@ include mk/toolchain-llvm/llvm.mk
 toolchain-platform: toolchain-llvm
 toolchain-cached-platform: toolchain-llvm-cached
 
+include mk/toolchain-zcc/zcc.mk
+toolchain-platform-zcc: toolchain-zcc
+
 include mk/platform-x86_64/libc.mk
 include mk/platform-x86_64/sysroot.mk
 include mk/platform-x86_64/vmunix.mk
