@@ -246,6 +246,8 @@ static const struct bind_interface *const window_interfaces[BIND_INTERFACES] = {
 	&bind_intersection_observer_interface,
 	&bind_resize_observer_interface,
 	&bind_intersection_observer_entry_interface,
+	&bind_resize_observer_entry_interface,
+	&bind_resize_observer_size_interface,
 	&bind_canvas_rendering_context_2d_interface,
 	&bind_canvas_gradient_interface,
 	&bind_canvas_pattern_interface,
@@ -826,10 +828,10 @@ bind_checkpoint(
 	status = window_checkpoint_run(window);
 	bind_unit_end(unit);
 
-	/* A script that changed the document moves what an IntersectionObserver watches. */
-	if (status == 0 && window->intersection_count != 0 && window->document != NULL &&
-	    window->document->generation != window->intersection_generation)
-		status = bind_intersection_note(window);
+	/* A script that changed the document moves what an observer watches. */
+	if (status == 0 && (window->intersection_count != 0 || window->resize_count != 0) && window->document != NULL &&
+	    window->document->generation != window->observer_generation)
+		status = bind_layout_observer_note(window);
 
 	/* Reports how the checkpoint ended. */
 	if (status != 0)
@@ -1074,6 +1076,63 @@ bind_report_exception_at(
 cleanup:
 	wb_buffer_release(&filename);
 	vm_heap_remove_root(realm->heap, &root);
+}
+
+/*
+ * Reports an error the engine found that no script threw: an error event at the window with the message, the
+ * document's URL, line and column 0 and a null error; the console gets the message unless a listener cancels it.
+ */
+void
+bind_report_message(
+	struct bind_window *window,
+	const char *message)
+{
+	struct vm_script_source *origin;
+	struct vm_string *url;
+	struct vm_realm *realm;
+	struct vm_cell *root;
+	struct wb_buffer filename;
+	struct wb_buffer text;
+	int saved;
+	int canceled;
+
+	/* The document's URL names the place. */
+	realm = window->realm;
+	root = NULL;
+	canceled = 0;
+	wb_buffer_init(&filename);
+	wb_buffer_init(&text);
+	if (window->detached || vm_heap_add_root(realm->heap, &root) != 0)
+		goto release;
+	if (bind_document_url(window->document, 0, &filename) != 0)
+		goto cleanup;
+	url = vm_string_from_utf8(realm->heap, wb_buffer_string(&filename), filename.length);
+	if (url == NULL)
+		goto cleanup;
+	root = &url->cell;
+	origin = vm_script_source_create(realm->heap, url, NULL, 0);
+	if (origin == NULL)
+		goto cleanup;
+	root = &origin->cell;
+	if (wb_buffer_append_string(&text, message) != 0)
+		goto cleanup;
+
+	/* A report made while an error is being reported is only said on the console. */
+	if (!window->reporting_error) {
+		saved = window->reporting_error;
+		window->reporting_error = 1;
+		if (window_report_event(window, VM_VALUE_NULL, vm_value_cell(origin), &text, 0, 0, &canceled) != 0)
+			canceled = 0;
+		window->reporting_error = saved;
+	}
+	if (!canceled && !window->detached)
+		bind_console(window, BIND_CONSOLE_ERROR, message);
+
+cleanup:
+	vm_heap_remove_root(realm->heap, &root);
+release:
+	wb_buffer_release(&text);
+	wb_buffer_release(&filename);
 }
 
 /* Retains one managed value without treating immediate values as heap pointers. */

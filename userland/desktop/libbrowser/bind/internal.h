@@ -182,6 +182,8 @@ enum bind_interface_index {
 	BIND_INTERSECTION_OBSERVER,
 	BIND_RESIZE_OBSERVER,
 	BIND_INTERSECTION_OBSERVER_ENTRY,
+	BIND_RESIZE_OBSERVER_ENTRY,
+	BIND_RESIZE_OBSERVER_SIZE,
 	BIND_CANVAS_RENDERING_CONTEXT_2D,
 	BIND_CANVAS_GRADIENT,
 	BIND_CANVAS_PATTERN,
@@ -342,9 +344,10 @@ struct bind_window {
 	/* The task that delivers the IntersectionObservers' entries is queued, and its function (NULL until first needed, traced). */
 	int intersection_task_queued;
 	struct vm_cell *intersection_notify;
-	/* The (observer, target) pairs IntersectionObservers watch, and the document's generation their last update saw. */
+	/* The (observer, target) pairs IntersectionObservers and ResizeObservers watch, and the document's generation the last rendering update's observers saw. */
 	size_t intersection_count;
-	uint32_t intersection_generation;
+	size_t resize_count;
+	uint32_t observer_generation;
 	uint32_t next_timer_id;
 	uint64_t next_sequence;
 	double now;
@@ -700,6 +703,8 @@ extern const struct bind_interface bind_mutation_observer_interface;
 extern const struct bind_interface bind_mutation_record_interface;
 extern const struct bind_interface bind_intersection_observer_interface;
 extern const struct bind_interface bind_intersection_observer_entry_interface;
+extern const struct bind_interface bind_resize_observer_entry_interface;
+extern const struct bind_interface bind_resize_observer_size_interface;
 extern const struct bind_interface bind_resize_observer_interface;
 extern const struct bind_interface bind_canvas_rendering_context_2d_interface;
 extern const struct bind_interface bind_canvas_gradient_interface;
@@ -823,6 +828,11 @@ void bind_environment_disconnect(struct bind_window *window);
 int bind_environment_rendering(struct bind_window *window);
 /* Asks for a rendering update when none is asked for (timer.c). */
 int bind_rendering_request(struct bind_window *window);
+/*
+ * Reports an error the engine found that no script threw: an error event at the window with the message, the
+ * document's URL, line and column 0 and a null error; the console gets the message unless a listener cancels it (window.c).
+ */
+void bind_report_message(struct bind_window *window, const char *message);
 
 /* The registered observer lists, the records and their delivery (mutation.c). */
 void bind_mutation_trace(struct vm_heap *heap, struct bind_window *window);
