@@ -355,75 +355,70 @@ cleanup:
 	return 0;
 }
 
-/*
- * Reads a property through a class method's native home prototype.
- *
- * An inherited getter receives the current method's actual this value.
- */
+/* Reads the super base: the home object's prototype, or null. */
 int
-vm_get_super(
+vm_super_base(
 	struct vm_realm *realm,
 	vm_value home,
-	vm_value key,
-	vm_value this_value,
 	vm_value *result)
 {
 	struct vm_object *object;
-	struct vm_property property;
-	struct vm_accessor *accessor;
-	int is_object;
-	int found;
+
+	*result = VM_VALUE_NULL;
+	if (!vm_value_is_object(home))
+		return vm_throw_error(realm, VM_ERROR_SYNTAX, "'super' keyword unexpected here");
+	object = ((struct vm_object *)vm_value_as_cell(home))->prototype;
+	if (object != NULL)
+		*result = vm_value_cell(object);
+	return 0;
+}
+
+/* Reads super[key]; the key register keeps the converted key. */
+int
+vm_get_super(
+	struct vm_realm *realm,
+	vm_value base,
+	vm_value *key,
+	vm_value this_value,
+	vm_value *result)
+{
+	vm_value converted;
 	int status;
 
-	/* A home object is needed (a method's), and its prototype may be null. */
 	*result = VM_VALUE_UNDEFINED;
-	is_object = vm_value_is_object(home);
-	if (!is_object) {
-		status = vm_throw_error(realm, VM_ERROR_SYNTAX, "'super' keyword unexpected here");
-		if (status != 0)
-			return status;
-
-		/* Succeeded: the native class refusal follows its existing throw contract. */
-		return 0;
-	}
-
-	/* The home object's prototype, where super looks. */
-	object = ((struct vm_object *)vm_value_as_cell(home))->prototype;
-	if (object == NULL) {
-		status = vm_throw_type_error(realm, "Cannot read properties of null");
-		if (status != 0)
-			return status;
-
-		/* Succeeded: the native class refusal follows its existing throw contract. */
-		return 0;
-	}
-
-	/* The property on the prototype's chain. */
-	found = vm_object_find(object, key, &property);
-	if (found < 0)
-		return -found;
-
-	/* A missing descriptor follows the absence path after errors have been excluded. */
-	if (!found)
-		return 0;
-
-	/* A data property's value. */
-	if ((property.attributes & VM_PROPERTY_ACCESSOR) == 0U) {
-		*result = *property.value;
-		return 0;
-	}
-
-	/* A getter, called with the method's this (no getter reads undefined). */
-	accessor = (struct vm_accessor *)vm_value_as_cell(*property.value);
-	if (accessor->getter == VM_VALUE_UNDEFINED)
-		return 0;
-
-	/* Calls the inherited getter with the current method's actual this receiver. */
-	status = vm_call(realm, accessor->getter, this_value, NULL, 0, result);
+	if (!vm_value_is_object(base))
+		return vm_throw_type_error(realm, "Cannot read properties of null");
+	status = vm_to_key(realm, *key, &converted);
 	if (status != 0)
 		return status;
+	*key = converted;
+	return vm_get_receiver(realm, base, converted, this_value, result);
+}
 
-	/* Succeeded: the getter's value. */
+/* Writes super[key] = value. */
+int
+vm_put_super(
+	struct vm_realm *realm,
+	vm_value base,
+	vm_value key,
+	vm_value value,
+	vm_value this_value,
+	int strict)
+{
+	vm_value converted;
+	int done;
+	int status;
+
+	if (!vm_value_is_object(base))
+		return vm_throw_type_error(realm, "Cannot set properties of null");
+	status = vm_to_key(realm, key, &converted);
+	if (status != 0)
+		return status;
+	status = vm_set_receiver(realm, (struct vm_object *)vm_value_as_cell(base), converted, value, this_value, &done);
+	if (status != 0)
+		return status;
+	if (!done && strict)
+		return vm_throw_type_error(realm, "Cannot assign to read only property");
 	return 0;
 }
 
