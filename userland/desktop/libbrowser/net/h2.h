@@ -365,7 +365,9 @@ void h2_session_destroy(struct h2_session *session);
  *    header_block octets: connection error ENHANCE_YOUR_CALM (10.5);
  *  - at END_HEADERS the block is decoded (hpack_decode_block, list limit
  *    header_list), on a closed stream too; a decoding error: connection
- *    error COMPRESSION_ERROR (4.3); a decoded list above header_list: the
+ *    error COMPRESSION_ERROR (4.3); a block that makes the decoder copy
+ *    past its limit (EOVERFLOW): connection error ENHANCE_YOUR_CALM
+ *    (10.5); a decoded list above header_list: the
  *    stream (if open) ends with RST_STREAM CANCEL and closed with error
  *    EMSGSIZE, by_peer 0;
  *  - the section: the first HEADERS of a stream, and every HEADERS while

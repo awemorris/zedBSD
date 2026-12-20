@@ -23,6 +23,9 @@
  *      EPROTO  the input breaks RFC 7541 (a decoding error; HTTP/2 makes
  *              it a connection error of type COMPRESSION_ERROR, RFC 9113
  *              4.3)
+ *      EOVERFLOW  a block makes the decoder copy more than it may
+ *              (HPACK_DECODER_COPY_PER_OCTET; HTTP/2 makes it a
+ *              connection error of type ENHANCE_YOUR_CALM, RFC 9113 10.5)
  *      E2BIG   a decoded field list is larger than the caller allows (the
  *              table is kept in step all the same)
  *      ENOMEM  memory ran out
@@ -75,6 +78,18 @@
  * HPACK_INTEGER_LIMIT with any prefix; a fifth octet is a decoding error.
  */
 #define HPACK_INTEGER_BYTES	4U
+
+/*
+ * The most a block may make the decoder copy out of the dynamic table:
+ * the names that literals with incremental indexing take from it by index
+ * are copied into the new entries, and their octets in one block may come
+ * to HPACK_DECODER_COPY_PER_OCTET per octet of the block and
+ * HPACK_DECODER_COPY_BASE more.  An encoder that refers to names of up to
+ * 64 octets stays below it; without it a dynamic name nearly as large as
+ * the table could be copied once per 2 octets of the block.
+ */
+#define HPACK_DECODER_COPY_PER_OCTET	((size_t)32U)
+#define HPACK_DECODER_COPY_BASE		((size_t)4096U)
 
 /* The largest table a decoder may be started with (hpack_decoder_init), in octets. */
 #define HPACK_DECODER_LIMIT_MAX	((size_t)1024U * 1024U)
@@ -166,7 +181,8 @@ struct hpack_decoder {
  * the decoder's SETTINGS_HEADER_TABLE_SIZE (4096 until the peer says
  * otherwise, RFC 9113 4.3.1).  When max_size changes the next block
  * starts with dynamic table size updates (RFC 7541 4.2): update_due is
- * set, update_min is the smallest max_size since the last block and
+ * set, update_min is the smallest max_size the changes since the last
+ * block reached (the size before the first change is not counted) and
  * update_to the max_size now.  huffman is one of HPACK_HUFFMAN_*.
  *
  * pending, evicted, evicted_count and added are the undo record of the
@@ -274,10 +290,18 @@ void hpack_decoder_release(struct hpack_decoder *decoder);
  * sink returns an error (the call returns that error).  The first of these
  * two results is the one returned.
  *
+ * The names that literals with incremental indexing take from the dynamic
+ * table by index are copied into the new entries; once the octets so
+ * copied in one block pass size * HPACK_DECODER_COPY_PER_OCTET +
+ * HPACK_DECODER_COPY_BASE, decoding stops at that literal before its
+ * field goes to sink, and the call returns EOVERFLOW at once, in place of
+ * E2BIG or an error of sink.
+ *
  * Returns 0 (every field given to sink); E2BIG or the sink's error (the
- * table in step, the decoder usable); EPROTO or ENOMEM (the table is
- * undefined: the decoder must only be released, and HTTP/2 ends the
- * connection with COMPRESSION_ERROR or INTERNAL_ERROR).  EINVAL for a NULL
+ * table in step, the decoder usable); EPROTO, EOVERFLOW or ENOMEM (the
+ * table is undefined: the decoder must only be released, and HTTP/2 ends
+ * the connection with COMPRESSION_ERROR, ENHANCE_YOUR_CALM or
+ * INTERNAL_ERROR).  EINVAL for a NULL
  * decoder, sink or scratch, or a NULL block with a size other than 0
  * (nothing decoded, the table unchanged).
  * RFC 7541 3, 4, 5, 6.
@@ -316,9 +340,8 @@ void hpack_encoder_release(struct hpack_encoder *encoder);
  * becomes smaller, entries are evicted from the end of the table at once
  * (RFC 7541 4.3).  When it changes, the next block starts with the
  * announcement (RFC 7541 4.2, 6.3): two dynamic table size updates (the
- * smallest size since the last block, then the size now) when the size
- * went below what the peer last heard and is now above that smallest, else
- * one (the size now).  The HTTP/2 layer calls this when it applies the
+ * smallest size the changes since the last block reached, then the size
+ * now) when that smallest is below the size now, else one (the size now).  The HTTP/2 layer calls this when it applies the
  * peer's SETTINGS, before it queues the acknowledgement, so every block
  * encoded afterwards follows the acknowledgement on the wire (RFC 7541
  * 4.2: the update follows a settings acknowledgement).
