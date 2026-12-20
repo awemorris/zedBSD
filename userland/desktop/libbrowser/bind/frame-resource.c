@@ -294,6 +294,10 @@ bind_frame_install(
 		host.fetch_sync = parent->host.fetch_sync;
 		host.request_sync = parent->host.request_sync;
 
+		/* Its document's cookies are kept in the page's jar, for its own URL. */
+		host.cookie_get = parent->host.cookie_get;
+		host.cookie_set = parent->host.cookie_set;
+
 		/* Where frames have threads of their own, its frames get threads too. */
 		if (parent->host.frame_attach != NULL) {
 			host.frame_attach = parent->host.frame_attach;
