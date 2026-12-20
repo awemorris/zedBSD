@@ -1291,7 +1291,11 @@ interpreter_scope(
 		status = vm_to_object(realm, registers[words[2]], &value);
 		break;
 	case VM_OP_HAS_BINDING:
-		/* The object register always holds an object (TO_OBJECT made it). */
+		/* The object register holds what TO_OBJECT made; anything else is a compiler fault, not a crash. */
+		if (!vm_value_is_object(registers[words[2]])) {
+			status = vm_throw_type_error(realm, "with statement object is not an object");
+			return status;
+		}
 		status = interpreter_has_binding(realm, (struct vm_object *)vm_value_as_cell(registers[words[2]]), run->code->constants[words[3]], &has);
 		value = has ? VM_VALUE_TRUE : VM_VALUE_FALSE;
 		break;
