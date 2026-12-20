@@ -1386,7 +1386,7 @@ stmt_export(
 			js_fail(parser, "from is expected");
 		js_next(parser);
 		node->second = stmt_module_string(parser);
-		(void)stmt_import_attributes(parser);
+		node->third = stmt_import_attributes(parser);
 		js_semicolon(parser);
 		return node;
 	}
@@ -1434,6 +1434,12 @@ stmt_export(
 			node->first->first = declarator;
 		}
 
+		/* An anonymous function or class is bound to the hidden name, and is named default. */
+		if ((node->flags & JS_FLAG_DEFAULT) != 0U && node->first->text == NULL) {
+			node->first->text = stmt_default_name;
+			node->first->text_length = sizeof(stmt_default_name) / sizeof(stmt_default_name[0]);
+		}
+
 		/* The default export. */
 		return node;
 	}
@@ -1463,7 +1469,15 @@ stmt_export(
 		if (parser->lexer.token.keyword == JS_W_FROM) {
 			js_next(parser);
 			node->second = stmt_module_string(parser);
-			(void)stmt_import_attributes(parser);
+			node->third = stmt_import_attributes(parser);
+		}
+
+		/* Without from, each local name must be a binding's name: not a string, nor a reserved word. */
+		for (specifier = node->first; node->second == NULL && specifier != NULL; specifier = specifier->next) {
+			if (specifier->first->kind == JS_NODE_STRING)
+				js_fail_at(parser, specifier->first->line, specifier->first->column, "a string export name needs from");
+			if (js_word_is_reserved(specifier->first->text, specifier->first->text_length, 1))
+				js_fail_at(parser, specifier->first->line, specifier->first->column, "a reserved word cannot be exported without from");
 		}
 
 		/* The end of the export. */

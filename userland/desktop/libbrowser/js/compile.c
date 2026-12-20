@@ -22,9 +22,8 @@
  * accessors, every ES5 statement, and labels.  What later phases
  * bring (let and const, arrow functions, classes, destructuring, spread,
  * templates, generators, async functions, regular expressions and direct
- * eval) arrived in later phases.  Modules now have local bindings, direct
- * export declarations, retained export environments and direct named
- * import links; URL graph loading is still pending.
+ * eval) arrived in later phases.  Modules have their own and re-exported
+ * bindings, namespaces, and links that the host's graph makes.
  */
 
 #include "js/compile.h"
@@ -34,6 +33,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* The hidden binding of export default's value, and the name it is exported as (and a function or class in it takes). */
+static const uint16_t compile_default_local[] = { '*', 'd', 'e', 'f', 'a', 'u', 'l', 't', '*' };
+static const uint16_t compile_default_name[] = { 'd', 'e', 'f', 'a', 'u', 'l', 't' };
+#define COMPILE_COUNT(array) (sizeof(array) / sizeof((array)[0]))
 
 /* One exported local binding, whose slot is fixed when the compiler places bindings. */
 struct js_module_export {
@@ -60,6 +64,66 @@ struct js_module_import {
 	struct js_binding *binding;
 	uint32_t slot;
 	int linked;
+	/* Whether the import binds the module's namespace (import * as name). */
+	int namespace;
+};
+
+/*
+ * One export of a binding of a module this one requests: export { x as y }
+ * from, export * as y from (namespace), the re-export of an import, and
+ * export * from (no name).  request is the index of the import entry that
+ * requests the module.
+ */
+struct js_module_reexport {
+	uint16_t *name;
+	size_t length;
+	uint16_t *imported;
+	size_t imported_length;
+	int namespace;
+	size_t request;
+};
+
+/* What a name a module exports resolves to: a binding (the module and its slot), or a module's namespace. */
+struct module_resolution {
+	struct js_module *module;
+	uint32_t slot;
+	int namespace;
+};
+
+/* The results of resolving an exported name. */
+#define MODULE_RESOLVED		0
+#define MODULE_UNRESOLVED	1
+#define MODULE_AMBIGUOUS	2
+
+/* The (module, name) pairs a resolution has visited, which end a cycle of re-exports. */
+struct module_resolve_set {
+	struct module_resolve_visit {
+		const struct js_module *module;
+		const uint16_t *name;
+		size_t length;
+	} *visits;
+	size_t count;
+	size_t capacity;
+};
+
+/* The names a module exports, borrowed from the modules' records, and the modules visited for them. */
+struct module_names {
+	const uint16_t **names;
+	size_t *lengths;
+	size_t count;
+	const struct js_module **modules;
+	size_t module_count;
+};
+
+/* A namespace object's exports in order: each one's key and the environment slot that holds its value. */
+struct module_namespace_table {
+	struct vm_cell cell;
+	uint32_t count;
+	struct module_namespace_entry {
+		vm_value key;
+		struct vm_env *env;
+		uint32_t slot;
+	} entries[];
 };
 
 /* One compiled module instance, kept rooted by its owner until release. */
@@ -71,6 +135,13 @@ struct js_module {
 	size_t export_count;
 	struct js_module_import *imports;
 	size_t import_count;
+	struct js_module_reexport *reexports;
+	size_t reexport_count;
+	/* The module each import entry requests, which the host gives before linking. */
+	struct js_module **requested;
+	/* The one-slot environment whose slot holds the module's namespace object, made at its first use. */
+	struct vm_env *namespace_env;
+	int namespace_rooted;
 	/* Whether the module reads import.meta, and the slot of its environment that holds the object. */
 	int has_meta;
 	uint32_t meta_slot;
@@ -81,12 +152,43 @@ struct js_module {
 };
 
 static void compile_trace(struct vm_heap *heap, void *context);
+static int module_resolve(struct js_module *module, const uint16_t *name, size_t length, struct module_resolution *found, int *kind);
+static int module_resolve_in(struct js_module *module, const uint16_t *name, size_t length, struct module_resolve_set *set, struct module_resolution *found, int *kind);
+static int module_exported_names(const struct js_module *module, struct module_names *names);
+static int module_names_add(struct module_names *names, const uint16_t *name, size_t length);
+static int module_name_compare(const void *left, const void *right);
+static int module_namespace_env(struct js_module *module, struct vm_env **env);
+static int module_throw_unresolved(struct js_module *module, const struct js_module_import *import, const uint16_t *name, size_t length, int kind);
+static void module_namespace_trace(struct vm_heap *heap, struct vm_cell *cell);
+static int module_namespace_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
+static int module_namespace_own_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);
+static int module_namespace_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
+static int module_namespace_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *handled, int *deleted);
+static int module_namespace_prevent_extensions(struct vm_object *object, int *allowed);
+static const struct module_namespace_entry *module_namespace_find(struct vm_object *object, vm_value key);
+
+/* A namespace object's table is a cell the object's internal value holds. */
+static const struct vm_cell_type module_namespace_type = { "module-namespace", module_namespace_trace, NULL };
+
+/* A namespace object shows its exports as writable, enumerable, unconfigurable data and refuses every change. */
+static const struct vm_native_operations module_namespace_native = {
+	module_namespace_get_own,
+	module_namespace_own_keys,
+	module_namespace_define,
+	module_namespace_delete,
+	module_namespace_prevent_extensions
+};
 static void compile_release_all(struct js_compiler *compiler);
 static int compile_program(struct vm_realm *realm, struct js_program *program, struct vm_function **function, struct js_module *module, const struct js_eval_site *site, struct js_syntax_error *error);
 static void compile_eval_vars(struct js_function_compiler *fc);
 static void compile_module_exports(struct js_compiler *compiler, struct js_function_info *info, struct js_module *module);
 static void compile_module_export_name(struct js_compiler *compiler, struct js_function_info *info, struct js_module *module, struct js_node *name, struct js_node *exported);
+static void compile_module_export_local(struct js_compiler *compiler, struct js_function_info *info, struct js_module *module, struct js_node *local, struct js_node *exported);
+static void compile_module_export_target(struct js_compiler *compiler, struct js_function_info *info, struct js_module *module, struct js_node *target);
+static void compile_module_export_unique(struct js_compiler *compiler, struct js_module *module, const uint16_t *name, size_t length, struct js_node *node);
+static void compile_module_reexport(struct js_compiler *compiler, struct js_module *module, struct js_node *exported, const uint16_t *imported, size_t imported_length, int namespace, size_t request, struct js_node *node);
 static void compile_module_imports(struct js_compiler *compiler, struct js_function_info *info, struct js_module *module);
+static void compile_module_export_from(struct js_compiler *compiler, struct js_module *module, struct js_node *item);
 static struct js_module_import *compile_module_import_entry(struct js_compiler *compiler, struct js_module *module, struct js_node *specifier, struct js_node *local, struct js_node *imported, struct js_node *attributes, struct js_binding *binding);
 static void compile_prepare(struct js_function_compiler *fc);
 static void compile_place_binding(struct js_function_compiler *fc, struct js_scope *scope, struct js_binding *binding, uint32_t *env_count);
@@ -232,8 +334,8 @@ compile_program(
 	/* The scopes, then the program's code. */
 	info = js_scope_analyze(compiler, program->root);
 	if (module != NULL) {
-		compile_module_exports(compiler, info, module);
 		compile_module_imports(compiler, info, module);
+		compile_module_exports(compiler, info, module);
 
 		/* import.meta: the object lives in a slot of the module's environment, which the host reaches. */
 		for (meta = info->scope->bindings; meta != NULL; meta = meta->next) {
@@ -297,7 +399,7 @@ compile_program(
 	return 0;
 }
 
-/* Marks direct named exports as retained bindings and records their names. */
+/* Records the exports of the module's own bindings (the re-exports from other modules were recorded with the imports). */
 static void
 compile_module_exports(
 	struct js_compiler *compiler,
@@ -308,41 +410,171 @@ compile_module_exports(
 	struct js_node *declaration;
 	struct js_node *part;
 
-	/* Each supported export declaration contributes one or more direct names. */
+	/* Each export of this module's own bindings. */
 	for (item = info->node->first; item != NULL; item = item->next) {
-		if (item->kind != JS_NODE_EXPORT)
+		if (item->kind != JS_NODE_EXPORT || item->second != NULL || (item->flags & JS_FLAG_ALL) != 0U)
 			continue;
 
-		/* export { local as exported }: names of bindings declared elsewhere in the module. */
-		if (item->first != NULL && item->first->kind == JS_NODE_EXPORT_SPECIFIER && item->second == NULL &&
-		    (item->flags & (JS_FLAG_DEFAULT | JS_FLAG_ALL)) == 0U) {
+		/* export { local as exported }, maybe empty: names of bindings declared elsewhere in the module. */
+		if (!js_export_is_declaration(item)) {
 			for (part = item->first; part != NULL; part = part->next)
-				compile_module_export_name(compiler, info, module, part->first, part->second);
+				compile_module_export_local(compiler, info, module, part->first, part->second);
 			continue;
 		}
-		if (!js_export_is_declaration(item))
-			js_compile_unsupported(compiler, item, "this kind of module export");
 
-		/* A default export of a named function or class is exported as default. */
+		/* A default export of a function or class (anonymous ones have the hidden name) is exported as default. */
 		declaration = item->first;
 		if ((item->flags & JS_FLAG_DEFAULT) != 0U) {
 			compile_module_export_name(compiler, info, module, declaration, NULL);
 			continue;
 		}
 
-		/* A declaration's name, or each var/let/const declarator's name. */
+		/* A declaration's name, or the names of each var/let/const declarator's target. */
 		if (declaration->kind == JS_NODE_VARIABLES) {
-			for (part = declaration->first; part != NULL; part = part->next) {
-				if (part->first == NULL || part->first->kind != JS_NODE_IDENTIFIER)
-					js_compile_unsupported(compiler, part, "exported binding patterns");
-				compile_module_export_name(compiler, info, module, part->first, part->first);
-			}
+			for (part = declaration->first; part != NULL; part = part->next)
+				compile_module_export_target(compiler, info, module, part->first);
 		} else if (declaration->kind == JS_NODE_FUNCTION_DECLARATION ||
 		    declaration->kind == JS_NODE_CLASS_DECLARATION) {
 			compile_module_export_name(compiler, info, module, declaration, declaration);
 		} else {
 			js_compile_unsupported(compiler, declaration, "this kind of module export");
 		}
+	}
+}
+
+/* Exports the names of a declarator's target: a name, or each name inside a pattern. */
+static void
+compile_module_export_target(
+	struct js_compiler *compiler,
+	struct js_function_info *info,
+	struct js_module *module,
+	struct js_node *target)
+{
+	struct js_node *element;
+
+	/* Nothing to export. */
+	if (target == NULL)
+		return;
+
+	/* A name. */
+	if (target->kind == JS_NODE_IDENTIFIER) {
+		compile_module_export_name(compiler, info, module, target, target);
+		return;
+	}
+
+	/* A pattern's elements, a default's or a rest's target. */
+	for (element = target->first; element != NULL; element = element->next) {
+		if (element->kind == JS_NODE_PROPERTY) {
+			compile_module_export_target(compiler, info, module, element->second);
+		} else {
+			compile_module_export_target(compiler, info, module, element);
+		}
+	}
+}
+
+/* Exports one local name of export { }: a binding of this module, or an import, which is exported from its module. */
+static void
+compile_module_export_local(
+	struct js_compiler *compiler,
+	struct js_function_info *info,
+	struct js_module *module,
+	struct js_node *local,
+	struct js_node *exported)
+{
+	struct js_module_import *import;
+	struct js_binding *binding;
+	size_t index;
+
+	/* The binding of the name. */
+	for (binding = info->scope->bindings; binding != NULL; binding = binding->next) {
+		if (js_text_equal(binding->name, binding->length, local->text, local->text_length))
+			break;
+	}
+
+	/* A binding of this module's own. */
+	if (binding == NULL || binding->kind != JS_BINDING_IMPORT) {
+		compile_module_export_name(compiler, info, module, local, exported);
+		return;
+	}
+
+	/* An import: the same binding of the module it is imported from (its namespace for import * as). */
+	for (index = 0; index < module->import_count; index++) {
+		import = &module->imports[index];
+		if (import->local != NULL && js_text_equal(import->local, import->local_length, local->text, local->text_length))
+			break;
+	}
+	if (index == module->import_count)
+		js_compile_fail(compiler, local, "Module import has no local binding");
+	compile_module_reexport(compiler, module, exported, import->imported, import->imported_length,
+	    import->namespace, index, local);
+}
+
+/* Fails when a name is exported already, by this module's own binding or a re-export. */
+static void
+compile_module_export_unique(
+	struct js_compiler *compiler,
+	struct js_module *module,
+	const uint16_t *name,
+	size_t length,
+	struct js_node *node)
+{
+	size_t index;
+
+	for (index = 0; index < module->export_count; index++) {
+		if (js_text_equal(module->exports[index].name, module->exports[index].length, name, length))
+			js_compile_fail(compiler, node, "Duplicate module export");
+	}
+	for (index = 0; index < module->reexport_count; index++) {
+		if (module->reexports[index].name != NULL &&
+		    js_text_equal(module->reexports[index].name, module->reexports[index].length, name, length))
+			js_compile_fail(compiler, node, "Duplicate module export");
+	}
+}
+
+/* Records one re-export: exported names it (NULL for export *), imported is the name in the requested module (NULL for a namespace). */
+static void
+compile_module_reexport(
+	struct js_compiler *compiler,
+	struct js_module *module,
+	struct js_node *exported,
+	const uint16_t *imported,
+	size_t imported_length,
+	int namespace,
+	size_t request,
+	struct js_node *node)
+{
+	struct js_module_reexport *reexports;
+	struct js_module_reexport *entry;
+
+	/* One exported name may not appear twice. */
+	if (exported != NULL)
+		compile_module_export_unique(compiler, module, exported->text, exported->text_length, node);
+
+	/* The entry, which owns copies of its names beyond the parser arena's lifetime. */
+	reexports = realloc(module->reexports, (module->reexport_count + 1U) * sizeof(*reexports));
+	if (reexports == NULL)
+		js_compile_out_of_memory(compiler);
+	module->reexports = reexports;
+	entry = &reexports[module->reexport_count];
+	memset(entry, 0, sizeof(*entry));
+	module->reexport_count++;
+	entry->namespace = namespace;
+	entry->request = request;
+	if (exported != NULL) {
+		entry->name = malloc((exported->text_length + 1U) * sizeof(uint16_t));
+		if (entry->name == NULL)
+			js_compile_out_of_memory(compiler);
+		memcpy(entry->name, exported->text, exported->text_length * sizeof(uint16_t));
+		entry->name[exported->text_length] = 0;
+		entry->length = exported->text_length;
+	}
+	if (imported != NULL && !namespace) {
+		entry->imported = malloc((imported_length + 1U) * sizeof(uint16_t));
+		if (entry->imported == NULL)
+			js_compile_out_of_memory(compiler);
+		memcpy(entry->imported, imported, imported_length * sizeof(uint16_t));
+		entry->imported[imported_length] = 0;
+		entry->imported_length = imported_length;
 	}
 }
 
@@ -362,7 +594,6 @@ compile_module_export_name(
 	struct js_binding *binding;
 	const uint16_t *exported_text;
 	size_t exported_length;
-	size_t index;
 	int same;
 
 	/* The parser and scope pass must have given the export a binding. */
@@ -378,10 +609,6 @@ compile_module_export_name(
 	}
 	if (binding == NULL)
 		js_compile_fail(compiler, name, "Exported declaration has no local binding");
-
-	/* An imported binding cannot be exported again without an indirect entry. */
-	if (binding->kind == JS_BINDING_IMPORT)
-		js_compile_unsupported(compiler, name, "re-exporting an import");
 
 	/* The exported name: the local one, another one after as, or default (for a default export and the hidden constant). */
 	exported_text = name->text;
@@ -400,14 +627,7 @@ compile_module_export_name(
 	}
 
 	/* One exported name may not appear twice. */
-	for (index = 0; index < module->export_count; index++) {
-		entry = &module->exports[index];
-		same = entry->length == exported_length;
-		if (same)
-			same = memcmp(entry->name, exported_text, exported_length * sizeof(uint16_t)) == 0;
-		if (same)
-			js_compile_fail(compiler, name, "Duplicate module export");
-	}
+	compile_module_export_unique(compiler, module, exported_text, exported_length, name);
 
 	/* The instance keeps a copy beyond the parser arena's lifetime. */
 	exports = realloc(module->exports, (module->export_count + 1U) * sizeof(*exports));
@@ -470,15 +690,22 @@ compile_module_import_entry(
 	entry->specifier_length = specifier->text_length;
 	if (local != NULL) {
 		entry->local = malloc((local->text_length + 1U) * sizeof(uint16_t));
-		entry->imported = malloc((imported->text_length + 1U) * sizeof(uint16_t));
-		if (entry->local == NULL || entry->imported == NULL)
+		if (entry->local == NULL)
 			js_compile_out_of_memory(compiler);
 		memcpy(entry->local, local->text, local->text_length * sizeof(uint16_t));
-		memcpy(entry->imported, imported->text, imported->text_length * sizeof(uint16_t));
 		entry->local[local->text_length] = 0;
-		entry->imported[imported->text_length] = 0;
 		entry->local_length = local->text_length;
-		entry->imported_length = imported->text_length;
+
+		/* A namespace import has no imported name. */
+		entry->namespace = imported == NULL;
+		if (imported != NULL) {
+			entry->imported = malloc((imported->text_length + 1U) * sizeof(uint16_t));
+			if (entry->imported == NULL)
+				js_compile_out_of_memory(compiler);
+			memcpy(entry->imported, imported->text, imported->text_length * sizeof(uint16_t));
+			entry->imported[imported->text_length] = 0;
+			entry->imported_length = imported->text_length;
+		}
 	} else {
 		/* Nothing to bind: there is nothing for the host to link. */
 		entry->linked = 1;
@@ -506,6 +733,33 @@ compile_module_import_entry(
 	return entry;
 }
 
+/* Records an export from another module: the module it requests, then each name (none for export {} from) or the star. */
+static void
+compile_module_export_from(
+	struct js_compiler *compiler,
+	struct js_module *module,
+	struct js_node *item)
+{
+	struct js_node *part;
+	size_t request;
+
+	/* The module requested, which links and runs before this one even when nothing is exported from it. */
+	if (item->second->kind != JS_NODE_STRING)
+		js_compile_unsupported(compiler, item, "this kind of module export");
+	request = module->import_count;
+	compile_module_import_entry(compiler, module, item->second, NULL, NULL, item->third, NULL);
+
+	/* export * from (no name) and export * as name from (its namespace). */
+	if ((item->flags & JS_FLAG_ALL) != 0U) {
+		compile_module_reexport(compiler, module, item->first, NULL, 0, item->first != NULL, request, item);
+		return;
+	}
+
+	/* export { imported as exported } from. */
+	for (part = item->first; part != NULL; part = part->next)
+		compile_module_reexport(compiler, module, part->second, part->first->text, part->first->text_length, 0, request, part);
+}
+
 /* Records static named imports and keeps their local slots after evaluation. */
 static void
 compile_module_imports(
@@ -523,8 +777,12 @@ compile_module_imports(
 	static const uint16_t default_text[] = { 'd', 'e', 'f', 'a', 'u', 'l', 't' };
 	int same;
 
-	/* This finite pass accepts named and default imports from string specifiers. */
+	/* Each module the module requests, in the order of the source: imports, and exports from another module. */
 	for (item = info->node->first; item != NULL; item = item->next) {
+		if (item->kind == JS_NODE_EXPORT && item->second != NULL) {
+			compile_module_export_from(compiler, module, item);
+			continue;
+		}
 		if (item->kind != JS_NODE_IMPORT)
 			continue;
 		specifier = item->second;
@@ -539,17 +797,16 @@ compile_module_imports(
 		for (part = item->first; part != NULL; part = part->next) {
 			imported = part->first;
 			local = part->second;
-			if ((part->flags & JS_FLAG_ALL) != 0U)
-				js_compile_unsupported(compiler, part, "a namespace import");
 
-			/* A default import names the default export. */
-			if (imported == NULL && local != NULL && local->kind == JS_NODE_IDENTIFIER) {
+			/* A default import names the default export (a namespace import has no imported name). */
+			if (imported == NULL && local != NULL && local->kind == JS_NODE_IDENTIFIER && (part->flags & JS_FLAG_ALL) == 0U) {
 				imported = &default_node;
 				default_node.kind = JS_NODE_IDENTIFIER;
 				default_node.text = default_text;
 				default_node.text_length = sizeof(default_text) / sizeof(default_text[0]);
 			}
-			if (imported == NULL || (imported->kind != JS_NODE_IDENTIFIER && imported->kind != JS_NODE_STRING) ||
+			if ((imported == NULL && (part->flags & JS_FLAG_ALL) == 0U) ||
+			    (imported != NULL && imported->kind != JS_NODE_IDENTIFIER && imported->kind != JS_NODE_STRING) ||
 			    local == NULL || local->kind != JS_NODE_IDENTIFIER)
 				js_compile_unsupported(compiler, part, "this kind of module import");
 
@@ -675,6 +932,12 @@ js_module_create(
 		return status;
 	}
 	created->function_rooted = 1;
+	status = vm_heap_add_root(realm->heap, (struct vm_cell **)&created->namespace_env);
+	if (status != 0) {
+		js_module_release(created);
+		return status;
+	}
+	created->namespace_rooted = 1;
 
 	/* The module program, then its retained closure and export slots. */
 	status = js_parse(source, length, JS_PARSE_MODULE, &program, error);
@@ -690,6 +953,12 @@ js_module_create(
 			status = ENOMEM;
 		else
 			vm_env_slots(created->env)[created->meta_slot] = vm_value_cell(meta);
+	}
+	/* A place for the module each import entry requests. */
+	if (status == 0 && created->import_count != 0) {
+		created->requested = calloc(created->import_count, sizeof(*created->requested));
+		if (created->requested == NULL)
+			status = ENOMEM;
 	}
 	if (status != 0) {
 		js_module_release(created);
@@ -733,73 +1002,63 @@ js_module_evaluate(
 	return status;
 }
 
-/* Reads one direct named export from the instance's stable environment. */
-int
-js_module_export(
-	struct js_module *module,
-	const uint16_t *name,
-	size_t length,
-	vm_value *value)
-{
-	struct js_module_export *entry;
-	size_t index;
-	int same;
-
-	/* An unevaluated module has no initialized values for its caller yet. */
-	*value = VM_VALUE_UNDEFINED;
-	if (!module->evaluated || module->eval_status != 0)
-		return EAGAIN;
-	for (index = 0; index < module->export_count; index++) {
-		entry = &module->exports[index];
-		same = entry->length == length;
-		if (same)
-			same = memcmp(entry->name, name, length * sizeof(uint16_t)) == 0;
-		if (!same)
-			continue;
-		*value = vm_env_slots(module->env)[entry->slot];
-		if (*value == VM_VALUE_EMPTY)
-			return EAGAIN;
-		return 0;
-	}
-	return ENOENT;
-}
-
-/* Makes the namespace of an evaluated module: an object without a prototype with the values its exports hold now. */
+/* Gives the namespace object of an evaluated module, the same object each time, whose properties read its exports live. */
 int
 js_module_namespace(
 	struct js_module *module,
 	vm_value *object)
 {
-	struct vm_object *made;
-	struct vm_string *name;
-	struct js_module_export *entry;
-	vm_value key;
-	vm_value value;
-	size_t index;
-	int error;
+	struct vm_env *env;
+	int status;
 
 	*object = VM_VALUE_UNDEFINED;
 	if (!module->evaluated || module->eval_status != 0)
 		return EAGAIN;
-	made = vm_object_create(module->realm->heap, NULL);
-	if (made == NULL)
-		return ENOMEM;
-	for (index = 0; index < module->export_count; index++) {
-		entry = &module->exports[index];
-		value = vm_env_slots(module->env)[entry->slot];
-		if (value == VM_VALUE_EMPTY)
+	status = module_namespace_env(module, &env);
+	if (status != 0)
+		return status;
+	*object = vm_env_slots(env)[0];
+	return 0;
+}
+
+/* Gives the module each import entry requests, before the module is linked. */
+int
+js_module_set_requested(
+	struct js_module *module,
+	size_t index,
+	struct js_module *target)
+{
+	if (index >= module->import_count || module->realm != target->realm || module->evaluated)
+		return EINVAL;
+	module->requested[index] = target;
+	return 0;
+}
+
+/* Checks that each name the module exports from another module is there and not ambiguous; throws a SyntaxError if not. */
+int
+js_module_check_exports(
+	struct js_module *module)
+{
+	struct js_module_reexport *entry;
+	struct module_resolution found;
+	struct js_module *target;
+	size_t index;
+	int kind;
+	int status;
+
+	for (index = 0; index < module->reexport_count; index++) {
+		entry = &module->reexports[index];
+		if (entry->name == NULL || entry->namespace)
 			continue;
-		name = vm_string_from_units(module->realm->heap, entry->name, entry->length);
-		if (name == NULL)
-			return ENOMEM;
-		error = vm_key_from_string(module->realm->heap, name, &key);
-		if (error != 0)
-			return error;
-		error = vm_object_define(module->realm->heap, made, key, value, VM_PROPERTY_WRITABLE | VM_PROPERTY_ENUMERABLE);
-		if (error != 0)
-			return error;
+		target = module->requested[entry->request];
+		if (target == NULL)
+			return EINVAL;
+		status = module_resolve(target, entry->imported, entry->imported_length, &found, &kind);
+		if (status != 0)
+			return status;
+		if (kind != MODULE_RESOLVED)
+			return module_throw_unresolved(module, &module->imports[entry->request], entry->imported, entry->imported_length, kind);
 	}
-	*object = vm_value_cell(made);
 	return 0;
 }
 
@@ -835,6 +1094,7 @@ js_module_import_at(
 	info->type_length = entry->type_length;
 	info->has_type = entry->has_type;
 	info->unknown_key = entry->unknown_key;
+	info->namespace = entry->namespace;
 	return 0;
 }
 
@@ -851,11 +1111,14 @@ js_module_link_import(
 	size_t exported_length)
 {
 	struct js_module_import *import;
-	struct js_module_export *entry;
+	struct module_resolution found;
 	struct vm_import_binding *binding;
+	struct vm_env *env;
 	size_t import_index;
-	size_t export_index;
+	uint32_t slot;
 	int same;
+	int kind;
+	int status;
 
 	/* Both instances belong to one realm, and linking precedes evaluation. */
 	if (module->realm != target->realm || module->evaluated)
@@ -876,29 +1139,576 @@ js_module_link_import(
 	if (import->specifier_length != specifier_length ||
 	    memcmp(import->specifier, specifier, specifier_length * sizeof(uint16_t)) != 0)
 		return EINVAL;
-	if (import->imported_length != exported_length ||
-	    memcmp(import->imported, exported, exported_length * sizeof(uint16_t)) != 0)
-		return EINVAL;
 
-	/* A missing target export cannot become a valid binding by evaluation. */
-	entry = NULL;
-	for (export_index = 0; export_index < target->export_count; export_index++) {
-		entry = &target->exports[export_index];
-		same = entry->length == exported_length;
-		if (same)
-			same = memcmp(entry->name, exported, exported_length * sizeof(uint16_t)) == 0;
-		if (same)
-			break;
+	/* A namespace import binds the target's namespace object. */
+	if (import->namespace) {
+		status = module_namespace_env(target, &env);
+		if (status != 0)
+			return status;
+		slot = 0;
+	} else {
+		if (import->imported_length != exported_length ||
+		    memcmp(import->imported, exported, exported_length * sizeof(uint16_t)) != 0)
+			return EINVAL;
+
+		/* The binding the name resolves to, through re-exports; a missing or ambiguous one is a SyntaxError. */
+		status = module_resolve(target, exported, exported_length, &found, &kind);
+		if (status != 0)
+			return status;
+		if (kind != MODULE_RESOLVED)
+			return module_throw_unresolved(module, import, exported, exported_length, kind);
+		env = found.module->env;
+		slot = found.slot;
+		if (found.namespace) {
+			status = module_namespace_env(found.module, &env);
+			if (status != 0)
+				return status;
+			slot = 0;
+		}
 	}
-	if (export_index == target->export_count)
-		return ENOENT;
 
 	/* The import binding itself keeps the target environment live. */
-	binding = vm_import_binding_create(module->realm->heap, target->env, entry->slot);
+	binding = vm_import_binding_create(module->realm->heap, env, slot);
 	if (binding == NULL)
 		return ENOMEM;
 	vm_env_slots(module->env)[import->slot] = vm_value_cell(binding);
 	import->linked = 1;
+	return 0;
+}
+
+/* Resolves a name a module exports (ResolveExport): to a binding, a namespace, nothing, or an ambiguity of export *. */
+static int
+module_resolve(
+	struct js_module *module,
+	const uint16_t *name,
+	size_t length,
+	struct module_resolution *found,
+	int *kind)
+{
+	struct module_resolve_set set;
+	int status;
+
+	memset(&set, 0, sizeof(set));
+	status = module_resolve_in(module, name, length, &set, found, kind);
+	free(set.visits);
+	return status;
+}
+
+/* Resolves a name with the pairs visited so far, which a cycle of re-exports comes back to as unresolved. */
+static int
+module_resolve_in(
+	struct js_module *module,
+	const uint16_t *name,
+	size_t length,
+	struct module_resolve_set *set,
+	struct module_resolution *found,
+	int *kind)
+{
+	struct module_resolve_visit *visits;
+	struct module_resolution star;
+	struct module_resolution one;
+	struct js_module_reexport *entry;
+	struct js_module *target;
+	size_t index;
+	int one_kind;
+	int status;
+	int same;
+
+	/* A pair visited before is a cycle. */
+	*kind = MODULE_UNRESOLVED;
+	for (index = 0; index < set->count; index++) {
+		if (set->visits[index].module == module &&
+		    js_text_equal(set->visits[index].name, set->visits[index].length, name, length))
+			return 0;
+	}
+	if (set->count == set->capacity) {
+		visits = realloc(set->visits, (set->capacity * 2U + 8U) * sizeof(*visits));
+		if (visits == NULL)
+			return ENOMEM;
+		set->visits = visits;
+		set->capacity = set->capacity * 2U + 8U;
+	}
+	set->visits[set->count].module = module;
+	set->visits[set->count].name = name;
+	set->visits[set->count].length = length;
+	set->count++;
+
+	/* A binding of the module's own. */
+	for (index = 0; index < module->export_count; index++) {
+		if (js_text_equal(module->exports[index].name, module->exports[index].length, name, length)) {
+			found->module = module;
+			found->slot = module->exports[index].slot;
+			found->namespace = 0;
+			*kind = MODULE_RESOLVED;
+			return 0;
+		}
+	}
+
+	/* A name exported from another module: its binding there, or its namespace. */
+	for (index = 0; index < module->reexport_count; index++) {
+		entry = &module->reexports[index];
+		if (entry->name == NULL || !js_text_equal(entry->name, entry->length, name, length))
+			continue;
+		target = module->requested[entry->request];
+		if (target == NULL)
+			return 0;
+		if (entry->namespace) {
+			found->module = target;
+			found->slot = 0;
+			found->namespace = 1;
+			*kind = MODULE_RESOLVED;
+			return 0;
+		}
+		return module_resolve_in(target, entry->imported, entry->imported_length, set, found, kind);
+	}
+
+	/* export * never gives default. */
+	if (js_text_equal(name, length, compile_default_name, COMPILE_COUNT(compile_default_name)))
+		return 0;
+
+	/* The one binding the stars give, if they agree. */
+	memset(&star, 0, sizeof(star));
+	for (index = 0; index < module->reexport_count; index++) {
+		entry = &module->reexports[index];
+		if (entry->name != NULL)
+			continue;
+		target = module->requested[entry->request];
+		if (target == NULL)
+			continue;
+		status = module_resolve_in(target, name, length, set, &one, &one_kind);
+		if (status != 0)
+			return status;
+		if (one_kind == MODULE_AMBIGUOUS) {
+			*kind = MODULE_AMBIGUOUS;
+			return 0;
+		}
+		if (one_kind != MODULE_RESOLVED)
+			continue;
+		if (*kind == MODULE_UNRESOLVED) {
+			star = one;
+			*kind = MODULE_RESOLVED;
+			continue;
+		}
+		same = star.module == one.module && star.namespace == one.namespace && (star.namespace || star.slot == one.slot);
+		if (!same) {
+			*kind = MODULE_AMBIGUOUS;
+			return 0;
+		}
+	}
+	if (*kind == MODULE_RESOLVED)
+		*found = star;
+	return 0;
+}
+
+/* Lists the names a module exports (GetExportedNames): its own, its re-exports', and its stars' but default. */
+static int
+module_exported_names(
+	const struct js_module *module,
+	struct module_names *names)
+{
+	const struct js_module **modules;
+	struct module_names from;
+	const struct js_module_reexport *entry;
+	size_t index;
+	size_t inner;
+	int status;
+
+	/* A module visited before gives nothing more. */
+	for (index = 0; index < names->module_count; index++) {
+		if (names->modules[index] == module)
+			return 0;
+	}
+	modules = realloc(names->modules, (names->module_count + 1U) * sizeof(*modules));
+	if (modules == NULL)
+		return ENOMEM;
+	names->modules = modules;
+	names->modules[names->module_count++] = module;
+
+	/* The module's own names, and the names it exports from others. */
+	for (index = 0; index < module->export_count; index++) {
+		status = module_names_add(names, module->exports[index].name, module->exports[index].length);
+		if (status != 0)
+			return status;
+	}
+	for (index = 0; index < module->reexport_count; index++) {
+		entry = &module->reexports[index];
+		if (entry->name == NULL)
+			continue;
+		status = module_names_add(names, entry->name, entry->length);
+		if (status != 0)
+			return status;
+	}
+
+	/* Each star's names but default. */
+	for (index = 0; index < module->reexport_count; index++) {
+		entry = &module->reexports[index];
+		if (entry->name != NULL || module->requested[entry->request] == NULL)
+			continue;
+		memset(&from, 0, sizeof(from));
+		from.modules = names->modules;
+		from.module_count = names->module_count;
+		status = module_exported_names(module->requested[entry->request], &from);
+		names->modules = from.modules;
+		names->module_count = from.module_count;
+		for (inner = 0; inner < from.count && status == 0; inner++) {
+			if (!js_text_equal(from.names[inner], from.lengths[inner], compile_default_name, COMPILE_COUNT(compile_default_name)))
+				status = module_names_add(names, from.names[inner], from.lengths[inner]);
+		}
+		free(from.names);
+		free(from.lengths);
+		if (status != 0)
+			return status;
+	}
+	return 0;
+}
+
+/* Adds a name to a list unless it is there already. */
+static int
+module_names_add(
+	struct module_names *names,
+	const uint16_t *name,
+	size_t length)
+{
+	const uint16_t **list;
+	size_t *lengths;
+	size_t index;
+
+	for (index = 0; index < names->count; index++) {
+		if (js_text_equal(names->names[index], names->lengths[index], name, length))
+			return 0;
+	}
+	list = realloc(names->names, (names->count + 1U) * sizeof(*list));
+	if (list == NULL)
+		return ENOMEM;
+	names->names = list;
+	lengths = realloc(names->lengths, (names->count + 1U) * sizeof(*lengths));
+	if (lengths == NULL)
+		return ENOMEM;
+	names->lengths = lengths;
+	names->names[names->count] = name;
+	names->lengths[names->count] = length;
+	names->count++;
+	return 0;
+}
+
+/* Orders two names of a namespace's entries by their code units. */
+static int
+module_name_compare(
+	const void *left,
+	const void *right)
+{
+	const struct module_resolve_visit *a;
+	const struct module_resolve_visit *b;
+	size_t index;
+
+	a = left;
+	b = right;
+	for (index = 0; index < a->length && index < b->length; index++) {
+		if (a->name[index] != b->name[index])
+			return a->name[index] < b->name[index] ? -1 : 1;
+	}
+	if (a->length == b->length)
+		return 0;
+	return a->length < b->length ? -1 : 1;
+}
+
+/*
+ * Gives the one-slot environment that holds a module's namespace object,
+ * making both at the first use: an object with no prototype whose
+ * properties are the exported names that resolve, in code unit order, and
+ * whose @@toStringTag is "Module".  The environment exists before the
+ * table is filled, so a namespace that exports a namespace that exports
+ * this one again finds it.
+ */
+static int
+module_namespace_env(
+	struct js_module *module,
+	struct vm_env **env)
+{
+	struct module_namespace_table *table;
+	struct module_resolve_visit *sorted;
+	struct module_resolution found;
+	struct module_names names;
+	struct vm_object *object;
+	struct vm_string *text;
+	struct vm_heap *heap;
+	struct vm_env *target_env;
+	size_t index;
+	size_t count;
+	int kind;
+	int status;
+
+	/* Made already. */
+	*env = module->namespace_env;
+	if (*env != NULL)
+		return 0;
+
+	/* The environment (rooted by the module), then the object in it. */
+	heap = module->realm->heap;
+	module->namespace_env = vm_env_create(heap, NULL, 1);
+	if (module->namespace_env == NULL)
+		return ENOMEM;
+	object = vm_object_create(heap, NULL);
+	if (object == NULL) {
+		module->namespace_env = NULL;
+		return ENOMEM;
+	}
+	vm_env_slots(module->namespace_env)[0] = vm_value_cell(object);
+
+	/* The names that resolve to one binding, in code unit order. */
+	memset(&names, 0, sizeof(names));
+	status = module_exported_names(module, &names);
+	sorted = NULL;
+	count = 0;
+	if (status == 0 && names.count != 0) {
+		sorted = calloc(names.count, sizeof(*sorted));
+		if (sorted == NULL)
+			status = ENOMEM;
+	}
+	for (index = 0; index < names.count && status == 0; index++) {
+		status = module_resolve(module, names.names[index], names.lengths[index], &found, &kind);
+		if (status == 0 && kind == MODULE_RESOLVED) {
+			sorted[count].module = found.module;
+			sorted[count].name = names.names[index];
+			sorted[count].length = names.lengths[index];
+			count++;
+		}
+	}
+	if (status == 0 && count > 1)
+		qsort(sorted, count, sizeof(*sorted), module_name_compare);
+
+	/* The table, which the object holds before any key is made. */
+	table = NULL;
+	if (status == 0) {
+		table = vm_heap_alloc(heap, &module_namespace_type, sizeof(*table) + count * sizeof(table->entries[0]));
+		if (table == NULL)
+			status = ENOMEM;
+	}
+	if (status == 0) {
+		table->count = 0;
+		object->internal = vm_value_cell(table);
+	}
+	for (index = 0; index < count && status == 0; index++) {
+		status = module_resolve(module, sorted[index].name, sorted[index].length, &found, &kind);
+		if (status != 0)
+			break;
+		target_env = found.module->env;
+		if (found.namespace) {
+			status = module_namespace_env(found.module, &target_env);
+			if (status != 0)
+				break;
+		}
+		text = vm_string_from_units(heap, sorted[index].name, sorted[index].length);
+		if (text == NULL) {
+			status = ENOMEM;
+			break;
+		}
+		status = vm_key_from_string(heap, text, &table->entries[index].key);
+		if (status != 0)
+			break;
+		table->entries[index].env = target_env;
+		table->entries[index].slot = found.namespace ? 0 : found.slot;
+		table->count = (uint32_t)index + 1U;
+	}
+	free(sorted);
+	free(names.names);
+	free(names.lengths);
+	free(names.modules);
+
+	/* @@toStringTag, then the object is closed: its own changes go through the native operations. */
+	if (status == 0) {
+		text = vm_string_from_utf8(heap, "Module", 6);
+		if (text == NULL)
+			status = ENOMEM;
+		else
+			status = vm_object_define(heap, object, vm_symbol_key(module->realm, VM_SYMBOL_TO_STRING_TAG), vm_value_cell(text), 0);
+	}
+	if (status != 0) {
+		module->namespace_env = NULL;
+		return status;
+	}
+	object->native_operations = &module_namespace_native;
+	object->flags |= VM_OBJECT_NOT_EXTENSIBLE;
+	*env = module->namespace_env;
+	return 0;
+}
+
+/* Throws the SyntaxError of an import or re-export whose name the requested module does not give (or gives ambiguously). */
+static int
+module_throw_unresolved(
+	struct js_module *module,
+	const struct js_module_import *import,
+	const uint16_t *name,
+	size_t length,
+	int kind)
+{
+	struct wb_buffer specifier;
+	struct wb_buffer text;
+	struct wb_buffer message;
+	int status;
+
+	wb_buffer_init(&specifier);
+	wb_buffer_init(&text);
+	wb_buffer_init(&message);
+	status = wb_units_to_utf8(import->specifier, import->specifier_length, &specifier);
+	if (status == 0)
+		status = wb_units_to_utf8(name, length, &text);
+	if (status == 0 && kind == MODULE_AMBIGUOUS)
+		status = wb_buffer_printf(&message, "The requested module '%s' contains conflicting star exports for name '%s'",
+		    wb_buffer_string(&specifier), wb_buffer_string(&text));
+	else if (status == 0)
+		status = wb_buffer_printf(&message, "The requested module '%s' does not provide an export named '%s'",
+		    wb_buffer_string(&specifier), wb_buffer_string(&text));
+	if (status == 0)
+		status = vm_throw_error(module->realm, VM_ERROR_SYNTAX, wb_buffer_string(&message));
+	wb_buffer_release(&specifier);
+	wb_buffer_release(&text);
+	wb_buffer_release(&message);
+	return status;
+}
+
+/* Marks a namespace table's keys and the environments its values live in. */
+static void
+module_namespace_trace(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	struct module_namespace_table *table;
+	uint32_t index;
+
+	table = (struct module_namespace_table *)cell;
+	for (index = 0; index < table->count; index++) {
+		vm_heap_mark_value(heap, table->entries[index].key);
+		vm_heap_mark(heap, &table->entries[index].env->cell);
+	}
+}
+
+/* Finds an export's entry of a namespace object by its key. */
+static const struct module_namespace_entry *
+module_namespace_find(
+	struct vm_object *object,
+	vm_value key)
+{
+	const struct module_namespace_table *table;
+	uint32_t index;
+
+	table = (const struct module_namespace_table *)vm_value_as_cell(object->internal);
+	for (index = 0; index < table->count; index++) {
+		if (table->entries[index].key == key)
+			return &table->entries[index];
+	}
+	return NULL;
+}
+
+/*
+ * Shows an export's value as it is now.  A binding not initialized yet (read
+ * from inside a cycle before its module has run) reads as undefined, not as a
+ * ReferenceError, because a native operation cannot throw.
+ */
+static int
+module_namespace_get_own(
+	struct vm_object *object,
+	vm_value key,
+	struct vm_property *property)
+{
+	const struct module_namespace_entry *entry;
+	vm_value value;
+
+	entry = module_namespace_find(object, key);
+	if (entry == NULL)
+		return 0;
+	value = vm_env_slots(entry->env)[entry->slot];
+	if (value == VM_VALUE_EMPTY)
+		value = VM_VALUE_UNDEFINED;
+	property->holder = object;
+	property->temporary = value;
+	property->value = &property->temporary;
+	property->attributes = VM_PROPERTY_WRITABLE | VM_PROPERTY_ENUMERABLE;
+	return 1;
+}
+
+/* The exports' keys, in code unit order, come before the symbol. */
+static int
+module_namespace_own_keys(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	struct wb_vector *keys)
+{
+	const struct module_namespace_table *table;
+	uint32_t index;
+	int status;
+
+	(void)heap;
+	table = (const struct module_namespace_table *)vm_value_as_cell(object->internal);
+	for (index = 0; index < table->count; index++) {
+		status = wb_vector_push(keys, &table->entries[index].key);
+		if (status != 0)
+			return status;
+	}
+	return 0;
+}
+
+/* An export is redefined only to what it is: a writable, enumerable, unconfigurable data property of its current value. */
+static int
+module_namespace_define(
+	struct vm_realm *realm,
+	struct vm_object *object,
+	vm_value key,
+	const struct vm_descriptor *descriptor,
+	int *handled,
+	int *done)
+{
+	const struct module_namespace_entry *entry;
+	vm_value value;
+	int same;
+
+	(void)realm;
+	entry = module_namespace_find(object, key);
+	*handled = entry != NULL;
+	*done = 0;
+	if (entry == NULL)
+		return 0;
+
+	/* The fields given must agree with the property as it is now. */
+	value = vm_env_slots(entry->env)[entry->slot];
+	if (value == VM_VALUE_EMPTY)
+		value = VM_VALUE_UNDEFINED;
+	same = (descriptor->has & (VM_HAS_GET | VM_HAS_SET)) == 0U;
+	if (same && (descriptor->has & VM_HAS_WRITABLE) != 0U)
+		same = (descriptor->attributes & VM_PROPERTY_WRITABLE) != 0U;
+	if (same && (descriptor->has & VM_HAS_ENUMERABLE) != 0U)
+		same = (descriptor->attributes & VM_PROPERTY_ENUMERABLE) != 0U;
+	if (same && (descriptor->has & VM_HAS_CONFIGURABLE) != 0U)
+		same = (descriptor->attributes & VM_PROPERTY_CONFIGURABLE) == 0U;
+	if (same && (descriptor->has & VM_HAS_VALUE) != 0U)
+		same = vm_same_value(descriptor->value, value);
+	*done = same;
+	return 0;
+}
+
+/* An export cannot be deleted. */
+static int
+module_namespace_delete(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	vm_value key,
+	int *handled,
+	int *deleted)
+{
+	(void)heap;
+	*handled = module_namespace_find(object, key) != NULL;
+	*deleted = 0;
+	return 0;
+}
+
+/* A namespace is not extensible already. */
+static int
+module_namespace_prevent_extensions(
+	struct vm_object *object,
+	int *allowed)
+{
+	(void)object;
+	*allowed = 1;
 	return 0;
 }
 
@@ -915,6 +1725,14 @@ js_module_release(
 		vm_heap_remove_root(module->realm->heap, (struct vm_cell **)&module->function);
 	if (module->env_rooted)
 		vm_heap_remove_root(module->realm->heap, (struct vm_cell **)&module->env);
+	if (module->namespace_rooted)
+		vm_heap_remove_root(module->realm->heap, (struct vm_cell **)&module->namespace_env);
+	for (index = 0; index < module->reexport_count; index++) {
+		free(module->reexports[index].name);
+		free(module->reexports[index].imported);
+	}
+	free(module->reexports);
+	free(module->requested);
 	for (index = 0; index < module->export_count; index++)
 		free(module->exports[index].name);
 	free(module->exports);
@@ -1048,10 +1866,14 @@ js_compile_function(
 		js_emit1(fc, VM_OP_RETURN, result);
 	}
 
-	/* The name: the one given, or the node's own. */
+	/* The name: the one given, or the node's own; the hidden binding of a default export names it default. */
 	if (name == NULL && node->text != NULL) {
 		name = node->text;
 		name_length = node->text_length;
+	}
+	if (name != NULL && js_text_equal(name, name_length, compile_default_local, COMPILE_COUNT(compile_default_local))) {
+		name = compile_default_name;
+		name_length = COMPILE_COUNT(compile_default_name);
 	}
 
 	/* The finished unit; the parent is the innermost again. */
@@ -1549,13 +2371,9 @@ compile_statement(
 			js_compile_unsupported(fc->compiler, node, "modules");
 		break;
 	case JS_NODE_EXPORT:
-		/* A named export declaration runs its declaration in this module's scope. */
-		if (node->first != NULL && node->first->kind == JS_NODE_EXPORT_SPECIFIER && node->second == NULL &&
-		    (node->flags & (JS_FLAG_DEFAULT | JS_FLAG_ALL)) == 0U)
-			break;
-		if (!js_export_is_declaration(node))
-			js_compile_unsupported(fc->compiler, node, "this kind of module export");
-		compile_statement(fc, node->first);
+		/* An export declaration runs its declaration; the others (lists, re-exports) were made by linking. */
+		if (js_export_is_declaration(node))
+			compile_statement(fc, node->first);
 		break;
 	case JS_NODE_VARIABLES:
 		compile_variables(fc, node);

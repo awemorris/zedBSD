@@ -22,6 +22,7 @@ struct js_module_graph_entry {
 	struct js_module *module;
 	struct js_module_graph_entry **dependencies;
 	size_t dependency_count;
+	int load_state;
 	int link_state;
 	int eval_state;
 	int failure;
@@ -47,6 +48,8 @@ static struct js_module_graph_entry *module_graph_find(struct js_module_graph *g
 static int module_graph_get(struct js_module_graph *graph, const char *url, int json,
 	struct js_module_graph_entry **entry, struct js_syntax_error *error);
 static int module_graph_json_source(struct wb_units *source);
+static int module_graph_load(struct js_module_graph *graph,
+	struct js_module_graph_entry *entry, struct js_syntax_error *error);
 static int module_graph_link(struct js_module_graph *graph,
 	struct js_module_graph_entry *entry, struct js_syntax_error *error);
 static int module_graph_evaluate(struct js_module_graph *graph, struct js_module_graph_entry *entry);
@@ -93,6 +96,8 @@ js_module_graph_run(
 	memset(error, 0, sizeof(*error));
 	status = module_graph_get(graph, url, 0, &entry, error);
 	if (status == 0)
+		status = module_graph_load(graph, entry, error);
+	if (status == 0)
 		status = module_graph_link(graph, entry, error);
 	if (status == 0)
 		status = module_graph_evaluate(graph, entry);
@@ -116,6 +121,8 @@ js_module_graph_import(
 		return EINVAL;
 	memset(error, 0, sizeof(*error));
 	status = module_graph_get(graph, url, json, &entry, error);
+	if (status == 0)
+		status = module_graph_load(graph, entry, error);
 	if (status == 0)
 		status = module_graph_link(graph, entry, error);
 	if (status == 0)
@@ -253,9 +260,9 @@ module_graph_get(
 	return 0;
 }
 
-/* Resolves every import relative to its owner, recursively linking the graph. */
+/* Fetches every module the graph requests, relative to its owner, and tells each module the ones it requests. */
 static int
-module_graph_link(
+module_graph_load(
 	struct js_module_graph *graph,
 	struct js_module_graph_entry *entry,
 	struct js_syntax_error *error)
@@ -267,11 +274,11 @@ module_graph_link(
 	int json;
 	int status;
 
-	if (entry->link_state == 2 || entry->link_state == 1)
+	if (entry->load_state == 2 || entry->load_state == 1)
 		return 0;
-	if (entry->link_state < 0)
+	if (entry->load_state < 0)
 		return module_graph_failure(graph, entry);
-	entry->link_state = 1;
+	entry->load_state = 1;
 	status = 0;
 	for (index = 0; index < entry->dependency_count; index++) {
 		status = js_module_import_at(entry->module, index, &info);
@@ -305,6 +312,43 @@ module_graph_link(
 		if (status != 0)
 			break;
 		entry->dependencies[index] = target;
+		status = js_module_set_requested(entry->module, index, target->module);
+		if (status == 0)
+			status = module_graph_load(graph, target, error);
+		if (status != 0)
+			break;
+	}
+	if (status != 0) {
+		entry->load_state = -1;
+		return module_graph_fail(graph, entry, status);
+	}
+	entry->load_state = 2;
+	return 0;
+}
+
+/* Links each import of a loaded graph to the binding it names, and checks the names each module exports from another. */
+static int
+module_graph_link(
+	struct js_module_graph *graph,
+	struct js_module_graph_entry *entry,
+	struct js_syntax_error *error)
+{
+	struct js_module_graph_entry *target;
+	struct js_module_import_info info;
+	size_t index;
+	int status;
+
+	if (entry->link_state == 2 || entry->link_state == 1)
+		return 0;
+	if (entry->link_state < 0 || entry->load_state < 0)
+		return module_graph_failure(graph, entry);
+	entry->link_state = 1;
+	status = 0;
+	for (index = 0; index < entry->dependency_count; index++) {
+		status = js_module_import_at(entry->module, index, &info);
+		if (status != 0)
+			break;
+		target = entry->dependencies[index];
 		status = module_graph_link(graph, target, error);
 		if (status != 0)
 			break;
@@ -316,6 +360,8 @@ module_graph_link(
 		if (status != 0)
 			break;
 	}
+	if (status == 0)
+		status = js_module_check_exports(entry->module);
 	if (status != 0) {
 		entry->link_state = -1;
 		return module_graph_fail(graph, entry, status);
@@ -335,7 +381,7 @@ module_graph_evaluate(
 
 	if (entry->eval_state == 2 || entry->eval_state == 1)
 		return 0;
-	if (entry->eval_state < 0)
+	if (entry->eval_state < 0 || entry->link_state < 0 || entry->load_state < 0)
 		return module_graph_failure(graph, entry);
 	entry->eval_state = 1;
 	for (index = 0; index < entry->dependency_count; index++) {

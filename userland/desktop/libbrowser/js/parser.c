@@ -166,8 +166,8 @@ js_fail_at(
 
 /*
  * Tells whether an export node wraps a declaration of this module (a
- * variable, function or class declaration, or a default export of a named
- * function or class), not specifiers, a re-export or an anonymous default.
+ * variable, function or class declaration, or a default export of a
+ * function or class), not specifiers or a re-export.
  */
 int
 js_export_is_declaration(
