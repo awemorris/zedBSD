@@ -71,6 +71,12 @@ const struct bind_interface bind_character_data_interface = {
 	"CharacterData", BIND_NODE, 0, NULL, character_data_attributes, character_data_operations, NULL
 };
 
+/* The attributes of Text, with Slottable's assignedSlot. */
+static const struct bind_attribute text_attributes[] = {
+	{ "assignedSlot", bind_assigned_slot_get, NULL },
+	{ NULL, NULL, NULL }
+};
+
 /* The concrete Text split operation follows current native data and owner graphs. */
 static const struct bind_operation text_operations[] = {
 	{ "splitText", 1, text_split },
@@ -81,7 +87,7 @@ static const struct bind_operation text_operations[] = {
  * The Text interface (new Text(data) makes a text node).
  */
 const struct bind_interface bind_text_interface = {
-	"Text", BIND_CHARACTER_DATA, 0, text_construct, NULL, text_operations, NULL
+	"Text", BIND_CHARACTER_DATA, 0, text_construct, text_attributes, text_operations, NULL
 };
 
 /*

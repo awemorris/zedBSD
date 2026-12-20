@@ -7,7 +7,7 @@
 
 /*
  * Shadow trees for scripts: Element.attachShadow() and shadowRoot, the
- * ShadowRoot interface, Node.getRootNode(), and a slot's assigned nodes.
+ * ShadowRoot interface, Node.getRootNode(), and Slottable's assignedSlot.
  * https://dom.spec.whatwg.org/#shadow-trees
  */
 
@@ -201,6 +201,38 @@ bind_attach_shadow(
 	if (root == NULL)
 		return ENOMEM;
 	return bind_wrap(bind_window_of(realm), &root->node, result);
+}
+
+/*
+ * Reports the slot of an open shadow tree an element or text is assigned to, or null (assignedSlot).
+ * https://dom.spec.whatwg.org/#dom-slotable-assignedslot
+ */
+int
+bind_assigned_slot_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	struct dom_element *slot;
+	struct dom_element *host;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	node = bind_node_of(this_value);
+	if (node == NULL || (node->type != DOM_ELEMENT && node->type != DOM_TEXT && node->type != DOM_CDATA_SECTION))
+		return bind_throw_illegal(realm);
+	*result = VM_VALUE_NULL;
+	slot = dom_slot_of(node);
+	if (slot == NULL)
+		return 0;
+	/* A slot of a closed tree stays hidden. */
+	host = (struct dom_element *)node->parent;
+	if (dom_shadow_of(host->shadow_root)->closed)
+		return 0;
+	return bind_wrap(bind_window_of(realm), &slot->node, result);
 }
 
 /* Reports the element's open shadow root, or null (shadowRoot). */
