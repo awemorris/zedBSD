@@ -16,10 +16,12 @@
  * made from the same prototypes once they are installed.
  *
  * An error keeps the call stack it was made in (vm_error_capture) and tells
- * it as the text of its stack property the first time that is read, in the
- * form of V8's: the error's string, then a line "    at NAME (URL:LINE:COLUMN)"
- * for each frame.  Error.captureStackTrace gives any object such a property,
- * and Error.stackTraceLimit says how many frames an error keeps.
+ * it as the text of its own stack property (an accessor that every error
+ * shares the getter and setter of, and that keeps a value assigned to it in
+ * the error) the first time that is read, in the form of V8's: the error's
+ * string, then a line "    at NAME (URL:LINE:COLUMN)" for each frame.
+ * Error.captureStackTrace gives any object a plain stack property, and
+ * Error.stackTraceLimit says how many frames an error keeps.
  */
 
 #include "js/builtin.h"
@@ -57,6 +59,8 @@ js_builtin_install_error(
 	struct vm_function *base;
 	struct vm_function *constructor;
 	struct vm_object *prototype;
+	struct vm_function *stack_getter;
+	struct vm_function *stack_setter;
 	vm_value empty;
 	int kind;
 	int error;
@@ -84,10 +88,18 @@ js_builtin_install_error(
 	error = js_builtin_value(realm, &base->object, "stackTraceLimit", vm_value_int32(10), JS_BUILTIN_METHOD);
 	if (error == 0)
 		error = js_builtin_method(realm, &base->object, "captureStackTrace", 2, error_capture_stack_trace);
-	if (error == 0)
-		error = js_builtin_accessor(realm, prototype, "stack", error_stack_get, error_stack_set);
 	if (error != 0)
 		return error;
+
+	/* The getter and setter every error's own stack accessor is made of (Error.prototype has no stack). */
+	error = js_builtin_function(realm, "", 0, error_stack_get, NULL, &stack_getter);
+	if (error != 0)
+		return error;
+	realm->intrinsics[VM_INTRINSIC_ERROR_STACK_GETTER] = &stack_getter->object;
+	error = js_builtin_function(realm, "", 1, error_stack_set, NULL, &stack_setter);
+	if (error != 0)
+		return error;
+	realm->intrinsics[VM_INTRINSIC_ERROR_STACK_SETTER] = &stack_setter->object;
 
 	/* The native errors, each a child of Error. */
 	for (kind = VM_ERROR_TYPE; kind <= VM_ERROR_URI; kind++) {
@@ -196,6 +208,11 @@ error_create(
 		return ENOMEM;
 	made->kind = VM_KIND_ERROR;
 
+	/* Its own stack property, which tells the call stack when read (before the message, as V8 orders them). */
+	status = vm_error_stack_define(realm, made);
+	if (status != 0)
+		return status;
+
 	/* The message, when given. */
 	message_value = js_argument(args, count, 0);
 	if (message_value != VM_VALUE_UNDEFINED) {
@@ -227,7 +244,7 @@ error_create(
 		}
 	}
 
-	/* The call stack it was made in. */
+	/* The call stack it was made in, which its stack property tells when read. */
 	status = vm_error_capture(realm, made);
 	if (status != 0)
 		return status;
@@ -317,12 +334,12 @@ error_to_string(
 	separator = vm_string_from_utf8(realm->heap, ": ", 2);
 	if (separator == NULL)
 		return ENOMEM;
-	joined = vm_string_concat(realm->heap, name, separator);
-	if (joined == NULL)
-		return ENOMEM;
-	joined = vm_string_concat(realm->heap, joined, message);
-	if (joined == NULL)
-		return ENOMEM;
+	status = vm_concat(realm, name, separator, &joined);
+	if (status != 0)
+		return status;
+	status = vm_concat(realm, joined, message, &joined);
+	if (status != 0)
+		return status;
 
 	/* Succeeded: the text. */
 	*result = vm_value_cell(joined);
@@ -330,10 +347,10 @@ error_to_string(
 }
 
 /*
- * The stack property of an error (the getter on Error.prototype): the text
- * of the call stack the error was made in, written when it is first read, so
- * the error's name and message at that time head it.  An object that is not
- * an error made by the engine has none (undefined).
+ * The getter of an error's own stack property: the text of the call stack
+ * the error was made in, written when it is first read, so the error's name
+ * and message at that time head it; or the value assigned to the property.
+ * An object that is not an error made by the engine has none (undefined).
  */
 static int
 error_stack_get(
@@ -352,7 +369,7 @@ error_stack_get(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* Only an error that kept a call stack has a stack. */
+	/* Only an error has a stack. */
 	*result = VM_VALUE_UNDEFINED;
 	is_object = vm_value_is_object(this_value);
 	if (!is_object)
@@ -360,11 +377,18 @@ error_stack_get(
 	object = (struct vm_object *)vm_value_as_cell(this_value);
 	if (object->kind != VM_KIND_ERROR)
 		return 0;
-	if (!vm_value_is_cell(object->internal))
+
+	/* An error that kept no call stack has none. */
+	if (object->internal == VM_VALUE_EMPTY)
 		return 0;
+
+	/* A value assigned to the property is what it tells. */
+	if (!vm_value_is_cell(object->internal) ||
+	    vm_value_as_cell(object->internal)->type != &vm_stack_trace_type) {
+		*result = object->internal;
+		return 0;
+	}
 	trace = (struct vm_stack_trace *)vm_value_as_cell(object->internal);
-	if (trace->cell.type != &vm_stack_trace_type)
-		return 0;
 
 	/* The text, written the first time; the frames are no longer kept after it. */
 	if (trace->text == NULL) {
@@ -380,7 +404,7 @@ error_stack_get(
 	return 0;
 }
 
-/* Assigning an error's stack makes it an own data property of the object, which no longer tells the call stack. */
+/* The setter of an error's own stack property: the assigned value replaces the call stack the error kept; any other object is left as it is. */
 static int
 error_stack_set(
 	struct vm_realm *realm,
@@ -389,22 +413,22 @@ error_stack_set(
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_object *object;
 	int is_object;
-	int done;
-	int status;
 
-	/* Only an object has properties. */
+	UNUSED_PARAMETER(realm);
+
+	/* Only an error keeps the value. */
 	*result = VM_VALUE_UNDEFINED;
 	is_object = vm_value_is_object(this_value);
 	if (!is_object)
 		return 0;
+	object = (struct vm_object *)vm_value_as_cell(this_value);
+	if (object->kind != VM_KIND_ERROR)
+		return 0;
+	object->internal = js_argument(args, count, 0);
 
-	/* An object that cannot take the property keeps what it has. */
-	status = error_stack_define(realm, this_value, js_argument(args, count, 0), &done);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the assignment is done or was refused. */
+	/* Succeeded: the value is kept. */
 	return 0;
 }
 

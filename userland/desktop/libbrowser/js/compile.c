@@ -71,6 +71,9 @@ struct js_module {
 	size_t export_count;
 	struct js_module_import *imports;
 	size_t import_count;
+	/* Whether the module reads import.meta, and the slot of its environment that holds the object. */
+	int has_meta;
+	uint32_t meta_slot;
 	int env_rooted;
 	int function_rooted;
 	int evaluated;
@@ -88,6 +91,7 @@ static struct js_module_import *compile_module_import_entry(struct js_compiler *
 static void compile_prepare(struct js_function_compiler *fc);
 static void compile_place_binding(struct js_function_compiler *fc, struct js_scope *scope, struct js_binding *binding, uint32_t *env_count);
 static void compile_prologue(struct js_function_compiler *fc, uint32_t env_count);
+static void compile_import_meta(struct js_function_compiler *fc, struct js_binding *binding);
 static void compile_hoisted(struct js_function_compiler *fc);
 static void compile_map_arguments(struct js_function_compiler *fc);
 static uint32_t compile_flags(const struct js_function_info *info);
@@ -189,12 +193,14 @@ compile_program(
 	struct vm_cell *code_root;
 	struct vm_function *made;
 	struct vm_code *code;
+	struct js_binding *meta;
 	struct vm_env *env;
 	size_t index;
 	int jumped;
 	int status;
 
 	/* The compiler lives in the program's arena (it must outlive setjmp's frame). */
+	meta = NULL;
 	*function = NULL;
 	memset(error, 0, sizeof(*error));
 	compiler = wb_arena_zalloc(&program->arena, sizeof(*compiler));
@@ -228,6 +234,16 @@ compile_program(
 	if (module != NULL) {
 		compile_module_exports(compiler, info, module);
 		compile_module_imports(compiler, info, module);
+
+		/* import.meta: the object lives in a slot of the module's environment, which the host reaches. */
+		for (meta = info->scope->bindings; meta != NULL; meta = meta->next) {
+			if (meta->kind == JS_BINDING_IMPORT_META)
+				break;
+		}
+		if (meta != NULL) {
+			meta->captured = 1;
+			info->has_env = 1;
+		}
 	}
 	code = js_compile_function(compiler, NULL, info->node, NULL, 0);
 	if (module != NULL) {
@@ -239,6 +255,10 @@ compile_program(
 			if (module->imports[index].binding != NULL)
 				module->imports[index].slot = module->imports[index].binding->location;
 			module->imports[index].binding = NULL;
+		}
+		if (meta != NULL) {
+			module->has_meta = 1;
+			module->meta_slot = meta->location;
 		}
 	}
 	vm_heap_remove_tracer(realm->heap, compile_trace, compiler);
@@ -634,6 +654,7 @@ js_module_create(
 {
 	struct js_module *created;
 	struct js_program program;
+	struct vm_object *meta;
 	int status;
 
 	/* The owner and its two stable GC root slots. */
@@ -660,6 +681,15 @@ js_module_create(
 	if (status == 0) {
 		status = compile_program(realm, &program, &created->function, created, NULL, error);
 		js_program_release(&program);
+	}
+
+	/* The object import.meta is: the host adds its properties before the module runs. */
+	if (status == 0 && created->has_meta) {
+		meta = vm_object_create(realm->heap, NULL);
+		if (meta == NULL)
+			status = ENOMEM;
+		else
+			vm_env_slots(created->env)[created->meta_slot] = vm_value_cell(meta);
 	}
 	if (status != 0) {
 		js_module_release(created);
@@ -1298,13 +1328,19 @@ compile_prologue(
 	if (info->has_env && !(fc->compiler->module_instance && info->program))
 		js_emit3(fc, VM_OP_NEW_ENV, fc->env_register, fc->env_register, env_count);
 
-	/* The hidden bindings of this and of the home object, which the arrow functions inside read. */
+	/* The hidden bindings of this, of the home object and of new.target, which the arrow functions inside read, and of import.meta. */
 	for (binding = info->scope->bindings; binding != NULL; binding = binding->next) {
-		if (binding->kind != JS_BINDING_THIS && binding->kind != JS_BINDING_HOME)
+		if (binding->kind == JS_BINDING_IMPORT_META) {
+			compile_import_meta(fc, binding);
+			continue;
+		}
+		if (binding->kind != JS_BINDING_THIS && binding->kind != JS_BINDING_HOME && binding->kind != JS_BINDING_NEW_TARGET)
 			continue;
 		opcode = VM_OP_LOAD_THIS;
 		if (binding->kind == JS_BINDING_HOME)
 			opcode = VM_OP_LOAD_HOME;
+		if (binding->kind == JS_BINDING_NEW_TARGET)
+			opcode = VM_OP_LOAD_NEW_TARGET;
 
 		/* A derived class's constructor has no this yet: its super call stores it (compile_super_this). */
 		if (opcode == VM_OP_LOAD_THIS && info->class_node != NULL && info->class_node->first != NULL &&
@@ -2972,4 +3008,47 @@ compile_eval_vars(
 
 	/* The temporaries are free again. */
 	fc->temp_top = mark;
+}
+
+/*
+ * Makes the object import.meta is, in the program's hidden binding: an
+ * object with no prototype.  A module made by js_module_create has it made
+ * with the module, where the host adds its properties.
+ */
+static void
+compile_import_meta(
+	struct js_function_compiler *fc,
+	struct js_binding *binding)
+{
+	uint32_t object;
+	uint32_t prototype;
+
+	if (fc->compiler->module_instance)
+		return;
+	object = js_temp(fc);
+	prototype = js_temp(fc);
+	js_emit1(fc, VM_OP_NEW_OBJECT, object);
+	js_load_value(fc, prototype, VM_VALUE_NULL);
+	js_emit2(fc, VM_OP_SET_PROTO, object, prototype);
+	if (binding->in_env)
+		js_emit4(fc, VM_OP_PUT_ENV, fc->env_register, 0, binding->location, object);
+	else
+		js_emit2(fc, VM_OP_MOV, binding->location, object);
+	fc->temp_top -= 2;
+}
+
+/* Borrows the object import.meta is in a module, NULL when the module never reads it. */
+int
+js_module_meta_object(
+	struct js_module *module,
+	struct vm_object **meta)
+{
+	vm_value value;
+
+	*meta = NULL;
+	if (!module->has_meta)
+		return 0;
+	value = vm_env_slots(module->env)[module->meta_slot];
+	*meta = (struct vm_object *)vm_value_as_cell(value);
+	return 0;
 }

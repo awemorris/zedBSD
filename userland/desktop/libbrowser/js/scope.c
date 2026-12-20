@@ -62,6 +62,7 @@ static int scope_reference(struct js_compiler *compiler, struct js_scope *scope,
 static int scope_has_own_arguments(const struct js_function_info *info);
 static void scope_arrow_this(struct js_compiler *compiler, struct js_scope *scope);
 static void scope_arrow_home(struct js_compiler *compiler, struct js_scope *scope);
+static void scope_meta_property(struct js_compiler *compiler, struct js_scope *scope, struct js_node *node);
 static void scope_visit_class(struct js_compiler *compiler, struct js_scope *scope, struct js_node *node);
 static struct js_node *scope_default_constructor(struct js_compiler *compiler, struct js_node *node);
 static struct js_node *scope_new_node(struct js_compiler *compiler, int kind, const struct js_node *place);
@@ -102,6 +103,19 @@ const uint16_t js_this_name[JS_THIS_NAME_LENGTH] = {
  */
 const uint16_t js_home_name[JS_HOME_NAME_LENGTH] = {
 	'#', 'h', 'o', 'm', 'e'
+};
+
+/*
+ * The hidden bindings of a function's new.target and of a module's
+ * import.meta object, which the code that reads them captures:
+ * "#new.target" and "#import.meta".  Constants for the life of the
+ * program.
+ */
+const uint16_t js_new_target_name[JS_NEW_TARGET_NAME_LENGTH] = {
+	'#', 'n', 'e', 'w', '.', 't', 'a', 'r', 'g', 'e', 't'
+};
+const uint16_t js_import_meta_name[JS_IMPORT_META_NAME_LENGTH] = {
+	'#', 'i', 'm', 'p', 'o', 'r', 't', '.', 'm', 'e', 't', 'a'
 };
 
 /*
@@ -848,6 +862,8 @@ scope_visit(
 			scope_direct_eval(compiler, scope);
 		break;
 	case JS_NODE_META_PROPERTY:
+		scope_meta_property(compiler, scope, node);
+		return;
 	case JS_NODE_IMPORT_SPECIFIER:
 	case JS_NODE_EXPORT_SPECIFIER:
 		return;
@@ -1467,6 +1483,7 @@ scope_visit_class(
 	const uint16_t *private_text;
 	size_t private_length;
 	uint32_t computed;
+	struct js_function_info *saved;
 	int has_static;
 	int has_private;
 	int named;
@@ -1570,8 +1587,13 @@ scope_visit_class(
 			scope_visit(compiler, info->scope, member->first);
 		if (member->kind == JS_NODE_FIELD && (member->flags & JS_FLAG_COMPUTED) != 0U)
 			scope_reference(compiler, info->scope, member->raw, member->raw_length);
-		if (member->kind == JS_NODE_FIELD && member->second != NULL)
+		if (member->kind == JS_NODE_FIELD && member->second != NULL) {
+			/* A new.target in the initializer is undefined, whichever arrow functions it is in. */
+			saved = compiler->field_function;
+			compiler->field_function = info;
 			scope_visit(compiler, info->scope, member->second);
+			compiler->field_function = saved;
+		}
 	}
 
 	/* Without static fields or blocks, that is all. */
@@ -2262,4 +2284,49 @@ scope_outer(
 
 	/* Succeeded: the innermost scope. */
 	return innermost;
+}
+
+/*
+ * Notes a new.target or import.meta.  An arrow function reads the
+ * new.target of the function around it through a hidden binding that
+ * function keeps (as it reads this); in an instance field's initializer
+ * the new.target is undefined, which the node is marked for.  Every
+ * import.meta of a module is one object, which the program keeps in a
+ * hidden binding and the code that reads it captures.
+ */
+static void
+scope_meta_property(
+	struct js_compiler *compiler,
+	struct js_scope *scope,
+	struct js_node *node)
+{
+	struct js_function_info *owner;
+
+	/* import.meta: the program's binding. */
+	owner = scope->function;
+	if (!js_text_is(node->text, node->text_length, "target")) {
+		while (!owner->program)
+			owner = owner->parent;
+		scope_declare(compiler, owner->scope, js_import_meta_name, JS_IMPORT_META_NAME_LENGTH, JS_BINDING_IMPORT_META);
+		scope_reference(compiler, scope, js_import_meta_name, JS_IMPORT_META_NAME_LENGTH);
+		return;
+	}
+
+	/* The nearest function around it that is not an arrow function (the program at the latest). */
+	while (!owner->program && (owner->node->flags & JS_FLAG_ARROW) != 0U)
+		owner = owner->parent;
+
+	/* The constructor that runs an instance field's initializer: undefined. */
+	if (owner == compiler->field_function) {
+		node->flags |= JS_FLAG_FIELD_NEW_TARGET;
+		return;
+	}
+
+	/* A function reads its own new.target. */
+	if (owner == scope->function || owner->program)
+		return;
+
+	/* Its hidden binding, which the arrow's use captures. */
+	scope_declare(compiler, owner->scope, js_new_target_name, JS_NEW_TARGET_NAME_LENGTH, JS_BINDING_NEW_TARGET);
+	scope_reference(compiler, scope, js_new_target_name, JS_NEW_TARGET_NAME_LENGTH);
 }

@@ -20,6 +20,8 @@
 struct page_inline_module {
 	char *url;
 	struct wb_units source;
+	/* The document's base URL when an inline root was queued: the base of the module, which import.meta tells (NULL for a root named by src). */
+	char *base;
 	/* A root named by the script's src: fetched like any dependency, not held here. */
 	int external;
 	/* The script element of an external root, which hears load or error, and its integrity attribute (NULL when it has none). */
@@ -36,6 +38,8 @@ static int module_resolve(void *context, const char *base, const uint16_t *speci
 static int module_fetch(void *context, const char *url, struct wb_units *source);
 static int module_fetch_json(void *context, const char *url, struct wb_units *source);
 static int module_source(void *context, const char *url, vm_value *source);
+static int module_meta(void *context, const char *url, struct vm_object *meta);
+static int module_meta_resolve(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int module_json_mime(const struct wb_buffer *type);
 static int module_add(struct page *page, struct dom_element *script, int dynamic, char **copy);
 static int module_graph_ensure(struct page *page);
@@ -71,6 +75,7 @@ page_modules_release(
 		entry = *(struct page_inline_module **)wb_vector_at(&page->module_scripts, index);
 		wb_units_release(&entry->source);
 		free(entry->url);
+		free(entry->base);
 		free(entry->integrity);
 		free(entry);
 	}
@@ -221,6 +226,11 @@ module_add(
 		if (entry->url == NULL)
 			status = ENOMEM;
 	}
+	if (status == 0) {
+		entry->base = strdup(base);
+		if (entry->base == NULL)
+			status = ENOMEM;
+	}
 	if (status == 0 && copy != NULL) {
 		*copy = strdup(entry->url);
 		if (*copy == NULL)
@@ -236,6 +246,7 @@ module_add(
 		}
 		wb_units_release(&entry->source);
 		free(entry->url);
+		free(entry->base);
 		free(entry);
 	}
 	return status;
@@ -294,7 +305,10 @@ module_graph_ensure(
 	status = js_module_graph_set_json_fetch(page->module_graph, module_fetch_json);
 	if (status != 0)
 		return status;
-	return js_module_graph_set_source(page->module_graph, module_source);
+	status = js_module_graph_set_source(page->module_graph, module_source);
+	if (status != 0)
+		return status;
+	return js_module_graph_set_meta(page->module_graph, module_meta);
 }
 
 /*
@@ -334,6 +348,137 @@ module_source(
 	/* Succeeded: the metadata. */
 	*source = vm_value_cell(made);
 	return 0;
+}
+
+/*
+ * Defines the properties of a module's import.meta: url, the base URL of
+ * the module (the URL it was fetched from; for an inline module, the
+ * document's base URL when it was queued), then resolve, which resolves a
+ * specifier against that URL.
+ */
+static int
+module_meta(
+	void *context,
+	const char *url,
+	struct vm_object *meta)
+{
+	struct page_inline_module *entry;
+	struct vm_function *resolve;
+	struct vm_string *text;
+	struct wb_buffer from_path;
+	struct page *page;
+	const char *base;
+	size_t index;
+	int status;
+
+	/* An inline module's base is the document's; any other module is at its URL. */
+	page = context;
+	base = url;
+	for (index = 0; index < page->module_scripts.count; index++) {
+		entry = *(struct page_inline_module **)wb_vector_at(&page->module_scripts, index);
+		if (!entry->external && entry->base != NULL && strcmp(entry->url, url) == 0) {
+			base = entry->base;
+			break;
+		}
+	}
+
+	/* A local file is named by its path: its URL is a file: one. */
+	if (base[0] == '/') {
+		wb_buffer_init(&from_path);
+		status = net_url_from_file_path(base, &from_path);
+		if (status != 0) {
+			wb_buffer_release(&from_path);
+			return status;
+		}
+		text = vm_string_from_utf8(page->realm->heap, wb_buffer_string(&from_path), from_path.length);
+		wb_buffer_release(&from_path);
+	} else {
+		text = vm_string_from_utf8(page->realm->heap, base, strlen(base));
+	}
+	if (text == NULL)
+		return ENOMEM;
+	status = js_builtin_value(page->realm, meta, "url", vm_value_cell(text), VM_PROPERTY_DEFAULT);
+	if (status != 0)
+		return status;
+
+	/* The function keeps the URL it resolves against. */
+	resolve = vm_function_create_native(page->realm, "resolve", 1, module_meta_resolve);
+	if (resolve == NULL)
+		return ENOMEM;
+	resolve->data = vm_value_cell(text);
+	return js_builtin_value(page->realm, meta, "resolve", vm_value_cell(resolve), VM_PROPERTY_DEFAULT);
+}
+
+/* import.meta.resolve: resolves a module specifier as an import does (no import map), throwing a TypeError when it names no URL. */
+static int
+module_meta_resolve(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct net_url base_url;
+	struct net_url resolved;
+	struct wb_buffer base;
+	struct wb_buffer text;
+	struct wb_buffer out;
+	struct vm_string *specifier;
+	struct vm_string *made;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The specifier as a string, and the URL of the module as UTF-8. */
+	*result = VM_VALUE_UNDEFINED;
+	status = vm_to_string(realm, js_argument(args, count, 0), &specifier);
+	if (status != 0)
+		return status;
+	wb_buffer_init(&text);
+	wb_buffer_init(&base);
+	wb_buffer_init(&out);
+	status = vm_string_to_utf8(specifier, &text);
+	if (status == 0)
+		status = vm_string_to_utf8((const struct vm_string *)vm_value_as_cell(js_builtin_callee(realm)->data), &base);
+	if (status != 0)
+		goto done;
+
+	/* Relative to the module for a specifier that starts with /, ./ or ../; any other must be absolute. */
+	memset(&base_url, 0, sizeof(base_url));
+	memset(&resolved, 0, sizeof(resolved));
+	if (module_specifier_relative(wb_buffer_string(&text))) {
+		status = net_url_parse(wb_buffer_string(&base), base.length, NULL, &base_url);
+		if (status == 0) {
+			status = net_url_parse(wb_buffer_string(&text), text.length, &base_url, &resolved);
+			net_url_release(&base_url);
+		}
+	} else {
+		status = net_url_parse(wb_buffer_string(&text), text.length, NULL, &resolved);
+	}
+	if (status != 0 && status != ENOMEM) {
+		status = vm_throw_error(realm, VM_ERROR_TYPE, "Failed to resolve module specifier");
+		goto done;
+	}
+	if (status != 0)
+		goto done;
+
+	/* The URL, serialized. */
+	status = net_url_serialize(&resolved, 0, &out);
+	net_url_release(&resolved);
+	if (status != 0)
+		goto done;
+	made = vm_string_from_utf8(realm->heap, wb_buffer_string(&out), out.length);
+	if (made == NULL) {
+		status = ENOMEM;
+		goto done;
+	}
+	*result = vm_value_cell(made);
+
+done:
+	wb_buffer_release(&out);
+	wb_buffer_release(&base);
+	wb_buffer_release(&text);
+	return status;
 }
 
 /* Runs one root's graph, reports its failure, tells its script element, and lets the microtasks run. */

@@ -569,6 +569,8 @@ js_regexp_symbol_replace(
 		if (position >= next_source) {
 			error = regexp_append(&out, string, next_source, position);
 			if (error == 0)
+				error = vm_string_room(realm, out.length, ((struct vm_string *)vm_value_as_cell(replaced))->length);
+			if (error == 0)
 				error = regexp_append(&out, (struct vm_string *)vm_value_as_cell(replaced), 0, UINT32_MAX);
 			if (error != 0)
 				break;
@@ -2380,11 +2382,12 @@ regexp_units_value(
 	vm_value *result)
 {
 	struct vm_string *string;
+	int status;
 
 	/* The string (an empty list is the empty string). */
-	string = vm_string_from_units(realm->heap, units->data, units->length);
-	if (string == NULL)
-		return ENOMEM;
+	status = vm_units_string(realm, units->data, units->length, &string);
+	if (status != 0)
+		return status;
 
 	/* Succeeded: its value. */
 	*result = vm_value_cell(string);

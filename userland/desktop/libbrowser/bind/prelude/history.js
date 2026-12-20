@@ -978,8 +978,9 @@
       }
     })();
 
-    // A window that a link, a form or window.open() names: _top and _parent, or a frame of this document with the name; only a window of
-    // this origin (its initial about:blank counts) is navigated, as a navigation of its own that fires its navigate event.
+    // A window that a link, a form or window.open() names: _top and _parent, or a window whose name is the name (this window, its descendants,
+    // and the frames of a same-origin ancestor); a window of this origin (its initial about:blank counts) is navigated, as a navigation of its
+    // own that fires its navigate event, and one of another origin through its location's href.
     function sameOriginWindow(w) {
       try {
         if (!w) return null;
@@ -987,17 +988,40 @@
       } catch (e) { /* another origin */ }
       return null;
     }
-    function namedFrame(name) {
-      var list, i, w;
-      if (typeof name !== 'string' || name === '' || /^\s*_/.test(name)) return null;
-      list = document.querySelectorAll('iframe[name], frame[name]');
+    // The window named in the frames of a window's document, and of the same-origin frames inside them (in tree order); skip is a window left out.
+    function namedIn(w, name, skip, depth) {
+      var list, i, el, cw, found;
+      if (depth > 64) return null;
+      try { list = w.document.querySelectorAll('iframe, frame'); } catch (e) { return null; }
       for (i = 0; i < list.length; i++) {
-        if (list[i].getAttribute('name') === name) {
-          w = list[i].contentWindow;
-          return w ? sameOriginWindow(w) : null;
+        el = list[i];
+        if (native.frameName(el) === name) {
+          cw = el.contentWindow;
+          if (cw && cw !== skip) return cw;
+          continue;
         }
+        if (!native.frameHasWindow(el)) continue;
+        cw = el.contentWindow;
+        if (!cw || cw === skip || !sameOriginWindow(cw)) continue;
+        found = namedIn(cw, name, skip, depth + 1);
+        if (found) return found;
       }
       return null;
+    }
+    function namedFrame(name) {
+      var root, p, found;
+      if (typeof name !== 'string' || name === '' || /^_/.test(name)) return null;
+      if (g.name === name) return g;
+      found = namedIn(g, name, null, 0);
+      if (found) return found;
+      // The top of the same-origin ancestors, and the frames of its whole tree besides this window's own.
+      root = g;
+      try {
+        for (p = g.parent; p && p !== root && sameOriginWindow(p); p = root.parent) root = p;
+      } catch (e) { /* another origin */ }
+      if (root === g) return null;
+      if (root.name === name) return root;
+      return namedIn(root, name, g, 0);
     }
     // An ancestor of another origin is navigated through its location's href (a frame of another agent's proxy).
     function otherOrigin(w, u) {
@@ -1009,7 +1033,13 @@
       var w;
       if (/^\s*_top\s*$/i.test(name)) w = sameOriginWindow(g.top) || (user ? otherOrigin(g.top, u) : null);
       else if (/^\s*_parent\s*$/i.test(name)) w = sameOriginWindow(g.parent) || (user ? otherOrigin(g.parent, u) : null);
-      else w = namedFrame(name);
+      else {
+        w = /^\s*_blank\s*$/i.test(name) ? null : namedFrame(name);
+        // A window of another origin is navigated through its location's href.
+        if (w && !sameOriginWindow(w)) w = otherOrigin(w, u);
+        // A user's click with no window to open it in (no tab here) navigates the top.
+        if (!w && user) w = sameOriginWindow(g.top) || otherOrigin(g.top, u);
+      }
       if (w === true) return true;
       if (!w) return false;
       // The element that started it, for the navigate event of the window that is navigated.
@@ -1031,7 +1061,10 @@
         w = namedFrame(name);
         if (w) {
           u = url === undefined || url === null || String(url) === '' ? null : resolveURL(url);
-          if (u !== null) { try { w.location.assign(u); } catch (e) { /* refused */ } }
+          if (u !== null) {
+            if (sameOriginWindow(w)) { try { w.location.assign(u); } catch (e) { /* refused */ } }
+            else otherOrigin(w, u);
+          }
           return w;
         }
         return typeof nativeOpen === 'function' ? nativeOpen.apply(this, arguments) : null;

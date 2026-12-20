@@ -74,6 +74,9 @@
 /* The bits of the canonical NaN, the one NaN a value holds. */
 #define VM_VALUE_NAN_BITS 0x7FF8000000000000ULL
 
+/* The longest string, in UTF-16 units (Chromium's; a longer one is a RangeError). */
+#define VM_STRING_LENGTH_MAX ((1U << 29) - 24U)
+
 /* The attributes of a property. */
 #define VM_PROPERTY_WRITABLE 0x1U
 #define VM_PROPERTY_ENUMERABLE 0x2U
@@ -272,6 +275,8 @@ enum vm_intrinsic {
 	VM_INTRINSIC_EVAL,
 	VM_INTRINSIC_REGEXP_STRING_ITERATOR_PROTOTYPE,
 	VM_INTRINSIC_ERROR,
+	VM_INTRINSIC_ERROR_STACK_GETTER,
+	VM_INTRINSIC_ERROR_STACK_SETTER,
 	VM_INTRINSICS
 };
 
@@ -1004,6 +1009,7 @@ int vm_typeof(struct vm_realm *realm, vm_value value, vm_value *result);
 int vm_throw_error(struct vm_realm *realm, int kind, const char *message);
 int vm_error_create(struct vm_realm *realm, int kind, const char *message, vm_value *error_value);
 int vm_stack_limit(struct vm_realm *realm, uint32_t *limit, int *kept);
+int vm_error_stack_define(struct vm_realm *realm, struct vm_object *error_object);
 int vm_error_capture(struct vm_realm *realm, struct vm_object *error_object);
 int vm_throw_type_error(struct vm_realm *realm, const char *message);
 int vm_throw_range_error(struct vm_realm *realm, const char *message);
@@ -1011,6 +1017,11 @@ int vm_throw_reference_error(struct vm_realm *realm, const char *message);
 int vm_throw_not_defined(struct vm_realm *realm, vm_value key);
 int vm_throw_uninitialized(struct vm_realm *realm, vm_value key);
 int vm_throw_redeclared(struct vm_realm *realm, vm_value key);
+int vm_throw_define_refused(struct vm_realm *realm, struct vm_object *object, vm_value key);
+int vm_throw_string_length(struct vm_realm *realm);
+int vm_string_room(struct vm_realm *realm, size_t length, size_t extra);
+int vm_concat(struct vm_realm *realm, const struct vm_string *left, const struct vm_string *right, struct vm_string **result);
+int vm_units_string(struct vm_realm *realm, const uint16_t *units, size_t length, struct vm_string **result);
 int vm_is_space(uint16_t unit);
 
 /* Properties of any value, globals and enumeration (access.c). */

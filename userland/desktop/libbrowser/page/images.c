@@ -864,7 +864,7 @@ images_svg(
  * Takes a canvas's change (bind_host.canvas_changed; its context is the
  * page): a picture that came, went or changed size lays the page out
  * again (the box's image is another), one only drawn on paints it again.
- * A canvas of another document is not this page's to show.
+ * A canvas of a document the page does not show changes nothing.
  */
 void
 page_canvas_changed(
@@ -874,9 +874,9 @@ page_canvas_changed(
 {
 	struct page *page;
 
-	/* Only the page's own document is shown by it. */
+	/* Only a document the page shows: its own, or that of one of its iframes. */
 	page = context;
-	if (element->node.document != page->document)
+	if (!page_document_shown(page, element->node.document))
 		return;
 
 	/* A drawn-on picture is painted again. */

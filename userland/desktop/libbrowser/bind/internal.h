@@ -310,6 +310,8 @@ struct bind_window {
 	unsigned context_depth;
 	/* Initial blank children retain the actual inherited fallback base URL. */
 	struct vm_string *base_url;
+	/* The window's name (window.name) when no frame element holds it: a top-level window's, or a window of another agent's frame. */
+	struct vm_string *target_name;
 	struct dom_document *document;
 	struct bind_host host;
 	/* This child-only C cache owns engine storage without registering VM roots. */
@@ -759,6 +761,7 @@ int bind_document_url(struct dom_document *document, int use_base, struct wb_buf
 int bind_inline_source(struct bind_window *window, vm_value *source);
 int bind_frame_location(struct bind_window *window, int part, struct wb_buffer *out);
 int bind_frame_sandboxed(struct dom_element *element);
+void bind_frame_name_start(struct dom_element *element);
 int bind_frame_scripts_allowed(struct dom_element *element);
 int bind_window_view(struct bind_window *viewer, struct bind_window *target, vm_value *result);
 int bind_window_reachable(struct bind_window *viewer, struct bind_window *target);
@@ -786,6 +789,7 @@ void bind_frames_attach(struct bind_window *window);
 void bind_frames_detach(struct bind_window *window);
 int bind_frames_unload(struct dom_node *root, int with_root);
 void bind_frames_release(struct bind_window *window);
+int bind_frames_ask(struct bind_window *window, int (*ask)(struct bind_window *each, void *argument), void *argument);
 int bind_frame_parent(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 struct bind_window *bind_frame_child(const struct dom_node *node);
 /* The window of the document that holds the window's embedding element, or NULL. */
@@ -957,6 +961,7 @@ int bind_scroll_to_fragment(struct bind_window *window, const struct wb_buffer *
 
 /* The window and the shared helpers (window.c). */
 struct bind_window *bind_window_of(struct vm_realm *realm);
+int bind_window_set_target_name(struct bind_window *window, const char *utf8, size_t length);
 int bind_window_install(struct bind_window *window);
 int bind_throw_illegal(struct vm_realm *realm);
 int bind_illegal_constructor(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1080,6 +1085,8 @@ int bind_collection_tag_name(struct vm_realm *realm, struct dom_node *root, stru
 int bind_collection_class_name(struct vm_realm *realm, struct dom_node *root, struct vm_object *names, vm_value *result);
 int bind_collection_element_name(struct vm_realm *realm, struct dom_node *root, struct vm_string *name, vm_value *result);
 int bind_child_nodes(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* Makes a static NodeList of the given nodes, owned by the owner's Document (collection.c). */
+int bind_static_node_list(struct vm_realm *realm, struct dom_node *owner, struct dom_node *const *nodes, size_t count, vm_value *result);
 int bind_qualified_name_matches(const struct dom_element *element, const struct vm_string *name, const struct vm_string *lower);
 
 /* Elements (element.c). */
@@ -1106,6 +1113,7 @@ int bind_event_alt_key(struct vm_realm *realm, vm_value this_value, const vm_val
 int bind_event_meta_key(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_event_init_modifiers(struct vm_realm *realm, vm_value init, struct bind_event *event);
 int bind_listeners_of(struct bind_window *window, vm_value target, int create, struct bind_listeners **listeners);
+int bind_node_listeners(struct dom_node *node, int create, struct bind_listeners **listeners);
 int bind_listeners_add(struct bind_listeners *listeners, const struct bind_listener *listener, size_t position);
 int bind_listeners_find(const struct bind_listeners *listeners, const struct vm_string *type, vm_value callback, int capture, int handler, size_t *index);
 int bind_listeners_find_handler(const struct bind_listeners *listeners, const struct vm_string *type, size_t *index);

@@ -196,6 +196,7 @@ js_symbol_descriptive_string(
 	struct vm_string *open;
 	struct vm_string *close;
 	struct vm_string *text;
+	int status;
 
 	/* "Symbol(". */
 	open = vm_string_from_utf8(realm->heap, "Symbol(", 7);
@@ -207,9 +208,9 @@ js_symbol_descriptive_string(
 
 	/* The description, when there is one. */
 	if (symbol->description != VM_VALUE_UNDEFINED) {
-		text = vm_string_concat(realm->heap, open, (struct vm_string *)vm_value_as_cell(symbol->description));
-		if (text == NULL)
-			return ENOMEM;
+		status = vm_concat(realm, open, (struct vm_string *)vm_value_as_cell(symbol->description), &text);
+		if (status != 0)
+			return status;
 	}
 
 	/* ")". */
@@ -218,9 +219,9 @@ js_symbol_descriptive_string(
 		return ENOMEM;
 
 	/* Joins the completed description with its closing delimiter. */
-	text = vm_string_concat(realm->heap, text, close);
-	if (text == NULL)
-		return ENOMEM;
+	status = vm_concat(realm, text, close, &text);
+	if (status != 0)
+		return status;
 
 	/* Publishes the result to the caller. */
 	*result = vm_value_cell(text);

@@ -137,6 +137,7 @@ enum js_node_kind {
 #define JS_FLAG_BLOCK_FUNCTION	0x20000U	/* set by the compiler: a function declaration made when its block is entered */
 #define JS_FLAG_STATIC_INIT	0x40000U	/* made by the compiler: the function that runs a class's static fields and blocks */
 #define JS_FLAG_IMPORT_CALL	0x80000U	/* made by the parser: the call that stands for import(); the compiler adds the base URL of the script or module as a third argument */
+#define JS_FLAG_FIELD_NEW_TARGET	0x100000U	/* made by the compiler: a new.target in an instance field's initializer, which is undefined */
 
 /* The kinds of property and method (op of JS_NODE_PROPERTY and JS_NODE_METHOD). */
 enum js_property_kind {
@@ -242,6 +243,7 @@ int js_module_evaluate(struct js_module *module);
 void js_module_set_source(struct js_module *module, vm_value source);
 int js_module_export(struct js_module *module, const uint16_t *name, size_t length, vm_value *value);
 int js_module_namespace(struct js_module *module, vm_value *object);
+int js_module_meta_object(struct js_module *module, struct vm_object **meta);
 size_t js_module_import_count(const struct js_module *module);
 int js_module_import_at(const struct js_module *module, size_t index, struct js_module_import_info *info);
 int js_module_link_import(struct js_module *module, const uint16_t *specifier, size_t specifier_length, const uint16_t *local, size_t local_length, struct js_module *target, const uint16_t *exported, size_t exported_length);
@@ -256,6 +258,9 @@ int js_module_graph_set_json_fetch(struct js_module_graph *graph, js_module_fetc
 /* The host gives a module's source metadata (undefined for none), which the functions made in the module inherit. */
 typedef int (*js_module_source)(void *context, const char *url, vm_value *source);
 int js_module_graph_set_source(struct js_module_graph *graph, js_module_source source);
+/* The host defines the properties of the import.meta of a module (meta is the object, url the module's canonical URL). */
+typedef int (*js_module_meta)(void *context, const char *url, struct vm_object *meta);
+int js_module_graph_set_meta(struct js_module_graph *graph, js_module_meta meta);
 int js_module_graph_create(struct vm_realm *realm, js_module_resolve resolve,
 	js_module_fetch fetch, void *context, struct js_module_graph **graph);
 int js_module_graph_run(struct js_module_graph *graph, const char *url,

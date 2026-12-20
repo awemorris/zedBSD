@@ -64,8 +64,21 @@ enum js_binding_kind {
 	JS_BINDING_IMPORT,
 	JS_BINDING_HOME,
 	JS_BINDING_WITH,
-	JS_BINDING_EVAL
+	JS_BINDING_EVAL,
+	JS_BINDING_NEW_TARGET,
+	JS_BINDING_IMPORT_META
 };
+
+/*
+ * The hidden bindings that keep a function's new.target for the arrow
+ * functions inside it ("#new.target") and a module's import.meta object
+ * for the functions in it ("#import.meta"), and their lengths: no
+ * identifier or private name can be either.
+ */
+#define JS_NEW_TARGET_NAME_LENGTH	11U
+extern const uint16_t js_new_target_name[JS_NEW_TARGET_NAME_LENGTH];
+#define JS_IMPORT_META_NAME_LENGTH	12U
+extern const uint16_t js_import_meta_name[JS_IMPORT_META_NAME_LENGTH];
 
 /*
  * The name of the hidden binding of a sloppy function that holds the
@@ -351,6 +364,8 @@ struct js_compiler {
 	struct js_function_compiler *current;
 	int module_instance;
 	uint32_t module_env_count;
+	/* While the scope pass visits an instance field's initializer: the constructor whose code runs it. */
+	struct js_function_info *field_function;
 	int scoped;
 	int has_with;
 	/* Compiling the code of an eval (direct when record is the record of its call's scopes). */

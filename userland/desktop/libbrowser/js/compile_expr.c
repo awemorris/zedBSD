@@ -968,7 +968,7 @@ expr_super_call(
 	js_compile_fields(fc, fc->info->class_node, 0);
 }
 
-/* Reads new.target (import.meta comes with modules). */
+/* Reads new.target, or import.meta. */
 static void
 expr_new_target(
 	struct js_function_compiler *fc,
@@ -977,12 +977,26 @@ expr_new_target(
 {
 	int is_target;
 
-	/* Only new.target, in a function that is not an arrow function. */
+	/* import.meta: the object of the module, from the program's hidden binding. */
 	is_target = js_text_is(node->text, node->text_length, "target");
-	if (!is_target)
-		expr_unsupported(fc, node);
-	if ((fc->info->node->flags & JS_FLAG_ARROW) != 0U || fc->info->program)
+	if (!is_target) {
+		expr_load_binding_plain(fc, js_import_meta_name, JS_IMPORT_META_NAME_LENGTH, target, 0);
+		return;
+	}
+
+	/* In an instance field's initializer it is undefined. */
+	if ((node->flags & JS_FLAG_FIELD_NEW_TARGET) != 0U) {
+		js_load_value(fc, target, VM_VALUE_UNDEFINED);
+		return;
+	}
+	if (fc->info->program)
 		js_compile_unsupported(fc->compiler, node, "new.target outside a function");
+
+	/* An arrow function reads the new.target of the function around it from that function's hidden binding. */
+	if ((fc->info->node->flags & JS_FLAG_ARROW) != 0U) {
+		expr_load_binding_plain(fc, js_new_target_name, JS_NEW_TARGET_NAME_LENGTH, target, 0);
+		return;
+	}
 
 	/* The frame's new.target. */
 	js_emit1(fc, VM_OP_LOAD_NEW_TARGET, target);

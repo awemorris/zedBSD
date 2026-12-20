@@ -1364,7 +1364,8 @@ canvas_current_color(
 /*
  * Reads the element's computed style into *style (large: the caller keeps
  * it on the heap).  Returns ENOENT when the element has none (it is not in
- * the document, or the window has no host to say), or ENOMEM.
+ * the document, or the window is a top one without a host or a retired one),
+ * or ENOMEM.
  */
 static int
 canvas_computed_style(
@@ -1375,10 +1376,18 @@ canvas_computed_style(
 	struct bind_window *window;
 	int error;
 
-	/* Only a window with a host, and an element of its document. */
+	/* An element of the window's document; a frame's window without a host computes it from its own cascade. */
 	window = bind_window_of(realm);
-	if (window->host.computed_style == NULL || element->node.document != window->document)
+	if (element->node.document != window->document)
 		return ENOENT;
+	if (window->host.computed_style == NULL) {
+		if (!window->owned || window->context_depth == 0 || window->detached)
+			return ENOENT;
+		error = bind_style_context_compute(window, element, style);
+		if (error != 0)
+			return error == ENOMEM ? ENOMEM : ENOENT;
+		return 0;
+	}
 
 	/* The host's. */
 	error = window->host.computed_style(window->host.context, element, style);

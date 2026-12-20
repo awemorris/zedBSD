@@ -774,8 +774,9 @@ void bind_window_set_current_script(struct bind_window *window, struct dom_node 
  */
 int bind_media_notify(struct bind_window *window, struct dom_element *element, int what, const char *text, int *answer);
 /*
- * Appends the bytes of the Blob an object URL (blob:...) names to *out.
- * Returns 0; ENOENT when the URL names no Blob (revoked, never made, or a
+ * Appends the bytes of the Blob an object URL (blob:...) names to *out: the
+ * window's own table is asked first, then those of the in-process frames
+ * below its document (parents before children).  Returns 0; ENOENT when the URL names no Blob (revoked, never made, or a
  * MediaSource); ENOMEM; or EIO when the script side threw.  Runs script:
  * call it from the page's thread only.
  */
@@ -823,6 +824,7 @@ int bind_fire_page_transition(struct bind_window *window, const char *type, int 
 int bind_fire_mouse_event(struct bind_window *window, struct dom_node *target, const char *type, const struct bind_mouse *mouse, int *canceled);
 int bind_fire_mouse_event_ex(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, struct dom_node *related, int *canceled);
 int bind_click_follow(struct bind_window *window, struct dom_element *element, int user);
+int bind_click_targeted(struct dom_element *element);
 int bind_submit_form(struct bind_window *window, struct dom_element *form, struct dom_element *submitter, int *canceled);
 int bind_element_disabled(struct dom_element *element);
 
