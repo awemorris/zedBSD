@@ -62,9 +62,6 @@
 /* The most words a key expansion makes: 4 * (Nr + 1) for Nr = 14 (5.2, Table 3). */
 #define AES_MAX_WORDS		60U
 
-/* Bit 0 of every 16-bit lane: multiplying a 16-bit value by it copies the value into all four lanes. */
-#define AES_LANE_ONE		CRYC_U64(0x00010001U, 0x00010001U)
-
 /* The bits of the state bytes whose row r is 0, 1, 2 and 3: bit p with p mod 4 equal to r (3.4). */
 #define AES_ROW0		CRYC_U64(0x11111111U, 0x11111111U)
 #define AES_ROW1		CRYC_U64(0x22222222U, 0x22222222U)
@@ -756,8 +753,10 @@ aes_unpack(
 
 /*
  * Makes the slices of one round key: 16 bytes, the same in each of the four
- * lanes.  A lane value collects bit i of the 16 bytes (bit n for byte n), and
- * multiplying it by AES_LANE_ONE copies it to all four lanes.
+ * lanes.  A lane value collects bit i of the 16 bytes (bit n for byte n, so
+ * it has 16 bits), and shifting and or-ing it copies it to all four lanes.
+ * There is no multiplication here: on some machines its time depends on
+ * the operand, which is the secret key.
  */
 static void
 aes_load_round_key(
@@ -773,7 +772,7 @@ aes_load_round_key(
 		lane = 0;
 		for (byte = 0; byte < CRYC_AES_BLOCK; byte++)
 			lane |= (uint64_t)((round_key[byte] >> i) & 1U) << byte;
-		slices[i] = lane * AES_LANE_ONE;
+		slices[i] = lane | (lane << 16) | (lane << 32) | (lane << 48);
 	}
 }
 
@@ -908,6 +907,7 @@ cryc_aes_init(
 	unsigned int key_words;
 	unsigned int total_words;
 	unsigned int word_index;
+	unsigned int group_position;
 	unsigned int round;
 	unsigned int part;
 
@@ -938,9 +938,10 @@ cryc_aes_init(
 	 * of Nk words (Table 5), found by repeated XTIMES; it is public.
 	 */
 	rcon = 1U;
+	group_position = 0;
 	for (word_index = key_words; word_index < total_words; word_index++) {
 		temp = words[word_index - 1U];
-		if (word_index % key_words == 0U) {
+		if (group_position == 0U) {
 			/* RotWord, SubWord, then the round constant in the first byte. */
 			temp = (temp << 8) | (temp >> 24);
 			temp = aes_sub_word(temp, scratch);
@@ -948,13 +949,18 @@ cryc_aes_init(
 			rcon <<= 1;
 			if ((rcon & 0x100U) != 0U)
 				rcon = (rcon ^ 0x100U) ^ AES_REDUCTION;
-		} else if (key_words > 6U && word_index % key_words == 4U) {
+		} else if (key_words > 6U && group_position == 4U) {
 			/* AES-256 only: a SubWord in the middle of the group. */
 			temp = aes_sub_word(temp, scratch);
 		}
 
 		/* The new word is the one a key length back, combined with the transformed one. */
 		words[word_index] = words[word_index - key_words] ^ temp;
+
+		/* The position in the group of Nk words, kept by a counter so that no division or multiplication is made. */
+		group_position++;
+		if (group_position == key_words)
+			group_position = 0;
 	}
 
 	/* Each round key is four words, as 16 bytes, then slices. */

@@ -134,6 +134,7 @@ cryc_gcm_multiply(
 	memset(state, 0, sizeof(state));
 	cryc_gcm_ghash(state, y, x, GCM_BLOCK);
 	memcpy(out, state, GCM_BLOCK);
+	cryc_wipe(state, sizeof(state));
 }
 
 /*
@@ -175,6 +176,10 @@ cryc_gcm_ghash(
 	/* Writes the state back. */
 	cryc_store_be64(y, y_high);
 	cryc_store_be64(y + 8, y_low);
+
+	/* The subkey is made from H and the block holds data. */
+	cryc_wipe(&subkey, sizeof(subkey));
+	cryc_wipe(block, sizeof(block));
 }
 
 #else
@@ -260,6 +265,8 @@ cryc_gcm_ghash(
 			y[index] = (uint8_t)(y[index] ^ block[index]);
 		cryc_gcm_multiply(y, y, h);
 	}
+
+	cryc_wipe(block, sizeof(block));
 }
 
 #endif
