@@ -47,6 +47,7 @@
 #define TEXT_PATHS		(TEXT_FACE_WEB + 2)
 
 struct truetype_face;
+struct truetype_glyph_outline;
 struct text_glyph_entry;
 
 /*
@@ -191,6 +192,7 @@ int text_font_file(const unsigned char *bytes, size_t length, struct wb_buffer *
 int text_font_metrics(struct text_system *system, const struct text_font *font, struct text_metrics *metrics);
 int text_glyph(struct text_system *system, const struct text_font *font, uint32_t code_point, int with_bitmap, struct text_glyph *glyph);
 int text_glyph_advance(struct text_system *system, const struct text_font *font, uint32_t code_point, int *advance);
+int text_glyph_outline(struct text_system *system, const struct text_font *font, uint32_t code_point, struct truetype_glyph_outline *outline, unsigned *units_per_em, int *face);
 int text_font_char_widths(struct text_system *system, const struct text_font *font, int *average, int *maximum);
 
 /* Line breaking (linebreak.c). */

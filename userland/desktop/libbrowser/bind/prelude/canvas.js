@@ -276,6 +276,21 @@
       }
       return list;
     }
+    // fillText and strokeText: the text and the point (the call is ignored when the point is not finite), and the width the text is squeezed to when it is wider (0 for none; a width that is not above 0, or not finite, ignores the call).
+    function drawText(self, name, kind, args) {
+      var text, x, y, max = 0;
+      native.canvasAttributes(self);
+      if (args.length < 3) throw argumentsRequired(name, 3, args.length);
+      text = String(args[0]);
+      x = Number(args[1]);
+      y = Number(args[2]);
+      if (args.length > 3 && args[3] !== undefined) {
+        max = Number(args[3]);
+        if (!(max > 0) || !isFinite(max)) return;
+      }
+      if (!isFinite(x) || !isFinite(y)) return;
+      native.canvasText(self, kind, text, x, y, max);
+    }
     var drawing = {
       save() { native.canvasAttributes(this); call(this, OP.save, []); },
       restore() { native.canvasAttributes(this); call(this, OP.restore, []); },
@@ -387,6 +402,8 @@
         call(this, OP.dashClear, []);
         for (i = 0; i < list.length; i++) call(this, OP.dashPush, [list[i]]);
       },
+      fillText(text, x, y, maxWidth = undefined) { drawText(this, 'fillText', 0, arguments); },
+      strokeText(text, x, y, maxWidth = undefined) { drawText(this, 'strokeText', 1, arguments); },
       getLineDash() {
         var count, list = [], i;
         native.canvasAttributes(this);

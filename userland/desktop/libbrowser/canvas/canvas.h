@@ -288,8 +288,9 @@ uint32_t canvas_shading_color(void *context, int x, int y);
 /* A picture drawn onto the canvas (canvas-image.c). */
 void canvas_draw_image(struct canvas_surface *surface, const struct img_bitmap *source, double sx, double sy, double sw, double sh, double dx, double dy, double dw, double dh, int *note);
 
-/* Measuring text (canvas-text.c): the twelve numbers of a TextMetrics, in the order of its members. */
+/* Measuring and drawing text (canvas-text.c): the twelve numbers of a TextMetrics, in the order of its members; a text filled or stroked. */
 #define CANVAS_METRICS 12
 int canvas_measure(const struct canvas_state *state, int rtl, struct text_system *system, const struct text_font *font, const uint32_t *code_points, size_t count, double metrics[CANVAS_METRICS]);
+int canvas_draw_text(struct canvas_surface *surface, int rtl, struct text_system *system, const struct text_font *font, const uint32_t *code_points, size_t count, double x, double y, double max_width, int stroke, int *note);
 
 #endif

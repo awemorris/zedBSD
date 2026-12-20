@@ -37,6 +37,9 @@
  *   origin was drawn on it (its pixels may not be read).
  * - canvasMeasure(context, text, numbers): the twelve numbers of a
  *   TextMetrics for the text, into the Float64Array.
+ * - canvasText(context, kind, text, x, y, maxWidth): the text filled (kind 0)
+ *   or stroked (kind 1) at the point; a maxWidth above 0 squeezes a wider
+ *   text to it.
  * - canvasEncode(canvas, kind): the canvas's picture as a PNG, a data: URL
  *   (kind 0) or an ArrayBuffer (kind 1); undefined when the canvas has no
  *   area.  A canvas that may not be read throws a SecurityError.
@@ -176,6 +179,8 @@ static int canvas_native_read(struct vm_realm *realm, vm_value this_value, const
 static int canvas_native_write(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_native_attributes(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_native_measure(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_native_text(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_text_setup(struct vm_realm *realm, struct canvas_context *context, const struct wb_units *units, struct text_system **system, struct text_font *font, uint32_t **points, size_t *used, int *rtl);
 static int canvas_native_encode(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static double canvas_line_member_get(const struct canvas_state *state, int member);
 static void canvas_line_member_set(struct canvas_state *state, int member, double value);
@@ -224,6 +229,7 @@ static const struct canvas_native canvas_natives[] = {
 	{ "canvasWrite", 10, canvas_native_write },
 	{ "canvasAttributes", 1, canvas_native_attributes },
 	{ "canvasMeasure", 3, canvas_native_measure },
+	{ "canvasText", 6, canvas_native_text },
 	{ "canvasEncode", 2, canvas_native_encode },
 	{ "canvasOp", 14, canvas_native_op },
 	{ "canvasPatternMatrix", 7, canvas_native_pattern_matrix }
@@ -2419,6 +2425,153 @@ canvas_text_font(
 }
 
 /*
+ * Gets what a context's text is measured or drawn with: the window's text
+ * system (NULL for a window without fonts, and then nothing else is made),
+ * the context's font in it, the text as code points (a surrogate pair is
+ * one, and white space is a space; the caller frees them) and whether its
+ * direction is right to left (the context's own, or the canvas's when the
+ * context's is inherit).  Returns 0, or ENOMEM.
+ */
+static int
+canvas_text_setup(
+	struct vm_realm *realm,
+	struct canvas_context *context,
+	const struct wb_units *units,
+	struct text_system **system,
+	struct text_font *font,
+	uint32_t **points,
+	size_t *used,
+	int *rtl)
+{
+	struct bind_window *window;
+	struct css_style *style;
+	size_t index;
+	uint32_t code;
+	int status;
+
+	/* Nothing without fonts. */
+	*system = NULL;
+	*points = NULL;
+	*used = 0;
+	*rtl = 0;
+	window = bind_window_of(realm);
+	if (window->host.text_system != NULL)
+		*system = window->host.text_system(window->host.context);
+	if (*system == NULL)
+		return 0;
+
+	/* The text as code points. */
+	*points = malloc((units->length + 1U) * sizeof(**points));
+	if (*points == NULL)
+		return ENOMEM;
+	for (index = 0; index < units->length; index++) {
+		code = units->data[index];
+		if (code >= 0xd800U && code < 0xdc00U && index + 1U < units->length && units->data[index + 1U] >= 0xdc00U && units->data[index + 1U] < 0xe000U) {
+			code = 0x10000U + ((code - 0xd800U) << 10) + (units->data[index + 1U] - 0xdc00U);
+			index++;
+		}
+		if (code == '\t' || code == '\n' || code == '\f' || code == '\r')
+			code = ' ';
+		(*points)[(*used)++] = code;
+	}
+
+	/* The direction: the canvas's own when the context's is inherit. */
+	*rtl = context->surface.state.direction == CANVAS_DIRECTION_RTL;
+	if (context->surface.state.direction == CANVAS_DIRECTION_INHERIT) {
+		style = malloc(sizeof(*style));
+		if (style == NULL) {
+			free(*points);
+			*points = NULL;
+			return ENOMEM;
+		}
+		if (canvas_computed_style(realm, context->element, style) == 0)
+			*rtl = style->direction == CSS_DIRECTION_RTL;
+		free(style);
+	}
+
+	/* The font. */
+	status = canvas_text_font(realm, &context->surface.state, *system, font);
+	if (status != 0) {
+		free(*points);
+		*points = NULL;
+		return status;
+	}
+	return 0;
+}
+
+/*
+ * Draws a text (canvasText(context, kind, text, x, y, maxWidth)): kind 0 fills it with the fill style,
+ * 1 strokes it with the stroke style.  A maxWidth of 0 is none.  A window without fonts draws nothing.
+ */
+static int
+canvas_native_text(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct canvas_context *context;
+	struct text_system *system;
+	struct text_font font;
+	struct wb_units units;
+	uint32_t *points;
+	double kind;
+	double x;
+	double y;
+	double max_width;
+	size_t used;
+	int rtl;
+	int note;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The context, the kind, the text and the numbers. */
+	*result = VM_VALUE_UNDEFINED;
+	status = canvas_context_of(realm, js_argument(args, count, 0), &context);
+	if (status != 0)
+		return status;
+	status = vm_to_number(realm, js_argument(args, count, 1), &kind);
+	if (status != 0)
+		return status;
+	wb_units_init(&units);
+	status = canvas_argument_units(realm, args, count, 2, &units);
+	if (status != 0) {
+		wb_units_release(&units);
+		return status;
+	}
+	status = vm_to_number(realm, js_argument(args, count, 3), &x);
+	if (status == 0)
+		status = vm_to_number(realm, js_argument(args, count, 4), &y);
+	if (status == 0)
+		status = vm_to_number(realm, js_argument(args, count, 5), &max_width);
+	if (status != 0) {
+		wb_units_release(&units);
+		return status;
+	}
+
+	/* A canvas whose attributes changed starts again first. */
+	canvas_sync_size(context, 0, &note);
+	canvas_notify(realm, context, note);
+
+	/* The text, and the drawing. */
+	status = canvas_text_setup(realm, context, &units, &system, &font, &points, &used, &rtl);
+	wb_units_release(&units);
+	if (status != 0)
+		return status;
+	if (system != NULL) {
+		note = CANVAS_NOTE_NONE;
+		status = canvas_draw_text(&context->surface, rtl, system, &font, points, used, x, y, max_width, kind != 0.0, &note);
+		free(points);
+		canvas_notify(realm, context, note);
+		if (status != 0)
+			return status;
+	}
+	return 0;
+}
+
+/*
  * Measures a text (canvasMeasure(context, text, numbers)): the twelve
  * numbers of its TextMetrics, with the context's font, alignment and
  * baseline, into a Float64Array.  Without fonts they are all 0.
@@ -2432,10 +2585,8 @@ canvas_native_measure(
 	vm_value *result)
 {
 	struct canvas_context *context;
-	struct bind_window *window;
 	struct text_system *system;
 	struct text_font font;
-	struct css_style *style;
 	struct wb_units units;
 	uint32_t *points;
 	double metrics[CANVAS_METRICS];
@@ -2443,7 +2594,6 @@ canvas_native_measure(
 	size_t length;
 	size_t index;
 	size_t used;
-	uint32_t code;
 	int rtl;
 	int note;
 	int typed;
@@ -2476,47 +2626,14 @@ canvas_native_measure(
 
 	/* Everything is 0 for a window without fonts. */
 	memset(metrics, 0, sizeof(metrics));
-	window = bind_window_of(realm);
-	system = NULL;
-	if (window->host.text_system != NULL)
-		system = window->host.text_system(window->host.context);
+	points = NULL;
+	status = canvas_text_setup(realm, context, &units, &system, &font, &points, &used, &rtl);
+	if (status != 0) {
+		wb_units_release(&units);
+		return status;
+	}
 	if (system != NULL) {
-		/* The text as code points: a surrogate pair is one, and white space is a space. */
-		points = malloc((units.length + 1U) * sizeof(*points));
-		if (points == NULL) {
-			wb_units_release(&units);
-			return ENOMEM;
-		}
-		used = 0;
-		for (index = 0; index < units.length; index++) {
-			code = units.data[index];
-			if (code >= 0xd800U && code < 0xdc00U && index + 1U < units.length && units.data[index + 1U] >= 0xdc00U && units.data[index + 1U] < 0xe000U) {
-				code = 0x10000U + ((code - 0xd800U) << 10) + (units.data[index + 1U] - 0xdc00U);
-				index++;
-			}
-			if (code == '\t' || code == '\n' || code == '\f' || code == '\r')
-				code = ' ';
-			points[used++] = code;
-		}
-
-		/* The direction: the canvas's own when the context's is inherit. */
-		rtl = context->surface.state.direction == CANVAS_DIRECTION_RTL;
-		if (context->surface.state.direction == CANVAS_DIRECTION_INHERIT) {
-			style = malloc(sizeof(*style));
-			if (style == NULL) {
-				free(points);
-				wb_units_release(&units);
-				return ENOMEM;
-			}
-			if (canvas_computed_style(realm, context->element, style) == 0)
-				rtl = style->direction == CSS_DIRECTION_RTL;
-			free(style);
-		}
-
-		/* The font, and the measure. */
-		status = canvas_text_font(realm, &context->surface.state, system, &font);
-		if (status == 0)
-			status = canvas_measure(&context->surface.state, rtl, system, &font, points, used, metrics);
+		status = canvas_measure(&context->surface.state, rtl, system, &font, points, used, metrics);
 		free(points);
 		if (status == ENOMEM) {
 			wb_units_release(&units);
