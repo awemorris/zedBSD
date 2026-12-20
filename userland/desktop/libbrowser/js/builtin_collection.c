@@ -18,13 +18,19 @@
  * iterator or forEach walks it (holds counts them; an iterator left before
  * its end keeps the table from being compacted, which costs only memory).
  *
- * Not in this pass: a WeakMap's and a WeakSet's weakness (they hold their
- * keys strongly: the collector has no ephemerons), Map.groupBy and the Set
- * methods of ES2025 (union and the others).
+ * A WeakMap's and a WeakSet's table is weak: it marks nothing when traced,
+ * and the heap lets it mark an entry's value only once the entry's key is
+ * reached some other way (an ephemeron), then drops the entries whose keys
+ * were not.  They have no walks, so nothing holds their tables in place and
+ * the collector may compact one.
+ *
+ * Not in this pass: Map.groupBy and the Set methods of ES2025 (union and the
+ * others).
  */
 
 #include "js/builtin.h"
 
+#include <assert.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -65,6 +71,9 @@ struct collection_table {
 };
 
 static void collection_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void collection_weak_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void collection_weak_visit(struct vm_heap *heap, struct vm_cell *cell);
+static void collection_weak_clear(struct vm_heap *heap, struct vm_cell *cell);
 static void collection_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static int collection_install_one(struct vm_realm *realm, const char *name, uint32_t kind, struct vm_object **prototype);
 static int collection_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -104,6 +113,16 @@ static int collection_rehash(struct collection_table *table, uint32_t bucket_cou
 /* The cell type of a collection's table: it holds its keys and values. */
 static const struct vm_cell_type collection_type = {
 	"collection", collection_trace, collection_finalize
+};
+
+/* The cell type of a weak collection's table: it marks nothing itself, and the heap settles it after the strong marks. */
+static const struct vm_cell_type collection_weak_type = {
+	"weak collection", collection_weak_trace, collection_finalize
+};
+
+/* The weak part of a weak collection's table: the heap's calls to mark the values of reached keys and to drop the rest. */
+static const struct vm_weak_type collection_weak_part = {
+	collection_weak_visit, collection_weak_clear
 };
 
 /* The methods of each collection's prototype (the kinds whose this they take are the bits). */
@@ -210,6 +229,97 @@ collection_trace(
 	for (index = 0; index < table->count; index++) {
 		vm_heap_mark_value(heap, table->entries[index].key);
 		vm_heap_mark_value(heap, table->entries[index].value);
+	}
+}
+
+/* Hands a weak table to the heap, which visits it once the strong marks are done. */
+static void
+collection_weak_trace(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	/* Keeps nothing alive yet: a key and its value are marked by the visits. */
+	vm_heap_add_weak(heap, cell, &collection_weak_part);
+}
+
+/* Marks the value of each entry whose key is marked (or waits for its key). */
+static void
+collection_weak_visit(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	struct collection_table *table;
+	struct collection_entry *entry;
+	struct vm_cell *key;
+	uint32_t index;
+
+	/* Each entry's value follows its key; a weak key is always a cell, and a removed entry has none. */
+	table = (struct collection_table *)cell;
+	for (index = 0; index < table->count; index++) {
+		entry = &table->entries[index];
+		if (entry->key == VM_VALUE_EMPTY)
+			continue;
+		key = vm_value_as_cell(entry->key);
+		vm_heap_mark_ephemeron(heap, key, entry->value);
+	}
+}
+
+/* Removes each entry whose key was not marked, and rebuilds the chains when any was. */
+static void
+collection_weak_clear(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	struct collection_table *table;
+	struct collection_entry *entry;
+	struct vm_cell *key;
+	uint32_t index;
+	uint32_t bucket;
+	uint32_t to;
+	int marked;
+	int removed;
+
+	/* A weak table has no walks (no iterator or forEach), so nothing holds its entries in place. */
+	table = (struct collection_table *)cell;
+	assert(table->holds == 0);
+
+	/* Empties each entry whose key is gone. */
+	removed = 0;
+	for (index = 0; index < table->count; index++) {
+		entry = &table->entries[index];
+		if (entry->key == VM_VALUE_EMPTY)
+			continue;
+		key = vm_value_as_cell(entry->key);
+		marked = vm_heap_is_marked(heap, key);
+		if (marked)
+			continue;
+		entry->key = VM_VALUE_EMPTY;
+		entry->value = VM_VALUE_UNDEFINED;
+		table->size--;
+		removed = 1;
+	}
+
+	/* Leaves a table that lost nothing as it is. */
+	if (!removed)
+		return;
+
+	/* Moves the live entries up over the empty ones. */
+	to = 0;
+	for (index = 0; index < table->count; index++) {
+		if (table->entries[index].key == VM_VALUE_EMPTY)
+			continue;
+		table->entries[to] = table->entries[index];
+		to++;
+	}
+	table->count = to;
+
+	/* Chains the entries again in the buckets the table has (no allocation). */
+	for (index = 0; index < table->bucket_count; index++)
+		table->buckets[index] = COLLECTION_NONE;
+	for (index = 0; index < table->count; index++) {
+		bucket = table->entries[index].hash & (table->bucket_count - 1U);
+		table->entries[index].chain = table->buckets[bucket];
+		table->buckets[bucket] = index;
 	}
 }
 
@@ -340,6 +450,7 @@ collection_construct(
 	unsigned count,
 	vm_value *result)
 {
+	const struct vm_cell_type *table_type;
 	struct collection_table *table;
 	struct vm_object *prototype;
 	struct vm_object *object;
@@ -365,8 +476,11 @@ collection_construct(
 		return ENOMEM;
 	object->kind = kind;
 
-	/* Its empty table. */
-	table = vm_heap_alloc(realm->heap, &collection_type, sizeof(*table));
+	/* Its empty table, a weak one for a weak collection. */
+	table_type = &collection_type;
+	if (kind == VM_KIND_WEAK_MAP || kind == VM_KIND_WEAK_SET)
+		table_type = &collection_weak_type;
+	table = vm_heap_alloc(realm->heap, table_type, sizeof(*table));
 	if (table == NULL)
 		return ENOMEM;
 	object->internal = vm_value_cell(table);
