@@ -103,30 +103,34 @@ static const char typed_prelude[] =
 	"  ['indexOf', 'lastIndexOf', 'includes', 'join', 'reverse', 'find', 'findIndex', 'findLast', 'findLastIndex', 'fill',\n"
 	"   'copyWithin', 'at', 'toLocaleString'].forEach(viaArray);\n"
 	"  var lengthOf = Object.getOwnPropertyDescriptor(P, 'length').get;\n"
+	"  var apply = Function.prototype.call.bind(Function.prototype.apply);\n"
 	"  function callable(f) { if (typeof f !== 'function') throw new TypeError('callbackfn is not a function'); }\n"
 	"  def(P, 'forEach', { forEach(f) {\n"
 	"    A(this);\n"
-	"    var n = lengthOf.call(this), t = arguments[1], i;\n"
+	"    var n = apply(lengthOf, this, []), t = arguments[1], i;\n"
 	"    callable(f);\n"
-	"    for (i = 0; i < n; i++) f.call(t, this[i], i, this);\n"
+	"    if (t === undefined) for (i = 0; i < n; i++) f(this[i], i, this);\n"
+	"    else for (i = 0; i < n; i++) apply(f, t, [this[i], i, this]);\n"
 	"  } }.forEach);\n"
 	"  def(P, 'every', { every(f) {\n"
 	"    A(this);\n"
-	"    var n = lengthOf.call(this), t = arguments[1], i;\n"
+	"    var n = apply(lengthOf, this, []), t = arguments[1], i;\n"
 	"    callable(f);\n"
-	"    for (i = 0; i < n; i++) if (!f.call(t, this[i], i, this)) return false;\n"
+	"    if (t === undefined) { for (i = 0; i < n; i++) if (!f(this[i], i, this)) return false; }\n"
+	"    else for (i = 0; i < n; i++) if (!apply(f, t, [this[i], i, this])) return false;\n"
 	"    return true;\n"
 	"  } }.every);\n"
 	"  def(P, 'some', { some(f) {\n"
 	"    A(this);\n"
-	"    var n = lengthOf.call(this), t = arguments[1], i;\n"
+	"    var n = apply(lengthOf, this, []), t = arguments[1], i;\n"
 	"    callable(f);\n"
-	"    for (i = 0; i < n; i++) if (f.call(t, this[i], i, this)) return true;\n"
+	"    if (t === undefined) { for (i = 0; i < n; i++) if (f(this[i], i, this)) return true; }\n"
+	"    else for (i = 0; i < n; i++) if (apply(f, t, [this[i], i, this])) return true;\n"
 	"    return false;\n"
 	"  } }.some);\n"
 	"  def(P, 'reduce', { reduce(f) {\n"
 	"    A(this);\n"
-	"    var n = lengthOf.call(this), i = 0, acc;\n"
+	"    var n = apply(lengthOf, this, []), i = 0, acc;\n"
 	"    callable(f);\n"
 	"    if (arguments.length > 1) acc = arguments[1];\n"
 	"    else if (n === 0) throw new TypeError('Reduce of empty array with no initial value');\n"
@@ -136,7 +140,7 @@ static const char typed_prelude[] =
 	"  } }.reduce);\n"
 	"  def(P, 'reduceRight', { reduceRight(f) {\n"
 	"    A(this);\n"
-	"    var n = lengthOf.call(this), i = n - 1, acc;\n"
+	"    var n = apply(lengthOf, this, []), i = n - 1, acc;\n"
 	"    callable(f);\n"
 	"    if (arguments.length > 1) acc = arguments[1];\n"
 	"    else if (n === 0) throw new TypeError('Reduce of empty array with no initial value');\n"
@@ -1246,6 +1250,7 @@ typed_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, uns
 	vm_value element;
 	vm_value list;
 	double offset;
+	double target_length;
 	uint32_t total;
 	uint32_t index;
 	int thrown;
@@ -1260,6 +1265,8 @@ typed_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, uns
 		return status;
 	if (typed_view_detached(view))
 		return vm_throw_type_error(realm, "Cannot perform %TypedArray%.prototype.set on a detached ArrayBuffer");
+	/* The target's length is taken now: a source's length getter may detach the target. */
+	target_length = (double)typed_view_length(view);
 	list = js_argument(args, count, 0);
 	source = typed_view_of(list);
 	if (source != NULL) {
@@ -1274,7 +1281,7 @@ typed_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, uns
 		if (status != 0)
 			return status;
 	}
-	if (offset + (double)total > (double)typed_view_length(view))
+	if (offset + (double)total > target_length)
 		return vm_throw_range_error(realm, "offset is out of bounds");
 	for (index = 0; index < total; index++) {
 		if (source != NULL) {
@@ -1414,6 +1421,7 @@ view_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args
 	struct typed_buffer *buffer;
 	double offset;
 	double length;
+	double buffer_length;
 	int thrown;
 	int status;
 
@@ -1426,14 +1434,16 @@ view_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args
 		return status;
 	if (buffer->detached)
 		return vm_throw_type_error(realm, "Cannot perform DataView constructor on a detached ArrayBuffer");
-	if (offset > (double)buffer->length)
+	/* The buffer's length is taken now: a later argument's conversion may detach the buffer. */
+	buffer_length = (double)buffer->length;
+	if (offset > buffer_length)
 		return vm_throw_range_error(realm, "Start offset is outside the bounds of the buffer");
-	length = (double)buffer->length - offset;
+	length = buffer_length - offset;
 	if (js_argument(args, count, 2) != VM_VALUE_UNDEFINED) {
 		status = typed_to_index(realm, js_argument(args, count, 2), &length, &thrown);
 		if (status != 0)
 			return status;
-		if (offset + length > (double)buffer->length)
+		if (offset + length > buffer_length)
 			return vm_throw_range_error(realm, "Invalid DataView length");
 	}
 
