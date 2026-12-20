@@ -327,6 +327,7 @@ bind_window_create(
 	wb_vector_init(&made->frame_callbacks, sizeof(struct bind_timer));
 	wb_vector_init(&made->layout_pending, sizeof(struct vm_cell *));
 	wb_vector_init(&made->layout_serving, sizeof(struct vm_cell *));
+	wb_vector_init(&made->scroll_pending, sizeof(struct bind_scroll_pending));
 	wb_vector_init(&made->mutation_pending, sizeof(struct vm_cell *));
 	wb_vector_init(&made->mutation_notifying, sizeof(struct vm_cell *));
 

@@ -36,6 +36,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* How long the user's scrolls stop before the scrollend event follows (milliseconds). */
+#define GEOMETRY_SCROLL_SETTLE_MS 100.0
+
 /*
  * The measures of an element the getters report (the part a getter asks
  * geometry_measure for).
@@ -1351,6 +1354,7 @@ geometry_element_scroll(
 	element->scroll_x = next_x;
 	element->scroll_y = next_y;
 	dom_note_change(&element->node, DOM_CHANGE_SCROLL, NULL, NULL);
+	(void)bind_note_scroll(&element->node, 0);
 }
 
 /* Finds how far the document is scrolled, in CSS pixels (0 when the host does not say). */
@@ -1974,5 +1978,317 @@ geometry_stops_offset(
 	}
 
 	/* Any other element is not. */
+	return 0;
+}
+
+/* Finds a scroll event of a kind at a target in the window's list (its index), or reports none. */
+static int
+geometry_scroll_find(
+	const struct bind_window *window,
+	const struct dom_node *target,
+	int kind,
+	size_t *index)
+{
+	const struct bind_scroll_pending *item;
+	size_t at;
+
+	for (at = 0; at < window->scroll_pending.count; at++) {
+		item = wb_vector_at(&window->scroll_pending, at);
+		if (item->target == target && item->kind == kind) {
+			*index = at;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/* Takes the scroll event at an index off the list, the later ones moved down. */
+static void
+geometry_scroll_remove(
+	struct bind_window *window,
+	size_t index)
+{
+	struct bind_scroll_pending *items;
+
+	items = window->scroll_pending.items;
+	memmove(&items[index], &items[index + 1U], (window->scroll_pending.count - index - 1U) * sizeof(items[0]));
+	window->scroll_pending.count--;
+}
+
+/* Adds a scroll event of a kind at a target unless it waits already. */
+static int
+geometry_scroll_add(
+	struct bind_window *window,
+	struct dom_node *target,
+	int kind)
+{
+	struct bind_scroll_pending item;
+	size_t index;
+
+	if (geometry_scroll_find(window, target, kind, &index))
+		return 0;
+	item.target = target;
+	item.kind = kind;
+	return wb_vector_push(&window->scroll_pending, &item);
+}
+
+/* Tells whether an attribute of an element has a name (ASCII). */
+static int
+geometry_has_attribute(
+	const struct dom_element *element,
+	const char *name)
+{
+	size_t index;
+
+	for (index = 0; index < element->attribute_count; index++) {
+		if (element->attributes[index].ns == DOM_NS_NONE && vm_string_equal_ascii(element->attributes[index].name, name))
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * Tells whether anything may hear a scroll event at a target: a listener or handler of scroll or scrollend
+ * was added in the window, or a handler content attribute the parser set stands for one (the element's own,
+ * or the body's onscroll for the document, which is the window's).
+ */
+static int
+geometry_scroll_wanted(
+	const struct bind_window *window,
+	const struct dom_node *target)
+{
+	const struct dom_node *root;
+	const struct dom_node *body;
+	const struct dom_element *element;
+
+	if (window->scroll_watched)
+		return 1;
+	if (target->type == DOM_ELEMENT) {
+		element = (const struct dom_element *)target;
+		if (element->ns != DOM_NS_HTML && element->ns != DOM_NS_SVG && element->ns != DOM_NS_MATHML)
+			return 0;
+		return geometry_has_attribute(element, "onscroll") || geometry_has_attribute(element, "onscrollend");
+	}
+	for (root = window->document->node.first_child; root != NULL && root->type != DOM_ELEMENT; root = root->next)
+		continue;
+	if (root == NULL || !dom_element_is(root, DOM_NS_HTML, DOM_TAG_HTML))
+		return 0;
+	for (body = root->first_child; body != NULL; body = body->next) {
+		if (dom_element_is(body, DOM_NS_HTML, DOM_TAG_BODY))
+			return geometry_has_attribute((const struct dom_element *)body, "onscroll");
+	}
+	return 0;
+}
+
+/*
+ * Notes that a document's viewport (the document node) or an element was scrolled: its scroll event waits
+ * for the next rendering update, with its scrollend (a script's scroll is done at once; the user's when no
+ * scroll of the user's followed for a while).  The update is asked for only when something may hear them.
+ * The callers ignore a failure for memory: that scroll's events are lost, nothing else.
+ */
+int
+bind_note_scroll(
+	struct dom_node *target,
+	int user)
+{
+	struct bind_window *window;
+	size_t index;
+	int status;
+
+	window = target->document != NULL ? target->document->view : NULL;
+	if (target->type == DOM_DOCUMENT)
+		window = ((struct dom_document *)target)->view;
+	if (window == NULL || window->detached || window->document == NULL)
+		return 0;
+	status = geometry_scroll_add(window, target, BIND_SCROLL_EVENT);
+	if (status == 0 && !user) {
+		if (geometry_scroll_find(window, target, BIND_SCROLL_SETTLING, &index))
+			geometry_scroll_remove(window, index);
+		status = geometry_scroll_add(window, target, BIND_SCROLL_END);
+	}
+	if (status == 0 && user) {
+		status = geometry_scroll_add(window, target, BIND_SCROLL_SETTLING);
+		window->scroll_settle_due = window->now + GEOMETRY_SCROLL_SETTLE_MS;
+	}
+	if (status != 0)
+		return status;
+	if (!geometry_scroll_wanted(window, target))
+		return 0;
+	return bind_rendering_request(window);
+}
+
+/* The user's scrolls that settled get their scrollend in the next rendering update. */
+int
+bind_scroll_settle(
+	struct bind_window *window)
+{
+	struct bind_scroll_pending *item;
+	size_t index;
+	size_t other;
+	int moved;
+
+	if (window->scroll_settle_due > window->now)
+		return 0;
+	moved = 0;
+	index = 0;
+	while (index < window->scroll_pending.count) {
+		item = wb_vector_at(&window->scroll_pending, index);
+		if (item->kind != BIND_SCROLL_SETTLING) {
+			index++;
+			continue;
+		}
+		if (geometry_scroll_find(window, item->target, BIND_SCROLL_END, &other)) {
+			geometry_scroll_remove(window, index);
+			continue;
+		}
+		item->kind = BIND_SCROLL_END;
+		moved = 1;
+		index++;
+	}
+	if (!moved)
+		return 0;
+	return bind_rendering_request(window);
+}
+
+/* A listener or handler of scroll or scrollend makes the window fire its scroll events (from the next update on). */
+void
+bind_scroll_watch(
+	struct bind_window *window,
+	vm_value target,
+	const struct vm_string *type)
+{
+	struct dom_node *node;
+	struct bind_window *other;
+
+	if (!vm_string_equal_ascii(type, "scroll") && !vm_string_equal_ascii(type, "scrollend"))
+		return;
+	other = NULL;
+	node = bind_node_of(target);
+	if (node != NULL && node->document != NULL)
+		other = node->document->view;
+	if (node != NULL && node->type == DOM_DOCUMENT)
+		other = ((struct dom_document *)node)->view;
+	if (!window->scroll_watched) {
+		window->scroll_watched = 1;
+		if (window->scroll_pending.count != 0)
+			(void)bind_rendering_request(window);
+	}
+	if (other != NULL && other != window && !other->scroll_watched) {
+		other->scroll_watched = 1;
+		if (other->scroll_pending.count != 0)
+			(void)bind_rendering_request(other);
+	}
+}
+
+/* Marks the targets of the scroll events that wait. */
+void
+bind_scroll_trace(
+	struct vm_heap *heap,
+	struct bind_window *window)
+{
+	const struct bind_scroll_pending *item;
+	size_t index;
+
+	for (index = 0; index < window->scroll_pending.count; index++) {
+		item = wb_vector_at(&window->scroll_pending, index);
+		vm_heap_mark(heap, &item->target->cell);
+	}
+}
+
+/*
+ * The scroll steps of a rendering update: the scroll and scrollend events that wait, in the order they
+ * came (one at a document bubbles to its window; one at an element does not bubble).  The ones of a user's
+ * scroll that has not settled stay; events that come while these run wait for the next update.
+ */
+int
+bind_scroll_steps(
+	struct bind_window *window)
+{
+	struct wb_vector taken;
+	struct bind_scroll_pending *item;
+	struct bind_scroll_pending kept;
+	struct vm_cell **roots;
+	size_t index;
+	size_t count;
+	int canceled;
+	int status;
+
+	if (window->scroll_pending.count == 0 || window->detached)
+		return 0;
+
+	/* The ones to fire leave the list; a settling one stays. */
+	wb_vector_init(&taken, sizeof(struct bind_scroll_pending));
+	count = 0;
+	status = 0;
+	for (index = 0; index < window->scroll_pending.count && status == 0; index++) {
+		item = wb_vector_at(&window->scroll_pending, index);
+		if (item->kind == BIND_SCROLL_SETTLING) {
+			kept = *item;
+			*(struct bind_scroll_pending *)wb_vector_at(&window->scroll_pending, count) = kept;
+			count++;
+			continue;
+		}
+		if (item->target->document != window->document && item->target != &window->document->node)
+			continue;
+		if (!geometry_scroll_wanted(window, item->target))
+			continue;
+		status = wb_vector_push(&taken, item);
+	}
+	window->scroll_pending.count = count;
+	if (status != 0) {
+		wb_vector_release(&taken);
+		return status;
+	}
+
+	/* The targets stay alive while the listeners run. */
+	roots = NULL;
+	if (taken.count != 0) {
+		roots = calloc(taken.count, sizeof(*roots));
+		if (roots == NULL) {
+			wb_vector_release(&taken);
+			return ENOMEM;
+		}
+	}
+	for (index = 0; index < taken.count && status == 0; index++) {
+		item = wb_vector_at(&taken, index);
+		roots[index] = &item->target->cell;
+		status = vm_heap_add_root(window->realm->heap, &roots[index]);
+		if (status != 0)
+			roots[index] = NULL;
+	}
+
+	for (index = 0; index < taken.count && status == 0 && !window->detached; index++) {
+		item = wb_vector_at(&taken, index);
+		status = bind_fire_event(window, item->target, item->kind == BIND_SCROLL_EVENT ? "scroll" : "scrollend",
+		    item->target->type == DOM_DOCUMENT ? BIND_EVENT_BUBBLES : 0, &canceled);
+		if (status == 0)
+			status = bind_checkpoint(window);
+	}
+
+	for (index = 0; index < taken.count; index++) {
+		if (roots[index] != NULL)
+			vm_heap_remove_root(window->realm->heap, &roots[index]);
+	}
+	free(roots);
+	wb_vector_release(&taken);
+	return status;
+}
+
+/* Reports when the user's scrolls settle, when a settling one may be heard (0: none waits). */
+int
+bind_scroll_settle_due(
+	const struct bind_window *window,
+	double *due)
+{
+	const struct bind_scroll_pending *item;
+	size_t index;
+
+	for (index = 0; index < window->scroll_pending.count; index++) {
+		item = wb_vector_at(&window->scroll_pending, index);
+		if (item->kind == BIND_SCROLL_SETTLING && geometry_scroll_wanted(window, item->target)) {
+			*due = window->scroll_settle_due;
+			return 1;
+		}
+	}
 	return 0;
 }

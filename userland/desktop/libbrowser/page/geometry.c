@@ -685,6 +685,8 @@ page_scroll_to(
 	page->scroll_x = x;
 	page->scroll_y = y;
 	page->scroll_requested = 1;
+	if (moved)
+		(void)bind_note_scroll(&page->document->node, 0);
 
 	/* A box an anchor places in the viewport chooses its position by what the viewport shows: the page is laid out again. */
 	if (moved && laid_out) {

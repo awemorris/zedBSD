@@ -1386,6 +1386,7 @@ event_add_listener(
 	status = bind_listeners_add(listeners, &listener, listeners->count);
 	if (status != 0)
 		return status;
+	bind_scroll_watch(window, target, type);
 
 	/* Succeeded: the listener is added. */
 	return 0;

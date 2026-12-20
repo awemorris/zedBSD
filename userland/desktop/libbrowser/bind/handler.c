@@ -200,6 +200,7 @@ handler_slot(
 	status = bind_listeners_add(*listeners, &listener, place);
 	if (status != 0)
 		return status;
+	bind_scroll_watch(window, current, type);
 	*index = place;
 	*found = 1;
 	return 0;
@@ -229,7 +230,10 @@ handler_append(
 	status = bind_listeners_of(window, current, 1, &listeners);
 	if (status != 0)
 		return status;
-	return bind_listeners_add(listeners, &listener, listeners->count);
+	status = bind_listeners_add(listeners, &listener, listeners->count);
+	if (status == 0)
+		bind_scroll_watch(window, current, type);
+	return status;
 }
 
 /*

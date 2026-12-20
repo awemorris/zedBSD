@@ -660,7 +660,7 @@ int page_yield(void *context);
 void page_frame_presented(struct page *page);
 int page_frame_count(void *context, uint64_t *count);
 int page_sticky_sync(struct page *page, layout_unit scroll_y);
-void page_set_scroll(struct page *page, double x, double y);
+void page_set_scroll(struct page *page, double x, double y, int user);
 
 /* The geometry and the selectors of scripts (geometry.c). */
 struct css_engine *page_selector_engine(void *context);
