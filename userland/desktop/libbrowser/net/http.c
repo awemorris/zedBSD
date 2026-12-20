@@ -14,7 +14,8 @@
  * (tls.c) under the same requests.
  *
  * net_http_fetch blocks the caller while it runs: the name lookup, the
- * connection and each read (a read waits NET_HTTP_TIMEOUT at most).  The
+ * connection (each address within a short time while another remains, all
+ * within NET_HTTP_TIMEOUT) and each read (a read waits NET_HTTP_TIMEOUT at most).  The
  * asynchronous loader (loader.c) makes the same requests and reads the
  * same responses without blocking, through net_http_request_text and
  * net_http_parse_response; persistent connections and the cache are the
@@ -38,6 +39,9 @@
 
 /* How long a connection may stay silent, in milliseconds. */
 #define NET_HTTP_TIMEOUT	30000
+
+/* How long a connect may take while another address remains, in milliseconds. */
+#define NET_HTTP_CONNECT_STEP	2000
 
 /* The most redirects a fetch follows. */
 #define NET_HTTP_REDIRECTS	20
@@ -100,6 +104,7 @@ struct http_connection {
 static int http_request(struct net_cookie_jar *jar, const struct net_url *url, const struct net_send *send, struct net_response *response, struct wb_buffer *location);
 static int http_decode_body(int encoding, struct net_response *response);
 static int http_connect(const struct net_url *url, wb_os_socket *socket);
+static int http_connect_one(const struct wb_os_addresses *found, size_t index, int more, uint64_t deadline, wb_os_socket *socket);
 static int http_send_all(const struct http_connection *connection, const unsigned char *bytes, size_t length);
 static int http_receive_all(const struct http_connection *connection, struct wb_buffer *raw);
 static int http_receive(const struct http_connection *connection, unsigned char *bytes, size_t length, size_t *received);
@@ -711,7 +716,11 @@ http_request(
 	return 0;
 }
 
-/* Looks up a URL's host and connects to its port (the first address that answers). */
+/*
+ * Looks up a URL's host and connects to its port: the addresses in turn, each
+ * within NET_HTTP_CONNECT_STEP while another remains and all within
+ * NET_HTTP_TIMEOUT; the connected socket is blocking.
+ */
 static int
 http_connect(
 	const struct net_url *url,
@@ -723,6 +732,7 @@ http_connect(
 	size_t length;
 	size_t count;
 	size_t index;
+	uint64_t deadline;
 	int number;
 	int status;
 	int error;
@@ -749,14 +759,17 @@ http_connect(
 	if (status != 0)
 		return EHOSTUNREACH;
 
-	/* The first that accepts a connection (a blocking one; a failed one closes its socket). */
+	/* The first that accepts a connection in its time; the socket is made blocking once connected. */
 	error = ECONNREFUSED;
 	count = wb_os_addresses_count(found);
+	deadline = wb_os_monotonic_ns() + (uint64_t)NET_HTTP_TIMEOUT * 1000000U;
 	for (index = 0; index < count; index++) {
-		error = wb_os_socket_connect(found, index, 1, socket);
+		error = http_connect_one(found, index, index + 1U < count, deadline, socket);
 		if (error == 0)
 			break;
 		*socket = WB_OS_SOCKET_NONE;
+		if (error == ETIMEDOUT && wb_os_monotonic_ns() >= deadline)
+			break;
 	}
 
 	/* The addresses are no longer needed. */
@@ -765,6 +778,61 @@ http_connect(
 		return error;
 
 	/* Succeeded: the connection is open. */
+	return 0;
+}
+
+/* Connects to one address of a list within its time (a step when another address follows, else what is left). */
+static int
+http_connect_one(
+	const struct wb_os_addresses *found,
+	size_t index,
+	int more,
+	uint64_t deadline,
+	wb_os_socket *socket)
+{
+	struct wb_os_poll_item waiting;
+	uint64_t now;
+	uint64_t until;
+	uint64_t left;
+	size_t ready;
+	int error;
+
+	/* The address's own end. */
+	now = wb_os_monotonic_ns();
+	until = deadline;
+	if (more && now + (uint64_t)NET_HTTP_CONNECT_STEP * 1000000U < deadline)
+		until = now + (uint64_t)NET_HTTP_CONNECT_STEP * 1000000U;
+
+	/* A non-blocking connect, waited for (a wait a signal cut short is begun again). */
+	error = wb_os_socket_connect(found, index, 0, socket);
+	while (error == EINPROGRESS) {
+		now = wb_os_monotonic_ns();
+		if (now >= until) {
+			error = ETIMEDOUT;
+			break;
+		}
+		left = (until - now + 999999U) / 1000000U;
+		waiting.socket = *socket;
+		waiting.wants = WB_OS_POLL_WRITABLE;
+		waiting.found = 0;
+		error = wb_os_poll(&waiting, 1U, (int)left, &ready);
+		if (error != 0)
+			break;
+		error = EINPROGRESS;
+		if (ready != 0)
+			error = wb_os_socket_connect_result(*socket);
+	}
+
+	/* Connected: the sends, the reads and TLS that follow wait. */
+	if (error == 0)
+		error = wb_os_socket_set_blocking(*socket, 1);
+	if (error != 0) {
+		wb_os_socket_close(*socket);
+		*socket = WB_OS_SOCKET_NONE;
+		return error;
+	}
+
+	/* Succeeded: the socket is connected and blocking. */
 	return 0;
 }
 
