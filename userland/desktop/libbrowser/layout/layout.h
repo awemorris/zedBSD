@@ -591,6 +591,9 @@ struct layout_tree {
 	void *image_context;
 	layout_image_variant image_variant;
 	int measuring;
+	/* The max-content measurement in progress (its measuring count, 0 for none) and the box it measures. */
+	int max_content_level;
+	const struct layout_box *max_content_root;
 	/* The content height of the current containing block, when it is definite. */
 	layout_unit containing_height;
 	int containing_height_definite;
@@ -809,6 +812,7 @@ layout_unit layout_clearance(const struct layout_tree *tree, int clear);
 layout_unit layout_floats_bottom(const struct layout_tree *tree);
 int layout_shrink_to_fit(struct layout_tree *tree, struct layout_box *box, layout_unit room);
 int layout_max_content(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
+int layout_max_content_unlimited(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
 int layout_min_content(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
 int layout_narrowest(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
 int layout_stacking_order(const struct layout_tree *tree, struct wb_vector *boxes, size_t *flow_index);
