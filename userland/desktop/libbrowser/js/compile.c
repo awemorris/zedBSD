@@ -569,6 +569,28 @@ js_run_script(
 	vm_value *result,
 	struct js_syntax_error *error)
 {
+	int status;
+
+	/* A script with no source metadata. */
+	status = js_run_script_source(realm, source, length, how, VM_VALUE_UNDEFINED, result, error);
+	return status;
+}
+
+/*
+ * Runs a script as js_run_script does, with source metadata (a value the
+ * caller keeps alive for the call, or undefined) attached to the script's
+ * function before it runs, which the closures made in it inherit.
+ */
+int
+js_run_script_source(
+	struct vm_realm *realm,
+	const uint16_t *source,
+	size_t length,
+	unsigned how,
+	vm_value metadata,
+	vm_value *result,
+	struct js_syntax_error *error)
+{
 	struct js_program program;
 	struct vm_function *function;
 	int status;
@@ -584,6 +606,9 @@ js_run_script(
 	js_program_release(&program);
 	if (status != 0)
 		return status;
+
+	/* The source metadata, before any closure can be made. */
+	function->source = metadata;
 
 	/* The run. */
 	/* A module's top-level this is undefined; a classic script receives the global object. */
@@ -644,6 +669,16 @@ js_module_create(
 	/* The instance is ready for one evaluation. */
 	*module = created;
 	return 0;
+}
+
+/* Attaches source metadata to a module's code, before it is evaluated: the closures made in it inherit it. */
+void
+js_module_set_source(
+	struct js_module *module,
+	vm_value source)
+{
+	/* The module body's function makes every function of the module, the hoisted ones when it is evaluated. */
+	module->function->source = source;
 }
 
 /* Evaluates a module once, preserving its live bindings for subsequent reads. */

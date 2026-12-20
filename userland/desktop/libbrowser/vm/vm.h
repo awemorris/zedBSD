@@ -271,6 +271,7 @@ enum vm_intrinsic {
 	VM_INTRINSIC_ASYNC_FROM_SYNC_ITERATOR_PROTOTYPE,
 	VM_INTRINSIC_EVAL,
 	VM_INTRINSIC_REGEXP_STRING_ITERATOR_PROTOTYPE,
+	VM_INTRINSIC_ERROR,
 	VM_INTRINSICS
 };
 
@@ -342,6 +343,7 @@ enum vm_object_kind {
 /* Heap and cell identity precede the callbacks that refer to them. */
 struct vm_heap;
 struct vm_cell;
+struct interpreter;
 
 /*
  * The behavior every cell of one kind shares.
@@ -599,6 +601,64 @@ struct vm_function {
 	vm_value scope;
 };
 
+/* The errors of the script or module are muted: the page is told only "Script error." about them. */
+#define VM_SOURCE_MUTED		0x1U
+
+/* The code was made at run time (eval, the Function constructor): positions in it are inside that code's own text. */
+#define VM_SOURCE_DYNAMIC	0x2U
+
+/*
+ * The metadata of the script a function was made in (a classic script, an
+ * event handler, code made at run time).
+ *
+ * The embedder attaches it to the function it compiled (function->source),
+ * and every closure made in that function inherits it, so a function called
+ * long after its script ran still says where it came from.  url is the URL
+ * of the script (the one of the script that made the code, for code made at
+ * run time), NULL when none is known.  base is the URL import() resolves a
+ * specifier against in code of this script, NULL when the document's base
+ * URL at the time of the call is to be used.  Only native code makes one,
+ * and a script never sees the cell.
+ */
+struct vm_script_source {
+	struct vm_cell cell;
+	struct vm_string *url;
+	struct vm_string *base;
+	uint32_t flags;
+};
+
+/*
+ * One frame of a captured call stack: the function's name (NULL for an
+ * anonymous one), the source metadata of the script it is in (undefined
+ * when it has none), the position of the call or construction that is
+ * running in it (line 0 when not known), and VM_FRAME_CONSTRUCT when the
+ * function is being run by new.
+ */
+struct vm_stack_frame {
+	struct vm_string *name;
+	vm_value source;
+	uint32_t line;
+	uint32_t column;
+	uint32_t flags;
+};
+
+/* The frame's function is being run by new. */
+#define VM_FRAME_CONSTRUCT	0x1U
+
+/*
+ * The call stack as it was when an error was made, innermost frame first.
+ *
+ * An error object keeps it until the error's stack text is first read;
+ * then text holds that text and the frames are dropped (count 0).  The
+ * frames' names and source metadata are the cells it keeps alive.
+ */
+struct vm_stack_trace {
+	struct vm_cell cell;
+	struct vm_string *text;
+	uint32_t count;
+	struct vm_stack_frame frames[];
+};
+
 /*
  * The flags in the first unit of a direct eval's record (the rest is the
  * compiler's): the calling code is strict, it is scoped (its names may
@@ -672,6 +732,8 @@ struct vm_realm {
 	uint32_t throw_column;
 	vm_value callee;
 	vm_value new_target;
+	/* The innermost run of the interpreter in this realm (NULL when none), which links to the run that entered it. */
+	struct interpreter *running;
 	/* While a native of this realm runs: the realm that called it (NULL when none did), for the natives that act for their caller. */
 	struct vm_realm *caller;
 	vm_value *stack;
@@ -860,6 +922,14 @@ int vm_throw(struct vm_realm *realm, vm_value exception);
 int vm_throw_site(const struct vm_realm *realm, vm_value exception, uint32_t *line, uint32_t *column);
 const char *vm_throw_stack(const struct vm_realm *realm, vm_value exception);
 
+/* Source metadata and the call stack (function.c, interpreter.c). */
+extern const struct vm_cell_type vm_script_source_type;
+extern const struct vm_cell_type vm_stack_trace_type;
+struct vm_script_source *vm_script_source_create(struct vm_heap *heap, struct vm_string *url, struct vm_string *base, uint32_t flags);
+const struct vm_script_source *vm_script_source_of(vm_value source);
+vm_value vm_running_source(const struct vm_realm *realm);
+int vm_stack_capture(struct vm_realm *realm, uint32_t limit, vm_value skip, struct vm_stack_trace **trace);
+
 /* Realms (realm.c). */
 int vm_realm_create(struct vm_heap *heap, struct vm_realm **realm);
 
@@ -924,6 +994,8 @@ int vm_relation(struct vm_realm *realm, int relation, vm_value left, vm_value ri
 int vm_typeof(struct vm_realm *realm, vm_value value, vm_value *result);
 int vm_throw_error(struct vm_realm *realm, int kind, const char *message);
 int vm_error_create(struct vm_realm *realm, int kind, const char *message, vm_value *error_value);
+int vm_stack_limit(struct vm_realm *realm, uint32_t *limit, int *kept);
+int vm_error_capture(struct vm_realm *realm, struct vm_object *error_object);
 int vm_throw_type_error(struct vm_realm *realm, const char *message);
 int vm_throw_range_error(struct vm_realm *realm, const char *message);
 int vm_throw_reference_error(struct vm_realm *realm, const char *message);

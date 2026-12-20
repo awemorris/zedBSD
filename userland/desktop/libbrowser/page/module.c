@@ -35,6 +35,7 @@ static int module_resolve(void *context, const char *base, const uint16_t *speci
 	size_t length, struct wb_buffer *url);
 static int module_fetch(void *context, const char *url, struct wb_units *source);
 static int module_fetch_json(void *context, const char *url, struct wb_units *source);
+static int module_source(void *context, const char *url, vm_value *source);
 static int module_json_mime(const struct wb_buffer *type);
 static int module_add(struct page *page, struct dom_element *script, int dynamic, char **copy);
 static int module_graph_ensure(struct page *page);
@@ -290,7 +291,49 @@ module_graph_ensure(
 	    page, &page->module_graph);
 	if (status != 0)
 		return status;
-	return js_module_graph_set_json_fetch(page->module_graph, module_fetch_json);
+	status = js_module_graph_set_json_fetch(page->module_graph, module_fetch_json);
+	if (status != 0)
+		return status;
+	return js_module_graph_set_source(page->module_graph, module_source);
+}
+
+/*
+ * Gives the metadata of a module's code: a module fetched from a URL says it
+ * is from there, and imports resolve against it.  An inline module has none:
+ * its imports resolve against the document's base URL at the time of the call.
+ */
+static int
+module_source(
+	void *context,
+	const char *url,
+	vm_value *source)
+{
+	struct page_inline_module *entry;
+	struct vm_script_source *made;
+	struct vm_string *text;
+	struct page *page;
+	size_t index;
+
+	/* An inline module's root has no URL of its own. */
+	page = context;
+	*source = VM_VALUE_UNDEFINED;
+	for (index = 0; index < page->module_scripts.count; index++) {
+		entry = *(struct page_inline_module **)wb_vector_at(&page->module_scripts, index);
+		if (!entry->external && strcmp(entry->url, url) == 0)
+			return 0;
+	}
+
+	/* Any other module was fetched from its URL (an absolute one); its errors are not muted, as modules are read with CORS. */
+	text = vm_string_from_utf8(page->realm->heap, url, strlen(url));
+	if (text == NULL)
+		return ENOMEM;
+	made = vm_script_source_create(page->realm->heap, text, text, 0);
+	if (made == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the metadata. */
+	*source = vm_value_cell(made);
+	return 0;
 }
 
 /* Runs one root's graph, reports its failure, tells its script element, and lets the microtasks run. */

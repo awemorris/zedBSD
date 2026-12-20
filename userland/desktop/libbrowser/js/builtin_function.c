@@ -207,7 +207,7 @@ function_call_constructor(
 	}
 
 	/* Evaluation reads the completed UTF-16 source and publishes its result. */
-	status = js_builtin_evaluate(realm, text, 0, result);
+	status = js_builtin_evaluate_dynamic(realm, text, 0, result);
 
 cleanup:
 	/* The native source buffer is released on success and every failure. */

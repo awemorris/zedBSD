@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 
-  // ---- import(): the parser turns a dynamic import into a call of this loader (the specifier, the options).
-  def(g, '__zedImport', function __zedImport(specifier, options) {
+  // ---- import(): the parser turns a dynamic import into a call of this loader (the specifier, the options, the base URL of the script or module it is in, or undefined).
+  def(g, '__zedImport', function __zedImport(specifier, options, referrer) {
     return new Promise(function (resolve, reject) {
       var text, type = null, w, keys, i, url, base;
       try {
@@ -21,7 +21,7 @@
           }
         }
         if (type !== null && type !== 'json') throw new TypeError('Unsupported module type: ' + type);
-        base = (typeof document !== 'undefined' && document.baseURI) || (typeof location !== 'undefined' ? location.href : 'about:blank');
+        base = typeof referrer === 'string' ? referrer : ((typeof document !== 'undefined' && document.baseURI) || (typeof location !== 'undefined' ? location.href : 'about:blank'));
         try { url = new URL(text, base).href; } catch (e) { throw new TypeError('Failed to resolve the module specifier ' + text); }
         if (!/^(\.\/|\.\.\/|\/)/.test(text)) {
           try { new URL(text); } catch (e) { throw new TypeError('The module specifier ' + text + ' is not a relative or absolute URL'); }

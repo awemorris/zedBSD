@@ -41,6 +41,7 @@ static void expr_member_get(struct js_function_compiler *fc, struct js_node *mem
 static void expr_member_put(struct js_function_compiler *fc, struct js_node *member, uint32_t object, uint32_t key, uint32_t source);
 static void expr_member(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_call(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
+static void expr_import_call(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_new(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static uint32_t expr_arguments(struct js_function_compiler *fc, struct js_node *list, uint32_t *count);
 static void expr_throw_text(struct js_function_compiler *fc, const char *text);
@@ -2535,6 +2536,12 @@ expr_call(
 	uint32_t end;
 	int spread;
 
+	/* import() also passes the base URL of the script it is in. */
+	if ((node->flags & JS_FLAG_IMPORT_CALL) != 0U) {
+		expr_import_call(fc, node, target);
+		return;
+	}
+
 	/* super(...) constructs with the parent. */
 	callee = expr_unwrap(node->first);
 	if (callee->kind == JS_NODE_SUPER) {
@@ -2597,6 +2604,52 @@ expr_call(
 	/* The arguments, then the call. */
 	first = expr_arguments(fc, node->second, &count);
 	js_emit5(fc, VM_OP_CALL, target, function, this_value, first, count);
+	fc->temp_top = mark;
+}
+
+/*
+ * Compiles import(specifier, options): a call of the page's loader with the
+ * specifier, the options (undefined when none) and, as a third argument, the
+ * base URL of the script or module the call is in (undefined when it has
+ * none), which the loader resolves the specifier against.
+ */
+static void
+expr_import_call(
+	struct js_function_compiler *fc,
+	struct js_node *node,
+	uint32_t target)
+{
+	struct js_node *options;
+	uint32_t mark;
+	uint32_t function;
+	uint32_t this_value;
+	uint32_t first;
+
+	/* The loader function, called with this undefined (as it is named, its lookup is a call's). */
+	mark = fc->temp_top;
+	function = js_temp(fc);
+	this_value = js_temp(fc);
+	expr_callee_name(fc, node->first, function, this_value);
+
+	/* Three argument registers, taken together so they follow each other. */
+	first = js_temp(fc);
+	js_temp(fc);
+	js_temp(fc);
+
+	/* The specifier, and the options when there are some. */
+	js_compile_expression(fc, node->second, first);
+	options = node->second->next;
+	if (options != NULL) {
+		js_compile_expression(fc, options, first + 1U);
+	} else {
+		js_load_value(fc, first + 1U, VM_VALUE_UNDEFINED);
+	}
+
+	/* The base URL of the running code's script. */
+	js_emit1(fc, VM_OP_LOAD_SCRIPT_BASE, first + 2U);
+
+	/* The call. */
+	js_emit5(fc, VM_OP_CALL, target, function, this_value, first, 3U);
 	fc->temp_top = mark;
 }
 

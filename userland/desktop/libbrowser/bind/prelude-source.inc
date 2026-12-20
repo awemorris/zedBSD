@@ -3961,8 +3961,8 @@ static const char prelude_source_12[] =
 	"    def(g, 'ViewTransition', ViewTransition);\n"
 	"    def(g, 'ViewTransitionTypeSet', ViewTransitionTypeSet);\n"
 	"  })();\n"
-	"  // ---- import(): the parser turns a dynamic import into a call of this loader (the specifier, the options).\n"
-	"  def(g, '__zedImport', function __zedImport(specifier, options) {\n"
+	"  // ---- import(): the parser turns a dynamic import into a call of this loader (the specifier, the options, the base URL of the script or module it is in, or undefined).\n"
+	"  def(g, '__zedImport', function __zedImport(specifier, options, referrer) {\n"
 	"    return new Promise(function (resolve, reject) {\n"
 	"      var text, type = null, w, keys, i, url, base;\n"
 	"      try {\n"
@@ -3980,7 +3980,7 @@ static const char prelude_source_12[] =
 	"          }\n"
 	"        }\n"
 	"        if (type !== null && type !== 'json') throw new TypeError('Unsupported module type: ' + type);\n"
-	"        base = (typeof document !== 'undefined' && document.baseURI) || (typeof location !== 'undefined' ? location.href : 'about:blank');\n"
+	"        base = typeof referrer === 'string' ? referrer : ((typeof document !== 'undefined' && document.baseURI) || (typeof location !== 'undefined' ? location.href : 'about:blank'));\n"
 	"        try { url = new URL(text, base).href; } catch (e) { throw new TypeError('Failed to resolve the module specifier ' + text); }\n"
 	"        if (!/^(\\.\\/|\\.\\.\\/|\\/)/.test(text)) {\n"
 	"          try { new URL(text); } catch (e) { throw new TypeError('The module specifier ' + text + ' is not a relative or absolute URL'); }\n"
@@ -4046,9 +4046,9 @@ static const char prelude_source_12[] =
 	"        this._hold = this._total();\n"
 	"        if (this._timer) clearTimeout(this._timer);\n"
 	"        this._timer = 0;\n"
-	"        this._finished.resolve(this);\n"
-	"        var ev = new Event('finish');\n";
+	"        this._finished.resolve(this);\n";
 static const char prelude_source_13[] =
+	"        var ev = new Event('finish');\n"
 	"        if (typeof this.onfinish === 'function') { try { this.onfinish.call(this, ev); } catch (e) { setTimeout(function () { throw e; }, 0); } }\n"
 	"        this.dispatchEvent(ev);\n"
 	"      }\n"
@@ -4349,9 +4349,9 @@ static const char prelude_source_13[] =
 	"      if (!text) { vtMade.clear(); vtTime = 0; return out; }\n"
 	"      text.split('\\n').forEach(function (line) {\n"
 	"        var sp = line.lastIndexOf(' '), name;\n"
-	"        if (!line || sp < 0) return;\n"
-	"        name = line.slice(0, sp);\n";
+	"        if (!line || sp < 0) return;\n";
 static const char prelude_source_14[] =
+	"        name = line.slice(0, sp);\n"
 	"        ['group', 'image-pair', 'old', 'new'].forEach(function (kind) {\n"
 	"          var pseudo = '::view-transition-' + kind + '(' + name + ')', cs = nativeGetComputedStyle.call(g, document.documentElement, pseudo), names = cs.animationName;\n"
 	"          if (!names || names === 'none') return;\n"

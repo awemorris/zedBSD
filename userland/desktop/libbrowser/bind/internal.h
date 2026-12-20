@@ -737,6 +737,7 @@ int bind_document_scripts(struct vm_realm *realm, vm_value receiver, const vm_va
 
 /* URL resolution and frame helpers retain actual parent/child document ownership. */
 int bind_document_url(struct dom_document *document, int use_base, struct wb_buffer *out);
+int bind_inline_source(struct bind_window *window, vm_value *source);
 int bind_frame_location(struct bind_window *window, int part, struct wb_buffer *out);
 int bind_frame_sandboxed(struct dom_element *element);
 int bind_frame_scripts_allowed(struct dom_element *element);

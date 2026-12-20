@@ -16,7 +16,7 @@
  * when the function is this eval: the compiler records the scopes around
  * the call, and global_direct_eval compiles the string inside them, with
  * the call's environment and this.  The Function constructor evaluates
- * its source as global code (js_builtin_evaluate).
+ * its source as global code (js_builtin_evaluate_dynamic).
  */
 
 #include "js/builtin.h"
@@ -35,6 +35,7 @@ static int global_parse_float(struct vm_realm *realm, vm_value this_value, const
 static int global_is_nan(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int global_is_finite(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int global_eval(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int global_evaluate(struct vm_realm *realm, const struct vm_string *source, int strict, vm_value metadata, vm_value *result);
 static int global_direct_eval(struct vm_realm *realm, vm_value source, vm_value record, vm_value env, vm_value this_value, struct vm_function *caller, vm_value *result);
 static int global_run_eval(struct vm_realm *realm, const struct vm_string *source, const struct vm_string *record, vm_value env, vm_value this_value, struct vm_function *caller, vm_value *result);
 static uint32_t global_skip_space(const struct vm_string *string, uint32_t index);
@@ -94,13 +95,74 @@ js_builtin_install_global(
 /*
  * Evaluates source text as global code (strict when asked or when it says
  * so) and stores its completion value; a syntax error is thrown as a
- * SyntaxError.
+ * SyntaxError.  The code carries no source metadata.
  */
 int
 js_builtin_evaluate(
 	struct vm_realm *realm,
 	const struct vm_string *source,
 	int strict,
+	vm_value *result)
+{
+	int status;
+
+	/* The code of the browser itself says nowhere it was made. */
+	status = global_evaluate(realm, source, strict, VM_VALUE_UNDEFINED, result);
+	return status;
+}
+
+/*
+ * Evaluates source text made at run time (eval, the Function constructor) as
+ * js_builtin_evaluate does, and gives the code the metadata of the script that
+ * is running: its URL and whether its errors are muted, marked as made at run
+ * time.  When the running script has none (the browser's own code), neither
+ * does the new code.
+ */
+int
+js_builtin_evaluate_dynamic(
+	struct vm_realm *realm,
+	const struct vm_string *source,
+	int strict,
+	vm_value *result)
+{
+	const struct vm_script_source *parent;
+	struct vm_script_source *made;
+	struct vm_cell *root;
+	vm_value metadata;
+	int status;
+
+	/* The script that is running, which the code made here belongs to. */
+	parent = vm_script_source_of(vm_running_source(realm));
+	if (parent == NULL) {
+		status = global_evaluate(realm, source, strict, VM_VALUE_UNDEFINED, result);
+		return status;
+	}
+
+	/* Its metadata, kept while the code is compiled and run. */
+	made = vm_script_source_create(realm->heap, parent->url, parent->base, VM_SOURCE_DYNAMIC | (parent->flags & VM_SOURCE_MUTED));
+	if (made == NULL)
+		return ENOMEM;
+	root = &made->cell;
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+	metadata = vm_value_cell(made);
+	status = global_evaluate(realm, source, strict, metadata, result);
+	vm_heap_remove_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the completion value. */
+	return 0;
+}
+
+/* Evaluates source text as global code with source metadata (see js_builtin_evaluate). */
+static int
+global_evaluate(
+	struct vm_realm *realm,
+	const struct vm_string *source,
+	int strict,
+	vm_value metadata,
 	vm_value *result)
 {
 	struct wb_units units;
@@ -135,7 +197,7 @@ js_builtin_evaluate(
 	how = 0;
 	if (strict)
 		how = JS_PARSE_STRICT;
-	status = js_run_script(realm, units.data, units.length, how, result, &error);
+	status = js_run_script_source(realm, units.data, units.length, how, metadata, result, &error);
 	wb_units_release(&units);
 
 	/* A syntax error is a SyntaxError; what is not supported yet an Error. */
@@ -471,6 +533,9 @@ global_run_eval(
 	struct js_syntax_error error;
 	struct js_eval_site site;
 	struct vm_function *function;
+	const struct vm_script_source *parent;
+	struct vm_script_source *made;
+	struct vm_cell *root;
 	char message[200];
 	unsigned how;
 	uint16_t flags;
@@ -518,9 +583,22 @@ global_run_eval(
 		return status;
 
 	/* A direct eval's code sees its caller's scope objects, and is reported as its source. */
-	if (caller != NULL) {
+	if (caller != NULL)
 		function->scope = caller->scope;
-		function->source = caller->source;
+
+	/* The code belongs to the script that is running, marked as made at run time. */
+	parent = vm_script_source_of(caller != NULL ? caller->source : vm_running_source(realm));
+	if (parent != NULL) {
+		root = &function->object.cell;
+		status = vm_heap_add_root(realm->heap, &root);
+		if (status != 0)
+			return status;
+		made = vm_script_source_create(realm->heap, parent->url, parent->base,
+		    VM_SOURCE_DYNAMIC | (parent->flags & VM_SOURCE_MUTED));
+		vm_heap_remove_root(realm->heap, &root);
+		if (made == NULL)
+			return ENOMEM;
+		function->source = vm_value_cell(made);
 	}
 
 	/* The run. */
