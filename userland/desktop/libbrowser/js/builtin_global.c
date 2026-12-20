@@ -10,10 +10,13 @@
  * Number.parseInt and Number.parseFloat, the same function objects), and
  * eval.
  *
- * eval evaluates its string as global code (what the language calls an
- * indirect eval: a direct eval, which sees the caller's variables, comes
- * later); its value is the completion of the last expression statement.
- * The Function constructor evaluates its source the same way.
+ * eval called as a function evaluates its string as global code (an
+ * indirect eval); its value is the completion of the last expression
+ * statement.  eval(...) written as a call of the name is a direct eval
+ * when the function is this eval: the compiler records the scopes around
+ * the call, and global_direct_eval compiles the string inside them, with
+ * the call's environment and this.  The Function constructor evaluates
+ * its source as global code (js_builtin_evaluate).
  */
 
 #include "js/builtin.h"
@@ -32,6 +35,8 @@ static int global_parse_float(struct vm_realm *realm, vm_value this_value, const
 static int global_is_nan(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int global_is_finite(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int global_eval(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int global_direct_eval(struct vm_realm *realm, vm_value source, vm_value record, vm_value env, vm_value this_value, struct vm_function *caller, vm_value *result);
+static int global_run_eval(struct vm_realm *realm, const struct vm_string *source, const struct vm_string *record, vm_value env, vm_value this_value, struct vm_function *caller, vm_value *result);
 static uint32_t global_skip_space(const struct vm_string *string, uint32_t index);
 static int global_digit(uint16_t unit, int radix);
 static uint16_t global_unit(const struct vm_string *string, uint32_t index);
@@ -71,6 +76,16 @@ js_builtin_install_global(
 		error = js_builtin_method(realm, realm->global, "eval", 1, global_eval);
 	if (error != 0)
 		return error;
+
+	/* The realm's eval, which a direct eval must call, and what runs one. */
+	key = vm_key_from_ascii(realm->heap, "eval");
+	if (key == VM_VALUE_EMPTY)
+		return ENOMEM;
+	error = vm_object_get(realm->global, key, &value);
+	if (error != 0)
+		return error;
+	realm->intrinsics[VM_INTRINSIC_EVAL] = (struct vm_object *)vm_value_as_cell(value);
+	realm->direct_eval = global_direct_eval;
 
 	/* Succeeded: the global functions are installed. */
 	return 0;
@@ -406,13 +421,111 @@ global_eval(
 	if (!is_string)
 		return 0;
 
-	/* The string as global code. */
-	status = js_builtin_evaluate(realm, (const struct vm_string *)vm_value_as_cell(source), 0, result);
+	/* The string as global code, with the global object as this. */
+	status = global_run_eval(realm, (const struct vm_string *)vm_value_as_cell(source), NULL, VM_VALUE_UNDEFINED,
+	    vm_value_cell(realm->global), NULL, result);
 	if (status != 0)
 		return status;
 
 	/* Succeeded: the completion value. */
 	return 0;
+}
+
+/* Runs a direct eval of a string (the VM's realm->direct_eval). */
+static int
+global_direct_eval(
+	struct vm_realm *realm,
+	vm_value source,
+	vm_value record,
+	vm_value env,
+	vm_value this_value,
+	struct vm_function *caller,
+	vm_value *result)
+{
+	int status;
+
+	/* The string in the scopes of its call. */
+	status = global_run_eval(realm, (const struct vm_string *)vm_value_as_cell(source),
+	    (const struct vm_string *)vm_value_as_cell(record), env, this_value, caller, result);
+	return status;
+}
+
+/*
+ * Compiles and runs the code of an eval: an indirect one (record NULL) as
+ * global code, a direct one inside the scopes its record describes, in
+ * the environment of its call and strict when its caller is; stores the
+ * completion value.  A syntax error is thrown as a SyntaxError.
+ */
+static int
+global_run_eval(
+	struct vm_realm *realm,
+	const struct vm_string *source,
+	const struct vm_string *record,
+	vm_value env,
+	vm_value this_value,
+	struct vm_function *caller,
+	vm_value *result)
+{
+	struct wb_units units;
+	struct js_program program;
+	struct js_syntax_error error;
+	struct js_eval_site site;
+	struct vm_function *function;
+	char message[200];
+	unsigned how;
+	uint16_t flags;
+	int status;
+
+	/* The source's characters. */
+	*result = VM_VALUE_UNDEFINED;
+	wb_units_init(&units);
+	status = vm_string_append_units(source, &units);
+	if (status != 0) {
+		wb_units_release(&units);
+		return status;
+	}
+
+	/* Strict and scoped as its caller (a direct eval). */
+	how = 0;
+	site.record = record;
+	site.env = NULL;
+	if (record != NULL) {
+		flags = vm_string_at(record, 0);
+		if ((flags & VM_EVAL_RECORD_STRICT) != 0U)
+			how |= JS_PARSE_STRICT;
+		if ((flags & VM_EVAL_RECORD_SCOPED) != 0U)
+			how |= JS_PARSE_SCOPED;
+		if (env != VM_VALUE_UNDEFINED)
+			site.env = (struct vm_env *)vm_value_as_cell(env);
+	}
+
+	/* The tree, then the code (the tree's names point into the characters, which are kept until then). */
+	status = js_parse(units.data, units.length, how, &program, &error);
+	if (status == 0) {
+		status = js_compile_eval(realm, &program, &site, &function, &error);
+		js_program_release(&program);
+	}
+	wb_units_release(&units);
+
+	/* A syntax error is a SyntaxError; what is not supported yet an Error. */
+	if (status == EINVAL && error.unsupported)
+		return vm_throw_error(realm, VM_ERROR_PLAIN, error.message);
+	if (status == EINVAL) {
+		snprintf(message, sizeof(message), "%s", error.message);
+		return vm_throw_error(realm, VM_ERROR_SYNTAX, message);
+	}
+	if (status != 0)
+		return status;
+
+	/* A direct eval's code sees its caller's scope objects, and is reported as its source. */
+	if (caller != NULL) {
+		function->scope = caller->scope;
+		function->source = caller->source;
+	}
+
+	/* The run. */
+	status = vm_call(realm, vm_value_cell(function), this_value, NULL, 0, result);
+	return status;
 }
 
 /* Skips white space and line terminators from an index; reports the index after them. */

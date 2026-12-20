@@ -113,6 +113,7 @@ static int interpreter_args_rest(struct vm_realm *realm, vm_value arguments, uin
 static struct vm_function *interpreter_function(const struct vm_realm *realm, uint32_t base);
 static void interpreter_note_stack(const struct interpreter *run);
 static int interpreter_is_strict(const struct interpreter *run);
+static int interpreter_direct_eval(struct interpreter *run, const uint32_t *words, vm_value *registers, struct vm_function *function, vm_value *result);
 static int interpreter_find_scope(struct vm_realm *realm, vm_value scope, vm_value key, vm_value *found);
 static int interpreter_has_binding(struct vm_realm *realm, struct vm_object *object, vm_value key, int *has);
 static double interpreter_f64(vm_value bits);
@@ -1240,6 +1241,55 @@ interpreter_find_scope(
 	return 0;
 }
 
+/*
+ * Runs a direct eval: a source that is not a string is the value itself;
+ * a string is compiled in the scopes the record describes and run with
+ * the environment of the call and the caller's this (the running frame's,
+ * as sloppy code sees it, or for an arrow function the register's).
+ */
+static int
+interpreter_direct_eval(
+	struct interpreter *run,
+	const uint32_t *words,
+	vm_value *registers,
+	struct vm_function *function,
+	vm_value *result)
+{
+	struct vm_realm *realm;
+	const struct vm_string *record;
+	vm_value source;
+	vm_value this_value;
+	int status;
+
+	/* Anything but a string is its own value. */
+	realm = run->realm;
+	source = registers[words[2]];
+	*result = source;
+	if (!vm_value_is_string(source))
+		return 0;
+	if (realm->direct_eval == NULL)
+		return EINVAL;
+
+	/* The this the code sees: an arrow function's from its register, any other's the frame's (still empty before a derived constructor's super call). */
+	record = (const struct vm_string *)vm_value_as_cell(run->code->constants[words[5]]);
+	if ((vm_string_at(record, 0) & VM_EVAL_RECORD_ARROW) != 0U) {
+		this_value = registers[words[3]];
+	} else {
+		this_value = realm->stack[run->base + FRAME_THIS];
+		if (!interpreter_is_strict(run) && (this_value == VM_VALUE_UNDEFINED || this_value == VM_VALUE_NULL)) {
+			this_value = vm_value_cell(realm->global);
+		} else if (!interpreter_is_strict(run) && this_value != VM_VALUE_EMPTY) {
+			status = vm_to_object(realm, this_value, &this_value);
+			if (status != 0)
+				return status;
+		}
+	}
+
+	/* The compiler runs it. */
+	status = realm->direct_eval(realm, source, run->code->constants[words[5]], registers[words[4]], this_value, function, result);
+	return status;
+}
+
 /* Runs one instruction on the scope: globals, environments, closures, this and the callee. */
 static int
 interpreter_scope(
@@ -1253,6 +1303,7 @@ interpreter_scope(
 	struct vm_env *env;
 	struct vm_env *parent;
 	struct vm_import_binding *import;
+	struct vm_object *made;
 	struct vm_cell *cell;
 	vm_value *frame;
 	vm_value *place;
@@ -1298,6 +1349,31 @@ interpreter_scope(
 		}
 		status = interpreter_has_binding(realm, (struct vm_object *)vm_value_as_cell(registers[words[2]]), run->code->constants[words[3]], &has);
 		value = has ? VM_VALUE_TRUE : VM_VALUE_FALSE;
+		break;
+	case VM_OP_EVAL_VARS:
+		/* The function's eval var object, made (without a prototype) the first time eval code declares a var. */
+		status = interpreter_env(registers[words[2]], words[3], words[4], &place);
+		if (status != 0)
+			return status;
+		value = *place;
+		if (!vm_value_is_object(value)) {
+			made = vm_object_create(realm->heap, NULL);
+			if (made == NULL)
+				return ENOMEM;
+			value = vm_value_cell(made);
+			*place = value;
+		}
+		break;
+	case VM_OP_IS_EVAL:
+		/* The realm's own eval (another realm's is called as any function). */
+		value = VM_VALUE_FALSE;
+		if (realm->intrinsics[VM_INTRINSIC_EVAL] != NULL &&
+		    registers[words[2]] == vm_value_cell(realm->intrinsics[VM_INTRINSIC_EVAL]))
+			value = VM_VALUE_TRUE;
+		status = 0;
+		break;
+	case VM_OP_DIRECT_EVAL:
+		status = interpreter_direct_eval(run, words, registers, function, &value);
 		break;
 	case VM_OP_CHECK_INIT:
 		/* A let or const binding read or written before its declaration ran. */
