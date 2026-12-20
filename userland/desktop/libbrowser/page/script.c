@@ -234,7 +234,8 @@ page_scripts_release(
  * The scan is a light reading of the markup, not the parser: the src of
  * each <script> outside comments whose type runs, and the href of each
  * <link> whose rel names a style sheet and not an alternate one, resolved
- * against base, when it is an http or https URL, each once and at most
+ * against base (against the document's first <base href> from there on),
+ * when it is an http or https URL, each once and at most
  * SCRIPT_PREFETCH_MAX.  One it misses (a script writes it) is read as
  * before; one it finds that is not used is only fetched.  locations
  * receives a copy (char *) of each, which the caller frees; kinds
@@ -252,9 +253,12 @@ page_scan_scripts(
 	struct wb_buffer src;
 	struct wb_buffer type;
 	struct wb_buffer src_unused;
+	struct wb_buffer scan_base;
+	const char *use;
 	size_t at;
 	size_t start;
 	size_t end;
+	int based;
 	int has_src;
 	int has_type;
 	int has_nomodule;
@@ -266,6 +270,9 @@ page_scan_scripts(
 	wb_buffer_init(&src);
 	wb_buffer_init(&type);
 	wb_buffer_init(&src_unused);
+	wb_buffer_init(&scan_base);
+	use = base;
+	based = 0;
 	at = 0;
 	error = 0;
 
@@ -293,9 +300,36 @@ page_scan_scripts(
 				break;
 			}
 			if (error == 0 && has_type && has_src && src.length != 0 && script_scan_stylesheet(&type))
-				error = script_scan_add(base, &src, NET_FETCH_STYLE, locations, kinds);
+				error = script_scan_add(use, &src, NET_FETCH_STYLE, locations, kinds);
 			if (error != 0)
 				break;
+			continue;
+		}
+
+		/* The document's base: the first <base> with an href names what the links after it resolve against (an unclosed tag ends the document). */
+		found = script_scan_starts(bytes, length, at, "<base");
+		if (found && script_scan_tag_end(bytes, length, at + 5U)) {
+			at += 5U;
+			wb_buffer_clear(&src);
+			wb_buffer_clear(&type);
+			error = script_scan_tag(bytes, length, &at, "href", &src, &has_src, "target", &type, &has_type);
+			if (error == EINVAL) {
+				error = 0;
+				break;
+			}
+			if (error != 0)
+				break;
+			if (has_src && !based) {
+				based = 1;
+				wb_buffer_clear(&scan_base);
+				error = page_resolve_location(base, wb_buffer_string(&src), &scan_base);
+				if (error == 0 && scan_base.length != 0 && strncmp(wb_buffer_string(&scan_base), "data:", 5U) != 0 && strncmp(wb_buffer_string(&scan_base), "javascript:", 11U) != 0)
+					use = wb_buffer_string(&scan_base);
+				else if (error == EINVAL || error == EPROTONOSUPPORT || error == ENOENT)
+					error = 0;
+				if (error != 0)
+					break;
+			}
 			continue;
 		}
 
@@ -334,7 +368,7 @@ page_scan_scripts(
 
 		/* A script that runs from a web URL is one to fetch ahead (an empty src loads nothing). */
 		if (has_src && runs && src.length != 0) {
-			error = script_scan_add(base, &src, NET_FETCH_SCRIPT, locations, kinds);
+			error = script_scan_add(use, &src, NET_FETCH_SCRIPT, locations, kinds);
 			if (error != 0)
 				break;
 		}
@@ -348,6 +382,7 @@ page_scan_scripts(
 	wb_buffer_release(&src);
 	wb_buffer_release(&type);
 	wb_buffer_release(&src_unused);
+	wb_buffer_release(&scan_base);
 
 	/* Reports a failure (memory) to keep what was found. */
 	if (error != 0)
@@ -656,7 +691,7 @@ script_request_sync(
 	if (page->base == NULL)
 		return EINVAL;
 	wb_buffer_init(&location);
-	error = page_resolve_location(page->base, request->href, &location);
+	error = page_resolve_href(page, request->href, &location);
 	if (error != 0) {
 		wb_buffer_release(&location);
 		return error;
@@ -714,7 +749,7 @@ script_request(
 	if (page->base == NULL)
 		return EINVAL;
 	wb_buffer_init(&location);
-	error = page_resolve_location(page->base, request->href, &location);
+	error = page_resolve_href(page, request->href, &location);
 	remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
 	plain = request->method == NULL || strcmp(request->method, "GET") == 0;
 
@@ -779,8 +814,12 @@ script_request(
 	wb_buffer_init(&final_url);
 	if (error == 0 && !plain)
 		error = ENOTSUP;
+	if (error == 0) {
+		wb_buffer_clear(&location);
+		error = page_resolve_href_url(page, request->href, &location);
+	}
 	if (error == 0)
-		error = page_fetch(page_cookies(page), page->base, request->href, &bytes, &final_url);
+		error = page_fetch(page_cookies(page), page->base, wb_buffer_string(&location), &bytes, &final_url);
 	response_status = 0;
 	response_url = NULL;
 	if (error == 0) {
@@ -1316,7 +1355,7 @@ script_prepare_external(
 		if (error == 0 && page->base == NULL)
 			error = EINVAL;
 		if (error == 0)
-			error = page_resolve_location(page->base, wb_buffer_string(&href), &location);
+			error = page_resolve_href(page, wb_buffer_string(&href), &location);
 	} else {
 		/* A frame's script resolves against its own document's base. */
 		if (error == 0)
@@ -2727,7 +2766,7 @@ script_fetch_file(
 	/* The script's location, resolved as the view resolved it when it fetched the scripts ahead. */
 	entry = NULL;
 	wb_buffer_init(&location);
-	error = page_resolve_location(page->base, href, &location);
+	error = page_resolve_href(page, href, &location);
 	if (error == 0)
 		entry = page_prefetched_find(page, wb_buffer_string(&location));
 	wb_buffer_release(&location);

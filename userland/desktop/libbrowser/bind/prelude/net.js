@@ -20,6 +20,8 @@
   function hidden(o, name, v) { Object.defineProperty(o, name, { value: v, writable: true, configurable: true, enumerable: false }); }
   function tag(C, name) { Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true }); }
   function lower(s) { return String(s).toLowerCase(); }
+  // The base URL a relative URL of a script's request resolves against: the document's (its <base> counted), or the location in a worker.
+  function apiBase() { return g.document ? g.document.baseURI : g.location.href; }
   var KEY = {};
   var STATUS_TEXT = { 200: 'OK', 201: 'Created', 202: 'Accepted', 204: 'No Content', 206: 'Partial Content', 301: 'Moved Permanently',
     302: 'Found', 303: 'See Other', 304: 'Not Modified', 307: 'Temporary Redirect', 308: 'Permanent Redirect', 400: 'Bad Request',
@@ -447,7 +449,7 @@
     }
     static redirect(url, status) {
       var r = new Response(null, { status: status === undefined ? 302 : status });
-      r._headers.set('location', new g.URL(url, g.location.href).href);
+      r._headers.set('location', new g.URL(url, apiBase()).href);
       return r;
     }
   }
@@ -464,7 +466,7 @@
     constructor(input, init) {
       var src = input instanceof Request ? input : null, b, method, headers;
       init = init || {};
-      hidden(this, '_url', new g.URL(src ? src._url : String(input), g.location.href).href);
+      hidden(this, '_url', new g.URL(src ? src._url : String(input), apiBase()).href);
       method = init.method !== undefined ? String(init.method) : (src ? src._method : 'GET');
       if (METHODS[method.toUpperCase()]) method = method.toUpperCase();
       if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(method)) throw new TypeError("Failed to construct 'Request': '" + method + "' is not a valid HTTP method.");
@@ -582,7 +584,7 @@
     def(g.navigator, 'sendBeacon', function sendBeacon(url, data) {
       var b = extractBody(data), h = new Headers();
       if (b.type && !(data instanceof Blob && !data.type)) h.set('content-type', b.type);
-      try { startRequest('POST', new g.URL(String(url), g.location.href).href, headerLines(h), b.src === null ? '' : b.src, function () {}); } catch (e) { return false; }
+      try { startRequest('POST', new g.URL(String(url), apiBase()).href, headerLines(h), b.src === null ? '' : b.src, function () {}); } catch (e) { return false; }
       return true;
     });
   }
@@ -798,7 +800,7 @@
       if (METHODS[m.toUpperCase()]) m = m.toUpperCase();
       this._abortQuiet();
       this._method = m;
-      this._url = new g.URL(String(url), g.location.href).href;
+      this._url = new g.URL(String(url), apiBase()).href;
       this._async = async === undefined ? true : !!async;
       this._headers = new Headers();
       this._status = 0; this._statusText = ''; this._clear(); this._responseHeaders = new Headers(); this._sent = false;

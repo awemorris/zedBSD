@@ -116,7 +116,8 @@ struct page_cache_counts {
  * The page owns its heap; the document is a root of it for as long as the
  * page lives.  Its realm's global object is the document's window, which
  * runs the page's scripts.  base is the page's location: the absolute path
- * of its file, or its URL (what relative URLs resolve against); now the
+ * of its file, or its URL (not what relative URLs resolve against:
+ * page_document_base is, for the document's <base>); now the
  * page's clock in milliseconds, and the two
  * generations the document's generation (page_generation: without the
  * changes no style can see) when the style sheets were gathered and when
@@ -305,6 +306,10 @@ struct page {
 	int frames_presented;
 	uint64_t frames;
 	char *base;
+	/* The document's base URL page_document_base found (NULL: none yet), the location (base) and the document's base generation it was found for. */
+	char *base_url;
+	char *base_url_location;
+	unsigned long base_url_generation;
 	double now;
 	/*
 	 * When the document's bytes were in hand for the page to read (a
@@ -708,6 +713,9 @@ int page_link_at(struct page *page, int x, int y, struct wb_buffer *href, int *f
 int page_image_at(struct page *page, int x, int y, const struct img_bitmap **bitmap, struct wb_buffer *source);
 int page_resolve_file(const char *base, const char *href, struct wb_buffer *out);
 int page_resolve_location(const char *base, const char *href, struct wb_buffer *out);
+int page_document_base(struct page *page, const char **base);
+int page_resolve_href(struct page *page, const char *href, struct wb_buffer *out);
+int page_resolve_href_url(struct page *page, const char *href, struct wb_buffer *out);
 int page_url_blank(const char *text);
 int page_resolve_document(const char *base, const char *href, struct wb_buffer *out);
 int page_record_visited(struct page *page, const struct wb_buffer *url);

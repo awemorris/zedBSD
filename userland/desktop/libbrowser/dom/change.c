@@ -45,6 +45,7 @@ static struct dom_node *change_anchor(struct dom_node *node, int *connected);
 static void change_mark(struct dom_node *node, unsigned bits);
 static int change_is_sheet(const struct dom_node *node);
 static int change_has_sheet(const struct dom_node *node, unsigned depth);
+static int change_has_base(const struct dom_node *node, unsigned depth);
 static void change_clear_subtree(struct dom_node *root);
 
 /*
@@ -111,6 +112,7 @@ change_note(
 	/* A change that reaches the whole document. */
 	if (kind == DOM_CHANGE_DOCUMENT) {
 		document->tree_generation++;
+		document->base_generation++;
 		document->change_count++;
 		document->change_full_style = 1;
 		document->change_full_layout = 1;
@@ -161,6 +163,15 @@ change_note(
 		if (kind == DOM_CHANGE_CHILDREN && child != NULL && child->parent == NULL)
 			change_clear_subtree(child);
 		return;
+	}
+
+	/* The document's base URL follows the HTML base elements: a subtree with one going in or out (a child not known may have one), or one's attribute changing. */
+	if (kind == DOM_CHANGE_CHILDREN) {
+		if (child == NULL || change_has_base(child, 0U))
+			document->base_generation++;
+	} else if (kind == DOM_CHANGE_ATTRIBUTE) {
+		if (node->type == DOM_ELEMENT && ((struct dom_element *)node)->ns == DOM_NS_HTML && ((struct dom_element *)node)->tag == DOM_TAG_BASE)
+			document->base_generation++;
 	}
 
 	/* The tables of embedding elements and of ids follow the shape of the tree: a subtree with such an element going in or out (a child not known may have one), or an id that changed (an attribute not known may be one). */
@@ -613,6 +624,39 @@ change_has_sheet(
 	/* Its children. */
 	for (child = node->first_child; child != NULL; child = child->next) {
 		if (change_has_sheet(child, depth + 1U))
+			return 1;
+	}
+	return 0;
+}
+
+/* Tells whether a subtree (and the shadow trees in it) has an HTML base element; too deep a tree says yes. */
+static int
+change_has_base(
+	const struct dom_node *node,
+	unsigned depth)
+{
+	const struct dom_node *child;
+	const struct dom_element *element;
+
+	/* The node itself. */
+	if (node->type == DOM_ELEMENT) {
+		element = (const struct dom_element *)node;
+		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_BASE)
+			return 1;
+	}
+	if (depth >= CHANGE_SCAN_DEPTH)
+		return 1;
+
+	/* Its shadow tree. */
+	if (node->type == DOM_ELEMENT) {
+		element = (const struct dom_element *)node;
+		if (element->shadow_root != NULL && change_has_base(element->shadow_root, depth + 1U))
+			return 1;
+	}
+
+	/* Its children. */
+	for (child = node->first_child; child != NULL; child = child->next) {
+		if (change_has_base(child, depth + 1U))
 			return 1;
 	}
 	return 0;

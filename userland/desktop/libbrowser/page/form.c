@@ -298,6 +298,8 @@ page_submit_form(
 	int *found)
 {
 	struct vm_string *method;
+	struct vm_string *action;
+	struct wb_buffer absolute;
 	struct wb_buffer query;
 	int is_get;
 	int canceled;
@@ -344,6 +346,22 @@ page_submit_form(
 	wb_buffer_release(&query);
 	if (error != 0)
 		return error;
+
+	/* An action the form names is made absolute against the document's base URL; without one, the view resolves the query against the document's own location. */
+	action = dom_attribute_ascii(form, "action");
+	if (form->node.document == page->document && action != NULL && action->length != 0) {
+		wb_buffer_init(&absolute);
+		error = page_resolve_href_url(page, wb_buffer_string(href), &absolute);
+		if (error == 0) {
+			wb_buffer_clear(href);
+			error = wb_buffer_append(href, wb_buffer_string(&absolute), absolute.length);
+		} else if (error == EINVAL) {
+			error = 0;
+		}
+		wb_buffer_release(&absolute);
+		if (error != 0)
+			return error;
+	}
 
 	/* Succeeded: the location to go to is written. */
 	*found = 1;

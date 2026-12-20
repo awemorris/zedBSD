@@ -595,6 +595,8 @@ struct dom_document {
 	uint32_t quiet_generation;
 	/* Grows only when what the lookup tables below hold may change: a subtree that goes in or out holds an HTML iframe or object or an element with a non-empty id, an attribute named id changes, or the whole document changes.  It is not a generation of the tree's shape in general: a child going in or out without those does not grow it. */
 	uint32_t tree_generation;
+	/* Grows only when what the document's base URL is made of may change: a subtree that goes in or out holds an HTML base element, an HTML base element's attribute changes, or the whole document changes.  It stays 0 while no HTML base was ever in the document. */
+	unsigned long base_generation;
 	/* The HTML iframe and object elements of the tree, in tree order, as of embedders_generation (lookup.c). */
 	struct dom_element **embedders;
 	size_t embedder_count;

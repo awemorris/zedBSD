@@ -39,8 +39,7 @@
         try { p = g.parent.document.baseURI; } catch (e) { p = null; }
         if (p) return p;
       }
-      if (b) { try { return new URL(b.getAttribute('href'), docURL()).href; } catch (e) { /* the document's URL */ } }
-      return docURL();
+      return document.baseURI;
     }
     function resolveURL(u) { try { return new URL(String(u), baseURL()).href; } catch (e) { return null; } }
     // Whether the document's URL can become u without loading another document.

@@ -475,6 +475,63 @@ prelude_frame_element(
 	return 0;
 }
 
+/* documentBase(node): the base URL of a node's document (the first HTML <base href> against its URL, or the URL), serialized; about:blank for a value that is no node. */
+static int
+prelude_document_base(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	struct dom_document *document;
+	struct net_url url;
+	struct wb_buffer text;
+	struct vm_string *string;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The node's document. */
+	node = bind_node_of(js_argument(args, count, 0));
+	document = NULL;
+	if (node != NULL && node->type == DOM_DOCUMENT)
+		document = (struct dom_document *)node;
+	else if (node != NULL)
+		document = node->document;
+
+	/* The base, as the document's URL reflection finds it; about:blank when there is none. */
+	wb_buffer_init(&text);
+	status = 0;
+	if (document != NULL) {
+		memset(&url, 0, sizeof(url));
+		status = bind_reflection_base(document, &url);
+		if (status == 0) {
+			status = net_url_serialize(&url, 0, &text);
+			net_url_release(&url);
+		}
+	}
+	if (document == NULL || (status != 0 && status != ENOMEM)) {
+		wb_buffer_clear(&text);
+		status = wb_buffer_append_string(&text, "about:blank");
+	}
+	if (status != 0) {
+		wb_buffer_release(&text);
+		return status;
+	}
+
+	/* The script string copies the bytes before the buffer goes. */
+	string = vm_string_from_utf8(realm->heap, wb_buffer_string(&text), text.length);
+	wb_buffer_release(&text);
+	if (string == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the base URL. */
+	*result = vm_value_cell(string);
+	return 0;
+}
+
 /* scrollToFragment(fragment): scrolls to the element the fragment names; whether one was found. */
 static int
 prelude_scroll_fragment(
@@ -2755,6 +2812,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "frameElement", 0, prelude_frame_element, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "frameElement", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "documentBase", 1, prelude_document_base, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "documentBase", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "scrollToFragment", 1, prelude_scroll_fragment, NULL, &function);
 	if (status == 0)

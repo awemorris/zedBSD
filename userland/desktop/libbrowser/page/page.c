@@ -292,6 +292,8 @@ page_destroy(
 	vm_heap_destroy(page->heap);
 	bind_frame_tally_release(page->frame_tally);
 	free(page->base);
+	free(page->base_url);
+	free(page->base_url_location);
 	free(page);
 }
 
@@ -2783,7 +2785,9 @@ page_link_visited(
 	wb_buffer_init(&href);
 	wb_buffer_init(&location);
 	error = vm_string_to_utf8(attribute->value, &href);
-	if (error == 0)
+	if (error == 0 && element->node.document == page->document)
+		error = page_resolve_href(page, wb_buffer_string(&href), &location);
+	else if (error == 0)
 		error = page_resolve_location(page->base, wb_buffer_string(&href), &location);
 
 	/* Search only the successful child navigations this page observed. */

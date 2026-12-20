@@ -18,6 +18,8 @@ static const char prelude_net_source_0[] =
 	"  function hidden(o, name, v) { Object.defineProperty(o, name, { value: v, writable: true, configurable: true, enumerable: false }); }\n"
 	"  function tag(C, name) { Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true }); }\n"
 	"  function lower(s) { return String(s).toLowerCase(); }\n"
+	"  // The base URL a relative URL of a script's request resolves against: the document's (its <base> counted), or the location in a worker.\n"
+	"  function apiBase() { return g.document ? g.document.baseURI : g.location.href; }\n"
 	"  var KEY = {};\n"
 	"  var STATUS_TEXT = { 200: 'OK', 201: 'Created', 202: 'Accepted', 204: 'No Content', 206: 'Partial Content', 301: 'Moved Permanently',\n"
 	"    302: 'Found', 303: 'See Other', 304: 'Not Modified', 307: 'Temporary Redirect', 308: 'Permanent Redirect', 400: 'Bad Request',\n"
@@ -297,10 +299,10 @@ static const char prelude_net_source_0[] =
 	"      }\n"
 	"      if (!done) out.push(made);\n"
 	"      this._entries = out;\n"
-	"    }\n"
-	"    forEach(fn, thisArg) { var self = this; this._entries.slice().forEach(function (e) { fn.call(thisArg, e[1], e[0], self); }); }\n"
-	"    entries() { return this._entries.map(function (e) { return [e[0], e[1]]; })[Symbol.iterator](); }\n";
+	"    }\n";
 static const char prelude_net_source_1[] =
+	"    forEach(fn, thisArg) { var self = this; this._entries.slice().forEach(function (e) { fn.call(thisArg, e[1], e[0], self); }); }\n"
+	"    entries() { return this._entries.map(function (e) { return [e[0], e[1]]; })[Symbol.iterator](); }\n"
 	"    keys() { return this._entries.map(function (e) { return e[0]; })[Symbol.iterator](); }\n"
 	"    values() { return this._entries.map(function (e) { return e[1]; })[Symbol.iterator](); }\n"
 	"  }\n"
@@ -446,7 +448,7 @@ static const char prelude_net_source_1[] =
 	"    }\n"
 	"    static redirect(url, status) {\n"
 	"      var r = new Response(null, { status: status === undefined ? 302 : status });\n"
-	"      r._headers.set('location', new g.URL(url, g.location.href).href);\n"
+	"      r._headers.set('location', new g.URL(url, apiBase()).href);\n"
 	"      return r;\n"
 	"    }\n"
 	"  }\n"
@@ -463,7 +465,7 @@ static const char prelude_net_source_1[] =
 	"    constructor(input, init) {\n"
 	"      var src = input instanceof Request ? input : null, b, method, headers;\n"
 	"      init = init || {};\n"
-	"      hidden(this, '_url', new g.URL(src ? src._url : String(input), g.location.href).href);\n"
+	"      hidden(this, '_url', new g.URL(src ? src._url : String(input), apiBase()).href);\n"
 	"      method = init.method !== undefined ? String(init.method) : (src ? src._method : 'GET');\n"
 	"      if (METHODS[method.toUpperCase()]) method = method.toUpperCase();\n"
 	"      if (!/^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$/.test(method)) throw new TypeError(\"Failed to construct 'Request': '\" + method + \"' is not a valid HTTP method.\");\n"
@@ -580,15 +582,15 @@ static const char prelude_net_source_1[] =
 	"  if (g.navigator && !g.navigator.sendBeacon) {\n"
 	"    def(g.navigator, 'sendBeacon', function sendBeacon(url, data) {\n"
 	"      var b = extractBody(data), h = new Headers();\n"
-	"      if (b.type && !(data instanceof Blob && !data.type)) h.set('content-type', b.type);\n"
-	"      try { startRequest('POST', new g.URL(String(url), g.location.href).href, headerLines(h), b.src === null ? '' : b.src, function () {}); } catch (e) { return false; }\n"
+	"      if (b.type && !(data instanceof Blob && !data.type)) h.set('content-type', b.type);\n";
+static const char prelude_net_source_2[] =
+	"      try { startRequest('POST', new g.URL(String(url), apiBase()).href, headerLines(h), b.src === null ? '' : b.src, function () {}); } catch (e) { return false; }\n"
 	"      return true;\n"
 	"    });\n"
 	"  }\n"
 	"\n"
 	"  // ---- ProgressEvent and XMLHttpRequest\n"
-	"  if (!g.ProgressEvent) {\n";
-static const char prelude_net_source_2[] =
+	"  if (!g.ProgressEvent) {\n"
 	"    class ProgressEvent extends Event {\n"
 	"      constructor(type, init) {\n"
 	"        super(type, init);\n"
@@ -798,7 +800,7 @@ static const char prelude_net_source_2[] =
 	"      if (METHODS[m.toUpperCase()]) m = m.toUpperCase();\n"
 	"      this._abortQuiet();\n"
 	"      this._method = m;\n"
-	"      this._url = new g.URL(String(url), g.location.href).href;\n"
+	"      this._url = new g.URL(String(url), apiBase()).href;\n"
 	"      this._async = async === undefined ? true : !!async;\n"
 	"      this._headers = new Headers();\n"
 	"      this._status = 0; this._statusText = ''; this._clear(); this._responseHeaders = new Headers(); this._sent = false;\n"
@@ -880,13 +882,13 @@ static const char prelude_net_source_2[] =
 	"          self._timer = 0;\n"
 	"          if (self._id) { native.cancel(self._id); self._id = 0; }\n"
 	"          self._status = 0; self._clear();\n"
-	"          setState(self, 4);\n"
+	"          setState(self, 4);\n";
+static const char prelude_net_source_3[] =
 	"          fire(self, 'timeout');\n"
 	"          fire(self, 'loadend');\n"
 	"        }, this._timeout);\n"
 	"      }\n"
-	"      this._id = startRequest(this._method, this._url, headerLines(headers), b.src, function (error, status, finalUrl, lines, buffer) {\n";
-static const char prelude_net_source_3[] =
+	"      this._id = startRequest(this._method, this._url, headerLines(headers), b.src, function (error, status, finalUrl, lines, buffer) {\n"
 	"        self._finish(error, status, finalUrl, lines, buffer);\n"
 	"      }, this._withCredentials ? 'include' : 'same-origin', 'cors');\n"
 	"    }\n"

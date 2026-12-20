@@ -2140,6 +2140,7 @@ input_link_of(
 	int *found)
 {
 	struct dom_attribute *attribute;
+	struct wb_buffer absolute;
 	int is_link;
 	int present;
 	int depth;
@@ -2175,6 +2176,21 @@ input_link_of(
 	error = vm_string_to_utf8(attribute->value, href);
 	if (error != 0)
 		return error;
+
+	/* Made absolute against the document's base URL, when the page's own document holds the link. */
+	if (node->document == page->document) {
+		wb_buffer_init(&absolute);
+		error = page_resolve_href_url(page, wb_buffer_string(href), &absolute);
+		if (error == 0) {
+			wb_buffer_clear(href);
+			error = wb_buffer_append(href, wb_buffer_string(&absolute), absolute.length);
+		} else if (error == EINVAL) {
+			error = 0;
+		}
+		wb_buffer_release(&absolute);
+		if (error != 0)
+			return error;
+	}
 
 	/* Succeeded: the link is found. */
 	*found = 1;
