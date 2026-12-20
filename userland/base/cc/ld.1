@@ -7,3 +7,48 @@
 ld \- the linker
 .SH DESCRIPTION
 To be written.
+.SH OPTIONS
+.TP
+.BI \-\-version-script= file
+Read the version script
+.I file
+and use it for a shared object.
+The script is one unnamed node,
+.RB `` "{ global: " "pattern" "; ... local: " "pattern" "; ... };" '',
+with C comments allowed between the words.
+Each
+.I pattern
+is a name or a shell pattern with
+.BR * ,
+.B ?
+and
+.BR [ ]
+(see
+.BR fnmatch (3)).
+A defined name that is written out in
+.B global:
+is exported; otherwise a name written out in
+.B local:
+is made local; otherwise a name that a pattern of
+.B global:
+matches is exported; otherwise a name that a pattern of
+.B local:
+matches is made local; a name that no pattern matches is exported.
+A name made local is left out of the dynamic symbol table, binds inside the
+shared object, and is a local symbol of the static symbol table.
+A name written out in both lists is an error.
+A named version node and
+.B extern
+blocks are errors.
+The script is read for every output but only a shared object uses it.
+The option may be written as two words, and given once.
+.TP
+.BI \-\-icf= mode
+.I mode
+is
+.BR none ,
+.B safe
+or
+.BR all .
+The mode is accepted and nothing changes: functions with the same code are
+not merged.

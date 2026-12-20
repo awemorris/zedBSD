@@ -158,6 +158,26 @@ lk_options_parse_word(
 		return 0;
 	}
 
+	/* The file of the names a shared object exports; only one is allowed. */
+	matched = parse_value_word(words, count, &position, "--version-script", NULL, &value, diag);
+	if (matched < 0)
+		return -1;
+	if (matched > 0) {
+		if (options->version_script != NULL) {
+			zc_error(diag, NULL, "--version-script given twice");
+			return -1;
+		}
+		options->version_script = value;
+		*index = position;
+		return 0;
+	}
+
+	/* Identical functions are never merged, so every mode of the choice is accepted and ignored. */
+	if (strcmp(word, "--icf=none") == 0 || strcmp(word, "--icf=safe") == 0 || strcmp(word, "--icf=all") == 0) {
+		*index = position + 1;
+		return 0;
+	}
+
 	/* Keeps every load from the GOT as it is. */
 	if (strcmp(word, "--no-relax") == 0) {
 		options->no_relax = 1;
@@ -195,8 +215,8 @@ lk_options_parse_word(
 		return 0;
 	}
 
-	/* Linker scripts and version scripts are not made use of. */
-	if (strncmp(word, "-T", 2) == 0 || strncmp(word, "--version-script", 16) == 0) {
+	/* Linker scripts are not made use of. */
+	if (strncmp(word, "-T", 2) == 0) {
 		zc_error(diag, NULL, "the linker option `%s' is not supported (the layout is fixed)", word);
 		return -1;
 	}
@@ -217,7 +237,9 @@ lk_link(
 	struct zc_diag *diag)
 {
 	struct lk_ctx ctx;
+	struct lk_version_script script;
 	unsigned long errors_before;
+	int script_loaded;
 	int stage_failed;
 	int status;
 
@@ -229,6 +251,7 @@ lk_link(
 	}
 
 	/* Starts the link. */
+	script_loaded = 0;
 	status = lk_ctx_init(&ctx, options, diag);
 	if (status != 0)
 		goto finish;
@@ -246,6 +269,19 @@ lk_link(
 	stage_failed = lk_stage_failed(&ctx);
 	if (status != 0 || stage_failed != 0)
 		goto finish;
+
+	/* Reads the version script, and for a shared object decides which names it keeps out of the dynamic symbol table; this comes before the scan, which asks whether a symbol can be replaced at run time. */
+	if (options->version_script != NULL) {
+		script_loaded = 1;
+		status = lk_version_load(options->version_script, &script, diag);
+		if (status != 0)
+			goto finish;
+		if (options->kind == LK_OUTPUT_SHARED) {
+			status = lk_version_apply(&ctx, &script);
+			if (status != 0)
+				goto finish;
+		}
+	}
 
 	/* Puts the sections in order, and finds what the relocations need. */
 	status = lk_assign_sections(&ctx);
@@ -299,6 +335,8 @@ lk_link(
 
 finish:
 	/* Frees the link, whether it worked or not. */
+	if (script_loaded != 0)
+		lk_version_free(&script);
 	lk_ctx_free(&ctx);
 
 	/* The link failed when it reported an error. */
