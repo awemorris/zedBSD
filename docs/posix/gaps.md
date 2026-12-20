@@ -54,7 +54,6 @@ Impact and effort are the scales of the overview: impact `H` widely used, `M` us
 | --- | --- | --- | --- | --- | --- |
 | Base | `at`, `batch` | M | M | `-m`, `-q`, `-t` and `-l job_id` are not accepted | [utilities](utilities.md) |
 | Base | `pax` options | M | M | `-H -L -X -b -c -d -i -k -l -n -o -t -u` are not in the option string | [utilities](utilities.md) |
-| XSI | `c17` | M | M | no program; required by XSI conformance; a driver over the clang that the system carries | [xsi](xsi.md); [utilities](utilities.md) |
 | CD, SD, FR, UU | `lex`, `yacc`, `strip`, `xgettext`, `asa`, `uucp`, `uustat`, `uux` | L | L | no program of these names in the base system | [utilities](utilities.md) |
 | XSI | Message catalogs in utilities | L | L | only `gettext` uses `NLSPATH`; the other utilities print English text, which is what the POSIX locale requires. Translated catalogs for the utilities are not planned | [xsi](xsi.md) |
 | Base | `ctags` | L | M | no program | [utilities](utilities.md) |
@@ -87,7 +86,7 @@ These are not gaps against POSIX conformance (the options are optional and the m
 | Typed memory | TYM | three functions and a kernel memory-pool model | L | XL |
 | Sporadic servers | SS, TSP | a scheduler policy | L | XL |
 | User portability utilities | UP | `ex` as a command; the rest is present; required by XSI | M | M |
-| C-language development utilities | CD | `c17` (required by XSI), `lex`, `yacc`, `xgettext` | M | L |
+| C-language development utilities | CD | `lex`, `yacc`, `xgettext` | M | L |
 | Software development utilities | SD | `strip` | L | M |
 | FORTRAN runtime and UUCP utilities | FR, UU | `asa`; `uucp`, `uustat`, `uux` | L | XL |
 
