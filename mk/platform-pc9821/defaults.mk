@@ -139,6 +139,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	nice \
 	nl \
 	nm \
+	readelf \
 	nohup \
 	nslookup \
 	ntpdate \

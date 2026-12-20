@@ -34,4 +34,5 @@ CONFIG_USERLAND_PROGRAMS          += \
 	login \
 	ls \
 	sh \
-	uname
+	uname \
+	readelf

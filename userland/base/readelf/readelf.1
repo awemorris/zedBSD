@@ -1,0 +1,46 @@
+.TH READELF 1
+.SH NAME
+readelf \- write the contents of ELF files
+.SH SYNOPSIS
+\fBreadelf\fR [\fB\-aSdhlnrsW\fR] [\fB\-\-file\-header\fR] [\fB\-\-section\-headers\fR] [\fB\-\-program\-headers\fR] [\fB\-\-symbols\fR] [\fB\-\-dyn\-syms\fR] [\fB\-\-relocs\fR] [\fB\-\-dynamic\fR] [\fB\-\-notes\fR] [\fB\-\-all\fR] [\fB\-\-wide\fR] \fIfile\fR...
+.SH DESCRIPTION
+Write the parts of each \fIfile\fR, an ELF object file, executable or shared object, that the options choose. At least one part must be chosen. The parts are written in a fixed order whatever the order of the options: the file header, the section table, the program header table, the symbol tables, the relocations, the dynamic array and the notes. Short options may be written together (\fB\-hS\fR).
+.PP
+When more than one \fIfile\fR is named, each is introduced by an empty line and a line \fBFile:\fR and its name. A file that cannot be read, or that is not a valid ELF file, is reported on the standard error output and the next file is still written.
+.PP
+The form of the output is this command's own: columns of fixed width, numbers of addresses and sizes in lower\-case hexadecimal with a \fB0x\fR prefix, and the names of the ELF specifications with their \fBSHT_\fR, \fBPT_\fR, \fBDT_\fR, \fBSTT_\fR, \fBSTB_\fR and \fBSTV_\fR prefix removed. A number the command has no name for is written as \fB0x\fR and its value. A damaged table is never followed out of the file.
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-file\-header\fR
+Write the ELF header: the class, data encoding, OS ABI, type, machine, version, entry point, the offsets, counts and entry sizes of the two header tables, flags, the size of the header, and the index of the section name table.
+.TP
+\fB\-S\fR, \fB\-\-section\-headers\fR
+Write one line for each section: number, name, type, address, offset, size, entry size, flags, link, info and alignment. The flag letters are W (write), A (alloc), X (execute), M (merge), S (strings), I (info link), L (link order), O (OS non\-conforming), G (group), T (TLS), C (compressed) and E (exclude); x stands for a bit with no letter.
+.TP
+\fB\-l\fR, \fB\-\-program\-headers\fR
+Write one line for each segment: type, offset, virtual and physical address, size in the file and in memory, flags (R, W and E in place, a dash for a missing one) and alignment. The path of the interpreter follows the line of the interpreter segment. After the table, for each segment, the names of the sections that lie inside it are written.
+.TP
+\fB\-s\fR, \fB\-\-symbols\fR, \fB\-\-syms\fR
+Write the symbol tables, the static one (\fB.symtab\fR) and the dynamic one (\fB.dynsym\fR): number, value, size, type, binding, visibility, the section the symbol is in (a number, \fBUND\fR, \fBABS\fR or \fBCOM\fR) and the name. A section symbol is named by its section.
+.TP
+\fB\-\-dyn\-syms\fR
+Write the dynamic symbol table only.
+.TP
+\fB\-r\fR, \fB\-\-relocs\fR
+Write each relocation table: offset, type, the symbol the entry refers to, and the addend as a signed decimal number (a dash for a table that has no addends). The type is written by its name for x86_64 and as a number for the other machines.
+.TP
+\fB\-d\fR, \fB\-\-dynamic\fR
+Write the dynamic array: the tag and the value. The value of \fBNEEDED\fR, \fBSONAME\fR, \fBRPATH\fR and \fBRUNPATH\fR is the string it refers to; the values that are sizes are written in decimal.
+.TP
+\fB\-n\fR, \fB\-\-notes\fR
+Write the notes: the owner, the type and the size of each.
+.TP
+\fB\-a\fR, \fB\-\-all\fR
+Choose every part, as \fB\-hlSsrdn\fR.
+.TP
+\fB\-W\fR, \fB\-\-wide\fR
+Accepted and ignored: every row is written on one line.
+.SH EXIT STATUS
+0 when every file was written, 1 when a file could not be read, was not a valid ELF file, or had a damaged table, and 2 for a wrong command line.
+.SH SEE ALSO
+nm(1), strip(1)
