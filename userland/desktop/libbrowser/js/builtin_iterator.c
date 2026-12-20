@@ -263,6 +263,10 @@ iterator_array_next(
 		return status;
 	}
 
+	/* A typed array whose buffer was detached cannot be walked. */
+	if (js_typed_view_detached(state->source))
+		return vm_throw_type_error(realm, "Cannot perform %ArrayIteratorPrototype%.next on a detached ArrayBuffer");
+
 	/* The length, read at each step; past it the iterator ends. */
 	status = js_builtin_length(realm, state->source, &length);
 	if (status != 0)
