@@ -95,6 +95,8 @@ struct remote_entry {
 	size_t length;
 	char *ancestor_urls;
 	size_t ancestor_urls_length;
+	char *ancestor_origins;
+	size_t ancestor_origins_length;
 	struct bind_tape tape;
 	uint64_t port;
 	uint64_t serial;
@@ -461,8 +463,10 @@ view_remotes_load(
 	entry.length = response->length;
 	entry.ancestor_urls = remote_strdup(response->ancestor_urls != NULL ? response->ancestor_urls : "", response->ancestor_urls != NULL ? response->ancestor_urls_length : 0);
 	entry.ancestor_urls_length = response->ancestor_urls != NULL ? response->ancestor_urls_length : 0;
+	entry.ancestor_origins = remote_strdup(response->ancestor_origins != NULL ? response->ancestor_origins : "", response->ancestor_origins != NULL ? response->ancestor_origins_length : 0);
+	entry.ancestor_origins_length = response->ancestor_origins != NULL ? response->ancestor_origins_length : 0;
 	bind_tape_init(&entry.tape);
-	if (entry.url == NULL || entry.mime == NULL || entry.body == NULL || entry.ancestor_urls == NULL) {
+	if (entry.url == NULL || entry.mime == NULL || entry.body == NULL || entry.ancestor_urls == NULL || entry.ancestor_origins == NULL) {
 		remote_entry_free(&entry);
 		return ENOMEM;
 	}
@@ -1891,6 +1895,7 @@ remote_entry_free(
 	free(entry->mime);
 	free(entry->body);
 	free(entry->ancestor_urls);
+	free(entry->ancestor_origins);
 	bind_tape_release(&entry->tape);
 	free(entry->origin);
 	free(entry->target);
@@ -2163,6 +2168,13 @@ remote_show(
 	/* The documents that embed the frame, which its iframes may not name again. */
 	if (entry->ancestor_urls_length != 0) {
 		error = wb_buffer_append(&made->embedder_urls, entry->ancestor_urls, entry->ancestor_urls_length);
+		if (error != 0) {
+			page_destroy(made);
+			return;
+		}
+	}
+	if (entry->ancestor_origins_length != 0) {
+		error = wb_buffer_append(&made->embedder_origins, entry->ancestor_origins, entry->ancestor_origins_length);
 		if (error != 0) {
 			page_destroy(made);
 			return;
