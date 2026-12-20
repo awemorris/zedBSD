@@ -6709,6 +6709,12 @@ view_script_navigation(
 		return;
 	}
 
+	/* A page that is not a local file opens no local file. */
+	if (!page_may_open(view->path, location)) {
+		free(location);
+		return;
+	}
+
 	/* A replacing one too, the caller deciding. */
 	policy = BROWSER_POLICY_ALLOW;
 	if (view->callbacks.link != NULL)
@@ -6736,6 +6742,16 @@ view_follow_link(
 	const char *href)
 {
 	enum browser_policy policy;
+	struct wb_buffer line;
+
+	/* A page that is not a local file opens no local file (the console says so, as other browsers do). */
+	if (!page_may_open(view->path, href)) {
+		wb_buffer_init(&line);
+		if (wb_buffer_printf(&line, "Not allowed to load local resource: %s", href) == 0)
+			view_console(view, 2, wb_buffer_string(&line), line.length);
+		wb_buffer_release(&line);
+		return;
+	}
 
 	/* The caller decides. */
 	policy = BROWSER_POLICY_ALLOW;

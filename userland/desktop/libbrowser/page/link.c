@@ -197,6 +197,36 @@ page_resolve_location(
 	return 0;
 }
 
+/*
+ * Tells whether a page at a location may open a target as a document: a page that is not a local file opens
+ * no local file (a file: URL, or the path page_resolve_location writes for one).
+ */
+int
+page_may_open(
+	const char *base,
+	const char *href)
+{
+	struct net_url target;
+	int file;
+
+	/* No page, or a local one, opens anything. */
+	if (base == NULL || href == NULL || link_base_local(base))
+		return 1;
+
+	/* The path page_resolve_location writes for a file. */
+	if (wb_os_path_is_absolute(href))
+		return 0;
+
+	/* A target that does not resolve fails where it is followed. */
+	if (link_resolve(base, href, &target) != 0)
+		return 1;
+	file = link_named(target.scheme, "file");
+	net_url_release(&target);
+
+	/* Succeeded: only a file: target is refused. */
+	return !file;
+}
+
 /* Tells whether a URL attribute's value names nothing: it is empty, or only HTML spaces (TAB, LF, FF, CR, SPACE). */
 int
 page_url_blank(
@@ -244,8 +274,9 @@ page_resolve_document(
  * redirects) goes to final_url when it is not NULL; an http: URL's cookies
  * go to and come from jar (NULL for none).  Returns
  * EPROTONOSUPPORT for a URL of another scheme, and EACCES for a file: URL
- * from a page that is not itself a local file (a web, data: or about:
- * page reads no local file, as in other browsers).
+ * or a location that is a local path from a page that is not itself a local
+ * file (a web, data: or about: page reads no local file, as in other
+ * browsers).
  */
 int
 page_fetch(
@@ -269,8 +300,8 @@ page_fetch(
 	if (error != 0)
 		return error;
 
-	/* Only a local page reads a local file. */
-	if (link_named(target.scheme, "file") && !link_base_local(base)) {
+	/* Only a local page reads a local file: a file: URL, or the path page_resolve_location writes for one. */
+	if ((link_named(target.scheme, "file") || wb_os_path_is_absolute(href)) && !link_base_local(base)) {
 		net_url_release(&target);
 		return EACCES;
 	}
