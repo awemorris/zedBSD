@@ -582,7 +582,7 @@ page_load_location(
 
 	/* The page's location: a file's path, or the final URL. */
 	if (error == 0)
-		error = page_resolve_location(wb_buffer_string(&response.url), wb_buffer_string(&response.url), &where);
+		error = page_resolve_document(wb_buffer_string(&response.url), wb_buffer_string(&response.url), &where);
 	free(page->base);
 	page->base = NULL;
 	if (error == 0) {

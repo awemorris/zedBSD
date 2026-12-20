@@ -2290,7 +2290,7 @@ remote_navigate_self(
 
 	/* Resolved against the page's location. */
 	wb_buffer_init(&path);
-	error = page_resolve_location(remote->own->base, url, &path);
+	error = page_resolve_document(remote->own->base, url, &path);
 	if (error != 0) {
 		wb_buffer_release(&path);
 		return error;
