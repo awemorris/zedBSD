@@ -47,9 +47,10 @@ export_display_argument(
 {
 	const char *value = NULL;
 	size_t prefix_length = strlen("--display=");
+	int i;
 
 	/* The last one wins, as it does for the window. */
-	for (int i = 1; i < argc; i++) {
+	for (i = 1; i < argc; i++) {
 		if (strncmp(argv[i], "--display=", prefix_length) == 0) {
 			value = argv[i] + prefix_length;
 		}
