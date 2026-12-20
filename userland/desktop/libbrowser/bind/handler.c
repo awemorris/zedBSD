@@ -7,7 +7,8 @@
 
 /*
  * Event handlers: the onclick-like attributes of HTMLElement, Document and
- * Window, and the content attributes (onclick="...") compiled into them.
+ * Window, and the content attributes (onclick="...") compiled into them,
+ * which only HTML, SVG and MathML elements have.
  *
  * A handler is one of its target's listeners, marked as the handler of
  * its type, placed where it was first set: setting it adds the listener
@@ -96,8 +97,8 @@ bind_define_handlers(
 
 /*
  * Makes the handler of a type from its content attribute, when the
- * target (an element, or the window for its body's attributes) has the
- * attribute and no handler of the type yet.
+ * target (an HTML, SVG or MathML element, or the window for its body's
+ * attributes) has the attribute and no handler of the type yet.
  */
 int
 bind_handler_prepare(
@@ -141,6 +142,12 @@ bind_handler_prepare(
 
 	/* A missing target has no content attribute to compile. */
 	if (element == NULL)
+		return 0;
+
+	/* Only HTML, SVG and MathML elements have event handler content attributes. */
+	if (element->ns != DOM_NS_HTML &&
+	    element->ns != DOM_NS_SVG &&
+	    element->ns != DOM_NS_MATHML)
 		return 0;
 
 	/* A target with a handler of the type already has it. */
