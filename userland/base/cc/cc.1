@@ -1956,9 +1956,10 @@ and the utilities for the other revisions of C are provided in the same way.
 .B \-g
 does not produce debugging information.
 .PP
-Inline assembly is read and checked, and held in the intermediate form, but
-code is not generated for it yet, so a function that holds an asm
-statement cannot be compiled to an object file; the plain word
+Inline assembly is read, checked and compiled for x86_64 only; the compiler
+chooses the registers of the operands that name no register in its own
+order, and the assembler has not every instruction an asm template may use.
+The plain word
 .B asm
 is not a keyword.
 .PP
