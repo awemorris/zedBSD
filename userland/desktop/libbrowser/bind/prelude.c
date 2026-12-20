@@ -171,7 +171,11 @@ prelude_parse_url(
 	return js_builtin_array(realm, parts, PRELUDE_URL_PARTS, result);
 }
 
-/* setURL(href): changes the document's URL within the document; false when the host cannot. */
+/*
+ * setURL(href): changes the document's URL within the document; false when the host cannot, or when the URL is not
+ * one the document may take without loading another (another origin; for a URL neither http(s) nor file, another
+ * path or query): the document's origin goes with its URL.
+ */
 static int
 prelude_set_url(
 	struct vm_realm *realm,
@@ -182,48 +186,65 @@ prelude_set_url(
 {
 	struct bind_window *window;
 	struct wb_buffer href;
+	struct wb_buffer text;
+	struct net_url current;
+	struct net_url next;
+	struct vm_string *url;
 	int present;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
-	wb_buffer_init(&href);
-
-	/* A frame's URL belongs to its frame, not to the page's host. */
-	window = bind_window_of(realm);
 	*result = vm_value_boolean(0);
-	if (window->owned) {
-		struct vm_string *url;
 
-		/* A loaded frame's document keeps the new URL in its own record. */
-		if (window->document->resource_url == NULL)
-			return 0;
-		status = prelude_utf8_argument(args, count, 0, &href, &present);
-		if (status == 0 && present) {
-			url = vm_string_from_utf8(window->document->heap, wb_buffer_string(&href), href.length);
-			if (url == NULL)
-				status = ENOMEM;
-			else
-				window->document->resource_url = url;
-		}
-		wb_buffer_release(&href);
-		if (status == ENOMEM)
-			return status;
-		*result = vm_value_boolean(status == 0 && present);
-		return 0;
-	}
-	if (window->host.url_set == NULL)
+	/* A frame's URL belongs to its frame (a loaded frame's document keeps it in its own record), a page's to the page's host. */
+	window = bind_window_of(realm);
+	if (window->owned ? window->document->resource_url == NULL : window->host.url_set == NULL)
 		return 0;
 
 	/* The href as UTF-8. */
+	wb_buffer_init(&href);
 	status = prelude_utf8_argument(args, count, 0, &href, &present);
 	if (status != 0 || !present) {
 		wb_buffer_release(&href);
 		return status;
 	}
 
-	/* The host takes the new URL; a URL it cannot parse leaves the old one. */
-	status = window->host.url_set(window->host.context, wb_buffer_string(&href), href.length);
+	/* The document's URL now, and the new one resolved against it; a URL that does not parse leaves the old one. */
+	wb_buffer_init(&text);
+	status = bind_document_url(window->document, 0, &text);
+	if (status == 0)
+		status = net_url_parse(wb_buffer_string(&text), text.length, NULL, &current);
+	wb_buffer_release(&text);
+	wb_buffer_init(&text);
+	if (status == 0) {
+		status = net_url_parse(wb_buffer_string(&href), href.length, &current, &next);
+		if (status == 0) {
+			/* Only a URL the document may take (its origin stays), serialized. */
+			if (!net_url_rewritable(&current, &next))
+				status = EACCES;
+			if (status == 0)
+				status = net_url_serialize(&next, 0, &text);
+			net_url_release(&next);
+		}
+		net_url_release(&current);
+	}
 	wb_buffer_release(&href);
+	if (status != 0) {
+		wb_buffer_release(&text);
+		return status == ENOMEM ? status : 0;
+	}
+
+	/* The frame's document, or the page's host, takes the new URL. */
+	if (window->owned) {
+		url = vm_string_from_utf8(window->document->heap, wb_buffer_string(&text), text.length);
+		if (url == NULL)
+			status = ENOMEM;
+		else
+			window->document->resource_url = url;
+	} else {
+		status = window->host.url_set(window->host.context, wb_buffer_string(&text), text.length);
+	}
+	wb_buffer_release(&text);
 	if (status == ENOMEM)
 		return status;
 	if (status != 0)
