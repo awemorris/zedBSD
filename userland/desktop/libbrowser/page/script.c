@@ -455,6 +455,7 @@ page_start_scripts(
 	host.storage = page_storage_calls();
 	host.computed_style = page_computed_style;
 	host.cascaded_style = page_cascaded_style;
+	host.custom_style = page_custom_style;
 	host.scroll_to = page_scroll_to;
 	host.rendering = page_rendering;
 	host.yield = page_yield;
