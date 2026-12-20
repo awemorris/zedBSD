@@ -125,7 +125,7 @@ A utility counts as present when `userland/base` has a program of that name or t
 | `sort` | Base | dir | supported | P | installed |
 | `split` | Base | dir | supported | P | installed |
 | `strings` | Base | dir | supported | P | installed |
-| `strip` | SD | none | n/a | P | no program or built-in of this name; the option is reported unsupported (`_POSIX2_SW_DEV` is -1) |
+| `strip` | SD | dir | supported | R | `userland/base/strip/main.c` (installed in `/usr/bin`): takes file operands only and no options; each operand is an ELF object, executable or shared object, or an archive of such files. `_POSIX2_SW_DEV` is -1, so the SD option is not claimed |
 | `stty` | Base | dir | supported | P | installed |
 | `tabs` | XSI | dir | supported | P | installed |
 | `tail` | Base | dir | supported | P | installed |
@@ -167,7 +167,7 @@ A utility counts as present when `userland/base` has a program of that name or t
 | `yacc` | CD | none | n/a | P | no program or built-in of this name; the option is reported unsupported (`_POSIX2_C_DEV` is -1) |
 | `zcat` | XSI | dir | supported | O | userland/base/compress/main.c: no options, as in the synopsis |
 
-Summary of the 155 utilities: 1 missing, 8 n/a, 8 partial, 138 supported.
+Summary of the 155 utilities: 1 missing, 7 n/a, 8 partial, 139 supported.
 
 `userland/base/cc` installs `cc`, `c89`, `c99`, `c11` and `c23` besides `c17`. These names are not in the utility list of POSIX.1-2024; each is the same driver with a different default language standard, and none of them is a row of the table above.
 

@@ -83,7 +83,7 @@ The 36 utilities whose synopsis carries the `XSI` margin code: 32 supported, 4 p
 | `at`, `batch`, `crontab` allow and deny files | supported | R | `userland/base/at/main.c`, `userland/base/crontab/main.c` read `at.allow`, `at.deny`, `cron.allow`, `cron.deny` |
 | `make`: `s.makefile` and `SCCS/s.makefile` as default makefiles, SCCS suffix rules | missing | R | `userland/base/make/` has no SCCS handling |
 | `patch`: SCCS `get` of a missing file | missing | R | `userland/base/patch/` has no SCCS handling |
-| `strip` of an archive | missing | P | there is no `strip` |
+| `strip` of an archive | supported | R | `userland/base/strip/main.c` strips each object member of an archive (the debugging sections are removed; a relocatable object keeps its symbol table) and writes the symbol index again when the archive had one |
 | `tr` character classes `[:class:]` | supported | R | `userland/base/tr/main.c` |
 | `trap` accepts numeric signals 1, 2, 3, 6, 9, 14, 15 | supported | H | run in the host build of the shell |
 | `getdate` template file `DATEMSK`, `fmtmsg` `MSGVERB` | supported | R | read by `getdate()` and `fmtmsg()` |
