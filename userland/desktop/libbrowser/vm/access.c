@@ -1814,7 +1814,7 @@ vm_define_own_property(
 	}
 
 	/* An array takes no index past a length that cannot change. */
-	is_index = vm_value_is_array_index(key, &index);
+	is_index = vm_key_array_index(key, &index);
 	if (is_array &&
 	    is_index &&
 	    !found &&
