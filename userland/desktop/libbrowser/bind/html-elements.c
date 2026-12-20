@@ -188,54 +188,6 @@ const struct bind_interface bind_html_unknown_element_interface = {
 };
 
 /*
- * Reports whether a local name is a valid custom element name: a lower
- * case letter, then lower case letters, digits, '-', '.' and '_' with at
- * least one '-', and not one of the names the platform reserves.
- */
-static int
-html_custom_name(
-	const struct vm_string *name)
-{
-	static const char *const reserved[] = {
-		"annotation-xml", "color-profile", "font-face", "font-face-src",
-		"font-face-uri", "font-face-format", "font-face-name", "missing-glyph"
-	};
-	size_t length;
-	size_t index;
-	uint16_t unit;
-	int hyphen;
-
-	/* The first character is a lower case letter. */
-	length = name->length;
-	if (length < 3)
-		return 0;
-	unit = vm_string_at(name, 0);
-	if (unit < 'a' || unit > 'z')
-		return 0;
-
-	/* The rest are the allowed characters, one at least a hyphen. */
-	hyphen = 0;
-	for (index = 1; index < length; index++) {
-		unit = vm_string_at(name, index);
-		if (unit == '-')
-			hyphen = 1;
-		else if (!((unit >= 'a' && unit <= 'z') || (unit >= '0' && unit <= '9') || unit == '.' || unit == '_'))
-			return 0;
-	}
-	if (!hyphen)
-		return 0;
-
-	/* The reserved names are not custom element names. */
-	for (index = 0; index < sizeof(reserved) / sizeof(reserved[0]); index++) {
-		if (vm_string_equal_ascii(name, reserved[index]))
-			return 0;
-	}
-
-	/* Succeeded: a valid custom element name. */
-	return 1;
-}
-
-/*
  * Reports the interface of a known tag's element that has a table of its
  * own, or BIND_HTML_ELEMENT for a tag that has none.
  */
@@ -390,7 +342,7 @@ bind_html_interface_of(
 
 	/* A name that is not a known tag. */
 	if (element->tag == DOM_TAG_UNKNOWN) {
-		same = html_custom_name(element->local_name);
+		same = dom_custom_name(element->local_name);
 		if (same)
 			return BIND_HTML_ELEMENT;
 		return BIND_HTML_UNKNOWN_ELEMENT;

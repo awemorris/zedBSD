@@ -485,6 +485,8 @@ struct dom_element {
 	double scroll_y;
 	/* Whether a popover is showing (in the top layer). */
 	int popover_open;
+	/* What a custom element definition made of the element (DOM_CUSTOM_*); :defined reads it. */
+	int custom_state;
 	/* The last position-try fallback that fit (1-based, 0 for the base position) and the list it was found in. */
 	int anchor_last;
 	uint32_t anchor_last_key;
@@ -733,6 +735,18 @@ struct dom_element *dom_fragment_host(const struct dom_node *node);
 /* How many changes a document records before it stops telling them apart and asks for a full style and layout. */
 #define DOM_CHANGE_LIMIT		10000U
 
+/*
+ * What a custom element definition made of an element: nothing yet (it is
+ * defined unless it is an HTML element of a valid custom element name),
+ * an element its constructor built, or one whose upgrade failed (or is
+ * running).
+ */
+enum dom_custom_state {
+	DOM_CUSTOM_NONE,
+	DOM_CUSTOM_BUILT,
+	DOM_CUSTOM_FAILED
+};
+
 /* What changed. */
 enum dom_change_kind {
 	/* The node's list of children changed; child is the node that came in or went out (NULL: unknown). */
@@ -891,5 +905,8 @@ struct dom_node *dom_select_option_next(struct dom_node *select, struct dom_node
 /* Names (names.c). */
 int dom_tag_lookup(const uint16_t *units, size_t length);
 const char *dom_tag_name(int tag);
+int dom_custom_name(const struct vm_string *name);
+int dom_element_defined(const struct dom_element *element);
+void dom_element_set_custom_state(struct dom_element *element, int state);
 
 #endif
