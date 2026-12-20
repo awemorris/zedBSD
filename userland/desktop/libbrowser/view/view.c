@@ -6729,7 +6729,7 @@ view_click(
 	/* A control that changed (a checkbox) is drawn again. */
 	view_changed(view);
 
-	/* A link that names a browsing context to open in is followed by the page's script (it may be a frame's, or open here). */
+	/* A link that names a browsing context to open in (it may be a frame's, or open here), or one to a fragment of the document, is followed by the page's script. */
 	if (error == 0) {
 		error = page_click_follow_targeted(view->page, pointer.x, pointer.y, &found);
 		if (error == 0 && found) {

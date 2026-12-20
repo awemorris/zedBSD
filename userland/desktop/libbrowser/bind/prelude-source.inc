@@ -1065,6 +1065,7 @@ static const char prelude_source_3[] =
 	"      classicState = null;\n"
 	"      native.setURL(url);\n"
 	"      entriesChanged(from, handling, disposed);\n"
+	"      fire(g, new PopStateEvent('popstate', { state: classicState, hasUAVisualTransition: false }));\n"
 	"      scrollToFragment(url, false);\n"
 	"      if (frag(oldURL) !== frag(url)) queueHashChange(oldURL, url);\n"
 	"    }\n"
@@ -1219,7 +1220,7 @@ static const char prelude_source_3[] =
 	"        destination: new NavigationDestination(KEY, { url: o.url, entry: o.entry || null, index: o.entry ? entries.indexOf(o.entry) : -1,\n"
 	"          navState: o.navState, sameDocument: o.sameDocument }),\n"
 	"        canIntercept: canRewrite(o.url) && (o.type !== 'traverse' || o.sameDocument),\n"
-	"        userInitiated: false,\n"
+	"        userInitiated: !!o.user,\n"
 	"        hashChange: !!o.hashChange,\n"
 	"        signal: controller.signal,\n"
 	"        formData: o.formData || null,\n"
@@ -1251,9 +1252,9 @@ static const char prelude_source_3[] =
 	"      }\n"
 	"      if (intercepted) {\n"
 	"        from = nhe(entries[current]);\n"
-	"        transition = new NavigationTransition(KEY, o.type, from);\n"
-	"        if (o.type === 'traverse') suppressScroll = true;\n";
+	"        transition = new NavigationTransition(KEY, o.type, from);\n";
 static const char prelude_source_4[] =
+	"        if (o.type === 'traverse') suppressScroll = true;\n"
 	"        if (o.type === 'push' || o.type === 'replace') updateURLAndHistory(o.url, o.classic || serialize(null), o.type);\n"
 	"        else if (o.type === 'reload') entriesChanged(from, 'reload', []);\n"
 	"        else o.commit();\n"
@@ -1301,11 +1302,11 @@ static const char prelude_source_4[] =
 	"      f = frag(url);\n"
 	"      if (f !== null && noFrag(url) === noFrag(now)) {\n"
 	"        fireNavigate({ type: handling, url: url, navState: o.navState, sameDocument: true, hashChange: f !== frag(now),\n"
-	"          sourceElement: o.sourceElement, commit: function () { navigateToFragment(url, handling, o.navState); } });\n"
+	"          sourceElement: o.sourceElement, user: o.user, commit: function () { navigateToFragment(url, handling, o.navState); } });\n"
 	"        return;\n"
 	"      }\n"
 	"      fireNavigate({ type: handling, url: url, navState: o.navState, sameDocument: false, sourceElement: o.sourceElement,\n"
-	"        formData: o.formData, downloadRequest: o.downloadRequest });\n"
+	"        formData: o.formData, downloadRequest: o.downloadRequest, user: o.user });\n"
 	"    }\n"
 	"    // Location's navigation: before the load event finishes, a new entry replaces the current one.\n"
 	"    function locationNavigate(url, handling) {\n"
@@ -1527,9 +1528,9 @@ static const char prelude_source_4[] =
 	"      }\n"
 	"      get length() { return stepsOf(this).length(); }\n"
 	"      get state() { return stepsOf(this).state(); }\n"
-	"      get scrollRestoration() { return stepsOf(this).scrollRestoration(); }\n"
-	"      set scrollRestoration(v) { var s = stepsOf(this); s.setScrollRestoration(String(v)); }\n";
+	"      get scrollRestoration() { return stepsOf(this).scrollRestoration(); }\n";
 static const char prelude_source_5[] =
+	"      set scrollRestoration(v) { var s = stepsOf(this); s.setScrollRestoration(String(v)); }\n"
 	"      go(delta) { var s = stepsOf(this); s.go(delta === undefined ? 0 : Number(delta) | 0, 'go'); }\n"
 	"      back() { stepsOf(this).go(-1, 'back'); }\n"
 	"      forward() { stepsOf(this).go(1, 'forward'); }\n"
@@ -1822,10 +1823,10 @@ static const char prelude_source_5[] =
 	"    function viewBlocked() { return new SAFE_DOM_EXCEPTION('Blocked a frame from accessing a cross-origin frame.', 'SecurityError'); }\n"
 	"    function viewNoop() {}\n"
 	"    // The value of a shown name of the window w; self is the view or proxy of w, and post its postMessage.\n"
-	"    function viewGet(w, k, self, post) {\n"
-	"      if (k === 'postMessage') return post;\n"
-	"      if (k === 'closed') return native.windowClosed(w);\n";
+	"    function viewGet(w, k, self, post) {\n";
 static const char prelude_source_6[] =
+	"      if (k === 'postMessage') return post;\n"
+	"      if (k === 'closed') return native.windowClosed(w);\n"
 	"      if (k === 'window' || k === 'self' || k === 'frames') return self;\n"
 	"      if (k === 'parent' || k === 'top') return native.windowRelative(w, k === 'top' ? 1 : 0);\n"
 	"      if (k === 'opener') return null;\n"
@@ -1951,7 +1952,7 @@ static const char prelude_source_6[] =
 	"        navigateTarget(target, u, link, undefined, user === true);\n"
 	"        return;\n"
 	"      }\n"
-	"      navigateTo(u, { history: 'auto', navState: null, sourceElement: link });\n"
+	"      navigateTo(u, { history: 'auto', navState: null, sourceElement: link, user: user === true });\n"
 	"    });\n"
 	"\n"
 	"    // A form's submission navigates to its action: GET with the entries as the query, POST with them as the\n"
@@ -2084,10 +2085,10 @@ static const char prelude_source_6[] =
 	"      set: function (v) { Object.defineProperty(g, 'isSecureContext', { value: v, writable: true, configurable: true, enumerable: true }); },\n"
 	"      configurable: true, enumerable: true\n"
 	"    });\n"
-	"  }\n"
-	"  // navigator.userAgentData: the browser's brands, as the Sec-CH-UA headers say them (undefined outside a secure context).\n"
-	"  if (g.navigator) (function () {\n";
+	"  }\n";
 static const char prelude_source_7[] =
+	"  // navigator.userAgentData: the browser's brands, as the Sec-CH-UA headers say them (undefined outside a secure context).\n"
+	"  if (g.navigator) (function () {\n"
 	"    var info = String(native.agentData()).split('|');\n"
 	"    var major = info[0], greaseBrand = info[1], greaseMajor = info[2], family = info[3], bits = info[4], osVersion = info[5], osName = info[6];\n"
 	"    var token = {};\n"
@@ -2392,9 +2393,9 @@ static const char prelude_source_7[] =
 	"  // ---- HTMLScriptElement's reflected attributes that keep no state of their own: defer and noModule (booleans), crossOrigin, referrerPolicy and\n"
 	"  // fetchPriority (enumerated), integrity and the obsolete charset, event and htmlFor; and supports().\n"
 	"  if (typeof g.HTMLScriptElement === 'function') (function () {\n"
-	"    var C = g.HTMLScriptElement, P = C.prototype;\n"
-	"    var REFERRER = ['', 'no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin',\n";
+	"    var C = g.HTMLScriptElement, P = C.prototype;\n";
 static const char prelude_source_8[] =
+	"    var REFERRER = ['', 'no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin',\n"
 	"      'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url'];\n"
 	"    function lower(v) { return v.replace(/[A-Z]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) + 32); }); }\n"
 	"    function accessor(name, get, set) {\n"
@@ -2690,10 +2691,10 @@ static const char prelude_source_8[] =
 	"      constructor(callback) {\n"
 	"        super(callback);\n"
 	"        hidden(this, '_lcpCallback', callback);\n"
-	"        hidden(this, '_lcpPending', []);\n"
-	"        hidden(this, '_lcpQueued', false);\n"
-	"        hidden(this, '_lcpWanted', false);\n";
+	"        hidden(this, '_lcpPending', []);\n";
 static const char prelude_source_9[] =
+	"        hidden(this, '_lcpQueued', false);\n"
+	"        hidden(this, '_lcpWanted', false);\n"
 	"        hidden(this, '_paintWanted', false);\n"
 	"      }\n"
 	"      observe(options) {\n"
