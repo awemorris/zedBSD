@@ -3523,6 +3523,10 @@ event_invoke(
 		if (listeners->items[found].once)
 			event_forget_listener(listeners, found);
 
+		/* A handler set to an object that cannot be called does nothing. */
+		if (handler && !vm_value_is_callable(callback))
+			continue;
+
 		/* Window's ErrorEvent handler uses its legacy five arguments and true cancellation. */
 		legacy_error = event_is_window_error(window, current, event, handler);
 		status = event_call_listener(window, callback, current, event_value, legacy_error, &returned);
