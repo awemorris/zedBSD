@@ -2272,7 +2272,9 @@ bind_note_scroll(
 	int user)
 {
 	struct bind_window *window;
+	struct bind_window *up;
 	size_t index;
+	int depth;
 	int status;
 
 	window = target->document != NULL ? target->document->view : NULL;
@@ -2293,6 +2295,12 @@ bind_note_scroll(
 	if (status != 0)
 		return status;
 	(void)bind_intersection_note(window);
+
+	/* The observers above whose root is this document, and below it with the implicit root, measure again. */
+	for (up = bind_window_frame_parent(window), depth = 0; up != NULL && depth < 64; up = bind_window_frame_parent(up), depth++)
+		(void)bind_intersection_frame_note(up, BIND_WATCH_FOREIGN);
+	if (window->host.frames_note != NULL)
+		window->host.frames_note(window->host.context, window, BIND_FRAMES_SCROLLED);
 	if (!geometry_scroll_wanted(window, target))
 		return 0;
 	status = bind_rendering_request(window);

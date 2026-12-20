@@ -885,7 +885,9 @@ int
 bind_checkpoint(
 	struct bind_window *window)
 {
+	struct bind_window *walk;
 	void *unit;
+	int depth;
 	int status;
 
 	/* The checkpoint is a unit of work of its own, unless it runs inside one. */
@@ -893,10 +895,17 @@ bind_checkpoint(
 	status = window_checkpoint_run(window);
 	bind_unit_end(unit);
 
-	/* A script that changed the document moves what an observer watches. */
-	if (status == 0 && (window->intersection_count != 0 || window->resize_count != 0) && window->document != NULL &&
-	    window->document->generation != window->observer_generation)
-		status = bind_layout_observer_note(window);
+	/* A script that changed the document moves what an observer watches: its own, and the ones of the frames above it (their roots or targets may be in it). */
+	for (walk = window, depth = 0; status == 0 && walk != NULL && depth < 64; walk = bind_window_frame_parent(walk), depth++) {
+		if ((walk->intersection_count != 0 || walk->resize_count != 0) && walk->document != NULL &&
+		    bind_observer_generation(walk) != walk->observer_generation)
+			status = bind_layout_observer_note(walk);
+	}
+	if (status == 0 && !window->detached && window->document != NULL && window->document->generation != window->frames_generation &&
+	    window->host.frames_note != NULL) {
+		window->frames_generation = window->document->generation;
+		window->host.frames_note(window->host.context, window, BIND_FRAMES_CHANGED);
+	}
 
 	/* Reports how the checkpoint ended. */
 	if (status != 0)

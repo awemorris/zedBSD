@@ -27,6 +27,9 @@
 #include "paint/paint.h"
 #include "text/text.h"
 
+/* The deepest chain of iframes the page goes through. */
+#define PAGE_FRAME_DEPTH	16
+
 /*
  * Where a page's console lines go: a function of the embedder's with its
  * context (NULL writes them to standard error).
@@ -210,6 +213,8 @@ struct page_frame_calls {
 	const struct bind_remote_calls *remote;
 	/* Has the frames of other agents some iframes show fire beforeunload, all at once, and waits up to milliseconds for them (the view's agent held). */
 	void (*remote_before_unload)(void *context, struct dom_element *const *elements, size_t count, uint32_t milliseconds);
+	/* Tells the frames of other agents the page holds what of them the top-level viewport shows now (the view's agent held). */
+	void (*remote_seen)(void *context, struct page *page);
 };
 
 /*
@@ -451,6 +456,13 @@ struct page {
 	int dark;
 	double scroll_x;
 	double scroll_y;
+	/*
+	 * In a page a frame of another agent shows, what of its viewport the top-level viewport shows, as its parent gave
+	 * it (frame_seen_given; left, top, right, bottom; frame_seen_any 0: none of it).
+	 */
+	int frame_seen_given;
+	int frame_seen_any;
+	double frame_seen[4];
 	int scroll_requested;
 	/* The URL's fragment was scrolled to after the parse, and where that put the scroll: the window's load scrolls to it
 	 * again (what loaded since may have moved it), unless the scroll moved in between. */
@@ -736,7 +748,22 @@ void page_set_scroll(struct page *page, double x, double y, int user);
 struct css_engine *page_selector_engine(void *context);
 int page_grid_tracks(void *context, struct dom_node *node, int columns, struct wb_vector *sizes, int *leading, int *repeats, int *found);
 int page_node_box(void *context, struct dom_node *node, struct bind_box *box);
-int page_intersections(void *context, struct dom_document *document, struct dom_node *root, const struct bind_margins *margins, const struct bind_margins *scroll_margins, double root_rect[4], struct bind_intersection *items, size_t count);
+int page_intersections(void *context, struct dom_document *document, struct dom_node *root, const struct bind_margins *margins, const struct bind_margins *scroll_margins, double root_rect[4], int *root_given, struct bind_intersection *items, size_t count);
+/* What of an iframe's content the top-level viewport shows, in the frame's viewport (left, top, right, bottom; *any 0: none of it). */
+void page_frame_seen(struct page *page, const struct dom_element *element, double edges[4], int *any);
+/* Takes what of its viewport the top-level viewport shows (a page a frame of another agent shows). */
+void page_set_frame_seen(struct page *page, const double edges[4], int any);
+/* Asks the observers of the frames below a window to measure again (what: PAGE_OBSERVERS_*). */
+#define PAGE_OBSERVERS_LAYOUT	0	/* the page was laid out: every window's observers */
+#define PAGE_OBSERVERS_CHANGED	1	/* a window's document changed: the observers of the windows below it */
+#define PAGE_OBSERVERS_SCROLLED	2	/* a window's document or an element scrolled: the IntersectionObservers below it that the scroll moves */
+#define PAGE_OBSERVERS_SEEN	3	/* what the top-level viewport shows of the page changed: those of every window */
+void page_observers_note(struct page *page, struct bind_window *from, int what);
+void page_frames_note(void *context, struct bind_window *window, int what);
+/* Tells whether an animation frame of a window below the page's waits for a present. */
+int page_frames_waiting(struct page *page);
+/* Tells whether a node of the page's own document has a box in the layout, by the box index (the layout must be current). */
+int page_node_has_box(struct page *page, const struct dom_node *node);
 int page_pseudo_box(void *context, struct dom_node *node, int pseudo, struct bind_box *box);
 struct dom_node *page_hit_node(struct page *page, int x, int y, int *offset_x, int *offset_y);
 struct dom_node *page_hit_node_in(struct page *page, int x, int y, int *offset_x, int *offset_y, const struct layout_tree **found);

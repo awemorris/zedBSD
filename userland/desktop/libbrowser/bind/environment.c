@@ -4830,7 +4830,10 @@ environment_intersection_entry_make(
 		return status;
 
 	/* The three rectangles, each made once (the getters give the same object). */
-	status = bind_rect_create(window, root_rect[0], root_rect[1], root_rect[2], root_rect[3], &entry->root_bounds);
+	status = 0;
+	entry->root_bounds = VM_VALUE_NULL;
+	if (root_rect != NULL)
+		status = bind_rect_create(window, root_rect[0], root_rect[1], root_rect[2], root_rect[3], &entry->root_bounds);
 	if (status == 0)
 		status = bind_rect_create(window, target_rect[0], target_rect[1], target_rect[2], target_rect[3], &entry->bounding);
 	if (status == 0)
@@ -6141,6 +6144,82 @@ bind_layout_observer_note(
 	return bind_rendering_request(window);
 }
 
+/* Reports the document of a layout observer's root (NULL: the implicit root, or the root has none). */
+static struct dom_document *
+environment_observer_root_document(
+	const struct environment_layout_observer *observer)
+{
+	struct dom_node *root;
+
+	if (observer->root == VM_VALUE_NULL)
+		return NULL;
+	root = bind_node_of(observer->root);
+	if (root == NULL)
+		return NULL;
+	return root->type == DOM_DOCUMENT ? (struct dom_document *)root : root->document;
+}
+
+/*
+ * Asks for a rendering update when an IntersectionObserver of the window that watches something measures against
+ * more than the window's own document, and none runs: one with the implicit root (BIND_WATCH_IMPLICIT; the top-level
+ * viewport, which its frames' places and scrolls move) or one whose root is in another document (BIND_WATCH_FOREIGN).
+ */
+int
+bind_intersection_frame_note(
+	struct bind_window *window,
+	unsigned which)
+{
+	const struct environment_layout_observer *observer;
+	struct vm_cell **pending;
+	struct dom_document *document;
+	size_t index;
+
+	if (window == NULL || window->detached || window->intersection_count == 0 || window->rendering_active)
+		return 0;
+	pending = window->layout_pending.items;
+	for (index = 0; index < window->layout_pending.count; index++) {
+		observer = (const struct environment_layout_observer *)pending[index];
+		if (observer->type != 1 || observer->targets.count == 0)
+			continue;
+		if (observer->root == VM_VALUE_NULL) {
+			if ((which & BIND_WATCH_IMPLICIT) != 0U)
+				return bind_rendering_request(window);
+			continue;
+		}
+		document = environment_observer_root_document(observer);
+		if ((which & BIND_WATCH_FOREIGN) != 0U && document != NULL && document != window->document)
+			return bind_rendering_request(window);
+	}
+	return 0;
+}
+
+/*
+ * Reports the generation of what a window's observers measure: its document's, and each other document an
+ * IntersectionObserver's root is in (mixed so that two documents' changes do not cancel).
+ */
+uint32_t
+bind_observer_generation(
+	struct bind_window *window)
+{
+	const struct environment_layout_observer *observer;
+	struct vm_cell **pending;
+	struct dom_document *document;
+	uint32_t sum;
+	size_t index;
+
+	sum = window->document != NULL ? window->document->generation : 0U;
+	pending = window->layout_pending.items;
+	for (index = 0; index < window->layout_pending.count; index++) {
+		observer = (const struct environment_layout_observer *)pending[index];
+		if (observer->type != 1 || observer->targets.count == 0)
+			continue;
+		document = environment_observer_root_document(observer);
+		if (document != NULL && document != window->document)
+			sum += document->generation * 2654435761U + 1U;
+	}
+	return sum;
+}
+
 /* Finds the threshold index of a share: the position of the first threshold above it (the count when none is). */
 static int
 environment_threshold_index(
@@ -6171,6 +6250,11 @@ environment_intersection_measure(
 	struct bind_intersection *items;
 	struct dom_document *document;
 	struct dom_node *root_node;
+	struct bind_window *top;
+	struct bind_margins none;
+	int same;
+	int root_given;
+	int depth;
 	vm_value *targets;
 	vm_value entry;
 	double root_rect[4];
@@ -6201,12 +6285,22 @@ environment_intersection_measure(
 			document = root_node->document;
 	}
 
+	/* An implicit root in a frame of another origin than the top-level document's: no margins and no rootBounds. */
+	same = 1;
+	if (root_node == NULL) {
+		for (top = window, depth = 0; depth < 64 && bind_window_frame_parent(top) != NULL; depth++)
+			top = bind_window_frame_parent(top);
+		same = bind_window_reachable(top, window);
+	}
+	memset(&none, 0, sizeof(none));
+	root_given = 1;
+
 	/* The page measures them (a window without it finds none). */
 	memset(root_rect, 0, sizeof(root_rect));
 	status = 0;
 	if (window->host.intersections != NULL && document != NULL)
-		status = window->host.intersections(window->host.context, document, root_node, &observer->root_margin,
-		    &observer->scroll_margin, root_rect, items, count);
+		status = window->host.intersections(window->host.context, document, root_node, same ? &observer->root_margin : &none,
+		    &observer->scroll_margin, root_rect, &root_given, items, count);
 	if (status != 0 || window->detached || observer->targets.count != count) {
 		free(items);
 		return status;
@@ -6228,7 +6322,7 @@ environment_intersection_measure(
 		previous = wb_vector_at(&observer->previous, index);
 		if (*previous == level)
 			continue;
-		status = environment_intersection_entry_make(window, targets[index], ratio, level > 0, root_rect,
+		status = environment_intersection_entry_make(window, targets[index], ratio, level > 0, root_given && same ? root_rect : NULL,
 		    items[index].target_rect, items[index].rect, &entry);
 		if (status == 0)
 			status = wb_vector_push(&observer->records, &entry);
@@ -6316,7 +6410,7 @@ bind_environment_rendering(
 
 	/* What the observers saw of the document: a later change asks for an evaluation again. */
 	if (window->document != NULL)
-		window->observer_generation = window->document->generation;
+		window->observer_generation = bind_observer_generation(window);
 
 	/* What a ResizeObserver left is reported in the next update. */
 	if (skipped) {
