@@ -237,8 +237,8 @@ page_focus_at(
 				break;
 		}
 
-		/* Otherwise its parent. */
-		node = node->parent;
+		/* Otherwise its parent in the flat tree. */
+		node = dom_flat_parent(node);
 	}
 
 	/* An element was found, or nothing in the document takes the focus (the document itself has it). */
@@ -1440,9 +1440,9 @@ page_input_element_at(
 	else if (page->laid_out)
 		node = layout_hit_node(&page->layout, (layout_unit)x * LAYOUT_UNIT, (layout_unit)y * LAYOUT_UNIT);
 
-	/* Text's element is its parent. */
+	/* Text's element is its parent in the flat tree. */
 	while (node != NULL && node->type != DOM_ELEMENT)
-		node = node->parent;
+		node = dom_flat_parent(node);
 
 	/* Nothing under the point is the root element. */
 	if (node == NULL) {

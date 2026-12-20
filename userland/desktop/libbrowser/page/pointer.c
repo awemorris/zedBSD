@@ -390,7 +390,7 @@ pointer_release_capture(
 	return 0;
 }
 
-/* Lists a node's ancestors that take boundary events, the elements and the document (itself first) up to the root, at most POINTER_CHAIN_MAX of them. */
+/* Lists a node's ancestors in the flat tree that take boundary events, the elements and the document (itself first) up to the root, at most POINTER_CHAIN_MAX of them. */
 static size_t
 pointer_chain(
 	struct dom_node *node,
@@ -400,7 +400,7 @@ pointer_chain(
 
 	/* Each one, from the node outward. */
 	count = 0;
-	for (; node != NULL && count < POINTER_CHAIN_MAX; node = node->parent) {
+	for (; node != NULL && count < POINTER_CHAIN_MAX; node = dom_flat_parent(node)) {
 		if (node->type == DOM_ELEMENT || node->type == DOM_DOCUMENT) {
 			chain[count] = node;
 			count++;
