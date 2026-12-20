@@ -46,7 +46,7 @@ build_variant() {
 		objects="$objects $dir/$member.o"
 	done
 	$cc $cflags $test_extra -c -o "$dir/rt-test.o" "$here/rt-test.c" || fail "compile rt-test ($variant)"
-	$cc $cflags -o "$dir/rt-test" "$dir/rt-test.o" $objects -lm || fail "link ($variant)"
+	$cc $cflags -o "$dir/rt-test" "$dir/rt-test.o" $objects || fail "link ($variant)"
 }
 
 rm -rf "$work"
@@ -72,6 +72,16 @@ if ! diff "$work/names-rt-int64-div.txt" "$work/names-libc-int64.txt" > "$work/n
 	fail "rt-int64-div.o and libc int64.o define different names"
 fi
 
+# The floating-point members need no library function, libm included: they refer to nothing but the compiler's own instrumentation.
+for variant in a b c; do
+	for member in rt-complex rt-complex-xf rt-powi rt-powi-xf; do
+		if nm -u "$work/$variant/$member.o" | awk '{ print $2 }' | grep -v '^__\(asan\|ubsan\|sanitizer\)' > "$work/undefined.txt"; then
+			cat "$work/undefined.txt"
+			fail "$member ($variant) refers to a name it does not define"
+		fi
+	done
+done
+
 # No object defines a name that begins with rt_; the helpers carry the reserved prefix.
 for variant in a b c; do
 	for member in $members; do
@@ -94,7 +104,7 @@ for variant in a b c; do
 	for member in $members; do
 		member_objects="$member_objects $dir/$member.o"
 	done
-	$cc $cflags -o "$dir/rt-test-trace" "$dir/rt-test.o" $member_objects -lm $trace > "$dir/trace.txt" 2>&1 || fail "link with trace ($variant)"
+	$cc $cflags -o "$dir/rt-test-trace" "$dir/rt-test.o" $member_objects $trace > "$dir/trace.txt" 2>&1 || fail "link with trace ($variant)"
 	for name in $names; do
 		grep "definition of $name\$" "$dir/trace.txt" | grep -q "/rt-[a-z0-9-]*\.o" || fail "$name is not defined by a runtime object ($variant)"
 	done

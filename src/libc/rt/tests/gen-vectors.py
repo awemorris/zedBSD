@@ -899,7 +899,7 @@ def complex_divide(fmt, a, b, c, d):
             imaginary = fp_sub(fmt, fp_mul(fmt, b, c), fp_mul(fmt, a, d))
             x = fp_mul(fmt, POSITIVE_INFINITY, real)
             y = fp_mul(fmt, POSITIVE_INFINITY, imaginary)
-        elif scale == POSITIVE_INFINITY and fp_is_finite(a) and fp_is_finite(b):
+        elif fp_is_inf(scale) and fp_is_finite(a) and fp_is_finite(b):
             c = fp_unit(c)
             d = fp_unit(d)
             real = fp_add(fmt, fp_mul(fmt, a, c), fp_mul(fmt, b, d))
@@ -943,6 +943,10 @@ def token_value(fmt, token):
         "-2": ("num", True, Fraction(2)),
         "-4": ("num", True, Fraction(4)),
         "M": ("num", False, largest_finite(fmt)),
+        # The smallest subnormal value, the largest power of two, and its reciprocal (a subnormal value).
+        "S": ("num", False, Fraction(2) ** (1 - format_bias(fmt) - (fmt[1] - 1))),
+        "B": ("num", False, Fraction(2) ** format_bias(fmt)),
+        "R": ("num", False, Fraction(2) ** (-format_bias(fmt))),
         "+inf": ("inf", False, None),
         "-inf": ("inf", True, None),
         "nan": ("nan", False, None),
@@ -967,7 +971,7 @@ HAND_MULTIPLY = [
     ("+inf", "1", "+0", "+0", "nan", "nan"),
     # (inf, inf)(1, 0): boxed to (1, 1); real = inf * (1 - 0) = inf, imaginary = inf * (0 + 1) = inf.
     ("+inf", "+inf", "1", "+0", "+inf", "+inf"),
-    # (1, 0)(inf, NaN): the divisor side is boxed to (1, +0); real = inf * (1 - 0) = inf, imaginary = inf * (0 + 0) = NaN.
+    # (1, 0)(inf, NaN): the second factor is boxed to (1, +0); real = inf * (1 - 0) = inf, imaginary = inf * (0 + 0) = NaN.
     ("1", "+0", "+inf", "nan", "+inf", "nan"),
     # (NaN, inf)(0, 1): the first factor is boxed to (+0, 1); real = inf * (0*0 - 1*1) = -inf, imaginary = inf * (0*1 + 1*0) = NaN.
     ("nan", "+inf", "+0", "1", "-inf", "nan"),
@@ -979,7 +983,7 @@ HAND_MULTIPLY = [
     ("+0", "+0", "nan", "+inf", "nan", "nan"),
     # (-inf, NaN)(-1, 0): boxed to (-1, +0); real = inf * (1 - 0) = inf, imaginary = inf * (-0 + -0) = NaN.
     ("-inf", "nan", "-1", "+0", "+inf", "nan"),
-    # (NaN, 1)(inf, 1): the NaN becomes 0 and the divisor side is boxed to (1, 0); real = inf * (0 - 0) = NaN, imaginary = inf * (0 + 1) = inf.
+    # (NaN, 1)(inf, 1): the NaN becomes 0 and the second factor is boxed to (1, 0); real = inf * (0 - 0) = NaN, imaginary = inf * (0 + 1) = inf.
     ("nan", "1", "+inf", "1", "nan", "+inf"),
     # (inf, 0)(NaN, 1): the NaN becomes 0 and the infinity is boxed to (1, 0); real = inf * (0 - 0) = NaN, imaginary = inf * (1 + 0) = inf.
     ("+inf", "+0", "nan", "1", "nan", "+inf"),
@@ -1014,6 +1018,15 @@ HAND_DIVIDE = [
     ("+inf", "+inf", "2", "+0", "+inf", "+inf"),
     # (inf, inf) / (-4, 0): the divisor is scaled to (-1, 0); both parts are inf * -1.
     ("+inf", "+inf", "-4", "+0", "-inf", "-inf"),
+    # (S, S) / (S, S) with S the smallest subnormal value: the divisor is scaled by 1/S to (1, 1), the numerator is
+    # (S + S, S - S) = (2S, 0), the denominator 2, so the scaled quotient is (S, 0) and scaling back by S gives (1, 0).
+    ("S", "S", "S", "S", "1", "+0"),
+    # (1, 0) / (B, 0) with B the largest power of two: the divisor is scaled to (1, 0), the quotient is (1, 0), and scaling
+    # back by 1/B gives (R, +0), a subnormal value that is exactly the reciprocal of B.
+    ("1", "+0", "B", "+0", "R", "+0"),
+    # (M, M) / (M, M): the dividend is not scaled with the divisor, so the numerator overflows; this is the limit of the
+    # procedure of the example and the result is (inf, NaN), not (1, 0).
+    ("M", "M", "M", "M", "+inf", "nan"),
 ]
 
 
@@ -1098,6 +1111,25 @@ class FloatTable:
             bits = encode_special(fmt, sign, stored, fraction)
         return fp_decode(fmt, bits)
 
+    def scaling_operands(self, fmt):
+        """Quotients (a + 0i) / (c + 0i) whose scaled result lands on every place around the subnormal range and the overflow edge.
+
+        With c the largest power of two the divisor is scaled to 1 and the quotient is a scaled back by that power, so the exponent
+        of a picks the place of the result; with c its reciprocal the quotient is scaled up and may overflow.
+        """
+        _, precision, _ = fmt
+        bias = format_bias(fmt)
+        divisors = [("num", False, Fraction(2) ** bias), ("num", False, Fraction(2) ** (-bias))]
+        mantissas = [Fraction(1), Fraction(3, 2), Fraction(1) + Fraction(1, 1 << (precision - 1)),
+                     Fraction(2) - Fraction(1, 1 << (precision - 1))]
+        operands = []
+        for divisor in divisors:
+            for exponent in range(-(precision + 3), 3):
+                for mantissa in mantissas:
+                    dividend = ("num", False, mantissa * (Fraction(2) ** exponent))
+                    operands.append([dividend, POSITIVE_ZERO, divisor, POSITIVE_ZERO])
+        return operands
+
     def complex_table(self):
         grid_tokens = ["+0", "-0", "1", "-2", "M", "+inf", "-inf", "nan"]
         for suffix, fmt in FP_FORMATS:
@@ -1109,6 +1141,8 @@ class FloatTable:
                 operands = []
                 for case in hand:
                     operands.append([token_value(fmt, token) for token in case[:4]])
+                if operation == "div":
+                    operands.extend(self.scaling_operands(fmt))
                 for a in grid_tokens:
                     for b in grid_tokens:
                         for c in grid_tokens:

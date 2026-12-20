@@ -17,6 +17,17 @@
  * section "Soft float library routines".
  */
 
+/* A compiler that implements the standard pragma must not fuse a multiplication with an operation after it; GCC does not know it. */
+#if defined(__clang__) || !defined(__GNUC__)
+#pragma STDC FP_CONTRACT OFF
+#endif
+
+/*
+ * An ISO C translation unit holds at least one declaration, and on a target without the x87 type the rest of this file is
+ * left out.
+ */
+typedef int rt_powi_xf_unit;
+
 /* Using the double precision for long double on x86_64 is a mistake in the build flags. */
 #if defined(__x86_64__) && defined(__LDBL_MANT_DIG__) && __LDBL_MANT_DIG__ != 64
 #error "long double must have the x87 extended precision (64-bit significand)"

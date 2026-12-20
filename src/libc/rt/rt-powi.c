@@ -18,6 +18,11 @@
  * section "Soft float library routines".
  */
 
+/* A compiler that implements the standard pragma must not fuse a multiplication with an operation after it; GCC does not know it. */
+#if defined(__clang__) || !defined(__GNUC__)
+#pragma STDC FP_CONTRACT OFF
+#endif
+
 /* The functions of this file as the compiler calls them. */
 float __powisf2(float a, int b);
 double __powidf2(double a, int b);

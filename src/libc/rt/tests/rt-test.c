@@ -30,7 +30,6 @@
 /* The test uses fork, waitpid and strtok_r, which C11 alone does not declare. */
 #define _POSIX_C_SOURCE 200809L
 
-#include <complex.h>
 #include <float.h>
 #include <signal.h>
 #include <stdint.h>
@@ -876,8 +875,9 @@ find_fp_entry(
  * Calls one complex arithmetic or power function with its inputs and gathers its output.
  *
  * The inputs and the outputs are bit patterns.  The real part of a complex result goes to the first output and the
- * imaginary part to the second.  Each call is made with the function's own types, not through a widened type, so the
- * test checks the calling convention of the entry point as well.
+ * imaginary part to the second, read from the two-element representation of a complex number so that no library function
+ * is involved.  Each call is made with the function's own types, not through a widened type, so the test checks the
+ * calling convention of the entry point as well.
  */
 static void
 call_fp_entry(
@@ -894,6 +894,18 @@ call_fp_entry(
 	float _Complex result32;
 	double _Complex result64;
 	long double _Complex result80;
+	union {
+		float _Complex number;
+		float parts[2];
+	} holder32;
+	union {
+		double _Complex number;
+		double parts[2];
+	} holder64;
+	union {
+		long double _Complex number;
+		long double parts[2];
+	} holder80;
 	int exponent;
 
 	/* Starts with an empty output. */
@@ -920,18 +932,21 @@ call_fp_entry(
 	if (entry->format == FORMAT_BINARY32) {
 		complex32 = (complex32_fn)entry->function;
 		result32 = complex32(value_to_f32(in[0]), value_to_f32(in[1]), value_to_f32(in[2]), value_to_f32(in[3]));
-		out[0] = f32_to_value(crealf(result32));
-		out[1] = f32_to_value(cimagf(result32));
+		holder32.number = result32;
+		out[0] = f32_to_value(holder32.parts[0]);
+		out[1] = f32_to_value(holder32.parts[1]);
 	} else if (entry->format == FORMAT_BINARY64) {
 		complex64 = (complex64_fn)entry->function;
 		result64 = complex64(value_to_f64(in[0]), value_to_f64(in[1]), value_to_f64(in[2]), value_to_f64(in[3]));
-		out[0] = f64_to_value(creal(result64));
-		out[1] = f64_to_value(cimag(result64));
+		holder64.number = result64;
+		out[0] = f64_to_value(holder64.parts[0]);
+		out[1] = f64_to_value(holder64.parts[1]);
 	} else {
 		complex80 = (complex80_fn)entry->function;
 		result80 = complex80(value_to_x87(in[0]), value_to_x87(in[1]), value_to_x87(in[2]), value_to_x87(in[3]));
-		out[0] = x87_to_value(creall(result80));
-		out[1] = x87_to_value(cimagl(result80));
+		holder80.number = result80;
+		out[0] = x87_to_value(holder80.parts[0]);
+		out[1] = x87_to_value(holder80.parts[1]);
 	}
 }
 
