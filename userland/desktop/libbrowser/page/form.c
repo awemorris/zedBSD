@@ -382,17 +382,23 @@ page_place_caret(
 	const struct layout_box *box;
 	struct text_font font;
 	struct wb_units value;
+	struct layout_shown shown;
 	layout_unit left;
 	layout_unit top;
 	layout_unit target;
 	layout_unit pen;
 	layout_unit advance;
+	layout_unit one;
 	layout_unit line;
 	layout_unit ascent;
 	size_t index;
+	size_t next;
+	size_t from;
+	size_t to;
 	size_t first;
 	size_t last;
 	size_t best;
+	uint32_t code_point;
 	uint16_t bullet;
 	int kind;
 	int error;
@@ -426,10 +432,18 @@ page_place_caret(
 	target = (layout_unit)x * LAYOUT_UNIT - left - control->content_x + control->scroll_x;
 	layout_font_of(tree, box->style, &font);
 
-	/* The value, whose characters are measured one by one (a password's as bullets). */
+	/* The value, and the text its text-transform makes of it. */
 	wb_units_init(&value);
+	layout_shown_init(&shown);
 	error = dom_control_value(element, &value);
+	if (error == 0)
+		error = layout_shown_transform(box->style->text_transform, value.data, value.length, &shown);
+	bullet = 0x2022U;
+	one = 0;
+	if (error == 0 && kind == DOM_CONTROL_PASSWORD)
+		error = layout_units_width(tree->text, &font, &bullet, 1, &one);
 	if (error != 0) {
+		layout_shown_release(&shown);
 		wb_units_release(&value);
 		return error;
 	}
@@ -440,30 +454,37 @@ page_place_caret(
 	if (kind == DOM_CONTROL_TEXTAREA) {
 		error = layout_control_line(tree->text, box->style, &line, &ascent);
 		if (error != 0) {
+			layout_shown_release(&shown);
 			wb_units_release(&value);
 			return error;
 		}
 		form_line_at(&value, (layout_unit)y * LAYOUT_UNIT - top - control->content_y, line, &first, &last);
 	}
 
-	/* The boundary nearest the point: past a character when the point is beyond its middle. */
+	/*
+	 * The boundary nearest the point, character by character of the value: past one when the point is beyond
+	 * the middle of what it became (a password's units as bullets).
+	 */
 	pen = 0;
 	best = first;
-	bullet = 0x2022U;
-	for (index = first; index < last; index++) {
+	for (index = first; index < last; index = next) {
+		next = index + wb_utf16_decode(value.data + index, last - index, &code_point);
+		from = layout_shown_unit(&shown, index);
+		to = layout_shown_unit(&shown, next);
 		if (kind == DOM_CONTROL_PASSWORD)
-			error = layout_units_width(tree->text, &font, &bullet, 1, &advance);
+			advance = one * (layout_unit)(to - from);
 		else
-			error = layout_units_width(tree->text, &font, &value.data[index], 1, &advance);
+			error = layout_units_width(tree->text, &font, shown.text.data + from, to - from, &advance);
 		if (error != 0)
 			break;
 		if (target < pen + advance / 2)
 			break;
 		pen += advance;
-		best = index + 1U;
+		best = next;
 	}
 
 	/* The value is no longer needed. */
+	layout_shown_release(&shown);
 	wb_units_release(&value);
 	if (error != 0)
 		return error;
