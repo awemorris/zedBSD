@@ -434,6 +434,15 @@ bind_dispatch(
 	return 0;
 }
 
+/* Tells whether the item of a path is a target of the event: the first, or one whose target differs from the one below it (a host). */
+static int
+event_item_is_target(
+	const struct vm_object *targets,
+	uint32_t index)
+{
+	return index == 0 || targets->elements[index] != targets->elements[index - 1U];
+}
+
 /* Dispatches an event (bind_dispatch), inside its unit. */
 static int
 event_dispatch_run(
@@ -446,17 +455,21 @@ event_dispatch_run(
 	struct vm_object *path;
 	struct vm_object *targets;
 	struct vm_object *relateds;
-	struct vm_cell *roots[5];
-	struct dom_node *origin;
-	struct dom_node *related;
-	vm_value current;
+	struct vm_cell *roots[6];
+	struct dom_node *last_target;
+	struct dom_node *last_related;
 	vm_value first_target;
 	vm_value first_related;
 	uint32_t index;
+	uint32_t last;
 	unsigned root_index;
+	int at_target;
 	int empty;
-	int shadowed;
 	int status;
+
+	/* The event, and what it names before the dispatch (the relatedTarget is retained: the dispatch replaces it). */
+	event = bind_event_of(event_value);
+	first_related = event->related;
 
 	/* Retain target, event and the detached path through arbitrary listener-triggered GC. */
 	roots[0] = vm_value_as_cell(target);
@@ -464,7 +477,8 @@ event_dispatch_run(
 	roots[2] = NULL;
 	roots[3] = NULL;
 	roots[4] = NULL;
-	for (root_index = 0; root_index < 5U; root_index++) {
+	roots[5] = vm_value_is_cell(first_related) ? vm_value_as_cell(first_related) : NULL;
+	for (root_index = 0; root_index < 6U; root_index++) {
 		status = vm_heap_add_root(window->realm->heap, &roots[root_index]);
 		if (status != 0) {
 			/* Failed registration unwinds only slots which this dispatch actually owns. */
@@ -476,7 +490,6 @@ event_dispatch_run(
 
 	/* The event is being dispatched at the target. */
 	*canceled = 0;
-	event = bind_event_of(event_value);
 	event->dispatching = 1;
 	event->target = target;
 	if (event->target_override != VM_VALUE_EMPTY)
@@ -484,7 +497,6 @@ event_dispatch_run(
 	event->stop = 0;
 	event->stop_immediate = 0;
 	first_target = event->target;
-	first_related = event->related;
 
 	/* The path from the target up, and the target and relatedTarget each of its items sees. */
 	path = NULL;
@@ -507,34 +519,27 @@ event_dispatch_run(
 	if (status == 0)
 		status = event_retargets(window, target, event, path, targets, relateds);
 
-	/* The capture phase, from the top down to the target's parent. */
+	/* The capture phase, from the top down; the target and a host are at their target. */
 	index = 0;
 	if (status == 0 && !empty)
 		index = path->length;
 	for (;
-	     status == 0 && index > 1U;
+	     status == 0 && index > 0;
 	     index--) {
-		current = path->elements[index - 1U];
+		at_target = event_item_is_target(targets, index - 1U);
 		event->target = targets->elements[index - 1U];
 		event->related = relateds->elements[index - 1U];
-		status = event_invoke(window, current, event_value, BIND_PHASE_CAPTURING, EVENT_INVOKE_CAPTURE);
+		status = event_invoke(window, path->elements[index - 1U], event_value, at_target ? BIND_PHASE_AT_TARGET : BIND_PHASE_CAPTURING, EVENT_INVOKE_CAPTURE);
 	}
 
-	/* The target: its capture listeners, then its handler and the others. */
-	if (status == 0 && !empty) {
-		event->target = targets->elements[0];
-		event->related = relateds->elements[0];
-		status = event_invoke(window, target, event_value, BIND_PHASE_AT_TARGET, EVENT_INVOKE_CAPTURE);
-	}
-	if (status == 0 && !empty)
-		status = event_invoke(window, target, event_value, BIND_PHASE_AT_TARGET, EVENT_INVOKE_BUBBLE);
-
-	/* The bubble phase, from the target's parent up, for an event that bubbles. */
-	for (index = 1; status == 0 && !empty && event->bubbles && index < path->length; index++) {
-		current = path->elements[index];
+	/* The bubble phase, from the target up: its handler and the others, and for an event that bubbles, those above. */
+	for (index = 0; status == 0 && !empty && index < path->length; index++) {
+		at_target = event_item_is_target(targets, index);
+		if (!at_target && !event->bubbles)
+			continue;
 		event->target = targets->elements[index];
 		event->related = relateds->elements[index];
-		status = event_invoke(window, current, event_value, BIND_PHASE_BUBBLING, EVENT_INVOKE_BUBBLE);
+		status = event_invoke(window, path->elements[index], event_value, at_target ? BIND_PHASE_AT_TARGET : BIND_PHASE_BUBBLING, EVENT_INVOKE_BUBBLE);
 	}
 
 	/* The dispatch is over: no phase, no current target. */
@@ -544,21 +549,31 @@ event_dispatch_run(
 	event->stop = 0;
 	event->stop_immediate = 0;
 
-	/* An event from or to a shadow tree no longer names the nodes in it; any other keeps its own. */
-	origin = bind_node_of(target);
-	related = bind_node_of(first_related);
-	shadowed = (origin != NULL && dom_shadow_of(dom_tree_root(origin)) != NULL) ||
-	    (related != NULL && dom_shadow_of(dom_tree_root(related)) != NULL);
-	if (shadowed) {
-		event->target = VM_VALUE_NULL;
-		event->related = VM_VALUE_NULL;
-	} else {
+	/* A failed dispatch leaves the event as it was; one with no path names no target (its relatedTarget stays). */
+	if (status != 0) {
 		event->target = first_target;
 		event->related = first_related;
+	} else if (empty) {
+		event->target = VM_VALUE_NULL;
+		event->related = first_related;
+	} else {
+		/* The outermost target decides: the event no longer names a node of a shadow tree it left. */
+		last = 0;
+		for (index = 1; index < path->length; index++) {
+			if (event_item_is_target(targets, index))
+				last = index;
+		}
+		last_target = bind_node_of(targets->elements[last]);
+		last_related = bind_node_of(relateds->elements[last]);
+		if ((last_target != NULL && dom_shadow_of(dom_tree_root(last_target)) != NULL) ||
+		    (last_related != NULL && dom_shadow_of(dom_tree_root(last_related)) != NULL)) {
+			event->target = VM_VALUE_NULL;
+			event->related = VM_VALUE_NULL;
+		}
 	}
 
 	/* Every path/event root is removed after dispatch state is reset, including failures. */
-	for (root_index = 0; root_index < 5U; root_index++)
+	for (root_index = 0; root_index < 6U; root_index++)
 		vm_heap_remove_root(window->realm->heap, &roots[root_index]);
 	if (status != 0)
 		return status;
@@ -3264,7 +3279,7 @@ event_initialize(
 	return;
 }
 
-/* Observes stored composed state without introducing shadow-path behavior. */
+/* Reports whether the event is composed: whether its path crosses out of a shadow tree. */
 static int
 event_composed(
 	struct vm_realm *realm,
