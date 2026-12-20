@@ -2903,8 +2903,8 @@ list_image(
 
 	/* object-position places it in the content box: a percentage of the free room, or a length from the edge. */
 	position = box->style->object_position;
-	left = (layout_unit)((float)(box->width - width) * position[0].value / 100.0f);
-	top = (layout_unit)((float)(box->height - height) * position[1].value / 100.0f);
+	left = (layout_unit)((float)(box->width - width) * position[0].value / 100.0f) + layout_from_px(position[0].offset);
+	top = (layout_unit)((float)(box->height - height) * position[1].value / 100.0f) + layout_from_px(position[1].offset);
 	if (position[0].unit == CSS_UNIT_PX)
 		left = layout_from_px(position[0].value);
 	if (position[1].unit == CSS_UNIT_PX)
@@ -3437,7 +3437,7 @@ list_background_offset(
 
 	/* A percentage of the room (which is negative for a tile larger than its area). */
 	if (position->unit == CSS_UNIT_PERCENT) {
-		offset = (layout_unit)((float)room * position->value / 100.0f);
+		offset = (layout_unit)((float)room * position->value / 100.0f) + layout_from_px(position->offset);
 		return offset;
 	}
 
@@ -4601,8 +4601,8 @@ list_vt_fit(
 	*width = (layout_unit)((float)picture->width * scale);
 	*height = (layout_unit)((float)picture->height * scale);
 	position = box->style->object_position;
-	*left = (layout_unit)((float)(box->width - *width) * position[0].value / 100.0f);
-	*top = (layout_unit)((float)(box->height - *height) * position[1].value / 100.0f);
+	*left = (layout_unit)((float)(box->width - *width) * position[0].value / 100.0f) + layout_from_px(position[0].offset);
+	*top = (layout_unit)((float)(box->height - *height) * position[1].value / 100.0f) + layout_from_px(position[1].offset);
 	if (position[0].unit == CSS_UNIT_PX)
 		*left = layout_from_px(position[0].value);
 	if (position[1].unit == CSS_UNIT_PX)
