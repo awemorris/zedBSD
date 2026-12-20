@@ -1678,33 +1678,37 @@ loader_gather(
 
 /*
  * Tells how long the network thread may wait before the loader must run
- * anyway (the earliest time out), in milliseconds, or -1 when there is no
- * request to time out.
+ * anyway (the earliest time out of a request, or the earliest end of an
+ * idle connection's keep), in milliseconds, or -1 when there is neither.
  */
 static int
 loader_timeout(
 	const struct net_loader *loader)
 {
 	const struct net_request *request;
+	const struct loader_connection *kept;
 	uint64_t earliest;
 	uint64_t now;
-	int found;
 
 	/* The earliest deadline of a request that runs. */
-	found = 0;
-	earliest = 0;
+	earliest = LOADER_NEVER;
 	for (request = loader->requests; request != NULL; request = request->next) {
 		if (request->cancelled || request->state == LOADER_ENDED || request->state == LOADER_WAITING)
 			continue;
 		if (request->state == LOADER_READY || request->resume)
 			return 0;
-		if (!found || request->deadline < earliest)
+		if (request->deadline < earliest)
 			earliest = request->deadline;
-		found = 1;
 	}
 
-	/* No request, no time out. */
-	if (!found)
+	/* The earliest time an idle connection is closed (loader_expire_idle). */
+	for (kept = loader->idle; kept != NULL; kept = kept->next) {
+		if (kept->idle_since + LOADER_IDLE < earliest)
+			earliest = kept->idle_since + LOADER_IDLE;
+	}
+
+	/* Nothing to time out or close, no time out. */
+	if (earliest == LOADER_NEVER)
 		return -1;
 
 	/* The time left, none when it has passed. */
@@ -1806,7 +1810,8 @@ loader_begin(
 	if (running >= WB_OS_POLL_MAX - 2U)
 		return EMFILE;
 
-	/* A kept connection to the place, when there is one (not after a kept one failed). */
+	/* A kept connection to the place, when there is one (not after a kept one failed); none kept too long. */
+	loader_expire_idle(loader, now);
 	for (link = &loader->idle; *link != NULL && !request->retried; link = &(*link)->next) {
 		error = strcmp((*link)->key, request->key);
 		if (error == 0)
