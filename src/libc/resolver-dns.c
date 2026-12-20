@@ -22,6 +22,7 @@ static int rcode_error(unsigned rcode);
 static int decode_name(const uint8_t *message, size_t length, size_t *offset, char *output, size_t capacity);
 static uint32_t read32(const uint8_t *p);
 static int hosts_same_name(const char *one, const char *other);
+static int question_same_name(const char *answered, const char *asked);
 
 /*
  * Implements the resolver dns build query operation.
@@ -126,7 +127,7 @@ resolver_dns_parse(
 		return EAI_FAIL;
 
 	/* Handles the question availability. */
-	if (question != NULL && strcmp(name, question) != 0)
+	if (question != NULL && !question_same_name(name, question))
 		return EAI_FAIL;
 	offset += 4U;
 
@@ -215,6 +216,79 @@ resolver_dns_parse(
 
 	/* Reports successful completion. */
 	return 0;
+}
+
+/*
+ * Tells whether a datagram is the answer to a question asked with an id:
+ * a response of a standard query with the id and the same question (its
+ * name ignoring the case of ASCII letters and a final dot of the one asked,
+ * its type, class IN), or one with an error code and no question at all.
+ */
+int
+resolver_dns_matches(
+	const uint8_t *message,
+	size_t length,
+	uint16_t id,
+	const char *question,
+	uint16_t qtype)
+{
+	char name[254];
+	uint16_t flags;
+	uint16_t qdcount;
+	size_t offset;
+
+	/* The header: the id, a response, a standard query. */
+	if (message == NULL || length < 12U)
+		return 0;
+	if (read16(message) != id)
+		return 0;
+	flags = read16(message + 2);
+	if ((flags & 0x8000U) == 0 || (flags & 0x7800U) != 0)
+		return 0;
+
+	/* No question: only an error said about the query. */
+	qdcount = read16(message + 4);
+	if (qdcount == 0U)
+		return (flags & 15U) != 0;
+	if (qdcount != 1U)
+		return 0;
+
+	/* The question asked. */
+	offset = 12;
+	if (decode_name(message, length, &offset, name, sizeof(name)) != 0 || offset + 4U > length)
+		return 0;
+	if (read16(message + offset) != qtype || read16(message + offset + 2) != 1U)
+		return 0;
+	return question == NULL || question_same_name(name, question);
+}
+
+/* Tells whether the name of a question answered is the one asked, ignoring the case of ASCII letters and a final dot of the one asked. */
+static int
+question_same_name(
+	const char *answered,
+	const char *asked)
+{
+	size_t length;
+	size_t index;
+	unsigned char left;
+	unsigned char right;
+
+	length = strlen(asked);
+	if (length > 0U && asked[length - 1U] == '.')
+		length--;
+	if (strlen(answered) != length)
+		return 0;
+	for (index = 0; index < length; index++) {
+		left = (unsigned char)answered[index];
+		right = (unsigned char)asked[index];
+		if (left >= 'A' && left <= 'Z')
+			left = (unsigned char)(left - 'A' + 'a');
+		if (right >= 'A' && right <= 'Z')
+			right = (unsigned char)(right - 'A' + 'a');
+		if (left != right)
+			return 0;
+	}
+	return 1;
 }
 
 /* Supports the write16 operation. */

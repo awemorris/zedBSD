@@ -25,10 +25,28 @@
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
+#include <poll.h>
+
+/* How many times a question goes out over UDP to one server, and how long each waits. */
+#define RESOLVER_UDP_TRIES	2
+#define RESOLVER_UDP_WAIT_MS	2000
+
+/* One address question asked together with another on one socket. */
+struct resolver_question {
+	uint16_t type;
+	int asked;
+	int done;
+	int error;
+	struct resolver_result result;
+};
 
 static uint32_t resolver_counter;
 static pthread_mutex_t resolver_counter_lock = PTHREAD_MUTEX_INITIALIZER;
 
+static int resolver_follow_alias(uint16_t type, const struct sockaddr *server, socklen_t server_length, struct resolver_result *result, unsigned depth, int error);
+static void resolver_exchange(const char *name, struct resolver_question **pending, unsigned count, const struct sockaddr *server, socklen_t server_length);
+static void resolver_query_both(const char *name, struct resolver_question *questions, unsigned count);
+static int64_t resolver_now_ms(void);
 static int resolver_query_server_depth(const char *name, uint16_t type, const struct sockaddr *server, socklen_t server_length, struct resolver_result *result, unsigned depth);
 static int resolver_same_peer(const struct sockaddr *server, const struct sockaddr_storage *source);
 static uint16_t query_id(const char *name);
@@ -65,9 +83,9 @@ static void gai_add6(struct gai_list *list, const struct in6_addr *address, uint
 static void gai_unnamed(struct gai_list *list, int family, int flags);
 static int gai_numeric(const char *node, int family, int flags, struct gai_list *list);
 static int gai_hosts(const char *node, int family, int flags, struct gai_list *list);
-static int gai_lookup(const char *node, int family, int flags, struct gai_list *list);
+static int gai_lookup(const char *node, int family, int flags, int reach4, int reach6, struct gai_list *list);
 static int gai_source(const struct gai_address *item, struct sockaddr_storage *source);
-static void gai_reachable_only(struct gai_list *list);
+static void gai_reachable_only(struct gai_list *list, int configured, int have4, int have6);
 static int gai_configured(int *have4, int *have6);
 static int gai_service_name(uint16_t port, int flags, char *service, socklen_t service_length);
 static void gai_order(struct gai_list *list);
@@ -235,6 +253,11 @@ getaddrinfo(
 	int protocol;
 	int flags;
 	int error;
+	int configured;
+	int have4;
+	int have6;
+	int reach4;
+	int reach6;
 
 	/* The hints. */
 	if (output == NULL)
@@ -269,6 +292,13 @@ getaddrinfo(
 
 	/* The addresses: none named, a numeric one, or the names' in the DNS. */
 	memset(&list, 0, sizeof(list));
+	configured = -1;
+	have4 = 0;
+	have6 = 0;
+	if ((flags & AI_ADDRCONFIG) != 0 && node != NULL)
+		configured = gai_configured(&have4, &have6);
+	reach4 = configured == 0 ? have4 : 1;
+	reach6 = configured == 0 ? have6 : 1;
 	if (node == NULL) {
 		gai_unnamed(&list, family, flags);
 	} else {
@@ -276,14 +306,14 @@ getaddrinfo(
 		if (error == EAI_NONAME && (flags & AI_NUMERICHOST) == 0)
 			error = gai_hosts(node, family, flags, &list);
 		if (error == EAI_NONAME && (flags & AI_NUMERICHOST) == 0)
-			error = gai_lookup(node, family, flags, &list);
+			error = gai_lookup(node, family, flags, reach4, reach6, &list);
 		if (error != 0)
 			return error;
 	}
 
 	/* The families the host reaches, and IPv6 before IPv4 when the host reaches it. */
 	if ((flags & AI_ADDRCONFIG) != 0 && node != NULL)
-		gai_reachable_only(&list);
+		gai_reachable_only(&list, configured, have4, have6);
 	if (list.count == 0U)
 		return EAI_NONAME;
 	if (node != NULL)
@@ -464,94 +494,288 @@ resolver_query_server_depth(
 	struct resolver_result *result,
 	unsigned depth)
 {
-	struct resolver_result target;
-	struct sockaddr_storage source;
-	struct timeval timeout;
-	char alias[254];
-	uint8_t query[512];
-	uint8_t response[512];
-	uint32_t cname_ttl;
-	socklen_t source_length;
-	size_t query_length;
-	ssize_t count;
-	uint16_t id;
-	int attempt;
-	int descriptor;
-	int error;
-	int truncated;
-	int same;
-	int address_question;
+	struct resolver_question question;
+	struct resolver_question *pending;
 
-	/* The question. */
+	/* The question, asked alone. */
 	if (name == NULL || server == NULL || result == NULL)
 		return EAI_FAIL;
-	memset(result, 0, sizeof(*result));
-	id = query_id(name);
-	error = resolver_dns_build_query(query, sizeof(query), id, name, type, &query_length);
+	memset(&question, 0, sizeof(question));
+	question.type = type;
+	question.asked = 1;
+	pending = &question;
+	resolver_exchange(name, &pending, 1U, server, server_length);
+
+	/* Its answer, through the alias of a CNAME-only one. */
+	*result = question.result;
+	return resolver_follow_alias(type, server, server_length, result, depth, question.error);
+}
+
+/*
+ * Follows the alias of an address question (A or AAAA) answered with a
+ * CNAME only, asking the same server, up to eight deep.  Returns the error
+ * given when there is nothing to follow.
+ */
+static int
+resolver_follow_alias(
+	uint16_t type,
+	const struct sockaddr *server,
+	socklen_t server_length,
+	struct resolver_result *result,
+	unsigned depth,
+	int error)
+{
+	struct resolver_result target;
+	char alias[254];
+	uint32_t cname_ttl;
+
+	/* Only an address question answered with a CNAME alone. */
+	if (error != EAI_NONAME || (type != DNS_TYPE_A && type != DNS_TYPE_AAAA))
+		return error;
+	if (result->canonical[0] == '\0' || depth >= 8U)
+		return error;
+	cname_ttl = result->ttl;
+	strncpy(alias, result->canonical, sizeof(alias) - 1U);
+	alias[sizeof(alias) - 1U] = '\0';
+	error = resolver_query_server_depth(alias, type, server, server_length, &target, depth + 1U);
 	if (error != 0)
 		return error;
 
-	/* Two tries over UDP. */
-	for (attempt = 0; attempt < 2; attempt++) {
-		descriptor = socket(server->sa_family, SOCK_DGRAM, IPPROTO_UDP);
-		if (descriptor < 0)
-			return EAI_SYSTEM;
-		timeout.tv_sec = 2;
-		timeout.tv_usec = 0;
-		(void)setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+	/* The alias's answer, the alias first in its chain, the shorter time to live. */
+	*result = target;
+	if (result->cname_count < 8U) {
+		memmove(result->cname_chain + 1, result->cname_chain, result->cname_count * sizeof(result->cname_chain[0]));
+		strncpy(result->cname_chain[0], alias, 253U);
+		result->cname_count++;
+	}
+	if (cname_ttl != 0 && (result->ttl == 0 || cname_ttl < result->ttl))
+		result->ttl = cname_ttl;
+	return 0;
+}
 
-		/* The question out, an answer from the server back. */
-		count = sendto(descriptor, query, query_length, 0, server, server_length);
-		if (count < 0) {
-			close(descriptor);
-			continue;
-		}
-		source_length = sizeof(source);
-		memset(&source, 0, sizeof(source));
-		count = recvfrom(descriptor, response, sizeof(response), 0, (struct sockaddr *)&source, &source_length);
-		same = 0;
-		if (count >= 0)
-			same = resolver_same_peer(server, &source);
-		if (!same) {
-			close(descriptor);
-			continue;
-		}
+/* The time of the monotonic clock in milliseconds. */
+static int64_t
+resolver_now_ms(void)
+{
+	struct timespec now;
 
-		/* The answer, over TCP again when it was cut. */
-		error = resolver_dns_parse(response, (size_t)count, id, name, type, result, &truncated);
-		close(descriptor);
-		if (truncated)
-			error = tcp_query(server, server_length, query, query_length, id, name, type, result);
-
-		/* An address question answered with a CNAME only: the alias asked in turn. */
-		address_question = type == DNS_TYPE_A || type == DNS_TYPE_AAAA;
-		if (error != EAI_NONAME || !address_question)
-			return error;
-		if (result->canonical[0] == '\0' || depth >= 8U)
-			return error;
-		cname_ttl = result->ttl;
-		strncpy(alias, result->canonical, sizeof(alias) - 1U);
-		alias[sizeof(alias) - 1U] = '\0';
-		error = resolver_query_server_depth(alias, type, server, server_length, &target, depth + 1U);
-		if (error != 0)
-			return error;
-
-		/* The alias's answer, the alias first in its chain, the shorter time to live. */
-		*result = target;
-		if (result->cname_count < 8U) {
-			memmove(result->cname_chain + 1, result->cname_chain, result->cname_count * sizeof(result->cname_chain[0]));
-			strncpy(result->cname_chain[0], alias, 253U);
-			result->cname_count++;
-		}
-		if (cname_ttl != 0 && (result->ttl == 0 || cname_ttl < result->ttl))
-			result->ttl = cname_ttl;
-
-		/* Succeeded: answered through the alias. */
+	if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
 		return 0;
+	return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+/*
+ * Asks one server one or two questions over UDP on one socket, then TCP
+ * for each answer that was cut.  A datagram that is not the server's
+ * answer to a question still open is dropped and the wait goes on.
+ */
+static void
+resolver_exchange(
+	const char *name,
+	struct resolver_question **pending,
+	unsigned count,
+	const struct sockaddr *server,
+	socklen_t server_length)
+{
+	struct resolver_question *question;
+	struct sockaddr_storage source;
+	struct pollfd poller;
+	uint8_t query[2][512];
+	uint8_t response[512];
+	size_t length[2];
+	uint16_t id[2];
+	int answered[2];
+	int truncated[2];
+	int64_t deadline;
+	int64_t remaining;
+	socklen_t source_length;
+	ssize_t received;
+	unsigned index;
+	unsigned open;
+	unsigned sent;
+	int attempt;
+	int descriptor;
+	int ready;
+
+	/* The questions. */
+	if (count > 2U)
+		count = 2U;
+	for (index = 0; index < count; index++) {
+		question = pending[index];
+		memset(&question->result, 0, sizeof(question->result));
+		answered[index] = 0;
+		truncated[index] = 0;
+		id[index] = query_id(name);
+		while (index == 1U && id[1] == id[0])
+			id[1] = query_id(name);
+		question->error = resolver_dns_build_query(query[index], sizeof(query[index]), id[index], name, question->type, &length[index]);
+		if (question->error != 0)
+			answered[index] = 1;
 	}
 
-	/* No answer. */
-	return EAI_AGAIN;
+	/* Each try on a new socket. */
+	for (attempt = 0; attempt < RESOLVER_UDP_TRIES; attempt++) {
+		open = 0;
+		for (index = 0; index < count; index++)
+			if (!answered[index])
+				open++;
+		if (open == 0U)
+			break;
+		descriptor = socket(server->sa_family, SOCK_DGRAM, IPPROTO_UDP);
+		if (descriptor < 0) {
+			for (index = 0; index < count; index++) {
+				if (!answered[index]) {
+					pending[index]->error = EAI_SYSTEM;
+					answered[index] = 1;
+				}
+			}
+			break;
+		}
+
+		/* The open questions out. */
+		sent = 0;
+		for (index = 0; index < count; index++) {
+			if (answered[index])
+				continue;
+			if (sendto(descriptor, query[index], length[index], 0, server, server_length) >= 0)
+				sent++;
+		}
+		if (sent == 0U) {
+			close(descriptor);
+			continue;
+		}
+
+		/* The answers, until each open one is in or the wait is over. */
+		deadline = resolver_now_ms() + RESOLVER_UDP_WAIT_MS;
+		while (open != 0U) {
+			remaining = deadline - resolver_now_ms();
+			if (remaining <= 0)
+				break;
+			poller.fd = descriptor;
+			poller.events = POLLIN;
+			poller.revents = 0;
+			ready = poll(&poller, 1, (int)remaining);
+			if (ready < 0 && errno == EINTR)
+				continue;
+			if (ready <= 0)
+				break;
+			source_length = sizeof(source);
+			memset(&source, 0, sizeof(source));
+			received = recvfrom(descriptor, response, sizeof(response), MSG_DONTWAIT, (struct sockaddr *)&source, &source_length);
+			if (received < 0 && (errno == EAGAIN || errno == EINTR))
+				continue;
+			if (received < 0)
+				break;
+
+			/* Only the server's answer to an open question. */
+			if (!resolver_same_peer(server, &source))
+				continue;
+			for (index = 0; index < count; index++) {
+				if (answered[index])
+					continue;
+				if (resolver_dns_matches(response, (size_t)received, id[index], name, pending[index]->type))
+					break;
+			}
+			if (index == count)
+				continue;
+			question = pending[index];
+			question->error = resolver_dns_parse(response, (size_t)received, id[index], name, question->type, &question->result, &truncated[index]);
+			answered[index] = 1;
+			open--;
+		}
+		close(descriptor);
+	}
+
+	/* No answer, or one cut: over TCP. */
+	for (index = 0; index < count; index++) {
+		question = pending[index];
+		if (!answered[index]) {
+			question->error = EAI_AGAIN;
+			continue;
+		}
+		if (!truncated[index])
+			continue;
+		memset(&question->result, 0, sizeof(question->result));
+		question->error = tcp_query(server, server_length, query[index], length[index], id[index], name, question->type, &question->result);
+	}
+}
+
+/*
+ * Asks the servers of resolv.conf in turn the questions asked: each
+ * question goes on to the next server until one answers it or says the
+ * name has no such record.
+ */
+static void
+resolver_query_both(
+	const char *name,
+	struct resolver_question *questions,
+	unsigned count)
+{
+	struct resolver_config config;
+	struct resolver_question *pending[2];
+	struct sockaddr_in server4;
+	struct sockaddr_in6 server6;
+	const struct sockaddr *server;
+	socklen_t server_length;
+	unsigned index;
+	unsigned at;
+	unsigned open;
+	int error;
+
+	/* The servers. */
+	error = resolver_load_config(&config);
+	for (index = 0; index < count; index++) {
+		questions[index].done = 0;
+		questions[index].error = error != 0 ? error : EAI_AGAIN;
+	}
+	if (error != 0)
+		return;
+
+	/* Each server, with the questions still open. */
+	for (at = 0; at < config.list_count; at++) {
+		open = 0;
+		for (index = 0; index < count && open < 2U; index++)
+			if (questions[index].asked && !questions[index].done)
+				pending[open++] = &questions[index];
+		if (open == 0U)
+			return;
+		if (config.list[at].family == AF_INET6) {
+			memset(&server6, 0, sizeof(server6));
+			server6.sin6_family = AF_INET6;
+			server6.sin6_port = htons(53U);
+			server6.sin6_addr = config.list[at].address6;
+			server6.sin6_scope_id = config.list[at].scope;
+			server = (const struct sockaddr *)&server6;
+			server_length = sizeof(server6);
+		} else {
+			memset(&server4, 0, sizeof(server4));
+			server4.sin_family = AF_INET;
+			server4.sin_port = htons(53U);
+			server4.sin_addr = config.list[at].address;
+			server = (const struct sockaddr *)&server4;
+			server_length = sizeof(server4);
+		}
+		resolver_exchange(name, pending, open, server, server_length);
+
+		/* Each answered one ends; the alias of a CNAME-only answer followed. */
+		for (index = 0; index < open; index++) {
+			pending[index]->error = resolver_follow_alias(pending[index]->type, server, server_length, &pending[index]->result, 0, pending[index]->error);
+			if (pending[index]->error != 0 && pending[index]->error != EAI_NONAME)
+				continue;
+			pending[index]->done = 1;
+			if (pending[index]->error != 0)
+				continue;
+			pending[index]->result.port = 53U;
+			if (config.list[at].family == AF_INET6) {
+				pending[index]->result.server_family = AF_INET6;
+				pending[index]->result.server6 = config.list[at].address6;
+				pending[index]->result.server6_scope = config.list[at].scope;
+			} else {
+				pending[index]->result.server_family = AF_INET;
+				pending[index]->result.server = config.list[at].address;
+			}
+		}
+	}
 }
 
 /* Asks an IPv6 server (the interface of a link-local one in scope) (ws130-p004). */
@@ -877,40 +1101,39 @@ gai_lookup(
 	const char *node,
 	int family,
 	int flags,
+	int reach4,
+	int reach6,
 	struct gai_list *list)
 {
-	struct resolver_result result;
+	struct resolver_question questions[2];
 	unsigned index;
 	int mapped;
-	int want4;
+	int use4;
 	int error4;
 	int error6;
 
-	/* The IPv6 addresses. */
-	error6 = EAI_NONAME;
-	if (family != AF_INET) {
-		error6 = resolver_query(node, DNS_TYPE_AAAA, &result);
-		if (error6 == 0) {
-			for (index = 0; index < result.address6_count; index++)
-				gai_add6(list, &result.addresses6[index], 0);
-			strncpy(list->canonical, result.canonical, sizeof(list->canonical) - 1U);
-		}
-	}
-
-	/* The IPv4 ones, as v4-mapped ones for AF_INET6 (AI_V4MAPPED: when there were no IPv6 ones, or AI_ALL). */
-	error4 = EAI_NONAME;
 	mapped = family == AF_INET6;
-	want4 = !mapped;
-	if (mapped && (flags & AI_V4MAPPED) != 0)
-		want4 = error6 != 0 || (flags & AI_ALL) != 0;
-	if (want4) {
-		error4 = resolver_query(node, DNS_TYPE_A, &result);
-		if (error4 == 0) {
-			for (index = 0; index < result.address_count; index++)
-				gai_add4(list, result.addresses[index], mapped);
-			if (list->canonical[0] == '\0')
-				strncpy(list->canonical, result.canonical, sizeof(list->canonical) - 1U);
-		}
+	memset(questions, 0, sizeof(questions));
+	questions[0].type = DNS_TYPE_AAAA;
+	questions[0].asked = family != AF_INET && reach6;
+	questions[1].type = DNS_TYPE_A;
+	questions[1].asked = (!mapped || (flags & AI_V4MAPPED) != 0) && (mapped ? reach6 : reach4);
+	if (!questions[0].asked && !questions[1].asked)
+		return EAI_NONAME;
+	resolver_query_both(node, questions, 2U);
+	error6 = questions[0].asked ? questions[0].error : EAI_NONAME;
+	if (error6 == 0) {
+		for (index = 0; index < questions[0].result.address6_count; index++)
+			gai_add6(list, &questions[0].result.addresses6[index], 0);
+		strncpy(list->canonical, questions[0].result.canonical, sizeof(list->canonical) - 1U);
+	}
+	use4 = questions[1].asked && (!mapped || error6 != 0 || (flags & AI_ALL) != 0);
+	error4 = use4 ? questions[1].error : EAI_NONAME;
+	if (error4 == 0) {
+		for (index = 0; index < questions[1].result.address_count; index++)
+			gai_add4(list, questions[1].result.addresses[index], mapped);
+		if (list->canonical[0] == '\0')
+			strncpy(list->canonical, questions[1].result.canonical, sizeof(list->canonical) - 1U);
 	}
 
 	/* No address of either. */
@@ -977,7 +1200,10 @@ gai_source(
 /* Keeps only the addresses of the families the host can send to (AI_ADDRCONFIG). */
 static void
 gai_reachable_only(
-	struct gai_list *list)
+	struct gai_list *list,
+	int configured,
+	int have4,
+	int have6)
 {
 	struct sockaddr_storage source;
 	unsigned index;
@@ -987,7 +1213,6 @@ gai_reachable_only(
 	int tried4;
 	int tried6;
 	int reach;
-	int configured;
 
 	/*
 	 * Each family kept when an interface has an address of it that is
@@ -999,8 +1224,9 @@ gai_reachable_only(
 	reach6 = 0;
 	tried4 = 0;
 	tried6 = 0;
-	configured = gai_configured(&reach4, &reach6);
 	if (configured == 0) {
+		reach4 = have4;
+		reach6 = have6;
 		tried4 = 1;
 		tried6 = 1;
 	}
