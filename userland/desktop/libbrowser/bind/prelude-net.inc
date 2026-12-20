@@ -359,7 +359,7 @@ static const char prelude_net_source_1[] =
 	"      if (image !== null) imageEntries(list, image);\n"
 	"      fd = new FormData();\n"
 	"      fd._entries = list;\n"
-	"      native.fire(form, new FormDataEvent('formdata', { bubbles: true, formData: fd }));\n"
+	"      native.fire(form, new FormDataEvent('formdata', { bubbles: true, formData: fd }), 'formdata');\n"
 	"      return fd._entries.slice();\n"
 	"    } finally {\n"
 	"      constructing.delete(form);\n"
@@ -566,9 +566,9 @@ static const char prelude_net_source_1[] =
 	"    static redirect(url, status) {\n"
 	"      var r = new Response(null, { status: status === undefined ? 302 : status });\n"
 	"      r._headers.set('location', new g.URL(url, apiBase()).href);\n"
-	"      r._headers._guard = 'immutable';\n"
-	"      return r;\n";
+	"      r._headers._guard = 'immutable';\n";
 static const char prelude_net_source_2[] =
+	"      return r;\n"
 	"    }\n"
 	"  }\n"
 	"  bodyMixin(Response);\n"

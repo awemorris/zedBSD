@@ -317,10 +317,10 @@
     }
     // The events the browser fires are trusted.  A browser error is the document's; a script error's script is not
     // known, so the document as it was loaded stands for it, at line 1 column 1 (the engine keeps no position for an Error).
-    function fire(target, event) { return native.fire(target, event); }
+    function fire(target, event, type) { return native.fire(target, event, type); }
     function fireError(e) {
       var filename = browserErrors.has(e) || loadedURL === null ? docURL() : loadedURL;
-      fire(navigation, new ErrorEvent('navigateerror', { error: e, message: errorMessage(e), filename: filename, lineno: 1, colno: 1 }));
+      fire(navigation, new EVENT_INTERFACES.ErrorEvent('navigateerror', { error: e, message: errorMessage(e), filename: filename, lineno: 1, colno: 1 }), 'navigateerror');
     }
 
     // Aborts the navigate event under way (a new navigation, window.stop(), a canceled event).
@@ -424,11 +424,11 @@
       if (ongoingTracker) notifyCommitted(ongoingTracker, nhe(entries[current]));
       if (transition) transition._c.resolve();
       // A frame still on its initial about:blank has entries and events disabled.
-      if (!initialBlank()) fire(navigation, new NavigationCurrentEntryChangeEvent('currententrychange', { navigationType: type, from: from }));
-      for (i = 0; i < disposed.length; i++) fire(disposed[i], new Event('dispose'));
+      if (!initialBlank()) fire(navigation, new NavigationCurrentEntryChangeEvent('currententrychange', { navigationType: type, from: from }), 'currententrychange');
+      for (i = 0; i < disposed.length; i++) fire(disposed[i], new SAFE_EVENT('dispose'), 'dispose');
     }
     function queueHashChange(oldURL, newURL) {
-      setTimeout(function () { fire(g, new HashChangeEvent('hashchange', { oldURL: oldURL, newURL: newURL })); }, 0);
+      setTimeout(function () { fire(g, new EVENT_INTERFACES.HashChangeEvent('hashchange', { oldURL: oldURL, newURL: newURL }), 'hashchange'); }, 0);
     }
     // The URL and history update steps: pushState(), replaceState() and intercepted navigations.
     function updateURLAndHistory(url, classic, handling) {
@@ -462,7 +462,7 @@
       native.setURL(entry.url);
       classicState = entry.classic ? deserialize(entry.classic) : null;
       entriesChanged(from, 'traverse', []);
-      fire(g, new PopStateEvent('popstate', { state: classicState, hasUAVisualTransition: false }));
+      fire(g, new EVENT_INTERFACES.PopStateEvent('popstate', { state: classicState, hasUAVisualTransition: false }), 'popstate');
       if (entry.scrollMode === 'auto' && !suppressScroll) restoreScroll(entry);
       if (frag(oldURL) !== frag(entry.url)) queueHashChange(oldURL, entry.url);
     }
@@ -618,7 +618,7 @@
       ongoingEvent = event;
       focusChanged = false;
       suppressScroll = false;
-      try { dispatched = fire(navigation, event); } finally { n.dispatching = false; }
+      try { dispatched = fire(navigation, event, 'navigate'); } finally { n.dispatching = false; }
       if (!active()) {
         if (!controller.signal.aborted) abortOngoing();
         return;
@@ -655,7 +655,7 @@
         if (controller.signal.aborted) return;
         if (ongoingEvent === event) ongoingEvent = null;
         finish(event, true);
-        fire(navigation, new Event('navigatesuccess'));
+        fire(navigation, new SAFE_EVENT('navigatesuccess'), 'navigatesuccess');
         if (t) resolveFinished(t);
         if (transition) { transition._f.resolve(); transition = null; }
       }, function (reason) {
@@ -782,7 +782,7 @@
         if (options.state === undefined) throw new TypeError("Failed to execute 'updateCurrentEntry' on 'Navigation': required member state is undefined.");
         state = serialize(options.state);
         entries[current].navState = state;
-        fire(this, new NavigationCurrentEntryChangeEvent('currententrychange', { navigationType: null, from: nhe(entries[current]) }));
+        fire(this, new NavigationCurrentEntryChangeEvent('currententrychange', { navigationType: null, from: nhe(entries[current]) }), 'currententrychange');
       }
       get transition() { return transition; }
       get activation() { return activation; }
@@ -1400,8 +1400,8 @@
         } else {
           submitter = null;
         }
-        event = new (g.SubmitEvent || Event)('submit', { bubbles: true, cancelable: true, submitter: submitter });
-        if (fire(this, event)) submitForm(this, submitter);
+        event = new (SAFE_SUBMIT_EVENT || SAFE_EVENT)('submit', { bubbles: true, cancelable: true, submitter: submitter });
+        if (fire(this, event, 'submit')) submitForm(this, submitter);
       });
     }
 

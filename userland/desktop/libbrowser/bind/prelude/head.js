@@ -22,3 +22,5 @@
       REFLECT_OWN_KEYS = Reflect.ownKeys, REFLECT_GET_OWN_PROPERTY_DESCRIPTOR = Reflect.getOwnPropertyDescriptor,
       REFLECT_DEFINE_PROPERTY = Reflect.defineProperty, REFLECT_DELETE_PROPERTY = Reflect.deleteProperty, REFLECT_GET_PROTOTYPE_OF = Reflect.getPrototypeOf;
   var SYMBOL_TO_STRING_TAG = Symbol.toStringTag;
+  // The Event interfaces of the events the browser fires (a page may replace the globals): the native ones here, the ones events.js makes or finds by name.
+  var SAFE_EVENT = g.Event, SAFE_SUBMIT_EVENT = g.SubmitEvent, EVENT_INTERFACES = OBJECT_CREATE(null);

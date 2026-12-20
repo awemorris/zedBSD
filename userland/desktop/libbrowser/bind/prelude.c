@@ -610,7 +610,7 @@ prelude_scroll_fragment(
 	return 0;
 }
 
-/* fire(target, event): dispatches an event the browser fires (it is trusted); whether no listener canceled it. */
+/* fire(target, event, type): dispatches an event the browser fires (it is trusted) of that type; whether no listener canceled it. */
 static int
 prelude_fire(
 	struct vm_realm *realm,
@@ -623,6 +623,7 @@ prelude_fire(
 	struct bind_listeners *listeners;
 	struct bind_event *event;
 	vm_value target;
+	vm_value type;
 	int canceled;
 	int status;
 
@@ -643,6 +644,16 @@ prelude_fire(
 		return vm_throw_type_error(realm, "fire: parameter 2 is not of type 'Event'.");
 	if (event->dispatching || !event->initialized)
 		return bind_throw_dom(realm, "InvalidStateError", "The event is uninitialized or already being dispatched.");
+
+	/*
+	 * A page can reach the constructor that made the event (it can change the prototype of an interface object), so the
+	 * event must be of an interface the browser fires from here and of the type the caller names: never a UI event.
+	 */
+	type = js_argument(args, count, 2);
+	if (!vm_value_is_string(type) || !vm_string_equal(event->type, (struct vm_string *)vm_value_as_cell(type)))
+		return vm_throw_type_error(realm, "fire: the event is not of the type the browser fires.");
+	if (event->interface != BIND_EVENT && event->interface != BIND_ERROR_EVENT && event->interface != BIND_SUBMIT_EVENT)
+		return vm_throw_type_error(realm, "fire: the event is not of an interface the browser fires.");
 
 	/* The browser's event is trusted. */
 	event->trusted = 1;
@@ -3463,7 +3474,7 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "scrollToFragment", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "fire", 2, prelude_fire, NULL, &function);
+		status = js_builtin_function(realm, "fire", 3, prelude_fire, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "fire", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
@@ -3693,7 +3704,7 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "decodeText", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "fire", 2, prelude_fire, NULL, &function);
+		status = js_builtin_function(realm, "fire", 3, prelude_fire, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "fire", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
