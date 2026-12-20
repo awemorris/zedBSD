@@ -252,16 +252,16 @@ expect_match "program -s .interp" "$work/program-s" '^Contents of section \.inte
 expect_match "program -s .interp text" "$work/program-s" '2f6c6962 2f6c642e 736f00 +/lib/ld\.so\.$'
 
 # ---------------------------------------------------------------------------
-# -d: no decoder knows the machine yet, so every byte is data.
+# -d: the code of the fixtures is x86_64, so the decoder of x86_64 writes it.
 
 run "$work/small-d" -d "$small"
 expect_equal "small -d status" "$status" 0
 {
 	printf '\nDisassembly of section .text:\n'
 	printf '\n0000000000000000 <main>:\n'
-	code_row 0 90 '.byte 0x90'
-	code_row 1 90 '.byte 0x90'
-	code_row 2 c3 '.byte 0xc3'
+	code_row 0 90 'nop'
+	code_row 1 90 'nop'
+	code_row 2 c3 'ret'
 } > "$work/small-d.expected"
 body "$work/small-d" > "$work/small-d.body"
 expect_same "small -d" "$work/small-d.body" "$work/small-d.expected"
@@ -270,7 +270,7 @@ expect_same "small -d" "$work/small-d.body" "$work/small-d.expected"
 run "$work/small-d-range" -d --start-address=1 --stop-address=2 "$small"
 {
 	printf '\nDisassembly of section .text:\n'
-	code_row 1 90 '.byte 0x90'
+	code_row 1 90 'nop'
 } > "$work/small-d-range.expected"
 body "$work/small-d-range" > "$work/small-d-range.body"
 expect_same "small -d range" "$work/small-d-range.body" "$work/small-d-range.expected"
@@ -284,18 +284,15 @@ run "$work/small-d-before" -d --stop-address=0 "$small"
 expect_equal "small -d stop at the start" "$(body "$work/small-d-before" | wc -c | tr -d ' ')" 0
 
 # -d with -r: the relocation falls inside the second byte (offset 1) of the
-# call, so it follows that row.
+# call, so it follows that row.  The call is e8 and a 32-bit field that is zero
+# in the object, so its target is the address of the next instruction, 5.
 run "$work/object-dr" -d -r "$object"
 {
 	printf '\nDisassembly of section .text:\n'
 	printf '\n0000000000000000 <f>:\n'
-	code_row 0 e8 '.byte 0xe8'
-	code_row 1 00 '.byte 0x00'
+	code_row 0 'e8 00 00 00 00' 'call 0x5'
 	printf '\t\t\t1: R_X86_64_PLT32\tg-0x4\n'
-	code_row 2 00 '.byte 0x00'
-	code_row 3 00 '.byte 0x00'
-	code_row 4 00 '.byte 0x00'
-	code_row 5 c3 '.byte 0xc3'
+	code_row 5 c3 'ret'
 } > "$work/object-dr.expected"
 # The table of -r comes before the code.
 sed -n '/^Disassembly of section/,$p' "$work/object-dr" > "$work/object-dr.body"
@@ -321,7 +318,7 @@ run "$work/program-d" -d "$program"
 expect_match "program -d plt" "$work/program-d" '^Disassembly of section \.plt:$'
 expect_match "program -d text" "$work/program-d" '^Disassembly of section \.text:$'
 expect_match "program -d head" "$work/program-d" "^$start <_start>:\$"
-expect_match "program -d first row" "$work/program-d" "^    $(echo "$start" | sed 's/^0*//'):	e8 {19}	\\.byte 0xe8\$"
+expect_match "program -d first row" "$work/program-d" "^    $(echo "$start" | sed 's/^0*//'):	e8 eb ff ff ff {7}	call 0x1000\$"
 
 # ---------------------------------------------------------------------------
 # More than one file, and a file that cannot be written.

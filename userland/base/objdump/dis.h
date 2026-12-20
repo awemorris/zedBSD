@@ -47,4 +47,10 @@ const struct objdump_disassembler *objdump_disassembler_for(uint16_t machine, in
  */
 extern const struct objdump_disassembler objdump_disassembler_none;
 
+/*
+ * The decoder of x86_64 code: the general integer instructions, with the
+ * AT&T spelling the zedBSD assembler reads.
+ */
+extern const struct objdump_disassembler objdump_disassembler_x86_64;
+
 #endif

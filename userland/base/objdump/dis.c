@@ -10,22 +10,26 @@
  * machine of the file.
  */
 
+#include "userland/base/common/elf_file.h"
 #include "userland/base/objdump/dis.h"
 
 /*
  * Returns the decoder of a machine.
  *
- * No machine has a decoder of its own yet, so every file gets the decoder
- * that writes each byte as data.
+ * A file of x86_64 code gets the x86_64 decoder.  Every other machine gets
+ * the decoder that writes each byte as data.
  */
 const struct objdump_disassembler *
 objdump_disassembler_for(
 	uint16_t machine,
 	int is64)
 {
-	/* The machine and the class would choose among the decoders. */
-	(void)machine;
+	/* The class does not change the instructions of x86_64 (the x32 files use the same ones). */
 	(void)is64;
+
+	/* Chooses the decoder of x86_64 code. */
+	if (machine == ELF_FILE_EM_X86_64)
+		return &objdump_disassembler_x86_64;
 
 	/* Reports the decoder that refuses every byte. */
 	return &objdump_disassembler_none;
