@@ -6,16 +6,21 @@
  */
 
 /*
- * A page's web fonts (ws074-p070): the faces the @font-face rules of its
- * style sheets name, each fetched once from its first source this pass
- * reads (WOFF, TrueType), turned into an sfnt file, and added to the
- * page's text system under its family when the page is next laid out.
+ * A page's web fonts: the faces the @font-face rules of its style sheets
+ * name.  A rule's face is only declared when its sheet arrives; it is
+ * fetched when a character in its unicode-range is first measured or drawn
+ * (the text system then marks it wanted, and the page starts the fetch once
+ * its thread has the page again).  The face is fetched from the first of its
+ * sources this pass reads (WOFF, TrueType), turned into an sfnt file and
+ * opened in the page's text system when the page is next laid out; a source
+ * that cannot be fetched or read is followed by the face's next one.
  *
  * With the embedder's loader an http or https font is fetched without
  * blocking: the page is laid out with the fonts it has until the loader's
  * callback counts the arrival in the page's fonts_generation, which lays
- * the page out again.  A font that cannot be fetched or read is
- * remembered as failed, and its family falls to the next one of the style.
+ * the page out again.  A face none of whose sources can be fetched or read
+ * is remembered as failed, and its family falls to the next one of the
+ * style.
  */
 
 #include "page/page.h"
@@ -26,26 +31,38 @@
 #include <string.h>
 
 /*
- * One web font of the page: its face's family, weights and style, the
- * location it is fetched from, its sfnt file once it arrived (until the
- * text system takes it), and where it is: fetched, arrived, added to the
- * text system, or failed.  While it is fetched it has its request and the
- * page it is for.
+ * One web font of the page (one @font-face rule's face): its family,
+ * weights, style and unicode-range, the locations of its sources this pass
+ * reads (in the rule's order) and the one being tried, its sfnt file once
+ * it arrived (until the text system takes it), its number in the text
+ * system's declared faces (-1 until it is declared), and where it is.  While
+ * a source is fetched it has its request and the page it is for.
  */
 struct page_font {
 	struct vm_string *family;
 	int weight_min;
 	int weight_max;
 	int italic;
-	char *location;
+	struct text_range *ranges;
+	size_t range_count;
+	char *sources[CSS_FONT_SOURCES];
+	int source_count;
+	int source;
+	int entry;
 	struct wb_buffer data;
 	int state;
 	struct page *page;
 	struct net_request *request;
 };
 
-/* Where a web font is. */
+/*
+ * Where a web font is: known and not needed (the text system says when it
+ * is), its next source waiting to be fetched, fetched, arrived and waiting
+ * for the next layout, open in the text system, or failed.
+ */
 enum fonts_state {
+	FONTS_DECLARED,
+	FONTS_WANTED,
 	FONTS_FETCHING,
 	FONTS_ARRIVED,
 	FONTS_ADDED,
@@ -53,9 +70,11 @@ enum fonts_state {
 };
 
 static int fonts_add_face(struct page *page, const struct css_font_face *face);
-static const struct vm_string *fonts_pick_source(const struct css_font_face *face);
+static int fonts_source_readable(const struct css_font_face *face, size_t index);
 static int fonts_url_ends(const struct vm_string *url, const char *ending);
-static struct page_font *fonts_find(const struct page *page, const struct css_font_face *face, const char *location);
+static int fonts_same(const struct page_font *left, const struct page_font *right);
+static void fonts_start(struct page_font *font);
+static void fonts_next_source(struct page_font *font);
 static void fonts_read(struct page_font *font, const unsigned char *bytes, size_t length);
 static void fonts_arrived(void *context, struct net_request *request);
 static void fonts_free(struct page_font *font);
@@ -74,8 +93,8 @@ page_fonts_init(
 }
 
 /*
- * Starts loading the faces a style sheet's @font-face rules name that the
- * page does not have yet.
+ * Declares the faces a style sheet's @font-face rules name that the page
+ * does not have yet.  Nothing is fetched until a character needs a face.
  */
 int
 page_fonts_add_sheet(
@@ -94,13 +113,16 @@ page_fonts_add_sheet(
 			return error;
 	}
 
-	/* Succeeded: the sheet's faces are loading or loaded. */
+	/* Succeeded: the sheet's faces are declared. */
 	return 0;
 }
 
 /*
- * Adds the fonts that arrived to the page's text system (its fonts must be
- * open), so that the next layout finds their families.
+ * Declares the faces the text system does not know yet, opens the fonts
+ * that arrived in the page's text system (its fonts must be open) and tells
+ * it about the ones that failed, so that the next layout finds their
+ * families.  A face that arrived and does not open goes on to its next
+ * source.
  */
 void
 page_fonts_install(
@@ -110,27 +132,81 @@ page_fonts_install(
 	size_t index;
 	int error;
 
-	/* Nothing is added before the text system is open. */
+	/* Nothing is declared before the text system is open. */
 	if (!page->text_open)
 		return;
 
-	/* Each font that arrived, added under its family (a face the text system cannot open fails). */
+	/* Each font. */
 	for (index = 0; index < page->fonts.count; index++) {
 		font = *(struct page_font **)wb_vector_at(&page->fonts, index);
-		if (font->state != FONTS_ARRIVED)
-			continue;
-		error = text_add_face(&page->text, font->family, font->weight_min, font->weight_max, font->italic, &font->data);
-		font->state = FONTS_ADDED;
-		if (error != 0)
-			font->state = FONTS_FAILED;
-		wb_buffer_release(&font->data);
+
+		/* A face the text system does not know is declared (one it cannot hold fails). */
+		if (font->entry < 0 && font->state != FONTS_FAILED) {
+			error = text_declare_face(&page->text, font->family, font->weight_min, font->weight_max, font->italic, font->ranges, font->range_count, &font->entry);
+			if (error != 0) {
+				font->entry = -1;
+				font->state = FONTS_FAILED;
+			}
+		}
+
+		/* A font that arrived is opened under its family. */
+		if (font->state == FONTS_ARRIVED) {
+			error = text_load_face(&page->text, font->entry, &font->data);
+			if (error == 0) {
+				font->state = FONTS_ADDED;
+			} else if (error == ENOSPC) {
+				font->state = FONTS_FAILED;
+			} else {
+				fonts_next_source(font);
+			}
+			wb_buffer_release(&font->data);
+		}
+
+		/* A face that failed (here or on the page's thread) is no font of its family. */
+		if (font->state == FONTS_FAILED && font->entry >= 0)
+			text_fail_face(&page->text, font->entry);
 	}
 
 	/* The layout that follows has every font that arrived. */
 	page->laid_out_fonts = page->fonts_generation;
 }
 
-/* A ready promise waits until every requested font has finished fetching. */
+/*
+ * Starts fetching the faces the text system wants (a character in their
+ * range was measured or drawn) and the next sources of the faces whose
+ * source failed.  The page's thread calls it when it has the page again.
+ */
+void
+page_fonts_fetch_wanted(
+	struct page *page)
+{
+	struct page_font *font;
+	size_t index;
+	int taken;
+
+	/* Nothing is wanted before the text system is open. */
+	if (!page->text_open)
+		return;
+
+	/* Each font. */
+	for (index = 0; index < page->fonts.count; index++) {
+		font = *(struct page_font **)wb_vector_at(&page->fonts, index);
+
+		/* A declared face the text system wants, or a face whose next source waits. */
+		taken = 0;
+		if (font->state == FONTS_DECLARED && font->entry >= 0)
+			taken = text_take_wanted(&page->text, font->entry);
+		if (!taken && font->state != FONTS_WANTED)
+			continue;
+
+		/* A source that fails here at once is followed by the next. */
+		fonts_start(font);
+		while (font->state == FONTS_WANTED)
+			fonts_start(font);
+	}
+}
+
+/* A ready promise waits until every font asked for has finished fetching and been laid out. */
 int
 page_fonts_pending(
 	const struct page *page)
@@ -140,7 +216,7 @@ page_fonts_pending(
 
 	for (index = 0; index < page->fonts.count; index++) {
 		font = *(struct page_font *const *)wb_vector_at(&page->fonts, index);
-		if (font->state == FONTS_FETCHING)
+		if (font->state == FONTS_FETCHING || font->state == FONTS_WANTED || font->state == FONTS_ARRIVED)
 			return 1;
 	}
 	return 0;
@@ -167,68 +243,88 @@ page_fonts_release(
 }
 
 /*
- * Adds one @font-face rule's face: nothing when it has no source this pass
- * reads or the page has it already; otherwise an entry fetched through the
- * loader (http, https) or read at once (other locations).
+ * Declares one @font-face rule's face: nothing when it has no source this
+ * pass reads or the page has it already; otherwise an entry that waits
+ * until a character needs it.
  */
 static int
 fonts_add_face(
 	struct page *page,
 	const struct css_font_face *face)
 {
-	const struct vm_string *source;
 	struct page_font *font;
+	struct page_font *other;
 	struct wb_buffer location;
-	struct wb_buffer bytes;
-	int remote;
+	size_t index;
+	int same;
 	int error;
 
-	/* The first source in a format this pass reads. */
-	source = fonts_pick_source(face);
-	if (source == NULL)
-		return 0;
-
-	/* Its location (resolved with the sheet's URLs already). */
-	wb_buffer_init(&location);
-	error = vm_string_to_utf8(source, &location);
-	if (error != 0) {
-		wb_buffer_release(&location);
-		return error;
-	}
-
-	/* A source that names nothing is not the document's own bytes. */
-	if (page_url_blank(wb_buffer_string(&location))) {
-		wb_buffer_release(&location);
-		return 0;
-	}
-
-	/* A face the page has already is not loaded again. */
-	font = fonts_find(page, face, wb_buffer_string(&location));
-	if (font != NULL) {
-		wb_buffer_release(&location);
-		return 0;
-	}
-
-	/* The new entry. */
+	/* The new entry, for the face's family, weights, style and unicode-range. */
 	font = calloc(1, sizeof(*font));
-	if (font == NULL) {
-		wb_buffer_release(&location);
+	if (font == NULL)
 		return ENOMEM;
-	}
-
-	/* It is fetched for the face's family, weights and style. */
 	font->family = face->family;
 	font->weight_min = face->weight_min;
 	font->weight_max = face->weight_max;
 	font->italic = face->italic;
 	font->page = page;
-	font->state = FONTS_FETCHING;
+	font->state = FONTS_DECLARED;
+	font->entry = -1;
 	wb_buffer_init(&font->data);
-	font->location = strdup(wb_buffer_string(&location));
-	wb_buffer_release(&location);
-	if (font->location == NULL) {
+
+	/* Its ranges are its own. */
+	if (face->range_count != 0) {
+		font->ranges = malloc(face->range_count * sizeof(*font->ranges));
+		if (font->ranges == NULL) {
+			fonts_free(font);
+			return ENOMEM;
+		}
+		for (index = 0; index < face->range_count; index++) {
+			font->ranges[index].first = face->ranges[index].first;
+			font->ranges[index].last = face->ranges[index].last;
+		}
+		font->range_count = face->range_count;
+	}
+
+	/* The locations of its sources this pass reads, in the rule's order (resolved with the sheet's URLs already). */
+	for (index = 0; index < face->source_count; index++) {
+		if (!fonts_source_readable(face, index))
+			continue;
+		wb_buffer_init(&location);
+		error = vm_string_to_utf8(face->sources[index], &location);
+		if (error != 0) {
+			wb_buffer_release(&location);
+			fonts_free(font);
+			return error;
+		}
+		/* A source that names nothing is not the document's own bytes. */
+		if (page_url_blank(wb_buffer_string(&location))) {
+			wb_buffer_release(&location);
+			continue;
+		}
+		font->sources[font->source_count] = strdup(wb_buffer_string(&location));
+		wb_buffer_release(&location);
+		if (font->sources[font->source_count] == NULL) {
+			fonts_free(font);
+			return ENOMEM;
+		}
+		font->source_count++;
+	}
+
+	/* A face without a source this pass reads is not kept. */
+	if (font->source_count == 0) {
 		fonts_free(font);
-		return ENOMEM;
+		return 0;
+	}
+
+	/* A face the page has already is not declared again. */
+	for (index = 0; index < page->fonts.count; index++) {
+		other = *(struct page_font **)wb_vector_at(&page->fonts, index);
+		same = fonts_same(other, font);
+		if (same) {
+			fonts_free(font);
+			return 0;
+		}
 	}
 
 	/* The entry goes into the table. */
@@ -238,68 +334,43 @@ fonts_add_face(
 		return error;
 	}
 
-	/* An http or https font with a loader is fetched without blocking. */
-	remote = net_loader_takes(font->location);
-	if (page->loader != NULL && remote) {
-		error = net_loader_client_send(page_client(page), font->location, NET_FETCH_DOCUMENT, NULL, fonts_arrived, font, &font->request);
-		if (error != 0)
-			font->state = FONTS_FAILED;
-		return 0;
-	}
-
-	/* Any other location is read now. */
-	wb_buffer_init(&bytes);
-	error = page_fetch(page_cookies(page), page->base, font->location, &bytes, NULL);
-	if (error == 0) {
-		fonts_read(font, (const unsigned char *)bytes.data, bytes.length);
-	} else {
-		font->state = FONTS_FAILED;
-	}
-
-	/* The file's bytes were turned into the font's own. */
-	wb_buffer_release(&bytes);
-
-	/* Succeeded: the face is loading or loaded. */
+	/* Succeeded: the face is declared. */
 	return 0;
 }
 
 /*
- * Picks a face's first source this pass reads: one declared WOFF or
- * TrueType (or OpenType), or one without a format whose name ends in
- * .woff, .ttf or .otf.  NULL when there is none.
+ * Tells whether one of a face's sources is one this pass reads: a declared
+ * WOFF or TrueType (or OpenType) one, or one without a format whose name
+ * ends in .woff, .ttf or .otf.
  */
-static const struct vm_string *
-fonts_pick_source(
-	const struct css_font_face *face)
+static int
+fonts_source_readable(
+	const struct css_font_face *face,
+	size_t index)
 {
 	const struct vm_string *url;
-	size_t index;
 	int ends;
 
-	/* The sources in the order the rule gives them. */
-	for (index = 0; index < face->source_count; index++) {
-		url = face->sources[index];
+	/* A declared format this pass reads. */
+	url = face->sources[index];
+	if (face->formats[index] == CSS_FONT_FORMAT_WOFF || face->formats[index] == CSS_FONT_FORMAT_TRUETYPE)
+		return 1;
+	if (face->formats[index] != CSS_FONT_FORMAT_UNKNOWN)
+		return 0;
 
-		/* A declared format this pass reads. */
-		if (face->formats[index] == CSS_FONT_FORMAT_WOFF || face->formats[index] == CSS_FONT_FORMAT_TRUETYPE)
-			return url;
-		if (face->formats[index] != CSS_FONT_FORMAT_UNKNOWN)
-			continue;
+	/* No format: the name's ending decides. */
+	ends = fonts_url_ends(url, ".woff");
+	if (ends)
+		return 1;
+	ends = fonts_url_ends(url, ".ttf");
+	if (ends)
+		return 1;
+	ends = fonts_url_ends(url, ".otf");
+	if (ends)
+		return 1;
 
-		/* No format: the name's ending decides. */
-		ends = fonts_url_ends(url, ".woff");
-		if (ends)
-			return url;
-		ends = fonts_url_ends(url, ".ttf");
-		if (ends)
-			return url;
-		ends = fonts_url_ends(url, ".otf");
-		if (ends)
-			return url;
-	}
-
-	/* No source this pass reads. */
-	return NULL;
+	/* A source this pass does not read. */
+	return 0;
 }
 
 /* Tells whether a URL ends in an ASCII ending, ignoring ASCII case (a query or fragment after it is not looked at). */
@@ -332,36 +403,98 @@ fonts_url_ends(
 	return 1;
 }
 
-/* Finds a font of the table by its face's family, weights, style and location. */
-static struct page_font *
-fonts_find(
-	const struct page *page,
-	const struct css_font_face *face,
-	const char *location)
+/* Tells whether two fonts are the same face: the family, weights, style, unicode-range and first source are the same. */
+static int
+fonts_same(
+	const struct page_font *left,
+	const struct page_font *right)
 {
-	struct page_font *font;
 	size_t index;
 	int differs;
 
-	/* Each entry of the table. */
-	for (index = 0; index < page->fonts.count; index++) {
-		font = *(struct page_font **)wb_vector_at(&page->fonts, index);
-		if (font->family != face->family || font->italic != face->italic)
-			continue;
-		if (font->weight_min != face->weight_min || font->weight_max != face->weight_max)
-			continue;
-
-		/* The same face: the location decides. */
-		differs = strcmp(font->location, location);
-		if (differs == 0)
-			return font;
+	if (left->family != right->family || left->italic != right->italic)
+		return 0;
+	if (left->weight_min != right->weight_min || left->weight_max != right->weight_max)
+		return 0;
+	if (left->range_count != right->range_count)
+		return 0;
+	for (index = 0; index < left->range_count; index++) {
+		if (left->ranges[index].first != right->ranges[index].first)
+			return 0;
+		if (left->ranges[index].last != right->ranges[index].last)
+			return 0;
 	}
 
-	/* The face is not in the table. */
-	return NULL;
+	/* The same face: the first source decides. */
+	differs = strcmp(left->sources[0], right->sources[0]);
+	if (differs != 0)
+		return 0;
+	return 1;
 }
 
-/* Turns a font's bytes into its sfnt file, which the next layout adds; a file this pass does not read fails. */
+/*
+ * Starts fetching a font's current source: an http or https one with a
+ * loader without blocking (the callback follows), any other now.  A source
+ * that cannot be fetched or read here goes on to the next (the font is then
+ * wanted again, or failed).  A fetch finished now makes the page lay itself
+ * out again.
+ */
+static void
+fonts_start(
+	struct page_font *font)
+{
+	struct page *page;
+	struct wb_buffer bytes;
+	const char *location;
+	int remote;
+	int error;
+
+	/* The source being tried. */
+	page = font->page;
+	font->state = FONTS_FETCHING;
+	location = font->sources[font->source];
+
+	/* An http or https font with a loader is fetched without blocking. */
+	remote = net_loader_takes(location);
+	if (page->loader != NULL && remote) {
+		error = net_loader_client_send(page_client(page), location, NET_FETCH_DOCUMENT, NULL, fonts_arrived, font, &font->request);
+		if (error != 0) {
+			fonts_next_source(font);
+			page->fonts_generation++;
+		}
+		return;
+	}
+
+	/* Any other location is read now. */
+	wb_buffer_init(&bytes);
+	error = page_fetch(page_cookies(page), page->base, location, &bytes, NULL);
+	if (error == 0) {
+		fonts_read(font, (const unsigned char *)bytes.data, bytes.length);
+	} else {
+		fonts_next_source(font);
+	}
+
+	/* The file's bytes were turned into the font's own. */
+	wb_buffer_release(&bytes);
+
+	/* The page was laid out before this font was read: it is laid out again. */
+	page->fonts_generation++;
+}
+
+/* Goes on to a font's next source, which waits to be fetched; with none left the font failed. */
+static void
+fonts_next_source(
+	struct page_font *font)
+{
+	font->source++;
+	if (font->source < font->source_count) {
+		font->state = FONTS_WANTED;
+	} else {
+		font->state = FONTS_FAILED;
+	}
+}
+
+/* Turns a font's bytes into its sfnt file, which the next layout opens; a file this pass does not read goes on to the next source. */
 static void
 fonts_read(
 	struct page_font *font,
@@ -374,7 +507,7 @@ fonts_read(
 	error = text_font_file(bytes, length, &font->data);
 	if (error != 0) {
 		wb_buffer_release(&font->data);
-		font->state = FONTS_FAILED;
+		fonts_next_source(font);
 		return;
 	}
 
@@ -384,8 +517,8 @@ fonts_read(
 
 /*
  * The loader's callback for a font: its body read when it came (a failure,
- * or a status other than 2xx, marks the font failed), and the page told to
- * lay itself out again.
+ * or a status other than 2xx, goes on to the next source), and the page
+ * told to lay itself out again (which starts the next source's fetch).
  */
 static void
 fonts_arrived(
@@ -408,21 +541,25 @@ fonts_arrived(
 	if (error == 0) {
 		fonts_read(font, (const unsigned char *)response->body.data, response->body.length);
 	} else {
-		font->state = FONTS_FAILED;
+		fonts_next_source(font);
 	}
 
 	/* The page is laid out again with it. */
 	font->page->fonts_generation++;
 }
 
-/* Frees one entry: its fetch, bytes and location. */
+/* Frees one entry: its fetch, bytes, ranges and locations. */
 static void
 fonts_free(
 	struct page_font *font)
 {
+	int index;
+
 	/* The fetch under way is cancelled (its callback is not called). */
 	net_request_cancel(font->request);
 	wb_buffer_release(&font->data);
-	free(font->location);
+	for (index = 0; index < font->source_count; index++)
+		free(font->sources[index]);
+	free(font->ranges);
 	free(font);
 }

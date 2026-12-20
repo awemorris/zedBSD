@@ -911,6 +911,10 @@ int css_parse_declarations(struct vm_heap *heap, struct wb_arena *arena, const u
 void css_sheet_release(struct css_sheet *sheet);
 int css_ident_equal(const struct css_token *token, const char *ascii);
 
+/* The unicode-range descriptor of @font-face (urange.c). */
+int css_urange_parse(const uint16_t *units, size_t length, uint32_t *first, uint32_t *last);
+size_t css_urange_normalize(struct css_unicode_range *ranges, size_t count);
+
 /* Anchor positioning's values (anchor.c). */
 int css_anchor_mentioned(const struct css_token *tokens, size_t count);
 int css_anchor_parse(struct css_parse *parse, const struct css_token *tokens, size_t count, int sizes, const struct css_anchor_expr **expr);
