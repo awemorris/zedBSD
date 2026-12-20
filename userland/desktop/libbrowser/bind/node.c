@@ -39,6 +39,7 @@ static int node_insert_before(struct vm_realm *realm, vm_value this_value, const
 static int node_remove_child(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int node_replace_child(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int node_has_child_nodes(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int node_normalize(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int node_contains(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int node_compare_position(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int node_before(const struct dom_node *first, const struct dom_node *second);
@@ -82,6 +83,7 @@ static const struct bind_operation node_operations[] = {
 	{ "compareDocumentPosition", 1, node_compare_position },
 	{ "cloneNode", 0, node_clone },
 	{ "getRootNode", 0, bind_get_root_node },
+	{ "normalize", 0, node_normalize },
 	{ NULL, 0, NULL }
 };
 
@@ -1615,6 +1617,99 @@ node_replace_child(
 
 	/* Succeeded: the replaced child is reported. */
 	*result = js_argument(args, count, 1);
+	return 0;
+}
+
+/*
+ * Merges adjacent Text descendants and drops empty ones (normalize).
+ *
+ * No script runs while the tree changes: observers are delivered later and there are no
+ * mutation events.  A Text has no children, so the walk needs no care for the nodes it
+ * removes, and template contents and shadow trees are outside the first_child links.
+ */
+static int
+node_normalize(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *root;
+	struct dom_node *node;
+	struct dom_node *sibling;
+	struct dom_node *next;
+	struct dom_character_data *text;
+	struct dom_character_data *other;
+	struct bind_window *window;
+	struct vm_cell *root_cell;
+	size_t length;
+	size_t added;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The node, which must belong to this realm's collector. */
+	*result = VM_VALUE_UNDEFINED;
+	status = bind_this_node(realm, this_value, &root);
+	if (status != 0)
+		return status;
+	if (root->document->heap != realm->heap)
+		return EINVAL;
+	window = bind_window_of(realm);
+
+	/* A detached tree stays alive while the records allocate. */
+	root_cell = &root->cell;
+	status = vm_heap_add_root(realm->heap, &root_cell);
+	if (status != 0)
+		return status;
+
+	/* Every exclusive Text in tree order is merged with the Text that follows it. */
+	status = 0;
+	node = bind_following(root, root);
+	while (node != NULL && status == 0) {
+		/* Other kinds of node, CDATA sections included, stay as they are. */
+		if (node->type != DOM_TEXT) {
+			node = bind_following(node, root);
+			continue;
+		}
+
+		/* An empty Text is removed. */
+		text = (struct dom_character_data *)node;
+		if (text->data.length == 0) {
+			next = bind_following(node, root);
+			status = bind_remove_node(window, node);
+			node = next;
+			continue;
+		}
+
+		/* The following Text siblings are appended one at a time and removed. */
+		length = text->data.length;
+		while (node->next != NULL && node->next->type == DOM_TEXT) {
+			sibling = node->next;
+			other = (struct dom_character_data *)sibling;
+			added = other->data.length;
+			if (added != 0) {
+				status = bind_character_data_replace(node, length, 0, other->data.data, added);
+				if (status != 0)
+					break;
+			}
+			dom_merge_notify(node->document, node, sibling, length);
+			status = bind_remove_node(window, sibling);
+			if (status != 0)
+				break;
+			length += added;
+		}
+		if (status != 0)
+			break;
+		node = bind_following(node, root);
+	}
+	vm_heap_remove_root(realm->heap, &root_cell);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the subtree has no empty Text and no adjacent Text. */
 	return 0;
 }
 

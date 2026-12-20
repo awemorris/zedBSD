@@ -671,6 +671,8 @@ void dom_insertion_notify(struct dom_document *document, struct dom_node *node);
 void dom_data_notify(struct dom_document *document, struct dom_node *node, size_t offset, size_t removed, size_t added);
 void dom_removal_set_split(struct dom_removal_subscription *subscription, void (*split)(void *context, struct dom_node *node, struct dom_node *created, uint32_t offset));
 void dom_split_notify(struct dom_document *document, struct dom_node *node, struct dom_node *created, uint32_t offset);
+void dom_removal_set_merge(struct dom_removal_subscription *subscription, void (*merge)(void *context, struct dom_node *node, struct dom_node *merged, size_t offset));
+void dom_merge_notify(struct dom_document *document, struct dom_node *node, struct dom_node *merged, size_t offset);
 void dom_removal_release(struct dom_document *document);
 
 /* The lookups the tree's shape allows to remember (lookup.c). */

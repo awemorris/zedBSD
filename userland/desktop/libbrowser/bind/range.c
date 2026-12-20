@@ -88,6 +88,8 @@ static void range_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static int range_commit(struct range_state *state, struct range_point start, struct range_point end);
 static void range_text_split(void *context, struct dom_node *node, struct dom_node *created, uint32_t offset);
 static void range_repair_split(struct range_point *point, struct dom_node *node, struct dom_node *created, struct dom_node *parent, uint32_t offset, uint32_t index);
+static void range_text_merge(void *context, struct dom_node *node, struct dom_node *merged, size_t offset);
+static void range_repair_merge(struct range_point *point, struct dom_node *node, struct dom_node *merged, struct dom_node *parent, size_t offset, uint32_t index);
 static int range_insert(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int range_insert_native(struct vm_realm *realm, struct range_state *state, struct dom_node *node, struct vm_cell **roots);
 static void range_removed(void *context, struct dom_node *node);
@@ -2781,6 +2783,7 @@ range_commit(
 		/* Optional pure repairs follow this same token during checked adoption and finalization. */
 		dom_removal_set_updates(subscription, range_inserted, range_data_changed);
 		dom_removal_set_split(subscription, range_text_split);
+		dom_removal_set_merge(subscription, range_text_merge);
 	}
 
 	/* No script, collector or DOM notification can run between preparation and this native commit. */
@@ -2886,6 +2889,69 @@ range_repair_split(
 		point->offset++;
 
 	/* Succeeded: unrelated, earlier and equal Text boundaries retain their original tuples. */
+	return;
+}
+
+/* Transfers boundaries of an absorbed following Text and of its parent position to the surviving Text. */
+static void
+range_text_merge(
+	void *context,
+	struct dom_node *node,
+	struct dom_node *merged,
+	size_t offset)
+{
+	struct range_state *state;
+	struct dom_node *parent;
+	size_t index;
+
+	/* The absorbed Text is still attached, and its position identifies the equal parent boundary. */
+	parent = merged->parent;
+	if (parent == NULL)
+		return;
+	index = range_index(merged);
+	if (index > UINT32_MAX)
+		return;
+
+	/* Both native points obey the same merge transfer independently. */
+	state = context;
+	range_repair_merge(&state->start, node, merged, parent, offset, (uint32_t)index);
+	range_repair_merge(&state->end, node, merged, parent, offset, (uint32_t)index);
+	dom_removal_rebind_root(state->subscription, state->start.node);
+
+	/* Succeeded: later detached adoption follows the actual post-merge start container. */
+	return;
+}
+
+/* Moves absorbed Text offsets and the equal parent boundary into the surviving Text. */
+static void
+range_repair_merge(
+	struct range_point *point,
+	struct dom_node *node,
+	struct dom_node *merged,
+	struct dom_node *parent,
+	size_t offset,
+	uint32_t index)
+{
+	/* Offsets beyond the representable range cannot be shifted. */
+	if (offset > UINT32_MAX)
+		return;
+
+	/* Units of the absorbed Text follow the surviving Text's former characters. */
+	if (point->node == merged) {
+		if (point->offset > UINT32_MAX - (uint32_t)offset)
+			return;
+		point->node = node;
+		point->offset += (uint32_t)offset;
+		return;
+	}
+
+	/* The parent boundary at the absorbed Text lands at the join; later boundaries follow the removal. */
+	if (point->node == parent && point->offset == index) {
+		point->node = node;
+		point->offset = (uint32_t)offset;
+	}
+
+	/* Succeeded: unrelated boundaries retain their original tuples. */
 	return;
 }
 
