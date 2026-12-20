@@ -427,7 +427,8 @@ struct pp_state {
 	int keep_pragmas;		/* pp_write_text is reading: #pragma lines are returned as PP_TOKEN_PRAGMA tokens */
 	int collecting_arguments;	/* a function-like macro's arguments are being read: a directive line there is an error */
 	int ended;			/* END was returned */
-	int forced_done;		/* the -include files were pushed (done by the first pp_next) */
+	int forced_done;		/* the first pp_next opened the first -include file */
+	size_t forced_next;		/* index of the next -include file to open */
 	const char *name_defined;	/* interned "defined" */
 	const char *name_pragma_once;	/* interned "once" */
 	const char *name_va_args;	/* interned "__VA_ARGS__" (C99 6.10.3): allowed only in the replacement list of a variadic macro */

@@ -535,6 +535,8 @@ tree_setup(void)
 	tree_write("after/z.h", "ZAFTER\n");
 	tree_write("force1.h", "#define X 3\nF1\n");
 	tree_write("force2.h", "F2 X\n");
+	tree_write("forcea.h", "#include \"forceb.h\"\n");
+	tree_write("forceb.h", "#pragma once\nstruct s { int x; };\n");
 
 	/* The files that read once. */
 	tree_write("once.h", "#pragma once\nONCE\n");
@@ -808,6 +810,8 @@ test_include_extra_options(void)
 	char main_work[PATH_MAX_TEST];
 	char force1[PATH_MAX_TEST];
 	char force2[PATH_MAX_TEST];
+	char forcea[PATH_MAX_TEST];
+	char forceb[PATH_MAX_TEST];
 	const char *quote_dirs[1];
 	const char *after_dirs[1];
 	const char *include_dirs[1];
@@ -820,6 +824,8 @@ test_include_extra_options(void)
 	tree_path(main_work, sizeof(main_work), "work/main.c");
 	tree_path(force1, sizeof(force1), "force1.h");
 	tree_path(force2, sizeof(force2), "force2.h");
+	tree_path(forcea, sizeof(forcea), "forcea.h");
+	tree_path(forceb, sizeof(forceb), "forceb.h");
 	quote_dirs[0] = quote;
 	after_dirs[0] = after;
 	include_dirs[0] = inc1;
@@ -898,6 +904,37 @@ test_include_extra_options(void)
 	run_text(&config, &result);
 	expect_text(&result, "ok", 1, 0);
 	CHECK(strstr(result.messages, "-include: cannot find 'no-such-forced.h'") != NULL);
+
+	/* Each -include file is read on its own, not inside the next one: a file that the first one includes and that has #pragma once is not read a second time. */
+	forced[0] = forcea;
+	forced[1] = forceb;
+	run_config_init(&config, "ok\n");
+	config.name = main_work;
+	config.forced_includes = forced;
+	config.forced_count = 2;
+	run_text(&config, &result);
+	expect_text(&result, "struct s { int x ; } ; ok", 0, 0);
+
+	/* Files that cannot be found are reported in the order of the command line. */
+	forced[0] = "nx1-forced.h";
+	forced[1] = "nx2-forced.h";
+	run_config_init(&config, "ok\n");
+	config.name = main_work;
+	config.forced_includes = forced;
+	config.forced_count = 2;
+	run_text(&config, &result);
+	expect_text(&result, "ok", 2, 0);
+	{
+		const char *first;
+		const char *second;
+
+		first = strstr(result.messages, "nx1-forced.h");
+		second = strstr(result.messages, "nx2-forced.h");
+		CHECK(first != NULL);
+		CHECK(second != NULL);
+		if (first != NULL && second != NULL)
+			CHECK(first < second);
+	}
 }
 
 /* Checks include search. */

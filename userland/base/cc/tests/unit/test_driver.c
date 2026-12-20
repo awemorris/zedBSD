@@ -2915,6 +2915,9 @@ test_extra_options_end_to_end(void)
 	write_file_in_run("extra/a.c", "int a = 1;\n");
 	write_file_in_run("extra/h.h", "#define X 3\n");
 	write_file_in_run("extra/b.c", "int y = X;\n");
+	write_file_in_run("extra/o.h", "int from_o;\n");
+	write_file_in_run("extra/t.h", "int from_t;\n");
+	write_file_in_run("extra/m.c", "int from_m;\n");
 
 	/* -pthread, -pipe and -ggdb make the same object as the command without them. */
 	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -c a.c -o plain.o > out.txt 2> err.txt", path, host_bin);
@@ -2941,6 +2944,80 @@ test_extra_options_end_to_end(void)
 	snprintf(command, sizeof(command), "%s/out.txt", path);
 	read_text(command, &plain);
 	CHECK(strstr((const char *)plain.data, "int y = 3;") != NULL);
+	zc_buf_free(&plain);
+
+	/* Two -include files are both entered from the main file and left back to it, one after the other: the line markers never nest them. */
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -E -include o.h -include t.h m.c > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/out.txt", path);
+	read_text(command, &plain);
+	{
+		const char *text;
+		const char *enter_o;
+		const char *enter_t;
+		const char *back;
+
+		text = (const char *)plain.data;
+		enter_o = strstr(text, "# 1 \"o.h\" 1");
+		enter_t = strstr(text, "# 1 \"t.h\" 1");
+		CHECK(enter_o != NULL);
+		CHECK(enter_t != NULL);
+		CHECK(strstr(text, "# 1 \"o.h\" 2") == NULL);
+		CHECK(strstr(text, "# 1 \"t.h\" 2") == NULL);
+		if (enter_o != NULL && enter_t != NULL) {
+			CHECK(enter_o < enter_t);
+			/* The main file is returned to (flag 2) before t.h is entered, and again after it. */
+			back = strstr(enter_o, "m.c\" 2");
+			CHECK(back != NULL);
+			if (back != NULL)
+				CHECK(back < enter_t);
+			CHECK(strstr(enter_t, "m.c\" 2") != NULL);
+		}
+	}
+	zc_buf_free(&plain);
+
+	/* A file that includes a #pragma once header, then that header as the next -include, is no error. */
+	write_file_in_run("extra/fa.h", "#include \"fb.h\"\n");
+	write_file_in_run("extra/fb.h", "#pragma once\nstruct s { int x; };\n");
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -c -include fa.h -include fb.h m.c -o fa.o > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+
+	/* The dependency list follows the order of the command line, and so do the errors for files that are missing. */
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -c -MD -MF order.d -include o.h -include t.h m.c -o order.o > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/order.d", path);
+	read_text(command, &plain);
+	{
+		const char *first;
+		const char *second;
+
+		first = strstr((const char *)plain.data, "o.h");
+		second = strstr((const char *)plain.data, "t.h");
+		CHECK(first != NULL);
+		CHECK(second != NULL);
+		if (first != NULL && second != NULL)
+			CHECK(first < second);
+	}
+	zc_buf_free(&plain);
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -E -include nx1.h -include nx2.h m.c > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK(status != 0);
+	snprintf(command, sizeof(command), "%s/err.txt", path);
+	read_text(command, &plain);
+	{
+		const char *first;
+		const char *second;
+
+		first = strstr((const char *)plain.data, "nx1.h");
+		second = strstr((const char *)plain.data, "nx2.h");
+		CHECK(first != NULL);
+		CHECK(second != NULL);
+		if (first != NULL && second != NULL)
+			CHECK(first < second);
+	}
 	zc_buf_free(&plain);
 
 	/* -Wp,-MD,dep.d writes dep.d. */

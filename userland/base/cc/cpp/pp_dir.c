@@ -549,7 +549,7 @@ static int collect_line(struct pp_state *pp, struct zc_vec *tokens);
 static int skipping(const struct pp_state *pp);
 static int open_include(struct pp_state *pp, const char *name, int angled, const struct zc_loc *loc);
 static char *search_include(struct pp_state *pp, const char *name, int angled, int *system);
-static void open_forced_includes(struct pp_state *pp);
+static void open_next_forced(struct pp_state *pp);
 static void set_date_time(struct pp_state *pp);
 static void pop_source(struct pp_state *pp);
 static void install_standard_predefines(struct pp_state *pp);
@@ -829,8 +829,7 @@ pp_next(
 	/* The -include files are read before the first token of the main file. */
 	if (pp->forced_done == 0) {
 		pp->forced_done = 1;
-		if (pp->options->preprocessed == 0)
-			open_forced_includes(pp);
+		open_next_forced(pp);
 		if (pp->stopped)
 			return -1;
 	}
@@ -1079,6 +1078,12 @@ pp_read_raw(
 		if (at_end) {
 			if (source->parent != NULL) {
 				pop_source(pp);
+
+				/* Back in the main file: the next -include file is read before its text. */
+				if (pp->source->parent == NULL)
+					open_next_forced(pp);
+				if (pp->stopped)
+					break;
 			} else {
 				/* The main file ends the translation unit; its open groups are checked once. */
 				if (pp->ended == 0)
@@ -2174,22 +2179,33 @@ skipping(
 }
 
 /*
- * Pushes the -include files over the main file, the first one innermost so that it is read first.
+ * Pushes the next -include file over the main file.
  *
- * A file that cannot be found is an error; the others are still read.
+ * The files are read one at a time, each as if included from the main file's
+ * first line.  A file that cannot be found is an error and the next one is
+ * tried; a file already read under #pragma once or an include guard gives
+ * nothing, so the following one is tried too.  Stops after the first file that
+ * is pushed.
  */
 static void
-open_forced_includes(
+open_next_forced(
 	struct pp_state *pp)
 {
 	const char *const *slot;
-	size_t index;
+	const struct pp_source *top;
 
-	/* The last file goes down first: each later push lies over it. */
-	for (index = pp->options->forced_includes.count; index > 0; index--) {
-		slot = zc_vec_at(&pp->options->forced_includes, index - 1);
+	/* Preprocessed input has already had its -include files read. */
+	if (pp->options->preprocessed != 0)
+		return;
+
+	top = pp->source;
+	while (pp->forced_next < pp->options->forced_includes.count) {
+		slot = zc_vec_at(&pp->options->forced_includes, pp->forced_next);
+		pp->forced_next++;
 		open_include(pp, *slot, PP_SEARCH_FORCED, NULL);
 		if (pp->stopped)
+			return;
+		if (pp->source != top)
 			return;
 	}
 }
