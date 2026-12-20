@@ -11,6 +11,7 @@
 #include "bind/internal.h"
 #include "net/net.h"
 #include "base/os-error.h"
+#include "base/os-file.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -52,6 +53,8 @@ static int module_graph_ensure(struct page_modules *m);
 static int module_run_root(struct page_modules *m, const char *url, struct dom_element *element);
 static int module_fetch_response(struct page_modules *m, const char *url, struct net_response *response);
 static int module_fetch_blob(struct page_modules *m, const char *url, struct net_response *response);
+static int module_response_at(const char *url, const struct net_response *response, int *same);
+static struct vm_string *module_url_string(struct vm_heap *heap, const char *url);
 static int module_specifier_relative(const char *specifier);
 static int module_ascii_equal(const char *text, const char *lower);
 static int module_javascript_mime(const struct wb_buffer *type);
@@ -548,7 +551,7 @@ module_source(
 	}
 
 	/* Any other module was fetched from its URL (an absolute one); its errors are not muted, as modules are read with CORS. */
-	text = vm_string_from_utf8(realm->heap, url, strlen(url));
+	text = module_url_string(realm->heap, url);
 	if (text == NULL)
 		return ENOMEM;
 	made = vm_script_source_create(realm->heap, text, text, 0);
@@ -575,7 +578,6 @@ module_meta(
 	struct page_inline_module *entry;
 	struct vm_function *resolve;
 	struct vm_string *text;
-	struct wb_buffer from_path;
 	struct page_modules *m;
 	struct vm_realm *realm;
 	const char *base;
@@ -595,18 +597,7 @@ module_meta(
 	}
 
 	/* A local file is named by its path: its URL is a file: one. */
-	if (base[0] == '/') {
-		wb_buffer_init(&from_path);
-		status = net_url_from_file_path(base, &from_path);
-		if (status != 0) {
-			wb_buffer_release(&from_path);
-			return status;
-		}
-		text = vm_string_from_utf8(realm->heap, wb_buffer_string(&from_path), from_path.length);
-		wb_buffer_release(&from_path);
-	} else {
-		text = vm_string_from_utf8(realm->heap, base, strlen(base));
-	}
+	text = module_url_string(realm->heap, base);
 	if (text == NULL)
 		return ENOMEM;
 	status = js_builtin_value(realm, meta, "url", vm_value_cell(text), VM_PROPERTY_DEFAULT);
@@ -748,6 +739,7 @@ page_import_module(
 {
 	struct js_syntax_error syntax;
 	struct page_modules *m;
+	struct wb_buffer key;
 	struct page *page;
 	int status;
 
@@ -765,9 +757,18 @@ page_import_module(
 	status = module_graph_ensure(m);
 	if (status != 0)
 		return status;
+
+	/* The graph names a local file as a static import does: by its path. */
+	wb_buffer_init(&key);
+	status = page_resolve_location(url, url, &key);
+	if (status == ENOMEM) {
+		wb_buffer_release(&key);
+		return status;
+	}
 	m->busy++;
-	status = js_module_graph_import(m->graph, url, json, &syntax, namespace_object);
+	status = js_module_graph_import(m->graph, status == 0 ? wb_buffer_string(&key) : url, json, &syntax, namespace_object);
 	m->busy--;
+	wb_buffer_release(&key);
 	if (status == 0 || status == VM_THROWN || status == ENOMEM)
 		return status;
 	if (status == EINVAL && syntax.message[0] != '\0')
@@ -830,6 +831,7 @@ module_fetch(
 	size_t length;
 	size_t index;
 	int status;
+	int same;
 
 	m = context;
 	for (index = 0; index < m->scripts.count; index++) {
@@ -841,8 +843,12 @@ module_fetch(
 	status = module_fetch_response(m, url, &response);
 	if (status != 0)
 		return status;
-	if (response.status < 200 || response.status > 299 ||
-	    strcmp(wb_buffer_string(&response.url), url) != 0 ||
+	status = module_response_at(url, &response, &same);
+	if (status != 0) {
+		net_response_release(&response);
+		return status;
+	}
+	if (response.status < 200 || response.status > 299 || !same ||
 	    !module_javascript_mime(&response.content_type)) {
 		net_response_release(&response);
 		return EINVAL;
@@ -864,6 +870,52 @@ module_fetch(
 	status = wb_utf8_to_units(bytes, length, source);
 	net_response_release(&response);
 	return status;
+}
+
+/*
+ * Tells whether a response is of the URL it was asked for (it was not
+ * redirected): its URL, written as a module's URL is (a local file's path),
+ * is the same.
+ */
+static int
+module_response_at(
+	const char *url,
+	const struct net_response *response,
+	int *same)
+{
+	struct wb_buffer final;
+	int status;
+
+	*same = strcmp(wb_buffer_string(&response->url), url) == 0;
+	if (*same || response->url.length == 0)
+		return 0;
+	wb_buffer_init(&final);
+	status = page_resolve_location(wb_buffer_string(&response->url), wb_buffer_string(&response->url), &final);
+	if (status == 0)
+		*same = strcmp(wb_buffer_string(&final), url) == 0;
+	else if (status != ENOMEM)
+		status = 0;
+	wb_buffer_release(&final);
+	return status;
+}
+
+/* Makes a module's URL a string: a local file's path is written as its file: URL. */
+static struct vm_string *
+module_url_string(
+	struct vm_heap *heap,
+	const char *url)
+{
+	struct vm_string *text;
+	struct wb_buffer from_path;
+
+	if (!wb_os_path_is_absolute(url))
+		return vm_string_from_utf8(heap, url, strlen(url));
+	wb_buffer_init(&from_path);
+	text = NULL;
+	if (net_url_from_file_path(url, &from_path) == 0)
+		text = vm_string_from_utf8(heap, wb_buffer_string(&from_path), from_path.length);
+	wb_buffer_release(&from_path);
+	return text;
 }
 
 /* Fetches the text of a JSON module: a same-origin response with a JSON type. */

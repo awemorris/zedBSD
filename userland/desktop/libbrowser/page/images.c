@@ -22,6 +22,7 @@
 
 #include "page/page.h"
 #include "net/net.h"
+#include "base/os-file.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -1168,6 +1169,10 @@ images_origin_text(
 
 	/* The URL, parsed. */
 	*web = 0;
+
+	/* A local file's path (how a local page and its files are named) is of the file: scheme. */
+	if (wb_os_path_is_absolute(url))
+		return wb_buffer_append_string(origin, "file");
 	memset(&parsed, 0, sizeof(parsed));
 	error = net_url_parse(url, strlen(url), NULL, &parsed);
 	if (error != 0)

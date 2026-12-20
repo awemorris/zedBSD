@@ -705,6 +705,17 @@ link_file_mime(
 	if (same == 0)
 		return "image/svg+xml";
 
+	/* Script and JSON paths declare the types a module's load requires. */
+	same = strcmp(lower, "js");
+	if (same == 0)
+		return "text/javascript";
+	same = strcmp(lower, "mjs");
+	if (same == 0)
+		return "text/javascript";
+	same = strcmp(lower, "json");
+	if (same == 0)
+		return "application/json";
+
 	/* Generic XML paths declare ordinary XML document processing. */
 	same = strcmp(lower, "xml");
 	if (same == 0)
