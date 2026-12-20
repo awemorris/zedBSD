@@ -71,6 +71,8 @@ static int prelude_text_rects(struct vm_realm *realm, vm_value this_value, const
 static int prelude_set_popover(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_frame_proxy_maker(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_global(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_attribute_navigator(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_frame_attribute_navigate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_window_post(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_window_closed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_window_relative(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1130,6 +1132,70 @@ prelude_frame_global(
 	UNUSED_PARAMETER(this_value);
 	child = prelude_frame_window(realm, args, count);
 	*result = child != NULL && !child->detached ? vm_value_cell(child->realm->global) : VM_VALUE_NULL;
+	return 0;
+}
+
+/* setAttributeNavigator(function): the function that fires this window's navigate event before its frame's element loads another source. */
+static int
+prelude_set_attribute_navigator(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value navigator;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	navigator = js_argument(args, count, 0);
+	if (!vm_value_is_callable(navigator))
+		return vm_throw_type_error(realm, "setAttributeNavigator: parameter 1 is not a function.");
+	window = bind_window_of(realm);
+	window->attribute_navigator = vm_value_as_cell(navigator);
+	return 0;
+}
+
+/*
+ * frameAttributeNavigate(element, url): fires the navigate event of the document an <iframe> element of this window's
+ * document shows, before the element loads url from its src or srcdoc attribute; false says a listener cancelled it.
+ * Only a document this window reaches has the event, and the function called is the one its prelude set (no script of
+ * the document can replace it).
+ */
+static int
+prelude_frame_attribute_navigate(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *child;
+	vm_value url;
+	vm_value returned;
+	int status;
+
+	/* A frame of another origin, or one without the function, navigates unseen. */
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_TRUE;
+	child = prelude_frame_window(realm, args, count);
+	url = js_argument(args, count, 1);
+	if (child == NULL || child->detached || child->attribute_navigator == NULL || !vm_value_is_string(url) ||
+	    !bind_window_reachable(bind_window_of(realm), child))
+		return 0;
+
+	/* The frame's function fires the event; an exception it throws lets the navigation go on. */
+	status = vm_call(realm, vm_value_cell(child->attribute_navigator), VM_VALUE_UNDEFINED, &url, 1, &returned);
+	if (status == VM_THROWN) {
+		realm->exception = VM_VALUE_UNDEFINED;
+		return 0;
+	}
+	if (status != 0)
+		return status;
+
+	/* Succeeded: false when a listener cancelled the navigation. */
+	*result = vm_value_boolean(vm_to_boolean(returned));
 	return 0;
 }
 
@@ -3566,6 +3632,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "frameGlobal", 1, prelude_frame_global, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "frameGlobal", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setAttributeNavigator", 1, prelude_set_attribute_navigator, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "setAttributeNavigator", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "frameAttributeNavigate", 2, prelude_frame_attribute_navigate, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "frameAttributeNavigate", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "windowPost", 4, prelude_window_post, NULL, &function);
 	if (status == 0)

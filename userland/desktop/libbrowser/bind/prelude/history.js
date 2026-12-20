@@ -1443,7 +1443,7 @@
       entries.push(makeEntry(null, null, null, null));
       activation = initialBlank() ? null : new NavigationActivation(KEY, null, nhe(entries[0]), 'push');
     }
-    hidden(navigation, '_attr', attributeNavigate);
+    native.setAttributeNavigator(attributeNavigate);
     def(g, 'navigation', navigation);
     def(g, 'history', new History(KEY));
     [['Navigation', Navigation], ['NavigationHistoryEntry', NavigationHistoryEntry], ['NavigationDestination', NavigationDestination],
