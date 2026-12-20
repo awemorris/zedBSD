@@ -67,6 +67,8 @@ struct page_sheet {
 	int deferred;
 	/* The page's own document uses it (or a sheet it uses imports it); the others are only its frames'. */
 	int top;
+	/* A frame's document uses it (or a sheet it uses imports it): its arrival makes the frames' cascades again. */
+	int frame;
 	/* A text entry (no location) made for the page's own link's sheet the CSSOM edited: the location its URLs and imports resolve against. */
 	char *base;
 	/* An external sheet's text as it came (UTF-8, no byte order mark), for the CSSOM. */
@@ -798,6 +800,8 @@ sheets_add_loaded(
 	entry->used = page->styling;
 	if (engine == page->css)
 		entry->top = 1;
+	else
+		entry->frame = 1;
 	if (entry->sheet == NULL)
 		return 0;
 
@@ -1084,8 +1088,9 @@ sheets_arrived(
 	if (error == 0)
 		sheets_fetch_imports(entry->page, entry);
 
-	/* The page is styled and laid out again with it; a sheet only a frame uses lays out the frames again. */
-	entry->page->frame_sheets_generation++;
+	/* The page is styled and laid out again with it; a sheet a frame uses lays out the frames again. */
+	if (entry->frame)
+		entry->page->frame_sheets_generation++;
 	if (entry->top)
 		entry->page->sheets_generation++;
 }
@@ -1194,6 +1199,8 @@ sheets_fetch_imports(
 			imported->blocking = 1;
 		if (entry->top)
 			imported->top = 1;
+		if (entry->frame)
+			imported->frame = 1;
 	}
 }
 
@@ -1390,7 +1397,8 @@ page_sheets_fetch_deferred(
 		error = net_loader_client_send(entry->client, entry->location, NET_FETCH_STYLE, NULL, sheets_arrived, entry, &entry->request);
 		if (error != 0) {
 			entry->failed = 1;
-			page->frame_sheets_generation++;
+			if (entry->frame)
+				page->frame_sheets_generation++;
 			if (entry->top)
 				page->sheets_generation++;
 		}
@@ -1433,6 +1441,8 @@ sheets_start_imports(
 		wb_buffer_release(&location);
 		if (error == ENOMEM)
 			return error;
+		if (error == 0 && entry->frame)
+			imported->frame = 1;
 
 		/* Its own imports. */
 		if (error == 0)
@@ -1502,8 +1512,10 @@ sheets_frame_walk(
 		error = sheets_link_location(element, wb_buffer_string(&base), &location);
 		if (error == 0 && mode == SHEETS_FRAME_START) {
 			error = sheets_external(page, wb_buffer_string(&location), &entry);
-			if (error == 0)
+			if (error == 0) {
+				entry->frame = 1;
 				error = sheets_start_imports(page, entry, 1);
+			}
 		} else if (error == 0) {
 			entry = sheets_find_location(page, wb_buffer_string(&location));
 		}
@@ -1751,6 +1763,8 @@ sheets_add_link_sheet(
 		return error;
 	}
 	entry->used = page->styling;
+	if (engine != page->css)
+		entry->frame = 1;
 	if (use == BIND_SHEET_DISABLED) {
 		wb_units_release(&units);
 		return 0;
