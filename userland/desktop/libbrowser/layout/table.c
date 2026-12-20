@@ -30,7 +30,8 @@
  * percentage of the table); the table is as wide as its width, at least
  * its columns of a width in pixels; what is left goes to the columns of no
  * width (the percentages first shrinking to fit), else to the columns of a
- * width in pixels in proportion, else to the percentages; a cell's content
+ * width in pixels in proportion (the percentages first, when those add up to
+ * nothing), else to the percentages; a cell's content
  * is laid out in its column's width, and overflows it when it cannot break.
  */
 
@@ -952,8 +953,9 @@ table_fixed_set(
  * Shares the room among the fixed layout's columns: those of a width in
  * pixels take it, the percentages their share of the room (shrunk together
  * to fit what the others leave), and what is left goes to the columns of no
- * width, else to those of a width in pixels, else to the percentages, in
- * proportion to their widths (equally when those are none).
+ * width, else to those of a width in pixels (but the percentages come
+ * before columns of a width in pixels adding up to nothing), else to the
+ * percentages, in proportion to their widths (equally when those are none).
  */
 static void
 table_fixed_columns(
@@ -1014,10 +1016,13 @@ table_fixed_columns(
 	count = 0;
 	last = 0;
 	if (autos == 0) {
-		kind = TABLE_COLUMN_PERCENT;
-		for (column = 0; column < state->columns; column++) {
-			if (state->fixed[column] == TABLE_COLUMN_FIXED)
-				kind = TABLE_COLUMN_FIXED;
+		/* The columns of a width in pixels, unless their widths add up to nothing: the percentages come before those. */
+		kind = TABLE_COLUMN_FIXED;
+		if (sum_fixed <= 0) {
+			for (column = 0; column < state->columns; column++) {
+				if (state->fixed[column] == TABLE_COLUMN_PERCENT)
+					kind = TABLE_COLUMN_PERCENT;
+			}
 		}
 	}
 	for (column = 0; column < state->columns; column++) {
