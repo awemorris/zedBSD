@@ -32,8 +32,8 @@ INSTALLER_HELPER_SOURCES := \
 	userland/base/common/account.c \
 	userland/base/common/sha256.c \
 	userland/base/diskpart/table.c \
-	userland/base/libz-compat/inflate.c \
-	userland/base/libz-compat/checksum.c
+	userland/base/libz/inflate.c \
+	userland/base/libz/checksum.c
 
 # The admin action that starts the installer as root once the person allows it (klsudo installer).
 INSTALLER_DATA := \

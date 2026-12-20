@@ -61,11 +61,11 @@ endif()
 include(${MIKUTERM_ROOT}/apps/mikuterm-common/cmake/mikuterm-sources.cmake)
 
 mikuterm_read_sources(MIKUTERM_TRUETYPE_SOURCES userland/desktop/libtruetype/sources.mk LIBTRUETYPE_SOURCES)
-mikuterm_read_sources(MIKUTERM_PNG_SOURCES userland/desktop/libpng-compat/sources.mk LIBPNG_COMPAT_SOURCES)
-mikuterm_read_sources(MIKUTERM_Z_SOURCES userland/base/libz-compat/sources.mk LIBZ_COMPAT_SOURCES)
-mikuterm_read_sources(MIKUTERM_CRYPTO_SOURCES userland/base/libcrypto-compat/sources.mk LIBCRYPTO_COMPAT_SOURCES)
-mikuterm_read_sources(MIKUTERM_CRYPTO_OS_SOURCES userland/base/libcrypto-compat/sources.mk LIBCRYPTO_COMPAT_WIN32_SOURCES)
-mikuterm_read_sources(MIKUTERM_SSL_SOURCES userland/base/libssl-compat/sources.mk LIBSSL_COMPAT_SOURCES)
+mikuterm_read_sources(MIKUTERM_PNG_SOURCES userland/desktop/libpng/sources.mk LIBPNG_SOURCES)
+mikuterm_read_sources(MIKUTERM_Z_SOURCES userland/base/libz/sources.mk LIBZ_SOURCES)
+mikuterm_read_sources(MIKUTERM_CRYPTO_SOURCES userland/base/libcrypto/sources.mk LIBCRYPTO_SOURCES)
+mikuterm_read_sources(MIKUTERM_CRYPTO_OS_SOURCES userland/base/libcrypto/sources.mk LIBCRYPTO_WIN32_SOURCES)
+mikuterm_read_sources(MIKUTERM_SSL_SOURCES userland/base/libssl/sources.mk LIBSSL_SOURCES)
 mikuterm_read_sources(MIKUTERM_RDP_SOURCES userland/desktop/librdp/sources.mk LIBRDP_SOURCES)
 
 # libkeiland on Windows: the files every system shares, the Windows ones, and the stubs of what Windows has not

@@ -6,7 +6,7 @@
  */
 
 /*
- * GIF through libgif-compat: the file from memory, and its first image
+ * GIF through libgif: the file from memory, and its first image
  * put on a transparent canvas of the logical screen's size with its colour
  * map (the image's own, or the global one) and its transparent colour.
  * Animation (the later images) comes later; a file cut short shows what
@@ -21,7 +21,7 @@
 #include <string.h>
 
 /*
- * The bytes libgif-compat reads through the callback, and how far it has
+ * The bytes libgif reads through the callback, and how far it has
  * read.
  */
 struct gif_image_source {
@@ -35,7 +35,7 @@ static void gif_image_place(const GifFileType *gif, const SavedImage *image, int
 
 /*
  * Decodes a GIF file's first image into a bitmap; EINVAL when the file
- * has no image libgif-compat could read.
+ * has no image libgif could read.
  */
 int
 img_decode_gif(

@@ -70,7 +70,7 @@ LIBKEILAND_SOURCES := userland/desktop/libkeiland/version.c userland/desktop/lib
 
 # The security keys (kl_security_key_*): libkeiland's own files, and the files of libpasskey they speak CTAP2 and U2F with.  They are not in
 # LIBKEILAND_SOURCES: a build adds the files of the system its keys are on (zedBSD's raw nodes or Linux's), and a build with no shared
-# libcrypto of its own (the Linux builds) adds libcrypto-compat's sources too, for crypto-openssl.c.  The Windows and Android layers have none
+# libcrypto of its own (the Linux builds) adds libcrypto's sources too, for crypto-openssl.c.  The Windows and Android layers have none
 # of these and stub the calls (apps/libkeiland/*/unsupported.c).
 LIBKEILAND_SECURITY_KEY_SOURCES := userland/desktop/libkeiland/security-key/security-key.c \
 	userland/desktop/libkeiland/security-key/security-key-keys.c \

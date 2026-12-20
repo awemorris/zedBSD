@@ -6,17 +6,17 @@
  */
 
 /*
- * libcrypto-compat: zedBSD's own implementation of the parts of OpenSSL's
+ * libcrypto: zedBSD's own implementation of the parts of OpenSSL's
  * libcrypto interface that its programs use.  It holds no OpenSSL code;
  * the names, the types' tags and the numeric values are OpenSSL's so that
  * a program written for OpenSSL reads the same.  Programs of the packages
  * use the real OpenSSL (/usr/include/openssl); base and desktop programs
  * include <crypto/...> and <ssl/...> and link
- * libcrypto-compat and libssl-compat.
+ * libcrypto and libssl.
  *
  * This file names the opaque object types.  The struct tags are
  * OpenSSL's (a program may forward-declare "struct x509_st"); the
- * structures themselves are libcrypto-compat's own and are not visible.
+ * structures themselves are libcrypto's own and are not visible.
  */
 
 #ifndef KERN_COMPAT_CRYPTO_TYPES_H
@@ -72,7 +72,7 @@ typedef struct evp_kdf_st EVP_KDF;
 typedef struct evp_kdf_ctx_st EVP_KDF_CTX;
 
 /*
- * Types that appear in OpenSSL's signatures but that libcrypto-compat
+ * Types that appear in OpenSSL's signatures but that libcrypto
  * does not implement: every argument of these types must be NULL (an
  * ENGINE, a library context), or the call fails.
  */

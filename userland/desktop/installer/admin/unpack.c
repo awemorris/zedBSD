@@ -16,7 +16,7 @@
  * one call into a buffer of the size its gzip trailer states, so the
  * unpacked archive is held in memory too.
  *
- * The gzip wrapper (RFC 1952) is read here, for libz-compat reads only the
+ * The gzip wrapper (RFC 1952) is read here, for libz reads only the
  * zlib one: the header, the raw deflate stream, and the trailer's CRC-32
  * and size.  The archive is ustar (POSIX.1-1988, the "ustar\0" "00" magic):
  * regular files, directories and symbolic links only; the owner in a

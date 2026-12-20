@@ -16,7 +16,7 @@
  * pixels).  A CMYK (or YCCK) JPEG is refused [M15].  A PNG of 8-bit Gray
  * or RGB without alpha, palette, transparency or interlace keeps its bytes
  * (libpdf takes its rows as they are); any other PNG is decoded by
- * libpng-compat into RGBA, which the image keeps compressed.  An image
+ * libpng into RGBA, which the image keeps compressed.  An image
  * with a side past 16384 or more than 64 M pixels is refused.
  */
 

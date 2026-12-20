@@ -6,7 +6,7 @@
  */
 
 /*
- * libpng-compat: zedBSD's own implementation of libpng's simplified API
+ * libpng: zedBSD's own implementation of libpng's simplified API
  * for its base programs (plan/ws035/ws.md, D1 to D6).  It holds no libpng
  * code; the names and values are libpng's.  Programs of the packages use
  * the real libpng (/usr/include/png.h); base programs include

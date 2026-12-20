@@ -6,9 +6,9 @@
  */
 
 /*
- * WebP through libwebp-compat: a still image (lossy, lossless, with or
+ * WebP through libwebp: a still image (lossy, lossless, with or
  * without alpha) decoded straight into the bitmap's pixels.  An animated
- * file is refused (libwebp-compat decodes still images only).
+ * file is refused (libwebp decodes still images only).
  */
 
 #include "image/image.h"
@@ -21,7 +21,7 @@
 static int webp_little_endian(void);
 
 /*
- * Decodes a WebP file into a bitmap; EINVAL when libwebp-compat refuses
+ * Decodes a WebP file into a bitmap; EINVAL when libwebp refuses
  * it (an animation, a damaged file, a size the bitmap refuses).
  */
 int

@@ -33,4 +33,4 @@ KEILAND_FREEBSD_LIBPDF_SOURCES := \
 	userland/desktop/libpdf/cffdata.c \
 	userland/desktop/libpdf/crypt.c
 
-$(eval $(call KEILAND_FREEBSD_LIBRARY,libpdf,libpdf.so,$(KEILAND_FREEBSD_LIBPDF_SOURCES),libz-compat.so libjpeg-compat.so libtruetype.so libkeiland-compat.a,-lm))
+$(eval $(call KEILAND_FREEBSD_LIBRARY,libpdf,libpdf.so,$(KEILAND_FREEBSD_LIBPDF_SOURCES),libz.so libjpeg.so libtruetype.so libkeiland-compat.a,-lm))

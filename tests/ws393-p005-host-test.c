@@ -6,7 +6,7 @@
  */
 
 /*
- * Host unit tests for h264sw-enc -> h264sw decode roundtrip, libssl-compat
+ * Host unit tests for h264sw-enc -> h264sw decode roundtrip, libssl
  * TLS 1.3 server <-> client handshake, rdpd HID report conversion, and
  * wayland headless IPC framing.
  */
@@ -183,7 +183,7 @@ tls_server_thread(
 	return NULL;
 }
 
-/* Tests libssl-compat TLS_server_method <-> TLS_client_method over socketpair. */
+/* Tests libssl TLS_server_method <-> TLS_client_method over socketpair. */
 static void
 test_libssl_server_client(
 	void)

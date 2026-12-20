@@ -4,7 +4,7 @@ Status: how-to
 
 mikuterm (Micro Unicode Terminal) is zedBSD's [Terminal](terminal.md) built
 as a portable Windows program whose tabs are SSH connections. The terminal
-core, libkeiland's Windows layer, libtruetype, libcrypto-compat and zedBSD's
+core, libkeiland's Windows layer, libtruetype, libcrypto and zedBSD's
 own SSH client ([`userland/base/ssh`](../../userland/base/ssh)) are linked
 into one `mikuterm.exe`. The program is in
 [`apps/terminal-win32`](../../apps/terminal-win32); the code shared with its

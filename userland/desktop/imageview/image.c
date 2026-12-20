@@ -6,9 +6,9 @@
  */
 
 /*
- * The images of Image Viewer (ws091): a PNG (libpng-compat), a JPEG
- * (libjpeg-compat, turned as its EXIF orientation says) or a GIF
- * (libgif-compat, every frame of an animated one composed) decoded into
+ * The images of Image Viewer (ws091): a PNG (libpng), a JPEG
+ * (libjpeg, turned as its EXIF orientation says) or a GIF
+ * (libgif, every frame of an animated one composed) decoded into
  * premultiplied 0xAARRGGBB words.  The kind is told by the file's first
  * bytes, not by its name.
  *

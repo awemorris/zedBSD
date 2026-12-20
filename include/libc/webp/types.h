@@ -6,7 +6,7 @@
  */
 
 /*
- * libwebp-compat: zedBSD's own implementation of the decoding part of
+ * libwebp: zedBSD's own implementation of the decoding part of
  * libwebp's interface, for the desktop programs and the browser.  It holds
  * no libwebp code; the names and the values are libwebp 1.5.0's
  * <webp/types.h>, declared here anew.  Programs of the packages use the

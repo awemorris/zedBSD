@@ -6,12 +6,12 @@
  */
 
 /*
- * libssl-compat: zedBSD's own TLS library, with a subset of OpenSSL's
+ * libssl: zedBSD's own TLS library, with a subset of OpenSSL's
  * libssl interface.  The client speaks TLS 1.3 and TLS 1.2; the server
  * speaks TLS 1.3 only.
  * It holds no OpenSSL code; the names, the signatures and the numeric
  * values are OpenSSL 3.5's, so that the same program works with either
- * library.  It is built on libcrypto-compat (<crypto/...>), which
+ * library.  It is built on libcrypto (<crypto/...>), which
  * holds the error queue and the certificates.
  *
  * Range: a client (TLS_client_method) with certificate verification
@@ -82,7 +82,7 @@ typedef int (*SSL_verify_cb)(int preverify_ok, X509_STORE_CTX *store);
 #define SSL_OP_NO_TLSv1_3			(((uint64_t)1) << 29)
 
 /*
- * The reasons libssl-compat queues (ERR_GET_REASON of an ERR_LIB_SSL
+ * The reasons libssl queues (ERR_GET_REASON of an ERR_LIB_SSL
  * code), and the offset of an alert received (reason = offset + the
  * alert's description).
  * Values referenced: OpenSSL 3.5.8 include/openssl/sslerr.h (SSL_R_*),

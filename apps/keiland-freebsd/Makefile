@@ -134,10 +134,10 @@ endef
 
 comma := ,
 
-KEILAND_FREEBSD_PACKAGES ?= userland/base/libz-compat/Makefile.freebsd \
-	userland/desktop/libpng-compat/Makefile.freebsd \
-	userland/desktop/libjpeg-compat/Makefile.freebsd \
-	userland/desktop/libgif-compat/Makefile.freebsd \
+KEILAND_FREEBSD_PACKAGES ?= userland/base/libz/Makefile.freebsd \
+	userland/desktop/libpng/Makefile.freebsd \
+	userland/desktop/libjpeg/Makefile.freebsd \
+	userland/desktop/libgif/Makefile.freebsd \
 	apps/keiland-freebsd/compat/Makefile.freebsd \
 	userland/desktop/libwayland/Makefile.freebsd \
 	userland/desktop/libtruetype/Makefile.freebsd \

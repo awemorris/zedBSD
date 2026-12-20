@@ -6,7 +6,7 @@
  */
 
 /*
- * libz-compat: zedBSD's own implementation of the parts of zlib's
+ * libz: zedBSD's own implementation of the parts of zlib's
  * interface its base programs use (plan/ws035/ws.md, D1 to D6).  It holds
  * no zlib code; the names and values are zlib's so that a program written
  * for zlib reads the same.  Programs of the packages use the real zlib

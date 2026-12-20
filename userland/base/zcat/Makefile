@@ -11,4 +11,4 @@ ZCAT_SOURCES := \
 	userland/base/gzip/main.c \
 	userland/base/common/lzw.c
 
-$(eval $(call USERLAND_PACKAGE,zcat,zcat,*,y,basic,$(ZCAT_SOURCES),y,base,base/zcat,base/libz-compat,,program,,,bin))
+$(eval $(call USERLAND_PACKAGE,zcat,zcat,*,y,basic,$(ZCAT_SOURCES),y,base,base/zcat,base/libz,,program,,,bin))

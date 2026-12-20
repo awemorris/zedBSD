@@ -7,7 +7,7 @@ This directory holds the licence of each part, as its authors give it.
 zedBSD-LICENSE.txt
     Mikuscape and the libraries of the zedBSD tree it is built from
     (the browser's engine, its media, its text and pictures, the Keiland
-    toolkit, and its TLS for https, libssl-compat and libcrypto-compat):
+    toolkit, and its TLS for https, libssl and libcrypto):
     the zlib licence.  Copyright (C) 2026 Awe Morris.
 
 Mahora-LICENSE.txt

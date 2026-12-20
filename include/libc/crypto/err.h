@@ -6,7 +6,7 @@
  */
 
 /*
- * libcrypto-compat's error queue, with OpenSSL's interface (ERR_*): each
+ * libcrypto's error queue, with OpenSSL's interface (ERR_*): each
  * thread has its own queue of error codes; a failing function of either
  * library adds a code; the program reads them oldest first.
  *

@@ -190,7 +190,7 @@ HOST_CC ?= cc
 MIKUSCAPE_ICON := $(MIKUSCAPE_WIN32_OBJ)/Mikuscape.ico
 MAKE_ICO := $(MIKUSCAPE_WIN32_OBJ)/host/make-ico
 MAKE_ICO_SOURCES = apps/mikuscape-win32/tools/make-ico.c apps/mikuscape-win32/tools/ico.c \
-	userland/desktop/wayland/icons.c userland/desktop/picture/png-write.c $(LIBZ_COMPAT_SOURCES)
+	userland/desktop/wayland/icons.c userland/desktop/picture/png-write.c $(LIBZ_SOURCES)
 
 CA_CERTIFICATES_PACKAGE := userland/base/ca-certificates/Makefile
 CA_CERTIFICATES_ARCHIVE := $(shell sed -n 's/^CA_CERTIFICATES_ARCHIVE := //p' $(CA_CERTIFICATES_PACKAGE))
@@ -225,29 +225,29 @@ WIN32_SOURCES_keiland := $(LIBKEILAND_WIN32_COMMON_SOURCES) $(filter userland/de
 WIN32_TREE_LIBRARIES := browser-ui browser media keiland
 
 include userland/desktop/libtruetype/sources.mk
-include userland/desktop/libpng-compat/sources.mk
-include userland/desktop/libjpeg-compat/sources.mk
-include userland/desktop/libgif-compat/sources.mk
-include userland/desktop/libwebp-compat/sources.mk
-include userland/base/libz-compat/sources.mk
-WIN32_COMPAT_LIBRARIES := truetype png-compat jpeg-compat gif-compat webp-compat z-compat
+include userland/desktop/libpng/sources.mk
+include userland/desktop/libjpeg/sources.mk
+include userland/desktop/libgif/sources.mk
+include userland/desktop/libwebp/sources.mk
+include userland/base/libz/sources.mk
+WIN32_COMPAT_LIBRARIES := truetype png jpeg gif webp z
 WIN32_SOURCES_truetype := $(LIBTRUETYPE_SOURCES)
-WIN32_SOURCES_png-compat := $(LIBPNG_COMPAT_SOURCES)
-WIN32_SOURCES_jpeg-compat := $(LIBJPEG_COMPAT_SOURCES)
-WIN32_SOURCES_gif-compat := $(LIBGIF_COMPAT_SOURCES)
-WIN32_SOURCES_webp-compat := $(LIBWEBP_COMPAT_SOURCES)
-WIN32_SOURCES_z-compat := $(LIBZ_COMPAT_SOURCES)
+WIN32_SOURCES_png := $(LIBPNG_SOURCES)
+WIN32_SOURCES_jpeg := $(LIBJPEG_SOURCES)
+WIN32_SOURCES_gif := $(LIBGIF_SOURCES)
+WIN32_SOURCES_webp := $(LIBWEBP_SOURCES)
+WIN32_SOURCES_z := $(LIBZ_SOURCES)
 WIN32_COMPAT_SOURCES := $(foreach library,$(WIN32_COMPAT_LIBRARIES),$(WIN32_SOURCES_$(library)))
 WIN32_COMPAT_OBJECTS := $(patsubst %.c,$(MIKUSCAPE_WIN32_OBJ)/%.o,$(WIN32_COMPAT_SOURCES))
 WIN32_COMPAT_ARCHIVES := $(foreach library,$(WIN32_COMPAT_LIBRARIES),$(MIKUSCAPE_WIN32_OBJ)/lib$(library).a)
 WIN32_TREE_ARCHIVES := $(foreach library,$(WIN32_TREE_LIBRARIES),$(MIKUSCAPE_WIN32_OBJ)/lib$(library).a)
 
-include userland/base/libcrypto-compat/sources.mk
-include userland/base/libssl-compat/sources.mk
-WIN32_TLS_LIBRARIES := ssl-compat crypto-compat
-WIN32_SOURCES_ssl-compat := $(LIBSSL_COMPAT_SOURCES)
-WIN32_SOURCES_crypto-compat := $(LIBCRYPTO_COMPAT_SOURCES) $(LIBCRYPTO_COMPAT_WIN32_SOURCES)
-WIN32_TLS_OBJECTS := $(patsubst %.c,$(MIKUSCAPE_WIN32_OBJ)/%.o,$(WIN32_SOURCES_ssl-compat) $(WIN32_SOURCES_crypto-compat))
+include userland/base/libcrypto/sources.mk
+include userland/base/libssl/sources.mk
+WIN32_TLS_LIBRARIES := ssl crypto
+WIN32_SOURCES_ssl := $(LIBSSL_SOURCES)
+WIN32_SOURCES_crypto := $(LIBCRYPTO_SOURCES) $(LIBCRYPTO_WIN32_SOURCES)
+WIN32_TLS_OBJECTS := $(patsubst %.c,$(MIKUSCAPE_WIN32_OBJ)/%.o,$(WIN32_SOURCES_ssl) $(WIN32_SOURCES_crypto))
 WIN32_TLS_ARCHIVES := $(foreach library,$(WIN32_TLS_LIBRARIES),$(MIKUSCAPE_WIN32_OBJ)/lib$(library).a)
 
 WIN32_PROGRAM_ARCHIVES := $(WIN32_TREE_ARCHIVES) $(WIN32_COMPAT_ARCHIVES) $(WIN32_TLS_ARCHIVES)
@@ -407,7 +407,7 @@ $(CA_CERTIFICATES_FILE):
 # The icon's host tool and the icon.  The host tool includes the compat zlib header (the Windows build's copy).
 $(MAKE_ICO): $(MAKE_ICO_SOURCES) | $(WIN32_COMPAT_HEADER_COPIES)
 	@mkdir -p $(dir $@)
-	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -I. -I$(MIKUSCAPE_WIN32_OBJ)/include -Iuserland/base/libz-compat \
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -I. -I$(MIKUSCAPE_WIN32_OBJ)/include -Iuserland/base/libz \
 		-o $@ $(MAKE_ICO_SOURCES) -lm
 $(MIKUSCAPE_ICON): $(MAKE_ICO)
 	@mkdir -p $(dir $@)

@@ -27,7 +27,7 @@
  * file, with each line ended by a line feed and not CR LF, whatever the
  * status was.
  *
- * TLS is libssl-compat and libcrypto-compat, zedBSD's own TLS libraries
+ * TLS is libssl and libcrypto, zedBSD's own TLS libraries
  * with OpenSSL 3.5's API, which the program links.  A connection is TLS
  * 1.2 or later.  The server's chain is verified against the system's roots
  * (/etc/ssl/cert.pem, from the ca-certificates package) and any CA file

@@ -350,11 +350,11 @@ add_library(mikuscape_keiland STATIC ${MIKUSCAPE_KEILAND_SOURCES})
 
 # The compat libraries and libtruetype.
 mikuscape_make_list(MIKUSCAPE_TRUETYPE_SOURCES userland/desktop/libtruetype/sources.mk LIBTRUETYPE_SOURCES)
-mikuscape_make_list(MIKUSCAPE_PNG_SOURCES userland/desktop/libpng-compat/sources.mk LIBPNG_COMPAT_SOURCES)
-mikuscape_make_list(MIKUSCAPE_JPEG_SOURCES userland/desktop/libjpeg-compat/sources.mk LIBJPEG_COMPAT_SOURCES)
-mikuscape_make_list(MIKUSCAPE_GIF_SOURCES userland/desktop/libgif-compat/sources.mk LIBGIF_COMPAT_SOURCES)
-mikuscape_make_list(MIKUSCAPE_WEBP_SOURCES userland/desktop/libwebp-compat/sources.mk LIBWEBP_COMPAT_SOURCES)
-mikuscape_make_list(MIKUSCAPE_Z_SOURCES userland/base/libz-compat/sources.mk LIBZ_COMPAT_SOURCES)
+mikuscape_make_list(MIKUSCAPE_PNG_SOURCES userland/desktop/libpng/sources.mk LIBPNG_SOURCES)
+mikuscape_make_list(MIKUSCAPE_JPEG_SOURCES userland/desktop/libjpeg/sources.mk LIBJPEG_SOURCES)
+mikuscape_make_list(MIKUSCAPE_GIF_SOURCES userland/desktop/libgif/sources.mk LIBGIF_SOURCES)
+mikuscape_make_list(MIKUSCAPE_WEBP_SOURCES userland/desktop/libwebp/sources.mk LIBWEBP_SOURCES)
+mikuscape_make_list(MIKUSCAPE_Z_SOURCES userland/base/libz/sources.mk LIBZ_SOURCES)
 add_library(mikuscape_truetype STATIC ${MIKUSCAPE_TRUETYPE_SOURCES})
 add_library(mikuscape_png STATIC ${MIKUSCAPE_PNG_SOURCES})
 add_library(mikuscape_jpeg STATIC ${MIKUSCAPE_JPEG_SOURCES})
@@ -363,9 +363,9 @@ add_library(mikuscape_webp STATIC ${MIKUSCAPE_WEBP_SOURCES})
 add_library(mikuscape_z STATIC ${MIKUSCAPE_Z_SOURCES})
 
 # TLS: the OpenSSL-compatible libraries over the system's cryptography.
-mikuscape_make_list(MIKUSCAPE_SSL_SOURCES userland/base/libssl-compat/sources.mk LIBSSL_COMPAT_SOURCES)
-mikuscape_make_list(MIKUSCAPE_CRYPTO_SOURCES userland/base/libcrypto-compat/sources.mk LIBCRYPTO_COMPAT_SOURCES)
-mikuscape_make_list(MIKUSCAPE_CRYPTO_OS_SOURCES userland/base/libcrypto-compat/sources.mk LIBCRYPTO_COMPAT_WIN32_SOURCES)
+mikuscape_make_list(MIKUSCAPE_SSL_SOURCES userland/base/libssl/sources.mk LIBSSL_SOURCES)
+mikuscape_make_list(MIKUSCAPE_CRYPTO_SOURCES userland/base/libcrypto/sources.mk LIBCRYPTO_SOURCES)
+mikuscape_make_list(MIKUSCAPE_CRYPTO_OS_SOURCES userland/base/libcrypto/sources.mk LIBCRYPTO_WIN32_SOURCES)
 add_library(mikuscape_ssl STATIC ${MIKUSCAPE_SSL_SOURCES})
 add_library(mikuscape_crypto STATIC ${MIKUSCAPE_CRYPTO_SOURCES} ${MIKUSCAPE_CRYPTO_OS_SOURCES})
 
@@ -433,7 +433,7 @@ if(CMAKE_CROSSCOMPILING)
 	add_custom_command(OUTPUT ${MIKUSCAPE_ICON}
 		COMMAND ${CMAKE_COMMAND} -E make_directory ${MIKUSCAPE_BIN}/icon
 		COMMAND ${MIKUSCAPE_HOST_CC} -std=gnu11 -O2 -Wall -Wextra -Werror
-			-I${MIKUSCAPE_ROOT} -I${MIKUSCAPE_INCLUDE} -I${MIKUSCAPE_ROOT}/userland/base/libz-compat
+			-I${MIKUSCAPE_ROOT} -I${MIKUSCAPE_INCLUDE} -I${MIKUSCAPE_ROOT}/userland/base/libz
 			-o ${MIKUSCAPE_BIN}/icon/make-ico ${MIKUSCAPE_MAKE_ICO_SOURCES} ${MIKUSCAPE_Z_SOURCES} -lm
 		COMMAND ${MIKUSCAPE_BIN}/icon/make-ico ${MIKUSCAPE_ICON}.new
 		COMMAND ${CMAKE_COMMAND} -E rename ${MIKUSCAPE_ICON}.new ${MIKUSCAPE_ICON}
@@ -441,7 +441,7 @@ if(CMAKE_CROSSCOMPILING)
 		VERBATIM)
 else()
 	add_executable(mikuscape_make_ico ${MIKUSCAPE_MAKE_ICO_SOURCES})
-	target_include_directories(mikuscape_make_ico PRIVATE ${MIKUSCAPE_ROOT}/userland/base/libz-compat)
+	target_include_directories(mikuscape_make_ico PRIVATE ${MIKUSCAPE_ROOT}/userland/base/libz)
 	target_link_libraries(mikuscape_make_ico PRIVATE mikuscape_flags mikuscape_z)
 	set_target_properties(mikuscape_make_ico PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${MIKUSCAPE_BIN}/icon/$<CONFIG>)
 	add_custom_command(OUTPUT ${MIKUSCAPE_ICON}

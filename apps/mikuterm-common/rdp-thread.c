@@ -7,7 +7,7 @@
 
 /*
  * RDP client worker thread: TCP connect via libkeiland, TLS handshake via
- * libssl-compat, librdp state machine, and H.264 decoding via rdp_decoder_ops.
+ * libssl, librdp state machine, and H.264 decoding via rdp_decoder_ops.
  */
 
 #include "rdp-thread.h"

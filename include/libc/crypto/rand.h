@@ -6,7 +6,7 @@
  */
 
 /*
- * libcrypto-compat's random bytes, with OpenSSL's name: taken from the
+ * libcrypto's random bytes, with OpenSSL's name: taken from the
  * operating system each call (getrandom on zedBSD, BCryptGenRandom on
  * Windows), no user-space generator in between.
  */

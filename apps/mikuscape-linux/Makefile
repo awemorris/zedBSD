@@ -68,10 +68,10 @@ KEILAND_LINUX_LDFLAGS += -shared-libsan
 endif
 endif
 
-include userland/base/libz-compat/Makefile.linux
-include userland/desktop/libpng-compat/Makefile.linux
-include userland/desktop/libjpeg-compat/Makefile.linux
-include userland/desktop/libgif-compat/Makefile.linux
+include userland/base/libz/Makefile.linux
+include userland/desktop/libpng/Makefile.linux
+include userland/desktop/libjpeg/Makefile.linux
+include userland/desktop/libgif/Makefile.linux
 include userland/desktop/libwayland/Makefile.linux
 include userland/desktop/libtruetype/Makefile.linux
 include userland/desktop/libvulkan-compat/Makefile.linux
@@ -91,9 +91,9 @@ include userland/desktop/libkeiland/sources.mk
 # The lists of the browser's engine and of the program.
 include userland/desktop/libbrowser/sources.mk
 include userland/desktop/libmedia/sources.mk
-include userland/desktop/libwebp-compat/sources.mk
-include userland/base/libcrypto-compat/sources.mk
-include userland/base/libssl-compat/sources.mk
+include userland/desktop/libwebp/sources.mk
+include userland/base/libcrypto/sources.mk
+include userland/base/libssl/sources.mk
 include userland/desktop/browser/sources.mk
 
 # The engine files of zedBSD that the host cannot build.
@@ -101,10 +101,10 @@ MIKUSCAPE_LINUX_ENGINE_EXCLUDED :=
 # The media, WebP, TLS and crypto code is built into the engine's library; its version script
 # lets only the engine's own calls out.
 MIKUSCAPE_LINUX_ENGINE_SOURCES := $(filter-out $(MIKUSCAPE_LINUX_ENGINE_EXCLUDED), \
-	$(LIBBROWSER_SOURCES) $(LIBMEDIA_SOURCES) $(LIBWEBP_COMPAT_SOURCES) \
-	$(LIBCRYPTO_COMPAT_SOURCES) $(LIBCRYPTO_COMPAT_POSIX_SOURCES) $(LIBSSL_COMPAT_SOURCES))
+	$(LIBBROWSER_SOURCES) $(LIBMEDIA_SOURCES) $(LIBWEBP_SOURCES) \
+	$(LIBCRYPTO_SOURCES) $(LIBCRYPTO_POSIX_SOURCES) $(LIBSSL_SOURCES))
 $(eval $(call KEILAND_LINUX_LIBRARY,browser,libbrowser.so,$(MIKUSCAPE_LINUX_ENGINE_SOURCES), \
-	libtruetype.so libjpeg-compat.so libpng-compat.so libz-compat.so libgif-compat.so libvulkan.so.1, \
+	libtruetype.so libjpeg.so libpng.so libz.so libgif.so libvulkan.so.1, \
 	-lm -ldl -lpthread,userland/desktop/libbrowser/exports.map))
 
 # The engine reads the kernel's uapi headers and zedBSD's Vulkan extension header, which reads
@@ -137,7 +137,7 @@ $(MIKUSCAPE_LINUX_ENGINE_OBJECTS): | $(MIKUSCAPE_LINUX_HEADER_COPIES)
 # The program.
 MIKUSCAPE_LINUX_PROGRAM_SOURCES := $(KEILAND_BROWSER_SOURCES)
 $(eval $(call KEILAND_LINUX_PROGRAM,browser,bin,$(MIKUSCAPE_LINUX_PROGRAM_SOURCES), \
-	libbrowser.so libkeiland.so libvulkan.so.1 libwayland-client.so libz-compat.so,-lm -lpthread))
+	libbrowser.so libkeiland.so libvulkan.so.1 libwayland-client.so libz.so,-lm -lpthread))
 KEILAND_LINUX_CPPFLAGS_userland_desktop_browser_ := -Iuserland/desktop/browser
 KEILAND_LINUX_CPPFLAGS_userland_desktop_browser_shell_ := -Iuserland/desktop/browser
 $(patsubst %.c,$(MIKUSCAPE_LINUX_BUILD)/obj/%.o,$(MIKUSCAPE_LINUX_PROGRAM_SOURCES)): | $(MIKUSCAPE_LINUX_HEADER_COPIES)

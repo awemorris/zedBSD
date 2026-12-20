@@ -6,7 +6,7 @@
  */
 
 /*
- * Worker thread running librdp, TLS (libssl-compat), and H.264 decoding for
+ * Worker thread running librdp, TLS (libssl), and H.264 decoding for
  * an RDP tab in mikuterm.
  */
 

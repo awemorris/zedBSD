@@ -58,10 +58,10 @@ KEILAND_LINUX_EXTRA_CPPFLAGS ?=
 # The build rules and macros are in rules.mk, written from the repository root too.
 include apps/keiland-linux/rules.mk
 
-KEILAND_LINUX_PACKAGES ?= userland/base/libz-compat/Makefile.linux \
-	userland/desktop/libpng-compat/Makefile.linux \
-	userland/desktop/libjpeg-compat/Makefile.linux \
-	userland/desktop/libgif-compat/Makefile.linux \
+KEILAND_LINUX_PACKAGES ?= userland/base/libz/Makefile.linux \
+	userland/desktop/libpng/Makefile.linux \
+	userland/desktop/libjpeg/Makefile.linux \
+	userland/desktop/libgif/Makefile.linux \
 	apps/keiland-linux/compat/Makefile.linux \
 	userland/desktop/libwayland/Makefile.linux \
 	userland/desktop/libtruetype/Makefile.linux \

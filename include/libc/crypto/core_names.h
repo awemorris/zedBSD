@@ -6,7 +6,7 @@
  */
 
 /*
- * The names of the parameters libcrypto-compat takes or gives, with
+ * The names of the parameters libcrypto takes or gives, with
  * OpenSSL's macro names and values: an EC key's group and public point
  * (EVP_PKEY_fromdata, EVP_PKEY_get_octet_string_param), and HKDF's digest,
  * key, salt and info (EVP_KDF_derive).

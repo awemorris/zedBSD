@@ -90,7 +90,7 @@ What works is what the standard protocols carry:
 - Sound (below).
 
 The security keys (`kl_security_key_*`) are not stubbed on Linux: libkeiland talks to the
-keys on `/dev/hidrawN` in its own process (libpasskey's CTAP2 and U2F, with libcrypto-compat
+keys on `/dev/hidrawN` in its own process (libpasskey's CTAP2 and U2F, with libcrypto
 built into libkeiland.so).  The Windows and Android layers stub them and
 `kl_security_key_capabilities` answers 0 there.
 

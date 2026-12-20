@@ -26,7 +26,7 @@
 #include "mikuterm-android.h"
 
 #include "apps/libkeiland/android/keiland-android.h"
-#include "userland/base/libcrypto-compat/cryc-sha2.h"
+#include "userland/base/libcrypto/cryc-sha2.h"
 
 #include <dirent.h>
 #include <errno.h>

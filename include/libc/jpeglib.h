@@ -6,14 +6,14 @@
  */
 
 /*
- * libjpeg-compat: zedBSD's own implementation of the IJG libjpeg
+ * libjpeg: zedBSD's own implementation of the IJG libjpeg
  * decompression interface for its base programs (plan/ws074/design.md
  * §10, following plan/ws035/ws.md D1 to D6).  It holds no libjpeg code;
  * the names and values are libjpeg's (libjpeg-turbo's for the JCS_EXT_*
  * colour spaces), and JPEG_LIB_VERSION is 62 like libjpeg-turbo's default
  * build.  The structures are written here and are not laid out like the
  * real ones: only programs built against this header use the library
- * (its SONAME is libjpeg-compat.so).  Programs of the packages use the
+ * (its SONAME is libjpeg.so).  Programs of the packages use the
  * real libjpeg (/usr/include/jpeglib.h); base programs include
  * <jpeglib.h>.
  *

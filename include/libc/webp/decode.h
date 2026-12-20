@@ -6,12 +6,12 @@
  */
 
 /*
- * libwebp-compat: zedBSD's own implementation of the decoding part of
+ * libwebp: zedBSD's own implementation of the decoding part of
  * libwebp's interface.  It holds no libwebp code; the names and values are
  * libwebp 1.5.0's <webp/decode.h>, declared here anew.  The structures are
  * written with libwebp's field names and are not promised to be laid out
  * like the real ones: only programs built against this header use the
- * library (its SONAME is libwebp-compat.so).  Programs of the packages use
+ * library (its SONAME is libwebp.so).  Programs of the packages use
  * the real libwebp (/usr/include/webp/decode.h); base programs include
  * <webp/decode.h>.
  *

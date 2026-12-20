@@ -5,10 +5,10 @@
 
 # keiland-linux-sync: skip userland/desktop/libpdf/*.c (Linux links the shared libpdf.so)
 # keiland-linux-sync: skip userland/desktop/libtruetype/*.c (Linux links the shared libtruetype.so)
-# keiland-linux-sync: skip userland/base/libz-compat/*.c (Linux links the shared libz-compat.so)
-# keiland-linux-sync: skip userland/desktop/libpng-compat/*.c (Linux links the shared libpng-compat.so)
-# keiland-linux-sync: skip userland/desktop/libjpeg-compat/*.c (Linux links the shared libjpeg-compat.so)
-# keiland-linux-sync: skip userland/desktop/libgif-compat/*.c (Linux links the shared libgif-compat.so)
+# keiland-linux-sync: skip userland/base/libz/*.c (Linux links the shared libz.so)
+# keiland-linux-sync: skip userland/desktop/libpng/*.c (Linux links the shared libpng.so)
+# keiland-linux-sync: skip userland/desktop/libjpeg/*.c (Linux links the shared libjpeg.so)
+# keiland-linux-sync: skip userland/desktop/libgif/*.c (Linux links the shared libgif.so)
 
 KEILAND_LINUX_PREVIEW_SOURCES := \
 	userland/desktop/preview/main.c \
@@ -21,4 +21,4 @@ KEILAND_LINUX_PREVIEW_SOURCES := \
 	userland/desktop/preview/linux/confine.c \
 	userland/desktop/picture/picture.c
 
-$(eval $(call KEILAND_LINUX_PROGRAM,keiland-preview,libexec,$(KEILAND_LINUX_PREVIEW_SOURCES),libpdf.so libtruetype.so libpng-compat.so libjpeg-compat.so libgif-compat.so libz-compat.so libkeiland-compat.a,-lm))
+$(eval $(call KEILAND_LINUX_PROGRAM,keiland-preview,libexec,$(KEILAND_LINUX_PREVIEW_SOURCES),libpdf.so libtruetype.so libpng.so libjpeg.so libgif.so libz.so libkeiland-compat.a,-lm))

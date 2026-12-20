@@ -35,4 +35,4 @@ LIBPDF_SOURCES := \
 	userland/desktop/libpdf/cffdata.c \
 	userland/desktop/libpdf/crypt.c
 
-$(eval $(call USERLAND_PACKAGE,libpdf,libpdf,*,y,library,$(LIBPDF_SOURCES),y,desktop,desktop/libpdf,base/libz-compat desktop/libjpeg-compat desktop/libtruetype,,shared-library,,,usr/lib))
+$(eval $(call USERLAND_PACKAGE,libpdf,libpdf,*,y,library,$(LIBPDF_SOURCES),y,desktop,desktop/libpdf,base/libz desktop/libjpeg desktop/libtruetype,,shared-library,,,usr/lib))

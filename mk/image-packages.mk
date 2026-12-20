@@ -64,7 +64,7 @@ IMAGE_PACKAGES_HOST_SOURCES := \
 	$(wildcard userland/base/sysinst/*.c userland/base/sysinst/*.h) \
 	$(wildcard userland/base/common/sha256.c userland/base/common/sha256.h) \
 	$(wildcard userland/desktop/installer/admin/*.c userland/desktop/installer/admin/*.h) \
-	$(wildcard userland/base/libz-compat/*.c userland/base/libz-compat/*.h)
+	$(wildcard userland/base/libz/*.c userland/base/libz/*.h)
 
 # What decides the root's content apart from the files: the list, the machine
 # and the ABI.  The file is rewritten only when it changes, and the root's

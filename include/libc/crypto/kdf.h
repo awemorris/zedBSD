@@ -6,7 +6,7 @@
  */
 
 /*
- * libcrypto-compat's key derivation, with OpenSSL 3's EVP_KDF names and
+ * libcrypto's key derivation, with OpenSSL 3's EVP_KDF names and
  * signatures.  Only HKDF (RFC 5869) with SHA-256, in its default mode
  * (extract, then expand), is supported.  A context may be used by one
  * thread at a time.

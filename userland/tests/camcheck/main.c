@@ -11,7 +11,7 @@
  *
  * It captures N frames and, for each, reads the colour patches and the
  * frame counter.  A YUYV stream's matrix and range are guessed from the
- * first frame and told; MJPEG frames are decoded with libjpeg-compat.
+ * first frame and told; MJPEG frames are decoded with libjpeg.
  * The patches must lie within the tolerance (8 of 255 for YUYV, 16 for
  * MJPEG), the counter must never go down (its steps are told, 2 and more
  * being normal), no frame may carry the ERROR flag and the sequence may
@@ -900,7 +900,7 @@ camcheck_frame(
 /*
  * Decodes an MJPEG frame (its Huffman tables completed when it has none)
  * into packed RGB of the format's size; EINVAL for a frame of another
- * size or one libjpeg-compat cannot read.
+ * size or one libjpeg cannot read.
  */
 static int
 camcheck_jpeg_decode(

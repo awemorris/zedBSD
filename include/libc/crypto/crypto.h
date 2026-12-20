@@ -6,7 +6,7 @@
  */
 
 /*
- * libcrypto-compat's memory helpers, with OpenSSL's names.
+ * libcrypto's memory helpers, with OpenSSL's names.
  */
 
 #ifndef KERN_COMPAT_CRYPTO_CRYPTO_H

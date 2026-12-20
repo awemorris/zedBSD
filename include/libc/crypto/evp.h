@@ -6,7 +6,7 @@
  */
 
 /*
- * libcrypto-compat's EVP interface: the subset of OpenSSL 3.5's that
+ * libcrypto's EVP interface: the subset of OpenSSL 3.5's that
  * zedBSD's ssh and sshd and the security key code (libpasskey) use.
  * Names, signatures and return conventions are OpenSSL 3.5's (functions
  * return 1 on success and 0 or a negative value on failure, queuing an

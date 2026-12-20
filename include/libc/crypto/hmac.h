@@ -6,7 +6,7 @@
  */
 
 /*
- * libcrypto-compat's one-shot HMAC (RFC 2104), with OpenSSL's name and
+ * libcrypto's one-shot HMAC (RFC 2104), with OpenSSL's name and
  * signature.  Only SHA-256 (EVP_sha256) is supported.
  */
 

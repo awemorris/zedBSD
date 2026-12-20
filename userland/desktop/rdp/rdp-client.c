@@ -7,7 +7,7 @@
 
 /*
  * Native zedBSD RDP session thread: TCP connect via libkeiland, TLS via
- * libssl-compat, librdp protocol state machine, and H.264 decoding via
+ * libssl, librdp protocol state machine, and H.264 decoding via
  * libmedia's media_decoder (vkvideo or h264sw fallback).
  */
 
@@ -485,7 +485,7 @@ session_send_bytes(
 	return 0;
 }
 
-/* Performs TLS client handshake using libssl-compat. */
+/* Performs TLS client handshake using libssl. */
 static void
 session_on_tls(
 	void *user)

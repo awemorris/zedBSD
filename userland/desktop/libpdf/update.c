@@ -2512,7 +2512,7 @@ prefix_used(
 }
 
 /*
- * Compresses bytes into a zlib stream (libz-compat's deflate, ws175-p006):
+ * Compresses bytes into a zlib stream (libz's deflate, ws175-p006):
  * *packed is a new buffer the caller frees, or NULL when the stream would
  * not be shorter (the bytes are written as they are).  Returns 0 or
  * ENOMEM.

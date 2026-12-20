@@ -6,7 +6,7 @@
  */
 
 /*
- * libcrypto-compat's certificates and their validation, with OpenSSL's
+ * libcrypto's certificates and their validation, with OpenSSL's
  * interface: the X509 object, the trust store, the verification
  * parameters, and the verification result codes (X509_V_*).
  *
@@ -65,7 +65,7 @@ extern "C" {
  * also in *out when out is not NULL (an existing *out is freed first).
  * On an error returns NULL with an error queued, leaves *in unchanged,
  * and when out is not NULL frees *out and sets it to NULL (d2i_X509.pod
- * of OpenSSL 3): malformed DER, a certificate libcrypto-compat cannot
+ * of OpenSSL 3): malformed DER, a certificate libcrypto cannot
  * parse, or a length that is not positive.
  */
 X509 *d2i_X509(X509 **out, const unsigned char **in, long length);

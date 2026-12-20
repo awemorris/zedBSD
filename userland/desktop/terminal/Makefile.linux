@@ -5,11 +5,11 @@
 
 #
 # The terminal, and the parts of zedBSD's SSH library its settings' tab
-# makes keys with and checks an ssh_config with, on libcrypto-compat
+# makes keys with and checks an ssh_config with, on libcrypto
 # compiled in (its sources.mk; the build copies its <crypto/...>
 # headers).
 #
-include userland/base/libcrypto-compat/sources.mk
+include userland/base/libcrypto/sources.mk
 
 KEILAND_LINUX_TERMINAL_SOURCES := \
 	userland/desktop/terminal/main.c \
@@ -42,7 +42,7 @@ KEILAND_LINUX_TERMINAL_SOURCES := \
 	userland/base/ssh/ssh-config.c \
 	userland/base/ssh/ssh-hostfile.c \
 	userland/base/ssh/ssh-common.c \
-	$(LIBCRYPTO_COMPAT_SOURCES) \
-	$(LIBCRYPTO_COMPAT_POSIX_SOURCES)
+	$(LIBCRYPTO_SOURCES) \
+	$(LIBCRYPTO_POSIX_SOURCES)
 
-$(eval $(call KEILAND_LINUX_PROGRAM,terminal,bin,$(KEILAND_LINUX_TERMINAL_SOURCES),libkeiland.so libwayland-client.so libtruetype.so libpng-compat.so libz-compat.so libvulkan.so.1,-lm))
+$(eval $(call KEILAND_LINUX_PROGRAM,terminal,bin,$(KEILAND_LINUX_TERMINAL_SOURCES),libkeiland.so libwayland-client.so libtruetype.so libpng.so libz.so libvulkan.so.1,-lm))

@@ -26,7 +26,7 @@ and injects remote pointer and keyboard input into the compositor's seat.
    Credentials are encrypted to the client's ephemeral X25519 public key and
    never stored on disk.
 3. **Standard cryptographic primitives**:
-   All platforms use `<crypto/...>` (`libcrypto-compat`) with
+   All platforms use `<crypto/...>` (`libcrypto`) with
    X25519 key agreement, HKDF-SHA256 key derivation, ChaCha20 encryption, and
    HMAC-SHA256 authentication (Encrypt-then-MAC).
 4. **Non-blocking physical display rendering**:

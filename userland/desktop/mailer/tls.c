@@ -6,7 +6,7 @@
  */
 
 /*
- * Mail's TLS (mail.h): libssl-compat and libcrypto-compat (zedBSD's TLS
+ * Mail's TLS (mail.h): libssl and libcrypto (zedBSD's TLS
  * libraries, with OpenSSL 3.5's API) called directly; the program links
  * the two.
  *

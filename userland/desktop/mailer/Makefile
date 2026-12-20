@@ -5,7 +5,7 @@
 
 include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 
-# Mail's TLS (tls.c) is libssl-compat and libcrypto-compat, zedBSD's own TLS library, which the program links.
+# Mail's TLS (tls.c) is libssl and libcrypto, zedBSD's own TLS library, which the program links.
 # OpenSSL is never used.
 
 MAILER_SOURCES := \
@@ -25,4 +25,4 @@ MAILER_SOURCES := \
 	userland/desktop/mailer/account.c \
 	userland/desktop/mailer/secret.c
 
-$(eval $(call USERLAND_PACKAGE,mailer,mailer - Mail,x86_64,n,basic,$(MAILER_SOURCES),y,desktop,desktop/mailer,desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype base/libssl-compat base/libcrypto-compat,0755,program,,,usr/bin))
+$(eval $(call USERLAND_PACKAGE,mailer,mailer - Mail,x86_64,n,basic,$(MAILER_SOURCES),y,desktop,desktop/mailer,desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype base/libssl base/libcrypto,0755,program,,,usr/bin))
