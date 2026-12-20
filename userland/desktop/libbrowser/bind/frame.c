@@ -1769,6 +1769,10 @@ frame_remove_subtree(
 			element->child_source = NULL;
 			element->child_attribute = NULL;
 			element->child_navigation = NULL;
+			element->frame_handover = NULL;
+			element->frame_handover_origin = NULL;
+			element->frame_listeners = NULL;
+			element->frame_listeners_origin = NULL;
 			element->frame_proxy = NULL;
 			element->frame_refused = 0;
 			element->frame_name = NULL;

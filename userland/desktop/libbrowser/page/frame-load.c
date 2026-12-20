@@ -82,6 +82,7 @@ static int frame_ancestor_origins(struct page *page, struct dom_element *element
 static int frame_load_embedding(struct frame_load *load);
 static int frame_load_url_key(const char *text, size_t length, struct wb_buffer *out, int *valid);
 static int frame_load_current(struct frame_load *load);
+static void frame_load_drop_handover(struct frame_load *load);
 static int frame_load_activate(struct frame_load *load);
 static int frame_load_parse(struct frame_load *load, struct dom_document **document);
 static int frame_load_metadata(struct frame_load *load, struct dom_document *document);
@@ -1744,6 +1745,22 @@ frame_load_current(
 	return 1;
 }
 
+/* A load that ends with no document drops the history its frame's document left for it, unless a later navigation of the frame waits. */
+static void
+frame_load_drop_handover(
+	struct frame_load *load)
+{
+	struct dom_element *element;
+
+	element = load->element;
+	if (!frame_load_current(load))
+		return;
+	if (element->child_navigation != NULL && element->child_navigation != element->child_source)
+		return;
+	element->frame_handover = NULL;
+	element->frame_handover_origin = NULL;
+}
+
 /* Publishes a verified supported parse before inline scripts and actual completion events. */
 static int
 frame_load_activate(
@@ -1775,6 +1792,7 @@ frame_load_activate(
 	if (load->error != 0) {
 		if (load->error == ENOMEM)
 			return ENOMEM;
+		frame_load_drop_handover(load);
 		return 0;
 	}
 	if (load->element->tag == DOM_TAG_OBJECT && !load->blank &&
@@ -1787,15 +1805,19 @@ frame_load_activate(
 		error = frame_load_allowed(load->element->node.document, &load->response.url, load->element->tag == DOM_TAG_IFRAME, &allowed);
 		if (error != 0)
 			return error;
-		if (!allowed)
+		if (!allowed) {
+			frame_load_drop_handover(load);
 			return 0;
+		}
 
 		/* A redirect that ends at a document the frame would show for a second time among its ancestors ends there. */
 		error = frame_load_recursive(load->page, load->element, &load->response.url, &recursive);
 		if (error != 0)
 			return error;
-		if (recursive)
+		if (recursive) {
+			frame_load_drop_handover(load);
 			return 0;
+		}
 
 		/* The headers may forbid the document to be shown in a frame: it then stays an empty one of this agent. */
 		error = frame_load_embedding(load);
@@ -1881,8 +1903,10 @@ frame_load_activate(
 		error = frame_load_parse(load, &document);
 		if (error != 0) {
 			/* Unsupported MIME/ordinary refusal still creates no accessible child. */
-			if (error == ENOTSUP || error == EINVAL)
+			if (error == ENOTSUP || error == EINVAL) {
 				error = 0;
+				frame_load_drop_handover(load);
+			}
 			goto release_roots;
 		}
 

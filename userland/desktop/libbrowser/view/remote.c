@@ -609,6 +609,10 @@ view_remotes_load(
 	/* Succeeded: the iframe shows the frame; its parent waits for its load. */
 	element->frame_remote = remote;
 	element->frame_proxy = NULL;
+
+	/* The history a document of this agent left for the next one is not for the other agent's. */
+	element->frame_handover = NULL;
+	element->frame_handover_origin = NULL;
 	remote->loading = 1;
 	page_remote_loading(page, element);
 	return 0;

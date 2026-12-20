@@ -1412,6 +1412,14 @@ element_trace(
 		vm_heap_mark(heap, &element->child_attribute->cell);
 	if (element->child_navigation != NULL)
 		vm_heap_mark(heap, &element->child_navigation->cell);
+	if (element->frame_handover != NULL)
+		vm_heap_mark(heap, element->frame_handover);
+	if (element->frame_handover_origin != NULL)
+		vm_heap_mark(heap, &element->frame_handover_origin->cell);
+	if (element->frame_listeners != NULL)
+		vm_heap_mark(heap, element->frame_listeners);
+	if (element->frame_listeners_origin != NULL)
+		vm_heap_mark(heap, &element->frame_listeners_origin->cell);
 
 	/* The exact inline source remains live with its Element, independently of the rounded attribute. */
 	if (element->inline_style_source != NULL)
