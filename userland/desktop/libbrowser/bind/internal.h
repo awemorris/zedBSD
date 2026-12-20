@@ -1074,6 +1074,8 @@ int bind_collection_tag_name(struct vm_realm *realm, struct dom_node *root, stru
 int bind_collection_class_name(struct vm_realm *realm, struct dom_node *root, struct vm_object *names, vm_value *result);
 int bind_collection_element_name(struct vm_realm *realm, struct dom_node *root, struct vm_string *name, vm_value *result);
 int bind_child_nodes(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* Makes a static NodeList of the given nodes, owned by the owner's Document (collection.c). */
+int bind_static_node_list(struct vm_realm *realm, struct dom_node *owner, struct dom_node *const *nodes, size_t count, vm_value *result);
 int bind_qualified_name_matches(const struct dom_element *element, const struct vm_string *name, const struct vm_string *lower);
 
 /* Elements (element.c). */
