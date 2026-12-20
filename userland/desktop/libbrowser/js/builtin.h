@@ -82,7 +82,7 @@ int js_iterator_result(struct vm_realm *realm, vm_value value, int done, vm_valu
 int js_iterator_create_regexp_string(struct vm_realm *realm, vm_value regexp, struct vm_string *string, uint32_t kind, vm_value *result);
 int js_collection_step(vm_value collection, uint32_t *index, vm_value *key, vm_value *value);
 
-/* RegExp's algorithms that String.prototype's methods use (builtin_regexp.c). */
+/* RegExp's algorithms (builtin_regexp.c): String.prototype's methods call RegExp.prototype's by their symbols, not through these. */
 int js_regexp_is(vm_value value);
 int js_regexp_is_regexp(struct vm_realm *realm, vm_value value, int *is_regexp);
 int js_regexp_match_all_step(struct vm_realm *realm, vm_value regexp, struct vm_string *string, uint32_t kind, vm_value *result);
