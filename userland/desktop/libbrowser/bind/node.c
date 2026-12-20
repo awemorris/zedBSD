@@ -412,9 +412,10 @@ bind_remove_node(
 }
 
 /*
- * Puts a node, already adopted and without a parent, into parent before
+ * Puts a node without a parent into parent before
  * reference (at the end when reference is NULL); a fragment's children go
- * in, and the fragment, left empty, has its own record.  The nodes put in
+ * in, adopted as they leave it, and the fragment, left empty, has its own
+ * record.  The nodes put in
  * are kept in inserted, which the caller releases; no record of parent is
  * made, nor does the host hear of the nodes (bind_insert_finish does).
  */
@@ -450,6 +451,13 @@ bind_insert_nodes(
 	/* The fragment's emptying is one record of its own. */
 	if (inserted->count != 0) {
 		status = bind_environment_children_mutation(window, node, NULL, 0, inserted->nodes, inserted->count, NULL, NULL);
+		if (status != 0)
+			return status;
+	}
+
+	/* Each child, now out of the fragment, joins the parent's document. */
+	for (index = 0; index < inserted->count; index++) {
+		status = dom_adopt(parent->document, inserted->nodes[index]);
 		if (status != 0)
 			return status;
 	}

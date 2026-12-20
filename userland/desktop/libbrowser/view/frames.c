@@ -393,6 +393,64 @@ view_frames_count(
 	return count;
 }
 
+/*
+ * Tells whether an iframe's thread has work left by budget on the page's
+ * clock (the agent is held): news or work left for it, a request of its
+ * client under way, an animation frame of its window that waits for a
+ * present, or a timer of its window due by budget.
+ */
+int
+view_frames_busy(
+	struct view_frames *frames,
+	double budget)
+{
+	struct view_frame *frame;
+	struct bind_window *window;
+	size_t index;
+	double due;
+	int ending;
+	int rung;
+	int timer;
+
+	/* No frames, nothing under way. */
+	if (frames == NULL)
+		return 0;
+
+	/* Each live frame (the holder's list, read as the holder). */
+	for (index = 0; index < frames->live.count; index++) {
+		frame = *(struct view_frame **)wb_vector_at(&frames->live, index);
+		ending = portable_atomic_load(&frame->ending, PORTABLE_ACQUIRE);
+		if (ending)
+			continue;
+
+		/* News or work left for its thread. */
+		wb_mutex_lock(&frame->lock);
+
+		rung = frame->rung;
+
+		wb_mutex_unlock(&frame->lock);
+		if (rung)
+			return 1;
+
+		/* A request of its own under way (its count changes on its thread, with the agent held). */
+		if (net_loader_client_pending(frame->client) != 0)
+			return 1;
+
+		/* Its window's animation frames and timers. */
+		window = bind_frame_child(&frame->element->node);
+		if (window == NULL || window->detached)
+			continue;
+		if (bind_frames_waiting(window))
+			return 1;
+		timer = bind_next_timer(window, &due);
+		if (timer && due <= budget)
+			return 1;
+	}
+
+	/* Succeeded: every frame's thread is at rest by budget. */
+	return 0;
+}
+
 /* Reports the calls a page gives its iframes their threads (and its frames of other agents) through. */
 const struct page_frame_calls *
 view_frames_calls(void)

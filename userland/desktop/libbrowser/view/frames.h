@@ -66,6 +66,8 @@ void view_frames_deliver(struct view_frames *frames);
 
 /* How many iframes have a thread now (from any thread). */
 size_t view_frames_count(struct view_frames *frames);
+/* Whether an iframe's thread has work left by budget on the page's clock (the agent is held). */
+int view_frames_busy(struct view_frames *frames, double budget);
 
 /* The calls a page gives its iframes their threads through (context: the view's frames). */
 const struct page_frame_calls *view_frames_calls(void);

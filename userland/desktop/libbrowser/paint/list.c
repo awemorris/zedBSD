@@ -634,8 +634,13 @@ paint_dump(
 
 		/* A clip: the rectangle the items until its end are drawn inside. */
 		if (item->kind == PAINT_CLIP) {
-			wb_buffer_printf(out, "clip %.2f %.2f %.2f %.2f\n", (double)layout_to_px(item->x), (double)layout_to_px(item->y),
+			wb_buffer_printf(out, "clip %.2f %.2f %.2f %.2f", (double)layout_to_px(item->x), (double)layout_to_px(item->y),
 			    (double)layout_to_px(item->width), (double)layout_to_px(item->height));
+			if ((item->open & PAINT_CLIP_OPEN_X) != 0U)
+				wb_buffer_append_string(out, " open-x");
+			if ((item->open & PAINT_CLIP_OPEN_Y) != 0U)
+				wb_buffer_append_string(out, " open-y");
+			wb_buffer_append_string(out, "\n");
 			continue;
 		}
 
@@ -806,19 +811,23 @@ paint_clips_push(
 	inner = &clips->stack[clips->depth];
 	*inner = *outer;
 
-	/* Each edge moves in to the item's edge when that is further in. */
-	value = layout_to_px(item->x);
-	if (value > inner->left)
-		inner->left = value;
-	value = layout_to_px(item->y - scroll_y);
-	if (value > inner->top)
-		inner->top = value;
-	value = layout_to_px(item->x + item->width);
-	if (value < inner->right)
-		inner->right = value;
-	value = layout_to_px(item->y - scroll_y + item->height);
-	if (value < inner->bottom)
-		inner->bottom = value;
+	/* Each edge on an axis the clip cuts moves in to the item's edge when that is further in. */
+	if ((item->open & PAINT_CLIP_OPEN_X) == 0U) {
+		value = layout_to_px(item->x);
+		if (value > inner->left)
+			inner->left = value;
+		value = layout_to_px(item->x + item->width);
+		if (value < inner->right)
+			inner->right = value;
+	}
+	if ((item->open & PAINT_CLIP_OPEN_Y) == 0U) {
+		value = layout_to_px(item->y - scroll_y);
+		if (value > inner->top)
+			inner->top = value;
+		value = layout_to_px(item->y - scroll_y + item->height);
+		if (value < inner->bottom)
+			inner->bottom = value;
+	}
 
 	/* The same edges on whole pixels (rounded to the nearest), for glyphs. */
 	inner->pixel_left = (int)floorf(inner->left + 0.5f);
@@ -4473,6 +4482,7 @@ list_clip(
 	const struct layout_box *box)
 {
 	struct paint_item item;
+	unsigned axes;
 	int error;
 
 	/* Nothing to add after an error. */
@@ -4482,6 +4492,11 @@ list_clip(
 	/* The padding box: inside the borders. */
 	memset(&item, 0, sizeof(item));
 	item.kind = PAINT_CLIP;
+	axes = layout_clip_axes(box);
+	if ((axes & LAYOUT_CLIP_X) == 0U)
+		item.open |= PAINT_CLIP_OPEN_X;
+	if ((axes & LAYOUT_CLIP_Y) == 0U)
+		item.open |= PAINT_CLIP_OPEN_Y;
 	item.x = box->x + box->border[CSS_LEFT];
 	item.y = box->y + box->border[CSS_TOP];
 	item.width = box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT];

@@ -607,18 +607,20 @@ hit_clipped_out(
 {
 	layout_unit left;
 	layout_unit top;
+	unsigned axes;
 
 	/* A box that does not clip leaves its overflow everywhere. */
-	if (!layout_clips(box))
+	axes = layout_clip_axes(box);
+	if (axes == 0U)
 		return 0;
 
 	/* The padding box, on each axis the box clips. */
 	left = box->x + box->border[CSS_LEFT];
 	top = box->y + box->border[CSS_TOP];
-	if (!(box->style->overflow_x == CSS_OVERFLOW_VISIBLE && box->style->overflow_y == CSS_OVERFLOW_CLIP) &&
+	if ((axes & LAYOUT_CLIP_X) != 0U &&
 	    (x < left || x >= left + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT]))
 		return 1;
-	if (!(box->style->overflow_y == CSS_OVERFLOW_VISIBLE && box->style->overflow_x == CSS_OVERFLOW_CLIP) &&
+	if ((axes & LAYOUT_CLIP_Y) != 0U &&
 	    (y < top || y >= top + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM]))
 		return 1;
 	return 0;
