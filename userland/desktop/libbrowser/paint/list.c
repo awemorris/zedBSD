@@ -256,7 +256,8 @@ static void list_clip_rect(struct list_walk *walk, const struct list_area *area)
 static void list_frame(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
 static void list_clip(struct list_walk *walk, const struct layout_box *box);
 static void list_unclip(struct list_walk *walk);
-static int list_layer_clips(struct list_walk *walk, const struct layout_box *layer, int push);
+static int list_layer_clips(struct list_walk *walk, const struct layout_box *layer, const struct layout_box *top, int push);
+static void list_clip_scale(struct list_walk *walk, size_t at, const struct layout_box *box, const struct layout_box *top);
 static void list_pin_set(struct list_walk *walk, uint32_t pin);
 static void list_pin_box(struct list_walk *walk, const struct layout_box *box);
 static void list_pin_finish(struct list_walk *walk);
@@ -401,7 +402,7 @@ paint_build_items(
 			if (fade <= LIST_OPACITY_NONE)
 				continue;
 			list_layer_groups(&walk, layer);
-			clips = list_layer_clips(&walk, layer, 1);
+			clips = list_layer_clips(&walk, layer, NULL, 1);
 			first = list->items.count;
 
 			list_layer_turn(&walk, turn);
@@ -457,7 +458,7 @@ paint_build_items(
 		if (fade <= LIST_OPACITY_NONE)
 			continue;
 		list_layer_groups(&walk, layer);
-		clips = list_layer_clips(&walk, layer, 1);
+		clips = list_layer_clips(&walk, layer, NULL, 1);
 		list_pin_box(&walk, layer);
 		first = list->items.count;
 		list_layer_turn(&walk, turn);
@@ -4693,16 +4694,19 @@ _Static_assert(LAYOUT_CLIP_DEPTH == PAINT_CLIP_DEPTH, "a layer keeps the clips t
  * escape (an absolute box escapes those inside its containing block, a
  * fixed one up to the box that contains it, or all of them in the viewport, and a box
  * inside one escapes what it escapes),
- * the outermost first, and reports how many were added (push zero
- * only counts them).
+ * the outermost first, each scaled as the content of its box is (up to top,
+ * as list_layer_scale), and reports how many were added (push zero only
+ * counts them).
  */
 static int
 list_layer_clips(
 	struct list_walk *walk,
 	const struct layout_box *layer,
+	const struct layout_box *top,
 	int push)
 {
 	const struct layout_box *around[LAYOUT_CLIP_DEPTH];
+	size_t at;
 	int count;
 	int clips;
 
@@ -4712,11 +4716,39 @@ list_layer_clips(
 	/* The clips, the outermost first, each moved as the box of the clip is. */
 	for (clips = count; push && clips > 0; clips--) {
 		list_pin_box(walk, around[clips - 1]);
+		at = walk->list->items.count;
 		list_clip(walk, around[clips - 1]);
+		list_clip_scale(walk, at, around[clips - 1], top);
 	}
 
 	/* Reports how many there are. */
 	return count;
+}
+
+/*
+ * Scales the clip added at an index to a box's padding box by the transform
+ * scales of the box and its ancestors up to top (that one included; NULL: up
+ * to the root), as the box's content is painted; a box above top is not.
+ */
+static void
+list_clip_scale(
+	struct list_walk *walk,
+	size_t at,
+	const struct layout_box *box,
+	const struct layout_box *top)
+{
+	const struct layout_box *up;
+
+	/* A box outside top keeps its clip as it is. */
+	for (up = box; top != NULL && up != NULL && up != top; up = up->parent)
+		;
+	if (up == NULL || walk->error != 0)
+		return;
+
+	/* The box's own scale, then its ancestors'. */
+	list_scale(walk, at, box);
+	if (box != top)
+		list_layer_scale(walk, at, box, top);
 }
 
 /*
@@ -4936,7 +4968,7 @@ list_vt_paint(
 			fade = list_layer_opacity(layer, NULL);
 			if (fade <= LIST_OPACITY_NONE)
 				continue;
-			clips = list_layer_clips(&sub, layer, 1);
+			clips = list_layer_clips(&sub, layer, NULL, 1);
 			first = sub.list->items.count;
 			list_layer_turn(&sub, turn);
 			list_layer_scale(&sub, first, layer, NULL);
@@ -4986,7 +5018,7 @@ list_vt_paint(
 			fade = list_layer_opacity(layer, capture);
 			if (fade <= LIST_OPACITY_NONE)
 				continue;
-			clips = list_layer_clips(&sub, layer, 1);
+			clips = list_layer_clips(&sub, layer, capture, 1);
 			first = sub.list->items.count;
 			list_box(&sub, layer, layer, 0);
 			list_layer_scale(&sub, first, layer, capture);
