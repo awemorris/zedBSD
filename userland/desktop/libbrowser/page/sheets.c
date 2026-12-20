@@ -69,6 +69,8 @@ struct page_sheet {
 	int top;
 	/* A frame's document uses it (or a sheet it uses imports it): its arrival makes the frames' cascades again. */
 	int frame;
+	/* An external sheet's number in the page (from 1, never given again): how a frame's cascade names a sheet it waits for. */
+	uint32_t number;
 	/* A text entry (no location) made for the page's own link's sheet the CSSOM edited: the location its URLs and imports resolve against. */
 	char *base;
 	/* An external sheet's text as it came (UTF-8, no byte order mark), for the CSSOM. */
@@ -95,7 +97,8 @@ static int sheets_add_style(struct page *page, struct dom_element *element);
 static int sheets_add_link(struct page *page, struct dom_element *element);
 static int sheets_is_stylesheet_link(const struct dom_element *element);
 static int sheets_word_in(const struct vm_string *list, const char *word);
-static int sheets_add_loaded(struct page *page, struct css_engine *engine, struct page_sheet *entry, const struct css_media **chain, size_t depth);
+static int sheets_add_loaded(struct page *page, struct css_engine *engine, struct page_sheet *entry, const struct css_media **chain, size_t depth, struct bind_sheet_waits *waits);
+static void sheets_note_wait(struct bind_sheet_waits *waits, const struct page_sheet *entry);
 static int sheets_imports_settled(struct page *page, const struct page_sheet *entry, size_t depth, int *failed);
 static int sheets_element_media(struct css_engine *engine, const struct dom_element *element, const struct css_media **chain);
 static int sheets_external(struct page *page, const char *location, struct page_sheet **found);
@@ -110,7 +113,7 @@ static void sheets_drop_unused(struct page *page);
 static void sheets_free(struct page_sheet *entry);
 static void sheets_origin(struct page *page, struct page_sheet *entry, const char *final_url, const char *headers, size_t length);
 static int sheets_edited_entry(struct page *page, struct wb_units *units, const char *base, struct page_sheet **found);
-static int sheets_add_link_sheet(struct page *page, struct css_engine *engine, struct dom_element *element, struct page_sheet *entry, const struct css_media **chain);
+static int sheets_add_link_sheet(struct page *page, struct css_engine *engine, struct dom_element *element, struct page_sheet *entry, const struct css_media **chain, struct bind_sheet_waits *waits);
 
 /*
  * Starts a page's table of sheets empty.
@@ -124,6 +127,7 @@ page_sheets_init(
 	wb_vector_init(&page->link_events, sizeof(struct page_link_event));
 	page->sheets_generation = 0;
 	page->frame_sheets_generation = 0;
+	page->sheet_numbers = 0;
 	page->styled_sheets = 0;
 	page->styling = 0;
 }
@@ -421,7 +425,7 @@ sheets_add_style(
 	if (error != 0)
 		return error;
 	first = css_engine_sheet_count(page->css);
-	error = sheets_add_loaded(page, page->css, entry, chain, 1);
+	error = sheets_add_loaded(page, page->css, entry, chain, 1, NULL);
 	if (error != 0)
 		return error;
 
@@ -587,7 +591,7 @@ sheets_add_link(
 	if (error != 0)
 		return error;
 	first = css_engine_sheet_count(page->css);
-	error = sheets_add_link_sheet(page, page->css, element, entry, chain);
+	error = sheets_add_link_sheet(page, page->css, element, entry, chain, NULL);
 	if (error != 0)
 		return error;
 	css_engine_set_owner_from(page->css, first, element);
@@ -750,7 +754,8 @@ sheets_add_imports(
 	const char *base,
 	int blocking,
 	const struct css_media **chain,
-	size_t depth)
+	size_t depth,
+	struct bind_sheet_waits *waits)
 {
 	struct page_sheet *imported;
 	struct wb_buffer held;
@@ -802,7 +807,7 @@ sheets_add_imports(
 
 		/* Its own imports and rules, under the import's media list too. */
 		chain[depth] = css_sheet_import_media(sheet, index);
-		error = sheets_add_loaded(page, engine, imported, chain, depth + 1U);
+		error = sheets_add_loaded(page, engine, imported, chain, depth + 1U, waits);
 		if (error != 0) {
 			wb_buffer_release(&held);
 			return error;
@@ -826,7 +831,8 @@ sheets_add_loaded(
 	struct css_engine *engine,
 	struct page_sheet *entry,
 	const struct css_media **chain,
-	size_t depth)
+	size_t depth,
+	struct bind_sheet_waits *waits)
 {
 	int error;
 
@@ -836,11 +842,15 @@ sheets_add_loaded(
 		entry->top = 1;
 	else
 		entry->frame = 1;
-	if (entry->sheet == NULL)
+	if (entry->sheet == NULL) {
+		/* A frame's cascade made without a sheet on its way is made again when it comes. */
+		if (waits != NULL && !entry->failed)
+			sheets_note_wait(waits, entry);
 		return 0;
+	}
 
 	/* The imported sheets first. */
-	error = sheets_add_imports(page, engine, entry->sheet, entry->location != NULL ? entry->location : entry->base, entry->blocking, chain, depth);
+	error = sheets_add_imports(page, engine, entry->sheet, entry->location != NULL ? entry->location : entry->base, entry->blocking, chain, depth, waits);
 	if (error != 0)
 		return error;
 
@@ -892,6 +902,7 @@ sheets_external(
 	if (entry == NULL)
 		return ENOMEM;
 	entry->page = page;
+	entry->number = ++page->sheet_numbers;
 	entry->location = strdup(location);
 	if (entry->location == NULL) {
 		free(entry);
@@ -1356,7 +1367,8 @@ page_sheets_link(
 	void *context,
 	struct css_engine *engine,
 	struct dom_element *element,
-	const char *base)
+	const char *base,
+	struct bind_sheet_waits *waits)
 {
 	struct page *page;
 	struct page_sheet *entry;
@@ -1386,7 +1398,7 @@ page_sheets_link(
 	if (error != 0)
 		return error;
 	first = css_engine_sheet_count(engine);
-	error = sheets_add_link_sheet(page, engine, element, entry, chain);
+	error = sheets_add_link_sheet(page, engine, element, entry, chain, waits);
 	if (error != 0)
 		return error;
 	css_engine_set_owner_from(engine, first, element);
@@ -1405,6 +1417,58 @@ page_sheets_frame_generation(
 {
 	/* The page's count. */
 	return ((struct page *)context)->frame_sheets_generation;
+}
+
+/*
+ * Tells whether a sheet a frame's cascade waits for (numbers, as
+ * page_sheets_link noted them) came or failed (struct bind_host's
+ * sheets_came); a number the table no longer has counts as one that came.
+ */
+int
+page_sheets_came(
+	void *context,
+	const struct wb_vector *numbers)
+{
+	struct page *page;
+	struct page_sheet *entry;
+	uint32_t number;
+	size_t wait;
+	size_t index;
+
+	/* Each sheet waited for, found by its number. */
+	page = context;
+	for (wait = 0; wait < numbers->count; wait++) {
+		number = *(const uint32_t *)wb_vector_at(numbers, wait);
+		entry = NULL;
+		for (index = 0; index < page->sheets.count; index++) {
+			entry = *(struct page_sheet **)wb_vector_at(&page->sheets, index);
+			if (entry->number == number)
+				break;
+			entry = NULL;
+		}
+		if (entry == NULL || entry->sheet != NULL || entry->failed)
+			return 1;
+	}
+
+	/* All are still on their way. */
+	return 0;
+}
+
+/* Notes that a frame's cascade was made without a sheet on its way (once; one that cannot be noted makes any arrival count). */
+static void
+sheets_note_wait(
+	struct bind_sheet_waits *waits,
+	const struct page_sheet *entry)
+{
+	size_t index;
+
+	/* A sheet noted already (two links, or two imports, name it). */
+	for (index = 0; index < waits->numbers.count; index++) {
+		if (*(const uint32_t *)wb_vector_at(&waits->numbers, index) == entry->number)
+			return;
+	}
+	if (wb_vector_push(&waits->numbers, &entry->number) != 0)
+		waits->lost = 1;
 }
 
 /*
@@ -1740,7 +1804,8 @@ sheets_add_edited_owned(
 	struct css_engine *engine,
 	struct page_sheet *entry,
 	const struct wb_units *units,
-	const struct css_media **chain)
+	const struct css_media **chain,
+	struct bind_sheet_waits *waits)
 {
 	struct sheets_resolving resolving;
 	struct css_sheet *sheet;
@@ -1759,7 +1824,7 @@ sheets_add_edited_owned(
 	}
 
 	/* The sheets it imports, then its own rules, which the engine owns from here. */
-	error = sheets_add_imports(page, engine, sheet, entry->location, 0, chain, 1);
+	error = sheets_add_imports(page, engine, sheet, entry->location, 0, chain, 1, waits);
 	if (error == 0)
 		error = css_engine_add_owned(engine, sheet, chain, 1);
 	if (error != 0) {
@@ -1782,7 +1847,8 @@ sheets_add_link_sheet(
 	struct css_engine *engine,
 	struct dom_element *element,
 	struct page_sheet *entry,
-	const struct css_media **chain)
+	const struct css_media **chain,
+	struct bind_sheet_waits *waits)
 {
 	struct page_sheet *edited;
 	struct wb_units units;
@@ -1805,12 +1871,12 @@ sheets_add_link_sheet(
 	}
 	if (use == BIND_SHEET_ORIGINAL) {
 		wb_units_release(&units);
-		return sheets_add_loaded(page, engine, entry, chain, 1);
+		return sheets_add_loaded(page, engine, entry, chain, 1, waits);
 	}
 
 	/* A frame's edited sheet is its engine's own. */
 	if (engine != page->css) {
-		error = sheets_add_edited_owned(page, engine, entry, &units, chain);
+		error = sheets_add_edited_owned(page, engine, entry, &units, chain, waits);
 		wb_units_release(&units);
 		return error;
 	}
@@ -1820,7 +1886,7 @@ sheets_add_link_sheet(
 	wb_units_release(&units);
 	if (error != 0)
 		return error;
-	return sheets_add_loaded(page, engine, edited, chain, 1);
+	return sheets_add_loaded(page, engine, edited, chain, 1, NULL);
 }
 
 /*

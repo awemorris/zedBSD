@@ -506,6 +506,16 @@ struct bind_link_state {
 /* What a link's sheet is for the cascade: as fetched, switched off, or as the CSSOM edited it. */
 enum bind_sheet_use { BIND_SHEET_ORIGINAL, BIND_SHEET_DISABLED, BIND_SHEET_EDITED };
 
+/*
+ * The sheets a frame's cascade was made without because they were still on their way (struct bind_host's link_sheet):
+ * the host's number of each (uint32_t), and whether one could not be noted (out of memory: any sheet that comes or
+ * fails then makes the cascade again).
+ */
+struct bind_sheet_waits {
+	struct wb_vector numbers;
+	int lost;
+};
+
 struct bind_host {
 	void *context;
 	void (*console)(void *context, int level, const char *text, size_t length);
@@ -662,11 +672,14 @@ struct bind_host {
 	/*
 	 * A <link> of a frame's document (link_sheet): when it names a style sheet in use, that sheet and the ones its @import
 	 * rules name are added to engine after the sheets added before it, its href resolved against base (the document's base
-	 * URL); a location met the first time is fetched.  sheets_generation changes whenever such a sheet came or failed (the
-	 * frame's cascade is then made again).  Both may be NULL: a frame's links name no sheet.
+	 * URL); a location met the first time is fetched, and the sheets it adds nothing of yet because they are still on
+	 * their way (itself, or one it imports) are noted in waits.  sheets_generation changes whenever such a sheet came or
+	 * failed; sheets_came then tells whether one of the numbers waits noted did (the frame's cascade is then made again).
+	 * All may be NULL: a frame's links name no sheet.
 	 */
-	int (*link_sheet)(void *context, struct css_engine *engine, struct dom_element *element, const char *base);
+	int (*link_sheet)(void *context, struct css_engine *engine, struct dom_element *element, const char *base, struct bind_sheet_waits *waits);
 	uint32_t (*sheets_generation)(void *context);
+	int (*sheets_came)(void *context, const struct wb_vector *numbers);
 	/*
 	 * Tells what the sheet of a <link> of the window's document is (a location the host has not met is fetched).  It is
 	 * called from the thread that runs the document's scripts only.  May be NULL: no link has a sheet.  0 or ENOMEM.
