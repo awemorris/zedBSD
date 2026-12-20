@@ -1678,7 +1678,7 @@ document_referrer(
 	return 0;
 }
 
-/* Reports whether the document is hidden: the page is shown while it runs (hidden). */
+/* Reports whether the document is hidden: its page has been hidden (pagehide) and not shown again (hidden). */
 static int
 document_hidden(
 	struct vm_realm *realm,
@@ -1688,6 +1688,7 @@ document_hidden(
 	vm_value *result)
 {
 	struct dom_document *document;
+	struct bind_window *window;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -1698,12 +1699,13 @@ document_hidden(
 	if (status != 0)
 		return status;
 
-	/* Succeeded: not hidden. */
-	*result = VM_VALUE_FALSE;
+	/* Succeeded: hidden when its window is (a document without a window is not). */
+	window = document->view;
+	*result = (window != NULL && window->hidden) ? VM_VALUE_TRUE : VM_VALUE_FALSE;
 	return 0;
 }
 
-/* Reports the document's visibility: visible (visibilityState). */
+/* Reports the document's visibility: hidden once its page has been hidden, else visible (visibilityState). */
 static int
 document_visibility_state(
 	struct vm_realm *realm,
@@ -1712,13 +1714,21 @@ document_visibility_state(
 	unsigned count,
 	vm_value *result)
 {
+	struct dom_document *document;
+	struct bind_window *window;
 	int status;
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* The page is shown while it runs. */
-	status = document_constant_string(realm, this_value, "visible", result);
+	/* The document. */
+	status = document_this(realm, this_value, &document);
+	if (status != 0)
+		return status;
+
+	/* The state its window is in (a document without a window is visible). */
+	window = document->view;
+	status = document_constant_string(realm, this_value, (window != NULL && window->hidden) ? "hidden" : "visible", result);
 	if (status != 0)
 		return status;
 

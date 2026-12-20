@@ -453,6 +453,30 @@ bind_window_set_unloading(
 }
 
 /*
+ * Sets the visibility state of the window's document and fires
+ * visibilitychange at it when the state changes.  Returns what firing the
+ * event returns (0 when nothing changed).
+ */
+int
+bind_window_set_hidden(
+	struct bind_window *window,
+	int hidden)
+{
+	int canceled;
+
+	/* The flag is 0 or 1. */
+	hidden = hidden != 0;
+
+	/* Nothing changes: no event. */
+	if (window->hidden == hidden)
+		return 0;
+
+	/* The state changes, and the document hears it (bubbling, not cancelable). */
+	window->hidden = hidden;
+	return bind_fire_event(window, &window->document->node, "visibilitychange", BIND_EVENT_BUBBLES, &canceled);
+}
+
+/*
  * Tells the window the size of the viewport, in CSS pixels
  * (innerWidth and innerHeight).
  */

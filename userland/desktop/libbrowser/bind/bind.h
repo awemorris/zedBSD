@@ -654,6 +654,8 @@ void bind_window_set_ready_state(struct bind_window *window, const char *state);
 int bind_window_update_ready_state(struct bind_window *window, const char *state);
 void bind_window_set_load_ended(struct bind_window *window);
 void bind_window_set_unloading(struct bind_window *window);
+/* Sets the visibility state of the window's document ("hidden" or "visible"), firing visibilitychange at it when it changes. */
+int bind_window_set_hidden(struct bind_window *window, int hidden);
 void bind_window_set_current_script(struct bind_window *window, struct dom_node *script);
 /*
  * Tells a media element's script side what the host saw (BIND_MEDIA_NOTIFY_*

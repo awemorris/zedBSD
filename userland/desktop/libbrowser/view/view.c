@@ -333,6 +333,8 @@ struct browser_view {
 	int arrived_no_store;
 	struct view_kept kept[VIEW_KEPT_MAX];
 	size_t kept_count;
+	/* The page shown heard that the view closes (view_close_page): it does not hear it twice. */
+	int page_closed;
 	int finishing_step;
 	size_t finishing_index;
 	uint64_t finishing_since;
@@ -617,6 +619,35 @@ browser_view_create(
 	return 0;
 }
 
+/*
+ * Tells the page shown that the view closes (page_close), with a second
+ * for its listeners, after which they are stopped; on the thread that runs
+ * the view's scripts (the program's for a view of its thread, the script
+ * thread for a view of its own threads, which calls it before
+ * browser_view_destroy).  Only once.
+ */
+void
+view_close_page(
+	struct browser_view *view)
+{
+	struct vm_agent *agent;
+	struct page *page;
+
+	/* Once, and only for a page with a window. */
+	if (view->page_closed)
+		return;
+	view->page_closed = 1;
+	page = view->page;
+	if (page == NULL || page->window == NULL)
+		return;
+
+	/* The listeners' time, in the agent the page's tasks run in (a failure of theirs does not keep the view). */
+	agent = vm_heap_agent(page->heap);
+	vm_agent_set_deadline(agent, VIEW_UNLOAD_MS);
+	(void)page_close(page);
+	vm_agent_clear_deadline(agent);
+}
+
 /* Ends a view: its objects on the caller's GPU, a load under way, the page, the history and the loader, in that order. */
 void
 browser_view_destroy(
@@ -635,6 +666,9 @@ browser_view_destroy(
 		view_front_destroy(view);
 		return;
 	}
+
+	/* The page shown hears that the view closes, while all it may use is still there. */
+	view_close_page(view);
 
 	/* The renderer and the framebuffers on the caller's device, and the drawing's frame, text and lock. */
 	view_gpu_close(view);
