@@ -193,6 +193,8 @@ static int script_node_inserted(void *context, struct dom_node *node);
 static int script_checkpoint(void *context);
 static int script_document_write(void *context, const uint16_t *units, size_t length);
 static int script_walk_inserted(struct page *page, struct bind_window *window, struct dom_node *node, int depth);
+static int script_inert(const struct dom_node *node);
+static void script_mark_inert(struct dom_node *node, int inert, int depth);
 static int script_prepare_dynamic(struct page *page, struct bind_window *window, struct dom_element *script);
 static int script_prepare_external(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src, int parser_async);
 static int script_prepare_module(struct page *page, struct bind_window *window, struct dom_element *script, const struct dom_attribute *src);
@@ -1302,10 +1304,18 @@ script_node_inserted(
 	struct page *page;
 	struct dom_document *document;
 	struct bind_window *window;
+	int inert;
 	int error;
 
-	/* Only a subtree that went into its document's tree, or a shadow tree in it, is connected. */
+	/* A subtree that went into a template's contents is of their inert document until it moves out again. */
 	page = context;
+	if (node->parent != NULL) {
+		inert = script_inert(node->parent);
+		if (inert != ((node->flags & DOM_NODE_TEMPLATE_INERT) != 0))
+			script_mark_inert(node, inert, 0);
+	}
+
+	/* Only a subtree that went into its document's tree, or a shadow tree in it, is connected. */
 	if (node->document == NULL || !dom_is_connected(node))
 		return 0;
 
@@ -1474,6 +1484,51 @@ script_walk_inserted(
 
 	/* Succeeded: the subtree's scripts were prepared. */
 	return 0;
+}
+
+/*
+ * Tells whether a node is of a template's inert contents document: a script
+ * moved it there (and has not moved it out), or its shadow-including root is
+ * a template's contents.
+ */
+static int
+script_inert(
+	const struct dom_node *node)
+{
+	const struct dom_node *root;
+	const struct dom_element *host;
+
+	/* A node a script moved into a template's contents. */
+	if ((node->flags & DOM_NODE_TEMPLATE_INERT) != 0)
+		return 1;
+
+	/* Otherwise its shadow-including root tells: a template's contents are the fragment roots that are not shadow roots. */
+	root = dom_tree_root(node);
+	for (host = dom_shadow_host(root); host != NULL; host = dom_shadow_host(root))
+		root = dom_tree_root(&host->node);
+	return (root->flags & DOM_NODE_TEMPLATE_INERT) != 0 || dom_fragment_host(root) != NULL;
+}
+
+/* Marks an inserted subtree, shadow trees included, as of a template's inert contents document or not. */
+static void
+script_mark_inert(
+	struct dom_node *node,
+	int inert,
+	int depth)
+{
+	struct dom_node *child;
+
+	/* Stops at the parser's maximum nesting. */
+	if (depth > SCRIPT_INSERT_DEPTH)
+		return;
+	if (inert)
+		node->flags |= DOM_NODE_TEMPLATE_INERT;
+	else
+		node->flags &= (uint16_t)~DOM_NODE_TEMPLATE_INERT;
+	if (node->type == DOM_ELEMENT && ((struct dom_element *)node)->shadow_root != NULL)
+		script_mark_inert(((struct dom_element *)node)->shadow_root, inert, depth + 1);
+	for (child = node->first_child; child != NULL; child = child->next)
+		script_mark_inert(child, inert, depth + 1);
 }
 
 /* Prepares one script made by DOM operations: inline now, or an external script asynchronously; without a window it is only marked started. */
@@ -1925,8 +1980,8 @@ script_entry_window(
 {
 	struct bind_window *window;
 
-	/* A script moved to another document does not run (the standard's execution check). */
-	if (entry->element->node.document != entry->document)
+	/* A script moved to another document, or into a template's contents, does not run (the standard's execution check). */
+	if (entry->element->node.document != entry->document || script_inert(&entry->element->node))
 		return NULL;
 	window = entry->document->view;
 	if (window == NULL || window->detached)
@@ -3676,6 +3731,10 @@ page_deferred_run(
 
 	for (index = 0; index < page->deferred_scripts.count; index++) {
 		script = *(struct dom_element **)wb_vector_at(&page->deferred_scripts, index);
+
+		/* One moved to another document, or into a template's contents, does not run, and hears nothing. */
+		if (script->node.document != page->document || script_inert(&script->node))
+			continue;
 		error = script_attribute(page, script, "src", &src);
 		if (error != 0 || src == NULL)
 			return error;

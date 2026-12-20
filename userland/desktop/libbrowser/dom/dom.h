@@ -33,6 +33,9 @@
 /* Made by a document's parser (not a fragment's) and, for a script, not given up by it: a style sheet it links blocks the parser's scripts, and insertion does not prepare such a script. */
 #define DOM_NODE_PARSER_CREATED 0x0008U
 
+/* A script moved the node into a template's contents, whose inert document it stays of until it moves out again: a script element runs no more there. */
+#define DOM_NODE_TEMPLATE_INERT 0x0010U
+
 /*
  * The kinds of node, numbered as the DOM's nodeType numbers them.
  */
