@@ -145,6 +145,7 @@ bind_inner_html_set(
 	struct dom_node *fragment;
 	struct dom_node *removed;
 	struct dom_shadow_root *shadow;
+	struct vm_cell *fragment_root;
 	int status;
 
 	/* The element (a shadow root's host), and the fragment parsed in its context. */
@@ -171,19 +172,36 @@ bind_inner_html_set(
 	}
 	window = bind_window_of(realm);
 
+	/* The fragment survives the listeners of the frames that are unloaded. */
+	fragment_root = &fragment->cell;
+	status = vm_heap_add_root(realm->heap, &fragment_root);
+	if (status != 0)
+		return status;
+
+	/* The frames in the old children are unloaded before they go. */
+	status = bind_frames_unload(target, 0);
+	if (status != 0)
+		goto cleanup;
+
 	/* The old children go. */
 	while (target->first_child != NULL) {
 		removed = target->first_child;
 		dom_remove(removed);
 		status = bind_environment_child_mutation(window, target, NULL, removed);
 		if (status != 0)
-			return status;
+			goto cleanup;
 	}
 
-	/* Succeeded: the fragment's nodes are the children. */
+	/* The fragment's nodes are the children. */
 	status = bind_insert(realm, target, fragment, NULL);
+
+cleanup:
+	/* The fragment is held until the children are inserted. */
+	vm_heap_remove_root(realm->heap, &fragment_root);
 	if (status != 0)
 		return status;
+
+	/* Succeeded: the fragment's nodes are the children. */
 	return 0;
 }
 
@@ -240,6 +258,11 @@ bind_outer_html_set(
 	*result = VM_VALUE_UNDEFINED;
 	window = bind_window_of(realm);
 	status = markup_element_this(realm, this_value, &element);
+	if (status != 0)
+		return status;
+
+	/* The frames in the element are unloaded before it goes. */
+	status = bind_frames_unload(&element->node, 1);
 	if (status != 0)
 		return status;
 	parent = element->node.parent;
@@ -718,28 +741,48 @@ markup_insert(
 	int *inserted)
 {
 	struct dom_node *parent;
+	struct dom_node *reference;
+	struct vm_cell *roots[2];
+	unsigned registered;
 	int status;
 
 	/* Chooses where the node goes. */
 	*inserted = 0;
 	parent = element->node.parent;
+	reference = NULL;
 	switch (position) {
 	case MARKUP_BEFORE_BEGIN:
 		if (parent == NULL)
 			return 0;
-		status = bind_insert(realm, parent, node, &element->node);
+		reference = &element->node;
 		break;
 	case MARKUP_AFTER_BEGIN:
-		status = bind_insert(realm, &element->node, node, element->node.first_child);
+		parent = &element->node;
+		reference = element->node.first_child;
 		break;
 	case MARKUP_BEFORE_END:
-		status = bind_insert(realm, &element->node, node, NULL);
+		parent = &element->node;
 		break;
 	default:
 		if (parent == NULL)
 			return 0;
-		status = bind_insert(realm, parent, node, element->node.next);
+		reference = element->node.next;
 		break;
+	}
+
+	/* The place survives the listeners that the insertion runs. */
+	roots[0] = &parent->cell;
+	roots[1] = reference != NULL ? &reference->cell : NULL;
+	for (registered = 0; registered < 2U; registered++) {
+		status = vm_heap_add_root(realm->heap, &roots[registered]);
+		if (status != 0)
+			break;
+	}
+	if (registered == 2U)
+		status = bind_insert(realm, parent, node, reference);
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(realm->heap, &roots[registered]);
 	}
 
 	/* A failed insertion. */

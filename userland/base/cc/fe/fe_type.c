@@ -209,6 +209,7 @@ fe_type_pointer(
 	/* A pointer type is a fresh node over its pointee. */
 	type = type_new(ctx, FE_TY_POINTER);
 	type->base = pointee;
+	type->depth = fe_type_depth(pointee) + 1;
 
 	/* Succeeded: the pointer type. */
 	return type;
@@ -229,6 +230,7 @@ fe_type_array(
 	/* An array type is a fresh node over its element type. */
 	type = type_new(ctx, FE_TY_ARRAY);
 	type->base = element;
+	type->depth = fe_type_depth(element) + 1;
 	type->array_length = length;
 	type->array_complete = 0;
 	if (complete != 0)
@@ -248,11 +250,24 @@ fe_type_function(
 	const struct fe_func_info *info)
 {
 	struct fe_type *type;
+	unsigned depth;
+	unsigned index;
+	unsigned part;
 
 	/* A function type is a fresh node over its return type; info is shared, not copied. */
 	type = type_new(ctx, FE_TY_FUNCTION);
 	type->base = ret;
 	type->func = info;
+
+	/* It is one level above the deepest of the return type and the parameter types. */
+	depth = fe_type_depth(ret);
+	for (index = 0; index < info->param_count; index++) {
+		part = fe_type_depth(info->params[index].type);
+		if (part > depth)
+			depth = part;
+	}
+
+	type->depth = depth + 1;
 
 	/* Succeeded: the function type. */
 	return type;
@@ -299,6 +314,21 @@ fe_record_new(
 }
 
 /*
+ * Returns the levels of derivations and members below type: a struct or union
+ * has the depth of its record, which is 0 while the record is incomplete.
+ */
+unsigned
+fe_type_depth(
+	const struct fe_type *type)
+{
+	/* A struct or union is as deep as the members its record holds. */
+	if (type->kind == FE_TY_STRUCT || type->kind == FE_TY_UNION)
+		return type->record->depth;
+
+	return type->depth;
+}
+
+/*
  * Completes a struct or union with its members and lays it out by the target's psABI rules: 0, or -1 after a diagnostic.
  *
  * The record's packed flag and tag alignment are set before this call; the
@@ -316,6 +346,8 @@ fe_record_complete(
 	unsigned index;
 	unsigned long errors_before;
 	uint64_t size;
+	unsigned depth;
+	unsigned part;
 	int status;
 	int has_named;
 	int has_const;
@@ -376,7 +408,16 @@ fe_record_complete(
 			has_const = 1;
 	}
 
+	/* The record is one level above its deepest member type. */
+	depth = 0;
+	for (index = 0; index < member_count; index++) {
+		part = fe_type_depth(copy[index].type);
+		if (part > depth)
+			depth = part;
+	}
+
 	/* Publishes the members and the facts about them. */
+	record->depth = depth + 1;
 	record->members = copy;
 	record->member_count = member_count;
 	record->has_const_member = has_const;
@@ -1386,6 +1427,7 @@ fe_type_vla(
 	/* Every call makes its own node, so two declarations never share a run-time size. */
 	type = type_new(ctx, FE_TY_ARRAY);
 	type->base = element;
+	type->depth = fe_type_depth(element) + 1;
 	type->array_complete = 1;
 	type->is_vla = 1;
 	type->vla_length = length;

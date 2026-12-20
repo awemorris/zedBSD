@@ -38,11 +38,13 @@
 
 /*
  * The first bytes of each record kind, a line of ASCII ending in '\n'.
+ * CACHE 1 (a cache record without the response's header lines) is not
+ * read: such a record does not decode, and the cache removes it.
  * LOCAL 1 is the format of earlier engines (no origin inside, read only);
  * LOCAL 2 is what the engine writes.
  */
 #define WB_STORAGE_MAGIC_COOKIE		"KEILAND COOKIE 1\n"
-#define WB_STORAGE_MAGIC_CACHE		"KEILAND CACHE 1\n"
+#define WB_STORAGE_MAGIC_CACHE		"KEILAND CACHE 2\n"
 #define WB_STORAGE_MAGIC_LOCAL_1	"KEILAND LOCAL STORAGE 1\n"
 #define WB_STORAGE_MAGIC_LOCAL_2	"KEILAND LOCAL STORAGE 2\n"
 
@@ -101,6 +103,8 @@ struct wb_storage_cache_entry {
 	size_t content_type_length;
 	const char *etag;		/* may be empty: then max_age decides alone */
 	size_t etag_length;
+	const char *headers;		/* the header lines kept, "Name: value" each ending in LF; may be empty */
+	size_t headers_length;
 	int64_t stored;			/* when stored or last revalidated, ms since 1970 UTC */
 	int64_t max_age;		/* seconds it stays fresh, or -1 for none */
 	int no_cache;			/* 1: revalidate before every use; 0 otherwise */
@@ -220,7 +224,7 @@ int wb_storage_cookie_decode(const void *bytes, size_t length, struct wb_storage
  * Appends a cache record:
  *   WB_STORAGE_MAGIC_CACHE,
  *   u32 length and bytes of url (the original key),
- *   u32 length and bytes of content_type, then of etag,
+ *   u32 length and bytes of content_type, then of etag, then of headers,
  *   i64 stored, i64 max_age, u32 no_cache (0 or 1),
  *   u32 length and bytes of body.
  * Returns 0, EINVAL (NULL arguments, url empty, max_age below -1, no_cache

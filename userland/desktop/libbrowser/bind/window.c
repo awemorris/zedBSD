@@ -1788,13 +1788,15 @@ window_make_interface(
 		}
 	}
 
-	/* HTML elements, the document and the window have the event handler attributes. */
+	/* HTML elements, the document and the window have the event handler attributes (the body and frameset elements the window's). */
 	if (index == BIND_HTML_ELEMENT ||
 	    index == BIND_SVG_ELEMENT ||
 	    index == BIND_MATHML_ELEMENT ||
 	    index == BIND_DOCUMENT ||
-	    index == BIND_WINDOW) {
-		error = bind_define_handlers(window, prototype);
+	    index == BIND_WINDOW ||
+	    index == BIND_HTML_BODY_ELEMENT ||
+	    index == BIND_HTML_FRAME_SET_ELEMENT) {
+		error = bind_define_handlers(window, prototype, index);
 		if (error != 0)
 			return error;
 	}
@@ -2475,6 +2477,8 @@ window_trace(
 		vm_heap_mark(heap, &window->location->cell);
 	if (window->follow_hyperlink != NULL)
 		vm_heap_mark(heap, window->follow_hyperlink);
+	if (window->submit_form != NULL)
+		vm_heap_mark(heap, window->submit_form);
 	if (window->animation_hook != NULL)
 		vm_heap_mark(heap, window->animation_hook);
 	if (window->media_hook != NULL)

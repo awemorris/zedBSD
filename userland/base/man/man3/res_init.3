@@ -35,13 +35,35 @@ and sets the defaults: a retransmission timeout of 2 seconds, 2 retries, one dot
 and
 .BR RES_DNSRCH ,
 and a query ID taken from the process ID.
+.PP
+It then reads
+.IR /etc/resolv.conf .
 The IPv4
 .RI \(lq "nameserver ADDR" \(rq
-lines of
-.I /etc/resolv.conf
-(at most 3, port 53) become the name server list; if there is none, 127.0.0.1 is used.
+lines (at most 3, port 53) become the name server list; if there is none, 127.0.0.1 is used.
+The
+.B search
+or
+.B domain
+line becomes the search list
+.IR dnsrch
+(at most
+.BR MAXDNSRCH
+names), and its first name is
+.IR defdname .
+The
+.BR ndots: n ,
+.BR timeout: n
+(seconds) and
+.BR attempts: n
+options set
+.IR ndots ,
+.I retrans
+and
+.IR retry .
 .B #
-starts a comment.
+starts a comment; see
+.BR resolv.conf (5).
 .PP
 .B res_mkquery
 builds a query message in
@@ -68,12 +90,21 @@ sends the query to the name servers in order, by UDP, up to
 times per server, with a receive timeout of
 .I retrans
 seconds.
-A reply is accepted only if it comes from the server's address and port and carries the query's ID.
+A reply is accepted only if it comes from the server's address and port, carries the query's ID, is a response with the query's opcode,
+and has the query's question (the name without regard to the case of ASCII letters, the type and the class).
+A reply with no question is accepted only when its response code reports an error.
+Any other datagram is ignored, and the wait of the try goes on until its
+.I retrans
+seconds are over.
 If the reply has the truncation bit set and
 .B RES_IGNTC
-is not set, the query is repeated over TCP; with
+is not set, the query is repeated over TCP to the same server; when no usable answer comes over TCP, the next server is asked.
+With
 .B RES_USEVC
 TCP is used from the start.
+The TCP connection, the sending and the answer together are given up after
+.I retrans
+seconds, and a TCP answer that is not the answer to the query is a failure.
 .PP
 .B res_query
 initializes the resolver if necessary, builds a query for
@@ -99,14 +130,24 @@ already ends in one.
 .B res_search
 queries
 .I name
-first if it has at least
+under each of the names that the search list makes of it, in turn.
+A name that ends in a dot is queried as it stands, without the dot, and no domain is added.
+Otherwise a name with at least
 .I ndots
-(1) dots or ends in a dot.
-If that fails and
+dots is queried as it stands first, then with each domain of the search list;
+a name with fewer dots is queried with each domain first, then as it stands.
+The search list is used for a name without a dot only if
+.B RES_DEFNAMES
+is set, and for a name with a dot only if
 .B RES_DNSRCH
-is set, it tries the name with each domain of the search list, and, if the name has fewer dots than
-.IR ndots ,
-finally the name alone.
+is set.
+The next name is tried when
+.B h_errno
+is
+.B HOST_NOT_FOUND
+or
+.BR NO_DATA ;
+any other failure ends the search.
 .SH RETURN VALUE
 .B res_init
 always returns 0.
@@ -154,16 +195,6 @@ These routines come from the BSD resolver library and are not in POSIX.
 The resolver state is global, so these functions are not thread safe.
 .PP
 Only IPv4 name servers are used.
-The
-.BR search ,
-.B domain
-and
-.B options
-lines of
-.I /etc/resolv.conf
-are not read, so the search list is always empty and
-.B res_search
-in practice queries only the name itself.
 Only the operation
 .B QUERY
 is supported, with no additional sections, and no EDNS0 or DNSSEC data is added.

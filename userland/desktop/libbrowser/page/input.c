@@ -46,11 +46,6 @@
 #define INPUT_TABINDEX_NONE	0
 #define INPUT_TABINDEX_SET	1
 
-/* What an element's contenteditable says of it: nothing of its own, editable, or not editable. */
-#define INPUT_EDIT_INHERIT	0
-#define INPUT_EDIT_ON		1
-#define INPUT_EDIT_OFF		2
-
 /*
  * One element of the sequential focus order: the element and its place in
  * the order (its tabindex when that is 1 or more, else 0), with its place
@@ -77,12 +72,11 @@ static void input_autofocus_inserted(void *context, struct dom_node *node);
 static void input_autofocus_add(struct page *page, struct dom_element *element);
 static void input_autofocus_take(struct page *page, size_t index);
 static void input_autofocus_settle(struct page *page);
+static void input_reveal(struct page *page);
 static int input_takes_focus(struct page *page, struct dom_element *element, int laid_out);
 static struct dom_element *input_delegate(struct page *page, struct dom_element *root, int how, int laid_out);
 static int input_svg_link(struct page *page, const struct dom_element *element, struct dom_attribute **attribute);
 static int input_details_summary(const struct dom_element *element);
-static int input_edit_state(const struct dom_element *element);
-static int input_editing_host(const struct dom_element *element);
 static const struct dom_node *input_box_node(const struct dom_element *element);
 static int input_tabindex(struct page *page, const struct dom_element *element, long *value);
 static int input_has_attribute(struct page *page, const struct dom_element *element, const char *name, struct dom_attribute **attribute);
@@ -367,6 +361,9 @@ page_focus_move(
 	error = page_caret_to_end(page);
 	if (error != 0)
 		return error;
+
+	/* The element reached in view. */
+	input_reveal(page);
 
 	/* Succeeded: the focus moved. */
 	return 0;
@@ -756,10 +753,15 @@ page_focus_host(
 	int visible;
 	int editing;
 	int shown;
+	int keep;
 	int error;
 
-	/* blur(): only the focused element loses the focus. */
+	/* Whether the scroll stays (preventScroll), apart from what is asked. */
 	page = context;
+	keep = (how & BIND_FOCUS_KEEP_SCROLL) != 0;
+	how &= ~BIND_FOCUS_KEEP_SCROLL;
+
+	/* blur(): only the focused element loses the focus. */
 	if (how == BIND_FOCUS_BLUR) {
 		if (input_focused(page) != element)
 			return 0;
@@ -831,6 +833,10 @@ page_focus_host(
 		page->focus_visible = 1;
 		page->focus_generation++;
 	}
+
+	/* The element in view, unless the scroll stays or a listener moved the focus on. */
+	if (!keep && input_focused(page) == element)
+		input_reveal(page);
 
 	/* Succeeded: the focus is where the script asked. */
 	return 0;
@@ -972,7 +978,7 @@ page_activate_focused(
 	if (kind != DOM_CONTROL_NONE) {
 		error = input_activate_control(page, element, href, found);
 
-		/* The view navigates the page, not an iframe's document: a submission there goes nowhere yet. */
+		/* The view navigates the page only: a submission in an iframe's document navigated that document's window (page_activate_control). */
 		if (element->node.document != page->document)
 			*found = 0;
 		return error;
@@ -1058,7 +1064,11 @@ page_click_follow(
 	int frames_only,
 	int *handled)
 {
+	struct wb_buffer href;
 	struct dom_node *target;
+	int activated;
+	int found;
+	int error;
 
 	*handled = 0;
 	target = page_input_element_at(page, x, y, 1);
@@ -1067,6 +1077,15 @@ page_click_follow(
 	if (frames_only && target->document == page->document)
 		return 0;
 	*handled = 1;
+
+	/* A form control in an iframe's document does what it does there (a submission navigates that document's window). */
+	if (target->document != page->document) {
+		wb_buffer_init(&href);
+		error = page_activate_control(page, (struct dom_element *)target, 0, &href, &found, &activated);
+		wb_buffer_release(&href);
+		if (error != 0 || activated)
+			return error;
+	}
 	return bind_click_follow(page_input_window(page, target), (struct dom_element *)target, 1);
 }
 
@@ -1372,10 +1391,10 @@ page_input_frame_point(
 	hit = page_hit_node(page, x, y, &offset_x, &offset_y);
 	if (hit == NULL)
 		return;
-	mouse->client_x -= (double)offset_x;
-	mouse->client_y -= (double)offset_y;
-	mouse->page_x -= (double)offset_x;
-	mouse->page_y -= (double)offset_y;
+	mouse->page_x = (double)(x - offset_x);
+	mouse->page_y = (double)(y - offset_y);
+	mouse->client_x = mouse->page_x - target->document->scroll_x;
+	mouse->client_y = mouse->page_y - target->document->scroll_y;
 }
 
 /* Finds the element under a point of the document, or the root element when no box is there. */
@@ -1705,7 +1724,7 @@ input_focusable(
 	    element->tag != DOM_TAG_INPUT &&
 	    element->tag != DOM_TAG_SELECT &&
 	    element->tag != DOM_TAG_TEXTAREA)
-		return input_editing_host(element);
+		return dom_element_editing_host(element);
 
 	/* The form controls, unless disabled (a disabled fieldset disables them too). */
 	present = bind_element_disabled((struct dom_element *)element);
@@ -1783,67 +1802,6 @@ input_details_summary(
 
 	/* None (not reached: the element is one). */
 	return 0;
-}
-
-/*
- * Reads an HTML element's contenteditable attribute: INPUT_EDIT_ON (empty,
- * "true" or "plaintext-only", in any ASCII case), INPUT_EDIT_OFF ("false"),
- * or INPUT_EDIT_INHERIT (none, or another value).
- */
-static int
-input_edit_state(
-	const struct dom_element *element)
-{
-	struct vm_string *value;
-
-	/* No attribute inherits. */
-	value = dom_attribute_ascii(element, "contenteditable");
-	if (value == NULL)
-		return INPUT_EDIT_INHERIT;
-
-	/* The keywords. */
-	if (value->length == 0 || input_equal_folded(value, "true") || input_equal_folded(value, "plaintext-only"))
-		return INPUT_EDIT_ON;
-	if (input_equal_folded(value, "false"))
-		return INPUT_EDIT_OFF;
-
-	/* Any other value inherits. */
-	return INPUT_EDIT_INHERIT;
-}
-
-/*
- * Tells whether an element is an editing host focus can go to: an HTML
- * element its own contenteditable makes editable, whose HTML parent is not
- * editable (the nearest of the parent and its HTML ancestors with a state
- * decides; a host inside an editable region is part of it).
- */
-static int
-input_editing_host(
-	const struct dom_element *element)
-{
-	const struct dom_node *node;
-	int state;
-
-	/* Its own attribute makes it editable. */
-	if (element->ns != DOM_NS_HTML)
-		return 0;
-	state = input_edit_state(element);
-	if (state != INPUT_EDIT_ON)
-		return 0;
-
-	/* The parent's state, through the HTML ancestors. */
-	for (node = element->node.parent;
-	     node != NULL && node->type == DOM_ELEMENT && ((const struct dom_element *)node)->ns == DOM_NS_HTML;
-	     node = node->parent) {
-		state = input_edit_state((const struct dom_element *)node);
-		if (state == INPUT_EDIT_ON)
-			return 0;
-		if (state == INPUT_EDIT_OFF)
-			return 1;
-	}
-
-	/* No editable parent: the element is a host. */
-	return 1;
 }
 
 /*
@@ -2407,4 +2365,32 @@ input_delegate(
 	if (takes)
 		return root;
 	return NULL;
+}
+
+/*
+ * Brings the focused element into view, as focus() and Tab do: its scroll
+ * containers, its document and the iframes it is in (an SVG element's
+ * outermost svg, which has the box).  Nothing focused moves nothing.
+ */
+static void
+input_reveal(
+	struct page *page)
+{
+	struct dom_element *element;
+	const struct dom_node *node;
+	struct bind_window *window;
+
+	/* The focused element and its document's window. */
+	element = input_focused(page);
+	if (element == NULL)
+		return;
+	window = element->node.document->view;
+	if (window == NULL)
+		return;
+
+	/* The element with the box. */
+	node = input_box_node(element);
+	if (node->type != DOM_ELEMENT)
+		return;
+	bind_scroll_focus_into_view(window, (struct dom_element *)node);
 }

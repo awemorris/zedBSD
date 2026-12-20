@@ -44,6 +44,8 @@
 #endif
 
 static unsigned long errors_of(const char *source, unsigned flags);
+static unsigned long nesting_errors_of(const struct zc_buf *source, const char *message, int *has_message);
+static void put_repeated(struct zc_buf *source, const char *text, unsigned long count);
 static unsigned long warnings_of(const char *source, unsigned flags);
 static void check_one_error(const char *source, const char *text);
 static void test_decl_nested_redefinition(void);
@@ -1375,6 +1377,166 @@ test_decl_bitfield_types(void)
 }
 
 /*
+ * Checks the nesting limits of declarations: parenthesized declarators and
+ * structures read by recursion, and the depth of a type, which counts
+ * pointers, arrays, functions and the members of structures.
+ */
+static void
+test_decl_nesting_limit(void)
+{
+	struct zc_buf source;
+	char line[96];
+	unsigned long errors;
+	unsigned long index;
+	int found;
+
+	/* A parenthesized declarator is a level: 1023 pairs and the declarator itself make 1024. */
+	zc_buf_init(&source);
+	zc_buf_puts(&source, "int ");
+	put_repeated(&source, "(", 1023);
+	zc_buf_puts(&source, "y");
+	put_repeated(&source, ")", 1023);
+	zc_buf_puts(&source, ";\n");
+	errors = nesting_errors_of(&source, "declarator is nested too deeply", &found);
+	CHECK_U64(errors, 0);
+	CHECK_I64(found, 0);
+	zc_buf_free(&source);
+
+	zc_buf_init(&source);
+	zc_buf_puts(&source, "int ");
+	put_repeated(&source, "(", 1024);
+	zc_buf_puts(&source, "y");
+	put_repeated(&source, ")", 1024);
+	zc_buf_puts(&source, ";\n");
+	errors = nesting_errors_of(&source, "declarator is nested too deeply", &found);
+	CHECK_U64(errors, 1);
+	CHECK_I64(found, 1);
+	zc_buf_free(&source);
+
+	/* Structures defined inside each other are a level each, and the member int of the innermost one more. */
+	zc_buf_init(&source);
+	put_repeated(&source, "struct { ", 1023);
+	zc_buf_puts(&source, "int x;");
+	put_repeated(&source, " } m;", 1023);
+	zc_buf_puts(&source, "\n");
+	errors = nesting_errors_of(&source, "type specifier is nested too deeply", &found);
+	CHECK_U64(errors, 0);
+	CHECK_I64(found, 0);
+	zc_buf_free(&source);
+
+	zc_buf_init(&source);
+	put_repeated(&source, "struct { ", 1024);
+	zc_buf_puts(&source, "int x;");
+	put_repeated(&source, " } m;", 1024);
+	zc_buf_puts(&source, "\n");
+	errors = nesting_errors_of(&source, "type specifier is nested too deeply", &found);
+	CHECK(errors >= 1);
+	CHECK_I64(found, 1);
+	zc_buf_free(&source);
+
+	/* Pointers: 1024 levels of type, and one error for each declaration that has more. */
+	zc_buf_init(&source);
+	zc_buf_puts(&source, "int ");
+	put_repeated(&source, "*", 1024);
+	zc_buf_puts(&source, "p;\n");
+	errors = nesting_errors_of(&source, "type is nested too deeply", &found);
+	CHECK_U64(errors, 0);
+	CHECK_I64(found, 0);
+	zc_buf_free(&source);
+
+	zc_buf_init(&source);
+	zc_buf_puts(&source, "int ");
+	put_repeated(&source, "*", 1025);
+	zc_buf_puts(&source, "p;\n");
+	errors = nesting_errors_of(&source, "type is nested too deeply", &found);
+	CHECK_U64(errors, 1);
+	CHECK_I64(found, 1);
+	zc_buf_free(&source);
+
+	/* Arrays count as pointers do. */
+	zc_buf_init(&source);
+	zc_buf_puts(&source, "int a");
+	put_repeated(&source, "[1]", 1025);
+	zc_buf_puts(&source, ";\n");
+	errors = nesting_errors_of(&source, "type is nested too deeply", &found);
+	CHECK_U64(errors, 1);
+	CHECK_I64(found, 1);
+	zc_buf_free(&source);
+
+	/* A typedef chain that adds a pointer at each step. */
+	zc_buf_init(&source);
+	zc_buf_puts(&source, "typedef int t0;\n");
+	for (index = 1; index <= 1024; index++) {
+		sprintf(line, "typedef t%lu *t%lu;\n", index - 1, index);
+		zc_buf_puts(&source, line);
+	}
+
+	errors = nesting_errors_of(&source, "type is nested too deeply", &found);
+	CHECK_U64(errors, 0);
+	CHECK_I64(found, 0);
+	sprintf(line, "typedef t1024 *t1025;\n");
+	zc_buf_puts(&source, line);
+	errors = nesting_errors_of(&source, "type is nested too deeply", &found);
+	CHECK_U64(errors, 1);
+	CHECK_I64(found, 1);
+	zc_buf_free(&source);
+
+	/* Structures defined one after the other, each holding the one before: s1023 reaches 1024 levels, s1024 does not. */
+	zc_buf_init(&source);
+	zc_buf_puts(&source, "struct s0 { int x; };\n");
+	for (index = 1; index <= 1023; index++) {
+		sprintf(line, "struct s%lu { struct s%lu m; };\n", index, index - 1);
+		zc_buf_puts(&source, line);
+	}
+
+	errors = nesting_errors_of(&source, "type is nested too deeply", &found);
+	CHECK_U64(errors, 0);
+	CHECK_I64(found, 0);
+	sprintf(line, "struct s1024 { struct s1023 m; };\n");
+	zc_buf_puts(&source, line);
+	errors = nesting_errors_of(&source, "type is nested too deeply", &found);
+	CHECK_U64(errors, 1);
+	CHECK_I64(found, 1);
+	zc_buf_free(&source);
+
+	/* The same names declared twice with a type past the limit read and compare without a crash. */
+	zc_buf_init(&source);
+	for (index = 0; index < 2; index++) {
+		zc_buf_puts(&source, "extern int ");
+		put_repeated(&source, "*", 1025);
+		zc_buf_puts(&source, "p;\n");
+	}
+
+	errors = nesting_errors_of(&source, "type is nested too deeply", &found);
+	CHECK(errors >= 1);
+	CHECK_I64(found, 1);
+	zc_buf_free(&source);
+
+	/* Far past the limit is an error and not a crash. */
+	zc_buf_init(&source);
+	zc_buf_puts(&source, "int ");
+	put_repeated(&source, "(", 100000);
+	zc_buf_puts(&source, "y");
+	put_repeated(&source, ")", 100000);
+	zc_buf_puts(&source, ";\n");
+	errors = nesting_errors_of(&source, "declarator is nested too deeply", &found);
+	CHECK_U64(errors, 1);
+	CHECK_I64(found, 1);
+	zc_buf_free(&source);
+
+	zc_buf_init(&source);
+	zc_buf_puts(&source, "int ");
+	put_repeated(&source, "(*", 100000);
+	zc_buf_puts(&source, "p");
+	put_repeated(&source, ")(void)", 100000);
+	zc_buf_puts(&source, ";\n");
+	errors = nesting_errors_of(&source, "is nested too deeply", &found);
+	CHECK(errors >= 1 && errors <= 3);
+	CHECK_I64(found, 1);
+	zc_buf_free(&source);
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -1397,12 +1559,63 @@ main(void)
 	test_decl_recovery();
 	test_decl_anonymous_flexible();
 	test_decl_bitfield_types();
+	test_decl_nesting_limit();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_decl");
 
 	/* Reports PASS, FAIL or TODO as the exit status. */
 	return status;
+}
+
+/* Appends text count times. */
+static void
+put_repeated(
+	struct zc_buf *source,
+	const char *text,
+	unsigned long count)
+{
+	unsigned long index;
+
+	for (index = 0; index < count; index++)
+		zc_buf_puts(source, text);
+}
+
+/*
+ * Reads source (text without the end byte) without code generation and
+ * returns the errors it reported; *has_message tells whether they contain
+ * message, and no nesting level is open when the unit ends.
+ */
+static unsigned long
+nesting_errors_of(
+	const struct zc_buf *source,
+	const char *message,
+	int *has_message)
+{
+	struct fe_test_unit unit;
+	struct zc_buf text;
+	unsigned long errors;
+	int status;
+
+	/* Copies the source with its end byte. */
+	zc_buf_init(&text);
+	zc_buf_append(&text, source->data, source->length);
+	zc_buf_putc(&text, 0);
+
+	/* Opens and reads it. */
+	status = open_unit(&unit, (const char *)text.data, FE_TEST_NO_CODEGEN);
+	zc_buf_free(&text);
+	if (status != 0)
+		return 999;
+
+	fe_test_parse(&unit);
+	errors = fe_test_error_count(&unit);
+	*has_message = fe_test_diag_contains(&unit, message);
+	CHECK_U64(unit.ctx.nesting, 0);
+	fe_test_close(&unit);
+
+	/* Reports the number of errors. */
+	return errors;
 }
 
 /* Opens source for the x86_64 target with the flags: 0, or -1 (and a failed check). */

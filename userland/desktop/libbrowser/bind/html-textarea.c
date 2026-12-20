@@ -22,16 +22,36 @@
 static int textarea_value_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int textarea_value_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int textarea_this(struct vm_realm *realm, vm_value receiver, struct dom_element **out);
+static int textarea_selection_start_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int textarea_selection_start_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int textarea_selection_end_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int textarea_selection_end_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int textarea_selection_direction_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int textarea_selection_direction_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int textarea_select(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int textarea_set_range_text(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int textarea_set_selection_range(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 
 /* The textarea's attributes on its prototype.  Constant for the program's life. */
 static const struct bind_attribute textarea_attributes[] = {
 	{ "value", textarea_value_get, textarea_value_set },
+	{ "selectionStart", textarea_selection_start_get, textarea_selection_start_set },
+	{ "selectionEnd", textarea_selection_end_get, textarea_selection_end_set },
+	{ "selectionDirection", textarea_selection_direction_get, textarea_selection_direction_set },
 	{ NULL, NULL, NULL }
+};
+
+/* The selection API's methods.  Constant for the program's life. */
+static const struct bind_operation textarea_operations[] = {
+	{ "select", 0, textarea_select },
+	{ "setRangeText", 1, textarea_set_range_text },
+	{ "setSelectionRange", 2, textarea_set_selection_range },
+	{ NULL, 0, NULL }
 };
 
 /* Only actual textarea nodes receive this prototype; native construction remains illegal. */
 const struct bind_interface bind_html_text_area_element_interface = {
-	"HTMLTextAreaElement", BIND_HTML_ELEMENT, 0, NULL, textarea_attributes, NULL, NULL
+	"HTMLTextAreaElement", BIND_HTML_ELEMENT, 0, NULL, textarea_attributes, textarea_operations, NULL
 };
 
 /* Reads the textarea's value: its own text, or its default text. */
@@ -161,4 +181,112 @@ textarea_this(
 	/* Succeeded: the textarea. */
 	*out = element;
 	return 0;
+}
+
+/* The selection API's selection_start_get (bind_text_selection). */
+static int
+textarea_selection_start_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	return bind_text_selection(realm, receiver, 1, BIND_TEXT_START_GET, args, count, result);
+}
+
+/* The selection API's selection_start_set (bind_text_selection). */
+static int
+textarea_selection_start_set(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	return bind_text_selection(realm, receiver, 1, BIND_TEXT_START_SET, args, count, result);
+}
+
+/* The selection API's selection_end_get (bind_text_selection). */
+static int
+textarea_selection_end_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	return bind_text_selection(realm, receiver, 1, BIND_TEXT_END_GET, args, count, result);
+}
+
+/* The selection API's selection_end_set (bind_text_selection). */
+static int
+textarea_selection_end_set(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	return bind_text_selection(realm, receiver, 1, BIND_TEXT_END_SET, args, count, result);
+}
+
+/* The selection API's selection_direction_get (bind_text_selection). */
+static int
+textarea_selection_direction_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	return bind_text_selection(realm, receiver, 1, BIND_TEXT_DIRECTION_GET, args, count, result);
+}
+
+/* The selection API's selection_direction_set (bind_text_selection). */
+static int
+textarea_selection_direction_set(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	return bind_text_selection(realm, receiver, 1, BIND_TEXT_DIRECTION_SET, args, count, result);
+}
+
+/* The selection API's select (bind_text_selection). */
+static int
+textarea_select(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	return bind_text_selection(realm, receiver, 1, BIND_TEXT_SELECT, args, count, result);
+}
+
+/* The selection API's set_range_text (bind_text_selection). */
+static int
+textarea_set_range_text(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	return bind_text_selection(realm, receiver, 1, BIND_TEXT_SET_RANGE_TEXT, args, count, result);
+}
+
+/* The selection API's set_selection_range (bind_text_selection). */
+static int
+textarea_set_selection_range(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	return bind_text_selection(realm, receiver, 1, BIND_TEXT_SET_RANGE, args, count, result);
 }

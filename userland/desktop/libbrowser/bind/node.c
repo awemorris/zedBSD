@@ -393,13 +393,24 @@ bind_insert(
 	struct dom_node *reference)
 {
 	struct bind_window *window;
-	struct dom_node *child;
+	struct bind_node_snapshot moved = {0};
+	size_t index;
 	int status;
 
 	/* Validate the whole operation before adoption, host resolution or fragment splicing. */
 	status = bind_validate_insert(realm, parent, node, reference);
 	if (status != 0)
 		return status;
+
+	/* A node that moves leaves its document: the frames in it are unloaded first, and what the listeners did is checked again. */
+	if (node->parent != NULL) {
+		status = bind_frames_unload(node, 1);
+		if (status != 0)
+			return status;
+		status = bind_validate_insert(realm, parent, node, reference);
+		if (status != 0)
+			return status;
+	}
 
 	/* The actual parent Document's host observes even borrowed-method insertions. */
 	window = bind_window_of(realm);
@@ -415,19 +426,20 @@ bind_insert(
 	if (status != 0)
 		return status;
 
-	/* A fragment's children move, in order; the fragment is left empty. */
+	/* A fragment's children move, in order, and the host hears of them after all are in; the fragment is left empty. */
 	if (node->type == DOM_DOCUMENT_FRAGMENT) {
-		for (child = node->first_child; child != NULL; child = node->first_child) {
-			dom_insert_before(parent, child, reference);
-			status = bind_environment_child_mutation(window, parent, child, NULL);
-			if (status != 0)
-				return status;
-			if (window->host.node_inserted != NULL) {
-				status = window->host.node_inserted(window->host.context, child);
-				if (status != 0)
-					return status;
-			}
+		status = bind_node_snapshot_capture(node, 1, &moved);
+		if (status != 0)
+			return status;
+		for (index = 0; index < moved.count && status == 0; index++) {
+			dom_insert_before(parent, moved.nodes[index], reference);
+			status = bind_environment_child_mutation(window, parent, moved.nodes[index], NULL);
 		}
+		for (index = 0; index < moved.count && status == 0 && window->host.node_inserted != NULL; index++)
+			status = window->host.node_inserted(window->host.context, moved.nodes[index]);
+		bind_node_snapshot_release(&moved);
+		if (status != 0)
+			return status;
 
 		/* Succeeded: every child was moved. */
 		return 0;
@@ -821,6 +833,7 @@ bind_replace_all_text(
 	size_t length)
 {
 	struct bind_window *window;
+	struct bind_window *host;
 	struct dom_node *removed;
 	struct dom_node *text;
 	int status;
@@ -847,6 +860,16 @@ bind_replace_all_text(
 		status = bind_environment_child_mutation(window, node, text, NULL);
 		if (status != 0)
 			return status;
+
+		/* Insertion's host work (a script element runs its new text) sees the text, through its own Document's window. */
+		host = window;
+		if (node->document->view != NULL)
+			host = node->document->view;
+		if (host->host.node_inserted != NULL) {
+			status = host->host.node_inserted(host->host.context, text);
+			if (status != 0)
+				return status;
+		}
 	}
 
 	/* Succeeded: the node holds the text. */
@@ -899,6 +922,13 @@ node_text_content_set(
 			wb_units_release(&units);
 			return status;
 		}
+	}
+
+	/* The frames in the children are unloaded before they go. */
+	status = bind_frames_unload(node, 0);
+	if (status != 0) {
+		wb_units_release(&units);
+		return status;
 	}
 
 	/* The children go and one text node takes their place. */
@@ -1299,6 +1329,15 @@ node_remove_child(
 		return status;
 	}
 
+	/* The frames in the child are unloaded before it goes; the listeners may have moved it. */
+	status = bind_frames_unload(child, 1);
+	if (status != 0)
+		return status;
+	if (child->parent != parent) {
+		status = bind_throw_dom(realm, "NotFoundError", "The node to be removed is not a child of this node.");
+		return status;
+	}
+
 	/* The removal. */
 	window = bind_window_of(realm);
 	dom_remove(child);
@@ -1348,6 +1387,17 @@ node_replace_child(
 	if (node == child) {
 		*result = js_argument(args, count, 1);
 		return 0;
+	}
+
+	/* The frames in the two nodes that leave their documents are unloaded first; the listeners may have moved the child. */
+	status = bind_frames_unload(child, 1);
+	if (status == 0 && node->parent != NULL)
+		status = bind_frames_unload(node, 1);
+	if (status != 0)
+		return status;
+	if (child->parent != parent) {
+		status = bind_throw_dom(realm, "NotFoundError", "The node to be replaced is not a child of this node.");
+		return status;
 	}
 
 	/* The new node goes where the child was, and the child goes. */

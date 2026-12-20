@@ -138,6 +138,8 @@ enum css_pseudo_class {
 	CSS_PSEUDO_PLACEHOLDER_SHOWN,
 	CSS_PSEUDO_REQUIRED,
 	CSS_PSEUDO_OPTIONAL,
+	CSS_PSEUDO_READ_WRITE,
+	CSS_PSEUDO_READ_ONLY,
 	CSS_PSEUDO_ALWAYS,
 	CSS_PSEUDO_LANG,
 	CSS_PSEUDO_SCOPE,
@@ -908,6 +910,10 @@ int css_parse_sheet(struct vm_heap *heap, const uint16_t *units, size_t length, 
 int css_parse_declarations(struct vm_heap *heap, struct wb_arena *arena, const uint16_t *units, size_t length, struct css_declaration **declarations, size_t *count);
 void css_sheet_release(struct css_sheet *sheet);
 int css_ident_equal(const struct css_token *token, const char *ascii);
+
+/* The unicode-range descriptor of @font-face (urange.c). */
+int css_urange_parse(const uint16_t *units, size_t length, uint32_t *first, uint32_t *last);
+size_t css_urange_normalize(struct css_unicode_range *ranges, size_t count);
 
 /* Anchor positioning's values (anchor.c). */
 int css_anchor_mentioned(const struct css_token *tokens, size_t count);

@@ -974,7 +974,7 @@ media_fetch_start(
 				media_element_network(media, MEDIA_NET_DONE);
 			return 0;
 		}
-		error = net_loader_client_send(page_client(page), media->location, NET_FETCH_DOCUMENT, NULL, media_arrived, media, &media->request);
+		error = net_loader_client_send(page_client(page), media->location, NET_FETCH_MEDIA, NULL, media_arrived, media, &media->request);
 		if (error != 0)
 			media_element_fail(media, BIND_MEDIA_ERR_NETWORK, "network error");
 		return 0;
@@ -983,7 +983,9 @@ media_fetch_start(
 	/* Otherwise its bytes at once (a data: URL, or no loader). */
 	wb_buffer_init(&value);
 	wb_buffer_init(&final);
+	net_http_set_kind(NET_FETCH_MEDIA);
 	error = page_fetch(page_cookies(page), page->base, media->location, &value, &final);
+	net_http_set_kind(NET_FETCH_DOCUMENT);
 	if (error == 0) {
 		media_note_origin_url(media, final.length != 0U ? wb_buffer_string(&final) : NULL);
 		media_start(media, value.data, value.length);
@@ -1719,7 +1721,7 @@ media_range_send(
 	memset(&send, 0, sizeof(send));
 	send.method = "GET";
 	send.headers = headers;
-	error = net_loader_client_send(page_client(media->page), media->location, NET_FETCH_DOCUMENT, &send, media_range_arrived, fetch, &fetch->request);
+	error = net_loader_client_send(page_client(media->page), media->location, NET_FETCH_MEDIA, &send, media_range_arrived, fetch, &fetch->request);
 	if (error != 0) {
 		fetch->busy = 0;
 		fetch->request = NULL;

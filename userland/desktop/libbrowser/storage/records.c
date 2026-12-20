@@ -603,11 +603,13 @@ wb_storage_cache_encode(
 	if (error == 0)
 		error = records_append_field(out, entry->url, entry->url_length);
 
-	/* Writes the content type and the entity tag. */
+	/* Writes the content type, the entity tag and the header lines. */
 	if (error == 0)
 		error = records_append_field(out, entry->content_type, entry->content_type_length);
 	if (error == 0)
 		error = records_append_field(out, entry->etag, entry->etag_length);
+	if (error == 0)
+		error = records_append_field(out, entry->headers, entry->headers_length);
 
 	/* Writes the time, the freshness and the no-cache flag. */
 	if (error == 0)
@@ -677,6 +679,14 @@ wb_storage_cache_decode(
 			&reader,
 			&found.etag,
 			&found.etag_length);
+	}
+
+	/* Reads the header lines. */
+	if (error == 0) {
+		error = records_read_text(
+			&reader,
+			&found.headers,
+			&found.headers_length);
 	}
 
 	/* Reads the time, the freshness and the no-cache flag. */

@@ -582,7 +582,7 @@ page_load_location(
 
 	/* The page's location: a file's path, or the final URL. */
 	if (error == 0)
-		error = page_resolve_location(wb_buffer_string(&response.url), wb_buffer_string(&response.url), &where);
+		error = page_resolve_document(wb_buffer_string(&response.url), wb_buffer_string(&response.url), &where);
 	free(page->base);
 	page->base = NULL;
 	if (error == 0) {
@@ -1094,7 +1094,7 @@ page_layout(
 	page->reuse_engine = page->css;
 	page->reuse_gathered = page->gathered;
 	page->reuse_images = page->images_generation;
-	page->reuse_fonts = page->fonts_generation;
+	page->reuse_fonts = page->laid_out_fonts;
 	page->reuse_visits = page->visits_generation;
 	page->reuse_transition = page->transition_generation;
 	page->reuse_valid = !page->transition_on;
@@ -1158,8 +1158,10 @@ page_lend(
 
 	/* The page's thread starts the fetches the style thread did not (a lend inside a lend leaves them to the outer one). */
 	borrower = vm_thread_is_borrower();
-	if (!borrower)
+	if (!borrower) {
 		(void)page_images_fetch_deferred(page);
+		page_fonts_fetch_wanted(page);
+	}
 	if (error != 0)
 		return error;
 
@@ -1249,7 +1251,9 @@ page_layout_work(
 	/* The web fonts that arrived join the text system. */
 	args = argument;
 	page = args->page;
-	page_fonts_install(page);
+	error = page_fonts_install(page);
+	if (error != 0)
+		return error;
 
 	/* Builds and lays out the box tree, the images found by their elements (the ones there are now), with the styles gathered last. */
 	previous = page_layout_previous(page);
