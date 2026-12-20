@@ -620,7 +620,7 @@ media_seek_pictured(
 	now = (uint64_t)wb_stats_now_us();
 	if (media->seek_carried_us == 0U)
 		media->seek_carried_us = now;
-	if (now - media->seek_carried_us >= 2000000U)
+	if (now - media->seek_carried_us >= MEDIA_SEEK_PICTURE_US)
 		return 1;
 
 	/* The engine's first picture after the seek, then the presenter's post of it. */
