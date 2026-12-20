@@ -224,6 +224,8 @@ struct js_module_import_info {
 	size_t type_length;
 	int has_type;
 	int unknown_key;
+	/* Whether the import binds the module's namespace (import * as): imported is then NULL. */
+	int namespace;
 };
 int js_compile(struct vm_realm *realm, struct js_program *program, struct vm_function **function, struct js_syntax_error *error);
 
@@ -243,11 +245,12 @@ int js_run_script_source(struct vm_realm *realm, const uint16_t *source, size_t 
 int js_module_create(struct vm_realm *realm, const uint16_t *source, size_t length, struct js_module **module, struct js_syntax_error *error);
 int js_module_evaluate(struct js_module *module);
 void js_module_set_source(struct js_module *module, vm_value source);
-int js_module_export(struct js_module *module, const uint16_t *name, size_t length, vm_value *value);
 int js_module_namespace(struct js_module *module, vm_value *object);
 int js_module_meta_object(struct js_module *module, struct vm_object **meta);
 size_t js_module_import_count(const struct js_module *module);
 int js_module_import_at(const struct js_module *module, size_t index, struct js_module_import_info *info);
+int js_module_set_requested(struct js_module *module, size_t index, struct js_module *target);
+int js_module_check_exports(struct js_module *module);
 int js_module_link_import(struct js_module *module, const uint16_t *specifier, size_t specifier_length, const uint16_t *local, size_t local_length, struct js_module *target, const uint16_t *exported, size_t exported_length);
 void js_module_release(struct js_module *module);
 
