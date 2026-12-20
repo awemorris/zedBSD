@@ -690,6 +690,12 @@ void page_rendering(void *context);
 int page_layout_current(struct page *page);
 struct dom_node *page_element_at(void *context, double x, double y);
 struct dom_node *page_child_element_at(void *context, struct bind_window *window, double x, double y);
+void page_child_document_size(void *context, struct bind_window *window, double *width, double *height);
+void page_child_scroll_to(void *context, struct bind_window *window, double x, double y);
+void page_scroll_limits(const struct layout_tree *tree, double width, double height, double *low_x, double *high_x, double *low_y, double *high_y);
+void page_scroll_clamp(double *value, double low, double high);
+int page_frame_wheel(struct page *page, int x, int y, double delta_x, double delta_y);
+int page_frame_scroll_by(struct page *page, struct dom_document *document, double delta_x, double delta_y);
 
 /* Web Storage (storage.c): the window's calls, and the release of an instance's areas. */
 const struct bind_storage_calls *page_storage_calls(void);

@@ -511,6 +511,9 @@ struct bind_host {
 	struct dom_node *(*element_at)(void *context, double x, double y);
 	/* The same for a frame's document: the top element of that window's own layout (NULL when it has none). */
 	struct dom_node *(*child_element_at)(void *context, struct bind_window *window, double x, double y);
+	/* The same for a frame's document: its laid out width and height, and a scroll its scripts ask for (kept inside the document, in its scroll_x and scroll_y). */
+	void (*child_document_size)(void *context, struct bind_window *window, double *width, double *height);
+	void (*child_scroll_to)(void *context, struct bind_window *window, double x, double y);
 	/*
 	 * An element's capture of a pointer (BIND_CAPTURE_*): set it, release it, or tell whether it holds it (*answer).  ENOENT
 	 * says the pointer is not active, EINVAL that the element is not in a document (may be NULL: no pointer is active).

@@ -1372,10 +1372,10 @@ page_input_frame_point(
 	hit = page_hit_node(page, x, y, &offset_x, &offset_y);
 	if (hit == NULL)
 		return;
-	mouse->client_x -= (double)offset_x;
-	mouse->client_y -= (double)offset_y;
-	mouse->page_x -= (double)offset_x;
-	mouse->page_y -= (double)offset_y;
+	mouse->page_x = (double)(x - offset_x);
+	mouse->page_y = (double)(y - offset_y);
+	mouse->client_x = mouse->page_x - target->document->scroll_x;
+	mouse->client_y = mouse->page_y - target->document->scroll_y;
 }
 
 /* Finds the element under a point of the document, or the root element when no box is there. */

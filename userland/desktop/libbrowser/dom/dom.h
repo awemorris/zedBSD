@@ -536,6 +536,9 @@ struct dom_document {
 	struct vm_cell *context;
 	/* Binding view hooks are opaque to DOM; managed context traces their owner. */
 	void *view;
+	/* How far a frame's document is scrolled, in its CSS pixels (the page's own document scrolls with the page). */
+	double scroll_x;
+	double scroll_y;
 	void (*removed)(struct dom_document *document, struct dom_node *node);
 	/*
 	 * Told of a node inserted into one of the document's trees, with what is below it, once its links are complete

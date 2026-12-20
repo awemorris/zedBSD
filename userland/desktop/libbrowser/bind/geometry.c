@@ -1125,7 +1125,9 @@ geometry_measure(
 	/* The document's size and scroll, which the root reports. */
 	document_width = 0.0;
 	document_height = 0.0;
-	if (root && window->host.document_size != NULL)
+	if (root && window->frame != NULL && window->host.child_document_size != NULL)
+		window->host.child_document_size(window->host.context, window, &document_width, &document_height);
+	else if (root && window->frame == NULL && window->host.document_size != NULL)
 		window->host.document_size(window->host.context, &document_width, &document_height);
 	geometry_scroll(window, &scroll_x, &scroll_y);
 
@@ -1364,9 +1366,34 @@ geometry_scroll(
 	*x = 0.0;
 	*y = 0.0;
 
-	/* The host's scroll. */
+	/* A frame's document keeps its own; the page's is the host's. */
+	if (window->frame != NULL && window->document != NULL) {
+		*x = window->document->scroll_x;
+		*y = window->document->scroll_y;
+		return;
+	}
 	if (window->host.scroll != NULL)
 		window->host.scroll(window->host.context, x, y);
+}
+
+/* Finds how far the window's document is scrolled (geometry_scroll, for the rest of the binding). */
+void
+bind_window_scroll(
+	const struct bind_window *window,
+	double *x,
+	double *y)
+{
+	geometry_scroll(window, x, y);
+}
+
+/* Scrolls the window's document to a place (geometry_scroll_move, for the rest of the binding). */
+void
+bind_window_scroll_move(
+	struct bind_window *window,
+	double x,
+	double y)
+{
+	geometry_scroll_move(window, x, y);
 }
 
 /* Rounds a measure to whole pixels, halves up. */
@@ -1934,6 +1961,13 @@ geometry_scroll_move(
 	double x,
 	double y)
 {
+	/* A frame's document, which the host keeps inside it. */
+	if (window->frame != NULL) {
+		if (window->host.child_scroll_to != NULL)
+			window->host.child_scroll_to(window->host.context, window, x, y);
+		return;
+	}
+
 	/* Nothing without a host that scrolls. */
 	if (window->host.scroll_to == NULL)
 		return;

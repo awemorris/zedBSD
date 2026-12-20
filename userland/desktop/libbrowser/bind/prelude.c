@@ -1468,8 +1468,7 @@ prelude_node_rect(
 	/* The page's place less the scroll. */
 	scroll_x = 0.0;
 	scroll_y = 0.0;
-	if (window->host.scroll != NULL)
-		window->host.scroll(window->host.context, &scroll_x, &scroll_y);
+	bind_window_scroll(window, &scroll_x, &scroll_y);
 	part[0] = box.x - scroll_x;
 	part[1] = box.y - scroll_y;
 	part[2] = box.width;
