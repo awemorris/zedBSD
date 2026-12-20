@@ -18,6 +18,7 @@ LIBCRYPTO_SOURCES := \
 	userland/base/libcrypto/api-param.c \
 	userland/base/libcrypto/api-pkey.c \
 	userland/base/libcrypto/api-x509.c \
+	userland/base/libcrypto/cryc-aes-x86.c \
 	userland/base/libcrypto/cryc-aes.c \
 	userland/base/libcrypto/cryc-bn.c \
 	userland/base/libcrypto/cryc-chacha.c \

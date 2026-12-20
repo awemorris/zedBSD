@@ -78,11 +78,28 @@ void cryc_gcm_multiply(uint8_t *out, const uint8_t *x, const uint8_t *y);
 void cryc_gcm_ghash(uint8_t *y, const uint8_t *h, const uint8_t *data, size_t size);
 
 /*
- * Expands key (16, 24 or 32 bytes) and computes H.
+ * The same as cryc_gcm_ghash, in the form impl (one of the CRYC_AES_IMPL_
+ * values of cryc-aes.h; the instructions are the PCLMULQDQ form).  Returns
+ * 0, ENOTSUP for a form this CPU or build does not have, or EINVAL for a
+ * value that is not a form (y is then not changed).  For the tests of each
+ * form; cryc_gcm_seal and cryc_gcm_open take the form from their key.
+ */
+int cryc_gcm_ghash_impl(uint8_t *y, const uint8_t *h, const uint8_t *data, size_t size, unsigned impl);
+
+/*
+ * Expands key (16, 24 or 32 bytes) and computes H, with the AES of the
+ * best form this CPU has (cryc_aes_init).  The GHASH of seal and open is
+ * in the form of the key's AES, and is decided here, not on each call.
  *
  * Returns 0 or EINVAL for another key size (*gcm is then wiped).
  */
 int cryc_gcm_init(struct cryc_gcm *gcm, const uint8_t *key, size_t key_size);
+
+/*
+ * The same as cryc_gcm_init, in the form impl.  Returns 0, EINVAL, or
+ * ENOTSUP for a form this CPU or build does not have (*gcm is then wiped).
+ */
+int cryc_gcm_init_impl(struct cryc_gcm *gcm, const uint8_t *key, size_t key_size, unsigned impl);
 
 /*
  * Encrypts and authenticates (GCM-AE, 7.1, Algorithm 4).

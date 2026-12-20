@@ -57,27 +57,64 @@
 #define CRYC_AES_SCHEDULE_WORDS	120U
 
 /*
+ * The forms an expanded key and its operations come in (the value of the
+ * impl member of struct cryc_aes, and the argument of cryc_aes_init_impl):
+ *
+ *   CRYC_AES_IMPL_AUTO      as an argument only: the best one this CPU has.
+ *   CRYC_AES_IMPL_BITSLICE  the portable form, bitsliced in 64-bit words,
+ *                           any CPU.
+ *   CRYC_AES_IMPL_X86       the AES-NI instructions of the x86-64 (with
+ *                           PCLMULQDQ for GHASH, in cryc-gcm.h), only on a
+ *                           CPU that has them.
+ */
+#define CRYC_AES_IMPL_AUTO	0U
+#define CRYC_AES_IMPL_BITSLICE	1U
+#define CRYC_AES_IMPL_X86	2U
+
+/*
  * An expanded AES key.
  *
  * schedule holds the round keys of 5.2 in the form the implementation's
  * rounds consume (the layout is the .c file's, documented there; with
- * four blocks bitsliced in uint64_t words, eight words per round key).
- * rounds is Nr (10, 12 or 14).  The structure is secret, owns no memory,
- * and is wiped by cryc_aes_clear.  It is not changed by the encryption
- * functions, so one key may be used from several threads at once.
+ * four blocks bitsliced in uint64_t words, eight words per round key, or
+ * the 16-byte round keys of the AES-NI form, those of the cipher and then
+ * those of the inverse cipher).  rounds is Nr (10, 12 or 14).  impl is the
+ * form the key was expanded in, chosen once by cryc_aes_init and used by
+ * every operation (and by cryc-gcm.c); it is a public value.  The
+ * structure is secret, owns no memory, and is wiped by cryc_aes_clear.  It
+ * is not changed by the encryption functions, so one key may be used from
+ * several threads at once.
  */
 struct cryc_aes {
 	uint64_t schedule[CRYC_AES_SCHEDULE_WORDS];
 	unsigned rounds;
+	unsigned impl;
 };
+
+/*
+ * Returns 1 when this CPU and this build have AES in hardware (the form
+ * CRYC_AES_IMPL_X86), 0 otherwise.  The answer is the form cryc_aes_init
+ * would choose.
+ */
+int cryc_aes_hardware(void);
 
 /*
  * Expands key (KeyExpansion, 5.2) into *aes.
  *
  * key_size is 16, 24 or 32; any other size returns EINVAL and leaves *aes
- * wiped.  key is not kept.  Constant time in the key.  Returns 0 or EINVAL.
+ * wiped.  key is not kept.  The form is the best one this CPU has (found
+ * here, once, for this key).  Constant time in the key.  Returns 0 or
+ * EINVAL.
  */
 int cryc_aes_init(struct cryc_aes *aes, const uint8_t *key, size_t key_size);
+
+/*
+ * The same as cryc_aes_init, in the form impl: one of the CRYC_AES_IMPL_
+ * values.  A form this CPU or this build does not have (CRYC_AES_IMPL_X86
+ * without AES-NI) returns ENOTSUP, and an impl that is none of the values
+ * EINVAL, both with *aes wiped.  For the tests of each form.
+ */
+int cryc_aes_init_impl(struct cryc_aes *aes, const uint8_t *key, size_t key_size, unsigned impl);
 
 /*
  * Encrypts count blocks of 16 bytes (Cipher, 5.1, Algorithm 1) from in to
