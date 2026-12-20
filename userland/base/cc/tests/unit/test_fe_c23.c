@@ -53,6 +53,7 @@ static void test_digit_separators(void);
 static void test_u8_char_constants(void);
 static void test_u8_string_type(void);
 static void test_utf16_char_constraint(void);
+static void test_ucn_basic_in_literals(void);
 static void test_static_assert_one_arg(void);
 static void test_decimal_float_rejected(void);
 static void test_typeof_spelling_ext(void);
@@ -859,6 +860,42 @@ test_utf16_char_constraint(void)
 }
 
 /*
+ * Checks the universal character names below 00A0 in constants and literals.
+ *
+ * Values referenced: [C23] 6.4.3 paragraph 2 (only D800 to DFFF and the
+ * values above 10FFFF are forbidden everywhere; the control characters and
+ * the basic character set only outside a character constant or string
+ * literal); [C17] 6.4.3 paragraph 2 (no value below 00A0 other than 0024,
+ * 0040 and 0060).
+ */
+static void
+test_ucn_basic_in_literals(void)
+{
+	/* In C23 a name of the basic set or a control character stands for its code point inside a constant or literal. */
+	CHECK_U64(count_errors("_Static_assert(u'\\u0041' == 0x41, \"u\");\n", FE_STD_C23), 0);
+	CHECK_U64(count_errors("_Static_assert(U'\\U00000041' == 'A', \"U\");\n", FE_STD_C23), 0);
+	CHECK_U64(count_errors("_Static_assert('\\u0041' == 'A', \"plain\");\n", FE_STD_C23), 0);
+	CHECK_U64(count_errors("_Static_assert(u8'\\u007F' == 0x7F, \"u8\");\n", FE_STD_C23), 0);
+	CHECK_U64(count_errors("_Static_assert(L'\\u0000' == 0, \"L\");\n", FE_STD_C23), 0);
+	CHECK_U64(count_errors("_Static_assert(sizeof(\"\\u0000\\u0024\\u007F\\u009F\") == 6, \"bytes\");\n", FE_STD_C23), 0);
+	check_run("int main(void) { const char *p = \"\\u0041\\u0009\\u0080\"; return p[0] == 'A' && p[1] == '\\t' && (unsigned char)p[2] == 0xC2 && (unsigned char)p[3] == 0x80 && p[4] == 0 ? 7 : 1; }\n", 7);
+
+	/* The surrogates and the values above 10FFFF stay errors in C23. */
+	CHECK_U64(count_errors("int x = U'\\uDFFF';\n", FE_STD_C23), 1);
+	CHECK_U64(count_errors("char *s = \"\\U00110000\";\n", FE_STD_C23), 1);
+
+	/* Outside a literal C23 forbids every name below 00A0, $ included. */
+	CHECK_U64(count_errors("int a\\u0041;\n", FE_STD_C23), 1);
+	CHECK_I64(diagnostics_have("int a\\u0024;\n", FE_STD_C23, "universal character name \\u0024 is not allowed"), 1);
+
+	/* Before C23 a name below 00A0 other than $, @ and ` is an error in a literal too. */
+	CHECK_U64(count_errors("char *s = \"\\u0041\";\n", FE_STD_C17), 1);
+	CHECK_U64(count_errors("int x = u'\\u0041';\n", FE_STD_C17), 1);
+	CHECK_I64(diagnostics_have("int x = U'\\u0000';\n", FE_STD_C17, "universal character name \\u0000 is not allowed"), 1);
+	CHECK_U64(count_errors("int a\\u0024;\n", FE_STD_C17), 0);
+}
+
+/*
  * Checks static assertions without a message.
  *
  * Values referenced: [C23] 6.7.12 paragraph 1 (the string literal is
@@ -1238,6 +1275,7 @@ main(void)
 	test_u8_char_constants();
 	test_u8_string_type();
 	test_utf16_char_constraint();
+	test_ucn_basic_in_literals();
 	test_static_assert_one_arg();
 	test_decimal_float_rejected();
 	test_typeof_spelling_ext();
