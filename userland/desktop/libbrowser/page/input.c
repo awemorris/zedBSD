@@ -289,7 +289,7 @@ page_focus_at(
 		page->focus_visible = 1;
 		page->focus_generation++;
 		if (!delegated) {
-			error = page_place_caret(page, x);
+			error = page_place_caret(page, x, y);
 			if (error != 0)
 				return error;
 		}
