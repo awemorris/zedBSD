@@ -1035,6 +1035,22 @@ cascade_media_env(
 }
 
 /*
+ * Tells whether a media list (with its parents) holds in the engine's
+ * environment now; a NULL list holds everywhere.
+ */
+int
+css_engine_media_holds(
+	const struct css_engine *engine,
+	const struct css_media *media)
+{
+	struct css_media_env env;
+
+	/* The list against what the engine's queries are tested against. */
+	cascade_media_env(engine, &env);
+	return css_media_matches(media, &env);
+}
+
+/*
  * Sets the color scheme prefers-color-scheme tests (dark nonzero for the
  * dark one; an engine starts light).
  */
