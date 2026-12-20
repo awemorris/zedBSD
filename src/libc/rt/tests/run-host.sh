@@ -4,23 +4,29 @@
 #
 # SPDX-License-Identifier: Zlib
 #
-# Builds the compiler runtime's integer files with the host compiler three
-# ways, runs the table test against each, and checks which object defines
-# which name.  The last line is `rt-test: PASS (N vectors)` on success.
+# Builds the compiler runtime's integer and conversion files with the host
+# compiler three ways, runs the table test against each, and checks which
+# object defines which name.  The last line is `rt-test: PASS (N vectors)` on
+# success.
 #
-# Usage: sh run-host.sh [vectors-file]
+# Usage: sh run-host.sh [vectors-file...]
+# Without arguments both tables are run: vectors-int.txt and vectors-conv.txt.
 
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../../.." && pwd)
 rt="$root/src/libc/rt"
-vectors=${1:-$here/vectors-int.txt}
+if [ $# -gt 0 ]; then
+	vectors="$*"
+else
+	vectors="$here/vectors-int.txt $here/vectors-conv.txt"
+fi
 work=${TMPDIR:-$root/build/tmp}/rt-test
 cc=${CC:-gcc}
 
 cflags="-std=c11 -O1 -Wall -Wextra -Werror -Wmissing-prototypes -fsanitize=address,undefined -fno-builtin -fno-tree-loop-distribute-patterns -I$rt"
-members="rt-helpers rt-int32 rt-int64-div rt-int64 rt-int128 rt-trapv"
+members="rt-helpers rt-conv-helpers rt-int32 rt-int64-div rt-int64 rt-int128 rt-trapv rt-conv rt-conv-xf"
 
 fail() {
 	echo "rt-test: FAIL: $*"
@@ -79,12 +85,16 @@ done
 # The runtime's own definitions are the ones in the test program, not the host library's.
 for variant in a b c; do
 	dir="$work/$variant"
-	names=$(nm -g --defined-only $dir/rt-*.o | awk '$3 ~ /^__(div|udiv|mod|umod|mul|ashl|ashr|lshr|neg|cmp|ucmp|clz|ctz|ffs|parity|popcount|bswap|add|sub|abs)/ { print $3 }' | sort -u)
+	names=$(nm -g --defined-only $dir/rt-*.o | awk '$3 ~ /^__(div|udiv|mod|umod|mul|ashl|ashr|lshr|neg|cmp|ucmp|clz|ctz|ffs|parity|popcount|bswap|add|sub|abs|float|fix)/ { print $3 }' | sort -u)
 	trace=""
 	for name in $names; do
 		trace="$trace -Wl,-y,$name"
 	done
-	$cc $cflags -o "$dir/rt-test-trace" "$dir/rt-test.o" $dir/rt-helpers.o $dir/rt-int32.o $dir/rt-int64-div.o $dir/rt-int64.o $dir/rt-int128.o $dir/rt-trapv.o $trace > "$dir/trace.txt" 2>&1 || fail "link with trace ($variant)"
+	member_objects=""
+	for member in $members; do
+		member_objects="$member_objects $dir/$member.o"
+	done
+	$cc $cflags -o "$dir/rt-test-trace" "$dir/rt-test.o" $member_objects $trace > "$dir/trace.txt" 2>&1 || fail "link with trace ($variant)"
 	for name in $names; do
 		grep "definition of $name\$" "$dir/trace.txt" | grep -q "/rt-[a-z0-9-]*\.o" || fail "$name is not defined by a runtime object ($variant)"
 	done
@@ -97,7 +107,7 @@ done
 # Runs the table test on each variant.
 total=""
 for variant in a b c; do
-	out=$("$work/$variant/rt-test" "$vectors") || { echo "$out"; fail "variant $variant"; }
+	out=$("$work/$variant/rt-test" $vectors) || { echo "$out"; fail "variant $variant"; }
 	echo "variant $variant: $out"
 	total=$out
 done

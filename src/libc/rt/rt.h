@@ -37,6 +37,9 @@
 #define rt_u64_mul_wide __zedbsd_rt_u64_mul_wide
 #define rt_u64_divmod __zedbsd_rt_u64_divmod
 #define rt_abort_overflow __zedbsd_rt_abort_overflow
+#define rt_pack_binary32 __zedbsd_rt_pack_binary32
+#define rt_pack_binary64 __zedbsd_rt_pack_binary64
+#define rt_pack_x87 __zedbsd_rt_pack_x87
 
 /*
  * A 128-bit integer as two 64-bit halves.
@@ -109,5 +112,16 @@ uint64_t rt_u64_mul_low(uint64_t a, uint64_t b);			/* the low 64 bits of a*b, fr
 uint64_t rt_u64_mul_wide(uint64_t a, uint64_t b, uint64_t *high);	/* the low 64 bits of a*b; the high 64 bits through the pointer */
 uint64_t rt_u64_divmod(uint64_t n, uint64_t d, uint64_t *remainder);	/* d == 0: UINT64_MAX, remainder n; uses no 64-bit division */
 void rt_abort_overflow(void);	/* calls abort(); in rt-trapv.c */
+
+/*
+ * Build the bit pattern of a floating-point number from the sign and the magnitude of an
+ * integer, in rt-conv-helpers.c.  The result is the nearest representable value, a tie going
+ * to the one whose last bit is even.  A zero magnitude gives positive zero whatever the sign.
+ * Nothing here uses a floating-point operation, so the caller turns the bits into a floating
+ * type by copying them.
+ */
+uint32_t rt_pack_binary32(int negative, struct rt_u128 magnitude);	/* IEEE 754 binary32; a magnitude that is too large gives infinity */
+uint64_t rt_pack_binary64(int negative, struct rt_u128 magnitude);	/* IEEE 754 binary64 */
+void rt_pack_x87(int negative, struct rt_u128 magnitude, unsigned char out[10]);	/* x87 extended precision, little-endian, 10 bytes */
 
 #endif
