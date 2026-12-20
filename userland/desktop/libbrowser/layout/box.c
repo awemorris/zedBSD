@@ -574,6 +574,53 @@ layout_plain_scale(
 }
 
 /*
+ * Reports the scale the painting applies to what is painted for a box and
+ * inside it, and its transform-origin in the document: a block with content
+ * and a plain scale (the layout scaled a box that has nothing inside, and
+ * an inline box is not transformed); 0 when the painting scales nothing.
+ */
+int
+layout_paint_scale(
+	const struct layout_box *box,
+	float *scale_x,
+	float *scale_y,
+	layout_unit *origin_x,
+	layout_unit *origin_y)
+{
+	const struct css_length *origin;
+	layout_unit width;
+	layout_unit height;
+
+	/* A block with content and a plain scale. */
+	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_ANONYMOUS_BLOCK)
+		return 0;
+	if (box->first_child == NULL && box->lines == NULL)
+		return 0;
+	if (!layout_plain_scale(box, scale_x, scale_y))
+		return 0;
+
+	/* The origin, from the border box's top left. */
+	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+	origin = box->style->transform_origin;
+	*origin_x = 0;
+	*origin_y = 0;
+	if (origin[0].unit == CSS_UNIT_PX)
+		*origin_x = layout_from_px(origin[0].value);
+	else if (origin[0].unit == CSS_UNIT_PERCENT)
+		*origin_x = (layout_unit)((float)width * origin[0].value / 100.0f) + layout_from_px(origin[0].offset);
+	if (origin[1].unit == CSS_UNIT_PX)
+		*origin_y = layout_from_px(origin[1].value);
+	else if (origin[1].unit == CSS_UNIT_PERCENT)
+		*origin_y = (layout_unit)((float)height * origin[1].value / 100.0f) + layout_from_px(origin[1].offset);
+	*origin_x += box->x;
+	*origin_y += box->y;
+
+	/* One that scales. */
+	return 1;
+}
+
+/*
  * Tells whether a box applies an effect to what is painted for it and its
  * content (and not to the layers inside it, which are painted in their own
  * turns): a scale, a filter, a clip-path inset() or a clip: rect().
