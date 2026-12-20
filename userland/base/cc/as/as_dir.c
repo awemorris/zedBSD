@@ -13,9 +13,12 @@
  * to its directive callback first.
  */
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <sys/types.h>
+#include <sys/stat.h>
 
 #include "lib/zc.h"
 #include "lib/zc_elf.h"
@@ -81,6 +84,9 @@ struct as_section_default {
 /* The argument of .word, whose size depends on the target. */
 #define AS_DATA_WORD		0U
 
+/* The largest file .incbin takes in: 64 MiB. */
+#define AS_INCBIN_MAX		0x4000000UL
+
 static int as_dir_section_switch(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
 static int as_dir_section(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
 static int as_dir_popsection(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
@@ -93,6 +99,7 @@ static int as_dir_align(struct as_ctx *ctx, struct as_lexer *lex, const struct a
 static int as_dir_data(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
 static int as_dir_space(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
 static int as_dir_string(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
+static int as_dir_incbin(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
 static int as_dir_comm(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
 static int as_dir_set(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
 static int as_dir_file(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
@@ -141,6 +148,7 @@ static const struct as_directive_entry as_directives[] = {
 	{ "ascii", as_dir_string, AS_STRING_PLAIN },
 	{ "asciz", as_dir_string, AS_STRING_TERMINATED },
 	{ "string", as_dir_string, AS_STRING_TERMINATED },
+	{ "incbin", as_dir_incbin, 0 },
 	{ "comm", as_dir_comm, AS_COMM_COMMON },
 	{ "lcomm", as_dir_comm, AS_COMM_LOCAL },
 	{ "set", as_dir_set, 0 },
@@ -192,6 +200,9 @@ static int as_read_symbol_name(struct as_ctx *ctx, struct as_lexer *lex, uint32_
 static int as_pad(struct as_ctx *ctx, uint64_t alignment, int has_fill, uint64_t fill, uint64_t max_skip);
 static void as_emit_data_value(struct as_ctx *ctx, const struct as_expr *expr, unsigned size);
 static void as_emit_zeros(struct as_ctx *ctx, uint64_t count, unsigned char fill);
+static FILE *as_incbin_open(const struct as_ctx *ctx, const char *path);
+static FILE *as_incbin_try(const char *path);
+static int as_incbin_emit(struct as_ctx *ctx, const char *path, int64_t skip, int has_count, int64_t count);
 
 /*
  * Carries out one core directive (name without the leading '.').
@@ -1192,6 +1203,225 @@ as_dir_string(
 	}
 
 	/* Succeeded: every string is written. */
+	return 0;
+}
+
+/* .incbin "file"[, skip[, count]]. */
+static int
+as_dir_incbin(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	const struct as_directive_entry *entry)
+{
+	struct as_token token;
+	struct zc_buf path;
+	int64_t skip;
+	int64_t count;
+	int has_count;
+	int accepted;
+	int status;
+
+	ZC_UNUSED_PARAMETER(entry);
+
+	/* Reads the file name and keeps a terminated copy, because the lexer frees its string at the next token. */
+	status = as_lex_next(lex, &token);
+	if (status != 0)
+		return -1;
+	if (token.kind != AS_TOK_STRING) {
+		zc_error(ctx->diag, &ctx->loc, "expected a quoted file name");
+		return -1;
+	}
+	zc_buf_init(&path);
+	zc_buf_append(&path, token.string, token.string_length);
+	zc_buf_putc(&path, 0);
+
+	/* Reads the optional number of bytes to skip and the optional number of bytes to take. */
+	skip = 0;
+	count = 0;
+	has_count = 0;
+	accepted = as_lex_accept(lex, ',');
+	if (accepted) {
+		status = as_read_constant(ctx, lex, &skip);
+		if (status != 0) {
+			zc_buf_free(&path);
+			return -1;
+		}
+
+		accepted = as_lex_accept(lex, ',');
+		if (accepted) {
+			status = as_read_constant(ctx, lex, &count);
+			if (status != 0) {
+				zc_buf_free(&path);
+				return -1;
+			}
+
+			has_count = 1;
+		}
+	}
+
+	/* Appends the chosen part of the file to the current section. */
+	status = as_incbin_emit(ctx, (const char *)path.data, skip, has_count, count);
+	zc_buf_free(&path);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the file's bytes are in the section. */
+	return 0;
+}
+
+/*
+ * Opens one candidate path of an .incbin: the file when it is a regular
+ * file, NULL when it cannot be opened or is something else (a directory).
+ */
+static FILE *
+as_incbin_try(
+	const char *path)
+{
+	struct stat info;
+	FILE *file;
+	int status;
+
+	/* Opens it, and refuses what is not a regular file so the search goes on. */
+	file = fopen(path, "rb");
+	if (file == NULL)
+		return NULL;
+
+	status = fstat(fileno(file), &info);
+	if (status != 0 || !S_ISREG(info.st_mode)) {
+		fclose(file);
+		return NULL;
+	}
+
+	/* Succeeded: a regular file. */
+	return file;
+}
+
+/*
+ * Opens the file of an .incbin, in the order of the other assemblers: a path
+ * that starts with '/' as it is, otherwise the current directory and then the
+ * include directories in order.  Returns the open file, or NULL when none of
+ * the places has it.
+ */
+static FILE *
+as_incbin_open(
+	const struct as_ctx *ctx,
+	const char *path)
+{
+	struct zc_buf candidate;
+	FILE *file;
+	size_t index;
+
+	/* A path from the root is the only place to look. */
+	if (path[0] == '/')
+		return as_incbin_try(path);
+
+	/* The current directory comes first. */
+	file = as_incbin_try(path);
+	if (file != NULL)
+		return file;
+
+	/* Looks in each include directory in the order given. */
+	for (index = 0;
+	     index < ctx->include_dir_count;
+	     index++) {
+		zc_buf_init(&candidate);
+		zc_buf_puts(&candidate, ctx->include_dirs[index]);
+		zc_buf_putc(&candidate, '/');
+		zc_buf_puts(&candidate, path);
+		zc_buf_putc(&candidate, 0);
+		file = as_incbin_try((const char *)candidate.data);
+		zc_buf_free(&candidate);
+		if (file != NULL)
+			return file;
+	}
+
+	/* Not found anywhere. */
+	return NULL;
+}
+
+/* Appends skip bytes onward of a file (count of them when has_count) to the current section: 0, or -1 after a diagnostic. */
+static int
+as_incbin_emit(
+	struct as_ctx *ctx,
+	const char *path,
+	int64_t skip,
+	int has_count,
+	int64_t count)
+{
+	FILE *file;
+	unsigned char *bytes;
+	long file_size;
+	uint64_t size;
+	uint64_t take;
+	size_t read_count;
+	int status;
+
+	/* Opens the file, in the places the directive searches. */
+	file = as_incbin_open(ctx, path);
+	if (file == NULL) {
+		zc_error(ctx->diag, &ctx->loc, ".incbin: cannot open '%s' (searched the current directory and %lu include directories)", path, (unsigned long)ctx->include_dir_count);
+		return -1;
+	}
+
+	/* Measures the file, and refuses one too large to hold in memory. */
+	status = fseek(file, 0, SEEK_END);
+	file_size = -1;
+	if (status == 0)
+		file_size = ftell(file);
+	if (file_size < 0) {
+		zc_error(ctx->diag, &ctx->loc, ".incbin: cannot read '%s'", path);
+		fclose(file);
+		return -1;
+	}
+	if ((unsigned long)file_size > AS_INCBIN_MAX) {
+		zc_error(ctx->diag, &ctx->loc, ".incbin: file is too large");
+		fclose(file);
+		return -1;
+	}
+	size = (uint64_t)file_size;
+
+	/* The part asked for has to lie inside the file. */
+	if (skip < 0 || (uint64_t)skip > size) {
+		zc_error(ctx->diag, &ctx->loc, ".incbin: skip/count is out of the file");
+		fclose(file);
+		return -1;
+	}
+	take = size - (uint64_t)skip;
+	if (has_count != 0) {
+		if (count < 0 || (uint64_t)count > take) {
+			zc_error(ctx->diag, &ctx->loc, ".incbin: skip/count is out of the file");
+			fclose(file);
+			return -1;
+		}
+
+		take = (uint64_t)count;
+	}
+
+	/* Reads the part into memory; an empty part adds nothing. */
+	if (take == 0) {
+		fclose(file);
+		return 0;
+	}
+	status = fseek(file, (long)skip, SEEK_SET);
+	if (status != 0) {
+		zc_error(ctx->diag, &ctx->loc, ".incbin: cannot read '%s'", path);
+		fclose(file);
+		return -1;
+	}
+	bytes = zc_xmalloc((size_t)take);
+	read_count = fread(bytes, 1, (size_t)take, file);
+	fclose(file);
+	if (read_count != (size_t)take) {
+		zc_error(ctx->diag, &ctx->loc, ".incbin: cannot read '%s'", path);
+		free(bytes);
+		return -1;
+	}
+
+	/* Puts the bytes in the current section as they are; no relocation comes with them. */
+	as_emit_bytes(ctx, bytes, (size_t)take);
+	free(bytes);
+
+	/* Succeeded: the bytes are appended. */
 	return 0;
 }
 

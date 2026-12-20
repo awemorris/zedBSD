@@ -101,6 +101,13 @@ const struct as_target_ops *as_target_ops_for(enum zc_arch arch);
 int as_assemble(const char *source_name, const char *text, size_t length, const struct zc_target *target, struct zc_obj *obj, struct zc_diag *diag);
 
 /*
+ * Assembles like as_assemble, and lets .incbin look for its file in the
+ * include_dir_count directories of include_dirs (in order) before the
+ * current directory.  The directories are borrowed for the call.
+ */
+int as_assemble_with_paths(const char *source_name, const char *text, size_t length, const struct zc_target *target, const char *const *include_dirs, size_t include_dir_count, struct zc_obj *obj, struct zc_diag *diag);
+
+/*
  * Token kinds of a statement's text.
  */
 enum as_token_kind {
@@ -349,6 +356,8 @@ struct as_ctx {
 	unsigned flags;			/* as_set_flag bits */
 	int64_t target_state[AS_TARGET_STATE_SLOTS];	/* as_set_state values, all 0 at the start */
 	unsigned expr_depth;		/* the parentheses open in the expression being read */
+	const char *const *include_dirs;	/* the directories .incbin searches after the current directory, borrowed for the assembly; NULL for none */
+	size_t include_dir_count;	/* the number of include_dirs */
 };
 
 #endif

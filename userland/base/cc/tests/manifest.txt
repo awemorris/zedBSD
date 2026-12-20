@@ -450,6 +450,7 @@ tests/unit/test_cg_ra.c
 tests/unit/test_driver.c
 tests/unit/test_driver_omp.c
 tests/unit/test_elfdump.c
+tests/unit/test_fe_asm.c
 tests/unit/test_fe_atomic.c
 tests/unit/test_fe_attr.c
 tests/unit/test_fe_bitint.c

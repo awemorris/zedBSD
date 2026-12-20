@@ -141,6 +141,9 @@ cg_compile_with(
 {
 	unsigned char *referenced;
 	const struct ir_symbol *symbol;
+	const char *asm_text;
+	size_t asm_number;
+	size_t asm_length;
 	uint32_t symbol_count;
 	uint32_t symbol_number;
 	int status;
@@ -191,6 +194,19 @@ cg_compile_with(
 
 	/* Releases the marks. */
 	free(referenced);
+
+	/* Writes the file-scope asm texts as they are, in source order; each one chooses its own section. */
+	for (asm_number = 0;
+	     asm_number < module->toplevel_asm.count;
+	     asm_number++) {
+		asm_text = *(const char *const *)zc_vec_at(&module->toplevel_asm, asm_number);
+		asm_length = strlen(asm_text);
+		zc_buf_append(out, asm_text, asm_length);
+
+		/* The next statement has to start on a line of its own. */
+		if (asm_length == 0 || asm_text[asm_length - 1] != '\n')
+			zc_buf_putc(out, '\n');
+	}
 
 	/* Reports whether any function failed. */
 	if (status != 0)

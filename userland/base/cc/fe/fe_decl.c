@@ -136,6 +136,7 @@ struct fe_declarator {
 	struct fe_derive *suffixes;	/* left to right as written */
 	unsigned suffix_count;
 	struct fe_attrs attrs;
+	const char *asm_name;		/* interned; the text of an asm label written after the declarator, or NULL */
 };
 
 /*
@@ -233,6 +234,9 @@ static int parse_member_declarations(struct fe_ctx *ctx, struct fe_record *recor
 static const struct fe_type *parse_enum(struct fe_ctx *ctx);
 static struct fe_declarator *parse_declarator(struct fe_ctx *ctx, int allow_abstract, int allow_named);
 static struct fe_declarator *parse_declarator_nested(struct fe_ctx *ctx, int allow_abstract, int allow_named);
+static struct fe_declarator *parse_declarator_with_label(struct fe_ctx *ctx);
+static int parse_asm_string(struct fe_ctx *ctx, const char *context, const char **text);
+static int parse_toplevel_asm(struct fe_ctx *ctx);
 static int parse_pointers(struct fe_ctx *ctx, struct fe_declarator *declarator);
 static int parse_suffixes(struct fe_ctx *ctx, struct fe_declarator *declarator);
 static int parse_parameters(struct fe_ctx *ctx, struct fe_derive *derive);
@@ -596,7 +600,7 @@ fe_parse_block_declaration_after_attrs(
 	}
 
 	/* Reads the first declarator. */
-	declarator = parse_declarator(ctx, 0, 1);
+	declarator = parse_declarator_with_label(ctx);
 	if (declarator == NULL) {
 		skip_declaration(ctx);
 		return -1;
@@ -703,6 +707,7 @@ parse_external_declaration(
 	enum fe_punct punct;
 	int is_semicolon;
 	int is_assert;
+	int is_asm;
 	int is_brace;
 	int is_open_paren;
 	int is_star;
@@ -737,6 +742,16 @@ parse_external_declaration(
 	is_assert = token_is_keyword(ctx, 0, FE_KW_STATIC_ASSERT);
 	if (is_assert != 0) {
 		status = parse_static_assert(ctx);
+		if (status != 0)
+			return -1;
+
+		return 0;
+	}
+
+	/* An asm declaration at file scope is assembler text that goes to the output as it is. */
+	is_asm = token_is_keyword(ctx, 0, FE_KW_ASM);
+	if (is_asm != 0) {
+		status = parse_toplevel_asm(ctx);
 		if (status != 0)
 			return -1;
 
@@ -816,7 +831,7 @@ parse_external_declaration(
 	}
 
 	/* Reads the first declarator. */
-	declarator = parse_declarator(ctx, 0, 1);
+	declarator = parse_declarator_with_label(ctx);
 	if (declarator == NULL) {
 		skip_declaration(ctx);
 		return -1;
@@ -2999,6 +3014,120 @@ parse_declarator(
 	return declarator;
 }
 
+/*
+ * Parses a declarator of an init-declarator list, and the asm label that may
+ * follow it (before the attributes that follow it, or after them as well);
+ * NULL after a diagnostic.
+ */
+static struct fe_declarator *
+parse_declarator_with_label(
+	struct fe_ctx *ctx)
+{
+	struct fe_declarator *declarator;
+	int has_label;
+	int status;
+
+	/* Reads the declarator itself. */
+	declarator = parse_declarator(ctx, 0, 1);
+	if (declarator == NULL)
+		return NULL;
+
+	/* An asm label gives the declared name the symbol name of its text; attributes may follow it. */
+	has_label = token_is_keyword(ctx, 0, FE_KW_ASM);
+	if (has_label != 0) {
+		fe_advance(&ctx->lexer);
+		status = parse_asm_string(ctx, "the asm label", &declarator->asm_name);
+		if (status != 0)
+			return NULL;
+
+		status = parse_attributes_if_present(ctx, &declarator->attrs);
+		if (status != 0)
+			return NULL;
+	}
+
+	/* Succeeded: the declarator with its label, if it has one. */
+	return declarator;
+}
+
+/*
+ * Reads ( "text" ) after an asm word and interns the text: 0, or -1 after a diagnostic.
+ *
+ * The strings next to each other were joined by the token source already.  A
+ * wide string or a text with a zero byte in it is refused, because the
+ * assembler reads the text as a line of narrow characters.
+ */
+static int
+parse_asm_string(
+	struct fe_ctx *ctx,
+	const char *context,
+	const char **text)
+{
+	const struct fe_token *token;
+	const void *zero;
+	int status;
+
+	/* The text is written in parentheses. */
+	status = fe_expect_punct(&ctx->lexer, FE_P_LPAREN, context);
+	if (status == 0)
+		return -1;
+
+	/* It is one narrow string literal with no zero byte inside. */
+	token = fe_peek(&ctx->lexer, 0);
+	if (token->kind != FE_T_STRING || token->element_size != 1) {
+		zc_error(ctx->diag, &token->loc, "expected a string literal in %s", context);
+		return -1;
+	}
+
+	zero = memchr(token->bytes, 0, token->element_count - 1);
+	if (zero != NULL) {
+		zc_error(ctx->diag, &token->loc, "the string of %s has a zero byte in it", context);
+		return -1;
+	}
+
+	/* Interns the text without its terminating zero. */
+	*text = pp_intern(ctx->pp, (const char *)token->bytes, token->element_count - 1);
+	fe_advance(&ctx->lexer);
+
+	/* The closing parenthesis ends the text. */
+	status = fe_expect_punct(&ctx->lexer, FE_P_RPAREN, context);
+	if (status == 0)
+		return -1;
+
+	/* Succeeded: the text is read. */
+	return 0;
+}
+
+/* Parses an asm declaration at file scope and keeps its text for the output: 0, or -1 after a diagnostic. */
+static int
+parse_toplevel_asm(
+	struct fe_ctx *ctx)
+{
+	const char **slot;
+	const char *text;
+	int status;
+
+	/* Takes the asm word, the text in parentheses and the semicolon. */
+	fe_advance(&ctx->lexer);
+	status = parse_asm_string(ctx, "the asm declaration", &text);
+	if (status != 0) {
+		skip_declaration(ctx);
+		return -1;
+	}
+
+	status = expect_semicolon(ctx);
+	if (status != 0) {
+		skip_declaration(ctx);
+		return -1;
+	}
+
+	/* Keeps the text in the order it was written. */
+	slot = zc_vec_push(&ctx->toplevel_asm);
+	*slot = text;
+
+	/* Succeeded: the text is kept. */
+	return 0;
+}
+
 /* Parses a declarator, abstract or named as allowed. */
 static struct fe_declarator *
 parse_declarator_nested(
@@ -4354,6 +4483,10 @@ declare(
 		reject_function_attrs(ctx, &declarator->attrs, &loc);
 	}
 
+	/* A typedef name has no symbol for an asm label to name. */
+	if (declarator->asm_name != NULL && kind == FE_SYM_TYPEDEF)
+		zc_error(ctx->diag, &loc, "an asm label on the typedef '%s' is not allowed", name);
+
 	/* Storage classes that mean nothing for the kind of declaration are refused. */
 	if (at_file_scope != 0 &&
 	    (storage == FE_SC_AUTO ||
@@ -4475,6 +4608,10 @@ declare(
 		return existing;
 	}
 
+	/* An object with no linkage has no symbol name for an asm label to replace. */
+	if (declarator->asm_name != NULL && linkage == FE_LINK_NONE)
+		zc_error(ctx->diag, &loc, "asm label on a block-scope declaration is not supported");
+
 	/* A variably modified type is allowed only on an identifier of a block with no linkage (C99 6.7.5.2p2). */
 	is_vm = fe_type_is_variably_modified(type);
 	if (is_vm != 0) {
@@ -4566,6 +4703,19 @@ declare(
 	entity = symbol;
 	if (linkage != FE_LINK_NONE)
 		entity = symbol->entity;
+
+	/* An asm label is kept by the entity, so every declaration of the identifier names the one symbol. */
+	if (declarator->asm_name != NULL && linkage != FE_LINK_NONE) {
+		if (entity->asm_name == NULL && entity->ir_symbol != 0) {
+			/* The module symbol was named by the identifier already. */
+			zc_error(ctx->diag, &loc, "asm label on '%s' comes after its symbol was used", name);
+		} else if (entity->asm_name == NULL) {
+			entity->asm_name = declarator->asm_name;
+		} else if (strcmp(entity->asm_name, declarator->asm_name) != 0) {
+			zc_error(ctx->diag, &loc, "'%s' has two different asm labels", name);
+			zc_note(ctx->diag, &entity->loc, "previous declaration of '%s' was here", name);
+		}
+	}
 
 	/* A file-scope declaration without inline, or with extern, makes an inline definition an external definition (C99 6.7.4p7). */
 	if (is_function != 0 &&
@@ -5153,7 +5303,7 @@ parse_init_declarators(
 		is_comma = token_is_punct(ctx, 0, FE_P_COMMA);
 		if (is_comma != 0) {
 			fe_advance(&ctx->lexer);
-			declarator = parse_declarator(ctx, 0, 1);
+			declarator = parse_declarator_with_label(ctx);
 			if (declarator == NULL) {
 				skip_declaration(ctx);
 				return -1;

@@ -1716,6 +1716,63 @@ is accepted in every revision and never reported.
 .TQ
 .BR __builtin_ "... names"
 Accepted in every revision, never reported.
+.TP
+.B __asm__
+.TQ
+.B __asm
+Two uses are read, in every revision and never reported (the plain word
+.B asm
+is an ordinary identifier).
+A declaration at file scope of the form
+.RB \(lq "__asm__ (" " string " ");" \(rq
+is assembler text: the text of the string (adjacent strings are joined, and it
+may not hold a zero byte) goes to the assembler as it is, after the code and
+the data of the translation unit and in the order the declarations are written.
+The text chooses its own section, for example with
+.B .pushsection
+and
+.BR .popsection ;
+a label it defines is local to the object file unless the text makes it
+global, and a declaration with an asm label of the same name refers to it.
+After the declarator of a function or of an object that has linkage (at file
+scope, or
+.B extern
+in a block), the form
+.RB \(lq "__asm__ (" " string " ")" \(rq
+gives the declared name the symbol name
+.IR string ,
+exactly as written (nothing is added to it).
+All the declarations of an identifier have to agree on the label.
+A label that comes after a use of the identifier at file scope (in an
+initializer) is an error; one that comes after a use in the body of a
+function is not, and then every reference, the earlier ones too, names the
+label (as in gcc).
+Two identifiers that end up with one symbol name are an error when both
+define it or when one is a function and the other an object; declarations
+that do not define it, of the same kind, share the symbol.
+An asm label on an object of a block that has no linkage, and on a typedef,
+is an error.
+The assembler reads the directive
+.B .incbin
+.IR file [, skip [, count ]]
+in the text, which appends the bytes of a file (of up to 64 MiB) to the
+current section: from the byte
+.I skip
+for
+.I count
+bytes, or to the end of the file; a
+.I count
+of 0 is 0 bytes.
+The file is looked for as it is when its name begins with
+.BR / ,
+otherwise in the current directory and then in the directories of
+.B \-I
+in order, as gcc and clang do; something that is not a regular file is passed
+over.
+.B as
+used alone has no
+.BR \-I ,
+so it looks in the current directory only.
 .PP
 The attributes that
 .B __attribute__

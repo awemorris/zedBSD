@@ -126,6 +126,7 @@ ir_module_init(
 	zc_arena_init(&module->arena, 65536);
 	zc_vec_init(&module->symbols, sizeof(struct ir_symbol *));
 	zc_hash_init(&module->symbol_index);
+	zc_vec_init(&module->toplevel_asm, sizeof(const char *));
 
 	/* Puts in the runtime functions a back end may call, so every module can name them. */
 	runtime = target->runtime_functions;
@@ -199,10 +200,31 @@ ir_module_free(
 		zc_vec_free(&func->omp_regions);
 	}
 
-	/* Releases the symbol list, the name table and the arena. */
+	/* Releases the symbol list, the file-scope asm list, the name table and the arena. */
 	zc_vec_free(&module->symbols);
+	zc_vec_free(&module->toplevel_asm);
 	zc_hash_free(&module->symbol_index);
 	zc_arena_free(&module->arena);
+}
+
+/*
+ * Appends one file-scope assembly text to the module.
+ */
+void
+ir_module_add_asm(
+	struct ir_module *module,
+	const char *text,
+	size_t length)
+{
+	const char **slot;
+	char *copy;
+
+	/* Keeps a terminated copy of the text in the module's arena. */
+	copy = zc_arena_strndup(&module->arena, text, length);
+
+	/* Puts the copy at the end of the list, which keeps the source order. */
+	slot = zc_vec_push(&module->toplevel_asm);
+	*slot = copy;
 }
 
 /*

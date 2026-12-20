@@ -27,6 +27,7 @@ static void build_va_list_type(struct fe_ctx *ctx);
 static struct fe_type *basic_node(struct fe_ctx *ctx, enum fe_type_kind kind);
 static void va_list_member(struct fe_member *members, unsigned index, const char *name, const struct fe_type *type);
 static int finish_translation_unit(struct fe_ctx *ctx);
+static int check_symbol_names(struct fe_ctx *ctx);
 static int finish_object(struct fe_ctx *ctx, struct fe_symbol *entity);
 static int emit_functions(struct fe_ctx *ctx);
 static void warn_unused(struct fe_ctx *ctx);
@@ -142,6 +143,7 @@ fe_ctx_init(
 	/* The tables of identifiers with linkage and of the file-scope objects and functions start empty. */
 	zc_hash_init(&ctx->entities);
 	zc_vec_init(&ctx->file_symbols, sizeof(struct fe_symbol *));
+	zc_vec_init(&ctx->toplevel_asm, sizeof(const char *));
 
 	/* The types every declaration needs, then the target's va_list. */
 	build_basic_types(ctx);
@@ -176,6 +178,7 @@ fe_ctx_free(
 	/* Frees the context's own tables and then everything in the arena. */
 	zc_hash_free(&ctx->entities);
 	zc_vec_free(&ctx->file_symbols);
+	zc_vec_free(&ctx->toplevel_asm);
 	zc_arena_free(&ctx->arena);
 }
 
@@ -455,9 +458,15 @@ finish_translation_unit(
 	struct fe_ctx *ctx)
 {
 	struct fe_symbol *entity;
+	const char *text;
 	size_t index;
 	int failed;
 	int status;
+
+	/* Two entities that one symbol name would stand for are an error before any of them is generated. */
+	status = check_symbol_names(ctx);
+	if (status != 0)
+		return -1;
 
 	/* A tentative definition that nothing else defined becomes a definition with zero contents (C90 6.7.2). */
 	failed = 0;
@@ -484,6 +493,14 @@ finish_translation_unit(
 		return 0;
 	}
 
+	/* Hands the file-scope asm texts to the module, in source order. */
+	for (index = 0;
+	     index < ctx->toplevel_asm.count;
+	     index++) {
+		text = *(const char *const *)zc_vec_at(&ctx->toplevel_asm, index);
+		ir_module_add_asm(ctx->module, text, strlen(text));
+	}
+
 	/* Generates the IR of the functions the unit defines and keeps. */
 	status = emit_functions(ctx);
 	if (status != 0)
@@ -494,6 +511,69 @@ finish_translation_unit(
 		return -1;
 
 	/* Succeeded: the unit is complete. */
+	return 0;
+}
+
+/*
+ * Checks that no two entities of the unit have the same symbol name.
+ *
+ * An asm label can give two identifiers one name, or give an identifier the
+ * name of another.  Declarations that agree on being a function or an object
+ * and that define it at most once share the one symbol, as extern
+ * declarations do; any other pair is an error.  Returns 0, or -1 after a
+ * diagnostic.
+ */
+static int
+check_symbol_names(
+	struct fe_ctx *ctx)
+{
+	struct zc_hash names;
+	struct fe_symbol *entity;
+	struct fe_symbol *owner;
+	const char *symbol_name;
+	size_t index;
+	int defines_entity;
+	int defines_owner;
+	int failed;
+
+	/* Each entity is looked up by the name its symbol gets. */
+	zc_hash_init(&names);
+	failed = 0;
+	for (index = 0;
+	     index < ctx->file_symbols.count;
+	     index++) {
+		entity = *(struct fe_symbol **)zc_vec_at(&ctx->file_symbols, index);
+		if (entity->kind != FE_SYM_FUNCTION && entity->kind != FE_SYM_OBJECT)
+			continue;
+
+		symbol_name = entity->name;
+		if (entity->asm_name != NULL)
+			symbol_name = entity->asm_name;
+
+		owner = zc_hash_get(&names, symbol_name, strlen(symbol_name));
+		if (owner == NULL) {
+			zc_hash_put(&names, symbol_name, strlen(symbol_name), entity);
+			continue;
+		}
+
+		/* What an entity defines: a function with a body, an object with a definition or a tentative one. */
+		defines_entity = entity->defined != 0 || entity->tentative != 0 || entity->function != NULL;
+		defines_owner = owner->defined != 0 || owner->tentative != 0 || owner->function != NULL;
+		if (entity->kind == owner->kind && (defines_entity == 0 || defines_owner == 0))
+			continue;
+
+		zc_error(ctx->diag, &entity->loc, "'%s' and '%s' have the same symbol name '%s'", entity->name, owner->name, symbol_name);
+		zc_note(ctx->diag, &owner->loc, "'%s' was declared here", owner->name);
+		failed = 1;
+	}
+
+	zc_hash_free(&names);
+
+	/* Reports whether the names are distinct. */
+	if (failed != 0)
+		return -1;
+
+	/* Succeeded: no name is shared in a way that is wrong. */
 	return 0;
 }
 

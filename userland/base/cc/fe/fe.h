@@ -176,6 +176,7 @@ enum fe_keyword {
 	FE_KW_VA_LIST,		/* __builtin_va_list */
 	FE_KW_VA_START, FE_KW_VA_ARG, FE_KW_VA_END, FE_KW_VA_COPY,
 	FE_KW_OFFSETOF,		/* __builtin_offsetof */
+	FE_KW_ASM,		/* __asm__, __asm: file-scope asm and the asm label of a declaration (the plain spelling asm stays an identifier, because the front end has no GNU dialect) */
 	/* C99 and C11 keywords: recognized only when options->standard selects them */
 	FE_KW_COMPLEX,		/* _Complex (C99) */
 	FE_KW_ALIGNAS,		/* _Alignas (C11) */
@@ -905,6 +906,7 @@ struct fe_symbol {
 	struct fe_symbol *shadowed;	/* same name in the enclosing scope (lookup chain) */
 	int is_constexpr;		/* OBJECT declared constexpr (C23 6.7.2): a named constant (6.6p7) whose value is constexpr_init */
 	const struct fe_init *constexpr_init;	/* OBJECT with is_constexpr: the checked initializer, the source of the named constant's value (items converted to the member types; a part with no item is zero); NULL otherwise */
+	const char *asm_name;		/* interned; the symbol name from an asm label, or NULL; kept on the entity, so every declaration of the identifier shares it */
 	int in_own_initializer;		/* the identifier of an underspecified declaration (auto type inference or constexpr, C23 6.7.1p12) while its initializer is parsed: it hides the outer name and a use of it is an error (C23 6.2.1p7); 0 once the definition is complete */
 };
 
@@ -1379,6 +1381,7 @@ struct fe_ctx {
 	struct fe_function *function;	/* the function whose body is being parsed; NULL outside a body (set back to NULL when the body ends) */
 	unsigned long string_count;	/* names of string literal symbols */
 	unsigned long static_count;	/* names of block-scope statics */
+	struct zc_vec toplevel_asm;	/* const char *, interned texts of file-scope asm in source order */
 	unsigned long extension_warned;	/* bit per E1 extension already warned under pedantic */
 	unsigned long compound_literal_count;	/* names of file-scope compound literal objects (C99) */
 	const struct fe_type *bitint_types[2][FE_BITINT_MAXWIDTH + 1];	/* C23: [0][N] is _BitInt(N), [1][N] unsigned _BitInt(N), made on first use by fe_type_bitint; NULL before */
