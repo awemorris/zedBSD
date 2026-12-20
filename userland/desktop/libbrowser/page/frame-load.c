@@ -2013,6 +2013,7 @@ frame_load_events(
 	struct bind_window *parent;
 	int canceled;
 	int current;
+	int present;
 	int error;
 
 	/* Document readiness becomes interactive only after actual supported parsing. */
@@ -2020,6 +2021,14 @@ frame_load_events(
 	if (error != 0)
 		return error;
 	error = bind_fire_event(window, &window->document->node, "DOMContentLoaded", BIND_EVENT_BUBBLES, &canceled);
+	if (error != 0)
+		return error;
+	current = frame_load_current(load);
+	if (!current || window->detached)
+		return 0;
+
+	/* Its URL's fragment becomes its target (a frame of the page's thread does not scroll). */
+	error = bind_scroll_to_url_fragment(window, &present);
 	if (error != 0)
 		return error;
 	current = frame_load_current(load);

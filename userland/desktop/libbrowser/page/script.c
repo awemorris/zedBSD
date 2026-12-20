@@ -1381,6 +1381,7 @@ page_fire_load(
 	struct page *page)
 {
 	int canceled;
+	int present;
 	int error;
 
 	/* The document is interactive, and its DOMContentLoaded bubbles to the window. */
@@ -1393,6 +1394,13 @@ page_fire_load(
 	page->dcl_us = wb_stats_now_us();
 	if (error != 0)
 		return error;
+
+	/* The document is parsed and its DOMContentLoaded listeners ran: the URL's fragment is scrolled to. */
+	error = bind_scroll_to_url_fragment(page->window, &present);
+	if (error != 0)
+		return error;
+	page->fragment_pending = present;
+	page->fragment_y = page->scroll_y;
 
 	/* The frames, and with the loader the style sheets, fonts and images the document embeds, start loading now. */
 	error = page_frames_checkpoint(page);
@@ -1610,7 +1618,20 @@ page_fire_load_events(
 	struct page *page)
 {
 	int canceled;
+	int present;
+	double moved;
 	int error;
+
+	/* The fragment is scrolled to again for the layout as it is now, unless the scroll moved since (by a script or the user). */
+	if (page->fragment_pending) {
+		page->fragment_pending = 0;
+		moved = page->scroll_y - page->fragment_y;
+		if (moved < 1.0 && moved > -1.0) {
+			error = bind_scroll_to_url_fragment(page->window, &present);
+			if (error != 0)
+				return error;
+		}
+	}
 
 	/* The document is complete, and the window's load fires. */
 	error = bind_window_update_ready_state(page->window, "complete");

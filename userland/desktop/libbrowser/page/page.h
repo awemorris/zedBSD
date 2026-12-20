@@ -407,6 +407,10 @@ struct page {
 	double scroll_x;
 	double scroll_y;
 	int scroll_requested;
+	/* The URL's fragment was scrolled to after the parse, and where that put the scroll: the window's load scrolls to it
+	 * again (what loaded since may have moved it), unless the scroll moved in between. */
+	int fragment_pending;
+	double fragment_y;
 	/* Set while the page is laid out for a rendering update (the position options that last fit are remembered then). */
 	int rendering;
 	/* Asks the embedder whether a round of timers should end early (NULL: never), and the settle that must not (while it runs). */
@@ -619,6 +623,7 @@ int page_image_at(struct page *page, int x, int y, const struct img_bitmap **bit
 int page_resolve_file(const char *base, const char *href, struct wb_buffer *out);
 int page_resolve_location(const char *base, const char *href, struct wb_buffer *out);
 int page_url_blank(const char *text);
+int page_resolve_document(const char *base, const char *href, struct wb_buffer *out);
 int page_record_visited(struct page *page, const struct wb_buffer *url);
 void page_images_init(struct page *page);
 int page_images_fetch_deferred(struct page *page);

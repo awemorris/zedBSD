@@ -809,7 +809,7 @@ browser_view_load(
 
 	/* The location resolved against it, as a link would be. */
 	wb_buffer_init(&path);
-	error = page_resolve_location(wb_buffer_string(&base), location, &path);
+	error = page_resolve_document(wb_buffer_string(&base), location, &path);
 	wb_buffer_release(&base);
 	if (error == 0) {
 		view_before_unload(view);
@@ -842,7 +842,7 @@ browser_view_follow(
 
 	/* The target's location. */
 	wb_buffer_init(&path);
-	error = page_resolve_location(view->path, target, &path);
+	error = page_resolve_document(view->path, target, &path);
 	if (error != 0) {
 		wb_buffer_release(&path);
 		return error;
@@ -6440,7 +6440,7 @@ view_script_navigation(
 
 	/* Its page, resolved against the page shown, in place of the step shown. */
 	wb_buffer_init(&path);
-	error = page_resolve_location(view->path, location, &path);
+	error = page_resolve_document(view->path, location, &path);
 	free(location);
 	if (error == 0) {
 		view_before_unload(view);

@@ -676,6 +676,8 @@ void bind_window_set_color_scheme(struct bind_window *window, int dark);
 void bind_window_set_ready_state(struct bind_window *window, const char *state);
 int bind_window_update_ready_state(struct bind_window *window, const char *state);
 void bind_window_set_load_ended(struct bind_window *window);
+/* Scrolls to the fragment of the document's URL after its parse (environment.c). */
+int bind_scroll_to_url_fragment(struct bind_window *window, int *present);
 void bind_window_set_unloading(struct bind_window *window);
 /* Sets the visibility state of the window's document ("hidden" or "visible"), firing visibilitychange at it when it changes. */
 int bind_window_set_hidden(struct bind_window *window, int hidden);

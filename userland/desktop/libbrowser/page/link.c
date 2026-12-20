@@ -188,6 +188,37 @@ page_url_blank(
 }
 
 /*
+ * Resolves the location of a document to load as page_resolve_location does, except that a file: URL with a
+ * fragment stays a URL: a path cannot carry the fragment, which the document keeps in its URL and scrolls to.
+ */
+int
+page_resolve_document(
+	const char *base,
+	const char *href,
+	struct wb_buffer *out)
+{
+	struct net_url target;
+	int keep;
+	int error;
+
+	/* The target against the base. */
+	error = link_resolve(base, href, &target);
+	if (error != 0)
+		return error;
+
+	/* A file: URL with a fragment is written whole. */
+	keep = link_named(target.scheme, "file") && target.fragment != NULL;
+	if (keep)
+		error = net_url_serialize(&target, 0, out);
+	net_url_release(&target);
+	if (keep)
+		return error;
+
+	/* Succeeded: any other target is written as a link's location. */
+	return page_resolve_location(base, href, out);
+}
+
+/*
  * Reads what a URL (resolved against a page's location) names, as a
  * script, a stylesheet or an image would: a data: URL's body, a file:
  * URL's file, or an http: URL's response body.  The final URL (after
