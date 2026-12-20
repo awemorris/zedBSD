@@ -109,6 +109,7 @@ struct parse_state {
 
 static int parse_line(struct parse_state *state);
 static int parse_agg(struct parse_state *state);
+static int parse_asm(struct parse_state *state);
 static int parse_object(struct parse_state *state);
 static int parse_object_body_line(struct parse_state *state, struct ir_symbol *symbol, uint64_t *filled);
 static int parse_declare(struct parse_state *state);
@@ -377,9 +378,41 @@ parse_line(
 		return expect_end(state);
 	}
 
+	if (at_word(state, "asm")) {
+		status = parse_asm(state);
+		if (status != 0)
+			return status;
+
+		return expect_end(state);
+	}
+
 	/* Anything else is not an item of the text form. */
-	parse_error(state, "expected agg, object, declare or func");
+	parse_error(state, "expected agg, object, declare, func or asm");
 	return -1;
+}
+
+/* Reads one file-scope asm line: asm "text". */
+static int
+parse_asm(
+	struct parse_state *state)
+{
+	int status;
+
+	/* The word, then the quoted text with its escapes decoded. */
+	status = expect_word(state, "asm");
+	if (status != 0)
+		return status;
+
+	zc_buf_reset(&state->string);
+	status = parse_string(state, &state->string);
+	if (status != 0)
+		return status;
+
+	/* Adds the text to the module, after the ones read before it. */
+	ir_module_add_asm(state->module, (const char *)state->string.data, state->string.length);
+
+	/* Succeeded: the text is in the module. */
+	return 0;
 }
 
 /* Reads an aggregate layout definition. */

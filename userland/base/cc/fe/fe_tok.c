@@ -133,6 +133,8 @@ static const struct keyword_entry keyword_table[] = {
 	{ "__builtin_va_end", FE_KW_VA_END, KW_LEVEL_ALL },
 	{ "__builtin_va_copy", FE_KW_VA_COPY, KW_LEVEL_ALL },
 	{ "__builtin_offsetof", FE_KW_OFFSETOF, KW_LEVEL_ALL },
+	{ "__asm__", FE_KW_ASM, KW_LEVEL_ALL },
+	{ "__asm", FE_KW_ASM, KW_LEVEL_ALL },
 	{ "_Complex", FE_KW_COMPLEX, KW_LEVEL_C99 },
 	{ "_Alignas", FE_KW_ALIGNAS, KW_LEVEL_C11 },
 	{ "_Alignof", FE_KW_ALIGNOF, KW_LEVEL_C11 },

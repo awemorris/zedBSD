@@ -142,6 +142,7 @@ fe_ctx_init(
 	/* The tables of identifiers with linkage and of the file-scope objects and functions start empty. */
 	zc_hash_init(&ctx->entities);
 	zc_vec_init(&ctx->file_symbols, sizeof(struct fe_symbol *));
+	zc_vec_init(&ctx->toplevel_asm, sizeof(const char *));
 
 	/* The types every declaration needs, then the target's va_list. */
 	build_basic_types(ctx);
@@ -176,6 +177,7 @@ fe_ctx_free(
 	/* Frees the context's own tables and then everything in the arena. */
 	zc_hash_free(&ctx->entities);
 	zc_vec_free(&ctx->file_symbols);
+	zc_vec_free(&ctx->toplevel_asm);
 	zc_arena_free(&ctx->arena);
 }
 
@@ -455,6 +457,7 @@ finish_translation_unit(
 	struct fe_ctx *ctx)
 {
 	struct fe_symbol *entity;
+	const char *text;
 	size_t index;
 	int failed;
 	int status;
@@ -482,6 +485,14 @@ finish_translation_unit(
 			return -1;
 
 		return 0;
+	}
+
+	/* Hands the file-scope asm texts to the module, in source order. */
+	for (index = 0;
+	     index < ctx->toplevel_asm.count;
+	     index++) {
+		text = *(const char *const *)zc_vec_at(&ctx->toplevel_asm, index);
+		ir_module_add_asm(ctx->module, text, strlen(text));
 	}
 
 	/* Generates the IR of the functions the unit defines and keeps. */

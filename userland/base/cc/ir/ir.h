@@ -466,6 +466,7 @@ struct ir_module {
 	unsigned features;		/* ZC_FEAT_* in force; starts as the target's default_features */
 	int openmp;			/* the translation unit was compiled with -fopenmp: the outlining pass may run; 0 by default */
 	int omp_runtime_used;		/* 1 once an om_* builder emitted a call of the OpenMP runtime (__zomp_*); outlining then keeps a reference to the runtime's ABI mark; 0 by default */
+	struct zc_vec toplevel_asm;	/* const char *, arena-owned, file-scope asm texts in source order */
 };
 
 /* "No such symbol, block or slot". */
@@ -499,6 +500,15 @@ void ir_module_init(struct ir_module *module, const struct zc_target *target, st
  * Frees the module: its arena, arrays, table, data images and functions.
  */
 void ir_module_free(struct ir_module *module);
+
+/*
+ * Appends one file-scope assembly text to the module.
+ *
+ * The length bytes at text are copied into the module's arena, with a
+ * terminating zero added.  The texts are written to the output in the order
+ * they were added, after every symbol.
+ */
+void ir_module_add_asm(struct ir_module *module, const char *text, size_t length);
 
 /*
  * Returns the number of the symbol named name, creating it if absent.

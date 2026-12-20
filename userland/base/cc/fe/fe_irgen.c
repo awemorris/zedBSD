@@ -175,7 +175,9 @@ static struct ir_operand read_object(struct fe_irgen *gen, const struct fe_value
  * block has no linkage and a name that may repeat in other blocks, so it gets
  * a name with a number (name.N) that no identifier can have.  The attributes
  * the declarations gave, such as weak, visibility and section, are copied to
- * the module symbol each time, because a later declaration may add one.
+ * the module symbol each time, because a later declaration may add one.  An
+ * identifier whose declaration carries an asm label is named by the label's
+ * text instead.
  */
 uint32_t
 fe_irgen_symbol(
@@ -203,9 +205,12 @@ fe_irgen_symbol(
 		if (entity->kind == FE_SYM_FUNCTION)
 			kind = IR_SYM_FUNCTION;
 
-		/* A static object of a block gets a name of its own; every other name is the identifier. */
+		/* A static object of a block gets a name of its own; an identifier with an asm label is named by the label; every other name is the identifier. */
 		zc_buf_init(&name);
-		if (entity->linkage == FE_LINK_NONE) {
+		if (entity->asm_name != NULL) {
+			zc_buf_puts(&name, entity->asm_name);
+			zc_buf_putc(&name, 0);
+		} else if (entity->linkage == FE_LINK_NONE) {
 			zc_buf_printf(&name, "%s.%lu", entity->name, ctx->static_count);
 			ctx->static_count++;
 		} else {

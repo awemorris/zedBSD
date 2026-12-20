@@ -496,9 +496,9 @@ assemble_text(
 	if (text == NULL)
 		text = "";
 
-	/* Assembles it for the target; the object is freed again when the assembler reported errors. */
+	/* Assembles it for the target, with .incbin searching the -I directories; the object is freed again when the assembler reported errors. */
 	zc_obj_init(obj, options->target);
-	status = as_assemble(name, text, assembly->length, options->target, obj, diag);
+	status = as_assemble_with_paths(name, text, assembly->length, options->target, (const char *const *)options->include_dirs.items, options->include_dirs.count, obj, diag);
 	if (status != 0) {
 		zc_obj_free(obj);
 		return -1;

@@ -13,6 +13,9 @@
  * numbered definitions in first-use order, so the output depends only on
  * the module.
  *
+ * Every file-scope asm text follows the symbols, one line each, as
+ * asm "text" with the escapes of the other strings.
+ *
  * Undefined runtime functions (the ones every module of a target starts
  * with) are left out: the reader of the text puts them in again when it
  * initializes its module for the same target.  Numbers are written without
@@ -92,6 +95,15 @@ ir_print(
 	     index < count;
 	     index++)
 		print_symbol(module, ir_symbol_at(module, index), &aggs, out);
+
+	/* Prints each file-scope asm text on a line of its own, in source order, after the symbols. */
+	for (index = 0;
+	     index < module->toplevel_asm.count;
+	     index++) {
+		zc_buf_puts(out, "asm ");
+		print_string(*(const char *const *)zc_vec_at(&module->toplevel_asm, index), out);
+		zc_buf_putc(out, '\n');
+	}
 
 	zc_vec_free(&aggs);
 }

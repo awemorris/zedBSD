@@ -36,6 +36,7 @@
 static void as_ctx_init(struct as_ctx *ctx, const struct zc_target *target, const struct as_target_ops *ops, struct zc_obj *obj, struct zc_diag *diag);
 static void as_ctx_free(struct as_ctx *ctx);
 static int as_process_text(struct as_ctx *ctx, const char *source_name, const char *text, size_t length);
+static int as_assemble_run(const char *source_name, const char *text, size_t length, const struct zc_target *target, const struct as_target_ops *ops, const char *const *include_dirs, size_t include_dir_count, struct zc_obj *obj, struct zc_diag *diag);
 static int as_line_marker(struct as_ctx *ctx, const char *line, size_t length);
 static size_t as_strip_comment(const struct as_ctx *ctx, const char *line, size_t length);
 static int as_split_statements(struct as_ctx *ctx, const char *line, size_t length);
@@ -59,6 +60,32 @@ as_assemble(
 	struct zc_obj *obj,
 	struct zc_diag *diag)
 {
+	int status;
+
+	/* Assembles with no directory for .incbin to search besides the current one. */
+	status = as_assemble_with_paths(source_name, text, length, target, NULL, 0, obj, diag);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: obj holds the assembled object. */
+	return 0;
+}
+
+/*
+ * Assembles a source text for target into obj, with .incbin searching the
+ * given directories first.
+ */
+int
+as_assemble_with_paths(
+	const char *source_name,
+	const char *text,
+	size_t length,
+	const struct zc_target *target,
+	const char *const *include_dirs,
+	size_t include_dir_count,
+	struct zc_obj *obj,
+	struct zc_diag *diag)
+{
 	const struct as_target_ops *ops;
 	int status;
 
@@ -70,7 +97,7 @@ as_assemble(
 	}
 
 	/* Assembles with the CPU's own operation table. */
-	status = as_assemble_ops(source_name, text, length, target, ops, obj, diag);
+	status = as_assemble_run(source_name, text, length, target, ops, include_dirs, include_dir_count, obj, diag);
 	if (status != 0)
 		return -1;
 
@@ -91,32 +118,14 @@ as_assemble_ops(
 	struct zc_obj *obj,
 	struct zc_diag *diag)
 {
-	struct as_ctx ctx;
-	unsigned long errors_before;
+	int status;
 
-	errors_before = diag->error_count;
-
-	/* Prepares the assembler state with the default sections. */
-	as_ctx_init(&ctx, target, ops, obj, diag);
-
-	/* Assembles every line of the source. */
-	as_process_text(&ctx, source_name, text, length);
-
-	/* Warns that a .pushsection was never popped. */
-	if (ctx.section_depth != 0)
-		zc_warning(diag, &ctx.loc, "unbalanced .pushsection");
-
-	/* Resolves the fixups and writes the symbols and relocations. */
-	as_finish(&ctx);
-
-	/* Releases the state; the object stays. */
-	as_ctx_free(&ctx);
-
-	/* Reports that some error was diagnosed on the way. */
-	if (diag->error_count != errors_before)
+	/* Assembles with no directory for .incbin to search besides the current one. */
+	status = as_assemble_run(source_name, text, length, target, ops, NULL, 0, obj, diag);
+	if (status != 0)
 		return -1;
 
-	/* Succeeded: the object is complete. */
+	/* Succeeded: obj holds the assembled object. */
 	return 0;
 }
 
@@ -397,6 +406,52 @@ as_ctx_init(
 	/* Starts in the text section, with nothing before it for .previous. */
 	ctx->current = text_section;
 	ctx->previous = text_section;
+}
+
+/* Assembles one source with the given operation table and the directories .incbin searches. */
+static int
+as_assemble_run(
+	const char *source_name,
+	const char *text,
+	size_t length,
+	const struct zc_target *target,
+	const struct as_target_ops *ops,
+	const char *const *include_dirs,
+	size_t include_dir_count,
+	struct zc_obj *obj,
+	struct zc_diag *diag)
+{
+	struct as_ctx ctx;
+	unsigned long errors_before;
+
+	errors_before = diag->error_count;
+
+	/* Prepares the assembler state with the default sections. */
+	as_ctx_init(&ctx, target, ops, obj, diag);
+
+	/* Lends the state the directories .incbin searches, for this assembly only. */
+	ctx.include_dirs = include_dirs;
+	ctx.include_dir_count = include_dir_count;
+
+	/* Assembles every line of the source. */
+	as_process_text(&ctx, source_name, text, length);
+
+	/* Warns that a .pushsection was never popped. */
+	if (ctx.section_depth != 0)
+		zc_warning(diag, &ctx.loc, "unbalanced .pushsection");
+
+	/* Resolves the fixups and writes the symbols and relocations. */
+	as_finish(&ctx);
+
+	/* Releases the state; the object stays. */
+	as_ctx_free(&ctx);
+
+	/* Reports that some error was diagnosed on the way. */
+	if (diag->error_count != errors_before)
+		return -1;
+
+	/* Succeeded: the object is complete. */
+	return 0;
 }
 
 /* Frees the assembler state (not the object) */
