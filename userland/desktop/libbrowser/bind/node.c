@@ -499,6 +499,7 @@ bind_replace_all(
 	struct bind_window *window;
 	struct bind_node_snapshot added = {0};
 	struct bind_node_snapshot removed = {0};
+	int finish;
 	int status;
 
 	/* The window of the parent's own document hears of it. */
@@ -528,15 +529,18 @@ bind_replace_all(
 			goto cleanup;
 	}
 
-	/* One record for the whole change; an empty parent made empty has none. */
+	/* The host hears of the new nodes (and runs inserted scripts) before the parent's record, as replace all does. */
+	finish = bind_insert_finish(window, &added);
+
+	/* One record for the whole change; an empty parent made empty has none.  The record is made even when the host failed. */
 	if (added.count != 0 || removed.count != 0) {
 		status = bind_environment_children_mutation(window, parent, added.nodes, added.count, removed.nodes, removed.count, NULL, NULL);
 		if (status != 0)
 			goto cleanup;
 	}
 
-	/* The host hears of the new nodes after the record. */
-	status = bind_insert_finish(window, &added);
+	/* The first error is the one returned. */
+	status = finish;
 
 cleanup:
 	/* The nodes are held until the record owns them. */
