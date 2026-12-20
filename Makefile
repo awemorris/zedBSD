@@ -72,8 +72,10 @@ $(info BOARD:        $(BOARD))
 USERLAND_TOOLCHAIN ?= llvm
 ifeq ($(USERLAND_TOOLCHAIN),zcc)
 BUILD := build/$(PLATFORM)-zcc
-else
+else ifeq ($(USERLAND_TOOLCHAIN),llvm)
 BUILD := build/$(PLATFORM)
+else
+$(error USERLAND_TOOLCHAIN must be llvm or zcc)
 endif
 
 EXPORT_LIST := \
@@ -85,7 +87,7 @@ EXPORT_LIST := \
 	VERSION=$(VERSION) \
 	KERNEL_LTO=$(KERNEL_LTO) \
 	TOPLEVEL_BUILD=$(TOPLEVEL_BUILD) \
-	USERLAND_TOOLCHAIN=$(USERLAND_TOOLCHAIN)
+	$(if $(filter-out llvm,$(USERLAND_TOOLCHAIN)),USERLAND_TOOLCHAIN=$(USERLAND_TOOLCHAIN))
 
 toolchain:
 	$(MAKE) -f mk/platform-$(PLATFORM)/Makefile toolchain-platform $(EXPORT_LIST)

@@ -33,7 +33,14 @@ ZCC_STRIP := $(ZCC_BIN)/strip
 # sources in strict C89 and links the four programs.
 ZCC_CC_SOURCES := $(wildcard $(REPO_ROOT)/userland/base/cc/*/*.c $(REPO_ROOT)/userland/base/cc/*/*.h)
 
-$(ZCC_DIR)/.cc-stamp: $(ZCC_CC_SOURCES) $(REPO_ROOT)/userland/base/cc/tests/manifest.txt $(REPO_ROOT)/userland/base/cc/tests/build-host-tools.sh
+# When one of the four programs has been removed, the stamp is always old.
+ZCC_CC_PROGRAMS := $(addprefix $(ZCC_BIN)/,cc cpp as ld)
+ZCC_CC_MISSING := $(filter-out $(wildcard $(ZCC_CC_PROGRAMS)),$(ZCC_CC_PROGRAMS))
+
+.PHONY: zcc-force
+zcc-force:
+
+$(ZCC_DIR)/.cc-stamp: $(if $(ZCC_CC_MISSING),zcc-force) $(ZCC_CC_SOURCES) $(REPO_ROOT)/userland/base/cc/tests/manifest.txt $(REPO_ROOT)/userland/base/cc/tests/build-host-tools.sh
 	@mkdir -p $(ZCC_BIN) $(ZCC_DIR)/cc-build
 	sh $(REPO_ROOT)/userland/base/cc/tests/build-host-tools.sh $(ZCC_DIR)/cc-build > $(ZCC_DIR)/cc-build.log 2>&1 || { cat $(ZCC_DIR)/cc-build.log; exit 1; }
 	@tail -n 1 $(ZCC_DIR)/cc-build.log | grep -q '^build-host-tools: PASS' || { cat $(ZCC_DIR)/cc-build.log; exit 1; }
@@ -41,6 +48,8 @@ $(ZCC_DIR)/.cc-stamp: $(ZCC_CC_SOURCES) $(REPO_ROOT)/userland/base/cc/tests/mani
 	@touch $@
 
 # ar, nm and strip are the userland's own programs, built for the host.
+# The source lists below must be kept in step with the *_SOURCES lists in
+# userland/base/<tool>/Makefile.
 ZCC_HOST_TOOLS := ar nm strip
 
 ZCC_HOST_SRCS_ar := userland/base/ar/main.c userland/base/common/archive.c userland/base/common/archive_index.c userland/base/common/elf_symbols.c

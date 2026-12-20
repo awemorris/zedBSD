@@ -58,7 +58,8 @@ make PLATFORM=rpi5 BUILD=build/try1 vmunix
 | `CONFIGMK` | Defaults to `config.mk` in the root. It can be changed with `make CONFIGMK=<other file>`. The top-level `Makefile` `include`s it. |
 | `PLATFORM` | The name is the `<platform>` part of `mk/platform-<platform>/`. The root `config.mk` sets a default (`x86_64`), and `PLATFORM=` on the command line takes precedence. If it is empty, make prints a list and stops (the list does not include every platform: `macppc32`, `macppc64` and `mac68k` are not in it). |
 | `ARCHITECTURE`, `BOARD`, `VARIANT` | Defaults in the root `config.mk`. The top-level `Makefile` does not read the platform's `defaults.mk`, so the values it prints and uses come from the config file or the command line (except the `cross-env` triple, which `mk/cross-env.mk` takes from the `override ARCHITECTURE` line of `mk/platform-$(PLATFORM)/defaults.mk`, falling back to `ARCHITECTURE`). Inside the platform make, the `override` lines in `defaults.mk` take precedence for `ARCHITECTURE` and `BOARD`. |
-| `BUILD` | `build/$(PLATFORM)`. It can be changed with `BUILD=` on the command line, and is passed to the platform make as an absolute path. |
+| `BUILD` | `build/$(PLATFORM)`, or `build/$(PLATFORM)-zcc` when `USERLAND_TOOLCHAIN=zcc`. It can be changed with `BUILD=` on the command line, and is passed to the platform make as an absolute path. |
+| `USERLAND_TOOLCHAIN` | `llvm` (the default) or `zcc`; any other value stops make with an error. It chooses the commands that build the userland programs (Section 5.3). It is passed to the platform make only when it is not `llvm`. |
 | `VERSION`, `KERNEL_LTO`, `HOST_CC`, `HOST_CXX`, `PYTHON` | Defaults are set in the top-level `Makefile` and passed on unchanged to the platform make. `KERNEL_LTO` is one of `full`, `thin` or `none` (checked by `llvm.mk`). |
 
 The top-level `Makefile` also builds `ZEDBSD_BUILD_ID` (the short git commit and the date). Before the `vmunix` stage it
@@ -66,7 +67,7 @@ writes `$(BUILD)/gen/kern-build-id.h` and copies it to the header location in th
 its contents change). `MAKEFLAGS += -r` and `.SUFFIXES:` disable make's built-in rules.
 
 The variables passed to the platform make (`EXPORT_LIST`) are `BUILD` (absolute), `ZEDBSD_CONFIGMK` (the absolute path of
-`CONFIGMK`), `HOST_CC`, `HOST_CXX`, `PYTHON`, `VERSION`, `KERNEL_LTO` and `TOPLEVEL_BUILD`. Variables given on the
+`CONFIGMK`), `HOST_CC`, `HOST_CXX`, `PYTHON`, `VERSION`, `KERNEL_LTO`, `TOPLEVEL_BUILD` and `USERLAND_TOOLCHAIN` (only when it is not `llvm`). Variables given on the
 command line (`PLATFORM=`, `CONFIG_X=y`, and so on) also reach the platform make through make's own mechanism.
 
 ### 2.2 Targets
@@ -153,7 +154,7 @@ the options of `test-config.mk`, and so on). It is read by `kernel.mk`.
 
 ### 3.2 The toolchain and build helpers
 
-**`toolchain.mk`** reads both `toolchain-llvm/llvm.mk` and `toolchain-gcc/gcc.mk`. It sets `toolchain-cached` to
+**`toolchain.mk`** reads `toolchain-llvm/llvm.mk`, `toolchain-gcc/gcc.mk` and `toolchain-zcc/zcc.mk`. It sets `toolchain-cached` to
 `toolchain-gcc-cached` if `PLATFORM_TOOLCHAIN` is `gcc`, and to `toolchain-llvm-cached` otherwise. Currently only the
 `Makefile`s of `platform-macppc32` and `platform-macppc64` read it; `platform-mac68k` reads `gcc.mk` directly, and the
 other platforms read `llvm.mk` directly. `platform-macppc64` does not define `toolchain-cached-platform`, so
@@ -247,6 +248,9 @@ include mk/toolchain-llvm/llvm.mk            # compiler definitions
 toolchain-platform: toolchain-llvm
 toolchain-cached-platform: toolchain-llvm-cached
 
+include mk/toolchain-zcc/zcc.mk              # zedBSD's own cc and tools (x86_64 only)
+toolchain-platform-zcc: toolchain-zcc
+
 include mk/platform-x86_64/libc.mk           # stage files
 include mk/platform-x86_64/sysroot.mk
 include mk/platform-x86_64/vmunix.mk
@@ -277,7 +281,7 @@ targets):
 | `programs.mk` | Reads `mk/userland.mk` and sets `USER_CPPFLAGS` and `USER_CFLAGS`, which are passed to the package makes | `programs` (defined by `userland.mk`) |
 | `rootfs.mk` | Reads `mk/rootfs.mk` and calls `ROOTFS_TREE_RULE` with the platform's id | `rootfs-platform` (`$(BUILD)/rootfs/.stamp`) |
 | `image.mk` | Gathers the parts and builds the disk image (Section 4.3). `image-platform` depends on `rootfs-platform` (except on `mac68k`, which has no root tree yet) | `image-platform`, `$(BUILD)/hdd-image.img` |
-| `Makefile` | Decides the order in which the files above are read | `toolchain-platform`, `toolchain-cached-platform` |
+| `Makefile` | Decides the order in which the files above are read | `toolchain-platform`, `toolchain-cached-platform` (and `toolchain-platform-zcc`, x86_64 only) |
 | `vmunix.ld`, `user.ld` | Linker scripts for the kernel and for user programs (`user.ld` goes into the sysroot) | |
 | `zedbsd.cfg` | The source of the boot-time configuration (`kernel=`, `rootpart=`, `swap0=` and so on). The `image.mk` of x86 and PC-98 adds lines according to config options before putting it in the image | |
 
@@ -376,11 +380,13 @@ installs them into `build/zcc/bin/`: `cc`, `cpp`, `as` and `ld` (from `userland/
 | `zcc.mk` | `toolchain-zcc` (build the tools above) and the switch of the userland's commands: with `USERLAND_TOOLCHAIN=zcc`, `USERLAND_CC`, `USERLAND_AS`, `USERLAND_LD`, `USERLAND_AR`, `USERLAND_NM` and `USERLAND_STRIP` name these tools (`ranlib`, `objcopy`, `objdump` and `readelf` are still LLVM's) |
 | `Makefile` | A stand-alone entry point (`make -C mk/toolchain-zcc`, which builds `toolchain-zcc`) |
 
-`USERLAND_TOOLCHAIN` (`llvm` by default, set in `config.mk`) chooses the commands that build the userland programs in
+`USERLAND_TOOLCHAIN` (`llvm` by default, set in `mk/config.mk`) chooses the commands that build the userland programs in
 `userland.mk`; only the programs change, and the libc, the sysroot and the kernel are still built with LLVM. With `zcc`
 the top-level `Makefile` builds into `build/<platform>-zcc` and `userland` depends on `toolchain-zcc`. Only
 `platform-x86_64` defines `toolchain-platform-zcc` for now. The make files that read `zcc.mk` are
 `mk/platform-x86_64/Makefile` and `mk/toolchain.mk`.
+
+`cc`, `cpp`, `as` and `ld` are built by `build-host-tools.sh`, which chooses its own host compiler (`gcc`, else `cc`); `HOST_CC` is used for `ar`, `nm` and `strip` only. The packages' stamps do not depend on the zcc binaries, so after rebuilding zcc, build with a new `BUILD=` to make the packages again.
 
 ### 5.4 `mk/tools/`
 
