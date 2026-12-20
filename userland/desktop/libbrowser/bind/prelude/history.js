@@ -1287,6 +1287,12 @@
       var i = url.indexOf('#'), hash = i < 0 ? '' : url.slice(i), base = i < 0 ? url : url.slice(0, i);
       return base.replace(/\?.*$/, '') + '?' + query + hash;
     }
+    // The entries of a form submitted with a submitter as a FormData (null without FormData); undefined when the form's entry list is
+    // being built already, which ends the submission.  A submitter the form does not own is left out.
+    function formEntries(form, submitter) {
+      if (typeof g.FormData !== 'function') return null;
+      try { return new g.FormData(form, submitter && submitter.form === form ? submitter : null); } catch (e) { if (e instanceof DOMException && e.name === 'InvalidStateError') return undefined; throw e; }
+    }
     function submitForm(form, submitter, user) {
       function attr(name, own) {
         return submitter && submitter.hasAttribute(name) ? submitter.getAttribute(name) : form.getAttribute(own);
@@ -1302,8 +1308,8 @@
       }
       if (target !== null && !/^\s*(_self)?\s*$/i.test(target) && !(/^\s*_(top|parent)\s*$/i.test(target) && g.top === g)) {
         // Another window's navigation: a GET goes there with the entries as the query.
-        data = typeof g.FormData === 'function' ? new g.FormData(form) : null;
-        if (data && submitter && submitter.name) data.append(submitter.name, submitter.value);
+        data = formEntries(form, submitter);
+        if (data === undefined) return;
         if (method !== 'post') {
           query = data ? native.formQuery(form, Array.from(data, function (e) { return [e[0], typeof e[1] === 'string' ? e[1] : e[1].name]; })) : '';
           u = withQuery(u, query);
@@ -1312,8 +1318,8 @@
         setTimeout(function () { navigateTarget(target, u, submitter || form, data, user === true); }, 0);
         return;
       }
-      data = typeof g.FormData === 'function' ? new g.FormData(form) : null;
-      if (data && submitter && submitter.name) data.append(submitter.name, submitter.value);
+      data = formEntries(form, submitter);
+      if (data === undefined) return;
       source = submitter || form;
       handling = native.loadEnded() ? 'auto' : 'replace';
       if (method !== 'post') {

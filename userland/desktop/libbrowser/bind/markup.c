@@ -6,7 +6,7 @@
  */
 
 /*
- * Markup for scripts (ws074-p081): innerHTML and outerHTML, and
+ * Markup for scripts: innerHTML and outerHTML, and
  * insertAdjacentHTML, insertAdjacentElement and insertAdjacentText.
  *
  * Reading serializes the nodes (dom/serialize.c) with scripting as the

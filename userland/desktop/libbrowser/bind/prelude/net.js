@@ -280,31 +280,100 @@
   if (!g.File) def(g, 'File', File);
 
   // ---- FormData
-  // A form's controls come from the native getter: a control named "elements" hides the form's own member.
+  var HTML_NS = 'http://www.w3.org/1999/xhtml';
+  // A form's listed controls come from the native getter (a control named "elements" hides the form's own member); null for
+  // anything that is not a form.
   var formElements = g.HTMLFormElement ? Object.getOwnPropertyDescriptor(g.HTMLFormElement.prototype, 'elements') : undefined;
   function controlsOf(form) {
     if (formElements && formElements.get) {
-      try { return formElements.get.call(form); } catch (e) { }
+      try { return formElements.get.call(form); } catch (e) { return null; }
     }
-    return form.elements;
+    return form !== null && typeof form === 'object' && form.elements ? form.elements : null;
+  }
+  function isHTML(el, name) { return el.namespaceURI === HTML_NS && (name === undefined || el.localName === name); }
+  // A submit button: a button whose type is not button or reset (a missing or unknown type submits), or an input of type submit or image.
+  function isSubmitButton(el) {
+    var type = lower(el.getAttribute('type') || '');
+    if (isHTML(el, 'button')) return type !== 'button' && type !== 'reset';
+    return isHTML(el, 'input') && (type === 'submit' || type === 'image');
+  }
+  // An option is disabled by its own attribute or by an optgroup it is a child of.
+  function optionDisabled(o) {
+    var p = o.parentElement;
+    return o.hasAttribute('disabled') || (p !== null && isHTML(p, 'optgroup') && p.hasAttribute('disabled'));
+  }
+  // The entries an image button adds when it submits: its name as a prefix, and the position of a click at the origin.
+  function imageEntries(list, image) {
+    var name = image.getAttribute('name') || '', prefix = name === '' ? '' : name + '.';
+    list.push([prefix + 'x', '0'], [prefix + 'y', '0']);
+  }
+  // The forms whose entry list is being constructed (a formdata listener may not construct it again).
+  var constructing = new WeakSet();
+  // The HTML Standard's "constructing the entry list" of a form with a submitter (null for none): the entries of its submittable
+  // controls in tree order, then the formdata event, whose FormData the listeners may change.  charset is the encoding's name a hidden
+  // control named _charset_ gives.  Returns null when the form's list is being constructed already.
+  function entryList(form, submitter, charset) {
+    var list = [], fd, controls, image;
+    if (constructing.has(form)) return null;
+    constructing.add(form);
+    try {
+      controls = Array.from(controlsOf(form) || []);
+      // An image button is not among the listed controls: its entries go before the first control that follows it.
+      // A disabled image button adds nothing.
+      image = submitter !== null && isHTML(submitter, 'input') && lower(submitter.getAttribute('type') || '') === 'image' &&
+        !native.controlDisabled(submitter) ? submitter : null;
+      controls.forEach(function (el) {
+        var name, type;
+        if (image !== null && (image.compareDocumentPosition(el) & 4)) { imageEntries(list, image); image = null; }
+        if (!isHTML(el)) return;
+        if (el.localName !== 'input' && el.localName !== 'button' && el.localName !== 'select' && el.localName !== 'textarea') return;
+        type = lower(el.getAttribute('type') || '');
+        if (native.controlDisabled(el)) return;
+        if ((el.localName === 'button' || (el.localName === 'input' && /^(submit|reset|button|image)$/.test(type))) && el !== submitter) return;
+        if (el.localName === 'input' && (type === 'checkbox' || type === 'radio') && !el.checked) return;
+        name = el.getAttribute('name');
+        if (name === null || name === '') return;
+        if (el.localName === 'select') {
+          Array.from(el.options).forEach(function (o) { if (o.selected && !optionDisabled(o)) list.push([name, o.value]); });
+        } else if (el.localName === 'input' && (type === 'checkbox' || type === 'radio')) {
+          list.push([name, el.hasAttribute('value') ? el.getAttribute('value') : 'on']);
+        } else if (el.localName === 'input' && type === 'file') {
+          list.push([name, new File([], '', { type: 'application/octet-stream' })]);
+        } else if (el.localName === 'input' && type === 'hidden' && lower(name) === '_charset_') {
+          list.push([name, charset]);
+        } else if (el.localName === 'input' && type === 'submit' && !el.hasAttribute('value')) {
+          list.push([name, 'Submit']);
+        } else {
+          list.push([name, String(el.value)]);
+        }
+      });
+      if (image !== null) imageEntries(list, image);
+      fd = new FormData();
+      fd._entries = list;
+      native.fire(form, new FormDataEvent('formdata', { bubbles: true, formData: fd }));
+      return fd._entries.slice();
+    } finally {
+      constructing.delete(form);
+    }
   }
   class FormData {
-    constructor(form) {
-      var self = this, controls = form ? controlsOf(form) : null;
+    constructor() {
+      var form = arguments[0], submitter = arguments.length > 1 ? arguments[1] : null, list;
       hidden(this, '_entries', []);
-      if (controls) {
-        Array.from(controls).forEach(function (el) {
-          var type = lower(el.type || '');
-          if (!el.name || el.disabled) return;
-          if ((type === 'checkbox' || type === 'radio') && !el.checked) return;
-          if (type === 'submit' || type === 'button' || type === 'reset' || type === 'image' || type === 'file') return;
-          if (lower(el.tagName) === 'select' && el.multiple) {
-            Array.from(el.options).forEach(function (o) { if (o.selected) self.append(el.name, o.value); });
-            return;
-          }
-          self.append(el.name, el.value);
-        });
+      if (form === undefined) return;
+      if (controlsOf(form) === null) throw new TypeError("Failed to construct 'FormData': parameter 1 is not of type 'HTMLFormElement'.");
+      if (submitter === undefined) submitter = null;
+      if (submitter !== null) {
+        if (typeof submitter !== 'object' || submitter.nodeType !== 1 || !isHTML(submitter))
+          throw new TypeError("Failed to construct 'FormData': parameter 2 is not of type 'HTMLElement'.");
+        if (!isSubmitButton(submitter))
+          throw new TypeError("Failed to construct 'FormData': The specified element is not a submit button.");
+        if (submitter.form !== form)
+          throw new DOMException("Failed to construct 'FormData': The specified element is not owned by this form element.", 'NotFoundError');
       }
+      list = entryList(form, submitter, 'UTF-8');
+      if (list === null) throw new DOMException("Failed to construct 'FormData': The form is constructing entry list.", 'InvalidStateError');
+      this._entries = list;
     }
     _make(name, value, filename) {
       if (value instanceof Blob) {
@@ -335,6 +404,18 @@
   def(FormData.prototype, Symbol.iterator, FormData.prototype.entries);
   tag(FormData, 'FormData');
   if (!g.FormData) def(g, 'FormData', FormData);
+  // The event a form's entry list is built under; its formData is the FormData the listeners may change.
+  class FormDataEvent extends Event {
+    constructor(type, init) {
+      if (init === undefined || init === null || !(init.formData instanceof FormData))
+        throw new TypeError("Failed to construct 'FormDataEvent': required member formData is undefined.");
+      super(type, init);
+      hidden(this, '_formData', init.formData);
+    }
+    get formData() { return this._formData; }
+  }
+  tag(FormDataEvent, 'FormDataEvent');
+  if (!g.FormDataEvent) def(g, 'FormDataEvent', FormDataEvent);
   // The multipart body of a FormData as bytes: the text parts are UTF-8, a file's bytes go in as they are.
   function multipart(fd, boundary) {
     var parts = [];

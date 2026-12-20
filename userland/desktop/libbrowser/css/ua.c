@@ -9,7 +9,7 @@
  * The user agent's style sheet: the default look of HTML elements, written
  * for browser after the rendering section of the HTML Standard
  * (the first pass: display, margins, fonts, lists and links; and the form
- * controls' look, after Chromium's sheet, ws074-p032).  noscript is not
+ * controls' look, after Chromium's sheet).  noscript is not
  * rendered where scripting is enabled (the scripting media feature); a
  * document in a sandbox that does not allow scripts has it disabled.
  */
