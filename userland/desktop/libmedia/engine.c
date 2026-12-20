@@ -323,6 +323,10 @@ struct media_engine {
 	double seek_to;
 	uint64_t seek_asked;
 	uint64_t seek_done;
+
+	/* The first picture after the latest seek is awaited (1 from the seek's end to the picture taken, or to when none can come), and the seeks whose picture has been taken or needed none (seeked's count). */
+	int seek_waits;
+	uint64_t seek_shown;
 	uint64_t seek_serial;
 	int quit;
 	uint64_t decoded;
@@ -692,6 +696,7 @@ media_engine_status(
 	status->decoded = engine->decoded;
 	status->dropped = engine->dropped;
 	status->seeked = engine->seek_done;
+	status->seek_shown = engine->seek_shown;
 	status->gpu = engine->gpu_active;
 	status->gpu_hold = engine->gpu_hold;
 	status->gpu_readback = engine->gpu_readback;
@@ -959,7 +964,8 @@ media_engine_close(
  * dropped, and notes in *next the time until the next one is due (-1 when
  * none waits).  The first picture is due at once when the caller has
  * none yet: nothing was shown (media_engine_picture) and none was taken
- * (media_engine_take, which sets mark so that only the first is at once).
+ * (media_engine_take, which sets mark so that only the first is at once);
+ * the first after a seek is due at once too.
  * Returns 0, or a negative errno value.
  */
 static int
@@ -1005,7 +1011,8 @@ engine_pick(
 	while (engine->picture_count > 0U) {
 		/* Not due yet: when the next is. */
 		slot = engine->picture_first;
-		if (engine->picture_times[slot] > clock && !(engine->shown == NULL && !engine->took && taken == NULL)) {
+		if (engine->picture_times[slot] > clock && !(engine->shown == NULL && !engine->took && taken == NULL) &&
+		    !(engine->seek_waits && taken == NULL)) {
 			*next = engine->picture_times[slot] - clock;
 			break;
 		}
@@ -1029,6 +1036,10 @@ engine_pick(
 		if ((clock - taken_time) * 1000.0 > (double)ENGINE_LATE_COUNT_MS)
 			(void)portable_atomic_fetch_add(&engine_count_late, 1U, PORTABLE_RELAXED);
 		engine->taken++;
+		if (engine->seek_waits) {
+			engine->seek_waits = 0;
+			engine->seek_shown = engine->seek_done;
+		}
 		if (mark)
 			engine->took = 1;
 		if (taken_width > 0 && taken_height > 0) {
@@ -2853,6 +2864,7 @@ engine_finish(
 	int ended;
 	int moved;
 	int done;
+	int settled;
 
 	/* What the thread alone knows of the pictures that remain. */
 	remain = engine->queue_count;
@@ -2862,8 +2874,16 @@ engine_finish(
 	/* The playing is judged under the lock. */
 	ended = 0;
 	moved = 0;
+	settled = 0;
 	clock = 0.0;
 	media_os_mutex_lock(&engine->lock);
+
+	/* A seek whose picture will not come (the stream ended, nothing is left to decode) has shown all it can. */
+	if (engine->seek_waits && !engine->seek_wanted && remain == 0U && engine->picture_count == 0U) {
+		engine->seek_waits = 0;
+		engine->seek_shown = engine->seek_done;
+		settled = 1;
+	}
 	playing = 0;
 	if (engine->state == MEDIA_PLAYING && !engine->seek_wanted)
 		playing = 1;
@@ -2909,6 +2929,8 @@ engine_finish(
 	/* The sound's end told once. */
 	if (moved)
 		media_log("MEDIA sound ended clock_ms=%lld", (long long)(clock * 1000.0));
+	if (settled)
+		engine_wake(engine);
 
 	/* The end told once. */
 	if (ended) {
@@ -3800,6 +3822,8 @@ engine_seek(
 	if (error != 0) {
 		media_os_mutex_lock(&engine->lock);
 		engine->seek_done = asked;
+		engine->seek_waits = 0;
+		engine->seek_shown = asked;
 		if (engine->seek_serial == serial)
 			engine->seek_wanted = 0;
 		media_os_mutex_unlock(&engine->lock);
@@ -3866,6 +3890,9 @@ engine_seek(
 	if (engine->state == MEDIA_PLAYING)
 		engine_sink_start(engine);
 	engine->seek_done = asked;
+	engine->seek_waits = engine->has_video;
+	if (!engine->has_video)
+		engine->seek_shown = asked;
 	if (engine->seek_serial == serial)
 		engine->seek_wanted = 0;
 	media_os_mutex_unlock(&engine->lock);
@@ -3887,6 +3914,8 @@ engine_fail(
 	engine->error = error;
 	engine->problem = 0;
 	engine->state = MEDIA_FAILED;
+	engine->seek_waits = 0;
+	engine->seek_shown = engine->seek_done;
 	engine_wait_note_end(engine);
 	engine->waiting = 0;
 	engine->wait_reason = ENGINE_WAIT_NONE;

@@ -139,6 +139,7 @@ media_element_load(
 		media->ready_state = BIND_MEDIA_HAVE_NOTHING;
 		media->paused = 1;
 		media->seeking = 0;
+		media->seek_carried_us = 0U;
 		media->ended_seen = 0;
 		media->play_from = NAN;
 
@@ -169,6 +170,7 @@ media_element_load(
 	wb_ranges_clear(&media->played);
 	media->play_from = NAN;
 	media->seeks_asked = 0;
+	media->seek_carried_us = 0U;
 
 	/* The count of the pictures starts again (the engines it came from are closed above). */
 	media->quality_decoded = 0U;
@@ -387,6 +389,7 @@ media_element_seek(
 	/* What was played is kept up to here, and the seek is under way. */
 	media_element_stop_playing(media, media->current_time);
 	media->seeking = 1;
+	media->seek_carried_us = 0U;
 	media->current_time = seconds;
 	media_element_queue(media, "seeking");
 
@@ -537,7 +540,8 @@ media_element_follow(
 		media_element_open(media);
 
 	/* A seek the engine has done. */
-	if (media->seeking && status->seeked >= media->seeks_asked) {
+	if (media->seeking && status->seeked >= media->seeks_asked && media_seek_pictured(media)) {
+		media->seek_carried_us = 0U;
 		media->seeking = 0;
 		media_element_timeupdate(media);
 		media_element_queue(media, "seeked");

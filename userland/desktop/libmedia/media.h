@@ -122,7 +122,10 @@
  * pictures were decoded and how many of them were dropped unseen because
  * their time had passed (both from the open; a seek does not reset them),
  * and how many of the calls of media_engine_seek since the open the engine
- * has done (seeked).
+ * has done (seeked), and how many of them have had their first picture
+ * taken (seek_shown: it reaches seeked when the first picture after the
+ * seek was taken, or when the seek can bring none, as for a media without
+ * video, a failed one, or one whose stream has ended).
  *
  * The pictures the GPU holds: gpu is 1 while the video decoder was opened
  * to give them (MEDIA_GPU_PICTURES, media_engine_set_gpu), gpu_hold the
@@ -148,6 +151,7 @@ struct media_status {
 	uint64_t decoded;
 	uint64_t dropped;
 	uint64_t seeked;
+	uint64_t seek_shown;
 	int gpu;
 	unsigned gpu_hold;
 	int gpu_readback;
@@ -299,7 +303,9 @@ void media_set_log(void (*log)(void *context, const char *line), void *context);
  * its decoders; for a feed, not while the feed's seek answers EAGAIN.
  * Seeks asked before the one being done are done with it, so
  * status.seeked may grow by more than one at a time.  The seeks a change
- * of rate makes inside the engine are not counted.  Any thread.
+ * of rate makes inside the engine are not counted.  The first picture
+ * after a seek is due at once, whatever the time asked, so that a paused
+ * video shows the place; status.seek_shown tells it was taken.  Any thread.
  *
  * media_engine_kick: tells the engine that frames were appended or the
  * end was told: an engine waiting for the feed looks again at once.  Any
@@ -324,7 +330,8 @@ void media_set_log(void (*log)(void *context, const char *line), void *context);
  * outside MEDIA_RATE_MIN to MEDIA_RATE_MAX (nothing changes).
  *
  * media_engine_take: takes the picture media_engine_picture would take
- * (the latest one whose time has come, and the first of all at once),
+ * (the latest one whose time has come, and the first of all, and the first
+ * after a seek, at once),
  * and gives it to the caller as it is (struct media_frame, media-decoder.h):
  * the caller frees it with media_frame_free, after the work that reads it
  * is done, and the decoder does not decode into a slot of the picture
