@@ -406,7 +406,7 @@ decode_name(
 	/* Continue until the operation reaches a terminal state. */
 	while (1) {
 		/* Checks the current cursor position. */
-		if (cursor >= length || depth++ >= 16U)
+		if (cursor >= length)
 			return EAI_FAIL;
 		size = message[cursor++];
 
@@ -418,8 +418,8 @@ decode_name(
 			pointer =
 			    (uint16_t)((size & 0x3fU) << 8) | message[cursor++];
 
-			/* Handles the pointer condition. */
-			if (pointer >= length || pointer == cursor - 2U)
+			/* Handles the pointer condition: only the pointers followed are counted. */
+			if (pointer >= length || pointer == cursor - 2U || depth++ >= 16U)
 				return EAI_FAIL;
 
 			/* Handles the jumped condition. */
