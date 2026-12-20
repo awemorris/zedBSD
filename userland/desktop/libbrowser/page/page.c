@@ -1106,10 +1106,10 @@ page_layout(
 	/* The changes recorded so far are in this layout (a style pass has taken the style ones already). */
 	dom_changes_clear_layout(page->document);
 
-	/* What it was made with, for the next one to take content from it. */
+	/* What it was made with (the images the work saw, not the ones its lend decided after it), for the next one to take content from it. */
 	page->reuse_engine = page->css;
 	page->reuse_gathered = page->gathered;
-	page->reuse_images = page->images_generation;
+	page->reuse_images = page->laid_out_images;
 	page->reuse_fonts = page->laid_out_fonts;
 	page->reuse_visits = page->visits_generation;
 	page->reuse_transition = page->transition_generation;
