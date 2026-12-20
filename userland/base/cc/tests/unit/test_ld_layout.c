@@ -2248,15 +2248,41 @@ test_options_words(void)
 	CHECK_U64(marker->group_start, 0);
 	CHECK_U64(marker->group_end, 1);
 
-	/* A linker script or a version script is refused, and the index stays. */
+	/* A linker script is refused, and the index stays. */
 	words[0] = "-T";
 	words[1] = "x.ld";
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 2, &index), -1);
 	CHECK_U64(index, 0);
+	CHECK_U64(diag.error_count, 1);
+
+	/* A version script is kept, in the one-word and the two-word form, and a second one is refused. */
 	words[0] = "--version-script=x.map";
-	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_U64(index, 1);
+	CHECK_STR(options.version_script, "x.map");
+	words[0] = "--version-script";
+	words[1] = "y.map";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 2, &index), -1);
 	CHECK_U64(index, 0);
+	CHECK_STR(options.version_script, "x.map");
 	CHECK_U64(diag.error_count, 2);
+	options.version_script = NULL;
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 2, &index), 0);
+	CHECK_U64(index, 2);
+	CHECK_STR(options.version_script, "y.map");
+	options.version_script = NULL;
+
+	/* The modes of --icf are accepted and change nothing; another word of it is not an option. */
+	words[0] = "--icf=none";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_U64(index, 1);
+	words[0] = "--icf=safe";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "--icf=all";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "--icf=some";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
+	CHECK_U64(diag.error_count, 3);
 
 	/* Every option that takes a value says so when the value is missing, and leaves the index. */
 	words[0] = "--dynamic-linker";
@@ -2284,7 +2310,7 @@ test_options_words(void)
 	words[0] = "-zq";
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
 	CHECK_U64(index, 0);
-	CHECK_U64(diag.error_count, 10);
+	CHECK_U64(diag.error_count, 11);
 
 	/* Hexadecimal digits of a stack size, in both cases, and a bad digit. */
 	words[0] = "-zstack-size=0xff";
@@ -2305,7 +2331,7 @@ test_options_words(void)
 	words[0] = "-zstack-size=0x10000g";
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
 	CHECK_U64(options.stack_size, 175);
-	CHECK_U64(diag.error_count, 14);
+	CHECK_U64(diag.error_count, 15);
 
 	/* An option that does not exist, a missing value and an unknown -z keyword. */
 	words[0] = "--frobnicate";
@@ -2320,7 +2346,7 @@ test_options_words(void)
 	words[1] = "bogus";
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 2, &index), -1);
 	CHECK_U64(index, 0);
-	CHECK_U64(diag.error_count, 18);
+	CHECK_U64(diag.error_count, 19);
 
 	/* The messages. */
 	fflush(log);
@@ -2328,7 +2354,8 @@ test_options_words(void)
 	status = (int)fread(text, 1, sizeof(text) - 1U, log);
 	text[status] = '\0';
 	CHECK(contains(text, "ld: error: the linker option `-T' is not supported"));
-	CHECK(contains(text, "the linker option `--version-script=x.map' is not supported"));
+	CHECK(contains(text, "--version-script given twice"));
+	CHECK(contains(text, "unknown linker option `--icf=some'"));
 	CHECK(contains(text, "unknown linker option `--frobnicate'"));
 	CHECK(contains(text, "option `-soname' needs a value"));
 	CHECK(contains(text, "option -z needs a keyword"));

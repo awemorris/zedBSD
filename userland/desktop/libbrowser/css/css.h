@@ -1460,6 +1460,7 @@ void css_engine_destroy(struct css_engine *engine);
 int css_engine_add_sheet(struct css_engine *engine, const uint16_t *units, size_t length);
 int css_engine_add_sheet_origin(struct css_engine *engine, const uint16_t *units, size_t length, int origin);
 int css_engine_add_parsed(struct css_engine *engine, const struct css_sheet *sheet, const struct css_media *const *media, size_t media_count);
+int css_engine_add_owned(struct css_engine *engine, struct css_sheet *sheet, const struct css_media *const *media, size_t media_count);
 void css_engine_set_owner(struct css_engine *engine, struct dom_element *owner);
 
 /* Tells the engine that a page has shadow trees, so its selectors stay in their own tree. */

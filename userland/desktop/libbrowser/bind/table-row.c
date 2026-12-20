@@ -471,8 +471,7 @@ row_execute(
 	window = bind_window_of(realm);
 	if (parent->document->view != NULL)
 		window = parent->document->view;
-	dom_remove(selected);
-	status = bind_environment_child_mutation(window, parent, NULL, selected);
+	status = bind_remove_node(window, selected);
 	if (status != 0)
 		return status;
 

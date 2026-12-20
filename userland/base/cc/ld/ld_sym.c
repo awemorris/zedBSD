@@ -327,6 +327,10 @@ lk_symbol_is_preemptible(
 	if (symbol->visibility != ZC_STV_DEFAULT)
 		return 0;
 
+	/* A name the version script keeps out of the dynamic symbol table cannot be replaced either. */
+	if (symbol->version_local != 0)
+		return 0;
+
 	/* -Bsymbolic binds every symbol of the shared object to itself; -Bsymbolic-functions its functions. */
 	if (ctx->options->symbolic != 0)
 		return 0;
@@ -985,6 +989,10 @@ mark_dynamic_needs(
 		if (symbol->state != LK_SYM_DEFINED && symbol->state != LK_SYM_COMMON)
 			continue;
 		if (symbol->visibility != ZC_STV_DEFAULT && symbol->visibility != ZC_STV_PROTECTED)
+			continue;
+
+		/* A name the version script made local is not exported. */
+		if (symbol->version_local != 0)
 			continue;
 
 		/* A shared object exports all of them. */

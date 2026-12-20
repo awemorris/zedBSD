@@ -5,6 +5,7 @@
 # against the SHA-256 pinned here, and turned into its table by the generator next to this script:
 #
 #   html/entities-table.c        the WHATWG HTML Standard's named character references (CC BY 4.0)
+#   base/encoding-table.c        the WHATWG Encoding Standard's labels and indexes (CC BY 4.0)
 #   base/unicode-case-table.c    the Unicode Character Database 16.0.0's case mappings (Unicode License V3)
 #   js/unicode-props-table.c     the Unicode Character Database 17.0.0's properties of \p{...} (Unicode License V3)
 #   net/psl-table.c              Mozilla's Public Suffix List, at a pinned revision of its repository (MPL-2.0)
@@ -35,6 +36,10 @@ fetch() {
 
 fetch https://html.spec.whatwg.org/entities.json \
 	d741d877ac77c4194c4ad526b5b4a19aef8dfe411ab840a466891cdbb9f362e6 entities.json
+fetch https://encoding.spec.whatwg.org/encodings.json \
+	078212b3697f60b81225b6671bd9da2604497abff0aa8e96e4d46605c02ac9e7 encodings.json
+fetch https://encoding.spec.whatwg.org/indexes.json \
+	b7c8961095f0b4cae8f4a16a5011e7c84047a60c1277e28ee8df9e56074ee509 indexes.json
 fetch https://www.unicode.org/Public/16.0.0/ucd/UnicodeData.txt \
 	ff58e5823bd095166564a006e47d111130813dcf8bf234ef79fa51a870edb48f UnicodeData-16.0.0.txt
 fetch https://www.unicode.org/Public/16.0.0/ucd/SpecialCasing.txt \
@@ -72,6 +77,7 @@ fetch $psl/LICENSE \
 	66a3107d5ad6a058aab753eaac2047ccb2ed0e39465dd0fe5844da3e300d5172 public_suffix_list-LICENSE
 
 python3 "$src/tools/gen-entities.py" "$lists/entities.json" "$src/html/entities-table.c"
+python3 "$src/tools/gen-encodings.py" "$lists/encodings.json" "$lists/indexes.json" "$src/base/encoding-table.c"
 python3 "$src/tools/gen-unicode-case.py" "$lists/UnicodeData-16.0.0.txt" "$lists/SpecialCasing-16.0.0.txt" \
 	"$src/base/unicode-case-table.c"
 python3 "$src/tools/gen-unicode-props.py" "$lists/UnicodeData-17.0.0.txt" "$lists/PropList-17.0.0.txt" \
@@ -81,4 +87,4 @@ python3 "$src/tools/gen-unicode-props.py" "$lists/UnicodeData-17.0.0.txt" "$list
 	"$lists/emoji-sequences-17.0.0.txt" "$lists/emoji-zwj-sequences-17.0.0.txt" \
 	"$src/js/unicode-props-table.c" "$src/js/unicode-props.h"
 python3 "$src/tools/gen-psl.py" "$lists/public_suffix_list.dat" "$src/net/psl-table.c"
-echo "regenerate: $src/html/entities-table.c, $src/base/unicode-case-table.c, $src/js/unicode-props-table.c and $src/net/psl-table.c"
+echo "regenerate: $src/html/entities-table.c, $src/base/encoding-table.c, $src/base/unicode-case-table.c, $src/js/unicode-props-table.c and $src/net/psl-table.c"

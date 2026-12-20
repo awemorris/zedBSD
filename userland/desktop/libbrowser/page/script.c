@@ -136,8 +136,6 @@ static int script_location(void *context, int part, struct wb_buffer *out);
 static int script_url_set(void *context, const char *href, size_t length);
 static int script_cookie_get(void *context, struct wb_buffer *out);
 static int script_cookie_set(void *context, const char *text, size_t length);
-static int script_type_runs(const struct dom_element *script);
-static int script_type_module(const struct dom_element *script);
 static int script_attribute(struct page *page, const struct dom_element *element, const char *name, struct dom_attribute **attribute);
 static int script_run_file(struct page *page, const struct vm_string *src);
 static int script_range_equal_folded(const struct vm_string *string, size_t start, size_t end, const char *ascii);
@@ -165,7 +163,7 @@ static int script_document_write(void *context, const uint16_t *units, size_t le
 static int script_walk_inserted(struct page *page, struct bind_window *window, struct dom_node *node, int depth);
 static int script_prepare_dynamic(struct page *page, struct bind_window *window, struct dom_element *script);
 static int script_prepare_external(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src);
-static int script_prepare_module(struct page *page, struct dom_element *script, const struct dom_attribute *src);
+static int script_prepare_module(struct page *page, struct bind_window *window, struct dom_element *script, const struct dom_attribute *src);
 static int script_decode(struct page_script *entry, const unsigned char *bytes, size_t length);
 static int script_run_ready(struct page *page);
 static int script_finish(struct page_script *entry, struct bind_window *window);
@@ -215,6 +213,7 @@ page_scripts_release(
 		free(prefetched->location);
 		free(prefetched->final_url);
 		wb_buffer_release(&prefetched->mime);
+		wb_buffer_release(&prefetched->headers);
 		wb_buffer_release(&prefetched->bytes);
 		free(prefetched);
 	}
@@ -360,8 +359,8 @@ page_scan_scripts(
 
 /*
  * Keeps a script or a style sheet the view fetched before the document
- * was parsed: how its fetch ended (an errno value, or the status and the
- * Content-Type of the response, NULL for none) and its bytes, under the
+ * was parsed: how its fetch ended (an errno value, or the status, the
+ * Content-Type and the headers of the response, NULL for none) and its bytes, under the
  * location it was fetched from; the parser and the sheets take it from
  * here instead of fetching it.  final_url (NULL for none) is the URL the
  * response came from after its redirects.
@@ -374,6 +373,8 @@ page_add_prefetched(
 	int error,
 	int response_status,
 	const char *mime,
+	const char *headers,
+	size_t headers_length,
 	const unsigned char *bytes,
 	size_t length)
 {
@@ -407,13 +408,17 @@ page_add_prefetched(
 	entry->error = error;
 	entry->status = response_status;
 	wb_buffer_init(&entry->mime);
+	wb_buffer_init(&entry->headers);
 	status = 0;
 	if (mime != NULL)
 		status = wb_buffer_append(&entry->mime, mime, strlen(mime));
+	if (status == 0 && headers != NULL && headers_length != 0)
+		status = wb_buffer_append(&entry->headers, headers, headers_length);
 	if (status == 0)
 		status = wb_buffer_append(&entry->bytes, bytes, length);
 	if (status != 0) {
 		wb_buffer_release(&entry->mime);
+		wb_buffer_release(&entry->headers);
 		wb_buffer_release(&entry->bytes);
 		free(entry->final_url);
 		free(entry->location);
@@ -425,6 +430,7 @@ page_add_prefetched(
 	status = wb_vector_push(&page->prefetched, &entry);
 	if (status != 0) {
 		wb_buffer_release(&entry->mime);
+		wb_buffer_release(&entry->headers);
 		wb_buffer_release(&entry->bytes);
 		free(entry->final_url);
 		free(entry->location);
@@ -504,6 +510,7 @@ page_start_scripts(
 	host.selector_engine = page_selector_engine;
 	host.node_box = page_node_box;
 	host.intersections = page_intersections;
+	host.frames_note = page_frames_note;
 	host.pseudo_box = page_pseudo_box;
 	host.frame_capture = page_frame_capture;
 	host.frame_view_transition = page_frame_view_transition;
@@ -558,6 +565,7 @@ page_start_scripts(
 	host.import_module = page_import_module;
 	host.view_transition_names = page_view_transition_names;
 	host.link_sheet = page_sheets_link;
+	host.link_sheet_state = page_sheets_link_state;
 	host.sheets_generation = page_sheets_frame_generation;
 	error = bind_window_create(page->realm, page->document, &host, &page->window);
 	if (error != 0)
@@ -902,8 +910,8 @@ page_run_script_element(
 
 	/* An empty script or one of another type is given up by the parser: a later change can prepare it. */
 	page = context;
-	runs = script_type_runs(script);
-	module = !runs && script_type_module(script);
+	runs = page_script_classic(script);
+	module = !runs && page_script_module(script);
 	empty = dom_attribute_ascii(script, "src") == NULL;
 	for (child = script->node.first_child; empty && child != NULL; child = child->next) {
 		if ((child->type == DOM_TEXT || child->type == DOM_CDATA_SECTION) &&
@@ -918,7 +926,7 @@ page_run_script_element(
 	/* Modules wait until parsing ends; classic scripts keep parser order. */
 	script->node.flags |= DOM_NODE_SCRIPT_STARTED;
 	if (module)
-		return page_module_enqueue(page, script);
+		return page_module_enqueue(page, NULL, script);
 
 	/* A classic script for browsers without modules does not run. */
 	if (dom_attribute_ascii(script, "nomodule") != NULL)
@@ -1127,6 +1135,9 @@ script_checkpoint(
 	if (error != 0)
 		return error;
 
+	/* The module states of frames that were removed are let go. */
+	page_modules_prune(page);
+
 	/* Succeeded: primary script work and one native child task snapshot are complete. */
 	return 0;
 }
@@ -1204,8 +1215,8 @@ script_prepare_dynamic(
 	}
 
 	/* A type that is neither a classic script nor a module leaves it unstarted. */
-	runs = script_type_runs(script);
-	module = !runs && script_type_module(script);
+	runs = page_script_classic(script);
+	module = !runs && page_script_module(script);
 	if (!runs && !module) {
 		wb_units_release(&text);
 		return 0;
@@ -1218,20 +1229,14 @@ script_prepare_dynamic(
 		return 0;
 	}
 
-	/* A module runs in the page's graph, so a frame's module does not run. */
-	if (module && window != page->window) {
-		wb_units_release(&text);
-		return 0;
-	}
-
 	/* A module (nomodule does not stop it) runs as a task of its own; its source is read again from the children. */
 	if (module) {
 		wb_units_release(&text);
-		return script_prepare_module(page, script, src);
+		return script_prepare_module(page, window, script, src);
 	}
 
-	/* A classic script for browsers without modules does not run (a frame runs no modules, so its nomodule scripts stay). */
-	if (window == page->window && dom_attribute_ascii(script, "nomodule") != NULL) {
+	/* A classic script for browsers without modules does not run. */
+	if (dom_attribute_ascii(script, "nomodule") != NULL) {
 		wb_units_release(&text);
 		return 0;
 	}
@@ -1405,6 +1410,7 @@ script_prepare_external(
 static int
 script_prepare_module(
 	struct page *page,
+	struct bind_window *window,
 	struct dom_element *script,
 	const struct dom_attribute *src)
 {
@@ -1427,7 +1433,7 @@ script_prepare_module(
 	/* The root is saved with the page's modules (an empty src fetches nothing and is an error). */
 	error = 0;
 	if (src == NULL || src->value->length != 0)
-		error = page_module_prepare(page, script, &entry->location);
+		error = page_module_prepare(page, window, script, &entry->location);
 
 	/* A src that names no URL is an error event, not a run. */
 	if (error == 0 && entry->location == NULL)
@@ -1603,7 +1609,7 @@ script_finish(
 	error = 0;
 	if (entry->module != 0 && !entry->failed) {
 		bind_window_set_current_script(window, NULL);
-		error = page_module_run(entry->page, entry->location,
+		error = page_module_run(entry->page, window, entry->location,
 		    entry->module == SCRIPT_MODULE_EXTERNAL ? entry->element : NULL);
 		script_complete(entry);
 		return error;
@@ -2537,16 +2543,16 @@ script_kind(
 }
 
 /* Tells whether a script asks for the module path. */
-static int
-script_type_module(
+int
+page_script_module(
 	const struct dom_element *script)
 {
 	return script_kind(script) == SCRIPT_KIND_MODULE;
 }
 
 /* Tells whether a script element's type attribute asks for a classic script. */
-static int
-script_type_runs(
+int
+page_script_classic(
 	const struct dom_element *script)
 {
 	return script_kind(script) == SCRIPT_KIND_CLASSIC;

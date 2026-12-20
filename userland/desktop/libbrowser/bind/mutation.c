@@ -1544,6 +1544,20 @@ mutation_observed(
 	return 0;
 }
 
+/* Reports whether the node or one of its ancestors is watched by any observer, for the changes that hold nodes only for a record. */
+int
+bind_mutation_watched(
+	struct dom_node *node)
+{
+	int watched;
+
+	/* The answer of the walk over the node and its ancestors. */
+	watched = mutation_observed(node);
+
+	/* Succeeded: the answer is reported. */
+	return watched;
+}
+
 /* Leaves a transient registration on a removed node for the observer a subtree registration belongs to. */
 static int
 mutation_transient_add(
@@ -2335,12 +2349,14 @@ mutation_observe(
 				break;
 		}
 
-		/* A registration that is replaced leaves no transient registration behind. */
+		/* A registration that is replaced leaves no transient registration behind (an observer with none has nothing to purge). */
 		if (index < list->entries.count) {
 			id = registrations[index].id;
-			status = mutation_purge_core(core, MUTATION_PURGE_SOURCE, id);
-			if (status != 0)
-				return status;
+			if (core->transient_count != 0U) {
+				status = mutation_purge_core(core, MUTATION_PURGE_SOURCE, id);
+				if (status != 0)
+					return status;
+			}
 
 			/* The purge may have moved the registrations of this very list. */
 			registrations = list->entries.items;

@@ -385,7 +385,7 @@ int js_scope_passes_env(const struct js_scope *scope);
 struct js_binding *js_scope_resolve(const struct js_function_compiler *fc, const uint16_t *name, size_t length, uint32_t *hops);
 struct js_binding *js_scope_with(const struct js_function_compiler *fc, const uint16_t *name, size_t length, uint32_t index, uint32_t *hops);
 int js_is_direct_eval(const struct js_node *node);
-uint32_t js_eval_record(struct js_function_compiler *fc);
+uint32_t js_eval_record(struct js_function_compiler *fc, const struct js_node *call);
 int js_vars_are_global(const struct js_function_info *info);
 struct js_binding *js_scope_find(const struct js_scope *scope, const uint16_t *name, size_t length);
 

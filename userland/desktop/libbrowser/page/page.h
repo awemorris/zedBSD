@@ -27,6 +27,9 @@
 #include "paint/paint.h"
 #include "text/text.h"
 
+/* The deepest chain of iframes the page goes through. */
+#define PAGE_FRAME_DEPTH	16
+
 /*
  * Where a page's console lines go: a function of the embedder's with its
  * context (NULL writes them to standard error).
@@ -59,7 +62,7 @@ typedef void (*page_request_done)(void *context, struct net_request *request);
  * was parsed (script.c): its location (resolved against the document's
  * URL), the URL the response came from after its redirects (NULL when the
  * fetch gave none), how the fetch ended (0, or an errno value), the
- * response's status and Content-Type, and the bytes it brought.  The page owns it from
+ * response's status, Content-Type and headers (a CORS check reads them), and the bytes it brought.  The page owns it from
  * page_add_prefetched to page_destroy.
  */
 struct page_prefetched {
@@ -68,6 +71,7 @@ struct page_prefetched {
 	int error;
 	int status;
 	struct wb_buffer mime;
+	struct wb_buffer headers;
 	struct wb_buffer bytes;
 };
 
@@ -210,6 +214,8 @@ struct page_frame_calls {
 	const struct bind_remote_calls *remote;
 	/* Has the frames of other agents some iframes show fire beforeunload, all at once, and waits up to milliseconds for them (the view's agent held). */
 	void (*remote_before_unload)(void *context, struct dom_element *const *elements, size_t count, uint32_t milliseconds);
+	/* Tells the frames of other agents the page holds what of them the top-level viewport shows now (the view's agent held). */
+	void (*remote_seen)(void *context, struct page *page);
 };
 
 /*
@@ -251,6 +257,20 @@ struct page_touch_prevent {
 struct page_link_event {
 	struct dom_element *element;
 	int failed;
+};
+
+/* The module scripts of one window (the page's own, or an in-process frame's): its graph and its roots. */
+struct page_modules {
+	struct page *page;
+	/* NULL: the page's own window. */
+	struct bind_window *window;
+	/* The frame's realm, rooted while this lives (NULL for the page's own). */
+	struct vm_cell *realm_root;
+	struct js_module_graph *graph;
+	/* struct page_inline_module * */
+	struct wb_vector scripts;
+	/* Graph calls under way: this is not released while it is nonzero. */
+	unsigned busy;
 };
 
 struct page {
@@ -344,10 +364,10 @@ struct page {
 	/* Whether the styles of the whole document were made current for the layout being made (page_restyle_work): only then may it take boxes of the previous one. */
 	int restyled;
 	struct wb_vector scripts;
-	/* Parser-inserted inline module scripts and their retained URL graph. */
-	struct wb_vector module_scripts;
+	/* The page's own module scripts and their retained URL graph, and those of its in-process frames (struct page_modules *). */
+	struct page_modules modules;
+	struct wb_vector frame_modules;
 	struct wb_vector deferred_scripts;
-	struct js_module_graph *module_graph;
 	struct wb_vector fetches;
 	/* The parser-blocking scripts the view fetched before the document was parsed (struct page_prefetched *). */
 	struct wb_vector prefetched;
@@ -437,6 +457,13 @@ struct page {
 	int dark;
 	double scroll_x;
 	double scroll_y;
+	/*
+	 * In a page a frame of another agent shows, what of its viewport the top-level viewport shows, as its parent gave
+	 * it (frame_seen_given; left, top, right, bottom; frame_seen_any 0: none of it).
+	 */
+	int frame_seen_given;
+	int frame_seen_any;
+	double frame_seen[4];
 	int scroll_requested;
 	/* The URL's fragment was scrolled to after the parse, and where that put the scroll: the window's load scrolls to it
 	 * again (what loaded since may have moved it), unless the scroll moved in between. */
@@ -554,18 +581,23 @@ void page_scripts_release(struct page *page);
 /* Parser-inserted inline modules (module.c). */
 void page_modules_init(struct page *page);
 void page_modules_release(struct page *page);
-int page_module_enqueue(struct page *page, struct dom_element *script);
-int page_module_prepare(struct page *page, struct dom_element *script, char **url);
-int page_module_run(struct page *page, const char *url, struct dom_element *element);
-int page_modules_run(struct page *page);
+int page_module_enqueue(struct page *page, struct bind_window *window, struct dom_element *script);
+int page_module_prepare(struct page *page, struct bind_window *window, struct dom_element *script, char **url);
+int page_module_run(struct page *page, struct bind_window *window, const char *url, struct dom_element *element);
+int page_modules_run(struct page *page, struct bind_window *window);
+void page_modules_prune(struct page *page);
+int page_script_module(const struct dom_element *script);
+int page_script_classic(const struct dom_element *script);
 int page_integrity_matches(const char *metadata, const unsigned char *data, size_t length);
-int page_import_module(void *context, const char *url, int json, vm_value *namespace_object);
+int page_import_module(void *context, struct bind_window *window, const char *url, int json, vm_value *namespace_object);
 int page_deferred_run(struct page *page);
 int page_sheets_fire_links(struct page *page);
+/* What the sheet of a <link> of the page's document is, for the CSSOM (struct bind_host's link_sheet_state). */
+int page_sheets_link_state(void *context, struct dom_element *element, struct bind_link_state *state);
 
 /* The parser-blocking scripts and the style sheets fetched before a document is parsed (script.c). */
 int page_scan_scripts(const char *base, const unsigned char *bytes, size_t length, struct wb_vector *locations, struct wb_vector *kinds);
-int page_add_prefetched(struct page *page, const char *location, const char *final_url, int error, int response_status, const char *mime, const unsigned char *bytes, size_t length);
+int page_add_prefetched(struct page *page, const char *location, const char *final_url, int error, int response_status, const char *mime, const char *headers, size_t headers_length, const unsigned char *bytes, size_t length);
 const struct page_prefetched *page_prefetched_find(const struct page *page, const char *location);
 
 /* Style sheets (sheets.c). */
@@ -719,13 +751,29 @@ void page_set_scroll(struct page *page, double x, double y, int user);
 struct css_engine *page_selector_engine(void *context);
 int page_grid_tracks(void *context, struct dom_node *node, int columns, struct wb_vector *sizes, int *leading, int *repeats, int *found);
 int page_node_box(void *context, struct dom_node *node, struct bind_box *box);
-int page_intersections(void *context, struct dom_document *document, struct dom_node *root, const struct bind_margins *margins, const struct bind_margins *scroll_margins, double root_rect[4], struct bind_intersection *items, size_t count);
+int page_intersections(void *context, struct dom_document *document, struct dom_node *root, const struct bind_margins *margins, const struct bind_margins *scroll_margins, double root_rect[4], int *root_given, struct bind_intersection *items, size_t count);
+/* What of an iframe's content the top-level viewport shows, in the frame's viewport (left, top, right, bottom; *any 0: none of it). */
+void page_frame_seen(struct page *page, const struct dom_element *element, double edges[4], int *any);
+/* Takes what of its viewport the top-level viewport shows (a page a frame of another agent shows). */
+void page_set_frame_seen(struct page *page, const double edges[4], int any);
+/* Asks the observers of the frames below a window to measure again (what: PAGE_OBSERVERS_*). */
+#define PAGE_OBSERVERS_LAYOUT	0	/* the page was laid out: every window's observers */
+#define PAGE_OBSERVERS_CHANGED	1	/* a window's document changed: the observers of the windows below it */
+#define PAGE_OBSERVERS_SCROLLED	2	/* a window's document or an element scrolled: the IntersectionObservers below it that the scroll moves */
+#define PAGE_OBSERVERS_SEEN	3	/* what the top-level viewport shows of the page changed: those of every window */
+void page_observers_note(struct page *page, struct bind_window *from, int what);
+void page_frames_note(void *context, struct bind_window *window, int what);
+/* Tells whether an animation frame of a window below the page's waits for a present. */
+int page_frames_waiting(struct page *page);
+/* Tells whether a node of the page's own document has a box in the layout, by the box index (the layout must be current). */
+int page_node_has_box(struct page *page, const struct dom_node *node);
 int page_pseudo_box(void *context, struct dom_node *node, int pseudo, struct bind_box *box);
 struct dom_node *page_hit_node(struct page *page, int x, int y, int *offset_x, int *offset_y);
 struct dom_node *page_hit_node_in(struct page *page, int x, int y, int *offset_x, int *offset_y, const struct layout_tree **found);
 struct dom_element *page_frame_owner(struct page *page, const struct dom_document *document, int *shown);
 struct dom_document *page_frame_document(struct page *page, const struct dom_element *element);
 int page_frame_tree(struct page *page, const struct dom_document *document, struct layout_tree **tree, layout_unit *left, layout_unit *top);
+int page_box_content_origin(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, layout_unit *x, layout_unit *y);
 int page_frame_view_transition(void *context, struct dom_element *element, int step);
 double page_frame_view_transition_duration(void *context, struct dom_element *element);
 double page_transition_longest(const struct layout_box *box, int depth);

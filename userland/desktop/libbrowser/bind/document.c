@@ -10,6 +10,7 @@
  * body and title), finding elements, and making nodes.
  */
 
+#include "base/encoding.h"
 #include "bind/internal.h"
 #include "html/html.h"
 
@@ -876,8 +877,6 @@ document_stream_open(
 	struct bind_window *window)
 {
 	struct html_parser *parser;
-	struct dom_node *removed;
-	struct vm_cell *removed_root;
 	int status;
 
 	/* Prepare the real HTML parser before abandoning any previous input or DOM. */
@@ -892,28 +891,13 @@ document_stream_open(
 	window->ready_state = "loading";
 	window->document->quirks = DOM_NO_QUIRKS;
 
-	/* Native removals repair ranges, iterators and nested frame retirement before notification. */
-	while (window->document->node.first_child != NULL) {
-		removed = window->document->node.first_child;
-		removed_root = &removed->cell;
-		status = vm_heap_add_root(window->document->heap, &removed_root);
-		if (status != 0) {
-			html_parser_destroy(window->document_parser);
-			window->document_parser = NULL;
-			window->ready_state = "complete";
-			return status;
-		}
-
-		/* Mutation callbacks may collect while they inspect the detached child. */
-		dom_remove(removed);
-		status = bind_environment_child_mutation(window, &window->document->node, NULL, removed);
-		vm_heap_remove_root(window->document->heap, &removed_root);
-		if (status != 0) {
-			html_parser_destroy(window->document_parser);
-			window->document_parser = NULL;
-			window->ready_state = "complete";
-			return status;
-		}
+	/* Native removals repair ranges, iterators and nested frame retirement, and notify as one change. */
+	status = bind_replace_all(window->realm, &window->document->node, NULL);
+	if (status != 0) {
+		html_parser_destroy(window->document_parser);
+		window->document_parser = NULL;
+		window->ready_state = "complete";
+		return status;
 	}
 
 	/* Succeeded: the preserved child Document now owns an empty HTML input stream. */
@@ -1771,7 +1755,7 @@ document_compat_mode(
 	return 0;
 }
 
-/* Reports the document's encoding: UTF-8, the one the parser reads in this pass (characterSet). */
+/* Reports the name of the encoding the document was decoded from (characterSet). */
 static int
 document_character_set(
 	struct vm_realm *realm,
@@ -1780,13 +1764,19 @@ document_character_set(
 	unsigned count,
 	vm_value *result)
 {
+	struct dom_document *document;
 	int status;
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
+	/* The document. */
+	status = document_this(realm, this_value, &document);
+	if (status != 0)
+		return status;
+
 	/* The encoding's name. */
-	status = document_constant_string(realm, this_value, "UTF-8", result);
+	status = bind_string(realm, wb_encoding_name(document->character_set), result);
 	if (status != 0)
 		return status;
 
@@ -2070,10 +2060,8 @@ document_adopt_node(
 	unsigned count,
 	vm_value *result)
 {
-	struct bind_window *window;
 	struct dom_document *document;
 	struct dom_node *node;
-	struct dom_node *parent;
 	struct dom_attr *attr;
 	struct vm_cell *node_root;
 	int status;
@@ -2101,10 +2089,6 @@ document_adopt_node(
 	}
 
 	/* The node leaves its parent and joins this document, observers hearing of the removal. */
-	window = bind_window_of(realm);
-	if (node->document->view != NULL)
-		window = node->document->view;
-	parent = node->parent;
 	node_root = &node->cell;
 	status = vm_heap_add_root(realm->heap, &node_root);
 	if (status != 0)
@@ -2116,9 +2100,7 @@ document_adopt_node(
 		status = dom_element_remove_attribute_record(attr->owner, dom_attr_record(attr));
 	}
 	if (status == 0)
-		status = dom_adopt(document, node);
-	if (status == 0 && parent != NULL)
-		status = bind_environment_child_mutation(window, parent, NULL, node);
+		status = bind_adopt_with_removal(realm, &document->node, node);
 	vm_heap_remove_root(realm->heap, &node_root);
 	if (status != 0)
 		return status;

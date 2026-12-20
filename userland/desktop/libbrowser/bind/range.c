@@ -303,8 +303,6 @@ range_surround_native(
 	struct vm_cell **roots)
 {
 	struct dom_node *fragment;
-	struct dom_node *child;
-	struct bind_window *window;
 	vm_value extracted;
 	int status;
 
@@ -331,20 +329,11 @@ range_surround_native(
 
 	/* The output remains alive even when insertion overwrites its reference and parent scratch roots. */
 	roots[5] = &fragment->cell;
-	window = bind_window_of(realm);
-	if (parent->document->view != NULL)
-		window = parent->document->view;
 
-	/* Clear ordinary children using real removal, frame retirement, weak repair and owner notices. */
-	while (parent->first_child != NULL) {
-		child = parent->first_child;
-		roots[6] = &child->cell;
-		dom_remove(child);
-		status = bind_environment_child_mutation(window, parent, NULL, child);
-		if (status != 0)
-			return status;
-		roots[6] = NULL;
-	}
+	/* Clear ordinary children using real removal, frame retirement, weak repair and one owner notice. */
+	status = bind_replace_all(realm, parent, NULL);
+	if (status != 0)
+		return status;
 
 	/* The current start may differ after extraction and clearing an ancestor parent. */
 	roots[2] = &state->start.node->cell;
@@ -761,8 +750,7 @@ range_extract_move(
 	window = bind_window_of(realm);
 	if (parent->document->view != NULL)
 		window = parent->document->view;
-	dom_remove(node);
-	status = bind_environment_child_mutation(window, parent, NULL, node);
+	status = bind_remove_node(window, node);
 	if (status != 0)
 		return status;
 
@@ -946,8 +934,7 @@ range_delete_apply(
 		window = bind_window_of(realm);
 		if (parent->document->view != NULL)
 			window = parent->document->view;
-		dom_remove(node);
-		status = bind_environment_child_mutation(window, parent, NULL, node);
+		status = bind_remove_node(window, node);
 		if (status != 0) {
 			wb_vector_release(&nodes);
 			return status;

@@ -885,7 +885,9 @@ int
 bind_checkpoint(
 	struct bind_window *window)
 {
+	struct bind_window *walk;
 	void *unit;
+	int depth;
 	int status;
 
 	/* The checkpoint is a unit of work of its own, unless it runs inside one. */
@@ -893,10 +895,17 @@ bind_checkpoint(
 	status = window_checkpoint_run(window);
 	bind_unit_end(unit);
 
-	/* A script that changed the document moves what an observer watches. */
-	if (status == 0 && (window->intersection_count != 0 || window->resize_count != 0) && window->document != NULL &&
-	    window->document->generation != window->observer_generation)
-		status = bind_layout_observer_note(window);
+	/* A script that changed the document moves what an observer watches: its own, and the ones of the frames above it (their roots or targets may be in it). */
+	for (walk = window, depth = 0; status == 0 && walk != NULL && depth < 64; walk = bind_window_frame_parent(walk), depth++) {
+		if ((walk->intersection_count != 0 || walk->resize_count != 0) && walk->document != NULL &&
+		    bind_observer_generation(walk) != walk->observer_generation)
+			status = bind_layout_observer_note(walk);
+	}
+	if (status == 0 && !window->detached && window->document != NULL && window->document->generation != window->frames_generation &&
+	    window->host.frames_note != NULL) {
+		window->frames_generation = window->document->generation;
+		window->host.frames_note(window->host.context, window, BIND_FRAMES_CHANGED);
+	}
 
 	/* Reports how the checkpoint ended. */
 	if (status != 0)
@@ -956,6 +965,10 @@ window_checkpoint_run(
 	if (vm_jobs_running(window->realm->heap))
 		return 0;
 
+	/* Only the outermost script of the agent, in any frame, ends in a checkpoint. */
+	if (vm_script_depth(window->realm->heap) != 0)
+		return 0;
+
 	/* Foreign callbacks can retire this child while its native checkpoint still owns the Window record. */
 	realm_root = NULL;
 	registered = 0;
@@ -982,7 +995,7 @@ window_checkpoint_run(
 	/* Host frame processing follows the completed checkpoint and may legitimately request another one. */
 	if (status == 0 &&
 	    !window->detached &&
-	    window->realm->depth == 0 &&
+	    vm_script_depth(window->realm->heap) == 0 &&
 	    window->host.checkpoint != NULL)
 		status = window->host.checkpoint(window->host.context);
 
@@ -1769,6 +1782,7 @@ window_named_get_own(
 	struct bind_window *window;
 	struct dom_node *walk;
 	struct dom_node *match;
+	struct dom_element *named;
 	struct vm_string *name;
 	struct vm_string *id;
 	int found;
@@ -1788,25 +1802,34 @@ window_named_get_own(
 	if (window == NULL || window->detached || window->document == NULL)
 		return 0;
 	match = NULL;
-	for (walk = bind_following(&window->document->node, &window->document->node);
-	     walk != NULL;
-	     walk = bind_following(walk, &window->document->node)) {
-		struct dom_element *element;
 
-		if (walk->type != DOM_ELEMENT)
-			continue;
-		element = (struct dom_element *)walk;
-		if (element->ns != DOM_NS_HTML)
-			continue;
-		id = dom_attribute_ascii(element, "id");
-		if (id == NULL || id->length == 0U || !vm_string_equal(id, name))
-			continue;
-		if (match != NULL)
+	/* The document's table of ids answers while it can be made; otherwise the tree is walked. */
+	status = dom_document_named_id(window->document, name, &named);
+	if (status == 0) {
+		if (named == NULL)
 			return 0;
-		match = walk;
+		match = &named->node;
+	} else {
+		for (walk = bind_following(&window->document->node, &window->document->node);
+		     walk != NULL;
+		     walk = bind_following(walk, &window->document->node)) {
+			struct dom_element *element;
+
+			if (walk->type != DOM_ELEMENT)
+				continue;
+			element = (struct dom_element *)walk;
+			if (element->ns != DOM_NS_HTML)
+				continue;
+			id = dom_attribute_ascii(element, "id");
+			if (id == NULL || id->length == 0U || !vm_string_equal(id, name))
+				continue;
+			if (match != NULL)
+				return 0;
+			match = walk;
+		}
+		if (match == NULL)
+			return 0;
 	}
-	if (match == NULL)
-		return 0;
 
 	/* The existing DOM wrapper keeps identity across global and document access. */
 	status = bind_wrap(window, match, &property->temporary);

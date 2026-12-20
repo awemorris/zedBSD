@@ -589,6 +589,21 @@ bind_frame_child(
 	return realm->host;
 }
 
+/* Reports the window of the document that holds the window's embedding element, or NULL (none, or a retired one). */
+struct bind_window *
+bind_window_frame_parent(
+	struct bind_window *window)
+{
+	struct bind_window *parent;
+
+	if (window == NULL || window->frame == NULL || window->frame->node.document == NULL)
+		return NULL;
+	parent = window->frame->node.document->view;
+	if (parent == NULL || parent->detached || parent == window)
+		return NULL;
+	return parent;
+}
+
 /*
  * Points a frame's own document at another location, as the document's script
  * does when it navigates: the frame element's source attribute stays, and the
@@ -1814,6 +1829,17 @@ bind_frame_tally_release(
 		return;
 	if (portable_atomic_sub_fetch(&tally->refs, 1U, PORTABLE_ACQ_REL) == 0U)
 		free(tally);
+}
+
+/*
+ * Reports how many frame elements the tally counts now (none: the page holds no frame with a context).
+ * The tally must not be NULL.
+ */
+size_t
+bind_frame_tally_count(
+	struct bind_frame_tally *tally)
+{
+	return portable_atomic_load(&tally->count, PORTABLE_RELAXED);
 }
 
 /*

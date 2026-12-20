@@ -13,8 +13,8 @@
 
 #include <errno.h>
 
-static int insertion_document(struct vm_realm *realm, const struct dom_node *parent, const struct dom_node *node, const struct dom_node *reference, int replace_all);
-static int insertion_validate(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node, struct dom_node *reference, int replace_all);
+static int insertion_document(struct vm_realm *realm, const struct dom_node *parent, const struct dom_node *node, const struct dom_node *reference, const struct dom_node *replaced, int replace_all);
+static int insertion_validate(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node, struct dom_node *reference, const struct dom_node *replaced, int replace_all);
 
 /*
  * Validates ordinary insertion while retaining all current Document children.
@@ -29,7 +29,7 @@ bind_validate_insert(
 	int error;
 
 	/* Ordinary insertion excludes no existing child from Document constraints. */
-	error = insertion_validate(realm, parent, node, reference, 0);
+	error = insertion_validate(realm, parent, node, reference, NULL, 0);
 	if (error != 0)
 		return error;
 
@@ -49,11 +49,33 @@ bind_validate_replace_all(
 	int error;
 
 	/* Only existing Document children are excluded; incoming fragment constraints remain. */
-	error = insertion_validate(realm, parent, node, NULL, 1);
+	error = insertion_validate(realm, parent, node, NULL, NULL, 1);
 	if (error != 0)
 		return error;
 
 	/* Succeeded: replacing every existing child preserves the hierarchy. */
+	return 0;
+}
+
+/*
+ * Validates the replacement of one child, which the structure of a Document
+ * does not count among the children that constrain the incoming node.
+ */
+int
+bind_validate_replace(
+	struct vm_realm *realm,
+	struct dom_node *parent,
+	struct dom_node *node,
+	struct dom_node *child)
+{
+	int error;
+
+	/* The incoming node goes where the child is, and the child leaves the count. */
+	error = insertion_validate(realm, parent, node, child, child, 0);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: replacing the child preserves the hierarchy. */
 	return 0;
 }
 
@@ -64,6 +86,7 @@ insertion_validate(
 	struct dom_node *parent,
 	struct dom_node *node,
 	struct dom_node *reference,
+	const struct dom_node *replaced,
 	int replace_all)
 {
 	int ancestor;
@@ -116,7 +139,7 @@ insertion_validate(
 
 	/* Document child order and counts require validation of the whole incoming fragment. */
 	if (parent->type == DOM_DOCUMENT) {
-		error = insertion_document(realm, parent, node, reference, replace_all);
+		error = insertion_document(realm, parent, node, reference, replaced, replace_all);
 		if (error != 0)
 			return error;
 	}
@@ -132,6 +155,7 @@ insertion_document(
 	const struct dom_node *parent,
 	const struct dom_node *node,
 	const struct dom_node *reference,
+	const struct dom_node *replaced,
 	int replace_all)
 {
 	const struct dom_node *child;
@@ -188,6 +212,12 @@ insertion_document(
 		for (child = parent->first_child;
 		     child != NULL;
 		     child = child->next) {
+			/* The child that is replaced does not count; the children after it would follow the new element. */
+			if (child == replaced) {
+				before_reference = 0;
+				continue;
+			}
+
 			/* The referenced child and all following children would follow the new element. */
 			if (child == reference)
 				before_reference = 0;
@@ -214,6 +244,12 @@ insertion_document(
 	for (child = parent->first_child;
 	     child != NULL;
 	     child = child->next) {
+		/* The child that is replaced does not count; the children after it follow the new doctype. */
+		if (child == replaced) {
+			before_reference = 0;
+			continue;
+		}
+
 		/* Appending keeps every existing child before the insertion position. */
 		if (child == reference)
 			before_reference = 0;

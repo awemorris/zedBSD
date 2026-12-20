@@ -78,6 +78,8 @@ int view_remotes_key(struct view_remotes *remotes, uint64_t frame, const char *t
 /* The calls a page gives its iframes of other origins through (frames.c's table holds them). */
 int view_remotes_load(void *context, struct page *page, struct dom_element *element, const struct page_remote_response *response);
 void view_remotes_close(void *context, struct dom_element *element);
+/* Finds again what of each frame of another agent the top-level viewport shows, and tells the frames it changed for. */
+void view_remotes_seen(void *context, struct page *page);
 uint64_t view_remotes_frame(void *context, const struct dom_element *element, int width, int height);
 void view_remotes_before_unload(void *context, struct dom_element *const *elements, size_t count, uint32_t milliseconds);
 const struct bind_remote_calls *view_remotes_parent_calls(void);

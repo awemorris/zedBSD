@@ -482,6 +482,29 @@ struct bind_intersection {
 	double rect[4];
 };
 
+/*
+ * What a <link> of a document says about the style sheet it names: NONE (it names no style sheet in use: its rel, disabled or
+ * href rule it out, or it is not in a page), PENDING (the sheet, or one it imports, has not come yet), LOADED, or FAILED (it
+ * could not be fetched or parsed: a sheet without rules).
+ */
+enum bind_link_status { BIND_LINK_NONE, BIND_LINK_PENDING, BIND_LINK_LOADED, BIND_LINK_FAILED };
+
+/*
+ * A link's sheet as the host keeps it.  For LOADED and FAILED, location is the key of the host's table (valid while the
+ * host lives); for LOADED, bytes and length are the sheet's text (UTF-8, no byte order mark); clean says whether the
+ * document may read the sheet's rules (the sheet is of the document's origin, or its CORS check passed).
+ */
+struct bind_link_state {
+	enum bind_link_status status;
+	const char *location;
+	const unsigned char *bytes;
+	size_t length;
+	int clean;
+};
+
+/* What a link's sheet is for the cascade: as fetched, switched off, or as the CSSOM edited it. */
+enum bind_sheet_use { BIND_SHEET_ORIGINAL, BIND_SHEET_DISABLED, BIND_SHEET_EDITED };
+
 struct bind_host {
 	void *context;
 	void (*console)(void *context, int level, const char *text, size_t length);
@@ -497,10 +520,17 @@ struct bind_host {
 	/*
 	 * Finds how the targets (elements of document) meet a root (NULL: the document's viewport; an element of the
 	 * document, or the document) grown by margins, the scroll containers on the way grown by scroll_margins; gives
-	 * the root's rectangle in the document's viewport.  0 or ENOMEM.
+	 * the root's rectangle in the document's viewport.  The viewport of a document in a frame is the top-level
+	 * viewport as the frames show it (the rectangle is in the top-level viewport's coordinates); *root_given is
+	 * 0 when the document may not know it (a frame of another origin: no margins, no rectangle).  0 or ENOMEM.
 	 */
 	int (*intersections)(void *context, struct dom_document *document, struct dom_node *root, const struct bind_margins *margins,
-	    const struct bind_margins *scroll_margins, double root_rect[4], struct bind_intersection *items, size_t count);
+	    const struct bind_margins *scroll_margins, double root_rect[4], int *root_given, struct bind_intersection *items, size_t count);
+	/*
+	 * A window's document changed (BIND_FRAMES_CHANGED) or it or an element of it scrolled (BIND_FRAMES_SCROLLED): the
+	 * observers of the windows of the frames below it may have to measure again.
+	 */
+	void (*frames_note)(void *context, struct bind_window *window, int what);
 	/* The same for the box of an element's ::before or ::after pseudo-element (CSS_PSEUDO_ELEMENT_BEFORE or _AFTER). */
 	int (*pseudo_box)(void *context, struct dom_node *node, int pseudo, struct bind_box *box);
 	/* Paints the document an <iframe> shows now and keeps it, to show while the frame holds its painting. */
@@ -594,7 +624,7 @@ struct bind_host {
 	void (*view_transition_time)(void *context, double milliseconds);
 	void (*view_transition_time_of)(void *context, double milliseconds, int pseudo, const struct vm_string *name);
 	/* Loads, links and evaluates a module (a JSON module when json) at a URL for import(); gives its namespace, or throws. */
-	int (*import_module)(void *context, const char *url, int json, vm_value *namespace_object);
+	int (*import_module)(void *context, struct bind_window *window, const char *url, int json, vm_value *namespace_object);
 	/* Appends the shown transition's names, "name flags" per line (1: old snapshot, 2: new snapshot). */
 	int (*view_transition_names)(void *context, struct wb_units *units);
 	void (*view_transition_style)(void *context, int pseudo, const struct vm_string *name, const char *text);
@@ -636,6 +666,11 @@ struct bind_host {
 	 */
 	int (*link_sheet)(void *context, struct css_engine *engine, struct dom_element *element, const char *base);
 	uint32_t (*sheets_generation)(void *context);
+	/*
+	 * Tells what the sheet of a <link> of the window's document is (a location the host has not met is fetched).  It is
+	 * called from the thread that runs the document's scripts only.  May be NULL: no link has a sheet.  0 or ENOMEM.
+	 */
+	int (*link_sheet_state)(void *context, struct dom_element *element, struct bind_link_state *state);
 };
 
 /*
@@ -714,6 +749,7 @@ void bind_frame_retire(struct bind_window *parent, struct dom_element *element);
 int bind_frame_tally_create(struct bind_frame_tally **tally);
 void bind_frame_tally_retain(struct bind_frame_tally *tally);
 void bind_frame_tally_release(struct bind_frame_tally *tally);
+size_t bind_frame_tally_count(struct bind_frame_tally *tally);
 void bind_frame_leave(struct dom_element *element);
 
 /* The window (window.c). */
@@ -741,6 +777,14 @@ int bind_note_scroll(struct dom_node *target, int user);
 int bind_intersection_note(struct bind_window *window);
 /* Asks for a rendering update when an IntersectionObserver or a ResizeObserver watches something in the window and none runs (the layout or the document changed). 0 or ENOMEM. */
 int bind_layout_observer_note(struct bind_window *window);
+/* Which IntersectionObservers bind_intersection_frame_note asks for: those with the implicit root, and those whose root is in another document. */
+#define BIND_WATCH_IMPLICIT 1U
+#define BIND_WATCH_FOREIGN 2U
+/* Asks for a rendering update when an IntersectionObserver of the window that measures against what is outside its document (which: BIND_WATCH_*) watches something and none runs. 0 or ENOMEM. */
+int bind_intersection_frame_note(struct bind_window *window, unsigned which);
+/* What the host is told of a window: its document changed (BIND_FRAMES_CHANGED), or it or an element of it scrolled (BIND_FRAMES_SCROLLED). */
+#define BIND_FRAMES_SCROLLED 0
+#define BIND_FRAMES_CHANGED 1
 /* Scrolls so that an element is in view as focus() does (its scroll containers, document and frames, centered where it is out of view, to the nearer edge where it is partly in it). */
 void bind_scroll_focus_into_view(struct bind_window *window, struct dom_element *element);
 void bind_window_set_color_scheme(struct bind_window *window, int dark);
@@ -781,6 +825,13 @@ int bind_window_child_styles(struct bind_window *window, struct css_engine **eng
 struct dom_document *bind_window_child_document(struct bind_window *window);
 /* Appends actual inline source for primary or managed-child rendering without DOM mutation. */
 int bind_style_sheet_source(struct dom_element *element, struct wb_units *units);
+/*
+ * What the cascade does with the sheet of a <link> that names location: BIND_SHEET_EDITED (units then has the sheet's text as
+ * the CSSOM left it), DISABLED, or ORIGINAL (also when the link has no CSSOM sheet for that location yet).  Makes no sheet.
+ */
+int bind_link_sheet_use(struct dom_element *element, const char *location, struct wb_units *units, enum bind_sheet_use *use);
+/* Appends the media text of a <style> or <link> that applies now (the CSSOM's, until the attribute changes); *present says there is one. */
+int bind_style_sheet_media(struct dom_element *element, struct wb_units *units, int *present);
 int bind_run_script(struct bind_window *window, const uint16_t *source, size_t length, const char *name);
 char *bind_take_navigation(struct bind_window *window, int *replace);
 int bind_navigation_pending(const struct bind_window *window);

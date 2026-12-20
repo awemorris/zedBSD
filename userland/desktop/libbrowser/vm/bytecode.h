@@ -139,7 +139,10 @@ enum vm_opcode {
 	VM_OP_CLASS_SETUP,	/* R dst prototype, R constructor, R parent (the empty value without extends) */
 	VM_OP_DEFINE_METHOD,	/* R home object, R key, R function, I kind (0 method, 1 getter, 2 setter) */
 	VM_OP_LOAD_HOME,	/* R dst: the running method's home object */
-	VM_OP_GET_SUPER,	/* R dst, R home object, R key, R this: super[key] with this as the receiver */
+	VM_OP_GET_SUPER,	/* R dst, R base, R key, R this: super[key] read from the base with this as the receiver; the key register is left holding the converted key */
+	VM_OP_LOAD_SUPER_BASE,	/* R dst, R home object: the home object's prototype (null when it has none), where super looks */
+	VM_OP_PUT_SUPER,	/* R base, R key, R value, R this: super[key] = value, set on the base with this as the receiver */
+	VM_OP_SET_HOME,		/* R function, R home object: a method made outside a class body remembers its home object */
 	VM_OP_SUPER_CONSTRUCT,	/* R dst, R first argument, N argument count: super(...), which binds this */
 	VM_OP_SUPER_CONSTRUCT_ARRAY,	/* R dst, R arguments (an array): super(...) with a spread */
 	VM_OP_NEW_PRIVATE_NAME,	/* R dst, C description: a class's new private name */

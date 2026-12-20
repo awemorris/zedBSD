@@ -20,7 +20,9 @@
 #include "css/css.h"
 #include "js/builtin.h"
 #include "net/net.h"
+#include "base/encoding.h"
 #include "base/os-error.h"
+#include "html/encoding.h"
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
@@ -87,7 +89,7 @@ static int prelude_rule_replace(struct vm_realm *realm, vm_value this_value, con
 static int prelude_utf8_argument(const vm_value *args, unsigned count, unsigned index, struct wb_buffer *out, int *present);
 static int prelude_body_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, struct wb_buffer *out, int *present);
 static int prelude_decode(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int prelude_decode_user_defined(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_decode_text(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_choice_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, const char *const *names, int name_count, int *choice);
 
 /* parseURL(input, base): the parts of the URL as an array of strings, or null when it does not parse. */
@@ -1410,7 +1412,7 @@ prelude_import_module(
 		wb_buffer_release(&href);
 		return status;
 	}
-	status = window->host.import_module(window->host.context, wb_buffer_string(&href), js_argument(args, count, 1) == vm_value_boolean(1), result);
+	status = window->host.import_module(window->host.context, window, wb_buffer_string(&href), js_argument(args, count, 1) == vm_value_boolean(1), result);
 	wb_buffer_release(&href);
 	return status;
 }
@@ -1621,6 +1623,37 @@ prelude_rule_info(
 	if (count < 2U)
 		return 0;
 	return bind_cssom_rule_info(realm, args[0], args + 1, count - 1U, result);
+}
+
+/* sheetMedia(sheet): the media text of a sheet; sheetMediaSet(sheet, text) sets it. */
+static int
+prelude_sheet_media(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	if (count < 1U)
+		return 0;
+	return bind_cssom_media_text(realm, args[0], args + 1, count - 1U, result);
+}
+
+static int
+prelude_sheet_media_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	if (count < 2U)
+		return 0;
+	return bind_cssom_media_set(realm, args[0], args + 1, count - 1U, result);
 }
 
 /* ruleReplace(sheet, index, text): replaces a rule of a sheet and gives its new identity. */
@@ -2389,26 +2422,57 @@ prelude_decode(
 }
 
 /*
- * decodeUserDefined(buffer): the text of an ArrayBuffer, typed array or DataView read as x-user-defined: a byte below
- * 0x80 is the code unit of the same value, and any other byte is the code unit 0xF780 + (byte - 0x80).  Another value
- * throws a TypeError.
+ * decodeText(buffer, label, sniff): the text of an ArrayBuffer, typed array or DataView read in the encoding a label names,
+ * as [text, encoding], the encoding being the number (enum wb_encoding) of the one it was read in: a byte order mark
+ * wins over the label.  With no label, or one that names no encoding, sniff 1 reads
+ * the encoding a meta element names (the prescan of an HTML document) and sniff 2 reads the one an XML declaration
+ * names; UTF-8 is read when there is still none.  Another value throws a TypeError.
  */
 static int
-prelude_decode_user_defined(
+prelude_decode_text(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
 	unsigned count,
 	vm_value *result)
 {
+	struct wb_units text;
+	struct wb_units label_units;
+	struct vm_string *label_string;
 	struct vm_string *string;
+	vm_value parts[2];
 	unsigned char *bytes;
-	uint16_t *units;
 	size_t length;
-	size_t index;
+	double sniff_value;
+	int sniff;
+	int encoding;
+	int used;
 	int typed;
+	int status;
 
 	UNUSED_PARAMETER(this_value);
+
+	/* The label, when there is one: null and undefined are none. */
+	encoding = WB_ENCODING_NONE;
+	wb_units_init(&label_units);
+	if (js_argument(args, count, 1) != VM_VALUE_NULL && js_argument(args, count, 1) != VM_VALUE_UNDEFINED) {
+		status = bind_to_string(realm, js_argument(args, count, 1), &label_string);
+		if (status != 0)
+			return status;
+		status = vm_string_append_units(label_string, &label_units);
+		if (status != 0) {
+			wb_units_release(&label_units);
+			return status;
+		}
+		encoding = wb_encoding_from_label(label_units.data, label_units.length);
+		wb_units_release(&label_units);
+	}
+
+	/* What to sniff when the label names no encoding. */
+	status = vm_to_number(realm, js_argument(args, count, 2), &sniff_value);
+	if (status != 0)
+		return status;
+	sniff = sniff_value == 1.0 ? 1 : sniff_value == 2.0 ? 2 : 0;
 
 	/* Only bytes are text to decode. */
 	bytes = NULL;
@@ -2417,26 +2481,31 @@ prelude_decode_user_defined(
 	if (!typed)
 		return vm_throw_type_error(realm, "Only bytes can be decoded.");
 
-	/* Each byte is one code unit. */
-	units = malloc((length == 0 ? 1U : length) * sizeof(*units));
-	if (units == NULL)
-		return ENOMEM;
-	for (index = 0; index < length; index++) {
-		if (bytes[index] < 0x80U)
-			units[index] = (uint16_t)bytes[index];
-		else
-			units[index] = (uint16_t)(0xF780U + (bytes[index] - 0x80U));
-	}
+	/* The encoding the bytes themselves declare, when the label named none. */
+	if (encoding == WB_ENCODING_NONE && sniff == 1)
+		encoding = html_encoding_prescan(bytes, length);
+	if (encoding == WB_ENCODING_NONE && sniff == 2)
+		encoding = wb_encoding_xml_declared(bytes, length);
+	if (encoding == WB_ENCODING_NONE)
+		encoding = WB_ENCODING_UTF_8;
 
 	/* The text. */
-	string = vm_string_from_units(realm->heap, units, length);
-	free(units);
+	wb_units_init(&text);
+	used = WB_ENCODING_UTF_8;
+	status = wb_encoding_decode(encoding, bytes, length, &text, &used);
+	if (status != 0) {
+		wb_units_release(&text);
+		return status;
+	}
+	string = vm_string_from_units(realm->heap, text.data, text.length);
+	wb_units_release(&text);
 	if (string == NULL)
 		return ENOMEM;
 
-	/* Succeeded: the string. */
-	*result = vm_value_cell(string);
-	return 0;
+	/* Succeeded: the text and the number of the encoding. */
+	parts[0] = vm_value_cell(string);
+	parts[1] = vm_value_int32(used);
+	return js_builtin_array(realm, parts, 2, result);
 }
 
 /*
@@ -2767,6 +2836,14 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "ruleReplace", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "sheetMedia", 1, prelude_sheet_media, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "sheetMedia", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "sheetMediaSet", 2, prelude_sheet_media_set, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "sheetMediaSet", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "viewTransition", 2, prelude_view_transition, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "viewTransition", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -2877,9 +2954,9 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "decode", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "decodeUserDefined", 1, prelude_decode_user_defined, NULL, &function);
+		status = js_builtin_function(realm, "decodeText", 3, prelude_decode_text, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "decodeUserDefined", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, natives, "decodeText", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = bind_implementation_natives(realm, natives);
 	if (status != 0)

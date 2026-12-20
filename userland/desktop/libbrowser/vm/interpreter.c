@@ -338,9 +338,11 @@ vm_interpret_resume(
 	run.pc = generator->pc;
 	run.generator = generator;
 	realm->depth++;
+	realm->heap->script_depth++;
 	wb_stats_js_enter();
 	status = interpreter_run(&run);
 	wb_stats_js_leave();
+	realm->heap->script_depth--;
 	realm->depth--;
 	*result = run.result;
 	*suspended = run.suspended;
@@ -491,9 +493,11 @@ interpreter_enter(
 
 	/* Runs it, one more entry from C while it runs. */
 	realm->depth++;
+	realm->heap->script_depth++;
 	wb_stats_js_enter();
 	status = interpreter_run(run);
 	wb_stats_js_leave();
+	realm->heap->script_depth--;
 	realm->depth--;
 	if (status != 0) {
 		run->result = VM_VALUE_UNDEFINED;
@@ -950,6 +954,9 @@ interpreter_step_js(
 	case VM_OP_LOAD_HOME:
 	case VM_OP_LOAD_SCRIPT_BASE:
 	case VM_OP_GET_SUPER:
+	case VM_OP_LOAD_SUPER_BASE:
+	case VM_OP_PUT_SUPER:
+	case VM_OP_SET_HOME:
 	case VM_OP_SUPER_CONSTRUCT:
 	case VM_OP_SUPER_CONSTRUCT_ARRAY:
 	case VM_OP_NEW_PRIVATE_NAME:
@@ -2448,8 +2455,23 @@ interpreter_class(
 		status = 0;
 		break;
 	case VM_OP_GET_SUPER:
-		status = vm_get_super(realm, registers[words[2]], registers[words[3]], registers[words[4]], &value);
+		status = vm_get_super(realm, registers[words[2]], &registers[words[3]], registers[words[4]], &value);
 		break;
+	case VM_OP_LOAD_SUPER_BASE:
+		status = vm_super_base(realm, registers[words[2]], &value);
+		break;
+	case VM_OP_PUT_SUPER:
+		status = vm_put_super(realm, registers[words[1]], registers[words[2]], registers[words[3]], registers[words[4]],
+		    interpreter_is_strict(run));
+		return status;
+	case VM_OP_SET_HOME:
+		/* Only a bytecode function keeps a home object in its data. */
+		if (vm_value_is_object(registers[words[1]])) {
+			function = (struct vm_function *)vm_value_as_cell(registers[words[1]]);
+			if (function->object.kind == VM_KIND_FUNCTION && function->code != NULL)
+				function->data = registers[words[2]];
+		}
+		return 0;
 	case VM_OP_SUPER_CONSTRUCT:
 		status = interpreter_super_construct(run, &registers[words[2]], words[3], &value);
 		break;
