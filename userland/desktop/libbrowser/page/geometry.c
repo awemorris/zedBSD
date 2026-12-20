@@ -1125,6 +1125,10 @@ geometry_layout(
 	int changed;
 	int error;
 
+	/* A gated layout being verified: the tree that stood answers (a layout started now would move it from under the verify). */
+	if (page->gate_verifying)
+		return page->laid_out;
+
 	/* A page laid out as it is now. */
 	changed = page_needs_layout(page);
 	if (!changed)
