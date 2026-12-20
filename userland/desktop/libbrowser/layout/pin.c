@@ -56,10 +56,10 @@ layout_pin_shift(
 
 /*
  * Makes the pin of a sticky box against the viewport: start and end are the
- * top and the bottom of its margin box where the flow put it, the insets are
+ * top and the bottom of its border box where the flow put it, the insets are
  * the top and bottom offsets (has_lead and has_trail say whether it has
  * them), and the limits are the top and the bottom of its parent's content
- * box.
+ * box less the box's margins.
  */
 void
 layout_pin_sticky(
@@ -77,7 +77,7 @@ layout_pin_sticky(
 	layout_unit room_up;
 	layout_unit room_down;
 
-	/* Where the offsets put the margin box against the viewport. */
+	/* Where the offsets put the border box against the viewport. */
 	pin->kind = LAYOUT_PIN_STICKY;
 	pin->has_lead = has_lead;
 	pin->has_trail = has_trail;

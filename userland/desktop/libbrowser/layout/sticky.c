@@ -10,11 +10,13 @@
  *
  * A sticky box is laid out where it would be in the flow (it is a positioned
  * box); this pass then moves it, with everything inside it, so that its
- * margin box stays inside the scrollport shrunk by its top, right, bottom and
- * left offsets, as far as its parent's content box allows.  The scrollport is
- * the viewport at the page's scroll, or, for a box inside an element that
- * clips, that element's padding box (the engine scrolls only the page, so
- * such an element is taken at scroll zero).  The pass can be run again for
+ * border box stays inside the scrollport shrunk by its top, right, bottom and
+ * left offsets, as far as its parent's content box less the box's margins
+ * allows (an auto margin counts as none; see
+ * https://drafts.csswg.org/css-position-3/#stickypos-insets).  The scrollport
+ * is the viewport at the page's scroll, or, for a box inside an element that
+ * clips, that element's padding box (the scroll of such an element is already
+ * in the position of the boxes inside it).  The pass can be run again for
  * another scroll without laying the page out again: each box remembers how
  * far it is moved.
  */
@@ -35,6 +37,7 @@ static void sticky_shift(struct layout_box *box, layout_unit dx, layout_unit dy,
 static void sticky_follow(struct layout_box *box, const struct layout_box *sticky, layout_unit dx, layout_unit dy, int depth);
 static int sticky_edge(const struct css_length *length, layout_unit size, layout_unit *result);
 static layout_unit sticky_clamp(layout_unit shift, layout_unit low, layout_unit high);
+static layout_unit sticky_margin(const struct layout_box *box, int side);
 static void sticky_axis(layout_unit start, layout_unit end, layout_unit port_start, layout_unit port_end, const struct css_length *lead, const struct css_length *trail, layout_unit limit_start, layout_unit limit_end, layout_unit *shift);
 
 /*
@@ -251,22 +254,26 @@ layout_sticky_apply(
 			port_bottom = scroll_y + tree->viewport_height;
 		}
 
-		/* Where the margin box would be without the move, and the room its parent's content box gives. */
+		/* Where the border box would be without the move, and the room its parent's content box less its margins gives. */
 		natural_x = box->x - box->sticky_dx;
 		natural_y = box->y - box->sticky_dy;
 		left = block->x + block->border[CSS_LEFT] + block->padding[CSS_LEFT];
 		right = left + block->width;
 		top = block->y + block->border[CSS_TOP] + block->padding[CSS_TOP];
 		bottom = top + block->height;
+		left += sticky_margin(box, CSS_LEFT);
+		right -= sticky_margin(box, CSS_RIGHT);
+		top += sticky_margin(box, CSS_TOP);
+		bottom -= sticky_margin(box, CSS_BOTTOM);
 		dx = 0;
 		dy = 0;
-		sticky_axis(natural_x - box->margin[CSS_LEFT],
-		    natural_x + box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT] + box->margin[CSS_RIGHT],
+		sticky_axis(natural_x,
+		    natural_x + box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT],
 		    port_left, port_right, &box->style->offset[CSS_LEFT], &box->style->offset[CSS_RIGHT], left, right, &dx);
 		if (clip != NULL) {
 			/* A clipping box is the scrollport at scroll zero: the box moves the same for every scroll of the page. */
-			sticky_axis(natural_y - box->margin[CSS_TOP],
-			    natural_y + box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM] + box->margin[CSS_BOTTOM],
+			sticky_axis(natural_y,
+			    natural_y + box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM],
 			    port_top, port_bottom, &box->style->offset[CSS_TOP], &box->style->offset[CSS_BOTTOM], top, bottom, &dy);
 			if (above_moves) {
 				if (sticky_inside(clip, tree->sticky[up]))
@@ -282,8 +289,8 @@ layout_sticky_apply(
 			has_lead = sticky_edge(&box->style->offset[CSS_TOP], tree->viewport_height, &lead_inset);
 			memset(&own, 0, sizeof(own));
 			layout_pin_sticky(&own,
-			    natural_y - box->margin[CSS_TOP],
-			    natural_y + box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM] + box->margin[CSS_BOTTOM],
+			    natural_y,
+			    natural_y + box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM],
 			    tree->viewport_height, has_lead, lead_inset, has_trail, trail_inset, top, bottom);
 			dy = layout_pin_shift(&own, scroll_y);
 			own.baked = dy;
@@ -580,9 +587,10 @@ sticky_clamp(
 }
 
 /*
- * One axis: the margin box from start to end moves into the scrollport
+ * One axis: the border box from start to end moves into the scrollport
  * shrunk by the lead and trail offsets, the trail offset first so that the lead
- * one wins; then the limits (the parent's content box) hold it.
+ * one wins; then the limits (the parent's content box less the box's margins)
+ * hold it.
  */
 static void
 sticky_axis(
@@ -607,4 +615,15 @@ sticky_axis(
 	if (moved != 0)
 		moved = sticky_clamp(moved, limit_start - start < 0 ? limit_start - start : 0, limit_end - end > 0 ? limit_end - end : 0);
 	*shift = moved;
+}
+
+/* The margin a sticky box keeps from its parent's content box: an auto one counts as none. */
+static layout_unit
+sticky_margin(
+	const struct layout_box *box,
+	int side)
+{
+	if (box->style->margin[side].unit == CSS_UNIT_AUTO)
+		return 0;
+	return box->margin[side];
 }

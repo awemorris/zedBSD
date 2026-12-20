@@ -543,10 +543,10 @@ struct layout_transition {
  * the page (layout_pin_shift), and how far it had moved it (baked) when
  * the pin was taken.  A fixed box moves by the scroll plus lead (lead is
  * the tree's scroll, negated).  A sticky box moves as sticky_axis moves it
- * against the viewport: lead is its top offset less the top of its margin
+ * against the viewport: lead is its top offset less the top of its border
  * box where the flow put it (has_lead: a top offset), trail the viewport's
  * height less its bottom offset less the bottom of that box (has_trail),
- * low and high the limits its parent's content box gives.
+ * low and high the limits its parent's content box less its margins gives.
  */
 struct layout_pin {
 	int kind;
