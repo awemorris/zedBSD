@@ -737,11 +737,10 @@ bind_frame_relative(
 	status = bind_window_of_global(realm, vm_value_cell(global), &relative);
 	if (status != 0)
 		return status;
-	if (relative == NULL) {
-		if (viewer == window)
-			*result = vm_value_cell(global);
+
+	/* A global that is no live window's is not shown. */
+	if (relative == NULL)
 		return 0;
-	}
 
 	/* A window of another origin (or an opaque one) is seen only through the restricted view. */
 	return bind_window_view(realm, viewer, relative, result);
@@ -968,13 +967,11 @@ frame_global(
 	if (window == NULL)
 		return 0;
 
-	/* Publishes this child's own global, independently of the caller's realm (an opaque origin's through the parent's restricted view of it). */
-	*result = vm_value_cell(window->realm->global);
-	if (window->frame != NULL && window->frame->node.document->view != NULL)
-		return bind_window_view(realm, window->frame->node.document->view, window, result);
-
-	/* Succeeded: a distinct initial child Window is reported. */
-	return 0;
+	/* Publishes the child as its parent sees it (its global when the parent reaches it, else the restricted view); a child with no parent window is not shown. */
+	*result = VM_VALUE_NULL;
+	if (window->frame == NULL || window->frame->node.document->view == NULL)
+		return 0;
+	return bind_window_view(realm, window->frame->node.document->view, window, result);
 }
 
 /* Finds or creates an initial child only while its owning Document is active. */

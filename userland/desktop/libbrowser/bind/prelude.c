@@ -1114,7 +1114,7 @@ prelude_window_post(
 	target = prelude_view_target(realm, args, count, &error);
 	if (error != 0)
 		return error;
-	if (target == NULL || target->detached)
+	if (target == NULL || target->detached || bind_window_of(realm) == NULL)
 		return 0;
 	return bind_window_post(realm, target, bind_window_of(realm), count > 1U ? args + 1 : NULL, count > 1U ? count - 1U : 0U);
 }
@@ -1157,7 +1157,7 @@ prelude_window_relative(
 	target = prelude_view_target(realm, args, count, &error);
 	if (error != 0)
 		return error;
-	if (target == NULL)
+	if (target == NULL || bind_window_of(realm) == NULL)
 		return 0;
 	which = js_argument(args, count, 1);
 	return bind_frame_relative(realm, bind_window_of(realm), target, which == vm_value_int32(1), result);
@@ -1179,7 +1179,7 @@ prelude_window_out_of_reach(
 	target = prelude_view_target(realm, args, count, &error);
 	if (error != 0)
 		return error;
-	*result = vm_value_boolean(target == NULL || !bind_window_reachable(bind_window_of(realm), target));
+	*result = vm_value_boolean(target == NULL || bind_window_of(realm) == NULL || !bind_window_reachable(bind_window_of(realm), target));
 	return 0;
 }
 

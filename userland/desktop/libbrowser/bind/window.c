@@ -37,7 +37,7 @@
 #define WINDOW_SCRIPT_EXTERNAL	2
 
 static int window_queue_microtask(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int window_message_ports(struct vm_realm *realm, const vm_value *args, unsigned count, vm_value *ports);
+static int window_message_ports(struct vm_realm *realm, struct vm_realm *home, const vm_value *args, unsigned count, vm_value *ports);
 static int window_post_message(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_inner_width(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_inner_height(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2611,11 +2611,13 @@ window_queue_microtask(
 /*
  * Makes the array of the objects a postMessage call transfers: the list of its second argument (when it is not a
  * target origin string), or the transfer option of its options.  The objects are kept as they are (a transferred
- * port stays usable in both windows); an empty array when there are none.
+ * port stays usable in both windows); an empty array when there are none.  The list is read in the realm of the script
+ * that asked, and the array is made in the home realm (the receiver's: the receiver must not get an object of the sender's realm).
  */
 static int
 window_message_ports(
 	struct vm_realm *realm,
+	struct vm_realm *home,
 	const vm_value *args,
 	unsigned count,
 	vm_value *ports)
@@ -2656,7 +2658,7 @@ window_message_ports(
 			items[used++] = item;
 		}
 	}
-	return js_builtin_array(realm, used != 0 ? items : NULL, used, ports);
+	return js_builtin_array(home, used != 0 ? items : NULL, used, ports);
 }
 
 /*
@@ -2793,7 +2795,7 @@ bind_window_post(
 	event->trusted = 1;
 
 	/* The ports transferred with the message (the second argument's transfer list, or the options' transfer). */
-	status = window_message_ports(realm, args, count, &event->ports);
+	status = window_message_ports(realm, window->realm, args, count, &event->ports);
 	if (status != 0)
 		goto cleanup;
 
