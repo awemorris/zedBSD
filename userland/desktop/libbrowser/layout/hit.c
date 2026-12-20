@@ -175,6 +175,9 @@ layout_hit_elements(
 		status = list_element(box, elements);
 		if (box->node != NULL && !box->node_element && box->node->parent != NULL && box->node->parent->type == DOM_ELEMENT) {
 			*target = box->node->parent;
+		} else if (box->node != NULL && !box->node_element && box->node->parent != NULL && dom_shadow_host(box->node->parent) != NULL) {
+			/* Text right in a shadow root targets its host. */
+			*target = &dom_shadow_host(box->node->parent)->node;
 		} else {
 			for (around = box; around != NULL && (around->node == NULL || !around->node_element); around = around->parent)
 				;
@@ -260,10 +263,13 @@ list_ordered(
 	status = 0;
 	for (index = order.count; status == 0 && index > flow_index; index--)
 		status = list_turn(wb_vector_at(&order, index - 1U), x, y, boxes);
+	/* The root's own box is painted below the layers under the flow (its background is the canvas). */
 	if (status == 0)
-		status = list_unit(tree->root, x, y, 0, 0, boxes);
+		status = list_unit(tree->root, x, y, 0, 1, boxes);
 	for (index = flow_index; status == 0 && index > 0; index--)
 		status = list_turn(wb_vector_at(&order, index - 1U), x, y, boxes);
+	if (status == 0 && !tree->root->anchor_hidden && hit_target(tree->root) && hit_inside(tree->root, x, y))
+		status = wb_vector_push(boxes, &tree->root);
 	wb_vector_release(&order);
 	return status;
 }
