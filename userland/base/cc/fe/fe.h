@@ -528,6 +528,7 @@ struct fe_record {
 	enum fe_type_kind kind;		/* FE_TY_STRUCT, FE_TY_UNION, FE_TY_ENUM */
 	const char *tag;		/* interned; NULL for an anonymous one */
 	int complete;			/* member list (or enumerator list) seen */
+	int being_defined;		/* its member list (or enumerator list) is being read: a definition of the same tag inside it is a nested redefinition */
 	uint64_t size;
 	unsigned align;
 	unsigned member_count;
