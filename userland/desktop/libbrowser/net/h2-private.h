@@ -97,13 +97,54 @@ struct h2_chunk {
  * list is closed.
  *
  * id is the stream's identifier (odd) and context the caller's value given
- * to every call for it.  The streams' part adds the rest of the stream's
- * record.
+ * to every call for it.
+ *
+ * The request: body (body_size octets, body_sent of them sent) is the
+ * caller's, borrowed until the stream ends and NULL once dropped;
+ * has_body says the request has content, sent as DATA (the last frame, an
+ * empty one when body_size is 0, with END_STREAM); request_done that the
+ * last DATA frame has been made, or that the request ended with its
+ * HEADERS; head that the request is a HEAD.
+ *
+ * The flow control: send_window is how many octets of DATA the server lets
+ * the stream send (negative after a smaller INITIAL_WINDOW_SIZE);
+ * recv_window how many it may still send to the client; recv_owed the
+ * octets of the stream's receive window the client has taken back and not
+ * yet announced; owed the octets of content given to the data call that
+ * the caller has not yet consumed (the connection's credit of them is
+ * owed to the connection until it does, or the stream ends).
+ *
+ * The response: final_seen says the final response's header section
+ * came; no_content that the response has no content whatever its
+ * content-length (a HEAD, 204 or 304); interim_count the interim
+ * responses so far; length_seen and length the content-length of the final
+ * response; received the content octets so far; progress the octets the
+ * stream moved (h2_session_progress).
  */
 struct h2_stream {
 	struct h2_stream *next;
 	uint32_t id;
 	void *context;
+
+	const uint8_t *body;
+	size_t body_size;
+	size_t body_sent;
+	int has_body;
+	int request_done;
+	int head;
+
+	int64_t send_window;
+	int64_t recv_window;
+	size_t recv_owed;
+	size_t owed;
+
+	int final_seen;
+	int no_content;
+	unsigned interim_count;
+	int length_seen;
+	uint64_t length;
+	uint64_t received;
+	uint64_t progress;
 };
 
 /*
@@ -162,10 +203,14 @@ struct h2_stream {
  * decoder and encoder are the connection's HPACK contexts (hpack.h); the
  * streams' part uses them for the field blocks.
  *
- * The streams' part adds its own fields here (the field block being
- * assembled, which outlives the stream it belongs to, and the place where
- * the next DATA frame is made from); nothing in the connection's part reads
- * them.
+ * The streams' part adds its own fields here; nothing in the connection's
+ * part reads them.  block holds the field block being assembled (the
+ * fragments of a HEADERS and its CONTINUATIONs so far) and block_end_stream
+ * says the HEADERS had END_STREAM: they belong to the session, not to a
+ * stream, since the block goes on being assembled and decoded for the table
+ * when its stream is cancelled between two frames.  data_last is the
+ * identifier of the stream the last DATA frame was made for, where the
+ * round robin goes on from.
  */
 struct h2_session {
 	struct h2_limits limits;
@@ -222,6 +267,10 @@ struct h2_session {
 
 	struct hpack_decoder decoder;
 	struct hpack_encoder encoder;
+
+	struct wb_buffer block;
+	int block_end_stream;
+	uint32_t data_last;
 };
 
 /*
