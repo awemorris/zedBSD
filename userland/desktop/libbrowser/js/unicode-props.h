@@ -6,7 +6,8 @@
  * From the Unicode Character Database 17.0.0 (UnicodeData.txt, PropList.txt,
  * DerivedCoreProperties.txt, DerivedNormalizationProps.txt,
  * DerivedBinaryProperties.txt, emoji-data.txt, Scripts.txt,
- * ScriptExtensions.txt, PropertyValueAliases.txt).  Copyright (C) 1991-2026
+ * ScriptExtensions.txt, PropertyValueAliases.txt, emoji-sequences.txt and
+ * emoji-zwj-sequences.txt).  Copyright (C) 1991-2026
  * Unicode, Inc.  Distributed under the Unicode License V3
  * (https://www.unicode.org/license.txt): the copyright and permission notice
  * appears with all copies of the data files, in
@@ -49,5 +50,26 @@ extern const size_t js_property_range_count;
 extern const char js_property_names[];
 extern const struct js_property js_properties[];
 extern const size_t js_property_count;
+
+/*
+ * A property of strings (of the v flag): its name's offset in js_string_property_names, the
+ * ranges of its one-code-point members (a slice of js_property_ranges) and its strings of
+ * two or more code points (a run of the strings of js_property_string_offsets: the string
+ * i is the points from the offset i to the offset i + 1 of js_property_string_points).
+ * The properties are sorted by name (strcmp).
+ */
+struct js_string_property {
+	uint32_t name;
+	uint32_t range_first;
+	uint32_t range_count;
+	uint32_t string_first;
+	uint32_t string_count;
+};
+
+extern const char js_string_property_names[];
+extern const struct js_string_property js_string_properties[];
+extern const size_t js_string_property_count;
+extern const uint16_t js_property_string_offsets[];
+extern const uint32_t js_property_string_points[];
 
 #endif

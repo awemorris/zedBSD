@@ -26,8 +26,7 @@
  * Case-insensitive matching compares Canonicalize: the one-unit uppercase
  * of a character without the u flag (never from beyond ASCII into it), and
  * a simple case folding from the simple mappings with it.  Not in this
- * pass: the properties of strings in a v class, the modifiers ((?i:...))
- * and duplicate group names.
+ * pass: the modifiers ((?i:...)) and duplicate group names.
  *
  * The v flag reads the pattern as u does, with a class that nests and
  * combines: a class is built as a set of code points (a union, an
@@ -37,7 +36,10 @@
  * character in the set.  A \q{...} makes strings of code points a set
  * holds beside its characters; a class with strings becomes a node that
  * tries its strings longest first, then its characters, then the empty
- * string, leaving the shorter ways as choice points.
+ * string, leaving the shorter ways as choice points.  Under v a lone
+ * \p{name} may also name a property of strings (RGI_Emoji and the kinds of
+ * emoji sequence), whose strings come from the same generated table and
+ * join the set like a \q's.
  *
  * Under the u and v flags \p{...} and \P{...} take a binary property, a
  * General_Category value, or Script and Script_Extensions with a value; the
@@ -378,6 +380,7 @@ static int regexp_parse_set_character(struct regexp_parser *parser, uint32_t *co
 static int regexp_sets_node(struct regexp_parser *parser, int kind, uint32_t code, int32_t *result);
 static int regexp_charset_node(struct regexp_parser *parser, const struct regexp_charset *set, int32_t *result);
 static int regexp_charset_leaf(struct regexp_parser *parser, struct regexp_charset *set, int kind, uint32_t code);
+static int regexp_charset_strings_leaf(struct regexp_parser *parser, struct regexp_charset *set, uint32_t index);
 static int regexp_charset_range(struct regexp_parser *parser, struct regexp_charset *set, uint32_t first, uint32_t last);
 static void regexp_charset_init(struct regexp_charset *set, const struct wb_vector *points);
 static int regexp_parse_class_strings(struct regexp_parser *parser, struct regexp_charset *set);
@@ -2329,6 +2332,9 @@ regexp_class_node(
 /* The bit of a property code (what regexp_parse_property gives) that says \P. */
 #define REGEXP_PROPERTY_NEGATED	0x80000000U
 
+/* The bit of a property code that says the property is one of strings (the index is in js_string_properties). */
+#define REGEXP_PROPERTY_STRINGS	0x40000000U
+
 /* The longest name or value of a property the parser reads. */
 #define REGEXP_PROPERTY_NAME_MAX	48U
 
@@ -2380,6 +2386,8 @@ regexp_read_property_text(
  * property's index in the table (with REGEXP_PROPERTY_NEGATED for \P).  Its name is a
  * binary property or a General_Category value, or General_Category, Script or Script_Extensions
  * (or their short names), an = and a value, all spelled exactly; anything else is an error.
+ * Under v a lone name may also be one of a property of strings (REGEXP_PROPERTY_STRINGS is set
+ * in the code, and there is no \P of it).
  */
 static int
 regexp_parse_property(
@@ -2391,6 +2399,7 @@ regexp_parse_property(
 	const struct js_property *property;
 	uint32_t kind;
 	size_t length;
+	size_t index;
 	int negated;
 
 	/* The p or P, and the { after it. */
@@ -2430,6 +2439,23 @@ regexp_parse_property(
 		property = regexp_find_property(JS_PROPERTY_GENERAL_CATEGORY, name);
 		if (property == NULL)
 			property = regexp_find_property(JS_PROPERTY_BINARY, name);
+
+		/* Under v, a name of a property of strings (which \P does not take). */
+		if (property == NULL && parser->sets && !negated) {
+			for (index = 0; index < js_string_property_count; index++) {
+				if (strcmp(name, &js_string_property_names[js_string_properties[index].name]) != 0)
+					continue;
+
+				/* The }. */
+				if (regexp_unit(parser, 0) != '}')
+					return regexp_fail(parser, "invalid property name");
+				parser->position++;
+
+				/* Succeeded: the property of strings. */
+				*code = (uint32_t)index | REGEXP_PROPERTY_STRINGS;
+				return 0;
+			}
+		}
 	}
 
 	/* A name the tables do not have. */
@@ -3211,6 +3237,75 @@ regexp_charset_range(
 }
 
 /*
+ * Makes the set of a property of strings (an index of js_string_properties) under v: its
+ * one-code-point members as ranges and its other strings (with their code points canonical
+ * when case does not matter, as a \q's are).
+ */
+static int
+regexp_charset_strings_leaf(
+	struct regexp_parser *parser,
+	struct regexp_charset *set,
+	uint32_t index)
+{
+	const struct js_string_property *property;
+	const struct js_property_range *range;
+	struct wb_vector *points;
+	uint32_t code_point;
+	uint32_t start;
+	uint32_t end;
+	uint32_t item;
+	uint32_t number;
+	int fold;
+	int error;
+
+	/* The members of one code point. */
+	property = &js_string_properties[index];
+	wb_vector_clear(&set->ranges);
+	for (item = 0; item < property->range_count; item++) {
+		range = &js_property_ranges[property->range_first + item];
+		error = regexp_charset_add(set, range->first, range->last);
+		if (error != 0)
+			return error;
+	}
+
+	/* The strings' code points join the parser's pool, and the strings the set. */
+	fold = (parser->flags & JS_REGEXP_IGNORE_CASE) != 0;
+	points = &parser->string_points;
+	wb_vector_clear(&set->strings);
+	for (number = 0; number < property->string_count; number++) {
+		start = (uint32_t)points->count;
+		end = js_property_string_offsets[property->string_first + number + 1U];
+		for (item = js_property_string_offsets[property->string_first + number]; item < end; item++) {
+			code_point = js_property_string_points[item];
+			if (fold)
+				code_point = regexp_canonicalize(code_point, 1);
+			error = wb_vector_push(points, &code_point);
+			if (error != 0)
+				return error;
+		}
+
+		error = regexp_charset_add_string(set, start, (uint32_t)points->count - start);
+		if (error != 0)
+			return error;
+	}
+
+	/* Sorted, and with the canonical forms of the characters. */
+	regexp_charset_normalize(set);
+	error = regexp_charset_normalize_strings(set);
+	if (error != 0)
+		return error;
+	if (fold) {
+		error = regexp_charset_fold(set);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the set, which the syntax says could hold strings. */
+	set->may_contain_strings = 1;
+	return 0;
+}
+
+/*
  * Makes the set of a class escape (kind 1, the code its letter) or a
  * property (kind 2, the code its index) under v.  The set is of the
  * escape's own characters with their canonical forms when case does not
@@ -3229,6 +3324,10 @@ regexp_charset_leaf(
 	int letter;
 	int negated;
 	int error;
+
+	/* A property of strings: its characters and its strings. */
+	if (kind == 2 && (code & REGEXP_PROPERTY_STRINGS) != 0)
+		return regexp_charset_strings_leaf(parser, set, code & ~REGEXP_PROPERTY_STRINGS);
 
 	/* The escape's own ranges, made at the table's end. */
 	range_first = (uint32_t)parser->ranges.count;
