@@ -63,7 +63,8 @@ struct input_stop {
 
 #define INPUT_STOP_FOCUS	0x1U
 #define INPUT_STOP_SCOPE	0x2U
-#define INPUT_DEPTH_SCOPES	32
+#define INPUT_DEPTH_SCOPES	128
+#define INPUT_SCOPE_ROOM	16U
 
 static struct dom_node *input_key_target(struct page *page);
 static struct dom_element *input_focused(struct page *page);
@@ -433,17 +434,20 @@ input_scope_next(
 	return NULL;
 }
 
-/* Adds the members of a subtree of a scope (from top, top included) to own. */
-static void
+/* Adds the members of a subtree of a scope (from top, top included) to own (own_room of them fit; it grows). */
+static int
 input_scope_gather(
 	struct page *page,
 	struct layout_tree *tree,
 	struct dom_node *top,
-	struct input_stop *own,
+	struct input_stop **own,
 	size_t *own_count,
+	size_t *own_room,
 	size_t *position)
 {
+	struct input_stop *grown;
 	struct dom_element *element;
+	size_t room;
 	struct dom_node *node;
 	long order;
 	long value;
@@ -474,14 +478,27 @@ input_scope_gather(
 		if (!stop && !owner)
 			continue;
 
+		/* The room doubles when it is full. */
+		if (*own_count == *own_room) {
+			room = *own_room * 2U;
+			if (room > INPUT_FOCUS_MAX)
+				room = INPUT_FOCUS_MAX;
+			grown = realloc(*own, room * sizeof(*grown));
+			if (grown == NULL)
+				return ENOMEM;
+			*own = grown;
+			*own_room = room;
+		}
+
 		/* The element in the scope's room. */
-		own[*own_count].element = element;
-		own[*own_count].document = NULL;
-		own[*own_count].order = order;
-		own[*own_count].position = *position;
-		own[*own_count].kind = (stop ? INPUT_STOP_FOCUS : 0) | (owner ? INPUT_STOP_SCOPE : 0);
+		(*own)[*own_count].element = element;
+		(*own)[*own_count].document = NULL;
+		(*own)[*own_count].order = order;
+		(*own)[*own_count].position = *position;
+		(*own)[*own_count].kind = (stop ? INPUT_STOP_FOCUS : 0) | (owner ? INPUT_STOP_SCOPE : 0);
 		(*own_count)++;
 	}
+	return 0;
 }
 
 /*
@@ -507,6 +524,7 @@ input_scope_order(
 	struct dom_element *host;
 	struct dom_node *node;
 	size_t own_count;
+	size_t own_room;
 	size_t index;
 	size_t moved;
 	size_t position;
@@ -520,35 +538,42 @@ input_scope_order(
 		return 0;
 
 	/* The room for the scope's own elements. */
-	own = calloc(INPUT_FOCUS_MAX, sizeof(*own));
+	own_room = INPUT_SCOPE_ROOM;
+	own = calloc(own_room, sizeof(*own));
 	if (own == NULL)
 		return ENOMEM;
 
 	/* The scope's members, in its tree order. */
+	error = 0;
 	own_count = 0;
 	position = 0;
 	if (scope->type == DOM_ELEMENT && ((struct dom_element *)scope)->shadow_root != NULL) {
 		node = ((struct dom_element *)scope)->shadow_root;
-		for (node = node->first_child; node != NULL; node = node->next)
-			input_scope_gather(page, tree, node, own, &own_count, &position);
+		for (node = node->first_child; node != NULL && error == 0; node = node->next)
+			error = input_scope_gather(page, tree, node, &own, &own_count, &own_room, &position);
 	} else if (scope->type == DOM_ELEMENT) {
+		/* A slot: the host's children that ask for its name when it is the first with that name, otherwise its own. */
 		assigned = 0;
 		host = dom_shadow_host(dom_tree_root(scope));
-		if (host != NULL) {
-			for (node = host->node.first_child; node != NULL; node = node->next) {
-				if (dom_slot_of(node) != (struct dom_element *)scope)
+		if (host != NULL && dom_slot_is_first((const struct dom_element *)scope)) {
+			for (node = host->node.first_child; node != NULL && error == 0; node = node->next) {
+				if (!dom_slot_assignable((const struct dom_element *)scope, node))
 					continue;
 				assigned = 1;
-				input_scope_gather(page, tree, node, own, &own_count, &position);
+				error = input_scope_gather(page, tree, node, &own, &own_count, &own_room, &position);
 			}
 		}
 		if (!assigned) {
-			for (node = scope->first_child; node != NULL; node = node->next)
-				input_scope_gather(page, tree, node, own, &own_count, &position);
+			for (node = scope->first_child; node != NULL && error == 0; node = node->next)
+				error = input_scope_gather(page, tree, node, &own, &own_count, &own_room, &position);
 		}
 	} else {
-		for (node = scope->first_child; node != NULL; node = node->next)
-			input_scope_gather(page, tree, node, own, &own_count, &position);
+		for (node = scope->first_child; node != NULL && error == 0; node = node->next)
+			error = input_scope_gather(page, tree, node, &own, &own_count, &own_room, &position);
+	}
+	if (error != 0) {
+		free(own);
+		return error;
 	}
 
 	/* The order: tabindex 1 and up first, in their order, then the others; ties in the scope's order. */
@@ -804,8 +829,6 @@ page_focused_host(
 
 	/* The document's active element. */
 	if (walk != document)
-		return NULL;
-	if (active == NULL)
 		return NULL;
 	return active;
 }
