@@ -280,8 +280,9 @@ struct paint_clips {
 /*
  * What was painted of an element (or of the page without its named elements) for a view transition: the items
  * with their glyphs, where they were and the size of the border box they belong to.  The items point only at
- * what the snapshot owns: every image record is one of images and keeps its pixels by a hold (a record without a
- * hold has no pixels either: a video's stand-in), every filter list is a part of filters.
+ * what the snapshot owns: every image record is one of images (items that showed the same bitmap share one) and
+ * keeps its pixels by a hold (a record without a hold has no pixels either: a video's stand-in), every filter
+ * list is a part of filters.
  */
 struct paint_snapshot {
 	struct paint_item *items;

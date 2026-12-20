@@ -4828,17 +4828,25 @@ snapshot_image(
 
 /*
  * Makes the images and the filters the items of a snapshot point at the snapshot's own, so that nothing of the
- * list they were painted into is needed any more.  0, or ENOMEM.
+ * list they were painted into is needed any more.  Items that show the same bitmap (the tiles of a repeated
+ * background) share one record of the snapshot's; an item whose bitmap cannot be kept is left out.  0, or ENOMEM.
  */
 static int
 snapshot_own(
 	struct paint_snapshot *snapshot)
 {
+	struct snapshot_seen {
+		const struct img_bitmap *source;
+		struct img_bitmap *own;
+	} *seen;
 	struct paint_item *item;
 	size_t images;
 	size_t filters;
 	size_t used;
 	size_t index;
+	size_t kept;
+	size_t slots;
+	size_t slot;
 	int error;
 
 	images = 0;
@@ -4852,9 +4860,18 @@ snapshot_own(
 	}
 	snapshot->images = calloc(images == 0 ? 1 : images, sizeof(*snapshot->images));
 	snapshot->filters = calloc(filters == 0 ? 1 : filters, sizeof(*snapshot->filters));
-	if (snapshot->images == NULL || snapshot->filters == NULL)
+
+	/* The bitmaps seen so far, by address (open addressing; a record NULL is a bitmap that could not be kept). */
+	slots = 16;
+	while (slots < images * 2)
+		slots *= 2;
+	seen = calloc(slots, sizeof(*seen));
+	if (snapshot->images == NULL || snapshot->filters == NULL || seen == NULL) {
+		free(seen);
 		return ENOMEM;
+	}
 	used = 0;
+	kept = 0;
 	for (index = 0; index < snapshot->count; index++) {
 		item = &snapshot->items[index];
 		if (item->filters != NULL && item->filter_count > 0) {
@@ -4863,18 +4880,30 @@ snapshot_own(
 			used += (size_t)item->filter_count;
 			snapshot->filter_count = used;
 		}
-		if (item->image == NULL)
-			continue;
-		error = snapshot_image(&snapshot->images[snapshot->image_count], item->image);
-		if (error == ENOMEM)
-			return error;
-		if (error != 0) {
-			/* Pixels that cannot be kept (a size nothing is made of): the item shows nothing. */
-			item->image = NULL;
-			continue;
+		if (item->image != NULL) {
+			slot = (size_t)(((uintptr_t)item->image >> 4) * 0x9e3779b1U) & (slots - 1);
+			while (seen[slot].source != NULL && seen[slot].source != item->image)
+				slot = (slot + 1) & (slots - 1);
+			if (seen[slot].source == NULL) {
+				seen[slot].source = item->image;
+				error = snapshot_image(&snapshot->images[snapshot->image_count], item->image);
+				if (error == ENOMEM) {
+					free(seen);
+					return error;
+				}
+				if (error == 0)
+					seen[slot].own = &snapshot->images[snapshot->image_count++];
+			}
+			if (seen[slot].own == NULL)
+				continue;
+			item->image = seen[slot].own;
 		}
-		item->image = &snapshot->images[snapshot->image_count++];
+		if (kept != index)
+			snapshot->items[kept] = *item;
+		kept++;
 	}
+	snapshot->count = kept;
+	free(seen);
 	return 0;
 }
 
