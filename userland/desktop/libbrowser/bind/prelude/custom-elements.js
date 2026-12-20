@@ -29,6 +29,7 @@
       element = createElementNS.call(document, NS, definition.name);
       Object.setPrototypeOf(element, new.target.prototype);
       hidden(element, '_ce', definition);
+      native.setCustomState(element, true);
       return element;
     }
     HTMLElementCtor.prototype = Native.prototype;
@@ -59,20 +60,24 @@
       live.delete(element);
       callback(element, 'disconnectedCallback', []);
     }
-    function upgrade(element) {
+    // An element made by createElement is defined while its constructor runs; an upgraded one is not (as if it failed) until it succeeds.
+    function upgrade(element, sync) {
       var definition = byName.get(element.localName), attributes, i, a;
       if (!definition || element._ce || element.namespaceURI !== NS) return;
       hidden(element, '_ce', definition);
+      native.setCustomState(element, sync === true);
       pending = element;
       try {
         var made = new definition.ctor();
         if (made !== element) throw new TypeError('The custom element constructor did not produce the element being upgraded.');
       } catch (e) {
         pending = null;
+        native.setCustomState(element, false);
         report(e);
         return;
       }
       pending = null;
+      native.setCustomState(element, true);
       if (definition.observedAttributes.length) {
         attributes = element.attributes;
         for (i = 0; i < attributes.length; i++) {
@@ -210,13 +215,13 @@
     def(g, 'customElements', registry);
     document.createElement = function createElement() {
       var element = createElementOriginal.apply(this, arguments);
-      if (this === document && element && byName.has(element.localName) && element.namespaceURI === NS) upgrade(element);
+      if (this === document && element && byName.has(element.localName) && element.namespaceURI === NS) upgrade(element, true);
       return element;
     };
     var createElementOriginal = createElement;
     document.createElementNS = function createElementNS(ns, name) {
       var element = createElementNSOriginal.apply(this, arguments);
-      if (this === document && element && ns === NS && byName.has(element.localName)) upgrade(element);
+      if (this === document && element && ns === NS && byName.has(element.localName)) upgrade(element, true);
       return element;
     };
     var createElementNSOriginal = createElementNS;

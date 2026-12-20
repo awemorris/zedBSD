@@ -100,7 +100,7 @@ static const struct parser_pseudo_name parser_pseudo_names[] = {
 	{ "optional", CSS_PSEUDO_OPTIONAL },
 	{ "read-write", CSS_PSEUDO_READ_WRITE },
 	{ "read-only", CSS_PSEUDO_READ_ONLY },
-	{ "defined", CSS_PSEUDO_ALWAYS },
+	{ "defined", CSS_PSEUDO_DEFINED },
 	{ "scope", CSS_PSEUDO_SCOPE },
 	{ "target", CSS_PSEUDO_TARGET },
 	{ "popover-open", CSS_PSEUDO_POPOVER_OPEN },

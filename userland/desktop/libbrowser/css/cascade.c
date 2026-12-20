@@ -5308,8 +5308,9 @@ cascade_pseudo_class(
 		if (simple->pseudo == CSS_PSEUDO_READ_WRITE)
 			return matches;
 		return !matches;
-	case CSS_PSEUDO_ALWAYS:
-		return 1;
+	case CSS_PSEUDO_DEFINED:
+		/* An element that is not a custom element waiting for its definition (or one whose upgrade failed). */
+		return dom_element_defined(element);
 	case CSS_PSEUDO_TARGET:
 		/* The element the document's URL fragment names. */
 		return element->node.document->target == &element->node;
