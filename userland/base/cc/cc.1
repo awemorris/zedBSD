@@ -4,6 +4,975 @@
 .\" SPDX-License-Identifier: Zlib
 .TH CC 1
 .SH NAME
-cc \- the C compiler
+cc \- compile, assemble and link C programs
+.SH SYNOPSIS
+.B cc
+.RI [ options ]
+.IR operand \ ...
 .SH DESCRIPTION
-To be written.
+.B cc
+translates C source files into objects and links objects, archives and
+libraries into a program or a shared object.
+Each source file goes through up to four stages:
+preprocessing, compiling to assembly text, assembling to an object, and
+linking.
+.BR \-E ,
+.B \-S
+and
+.B \-c
+stop after the first, second and third stage.
+Without them every stage is done, and the result is an executable named
+.B a.out
+(or the name given with
+.BR \-o ).
+.PP
+All the stages run inside the one
+.B cc
+process.
+The preprocessor, the compiler, the assembler and the linker are the same
+components that are available as the separate commands
+.BR cpp (1),
+.BR as (1)
+and
+.BR ld (1),
+and
+.B cc
+starts no other program.
+The assembly text and the objects made for a link are kept in memory and are
+never written to files.
+A file that
+.B cc
+does write (an object, assembly text, preprocessed text, a dependency file or
+the output of the link) is written completely and then put in place by
+renaming, so that a failure leaves no half-written file.
+A source that fails to translate is diagnosed, the other operands are still
+processed, and nothing is linked.
+.PP
+The language is C17 by default.
+Without
+.B \-std=
+the C library headers show every name they have; with a
+.B \-std=
+value that names an ISO standard, or with
+.BR \-ansi ,
+they show only the names of that revision.
+.PP
+The kind of output of a link is chosen by the target and by
+.BR \-static ,
+.B \-shared
+and
+.BR \-pie :
+.IP \(bu 2
+On x86_64, arm64 and riscv64 the default is a dynamic program: a position
+independent executable that is started through the run-time loader and uses the
+shared C library.
+.IP \(bu 2
+On i386, ppc32 and ppc64 the default is a static program; those targets link
+dynamically only when asked to with
+.B \-pie
+or
+.BR \-shared .
+.IP \(bu 2
+m68k has no dynamic link at all, and
+.B cc
+refuses
+.B \-pie
+and
+.B \-shared
+for it.
+.IP \(bu 2
+A static program is linked at a fixed address with the static start file and
+the static archives of the C library.
+.PP
+Every program asks for a stack of 1 MiB.
+.PP
+The target of the code is the CPU that
+.B cc
+itself runs on, unless
+.B \-\-target
+names another.
+A
+.B cc
+that was built for a CPU it cannot make code for stops with a message that asks
+for
+.BR \-\-target .
+The headers and libraries of the target are found under the directory given
+with
+.BR \-\-sysroot .
+On zedBSD, when the target is the CPU the system runs on,
+.B \-\-sysroot
+may be left out and the root directory of the running system is used.
+In every other case
+.B \-\-sysroot
+is required, and
+.B cc
+reports an error without it, because the headers and libraries of the system
+that runs
+.B cc
+are not those of the target.
+.PP
+A
+.B cc
+can be built with default target options for its platform: the target, the CPU
+level and the floating-point choice that the programs of that platform use.
+They are read as if they stood at the start of the command line, so the command
+line overrides them, and the
+.B \-m
+words among them count only for the target they chose: a command line that
+names another target drops them.
+.PP
+Every usage error found on the command line is reported before
+.B cc
+stops, and the exit status is then 2.
+.SH OPTIONS
+Options may be mixed with operands, and they are read in the order they are
+written.
+The options
+.BR \-D ,
+.BR \-U ,
+.BR \-I ,
+.BR \-isystem ,
+.BR \-L ,
+.BR \-l ,
+.BR \-o ,
+.BR \-R ,
+.BR \-x ,
+.B \-MF
+and
+.B \-MT
+take their argument either attached to the option (\fB\-Idir\fR) or as the next
+word (\fB\-I\fR \fIdir\fR).
+The other options that take an argument say which form they accept.
+An option that needs an argument and finds none is an error.
+A word that begins with a hyphen and is not described here is an error
+(\(lqunknown option\(rq), except for the words that begin with
+.B \-f
+or
+.BR \-W ,
+which are accepted and ignored (see
+.BR "Accepted and ignored" ).
+.SS Overall
+.TP
+.B \-c
+Preprocess, compile and assemble each source operand into an object file, and
+do not link.
+The object is named by
+.B \-o
+when there is exactly one file operand, and is otherwise named by the operand
+with its suffix replaced by
+.B .o
+in the current directory.
+Operands that are not sources (objects, archives, shared objects),
+.B \-l
+options and linker options have no use then, and
+.B cc
+warns about each.
+.TP
+.B \-S
+Stop after compiling, and write the assembly text of each source operand to a
+file named by
+.B \-o
+(when there is exactly one file operand) or by the operand with its suffix
+replaced by
+.B .s
+in the current directory.
+An operand that is already assembly source is left alone with a warning.
+.TP
+.B \-E
+Stop after preprocessing, and write the preprocessed text, with line markers,
+to the standard output, or to the file named by
+.B \-o
+when there is exactly one file operand.
+An assembly source of suffix
+.B .s
+is not preprocessed and is left alone with a warning; one of suffix
+.B .S
+is preprocessed.
+.TP
+.BI \-o " file"
+Name the output: the executable or shared object of a link, or the one file of
+.BR \-c ,
+.B \-S
+or
+.BR \-E .
+Without it a link writes
+.BR a.out .
+A shared object has no default name, so a link with
+.B \-shared
+and no
+.B \-o
+is an error.
+With
+.BR \-c ,
+.B \-S
+or
+.B \-E
+it is an error to give
+.B \-o
+and more than one file operand.
+Those three options cannot be used together.
+.TP
+.B \-v
+Write to the standard error a line with the name and version of the compiler
+and the target, then a line for each stage as it starts (the preprocessing and
+the compiling of each source, the assembling of each source, and the link
+command with its inputs).
+With no operands,
+.B \-v
+only writes the version line and succeeds.
+.TP
+.BI \-x " language"
+Treat the file operands that follow as being of the given language, whatever
+their suffix.
+The values are
+.BR c ,
+.BR assembler ,
+.BR assembler-with-cpp ,
+.B c-cpp-output
+and
+.BR none ;
+.B none
+goes back to deciding by the suffix.
+Any other value is an error.
+.TP
+.B \-\-
+End the options: every word after it is an operand, even if it begins with a
+hyphen.
+.SS Preprocessor
+.TP
+.BI \-D " name[=value]"
+Define the macro
+.I name
+as
+.I value
+(as 1 if no value is given) before the source is read.
+.TP
+.BI \-U " name"
+Undefine the macro
+.IR name .
+The
+.B \-D
+and
+.B \-U
+options are carried out in the order they are written, after the predefined
+macros.
+.TP
+.BI \-I " dir"
+Search the directory
+.I dir
+for the headers named by
+.B #include
+before the
+.B \-isystem
+directories and the standard directory.
+The directories are searched in the order they are written.
+A header named with quotes is looked for next to the file that includes it
+first.
+.TP
+.BI \-isystem " dir"
+Search the directory
+.I dir
+for headers after the
+.B \-I
+directories and before the standard directory, and treat what is found in it as
+a system header: a system header is not reported by
+.B \-pedantic
+or
+.BR \-Wunknown-pragmas ,
+and
+.B \-MMD
+does not list it.
+.TP
+.B \-nostdinc
+Do not search the standard directory of headers (the
+.B usr/include
+directory of the sysroot).
+.TP
+.B \-MD
+Write a make dependency rule for each C source operand while compiling it,
+listing the source and every header it included.
+The compiling goes on.
+The option has no effect with
+.BR \-E ,
+and none on an assembly source.
+The name of the dependency file is the one given with
+.BR \-MF ,
+or else the name of the object file the source makes (the one named by
+.B \-o
+with
+.BR \-c ,
+or else the source name with its suffix replaced by
+.B .o
+in the current directory) with the suffix replaced by
+.BR .d .
+The target of the rule is the name given with
+.BR \-MT ,
+or else the object file name.
+.TP
+.B \-MMD
+Like
+.BR \-MD ,
+but leave out the headers that were found in system directories.
+.TP
+.BI \-MF " file"
+Write the dependency rule to
+.IR file .
+.TP
+.BI \-MT " target"
+Use
+.I target
+as the target of the dependency rule.
+.TP
+.B \-MP
+Add an empty rule for every header listed, so that removing a header does not
+stop make.
+.SS Language
+.TP
+.BI \-std= standard
+Choose the revision of the language.
+The argument is attached to the option.
+The values for an ISO standard are
+.BR c89 ,
+.BR c90 ,
+.B iso9899:1990
+(C90);
+.BR c99 ,
+.B iso9899:1999
+(C99);
+.BR c11 ,
+.BR c1x ,
+.B iso9899:2011
+(C11);
+.BR c17 ,
+.BR c18 ,
+.BR iso9899:2017 ,
+.B iso9899:2018
+(C17);
+and
+.BR c23 ,
+.BR c2x ,
+.B iso9899:2024
+(C23).
+These also make the library headers show only the names of that revision.
+The values
+.BR gnu89 ,
+.BR gnu90 ,
+.BR gnu99 ,
+.BR gnu11 ,
+.BR gnu1x ,
+.BR gnu17 ,
+.BR gnu18 ,
+.B gnu23
+and
+.B gnu2x
+select the same revisions of the language without that restriction, as does
+the default C17 when there is no
+.BR \-std= .
+Any other value is an error (\(lqunknown language standard\(rq).
+.TP
+.B \-ansi
+The same as
+.BR \-std=c89 .
+.TP
+.B \-pedantic
+Warn about each use of an extension of the language that is not in a system
+header.
+.TP
+.B \-pedantic-errors
+Like
+.BR \-pedantic ,
+but report them as errors.
+.TP
+.B \-w
+Do not show any warning.
+.TP
+.B \-Wall
+Warn about static functions and objects that are never used.
+In C89 it also warns about an implicit
+.BR int ,
+a call of a function that was not declared, and a
+.B return
+without a value in a function that returns a value; the later revisions treat
+these as errors whether or not
+.B \-Wall
+is given.
+.TP
+.B \-Werror
+Count every warning as an error.
+.TP
+.B \-Wunknown-pragmas
+Warn about each
+.B #pragma
+line (outside the system headers) that is neither known nor passed on.
+Without it, and after
+.BR \-Wno-unknown-pragmas ,
+there is no such warning;
+.B \-Wall
+does not turn it on.
+The last of the two options wins.
+.TP
+.B \-Wno-unknown-pragmas
+Do not warn about unknown pragma lines.
+.TP
+.B \-fopenmp
+Accept the OpenMP option.
+The OpenMP directives are not translated, and the program is compiled as
+sequential code.
+.TP
+.B \-fno-openmp
+Cancel an earlier
+.BR \-fopenmp .
+The last of the two options wins.
+.SS Code generation
+.TP
+.BI \-O " [level]"
+Choose the optimization.
+The level may be attached (\fB\-O2\fR) or, for a lone
+.BR \-O ,
+the next word when that word is one of
+.BR 0 ,
+.BR 1 ,
+.BR 2 ,
+.BR 3 ,
+.B s
+and
+.BR z .
+There is one level of optimization, and it is on by default: every level except
+.B \-O0
+is that level, and
+.B \-O0
+turns the optimizer off.
+A lone
+.B \-O
+and an empty or unknown level are the same as
+.BR \-O1 .
+.TP
+.B \-g
+Accepted.
+The symbol names are kept as usual, but no debugging information is produced.
+.TP
+.B \-fPIC
+.TQ
+.B \-fpic
+Make position independent code that may go into a shared object: a
+thread-local variable is then reached by the general-dynamic access model.
+.TP
+.B \-fPIE
+.TQ
+.B \-fpie
+Make position independent code for an executable.
+.TP
+.B \-fno-pic
+.TQ
+.B \-fno-PIC
+Make code that is not position independent, and cancel the effect of an
+earlier
+.B \-fPIC
+or
+.B \-fpic
+on the access of thread-local variables.
+.TP
+.B \-fno-pie
+.TQ
+.B \-fno-PIE
+Make code that is not position independent.
+.PP
+When none of these four pairs is given, the code is position independent
+exactly when the link that
+.B cc
+would do is not static, even with
+.BR \-c .
+A dynamic link of i386 or ppc32 code that is not position independent is an
+error.
+In a link with
+.B \-shared
+or
+.BR \-G ,
+thread-local variables are reached by the general-dynamic access model whatever
+the other options say.
+.SS Linking
+.TP
+.BI \-l " name"
+Link the library
+.IR name .
+The libraries and the objects are linked in the order of the operands, so a
+.B \-l
+comes after the objects that need it.
+Each directory is searched in turn for
+.BI lib name .so
+and then
+.BI lib name .a
+(only the archive when the link is static): first the
+.B \-L
+directories in the order they are written, then the
+.B usr/lib
+and
+.B lib
+directories of the sysroot.
+If
+.I name
+begins with a colon, the rest is the exact name of a file, which is looked for
+in the same directories.
+A library that is not found is an error, except
+.BR c ,
+.BR m ,
+.BR pthread ,
+.B rt
+and
+.BR xnet ,
+which are satisfied by the C library that every link already has.
+An empty name is an error.
+.TP
+.BI \-L " dir"
+Add
+.I dir
+to the directories that
+.B \-l
+searches.
+.TP
+.BI \-R " dir"
+Add
+.I dir
+to the run-time library search path that is written in the program or shared
+object.
+All the directories given are joined into the one path in the order they are
+written.
+A directory with a colon or a dollar sign in its name is an error.
+.TP
+.B \-s
+Strip the symbol table of the output of the link.
+.TP
+.B \-static
+Link a static program at a fixed address.
+.TP
+.B \-shared
+.TQ
+.B \-G
+Link a shared object.
+It needs a name given with
+.BR \-o ,
+and it is known by the name of that file unless a linker word gives another
+shared object name (see
+.BR \-Wl, ).
+No start file is added.
+.TP
+.B \-pie
+Link a dynamic, position independent executable.
+This is the default of x86_64, arm64 and riscv64.
+.TP
+.B \-no-pie
+Accepted only together with
+.B \-static
+(in any place of the command line): a dynamic program is always position
+independent, so
+.B \-no-pie
+without a static link is an error.
+.TP
+.B \-rdynamic
+Export the symbols of the program in its dynamic symbol table.
+This passes
+.B \-\-export-dynamic
+to the linker.
+.TP
+.BI \-B kind
+.B \-Bstatic
+is the same as
+.BR \-static ,
+and
+.B \-Bdynamic
+the same as
+.BR \-pie .
+The kind may be attached to the option or be the next word (\fB\-B\fR
+\fIstatic\fR); a next word other than
+.B dynamic
+or
+.B static
+is an error.
+Any other attached word that begins with
+.BR \-B ,
+such as
+.BR \-Bsymbolic ,
+is passed to the linker.
+.TP
+.B \-nostdlib
+Do not use the start file and the default libraries: the same as
+.B \-nostartfiles
+and
+.B \-nodefaultlibs
+together.
+.TP
+.B \-nostartfiles
+Do not put the start file at the front of the link.
+.TP
+.B \-nodefaultlibs
+Do not put the default libraries at the end of the link.
+.TP
+.BI \-Wl, list
+Pass the comma-separated words of
+.I list
+to the linker, in the order of the command line, as if they were written as
+separate words.
+An empty word between two commas is dropped.
+The argument is attached to the option.
+The words are read by the linker's own option reader, in the order of the
+operands, and a word the linker does not know is an error (see
+.BR ld (1)).
+They have no use when the link is not done, and
+.B cc
+warns about each.
+.TP
+.BI \-Xlinker " word"
+Pass the next word to the linker, like a word of
+.BR \-Wl, .
+The argument is always the next word.
+.SS Target
+.TP
+.BI \-\-target= name
+.TQ
+.BI \-\-target " name"
+.TQ
+.BI \-target " name"
+Make code for the target
+.IR name .
+The first of the three spellings takes the name attached, and the other two
+take the next word.
+Only the part of
+.I name
+before its first hyphen is read, so a triple such as
+.B x86_64-unknown-zedbsd
+names the CPU
+.BR x86_64 .
+The CPUs are
+.B x86_64
+(also written
+.BR amd64 ),
+.B arm64
+(also
+.BR aarch64 ),
+.BR riscv64 ,
+.BR i386 ,
+.B ppc32
+(also
+.BR powerpc ),
+.B ppc64
+(also
+.BR powerpc64 )
+and
+.BR m68k .
+The names are case-sensitive, and an unknown name is an error.
+.TP
+.BI \-\-sysroot= dir
+.TQ
+.BI \-\-sysroot " dir"
+Find the headers and libraries of the target under
+.IR dir :
+the headers in
+.IR dir /usr/include,
+the libraries in
+.IR dir /usr/lib
+and
+.IR dir /lib ,
+and the start files and the default libraries in
+.IR dir /usr/lib .
+Trailing slashes of
+.I dir
+are ignored.
+The first spelling takes the directory attached, and the second takes the next
+word.
+.TP
+.BI \-mabi= abi
+State the ABI of the target, which must be the one the target has:
+.B lp64
+for arm64,
+.B lp64d
+for riscv64, and
+.B elfv2
+for ppc64.
+A target with no such option (x86_64 and the others) takes none, and the
+option is an error there.
+.TP
+.BI \-march= architecture
+Choose the architecture level of the code.
+For x86_64 any value is accepted and has no effect.
+For arm64 the value is an architecture name, optionally followed by
+extensions (a
+.B +
+and a word of lower-case letters, digits and hyphens, for each).
+The names are
+.BR armv8-a ,
+.BR armv8.1-a ,
+.BR armv8.2-a ,
+.BR armv8.3-a ,
+.BR armv8.4-a ,
+.BR armv8.5-a ,
+.BR armv8.6-a ,
+.BR armv8.7-a ,
+.BR armv8.8-a ,
+.BR armv8.9-a ,
+.BR armv9-a ,
+.BR armv9.1-a ,
+.BR armv9.2-a ,
+.BR armv9.3-a ,
+.B armv9.4-a
+and
+.BR armv9.5-a .
+The extensions are accepted and have no effect, except that
+.B +nofp
+and
+.B +nosimd
+are errors (the ABI passes floating-point values in the FP and SIMD registers),
+and an empty or malformed extension is an error.
+For riscv64 the value is an ISA string: a prefix
+.B rv64i
+or
+.BR rv64g ,
+single-letter extensions each with an optional version, and multi-letter
+extensions after underscores that begin with
+.BR z ,
+.B s
+or
+.BR x .
+It must include the
+.BR m ,
+.BR a ,
+.B f
+and
+.B d
+extensions (the letter
+.B g
+includes them); otherwise it is an error, as is any other base.
+The code that is made is the same whatever the level.
+.TP
+.BI \-mcpu= cpu
+Choose the CPU the code is made for.
+For x86_64 any value is accepted and has no effect.
+For arm64 the value is one of
+.BR generic ,
+.BR cortex-a35 ,
+.BR cortex-a53 ,
+.BR cortex-a55 ,
+.BR cortex-a57 ,
+.BR cortex-a72 ,
+.BR cortex-a73 ,
+.BR cortex-a75 ,
+.BR cortex-a76 ,
+.BR cortex-a77 ,
+.B cortex-a78
+and
+.BR neoverse-n1 ,
+optionally followed by extensions as for
+.BR \-march= .
+For riscv64 the value is one of
+.BR generic-rv64 ,
+.BR sifive-u54 ,
+.BR sifive-u74 ,
+.B sifive-p550
+and
+.BR spacemit-x60 .
+Any other value is an error.
+The code that is made is the same whatever the CPU.
+.TP
+.BI \-mtune= cpu
+Accepted with any value, and has no effect.
+.TP
+.B \-m64
+Accepted, with no effect: the target is 64 bit.
+.TP
+.B \-m32
+Not supported: 32-bit code is another target, chosen with
+.BR \-\-target .
+.TP
+.B \-msoft-float
+Not supported: the 64-bit targets have hardware floating point only.
+.TP
+.B \-mno-red-zone
+.TQ
+.B \-mno-outline-atomics
+.TQ
+.B \-mno-relax
+Accepted for every target, with no effect.
+.PP
+Any other
+.B \-m
+word is an error.
+The
+.B \-m
+words that only the 32-bit targets and ppc64 take (the floating-point and
+vector-unit switches of i386 and the PowerPC targets, and the CPU words of
+m68k) are not described here.
+.SS Accepted and ignored
+.TP
+.BI \-f name
+.TQ
+.BI \-W name
+Every word that begins with
+.B \-f
+or
+.B \-W
+and is not one of the options above is accepted, and does nothing.
+A misspelled option of these kinds is therefore not reported.
+.SH OPERANDS
+An operand that is not an option is an input file.
+Its language is chosen by
+.B \-x
+if one was given before it, and otherwise by its suffix:
+.TP
+.B .c
+C source.
+.TP
+.B .i
+C source that is already preprocessed: line markers and
+.B #pragma
+lines are read, no macro is expanded, and any other directive is an error.
+.TP
+.B .s
+Assembly source.
+.TP
+.B .S
+Assembly source that goes through the preprocessor first.
+.PP
+Any other file (an object
+.BR .o ,
+an archive
+.BR .a ,
+a shared object
+.BR .so ,
+or a name with no suffix) is an input of the link, and is unused, with a
+warning, when the link is not done.
+.PP
+The operands are taken in the order they are written.
+The objects made from sources and the files for the linker are linked in that
+order, and a
+.B \-l
+library is searched for where it stands among them.
+The start file is put in front, and the default libraries behind them all:
+for a dynamic link the shared C library, and for a static link the archives of
+the mathematics library, the C library and the compiler run-time library, read
+as one group.
+The start file and the default libraries are left out by
+.BR \-nostartfiles ,
+.B \-nodefaultlibs
+and
+.BR \-nostdlib .
+.PP
+The standard input is not an input file: the operand
+.B \-
+is an error.
+A command line with no file operand is an error, except
+.B \-v
+alone.
+.SH ENVIRONMENT
+.TP
+.B SOURCE_DATE_EPOCH
+The number of seconds since the Epoch (UTC) that the macros
+.B __DATE__
+and
+.B __TIME__
+stand for, written in decimal digits and in the range of a
+.BR long ,
+so that the same source gives the same object on every run.
+When it is unset the macros are the local time of the clock when the source is
+read.
+When it is set to anything else, including the empty string,
+.B cc
+warns that it is not a number of seconds and ignores it.
+.PP
+.B cc
+reads no other environment variable.
+In particular
+.B TMPDIR
+is not read, because
+.B cc
+makes no temporary file of its own.
+.SH EXIT STATUS
+.TP
+.B 0
+Every stage of every operand went well and, for a link, the output was
+written.
+.TP
+.B 1
+A source or the link failed: an error was diagnosed while the files were
+processed.
+A warning counts as an error under
+.BR \-Werror .
+.TP
+.B 2
+The command line is wrong: an unknown option, a missing argument, a value that
+is not accepted, a contradictory combination (for example
+.B \-c
+with
+.BR \-S ),
+a missing
+.BR \-\-sysroot ,
+or no input files.
+.PP
+The diagnostics are written to the standard error, with the name the command
+was called by.
+.SH FILES
+The paths below are under the sysroot given with
+.BR \-\-sysroot .
+.TP
+.I sysroot/usr/include
+The standard directory of headers.
+.TP
+.I sysroot/usr/lib
+.TQ
+.I sysroot/lib
+The directories where
+.B \-l
+looks after the
+.B \-L
+directories.
+.TP
+.I sysroot/usr/lib/crt0.o
+The start file of a static program.
+.TP
+.I sysroot/usr/lib/crt1.o
+The start file of a dynamic program.
+.TP
+.I sysroot/usr/lib/libm.a
+.TQ
+.I sysroot/usr/lib/libc.a
+.TQ
+.I sysroot/usr/lib/libzedbsd-compiler-rt.a
+.TQ
+.I sysroot/usr/lib/libclang_rt.builtins.a
+The archives of a static link, in this order, read as one group.
+.TP
+.I sysroot/usr/lib/libc.so
+The shared C library of a dynamic link.
+.TP
+.B /lib/ld.so
+The run-time loader that a dynamic program asks for.
+The sysroot is not put in front of this path, because it is the path the
+program uses when it runs.
+.SH SEE ALSO
+.BR c89 (1),
+.BR c99 (1),
+.BR c11 (1),
+.BR c17 (1),
+.BR c23 (1),
+.BR cpp (1),
+.BR as (1),
+.BR ld (1),
+.BR ar (1)
+.SH BUGS
+.B \-g
+does not produce debugging information.
+.PP
+Inline assembly is not supported: the keywords
+.B asm
+and
+.B __asm__
+are not recognized, and a statement that uses them is diagnosed as a call of an
+undeclared function.
+.PP
+There is a single level of optimization, and
+.B \-fopenmp
+has no effect on the code.
+.PP
+The words that begin with
+.B \-f
+or
+.B \-W
+and are not described above are accepted without being checked.
