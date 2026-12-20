@@ -16,18 +16,23 @@ extern "C" {
 #include <signal.h>
 
 #if defined(__x86_64__) || defined(__i386__) || defined(__aarch64__) ||       \
-	defined(__riscv) || defined(__arm__)
+	defined(__riscv) || defined(__arm__) || defined(__powerpc__) ||        \
+	defined(__m68k__)
 /*
  * The number of machine words kept for the resumable state.
  *
- * The same number serves every target, so the layout rule is one line:
- * the saved registers come first, one word per slot, then the signal mask
- * flag and the mask.  Thirty-two words hold the largest set any target
- * saves today (26 on 64-bit RISC-V and 32-bit ARM) and leave room for
- * state a later processor adds.  Each target's assembly lists its own
- * slots.
+ * The layout rule is one line: the saved registers come first, one word
+ * per slot, then the signal mask flag and the mask.  Thirty-two words hold
+ * the largest set the targets save (26 on 64-bit RISC-V and 32-bit ARM)
+ * and leave room for state a later processor adds.  PowerPC saves the 18
+ * callee-saved floating-point registers as well (58 words on 32-bit
+ * PowerPC), so it keeps 64.  Each target's assembly lists its own slots.
  */
+#if defined(__powerpc__)
+#define __ZED_JMP_BUF_WORDS 64
+#else
 #define __ZED_JMP_BUF_WORDS 32
+#endif
 
 /*
  * One resumable point of a program, recorded by setjmp or sigsetjmp.
@@ -86,8 +91,9 @@ void __zed_siglongjmp_v2(sigjmp_buf, int) __attribute__((__noreturn__));
 #endif
 #else
 /*
- * Targets without a hand-written save routine let the compiler record the
- * state through __builtin_setjmp, whose buffer is five words.
+ * A target without a hand-written save routine (none of the platforms
+ * today) lets the compiler record the state through __builtin_setjmp,
+ * whose buffer is five words.
  * __builtin_setjmp returns only one on the second return, so the value is
  * read back from the buffer, and the argument expression is evaluated
  * again then: it must still name the same buffer.

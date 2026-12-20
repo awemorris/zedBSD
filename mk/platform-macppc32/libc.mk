@@ -84,10 +84,16 @@ CRT1_SRC := src/libc/crt/crt1-ppc32.S
 #
 # Static libc objects & library
 #
-LIBC_STATIC_OBJS := $(patsubst %.c,$(LIBC_OBJ_DIR)/static/%.o,$(LIBC_SOURCES) $(LIBM_SOURCES))
-$(LIBC_STATIC_OBJS): $(LIBC_OBJ_DIR)/static/%.o: %.c
+LIBC_STATIC_C_OBJS := $(patsubst %.c,$(LIBC_OBJ_DIR)/static/%.o,$(LIBC_SOURCES) $(LIBM_SOURCES))
+$(LIBC_STATIC_C_OBJS): $(LIBC_OBJ_DIR)/static/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(MACPPC32_LIBC_STATIC_CFLAGS) -c $< -o $@
+
+$(LIBC_OBJ_DIR)/static/src/libc/setjmp-ppc32.o: src/libc/setjmp-ppc32.S
+	@mkdir -p $(dir $@)
+	$(CC) $(MACPPC32_LIBC_STATIC_CFLAGS) -D_ASM_SRC_ -c $< -o $@
+
+LIBC_STATIC_OBJS := $(LIBC_STATIC_C_OBJS) $(LIBC_OBJ_DIR)/static/src/libc/setjmp-ppc32.o
 
 $(LIBC_OUT_DIR)/libc.a: $(LIBC_STATIC_OBJS)
 	@mkdir -p $(dir $@)
@@ -105,7 +111,7 @@ $(LIBC_OUT_DIR)/libc.o: $(LIBC_OUT_DIR)/libc.a
 # software, so libc.so also carries those routines for its mathematical
 # functions and the programs.
 LIBC_DYNAMIC_OBJS := $(patsubst %.c,$(LIBC_OBJ_DIR)/dynamic/%.o,$(LIBC_SOURCES) $(LIBM_SOURCES) src/libc/compiler-runtime.c) \
-	$(LIBC_OBJ_DIR)/dynamic/syscall.o
+	$(LIBC_OBJ_DIR)/dynamic/syscall.o $(LIBC_OBJ_DIR)/dynamic/src/libc/setjmp-ppc32.o
 
 $(LIBC_OBJ_DIR)/dynamic/%.o: %.c
 	@mkdir -p $(dir $@)
@@ -114,6 +120,10 @@ $(LIBC_OBJ_DIR)/dynamic/%.o: %.c
 $(LIBC_OBJ_DIR)/dynamic/syscall.o: src/libc/syscall-ppc32.S
 	@mkdir -p $(dir $@)
 	$(CC) $(MACPPC32_LIBC_DYNAMIC_CFLAGS) -c $< -o $@
+
+$(LIBC_OBJ_DIR)/dynamic/src/libc/setjmp-ppc32.o: src/libc/setjmp-ppc32.S
+	@mkdir -p $(dir $@)
+	$(CC) $(MACPPC32_LIBC_DYNAMIC_CFLAGS) -D_ASM_SRC_ -c $< -o $@
 
 $(LIBC_OUT_DIR)/libc.so: $(LIBC_DYNAMIC_OBJS) src/libc/interpose.list
 	@mkdir -p $(dir $@)

@@ -16,7 +16,8 @@
  *
  * What it provides: putchar, printf (the conversions d i u x X c s % with the flags - and 0, a width or *,
  * and the length l), exit, abort, malloc (a bump allocator over a static array), free (does nothing),
- * memcpy, memset, strlen, feraiseexcept (which drops the flags: the tree's software floating point calls it) and
+ * memcpy, memset, strlen, the four conversion functions of <uchar.h> (mbrtoc16, c16rtomb, mbrtoc32 and c32rtomb, for the
+ * C locale with UTF-8 characters), feraiseexcept (which drops the flags: the tree's software floating point calls it) and
  * __urun_tls_pointer, the helper of __m68k_read_tp (sys-m68k.s), which builds the block of thread-local storage from
  * the program's PT_TLS segment, and the nine atomic functions of 8 bytes (__atomic_load_8, __atomic_store_8,
  * __atomic_exchange_8, __atomic_compare_exchange_8 and the five __atomic_fetch_*_8), which the compiler calls for an
@@ -363,6 +364,288 @@ URUN_NAME(strlen)(
 
 	/* Reports how many characters came before it. */
 	return length;
+}
+
+/*
+ * The conversion state of the functions of <uchar.h>.
+ *
+ * It is laid out as the C library's mbstate_t, which a program passes in (a zeroed one is the initial state).  A value
+ * of needed from 1 to 3 is the number of continuation bytes of a UTF-8 character still to come, with the bits read
+ * so far in value and the number of bytes read in seen; URUN_STATE_LOW says that value is a low surrogate that
+ * mbrtoc16 has still to give, and URUN_STATE_HIGH that value is a high surrogate that c16rtomb has taken.
+ */
+struct urun_mbstate {
+	unsigned int value;
+	unsigned char needed;
+	unsigned char seen;
+	unsigned char lower;
+	unsigned char pad;
+};
+
+/* The values of needed that stand for a surrogate, not for the bytes of a character. */
+#define URUN_STATE_LOW 0xffU
+#define URUN_STATE_HIGH 0xfeU
+
+/* The results of the conversion functions that are not a count: no valid character, the character is not complete, a stored unit. */
+#define URUN_MB_ERROR ((unsigned long)-1)
+#define URUN_MB_INCOMPLETE ((unsigned long)-2)
+#define URUN_MB_STORED ((unsigned long)-3)
+
+/*
+ * Puts a conversion state back to the initial state.
+ */
+static void
+urun_mbstate_reset(
+	struct urun_mbstate *state)
+{
+	state->value = 0U;
+	state->needed = 0;
+	state->seen = 0;
+}
+
+/*
+ * Reads the bytes of one UTF-8 character, which may be given in several calls.
+ *
+ * Returns the number of bytes of this call that the character used (0 for the null character), the incomplete result when
+ * the bytes ran out in the middle of a character (the state keeps them), or the error result for a sequence that is no
+ * character: an invalid first byte, a continuation that is none, an overlong form, a surrogate or a value above 0x10ffff.
+ */
+unsigned long
+URUN_NAME(mbrtoc32)(
+	unsigned int *out,
+	const char *text,
+	unsigned long count,
+	struct urun_mbstate *state)
+{
+	static struct urun_mbstate internal;
+	const unsigned char *bytes;
+	unsigned long index;
+	unsigned int byte;
+	unsigned int value;
+	unsigned int length;
+
+	/* A call without a state uses the one of the function. */
+	if (state == (struct urun_mbstate *)0)
+		state = &internal;
+
+	/* A null text puts the state back to the initial one and stores nothing. */
+	if (text == (const char *)0) {
+		urun_mbstate_reset(state);
+		return 0UL;
+	}
+
+	/* A surrogate kept for the other conversion functions is not a half of a UTF-8 character. */
+	if (state->needed > 3)
+		urun_mbstate_reset(state);
+
+	/* No byte cannot complete anything. */
+	if (count == 0UL)
+		return URUN_MB_INCOMPLETE;
+
+	/* Reads the bytes one at a time until a character is complete. */
+	bytes = (const unsigned char *)text;
+	for (index = 0UL; index < count; index++) {
+		byte = (unsigned int)bytes[index];
+
+		/* The first byte of a character: one of a single byte, or the length of the sequence. */
+		if (state->needed == 0) {
+			if (byte < 0x80U) {
+				if (out != (unsigned int *)0)
+					*out = byte;
+				return byte == 0U ? 0UL : index + 1UL;
+			}
+			if (byte >= 0xc2U && byte <= 0xdfU) {
+				state->value = byte & 0x1fU;
+				state->needed = 1;
+			} else if (byte >= 0xe0U && byte <= 0xefU) {
+				state->value = byte & 0x0fU;
+				state->needed = 2;
+			} else if (byte >= 0xf0U && byte <= 0xf4U) {
+				state->value = byte & 0x07U;
+				state->needed = 3;
+			} else {
+				return URUN_MB_ERROR;
+			}
+			state->seen = 1;
+			continue;
+		}
+
+		/* A continuation byte has the bits 10 in front of six bits of the value. */
+		if ((byte & 0xc0U) != 0x80U) {
+			urun_mbstate_reset(state);
+			return URUN_MB_ERROR;
+		}
+		state->value = (state->value << 6) | (byte & 0x3fU);
+		state->needed--;
+		state->seen++;
+		if (state->needed != 0)
+			continue;
+
+		/* The character is complete; the shortest form must have been used, and the value must be a scalar value. */
+		value = state->value;
+		length = (unsigned int)state->seen;
+		urun_mbstate_reset(state);
+		if ((length == 3U && value < 0x800U) || (length == 4U && (value < 0x10000U || value > 0x10ffffU)) ||
+		    (value >= 0xd800U && value <= 0xdfffU))
+			return URUN_MB_ERROR;
+		if (out != (unsigned int *)0)
+			*out = value;
+		return index + 1UL;
+	}
+
+	/* The bytes ran out in the middle of a character. */
+	return URUN_MB_INCOMPLETE;
+}
+
+/*
+ * Writes the UTF-8 bytes of one character.
+ *
+ * Returns the number of bytes stored, or the error result for a value that is no character.  A null destination puts the
+ * state back to the initial one and returns 1.
+ */
+unsigned long
+URUN_NAME(c32rtomb)(
+	char *destination,
+	unsigned int character,
+	struct urun_mbstate *state)
+{
+	static struct urun_mbstate internal;
+
+	/* A call without a state uses the one of the function. */
+	if (state == (struct urun_mbstate *)0)
+		state = &internal;
+
+	/* A null destination asks for the initial state. */
+	if (destination == (char *)0) {
+		urun_mbstate_reset(state);
+		return 1UL;
+	}
+
+	/* The bytes by the size of the value; a surrogate and a value above 0x10ffff are no characters. */
+	if (character < 0x80U) {
+		destination[0] = (char)character;
+		return 1UL;
+	}
+	if (character < 0x800U) {
+		destination[0] = (char)(0xc0U | (character >> 6));
+		destination[1] = (char)(0x80U | (character & 0x3fU));
+		return 2UL;
+	}
+	if (character >= 0xd800U && character <= 0xdfffU)
+		return URUN_MB_ERROR;
+	if (character < 0x10000U) {
+		destination[0] = (char)(0xe0U | (character >> 12));
+		destination[1] = (char)(0x80U | ((character >> 6) & 0x3fU));
+		destination[2] = (char)(0x80U | (character & 0x3fU));
+		return 3UL;
+	}
+	if (character > 0x10ffffU)
+		return URUN_MB_ERROR;
+	destination[0] = (char)(0xf0U | (character >> 18));
+	destination[1] = (char)(0x80U | ((character >> 12) & 0x3fU));
+	destination[2] = (char)(0x80U | ((character >> 6) & 0x3fU));
+	destination[3] = (char)(0x80U | (character & 0x3fU));
+	return 4UL;
+}
+
+/*
+ * Reads one UTF-16 unit of the next character: a character above 0xffff comes as two units, from two calls, the second of
+ * which uses no byte (the stored result).
+ */
+unsigned long
+URUN_NAME(mbrtoc16)(
+	unsigned short *out,
+	const char *text,
+	unsigned long count,
+	struct urun_mbstate *state)
+{
+	static struct urun_mbstate internal;
+	unsigned long result;
+	unsigned int character;
+
+	/* A call without a state uses the one of the function. */
+	if (state == (struct urun_mbstate *)0)
+		state = &internal;
+
+	/* The low surrogate of the character the last call began. */
+	if (state->needed == URUN_STATE_LOW) {
+		if (out != (unsigned short *)0)
+			*out = (unsigned short)state->value;
+		urun_mbstate_reset(state);
+		return URUN_MB_STORED;
+	}
+
+	/* The character itself. */
+	character = 0U;
+	result = URUN_NAME(mbrtoc32)(&character, text, count, state);
+	if (result == URUN_MB_ERROR || result == URUN_MB_INCOMPLETE || text == (const char *)0)
+		return result;
+
+	/* A character of the basic plane is one unit. */
+	if (character <= 0xffffU) {
+		if (out != (unsigned short *)0)
+			*out = (unsigned short)character;
+		return result;
+	}
+
+	/* Any other is a high surrogate now and a low one at the next call. */
+	character -= 0x10000U;
+	if (out != (unsigned short *)0)
+		*out = (unsigned short)(0xd800U + (character >> 10));
+	state->value = 0xdc00U + (character & 0x3ffU);
+	state->needed = URUN_STATE_LOW;
+	return result;
+}
+
+/*
+ * Takes one UTF-16 unit of a character and writes its UTF-8 bytes once the character is complete: a high surrogate is kept
+ * (no byte is written, the result is 0) until the low one comes.
+ */
+unsigned long
+URUN_NAME(c16rtomb)(
+	char *destination,
+	unsigned short unit,
+	struct urun_mbstate *state)
+{
+	static struct urun_mbstate internal;
+	unsigned int character;
+
+	/* A call without a state uses the one of the function. */
+	if (state == (struct urun_mbstate *)0)
+		state = &internal;
+
+	/* A null destination asks for the initial state. */
+	if (destination == (char *)0) {
+		urun_mbstate_reset(state);
+		return 1UL;
+	}
+
+	/* A high surrogate waits for its low one, and cannot follow another. */
+	if (unit >= 0xd800U && unit <= 0xdbffU) {
+		if (state->needed == URUN_STATE_HIGH) {
+			urun_mbstate_reset(state);
+			return URUN_MB_ERROR;
+		}
+		state->value = (unsigned int)unit;
+		state->needed = URUN_STATE_HIGH;
+		return 0UL;
+	}
+
+	/* The low surrogate that completes the character. */
+	if (state->needed == URUN_STATE_HIGH) {
+		if (unit < 0xdc00U || unit > 0xdfffU) {
+			urun_mbstate_reset(state);
+			return URUN_MB_ERROR;
+		}
+		character = 0x10000U + ((state->value - 0xd800U) << 10) + ((unsigned int)unit - 0xdc00U);
+		urun_mbstate_reset(state);
+		return URUN_NAME(c32rtomb)(destination, character, state);
+	}
+
+	/* A low surrogate on its own is no character. */
+	if (unit >= 0xdc00U && unit <= 0xdfffU)
+		return URUN_MB_ERROR;
+	return URUN_NAME(c32rtomb)(destination, (unsigned int)unit, state);
 }
 
 /*

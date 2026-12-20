@@ -2299,7 +2299,7 @@ p32_lower_entry(
 
 	p32_layout_call(count, types, (const struct ir_agg *const *)aggs, count, 0, func->ret_type, func->ret_agg, isel->arena, layout);
 
-	/* A variable argument function keeps the argument registers in a save area of the frame, which va_arg reads. */
+	/* A variable argument function keeps the argument registers in a save area of the frame, whose address va_start puts in the list. */
 	if (func->variadic) {
 		state->save_slot = (int32_t)cg_slot_new(isel->out, P32_SAVE_AREA_SIZE, 8);
 		for (number = 0;
@@ -3957,11 +3957,11 @@ p32_lower_vastart(
 /*
  * Lowers the fetch of the next variable argument.
  *
- * The address of the argument is found in one of two blocks (the save area
- * while registers of the class are left, the overflow area after that), which
- * join, and the value is read from the address in the join block.  An
- * aggregate is passed by the address of a copy, so it is read as a word and
- * the block it points to is copied.
+ * The address of the argument is found in one of two blocks (the register
+ * save area the list points to while registers of the class are left, the
+ * overflow area after that), which join, and the value is read from the
+ * address in the join block.  An aggregate is passed by the address of a
+ * copy, so it is read as a word and the block it points to is copied.
  */
 static void
 p32_lower_vaarg(
@@ -3988,9 +3988,6 @@ p32_lower_vaarg(
 		zc_error(isel->diag, &inst->loc, "%s: va_arg of a float, which is promoted to a double", isel->out->name);
 		return;
 	}
-
-	if (state->save_slot < 0)
-		zc_internal_error(__FILE__, __LINE__, "va_arg in a function that is not variadic");
 
 	/* Finds the address by the class of the argument. */
 	if (inst->type == IR_I64)
@@ -4031,7 +4028,7 @@ p32_lower_vaarg(
 	p32_emit2(isel, PPC_LOAD, p32_reg(result), cg_opd_mem(address, CG_REG_NONE, 1, 0, 4));
 }
 
-/* Makes the address of the next word argument: the next register of the save area, or the next word of the overflow area. */
+/* Makes the address of the next word argument: the next register of the save area the list points to, or the next word of the overflow area. */
 static void
 p32_vaarg_word(
 	struct p32_isel *state,
@@ -4060,13 +4057,13 @@ p32_vaarg_word(
 	p32_branch(isel, PPC_CC_LT, in_registers);
 	p32_jump(isel, in_memory);
 
-	/* A register: the save area plus four times the index; the index moves on by one. */
+	/* A register: the save area the list points to plus four times the index; the index moves on by one. */
 	isel->current = in_registers;
 	scaled = p32_new_gpr(isel);
 	save = p32_new_gpr(isel);
 	next = p32_new_gpr(isel);
 	p32_emit4(isel, PPC_RLWINM, p32_reg(scaled), p32_reg(index), p32_imm(2), p32_imm(29));
-	p32_emit2(isel, PPC_ADDI, p32_reg(save), cg_opd_slot((uint32_t)state->save_slot, 0, 4));
+	p32_emit2(isel, PPC_LOAD, p32_reg(save), cg_opd_mem(list, CG_REG_NONE, 1, P32_VA_SAVE_OFFSET, 4));
 	p32_emit3(isel, PPC_ADD, p32_reg(address), p32_reg(save), p32_reg(scaled));
 	p32_emit3(isel, PPC_ADDI, p32_reg(next), p32_reg(index), p32_imm(1));
 	p32_emit2(isel, PPC_STORE, cg_opd_mem(list, CG_REG_NONE, 1, P32_VA_GPR_OFFSET, 1), p32_reg(next));
@@ -4121,13 +4118,13 @@ p32_vaarg_pair(
 	p32_branch(isel, PPC_CC_LT, in_registers);
 	p32_jump(isel, in_memory);
 
-	/* Registers: the save area plus four times the index; the index moves on by two. */
+	/* Registers: the save area the list points to plus four times the index; the index moves on by two. */
 	isel->current = in_registers;
 	scaled = p32_new_gpr(isel);
 	save = p32_new_gpr(isel);
 	next = p32_new_gpr(isel);
 	p32_emit4(isel, PPC_RLWINM, p32_reg(scaled), p32_reg(even), p32_imm(2), p32_imm(29));
-	p32_emit2(isel, PPC_ADDI, p32_reg(save), cg_opd_slot((uint32_t)state->save_slot, 0, 4));
+	p32_emit2(isel, PPC_LOAD, p32_reg(save), cg_opd_mem(list, CG_REG_NONE, 1, P32_VA_SAVE_OFFSET, 4));
 	p32_emit3(isel, PPC_ADD, p32_reg(address), p32_reg(save), p32_reg(scaled));
 	p32_emit3(isel, PPC_ADDI, p32_reg(next), p32_reg(even), p32_imm(2));
 	p32_emit2(isel, PPC_STORE, cg_opd_mem(list, CG_REG_NONE, 1, P32_VA_GPR_OFFSET, 1), p32_reg(next));
@@ -4151,7 +4148,7 @@ p32_vaarg_pair(
 	p32_jump(isel, join);
 }
 
-/* Makes the address of the next double argument: the next floating register of the save area, or the overflow area aligned to 8. */
+/* Makes the address of the next double argument: the next floating register of the save area the list points to, or the overflow area aligned to 8. */
 static void
 p32_vaarg_float(
 	struct p32_isel *state,
@@ -4163,6 +4160,7 @@ p32_vaarg_float(
 	cg_reg index;
 	cg_reg scaled;
 	cg_reg save;
+	cg_reg floating;
 	cg_reg next;
 	cg_reg overflow;
 	cg_reg up;
@@ -4182,14 +4180,16 @@ p32_vaarg_float(
 	p32_branch(isel, PPC_CC_LT, in_registers);
 	p32_jump(isel, in_memory);
 
-	/* A register: the floating part of the save area plus eight times the index; the index moves on by one. */
+	/* A register: the floating part of the save area the list points to plus eight times the index; the index moves on by one. */
 	isel->current = in_registers;
 	scaled = p32_new_gpr(isel);
 	save = p32_new_gpr(isel);
+	floating = p32_new_gpr(isel);
 	next = p32_new_gpr(isel);
 	p32_emit4(isel, PPC_RLWINM, p32_reg(scaled), p32_reg(index), p32_imm(3), p32_imm(28));
-	p32_emit2(isel, PPC_ADDI, p32_reg(save), cg_opd_slot((uint32_t)state->save_slot, P32_SAVE_AREA_FPR_OFFSET, 4));
-	p32_emit3(isel, PPC_ADD, p32_reg(address), p32_reg(save), p32_reg(scaled));
+	p32_emit2(isel, PPC_LOAD, p32_reg(save), cg_opd_mem(list, CG_REG_NONE, 1, P32_VA_SAVE_OFFSET, 4));
+	p32_emit3(isel, PPC_ADDI, p32_reg(floating), p32_reg(save), p32_imm(P32_SAVE_AREA_FPR_OFFSET));
+	p32_emit3(isel, PPC_ADD, p32_reg(address), p32_reg(floating), p32_reg(scaled));
 	p32_emit3(isel, PPC_ADDI, p32_reg(next), p32_reg(index), p32_imm(1));
 	p32_emit2(isel, PPC_STORE, cg_opd_mem(list, CG_REG_NONE, 1, P32_VA_FPR_OFFSET, 1), p32_reg(next));
 	p32_jump(isel, join);

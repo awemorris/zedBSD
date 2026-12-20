@@ -27,7 +27,8 @@
 #include <setjmp.h>
 
 #if defined(__x86_64__) || defined(__i386__) || defined(__aarch64__) ||       \
-	defined(__riscv) || defined(__arm__)
+	defined(__riscv) || defined(__arm__) || defined(__powerpc__) ||        \
+	defined(__m68k__)
 
 int __zed_sigsetjmp_save(sigjmp_buf environment, int save) __attribute__((__visibility__("hidden")));
 void __zed_jmp_restore(void *state, int value) __attribute__((__noreturn__, __visibility__("hidden")));
