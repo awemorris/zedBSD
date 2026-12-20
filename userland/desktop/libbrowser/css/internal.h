@@ -192,7 +192,9 @@ enum css_value_kind {
 	CSS_VALUE_ANCHOR,
 	CSS_VALUE_ANCHOR_NAMES,
 	CSS_VALUE_GRADIENT,
-	CSS_VALUE_TRY
+	CSS_VALUE_TRY,
+	/* A comma separated list of values of one longhand (a background with several layers). */
+	CSS_VALUE_LAYERS
 };
 
 /* The units a declared length can have (converted to pixels by the cascade). */
@@ -555,6 +557,8 @@ struct css_calc {
 	struct css_calc_sum sums[CSS_CALC_ARGUMENTS];
 };
 
+struct css_value_layers;
+
 /*
  * A declared value, as parsed: a keyword, a length, a number, a color or
  * font families.  A length whose unit is CSS_DUNIT_CALC is the
@@ -584,8 +588,25 @@ struct css_value {
 	const struct css_anchor_names *anchor_names;
 	/* A background image that is a gradient (in the parse's arena). */
 	const struct css_gradient *gradient;
-	/* position-try-fallbacks' entries (in the parse's arena). */
-	const struct css_try_list *try_list;
+	/*
+	 * position-try-fallbacks' entries, or the entries of a list of a
+	 * multiple background (kind CSS_VALUE_LAYERS; the sheet's relative URLs
+	 * are resolved in place); in the parse's arena.
+	 */
+	union {
+		const struct css_try_list *try_list;
+		struct css_value_layers *layers;
+	};
+};
+
+/*
+ * The declared entries of a comma separated list of a background longhand,
+ * in order.  Each entry is a value of the longhand itself (none of them is
+ * a list).
+ */
+struct css_value_layers {
+	size_t count;
+	struct css_value *items;
 };
 
 /* One declared grid track: its kind, its size (a length, or the fr share) and minmax()'s minimum. */

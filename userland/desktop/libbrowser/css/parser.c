@@ -573,15 +573,32 @@ css_sheet_resolve_urls(
 	void *context)
 {
 	struct css_declaration *declaration;
+	struct css_value *item;
 	struct vm_string *resolved;
 	size_t rule;
 	size_t position;
+	size_t entry;
 	int error;
 
 	/* The declarations of every rule. */
 	for (rule = 0; rule < sheet->rule_count; rule++) {
 		for (position = 0; position < sheet->rules[rule].declaration_count; position++) {
 			declaration = &sheet->rules[rule].declarations[position];
+
+			/* A list of a multiple background carries a URL in each of its entries. */
+			if (declaration->value.kind == CSS_VALUE_LAYERS && declaration->value.layers != NULL) {
+				for (entry = 0; entry < declaration->value.layers->count; entry++) {
+					item = &declaration->value.layers->items[entry];
+					if (item->kind != CSS_VALUE_URL || item->url == NULL)
+						continue;
+					error = resolve(context, item->url, &resolved);
+					if (error == ENOMEM)
+						return error;
+					if (error == 0)
+						item->url = resolved;
+				}
+				continue;
+			}
 
 			/* Only a URL value is resolved. */
 			if (declaration->value.kind != CSS_VALUE_URL || declaration->value.url == NULL)
