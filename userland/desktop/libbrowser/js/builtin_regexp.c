@@ -87,6 +87,7 @@ static int regexp_get_unicode_sets(struct vm_realm *realm, vm_value this_value, 
 static int regexp_get_sticky(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int regexp_get_flag(struct vm_realm *realm, vm_value this_value, unsigned index, vm_value *result);
 static struct regexp_state *regexp_state_of(vm_value value);
+static int regexp_pattern_flags(struct vm_realm *realm, vm_value *pattern, vm_value *flags, int is_regexp);
 static int regexp_make(struct vm_realm *realm, vm_value new_target, vm_value pattern, vm_value flags, vm_value *result);
 static int regexp_initialize(struct vm_realm *realm, struct vm_object *object, vm_value pattern, vm_value flags);
 static int regexp_builtin_exec(struct vm_realm *realm, vm_value regexp, struct vm_string *string, vm_value *result);
@@ -648,8 +649,8 @@ js_regexp_symbol_search(
 
 /*
  * Splits a string at a regular expression's matches
- * (RegExp.prototype[@@split]): a sticky copy of it is tried at each
- * position; an empty match at the last split does not split; the
+ * (RegExp.prototype[@@split]): a sticky copy of it, made by its species
+ * constructor, is tried at each position; an empty match at the last split does not split; the
  * captures join the parts; at most limit parts.
  */
 int
@@ -663,6 +664,7 @@ js_regexp_symbol_split(
 	struct vm_string *flags_string;
 	struct wb_units sticky_flags;
 	vm_value arguments[2];
+	vm_value constructor;
 	vm_value splitter;
 	vm_value flags_value;
 	vm_value list;
@@ -684,8 +686,10 @@ js_regexp_symbol_split(
 	int has_sticky;
 	int error;
 
-	/* The splitter: the same pattern with its flags and y. */
-	error = regexp_get(realm, regexp, "flags", &flags_value);
+	/* The splitter: the species constructor's copy with the same flags and y. */
+	error = regexp_species(realm, regexp, &constructor);
+	if (error == 0)
+		error = regexp_get(realm, regexp, "flags", &flags_value);
 	if (error == 0)
 		error = vm_to_string(realm, flags_value, &flags_string);
 	if (error != 0)
@@ -712,8 +716,7 @@ js_regexp_symbol_split(
 		return error;
 	arguments[0] = regexp;
 	arguments[1] = flags_value;
-	value = vm_value_cell(realm->intrinsics[VM_INTRINSIC_REGEXP]);
-	error = vm_construct(realm, value, arguments, 2, value, &splitter);
+	error = vm_construct(realm, constructor, arguments, 2, constructor, &splitter);
 	if (error != 0)
 		return error;
 
@@ -1008,9 +1011,9 @@ regexp_state_finalize(
 }
 
 /*
- * RegExp called as a function: a regular expression given without flags
- * whose constructor is RegExp is returned as it is; anything else makes a
- * new one.
+ * RegExp called as a function: a regular expression (IsRegExp) given
+ * without flags whose constructor is RegExp is returned as it is; anything
+ * else makes a new one from the pattern's source and flags.
  */
 static int
 regexp_call(
@@ -1032,7 +1035,9 @@ regexp_call(
 	callee = vm_value_cell(js_builtin_callee(realm));
 	pattern = js_argument(args, count, 0);
 	flags = js_argument(args, count, 1);
-	is_regexp = js_regexp_is(pattern);
+	error = js_regexp_is_regexp(realm, pattern, &is_regexp);
+	if (error != 0)
+		return error;
 	if (is_regexp && flags == VM_VALUE_UNDEFINED) {
 		error = regexp_get(realm, pattern, "constructor", &constructor);
 		if (error != 0)
@@ -1044,7 +1049,9 @@ regexp_call(
 	}
 
 	/* A new regular expression. */
-	error = regexp_make(realm, callee, pattern, flags, result);
+	error = regexp_pattern_flags(realm, &pattern, &flags, is_regexp);
+	if (error == 0)
+		error = regexp_make(realm, callee, pattern, flags, result);
 	if (error != 0)
 		return error;
 
@@ -1062,12 +1069,21 @@ regexp_construct(
 	vm_value *result)
 {
 	vm_value new_target;
+	vm_value pattern;
+	vm_value flags;
+	int is_regexp;
 	int error;
 
-	/* The object from new.target's prototype. */
+	/* The pattern and flags (a regular expression gives its own), then the object from new.target's prototype. */
 	(void)this_value;
 	new_target = realm->new_target;
-	error = regexp_make(realm, new_target, js_argument(args, count, 0), js_argument(args, count, 1), result);
+	pattern = js_argument(args, count, 0);
+	flags = js_argument(args, count, 1);
+	error = js_regexp_is_regexp(realm, pattern, &is_regexp);
+	if (error == 0)
+		error = regexp_pattern_flags(realm, &pattern, &flags, is_regexp);
+	if (error == 0)
+		error = regexp_make(realm, new_target, pattern, flags, result);
 	if (error != 0)
 		return error;
 
@@ -1563,8 +1579,53 @@ regexp_state_of(
 }
 
 /*
- * Makes a regular expression with new.target's prototype: the pattern (a
- * regular expression gives its own, and its flags unless flags are given)
+ * Takes the pattern and flags a regular expression stands for
+ * (RegExp(pattern, flags) steps 4 to 6): a RegExp object gives its own
+ * source and its flags unless flags are given; another object that
+ * IsRegExp finds gives its source property and, unless flags are given,
+ * its flags property, in that order.
+ */
+static int
+regexp_pattern_flags(
+	struct vm_realm *realm,
+	vm_value *pattern,
+	vm_value *flags,
+	int is_regexp)
+{
+	struct regexp_state *other;
+	vm_value source;
+	int error;
+
+	/* A RegExp object's own pattern and flags. */
+	other = regexp_state_of(*pattern);
+	if (other != NULL) {
+		if (*flags == VM_VALUE_UNDEFINED)
+			*flags = vm_value_cell(other->flags);
+		*pattern = vm_value_cell(other->source);
+		return 0;
+	}
+
+	/* Anything else is used as it is unless IsRegExp. */
+	if (!is_regexp)
+		return 0;
+
+	/* The source, then the flags unless given. */
+	error = regexp_get(realm, *pattern, "source", &source);
+	if (error != 0)
+		return error;
+	if (*flags == VM_VALUE_UNDEFINED) {
+		error = regexp_get(realm, *pattern, "flags", flags);
+		if (error != 0)
+			return error;
+	}
+	*pattern = source;
+
+	/* Succeeded: the pattern and flags. */
+	return 0;
+}
+
+/*
+ * Makes a regular expression with new.target's prototype: the pattern
  * compiled with the flags, lastIndex 0.
  */
 static int
@@ -1575,19 +1636,10 @@ regexp_make(
 	vm_value flags,
 	vm_value *result)
 {
-	struct regexp_state *other;
 	struct vm_object *prototype;
 	struct vm_object *object;
 	vm_value key;
 	int error;
-
-	/* A regular expression's own pattern and flags. */
-	other = regexp_state_of(pattern);
-	if (other != NULL) {
-		if (flags == VM_VALUE_UNDEFINED)
-			flags = vm_value_cell(other->flags);
-		pattern = vm_value_cell(other->source);
-	}
 
 	/* The object, with lastIndex (writable, not enumerable, not configurable). */
 	error = vm_construct_prototype(realm, new_target, realm->intrinsics[VM_INTRINSIC_REGEXP_PROTOTYPE], &prototype);

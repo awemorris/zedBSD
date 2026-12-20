@@ -98,7 +98,6 @@ static int string_split(struct vm_realm *realm, vm_value this_value, const vm_va
 static int string_replace_text(struct vm_realm *realm, struct vm_string *string, vm_value search_value, vm_value replace_value, int all, vm_value *result);
 static int string_append_range(struct wb_units *units, const struct vm_string *string, uint32_t start, uint32_t end);
 static int string_push(struct vm_realm *realm, vm_value array, vm_value value);
-static int string_is_regexp(vm_value value);
 static int string_position(struct vm_realm *realm, vm_value value, uint32_t length, uint32_t fallback, uint32_t *position);
 
 /*
@@ -587,7 +586,9 @@ string_ends_with(
 	status = string_this(realm, this_value, "endsWith", &string);
 	if (status != 0)
 		return status;
-	regexp = string_is_regexp(js_argument(args, count, 0));
+	status = js_regexp_is_regexp(realm, js_argument(args, count, 0), &regexp);
+	if (status != 0)
+		return status;
 	if (regexp) {
 		status = vm_throw_type_error(realm, "First argument to String.prototype.endsWith must not be a regular expression");
 		return status;
@@ -630,7 +631,9 @@ string_includes(
 	status = string_this(realm, this_value, "includes", &string);
 	if (status != 0)
 		return status;
-	regexp = string_is_regexp(js_argument(args, count, 0));
+	status = js_regexp_is_regexp(realm, js_argument(args, count, 0), &regexp);
+	if (status != 0)
+		return status;
 	if (regexp) {
 		status = vm_throw_type_error(realm, "First argument to String.prototype.includes must not be a regular expression");
 		return status;
@@ -986,7 +989,9 @@ string_starts_with(
 	status = string_this(realm, this_value, "startsWith", &string);
 	if (status != 0)
 		return status;
-	regexp = string_is_regexp(js_argument(args, count, 0));
+	status = js_regexp_is_regexp(realm, js_argument(args, count, 0), &regexp);
+	if (status != 0)
+		return status;
 	if (regexp) {
 		status = vm_throw_type_error(realm, "First argument to String.prototype.startsWith must not be a regular expression");
 		return status;
@@ -2259,26 +2264,6 @@ string_push(
 		return status;
 
 	/* Succeeded: the value is at the end. */
-	return 0;
-}
-
-/* Tells whether a value is a regular expression (only RegExp objects for now; Symbol.match comes later). */
-static int
-string_is_regexp(
-	vm_value value)
-{
-	struct vm_object *object;
-	int is_object;
-
-	/* A RegExp object. */
-	is_object = vm_value_is_object(value);
-	if (!is_object)
-		return 0;
-	object = (struct vm_object *)vm_value_as_cell(value);
-	if (object->kind == VM_KIND_REGEXP)
-		return 1;
-
-	/* Anything else. */
 	return 0;
 }
 
