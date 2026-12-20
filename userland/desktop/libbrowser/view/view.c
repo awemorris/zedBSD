@@ -422,6 +422,7 @@ static void view_prefetch_clear(struct browser_view *view);
 static void view_prefetch_free(struct wb_vector *scripts);
 static void view_commit_document(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length, struct wb_vector *scripts);
 static int view_update(struct browser_view *view);
+static int view_update_page(struct browser_view *view);
 static void view_settle_network(struct browser_view *view);
 static void view_clamp_scroll(struct browser_view *view);
 static layout_unit view_scroll_limit(layout_unit document_height, unsigned height);
@@ -465,6 +466,7 @@ static unsigned view_bind_modifiers(uint32_t modifiers);
 static void view_changed(struct browser_view *view);
 static int view_click(struct browser_view *view, float x, float y, uint32_t modifiers);
 static void view_follow_link(struct browser_view *view, const char *href);
+static void view_before_unload(struct browser_view *view);
 static int view_key_default(struct browser_view *view, const char *key, uint32_t modifiers);
 static int view_key_named(const char *key);
 static int view_move_focus(struct browser_view *view, int backward);
@@ -648,6 +650,42 @@ view_close_page(
 	vm_agent_clear_deadline(agent);
 }
 
+/*
+ * Asks the page shown, with its frames, whether it may be left as the
+ * view goes to another document (page_before_unload): a second for its
+ * listeners, after which they are stopped; a cancel is not asked about.
+ * A navigation the listeners ask for is dropped.  On the thread that
+ * runs the view's scripts.
+ */
+static void
+view_before_unload(
+	struct browser_view *view)
+{
+	struct vm_agent *agent;
+	struct page *page;
+	char *dropped;
+	int replace;
+	int stopped;
+
+	/* Only a page with a window whose script still runs. */
+	page = view->page;
+	if (page == NULL || page->window == NULL)
+		return;
+	stopped = bind_window_was_terminated(page->window);
+	if (stopped)
+		return;
+
+	/* The listeners' time, in the agent the page's tasks run in. */
+	agent = vm_heap_agent(page->heap);
+	vm_agent_set_deadline(agent, VIEW_UNLOAD_MS);
+	(void)page_before_unload(page);
+	vm_agent_clear_deadline(agent);
+
+	/* A navigation asked for while the page was being left is not taken. */
+	dropped = bind_take_navigation(page->window, &replace);
+	free(dropped);
+}
+
 /* Ends a view: its objects on the caller's GPU, a load under way, the page, the history and the loader, in that order. */
 void
 browser_view_destroy(
@@ -771,10 +809,12 @@ browser_view_load(
 
 	/* The location resolved against it, as a link would be. */
 	wb_buffer_init(&path);
-	error = page_resolve_location(wb_buffer_string(&base), location, &path);
+	error = page_resolve_document(wb_buffer_string(&base), location, &path);
 	wb_buffer_release(&base);
-	if (error == 0)
+	if (error == 0) {
+		view_before_unload(view);
 		error = view_navigate(view, wb_buffer_string(&path), VIEW_STEP_NEW, view->history_index);
+	}
 	wb_buffer_release(&path);
 	if (error != 0)
 		return error;
@@ -802,13 +842,14 @@ browser_view_follow(
 
 	/* The target's location. */
 	wb_buffer_init(&path);
-	error = page_resolve_location(view->path, target, &path);
+	error = page_resolve_document(view->path, target, &path);
 	if (error != 0) {
 		wb_buffer_release(&path);
 		return error;
 	}
 
 	/* Its page, as a new step of the history. */
+	view_before_unload(view);
 	error = view_navigate(view, wb_buffer_string(&path), VIEW_STEP_NEW, view->history_index);
 	wb_buffer_release(&path);
 	if (error != 0)
@@ -899,6 +940,8 @@ browser_view_go(
 		index -= (size_t)-(int64_t)steps;
 	else
 		index += (size_t)steps;
+
+	view_before_unload(view);
 
 	/* A page kept for that step comes back as it was left. */
 	if (steps != 0) {
@@ -2375,7 +2418,7 @@ browser_view_text_session(
 
 	/* The changes within the page shown, in the lower half. */
 	if (view->page != NULL)
-		session |= view->page->document->compose_session;
+		session |= page_compose_session(view->page);
 
 	/* Reports the session. */
 	return session;
@@ -2393,8 +2436,11 @@ browser_view_text_target(
 	struct browser_view *view,
 	float caret[4])
 {
+	struct layout_tree *tree;
 	struct dom_element *element;
 	struct dom_control *control;
+	layout_unit frame_top;
+	layout_unit left;
 	layout_unit top;
 	int windowed;
 	const struct view_snapshot *shown;
@@ -2420,11 +2466,11 @@ browser_view_text_target(
 	if (element == NULL)
 		return 0;
 
-	/* Its caret where the display list drew it, below the scroll the page is drawn at. */
+	/* Its caret where the display list drew it (an iframe's document is placed on the page apart), below the scroll the page is drawn at. */
 	control = element->control;
-	if (control != NULL && control->drawn) {
-		top = control->caret_top - view_drawn_scroll(view);
-		caret[0] = layout_to_px(control->caret_x);
+	if (control != NULL && control->drawn && page_frame_tree(view->page, element->node.document, &tree, &left, &frame_top)) {
+		top = frame_top + control->caret_top - view_drawn_scroll(view);
+		caret[0] = layout_to_px(left + control->caret_x);
 		caret[1] = layout_to_px(top);
 		caret[2] = 1.0f;
 		caret[3] = layout_to_px(control->caret_height);
@@ -4660,6 +4706,9 @@ view_make_remote_page(
 	if (error != 0)
 		return error;
 
+	/* A frame's document has no autofocus of its own. */
+	page_set_nested(made);
+
 	/* Its scripts see its size, its parent's color scheme and the view's fonts, write their console through the view. */
 	page_set_viewport(made, width, height);
 	page_set_color_scheme(made, dark);
@@ -4854,7 +4903,7 @@ view_start_load(
 	view->arrived_no_store = 0;
 
 	/* The request. */
-	error = page_net_fetch(view->loader, path, view_document_arrived, view, &view->pending);
+	error = page_net_fetch(view->loader, path, NET_FETCH_DOCUMENT, view_document_arrived, view, &view->pending);
 	if (error != 0) {
 		view_failed(view, path, error, "");
 		free(copy);
@@ -5244,6 +5293,7 @@ view_prefetch_start(
 {
 	struct view_prefetch_script *script;
 	struct wb_vector locations;
+	struct wb_vector kinds;
 	char *location;
 	size_t index;
 	int error;
@@ -5253,7 +5303,8 @@ view_prefetch_start(
 
 	/* The scripts the document names (a failure to scan leaves the parser to read them). */
 	wb_vector_init(&locations, sizeof(char *));
-	error = page_scan_scripts(url, bytes, length, &locations);
+	wb_vector_init(&kinds, sizeof(int));
+	error = page_scan_scripts(url, bytes, length, &locations, &kinds);
 
 	/* None: the document need not wait. */
 	if (error != 0 || locations.count == 0) {
@@ -5262,8 +5313,9 @@ view_prefetch_start(
 			free(location);
 		}
 
-		/* Releases the locations vector. */
+		/* Releases the locations vector and the kinds. */
 		wb_vector_release(&locations);
+		wb_vector_release(&kinds);
 		return error;
 	}
 
@@ -5308,7 +5360,7 @@ view_prefetch_start(
 		}
 
 		/* Its request; one that does not start leaves the parser to read it (the entry is dropped). */
-		error = page_net_fetch(view->loader, location, view_prefetch_arrived, script, &script->request);
+		error = page_net_fetch(view->loader, location, *(const int *)wb_vector_at(&kinds, index), view_prefetch_arrived, script, &script->request);
 		if (error != 0) {
 			script->request = NULL;
 			view->prefetches.count--;
@@ -5325,8 +5377,9 @@ view_prefetch_start(
 		view->prefetch_waiting++;
 	}
 
-	/* Releases the locations vector. */
+	/* Releases the locations vector and the kinds. */
 	wb_vector_release(&locations);
+	wb_vector_release(&kinds);
 
 	/* Without memory the waiting ends: the scripts started are cancelled and the parser reads them. */
 	if (error != 0) {
@@ -5473,10 +5526,48 @@ view_stop_load(
 /*
  * Lays the page out at the view's size and paints it when it changed or
  * the view was resized since it was last laid out (opening the fonts the
- * first time), and keeps the scroll inside the new document.
+ * first time), and keeps the scroll inside the new document.  The focus
+ * then leaves an element that can no longer have it (the rendering
+ * update's focus fixup); what the listeners of its blur and focusout
+ * changed is laid out again.
  */
 static int
 view_update(
+	struct browser_view *view)
+{
+	int focused;
+	int moved;
+	int error;
+
+	/* The page as it is. */
+	error = view_update_page(view);
+	if (error != 0)
+		return error;
+	if (view->page == NULL)
+		return 0;
+
+	/* The autofocus candidates, then the focus, which the layout may have hidden. */
+	error = page_autofocus_flush(view->page, &focused);
+	if (error != 0)
+		return error;
+	error = page_focus_fixup(view->page, &moved);
+	if (error != 0)
+		return error;
+	if (!moved && !focused)
+		return 0;
+
+	/* The page as the focus's listeners left it (a change they make to the focus waits for the next update). */
+	error = view_update_page(view);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the page is ready to draw. */
+	return 0;
+}
+
+/* Lays the page out at the view's size and paints it when it changed (view_update). */
+static int
+view_update_page(
 	struct browser_view *view)
 {
 	int changed;
@@ -6353,10 +6444,12 @@ view_script_navigation(
 
 	/* Its page, resolved against the page shown, in place of the step shown. */
 	wb_buffer_init(&path);
-	error = page_resolve_location(view->path, location, &path);
+	error = page_resolve_document(view->path, location, &path);
 	free(location);
-	if (error == 0)
+	if (error == 0) {
+		view_before_unload(view);
 		(void)view_navigate(view, wb_buffer_string(&path), VIEW_STEP_REPLACE, view->history_index);
+	}
 	wb_buffer_release(&path);
 }
 

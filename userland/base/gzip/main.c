@@ -12,7 +12,7 @@
  * deflate stream (RFC 1951) and a trailer that holds the CRC-32 and the
  * length of the data.  gunzip, which is gzip -d, expands such files again
  * member after member and checks each member's trailer; zcat is gunzip -c.
- * The deflate streams are made and read by libz-compat.  Data made by
+ * The deflate streams are made and read by libz.  Data made by
  * compress (the .Z format) is expanded as well, with compress's own LZW
  * decoder.
  *
@@ -23,7 +23,7 @@
 
 #include "userland/base/common/lzw.h"
 
-#include <compat/zlib/zlib.h>
+#include <zlib/zlib.h>
 
 #include <errno.h>
 #include <fcntl.h>

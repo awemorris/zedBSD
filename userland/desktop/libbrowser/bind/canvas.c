@@ -1922,10 +1922,10 @@ canvas_draw_image_method(
 /*
  * Finds the picture an element gives drawImage: its bitmap, whether it is
  * of another origin (*flags), and whether the call ends without drawing
- * (*skip: the picture is not there yet, or a video has no frame the page
- * holds).  Throws InvalidStateError for an image that failed to load
- * and for a canvas with no area, naming the method (drawImage or
- * createPattern) in its message.
+ * (*skip: the picture is not there yet, or a video has no frame yet).
+ * Throws InvalidStateError for an image that failed to load and for a
+ * canvas with no area, naming the method (drawImage or createPattern) in
+ * its message.
  */
 static int
 canvas_draw_source(

@@ -99,13 +99,21 @@ struct cascade_kept {
 	size_t size;
 };
 
+/* One place of the engine's table of custom property nodes: the node (NULL: the place is free) and its hash. */
+struct cascade_custom_slot {
+	const struct css_custom *node;
+	uint32_t hash;
+};
+
 /*
  * The style sheets of a document, the atoms the matching looks up, and
  * the buffers the matching of one element reuses: the atoms of its
  * classes, the index entries that may match it, and a class name's
  * characters on their way to an atom.  The arena holds what lives as long
  * as the engine: the media lists of <link> elements and the elements'
- * custom properties, which the computed styles point at.  pseudo_wanted is
+ * custom properties, which the computed styles point at (a node of the same
+ * content and the same next node is made once: custom_slots, an open
+ * addressing table, finds it).  pseudo_wanted is
  * the pseudo-element being styled (CSS_PSEUDO_ELEMENT_NONE for the element
  * itself), and pseudo_seen collects, while an element is styled, the bits
  * of the pseudo-elements some rule gives it.
@@ -177,6 +185,10 @@ struct css_engine {
 	uint64_t stat_restyle_hits;
 	/* The bytes of the engine's arena that the computed styles of custom properties took (they stay until the engine goes: css_engine_arena_bytes). */
 	uint64_t stat_arena;
+	/* The nodes of custom properties made so far, by content (custom_capacity places, a power of two, none before the first node; custom_count are taken). */
+	struct cascade_custom_slot *custom_slots;
+	size_t custom_capacity;
+	size_t custom_count;
 	/* Told of an element whose style came out different from the one kept (or that had none kept): the layout must be made again for it. */
 	void (*changed)(void *context, struct dom_element *element);
 	void *changed_context;
@@ -348,8 +360,20 @@ static int cascade_in_scope(struct css_engine *engine, struct dom_element *eleme
 static int cascade_compare(const void *left, const void *right);
 static int cascade_customs(struct css_engine *engine, struct css_style *style, const struct cascade_match *matches, size_t count);
 static int cascade_customs_equal(const struct css_custom *left, const struct css_custom *right);
+static int cascade_customs_make(struct css_engine *engine, struct css_style *style, const struct cascade_match *matches, size_t count, const struct css_custom *inherited, struct wb_arena *drafts, struct wb_vector *owned, struct wb_vector *made, struct wb_vector *tokens);
+static int cascade_tokens_same(const struct css_token *left, const struct css_token *right, size_t count);
+static uint32_t cascade_custom_hash(const struct css_custom *node);
+static int cascade_custom_intern(struct css_engine *engine, const struct css_custom *draft, const struct css_custom **kept);
 static int cascade_substitute(const struct css_custom *list, const struct css_token *tokens, size_t count, int depth, struct wb_vector *out);
 static const struct css_custom *cascade_custom_find(const struct css_custom *list, const struct css_token *name);
+static const struct css_custom *cascade_custom_lookup(const struct css_custom *list, const struct vm_string *name);
+static int cascade_custom_keyword(const struct css_token *tokens, size_t count);
+static int cascade_write_tokens(const struct css_token *tokens, size_t count, struct wb_units *out);
+static int cascade_write_ascii(struct wb_units *out, const char *ascii);
+static int cascade_write_name(struct wb_units *out, const uint16_t *text, size_t length, int identifier);
+static int cascade_write_number(struct wb_units *out, double value);
+static int cascade_write_token(struct wb_units *out, const struct css_token *token);
+static int cascade_comment_between(const struct css_token *left, const struct css_token *right);
 static int cascade_keep_tokens(struct css_engine *engine, const struct css_token *tokens, size_t count, const struct css_token **kept);
 static int cascade_resolve_pending(struct css_engine *engine, const struct css_style *style, struct wb_vector *list, struct wb_arena *scratch);
 static struct css_length cascade_calc(struct css_engine *engine, const struct css_calc *calc, float font_size);
@@ -545,6 +569,7 @@ css_engine_destroy(
 	wb_vector_release(&engine->kept_anchors);
 	wb_vector_release(&engine->kept_names);
 	free(engine->scope_memo);
+	free(engine->custom_slots);
 	wb_arena_release(&engine->arena);
 	free(engine);
 }
@@ -1167,7 +1192,7 @@ css_engine_compute(
 	if (!cascade_animation_suppressed) {
 		cached = engine->style_capacity != 0 ? cascade_style_slot(engine, element) : NULL;
 		if (cached != NULL && cached->element != NULL) {
-			/* A list of custom properties made anew with the same content is the one kept (the pointers would tell the styles apart). */
+			/* A list of custom properties is made once for its content, so it is the one kept already; the content is compared as well, to be sure. */
 			if (style->custom != cached->style->custom && cascade_customs_equal(style->custom, cached->style->custom))
 				style->custom = cached->style->custom;
 			same = memcmp(cached->style, style, sizeof(*style)) == 0;
@@ -1175,7 +1200,8 @@ css_engine_compute(
 				/*
 				 * A style that differs only in its custom properties changes nothing a box is made of (they reach
 				 * a box only through the properties that use them, which differ then): kept as it is now, without
-				 * telling anyone.  Nothing outside the cascade reads the custom properties of a style.
+				 * telling anyone.  A script reads the custom properties from the style the engine keeps (the
+				 * host's custom_style), not from a box's copy of it.
 				 */
 				if (cascade_style_same_but_custom(cached->style, style))
 					same = 1;
@@ -3039,7 +3065,11 @@ cascade_add_declarations(
  * Gives the element its custom properties: its parent's list, with the
  * ones it declares in front (the last declaration of a name found first),
  * each with its var() references replaced; a property whose references
- * cannot be replaced is invalid.  The list lives in the engine's arena.
+ * cannot be replaced is invalid.  The element's nodes are first made in a
+ * draft arena; then, one by one from the parent's list on, each is replaced
+ * by the node of the engine's arena that has the same content and the same
+ * next node, or made there when there is none.  An element that is styled
+ * again to the same properties so gets the same list.
  */
 static int
 cascade_customs(
@@ -3048,26 +3078,65 @@ cascade_customs(
 	const struct cascade_match *matches,
 	size_t count)
 {
+	const struct css_custom *inherited;
+	struct wb_arena drafts;
+	struct wb_vector owned;
+	struct wb_vector made;
+	struct wb_vector tokens;
+	int error;
+
+	/* The buffers of the work. */
+	inherited = style->custom;
+	wb_arena_init(&drafts, 0);
+	wb_vector_init(&owned, sizeof(struct css_custom *));
+	wb_vector_init(&made, sizeof(struct css_custom *));
+	wb_vector_init(&tokens, sizeof(struct css_token));
+	error = cascade_customs_make(engine, style, matches, count, inherited, &drafts, &owned, &made, &tokens);
+
+	/* A failure leaves the parent's list, not a draft that goes with the buffers. */
+	if (error != 0)
+		style->custom = inherited;
+
+	/* The buffers are no longer needed. */
+	wb_vector_release(&tokens);
+	wb_vector_release(&made);
+	wb_vector_release(&owned);
+	wb_arena_release(&drafts);
+	return error;
+}
+
+/* Makes the element's custom properties (the work of cascade_customs, with its buffers). */
+static int
+cascade_customs_make(
+	struct css_engine *engine,
+	struct css_style *style,
+	const struct cascade_match *matches,
+	size_t count,
+	const struct css_custom *inherited,
+	struct wb_arena *drafts,
+	struct wb_vector *owned,
+	struct wb_vector *made,
+	struct wb_vector *tokens)
+{
+	const struct css_custom *parent;
+	const struct css_custom *kept;
 	struct css_custom *node;
 	struct css_custom **own;
-	struct wb_vector owned;
-	struct wb_vector tokens;
+	struct css_custom **drafted;
+	struct css_token *copy;
 	size_t index;
+	int keyword;
 	int error;
 
 	/* The element's own properties go in front of the inherited list, in cascade order. */
-	wb_vector_init(&owned, sizeof(struct css_custom *));
 	for (index = 0; index < count; index++) {
 		if (matches[index].declaration->property != CSS_PROP_CUSTOM)
 			continue;
 
 		/* A node for the declaration, its tokens as written for now. */
-		engine->stat_arena += sizeof(*node);
-		node = wb_arena_zalloc(&engine->arena, sizeof(*node));
-		if (node == NULL) {
-			wb_vector_release(&owned);
+		node = wb_arena_zalloc(drafts, sizeof(*node));
+		if (node == NULL)
 			return ENOMEM;
-		}
 
 		/* The node is the list's first now. */
 		node->name = matches[index].declaration->custom_name;
@@ -3075,31 +3144,47 @@ cascade_customs(
 		node->count = matches[index].declaration->raw_count;
 		node->next = style->custom;
 		style->custom = node;
-		error = wb_vector_push(&owned, &node);
-		if (error != 0) {
-			wb_vector_release(&owned);
+		error = wb_vector_push(made, &node);
+		if (error != 0)
 			return ENOMEM;
+
+		/* A CSS-wide keyword is no value to replace: initial makes the property invalid, the others take the parent's. */
+		keyword = cascade_custom_keyword(node->tokens, node->count);
+		if (keyword == 1) {
+			node->invalid = 1;
+			node->tokens = NULL;
+			node->count = 0;
+			continue;
 		}
+		if (keyword == 2) {
+			parent = cascade_custom_lookup(inherited, node->name);
+			node->tokens = NULL;
+			node->count = 0;
+			if (parent != NULL && !parent->invalid) {
+				node->tokens = parent->tokens;
+				node->count = parent->count;
+			} else {
+				node->invalid = 1;
+			}
+			continue;
+		}
+		error = wb_vector_push(owned, &node);
+		if (error != 0)
+			return ENOMEM;
 	}
 
 	/* An element that declares none shares its parent's list. */
-	if (owned.count == 0) {
-		wb_vector_release(&owned);
+	if (style->custom == inherited)
 		return 0;
-	}
 
-	/* Each own property's tokens, with their references replaced, copied into the engine's arena. */
-	own = owned.items;
-	wb_vector_init(&tokens, sizeof(struct css_token));
-	for (index = 0; index < owned.count; index++) {
+	/* Each own property's tokens, with their references replaced, copied into the draft arena. */
+	own = owned->items;
+	for (index = 0; index < owned->count; index++) {
 		node = own[index];
-		wb_vector_clear(&tokens);
-		error = cascade_substitute(style->custom, node->tokens, node->count, 0, &tokens);
-		if (error == ENOMEM) {
-			wb_vector_release(&tokens);
-			wb_vector_release(&owned);
+		wb_vector_clear(tokens);
+		error = cascade_substitute(style->custom, node->tokens, node->count, 0, tokens);
+		if (error == ENOMEM)
 			return error;
-		}
 
 		/* A reference that cannot be replaced makes the property invalid. */
 		if (error != 0) {
@@ -3109,23 +3194,188 @@ cascade_customs(
 			continue;
 		}
 
-		/* The replaced tokens, kept as long as the engine. */
-		error = cascade_keep_tokens(engine, tokens.items, tokens.count, &node->tokens);
-		if (error != 0) {
-			wb_vector_release(&tokens);
-			wb_vector_release(&owned);
-			return error;
+		/* The replaced tokens (their text stays in the sheet or the engine's arena). */
+		copy = NULL;
+		if (tokens->count != 0) {
+			copy = wb_arena_alloc(drafts, tokens->count * sizeof(*copy));
+			if (copy == NULL)
+				return ENOMEM;
+			memcpy(copy, tokens->items, tokens->count * sizeof(*copy));
 		}
 
 		/* The node holds the replaced tokens. */
-		node->count = tokens.count;
+		node->tokens = copy;
+		node->count = tokens->count;
 	}
 
-	/* The buffers are no longer needed. */
-	wb_vector_release(&tokens);
-	wb_vector_release(&owned);
+	/* The nodes of the engine's arena, from the parent's list on: the first draft is next to it, each next is the one before. */
+	drafted = made->items;
+	kept = inherited;
+	for (index = 0; index < made->count; index++) {
+		drafted[index]->next = kept;
+		error = cascade_custom_intern(engine, drafted[index], &kept);
+		if (error != 0)
+			return error;
+	}
 
 	/* Succeeded: the element has its custom properties. */
+	style->custom = kept;
+	return 0;
+}
+
+/* Tells whether two arrays of tokens are the same: their kind, extent, text and number. */
+static int
+cascade_tokens_same(
+	const struct css_token *left,
+	const struct css_token *right,
+	size_t count)
+{
+	size_t index;
+
+	/* Token by token. */
+	for (index = 0; index < count; index++) {
+		if (left[index].type != right[index].type ||
+		    left[index].source_start != right[index].source_start ||
+		    left[index].source_end != right[index].source_end ||
+		    left[index].length != right[index].length ||
+		    left[index].number != right[index].number ||
+		    left[index].integer != right[index].integer ||
+		    left[index].delim != right[index].delim ||
+		    left[index].hash_is_id != right[index].hash_is_id)
+			return 0;
+		if (left[index].length != 0U && left[index].text != right[index].text &&
+		    memcmp(left[index].text, right[index].text, left[index].length * sizeof(uint16_t)) != 0)
+			return 0;
+	}
+
+	/* Succeeded: the same. */
+	return 1;
+}
+
+/* Hashes a node by its name, its next node, its validity and its tokens (the names are atoms, so their pointers stand for them). */
+static uint32_t
+cascade_custom_hash(
+	const struct css_custom *node)
+{
+	const struct css_token *token;
+	uint64_t bits;
+	double number;
+	uint32_t hash;
+	size_t index;
+
+	/* The name, the next node, the validity and the count. */
+	hash = wb_hash_bytes(&node->name, sizeof(node->name));
+	hash = hash * 31U + wb_hash_bytes(&node->next, sizeof(node->next));
+	hash = hash * 31U + (uint32_t)node->invalid;
+	hash = hash * 31U + (uint32_t)node->count;
+
+	/* Each token. */
+	for (index = 0; index < node->count; index++) {
+		token = &node->tokens[index];
+		hash = hash * 31U + (uint32_t)token->type;
+		hash = hash * 31U + (uint32_t)token->source_start;
+		hash = hash * 31U + (uint32_t)token->source_end;
+		hash = hash * 31U + (uint32_t)token->integer;
+		hash = hash * 31U + token->delim;
+		hash = hash * 31U + (uint32_t)token->hash_is_id;
+
+		/* The number, with the two zeros alike. */
+		number = token->number;
+		if (number == 0.0)
+			number = 0.0;
+		memcpy(&bits, &number, sizeof(bits));
+		hash = hash * 31U + (uint32_t)(bits & 0xffffffffU) + (uint32_t)(bits >> 32);
+
+		/* The text. */
+		if (token->length != 0U)
+			hash = hash * 31U + wb_hash_units(token->text, token->length);
+	}
+
+	/* Succeeded: the hash. */
+	return hash;
+}
+
+/*
+ * Gives the node of the engine's arena that has a draft's content and next
+ * node, making it when there is none.  The lists of the nodes end in NULL, so
+ * two nodes with the same content and the same next node are the same list.
+ */
+static int
+cascade_custom_intern(
+	struct css_engine *engine,
+	const struct css_custom *draft,
+	const struct css_custom **kept)
+{
+	struct cascade_custom_slot *slots;
+	struct cascade_custom_slot *slot;
+	struct css_custom *node;
+	const struct css_custom *found;
+	size_t capacity;
+	size_t index;
+	size_t place;
+	uint32_t hash;
+	int error;
+
+	/* A node met before is the one kept. */
+	hash = cascade_custom_hash(draft);
+	if (engine->custom_capacity != 0U) {
+		place = hash & (engine->custom_capacity - 1U);
+		while (engine->custom_slots[place].node != NULL) {
+			slot = &engine->custom_slots[place];
+			found = slot->node;
+			if (slot->hash == hash && found->next == draft->next &&
+			    found->invalid == draft->invalid && found->count == draft->count &&
+			    (found->name == draft->name || vm_string_equal(found->name, draft->name)) &&
+			    cascade_tokens_same(found->tokens, draft->tokens, draft->count)) {
+				*kept = found;
+				return 0;
+			}
+			place = (place + 1U) & (engine->custom_capacity - 1U);
+		}
+	}
+
+	/* The table grows before it is half full; its places are taken in again by their hashes. */
+	if ((engine->custom_count + 1U) * 2U > engine->custom_capacity) {
+		capacity = engine->custom_capacity == 0U ? 256U : engine->custom_capacity * 2U;
+		slots = calloc(capacity, sizeof(*slots));
+		if (slots == NULL)
+			return ENOMEM;
+		for (index = 0; index < engine->custom_capacity; index++) {
+			if (engine->custom_slots[index].node == NULL)
+				continue;
+			place = engine->custom_slots[index].hash & (capacity - 1U);
+			while (slots[place].node != NULL)
+				place = (place + 1U) & (capacity - 1U);
+			slots[place] = engine->custom_slots[index];
+		}
+		free(engine->custom_slots);
+		engine->custom_slots = slots;
+		engine->custom_capacity = capacity;
+	}
+
+	/* The new node, in the engine's arena. */
+	engine->stat_arena += sizeof(*node);
+	node = wb_arena_zalloc(&engine->arena, sizeof(*node));
+	if (node == NULL)
+		return ENOMEM;
+	node->name = draft->name;
+	node->invalid = draft->invalid;
+	node->next = draft->next;
+	node->count = draft->count;
+	error = cascade_keep_tokens(engine, draft->tokens, draft->count, &node->tokens);
+	if (error != 0)
+		return error;
+
+	/* It goes in the first free place of its hash. */
+	place = hash & (engine->custom_capacity - 1U);
+	while (engine->custom_slots[place].node != NULL)
+		place = (place + 1U) & (engine->custom_capacity - 1U);
+	engine->custom_slots[place].node = node;
+	engine->custom_slots[place].hash = hash;
+	engine->custom_count++;
+
+	/* Succeeded: the node. */
+	*kept = node;
 	return 0;
 }
 
@@ -3228,8 +3478,6 @@ cascade_customs_equal(
 	const struct css_custom *left,
 	const struct css_custom *right)
 {
-	size_t index;
-
 	/* Node by node, until the lists meet or end. */
 	while (left != right) {
 		if (left == NULL || right == NULL)
@@ -3240,20 +3488,8 @@ cascade_customs_equal(
 			return 0;
 
 		/* The tokens. */
-		for (index = 0; index < left->count; index++) {
-			if (left->tokens[index].type != right->tokens[index].type ||
-			    left->tokens[index].source_start != right->tokens[index].source_start ||
-			    left->tokens[index].source_end != right->tokens[index].source_end ||
-			    left->tokens[index].length != right->tokens[index].length ||
-			    left->tokens[index].number != right->tokens[index].number ||
-			    left->tokens[index].integer != right->tokens[index].integer ||
-			    left->tokens[index].delim != right->tokens[index].delim ||
-			    left->tokens[index].hash_is_id != right->tokens[index].hash_is_id)
-				return 0;
-			if (left->tokens[index].length != 0U && left->tokens[index].text != right->tokens[index].text &&
-			    memcmp(left->tokens[index].text, right->tokens[index].text, left->tokens[index].length * sizeof(uint16_t)) != 0)
-				return 0;
-		}
+		if (!cascade_tokens_same(left->tokens, right->tokens, left->count))
+			return 0;
 		left = left->next;
 		right = right->next;
 	}
@@ -3285,6 +3521,452 @@ cascade_custom_find(
 
 	/* No property of the name. */
 	return NULL;
+}
+
+/* Finds the first custom property of a name in a list, valid or not (NULL when it has none). */
+static const struct css_custom *
+cascade_custom_lookup(
+	const struct css_custom *list,
+	const struct vm_string *name)
+{
+	const struct css_custom *node;
+	int same;
+
+	/* The first node of the name is the one that wins. */
+	for (node = list; node != NULL; node = node->next) {
+		same = node->name == name || vm_string_equal(node->name, name);
+		if (same)
+			return node;
+	}
+
+	/* No property of the name. */
+	return NULL;
+}
+
+/*
+ * Tells which CSS-wide keyword a custom property's value is: 1 for
+ * initial, 2 for inherit, unset, revert and revert-layer (they all give the
+ * parent's value for a custom property), 0 for any other value.
+ */
+static int
+cascade_custom_keyword(
+	const struct css_token *tokens,
+	size_t count)
+{
+	const struct css_token *word;
+	size_t index;
+
+	/* The one token that is not a space. */
+	word = NULL;
+	for (index = 0; index < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE || tokens[index].type == CSS_TOKEN_EOF)
+			continue;
+		if (word != NULL)
+			return 0;
+		word = &tokens[index];
+	}
+	if (word == NULL || word->type != CSS_TOKEN_IDENT)
+		return 0;
+
+	/* The keywords. */
+	if (css_ident_equal(word, "initial"))
+		return 1;
+	if (css_ident_equal(word, "inherit") || css_ident_equal(word, "unset") ||
+	    css_ident_equal(word, "revert") || css_ident_equal(word, "revert-layer"))
+		return 2;
+
+	/* An ordinary value. */
+	return 0;
+}
+
+/*
+ * Writes the value of a custom property of a style as a script reads it:
+ * its tokens serialized.  *found is 0 when the style has no valid property
+ * of the name.  The list the style points at lives as long as the engine
+ * that computed it.
+ */
+int
+css_custom_value(
+	const struct css_style *style,
+	const struct vm_string *name,
+	struct wb_units *out,
+	int *found)
+{
+	const struct css_custom *node;
+	int error;
+
+	/* The first node of the name decides; an invalid one is as good as none. */
+	*found = 0;
+	node = cascade_custom_lookup(style->custom, name);
+	if (node == NULL || node->invalid)
+		return 0;
+
+	/* Its tokens. */
+	error = cascade_write_tokens(node->tokens, node->count, out);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the value is written. */
+	*found = 1;
+	return 0;
+}
+
+/*
+ * Writes tokens as CSS text: leading and trailing spaces dropped, a run of
+ * them one space, and a comment between two tokens that would read as one
+ * token when written side by side.
+ */
+static int
+cascade_write_tokens(
+	const struct css_token *tokens,
+	size_t count,
+	struct wb_units *out)
+{
+	const struct css_token *previous;
+	size_t index;
+	int space;
+	int error;
+
+	/* Each token. */
+	previous = NULL;
+	space = 0;
+	for (index = 0; index < count; index++) {
+		/* A space is written only when something follows it, and not first. */
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE) {
+			space = previous != NULL;
+			continue;
+		}
+
+		/* A token with nothing to write. */
+		if (tokens[index].type == CSS_TOKEN_EOF || tokens[index].type == CSS_TOKEN_BAD_STRING || tokens[index].type == CSS_TOKEN_BAD_URL)
+			continue;
+
+		/* The pending space, or the comment that keeps two tokens apart. */
+		if (space) {
+			error = cascade_write_ascii(out, " ");
+			if (error != 0)
+				return error;
+		} else if (previous != NULL && cascade_comment_between(previous, &tokens[index])) {
+			error = cascade_write_ascii(out, "/**/");
+			if (error != 0)
+				return error;
+		}
+
+		/* The token. */
+		error = cascade_write_token(out, &tokens[index]);
+		if (error != 0)
+			return error;
+		previous = &tokens[index];
+		space = 0;
+	}
+
+	/* Succeeded: the tokens are written. */
+	return 0;
+}
+
+/* Appends ASCII characters. */
+static int
+cascade_write_ascii(
+	struct wb_units *out,
+	const char *ascii)
+{
+	uint16_t unit;
+	size_t index;
+	int error;
+
+	/* Each character as a UTF-16 unit. */
+	for (index = 0; ascii[index] != '\0'; index++) {
+		unit = (uint16_t)(unsigned char)ascii[index];
+		error = wb_units_append(out, &unit, 1);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the characters are appended. */
+	return 0;
+}
+
+/*
+ * Writes a name as CSS serializes one: NUL becomes U+FFFD, a control
+ * character is escaped as a code point, and so is a digit that starts an
+ * identifier (or follows its starting hyphen), a lone hyphen is escaped,
+ * and any other character that is not a name character gets a backslash.
+ * A name that is not an identifier (a hash's) may start with a digit.
+ */
+static int
+cascade_write_name(
+	struct wb_units *out,
+	const uint16_t *text,
+	size_t length,
+	int identifier)
+{
+	char escape[16];
+	uint16_t unit;
+	size_t index;
+	int code_point;
+	int plain;
+	int error;
+
+	/* Each character, looking back at the first. */
+	for (index = 0; index < length; index++) {
+		unit = text[index];
+
+		/* NUL becomes the replacement character. */
+		if (unit == 0) {
+			unit = 0xfffd;
+			error = wb_units_append(out, &unit, 1);
+			if (error != 0)
+				return error;
+			continue;
+		}
+
+		/* Controls, and a digit at the start of an identifier or after its starting hyphen, are code points. */
+		code_point = 0;
+		if ((unit >= 0x01 && unit <= 0x1f) || unit == 0x7f)
+			code_point = 1;
+		else if (identifier && index == 0 && unit >= '0' && unit <= '9')
+			code_point = 1;
+		else if (identifier && index == 1 && text[0] == '-' && unit >= '0' && unit <= '9')
+			code_point = 1;
+		if (code_point) {
+			snprintf(escape, sizeof(escape), "\\%x ", (unsigned)unit);
+			error = cascade_write_ascii(out, escape);
+			if (error != 0)
+				return error;
+			continue;
+		}
+
+		/* A hyphen alone is escaped. */
+		if (identifier && index == 0 && unit == '-' && length == 1) {
+			error = cascade_write_ascii(out, "\\-");
+			if (error != 0)
+				return error;
+			continue;
+		}
+
+		/* Name characters stay as they are. */
+		plain = 0;
+		if (unit >= 0x80 || unit == '-' || unit == '_')
+			plain = 1;
+		else if ((unit >= '0' && unit <= '9') || (unit >= 'a' && unit <= 'z') || (unit >= 'A' && unit <= 'Z'))
+			plain = 1;
+		if (plain) {
+			error = wb_units_append(out, &unit, 1);
+			if (error != 0)
+				return error;
+			continue;
+		}
+
+		/* Anything else is escaped with a backslash. */
+		escape[0] = '\\';
+		escape[1] = (char)unit;
+		escape[2] = '\0';
+		error = cascade_write_ascii(out, escape);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the name is written. */
+	return 0;
+}
+
+/* Writes a number with 15 significant digits, a point for the decimal mark and no negative zero. */
+static int
+cascade_write_number(
+	struct wb_units *out,
+	double value)
+{
+	char text[64];
+	size_t index;
+
+	/* The digits, whatever the locale's decimal mark is. */
+	snprintf(text, sizeof(text), "%.15g", value);
+	for (index = 0; text[index] != '\0'; index++) {
+		if (text[index] == ',')
+			text[index] = '.';
+	}
+
+	/* Zero has no sign. */
+	if (strcmp(text, "-0") == 0)
+		return cascade_write_ascii(out, "0");
+
+	/* Succeeded: the text. */
+	return cascade_write_ascii(out, text);
+}
+
+/* Writes one token as CSS text (a token that writes nothing is not given). */
+static int
+cascade_write_token(
+	struct wb_units *out,
+	const struct css_token *token)
+{
+	char escape[16];
+	uint16_t unit;
+	size_t index;
+	int error;
+
+	switch (token->type) {
+	case CSS_TOKEN_IDENT:
+		return cascade_write_name(out, token->text, token->length, 1);
+	case CSS_TOKEN_FUNCTION:
+		error = cascade_write_name(out, token->text, token->length, 1);
+		if (error != 0)
+			return error;
+		return cascade_write_ascii(out, "(");
+	case CSS_TOKEN_AT_KEYWORD:
+		error = cascade_write_ascii(out, "@");
+		if (error != 0)
+			return error;
+		return cascade_write_name(out, token->text, token->length, 1);
+	case CSS_TOKEN_HASH:
+		error = cascade_write_ascii(out, "#");
+		if (error != 0)
+			return error;
+		return cascade_write_name(out, token->text, token->length, 0);
+	case CSS_TOKEN_STRING:
+		/* Quoted, with the quote and the backslash escaped. */
+		error = cascade_write_ascii(out, "\"");
+		if (error != 0)
+			return error;
+		for (index = 0; index < token->length; index++) {
+			unit = token->text[index];
+			if (unit == 0) {
+				unit = 0xfffd;
+				error = wb_units_append(out, &unit, 1);
+			} else if ((unit >= 0x01 && unit <= 0x1f) || unit == 0x7f) {
+				snprintf(escape, sizeof(escape), "\\%x ", (unsigned)unit);
+				error = cascade_write_ascii(out, escape);
+			} else if (unit == '"' || unit == '\\') {
+				escape[0] = '\\';
+				escape[1] = (char)unit;
+				escape[2] = '\0';
+				error = cascade_write_ascii(out, escape);
+			} else {
+				error = wb_units_append(out, &unit, 1);
+			}
+			if (error != 0)
+				return error;
+		}
+		return cascade_write_ascii(out, "\"");
+	case CSS_TOKEN_URL:
+		/* The address, with what would end or quote it escaped. */
+		error = cascade_write_ascii(out, "url(");
+		if (error != 0)
+			return error;
+		for (index = 0; index < token->length; index++) {
+			unit = token->text[index];
+			if (unit == 0) {
+				unit = 0xfffd;
+				error = wb_units_append(out, &unit, 1);
+			} else if (unit <= 0x20 || unit == 0x7f) {
+				snprintf(escape, sizeof(escape), "\\%x ", (unsigned)unit);
+				error = cascade_write_ascii(out, escape);
+			} else if (unit == '(' || unit == ')' || unit == '"' || unit == '\'' || unit == '\\') {
+				escape[0] = '\\';
+				escape[1] = (char)unit;
+				escape[2] = '\0';
+				error = cascade_write_ascii(out, escape);
+			} else {
+				error = wb_units_append(out, &unit, 1);
+			}
+			if (error != 0)
+				return error;
+		}
+		return cascade_write_ascii(out, ")");
+	case CSS_TOKEN_DELIM:
+		/* A backslash that escapes nothing is followed by a newline. */
+		error = wb_units_append_code_point(out, token->delim);
+		if (error != 0)
+			return error;
+		if (token->delim == '\\')
+			return cascade_write_ascii(out, "\n");
+		return 0;
+	case CSS_TOKEN_NUMBER:
+		return cascade_write_number(out, token->number);
+	case CSS_TOKEN_PERCENTAGE:
+		error = cascade_write_number(out, token->number);
+		if (error != 0)
+			return error;
+		return cascade_write_ascii(out, "%");
+	case CSS_TOKEN_DIMENSION:
+		error = cascade_write_number(out, token->number);
+		if (error != 0)
+			return error;
+		return cascade_write_name(out, token->text, token->length, 1);
+	case CSS_TOKEN_WHITESPACE:
+		return cascade_write_ascii(out, " ");
+	case CSS_TOKEN_CDO:
+		return cascade_write_ascii(out, "<!--");
+	case CSS_TOKEN_CDC:
+		return cascade_write_ascii(out, "-->");
+	case CSS_TOKEN_COLON:
+		return cascade_write_ascii(out, ":");
+	case CSS_TOKEN_SEMICOLON:
+		return cascade_write_ascii(out, ";");
+	case CSS_TOKEN_COMMA:
+		return cascade_write_ascii(out, ",");
+	case CSS_TOKEN_OPEN_SQUARE:
+		return cascade_write_ascii(out, "[");
+	case CSS_TOKEN_CLOSE_SQUARE:
+		return cascade_write_ascii(out, "]");
+	case CSS_TOKEN_OPEN_PAREN:
+		return cascade_write_ascii(out, "(");
+	case CSS_TOKEN_CLOSE_PAREN:
+		return cascade_write_ascii(out, ")");
+	case CSS_TOKEN_OPEN_CURLY:
+		return cascade_write_ascii(out, "{");
+	case CSS_TOKEN_CLOSE_CURLY:
+		return cascade_write_ascii(out, "}");
+	default:
+		/* The end and the bad tokens write nothing. */
+		return 0;
+	}
+}
+
+/*
+ * Tells whether a comment must stand between two tokens written side by
+ * side, so that they read back as the same two tokens (the pairs of CSS
+ * Syntax Level 3, "Serialization").
+ */
+static int
+cascade_comment_between(
+	const struct css_token *left,
+	const struct css_token *right)
+{
+	int name;
+	int number;
+	int minus;
+	int cdc;
+
+	/* What the right token is. */
+	name = right->type == CSS_TOKEN_IDENT || right->type == CSS_TOKEN_FUNCTION || right->type == CSS_TOKEN_URL || right->type == CSS_TOKEN_BAD_URL;
+	number = right->type == CSS_TOKEN_NUMBER || right->type == CSS_TOKEN_PERCENTAGE || right->type == CSS_TOKEN_DIMENSION;
+	minus = right->type == CSS_TOKEN_DELIM && right->delim == '-';
+	cdc = right->type == CSS_TOKEN_CDC;
+
+	/* What the left one is. */
+	switch (left->type) {
+	case CSS_TOKEN_IDENT:
+		return name || minus || number || cdc || right->type == CSS_TOKEN_OPEN_PAREN;
+	case CSS_TOKEN_AT_KEYWORD:
+	case CSS_TOKEN_HASH:
+	case CSS_TOKEN_DIMENSION:
+		return name || minus || number || cdc;
+	case CSS_TOKEN_NUMBER:
+		return name || number || (right->type == CSS_TOKEN_DELIM && right->delim == '%');
+	case CSS_TOKEN_DELIM:
+		if (left->delim == '#' || left->delim == '-')
+			return name || minus || number || cdc;
+		if (left->delim == '@')
+			return name || minus || cdc;
+		if (left->delim == '.' || left->delim == '+')
+			return number;
+		if (left->delim == '/')
+			return right->type == CSS_TOKEN_DELIM && right->delim == '*';
+		return 0;
+	default:
+		return 0;
+	}
 }
 
 /* Copies tokens and their text into the engine's arena. */
@@ -4383,6 +5065,15 @@ cascade_pseudo_class(
 		if (simple->pseudo == CSS_PSEUDO_REQUIRED)
 			return attribute != NULL;
 		return attribute == NULL;
+	case CSS_PSEUDO_READ_WRITE:
+	case CSS_PSEUDO_READ_ONLY:
+		/* Only an HTML element is in either state, :read-only being the one that is not read-write. */
+		if (element->ns != DOM_NS_HTML)
+			return 0;
+		matches = dom_element_read_write(element);
+		if (simple->pseudo == CSS_PSEUDO_READ_WRITE)
+			return matches;
+		return !matches;
 	case CSS_PSEUDO_ALWAYS:
 		return 1;
 	case CSS_PSEUDO_TARGET:
@@ -4750,7 +5441,7 @@ cascade_class_atoms(
 	/* A string met before has its atoms. */
 	slot = cascade_class_slot(engine, classes);
 	if (slot->classes != NULL) {
-		*atoms = (struct vm_string *const *)engine->class_atoms.items + slot->start;
+		*atoms = engine->class_atoms.items == NULL ? NULL : (struct vm_string *const *)engine->class_atoms.items + slot->start;
 		*count = slot->count;
 		return 0;
 	}

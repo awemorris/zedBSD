@@ -67,4 +67,4 @@ KEILAND_FREEBSD_SETTINGS_SOURCES := \
 	userland/desktop/preview/info.c \
 	userland/desktop/photos/exif.c
 
-$(eval $(call KEILAND_FREEBSD_PROGRAM,settings,bin,$(KEILAND_FREEBSD_SETTINGS_SOURCES),libkeiland.so libwayland-client.so libtruetype.so libpdf.so libpng-compat.so libjpeg-compat.so libgif-compat.so libz-compat.so libvulkan.so.1,-lm -pthread))
+$(eval $(call KEILAND_FREEBSD_PROGRAM,settings,bin,$(KEILAND_FREEBSD_SETTINGS_SOURCES),libkeiland.so libwayland-client.so libtruetype.so libpdf.so libpng.so libjpeg.so libgif.so libz.so libvulkan.so.1,-lm -pthread))

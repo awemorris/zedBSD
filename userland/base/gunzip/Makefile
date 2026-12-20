@@ -10,4 +10,4 @@ GUNZIP_SOURCES := \
 	userland/base/gzip/main.c \
 	userland/base/common/lzw.c
 
-$(eval $(call USERLAND_PACKAGE,gunzip,gunzip,*,y,basic,$(GUNZIP_SOURCES),y,base,base/gunzip,base/libz-compat,,program,,,bin))
+$(eval $(call USERLAND_PACKAGE,gunzip,gunzip,*,y,basic,$(GUNZIP_SOURCES),y,base,base/gunzip,base/libz,,program,,,bin))

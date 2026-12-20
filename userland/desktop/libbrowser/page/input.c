@@ -31,6 +31,9 @@
 /* The deepest element nesting walked (the parser caps nesting too). */
 #define INPUT_DEPTH		512
 
+/* The deepest iframes the sequential focus order goes into (the hit test's). */
+#define INPUT_DEPTH_FRAMES	16
+
 /* The most elements the sequential focus order holds (the rest cannot be reached with Tab). */
 #define INPUT_FOCUS_MAX		4096U
 
@@ -46,27 +49,45 @@
 /*
  * One element of the sequential focus order: the element and its place in
  * the order (its tabindex when that is 1 or more, else 0), with its place
- * in the document to keep ties in the document's order.
+ * in the document to keep ties in the document's order; for an iframe that
+ * stands for the document it shows (which has no order of its own), that
+ * document (NULL otherwise).
  */
 struct input_stop {
 	struct dom_element *element;
+	struct dom_document *document;
 	long order;
 	size_t position;
 };
 
 static struct dom_node *input_key_target(struct page *page);
 static struct dom_element *input_focused(struct page *page);
+static struct dom_document *input_focus_document(struct page *page);
+static int input_shown(struct page *page, const struct dom_node *node);
 static int input_set_focus(struct page *page, struct dom_element *element, int visible);
+static int input_set_focus_in(struct page *page, struct dom_document *document, struct dom_element *element, int visible);
+static int input_paint_ring(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
 static int input_focusable(struct page *page, const struct dom_element *element, long *order);
+static void input_autofocus_inserted(void *context, struct dom_node *node);
+static void input_autofocus_add(struct page *page, struct dom_element *element);
+static void input_autofocus_take(struct page *page, size_t index);
+static void input_autofocus_settle(struct page *page);
+static int input_takes_focus(struct page *page, struct dom_element *element, int laid_out);
+static struct dom_element *input_delegate(struct page *page, struct dom_element *root, int how, int laid_out);
+static int input_svg_link(struct page *page, const struct dom_element *element, struct dom_attribute **attribute);
+static int input_details_summary(const struct dom_element *element);
+static const struct dom_node *input_box_node(const struct dom_element *element);
 static int input_tabindex(struct page *page, const struct dom_element *element, long *value);
 static int input_has_attribute(struct page *page, const struct dom_element *element, const char *name, struct dom_attribute **attribute);
 static int input_equal_folded(const struct vm_string *string, const char *ascii);
 static int input_has_token(const struct vm_string *string, const char *token);
-static int input_rendered(struct page *page, const struct dom_node *node);
+static int input_shown_document(struct page *page, const struct dom_document *document, const struct dom_element *element);
+static int input_rendered(const struct layout_tree *tree, const struct dom_node *node);
 static struct dom_node *input_next(const struct dom_node *node, const struct dom_node *root);
 static int input_link_of(struct page *page, const struct dom_node *node, struct wb_buffer *href, int *found);
 static int input_is_button(const struct dom_node *node);
 static int input_compare_stops(const struct input_stop *left, const struct input_stop *right);
+static int input_order(struct page *page, struct dom_document *document, struct input_stop *stops, size_t *count, int depth);
 static int input_activate_control(struct page *page, struct dom_element *element, struct wb_buffer *href, int *found);
 
 /*
@@ -169,8 +190,8 @@ page_key_event(
 	if (target == NULL)
 		return 0;
 
-	/* The event. */
-	error = bind_fire_key_event(page->window, target, type, key, canceled);
+	/* The event, in the window of the target's document. */
+	error = bind_fire_key_event(page_input_window(page, target), target, type, key, canceled);
 	if (error != 0)
 		return error;
 
@@ -189,15 +210,24 @@ page_focus_at(
 	int x,
 	int y)
 {
+	struct dom_document *document;
+	struct dom_document *shown;
 	struct dom_node *node;
 	long order;
+	int offset_x;
+	int offset_y;
 	int depth;
 	int focusable;
 	int editing;
 	int error;
 
-	/* The element under the point, then its ancestors. */
-	node = page_input_element_at(page, x, y, 0);
+	/* The node under the point, in the document of the iframe it is in (the page's own when none). */
+	document = page->document;
+	node = page_hit_node(page, x, y, &offset_x, &offset_y);
+	if (node != NULL)
+		document = node->document;
+
+	/* Then its ancestors in that document. */
 	for (depth = 0; node != NULL && depth < INPUT_DEPTH; depth++) {
 		/* The first element that can be focused takes the focus. */
 		if (node->type == DOM_ELEMENT) {
@@ -210,10 +240,19 @@ page_focus_at(
 		node = node->parent;
 	}
 
-	/* An element was found, or nothing takes the focus. */
+	/* An element was found, or nothing in the document takes the focus (the document itself has it). */
 	if (depth == INPUT_DEPTH)
 		node = NULL;
-	error = input_set_focus(page, (struct dom_element *)node, 0);
+
+	/* An iframe that shows a document of the page's agent gives the focus to its document. */
+	shown = NULL;
+	if (node != NULL && dom_element_is(node, DOM_NS_HTML, DOM_TAG_IFRAME))
+		shown = page_frame_document(page, (const struct dom_element *)node);
+	if (shown != NULL) {
+		document = shown;
+		node = NULL;
+	}
+	error = input_set_focus_in(page, document, (struct dom_element *)node, 0);
 	if (error != 0)
 		return error;
 
@@ -237,8 +276,11 @@ page_focus_at(
 
 /*
  * Moves the focus to the next element of the sequential focus order, or
- * the previous one (Tab and Shift+Tab), with its ring.  Past either end
- * nothing is focused, and the next move starts again from that end.
+ * the previous one (Tab and Shift+Tab), with its ring.  The order goes
+ * into the documents the page's iframes of its agent show, in the iframe's
+ * place: their own order, or the document itself when it has none.  Past
+ * either end nothing is focused, and the next move starts again from that
+ * end.
  */
 int
 page_focus_move(
@@ -246,19 +288,12 @@ page_focus_move(
 	int backward)
 {
 	struct input_stop *stops;
-	struct input_stop stop;
+	struct dom_document *focus_document;
 	struct dom_element *current;
-	struct dom_node *node;
-	struct dom_element *element;
-	struct dom_element *chosen;
+	struct input_stop *chosen;
 	size_t count;
 	size_t index;
-	size_t moved;
-	size_t position;
-	long order;
-	int comparison;
-	int focusable;
-	int rendered;
+	size_t place;
 	int error;
 
 	/* The room for the order's elements. */
@@ -266,73 +301,58 @@ page_focus_move(
 	if (stops == NULL)
 		return ENOMEM;
 
-	/* The order's elements, in the document's order. */
+	/* The order, with the iframes' documents in their places. */
 	count = 0;
-	position = 0;
-	for (node = page->document->node.first_child;
-	     node != NULL && count < INPUT_FOCUS_MAX;
-	     node = input_next(node, &page->document->node)) {
-		position++;
-		if (node->type != DOM_ELEMENT)
-			continue;
-
-		/* An element that can be focused with a tabindex that is not negative, and is drawn. */
-		element = (struct dom_element *)node;
-		focusable = input_focusable(page, element, &order);
-		if (!focusable || order < 0)
-			continue;
-		rendered = input_rendered(page, node);
-		if (!rendered)
-			continue;
-		stops[count].element = element;
-		stops[count].order = order;
-		stops[count].position = position;
-		count++;
+	error = input_order(page, page->document, stops, &count, 0);
+	if (error != 0) {
+		free(stops);
+		return error;
 	}
 
-	/* The order: tabindex 1 and up first, in their order, then the others; ties in the document's order. */
-	for (index = 1; index < count; index++) {
-		stop = stops[index];
-
-		/* The element moves back past every one that goes after it. */
-		moved = index;
-		while (moved > 0) {
-			comparison = input_compare_stops(&stop, &stops[moved - 1U]);
-			if (comparison >= 0)
-				break;
-			stops[moved] = stops[moved - 1U];
-			moved--;
-		}
-
-		/* It goes in the place left. */
-		stops[moved] = stop;
-	}
-
-	/* The focused element's place in the order (count when it is not in it). */
+	/*
+	 * Where the focus is in the order: its element; for a document that
+	 * has the focus without one, its own stop, or else the place of its
+	 * first stop (count when it is in none).
+	 */
 	current = input_focused(page);
+	focus_document = input_focus_document(page);
+	place = count;
 	for (index = 0; index < count; index++) {
-		if (stops[index].element == current)
+		if (current != NULL && stops[index].document == NULL && stops[index].element == current)
 			break;
+		if (current == NULL && stops[index].document == focus_document)
+			break;
+		if (current == NULL && focus_document != page->document && stops[index].element->node.document == focus_document && place == count)
+			place = index;
 	}
 
-	/* The next element: from nothing, the first (or the last going back); past an end, nothing. */
+	/* The next stop: from nothing, the first (or the last going back); past an end, nothing. */
 	chosen = NULL;
-	if (count != 0 && index == count) {
+	if (index == count && place != count) {
+		/* A document without its own stop: forward its first, back the one before it. */
+		if (!backward)
+			chosen = &stops[place];
+		else if (place > 0)
+			chosen = &stops[place - 1U];
+	} else if (count != 0 && index == count) {
 		if (backward)
-			chosen = stops[count - 1U].element;
+			chosen = &stops[count - 1U];
 		else
-			chosen = stops[0].element;
+			chosen = &stops[0];
 	} else if (!backward && index + 1U < count) {
-		chosen = stops[index + 1U].element;
+		chosen = &stops[index + 1U];
 	} else if (backward && index > 0) {
-		chosen = stops[index - 1U].element;
+		chosen = &stops[index - 1U];
 	}
 
-	/* The order is not needed any more. */
+	/* The focus moves there, with its ring: an element, an iframe's document, or past the end the page's document. */
+	if (chosen == NULL)
+		error = input_set_focus_in(page, page->document, NULL, 1);
+	else if (chosen->document != NULL)
+		error = input_set_focus_in(page, chosen->document, NULL, 1);
+	else
+		error = input_set_focus(page, chosen->element, 1);
 	free(stops);
-
-	/* The focus moves there, with its ring. */
-	error = input_set_focus(page, chosen, 1);
 	if (error != 0)
 		return error;
 
@@ -343,6 +363,128 @@ page_focus_move(
 
 	/* Succeeded: the focus moved. */
 	return 0;
+}
+
+/*
+ * Adds a document's sequential focus order to stops (count of them so
+ * far): its elements that can be focused with a tabindex that is not
+ * negative and are drawn, tabindex 1 and up first, in their order, then
+ * the others, ties in the document's order.  An iframe that shows a
+ * document of the page's agent stands for that document's own order, or
+ * for the document itself (a stop whose document is set) when it has
+ * none; one that shows none (another agent's, or none yet) is left out.
+ */
+static int
+input_order(
+	struct page *page,
+	struct dom_document *document,
+	struct input_stop *stops,
+	size_t *count,
+	int depth)
+{
+	struct layout_tree *tree;
+	struct input_stop *own;
+	struct input_stop stop;
+	struct dom_document *child;
+	struct dom_element *element;
+	struct dom_node *node;
+	layout_unit left;
+	layout_unit top;
+	size_t own_count;
+	size_t index;
+	size_t moved;
+	size_t position;
+	size_t before;
+	long order;
+	int comparison;
+	int focusable;
+	int rendered;
+	int found;
+	int error;
+
+	/* A document not laid out (an iframe's not painted yet) has no order. */
+	found = page_frame_tree(page, document, &tree, &left, &top);
+	if (!found)
+		return 0;
+
+	/* The room for the document's own elements. */
+	own = calloc(INPUT_FOCUS_MAX, sizeof(*own));
+	if (own == NULL)
+		return ENOMEM;
+
+	/* Its elements, in the document's order. */
+	own_count = 0;
+	position = 0;
+	for (node = document->node.first_child;
+	     node != NULL && own_count < INPUT_FOCUS_MAX;
+	     node = input_next(node, &document->node)) {
+		position++;
+		if (node->type != DOM_ELEMENT)
+			continue;
+
+		/* An element that can be focused with a tabindex that is not negative, and is drawn. */
+		element = (struct dom_element *)node;
+		focusable = input_focusable(page, element, &order);
+		if (!focusable || order < 0)
+			continue;
+		rendered = input_rendered(tree, node);
+		if (!rendered)
+			continue;
+		own[own_count].element = element;
+		own[own_count].document = NULL;
+		own[own_count].order = order;
+		own[own_count].position = position;
+		own_count++;
+	}
+
+	/* The order: tabindex 1 and up first, in their order, then the others; ties in the document's order. */
+	for (index = 1; index < own_count; index++) {
+		stop = own[index];
+
+		/* The element moves back past every one that goes after it. */
+		moved = index;
+		while (moved > 0) {
+			comparison = input_compare_stops(&stop, &own[moved - 1U]);
+			if (comparison >= 0)
+				break;
+			own[moved] = own[moved - 1U];
+			moved--;
+		}
+
+		/* It goes in the place left. */
+		own[moved] = stop;
+	}
+
+	/* Into the order, each iframe's document in its place. */
+	error = 0;
+	for (index = 0; index < own_count && *count < INPUT_FOCUS_MAX && error == 0; index++) {
+		/* An element that is not an iframe of the page's agent is a stop. */
+		element = own[index].element;
+		child = NULL;
+		if (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IFRAME))
+			child = page_frame_document(page, element);
+		if (child == NULL) {
+			if (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IFRAME))
+				continue;
+			stops[*count] = own[index];
+			(*count)++;
+			continue;
+		}
+
+		/* An iframe's document: its own order, or the document itself when that is empty. */
+		before = *count;
+		if (depth < INPUT_DEPTH_FRAMES)
+			error = input_order(page, child, stops, count, depth + 1);
+		if (error == 0 && *count == before && *count < INPUT_FOCUS_MAX) {
+			stops[*count] = own[index];
+			stops[*count].document = child;
+			(*count)++;
+		}
+	}
+
+	/* The document's own elements are not needed any more. */
+	free(own);
+	return error;
 }
 
 /*
@@ -394,7 +536,7 @@ page_focus_field(
 		focusable = input_focusable(page, element, &order);
 		if (!focusable)
 			continue;
-		rendered = input_rendered(page, node);
+		rendered = page->laid_out && input_rendered(&page->layout, node);
 		if (rendered)
 			break;
 	}
@@ -425,6 +567,7 @@ page_window_focus(
 	struct page *page,
 	int focused)
 {
+	struct bind_window *window;
 	struct dom_element *element;
 	int error;
 
@@ -439,26 +582,356 @@ page_window_focus(
 	if (element == NULL)
 		return 0;
 
-	/* Losing the focus: blur, then focusout. */
+	/* Losing the focus: blur, then focusout (in the window of the element's document). */
+	window = page_input_window(page, &element->node);
 	if (!focused) {
-		error = bind_fire_focus_event(page->window, &element->node, "blur", 0);
+		error = bind_fire_focus_event(window, &element->node, "blur", 0, NULL);
 		if (error != 0)
 			return error;
-		error = bind_fire_focus_event(page->window, &element->node, "focusout", 1);
+		error = bind_fire_focus_event(window, &element->node, "focusout", 1, NULL);
 		if (error != 0)
 			return error;
 		return 0;
 	}
 
 	/* Having it again: focus, then focusin. */
-	error = bind_fire_focus_event(page->window, &element->node, "focus", 0);
+	error = bind_fire_focus_event(window, &element->node, "focus", 0, NULL);
 	if (error != 0)
 		return error;
-	error = bind_fire_focus_event(page->window, &element->node, "focusin", 1);
+	error = bind_fire_focus_event(window, &element->node, "focusin", 1, NULL);
 	if (error != 0)
 		return error;
 
 	/* Succeeded: the element heard of it. */
+	return 0;
+}
+
+/*
+ * The focus fixup of the rendering update: the focused element that can no
+ * longer be focused (disabled, its href or contenteditable taken away, no
+ * longer drawn) loses the focus to nothing, with blur and focusout (one
+ * taken out of the document lost it already, without events,
+ * input_focused).  Whether it is drawn is asked only of a layout that is
+ * up to date.  *moved says whether the focus moved.
+ */
+int
+page_focus_fixup(
+	struct page *page,
+	int *moved)
+{
+	struct dom_element *element;
+	long order;
+	int focusable;
+	int error;
+
+	/* Nothing focused stays so. */
+	*moved = 0;
+	element = input_focused(page);
+	if (element == NULL)
+		return 0;
+
+	/* An element that can still be focused keeps the focus. */
+	focusable = input_focusable(page, element, &order);
+
+	/* And is drawn, asked of a layout that is up to date. */
+	if (focusable && page->laid_out && !page_needs_layout(page))
+		focusable = input_shown(page, &element->node) != 0;
+	if (focusable)
+		return 0;
+
+	/* Otherwise nothing has it. */
+	*moved = 1;
+	error = input_set_focus(page, NULL, 0);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the focus left the element. */
+	return 0;
+}
+
+/*
+ * The active element of a document the page shows (bind_host.focused): the
+ * focused element when the document has the focus, the iframe the focus is
+ * in when it is in a document one of its iframes shows, or NULL (the body
+ * stands for it).
+ */
+struct dom_element *
+page_focused_host(
+	void *context,
+	struct dom_document *document)
+{
+	struct page *page;
+	struct dom_document *walk;
+	struct dom_element *active;
+	struct dom_element *owner;
+	int shown;
+	int depth;
+
+	/* From the focused element and its document up the iframes, to the document asked about. */
+	page = context;
+	active = input_focused(page);
+	walk = input_focus_document(page);
+	for (depth = 0; walk != document && depth < INPUT_DEPTH; depth++) {
+		/* The page's own document is the end: the document asked about does not have the focus. */
+		if (walk == page->document)
+			return NULL;
+		owner = page_frame_owner(page, walk, &shown);
+		if (owner == NULL)
+			return NULL;
+		active = owner;
+		walk = owner->node.document;
+	}
+
+	/* The document's active element. */
+	if (walk != document)
+		return NULL;
+	return active;
+}
+
+/* The focused element (NULL for none), in the page's document or one its iframes of the same agent show. */
+struct dom_element *
+page_focused_element(
+	struct page *page)
+{
+	return input_focused(page);
+}
+
+/* The document whose window has the focus: the page's own, or one its iframes of the same agent show. */
+struct dom_document *
+page_focused_document(
+	struct page *page)
+{
+	return input_focus_document(page);
+}
+
+/*
+ * The input method's session of the page: it changes when the focus moves
+ * or a script ends what was composed, in the page's document or the
+ * focused one.
+ */
+uint32_t
+page_compose_session(
+	struct page *page)
+{
+	struct dom_document *document;
+	uint32_t session;
+
+	session = page->document->compose_session;
+	document = input_focus_document(page);
+	if (document != page->document)
+		session += document->compose_session;
+	return session;
+}
+
+/*
+ * Does what an element's focus() or blur() asks (bind_host.focus): blur()
+ * takes the focus from the element when it has it; focus() moves it to an
+ * element of the document that can be focused and is drawn (the page is
+ * laid out to tell, as Chromium does; a page that cannot be laid out yet is
+ * taken as drawing it), without moving a text control's caret.  The ring
+ * shows as asked, or for a text control, or when it showed where the focus
+ * was.
+ */
+int
+page_focus_host(
+	void *context,
+	struct dom_element *element,
+	int how)
+{
+	struct dom_element *control;
+	struct dom_document *document;
+	struct page *page;
+	long order;
+	int connected;
+	int focusable;
+	int laid_out;
+	int rendered;
+	int visible;
+	int editing;
+	int shown;
+	int error;
+
+	/* blur(): only the focused element loses the focus. */
+	page = context;
+	if (how == BIND_FOCUS_BLUR) {
+		if (input_focused(page) != element)
+			return 0;
+		return input_set_focus(page, NULL, 0);
+	}
+
+	/* focus(): an element in the document, or one the page's iframes of its agent show. */
+	(void)page_frame_owner(page, element->node.document, &shown);
+	if (!shown)
+		return 0;
+	connected = dom_is_inclusive_ancestor(&element->node.document->node, &element->node);
+	if (!connected)
+		return 0;
+
+	/*
+	 * A dialog or a popover that was just shown: the element of it that
+	 * takes the focus (input_delegate).  The dialog's, or a popover's that
+	 * found one, settles the document's autofocus.
+	 */
+	if (how == BIND_FOCUS_DIALOG || how == BIND_FOCUS_POPOVER) {
+		laid_out = page_layout_current(page);
+		control = input_delegate(page, element, how, laid_out);
+		if (element->node.document == page->document && (how == BIND_FOCUS_DIALOG || control != NULL))
+			input_autofocus_settle(page);
+		if (control == NULL)
+			return 0;
+		element = control;
+		how = BIND_FOCUS_SCRIPT;
+	}
+
+	/* That can be focused, and is drawn (a document without a layout yet is taken as drawing it). */
+	focusable = input_focusable(page, element, &order);
+	if (!focusable)
+		return 0;
+	laid_out = page_layout_current(page);
+	if (laid_out) {
+		rendered = input_shown(page, &element->node);
+		if (rendered == 0)
+			return 0;
+	}
+
+	/* An iframe that shows a document of the page's agent gives the focus to its document. */
+	document = NULL;
+	if (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IFRAME))
+		document = page_frame_document(page, element);
+	if (document != NULL) {
+		if (input_focused(page) == NULL && input_focus_document(page) == document)
+			return 0;
+		return input_set_focus_in(page, document, NULL, 0);
+	}
+
+	/* The focused element keeps it, without events. */
+	if (input_focused(page) == element)
+		return 0;
+
+	/* The ring: as asked, else where it showed before. */
+	visible = page->focused != NULL && page->focus_visible;
+	if (how == BIND_FOCUS_SHOWN)
+		visible = 1;
+	else if (how == BIND_FOCUS_HIDDEN)
+		visible = 0;
+	error = input_set_focus(page, element, visible);
+	if (error != 0)
+		return error;
+
+	/* A text control shows its ring whichever way it got the focus (page_focus_at). */
+	editing = page_is_editing(page);
+	if (editing && how == BIND_FOCUS_SCRIPT && !page->focus_visible) {
+		page->focus_visible = 1;
+		page->focus_generation++;
+	}
+
+	/* Succeeded: the focus is where the script asked. */
+	return 0;
+}
+
+/*
+ * Starts the page's autofocus: the candidates' slots are roots of the heap
+ * (none yet), and the document tells of each node inserted into it
+ * (input_autofocus_inserted).
+ */
+int
+page_autofocus_init(
+	struct page *page)
+{
+	size_t index;
+	int error;
+
+	/* The slots. */
+	for (index = 0; index < PAGE_AUTOFOCUS_MAX; index++) {
+		error = vm_heap_add_root(page->heap, (struct vm_cell **)&page->autofocus[index]);
+		if (error != 0)
+			return error;
+	}
+
+	/* The insertions. */
+	page->document->inserted = input_autofocus_inserted;
+	page->document->inserted_context = page;
+
+	/* Succeeded: the page takes the candidates its document is given. */
+	return 0;
+}
+
+/* Ends the page's autofocus: the document no longer tells the page of its insertions. */
+void
+page_autofocus_release(
+	struct page *page)
+{
+	if (page->document == NULL)
+		return;
+	page->document->inserted = NULL;
+	page->document->inserted_context = NULL;
+}
+
+/* Tells a page that its document is a frame's, not the top-level one: its autofocus is never applied. */
+void
+page_set_nested(
+	struct page *page)
+{
+	input_autofocus_settle(page);
+}
+
+/*
+ * The autofocus of the rendering update (HTML's flush autofocus
+ * candidates): the first candidate that can be focused and is drawn takes
+ * the focus with its ring, and the document's autofocus is settled; the
+ * ones before it are dropped.  A focus that came first (a script's, a
+ * press's) or the target the URL's fragment named drops them all, and a
+ * style sheet that blocks the scripts makes them wait for the next update.
+ * *moved says whether the focus moved.
+ */
+int
+page_autofocus_flush(
+	struct page *page,
+	int *moved)
+{
+	struct dom_element *element;
+	int connected;
+	int focusable;
+	int laid_out;
+	int error;
+
+	/* Nothing to do once settled, or without candidates. */
+	*moved = 0;
+	if (page->autofocus_done || page->autofocus_count == 0)
+		return 0;
+
+	/* A focus or a target that came first. */
+	if (input_focused(page) != NULL || input_focus_document(page) != page->document || page->document->target != NULL) {
+		input_autofocus_settle(page);
+		return 0;
+	}
+
+	/* The sheets the scripts wait for. */
+	if (page_sheets_blocking(page))
+		return 0;
+
+	/* The candidates in their order; one out of the document, or that cannot take the focus, is dropped. */
+	laid_out = page_layout_current(page);
+	while (page->autofocus_count != 0) {
+		element = page->autofocus[0];
+		input_autofocus_take(page, 0);
+		connected = dom_is_inclusive_ancestor(&page->document->node, &element->node);
+		if (!connected)
+			continue;
+		focusable = input_takes_focus(page, element, laid_out);
+		if (!focusable)
+			continue;
+
+		/* The first that can: the autofocus is settled, and it has the focus. */
+		input_autofocus_settle(page);
+		error = page_focus_host(page, element, BIND_FOCUS_SHOWN);
+		if (error != 0)
+			return error;
+		*moved = 1;
+		return 0;
+	}
+
+	/* None could. */
 	return 0;
 }
 
@@ -473,6 +946,7 @@ page_activate_focused(
 	struct wb_buffer *href,
 	int *found)
 {
+	struct bind_window *window;
 	struct dom_element *element;
 	struct bind_mouse mouse;
 	int is_button;
@@ -490,6 +964,10 @@ page_activate_focused(
 	kind = dom_control_kind(element);
 	if (kind != DOM_CONTROL_NONE) {
 		error = input_activate_control(page, element, href, found);
+
+		/* The view navigates the page only: a submission in an iframe's document navigated that document's window (page_activate_control). */
+		if (element->node.document != page->document)
+			*found = 0;
 		return error;
 	}
 
@@ -505,13 +983,22 @@ page_activate_focused(
 
 	/* The click, from the keyboard: no place and the main button. */
 	memset(&mouse, 0, sizeof(mouse));
-	error = bind_fire_mouse_event(page->window, &element->node, "click", &mouse, &canceled);
+	window = page_input_window(page, &element->node);
+	error = bind_fire_mouse_event(window, &element->node, "click", &mouse, &canceled);
 	if (error != 0)
 		return error;
 
 	/* A canceled click follows no link. */
 	if (canceled)
 		*found = 0;
+
+	/* A link in an iframe's document is followed by that document's window (as a click there is), not the view. */
+	if (*found && element->node.document != page->document) {
+		*found = 0;
+		error = bind_click_follow(window, element, 1);
+		if (error != 0)
+			return error;
+	}
 
 	/* Succeeded: the element is activated. */
 	return 0;
@@ -564,7 +1051,11 @@ page_click_follow(
 	int frames_only,
 	int *handled)
 {
+	struct wb_buffer href;
 	struct dom_node *target;
+	int activated;
+	int found;
+	int error;
 
 	*handled = 0;
 	target = page_input_element_at(page, x, y, 1);
@@ -573,6 +1064,15 @@ page_click_follow(
 	if (frames_only && target->document == page->document)
 		return 0;
 	*handled = 1;
+
+	/* A form control in an iframe's document does what it does there (a submission navigates that document's window). */
+	if (target->document != page->document) {
+		wb_buffer_init(&href);
+		error = page_activate_control(page, (struct dom_element *)target, 0, &href, &found, &activated);
+		wb_buffer_release(&href);
+		if (error != 0 || activated)
+			return error;
+	}
 	return bind_click_follow(page_input_window(page, target), (struct dom_element *)target, 1);
 }
 
@@ -618,7 +1118,10 @@ page_focus_rect(
 	struct page *page,
 	struct layout_rect *rect)
 {
+	struct layout_tree *tree;
 	struct dom_element *element;
+	layout_unit left;
+	layout_unit top;
 	int found;
 
 	/* Nothing focused, or a page not laid out, has no rectangle. */
@@ -628,8 +1131,15 @@ page_focus_rect(
 	if (!page->laid_out)
 		return 0;
 
-	/* The element's boxes. */
-	found = layout_node_bounds(&page->layout, &element->node, rect);
+	/* The layout of its document, and where that document is on the page. */
+	found = page_frame_tree(page, element->node.document, &tree, &left, &top);
+	if (!found)
+		return 0;
+
+	/* The element's boxes (an SVG element's are its outermost svg's). */
+	found = layout_node_bounds(tree, input_box_node(element), rect);
+	rect->x += left;
+	rect->y += top;
 
 	/* Reports whether it has any. */
 	return found;
@@ -695,6 +1205,53 @@ int
 page_paint_focus(
 	struct page *page)
 {
+	/* The list shows the focus as it is now. */
+	page->painted_focus = page->focus_generation;
+
+	/* The ring of an element of the page's own document (an iframe's document draws its own, page_paint_frame_focus). */
+	return input_paint_ring(page, &page->paint, &page->layout, page->document);
+}
+
+/*
+ * Adds the focus ring and the caret to the display list just made of the
+ * document an iframe shows (frame-load.c), when the focused element is of
+ * that document: they are clipped and placed with the frame's items.
+ */
+int
+page_paint_frame_focus(
+	struct page *page,
+	struct paint_list *list,
+	const struct layout_tree *tree,
+	const struct dom_document *document)
+{
+	int error;
+
+	/* The ring. */
+	error = input_paint_ring(page, list, tree, document);
+	if (error != 0)
+		return error;
+
+	/* The caret. */
+	error = page_paint_caret_in(page, list, tree, document);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the frame's list shows the focus. */
+	return 0;
+}
+
+/*
+ * Adds the focus ring to a display list of a document laid out in a tree,
+ * when the keyboard put the focus on an element of that document with a
+ * box and the view has its program's focus.
+ */
+static int
+input_paint_ring(
+	struct page *page,
+	struct paint_list *list,
+	const struct layout_tree *tree,
+	const struct dom_document *document)
+{
 	struct layout_rect rect;
 	struct dom_element *element;
 	const struct layout_box *box;
@@ -704,25 +1261,25 @@ page_paint_focus(
 	int found;
 	int error;
 
-	/* The list shows the focus as it is now. */
-	page->painted_focus = page->focus_generation;
-
 	/* A ring only for a focus the keyboard moved, while the view has the focus. */
 	if (!page->focus_visible)
 		return 0;
 	if (!page->window_focused)
 		return 0;
 
-	/* The focused element's rectangle. */
-	found = page_focus_rect(page, &rect);
+	/* The focused element, of this document, and its rectangle there (an SVG element's are its outermost svg's). */
+	element = input_focused(page);
+	if (element == NULL || element->node.document != document)
+		return 0;
+	found = layout_node_bounds(tree, input_box_node(element), &rect);
 	if (!found)
 		return 0;
 
 	/* The ring, a little outside it. */
-	first = page->paint.items.count;
+	first = list->items.count;
 	gap = INPUT_RING_GAP * LAYOUT_UNIT;
 	error = paint_add_ring(
-		&page->paint,
+		list,
 		rect.x - gap,
 		rect.y - gap,
 		rect.width + 2 * gap,
@@ -734,15 +1291,12 @@ page_paint_focus(
 
 	/* The ring moves as the box of the focused element does (a fixed header's button keeps its ring with it). */
 	pin = 0;
-	element = input_focused(page);
-	box = NULL;
-	if (element != NULL)
-		box = layout_box_of(&page->layout, &element->node);
+	box = layout_box_of(tree, input_box_node(element));
 	if (box != NULL)
-		pin = layout_pin_of(&page->layout, box);
-	paint_pin_items(&page->paint, first, pin);
+		pin = layout_pin_of(tree, box);
+	paint_pin_items(list, first, pin);
 
-	/* Succeeded: the ring is drawn over the page. */
+	/* Succeeded: the ring is drawn over the document. */
 	return 0;
 }
 
@@ -780,7 +1334,7 @@ input_activate_control(
 
 	/* The click, from the keyboard: no place and the main button. */
 	memset(&mouse, 0, sizeof(mouse));
-	error = bind_fire_mouse_event(page->window, &element->node, "click", &mouse, &canceled);
+	error = bind_fire_mouse_event(page_input_window(page, &element->node), &element->node, "click", &mouse, &canceled);
 	if (error != 0)
 		return error;
 	if (canceled)
@@ -870,6 +1424,7 @@ static struct dom_node *
 input_key_target(
 	struct page *page)
 {
+	struct dom_document *document;
 	struct dom_element *focused;
 	struct dom_node *root;
 	struct dom_node *child;
@@ -880,8 +1435,9 @@ input_key_target(
 	if (focused != NULL)
 		return &focused->node;
 
-	/* The root element. */
-	for (root = page->document->node.first_child; root != NULL; root = root->next) {
+	/* The root element of the document that has the focus. */
+	document = input_focus_document(page);
+	for (root = document->node.first_child; root != NULL; root = root->next) {
 		if (root->type == DOM_ELEMENT)
 			break;
 	}
@@ -909,14 +1465,18 @@ static struct dom_element *
 input_focused(
 	struct page *page)
 {
+	struct dom_document *document;
 	int connected;
+
+	/* The document that has the focus (the page's own when the one that had it is no longer shown). */
+	document = input_focus_document(page);
 
 	/* Nothing focused. */
 	if (page->focused == NULL)
 		return NULL;
 
-	/* An element out of the document loses the focus without events. */
-	connected = dom_is_inclusive_ancestor(&page->document->node, &page->focused->node);
+	/* An element out of that document loses the focus without events. */
+	connected = page->focused->node.document == document && dom_is_inclusive_ancestor(&document->node, &page->focused->node);
 	if (!connected) {
 		page_compose_end(page, page->focused);
 		page->focused = NULL;
@@ -930,9 +1490,40 @@ input_focused(
 }
 
 /*
- * Moves the focus to an element (NULL for none), with its ring when the
- * keyboard moved it (visible): the old element gets blur and focusout, the
- * new one focus and focusin.
+ * Finds the document whose window has the focus: the page's own, or the one
+ * of its iframes of the same agent that has it while the page still shows
+ * it (one no longer shown gives the focus back to the page's own document,
+ * without events, and its focused element loses it).
+ */
+static struct dom_document *
+input_focus_document(
+	struct page *page)
+{
+	int shown;
+
+	/* The page's own document. */
+	if (page->focus_document == NULL || page->focus_document == page->document)
+		return page->document;
+
+	/* A document the page still shows. */
+	(void)page_frame_owner(page, page->focus_document, &shown);
+	if (shown)
+		return page->focus_document;
+
+	/* One that is gone takes its focused element with it. */
+	if (page->focused != NULL) {
+		page_compose_end(page, page->focused);
+		page->focused = NULL;
+		page->focus_visible = 0;
+	}
+	page->focus_document = NULL;
+	page->focus_generation++;
+	return page->document;
+}
+
+/*
+ * Moves the focus to an element (NULL for none) of the document that has
+ * it, or the element's own (input_set_focus_in).
  */
 static int
 input_set_focus(
@@ -940,12 +1531,39 @@ input_set_focus(
 	struct dom_element *element,
 	int visible)
 {
+	struct dom_document *document;
+
+	/* The element's document, or the one that has the focus. */
+	document = input_focus_document(page);
+	if (element != NULL)
+		document = element->node.document;
+	return input_set_focus_in(page, document, element, visible);
+}
+
+/*
+ * Moves the focus to an element of a document the page shows, or to the
+ * document itself (element NULL; its body gets the keys), with its ring
+ * when the keyboard moved it (visible): the old element gets blur and
+ * focusout, the new one focus and focusin, each in its own document's
+ * window (relatedTarget only within one document).
+ */
+static int
+input_set_focus_in(
+	struct page *page,
+	struct dom_document *document,
+	struct dom_element *element,
+	int visible)
+{
+	struct dom_document *old_document;
 	struct dom_element *old;
+	struct dom_node *related;
+	int blocked;
 	int error;
 
-	/* The same element keeps the focus; only whether its ring shows may change. */
+	/* The same element of the same document keeps the focus; only whether its ring shows may change. */
 	old = input_focused(page);
-	if (old == element) {
+	old_document = input_focus_document(page);
+	if (old == element && old_document == document) {
 		/* The ring's change is painted with the next generation. */
 		if (page->focus_visible != visible) {
 			page->focus_visible = visible;
@@ -966,37 +1584,65 @@ input_set_focus(
 		return error;
 
 	/*
-	 * The new focus is recorded before the events run, so a listener that
-	 * asks sees it; the generation paints the ring where it now is, and
-	 * the session's change starts the program's input method again for the
-	 * new element (ws177-p019).
+	 * Nothing has the focus while the old element hears that it lost it (a
+	 * listener that asks finds the body, as in Chromium); the generation
+	 * paints the ring where it now is, and the session's change starts the
+	 * program's input method again for the new element.
 	 */
-	page->focused = element;
-	page->focus_visible = visible;
+	page->focused = NULL;
+	page->focus_visible = 0;
 	page->focus_generation++;
 	page->document->compose_session++;
 
-	/* The old element: blur, then focusout. */
-	if (old != NULL) {
-		error = bind_fire_focus_event(page->window, &old->node, "blur", 0);
+	/* The old element: blur, then focusout, while the view has its program's focus (page_window_focus told it otherwise). */
+	if (old != NULL && page->window_focused) {
+		related = NULL;
+		if (element != NULL && element->node.document == old->node.document)
+			related = &element->node;
+		error = bind_fire_focus_event(page_input_window(page, &old->node), &old->node, "blur", 0, related);
 		if (error != 0)
 			return error;
-		error = bind_fire_focus_event(page->window, &old->node, "focusout", 1);
+
+		/* A listener of blur that moved the focus itself, or took the new element or its document away, ends this move (focusout then tells of no new element). */
+		blocked = page->focused != NULL || input_focus_document(page) != old_document;
+		if (!input_shown_document(page, document, element))
+			blocked = 1;
+		error = bind_fire_focus_event(page_input_window(page, &old->node), &old->node, "focusout", 1, blocked ? NULL : related);
 		if (error != 0)
 			return error;
+		if (blocked || page->focused != NULL || input_focus_document(page) != old_document)
+			return 0;
+		if (!input_shown_document(page, document, element))
+			return 0;
+	}
+
+	/* The document has the focus now (its body gets the keys while no element of it does). */
+	if (document != old_document) {
+		page->focus_document = document == page->document ? NULL : document;
+		page->focus_generation++;
 	}
 
 	/* No new element hears nothing more. */
 	if (element == NULL)
 		return 0;
 
+	/* The new element has the focus while it hears of it. */
+	page->focused = element;
+	page->focus_visible = visible;
+	page->focus_generation++;
+
 	/* The new one: focus, then focusin. */
-	error = bind_fire_focus_event(page->window, &element->node, "focus", 0);
-	if (error != 0)
-		return error;
-	error = bind_fire_focus_event(page->window, &element->node, "focusin", 1);
-	if (error != 0)
-		return error;
+	if (page->window_focused) {
+		related = NULL;
+		if (old != NULL && old->node.document == element->node.document)
+			related = &old->node;
+		error = bind_fire_focus_event(page_input_window(page, &element->node), &element->node, "focus", 0, related);
+		if (error != 0)
+			return error;
+		error = bind_fire_focus_event(page_input_window(page, &element->node), &element->node, "focusin", 1, related);
+		if (error != 0)
+			return error;
+	}
 
 	/* Succeeded: the focus moved. */
 	return 0;
@@ -1006,8 +1652,11 @@ input_set_focus(
  * Tells whether an element can be focused, and its place in the sequential
  * focus order (*order: its tabindex, or 0 without one; negative keeps it
  * out of the order).  A tabindex makes any element focusable; without one,
- * a link with an href, a button, a select and a textarea can be, and an
- * input that is not hidden, unless disabled.
+ * an HTML link or area with an href, an iframe, a details element's
+ * summary, a button, a select, a textarea and an input that is not hidden
+ * (unless disabled, by itself or a fieldset), an editing host, a dialog
+ * (out of the order), and an SVG link with an href or an xlink:href can be.
+ * Whether it is drawn is asked apart (input_rendered).
  */
 static int
 input_focusable(
@@ -1029,7 +1678,13 @@ input_focusable(
 		return 1;
 	}
 
-	/* Only HTML elements are focusable by their kind. */
+	/* An SVG link with its target. */
+	if (element->ns == DOM_NS_SVG) {
+		present = input_svg_link(page, element, &attribute);
+		return present;
+	}
+
+	/* Otherwise only HTML elements are focusable by their kind. */
 	if (element->ns != DOM_NS_HTML)
 		return 0;
 
@@ -1039,13 +1694,27 @@ input_focusable(
 		return present;
 	}
 
-	/* The form controls, unless disabled. */
+	/* An iframe (page_focus_move does not stop at it), and the summary that opens its details. */
+	if (element->tag == DOM_TAG_IFRAME)
+		return 1;
+	if (element->tag == DOM_TAG_SUMMARY)
+		return input_details_summary(element);
+
+	/* A dialog, out of the sequential order (focus(), a press, and the focus a dialog takes when shown; a closed one is not drawn). */
+	if (element->tag == DOM_TAG_DIALOG) {
+		*order = -1;
+		return 1;
+	}
+
+	/* An element that is not a form control can be focused as an editing host. */
 	if (element->tag != DOM_TAG_BUTTON &&
 	    element->tag != DOM_TAG_INPUT &&
 	    element->tag != DOM_TAG_SELECT &&
 	    element->tag != DOM_TAG_TEXTAREA)
-		return 0;
-	present = input_has_attribute(page, element, "disabled", &attribute);
+		return dom_element_editing_host(element);
+
+	/* The form controls, unless disabled (a disabled fieldset disables them too). */
+	present = bind_element_disabled((struct dom_element *)element);
 	if (present)
 		return 0;
 
@@ -1063,10 +1732,71 @@ input_focusable(
 	return 1;
 }
 
+/* Tells whether an element is an SVG a with a target (href, or else xlink:href), and finds the attribute. */
+static int
+input_svg_link(
+	struct page *page,
+	const struct dom_element *element,
+	struct dom_attribute **attribute)
+{
+	struct vm_string *atom;
+	int present;
+
+	/* Only SVG's a element. */
+	*attribute = NULL;
+	if (element->ns != DOM_NS_SVG || !vm_string_equal_ascii(element->local_name, "a"))
+		return 0;
+
+	/* SVG 2's href first. */
+	present = input_has_attribute(page, element, "href", attribute);
+	if (present)
+		return 1;
+
+	/* Then the XLink one; without memory, none is found. */
+	atom = vm_atom_from_ascii(page->heap, "href");
+	if (atom == NULL)
+		return 0;
+	*attribute = dom_element_find_attribute(element, DOM_NS_XLINK, atom);
+	if (*attribute == NULL)
+		return 0;
+
+	/* The link has its target. */
+	return 1;
+}
+
+/* Tells whether an element is the summary of its details: the first HTML summary child of an HTML details. */
+static int
+input_details_summary(
+	const struct dom_element *element)
+{
+	const struct dom_node *parent;
+	const struct dom_node *child;
+	int is_details;
+	int is_summary;
+
+	/* An HTML details parent. */
+	parent = element->node.parent;
+	is_details = parent != NULL && dom_element_is(parent, DOM_NS_HTML, DOM_TAG_DETAILS);
+	if (!is_details)
+		return 0;
+
+	/* Its first summary child. */
+	for (child = parent->first_child; child != NULL; child = child->next) {
+		is_summary = dom_element_is(child, DOM_NS_HTML, DOM_TAG_SUMMARY);
+		if (is_summary)
+			return child == &element->node;
+	}
+
+	/* None (not reached: the element is one). */
+	return 0;
+}
+
 /*
  * Reads an element's tabindex as the HTML standard parses an integer:
- * spaces, an optional sign and digits.  Returns INPUT_TABINDEX_SET with the
- * value, or INPUT_TABINDEX_NONE for no tabindex or one that is not a number.
+ * spaces, an optional sign and digits, whatever follows them.  Returns
+ * INPUT_TABINDEX_SET with the value, or INPUT_TABINDEX_NONE for no
+ * tabindex, one that is not a number, or one out of a long's range (as
+ * WebIDL's long: -2147483648 to 2147483647).
  */
 static int
 input_tabindex(
@@ -1076,79 +1806,56 @@ input_tabindex(
 {
 	struct dom_attribute *attribute;
 	const struct vm_string *text;
-	const unsigned char *latin1;
-	unsigned char character;
+	uint16_t character;
 	size_t index;
-	long number;
+	int64_t number;
 	int negative;
 	int digits;
 	int present;
-	int space;
 
 	/* The attribute. */
 	*value = 0;
 	present = input_has_attribute(page, element, "tabindex", &attribute);
 	if (!present)
 		return INPUT_TABINDEX_NONE;
-
-	/* A number is ASCII; a value of wider characters is not one. */
 	text = attribute->value;
-	if ((text->flags & VM_STRING_WIDE) != 0U)
-		return INPUT_TABINDEX_NONE;
-	latin1 = vm_string_latin1(text);
 
 	/* The leading spaces (the standard's ASCII whitespace). */
 	for (index = 0; index < text->length; index++) {
-		character = latin1[index];
-		space = 0;
-
-		/* Which characters are spaces. */
-		switch (character) {
-		case ' ':
-		case '\t':
-		case '\n':
-		case '\f':
-		case '\r':
-			space = 1;
-			break;
-		default:
-			break;
-		}
-
-		/* The first that is not ends them. */
-		if (!space)
+		character = vm_string_at(text, index);
+		if (character != ' ' && character != '\t' && character != '\n' && character != '\f' && character != '\r')
 			break;
 	}
 
 	/* The sign. */
 	negative = 0;
-	if (index < text->length && latin1[index] == '-') {
+	if (index < text->length && vm_string_at(text, index) == '-') {
 		negative = 1;
 		index++;
-	} else if (index < text->length && latin1[index] == '+') {
+	} else if (index < text->length && vm_string_at(text, index) == '+') {
 		index++;
 	}
 
-	/* The digits, as far as they go (a huge value stops growing). */
+	/* The digits, as far as they go (past the range the value stops growing, and is refused below). */
 	number = 0;
 	digits = 0;
 	for (; index < text->length; index++) {
-		character = latin1[index];
+		character = vm_string_at(text, index);
 		if (character < '0' || character > '9')
 			break;
-		if (number < 100000000L)
-			number = number * 10 + (long)(character - '0');
+		if (number <= INT64_C(2147483648))
+			number = number * 10 + (int64_t)(character - '0');
 		digits++;
 	}
 
-	/* No digit is no number. */
+	/* No digit is no number, and one out of the range is none either. */
 	if (digits == 0)
+		return INPUT_TABINDEX_NONE;
+	if (number > INT64_C(2147483648) || (!negative && number > INT64_C(2147483647)))
 		return INPUT_TABINDEX_NONE;
 
 	/* Succeeded: the number, with its sign. */
-	*value = number;
-	if (negative)
-		*value = -number;
+	*value = (long)(negative ? -number : number);
 	return INPUT_TABINDEX_SET;
 }
 
@@ -1265,24 +1972,109 @@ input_has_token(
 	return 0;
 }
 
-/* Tells whether a node has a box on the laid out page. */
+/*
+ * Tells whether a document is still one the page shows, and an element (if
+ * any) still in it: what a move of the focus there needs.
+ */
 static int
-input_rendered(
+input_shown_document(
+	struct page *page,
+	const struct dom_document *document,
+	const struct dom_element *element)
+{
+	int shown;
+
+	/* The document, shown by the page. */
+	(void)page_frame_owner(page, document, &shown);
+	if (!shown)
+		return 0;
+
+	/* The element in it. */
+	if (element != NULL && (element->node.document != document || !dom_is_inclusive_ancestor(&document->node, &element->node)))
+		return 0;
+	return 1;
+}
+
+/*
+ * Tells whether a node of the page's document, or of one its iframes show,
+ * is drawn (input_rendered, in the layout its document was last laid out
+ * in): 1 or 0, or -1 when its document has no layout (an iframe's not
+ * painted yet), which cannot tell.
+ */
+static int
+input_shown(
 	struct page *page,
 	const struct dom_node *node)
 {
-	struct layout_rect rect;
+	struct layout_tree *tree;
+	layout_unit left;
+	layout_unit top;
 	int found;
 
-	/* A page not laid out draws nothing. */
-	if (!page->laid_out)
+	/* The layout of the node's document. */
+	found = page_frame_tree(page, node->document, &tree, &left, &top);
+	if (!found)
+		return -1;
+	return input_rendered(tree, node);
+}
+
+/*
+ * Tells whether an element is drawn on the laid out page: it has a box
+ * that visibility does not hide (an SVG element is drawn with the picture
+ * of its outermost svg, input_box_node).
+ */
+static int
+input_rendered(
+	const struct layout_tree *tree,
+	const struct dom_node *node)
+{
+	const struct layout_box *box;
+	const struct dom_node *drawn;
+
+	/* The node whose boxes stand for the element's. */
+	drawn = node;
+	if (node->type == DOM_ELEMENT)
+		drawn = input_box_node((const struct dom_element *)node);
+
+	/* Its first box (the search ends there). */
+	box = layout_box_of(tree, drawn);
+	if (box == NULL)
 		return 0;
 
-	/* The node's boxes. */
-	found = layout_node_bounds(&page->layout, node, &rect);
+	/* visibility: hidden (or collapse) draws a box that cannot be focused. */
+	if (box->style->visibility != 0)
+		return 0;
 
-	/* Reports whether it has any. */
-	return found;
+	/* The element is drawn. */
+	return 1;
+}
+
+/*
+ * Finds the node whose boxes stand for an element's: the element itself,
+ * or for an element inside an inline svg, which is drawn as one picture,
+ * the outermost svg.
+ */
+static const struct dom_node *
+input_box_node(
+	const struct dom_element *element)
+{
+	const struct dom_node *node;
+	int depth;
+
+	/* An element outside SVG has boxes of its own. */
+	node = &element->node;
+	if (element->ns != DOM_NS_SVG)
+		return node;
+
+	/* The SVG ancestors up to the outermost. */
+	for (depth = 0;
+	     depth < INPUT_DEPTH && node->parent != NULL && node->parent->type == DOM_ELEMENT &&
+	     ((const struct dom_element *)node->parent)->ns == DOM_NS_SVG;
+	     depth++)
+		node = node->parent;
+
+	/* The outermost SVG element. */
+	return node;
 }
 
 /* Finds the node after another in the document's order, within a root (NULL at the end). */
@@ -1306,7 +2098,7 @@ input_next(
 	return NULL;
 }
 
-/* Finds the <a href> a node is in (the node itself or an ancestor) and writes its href. */
+/* Finds the link a node is in (the node itself or an ancestor: an HTML <a href>, or an SVG <a>) and writes its target. */
 static int
 input_link_of(
 	struct page *page,
@@ -1327,6 +2119,13 @@ input_link_of(
 		is_link = dom_element_is(node, DOM_NS_HTML, DOM_TAG_A);
 		if (is_link) {
 			present = input_has_attribute(page, (const struct dom_element *)node, "href", &attribute);
+			if (present)
+				break;
+		}
+
+		/* So is an SVG <a> with its target. */
+		if (node->type == DOM_ELEMENT) {
+			present = input_svg_link(page, (const struct dom_element *)node, &attribute);
 			if (present)
 				break;
 		}
@@ -1395,4 +2194,162 @@ input_compare_stops(
 
 	/* The same element. */
 	return 0;
+}
+
+/*
+ * Told of a node inserted into a tree of the document (its inserted hook:
+ * no allocation, no script): the elements with autofocus it brings into
+ * the document become candidates, in tree order, while the document's
+ * autofocus is not settled.  A candidate taken out again stays until the
+ * flush, which passes over it.
+ */
+static void
+input_autofocus_inserted(
+	void *context,
+	struct dom_node *node)
+{
+	struct dom_element *element;
+	struct dom_node *walk;
+	struct page *page;
+	int connected;
+
+	/* A settled document takes no more. */
+	page = context;
+	if (page->autofocus_done)
+		return;
+
+	/* The HTML, SVG and MathML elements with autofocus, once the node is known to be in the document. */
+	connected = -1;
+	for (walk = node; walk != NULL; walk = input_next(walk, node)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		element = (struct dom_element *)walk;
+		if (element->ns != DOM_NS_HTML && element->ns != DOM_NS_SVG && element->ns != DOM_NS_MATHML)
+			continue;
+		if (dom_attribute_ascii(element, "autofocus") == NULL)
+			continue;
+		if (connected < 0)
+			connected = dom_is_inclusive_ancestor(&page->document->node, node);
+		if (!connected)
+			return;
+		input_autofocus_add(page, element);
+	}
+}
+
+/* Appends a candidate (one inserted again goes to the end); past the most, it is not taken. */
+static void
+input_autofocus_add(
+	struct page *page,
+	struct dom_element *element)
+{
+	size_t index;
+
+	/* The place it had. */
+	for (index = 0; index < page->autofocus_count; index++) {
+		if (page->autofocus[index] == element) {
+			input_autofocus_take(page, index);
+			break;
+		}
+	}
+
+	/* The end. */
+	if (page->autofocus_count == PAGE_AUTOFOCUS_MAX)
+		return;
+	page->autofocus[page->autofocus_count] = element;
+	page->autofocus_count++;
+}
+
+/* Takes a candidate out of the list; the ones after it move up. */
+static void
+input_autofocus_take(
+	struct page *page,
+	size_t index)
+{
+	size_t next;
+
+	for (next = index + 1; next < page->autofocus_count; next++)
+		page->autofocus[next - 1] = page->autofocus[next];
+	page->autofocus_count--;
+	page->autofocus[page->autofocus_count] = NULL;
+}
+
+/* Settles the document's autofocus: the candidates are dropped and no more are taken. */
+static void
+input_autofocus_settle(
+	struct page *page)
+{
+	while (page->autofocus_count != 0)
+		input_autofocus_take(page, page->autofocus_count - 1);
+	page->autofocus_done = 1;
+}
+
+/* Tells whether an element can take the focus: focusable, and drawn when the layout can tell (laid_out). */
+static int
+input_takes_focus(
+	struct page *page,
+	struct dom_element *element,
+	int laid_out)
+{
+	long order;
+	int focusable;
+
+	focusable = input_focusable(page, element, &order);
+	if (!focusable)
+		return 0;
+	if (laid_out)
+		return input_shown(page, &element->node) != 0;
+	return 1;
+}
+
+/*
+ * Finds the element of a dialog or a popover that takes the focus when it
+ * is shown, as Chromium does.  A dialog's: the first element in it with
+ * autofocus that can take the focus, else the first that can, else the
+ * dialog itself.  A popover's: itself when it has autofocus and can take
+ * the focus, else the first element in it with autofocus that can, else
+ * none.
+ */
+static struct dom_element *
+input_delegate(
+	struct page *page,
+	struct dom_element *root,
+	int how,
+	int laid_out)
+{
+	struct dom_element *element;
+	struct dom_element *first;
+	struct dom_node *walk;
+	int takes;
+
+	/* A popover's own autofocus. */
+	if (how == BIND_FOCUS_POPOVER && dom_attribute_ascii(root, "autofocus") != NULL) {
+		takes = input_takes_focus(page, root, laid_out);
+		if (takes)
+			return root;
+	}
+
+	/* The elements in it, in tree order. */
+	first = NULL;
+	for (walk = input_next(&root->node, &root->node); walk != NULL; walk = input_next(walk, &root->node)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		element = (struct dom_element *)walk;
+		takes = input_takes_focus(page, element, laid_out);
+		if (!takes)
+			continue;
+		if (dom_attribute_ascii(element, "autofocus") != NULL)
+			return element;
+		if (first == NULL)
+			first = element;
+	}
+
+	/* A popover takes only an autofocus; a dialog the first element, or itself. */
+	if (how == BIND_FOCUS_POPOVER)
+		return NULL;
+	if (first != NULL)
+		return first;
+	takes = input_takes_focus(page, root, laid_out);
+	if (takes)
+		return root;
+	return NULL;
 }

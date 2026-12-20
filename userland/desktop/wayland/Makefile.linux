@@ -7,10 +7,10 @@
 # keiland-linux-sync: skip userland/desktop/wayland/shot.c (the zedBSD test images' screen capture, Linux builds shot-none.c)
 
 # The network display and the RDP headless session (netdisp.c, rdp-headless.c) take their keys and
-# digests from libcrypto-compat, compiled in (its sources.mk; the build copies its <compat/crypto/...>
+# digests from libcrypto, compiled in (its sources.mk; the build copies its <crypto/...>
 # headers).  Their encoder (libmedia) is not built here: media-encoder-none.c answers ENOTSUP, so
 # these two cannot be started.
-include userland/base/libcrypto-compat/sources.mk
+include userland/base/libcrypto/sources.mk
 
 WAYLAND_LINUX_SOURCES := userland/desktop/wayland/main.c \
 	userland/desktop/wayland/wire.c \
@@ -163,7 +163,7 @@ WAYLAND_LINUX_SOURCES := userland/desktop/wayland/main.c \
 	userland/desktop/wayland/host-read-rules.c \
 	userland/desktop/wayland/netdisp.c \
 	userland/desktop/wayland/netdisp-send.c \
-	apps/mikuterm-common/netdisp-proto.c \
+	apps/terminal/common/netdisp-proto.c \
 	userland/tests/vkdemo/display.c \
 	userland/desktop/artwork/mark.c \
 	userland/desktop/picture/color-glyph.c \
@@ -174,10 +174,10 @@ WAYLAND_LINUX_SOURCES := userland/desktop/wayland/main.c \
 	userland/desktop/wayland/os.c \
 	userland/desktop/wayland/gpu-host.c \
 	$(KEILAND_LINUX_MEDIA_NONE_SOURCES) \
-	$(LIBCRYPTO_COMPAT_SOURCES) \
-	$(LIBCRYPTO_COMPAT_POSIX_SOURCES)
+	$(LIBCRYPTO_SOURCES) \
+	$(LIBCRYPTO_POSIX_SOURCES)
 
-$(eval $(call KEILAND_LINUX_PROGRAM,wayland,bin,$(WAYLAND_LINUX_SOURCES),libkeiland.so libkeiland-backend.a libtruetype.so libpng-compat.so libjpeg-compat.so libz-compat.so libvulkan.so.1,-lm))
+$(eval $(call KEILAND_LINUX_PROGRAM,wayland,bin,$(WAYLAND_LINUX_SOURCES),libkeiland.so libkeiland-backend.a libtruetype.so libpng.so libjpeg.so libz.so libvulkan.so.1,-lm))
 
 $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland.ttf,userland/desktop/fonts/mahora/Mahora-Regular.ttf))
 $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-bold.ttf,userland/desktop/fonts/mahora/Mahora-Bold.ttf))

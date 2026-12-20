@@ -80,7 +80,7 @@ From an application to the compositor:
 | Layer | What it is | Who uses it | Stability |
 | --- | --- | --- | --- |
 | Applications | Programs with windows: Files, Settings, Terminal, Notes, the browser and others, plus X11 programs through the X server | The user | — |
-| [libkeiland](../../userland/desktop/include/keiland/keiland.h) | The public C library of the desktop | Applications | **Stable public API** (`KL_VERSION`) |
+| [libkeiland](../../include/libc/keiland/keiland.h) | The public C library of the desktop | Applications | **Stable public API** (`KL_VERSION`) |
 | Standard Wayland and Vulkan | Core Wayland, `xdg-shell` and other standard protocols; Vulkan for drawing | Applications | Upstream standards |
 | Keiland's own Wayland extensions | `kl_*_v1` protocols (and `xdg_menu_manager_v1`) spoken between libkeiland and the compositor | libkeiland only | **Internal**; may change at any time |
 | Keiland compositor | The Wayland compositor: windows, input, system bar, on-screen keyboard, input method host | — | — |
@@ -148,7 +148,7 @@ user is known; the lock screen of a session is drawn in the session's look.
 
 ## libkeiland: the stable public API
 
-[libkeiland](../../userland/desktop/include/keiland/keiland.h) is the one interface an
+[libkeiland](../../include/libc/keiland/keiland.h) is the one interface an
 application uses to reach anything Keiland offers beyond standard Wayland and
 Vulkan. Its API is public and stable. `KL_VERSION` (119 at the time of
 writing, in `<keiland/keiland_version.h>`) increases when calls are added, and
@@ -190,8 +190,8 @@ compositor into a backend, `libkeiland-backend`, with one interface
 and one implementation per system:
 
 - zedBSD: [userland/desktop/wayland/backend/zedbsd/](../../userland/desktop/wayland/backend/zedbsd/), linked into the compositor by the zedBSD build
-- Linux: [apps/keiland-linux/backend/](../../apps/keiland-linux/backend/), built by `apps/keiland-linux/Makefile`
-- FreeBSD: [apps/keiland-freebsd/backend/](../../apps/keiland-freebsd/backend/), built by `apps/keiland-freebsd/Makefile`
+- Linux: [apps/keiland/linux/backend/](../../apps/keiland/linux/backend/), built by `apps/keiland/linux/Makefile`
+- FreeBSD: [apps/keiland/freebsd/backend/](../../apps/keiland/freebsd/backend/), built by `apps/keiland/freebsd/Makefile`
 
 The interface and the parts zedBSD shares with the other systems (the machine,
 media and print areas, peer credentials, and the `ENOTSUP` answers zedBSD
@@ -199,7 +199,7 @@ needs) are in `userland/desktop/wayland/backend/`, beside the zedBSD
 implementation. The parts only Linux and FreeBSD use (the DRM display, evdev
 input, dma-buf GPU buffers, the wpa_supplicant client, the audio pump, the
 session-less seat and their `ENOTSUP` answers) are kept in each of
-`apps/keiland-linux/backend/` and `apps/keiland-freebsd/backend/`: each system
+`apps/keiland/linux/backend/` and `apps/keiland/freebsd/backend/`: each system
 has its own copy, so a fix to one is made in both, and the two copies are kept
 in step. The backend's directory is inside the compositor's; operating-system
 code belongs under `backend/`. The compositor reads no operating system's
@@ -217,8 +217,8 @@ session cannot start either: libmedia's video encoder is not built there, and
 `compat/media-encoder-none.c` answers `ENOTSUP` to creating one. The Linux and FreeBSD builds are under `apps/` because they build
 the desktop for another operating system; each package's `Makefile.linux` and
 `Makefile.freebsd` stays beside its sources, and the two Makefiles under
-`apps/` list them. Linux builds with `make -C apps/keiland-linux`, FreeBSD with
-`gmake -C apps/keiland-freebsd` (GNU make is required there).
+`apps/` list them. Linux builds with `make -C apps/keiland/linux`, FreeBSD with
+`gmake -C apps/keiland/freebsd` (GNU make is required there).
 
 The compositor calls only this interface; an area a system does not offer
 answers `ENOTSUP`. Applications never see the backend.
@@ -292,8 +292,8 @@ Where the system has no keys to offer, `kl_security_key_capabilities` answers 0.
 
 ### 2. On Keiland's compositor for Linux and FreeBSD
 
-The Linux and FreeBSD builds ([apps/keiland-linux](../../apps/keiland-linux/),
-[apps/keiland-freebsd](../../apps/keiland-freebsd/)) are the same compositor
+The Linux and FreeBSD builds ([apps/keiland/linux](../../apps/keiland/linux/),
+[apps/keiland/freebsd](../../apps/keiland/freebsd/)) are the same compositor
 with a different [libkeiland-backend](#libkeiland-backend-the-operating-system-boundary).
 The compositor, not the application, owns the device support: the backend turns
 the system calls into that system's own mechanisms. So libkeiland runs there
@@ -345,7 +345,7 @@ which gives the window and the input from the system and fills in the rest:
 The layers that exist are in [apps/libkeiland](../../apps/libkeiland/README.md):
 `win32/` (used by the Windows terminal and browser), `android/` (used by the
 Android terminal and the Android display sink) and `linux/` (used by the
-Browser App's Linux build, [apps/mikuscape-linux](../../apps/mikuscape-linux/README.md),
+Browser App's Linux build, [apps/browser/linux](../../apps/browser/linux/README.md),
 which runs the browser on a development machine). An application is therefore
 written once against the API; what it can do on a given system is what that
 system's layer implements, and a program that uses a device area checks the
@@ -532,7 +532,7 @@ socket.
 - [Audio architecture and sound subsystem](audio.md): `audiod`, shared memory rings, and how applications reach it through `kl_audio_*`
 - [libkeiland's platform layers](../../apps/libkeiland/README.md): Windows, Android
   and ordinary Wayland on Linux, and what each of them stubs
-- [The Browser App on Linux](../../apps/mikuscape-linux/README.md): libkeiland's Linux
+- [The Browser App on Linux](../../apps/browser/linux/README.md): libkeiland's Linux
   layer and the browser, built on a development machine
-- [Keiland on Linux](../../apps/keiland-linux/README.md) and
-  [on FreeBSD](../../apps/keiland-freebsd/README.md): build and launch
+- [Keiland on Linux](../../apps/keiland/linux/README.md) and
+  [on FreeBSD](../../apps/keiland/freebsd/README.md): build and launch

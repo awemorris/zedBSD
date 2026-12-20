@@ -113,6 +113,8 @@ static int interpreter_args_rest(struct vm_realm *realm, vm_value arguments, uin
 static struct vm_function *interpreter_function(const struct vm_realm *realm, uint32_t base);
 static void interpreter_note_stack(const struct interpreter *run);
 static int interpreter_is_strict(const struct interpreter *run);
+static int interpreter_find_scope(struct vm_realm *realm, vm_value scope, vm_value key, vm_value *found);
+static int interpreter_has_binding(struct vm_realm *realm, struct vm_object *object, vm_value key, int *has);
 static double interpreter_f64(vm_value bits);
 static vm_value interpreter_bits(double number);
 
@@ -1165,6 +1167,79 @@ interpreter_property(
 	return 0;
 }
 
+/*
+ * Tells whether an object environment binds a name (HasBinding of a with
+ * statement's object, or of a scope object): the object has the property
+ * and its Symbol.unscopables does not hide it.
+ */
+static int
+interpreter_has_binding(
+	struct vm_realm *realm,
+	struct vm_object *object,
+	vm_value key,
+	int *has)
+{
+	vm_value unscopables;
+	vm_value blocked;
+	int status;
+
+	/* The property, own or inherited. */
+	status = vm_has_property(realm, object, key, has);
+	if (status != 0 || !*has)
+		return status;
+
+	/* An object of unscopables whose property for the name is true hides it. */
+	status = vm_get(realm, vm_value_cell(object), vm_symbol_key(realm, VM_SYMBOL_UNSCOPABLES), &unscopables);
+	if (status != 0)
+		return status;
+	if (!vm_value_is_object(unscopables))
+		return 0;
+	status = vm_get(realm, unscopables, key, &blocked);
+	if (status != 0)
+		return status;
+	if (vm_to_boolean(blocked))
+		*has = 0;
+
+	/* Succeeded: whether it binds the name. */
+	return 0;
+}
+
+/*
+ * Finds the first of a function's scope objects that binds a name (an
+ * event handler's element, form and document); false when none.
+ */
+static int
+interpreter_find_scope(
+	struct vm_realm *realm,
+	vm_value scope,
+	vm_value key,
+	vm_value *found)
+{
+	struct vm_object *objects;
+	struct vm_object *object;
+	uint32_t index;
+	int has;
+	int status;
+
+	*found = VM_VALUE_FALSE;
+	if (!vm_value_is_object(scope))
+		return 0;
+	objects = (struct vm_object *)vm_value_as_cell(scope);
+	for (index = 0; index < objects->length; index++) {
+		if (!vm_value_is_object(objects->elements[index]))
+			continue;
+		object = (struct vm_object *)vm_value_as_cell(objects->elements[index]);
+		status = interpreter_has_binding(realm, object, key, &has);
+		if (status != 0)
+			return status;
+		if (!has)
+			continue;
+		*found = vm_value_cell(object);
+		return 0;
+	}
+	return 0;
+}
+
 /* Runs one instruction on the scope: globals, environments, closures, this and the callee. */
 static int
 interpreter_scope(
@@ -1183,6 +1258,7 @@ interpreter_scope(
 	vm_value *place;
 	vm_value value;
 	int is_cell;
+	int has;
 	int strict;
 	int status;
 
@@ -1207,6 +1283,21 @@ interpreter_scope(
 		return status;
 	case VM_OP_DELETE_GLOBAL:
 		status = vm_delete_global(realm, run->code->constants[words[2]], &value);
+		break;
+	case VM_OP_FIND_SCOPE:
+		status = interpreter_find_scope(realm, function->scope, run->code->constants[words[2]], &value);
+		break;
+	case VM_OP_TO_OBJECT:
+		status = vm_to_object(realm, registers[words[2]], &value);
+		break;
+	case VM_OP_HAS_BINDING:
+		/* The object register holds what TO_OBJECT made; anything else is a compiler fault, not a crash. */
+		if (!vm_value_is_object(registers[words[2]])) {
+			status = vm_throw_type_error(realm, "with statement object is not an object");
+			return status;
+		}
+		status = interpreter_has_binding(realm, (struct vm_object *)vm_value_as_cell(registers[words[2]]), run->code->constants[words[3]], &has);
+		value = has ? VM_VALUE_TRUE : VM_VALUE_FALSE;
 		break;
 	case VM_OP_CHECK_INIT:
 		/* A let or const binding read or written before its declaration ran. */
@@ -1313,6 +1404,7 @@ interpreter_scope(
 
 		/* New closures retain the actual defining function's opaque source before publication. */
 		closure->source = function->source;
+		closure->scope = function->scope;
 		value = vm_value_cell(closure);
 		break;
 	default:

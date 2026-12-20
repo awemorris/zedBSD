@@ -1817,6 +1817,7 @@ box_new(
 	/* Records its kind, node and its own copy of the style, and the tree it is made for. */
 	box->kind = kind;
 	box->node = node;
+	box->node_element = (unsigned char)(node != NULL && node->type == DOM_ELEMENT);
 	own = wb_arena_alloc(&tree->arena, sizeof(*own));
 	if (own == NULL)
 		return NULL;

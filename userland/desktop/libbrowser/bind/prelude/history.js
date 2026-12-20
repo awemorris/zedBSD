@@ -460,9 +460,9 @@
           function (r) { if (rejected) return; rejected = true; failure(r); });
       }
     }
-    // A document that is being left (beforeunload fired, then pagehide) refuses further navigations; one that is
+    // A document that is being left (its frame loads another document) refuses further navigations; one that is
     // still on its initial about:blank has no navigate events, activation or entry state of its own.
-    var unloading = false, unloadAsked = false;
+    var unloading = false;
     function active() { return native.fullyActive() && !unloading; }
     // A document with an opaque origin has no navigation API: its calls return promises that never settle and fire nothing.
     function neverSettles() { return { committed: new Promise(function () {}), finished: new Promise(function () {}) }; }
@@ -506,10 +506,7 @@
         Object.defineProperty(frame, '__zedNav', { value: h, writable: true, configurable: true, enumerable: false });
         return true;
       }
-      if (!initialBlank()) {
-        unloading = true;
-        if (!unloadAsked) fire(g, new Event('beforeunload', { cancelable: true }));
-      }
+      if (!initialBlank()) unloading = true;
       Object.defineProperty(frame, '__zedNav', { value: h, writable: true, configurable: true, enumerable: false });
       if (native.navigateFrame(o.url)) return true;
       unloading = false;
@@ -688,19 +685,11 @@
     // A traversal runs as a task, like the browser's own back and forward.
     function traverse(find) {
       setTimeout(function () {
-        var entry = find(), t, same, proceed;
+        var entry = find(), t, same;
         if (!entry) return;
         t = upcomingTraverse.get(entry.key) || null;
         if (entry === entries[current]) { if (t) resolveFinished(t); return; }
         same = entry.docId === docId;
-        // A traversal to another document asks to unload this one first, before its navigate event.
-        if (!same && native.frameElement() && !initialBlank()) {
-          unloading = true;
-          proceed = fire(g, new Event('beforeunload', { cancelable: true }));
-          unloading = false;
-          if (!proceed) return;
-          unloadAsked = true;
-        }
         fireNavigate({ type: 'traverse', url: entry.url, entry: entry, navState: entry.navState, sameDocument: same,
           hashChange: same && noFrag(entry.url) === noFrag(docURL()) && frag(entry.url) !== frag(docURL()),
           commit: function () { commitTraverse(entry); } });
@@ -1271,6 +1260,8 @@
       }
       setTimeout(function () { navigateTo(u, { history: handling, navState: null, sourceElement: source, formData: data }); }, 0);
     }
+    // A submission the user started (its submit event fired and not canceled) is carried out here, by the form's window.
+    native.setFormSubmitter(function (form, submitter) { submitForm(form, submitter); });
     if (g.HTMLFormElement && !g.HTMLFormElement.prototype.submit) {
       def(g.HTMLFormElement.prototype, 'submit', function submit() { submitForm(this, null); });
       def(g.HTMLFormElement.prototype, 'requestSubmit', function requestSubmit(submitter) {

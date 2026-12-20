@@ -336,11 +336,13 @@ typedef void (*bind_request_done)(void *context, int error, int status, const ch
  * laid out and the element has one, otherwise the cascade's; 0, ENOENT
  * for an element not in the document, or ENOMEM; cascaded_style, which may
  * be NULL, gives the same values of the properties that do not depend on
- * the layout without laying a changed page out again), and takes a scroll a
+ * the layout without laying a changed page out again; custom_style, which
+ * may be NULL, gives the style the engine keeps, which the custom properties
+ * are read from), and takes a scroll a
  * script asks for (scroll_to, in CSS pixels; the host keeps it inside the
  * document, and scroll reports where it went).  A NULL callback reads as nothing and
  * writes nothing: no engine matches selectors, and missing layout supplies no geometry proof.
- * node_inserted is told after a script changes a DOM tree; checkpoint is
+ * node_inserted is told after a script changes a DOM tree, or gives a script element a src; checkpoint is
  * called after the outermost script task and its microtasks have finished.
  *
  * The Window copies this record. Its context, user_agent and optional storage
@@ -445,6 +447,14 @@ struct bind_authenticator_calls {
 	void (*cancel)(void *context, struct bind_window *window, uint64_t id);
 };
 
+/* What bind_host.focus is asked: an element's blur(), or its focus() with the ring as the page decides, shown, or not. */
+#define BIND_FOCUS_BLUR		0
+#define BIND_FOCUS_SCRIPT	1
+#define BIND_FOCUS_SHOWN	2
+#define BIND_FOCUS_HIDDEN	3
+#define BIND_FOCUS_DIALOG	4
+#define BIND_FOCUS_POPOVER	5
+
 struct bind_host {
 	void *context;
 	void (*console)(void *context, int level, const char *text, size_t length);
@@ -481,6 +491,8 @@ struct bind_host {
 	const struct bind_storage_calls *storage;
 	int (*computed_style)(void *context, struct dom_element *element, struct css_style *style);
 	int (*cascaded_style)(void *context, struct dom_element *element, struct css_style *style);
+	/* Computes the style the engine keeps for an element, whose custom properties are good until the engine is made anew (ENOENT: not in the document; may be NULL). */
+	int (*custom_style)(void *context, struct dom_element *element, struct css_style *style);
 	void (*scroll_to)(void *context, double x, double y);
 	/* The animation frames of a round of timers are about to run their callbacks: the rendering update before the first of them happens (may be NULL). */
 	void (*rendering)(void *context);
@@ -543,6 +555,17 @@ struct bind_host {
 	/* Appends the shown transition's names, "name flags" per line (1: old snapshot, 2: new snapshot). */
 	int (*view_transition_names)(void *context, struct wb_units *units);
 	void (*view_transition_style)(void *context, int pseudo, const struct vm_string *name, const char *text);
+	/*
+	 * The focus of the window's document, which the page keeps (both may be NULL: the window's scripts keep it
+	 * themselves).  focused gives a document's active element (the element that has the focus, or the iframe of the
+	 * document the focus is in), or NULL (the body stands for it); focus does what an
+	 * element's focus() asks (how: BIND_FOCUS_SCRIPT, _SHOWN or _HIDDEN, whether the ring shows) or its blur()
+	 * (BIND_FOCUS_BLUR: the focus leaves the element if it has it), or moves it into a dialog or a popover that was
+	 * just shown (BIND_FOCUS_DIALOG, _POPOVER: to the element of it that takes it, which settles the document's
+	 * autofocus).  Nothing happens for an element that cannot be focused; the events run before focus returns.
+	 */
+	struct dom_element *(*focused)(void *context, struct dom_document *document);
+	int (*focus)(void *context, struct dom_element *element, int how);
 	/* The frame element of a child window, known from its creation (its scripts may read it at once). */
 	struct dom_element *frame;
 	/*
@@ -653,9 +676,13 @@ void bind_window_set_color_scheme(struct bind_window *window, int dark);
 void bind_window_set_ready_state(struct bind_window *window, const char *state);
 int bind_window_update_ready_state(struct bind_window *window, const char *state);
 void bind_window_set_load_ended(struct bind_window *window);
+/* Scrolls to the fragment of the document's URL after its parse (environment.c). */
+int bind_scroll_to_url_fragment(struct bind_window *window, int *present);
 void bind_window_set_unloading(struct bind_window *window);
 /* Sets the visibility state of the window's document ("hidden" or "visible"), firing visibilitychange at it when it changes. */
 int bind_window_set_hidden(struct bind_window *window, int hidden);
+/* Unloads the documents of the frames below the window's document (each before its own frames'), then retires them. */
+int bind_window_unload_frames(struct bind_window *window);
 void bind_window_set_current_script(struct bind_window *window, struct dom_node *script);
 /*
  * Tells a media element's script side what the host saw (BIND_MEDIA_NOTIFY_*
@@ -671,6 +698,8 @@ int bind_media_notify(struct bind_window *window, struct dom_element *element, i
  * call it from the page's thread only.
  */
 int bind_object_url_bytes(struct bind_window *window, const char *url, struct wb_buffer *out);
+/* Appends the type of the Blob an object URL names to *out, as bind_object_url_bytes does its bytes. */
+int bind_object_url_type(struct bind_window *window, const char *url, struct wb_buffer *out);
 /* Borrows active child cascade/viewport until its next DOM mutation; caller roots its Document. */
 int bind_window_child_styles(struct bind_window *window, struct css_engine **engine, int *width, int *height);
 struct dom_document *bind_window_child_document(struct bind_window *window);
@@ -709,11 +738,13 @@ int bind_fire_page_transition(struct bind_window *window, const char *type, int 
 int bind_fire_mouse_event(struct bind_window *window, struct dom_node *target, const char *type, const struct bind_mouse *mouse, int *canceled);
 int bind_fire_mouse_event_ex(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, struct dom_node *related, int *canceled);
 int bind_click_follow(struct bind_window *window, struct dom_element *element, int user);
+int bind_submit_form(struct bind_window *window, struct dom_element *form, struct dom_element *submitter, int *canceled);
+int bind_element_disabled(struct dom_element *element);
 
 /* The events of the keyboard, the wheel and the focus (input.c). */
 int bind_fire_key_event(struct bind_window *window, struct dom_node *target, const char *type, const struct bind_key *key, int *canceled);
 int bind_fire_wheel_event(struct bind_window *window, struct dom_node *target, const struct bind_mouse *mouse, int *canceled);
-int bind_fire_focus_event(struct bind_window *window, struct dom_node *target, const char *type, int bubbles);
+int bind_fire_focus_event(struct bind_window *window, struct dom_node *target, const char *type, int bubbles, struct dom_node *related);
 
 /* The pointer events (pointer.c); related is the other target of an enter, leave, over or out, or NULL. */
 int bind_fire_pointer_event(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, const struct bind_pointer *pointer, struct dom_node *related, int *canceled);

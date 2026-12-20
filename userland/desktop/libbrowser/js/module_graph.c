@@ -25,6 +25,9 @@ struct js_module_graph_entry {
 	int link_state;
 	int eval_state;
 	int failure;
+	/* The exception a failure threw (VM_THROWN), thrown again to each later importer; its cell is rooted. */
+	vm_value error;
+	struct vm_cell *error_cell;
 };
 
 /* The host owns URL resolution and source retrieval policy. */
@@ -44,7 +47,9 @@ static int module_graph_get(struct js_module_graph *graph, const char *url, int 
 static int module_graph_json_source(struct wb_units *source);
 static int module_graph_link(struct js_module_graph *graph,
 	struct js_module_graph_entry *entry, struct js_syntax_error *error);
-static int module_graph_evaluate(struct js_module_graph_entry *entry);
+static int module_graph_evaluate(struct js_module_graph *graph, struct js_module_graph_entry *entry);
+static int module_graph_fail(struct js_module_graph *graph, struct js_module_graph_entry *entry, int status);
+static int module_graph_failure(struct js_module_graph *graph, const struct js_module_graph_entry *entry);
 
 /* Creates a graph; callbacks and their context must outlive it. */
 int
@@ -88,7 +93,7 @@ js_module_graph_run(
 	if (status == 0)
 		status = module_graph_link(graph, entry, error);
 	if (status == 0)
-		status = module_graph_evaluate(entry);
+		status = module_graph_evaluate(graph, entry);
 	return status;
 }
 
@@ -112,7 +117,7 @@ js_module_graph_import(
 	if (status == 0)
 		status = module_graph_link(graph, entry, error);
 	if (status == 0)
-		status = module_graph_evaluate(entry);
+		status = module_graph_evaluate(graph, entry);
 	if (status == 0)
 		status = js_module_namespace(entry->module, namespace_object);
 	return status;
@@ -130,6 +135,8 @@ js_module_graph_release(
 		return;
 	for (entry = graph->entries; entry != NULL; entry = next) {
 		next = entry->next;
+		if (entry->error_cell != NULL)
+			vm_heap_remove_root(graph->realm->heap, &entry->error_cell);
 		js_module_release(entry->module);
 		free(entry->dependencies);
 		free(entry->url);
@@ -171,7 +178,7 @@ module_graph_get(
 	found = module_graph_find(graph, url, json);
 	if (found != NULL) {
 		*entry = found;
-		return found->failure;
+		return module_graph_failure(graph, found);
 	}
 
 	/* The entry is visible to cycle traversal after instantiation succeeds. */
@@ -236,7 +243,7 @@ module_graph_link(
 	if (entry->link_state == 2 || entry->link_state == 1)
 		return 0;
 	if (entry->link_state < 0)
-		return entry->failure;
+		return module_graph_failure(graph, entry);
 	entry->link_state = 1;
 	status = 0;
 	for (index = 0; index < entry->dependency_count; index++) {
@@ -283,9 +290,8 @@ module_graph_link(
 			break;
 	}
 	if (status != 0) {
-		entry->failure = status;
 		entry->link_state = -1;
-		return status;
+		return module_graph_fail(graph, entry, status);
 	}
 	entry->link_state = 2;
 	return 0;
@@ -294,6 +300,7 @@ module_graph_link(
 /* Evaluates children before their importer, with cycles visiting each once. */
 static int
 module_graph_evaluate(
+	struct js_module_graph *graph,
 	struct js_module_graph_entry *entry)
 {
 	size_t index;
@@ -302,24 +309,54 @@ module_graph_evaluate(
 	if (entry->eval_state == 2 || entry->eval_state == 1)
 		return 0;
 	if (entry->eval_state < 0)
-		return entry->failure;
+		return module_graph_failure(graph, entry);
 	entry->eval_state = 1;
 	for (index = 0; index < entry->dependency_count; index++) {
-		status = module_graph_evaluate(entry->dependencies[index]);
+		status = module_graph_evaluate(graph, entry->dependencies[index]);
 		if (status != 0) {
-			entry->failure = status;
 			entry->eval_state = -1;
-			return status;
+			return module_graph_fail(graph, entry, status);
 		}
 	}
 	status = js_module_evaluate(entry->module);
 	if (status != 0) {
-		entry->failure = status;
 		entry->eval_state = -1;
-		return status;
+		return module_graph_fail(graph, entry, status);
 	}
 	entry->eval_state = 2;
 	return 0;
+}
+
+/* Records an entry's failure, with the exception it threw (kept for the next importer); returns the status. */
+static int
+module_graph_fail(
+	struct js_module_graph *graph,
+	struct js_module_graph_entry *entry,
+	int status)
+{
+	entry->failure = status;
+	if (status != VM_THROWN || entry->error_cell != NULL)
+		return status;
+	entry->error = graph->realm->exception;
+	if (vm_value_is_cell(entry->error)) {
+		entry->error_cell = vm_value_as_cell(entry->error);
+		if (vm_heap_add_root(graph->realm->heap, &entry->error_cell) != 0) {
+			entry->error_cell = NULL;
+			entry->error = VM_VALUE_UNDEFINED;
+		}
+	}
+	return status;
+}
+
+/* Gives an entry's recorded failure again, throwing its exception again when it threw one. */
+static int
+module_graph_failure(
+	struct js_module_graph *graph,
+	const struct js_module_graph_entry *entry)
+{
+	if (entry->failure == VM_THROWN)
+		graph->realm->exception = entry->error;
+	return entry->failure;
 }
 
 /* Wraps a JSON text as a module: export default <the text>; */

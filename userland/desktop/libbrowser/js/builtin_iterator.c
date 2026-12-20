@@ -6,17 +6,20 @@
  */
 
 /*
- * The built-in iterators (ws074-p087): %IteratorPrototype% (whose
- * Symbol.iterator returns the iterator itself), the iterators of arrays,
- * strings, Maps and Sets with their prototypes, and the methods that make
- * them: Array.prototype.keys, values, entries and Symbol.iterator, and
- * String.prototype[Symbol.iterator].  arguments objects share
- * Array.prototype.values (the interpreter gives them it).
+ * The built-in iterators: %IteratorPrototype% (whose Symbol.iterator
+ * returns the iterator itself), the iterators of arrays, strings, Maps,
+ * Sets and regular expression matches with their prototypes, and the
+ * methods that make them: Array.prototype.keys, values, entries and
+ * Symbol.iterator, and String.prototype[Symbol.iterator].  arguments
+ * objects share Array.prototype.values (the interpreter gives them it).
+ * The regular expression's iterator is made by RegExp.prototype
+ * [Symbol.matchAll].
  *
  * An iterator is an object of kind VM_KIND_ITERATOR whose internal value is
  * a cell of its state: what it walks (undefined once it ended), where it
  * is, what it gives (keys, values or entries) and which family's next may
- * move it.  Not in this pass: the iterator helpers (Iterator.prototype.map
+ * move it.  A regular expression's iterator walks the regular expression
+ * over the string it keeps as its input.  Not in this pass: the iterator helpers (Iterator.prototype.map
  * and the others, Iterator.from).
  */
 
@@ -27,11 +30,14 @@
 /*
  * The state of one built-in iterator: its family, what it gives, what it
  * walks and the next index there (an element's, a string's code unit, or
- * a collection's entry).
+ * a collection's entry).  A regular expression's iterator also keeps the
+ * string it matches, and in its kind whether the expression is global
+ * and unicode (JS_MATCH_ALL_*).
  */
 struct iterator_state {
 	struct vm_cell cell;
 	vm_value source;
+	vm_value input;
 	uint32_t family;
 	uint32_t kind;
 	uint32_t index;
@@ -43,6 +49,7 @@ static int iterator_return_this(struct vm_realm *realm, vm_value this_value, con
 static int iterator_array_next(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int iterator_string_next(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int iterator_map_next(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int iterator_regexp_string_next(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int iterator_set_next(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int iterator_array_keys(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int iterator_array_values(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -83,7 +90,7 @@ js_builtin_install_iterator(
 	if (error != 0)
 		return error;
 
-	/* The four families' prototypes. */
+	/* The five families' prototypes. */
 	error = iterator_family_prototype(realm, iterator_prototype, "Array Iterator", iterator_array_next, &prototype);
 	if (error != 0)
 		return error;
@@ -100,6 +107,10 @@ js_builtin_install_iterator(
 	if (error != 0)
 		return error;
 	realm->intrinsics[VM_INTRINSIC_SET_ITERATOR_PROTOTYPE] = prototype;
+	error = iterator_family_prototype(realm, iterator_prototype, "RegExp String Iterator", iterator_regexp_string_next, &prototype);
+	if (error != 0)
+		return error;
+	realm->intrinsics[VM_INTRINSIC_REGEXP_STRING_ITERATOR_PROTOTYPE] = prototype;
 
 	/* String.prototype[Symbol.iterator], which the engine's own iteration of a string recognizes. */
 	error = js_builtin_function(realm, "[Symbol.iterator]", 0, iterator_string_iterator, NULL, &function);
@@ -157,12 +168,15 @@ js_iterator_create(
 		prototype = realm->intrinsics[VM_INTRINSIC_MAP_ITERATOR_PROTOTYPE];
 	if (family == JS_ITERATOR_SET)
 		prototype = realm->intrinsics[VM_INTRINSIC_SET_ITERATOR_PROTOTYPE];
+	if (family == JS_ITERATOR_REGEXP_STRING)
+		prototype = realm->intrinsics[VM_INTRINSIC_REGEXP_STRING_ITERATOR_PROTOTYPE];
 
 	/* The state, from the start. */
 	state = vm_heap_alloc(realm->heap, &iterator_state_type, sizeof(*state));
 	if (state == NULL)
 		return ENOMEM;
 	state->source = source;
+	state->input = VM_VALUE_UNDEFINED;
 	state->family = family;
 	state->kind = kind;
 	state->index = 0;
@@ -176,6 +190,34 @@ js_iterator_create(
 
 	/* Succeeded: the iterator. */
 	*result = vm_value_cell(object);
+	return 0;
+}
+
+/*
+ * Makes the iterator of a regular expression's matches in a string
+ * (kind: JS_MATCH_ALL_GLOBAL and JS_MATCH_ALL_UNICODE).
+ */
+int
+js_iterator_create_regexp_string(
+	struct vm_realm *realm,
+	vm_value regexp,
+	struct vm_string *string,
+	uint32_t kind,
+	vm_value *result)
+{
+	struct iterator_state *state;
+	struct vm_object *object;
+	int status;
+
+	/* The iterator over the regular expression, keeping the string. */
+	status = js_iterator_create(realm, JS_ITERATOR_REGEXP_STRING, regexp, kind, result);
+	if (status != 0)
+		return status;
+	object = (struct vm_object *)vm_value_as_cell(*result);
+	state = (struct iterator_state *)vm_value_as_cell(object->internal);
+	state->input = vm_value_cell(string);
+
+	/* Succeeded: the iterator. */
 	return 0;
 }
 
@@ -207,7 +249,7 @@ js_iterator_result(
 	return 0;
 }
 
-/* Marks what an iterator walks. */
+/* Marks what an iterator walks and the string it matches. */
 static void
 iterator_state_trace(
 	struct vm_heap *heap,
@@ -215,6 +257,7 @@ iterator_state_trace(
 {
 	/* The source. */
 	vm_heap_mark_value(heap, ((struct iterator_state *)cell)->source);
+	vm_heap_mark_value(heap, ((struct iterator_state *)cell)->input);
 }
 
 /* %IteratorPrototype%[Symbol.iterator](): the iterator itself. */
@@ -396,6 +439,54 @@ iterator_map_next(
 
 	/* Succeeded: the result. */
 	status = js_iterator_result(realm, value, 0, result);
+	return status;
+}
+
+/* %RegExpStringIteratorPrototype%.next(): the next match of a regular expression in a string. */
+static int
+iterator_regexp_string_next(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct iterator_state *state;
+	vm_value found;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The state; an iterator that ended stays ended. */
+	*result = VM_VALUE_UNDEFINED;
+	status = iterator_state_of(realm, this_value, JS_ITERATOR_REGEXP_STRING, &state);
+	if (status != 0)
+		return status;
+	if (state->source == VM_VALUE_UNDEFINED) {
+		status = js_iterator_result(realm, VM_VALUE_UNDEFINED, 1, result);
+		return status;
+	}
+
+	/* The next match; an error leaves the iterator as it is. */
+	status = js_regexp_match_all_step(realm, state->source, (struct vm_string *)vm_value_as_cell(state->input), state->kind, &found);
+	if (status != 0)
+		return status;
+
+	/* No match ends the iterator, and so does the one match of an expression without g. */
+	if (found == VM_VALUE_NULL) {
+		state->source = VM_VALUE_UNDEFINED;
+		state->input = VM_VALUE_UNDEFINED;
+		status = js_iterator_result(realm, VM_VALUE_UNDEFINED, 1, result);
+		return status;
+	}
+	if ((state->kind & JS_MATCH_ALL_GLOBAL) == 0) {
+		state->source = VM_VALUE_UNDEFINED;
+		state->input = VM_VALUE_UNDEFINED;
+	}
+
+	/* Succeeded: the match. */
+	status = js_iterator_result(realm, found, 0, result);
 	return status;
 }
 

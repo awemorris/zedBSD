@@ -45,6 +45,8 @@
 
 static unsigned long errors_of(const char *source, unsigned flags);
 static unsigned long warnings_of(const char *source, unsigned flags);
+static void check_one_error(const char *source, const char *text);
+static void test_decl_nested_redefinition(void);
 static void check_type(struct fe_test_unit *unit, const char *name, const char *expected);
 static void print_type(const struct fe_type *type, char *text, size_t size);
 static const struct fe_record *tag_record_of(struct fe_test_unit *unit, const char *tag);
@@ -888,6 +890,28 @@ test_decl_tags_scope(void)
 #endif
 }
 
+/*
+ * Checks that a definition of a tag inside its own member or enumerator list is an error, and that the forms that only name the tag, or define it in an inner scope, are not.
+ */
+static void
+test_decl_nested_redefinition(void)
+{
+	check_one_error("struct s { struct s { int a; } m; };\n", "nested redefinition of 'struct s'");
+	check_one_error("union u { union u { int a; } m; };\n", "nested redefinition of 'union u'");
+	check_one_error("struct s;\nstruct s { struct s { int a; } m; };\n", "nested redefinition of 'struct s'");
+	check_one_error("struct s { int a[sizeof(struct s { int b; })]; };\n", "nested redefinition of 'struct s'");
+	check_one_error("struct s { struct t { struct s { int a; } n; } m; };\n", "nested redefinition of 'struct s'");
+	check_one_error("void f(struct s { struct s { int a; } m; } x);\n", "nested redefinition of 'struct s'");
+	check_one_error("void f(void) { struct s { struct s { int a; } m; } x; }\n", "nested redefinition of 'struct s'");
+	check_one_error("enum e { A = sizeof(enum e { B }) };\n", "nested redefinition of 'enum e'");
+	check_one_error("struct s { struct s { int a; } m; };\nint x[sizeof(struct s) == sizeof(int) ? 1 : -1];\n", "nested redefinition of 'struct s'");
+	CHECK_U64(errors_of("struct s { struct s { int a; } m; };\nstruct s { int b; };\n", FE_TEST_NO_CODEGEN), 2);
+	CHECK_U64(errors_of("struct s { int a; };\nvoid f(void) { struct s { struct s *p; } x; }\n", FE_TEST_NO_CODEGEN), 0);
+	CHECK_U64(errors_of("struct s { struct s *p; struct s *q[2]; };\n", FE_TEST_NO_CODEGEN), 0);
+	CHECK_U64(errors_of("struct s { int (*f)(struct s { int a; } *); };\n", FE_TEST_NO_CODEGEN), 0);
+	CHECK_U64(errors_of("struct s { int a; };\nvoid f(void) { struct s { int b[sizeof(struct s *)]; } x; }\n", FE_TEST_NO_CODEGEN), 0);
+}
+
 /* Checks decl attributes syntax. */
 static void
 test_decl_attributes_syntax(void)
@@ -1368,6 +1392,7 @@ main(void)
 	test_decl_linkage();
 	test_decl_redeclaration();
 	test_decl_tags_scope();
+	test_decl_nested_redefinition();
 	test_decl_attributes_syntax();
 	test_decl_recovery();
 	test_decl_anonymous_flexible();
@@ -1529,5 +1554,24 @@ diagnostics_of(
 	fe_test_parse(&unit);
 	*warnings = unit.diag.warning_count;
 	*errors = fe_test_error_count(&unit);
+	fe_test_close(&unit);
+}
+
+/* Parses source and checks that it gives one error, whose text holds text. */
+static void
+check_one_error(
+	const char *source,
+	const char *text)
+{
+	struct fe_test_unit unit;
+	int status;
+
+	status = open_unit(&unit, source, FE_TEST_NO_CODEGEN);
+	if (status != 0)
+		return;
+
+	fe_test_parse(&unit);
+	CHECK_U64(fe_test_error_count(&unit), 1);
+	CHECK_I64(fe_test_diag_contains(&unit, text), 1);
 	fe_test_close(&unit);
 }

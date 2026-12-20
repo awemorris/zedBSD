@@ -79,6 +79,7 @@ int view_remotes_key(struct view_remotes *remotes, uint64_t frame, const char *t
 int view_remotes_load(void *context, struct page *page, struct dom_element *element, const struct page_remote_response *response);
 void view_remotes_close(void *context, struct dom_element *element);
 uint64_t view_remotes_frame(void *context, const struct dom_element *element, int width, int height);
+void view_remotes_before_unload(void *context, struct dom_element *const *elements, size_t count, uint32_t milliseconds);
 const struct bind_remote_calls *view_remotes_parent_calls(void);
 extern const struct bind_remote_calls view_remote_parent_calls;
 

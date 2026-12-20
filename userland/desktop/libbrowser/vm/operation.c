@@ -121,6 +121,13 @@ vm_canonical_numeric_index(
 	if (!is_string)
 		return 0;
 	string = (const struct vm_string *)vm_value_as_cell(key);
+
+	/* A canonical numeric spelling starts with a digit, '-', 'I' (Infinity) or 'N' (NaN); other names skip the formatter. */
+	if (string->length == 0)
+		return 0;
+	unit = vm_string_at(string, 0);
+	if ((unit < '0' || unit > '9') && unit != '-' && unit != 'I' && unit != 'N')
+		return 0;
 	special = vm_string_equal_ascii(string, "-0");
 	if (special) {
 		*number = -0.0;

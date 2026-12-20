@@ -21,13 +21,13 @@
 #include <errno.h>
 #include <string.h>
 
-#include <compat/crypto/core_names.h>
-#include <compat/crypto/crypto.h>
-#include <compat/crypto/evp.h>
-#include <compat/crypto/hmac.h>
-#include <compat/crypto/kdf.h>
-#include <compat/crypto/params.h>
-#include <compat/crypto/rand.h>
+#include <crypto/core_names.h>
+#include <crypto/crypto.h>
+#include <crypto/evp.h>
+#include <crypto/hmac.h>
+#include <crypto/kdf.h>
+#include <crypto/params.h>
+#include <crypto/rand.h>
 
 /* An uncompressed P-256 point: 0x04, then x and y. */
 #define CRYPTO_POINT_SIZE	(1U + 2U * PK_P256_SIZE)

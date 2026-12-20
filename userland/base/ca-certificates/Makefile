@@ -12,7 +12,7 @@
 # certificate data is MPL-2.0, whose text sits beside this Makefile.
 #
 # It is installed as /etc/ssl/cert.pem, which is the default CA file
-# of the libssl-compat library, so a program that asks libssl-compat
+# of the libssl library, so a program that asks libssl
 # for its default paths finds it without being told.
 #
 # To update: take the newest dated cacert-YYYY-MM-DD.pem from

@@ -54,7 +54,8 @@ struct token_list_kind {
 #define TOKEN_LIST_REL_LINK	2U
 #define TOKEN_LIST_REL_ANCHOR	3U
 #define TOKEN_LIST_HTML_FOR	4U
-#define TOKEN_LIST_KINDS	5U
+#define TOKEN_LIST_BLOCKING	5U
+#define TOKEN_LIST_KINDS	6U
 
 /* The sandboxing tokens an iframe's sandbox list supports. */
 static const char *const token_list_sandbox_tokens[] = {
@@ -75,13 +76,19 @@ static const char *const token_list_anchor_tokens[] = {
 	"noopener", "noreferrer", "opener", NULL
 };
 
+/* The blocking tokens a script element's blocking list supports. */
+static const char *const token_list_blocking_tokens[] = {
+	"render", NULL
+};
+
 /* The table of the kinds, indexed by their numbers. */
 static const struct token_list_kind token_list_kinds[TOKEN_LIST_KINDS] = {
 	{ "class", NULL },
 	{ "sandbox", token_list_sandbox_tokens },
 	{ "rel", token_list_link_tokens },
 	{ "rel", token_list_anchor_tokens },
-	{ "for", NULL }
+	{ "for", NULL },
+	{ "blocking", token_list_blocking_tokens }
 };
 
 static int token_list_length(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -415,6 +422,7 @@ TOKEN_LIST_MEMBER(sandbox_list, TOKEN_LIST_SANDBOX)
 TOKEN_LIST_MEMBER(link_rel_list, TOKEN_LIST_REL_LINK)
 TOKEN_LIST_MEMBER(anchor_rel_list, TOKEN_LIST_REL_ANCHOR)
 TOKEN_LIST_MEMBER(output_for_list, TOKEN_LIST_HTML_FOR)
+TOKEN_LIST_MEMBER(script_blocking, TOKEN_LIST_BLOCKING)
 
 /*
  * Makes the DOMStringMap of an element's data-* attributes (dataset), with

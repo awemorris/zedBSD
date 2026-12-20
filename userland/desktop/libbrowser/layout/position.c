@@ -444,6 +444,8 @@ layout_max_content(
 {
 	struct layout_context context;
 	struct wb_vector floats;
+	const struct layout_box *saved_root;
+	int saved_level;
 	int error;
 
 	/* An orthogonal grid item's width is its block size. */
@@ -464,9 +466,19 @@ layout_max_content(
 	 * too, for an intrinsic width).
 	 */
 	tree->measuring++;
+	saved_level = tree->max_content_level;
+	saved_root = tree->max_content_root;
+	tree->max_content_level = 0;
+	tree->max_content_root = NULL;
+	if (tree->logical_mode == CSS_WRITING_HORIZONTAL_TB && box->physical_style == NULL) {
+		tree->max_content_level = tree->measuring;
+		tree->max_content_root = box;
+	}
 	layout_context_begin(tree, &context, &floats);
 	error = layout_block(tree, box, POSITION_MEASURE_WIDTH);
 	layout_context_end(tree, &context);
+	tree->max_content_level = saved_level;
+	tree->max_content_root = saved_root;
 	if (error != 0) {
 		tree->measuring--;
 		return error;
@@ -480,6 +492,41 @@ layout_max_content(
 	/* Succeeded: the width is measured. */
 	*width = box->max_content;
 	return 0;
+}
+
+/*
+ * Measures a box's max-content width with its own pixel max-width set aside:
+ * the max-width limits the size the box takes, not its content, which is
+ * laid out without it and clamped by the caller.
+ */
+int
+layout_max_content_unlimited(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	layout_unit *width)
+{
+	struct css_style *own;
+	struct css_length maximum;
+	int hidden;
+	int error;
+
+	/* Only a pixel max-width of a box in its parent's writing mode is set aside (an orthogonal box's width is its block size). */
+	if (box->style->max_width.unit != CSS_UNIT_PX || box->grid_orthogonal ||
+	    (box->parent != NULL && box->style->writing_mode != box->parent->style->writing_mode))
+		return layout_max_content(tree, box, width);
+
+	/* The content measured with the max-width set aside, then the style and the mark put back. */
+	own = layout_style_w(tree, box);
+	if (own == NULL)
+		return ENOMEM;
+	maximum = own->max_width;
+	hidden = box->max_width_hidden;
+	own->max_width.unit = CSS_UNIT_NONE;
+	box->max_width_hidden = 1;
+	error = layout_max_content(tree, box, width);
+	box->max_width_hidden = hidden;
+	own->max_width = maximum;
+	return error;
 }
 
 /* Measures the narrowest content width with every permitted line break taken. */
@@ -832,11 +879,17 @@ layout_content_width(
 			    box->style->display != CSS_DISPLAY_GRID && box->style->display != CSS_DISPLAY_INLINE_GRID)
 				width += child->style->margin[CSS_LEFT].unit == CSS_UNIT_PX ? layout_from_px(child->style->margin[CSS_LEFT].value) : 0;
 			else
-				width += child->margin[CSS_LEFT];
+				width += child->style->margin[CSS_LEFT].unit == CSS_UNIT_PERCENT ? layout_from_px(child->style->margin[CSS_LEFT].offset) : child->margin[CSS_LEFT];
 		}
 		width += position_frame(child);
+
+		/* A percentage padding or margin is cyclic here and counts as zero: only its fixed part adds. */
+		if (child->style->padding[CSS_LEFT].unit == CSS_UNIT_PERCENT)
+			width -= child->padding[CSS_LEFT] - layout_from_px(child->style->padding[CSS_LEFT].offset);
+		if (child->style->padding[CSS_RIGHT].unit == CSS_UNIT_PERCENT)
+			width -= child->padding[CSS_RIGHT] - layout_from_px(child->style->padding[CSS_RIGHT].offset);
 		if (child->style->margin[CSS_RIGHT].unit != CSS_UNIT_AUTO)
-			width += child->margin[CSS_RIGHT];
+			width += child->style->margin[CSS_RIGHT].unit == CSS_UNIT_PERCENT ? layout_from_px(child->style->margin[CSS_RIGHT].offset) : child->margin[CSS_RIGHT];
 
 		/*
 		 * Floats stand side by side (ws074-p074): a right one adds its margin

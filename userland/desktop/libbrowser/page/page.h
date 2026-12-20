@@ -128,8 +128,12 @@ struct page_cache_counts {
  * sheets_generation counts the sheets that arrived, styled_sheets is its
  * value when the page was last styled, and styling numbers the stylings.
  *
- * The focus (input.c): focused is the element the keys go to (NULL for
- * none: the body gets them), a root of the heap; focus_visible says the
+ * The focus (input.c): focus_document is the document whose window has
+ * the focus (NULL for the page's own; else one its iframes of the same
+ * agent show, at any depth), and focused the element of it the keys go to
+ * (NULL for none: its body gets them), both roots of the heap; an iframe
+ * on the way to focus_document is its document's active element.
+ * focus_visible says the
  * keyboard moved it there, so its ring is drawn while window_focused says
  * the view has the focus of its program.  focus_generation counts the
  * changes of the three, and painted_focus is its value when the display
@@ -169,6 +173,9 @@ struct page_remote_response {
 	size_t length;
 };
 
+/* How long the listeners of beforeunload of a frame of another agent have, in milliseconds (the page asking waits as long). */
+#define PAGE_UNLOAD_MS		1000U
+
 /*
  * With the threads, how an embedder gives an iframe whose document is of
  * another origin a browsing context in an agent of its own (NULL calls:
@@ -190,6 +197,8 @@ struct page_frame_calls {
 	void (*remote_close)(void *context, struct dom_element *element);
 	uint64_t (*remote_frame)(void *context, const struct dom_element *element, int width, int height);
 	const struct bind_remote_calls *remote;
+	/* Has the frames of other agents some iframes show fire beforeunload, all at once, and waits up to milliseconds for them (the view's agent held). */
+	void (*remote_before_unload)(void *context, struct dom_element *const *elements, size_t count, uint32_t milliseconds);
 };
 
 /*
@@ -197,6 +206,9 @@ struct page_frame_calls {
  * of the page's heap.
  */
 #define PAGE_POINTERS_MAX 11U
+
+/* The most autofocus candidates a page keeps (input.c); the ones inserted past them are not taken. */
+#define PAGE_AUTOFOCUS_MAX 16U
 struct page_pointer_state {
 	/* Whether the slot is a pointer now. */
 	int used;
@@ -252,6 +264,8 @@ struct page {
 	int paint_taken;
 	/* Whether the last layout was the previous one again (the gate let it stand), so the display list made of it is still its own. */
 	int layout_gated;
+	/* Set while a gated layout is being verified (the display lists of the verify ask the geometry of the tree that stood; no layout may start then). */
+	int gate_verifying;
 	/* Whether its animation frames wait for the presents of a drawing thread (frames_presented), and how many came. */
 	int frames_presented;
 	uint64_t frames;
@@ -355,7 +369,16 @@ struct page {
 	void *authenticator_context;
 	page_script_time script_time;
 	void *script_time_context;
+	struct dom_document *focus_document;
 	struct dom_element *focused;
+	/*
+	 * The autofocus candidates (input.c): the elements with autofocus inserted into the document, oldest first, roots
+	 * of the heap; autofocus_done says the document's autofocus is settled (one was focused, or a focus or the URL's
+	 * target came first, or the page is a frame's): no more are taken.
+	 */
+	struct dom_element *autofocus[PAGE_AUTOFOCUS_MAX];
+	size_t autofocus_count;
+	int autofocus_done;
 	struct page_pointer_state pointers[PAGE_POINTERS_MAX];
 	int32_t next_pointer_id;
 	struct page_touch_prevent touch_prevents[PAGE_TOUCH_PREVENTS];
@@ -384,6 +407,10 @@ struct page {
 	double scroll_x;
 	double scroll_y;
 	int scroll_requested;
+	/* The URL's fragment was scrolled to after the parse, and where that put the scroll: the window's load scrolls to it
+	 * again (what loaded since may have moved it), unless the scroll moved in between. */
+	int fragment_pending;
+	double fragment_y;
 	/* Set while the page is laid out for a rendering update (the position options that last fit are remembered then). */
 	int rendering;
 	/* Asks the embedder whether a round of timers should end early (NULL: never), and the settle that must not (while it runs). */
@@ -477,6 +504,7 @@ uint64_t page_frame_remote(void *context, const struct dom_element *element, lay
 void page_remote_loading(struct page *page);
 int page_remote_loaded(struct page *page, struct dom_element *element, int fire);
 int page_remote_navigate(struct page *page, struct dom_element *element, const char *url);
+int page_before_unload(struct page *page);
 
 /* Dynamic scripts (script.c). */
 void page_scripts_init(struct page *page);
@@ -486,6 +514,8 @@ void page_scripts_release(struct page *page);
 void page_modules_init(struct page *page);
 void page_modules_release(struct page *page);
 int page_module_enqueue(struct page *page, struct dom_element *script);
+int page_module_prepare(struct page *page, struct dom_element *script, char **url);
+int page_module_run(struct page *page, const char *url, struct dom_element *element);
 int page_modules_run(struct page *page);
 int page_integrity_matches(const char *metadata, const unsigned char *data, size_t length);
 int page_import_module(void *context, const char *url, int json, vm_value *namespace_object);
@@ -493,7 +523,7 @@ int page_deferred_run(struct page *page);
 int page_sheets_fire_links(struct page *page);
 
 /* The parser-blocking scripts and the style sheets fetched before a document is parsed (script.c). */
-int page_scan_scripts(const char *base, const unsigned char *bytes, size_t length, struct wb_vector *locations);
+int page_scan_scripts(const char *base, const unsigned char *bytes, size_t length, struct wb_vector *locations, struct wb_vector *kinds);
 int page_add_prefetched(struct page *page, const char *location, int error, int response_status, const char *mime, const unsigned char *bytes, size_t length);
 const struct page_prefetched *page_prefetched_find(const struct page *page, const char *location);
 
@@ -508,7 +538,8 @@ void page_sheets_release(struct page *page);
 /* Web fonts (fonts.c). */
 void page_fonts_init(struct page *page);
 int page_fonts_add_sheet(struct page *page, const struct css_sheet *sheet);
-void page_fonts_install(struct page *page);
+int page_fonts_install(struct page *page);
+void page_fonts_fetch_wanted(struct page *page);
 int page_fonts_pending(const struct page *page);
 void page_fonts_release(struct page *page);
 
@@ -541,6 +572,16 @@ int page_focus_at(struct page *page, int x, int y);
 int page_focus_move(struct page *page, int backward);
 int page_focus_field(struct page *page, const char *token);
 int page_window_focus(struct page *page, int focused);
+int page_focus_fixup(struct page *page, int *moved);
+int page_autofocus_init(struct page *page);
+void page_autofocus_release(struct page *page);
+int page_autofocus_flush(struct page *page, int *moved);
+void page_set_nested(struct page *page);
+struct dom_element *page_focused_host(void *context, struct dom_document *document);
+struct dom_element *page_focused_element(struct page *page);
+struct dom_document *page_focused_document(struct page *page);
+uint32_t page_compose_session(struct page *page);
+int page_focus_host(void *context, struct dom_element *element, int how);
 int page_page_transition(struct page *page, const char *type, int persisted);
 int page_unload(struct page *page);
 int page_close(struct page *page);
@@ -561,6 +602,8 @@ int page_submit_form(struct page *page, struct dom_element *form, struct dom_ele
 int page_place_caret(struct page *page, int x);
 int page_caret_to_end(struct page *page);
 int page_paint_caret(struct page *page);
+int page_paint_caret_in(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
+int page_paint_frame_focus(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
 struct dom_element *page_compose_element(struct page *page);
 int page_compose(struct page *page, const char *text, int begin, int cursor);
 
@@ -582,6 +625,8 @@ int page_link_at(struct page *page, int x, int y, struct wb_buffer *href, int *f
 int page_image_at(struct page *page, int x, int y, const struct img_bitmap **bitmap, struct wb_buffer *source);
 int page_resolve_file(const char *base, const char *href, struct wb_buffer *out);
 int page_resolve_location(const char *base, const char *href, struct wb_buffer *out);
+int page_url_blank(const char *text);
+int page_resolve_document(const char *base, const char *href, struct wb_buffer *out);
 int page_record_visited(struct page *page, const struct wb_buffer *url);
 void page_images_init(struct page *page);
 int page_images_fetch_deferred(struct page *page);
@@ -600,7 +645,7 @@ size_t page_net_pending(const struct net_loader *loader);
 void page_net_wait(struct net_loader *loader, int timeout);
 void page_net_process(struct net_loader *loader);
 int page_net_is_remote(const char *location);
-int page_net_fetch(struct net_loader *loader, const char *location, page_request_done done, void *context, struct net_request **request);
+int page_net_fetch(struct net_loader *loader, const char *location, int kind, page_request_done done, void *context, struct net_request **request);
 void page_net_cancel(struct net_request *request);
 int page_net_result(const struct net_request *request, const unsigned char **bytes, size_t *length, const char **url);
 const char *page_net_reason(const struct net_request *request);
@@ -624,6 +669,9 @@ int page_node_box(void *context, struct dom_node *node, struct bind_box *box);
 int page_pseudo_box(void *context, struct dom_node *node, int pseudo, struct bind_box *box);
 struct dom_node *page_hit_node(struct page *page, int x, int y, int *offset_x, int *offset_y);
 struct dom_node *page_hit_node_in(struct page *page, int x, int y, int *offset_x, int *offset_y, const struct layout_tree **found);
+struct dom_element *page_frame_owner(struct page *page, const struct dom_document *document, int *shown);
+struct dom_document *page_frame_document(struct page *page, const struct dom_element *element);
+int page_frame_tree(struct page *page, const struct dom_document *document, struct layout_tree **tree, layout_unit *left, layout_unit *top);
 int page_frame_view_transition(void *context, struct dom_element *element, int step);
 double page_frame_view_transition_duration(void *context, struct dom_element *element);
 double page_transition_longest(const struct layout_box *box, int depth);
@@ -644,9 +692,11 @@ void page_document_size(void *context, double *width, double *height);
 void page_scroll(void *context, double *x, double *y);
 int page_computed_style(void *context, struct dom_element *element, struct css_style *style);
 int page_cascaded_style(void *context, struct dom_element *element, struct css_style *style);
+int page_custom_style(void *context, struct dom_element *element, struct css_style *style);
 void page_box_index_release(struct page *page);
 void page_scroll_to(void *context, double x, double y);
 void page_rendering(void *context);
+int page_layout_current(struct page *page);
 struct dom_node *page_element_at(void *context, double x, double y);
 struct dom_node *page_child_element_at(void *context, struct bind_window *window, double x, double y);
 
@@ -690,8 +740,10 @@ void page_media_init(struct page *page);
 void page_media_release(struct page *page);
 int page_load_media(struct page *page);
 const struct img_bitmap *page_media_bitmap(const struct page *page, const struct dom_element *element);
-const struct img_bitmap *page_media_picture(const struct page *page, const struct dom_element *element, unsigned *flags);
+const struct img_bitmap *page_media_picture(struct page *page, const struct dom_element *element, unsigned *flags);
 int page_url_own_origin(const struct page *page, const char *url);
+int page_origin_text(const struct page *page, struct wb_buffer *origin);
+int page_cors_allows(const struct page *page, const char *headers, size_t length, int credentials);
 int page_media_timeout(const struct page *page);
 void page_media_process(struct page *page);
 int page_media_play(struct page *page, const struct dom_element *element, int play);

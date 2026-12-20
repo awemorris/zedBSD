@@ -9,7 +9,7 @@ cd "$(dirname -- "$0")/.."
 out=${1:-build/tmp/browser-layout-pin}
 mkdir -p "$out"
 ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
-    -Iuserland/desktop/libbrowser -Iuserland/desktop/include -I. \
+    -Iuserland/desktop/libbrowser -Iapps/keiland/include -I. \
     tests/browser-layout-pin-host-test.c userland/desktop/libbrowser/layout/pin.c -o "$out/test" ||
 	{ echo "FAIL (build)"; exit 1; }
 timeout 120 "$out/test"

@@ -106,7 +106,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	join \
 	kill \
 	less \
-	libz-compat \
+	libz \
 	link \
 	ln \
 	locale \

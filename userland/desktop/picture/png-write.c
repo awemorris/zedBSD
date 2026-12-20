@@ -20,7 +20,7 @@
 
 #include "png-write.h"
 
-#include <compat/zlib/zlib.h>
+#include <zlib/zlib.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>

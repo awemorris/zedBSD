@@ -79,32 +79,32 @@
   {
    "id": "brotli-data",
    "name": "Brotli static dictionary and tables (RFC 7932)",
-   "when": "program:libbrotli-compat",
+   "when": "program:libbrotli",
    "license": "BSD-2-Clause",
    "upstream": "IETF Trust (RFC 7932)",
    "version": "",
    "notices": [
-    "/usr/share/licenses/libbrotli-compat/RFC7932-BSD-2-Clause"
+    "/usr/share/licenses/libbrotli/RFC7932-BSD-2-Clause"
    ],
    "paths": [
-    "userland/desktop/libbrotli-compat/dict.c"
+    "userland/desktop/libbrotli/dict.c"
    ],
-   "note": "Data only; libbrotli-compat holds no code of the Brotli library."
+   "note": "Data only; libbrotli holds no code of the Brotli library."
   },
   {
    "id": "libwebp-values",
    "name": "WebP decoding constants (libwebp's default YUV to RGB conversion)",
-   "when": "program:libwebp-compat",
+   "when": "program:libwebp",
    "license": "BSD-3-Clause",
    "upstream": "libwebp (Google)",
    "version": "1.5.0",
    "notices": [
-    "/usr/share/licenses/libwebp-compat/libwebp-COPYING"
+    "/usr/share/licenses/libwebp/libwebp-COPYING"
    ],
    "paths": [
-    "userland/desktop/libwebp-compat/output.c"
+    "userland/desktop/libwebp/output.c"
    ],
-   "note": "Values only; libwebp-compat holds no libwebp code."
+   "note": "Values only; libwebp holds no libwebp code."
   },
   {
    "id": "keiland-fonts",

@@ -809,9 +809,17 @@ struct css_custom;
 /* A media query list (css/internal.h). */
 struct css_media;
 
+/* A range of code points of an @font-face rule's unicode-range, first to last inclusive. */
+struct css_unicode_range {
+	uint32_t first;
+	uint32_t last;
+};
+
 /*
  * One @font-face rule: the family it names (an atom), the
- * range of weights it covers, whether it is italic (or oblique), and its
+ * range of weights it covers, whether it is italic (or oblique), its
+ * unicode-range (sorted, with the touching ranges joined, in the sheet's
+ * arena; none for every code point), and its
  * sources in order of preference (URLs as atoms, resolved against the
  * sheet once the page resolves the sheet's URLs, each with its format;
  * local() sources are not kept).
@@ -821,6 +829,8 @@ struct css_font_face {
 	int weight_min;
 	int weight_max;
 	int italic;
+	const struct css_unicode_range *ranges;
+	size_t range_count;
 	struct vm_string *sources[CSS_FONT_SOURCES];
 	int formats[CSS_FONT_SOURCES];
 	size_t source_count;
@@ -1457,6 +1467,7 @@ extern const char *const css_blend_names[];
 int css_engine_apply_text(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const char *text);
 int css_engine_compute_vt_pseudo(struct css_engine *engine, struct dom_element *element, int pseudo, const struct vm_string *name, const struct vm_string *classes, int siblings, const struct css_style *parent, struct css_style *style);
 void css_initial_style(struct css_style *style);
+int css_custom_value(const struct css_style *style, const struct vm_string *name, struct wb_units *out, int *found);
 
 /* The keywords a touch-action declaration names, as the bits of css_style.touch_action (0 is auto). */
 #define CSS_TOUCH_ACTION_NONE 0x001U

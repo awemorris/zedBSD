@@ -22,6 +22,8 @@ static int rcode_error(unsigned rcode);
 static int decode_name(const uint8_t *message, size_t length, size_t *offset, char *output, size_t capacity);
 static uint32_t read32(const uint8_t *p);
 static int hosts_same_name(const char *one, const char *other);
+static int question_same_name(const char *answered, const char *asked);
+static int wire_name(const uint8_t *message, size_t length, size_t *offset, uint8_t *output, size_t *output_length);
 
 /*
  * Implements the resolver dns build query operation.
@@ -126,7 +128,7 @@ resolver_dns_parse(
 		return EAI_FAIL;
 
 	/* Handles the question availability. */
-	if (question != NULL && strcmp(name, question) != 0)
+	if (question != NULL && !question_same_name(name, question))
 		return EAI_FAIL;
 	offset += 4U;
 
@@ -214,6 +216,273 @@ resolver_dns_parse(
 		return EAI_NONAME;
 
 	/* Reports successful completion. */
+	return 0;
+}
+
+/*
+ * Tells whether a datagram is the answer to a question asked with an id:
+ * a response of a standard query with the id and the same question (its
+ * name ignoring the case of ASCII letters and a final dot of the one asked,
+ * its type, class IN), or one with an error code and no question at all.
+ */
+int
+resolver_dns_matches(
+	const uint8_t *message,
+	size_t length,
+	uint16_t id,
+	const char *question,
+	uint16_t qtype)
+{
+	char name[254];
+	uint16_t flags;
+	uint16_t qdcount;
+	size_t offset;
+
+	/* The header: the id, a response, a standard query. */
+	if (message == NULL || length < 12U)
+		return 0;
+	if (read16(message) != id)
+		return 0;
+	flags = read16(message + 2);
+	if ((flags & 0x8000U) == 0 || (flags & 0x7800U) != 0)
+		return 0;
+
+	/* No question: only an error said about the query. */
+	qdcount = read16(message + 4);
+	if (qdcount == 0U)
+		return (flags & 15U) != 0;
+	if (qdcount != 1U)
+		return 0;
+
+	/* The question asked. */
+	offset = 12;
+	if (decode_name(message, length, &offset, name, sizeof(name)) != 0 || offset + 4U > length)
+		return 0;
+	if (read16(message + offset) != qtype || read16(message + offset + 2) != 1U)
+		return 0;
+	return question == NULL || question_same_name(name, question);
+}
+
+/*
+ * Tells whether a message is the answer to a query as the query was sent:
+ * the same id, a response of the query's opcode, and the query's questions
+ * in their order (the names without the case of ASCII letters, the types
+ * and classes as they are).  A message with no question is an answer only
+ * when it reports an error about the query.
+ */
+int
+resolver_dns_answers(
+	const uint8_t *query,
+	size_t query_length,
+	const uint8_t *message,
+	size_t length)
+{
+	uint8_t asked[255];
+	uint8_t answered[255];
+	size_t asked_length;
+	size_t answered_length;
+	size_t query_offset;
+	size_t offset;
+	uint16_t flags;
+	uint16_t count;
+	uint16_t index;
+
+	/* The header: the id, a response, the query's opcode. */
+	if (query == NULL || message == NULL || query_length < 12U || length < 12U)
+		return 0;
+	if (read16(message) != read16(query))
+		return 0;
+	flags = read16(message + 2);
+	if ((flags & 0x8000U) == 0 || (flags & 0x7800U) != (read16(query + 2) & 0x7800U))
+		return 0;
+
+	/* No question: only an error said about the query. */
+	count = read16(message + 4);
+	if (count == 0U && (flags & 15U) != 0)
+		return 1;
+	if (count != read16(query + 4))
+		return 0;
+
+	/* Each question as it was asked. */
+	query_offset = 12;
+	offset = 12;
+	for (index = 0; index < count; index++) {
+		if (wire_name(query, query_length, &query_offset, asked, &asked_length) != 0 ||
+		    wire_name(message, length, &offset, answered, &answered_length) != 0)
+			return 0;
+		if (query_offset + 4U > query_length || offset + 4U > length)
+			return 0;
+		if (asked_length != answered_length || memcmp(asked, answered, asked_length) != 0 ||
+		    memcmp(query + query_offset, message + offset, 4U) != 0)
+			return 0;
+		query_offset += 4U;
+		offset += 4U;
+	}
+	return 1;
+}
+
+/*
+ * Copies a name of a message as it is sent without compression: each label
+ * after its length, ASCII letters in lower case, and a zero length at the
+ * end.  The offset moves past the name where it stands.  Returns 0, or -1
+ * for a name that runs past the message, has a bad label, is longer than
+ * 255 bytes or follows more than 127 pointers.
+ */
+static int
+wire_name(
+	const uint8_t *message,
+	size_t length,
+	size_t *offset,
+	uint8_t *output,
+	size_t *output_length)
+{
+	size_t cursor;
+	size_t next;
+	size_t out;
+	size_t index;
+	unsigned jumps;
+	uint8_t size;
+	uint8_t letter;
+	int jumped;
+
+	cursor = *offset;
+	next = cursor;
+	out = 0;
+	jumps = 0;
+	jumped = 0;
+
+	/* Continue until the operation reaches a terminal state. */
+	while (1) {
+		if (cursor >= length)
+			return -1;
+		size = message[cursor];
+
+		/* A pointer: the rest of the name is elsewhere. */
+		if ((size & 0xc0U) == 0xc0U) {
+			if (cursor + 1U >= length || ++jumps > 127U)
+				return -1;
+			if (!jumped)
+				next = cursor + 2U;
+			cursor = (size_t)(size & 0x3fU) << 8 | message[cursor + 1U];
+			jumped = 1;
+			continue;
+		}
+		if ((size & 0xc0U) != 0 || out + 1U + size > 255U || cursor + 1U + size > length)
+			return -1;
+		output[out++] = size;
+
+		/* The zero length ends the name. */
+		if (size == 0U) {
+			if (!jumped)
+				next = cursor + 1U;
+			break;
+		}
+		for (index = 0; index < size; index++) {
+			letter = message[cursor + 1U + index];
+			if (letter >= 'A' && letter <= 'Z')
+				letter = (uint8_t)(letter - 'A' + 'a');
+			output[out++] = letter;
+		}
+		cursor += 1U + size;
+	}
+	*offset = next;
+	*output_length = out;
+	return 0;
+}
+
+/* Tells whether the name of a question answered is the one asked, ignoring the case of ASCII letters and a final dot of the one asked. */
+static int
+question_same_name(
+	const char *answered,
+	const char *asked)
+{
+	size_t length;
+	size_t index;
+	unsigned char left;
+	unsigned char right;
+
+	length = strlen(asked);
+	if (length > 0U && asked[length - 1U] == '.')
+		length--;
+	if (strlen(answered) != length)
+		return 0;
+	for (index = 0; index < length; index++) {
+		left = (unsigned char)answered[index];
+		right = (unsigned char)asked[index];
+		if (left >= 'A' && left <= 'Z')
+			left = (unsigned char)(left - 'A' + 'a');
+		if (right >= 'A' && right <= 'Z')
+			right = (unsigned char)(right - 'A' + 'a');
+		if (left != right)
+			return 0;
+	}
+	return 1;
+}
+
+/*
+ * Makes the names a lookup asks for, in their order, from a name, ndots and
+ * a search list.  A name that ends in a dot is whole: it alone, without the
+ * dot.  Otherwise a name with ndots dots or more comes first as it stands,
+ * then the name completed by each domain, and a name with fewer dots comes
+ * last as it stands.  A completed name too long for the DNS is left out.
+ * Returns 0, or EAI_NONAME for a name that cannot be asked for (empty, too
+ * long, or ending in two dots).
+ */
+int
+resolver_search_names(
+	const char *name,
+	unsigned ndots,
+	const char *const *domains,
+	unsigned domain_count,
+	char (*names)[RESOLVER_NAME_LENGTH],
+	unsigned capacity,
+	unsigned *count)
+{
+	const char *walk;
+	size_t length;
+	size_t domain_length;
+	unsigned dots;
+	unsigned index;
+
+	/* The name's length, without a final dot. */
+	*count = 0;
+	if (name == NULL || capacity == 0U)
+		return EAI_NONAME;
+	length = strlen(name);
+	if (length != 0U && name[length - 1U] == '.') {
+		length--;
+		if (length == 0U || name[length - 1U] == '.' || length > RESOLVER_NAME_LENGTH - 1U)
+			return EAI_NONAME;
+		memcpy(names[0], name, length);
+		names[0][length] = '\0';
+		*count = 1;
+		return 0;
+	}
+	if (length == 0U || length > RESOLVER_NAME_LENGTH - 1U)
+		return EAI_NONAME;
+
+	/* As it stands first, when it has dots enough. */
+	dots = 0;
+	for (walk = name; *walk != '\0'; walk++)
+		if (*walk == '.')
+			dots++;
+	if (dots >= ndots)
+		memcpy(names[(*count)++], name, length + 1U);
+
+	/* Completed by each domain that leaves it short enough. */
+	for (index = 0; index < domain_count && *count < capacity; index++) {
+		domain_length = strlen(domains[index]);
+		if (domain_length == 0U || length + 1U + domain_length > RESOLVER_NAME_LENGTH - 1U)
+			continue;
+		memcpy(names[*count], name, length);
+		names[*count][length] = '.';
+		memcpy(names[*count] + length + 1U, domains[index], domain_length + 1U);
+		(*count)++;
+	}
+
+	/* As it stands last, when it has fewer dots. */
+	if (dots < ndots && *count < capacity)
+		memcpy(names[(*count)++], name, length + 1U);
 	return 0;
 }
 
@@ -332,7 +601,7 @@ decode_name(
 	/* Continue until the operation reaches a terminal state. */
 	while (1) {
 		/* Checks the current cursor position. */
-		if (cursor >= length || depth++ >= 16U)
+		if (cursor >= length)
 			return EAI_FAIL;
 		size = message[cursor++];
 
@@ -344,8 +613,8 @@ decode_name(
 			pointer =
 			    (uint16_t)((size & 0x3fU) << 8) | message[cursor++];
 
-			/* Handles the pointer condition. */
-			if (pointer >= length || pointer == cursor - 2U)
+			/* Handles the pointer condition: only the pointers followed are counted. */
+			if (pointer >= length || pointer == cursor - 2U || depth++ >= 16U)
 				return EAI_FAIL;
 
 			/* Handles the jumped condition. */

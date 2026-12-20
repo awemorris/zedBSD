@@ -25,6 +25,7 @@
 /* How a source is parsed. */
 #define JS_PARSE_STRICT		0x1U
 #define JS_PARSE_MODULE		0x2U
+#define JS_PARSE_SCOPED		0x4U
 
 /*
  * The kinds of syntax-tree node.  The comment of each names what its
@@ -186,6 +187,7 @@ struct js_node {
 struct js_program {
 	struct wb_arena arena;
 	struct js_node *root;
+	int scoped;
 };
 
 /*
@@ -276,6 +278,7 @@ int js_builtin_string(struct vm_realm *realm, const char *text, vm_value *value)
 int js_builtin_array(struct vm_realm *realm, const vm_value *values, uint32_t count, vm_value *array);
 int js_builtin_integer(struct vm_realm *realm, vm_value value, double *integer);
 int js_builtin_length(struct vm_realm *realm, vm_value object, uint32_t *length);
+int js_builtin_to_length(struct vm_realm *realm, vm_value object, uint64_t *length);
 
 /* The script shell's own functions (script.c). */
 int js_define_print(struct vm_realm *realm);

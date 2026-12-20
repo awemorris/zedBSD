@@ -64,7 +64,7 @@ IMAGE_PACKAGES_HOST_SOURCES := \
 	$(wildcard userland/base/sysinst/*.c userland/base/sysinst/*.h) \
 	$(wildcard userland/base/common/sha256.c userland/base/common/sha256.h) \
 	$(wildcard userland/desktop/installer/admin/*.c userland/desktop/installer/admin/*.h) \
-	$(wildcard userland/base/libz-compat/*.c userland/base/libz-compat/*.h)
+	$(wildcard userland/base/libz/*.c userland/base/libz/*.h)
 
 # What decides the root's content apart from the files: the list, the machine
 # and the ABI.  The file is rewritten only when it changes, and the root's
@@ -80,11 +80,14 @@ ROOTFS_EXTRA_INPUTS += $(IMAGE_PACKAGES_CONFIG)
 ifneq ($(strip $(CONFIG_IMAGE_PACKAGES)),)
 
 # sysinst for the machine the build runs on.  The C library's own headers that
-# the sources name as compat/... are reached by a link in a directory of their
-# own, since that library's other headers must not shadow the host's.
+# the sources name as crypto/..., zlib/... and so on are reached by links in a
+# directory of their own, since that library's other headers must not shadow the
+# host's.
 $(IMAGE_PACKAGES_HOST_SYSINST): $(IMAGE_PACKAGES_HOST_SOURCES) mk/image-packages.mk
 	@mkdir -p $(dir $@) $(IMAGE_PACKAGES_HOST_INCLUDE)
-	@ln -sfn $(abspath include/libc/compat) $(IMAGE_PACKAGES_HOST_INCLUDE)/compat
+	@for name in crypto ssl png zlib webp jpeglib.h gif_lib.h; do \
+		ln -sfn $(abspath include/libc)/$$name $(IMAGE_PACKAGES_HOST_INCLUDE)/$$name; \
+	done
 	$(HOST_CC) -std=gnu99 -Wall -D_GNU_SOURCE -I. -I$(IMAGE_PACKAGES_HOST_INCLUDE) userland/base/sysinst/*.c -o $@
 
 $(IMAGE_PACKAGES_STAMP): $(BUILD)/rootfs/.stamp $(IMAGE_PACKAGES_CONFIG) \

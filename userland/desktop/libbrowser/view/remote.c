@@ -74,7 +74,8 @@ enum remote_entry_kind {
 	REMOTE_ENTRY_MESSAGE,
 	REMOTE_ENTRY_POINTER,
 	REMOTE_ENTRY_KEY,
-	REMOTE_ENTRY_PORT
+	REMOTE_ENTRY_PORT,
+	REMOTE_ENTRY_BEFOREUNLOAD
 };
 
 /*
@@ -82,7 +83,8 @@ enum remote_entry_kind {
  * message (its tape, the sender's origin, the origin it may go to and what
  * the sender is to the frame), a message for a message port at home in the
  * frame (its tape and the end's number), a pointer's input (type, pointer)
- * or a key's (type, key, code, repeat, modifiers).
+ * or a key's (type, key, code, repeat, modifiers), or a beforeunload asked
+ * for (its serial).
  */
 struct remote_entry {
 	int kind;
@@ -93,6 +95,7 @@ struct remote_entry {
 	size_t length;
 	struct bind_tape tape;
 	uint64_t port;
+	uint64_t serial;
 	char *origin;
 	char *target;
 	int source;
@@ -144,7 +147,9 @@ struct remote_up {
  * lock: inbox, rung, ending.  The frame's thread's: own (its page), told
  * (its load was told), epoch_ns, laid (the size it was laid out at).
  * agent is its page's agent, published for the question of a page that
- * does not answer (through portable_atomic).  refs counts the frame's holders
+ * does not answer (through portable_atomic).  unload_asked is the view's
+ * agent's holder's; unload_answered is under its own lock, and answered is
+ * broadcast with it when the frame answered a beforeunload.  refs counts the frame's holders
  * (the list, the queue's entries) and is changed atomically.
  */
 struct view_remote {
@@ -180,6 +185,9 @@ struct view_remote {
 	int laid_width;
 	int laid_height;
 	struct vm_agent *agent;
+	struct wb_cond answered;
+	uint64_t unload_asked;
+	uint64_t unload_answered;
 };
 
 /* The frames of other agents of a view. */
@@ -229,6 +237,7 @@ static void remote_entry_discard(struct view_remotes *remotes, struct remote_ent
 static void remote_notify(void *context);
 static void remote_run(void *argument);
 static void remote_round(struct view_remote *remote, struct wb_vector *taken);
+static void remote_unload(struct view_remote *remote);
 static void remote_show(struct view_remote *remote, struct remote_entry *entry);
 static void remote_input(struct view_remote *remote, struct remote_entry *entry);
 static void remote_loaded_check(struct view_remote *remote);
@@ -240,6 +249,8 @@ static int remote_count_frames(struct page *page);
 static int remote_count_document(struct dom_document *document);
 static void remote_release(struct view_remote *remote);
 static void remote_end(struct view_remote *remote);
+static void remote_before_unload_run(struct view_remote *remote, struct vm_agent *agent);
+static void remote_unload_answer(struct view_remote *remote, uint64_t serial);
 static void remote_terminate(struct view_remote *remote, uint32_t task);
 static void remote_set_agent(struct view_remote *remote, struct vm_agent *agent);
 static int remote_navigate_self(struct view_remote *remote, const char *url, int replace);
@@ -501,6 +512,8 @@ view_remotes_load(
 	if (error == 0)
 		error = wb_cond_init(&remote->changed);
 	if (error == 0)
+		error = wb_cond_init(&remote->answered);
+	if (error == 0)
 		error = net_loader_client_open(page->loader, remote_notify, remote, &remote->client);
 	if (error == 0)
 		error = wb_vector_push(&remote->inbox, &entry);
@@ -567,6 +580,76 @@ view_remotes_close(
 	element->frame_remote = NULL;
 	element->frame_proxy = NULL;
 	remote_end(remote);
+}
+
+/*
+ * Has the frames some iframes show fire beforeunload, all at once, and
+ * waits until each answered, ended, or milliseconds passed (the view's
+ * agent held, no lock).
+ */
+void
+view_remotes_before_unload(
+	void *context,
+	struct dom_element *const *elements,
+	size_t count,
+	uint32_t milliseconds)
+{
+	struct view_remote **asked;
+	uint64_t *serials;
+	struct remote_entry entry;
+	struct view_remote *remote;
+	uint64_t deadline;
+	uint64_t now;
+	size_t index;
+	size_t taken;
+	int ending;
+
+	UNUSED_PARAMETER(context);
+
+	/* What each frame was asked, and its serial. */
+	asked = calloc(count, sizeof(*asked));
+	serials = calloc(count, sizeof(*serials));
+	if (asked == NULL || serials == NULL) {
+		free(asked);
+		free(serials);
+		return;
+	}
+
+	/* Asks them all before waiting for any. */
+	taken = 0;
+	for (index = 0; index < count; index++) {
+		remote = elements[index]->frame_remote;
+		if (remote == NULL)
+			continue;
+		memset(&entry, 0, sizeof(entry));
+		entry.kind = REMOTE_ENTRY_BEFOREUNLOAD;
+		bind_tape_init(&entry.tape);
+		entry.serial = ++remote->unload_asked;
+		if (remote_queue(remote, &entry, 0) != 0)
+			continue;
+		asked[taken] = remote;
+		serials[taken] = entry.serial;
+		taken++;
+	}
+
+	/* Waits for each, to one deadline. */
+	deadline = wb_os_monotonic_ns() + (uint64_t)milliseconds * 1000000ULL;
+	for (index = 0; index < taken; index++) {
+		remote = asked[index];
+		wb_mutex_lock(&remote->lock);
+		for (;;) {
+			ending = portable_atomic_load(&remote->ending, PORTABLE_ACQUIRE);
+			if (remote->unload_answered >= serials[index] || ending)
+				break;
+			now = wb_os_monotonic_ns();
+			if (now >= deadline)
+				break;
+			(void)wb_cond_wait_for(&remote->answered, &remote->lock, (uint32_t)((deadline - now + 999999ULL) / 1000000ULL));
+		}
+		wb_mutex_unlock(&remote->lock);
+	}
+	free(asked);
+	free(serials);
 }
 
 /* Ends a frame (the view's agent held; its element's state is the caller's). */
@@ -1887,13 +1970,47 @@ remote_run(
 		deadline = remote_deadline(remote);
 	}
 
-	/* The page goes on its thread (the message ports at home in it are closed first). */
+	/* The page shown hears that it is left, then goes on its thread (the message ports at home in it are closed first). */
 	if (remote->own != NULL) {
+		remote_unload(remote);
 		remote_forget_page(remote);
 		remote_set_agent(remote, NULL);
 		page_destroy(remote->own);
 		remote->own = NULL;
 	}
+}
+
+/*
+ * Fires pagehide, visibilitychange (hidden) and unload at the page a frame
+ * shows, and at the pages of the frames inside it, as the frame ends (on
+ * its thread), with PAGE_UNLOAD_MS for the listeners, after which they
+ * are stopped; a page whose script was stopped hears nothing.  Its
+ * synchronous requests fail at once.
+ */
+static void
+remote_unload(
+	struct view_remote *remote)
+{
+	struct vm_agent *agent;
+	int stopped;
+
+	/* A page without a window, or one whose task was stopped, runs no more script. */
+	if (remote->own->window == NULL)
+		return;
+	stopped = bind_window_was_terminated(remote->own->window);
+	if (stopped)
+		return;
+
+	/* The document is left for good: no synchronous request. */
+	remote->own->closing = 1;
+
+	/* One task, its deadline set inside it (the task's beginning clears one set before). */
+	agent = vm_heap_agent(remote->own->heap);
+	vm_agent_task_begin(agent);
+	vm_agent_set_deadline(agent, PAGE_UNLOAD_MS);
+	(void)page_unload(remote->own);
+	vm_agent_clear_deadline(agent);
+	vm_agent_task_end(agent);
 }
 
 /*
@@ -1926,6 +2043,8 @@ remote_round(
 
 		/* Drops an entry of a frame without a document, and the response that was just shown. */
 		if (remote->own == NULL || entry->kind == REMOTE_ENTRY_LOAD) {
+			if (entry->kind == REMOTE_ENTRY_BEFOREUNLOAD)
+				remote_unload_answer(remote, entry->serial);
 			remote_entry_discard(remote->remotes, entry);
 			continue;
 		}
@@ -1940,9 +2059,13 @@ remote_round(
 			(void)bind_remote_deliver(remote->own->window, &entry->tape, entry->origin, entry->target, entry->source, NULL);
 		else if (entry->kind == REMOTE_ENTRY_PORT)
 			remote_round_port(remote, entry);
+		else if (entry->kind == REMOTE_ENTRY_BEFOREUNLOAD)
+			remote_before_unload_run(remote, agent);
 		else
 			remote_input(remote, entry);
 		vm_agent_task_end(agent);
+		if (entry->kind == REMOTE_ENTRY_BEFOREUNLOAD)
+			remote_unload_answer(remote, entry->serial);
 		remote_entry_free(entry);
 	}
 
@@ -2033,6 +2156,43 @@ remote_show(
 	error = page_load_bytes(made, entry->body, entry->length, entry->url, entry->mime, entry->mime_length);
 	vm_agent_task_end(agent);
 	(void)error;
+}
+
+/*
+ * The page shown fires beforeunload with its frames, in the task begun:
+ * PAGE_UNLOAD_MS for its listeners, after which they are stopped; a page
+ * whose script was stopped hears nothing.
+ */
+static void
+remote_before_unload_run(
+	struct view_remote *remote,
+	struct vm_agent *agent)
+{
+	int stopped;
+
+	if (remote->own->window == NULL)
+		return;
+	stopped = bind_window_was_terminated(remote->own->window);
+	if (stopped)
+		return;
+
+	/* The deadline is set after the task began, which clears it. */
+	vm_agent_set_deadline(agent, PAGE_UNLOAD_MS);
+	(void)page_before_unload(remote->own);
+	vm_agent_clear_deadline(agent);
+}
+
+/* Tells the view's agent that a frame answered the beforeunload of that serial. */
+static void
+remote_unload_answer(
+	struct view_remote *remote,
+	uint64_t serial)
+{
+	wb_mutex_lock(&remote->lock);
+	if (remote->unload_answered < serial)
+		remote->unload_answered = serial;
+	wb_cond_broadcast(&remote->answered);
+	wb_mutex_unlock(&remote->lock);
 }
 
 /* A pointer's or a key's input for a frame's page (its task begun). */
@@ -2165,7 +2325,7 @@ remote_navigate_self(
 
 	/* Resolved against the page's location. */
 	wb_buffer_init(&path);
-	error = page_resolve_location(remote->own->base, url, &path);
+	error = page_resolve_document(remote->own->base, url, &path);
 	if (error != 0) {
 		wb_buffer_release(&path);
 		return error;
@@ -2383,6 +2543,7 @@ remote_release(
 		net_loader_client_close(remote->client);
 	paint_scene_release(remote->scene);
 	wb_cond_destroy(&remote->changed);
+	wb_cond_destroy(&remote->answered);
 	wb_mutex_destroy(&remote->lock);
 	free(remote);
 }

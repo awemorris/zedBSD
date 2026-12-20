@@ -14,7 +14,7 @@
 #include "userland/desktop/wayland/rdp-headless.h"
 
 #include <arpa/inet.h>
-#include <compat/ssl/ssl.h>
+#include <ssl/ssl.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>

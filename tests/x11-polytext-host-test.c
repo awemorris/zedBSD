@@ -14,7 +14,7 @@
  *   cp -r include/libc/X11 build/tmp/x11-inc/
  *   cc -std=gnu99 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
  *      -fsanitize=address,undefined -fno-sanitize-recover=all \
- *      -I. -Ibuild/tmp/x11-inc -Iuserland/desktop/include \
+ *      -I. -Ibuild/tmp/x11-inc -Iapps/keiland/include \
  *      tests/x11-polytext-host-test.c \
  *      userland/desktop/xserver/font.c \
  *      -o build/tmp/x11-polytext-host-test

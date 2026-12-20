@@ -162,7 +162,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	join \
 	kill \
 	less \
-	libz-compat \
+	libz \
 	link \
 	ln \
 	locale \
@@ -303,18 +303,18 @@ CONFIG_USERLAND_PROGRAMS          += \
 	installer \
 	sysinst \
 	libGL \
-	libbrotli-compat \
+	libbrotli \
 	libbrowser \
-	libcrypto-compat \
-	libssl-compat \
+	libcrypto \
+	libssl \
 	libegl \
-	libgif-compat \
+	libgif \
 	libglesv2 \
-	libjpeg-compat \
+	libjpeg \
 	libkeiland \
 	libmedia \
 	libpdf \
-	libpng-compat \
+	libpng \
 	libtruetype \
 	libvulkan \
 	libwayland-egl \

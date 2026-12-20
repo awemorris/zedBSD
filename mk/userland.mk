@@ -125,20 +125,20 @@ $(BUILD)/packages/crunch/.stamp: $(filter $(foreach p,$(CONFIG_USERLAND_SINGLEBI
 # Base dependencies
 $(BUILD)/packages/sh/.stamp $(BUILD)/packages/net/.stamp: $(BUILD)/packages/libedit/.stamp
 $(BUILD)/packages/curses/.stamp $(BUILD)/packages/vi/.stamp $(BUILD)/packages/terminfo-extra/.stamp: $(BUILD)/packages/terminfo/.stamp
-$(BUILD)/packages/fidoctl/.stamp $(BUILD)/packages/ssh/.stamp $(BUILD)/packages/libssl-compat/.stamp: $(BUILD)/packages/libcrypto-compat/.stamp
-$(BUILD)/packages/passkey-fido2/.stamp: $(BUILD)/packages/passkey/.stamp $(BUILD)/packages/libcrypto-compat/.stamp
-$(BUILD)/packages/fetch/.stamp: $(BUILD)/packages/libssl-compat/.stamp $(BUILD)/packages/libcrypto-compat/.stamp
+$(BUILD)/packages/fidoctl/.stamp $(BUILD)/packages/ssh/.stamp $(BUILD)/packages/libssl/.stamp: $(BUILD)/packages/libcrypto/.stamp
+$(BUILD)/packages/passkey-fido2/.stamp: $(BUILD)/packages/passkey/.stamp $(BUILD)/packages/libcrypto/.stamp
+$(BUILD)/packages/fetch/.stamp: $(BUILD)/packages/libssl/.stamp $(BUILD)/packages/libcrypto/.stamp
 $(BUILD)/packages/noct/.stamp: $(BUILD)/packages/libegl/.stamp $(BUILD)/packages/libglesv2/.stamp
 
 # Library dependencies
 $(BUILD)/packages/libvulkan/.stamp: $(BUILD)/packages/libwayland/.stamp
-$(BUILD)/packages/libpng-compat/.stamp: $(BUILD)/packages/libz-compat/.stamp
-$(BUILD)/packages/libpdf/.stamp: $(BUILD)/packages/libz-compat/.stamp $(BUILD)/packages/libjpeg-compat/.stamp $(BUILD)/packages/libtruetype/.stamp
-$(BUILD)/packages/libkeiland/.stamp: $(BUILD)/packages/libwayland/.stamp $(BUILD)/packages/libtruetype/.stamp $(BUILD)/packages/libvulkan/.stamp $(BUILD)/packages/libpng-compat/.stamp $(BUILD)/packages/libz-compat/.stamp $(BUILD)/packages/libcrypto-compat/.stamp
+$(BUILD)/packages/libpng/.stamp: $(BUILD)/packages/libz/.stamp
+$(BUILD)/packages/libpdf/.stamp: $(BUILD)/packages/libz/.stamp $(BUILD)/packages/libjpeg/.stamp $(BUILD)/packages/libtruetype/.stamp
+$(BUILD)/packages/libkeiland/.stamp: $(BUILD)/packages/libwayland/.stamp $(BUILD)/packages/libtruetype/.stamp $(BUILD)/packages/libvulkan/.stamp $(BUILD)/packages/libpng/.stamp $(BUILD)/packages/libz/.stamp $(BUILD)/packages/libcrypto/.stamp
 $(BUILD)/packages/libegl/.stamp: $(BUILD)/packages/libvulkan/.stamp $(BUILD)/packages/libwayland/.stamp $(BUILD)/packages/libwayland-egl/.stamp
 $(BUILD)/packages/libglesv2/.stamp: $(BUILD)/packages/libegl/.stamp
 $(BUILD)/packages/libGL/.stamp: $(BUILD)/packages/libegl/.stamp $(BUILD)/packages/libglesv2/.stamp
-$(BUILD)/packages/libbrowser/.stamp: $(BUILD)/packages/libbrotli-compat/.stamp $(BUILD)/packages/libtruetype/.stamp $(BUILD)/packages/libvulkan/.stamp $(BUILD)/packages/libmedia/.stamp $(BUILD)/packages/libjpeg-compat/.stamp $(BUILD)/packages/libpng-compat/.stamp $(BUILD)/packages/libz-compat/.stamp $(BUILD)/packages/libgif-compat/.stamp $(BUILD)/packages/libwebp-compat/.stamp $(BUILD)/packages/libssl-compat/.stamp $(BUILD)/packages/libcrypto-compat/.stamp
+$(BUILD)/packages/libbrowser/.stamp: $(BUILD)/packages/libbrotli/.stamp $(BUILD)/packages/libtruetype/.stamp $(BUILD)/packages/libvulkan/.stamp $(BUILD)/packages/libmedia/.stamp $(BUILD)/packages/libjpeg/.stamp $(BUILD)/packages/libpng/.stamp $(BUILD)/packages/libz/.stamp $(BUILD)/packages/libgif/.stamp $(BUILD)/packages/libwebp/.stamp $(BUILD)/packages/libssl/.stamp $(BUILD)/packages/libcrypto/.stamp
 $(BUILD)/packages/libGLX/.stamp: $(BUILD)/packages/libGL/.stamp $(BUILD)/packages/libegl/.stamp
 
 # Desktop app dependencies
@@ -147,26 +147,26 @@ $(BUILD)/packages/settings/.stamp:    $(KEILAND_COMMON_DEPS) $(BUILD)/packages/p
 $(BUILD)/packages/terminal/.stamp:    $(KEILAND_COMMON_DEPS)
 $(BUILD)/packages/displayctl/.stamp:  $(BUILD)/packages/libkeiland/.stamp
 $(BUILD)/packages/files/.stamp:       $(KEILAND_COMMON_DEPS) $(BUILD)/packages/preview/.stamp
-$(BUILD)/packages/browser/.stamp:     $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libbrowser/.stamp $(BUILD)/packages/libz-compat/.stamp
-$(BUILD)/packages/imageview/.stamp:   $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libz-compat/.stamp $(BUILD)/packages/libpng-compat/.stamp $(BUILD)/packages/libjpeg-compat/.stamp $(BUILD)/packages/libgif-compat/.stamp
-$(BUILD)/packages/textedit/.stamp:    $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libpng-compat/.stamp $(BUILD)/packages/libz-compat/.stamp
-$(BUILD)/packages/pdfviewer/.stamp:   $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libpdf/.stamp $(BUILD)/packages/libz-compat/.stamp
-$(BUILD)/packages/notes/.stamp:       $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libpdf/.stamp $(BUILD)/packages/libz-compat/.stamp $(BUILD)/packages/libpng-compat/.stamp $(BUILD)/packages/libjpeg-compat/.stamp $(BUILD)/packages/libgif-compat/.stamp
-$(BUILD)/packages/photos/.stamp:      $(KEILAND_COMMON_DEPS) $(BUILD)/packages/mediastorage/.stamp $(BUILD)/packages/preview/.stamp $(BUILD)/packages/libz-compat/.stamp
-$(BUILD)/packages/music/.stamp:       $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libmedia/.stamp $(BUILD)/packages/libz-compat/.stamp $(BUILD)/packages/libpng-compat/.stamp $(BUILD)/packages/libjpeg-compat/.stamp $(BUILD)/packages/libgif-compat/.stamp
+$(BUILD)/packages/browser/.stamp:     $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libbrowser/.stamp $(BUILD)/packages/libz/.stamp
+$(BUILD)/packages/imageview/.stamp:   $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libz/.stamp $(BUILD)/packages/libpng/.stamp $(BUILD)/packages/libjpeg/.stamp $(BUILD)/packages/libgif/.stamp
+$(BUILD)/packages/textedit/.stamp:    $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libpng/.stamp $(BUILD)/packages/libz/.stamp
+$(BUILD)/packages/pdfviewer/.stamp:   $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libpdf/.stamp $(BUILD)/packages/libz/.stamp
+$(BUILD)/packages/notes/.stamp:       $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libpdf/.stamp $(BUILD)/packages/libz/.stamp $(BUILD)/packages/libpng/.stamp $(BUILD)/packages/libjpeg/.stamp $(BUILD)/packages/libgif/.stamp
+$(BUILD)/packages/photos/.stamp:      $(KEILAND_COMMON_DEPS) $(BUILD)/packages/mediastorage/.stamp $(BUILD)/packages/preview/.stamp $(BUILD)/packages/libz/.stamp
+$(BUILD)/packages/music/.stamp:       $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libmedia/.stamp $(BUILD)/packages/libz/.stamp $(BUILD)/packages/libpng/.stamp $(BUILD)/packages/libjpeg/.stamp $(BUILD)/packages/libgif/.stamp
 $(BUILD)/packages/videoplayer/.stamp: $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libmedia/.stamp
-$(BUILD)/packages/dispsink/.stamp:    $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libmedia/.stamp $(BUILD)/packages/libssl-compat/.stamp $(BUILD)/packages/libcrypto-compat/.stamp
+$(BUILD)/packages/dispsink/.stamp:    $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libmedia/.stamp $(BUILD)/packages/libssl/.stamp $(BUILD)/packages/libcrypto/.stamp
 $(BUILD)/packages/calendar/.stamp:    $(KEILAND_COMMON_DEPS)
-$(BUILD)/packages/mailer/.stamp:      $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libssl-compat/.stamp $(BUILD)/packages/libcrypto-compat/.stamp
+$(BUILD)/packages/mailer/.stamp:      $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libssl/.stamp $(BUILD)/packages/libcrypto/.stamp
 $(BUILD)/packages/monitor/.stamp:     $(KEILAND_COMMON_DEPS)
-$(BUILD)/packages/phone/.stamp:       $(KEILAND_COMMON_DEPS) $(BUILD)/packages/preview/.stamp $(BUILD)/packages/libz-compat/.stamp
+$(BUILD)/packages/phone/.stamp:       $(KEILAND_COMMON_DEPS) $(BUILD)/packages/preview/.stamp $(BUILD)/packages/libz/.stamp
 $(BUILD)/packages/mediastorage/.stamp: $(BUILD)/packages/libkeiland/.stamp $(BUILD)/packages/libwayland/.stamp $(BUILD)/packages/preview/.stamp
 $(BUILD)/packages/ime/.stamp:         $(BUILD)/packages/libwayland/.stamp $(BUILD)/packages/libkeiland/.stamp
 $(BUILD)/packages/sessiond/.stamp:    $(BUILD)/packages/passkey/.stamp
 $(BUILD)/packages/xserver/.stamp:     $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libGL/.stamp
 $(BUILD)/packages/zgears/.stamp $(BUILD)/packages/glxtest/.stamp: $(BUILD)/packages/libGL/.stamp $(BUILD)/packages/libGLX/.stamp
-$(BUILD)/packages/wayland/.stamp:     $(BUILD)/packages/libvulkan/.stamp $(BUILD)/packages/libtruetype/.stamp $(BUILD)/packages/libkeiland/.stamp $(BUILD)/packages/sessiond/.stamp $(BUILD)/packages/mediastorage/.stamp $(BUILD)/packages/libmedia/.stamp $(BUILD)/packages/libpng-compat/.stamp $(BUILD)/packages/libz-compat/.stamp $(BUILD)/packages/libjpeg-compat/.stamp
-$(BUILD)/packages/rdpd/.stamp:        $(BUILD)/packages/libssl-compat/.stamp $(BUILD)/packages/libcrypto-compat/.stamp $(BUILD)/packages/passkey/.stamp $(BUILD)/packages/wayland/.stamp
+$(BUILD)/packages/wayland/.stamp:     $(BUILD)/packages/libvulkan/.stamp $(BUILD)/packages/libtruetype/.stamp $(BUILD)/packages/libkeiland/.stamp $(BUILD)/packages/sessiond/.stamp $(BUILD)/packages/mediastorage/.stamp $(BUILD)/packages/libmedia/.stamp $(BUILD)/packages/libpng/.stamp $(BUILD)/packages/libz/.stamp $(BUILD)/packages/libjpeg/.stamp
+$(BUILD)/packages/rdpd/.stamp:        $(BUILD)/packages/libssl/.stamp $(BUILD)/packages/libcrypto/.stamp $(BUILD)/packages/passkey/.stamp $(BUILD)/packages/wayland/.stamp
 
 # Test dependencies
 $(BUILD)/packages/kuidemo/.stamp:       $(KEILAND_COMMON_DEPS)
@@ -189,10 +189,10 @@ $(BUILD)/packages/acquire-fence/.stamp: $(BUILD)/packages/libvulkan/.stamp $(BUI
 # The libraries the other packages' Makefiles require, so that a library is
 # made once before them and never by two of their makes at the same time.
 $(BUILD)/packages/installer/.stamp:        $(KEILAND_COMMON_DEPS)
-$(BUILD)/packages/terminal/.stamp:         $(BUILD)/packages/libcrypto-compat/.stamp $(BUILD)/packages/libpng-compat/.stamp $(BUILD)/packages/libz-compat/.stamp
-$(BUILD)/packages/rdp/.stamp:              $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libmedia/.stamp $(BUILD)/packages/libssl-compat/.stamp $(BUILD)/packages/libcrypto-compat/.stamp
+$(BUILD)/packages/terminal/.stamp:         $(BUILD)/packages/libcrypto/.stamp $(BUILD)/packages/libpng/.stamp $(BUILD)/packages/libz/.stamp
+$(BUILD)/packages/rdp/.stamp:              $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libmedia/.stamp $(BUILD)/packages/libssl/.stamp $(BUILD)/packages/libcrypto/.stamp
 $(BUILD)/packages/displayctl/.stamp:       $(BUILD)/packages/libwayland/.stamp
-$(BUILD)/packages/wayland/.stamp:          $(BUILD)/packages/libcrypto-compat/.stamp
+$(BUILD)/packages/wayland/.stamp:          $(BUILD)/packages/libcrypto/.stamp
 $(BUILD)/packages/keiland-notify/.stamp $(BUILD)/packages/keiland-settings/.stamp $(BUILD)/packages/keiland-system/.stamp: $(BUILD)/packages/libkeiland/.stamp $(BUILD)/packages/libwayland/.stamp
 $(BUILD)/packages/menu-probe/.stamp $(BUILD)/packages/popup-probe/.stamp $(BUILD)/packages/titlebar-probe/.stamp: $(BUILD)/packages/libkeiland/.stamp $(BUILD)/packages/libwayland/.stamp
 $(BUILD)/packages/data-probe/.stamp $(BUILD)/packages/extras-probe/.stamp $(BUILD)/packages/gpu-share/.stamp $(BUILD)/packages/ime-probe/.stamp: $(BUILD)/packages/libwayland/.stamp
@@ -206,5 +206,5 @@ $(BUILD)/packages/gpu-selftest/.stamp:     $(BUILD)/packages/vkcompute/.stamp $(
 $(BUILD)/packages/glxtest/.stamp $(BUILD)/packages/zgears/.stamp: $(BUILD)/packages/xserver/.stamp
 $(BUILD)/packages/sandboxtest/.stamp:      $(BUILD)/packages/sandbox-child/.stamp
 $(BUILD)/packages/klsudo/.stamp:           $(BUILD)/packages/libkeiland/.stamp $(BUILD)/packages/libwayland/.stamp
-$(BUILD)/packages/gzip/.stamp $(BUILD)/packages/gunzip/.stamp $(BUILD)/packages/zcat/.stamp: $(BUILD)/packages/libz-compat/.stamp
+$(BUILD)/packages/gzip/.stamp $(BUILD)/packages/gunzip/.stamp $(BUILD)/packages/zcat/.stamp: $(BUILD)/packages/libz/.stamp
 $(BUILD)/packages/overlay-probe/.stamp:    $(BUILD)/packages/libvulkan/.stamp $(BUILD)/packages/libmedia/.stamp $(BUILD)/packages/libwayland/.stamp

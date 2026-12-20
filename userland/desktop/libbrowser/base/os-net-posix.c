@@ -518,6 +518,39 @@ wb_os_socket_receive(
 }
 
 /*
+ * Makes a socket blocking or non-blocking.
+ */
+int
+wb_os_socket_set_blocking(
+	wb_os_socket socket,
+	int blocking)
+{
+	int flags;
+	int status;
+
+	/* Refuses a socket that holds nothing. */
+	if (socket < 0 || socket > INT_MAX)
+		return EINVAL;
+
+	/* Reads the descriptor's flags. */
+	flags = fcntl((int)socket, F_GETFL, 0);
+	if (flags < 0)
+		return os_net_socket_error(errno);
+
+	/* Writes them back with the non-blocking flag cleared or set. */
+	if (blocking != 0)
+		flags &= ~O_NONBLOCK;
+	else
+		flags |= O_NONBLOCK;
+	status = fcntl((int)socket, F_SETFL, flags);
+	if (status != 0)
+		return os_net_socket_error(errno);
+
+	/* Succeeded: the socket waits, or does not, as asked. */
+	return 0;
+}
+
+/*
  * Closes a socket.
  *
  * A close is not repeated after a signal: the descriptor is gone either way.

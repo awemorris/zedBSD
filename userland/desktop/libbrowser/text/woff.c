@@ -7,14 +7,14 @@
 
 /*
  * Web font files (ws074-p070): a WOFF 1.0 file unpacked into the sfnt
- * (TrueType) file it wraps, each table inflated with libz-compat, or a
+ * (TrueType) file it wraps, each table inflated with libz, or a
  * TrueType file taken as it is.  WOFF 2.0 (Brotli) and fonts with CFF
  * outlines ("OTTO") are not read in this pass.
  */
 
 #include "text/text.h"
 
-#include <compat/zlib/zlib.h>
+#include <zlib/zlib.h>
 #include <errno.h>
 #include <string.h>
 

@@ -240,10 +240,85 @@ dom_control_set_value(
 	 * control's own now, whatever the value attribute says.
 	 */
 	control->dirty = 1;
-	control->caret = length;
+	dom_control_collapse(control, length);
 
 	/* Succeeded: the control has its new value. */
 	return 0;
+}
+
+/*
+ * Sets a control's selection: from start to end (start <= end), the caret
+ * at its start when backward, else at its end.
+ */
+void
+dom_control_select(
+	struct dom_control *control,
+	size_t start,
+	size_t end,
+	int backward)
+{
+	/* The caret is the end the selection was made toward. */
+	if (backward) {
+		control->anchor = end;
+		control->caret = start;
+	} else {
+		control->anchor = start;
+		control->caret = end;
+	}
+	control->backward = backward;
+}
+
+/* Puts a control's caret at an offset with nothing selected. */
+void
+dom_control_collapse(
+	struct dom_control *control,
+	size_t offset)
+{
+	/* An empty selection there, forward. */
+	dom_control_select(control, offset, offset, 0);
+}
+
+/* Brings a control's caret and selection back within a value length units long. */
+void
+dom_control_clamp(
+	struct dom_control *control,
+	size_t length)
+{
+	/* Both ends past the value come back to its end. */
+	if (control->caret > length)
+		control->caret = length;
+	if (control->anchor > length)
+		control->anchor = length;
+}
+
+/*
+ * Reads a control's selection within a value length units long: where it
+ * starts and ends (equal when nothing is selected: the caret) and whether
+ * it is backward.
+ */
+void
+dom_control_selection(
+	const struct dom_control *control,
+	size_t length,
+	size_t *start,
+	size_t *end,
+	int *backward)
+{
+	size_t caret;
+	size_t anchor;
+
+	/* Both ends, within the value. */
+	caret = control->caret;
+	if (caret > length)
+		caret = length;
+	anchor = control->anchor;
+	if (anchor > length)
+		anchor = length;
+
+	/* The lower is the start. */
+	*start = caret < anchor ? caret : anchor;
+	*end = caret < anchor ? anchor : caret;
+	*backward = control->backward;
 }
 
 /*
@@ -497,6 +572,7 @@ dom_input_set_value(
 	struct dom_control *control;
 	struct wb_units prepared;
 	struct wb_units previous;
+	int same;
 	int status;
 
 	/* The old value stays intact if preparing complete replacement storage fails. */
@@ -506,6 +582,17 @@ dom_input_set_value(
 		wb_units_release(&prepared);
 		return status;
 	}
+
+	/* A value equal to the current one keeps the selection; only a new value puts the caret after it. */
+	wb_units_init(&previous);
+	status = dom_control_value(element, &previous);
+	if (status != 0) {
+		wb_units_release(&previous);
+		wb_units_release(&prepared);
+		return status;
+	}
+	same = previous.length == length && (length == 0 || memcmp(previous.data, units, length * sizeof(uint16_t)) == 0);
+	wb_units_release(&previous);
 
 	/* The element publishes new owned state only after all required storage exists. */
 	control = dom_control_of(element);
@@ -518,7 +605,8 @@ dom_input_set_value(
 	previous = control->value;
 	control->value = prepared;
 	control->dirty = 1;
-	control->caret = length;
+	if (!same)
+		dom_control_collapse(control, length);
 	wb_units_release(&previous);
 
 	/*
@@ -568,10 +656,11 @@ dom_input_clone_value(
 	if (status != 0)
 		return status;
 
-	/* Caret is an offset into owned text, never a copied display coordinate. */
+	/* The selection is offsets into owned text, never a copied display coordinate. */
 	destination->control->caret = source->control->caret;
-	if (destination->control->caret > destination->control->value.length)
-		destination->control->caret = destination->control->value.length;
+	destination->control->anchor = source->control->anchor;
+	destination->control->backward = source->control->backward;
+	dom_control_clamp(destination->control, destination->control->value.length);
 
 	/* Succeeded: the clone owns an independent dirty value buffer. */
 	return 0;

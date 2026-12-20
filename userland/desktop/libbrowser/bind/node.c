@@ -207,6 +207,8 @@ bind_wrap(
 	/* It stands for the node, and the node keeps it. */
 	wrapper->kind = VM_KIND_PLATFORM;
 	wrapper->internal = vm_value_cell(node);
+	if (index == BIND_HTML_FORM_ELEMENT)
+		wrapper->native_operations = &bind_form_native;
 	node->wrapper = wrapper;
 
 	/* Succeeded: the value is the node's object. */
@@ -350,6 +352,34 @@ bind_text_content(
 }
 
 /*
+ * Appends the data of a node's own text children, in tree order (the text of
+ * a script element).  Descendants below the children, comments and elements
+ * add nothing.
+ */
+int
+bind_child_text_content(
+	const struct dom_node *node,
+	struct wb_units *units)
+{
+	const struct dom_node *child;
+	const struct dom_character_data *text;
+	int error;
+
+	/* Walks the children only. */
+	for (child = node->first_child; child != NULL; child = child->next) {
+		if (child->type != DOM_TEXT && child->type != DOM_CDATA_SECTION)
+			continue;
+		text = (const struct dom_character_data *)child;
+		error = wb_units_append(units, text->data.data, text->data.length);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the text is appended. */
+	return 0;
+}
+
+/*
  * Inserts a node into parent before reference (at the end when reference
  * is NULL), after the checks of the DOM's pre-insertion; a fragment
  * inserts its children.  Throws a DOM error when the insertion is not
@@ -363,13 +393,24 @@ bind_insert(
 	struct dom_node *reference)
 {
 	struct bind_window *window;
-	struct dom_node *child;
+	struct bind_node_snapshot moved = {0};
+	size_t index;
 	int status;
 
 	/* Validate the whole operation before adoption, host resolution or fragment splicing. */
 	status = bind_validate_insert(realm, parent, node, reference);
 	if (status != 0)
 		return status;
+
+	/* A node that moves leaves its document: the frames in it are unloaded first, and what the listeners did is checked again. */
+	if (node->parent != NULL) {
+		status = bind_frames_unload(node, 1);
+		if (status != 0)
+			return status;
+		status = bind_validate_insert(realm, parent, node, reference);
+		if (status != 0)
+			return status;
+	}
 
 	/* The actual parent Document's host observes even borrowed-method insertions. */
 	window = bind_window_of(realm);
@@ -385,19 +426,20 @@ bind_insert(
 	if (status != 0)
 		return status;
 
-	/* A fragment's children move, in order; the fragment is left empty. */
+	/* A fragment's children move, in order, and the host hears of them after all are in; the fragment is left empty. */
 	if (node->type == DOM_DOCUMENT_FRAGMENT) {
-		for (child = node->first_child; child != NULL; child = node->first_child) {
-			dom_insert_before(parent, child, reference);
-			status = bind_environment_child_mutation(window, parent, child, NULL);
-			if (status != 0)
-				return status;
-			if (window->host.node_inserted != NULL) {
-				status = window->host.node_inserted(window->host.context, child);
-				if (status != 0)
-					return status;
-			}
+		status = bind_node_snapshot_capture(node, 1, &moved);
+		if (status != 0)
+			return status;
+		for (index = 0; index < moved.count && status == 0; index++) {
+			dom_insert_before(parent, moved.nodes[index], reference);
+			status = bind_environment_child_mutation(window, parent, moved.nodes[index], NULL);
 		}
+		for (index = 0; index < moved.count && status == 0 && window->host.node_inserted != NULL; index++)
+			status = window->host.node_inserted(window->host.context, moved.nodes[index]);
+		bind_node_snapshot_release(&moved);
+		if (status != 0)
+			return status;
 
 		/* Succeeded: every child was moved. */
 		return 0;
@@ -779,6 +821,61 @@ node_text_content_get(
 	return 0;
 }
 
+/*
+ * Replaces all the children of a node with one text node holding the units
+ * (none when they are empty), as the replace-all step of the text setters.
+ */
+int
+bind_replace_all_text(
+	struct vm_realm *realm,
+	struct dom_node *node,
+	const uint16_t *units,
+	size_t length)
+{
+	struct bind_window *window;
+	struct bind_window *host;
+	struct dom_node *removed;
+	struct dom_node *text;
+	int status;
+
+	window = bind_window_of(realm);
+
+	/* The children go. */
+	while (node->first_child != NULL) {
+		removed = node->first_child;
+		dom_remove(removed);
+		status = bind_environment_child_mutation(window, node, NULL, removed);
+		if (status != 0)
+			return status;
+	}
+
+	/* One text node takes their place, unless the text is empty. */
+	if (length != 0) {
+		text = dom_text_create(node->document, units, length);
+		if (text == NULL)
+			return ENOMEM;
+
+		/* The node holds the text. */
+		dom_append_child(node, text);
+		status = bind_environment_child_mutation(window, node, text, NULL);
+		if (status != 0)
+			return status;
+
+		/* Insertion's host work (a script element runs its new text) sees the text, through its own Document's window. */
+		host = window;
+		if (node->document->view != NULL)
+			host = node->document->view;
+		if (host->host.node_inserted != NULL) {
+			status = host->host.node_inserted(host->host.context, text);
+			if (status != 0)
+				return status;
+		}
+	}
+
+	/* Succeeded: the node holds the text. */
+	return 0;
+}
+
 /* Sets the node's text (textContent): replaces an element's or fragment's children with one text node. */
 static int
 node_text_content_set(
@@ -788,10 +885,7 @@ node_text_content_set(
 	unsigned count,
 	vm_value *result)
 {
-	struct bind_window *window;
 	struct dom_node *node;
-	struct dom_node *removed;
-	struct dom_node *text;
 	struct vm_string *string;
 	struct wb_units units;
 	vm_value value;
@@ -802,7 +896,6 @@ node_text_content_set(
 	status = bind_this_node(realm, this_value, &node);
 	if (status != 0)
 		return status;
-	window = bind_window_of(realm);
 
 	/* Character data and an Attr set their data, as nodeValue does. */
 	if (node->type == DOM_TEXT ||
@@ -831,32 +924,18 @@ node_text_content_set(
 		}
 	}
 
-	/* The children go. */
-	while (node->first_child != NULL) {
-		removed = node->first_child;
-		dom_remove(removed);
-		status = bind_environment_child_mutation(window, node, NULL, removed);
-		if (status != 0) {
-			wb_units_release(&units);
-			return status;
-		}
+	/* The frames in the children are unloaded before they go. */
+	status = bind_frames_unload(node, 0);
+	if (status != 0) {
+		wb_units_release(&units);
+		return status;
 	}
 
-	/* One text node takes their place, unless the text is empty. */
-	if (units.length != 0) {
-		text = dom_text_create(node->document, units.data, units.length);
-		if (text == NULL) {
-			wb_units_release(&units);
-			return ENOMEM;
-		}
-
-		/* The node holds the text. */
-		dom_append_child(node, text);
-		status = bind_environment_child_mutation(window, node, text, NULL);
-		if (status != 0) {
-			wb_units_release(&units);
-			return status;
-		}
+	/* The children go and one text node takes their place. */
+	status = bind_replace_all_text(realm, node, units.data, units.length);
+	if (status != 0) {
+		wb_units_release(&units);
+		return status;
 	}
 
 	/* The text was copied into the node. */
@@ -1250,6 +1329,15 @@ node_remove_child(
 		return status;
 	}
 
+	/* The frames in the child are unloaded before it goes; the listeners may have moved it. */
+	status = bind_frames_unload(child, 1);
+	if (status != 0)
+		return status;
+	if (child->parent != parent) {
+		status = bind_throw_dom(realm, "NotFoundError", "The node to be removed is not a child of this node.");
+		return status;
+	}
+
 	/* The removal. */
 	window = bind_window_of(realm);
 	dom_remove(child);
@@ -1299,6 +1387,17 @@ node_replace_child(
 	if (node == child) {
 		*result = js_argument(args, count, 1);
 		return 0;
+	}
+
+	/* The frames in the two nodes that leave their documents are unloaded first; the listeners may have moved the child. */
+	status = bind_frames_unload(child, 1);
+	if (status == 0 && node->parent != NULL)
+		status = bind_frames_unload(node, 1);
+	if (status != 0)
+		return status;
+	if (child->parent != parent) {
+		status = bind_throw_dom(realm, "NotFoundError", "The node to be replaced is not a child of this node.");
+		return status;
 	}
 
 	/* The new node goes where the child was, and the child goes. */
@@ -1753,6 +1852,8 @@ node_prototype_index(
 		/* All other HTML elements get the interface their tag names (HTMLElement for most semantic tags). */
 		if (element->ns == DOM_NS_HTML)
 			return bind_html_interface_of(element);
+		if (element->ns == DOM_NS_MATHML)
+			return BIND_MATHML_ELEMENT;
 		return BIND_ELEMENT;
 	case DOM_TEXT:
 		return BIND_TEXT;

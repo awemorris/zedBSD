@@ -180,8 +180,10 @@ page_create(
 		return error;
 	}
 
-	/* Keeps the focused element alive as a root (none yet). */
+	/* Keeps the focused element and its document alive as roots (none yet). */
 	error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->focused);
+	if (error == 0)
+		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->focus_document);
 	if (error != 0) {
 		vm_heap_destroy(created->heap);
 		free(created);
@@ -206,6 +208,14 @@ page_create(
 	created->pointers[0].type = BIND_POINTER_MOUSE;
 	created->pointers[0].primary = 1;
 	created->next_pointer_id = 2;
+
+	/* Keeps the autofocus candidates alive as roots (none yet), and watches the document's insertions for them. */
+	error = page_autofocus_init(created);
+	if (error != 0) {
+		vm_heap_destroy(created->heap);
+		free(created);
+		return error;
+	}
 
 	/* A page starts in a view that has its program's focus (the view says otherwise). */
 	created->window_focused = 1;
@@ -248,6 +258,7 @@ page_destroy(
 	page_media_release(page);
 	page_images_release(page);
 	page_cache_report(page);
+	page_autofocus_release(page);
 	if (page->document != NULL) {
 		page->document->change_scope = NULL;
 		page->document->change_removed = NULL;
@@ -571,7 +582,7 @@ page_load_location(
 
 	/* The page's location: a file's path, or the final URL. */
 	if (error == 0)
-		error = page_resolve_location(wb_buffer_string(&response.url), wb_buffer_string(&response.url), &where);
+		error = page_resolve_document(wb_buffer_string(&response.url), wb_buffer_string(&response.url), &where);
 	free(page->base);
 	page->base = NULL;
 	if (error == 0) {
@@ -896,6 +907,12 @@ page_layout(
 	int replaced;
 	int error;
 	uint32_t old_laid_out_images;
+	uint32_t old_gathered;
+	uint32_t old_generation;
+	uint64_t old_frames;
+	size_t old_iframes;
+	uint32_t old_transition;
+	uint32_t old_visits;
 
 	/* A failed rebuild must leave the prior complete layout's image generation intact. */
 	old_laid_out_images = page->laid_out_images;
@@ -956,15 +973,6 @@ page_layout(
 	args.height = height;
 	args.replaced = NULL;
 	if (page_layout_gate(page, width, height, &frames, &iframes)) {
-		/* With the cache being verified, the tree is compared with one made whole (and the display lists made of them). */
-		replaced = 0;
-		if (page_cache_mode() == PAGE_CACHE_VERIFY) {
-			args.replaced = &replaced;
-			error = page_lend(page, page_gate_verify_work, &args);
-			if (error != 0)
-				goto cleanup;
-		}
-
 		/* The ready promise may allocate; retain the prior layout if it fails. */
 		if (!page_sheets_pending(page) && !page_fonts_pending(page)) {
 			error = bind_document_fonts_settle(page->document);
@@ -972,17 +980,19 @@ page_layout(
 				goto cleanup;
 		}
 
+		/* What the page was laid out with, kept for a verify that fails. */
+		old_gathered = page->laid_out_gathered;
+		old_generation = page->laid_out_generation;
+		old_frames = page->laid_out_frames;
+		old_iframes = page->laid_out_iframes;
+		old_transition = page->laid_out_transition;
+		old_visits = page->laid_out_visits;
+
 		/* The last layout is this one again. */
 		page->layout = page->previous_layout;
 		page->laid_out = 1;
 		page->previous_laid_out = 0;
 		memset(&page->previous_layout, 0, sizeof(page->previous_layout));
-
-		/* The display list was made of the tree that went, when a whole one took its place. */
-		if (replaced && page->painted) {
-			paint_release(&page->paint);
-			page->painted = 0;
-		}
 
 		/* What the layout was made with is what it was before. */
 		page->laid_out_images = page->images_generation;
@@ -992,6 +1002,45 @@ page_layout(
 		page->laid_out_iframes = iframes;
 		page->laid_out_transition = page->transition_generation;
 		page->laid_out_visits = page->visits_generation;
+
+		/*
+		 * With the cache being verified, the tree is compared with one made
+		 * whole (and the display lists made of them).  The page stands laid
+		 * out with the tree meanwhile, so the display lists, which ask the
+		 * boxes of their iframes, never start a layout of this page.
+		 */
+		replaced = 0;
+		if (page_cache_mode() == PAGE_CACHE_VERIFY) {
+			args.replaced = &replaced;
+			page->gate_verifying = 1;
+			error = page_lend(page, page_gate_verify_work, &args);
+			page->gate_verifying = 0;
+			if (error != 0) {
+				/* As before: the layout did not advance (the next question lays the page out again), and the tree the gate let stand stays. */
+				page->laid_out_images = old_laid_out_images;
+				page->laid_out_gathered = old_gathered;
+				page->laid_out_generation = old_generation;
+				page->laid_out_frames = old_frames;
+				page->laid_out_iframes = old_iframes;
+				page->laid_out_transition = old_transition;
+				page->laid_out_visits = old_visits;
+				if (page->painted) {
+					paint_release(&page->paint);
+					page->painted = 0;
+				}
+				return error;
+			}
+		}
+
+		/* The display list was made of the tree that went, when a whole one took its place; so was the index of its boxes. */
+		if (replaced) {
+			if (page->painted) {
+				paint_release(&page->paint);
+				page->painted = 0;
+			}
+			page->layout_serial++;
+		}
+
 		dom_changes_clear_layout(page->document);
 		page->layout_gated = 1;
 		page->cache.gated++;
@@ -1045,7 +1094,7 @@ page_layout(
 	page->reuse_engine = page->css;
 	page->reuse_gathered = page->gathered;
 	page->reuse_images = page->images_generation;
-	page->reuse_fonts = page->fonts_generation;
+	page->reuse_fonts = page->laid_out_fonts;
 	page->reuse_visits = page->visits_generation;
 	page->reuse_transition = page->transition_generation;
 	page->reuse_valid = !page->transition_on;
@@ -1109,8 +1158,10 @@ page_lend(
 
 	/* The page's thread starts the fetches the style thread did not (a lend inside a lend leaves them to the outer one). */
 	borrower = vm_thread_is_borrower();
-	if (!borrower)
+	if (!borrower) {
 		(void)page_images_fetch_deferred(page);
+		page_fonts_fetch_wanted(page);
+	}
 	if (error != 0)
 		return error;
 
@@ -1200,7 +1251,9 @@ page_layout_work(
 	/* The web fonts that arrived join the text system. */
 	args = argument;
 	page = args->page;
-	page_fonts_install(page);
+	error = page_fonts_install(page);
+	if (error != 0)
+		return error;
 
 	/* Builds and lays out the box tree, the images found by their elements (the ones there are now), with the styles gathered last. */
 	previous = page_layout_previous(page);
@@ -1384,7 +1437,7 @@ page_layout_gate(
 	return 1;
 }
 
-/* Verifies the tree a layout stood for, with the display list made of it (a work lent by page_layout). */
+/* Verifies the tree a layout stood for, with the display list made of it (a work lent by page_layout; the page is laid out with that tree when it runs). */
 static int
 page_gate_verify_work(
 	void *argument)
@@ -1394,14 +1447,14 @@ page_gate_verify_work(
 
 	args = argument;
 	page = args->page;
-	return page_layout_verify(page, args, &page->previous_layout, 1, args->replaced);
+	return page_layout_verify(page, args, &page->layout, 1, args->replaced);
 }
 
 /*
  * Gives the tree a layout may take the boxes of its blocks from: the last
  * complete one, when it was laid out for the style engine, sheets, fonts,
- * images, links and view transition the page has now, and the cache is on;
- * otherwise NULL (the page is laid out whole).
+ * images, links and view transition the page has now, and the cache is on, and
+ * no change since asks for everything; otherwise NULL (the page is laid out whole).
  */
 static struct layout_tree *
 page_layout_previous(
@@ -1412,6 +1465,10 @@ page_layout_previous(
 
 	/* Boxes are taken only when the styles were made current first (the marks of what changed are then all there). */
 	if (!page->restyled)
+		return NULL;
+
+	/* A layout that asks for everything takes no box (layout_reuse_take refuses them all): no index of the previous tree is made. */
+	if (page->document->change_full_layout != 0U)
 		return NULL;
 	if (page->css != page->reuse_engine || page->gathered != page->reuse_gathered)
 		return NULL;

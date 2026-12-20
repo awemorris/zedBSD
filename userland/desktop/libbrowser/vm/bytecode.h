@@ -161,6 +161,9 @@ enum vm_opcode {
 	VM_OP_ASYNC_DELEGATE_START,	/* R state, R iterable: native record of an async generator's yield* iterator (GetIterator, async) */
 	VM_OP_ASYNC_DELEGATE_CALL,	/* R result, R state, R sent, R how, R outcome: the call that forwards a resumption (0 awaited next, 1 close then TypeError, 2 return the value) */
 	VM_OP_ITER_RESULT,	/* R value, R done, R result: done then value of an iterator result */
+	VM_OP_FIND_SCOPE,	/* R dst, C key: the running function's scope object that has the name, or false */
+	VM_OP_TO_OBJECT,	/* R dst, R value: ToObject (a TypeError for undefined and null), a with statement's object */
+	VM_OP_HAS_BINDING,	/* R dst, R object, C key: whether a with statement's object binds the name (has it, and its Symbol.unscopables does not hide it) */
 
 	/* Wasm (raw values). */
 	VM_OP_I32_CONST,	/* R dst, I value */

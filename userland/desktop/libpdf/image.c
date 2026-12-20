@@ -16,7 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <compat/jpeglib.h>
+#include <jpeglib.h>
 
 #include <pdf.h>
 

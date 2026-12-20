@@ -9,7 +9,7 @@
  * The writer's compressed painting: the pages' content compressed
  * with Flate, and the grains that Notes' pencil paints with.
  *
- * Both compress through libz-compat's deflate (update.c's
+ * Both compress through libz's deflate (update.c's
  * pdf_writer_pack()), which the writer itself (writer.c) does not
  * link: a program that only writes plain pages does without the
  * compressor.  Each call here gives the writer the compressor, which
@@ -42,7 +42,7 @@ pdf_writer_set_content_flate(
 	if (writer == NULL)
 		return EINVAL;
 
-	/* The writer compresses through libz-compat from now on. */
+	/* The writer compresses through libz from now on. */
 	writer->pack = pdf_writer_pack;
 
 	/* Whether the saves compress the pages' content. */
@@ -119,7 +119,7 @@ pdf_writer_add_grain(
 		added->size = size;
 	}
 
-	/* The writer compresses the grain's colours through libz-compat too. */
+	/* The writer compresses the grain's colours through libz too. */
 	writer->pack = pdf_writer_pack;
 
 	/* Succeeded: the grain is the document's. */

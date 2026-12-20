@@ -80,6 +80,7 @@ static void scope_redeclared(struct js_compiler *compiler, const struct js_node 
 static void scope_check_vars(struct js_compiler *compiler, const struct js_scope *block, struct js_node *list, int direct);
 static void scope_check_var_target(struct js_compiler *compiler, const struct js_scope *block, struct js_node *target);
 static void scope_block_function(struct js_compiler *compiler, struct js_scope *block, struct js_node *node);
+static void scope_visit_with(struct js_compiler *compiler, struct js_scope *scope, struct js_node *node);
 
 /*
  * The hidden binding of a function's this that its arrow functions read:
@@ -96,6 +97,14 @@ const uint16_t js_this_name[JS_THIS_NAME_LENGTH] = {
  */
 const uint16_t js_home_name[JS_HOME_NAME_LENGTH] = {
 	'#', 'h', 'o', 'm', 'e'
+};
+
+/*
+ * The hidden binding of a with statement's object, in the with's own
+ * scope: "#with".  A constant for the life of the program.
+ */
+const uint16_t js_with_name[JS_WITH_NAME_LENGTH] = {
+	'#', 'w', 'i', 't', 'h'
 };
 
 /* The name of a derived class's default constructor's rest parameter (a constant for the life of the program). */
@@ -159,6 +168,62 @@ js_scope_resolve(
 	}
 
 	/* No scope declares it: a global. */
+	return NULL;
+}
+
+/*
+ * Finds the index-th with scope (from the innermost, counting from 0) that
+ * a name passes on its way out from the scope the code pass is in to the
+ * scope that declares it (or to the globals): the binding that holds the
+ * with's object and how many environments outwards from the running
+ * function's it is.  NULL when there are not that many; always NULL for a
+ * hidden name, which no with's object can bind.
+ */
+struct js_binding *
+js_scope_with(
+	const struct js_function_compiler *fc,
+	const uint16_t *name,
+	size_t length,
+	uint32_t index,
+	uint32_t *hops)
+{
+	const struct js_scope *scope;
+	const struct js_function_info *function;
+	struct js_binding *binding;
+
+	/* A program without a with, and a hidden name, pass none. */
+	*hops = 0;
+	if (!fc->compiler->has_with || length == 0U || name[0] == '#')
+		return NULL;
+
+	/* Outwards through the scopes, counting the environments passed as js_scope_resolve does. */
+	function = fc->info;
+	for (scope = fc->scope; scope != NULL; scope = scope->parent) {
+		/* Leaving a function for the one around it passes its environment, when it has one. */
+		if (scope->function != function) {
+			if (function->has_env)
+				(*hops)++;
+			function = scope->function;
+		}
+
+		/* The scope that declares the name ends the search. */
+		binding = scope_find(scope, name, length);
+		if (binding != NULL)
+			return NULL;
+
+		/* A with's scope is the one wanted, or one of those before it. */
+		if (scope->with != NULL) {
+			if (index == 0U)
+				return scope->with;
+			index--;
+		}
+
+		/* Leaving a block with an environment of its own passes that environment. */
+		if (scope->kind == JS_SCOPE_BLOCK && scope->has_env)
+			(*hops)++;
+	}
+
+	/* No more with scopes. */
 	return NULL;
 }
 
@@ -713,6 +778,9 @@ scope_visit(
 	case JS_NODE_SWITCH:
 		scope_visit_switch(compiler, scope, node);
 		return;
+	case JS_NODE_WITH:
+		scope_visit_with(compiler, scope, node);
+		return;
 	case JS_NODE_MEMBER:
 		/* The object; the property only when computed or private. */
 		scope_visit(compiler, scope, node->first);
@@ -821,6 +889,12 @@ scope_reference(
 
 			/* Resolved. */
 			return 1;
+		}
+
+		/* A with's object is looked in on the way out (a hidden name is not); a nested function's look captures it. */
+		if (search->with != NULL && name[0] != '#' && search->function != scope->function) {
+			search->with->captured = 1;
+			search->has_env = 1;
 		}
 	}
 
@@ -1704,4 +1778,30 @@ scope_has_own_arguments(
 
 	/* A function of its own. */
 	return 1;
+}
+
+/*
+ * Resolves the names of a with statement: its object in the scope around
+ * it, its body in a block scope of its own whose one binding holds the
+ * object (noted on the node).
+ */
+static void
+scope_visit_with(
+	struct js_compiler *compiler,
+	struct js_scope *scope,
+	struct js_node *node)
+{
+	struct js_scope *body;
+
+	/* The object, outside. */
+	scope_visit(compiler, scope, node->first);
+
+	/* The body's scope and the binding of the object. */
+	body = scope_new(compiler, scope, scope->function, JS_SCOPE_BLOCK);
+	body->with = scope_declare(compiler, body, js_with_name, JS_WITH_NAME_LENGTH, JS_BINDING_WITH);
+	node->scope = body;
+	compiler->has_with = 1;
+
+	/* The body, in it. */
+	scope_visit(compiler, body, node->fourth);
 }

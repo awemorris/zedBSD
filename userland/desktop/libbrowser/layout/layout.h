@@ -192,6 +192,8 @@ struct layout_box {
 	int kind;
 	/* Whether the layout writes the box's style, as found when it was made (LAYOUT_WRITABLE_*). */
 	unsigned char writable;
+	/* Whether the box's node was an element when the box was made (a tree keeps no node alive: the collector may free it later, and only the pointer is compared then). */
+	unsigned char node_element;
 	struct dom_node *node;
 	/* The computed style the box was built with, which the layout reads: its own copy (own_style) in the tree's arena. */
 	const struct css_style *style;
@@ -543,10 +545,11 @@ struct layout_transition {
  * the page (layout_pin_shift), and how far it had moved it (baked) when
  * the pin was taken.  A fixed box moves by the scroll plus lead (lead is
  * the tree's scroll, negated).  A sticky box moves as sticky_axis moves it
- * against the viewport: lead is its top offset less the top of its margin
+ * against the viewport: lead is its top offset less the top of its border
  * box where the flow put it (has_lead: a top offset), trail the viewport's
  * height less its bottom offset less the bottom of that box (has_trail),
- * low and high the limits its parent's content box gives.
+ * low and high the limits its containing block's content box less its
+ * margins gives.
  */
 struct layout_pin {
 	int kind;
@@ -588,6 +591,9 @@ struct layout_tree {
 	void *image_context;
 	layout_image_variant image_variant;
 	int measuring;
+	/* The max-content measurement in progress (its measuring count, 0 for none) and the box it measures. */
+	int max_content_level;
+	const struct layout_box *max_content_root;
 	/* The content height of the current containing block, when it is definite. */
 	layout_unit containing_height;
 	int containing_height_definite;
@@ -806,6 +812,7 @@ layout_unit layout_clearance(const struct layout_tree *tree, int clear);
 layout_unit layout_floats_bottom(const struct layout_tree *tree);
 int layout_shrink_to_fit(struct layout_tree *tree, struct layout_box *box, layout_unit room);
 int layout_max_content(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
+int layout_max_content_unlimited(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
 int layout_min_content(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
 int layout_narrowest(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
 int layout_stacking_order(const struct layout_tree *tree, struct wb_vector *boxes, size_t *flow_index);
