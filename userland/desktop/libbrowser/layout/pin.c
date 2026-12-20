@@ -27,7 +27,7 @@ layout_pin_shift(
 {
 	layout_unit moved;
 
-	/* A fixed box stays where the viewport is. */
+	/* A fixed box in the viewport stays where the viewport is. */
 	if (pin->kind == LAYOUT_PIN_FIXED)
 		return scroll_y + pin->lead;
 

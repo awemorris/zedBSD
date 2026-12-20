@@ -1891,9 +1891,9 @@ placed_x:
 	box->used_inset[CSS_BOTTOM] = area_top + area_height - (y + position_outer_height(box) + box->margin[CSS_BOTTOM]);
 	box->used_inset_known = 1;
 
-	/* A box that scrolls with the document makes it tall enough to hold it. */
+	/* A box that scrolls with the document (not a fixed one in the viewport) makes it tall enough to hold it. */
 	bottom_edge = box->y + position_outer_height(box) + box->margin[CSS_BOTTOM];
-	if (own->position != CSS_POSITION_FIXED && bottom_edge > tree->document_height)
+	if (!layout_fixed_to_viewport(box) && bottom_edge > tree->document_height)
 		tree->document_height = bottom_edge;
 
 	/* Succeeded: the box is placed. */

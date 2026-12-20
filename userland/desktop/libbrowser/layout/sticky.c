@@ -34,7 +34,7 @@ static int sticky_collect(struct layout_tree *tree, struct layout_box *box, stru
 static int sticky_followed(const struct layout_box *box, const struct layout_box *sticky, int depth);
 static int sticky_anchors(const struct layout_box *box, int depth);
 static int sticky_inside(const struct layout_box *box, const struct layout_box *outer);
-static void sticky_shift(struct layout_box *box, layout_unit dx, layout_unit dy, int depth);
+static void sticky_shift(struct layout_box *box, const struct layout_box *root, layout_unit dx, layout_unit dy, int depth);
 static void sticky_follow(struct layout_box *box, const struct layout_box *sticky, layout_unit dx, layout_unit dy, int depth);
 static int sticky_edge(const struct css_length *length, layout_unit size, layout_unit *result);
 static layout_unit sticky_clamp(layout_unit shift, layout_unit low, layout_unit high);
@@ -118,12 +118,13 @@ layout_sticky_build(
 	tree->pin_up = pin_up;
 	wb_vector_release(&found);
 
-	/* The nearest sticky or fixed box above each (a fixed box does not move what is inside it with the box above it). */
+	/* The nearest sticky or fixed box above each (a fixed box in the viewport does not move what is inside it with the box above it). */
 	for (index = 0; index < tree->sticky_count; index++) {
 		box = tree->sticky[index];
 		pin_up[index] = -1;
 		depth = 0;
-		for (up = box->parent; up != NULL && depth <= STICKY_DEPTH; up = up->parent) {
+		up = box->out_of_flow && box->style->position == CSS_POSITION_FIXED ? layout_containing_box(box) : box->parent;
+		while (up != NULL && depth <= STICKY_DEPTH) {
 			depth++;
 			if (up->pin_serial == tree->serial && up->pin != 0) {
 				pin_up[index] = (int32_t)up->pin - 1;
@@ -131,6 +132,9 @@ layout_sticky_build(
 			}
 			if (layout_fixed_to_viewport(up))
 				break;
+
+			/* A fixed box in a box that contains it is held by that box, not by what is between. */
+			up = up->out_of_flow && up->style->position == CSS_POSITION_FIXED ? layout_containing_box(up) : up->parent;
 		}
 	}
 
@@ -211,7 +215,7 @@ layout_sticky_apply(
 				above_moves = 1;
 		}
 
-		/* A fixed box was placed in the viewport at the scroll the tree was built for; it moves with any further scroll so that it stays there (one an anchor places scrolls with the anchor). */
+		/* A fixed box in the viewport was placed in the viewport at the scroll the tree was built for; it moves with any further scroll so that it stays there (one an anchor places scrolls with the anchor). */
 		if (box->style->position == CSS_POSITION_FIXED) {
 			dx = box->anchored ? 0 : scroll_x - tree->scroll_x;
 			dy = box->anchored ? 0 : scroll_y - tree->scroll_y;
@@ -223,7 +227,7 @@ layout_sticky_apply(
 			tree->pins[index + 1U] = effective;
 			if (dx == box->sticky_dx && dy == box->sticky_dy)
 				continue;
-			sticky_shift(box, dx - box->sticky_dx, dy - box->sticky_dy, 0);
+			sticky_shift(box, box, dx - box->sticky_dx, dy - box->sticky_dy, 0);
 			box->sticky_dx = dx;
 			box->sticky_dy = dy;
 			moved = 1;
@@ -312,7 +316,7 @@ layout_sticky_apply(
 			continue;
 
 		/* The box and what is inside it, and the boxes placed by an anchor in it. */
-		sticky_shift(box, dx - box->sticky_dx, dy - box->sticky_dy, 0);
+		sticky_shift(box, box, dx - box->sticky_dx, dy - box->sticky_dy, 0);
 		sticky_follow(tree->root, box, dx - box->sticky_dx, dy - box->sticky_dy, 0);
 		box->sticky_dx = dx;
 		box->sticky_dy = dy;
@@ -349,7 +353,7 @@ sticky_follow(
 				inside = 0;
 		}
 		if (inside)
-			sticky_shift(box, dx, dy, 0);
+			sticky_shift(box, box, dx, dy, 0);
 	}
 	for (child = box->first_child; child != NULL; child = child->next)
 		sticky_follow(child, sticky, dx, dy, depth + 1);
@@ -358,7 +362,7 @@ sticky_follow(
 /*
  * Finds the sticky boxes under a box, in tree order, and gives each its pin's
  * number.  inside says that a box that moves is above this one: a box the
- * drawing could not paint as a layer of its own there (a fixed box that is
+ * drawing could not paint as a layer of its own there (a fixed box in the viewport that is
  * not a block, or a box that is not a plain block) is noted, since it would
  * not move with the pin of the box that holds it.
  */
@@ -378,7 +382,7 @@ sticky_collect(
 	if (depth > STICKY_DEPTH)
 		return 0;
 
-	/* A block or an inline block with the position (the lines of an inline box are not boxes to move); a fixed box stays where the viewport is. */
+	/* A block or an inline block with the position (the lines of an inline box are not boxes to move); a fixed box in the viewport stays where the viewport is. */
 	held = 0;
 	block = box->kind == LAYOUT_BLOCK || box->kind == LAYOUT_ANONYMOUS_BLOCK;
 	if (((box->style->position == CSS_POSITION_STICKY && !box->out_of_flow) ||
@@ -398,7 +402,7 @@ sticky_collect(
 		if (inside && box->kind != LAYOUT_BLOCK)
 			tree->pin_flags |= LAYOUT_PIN_ODD;
 	} else if (inside && layout_fixed_to_viewport(box)) {
-		/* A fixed box that is not a block is not moved by the pass, and not by its parent's move either. */
+		/* A fixed box in the viewport that is not a block is not moved by the pass, and not by its parent's move either. */
 		tree->pin_flags |= LAYOUT_PIN_ODD;
 	}
 	for (child = box->first_child; child != NULL; child = child->next) {
@@ -496,8 +500,9 @@ sticky_followed(
 /*
  * Gives the pin of the box that moves the box (the box's own, or the nearest
  * one around it that is a sticky or fixed box of the tree): 0 for none.  A
- * fixed box that is not one of the tree's boxes does not move what is inside
- * it, so the search stops there.
+ * fixed box in the viewport that is not one of the tree's boxes does not move
+ * what is inside it, so the search stops there; one in a box that contains it
+ * is held by that box, so the search goes on from that box.
  */
 uint32_t
 layout_pin_of(
@@ -509,12 +514,16 @@ layout_pin_of(
 
 	/* Walks up from the box to the first that has a pin of this tree. */
 	depth = 0;
-	for (up = box; up != NULL && depth <= STICKY_DEPTH; up = up->parent) {
+	for (up = box; up != NULL && depth <= STICKY_DEPTH; ) {
 		depth++;
 		if (up->pin != 0 && up->pin_serial == tree->serial && up->pin < tree->pin_count)
 			return up->pin;
 		if (layout_fixed_to_viewport(up))
 			return 0;
+		if (up->out_of_flow && up->style->position == CSS_POSITION_FIXED)
+			up = layout_containing_box(up);
+		else
+			up = up->parent;
 	}
 
 	/* No box that moves holds it. */
@@ -529,6 +538,7 @@ layout_pin_of(
 static void
 sticky_shift(
 	struct layout_box *box,
+	const struct layout_box *root,
 	layout_unit dx,
 	layout_unit dy,
 	int depth)
@@ -550,7 +560,14 @@ sticky_shift(
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (layout_fixed_to_viewport(child))
 			continue;
-		sticky_shift(child, dx, dy, depth + 1);
+		if (child->out_of_flow && child->style->position == CSS_POSITION_FIXED) {
+			const struct layout_box *cb;
+			for (cb = layout_containing_box(child); cb != NULL && cb != root; cb = cb->parent)
+				;
+			if (cb == NULL)
+				continue;
+		}
+		sticky_shift(child, root, dx, dy, depth + 1);
 	}
 }
 

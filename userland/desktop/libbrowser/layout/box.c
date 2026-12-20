@@ -643,9 +643,9 @@ box_escape(
  * ancestors that clip their overflow and that it does not escape, the
  * nearest first, at most max of them (the outermost ones when there are more,
  * as the renderers keep the outermost clips); reports how many.  An absolute box
- * escapes the ancestors up to its containing block (its nearest positioned
- * ancestor), and a fixed one all of them; a box inside one escapes what
- * that one escapes.
+ * escapes the ancestors up to its containing block, a fixed one in a box that
+ * contains it the same, and a fixed one in the viewport all of them; a box
+ * inside one escapes what that one escapes.
  */
 int
 layout_layer_clips(
