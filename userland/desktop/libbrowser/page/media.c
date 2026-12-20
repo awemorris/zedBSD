@@ -74,6 +74,11 @@
 /* How long a video stays where a layer could show it (or where one could not) before the page asks for a layer (or gives it up), in microseconds. */
 #define MEDIA_LAYER_HOLD_US	1000000
 
+/* Where a video's still came from (page_media.still_from): none, a picture the page took, or the presenter's board. */
+#define MEDIA_STILL_NONE	0
+#define MEDIA_STILL_PAGE	1
+#define MEDIA_STILL_BOARD	2
+
 /* What an element's preload attribute asks: nothing until played, the start (and the end where the index lies), or ahead too. */
 #define MEDIA_PRELOAD_NONE	0U
 #define MEDIA_PRELOAD_METADATA	1U
@@ -150,6 +155,11 @@ static void media_layer_end(struct page_media *media);
 static void media_layer_refuse(struct page_media *media);
 static void media_log_line(void *context, const char *line);
 static void media_controls(struct page_media *media);
+static int media_origin_clean(const struct page_media *media);
+static const struct img_bitmap *media_still_frame(struct page_media *media, const struct media_frame *frame, int from, uint64_t serial);
+static const struct img_bitmap *media_still_redraw(struct page_media *media);
+static const struct img_bitmap *media_still_board(struct page_media *media);
+static void media_note_origin_url(struct page_media *media, const char *url);
 static int media_bar_height(int height);
 static void media_fill(struct img_bitmap *bitmap, int x, int y, int width, int height, uint32_t color, unsigned alpha);
 static void media_state_fill(const struct page_media *media, struct bind_media *state);
@@ -253,17 +263,26 @@ page_media_bitmap(
 }
 
 /*
- * Gives a canvas the frame a <video> holds, when the page has its pixels
- * (a video shown by a layer or by the presenter has none here: NULL).  A
- * video with controls has them drawn into its pixels, so what is held is
- * not the frame: NULL for it too.
- * *flags says when the video may not be read back out of a canvas
- * (BIND_PICTURE_TAINTED): an answer has not come, or one came from another
- * origin than the page's (the final URL, after the redirects).
+ * Tells whether a video's frames may be read back out of a canvas: one of a srcObject, a local file, a MediaSource (its
+ * bytes came through the script), or one whose every answer was of the page's origin (after the redirects).
+ */
+static int
+media_origin_clean(
+	const struct page_media *media)
+{
+	return media->object || media->local || media->mse != NULL || (media->answered && !media->foreign);
+}
+
+/*
+ * Gives a canvas the frame a <video> shows now: a copy at the video's own size without the controls.  NULL before the
+ * readyState reaches HAVE_CURRENT_DATA, before the first picture, and for a picture only the GPU holds (a layer's).
+ * *flags says when the video may not be read back out of a canvas (BIND_PICTURE_TAINTED): its bytes did not come from
+ * the page's origin (the final URL, after the redirects), or an answer has not come.  The bitmap is the caller's only
+ * until the next call.
  */
 const struct img_bitmap *
 page_media_picture(
-	const struct page *page,
+	struct page *page,
 	const struct dom_element *element,
 	unsigned *flags)
 {
@@ -271,13 +290,151 @@ page_media_picture(
 
 	*flags = 0;
 	media = media_find(page, element);
-	if (media == NULL || media->bitmap.pixels == NULL || media->bitmap.width <= 0 || media->bitmap.height <= 0)
+	if (media == NULL || media->engine == NULL)
 		return NULL;
-	if (media->controls)
+	if (media->ready_state < BIND_MEDIA_HAVE_CURRENT_DATA)
 		return NULL;
-	if (media->object == 0 && media->local == 0 && (!media->answered || media->foreign))
+
+	/* The origin. */
+	if (!media_origin_clean(media))
 		*flags |= BIND_PICTURE_TAINTED;
-	return &media->bitmap;
+
+	/* The pictures the GPU holds have no pixels here. */
+	if (media->route == PAGE_MEDIA_LAYER || media->route == PAGE_MEDIA_ASK_CPU)
+		return NULL;
+
+	/* The presenter's video: the newest picture of its board. */
+	if (media->presenting)
+		return media_still_board(media);
+
+	/* The page's own: none before the first picture. */
+	if (media->pictures == 0U)
+		return NULL;
+
+	/* Without controls the bitmap is the frame. */
+	if (!media->controls)
+		return media->bitmap.pixels != NULL ? &media->bitmap : NULL;
+
+	/* With them, the frame without them. */
+	if (media->last_cpu != NULL)
+		return media_still_frame(media, media->last_cpu, MEDIA_STILL_PAGE, media->pictures);
+	if (media->route == PAGE_MEDIA_BITMAP)
+		return media_still_redraw(media);
+	return NULL;
+}
+
+/*
+ * Makes the still a bitmap of a size (kept when it is that already): 1 when it is there, 0 when there is no memory
+ * (the still then shows nothing).
+ */
+static int
+media_still_size(
+	struct page_media *media,
+	int width,
+	int height)
+{
+	if (media->still.pixels != NULL && media->still.width == width && media->still.height == height)
+		return 1;
+	img_bitmap_release(&media->still);
+	media->still_from = MEDIA_STILL_NONE;
+	return img_bitmap_create(&media->still, width, height) == 0;
+}
+
+/*
+ * Copies a frame (at the video's own size) into the still, once for each frame: NULL when it has no pixels here (the
+ * GPU's), has no size, or there is no memory.
+ */
+static const struct img_bitmap *
+media_still_frame(
+	struct page_media *media,
+	const struct media_frame *frame,
+	int from,
+	uint64_t serial)
+{
+	int width;
+	int height;
+
+	/* The frame's size. */
+	media_frame_size(frame, &width, &height);
+	if (width <= 0 || height <= 0)
+		return NULL;
+
+	/* The same frame as the still shows. */
+	if (media->still_from == from && media->still_serial == serial && media->still.pixels != NULL &&
+	    media->still.width == width && media->still.height == height)
+		return &media->still;
+
+	/* Another: copied. */
+	if (!media_still_size(media, width, height))
+		return NULL;
+	if (media_frame_scale(frame, &media->still_scaler, media->still.pixels, (size_t)width * sizeof(uint32_t), width, height) != 0) {
+		media->still_from = MEDIA_STILL_NONE;
+		return NULL;
+	}
+	img_bitmap_renew(&media->still);
+	media->still_from = from;
+	media->still_serial = serial;
+	return &media->still;
+}
+
+/*
+ * Draws the engine's picture again into the still, without the controls (a video the engine draws into a bitmap): NULL
+ * when the engine has none or there is no memory.
+ */
+static const struct img_bitmap *
+media_still_redraw(
+	struct page_media *media)
+{
+	int width;
+	int height;
+
+	/* The video's size. */
+	width = media->bitmap.width;
+	height = media->bitmap.height;
+	if (width <= 0 || height <= 0)
+		return NULL;
+
+	/* The same picture as the still shows. */
+	if (media->still_from == MEDIA_STILL_PAGE && media->still_serial == media->pictures && media->still.pixels != NULL &&
+	    media->still.width == width && media->still.height == height)
+		return &media->still;
+
+	/* Another: drawn. */
+	if (!media_still_size(media, width, height))
+		return NULL;
+	if (!media_engine_redraw(media->engine, media->still.pixels, (size_t)width, width, height)) {
+		media->still_from = MEDIA_STILL_NONE;
+		return NULL;
+	}
+	img_bitmap_renew(&media->still);
+	media->still_from = MEDIA_STILL_PAGE;
+	media->still_serial = media->pictures;
+	return &media->still;
+}
+
+/*
+ * Copies the newest picture the presenter's board has of the video into the still: the picture is borrowed from the
+ * board for the copy only.  NULL when the board has none yet.
+ */
+static const struct img_bitmap *
+media_still_board(
+	struct page_media *media)
+{
+	const struct img_bitmap *still;
+	struct media_frame *frame;
+	uint64_t serial;
+
+	if (!view_video_cpu_hold(media->page->video, media->layer_id, &frame, &serial))
+		return NULL;
+
+	/* A picture posted for an earlier engine of the video is not this one's. */
+	if (serial <= media->board_base) {
+		media_frame_free(&frame);
+		return NULL;
+	}
+	still = media_still_frame(media, frame, MEDIA_STILL_BOARD, serial);
+	media_frame_free(&frame);
+	return still;
 }
 
 /*
@@ -788,6 +945,7 @@ media_fetch_start(
 	const char *location)
 {
 	struct wb_buffer value;
+	struct wb_buffer final;
 	struct page *page;
 	int remote;
 	int error;
@@ -824,15 +982,16 @@ media_fetch_start(
 
 	/* Otherwise its bytes at once (a data: URL, or no loader). */
 	wb_buffer_init(&value);
-	error = page_fetch(page_cookies(page), page->base, media->location, &value, NULL);
+	wb_buffer_init(&final);
+	error = page_fetch(page_cookies(page), page->base, media->location, &value, &final);
 	if (error == 0) {
-		media->answered = 1;
-		media->foreign = !page_url_own_origin(page, media->location);
+		media_note_origin_url(media, final.length != 0U ? wb_buffer_string(&final) : NULL);
 		media_start(media, value.data, value.length);
 		media_element_network(media, MEDIA_NET_DONE);
 	} else {
 		media_element_fail(media, BIND_MEDIA_ERR_NETWORK, "network error");
 	}
+	wb_buffer_release(&final);
 	wb_buffer_release(&value);
 	return 0;
 }
@@ -905,6 +1064,16 @@ media_engine_stop(
 
 	/* A video shown in a layer ends it with the engine, and the next engine starts with the pictures scaled into the bitmap. */
 	media_layer_end(media);
+
+	/* The canvas's still goes with the engine. */
+	img_bitmap_release(&media->still);
+	if (media->still_scaler != NULL)
+		media_scaler_free(media->still_scaler);
+	media->still_scaler = NULL;
+	media->still_from = MEDIA_STILL_NONE;
+
+	/* The next engine has taken no picture yet: the page's canvas shows nothing of this one's. */
+	media->pictures = 0U;
 
 	/* The pictures the engine counted are kept for the element's quality (the count of a closed engine is not added twice). */
 	if (media->engine != NULL) {
@@ -1315,9 +1484,17 @@ media_note_origin(
 	struct page_media *media,
 	const struct net_response *response)
 {
-	const char *url;
+	media_note_origin_url(media, response->url.length != 0U ? wb_buffer_string(&response->url) : NULL);
+}
 
-	url = response->url.length != 0U ? wb_buffer_string(&response->url) : media->location;
+/* Notes an answer's final URL (NULL: the location asked for): the media is of the page's origin only while every answer so far was. */
+static void
+media_note_origin_url(
+	struct page_media *media,
+	const char *url)
+{
+	if (url == NULL || url[0] == '\0')
+		url = media->location;
 	media->answered = 1;
 	if (url == NULL || !page_url_own_origin(media->page, url))
 		media->foreign = 1;
@@ -2172,6 +2349,8 @@ media_follow(
 		return 0;
 	drawn = media_engine_picture(media->engine, media->bitmap.pixels, (size_t)media->bitmap.width, media->bitmap.width,
 	    media->bitmap.height, &next);
+	if (drawn > 0)
+		media->pictures++;
 
 	/* The controls changed without a new picture: the picture again under them. */
 	if (!drawn && media->controls &&
@@ -2351,6 +2530,7 @@ media_take_cpu(
 	/* The picture is kept, the one before goes. */
 	media_frame_free(&media->last_cpu);
 	media->last_cpu = frame;
+	media->pictures++;
 
 	/* A layer that was shown ends with the first picture the page draws itself. */
 	if (media->route == PAGE_MEDIA_LAYER || media->route == PAGE_MEDIA_ASK_CPU) {
@@ -2375,12 +2555,20 @@ media_source_add(
 	struct page_media *media)
 {
 	int error;
+	int width;
+	int height;
+	uint64_t posted;
 
 	/* Not registered yet. */
 	media->presenting = 0;
 	media->source_route = VIEW_VIDEO_ROUTE_CPU;
 	if (media->page->video == NULL || media->layer_id == 0U || media->controls || media->engine == NULL)
 		return;
+
+	/* The pictures the layer's slot holds from an earlier engine are not this engine's (read before the engine is registered: only its presenter posts to the slot, and it may post at once). */
+	media->board_base = 0U;
+	if (view_video_cpu_info(media->page->video, media->layer_id, &width, &height, &posted))
+		media->board_base = posted;
 
 	/* The pictures go as the CPU's until the page asks for a layer. */
 	error = view_video_source_add(media->page->video, media->engine, media->layer_id, VIEW_VIDEO_ROUTE_CPU, 0, 0);
