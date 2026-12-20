@@ -1309,12 +1309,16 @@ script_node_inserted(
 	if (node->document == NULL || !dom_is_connected(node))
 		return 0;
 
-	/* Scripts run in the window of the document they went into: the page's or one of its frames'. */
+	/*
+	 * Scripts run in the window of the document they went into: the page's or one of its frames'.
+	 * A document without a live window has scripting disabled: its scripts are still
+	 * prepared (with no window), so they are marked started and never run, even after a move.
+	 */
 	document = node->document;
 	window = document->view;
-	if (window == NULL || window->detached)
-		return 0;
-	if (document != page->document && window->frame == NULL)
+	if (window != NULL && window->detached)
+		window = NULL;
+	if (window != NULL && document != page->document && window->frame == NULL)
 		return 0;
 
 	/* A node inserted into a script element prepares that script first: its children changed. */
@@ -1324,7 +1328,7 @@ script_node_inserted(
 			return error;
 	}
 	error = script_walk_inserted(page, window, node, 0);
-	if (error != 0)
+	if (error != 0 || window == NULL)
 		return error;
 	return page_frames_inserted(page, node);
 }
@@ -1432,7 +1436,7 @@ script_checkpoint(
 	return 0;
 }
 
-/* Prepares each unstarted script in an inserted connected subtree. */
+/* Prepares each unstarted script in an inserted connected subtree (window is NULL when scripting is disabled). */
 static int
 script_walk_inserted(
 	struct page *page,
@@ -1472,7 +1476,7 @@ script_walk_inserted(
 	return 0;
 }
 
-/* Prepares one script made by DOM operations: inline now, or an external script asynchronously. */
+/* Prepares one script made by DOM operations: inline now, or an external script asynchronously; without a window it is only marked started. */
 static int
 script_prepare_dynamic(
 	struct page *page,
@@ -1518,8 +1522,8 @@ script_prepare_dynamic(
 	}
 	script->node.flags |= DOM_NODE_SCRIPT_STARTED;
 
-	/* A document whose sandbox (its own or inherited) lacks allow-scripts runs none. */
-	if ((window->sandbox & BIND_SANDBOX_SCRIPTS) != 0) {
+	/* A document without a window, or whose sandbox (its own or inherited) lacks allow-scripts, runs none. */
+	if (window == NULL || (window->sandbox & BIND_SANDBOX_SCRIPTS) != 0) {
 		wb_units_release(&text);
 		return 0;
 	}
