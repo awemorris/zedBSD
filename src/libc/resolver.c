@@ -14,6 +14,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <net/if.h>
 #include <netdb.h>
 #include <pthread.h>
@@ -25,16 +26,42 @@
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
+#include <poll.h>
+
+/* The longest line of resolv.conf read, and the most words of one taken. */
+#define RESOLVER_CONF_LINE	1024
+#define RESOLVER_CONF_WORDS	16U
+
+/* One address question asked together with another on one socket. */
+struct resolver_question {
+	uint16_t type;
+	int asked;
+	int done;
+	int error;
+	struct resolver_result result;
+};
 
 static uint32_t resolver_counter;
 static pthread_mutex_t resolver_counter_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static int resolver_query_server_depth(const char *name, uint16_t type, const struct sockaddr *server, socklen_t server_length, struct resolver_result *result, unsigned depth);
+static int resolver_follow_alias(const struct resolver_config *config, uint16_t type, const struct sockaddr *server, socklen_t server_length, struct resolver_result *result, unsigned depth, int error);
+static void resolver_exchange(const struct resolver_config *config, const char *name, struct resolver_question **pending, unsigned count, const struct sockaddr *server, socklen_t server_length);
+static void resolver_query_both(const struct resolver_config *config, const char *name, struct resolver_question *questions, unsigned count);
+static void resolver_config_line(char *line, struct resolver_config *config);
+static void resolver_config_domain(char *word, struct resolver_config *config);
+static void resolver_config_option(const char *word, struct resolver_config *config);
+static int resolver_option_number(const char *word, const char *prefix, unsigned *value);
+static unsigned resolver_first_server(const struct resolver_config *config);
+static socklen_t resolver_server_address(const struct resolver_server *entry, uint16_t port, struct sockaddr_storage *address);
+static unsigned resolver_rotation;
+static int resolver_query_server_depth(const struct resolver_config *config, const char *name, uint16_t type, const struct sockaddr *server, socklen_t server_length, struct resolver_result *result, unsigned depth);
 static int resolver_same_peer(const struct sockaddr *server, const struct sockaddr_storage *source);
 static uint16_t query_id(const char *name);
-static int tcp_query(const struct sockaddr *server, socklen_t server_length, const uint8_t *query, size_t query_length, uint16_t id, const char *name, uint16_t type, struct resolver_result *result);
-static int write_all_socket(int descriptor, const uint8_t *buffer, size_t length);
-static int read_exact_socket(int descriptor, uint8_t *buffer, size_t length);
+static int tcp_query(const struct sockaddr *server, socklen_t server_length, const uint8_t *query, size_t query_length, uint16_t id, const char *name, uint16_t type, unsigned wait_ms, struct resolver_result *result);
+static ssize_t resolver_stream_talk(int descriptor, const struct sockaddr *server, socklen_t server_length, const uint8_t *framed, size_t framed_length, uint8_t *answer, size_t capacity, int64_t deadline);
+static int resolver_stream_wait(int descriptor, short events, int64_t deadline);
+static int resolver_stream_send(int descriptor, const uint8_t *buffer, size_t length, int64_t deadline);
+static int resolver_stream_receive(int descriptor, uint8_t *buffer, size_t length, int64_t deadline);
 static int parse_service(const char *service, const char *protocol, uint16_t *port);
 static int make_ptr_name(struct in_addr address, char *output, size_t capacity);
 
@@ -65,9 +92,10 @@ static void gai_add6(struct gai_list *list, const struct in6_addr *address, uint
 static void gai_unnamed(struct gai_list *list, int family, int flags);
 static int gai_numeric(const char *node, int family, int flags, struct gai_list *list);
 static int gai_hosts(const char *node, int family, int flags, struct gai_list *list);
-static int gai_lookup(const char *node, int family, int flags, struct gai_list *list);
+static int gai_lookup(const char *node, int family, int flags, int reach4, int reach6, struct gai_list *list);
+static int gai_lookup_name(const struct resolver_config *config, const char *name, int family, int flags, int reach4, int reach6, struct gai_list *list);
 static int gai_source(const struct gai_address *item, struct sockaddr_storage *source);
-static void gai_reachable_only(struct gai_list *list);
+static void gai_reachable_only(struct gai_list *list, int configured, int have4, int have6);
 static int gai_configured(int *have4, int *have6);
 static int gai_service_name(uint16_t port, int flags, char *service, socklen_t service_length);
 static void gai_order(struct gai_list *list);
@@ -81,66 +109,228 @@ int
 resolver_load_config(
 	struct resolver_config *config)
 {
-	char *text, *end;
+	char line[RESOLVER_CONF_LINE];
 	FILE *file;
-	char line[128];
+	size_t length;
+	int overlong;
 
-	/* Handles the config availability. */
+	/* The defaults, which a file without options keeps. */
 	if (config == NULL)
 		return EAI_FAIL;
 	memset(config, 0, sizeof(*config));
+	config->ndots = RESOLVER_NDOTS_DEFAULT;
+	config->timeout_ms = RESOLVER_TIMEOUT_MS_DEFAULT;
+	config->attempts = RESOLVER_ATTEMPTS_DEFAULT;
 	file = fopen("/etc/resolv.conf", "r");
-
-	/* Handles the file availability. */
 	if (file == NULL)
 		return EAI_AGAIN;
 
-	/* Process input until it is exhausted. */
-	while (config->list_count < DNS_MAX_NAMESERVERS &&
-	       fgets(line, sizeof(line), file) != NULL) {
-		/* Continue while the operation condition remains true. */
-		text = line;
-		while (*text == ' ' || *text == '\t')
-			text++;
+	/* Every line, the servers past the third included, so that options and search after them count. */
+	overlong = 0;
+	while (fgets(line, sizeof(line), file) != NULL) {
+		length = strlen(line);
 
-		/* Validates the current text. */
-		if (*text == '#' || *text == '\n' || *text == '\0')
+		/* A line too long for the buffer is not read, nor is its rest taken as a line. */
+		if (overlong) {
+			overlong = length == sizeof(line) - 1U && line[length - 1U] != '\n';
 			continue;
-
-		/* Selects the matching prefix. */
-		if (strncmp(text, "nameserver", 10U) != 0 ||
-		    (text[10] != ' ' && text[10] != '\t'))
+		}
+		if (length == sizeof(line) - 1U && line[length - 1U] != '\n') {
+			overlong = 1;
 			continue;
-		text += 10;
+		}
+		resolver_config_line(line, config);
+	}
+	fclose(file);
 
-		/* Continue while the operation condition remains true. */
-		while (*text == ' ' || *text == '\t')
-			text++;
+	/* Succeeded when it named a server. */
+	return config->list_count != 0U ? 0 : EAI_AGAIN;
+}
 
-		/* Continue while the operation condition remains true. */
-		end = text;
-		while (*end != '\0' && *end != '\n' && *end != '\r' &&
-		       *end != ' ' && *end != '\t' && *end != '#')
-			end++;
-		*end = '\0';
+/*
+ * Reads one line of resolv.conf: a server, the local domain, the search
+ * list, or options.  '#' ends the line wherever it is; a line that starts
+ * with ';' is a comment; any other keyword is not read.  The last of the
+ * domain and search lines is the one that counts.
+ */
+static void
+resolver_config_line(
+	char *line,
+	struct resolver_config *config)
+{
+	char *words[RESOLVER_CONF_WORDS];
+	char *cursor;
+	unsigned count;
+	unsigned index;
 
-		/* An IPv4 server, kept in both lists. */
-		if (inet_aton(text, &config->servers[config->count])) {
+	/* The words, up to a '#'. */
+	cursor = strchr(line, '#');
+	if (cursor != NULL)
+		*cursor = '\0';
+	count = 0;
+	cursor = line;
+	while (count < RESOLVER_CONF_WORDS) {
+		while (*cursor == ' ' || *cursor == '\t' || *cursor == '\r' || *cursor == '\n')
+			cursor++;
+		if (*cursor == '\0')
+			break;
+		words[count++] = cursor;
+		while (*cursor != '\0' && *cursor != ' ' && *cursor != '\t' && *cursor != '\r' && *cursor != '\n')
+			cursor++;
+		if (*cursor != '\0')
+			*cursor++ = '\0';
+	}
+	if (count == 0U || words[0][0] == ';')
+		return;
+
+	/* A server: the first three, IPv4 ones kept in both lists. */
+	if (strcmp(words[0], "nameserver") == 0) {
+		if (count < 2U || config->list_count >= DNS_MAX_NAMESERVERS)
+			return;
+		if (inet_aton(words[1], &config->servers[config->count])) {
 			config->list[config->list_count].family = AF_INET;
 			config->list[config->list_count].address = config->servers[config->count];
 			config->list_count++;
 			config->count++;
-			continue;
+			return;
 		}
 
-		/* An IPv6 one, with the interface of a link-local address (ws130-p004). */
-		if (resolver_parse_server6(text, &config->list[config->list_count]))
+		/* An IPv6 one, with the interface of a link-local address. */
+		if (resolver_parse_server6(words[1], &config->list[config->list_count]))
 			config->list_count++;
+		return;
 	}
-	fclose(file);
 
-	/* Returns the computed result. */
-	return config->list_count != 0U ? 0 : EAI_AGAIN;
+	/* The local domain, or the search list: either replaces what came before. */
+	if (strcmp(words[0], "domain") == 0 || strcmp(words[0], "search") == 0) {
+		config->search_count = 0;
+		for (index = 1; index < count; index++) {
+			resolver_config_domain(words[index], config);
+			if (words[0][0] == 'd')
+				break;
+		}
+		return;
+	}
+
+	/* Options, added to those of earlier lines. */
+	if (strcmp(words[0], "options") == 0) {
+		for (index = 1; index < count; index++)
+			resolver_config_option(words[index], config);
+	}
+}
+
+/* Adds a domain to the search list: without its final dot, and not when it is empty, too long, or has an empty label. */
+static void
+resolver_config_domain(
+	char *word,
+	struct resolver_config *config)
+{
+	size_t length;
+
+	length = strlen(word);
+	if (length != 0U && word[length - 1U] == '.')
+		word[--length] = '\0';
+	if (length == 0U || length > RESOLVER_NAME_LENGTH - 1U || word[0] == '.' || strstr(word, "..") != NULL)
+		return;
+	if (config->search_count >= RESOLVER_SEARCH_MAX)
+		return;
+	memcpy(config->search[config->search_count++], word, length + 1U);
+}
+
+/* Reads one option: ndots:N, timeout:N (seconds), attempts:N, rotate.  Any other is not read. */
+static void
+resolver_config_option(
+	const char *word,
+	struct resolver_config *config)
+{
+	unsigned value;
+
+	if (strcmp(word, "rotate") == 0) {
+		config->rotate = 1;
+		return;
+	}
+	if (resolver_option_number(word, "ndots:", &value)) {
+		config->ndots = value > RESOLVER_NDOTS_MAX ? RESOLVER_NDOTS_MAX : value;
+		return;
+	}
+	if (resolver_option_number(word, "timeout:", &value)) {
+		if (value < 1U)
+			value = 1U;
+		if (value > RESOLVER_TIMEOUT_MAX)
+			value = RESOLVER_TIMEOUT_MAX;
+		config->timeout_ms = value * 1000U;
+		return;
+	}
+	if (resolver_option_number(word, "attempts:", &value)) {
+		if (value < 1U)
+			value = 1U;
+		if (value > RESOLVER_ATTEMPTS_MAX)
+			value = RESOLVER_ATTEMPTS_MAX;
+		config->attempts = value;
+	}
+}
+
+/* Reads the number after an option's prefix: 1 with it (a large one held at 1000), 0 when the word is not that option. */
+static int
+resolver_option_number(
+	const char *word,
+	const char *prefix,
+	unsigned *value)
+{
+	size_t length;
+
+	length = strlen(prefix);
+	if (strncmp(word, prefix, length) != 0)
+		return 0;
+	word += length;
+	if (*word < '0' || *word > '9')
+		return 0;
+	*value = 0;
+	for (; *word >= '0' && *word <= '9'; word++)
+		if (*value < 1000U)
+			*value = *value * 10U + (unsigned)(*word - '0');
+	return *word == '\0';
+}
+
+/* The server asked first: the first one, or with the rotate option each in turn. */
+static unsigned
+resolver_first_server(
+	const struct resolver_config *config)
+{
+	unsigned first;
+
+	if (!config->rotate || config->list_count < 2U)
+		return 0;
+	pthread_mutex_lock(&resolver_counter_lock);
+	first = resolver_rotation++ % config->list_count;
+	pthread_mutex_unlock(&resolver_counter_lock);
+	return first;
+}
+
+/* A server of resolv.conf as a socket address on a port. */
+static socklen_t
+resolver_server_address(
+	const struct resolver_server *entry,
+	uint16_t port,
+	struct sockaddr_storage *address)
+{
+	struct sockaddr_in *inet;
+	struct sockaddr_in6 *inet6;
+
+	memset(address, 0, sizeof(*address));
+	if (entry->family == AF_INET6) {
+		inet6 = (struct sockaddr_in6 *)address;
+		inet6->sin6_family = AF_INET6;
+		inet6->sin6_port = htons(port);
+		inet6->sin6_addr = entry->address6;
+		inet6->sin6_scope_id = entry->scope;
+		return sizeof(*inet6);
+	}
+	inet = (struct sockaddr_in *)address;
+	inet->sin_family = AF_INET;
+	inet->sin_port = htons(port);
+	inet->sin_addr = entry->address;
+	return sizeof(*inet);
 }
 
 /*
@@ -166,7 +356,7 @@ resolver_query_server(
 	server.sin_addr = *server_address;
 
 	/* Obtains the resolver query server depth result. */
-	function_result = resolver_query_server_depth(name, type, (const struct sockaddr *)&server, sizeof(server), result, 0);
+	function_result = resolver_query_server_depth(NULL, name, type, (const struct sockaddr *)&server, sizeof(server), result, 0);
 
 	/* Succeeded or not, the server that answered. */
 	if (function_result == 0) {
@@ -187,26 +377,38 @@ resolver_query(
 	struct resolver_result *result)
 {
 	struct resolver_config config;
-	unsigned index;
+	struct sockaddr_storage server;
+	const struct resolver_server *entry;
+	socklen_t server_length;
+	unsigned first;
+	unsigned step;
 	int error;
 
 	error = resolver_load_config(&config);
-
-	/* Handles an operation failure. */
 	if (error != 0)
 		return error;
 
-	/* Each server in resolv.conf's order, IPv4 or IPv6 (ws130-p004). */
-	for (index = 0; index < config.list_count; index++) {
-		if (config.list[index].family == AF_INET6) {
-			error = resolver_query_server6(name, type, &config.list[index].address6, config.list[index].scope, 53U, result);
-		} else {
-			error = resolver_query_server(name, type, &config.list[index].address, 53U, result);
-		}
+	/* Each server in resolv.conf's order (with rotate, from the next one in turn), IPv4 or IPv6. */
+	first = resolver_first_server(&config);
+	for (step = 0; step < config.list_count; step++) {
+		entry = &config.list[(first + step) % config.list_count];
+		server_length = resolver_server_address(entry, 53U, &server);
+		error = resolver_query_server_depth(&config, name, type, (const struct sockaddr *)&server, server_length, result, 0);
 
 		/* An answer, or the name known not to be there, ends the search. */
-		if (error == 0 || error == EAI_NONAME)
+		if (error == EAI_NONAME)
 			return error;
+		if (error != 0)
+			continue;
+		result->port = 53U;
+		result->server_family = entry->family;
+		if (entry->family == AF_INET6) {
+			result->server6 = entry->address6;
+			result->server6_scope = entry->scope;
+		} else {
+			result->server = entry->address;
+		}
+		return 0;
 	}
 
 	/* Returns the computed result. */
@@ -235,6 +437,11 @@ getaddrinfo(
 	int protocol;
 	int flags;
 	int error;
+	int configured;
+	int have4;
+	int have6;
+	int reach4;
+	int reach6;
 
 	/* The hints. */
 	if (output == NULL)
@@ -269,6 +476,13 @@ getaddrinfo(
 
 	/* The addresses: none named, a numeric one, or the names' in the DNS. */
 	memset(&list, 0, sizeof(list));
+	configured = -1;
+	have4 = 0;
+	have6 = 0;
+	if ((flags & AI_ADDRCONFIG) != 0 && node != NULL)
+		configured = gai_configured(&have4, &have6);
+	reach4 = configured == 0 ? have4 : 1;
+	reach6 = configured == 0 ? have6 : 1;
 	if (node == NULL) {
 		gai_unnamed(&list, family, flags);
 	} else {
@@ -276,14 +490,14 @@ getaddrinfo(
 		if (error == EAI_NONAME && (flags & AI_NUMERICHOST) == 0)
 			error = gai_hosts(node, family, flags, &list);
 		if (error == EAI_NONAME && (flags & AI_NUMERICHOST) == 0)
-			error = gai_lookup(node, family, flags, &list);
+			error = gai_lookup(node, family, flags, reach4, reach6, &list);
 		if (error != 0)
 			return error;
 	}
 
 	/* The families the host reaches, and IPv6 before IPv4 when the host reaches it. */
 	if ((flags & AI_ADDRCONFIG) != 0 && node != NULL)
-		gai_reachable_only(&list);
+		gai_reachable_only(&list, configured, have4, have6);
 	if (list.count == 0U)
 		return EAI_NONAME;
 	if (node != NULL)
@@ -457,6 +671,7 @@ getnameinfo(
  */
 static int
 resolver_query_server_depth(
+	const struct resolver_config *config,
 	const char *name,
 	uint16_t type,
 	const struct sockaddr *server,
@@ -464,94 +679,283 @@ resolver_query_server_depth(
 	struct resolver_result *result,
 	unsigned depth)
 {
-	struct resolver_result target;
-	struct sockaddr_storage source;
-	struct timeval timeout;
-	char alias[254];
-	uint8_t query[512];
-	uint8_t response[512];
-	uint32_t cname_ttl;
-	socklen_t source_length;
-	size_t query_length;
-	ssize_t count;
-	uint16_t id;
-	int attempt;
-	int descriptor;
-	int error;
-	int truncated;
-	int same;
-	int address_question;
+	struct resolver_question question;
+	struct resolver_question *pending;
 
-	/* The question. */
+	/* The question, asked alone. */
 	if (name == NULL || server == NULL || result == NULL)
 		return EAI_FAIL;
-	memset(result, 0, sizeof(*result));
-	id = query_id(name);
-	error = resolver_dns_build_query(query, sizeof(query), id, name, type, &query_length);
+	memset(&question, 0, sizeof(question));
+	question.type = type;
+	question.asked = 1;
+	pending = &question;
+	resolver_exchange(config, name, &pending, 1U, server, server_length);
+
+	/* Its answer, through the alias of a CNAME-only one. */
+	*result = question.result;
+	return resolver_follow_alias(config, type, server, server_length, result, depth, question.error);
+}
+
+/*
+ * Follows the alias of an address question (A or AAAA) answered with a
+ * CNAME only, asking the same server, up to eight deep.  Returns the error
+ * given when there is nothing to follow.
+ */
+static int
+resolver_follow_alias(
+	const struct resolver_config *config,
+	uint16_t type,
+	const struct sockaddr *server,
+	socklen_t server_length,
+	struct resolver_result *result,
+	unsigned depth,
+	int error)
+{
+	struct resolver_result target;
+	char alias[254];
+	uint32_t cname_ttl;
+
+	/* Only an address question answered with a CNAME alone. */
+	if (error != EAI_NONAME || (type != DNS_TYPE_A && type != DNS_TYPE_AAAA))
+		return error;
+	if (result->canonical[0] == '\0' || depth >= 8U)
+		return error;
+	cname_ttl = result->ttl;
+	strncpy(alias, result->canonical, sizeof(alias) - 1U);
+	alias[sizeof(alias) - 1U] = '\0';
+	error = resolver_query_server_depth(config, alias, type, server, server_length, &target, depth + 1U);
 	if (error != 0)
 		return error;
 
-	/* Two tries over UDP. */
-	for (attempt = 0; attempt < 2; attempt++) {
-		descriptor = socket(server->sa_family, SOCK_DGRAM, IPPROTO_UDP);
-		if (descriptor < 0)
-			return EAI_SYSTEM;
-		timeout.tv_sec = 2;
-		timeout.tv_usec = 0;
-		(void)setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+	/* The alias's answer, the alias first in its chain, the shorter time to live. */
+	*result = target;
+	if (result->cname_count < 8U) {
+		memmove(result->cname_chain + 1, result->cname_chain, result->cname_count * sizeof(result->cname_chain[0]));
+		strncpy(result->cname_chain[0], alias, 253U);
+		result->cname_count++;
+	}
+	if (cname_ttl != 0 && (result->ttl == 0 || cname_ttl < result->ttl))
+		result->ttl = cname_ttl;
+	return 0;
+}
 
-		/* The question out, an answer from the server back. */
-		count = sendto(descriptor, query, query_length, 0, server, server_length);
-		if (count < 0) {
-			close(descriptor);
-			continue;
-		}
-		source_length = sizeof(source);
-		memset(&source, 0, sizeof(source));
-		count = recvfrom(descriptor, response, sizeof(response), 0, (struct sockaddr *)&source, &source_length);
-		same = 0;
-		if (count >= 0)
-			same = resolver_same_peer(server, &source);
-		if (!same) {
-			close(descriptor);
-			continue;
-		}
+/* The monotonic clock in milliseconds, for the waits of the resolver. */
+int64_t
+resolver_now_ms(void)
+{
+	struct timespec now;
 
-		/* The answer, over TCP again when it was cut. */
-		error = resolver_dns_parse(response, (size_t)count, id, name, type, result, &truncated);
-		close(descriptor);
-		if (truncated)
-			error = tcp_query(server, server_length, query, query_length, id, name, type, result);
-
-		/* An address question answered with a CNAME only: the alias asked in turn. */
-		address_question = type == DNS_TYPE_A || type == DNS_TYPE_AAAA;
-		if (error != EAI_NONAME || !address_question)
-			return error;
-		if (result->canonical[0] == '\0' || depth >= 8U)
-			return error;
-		cname_ttl = result->ttl;
-		strncpy(alias, result->canonical, sizeof(alias) - 1U);
-		alias[sizeof(alias) - 1U] = '\0';
-		error = resolver_query_server_depth(alias, type, server, server_length, &target, depth + 1U);
-		if (error != 0)
-			return error;
-
-		/* The alias's answer, the alias first in its chain, the shorter time to live. */
-		*result = target;
-		if (result->cname_count < 8U) {
-			memmove(result->cname_chain + 1, result->cname_chain, result->cname_count * sizeof(result->cname_chain[0]));
-			strncpy(result->cname_chain[0], alias, 253U);
-			result->cname_count++;
-		}
-		if (cname_ttl != 0 && (result->ttl == 0 || cname_ttl < result->ttl))
-			result->ttl = cname_ttl;
-
-		/* Succeeded: answered through the alias. */
+	if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
 		return 0;
+	return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+/*
+ * Asks one server one or two questions over UDP on one socket, then TCP
+ * for each answer that was cut.  A datagram that is not the server's
+ * answer to a question still open is dropped and the wait goes on.
+ */
+static void
+resolver_exchange(
+	const struct resolver_config *config,
+	const char *name,
+	struct resolver_question **pending,
+	unsigned count,
+	const struct sockaddr *server,
+	socklen_t server_length)
+{
+	struct resolver_question *question;
+	struct sockaddr_storage source;
+	struct pollfd poller;
+	uint8_t query[2][512];
+	uint8_t response[512];
+	size_t length[2];
+	uint16_t id[2];
+	int answered[2];
+	int sent_now[2];
+	int truncated[2];
+	int64_t deadline;
+	int64_t remaining;
+	socklen_t source_length;
+	ssize_t received;
+	unsigned index;
+	unsigned open;
+	unsigned sent;
+	unsigned attempt;
+	unsigned attempts;
+	unsigned wait_ms;
+	int descriptor;
+	int ready;
+
+	/* The tries and the wait of each: resolv.conf's options, or the defaults for a server named by the caller. */
+	attempts = config != NULL ? config->attempts : RESOLVER_ATTEMPTS_DEFAULT;
+	wait_ms = config != NULL ? config->timeout_ms : RESOLVER_TIMEOUT_MS_DEFAULT;
+
+	/* The questions. */
+	if (count > 2U)
+		count = 2U;
+	for (index = 0; index < count; index++) {
+		question = pending[index];
+		memset(&question->result, 0, sizeof(question->result));
+		answered[index] = 0;
+		truncated[index] = 0;
+		id[index] = query_id(name);
+		while (index == 1U && id[1] == id[0])
+			id[1] = query_id(name);
+		question->error = resolver_dns_build_query(query[index], sizeof(query[index]), id[index], name, question->type, &length[index]);
+		if (question->error != 0)
+			answered[index] = 1;
 	}
 
-	/* No answer. */
-	return EAI_AGAIN;
+	/* Each try on a new socket. */
+	for (attempt = 0; attempt < attempts; attempt++) {
+		open = 0;
+		for (index = 0; index < count; index++)
+			if (!answered[index])
+				open++;
+		if (open == 0U)
+			break;
+		descriptor = socket(server->sa_family, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP);
+		if (descriptor < 0) {
+			for (index = 0; index < count; index++) {
+				if (!answered[index]) {
+					pending[index]->error = EAI_SYSTEM;
+					answered[index] = 1;
+				}
+			}
+			break;
+		}
+
+		/* The open questions out. */
+		sent = 0;
+		for (index = 0; index < count; index++) {
+			sent_now[index] = 0;
+			if (answered[index])
+				continue;
+			if (sendto(descriptor, query[index], length[index], 0, server, server_length) >= 0) {
+				sent_now[index] = 1;
+				sent++;
+			}
+		}
+		if (sent == 0U) {
+			close(descriptor);
+			continue;
+		}
+		open = sent;
+
+		/* The answers, until each open one is in or the wait is over. */
+		deadline = resolver_now_ms() + (int64_t)wait_ms;
+		while (open != 0U) {
+			remaining = deadline - resolver_now_ms();
+			if (remaining <= 0)
+				break;
+			poller.fd = descriptor;
+			poller.events = POLLIN;
+			poller.revents = 0;
+			ready = poll(&poller, 1, (int)remaining);
+			if (ready < 0 && errno == EINTR)
+				continue;
+			if (ready <= 0)
+				break;
+			source_length = sizeof(source);
+			memset(&source, 0, sizeof(source));
+			received = recvfrom(descriptor, response, sizeof(response), MSG_DONTWAIT, (struct sockaddr *)&source, &source_length);
+			if (received < 0 && (errno == EAGAIN || errno == EINTR))
+				continue;
+			if (received < 0)
+				break;
+
+			/* Only the server's answer to an open question. */
+			if (!resolver_same_peer(server, &source))
+				continue;
+			for (index = 0; index < count; index++) {
+				if (answered[index] || !sent_now[index])
+					continue;
+				if (resolver_dns_matches(response, (size_t)received, id[index], name, pending[index]->type))
+					break;
+			}
+			if (index == count)
+				continue;
+			question = pending[index];
+			question->error = resolver_dns_parse(response, (size_t)received, id[index], name, question->type, &question->result, &truncated[index]);
+			answered[index] = 1;
+			open--;
+		}
+		close(descriptor);
+	}
+
+	/* No answer, or one cut: over TCP. */
+	for (index = 0; index < count; index++) {
+		question = pending[index];
+		if (!answered[index]) {
+			question->error = EAI_AGAIN;
+			continue;
+		}
+		if (!truncated[index])
+			continue;
+		memset(&question->result, 0, sizeof(question->result));
+		question->error = tcp_query(server, server_length, query[index], length[index], id[index], name, question->type, wait_ms, &question->result);
+	}
+}
+
+/*
+ * Asks the servers of resolv.conf in turn the questions asked: each
+ * question goes on to the next server until one answers it or says the
+ * name has no such record.
+ */
+static void
+resolver_query_both(
+	const struct resolver_config *config,
+	const char *name,
+	struct resolver_question *questions,
+	unsigned count)
+{
+	struct resolver_question *pending[2];
+	struct sockaddr_storage server;
+	const struct resolver_server *entry;
+	socklen_t server_length;
+	unsigned index;
+	unsigned first;
+	unsigned step;
+	unsigned open;
+
+	/* No answer yet. */
+	for (index = 0; index < count; index++) {
+		questions[index].done = 0;
+		questions[index].error = EAI_AGAIN;
+	}
+
+	/* Each server (with rotate, from the next one in turn), with the questions still open. */
+	first = resolver_first_server(config);
+	for (step = 0; step < config->list_count; step++) {
+		open = 0;
+		for (index = 0; index < count && open < 2U; index++)
+			if (questions[index].asked && !questions[index].done)
+				pending[open++] = &questions[index];
+		if (open == 0U)
+			return;
+		entry = &config->list[(first + step) % config->list_count];
+		server_length = resolver_server_address(entry, 53U, &server);
+		resolver_exchange(config, name, pending, open, (const struct sockaddr *)&server, server_length);
+
+		/* Each answered one ends; the alias of a CNAME-only answer followed. */
+		for (index = 0; index < open; index++) {
+			pending[index]->error = resolver_follow_alias(config, pending[index]->type, (const struct sockaddr *)&server, server_length, &pending[index]->result, 0, pending[index]->error);
+			if (pending[index]->error != 0 && pending[index]->error != EAI_NONAME)
+				continue;
+			pending[index]->done = 1;
+			if (pending[index]->error != 0)
+				continue;
+			pending[index]->result.port = 53U;
+			pending[index]->result.server_family = entry->family;
+			if (entry->family == AF_INET6) {
+				pending[index]->result.server6 = entry->address6;
+				pending[index]->result.server6_scope = entry->scope;
+			} else {
+				pending[index]->result.server = entry->address;
+			}
+		}
+	}
 }
 
 /* Asks an IPv6 server (the interface of a link-local one in scope) (ws130-p004). */
@@ -575,7 +979,7 @@ resolver_query_server6(
 	server.sin6_scope_id = scope;
 
 	/* The question. */
-	error = resolver_query_server_depth(name, type, (const struct sockaddr *)&server, sizeof(server), result, 0);
+	error = resolver_query_server_depth(NULL, name, type, (const struct sockaddr *)&server, sizeof(server), result, 0);
 	if (error != 0)
 		return error;
 
@@ -867,50 +1271,94 @@ gai_hosts(
 }
 
 /*
- * Asks the DNS for a name's addresses: A unless AF_INET6, AAAA unless
- * AF_INET, and for AF_INET6 with AI_V4MAPPED the A records as v4-mapped
- * ones when there is no AAAA (or with AI_ALL too).  Returns 0 when one was
- * found, or the error of the last question.
+ * Asks the DNS for a node's addresses under each name the search list
+ * makes of it (resolver_search_names), in turn: the first name with an
+ * address ends it, a name with none (NXDOMAIN or no such record) goes on
+ * to the next, and any other error ends it with that error.
  */
 static int
 gai_lookup(
 	const char *node,
 	int family,
 	int flags,
+	int reach4,
+	int reach6,
 	struct gai_list *list)
 {
-	struct resolver_result result;
+	struct resolver_config config;
+	char names[RESOLVER_SEARCH_MAX + 1U][RESOLVER_NAME_LENGTH];
+	const char *domains[RESOLVER_SEARCH_MAX];
+	unsigned count;
+	unsigned index;
+	int error;
+
+	/* The servers, the search list and ndots. */
+	error = resolver_load_config(&config);
+	if (error != 0)
+		return error;
+	for (index = 0; index < config.search_count; index++)
+		domains[index] = config.search[index];
+	error = resolver_search_names(node, config.ndots, domains, config.search_count, names, RESOLVER_SEARCH_MAX + 1U, &count);
+	if (error != 0)
+		return error;
+
+	/* Each name until one has an address. */
+	error = EAI_NONAME;
+	for (index = 0; index < count; index++) {
+		list->count = 0;
+		list->canonical[0] = '\0';
+		error = gai_lookup_name(&config, names[index], family, flags, reach4, reach6, list);
+		if (error != EAI_NONAME)
+			return error;
+	}
+	return error;
+}
+
+/*
+ * Asks the DNS for a name's addresses: A unless AF_INET6, AAAA unless
+ * AF_INET, and for AF_INET6 with AI_V4MAPPED the A records as v4-mapped
+ * ones when there is no AAAA (or with AI_ALL too).  Returns 0 when one was
+ * found, or the error of the last question.
+ */
+static int
+gai_lookup_name(
+	const struct resolver_config *config,
+	const char *node,
+	int family,
+	int flags,
+	int reach4,
+	int reach6,
+	struct gai_list *list)
+{
+	struct resolver_question questions[2];
 	unsigned index;
 	int mapped;
-	int want4;
+	int use4;
 	int error4;
 	int error6;
 
-	/* The IPv6 addresses. */
-	error6 = EAI_NONAME;
-	if (family != AF_INET) {
-		error6 = resolver_query(node, DNS_TYPE_AAAA, &result);
-		if (error6 == 0) {
-			for (index = 0; index < result.address6_count; index++)
-				gai_add6(list, &result.addresses6[index], 0);
-			strncpy(list->canonical, result.canonical, sizeof(list->canonical) - 1U);
-		}
-	}
-
-	/* The IPv4 ones, as v4-mapped ones for AF_INET6 (AI_V4MAPPED: when there were no IPv6 ones, or AI_ALL). */
-	error4 = EAI_NONAME;
 	mapped = family == AF_INET6;
-	want4 = !mapped;
-	if (mapped && (flags & AI_V4MAPPED) != 0)
-		want4 = error6 != 0 || (flags & AI_ALL) != 0;
-	if (want4) {
-		error4 = resolver_query(node, DNS_TYPE_A, &result);
-		if (error4 == 0) {
-			for (index = 0; index < result.address_count; index++)
-				gai_add4(list, result.addresses[index], mapped);
-			if (list->canonical[0] == '\0')
-				strncpy(list->canonical, result.canonical, sizeof(list->canonical) - 1U);
-		}
+	memset(questions, 0, sizeof(questions));
+	questions[0].type = DNS_TYPE_AAAA;
+	questions[0].asked = family != AF_INET && reach6;
+	questions[1].type = DNS_TYPE_A;
+	questions[1].asked = (!mapped || (flags & AI_V4MAPPED) != 0) && (mapped ? reach6 : reach4);
+	if (!questions[0].asked && !questions[1].asked)
+		return EAI_NONAME;
+	resolver_query_both(config, node, questions, 2U);
+	error6 = questions[0].asked ? questions[0].error : EAI_NONAME;
+	if (error6 == 0) {
+		for (index = 0; index < questions[0].result.address6_count; index++)
+			gai_add6(list, &questions[0].result.addresses6[index], 0);
+		strncpy(list->canonical, questions[0].result.canonical, sizeof(list->canonical) - 1U);
+	}
+	use4 = questions[1].asked && (!mapped || error6 != 0 || (flags & AI_ALL) != 0);
+	error4 = use4 ? questions[1].error : EAI_NONAME;
+	if (error4 == 0) {
+		for (index = 0; index < questions[1].result.address_count; index++)
+			gai_add4(list, questions[1].result.addresses[index], mapped);
+		if (list->canonical[0] == '\0')
+			strncpy(list->canonical, questions[1].result.canonical, sizeof(list->canonical) - 1U);
 	}
 
 	/* No address of either. */
@@ -943,7 +1391,7 @@ gai_source(
 	int status;
 
 	/* A socket of the address's family. */
-	descriptor = socket(item->family, SOCK_DGRAM, IPPROTO_UDP);
+	descriptor = socket(item->family, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP);
 	if (descriptor < 0)
 		return 0;
 
@@ -977,7 +1425,10 @@ gai_source(
 /* Keeps only the addresses of the families the host can send to (AI_ADDRCONFIG). */
 static void
 gai_reachable_only(
-	struct gai_list *list)
+	struct gai_list *list,
+	int configured,
+	int have4,
+	int have6)
 {
 	struct sockaddr_storage source;
 	unsigned index;
@@ -987,7 +1438,6 @@ gai_reachable_only(
 	int tried4;
 	int tried6;
 	int reach;
-	int configured;
 
 	/*
 	 * Each family kept when an interface has an address of it that is
@@ -999,8 +1449,9 @@ gai_reachable_only(
 	reach6 = 0;
 	tried4 = 0;
 	tried6 = 0;
-	configured = gai_configured(&reach4, &reach6);
 	if (configured == 0) {
+		reach4 = have4;
+		reach6 = have6;
 		tried4 = 1;
 		tried6 = 1;
 	}
@@ -1058,7 +1509,7 @@ gai_configured(
 	/* A socket to ask on, and the interfaces' names. */
 	*have4 = 0;
 	*have6 = 0;
-	descriptor = socket(AF_INET, SOCK_DGRAM, 0);
+	descriptor = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
 	if (descriptor < 0)
 		return -1;
 	memset(&list, 0, sizeof(list));
@@ -1345,7 +1796,10 @@ query_id(
 	return (uint16_t)(hash ^ hash >> 16);
 }
 
-/* Supports the tcp query operation. */
+/*
+ * Asks one server one question over TCP, all of it within wait_ms: a server
+ * that takes the connection and does not answer is given up at that time.
+ */
 static int
 tcp_query(
 	const struct sockaddr *server,
@@ -1355,90 +1809,193 @@ tcp_query(
 	uint16_t id,
 	const char *name,
 	uint16_t type,
+	unsigned wait_ms,
 	struct resolver_result *result)
 {
-	uint8_t request[514], response[2048], prefix[2];
-	uint16_t length;
-	int descriptor, error, truncated;
+	uint8_t request[514], response[2048];
+	ssize_t length;
+	int error, truncated;
 
+	/* The question after its length. */
+	if (query_length > sizeof(request) - 2U)
+		return EAI_FAIL;
 	request[0] = (uint8_t)(query_length >> 8);
 	request[1] = (uint8_t)query_length;
 	memcpy(request + 2, query, query_length);
-	descriptor = socket(server->sa_family, SOCK_STREAM, IPPROTO_TCP);
 
-	/* Checks the file descriptor. */
-	if (descriptor < 0)
-		return EAI_AGAIN;
-
-	/* Handles a failed connect operation. */
-	if (connect(descriptor, server, server_length) != 0 ||
-	    write_all_socket(descriptor, request, query_length + 2U) != 0 ||
-	    read_exact_socket(descriptor, prefix, 2U) != 0) {
-		close(descriptor);
-
-		/* Returns the computed result. */
-		return EAI_AGAIN;
-	}
-	length = (uint16_t)((uint16_t)prefix[0] << 8 | prefix[1]);
-
-	/* Handles a failed read exact socket operation. */
-	if (length > sizeof(response) ||
-	    read_exact_socket(descriptor, response, length) != 0) {
-		close(descriptor);
-
-		/* Returns the computed result. */
+	/* No answer in time is the server's failure; an answer too large to hold is the answer's. */
+	length = resolver_stream_exchange(server, server_length, request, query_length + 2U, response, sizeof(response), wait_ms);
+	if (length == -2)
 		return EAI_FAIL;
-	}
-	close(descriptor);
-	error = resolver_dns_parse(response, length, id, name, type, result,
-				   &truncated);
+	if (length < 0)
+		return EAI_AGAIN;
+	error = resolver_dns_parse(response, (size_t)length, id, name, type, result, &truncated);
 
 	/* Returns the computed result. */
 	return truncated ? EAI_FAIL : error;
 }
 
-/* Supports the write all socket operation. */
+/*
+ * Sends a question that carries its length before it (framed) to a server
+ * over TCP and reads the answer that comes back the same way, into answer.
+ * The connection, the sending and the reading together have wait_ms.
+ * Returns the answer's length; -2 for an answer longer than capacity; -1
+ * when there is no answer (no connection, the connection closed, an error,
+ * or the time over).  On -1 and -2, answer may hold part of what came.
+ */
+ssize_t
+resolver_stream_exchange(
+	const struct sockaddr *server,
+	socklen_t server_length,
+	const uint8_t *framed,
+	size_t framed_length,
+	uint8_t *answer,
+	size_t capacity,
+	unsigned wait_ms)
+{
+	ssize_t length;
+	int descriptor;
+
+	if (server == NULL || framed == NULL || framed_length < 3U || answer == NULL)
+		return -1;
+	descriptor = socket(server->sa_family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_TCP);
+	if (descriptor < 0)
+		return -1;
+	length = resolver_stream_talk(descriptor, server, server_length, framed, framed_length, answer, capacity, resolver_now_ms() + (int64_t)wait_ms);
+	close(descriptor);
+
+	/* Returns the computed result. */
+	return length;
+}
+
+/* The exchange of resolver_stream_exchange on a socket that does not block, until the deadline. */
+static ssize_t
+resolver_stream_talk(
+	int descriptor,
+	const struct sockaddr *server,
+	socklen_t server_length,
+	const uint8_t *framed,
+	size_t framed_length,
+	uint8_t *answer,
+	size_t capacity,
+	int64_t deadline)
+{
+	uint8_t prefix[2];
+	socklen_t error_length;
+	size_t length;
+	int error;
+
+	/* The connection: at once, or when the socket can be written. */
+	if (connect(descriptor, server, server_length) != 0) {
+		if (errno != EINPROGRESS && errno != EINTR)
+			return -1;
+		if (resolver_stream_wait(descriptor, POLLOUT, deadline) != 0)
+			return -1;
+		error = 0;
+		error_length = sizeof(error);
+		if (getsockopt(descriptor, SOL_SOCKET, SO_ERROR, &error, &error_length) != 0 || error != 0)
+			return -1;
+	}
+
+	/* The question, then the answer's length and the answer. */
+	if (resolver_stream_send(descriptor, framed, framed_length, deadline) != 0 ||
+	    resolver_stream_receive(descriptor, prefix, 2U, deadline) != 0)
+		return -1;
+	length = (size_t)prefix[0] << 8 | prefix[1];
+	if (length > capacity)
+		return -2;
+	if (resolver_stream_receive(descriptor, answer, length, deadline) != 0)
+		return -1;
+
+	/* Returns the computed result. */
+	return (ssize_t)length;
+}
+
+/* Waits until the socket is ready for events: 0, or -1 when the deadline passes or poll fails. */
 static int
-write_all_socket(
+resolver_stream_wait(
+	int descriptor,
+	short events,
+	int64_t deadline)
+{
+	struct pollfd poller;
+	int64_t remaining;
+	int ready;
+
+	/* Continue until the operation reaches a terminal state. */
+	while (1) {
+		remaining = deadline - resolver_now_ms();
+		if (remaining <= 0)
+			return -1;
+		if (remaining > INT_MAX)
+			remaining = INT_MAX;
+		poller.fd = descriptor;
+		poller.events = events;
+		poller.revents = 0;
+		ready = poll(&poller, 1, (int)remaining);
+
+		/* An error or a hang-up is ready too: the next call reports it. */
+		if (ready > 0)
+			return 0;
+		if (ready == 0 || errno != EINTR)
+			return -1;
+	}
+}
+
+/* Sends all of a buffer before the deadline: 0, or -1. */
+static int
+resolver_stream_send(
 	int descriptor,
 	const uint8_t *buffer,
-	size_t length)
+	size_t length,
+	int64_t deadline)
 {
 	ssize_t count;
 
 	/* Process each remaining element. */
 	while (length != 0U) {
-		count = send(descriptor, buffer, length, 0);
-
-		/* Checks the remaining item count. */
-		if (count <= 0)
-			return -1;
-		buffer += count;
-		length -= (size_t)count;
+		count = send(descriptor, buffer, length, MSG_NOSIGNAL);
+		if (count > 0) {
+			buffer += count;
+			length -= (size_t)count;
+			continue;
+		}
+		if (count < 0 && (errno == EAGAIN || errno == EINTR)) {
+			if (resolver_stream_wait(descriptor, POLLOUT, deadline) != 0)
+				return -1;
+			continue;
+		}
+		return -1;
 	}
 
 	/* Reports successful completion. */
 	return 0;
 }
 
-/* Supports the read exact socket operation. */
+/* Reads exactly length bytes before the deadline: 0, or -1 (the peer closed, an error, or the time over). */
 static int
-read_exact_socket(
+resolver_stream_receive(
 	int descriptor,
 	uint8_t *buffer,
-	size_t length)
+	size_t length,
+	int64_t deadline)
 {
 	ssize_t count;
 
 	/* Process each remaining element. */
 	while (length != 0U) {
 		count = recv(descriptor, buffer, length, 0);
-
-		/* Checks the remaining item count. */
-		if (count <= 0)
-			return -1;
-		buffer += count;
-		length -= (size_t)count;
+		if (count > 0) {
+			buffer += count;
+			length -= (size_t)count;
+			continue;
+		}
+		if (count < 0 && (errno == EAGAIN || errno == EINTR)) {
+			if (resolver_stream_wait(descriptor, POLLIN, deadline) != 0)
+				return -1;
+			continue;
+		}
+		return -1;
 	}
 
 	/* Reports successful completion. */
