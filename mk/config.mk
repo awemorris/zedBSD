@@ -646,6 +646,13 @@ include mk/test-config.mk
 
 CONFIG_USERLAND_PROGRAMS          ?=
 
+# [Userland Toolchain]
+#  - Description: The compiler and binary tools that build the userland
+#    programs: llvm (the project's LLVM) or zcc (zedBSD's own cc and
+#    tools, built by "make toolchain-zcc"; x86_64 only).  The userland of
+#    zcc is built into its own directory, build/<platform>-zcc.
+USERLAND_TOOLCHAIN                ?= llvm
+
 # [Static Programs]
 #  - Description: Link the programs statically: no run-time loader and
 #    no shared C library at run time (a small machine without a cache).
