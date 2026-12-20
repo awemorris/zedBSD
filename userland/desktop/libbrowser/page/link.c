@@ -207,7 +207,8 @@ page_url_blank(
 
 /*
  * Resolves the location of a document to load as page_resolve_location does, except that a file: URL with a
- * fragment stays a URL: a path cannot carry the fragment, which the document keeps in its URL and scrolls to.
+ * query or a fragment stays a URL: a path carries neither, and the document keeps both in its URL (and scrolls
+ * to the fragment).
  */
 int
 page_resolve_document(
@@ -224,8 +225,8 @@ page_resolve_document(
 	if (error != 0)
 		return error;
 
-	/* A file: URL with a fragment is written whole. */
-	keep = link_named(target.scheme, "file") && target.fragment != NULL;
+	/* A file: URL with a query or a fragment is written whole. */
+	keep = link_named(target.scheme, "file") && (target.query != NULL || target.fragment != NULL);
 	if (keep)
 		error = net_url_serialize(&target, 0, out);
 	net_url_release(&target);
