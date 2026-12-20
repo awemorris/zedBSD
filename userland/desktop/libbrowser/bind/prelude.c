@@ -56,6 +56,7 @@ static int prelude_color_scheme(struct vm_realm *realm, vm_value this_value, con
 static int prelude_frame_element(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_scroll_fragment(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fire(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_element_target(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_follower(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_submitter(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_node_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -802,7 +803,37 @@ prelude_set_follower(
 	return 0;
 }
 
-/* setFormSubmitter(function): the function bind_submit_form calls with a form and its submitter after the submit event. */
+/* elementTarget(element, submitter): the target the element's activation names (bind_element_target), or null. */
+static int
+prelude_element_target(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	struct dom_node *other;
+	struct vm_string *target;
+	int blank;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return 0;
+	other = bind_node_of(js_argument(args, count, 1));
+	if (other != NULL && other->type != DOM_ELEMENT)
+		other = NULL;
+	target = bind_element_target((struct dom_element *)node, (struct dom_element *)other, &blank);
+	if (blank)
+		return bind_string(realm, "_blank", result);
+	if (target != NULL)
+		*result = vm_value_cell(target);
+	return 0;
+}
+
+/* setFormSubmitter(function): the function bind_submit_form calls with a form, its submitter and whether the user started it after the submit event. */
 static int
 prelude_set_submitter(
 	struct vm_realm *realm,
@@ -2611,18 +2642,20 @@ bind_follow_hyperlink(
  * Submits a form the user activated in a window: fires submit at it (a
  * SubmitEvent with the submitter, NULL for none) and, unless a listener
  * cancels it, hands the form to the prelude, which navigates the window
- * its target names.  *canceled says the submission was canceled.
+ * its target names.  user says the user started it.  *canceled says the
+ * submission was canceled.
  */
 int
 bind_submit_form(
 	struct bind_window *window,
 	struct dom_element *form,
 	struct dom_element *submitter,
+	int user,
 	int *canceled)
 {
 	struct vm_cell *roots[2];
 	struct vm_realm *realm;
-	vm_value arguments[2];
+	vm_value arguments[3];
 	vm_value returned;
 	int status;
 
@@ -2652,11 +2685,12 @@ bind_submit_form(
 	/* The prelude's function, with the form's and the submitter's objects, unless canceled or not set yet. */
 	if (status == 0 && !*canceled && window->submit_form != NULL) {
 		arguments[1] = VM_VALUE_NULL;
+		arguments[2] = vm_value_boolean(user);
 		status = bind_wrap(window, &form->node, &arguments[0]);
 		if (status == 0 && submitter != NULL)
 			status = bind_wrap(window, &submitter->node, &arguments[1]);
 		if (status == 0)
-			status = vm_call(realm, vm_value_cell(window->submit_form), VM_VALUE_UNDEFINED, arguments, 2, &returned);
+			status = vm_call(realm, vm_value_cell(window->submit_form), VM_VALUE_UNDEFINED, arguments, 3, &returned);
 
 		/* A script's exception is the console's, not an error of the page. */
 		if (status == VM_THROWN) {
@@ -2824,6 +2858,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "fire", 2, prelude_fire, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "fire", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "elementTarget", 2, prelude_element_target, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "elementTarget", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setHyperlinkFollower", 1, prelude_set_follower, NULL, &function);
 	if (status == 0)

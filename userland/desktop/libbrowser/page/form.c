@@ -267,9 +267,13 @@ page_activate_control(
 		}
 	}
 
-	/* A form in an iframe's document is submitted by that document's window (the view navigates the page's only). */
-	if (form->node.document != page->document) {
-		error = bind_submit_form(page_input_window(page, &form->node), form, submitter, &canceled);
+	/*
+	 * A form in an iframe's document, or one whose target names a browsing
+	 * context to open in, is submitted by its document's window (the view
+	 * navigates the page's own document only).
+	 */
+	if (form->node.document != page->document || bind_target_named(form, submitter)) {
+		error = bind_submit_form(page_input_window(page, &form->node), form, submitter, 1, &canceled);
 		return error;
 	}
 
