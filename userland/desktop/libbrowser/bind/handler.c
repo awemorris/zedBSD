@@ -7,14 +7,18 @@
 
 /*
  * Event handlers: the onclick-like attributes of HTMLElement, Document and
- * Window, and the content attributes (onclick="...") compiled into them.
+ * Window, and the content attributes (onclick="...") compiled into them,
+ * which only HTML, SVG and MathML elements have.
  *
  * A handler is one of its target's listeners, marked as the handler of
  * its type, placed where it was first set: setting it adds the listener
- * at the end, and a content attribute is compiled, the first time the
- * handler is needed, into a listener placed among the others as if it had
- * been added when its element was made (the parser sets the attributes
- * then).
+ * at the end.  The value of a content attribute enters a handler as
+ * uncompiled text, which is compiled the first time the handler is
+ * needed; the text of an attribute the parser set is placed among the
+ * other listeners as if it had been added when its element was made.
+ * Changing the attribute replaces the text and keeps the place; removing
+ * the attribute, or setting the handler to null, takes the handler away,
+ * and the next value is added at the end.
  * The body element's handlers of the window's events (onload and the like)
  * are the window's.
  */
@@ -69,7 +73,8 @@ static int handler_define(struct bind_window *window, struct vm_object *prototyp
 static int handler_is_window_event(const struct vm_string *type);
 static struct dom_element *handler_body(const struct bind_window *window);
 static int handler_attribute_name(struct vm_realm *realm, const struct vm_string *type, struct vm_string **name);
-static int handler_compile(struct bind_window *window, const struct vm_string *source, vm_value *handler);
+static int handler_scope(struct bind_window *window, struct dom_element *element, struct vm_object **scope, struct vm_cell **root);
+static int handler_compile(struct bind_window *window, struct dom_node *node, struct vm_string *type, const struct vm_string *source, vm_value *handler);
 
 /*
  * Defines the event handler attributes (onclick and the like) on an
@@ -94,29 +99,18 @@ bind_define_handlers(
 	return 0;
 }
 
-/*
- * Makes the handler of a type from its content attribute, when the
- * target (an element, or the window for its body's attributes) has the
- * attribute and no handler of the type yet.
- */
-int
-bind_handler_prepare(
+/* The element whose content attribute supplies a target's handler of a type (the body's for the window's), or NULL. */
+static struct dom_element *
+handler_source(
 	struct bind_window *window,
 	vm_value current,
 	struct vm_string *type)
 {
-	struct bind_listeners *listeners;
-	struct bind_listener listener;
 	struct dom_node *node;
 	struct dom_element *element;
 	struct dom_element *body;
-	struct dom_attribute *attribute;
-	struct vm_string *name;
 	vm_value global;
-	size_t index;
 	int window_event;
-	int found;
-	int status;
 
 	/* The element whose attribute it would be: the target, or the body for the window. */
 	element = NULL;
@@ -130,30 +124,56 @@ bind_handler_prepare(
 	}
 
 	/* The body's attributes of the window's events are not the body's own. */
-	if (element != NULL &&
-	    current != global &&
-	    window_event) {
-		/* Resolves the body only when this target could supply the window's handler. */
+	if (element != NULL && current != global && window_event) {
 		body = handler_body(window);
 		if (element == body)
 			element = NULL;
 	}
 
-	/* A missing target has no content attribute to compile. */
-	if (element == NULL)
-		return 0;
+	/* Only HTML, SVG and MathML elements have event handler content attributes. */
+	if (element != NULL &&
+	    element->ns != DOM_NS_HTML &&
+	    element->ns != DOM_NS_SVG &&
+	    element->ns != DOM_NS_MATHML)
+		element = NULL;
+	return element;
+}
 
-	/* A target with a handler of the type already has it. */
-	status = bind_listeners_of(window, current, 0, &listeners);
+/*
+ * Finds a target's handler listener of a type; a content attribute the
+ * parser set, which no listener stands for yet, becomes one (uncompiled)
+ * at the place it has had since its element was made.
+ */
+static int
+handler_slot(
+	struct bind_window *window,
+	vm_value current,
+	struct vm_string *type,
+	struct bind_listeners **listeners,
+	size_t *index,
+	int *found)
+{
+	struct bind_listener listener;
+	struct dom_element *element;
+	struct dom_attribute *attribute;
+	struct vm_string *name;
+	size_t place;
+	int status;
+
+	/* A listener that stands for the handler already. */
+	*found = 0;
+	status = bind_listeners_of(window, current, 0, listeners);
 	if (status != 0)
+		return status;
+	if (*listeners != NULL && bind_listeners_find_handler(*listeners, type, index)) {
+		*found = 1;
 		return 0;
-	if (listeners != NULL) {
-		found = bind_listeners_find_handler(listeners, type, &index);
-		if (found)
-			return 0;
 	}
 
-	/* The attribute, if the element has it. */
+	/* Otherwise the content attribute, if the target has one. */
+	element = handler_source(window, current, type);
+	if (element == NULL)
+		return 0;
 	status = handler_attribute_name(window->realm, type, &name);
 	if (status != 0)
 		return status;
@@ -161,32 +181,197 @@ bind_handler_prepare(
 	if (attribute == NULL)
 		return 0;
 
-	/* The handler it compiles to (null when it does not compile). */
+	/* It goes before the listeners added after its element was made. */
 	listener.type = type;
+	listener.callback = VM_VALUE_NULL;
+	listener.source = attribute->value;
 	listener.capture = 0;
 	listener.once = 0;
 	listener.handler = 1;
+	listener.inactive = 0;
 	listener.generation = element->created;
-	status = handler_compile(window, attribute->value, &listener.callback);
+	status = bind_listeners_of(window, current, 1, listeners);
 	if (status != 0)
 		return status;
+	for (place = 0; place < (*listeners)->count; place++) {
+		if ((*listeners)->items[place].generation > element->created)
+			break;
+	}
+	status = bind_listeners_add(*listeners, &listener, place);
+	if (status != 0)
+		return status;
+	*index = place;
+	*found = 1;
+	return 0;
+}
+
+/* Adds an active handler listener at the end of a target's listeners. */
+static int
+handler_append(
+	struct bind_window *window,
+	vm_value current,
+	struct vm_string *type,
+	vm_value callback,
+	struct vm_string *source)
+{
+	struct bind_listeners *listeners;
+	struct bind_listener listener;
+	int status;
+
+	listener.type = type;
+	listener.callback = callback;
+	listener.source = source;
+	listener.capture = 0;
+	listener.once = 0;
+	listener.handler = 1;
+	listener.inactive = 0;
+	listener.generation = window->document->generation;
 	status = bind_listeners_of(window, current, 1, &listeners);
 	if (status != 0)
 		return status;
+	return bind_listeners_add(listeners, &listener, listeners->count);
+}
 
-	/* It goes before the listeners added after its element was made. */
-	for (index = 0; index < listeners->count; index++) {
-		if (listeners->items[index].generation > element->created)
-			break;
+/*
+ * Makes a target's handler of a type current: an uncompiled content
+ * attribute (one the parser set, or one changed since) is compiled now.
+ */
+int
+bind_handler_prepare(
+	struct bind_window *window,
+	vm_value current,
+	struct vm_string *type)
+{
+	struct bind_listeners *listeners;
+	struct vm_string *source;
+	vm_value compiled;
+	size_t index;
+	int found;
+	int status;
+
+	/* The handler listener, made from a parsed attribute when there is one. */
+	status = handler_slot(window, current, type, &listeners, &index, &found);
+	if (status == EINVAL)
+		return 0;
+	if (status != 0)
+		return status;
+	if (!found || listeners->items[index].source == NULL)
+		return 0;
+
+	/* Its text compiled (null when it does not compile, which keeps the place). */
+	source = listeners->items[index].source;
+	status = handler_compile(window, bind_node_of(current), type, source, &compiled);
+	if (status != 0)
+		return status;
+	if (bind_listeners_find_handler(listeners, type, &index) && listeners->items[index].source == source) {
+		listeners->items[index].callback = compiled;
+		listeners->items[index].source = NULL;
+	}
+	return 0;
+}
+
+/* Tells which handler type a content attribute's name is (its index), or -1; nothing is allocated. */
+int
+bind_handler_attribute_type(
+	const struct dom_element *element,
+	const struct vm_string *name)
+{
+	size_t index;
+	size_t at;
+	size_t length;
+
+	if (element->ns != DOM_NS_HTML && element->ns != DOM_NS_SVG && element->ns != DOM_NS_MATHML)
+		return -1;
+	if (name->length < 3U || vm_string_at(name, 0) != 'o' || vm_string_at(name, 1) != 'n')
+		return -1;
+	for (index = 0; handler_types[index] != NULL; index++) {
+		length = strlen(handler_types[index]);
+		if (name->length != length + 2U)
+			continue;
+		for (at = 0; at < length; at++) {
+			if (vm_string_at(name, at + 2U) != (uint16_t)(unsigned char)handler_types[index][at])
+				break;
+		}
+		if (at == length)
+			return (int)index;
+	}
+	return -1;
+}
+
+/*
+ * Follows a change of an event handler content attribute: a new value
+ * becomes the handler's uncompiled text (keeping its place, or at the end
+ * when it had none), and taking the attribute away leaves no handler.
+ */
+int
+bind_handler_attribute_changed(
+	struct bind_window *window,
+	struct dom_element *element,
+	int type_index,
+	int existed)
+{
+	struct bind_listeners *listeners;
+	struct dom_attribute *attribute;
+	struct vm_string *type;
+	struct vm_string *name;
+	vm_value current;
+	size_t index;
+	int found;
+	int status;
+
+	/* The type, and the target whose handler it is (the window for the body's window handlers). */
+	type = vm_atom_from_ascii(window->realm->heap, handler_types[type_index]);
+	if (type == NULL)
+		return ENOMEM;
+	if (handler_is_window_event(type) && element == handler_body(window)) {
+		current = vm_value_cell(window->realm->global);
+	} else {
+		status = bind_wrap(window, &element->node, &current);
+		if (status != 0)
+			return status;
 	}
 
-	/* Publishes the compiled handler at its original listener position. */
-	status = bind_listeners_add(listeners, &listener, index);
+	/* The attribute's name is made last: nothing allocates between it and its use. */
+	status = handler_attribute_name(window->realm, type, &name);
 	if (status != 0)
 		return status;
 
-	/* Succeeded: the target has its handler. */
-	return 0;
+	/* The handler listener as it was. */
+	found = 0;
+	status = bind_listeners_of(window, current, 0, &listeners);
+	if (status != 0)
+		return status;
+	if (listeners != NULL)
+		found = bind_listeners_find_handler(listeners, type, &index);
+	attribute = dom_element_find_attribute(element, DOM_NS_NONE, name);
+
+	/* Taken away: no handler. */
+	if (attribute == NULL) {
+		if (found) {
+			listeners->items[index].callback = VM_VALUE_NULL;
+			listeners->items[index].source = NULL;
+			listeners->items[index].inactive = 1;
+		}
+		return 0;
+	}
+
+	/* A handler with a place keeps it and takes the text. */
+	if (found && !listeners->items[index].inactive) {
+		listeners->items[index].callback = VM_VALUE_NULL;
+		listeners->items[index].source = attribute->value;
+		return 0;
+	}
+	if (found)
+		bind_listeners_remove(listeners, index);
+
+	/* A parsed attribute keeps the place it has had since its element was made. */
+	if (!found && existed) {
+		status = handler_slot(window, current, type, &listeners, &index, &found);
+		return status;
+	}
+
+	/* Otherwise the handler goes at the end. */
+	return handler_append(window, current, type, VM_VALUE_NULL, attribute->value);
 }
 
 /* Reports a target's handler of the accessor's type, or null (onclick and the like). */
@@ -251,7 +436,6 @@ handler_set(
 {
 	struct bind_window *window;
 	struct bind_listeners *listeners;
-	struct bind_listener listener;
 	struct vm_string *type;
 	vm_value target;
 	vm_value value;
@@ -260,7 +444,6 @@ handler_set(
 	int found;
 	int status;
 
-	/* The target (a plain call is the window's) and the type the accessor keeps. */
 	*result = VM_VALUE_UNDEFINED;
 	window = bind_window_of(realm);
 	target = this_value;
@@ -268,14 +451,12 @@ handler_set(
 		target = vm_value_cell(realm->global);
 	type = (struct vm_string *)vm_value_as_cell(js_builtin_callee(realm)->data);
 
-	/* The new handler: a function, or null. */
 	value = js_argument(args, count, 0);
 	callable = vm_value_is_callable(value);
 	if (!callable)
 		value = VM_VALUE_NULL;
 
-	/* The target's listeners. */
-	status = bind_listeners_of(window, target, 1, &listeners);
+	status = handler_slot(window, target, type, &listeners, &index, &found);
 	if (status == EINVAL) {
 		status = bind_throw_illegal(realm);
 		return status;
@@ -283,28 +464,25 @@ handler_set(
 		return status;
 	}
 
-	/* A handler already set keeps its place and takes the new value. */
-	found = bind_listeners_find_handler(listeners, type, &index);
-	if (found) {
-		listeners->items[index].callback = value;
+	/* Null: no handler. */
+	if (value == VM_VALUE_NULL) {
+		if (found) {
+			listeners->items[index].callback = VM_VALUE_NULL;
+			listeners->items[index].source = NULL;
+			listeners->items[index].inactive = 1;
+		}
 		return 0;
 	}
 
-	/* A first handler is added at the end, unless it is null. */
-	if (value == VM_VALUE_NULL)
+	/* A handler with a place keeps it. */
+	if (found && !listeners->items[index].inactive) {
+		listeners->items[index].callback = value;
+		listeners->items[index].source = NULL;
 		return 0;
-	listener.type = type;
-	listener.callback = value;
-	listener.capture = 0;
-	listener.once = 0;
-	listener.handler = 1;
-	listener.generation = window->document->generation;
-	status = bind_listeners_add(listeners, &listener, listeners->count);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the handler is set. */
-	return 0;
+	}
+	if (found)
+		bind_listeners_remove(listeners, index);
+	return handler_append(window, target, type, value, NULL);
 }
 
 /* Defines the accessor of one event handler (on and the type) whose functions keep the type's atom. */
@@ -443,27 +621,94 @@ handler_attribute_name(
 	return 0;
 }
 
-/* Compiles a handler attribute's text into a function of event; null when it does not compile (reported). */
+/*
+ * Makes the scope of an element's handler: the element, its form owner
+ * and its document, innermost first.  The array is rooted through root
+ * from its creation (the caller removes the root; on failure it is
+ * removed here).
+ */
+static int
+handler_scope(
+	struct bind_window *window,
+	struct dom_element *element,
+	struct vm_object **scope,
+	struct vm_cell **root)
+{
+	struct dom_element *form;
+	int status;
+
+	/* The array is rooted before anything else allocates. */
+	status = bind_array_create(window->realm, scope);
+	if (status != 0)
+		return status;
+	*root = &(*scope)->cell;
+	status = vm_heap_add_root(window->realm->heap, root);
+	if (status != 0) {
+		*root = NULL;
+		return status;
+	}
+
+	/* The element, its form owner and its document. */
+	status = bind_array_push_node(window, *scope, &element->node);
+	if (status == 0) {
+		form = dom_form_owner(element);
+		if (form != NULL)
+			status = bind_array_push_node(window, *scope, &form->node);
+	}
+	if (status == 0)
+		status = bind_array_push_node(window, *scope, &element->node.document->node);
+	if (status != 0) {
+		vm_heap_remove_root(window->realm->heap, root);
+		*root = NULL;
+	}
+	return status;
+}
+
+/*
+ * Compiles a handler attribute's text into a function named for its
+ * attribute, with the parameters of its target (the event; the window's
+ * error handler has the five of its legacy form); null when it does not
+ * compile (reported).
+ */
 static int
 handler_compile(
 	struct bind_window *window,
+	struct dom_node *node,
+	struct vm_string *type,
 	const struct vm_string *source,
 	vm_value *handler)
 {
-	static const char prefix[] = "(function (event) {\n";
+	static const char head[] = "(function (";
+	static const char tail[] = ") {\n";
 	static const char suffix[] = "\n})";
+	const char *parameters;
+	struct vm_string *name;
 	struct js_syntax_error syntax;
 	struct wb_units units;
 	struct wb_buffer line;
+	struct vm_object *scope;
+	struct vm_cell *scope_root;
+	struct vm_function *function;
+	struct vm_cell *function_root;
+	unsigned how;
 	size_t index;
 	int status;
+
+	/* The parameters the target's handler is called with. */
+	parameters = "event";
+	if (node == NULL && vm_string_equal_ascii(type, "error"))
+		parameters = "event, source, lineno, colno, error";
 
 	/* The function's source: the attribute's text as its body. */
 	*handler = VM_VALUE_NULL;
 	wb_units_init(&units);
 	status = 0;
-	for (index = 0; status == 0 && prefix[index] != '\0'; index++)
-		status = wb_units_append_code_point(&units, (unsigned char)prefix[index]);
+	for (index = 0; status == 0 && head[index] != '\0'; index++)
+		status = wb_units_append_code_point(&units, (unsigned char)head[index]);
+	for (index = 0; status == 0 && parameters[index] != '\0'; index++)
+		status = wb_units_append_code_point(&units, (unsigned char)parameters[index]);
+	for (index = 0; status == 0 && tail[index] != '\0'; index++)
+		status = wb_units_append_code_point(&units, (unsigned char)tail[index]);
 	if (status == 0)
 		status = vm_string_append_units(source, &units);
 	for (index = 0; status == 0 && suffix[index] != '\0'; index++)
@@ -473,9 +718,39 @@ handler_compile(
 		return status;
 	}
 
+	/* An element's handler looks names up in the element, its form owner and its document first. */
+	scope = NULL;
+	scope_root = NULL;
+	how = 0;
+	if (node != NULL && node->type == DOM_ELEMENT) {
+		status = handler_scope(window, (struct dom_element *)node, &scope, &scope_root);
+		if (status != 0) {
+			wb_units_release(&units);
+			return status;
+		}
+		how = JS_PARSE_SCOPED;
+	}
+
 	/* The function, or the report of why it does not compile. */
-	status = js_run_script(window->realm, units.data, units.length, 0, handler, &syntax);
+	status = js_run_script(window->realm, units.data, units.length, how, handler, &syntax);
 	wb_units_release(&units);
+	if (status == 0 && vm_value_is_callable(*handler)) {
+		function = (struct vm_function *)vm_value_as_cell(*handler);
+		if (scope != NULL)
+			function->scope = vm_value_cell(scope);
+
+		/* The function keeps the attribute's name (rooted while the name is made). */
+		function_root = &function->object.cell;
+		status = vm_heap_add_root(window->realm->heap, &function_root);
+		if (status == 0) {
+			status = handler_attribute_name(window->realm, type, &name);
+			if (status == 0)
+				status = vm_set_function_name(window->realm, *handler, vm_value_cell(name), 0U);
+			vm_heap_remove_root(window->realm->heap, &function_root);
+		}
+	}
+	if (scope_root != NULL)
+		vm_heap_remove_root(window->realm->heap, &scope_root);
 	if (status == EINVAL) {
 		*handler = VM_VALUE_NULL;
 		wb_buffer_init(&line);

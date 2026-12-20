@@ -660,12 +660,20 @@ bind_environment_attribute_mutation(
 	struct vm_string *old_value)
 {
 	struct bind_window *window;
+	int handler_type;
+	int existed;
 	int status;
 
 	/* Detached or standalone Documents have no active native callback owner. */
 	window = document->view;
 	if (window == NULL || window->detached)
 		return 0;
+
+	/* Whether it is an event handler content attribute, decided before anything allocates. */
+	handler_type = -1;
+	if (ns == DOM_NS_NONE)
+		handler_type = bind_handler_attribute_type(element, name);
+	existed = old_value != NULL;
 
 	/* An image whose source changed loads it again, its load or error event to follow. */
 	if (ns == DOM_NS_NONE &&
@@ -694,6 +702,13 @@ bind_environment_attribute_mutation(
 	status = bind_mutation_attribute(document, element, name, ns, namespace_uri, old_value);
 	if (status != 0)
 		return status;
+
+	/* An event handler content attribute's change reaches its handler. */
+	if (handler_type >= 0) {
+		status = bind_handler_attribute_changed(window, element, handler_type, existed);
+		if (status != 0)
+			return status;
+	}
 
 	/* Succeeded: all matching ordinary attribute registrations own their records. */
 	return 0;

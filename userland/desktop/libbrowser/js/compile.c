@@ -175,6 +175,7 @@ compile_program(
 	compiler->arena = &program->arena;
 	compiler->error = error;
 	compiler->module_instance = module != NULL;
+	compiler->scoped = program->scoped;
 
 	/* The constants of the code being written are the collector's to see. */
 	status = vm_heap_add_tracer(realm->heap, compile_trace, compiler);

@@ -25,6 +25,7 @@
 /* How a source is parsed. */
 #define JS_PARSE_STRICT		0x1U
 #define JS_PARSE_MODULE		0x2U
+#define JS_PARSE_SCOPED		0x4U
 
 /*
  * The kinds of syntax-tree node.  The comment of each names what its
@@ -186,6 +187,7 @@ struct js_node {
 struct js_program {
 	struct wb_arena arena;
 	struct js_node *root;
+	int scoped;
 };
 
 /*

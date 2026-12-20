@@ -619,6 +619,16 @@ bind_listeners_add(
 	return 0;
 }
 
+/* Takes the listener at an index off a target's listeners. */
+void
+bind_listeners_remove(
+	struct bind_listeners *listeners,
+	size_t index)
+{
+	memmove(&listeners->items[index], &listeners->items[index + 1U], (listeners->count - index - 1U) * sizeof(listeners->items[0]));
+	listeners->count--;
+}
+
 /*
  * Finds a listener by its type, callback, capture flag and whether it is
  * an event handler; nonzero when found.
@@ -1195,6 +1205,8 @@ listeners_trace(
 	for (index = 0; index < listeners->count; index++) {
 		vm_heap_mark(heap, &listeners->items[index].type->cell);
 		vm_heap_mark_value(heap, listeners->items[index].callback);
+		if (listeners->items[index].source != NULL)
+			vm_heap_mark(heap, &listeners->items[index].source->cell);
 	}
 }
 
@@ -1346,6 +1358,8 @@ event_add_listener(
 	listener.capture = capture;
 	listener.once = once;
 	listener.handler = 0;
+	listener.source = NULL;
+	listener.inactive = 0;
 	listener.generation = window->document->generation;
 	status = bind_listeners_add(listeners, &listener, listeners->count);
 	if (status != 0)

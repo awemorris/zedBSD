@@ -139,6 +139,7 @@ vm_function_create_native(
 	function->object.kind = VM_KIND_FUNCTION;
 	function->data = VM_VALUE_UNDEFINED;
 	function->source = VM_VALUE_UNDEFINED;
+	function->scope = VM_VALUE_UNDEFINED;
 
 	/* Acquires the heap-owned length key before defining its configurable property. */
 	key = vm_key_from_ascii(heap, "length");
@@ -255,6 +256,7 @@ vm_function_create(
 	function->object.kind = VM_KIND_FUNCTION;
 	function->data = VM_VALUE_UNDEFINED;
 	function->source = VM_VALUE_UNDEFINED;
+	function->scope = VM_VALUE_UNDEFINED;
 
 	/* Uses the parameter count before a default or rest parameter when the code records it. */
 	length = code->parameter_count;
@@ -1413,6 +1415,7 @@ function_trace(
 
 	/* The embedding owns source interpretation; functions only retain its managed value. */
 	vm_heap_mark_value(heap, function->source);
+	vm_heap_mark_value(heap, function->scope);
 
 	/* Succeeded: the function's owned graph was marked. */
 	return;

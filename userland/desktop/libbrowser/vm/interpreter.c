@@ -113,6 +113,7 @@ static int interpreter_args_rest(struct vm_realm *realm, vm_value arguments, uin
 static struct vm_function *interpreter_function(const struct vm_realm *realm, uint32_t base);
 static void interpreter_note_stack(const struct interpreter *run);
 static int interpreter_is_strict(const struct interpreter *run);
+static int interpreter_find_scope(struct vm_realm *realm, vm_value scope, vm_value key, vm_value *found);
 static double interpreter_f64(vm_value bits);
 static vm_value interpreter_bits(double number);
 
@@ -1165,6 +1166,55 @@ interpreter_property(
 	return 0;
 }
 
+/*
+ * Finds the first of a function's scope objects that has a name and does
+ * not hide it with Symbol.unscopables (an object environment of a with,
+ * as an event handler's element, form and document are); false when none.
+ */
+static int
+interpreter_find_scope(
+	struct vm_realm *realm,
+	vm_value scope,
+	vm_value key,
+	vm_value *found)
+{
+	struct vm_object *objects;
+	struct vm_object *object;
+	vm_value unscopables;
+	vm_value blocked;
+	uint32_t index;
+	int has;
+	int status;
+
+	*found = VM_VALUE_FALSE;
+	if (!vm_value_is_object(scope))
+		return 0;
+	objects = (struct vm_object *)vm_value_as_cell(scope);
+	for (index = 0; index < objects->length; index++) {
+		if (!vm_value_is_object(objects->elements[index]))
+			continue;
+		object = (struct vm_object *)vm_value_as_cell(objects->elements[index]);
+		status = vm_has_property(realm, object, key, &has);
+		if (status != 0)
+			return status;
+		if (!has)
+			continue;
+		status = vm_get(realm, vm_value_cell(object), vm_symbol_key(realm, VM_SYMBOL_UNSCOPABLES), &unscopables);
+		if (status != 0)
+			return status;
+		if (vm_value_is_object(unscopables)) {
+			status = vm_get(realm, unscopables, key, &blocked);
+			if (status != 0)
+				return status;
+			if (vm_to_boolean(blocked))
+				continue;
+		}
+		*found = vm_value_cell(object);
+		return 0;
+	}
+	return 0;
+}
+
 /* Runs one instruction on the scope: globals, environments, closures, this and the callee. */
 static int
 interpreter_scope(
@@ -1207,6 +1257,9 @@ interpreter_scope(
 		return status;
 	case VM_OP_DELETE_GLOBAL:
 		status = vm_delete_global(realm, run->code->constants[words[2]], &value);
+		break;
+	case VM_OP_FIND_SCOPE:
+		status = interpreter_find_scope(realm, function->scope, run->code->constants[words[2]], &value);
 		break;
 	case VM_OP_CHECK_INIT:
 		/* A let or const binding read or written before its declaration ran. */
@@ -1313,6 +1366,7 @@ interpreter_scope(
 
 		/* New closures retain the actual defining function's opaque source before publication. */
 		closure->source = function->source;
+		closure->scope = function->scope;
 		value = vm_value_cell(closure);
 		break;
 	default:

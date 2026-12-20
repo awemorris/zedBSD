@@ -433,9 +433,11 @@ struct net_url;
 struct bind_listener {
 	struct vm_string *type;
 	vm_value callback;
+	struct vm_string *source;
 	int capture;
 	int once;
 	int handler;
+	int inactive;
 	uint32_t generation;
 };
 
@@ -992,10 +994,13 @@ int bind_listeners_of(struct bind_window *window, vm_value target, int create, s
 int bind_listeners_add(struct bind_listeners *listeners, const struct bind_listener *listener, size_t position);
 int bind_listeners_find(const struct bind_listeners *listeners, const struct vm_string *type, vm_value callback, int capture, int handler, size_t *index);
 int bind_listeners_find_handler(const struct bind_listeners *listeners, const struct vm_string *type, size_t *index);
+void bind_listeners_remove(struct bind_listeners *listeners, size_t index);
 
 /* Event handlers (handler.c). */
 int bind_define_handlers(struct bind_window *window, struct vm_object *prototype);
 int bind_handler_prepare(struct bind_window *window, vm_value current, struct vm_string *type);
+int bind_handler_attribute_type(const struct dom_element *element, const struct vm_string *name);
+int bind_handler_attribute_changed(struct bind_window *window, struct dom_element *element, int type_index, int existed);
 
 /* The timers (timer.c). */
 void bind_timers_trace(struct vm_heap *heap, struct bind_window *window);
