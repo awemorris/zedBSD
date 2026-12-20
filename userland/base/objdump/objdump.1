@@ -1,0 +1,46 @@
+.TH OBJDUMP 1
+.SH NAME
+objdump \- write the contents of ELF files
+.SH SYNOPSIS
+\fBobjdump\fR [\fB\-fhtTrRsdD\fR] [\fB\-\-start\-address\fR=\fIaddress\fR] [\fB\-\-stop\-address\fR=\fIaddress\fR] \fIfile\fR...
+.SH DESCRIPTION
+Write the parts of each \fIfile\fR, an ELF object file, executable or shared object, that the options choose. At least one part must be chosen. The parts are written in a fixed order whatever the order of the options: the file header, the section table, the static symbols, the dynamic symbols, the relocations that are not loaded, the relocations that are loaded, the contents and the code.
+.PP
+Every file is introduced by a line \fBFile:\fR, its name, and in parentheses its class (\fBELF32\fR or \fBELF64\fR), its byte order and its machine. A file after the first is separated from the one before by an empty line. A file that cannot be read, or that is not a valid ELF file, is reported on the standard error output and the next file is still written.
+.PP
+The form of the output is this command's own. Addresses, sizes and offsets are written in lower\-case hexadecimal without a prefix and padded to a fixed width, unless a part says otherwise. A damaged table is never followed out of the file.
+.SH OPTIONS
+.TP
+\fB\-f\fR
+Write the type of the file (\fBREL\fR, \fBEXEC\fR, \fBDYN\fR or \fBCORE\fR), its flags and its start address.
+.TP
+\fB\-h\fR
+Write one line for each section: the index, name, size, address (VMA), load address (LMA), offset in the file, alignment, and the flags as words joined by commas. \fBALLOC\fR is a section that is loaded, \fBLOAD\fR is one of them that has bytes in the file, \fBCODE\fR holds instructions, \fBDATA\fR is a loaded section that does not, \fBREADONLY\fR is a section that is not writable and \fBRELOC\fR is one that a relocation section applies to. A section with none of these has a dash.
+.TP
+\fB\-t\fR
+Write the static symbol table: the value, a letter for the binding (\fBl\fR local, \fBg\fR global, \fBw\fR weak), a letter for the type (\fBF\fR function, \fBO\fR object, \fBS\fR section, \fBf\fR file, a dash for the others), the section the symbol is in (\fB*UND*\fR, \fB*ABS*\fR and \fB*COM*\fR for the special values), the size and the name. A section symbol is named by its section.
+.TP
+\fB\-T\fR
+Write the dynamic symbol table, in the form of \fB\-t\fR.
+.TP
+\fB\-r\fR
+Write the relocations of the relocation sections that are not loaded, as an object file has them, one list for each section they apply to: \fBRelocations for [\fR\fIsection\fR\fB]:\fR and a line for each, with the offset, the type, and the symbol with the addend as \fB+0x\fR or \fB\-0x\fR and the number (an addend of 0 on a symbol is left out). The type is written by its name for x86_64 and as a number for the other machines.
+.TP
+\fB\-R\fR
+Write the relocations of the relocation sections that are loaded, which the dynamic linker applies, in the form of \fB\-r\fR.
+.TP
+\fB\-s\fR
+Write the bytes of the sections: \fBContents of section\fR and the name, then rows of 16 bytes with the address, the bytes in four groups of four, and the bytes as characters (a dot for each that is not printable). A section that has no bytes in the file, and the tables that only a linker reads (the static symbols, and the strings and relocations that are not loaded), are left out.
+.TP
+\fB\-d\fR
+Disassemble the sections that hold instructions: \fBDisassembly of section\fR and the name, then each instruction on a row with its address, its bytes (seven to a row, the rest on the rows that follow) and its text. A symbol at the address of an instruction heads it with an empty line and the address and name in angle brackets. A byte that is not an instruction the command knows is written as \fB.byte 0x\fR and the byte. With \fB\-r\fR, the relocations that fall inside an instruction are written beneath it. Only machines that have a decoder are read as instructions; the others are written byte by byte.
+.TP
+\fB\-D\fR
+Disassemble every section that has contents, as \fB\-s\fR does, not only those with instructions.
+.TP
+\fB\-\-start\-address\fR=\fIaddress\fR, \fB\-\-stop\-address\fR=\fIaddress\fR
+Limit \fB\-s\fR, \fB\-d\fR and \fB\-D\fR to the bytes whose address is not below the first and below the second. The address is a decimal number, or a hexadecimal one after \fB0x\fR.
+.SH EXIT STATUS
+0 when every file was written, 1 when a file could not be read, was not a valid ELF file, or had a damaged table, and 2 for a wrong command line.
+.SH SEE ALSO
+readelf(1), nm(1), objcopy(1)
