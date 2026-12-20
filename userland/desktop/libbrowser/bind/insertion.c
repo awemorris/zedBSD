@@ -106,8 +106,8 @@ insertion_validate(
 		return error;
 	}
 
-	/* Cycles are refused before testing whether the reference belongs to the parent. */
-	ancestor = dom_is_inclusive_ancestor(node, parent);
+	/* Cycles, also through a shadow host or a template, are refused before testing whether the reference belongs to the parent. */
+	ancestor = dom_is_host_including_inclusive_ancestor(node, parent);
 	if (ancestor) {
 		error = bind_throw_dom(realm, "HierarchyRequestError", "The new child contains the parent.");
 		return error;

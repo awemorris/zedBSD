@@ -1146,7 +1146,7 @@ tb_create_element(
 
 	/* A template gets its contents, a fragment of its own. */
 	if (ns == DOM_NS_HTML && element->tag == DOM_TAG_TEMPLATE) {
-		element->content = dom_fragment_create(p->document);
+		element->content = dom_template_content_create(element);
 		if (element->content == NULL)
 			parser_nomem(p);
 	}
@@ -1198,7 +1198,7 @@ tb_create_element_for_tag(
 
 	/* A template gets its contents while its detached element remains live. */
 	if (tag == DOM_TAG_TEMPLATE) {
-		element->content = dom_fragment_create(p->document);
+		element->content = dom_template_content_create(element);
 		if (element->content == NULL)
 			parser_nomem(p);
 	}
