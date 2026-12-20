@@ -2028,6 +2028,127 @@ test_sema_errors(void)
 }
 
 /*
+ * Reads prefix, count times repeat and suffix without code generation and
+ * returns the errors reported; *has_message tells whether they say an
+ * expression is nested too deeply.
+ */
+static unsigned long
+repeat_errors(
+	const char *prefix,
+	const char *repeat,
+	unsigned long count,
+	const char *suffix,
+	int *has_message)
+{
+	struct fe_test_unit unit;
+	struct zc_buf source;
+	unsigned long index;
+	unsigned long errors;
+	int status;
+
+	/* Builds the source text. */
+	zc_buf_init(&source);
+	zc_buf_puts(&source, prefix);
+	for (index = 0; index < count; index++)
+		zc_buf_puts(&source, repeat);
+
+	zc_buf_puts(&source, suffix);
+	zc_buf_putc(&source, 0);
+
+	/* Reads and checks it. */
+	status = open_source(&unit, "x86_64", (const char *)source.data, FE_TEST_NO_CODEGEN);
+	zc_buf_free(&source);
+	if (status != 0)
+		return 999;
+
+	errors = fe_test_error_count(&unit);
+	*has_message = fe_test_diag_contains(&unit, "is nested too deeply");
+	CHECK_U64(unit.ctx.nesting, 0);
+	fe_test_close(&unit);
+
+	/* Reports the number of errors. */
+	return errors;
+}
+
+/*
+ * Checks the height limit of an expression tree: the statement around the
+ * expression is one level, and so is every node from the root to the first
+ * operand, so 1022 additions read and 1023 do not.  A tree far past the limit
+ * is an error and not a crash, for every shape the parser reads in a loop.
+ */
+static void
+test_sema_nesting_limit(void)
+{
+	unsigned long errors;
+	int found;
+
+	errors = repeat_errors("int f(int a){ return a", "+a", 1022, ";}\n", &found);
+	CHECK_U64(errors, 0);
+	CHECK_I64(found, 0);
+	/* Both operands of the deepest addition are one level too deep, so each reports it. */
+	errors = repeat_errors("int f(int a){ return a", "+a", 1023, ";}\n", &found);
+	CHECK_U64(errors, 2);
+	CHECK_I64(found, 1);
+
+	/* Long left-leaning chains. */
+	errors = repeat_errors("char *p; int f(void){ return p", "[0]", 2000, ";}\n", &found);
+	CHECK(errors >= 1 && errors <= 3);
+	CHECK_I64(found, 1);
+	errors = repeat_errors("struct s { struct s *n; int v; }; int f(struct s *p){ return p", "->n", 2000, "->v;}\n", &found);
+	CHECK(errors >= 1 && errors <= 3);
+	CHECK_I64(found, 1);
+	errors = repeat_errors("int f(int a){ return (a", ",a", 2000, ");}\n", &found);
+	CHECK(errors >= 1 && errors <= 3);
+	CHECK_I64(found, 1);
+	errors = repeat_errors("int f(int a){ return a", "&&a", 100000, ";}\n", &found);
+	CHECK(errors >= 1 && errors <= 3);
+	CHECK_I64(found, 1);
+}
+
+/*
+ * Checks that the address-of operator does not take a type past the depth
+ * limit: each declaration takes the address of the one before it.
+ */
+static void
+test_sema_address_chain(void)
+{
+	struct fe_test_unit unit;
+	struct zc_buf source;
+	char line[64];
+	unsigned long index;
+	unsigned long errors;
+	int status;
+
+	/* A chain of 1100 declarations, each typed as the address of the previous one. */
+	zc_buf_init(&source);
+	zc_buf_puts(&source, "int p0;\n");
+	for (index = 0; index < 1100; index++) {
+		sprintf(line, "extern typeof(&p%lu) p%lu;\n", index, index + 1);
+		zc_buf_puts(&source, line);
+	}
+
+	zc_buf_putc(&source, 0);
+	status = fe_test_open(&unit, "x86_64", (const char *)source.data, FE_TEST_NO_CODEGEN);
+	zc_buf_free(&source);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return;
+
+	/* typeof needs C23; the unit is opened as C90, so the standard and the keyword table are changed before the first token. */
+	unit.options.standard = FE_STD_C23;
+	unit.pp_options.standard = PP_STD_C23;
+	fe_lexer_init(&unit.ctx.lexer, unit.pp, &unit.ctx.arena, unit.target, &unit.options, &unit.diag);
+	fe_test_parse(&unit);
+
+	/* The first address past the limit is reported, and so is every one after it, which cannot be typed either. */
+	errors = fe_test_error_count(&unit);
+	CHECK(errors >= 1);
+	CHECK_I64(fe_test_diag_contains(&unit, "type is nested too deeply"), 1);
+	CHECK_U64(unit.ctx.nesting, 0);
+	fe_test_close(&unit);
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -2047,6 +2168,8 @@ main(void)
 	test_sema_implicit_decl();
 	test_sema_va();
 	test_sema_errors();
+	test_sema_nesting_limit();
+	test_sema_address_chain();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_sema");

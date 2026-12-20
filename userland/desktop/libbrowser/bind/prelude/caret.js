@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 
-  // ---- document.caretPositionFromPoint() and CaretPosition (the character a point is nearest, by the text node's width shared out evenly)
+  // ---- document.caretPositionFromPoint(), caretRangeFromPoint() and CaretPosition (the boundary point nearest a point: the line under it, the fragment of the line, the unit boundary in it)
   if (typeof g.Document === 'function' && typeof g.DOMRect === 'function' && !g.Document.prototype.caretPositionFromPoint) (function () {
     var TOKEN = {};
     function CaretPosition(token, node, offset) {
@@ -14,37 +14,43 @@
     Object.defineProperty(CaretPosition.prototype, 'offset', { get: function () { return this._offset; }, configurable: true, enumerable: true });
     Object.defineProperty(CaretPosition.prototype, Symbol.toStringTag, { value: 'CaretPosition', configurable: true });
     def(CaretPosition.prototype, 'getClientRect', function getClientRect() {
-      var range = document.createRange(), r;
+      var range = document.createRange(), r, c = native.caretRect ? native.caretRect(this._node, this._offset) : null;
+      if (c) return new g.DOMRect(c[0], c[1], 0, c[2]);
       range.setStart(this._node, this._offset);
       range.collapse(true);
       r = range.getBoundingClientRect();
       return new g.DOMRect(r.x, r.y, 0, r.height);
     });
     def(g, 'CaretPosition', CaretPosition);
-    function number(value) {
+    function number(value, name) {
       var n = Number(value);
-      if (!isFinite(n)) throw new TypeError("Failed to execute 'caretPositionFromPoint' on 'Document': The provided double value is non-finite.");
+      if (!isFinite(n)) throw new TypeError("Failed to execute '" + name + "' on 'Document': The provided double value is non-finite.");
       return n;
     }
-    def(g.Document.prototype, 'caretPositionFromPoint', function caretPositionFromPoint(x, y, options) {
-      var el, node, range, rect, offset, doc = this;
-      if (arguments.length < 2) throw new TypeError("Failed to execute 'caretPositionFromPoint' on 'Document': 2 arguments required, but only " + arguments.length + ' present.');
-      x = number(x);
-      y = number(y);
+    // The boundary point [node, offset] nearest a point of the viewport, or null outside it; a point on no line is the start of the element there.
+    function pointAt(doc, x, y) {
+      var p, el;
       if (!doc.defaultView || !doc.documentElement) return null;
       if (x < 0 || y < 0 || x >= doc.documentElement.clientWidth || y >= doc.documentElement.clientHeight) return null;
+      p = native.positionAt ? native.positionAt(null, x, y) : null;
+      if (p) return p;
       el = doc.elementFromPoint(x, y);
-      if (!el) return null;
-      for (node = el.firstChild; node; node = node.nextSibling) {
-        if (node.nodeType !== 3 || node.data.length === 0) continue;
-        range = doc.createRange();
-        range.selectNodeContents(node);
-        rect = range.getBoundingClientRect();
-        if (y < rect.top || y >= rect.bottom || rect.width <= 0) continue;
-        offset = Math.round((x - rect.left) / rect.width * node.data.length);
-        offset = Math.max(0, Math.min(node.data.length, offset));
-        return new CaretPosition(TOKEN, node, offset);
-      }
-      return new CaretPosition(TOKEN, el, 0);
+      return el ? [el, 0] : null;
+    }
+    def(g.Document.prototype, 'caretPositionFromPoint', function caretPositionFromPoint(x, y, options) {
+      var p;
+      if (arguments.length < 2) throw new TypeError("Failed to execute 'caretPositionFromPoint' on 'Document': 2 arguments required, but only " + arguments.length + ' present.');
+      p = pointAt(this, number(x, 'caretPositionFromPoint'), number(y, 'caretPositionFromPoint'));
+      return p ? new CaretPosition(TOKEN, p[0], p[1]) : null;
+    });
+    def(g.Document.prototype, 'caretRangeFromPoint', function caretRangeFromPoint(x, y) {
+      var p, range;
+      if (arguments.length < 2) throw new TypeError("Failed to execute 'caretRangeFromPoint' on 'Document': 2 arguments required, but only " + arguments.length + ' present.');
+      p = pointAt(this, number(x, 'caretRangeFromPoint'), number(y, 'caretRangeFromPoint'));
+      if (!p) return null;
+      range = this.createRange();
+      range.setStart(p[0], p[1]);
+      range.collapse(true);
+      return range;
     });
   })();

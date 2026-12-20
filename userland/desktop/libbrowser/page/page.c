@@ -754,11 +754,17 @@ void
 page_set_scroll(
 	struct page *page,
 	double x,
-	double y)
+	double y,
+	int user)
 {
+	int moved;
+
 	/* The two distances. */
+	moved = x != page->scroll_x || y != page->scroll_y;
 	page->scroll_x = x;
 	page->scroll_y = y;
+	if (moved)
+		(void)bind_note_scroll(&page->document->node, user);
 }
 
 /*
@@ -1221,7 +1227,9 @@ page_lend_paint(
 	/* The list's arguments, lent. */
 	args.list = list;
 	args.tree = tree;
+	page->painting++;
 	error = page_lend(page, page_list_work, &args);
+	page->painting--;
 	if (error != 0)
 		return error;
 
@@ -1821,7 +1829,9 @@ page_paint(
 
 	/* The new one, made on the style thread. */
 	started = wb_stats_now_us();
+	page->painting++;
 	error = page_lend(page, page_paint_work, page);
+	page->painting--;
 	wb_stats_add(WB_STAT_PAINT_US, wb_stats_now_us() - started);
 	if (error != 0)
 		return error;

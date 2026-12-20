@@ -475,7 +475,7 @@ view_remotes_load(
 			return error;
 		if (!remote->loading) {
 			remote->loading = 1;
-			page_remote_loading(remote->page);
+			page_remote_loading(remote->page, element);
 		}
 
 		/* Succeeded: the frame has the response queued. */
@@ -554,7 +554,7 @@ view_remotes_load(
 	element->frame_remote = remote;
 	element->frame_proxy = NULL;
 	remote->loading = 1;
-	page_remote_loading(page);
+	page_remote_loading(page, element);
 	return 0;
 }
 

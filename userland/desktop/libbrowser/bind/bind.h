@@ -454,6 +454,8 @@ struct bind_authenticator_calls {
 #define BIND_FOCUS_HIDDEN	3
 #define BIND_FOCUS_DIALOG	4
 #define BIND_FOCUS_POPOVER	5
+/* Or-ed into a focus()'s how: the scroll stays (preventScroll); otherwise the element is brought into view. */
+#define BIND_FOCUS_KEEP_SCROLL	0x100
 
 struct bind_host {
 	void *context;
@@ -479,6 +481,12 @@ struct bind_host {
 	 * (at most max) when the node is laid out as inline content, 0 when its one box is its rectangle.
 	 */
 	int (*node_rects)(void *context, struct dom_node *node, struct bind_rect *rects, size_t max, size_t *count);
+	/* The caret's rectangle at a boundary point, in the page's pixels; 0 when it has none. */
+	int (*caret_rect)(void *context, struct dom_node *node, uint32_t offset, struct bind_rect *rect);
+	/* The boundary point nearest a point of the viewport among the boxes inside the root node (all when NULL); 0 when the page has no line there. */
+	int (*position_at)(void *context, struct dom_node *root, double x, double y, struct dom_node **node, uint32_t *offset);
+	/* The rectangles of the part [start, end) of a text node's data, one for each line, in the page's pixels: returns 1 and the count (at most max). */
+	int (*text_rects)(void *context, struct dom_node *node, uint32_t start, uint32_t end, struct bind_rect *rects, size_t max, size_t *count);
 	/*
 	 * Appends used CSS-pixel Grid tracks to a caller-owned double vector and
 	 * reports how many implicit ones come before the explicit grid and how
@@ -511,6 +519,9 @@ struct bind_host {
 	struct dom_node *(*element_at)(void *context, double x, double y);
 	/* The same for a frame's document: the top element of that window's own layout (NULL when it has none). */
 	struct dom_node *(*child_element_at)(void *context, struct bind_window *window, double x, double y);
+	/* The same for a frame's document: its laid out width and height, and a scroll its scripts ask for (kept inside the document, in its scroll_x and scroll_y). */
+	void (*child_document_size)(void *context, struct bind_window *window, double *width, double *height);
+	void (*child_scroll_to)(void *context, struct bind_window *window, double x, double y);
 	/*
 	 * An element's capture of a pointer (BIND_CAPTURE_*): set it, release it, or tell whether it holds it (*answer).  ENOENT
 	 * says the pointer is not active, EINVAL that the element is not in a document (may be NULL: no pointer is active).
@@ -672,6 +683,10 @@ void bind_window_set_time(struct bind_window *window, double now);
 /* Moves the window's time and its frames' (the nested ones too) forward without running a timer or a script. */
 void bind_window_advance_time(struct bind_window *window, double now);
 void bind_window_set_viewport(struct bind_window *window, int width, int height);
+/* A document's viewport (the document node) or an element was scrolled; user: by the user (its scrollend waits until the scrolls settle). 0 or ENOMEM. */
+int bind_note_scroll(struct dom_node *target, int user);
+/* Scrolls so that an element is in view as focus() does (its scroll containers, document and frames, centered where it is out of view, to the nearer edge where it is partly in it). */
+void bind_scroll_focus_into_view(struct bind_window *window, struct dom_element *element);
 void bind_window_set_color_scheme(struct bind_window *window, int dark);
 void bind_window_set_ready_state(struct bind_window *window, const char *state);
 int bind_window_update_ready_state(struct bind_window *window, const char *state);

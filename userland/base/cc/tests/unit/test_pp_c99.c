@@ -90,6 +90,7 @@ static void expect_kind(const struct run_result *result, unsigned index, enum pp
 static void check_undefined(enum pp_standard standard, const char *name);
 static void probe_pragma_token(const char *source, const char *include_dir, struct pp_token *found, char *spelling, size_t size);
 static void tree_setup(void);
+static void test_long_long_in_if(void);
 static int define_option_status(enum pp_standard standard, const char *text);
 
 /*
@@ -1202,6 +1203,86 @@ test_zedbsd_cc_predefine(void)
 	expect_text(&result, "1", 0, 0);
 }
 
+/* Checks that -pedantic reports a long long constant in #if only in C90. */
+static void
+test_long_long_in_if(void)
+{
+	static const enum pp_standard standards[] = { PP_STD_C99, PP_STD_C11, PP_STD_C17, PP_STD_C23 };
+	struct run_result result;
+	struct run_config config;
+	unsigned index;
+
+	/* long long is in the standard from C99 on: no warning, and no error with -pedantic-errors. */
+	for (index = 0; index < sizeof(standards) / sizeof(standards[0]); index++) {
+		memset(&config, 0, sizeof(config));
+		config.standard = standards[index];
+		config.pedantic = 1;
+		config.source = "#if 1LL == 1 && 1ULL == 1 && 1llu == 1\nT\n#else\nF\n#endif\n";
+		run_text(&config, &result);
+		expect_text(&result, "T", 0, 0);
+		config.pedantic_errors = 1;
+		run_text(&config, &result);
+		expect_text(&result, "T", 0, 0);
+	}
+
+	/* C90 has no long long: -pedantic warns, once for each constant, and -pedantic-errors makes it an error. */
+	memset(&config, 0, sizeof(config));
+	config.standard = PP_STD_C89;
+	config.pedantic = 1;
+	config.source = "#if 1LL == 1\nT\n#else\nF\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "T", 0, 1);
+	config.pedantic_errors = 1;
+	run_text(&config, &result);
+	CHECK_U64(result.errors, 1);
+
+	/* Without -pedantic C90 says nothing. */
+	memset(&config, 0, sizeof(config));
+	config.standard = PP_STD_C89;
+	config.source = "#if 1LL == 1\nT\n#else\nF\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "T", 0, 0);
+}
+
+/*
+ * Checks that _Pragma operators nested far past the limit stop the run with an
+ * error and do not exhaust the stack, and that the nesting the limit allows is
+ * not refused by it.
+ */
+static void
+test_pragma_operator_nesting(void)
+{
+	struct run_result result;
+	struct zc_buf source;
+	unsigned long index;
+	unsigned long depth;
+	static const unsigned long depths[] = { 255, 300, 100000 };
+	unsigned which;
+
+	for (which = 0; which < sizeof(depths) / sizeof(depths[0]); which++) {
+		depth = depths[which];
+		zc_buf_init(&source);
+		for (index = 0; index < depth; index++)
+			zc_buf_puts(&source, "_Pragma(");
+
+		zc_buf_puts(&source, "\"once\"");
+		for (index = 0; index < depth; index++)
+			zc_buf_putc(&source, ')');
+
+		zc_buf_putc(&source, 0);
+		run_standard(PP_STD_C99, (const char *)source.data, &result);
+		zc_buf_free(&source);
+
+		/* The run ends, and the error says the nesting is too deep once the limit is passed. */
+		CHECK_I64(result.finished, 1);
+		CHECK(result.errors >= 1);
+		if (depth > 256)
+			expect_diagnostic(&result, "_Pragma nested more than 256 deep");
+		else
+			CHECK(strstr(result.first_diagnostic, "nested more than") == NULL);
+	}
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -1225,6 +1306,8 @@ main(void)
 	test_line_limit();
 	test_pragma_operator_output();
 	test_zedbsd_cc_predefine();
+	test_pragma_operator_nesting();
+	test_long_long_in_if();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_pp_c99");

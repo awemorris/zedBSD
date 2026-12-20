@@ -554,6 +554,7 @@ static void pop_source(struct pp_state *pp);
 static void install_standard_predefines(struct pp_state *pp);
 static void install_c99_predefines(struct pp_state *pp);
 static int apply_pragma_operator(struct pp_state *pp, const struct pp_token *name);
+static int apply_pragma_operator_body(struct pp_state *pp, const struct pp_token *name);
 static enum pragma_class classify_pragma(const struct pp_state *pp, const struct pp_token *tokens, size_t count);
 static void push_pragma_tokens(struct pp_state *pp, const struct pp_token *name, const struct zc_loc *loc, unsigned depth, int system, const struct pp_token *tokens, size_t count, int no_expand, int relocate);
 static void warn_unknown_pragma(struct pp_state *pp, const struct zc_loc *loc, int system);
@@ -2536,6 +2537,31 @@ install_c99_predefines(
 }
 
 /*
+ * Carries out a _Pragma operator, within PP_PRAGMA_DEPTH_MAX operators open at
+ * once (one in the operand of another): the operator past the limit is an
+ * error that stops the run.  Returns 0, or -1 after a diagnostic.
+ */
+static int
+apply_pragma_operator(
+	struct pp_state *pp,
+	const struct pp_token *name)
+{
+	int status;
+
+	/* Operators nested without bound stop the run. */
+	if (pp->pragma_depth >= PP_PRAGMA_DEPTH_MAX) {
+		zc_error(pp->diag, &name->loc, "_Pragma nested more than %u deep", (unsigned)PP_PRAGMA_DEPTH_MAX);
+		pp->stopped = 1;
+		return -1;
+	}
+
+	pp->pragma_depth++;
+	status = apply_pragma_operator_body(pp, name);
+	pp->pragma_depth--;
+	return status;
+}
+
+/*
  * Destringizes _Pragma ( string ) and handles it as a #pragma line.
  *
  * name is the _Pragma token.  The three tokens after it are read with pp_next,
@@ -2552,7 +2578,7 @@ install_c99_predefines(
  * Procedure referenced: C99 6.10.9 paragraph 1; C17 6.10.9 paragraph 1.
  */
 static int
-apply_pragma_operator(
+apply_pragma_operator_body(
 	struct pp_state *pp,
 	const struct pp_token *name)
 {
@@ -2586,6 +2612,9 @@ apply_pragma_operator(
 	/* Reads the string literal. */
 	status = read_operand(pp, &literal);
 	if (status <= 0 || literal.kind != PP_TOKEN_STRING_LITERAL) {
+		/* A nesting that stopped the preprocessor was reported where it began. */
+		if (pp->stopped)
+			return -1;
 		zc_error(pp->diag, &name->loc, "_Pragma takes a parenthesized string literal");
 		return -1;
 	}
@@ -2596,6 +2625,8 @@ apply_pragma_operator(
 	if (status > 0)
 		is_close = is_single_punctuator(&close_paren, ')');
 	if (is_close == 0) {
+		if (pp->stopped)
+			return -1;
 		zc_error(pp->diag, &name->loc, "_Pragma takes a parenthesized string literal");
 		return -1;
 	}

@@ -10,10 +10,12 @@
  *
  * The line is macro-expanded once, after every "defined X" has been
  * replaced by 1 or 0; identifiers left over are 0.  The expression is
- * evaluated in 64 bits as long or unsigned long, which C90 prescribes and
- * which is intmax_t on every target, by precedence climbing; an operand
- * short-circuiting skips is parsed without diagnostics for division by
- * zero or overflow.
+ * evaluated in 64 bits, signed or unsigned, on every target by precedence
+ * climbing: C90 6.8.1 asks for arithmetic with at least the ranges of
+ * 5.2.4.2 (int acting as long), and C99 6.10.1 for intmax_t and uintmax_t,
+ * which are 64 bits on every target; on the ILP32 targets #if is thus wider
+ * than long.  An operand short-circuiting skips is parsed without
+ * diagnostics for division by zero or overflow.
  */
 
 #include <stdio.h>
@@ -40,12 +42,29 @@
 #define CHAR_ESCAPE_MAX	0xffUL
 
 /*
- * The value of a #if subexpression: 64 bits read as long, or as unsigned
- * long after the usual arithmetic conversions made it unsigned.
+ * The value of a #if subexpression: 64 bits read as signed, or as unsigned
+ * after the usual arithmetic conversions made it unsigned.
  */
 struct pp_value {
 	uint64_t bits;
 	int is_unsigned;
+};
+
+/* The prefix of a character constant. */
+enum char_kind {
+	CHAR_KIND_PLAIN,	/* no prefix: int */
+	CHAR_KIND_WIDE,		/* L: wchar_t */
+	CHAR_KIND_UTF16,	/* u: char16_t */
+	CHAR_KIND_UTF32,	/* U: char32_t */
+	CHAR_KIND_UTF8		/* u8: char8_t */
+};
+
+/* The elements of a character constant as they are read: the first two, the low bytes packed big endian, and the count. */
+struct char_elements {
+	uint64_t first;
+	uint64_t second;
+	uint32_t accumulated;
+	unsigned count;
 };
 
 /*
@@ -154,7 +173,9 @@ static int replace_defined(struct pp_state *pp, struct zc_vec *line);
 static const struct pp_operator_row *find_operator(const char *spelling);
 static int is_punctuator_token(const struct pp_token *token, const char *text);
 static int apply_operator(struct pp_expr_state *state, const struct pp_token *token, enum pp_operator op, struct pp_value left, struct pp_value right, struct pp_value *result);
-static int read_escape(struct pp_expr_state *state, const struct pp_token *token, size_t *index, size_t end, int is_wide, uint64_t *element);
+static int read_escape(struct pp_expr_state *state, const struct pp_token *token, size_t *index, size_t end, uint64_t limit, uint64_t *element);
+static void add_element(struct char_elements *elements, uint64_t element);
+static void add_code_point(struct char_elements *elements, enum char_kind kind, uint64_t code_point);
 static uint64_t decode_utf8(const char *text, size_t *index, size_t end);
 static int enter_nest(struct pp_expr_state *state);
 static void note_overflow(struct pp_expr_state *state, const struct pp_token *token);
@@ -1026,8 +1047,8 @@ convert_integer(
 		return -1;
 	}
 
-	/* A long long suffix is an extension of the C90 this compiler follows. */
-	if (l_count == 2 && state->pp->options->pedantic != 0) {
+	/* A long long suffix is an extension in C90 (C99 6.4.4.1 has it), reported only there. */
+	if (l_count == 2 && state->pp->options->pedantic != 0 && state->pp->options->standard == PP_STD_C89) {
 		if (state->pp->options->pedantic_errors != 0) {
 			zc_error(state->pp->diag, &token->loc, "'long long' integer constant in preprocessor expression");
 			return -1;
@@ -1078,11 +1099,19 @@ convert_integer(
  * about, and warned about again when it has more characters than an int
  * has bytes (the extra characters shift the first ones out).  A wide constant
  * has the value of its first element as the target's wchar_t, an element
- * being an escape's value or a UTF-8 sequence's code point.  A C23 u8
- * constant is one code unit, its value never negative.
+ * being an escape's value or a UTF-8 sequence's code point.  A u constant
+ * is one UTF-16 code unit (a character above FFFF has two, of which the
+ * first is the value, with a warning before C23 and an error in C23), a U
+ * constant is one code point and a C23 u8 constant is one UTF-8 code unit.
+ * In a #if line the value is read as a 64-bit integer whose signedness is
+ * that of the type of the constant: the u, U and u8 constants are unsigned,
+ * an L constant has the signedness of wchar_t and the others are signed.
  *
  * Values referenced: [C23] 6.4.4.5 paragraphs 10 and 12 (a UTF-8 character
- * constant has one character and has type char8_t, which is unsigned).
+ * constant has one character and has type char8_t, which is unsigned),
+ * [C23] 6.10.2 (in #if every integer type behaves as intmax_t or uintmax_t),
+ * [C17] 6.4.4.4 paragraph 11 (a u character that needs two code units is
+ * implementation-defined).
  */
 static int
 char_constant(
@@ -1092,16 +1121,16 @@ char_constant(
 {
 	const struct zc_target *target;
 	const char *text;
+	struct char_elements elements;
+	enum char_kind kind;
 	size_t index;
 	size_t end;
 	uint64_t element;
+	uint64_t limit;
 	uint64_t first;
-	uint32_t accumulated;
-	unsigned elements;
-	int is_wide;
-	int is_utf8;
 	int char_is_signed;
 	int wchar_is_signed;
+	int is_pair;
 	int status;
 
 	target = state->pp->options->target;
@@ -1115,64 +1144,103 @@ char_constant(
 		wchar_is_signed = target->wchar_is_signed;
 	}
 
-	/* Skips the L prefix, or the u8 prefix of C23 whose constant is one unsigned code unit, and the opening quote; the closing quote ends the body. */
-	is_wide = 0;
-	is_utf8 = 0;
+	/* Skips the prefix, and the opening quote below; the closing quote ends the body. */
+	kind = CHAR_KIND_PLAIN;
 	index = 0;
 	if (text[0] == 'L') {
-		is_wide = 1;
+		kind = CHAR_KIND_WIDE;
 		index = 1;
 	} else if (text[0] == 'u' && text[1] == '8') {
-		is_utf8 = 1;
+		kind = CHAR_KIND_UTF8;
 		index = 2;
+	} else if (text[0] == 'u') {
+		kind = CHAR_KIND_UTF16;
+		index = 1;
+	} else if (text[0] == 'U') {
+		kind = CHAR_KIND_UTF32;
+		index = 1;
 	}
+
+	/* An octal or hexadecimal escape must fit the type of an element. */
+	limit = CHAR_ESCAPE_MAX;
+	if (kind == CHAR_KIND_UTF16)
+		limit = 0xffffUL;
+	else if (kind == CHAR_KIND_WIDE || kind == CHAR_KIND_UTF32)
+		limit = 0xffffffffUL;
 
 	index++;
 	end = token->length - 1;
 
 	/* Reads the elements of the constant. */
-	elements = 0;
-	first = 0;
-	accumulated = 0;
+	memset(&elements, 0, sizeof(elements));
 	while (index < end) {
 		if (text[index] == '\\') {
 			index++;
-			status = read_escape(state, token, &index, end, is_wide, &element);
+			status = read_escape(state, token, &index, end, limit, &element);
 			if (status < 0)
 				return -1;
-		} else if (is_wide != 0) {
-			element = decode_utf8(text, &index, end);
-		} else {
-			element = (unsigned char)text[index];
-			index++;
-		}
 
-		if (elements == 0)
-			first = element;
-		accumulated = (accumulated << 8) | (uint32_t)(element & 0xff);
-		elements++;
+			/* A universal character name is a code point that the prefix decides how to encode. */
+			if (status == 1) {
+				add_code_point(&elements, kind, element);
+				continue;
+			}
+			add_element(&elements, element);
+		} else if (kind == CHAR_KIND_PLAIN || kind == CHAR_KIND_UTF8) {
+			add_element(&elements, (unsigned char)text[index]);
+			index++;
+		} else {
+			element = decode_utf8(text, &index, end);
+			if (kind == CHAR_KIND_UTF16)
+				add_code_point(&elements, kind, element);
+			else
+				add_element(&elements, element);
+		}
 	}
 
-	if (elements == 0) {
+	if (elements.count == 0) {
 		zc_error(state->pp->diag, &token->loc, "empty character constant");
 		return -1;
 	}
 
+	first = elements.first;
+
 	/* A UTF-8 constant has exactly one element, an unsigned code unit (char8_t). */
-	if (is_utf8 != 0) {
-		if (elements > 1) {
+	if (kind == CHAR_KIND_UTF8) {
+		if (elements.count > 1) {
 			zc_error(state->pp->diag, &token->loc, "UTF-8 character constant has more than one character");
 			return -1;
 		}
-
 		value->bits = first;
-		value->is_unsigned = 0;
+		value->is_unsigned = 1;
+		return 0;
+	}
+
+	/* A u or U constant has exactly one element, an unsigned char16_t or char32_t; a surrogate pair is the one exception. */
+	if (kind == CHAR_KIND_UTF16 || kind == CHAR_KIND_UTF32) {
+		is_pair = 0;
+		if (kind == CHAR_KIND_UTF16 && elements.count == 2 &&
+		    first >= 0xd800 && first <= 0xdbff &&
+		    elements.second >= 0xdc00 && elements.second <= 0xdfff)
+			is_pair = 1;
+		if (is_pair != 0 && state->pp->options->standard >= PP_STD_C23) {
+			zc_error(state->pp->diag, &token->loc, "the character does not fit in one char16_t code unit");
+			return -1;
+		}
+		if (is_pair != 0) {
+			zc_warning(state->pp->diag, &token->loc, "the character does not fit in char16_t: its first surrogate is the value");
+		} else if (elements.count > 1) {
+			zc_error(state->pp->diag, &token->loc, "a character constant with a u or U prefix has more than one character");
+			return -1;
+		}
+		value->bits = first;
+		value->is_unsigned = 1;
 		return 0;
 	}
 
 	/* A wide constant has exactly one element, which is a wchar_t. */
-	if (is_wide != 0) {
-		if (elements > 1)
+	if (kind == CHAR_KIND_WIDE) {
+		if (elements.count > 1)
 			zc_warning(state->pp->diag, &token->loc, "wide character constant has more than one character");
 
 		if (wchar_is_signed != 0 && (first & 0x80000000UL) != 0) {
@@ -1184,12 +1252,11 @@ char_constant(
 			if (wchar_is_signed == 0)
 				value->is_unsigned = 1;
 		}
-
 		return 0;
 	}
 
 	value->is_unsigned = 0;
-	if (elements == 1) {
+	if (elements.count == 1) {
 		/* One character: the byte as a char, widened to int. */
 		value->bits = first;
 		if (char_is_signed != 0 && first >= 0x80)
@@ -1199,15 +1266,78 @@ char_constant(
 
 	/* Several characters: the value is implementation-defined, here the bytes big endian packed into an int. */
 	zc_warning(state->pp->diag, &token->loc, "multi-character character constant");
-	if (elements > 4)
+	if (elements.count > 4)
 		zc_warning(state->pp->diag, &token->loc, "character constant too long for its type");
 
-	value->bits = accumulated;
-	if ((accumulated & 0x80000000UL) != 0)
-		value->bits = (uint64_t)accumulated | ((uint64_t)0xffffffffUL << 32);
+	value->bits = elements.accumulated;
+	if ((elements.accumulated & 0x80000000UL) != 0)
+		value->bits = (uint64_t)elements.accumulated | ((uint64_t)0xffffffffUL << 32);
 
 	/* Succeeded: *value is the constant. */
 	return 0;
+}
+
+/* Adds one element to a character constant, keeping the first two and the low bytes packed big endian. */
+static void
+add_element(
+	struct char_elements *elements,
+	uint64_t element)
+{
+	if (elements->count == 0)
+		elements->first = element;
+	else if (elements->count == 1)
+		elements->second = element;
+	elements->accumulated = (elements->accumulated << 8) | (uint32_t)(element & 0xff);
+	elements->count++;
+}
+
+/*
+ * Adds the elements of one code point to a character constant as the prefix
+ * encodes it: one element for L and U, one or two UTF-16 code units for u,
+ * and the UTF-8 bytes for no prefix and u8.
+ */
+static void
+add_code_point(
+	struct char_elements *elements,
+	enum char_kind kind,
+	uint64_t code_point)
+{
+	uint64_t offset;
+
+	/* One element holds the code point. */
+	if (kind == CHAR_KIND_WIDE || kind == CHAR_KIND_UTF32) {
+		add_element(elements, code_point);
+		return;
+	}
+
+	/* UTF-16: a code unit, or a pair of surrogates above FFFF. */
+	if (kind == CHAR_KIND_UTF16) {
+		if (code_point < 0x10000) {
+			add_element(elements, code_point);
+			return;
+		}
+		offset = code_point - 0x10000;
+		add_element(elements, 0xd800 + (offset >> 10));
+		add_element(elements, 0xdc00 + (offset & 0x3ff));
+		return;
+	}
+
+	/* UTF-8: one to four bytes. */
+	if (code_point < 0x80) {
+		add_element(elements, code_point);
+	} else if (code_point < 0x800) {
+		add_element(elements, 0xc0 | (code_point >> 6));
+		add_element(elements, 0x80 | (code_point & 0x3f));
+	} else if (code_point < 0x10000) {
+		add_element(elements, 0xe0 | (code_point >> 12));
+		add_element(elements, 0x80 | ((code_point >> 6) & 0x3f));
+		add_element(elements, 0x80 | (code_point & 0x3f));
+	} else {
+		add_element(elements, 0xf0 | (code_point >> 18));
+		add_element(elements, 0x80 | ((code_point >> 12) & 0x3f));
+		add_element(elements, 0x80 | ((code_point >> 6) & 0x3f));
+		add_element(elements, 0x80 | (code_point & 0x3f));
+	}
 }
 
 /*
@@ -1215,8 +1345,12 @@ char_constant(
  *
  * *index is just past the backslash and is moved past the escape.  The
  * simple escapes are those of C90 6.1.3.4; an unknown one is warned about
- * and stands for the character itself.  Returns 0 with the value, or -1
- * after a diagnostic.
+ * and stands for the character itself.  A numeric escape must not exceed limit.
+ * From C99 on a universal character name is read too.  Returns 0 with the
+ * value of an element, 1 with a code point that the caller encodes by the
+ * prefix of the constant, or -1 after a diagnostic.
+ *
+ * Values referenced: [C99] 6.4.3 (universal character names).
  */
 static int
 read_escape(
@@ -1224,12 +1358,12 @@ read_escape(
 	const struct pp_token *token,
 	size_t *index,
 	size_t end,
-	int is_wide,
+	uint64_t limit,
 	uint64_t *element)
 {
 	const char *text;
-	uint64_t limit;
 	uint64_t result;
+	unsigned count;
 	unsigned digits;
 	int digit;
 	int character;
@@ -1241,10 +1375,6 @@ read_escape(
 		zc_error(state->pp->diag, &token->loc, "incomplete escape sequence in character constant");
 		return -1;
 	}
-
-	limit = CHAR_ESCAPE_MAX;
-	if (is_wide != 0)
-		limit = 0xffffffffUL;
 
 	character = (unsigned char)text[*index];
 	(*index)++;
@@ -1336,6 +1466,43 @@ read_escape(
 
 		*element = result;
 		return 0;
+	}
+
+	/* A universal character name has exactly four or eight hexadecimal digits and must be allowed. */
+	if ((character == 'u' || character == 'U') && state->pp->options->standard >= PP_STD_C99) {
+		digits = 4;
+		if (character == 'U')
+			digits = 8;
+		result = 0;
+		for (count = 0; count < digits; count++) {
+			digit = -1;
+			if (*index + count < end) {
+				digit = (unsigned char)text[*index + count];
+				if (digit >= '0' && digit <= '9')
+					digit = digit - '0';
+				else if (digit >= 'a' && digit <= 'f')
+					digit = digit - 'a' + 10;
+				else if (digit >= 'A' && digit <= 'F')
+					digit = digit - 'A' + 10;
+				else
+					digit = -1;
+			}
+			if (digit < 0) {
+				zc_error(state->pp->diag, &token->loc, "incomplete universal character name");
+				return -1;
+			}
+			result = result * 16 + (uint64_t)digit;
+		}
+		if ((result < 0xa0 && result != 0x24 && result != 0x40 && result != 0x60) ||
+		    (result >= 0xd800 && result <= 0xdfff) || result > 0x10ffff) {
+			zc_error(state->pp->diag, &token->loc, "universal character name \\%c%.*s is not allowed", character, (int)digits, text + *index);
+			return -1;
+		}
+		*index += digits;
+		*element = result;
+
+		/* Succeeded: *element is a code point. */
+		return 1;
 	}
 
 	/* Any other escape is undefined in C90; it stands for the character. */

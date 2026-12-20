@@ -558,6 +558,7 @@ bind_environment_trace(
 		vm_heap_mark(heap, pending[index]);
 	if (window->intersection_notify != NULL)
 		vm_heap_mark(heap, window->intersection_notify);
+	bind_scroll_trace(heap, window);
 
 	/* Succeeded: every pending observer's references are visible. */
 	return;
@@ -587,6 +588,7 @@ bind_environment_disconnect(
 	}
 	wb_vector_clear(&window->layout_pending);
 	wb_vector_clear(&window->layout_serving);
+	wb_vector_clear(&window->scroll_pending);
 	wb_vector_clear(&window->frame_callbacks);
 	window->rendering_requested = 0;
 	window->intersection_task_queued = 0;
@@ -850,9 +852,9 @@ bind_scroll_to_fragment(
 	error = environment_reveal_target(window, target);
 	if (error == 0 &&
 	    dom_is_inclusive_ancestor(&window->document->node, target) &&
-	    window->host.node_box != NULL && window->host.scroll_to != NULL &&
+	    window->host.node_box != NULL &&
 	    window->host.node_box(window->host.context, target, &box))
-		window->host.scroll_to(window->host.context, 0.0, box.y);
+		bind_window_scroll_move(window, 0.0, box.y);
 	vm_heap_remove_root(window->realm->heap, &target_root);
 	if (error != 0)
 		return error;
@@ -3603,6 +3605,7 @@ bind_environment_release(
 	bind_mutation_release(window);
 	wb_vector_release(&window->layout_pending);
 	wb_vector_release(&window->layout_serving);
+	wb_vector_release(&window->scroll_pending);
 	wb_vector_release(&window->frame_callbacks);
 }
 
@@ -4565,8 +4568,7 @@ environment_observer_entry(
 		found = window->host.node_box(window->host.context, node, &box);
 	scroll_x = 0.0;
 	scroll_y = 0.0;
-	if (window->host.scroll != NULL)
-		window->host.scroll(window->host.context, &scroll_x, &scroll_y);
+	bind_window_scroll(window, &scroll_x, &scroll_y);
 	x = box.x - scroll_x;
 	y = box.y - scroll_y;
 	status = environment_observer_rect(realm, x, y, box.width, box.height, &rect);

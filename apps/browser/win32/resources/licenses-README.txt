@@ -38,3 +38,8 @@ ca-certificates-MPL-2.0.txt
 Public-Suffix-List-MPL-2.0.txt
     The Public Suffix List in the browser's engine, used to check the
     sites a security key may sign for: the Mozilla Public License 2.0.
+
+RFC7932-BSD-2-Clause.txt
+    The Brotli decoder's static dictionary, word transformations and
+    context tables (libbrotli), taken from RFC 7932: the BSD 2-Clause
+    License of the IETF Trust.

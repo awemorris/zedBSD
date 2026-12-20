@@ -1386,6 +1386,7 @@ event_add_listener(
 	status = bind_listeners_add(listeners, &listener, listeners->count);
 	if (status != 0)
 		return status;
+	bind_scroll_watch(window, target, type);
 
 	/* Succeeded: the listener is added. */
 	return 0;
@@ -3522,6 +3523,10 @@ event_invoke(
 			continue;
 		if (listeners->items[found].once)
 			event_forget_listener(listeners, found);
+
+		/* A handler set to an object that cannot be called does nothing. */
+		if (handler && !vm_value_is_callable(callback))
+			continue;
 
 		/* Window's ErrorEvent handler uses its legacy five arguments and true cancellation. */
 		legacy_error = event_is_window_error(window, current, event, handler);
