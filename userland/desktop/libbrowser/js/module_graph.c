@@ -36,6 +36,7 @@ struct js_module_graph {
 	js_module_resolve resolve;
 	js_module_fetch fetch;
 	js_module_fetch fetch_json;
+	js_module_source source;
 	void *context;
 	struct js_module_graph_entry *entries;
 };
@@ -172,6 +173,7 @@ module_graph_get(
 {
 	struct js_module_graph_entry *found;
 	struct wb_units source;
+	vm_value metadata;
 	int status;
 
 	*entry = NULL;
@@ -204,6 +206,18 @@ module_graph_get(
 		status = js_module_create(graph->realm, source.data, source.length,
 		    &found->module, error);
 	wb_units_release(&source);
+
+	/* The host's metadata for the module's code, before any function is made in it (a JSON module has no code of the page's). */
+	if (status == 0 && !json && graph->source != NULL) {
+		metadata = VM_VALUE_UNDEFINED;
+		status = graph->source(graph->context, url, &metadata);
+		if (status == 0) {
+			js_module_set_source(found->module, metadata);
+		} else {
+			js_module_release(found->module);
+			found->module = NULL;
+		}
+	}
 	if (status != 0) {
 		free(found->url);
 		free(found);
@@ -390,6 +404,18 @@ module_graph_json_source(
 		wb_units_release(&wrapped);
 	}
 	return status;
+}
+
+/* Gives the graph the host's way to make the source metadata of a module's code. */
+int
+js_module_graph_set_source(
+	struct js_module_graph *graph,
+	js_module_source source)
+{
+	if (graph == NULL)
+		return EINVAL;
+	graph->source = source;
+	return 0;
 }
 
 /* Gives the graph the host's way to fetch a JSON module's text. */

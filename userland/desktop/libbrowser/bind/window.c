@@ -668,7 +668,7 @@ bind_inline_source(
 		return ENOMEM;
 
 	/* The metadata. */
-	made = vm_script_source_create(window->realm->heap, url, 0);
+	made = vm_script_source_create(window->realm->heap, url, NULL, 0);
 	if (made == NULL)
 		return ENOMEM;
 
@@ -999,7 +999,7 @@ bind_report_exception_at(
 	if (url == NULL)
 		goto cleanup;
 	root = &url->cell;
-	origin = vm_script_source_create(realm->heap, url, 0);
+	origin = vm_script_source_create(realm->heap, url, NULL, 0);
 	if (origin == NULL)
 		goto cleanup;
 	root = &origin->cell;
@@ -1311,6 +1311,7 @@ window_run_source(
 	struct vm_function *function;
 	struct vm_script_source *origin;
 	struct vm_string *filename;
+	struct vm_string *base;
 	struct js_program program;
 	struct vm_cell *roots[3];
 	struct wb_buffer document_url;
@@ -1374,7 +1375,10 @@ window_run_source(
 			goto cleanup;
 		}
 		roots[2] = &filename->cell;
-		origin = vm_script_source_create(realm->heap, filename, flags);
+		base = NULL;
+		if (kind == WINDOW_SCRIPT_EXTERNAL)
+			base = filename;
+		origin = vm_script_source_create(realm->heap, filename, base, flags);
 		if (origin == NULL) {
 			status = ENOMEM;
 			goto cleanup;

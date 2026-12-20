@@ -904,6 +904,7 @@ interpreter_step_js(
 	case VM_OP_DEFINE_METHOD:
 	case VM_OP_SET_FUNCTION_NAME:
 	case VM_OP_LOAD_HOME:
+	case VM_OP_LOAD_SCRIPT_BASE:
 	case VM_OP_GET_SUPER:
 	case VM_OP_SUPER_CONSTRUCT:
 	case VM_OP_SUPER_CONSTRUCT_ARRAY:
@@ -2288,6 +2289,7 @@ interpreter_class(
 	struct vm_realm *realm;
 	struct vm_function *function;
 	struct vm_symbol *symbol;
+	const struct vm_script_source *script;
 	vm_value value;
 	int status;
 
@@ -2311,6 +2313,15 @@ interpreter_class(
 		/* The running method's home object, in its function's data. */
 		function = interpreter_function(realm, run->base);
 		value = function->data;
+		status = 0;
+		break;
+	case VM_OP_LOAD_SCRIPT_BASE:
+		/* The base URL of the script or module the running code was made in (its closures inherit the source). */
+		function = interpreter_function(realm, run->base);
+		script = vm_script_source_of(function->source);
+		value = VM_VALUE_UNDEFINED;
+		if (script != NULL && script->base != NULL)
+			value = vm_value_cell(script->base);
 		status = 0;
 		break;
 	case VM_OP_GET_SUPER:

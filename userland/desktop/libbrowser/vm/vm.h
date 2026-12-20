@@ -614,12 +614,15 @@ struct vm_function {
  * and every closure made in that function inherits it, so a function called
  * long after its script ran still says where it came from.  url is the URL
  * of the script (the one of the script that made the code, for code made at
- * run time), NULL when none is known.  Only native code makes one, and a
- * script never sees the cell.
+ * run time), NULL when none is known.  base is the URL import() resolves a
+ * specifier against in code of this script, NULL when the document's base
+ * URL at the time of the call is to be used.  Only native code makes one,
+ * and a script never sees the cell.
  */
 struct vm_script_source {
 	struct vm_cell cell;
 	struct vm_string *url;
+	struct vm_string *base;
 	uint32_t flags;
 };
 
@@ -893,7 +896,7 @@ const char *vm_throw_stack(const struct vm_realm *realm, vm_value exception);
 /* Source metadata and the call stack (function.c, interpreter.c). */
 extern const struct vm_cell_type vm_script_source_type;
 extern const struct vm_cell_type vm_stack_trace_type;
-struct vm_script_source *vm_script_source_create(struct vm_heap *heap, struct vm_string *url, uint32_t flags);
+struct vm_script_source *vm_script_source_create(struct vm_heap *heap, struct vm_string *url, struct vm_string *base, uint32_t flags);
 const struct vm_script_source *vm_script_source_of(vm_value source);
 vm_value vm_running_source(const struct vm_realm *realm);
 int vm_stack_capture(struct vm_realm *realm, uint32_t limit, vm_value skip, struct vm_stack_trace **trace);

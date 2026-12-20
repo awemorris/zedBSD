@@ -124,7 +124,7 @@ js_builtin_evaluate_dynamic(
 	}
 
 	/* Its metadata, kept while the code is compiled and run. */
-	made = vm_script_source_create(realm->heap, parent->url, VM_SOURCE_DYNAMIC | (parent->flags & VM_SOURCE_MUTED));
+	made = vm_script_source_create(realm->heap, parent->url, parent->base, VM_SOURCE_DYNAMIC | (parent->flags & VM_SOURCE_MUTED));
 	if (made == NULL)
 		return ENOMEM;
 	root = &made->cell;

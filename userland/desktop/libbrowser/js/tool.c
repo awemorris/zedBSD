@@ -243,7 +243,7 @@ tool_run_script(
 	url = vm_string_from_utf8(realm->heap, path, strlen(path));
 	if (url == NULL)
 		return ENOMEM;
-	source = vm_script_source_create(realm->heap, url, 0);
+	source = vm_script_source_create(realm->heap, url, NULL, 0);
 	if (source == NULL)
 		return ENOMEM;
 

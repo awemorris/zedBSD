@@ -634,6 +634,16 @@ js_module_create(
 	return 0;
 }
 
+/* Attaches source metadata to a module's code, before it is evaluated: the closures made in it inherit it. */
+void
+js_module_set_source(
+	struct js_module *module,
+	vm_value source)
+{
+	/* The module body's function makes every function of the module, the hoisted ones when it is evaluated. */
+	module->function->source = source;
+}
+
 /* Evaluates a module once, preserving its live bindings for subsequent reads. */
 int
 js_module_evaluate(

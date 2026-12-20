@@ -55,7 +55,7 @@ const struct vm_cell_type vm_env_type = {
 	"environment", function_env_trace, NULL
 };
 
-/* The cell type of script source metadata: it keeps its script's URL alive, and nothing else. */
+/* The cell type of script source metadata: it keeps its script's URLs alive, and nothing else. */
 const struct vm_cell_type vm_script_source_type = {
 	"script source", function_script_source_trace, NULL
 };
@@ -980,32 +980,46 @@ vm_throw_stack(
 }
 
 /*
- * Makes the metadata of a script (see struct vm_script_source): its URL
- * (NULL when not known) and VM_SOURCE_* flags.  Returns NULL without
- * memory.
+ * Makes the metadata of a script (see struct vm_script_source): its URL and
+ * the base URL of its import() calls (each NULL when not known) and
+ * VM_SOURCE_* flags.  Returns NULL without memory.
  */
 struct vm_script_source *
 vm_script_source_create(
 	struct vm_heap *heap,
 	struct vm_string *url,
+	struct vm_string *base,
 	uint32_t flags)
 {
 	struct vm_script_source *source;
-	struct vm_cell *root;
+	struct vm_cell *roots[2];
+	unsigned registered;
+	unsigned index;
 
-	/* The URL stays reachable while the cell is allocated, which may collect. */
-	root = NULL;
-	if (url != NULL) {
-		root = &url->cell;
-		if (vm_heap_add_root(heap, &root) != 0)
-			return NULL;
-	}
-	source = vm_heap_alloc(heap, &vm_script_source_type, sizeof(*source));
+	/* The strings stay reachable while the cell is allocated, which may collect. */
+	roots[0] = NULL;
+	roots[1] = NULL;
 	if (url != NULL)
-		vm_heap_remove_root(heap, &root);
+		roots[0] = &url->cell;
+	if (base != NULL)
+		roots[1] = &base->cell;
+	registered = 0;
+	for (index = 0; index < 2U; index++) {
+		if (vm_heap_add_root(heap, &roots[index]) != 0)
+			break;
+		registered++;
+	}
+	source = NULL;
+	if (registered == 2U)
+		source = vm_heap_alloc(heap, &vm_script_source_type, sizeof(*source));
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(heap, &roots[registered]);
+	}
 	if (source == NULL)
 		return NULL;
 	source->url = url;
+	source->base = base;
 	source->flags = flags;
 
 	/* Succeeded: the metadata, not yet attached to any function. */
@@ -1485,7 +1499,7 @@ function_trace(
 	return;
 }
 
-/* Marks the URL a source metadata cell holds. */
+/* Marks the URLs a source metadata cell holds. */
 static void
 function_script_source_trace(
 	struct vm_heap *heap,
@@ -1493,10 +1507,12 @@ function_script_source_trace(
 {
 	struct vm_script_source *source;
 
-	/* The URL is the only cell it refers to; it holds no Document and no realm. */
+	/* The URLs are the only cells it refers to; it holds no Document and no realm. */
 	source = (struct vm_script_source *)cell;
 	if (source->url != NULL)
 		vm_heap_mark(heap, &source->url->cell);
+	if (source->base != NULL)
+		vm_heap_mark(heap, &source->base->cell);
 
 	/* Succeeded: the URL is kept. */
 	return;

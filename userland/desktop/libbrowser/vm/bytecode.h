@@ -164,6 +164,7 @@ enum vm_opcode {
 	VM_OP_FIND_SCOPE,	/* R dst, C key: the running function's scope object that has the name, or false */
 	VM_OP_TO_OBJECT,	/* R dst, R value: ToObject (a TypeError for undefined and null), a with statement's object */
 	VM_OP_HAS_BINDING,	/* R dst, R object, C key: whether a with statement's object binds the name (has it, and its Symbol.unscopables does not hide it) */
+	VM_OP_LOAD_SCRIPT_BASE,	/* R dst: the base URL (a string) of the script or module the running function was made in, undefined when it has none */
 
 	/* Wasm (raw values). */
 	VM_OP_I32_CONST,	/* R dst, I value */
