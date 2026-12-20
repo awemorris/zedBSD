@@ -271,6 +271,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/layout/anchor.c \
 	$(LIBBROWSER_DIR)/layout/table.c \
 	$(LIBBROWSER_DIR)/layout/inline.c \
+	$(LIBBROWSER_DIR)/layout/text-transform.c \
 	$(LIBBROWSER_DIR)/layout/float.c \
 	$(LIBBROWSER_DIR)/layout/shape.c \
 	$(LIBBROWSER_DIR)/layout/position.c \

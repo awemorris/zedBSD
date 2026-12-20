@@ -63,5 +63,6 @@ extern const size_t wb_case_ignorable_count;
 unsigned wb_case_map(uint32_t code_point, int upper, uint32_t mapped[WB_CASE_MAX]);
 int wb_case_is_cased(uint32_t code_point);
 int wb_case_is_ignorable(uint32_t code_point);
+uint32_t wb_case_title(uint32_t code_point);
 
 #endif

@@ -110,6 +110,8 @@ struct layout_fragment {
 	/* Where the fragment's text starts in its text node's data, and how many units of the data it stands for (a collapsed space: its whole run). */
 	size_t source;
 	size_t source_length;
+	/* Where the fragment's text starts in its text box's text (a word's), or SIZE_MAX (a collapsed space, an edge, an atomic piece). */
+	size_t unit;
 };
 
 /*
@@ -359,6 +361,12 @@ struct layout_box {
 	size_t text_length;
 	/* Where text starts in the text node's data (past a ::first-letter's part). */
 	size_t text_source;
+	/*
+	 * Where each unit of a text that text-transform changed came from in the text node's data (text_length + 1
+	 * entries, the last the end; a unit inside what one character became has that character's offset), or NULL
+	 * when the unit i stands for the unit text_source + i.
+	 */
+	const size_t *text_map;
 
 	/* The list marker of a list item ("•" or "1."), empty when none. */
 	uint16_t marker[8];
@@ -714,9 +722,11 @@ struct layout_tree {
 	uint64_t reuse_grafts;
 	uint64_t reuse_boxes;
 	/* The bytes of the arena counted as the process's layout memory when the tree was built (layout_release gives them back). */
+	size_t stats_bytes;
 	/* Whether a box of a vertical writing mode was made in this build (box_new): the build marks the boxes in one. */
 	int vertical_seen;
-	size_t stats_bytes;
+	/* Whether a text box whose style has a text-transform was made in this build (box_new). */
+	int transform_seen;
 	/*
 	 * Whether the flex containers remember the layouts of their items (during the layout of the root, and of the
 	 * boxes out of the flow, in their passes), the number of the pass (a record of another is no record), how many
@@ -958,6 +968,12 @@ int layout_position_at(const struct layout_tree *tree, const struct dom_node *ro
 size_t layout_text_rects(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, size_t start, size_t end, struct layout_rect *rects, size_t max);
 layout_unit layout_from_px(float px);
 float layout_to_px(layout_unit value);
+
+/* The text text-transform changes (text-transform.c). */
+int layout_text_transform(struct layout_tree *tree, struct layout_box *root);
+size_t layout_text_source(const struct layout_box *box, size_t unit, int after);
+size_t layout_text_unit(const struct layout_box *box, size_t source);
+size_t layout_text_nearest(const struct layout_box *box, size_t unit);
 
 /* Form controls (control.c). */
 int layout_control_measure(struct layout_tree *tree, struct layout_box *box);
