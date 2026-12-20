@@ -67,6 +67,10 @@ static int encoding_step_shift_jis(struct wb_decoder *decoder, int byte, struct 
 static int encoding_step_euc_jp(struct wb_decoder *decoder, int byte, struct wb_units *out);
 static int encoding_step_iso2022(struct wb_decoder *decoder, int byte, struct wb_units *out);
 static int encoding_iso2022_escape(struct wb_decoder *decoder, int byte, struct wb_units *out);
+static int encoding_step_gb18030(struct wb_decoder *decoder, int byte, struct wb_units *out);
+static uint32_t encoding_gb18030_ranges(long pointer);
+static int encoding_step_big5(struct wb_decoder *decoder, int byte, struct wb_units *out);
+static int encoding_step_euc_kr(struct wb_decoder *decoder, int byte, struct wb_units *out);
 
 /*
  * Returns the encoding a label names, or WB_ENCODING_NONE.
@@ -176,19 +180,13 @@ wb_encoding_name(
 /*
  * Tells whether the library has a decoder for an encoding.
  *
- * Every encoding has one but the four whose indexes are not kept.
+ * Every encoding of the standard has one.
  */
 int
 wb_encoding_decodes(
 	int encoding)
 {
-	/* The four that are read as UTF-8. */
-	if (encoding == WB_ENCODING_GBK || encoding == WB_ENCODING_GB18030)
-		return 0;
-	if (encoding == WB_ENCODING_BIG5 || encoding == WB_ENCODING_EUC_KR)
-		return 0;
-
-	/* Anything else that is an encoding. */
+	/* Every encoding of the standard has a decoder here. */
 	return encoding >= 0 && encoding < WB_ENCODING_COUNT;
 }
 
@@ -339,7 +337,7 @@ wb_decoder_feed(
 	size_t index;
 	int error;
 
-	/* UTF-8 and the encodings with no decoder are not read here. */
+	/* UTF-8 and a value that is not an encoding are not read here. */
 	if (decoder->encoding == WB_ENCODING_UTF_8 || !wb_encoding_decodes(decoder->encoding))
 		return EINVAL;
 
@@ -389,7 +387,7 @@ wb_encoding_decode(
 		length -= skip;
 	}
 
-	/* Reads an encoding there is no decoder for as UTF-8. */
+	/* A value that is not an encoding is read as UTF-8. */
 	if (!wb_encoding_decodes(encoding))
 		encoding = WB_ENCODING_UTF_8;
 	*used = encoding;
@@ -504,11 +502,18 @@ encoding_step(
 		return encoding_step_euc_jp(decoder, byte, out);
 	case WB_ENCODING_ISO_2022_JP:
 		return encoding_step_iso2022(decoder, byte, out);
+	case WB_ENCODING_GBK:
+	case WB_ENCODING_GB18030:
+		return encoding_step_gb18030(decoder, byte, out);
+	case WB_ENCODING_BIG5:
+		return encoding_step_big5(decoder, byte, out);
+	case WB_ENCODING_EUC_KR:
+		return encoding_step_euc_kr(decoder, byte, out);
 	default:
 		break;
 	}
 
-	/* An encoding with no decoder reads nothing; wb_decoder_feed refuses one, so none comes here. */
+	/* A value that is not an encoding reads nothing; wb_decoder_feed refuses one, so none comes here. */
 	return 0;
 }
 
@@ -967,4 +972,288 @@ encoding_iso2022_escape(
 	if (error != 0)
 		return error;
 	return encoding_step_iso2022(decoder, byte, out);
+}
+
+/* Reads one byte of gb18030 (GBK has the same decoder): ASCII, 0x80, two-byte pairs of the index and four-byte sequences of the ranges. */
+static int
+encoding_step_gb18030(
+	struct wb_decoder *decoder,
+	int byte,
+	struct wb_units *out)
+{
+	long pointer;
+	unsigned first;
+	unsigned second;
+	unsigned third;
+	unsigned offset;
+	uint32_t code_point;
+	int error;
+
+	/* The end of the stream: an unfinished sequence is one error. */
+	if (byte < 0) {
+		if (decoder->lead != 0U || decoder->second != 0U || decoder->third != 0U) {
+			decoder->lead = 0;
+			decoder->second = 0;
+			decoder->third = 0;
+			return encoding_emit_error(decoder, out);
+		}
+		return 0;
+	}
+
+	/* The fourth byte of a four-byte sequence. */
+	if (decoder->third != 0U) {
+		first = decoder->lead;
+		second = decoder->second;
+		third = decoder->third;
+		decoder->lead = 0;
+		decoder->second = 0;
+		decoder->third = 0;
+
+		/* A byte that is not a digit is an error; the second, the third and this byte are read again. */
+		if (byte < 0x30 || byte > 0x39) {
+			error = encoding_emit_error(decoder, out);
+			if (error != 0)
+				return error;
+			error = encoding_step_gb18030(decoder, (int)second, out);
+			if (error != 0)
+				return error;
+			error = encoding_step_gb18030(decoder, (int)third, out);
+			if (error != 0)
+				return error;
+			return encoding_step_gb18030(decoder, byte, out);
+		}
+
+		/* The four bytes make a pointer into the ranges. */
+		pointer = (long)(first - 0x81U) * 12600L + (long)(second - 0x30U) * 1260L
+		    + (long)(third - 0x81U) * 10L + (long)byte - 0x30L;
+		code_point = encoding_gb18030_ranges(pointer);
+		if (code_point == 0U)
+			return encoding_emit_error(decoder, out);
+		return encoding_emit(out, code_point);
+	}
+
+	/* The third byte of a four-byte sequence. */
+	if (decoder->second != 0U) {
+		if (byte >= 0x81 && byte <= 0xFE) {
+			decoder->third = (unsigned)byte;
+			return 0;
+		}
+
+		/* An error; the second and this byte are read again. */
+		second = decoder->second;
+		decoder->lead = 0;
+		decoder->second = 0;
+		error = encoding_emit_error(decoder, out);
+		if (error != 0)
+			return error;
+		error = encoding_step_gb18030(decoder, (int)second, out);
+		if (error != 0)
+			return error;
+		return encoding_step_gb18030(decoder, byte, out);
+	}
+
+	/* The second byte: a digit starts a four-byte sequence, anything else ends a pair. */
+	if (decoder->lead != 0U) {
+		if (byte >= 0x30 && byte <= 0x39) {
+			decoder->second = (unsigned)byte;
+			return 0;
+		}
+		first = decoder->lead;
+		decoder->lead = 0;
+		pointer = -1L;
+		offset = byte < 0x7F ? 0x40U : 0x41U;
+		if ((byte >= 0x40 && byte <= 0x7E) || (byte >= 0x80 && byte <= 0xFE))
+			pointer = (long)(first - 0x81U) * 190L + (long)byte - (long)offset;
+		if (pointer >= 0L && (size_t)pointer < wb_encoding_gb18030_count && wb_encoding_gb18030[pointer] != 0U)
+			return encoding_emit(out, wb_encoding_gb18030[pointer]);
+
+		/* An error; a second byte that is ASCII is then read again as a byte of its own. */
+		error = encoding_emit_error(decoder, out);
+		if (error != 0)
+			return error;
+		if (byte < 0x80)
+			return encoding_step_gb18030(decoder, byte, out);
+		return 0;
+	}
+
+	/* ASCII is itself, and 0x80 is the euro sign. */
+	if (byte < 0x80)
+		return encoding_emit(out, (uint32_t)byte);
+	if (byte == 0x80)
+		return encoding_emit(out, 0x20ACU);
+
+	/* A first byte waits for the next. */
+	if (byte >= 0x81 && byte <= 0xFE) {
+		decoder->lead = (unsigned)byte;
+		return 0;
+	}
+
+	/* 0xFF is an error. */
+	return encoding_emit_error(decoder, out);
+}
+
+/* Returns the code point of a four-byte pointer of gb18030 (the standard's "index gb18030 ranges code point"), or 0 for none. */
+static uint32_t
+encoding_gb18030_ranges(
+	long pointer)
+{
+	size_t low;
+	size_t high;
+	size_t middle;
+
+	/* The pointers that have none. */
+	if ((pointer > 39419L && pointer < 189000L) || pointer > 1237575L)
+		return 0;
+
+	/* The one exception to the ranges, and the supplementary planes. */
+	if (pointer == 7457L)
+		return 0xE7C7U;
+	if (pointer >= 189000L)
+		return 0x10000U + (uint32_t)(pointer - 189000L);
+
+	/* The last range that starts at or before the pointer. */
+	low = 0;
+	high = wb_encoding_gb18030_ranges_count;
+	while (high - low > 1U) {
+		middle = low + (high - low) / 2U;
+		if ((long)wb_encoding_gb18030_ranges[middle][0] <= pointer)
+			low = middle;
+		else
+			high = middle;
+	}
+	return wb_encoding_gb18030_ranges[low][1] + (uint32_t)(pointer - (long)wb_encoding_gb18030_ranges[low][0]);
+}
+
+/* Reads one byte of Big5: ASCII and pairs of the index, four of which are two code points each. */
+static int
+encoding_step_big5(
+	struct wb_decoder *decoder,
+	int byte,
+	struct wb_units *out)
+{
+	long pointer;
+	unsigned lead;
+	unsigned offset;
+	uint32_t code_point;
+	uint32_t base_point;
+	uint32_t mark;
+	int error;
+
+	/* The end of the stream: a lead byte with no second byte is one error. */
+	if (byte < 0) {
+		if (decoder->lead != 0U) {
+			decoder->lead = 0;
+			return encoding_emit_error(decoder, out);
+		}
+		return 0;
+	}
+
+	/* The second byte of a pair. */
+	if (decoder->lead != 0U) {
+		lead = decoder->lead;
+		decoder->lead = 0;
+		pointer = -1L;
+		offset = byte < 0x7F ? 0x40U : 0x62U;
+		if ((byte >= 0x40 && byte <= 0x7E) || (byte >= 0xA1 && byte <= 0xFE))
+			pointer = (long)(lead - 0x81U) * 157L + (long)byte - (long)offset;
+
+		/* The four pointers that are a letter and a combining mark. */
+		base_point = 0;
+		mark = 0;
+		if (pointer == 1133L || pointer == 1135L)
+			base_point = 0x00CAU;
+		if (pointer == 1164L || pointer == 1166L)
+			base_point = 0x00EAU;
+		if (base_point != 0U) {
+			mark = pointer == 1133L || pointer == 1164L ? 0x0304U : 0x030CU;
+			error = encoding_emit(out, base_point);
+			if (error != 0)
+				return error;
+			return encoding_emit(out, mark);
+		}
+
+		/* The index's code point; a flag adds plane 2 to the 16 bits kept. */
+		code_point = 0;
+		if (pointer >= 0L && (size_t)pointer < wb_encoding_big5_count && wb_encoding_big5[pointer] != 0U) {
+			code_point = wb_encoding_big5[pointer];
+			if ((wb_encoding_big5_plane2[(size_t)pointer >> 3] >> ((size_t)pointer & 7U)) & 1U)
+				code_point += 0x20000U;
+		}
+		if (code_point != 0U)
+			return encoding_emit(out, code_point);
+
+		/* An error; a second byte that is ASCII is then read again as a byte of its own. */
+		error = encoding_emit_error(decoder, out);
+		if (error != 0)
+			return error;
+		if (byte < 0x80)
+			return encoding_step_big5(decoder, byte, out);
+		return 0;
+	}
+
+	/* ASCII is itself. */
+	if (byte < 0x80)
+		return encoding_emit(out, (uint32_t)byte);
+
+	/* A lead byte waits for its second byte. */
+	if (byte >= 0x81 && byte <= 0xFE) {
+		decoder->lead = (unsigned)byte;
+		return 0;
+	}
+
+	/* Any other byte is an error. */
+	return encoding_emit_error(decoder, out);
+}
+
+/* Reads one byte of EUC-KR: ASCII and pairs of the index. */
+static int
+encoding_step_euc_kr(
+	struct wb_decoder *decoder,
+	int byte,
+	struct wb_units *out)
+{
+	long pointer;
+	unsigned lead;
+	int error;
+
+	/* The end of the stream: a lead byte with no second byte is one error. */
+	if (byte < 0) {
+		if (decoder->lead != 0U) {
+			decoder->lead = 0;
+			return encoding_emit_error(decoder, out);
+		}
+		return 0;
+	}
+
+	/* The second byte of a pair. */
+	if (decoder->lead != 0U) {
+		lead = decoder->lead;
+		decoder->lead = 0;
+		pointer = -1L;
+		if (byte >= 0x41 && byte <= 0xFE)
+			pointer = (long)(lead - 0x81U) * 190L + (long)(byte - 0x41);
+		if (pointer >= 0L && (size_t)pointer < wb_encoding_euc_kr_count && wb_encoding_euc_kr[pointer] != 0U)
+			return encoding_emit(out, wb_encoding_euc_kr[pointer]);
+
+		/* An error; a second byte that is ASCII is then read again as a byte of its own. */
+		error = encoding_emit_error(decoder, out);
+		if (error != 0)
+			return error;
+		if (byte < 0x80)
+			return encoding_step_euc_kr(decoder, byte, out);
+		return 0;
+	}
+
+	/* ASCII is itself. */
+	if (byte < 0x80)
+		return encoding_emit(out, (uint32_t)byte);
+
+	/* A lead byte waits for its second byte. */
+	if (byte >= 0x81 && byte <= 0xFE) {
+		decoder->lead = (unsigned)byte;
+		return 0;
+	}
+
+	/* Any other byte is an error. */
+	return encoding_emit_error(decoder, out);
 }

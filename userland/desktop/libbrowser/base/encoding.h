@@ -9,10 +9,6 @@
  * The text encodings of the WHATWG Encoding Standard: the names a label
  * stands for, the sniffing of a byte order mark and of an XML declaration,
  * and the decoders that turn bytes of a legacy encoding into UTF-16.
- *
- * The decoders the standard has for GBK, gb18030, Big5 and EUC-KR are not
- * here (their tables are large); wb_encoding_decodes tells them apart, and
- * wb_encoding_decode reads their bytes as UTF-8.
  */
 
 #ifndef KEILAND_BROWSER_BASE_ENCODING_H
@@ -100,10 +96,12 @@ struct wb_decoder {
 	int state;		/* where the encoding's state machine is */
 	int output_state;	/* ISO-2022-JP: the state an escape that failed returns to */
 	int output_flag;	/* ISO-2022-JP: 1 once a character was made since the last escape */
-	unsigned lead;		/* the lead byte of a pair, or the first byte of a UTF-16 unit */
+	unsigned lead;		/* the lead byte of a pair (gb18030: the first byte of a sequence), or the first byte of a UTF-16 unit */
 	unsigned lead_surrogate;	/* UTF-16: a high surrogate waiting for its low one; 0 when none */
 	int have_lead;		/* UTF-16: 1 when lead holds a byte (a UTF-16 byte can be 0; for the others 0 is no lead) */
 	int jis0212;		/* EUC-JP: 1 when the pair being read is of the JIS X 0212 index */
+	unsigned second;	/* gb18030: the second byte of a four-byte sequence; 0 when none */
+	unsigned third;		/* gb18030: the third byte of one; 0 when none */
 	int replaced;		/* replacement: 1 once its one error was made */
 	unsigned long errors;	/* how many sequences were errors since the stream began */
 };
@@ -117,6 +115,15 @@ extern const uint16_t wb_encoding_jis0208[];
 extern const size_t wb_encoding_jis0208_count;
 extern const uint16_t wb_encoding_jis0212[];
 extern const size_t wb_encoding_jis0212_count;
+extern const uint16_t wb_encoding_gb18030[];
+extern const size_t wb_encoding_gb18030_count;
+extern const uint32_t wb_encoding_gb18030_ranges[][2];
+extern const size_t wb_encoding_gb18030_ranges_count;
+extern const uint16_t wb_encoding_big5[];
+extern const size_t wb_encoding_big5_count;
+extern const unsigned char wb_encoding_big5_plane2[];
+extern const uint16_t wb_encoding_euc_kr[];
+extern const size_t wb_encoding_euc_kr_count;
 
 /*
  * Returns the encoding a label names, or WB_ENCODING_NONE.
@@ -133,7 +140,7 @@ int wb_encoding_from_ascii(const unsigned char *label, size_t length);
 /* Returns the standard's name of an encoding ("Shift_JIS", "windows-1252"), or "UTF-8" for a value that is not one. */
 const char *wb_encoding_name(int encoding);
 
-/* Returns 1 when this library has a decoder for the encoding, 0 for GBK, gb18030, Big5 and EUC-KR. */
+/* Returns 1 for each encoding of the standard (this library has a decoder for every one), 0 for a value that is not one. */
 int wb_encoding_decodes(int encoding);
 
 /*
@@ -163,9 +170,8 @@ void wb_decoder_init(struct wb_decoder *decoder, int encoding);
  * Each sequence that is an error gives U+FFFD and adds one to the
  * decoder's errors, so a caller can tell an error from a real U+FFFD.  When
  * last is 1 the stream ends with these bytes, so a sequence left unfinished
- * is an error too.  Returns 0, ENOMEM, or EINVAL for UTF-8 and for an
- * encoding wb_encoding_decodes says 0 for (nothing is read, out is not
- * changed).
+ * is an error too.  Returns 0, ENOMEM, or EINVAL for UTF-8 and for a
+ * value that is not an encoding (nothing is read, out is not changed).
  */
 int wb_decoder_feed(struct wb_decoder *decoder, const unsigned char *bytes, size_t length, int last, struct wb_units *out);
 
@@ -173,9 +179,8 @@ int wb_decoder_feed(struct wb_decoder *decoder, const unsigned char *bytes, size
  * Decodes bytes as the Encoding Standard's "decode" does.
  *
  * A byte order mark makes the encoding UTF-8, UTF-16BE or UTF-16LE whatever
- * the one asked for, and is not part of the text; an encoding this library
- * has no decoder for is read as UTF-8.  *used is the encoding the bytes
- * were read in.  Returns 0, or ENOMEM.
+ * the one asked for, and is not part of the text.  *used is the encoding
+ * the bytes were read in.  Returns 0, or ENOMEM.
  */
 int wb_encoding_decode(int encoding, const unsigned char *bytes, size_t length, struct wb_units *out, int *used);
 

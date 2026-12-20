@@ -16,10 +16,9 @@
  * TypeError when the decoder is fatal), a leading byte order mark is
  * dropped unless ignoreBOM, and with {stream: true} an unfinished
  * sequence waits for the next call.  The other encodings are read by the
- * decoders of the base library (wb_decoder) with the same options.  GBK,
- * gb18030, Big5 and EUC-KR have no decoder there, so they are read as
- * UTF-8 while encoding still names them.  The labels "replacement" and
- * those of an encoding the standard does not list throw a RangeError.
+ * decoders of the base library (wb_decoder) with the same options.  The
+ * labels "replacement" and those of an encoding the standard does not list
+ * throw a RangeError.
  *
  * The input is an ArrayBuffer, a typed array or a DataView, or else any
  * array-like object (its length and its elements, each byte taken modulo
