@@ -204,7 +204,7 @@ struct css_engine {
 	uint64_t stat_dropped;
 	/* How many styles css_engine_restyle found current (they are not counted in stat_hits: the layout that follows counts its own). */
 	uint64_t stat_restyle_hits;
-	/* The bytes of the engine's arena that the computed styles of custom properties took (they stay until the engine goes: css_engine_arena_bytes). */
+	/* The bytes the engine took from its arena for what it keeps until it goes (custom properties, kept values, grid areas and names, shapes), not counting the tables that find them: css_engine_arena_bytes. */
 	uint64_t stat_arena;
 	/* The nodes of custom properties made so far, by content (custom_capacity places, a power of two, none before the first node; custom_count are taken). */
 	struct cascade_custom_slot *custom_slots;
@@ -462,6 +462,7 @@ static void cascade_align(struct css_style *style, unsigned bit, int *field, int
 static void cascade_tracks_copy(struct css_track *copy, const struct css_track *tracks, int count);
 static void cascade_tracks(struct css_engine *engine, struct css_style *style, const struct css_value *value, const struct css_track **tracks, int *count, struct css_track_repeat *repeat);
 static const struct css_line_names *cascade_line_names(struct css_engine *engine, const struct css_value *value);
+static void *cascade_arena_take(struct css_engine *engine, size_t size);
 static const void *cascade_keep(struct css_engine *engine, const void *data, size_t size);
 static const struct css_anchor_expr *cascade_anchor_resolve(struct css_engine *engine, const struct css_style *style, const struct css_anchor_expr *expr);
 static const struct css_gradient *cascade_gradient(struct css_engine *engine, const struct css_gradient *gradient, float font_size);
@@ -1179,12 +1180,12 @@ css_engine_detached_styles(
 	return detached;
 }
 
-/* Tells how many bytes of its arena the styles computed with custom properties took since the engine was made. */
+/* Tells how many bytes the engine keeps until it goes: what it took of its arena for computed values, and the tables that find them. */
 uint64_t
 css_engine_arena_bytes(
 	const struct css_engine *engine)
 {
-	return engine->stat_arena;
+	return engine->stat_arena + engine->kept_capacity * sizeof(*engine->kept_table) + engine->custom_capacity * sizeof(*engine->custom_slots);
 }
 
 /*
@@ -3527,10 +3528,10 @@ cascade_custom_intern(
 	}
 
 	/* The new node, in the engine's arena. */
-	engine->stat_arena += sizeof(*node);
-	node = wb_arena_zalloc(&engine->arena, sizeof(*node));
+	node = cascade_arena_take(engine, sizeof(*node));
 	if (node == NULL)
 		return ENOMEM;
+	memset(node, 0, sizeof(*node));
 	node->name = draft->name;
 	node->invalid = draft->invalid;
 	node->next = draft->next;
@@ -4160,8 +4161,7 @@ cascade_keep_tokens(
 		return 0;
 
 	/* The tokens. */
-	engine->stat_arena += count * sizeof(*copy);
-	copy = wb_arena_alloc(&engine->arena, count * sizeof(*copy));
+	copy = cascade_arena_take(engine, count * sizeof(*copy));
 	if (copy == NULL)
 		return ENOMEM;
 	memcpy(copy, tokens, count * sizeof(*copy));
@@ -4170,8 +4170,7 @@ cascade_keep_tokens(
 	for (index = 0; index < count; index++) {
 		if (copy[index].text == NULL || copy[index].length == 0)
 			continue;
-		engine->stat_arena += copy[index].length * sizeof(uint16_t);
-		text = wb_arena_alloc(&engine->arena, copy[index].length * sizeof(uint16_t));
+		text = cascade_arena_take(engine, copy[index].length * sizeof(uint16_t));
 		if (text == NULL)
 			return ENOMEM;
 		memcpy(text, copy[index].text, copy[index].length * sizeof(uint16_t));
@@ -8134,7 +8133,7 @@ cascade_line_names(
 	}
 
 	/* A new copy. */
-	copy = wb_arena_alloc(&engine->arena, lines * sizeof(*copy));
+	copy = cascade_arena_take(engine, lines * sizeof(*copy));
 	if (copy == NULL)
 		return NULL;
 	memcpy(copy, value->tracks->names, lines * sizeof(*copy));
@@ -8794,20 +8793,20 @@ cascade_subgrid(
 	return cascade_keep(engine, value->tracks->subgrid, strlen(value->tracks->subgrid) + 1U);
 }
 
-/* Keeps a declared shape in the engine's arena with its lengths computed. */
+/* Keeps a declared shape in the engine's arena with its lengths computed; the engine keeps one copy of each different shape. */
 static const struct css_shape *
 cascade_shape(
 	struct css_engine *engine,
 	const struct css_declared_shape *declared,
 	float font_size)
 {
+	struct css_shape shape;
 	struct css_shape *made;
 	size_t index;
 
-	/* The shape, zeroed. */
-	made = wb_arena_zalloc(&engine->arena, sizeof(*made));
-	if (made == NULL)
-		return NULL;
+	/* The shape, zeroed (the padding too, for the comparison of kept copies). */
+	memset(&shape, 0, sizeof(shape));
+	made = &shape;
 	made->kind = declared->kind;
 	made->box = declared->box;
 	made->rounded = declared->rounded;
@@ -8842,7 +8841,7 @@ cascade_shape(
 	}
 
 	/* The shape is kept. */
-	return made;
+	return cascade_keep(engine, &shape, sizeof(shape));
 }
 
 /*
@@ -9339,6 +9338,21 @@ cascade_kept_grow(
 	return 0;
 }
 
+/* Takes bytes of the engine's arena for a value kept until the engine goes, and counts them (css_engine_arena_bytes). */
+static void *
+cascade_arena_take(
+	struct css_engine *engine,
+	size_t size)
+{
+	void *piece;
+
+	/* The bytes, counted only when they were given. */
+	piece = wb_arena_alloc(&engine->arena, size);
+	if (piece != NULL)
+		engine->stat_arena += size;
+	return piece;
+}
+
 /* Copies a value into the engine's arena, once for each different value. */
 static const void *
 cascade_keep(
@@ -9359,7 +9373,7 @@ cascade_keep(
 	}
 
 	/* A new copy. */
-	copy = wb_arena_alloc(&engine->arena, size);
+	copy = cascade_arena_take(engine, size);
 	if (copy == NULL)
 		return NULL;
 	memcpy(copy, data, size);
@@ -9546,7 +9560,7 @@ cascade_keep_areas(
 	}
 
 	/* A new copy. */
-	copy = wb_arena_alloc(&engine->arena, sizeof(*copy));
+	copy = cascade_arena_take(engine, sizeof(*copy));
 	if (copy == NULL)
 		return NULL;
 	memcpy(copy, areas, sizeof(*copy));

@@ -52,7 +52,7 @@ static uint64_t page_paint_next;
  * (page_lend_layout), a list painted (page_lend_paint) or the sticky boxes
  * moved for a scroll (page_sticky_sync).
  */
-/* The most bytes of its arena the styles of custom properties may take in an engine kept across changes, and the most styles it may keep, before it is made again. */
+/* The most bytes the values the engine keeps may take in an engine kept across changes, and the most styles it may keep, before it is made again. */
 #define PAGE_STYLE_ARENA_MAX	(32ULL * 1024ULL * 1024ULL)
 #define PAGE_STYLE_KEPT_MAX	100000ULL
 
@@ -2293,7 +2293,7 @@ page_styles_reusable(
 	if (dom_change_needs_sheets(page->document))
 		return 0;
 
-	/* An engine that kept a lot is made again (what custom properties took of its arena stays until it goes). */
+	/* An engine that kept a lot is made again (the values the engine keeps stay until it goes). */
 	if (css_engine_arena_bytes(page->css) > PAGE_STYLE_ARENA_MAX || css_engine_kept_styles(page->css) > PAGE_STYLE_KEPT_MAX)
 		return 0;
 	return 1;
