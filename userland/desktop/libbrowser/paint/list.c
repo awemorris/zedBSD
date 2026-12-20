@@ -198,6 +198,9 @@ static void list_borders(struct list_walk *walk, const struct layout_box *box);
 static int list_point_borders(struct list_walk *walk, const struct layout_box *box);
 static void list_inline_floats(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth);
 static void list_lines(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth);
+static void list_line_fragment(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, const struct layout_line *line, const struct layout_fragment *fragment, layout_unit left, layout_unit top);
+static int list_fit_prefix(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit room, int least, size_t *units, layout_unit *width);
+static void list_line_ellipsis(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, const struct layout_line *line, layout_unit left, layout_unit top);
 static void list_inline_decoration(struct list_walk *walk, const struct layout_decoration *decoration, layout_unit left, layout_unit baseline);
 static void list_inline_decoration_vertical(struct list_walk *walk, const struct layout_decoration *decoration, const struct layout_line *line,
     layout_unit left, layout_unit top, layout_unit height, int mode);
@@ -1510,6 +1513,230 @@ list_point_borders(
 	return 1;
 }
 
+/*
+ * Adds one fragment of a block's line: an inline block paints itself where
+ * the line put it, faded by the inline boxes around it; text and replaced
+ * boxes stand on the line's baseline.
+ */
+static void
+list_line_fragment(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	const struct layout_box *layer,
+	int depth,
+	const struct layout_line *line,
+	const struct layout_fragment *fragment,
+	layout_unit left,
+	layout_unit top)
+{
+	size_t first;
+	float opacity;
+
+	/* An inline block paints itself where the line put it, faded by the inline boxes around it. */
+	if (fragment->box->atomic) {
+		opacity = list_inline_opacity(fragment->box);
+		if (opacity <= LIST_OPACITY_NONE)
+			return;
+		first = walk->list->items.count;
+		list_box(walk, fragment->box, layer, depth);
+		if (opacity < 1.0f)
+			list_fade(walk, first, opacity);
+		return;
+	}
+
+	/* Text and replaced boxes. */
+	if (box->vertical_inline == 2) {
+		/* sideways-lr: the glyphs turn counterclockwise and the line runs up from the content box's bottom. */
+		list_fragment(walk, fragment,
+		    left + line->y + line->baseline + fragment->shift,
+		    top + box->height - line->left - fragment->x, 2);
+	} else if (box->vertical_inline) {
+		list_fragment(walk, fragment,
+		    left + line->y + line->height - line->baseline - fragment->shift,
+		    top + line->left + fragment->x, 1);
+	} else {
+		list_fragment(walk, fragment, left + line->left + fragment->x,
+		    top + line->y + line->baseline + fragment->shift, 0);
+	}
+}
+
+/*
+ * Finds how much of a text fragment fits a room: the longest front part
+ * that is no wider, as a number of UTF-16 units and a width, cut between
+ * characters (a combining mark or a joined character stays with the
+ * character before it).  The width is measured as list_fragment sets the
+ * pen.  When none fits, a front part of one character is taken if least is
+ * set.
+ */
+static int
+list_fit_prefix(
+	struct list_walk *walk,
+	const struct layout_fragment *fragment,
+	layout_unit room,
+	int least,
+	size_t *units,
+	layout_unit *width)
+{
+	struct text_glyph glyph;
+	uint32_t code_point;
+	uint32_t next;
+	layout_unit whole;
+	layout_unit cluster;
+	layout_unit advance;
+	size_t offset;
+	size_t end;
+	size_t used;
+	int error;
+
+	/* Takes the characters one cluster at a time. */
+	offset = 0;
+	whole = 0;
+	while (offset < fragment->length) {
+		/* The cluster: a character and the ones that continue it. */
+		end = offset;
+		cluster = 0;
+		for (;;) {
+			used = wb_utf16_decode(fragment->text + end, fragment->length - end, &code_point);
+			error = text_glyph(walk->text, &fragment->font, code_point, 0, &glyph);
+			if (error != 0)
+				return error;
+			advance = (layout_unit)glyph.advance_units;
+			if (code_point == 0x09U) {
+				error = text_glyph(walk->text, &fragment->font, 0x20U, 0, &glyph);
+				if (error != 0)
+					return error;
+				advance = (layout_unit)glyph.advance_units * LIST_TAB_SPACES;
+			}
+			cluster += advance;
+			end += used;
+			if (end >= fragment->length)
+				break;
+			wb_utf16_decode(fragment->text + end, fragment->length - end, &next);
+			if (!text_is_cluster_extend(next) && code_point != 0x200dU)
+				break;
+		}
+
+		/* A cluster that does not fit ends the front part (the first one is taken only when least asks). */
+		if (whole + cluster > room && (offset != 0 || !least))
+			break;
+		whole += cluster;
+		offset = end;
+
+		/* Only the first cluster may be taken past the room. */
+		if (whole > room)
+			break;
+	}
+
+	/* Reports the front part. */
+	*units = offset;
+	*width = whole;
+	return 0;
+}
+
+/* The ellipsis character, as the text of a fragment. */
+static const uint16_t list_ellipsis[1] = { 0x2026U };
+
+/*
+ * Adds the text of a line that runs past the end edge of a block with
+ * text-overflow: ellipsis: what fits before the room for the ellipsis, the
+ * front of the text that is cut by it, and the ellipsis in the block's own
+ * font and colour.  The first character or inline block of the line stays
+ * (and is clipped) when nothing else fits.
+ */
+static void
+list_line_ellipsis(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	const struct layout_box *layer,
+	int depth,
+	const struct layout_line *line,
+	layout_unit left,
+	layout_unit top)
+{
+	const struct layout_fragment *fragment;
+	struct layout_fragment cut;
+	struct layout_fragment mark;
+	layout_unit limit;
+	layout_unit end;
+	layout_unit width;
+	size_t item;
+	size_t units;
+	int any;
+	int crossed;
+	int error;
+
+	/* The ellipsis stands where the content ends, and the content stops where it would no longer leave room for it. */
+	limit = line->ellipsis_edge - line->ellipsis_width;
+	end = 0;
+	for (item = 0; item < line->fragment_count; item++) {
+		fragment = &line->fragments[item];
+		if (box->marker_length != 0 && fragment->text == box->marker)
+			continue;
+		end = fragment->x;
+		break;
+	}
+	any = 0;
+	crossed = 0;
+
+	/* The fragments in order: the ones that fit, the one that is cut, and none after it. */
+	for (item = 0; item < line->fragment_count; item++) {
+		fragment = &line->fragments[item];
+		if (list_vt_inline_left_out(walk, fragment->box, box))
+			continue;
+
+		/* A list item's marker hangs outside the line's content. */
+		if (box->marker_length != 0 && fragment->text == box->marker) {
+			list_line_fragment(walk, box, layer, depth, line, fragment, left, top);
+			continue;
+		}
+		if (crossed)
+			continue;
+
+		/* What ends before the room for the ellipsis is painted whole. */
+		if (fragment->x + fragment->width <= limit) {
+			list_line_fragment(walk, box, layer, depth, line, fragment, left, top);
+			end = fragment->x + fragment->width;
+			if (!fragment->edge)
+				any = 1;
+			continue;
+		}
+
+		/* The first that does not: text keeps its front part. */
+		crossed = 1;
+		if (!fragment->box->atomic && fragment->box->kind == LAYOUT_TEXT && fragment->edge == 0) {
+			error = list_fit_prefix(walk, fragment, limit - fragment->x, !any, &units, &width);
+			if (error != 0) {
+				walk->error = error;
+				return;
+			}
+			if (units != 0) {
+				cut = *fragment;
+				cut.length = units;
+				cut.width = width;
+				list_line_fragment(walk, box, layer, depth, line, &cut, left, top);
+				end = fragment->x + width;
+				any = 1;
+			}
+		} else if ((fragment->box->atomic || fragment->box->kind == LAYOUT_REPLACED) && !any) {
+			/* An inline block or image that starts the line is kept whole (the block's clip cuts it). */
+			list_line_fragment(walk, box, layer, depth, line, fragment, left, top);
+			end = fragment->x + fragment->width;
+			any = 1;
+		}
+	}
+
+	/* The ellipsis, in the block's font and colour, and with its underline and shadow. */
+	memset(&mark, 0, sizeof(mark));
+	mark.box = (struct layout_box *)box;
+	mark.text = list_ellipsis;
+	mark.length = 1;
+	mark.font = line->ellipsis_font;
+	mark.color = line->ellipsis_color;
+	mark.underline = box->style->underline;
+	mark.width = line->ellipsis_width;
+	list_fragment(walk, &mark, left + line->left + end, top + line->y + line->baseline, 0);
+}
+
 /* Adds the text of a block's lines, and the inline blocks on them. */
 static void
 list_lines(
@@ -1524,8 +1751,6 @@ list_lines(
 	layout_unit top;
 	size_t index;
 	size_t item;
-	size_t first;
-	float opacity;
 
 	/* The content box's origin, which the lines are placed from. */
 	left = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
@@ -1544,37 +1769,17 @@ list_lines(
 			else
 				list_inline_decoration(walk, &line->decorations[item], left + line->left, top + line->y + line->baseline);
 		}
+
+		/* A horizontal line that ends with an ellipsis paints its text its own way. */
+		if (line->ellipsis == LAYOUT_ELLIPSIS_RIGHT && !box->vertical_inline) {
+			list_line_ellipsis(walk, box, layer, depth, line, left, top);
+			continue;
+		}
 		for (item = 0; item < line->fragment_count; item++) {
 			fragment = &line->fragments[item];
 			if (list_vt_inline_left_out(walk, fragment->box, box))
 				continue;
-
-			/* An inline block paints itself where the line put it, faded by the inline boxes around it. */
-			if (fragment->box->atomic) {
-				opacity = list_inline_opacity(fragment->box);
-				if (opacity <= LIST_OPACITY_NONE)
-					continue;
-				first = walk->list->items.count;
-				list_box(walk, fragment->box, layer, depth);
-				if (opacity < 1.0f)
-					list_fade(walk, first, opacity);
-				continue;
-			}
-
-			/* Text and replaced boxes. */
-			if (box->vertical_inline == 2) {
-				/* sideways-lr: the glyphs turn counterclockwise and the line runs up from the content box's bottom. */
-				list_fragment(walk, fragment,
-				    left + line->y + line->baseline + fragment->shift,
-				    top + box->height - line->left - fragment->x, 2);
-			} else if (box->vertical_inline) {
-				list_fragment(walk, fragment,
-				    left + line->y + line->height - line->baseline - fragment->shift,
-				    top + line->left + fragment->x, 1);
-			} else {
-				list_fragment(walk, fragment, left + line->left + fragment->x,
-				    top + line->y + line->baseline + fragment->shift, 0);
-			}
+			list_line_fragment(walk, box, layer, depth, line, fragment, left, top);
 		}
 	}
 }

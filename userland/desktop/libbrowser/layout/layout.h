@@ -147,7 +147,23 @@ struct layout_line {
 	/* The box whose forced break ended the line (a <br>, or a text box's preserved line feed at break_source), or NULL. */
 	const struct layout_box *break_box;
 	size_t break_source;
+	/*
+	 * Set when the line's content runs past its inline-end edge in a block that
+	 * ends such a line with an ellipsis (LAYOUT_ELLIPSIS_*, 0 for none).  The
+	 * layout is not changed by it: painting hides what is past the edge and
+	 * draws the ellipsis in the font and colour given here.  ellipsis_edge is
+	 * where the edge is, in the line's own coordinates (from line.left).
+	 */
+	int ellipsis;
+	layout_unit ellipsis_edge;
+	layout_unit ellipsis_width;
+	struct text_font ellipsis_font;
+	uint32_t ellipsis_color;
 };
+
+/* What layout_line.ellipsis says: the ellipsis stands at the line's right end, or at its left end. */
+#define LAYOUT_ELLIPSIS_RIGHT	1
+#define LAYOUT_ELLIPSIS_LEFT	2
 
 /*
  * The memory a block's lines (the line array, their fragments and decorations)
