@@ -15,7 +15,7 @@
 #include "kwl.h"
 #include "netdisp-send.h"
 #include "rdp-headless.h"
-#include "apps/mikuterm-common/netdisp-proto.h"
+#include "apps/terminal/common/netdisp-proto.h"
 #include "userland/desktop/wayland/backend/keiland-backend.h"
 #include "userland/desktop/libmedia/media-encoder.h"
 

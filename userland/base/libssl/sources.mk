@@ -5,7 +5,7 @@
 
 #
 # The source list of libssl, read by its Makefile and by the builds of the other systems: the Windows build
-# (apps/mikuscape-win32/Makefile) takes LIBSSL_SOURCES into one static library, the zedBSD build into a shared
+# (apps/browser/win32/Makefile) takes LIBSSL_SOURCES into one static library, the zedBSD build into a shared
 # one.  No file depends on the operating system (the socket and the clock are libcrypto's cryc-os).
 #
 

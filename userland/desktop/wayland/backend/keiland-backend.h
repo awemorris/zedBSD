@@ -10,8 +10,8 @@
  *
  * libkeiland-backend holds every piece of the desktop that differs between
  * zedBSD, Linux and FreeBSD.  This header is the one interface they share:
- * userland/desktop/wayland/backend/zedbsd, apps/keiland-linux/backend and
- * apps/keiland-freebsd/backend each implement it, and only the compositor
+ * userland/desktop/wayland/backend/zedbsd, apps/keiland/linux/backend and
+ * apps/keiland/freebsd/backend each implement it, and only the compositor
  * calls it.  Applications never see it; they reach the system through the
  * compositor's extensions and libkeiland.  Nothing here includes a header of
  * the compositor or of libkeiland, and an implementation reports to the

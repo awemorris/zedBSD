@@ -181,7 +181,7 @@ file, and the ports tree uses the same cross environment.
 
 **`foreign.mk`** has targets for the host side, not for building a zedBSD platform: `mikuscape-win32` and
 `terminal-win32` (Windows). The Keiland desktop's Linux and FreeBSD builds are not part of the zedBSD build: they are
-`apps/keiland-linux/Makefile` and `apps/keiland-freebsd/Makefile` (`mk/tools/keiland-prerequisites.sh` checks whether the
+`apps/keiland/linux/Makefile` and `apps/keiland/freebsd/Makefile` (`mk/tools/keiland-prerequisites.sh` checks whether the
 host's packages are sufficient).
 
 ### 3.3 libc, userland, rootfs and tracking
@@ -407,7 +407,7 @@ A rule that links or builds an output and then runs a check on it writes to `$@.
 | Tool | Contents |
 |---|---|
 | `gen-cross-toolchain.sh`, `gen-meson-cross.sh` | Called by `cross-env.mk`. They generate the compiler wrappers and the CMake and Meson files |
-| `keiland-prerequisites.sh` | Called by `apps/keiland-linux/Makefile` and `apps/keiland-freebsd/Makefile`. It checks the host's packages |
+| `keiland-prerequisites.sh` | Called by `apps/keiland/linux/Makefile` and `apps/keiland/freebsd/Makefile`. It checks the host's packages |
 | `gen-removed-files.py` | From the packages' records, builds the "list of moved files" that `sysinst prune-moved` uses |
 | `installer-manifest.py`, `installer-units.py`, `installer-live.py`, `installer-root-size.py` | Split the installer's image into units and assemble it |
 | `tr.py` | Keiland's translation catalogs |

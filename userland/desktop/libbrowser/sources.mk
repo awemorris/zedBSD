@@ -1,4 +1,4 @@
-# The source lists of libbrowser, read by its Makefile and by apps/mikuscape-win32/Makefile.
+# The source lists of libbrowser, read by its Makefile and by apps/browser/win32/Makefile.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 LIBBROWSER_DIR := userland/desktop/libbrowser
 
@@ -8,7 +8,7 @@ LIBBROWSER_DIR := userland/desktop/libbrowser
 # The script core (the base library, the virtual machine and the JavaScript language), then the engine
 # over it (HTML, the DOM, CSS, the bindings, the network, the pages, the layout and the painting).
 # The operating-system layer for the POSIX systems (zedBSD, Linux, FreeBSD); the script core uses its
-# clocks, random bytes and files.  The Windows files are listed by apps/mikuscape-win32/Makefile.
+# clocks, random bytes and files.  The Windows files are listed by apps/browser/win32/Makefile.
 LIBBROWSER_OS_SOURCES := $(LIBBROWSER_DIR)/base/os-system-posix.c \
 	$(LIBBROWSER_DIR)/base/os-file-posix.c \
 	$(LIBBROWSER_DIR)/base/os-time-posix.c

@@ -1,4 +1,4 @@
-# The source list of libwebp, read by its Makefile, platform/common/userland-dynamic.mk and apps/mikuscape-win32/Makefile.
+# The source list of libwebp, read by its Makefile, platform/common/userland-dynamic.mk and apps/browser/win32/Makefile.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 LIBWEBP_SOURCES := userland/desktop/libwebp/common.c \
 	userland/desktop/libwebp/riff.c \

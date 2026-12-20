@@ -87,8 +87,8 @@ LIBKEILAND_LINUX_OWN_SOURCES := \
 
 # Files of other builds that this layer compiles as they are: the pump of the sound's streams and alsa-lib's PCMs.
 LIBKEILAND_LINUX_BORROWED_SOURCES := \
-	apps/keiland-linux/backend/audio/pump.c \
-	apps/keiland-linux/backend/audio-stream-linux.c
+	apps/keiland/linux/backend/audio/pump.c \
+	apps/keiland/linux/backend/audio-stream-linux.c
 
 # The security keys: libkeiland's own files, libpasskey (Linux's /dev/hidrawN) and, for the cryptography of libpasskey, libcrypto's
 # sources (the shared library of zedBSD is not here; its symbols stay inside libkeiland, as they do inside the browser's engine).

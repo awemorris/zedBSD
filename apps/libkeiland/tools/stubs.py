@@ -4,8 +4,8 @@
 # SPDX-License-Identifier: Zlib
 """Writes a platform layer's unsupported.c: the stubs of libkeiland on a system without a Keiland compositor.
 
-A layer's build (the Windows build's apps/mikuscape-win32/Makefile, the Linux build's
-apps/mikuscape-linux/Makefile) is libkeiland's common files and the layer's own files.  Every public
+A layer's build (the Windows build's apps/browser/win32/Makefile, the Linux build's
+apps/browser/linux/Makefile) is libkeiland's common files and the layer's own files.  Every public
 function (exports.py --list) that none of them defines, and every function of libkeiland's own that
 they call but none defines (the files left to the Wayland backend), gets a stub here: a function
 returning int returns ENOTSUP, a pointer NULL, another value 0, and a void function does nothing;
@@ -46,7 +46,7 @@ def build_directory(layer):
 # "vulkan_guard" the macro that stands around what needs Vulkan's headers (None: no guard).
 LAYERS = {
     "win32": {
-        "make": ["-f", "apps/mikuscape-win32/Makefile", "WIN32_ARCH=x86_64",
+        "make": ["-f", "apps/browser/win32/Makefile", "WIN32_ARCH=x86_64",
                  "MIKUSCAPE_WIN32_SOURCES=build/tmp/mikuscape-win32-sources"],
         "build_variable": "MIKUSCAPE_WIN32_BUILD",
         "objects": "LIBKEILAND_WIN32_OBJECTS",
@@ -57,7 +57,7 @@ LAYERS = {
         "vulkan_guard": "KEILAND_WIN32_NO_VULKAN",
     },
     "linux": {
-        "make": ["-f", "apps/mikuscape-linux/Makefile"],
+        "make": ["-f", "apps/browser/linux/Makefile"],
         "build_variable": "MIKUSCAPE_LINUX_BUILD",
         "objects": "LIBKEILAND_LINUX_OBJECTS",
         "nm": "nm",

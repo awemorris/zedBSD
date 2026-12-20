@@ -5,7 +5,7 @@
 
 # The Linux build of libyolox.so for the host tests; the zedBSD build remains in Makefile.
 # It is not in KEILAND_LINUX_PACKAGES: build it alone with
-#   make -f apps/keiland-linux/Makefile KEILAND_LINUX_PACKAGES=userland/desktop/libyolox/Makefile.linux \
+#   make -f apps/keiland/linux/Makefile KEILAND_LINUX_PACKAGES=userland/desktop/libyolox/Makefile.linux \
 #        KEILAND_LINUX_BUILD=<dir> <dir>/lib/libyolox.so
 
 KEILAND_LINUX_YOLOX_SOURCES := userland/desktop/libyolox/model.c \

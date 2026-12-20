@@ -12,7 +12,7 @@
  * an RDP/H.264 viewer session using librdp + libmedia.
  */
 
-#include "apps/mikuterm-common/netdisp-proto.h"
+#include "apps/terminal/common/netdisp-proto.h"
 #include "userland/desktop/rdp/rdp-client.h"
 #include "userland/desktop/librdp/rdp.h"
 

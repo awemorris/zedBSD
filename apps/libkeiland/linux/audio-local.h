@@ -22,9 +22,9 @@
  * them to a file.
  *
  * A backend stream is keiland-backend.h's: a ring in a sealed memfd and a
- * pump thread (apps/keiland-linux/backend/audio/pump.c) that carries the
+ * pump thread (apps/keiland/linux/backend/audio/pump.c) that carries the
  * frames from the ring to a device, alsa-lib's PCM
- * (apps/keiland-linux/backend/audio-stream-linux.c) or a clock's; what
+ * (apps/keiland/linux/backend/audio-stream-linux.c) or a clock's; what
  * comes of it is taken with kl_backend_audio_stream_next.
  */
 

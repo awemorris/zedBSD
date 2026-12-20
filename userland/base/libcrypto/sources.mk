@@ -5,7 +5,7 @@
 
 #
 # The source lists of libcrypto, read by its Makefile and by the builds of the other systems: the Windows
-# build (apps/mikuscape-win32/Makefile) takes LIBCRYPTO_SOURCES and LIBCRYPTO_WIN32_SOURCES into one
+# build (apps/browser/win32/Makefile) takes LIBCRYPTO_SOURCES and LIBCRYPTO_WIN32_SOURCES into one
 # static library, the zedBSD build takes LIBCRYPTO_SOURCES and LIBCRYPTO_POSIX_SOURCES into a shared one.
 # Every file that does not depend on the operating system.
 # The files that depend on the operating system, one per system.

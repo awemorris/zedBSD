@@ -57,7 +57,7 @@ The interface is the C headers under [include/libc/keiland/](../../include/libc/
 
 ## Prerequisites
 
-- A C compiler and libkeiland: the zedBSD sysroot, or the Keiland build for Linux or FreeBSD (`apps/keiland-linux/Makefile`, `apps/keiland-freebsd/Makefile`).
+- A C compiler and libkeiland: the zedBSD sysroot, or the Keiland build for Linux or FreeBSD (`apps/keiland/linux/Makefile`, `apps/keiland/freebsd/Makefile`).
 - A running Keiland compositor to show the windows. The programs run inside a Keiland session, where `WAYLAND_DISPLAY` names the compositor's socket.
 - A TrueType font for the text (chapters 4 to 7). Keiland installs its own as `keiland.ttf` and `keiland-fallback.ttf` in the desktop's font directory: `/usr/share/fonts` on zedBSD.
 

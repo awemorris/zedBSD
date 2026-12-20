@@ -12,7 +12,7 @@
  */
 
 #include "../dma-sync.h"
-#include "apps/keiland-freebsd/compat/freebsd/dma-sync.h"
+#include "apps/keiland/freebsd/compat/freebsd/dma-sync.h"
 #include <stdint.h>
 #include <sys/ioccom.h>
 #include <sys/ioctl.h>

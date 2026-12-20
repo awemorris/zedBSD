@@ -176,7 +176,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/host-read-rules.c \
 	userland/desktop/wayland/netdisp.c \
 	userland/desktop/wayland/netdisp-send.c \
-	apps/mikuterm-common/netdisp-proto.c \
+	apps/terminal/common/netdisp-proto.c \
 	userland/tests/vkdemo/display.c \
 	userland/desktop/artwork/mark.c \
 	userland/desktop/picture/color-glyph.c \

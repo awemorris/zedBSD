@@ -6,7 +6,7 @@
  */
 
 /*
- * The devices of the clock, for the pump (apps/keiland-linux/backend/audio/
+ * The devices of the clock, for the pump (apps/keiland/linux/backend/audio/
  * pump.h) of libkeiland's layer for a plain Wayland compositor on Linux:
  * a device that takes the frames at the stream's rate by CLOCK_MONOTONIC
  * while it runs, as a sound card would, and holds at most 40 ms of them.
@@ -18,7 +18,7 @@
  */
 
 #include "apps/libkeiland/linux/audio-local.h"
-#include "apps/keiland-linux/backend/audio/pump.h"
+#include "apps/keiland/linux/backend/audio/pump.h"
 
 #include <errno.h>
 #include <fcntl.h>

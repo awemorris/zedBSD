@@ -10,7 +10,7 @@
  * ChaCha20 + HMAC-SHA256 roundtrip.
  */
 
-#include "apps/mikuterm-common/netdisp-proto.h"
+#include "apps/terminal/common/netdisp-proto.h"
 
 #include <assert.h>
 #include <stdio.h>

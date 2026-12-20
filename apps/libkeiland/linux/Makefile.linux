@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: Zlib
 
 # libkeiland.so of the plain Wayland layer of Linux, built with the rules of
-# apps/keiland-linux/rules.mk; apps/mikuscape-linux/Makefile includes it.
+# apps/keiland/linux/rules.mk; apps/browser/linux/Makefile includes it.
 include $(dir $(lastword $(MAKEFILE_LIST)))linux.mk
 
 $(eval $(call KEILAND_LINUX_LIBRARY,keiland,libkeiland.so,$(LIBKEILAND_LINUX_SOURCES),libwayland-client.so libtruetype.so libpng.so libvulkan.so.1,-lm,userland/desktop/libkeiland/exports.map))

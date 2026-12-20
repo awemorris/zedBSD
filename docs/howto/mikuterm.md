@@ -7,8 +7,8 @@ as a portable Windows program whose tabs are SSH connections. The terminal
 core, libkeiland's Windows layer, libtruetype, libcrypto and zedBSD's
 own SSH client ([`userland/base/ssh`](../../userland/base/ssh)) are linked
 into one `mikuterm.exe`. The program is in
-[`apps/terminal-win32`](../../apps/terminal-win32); the code shared with its
-Linux and Android builds is in [`apps/mikuterm-common`](../../apps/mikuterm-common).
+[`apps/terminal/win32`](../../apps/terminal/win32); the code shared with its
+Linux and Android builds is in [`apps/terminal/common`](../../apps/terminal/common).
 Connecting to WSL has its own guide: [mikuterm and WSL](mikuterm-wsl.md).
 
 ## What you need
@@ -19,9 +19,9 @@ Connecting to WSL has its own guide: [mikuterm and WSL](mikuterm-wsl.md).
 - No installation. Unpack the ZIP anywhere you can write. mikuterm uses no
   registry entry, no `%APPDATA%` and no administrator rights; it reads and
   writes only its own folder.
-- Build: CMake in `apps/terminal-win32` with llvm-mingw (toolchain files
+- Build: CMake in `apps/terminal/win32` with llvm-mingw (toolchain files
   under `cmake/`); the `zip` target makes the ZIPs.
-- A Linux build (`apps/terminal-linux`) is a Wayland program with the same
+- A Linux build (`apps/terminal/linux`) is a Wayland program with the same
   tabs. Its folder is `$XDG_CONFIG_HOME/mikuterm`. It has no WSL row, and it
   has `[l] Login Shell`.
 

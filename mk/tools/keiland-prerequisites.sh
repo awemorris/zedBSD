@@ -1,6 +1,6 @@
 #!/bin/sh
 # The host packages the native Keiland builds need, and the install after a build:
-# apps/keiland-linux/Makefile and apps/keiland-freebsd/Makefile run this before and after the build (their build target).
+# apps/keiland/linux/Makefile and apps/keiland/freebsd/Makefile run this before and after the build (their build target).
 #
 #   keiland-prerequisites.sh check linux|freebsd
 #       Lists the packages the build needs that the host's package manager (apt, dnf or yum, pacman; FreeBSD's pkg)
