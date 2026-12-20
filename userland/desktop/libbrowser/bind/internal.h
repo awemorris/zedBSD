@@ -373,6 +373,8 @@ struct bind_window {
 	uint64_t mutation_priority;
 	/* The prelude's function that follows a clicked hyperlink (NULL until the prelude sets it). */
 	struct vm_cell *follow_hyperlink;
+	/* The prelude's function that carries out a form's submission after its submit event (NULL until the prelude sets it). */
+	struct vm_cell *submit_form;
 	/* A top-level window's navigation to another document a script asked for, which the program carries out (NULL for none). */
 	char *top_navigation;
 	int top_navigation_replace;

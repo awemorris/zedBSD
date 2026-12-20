@@ -33,7 +33,10 @@ static PORTABLE_THREAD_LOCAL struct net_loader_client *network_thread_client;
  * thread never touches a socket), anything else, or any resource of a
  * page without a loader, read as page_fetch reads it.  href is resolved
  * against the page's base; bytes receives the body and final_url (which
- * may be NULL) the URL after the redirects.  Returns 0 or an errno value.
+ * may be NULL) the URL after the redirects.  An empty href names the
+ * document's own URL (a script's request means that); an element's
+ * source is checked by its caller with page_url_blank first.  Returns 0
+ * or an errno value.
  */
 int
 page_fetch_now(
