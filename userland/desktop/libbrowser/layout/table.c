@@ -665,8 +665,6 @@ table_cell_widths(
 	int *fixed,
 	float *percent)
 {
-	struct layout_context context;
-	struct wb_vector floats;
 	struct css_style *style;
 	struct css_length width;
 	layout_unit frame;
@@ -692,18 +690,12 @@ table_cell_widths(
 	frame = table_frame(cell);
 	*most = content + frame;
 
-	/* The narrowest: its content laid out as narrow as it goes. */
-	tree->measuring++;
-	tree->narrowest++;
-	layout_context_begin(tree, &context, &floats);
-	error = layout_block(tree, cell, 0);
-	layout_context_end(tree, &context);
-	tree->narrowest--;
-	tree->measuring--;
+	/* The narrowest: its content laid out as narrow as it goes (kept in the cell, as nested tables measure it again while their ancestors are measured). */
+	error = layout_narrowest(tree, cell, &content);
 	style->width = width;
 	if (error != 0)
 		return error;
-	*least = layout_content_width(cell, 0) + frame;
+	*least = content + frame;
 
 	/* A width of its own in pixels is both (at least the narrowest). */
 	if (width.unit == CSS_UNIT_PX) {
