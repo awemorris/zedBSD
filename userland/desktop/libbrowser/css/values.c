@@ -300,6 +300,7 @@ static const struct values_name values_names[] = {
 	{ "container-type", CSS_PROP_CONTAINER_TYPE },
 	{ "border-collapse", CSS_PROP_BORDER_COLLAPSE },
 	{ "caption-side", CSS_PROP_CAPTION_SIDE },
+	{ "table-layout", CSS_PROP_TABLE_LAYOUT },
 	{ "column-count", CSS_PROP_COLUMN_COUNT },
 	{ "column-width", CSS_PROP_COLUMN_WIDTH },
 	{ "column-fill", CSS_PROP_COLUMN_FILL },
@@ -492,6 +493,13 @@ static const struct values_keyword values_border_collapse[] = {
 static const struct values_keyword values_caption_side[] = {
 	{ "top", 0 },
 	{ "bottom", 1 },
+	{ NULL, 0 }
+};
+
+/* The keywords of table-layout (css_style's table_layout). */
+static const struct values_keyword values_table_layout[] = {
+	{ "auto", 0 },
+	{ "fixed", 1 },
 	{ NULL, 0 }
 };
 
@@ -3256,6 +3264,9 @@ values_single(
 		break;
 	case CSS_PROP_CAPTION_SIDE:
 		table = values_caption_side;
+		break;
+	case CSS_PROP_TABLE_LAYOUT:
+		table = values_table_layout;
 		break;
 	case CSS_PROP_COLUMN_FILL:
 		table = values_column_fill;

@@ -1028,6 +1028,12 @@ struct css_background_layer {
 	struct css_length size[2];
 };
 
+/* The values of table-layout. */
+enum css_table_layout {
+	CSS_TABLE_LAYOUT_AUTO,
+	CSS_TABLE_LAYOUT_FIXED
+};
+
 /*
  * The computed style of one element: every property this pass knows, with
  * lengths in pixels where they do not depend on the layout.  Colors are
@@ -1252,6 +1258,8 @@ struct css_style {
 	float border_spacing[2];
 	int border_collapse;
 	int caption_side;
+	/* table-layout (css_table_layout; not inherited). */
+	int table_layout;
 	/* Multiple columns: column-count (0 for auto), column-width in pixels (0 for auto), column-fill, column-span, and the breaks (css_break_*). */
 	int multicol_count;
 	float multicol_width;
@@ -1488,10 +1496,14 @@ struct css_media_env {
 	float resolution;
 	float device_width;
 	float device_height;
+	/* Nonzero when scripting is enabled for the document (the scripting media feature). */
+	int scripting;
 };
 int css_media_text_matches(const uint16_t *units, size_t length, const struct css_media_env *env, int *matches);
 void css_engine_set_viewport(struct css_engine *engine, float width, float height);
 void css_engine_set_color_scheme(struct css_engine *engine, int dark);
+/* Tells the engine whether scripting is enabled for its document (an engine starts with it enabled). */
+void css_engine_set_scripting(struct css_engine *engine, int scripting);
 /* Tells the engine the screen's size in CSS pixels (device-width, device-height); 0 and 0 when not known. */
 void css_engine_set_screen(struct css_engine *engine, float width, float height);
 /* Sets how the URLs of the style attributes the engine reads are made absolute (NULL: as written). */
@@ -1550,6 +1562,8 @@ extern const char *const css_blend_names[];
 int css_engine_apply_text(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const char *text);
 int css_engine_compute_vt_pseudo(struct css_engine *engine, struct dom_element *element, int pseudo, const struct vm_string *name, const struct vm_string *classes, int siblings, const struct css_style *parent, struct css_style *style);
 void css_initial_style(struct css_style *style);
+/* Whether a box of a style is the containing block of the fixed boxes inside it (root: the box is the document's root). */
+int css_style_contains_fixed(const struct css_style *style, int root);
 /* How many layers a style's background has (the length of its background-image list; at least one). */
 int css_background_layer_count(const struct css_style *style);
 /* Resolves the entries of a style's background lists that belong to a layer (a list shorter than the layers repeats). */

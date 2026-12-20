@@ -148,6 +148,8 @@ struct css_engine {
 	float screen_height;
 	/* Nonzero when the view's color scheme is dark (prefers-color-scheme). */
 	int dark;
+	/* Nonzero when scripting is enabled for the document (the scripting media feature). */
+	int scripting;
 	struct wb_vector class_keys;
 	struct wb_vector candidates;
 	struct wb_units word;
@@ -516,6 +518,7 @@ css_engine_create(
 	created->base_zoom = 1.0f;
 	created->zoom_rel = 1.0f;
 	created->root_zoom = 1.0f;
+	created->scripting = 1;
 	created->line_px = CASCADE_DEFAULT_FONT_SIZE * 1.2f;
 	created->root_line_px = CASCADE_DEFAULT_FONT_SIZE * 1.2f;
 	created->viewport_width = CASCADE_DEFAULT_VIEWPORT_WIDTH;
@@ -1028,6 +1031,7 @@ cascade_media_env(
 	env->resolution = engine->base_zoom;
 	env->device_width = engine->screen_width;
 	env->device_height = engine->screen_height;
+	env->scripting = engine->scripting;
 }
 
 /*
@@ -1052,6 +1056,30 @@ css_engine_set_color_scheme(
 
 	/* Remembers the scheme. */
 	engine->dark = scheme;
+}
+
+/*
+ * Sets whether scripting is enabled for the engine's document, which the
+ * scripting media feature tests (an engine starts with it enabled).
+ */
+void
+css_engine_set_scripting(
+	struct css_engine *engine,
+	int scripting)
+{
+	int enabled;
+
+	/* Enabled as 0 or 1. */
+	enabled = 0;
+	if (scripting)
+		enabled = 1;
+
+	/* The styles computed in the other state may differ (its media queries). */
+	if (engine->scripting != enabled)
+		cascade_style_forget(engine);
+
+	/* Remembers the state. */
+	engine->scripting = enabled;
 }
 
 /*
@@ -2165,6 +2193,32 @@ css_initial_style(
 	style->outline_style = CSS_BORDER_NONE;
 	style->outline_color = CSS_CURRENT_COLOR;
 	style->text_decoration_current_color = 1;
+}
+
+/*
+ * Tells whether a box of a style is the containing block of the fixed boxes
+ * inside it: a transform, a filter or a backdrop filter (not the root's), a
+ * will-change that names one of those, paint or layout containment, or a
+ * content-visibility that is not visible (which contains the paint).
+ * https://drafts.csswg.org/css-transforms-1/#containing-block-for-all-descendants
+ * https://drafts.fxtf.org/filter-effects-1/#FilterProperty
+ * https://drafts.csswg.org/css-contain-2/#containment-paint
+ */
+int
+css_style_contains_fixed(
+	const struct css_style *style,
+	int root)
+{
+	/* A transform, or a will-change that names a property that makes one. */
+	if (style->transform_set || (style->will_change_contains & 1) != 0)
+		return 1;
+
+	/* A filter or a backdrop filter, except the root's. */
+	if (!root && (style->filter_count != 0 || style->backdrop_filter_count != 0))
+		return 1;
+
+	/* Layout or paint containment, which content-visibility auto and hidden bring. */
+	return (style->contain & 6U) != 0 || style->content_visibility != 0;
 }
 
 /* Makes the URL values of parsed declarations absolute with the engine's resolver; one it cannot resolve stays. */
@@ -4628,6 +4682,7 @@ cascade_container_holds(
 		env.resolution = 1.0f;
 		env.device_width = 0.0f;
 		env.device_height = 0.0f;
+		env.scripting = engine->scripting;
 		return css_media_matches(conditions, &env);
 	}
 	return 0;
@@ -7074,6 +7129,9 @@ cascade_apply(
 	case CSS_PROP_CAPTION_SIDE:
 		style->caption_side = value->keyword;
 		break;
+	case CSS_PROP_TABLE_LAYOUT:
+		style->table_layout = value->keyword;
+		break;
 	case CSS_PROP_COLUMN_COUNT:
 		style->multicol_count = (int)value->number;
 		break;
@@ -7822,6 +7880,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_CAPTION_SIDE:
 		style->caption_side = parent->caption_side;
+		break;
+	case CSS_PROP_TABLE_LAYOUT:
+		style->table_layout = parent->table_layout;
 		break;
 	case CSS_PROP_COLUMN_COUNT:
 		style->multicol_count = parent->multicol_count;

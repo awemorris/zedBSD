@@ -14,8 +14,8 @@
  * for reduced motion; the features that depend only on that are decided
  * while parsing, and the width, height, aspect ratio, orientation, the
  * resolution (the document's device pixels per CSS pixel), the device's
- * size and the color scheme (light or dark, as the program set its
- * view's) stay tests.  A feature this pass does not know
+ * size, the color scheme (light or dark, as the program set its
+ * view's) and scripting (the document's) stay tests.  A feature this pass does not know
  * makes its query false.
  */
 
@@ -43,7 +43,8 @@ enum media_feature {
 	MEDIA_FEATURE_COLOR_SCHEME,
 	MEDIA_FEATURE_DEVICE_WIDTH,
 	MEDIA_FEATURE_DEVICE_HEIGHT,
-	MEDIA_FEATURE_DEVICE_ASPECT_RATIO
+	MEDIA_FEATURE_DEVICE_ASPECT_RATIO,
+	MEDIA_FEATURE_SCRIPTING
 };
 
 /* How a test compares the feature with its value. */
@@ -145,6 +146,7 @@ static int media_range(const struct css_token *tokens, size_t count, struct css_
 static int media_feature_name(const struct css_token *token, int *feature, int *comparison);
 static int media_discrete_true(const struct css_token *name, const struct css_token *value);
 static int media_scheme(const struct css_token *name, const struct css_token *value, struct css_media_test *test);
+static int media_scripting(const struct css_token *name, const struct css_token *value, struct css_media_test *test);
 static int media_value(const struct css_token *tokens, size_t count, int feature, float *value);
 static int media_operator(const struct css_token *tokens, size_t count, size_t *index, int *comparison);
 static int media_flip(int comparison);
@@ -459,6 +461,9 @@ media_condition(
 
 	/* A name alone is a boolean test: a range feature is true, a discrete one unless its value is none. */
 	if (index >= count) {
+		/* scripting alone is the document's: true where scripting is enabled. */
+		if (media_scripting(name, NULL, test))
+			return 0;
 		known = media_feature_name(name, &feature, &comparison);
 		test->feature = MEDIA_FEATURE_CONSTANT;
 		test->value = 1;
@@ -502,6 +507,11 @@ media_condition(
 
 		/* The color scheme is the view's, tested when an element is styled. */
 		known = media_scheme(name, &tokens[index], test);
+		if (known)
+			return 0;
+
+		/* So is scripting, tested when an element is styled. */
+		known = media_scripting(name, &tokens[index], test);
 		if (known)
 			return 0;
 
@@ -756,6 +766,44 @@ media_scheme(
 	}
 
 	/* The test is made. */
+	return 1;
+}
+
+/*
+ * Reads scripting, alone (NULL value) or with a value, into a test of the
+ * document's scripting: alone and enabled hold where it is enabled, none
+ * where it is not; initial-only and any other value hold nowhere.
+ * Returns 1 when the feature is scripting (the test is made), 0 otherwise.
+ */
+static int
+media_scripting(
+	const struct css_token *name,
+	const struct css_token *value,
+	struct css_media_test *test)
+{
+	int same;
+
+	/* Only scripting is the document's. */
+	same = css_ident_equal(name, "scripting");
+	if (!same)
+		return 0;
+
+	/* Alone, it holds where scripting is enabled. */
+	test->feature = MEDIA_FEATURE_SCRIPTING;
+	test->comparison = MEDIA_EQUAL;
+	test->value = 1;
+	if (value == NULL)
+		return 1;
+
+	/* enabled is 1 and none is 0; another value holds nowhere. */
+	if (value->type == CSS_TOKEN_IDENT && css_ident_equal(value, "enabled"))
+		return 1;
+	if (value->type == CSS_TOKEN_IDENT && css_ident_equal(value, "none")) {
+		test->value = 0;
+		return 1;
+	}
+	test->feature = MEDIA_FEATURE_CONSTANT;
+	test->value = 0;
 	return 1;
 }
 
@@ -1065,6 +1113,12 @@ media_test_holds(
 		/* The view's scheme: 0 light, 1 dark. */
 		actual = 0;
 		if (env->dark)
+			actual = 1;
+		break;
+	case MEDIA_FEATURE_SCRIPTING:
+		/* The document's scripting: 1 enabled, 0 none. */
+		actual = 0;
+		if (env->scripting)
 			actual = 1;
 		break;
 	default:

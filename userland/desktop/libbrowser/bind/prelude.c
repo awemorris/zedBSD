@@ -59,6 +59,7 @@ static int prelude_fire(struct vm_realm *realm, vm_value this_value, const vm_va
 static int prelude_element_target(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_form_query(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_form_units(struct vm_realm *realm, vm_value value, struct wb_units *units);
+static int prelude_control_disabled(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_follower(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_submitter(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_node_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -70,7 +71,10 @@ static int prelude_text_rects(struct vm_realm *realm, vm_value this_value, const
 static int prelude_set_popover(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_frame_proxy_maker(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_global(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int prelude_frame_opaque(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_window_post(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_window_closed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_window_relative(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_window_out_of_reach(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_window_wrapper(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_is_opaque(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sandbox_flags(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -930,6 +934,31 @@ prelude_form_query(
 	return 0;
 }
 
+/* controlDisabled(element): whether a form control is disabled, by its own attribute or by a disabled fieldset around it outside that fieldset's first legend. */
+static int
+prelude_control_disabled(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	int disabled;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only an element can be disabled. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return vm_throw_type_error(realm, "controlDisabled: parameter 1 is not an element.");
+
+	/* Succeeded: whether it is disabled. */
+	disabled = dom_element_disabled((const struct dom_element *)node);
+	*result = vm_value_boolean(disabled);
+	return 0;
+}
+
 /* Reads a value as a string into units (replacing what they held). */
 static int
 prelude_form_units(
@@ -1075,24 +1104,108 @@ prelude_frame_global(
 }
 
 /*
- * frameOpaque(element): whether the document an <iframe> element shows is out of reach of the element's own
- * window (an opaque origin, or another origin).
+ * The window an argument is the global of, or NULL (any other value, and a window that is gone): these natives of
+ * the window views take the global of the window they act on, and act on no other object.
  */
+static struct bind_window *
+prelude_view_target(
+	struct vm_realm *realm,
+	const vm_value *args,
+	unsigned count,
+	int *error)
+{
+	struct bind_window *window;
+
+	window = NULL;
+	*error = bind_window_of_global(realm, js_argument(args, count, 0), &window);
+	if (*error != 0)
+		return NULL;
+	return window;
+}
+
+/* windowPost(w, message, options, transfer): posts a message to the window w, as this window's script does. */
 static int
-prelude_frame_opaque(
+prelude_window_post(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
 	unsigned count,
 	vm_value *result)
 {
-	struct bind_window *child;
+	struct bind_window *target;
+	int error;
 
 	UNUSED_PARAMETER(this_value);
-	child = prelude_frame_window(realm, args, count);
-	*result = VM_VALUE_FALSE;
-	if (child != NULL && child->frame != NULL && child->frame->node.document->view != NULL)
-		*result = vm_value_boolean(!bind_window_reachable(child->frame->node.document->view, child));
+	*result = VM_VALUE_UNDEFINED;
+	target = prelude_view_target(realm, args, count, &error);
+	if (error != 0)
+		return error;
+	if (target == NULL || target->detached || bind_window_of(realm) == NULL)
+		return 0;
+	return bind_window_post(realm, target, bind_window_of(realm), count > 1U ? args + 1 : NULL, count > 1U ? count - 1U : 0U);
+}
+
+/* windowClosed(w): whether the window w is closed (true for anything that is no window). */
+static int
+prelude_window_closed(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *target;
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+	target = prelude_view_target(realm, args, count, &error);
+	if (error != 0)
+		return error;
+	*result = vm_value_boolean(target == NULL || target->detached);
+	return 0;
+}
+
+/* windowRelative(w, which): the parent (which 0) or the top (which 1) of the window w, as this window sees it. */
+static int
+prelude_window_relative(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *target;
+	vm_value which;
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+	target = prelude_view_target(realm, args, count, &error);
+	if (error != 0)
+		return error;
+	if (target == NULL || bind_window_of(realm) == NULL)
+		return 0;
+	which = js_argument(args, count, 1);
+	return bind_frame_relative(realm, bind_window_of(realm), target, which == vm_value_int32(1), result);
+}
+
+/* windowOutOfReach(w): whether this window's scripts may not reach the window w (true for anything that is no window). */
+static int
+prelude_window_out_of_reach(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *target;
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+	target = prelude_view_target(realm, args, count, &error);
+	if (error != 0)
+		return error;
+	*result = vm_value_boolean(target == NULL || bind_window_of(realm) == NULL || !bind_window_reachable(bind_window_of(realm), target));
 	return 0;
 }
 
@@ -1286,6 +1399,7 @@ prelude_media_matches(
 	env.resolution = (float)window->device_scale;
 	env.device_width = (float)window->screen_width;
 	env.device_height = (float)window->screen_height;
+	env.scripting = (window->sandbox & BIND_SANDBOX_SCRIPTS) == 0;
 	status = css_media_text_matches(units.data, units.length, &env, &matches);
 	wb_units_release(&units);
 	if (status != 0)
@@ -3345,9 +3459,21 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "frameGlobal", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "frameOpaque", 1, prelude_frame_opaque, NULL, &function);
+		status = js_builtin_function(realm, "windowPost", 4, prelude_window_post, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "frameOpaque", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, natives, "windowPost", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "windowClosed", 1, prelude_window_closed, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "windowClosed", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "windowRelative", 2, prelude_window_relative, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "windowRelative", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "windowOutOfReach", 1, prelude_window_out_of_reach, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "windowOutOfReach", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "frameName", 1, prelude_frame_name, NULL, &function);
 	if (status == 0)
@@ -3450,6 +3576,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "decodeText", 3, prelude_decode_text, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "decodeText", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "fire", 2, prelude_fire, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "fire", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "controlDisabled", 1, prelude_control_disabled, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "controlDisabled", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = bind_implementation_natives(realm, natives);
 	if (status != 0)

@@ -795,7 +795,15 @@ int bind_inline_source(struct bind_window *window, vm_value *source);
 int bind_frame_location(struct bind_window *window, int part, struct wb_buffer *out);
 void bind_frame_name_start(struct dom_element *element);
 unsigned bind_frame_sandbox_flags(struct dom_element *element);
-int bind_window_view(struct bind_window *viewer, struct bind_window *target, vm_value *result);
+int bind_document_scripting(const struct dom_document *document);
+/* How a window sees another (the other's global, or a restricted view of it); the realm is the one whose script asked, where a refusal is thrown. */
+int bind_window_view(struct vm_realm *realm, struct bind_window *viewer, struct bind_window *target, vm_value *result);
+/* The Window a value is the global of (NULL for any other value), found without running any script. */
+int bind_window_of_global(struct vm_realm *realm, vm_value value, struct bind_window **window);
+/* A window's parent (or, with top set, its outermost ancestor) as the viewer sees it. */
+int bind_frame_relative(struct vm_realm *realm, struct bind_window *viewer, struct bind_window *window, int top, vm_value *result);
+/* Queues a message for the target window as the sender posts it. */
+int bind_window_post(struct vm_realm *realm, struct bind_window *target, struct bind_window *sender, const vm_value *args, unsigned count);
 int bind_window_reachable(struct bind_window *viewer, struct bind_window *target);
 int bind_frame_admit(struct bind_window *parent, struct dom_element *element);
 int bind_frame_install(struct bind_window *parent, struct dom_element *element, struct dom_document *document, struct bind_window **window);
@@ -924,6 +932,7 @@ int bind_environment_children_mutation(struct bind_window *window, struct dom_no
 int bind_template_contents(struct dom_element *element, struct dom_node **contents);
 int bind_cssom_shadow_sheets(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_attach_shadow(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_assigned_slot_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_shadow_root_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_get_root_node(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_inner_html_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

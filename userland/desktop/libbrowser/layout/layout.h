@@ -147,7 +147,23 @@ struct layout_line {
 	/* The box whose forced break ended the line (a <br>, or a text box's preserved line feed at break_source), or NULL. */
 	const struct layout_box *break_box;
 	size_t break_source;
+	/*
+	 * Set when the line's content runs past its inline-end edge in a block that
+	 * ends such a line with an ellipsis (LAYOUT_ELLIPSIS_*, 0 for none).  The
+	 * layout is not changed by it: painting hides what is past the edge and
+	 * draws the ellipsis in the font and colour given here.  ellipsis_edge is
+	 * where the edge is, in the line's own coordinates (from line.left).
+	 */
+	int ellipsis;
+	layout_unit ellipsis_edge;
+	layout_unit ellipsis_width;
+	struct text_font ellipsis_font;
+	uint32_t ellipsis_color;
 };
+
+/* What layout_line.ellipsis says: the ellipsis stands at the line's right end, or at its left end. */
+#define LAYOUT_ELLIPSIS_RIGHT	1
+#define LAYOUT_ELLIPSIS_LEFT	2
 
 /*
  * The memory a block's lines (the line array, their fragments and decorations)
@@ -203,6 +219,27 @@ struct layout_memo {
 	int measured;
 	/* Whether laying the item out at its measured height is the same layout (0: not found out, 1: it is, 2: it is not). */
 	int neutral;
+};
+
+/* The most columns a cell or a column element spans, and a table's column elements stand for. */
+#define LAYOUT_TABLE_SPAN_MAX	1000
+
+/*
+ * A table's column elements (box.c, read by table.c): each one's width and
+ * the first of the columns it stands for (it stands for span of them).
+ */
+struct layout_table_column {
+	struct css_length width;
+	int first;
+	int span;
+};
+
+/* The column elements of a table in order, and the number of columns they stand for. */
+struct layout_table_columns {
+	struct layout_table_column *items;
+	uint32_t count;
+	uint32_t room;
+	int columns;
 };
 
 struct layout_transition_name;
@@ -476,6 +513,8 @@ struct layout_box {
 	int continuation;
 	/* A flex container gave a table its whole height (captions included), not its grid box's (set while it is laid out). */
 	int table_wrapper_height;
+	/* A table's column elements (NULL: none). */
+	struct layout_table_columns *table_columns;
 
 	/*
 	 * While a vertical writing mode's domain is laid out in logical
@@ -747,6 +786,8 @@ layout_containment(
 }
 
 int layout_contains_fixed(const struct layout_box *box);
+/* Whether a box is a fixed box that no ancestor contains: it stays where the viewport is as the page scrolls. */
+int layout_fixed_to_viewport(const struct layout_box *box);
 
 /*
  * Records a write to the style of a box that was not found to be written when it was made (box.c): counted
@@ -901,6 +942,7 @@ int position_area_mode(const struct css_style *style);
 int layout_logical_wanted(const struct layout_tree *tree, const struct layout_box *box);
 int layout_logical(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
 int layout_table(struct layout_tree *tree, struct layout_box *box);
+int layout_table_fixed(const struct layout_box *box);
 layout_unit layout_flex_content_width(const struct layout_box *box);
 void layout_font_of(const struct layout_tree *tree, const struct css_style *style, struct text_font *font);
 int layout_dump(const struct layout_tree *tree, struct wb_buffer *out);

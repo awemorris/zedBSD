@@ -1,0 +1,50 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Declares the instruction decoders of the zedBSD objdump command.
+ *
+ * Each machine has one decoder, a table of one name and one function.  The
+ * command asks for the decoder of the machine of a file and turns the bytes
+ * of an executable section into text with it.
+ */
+
+#ifndef USERLAND_BASE_OBJDUMP_DIS_H
+#define USERLAND_BASE_OBJDUMP_DIS_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+/*
+ * One instruction decoder.  decode reads at most length bytes at bytes
+ * (the instruction's address is address), writes the text without a
+ * newline into text (always NUL-terminated, truncated to text_size), and
+ * sets *consumed to the bytes the instruction takes (at least 1).  It
+ * returns 0, or -1 when the bytes are not an instruction it knows; then
+ * the caller prints one ".byte 0x.." and moves 1 byte on.
+ */
+struct objdump_disassembler {
+	const char *name;	/* "x86_64", "none" */
+	int (*decode)(const unsigned char *bytes, size_t length, uint64_t address, char *text, size_t text_size, size_t *consumed);
+};
+
+/*
+ * Returns the decoder of a machine, the value of e_machine, for a file of
+ * the class that is64 says (1 for ELFCLASS64).
+ *
+ * It never returns NULL: a machine without a decoder gets
+ * objdump_disassembler_none.
+ */
+const struct objdump_disassembler *objdump_disassembler_for(uint16_t machine, int is64);
+
+/*
+ * The decoder that knows no instruction: every byte is refused, so the
+ * caller writes each byte as data.
+ */
+extern const struct objdump_disassembler objdump_disassembler_none;
+
+#endif

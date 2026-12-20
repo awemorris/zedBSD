@@ -108,6 +108,7 @@ static const struct bind_attribute element_attributes[] = {
 	{ "scrollTop", bind_scroll_top, bind_scroll_top_set },
 	{ "scrollLeft", bind_scroll_left, bind_scroll_position_set },
 	{ "shadowRoot", bind_shadow_root_get, NULL },
+	{ "assignedSlot", bind_assigned_slot_get, NULL },
 	{ "innerHTML", bind_inner_html_get, bind_inner_html_set },
 	{ "outerHTML", bind_outer_html_get, bind_outer_html_set },
 	{ NULL, NULL, NULL }

@@ -549,7 +549,7 @@ anchor_fixed(
 	const struct layout_box *up;
 
 	for (up = box; up != NULL; up = up->parent) {
-		if (up->out_of_flow && up->style->position == CSS_POSITION_FIXED)
+		if (layout_fixed_to_viewport(up))
 			return 1;
 	}
 	return 0;
@@ -785,7 +785,7 @@ layout_containing_box(
 {
 	const struct layout_box *ancestor;
 
-	/* The nearest ancestor that contains the box: transformed for a fixed box, positioned or transformed otherwise. */
+	/* The nearest ancestor that contains the box: one that contains fixed boxes (layout_contains_fixed) for a fixed box, positioned or transformed otherwise. */
 	for (ancestor = box->parent; ancestor != NULL; ancestor = ancestor->parent) {
 		if (box->style->position == CSS_POSITION_FIXED ? layout_contains_fixed(ancestor) : layout_contains_absolute(ancestor))
 			return ancestor;

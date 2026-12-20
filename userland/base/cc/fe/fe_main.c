@@ -383,9 +383,31 @@ build_va_list_type(
 	memset(members, 0, sizeof(members));
 	memset(&no_place, 0, sizeof(no_place));
 
-	/* riscv64 passes the variable arguments through one pointer into the stack. */
-	if (ctx->target->arch == ZC_ARCH_RISCV64) {
+	/* riscv64 and m68k pass the variable arguments through one pointer into the stack. */
+	if (ctx->target->arch == ZC_ARCH_RISCV64 || ctx->target->arch == ZC_ARCH_M68K) {
 		ctx->va_list_type = void_pointer;
+		return;
+	}
+
+	/* i386 and ppc64 do the same with a pointer to char. */
+	if (ctx->target->arch == ZC_ARCH_I386 || ctx->target->arch == ZC_ARCH_PPC64) {
+		ctx->va_list_type = fe_type_pointer(ctx, ctx->basic[FE_TY_CHAR]);
+		return;
+	}
+
+	/* ppc32 keeps the indexes of the next registers and the two areas; the type is an array of one such struct. */
+	if (ctx->target->arch == ZC_ARCH_PPC32) {
+		va_list_member(members, 0, "gpr", ctx->basic[FE_TY_UCHAR]);
+		va_list_member(members, 1, "fpr", ctx->basic[FE_TY_UCHAR]);
+		va_list_member(members, 2, "reserved", ctx->basic[FE_TY_USHORT]);
+		va_list_member(members, 3, "overflow_arg_area", void_pointer);
+		va_list_member(members, 4, "reg_save_area", void_pointer);
+		record = fe_record_new(ctx, FE_TY_STRUCT, NULL, &no_place);
+		status = fe_record_complete(ctx, record, members, 5);
+		if (status != 0)
+			zc_internal_error(__FILE__, __LINE__, "the va_list type of ppc32 cannot be laid out");
+
+		ctx->va_list_type = fe_type_array(ctx, record->type, 1, 1);
 		return;
 	}
 

@@ -68,6 +68,9 @@ static int box_fix_children(struct layout_tree *tree, struct layout_box *box);
 static int box_table_fix(struct layout_tree *tree, struct layout_box *box);
 static int box_table_children(struct layout_tree *tree, struct layout_box *box);
 static int box_wrap_tables(struct layout_tree *tree, struct layout_box *box);
+static int box_table_column(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *style, struct layout_box *parent);
+static int box_table_column_add(struct layout_tree *tree, struct layout_box *table, const struct css_length *width, int span);
+static int box_column_span(const struct dom_element *element);
 static int box_is_table_part(const struct layout_box *box);
 static struct layout_box *box_anonymous_of(struct layout_tree *tree, const struct layout_box *parent, int display);
 static int box_flex_items(struct layout_tree *tree, struct layout_box *box);
@@ -482,15 +485,32 @@ layout_contains_absolute(
 	return layout_is_positioned(box) || layout_contains_fixed(box);
 }
 
-/* Tells whether a box is the containing block of the fixed boxes inside it: one with a transform. */
+/* Tells whether a box is the containing block of the fixed boxes inside it: a block with a transform, a filter, layout or paint containment (css_style_contains_fixed). */
 int
 layout_contains_fixed(
 	const struct layout_box *box)
 {
-	/* A transformed block, or one with a backdrop filter or a will-change that makes one. */
-	return box->kind == LAYOUT_BLOCK &&
-	    (box->style->transform_set || box->style->backdrop_filter_count != 0 || (box->style->will_change_contains & 1) ||
-	    (layout_containment(box) & 6U) != 0);
+	/* A block whose style makes one (the root's filter does not). */
+	return box->kind == LAYOUT_BLOCK && css_style_contains_fixed(box->style, box->parent == NULL);
+}
+
+/* Tells whether a box is fixed to the viewport: a fixed box out of the flow that no ancestor contains (it stays where the viewport is as the page scrolls). */
+int
+layout_fixed_to_viewport(
+	const struct layout_box *box)
+{
+	const struct layout_box *up;
+
+	/* Only a fixed box out of the flow. */
+	if (!box->out_of_flow || box->style->position != CSS_POSITION_FIXED)
+		return 0;
+
+	/* An ancestor that contains it holds it in the page instead. */
+	for (up = box->parent; up != NULL; up = up->parent) {
+		if (layout_contains_fixed(up))
+			return 0;
+	}
+	return 1;
 }
 
 /*
@@ -574,7 +594,7 @@ layout_paints_effect(
  * Tells whether a box is painted in its own turn of its stacking context:
  * a positioned box, a flex or grid item with a z-index (which stacks as
  * a positioned box does without being positioned), or a block with an
- * opacity under one (which makes a stacking context, stacked as a
+ * opacity under one or a filter (which makes a stacking context, stacked as a
  * positioned box with z-index 0) unless a box around it, up to the nearest
  * layer (that one included), applies an effect (a scale, a filter, a
  * clip-path, a clip rect) that would not reach it painted in its own
@@ -593,8 +613,8 @@ layout_is_layered(
 	if (layout_is_positioned(box) || layout_z_index_applies(box))
 		return 1;
 
-	/* Only a translucent block under the root is layered otherwise. */
-	if (box->kind != LAYOUT_BLOCK || box->parent == NULL || box->style->opacity >= 1.0f)
+	/* Only a translucent or filtered block under the root is layered otherwise. */
+	if (box->kind != LAYOUT_BLOCK || box->parent == NULL || (box->style->opacity >= 1.0f && box->style->filter_count == 0))
 		return 0;
 
 	/* Not inside an effect, up to the nearest layer (which paints its effect on its own content only). */
@@ -609,14 +629,26 @@ layout_is_layered(
 	return 1;
 }
 
+/* The position of a box out of the flow (what it escapes up to its containing block), else 0. */
+static int
+box_escape(
+	const struct layout_box *box)
+{
+	if (!box->out_of_flow)
+		return 0;
+	if (box->style->position == CSS_POSITION_ABSOLUTE || box->style->position == CSS_POSITION_FIXED)
+		return box->style->position;
+	return 0;
+}
+
 /*
  * Lists the boxes that clip a layer's painting to their padding boxes: its
  * ancestors that clip their overflow and that it does not escape, the
  * nearest first, at most max of them (the outermost ones when there are more,
  * as the renderers keep the outermost clips); reports how many.  An absolute box
- * escapes the ancestors up to its containing block (its nearest positioned
- * ancestor), and a fixed one all of them; a box inside one escapes what
- * that one escapes.
+ * escapes the ancestors up to its containing block, a fixed one in a box that
+ * contains it the same, and a fixed one in the viewport all of them; a box
+ * inside one escapes what that one escapes.
  */
 int
 layout_layer_clips(
@@ -626,21 +658,22 @@ layout_layer_clips(
 {
 	const struct layout_box *up;
 	int count;
-	int reached;
+	int escape;
 
-	/* What the layer itself escapes. */
+	/* What the layer itself escapes: a fixed one in the viewport all, one out of the flow the boxes below its containing block. */
 	count = 0;
 	if (max <= 0)
 		return 0;
-	if (layer->style->position == CSS_POSITION_FIXED && layer->kind == LAYOUT_BLOCK)
+	if (layer->kind == LAYOUT_BLOCK && layout_fixed_to_viewport(layer))
 		return 0;
-	reached = !(layer->style->position == CSS_POSITION_ABSOLUTE && layer->kind == LAYOUT_BLOCK);
+	escape = layer->kind == LAYOUT_BLOCK ? box_escape(layer) : 0;
 
 	/* Each ancestor: a clipping one counts once the containing block is reached; past max, the nearest are dropped. */
 	for (up = layer->parent; up != NULL; up = up->parent) {
-		if (layout_is_positioned(up))
-			reached = 1;
-		if (reached && layout_clips(up)) {
+		if ((escape == CSS_POSITION_ABSOLUTE && layout_contains_absolute(up)) ||
+		    (escape == CSS_POSITION_FIXED && layout_contains_fixed(up)))
+			escape = 0;
+		if (escape == 0 && layout_clips(up)) {
 			if (count == max) {
 				memmove(around, around + 1, (size_t)(max - 1) * sizeof(*around));
 				count--;
@@ -648,11 +681,13 @@ layout_layer_clips(
 			around[count++] = up;
 		}
 
-		/* What an absolute or fixed ancestor escapes, the layer escapes too. */
-		if (up->style->position == CSS_POSITION_FIXED && up->kind == LAYOUT_BLOCK)
+		/* What an ancestor out of the flow escapes, the layer escapes too. */
+		if (up->kind != LAYOUT_BLOCK)
+			continue;
+		if (layout_fixed_to_viewport(up))
 			break;
-		if (up->style->position == CSS_POSITION_ABSOLUTE && up->kind == LAYOUT_BLOCK)
-			reached = 0;
+		if (escape == 0)
+			escape = box_escape(up);
 	}
 
 	/* The count. */
@@ -1039,8 +1074,11 @@ box_build_element(
 
 	/* display: none makes no box, for the element or its children (a table column neither, in this pass). */
 	if (style->display == CSS_DISPLAY_NONE || style->display == CSS_DISPLAY_TABLE_COLUMN) {
+		error = 0;
+		if (style->display == CSS_DISPLAY_TABLE_COLUMN)
+			error = box_table_column(tree, css, element, style, parent);
 		free(style);
-		return 0;
+		return error;
 	}
 
 	/* display: contents makes no box; ordinary children's boxes go to the parent. */
@@ -2850,6 +2888,109 @@ box_wrap_tables(
 
 	/* Succeeded: the runs are tables. */
 	return 0;
+}
+
+/* Records a column element (or a column group's columns) of a table for its fixed layout. */
+static int
+box_table_column(
+	struct layout_tree *tree,
+	struct css_engine *css,
+	struct dom_element *element,
+	const struct css_style *style,
+	struct layout_box *parent)
+{
+	struct css_style *own;
+	struct dom_node *child;
+	int count;
+	int error;
+
+	/* Only a table's own columns count. */
+	if (parent == NULL || (parent->style->display != CSS_DISPLAY_TABLE && parent->style->display != CSS_DISPLAY_INLINE_TABLE))
+		return 0;
+
+	/* A column, or a group of no columns of its own. */
+	if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_COLGROUP))
+		return box_table_column_add(tree, parent, &style->width, box_column_span(element));
+	own = malloc(sizeof(*own));
+	if (own == NULL)
+		return ENOMEM;
+	count = 0;
+	error = 0;
+	for (child = element->node.first_child; child != NULL && error == 0; child = child->next) {
+		if (child->type != DOM_ELEMENT || !dom_element_is(child, DOM_NS_HTML, DOM_TAG_COL))
+			continue;
+		error = css_engine_compute(css, (struct dom_element *)child, style, own);
+		if (error != 0 || own->display != CSS_DISPLAY_TABLE_COLUMN)
+			continue;
+		error = box_table_column_add(tree, parent, &own->width, box_column_span((struct dom_element *)child));
+		count++;
+	}
+	free(own);
+	if (error == 0 && count == 0)
+		error = box_table_column_add(tree, parent, &style->width, box_column_span(element));
+	return error;
+}
+
+/* Appends a column element to a table's. */
+static int
+box_table_column_add(
+	struct layout_tree *tree,
+	struct layout_box *table,
+	const struct css_length *width,
+	int span)
+{
+	struct layout_table_columns *columns;
+	struct layout_table_column *items;
+
+	columns = table->table_columns;
+	if (columns == NULL) {
+		columns = wb_arena_zalloc(&tree->arena, sizeof(*columns));
+		if (columns == NULL)
+			return ENOMEM;
+		table->table_columns = columns;
+	}
+	if (columns->columns >= LAYOUT_TABLE_SPAN_MAX)
+		return 0;
+	if (columns->count == columns->room) {
+		items = wb_arena_alloc(&tree->arena, (columns->room == 0 ? 4U : columns->room * 2U) * sizeof(*items));
+		if (items == NULL)
+			return ENOMEM;
+		if (columns->count != 0)
+			memcpy(items, columns->items, columns->count * sizeof(*items));
+		columns->items = items;
+		columns->room = columns->room == 0 ? 4U : columns->room * 2U;
+	}
+	columns->items[columns->count].width = *width;
+	columns->items[columns->count].first = columns->columns;
+	columns->items[columns->count].span = span;
+	columns->count++;
+	columns->columns += span;
+	return 0;
+}
+
+/* Reads a column element's span attribute: 1 to the most a table spans. */
+static int
+box_column_span(
+	const struct dom_element *element)
+{
+	const struct vm_string *attribute;
+	size_t index;
+	uint16_t unit;
+	int span;
+
+	attribute = dom_attribute_ascii(element, "span");
+	if (attribute == NULL)
+		return 1;
+	span = 0;
+	for (index = 0; index < attribute->length; index++) {
+		unit = vm_string_at(attribute, index);
+		if (unit < '0' || unit > '9')
+			break;
+		span = span * 10 + (int)(unit - '0');
+		if (span > LAYOUT_TABLE_SPAN_MAX)
+			span = LAYOUT_TABLE_SPAN_MAX;
+	}
+	return span < 1 ? 1 : span;
 }
 
 /* Tells whether a box is a row, a row group or a cell in the flow (a part a table must hold). */

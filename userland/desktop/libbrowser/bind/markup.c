@@ -6,11 +6,11 @@
  */
 
 /*
- * Markup for scripts (ws074-p081): innerHTML and outerHTML, and
+ * Markup for scripts: innerHTML and outerHTML, and
  * insertAdjacentHTML, insertAdjacentElement and insertAdjacentText.
  *
- * Reading serializes the nodes (dom/serialize.c) with scripting enabled,
- * as the page runs scripts.  Writing parses the text as an HTML fragment
+ * Reading serializes the nodes (dom/serialize.c) with scripting as the
+ * node's document has it.  Writing parses the text as an HTML fragment
  * in the context of an element (html_parser_create_fragment): the
  * element itself for innerHTML and for insertAdjacentHTML inside it, its
  * parent for outerHTML and for insertAdjacentHTML beside it, and a body
@@ -515,12 +515,12 @@ markup_serialize(
 	struct wb_units units;
 	int status;
 
-	/* The HTML, with scripting enabled. */
+	/* The HTML, with scripting as the node's document has it. */
 	wb_units_init(&units);
 	if (self) {
-		status = dom_serialize_node(node, 1, &units);
+		status = dom_serialize_node(node, bind_document_scripting(node->document), &units);
 	} else {
-		status = dom_serialize_children(node, 1, &units);
+		status = dom_serialize_children(node, bind_document_scripting(node->document), &units);
 	}
 
 	/* A failed serialization frees the units. */
@@ -567,7 +567,7 @@ markup_parse(
 	}
 
 	/* The fragment parser, which is fed the text and finished. */
-	status = html_parser_create_fragment(&parser, context, 1);
+	status = html_parser_create_fragment(&parser, context, bind_document_scripting(context->node.document));
 	if (status != 0) {
 		wb_units_release(&units);
 		return status;

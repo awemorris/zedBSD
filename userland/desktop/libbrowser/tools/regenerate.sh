@@ -1,13 +1,14 @@
 #!/bin/sh
 # Regenerates browser's committed tables from the published lists they are made from
-# (plan/ws074/design.md §17 D4: the generated tables are committed, so the base build needs no
-# network).  Each list is downloaded into build/browser-lists/ (not the source tree), checked
-# against the SHA-256 pinned here, and turned into its table by the generator next to this script:
+# (the generated tables are committed, so the base build needs no network).  Each list is
+# downloaded into build/browser-lists/ (not the source tree), checked against the SHA-256
+# pinned here, and turned into its table by the generator next to this script:
 #
 #   html/entities-table.c        the WHATWG HTML Standard's named character references (CC BY 4.0)
 #   base/encoding-table.c        the WHATWG Encoding Standard's labels and indexes (CC BY 4.0)
 #   base/unicode-case-table.c    the Unicode Character Database 16.0.0's case mappings (Unicode License V3)
 #   js/unicode-props-table.c     the Unicode Character Database 17.0.0's properties of \p{...} (Unicode License V3)
+#   text/grapheme-table.c        the Unicode Character Database 17.0.0's grapheme cluster breaks (Unicode License V3)
 #   net/psl-table.c              Mozilla's Public Suffix List, at a pinned revision of its repository (MPL-2.0)
 #
 # The notices of the licences are installed with the program (userland/base/licenses/browser/).
@@ -56,6 +57,8 @@ fetch $ucd/DerivedNormalizationProps.txt \
 	71fd6a206a2c0cdd41feb6b7f656aa31091db45e9cedc926985d718397f9e488 DerivedNormalizationProps-17.0.0.txt
 fetch $ucd/extracted/DerivedBinaryProperties.txt \
 	13dd09d35a9377e33eb388a01e6581d4bfec6b2685316078c341982fa444071a DerivedBinaryProperties-17.0.0.txt
+fetch $ucd/auxiliary/GraphemeBreakProperty.txt \
+	d6b51d1d2ae5c33b451b7ed994b48f1f4dc62b2272a5831e7fd418514a6bae89 GraphemeBreakProperty-17.0.0.txt
 fetch $ucd/emoji/emoji-data.txt \
 	2cb2bb9455cda83e8481541ecf5b6dfda66a3bb89efa3fa7c5297eccf607b72b emoji-data-17.0.0.txt
 fetch $ucd/Scripts.txt \
@@ -86,5 +89,7 @@ python3 "$src/tools/gen-unicode-props.py" "$lists/UnicodeData-17.0.0.txt" "$list
 	"$lists/ScriptExtensions-17.0.0.txt" "$lists/PropertyValueAliases-17.0.0.txt" \
 	"$lists/emoji-sequences-17.0.0.txt" "$lists/emoji-zwj-sequences-17.0.0.txt" \
 	"$src/js/unicode-props-table.c" "$src/js/unicode-props.h"
+python3 "$src/tools/gen-unicode-grapheme.py" "$lists/GraphemeBreakProperty-17.0.0.txt" "$lists/emoji-data-17.0.0.txt" \
+	"$lists/DerivedCoreProperties-17.0.0.txt" "$src/text/grapheme-table.c"
 python3 "$src/tools/gen-psl.py" "$lists/public_suffix_list.dat" "$src/net/psl-table.c"
-echo "regenerate: $src/html/entities-table.c, $src/base/encoding-table.c, $src/base/unicode-case-table.c, $src/js/unicode-props-table.c and $src/net/psl-table.c"
+echo "regenerate: $src/html/entities-table.c, $src/base/encoding-table.c, $src/base/unicode-case-table.c, $src/js/unicode-props-table.c, $src/text/grapheme-table.c and $src/net/psl-table.c"

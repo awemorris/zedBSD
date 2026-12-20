@@ -1842,8 +1842,8 @@ geometry_position(
 	if (error == 0) {
 		*position = style->position;
 
-		/* A transformed element is the containing block of what is positioned inside it: as good as positioned here. */
-		if (*position == CSS_POSITION_STATIC && style->transform_set)
+		/* An element that is a containing block of positioned boxes (a transform, a filter, containment) is as good as positioned here. */
+		if (*position == CSS_POSITION_STATIC && css_style_contains_fixed(style, geometry_is_root(window, element)))
 			*position = CSS_POSITION_RELATIVE;
 	}
 	free(style);
@@ -1858,7 +1858,7 @@ geometry_position(
 	return 0;
 }
 
-/* Tells whether an element is the containing block of the fixed boxes inside it (a transform, a backdrop filter, will-change). */
+/* Tells whether an element is the containing block of the fixed boxes inside it (a transform, a filter, containment, will-change). */
 static int
 geometry_fixed_container(
 	struct bind_window *window,
@@ -1874,7 +1874,7 @@ geometry_fixed_container(
 		return ENOMEM;
 	error = geometry_style_of(window, element, style);
 	if (error == 0)
-		*contains = style->transform_set || style->backdrop_filter_count != 0 || (style->will_change_contains & 1) != 0;
+		*contains = css_style_contains_fixed(style, geometry_is_root(window, element));
 	free(style);
 	if (error == ENOENT)
 		return 0;

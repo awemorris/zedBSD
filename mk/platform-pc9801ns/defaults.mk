@@ -134,7 +134,8 @@ BASE_PROGS := \
 	whoami \
 	xargs \
 	zcat \
-	readelf
+	readelf \
+	objdump
 
 PACKAGE_PROGS := \
 	ca-certificates

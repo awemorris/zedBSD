@@ -50,6 +50,9 @@ struct target_case {
 	unsigned align_atomic_int;
 	unsigned align_atomic_long_long;
 	unsigned align_complex_double;
+	unsigned va_list_size;
+	unsigned va_list_align;
+	int va_list_kind;		/* what _Generic picks for a pointer to va_list: 1 char **, 2 void **, 3 another type */
 };
 
 static unsigned long count_errors(const char *target, const char *source);
@@ -57,6 +60,7 @@ static void expect_clean(const char *target, const char *source);
 static void test_generic_choices(const struct target_case *entry);
 static void test_alignments(const struct target_case *entry);
 static void test_sizes(const struct target_case *entry);
+static void test_va_list(const struct target_case *entry);
 
 /*
  * Parses source as C17 for a target and counts the errors: 999 when the unit did not open.
@@ -196,6 +200,24 @@ test_sizes(
 }
 
 /*
+ * Checks the size, the alignment and the kind of __builtin_va_list.
+ */
+static void
+test_va_list(
+	const struct target_case *entry)
+{
+	char source[1024];
+
+	/* A pointer on i386, ppc64 and m68k; an array of one 12-byte struct on ppc32. */
+	sprintf(source,
+	    "_Static_assert(sizeof(__builtin_va_list) == %u, \"va_list size\");"
+	    "_Static_assert(_Alignof(__builtin_va_list) == %u, \"va_list align\");"
+	    "_Static_assert(_Generic((__builtin_va_list *)0, char **: 1, void **: 2, default: 3) == %d, \"va_list kind\");",
+	    entry->va_list_size, entry->va_list_align, entry->va_list_kind);
+	expect_clean(entry->name, source);
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -208,10 +230,10 @@ main(void)
 	 * alignment is 2, an atomic type keeps its type's.
 	 */
 	static const struct target_case cases[4] = {
-		{ "i386", 1, 0, 4, 4, 4, 4, 4, 4, 4, 8, 4 },
-		{ "ppc32", 0, 0, 4, 4, 8, 8, 8, 4, 4, 8, 8 },
-		{ "ppc64", 0, 1, 8, 4, 8, 8, 8, 8, 4, 8, 8 },
-		{ "m68k", 1, 0, 4, 2, 2, 2, 2, 2, 2, 2, 2 }
+		{ "i386", 1, 0, 4, 4, 4, 4, 4, 4, 4, 8, 4, 4, 4, 1 },
+		{ "ppc32", 0, 0, 4, 4, 8, 8, 8, 4, 4, 8, 8, 12, 4, 3 },
+		{ "ppc64", 0, 1, 8, 4, 8, 8, 8, 8, 4, 8, 8, 8, 8, 1 },
+		{ "m68k", 1, 0, 4, 2, 2, 2, 2, 2, 2, 2, 2, 4, 2, 2 }
 	};
 	size_t index;
 	int status;
@@ -221,6 +243,7 @@ main(void)
 		test_generic_choices(&cases[index]);
 		test_alignments(&cases[index]);
 		test_sizes(&cases[index]);
+		test_va_list(&cases[index]);
 	}
 
 	/* Prints the summary line the test runner reads. */

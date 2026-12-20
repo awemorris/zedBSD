@@ -945,7 +945,7 @@ position_walk(
 	if (depth > LAYOUT_DEPTH_MAX)
 		return 0;
 
-	/* A positioned (or transformed) block is the containing block of the boxes out of the flow inside it (a transformed one of the fixed ones too). */
+	/* A positioned (or transformed) block is the containing block of the boxes out of the flow inside it (a transformed one, or one with a filter or containment, of the fixed ones too). */
 	inner = containing;
 	positioned = layout_contains_absolute(box);
 	if (positioned) {
@@ -998,8 +998,8 @@ position_place(
 {
 	int error;
 
-	/* A fixed box without insets sits where the flow would put it in the viewport: at the scroll the tree was built for. */
-	if (box->style->position == CSS_POSITION_FIXED && !box->static_scrolled) {
+	/* A fixed box in the viewport without insets sits where the flow would put it in the viewport: at the scroll the tree was built for. */
+	if (box->style->position == CSS_POSITION_FIXED && !box->static_scrolled && layout_fixed_to_viewport(box)) {
 		box->static_x += tree->scroll_x;
 		box->static_y += tree->scroll_y;
 		box->static_scrolled = 1;
@@ -1891,9 +1891,9 @@ placed_x:
 	box->used_inset[CSS_BOTTOM] = area_top + area_height - (y + position_outer_height(box) + box->margin[CSS_BOTTOM]);
 	box->used_inset_known = 1;
 
-	/* A box that scrolls with the document makes it tall enough to hold it. */
+	/* A box that scrolls with the document (not a fixed one in the viewport) makes it tall enough to hold it. */
 	bottom_edge = box->y + position_outer_height(box) + box->margin[CSS_BOTTOM];
-	if (own->position != CSS_POSITION_FIXED && bottom_edge > tree->document_height)
+	if (!layout_fixed_to_viewport(box) && bottom_edge > tree->document_height)
 		tree->document_height = bottom_edge;
 
 	/* Succeeded: the box is placed. */
@@ -2099,7 +2099,7 @@ position_collect(
  * context: its integer z-index where one applies (a positioned box, or a
  * flex or grid item in the flow), else 0.  context tells whether the box
  * makes a stacking context of its own: an integer z-index that applies, or
- * an opacity under one.
+ * an opacity under one or a filter.
  */
 static int
 position_level(
@@ -2112,8 +2112,8 @@ position_level(
 		return box->style->z_index;
 	}
 
-	/* Else level 0, a context of its own when translucent. */
-	*context = box->style->opacity < 1.0f;
+	/* Else level 0, a context of its own when translucent or filtered. */
+	*context = box->style->opacity < 1.0f || box->style->filter_count != 0;
 	return 0;
 }
 

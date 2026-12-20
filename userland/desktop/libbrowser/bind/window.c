@@ -37,7 +37,7 @@
 #define WINDOW_SCRIPT_EXTERNAL	2
 
 static int window_queue_microtask(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int window_message_ports(struct vm_realm *realm, const vm_value *args, unsigned count, vm_value *ports);
+static int window_message_ports(struct vm_realm *realm, struct vm_realm *home, const vm_value *args, unsigned count, vm_value *ports);
 static int window_post_message(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_inner_width(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_inner_height(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2611,11 +2611,13 @@ window_queue_microtask(
 /*
  * Makes the array of the objects a postMessage call transfers: the list of its second argument (when it is not a
  * target origin string), or the transfer option of its options.  The objects are kept as they are (a transferred
- * port stays usable in both windows); an empty array when there are none.
+ * port stays usable in both windows); an empty array when there are none.  The list is read in the realm of the script
+ * that asked, and the array is made in the home realm (the receiver's: the receiver must not get an object of the sender's realm).
  */
 static int
 window_message_ports(
 	struct vm_realm *realm,
+	struct vm_realm *home,
 	const vm_value *args,
 	unsigned count,
 	vm_value *ports)
@@ -2656,13 +2658,12 @@ window_message_ports(
 			items[used++] = item;
 		}
 	}
-	return js_builtin_array(realm, used != 0 ? items : NULL, used, ports);
+	return js_builtin_array(home, used != 0 ? items : NULL, used, ports);
 }
 
 /*
- * Queues a message for the callee's Window (postMessage).
- * Delivery is a later task; source/origin transport between child contexts
- * remains outside the initial about:blank context interface.
+ * Queues a message for the callee's Window (postMessage), sent by the window whose script called it (the callee when
+ * none did).  Delivery is a later task.
  */
 static int
 window_post_message(
@@ -2672,8 +2673,31 @@ window_post_message(
 	unsigned count,
 	vm_value *result)
 {
-	struct bind_window *window;
 	struct bind_window *sender;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The sender is the window whose script called this one (this window when none did): its origin and its global. */
+	*result = VM_VALUE_UNDEFINED;
+	sender = bind_window_of(realm);
+	if (realm->caller != NULL && realm->caller->host != NULL && realm->caller != realm)
+		sender = bind_window_of(realm->caller);
+	return bind_window_post(realm, bind_window_of(realm), sender, args, count);
+}
+
+/*
+ * Queues a message for the target Window, which the sender posts: the event, the timer and the origin are the
+ * target's, the options and the ports are read in the realm given (the one whose script asked).
+ */
+int
+bind_window_post(
+	struct vm_realm *realm,
+	struct bind_window *target,
+	struct bind_window *sender,
+	const vm_value *args,
+	unsigned count)
+{
+	struct bind_window *window;
 	struct bind_event *event;
 	struct vm_function *deliver;
 	struct vm_string *type;
@@ -2693,11 +2717,8 @@ window_post_message(
 	unsigned registered;
 	unsigned index;
 
-	UNUSED_PARAMETER(this_value);
-
 	/* The optional target origin is a string, or the field of the options overload. */
-	*result = VM_VALUE_UNDEFINED;
-	window = bind_window_of(realm);
+	window = target;
 	option = js_argument(args, count, 1);
 	target_origin = NULL;
 	is_object = vm_value_is_object(option);
@@ -2760,10 +2781,7 @@ window_post_message(
 	roots[2] = vm_value_as_cell(event_value);
 	event->detail = js_argument(args, count, 0);
 
-	/* The sender is the window whose script called this one (this window when none did): its origin and its global. */
-	sender = window;
-	if (realm->caller != NULL && realm->caller->host != NULL && realm->caller != realm)
-		sender = bind_window_of(realm->caller);
+	/* The event names the sender's origin and its global. */
 	event->origin = origin;
 	if (sender != window) {
 		status = bind_location_part(sender, BIND_LOCATION_ORIGIN, &origin_value);
@@ -2771,18 +2789,18 @@ window_post_message(
 			goto cleanup;
 		event->origin = (struct vm_string *)vm_value_as_cell(origin_value);
 	}
-	status = bind_window_view(window, sender, &event->source);
+	status = bind_window_view(realm, window, sender, &event->source);
 	if (status != 0)
 		goto cleanup;
 	event->trusted = 1;
 
 	/* The ports transferred with the message (the second argument's transfer list, or the options' transfer). */
-	status = window_message_ports(realm, args, count, &event->ports);
+	status = window_message_ports(realm, window->realm, args, count, &event->ports);
 	if (status != 0)
 		goto cleanup;
 
 	/* A zero-delay timer supplies the task boundary and keeps the event alive. */
-	deliver = vm_function_create_native(realm, "deliver message", 0, window_deliver_message);
+	deliver = vm_function_create_native(window->realm, "deliver message", 0, window_deliver_message);
 	if (deliver == NULL) {
 		status = ENOMEM;
 		goto cleanup;
@@ -2793,7 +2811,7 @@ window_post_message(
 	deliver->data = event_value;
 	timer_args[0] = vm_value_cell(deliver);
 	timer_args[1] = vm_value_int32(0);
-	status = bind_set_timeout(realm, vm_value_cell(realm->global), timer_args, 2, &ignored);
+	status = bind_set_timeout(window->realm, vm_value_cell(window->realm->global), timer_args, 2, &ignored);
 
 cleanup:
 	/* Release exactly the temporary roots registered by this call. */

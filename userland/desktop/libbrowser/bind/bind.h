@@ -414,24 +414,31 @@ size_t bind_tape_ports(const struct bind_tape *tape, uint64_t *ids, size_t max);
  *
  * The message ports that cross agents are ends of a pair the embedder
  * keeps (an end is a number; the other end of a pair is the number with its
- * lowest bit flipped).  port_open makes a pair, both ends in transit;
- * port_claim makes a window the home of an end (0, or ENOENT when the end is
- * closed) and lets the messages that waited for it come; port_send takes a
+ * lowest bit flipped).  port_open makes a pair, both ends in transit (reserve
+ * messages already wait in the queue of the end that stays); the messages for
+ * an end are numbered from 1 in the order they are sent, and a home receives
+ * them in that order.  port_claim makes a window the home of an end (0, or
+ * ENOENT when the end is closed), lets the messages that waited for it come
+ * and gives the number of the message it receives first; port_send takes a
  * message's tape (the callee's then, released on either outcome) for the
- * other end of the end it is sent from; port_move takes an end out of its
- * home to carry it in a message; port_close closes an end (the messages
- * that waited for it and the ends they carry are let go); port_forget closes
- * the ends a window is the home of.
+ * other end of the end it is sent from, and numbers it; port_requeue sends a
+ * message again to an end under the number it has (an empty tape is a message
+ * that could not be written: it keeps its number); port_move takes an end out
+ * of its home to carry it in a message, next being the number its next home
+ * receives first; port_close closes an end (the messages that waited for it
+ * and the ends they carry are let go); port_forget closes the ends a window
+ * is the home of.
  */
 struct bind_remote_calls {
 	int (*post)(void *context, struct bind_window *from, int kind, uint64_t frame, struct bind_tape *tape, const char *target_origin, const char *origin);
 	int (*navigate)(void *context, struct bind_window *from, int kind, uint64_t frame, const char *url, int replace);
 	int (*info)(void *context, int kind, uint64_t frame, int what);
 	uint64_t (*frame)(void *context, const struct dom_element *element);
-	int (*port_open)(void *context, uint64_t *stay, uint64_t *move);
+	int (*port_open)(void *context, uint64_t reserve, uint64_t *stay, uint64_t *move);
 	int (*port_send)(void *context, uint64_t id, struct bind_tape *tape);
-	int (*port_move)(void *context, uint64_t id);
-	int (*port_claim)(void *context, struct bind_window *window, uint64_t id);
+	int (*port_requeue)(void *context, uint64_t id, int64_t seq, struct bind_tape *tape);
+	int (*port_move)(void *context, uint64_t id, int64_t next);
+	int (*port_claim)(void *context, struct bind_window *window, uint64_t id, int64_t *next);
 	void (*port_close)(void *context, uint64_t id);
 	void (*port_forget)(void *context, struct bind_window *window);
 };
@@ -767,7 +774,7 @@ int bind_window_request_navigation(struct bind_window *window, const char *url, 
  * an opaque origin, or a frame's web origin.  *given is 0 for the page's own window and a frame of no web origin.
  */
 int bind_window_request_origin(struct bind_window *window, struct wb_buffer *origin, int *given);
-int bind_port_deliver(struct bind_window *window, uint64_t id, const struct bind_tape *tape);
+int bind_port_deliver(struct bind_window *window, uint64_t id, int64_t seq, const struct bind_tape *tape);
 void bind_port_drop(struct bind_window *window, const struct bind_tape *tape);
 void bind_frame_retire(struct bind_window *parent, struct dom_element *element);
 int bind_frame_tally_create(struct bind_frame_tally **tally);
