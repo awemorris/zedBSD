@@ -72,6 +72,7 @@ static int frame_web_origin(const struct wb_buffer *origin);
 static void frame_removed(struct dom_document *document, struct dom_node *node);
 static void frame_remove_subtree(struct dom_node *root);
 static int frame_unload_gather(struct dom_node *root, int with_root, struct bind_window ***list, size_t *count, size_t *capacity, unsigned depth);
+static int frame_windows_apply(struct bind_window *window, int what, int persisted);
 
 /*
  * Tells whether a frame's sandbox lets its document run scripts: no sandbox attribute, or one with the allow-scripts token.
@@ -1227,6 +1228,121 @@ bind_window_unload_frames(
 
 	/* The frames below its document, not the document itself. */
 	return bind_frames_unload(&window->document->node, 0);
+}
+
+/* What frame_windows_apply does at each window of the frames. */
+#define FRAME_APPLY_HIDE	0
+#define FRAME_APPLY_SHOW	1
+#define FRAME_APPLY_HIDDEN	2
+#define FRAME_APPLY_VISIBLE	3
+
+/*
+ * Fires pageshow (show) or pagehide, persisted as asked, at the windows of
+ * the frames below a window's document, each before its own frames', as
+ * its page is shown again from or put in the pages kept for the history:
+ * a pagehide at a document whose page is showing, a pageshow at a loaded
+ * one whose page is not; each followed by the microtasks its listeners
+ * queued.  Stops at the first error.
+ */
+int
+bind_window_frames_page_transition(
+	struct bind_window *window,
+	int show,
+	int persisted)
+{
+	return frame_windows_apply(window, show ? FRAME_APPLY_SHOW : FRAME_APPLY_HIDE, persisted);
+}
+
+/*
+ * Sets the visibility state of the documents of the frames below a
+ * window's document, each before its own frames', firing visibilitychange
+ * at those that change, each followed by its microtasks.  Stops at the
+ * first error.
+ */
+int
+bind_window_frames_set_hidden(
+	struct bind_window *window,
+	int hidden)
+{
+	return frame_windows_apply(window, hidden ? FRAME_APPLY_HIDDEN : FRAME_APPLY_VISIBLE, 0);
+}
+
+/* Does what is asked (FRAME_APPLY_*) at the windows of the frames below a window's document, parents before children. */
+static int
+frame_windows_apply(
+	struct bind_window *window,
+	int what,
+	int persisted)
+{
+	struct bind_window **list;
+	struct bind_window *each;
+	struct vm_cell **slots;
+	struct vm_heap *heap;
+	size_t count;
+	size_t capacity;
+	size_t index;
+	size_t registered;
+	int status;
+
+	/* A window already retired has no frames. */
+	if (window == NULL || window->detached)
+		return 0;
+
+	/* The windows of the frames, parents before children. */
+	list = NULL;
+	count = 0;
+	capacity = 0;
+	status = frame_unload_gather(&window->document->node, 0, &list, &count, &capacity, 0);
+	if (status != 0 || count == 0) {
+		free(list);
+		return status;
+	}
+
+	/* The windows stay alive over the listeners' collections. */
+	slots = calloc(count, sizeof(*slots));
+	if (slots == NULL) {
+		free(list);
+		return ENOMEM;
+	}
+	heap = window->document->heap;
+	registered = 0;
+	for (index = 0; index < count && status == 0; index++) {
+		slots[index] = &list[index]->realm->cell;
+		status = vm_heap_add_root(heap, &slots[index]);
+		if (status == 0)
+			registered++;
+	}
+
+	/* Each window that is still there. */
+	for (index = 0; index < count && status == 0; index++) {
+		each = list[index];
+		if (each->detached || each->unloading)
+			continue;
+		if (what == FRAME_APPLY_HIDE) {
+			if (!each->showing)
+				continue;
+			each->showing = 0;
+			status = bind_fire_page_transition(each, "pagehide", persisted);
+		} else if (what == FRAME_APPLY_SHOW) {
+			if (each->showing || !each->load_ended)
+				continue;
+			each->showing = 1;
+			status = bind_fire_page_transition(each, "pageshow", persisted);
+		} else {
+			status = bind_window_set_hidden(each, what == FRAME_APPLY_HIDDEN);
+		}
+		if (status == 0)
+			status = bind_checkpoint(each);
+	}
+
+	/* The root slots go in the reverse order. */
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(heap, &slots[registered]);
+	}
+	free(slots);
+	free(list);
+	return status;
 }
 
 /* Adds the windows of the frames in a subtree (the root itself or not), each before its own frames', to a list. */

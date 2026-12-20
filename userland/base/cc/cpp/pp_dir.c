@@ -2612,6 +2612,9 @@ apply_pragma_operator_body(
 	/* Reads the string literal. */
 	status = read_operand(pp, &literal);
 	if (status <= 0 || literal.kind != PP_TOKEN_STRING_LITERAL) {
+		/* A nesting that stopped the preprocessor was reported where it began. */
+		if (pp->stopped)
+			return -1;
 		zc_error(pp->diag, &name->loc, "_Pragma takes a parenthesized string literal");
 		return -1;
 	}
@@ -2622,6 +2625,8 @@ apply_pragma_operator_body(
 	if (status > 0)
 		is_close = is_single_punctuator(&close_paren, ')');
 	if (is_close == 0) {
+		if (pp->stopped)
+			return -1;
 		zc_error(pp->diag, &name->loc, "_Pragma takes a parenthesized string literal");
 		return -1;
 	}

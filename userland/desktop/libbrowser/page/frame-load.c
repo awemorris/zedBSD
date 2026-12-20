@@ -32,6 +32,8 @@ struct frame_load {
 	int error;
 	int blank;
 	int srcdoc;
+	/* The load completed the initial about:blank document in place (no pageshow, as in other browsers). */
+	int in_place;
 	/* The document is parsed and its DOMContentLoaded fired; its load waits for its own frames. */
 	int parsed;
 };
@@ -733,6 +735,9 @@ frame_iframe_inserted(
 	element->child_source = source;
 	element->child_load_seen = 1;
 	bind_window_set_load_ended(child);
+
+	/* Its page is showing from then on, with no pageshow, as a blank document completed in place. */
+	child->showing = 1;
 
 	/* Only the element hears the event: the blank document was complete from its start. */
 	return bind_fire_event(owner, &element->node, "load", 0, &canceled);
@@ -1612,6 +1617,7 @@ frame_load_activate(
 
 	/* Existing initial blank ownership is distinct from replacement of a loaded resource. */
 	if (load->blank && window != NULL) {
+		load->in_place = 1;
 		realm = (struct vm_realm *)load->element->child_context;
 		window = realm->host;
 		document = window->document;
@@ -2416,6 +2422,17 @@ frame_load_finish(
 	if (error != 0)
 		return error;
 
+	/* From then on its page is showing: a document that loaded hears pageshow (not persisted), after its element's load. */
+	current = frame_load_current(load);
+	if (!current || window->detached)
+		return 0;
+	window->showing = 1;
+	if (!load->in_place) {
+		error = bind_fire_page_transition(window, "pageshow", 0);
+		if (error != 0)
+			return error;
+	}
+
 	/* Succeeded: the real current resource completed exactly one native load task. */
 	return 0;
 }
@@ -3216,6 +3233,7 @@ page_frame_scroll_by(
 			document->scroll_x = next_x;
 			document->scroll_y = next_y;
 			dom_note_change(&document->node, DOM_CHANGE_SCROLL, NULL, NULL);
+			(void)bind_note_scroll(&document->node, 1);
 			return 1;
 		}
 		document = owner->node.document;

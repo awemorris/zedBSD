@@ -61,7 +61,7 @@ KEILAND_FREEBSD_LDFLAGS := -Wl,-rpath,$(KEILAND_PREFIX)/lib -Wl,--enable-new-dta
 	-Wl,-rpath-link,$(KEILAND_FREEBSD_BUILD)/lib -L$(KEILAND_FREEBSD_BUILD)/lib
 
 # Copy only the selected compatibility headers; native libc headers keep their standard names.
-KEILAND_FREEBSD_HEADERS := $(shell find include/libc/crypto include/libc/ssl include/libc/png include/libc/zlib include/libc/webp -type f -name '*.h') \
+KEILAND_FREEBSD_HEADERS := $(shell find include/libc/crypto include/libc/ssl include/libc/png include/libc/zlib include/libc/webp include/libc/brotli -type f -name '*.h') \
 	include/libc/jpeglib.h include/libc/gif_lib.h \
 	include/libc/pdf.h include/libc/sha2.h include/libc/md5.h include/libc/sha1.h
 KEILAND_FREEBSD_HEADER_COPIES := $(patsubst include/libc/%,$(KEILAND_FREEBSD_BUILD)/include/%,$(KEILAND_FREEBSD_HEADERS))

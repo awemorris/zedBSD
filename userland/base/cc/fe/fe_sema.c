@@ -2235,6 +2235,13 @@ sema_address_of(
 	/* The object is reached through its address from now on, so it has to live in memory. */
 	mark_address_taken(operand);
 
+	/* One more pointer must not take the type past the depth every declarator is held to. */
+	if (fe_type_depth(operand->type) >= FE_NESTING_MAX) {
+		zc_error(ctx->diag, &expr->loc, "type is nested too deeply (the limit is %u levels)", (unsigned)FE_NESTING_MAX);
+		node = fe_sema_error(ctx, &expr->loc);
+		return node;
+	}
+
 	/* The value is a pointer to the type of the operand, qualifiers included. */
 	expr->type = fe_type_pointer(ctx, operand->type);
 	expr->is_lvalue = 0;

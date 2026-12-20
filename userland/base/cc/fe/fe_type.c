@@ -73,6 +73,7 @@ struct compat_pair {
 	const struct fe_record *left;
 	const struct fe_record *right;
 	const struct compat_pair *outer;
+	unsigned depth;			/* the pairs on the chain, this one included */
 };
 
 static struct fe_type *type_new(struct fe_ctx *ctx, enum fe_type_kind kind);
@@ -3015,6 +3016,14 @@ record_content_matches(
 
 	/* The members correspond one to one. */
 	if (left->member_count != right->member_count)
+		return 0;
+
+	/* A chain of records pointing at each other is not followed past the nesting limit: the pair is taken as not compatible. */
+	pair.depth = 1;
+	if (outer != NULL)
+		pair.depth = outer->depth + 1;
+
+	if (pair.depth > FE_NESTING_MAX)
 		return 0;
 
 	pair.left = left;

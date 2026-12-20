@@ -266,6 +266,8 @@ struct page {
 	int layout_gated;
 	/* Set while a gated layout is being verified (the display lists of the verify ask the geometry of the tree that stood; no layout may start then). */
 	int gate_verifying;
+	/* How many display lists of this page are being built now (their iframes ask the geometry of the tree that stands; no layout may start then). */
+	int painting;
 	/* Whether its animation frames wait for the presents of a drawing thread (frames_presented), and how many came. */
 	int frames_presented;
 	uint64_t frames;
@@ -663,7 +665,7 @@ int page_yield(void *context);
 void page_frame_presented(struct page *page);
 int page_frame_count(void *context, uint64_t *count);
 int page_sticky_sync(struct page *page, layout_unit scroll_y);
-void page_set_scroll(struct page *page, double x, double y);
+void page_set_scroll(struct page *page, double x, double y, int user);
 
 /* The geometry and the selectors of scripts (geometry.c). */
 struct css_engine *page_selector_engine(void *context);
@@ -683,6 +685,9 @@ uint64_t page_frames_generation(struct page *page);
 uint64_t page_frames_generation_count(struct page *page, size_t *iframes);
 int page_frame_paint(void *context, const struct dom_element *element, layout_unit width, layout_unit height, float zoom, struct paint_frame **out);
 int page_node_rects(void *context, struct dom_node *node, struct bind_rect *rects, size_t max, size_t *count);
+int page_caret_rect(void *context, struct dom_node *node, uint32_t offset, struct bind_rect *rect);
+int page_position_at(void *context, struct dom_node *root, double x, double y, struct dom_node **node, uint32_t *offset);
+int page_text_rects(void *context, struct dom_node *node, uint32_t start, uint32_t end, struct bind_rect *rects, size_t max, size_t *count);
 int page_view_transition(void *context, int step);
 int page_vt_pseudo_style(void *context, struct dom_element *element, int pseudo, const struct vm_string *name, struct css_style *style);
 double page_view_transition_duration(void *context);

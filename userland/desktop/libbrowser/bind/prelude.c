@@ -59,6 +59,9 @@ static int prelude_set_submitter(struct vm_realm *realm, vm_value this_value, co
 static int prelude_node_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_focus(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_focused(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_caret_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_position_at(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_text_rects(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_popover(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_frame_proxy_maker(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_global(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -551,6 +554,165 @@ prelude_fire(
 	/* Succeeded: true unless a listener canceled it. */
 	*result = vm_value_boolean(!canceled);
 	return 0;
+}
+
+/* caretRect(node, offset): the caret's [x, y, height] in the viewport at a boundary point, or null when the page has none. */
+static int
+prelude_caret_rect(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *node;
+	struct vm_object *array;
+	struct bind_rect rect;
+	double scroll_x;
+	double scroll_y;
+	double offset;
+	double part[3];
+	int index;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	window = bind_window_of(realm);
+	*result = VM_VALUE_NULL;
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || window->host.caret_rect == NULL)
+		return 0;
+	status = vm_to_number(realm, js_argument(args, count, 1), &offset);
+	if (status != 0)
+		return status;
+	if (!(offset >= 0.0) || offset > 4294967295.0)
+		return 0;
+	memset(&rect, 0, sizeof(rect));
+	if (!window->host.caret_rect(window->host.context, node, (uint32_t)offset, &rect))
+		return 0;
+	scroll_x = 0.0;
+	scroll_y = 0.0;
+	if (window->host.scroll != NULL)
+		window->host.scroll(window->host.context, &scroll_x, &scroll_y);
+	part[0] = rect.x - scroll_x;
+	part[1] = rect.y - scroll_y;
+	part[2] = rect.height;
+	status = bind_array_create(realm, &array);
+	if (status != 0)
+		return status;
+	for (index = 0; index < 3; index++) {
+		status = vm_object_define(realm->heap, array, vm_value_int32(index), vm_value_number(part[index]), VM_PROPERTY_DEFAULT);
+		if (status != 0)
+			return status;
+	}
+	*result = vm_value_cell(array);
+	return 0;
+}
+
+/*
+ * positionAt(root, x, y): the boundary point nearest a point of the viewport, as [node, offset], or null when the
+ * page has no line there.  The root (a node, or null for the whole page) limits the boxes looked at.
+ */
+static int
+prelude_position_at(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *root;
+	struct dom_node *node;
+	vm_value parts[2];
+	double x;
+	double y;
+	uint32_t offset;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	window = bind_window_of(realm);
+	*result = VM_VALUE_NULL;
+	if (window->host.position_at == NULL)
+		return 0;
+
+	/* The root is a node or null; the point is a pair of numbers. */
+	root = bind_node_of(js_argument(args, count, 0));
+	status = vm_to_number(realm, js_argument(args, count, 1), &x);
+	if (status != 0)
+		return status;
+	status = vm_to_number(realm, js_argument(args, count, 2), &y);
+	if (status != 0)
+		return status;
+	node = NULL;
+	offset = 0;
+	if (!window->host.position_at(window->host.context, root, x, y, &node, &offset) || node == NULL)
+		return 0;
+
+	/* Succeeded: the node and the offset in it. */
+	status = bind_wrap(window, node, &parts[0]);
+	if (status != 0)
+		return status;
+	parts[1] = vm_value_number((double)offset);
+	return js_builtin_array(realm, parts, 2, result);
+}
+
+/*
+ * textRects(node, start, end): the rectangles in the viewport of the part [start, end) of a text node's data, one for
+ * each line, as a flat array of [x, y, width, height] for each; null when the text has none.
+ */
+static int
+prelude_text_rects(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *node;
+	struct bind_rect rects[64];
+	vm_value parts[256];
+	double scroll_x;
+	double scroll_y;
+	double start;
+	double end;
+	size_t found;
+	size_t index;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	window = bind_window_of(realm);
+	*result = VM_VALUE_NULL;
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || window->host.text_rects == NULL)
+		return 0;
+	status = vm_to_number(realm, js_argument(args, count, 1), &start);
+	if (status != 0)
+		return status;
+	status = vm_to_number(realm, js_argument(args, count, 2), &end);
+	if (status != 0)
+		return status;
+	if (!(start >= 0.0) || !(end > start) || end > 4294967295.0)
+		return 0;
+	found = 0;
+	if (!window->host.text_rects(window->host.context, node, (uint32_t)start, (uint32_t)end, rects, 64, &found) || found == 0)
+		return 0;
+
+	/* The page's places less the scroll. */
+	scroll_x = 0.0;
+	scroll_y = 0.0;
+	if (window->host.scroll != NULL)
+		window->host.scroll(window->host.context, &scroll_x, &scroll_y);
+	for (index = 0; index < found; index++) {
+		parts[index * 4U] = vm_value_number(rects[index].x - scroll_x);
+		parts[index * 4U + 1U] = vm_value_number(rects[index].y - scroll_y);
+		parts[index * 4U + 2U] = vm_value_number(rects[index].width);
+		parts[index * 4U + 3U] = vm_value_number(rects[index].height);
+	}
+
+	/* Succeeded: the numbers, four for each line. */
+	return js_builtin_array(realm, parts, (uint32_t)(found * 4U), result);
 }
 
 /* setHyperlinkFollower(function): the function bind_follow_hyperlink calls with a clicked link. */
@@ -2423,6 +2585,18 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "focused", 0, prelude_focused, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "focused", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "caretRect", 2, prelude_caret_rect, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "caretRect", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "positionAt", 3, prelude_position_at, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "positionAt", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "textRects", 3, prelude_text_rects, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "textRects", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setPopover", 2, prelude_set_popover, NULL, &function);
 	if (status == 0)

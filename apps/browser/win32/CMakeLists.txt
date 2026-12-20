@@ -232,7 +232,7 @@ mikuscape_fetch(${MIKUSCAPE_CA_FILE} ${MIKUSCAPE_CA_URL} ${MIKUSCAPE_CA_SHA256})
 set(MIKUSCAPE_INCLUDE ${MIKUSCAPE_BIN}/include)
 file(GLOB_RECURSE MIKUSCAPE_COMPAT_HEADERS CONFIGURE_DEPENDS RELATIVE ${MIKUSCAPE_ROOT}/include/libc
 	${MIKUSCAPE_ROOT}/include/libc/crypto/*.h ${MIKUSCAPE_ROOT}/include/libc/ssl/*.h ${MIKUSCAPE_ROOT}/include/libc/png/*.h
-	${MIKUSCAPE_ROOT}/include/libc/zlib/*.h ${MIKUSCAPE_ROOT}/include/libc/webp/*.h
+	${MIKUSCAPE_ROOT}/include/libc/zlib/*.h ${MIKUSCAPE_ROOT}/include/libc/webp/*.h ${MIKUSCAPE_ROOT}/include/libc/brotli/*.h
 	${MIKUSCAPE_ROOT}/include/libc/jpeglib.h ${MIKUSCAPE_ROOT}/include/libc/gif_lib.h)
 foreach(header IN LISTS MIKUSCAPE_COMPAT_HEADERS)
 	configure_file(${MIKUSCAPE_ROOT}/include/libc/${header} ${MIKUSCAPE_INCLUDE}/${header} COPYONLY)
@@ -354,12 +354,14 @@ mikuscape_make_list(MIKUSCAPE_PNG_SOURCES userland/desktop/libpng/sources.mk LIB
 mikuscape_make_list(MIKUSCAPE_JPEG_SOURCES userland/desktop/libjpeg/sources.mk LIBJPEG_SOURCES)
 mikuscape_make_list(MIKUSCAPE_GIF_SOURCES userland/desktop/libgif/sources.mk LIBGIF_SOURCES)
 mikuscape_make_list(MIKUSCAPE_WEBP_SOURCES userland/desktop/libwebp/sources.mk LIBWEBP_SOURCES)
+mikuscape_make_list(MIKUSCAPE_BROTLI_SOURCES userland/desktop/libbrotli/sources.mk LIBBROTLI_SOURCES)
 mikuscape_make_list(MIKUSCAPE_Z_SOURCES userland/base/libz/sources.mk LIBZ_SOURCES)
 add_library(mikuscape_truetype STATIC ${MIKUSCAPE_TRUETYPE_SOURCES})
 add_library(mikuscape_png STATIC ${MIKUSCAPE_PNG_SOURCES})
 add_library(mikuscape_jpeg STATIC ${MIKUSCAPE_JPEG_SOURCES})
 add_library(mikuscape_gif STATIC ${MIKUSCAPE_GIF_SOURCES})
 add_library(mikuscape_webp STATIC ${MIKUSCAPE_WEBP_SOURCES})
+add_library(mikuscape_brotli STATIC ${MIKUSCAPE_BROTLI_SOURCES})
 add_library(mikuscape_z STATIC ${MIKUSCAPE_Z_SOURCES})
 
 # TLS: the OpenSSL-compatible libraries over the system's cryptography.
@@ -372,7 +374,7 @@ add_library(mikuscape_crypto STATIC ${MIKUSCAPE_CRYPTO_SOURCES} ${MIKUSCAPE_CRYP
 foreach(library browser ui keiland ssl crypto)
 	target_link_libraries(mikuscape_${library} PRIVATE mikuscape_strict)
 endforeach()
-foreach(library truetype png jpeg gif webp z)
+foreach(library truetype png jpeg gif webp brotli z)
 	target_link_libraries(mikuscape_${library} PRIVATE mikuscape_flags)
 endforeach()
 
@@ -464,7 +466,7 @@ add_executable(Mikuscape WIN32 ${MIKUSCAPE_DIR}/main.c ${MIKUSCAPE_DIR}/single.c
 target_link_libraries(Mikuscape PRIVATE
 	mikuscape_flags
 	mikuscape_ui mikuscape_browser libmedia mikuscape_keiland
-	mikuscape_truetype mikuscape_png mikuscape_jpeg mikuscape_gif mikuscape_webp mikuscape_z
+	mikuscape_truetype mikuscape_png mikuscape_jpeg mikuscape_gif mikuscape_webp mikuscape_brotli mikuscape_z
 	mikuscape_ssl mikuscape_crypto
 	mikuscape_vulkan_loader ${MIKUSCAPE_SYSTEM_LIBRARIES})
 target_link_libraries(Mikuscape PRIVATE mikuscape_strict)
@@ -510,7 +512,8 @@ set(MIKUSCAPE_SHARE
 	"licenses/WHATWG-entities.txt=${MIKUSCAPE_ROOT}/userland/base/licenses/browser/WHATWG-entities"
 	"licenses/Unicode-License-V3.txt=${MIKUSCAPE_ROOT}/userland/base/licenses/browser/Unicode-License-V3"
 	"licenses/ca-certificates-MPL-2.0.txt=${MIKUSCAPE_ROOT}/userland/base/ca-certificates/MPL-2.0.txt"
-	"licenses/Public-Suffix-List-MPL-2.0.txt=${MIKUSCAPE_ROOT}/userland/base/licenses/browser/Public-Suffix-List-MPL-2.0")
+	"licenses/Public-Suffix-List-MPL-2.0.txt=${MIKUSCAPE_ROOT}/userland/base/licenses/browser/Public-Suffix-List-MPL-2.0"
+	"licenses/RFC7932-BSD-2-Clause.txt=${MIKUSCAPE_ROOT}/userland/desktop/libbrotli/RFC7932-BSD-2-Clause")
 set(MIKUSCAPE_STAGE ${MIKUSCAPE_BIN}/stage)
 set(MIKUSCAPE_STAGE_OUTPUTS)
 foreach(pair IN LISTS MIKUSCAPE_SHARE)
