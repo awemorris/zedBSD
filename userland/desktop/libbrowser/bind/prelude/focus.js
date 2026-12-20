@@ -153,12 +153,13 @@
       member(P, 'focus', function focus() {
         var old = focused, options = arguments[0], how = 1, visible;
         check(this);
-        // FocusOptions: focusVisible decides the ring (preventScroll is not read: focus() does not scroll).
+        // FocusOptions: focusVisible decides the ring and preventScroll keeps the scroll (else the page brings the element into view).
         if (options !== undefined && options !== null) {
           if (typeof options !== 'object' && typeof options !== 'function')
             throw new TypeError("Failed to execute 'focus' on '" + C.name + "': The provided value is not of type 'FocusOptions'.");
           visible = options.focusVisible;
           if (visible !== undefined) how = visible ? 2 : 3;
+          if (options.preventScroll) how |= 256;
         }
         if (native.focus(this, how)) return;
         if (!this.isConnected || !canFocus(this) || old === this) return;

@@ -223,6 +223,18 @@ struct js_module_import_info {
 	int unknown_key;
 };
 int js_compile(struct vm_realm *realm, struct js_program *program, struct vm_function **function, struct js_syntax_error *error);
+
+/*
+ * Where an eval's code is compiled: the record of the scopes around a
+ * direct eval's call (NULL for an indirect eval) and the environment of
+ * the call (NULL for none).
+ */
+struct js_eval_site {
+	const struct vm_string *record;
+	struct vm_env *env;
+};
+
+int js_compile_eval(struct vm_realm *realm, struct js_program *program, const struct js_eval_site *site, struct vm_function **function, struct js_syntax_error *error);
 int js_run_script(struct vm_realm *realm, const uint16_t *source, size_t length, unsigned how, vm_value *result, struct js_syntax_error *error);
 int js_run_script_source(struct vm_realm *realm, const uint16_t *source, size_t length, unsigned how, vm_value metadata, vm_value *result, struct js_syntax_error *error);
 int js_module_create(struct vm_realm *realm, const uint16_t *source, size_t length, struct js_module **module, struct js_syntax_error *error);

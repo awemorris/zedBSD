@@ -266,6 +266,8 @@ struct page {
 	int layout_gated;
 	/* Set while a gated layout is being verified (the display lists of the verify ask the geometry of the tree that stood; no layout may start then). */
 	int gate_verifying;
+	/* How many display lists of this page are being built now (their iframes ask the geometry of the tree that stands; no layout may start then). */
+	int painting;
 	/* Whether its animation frames wait for the presents of a drawing thread (frames_presented), and how many came. */
 	int frames_presented;
 	uint64_t frames;
@@ -302,6 +304,8 @@ struct page {
 	/* The embedder's threads for the iframes (NULL: they run on the page's thread), with their context. */
 	const struct page_frame_calls *frame_calls;
 	void *frame_calls_context;
+	/* The count of frames, shared with the page that embeds this one. */
+	struct bind_frame_tally *frame_tally;
 	struct browser_instance *instance;
 	uint32_t images_generation;
 	uint32_t laid_out_images;
@@ -377,6 +381,9 @@ struct page {
 	 * target came first, or the page is a frame's): no more are taken.
 	 */
 	struct dom_element *autofocus[PAGE_AUTOFOCUS_MAX];
+	/* The scroller the program's scroll gesture moves (an element or a frame's document, a root of the heap; NULL: the page's own scroll) and the gesture's number (0: none). */
+	struct dom_node *scroll_latch;
+	uint32_t scroll_gesture;
 	size_t autofocus_count;
 	int autofocus_done;
 	struct page_pointer_state pointers[PAGE_POINTERS_MAX];
@@ -494,14 +501,16 @@ int page_title(const struct page *page, struct wb_buffer *out);
 void page_frames_init(struct page *page);
 void page_frames_release(struct page *page);
 int page_frames_checkpoint(struct page *page);
+int page_frames_inserted(struct page *page, struct dom_node *node);
 void page_frames_size(struct page *page);
+void page_set_frame_tally(struct page *page, struct bind_frame_tally *tally);
 void page_set_frame_calls(struct page *page, const struct page_frame_calls *calls, void *context);
 int page_frame_attach(void *context, struct dom_element *element);
 void page_frame_detach(void *context, struct dom_element *element);
 void page_frames_suspend(struct page *page);
 int page_frames_resume(struct page *page);
 uint64_t page_frame_remote(void *context, const struct dom_element *element, layout_unit width, layout_unit height, float zoom);
-void page_remote_loading(struct page *page);
+void page_remote_loading(struct page *page, struct dom_element *element);
 int page_remote_loaded(struct page *page, struct dom_element *element, int fire);
 int page_remote_navigate(struct page *page, struct dom_element *element, const char *url);
 int page_before_unload(struct page *page);
@@ -660,7 +669,7 @@ int page_yield(void *context);
 void page_frame_presented(struct page *page);
 int page_frame_count(void *context, uint64_t *count);
 int page_sticky_sync(struct page *page, layout_unit scroll_y);
-void page_set_scroll(struct page *page, double x, double y);
+void page_set_scroll(struct page *page, double x, double y, int user);
 
 /* The geometry and the selectors of scripts (geometry.c). */
 struct css_engine *page_selector_engine(void *context);
@@ -680,6 +689,9 @@ uint64_t page_frames_generation(struct page *page);
 uint64_t page_frames_generation_count(struct page *page, size_t *iframes);
 int page_frame_paint(void *context, const struct dom_element *element, layout_unit width, layout_unit height, float zoom, struct paint_frame **out);
 int page_node_rects(void *context, struct dom_node *node, struct bind_rect *rects, size_t max, size_t *count);
+int page_caret_rect(void *context, struct dom_node *node, uint32_t offset, struct bind_rect *rect);
+int page_position_at(void *context, struct dom_node *root, double x, double y, struct dom_node **node, uint32_t *offset);
+int page_text_rects(void *context, struct dom_node *node, uint32_t start, uint32_t end, struct bind_rect *rects, size_t max, size_t *count);
 int page_view_transition(void *context, int step);
 int page_vt_pseudo_style(void *context, struct dom_element *element, int pseudo, const struct vm_string *name, struct css_style *style);
 double page_view_transition_duration(void *context);
@@ -699,6 +711,29 @@ void page_rendering(void *context);
 int page_layout_current(struct page *page);
 struct dom_node *page_element_at(void *context, double x, double y);
 struct dom_node *page_child_element_at(void *context, struct bind_window *window, double x, double y);
+void page_child_document_size(void *context, struct bind_window *window, double *width, double *height);
+void page_child_scroll_to(void *context, struct bind_window *window, double x, double y);
+void page_scroll_limits(const struct layout_tree *tree, double width, double height, double *low_x, double *high_x, double *low_y, double *high_y);
+void page_scroll_clamp(double *value, double low, double high);
+int page_scroll_wheel(struct page *page, int x, int y, double delta_x, double delta_y);
+/*
+ * A scroller the person moves (an element or a frame's document): where it is scrolled (x, y), how far it goes
+ * (low_x..high_x, low_y..high_y, from the scroll origin) and the size it shows (width, height), in the page's pixels.
+ */
+struct page_scroll_state {
+	double x;
+	double y;
+	double low_x;
+	double high_x;
+	double low_y;
+	double high_y;
+	double width;
+	double height;
+};
+int page_user_scroll_range(const struct layout_tree *tree, const struct dom_element *element, struct page_scroll_state *state);
+struct dom_node *page_scroll_find(struct page *page, struct dom_node *node, double delta_x, double delta_y, struct page_scroll_state *state);
+int page_scroll_move(struct page *page, struct dom_node *scroller, double delta_x, double delta_y, struct page_scroll_state *state);
+int page_scroll_chain_by(struct page *page, struct dom_node *node, double delta_x, double delta_y);
 
 /* Web Storage (storage.c): the window's calls, and the release of an instance's areas. */
 const struct bind_storage_calls *page_storage_calls(void);

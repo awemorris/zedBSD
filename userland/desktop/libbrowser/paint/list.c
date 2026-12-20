@@ -2016,8 +2016,8 @@ list_frame(
 	for (index = 0; index < frame->list.items.count && walk->error == 0; index++) {
 		source = wb_vector_at(&frame->list.items, index);
 		item = *source;
-		item.x += x;
-		item.y += y;
+		item.x += x - frame->tree->scroll_x;
+		item.y += y - frame->tree->scroll_y;
 		item.layer_ok = 0;
 		error = wb_vector_push(&walk->list->items, &item);
 		if (error != 0)

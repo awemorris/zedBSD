@@ -217,6 +217,7 @@ static void expr_with_search(struct js_function_compiler *fc, const uint16_t *na
 static int expr_passes_with(const struct js_function_compiler *fc, const uint16_t *name, size_t length);
 static void expr_callee_name(struct js_function_compiler *fc, struct js_node *callee, uint32_t function, uint32_t this_value);
 static void expr_delete_name(struct js_function_compiler *fc, struct js_node *place, uint32_t target);
+static void expr_direct_eval(struct js_function_compiler *fc, struct js_node *node, uint32_t target, uint32_t function, uint32_t this_value);
 
 /* Reads a name, searching active with objects before its static binding. */
 void
@@ -351,6 +352,10 @@ expr_with_search(
 
 		/* An object that does not bind the name passes it on. */
 		next = js_label_new(fc);
+
+		/* An eval's var object is undefined until eval code declares a var, and then binds nothing. */
+		if (binding->kind == JS_BINDING_EVAL)
+			js_emit_jump(fc, VM_OP_JUMP_IF_FALSE, object, next);
 		js_emit3(fc, VM_OP_HAS_BINDING, found, object, key);
 		js_emit_jump(fc, VM_OP_JUMP_IF_FALSE, found, next);
 		switch (action) {
@@ -364,8 +369,13 @@ expr_with_search(
 			js_emit3(fc, VM_OP_DELETE_PROP, target, object, key);
 			break;
 		default:
+			/* A with's object is this; a name an eval declared is called with undefined. */
 			js_emit3(fc, VM_OP_GET_PROP, target, object, key);
-			js_emit2(fc, VM_OP_MOV, this_value, object);
+			if (binding->kind == JS_BINDING_EVAL) {
+				js_load_value(fc, this_value, VM_VALUE_UNDEFINED);
+			} else {
+				js_emit2(fc, VM_OP_MOV, this_value, object);
+			}
 			break;
 		}
 		js_emit_jump(fc, VM_OP_JUMP, 0, end);
@@ -2574,6 +2584,13 @@ expr_call(
 	/* ?.() leaves the chain when the function is undefined or null. */
 	expr_optional_check(fc, node, function);
 
+	/* eval(...) is a direct eval when the function is the realm's eval. */
+	if (js_is_direct_eval(node)) {
+		expr_direct_eval(fc, node, target, function, this_value);
+		fc->temp_top = mark;
+		return;
+	}
+
 	/* With a spread, the arguments are gathered in an array. */
 	spread = expr_has_spread(node->second);
 	if (spread) {
@@ -2690,6 +2707,81 @@ expr_callee_name(
 	/* Otherwise the static binding, with this undefined. */
 	expr_load_binding_plain(fc, name->text, name->text_length, function, 0);
 	js_load_value(fc, this_value, VM_VALUE_UNDEFINED);
+	js_label_place(fc, end);
+}
+
+/*
+ * Compiles the rest of eval(...) once its function and this are known:
+ * the arguments, then, when the function is the realm's eval, a direct
+ * eval of the first argument in the scopes around the call, and otherwise
+ * an ordinary call.
+ */
+static void
+expr_direct_eval(
+	struct js_function_compiler *fc,
+	struct js_node *node,
+	uint32_t target,
+	uint32_t function,
+	uint32_t this_value)
+{
+	uint32_t arguments;
+	uint32_t first;
+	uint32_t count;
+	uint32_t source;
+	uint32_t eval_this;
+	uint32_t record;
+	uint32_t call;
+	uint32_t end;
+	int spread;
+
+	/* The arguments, in registers or, with a spread, an array. */
+	spread = expr_has_spread(node->second);
+	arguments = 0;
+	first = 0;
+	count = 0;
+	if (spread) {
+		arguments = js_temp(fc);
+		expr_spread_list(fc, node->second, arguments);
+	} else {
+		first = expr_arguments(fc, node->second, &count);
+	}
+
+	/* Another function is an ordinary call. */
+	call = js_label_new(fc);
+	end = js_label_new(fc);
+	source = js_temp(fc);
+	js_emit2(fc, VM_OP_IS_EVAL, source, function);
+	js_emit_jump(fc, VM_OP_JUMP_IF_FALSE, source, call);
+
+	/* The first argument is the source. */
+	if (spread) {
+		js_load_number(fc, source, 0);
+		js_emit3(fc, VM_OP_GET_ELEM, source, arguments, source);
+	} else if (count == 0U) {
+		js_load_value(fc, source, VM_VALUE_UNDEFINED);
+	} else {
+		js_emit2(fc, VM_OP_MOV, source, first);
+	}
+
+	/* An arrow function passes the this of the function around it; any other's is the frame's. */
+	eval_this = target;
+	if (!fc->info->program && (fc->info->node->flags & JS_FLAG_ARROW) != 0U) {
+		eval_this = js_temp(fc);
+		js_load_binding(fc, js_this_name, JS_THIS_NAME_LENGTH, eval_this);
+	}
+
+	/* The direct eval. */
+	record = js_eval_record(fc);
+	js_emit5(fc, VM_OP_DIRECT_EVAL, target, source, eval_this, fc->env_register, record);
+	js_emit_jump(fc, VM_OP_JUMP, 0, end);
+
+	/* The ordinary call. */
+	js_label_place(fc, call);
+	if (spread) {
+		js_emit4(fc, VM_OP_CALL_ARRAY, target, function, this_value, arguments);
+	} else {
+		js_emit5(fc, VM_OP_CALL, target, function, this_value, first, count);
+	}
 	js_label_place(fc, end);
 }
 

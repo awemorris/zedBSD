@@ -92,6 +92,7 @@ include userland/desktop/libkeiland/sources.mk
 include userland/desktop/libbrowser/sources.mk
 include userland/desktop/libmedia/sources.mk
 include userland/desktop/libwebp/sources.mk
+include userland/desktop/libbrotli/sources.mk
 include userland/base/libcrypto/sources.mk
 include userland/base/libssl/sources.mk
 include userland/desktop/browser/sources.mk
@@ -101,7 +102,7 @@ MIKUSCAPE_LINUX_ENGINE_EXCLUDED :=
 # The media, WebP, TLS and crypto code is built into the engine's library; its version script
 # lets only the engine's own calls out.
 MIKUSCAPE_LINUX_ENGINE_SOURCES := $(filter-out $(MIKUSCAPE_LINUX_ENGINE_EXCLUDED), \
-	$(LIBBROWSER_SOURCES) $(LIBMEDIA_SOURCES) $(LIBWEBP_SOURCES) \
+	$(LIBBROWSER_SOURCES) $(LIBMEDIA_SOURCES) $(LIBWEBP_SOURCES) $(LIBBROTLI_SOURCES) \
 	$(LIBCRYPTO_SOURCES) $(LIBCRYPTO_POSIX_SOURCES) $(LIBSSL_SOURCES))
 $(eval $(call KEILAND_LINUX_LIBRARY,browser,libbrowser.so,$(MIKUSCAPE_LINUX_ENGINE_SOURCES), \
 	libtruetype.so libjpeg.so libpng.so libz.so libgif.so libvulkan.so.1, \

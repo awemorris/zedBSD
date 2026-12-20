@@ -32,6 +32,8 @@
 static int is_const_object(const struct fe_type *type);
 static int image_is_zero(const struct zc_buf *image);
 static void set_none(struct fe_value *value);
+static int irgen_expr_nested(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
+static int irgen_stmt_nested(struct fe_irgen *gen, const struct fe_stmt *stmt);
 static void set_scalar(struct fe_value *value, enum ir_type type, struct ir_operand operand);
 static void set_address(struct fe_value *value, struct ir_operand operand, enum ir_type type, int64_t offset, unsigned align, int is_volatile);
 static unsigned reduce_align(unsigned align, int64_t offset);
@@ -471,6 +473,31 @@ fe_irgen_function(
 }
 
 /*
+ * Generates an expression as it is written (see irgen_expr_nested), within
+ * FE_IRGEN_DEPTH_MAX levels of recursion: 0, or -1 after a diagnostic.
+ */
+int
+fe_irgen_expr(
+	struct fe_irgen *gen,
+	const struct fe_expr *expr,
+	struct fe_value *value)
+{
+	int status;
+
+	/* Past the limit the function is not generated. */
+	if (gen->ctx->nesting >= FE_IRGEN_DEPTH_MAX) {
+		set_none(value);
+		zc_error(gen->ctx->diag, &expr->loc, "expression is nested too deeply to generate code (the limit is %u levels)", (unsigned)FE_IRGEN_DEPTH_MAX);
+		return -1;
+	}
+
+	gen->ctx->nesting++;
+	status = irgen_expr_nested(gen, expr, value);
+	gen->ctx->nesting--;
+	return status;
+}
+
+/*
  * Generates an expression as it is written: an lvalue stays an address.
  *
  * Constants, arithmetic and calls give a scalar value, an object or a
@@ -478,8 +505,8 @@ fe_irgen_function(
  * its unit with the bits, a structure value gives the address of its copy,
  * and a void expression gives nothing.
  */
-int
-fe_irgen_expr(
+static int
+irgen_expr_nested(
 	struct fe_irgen *gen,
 	const struct fe_expr *expr,
 	struct fe_value *value)
@@ -798,13 +825,36 @@ fe_irgen_condition(
 }
 
 /*
+ * Generates the IR of one statement (see irgen_stmt_nested), within
+ * FE_IRGEN_DEPTH_MAX levels of recursion: 0, or -1 after a diagnostic.
+ */
+int
+fe_irgen_stmt(
+	struct fe_irgen *gen,
+	const struct fe_stmt *stmt)
+{
+	int status;
+
+	/* Past the limit the function is not generated. */
+	if (gen->ctx->nesting >= FE_IRGEN_DEPTH_MAX) {
+		zc_error(gen->ctx->diag, &stmt->loc, "expression is nested too deeply to generate code (the limit is %u levels)", (unsigned)FE_IRGEN_DEPTH_MAX);
+		return -1;
+	}
+
+	gen->ctx->nesting++;
+	status = irgen_stmt_nested(gen, stmt);
+	gen->ctx->nesting--;
+	return status;
+}
+
+/*
  * Generates the IR of one statement: 0, or -1 after a diagnostic.
  *
  * The statements that do not change the flow of control are generated here;
  * the others call the generators of the control statements.
  */
-int
-fe_irgen_stmt(
+static int
+irgen_stmt_nested(
 	struct fe_irgen *gen,
 	const struct fe_stmt *stmt)
 {

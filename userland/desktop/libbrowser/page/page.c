@@ -211,6 +211,8 @@ page_create(
 
 	/* Keeps the autofocus candidates alive as roots (none yet), and watches the document's insertions for them. */
 	error = page_autofocus_init(created);
+	if (error == 0)
+		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->scroll_latch);
 	if (error != 0) {
 		vm_heap_destroy(created->heap);
 		free(created);
@@ -219,6 +221,13 @@ page_create(
 
 	/* A page starts in a view that has its program's focus (the view says otherwise). */
 	created->window_focused = 1;
+
+	error = bind_frame_tally_create(&created->frame_tally);
+	if (error != 0) {
+		vm_heap_destroy(created->heap);
+		free(created);
+		return error;
+	}
 
 	/* The realm whose global object is the document's window. */
 	error = page_start_scripts(created);
@@ -281,6 +290,7 @@ page_destroy(
 	bind_window_destroy(page->window);
 	vm_realm_destroy(page->realm);
 	vm_heap_destroy(page->heap);
+	bind_frame_tally_release(page->frame_tally);
 	free(page->base);
 	free(page);
 }
@@ -754,11 +764,17 @@ void
 page_set_scroll(
 	struct page *page,
 	double x,
-	double y)
+	double y,
+	int user)
 {
+	int moved;
+
 	/* The two distances. */
+	moved = x != page->scroll_x || y != page->scroll_y;
 	page->scroll_x = x;
 	page->scroll_y = y;
+	if (moved)
+		(void)bind_note_scroll(&page->document->node, user);
 }
 
 /*
@@ -1221,7 +1237,9 @@ page_lend_paint(
 	/* The list's arguments, lent. */
 	args.list = list;
 	args.tree = tree;
+	page->painting++;
 	error = page_lend(page, page_list_work, &args);
+	page->painting--;
 	if (error != 0)
 		return error;
 
@@ -1821,7 +1839,9 @@ page_paint(
 
 	/* The new one, made on the style thread. */
 	started = wb_stats_now_us();
+	page->painting++;
 	error = page_lend(page, page_paint_work, page);
+	page->painting--;
 	wb_stats_add(WB_STAT_PAINT_US, wb_stats_now_us() - started);
 	if (error != 0)
 		return error;

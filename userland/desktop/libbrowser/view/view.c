@@ -100,6 +100,9 @@
 /* How long work under way (a fetch, a frame's load) keeps a settle of a view of its own threads past its budget, in milliseconds. */
 #define VIEW_SETTLE_NETWORK_MS	30000.0
 
+/* The largest budget, in milliseconds, that a headless settle accepts. */
+#define VIEW_SETTLE_BUDGET_MAX	3600000.0
+
 /* How many of the caller's image views the view keeps a framebuffer for (a swapchain's images, and a few more). */
 #define VIEW_FRAMEBUFFERS_MAX	8U
 
@@ -313,6 +316,8 @@ struct browser_view {
 	unsigned buttons_down;
 	struct view_touch_answer touch_answers[VIEW_TOUCH_ANSWERS];
 	unsigned touch_answer_next;
+	struct view_scroll_answer scroll_answers[VIEW_SCROLL_ANSWERS];
+	unsigned scroll_answer_next;
 	float press_x;
 	float press_y;
 	int has_focus;
@@ -423,8 +428,8 @@ static void view_prefetch_free(struct wb_vector *scripts);
 static void view_commit_document(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length, struct wb_vector *scripts);
 static int view_update(struct browser_view *view);
 static int view_update_page(struct browser_view *view);
-static void view_settle_network(struct browser_view *view);
-static void view_clamp_scroll(struct browser_view *view);
+static int view_settle_network(struct browser_view *view, uint64_t deadline);
+static void view_clamp_scroll(struct browser_view *view, int user);
 static layout_unit view_scroll_limit(layout_unit document_height, unsigned height);
 static layout_unit view_scroll_clamped(layout_unit scroll, layout_unit document_height, unsigned height);
 static layout_unit view_overscroll_shift(double dy, unsigned height);
@@ -662,6 +667,7 @@ view_before_unload(
 	struct browser_view *view)
 {
 	struct vm_agent *agent;
+	struct vm_agent *began;
 	struct page *page;
 	char *dropped;
 	int replace;
@@ -675,11 +681,13 @@ view_before_unload(
 	if (stopped)
 		return;
 
-	/* The listeners' time, in the agent the page's tasks run in. */
+	/* The listeners' time, in the agent the page's tasks run in (set inside a task, as an event's dispatch begins one that clears a deadline set before). */
 	agent = vm_heap_agent(page->heap);
+	began = vm_agent_unit_begin(agent, 0);
 	vm_agent_set_deadline(agent, VIEW_UNLOAD_MS);
 	(void)page_before_unload(page);
 	vm_agent_clear_deadline(agent);
+	vm_agent_unit_end(began);
 
 	/* A navigation asked for while the page was being left is not taken. */
 	dropped = bind_take_navigation(page->window, &replace);
@@ -1464,6 +1472,9 @@ browser_view_scroll_to(
 	if (view->page == NULL)
 		return ENOENT;
 
+	/* The page's clock first: a scroll event it gets reads it. */
+	view_page_time_sync(view);
+
 	/* The document as it is laid out now, which the scroll stays inside. */
 	error = view_update(view);
 	if (error != 0)
@@ -1472,7 +1483,7 @@ browser_view_scroll_to(
 	/* The new place, within the document. */
 	before = view->scroll_y;
 	view->scroll_y = layout_from_px((float)y);
-	view_clamp_scroll(view);
+	view_clamp_scroll(view, 1);
 
 	/* A change is drawn again. */
 	if (view->scroll_y != before)
@@ -2046,6 +2057,148 @@ browser_view_touch_actions_used(
 }
 
 /*
+ * The program's scroll gesture begins at a place of the view toward a distance: the innermost scroller under it that
+ * can move that way is the gesture's (the page's own when none can), and the answer is kept for the program.
+ */
+int
+browser_view_scroll_begin(
+	struct browser_view *view,
+	uint32_t gesture,
+	float x,
+	float y,
+	float dx,
+	float dy)
+{
+	struct view_scroll_answer *answer;
+	struct page_scroll_state state;
+	struct page_pointer pointer;
+	struct dom_node *node;
+	struct dom_node *scroller;
+	int offset_x;
+	int offset_y;
+	int error;
+
+	/* A view of its own threads: the program's thread only queues it. */
+	if (gesture == 0U)
+		return EINVAL;
+	if (view_front_window(view))
+		return view_front_scroll_gesture(view, 0, gesture, x, y, dx, dy);
+
+	/* The page's clock first. */
+	view_page_time_sync(view);
+
+	/* The scroller under the place, on the page as it is now (none: the page's own). */
+	scroller = NULL;
+	memset(&state, 0, sizeof(state));
+	error = 0;
+	if (view->page != NULL) {
+		error = view_update(view);
+		if (error == 0) {
+			view_pointer_at(view, x, y, BROWSER_BUTTON_PRIMARY, 0, &pointer);
+			node = page_hit_node(view->page, pointer.x, pointer.y, &offset_x, &offset_y);
+			if (node != NULL)
+				scroller = page_scroll_find(view->page, node, (double)dx, (double)dy, &state);
+		}
+		view->page->scroll_latch = scroller;
+		view->page->scroll_gesture = gesture;
+	}
+
+	/* The answer, kept in the ring (the oldest goes). */
+	answer = &view->scroll_answers[view->scroll_answer_next % VIEW_SCROLL_ANSWERS];
+	memset(answer, 0, sizeof(*answer));
+	answer->gesture = gesture;
+	answer->target.kind = BROWSER_SCROLL_TARGET_PAGE;
+	if (scroller != NULL) {
+		answer->target.kind = BROWSER_SCROLL_TARGET_INNER;
+		answer->target.x = state.x;
+		answer->target.y = state.y;
+		answer->target.low_x = state.low_x;
+		answer->target.high_x = state.high_x;
+		answer->target.low_y = state.low_y;
+		answer->target.high_y = state.high_y;
+		answer->target.width = state.width;
+		answer->target.height = state.height;
+	}
+	view->scroll_answer_next++;
+	return error;
+}
+
+/* Reports the view's answer for the program's scroll gesture (1), or that it has none yet (0). */
+int
+browser_view_scroll_target(
+	const struct browser_view *view,
+	uint32_t gesture,
+	struct browser_scroll_target *target)
+{
+	const struct view_scroll_answer *answers;
+	const struct view_snapshot *shown;
+	unsigned next;
+	unsigned index;
+
+	if (gesture == 0U)
+		return 0;
+	if (view_front_window(view)) {
+		shown = view_front_snapshot(view);
+		answers = shown->scroll_answers;
+		next = shown->scroll_answer_next;
+	} else {
+		answers = view->scroll_answers;
+		next = view->scroll_answer_next;
+	}
+	for (index = 1; index <= VIEW_SCROLL_ANSWERS && index <= next; index++) {
+		if (answers[(next - index) % VIEW_SCROLL_ANSWERS].gesture == gesture) {
+			*target = answers[(next - index) % VIEW_SCROLL_ANSWERS].target;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/* Moves the inner scroller of the program's scroll gesture by a distance, inside its range (nothing else moves). */
+int
+browser_view_scroll_by(
+	struct browser_view *view,
+	uint32_t gesture,
+	float dx,
+	float dy)
+{
+	int moved;
+	int error;
+
+	if (gesture == 0U)
+		return EINVAL;
+	if (view_front_window(view))
+		return view_front_scroll_gesture(view, 1, gesture, 0.0f, 0.0f, dx, dy);
+	if (view->page == NULL || view->page->scroll_gesture != gesture || view->page->scroll_latch == NULL)
+		return 0;
+	view_page_time_sync(view);
+	error = view_update(view);
+	if (error != 0)
+		return error;
+	moved = page_scroll_move(view->page, view->page->scroll_latch, (double)dx, (double)dy, NULL);
+	if (moved)
+		view_changed(view);
+	return 0;
+}
+
+/* Ends the program's scroll gesture: its scroller is let go. */
+int
+browser_view_scroll_end(
+	struct browser_view *view,
+	uint32_t gesture)
+{
+	if (gesture == 0U)
+		return EINVAL;
+	if (view_front_window(view))
+		return view_front_scroll_gesture(view, 2, gesture, 0.0f, 0.0f, 0.0f, 0.0f);
+	if (view->page != NULL && view->page->scroll_gesture == gesture) {
+		view->page->scroll_latch = NULL;
+		view->page->scroll_gesture = 0U;
+	}
+	return 0;
+}
+
+/*
  * The wheel turns over a place in the view: the page gets a wheel event
  * there, and unless it is canceled the page scrolls by the vertical
  * distance.
@@ -2107,6 +2260,12 @@ browser_view_wheel(
 	/* A canceled wheel does not scroll. */
 	if (canceled)
 		return 0;
+
+	/* The innermost scroller under the point (an element or a frame's document) that can move takes it, and is drawn again. */
+	if (page_scroll_wheel(view->page, pointer.x, pointer.y, (double)delta_x, (double)delta_y)) {
+		view_changed(view);
+		return 0;
+	}
 
 	/* The scroll, by the vertical distance (the page does not scroll sideways yet). */
 	view_scroll(view, layout_from_px(delta_y));
@@ -2578,9 +2737,12 @@ browser_view_commit_text(
 
 /*
  * Brings the page to rest for a headless caller: the page being fetched
- * arrives, the page's timers run on a virtual clock up to budget
- * milliseconds, and with BROWSER_SETTLE_LAYOUT the page is laid out, the
- * images its layout asked for arrive, and it is laid out again with them.
+ * arrives (and the requests its scripts start are waited for, at most
+ * VIEW_SETTLE_NETWORK_MS past budget, then ETIMEDOUT), the page's timers
+ * run on a virtual clock up to budget milliseconds, and with
+ * BROWSER_SETTLE_LAYOUT the page is laid out, the images its layout asked
+ * for arrive, and it is laid out again with them.  A budget that is not a
+ * number counts as 0 and a huge one as VIEW_SETTLE_BUDGET_MAX.
  * In a view of its own threads the script thread runs the page on its own
  * clock instead until it is at rest (view_settle_state) and commits it.
  * Returns ENOENT when no page is shown (its load failed, which the load
@@ -2592,12 +2754,19 @@ browser_view_settle(
 	double budget,
 	unsigned flags)
 {
+	uint64_t deadline;
 	double due;
 	unsigned rounds;
 	int found;
 	int settled;
 	int error;
 	int windowed;
+
+	/* A budget that is not a number or is out of range cannot be cast or added to a clock. */
+	if (!(budget == budget))
+		budget = 0;
+	if (budget > VIEW_SETTLE_BUDGET_MAX)
+		budget = VIEW_SETTLE_BUDGET_MAX;
 
 	/* A view of its own threads is settled by its script thread. */
 	windowed = view_front_window(view);
@@ -2606,11 +2775,18 @@ browser_view_settle(
 		return error;
 	}
 
+	/* The network is waited for up to the bound past budget that a view of its own threads keeps. */
+	deadline = view_clock() + (uint64_t)VIEW_SETTLE_NETWORK_MS;
+	if (budget > 0)
+		deadline += (uint64_t)budget;
+
 	/* Drains each task batch before laying out and releasing its font-ready reactions. */
 	settled = 0;
 	for (rounds = 0; rounds < VIEW_SETTLE_ROUNDS; rounds++) {
 		/* The current page may change while queued native responses are delivered. */
-		view_settle_network(view);
+		error = view_settle_network(view, deadline);
+		if (error != 0)
+			return error;
 		if (view->page == NULL)
 			return ENOENT;
 
@@ -2635,7 +2811,9 @@ browser_view_settle(
 			return error;
 
 		/* Newly arrived resources are reflected before the initial font promise is observed. */
-		view_settle_network(view);
+		error = view_settle_network(view, deadline);
+		if (error != 0)
+			return error;
 		error = view_update(view);
 		if (error != 0)
 			return error;
@@ -4381,6 +4559,10 @@ view_fill_snapshot(
 	if (view->page != NULL)
 		snapshot->touch_actions_used = view->page->touch_actions_used;
 
+	/* The view's answers to the program's scroll gestures. */
+	memcpy(snapshot->scroll_answers, view->scroll_answers, sizeof(snapshot->scroll_answers));
+	snapshot->scroll_answer_next = view->scroll_answer_next;
+
 	/* The text input: its session, its caret, and the value around the caret. */
 	snapshot->text_session = browser_view_text_session(view);
 	snapshot->has_target = browser_view_text_target(view, snapshot->caret);
@@ -5084,7 +5266,9 @@ view_keep(
 	size_t index)
 {
 	struct view_kept *kept;
+	struct vm_agent *began;
 	size_t slot;
+	int error;
 	int stopped;
 
 	/*
@@ -5102,16 +5286,24 @@ view_keep(
 
 	/*
 	 * The page hears that it is put away for the history (a failure leaves
-	 * it kept all the same); in a view of its own threads its handlers have
-	 * a second, after which they are stopped and the page is not kept.
+	 * it kept all the same, but a script of it or of its frames that was
+	 * stopped); in a view of its own threads its handlers have a second,
+	 * after which they are stopped and the page is not kept.  The deadline
+	 * is set inside a task, as the dispatch of an event begins a task of
+	 * its own that would clear one set before.
 	 */
-	if (view->front != NULL)
+	began = NULL;
+	if (view->front != NULL) {
+		began = vm_agent_unit_begin(view_front_agent(view->front), 0);
 		vm_agent_set_deadline(view_front_agent(view->front), VIEW_UNLOAD_MS);
-	(void)page_page_transition(page, "pagehide", 1);
-	if (view->front != NULL)
+	}
+	error = page_page_transition(page, "pagehide", 1);
+	if (view->front != NULL) {
 		vm_agent_clear_deadline(view_front_agent(view->front));
+		vm_agent_unit_end(began);
+	}
 	stopped = bind_window_was_terminated(page->window);
-	if (stopped) {
+	if (stopped || error == VM_TERMINATED) {
 		page_destroy(page);
 		return;
 	}
@@ -5624,7 +5816,7 @@ view_update_page(
 
 	/* The page fits the view now, and the scroll stays inside the new document. */
 	view->resized = 0;
-	view_clamp_scroll(view);
+	view_clamp_scroll(view, 0);
 
 	/* The sticky boxes sit for the scroll the page has now. */
 	if (page_sticky_sync(view->page, view->scroll_y)) {
@@ -5642,15 +5834,17 @@ view_update_page(
  * for its news (its network thread times its requests out), then runs the
  * callbacks of the requests that ended, which may start others.
  */
-static void
+static int
 view_settle_network(
-	struct browser_view *view)
+	struct browser_view *view,
+	uint64_t deadline)
 {
+	uint64_t now;
 	size_t pending;
 
 	/* A view without a loader read everything at once. */
 	if (view->loader == NULL)
-		return;
+		return 0;
 
 	/* Each round, while a request runs. */
 	for (;;) {
@@ -5658,26 +5852,33 @@ view_settle_network(
 		if (pending == 0)
 			break;
 
-		/* The news, waited for, then the callbacks, and a parsed document whose sheets came. */
-		page_net_wait(view->loader, -1);
+		/* Requests that go on past the bound (one started by the last's callback, and so on) are not waited for. */
+		now = view_clock();
+		if (now >= deadline)
+			return ETIMEDOUT;
+
+		/* The news, waited for until the bound at most, then the callbacks, and a parsed document whose sheets came. */
+		page_net_wait(view->loader, (int)(deadline - now));
 		page_net_process(view->loader);
 		view_finish_check(view);
 	}
 
 	/* A parsed document that waited for nothing more. */
 	view_finish_check(view);
+	return 0;
 }
 
 /* Keeps the scroll between the top and the last view's worth of the document as it is laid out. */
 static void
 view_clamp_scroll(
-	struct browser_view *view)
+	struct browser_view *view,
+	int user)
 {
 	/* The place, within the furthest the page scrolls. */
 	view->scroll_y = view_scroll_clamped(view->scroll_y, view->page->layout.document_height, view->height);
 
 	/* The page's scripts see where the view is. */
-	page_set_scroll(view->page, view->page->scroll_x, layout_to_px(view->scroll_y));
+	page_set_scroll(view->page, view->page->scroll_x, layout_to_px(view->scroll_y), user);
 }
 
 /* Reports the furthest a document of a height scrolls in a view of a height: the document's height less the view's (0 when it fits). */
@@ -5788,7 +5989,7 @@ view_scroll(
 	/* The new place, within the document. */
 	before = view->scroll_y;
 	view->scroll_y += distance;
-	view_clamp_scroll(view);
+	view_clamp_scroll(view, 1);
 
 	/* A change is drawn again. */
 	if (view->scroll_y != before)
@@ -6308,7 +6509,7 @@ view_changed(
 
 		/* A document not laid out yet has no height to keep the scroll in: the layout does that once it is made. */
 		if (!page_needs_layout(view->page))
-			view_clamp_scroll(view);
+			view_clamp_scroll(view, 0);
 		view_redraw(view);
 	}
 
@@ -6631,11 +6832,6 @@ view_move_focus(
 	if (error != 0)
 		return error;
 	view_changed(view);
-
-	/* The focused element in view. */
-	error = view_scroll_into_view(view);
-	if (error != 0)
-		return error;
 
 	/* Succeeded: the focus moved. */
 	return 0;

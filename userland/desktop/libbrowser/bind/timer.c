@@ -96,6 +96,13 @@ bind_next_timer(
 		found = 1;
 	}
 
+	/* The user's scrolls settle (their scrollend) at a time of their own. */
+	if (bind_scroll_settle_due(window, &child_due)) {
+		if (!found || child_due < *due)
+			*due = child_due;
+		found = 1;
+	}
+
 	/* The earliest due time among the timers (an animation frame that waits for a present has none). */
 	for (index = 0; index < window->timers.count; index++) {
 		/* Resolves the stored timer before comparing its due time. */
@@ -269,6 +276,14 @@ bind_run_timers(
 
 	/* A change of the viewport comes first: the resize event and the media query lists' change events. */
 	status = bind_viewport_steps(window);
+	if (status != 0) {
+		if (owner != NULL)
+			vm_heap_remove_root(window->realm->heap, &owner);
+		return status;
+	}
+
+	/* The user's scrolls that settled have their scrollend in the next rendering update. */
+	status = bind_scroll_settle(window);
 	if (status != 0) {
 		if (owner != NULL)
 			vm_heap_remove_root(window->realm->heap, &owner);
@@ -749,6 +764,8 @@ timer_run_frame(
 {
 	struct bind_timer *queued;
 	struct bind_timer copy;
+	uint64_t steps_from;
+	uint64_t steps_to;
 	size_t index;
 	size_t kept;
 	void *unit;
@@ -774,13 +791,34 @@ timer_run_frame(
 		bind_unit_end(unit);
 	}
 
+	/*
+	 * The scroll steps: the scroll and scrollend events that wait, before the animation frame callbacks.  The update
+	 * that was asked for is this one (its frame is off the queue), so the request is over before a listener runs and
+	 * may ask for the next; a failure leaves it so, and the page can ask again.
+	 */
+	if (first->id == 0U && first->callback == VM_VALUE_EMPTY)
+		window->rendering_requested = 0;
+	steps_from = window->next_sequence;
+	steps_to = steps_from;
+	if (window->scroll_pending.count != 0) {
+		unit = bind_unit_begin(window, 0);
+		status = bind_scroll_steps(window);
+		bind_unit_end(unit);
+		if (status != 0)
+			return status;
+		if (window->detached)
+			return 0;
+		steps_to = window->next_sequence;
+	}
+
 	/* The callbacks that are due: the first, and the animation frames of this round the present has brought. */
 	wb_vector_clear(&window->frame_callbacks);
 	status = wb_vector_push(&window->frame_callbacks, first);
-	internal = first->id == 0U && first->callback == VM_VALUE_EMPTY;
+	internal = 0;
 	for (index = 0; status == 0 && index < window->timers.count; index++) {
 		queued = wb_vector_at(&window->timers, index);
-		eligible = queued->animation && queued->due <= window->now && queued->sequence < limit && !timer_waits_frame(window, queued);
+		eligible = queued->animation && ((queued->due <= window->now && queued->sequence < limit && !timer_waits_frame(window, queued)) ||
+		    (queued->id != 0U && queued->sequence >= steps_from && queued->sequence < steps_to));
 		if (!eligible)
 			continue;
 		status = wb_vector_push(&window->frame_callbacks, queued);
@@ -796,7 +834,8 @@ timer_run_frame(
 	kept = 0;
 	for (index = 0; index < window->timers.count; index++) {
 		queued = wb_vector_at(&window->timers, index);
-		eligible = queued->animation && queued->due <= window->now && queued->sequence < limit && !timer_waits_frame(window, queued);
+		eligible = queued->animation && ((queued->due <= window->now && queued->sequence < limit && !timer_waits_frame(window, queued)) ||
+		    (queued->id != 0U && queued->sequence >= steps_from && queued->sequence < steps_to));
 		if (eligible)
 			continue;
 		if (kept != index)

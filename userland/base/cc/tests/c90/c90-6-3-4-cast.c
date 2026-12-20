@@ -11,10 +11,12 @@
  * Clauses: 6.3.4.
  *
  * Converting a pointer to an integer and back is implementation-defined; on
- * the 64-bit targets a pointer fits in unsigned long and the round trip
- * gives the same pointer.  A value that does not fit a signed integer type
+ * every target a pointer fits in unsigned long and the round trip gives the
+ * same pointer.  A value that does not fit a signed integer type
  * is wrapped to the bits of the width.
  */
+
+#include <limits.h>
 
 #include "c90check.h"
 
@@ -71,13 +73,21 @@ check_integer_casts(void)
 	/* Gives the variables values that do not fit the narrower types. */
 	wide = 300;
 	unsigned_wide = 3000000000U;
+#if ULONG_MAX > 0xffffffffUL
 	very_wide = 0x100000005L;
+#else
+	very_wide = 0x10005L;
+#endif
 
 	/* 6.3.4: a cast to an unsigned type reduces the value modulo one more than the maximum. */
 	C90_CHECK((unsigned char)wide == 44);
 	C90_CHECK((unsigned char)-1 == 255);
 	C90_CHECK((unsigned short)70000L == 4464);
+#if ULONG_MAX > 0xffffffffUL
 	C90_CHECK((unsigned int)very_wide == 5U);
+#else
+	C90_CHECK((unsigned short)very_wide == 5U);
+#endif
 	C90_CHECK((half_word)65537L == 1);
 
 	/* 6.3.4: a cast to a signed type of a value that does not fit gives the wrapped value of this implementation. */
@@ -86,14 +96,23 @@ check_integer_casts(void)
 	C90_CHECK((short)70000L == 4464);
 	C90_CHECK((short)40000 == -25536);
 	C90_CHECK((int)unsigned_wide == -1294967296);
+#if ULONG_MAX > 0xffffffffUL
 	C90_CHECK((int)very_wide == 5);
+#else
+	C90_CHECK((short)very_wide == 5);
+#endif
 
 	/* 6.3.4: a cast to a wider type keeps the value, sign-extended or zero-extended by the type of the operand. */
 	C90_CHECK((long)wide == 300L);
 	C90_CHECK((long)-1 == -1L);
-	C90_CHECK((long)unsigned_wide == 3000000000L);
 	C90_CHECK((unsigned long)(unsigned char)255 == 255UL);
+#if ULONG_MAX > 0xffffffffUL
+	C90_CHECK((long)unsigned_wide == 3000000000L);
 	C90_CHECK((unsigned long)(signed char)-1 == 18446744073709551615UL);
+#else
+	C90_CHECK((long)unsigned_wide == -1294967296L);
+	C90_CHECK((unsigned long)(signed char)-1 == 4294967295UL);
+#endif
 
 	/* 6.3.4: a cast to the type the operand already has changes nothing, and a cast to an enumerated type takes the integer. */
 	C90_CHECK((int)wide == 300);

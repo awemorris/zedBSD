@@ -466,8 +466,12 @@ struct dom_element {
 	 */
 	void *frame_thread;
 	int frame_refused;
+	/* The tally of the page's frames the element holds one of (NULL: none). */
+	void *frame_tally;
 	/* The browsing context of another agent the iframe shows (the embedder's; NULL for none), whose number the frame's window proxy names. */
 	void *frame_remote;
+	/* That frame is loading a document (its parent's load waits for it). */
+	int frame_remote_loading;
 	/* How far a scroll container's content is scrolled, in CSS pixels (the document's is the page's). */
 	double scroll_x;
 	double scroll_y;
@@ -540,6 +544,9 @@ struct dom_document {
 	struct vm_cell *context;
 	/* Binding view hooks are opaque to DOM; managed context traces their owner. */
 	void *view;
+	/* How far a frame's document is scrolled, in its CSS pixels (the page's own document scrolls with the page). */
+	double scroll_x;
+	double scroll_y;
 	void (*removed)(struct dom_document *document, struct dom_node *node);
 	/*
 	 * Told of a node inserted into one of the document's trees, with what is below it, once its links are complete

@@ -515,9 +515,10 @@
     }
     // The frame's element sets another source (the src or srcdoc attribute): the document that loads there gets this one's
     // entries and one more, as for a navigation of its own (the old document learns of it when it is paged out).
-    g.addEventListener('pagehide', function () {
+    // A document put in the pages kept for the history (persisted) is not left: nothing is handed over.
+    g.addEventListener('pagehide', function (e) {
       var frame, url, base, old, list, target, index;
-      if (unloading) return;
+      if (unloading || e.persisted) return;
       frame = native.frameElement();
       if (!frame || frame.__zedNav || initialBlank()) return;
       if (frame.getAttribute('srcdoc') !== null) {

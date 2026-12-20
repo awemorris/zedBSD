@@ -276,6 +276,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	dict \
 	skk-dict \
 	libGL \
+	libbrotli \
 	libbrowser \
 	libcrypto \
 	libssl \

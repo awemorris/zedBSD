@@ -82,9 +82,15 @@ check_left_shift(void)
 	C90_CHECK((word << 1) == 2U);
 	C90_CHECK((word << 4) == 0x10U);
 	C90_CHECK((0xffffffffU << 8) == 0xffffff00U);
+#if ULONG_MAX > 0xffffffffUL
 	C90_CHECK((wide << 63) == 9223372036854775808UL);
 	C90_CHECK((wide << 40) == 1099511627776UL);
 	C90_CHECK((1L << 40) == 1099511627776L);
+#else
+	C90_CHECK((wide << 31) == 2147483648UL);
+	C90_CHECK((wide << 20) == 1048576UL);
+	C90_CHECK((1L << 20) == 1048576L);
+#endif
 
 	/* 6.3.7: a left shift in a loop builds the powers of two. */
 	for (count = 0; count < 10; count++) {
@@ -111,7 +117,11 @@ check_right_shift(void)
 
 	/* Gives the operands values whose top bit is set or clear. */
 	top = 0x80000000U;
+#if ULONG_MAX > 0xffffffffUL
 	wide_top = 0x8000000000000000UL;
+#else
+	wide_top = 0x80000000UL;
+#endif
 	positive = 1000;
 	byte = 0xf0;
 	count = 3;
@@ -120,9 +130,15 @@ check_right_shift(void)
 	C90_CHECK((top >> 31) == 1U);
 	C90_CHECK((top >> 4) == 0x08000000U);
 	C90_CHECK((0xffffffffU >> 28) == 15U);
+#if ULONG_MAX > 0xffffffffUL
 	C90_CHECK((wide_top >> 63) == 1UL);
 	C90_CHECK((wide_top >> 60) == 8UL);
 	C90_CHECK((0xffffffffffffffffUL >> 60) == 15UL);
+#else
+	C90_CHECK((wide_top >> 31) == 1UL);
+	C90_CHECK((wide_top >> 28) == 8UL);
+	C90_CHECK((0xffffffffUL >> 28) == 15UL);
+#endif
 
 	/* 6.3.7: the quotient of the division by a power of two is the shifted value, for a non-negative operand. */
 	C90_CHECK((positive >> 1) == 500);
@@ -166,8 +182,13 @@ check_negative_right_shift(void)
 	C90_CHECK((-1 >> 31) == -1);
 	C90_CHECK((INT_MIN >> 31) == -1);
 	C90_CHECK((wide_negative >> 3) == -128L);
+#if ULONG_MAX > 0xffffffffUL
 	C90_CHECK((wide_negative >> 63) == -1L);
 	C90_CHECK((-1L >> 40) == -1L);
+#else
+	C90_CHECK((wide_negative >> 31) == -1L);
+	C90_CHECK((-1L >> 20) == -1L);
+#endif
 	C90_CHECK((negative >> 0) == -16);
 }
 
