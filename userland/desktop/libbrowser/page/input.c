@@ -63,6 +63,12 @@ static struct dom_node *input_key_target(struct page *page);
 static struct dom_element *input_focused(struct page *page);
 static int input_set_focus(struct page *page, struct dom_element *element, int visible);
 static int input_focusable(struct page *page, const struct dom_element *element, long *order);
+static void input_autofocus_inserted(void *context, struct dom_node *node);
+static void input_autofocus_add(struct page *page, struct dom_element *element);
+static void input_autofocus_take(struct page *page, size_t index);
+static void input_autofocus_settle(struct page *page);
+static int input_takes_focus(struct page *page, struct dom_element *element, int laid_out);
+static struct dom_element *input_delegate(struct page *page, struct dom_element *root, int how, int laid_out);
 static int input_svg_link(struct page *page, const struct dom_element *element, struct dom_attribute **attribute);
 static int input_details_summary(const struct dom_element *element);
 static int input_edit_state(const struct dom_element *element);
@@ -543,6 +549,7 @@ page_focus_host(
 	struct dom_element *element,
 	int how)
 {
+	struct dom_element *control;
 	struct page *page;
 	long order;
 	int connected;
@@ -567,6 +574,22 @@ page_focus_host(
 	connected = dom_is_inclusive_ancestor(&page->document->node, &element->node);
 	if (!connected)
 		return 0;
+
+	/*
+	 * A dialog or a popover that was just shown: the element of it that
+	 * takes the focus (input_delegate).  The dialog's, or a popover's that
+	 * found one, settles the document's autofocus.
+	 */
+	if (how == BIND_FOCUS_DIALOG || how == BIND_FOCUS_POPOVER) {
+		laid_out = page_layout_current(page);
+		control = input_delegate(page, element, how, laid_out);
+		if (how == BIND_FOCUS_DIALOG || control != NULL)
+			input_autofocus_settle(page);
+		if (control == NULL)
+			return 0;
+		element = control;
+		how = BIND_FOCUS_SCRIPT;
+	}
 
 	/* That can be focused, and is drawn. */
 	focusable = input_focusable(page, element, &order);
@@ -601,6 +624,112 @@ page_focus_host(
 	}
 
 	/* Succeeded: the focus is where the script asked. */
+	return 0;
+}
+
+/*
+ * Starts the page's autofocus: the candidates' slots are roots of the heap
+ * (none yet), and the document tells of each node inserted into it
+ * (input_autofocus_inserted).
+ */
+int
+page_autofocus_init(
+	struct page *page)
+{
+	size_t index;
+	int error;
+
+	/* The slots. */
+	for (index = 0; index < PAGE_AUTOFOCUS_MAX; index++) {
+		error = vm_heap_add_root(page->heap, (struct vm_cell **)&page->autofocus[index]);
+		if (error != 0)
+			return error;
+	}
+
+	/* The insertions. */
+	page->document->inserted = input_autofocus_inserted;
+	page->document->inserted_context = page;
+
+	/* Succeeded: the page takes the candidates its document is given. */
+	return 0;
+}
+
+/* Ends the page's autofocus: the document no longer tells the page of its insertions. */
+void
+page_autofocus_release(
+	struct page *page)
+{
+	if (page->document == NULL)
+		return;
+	page->document->inserted = NULL;
+	page->document->inserted_context = NULL;
+}
+
+/* Tells a page that its document is a frame's, not the top-level one: its autofocus is never applied. */
+void
+page_set_nested(
+	struct page *page)
+{
+	input_autofocus_settle(page);
+}
+
+/*
+ * The autofocus of the rendering update (HTML's flush autofocus
+ * candidates): the first candidate that can be focused and is drawn takes
+ * the focus with its ring, and the document's autofocus is settled; the
+ * ones before it are dropped.  A focus that came first (a script's, a
+ * press's) or the target the URL's fragment named drops them all, and a
+ * style sheet that blocks the scripts makes them wait for the next update.
+ * *moved says whether the focus moved.
+ */
+int
+page_autofocus_flush(
+	struct page *page,
+	int *moved)
+{
+	struct dom_element *element;
+	int connected;
+	int focusable;
+	int laid_out;
+	int error;
+
+	/* Nothing to do once settled, or without candidates. */
+	*moved = 0;
+	if (page->autofocus_done || page->autofocus_count == 0)
+		return 0;
+
+	/* A focus or a target that came first. */
+	if (input_focused(page) != NULL || page->document->target != NULL) {
+		input_autofocus_settle(page);
+		return 0;
+	}
+
+	/* The sheets the scripts wait for. */
+	if (page_sheets_blocking(page))
+		return 0;
+
+	/* The candidates in their order; one out of the document, or that cannot take the focus, is dropped. */
+	laid_out = page_layout_current(page);
+	while (page->autofocus_count != 0) {
+		element = page->autofocus[0];
+		input_autofocus_take(page, 0);
+		connected = dom_is_inclusive_ancestor(&page->document->node, &element->node);
+		if (!connected)
+			continue;
+		focusable = input_takes_focus(page, element, laid_out);
+		if (!focusable)
+			continue;
+
+		/* The first that can: the autofocus is settled, and it has the focus. */
+		input_autofocus_settle(page);
+		error = page_focus_host(page, element, BIND_FOCUS_SHOWN);
+		if (error != 0)
+			return error;
+		*moved = 1;
+		return 0;
+	}
+
+	/* None could. */
 	return 0;
 }
 
@@ -1167,9 +1296,9 @@ input_set_focus(
  * out of the order).  A tabindex makes any element focusable; without one,
  * an HTML link or area with an href, an iframe, a details element's
  * summary, a button, a select, a textarea and an input that is not hidden
- * (unless disabled, by itself or a fieldset), an editing host, and an SVG
- * link with an href or an xlink:href can be.  Whether it is drawn is asked
- * apart (input_rendered).
+ * (unless disabled, by itself or a fieldset), an editing host, a dialog
+ * (out of the order), and an SVG link with an href or an xlink:href can be.
+ * Whether it is drawn is asked apart (input_rendered).
  */
 static int
 input_focusable(
@@ -1212,6 +1341,12 @@ input_focusable(
 		return 1;
 	if (element->tag == DOM_TAG_SUMMARY)
 		return input_details_summary(element);
+
+	/* A dialog, out of the sequential order (focus(), a press, and the focus a dialog takes when shown; a closed one is not drawn). */
+	if (element->tag == DOM_TAG_DIALOG) {
+		*order = -1;
+		return 1;
+	}
 
 	/* An element that is not a form control can be focused as an editing host. */
 	if (element->tag != DOM_TAG_BUTTON &&
@@ -1720,4 +1855,162 @@ input_compare_stops(
 
 	/* The same element. */
 	return 0;
+}
+
+/*
+ * Told of a node inserted into a tree of the document (its inserted hook:
+ * no allocation, no script): the elements with autofocus it brings into
+ * the document become candidates, in tree order, while the document's
+ * autofocus is not settled.  A candidate taken out again stays until the
+ * flush, which passes over it.
+ */
+static void
+input_autofocus_inserted(
+	void *context,
+	struct dom_node *node)
+{
+	struct dom_element *element;
+	struct dom_node *walk;
+	struct page *page;
+	int connected;
+
+	/* A settled document takes no more. */
+	page = context;
+	if (page->autofocus_done)
+		return;
+
+	/* The HTML, SVG and MathML elements with autofocus, once the node is known to be in the document. */
+	connected = -1;
+	for (walk = node; walk != NULL; walk = input_next(walk, node)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		element = (struct dom_element *)walk;
+		if (element->ns != DOM_NS_HTML && element->ns != DOM_NS_SVG && element->ns != DOM_NS_MATHML)
+			continue;
+		if (dom_attribute_ascii(element, "autofocus") == NULL)
+			continue;
+		if (connected < 0)
+			connected = dom_is_inclusive_ancestor(&page->document->node, node);
+		if (!connected)
+			return;
+		input_autofocus_add(page, element);
+	}
+}
+
+/* Appends a candidate (one inserted again goes to the end); past the most, it is not taken. */
+static void
+input_autofocus_add(
+	struct page *page,
+	struct dom_element *element)
+{
+	size_t index;
+
+	/* The place it had. */
+	for (index = 0; index < page->autofocus_count; index++) {
+		if (page->autofocus[index] == element) {
+			input_autofocus_take(page, index);
+			break;
+		}
+	}
+
+	/* The end. */
+	if (page->autofocus_count == PAGE_AUTOFOCUS_MAX)
+		return;
+	page->autofocus[page->autofocus_count] = element;
+	page->autofocus_count++;
+}
+
+/* Takes a candidate out of the list; the ones after it move up. */
+static void
+input_autofocus_take(
+	struct page *page,
+	size_t index)
+{
+	size_t next;
+
+	for (next = index + 1; next < page->autofocus_count; next++)
+		page->autofocus[next - 1] = page->autofocus[next];
+	page->autofocus_count--;
+	page->autofocus[page->autofocus_count] = NULL;
+}
+
+/* Settles the document's autofocus: the candidates are dropped and no more are taken. */
+static void
+input_autofocus_settle(
+	struct page *page)
+{
+	while (page->autofocus_count != 0)
+		input_autofocus_take(page, page->autofocus_count - 1);
+	page->autofocus_done = 1;
+}
+
+/* Tells whether an element can take the focus: focusable, and drawn when the layout can tell (laid_out). */
+static int
+input_takes_focus(
+	struct page *page,
+	struct dom_element *element,
+	int laid_out)
+{
+	long order;
+	int focusable;
+
+	focusable = input_focusable(page, element, &order);
+	if (!focusable)
+		return 0;
+	if (laid_out)
+		return input_rendered(page, &element->node);
+	return 1;
+}
+
+/*
+ * Finds the element of a dialog or a popover that takes the focus when it
+ * is shown, as Chromium does.  A dialog's: the first element in it with
+ * autofocus that can take the focus, else the first that can, else the
+ * dialog itself.  A popover's: itself when it has autofocus and can take
+ * the focus, else the first element in it with autofocus that can, else
+ * none.
+ */
+static struct dom_element *
+input_delegate(
+	struct page *page,
+	struct dom_element *root,
+	int how,
+	int laid_out)
+{
+	struct dom_element *element;
+	struct dom_element *first;
+	struct dom_node *walk;
+	int takes;
+
+	/* A popover's own autofocus. */
+	if (how == BIND_FOCUS_POPOVER && dom_attribute_ascii(root, "autofocus") != NULL) {
+		takes = input_takes_focus(page, root, laid_out);
+		if (takes)
+			return root;
+	}
+
+	/* The elements in it, in tree order. */
+	first = NULL;
+	for (walk = input_next(&root->node, &root->node); walk != NULL; walk = input_next(walk, &root->node)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		element = (struct dom_element *)walk;
+		takes = input_takes_focus(page, element, laid_out);
+		if (!takes)
+			continue;
+		if (dom_attribute_ascii(element, "autofocus") != NULL)
+			return element;
+		if (first == NULL)
+			first = element;
+	}
+
+	/* A popover takes only an autofocus; a dialog the first element, or itself. */
+	if (how == BIND_FOCUS_POPOVER)
+		return NULL;
+	if (first != NULL)
+		return first;
+	takes = input_takes_focus(page, root, laid_out);
+	if (takes)
+		return root;
+	return NULL;
 }

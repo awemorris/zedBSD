@@ -450,6 +450,8 @@ struct bind_authenticator_calls {
 #define BIND_FOCUS_SCRIPT	1
 #define BIND_FOCUS_SHOWN	2
 #define BIND_FOCUS_HIDDEN	3
+#define BIND_FOCUS_DIALOG	4
+#define BIND_FOCUS_POPOVER	5
 
 struct bind_host {
 	void *context;
@@ -553,8 +555,9 @@ struct bind_host {
 	 * The focus of the window's document, which the page keeps (both may be NULL: the window's scripts keep it
 	 * themselves).  focused gives the element that has it, or NULL (the body stands for it); focus does what an
 	 * element's focus() asks (how: BIND_FOCUS_SCRIPT, _SHOWN or _HIDDEN, whether the ring shows) or its blur()
-	 * (BIND_FOCUS_BLUR: the focus leaves the element if it has it).  Nothing happens for an element that cannot be
-	 * focused; the events run before focus returns.
+	 * (BIND_FOCUS_BLUR: the focus leaves the element if it has it), or moves it into a dialog or a popover that was
+	 * just shown (BIND_FOCUS_DIALOG, _POPOVER: to the element of it that takes it, which settles the document's
+	 * autofocus).  Nothing happens for an element that cannot be focused; the events run before focus returns.
 	 */
 	struct dom_element *(*focused)(void *context);
 	int (*focus)(void *context, struct dom_element *element, int how);

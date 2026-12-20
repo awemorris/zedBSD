@@ -4661,6 +4661,9 @@ view_make_remote_page(
 	if (error != 0)
 		return error;
 
+	/* A frame's document has no autofocus of its own. */
+	page_set_nested(made);
+
 	/* Its scripts see its size, its parent's color scheme and the view's fonts, write their console through the view. */
 	page_set_viewport(made, width, height);
 	page_set_color_scheme(made, dark);
@@ -5483,6 +5486,7 @@ static int
 view_update(
 	struct browser_view *view)
 {
+	int focused;
 	int moved;
 	int error;
 
@@ -5493,11 +5497,14 @@ view_update(
 	if (view->page == NULL)
 		return 0;
 
-	/* The focus, which the layout may have hidden. */
+	/* The autofocus candidates, then the focus, which the layout may have hidden. */
+	error = page_autofocus_flush(view->page, &focused);
+	if (error != 0)
+		return error;
 	error = page_focus_fixup(view->page, &moved);
 	if (error != 0)
 		return error;
-	if (!moved)
+	if (!moved && !focused)
 		return 0;
 
 	/* The page as the focus's listeners left it (a change they make to the focus waits for the next update). */

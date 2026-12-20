@@ -364,6 +364,8 @@ dom_insert_before(
 
 	/* Repair live boundaries before any option, layout or host observer sees the insertion. */
 	dom_insertion_notify(parent->document, child);
+	if (parent->document->inserted != NULL)
+		parent->document->inserted(parent->document->inserted_context, child);
 
 	/* Reconcile option owners after the complete incoming subtree has its final links. */
 	dom_select_tree_changed(child);

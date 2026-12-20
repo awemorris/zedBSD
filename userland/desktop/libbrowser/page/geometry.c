@@ -348,7 +348,8 @@ page_rendering(
 	geometry_layout(page);
 	page->rendering = 0;
 
-	/* The focus leaves an element that can no longer have it (the update's focus fixup; a failure leaves it for the next). */
+	/* The autofocus candidates, then the focus leaves an element that can no longer have it (the update's focus fixup; a failure leaves it for the next). */
+	(void)page_autofocus_flush(page, &moved);
 	(void)page_focus_fixup(page, &moved);
 }
 

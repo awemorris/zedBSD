@@ -197,6 +197,9 @@ struct page_frame_calls {
  * of the page's heap.
  */
 #define PAGE_POINTERS_MAX 11U
+
+/* The most autofocus candidates a page keeps (input.c); the ones inserted past them are not taken. */
+#define PAGE_AUTOFOCUS_MAX 16U
 struct page_pointer_state {
 	/* Whether the slot is a pointer now. */
 	int used;
@@ -358,6 +361,14 @@ struct page {
 	page_script_time script_time;
 	void *script_time_context;
 	struct dom_element *focused;
+	/*
+	 * The autofocus candidates (input.c): the elements with autofocus inserted into the document, oldest first, roots
+	 * of the heap; autofocus_done says the document's autofocus is settled (one was focused, or a focus or the URL's
+	 * target came first, or the page is a frame's): no more are taken.
+	 */
+	struct dom_element *autofocus[PAGE_AUTOFOCUS_MAX];
+	size_t autofocus_count;
+	int autofocus_done;
 	struct page_pointer_state pointers[PAGE_POINTERS_MAX];
 	int32_t next_pointer_id;
 	struct page_touch_prevent touch_prevents[PAGE_TOUCH_PREVENTS];
@@ -544,6 +555,10 @@ int page_focus_move(struct page *page, int backward);
 int page_focus_field(struct page *page, const char *token);
 int page_window_focus(struct page *page, int focused);
 int page_focus_fixup(struct page *page, int *moved);
+int page_autofocus_init(struct page *page);
+void page_autofocus_release(struct page *page);
+int page_autofocus_flush(struct page *page, int *moved);
+void page_set_nested(struct page *page);
 struct dom_element *page_focused_host(void *context);
 int page_focus_host(void *context, struct dom_element *element, int how);
 int page_page_transition(struct page *page, const char *type, int persisted);

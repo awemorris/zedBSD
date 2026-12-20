@@ -92,6 +92,7 @@
         }
         if (name === 'iframe') return true;
         if (name === 'summary' && isDetailsSummary(el)) return true;
+        if (name === 'dialog') return el.hasAttribute('open');
         return isEditingHost(el);
       }
       if (ns === NS_SVG && name === 'a') return el.hasAttribute('href') || el.hasAttributeNS(NS_XLINK, 'href');
