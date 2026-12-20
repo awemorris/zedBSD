@@ -1005,8 +1005,8 @@ page_activate_focused(
 	if (canceled)
 		*found = 0;
 
-	/* A link in an iframe's document is followed by that document's window (as a click there is), not the view. */
-	if (*found && element->node.document != page->document) {
+	/* A link in an iframe's document, or one that names a browsing context to open in, is followed by its document's window (as a click there is), not the view. */
+	if (*found && (element->node.document != page->document || bind_click_targeted(element))) {
 		*found = 0;
 		error = bind_click_follow(window, element, 1);
 		if (error != 0)

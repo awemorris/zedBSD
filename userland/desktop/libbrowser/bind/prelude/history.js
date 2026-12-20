@@ -1239,16 +1239,16 @@
       if (href === null) return;
       if (link.ownerDocument !== g.document) return;
       if (!link.isConnected && !svg && link.localName === 'area') return;
-      target = link.getAttribute('target');
+      target = native.elementTarget(link, null);
       u = resolveURL(href);
       if (u === null) return;
-      if (target !== null && !/^\s*(_self)?\s*$/i.test(target) && !(/^\s*_(top|parent)\s*$/i.test(target) && g.top === g)) {
-        navigateTarget(target, u, link, undefined, user === true);
-        return;
-      }
       download = !svg && link.hasAttribute('download') ? link.getAttribute('download') : null;
       if (download !== null) {
         fireNavigate({ type: 'push', url: u, navState: null, sameDocument: false, sourceElement: link, downloadRequest: download });
+        return;
+      }
+      if (target !== null && !/^\s*(_self)?\s*$/i.test(target) && !(/^\s*_(top|parent)\s*$/i.test(target) && g.top === g)) {
+        navigateTarget(target, u, link, undefined, user === true);
         return;
       }
       navigateTo(u, { history: 'auto', navState: null, sourceElement: link });
@@ -1261,12 +1261,12 @@
       var i = url.indexOf('#'), hash = i < 0 ? '' : url.slice(i), base = i < 0 ? url : url.slice(0, i);
       return base.replace(/\?.*$/, '') + '?' + query + hash;
     }
-    function submitForm(form, submitter) {
+    function submitForm(form, submitter, user) {
       function attr(name, own) {
         return submitter && submitter.hasAttribute(name) ? submitter.getAttribute(name) : form.getAttribute(own);
       }
       var action = attr('formaction', 'action'), method = String(attr('formmethod', 'method') || 'get').toLowerCase();
-      var target = attr('formtarget', 'target'), u, data, query, source, handling;
+      var target = native.elementTarget(form, submitter), u, data, query, source, handling;
       if (!form.isConnected || method === 'dialog') return;
       u = resolveURL(action === null || action === '' ? docURL() : action);
       if (u === null) return;
@@ -1279,7 +1279,7 @@
           u = withQuery(u, query);
           data = null;
         }
-        setTimeout(function () { navigateTarget(target, u, submitter || form, data); }, 0);
+        setTimeout(function () { navigateTarget(target, u, submitter || form, data, user === true); }, 0);
         return;
       }
       data = typeof g.FormData === 'function' ? new g.FormData(form) : null;
@@ -1294,7 +1294,7 @@
       setTimeout(function () { navigateTo(u, { history: handling, navState: null, sourceElement: source, formData: data }); }, 0);
     }
     // A submission the user started (its submit event fired and not canceled) is carried out here, by the form's window.
-    native.setFormSubmitter(function (form, submitter) { submitForm(form, submitter); });
+    native.setFormSubmitter(function (form, submitter, user) { submitForm(form, submitter, user); });
     if (g.HTMLFormElement && !g.HTMLFormElement.prototype.submit) {
       def(g.HTMLFormElement.prototype, 'submit', function submit() { submitForm(this, null); });
       def(g.HTMLFormElement.prototype, 'requestSubmit', function requestSubmit(submitter) {

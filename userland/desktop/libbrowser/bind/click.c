@@ -10,6 +10,7 @@
 #include "bind/internal.h"
 
 #include <errno.h>
+#include <string.h>
 
 static int click_html(const struct dom_element *element, int tag);
 static int click_kind(struct dom_element *element);
@@ -24,7 +25,26 @@ static int click_restore(struct dom_element *element, struct dom_element *previo
 static int click_submit(struct bind_window *window, struct dom_element *element, int *activated);
 static int click_link(struct dom_element *element);
 static int click_space(char c);
+static struct vm_string *click_base_target(struct dom_document *document);
+static int click_dangling(const struct vm_string *target);
+static int click_target_kind(struct dom_element *element, struct dom_element *submitter);
 static int click_notify(struct bind_window *window, struct dom_element *element, int old_checked, struct vm_cell **root);
+
+/* The kinds of target: none (empty or _self), a keyword that is not a frame's name, a frame's name. */
+#define CLICK_TARGET_NONE 0
+#define CLICK_TARGET_KEYWORD 1
+#define CLICK_TARGET_FRAME 2
+
+/* The keywords a target may be, in lower case. */
+static const struct {
+	const char *name;
+	int kind;
+} click_keywords[] = {
+	{"_self", CLICK_TARGET_NONE},
+	{"_top", CLICK_TARGET_KEYWORD},
+	{"_parent", CLICK_TARGET_KEYWORD},
+	{"_blank", CLICK_TARGET_KEYWORD},
+};
 
 /* One click's activation: its target, the radio it may uncheck, and the state a cancellation restores. */
 struct click_activation {
@@ -336,13 +356,6 @@ bind_click_targeted(
 	struct dom_element *element)
 {
 	struct dom_node *walk;
-	struct vm_string *target;
-	struct wb_buffer text;
-	const char *chars;
-	size_t first;
-	size_t last;
-	size_t index;
-	int targeted;
 
 	/* An input has its own activation. */
 	if (click_html(element, DOM_TAG_INPUT))
@@ -356,14 +369,63 @@ bind_click_targeted(
 	if (walk == NULL)
 		return 0;
 
-	/* Its target attribute, without the ASCII white space around it. */
-	target = dom_attribute_ascii((struct dom_element *)walk, "target");
+	/* Its target, by the rules of its document. */
+	return bind_target_named((struct dom_element *)walk, NULL);
+}
+
+/*
+ * Tells whether the target an a, area or form element's activation names
+ * (with a submitter's formtarget) is a browsing context to open in: one
+ * that is not empty and not _self.
+ */
+int
+bind_target_named(
+	struct dom_element *element,
+	struct dom_element *submitter)
+{
+	return click_target_kind(element, submitter) != CLICK_TARGET_NONE;
+}
+
+/*
+ * Tells whether that target is the name of a frame: not empty, not one of
+ * _self, _top, _parent and _blank (in any case), and not a name that is
+ * _blank in effect.  In the page's own document _top and _parent are the
+ * document itself, and _blank is it too, as there is no tab to open.
+ */
+int
+bind_target_frame(
+	struct dom_element *element,
+	struct dom_element *submitter)
+{
+	return click_target_kind(element, submitter) == CLICK_TARGET_FRAME;
+}
+
+/* Classifies the target of an activation (CLICK_TARGET_*). */
+static int
+click_target_kind(
+	struct dom_element *element,
+	struct dom_element *submitter)
+{
+	struct vm_string *target;
+	struct wb_buffer text;
+	const char *chars;
+	size_t first;
+	size_t last;
+	size_t index;
+	size_t keyword;
+	int kind;
+	int blank;
+
+	/* The target, without the ASCII white space around it; a name made _blank is a keyword. */
+	target = bind_element_target(element, submitter, &blank);
+	if (blank)
+		return CLICK_TARGET_KEYWORD;
 	if (target == NULL)
-		return 0;
+		return CLICK_TARGET_NONE;
 	wb_buffer_init(&text);
 	if (vm_string_to_utf8(target, &text) != 0) {
 		wb_buffer_release(&text);
-		return 0;
+		return CLICK_TARGET_NONE;
 	}
 	chars = wb_buffer_string(&text);
 	first = 0;
@@ -373,24 +435,127 @@ bind_click_targeted(
 	while (last > first && click_space(chars[last - 1U]))
 		last--;
 
-	/* Empty and _self (in any case) open in the link's own context. */
-	targeted = first < last;
-	if (last - first == 5U) {
-		targeted = 0;
-		for (index = 0; index < 5U; index++) {
+	/* Empty opens in the element's own context. */
+	if (first == last) {
+		wb_buffer_release(&text);
+		return CLICK_TARGET_NONE;
+	}
+
+	/* _self (in any case) too; _top, _parent and _blank are keywords; any other name is a frame's. */
+	kind = CLICK_TARGET_FRAME;
+	for (keyword = 0; keyword < sizeof(click_keywords) / sizeof(click_keywords[0]); keyword++) {
+		const char *word;
+		size_t length;
+
+		word = click_keywords[keyword].name;
+		length = strlen(word);
+		if (last - first != length)
+			continue;
+		for (index = 0; index < length; index++) {
 			char c;
 
 			c = chars[first + index];
 			if (c >= 'A' && c <= 'Z')
 				c = (char)(c - 'A' + 'a');
-			if (c != "_self"[index]) {
-				targeted = 1;
+			if (c != word[index])
 				break;
-			}
+		}
+		if (index == length) {
+			kind = click_keywords[keyword].kind;
+			break;
 		}
 	}
 	wb_buffer_release(&text);
-	return targeted;
+	return kind;
+}
+
+/*
+ * Finds the target an element's activation names: a submitter's formtarget,
+ * else the element's own target, and when that is absent or empty the
+ * target of the first HTML base element of its document that has one.  A
+ * name with a tab or a line break and a "<" is _blank (*blank is set).
+ * NULL when nothing names one.  An element that is not HTML (SVG's a) has
+ * only its own target.
+ */
+struct vm_string *
+bind_element_target(
+	struct dom_element *element,
+	struct dom_element *submitter,
+	int *blank)
+{
+	struct vm_string *target;
+
+	/* The submitter's formtarget takes the place of the form's target. */
+	*blank = 0;
+	target = NULL;
+	if (submitter != NULL)
+		target = dom_attribute_ascii(submitter, "formtarget");
+	if (target == NULL)
+		target = dom_attribute_ascii(element, "target");
+	if (element->ns != DOM_NS_HTML)
+		return target;
+
+	/* Absent or empty, the document's default target. */
+	if (target == NULL || target->length == 0)
+		target = click_base_target(element->node.document);
+
+	/* A name that looks like the rest of a cut markup opens in a new context. */
+	if (target != NULL && click_dangling(target))
+		*blank = 1;
+	return target;
+}
+
+/* The target of the first HTML base element of a document that has one (NULL for none). */
+static struct vm_string *
+click_base_target(
+	struct dom_document *document)
+{
+	struct dom_node *walk;
+	struct dom_element *element;
+	struct vm_string *target;
+
+	/* A document that never held a base has none. */
+	if (document == NULL || document->base_generation == 0)
+		return NULL;
+
+	/* The first in tree order with a target attribute, even an empty one. */
+	for (walk = bind_following(&document->node, &document->node);
+	     walk != NULL;
+	     walk = bind_following(walk, &document->node)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		element = (struct dom_element *)walk;
+		if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_BASE)
+			continue;
+		target = dom_attribute_ascii(element, "target");
+		if (target != NULL)
+			return target;
+	}
+
+	/* No base has one. */
+	return NULL;
+}
+
+/* Tells whether a target holds an ASCII tab or line break and a "<". */
+static int
+click_dangling(
+	const struct vm_string *target)
+{
+	size_t index;
+	uint16_t unit;
+	int space;
+	int less;
+
+	space = 0;
+	less = 0;
+	for (index = 0; index < target->length; index++) {
+		unit = vm_string_at(target, index);
+		if (unit == '\t' || unit == '\n' || unit == '\r')
+			space = 1;
+		else if (unit == '<')
+			less = 1;
+	}
+	return space && less;
 }
 
 /* Tells whether a character is ASCII white space. */
@@ -649,7 +814,7 @@ click_submit(
 
 	/* The actual form guard and submitter graph remain retained through arbitrary submit callbacks. */
 	*activated = 1;
-	status = bind_submit_form(window, form, element, &canceled);
+	status = bind_submit_form(window, form, element, 0, &canceled);
 	if (status != 0)
 		return status;
 

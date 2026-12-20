@@ -1141,6 +1141,7 @@ struct bind_event *bind_event_of(vm_value value);
 int bind_event_create(struct bind_window *window, int interface, struct vm_string *type, vm_value *value, struct bind_event **event);
 int bind_submit_event(struct bind_window *window, struct dom_element *form, struct dom_element *submitter, int *canceled);
 int bind_click(struct bind_window *window, struct dom_element *element);
+struct vm_string *bind_element_target(struct dom_element *element, struct dom_element *submitter, int *blank);
 int bind_click_dispatch(struct bind_window *window, vm_value target, vm_value event_value, int *canceled);
 int bind_dispatch(struct bind_window *window, vm_value target, vm_value event_value, int *canceled);
 void *bind_unit_begin(struct bind_window *window, int weak);
