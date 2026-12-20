@@ -1849,7 +1849,7 @@ sema_constant(
  *
  * The callee is a function or a pointer to one.  An undeclared name that is
  * called is declared implicitly, and a name that begins with __builtin_ or
- * __zcc_atomic_ is a builtin the extension typing finishes.  The arguments are converted
+ * __zcc_atomic_, or an undeclared one of the GNU __atomic_ operations, is a builtin the extension typing finishes.  The arguments are converted
  * as the prototype says, or promoted when there is none.
  */
 static struct fe_expr *
@@ -1868,6 +1868,7 @@ sema_call(
 	int is_builtin_name;
 	int is_complex_name;
 	int is_atomic_name;
+	int is_gnu_atomic_name;
 	int is_unreachable_name;
 	int is_twice;
 	int status;
@@ -1880,6 +1881,7 @@ sema_call(
 		is_builtin_name = strncmp(callee->name, "__builtin_", 10);
 		is_complex_name = strcmp(callee->name, "__zcc_complex");
 		is_atomic_name = strncmp(callee->name, "__zcc_atomic_", 13);
+		is_gnu_atomic_name = strncmp(callee->name, "__atomic_", 9);
 		is_unreachable_name = strcmp(callee->name, "__zcc_unreachable");
 		if (symbol == NULL && (is_builtin_name == 0 || is_complex_name == 0 || is_atomic_name == 0 || is_unreachable_name == 0)) {
 			builtin = fe_builtin_lookup(ctx, callee->name);
@@ -1891,6 +1893,15 @@ sema_call(
 
 			node = sema_builtin_call(ctx, expr, builtin);
 			return node;
+		}
+
+		/* An undeclared name of the GNU atomic operations is a builtin when the table has it, and an implicit function otherwise. */
+		if (symbol == NULL && is_gnu_atomic_name == 0) {
+			builtin = fe_builtin_lookup(ctx, callee->name);
+			if (builtin != FE_BUILTIN_NONE) {
+				node = sema_builtin_call(ctx, expr, builtin);
+				return node;
+			}
 		}
 
 		/* A function after which the program continues twice keeps all of its locals in memory. */

@@ -1851,6 +1851,184 @@ test_atomic_builtins_ir(void)
 }
 
 /*
+ * Checks the GNU memory order macros.
+ *
+ * Expected values: the six names have the values of the memory_order
+ * enumeration of [C17] 7.17.1, relaxed 0 up to seq_cst 5.
+ */
+static void
+test_gnu_atomic_macros(void)
+{
+	/* A true condition leaves the unit without an error. */
+	expect_errors("#if __ATOMIC_RELAXED == 0 && __ATOMIC_SEQ_CST == 5 && __ATOMIC_ACQ_REL == 4\nint ok;\n#else\n#error wrong values\n#endif\n", 0);
+	expect_errors("#if __ATOMIC_CONSUME == 1 && __ATOMIC_ACQUIRE == 2 && __ATOMIC_RELEASE == 3\nint ok;\n#else\n#error wrong values\n#endif\n", 0);
+}
+
+/*
+ * Checks __atomic_load_n, __atomic_store_n, __atomic_exchange_n and the fences.
+ *
+ * Expected values: they are the loads, stores and fences of <stdatomic.h> with
+ * the order given, on an object that is not _Atomic.
+ */
+static void
+test_gnu_atomic_load_store_ir(void)
+{
+	static const char *const source = "unsigned x; unsigned f(void) { __atomic_store_n(&x, 3u, __ATOMIC_RELEASE); return __atomic_load_n(&x, __ATOMIC_ACQUIRE); }";
+
+	expect_errors(source, 0);
+	expect_text(source, "f", "atomic.store.i32 ", 1);
+	expect_text(source, "f", " release", 1);
+	expect_text(source, "f", "atomic.load.i32 ", 1);
+	expect_text(source, "f", " acquire", 1);
+
+	/* The exchange and the fences. */
+	expect_text("int x; int f(void) { __atomic_thread_fence(__ATOMIC_SEQ_CST); return __atomic_exchange_n(&x, 5, __ATOMIC_ACQ_REL); }", "f", "atomic.rmw.xchg.i32", 1);
+	expect_text("int x; int f(void) { __atomic_thread_fence(__ATOMIC_SEQ_CST); return __atomic_exchange_n(&x, 5, __ATOMIC_ACQ_REL); }", "f", "fence", 1);
+	expect_text("int x; int f(void) { __atomic_signal_fence(__ATOMIC_ACQUIRE); return x; }", "f", "fence", 1);
+}
+
+/*
+ * Checks the fetch and op_fetch forms.
+ *
+ * Expected values: op_fetch is the read-modify-write of fetch_op, whose result
+ * is the old value, followed by the operation on the old value and the
+ * argument, which is the new value.
+ */
+static void
+test_gnu_atomic_op_fetch_ir(void)
+{
+	static const char *const add = "int c; int f(void) { return __atomic_add_fetch(&c, 2, __ATOMIC_ACQ_REL); }";
+
+	expect_text(add, "f", "atomic.rmw.add.i32", 1);
+	expect_text(add, "f", "= add.i32", 1);
+	expect_returns_result_of(add, "f", "= add.i32");
+	expect_text("int c; int f(void) { return __atomic_fetch_add(&c, 2, __ATOMIC_ACQ_REL); }", "f", "= add.i32", 0);
+	expect_text("int c; int f(void) { return __atomic_sub_fetch(&c, 2, 5); }", "f", "atomic.rmw.sub.i32", 1);
+	expect_text("int c; int f(void) { return __atomic_sub_fetch(&c, 2, 5); }", "f", "= sub.i32", 1);
+	expect_text("int c; int f(void) { return __atomic_and_fetch(&c, 6, 5); }", "f", "= and.i32", 1);
+	expect_text("int c; int f(void) { return __atomic_or_fetch(&c, 6, 5); }", "f", "= or.i32", 1);
+	expect_text("int c; int f(void) { return __atomic_xor_fetch(&c, 6, 5); }", "f", "= xor.i32", 1);
+	expect_text("char c; char f(void) { return __atomic_add_fetch(&c, 1, 5); }", "f", "atomic.rmw.add.i8", 1);
+
+	/* 10 + 5 = 15 is the new value, the next fetch gives the old 15 and leaves 16: 15 + 15 + 16 = 46. */
+	expect_run_everywhere("int main(void) { int c = 10; int n = __atomic_add_fetch(&c, 5, __ATOMIC_SEQ_CST); int o = __atomic_fetch_add(&c, 1, 0); return n + o + c; }", 46);
+
+	/* 12 & 10 = 8, 8 | 1 = 9, 9 ^ 3 = 10, 10 - 1 = 9: the values are 8, 9, 10 and 9. */
+	expect_run_everywhere("int main(void) { unsigned c = 12; unsigned a = __atomic_and_fetch(&c, 10u, 5); unsigned b = __atomic_or_fetch(&c, 1u, 5); unsigned d = __atomic_xor_fetch(&c, 3u, 5); unsigned e = __atomic_sub_fetch(&c, 1u, 5); return a + b + d + e; }", 36);
+
+	/* 250 + 10 = 260 wraps to 4 in an unsigned char, for the object and for the value. */
+	expect_run_everywhere("int main(void) { unsigned char c = 250; unsigned char n = __atomic_add_fetch(&c, 10, 5); return n == 4 && c == 4; }", 1);
+}
+
+/*
+ * Checks __atomic_compare_exchange_n.
+ *
+ * Expected values: a weak flag of 0 is the strong compare-exchange and any
+ * other constant the weak one, which is the same instruction here; a flag that
+ * is not a constant is an error.
+ */
+static void
+test_gnu_atomic_cmpxchg_n(void)
+{
+	static const char *const strong = "int x; int e; int f(void) { return __atomic_compare_exchange_n(&x, &e, 5, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED); }";
+	static const char *const weak = "int x; int e; int f(void) { return __atomic_compare_exchange_n(&x, &e, 5, 1, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED); }";
+
+	expect_errors(strong, 0);
+	expect_errors(weak, 0);
+	expect_text(strong, "f", "cmpxchg.i32", 1);
+	expect_text(weak, "f", "cmpxchg.i32", 1);
+	expect_text(strong, "f", " relaxed", 1);
+	expect_error("int x; int e; int w; int f(void) { return __atomic_compare_exchange_n(&x, &e, 5, w, 5, 0); }", "the weak argument of '__atomic_compare_exchange_n' is not a constant");
+	expect_error("int x; int e; int f(void) { return __atomic_compare_exchange_n(&x, &e, 5, 0, 5); }", "takes 6 argument(s), not 5");
+
+	/* 7 matches, so the exchange happens and gives 1 and x is 9; 8 does not match 9, so the second gives 0 and the expected value becomes 9: 100 + 0 + 18 + 1. */
+	expect_run_everywhere("int main(void) { int x = 7; int e = 7; int r = __atomic_compare_exchange_n(&x, &e, 9, 0, 5, 5); int e2 = 8; int r2 = __atomic_compare_exchange_n(&x, &e2, 1, 1, 5, 5); return r * 100 + r2 * 50 + x * 2 + (e2 == 9); }", 119);
+}
+
+/*
+ * Checks the operands the GNU spellings do not take.
+ *
+ * Expected values: a pointer object of a fetch operation is an error, as the
+ * GNU spellings move it by bytes.
+ */
+static void
+test_gnu_atomic_pointer_fetch_error(void)
+{
+	expect_error("int *p; void f(void) { __atomic_fetch_add(&p, 1, 0); }", "pointer operand of '__atomic_fetch_add' is not supported");
+	expect_error("int *p; void f(void) { __atomic_sub_fetch(&p, 1, 0); }", "pointer operand of '__atomic_sub_fetch' is not supported");
+}
+
+/*
+ * Checks that a declared name is an ordinary function.
+ *
+ * Expected values: a name the program declares is called as a function, and a
+ * name the table does not have is an implicit function.
+ */
+static void
+test_gnu_atomic_declared_name(void)
+{
+	static const char *const source = "int __atomic_load_n(int); int f(void) { return __atomic_load_n(1); }";
+
+	expect_errors(source, 0);
+	expect_text(source, "f", "atomic.load", 0);
+	expect_text(source, "f", "call.", 1);
+	expect_diagnostic_absent("int f(void) { return __atomic_foo(1); }", "unsupported builtin");
+}
+
+/*
+ * Checks __atomic_always_lock_free and __atomic_is_lock_free.
+ *
+ * Expected values: the answer is the constant of the size query of the target:
+ * 1 for 4 bytes and 0 for 3, and the pointer argument is not evaluated.
+ */
+static void
+test_gnu_atomic_lock_free(void)
+{
+	expect_run_everywhere("int main(void) { int v = 0; return __atomic_always_lock_free(4, 0) * 2 + __atomic_is_lock_free(3, &v); }", 2);
+	expect_run_everywhere("int main(void) { int k = 0; int v = 0; return __atomic_always_lock_free(4, (k++, &v)) * 10 + k; }", 10);
+}
+
+/*
+ * Checks the use of the GNU spellings through the portable header.
+ *
+ * Expected values: the macros of the header translate with no error and no
+ * warning.
+ */
+static void
+test_gnu_atomic_portable_h(void)
+{
+	struct fe_test_unit unit;
+	char *directory;
+	char *header;
+	char source[1024];
+	unsigned long errors;
+	int has_warning;
+	int status;
+
+	/* The header is in the tree, found from this file. */
+	directory = zc_path_dirname(__FILE__);
+	header = zc_path_join(directory, "../../../../desktop/portable.h");
+	free(directory);
+	snprintf(source, sizeof(source), "#include \"%s\"\nint x;\nint f(void) { portable_atomic_store(&x, 1, PORTABLE_RELEASE); return portable_atomic_load(&x, PORTABLE_ACQUIRE) + portable_atomic_fetch_add(&x, 2, PORTABLE_SEQ_CST) + portable_atomic_add_fetch(&x, 1, PORTABLE_ACQ_REL); }\n", header);
+	free(header);
+
+	status = open_c17(&unit, "x86_64", source, FE_TEST_WALL);
+	if (status != 0)
+		return;
+
+	status = fe_test_compile(&unit);
+	errors = fe_test_error_count(&unit);
+	CHECK_U64(errors, 0);
+	CHECK_I64(status, 0);
+	has_warning = fe_test_diag_contains(&unit, "warning");
+	CHECK(has_warning == 0);
+	if (errors != 0 || has_warning != 0)
+		printf("portable.h: %s\n", (const char *)unit.diag_text.data);
+
+	fe_test_close(&unit);
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -1873,6 +2051,14 @@ main(void)
 	test_atomic_member_access_error();
 	test_atomic_use_sites();
 	test_atomic_run();
+	test_gnu_atomic_macros();
+	test_gnu_atomic_load_store_ir();
+	test_gnu_atomic_op_fetch_ir();
+	test_gnu_atomic_cmpxchg_n();
+	test_gnu_atomic_pointer_fetch_error();
+	test_gnu_atomic_declared_name();
+	test_gnu_atomic_lock_free();
+	test_gnu_atomic_portable_h();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_atomic");

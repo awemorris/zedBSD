@@ -132,10 +132,11 @@ struct builtin_entry {
 /*
  * The function-like builtins that are typed here.
  *
- * A name is looked up only when it begins with __builtin_ or __zcc_atomic_,
- * or is __zcc_complex, the builtin that builds a complex value from its two
+ * A name is looked up only when it begins with __builtin_, __zcc_atomic_ or
+ * __atomic_, or is __zcc_complex, the builtin that builds a complex value from its two
  * parts, or is __zcc_unreachable, the builtin the unreachable macro of
- * <stddef.h> expands to.  The __zcc_atomic_ names are the operations of <stdatomic.h>.  The
+ * <stddef.h> expands to.  The __zcc_atomic_ names are the operations of <stdatomic.h>, and the
+ * __atomic_ names are the GNU spellings of the same operations.  The
  * table is read-only and lives for the whole run.
  */
 static const struct builtin_entry builtin_table[] = {
@@ -167,7 +168,25 @@ static const struct builtin_entry builtin_table[] = {
 	{ "__zcc_atomic_fetch_xor", FE_BUILTIN_ATOMIC_FETCH_XOR, 3 },
 	{ "__zcc_atomic_thread_fence", FE_BUILTIN_ATOMIC_THREAD_FENCE, 1 },
 	{ "__zcc_atomic_signal_fence", FE_BUILTIN_ATOMIC_SIGNAL_FENCE, 1 },
-	{ "__zcc_atomic_is_lock_free", FE_BUILTIN_ATOMIC_IS_LOCK_FREE, 1 }
+	{ "__zcc_atomic_is_lock_free", FE_BUILTIN_ATOMIC_IS_LOCK_FREE, 1 },
+	{ "__atomic_load_n", FE_BUILTIN_ATOMIC_LOAD, 2 },
+	{ "__atomic_store_n", FE_BUILTIN_ATOMIC_STORE, 3 },
+	{ "__atomic_exchange_n", FE_BUILTIN_ATOMIC_EXCHANGE, 3 },
+	{ "__atomic_compare_exchange_n", FE_BUILTIN_ATOMIC_CMPXCHG_N, 6 },
+	{ "__atomic_fetch_add", FE_BUILTIN_ATOMIC_FETCH_ADD, 3 },
+	{ "__atomic_fetch_sub", FE_BUILTIN_ATOMIC_FETCH_SUB, 3 },
+	{ "__atomic_fetch_and", FE_BUILTIN_ATOMIC_FETCH_AND, 3 },
+	{ "__atomic_fetch_or", FE_BUILTIN_ATOMIC_FETCH_OR, 3 },
+	{ "__atomic_fetch_xor", FE_BUILTIN_ATOMIC_FETCH_XOR, 3 },
+	{ "__atomic_add_fetch", FE_BUILTIN_ATOMIC_ADD_FETCH, 3 },
+	{ "__atomic_sub_fetch", FE_BUILTIN_ATOMIC_SUB_FETCH, 3 },
+	{ "__atomic_and_fetch", FE_BUILTIN_ATOMIC_AND_FETCH, 3 },
+	{ "__atomic_or_fetch", FE_BUILTIN_ATOMIC_OR_FETCH, 3 },
+	{ "__atomic_xor_fetch", FE_BUILTIN_ATOMIC_XOR_FETCH, 3 },
+	{ "__atomic_thread_fence", FE_BUILTIN_ATOMIC_THREAD_FENCE, 1 },
+	{ "__atomic_signal_fence", FE_BUILTIN_ATOMIC_SIGNAL_FENCE, 1 },
+	{ "__atomic_always_lock_free", FE_BUILTIN_ATOMIC_IS_LOCK_FREE, 2 },
+	{ "__atomic_is_lock_free", FE_BUILTIN_ATOMIC_IS_LOCK_FREE, 2 }
 };
 
 /*
@@ -255,6 +274,8 @@ static int atomic_order_arguments(struct fe_ctx *ctx, struct fe_expr *call, unsi
 static struct fe_expr *builtin_atomic_fold_lock_free(struct fe_ctx *ctx, struct fe_expr *call);
 static struct fe_expr *builtin_atomic_fetch(struct fe_ctx *ctx, struct fe_expr *call, const struct fe_type *base);
 static struct fe_expr *builtin_atomic(struct fe_ctx *ctx, struct fe_expr *call);
+static int atomic_is_gnu_name(const char *name);
+static int builtin_atomic_select_cmpxchg(struct fe_ctx *ctx, struct fe_expr *call);
 
 /*
  * Reads zero or more __attribute__((...)) lists into attrs: 0, or -1 after a diagnostic.
@@ -412,6 +433,7 @@ fe_builtin_sema(
 	struct fe_expr *node;
 	size_t count;
 	size_t index;
+	int different;
 	int as_values;
 	int failed;
 
@@ -419,7 +441,8 @@ fe_builtin_sema(
 	entry = NULL;
 	count = sizeof(builtin_table) / sizeof(builtin_table[0]);
 	for (index = 0; index < count; index++) {
-		if (builtin_table[index].builtin == call->builtin)
+		different = strcmp(call->name, builtin_table[index].name);
+		if (different == 0)
 			entry = &builtin_table[index];
 	}
 
@@ -517,6 +540,12 @@ fe_builtin_sema(
 	case FE_BUILTIN_ATOMIC_THREAD_FENCE:
 	case FE_BUILTIN_ATOMIC_SIGNAL_FENCE:
 	case FE_BUILTIN_ATOMIC_IS_LOCK_FREE:
+	case FE_BUILTIN_ATOMIC_ADD_FETCH:
+	case FE_BUILTIN_ATOMIC_SUB_FETCH:
+	case FE_BUILTIN_ATOMIC_AND_FETCH:
+	case FE_BUILTIN_ATOMIC_OR_FETCH:
+	case FE_BUILTIN_ATOMIC_XOR_FETCH:
+	case FE_BUILTIN_ATOMIC_CMPXCHG_N:
 		node = builtin_atomic(ctx, call);
 		break;
 
@@ -617,6 +646,11 @@ fe_builtin_irgen(
 	case FE_BUILTIN_ATOMIC_FETCH_XOR:
 	case FE_BUILTIN_ATOMIC_THREAD_FENCE:
 	case FE_BUILTIN_ATOMIC_SIGNAL_FENCE:
+	case FE_BUILTIN_ATOMIC_ADD_FETCH:
+	case FE_BUILTIN_ATOMIC_SUB_FETCH:
+	case FE_BUILTIN_ATOMIC_AND_FETCH:
+	case FE_BUILTIN_ATOMIC_OR_FETCH:
+	case FE_BUILTIN_ATOMIC_XOR_FETCH:
 		/* Each is an atomic instruction, or a call of the library for a size without one. */
 		status = irgen_atomic(gen, call, value);
 		break;
@@ -1822,6 +1856,13 @@ builtin_atomic_fetch(
 	if (base->kind == FE_TY_BOOL)
 		is_integer = 0;
 
+	/* The GNU spellings move a pointer by bytes, which is not supported. */
+	if (is_pointer != 0 && atomic_is_gnu_name(call->name) != 0) {
+		zc_error(ctx->diag, &call->args[0]->loc, "pointer operand of '%s' is not supported", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
 	/* Only an integer, or a pointer for the two that move it, is a fetch operation's object. */
 	if (is_integer == 0 && is_pointer == 0) {
 		zc_error(ctx->diag, &call->args[0]->loc, "the object of '%s' is not an integer or a pointer", call->name);
@@ -1880,8 +1921,71 @@ builtin_atomic_fetch(
 	return call;
 }
 
+/* Reports whether the name is one of the GNU spellings of the atomic builtins. */
+static int
+atomic_is_gnu_name(
+	const char *name)
+{
+	int different;
+
+	different = strncmp(name, "__atomic_", 9);
+	if (different != 0)
+		return 0;
+
+	/* Succeeded: the name begins with __atomic_. */
+	return 1;
+}
+
 /*
- * Types the __zcc_atomic builtins of <stdatomic.h>.
+ * Turns __atomic_compare_exchange_n (p, e, d, weak, success, failure) into the strong or the weak compare-exchange of five arguments: 0, or -1 after a diagnostic.
+ *
+ * The weak flag is an integer constant: 0 selects the strong form and any
+ * other value the weak form, and the flag is dropped from the arguments.
+ *
+ * Values referenced: the GCC user documentation "Built-in Functions for
+ * Memory Model Aware Atomic Operations" (the fourth argument says whether the
+ * exchange is weak).
+ */
+static int
+builtin_atomic_select_cmpxchg(
+	struct fe_ctx *ctx,
+	struct fe_expr *call)
+{
+	struct fe_const constant;
+	int is_integer;
+	int status;
+
+	/* The flag has to be an integer constant. */
+	is_integer = fe_type_is_integer(call->args[3]->type);
+	if (is_integer == 0) {
+		zc_error(ctx->diag, &call->args[3]->loc, "the weak argument of '%s' is not a constant", call->name);
+		return -1;
+	}
+
+	status = fe_const_eval(ctx, call->args[3], FE_CONST_INTEGRAL, &constant);
+	if (status < 0)
+		return -1;
+
+	if (status == 0 || constant.kind != FE_CONST_INT) {
+		zc_error(ctx->diag, &call->args[3]->loc, "the weak argument of '%s' is not a constant", call->name);
+		return -1;
+	}
+
+	/* The flag selects the form, and the two orders move up. */
+	call->builtin = FE_BUILTIN_ATOMIC_CMPXCHG_STRONG;
+	if (constant.bits != 0)
+		call->builtin = FE_BUILTIN_ATOMIC_CMPXCHG_WEAK;
+
+	call->args[3] = call->args[4];
+	call->args[4] = call->args[5];
+	call->arg_count = 5;
+
+	/* Succeeded: the call has the arguments of the C11 form. */
+	return 0;
+}
+
+/*
+ * Types the __zcc_atomic builtins of <stdatomic.h> and their GNU spellings.
  *
  * The first argument is a pointer to the object, an atomic one or not.  The
  * result is the type of the object without its qualifiers, void for store
@@ -1907,6 +2011,10 @@ builtin_atomic(
 
 	/* The size query is a constant, and a fence has only an order. */
 	if (call->builtin == FE_BUILTIN_ATOMIC_IS_LOCK_FREE) {
+		/* The GNU spellings also take a pointer, which only has its type looked at. */
+		if (call->arg_count == 2)
+			call->arg_count = 1;
+
 		node = builtin_atomic_fold_lock_free(ctx, call);
 		return node;
 	}
@@ -1931,9 +2039,19 @@ builtin_atomic(
 	}
 
 	/* The fetch operations have their own rules for the object and the value. */
-	if (call->builtin >= FE_BUILTIN_ATOMIC_FETCH_ADD && call->builtin <= FE_BUILTIN_ATOMIC_FETCH_XOR) {
+	if ((call->builtin >= FE_BUILTIN_ATOMIC_FETCH_ADD && call->builtin <= FE_BUILTIN_ATOMIC_FETCH_XOR) ||
+	    (call->builtin >= FE_BUILTIN_ATOMIC_ADD_FETCH && call->builtin <= FE_BUILTIN_ATOMIC_XOR_FETCH)) {
 		node = builtin_atomic_fetch(ctx, call, base);
 		return node;
+	}
+
+	/* The GNU compare-exchange becomes the strong or the weak one by its flag. */
+	if (call->builtin == FE_BUILTIN_ATOMIC_CMPXCHG_N) {
+		status = builtin_atomic_select_cmpxchg(ctx, call);
+		if (status != 0) {
+			node = fe_sema_error(ctx, &call->loc);
+			return node;
+		}
 	}
 
 	/* Where the value and the orders are, and what the result is, by operation. */
@@ -2650,6 +2768,9 @@ irgen_atomic_compare_exchange(
 /*
  * Generates __zcc_atomic_fetch_add, _sub, _and, _or and _xor (p, v, order): one read-modify-write instruction whose result is the old value.
  *
+ * The GNU op_fetch forms are the same instruction followed by the operation on
+ * the old value and the argument, which is the new value of the object.
+ *
  * A pointer object moves by whole elements, so the value is multiplied by the
  * size of what it points to.
  *
@@ -2670,10 +2791,13 @@ irgen_atomic_fetch(
 	struct ir_operand delta;
 	enum ir_memory_order order;
 	enum ir_rmw_op operation;
+	enum ir_op new_op;
 	uint64_t element_size;
 	unsigned raw;
 	ir_vreg old;
 	ir_vreg scaled;
+	ir_vreg updated;
+	int is_new;
 	int status;
 
 	/* The pointer, the value, then the order. */
@@ -2694,8 +2818,10 @@ irgen_atomic_fetch(
 	order = atomic_order_of(raw, ATOMIC_USE_ANY);
 	atomic_open_block(gen);
 
-	/* The instruction is chosen by the operation. */
+	/* The instruction is chosen by the operation; the op_fetch forms also name the operation that gives the new value. */
 	operation = IR_RMW_ADD;
+	is_new = 0;
+	new_op = IR_ADD;
 	switch (call->builtin) {
 	case FE_BUILTIN_ATOMIC_FETCH_SUB:
 		operation = IR_RMW_SUB;
@@ -2713,6 +2839,34 @@ irgen_atomic_fetch(
 		operation = IR_RMW_XOR;
 		break;
 
+	case FE_BUILTIN_ATOMIC_ADD_FETCH:
+		is_new = 1;
+		break;
+
+	case FE_BUILTIN_ATOMIC_SUB_FETCH:
+		operation = IR_RMW_SUB;
+		new_op = IR_SUB;
+		is_new = 1;
+		break;
+
+	case FE_BUILTIN_ATOMIC_AND_FETCH:
+		operation = IR_RMW_AND;
+		new_op = IR_AND;
+		is_new = 1;
+		break;
+
+	case FE_BUILTIN_ATOMIC_OR_FETCH:
+		operation = IR_RMW_OR;
+		new_op = IR_OR;
+		is_new = 1;
+		break;
+
+	case FE_BUILTIN_ATOMIC_XOR_FETCH:
+		operation = IR_RMW_XOR;
+		new_op = IR_XOR;
+		is_new = 1;
+		break;
+
 	default:
 		break;
 	}
@@ -2728,6 +2882,14 @@ irgen_atomic_fetch(
 	}
 
 	old = ir_emit_atomic_rmw(&gen->builder, operation, shape.ir_type, pointer.operand, delta, order);
+
+	/* The op_fetch forms apply the operation once more to the old value, which gives the value the object now has. */
+	if (is_new != 0) {
+		updated = ir_emit_binary(&gen->builder, new_op, shape.ir_type, ir_opd_vreg(old), delta);
+		atomic_set_scalar(value, shape.ir_type, ir_opd_vreg(updated));
+		return 0;
+	}
+
 	atomic_set_scalar(value, shape.ir_type, ir_opd_vreg(old));
 
 	/* Succeeded: the value the object had. */

@@ -1036,6 +1036,9 @@ enum fe_builtin {
 	FE_BUILTIN_ATOMIC_FETCH_ADD, FE_BUILTIN_ATOMIC_FETCH_SUB, FE_BUILTIN_ATOMIC_FETCH_AND,
 	FE_BUILTIN_ATOMIC_FETCH_OR, FE_BUILTIN_ATOMIC_FETCH_XOR,
 	FE_BUILTIN_ATOMIC_THREAD_FENCE, FE_BUILTIN_ATOMIC_SIGNAL_FENCE, FE_BUILTIN_ATOMIC_IS_LOCK_FREE,
+	/* GNU spellings: op_fetch returns the new value; CMPXCHG_N takes the weak flag as its fourth argument */
+	FE_BUILTIN_ATOMIC_ADD_FETCH, FE_BUILTIN_ATOMIC_SUB_FETCH, FE_BUILTIN_ATOMIC_AND_FETCH,
+	FE_BUILTIN_ATOMIC_OR_FETCH, FE_BUILTIN_ATOMIC_XOR_FETCH, FE_BUILTIN_ATOMIC_CMPXCHG_N,
 	/* C99 complex: __zcc_complex(re, im), the value re + im*i, a constant expression when both are */
 	FE_BUILTIN_COMPLEX,
 	/* C23 <stddef.h> unreachable(): __zcc_unreachable(), no argument, type void; reaching it is undefined (C23 7.21.1) */
