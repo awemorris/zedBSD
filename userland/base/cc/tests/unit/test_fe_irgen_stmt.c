@@ -18,7 +18,9 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <stdint.h>
+#include <unistd.h>
 #include <string.h>
 
 #define CHECK_IMPLEMENTATION
@@ -682,6 +684,32 @@ test_irgen_unused_static(void)
 
 	fe_test_close(&unit);
 
+	/* An unused static const object of the unit's own file is warned about too. */
+	status = compile_status("x86_64", "static const int k = 1; int main(void) { return 0; }", FE_TEST_WALL, &unit);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		CHECK_I64(fe_test_diag_contains(&unit, "'k' defined but not used"), 1);
+		CHECK_U64(unit.diag.warning_count, 1);
+	}
+
+	fe_test_close(&unit);
+
+	/* A name marked unused is meant to stay unused, in either spelling of the attribute. */
+	status = compile_status("x86_64", "static int x __attribute__((unused)); static int f(void) __attribute__((unused)); static int f(void) { return 0; } static int y __attribute__((__unused__)); int main(void) { return 0; }", FE_TEST_WALL, &unit);
+	CHECK_I64(status, 0);
+	if (status == 0)
+		CHECK_U64(unit.diag.warning_count, 0);
+
+	fe_test_close(&unit);
+
+	/* may_alias on a type is read without a warning. */
+	status = compile_status("x86_64", "typedef int __attribute__((may_alias)) aint; aint v; int main(void) { return v; }", FE_TEST_WALL, &unit);
+	CHECK_I64(status, 0);
+	if (status == 0)
+		CHECK_U64(unit.diag.warning_count, 0);
+
+	fe_test_close(&unit);
+
 	/* Without -Wall nothing is said. */
 	status = compile_status("x86_64", "static int helper(void) { return 1; } int main(void) { return 0; }", 0, &unit);
 	CHECK_I64(status, 0);
@@ -689,6 +717,54 @@ test_irgen_unused_static(void)
 		CHECK_I64(fe_test_diag_contains(&unit, "defined but not used"), 0);
 
 	fe_test_close(&unit);
+}
+
+/*
+ * Checks that the unused names of an included file are not warned about while those of the unit's own file are.
+ *
+ * The header is written to the temporary directory and included by its absolute path.
+ */
+static void
+test_irgen_unused_in_header(void)
+{
+	static const char header_text[] = "static int h_obj;\nstatic const int h_const = 2;\nstatic int h_fn(void) { return 0; }\n";
+	struct fe_test_unit unit;
+	char path[512];
+	char source[1024];
+	const char *temporary;
+	int error;
+	int status;
+
+	/* Writes the header under the temporary directory. */
+	temporary = getenv("TMPDIR");
+	if (temporary == NULL || temporary[0] == '\0')
+		temporary = "/tmp";
+
+	CHECK(strlen(temporary) + 40 < sizeof(path));
+	sprintf(path, "%s/zcc-test-unused-%lu.h", temporary, (unsigned long)getpid());
+	error = zc_file_write(path, header_text, sizeof(header_text) - 1, 0644);
+	CHECK_I64(error, 0);
+
+	/* A unit that only includes it has no warning. */
+	sprintf(source, "#include \"%s\"\nint main(void) { return 0; }\n", path);
+	status = compile_status("x86_64", source, FE_TEST_WALL, &unit);
+	CHECK_I64(status, 0);
+	if (status == 0)
+		CHECK_U64(unit.diag.warning_count, 0);
+
+	fe_test_close(&unit);
+
+	/* The unit's own unused name after the include is still warned about, and only it. */
+	sprintf(source, "#include \"%s\"\nstatic int own;\nint main(void) { return 0; }\n", path);
+	status = compile_status("x86_64", source, FE_TEST_WALL, &unit);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		CHECK_U64(unit.diag.warning_count, 1);
+		CHECK_I64(fe_test_diag_contains(&unit, "'own' defined but not used"), 1);
+	}
+
+	fe_test_close(&unit);
+	remove(path);
 }
 
 /*
@@ -762,6 +838,7 @@ main(void)
 	test_irgen_statics();
 	test_irgen_tentative();
 	test_irgen_unused_static();
+	test_irgen_unused_in_header();
 	test_irgen_old_style();
 
 	/* Prints the summary line the test runner reads. */

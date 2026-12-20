@@ -1599,6 +1599,65 @@ test_sema_assign_rules(void)
 	fe_test_close(&unit);
 }
 
+/*
+ * Checks the qualifiers a pointer conversion may drop: those of the elements of an array count as the qualifiers of the array (C23 6.7.4.1p10), and _Atomic alone is not a loss.
+ *
+ * Each case is a program of declarations whose last call passes the argument to the parameter, the number of warnings the rules give (0 or 1, never an error), and the text of the warning when there is one.
+ */
+static void
+test_sema_pointer_qualifier_conversions(void)
+{
+	static const struct {
+		const char *source;
+		unsigned warnings;
+		const char *text;
+	} cases[] = {
+		/* An array of const elements takes an array of the same elements without the qualifier. */
+		{ "void g(const int (*p)[3]); void f(int (*q)[3]) { g(q); }\n", 0, NULL },
+		{ "void g(const int (*p)[2][3]); void f(int (*q)[2][3]) { g(q); }\n", 0, NULL },
+		{ "void g(volatile int (*p)[3]); void f(int (*q)[3]) { g(q); }\n", 0, NULL },
+		{ "void g(const volatile int (*p)[3]); void f(volatile int (*q)[3]) { g(q); }\n", 0, NULL },
+		/* The reverse drops a qualifier. */
+		{ "void g(int (*p)[3]); void f(const int (*q)[3]) { g(q); }\n", 1, "discards a qualifier" },
+		{ "void g(const int (*p)[3]); void f(const volatile int (*q)[3]) { g(q); }\n", 1, "discards a qualifier" },
+		/* Arrays of other lengths or other elements are still different types. */
+		{ "void g(const int (*p)[3]); void f(int (*q)[4]) { g(q); }\n", 1, "incompatible pointer types" },
+		{ "void g(const long (*p)[3]); void f(int (*q)[3]) { g(q); }\n", 1, "incompatible pointer types" },
+		{ "void g(const int (*p)[3]); void f(int (*q)[2][3]) { g(q); }\n", 1, "incompatible pointer types" },
+		/* A pointer to _Atomic loses nothing by becoming a plain pointer. */
+		{ "void g(void *p); void f(_Atomic int *q) { g(q); }\n", 0, NULL },
+		{ "void g(int *p); void f(_Atomic int *q) { g(q); }\n", 0, NULL },
+		/* const, volatile and the rest of the pair are still reported, with _Atomic or not. */
+		{ "void g(void *p); void f(const int *q) { g(q); }\n", 1, "discards a qualifier" },
+		{ "void g(void *p); void f(volatile int *q) { g(q); }\n", 1, "discards a qualifier" },
+		{ "void g(void *p); void f(const _Atomic int *q) { g(q); }\n", 1, "discards a qualifier" }
+	};
+	struct fe_test_unit unit;
+	size_t index;
+	int status;
+
+	/* Reads each program and compares the counts with the rules. */
+	for (index = 0; index < ZC_COUNTOF(cases); index++) {
+		status = fe_test_open(&unit, "x86_64", cases[index].source, FE_TEST_NO_CODEGEN);
+		CHECK_I64(status, 0);
+		if (status != 0)
+			continue;
+
+		/* The unit is C17 (_Atomic is a keyword there), so the keyword table is built again after the options change. */
+		unit.options.standard = FE_STD_C17;
+		unit.pp_options.standard = PP_STD_C17;
+		fe_lexer_init(&unit.ctx.lexer, unit.pp, &unit.ctx.arena, unit.target, &unit.options, &unit.diag);
+		fe_test_parse(&unit);
+
+		CHECK_U64(unit.diag.error_count, 0);
+		CHECK_U64(unit.diag.warning_count, cases[index].warnings);
+		if (cases[index].text != NULL)
+			CHECK_I64(fe_test_diag_contains(&unit, cases[index].text), 1);
+
+		fe_test_close(&unit);
+	}
+}
+
 /* Checks which expressions are null pointer constants (6.2.2.3). */
 static void
 test_sema_null_pointer(void)
@@ -2164,6 +2223,7 @@ main(void)
 	test_sema_calls();
 	test_sema_conditional();
 	test_sema_assign_rules();
+	test_sema_pointer_qualifier_conversions();
 	test_sema_null_pointer();
 	test_sema_implicit_decl();
 	test_sema_va();

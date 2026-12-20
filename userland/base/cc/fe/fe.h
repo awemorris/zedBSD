@@ -1362,6 +1362,7 @@ struct fe_ctx {
 	const struct zc_target *target;
 	struct pp_state *pp;
 	struct ir_module *module;
+	const char *main_file;		/* interned path of the translation unit's own file, for diagnostics that skip included files; NULL when unknown */
 	struct zc_arena arena;		/* types, AST, symbols: freed at the end of fe_translate */
 	struct fe_lexer lexer;
 	const struct fe_type *basic[FE_TY_COUNT];	/* unqualified basic types; POINTER..UNION unused */

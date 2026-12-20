@@ -388,6 +388,12 @@ Do not show any warning.
 .TP
 .B \-Wall
 Warn about static functions and objects that are never used.
+Only names declared in the file being compiled are reported, not those of the
+files it includes; a static inline function, and a name marked with
+.B unused
+or
+.BR [[maybe_unused]] ,
+are not reported.
 In C89 it also warns about an implicit
 .BR int ,
 a call of a function that was not declared, and a
@@ -1686,14 +1692,14 @@ accepts are
 .BR weak ,
 .BR visibility ,
 .BR section ,
-.B used
+.BR used ,
+.B unused
 and
 .BR noreturn ,
 which are carried out, and
 .BR format ,
 .BR format_arg ,
 .BR nonnull ,
-.BR unused ,
 .BR const ,
 .BR pure ,
 .BR malloc ,
@@ -1703,9 +1709,27 @@ which are carried out, and
 .BR noinline ,
 .BR cold ,
 .BR hot ,
-.B returns_twice
-and
+.BR returns_twice ,
 .BR sentinel ,
+.BR may_alias ,
+.BR artificial ,
+.BR gnu_inline ,
+.BR leaf ,
+.BR nothrow ,
+.BR flatten ,
+.BR no_sanitize_address ,
+.BR no_sanitize ,
+.BR no_instrument_function ,
+.BR optimize ,
+.BR target ,
+.BR returns_nonnull ,
+.BR alloc_size ,
+.BR warning ,
+.BR error ,
+.BR noclone ,
+.B no_stack_protector
+and
+.BR fallthrough ,
 which are accepted and have no effect.
 .BR alias ,
 .BR constructor ,
