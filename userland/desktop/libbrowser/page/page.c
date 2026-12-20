@@ -1083,7 +1083,7 @@ page_layout(
 	page->reuse_engine = page->css;
 	page->reuse_gathered = page->gathered;
 	page->reuse_images = page->images_generation;
-	page->reuse_fonts = page->fonts_generation;
+	page->reuse_fonts = page->laid_out_fonts;
 	page->reuse_visits = page->visits_generation;
 	page->reuse_transition = page->transition_generation;
 	page->reuse_valid = !page->transition_on;
@@ -1147,8 +1147,10 @@ page_lend(
 
 	/* The page's thread starts the fetches the style thread did not (a lend inside a lend leaves them to the outer one). */
 	borrower = vm_thread_is_borrower();
-	if (!borrower)
+	if (!borrower) {
 		(void)page_images_fetch_deferred(page);
+		page_fonts_fetch_wanted(page);
+	}
 	if (error != 0)
 		return error;
 
