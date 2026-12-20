@@ -57,6 +57,7 @@ static int parse_bytes(const char *text, unsigned char *bytes, size_t *count);
 static void check_row(const char *line, unsigned long number);
 static void check_cut_offs(const unsigned char *bytes, size_t count, unsigned long number);
 static void check_arbitrary(void);
+static void check_long_run(void);
 static unsigned next_random(void);
 
 int
@@ -94,6 +95,9 @@ main(
 
 	/* Checks the decoder on arbitrary bytes. */
 	check_arbitrary();
+
+	/* Checks that a long run of prefix bytes is read in time. */
+	check_long_run();
 
 	if (failures != 0) {
 		printf("dis-x86_64-test: %lu of %lu checks failed\n", failures, checks);
@@ -347,4 +351,39 @@ check_arbitrary(void)
 		free(small);
 		free(exact);
 	}
+}
+
+/*
+ * Decodes at every place of a long run of operand-size prefixes.  Each place is
+ * refused after at most fifteen bytes, so the whole run takes time in
+ * proportion to its length; a decoder that read prefixes to the end of the
+ * bytes would not finish.
+ */
+static void
+check_long_run(void)
+{
+	enum { RUN = 200000 };
+	unsigned char *run;
+	size_t place;
+	size_t consumed;
+	char text[TEXT_SIZE];
+	int status;
+
+	run = malloc(RUN);
+	memset(run, 0x66, RUN);
+
+	for (place = 0;
+	     place < RUN;
+	     place++) {
+		consumed = 0;
+		status = objdump_disassembler_x86_64.decode(run + place, RUN - place, TEST_ADDRESS, text, sizeof(text), &consumed);
+		if (status == 0 || consumed != 1) {
+			printf("FAIL: the run of prefixes at %lu was taken as an instruction\n", (unsigned long)place);
+			failures++;
+			break;
+		}
+	}
+
+	checks++;
+	free(run);
 }

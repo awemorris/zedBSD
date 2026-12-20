@@ -75,7 +75,7 @@ while IFS= read -r text; do
 			failures=$((failures + 1))
 		fi
 	fi
-done < "$work/encoder-texts" 
+done < "$work/encoder-texts"
 
 while IFS= read -r text; do
 	printf '%s\n' "$text" > "$work/one.s"

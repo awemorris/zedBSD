@@ -476,7 +476,7 @@ A1 88 77 66 55 44 33 22 11	movabsl 0x1122334455667788, %eax	MOV EAX,moffs32 = A1
 A2 88 77 66 55 44 33 22 11	movabsb %al, 0x1122334455667788	MOV moffs8,AL = A2
 A3 88 77 66 55 44 33 22 11	movabsl %eax, 0x1122334455667788	MOV moffs32,EAX = A3
 48 A3 88 77 66 55 44 33 22 11	movabsq %rax, 0x1122334455667788	REX.W A3
-67 A1 78 56 34 12	movabsl 0x12345678, %eax	67: the address is 4 bytes
+67 A1 78 56 34 12	-	67 would make the address 4 bytes, which the text could not show
 64 A1 88 77 66 55 44 33 22 11	movabsl %fs:0x1122334455667788, %eax	64 segment override
 # --- test with the accumulator, mov of an immediate to a register ---
 A8 01	testb $0x1, %al	TEST AL,imm8 = A8 ib
@@ -632,3 +632,37 @@ C5 F8 77	-	VEX
 D4 0A	-	invalid in 64-bit mode
 EA 00 00 00 00 00 00	-	invalid in 64-bit mode
 0F 01 D0	-	system instructions are not in this table
+# --- the LOCK prefix: only a read-modify-write instruction with a memory destination ---
+F0 01 08	lock addl %ecx, (%rax)	LOCK ADD r/m32,r32 = F0 01 /r with a memory destination
+F0 80 00 01	lock addb $0x1, (%rax)	LOCK ADD r/m8,imm8 = F0 80 /0 ib
+F0 F7 18	lock negl (%rax)	LOCK NEG r/m32 = F0 F7 /3
+F0 FE 08	lock decb (%rax)	LOCK DEC r/m8 = F0 FE /1
+F0 0F BA 28 05	lock btsl $0x5, (%rax)	LOCK BTS r/m32,imm8 = F0 0F BA /5 ib
+F0 01 C0	-	LOCK needs a memory destination
+F0 90	-	LOCK on NOP
+F0 C3	-	LOCK on RET
+F0 89 08	-	MOV cannot be locked
+F0 38 08	-	CMP cannot be locked
+F0 85 08	-	TEST cannot be locked
+F0 8D 00	-	LEA cannot be locked
+F0 0F A3 08	-	BT cannot be locked (BTS, BTR and BTC can)
+F0 87 C0	-	XCHG with two registers cannot be locked
+F0 F3 A4	-	LOCK on a string instruction
+F0 03 08	-	ADD r32,r/m32 writes a register: not lockable
+F0 83 38 01	-	group 1 /7 is CMP, which cannot be locked
+F0 F7 20	-	group 3 /4 is MUL, which cannot be locked
+# --- prefixes in excess ---
+66 66 66 66 66 66 66 66 66 66 66 66 66 66 66	-	15 prefixes leave no room for an opcode
+F3 41 90	-	REX.B makes 90 an XCHG, so the F3 is left over (it is not PAUSE)
+44 C3	-	REX.R on RET changes nothing
+41 C3	-	REX.B on RET changes nothing
+40 C3	-	an empty REX on RET changes nothing
+42 8B 00	-	REX.X with no index register changes nothing
+41 8B 04 25 00 00 00 00	-	REX.B with no base register changes nothing
+44 8B 00	movl (%rax), %r8d	REX.R extends the reg field: r8d
+48 50	-	PUSH has no REX.W form
+48 0F A0	-	PUSH FS has no REX.W form
+66 48 01 C0	-	66 beside REX.W changes nothing
+F2 F3 0F B8 C0	-	F2 and F3 together have no meaning
+F3 F2 A4	-	F3 and F2 together have no meaning
+67 8B 04 25 F8 FF FF FF	-	67 on an absolute address would not show in the text

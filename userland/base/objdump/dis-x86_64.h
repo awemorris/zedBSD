@@ -63,6 +63,12 @@
 /* The row is the nop that is a short form of xchg with the accumulator. */
 #define DIS_X64_NOP_ALIAS	0x2000
 
+/* The instruction may take a LOCK prefix, which needs a memory operand it writes. */
+#define DIS_X64_LOCKABLE	0x4000
+
+/* The row is not the one chosen when a REX prefix is present (pause is not 90 with REX.B). */
+#define DIS_X64_NO_REX		0x8000
+
 /*
  * The kinds of operand a row names.
  */

@@ -96,6 +96,8 @@ struct x64_instruction {
 	int used_operand;		/* the operand-size prefix changed the instruction */
 	int used_address;		/* the address-size prefix changed the instruction */
 	int used_w;			/* REX.W changed the instruction */
+	unsigned used_rex;		/* the REX bits R, X and B (4, 2, 1) that an operand follows */
+	int used_byte_rex;		/* the empty REX prefix chose a byte register (spl, bpl, sil, dil) */
 	int used_segment;		/* the segment override applies to an operand */
 	int used_repeat;		/* the repeat prefix is part of the instruction */
 	int rip_shown;			/* a RIP-relative operand was written */
@@ -147,11 +149,11 @@ static const unsigned char x64_segment_prefixes[6] = {
 
 static int x64_classify_prefix(unsigned char byte, int *segment);
 static int x64_fetch(struct x64_instruction *instruction, size_t count, uint64_t *value);
-static const struct dis_x86_64_opcode *x64_find_row(const struct dis_x86_64_opcode *table, size_t count, unsigned char opcode, int repeat);
+static const struct dis_x86_64_opcode *x64_find_row(const struct dis_x86_64_opcode *table, size_t count, unsigned char opcode, int repeat, int has_rex);
 static int x64_read_modrm(struct x64_instruction *instruction);
 static int x64_uses_size(const struct dis_x86_64_opcode *row);
 static int x64_read_value(struct x64_instruction *instruction, int index, int kind);
-static const char *x64_register_name(const struct x64_instruction *instruction, int size, int number);
+static const char *x64_register_name(struct x64_instruction *instruction, int size, int number);
 static void x64_text_string(struct x64_text *text, const char *string);
 static void x64_text_char(struct x64_text *text, char character);
 static void x64_text_hex(struct x64_text *text, uint64_t value);
@@ -274,6 +276,8 @@ x64_start(
 	instruction->used_operand = 0;
 	instruction->used_address = 0;
 	instruction->used_w = 0;
+	instruction->used_rex = 0;
+	instruction->used_byte_rex = 0;
 	instruction->used_segment = 0;
 	instruction->used_repeat = 0;
 	instruction->rip_shown = 0;
@@ -317,11 +321,20 @@ x64_read_instruction(
 		if (kind == X64_PREFIX_NONE)
 			break;
 
+		/* A prefix that makes the instruction longer than the limit is not a prefix of an instruction. */
+		if (instruction->position >= X64_MAX_INSTRUCTION)
+			return -1;
+
 		/* Remembers what the prefix asks for. */
-		if (kind == X64_PREFIX_LOCK)
+		if (kind == X64_PREFIX_LOCK) {
 			instruction->lock = 1;
-		else if (kind == X64_PREFIX_REPEAT)
+		} else if (kind == X64_PREFIX_REPEAT) {
+			/* F2 together with F3 has no meaning. */
+			if (instruction->repeat != 0 && instruction->repeat != byte)
+				return -1;
+
 			instruction->repeat = byte;
+		}
 		else if (kind == X64_PREFIX_OPERAND)
 			instruction->operand_prefix = 1;
 		else if (kind == X64_PREFIX_ADDRESS)
@@ -365,7 +378,7 @@ x64_read_instruction(
 	}
 
 	/* Finds the row of the opcode. */
-	found = x64_find_row(table, table_count, byte, instruction->repeat);
+	found = x64_find_row(table, table_count, byte, instruction->repeat, instruction->has_rex);
 	if (found == NULL)
 		return -1;
 
@@ -397,17 +410,33 @@ x64_read_instruction(
 	/* Decides the operand size when the instruction depends on it. */
 	uses_size = x64_uses_size(row);
 	if ((row->flags & DIS_X64_FIXED_Q) != 0) {
+		/* The size is 64 bits whatever the prefixes say, so REX.W and 66 have nothing to change. */
 		instruction->operand_size = 8;
-		instruction->used_w = 1;
 	} else if (uses_size) {
-		instruction->used_operand = 1;
-		instruction->used_w = 1;
-		if ((instruction->rex & 0x08) != 0)
+		if ((instruction->rex & 0x08) != 0) {
+			/* REX.W chooses 64 bits; a 66 prefix beside it changes nothing and is left over. */
+			instruction->used_w = 1;
 			instruction->operand_size = 8;
-		else if (instruction->operand_prefix)
+		} else if (instruction->operand_prefix) {
+			instruction->used_operand = 1;
 			instruction->operand_size = 2;
-		else
+		} else {
 			instruction->operand_size = 4;
+		}
+	}
+
+	/* A LOCK prefix belongs only to the instructions that write a memory operand. */
+	if (instruction->lock) {
+		if ((row->flags & DIS_X64_LOCKABLE) == 0)
+			return -1;
+		if (!instruction->memory)
+			return -1;
+	}
+
+	/* An address-size prefix on an absolute address would change nothing the text could show. */
+	if (instruction->memory && instruction->address_prefix) {
+		if (instruction->base == X64_NO_REGISTER && instruction->index == X64_NO_REGISTER && !instruction->rip)
+			return -1;
 	}
 
 	/* Refuses the sizes the instruction does not have. */
@@ -542,6 +571,9 @@ x64_write_instruction(
 	/* Names the place a RIP-relative operand points to. */
 	if (instruction->rip_shown) {
 		target = instruction->address + (uint64_t)instruction->position + (uint64_t)instruction->displacement;
+		if (instruction->address_prefix)
+			target &= 0xFFFFFFFFULL;
+
 		x64_text_string(out, "  # ");
 		x64_text_hex(out, target);
 	}
@@ -566,6 +598,14 @@ x64_check_prefixes(
 
 	/* A REX.W that the instruction does not follow. */
 	if ((instruction->rex & 0x08) != 0 && !instruction->used_w)
+		return -1;
+
+	/* A REX bit that no operand follows. */
+	if (((unsigned)instruction->rex & 7 & ~instruction->used_rex) != 0)
+		return -1;
+
+	/* A REX prefix with no bit set that chose no byte register. */
+	if (instruction->has_rex && instruction->rex == 0 && !instruction->used_byte_rex)
 		return -1;
 
 	/* A segment override with no memory operand. */
@@ -655,14 +695,16 @@ x64_fetch(
  * Finds the row of an opcode in a map.
  *
  * A row with the mandatory F3 prefix is taken only when an F3 prefix is
- * present, and then in preference to the row without it.
+ * present, and then in preference to the row without it.  A row marked as not
+ * for REX is skipped when a REX prefix is present.
  */
 static const struct dis_x86_64_opcode *
 x64_find_row(
 	const struct dis_x86_64_opcode *table,
 	size_t count,
 	unsigned char opcode,
-	int repeat)
+	int repeat,
+	int has_rex)
 {
 	size_t index;
 
@@ -674,6 +716,10 @@ x64_find_row(
 			continue;
 
 		if ((table[index].flags & DIS_X64_NEED_F3) != 0 && repeat != 0xF3)
+			continue;
+
+		/* A row that REX changes the meaning of is not taken with a REX prefix. */
+		if ((table[index].flags & DIS_X64_NO_REX) != 0 && has_rex)
 			continue;
 
 		/* Succeeded: the row of the opcode. */
@@ -864,11 +910,11 @@ x64_read_value(
 		count = 4;
 		is_signed = 1;
 	} else if (kind == DIS_X64_OP_Ob || kind == DIS_X64_OP_Ov) {
+		/* The address-size prefix would make the address 32 bits, which the text would not show. */
+		if (instruction->address_prefix)
+			return -1;
+
 		count = 8;
-		if (instruction->address_prefix) {
-			count = 4;
-			instruction->used_address = 1;
-		}
 	}
 
 	/* An operand with nothing to read is done. */
@@ -902,7 +948,7 @@ x64_read_value(
  */
 static const char *
 x64_register_name(
-	const struct x64_instruction *instruction,
+	struct x64_instruction *instruction,
 	int size,
 	int number)
 {
@@ -915,8 +961,12 @@ x64_register_name(
 		return x64_names_16[number];
 
 	/* A byte register: a REX prefix changes the names 4 to 7. */
-	if (instruction->has_rex)
+	if (instruction->has_rex) {
+		if (number >= 4 && number < 8)
+			instruction->used_byte_rex = 1;
+
 		return x64_names_8_rex[number];
+	}
 	if (number >= 4 && number < 8)
 		return x64_names_8_high[number - 4];
 
@@ -1031,6 +1081,13 @@ x64_write_memory(
 		names = x64_names_32;
 		instruction->used_address = 1;
 	}
+
+	/* The registers of the operand are the ones the REX.B and REX.X bits extend. */
+	if (instruction->base != X64_NO_REGISTER)
+		instruction->used_rex |= 1;
+
+	if (instruction->index != X64_NO_REGISTER)
+		instruction->used_rex |= 2;
 
 	/* A segment override goes before the operand. */
 	if (instruction->segment != X64_NO_SEGMENT) {
@@ -1153,6 +1210,7 @@ x64_write_operand(
 		}
 
 		number = instruction->rm | (((int)instruction->rex & 1) << 3);
+		instruction->used_rex |= 1;
 		x64_text_register(text, x64_register_name(instruction, size, number));
 		return;
 	}
@@ -1160,12 +1218,14 @@ x64_write_operand(
 	/* The register of the reg field. */
 	if (kind == DIS_X64_OP_Gb || kind == DIS_X64_OP_Gv) {
 		number = instruction->reg | (((int)instruction->rex & 4) << 1);
+		instruction->used_rex |= 4;
 		x64_text_register(text, x64_register_name(instruction, size, number));
 		return;
 	}
 
 	/* The register in the low bits of the opcode. */
 	if (kind == DIS_X64_OP_Zb || kind == DIS_X64_OP_Zv || kind == DIS_X64_OP_Zq) {
+		instruction->used_rex |= 1;
 		x64_text_register(text, x64_register_name(instruction, size, instruction->opcode_register));
 		return;
 	}
