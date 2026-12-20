@@ -505,6 +505,54 @@ test_scope_context(void)
 	CHECK_U64(type->base->kind, FE_TY_VOID);
 	fe_test_close(&unit);
 
+	/* The i386 and ppc64 va_lists are pointers to char, and the m68k one a pointer to void. */
+	open_unit(&unit, "i386");
+	type = unit.ctx.va_list_type;
+	CHECK_U64(type->kind, FE_TY_POINTER);
+	CHECK_U64(type->base->kind, FE_TY_CHAR);
+	CHECK_U64(fe_type_size(&unit.ctx, type, NULL), 4);
+	fe_test_close(&unit);
+
+	open_unit(&unit, "ppc64");
+	type = unit.ctx.va_list_type;
+	CHECK_U64(type->kind, FE_TY_POINTER);
+	CHECK_U64(type->base->kind, FE_TY_CHAR);
+	CHECK_U64(fe_type_size(&unit.ctx, type, NULL), 8);
+	fe_test_close(&unit);
+
+	open_unit(&unit, "m68k");
+	type = unit.ctx.va_list_type;
+	CHECK_U64(type->kind, FE_TY_POINTER);
+	CHECK_U64(type->base->kind, FE_TY_VOID);
+	CHECK_U64(fe_type_size(&unit.ctx, type, NULL), 4);
+	fe_test_close(&unit);
+
+	/* The ppc32 va_list is an array of one struct of 12 bytes (gpr, fpr, reserved, overflow_arg_area, reg_save_area). */
+	open_unit(&unit, "ppc32");
+	type = unit.ctx.va_list_type;
+	CHECK_U64(type->kind, FE_TY_ARRAY);
+	CHECK_U64(type->array_length, 1);
+	CHECK_I64(type->array_complete, 1);
+	CHECK_U64(type->base->kind, FE_TY_STRUCT);
+	record = type->base->record;
+	CHECK(record->tag == NULL);
+	CHECK_U64(record->size, 12);
+	CHECK_U64(record->align, 4);
+	CHECK_U64(record->member_count, 5);
+	CHECK_U64(record->members[0].offset, 0);
+	CHECK_U64(record->members[1].offset, 1);
+	CHECK_U64(record->members[2].offset, 2);
+	CHECK_U64(record->members[3].offset, 4);
+	CHECK_U64(record->members[4].offset, 8);
+	CHECK_U64(record->members[0].type->kind, FE_TY_UCHAR);
+	CHECK_U64(record->members[1].type->kind, FE_TY_UCHAR);
+	CHECK_U64(record->members[2].type->kind, FE_TY_USHORT);
+	CHECK_U64(record->members[3].type->kind, FE_TY_POINTER);
+	CHECK_U64(record->members[4].type->kind, FE_TY_POINTER);
+	CHECK_U64(fe_type_size(&unit.ctx, type, NULL), 12);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	fe_test_close(&unit);
+
 	/* Flags choose the options of the unit. */
 	status = fe_test_open(&unit, "x86_64", "int x;", FE_TEST_SYNTAX_ONLY | FE_TEST_PEDANTIC | FE_TEST_NO_BOOL | FE_TEST_WALL);
 	CHECK_I64(status, 0);
