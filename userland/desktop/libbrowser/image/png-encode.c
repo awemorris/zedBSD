@@ -8,14 +8,14 @@
 /*
  * PNG encoding: a bitmap of straight-alpha pixels as an 8-bit RGBA PNG,
  * every row stored without a filter and the rows deflated together with
- * libz-compat.  (The picture library's writer takes premultiplied pixels
+ * libz.  (The picture library's writer takes premultiplied pixels
  * and brings symbols of the desktop's library, so the browser has its own.)
  */
 
 #include "base/base.h"
 #include "image/image.h"
 
-#include <compat/zlib/zlib.h>
+#include <zlib/zlib.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>

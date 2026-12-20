@@ -71,6 +71,9 @@ struct js_module {
 	size_t export_count;
 	struct js_module_import *imports;
 	size_t import_count;
+	/* Whether the module reads import.meta, and the slot of its environment that holds the object. */
+	int has_meta;
+	uint32_t meta_slot;
 	int env_rooted;
 	int function_rooted;
 	int evaluated;
@@ -79,7 +82,8 @@ struct js_module {
 
 static void compile_trace(struct vm_heap *heap, void *context);
 static void compile_release_all(struct js_compiler *compiler);
-static int compile_program(struct vm_realm *realm, struct js_program *program, struct vm_function **function, struct js_module *module, struct js_syntax_error *error);
+static int compile_program(struct vm_realm *realm, struct js_program *program, struct vm_function **function, struct js_module *module, const struct js_eval_site *site, struct js_syntax_error *error);
+static void compile_eval_vars(struct js_function_compiler *fc);
 static void compile_module_exports(struct js_compiler *compiler, struct js_function_info *info, struct js_module *module);
 static void compile_module_export_name(struct js_compiler *compiler, struct js_function_info *info, struct js_module *module, struct js_node *name, struct js_node *exported);
 static void compile_module_imports(struct js_compiler *compiler, struct js_function_info *info, struct js_module *module);
@@ -87,7 +91,9 @@ static struct js_module_import *compile_module_import_entry(struct js_compiler *
 static void compile_prepare(struct js_function_compiler *fc);
 static void compile_place_binding(struct js_function_compiler *fc, struct js_scope *scope, struct js_binding *binding, uint32_t *env_count);
 static void compile_prologue(struct js_function_compiler *fc, uint32_t env_count);
+static void compile_import_meta(struct js_function_compiler *fc, struct js_binding *binding);
 static void compile_hoisted(struct js_function_compiler *fc);
+static void compile_map_arguments(struct js_function_compiler *fc);
 static uint32_t compile_flags(const struct js_function_info *info);
 static void compile_statement(struct js_function_compiler *fc, struct js_node *node);
 static void compile_variables(struct js_function_compiler *fc, struct js_node *node);
@@ -139,7 +145,33 @@ js_compile(
 
 	/* Compiles, and counts what it took. */
 	started = wb_stats_now_us();
-	status = compile_program(realm, program, function, NULL, error);
+	status = compile_program(realm, program, function, NULL, NULL, error);
+	wb_stats_add(WB_STAT_JS_COMPILE_US, wb_stats_now_us() - started);
+
+	/* Succeeded or not: the compile's own result. */
+	return status;
+}
+
+/*
+ * Compiles the code of an eval into a function to call with the this its
+ * caller sees: an indirect eval's (site's record NULL) at the top, a
+ * direct eval's inside the scopes its record describes, with the
+ * environment of the call.  Returns as js_compile does.
+ */
+int
+js_compile_eval(
+	struct vm_realm *realm,
+	struct js_program *program,
+	const struct js_eval_site *site,
+	struct vm_function **function,
+	struct js_syntax_error *error)
+{
+	int64_t started;
+	int status;
+
+	/* Compiles, and counts what it took. */
+	started = wb_stats_now_us();
+	status = compile_program(realm, program, function, NULL, site, error);
 	wb_stats_add(WB_STAT_JS_COMPILE_US, wb_stats_now_us() - started);
 
 	/* Succeeded or not: the compile's own result. */
@@ -153,6 +185,7 @@ compile_program(
 	struct js_program *program,
 	struct vm_function **function,
 	struct js_module *module,
+	const struct js_eval_site *site,
 	struct js_syntax_error *error)
 {
 	struct js_compiler *compiler;
@@ -160,12 +193,14 @@ compile_program(
 	struct vm_cell *code_root;
 	struct vm_function *made;
 	struct vm_code *code;
+	struct js_binding *meta;
 	struct vm_env *env;
 	size_t index;
 	int jumped;
 	int status;
 
 	/* The compiler lives in the program's arena (it must outlive setjmp's frame). */
+	meta = NULL;
 	*function = NULL;
 	memset(error, 0, sizeof(*error));
 	compiler = wb_arena_zalloc(&program->arena, sizeof(*compiler));
@@ -175,6 +210,11 @@ compile_program(
 	compiler->arena = &program->arena;
 	compiler->error = error;
 	compiler->module_instance = module != NULL;
+	if (site != NULL) {
+		compiler->eval_code = 1;
+		compiler->eval_record = site->record;
+	}
+	compiler->scoped = program->scoped;
 
 	/* The constants of the code being written are the collector's to see. */
 	status = vm_heap_add_tracer(realm->heap, compile_trace, compiler);
@@ -194,6 +234,16 @@ compile_program(
 	if (module != NULL) {
 		compile_module_exports(compiler, info, module);
 		compile_module_imports(compiler, info, module);
+
+		/* import.meta: the object lives in a slot of the module's environment, which the host reaches. */
+		for (meta = info->scope->bindings; meta != NULL; meta = meta->next) {
+			if (meta->kind == JS_BINDING_IMPORT_META)
+				break;
+		}
+		if (meta != NULL) {
+			meta->captured = 1;
+			info->has_env = 1;
+		}
 	}
 	code = js_compile_function(compiler, NULL, info->node, NULL, 0);
 	if (module != NULL) {
@@ -205,6 +255,10 @@ compile_program(
 			if (module->imports[index].binding != NULL)
 				module->imports[index].slot = module->imports[index].binding->location;
 			module->imports[index].binding = NULL;
+		}
+		if (meta != NULL) {
+			module->has_meta = 1;
+			module->meta_slot = meta->location;
 		}
 	}
 	vm_heap_remove_tracer(realm->heap, compile_trace, compiler);
@@ -226,6 +280,10 @@ compile_program(
 				vm_env_slots(env)[module->exports[index].slot] = VM_VALUE_EMPTY;
 		}
 	}
+
+	/* A direct eval's code runs in the environment of its call. */
+	if (site != NULL)
+		env = site->env;
 
 	/* The program as a function, retaining the module environment when present. */
 	made = vm_closure_create(realm, code, env);
@@ -531,6 +589,28 @@ js_run_script(
 	vm_value *result,
 	struct js_syntax_error *error)
 {
+	int status;
+
+	/* A script with no source metadata. */
+	status = js_run_script_source(realm, source, length, how, VM_VALUE_UNDEFINED, result, error);
+	return status;
+}
+
+/*
+ * Runs a script as js_run_script does, with source metadata (a value the
+ * caller keeps alive for the call, or undefined) attached to the script's
+ * function before it runs, which the closures made in it inherit.
+ */
+int
+js_run_script_source(
+	struct vm_realm *realm,
+	const uint16_t *source,
+	size_t length,
+	unsigned how,
+	vm_value metadata,
+	vm_value *result,
+	struct js_syntax_error *error)
+{
 	struct js_program program;
 	struct vm_function *function;
 	int status;
@@ -546,6 +626,9 @@ js_run_script(
 	js_program_release(&program);
 	if (status != 0)
 		return status;
+
+	/* The source metadata, before any closure can be made. */
+	function->source = metadata;
 
 	/* The run. */
 	/* A module's top-level this is undefined; a classic script receives the global object. */
@@ -571,6 +654,7 @@ js_module_create(
 {
 	struct js_module *created;
 	struct js_program program;
+	struct vm_object *meta;
 	int status;
 
 	/* The owner and its two stable GC root slots. */
@@ -595,8 +679,17 @@ js_module_create(
 	/* The module program, then its retained closure and export slots. */
 	status = js_parse(source, length, JS_PARSE_MODULE, &program, error);
 	if (status == 0) {
-		status = compile_program(realm, &program, &created->function, created, error);
+		status = compile_program(realm, &program, &created->function, created, NULL, error);
 		js_program_release(&program);
+	}
+
+	/* The object import.meta is: the host adds its properties before the module runs. */
+	if (status == 0 && created->has_meta) {
+		meta = vm_object_create(realm->heap, NULL);
+		if (meta == NULL)
+			status = ENOMEM;
+		else
+			vm_env_slots(created->env)[created->meta_slot] = vm_value_cell(meta);
 	}
 	if (status != 0) {
 		js_module_release(created);
@@ -606,6 +699,16 @@ js_module_create(
 	/* The instance is ready for one evaluation. */
 	*module = created;
 	return 0;
+}
+
+/* Attaches source metadata to a module's code, before it is evaluated: the closures made in it inherit it. */
+void
+js_module_set_source(
+	struct js_module *module,
+	vm_value source)
+{
+	/* The module body's function makes every function of the module, the hoisted ones when it is evaluated. */
+	module->function->source = source;
 }
 
 /* Evaluates a module once, preserving its live bindings for subsequent reads. */
@@ -1040,7 +1143,7 @@ js_scope_enter(
 		constant = js_constant(fc, vm_value_cell(code));
 		closure = js_temp(fc);
 		js_emit3(fc, VM_OP_NEW_CLOSURE, closure, constant, fc->env_register);
-		js_store_binding(fc, entry->node, entry->node->text, entry->node->text_length, closure);
+		js_store_binding_static(fc, entry->node, entry->node->text, entry->node->text_length, closure);
 		fc->temp_top = mark;
 	}
 }
@@ -1127,7 +1230,7 @@ compile_prepare(
 	for (scope = info->scopes; scope != NULL; scope = scope->next_in_function) {
 		for (binding = scope->bindings; binding != NULL; binding = binding->next)
 			compile_place_binding(fc, scope, binding, &env_count);
-		if (scope->kind == JS_SCOPE_BLOCK && scope->has_env) {
+		if (js_scope_passes_env(scope)) {
 			scope->env_register = fc->local_count;
 			fc->local_count++;
 		}
@@ -1168,8 +1271,8 @@ compile_place_binding(
 		fc->local_count++;
 	}
 
-	/* A captured binding of a block lives in the block's environment. */
-	if (binding->captured && scope->kind == JS_SCOPE_BLOCK) {
+	/* A captured binding of a block or catch clause lives in its environment. */
+	if (binding->captured && js_scope_has_env_kind(scope)) {
 		binding->in_env = 1;
 		binding->location = scope->env_count;
 		scope->env_count++;
@@ -1225,13 +1328,19 @@ compile_prologue(
 	if (info->has_env && !(fc->compiler->module_instance && info->program))
 		js_emit3(fc, VM_OP_NEW_ENV, fc->env_register, fc->env_register, env_count);
 
-	/* The hidden bindings of this and of the home object, which the arrow functions inside read. */
+	/* The hidden bindings of this, of the home object and of new.target, which the arrow functions inside read, and of import.meta. */
 	for (binding = info->scope->bindings; binding != NULL; binding = binding->next) {
-		if (binding->kind != JS_BINDING_THIS && binding->kind != JS_BINDING_HOME)
+		if (binding->kind == JS_BINDING_IMPORT_META) {
+			compile_import_meta(fc, binding);
+			continue;
+		}
+		if (binding->kind != JS_BINDING_THIS && binding->kind != JS_BINDING_HOME && binding->kind != JS_BINDING_NEW_TARGET)
 			continue;
 		opcode = VM_OP_LOAD_THIS;
 		if (binding->kind == JS_BINDING_HOME)
 			opcode = VM_OP_LOAD_HOME;
+		if (binding->kind == JS_BINDING_NEW_TARGET)
+			opcode = VM_OP_LOAD_NEW_TARGET;
 
 		/* A derived class's constructor has no this yet: its super call stores it (compile_super_this). */
 		if (opcode == VM_OP_LOAD_THIS && info->class_node != NULL && info->class_node->first != NULL &&
@@ -1256,6 +1365,10 @@ compile_prologue(
 		if (binding->kind == JS_BINDING_ARGUMENTS)
 			js_emit4(fc, VM_OP_PUT_ENV, fc->env_register, 0, binding->location, fc->arguments_register);
 	}
+
+	/* Sloppy code's arguments object follows the parameters in the environment. */
+	if (info->mapped_arguments)
+		compile_map_arguments(fc);
 
 	/* A named function expression's own name is the function. */
 	for (scope = info->scopes; scope != NULL; scope = scope->next_in_function) {
@@ -1288,6 +1401,36 @@ compile_prologue(
 	compile_hoisted(fc);
 }
 
+/*
+ * Makes the arguments object follow the parameters: for each argument's
+ * index, the environment slot of its parameter (the last of a repeated
+ * name), as a string constant whose unit is the slot plus 1 (0 for none).
+ */
+static void
+compile_map_arguments(
+	struct js_function_compiler *fc)
+{
+	struct js_binding *binding;
+	uint16_t *units;
+	uint32_t constant;
+
+	/* One unit for each parameter, 0 until a binding claims it. */
+	units = wb_arena_zalloc(fc->compiler->arena, fc->parameter_count * sizeof(uint16_t));
+	if (units == NULL)
+		js_compile_out_of_memory(fc->compiler);
+	for (binding = fc->info->scope->bindings; binding != NULL; binding = binding->next) {
+		if (binding->kind != JS_BINDING_PARAMETER || !binding->in_env)
+			continue;
+		if (binding->location >= 0xffffU)
+			js_compile_fail(fc->compiler, fc->info->node, "too many bindings for an arguments object");
+		units[binding->parameter] = (uint16_t)(binding->location + 1U);
+	}
+
+	/* The instruction. */
+	constant = js_constant_string(fc, units, fc->parameter_count);
+	js_emit3(fc, VM_OP_MAP_ARGUMENTS, fc->arguments_register, fc->env_register, constant);
+}
+
 /* Makes the function declarations of a function (the program's become globals, its vars too). */
 static void
 compile_hoisted(
@@ -1303,8 +1446,14 @@ compile_hoisted(
 	uint32_t constant;
 	uint32_t key;
 
-	/* Each declaration (not one its block makes): its closure, bound to its name. */
+	/* Sloppy eval code inside a function: its functions and vars in that function's var scope. */
 	info = fc->info;
+	if (info->eval == JS_EVAL_FUNCTION) {
+		compile_eval_vars(fc);
+		return;
+	}
+
+	/* Each declaration (not one its block makes): its closure, bound to its name. */
 	mark = fc->temp_top;
 	for (hoisted = info->hoisted; hoisted != NULL; hoisted = hoisted->next) {
 		if ((hoisted->node->flags & JS_FLAG_BLOCK_FUNCTION) != 0U)
@@ -1315,7 +1464,7 @@ compile_hoisted(
 		js_emit3(fc, VM_OP_NEW_CLOSURE, closure, constant, fc->env_register);
 
 		/* The program's function is a global; a function's is its binding. */
-		if (info->program && (info->node->flags & JS_FLAG_MODULE) == 0U) {
+		if (js_vars_are_global(info)) {
 			key = js_constant_key(fc, hoisted->node->text, hoisted->node->text_length);
 			js_emit2(fc, VM_OP_DEFINE_GLOBAL_FUNCTION, key, closure);
 		} else {
@@ -1474,25 +1623,41 @@ compile_statement(
 	fc->column = saved_column;
 }
 
-/* Compiles sloppy-mode with: names in the body first search the value's properties. */
+/*
+ * Compiles sloppy-mode with: the value as an object is the binding of the
+ * body's scope, which the names that pass the scope look in first (the
+ * code of nested functions too, from the scope's environment).
+ */
 static void
 compile_with(
 	struct js_function_compiler *fc,
 	struct js_node *node)
 {
-	struct js_with active;
+	struct js_scope *saved_scope;
+	struct js_binding *binding;
+	uint32_t saved_env;
 	uint32_t mark;
+	uint32_t object;
 
-	/* The object remains in a temporary register for the whole body. */
+	/* The object (ToObject: undefined and null throw). */
 	mark = fc->temp_top;
-	active.object = js_temp(fc);
-	js_compile_expression(fc, node->first, active.object);
-	js_emit1(fc, VM_OP_CHECK_COERCIBLE, active.object);
-	active.outer = fc->with;
-	fc->with = &active;
-	compile_statement(fc, node->fourth);
-	fc->with = active.outer;
+	object = js_temp(fc);
+	js_compile_expression(fc, node->first, object);
+	js_emit2(fc, VM_OP_TO_OBJECT, object, object);
+
+	/* The body's scope, whose binding takes the object. */
+	js_scope_enter(fc, node->scope, &saved_scope, &saved_env);
+	binding = node->scope->with;
+	if (binding->in_env) {
+		js_emit4(fc, VM_OP_PUT_ENV, fc->env_register, 0, binding->location, object);
+	} else {
+		js_emit2(fc, VM_OP_MOV, binding->location, object);
+	}
 	fc->temp_top = mark;
+
+	/* The body, in it. */
+	compile_statement(fc, node->fourth);
+	js_scope_leave(fc, saved_scope, saved_env);
 }
 
 /* Compiles a var statement: each declarator with an initializer assigns it. */
@@ -2541,6 +2706,7 @@ compile_catch(
 {
 	struct js_scope *outer;
 	struct js_node *parameter;
+	uint32_t saved_env;
 	uint32_t end;
 	uint32_t caught;
 	uint32_t landing;
@@ -2558,8 +2724,7 @@ compile_catch(
 	js_emit_handler(fc, start, end, landing, caught);
 
 	/* The clause's scope, with its parameter bound to the exception. */
-	outer = fc->scope;
-	fc->scope = node->scope;
+	js_scope_enter(fc, node->scope, &outer, &saved_env);
 	parameter = node->second;
 	if (parameter != NULL && parameter->kind != JS_NODE_IDENTIFIER)
 		js_bind_pattern(fc, parameter, caught, JS_BIND_VAR);
@@ -2569,7 +2734,7 @@ compile_catch(
 
 	/* The clause's block, then the scope around it again. */
 	compile_statement(fc, node->third);
-	fc->scope = outer;
+	js_scope_leave(fc, outer, saved_env);
 }
 
 /* Writes what follows a finally block: a throw, a return, or a jump by the completion code; the normal completion falls through. */
@@ -2762,4 +2927,128 @@ compile_class_declaration(
 	/* The declaration of its name runs. */
 	js_init_binding(fc, node->text, node->text_length, value);
 	fc->temp_top = mark;
+}
+
+/*
+ * Declares the functions and vars of sloppy eval code inside a function
+ * in that function's var scope: a name it binds already is its binding
+ * (a function is stored in it), any other a property of the function's
+ * eval var object (made now), undefined for a var it does not have yet.
+ */
+static void
+compile_eval_vars(
+	struct js_function_compiler *fc)
+{
+	struct js_function_info *info;
+	struct js_hoisted *hoisted;
+	struct js_global_name *global;
+	struct js_binding *vars;
+	struct js_binding *binding;
+	struct js_scope *scope;
+	struct vm_code *code;
+	uint32_t mark;
+	uint32_t object;
+	uint32_t closure;
+	uint32_t constant;
+	uint32_t found;
+	uint32_t skip;
+	uint32_t hops;
+	uint32_t key;
+
+	/* Nothing to declare. */
+	info = fc->info;
+	if (info->global_vars == NULL)
+		return;
+
+	/* The var scope: the function scope out from the code whose binding holds the eval var object. */
+	vars = js_scope_resolve(fc, js_eval_name, JS_EVAL_NAME_LENGTH, &hops);
+	for (scope = fc->scope; scope != NULL && scope->with != vars; scope = scope->parent)
+		;
+	if (vars == NULL || scope == NULL)
+		js_compile_fail(fc->compiler, info->node, "eval code without its function's var scope");
+
+	/* The object. */
+	mark = fc->temp_top;
+	object = js_temp(fc);
+	js_emit4(fc, VM_OP_EVAL_VARS, object, fc->env_register, hops, vars->location);
+
+	/* Each function declaration (not one its block makes): its closure in the binding or on the object. */
+	for (hoisted = info->hoisted; hoisted != NULL; hoisted = hoisted->next) {
+		if ((hoisted->node->flags & JS_FLAG_BLOCK_FUNCTION) != 0U)
+			continue;
+		code = js_compile_function(fc->compiler, fc, hoisted->node, NULL, 0);
+		constant = js_constant(fc, vm_value_cell(code));
+		closure = js_temp(fc);
+		js_emit3(fc, VM_OP_NEW_CLOSURE, closure, constant, fc->env_register);
+		binding = js_scope_find(scope, hoisted->node->text, hoisted->node->text_length);
+		if (binding != NULL) {
+			js_emit4(fc, VM_OP_PUT_ENV, fc->env_register, hops, binding->location, closure);
+		} else {
+			key = js_constant_key(fc, hoisted->node->text, hoisted->node->text_length);
+			js_emit3(fc, VM_OP_PUT_PROP, object, key, closure);
+		}
+		fc->temp_top = mark + 1U;
+	}
+
+	/* Each var the scope does not bind and the object does not have yet: undefined. */
+	for (global = info->global_vars; global != NULL; global = global->next) {
+		binding = js_scope_find(scope, global->name, global->length);
+		if (binding != NULL)
+			continue;
+		key = js_constant_key(fc, global->name, global->length);
+		found = js_temp(fc);
+		skip = js_label_new(fc);
+		js_emit3(fc, VM_OP_HAS_BINDING, found, object, key);
+		js_emit_jump(fc, VM_OP_JUMP_IF_TRUE, found, skip);
+		js_load_value(fc, found, VM_VALUE_UNDEFINED);
+		js_emit3(fc, VM_OP_PUT_PROP, object, key, found);
+		js_label_place(fc, skip);
+		fc->temp_top = mark + 1U;
+	}
+
+	/* The temporaries are free again. */
+	fc->temp_top = mark;
+}
+
+/*
+ * Makes the object import.meta is, in the program's hidden binding: an
+ * object with no prototype.  A module made by js_module_create has it made
+ * with the module, where the host adds its properties.
+ */
+static void
+compile_import_meta(
+	struct js_function_compiler *fc,
+	struct js_binding *binding)
+{
+	uint32_t object;
+	uint32_t prototype;
+
+	if (fc->compiler->module_instance)
+		return;
+	object = js_temp(fc);
+	prototype = js_temp(fc);
+	js_emit1(fc, VM_OP_NEW_OBJECT, object);
+	js_load_value(fc, prototype, VM_VALUE_NULL);
+	js_emit2(fc, VM_OP_SET_PROTO, object, prototype);
+	if (binding->in_env)
+		js_emit4(fc, VM_OP_PUT_ENV, fc->env_register, 0, binding->location, object);
+	else
+		js_emit2(fc, VM_OP_MOV, binding->location, object);
+	fc->temp_top -= 2;
+}
+
+/* Borrows the object import.meta is in a module, NULL when the module never reads it. */
+int
+js_module_meta_object(
+	struct js_module *module,
+	struct vm_object **meta)
+{
+	vm_value value;
+
+	*meta = NULL;
+	if (!module->has_meta)
+		return 0;
+	value = vm_env_slots(module->env)[module->meta_slot];
+	*meta = (struct vm_object *)vm_value_as_cell(value);
+	return 0;
 }

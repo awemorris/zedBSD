@@ -1,0 +1,10 @@
+# zedBSD
+# Copyright (C) 2026 Awe Morris
+#
+# SPDX-License-Identifier: Zlib
+
+include $(dir $(lastword $(MAKEFILE_LIST)))sources.mk
+
+KEILAND_FREEBSD_PNG_SOURCES := $(LIBPNG_SOURCES)
+
+$(eval $(call KEILAND_FREEBSD_LIBRARY,png,libpng.so,$(KEILAND_FREEBSD_PNG_SOURCES),libz.so,-lm,userland/desktop/libpng/exports.map))

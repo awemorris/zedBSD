@@ -75,6 +75,15 @@ typedef const struct img_bitmap *(*layout_image_variant)(void *context, const st
  * Finds the decoded image a style's URL names (a background image; NULL
  * when it cannot be had), for the page to supply likewise.
  */
+/* Finds a node's first box for a caller that keeps an index of them (NULL when the node has none). */
+typedef const struct layout_box *(*layout_box_lookup)(void *context, const struct dom_node *node);
+
+/* How the caret and text rectangles find a node's box: the lookup (NULL: search the tree) and its context. */
+struct layout_finder {
+	layout_box_lookup lookup;
+	void *context;
+};
+
 typedef const struct img_bitmap *(*layout_url_lookup)(void *context, const struct vm_string *url);
 
 /*
@@ -98,6 +107,9 @@ struct layout_fragment {
 	layout_unit shift;
 	/* A fragment of no text that stands for an inline box's left or right margin, border and padding (1 left, 2 right). */
 	int edge;
+	/* Where the fragment's text starts in its text node's data, and how many units of the data it stands for (a collapsed space: its whole run). */
+	size_t source;
+	size_t source_length;
 };
 
 /*
@@ -129,6 +141,9 @@ struct layout_line {
 	size_t fragment_count;
 	struct layout_decoration *decorations;
 	size_t decoration_count;
+	/* The box whose forced break ended the line (a <br>, or a text box's preserved line feed at break_source), or NULL. */
+	const struct layout_box *break_box;
+	size_t break_source;
 };
 
 /*
@@ -192,6 +207,8 @@ struct layout_box {
 	int kind;
 	/* Whether the layout writes the box's style, as found when it was made (LAYOUT_WRITABLE_*). */
 	unsigned char writable;
+	/* Whether the box's node was an element when the box was made (a tree keeps no node alive: the collector may free it later, and only the pointer is compared then). */
+	unsigned char node_element;
 	struct dom_node *node;
 	/* The computed style the box was built with, which the layout reads: its own copy (own_style) in the tree's arena. */
 	const struct css_style *style;
@@ -300,6 +317,8 @@ struct layout_box {
 	/* The text of a text box, whitespace kept as it came (the lines collapse it). */
 	const uint16_t *text;
 	size_t text_length;
+	/* Where text starts in the text node's data (past a ::first-letter's part). */
+	size_t text_source;
 
 	/* The list marker of a list item ("•" or "1."), empty when none. */
 	uint16_t marker[8];
@@ -543,10 +562,11 @@ struct layout_transition {
  * the page (layout_pin_shift), and how far it had moved it (baked) when
  * the pin was taken.  A fixed box moves by the scroll plus lead (lead is
  * the tree's scroll, negated).  A sticky box moves as sticky_axis moves it
- * against the viewport: lead is its top offset less the top of its margin
+ * against the viewport: lead is its top offset less the top of its border
  * box where the flow put it (has_lead: a top offset), trail the viewport's
  * height less its bottom offset less the bottom of that box (has_trail),
- * low and high the limits its parent's content box gives.
+ * low and high the limits its containing block's content box less its
+ * margins gives.
  */
 struct layout_pin {
 	int kind;
@@ -577,6 +597,8 @@ struct layout_tree {
 	struct wb_arena arena;
 	struct layout_box *root;
 	struct text_system *text;
+	/* The scope of the document's web fonts, which its styles' families are looked up in. */
+	uint32_t font_scope;
 	layout_unit viewport_width;
 	layout_unit viewport_height;
 	layout_unit document_height;
@@ -588,6 +610,9 @@ struct layout_tree {
 	void *image_context;
 	layout_image_variant image_variant;
 	int measuring;
+	/* The max-content measurement in progress (its measuring count, 0 for none) and the box it measures. */
+	int max_content_level;
+	const struct layout_box *max_content_root;
 	/* The content height of the current containing block, when it is definite. */
 	layout_unit containing_height;
 	int containing_height_definite;
@@ -806,6 +831,7 @@ layout_unit layout_clearance(const struct layout_tree *tree, int clear);
 layout_unit layout_floats_bottom(const struct layout_tree *tree);
 int layout_shrink_to_fit(struct layout_tree *tree, struct layout_box *box, layout_unit room);
 int layout_max_content(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
+int layout_max_content_unlimited(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
 int layout_min_content(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
 int layout_narrowest(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
 int layout_stacking_order(const struct layout_tree *tree, struct wb_vector *boxes, size_t *flow_index);
@@ -843,13 +869,18 @@ int layout_logical_wanted(const struct layout_tree *tree, const struct layout_bo
 int layout_logical(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
 int layout_table(struct layout_tree *tree, struct layout_box *box);
 layout_unit layout_flex_content_width(const struct layout_box *box);
-void layout_font_of(struct layout_tree *tree, const struct css_style *style, struct text_font *font);
+void layout_font_of(const struct layout_tree *tree, const struct css_style *style, struct text_font *font);
 int layout_dump(const struct layout_tree *tree, struct wb_buffer *out);
 const struct layout_box *layout_hit(const struct layout_tree *tree, layout_unit x, layout_unit y);
 struct dom_node *layout_hit_node(const struct layout_tree *tree, layout_unit x, layout_unit y);
 int layout_node_bounds(const struct layout_tree *tree, const struct dom_node *node, struct layout_rect *rect);
-size_t layout_node_line_rects(const struct layout_tree *tree, const struct dom_node *node, struct layout_rect *rects, size_t max);
+int layout_node_bounds_from(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, struct layout_rect *rect);
+size_t layout_node_line_rects(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, struct layout_rect *rects, size_t max);
 const struct layout_box *layout_box_of(const struct layout_tree *tree, const struct dom_node *node);
+void layout_strut(const struct layout_tree *tree, const struct css_style *style, layout_unit *ascent, layout_unit *descent, layout_unit *above);
+int layout_caret_rect(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, size_t offset, struct layout_rect *rect);
+int layout_position_at(const struct layout_tree *tree, const struct dom_node *root, layout_unit x, layout_unit y, struct dom_node **node, size_t *offset);
+size_t layout_text_rects(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, size_t start, size_t end, struct layout_rect *rects, size_t max);
 layout_unit layout_from_px(float px);
 float layout_to_px(layout_unit value);
 

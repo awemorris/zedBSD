@@ -584,6 +584,28 @@ bind_listeners_of(
 }
 
 /*
+ * Finds a node's listeners without a window, making the empty set when
+ * create is set and there is none; *listeners is NULL for a node without any.
+ */
+int
+bind_node_listeners(
+	struct dom_node *node,
+	int create,
+	struct bind_listeners **listeners)
+{
+	/* A node without listeners gets an empty set in its document's heap when one is wanted. */
+	if (node->listeners == NULL && create) {
+		node->listeners = vm_heap_alloc(node->document->heap, &listeners_type, sizeof(struct bind_listeners));
+		if (node->listeners == NULL)
+			return ENOMEM;
+	}
+
+	/* Succeeded: the listeners (or NULL) are found. */
+	*listeners = (struct bind_listeners *)node->listeners;
+	return 0;
+}
+
+/*
  * Adds a listener to a target's listeners at a position (the count for
  * the end), the listeners from there on moving up one place.
  */
@@ -617,6 +639,16 @@ bind_listeners_add(
 	/* Succeeded: the target has one listener more. */
 	listeners->count++;
 	return 0;
+}
+
+/* Takes the listener at an index off a target's listeners. */
+void
+bind_listeners_remove(
+	struct bind_listeners *listeners,
+	size_t index)
+{
+	memmove(&listeners->items[index], &listeners->items[index + 1U], (listeners->count - index - 1U) * sizeof(listeners->items[0]));
+	listeners->count--;
 }
 
 /*
@@ -883,6 +915,39 @@ cleanup:
 	return 0;
 }
 
+/* Takes an init's relatedTarget (a MouseEvent's or a FocusEvent's): an event target, or nothing (null). */
+int
+bind_event_init_related(
+	struct vm_realm *realm,
+	vm_value init,
+	struct bind_event *event)
+{
+	struct bind_listeners *listeners;
+	vm_value value;
+	int present;
+	int status;
+
+	/* The member, when the init has one that is not null. */
+	status = bind_get_option(realm, init, "relatedTarget", &present, &value);
+	if (status != 0)
+		return status;
+	if (!present || value == VM_VALUE_NULL || value == VM_VALUE_UNDEFINED)
+		return 0;
+
+	/* Only an event target is taken. */
+	status = bind_listeners_of(bind_window_of(realm), value, 0, &listeners);
+	if (status == EINVAL) {
+		status = vm_throw_type_error(realm, "Failed to construct the event: relatedTarget is not of type EventTarget.");
+		return status;
+	}
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the event has its other target. */
+	event->related = value;
+	return 0;
+}
+
 /*
  * Takes a MouseEvent's init (clientX, clientY, button and the modifiers)
  * into an event made by a constructor; the page coordinates copy the
@@ -894,7 +959,6 @@ bind_event_init_mouse(
 	vm_value init,
 	struct bind_event *event)
 {
-	struct bind_listeners *listeners;
 	vm_value value;
 	double number;
 	int present;
@@ -936,19 +1000,9 @@ bind_event_init_mouse(
 	}
 
 	/* The other target of a crossing: an event target or nothing. */
-	status = bind_get_option(realm, init, "relatedTarget", &present, &value);
+	status = bind_event_init_related(realm, init, event);
 	if (status != 0)
 		return status;
-	if (present && value != VM_VALUE_NULL && value != VM_VALUE_UNDEFINED) {
-		status = bind_listeners_of(bind_window_of(realm), value, 0, &listeners);
-		if (status == EINVAL) {
-			status = vm_throw_type_error(realm, "Failed to construct the event: relatedTarget is not of type EventTarget.");
-			return status;
-		}
-		if (status != 0)
-			return status;
-		event->related = value;
-	}
 
 	/* The modifiers. */
 	status = bind_event_init_modifiers(realm, init, event);
@@ -1195,6 +1249,8 @@ listeners_trace(
 	for (index = 0; index < listeners->count; index++) {
 		vm_heap_mark(heap, &listeners->items[index].type->cell);
 		vm_heap_mark_value(heap, listeners->items[index].callback);
+		if (listeners->items[index].source != NULL)
+			vm_heap_mark(heap, &listeners->items[index].source->cell);
 	}
 }
 
@@ -1346,10 +1402,13 @@ event_add_listener(
 	listener.capture = capture;
 	listener.once = once;
 	listener.handler = 0;
+	listener.source = NULL;
+	listener.inactive = 0;
 	listener.generation = window->document->generation;
 	status = bind_listeners_add(listeners, &listener, listeners->count);
 	if (status != 0)
 		return status;
+	bind_scroll_watch(window, target, type);
 
 	/* Succeeded: the listener is added. */
 	return 0;
@@ -3487,6 +3546,10 @@ event_invoke(
 		if (listeners->items[found].once)
 			event_forget_listener(listeners, found);
 
+		/* A handler set to an object that cannot be called does nothing. */
+		if (handler && !vm_value_is_callable(callback))
+			continue;
+
 		/* Window's ErrorEvent handler uses its legacy five arguments and true cancellation. */
 		legacy_error = event_is_window_error(window, current, event, handler);
 		status = event_call_listener(window, callback, current, event_value, legacy_error, &returned);
@@ -3589,18 +3652,14 @@ event_call_listener(
 	if (status == 0)
 		status = vm_call(realm, method, this_value, arguments, argument_count, returned);
 
-	/* An exception is reported, and the dispatch goes on. */
-	if (status == VM_THROWN) {
-		bind_report_exception(window, realm->exception);
-		realm->exception = VM_VALUE_UNDEFINED;
-		status = 0;
-	}
-
-	/* A task asked to end stops the dispatch too, without its microtasks. */
-	if (status == VM_TERMINATED)
-		bind_window_terminated(window);
-
-	/* Running out of memory stops the dispatch. */
+	/*
+	 * An exception or an error the engine could not report is said and the
+	 * dispatch goes on; a failed listener cancels nothing.  Running out of
+	 * memory or a request to end stops the dispatch.
+	 */
+	if (status != 0)
+		*returned = VM_VALUE_UNDEFINED;
+	status = bind_callback_status(window, status, "an event listener");
 	if (status != 0)
 		return status;
 

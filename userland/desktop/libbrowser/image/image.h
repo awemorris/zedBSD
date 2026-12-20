@@ -8,8 +8,8 @@
 /*
  * Images (plan/ws074/design.md §10): the kind of an image told from its
  * first bytes, and its decoding into a bitmap the renderers draw.  JPEG
- * goes through libjpeg-compat, PNG through libpng-compat, GIF through
- * libgif-compat (the first frame) and WebP through libwebp-compat (still
+ * goes through libjpeg, PNG through libpng, GIF through
+ * libgif (the first frame) and WebP through libwebp (still
  * images); the module depends on nothing of the browser but base.
  */
 

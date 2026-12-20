@@ -104,6 +104,7 @@ static void test_binary_constants(void);
 static void test_digit_separators(void);
 static void test_bitint_suffix_in_if(void);
 static void test_u8_char_prefix(void);
+static void test_char_prefixes_in_if(void);
 static void test_coloncolon(void);
 static void test_utf8_identifiers(void);
 static void test_c23_predefines(void);
@@ -1040,6 +1041,96 @@ test_u8_char_prefix(void)
 	expect_text(&result, "u8 'a'", 0, 0);
 }
 
+/* Checks the u, U, u8 and L constants and universal character names in #if. */
+static void
+test_char_prefixes_in_if(void)
+{
+	static const enum pp_standard standards[] = { PP_STD_C11, PP_STD_C17, PP_STD_C23 };
+	struct run_result result;
+	unsigned index;
+	enum pp_standard standard;
+
+	for (index = 0; index < sizeof(standards) / sizeof(standards[0]); index++) {
+		standard = standards[index];
+
+		/* The prefix is not a character: one character is its code unit. */
+		expect_if(standard, "u'a' == 97", 1);
+		expect_if(standard, "U'a' == 97", 1);
+		expect_if(standard, "u'\\xffff' == 65535", 1);
+		expect_if(standard, "U'\\xffffffff' == 4294967295", 1);
+		expect_if(standard, "u'\303\251' == 0xe9", 1);
+		expect_if(standard, "U'\360\237\230\200' == 0x1F600", 1);
+		expect_if(standard, "u'\\u00e9' == 0xe9", 1);
+		expect_if(standard, "U'\\U0001F600' == 0x1F600", 1);
+		expect_if(standard, "U'\\u0040' == 64", 1);
+
+		/* char16_t and char32_t are unsigned, so the constant is an unsigned 64-bit value. */
+		expect_if(standard, "u'a' > -1", 0);
+		expect_if(standard, "U'a' > -1", 0);
+		expect_if(standard, "u'a' - 98 > 0", 1);
+
+		/* More than one character, an escape that does not fit and a forbidden or short name are errors. */
+		expect_if_error(standard, "u'ab'");
+		expect_if_error(standard, "U'ab'");
+		expect_if_error(standard, "u'\\x10000'");
+		expect_if_error(standard, "U'\\x100000000'");
+		expect_if_error(standard, "U'\\uD800'");
+		expect_if_error(standard, "U'\\U00110000'");
+		expect_if_error(standard, "u'\\u12'");
+
+		/* A universal character name in a narrow constant is its UTF-8 bytes; in an L constant one element. */
+		expect_if(standard, "L'\\u00e9' == 0xe9", 1);
+		run_standard(standard, "#if '\\u00e9' == 0xc3a9\nT\n#else\nF\n#endif\n", &result);
+		expect_text(&result, "T", 0, 1);
+	}
+
+	/* A u constant of a character above FFFF keeps the first surrogate with a warning before C23. */
+	run_standard(PP_STD_C17, "#if u'\\U0001F600' == 0xD83D\nT\n#else\nF\n#endif\n", &result);
+	expect_text(&result, "T", 0, 1);
+	run_standard(PP_STD_C11, "#if u'\360\237\230\200' == 0xD83D\nT\n#else\nF\n#endif\n", &result);
+	expect_text(&result, "T", 0, 1);
+	run_standard(PP_STD_C17, "#if u'\\xD83D\\xDE00' == 0xD83D\nT\n#else\nF\n#endif\n", &result);
+	expect_text(&result, "T", 0, 1);
+
+	/* Before C23 a name below 00A0 other than $, @ and ` is an error in a constant too. */
+	expect_if_error(PP_STD_C11, "u'\\u0041'");
+	expect_if_error(PP_STD_C17, "u'\\u0041'");
+	expect_if_error(PP_STD_C17, "'\\u0041'");
+	expect_if_error(PP_STD_C17, "U'\\u0000'");
+	expect_if_error(PP_STD_C99, "L'\\u007F'");
+
+	/* In C23 it is allowed inside a character constant, where it is the code point. */
+	expect_if(PP_STD_C23, "u'\\u0041' == 65", 1);
+	expect_if(PP_STD_C23, "U'\\U00000041' == 'A'", 1);
+	expect_if(PP_STD_C23, "'\\u0041' == 'A'", 1);
+	expect_if(PP_STD_C23, "L'\\u0000' == 0", 1);
+	expect_if(PP_STD_C23, "u8'\\u007F' == 127", 1);
+	expect_if(PP_STD_C23, "U'\\u009F' == 0x9F", 1);
+	run_standard(PP_STD_C23, "#if '\\u0080' == 0xc280\nT\n#else\nF\n#endif\n", &result);
+	expect_text(&result, "T", 0, 1);
+	expect_if_error(PP_STD_C23, "U'\\uDFFF'");
+	expect_if_error(PP_STD_C23, "U'\\U00110000'");
+
+	/* Outside a constant C23 forbids every name below 00A0, $, @ and ` included. */
+	run_standard(PP_STD_C23, "a\\u0024 b\\u0040 c\\u0060 d\\u0041", &result);
+	expect_text(&result, "a\\u0024 b\\u0040 c\\u0060 d\\u0041", 4, 0);
+	run_standard(PP_STD_C17, "a\\u0024 b\\u0040 c\\u0060", &result);
+	expect_text(&result, "a\\u0024 b\\u0040 c\\u0060", 0, 0);
+
+	/* In C23 such a constant is an error. */
+	expect_if_error(PP_STD_C23, "u'\\U0001F600' == 0xD83D");
+	expect_if_error(PP_STD_C23, "u'\360\237\230\200'");
+
+	/* A u8 constant is an unsigned char8_t; a name that needs two code units is an error. */
+	expect_if(PP_STD_C23, "u8'a' > -1", 0);
+	expect_if(PP_STD_C23, "u8'\\u0040' == 64", 1);
+	expect_if_error(PP_STD_C23, "u8'\\u00e9'");
+
+	/* Before C11 u'a' is the name u and a constant. */
+	run_standard(PP_STD_C99, "#if u'a' == 97\nT\n#else\nF\n#endif\n", &result);
+	CHECK_U64(result.errors, 1);
+}
+
 /* Checks the :: punctuator. */
 static void
 test_coloncolon(void)
@@ -1541,6 +1632,7 @@ main(void)
 	test_has_operators_in_ifdef();
 	test_separator_output();
 	test_c23_regression();
+	test_char_prefixes_in_if();
 	test_line_limit_c23();
 	test_operand_edges();
 

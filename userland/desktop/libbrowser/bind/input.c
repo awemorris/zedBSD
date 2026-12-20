@@ -292,18 +292,21 @@ bind_fire_wheel_event(
 
 /*
  * Fires a trusted focus event at a node: focus and blur, which do not
- * bubble, or focusin and focusout, which do.  None can be canceled.
+ * bubble, or focusin and focusout, which do, with the other element of the
+ * change as relatedTarget (NULL for none).  None can be canceled.
  */
 int
 bind_fire_focus_event(
 	struct bind_window *window,
 	struct dom_node *target,
 	const char *type,
-	int bubbles)
+	int bubbles,
+	struct dom_node *related)
 {
 	struct bind_event *event;
 	vm_value event_value;
 	vm_value target_value;
+	vm_value related_value;
 	unsigned flags;
 	int canceled;
 	int status;
@@ -313,10 +316,19 @@ bind_fire_focus_event(
 	if (bubbles)
 		flags = BIND_EVENT_BUBBLES;
 
+	/* The other element of the change (relatedTarget), when there is one. */
+	related_value = VM_VALUE_NULL;
+	if (related != NULL) {
+		status = bind_wrap(window, related, &related_value);
+		if (status != 0)
+			return status;
+	}
+
 	/* The event and its target. */
 	status = bind_event_prepare(window, target, BIND_FOCUS_EVENT, type, flags, &event_value, &target_value, &event);
 	if (status != 0)
 		return status;
+	event->related = related_value;
 
 	/* The dispatch; nothing can cancel it. */
 	status = bind_dispatch(window, target_value, event_value, &canceled);
@@ -699,7 +711,7 @@ input_delta_zero(
 	return 0;
 }
 
-/* Reports the other target of a focus change (relatedTarget: not kept in this pass). */
+/* Reports the other target of a focus change (relatedTarget), or null. */
 static int
 input_related_target(
 	struct vm_realm *realm,
@@ -719,8 +731,8 @@ input_related_target(
 	if (status != 0)
 		return status;
 
-	/* Succeeded: no other target. */
-	*result = VM_VALUE_NULL;
+	/* Succeeded: the other target, or null. */
+	*result = event->related;
 	return 0;
 }
 
@@ -850,6 +862,11 @@ input_construct_focus(
 
 	/* The event with its type and init. */
 	status = bind_event_construct(realm, BIND_FOCUS_EVENT, args, count, result, &event);
+	if (status != 0)
+		return status;
+
+	/* The other target of the change. */
+	status = bind_event_init_related(realm, js_argument(args, count, 1), event);
 	if (status != 0)
 		return status;
 

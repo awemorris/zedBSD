@@ -14,6 +14,7 @@
 
 #include "bind/internal.h"
 #include "html/html.h"
+#include "net/net.h"
 #include "base/os-error.h"
 #include "base/stats.h"
 
@@ -25,18 +26,14 @@
 /* The longest console line kept for one call, in bytes (the rest is cut). */
 #define WINDOW_CONSOLE_MAX	(64U * 1024U)
 
-/* Known inline source metadata outlives its script through actual closures, without retaining a raw Window. */
-struct window_script_source {
-	struct vm_cell cell;
-	struct vm_string *filename;
-};
+/* How a classic script reached the window: only a diagnostic name (a timer's string, a document stream), which gives its functions no source metadata. */
+#define WINDOW_SCRIPT_UNKNOWN	0
 
-static void window_script_source_trace(struct vm_heap *heap, struct vm_cell *cell);
+/* A script of the document itself, whose errors are the page's to see. */
+#define WINDOW_SCRIPT_INLINE	1
 
-/* Only this binding creates verified inline provenance; the VM treats its value as opaque. */
-static const struct vm_cell_type window_script_source_type = {
-	"window-script-source", window_script_source_trace, NULL
-};
+/* A script fetched from a URL, whose errors are muted unless the URL is of the document's origin. */
+#define WINDOW_SCRIPT_EXTERNAL	2
 
 static int window_queue_microtask(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_message_ports(struct vm_realm *realm, const vm_value *args, unsigned count, vm_value *ports);
@@ -248,12 +245,19 @@ static const struct bind_interface *const window_interfaces[BIND_INTERFACES] = {
 	&bind_mutation_record_interface,
 	&bind_intersection_observer_interface,
 	&bind_resize_observer_interface,
-	&bind_canvas_rendering_context_2d_interface
+	&bind_intersection_observer_entry_interface,
+	&bind_resize_observer_entry_interface,
+	&bind_resize_observer_size_interface,
+	&bind_canvas_rendering_context_2d_interface,
+	&bind_canvas_gradient_interface,
+	&bind_canvas_pattern_interface,
+	&bind_mathml_element_interface
 };
 
-static int window_script_run(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline);
+static int window_script_run(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int kind);
 static int window_checkpoint_run(struct bind_window *window);
-static int window_run_source(struct bind_window *window, const uint16_t *source, size_t length, int known_inline, vm_value *completion, struct js_syntax_error *syntax);
+static int window_run_source(struct bind_window *window, const uint16_t *source, size_t length, int kind, const char *url, vm_value *completion, struct js_syntax_error *syntax, int *rejected);
+static int window_script_muted(struct bind_window *window, const char *url);
 static struct vm_cell *window_exception_cell(vm_value value);
 static int window_report_event(struct bind_window *window, vm_value exception, vm_value source, const struct wb_buffer *message, uint32_t line, uint32_t column, int *canceled);
 static int window_define_tag(struct vm_realm *realm, struct vm_object *object, const char *name);
@@ -269,8 +273,10 @@ static int window_console_error(struct vm_realm *realm, vm_value this_value, con
 static int window_console_debug(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_deliver_message(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static void window_report_job(struct vm_realm *realm, vm_value exception, void *context);
+static void window_report_job_failure(struct vm_realm *realm, int status, void *context);
+static void window_report_internal(struct bind_window *window, int status, const char *name);
 static void window_report_stop(struct bind_window *window, int status);
-static void window_report_exception(struct bind_window *window, vm_value exception, const char *name);
+static void window_report_exception(struct bind_window *window, vm_value exception);
 static void window_report_stop(struct bind_window *window, int status);
 static void window_trace(struct vm_heap *heap, void *context);
 static void window_release(void *context);
@@ -319,11 +325,13 @@ bind_window_create(
 	made->frame = host->frame;
 	made->opaque = host->frame != NULL && bind_frame_sandboxed(host->frame);
 	made->next_timer_id = 1;
+	made->device_scale = 1.0;
 	made->ready_state = "loading";
 	wb_vector_init(&made->timers, sizeof(struct bind_timer));
 	wb_vector_init(&made->frame_callbacks, sizeof(struct bind_timer));
 	wb_vector_init(&made->layout_pending, sizeof(struct vm_cell *));
 	wb_vector_init(&made->layout_serving, sizeof(struct vm_cell *));
+	wb_vector_init(&made->scroll_pending, sizeof(struct bind_scroll_pending));
 	wb_vector_init(&made->mutation_pending, sizeof(struct vm_cell *));
 	wb_vector_init(&made->mutation_notifying, sizeof(struct vm_cell *));
 
@@ -453,8 +461,66 @@ bind_window_set_unloading(
 }
 
 /*
+ * Sets the visibility state of the window's document and fires
+ * visibilitychange at it when the state changes.  Returns what firing the
+ * event returns (0 when nothing changed).
+ */
+int
+bind_window_set_hidden(
+	struct bind_window *window,
+	int hidden)
+{
+	int canceled;
+
+	/* The flag is 0 or 1. */
+	hidden = hidden != 0;
+
+	/* Nothing changes: no event. */
+	if (window->hidden == hidden)
+		return 0;
+
+	/* The state changes, and the document hears it (bubbling, not cancelable). */
+	window->hidden = hidden;
+	return bind_fire_event(window, &window->document->node, "visibilitychange", BIND_EVENT_BUBBLES, &canceled);
+}
+
+/*
+ * Tells the window the size of the viewport, in CSS pixels: the whole
+ * numbers innerWidth and innerHeight report, and the real sizes
+ * visualViewport and the media queries see.
+ */
+void
+bind_window_set_viewport_exact(
+	struct bind_window *window,
+	int width,
+	int height,
+	double exact_width,
+	double exact_height)
+{
+	/* The sizes before the document has loaded are the one the page starts with, which no resize event reports. */
+	if (!window->viewport_reported || !window->load_ended) {
+		window->viewport_reported = 1;
+		window->reported_width = width;
+		window->reported_height = height;
+		window->reported_exact_width = exact_width;
+		window->reported_exact_height = exact_height;
+	}
+
+	/* The media query lists are asked again when a size changes. */
+	if (width != window->viewport_width || height != window->viewport_height ||
+	    exact_width != window->viewport_exact_width || exact_height != window->viewport_exact_height)
+		window->media_changed = 1;
+
+	/* The sizes. */
+	window->viewport_width = width;
+	window->viewport_height = height;
+	window->viewport_exact_width = exact_width;
+	window->viewport_exact_height = exact_height;
+}
+
+/*
  * Tells the window the size of the viewport, in CSS pixels
- * (innerWidth and innerHeight).
+ * (innerWidth and innerHeight), a whole number of them.
  */
 void
 bind_window_set_viewport(
@@ -462,20 +528,50 @@ bind_window_set_viewport(
 	int width,
 	int height)
 {
-	/* The sizes before the document has loaded are the one the page starts with, which no resize event reports. */
-	if (!window->viewport_reported || !window->load_ended) {
-		window->viewport_reported = 1;
-		window->reported_width = width;
-		window->reported_height = height;
+	bind_window_set_viewport_exact(window, width, height, (double)width, (double)height);
+}
+
+/*
+ * Tells the window how many device pixels one CSS pixel is
+ * (devicePixelRatio, and the resolution media queries); a value that is
+ * not a positive number is 1.
+ */
+void
+bind_window_set_device_scale(
+	struct bind_window *window,
+	double scale)
+{
+	/* Not a positive number (a NaN fails the test too). */
+	if (!(scale > 0.0))
+		scale = 1.0;
+
+	/* The media query lists are asked again when the ratio changes. */
+	if (scale != window->device_scale)
+		window->media_changed = 1;
+	window->device_scale = scale;
+}
+
+/*
+ * Tells the window the size of the screen in CSS pixels (0 and 0 when it
+ * is not known), which screen and device-width see.
+ */
+void
+bind_window_set_screen(
+	struct bind_window *window,
+	int width,
+	int height)
+{
+	/* Not known: the viewport stands for it. */
+	if (width <= 0 || height <= 0) {
+		width = 0;
+		height = 0;
 	}
 
 	/* The media query lists are asked again when the size changes. */
-	if (width != window->viewport_width || height != window->viewport_height)
+	if (width != window->screen_width || height != window->screen_height)
 		window->media_changed = 1;
-
-	/* The two sizes. */
-	window->viewport_width = width;
-	window->viewport_height = height;
+	window->screen_width = width;
+	window->screen_height = height;
 }
 
 /*
@@ -592,11 +688,87 @@ bind_run_script_source(
 	int known_inline)
 {
 	void *unit;
+	int kind;
+	int status;
+
+	/* An inline script is the document's own; any other name tells nothing of where the script came from. */
+	kind = WINDOW_SCRIPT_UNKNOWN;
+	if (known_inline)
+		kind = WINDOW_SCRIPT_INLINE;
+
+	/* The script is a unit of work of its own, unless it runs inside one. */
+	unit = bind_unit_begin(window, 0);
+	status = window_script_run(window, source, length, name, kind);
+	bind_unit_end(unit);
+
+	/* Reports how the script ended. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the script ran, or its error was reported. */
+	return 0;
+}
+
+/*
+ * Makes the source metadata of the document's own script (the Document's URL,
+ * errors not muted) for code the window compiles itself, such as an event
+ * handler attribute's function.  The caller keeps *source alive while it
+ * attaches it.  Returns 0 or ENOMEM.
+ */
+int
+bind_inline_source(
+	struct bind_window *window,
+	vm_value *source)
+{
+	struct vm_script_source *made;
+	struct vm_string *url;
+	struct wb_buffer text;
+	int status;
+
+	/* The Document's URL, as a string. */
+	*source = VM_VALUE_UNDEFINED;
+	wb_buffer_init(&text);
+	status = bind_document_url(window->document, 0, &text);
+	if (status != 0) {
+		wb_buffer_release(&text);
+		return status;
+	}
+	url = vm_string_from_utf8(window->realm->heap, wb_buffer_string(&text), text.length);
+	wb_buffer_release(&text);
+	if (url == NULL)
+		return ENOMEM;
+
+	/* The metadata. */
+	made = vm_script_source_create(window->realm->heap, url, NULL, 0);
+	if (made == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the metadata. */
+	*source = vm_value_cell(made);
+	return 0;
+}
+
+/*
+ * Runs a classic script that was fetched from a URL (an absolute one; a file
+ * of the local file system is a file: URL), as bind_run_script_source does.
+ *
+ * The URL says where the script's errors are from, and whether they are
+ * muted for the page (those of a script of another origin are).  It must
+ * stay valid for the whole call.
+ */
+int
+bind_run_script_external(
+	struct bind_window *window,
+	const uint16_t *source,
+	size_t length,
+	const char *url)
+{
+	void *unit;
 	int status;
 
 	/* The script is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
-	status = window_script_run(window, source, length, name, known_inline);
+	status = window_script_run(window, source, length, url, WINDOW_SCRIPT_EXTERNAL);
 	bind_unit_end(unit);
 
 	/* Reports how the script ended. */
@@ -614,24 +786,23 @@ window_script_run(
 	const uint16_t *source,
 	size_t length,
 	const char *name,
-	int known_inline)
+	int kind)
 {
 	struct js_syntax_error syntax;
 	struct wb_buffer line;
 	vm_value completion;
-	const char *reason;
 	int64_t started;
-	int format_error;
+	int rejected;
 	int status;
 
 	/* Runs the script, and tells the host how long that took. */
 	started = wb_stats_now_us();
-	status = window_run_source(window, source, length, known_inline, &completion, &syntax);
+	status = window_run_source(window, source, length, kind, name, &completion, &syntax, &rejected);
 	if (!window->detached && window->host.script_time != NULL)
-		window->host.script_time(window->host.context, name, known_inline, wb_stats_now_us() - started);
+		window->host.script_time(window->host.context, name, kind == WINDOW_SCRIPT_INLINE, wb_stats_now_us() - started);
 
 	/* A script that does not parse, or uses what the engine does not support yet, is reported. */
-	if (status == EINVAL) {
+	if (status == EINVAL && rejected) {
 		wb_buffer_init(&line);
 		status = wb_buffer_printf(&line, "Uncaught SyntaxError: %s (%s:%u:%u)", syntax.message, name,
 					  (unsigned)syntax.line, (unsigned)syntax.column);
@@ -640,7 +811,7 @@ window_script_run(
 		wb_buffer_release(&line);
 	} else if (status == VM_THROWN) {
 		/* An exception is reported and cleared. */
-		window_report_exception(window, window->realm->exception, name);
+		window_report_exception(window, window->realm->exception);
 		window->realm->exception = VM_VALUE_UNDEFINED;
 		status = 0;
 	}
@@ -656,14 +827,8 @@ window_script_run(
 		return status;
 
 	/* Any other failure (the engine reached a limit it cannot report as an exception) ends the script; say so. */
-	if (status != 0) {
-		wb_buffer_init(&line);
-		reason = wb_os_error_text(status);
-		format_error = wb_buffer_printf(&line, "Uncaught InternalError: the script stopped (%s) (%s)", reason, name);
-		if (format_error == 0)
-			bind_console(window, BIND_CONSOLE_ERROR, wb_buffer_string(&line));
-		wb_buffer_release(&line);
-	}
+	if (status != 0)
+		window_report_internal(window, status, name);
 
 	/* The microtasks the script queued. */
 	status = bind_checkpoint(window);
@@ -672,6 +837,22 @@ window_script_run(
 
 	/* Succeeded: the script ran, or its error was reported. */
 	return 0;
+}
+
+/* Says that a script or callback stopped by an error that is not an exception, and which one. */
+static void
+window_report_internal(
+	struct bind_window *window,
+	int status,
+	const char *name)
+{
+	struct wb_buffer line;
+
+	/* The error's line. */
+	wb_buffer_init(&line);
+	if (wb_buffer_printf(&line, "Uncaught InternalError: the script stopped (%s) (%s)", wb_os_error_text(status), name) == 0)
+		bind_console(window, BIND_CONSOLE_ERROR, wb_buffer_string(&line));
+	wb_buffer_release(&line);
 }
 
 /* Says that the microtask queue stopped by an error that is not an exception. */
@@ -711,6 +892,11 @@ bind_checkpoint(
 	unit = bind_unit_begin(window, 0);
 	status = window_checkpoint_run(window);
 	bind_unit_end(unit);
+
+	/* A script that changed the document moves what an observer watches. */
+	if (status == 0 && (window->intersection_count != 0 || window->resize_count != 0) && window->document != NULL &&
+	    window->document->generation != window->observer_generation)
+		status = bind_layout_observer_note(window);
 
 	/* Reports how the checkpoint ended. */
 	if (status != 0)
@@ -784,7 +970,7 @@ window_checkpoint_run(
 	/* Observers that wait with no notification queued (its microtask was dropped) get one. */
 	status = bind_mutation_requeue(window);
 	if (status == 0)
-		status = vm_run_jobs(window->realm, window_report_job, window);
+		status = vm_run_jobs(window->realm, window_report_job, window_report_job_failure, window);
 
 	/* The queue is empty after a run, so no notification microtask is queued any more. */
 	window->mutation_notify_queued = 0;
@@ -840,6 +1026,48 @@ bind_window_terminated(
 }
 
 /*
+ * Settles how a call into script ended for a caller that goes on with its
+ * task: an exception is reported, a task asked to end is noted, and any other
+ * error but running out of memory is said as an InternalError naming the
+ * callback.  Returns 0 to go on, or ENOMEM or VM_TERMINATED, which stop the
+ * task.
+ */
+int
+bind_callback_status(
+	struct bind_window *window,
+	int status,
+	const char *name)
+{
+	/* The callback ended well. */
+	if (status == 0)
+		return 0;
+
+	/* An exception is reported and cleared. */
+	if (status == VM_THROWN) {
+		bind_report_exception(window, window->realm->exception);
+		window->realm->exception = VM_VALUE_UNDEFINED;
+		return 0;
+	}
+
+	/* A task asked to end leaves, up to whoever began it. */
+	if (status == VM_TERMINATED) {
+		bind_window_terminated(window);
+		return VM_TERMINATED;
+	}
+
+	/* Running out of memory stops the page. */
+	if (status == ENOMEM)
+		return ENOMEM;
+
+	/* Any other failure ends the callback only; say so. */
+	window->realm->exception = VM_VALUE_UNDEFINED;
+	window_report_internal(window, status, name);
+
+	/* Succeeded: the task goes on. */
+	return 0;
+}
+
+/*
  * Reports whether a task of the window's scripts was ever asked to end
  * (bind_window_terminated).
  */
@@ -865,7 +1093,7 @@ bind_report_exception(
 	struct bind_window *window,
 	vm_value exception)
 {
-	window_report_exception(window, exception, NULL);
+	window_report_exception(window, exception);
 }
 
 /*
@@ -880,7 +1108,8 @@ bind_report_exception_at(
 	unsigned line,
 	unsigned column)
 {
-	struct window_script_source *origin;
+	struct vm_script_source *origin;
+	struct vm_string *url;
 	struct vm_realm *realm;
 	struct vm_cell *root;
 	struct wb_buffer filename;
@@ -891,26 +1120,84 @@ bind_report_exception_at(
 	wb_buffer_init(&filename);
 	if (window->detached || vm_heap_add_root(realm->heap, &root) != 0)
 		return;
-	origin = vm_heap_alloc(realm->heap, &window_script_source_type, sizeof(*origin));
+	if (bind_document_url(window->document, 0, &filename) != 0)
+		goto cleanup;
+	url = vm_string_from_utf8(realm->heap, wb_buffer_string(&filename), filename.length);
+	if (url == NULL)
+		goto cleanup;
+	root = &url->cell;
+	origin = vm_script_source_create(realm->heap, url, NULL, 0);
 	if (origin == NULL)
 		goto cleanup;
 	root = &origin->cell;
-	if (bind_document_url(window->document, 0, &filename) != 0)
-		goto cleanup;
-	origin->filename = vm_string_from_utf8(realm->heap, wb_buffer_string(&filename), filename.length);
-	if (origin->filename == NULL)
-		goto cleanup;
 
 	/* The recorded throw place is this one. */
 	realm->throw_value = exception;
 	realm->throw_source = vm_value_cell(origin);
 	realm->throw_line = line;
 	realm->throw_column = column;
-	window_report_exception(window, exception, NULL);
+	window_report_exception(window, exception);
 
 cleanup:
 	wb_buffer_release(&filename);
 	vm_heap_remove_root(realm->heap, &root);
+}
+
+/*
+ * Reports an error the engine found that no script threw: an error event at the window with the message, the
+ * document's URL, line and column 0 and a null error; the console gets the message unless a listener cancels it.
+ */
+void
+bind_report_message(
+	struct bind_window *window,
+	const char *message)
+{
+	struct vm_script_source *origin;
+	struct vm_string *url;
+	struct vm_realm *realm;
+	struct vm_cell *root;
+	struct wb_buffer filename;
+	struct wb_buffer text;
+	int saved;
+	int canceled;
+
+	/* The document's URL names the place. */
+	realm = window->realm;
+	root = NULL;
+	canceled = 0;
+	wb_buffer_init(&filename);
+	wb_buffer_init(&text);
+	if (window->detached || vm_heap_add_root(realm->heap, &root) != 0)
+		goto release;
+	if (bind_document_url(window->document, 0, &filename) != 0)
+		goto cleanup;
+	url = vm_string_from_utf8(realm->heap, wb_buffer_string(&filename), filename.length);
+	if (url == NULL)
+		goto cleanup;
+	root = &url->cell;
+	origin = vm_script_source_create(realm->heap, url, NULL, 0);
+	if (origin == NULL)
+		goto cleanup;
+	root = &origin->cell;
+	if (wb_buffer_append_string(&text, message) != 0)
+		goto cleanup;
+
+	/* A report made while an error is being reported is only said on the console. */
+	if (!window->reporting_error) {
+		saved = window->reporting_error;
+		window->reporting_error = 1;
+		if (window_report_event(window, VM_VALUE_NULL, vm_value_cell(origin), &text, 0, 0, &canceled) != 0)
+			canceled = 0;
+		window->reporting_error = saved;
+	}
+	if (!canceled && !window->detached)
+		bind_console(window, BIND_CONSOLE_ERROR, message);
+
+cleanup:
+	vm_heap_remove_root(realm->heap, &root);
+release:
+	wb_buffer_release(&text);
+	wb_buffer_release(&filename);
 }
 
 /* Retains one managed value without treating immediate values as heap pointers. */
@@ -933,9 +1220,9 @@ window_exception_cell(
 static void
 window_report_exception(
 	struct bind_window *window,
-	vm_value exception,
-	const char *name)
+	vm_value exception)
 {
+	const struct vm_script_source *script;
 	struct vm_realm *realm;
 	struct wb_buffer text;
 	struct vm_cell *roots[5];
@@ -1039,17 +1326,23 @@ window_report_exception(
 			canceled = 0;
 	}
 
-	/* Preserve the established console location format independently of ErrorEvent disclosure. */
-	if (error == 0 &&
-	    known &&
-	    name != NULL)
-		error = wb_buffer_printf(&text, " (at %s:%u:%u)", name, (unsigned)site_line, (unsigned)site_column);
-
-	/* Timer and native callback diagnostics retain their existing unnamed throw position. */
-	if (error == 0 &&
-	    known &&
-	    name == NULL)
-		error = wb_buffer_printf(&text, " (at %u:%u)", (unsigned)site_line, (unsigned)site_column);
+	/*
+	 * The console says where the exception was thrown from: the URL of the script it was made in, and the line
+	 * and column in it.  Code made at run time, and code of no script the page made (the browser's own, a
+	 * timer's string), are "<anonymous>".  This is independent of the ErrorEvent's disclosure.
+	 */
+	if (error == 0 && known) {
+		script = vm_script_source_of(report_source);
+		if (script != NULL && script->url != NULL && (script->flags & VM_SOURCE_DYNAMIC) == 0U) {
+			error = wb_buffer_append_string(&text, " (at ");
+			if (error == 0)
+				error = vm_string_to_utf8(script->url, &text);
+			if (error == 0)
+				error = wb_buffer_printf(&text, ":%u:%u)", (unsigned)site_line, (unsigned)site_column);
+		} else {
+			error = wb_buffer_printf(&text, " (at <anonymous>:%u:%u)", (unsigned)site_line, (unsigned)site_column);
+		}
+	}
 
 	/* Optional developer stack text uses the saved original trace, never a listener's newer failure. */
 	if (error == 0 && known) {
@@ -1113,25 +1406,19 @@ window_report_event(
 {
 	struct vm_realm *realm;
 	struct vm_cell *event_root;
-	struct vm_cell *cell;
-	struct window_script_source *origin;
+	const struct vm_script_source *origin;
 	struct bind_event *event;
 	struct vm_string *type;
 	struct vm_string *converted;
 	vm_value wrapper;
 	vm_value text;
 	int status;
-	int managed;
 
-	/* Only this binding's immutable source cell supplies inline disclosure authority. */
+	/* Only the binding's source metadata, of a script that is not muted, discloses where the error came from. */
 	realm = window->realm;
-	origin = NULL;
-	managed = vm_value_is_cell(source);
-	if (managed) {
-		cell = vm_value_as_cell(source);
-		if (cell->type == &window_script_source_type)
-			origin = (struct window_script_source *)cell;
-	}
+	origin = vm_script_source_of(source);
+	if (origin != NULL && (origin->url == NULL || (origin->flags & VM_SOURCE_MUTED) != 0U))
+		origin = NULL;
 
 	/* Protect the unpublished event before its message allocation or any listener can collect. */
 	event_root = NULL;
@@ -1167,7 +1454,7 @@ window_report_event(
 
 		/* The message retains embedded NUL bytes rather than relying on a C string terminator. */
 		event->detail = exception;
-		event->error_filename = origin->filename;
+		event->error_filename = origin->url;
 		event->error_line = line;
 		event->error_column = column;
 	}
@@ -1188,45 +1475,40 @@ cleanup:
 	return 0;
 }
 
-/* Traces the actual filename held by a source cell shared by real nested closures. */
-static void
-window_script_source_trace(
-	struct vm_heap *heap,
-	struct vm_cell *cell)
-{
-	struct window_script_source *source;
-
-	/* Source metadata owns only immutable text and never a raw Window or Document. */
-	source = (struct window_script_source *)cell;
-	if (source->filename != NULL)
-		vm_heap_mark(heap, &source->filename->cell);
-
-	/* Succeeded: retained closures preserve their defining source text safely. */
-	return;
-}
-
-/* Compiles real classic source and attaches embedding metadata before the first execution or publication. */
+/*
+ * Compiles real classic source and attaches embedding metadata before the first execution or publication.
+ *
+ * An inline script's metadata names the Document's URL; an external one's names url, and is muted
+ * for the page unless the URL is of the Document's origin.  A script of unknown origin has none.
+ */
 static int
 window_run_source(
 	struct bind_window *window,
 	const uint16_t *source,
 	size_t length,
-	int known_inline,
+	int kind,
+	const char *url,
 	vm_value *completion,
-	struct js_syntax_error *syntax)
+	struct js_syntax_error *syntax,
+	int *rejected)
 {
 	struct vm_realm *realm;
 	struct vm_function *function;
-	struct window_script_source *origin;
+	struct vm_script_source *origin;
+	struct vm_string *filename;
+	struct vm_string *base;
 	struct js_program program;
 	struct vm_cell *roots[3];
-	struct wb_buffer filename;
+	struct wb_buffer document_url;
+	const char *text;
+	uint32_t flags;
 	unsigned index;
 	unsigned registered;
 	int status;
 
 	/* A retired owner cannot compile or run saved source. */
 	*completion = VM_VALUE_UNDEFINED;
+	*rejected = 0;
 	if (window->detached)
 		return 0;
 
@@ -1238,7 +1520,7 @@ window_run_source(
 	roots[1] = NULL;
 	roots[2] = NULL;
 	registered = 0;
-	wb_buffer_init(&filename);
+	wb_buffer_init(&document_url);
 	for (index = 0; index < 3U; index++) {
 		status = vm_heap_add_root(realm->heap, &roots[index]);
 		if (status != 0)
@@ -1250,32 +1532,48 @@ window_run_source(
 
 	/* The ordinary production parser and compiler remain unchanged. */
 	status = js_parse(source, length, 0, &program, syntax);
-	if (status != 0)
+	if (status != 0) {
+		*rejected = status == EINVAL;
 		goto cleanup;
+	}
 	status = js_compile(realm, &program, &function, syntax);
 	js_program_release(&program);
-	if (status != 0)
+	if (status != 0) {
+		*rejected = status == EINVAL;
 		goto cleanup;
+	}
 	roots[1] = &function->object.cell;
 
-	/* Only actual inline loader paths create known source metadata, using the Document URL rather than base. */
-	if (known_inline) {
-		origin = vm_heap_alloc(realm->heap, &window_script_source_type, sizeof(*origin));
+	/* Only a script whose origin is known gets source metadata. */
+	if (kind != WINDOW_SCRIPT_UNKNOWN) {
+		/* An inline script is named by the Document's URL, rather than its base; an external one by its own. */
+		flags = 0;
+		text = url;
+		if (kind == WINDOW_SCRIPT_INLINE) {
+			status = bind_document_url(window->document, 0, &document_url);
+			if (status != 0)
+				goto cleanup;
+			text = wb_buffer_string(&document_url);
+		} else if (window_script_muted(window, url)) {
+			flags = VM_SOURCE_MUTED;
+		}
+
+		/* The newborn metadata remains rooted while it is attached; its URL is copied into managed storage first. */
+		filename = vm_string_from_utf8(realm->heap, text, strlen(text));
+		if (filename == NULL) {
+			status = ENOMEM;
+			goto cleanup;
+		}
+		roots[2] = &filename->cell;
+		base = NULL;
+		if (kind == WINDOW_SCRIPT_EXTERNAL)
+			base = filename;
+		origin = vm_script_source_create(realm->heap, filename, base, flags);
 		if (origin == NULL) {
 			status = ENOMEM;
 			goto cleanup;
 		}
-
-		/* The newborn metadata remains rooted while its actual URL is copied into managed storage. */
 		roots[2] = &origin->cell;
-		status = bind_document_url(window->document, 0, &filename);
-		if (status != 0)
-			goto cleanup;
-		origin->filename = vm_string_from_utf8(realm->heap, wb_buffer_string(&filename), filename.length);
-		if (origin->filename == NULL) {
-			status = ENOMEM;
-			goto cleanup;
-		}
 
 		/* The immutable opaque value is attached before code can create any nested closures. */
 		function->source = vm_value_cell(origin);
@@ -1292,12 +1590,80 @@ cleanup:
 	}
 
 	/* The compiled closures retain their own metadata after this temporary URL storage is released. */
-	wb_buffer_release(&filename);
+	wb_buffer_release(&document_url);
 	if (status != 0)
 		return status;
 
 	/* Succeeded: source ran through the ordinary VM with its actual defining context. */
 	return 0;
+}
+
+/*
+ * Tells whether the errors of a script fetched from a URL are muted for the page: they are unless the
+ * URL is of the Document's origin (both web URLs of one origin, or both local files), or is
+ * a data: or blob: URL the page made itself.  A URL that does not parse is muted.
+ */
+static int
+window_script_muted(
+	struct bind_window *window,
+	const char *url)
+{
+	struct wb_buffer document_text;
+	struct wb_buffer script_origin;
+	struct wb_buffer document_origin;
+	struct net_url script;
+	struct net_url document;
+	int web;
+	int muted;
+	int status;
+
+	/* A script the page made itself is its own. */
+	if (strncmp(url, "data:", 5U) == 0 || strncmp(url, "blob:", 5U) == 0)
+		return 0;
+
+	/* Both URLs, parsed. */
+	muted = 1;
+	wb_buffer_init(&document_text);
+	wb_buffer_init(&script_origin);
+	wb_buffer_init(&document_origin);
+	memset(&script, 0, sizeof(script));
+	memset(&document, 0, sizeof(document));
+	status = bind_document_url(window->document, 0, &document_text);
+	if (status == 0)
+		status = net_url_parse(url, strlen(url), NULL, &script);
+	if (status == 0)
+		status = net_url_parse(wb_buffer_string(&document_text), document_text.length, NULL, &document);
+	if (status != 0)
+		goto cleanup;
+
+	/* Two local files are of one origin. */
+	if (strcmp(script.scheme, "file") == 0 && strcmp(document.scheme, "file") == 0) {
+		muted = 0;
+		goto cleanup;
+	}
+
+	/* Two web URLs are when their origins are the same. */
+	web = net_http_is_web(script.scheme) && net_http_is_web(document.scheme);
+	if (!web)
+		goto cleanup;
+	status = net_url_component(&script, NET_URL_ORIGIN, &script_origin);
+	if (status == 0)
+		status = net_url_component(&document, NET_URL_ORIGIN, &document_origin);
+	if (status != 0)
+		goto cleanup;
+	if (script_origin.length == document_origin.length && memcmp(script_origin.data, document_origin.data, script_origin.length) == 0)
+		muted = 0;
+
+cleanup:
+	/* The parsed copies are released on every path. */
+	net_url_release(&script);
+	net_url_release(&document);
+	wb_buffer_release(&script_origin);
+	wb_buffer_release(&document_origin);
+	wb_buffer_release(&document_text);
+
+	/* Succeeded: whether the errors are muted. */
+	return muted;
 }
 
 /*
@@ -1326,6 +1692,27 @@ bind_window_of(
 {
 	/* The realm keeps it as its host's data. */
 	return realm->host;
+}
+
+/*
+ * Sets the name of a window that no frame element holds the name of.
+ */
+int
+bind_window_set_target_name(
+	struct bind_window *window,
+	const char *utf8,
+	size_t length)
+{
+	struct vm_string *name;
+
+	/* The name is the string of the bytes given. */
+	name = vm_string_from_utf8(window->realm->heap, utf8, length);
+	if (name == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the window has its name. */
+	window->target_name = name;
+	return 0;
 }
 
 /*
@@ -1731,10 +2118,11 @@ window_make_interface(
 		if (error != 0)
 			return error;
 
-		/* Scoped native readonly IDL attributes enumerate on their relevant prototype. */
+		/* Scoped native IDL attributes enumerate on their relevant prototype. */
 		if (index == BIND_ABSTRACT_RANGE ||
 		    index == BIND_RANGE ||
-		    index == BIND_ERROR_EVENT) {
+		    index == BIND_ERROR_EVENT ||
+		    index == BIND_HTML_SCRIPT_ELEMENT) {
 			error = window_enumerate_dom_member(realm, prototype, attribute->name);
 			if (error != 0)
 				return error;
@@ -1760,11 +2148,15 @@ window_make_interface(
 		}
 	}
 
-	/* HTML elements, the document and the window have the event handler attributes. */
+	/* HTML elements, the document and the window have the event handler attributes (the body and frameset elements the window's). */
 	if (index == BIND_HTML_ELEMENT ||
+	    index == BIND_SVG_ELEMENT ||
+	    index == BIND_MATHML_ELEMENT ||
 	    index == BIND_DOCUMENT ||
-	    index == BIND_WINDOW) {
-		error = bind_define_handlers(window, prototype);
+	    index == BIND_WINDOW ||
+	    index == BIND_HTML_BODY_ELEMENT ||
+	    index == BIND_HTML_FRAME_SET_ELEMENT) {
+		error = bind_define_handlers(window, prototype, index);
 		if (error != 0)
 			return error;
 	}
@@ -1906,7 +2298,11 @@ window_console_write(
 	struct bind_window *window;
 	struct wb_buffer line;
 	struct vm_string *string;
+	struct vm_object *object;
+	vm_value key;
+	vm_value stack;
 	unsigned index;
+	int is_object;
 	int status;
 
 	/* Each argument's string, a space between them. */
@@ -1914,7 +2310,33 @@ window_console_write(
 	window = bind_window_of(realm);
 	wb_buffer_init(&line);
 	for (index = 0; index < count; index++) {
-		status = vm_to_string(realm, args[index], &string);
+		/* An error is written as its stack (the error's string and where it was made), when it has one. */
+		string = NULL;
+		status = 0;
+		is_object = vm_value_is_object(args[index]);
+		if (is_object) {
+			object = (struct vm_object *)vm_value_as_cell(args[index]);
+			if (object->kind == VM_KIND_ERROR) {
+				key = vm_key_from_ascii(realm->heap, "stack");
+				if (key == VM_VALUE_EMPTY)
+					status = ENOMEM;
+				if (status == 0)
+					status = vm_get(realm, args[index], key, &stack);
+
+				/* A stack that throws when read is not the error's text: it is written by its string, and the throw ends. */
+				if (status == VM_THROWN) {
+					realm->exception = VM_VALUE_UNDEFINED;
+					status = 0;
+					stack = VM_VALUE_UNDEFINED;
+				}
+				if (status == 0 && vm_value_is_string(stack))
+					string = (struct vm_string *)vm_value_as_cell(stack);
+			}
+		}
+
+		/* Any other argument, and an error without a stack, by its string. */
+		if (status == 0 && string == NULL)
+			status = vm_to_string(realm, args[index], &string);
 		if (status == 0 && index > 0)
 			status = wb_buffer_append_string(&line, " ");
 		if (status == 0 && line.length < WINDOW_CONSOLE_MAX)
@@ -2378,6 +2800,22 @@ window_report_job(
 	bind_report_exception(window, exception);
 }
 
+/* Says that a microtask ended with an error that is not an exception (the checkpoint's failure report). */
+static void
+window_report_job_failure(
+	struct vm_realm *realm,
+	int status,
+	void *context)
+{
+	struct bind_window *window;
+
+	/* Through the window of the realm it ran in (a frame's own). */
+	window = context;
+	if (realm->host != NULL)
+		window = realm->host;
+	window_report_stop(window, status);
+}
+
 /* Releases host C state without reading any potentially finalized DOM cells. */
 static void
 window_release(
@@ -2423,6 +2861,8 @@ window_trace(
 	/* Initial blank fallback metadata belongs to this managed owner. */
 	if (window->base_url != NULL)
 		vm_heap_mark(heap, &window->base_url->cell);
+	if (window->target_name != NULL)
+		vm_heap_mark(heap, &window->target_name->cell);
 
 	/* Saved child Windows retain their ancestors and their connected frame. */
 	if (window->parent_global != NULL)
@@ -2445,6 +2885,8 @@ window_trace(
 		vm_heap_mark(heap, &window->location->cell);
 	if (window->follow_hyperlink != NULL)
 		vm_heap_mark(heap, window->follow_hyperlink);
+	if (window->submit_form != NULL)
+		vm_heap_mark(heap, window->submit_form);
 	if (window->animation_hook != NULL)
 		vm_heap_mark(heap, window->animation_hook);
 	if (window->media_hook != NULL)
@@ -2453,6 +2895,8 @@ window_trace(
 		vm_heap_mark(heap, window->object_url_reader);
 	if (window->media_query_hook != NULL)
 		vm_heap_mark(heap, window->media_query_hook);
+	if (window->viewport_hook != NULL)
+		vm_heap_mark(heap, window->viewport_hook);
 	if (window->window_wrapper != NULL)
 		vm_heap_mark(heap, window->window_wrapper);
 	if (window->frame_proxy_maker != NULL)

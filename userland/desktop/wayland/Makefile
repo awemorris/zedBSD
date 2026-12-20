@@ -176,7 +176,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/host-read-rules.c \
 	userland/desktop/wayland/netdisp.c \
 	userland/desktop/wayland/netdisp-send.c \
-	apps/mikuterm-common/netdisp-proto.c \
+	apps/terminal/common/netdisp-proto.c \
 	userland/tests/vkdemo/display.c \
 	userland/desktop/artwork/mark.c \
 	userland/desktop/picture/color-glyph.c \
@@ -202,4 +202,4 @@ KEILAND_DATA := $(KEILAND_FONT_DATA) \
 	/usr/libexec/keiland-x11=userland/desktop/wayland/keiland-x11 \
 	/etc/keiland/apps.conf=userland/desktop/wayland/apps.conf
 
-$(eval $(call USERLAND_PACKAGE,wayland,wayland - Wayland compositor,x86_64,y,basic,$(KEILAND_SOURCES),y,desktop,desktop/wayland,desktop/libvulkan desktop/libtruetype desktop/libkeiland desktop/sessiond desktop/mediastorage desktop/libmedia desktop/libpng-compat base/libz-compat base/libcrypto-compat desktop/libjpeg-compat desktop/fonts/noto-color-emoji desktop/fonts/hand-hershey,0755,program,$(KEILAND_DATA),,usr/bin))
+$(eval $(call USERLAND_PACKAGE,wayland,wayland - Wayland compositor,x86_64,y,basic,$(KEILAND_SOURCES),y,desktop,desktop/wayland,desktop/libvulkan desktop/libtruetype desktop/libkeiland desktop/sessiond desktop/mediastorage desktop/libmedia desktop/libpng base/libz base/libcrypto desktop/libjpeg desktop/fonts/noto-color-emoji desktop/fonts/hand-hershey,0755,program,$(KEILAND_DATA),,usr/bin))

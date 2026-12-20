@@ -65,6 +65,9 @@
 /* What a step reports when the run's entry frame returned. */
 #define INTERPRETER_DONE	(-2)
 
+/* The most frames of a call stack that one error keeps, whatever Error.stackTraceLimit says. */
+#define INTERPRETER_STACK_MAX	100U
+
 /*
  * One run of the interpreter: the realm, the base of the run's entry frame
  * and of the frame running, the offset of the instruction to run in that
@@ -72,7 +75,9 @@
  * generator or an async function has its generator, which the entry
  * frame's suspend instruction saves the frame to; suspended then says the
  * run ended there (result is the value yielded or awaited) rather than by
- * returning.
+ * returning.  outer is the run of the same realm that was running when this
+ * one began (NULL for the first), the one a native function called from
+ * C entered this one from; the realm's running is the innermost.
  */
 struct interpreter {
 	struct vm_realm *realm;
@@ -83,6 +88,7 @@ struct interpreter {
 	vm_value result;
 	struct vm_generator *generator;
 	int suspended;
+	struct interpreter *outer;
 };
 
 static int interpreter_push(struct vm_realm *realm, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, uint32_t caller, uint32_t return_pc, uint64_t result_slot, uint32_t *base);
@@ -110,11 +116,53 @@ static int interpreter_class(struct interpreter *run, const uint32_t *words, vm_
 static int interpreter_super_construct(struct interpreter *run, const vm_value *args, unsigned count, vm_value *result);
 static int interpreter_super_construct_array(struct interpreter *run, vm_value array, vm_value *result);
 static int interpreter_args_rest(struct vm_realm *realm, vm_value arguments, uint32_t first, vm_value *result);
+static int interpreter_map_arguments(struct vm_realm *realm, vm_value arguments, vm_value env, vm_value slots, uint32_t count);
+static void interpreter_arguments_map_trace(struct vm_heap *heap, struct vm_cell *cell);
+static int interpreter_arguments_slot(struct vm_object *object, vm_value key, uint32_t *index, vm_value **place);
+static void interpreter_arguments_unmap(struct vm_object *object, uint32_t index);
+static int interpreter_arguments_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
+static int interpreter_arguments_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
+static int interpreter_arguments_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *handled, int *deleted);
+
+/*
+ * The map of an arguments object that follows its function's parameters
+ * (its internal value): the environment that holds them, how many indices
+ * it covers and how many still follow, then for each index its slot in the
+ * environment (ARGUMENTS_UNMAPPED once it no longer follows).
+ */
+struct interpreter_arguments_map {
+	struct vm_cell cell;
+	struct vm_env *env;
+	uint32_t count;
+	uint32_t mapped;
+	uint32_t slots[];
+};
+
+#define ARGUMENTS_UNMAPPED	0xffffffffU
+
+static const struct vm_cell_type interpreter_arguments_map_type = {
+	"arguments map", interpreter_arguments_map_trace, NULL
+};
+
+static const struct vm_native_operations interpreter_arguments_operations = {
+	interpreter_arguments_get_own, NULL, interpreter_arguments_define, interpreter_arguments_delete, NULL
+};
 static struct vm_function *interpreter_function(const struct vm_realm *realm, uint32_t base);
 static void interpreter_note_stack(const struct interpreter *run);
+static void interpreter_stack_trace_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void interpreter_walk(struct vm_realm *realm, vm_value name_key, vm_value skip, uint32_t limit, struct vm_stack_trace *trace, uint32_t *count);
+static struct vm_string *interpreter_frame_name(struct vm_function *function, vm_value name_key);
 static int interpreter_is_strict(const struct interpreter *run);
+static int interpreter_direct_eval(struct interpreter *run, const uint32_t *words, vm_value *registers, struct vm_function *function, vm_value *result);
+static int interpreter_find_scope(struct vm_realm *realm, vm_value scope, vm_value key, vm_value *found);
+static int interpreter_has_binding(struct vm_realm *realm, struct vm_object *object, vm_value key, int *has);
 static double interpreter_f64(vm_value bits);
 static vm_value interpreter_bits(double number);
+
+/* The cell type of a captured call stack: it keeps its frames' names and source metadata and its text. */
+const struct vm_cell_type vm_stack_trace_type = {
+	"stack trace", interpreter_stack_trace_trace, NULL
+};
 
 /*
  * Runs a bytecode function with a this value and arguments, entering the
@@ -255,6 +303,11 @@ vm_interpret_resume(
 		return status;
 	}
 
+	/* Nor may the C stack be nearly used up. */
+	status = vm_stack_check(realm);
+	if (status != 0)
+		return status;
+
 	/* A generator that never suspended has no frame to go back to. */
 	if (generator->registers == NULL || generator->register_count != code->register_count)
 		return EINVAL;
@@ -299,6 +352,92 @@ vm_interpret_resume(
 }
 
 /*
+ * Reports the source metadata of the function the realm's innermost bytecode
+ * frame runs (undefined when the realm runs none, or the function has none).
+ */
+vm_value
+vm_running_source(
+	const struct vm_realm *realm)
+{
+	struct vm_function *function;
+	const struct interpreter *run;
+
+	/* No bytecode runs. */
+	run = realm->running;
+	if (run == NULL)
+		return VM_VALUE_UNDEFINED;
+
+	/* The function of the frame that is running (the one that called the native function, when one runs). */
+	function = interpreter_function(realm, run->base);
+
+	/* Succeeded: what the function was made in. */
+	return function->source;
+}
+
+/*
+ * Captures the call stack of the realm: its innermost frame first, at most
+ * limit frames (and at most INTERPRETER_STACK_MAX).
+ *
+ * When skip is a function, the frames up to and including its innermost
+ * one are left out (none are kept when it is not on the stack), as
+ * Error.captureStackTrace's second argument asks.  A realm with no running
+ * bytecode has a trace of no frames.  Returns 0 with the trace, or ENOMEM.
+ */
+int
+vm_stack_capture(
+	struct vm_realm *realm,
+	uint32_t limit,
+	vm_value skip,
+	struct vm_stack_trace **trace)
+{
+	struct vm_stack_trace *made;
+	struct vm_cell *key_root;
+	vm_value name_key;
+	uint32_t count;
+	int callable;
+	int status;
+
+	/* The most frames kept. */
+	*trace = NULL;
+	if (limit > INTERPRETER_STACK_MAX)
+		limit = INTERPRETER_STACK_MAX;
+
+	/* Only a function is skipped to. */
+	callable = vm_value_is_callable(skip);
+	if (!callable)
+		skip = VM_VALUE_UNDEFINED;
+
+	/* The key a function's own name is read with; its cell is kept while the trace is allocated. */
+	name_key = vm_key_from_ascii(realm->heap, "name");
+	if (name_key == VM_VALUE_EMPTY)
+		return ENOMEM;
+	key_root = vm_value_as_cell(name_key);
+	status = vm_heap_add_root(realm->heap, &key_root);
+	if (status != 0)
+		return status;
+
+	/* The first walk counts the frames to keep. */
+	count = 0;
+	interpreter_walk(realm, name_key, skip, limit, NULL, &count);
+
+	/* The cell for them. */
+	made = vm_heap_alloc(realm->heap, &vm_stack_trace_type, sizeof(*made) + (size_t)count * sizeof(made->frames[0]));
+	if (made == NULL) {
+		vm_heap_remove_root(realm->heap, &key_root);
+		return ENOMEM;
+	}
+
+	/* The second walk fills it, in the same order (it allocates nothing, and writes no more than the cell has room for). */
+	made->count = count;
+	interpreter_walk(realm, name_key, skip, count, made, &count);
+	vm_heap_remove_root(realm->heap, &key_root);
+
+	/* Succeeded: the trace. */
+	*trace = made;
+	return 0;
+}
+
+/*
  * Enters the interpreter from C with an entry frame for a function; the
  * result slot says whether it is a construction.  run is the caller's
  * (its generator, when it has one, is kept); its result is the function's
@@ -335,6 +474,11 @@ interpreter_enter(
 		status = vm_throw_range_error(realm, "Maximum call stack size exceeded");
 		return status;
 	}
+
+	/* Nor may the C stack be nearly used up. */
+	status = vm_stack_check(realm);
+	if (status != 0)
+		return status;
 
 	/* The entry frame: no caller. */
 	run->entry = realm->stack_top;
@@ -440,8 +584,9 @@ interpreter_push(
 /*
  * Makes the arguments object of a call: an object from Object.prototype
  * with the arguments as its elements, its length, and (for sloppy code)
- * the function as callee.  It does not follow the parameters (the mapped
- * arguments of sloppy code come later).
+ * the function as callee.  It does not follow the parameters by itself:
+ * sloppy code with plain parameters then runs map_arguments, which makes
+ * the object follow them.
  */
 static int
 interpreter_arguments(
@@ -567,6 +712,10 @@ interpreter_run(
 {
 	int status;
 
+	/* This is the realm's innermost run until it ends; the one it was entered from is outside it. */
+	run->outer = run->realm->running;
+	run->realm->running = run;
+
 	/* One instruction after another. */
 	for (;;) {
 		status = interpreter_step(run);
@@ -574,8 +723,10 @@ interpreter_run(
 			continue;
 
 		/* The entry frame returned. */
-		if (status == INTERPRETER_DONE)
-			return 0;
+		if (status == INTERPRETER_DONE) {
+			status = 0;
+			break;
+		}
 
 		/* An exception looks for a handler; without one it leaves the run (a task asked to end finds none). */
 		if (status == VM_THROWN) {
@@ -583,13 +734,17 @@ interpreter_run(
 			if (status == 0)
 				continue;
 			if (status == VM_THROWN)
-				return VM_THROWN;
+				break;
 		}
 
 		/* Anything else ends the run and drops its frames. */
 		run->realm->stack_top = run->entry;
-		return status;
+		break;
 	}
+
+	/* The run is over: the run it was entered from is the innermost again. */
+	run->realm->running = run->outer;
+	return status;
 }
 
 /* Runs one instruction: the shared ones and those that jump here, the others by their group. */
@@ -785,6 +940,7 @@ interpreter_step_js(
 	case VM_OP_CONSTRUCT_ARRAY:
 	case VM_OP_CHECK_COERCIBLE:
 	case VM_OP_ARGS_REST:
+	case VM_OP_MAP_ARGUMENTS:
 		status = interpreter_spread(run, words, registers);
 		return status;
 	case VM_OP_LOAD_NEW_TARGET:
@@ -792,6 +948,7 @@ interpreter_step_js(
 	case VM_OP_DEFINE_METHOD:
 	case VM_OP_SET_FUNCTION_NAME:
 	case VM_OP_LOAD_HOME:
+	case VM_OP_LOAD_SCRIPT_BASE:
 	case VM_OP_GET_SUPER:
 	case VM_OP_SUPER_CONSTRUCT:
 	case VM_OP_SUPER_CONSTRUCT_ARRAY:
@@ -1165,6 +1322,128 @@ interpreter_property(
 	return 0;
 }
 
+/*
+ * Tells whether an object environment binds a name (HasBinding of a with
+ * statement's object, or of a scope object): the object has the property
+ * and its Symbol.unscopables does not hide it.
+ */
+static int
+interpreter_has_binding(
+	struct vm_realm *realm,
+	struct vm_object *object,
+	vm_value key,
+	int *has)
+{
+	vm_value unscopables;
+	vm_value blocked;
+	int status;
+
+	/* The property, own or inherited. */
+	status = vm_has_property(realm, object, key, has);
+	if (status != 0 || !*has)
+		return status;
+
+	/* An object of unscopables whose property for the name is true hides it. */
+	status = vm_get(realm, vm_value_cell(object), vm_symbol_key(realm, VM_SYMBOL_UNSCOPABLES), &unscopables);
+	if (status != 0)
+		return status;
+	if (!vm_value_is_object(unscopables))
+		return 0;
+	status = vm_get(realm, unscopables, key, &blocked);
+	if (status != 0)
+		return status;
+	if (vm_to_boolean(blocked))
+		*has = 0;
+
+	/* Succeeded: whether it binds the name. */
+	return 0;
+}
+
+/*
+ * Finds the first of a function's scope objects that binds a name (an
+ * event handler's element, form and document); false when none.
+ */
+static int
+interpreter_find_scope(
+	struct vm_realm *realm,
+	vm_value scope,
+	vm_value key,
+	vm_value *found)
+{
+	struct vm_object *objects;
+	struct vm_object *object;
+	uint32_t index;
+	int has;
+	int status;
+
+	*found = VM_VALUE_FALSE;
+	if (!vm_value_is_object(scope))
+		return 0;
+	objects = (struct vm_object *)vm_value_as_cell(scope);
+	for (index = 0; index < objects->length; index++) {
+		if (!vm_value_is_object(objects->elements[index]))
+			continue;
+		object = (struct vm_object *)vm_value_as_cell(objects->elements[index]);
+		status = interpreter_has_binding(realm, object, key, &has);
+		if (status != 0)
+			return status;
+		if (!has)
+			continue;
+		*found = vm_value_cell(object);
+		return 0;
+	}
+	return 0;
+}
+
+/*
+ * Runs a direct eval: a source that is not a string is the value itself;
+ * a string is compiled in the scopes the record describes and run with
+ * the environment of the call and the caller's this (the running frame's,
+ * as sloppy code sees it, or for an arrow function the register's).
+ */
+static int
+interpreter_direct_eval(
+	struct interpreter *run,
+	const uint32_t *words,
+	vm_value *registers,
+	struct vm_function *function,
+	vm_value *result)
+{
+	struct vm_realm *realm;
+	const struct vm_string *record;
+	vm_value source;
+	vm_value this_value;
+	int status;
+
+	/* Anything but a string is its own value. */
+	realm = run->realm;
+	source = registers[words[2]];
+	*result = source;
+	if (!vm_value_is_string(source))
+		return 0;
+	if (realm->direct_eval == NULL)
+		return EINVAL;
+
+	/* The this the code sees: an arrow function's from its register, any other's the frame's (still empty before a derived constructor's super call). */
+	record = (const struct vm_string *)vm_value_as_cell(run->code->constants[words[5]]);
+	if ((vm_string_at(record, 0) & VM_EVAL_RECORD_ARROW) != 0U) {
+		this_value = registers[words[3]];
+	} else {
+		this_value = realm->stack[run->base + FRAME_THIS];
+		if (!interpreter_is_strict(run) && (this_value == VM_VALUE_UNDEFINED || this_value == VM_VALUE_NULL)) {
+			this_value = vm_value_cell(realm->global);
+		} else if (!interpreter_is_strict(run) && this_value != VM_VALUE_EMPTY) {
+			status = vm_to_object(realm, this_value, &this_value);
+			if (status != 0)
+				return status;
+		}
+	}
+
+	/* The compiler runs it. */
+	status = realm->direct_eval(realm, source, run->code->constants[words[5]], registers[words[4]], this_value, function, result);
+	return status;
+}
+
 /* Runs one instruction on the scope: globals, environments, closures, this and the callee. */
 static int
 interpreter_scope(
@@ -1178,11 +1457,13 @@ interpreter_scope(
 	struct vm_env *env;
 	struct vm_env *parent;
 	struct vm_import_binding *import;
+	struct vm_object *made;
 	struct vm_cell *cell;
 	vm_value *frame;
 	vm_value *place;
 	vm_value value;
 	int is_cell;
+	int has;
 	int strict;
 	int status;
 
@@ -1207,6 +1488,46 @@ interpreter_scope(
 		return status;
 	case VM_OP_DELETE_GLOBAL:
 		status = vm_delete_global(realm, run->code->constants[words[2]], &value);
+		break;
+	case VM_OP_FIND_SCOPE:
+		status = interpreter_find_scope(realm, function->scope, run->code->constants[words[2]], &value);
+		break;
+	case VM_OP_TO_OBJECT:
+		status = vm_to_object(realm, registers[words[2]], &value);
+		break;
+	case VM_OP_HAS_BINDING:
+		/* The object register holds what TO_OBJECT made; anything else is a compiler fault, not a crash. */
+		if (!vm_value_is_object(registers[words[2]])) {
+			status = vm_throw_type_error(realm, "with statement object is not an object");
+			return status;
+		}
+		status = interpreter_has_binding(realm, (struct vm_object *)vm_value_as_cell(registers[words[2]]), run->code->constants[words[3]], &has);
+		value = has ? VM_VALUE_TRUE : VM_VALUE_FALSE;
+		break;
+	case VM_OP_EVAL_VARS:
+		/* The function's eval var object, made (without a prototype) the first time eval code declares a var. */
+		status = interpreter_env(registers[words[2]], words[3], words[4], &place);
+		if (status != 0)
+			return status;
+		value = *place;
+		if (!vm_value_is_object(value)) {
+			made = vm_object_create(realm->heap, NULL);
+			if (made == NULL)
+				return ENOMEM;
+			value = vm_value_cell(made);
+			*place = value;
+		}
+		break;
+	case VM_OP_IS_EVAL:
+		/* The realm's own eval (another realm's is called as any function). */
+		value = VM_VALUE_FALSE;
+		if (realm->intrinsics[VM_INTRINSIC_EVAL] != NULL &&
+		    registers[words[2]] == vm_value_cell(realm->intrinsics[VM_INTRINSIC_EVAL]))
+			value = VM_VALUE_TRUE;
+		status = 0;
+		break;
+	case VM_OP_DIRECT_EVAL:
+		status = interpreter_direct_eval(run, words, registers, function, &value);
 		break;
 	case VM_OP_CHECK_INIT:
 		/* A let or const binding read or written before its declaration ran. */
@@ -1313,6 +1634,7 @@ interpreter_scope(
 
 		/* New closures retain the actual defining function's opaque source before publication. */
 		closure->source = function->source;
+		closure->scope = function->scope;
 		value = vm_value_cell(closure);
 		break;
 	default:
@@ -2063,6 +2385,10 @@ interpreter_spread(
 	case VM_OP_ARGS_REST:
 		status = interpreter_args_rest(realm, registers[words[2]], words[3], &value);
 		break;
+	case VM_OP_MAP_ARGUMENTS:
+		status = interpreter_map_arguments(realm, registers[words[1]], registers[words[2]],
+		    run->code->constants[words[3]], (uint32_t)realm->stack[run->base + FRAME_ARGC]);
+		return status;
 	default:
 		return EINVAL;
 	}
@@ -2086,6 +2412,7 @@ interpreter_class(
 	struct vm_realm *realm;
 	struct vm_function *function;
 	struct vm_symbol *symbol;
+	const struct vm_script_source *script;
 	vm_value value;
 	int status;
 
@@ -2109,6 +2436,15 @@ interpreter_class(
 		/* The running method's home object, in its function's data. */
 		function = interpreter_function(realm, run->base);
 		value = function->data;
+		status = 0;
+		break;
+	case VM_OP_LOAD_SCRIPT_BASE:
+		/* The base URL of the script or module the running code was made in (its closures inherit the source). */
+		function = interpreter_function(realm, run->base);
+		script = vm_script_source_of(function->source);
+		value = VM_VALUE_UNDEFINED;
+		if (script != NULL && script->base != NULL)
+			value = vm_value_cell(script->base);
 		status = 0;
 		break;
 	case VM_OP_GET_SUPER:
@@ -2401,6 +2737,150 @@ interpreter_bits(
 	return bits;
 }
 
+/* Marks what a captured call stack keeps: its text, and each frame's function name and source metadata. */
+static void
+interpreter_stack_trace_trace(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	struct vm_stack_trace *trace;
+	uint32_t index;
+
+	/* The text, once the stack was read. */
+	trace = (struct vm_stack_trace *)cell;
+	if (trace->text != NULL)
+		vm_heap_mark(heap, &trace->text->cell);
+
+	/* The frames, until then. */
+	for (index = 0; index < trace->count; index++) {
+		if (trace->frames[index].name != NULL)
+			vm_heap_mark(heap, &trace->frames[index].name->cell);
+		vm_heap_mark_value(heap, trace->frames[index].source);
+	}
+
+	/* Succeeded: what the stack names is kept. */
+	return;
+}
+
+/*
+ * Walks the realm's frames, innermost first: through each run's frames and
+ * on to the run it was entered from.  Stores up to limit frames in the
+ * trace (when it is not NULL) and the number of them in *count.
+ *
+ * A running native function leaves its caller's current instruction at the
+ * call or construction (the running instruction), so the position of a
+ * frame is that of the instruction its run stopped at, and of an outer
+ * frame the call it is waiting for.  When skip is a function, the frames up
+ * to and including the innermost one of that function are not kept (none
+ * are when it is not on the stack).
+ */
+static void
+interpreter_walk(
+	struct vm_realm *realm,
+	vm_value name_key,
+	vm_value skip,
+	uint32_t limit,
+	struct vm_stack_trace *trace,
+	uint32_t *count)
+{
+	struct interpreter *run;
+	struct vm_function *function;
+	struct vm_stack_frame *frame;
+	uint32_t base;
+	uint32_t pc;
+	uint32_t caller;
+	int skipping;
+
+	/* Without a skip every frame counts; with one, none does until it is found. */
+	skipping = skip != VM_VALUE_UNDEFINED;
+	*count = 0;
+	run = realm->running;
+	if (run == NULL)
+		return;
+	base = run->base;
+	pc = run->pc;
+	for (;;) {
+		function = interpreter_function(realm, base);
+
+		/* The frame of the function skipped to ends the skipping. */
+		if (skipping) {
+			if (realm->stack[base + FRAME_FUNCTION] == skip)
+				skipping = 0;
+		} else {
+			/* The frames after the limit are not looked at. */
+			if (*count >= limit)
+				break;
+
+			/* One frame: the function, where it stands, and whether new runs it. */
+			if (trace != NULL) {
+				frame = &trace->frames[*count];
+				frame->name = interpreter_frame_name(function, name_key);
+				frame->source = function->source;
+				frame->line = 0;
+				frame->column = 0;
+				vm_code_position(function->code, pc, &frame->line, &frame->column);
+				frame->flags = 0;
+				if ((realm->stack[base + FRAME_RESULT] & FRAME_CONSTRUCT) != 0U)
+					frame->flags = VM_FRAME_CONSTRUCT;
+			}
+			(*count)++;
+		}
+
+		/* The caller in the same run: it stands at the call that is waiting. */
+		caller = (uint32_t)realm->stack[base + FRAME_CALLER];
+		if (caller != 0U) {
+			pc = (uint32_t)realm->stack[base + FRAME_RETURN] - INTERPRETER_CALL_WORDS;
+			base = caller - 1U;
+			continue;
+		}
+
+		/* The entry frame: the run it was entered from stands where its native function was called. */
+		run = run->outer;
+		if (run == NULL)
+			break;
+		base = run->base;
+		pc = run->pc;
+	}
+
+	/* A function that was not found on the stack leaves no frames. */
+	if (skipping)
+		*count = 0;
+}
+
+/*
+ * Reports the name a frame's function is shown with: the name its code
+ * was given, or else its own name property when that holds a string; NULL
+ * when it has none.
+ */
+static struct vm_string *
+interpreter_frame_name(
+	struct vm_function *function,
+	vm_value name_key)
+{
+	struct vm_property property;
+	struct vm_string *name;
+	int managed;
+	int found;
+
+	/* The name the code was given. */
+	if (function->code->name != NULL && function->code->name->length != 0U)
+		return function->code->name;
+
+	/* A name set later (a function that was named for the variable it was assigned to). */
+	found = vm_object_get_own_ordinary(&function->object, name_key, &property);
+	if (found <= 0 || (property.attributes & VM_PROPERTY_ACCESSOR) != 0U)
+		return NULL;
+	managed = vm_value_is_string(*property.value);
+	if (!managed)
+		return NULL;
+	name = (struct vm_string *)vm_value_as_cell(*property.value);
+	if (name->length == 0U)
+		return NULL;
+
+	/* Succeeded: the name. */
+	return name;
+}
+
 /* Records where each frame stands, from the throwing frame outwards (line:column of its running instruction), for a developer's diagnosis. */
 static void
 interpreter_note_stack(
@@ -2442,4 +2922,203 @@ interpreter_note_stack(
 	}
 	if (getenv("BROWSER_STACK_ALL") != NULL)
 		fprintf(stderr, "throw: %s\n", realm->throw_stack);
+}
+
+/*
+ * Makes an arguments object follow its function's parameters: the indices
+ * below both the argument count and the slots' length whose unit names a
+ * slot of the environment read and write that slot from now on.
+ */
+static int
+interpreter_map_arguments(
+	struct vm_realm *realm,
+	vm_value arguments,
+	vm_value env,
+	vm_value slots,
+	uint32_t count)
+{
+	struct interpreter_arguments_map *map;
+	const struct vm_string *units;
+	struct vm_object *object;
+	uint32_t index;
+	uint32_t mapped;
+	uint16_t unit;
+
+	/* Only indices that have both an argument and a parameter follow. */
+	units = (const struct vm_string *)vm_value_as_cell(slots);
+	if (count > units->length)
+		count = units->length;
+	mapped = 0;
+	for (index = 0; index < count; index++) {
+		if (vm_string_at(units, index) != 0U)
+			mapped++;
+	}
+	if (mapped == 0)
+		return 0;
+	if (!vm_value_is_object(arguments) || !vm_value_is_cell(env) || vm_value_as_cell(env)->type != &vm_env_type)
+		return EINVAL;
+
+	/* The map (the object and the environment are in registers while it is made). */
+	map = vm_heap_alloc(realm->heap, &interpreter_arguments_map_type, sizeof(*map) + (size_t)count * sizeof(uint32_t));
+	if (map == NULL)
+		return ENOMEM;
+	map->env = (struct vm_env *)vm_value_as_cell(env);
+	map->count = count;
+	map->mapped = mapped;
+	for (index = 0; index < count; index++) {
+		unit = vm_string_at(units, index);
+		map->slots[index] = ARGUMENTS_UNMAPPED;
+		if (unit != 0U)
+			map->slots[index] = (uint32_t)unit - 1U;
+	}
+
+	/* The object reads and writes through it. */
+	object = (struct vm_object *)vm_value_as_cell(arguments);
+	object->internal = vm_value_cell(&map->cell);
+	object->native_operations = &interpreter_arguments_operations;
+	return 0;
+}
+
+/* Marks the environment an arguments map follows. */
+static void
+interpreter_arguments_map_trace(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	struct interpreter_arguments_map *map;
+
+	map = (struct interpreter_arguments_map *)cell;
+	if (map->env != NULL)
+		vm_heap_mark(heap, &map->env->cell);
+}
+
+/* Finds the environment slot a key of a following arguments object reads (0 when the key does not follow). */
+static int
+interpreter_arguments_slot(
+	struct vm_object *object,
+	vm_value key,
+	uint32_t *index,
+	vm_value **place)
+{
+	struct interpreter_arguments_map *map;
+
+	if (!vm_value_is_cell(object->internal))
+		return 0;
+	map = (struct interpreter_arguments_map *)vm_value_as_cell(object->internal);
+	if (!vm_value_is_array_index(key, index) || *index >= map->count || map->slots[*index] == ARGUMENTS_UNMAPPED)
+		return 0;
+	if (map->slots[*index] >= map->env->count)
+		return 0;
+	*place = &vm_env_slots(map->env)[map->slots[*index]];
+	return 1;
+}
+
+/* Stops an index of an arguments object following its parameter; with none left, it is an ordinary object again. */
+static void
+interpreter_arguments_unmap(
+	struct vm_object *object,
+	uint32_t index)
+{
+	struct interpreter_arguments_map *map;
+
+	map = (struct interpreter_arguments_map *)vm_value_as_cell(object->internal);
+	map->slots[index] = ARGUMENTS_UNMAPPED;
+	map->mapped--;
+	if (map->mapped == 0) {
+		object->native_operations = NULL;
+		object->internal = VM_VALUE_UNDEFINED;
+	}
+}
+
+/* [[GetOwnProperty]]: an index that follows its parameter has the parameter's value. */
+static int
+interpreter_arguments_get_own(
+	struct vm_object *object,
+	vm_value key,
+	struct vm_property *property)
+{
+	vm_value *place;
+	uint32_t index;
+	int found;
+
+	if (!interpreter_arguments_slot(object, key, &index, &place))
+		return 0;
+	found = vm_object_get_own_ordinary(object, key, property);
+	if (found <= 0 || (property->attributes & VM_PROPERTY_ACCESSOR) != 0U)
+		return found;
+	property->temporary = *place;
+	property->value = &property->temporary;
+	return 1;
+}
+
+/* [[DefineOwnProperty]]: the ordinary definition, then the parameter takes the value or stops following. */
+static int
+interpreter_arguments_define(
+	struct vm_realm *realm,
+	struct vm_object *object,
+	vm_value key,
+	const struct vm_descriptor *descriptor,
+	int *handled,
+	int *done)
+{
+	vm_value *place;
+	uint32_t index;
+	int status;
+
+	*handled = 0;
+	*done = 0;
+	if (!interpreter_arguments_slot(object, key, &index, &place))
+		return 0;
+
+	/* Without a realm (an assignment from C), the parameter takes the value and the ordinary write follows. */
+	if (realm == NULL) {
+		if ((descriptor->has & VM_HAS_VALUE) != 0U)
+			*place = descriptor->value;
+		return 0;
+	}
+
+	/* The ordinary definition (an absent value is the parameter's, which the property reads). */
+	*handled = 1;
+	status = vm_define_ordinary_property(realm, object, key, descriptor, done);
+	if (status != 0 || !*done)
+		return status;
+
+	/* An accessor or a read-only property stops following; a value goes to the parameter. */
+	if ((descriptor->has & (VM_HAS_GET | VM_HAS_SET)) != 0U) {
+		interpreter_arguments_unmap(object, index);
+		return 0;
+	}
+	if ((descriptor->has & VM_HAS_VALUE) != 0U)
+		*place = descriptor->value;
+	if ((descriptor->has & VM_HAS_WRITABLE) != 0U && (descriptor->attributes & VM_PROPERTY_WRITABLE) == 0U)
+		interpreter_arguments_unmap(object, index);
+	return 0;
+}
+
+/* [[Delete]]: a configurable index stops following, then the ordinary deletion. */
+static int
+interpreter_arguments_delete(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	vm_value key,
+	int *handled,
+	int *deleted)
+{
+	struct vm_property property;
+	vm_value *place;
+	uint32_t index;
+	int found;
+
+	UNUSED_PARAMETER(heap);
+	*handled = 0;
+	if (!interpreter_arguments_slot(object, key, &index, &place))
+		return 0;
+	found = vm_object_get_own_ordinary(object, key, &property);
+	if (found > 0 && (property.attributes & VM_PROPERTY_CONFIGURABLE) == 0U) {
+		*handled = 1;
+		*deleted = 0;
+		return 0;
+	}
+	interpreter_arguments_unmap(object, index);
+	return 0;
 }

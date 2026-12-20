@@ -8,17 +8,17 @@
 /*
  * The software authenticator of the tests (bind/webauthn-virtual.h).
  *
- * It keeps up to VIRTUAL_MAX credentials, each with a P-256 key pair made by libcrypto-compat's key generation, and
+ * It keeps up to VIRTUAL_MAX credentials, each with a P-256 key pair made by libcrypto's key generation, and
  * signs with ECDSA (FIPS 186-5 6.4.1) over the same library's Montgomery arithmetic: the library's public interface
  * has no signing for an EC key, so this uses its inner calls (cryc_*), which the engine's builds link.
  */
 
 #include "bind/webauthn-virtual.h"
 
-#include "userland/base/libcrypto-compat/cryc-bn.h"
-#include "userland/base/libcrypto-compat/cryc-ecc.h"
-#include "userland/base/libcrypto-compat/cryc-hash.h"
-#include "userland/base/libcrypto-compat/cryc-os.h"
+#include "userland/base/libcrypto/cryc-bn.h"
+#include "userland/base/libcrypto/cryc-ecc.h"
+#include "userland/base/libcrypto/cryc-hash.h"
+#include "userland/base/libcrypto/cryc-os.h"
 
 #include <errno.h>
 #include <stdlib.h>

@@ -1,4 +1,4 @@
-# The source lists of libbrowser, read by its Makefile and by apps/mikuscape-win32/Makefile.
+# The source lists of libbrowser, read by its Makefile and by apps/browser/win32/Makefile.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 LIBBROWSER_DIR := userland/desktop/libbrowser
 
@@ -8,7 +8,7 @@ LIBBROWSER_DIR := userland/desktop/libbrowser
 # The script core (the base library, the virtual machine and the JavaScript language), then the engine
 # over it (HTML, the DOM, CSS, the bindings, the network, the pages, the layout and the painting).
 # The operating-system layer for the POSIX systems (zedBSD, Linux, FreeBSD); the script core uses its
-# clocks, random bytes and files.  The Windows files are listed by apps/mikuscape-win32/Makefile.
+# clocks, random bytes and files.  The Windows files are listed by apps/browser/win32/Makefile.
 LIBBROWSER_OS_SOURCES := $(LIBBROWSER_DIR)/base/os-system-posix.c \
 	$(LIBBROWSER_DIR)/base/os-file-posix.c \
 	$(LIBBROWSER_DIR)/base/os-time-posix.c
@@ -110,6 +110,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/xml/dom.c \
 	$(LIBBROWSER_DIR)/css/tokenizer.c \
 	$(LIBBROWSER_DIR)/css/parser.c \
+	$(LIBBROWSER_DIR)/css/urange.c \
 	$(LIBBROWSER_DIR)/css/rule-model.c \
 	$(LIBBROWSER_DIR)/css/values.c \
 	$(LIBBROWSER_DIR)/css/canvas-values.c \
@@ -199,6 +200,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/page/link.c \
 	$(LIBBROWSER_DIR)/page/resource.c \
 	$(LIBBROWSER_DIR)/page/frame-load.c \
+	$(LIBBROWSER_DIR)/page/frame-policy.c \
 	$(LIBBROWSER_DIR)/page/script.c \
 	$(LIBBROWSER_DIR)/page/integrity.c \
 	$(LIBBROWSER_DIR)/page/module.c \
@@ -233,6 +235,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/canvas/canvas-image.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-text.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-path.c \
+	$(LIBBROWSER_DIR)/canvas/canvas-source.c \
 	$(LIBBROWSER_DIR)/image/png-encode.c \
 	$(LIBBROWSER_DIR)/image/jpeg.c \
 	$(LIBBROWSER_DIR)/image/png.c \
@@ -266,6 +269,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/layout/dump.c \
 	$(LIBBROWSER_DIR)/layout/hit.c \
 	$(LIBBROWSER_DIR)/layout/bounds.c \
+	$(LIBBROWSER_DIR)/layout/caret.c \
 	$(LIBBROWSER_DIR)/vector/vec-base.c \
 	$(LIBBROWSER_DIR)/vector/vec-path.c \
 	$(LIBBROWSER_DIR)/vector/vec-flatten.c \

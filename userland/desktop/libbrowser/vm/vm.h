@@ -74,11 +74,16 @@
 /* The bits of the canonical NaN, the one NaN a value holds. */
 #define VM_VALUE_NAN_BITS 0x7FF8000000000000ULL
 
+/* The longest string, in UTF-16 units (Chromium's; a longer one is a RangeError). */
+#define VM_STRING_LENGTH_MAX ((1U << 29) - 24U)
+
 /* The attributes of a property. */
 #define VM_PROPERTY_WRITABLE 0x1U
 #define VM_PROPERTY_ENUMERABLE 0x2U
 #define VM_PROPERTY_CONFIGURABLE 0x4U
 #define VM_PROPERTY_ACCESSOR 0x8U
+/* A native view's named property, which assignment does not see (only a virtual property carries it). */
+#define VM_PROPERTY_NAMED 0x10U
 
 /* The attributes of a property made by assignment. */
 #define VM_PROPERTY_DEFAULT (VM_PROPERTY_WRITABLE | VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE)
@@ -267,6 +272,11 @@ enum vm_intrinsic {
 	VM_INTRINSIC_ASYNC_GENERATOR_PROTOTYPE,
 	VM_INTRINSIC_ASYNC_GENERATOR_FUNCTION_PROTOTYPE,
 	VM_INTRINSIC_ASYNC_FROM_SYNC_ITERATOR_PROTOTYPE,
+	VM_INTRINSIC_EVAL,
+	VM_INTRINSIC_REGEXP_STRING_ITERATOR_PROTOTYPE,
+	VM_INTRINSIC_ERROR,
+	VM_INTRINSIC_ERROR_STACK_GETTER,
+	VM_INTRINSIC_ERROR_STACK_SETTER,
 	VM_INTRINSICS
 };
 
@@ -338,6 +348,7 @@ enum vm_object_kind {
 /* Heap and cell identity precede the callbacks that refer to them. */
 struct vm_heap;
 struct vm_cell;
+struct interpreter;
 
 /*
  * The behavior every cell of one kind shares.
@@ -550,6 +561,7 @@ struct vm_descriptor {
  * Get-own reports missing 0, found 1 or negative errno; other hooks return errno.
  * Virtual data belongs in property.temporary with value pointing to that member.
  * Define receives NULL realm for the heap-level assignment API; it cannot run JS.
+ * Get-own may mark a named property VM_PROPERTY_NAMED, which assignment skips.
  * Define/delete may leave handled false for ordinary fallback; own keys append
  * a prefix whose ordering is native policy. Callbacks cannot run user script.
  */
@@ -590,6 +602,91 @@ struct vm_function {
 	vm_value source;
 	/* VM-owned BoundTargetFunction is undefined for ordinary functions and traced for bound functions. */
 	vm_value bound_target;
+	/* The objects (an array, innermost first) a name the code does not bind is looked for in before the global ones, or undefined; inherited by nested closures. */
+	vm_value scope;
+};
+
+/* The errors of the script or module are muted: the page is told only "Script error." about them. */
+#define VM_SOURCE_MUTED		0x1U
+
+/* The code was made at run time (eval, the Function constructor): positions in it are inside that code's own text. */
+#define VM_SOURCE_DYNAMIC	0x2U
+
+/*
+ * The metadata of the script a function was made in (a classic script, an
+ * event handler, code made at run time).
+ *
+ * The embedder attaches it to the function it compiled (function->source),
+ * and every closure made in that function inherits it, so a function called
+ * long after its script ran still says where it came from.  url is the URL
+ * of the script (the one of the script that made the code, for code made at
+ * run time), NULL when none is known.  base is the URL import() resolves a
+ * specifier against in code of this script, NULL when the document's base
+ * URL at the time of the call is to be used.  Only native code makes one,
+ * and a script never sees the cell.
+ */
+struct vm_script_source {
+	struct vm_cell cell;
+	struct vm_string *url;
+	struct vm_string *base;
+	uint32_t flags;
+};
+
+/*
+ * One frame of a captured call stack: the function's name (NULL for an
+ * anonymous one), the source metadata of the script it is in (undefined
+ * when it has none), the position of the call or construction that is
+ * running in it (line 0 when not known), and VM_FRAME_CONSTRUCT when the
+ * function is being run by new.
+ */
+struct vm_stack_frame {
+	struct vm_string *name;
+	vm_value source;
+	uint32_t line;
+	uint32_t column;
+	uint32_t flags;
+};
+
+/* The frame's function is being run by new. */
+#define VM_FRAME_CONSTRUCT	0x1U
+
+/*
+ * The call stack as it was when an error was made, innermost frame first.
+ *
+ * An error object keeps it until the error's stack text is first read;
+ * then text holds that text and the frames are dropped (count 0).  The
+ * frames' names and source metadata are the cells it keeps alive.
+ */
+struct vm_stack_trace {
+	struct vm_cell cell;
+	struct vm_string *text;
+	uint32_t count;
+	struct vm_stack_frame frames[];
+};
+
+/*
+ * The flags in the first unit of a direct eval's record (the rest is the
+ * compiler's): the calling code is strict, it is scoped (its names may
+ * be its function's scope objects'), and it is an arrow function (its this
+ * is passed in a register).
+ */
+#define VM_EVAL_RECORD_STRICT	0x1U
+#define VM_EVAL_RECORD_SCOPED	0x2U
+#define VM_EVAL_RECORD_ARROW	0x4U
+
+/*
+ * Runs the source of a direct eval (the compiler's, which the realm's eval
+ * installs): the record of the call's scopes (a string constant of the
+ * calling code), the environment the call runs in, the this the code
+ * sees, and the calling function (for its scope objects and its source);
+ * stores the completion value.
+ */
+typedef int (*vm_direct_eval)(struct vm_realm *realm, vm_value source, vm_value record, vm_value env, vm_value this_value, struct vm_function *caller, vm_value *result);
+
+/* An array Array.prototype.join or toLocaleString is joining, on the C stack of the call, with the one it is nested in. */
+struct vm_join_frame {
+	const struct vm_join_frame *outer;
+	vm_value object;
 };
 
 /*
@@ -633,6 +730,8 @@ struct vm_realm {
 	struct vm_object *function_prototype;
 	struct vm_object *array_prototype;
 	struct vm_object *intrinsics[VM_INTRINSICS];
+	/* What runs a direct eval of the intrinsic eval (NULL until the global functions are installed). */
+	vm_direct_eval direct_eval;
 	struct vm_symbol *symbols[VM_SYMBOLS];
 	struct vm_object *lexicals;
 	vm_value exception;
@@ -644,6 +743,8 @@ struct vm_realm {
 	uint32_t throw_column;
 	vm_value callee;
 	vm_value new_target;
+	/* The innermost run of the interpreter in this realm (NULL when none), which links to the run that entered it. */
+	struct interpreter *running;
 	/* While a native of this realm runs: the realm that called it (NULL when none did), for the natives that act for their caller. */
 	struct vm_realm *caller;
 	vm_value *stack;
@@ -652,6 +753,8 @@ struct vm_realm {
 	unsigned depth;
 	/* Counts realm-aware property calls so native fallback chains cannot recurse without a bound. */
 	unsigned property_depth;
+	/* The arrays being joined now, innermost first: one met again joins as empty (a cycle). */
+	const struct vm_join_frame *joining;
 	void *host;
 	/* Where the microtasks of a retired realm are queued instead (a live realm that drains them), or NULL. */
 	struct vm_realm *job_target;
@@ -683,6 +786,13 @@ struct vm_job {
  */
 typedef void (*vm_job_report)(struct vm_realm *realm, vm_value exception, void *context);
 
+/*
+ * What a microtask checkpoint does with a job that ended with an error other
+ * than an exception, running out of memory or a request to end: the embedder
+ * says so and the checkpoint goes on with the next job.
+ */
+typedef void (*vm_job_failure)(struct vm_realm *realm, int status, void *context);
+
 /* Strings (string.c). */
 extern const struct vm_cell_type vm_string_type;
 
@@ -705,6 +815,7 @@ int vm_heap_create(struct vm_heap **heap, size_t limit);
 void vm_heap_destroy(struct vm_heap *heap);
 void vm_heap_set_stack_base(struct vm_heap *heap, const void *base);
 const void *vm_heap_stack_base(const struct vm_heap *heap);
+int vm_stack_check(struct vm_realm *realm);
 void *vm_heap_alloc(struct vm_heap *heap, const struct vm_cell_type *type, size_t size);
 void vm_heap_collect(struct vm_heap *heap);
 void vm_heap_set_stress(struct vm_heap *heap, int on);
@@ -775,6 +886,7 @@ void vm_heap_mark_value(struct vm_heap *heap, vm_value value);
 int vm_value_is_object(vm_value value);
 int vm_value_is_string(vm_value value);
 int vm_value_is_array_index(vm_value key, uint32_t *index);
+int vm_key_array_index(vm_value key, uint32_t *index);
 int vm_key_from_string(struct vm_heap *heap, struct vm_string *string, vm_value *key);
 vm_value vm_key_from_ascii(struct vm_heap *heap, const char *ascii);
 
@@ -791,10 +903,13 @@ struct vm_accessor *vm_accessor_create(struct vm_heap *heap, vm_value getter, vm
 int vm_object_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
 int vm_object_get_own_ordinary(struct vm_object *object, vm_value key, struct vm_property *property);
 int vm_object_find(struct vm_object *object, vm_value key, struct vm_property *property);
+int vm_object_lookup_ends(const struct vm_object *object, vm_value key, int *ends);
 int vm_object_define(struct vm_heap *heap, struct vm_object *object, vm_value key, vm_value value, uint32_t attributes);
 int vm_object_get(struct vm_object *object, vm_value key, vm_value *value);
 int vm_object_set(struct vm_heap *heap, struct vm_object *object, vm_value key, vm_value value, int *done);
 int vm_object_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *deleted);
+/* Moves elements of a dense array in one step when the generic per-index move would be plain own data access; *moved says whether it did. */
+int vm_array_move_dense(struct vm_object *array, uint32_t source, uint32_t target, uint32_t count, int *moved);
 /* EPERM reports a fixed-index shrink refusal after higher deletions and length restoration to the failed index plus one. */
 int vm_array_set_length(struct vm_heap *heap, struct vm_object *array, uint32_t length);
 int vm_object_own_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);
@@ -821,6 +936,14 @@ int vm_throw(struct vm_realm *realm, vm_value exception);
 int vm_throw_site(const struct vm_realm *realm, vm_value exception, uint32_t *line, uint32_t *column);
 const char *vm_throw_stack(const struct vm_realm *realm, vm_value exception);
 
+/* Source metadata and the call stack (function.c, interpreter.c). */
+extern const struct vm_cell_type vm_script_source_type;
+extern const struct vm_cell_type vm_stack_trace_type;
+struct vm_script_source *vm_script_source_create(struct vm_heap *heap, struct vm_string *url, struct vm_string *base, uint32_t flags);
+const struct vm_script_source *vm_script_source_of(vm_value source);
+vm_value vm_running_source(const struct vm_realm *realm);
+int vm_stack_capture(struct vm_realm *realm, uint32_t limit, vm_value skip, struct vm_stack_trace **trace);
+
 /* Realms (realm.c). */
 int vm_realm_create(struct vm_heap *heap, struct vm_realm **realm);
 
@@ -828,7 +951,7 @@ int vm_realm_create(struct vm_heap *heap, struct vm_realm **realm);
 int vm_realm_create_managed(struct vm_heap *heap, struct vm_realm **realm);
 void vm_realm_destroy(struct vm_realm *realm);
 int vm_enqueue_job(struct vm_realm *realm, vm_value callback, vm_value argument);
-int vm_run_jobs(struct vm_realm *realm, vm_job_report report, void *context);
+int vm_run_jobs(struct vm_realm *realm, vm_job_report report, vm_job_failure failure, void *context);
 size_t vm_jobs_pending(const struct vm_heap *heap);
 int vm_jobs_running(const struct vm_heap *heap);
 uint64_t vm_jobs_generation(const struct vm_heap *heap);
@@ -885,12 +1008,20 @@ int vm_relation(struct vm_realm *realm, int relation, vm_value left, vm_value ri
 int vm_typeof(struct vm_realm *realm, vm_value value, vm_value *result);
 int vm_throw_error(struct vm_realm *realm, int kind, const char *message);
 int vm_error_create(struct vm_realm *realm, int kind, const char *message, vm_value *error_value);
+int vm_stack_limit(struct vm_realm *realm, uint32_t *limit, int *kept);
+int vm_error_stack_define(struct vm_realm *realm, struct vm_object *error_object);
+int vm_error_capture(struct vm_realm *realm, struct vm_object *error_object);
 int vm_throw_type_error(struct vm_realm *realm, const char *message);
 int vm_throw_range_error(struct vm_realm *realm, const char *message);
 int vm_throw_reference_error(struct vm_realm *realm, const char *message);
 int vm_throw_not_defined(struct vm_realm *realm, vm_value key);
 int vm_throw_uninitialized(struct vm_realm *realm, vm_value key);
 int vm_throw_redeclared(struct vm_realm *realm, vm_value key);
+int vm_throw_define_refused(struct vm_realm *realm, struct vm_object *object, vm_value key);
+int vm_throw_string_length(struct vm_realm *realm);
+int vm_string_room(struct vm_realm *realm, size_t length, size_t extra);
+int vm_concat(struct vm_realm *realm, const struct vm_string *left, const struct vm_string *right, struct vm_string **result);
+int vm_units_string(struct vm_realm *realm, const uint16_t *units, size_t length, struct vm_string **result);
 int vm_is_space(uint16_t unit);
 
 /* Properties of any value, globals and enumeration (access.c). */
@@ -988,6 +1119,7 @@ void vm_complete_property_descriptor(struct vm_descriptor *descriptor);
 int vm_get_own_property(struct vm_realm *realm, struct vm_object *object, vm_value key, struct vm_descriptor *descriptor, int *found);
 int vm_get_own_descriptor(struct vm_object *object, vm_value key, struct vm_descriptor *descriptor);
 int vm_define_own_property(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *done);
+int vm_define_ordinary_property(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *done);
 int vm_same_value(vm_value left, vm_value right);
 int vm_for_in_start(struct vm_realm *realm, vm_value value, vm_value *iterator);
 int vm_for_in_next(struct vm_realm *realm, vm_value iterator, vm_value *key, int *done);

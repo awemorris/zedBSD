@@ -79,9 +79,9 @@ canvas_fill_rect(
 	rect[2] = x + width;
 	rect[3] = y + height;
 
-	/* A turned or clipped drawing is a shape of the path. */
-	if (!canvas_is_axis_aligned(&surface->state)) {
-		canvas_paint_rects(surface, CANVAS_OPERATION_PAINT, surface->state.fill.color, rect, NULL, note);
+	/* A turned or clipped drawing, or one painted from a gradient or a pattern, is a shape of the path. */
+	if (!canvas_is_axis_aligned(&surface->state) || surface->state.fill.source != NULL) {
+		canvas_paint_rects(surface, CANVAS_OPERATION_PAINT, &surface->state.fill, rect, NULL, note);
 		return;
 	}
 
@@ -119,7 +119,7 @@ canvas_clear_rect(
 
 	/* A turned or clipped drawing is a shape of the path (an opaque canvas paints black over, as below). */
 	if (!canvas_is_axis_aligned(&surface->state)) {
-		canvas_paint_rects(surface, CANVAS_OPERATION_CLEAR, 0, rect, NULL, note);
+		canvas_paint_rects(surface, CANVAS_OPERATION_CLEAR, NULL, rect, NULL, note);
 		return;
 	}
 	canvas_map_edges(&surface->state.matrix, rect, &outer);
@@ -225,8 +225,8 @@ canvas_stroke_rect(
 	user_inner[1] = inner.top;
 	user_inner[2] = inner.right;
 	user_inner[3] = inner.bottom;
-	if (!canvas_is_axis_aligned(&surface->state)) {
-		canvas_paint_rects(surface, CANVAS_OPERATION_PAINT, surface->state.stroke.color, user_outer, has_inner ? user_inner : NULL, note);
+	if (!canvas_is_axis_aligned(&surface->state) || surface->state.stroke.source != NULL) {
+		canvas_paint_rects(surface, CANVAS_OPERATION_PAINT, &surface->state.stroke, user_outer, has_inner ? user_inner : NULL, note);
 		return;
 	}
 

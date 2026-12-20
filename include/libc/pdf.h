@@ -22,7 +22,7 @@
  * also reads general PDF (stages 2 and 3: text in embedded and substituted
  * fonts, shadings, cross-reference and object streams, the filters,
  * encryption with the empty, the user's or the owner's password).  The
- * library depends on the C library, libz-compat, libjpeg-compat and
+ * library depends on the C library, libz, libjpeg and
  * libtruetype, and knows neither the window system nor the renderer.
  *
  * Every call that can fail reports 0 or an errno value: EINVAL for a misuse,

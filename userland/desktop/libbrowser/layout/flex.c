@@ -721,6 +721,7 @@ flex_item_layout(
 	uint64_t key;
 	uint64_t state;
 	uint64_t style;
+	int free_widths;
 	int measured;
 	int same;
 	int error;
@@ -743,6 +744,8 @@ flex_item_layout(
 		context = flex_hash(context, &child->grid_orthogonal, sizeof(child->grid_orthogonal));
 		context = flex_hash(context, &child->grid_room, sizeof(child->grid_room));
 		context = flex_hash(context, &child->max_width_hidden, sizeof(child->max_width_hidden));
+		free_widths = tree->max_content_level != 0 && tree->measuring == tree->max_content_level;
+		context = flex_hash(context, &free_widths, sizeof(free_widths));
 		style = flex_memo_style(child->style, 0);
 		key = flex_hash(context, &child->height_indefinite, sizeof(child->height_indefinite));
 		key = flex_hash(key, &style, sizeof(style));
@@ -1861,7 +1864,7 @@ flex_base_size(
 			}
 
 			/* The content's width without a limit (measured once, its percentages indefinite). */
-			error = layout_max_content(tree, child, &item->base);
+			error = layout_max_content_unlimited(tree, child, &item->base);
 			if (orthogonal) {
 				child->grid_orthogonal = 0;
 				child->grid_room = -1;
@@ -2047,7 +2050,7 @@ flex_base_size(
 		if (own->width.unit == CSS_UNIT_PX) {
 			content = layout_from_px(own->width.value) - sizing;
 		} else {
-			error = layout_max_content(tree, child, &content);
+			error = layout_max_content_unlimited(tree, child, &content);
 			if (error != 0)
 				return error;
 		}

@@ -10,11 +10,11 @@
  * and librdp + h264sw decoder integration.
  */
 
-#include "apps/mikuterm-common/launch.h"
-#include "apps/mikuterm-common/mikuterm.h"
-#include "apps/mikuterm-common/rdp-decoder.h"
-#include "apps/mikuterm-common/rdp-hosts.h"
-#include "apps/mikuterm-common/rdp-tab.h"
+#include "apps/terminal/common/launch.h"
+#include "apps/terminal/common/mikuterm.h"
+#include "apps/terminal/common/rdp-decoder.h"
+#include "apps/terminal/common/rdp-hosts.h"
+#include "apps/terminal/common/rdp-tab.h"
 #include "userland/desktop/librdp/rdp.h"
 
 #include <assert.h>

@@ -659,12 +659,13 @@ uri_finish(
 	vm_value *result)
 {
 	struct vm_string *string;
+	int status;
 
 	/* The string. */
-	string = vm_string_from_units(realm->heap, units->data, units->length);
+	status = vm_units_string(realm, units->data, units->length, &string);
 	wb_units_release(units);
-	if (string == NULL)
-		return ENOMEM;
+	if (status != 0)
+		return status;
 
 	/* Succeeded: its value. */
 	*result = vm_value_cell(string);

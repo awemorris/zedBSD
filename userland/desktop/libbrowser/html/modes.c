@@ -377,6 +377,42 @@ tb_mode_in_head(
 }
 
 /*
+ * Returns the element that a closed template would become the shadow root
+ * of, or NULL when it is not a declarative shadow root. Changes nothing.
+ * When closed is not NULL it receives whether the root is a closed one.
+ */
+struct dom_element *
+tb_declarative_shadow_host(
+	struct html_parser *p,
+	struct dom_element *template,
+	int *closed)
+{
+	struct dom_attribute *attribute;
+	struct dom_element *host;
+	struct vm_string *name;
+
+	/* Only a whole document's parse makes declarative shadow roots, and only from a template with contents. */
+	if (!p->shadow_roots || p->context != NULL || template->content == NULL || template->node.parent == NULL || template->node.parent->type != DOM_ELEMENT)
+		return NULL;
+	name = vm_atom_from_ascii(p->heap, "shadowrootmode");
+	if (name == NULL)
+		return NULL;
+	attribute = dom_element_find_attribute(template, DOM_NS_NONE, name);
+	if (attribute == NULL)
+		return NULL;
+	if (!vm_string_equal_ascii(attribute->value, "open") && !vm_string_equal_ascii(attribute->value, "closed"))
+		return NULL;
+
+	/* The host must be able to have a shadow tree. */
+	host = (struct dom_element *)template->node.parent;
+	if (!dom_can_attach_shadow(host))
+		return NULL;
+	if (closed != NULL)
+		*closed = vm_string_equal_ascii(attribute->value, "closed");
+	return host;
+}
+
+/*
  * A closed template with a shadowrootmode of open or closed, directly in an
  * element that can host a shadow tree and has none, is that element's
  * shadow root: its content moves there and the template goes.
@@ -387,32 +423,13 @@ modes_declarative_shadow(
 	struct html_parser *p,
 	struct dom_element *template)
 {
-	struct dom_attribute *attribute;
 	struct dom_shadow_root *root;
 	struct dom_element *host;
 	struct dom_node *child;
-	struct vm_string *name;
 	int closed;
 
-	/* Only a whole document's parse makes declarative shadow roots, and only from a template with contents. */
-	if (p->context != NULL || template->content == NULL || template->node.parent == NULL || template->node.parent->type != DOM_ELEMENT)
-		return;
-	name = vm_atom_from_ascii(p->heap, "shadowrootmode");
-	if (name == NULL)
-		return;
-	attribute = dom_element_find_attribute(template, DOM_NS_NONE, name);
-	if (attribute == NULL)
-		return;
-	if (vm_string_equal_ascii(attribute->value, "open"))
-		closed = 0;
-	else if (vm_string_equal_ascii(attribute->value, "closed"))
-		closed = 1;
-	else
-		return;
-
-	/* The host must be able to have a shadow tree. */
-	host = (struct dom_element *)template->node.parent;
-	if (!dom_can_attach_shadow(host))
+	host = tb_declarative_shadow_host(p, template, &closed);
+	if (host == NULL)
 		return;
 	root = dom_shadow_attach(host, closed);
 	if (root == NULL) {

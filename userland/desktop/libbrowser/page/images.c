@@ -33,6 +33,13 @@
 #define IMAGES_DEPTH		512
 
 /*
+ * The location an <img> that names no image is watched under.  It is no
+ * image of the table's: images_fetch takes only resolved URLs, so the table
+ * never holds an entry for it, and the watch ends with an error event.
+ */
+#define IMAGES_NO_LOCATION	""
+
+/*
  * One image of the page: the location its source resolved to (the key),
  * the decoded bitmap, whether it failed, and while it is being fetched its
  * request and the page it is for.  The table holds pointers to these, so
@@ -105,7 +112,9 @@ page_images_init(
 /*
  * Fetches, on the page's thread, the images a work lent to the style thread
  * met new (it starts no fetch itself), as the layout would have when it met
- * them; a failure is the image's, as it is for the layout.  Reports 0.
+ * them; a failure is the image's, as it is for the layout.  The ones decided
+ * at once count in images_generation, which lays the page out again.
+ * Reports 0.
  */
 int
 page_images_fetch_deferred(
@@ -114,16 +123,28 @@ page_images_fetch_deferred(
 	struct page_image *image;
 	char **location;
 	size_t index;
+	int settled;
+	int error;
 
 	/* Each location, fetched when it is still new (a failure stays in its entry, or leaves it to the next layout). */
+	settled = 0;
 	for (index = 0; index < page->images_deferred.count; index++) {
 		location = wb_vector_at(&page->images_deferred, index);
-		(void)images_fetch(page, *location, 0, &image);
+		error = images_fetch(page, *location, 0, &image);
+		/* One decided at once (an object URL's Blob, or a request that could not start) gets no loader's callback. */
+		if (error == 0 && image->request == NULL)
+			settled = 1;
 		free(*location);
 	}
 
 	/* None waits any more. */
 	wb_vector_clear(&page->images_deferred);
+
+	/* The page is laid out again with the images decided now (once for them all), as images_arrived does for each that comes later. */
+	if (settled) {
+		page->images_generation++;
+		dom_note_change(&page->document->node, DOM_CHANGE_RESOURCE, NULL, NULL);
+	}
 	return 0;
 }
 
@@ -237,6 +258,13 @@ page_image_by_url(
 	wb_buffer_init(&text);
 	wb_buffer_init(&location);
 	error = vm_string_to_utf8(url, &text);
+
+	/* A URL that names nothing names no image. */
+	if (error == 0 && page_url_blank(wb_buffer_string(&text))) {
+		wb_buffer_release(&text);
+		wb_buffer_release(&location);
+		return NULL;
+	}
 
 	/* Its location against the page's. */
 	if (error == 0)
@@ -374,6 +402,12 @@ images_source(
 	if (error != 0) {
 		wb_buffer_release(&href);
 		return error;
+	}
+
+	/* A source that names nothing is not the page's own location. */
+	if (page_url_blank(wb_buffer_string(&href))) {
+		wb_buffer_release(&href);
+		return 0;
 	}
 
 	/* The location it names; a source that is not a URL has none. */
@@ -830,7 +864,7 @@ images_svg(
  * Takes a canvas's change (bind_host.canvas_changed; its context is the
  * page): a picture that came, went or changed size lays the page out
  * again (the box's image is another), one only drawn on paints it again.
- * A canvas of another document is not this page's to show.
+ * A canvas of a document the page does not show changes nothing.
  */
 void
 page_canvas_changed(
@@ -840,9 +874,9 @@ page_canvas_changed(
 {
 	struct page *page;
 
-	/* Only the page's own document is shown by it. */
+	/* Only a document the page shows: its own, or that of one of its iframes. */
 	page = context;
-	if (element->node.document != page->document)
+	if (!page_document_shown(page, element->node.document))
 		return;
 
 	/* A drawn-on picture is painted again. */
@@ -890,7 +924,18 @@ page_image_host(
 		return ENOMEM;
 	wb_buffer_init(&location);
 	error = images_source(page, element, src, &location, &found);
-	if (error != 0 || !found) {
+	if (error == 0 && !found) {
+		/* An image with a src attribute that names nothing fails at once, and its error event fires. */
+		if (dom_element_find_attribute(element, DOM_NS_NONE, src) != NULL && page->base != NULL) {
+			if (restart || !element->image_watched)
+				error = images_watch(page, element, IMAGES_NO_LOCATION);
+			if (error == 0 && state != NULL)
+				state->state = BIND_IMAGE_BROKEN;
+		}
+		wb_buffer_release(&location);
+		return error;
+	}
+	if (error != 0) {
 		wb_buffer_release(&location);
 		return error;
 	}
@@ -1203,8 +1248,6 @@ images_origin_record(
 {
 	struct wb_buffer target;
 	struct wb_buffer owner;
-	const char *value;
-	size_t value_length;
 	int target_web;
 	int owner_web;
 	int same;
@@ -1238,23 +1281,117 @@ images_origin_record(
 	/* Another origin's picture says in its response whether the page's origin may read it. */
 	if (headers == NULL || !target_web)
 		goto done;
-	value = images_header_value(headers, headers_length, "Access-Control-Allow-Origin", &value_length);
-	if (value == NULL)
-		goto done;
-	if (value_length == 1U && value[0] == '*') {
-		image->cors_anonymous = 1;
-		goto done;
-	}
-	if (value_length == owner.length && memcmp(value, owner.data, value_length) == 0) {
-		image->cors_anonymous = 1;
-		value = images_header_value(headers, headers_length, "Access-Control-Allow-Credentials", &value_length);
-		if (value != NULL && value_length == 4U && memcmp(value, "true", 4U) == 0)
-			image->cors_credentials = 1;
-	}
+	image->cors_anonymous = page_cors_allows(page, headers, headers_length, 0);
+	image->cors_credentials = page_cors_allows(page, headers, headers_length, 1);
 
 done:
 	wb_buffer_release(&target);
 	wb_buffer_release(&owner);
+}
+
+/*
+ * Writes the serialization of the page's origin ("scheme://host:port" for a
+ * web page, "null" for any other), as an Origin header carries it.
+ */
+int
+page_origin_text(
+	const struct page *page,
+	struct wb_buffer *origin)
+{
+	struct wb_buffer text;
+	int web;
+	int error;
+
+	/* A web page's origin; any other page's is opaque. */
+	web = 0;
+	wb_buffer_init(&text);
+	error = page->base != NULL ? images_origin_text(page->base, &web, &text) : EINVAL;
+	if (error == ENOMEM) {
+		wb_buffer_release(&text);
+		return error;
+	}
+	if (error == 0 && web)
+		error = wb_buffer_append(origin, text.data, text.length);
+	else
+		error = wb_buffer_append_string(origin, "null");
+	wb_buffer_release(&text);
+	return error;
+}
+
+/*
+ * Tells whether the headers of another origin's response ("Name: value"
+ * lines, each ending in a line feed) let the page's origin read it: its
+ * Access-Control-Allow-Origin is "*" or the page's origin, or, for a request
+ * made with credentials, exactly the page's origin with
+ * Access-Control-Allow-Credentials "true".
+ */
+int
+page_cors_allows(
+	const struct page *page,
+	const char *headers,
+	size_t length,
+	int credentials)
+{
+	struct wb_buffer owner;
+	const char *value;
+	size_t value_length;
+	int allowed;
+
+	/* The origin the response names. */
+	if (headers == NULL)
+		return 0;
+	value = images_header_value(headers, length, "Access-Control-Allow-Origin", &value_length);
+	if (value == NULL)
+		return 0;
+	if (!credentials && value_length == 1U && value[0] == '*')
+		return 1;
+
+	/* Exactly the page's origin, and the credentials allowed for a request that had them. */
+	wb_buffer_init(&owner);
+	allowed = page_origin_text(page, &owner) == 0 && value_length == owner.length &&
+	    memcmp(value, owner.data, value_length) == 0;
+	wb_buffer_release(&owner);
+	if (allowed && credentials) {
+		value = images_header_value(headers, length, "Access-Control-Allow-Credentials", &value_length);
+		allowed = value != NULL && value_length == 4U && memcmp(value, "true", 4U) == 0;
+	}
+	return allowed;
+}
+
+/*
+ * Tells whether a location is of the page's own origin: a data: or blob:
+ * URL, a web URL of the page's web origin, or a local file when the page
+ * is one.  What a canvas needs to know of a video it draws.
+ */
+int
+page_url_own_origin(
+	const struct page *page,
+	const char *url)
+{
+	struct wb_buffer target;
+	struct wb_buffer owner;
+	int target_web;
+	int owner_web;
+	int same;
+	int own;
+
+	if (strncmp(url, "data:", 5U) == 0 || strncmp(url, "blob:", 5U) == 0)
+		return 1;
+	if (page->base == NULL)
+		return 0;
+	own = 0;
+	wb_buffer_init(&target);
+	wb_buffer_init(&owner);
+	target_web = 0;
+	owner_web = 0;
+	if (images_origin_text(url, &target_web, &target) == 0 && images_origin_text(page->base, &owner_web, &owner) == 0) {
+		same = strcmp(wb_buffer_string(&target), wb_buffer_string(&owner)) == 0;
+		if ((same && !target_web && strcmp(wb_buffer_string(&target), "file") == 0) || (same && target_web && owner_web))
+			own = 1;
+	}
+	wb_buffer_release(&target);
+	wb_buffer_release(&owner);
+	return own;
 }
 
 /*
@@ -1328,9 +1465,13 @@ page_element_bitmap(
 	struct bind_image state;
 	int error;
 
-	/* Only an <img> of this page's document has a picture here. */
+	/* A <video> gives the frame its element holds. */
 	page = context;
 	*flags = 0;
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_VIDEO)
+		return page_media_picture(page, element, flags);
+
+	/* Only an <img> of this page's document has a picture here. */
 	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG)
 		return NULL;
 	error = page_image_host(page, element, 0, &state);

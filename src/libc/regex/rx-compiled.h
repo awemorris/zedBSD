@@ -1,0 +1,39 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * What regcomp makes and regexec reads; regex_t's __opaque points to it.
+ */
+
+#ifndef SRC_LIBC_REGEX_RX_COMPILED_H
+#define SRC_LIBC_REGEX_RX_COMPILED_H
+
+#include "src/libc/regex/rx-prog.h"
+#include "src/libc/regex/rx-text.h"
+
+#include <regex.h>
+
+struct zed_rx_compiled {
+	/* The tree (finished), with its sets. */
+	struct zed_rx_tree tree;
+
+	/* The programs ZED_RX_FORWARD (also the scan program) and ZED_RX_BACKWARD. */
+	struct zed_rx_pool pool;
+
+	/* The cflags of regcomp. */
+	int cflags;
+};
+
+/*
+ * The match of regexec over a subject: fills pmatch[0 .. nmatch - 1] as
+ * design 3.2 and returns REG_OK, or returns REG_NOMATCH or REG_ESPACE with
+ * pmatch unchanged.  nmatch is already 0 for REG_NOSUB.  force_search 1 uses
+ * the search of design 6.6 even without back references (for tests).
+ */
+int __zed_rx_match(const struct zed_rx_compiled *compiled, const struct zed_rx_subject *subject, size_t nmatch, regmatch_t *pmatch, int force_search);
+
+#endif

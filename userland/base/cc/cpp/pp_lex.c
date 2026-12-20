@@ -1104,11 +1104,15 @@ intern_identifier(
  * gives position back, so that the caller ends its token there.  A name with
  * a value that C99 6.4.3 does not allow is diagnosed (unless mode asks for
  * silence) and still read as a whole, so that the token is not split.  The
- * ranges of Annex D are not checked.  in_identifier is accepted for the
- * callers' sake: the same constraint applies wherever the name stands.
+ * ranges of Annex D are not checked.  The callers are the identifier rules:
+ * a name in a character constant or string literal is checked where the
+ * literal is converted.
  *
  * Values referenced: C99 6.4.3 paragraph 2: no value below 00A0 other than
- * 0024, 0040 and 0060, none from D800 to DFFF, none above 10FFFF.
+ * 0024, 0040 and 0060, none from D800 to DFFF, none above 10FFFF.  [C23]
+ * 6.4.3 paragraph 2: outside a character constant or string literal no
+ * control character and no member of the basic character set, which holds
+ * $, @ and ` (5.2.1), so nothing below 00A0.
  */
 static size_t
 scan_ucn(
@@ -1145,9 +1149,10 @@ scan_ucn(
 	/* Applies the three prohibitions of the constraint. */
 	forbidden = 0;
 	if (value < 0xA0UL &&
-	    value != 0x24UL &&
-	    value != 0x40UL &&
-	    value != 0x60UL)
+	    (pp->options->standard >= PP_STD_C23 ||
+	     (value != 0x24UL &&
+	      value != 0x40UL &&
+	      value != 0x60UL)))
 		forbidden = 1;
 	else if (value >= 0xD800UL && value <= 0xDFFFUL)
 		forbidden = 1;

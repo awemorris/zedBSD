@@ -95,34 +95,42 @@ static const struct vm_native_operations typed_operations = {
  * and has no prototype property.
  */
 static const char typed_prelude[] =
-	"(function (P, T, A) {\n"
+	"(function (P, T, A, S, C) {\n"
 	"  var AP = Array.prototype;\n"
 	"  function def(o, name, f) { Object.defineProperty(o, name, { value: f, writable: true, configurable: true, enumerable: false }); }\n"
 	"  function named(f, name) { Object.defineProperty(f, 'name', { value: name, configurable: true }); return f; }\n"
-	"  function viaArray(name) { var f = AP[name]; def(P, name, named({ m() { return f.apply(this, arguments); } }.m, name)); }\n"
+	"  function viaArray(name) { var f = AP[name]; def(P, name, named({ m() { A(this); return f.apply(this, arguments); } }.m, name)); }\n"
 	"  ['indexOf', 'lastIndexOf', 'includes', 'join', 'reverse', 'find', 'findIndex', 'findLast', 'findLastIndex', 'fill',\n"
 	"   'copyWithin', 'at', 'toLocaleString'].forEach(viaArray);\n"
 	"  var lengthOf = Object.getOwnPropertyDescriptor(P, 'length').get;\n"
+	"  var apply = Function.prototype.call.bind(Function.prototype.apply);\n"
 	"  function callable(f) { if (typeof f !== 'function') throw new TypeError('callbackfn is not a function'); }\n"
 	"  def(P, 'forEach', { forEach(f) {\n"
-	"    var n = lengthOf.call(this), t = arguments[1], i;\n"
+	"    A(this);\n"
+	"    var n = apply(lengthOf, this, []), t = arguments[1], i;\n"
 	"    callable(f);\n"
-	"    for (i = 0; i < n; i++) f.call(t, this[i], i, this);\n"
+	"    if (t === undefined) for (i = 0; i < n; i++) f(this[i], i, this);\n"
+	"    else for (i = 0; i < n; i++) apply(f, t, [this[i], i, this]);\n"
 	"  } }.forEach);\n"
 	"  def(P, 'every', { every(f) {\n"
-	"    var n = lengthOf.call(this), t = arguments[1], i;\n"
+	"    A(this);\n"
+	"    var n = apply(lengthOf, this, []), t = arguments[1], i;\n"
 	"    callable(f);\n"
-	"    for (i = 0; i < n; i++) if (!f.call(t, this[i], i, this)) return false;\n"
+	"    if (t === undefined) { for (i = 0; i < n; i++) if (!f(this[i], i, this)) return false; }\n"
+	"    else for (i = 0; i < n; i++) if (!apply(f, t, [this[i], i, this])) return false;\n"
 	"    return true;\n"
 	"  } }.every);\n"
 	"  def(P, 'some', { some(f) {\n"
-	"    var n = lengthOf.call(this), t = arguments[1], i;\n"
+	"    A(this);\n"
+	"    var n = apply(lengthOf, this, []), t = arguments[1], i;\n"
 	"    callable(f);\n"
-	"    for (i = 0; i < n; i++) if (f.call(t, this[i], i, this)) return true;\n"
+	"    if (t === undefined) { for (i = 0; i < n; i++) if (f(this[i], i, this)) return true; }\n"
+	"    else for (i = 0; i < n; i++) if (apply(f, t, [this[i], i, this])) return true;\n"
 	"    return false;\n"
 	"  } }.some);\n"
 	"  def(P, 'reduce', { reduce(f) {\n"
-	"    var n = lengthOf.call(this), i = 0, acc;\n"
+	"    A(this);\n"
+	"    var n = apply(lengthOf, this, []), i = 0, acc;\n"
 	"    callable(f);\n"
 	"    if (arguments.length > 1) acc = arguments[1];\n"
 	"    else if (n === 0) throw new TypeError('Reduce of empty array with no initial value');\n"
@@ -131,7 +139,8 @@ static const char typed_prelude[] =
 	"    return acc;\n"
 	"  } }.reduce);\n"
 	"  def(P, 'reduceRight', { reduceRight(f) {\n"
-	"    var n = lengthOf.call(this), i = n - 1, acc;\n"
+	"    A(this);\n"
+	"    var n = apply(lengthOf, this, []), i = n - 1, acc;\n"
 	"    callable(f);\n"
 	"    if (arguments.length > 1) acc = arguments[1];\n"
 	"    else if (n === 0) throw new TypeError('Reduce of empty array with no initial value');\n"
@@ -139,32 +148,41 @@ static const char typed_prelude[] =
 	"    for (; i >= 0; i--) acc = f(acc, this[i], i, this);\n"
 	"    return acc;\n"
 	"  } }.reduceRight);\n"
-	"  function make(self, n) { return new self.constructor(n); }\n"
 	"  def(P, 'map', { map(f, thisArg) {\n"
-	"    var n = this.length, r = make(this, n), i;\n"
-	"    for (i = 0; i < n; i++) r[i] = f.call(thisArg, this[i], i, this);\n"
+	"    A(this);\n"
+	"    var n = apply(lengthOf, this, []), r, i;\n"
+	"    callable(f);\n"
+	"    r = S(this, n);\n"
+	"    if (thisArg === undefined) for (i = 0; i < n; i++) r[i] = f(this[i], i, this);\n"
+	"    else for (i = 0; i < n; i++) r[i] = apply(f, thisArg, [this[i], i, this]);\n"
 	"    return r;\n"
 	"  } }.map);\n"
 	"  def(P, 'filter', { filter(f, thisArg) {\n"
-	"    var kept = [], i;\n"
-	"    for (i = 0; i < this.length; i++) if (f.call(thisArg, this[i], i, this)) kept.push(this[i]);\n"
-	"    var r = make(this, kept.length);\n"
+	"    A(this);\n"
+	"    var n = apply(lengthOf, this, []), kept = [], i, v, r;\n"
+	"    callable(f);\n"
+	"    for (i = 0; i < n; i++) {\n"
+	"      v = this[i];\n"
+	"      if (thisArg === undefined ? f(v, i, this) : apply(f, thisArg, [v, i, this])) kept[kept.length] = v;\n"
+	"    }\n"
+	"    r = S(this, kept.length);\n"
 	"    for (i = 0; i < kept.length; i++) r[i] = kept[i];\n"
 	"    return r;\n"
 	"  } }.filter);\n"
 	"  def(P, 'sort', { sort(cmp) {\n"
+	"    A(this);\n"
 	"    var a = AP.slice.call(this), i;\n"
 	"    a.sort(cmp || function (x, y) { return x < y ? -1 : x > y ? 1 : 0; });\n"
 	"    for (i = 0; i < a.length; i++) this[i] = a[i];\n"
 	"    return this;\n"
 	"  } }.sort);\n"
-	"  def(P, 'toSorted', { toSorted(cmp) { return this.slice().sort(cmp); } }.toSorted);\n"
-	"  def(P, 'toReversed', { toReversed() { return this.slice().reverse(); } }.toReversed);\n"
-	"  def(P, 'with', { with(index, value) { var r = this.slice(); r[index < 0 ? this.length + index : index] = value; return r; } }.with);\n"
+	"  def(P, 'toSorted', { toSorted(cmp) { A(this); return C(this).sort(cmp); } }.toSorted);\n"
+	"  def(P, 'toReversed', { toReversed() { A(this); return C(this).reverse(); } }.toReversed);\n"
+	"  def(P, 'with', { with(index, value) { A(this); var r = C(this); r[index < 0 ? this.length + index : index] = value; return r; } }.with);\n"
 	"  def(P, 'toString', AP.toString);\n"
-	"  def(P, 'keys', { keys() { return AP.keys.call(this); } }.keys);\n"
-	"  def(P, 'entries', { entries() { return AP.entries.call(this); } }.entries);\n"
-	"  var values = { values() { return AP.values.call(this); } }.values;\n"
+	"  def(P, 'keys', { keys() { A(this); return AP.keys.call(this); } }.keys);\n"
+	"  def(P, 'entries', { entries() { A(this); return AP.entries.call(this); } }.entries);\n"
+	"  var values = { values() { A(this); return AP.values.call(this); } }.values;\n"
 	"  def(P, 'values', values);\n"
 	"  def(P, Symbol.iterator, values);\n"
 	"  def(T, 'of', { of() { var r = new this(arguments.length), i; for (i = 0; i < arguments.length; i++) r[i] = arguments[i]; return r; } }.of);\n"
@@ -440,6 +458,18 @@ js_typed_detach(
 		return;
 	buffer->length = 0;
 	buffer->detached = 1;
+}
+
+/* Tells whether a typed array has a detached buffer. */
+int
+js_typed_view_detached(
+	vm_value value)
+{
+	struct typed_view *view;
+
+	/* A DataView is not asked: an iterator over a detached one ends at once. */
+	view = typed_view_of(value);
+	return view != NULL && view->buffer->detached;
 }
 
 /* Tells whether an ArrayBuffer was detached. */
@@ -844,6 +874,27 @@ typed_this(
 	return vm_throw_type_error(realm, "this is not a typed array.");
 }
 
+/* The prelude's ValidateTypedArray(value): throws unless value is a typed array whose buffer is not detached. */
+static int
+typed_validate(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct typed_view *view;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	view = typed_view_of(js_argument(args, count, 0));
+	if (view == NULL)
+		return vm_throw_type_error(realm, "this is not a typed array.");
+	if (view->buffer->detached)
+		return vm_throw_type_error(realm, "Cannot perform %TypedArray%.prototype method on a detached ArrayBuffer");
+	return 0;
+}
+
 /* A relative index argument clamped into [0, length]. */
 static int
 typed_relative(
@@ -1126,7 +1177,173 @@ typed_prototype_of(
 	return realm->intrinsics[VM_INTRINSIC_TYPED_PROTOTYPE_0 + view->type];
 }
 
-/* %TypedArray%.prototype.subarray(begin, end): a view of the same bytes. */
+/* Tells whether an element type holds BigInts (its content type). */
+static int
+typed_type_is_bigint(
+	uint32_t type)
+{
+	return type == TYPED_BIGINT64 || type == TYPED_BIGUINT64;
+}
+
+/*
+ * SpeciesConstructor(exemplar, the exemplar type's constructor): *constructor is the species to construct with,
+ * or undefined when it is the default one (no constructor property, no species, or the type's own constructor of this realm).
+ */
+static int
+typed_species_constructor(
+	struct vm_realm *realm,
+	vm_value exemplar,
+	const struct typed_view *view,
+	vm_value *constructor)
+{
+	struct vm_object *object;
+	struct vm_function *function;
+	vm_value key;
+	vm_value species;
+	int status;
+
+	*constructor = VM_VALUE_UNDEFINED;
+	key = vm_key_from_ascii(realm->heap, "constructor");
+	if (key == VM_VALUE_EMPTY)
+		return ENOMEM;
+	status = vm_get(realm, exemplar, key, &species);
+	if (status != 0)
+		return status;
+	if (species == VM_VALUE_UNDEFINED)
+		return 0;
+	if (!vm_value_is_object(species))
+		return vm_throw_type_error(realm, "object.constructor is not an object");
+	status = vm_get(realm, species, vm_symbol_key(realm, VM_SYMBOL_SPECIES), &species);
+	if (status != 0)
+		return status;
+	if (species == VM_VALUE_UNDEFINED || species == VM_VALUE_NULL)
+		return 0;
+	if (!vm_value_is_constructor(species))
+		return vm_throw_type_error(realm, "object.constructor[Symbol.species] is not a constructor");
+
+	/* The type's own constructor of this realm makes what the default path makes, without the call. */
+	object = (struct vm_object *)vm_value_as_cell(species);
+	if (object->kind == VM_KIND_FUNCTION) {
+		function = (struct vm_function *)object;
+		if (function->construct == typed_news[view->type] && function->realm == realm)
+			return 0;
+	}
+	*constructor = species;
+	return 0;
+}
+
+/*
+ * TypedArraySpeciesCreate(exemplar, arguments): a typed array of the exemplar's species, made with (length),
+ * or with (the exemplar's buffer, offset, length) for a subarray.
+ */
+static int
+typed_species_create(
+	struct vm_realm *realm,
+	vm_value exemplar,
+	const struct typed_view *view,
+	int subarray,
+	uint32_t offset,
+	uint32_t length,
+	vm_value *result)
+{
+	struct typed_view *made;
+	vm_value constructor;
+	vm_value arguments[3];
+	int status;
+
+	status = typed_species_constructor(realm, exemplar, view, &constructor);
+	if (status != 0)
+		return status;
+
+	/* The default constructor: the type's own array (the constructor's own checks, done here). */
+	if (constructor == VM_VALUE_UNDEFINED) {
+		if (!subarray)
+			return typed_make_array(realm, (int)view->type, typed_prototype_of(realm, view), length, result);
+		if (typed_view_detached(view))
+			return vm_throw_type_error(realm, "Cannot perform Construct on a detached ArrayBuffer");
+		return typed_make_view(realm, (int)view->type, typed_prototype_of(realm, view), view->buffer_object, offset, length, 0, result);
+	}
+
+	/* Another constructor (TypedArrayCreateFromConstructor): its result must be a usable typed array of the same content type. */
+	if (subarray) {
+		arguments[0] = view->buffer_object;
+		arguments[1] = vm_value_number((double)offset);
+		arguments[2] = vm_value_number((double)length);
+		status = vm_construct(realm, constructor, arguments, 3, constructor, result);
+	} else {
+		arguments[0] = vm_value_number((double)length);
+		status = vm_construct(realm, constructor, arguments, 1, constructor, result);
+	}
+	if (status != 0)
+		return status;
+	made = typed_view_of(*result);
+	if (made == NULL)
+		return vm_throw_type_error(realm, "species constructor did not return a typed array");
+	if (typed_view_detached(made))
+		return vm_throw_type_error(realm, "species constructor returned a typed array on a detached ArrayBuffer");
+	if (!subarray && typed_view_length(made) < length)
+		return vm_throw_type_error(realm, "species constructor returned a typed array that is too short");
+	if (typed_type_is_bigint(made->type) != typed_type_is_bigint(view->type))
+		return vm_throw_type_error(realm, "species constructor returned a typed array of another content type");
+	return 0;
+}
+
+/* The prelude's TypedArraySpeciesCreate(exemplar, length), for map and filter (which validated the exemplar). */
+static int
+typed_prelude_species(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct typed_view *view;
+	double length;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	view = typed_view_of(js_argument(args, count, 0));
+	if (view == NULL)
+		return vm_throw_type_error(realm, "this is not a typed array.");
+	status = js_builtin_integer(realm, js_argument(args, count, 1), &length);
+	if (status != 0)
+		return status;
+	if (length < 0.0 || length > (double)UINT32_MAX)
+		return vm_throw_range_error(realm, "Invalid typed array length");
+	return typed_species_create(realm, js_argument(args, count, 0), view, 0, 0, (uint32_t)length, result);
+}
+
+/* The prelude's copy of a typed array as the same type (TypedArrayCreateSameType and its elements), for toSorted, toReversed and with. */
+static int
+typed_prelude_copy(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct typed_view *view;
+	struct typed_view *copy;
+	uint32_t length;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	view = typed_view_of(js_argument(args, count, 0));
+	if (view == NULL)
+		return vm_throw_type_error(realm, "this is not a typed array.");
+	length = typed_view_length(view);
+	status = typed_make_array(realm, (int)view->type, typed_prototype_of(realm, view), length, result);
+	if (status != 0)
+		return status;
+	copy = typed_view_of(*result);
+	if (length != 0U)
+		memcpy(copy->buffer->data, view->buffer->data + view->offset, (size_t)length * typed_sizes[view->type]);
+	return 0;
+}
+
+/* %TypedArray%.prototype.subarray(begin, end): a view of the same bytes, made by the species. */
 static int
 typed_subarray(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
 {
@@ -1148,10 +1365,7 @@ typed_subarray(struct vm_realm *realm, vm_value this_value, const vm_value *args
 		return status;
 	if (end < begin)
 		end = begin;
-	if (typed_view_detached(view))
-		return vm_throw_type_error(realm, "Cannot perform %TypedArray%.prototype.subarray on a detached ArrayBuffer");
-	return typed_make_view(realm, (int)view->type, typed_prototype_of(realm, view), view->buffer_object,
-		view->offset + (uint32_t)begin * typed_sizes[view->type], (uint32_t)(end - begin), 0, result);
+	return typed_species_create(realm, this_value, view, 1, view->offset + (uint32_t)begin * typed_sizes[view->type], (uint32_t)(end - begin), result);
 }
 
 /* %TypedArray%.prototype.slice(begin, end): a copy. */
@@ -1160,8 +1374,14 @@ typed_slice(struct vm_realm *realm, vm_value this_value, const vm_value *args, u
 {
 	struct typed_view *view;
 	struct typed_view *copy;
+	unsigned char *from;
+	unsigned char *to;
+	vm_value element;
 	double begin;
 	double end;
+	size_t size;
+	size_t bytes;
+	size_t index;
 	uint32_t length;
 	int status;
 
@@ -1179,15 +1399,40 @@ typed_slice(struct vm_realm *realm, vm_value this_value, const vm_value *args, u
 		return status;
 	if (end < begin)
 		end = begin;
-
-	/* A conversion may have detached the buffer: only a slice that reads bytes then fails. */
-	if (end > begin && typed_view_detached(view))
-		return vm_throw_type_error(realm, "Cannot perform %TypedArray%.prototype.slice on a detached ArrayBuffer");
-	status = typed_make_array(realm, (int)view->type, typed_prototype_of(realm, view), (size_t)(end - begin), result);
+	status = typed_species_create(realm, this_value, view, 0, 0, (uint32_t)(end - begin), result);
 	if (status != 0)
 		return status;
+	if (end == begin)
+		return 0;
+
+	/* A conversion or the species may have detached the buffer: only a slice that reads bytes then fails. */
+	if (typed_view_detached(view))
+		return vm_throw_type_error(realm, "Cannot perform %TypedArray%.prototype.slice on a detached ArrayBuffer");
 	copy = typed_view_of(*result);
-	memcpy(copy->buffer->data, view->buffer->data + view->offset + (size_t)begin * typed_sizes[view->type], (size_t)(end - begin) * typed_sizes[view->type]);
+	if (copy->type == view->type) {
+		/* The same type: the bytes, in order one by one (the species may view the same buffer, overlapping). */
+		size = typed_sizes[view->type];
+		from = view->buffer->data + view->offset + (size_t)begin * size;
+		to = copy->buffer->data + copy->offset;
+		bytes = (size_t)(end - begin) * size;
+		if (copy->buffer != view->buffer) {
+			memcpy(to, from, bytes);
+		} else {
+			for (index = 0; index < bytes; index++)
+				to[index] = from[index];
+		}
+		return 0;
+	}
+
+	/* Another type of the same content type: each element read and set (converted). */
+	for (index = 0; index < (size_t)(end - begin); index++) {
+		status = typed_load(realm->heap, view->buffer->data + view->offset + ((size_t)begin + index) * typed_sizes[view->type], (int)view->type, &element);
+		if (status != 0)
+			return status;
+		status = vm_set(realm, *result, vm_value_int32((int32_t)index), element, 1);
+		if (status != 0)
+			return status;
+	}
 	return 0;
 }
 
@@ -1200,6 +1445,7 @@ typed_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, uns
 	vm_value element;
 	vm_value list;
 	double offset;
+	double target_length;
 	uint32_t total;
 	uint32_t index;
 	int thrown;
@@ -1214,6 +1460,8 @@ typed_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, uns
 		return status;
 	if (typed_view_detached(view))
 		return vm_throw_type_error(realm, "Cannot perform %TypedArray%.prototype.set on a detached ArrayBuffer");
+	/* The target's length is taken now: a source's length getter may detach the target. */
+	target_length = (double)typed_view_length(view);
 	list = js_argument(args, count, 0);
 	source = typed_view_of(list);
 	if (source != NULL) {
@@ -1228,7 +1476,7 @@ typed_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, uns
 		if (status != 0)
 			return status;
 	}
-	if (offset + (double)total > (double)typed_view_length(view))
+	if (offset + (double)total > target_length)
 		return vm_throw_range_error(realm, "offset is out of bounds");
 	for (index = 0; index < total; index++) {
 		if (source != NULL) {
@@ -1290,10 +1538,85 @@ buffer_byte_length(struct vm_realm *realm, vm_value this_value, const vm_value *
 }
 
 static int
+buffer_detached(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
+{
+	struct typed_buffer *buffer;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	buffer = typed_buffer_of(this_value);
+	if (buffer == NULL)
+		return vm_throw_type_error(realm, "Receiver is not an ArrayBuffer");
+	*result = vm_value_boolean(buffer->detached);
+	return 0;
+}
+
+/* ArrayBuffer.prototype.resizable: no buffer here can grow or shrink. */
+static int
+buffer_resizable(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
+{
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	if (typed_buffer_of(this_value) == NULL)
+		return vm_throw_type_error(realm, "Receiver is not an ArrayBuffer");
+	*result = VM_VALUE_FALSE;
+	return 0;
+}
+
+/* ArrayBuffer.prototype.maxByteLength: a fixed-length buffer's byteLength (0 once detached). */
+static int
+buffer_max_byte_length(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
+{
+	return buffer_byte_length(realm, this_value, args, count, result);
+}
+
+/* ArrayBuffer.prototype.transfer and transferToFixedLength (ArrayBufferCopyAndDetach): every buffer here is fixed-length, so the two are one. */
+static int
+buffer_transfer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
+{
+	struct typed_buffer *buffer;
+	struct typed_buffer *copy;
+	double length;
+	size_t copied;
+	int status;
+
+	buffer = typed_buffer_of(this_value);
+	if (buffer == NULL)
+		return vm_throw_type_error(realm, "Receiver is not an ArrayBuffer");
+	length = (double)buffer->length;
+	if (js_argument(args, count, 0) != VM_VALUE_UNDEFINED) {
+		status = js_builtin_integer(realm, js_argument(args, count, 0), &length);
+		if (status != 0)
+			return status;
+		if (length < 0.0 || length > 9007199254740991.0)
+			return vm_throw_range_error(realm, "Invalid array buffer length");
+	}
+	if (buffer->detached)
+		return vm_throw_type_error(realm, "Cannot transfer a detached ArrayBuffer");
+	if (length > (double)TYPED_BYTES_MAX)
+		return vm_throw_range_error(realm, "Array buffer allocation failed");
+	status = typed_make_buffer(realm, (size_t)length, NULL, result);
+	if (status != 0)
+		return status;
+	copy = typed_buffer_of(*result);
+	copied = copy->length < buffer->length ? copy->length : buffer->length;
+	if (copied != 0U)
+		memcpy(copy->data, buffer->data, copied);
+	js_typed_detach(this_value);
+	return 0;
+}
+
+static int
 buffer_slice(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
 {
 	struct typed_buffer *buffer;
 	struct typed_buffer *copy;
+	struct vm_object *object;
+	struct vm_function *function;
+	vm_value key;
+	vm_value constructor;
+	vm_value argument;
+	double length;
 	double begin;
 	double end;
 	int status;
@@ -1303,21 +1626,66 @@ buffer_slice(struct vm_realm *realm, vm_value this_value, const vm_value *args, 
 		return vm_throw_type_error(realm, "Receiver is not an ArrayBuffer");
 	if (buffer->detached)
 		return vm_throw_type_error(realm, "Cannot perform ArrayBuffer.prototype.slice on a detached ArrayBuffer");
-	status = typed_relative(realm, js_argument(args, count, 0), (double)buffer->length, 0.0, &begin);
+	length = (double)buffer->length;
+	status = typed_relative(realm, js_argument(args, count, 0), length, 0.0, &begin);
 	if (status != 0)
 		return status;
-	status = typed_relative(realm, js_argument(args, count, 1), (double)buffer->length, (double)buffer->length, &end);
+	status = typed_relative(realm, js_argument(args, count, 1), length, length, &end);
 	if (status != 0)
 		return status;
 	if (end < begin)
 		end = begin;
-	if (buffer->detached)
-		return vm_throw_type_error(realm, "Cannot perform ArrayBuffer.prototype.slice on a detached ArrayBuffer");
-	status = typed_make_buffer(realm, (size_t)(end - begin), NULL, result);
+
+	/* SpeciesConstructor(this, %ArrayBuffer%). */
+	key = vm_key_from_ascii(realm->heap, "constructor");
+	if (key == VM_VALUE_EMPTY)
+		return ENOMEM;
+	status = vm_get(realm, this_value, key, &constructor);
 	if (status != 0)
 		return status;
+	if (constructor != VM_VALUE_UNDEFINED) {
+		if (!vm_value_is_object(constructor))
+			return vm_throw_type_error(realm, "object.constructor is not an object");
+		status = vm_get(realm, constructor, vm_symbol_key(realm, VM_SYMBOL_SPECIES), &constructor);
+		if (status != 0)
+			return status;
+		if (constructor == VM_VALUE_NULL)
+			constructor = VM_VALUE_UNDEFINED;
+		if (constructor != VM_VALUE_UNDEFINED && !vm_value_is_constructor(constructor))
+			return vm_throw_type_error(realm, "object.constructor[Symbol.species] is not a constructor");
+		if (constructor != VM_VALUE_UNDEFINED) {
+			object = (struct vm_object *)vm_value_as_cell(constructor);
+			if (object->kind == VM_KIND_FUNCTION) {
+				function = (struct vm_function *)object;
+				if (function->construct == buffer_construct && function->realm == realm)
+					constructor = VM_VALUE_UNDEFINED;
+			}
+		}
+	}
+	if (constructor == VM_VALUE_UNDEFINED) {
+		status = typed_make_buffer(realm, (size_t)(end - begin), NULL, result);
+		if (status != 0)
+			return status;
+	} else {
+		argument = vm_value_number(end - begin);
+		status = vm_construct(realm, constructor, &argument, 1, constructor, result);
+		if (status != 0)
+			return status;
+		copy = typed_buffer_of(*result);
+		if (copy == NULL)
+			return vm_throw_type_error(realm, "species constructor did not return an ArrayBuffer");
+		if (copy->detached)
+			return vm_throw_type_error(realm, "species constructor returned a detached ArrayBuffer");
+		if (copy == buffer)
+			return vm_throw_type_error(realm, "species constructor returned the same ArrayBuffer");
+		if ((double)copy->length < end - begin)
+			return vm_throw_type_error(realm, "species constructor returned an ArrayBuffer that is too small");
+	}
+	if (buffer->detached)
+		return vm_throw_type_error(realm, "Cannot perform ArrayBuffer.prototype.slice on a detached ArrayBuffer");
 	copy = typed_buffer_of(*result);
-	memcpy(copy->data, buffer->data + (size_t)begin, (size_t)(end - begin));
+	if (begin < (double)buffer->length && end > begin)
+		memcpy(copy->data, buffer->data + (size_t)begin, (size_t)(end - begin));
 	return 0;
 }
 
@@ -1354,6 +1722,7 @@ view_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args
 	struct typed_buffer *buffer;
 	double offset;
 	double length;
+	double buffer_length;
 	int thrown;
 	int status;
 
@@ -1366,14 +1735,16 @@ view_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args
 		return status;
 	if (buffer->detached)
 		return vm_throw_type_error(realm, "Cannot perform DataView constructor on a detached ArrayBuffer");
-	if (offset > (double)buffer->length)
+	/* The buffer's length is taken now: a later argument's conversion may detach the buffer. */
+	buffer_length = (double)buffer->length;
+	if (offset > buffer_length)
 		return vm_throw_range_error(realm, "Start offset is outside the bounds of the buffer");
-	length = (double)buffer->length - offset;
+	length = buffer_length - offset;
 	if (js_argument(args, count, 2) != VM_VALUE_UNDEFINED) {
 		status = typed_to_index(realm, js_argument(args, count, 2), &length, &thrown);
 		if (status != 0)
 			return status;
-		if (offset + length > (double)buffer->length)
+		if (offset + length > buffer_length)
 			return vm_throw_range_error(realm, "Invalid DataView length");
 	}
 
@@ -1562,9 +1933,12 @@ js_builtin_install_typed(
 	struct vm_object *prototype;
 	struct vm_object *base_prototype;
 	struct vm_string *text;
+	struct vm_function *validate;
+	struct vm_function *species;
+	struct vm_function *copy;
 	vm_value source;
 	vm_value function;
-	vm_value arguments[3];
+	vm_value arguments[5];
 	vm_value ignored;
 	int type;
 	int status;
@@ -1580,7 +1954,19 @@ js_builtin_install_typed(
 		return error;
 	error = js_builtin_accessor(realm, prototype, "byteLength", buffer_byte_length, NULL);
 	if (error == 0)
+		error = js_builtin_species(realm, &array_buffer->object);
+	if (error == 0)
+		error = js_builtin_accessor(realm, prototype, "detached", buffer_detached, NULL);
+	if (error == 0)
 		error = js_builtin_method(realm, prototype, "slice", 2, buffer_slice);
+	if (error == 0)
+		error = js_builtin_accessor(realm, prototype, "maxByteLength", buffer_max_byte_length, NULL);
+	if (error == 0)
+		error = js_builtin_accessor(realm, prototype, "resizable", buffer_resizable, NULL);
+	if (error == 0)
+		error = js_builtin_method(realm, prototype, "transfer", 0, buffer_transfer);
+	if (error == 0)
+		error = js_builtin_method(realm, prototype, "transferToFixedLength", 0, buffer_transfer);
 	if (error == 0)
 		error = js_builtin_method(realm, &array_buffer->object, "isView", 1, buffer_is_view);
 	if (error == 0)
@@ -1596,7 +1982,9 @@ js_builtin_install_typed(
 	error = js_builtin_constructor(realm, "TypedArray", 0, typed_abstract, typed_abstract, base_prototype, &base);
 	if (error != 0)
 		return error;
-	error = js_builtin_accessor(realm, base_prototype, "buffer", typed_buffer_get, NULL);
+	error = js_builtin_species(realm, &base->object);
+	if (error == 0)
+		error = js_builtin_accessor(realm, base_prototype, "buffer", typed_buffer_get, NULL);
 	if (error == 0)
 		error = js_builtin_accessor(realm, base_prototype, "byteLength", typed_byte_length_get, NULL);
 	if (error == 0)
@@ -1700,8 +2088,19 @@ js_builtin_install_typed(
 		return status;
 	arguments[0] = vm_value_cell(base_prototype);
 	arguments[1] = vm_value_cell(base);
-	arguments[2] = VM_VALUE_UNDEFINED;
-	status = vm_call(realm, function, VM_VALUE_UNDEFINED, arguments, 2, &ignored);
+	validate = vm_function_create_native(realm, "validate", 1, typed_validate);
+	if (validate == NULL)
+		return ENOMEM;
+	arguments[2] = vm_value_cell(validate);
+	species = vm_function_create_native(realm, "species", 2, typed_prelude_species);
+	if (species == NULL)
+		return ENOMEM;
+	arguments[3] = vm_value_cell(species);
+	copy = vm_function_create_native(realm, "copy", 1, typed_prelude_copy);
+	if (copy == NULL)
+		return ENOMEM;
+	arguments[4] = vm_value_cell(copy);
+	status = vm_call(realm, function, VM_VALUE_UNDEFINED, arguments, 5, &ignored);
 	if (status != 0)
 		return status;
 

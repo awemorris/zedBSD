@@ -183,6 +183,7 @@ int html_parser_create(struct html_parser **parser, struct dom_document *documen
 int html_parser_create_fragment(struct html_parser **parser, struct dom_element *context, int scripting);
 struct dom_element *html_parser_fragment_root(const struct html_parser *parser);
 void html_parser_set_script_hook(struct html_parser *parser, html_script_hook hook, void *context);
+void html_parser_set_shadow_roots(struct html_parser *parser, int allow);
 /* Owned parsers are traced by their Window, rather than permanently rooting it. */
 void html_parser_transfer_ownership(struct html_parser *parser);
 void html_parser_trace_owned(struct vm_heap *heap, struct html_parser *parser);

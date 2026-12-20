@@ -16,10 +16,9 @@
  * under those plain names.  This file keeps those symbols with their old
  * behaviour, so the programs go on working with this library.
  *
- * The targets without a hand-written save routine still use that layout,
- * and their header still declares these functions.  This file does not
- * include <setjmp.h>, whose declarations of the same names bind the new
- * layout on the other targets.
+ * The older layout built on __builtin_setjmp (x86, PowerPC) is kept only
+ * for the programs that were built before.  This file does not include
+ * <setjmp.h>, whose declarations of the same names bind the new layout.
  */
 
 #include <signal.h>

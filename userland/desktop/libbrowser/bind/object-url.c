@@ -11,7 +11,9 @@
  * prelude's (prelude/url.js); it gives, with setObjectUrlReader, the one
  * function that answers a URL with the bytes of the Blob it names (null for
  * anything else: a MediaSource, a URL revoked, one never made).
- * bind_object_url_bytes calls it and copies the bytes out.
+ * bind_object_url_bytes calls it and copies the bytes out.  The tables are
+ * per realm; the host asks the window it gives, then the in-process frames
+ * below it (an object URL names its Blob for every document of the agent).
  */
 
 #include "bind/internal.h"
@@ -20,7 +22,17 @@
 #include <errno.h>
 #include <string.h>
 
+/* What each frame's window is asked: an object URL, and where its answer goes. */
+struct object_url_question {
+	const char *url;
+	struct wb_buffer *out;
+};
+
 static int object_url_native_set_reader(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int object_url_bytes_of(struct bind_window *window, const char *url, struct wb_buffer *out);
+static int object_url_type_of(struct bind_window *window, const char *url, struct wb_buffer *out);
+static int object_url_bytes_ask(struct bind_window *each, void *argument);
+static int object_url_type_ask(struct bind_window *each, void *argument);
 
 /*
  * Adds the object URL natives (setObjectUrlReader) to the object the prelude
@@ -42,13 +54,50 @@ bind_object_url_natives(
 }
 
 /*
- * Copies the bytes of the Blob an object URL names into *out (which the
- * caller releases).  Returns 0; ENOENT when the URL names no Blob (a
- * MediaSource, a URL revoked, one the page never made, or no reader yet);
- * ENOMEM; or EIO when the reader threw (the exception is reported).
+ * Copies the bytes of the Blob an object URL names into *out (which the caller releases).
+ * Returns 0; ENOENT when no table names a Blob for the URL; ENOMEM; or EIO when
+ * a reader threw (the exception is reported).
  */
 int
 bind_object_url_bytes(
+	struct bind_window *window,
+	const char *url,
+	struct wb_buffer *out)
+{
+	struct object_url_question question;
+	int status;
+
+	/* The window's own table first: the URLs its scripts made. */
+	status = object_url_bytes_of(window, url, out);
+	if (status != ENOENT)
+		return status;
+
+	/* Then the tables of the frames below it: an object URL a document of the agent made names its Blob for all of them. */
+	question.url = url;
+	question.out = out;
+	return bind_frames_ask(window, object_url_bytes_ask, &question);
+}
+
+/* Asks one frame's window for the bytes (bind_frames_ask's question). */
+static int
+object_url_bytes_ask(
+	struct bind_window *each,
+	void *argument)
+{
+	struct object_url_question *question;
+
+	question = argument;
+	return object_url_bytes_of(each, question->url, question->out);
+}
+
+/*
+ * Copies the bytes of the Blob an object URL names in the window's own table
+ * into *out.  Returns 0; ENOENT when the table has no Blob for it (a
+ * MediaSource, a URL revoked, one never made, or no reader yet); ENOMEM; or
+ * EIO when the reader threw (the exception is reported).
+ */
+static int
+object_url_bytes_of(
 	struct bind_window *window,
 	const char *url,
 	struct wb_buffer *out)
@@ -92,7 +141,93 @@ bind_object_url_bytes(
 	return wb_buffer_append(out, bytes, length);
 }
 
-/* setObjectUrlReader(function): the function bind_object_url_bytes calls (url). */
+/*
+ * Appends the type of the Blob an object URL names (its type attribute, "" for none) to *out.
+ * Returns 0; ENOENT when no table names a Blob for the URL; ENOMEM; or EIO when
+ * a reader threw (the exception is reported).
+ */
+int
+bind_object_url_type(
+	struct bind_window *window,
+	const char *url,
+	struct wb_buffer *out)
+{
+	struct object_url_question question;
+	int status;
+
+	/* The window's own table first: the URLs its scripts made. */
+	status = object_url_type_of(window, url, out);
+	if (status != ENOENT)
+		return status;
+
+	/* Then the tables of the frames below it: an object URL a document of the agent made names its Blob for all of them. */
+	question.url = url;
+	question.out = out;
+	return bind_frames_ask(window, object_url_type_ask, &question);
+}
+
+/* Asks one frame's window for the type (bind_frames_ask's question). */
+static int
+object_url_type_ask(
+	struct bind_window *each,
+	void *argument)
+{
+	struct object_url_question *question;
+
+	question = argument;
+	return object_url_type_of(each, question->url, question->out);
+}
+
+/*
+ * Appends the type of the Blob an object URL names in the window's own table
+ * (its type attribute, "" for none) to *out.  Returns 0; ENOENT when the
+ * table has no Blob for it; ENOMEM; or EIO when the reader threw (the
+ * exception is reported).
+ */
+static int
+object_url_type_of(
+	struct bind_window *window,
+	const char *url,
+	struct wb_buffer *out)
+{
+	struct vm_realm *realm;
+	struct vm_string *string;
+	vm_value arguments[2];
+	vm_value returned;
+	int status;
+
+	/* No reader, no type; a window that is gone has none either. */
+	realm = window->realm;
+	if (window->object_url_reader == NULL || window->detached)
+		return ENOENT;
+
+	/* The URL, and what is asked of it. */
+	string = vm_string_from_utf8(realm->heap, url, strlen(url));
+	if (string == NULL)
+		return ENOMEM;
+	arguments[0] = vm_value_cell((struct vm_cell *)string);
+	string = vm_string_from_utf8(realm->heap, "type", 4U);
+	if (string == NULL)
+		return ENOMEM;
+	arguments[1] = vm_value_cell((struct vm_cell *)string);
+
+	/* The call; a reader that throws is reported and has no type. */
+	status = vm_call(realm, vm_value_cell(window->object_url_reader), VM_VALUE_UNDEFINED, arguments, 2, &returned);
+	if (status == VM_THROWN) {
+		bind_report_exception(window, realm->exception);
+		realm->exception = VM_VALUE_UNDEFINED;
+		return EIO;
+	}
+	if (status != 0)
+		return status;
+
+	/* A string answers; anything else (null) is no Blob. */
+	if (!vm_value_is_string(returned))
+		return ENOENT;
+	return vm_string_to_utf8((const struct vm_string *)vm_value_as_cell(returned), out);
+}
+
+/* setObjectUrlReader(function): the function bind_object_url_bytes and bind_object_url_type call (url, what). */
 static int
 object_url_native_set_reader(
 	struct vm_realm *realm,

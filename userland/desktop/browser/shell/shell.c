@@ -1736,7 +1736,12 @@ shell_touch_round(
 	struct shell_state *state)
 {
 	struct shell_touch_page made;
+	struct shell_touch_question question;
+	struct browser_scroll_target target;
 	uint32_t contacts[SHELL_TOUCH_FINGERS];
+	uint32_t gesture;
+	double dx;
+	double dy;
 	const struct shell_touch_event *input;
 	double largest_x;
 	double largest_y;
@@ -1769,6 +1774,12 @@ shell_touch_round(
 			shell_touch_answer(&state->touch, contacts[index], actions);
 	}
 
+	/* Which scroller the gesture moves, when the view has answered. */
+	gesture = shell_touch_asking(&state->touch);
+	if (gesture != 0U && browser_view_scroll_target(state->view, gesture, &target))
+		shell_touch_target(&state->touch, gesture, target.kind == BROWSER_SCROLL_TARGET_INNER, target.x, target.y, target.low_x,
+		    target.high_x, target.low_y, target.high_y, target.width, target.height);
+
 	/* The fingers' events (a touch pad's scrolling over a page that does not scroll is the wheel's, which the page's own scripts use). */
 	modifiers = shell_key_modifiers(state->window.modifiers);
 	for (index = 0; index < state->window.touch_count; index++) {
@@ -1796,6 +1807,20 @@ shell_touch_round(
 	if (moved) {
 		(void)browser_view_scroll_to(state->view, 0.0, scroll);
 		(void)browser_view_set_overscroll(state->view, 0.0, overscroll);
+	}
+
+	/* The view is given the distance an inner scroller moved (a gesture's last move before its end), told of a gesture that ended, and asked which scroller a new one moves (a touch pad's from the pointer). */
+	if (shell_touch_inner(&state->touch, &gesture, &dx, &dy))
+		(void)browser_view_scroll_by(state->view, gesture, (float)dx, (float)dy);
+	gesture = shell_touch_ended(&state->touch);
+	if (gesture != 0U)
+		(void)browser_view_scroll_end(state->view, gesture);
+	if (shell_touch_question(&state->touch, &question)) {
+		if (question.pad) {
+			question.x = (float)state->window.pointer_x;
+			question.y = (float)state->window.pointer_y;
+		}
+		(void)browser_view_scroll_begin(state->view, question.gesture, question.x, question.y, (float)question.dx, (float)question.dy);
 	}
 
 	/* The events they made for the page, in order. */

@@ -191,10 +191,22 @@ fe_sema_expr(
 	struct fe_expr *expr)
 {
 	struct fe_expr *typed;
+	int status;
 
 	/* A node that is typed already, such as one a check made itself, is finished. */
 	if (expr->type != NULL)
 		return expr;
+
+	/* The stand-in of a mistake already reported is a leaf and is not counted, so it adds no second report. */
+	if (expr->kind == FE_E_INT && expr->symbol == (struct fe_symbol *)(void *)ctx)
+		return sema_constant(ctx, expr);
+
+	/* The height of the tree is a nesting level of its own; past the limit the node is the stand-in. */
+	status = fe_nest_enter_at(ctx, &expr->loc, "expression");
+	if (status != 0) {
+		typed = fe_sema_error(ctx, &expr->loc);
+		return typed;
+	}
 
 	/* Chooses the check by the kind of node. */
 	switch (expr->kind) {
@@ -344,6 +356,9 @@ fe_sema_expr(
 		typed = expr;
 		break;
 	}
+
+	/* The level is closed. */
+	fe_nest_leave(ctx);
 
 	/* Succeeded: the typed node, which may replace the one given. */
 	return typed;
@@ -2219,6 +2234,13 @@ sema_address_of(
 
 	/* The object is reached through its address from now on, so it has to live in memory. */
 	mark_address_taken(operand);
+
+	/* One more pointer must not take the type past the depth every declarator is held to. */
+	if (fe_type_depth(operand->type) >= FE_NESTING_MAX) {
+		zc_error(ctx->diag, &expr->loc, "type is nested too deeply (the limit is %u levels)", (unsigned)FE_NESTING_MAX);
+		node = fe_sema_error(ctx, &expr->loc);
+		return node;
+	}
 
 	/* The value is a pointer to the type of the operand, qualifiers included. */
 	expr->type = fe_type_pointer(ctx, operand->type);

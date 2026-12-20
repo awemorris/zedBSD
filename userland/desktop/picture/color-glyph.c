@@ -7,7 +7,7 @@
 
 /*
  * A colour glyph decoded and scaled (ws102-p019; color-glyph.h): the PNG
- * libtruetype finds is read with libpng-compat into premultiplied pixels,
+ * libtruetype finds is read with libpng into premultiplied pixels,
  * then made the size asked for, each pixel the average of the source
  * pixels it covers (the emoji fonts store large images, which text shows
  * small).
@@ -15,7 +15,7 @@
 
 #include "color-glyph.h"
 
-#include <compat/png/png.h>
+#include <png/png.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>

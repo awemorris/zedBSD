@@ -23,6 +23,7 @@
 static void bounds_walk(const struct layout_box *box, const struct dom_node *node, struct layout_rect *rect, int *found, int depth);
 static void bounds_lines(const struct layout_box *box, const struct dom_node *node, struct layout_rect *rect, int *found);
 static void bounds_add(struct layout_rect *rect, int *found, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
+static const struct layout_box *bounds_start(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node);
 static const struct layout_box *bounds_find(const struct layout_box *box, const struct dom_node *node, int depth);
 static void bounds_line_walk(const struct layout_box *box, const struct dom_node *node, struct layout_rect *rects, size_t max, size_t *count, int depth);
 
@@ -55,6 +56,65 @@ layout_node_bounds(
 		return 0;
 
 	/* Succeeded: a positive union or actual first empty fragment supplied geometry. */
+	return 1;
+}
+
+/*
+ * Finds the block whose part of the box tree holds every box of a node and of its descendants, from one box of the
+ * node: the nearest block above it that is neither the node's nor a descendant's; the root when there is none (or
+ * when no box is given).
+ */
+static const struct layout_box *
+bounds_start(
+	const struct layout_tree *tree,
+	const struct layout_box *box,
+	const struct dom_node *node)
+{
+	const struct layout_box *up;
+
+	/* Without a box of the node, the whole tree. */
+	if (box == NULL)
+		return tree->root;
+
+	/* The first block above that the node does not make. */
+	for (up = box->parent; up != NULL; up = up->parent) {
+		if (up->kind == LAYOUT_BLOCK && up->node != NULL && !dom_is_inclusive_ancestor(node, up->node))
+			return up;
+	}
+
+	/* Succeeded: none, so the whole tree. */
+	return tree->root;
+}
+
+/*
+ * Finds a node's rectangle like layout_node_bounds, in the part of the tree below the block that holds every box
+ * of the node (bounds_start); box is one box of the node, NULL for the whole tree.
+ */
+int
+layout_node_bounds_from(
+	const struct layout_tree *tree,
+	const struct layout_box *box,
+	const struct dom_node *node,
+	struct layout_rect *rect)
+{
+	const struct layout_box *start;
+	int found;
+
+	/* Nothing is found until a box is. */
+	found = 0;
+	rect->x = 0;
+	rect->y = 0;
+	rect->width = 0;
+	rect->height = 0;
+
+	/* The part of the box tree that holds the node's boxes. */
+	start = bounds_start(tree, box, node);
+	if (start != NULL)
+		bounds_walk(start, node, rect, &found, 0);
+
+	/* Succeeded: whether any native box exists. */
+	if (found == 0)
+		return 0;
 	return 1;
 }
 
@@ -304,16 +364,19 @@ bounds_add(
 size_t
 layout_node_line_rects(
 	const struct layout_tree *tree,
+	const struct layout_box *box,
 	const struct dom_node *node,
 	struct layout_rect *rects,
 	size_t max)
 {
+	const struct layout_box *start;
 	size_t count;
 
-	/* The whole box tree, in order. */
+	/* The part of the box tree that holds the node's lines, in order. */
 	count = 0;
-	if (tree->root != NULL)
-		bounds_line_walk(tree->root, node, rects, max, &count, 0);
+	start = bounds_start(tree, box, node);
+	if (start != NULL)
+		bounds_line_walk(start, node, rects, max, &count, 0);
 
 	/* Succeeded: the rectangles of the lines. */
 	return count;

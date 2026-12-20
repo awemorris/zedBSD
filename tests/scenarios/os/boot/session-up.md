@@ -3,7 +3,7 @@ id: os.boot.session-up
 title: 起動の後に user の desktop が出る
 status: active
 areas: [boot, sessiond, compositor]
-paths: [src/, userland/desktop/sessiond/, userland/desktop/wayland/, userland/desktop/include/]
+paths: [src/, userland/desktop/sessiond/, userland/desktop/wayland/, include/libc/]
 machine: either
 human: none
 since: ws159-p005

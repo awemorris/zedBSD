@@ -51,6 +51,7 @@ static unsigned long body_errors(const char *result, const char *body);
 static unsigned long body_warnings(const char *result, const char *body, unsigned flags);
 static const struct fe_expr *first_expression(const struct fe_test_unit *unit, const struct fe_stmt *body);
 static void check_dumps(const struct dump_case *cases, size_t count);
+static unsigned long nesting_errors(const char *prefix, const char *open, unsigned long count, const char *middle, const char *close, const char *suffix, int *has_message);
 
 /*
  * The expressions whose tree is decided by the precedence and the
@@ -1041,6 +1042,162 @@ test_parse_wide_dump(void)
 }
 
 /*
+ * Reads prefix, count times open, middle, count times close and suffix as one
+ * unit in the syntax-only mode and returns the errors it reported.  *has_message
+ * tells whether they say a construct is nested too deeply.  Every level the
+ * parser opened is closed again when the unit ends.
+ */
+static unsigned long
+nesting_errors(
+	const char *prefix,
+	const char *open,
+	unsigned long count,
+	const char *middle,
+	const char *close,
+	const char *suffix,
+	int *has_message)
+{
+	struct fe_test_unit unit;
+	struct zc_buf source;
+	unsigned long index;
+	unsigned long errors;
+	int status;
+
+	/* Builds the source text. */
+	zc_buf_init(&source);
+	zc_buf_puts(&source, prefix);
+	for (index = 0; index < count; index++)
+		zc_buf_puts(&source, open);
+
+	zc_buf_puts(&source, middle);
+	for (index = 0; index < count; index++)
+		zc_buf_puts(&source, close);
+
+	zc_buf_puts(&source, suffix);
+	zc_buf_putc(&source, 0);
+
+	/* Opens and reads it. */
+	status = open_unit_source(&unit, (const char *)source.data, FE_TEST_SYNTAX_ONLY);
+	zc_buf_free(&source);
+	if (status != 0)
+		return 999;
+
+	fe_test_parse(&unit);
+	errors = fe_test_error_count(&unit);
+	*has_message = fe_test_diag_contains(&unit, "is nested too deeply");
+
+	/* No level stays open after the unit. */
+	CHECK_U64(unit.ctx.nesting, 0);
+	fe_test_close(&unit);
+
+	/* Reports the number of errors. */
+	return errors;
+}
+
+/*
+ * Checks the nesting limit of the parser: the deepest nesting that reads
+ * without an error and the first one that does not.  A level is one
+ * statement, one parenthesized expression, a unary operator, a cast, the
+ * right side of an assignment, an arm of ?: or a parenthesized declarator;
+ * the expression and the statement around them count too.
+ */
+static void
+test_parse_nesting_limit(void)
+{
+	unsigned long errors;
+	int found;
+
+	/* Parentheses: the return statement is a level, and so is the operand inside the innermost pair. */
+	errors = nesting_errors("int f(void){ return ", "(", 1022, "1", ")", ";}\n", &found);
+	CHECK_U64(errors, 0);
+	CHECK_I64(found, 0);
+	errors = nesting_errors("int f(void){ return ", "(", 1023, "1", ")", ";}\n", &found);
+	CHECK_U64(errors, 1);
+	CHECK_I64(found, 1);
+
+	/* Blocks: the function body is not counted, so 1024 blocks fit and 1025 do not. */
+	errors = nesting_errors("void f(void){", "{", 1024, "", "}", "}\n", &found);
+	CHECK_U64(errors, 0);
+	CHECK_I64(found, 0);
+	errors = nesting_errors("void f(void){", "{", 1025, "", "}", "}\n", &found);
+	CHECK_U64(errors, 1);
+	CHECK_I64(found, 1);
+
+	/* A chain of if statements ends with the null statement, one more level; the condition of the innermost if is another. */
+	errors = nesting_errors("void f(int a){", "if(a)", 1023, ";", "", "}\n", &found);
+	CHECK_U64(errors, 0);
+	CHECK_I64(found, 0);
+	errors = nesting_errors("void f(int a){", "if(a)", 1024, ";", "", "}\n", &found);
+	CHECK_U64(errors, 2);
+	CHECK_I64(found, 1);
+
+	/* Parenthesized declarators. */
+	errors = nesting_errors("int ", "(", 1023, "y", ")", ";\n", &found);
+	CHECK_U64(errors, 0);
+	CHECK_I64(found, 0);
+	errors = nesting_errors("int ", "(", 1024, "y", ")", ";\n", &found);
+	CHECK_U64(errors, 1);
+	CHECK_I64(found, 1);
+
+	/* Structures defined inside each other: each one opens a type specifier, and the member int of the innermost is the last. */
+	errors = nesting_errors("", "struct { ", 1023, "int x;", " } m;", "\n", &found);
+	CHECK_U64(errors, 0);
+	CHECK_I64(found, 0);
+	errors = nesting_errors("", "struct { ", 1024, "int x;", " } m;", "\n", &found);
+	CHECK_U64(errors, 2);
+	CHECK_I64(found, 1);
+}
+
+/*
+ * Checks that a nesting far past the limit is an error and not a crash: every
+ * construct whose reading recurses.
+ */
+static void
+test_parse_nesting_deep(void)
+{
+	unsigned long errors;
+	int found;
+
+	errors = nesting_errors("int f(void){ return ", "(", 100000, "1", ")", ";}\n", &found);
+	CHECK_U64(errors, 1);
+	CHECK_I64(found, 1);
+	errors = nesting_errors("int f(int a){ return ", "- ", 100000, "a", "", ";}\n", &found);
+	CHECK(errors >= 1 && errors <= 3);
+	CHECK_I64(found, 1);
+	errors = nesting_errors("int f(int a){ return ", "(int)", 100000, "a", "", ";}\n", &found);
+	CHECK(errors >= 1 && errors <= 4);
+	CHECK_I64(found, 1);
+	errors = nesting_errors("int f(int a){ int b; ", "b=", 100000, "a", "", "; return b;}\n", &found);
+	CHECK(errors >= 1 && errors <= 3);
+	CHECK_I64(found, 1);
+	errors = nesting_errors("int f(int a){ return ", "a?a:", 100000, "a", "", ";}\n", &found);
+	CHECK(errors >= 1 && errors <= 3);
+	CHECK_I64(found, 1);
+	errors = nesting_errors("void f(int a){", "{", 100000, "", "}", "}\n", &found);
+	CHECK_U64(errors, 1);
+	CHECK_I64(found, 1);
+	/* Statements that follow the one past the limit in its block are skipped with it, so they add no error. */
+	errors = nesting_errors("void f(int a){", "{", 1024, "a;", "}", "}\n", &found);
+	CHECK_U64(errors, 1);
+	CHECK_I64(found, 1);
+	errors = nesting_errors("void f(int a){ if(a); ", "else if(a); ", 100000, "", "", "}\n", &found);
+	CHECK(errors >= 1 && errors <= 3);
+	CHECK_I64(found, 1);
+	errors = nesting_errors("void f(int a){", "while(a)", 100000, ";", "", "}\n", &found);
+	CHECK(errors >= 1 && errors <= 3);
+	CHECK_I64(found, 1);
+	errors = nesting_errors("int ", "(*", 100000, "p", ")(void)", ";\n", &found);
+	CHECK(errors >= 1 && errors <= 3);
+	CHECK_I64(found, 1);
+	errors = nesting_errors("int f(int a){ return ", "sizeof ", 100000, "a", "", ";}\n", &found);
+	CHECK(errors >= 1 && errors <= 3);
+	CHECK_I64(found, 1);
+	errors = nesting_errors("int g(int); int f(int a){ return ", "g(", 100000, "a", ")", ";}\n", &found);
+	CHECK(errors >= 1 && errors <= 3);
+	CHECK_I64(found, 1);
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -1058,6 +1215,8 @@ main(void)
 	test_parse_jump_checks();
 	test_parse_decl_after_stmt();
 	test_parse_wide_dump();
+	test_parse_nesting_limit();
+	test_parse_nesting_deep();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_parse");

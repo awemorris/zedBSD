@@ -8,9 +8,9 @@
 /*
  * The cryptographic operations ssh, sshd and ssh-keygen need, in the shape
  * the protocol uses them.  This is the only part that calls the crypto
- * library: ssh-crypto.c includes <compat/crypto/evp.h>,
- * <compat/crypto/rand.h> and <compat/crypto/crypto.h> (the system's
- * libcrypto-compat, whose functions have the names, the arguments and the
+ * library: ssh-crypto.c includes <crypto/evp.h>,
+ * <crypto/rand.h> and <crypto/crypto.h> (the system's
+ * libcrypto, whose functions have the names, the arguments and the
  * return conventions of OpenSSL 3.5's libcrypto) and nothing else here
  * does.  No primitive is implemented here: each function is a call, or a
  * short sequence of calls, of that library.

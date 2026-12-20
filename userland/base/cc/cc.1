@@ -4,6 +4,1808 @@
 .\" SPDX-License-Identifier: Zlib
 .TH CC 1
 .SH NAME
-cc \- the C compiler
+cc \- compile, assemble and link C programs
+.SH SYNOPSIS
+.B cc
+.RI [ options ]
+.IR operand \ ...
 .SH DESCRIPTION
-To be written.
+.B cc
+translates C source files into objects and links objects, archives and
+libraries into a program or a shared object.
+Each source file goes through up to four stages:
+preprocessing, compiling to assembly text, assembling to an object, and
+linking.
+.BR \-E ,
+.B \-S
+and
+.B \-c
+stop after the first, second and third stage.
+Without them every stage is done, and the result is an executable named
+.B a.out
+(or the name given with
+.BR \-o ).
+.PP
+All the stages run inside the one
+.B cc
+process.
+The preprocessor, the compiler, the assembler and the linker are the same
+components that are available as the separate commands
+.BR cpp (1),
+.BR as (1)
+and
+.BR ld (1),
+and
+.B cc
+starts no other program.
+The assembly text and the objects made for a link are kept in memory and are
+never written to files.
+A file that
+.B cc
+does write (an object, assembly text, preprocessed text, a dependency file or
+the output of the link) is written completely and then put in place by
+renaming, so that a failure leaves no half-written file.
+A source that fails to translate is diagnosed, the other operands are still
+processed, and nothing is linked.
+.PP
+The language is C17 by default.
+Without
+.B \-std=
+the C library headers show every name they have; with a
+.B \-std=
+value that names an ISO standard, or with
+.BR \-ansi ,
+they show only the names of that revision.
+.PP
+The kind of output of a link is chosen by the target and by
+.BR \-static ,
+.B \-shared
+and
+.BR \-pie :
+.IP \(bu 2
+On x86_64, arm64 and riscv64 the default is a dynamic program: a position
+independent executable that is started through the run-time loader and uses the
+shared C library.
+.IP \(bu 2
+On i386, ppc32 and ppc64 the default is a static program; those targets link
+dynamically only when asked to with
+.B \-pie
+or
+.BR \-shared .
+.IP \(bu 2
+m68k has no dynamic link at all, and
+.B cc
+refuses
+.B \-pie
+and
+.B \-shared
+for it.
+.IP \(bu 2
+A static program is linked at a fixed address with the static start file and
+the static archives of the C library.
+.PP
+Every program asks for a stack of 1 MiB.
+.PP
+The target of the code is the CPU that
+.B cc
+itself runs on, unless
+.B \-\-target
+names another.
+A
+.B cc
+that was built for a CPU it cannot make code for stops with a message that asks
+for
+.BR \-\-target .
+The headers and libraries of the target are found under the directory given
+with
+.BR \-\-sysroot .
+On zedBSD, when the target is the CPU the system runs on,
+.B \-\-sysroot
+may be left out and the root directory of the running system is used.
+In every other case
+.B \-\-sysroot
+is required, and
+.B cc
+reports an error without it, because the headers and libraries of the system
+that runs
+.B cc
+are not those of the target.
+.PP
+A
+.B cc
+can be built with default target options for its platform: the target, the CPU
+level and the floating-point choice that the programs of that platform use.
+They are read as if they stood at the start of the command line, so the command
+line overrides them, and the
+.B \-m
+words among them count only for the target they chose: a command line that
+names another target drops them.
+.PP
+Every usage error found on the command line is reported before
+.B cc
+stops, and the exit status is then 2.
+.SH OPTIONS
+Options may be mixed with operands, and they are read in the order they are
+written.
+The options
+.BR \-D ,
+.BR \-U ,
+.BR \-I ,
+.BR \-isystem ,
+.BR \-L ,
+.BR \-l ,
+.BR \-o ,
+.BR \-R ,
+.BR \-x ,
+.B \-MF
+and
+.B \-MT
+take their argument either attached to the option (\fB\-Idir\fR) or as the next
+word (\fB\-I\fR \fIdir\fR).
+The other options that take an argument say which form they accept.
+An option that needs an argument and finds none is an error.
+A word that begins with a hyphen and is not described here is an error
+(\(lqunknown option\(rq), except for the words that begin with
+.B \-f
+or
+.BR \-W ,
+which are accepted and ignored (see
+.BR "Accepted and ignored" ).
+.SS Overall
+.TP
+.B \-c
+Preprocess, compile and assemble each source operand into an object file, and
+do not link.
+The object is named by
+.B \-o
+when there is exactly one file operand, and is otherwise named by the operand
+with its suffix replaced by
+.B .o
+in the current directory.
+Operands that are not sources (objects, archives, shared objects),
+.B \-l
+options and linker options have no use then, and
+.B cc
+warns about each.
+.TP
+.B \-S
+Stop after compiling, and write the assembly text of each source operand to a
+file named by
+.B \-o
+(when there is exactly one file operand) or by the operand with its suffix
+replaced by
+.B .s
+in the current directory.
+An operand that is already assembly source is left alone with a warning.
+.TP
+.B \-E
+Stop after preprocessing, and write the preprocessed text, with line markers,
+to the standard output, or to the file named by
+.B \-o
+when there is exactly one file operand.
+An assembly source of suffix
+.B .s
+is not preprocessed and is left alone with a warning; one of suffix
+.B .S
+is preprocessed.
+.TP
+.BI \-o " file"
+Name the output: the executable or shared object of a link, or the one file of
+.BR \-c ,
+.B \-S
+or
+.BR \-E .
+Without it a link writes
+.BR a.out .
+A shared object has no default name, so a link with
+.B \-shared
+and no
+.B \-o
+is an error.
+With
+.BR \-c ,
+.B \-S
+or
+.B \-E
+it is an error to give
+.B \-o
+and more than one file operand.
+Those three options cannot be used together.
+.TP
+.B \-v
+Write to the standard error a line with the name and version of the compiler
+and the target, then a line for each stage as it starts (the preprocessing and
+the compiling of each source, the assembling of each source, and the link
+command with its inputs).
+With no operands,
+.B \-v
+only writes the version line and succeeds.
+.TP
+.BI \-x " language"
+Treat the file operands that follow as being of the given language, whatever
+their suffix.
+The values are
+.BR c ,
+.BR assembler ,
+.BR assembler-with-cpp ,
+.B c-cpp-output
+and
+.BR none ;
+.B none
+goes back to deciding by the suffix.
+Any other value is an error.
+.TP
+.B \-\-
+End the options: every word after it is an operand, even if it begins with a
+hyphen.
+.SS Preprocessor
+.TP
+.BI \-D " name[=value]"
+Define the macro
+.I name
+as
+.I value
+(as 1 if no value is given) before the source is read.
+.TP
+.BI \-U " name"
+Undefine the macro
+.IR name .
+The
+.B \-D
+and
+.B \-U
+options are carried out in the order they are written, after the predefined
+macros.
+.TP
+.BI \-I " dir"
+Search the directory
+.I dir
+for the headers named by
+.B #include
+before the
+.B \-isystem
+directories and the standard directory.
+The directories are searched in the order they are written.
+A header named with quotes is looked for next to the file that includes it
+first.
+.TP
+.BI \-isystem " dir"
+Search the directory
+.I dir
+for headers after the
+.B \-I
+directories and before the standard directory, and treat what is found in it as
+a system header: a system header is not reported by
+.B \-pedantic
+or
+.BR \-Wunknown-pragmas ,
+and
+.B \-MMD
+does not list it.
+.TP
+.B \-nostdinc
+Do not search the standard directory of headers (the
+.B usr/include
+directory of the sysroot).
+.TP
+.B \-MD
+Write a make dependency rule for each C source operand while compiling it,
+listing the source and every header it included.
+The compiling goes on.
+The option has no effect with
+.BR \-E ,
+and none on an assembly source.
+The name of the dependency file is the one given with
+.BR \-MF ,
+or else the name of the object file the source makes (the one named by
+.B \-o
+with
+.BR \-c ,
+or else the source name with its suffix replaced by
+.B .o
+in the current directory) with the suffix replaced by
+.BR .d .
+The target of the rule is the name given with
+.BR \-MT ,
+or else the object file name.
+.TP
+.B \-MMD
+Like
+.BR \-MD ,
+but leave out the headers that were found in system directories.
+.TP
+.BI \-MF " file"
+Write the dependency rule to
+.IR file .
+.TP
+.BI \-MT " target"
+Use
+.I target
+as the target of the dependency rule.
+.TP
+.B \-MP
+Add an empty rule for every header listed, so that removing a header does not
+stop make.
+.SS Language
+.TP
+.BI \-std= standard
+Choose the revision of the language.
+The argument is attached to the option.
+The values for an ISO standard are
+.BR c89 ,
+.BR c90 ,
+.B iso9899:1990
+(C90);
+.BR c99 ,
+.B iso9899:1999
+(C99);
+.BR c11 ,
+.BR c1x ,
+.B iso9899:2011
+(C11);
+.BR c17 ,
+.BR c18 ,
+.BR iso9899:2017 ,
+.B iso9899:2018
+(C17);
+and
+.BR c23 ,
+.BR c2x ,
+.B iso9899:2024
+(C23).
+These also make the library headers show only the names of that revision.
+The values
+.BR gnu89 ,
+.BR gnu90 ,
+.BR gnu99 ,
+.BR gnu11 ,
+.BR gnu1x ,
+.BR gnu17 ,
+.BR gnu18 ,
+.B gnu23
+and
+.B gnu2x
+select the same revisions of the language without that restriction, as does
+the default C17 when there is no
+.BR \-std= .
+Any other value is an error (\(lqunknown language standard\(rq).
+.TP
+.B \-ansi
+The same as
+.BR \-std=c89 .
+.TP
+.B \-pedantic
+Warn about each use of an extension of the language that is not in a system
+header.
+.TP
+.B \-pedantic-errors
+Like
+.BR \-pedantic ,
+but report them as errors.
+.TP
+.B \-w
+Do not show any warning.
+.TP
+.B \-Wall
+Warn about static functions and objects that are never used.
+In C89 it also warns about an implicit
+.BR int ,
+a call of a function that was not declared, and a
+.B return
+without a value in a function that returns a value; the later revisions treat
+these as errors whether or not
+.B \-Wall
+is given.
+.TP
+.B \-Werror
+Count every warning as an error.
+.TP
+.B \-Wunknown-pragmas
+Warn about each
+.B #pragma
+line (outside the system headers) that is neither known nor passed on.
+Without it, and after
+.BR \-Wno-unknown-pragmas ,
+there is no such warning;
+.B \-Wall
+does not turn it on.
+The last of the two options wins.
+.TP
+.B \-Wno-unknown-pragmas
+Do not warn about unknown pragma lines.
+.TP
+.B \-fopenmp
+Accept the OpenMP option.
+The OpenMP directives are not translated, and the program is compiled as
+sequential code.
+.TP
+.B \-fno-openmp
+Cancel an earlier
+.BR \-fopenmp .
+The last of the two options wins.
+.SS Code generation
+.TP
+.BI \-O " [level]"
+Choose the optimization.
+The level may be attached (\fB\-O2\fR) or, for a lone
+.BR \-O ,
+the next word when that word is one of
+.BR 0 ,
+.BR 1 ,
+.BR 2 ,
+.BR 3 ,
+.B s
+and
+.BR z .
+There is one level of optimization, and it is on by default: every level except
+.B \-O0
+is that level, and
+.B \-O0
+turns the optimizer off.
+A lone
+.B \-O
+and an empty or unknown level are the same as
+.BR \-O1 .
+.TP
+.B \-g
+Accepted.
+The symbol names are kept as usual, but no debugging information is produced.
+.TP
+.B \-fPIC
+.TQ
+.B \-fpic
+Make position independent code that may go into a shared object: a
+thread-local variable is then reached by the general-dynamic access model.
+.TP
+.B \-fPIE
+.TQ
+.B \-fpie
+Make position independent code for an executable.
+.TP
+.B \-fno-pic
+.TQ
+.B \-fno-PIC
+Make code that is not position independent, and cancel the effect of an
+earlier
+.B \-fPIC
+or
+.B \-fpic
+on the access of thread-local variables.
+.TP
+.B \-fno-pie
+.TQ
+.B \-fno-PIE
+Make code that is not position independent.
+.PP
+When none of these four pairs is given, the code is position independent
+exactly when the link that
+.B cc
+would do is not static, even with
+.BR \-c .
+A dynamic link of i386 or ppc32 code that is not position independent is an
+error.
+In a link with
+.B \-shared
+or
+.BR \-G ,
+thread-local variables are reached by the general-dynamic access model whatever
+the other options say.
+.SS Linking
+.TP
+.BI \-l " name"
+Link the library
+.IR name .
+The libraries and the objects are linked in the order of the operands, so a
+.B \-l
+comes after the objects that need it.
+Each directory is searched in turn for
+.BI lib name .so
+and then
+.BI lib name .a
+(only the archive when the link is static): first the
+.B \-L
+directories in the order they are written, then the
+.B usr/lib
+and
+.B lib
+directories of the sysroot.
+If
+.I name
+begins with a colon, the rest is the exact name of a file, which is looked for
+in the same directories.
+A library that is not found is an error, except
+.BR c ,
+.BR m ,
+.BR pthread ,
+.B rt
+and
+.BR xnet ,
+which are satisfied by the C library that every link already has.
+An empty name is an error.
+.TP
+.BI \-L " dir"
+Add
+.I dir
+to the directories that
+.B \-l
+searches.
+.TP
+.BI \-R " dir"
+Add
+.I dir
+to the run-time library search path that is written in the program or shared
+object.
+All the directories given are joined into the one path in the order they are
+written.
+A directory with a colon or a dollar sign in its name is an error.
+.TP
+.B \-s
+Strip the symbol table of the output of the link.
+.TP
+.B \-static
+Link a static program at a fixed address.
+.TP
+.B \-shared
+.TQ
+.B \-G
+Link a shared object.
+It needs a name given with
+.BR \-o ,
+and it is known by the name of that file unless a linker word gives another
+shared object name (see
+.BR \-Wl, ).
+No start file is added.
+.TP
+.B \-pie
+Link a dynamic, position independent executable.
+This is the default of x86_64, arm64 and riscv64.
+.TP
+.B \-no-pie
+Accepted only when the link is static: the last of
+.BR \-static ,
+.BR \-Bstatic ,
+.BR \-pie ,
+.BR \-Bdynamic ,
+.B \-shared
+and
+.B \-G
+on the command line (in any place relative to
+.BR \-no-pie )
+is
+.B \-static
+or
+.BR \-Bstatic .
+A dynamic program is always position independent.
+Otherwise
+.B \-no-pie
+is an error on every target, even on one whose default link is static.
+.TP
+.B \-rdynamic
+Export the symbols of the program in its dynamic symbol table.
+This passes
+.B \-\-export-dynamic
+to the linker.
+.TP
+.BI \-B kind
+.B \-Bstatic
+is the same as
+.BR \-static ,
+and
+.B \-Bdynamic
+the same as
+.BR \-pie .
+The kind may be attached to the option or be the next word (\fB\-B\fR
+\fIstatic\fR); a next word other than
+.B dynamic
+or
+.B static
+is an error.
+Any other attached word that begins with
+.BR \-B ,
+such as
+.BR \-Bsymbolic ,
+is passed to the linker.
+.TP
+.B \-nostdlib
+Do not use the start file and the default libraries: the same as
+.B \-nostartfiles
+and
+.B \-nodefaultlibs
+together.
+.TP
+.B \-nostartfiles
+Do not put the start file at the front of the link.
+.TP
+.B \-nodefaultlibs
+Do not put the default libraries at the end of the link.
+.TP
+.BI \-Wl, list
+Pass the comma-separated words of
+.I list
+to the linker, in the order of the command line, as if they were written as
+separate words.
+An empty word between two commas is dropped.
+The argument is attached to the option.
+The words are read by the linker's own option reader, in the order of the
+operands, and a word the linker does not know is an error (see
+.BR ld (1)).
+They have no use when the link is not done, and
+.B cc
+warns about each.
+.TP
+.BI \-Xlinker " word"
+Pass the next word to the linker, like a word of
+.BR \-Wl, .
+The argument is always the next word.
+.SS Target
+.TP
+.BI \-\-target= name
+.TQ
+.BI \-\-target " name"
+.TQ
+.BI \-target " name"
+Make code for the target
+.IR name .
+The first of the three spellings takes the name attached, and the other two
+take the next word.
+Only the part of
+.I name
+before its first hyphen is read, so a triple such as
+.B x86_64-unknown-zedbsd
+names the CPU
+.BR x86_64 .
+The CPUs are
+.B x86_64
+(also written
+.BR amd64 ),
+.B arm64
+(also
+.BR aarch64 ),
+.BR riscv64 ,
+.BR i386 ,
+.B ppc32
+(also
+.BR powerpc ),
+.B ppc64
+(also
+.BR powerpc64 )
+and
+.BR m68k .
+The names are case-sensitive, and an unknown name is an error.
+.TP
+.BI \-\-sysroot= dir
+.TQ
+.BI \-\-sysroot " dir"
+Find the headers and libraries of the target under
+.IR dir :
+the headers in
+.IR dir /usr/include,
+the libraries in
+.IR dir /usr/lib
+and
+.IR dir /lib ,
+and the start files and the default libraries in
+.IR dir /usr/lib .
+Trailing slashes of
+.I dir
+are ignored.
+The first spelling takes the directory attached, and the second takes the next
+word.
+.TP
+.BI \-mabi= abi
+State the ABI of the target, which must be the one the target has:
+.B lp64
+for arm64,
+.B lp64d
+for riscv64, and
+.B elfv2
+for ppc64.
+A target with no such option (x86_64 and the others) takes none, and the
+option is an error there.
+.PP
+The
+.BR \-march= ,
+.BR \-mcpu= ,
+.BR \-mtune= ,
+.BR \-m64 ,
+.B \-m32
+and
+.B \-msoft-float
+options below, and the sentence about every other
+.B \-m
+word after them, describe x86_64, arm64 and riscv64.
+The i386, ppc32, ppc64 and m68k targets take other values for these spellings,
+and other
+.B \-m
+words, and treat some of them differently; they are not described here.
+.TP
+.BI \-march= architecture
+Choose the architecture level of the code.
+For x86_64 any value is accepted and has no effect.
+For arm64 the value is an architecture name, optionally followed by
+extensions (a
+.B +
+and a word of lower-case letters, digits and hyphens, for each).
+The names are
+.BR armv8-a ,
+.BR armv8.1-a ,
+.BR armv8.2-a ,
+.BR armv8.3-a ,
+.BR armv8.4-a ,
+.BR armv8.5-a ,
+.BR armv8.6-a ,
+.BR armv8.7-a ,
+.BR armv8.8-a ,
+.BR armv8.9-a ,
+.BR armv9-a ,
+.BR armv9.1-a ,
+.BR armv9.2-a ,
+.BR armv9.3-a ,
+.B armv9.4-a
+and
+.BR armv9.5-a .
+The extensions are accepted and have no effect, except that
+.B +nofp
+and
+.B +nosimd
+are errors (the ABI passes floating-point values in the FP and SIMD registers),
+and an empty or malformed extension is an error.
+For riscv64 the value is an ISA string: a prefix
+.B rv64i
+or
+.BR rv64g ,
+single-letter extensions each with an optional version, and multi-letter
+extensions after underscores that begin with
+.BR z ,
+.B s
+or
+.BR x .
+It must include the
+.BR m ,
+.BR a ,
+.B f
+and
+.B d
+extensions (the letter
+.B g
+includes them); otherwise it is an error, as is any other base.
+The code that is made is the same whatever the level.
+.TP
+.BI \-mcpu= cpu
+Choose the CPU the code is made for.
+For x86_64 any value is accepted and has no effect.
+For arm64 the value is one of
+.BR generic ,
+.BR cortex-a35 ,
+.BR cortex-a53 ,
+.BR cortex-a55 ,
+.BR cortex-a57 ,
+.BR cortex-a72 ,
+.BR cortex-a73 ,
+.BR cortex-a75 ,
+.BR cortex-a76 ,
+.BR cortex-a77 ,
+.B cortex-a78
+and
+.BR neoverse-n1 ,
+optionally followed by extensions as for
+.BR \-march= .
+For riscv64 the value is one of
+.BR generic-rv64 ,
+.BR sifive-u54 ,
+.BR sifive-u74 ,
+.B sifive-p550
+and
+.BR spacemit-x60 .
+Any other value is an error.
+The code that is made is the same whatever the CPU.
+.TP
+.BI \-mtune= cpu
+Accepted with any value, and has no effect.
+.TP
+.B \-m64
+Accepted, with no effect: the target is 64 bit.
+.TP
+.B \-m32
+Not supported: 32-bit code is another target, chosen with
+.BR \-\-target .
+.TP
+.B \-msoft-float
+Not supported: the 64-bit targets have hardware floating point only.
+.TP
+.B \-mno-red-zone
+.TQ
+.B \-mno-outline-atomics
+.TQ
+.B \-mno-relax
+Accepted for every target, with no effect.
+.PP
+On x86_64, arm64 and riscv64, any other
+.B \-m
+word is an error.
+The
+.B \-m
+words that only the 32-bit targets and ppc64 take (the floating-point and
+vector-unit switches of i386 and the PowerPC targets, and the CPU words of
+m68k) are not described here.
+.SS Accepted and ignored
+.TP
+.BI \-f name
+.TQ
+.BI \-W name
+Every word that begins with
+.B \-f
+or
+.B \-W
+and is not one of the options above is accepted, and does nothing.
+A misspelled option of these kinds is therefore not reported.
+.SH OPERANDS
+An operand that is not an option is an input file.
+Its language is chosen by
+.B \-x
+if one was given before it, and otherwise by its suffix:
+.TP
+.B .c
+C source.
+.TP
+.B .i
+C source that is already preprocessed: line markers and
+.B #pragma
+lines are read, no macro is expanded, and any other directive is an error.
+.TP
+.B .s
+Assembly source.
+.TP
+.B .S
+Assembly source that goes through the preprocessor first.
+.PP
+Any other file (an object
+.BR .o ,
+an archive
+.BR .a ,
+a shared object
+.BR .so ,
+or a name with no suffix) is an input of the link, and is unused, with a
+warning, when the link is not done.
+.PP
+The operands are taken in the order they are written.
+The objects made from sources and the files for the linker are linked in that
+order, and a
+.B \-l
+library is searched for where it stands among them.
+The start file is put in front, and the default libraries behind them all:
+for a dynamic link the shared C library, and for a static link the archives of
+the mathematics library, the C library and the compiler run-time library, read
+as one group.
+The start file and the default libraries are left out by
+.BR \-nostartfiles ,
+.B \-nodefaultlibs
+and
+.BR \-nostdlib .
+.PP
+The standard input is not an input file: the operand
+.B \-
+is an error.
+A command line with no file operand is an error, except
+.B \-v
+alone.
+.SH ENVIRONMENT
+.TP
+.B SOURCE_DATE_EPOCH
+The number of seconds since the Epoch (UTC) that the macros
+.B __DATE__
+and
+.B __TIME__
+stand for, written in decimal digits and in the range of a
+.BR long ,
+so that the same source gives the same object on every run.
+When it is unset the macros are the local time of the clock when the source is
+read.
+When it is set to anything else, including the empty string,
+.B cc
+warns that it is not a number of seconds and ignores it.
+.PP
+.B cc
+itself reads no other environment variable; the local time that the macros
+stand for when
+.B SOURCE_DATE_EPOCH
+is unset follows the time zone setting of the C library.
+In particular
+.B TMPDIR
+is not read, because
+.B cc
+makes no temporary file of its own.
+.SH EXIT STATUS
+.TP
+.B 0
+Every stage of every operand went well and, for a link, the output was
+written.
+.TP
+.B 1
+A source or the link failed: an error was diagnosed while the files were
+processed.
+A warning counts as an error under
+.BR \-Werror .
+.TP
+.B 2
+The command line is wrong: an unknown option, a missing argument, a value that
+is not accepted, a contradictory combination (for example
+.B \-c
+with
+.BR \-S ),
+a missing
+.BR \-\-sysroot ,
+or no input files.
+.PP
+The diagnostics are written to the standard error, with the name the command
+was called by.
+.SH FILES
+The paths below are under the sysroot given with
+.BR \-\-sysroot .
+.TP
+.I sysroot/usr/include
+The standard directory of headers.
+.TP
+.I sysroot/usr/lib
+.TQ
+.I sysroot/lib
+The directories where
+.B \-l
+looks after the
+.B \-L
+directories.
+.TP
+.I sysroot/usr/lib/crt0.o
+The start file of a static program.
+.TP
+.I sysroot/usr/lib/crt1.o
+The start file of a dynamic program.
+.TP
+.I sysroot/usr/lib/libm.a
+.TQ
+.I sysroot/usr/lib/libc.a
+.TQ
+.I sysroot/usr/lib/libzedbsd-compiler-rt.a
+.TQ
+.I sysroot/usr/lib/libclang_rt.builtins.a
+The archives of a static link, in this order, read as one group.
+.TP
+.I sysroot/usr/lib/libc.so
+The shared C library of a dynamic link.
+.TP
+.B /lib/ld.so
+The run-time loader that a dynamic program asks for.
+The sysroot is not put in front of this path, because it is the path the
+program uses when it runs.
+.SH IMPLEMENTATION-DEFINED BEHAVIOR
+The language standards leave some behavior to each implementation, and the
+implementation has to say what it does.
+The sections below follow the order of the list of implementation-defined
+behavior in Annex G.3 of the 1990 standard; the later editions keep the items
+and add a few, which are given where they belong.
+What is said here holds for the targets x86_64, arm64 and riscv64, and for the
+revisions of the language chosen by
+.BR \-std= ,
+unless a revision is named.
+Where the targets differ, the text gives each one.
+The other targets that
+.B \-\-target
+accepts are not described here.
+.SS Translation
+A diagnostic is one line on the standard error:
+.IB file : line : column ": error: " message
+or
+.IB file : line : column ": warning: " message\fR.
+The file is the name of the source, which a
+.B #line
+directive can change, and the line and the column count from 1.
+A problem that belongs to no place in a source is shown as
+.RB \(lq "cc: error:" \(rq
+or
+.RB \(lq "cc: warning:" \(rq
+without a position.
+An error does not stop the other diagnostics of the same source, but a source
+with an error produces no output file, and the exit status of
+.B cc
+is 1.
+A warning does not stop anything unless
+.B \-Werror
+is given.
+.SS Environment
+The program starts in the start file, which calls
+.B main
+with three arguments, the number of arguments, the array of argument strings
+and the array of environment strings (as in
+.IR "int main(int argc, char **argv, char **envp)" ),
+and gives the value that
+.B main
+returns to
+.BR exit .
+A
+.B main
+declared with fewer parameters ignores the rest.
+The strings are the bytes the kernel was given, with no conversion.
+A
+.B main
+whose body ends without a
+.B return
+returns 0, in every revision of the language.
+The compiler does not decide what an interactive device is: the streams
+.IR stdin ,
+.I stdout
+and
+.I stderr
+belong to the C library.
+Every revision except C89 defines
+.B __STDC_HOSTED__
+as 1.
+.SS Identifiers
+All the characters of an identifier are significant, whether it has external
+linkage or not, and upper and lower case letters are different.
+An external name is the name of its ELF symbol, with no prefix or suffix added.
+An identifier is made of the letters of the basic set, digits and the
+underscore; a dollar sign is an error.
+A universal character name (\fB\eu\fIhhhh\fR or \fB\eU\fIhhhhhhhh\fR) may be
+used in an identifier from C99 on, and a name written with one is the same
+name as the one written with the character itself, which is read by its UTF-8
+bytes only from C23 on.
+In an identifier a name whose value is below 0xA0 is an error, except the
+dollar sign, the commercial at and the grave accent before C23; from C23 on
+those three are an error too.
+.SS Characters
+A byte has 8 bits, and there are no shift states.
+The source character set and the execution character set are bytes: a byte of
+a source file outside the basic set is copied to the program unchanged, so a
+character written in UTF-8 in a narrow string literal is the sequence of its
+UTF-8 bytes in the program.
+The types of characters are these:
+.TP
+.B char
+Signed on x86_64; unsigned on arm64 and riscv64.
+.TP
+.B wchar_t
+A 32-bit integer type:
+.B int
+on x86_64 and riscv64,
+.B "unsigned int"
+on arm64.
+.TP
+.BR char16_t ", " char32_t
+.B char16_t
+is
+.B "unsigned short"
+and
+.B char32_t
+is
+.BR "unsigned int" .
+The elements of
+.B u
+and
+.B U
+literals are UTF-16 and UTF-32 code units (the revisions from C11 on define
+.B __STDC_UTF_16__
+and
+.BR __STDC_UTF_32__ ).
+.PP
+The value of a character constant is this:
+.TP
+One character
+The byte, taken as a
+.B char
+of the target and widened to
+.BR int :
+.B \(aq\e377\(aq
+is \-1 on x86_64 and 255 on arm64 and riscv64.
+.TP
+Several characters
+The bytes taken from the first to the last as the digits of a number of base
+256 and kept in 32 bits, with the first one as the most significant, as an
+.BR int ;
+a warning is given, and a second one when there are more than four, because the
+first characters are shifted out.
+.B \(aqab\(aq
+is 0x6162.
+A character outside ASCII in a narrow constant is several characters.
+.TP
+.B L
+The first element, converted to
+.BR wchar_t ;
+more than one element gives a warning.
+A source character is decoded as UTF-8; a byte that is not part of a
+well-formed sequence stands for its own value.
+A letter e with an acute accent written in UTF-8 has the value 0xE9.
+.TP
+.B u
+.TQ
+.B U
+One character as
+.B char16_t
+or
+.BR char32_t .
+For
+.B u
+a character above 0xFFFF is two code units: the constant is the first (a
+surrogate) with a warning, and an error from C23 on.
+More than one character is an error.
+.TP
+.B u8
+A C23 constant: one code unit of the type
+.B char8_t
+(an unsigned char); a character that needs more than one is an error.
+Before C23 the prefix is not read, so
+.B u8\(aqa\(aq
+is an error.
+.PP
+The prefixes
+.BR u ,
+.B U
+and
+.B u8
+of string literals, and
+.B u
+and
+.B U
+of character constants, are read from C11 on.
+Joining string literals of different prefixes is an error, except that a
+literal without a prefix takes the prefix of the other.
+.PP
+The value of an escape sequence that gives a number (octal or hexadecimal) must
+fit the element type of the constant, an
+.B unsigned char
+for a narrow one, or it is an error.
+An escape sequence that is not defined gives a warning and stands for the
+character after the backslash.
+A universal character name is read from C99 on (in C89 it is such an
+undefined escape sequence).
+In a narrow or
+.B u8
+constant or string it is the UTF-8 bytes of the code point; in an
+.B L
+or
+.B U
+literal it is one element, and in a
+.B u
+literal one or two.
+A name in the range 0xD800 to 0xDFFF or above 0x10FFFF is an error.
+Before C23 a name whose value is below 0xA0 (other than the dollar sign, the
+commercial at and the grave accent) is an error too; from C23 on such a name is
+allowed in a character constant or string literal and stands for its code point
+there, so
+.B \(aq\eu0041\(aq
+is
+.BR \(aqA\(aq .
+.PP
+In a
+.B #if
+line a character constant of any prefix has the value it has in the
+program, with the same diagnostics, so
+.B #if \(aq\e377\(aq < 0
+is true only on x86_64.
+Its type is taken as the 64-bit integer type of the signedness of the type of
+the constant: signed with no prefix, the signedness of
+.B wchar_t
+with the prefix
+.B L
+(signed on x86_64 and riscv64, unsigned on arm64), and unsigned with the
+prefixes
+.BR u ,
+.B U
+and
+.BR u8 ,
+so
+.B #if u\(aqa\(aq > \-1
+is false.
+.SS Integers
+Integers are two's complement.
+Converting a value to a signed type that cannot hold it keeps the low-order
+bits that fit and reads them as a signed number; converting to an unsigned type
+reduces it modulo 2 to the power of the number of bits of the type.
+The bitwise operations act on the bits of the two's complement form.
+The right shift of a negative signed value is an arithmetic shift, which
+copies the sign bit (\-1 >> 1 is \-1).
+A division is rounded toward zero, and the remainder has the sign of the
+dividend (\-7 / 2 is \-3 and \-7 % 2 is \-1).
+The integer types have these sizes and alignments, in bytes, on all three
+targets:
+.B char
+1,
+.B short
+2,
+.B int
+4,
+.BR long ,
+.B "long long"
+and pointers 8.
+In a constant expression that must be evaluated at translation time an overflow,
+a division by zero and a shift by the width of the type or more are errors.
+Before C23 an enumeration constant must fit an
+.BR int ,
+and an enumeration type is an
+.BR int .
+From C23 on, an enumeration with no underlying type of its own whose values do
+not all fit an
+.B int
+has the first of
+.BR "unsigned int" ,
+.BR long ,
+.BR "unsigned long" ,
+.B "long long"
+and
+.B "unsigned long long"
+that holds every value as its type, and its constants then have the
+enumeration type; an enumeration may also name its underlying type.
+.SS Floating point
+.B float
+is the IEEE 754 binary32 format and
+.B double
+the binary64 format.
+.B "long double"
+is 16 bytes, aligned to 16, on all three targets, but its format differs: on
+x86_64 it is the 80-bit x87 extended format, held in the first 10 of the 16 bytes
+(the other 6 are padding); on arm64 and riscv64 it is the IEEE 754 binary128 format, and
+its arithmetic and conversions are calls of the functions of the compiler
+run-time library (such as
+.BR __addtf3 ).
+A value is computed in the format of its own type (the macro
+.B __FLT_EVAL_METHOD__
+is 0).
+A conversion from an integer, or from a wider floating type, that cannot be
+exact gives the nearest value, and a tie goes to the one whose last digit is
+even: the constants the compiler folds are rounded so, and the code it
+generates uses the instructions of the target, which follow the rounding mode
+of the program (to nearest unless the program changes it).
+Converting a floating value to an integer discards the fraction (rounds toward
+zero); in a constant expression a value outside the range of the integer type is
+an error.
+The compiler does not define
+.BR __STDC_IEC_559__ ,
+so it makes no claim to follow Annex F of the standard.
+.PP
+A complex type holds its two parts one after the other, as an array of two
+elements of the real type: its size is twice that of the real type and its
+alignment that of the real type.
+The product of two complex values is computed as
+.IR "(ac \- bd) + (ad + bc)i" ,
+and the quotient as
+.IR "((ac + bd) / (cc + dd)) + ((bc \- ad) / (cc + dd))i" ,
+with no scaling of the parts and no step that recovers an infinity or a not-a-number
+from a result that is not a number, so a quotient whose
+.I cc + dd
+overflows is not what the mathematics gives.
+A real operand is not turned into a complex one: a complex value that is
+multiplied by a real one, or divided by a real one, has its two parts multiplied
+or divided; a real value divided by a complex one is computed with the formula of the
+quotient above.
+The constants the compiler folds are computed in the same way.
+.SS Arrays and pointers
+.B size_t
+is
+.B "unsigned long"
+and
+.B ptrdiff_t
+is
+.BR long .
+A pointer is converted to an integer of the same size without change of its bits,
+and to a narrower integer by keeping the low-order bits.
+An integer is converted to a pointer as an integer is converted to a type of
+the size of a pointer: a signed value is sign-extended and an unsigned value
+is zero-extended.
+.SS Registers
+The storage class
+.B register
+does not decide where an object is kept; its only effect is the one the
+language gives it, that the address of the object cannot be taken, which is an
+error.
+.SS Structures, unions, enumerations and bit-fields
+A member of a structure or union is aligned to the alignment of its type,
+which is the size of the type for the integer, pointer and floating types
+(16 for
+.BR "long double" ),
+and for an array or structure that of its element or its largest member.
+Padding is added after a member to bring the next one to its alignment, and at
+the end to make the size a multiple of the alignment of the structure.
+These are the rules of the processor ABI of each target (the System V x86-64
+ABI, the Arm 64-bit ABI and the RISC-V ELF ABI).
+The attribute
+.B packed
+makes the alignment of a structure and of its members 1,
+.B aligned
+and the specifier
+.B _Alignas
+raise the alignment of what they apply to, and neither lowers it.
+A union member read through another member of a different type gives the
+stored bytes read as that type.
+.PP
+A bit-field may have the type
+.BR _Bool ,
+a
+.BR char ,
+.BR short ,
+.BR int ,
+.B long
+or
+.B "long long"
+type (signed or unsigned), an enumeration type, and from C23 a
+.B _BitInt
+type.
+Any other type, and an atomic type, is an error; the types other than
+.BR int ,
+.B unsigned
+and
+.B _Bool
+are an extension that
+.B \-pedantic
+reports for C89.
+Its width is a constant expression that is not negative and not above the number of
+bits of the type (the width of a
+.B _BitInt
+type), and only an unnamed bit-field may have the width 0.
+A bit-field in a structure with the attribute
+.BR packed ,
+and an alignment specifier on a bit-field, are errors, and so is a structure
+with no named member.
+.PP
+A bit-field of a plain
+.B int
+type is signed, and the sign of a plain
+.B char
+bit-field is the sign of
+.B char
+of the target (signed on x86_64, unsigned on arm64 and riscv64).
+A bit-field of an enumeration type is unsigned when the enumeration has no
+negative enumeration constant and no underlying type of its own, has the sign
+of the underlying type when it has one, and is signed otherwise; a
+.B _Bool
+bit-field is unsigned.
+.PP
+The bits are given out from the least significant bit of the storage unit up,
+in the order of the declarations (all three targets are little endian), and a
+bit-field of a union starts at the first bit.
+The storage unit has the size and the alignment of the declared type of the
+bit-field.
+A bit-field that would cross the end of its unit starts in the next unit, so a
+bit-field never lies across a boundary of its unit, but bit-fields of
+different types may share a unit.
+.B "struct { char a : 7; char b : 2; }"
+has size 2, and
+.B "struct { int a : 30; int b : 4; }"
+has size 8.
+A bit-field of width 0 moves the next member to the next boundary of the
+alignment of its type, without taking any bits.
+A named bit-field gives the alignment of its type to the structure.
+Whether an unnamed bit-field and a bit-field of width 0 give it too differs:
+.TP
+.B x86_64
+No.
+.TQ
+.B riscv64
+No.
+.TQ
+.B arm64
+Yes.
+.PP
+So
+.B "struct { char a; int : 0; char b; }"
+has size 5 and alignment 1 on x86_64 and riscv64, and size 8 and alignment 4
+on arm64.
+.PP
+The value of a bit-field in an expression is promoted by this rule: if the
+width is less than that of
+.BR int ,
+the type is
+.BR int ;
+if it is the same, the type is
+.B int
+when the bit-field is signed and
+.B "unsigned int"
+when it is not; if it is more, the type is the declared type of the bit-field.
+The value of a bit-field of a
+.B _BitInt
+type is converted to that type itself, whatever the width.
+.PP
+Before C23 an enumeration type is
+.BR int :
+its size is 4 and its enumeration constants have the type
+.BR int .
+From C23 on it may be another type, as the section on integers says.
+.SS Qualifiers
+An atomic type has the size of the type it qualifies.
+Its alignment is its size when the size is 1, 2, 4, 8 or 16 bytes (so an atomic
+.B int
+is aligned to 4 and an atomic
+.B long double
+to 16), and otherwise the alignment of the type.
+An atomic object of 1, 2, 4 or 8 bytes is lock-free, which means that it is read and
+written with instructions of the target; any other size, the 16 bytes of a
+.B "long double"
+included, is not, and is reached through the generic functions of the C library.
+A read or write of an object of a scalar type of 8 bytes or less that is
+qualified with
+.B volatile
+is carried out once for each time it is evaluated, as one access of the size of
+the object (for a bit-field, of the storage unit), and is not combined with
+another or dropped.
+An object of a larger type (a structure, a union, an array, a
+.B "long double"
+or a complex type) is read and written in pieces of 8 bytes or less, in an order
+that is not defined: a
+.B "long double"
+of x86_64 is read as 8 bytes and 2 bytes, and one of arm64 as 8 bytes twice.
+An expression statement that is only such an object reads it once.
+In
+.B v += 2
+the object is read once and written once.
+.SS Nesting
+The compiler reads and checks nested constructs by recursion, and it limits how
+deep they go.
+A source that goes deeper is rejected with an error of the form
+.RB \(lq "expression is nested too deeply (the limit is 1024 levels)" \(rq
+and the compiler reads on after it.
+.PP
+Each of these opens one level: a statement, a parenthesized expression, a
+unary operator, a cast, the right side of an assignment, an arm of
+.BR "?:" ,
+a compound literal, a parenthesized declarator, and the specifier of a
+structure, a union,
+.B typeof
+or
+.BR _Atomic .
+At most 1024 levels are open at once.
+The height of an expression tree counts as well, together with the levels open
+around it, so a chain such as
+.B a + b + c
+\&...
+is limited to about 1000 operands.
+.PP
+The type of a declaration is built from pointer, array and function declarators
+and from the members of structures and unions, and it may have 1024 levels of
+them.
+.PP
+The generation of code accepts 2048 levels of expressions and statements.
+A chain of subscripts such as
+.B a[0][0]
+\&...
+is limited by it to about 680 subscripts.
+The braces of an initializer nest to 64 levels.
+.PP
+The preprocessor limits the nesting of
+.B #include
+to 200 levels, of the expression of
+.B #if
+to 200 levels (a parenthesis counts two), of the arguments of a macro to 256
+levels, and of the operator
+.B _Pragma
+to 256 levels.
+The assembler limits the nesting of the parentheses and the unary operators
+of an expression to 256 levels.
+.SS Statements
+The compiler sets no limit on the number of
+.B case
+labels of a
+.B switch
+statement (a statement of 20000 labels is accepted), except that the memory
+is finite.
+.SS Preprocessing directives
+A carriage return followed by a line feed ends a line like a line feed does,
+and the carriage return is dropped.
+A carriage return that is not followed by a line feed is an ordinary
+character of the line.
+A file whose last line has no line feed is accepted with a warning.
+.PP
+For
+.B #include
+a name in angle brackets or quotes is looked for in this order, and the first
+file that can be read is used: if it is an absolute path, itself; for a
+quoted name, the directory of the file that contains the directive; the
+directories of
+.B \-I
+in order; the directories of
+.B \-isystem
+in order; and the standard directory
+.I sysroot/usr/include
+(unless
+.B \-nostdinc
+was given).
+A file found in the
+.B \-isystem
+and the standard directories, and one found next to such a file, is a system
+header: it gets no diagnostic for the extensions that
+.B \-pedantic
+reports and none for an unknown pragma.
+When the directive is not one of the two plain forms its tokens are expanded
+first, and the result must be a string literal without a prefix, whose text
+between the quotes is the name (its escape sequences are not read), or a
+.B <
+and a
+.B >
+with the tokens between them, whose spellings are joined with one space where
+the source had white space (not before the first).
+A file that holds
+.B #pragma once
+and one that an include guard hides is not read again.
+.PP
+The only pragma that
+.B cc
+acts on is
+.BR "#pragma once" .
+Every other pragma, including those whose first word is
+.B omp
+and
+.BR STDC ,
+is dropped without a diagnostic (and kept as it is in the output of
+.BR \-E ),
+or with the warning
+.RB \(lq "unknown pragma ignored" \(rq
+under
+.B \-Wunknown-pragmas
+unless the line is in a system header.
+The operator
+.B _Pragma
+of C99 and later is the same as a line of
+.BR #pragma .
+.PP
+.B __DATE__
+and
+.B __TIME__
+are the date and the time at which the source is read, in local time, or the
+time that
+.B SOURCE_DATE_EPOCH
+gives, in UTC.
+A line number of
+.B #line
+must be between 1 and 2147483647.
+The expression of
+.B #if
+is computed in 64-bit integers.
+.SH STANDARDS
+.B cc
+reads the revisions of the C language that
+.B \-std=
+names (see
+.BR OPTIONS ).
+Without the option it reads C17, and accepts the names of the library that are
+outside the standard; the options that name an ISO revision (and the
+utilities
+.BR c89 ,
+.BR c99 ,
+.BR c11 ,
+.BR c17
+and
+.BR c23 )
+make the library headers show the names of that revision only.
+The macro
+.B __STDC_VERSION__
+has this value:
+.TP
+C89, C90
+Not defined.
+.TQ
+C99
+199901L
+.TQ
+C11
+201112L
+.TQ
+C17
+201710L
+.TQ
+C23
+202311L
+.PP
+C11 is read by the rules of C17 (apart from
+.BR __STDC_VERSION__ ,
+the differences between them are only in the name that the diagnostics give to
+the revision).
+The implementation is a hosted one:
+.B __STDC_HOSTED__
+is 1 from C99 on.
+.SS Extensions
+The compiler accepts a number of constructs of later revisions of the language, and
+a few of its own, when it reads an earlier revision, because the headers of the
+system and the programs written for other systems use them.
+Each is an extension in the revisions where the standard does not have it.
+.B \-pedantic
+reports an extension in a warning, once for each kind, and
+.B \-pedantic-errors
+reports every use of it as an error.
+No extension is reported for a token that comes from a system header, nor when
+the word is spelled with two leading underscores (the spellings
+.BR __restrict ,
+.BR __inline__ ,
+.B __typeof__
+and the like are never reported).
+The kinds are:
+.TP
+.B long long
+The type, and the integer constants with the suffix
+.BR LL ,
+in C89.
+.TP
+.B restrict
+The qualifier, which has no effect on the code.
+It is a keyword from C99 on; in C89 only the spellings
+.B __restrict
+and
+.B __restrict__
+are accepted, and they are never reported.
+.TP
+.B inline
+The function specifier, accepted as a keyword in C89 as well unless
+.B \-pedantic
+is given (a system header always has it); the spellings
+.B __inline
+and
+.B __inline__
+are always accepted.
+.TP
+.B _Static_assert
+In C89 and C99.
+.TP
+.B _Bool
+In C89, where it is accepted by default.
+.TP
+.B "an initializer of an automatic aggregate that is not constant"
+In C89.
+.TP
+.B "an unnamed structure or union member"
+In C89, C99.
+.TP
+.B "a flexible array member"
+.TQ
+.B "a trailing comma in the list of enumerators"
+In C89.
+.TP
+.B "a bit-field of a type other than int"
+In C89.
+.TP
+.B "an empty translation unit"
+In every revision.
+.TP
+.B "a binary constant (0b)"
+.TQ
+.B "a static assertion without a message"
+Before C23.
+.TP
+.B typeof
+The keyword is read from C23 on; the spelling
+.B __typeof__
+is accepted in every revision and never reported.
+.TP
+.B __attribute__
+.TQ
+.B __extension__
+.TQ
+.BR __builtin_ "... names"
+Accepted in every revision, never reported.
+.PP
+The attributes that
+.B __attribute__
+accepts are
+.BR packed ,
+.BR aligned ,
+.BR weak ,
+.BR visibility ,
+.BR section ,
+.B used
+and
+.BR noreturn ,
+which are carried out, and
+.BR format ,
+.BR format_arg ,
+.BR nonnull ,
+.BR unused ,
+.BR const ,
+.BR pure ,
+.BR malloc ,
+.BR warn_unused_result ,
+.BR deprecated ,
+.BR always_inline ,
+.BR noinline ,
+.BR cold ,
+.BR hot ,
+.B returns_twice
+and
+.BR sentinel ,
+which are accepted and have no effect.
+.BR alias ,
+.BR constructor ,
+.BR destructor ,
+.BR cleanup ,
+.B vector_size
+and
+.B mode
+are errors (\(lqnot supported\(rq), and any other name gives a warning and is skipped.
+.PP
+.B \-pedantic
+also reports a lone semicolon outside a function or in a member list, the
+empty initializer list
+.B {}
+before C23, the directive
+.B #warning
+before C23, a binary constant in a
+.B #if
+line before C23, and (in C89) an empty argument of a macro call and a line number
+above 32767; with
+.B \-pedantic-errors
+these are errors.
+.SS Optional features
+The compiler does not define any of
+.BR __STDC_NO_ATOMICS__ ,
+.BR __STDC_NO_COMPLEX__ ,
+.B __STDC_NO_THREADS__
+and
+.BR __STDC_NO_VLA__ :
+it translates
+.BR _Atomic ,
+.BR _Complex ,
+.B _Thread_local
+and variable length arrays.
+The library headers
+.IR stdatomic.h ,
+.IR complex.h
+and
+.I threads.h
+are part of the system, and the functions behind them are in the C library.
+An atomic object of 1, 2, 4 or 8 bytes is accessed by instructions, and any
+other size by the generic functions of the C library (such as
+.BR __atomic_load ),
+so a program that uses one of those links only with the library.
+The words
+.B _Complex
+and
+.B _Generic
+are keywords from C99 on, and
+.BR _Alignas ,
+.BR _Alignof ,
+.BR _Atomic ,
+.B _Noreturn
+and
+.B _Thread_local
+from C11 on.
+.PP
+The compiler does not define
+.BR __STDC_IEC_559__ ,
+.BR __STDC_IEC_559_COMPLEX__ ,
+.B __STDC_LIB_EXT1__
+and
+.BR __STDC_ANALYZABLE__ :
+it supports neither the imaginary types of Annex G nor the bounds-checking
+functions of Annex K, and makes no claim for Annex F.
+.SS POSIX
+The utility
+.B c17
+of POSIX is
+.BR cc
+with C17 as the only revision it accepts (see
+.BR c17 (1)),
+and the utilities for the other revisions of C are provided in the same way.
+.SH SEE ALSO
+.BR c89 (1),
+.BR c99 (1),
+.BR c11 (1),
+.BR c17 (1),
+.BR c23 (1),
+.BR cpp (1),
+.BR as (1),
+.BR ld (1),
+.BR ar (1)
+.SH BUGS
+.B \-g
+does not produce debugging information.
+.PP
+Inline assembly is not supported: the keywords
+.B asm
+and
+.B __asm__
+are not recognized, and a statement that uses them is diagnosed as a call of an
+undeclared function.
+.PP
+There is a single level of optimization, and
+.B \-fopenmp
+has no effect on the code.
+.PP
+The words that begin with
+.B \-f
+or
+.B \-W
+and are not described above are accepted without being checked.

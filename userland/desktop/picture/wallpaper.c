@@ -9,19 +9,19 @@
  * The decoding of a wallpaper (see wallpaper.h).
  *
  * The format is told by the file's first bytes, never by its name.  A PNG
- * is decoded whole into RGB with libpng-compat's simplified reading, its
+ * is decoded whole into RGB with libpng's simplified reading, its
  * transparency composited over black (ws138 decision U8).  A JPEG is read
- * a row at a time with libjpeg-compat, grey turned into RGB; CMYK, rare
+ * a row at a time with libjpeg, grey turned into RGB; CMYK, rare
  * for a picture of a desktop, is refused, and the EXIF orientation is not
  * applied.  Every picture must lie within KL_WALLPAPER_SIDE_MAX on a side
  * and KL_WALLPAPER_PIXELS_MAX in all, since the decoding keeps the whole
- * picture (and libpng-compat a second copy of the same size meanwhile).
+ * picture (and libpng a second copy of the same size meanwhile).
  */
 
 #include "wallpaper.h"
 
-#include <compat/jpeglib.h>
-#include <compat/png/png.h>
+#include <jpeglib.h>
+#include <png/png.h>
 #include <errno.h>
 #include <setjmp.h>
 #include <stdio.h>

@@ -18,7 +18,8 @@
 #include <errno.h>
 
 static layout_unit block_resolve(const struct css_length *length, layout_unit containing_width);
-static void block_width(struct layout_box *box, layout_unit containing_width);
+static void block_width(struct layout_box *box, layout_unit containing_width, int unlimited);
+static int block_max_width_free(const struct layout_tree *tree, const struct layout_box *box);
 static void block_fieldset_legend(struct layout_box *box);
 static int block_children(struct layout_tree *tree, struct layout_box *box);
 static layout_unit block_collapse(layout_unit first, layout_unit second);
@@ -130,7 +131,7 @@ layout_block(
 	}
 
 	/* The content width. */
-	block_width(box, containing_width);
+	block_width(box, containing_width, block_max_width_free(tree, box));
 
 	/* Under border-box sizing an explicit height includes this vertical frame. */
 	sizing = 0;
@@ -831,11 +832,51 @@ block_resolve(
 	return value;
 }
 
+/*
+ * Whether a block's max-width is left out. While a box's max-content is
+ * measured, an auto-width block in the flow is laid out at its own
+ * max-content width; the contribution is then clamped by the min-width and
+ * max-width in layout_content_width.
+ */
+static int
+block_max_width_free(
+	const struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	int display;
+
+	if (tree->max_content_level == 0 || tree->measuring != tree->max_content_level)
+		return 0;
+	if (box == tree->max_content_root || box->parent == NULL)
+		return 0;
+	if (tree->logical_mode != CSS_WRITING_HORIZONTAL_TB || box->physical_style != NULL)
+		return 0;
+	if (box->style->width.unit != CSS_UNIT_AUTO || box->replaced || box->out_of_flow || box->atomic ||
+	    box->floating != CSS_FLOAT_NONE)
+		return 0;
+	if (box->style->display != CSS_DISPLAY_BLOCK && box->style->display != CSS_DISPLAY_LIST_ITEM)
+		return 0;
+	if (box->parent->kind != LAYOUT_BLOCK || box->parent->children_inline)
+		return 0;
+	display = box->parent->style->display;
+
+	/* An item of a column flex container that does not wrap is a block in the flow of the container's width. */
+	if ((display == CSS_DISPLAY_FLEX || display == CSS_DISPLAY_INLINE_FLEX) &&
+	    (box->parent->style->flex_direction == CSS_FLEX_COLUMN || box->parent->style->flex_direction == CSS_FLEX_COLUMN_REVERSE) &&
+	    box->parent->style->writing_mode == CSS_WRITING_HORIZONTAL_TB && box->parent->style->flex_wrap == CSS_FLEX_NOWRAP)
+		return 1;
+	if (display != CSS_DISPLAY_BLOCK && display != CSS_DISPLAY_INLINE_BLOCK && display != CSS_DISPLAY_LIST_ITEM &&
+	    display != CSS_DISPLAY_TABLE_CELL && display != CSS_DISPLAY_TABLE_CAPTION)
+		return 0;
+	return 1;
+}
+
 /* Computes a block's content width and its horizontal margins (auto margins center a sized box). */
 static void
 block_width(
 	struct layout_box *box,
-	layout_unit containing_width)
+	layout_unit containing_width,
+	int unlimited)
 {
 	layout_unit frame;
 	layout_unit room;
@@ -863,7 +904,7 @@ block_width(
 	}
 
 	/* min-width and max-width. */
-	if (box->style->max_width.unit == CSS_UNIT_PX || box->style->max_width.unit == CSS_UNIT_PERCENT) {
+	if (!unlimited && (box->style->max_width.unit == CSS_UNIT_PX || box->style->max_width.unit == CSS_UNIT_PERCENT)) {
 		room = block_resolve(&box->style->max_width, containing_width) - sizing;
 		if (width > room)
 			width = room;

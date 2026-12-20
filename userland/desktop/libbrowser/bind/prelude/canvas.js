@@ -226,7 +226,7 @@
     });
 
     // The transform, the state stack and the path: each method converts its arguments to numbers, ignores a call with one that is not finite, and hands the rest to one native by the numbers of its operations.
-    var OP = { save: 0, restore: 1, transform: 2, setTransform: 3, beginPath: 4, closePath: 5, moveTo: 6, lineTo: 7, quadraticCurveTo: 8, bezierCurveTo: 9, arcTo: 10, ellipse: 11, rect: 12, roundRect: 13, fill: 14, clip: 15, isPointInPath: 16, stroke: 17, isPointInStroke: 18, lineGet: 19, lineSet: 20, dashClear: 21, dashPush: 22, dashGet: 23 };
+    var OP = { save: 0, restore: 1, transform: 2, setTransform: 3, beginPath: 4, closePath: 5, moveTo: 6, lineTo: 7, quadraticCurveTo: 8, bezierCurveTo: 9, arcTo: 10, ellipse: 11, rect: 12, roundRect: 13, fill: 14, clip: 15, isPointInPath: 16, stroke: 17, isPointInStroke: 18, lineGet: 19, lineSet: 20, dashClear: 21, dashPush: 22, dashGet: 23, smoothingGet: 24, smoothingSet: 25 };
     function argumentsRequired(method, required, given) {
       return new TypeError("Failed to execute '" + method + "' on '" + O + "': " + required + (required === 1 ? ' argument' : ' arguments') + " required, but only " + given + " present.");
     }
@@ -260,20 +260,36 @@
       throw new TypeError("Failed to execute '" + method + "' on '" + O + "': The provided value '" + text + "' is not a valid enum value of type CanvasFillRule.");
     }
     // A DOMMatrix2DInit's six numbers (a to f, or their m11 to m42 names; the pairs have to agree), or null when one is not finite.
-    function matrixInit(init) {
+    function matrixInit(init, owner, keepNonFinite) {
+      owner = owner || O;
       var names = [['a', 'm11', 1], ['b', 'm12', 0], ['c', 'm21', 0], ['d', 'm22', 1], ['e', 'm41', 0], ['f', 'm42', 0]];
       var list = [], i, first, second;
-      if (init !== undefined && init !== null && typeof init !== 'object' && typeof init !== 'function') throw new TypeError("Failed to execute 'setTransform' on '" + O + "': The provided value is not of type 'DOMMatrix2DInit'.");
+      if (init !== undefined && init !== null && typeof init !== 'object' && typeof init !== 'function') throw new TypeError("Failed to execute 'setTransform' on '" + owner + "': The provided value is not of type 'DOMMatrix2DInit'.");
       for (i = 0; i < 6; i++) {
         first = init === undefined || init === null ? undefined : init[names[i][0]];
         second = init === undefined || init === null ? undefined : init[names[i][1]];
         if (first !== undefined) first = Number(first);
         if (second !== undefined) second = Number(second);
-        if (first !== undefined && second !== undefined && !Object.is(first, second)) throw new TypeError("Failed to execute 'setTransform' on '" + O + "': The " + names[i][0] + " and " + names[i][1] + " members are both present and not the same.");
+        if (first !== undefined && second !== undefined && !Object.is(first, second)) throw new TypeError("Failed to execute 'setTransform' on '" + owner + "': The " + names[i][0] + " and " + names[i][1] + " members are both present and not the same.");
         list[i] = first !== undefined ? first : second !== undefined ? second : names[i][2];
-        if (!isFinite(list[i])) return null;
+        if (!isFinite(list[i]) && !keepNonFinite) return null;
       }
       return list;
+    }
+    // fillText and strokeText: the text and the point (the call is ignored when the point is not finite), and the width the text is squeezed to when it is wider (0 for none; a width that is not above 0, or not finite, ignores the call).
+    function drawText(self, name, kind, args) {
+      var text, x, y, max = 0;
+      native.canvasAttributes(self);
+      if (args.length < 3) throw argumentsRequired(name, 3, args.length);
+      text = String(args[0]);
+      x = Number(args[1]);
+      y = Number(args[2]);
+      if (args.length > 3 && args[3] !== undefined) {
+        max = Number(args[3]);
+        if (!(max > 0) || !isFinite(max)) return;
+      }
+      if (!isFinite(x) || !isFinite(y)) return;
+      native.canvasText(self, kind, text, x, y, max);
     }
     var drawing = {
       save() { native.canvasAttributes(this); call(this, OP.save, []); },
@@ -386,6 +402,8 @@
         call(this, OP.dashClear, []);
         for (i = 0; i < list.length; i++) call(this, OP.dashPush, [list[i]]);
       },
+      fillText(text, x, y, maxWidth = undefined) { drawText(this, 'fillText', 0, arguments); },
+      strokeText(text, x, y, maxWidth = undefined) { drawText(this, 'strokeText', 1, arguments); },
       getLineDash() {
         var count, list = [], i;
         native.canvasAttributes(this);
@@ -421,4 +439,31 @@
       d.configurable = true;
       Object.defineProperty(g.CanvasRenderingContext2D.prototype, name, d);
     });
+
+    // Image smoothing: whether pictures drawn scaled are blended (on by default) and the quality asked of it (low, medium or high; low by default).  A value the attribute cannot take is ignored.
+    var QUALITIES = ['low', 'medium', 'high'];
+    var smoothingAttributes = {
+      get imageSmoothingEnabled() { native.canvasAttributes(this); return native.canvasOp(this, OP.smoothingGet, 0) !== 0; },
+      set imageSmoothingEnabled(value) { native.canvasAttributes(this); call(this, OP.smoothingSet, [0, value ? 1 : 0]); },
+      get imageSmoothingQuality() { native.canvasAttributes(this); return QUALITIES[native.canvasOp(this, OP.smoothingGet, 1)]; },
+      set imageSmoothingQuality(value) { var i = QUALITIES.indexOf(String(value)); native.canvasAttributes(this); if (i >= 0) call(this, OP.smoothingSet, [1, i]); }
+    };
+    Object.keys(smoothingAttributes).forEach(function (name) {
+      var d = Object.getOwnPropertyDescriptor(smoothingAttributes, name);
+      d.enumerable = true;
+      d.configurable = true;
+      Object.defineProperty(g.CanvasRenderingContext2D.prototype, name, d);
+    });
+
+    // CanvasPattern's setTransform takes a DOMMatrix2DInit (the identity when none is given); a number that is not finite makes a pattern that paints nothing.
+    if (typeof g.CanvasPattern === 'function') {
+      Object.defineProperty(g.CanvasPattern.prototype, 'setTransform', {
+        value: { setTransform: function setTransform() {
+          var list = matrixInit(arguments[0], 'CanvasPattern', true);
+          if (list !== null) native.canvasPatternMatrix.apply(null, [this].concat(list));
+        } }.setTransform,
+        writable: true, configurable: true, enumerable: true
+      });
+      Object.defineProperty(g.CanvasPattern.prototype.setTransform, 'length', { value: 0, configurable: true });
+    }
   })();

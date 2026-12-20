@@ -32,6 +32,7 @@ static int parser_scope_boundary(const struct dom_element *element, int scope);
 static int parser_is_implied(const struct dom_element *element, int thorough);
 static struct dom_node *parser_insertion_parent(struct html_parser *p, struct dom_element *override, struct dom_node **before);
 static struct dom_node *parser_template_contents(struct dom_node *parent);
+static int parser_script_connected(struct html_parser *p, struct dom_element *script);
 static void parser_set_open(struct html_parser *p, size_t index, struct dom_element *element);
 static void parser_insert_open(struct html_parser *p, size_t index, struct dom_element *element);
 static void parser_set_formatting(struct html_parser *p, size_t index, struct dom_element *element);
@@ -65,6 +66,7 @@ html_parser_create(
 	p->document = document;
 	p->heap = document->heap;
 	p->scripting = scripting;
+	p->shadow_roots = 1;
 	p->frameset_ok = 1;
 	p->mode = TB_INITIAL;
 	p->insertion_point = (size_t)-1;
@@ -170,6 +172,19 @@ html_parser_fragment_root(
 {
 	/* The root, kept apart from the stack, which a stopped parse empties. */
 	return p->fragment_root;
+}
+
+/*
+ * Sets whether a template with a shadowrootmode becomes a shadow root (the
+ * default) or stays a template.
+ */
+void
+html_parser_set_shadow_roots(
+	struct html_parser *p,
+	int allow)
+{
+	/* The choice is read when each template closes. */
+	p->shadow_roots = allow != 0;
 }
 
 /*
@@ -360,6 +375,12 @@ tb_run_script(
 	/* A parser without script execution needs no insertion scope. */
 	if (p->script_hook == NULL)
 		return;
+
+	/* A script outside the document's tree (in a template's contents, or under a removed node) is left for a later insertion. */
+	if (!parser_script_connected(p, script)) {
+		script->node.flags &= (uint16_t)~DOM_NODE_PARSER_CREATED;
+		return;
+	}
 
 	/* Publishes the point immediately after this script's end tag. */
 	previous_point = p->insertion_point;
@@ -2579,4 +2600,50 @@ parser_fragment_state(
 
 	/* Any other element. */
 	return HTML_TOKENIZE_DATA;
+}
+
+/*
+ * Tells whether the script is in the parser's document, counting the open
+ * declarative shadow roots, whose content is still in a template here.
+ */
+static int
+parser_script_connected(
+	struct html_parser *p,
+	struct dom_element *script)
+{
+	struct dom_node *node;
+	struct dom_element *open;
+	struct dom_shadow_root *shadow;
+	size_t index;
+	size_t count;
+
+	node = &script->node;
+	for (;;) {
+		while (node->parent != NULL)
+			node = node->parent;
+		if (node->type == DOM_DOCUMENT)
+			return node == &p->document->node;
+		if (node->type != DOM_DOCUMENT_FRAGMENT)
+			return 0;
+
+		/* A shadow root that is already attached continues to its host. */
+		shadow = dom_shadow_of(node);
+		if (shadow != NULL) {
+			node = &shadow->host->node;
+			continue;
+		}
+
+		/* Only an open template that becomes a shadow root continues to its host. */
+		count = tb_open_count(p);
+		open = NULL;
+		for (index = 0; index < count; index++) {
+			open = tb_open_at(p, index);
+			if (open->content == node)
+				break;
+			open = NULL;
+		}
+		if (open == NULL || tb_declarative_shadow_host(p, open, NULL) == NULL)
+			return 0;
+		node = open->node.parent;
+	}
 }

@@ -13,7 +13,7 @@
  * once the compositor gave a buffer back.  The wayland calls are stubs.
  *
  * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
- *    -Iuserland/desktop/libkeiland/ui -Iuserland/desktop/include \
+ *    -Iuserland/desktop/libkeiland/ui -Iapps/keiland/include \
  *    tests/libkeiland-present-shm-host-test.c -o <out> && <out>
  */
 

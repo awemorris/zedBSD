@@ -15,12 +15,12 @@
 #include "kwl.h"
 #include "netdisp-send.h"
 #include "rdp-headless.h"
-#include "apps/mikuterm-common/netdisp-proto.h"
+#include "apps/terminal/common/netdisp-proto.h"
 #include "userland/desktop/wayland/backend/keiland-backend.h"
 #include "userland/desktop/libmedia/media-encoder.h"
 
 #include <arpa/inet.h>
-#include <compat/crypto/crypto.h>
+#include <crypto/crypto.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>

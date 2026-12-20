@@ -583,6 +583,7 @@ tests/unit/test_zc_elf.c
 tests/unit/test_zc_float.c
 tests/unit/test_zc_num.c
 tests/unit/test_zc_target.c
+tests/urun/setjmp-m68k.S
 tests/urun/sys-m68k.s
 tests/urun/urun.c
 tests/x64dec.c

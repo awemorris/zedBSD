@@ -62,6 +62,7 @@ static int scope_reference(struct js_compiler *compiler, struct js_scope *scope,
 static int scope_has_own_arguments(const struct js_function_info *info);
 static void scope_arrow_this(struct js_compiler *compiler, struct js_scope *scope);
 static void scope_arrow_home(struct js_compiler *compiler, struct js_scope *scope);
+static void scope_meta_property(struct js_compiler *compiler, struct js_scope *scope, struct js_node *node);
 static void scope_visit_class(struct js_compiler *compiler, struct js_scope *scope, struct js_node *node);
 static struct js_node *scope_default_constructor(struct js_compiler *compiler, struct js_node *node);
 static struct js_node *scope_new_node(struct js_compiler *compiler, int kind, const struct js_node *place);
@@ -80,6 +81,12 @@ static void scope_redeclared(struct js_compiler *compiler, const struct js_node 
 static void scope_check_vars(struct js_compiler *compiler, const struct js_scope *block, struct js_node *list, int direct);
 static void scope_check_var_target(struct js_compiler *compiler, const struct js_scope *block, struct js_node *target);
 static void scope_block_function(struct js_compiler *compiler, struct js_scope *block, struct js_node *node);
+static void scope_visit_with(struct js_compiler *compiler, struct js_scope *scope, struct js_node *node);
+static void scope_direct_eval(struct js_compiler *compiler, struct js_scope *scope);
+static struct js_scope *scope_outer(struct js_compiler *compiler, const struct vm_string *record);
+static int scope_eval_mode(const struct js_function_info *info, const struct js_scope *parent);
+static void scope_eval_conflicts(struct js_compiler *compiler, struct js_function_info *info);
+static uint32_t scope_record_units(const struct js_function_compiler *fc, uint16_t *units);
 
 /*
  * The hidden binding of a function's this that its arrow functions read:
@@ -98,9 +105,39 @@ const uint16_t js_home_name[JS_HOME_NAME_LENGTH] = {
 	'#', 'h', 'o', 'm', 'e'
 };
 
+/*
+ * The hidden bindings of a function's new.target and of a module's
+ * import.meta object, which the code that reads them captures:
+ * "#new.target" and "#import.meta".  Constants for the life of the
+ * program.
+ */
+const uint16_t js_new_target_name[JS_NEW_TARGET_NAME_LENGTH] = {
+	'#', 'n', 'e', 'w', '.', 't', 'a', 'r', 'g', 'e', 't'
+};
+const uint16_t js_import_meta_name[JS_IMPORT_META_NAME_LENGTH] = {
+	'#', 'i', 'm', 'p', 'o', 'r', 't', '.', 'm', 'e', 't', 'a'
+};
+
+/*
+ * The hidden binding of a with statement's object, in the with's own
+ * scope: "#with".  A constant for the life of the program.
+ */
+const uint16_t js_with_name[JS_WITH_NAME_LENGTH] = {
+	'#', 'w', 'i', 't', 'h'
+};
+
+/*
+ * The hidden binding of a sloppy function's eval var object: "#eval".  A
+ * constant for the life of the program.
+ */
+const uint16_t js_eval_name[JS_EVAL_NAME_LENGTH] = {
+	'#', 'e', 'v', 'a', 'l'
+};
+
 /* The name of a derived class's default constructor's rest parameter (a constant for the life of the program). */
 static const uint16_t scope_args_name[4] = { 'a', 'r', 'g', 's' };
 static void scope_arguments_var(struct js_function_info *info);
+static void scope_mapped_arguments(struct js_function_info *info);
 
 /*
  * Runs the scope pass over a program: every function node, the program
@@ -113,12 +150,32 @@ js_scope_analyze(
 	struct js_node *program)
 {
 	struct js_function_info *info;
+	struct js_scope *outer;
 
-	/* The program is the outermost function. */
-	info = scope_function(compiler, NULL, program, 1);
+	/* The program is the outermost function; a direct eval's code is inside the scopes around its call. */
+	outer = NULL;
+	if (compiler->eval_record != NULL)
+		outer = scope_outer(compiler, compiler->eval_record);
+	info = scope_function(compiler, outer, program, 1);
 
 	/* Succeeded: the program's information. */
 	return info;
+}
+
+/* Tells whether a scope of this kind (a block or a catch clause) can have an environment of its own. */
+int
+js_scope_has_env_kind(
+	const struct js_scope *scope)
+{
+	return scope->kind == JS_SCOPE_BLOCK || scope->kind == JS_SCOPE_CATCH;
+}
+
+/* Tells whether leaving a scope passes an environment of its own (made each time the block or clause is entered). */
+int
+js_scope_passes_env(
+	const struct js_scope *scope)
+{
+	return js_scope_has_env_kind(scope) && scope->has_env;
 }
 
 /*
@@ -153,12 +210,68 @@ js_scope_resolve(
 		if (binding != NULL)
 			return binding;
 
-		/* Leaving a block with an environment of its own passes that environment. */
-		if (scope->kind == JS_SCOPE_BLOCK && scope->has_env)
+		/* Leaving a block or catch clause with an environment of its own passes that environment. */
+		if (js_scope_passes_env(scope))
 			(*hops)++;
 	}
 
 	/* No scope declares it: a global. */
+	return NULL;
+}
+
+/*
+ * Finds the index-th with scope (from the innermost, counting from 0) that
+ * a name passes on its way out from the scope the code pass is in to the
+ * scope that declares it (or to the globals): the binding that holds the
+ * with's object and how many environments outwards from the running
+ * function's it is.  NULL when there are not that many; always NULL for a
+ * hidden name, which no with's object can bind.
+ */
+struct js_binding *
+js_scope_with(
+	const struct js_function_compiler *fc,
+	const uint16_t *name,
+	size_t length,
+	uint32_t index,
+	uint32_t *hops)
+{
+	const struct js_scope *scope;
+	const struct js_function_info *function;
+	struct js_binding *binding;
+
+	/* A program without a with, and a hidden name, pass none. */
+	*hops = 0;
+	if (!fc->compiler->has_with || length == 0U || name[0] == '#')
+		return NULL;
+
+	/* Outwards through the scopes, counting the environments passed as js_scope_resolve does. */
+	function = fc->info;
+	for (scope = fc->scope; scope != NULL; scope = scope->parent) {
+		/* Leaving a function for the one around it passes its environment, when it has one. */
+		if (scope->function != function) {
+			if (function->has_env)
+				(*hops)++;
+			function = scope->function;
+		}
+
+		/* The scope that declares the name ends the search. */
+		binding = scope_find(scope, name, length);
+		if (binding != NULL)
+			return NULL;
+
+		/* A with's scope is the one wanted, or one of those before it. */
+		if (scope->with != NULL) {
+			if (index == 0U)
+				return scope->with;
+			index--;
+		}
+
+		/* Leaving a block or catch clause with an environment of its own passes that environment. */
+		if (js_scope_passes_env(scope))
+			(*hops)++;
+	}
+
+	/* No more with scopes. */
 	return NULL;
 }
 
@@ -222,6 +335,8 @@ scope_function(
 		info->parent = parent->function;
 	if ((node->flags & JS_FLAG_STRICT) != 0U)
 		info->strict = 1;
+	if (program && compiler->eval_code)
+		info->eval = scope_eval_mode(info, parent);
 
 	/* A named function expression sees its own name in a scope between it and the code around it. */
 	outer = parent;
@@ -239,7 +354,7 @@ scope_function(
 	node->scope = info->scope;
 
 	/* A declaration in a block that has a scope is made when the block is entered. */
-	if (node->kind == JS_NODE_FUNCTION_DECLARATION && parent != NULL && parent->kind == JS_SCOPE_BLOCK) {
+	if (node->kind == JS_NODE_FUNCTION_DECLARATION && parent != NULL && js_scope_has_env_kind(parent)) {
 		node->flags |= JS_FLAG_BLOCK_FUNCTION;
 		scope_block_function(compiler, parent, node);
 	}
@@ -292,18 +407,21 @@ scope_function(
 	/* The declarations of the body (the program's let and const are the realm's), then the names it uses. */
 	if (program) {
 		scope_declarations(compiler, info, node->first);
+		scope_eval_conflicts(compiler, info);
 		scope_declare_lexicals(compiler, info->scope, node->first);
 		scope_visit_list(compiler, info->scope, node->first);
 	} else if ((node->flags & JS_FLAG_EXPRESSION_BODY) != 0U) {
 		scope_arguments_var(info);
 		scope_visit_parameters(compiler, info);
 		scope_visit(compiler, info->scope, node->second);
+		scope_mapped_arguments(info);
 	} else {
 		scope_declarations(compiler, info, node->second);
 		scope_declare_lexicals(compiler, info->scope, node->second);
 		scope_arguments_var(info);
 		scope_visit_parameters(compiler, info);
 		scope_visit_list(compiler, info->scope, node->second);
+		scope_mapped_arguments(info);
 	}
 
 	/* Succeeded: the function's information. */
@@ -485,8 +603,8 @@ scope_declare_var(
 	struct js_global_name *listed;
 	int same;
 
-	/* A function's or module's var is a binding, not a global property. */
-	if (!info->program || (info->node->flags & JS_FLAG_MODULE) != 0U) {
+	/* A function's, a module's or strict eval code's var is a binding, not a global property (sloppy eval code's are listed too, for its function's eval var object). */
+	if (!js_vars_are_global(info) && info->eval != JS_EVAL_FUNCTION) {
 		scope_declare(compiler, info->scope, name, length, JS_BINDING_VAR);
 		return;
 	}
@@ -601,7 +719,7 @@ scope_declare_function(
 	struct js_hoisted *hoisted;
 
 	/* The name, like a var (a function's binding records that it is a function). */
-	if (info->program && (info->node->flags & JS_FLAG_MODULE) == 0U) {
+	if (js_vars_are_global(info) || info->eval == JS_EVAL_FUNCTION) {
 		scope_declare_var(compiler, info, node->text, node->text_length);
 	} else {
 		scope_declare(compiler, info->scope, node->text, node->text_length, JS_BINDING_FUNCTION);
@@ -713,6 +831,9 @@ scope_visit(
 	case JS_NODE_SWITCH:
 		scope_visit_switch(compiler, scope, node);
 		return;
+	case JS_NODE_WITH:
+		scope_visit_with(compiler, scope, node);
+		return;
 	case JS_NODE_MEMBER:
 		/* The object; the property only when computed or private. */
 		scope_visit(compiler, scope, node->first);
@@ -735,7 +856,14 @@ scope_visit(
 		if (!found)
 			js_compile_fail(compiler, node, "Private field must be declared in an enclosing class");
 		return;
+	case JS_NODE_CALL:
+		/* A direct eval sees every name around it; then the callee and arguments as any call's. */
+		if (js_is_direct_eval(node))
+			scope_direct_eval(compiler, scope);
+		break;
 	case JS_NODE_META_PROPERTY:
+		scope_meta_property(compiler, scope, node);
+		return;
 	case JS_NODE_IMPORT_SPECIFIER:
 	case JS_NODE_EXPORT_SPECIFIER:
 		return;
@@ -799,6 +927,13 @@ scope_reference(
 	for (search = scope; search != NULL; search = search->parent) {
 		binding = scope_find(search, name, length);
 
+		/* The scopes around a direct eval's call are as their code left them (their bindings in environments). */
+		if (search->function->outer) {
+			if (binding != NULL)
+				return 1;
+			continue;
+		}
+
 		/* A function's own scope gives arguments to a function that has an arguments object. */
 		if (binding == NULL && is_arguments && search->kind == JS_SCOPE_FUNCTION) {
 			own_arguments = scope_has_own_arguments(search->function);
@@ -808,11 +943,11 @@ scope_reference(
 			}
 		}
 
-		/* The scope that declares it; a function's binding used by another is captured (in the block's environment for a block's). */
+		/* The scope that declares it; a function's binding used by another is captured (in the block's or clause's environment for theirs). */
 		if (binding != NULL) {
 			if (search->function != scope->function) {
 				binding->captured = 1;
-				if (search->kind == JS_SCOPE_BLOCK) {
+				if (js_scope_has_env_kind(search)) {
 					search->has_env = 1;
 				} else {
 					search->function->has_env = 1;
@@ -821,6 +956,12 @@ scope_reference(
 
 			/* Resolved. */
 			return 1;
+		}
+
+		/* A with's object is looked in on the way out (a hidden name is not); a nested function's look captures it. */
+		if (search->with != NULL && search->with->kind != JS_BINDING_EVAL && name[0] != '#' && search->function != scope->function) {
+			search->with->captured = 1;
+			search->has_env = 1;
 		}
 	}
 
@@ -859,7 +1000,7 @@ scope_declare_lexicals(
 		/* A class declaration's name is a let. */
 		if (node->kind == JS_NODE_CLASS_DECLARATION && node->text != NULL) {
 			found = 1;
-			if (scope->kind == JS_SCOPE_FUNCTION && scope->function->program &&
+			if (scope->kind == JS_SCOPE_FUNCTION && scope->function->program && scope->function->eval == 0 &&
 			    (scope->function->node->flags & JS_FLAG_MODULE) == 0U) {
 				scope_global_lexical(compiler, scope->function, node, 0);
 			} else {
@@ -886,7 +1027,7 @@ scope_declare_lexicals(
 
 		/* Each declarator's names: the realm's for the program's top level, the scope's otherwise. */
 		for (declarator = node->first; declarator != NULL; declarator = declarator->next) {
-			if (scope->kind == JS_SCOPE_FUNCTION && scope->function->program &&
+			if (scope->kind == JS_SCOPE_FUNCTION && scope->function->program && scope->function->eval == 0 &&
 			    (scope->function->node->flags & JS_FLAG_MODULE) == 0U) {
 				scope_global_lexical(compiler, scope->function, declarator->first, is_const);
 			} else {
@@ -908,6 +1049,7 @@ scope_declare_lexical(
 	int kind)
 {
 	struct js_binding *declared;
+	struct js_global_name *global;
 	struct js_node *element;
 
 	/* Nothing to declare. */
@@ -919,6 +1061,14 @@ scope_declare_lexical(
 		declared = scope_find(scope, target->text, target->text_length);
 		if (declared != NULL)
 			scope_redeclared(compiler, target);
+
+		/* Sloppy eval code's vars are not bindings of its scope, but are declared there too. */
+		if (scope->kind == JS_SCOPE_FUNCTION && scope->function->eval != 0) {
+			for (global = scope->function->global_vars; global != NULL; global = global->next) {
+				if (js_text_equal(global->name, global->length, target->text, target->text_length))
+					scope_redeclared(compiler, target);
+			}
+		}
 		scope_declare(compiler, scope, target->text, target->text_length, kind);
 		return;
 	}
@@ -1333,6 +1483,7 @@ scope_visit_class(
 	const uint16_t *private_text;
 	size_t private_length;
 	uint32_t computed;
+	struct js_function_info *saved;
 	int has_static;
 	int has_private;
 	int named;
@@ -1436,8 +1587,13 @@ scope_visit_class(
 			scope_visit(compiler, info->scope, member->first);
 		if (member->kind == JS_NODE_FIELD && (member->flags & JS_FLAG_COMPUTED) != 0U)
 			scope_reference(compiler, info->scope, member->raw, member->raw_length);
-		if (member->kind == JS_NODE_FIELD && member->second != NULL)
+		if (member->kind == JS_NODE_FIELD && member->second != NULL) {
+			/* A new.target in the initializer is undefined, whichever arrow functions it is in. */
+			saved = compiler->field_function;
+			compiler->field_function = info;
 			scope_visit(compiler, info->scope, member->second);
+			compiler->field_function = saved;
+		}
 	}
 
 	/* Without static fields or blocks, that is all. */
@@ -1689,6 +1845,30 @@ scope_arguments_var(
 	info->arguments = binding;
 }
 
+/*
+ * Notes that a function's arguments object follows its parameters (sloppy
+ * code with only plain parameters that uses arguments): its parameters
+ * live in its environment, where the object finds them.
+ */
+static void
+scope_mapped_arguments(
+	struct js_function_info *info)
+{
+	struct js_binding *binding;
+
+	/* Strict code, other parameters, no arguments object or no parameter: nothing follows. */
+	if (info->strict || !info->simple_parameters || info->arguments == NULL || info->node->first == NULL)
+		return;
+
+	/* Each parameter in the environment. */
+	info->mapped_arguments = 1;
+	info->has_env = 1;
+	for (binding = info->scope->bindings; binding != NULL; binding = binding->next) {
+		if (binding->kind == JS_BINDING_PARAMETER)
+			binding->captured = 1;
+	}
+}
+
 /* Tells whether a function has an arguments object of its own (the program and arrow functions do not). */
 static int
 scope_has_own_arguments(
@@ -1704,4 +1884,449 @@ scope_has_own_arguments(
 
 	/* A function of its own. */
 	return 1;
+}
+
+/*
+ * Resolves the names of a with statement: its object in the scope around
+ * it, its body in a block scope of its own whose one binding holds the
+ * object (noted on the node).
+ */
+static void
+scope_visit_with(
+	struct js_compiler *compiler,
+	struct js_scope *scope,
+	struct js_node *node)
+{
+	struct js_scope *body;
+
+	/* The object, outside. */
+	scope_visit(compiler, scope, node->first);
+
+	/* The body's scope and the binding of the object. */
+	body = scope_new(compiler, scope, scope->function, JS_SCOPE_BLOCK);
+	body->with = scope_declare(compiler, body, js_with_name, JS_WITH_NAME_LENGTH, JS_BINDING_WITH);
+	node->scope = body;
+	compiler->has_with = 1;
+
+	/* The body, in it. */
+	scope_visit(compiler, body, node->fourth);
+}
+
+/* Finds the binding a scope itself declares for a name (NULL when it does not). */
+struct js_binding *
+js_scope_find(
+	const struct js_scope *scope,
+	const uint16_t *name,
+	size_t length)
+{
+	/* The scope's own bindings. */
+	return scope_find(scope, name, length);
+}
+
+/* Tells whether a function's vars and function declarations are properties of the global object (a script's, sloppy eval code's at the top). */
+int
+js_vars_are_global(
+	const struct js_function_info *info)
+{
+	/* Only a script (not a module), and eval code only when its var scope is the script's. */
+	if (!info->program || (info->node->flags & JS_FLAG_MODULE) != 0U)
+		return 0;
+	if (info->eval != 0 && info->eval != JS_EVAL_GLOBAL)
+		return 0;
+
+	/* The global object's. */
+	return 1;
+}
+
+/*
+ * Tells whether a call is a direct eval: eval(...) (in parentheses too)
+ * that is not an optional call; whether its callee is the realm's eval is
+ * known only when it runs.
+ */
+int
+js_is_direct_eval(
+	const struct js_node *node)
+{
+	const struct js_node *callee;
+
+	/* A call, not ?.(). */
+	if (node->kind != JS_NODE_CALL || (node->flags & JS_FLAG_OPTIONAL) != 0U)
+		return 0;
+
+	/* The callee, out of its parentheses, is the name eval. */
+	callee = node->first;
+	while (callee->kind == JS_NODE_PARENTHESIZED)
+		callee = callee->first;
+	if (callee->kind != JS_NODE_IDENTIFIER)
+		return 0;
+	return js_text_is(callee->text, callee->text_length, "eval");
+}
+
+/*
+ * Prepares the scopes around a direct eval's call for its code: the
+ * function's this (an arrow function's hidden one) and arguments, the eval
+ * var object of a sloppy function, and every binding in an environment
+ * (the code is compiled later, from the record of these scopes).
+ */
+static void
+scope_direct_eval(
+	struct js_compiler *compiler,
+	struct js_scope *scope)
+{
+	struct js_function_info *function;
+	struct js_scope *search;
+	struct js_binding *binding;
+
+	/* The this and the arguments the code sees. */
+	scope_arrow_this(compiler, scope);
+	scope_reference(compiler, scope, scope_arguments_name, SCOPE_ARGUMENTS_LENGTH);
+
+	/* A sloppy function's eval code declares its vars in an object its hidden binding holds (a script's, and eval code's own, are elsewhere). */
+	function = scope->function;
+	if (!function->program && !function->strict && function->scope->with == NULL) {
+		binding = scope_declare(compiler, function->scope, js_eval_name, JS_EVAL_NAME_LENGTH, JS_BINDING_EVAL);
+		binding->captured = 1;
+		function->has_env = 1;
+		function->scope->with = binding;
+		compiler->has_with = 1;
+	}
+
+	/* Every binding of every scope around the call lives in an environment (the scopes of the code around an eval's already do). */
+	for (search = scope; search != NULL; search = search->parent) {
+		if (search->function->outer)
+			break;
+		if (search->bindings == NULL)
+			continue;
+		for (binding = search->bindings; binding != NULL; binding = binding->next)
+			binding->captured = 1;
+		if (js_scope_has_env_kind(search)) {
+			search->has_env = 1;
+		} else {
+			search->function->has_env = 1;
+		}
+	}
+}
+
+/*
+ * Tells where the vars of an eval's code go, from its strictness and the
+ * scopes around its call: its own bindings when strict, the object of the
+ * first eval var binding out from it, or the global object.
+ */
+static int
+scope_eval_mode(
+	const struct js_function_info *info,
+	const struct js_scope *parent)
+{
+	const struct js_scope *scope;
+
+	/* Strict eval code has a var scope of its own. */
+	if (info->strict)
+		return JS_EVAL_OWN;
+
+	/* The nearest function around it whose eval var object it fills. */
+	for (scope = parent; scope != NULL; scope = scope->parent) {
+		if (scope_find(scope, js_eval_name, JS_EVAL_NAME_LENGTH) != NULL)
+			return JS_EVAL_FUNCTION;
+	}
+
+	/* The script's: the global object. */
+	return JS_EVAL_GLOBAL;
+}
+
+/*
+ * Refuses a var (or function declaration) of sloppy eval code whose name
+ * a let, const or class around the call declares on the way out to its
+ * var scope (a SyntaxError, as the language has it; a catch clause's
+ * parameter does not count).
+ */
+static void
+scope_eval_conflicts(
+	struct js_compiler *compiler,
+	struct js_function_info *info)
+{
+	struct js_global_name *name;
+	struct js_scope *scope;
+	struct js_binding *binding;
+
+	/* Only sloppy eval code puts its vars outside itself. */
+	if (info->eval != JS_EVAL_FUNCTION && info->eval != JS_EVAL_GLOBAL)
+		return;
+
+	/* Each var name, out to the scope that holds the eval var object (or to the script). */
+	for (name = info->global_vars; name != NULL; name = name->next) {
+		for (scope = info->scope->parent; scope != NULL; scope = scope->parent) {
+			binding = scope_find(scope, name->name, name->length);
+			if (binding != NULL && (binding->kind == JS_BINDING_LET || binding->kind == JS_BINDING_CONST)) {
+				js_compile_fail(compiler, info->node, "Identifier has already been declared");
+			}
+			if (scope->with != NULL && scope->with->kind == JS_BINDING_EVAL)
+				break;
+		}
+	}
+}
+
+/*
+ * Writes the record of the scopes around a direct eval's call (or, with
+ * units NULL, only counts its units): the VM_EVAL_RECORD flags, then from
+ * the innermost scope out, each function's mark and flags before its
+ * scopes, and each scope's mark, kind, environment flag and bindings in
+ * environments (kind, whether it is the scope's with or eval var binding,
+ * slot in two units, name length and name).
+ */
+static uint32_t
+scope_record_units(
+	const struct js_function_compiler *fc,
+	uint16_t *units)
+{
+	const struct js_scope *scope;
+	const struct js_function_info *function;
+	const struct js_binding *binding;
+	uint32_t count;
+	uint32_t at;
+	uint16_t flags;
+
+#define SCOPE_RECORD_PUT(unit) do { if (units != NULL) units[at] = (uint16_t)(unit); at++; } while (0)
+
+	/* The call's own flags. */
+	at = 0;
+	flags = 0;
+	if (fc->info->strict)
+		flags |= VM_EVAL_RECORD_STRICT;
+	if (fc->compiler->scoped)
+		flags |= VM_EVAL_RECORD_SCOPED;
+	if (!fc->info->program && (fc->info->node->flags & JS_FLAG_ARROW) != 0U)
+		flags |= VM_EVAL_RECORD_ARROW;
+	SCOPE_RECORD_PUT(flags);
+
+	/* Each scope out from the call's. */
+	function = NULL;
+	for (scope = fc->scope; scope != NULL; scope = scope->parent) {
+		/* A function's mark before its first scope. */
+		if (scope->function != function) {
+			function = scope->function;
+			flags = 0;
+			if (function->has_env)
+				flags |= JS_EVAL_RECORD_HAS_ENV;
+			if (function->strict)
+				flags |= JS_EVAL_RECORD_STRICT;
+			if (function->program)
+				flags |= JS_EVAL_RECORD_PROGRAM;
+			if (!function->program && (function->node->flags & JS_FLAG_ARROW) != 0U)
+				flags |= JS_EVAL_RECORD_ARROW;
+			SCOPE_RECORD_PUT(JS_EVAL_RECORD_FUNCTION);
+			SCOPE_RECORD_PUT(flags);
+		}
+
+		/* The scope, and how many of its bindings are in environments. */
+		count = 0;
+		for (binding = scope->bindings; binding != NULL; binding = binding->next) {
+			if (binding->in_env)
+				count++;
+		}
+		if (count > 0xffffU)
+			js_compile_fail(fc->compiler, fc->info->node, "Too many bindings for a direct eval");
+		SCOPE_RECORD_PUT(JS_EVAL_RECORD_SCOPE);
+		SCOPE_RECORD_PUT(scope->kind);
+		SCOPE_RECORD_PUT(scope->has_env);
+		SCOPE_RECORD_PUT(count);
+
+		/* Each of them. */
+		for (binding = scope->bindings; binding != NULL; binding = binding->next) {
+			if (!binding->in_env)
+				continue;
+			if (binding->length > 0xffffU)
+				js_compile_fail(fc->compiler, fc->info->node, "Identifier too long for a direct eval");
+			SCOPE_RECORD_PUT(binding->kind);
+			SCOPE_RECORD_PUT(binding == scope->with);
+			SCOPE_RECORD_PUT(binding->location & 0xffffU);
+			SCOPE_RECORD_PUT(binding->location >> 16);
+			SCOPE_RECORD_PUT(binding->length);
+			if (units != NULL)
+				memcpy(units + at, binding->name, binding->length * sizeof(uint16_t));
+			at += (uint32_t)binding->length;
+		}
+	}
+
+#undef SCOPE_RECORD_PUT
+
+	/* The units written (or needed). */
+	return at;
+}
+
+/* Adds the record of the scopes around a direct eval's call as a constant of the code; reports its constant. */
+uint32_t
+js_eval_record(
+	struct js_function_compiler *fc)
+{
+	uint16_t *units;
+	uint32_t length;
+
+	/* Counted, then written in the arena. */
+	length = scope_record_units(fc, NULL);
+	units = wb_arena_alloc(fc->compiler->arena, length * sizeof(uint16_t));
+	if (units == NULL)
+		js_compile_out_of_memory(fc->compiler);
+	scope_record_units(fc, units);
+
+	/* The string constant. */
+	return js_constant_string(fc, units, length);
+}
+
+/* Reads the next unit of a direct eval's record; fails the compilation when the record ends. */
+static uint16_t
+scope_record_unit(
+	struct js_compiler *compiler,
+	const struct vm_string *record,
+	uint32_t *at)
+{
+	if (*at >= record->length)
+		js_compile_fail(compiler, NULL, "Corrupt record of a direct eval");
+	return vm_string_at(record, (*at)++);
+}
+
+/*
+ * Makes the scopes around a direct eval's call again from its record, as
+ * scopes of functions marked outer: the innermost is the parent of the
+ * eval code's own scope.
+ */
+static struct js_scope *
+scope_outer(
+	struct js_compiler *compiler,
+	const struct vm_string *record)
+{
+	struct js_function_info *function;
+	struct js_function_info *previous;
+	struct js_scope *innermost;
+	struct js_scope *last;
+	struct js_scope *scope;
+	struct js_binding *binding;
+	uint16_t *name;
+	uint32_t at;
+	uint32_t count;
+	uint32_t index;
+	uint32_t length;
+	uint32_t location;
+	uint32_t unit;
+	uint16_t mark;
+	uint16_t flags;
+	int kind;
+	int is_with;
+
+	/* Each mark in turn (the first unit is the call's flags). */
+	innermost = NULL;
+	last = NULL;
+	function = NULL;
+	previous = NULL;
+	at = 1;
+	while (at < record->length) {
+		mark = scope_record_unit(compiler, record, &at);
+
+		/* A function: its flags. */
+		if (mark == JS_EVAL_RECORD_FUNCTION) {
+			flags = scope_record_unit(compiler, record, &at);
+			function = wb_arena_zalloc(compiler->arena, sizeof(*function));
+			if (function == NULL)
+				js_compile_out_of_memory(compiler);
+			function->node = wb_arena_zalloc(compiler->arena, sizeof(*function->node));
+			if (function->node == NULL)
+				js_compile_out_of_memory(compiler);
+			function->outer = 1;
+			function->has_env = (flags & JS_EVAL_RECORD_HAS_ENV) != 0U;
+			function->strict = (flags & JS_EVAL_RECORD_STRICT) != 0U;
+			function->program = (flags & JS_EVAL_RECORD_PROGRAM) != 0U;
+			function->node->kind = function->program ? JS_NODE_PROGRAM : JS_NODE_FUNCTION;
+			if ((flags & JS_EVAL_RECORD_ARROW) != 0U)
+				function->node->flags |= JS_FLAG_ARROW;
+			if (previous != NULL)
+				previous->parent = function;
+			previous = function;
+			continue;
+		}
+
+		/* A scope of the function. */
+		kind = scope_record_unit(compiler, record, &at);
+		scope = scope_new(compiler, NULL, function, kind);
+		scope->has_env = scope_record_unit(compiler, record, &at) != 0U;
+		if (kind == JS_SCOPE_FUNCTION)
+			function->scope = scope;
+		if (last != NULL) {
+			last->parent = scope;
+		} else {
+			innermost = scope;
+		}
+		last = scope;
+
+		/* Its bindings, each in an environment. */
+		count = scope_record_unit(compiler, record, &at);
+		for (index = 0; index < count; index++) {
+			kind = scope_record_unit(compiler, record, &at);
+			is_with = scope_record_unit(compiler, record, &at) != 0U;
+			location = scope_record_unit(compiler, record, &at);
+			location |= (uint32_t)scope_record_unit(compiler, record, &at) << 16;
+			length = scope_record_unit(compiler, record, &at);
+			if (length > record->length - at)
+				js_compile_fail(compiler, NULL, "Corrupt record of a direct eval");
+			name = wb_arena_alloc(compiler->arena, (length + 1U) * sizeof(uint16_t));
+			if (name == NULL)
+				js_compile_out_of_memory(compiler);
+			for (unit = 0; unit < length; unit++)
+				name[unit] = vm_string_at(record, at++);
+			binding = scope_declare(compiler, scope, name, length, kind);
+			binding->captured = 1;
+			binding->in_env = 1;
+			binding->location = location;
+			if (is_with) {
+				scope->with = binding;
+				compiler->has_with = 1;
+			}
+		}
+	}
+
+	/* Succeeded: the innermost scope. */
+	return innermost;
+}
+
+/*
+ * Notes a new.target or import.meta.  An arrow function reads the
+ * new.target of the function around it through a hidden binding that
+ * function keeps (as it reads this); in an instance field's initializer
+ * the new.target is undefined, which the node is marked for.  Every
+ * import.meta of a module is one object, which the program keeps in a
+ * hidden binding and the code that reads it captures.
+ */
+static void
+scope_meta_property(
+	struct js_compiler *compiler,
+	struct js_scope *scope,
+	struct js_node *node)
+{
+	struct js_function_info *owner;
+
+	/* import.meta: the program's binding. */
+	owner = scope->function;
+	if (!js_text_is(node->text, node->text_length, "target")) {
+		while (!owner->program)
+			owner = owner->parent;
+		scope_declare(compiler, owner->scope, js_import_meta_name, JS_IMPORT_META_NAME_LENGTH, JS_BINDING_IMPORT_META);
+		scope_reference(compiler, scope, js_import_meta_name, JS_IMPORT_META_NAME_LENGTH);
+		return;
+	}
+
+	/* The nearest function around it that is not an arrow function (the program at the latest). */
+	while (!owner->program && (owner->node->flags & JS_FLAG_ARROW) != 0U)
+		owner = owner->parent;
+
+	/* The constructor that runs an instance field's initializer: undefined. */
+	if (owner == compiler->field_function) {
+		node->flags |= JS_FLAG_FIELD_NEW_TARGET;
+		return;
+	}
+
+	/* A function reads its own new.target. */
+	if (owner == scope->function || owner->program)
+		return;
+
+	/* Its hidden binding, which the arrow's use captures. */
+	scope_declare(compiler, owner->scope, js_new_target_name, JS_NEW_TARGET_NAME_LENGTH, JS_BINDING_NEW_TARGET);
+	scope_reference(compiler, scope, js_new_target_name, JS_NEW_TARGET_NAME_LENGTH);
 }

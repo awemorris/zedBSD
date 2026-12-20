@@ -18,24 +18,9 @@
 #include <string.h>
 #include <stdlib.h>
 
-/*
- * One stable replacement snapshot retains native nodes after their original tree edges leave.
- * Every registered root belongs to heap until release, including partially acquired snapshots.
- */
-struct mixin_node_snapshot {
-	struct vm_heap *heap;
-	struct dom_node **nodes;
-	struct vm_cell **roots;
-	size_t count;
-	size_t registered;
-};
-
-static int mixin_snapshot_capture(struct dom_node *node, int children, struct mixin_node_snapshot *snapshot);
-static void mixin_snapshot_release(struct mixin_node_snapshot *snapshot);
 static int mixin_move_replacement(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node);
 static int mixin_insert_values(struct vm_realm *realm, struct dom_node *parent, const vm_value *args, unsigned count, struct dom_node *reference);
 static int mixin_element_link(struct vm_realm *realm, struct dom_node *node, vm_value *result);
-static int mixin_name_matches(const struct dom_element *element, const struct vm_string *name, const struct vm_string *lower);
 
 /*
  * Reports a parent's first element child (firstElementChild).
@@ -224,8 +209,8 @@ bind_replace_children(
 	struct vm_cell **converted;
 	struct vm_cell *roots[3];
 	struct wb_units units;
-	struct mixin_node_snapshot added = {0};
-	struct mixin_node_snapshot removed = {0};
+	struct bind_node_snapshot added = {0};
+	struct bind_node_snapshot removed = {0};
 	unsigned index;
 	unsigned registered;
 	unsigned fixed_registered;
@@ -244,6 +229,11 @@ bind_replace_children(
 		status = bind_throw_illegal(realm);
 		return status;
 	}
+
+	/* The frames in the children that go are unloaded first, before anything is converted. */
+	status = bind_frames_unload(parent, 0);
+	if (status != 0)
+		return status;
 
 	/* Stable slots must not move after registration with the owning heap. */
 	heap = parent->document->heap;
@@ -343,15 +333,15 @@ bind_replace_children(
 		window = parent->document->view;
 
 	/* Detached outgoing children remain alive until the complete replacement record owns them. */
-	status = mixin_snapshot_capture(parent, 1, &removed);
+	status = bind_node_snapshot_capture(parent, 1, &removed);
 	if (status != 0)
 		goto cleanup;
 
 	/* Capture the incoming sequence before insertion empties any argument fragment. */
 	if (replacement->type == DOM_DOCUMENT_FRAGMENT) {
-		status = mixin_snapshot_capture(replacement, 1, &added);
+		status = bind_node_snapshot_capture(replacement, 1, &added);
 	} else {
-		status = mixin_snapshot_capture(replacement, 0, &added);
+		status = bind_node_snapshot_capture(replacement, 0, &added);
 	}
 
 	/* No child can leave the destination until both independent snapshots exist. */
@@ -379,8 +369,8 @@ bind_replace_children(
 
 cleanup:
 	/* Complete and partially acquired snapshots release every registered node before native storage. */
-	mixin_snapshot_release(&added);
-	mixin_snapshot_release(&removed);
+	bind_node_snapshot_release(&added);
+	bind_node_snapshot_release(&removed);
 
 	/* Detached argument ownership lasts through all native and observer notifications. */
 	while (registered != 0) {
@@ -427,6 +417,11 @@ bind_remove(
 	/* The node. */
 	*result = VM_VALUE_UNDEFINED;
 	status = bind_this_node(realm, this_value, &node);
+	if (status != 0)
+		return status;
+
+	/* The frames in it are unloaded before it goes. */
+	status = bind_frames_unload(node, 1);
 	if (status != 0)
 		return status;
 
@@ -523,8 +518,8 @@ bind_next_element_sibling(
 }
 
 /*
- * Reports the descendant elements with a qualified name, or all of them
- * for "*", in tree order (getElementsByTagName).
+ * Reports the live collection of descendant elements with a qualified name,
+ * or all of them for "*", in tree order (getElementsByTagName).
  */
 int
 bind_get_elements_by_tag_name(
@@ -534,33 +529,27 @@ bind_get_elements_by_tag_name(
 	unsigned count,
 	vm_value *result)
 {
-	struct bind_window *window;
 	struct dom_node *root;
-	struct dom_node *walk;
 	struct vm_string *name;
 	struct vm_string *lower;
-	struct vm_object *array;
-	struct vm_cell *roots[4];
+	struct vm_cell *roots[3];
 	unsigned index;
 	unsigned registered;
-	int matches;
 	int status;
 
-	/* The root, the name as it is and folded, and an empty list. */
-	window = bind_window_of(realm);
+	/* The root, and the name as it is and folded. */
 	status = bind_this_node(realm, this_value, &root);
 	if (status != 0)
 		return status;
 
-	/* Retain query strings and the unpublished result across wrapper allocations. */
+	/* Retain the query strings across the collection allocation. */
 	roots[0] = NULL;
 	if (realm->managed)
 		roots[0] = &realm->cell;
 	roots[1] = NULL;
 	roots[2] = NULL;
-	roots[3] = NULL;
 	registered = 0;
-	for (index = 0; index < 4U; index++) {
+	for (index = 0; index < 3U; index++) {
 		status = vm_heap_add_root(realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
@@ -569,7 +558,7 @@ bind_get_elements_by_tag_name(
 		registered++;
 	}
 
-	/* Both query spellings stay live until the descendant walk finishes. */
+	/* Both query spellings stay live until the collection holds them. */
 	status = bind_to_atom(realm, js_argument(args, count, 0), 0, &name);
 	if (status != 0)
 		goto cleanup;
@@ -578,45 +567,28 @@ bind_get_elements_by_tag_name(
 	if (status != 0)
 		goto cleanup;
 	roots[2] = &lower->cell;
-	status = bind_array_create(realm, &array);
-	if (status != 0)
-		goto cleanup;
-	roots[3] = &array->cell;
 
-	/* Each descendant element whose name matches. */
-	for (walk = bind_following(root, root); walk != NULL; walk = bind_following(walk, root)) {
-		if (walk->type != DOM_ELEMENT)
-			continue;
-		matches = mixin_name_matches((const struct dom_element *)walk, name, lower);
-		if (!matches)
-			continue;
-		status = bind_array_push_node(window, array, walk);
-		if (status != 0)
-			goto cleanup;
-	}
-
-	/* Succeeded: the list is reported. */
-	*result = vm_value_cell(array);
-	status = 0;
+	/* The collection looks at the tree each time it is read. */
+	status = bind_collection_tag_name(realm, root, name, lower, result);
 
 cleanup:
-	/* No temporary query or result root outlives this native call. */
+	/* No temporary query root outlives this native call. */
 	while (registered != 0) {
 		registered--;
 		vm_heap_remove_root(realm->heap, &roots[registered]);
 	}
 
-	/* A failed conversion or wrapper append never reports a complete list. */
+	/* A failed conversion or allocation never reports a collection. */
 	if (status != 0)
 		return status;
 
-	/* Succeeded: the caller owns the completed element list. */
+	/* Succeeded: the caller owns the live collection. */
 	return 0;
 }
 
 /*
- * Reports the descendant elements that have every class of a
- * space-separated list, in tree order (getElementsByClassName).
+ * Reports the live collection of descendant elements that have every class
+ * of a space-separated list, in tree order (getElementsByClassName).
  */
 int
 bind_get_elements_by_class_name(
@@ -626,35 +598,27 @@ bind_get_elements_by_class_name(
 	unsigned count,
 	vm_value *result)
 {
-	struct bind_window *window;
 	struct dom_node *root;
-	struct dom_node *walk;
 	struct vm_string *classes;
-	struct vm_string *name;
 	struct vm_object *names;
-	struct vm_object *array;
-	struct vm_cell *roots[4];
-	uint32_t index;
+	struct vm_cell *roots[3];
 	unsigned slot;
 	unsigned registered;
-	int has;
 	int status;
 
-	/* The root, the class names, and an empty list. */
-	window = bind_window_of(realm);
+	/* The root, and the class names. */
 	status = bind_this_node(realm, this_value, &root);
 	if (status != 0)
 		return status;
 
-	/* Retain the fresh query string, token list and unpublished output. */
+	/* Retain the fresh query string and token list. */
 	roots[0] = NULL;
 	if (realm->managed)
 		roots[0] = &realm->cell;
 	roots[1] = NULL;
 	roots[2] = NULL;
-	roots[3] = NULL;
 	registered = 0;
-	for (slot = 0; slot < 4U; slot++) {
+	for (slot = 0; slot < 3U; slot++) {
 		status = vm_heap_add_root(realm->heap, &roots[slot]);
 		if (status != 0)
 			goto cleanup;
@@ -663,7 +627,7 @@ bind_get_elements_by_class_name(
 		registered++;
 	}
 
-	/* Tokenize the original string before walking any descendant. */
+	/* Tokenize the original string once, when the collection is made. */
 	status = bind_to_string(realm, js_argument(args, count, 0), &classes);
 	if (status != 0)
 		goto cleanup;
@@ -675,41 +639,9 @@ bind_get_elements_by_class_name(
 	status = bind_split_classes(realm, classes, names);
 	if (status != 0)
 		goto cleanup;
-	status = bind_array_create(realm, &array);
-	if (status != 0)
-		goto cleanup;
-	roots[3] = &array->cell;
 
-	/* No class names match nothing. */
-	if (names->length == 0) {
-		*result = vm_value_cell(array);
-		status = 0;
-		goto cleanup;
-	}
-
-	/* Each descendant element that has every class. */
-	for (walk = bind_following(root, root); walk != NULL; walk = bind_following(walk, root)) {
-		if (walk->type != DOM_ELEMENT)
-			continue;
-
-		/* The element must have each name. */
-		has = 1;
-		for (index = 0; has && index < names->length; index++) {
-			name = (struct vm_string *)vm_value_as_cell(names->elements[index]);
-			has = bind_element_has_class((const struct dom_element *)walk, name);
-		}
-
-		/* An element with all of them is listed. */
-		if (!has)
-			continue;
-		status = bind_array_push_node(window, array, walk);
-		if (status != 0)
-			goto cleanup;
-	}
-
-	/* Succeeded: the list is reported. */
-	*result = vm_value_cell(array);
-	status = 0;
+	/* No class names make a collection that stays empty. */
+	status = bind_collection_class_name(realm, root, names, result);
 
 cleanup:
 	/* Return no root that points into the native query frame. */
@@ -718,11 +650,11 @@ cleanup:
 		vm_heap_remove_root(realm->heap, &roots[registered]);
 	}
 
-	/* A failed token split or descendant wrapping cannot report a full list. */
+	/* A failed token split or allocation cannot report a collection. */
 	if (status != 0)
 		return status;
 
-	/* Succeeded: the caller owns the completed class match list. */
+	/* Succeeded: the caller owns the live collection. */
 	return 0;
 }
 
@@ -829,11 +761,11 @@ cleanup:
 }
 
 /* Captures one node or its current children with stable independent native roots. */
-static int
-mixin_snapshot_capture(
+int
+bind_node_snapshot_capture(
 	struct dom_node *node,
 	int children,
-	struct mixin_node_snapshot *snapshot)
+	struct bind_node_snapshot *snapshot)
 {
 	struct dom_node *child;
 	size_t count;
@@ -864,7 +796,7 @@ mixin_snapshot_capture(
 	/* Root slots remain separate objects instead of aliasing differently typed node pointers. */
 	snapshot->roots = calloc(count, sizeof(*snapshot->roots));
 	if (snapshot->roots == NULL) {
-		mixin_snapshot_release(snapshot);
+		bind_node_snapshot_release(snapshot);
 		return ENOMEM;
 	}
 
@@ -889,7 +821,7 @@ mixin_snapshot_capture(
 	for (index = 0; index < count; index++) {
 		status = vm_heap_add_root(snapshot->heap, &snapshot->roots[index]);
 		if (status != 0) {
-			mixin_snapshot_release(snapshot);
+			bind_node_snapshot_release(snapshot);
 			return status;
 		}
 
@@ -902,9 +834,9 @@ mixin_snapshot_capture(
 }
 
 /* Releases a replacement snapshot, including partially initialized allocation failures. */
-static void
-mixin_snapshot_release(
-	struct mixin_node_snapshot *snapshot)
+void
+bind_node_snapshot_release(
+	struct bind_node_snapshot *snapshot)
 {
 	/* Every registered slot leaves the heap before either native array can disappear. */
 	while (snapshot->registered != 0) {
@@ -1018,7 +950,7 @@ mixin_move_replacement(
 	struct bind_window *window;
 	struct bind_window *source_window;
 	struct dom_node *child;
-	struct mixin_node_snapshot children = {0};
+	struct bind_node_snapshot children = {0};
 	size_t index;
 	int status;
 
@@ -1044,9 +976,9 @@ mixin_move_replacement(
 
 	/* A fragment contributes its children, while any other argument contributes itself. */
 	if (node->type == DOM_DOCUMENT_FRAGMENT) {
-		status = mixin_snapshot_capture(node, 1, &children);
+		status = bind_node_snapshot_capture(node, 1, &children);
 	} else {
-		status = mixin_snapshot_capture(node, 0, &children);
+		status = bind_node_snapshot_capture(node, 0, &children);
 	}
 
 	/* Snapshot failure cannot discard children from an argument fragment. */
@@ -1071,13 +1003,13 @@ mixin_move_replacement(
 	for (index = 0; index < children.count; index++) {
 		child = children.nodes[index];
 		dom_insert_before(parent, child, NULL);
+	}
 
-		/* Host-side style, script and embedded-content processing still sees every insertion. */
-		if (window->host.node_inserted != NULL) {
-			status = window->host.node_inserted(window->host.context, child);
-			if (status != 0)
-				goto cleanup;
-		}
+	/* Host-side style, script and embedded-content processing sees every insertion after all of them. */
+	for (index = 0; index < children.count && window->host.node_inserted != NULL; index++) {
+		status = window->host.node_inserted(window->host.context, children.nodes[index]);
+		if (status != 0)
+			goto cleanup;
 	}
 
 	/* The caller owns the eventual single target record for the complete replacement. */
@@ -1085,7 +1017,7 @@ mixin_move_replacement(
 
 cleanup:
 	/* Inserted nodes have tree edges, and failed partial insertion retains no native snapshots. */
-	mixin_snapshot_release(&children);
+	bind_node_snapshot_release(&children);
 
 	/* Propagate the first host or source-record failure. */
 	if (status != 0)
@@ -1106,6 +1038,7 @@ mixin_insert_values(
 {
 	struct dom_node *node;
 	struct vm_cell *node_root;
+	struct vm_cell *reference_root;
 	struct vm_string *string;
 	struct wb_units units;
 	unsigned index;
@@ -1116,6 +1049,14 @@ mixin_insert_values(
 	status = vm_heap_add_root(realm->heap, &node_root);
 	if (status != 0)
 		return status;
+
+	/* The place survives the listeners that the insertions run. */
+	reference_root = reference != NULL ? &reference->cell : NULL;
+	status = vm_heap_add_root(realm->heap, &reference_root);
+	if (status != 0) {
+		vm_heap_remove_root(realm->heap, &node_root);
+		return status;
+	}
 
 	/* Each argument in order. */
 	for (index = 0; index < count; index++) {
@@ -1147,6 +1088,7 @@ mixin_insert_values(
 		node_root = &node->cell;
 		if (reference == node)
 			reference = node->next;
+		reference_root = reference != NULL ? &reference->cell : NULL;
 		status = bind_insert(realm, parent, node, reference);
 		if (status != 0)
 			goto cleanup;
@@ -1157,7 +1099,8 @@ mixin_insert_values(
 	status = 0;
 
 cleanup:
-	/* The one native slot outlives no insertion attempt. */
+	/* The native slots outlive no insertion attempt. */
+	vm_heap_remove_root(realm->heap, &reference_root);
 	vm_heap_remove_root(realm->heap, &node_root);
 
 	/* Failed conversion or insertion reports the error after cleanup. */
@@ -1189,8 +1132,8 @@ mixin_element_link(
 }
 
 /* Tells whether a qualified name matches using the owning Document's case policy. */
-static int
-mixin_name_matches(
+int
+bind_qualified_name_matches(
 	const struct dom_element *element,
 	const struct vm_string *name,
 	const struct vm_string *lower)

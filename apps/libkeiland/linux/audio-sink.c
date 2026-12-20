@@ -10,13 +10,13 @@
  * Wayland compositor on Linux: the environment variable KEILAND_AUDIO,
  * read once, names a sink (audio-local.h), and each stream is a backend
  * stream on it.  pulse and alsa are alsa-lib's PCMs "pulse" and "default"
- * (apps/keiland-linux/backend/audio/alsa.h); null and wav are the clock's
+ * (apps/keiland/linux/backend/audio/alsa.h); null and wav are the clock's
  * devices (audio-clock.c).  auto tries pulse, then alsa, then takes null,
  * once in the process, and keeps what it found.
  */
 
 #include "apps/libkeiland/linux/audio-local.h"
-#include "apps/keiland-linux/backend/audio/alsa.h"
+#include "apps/keiland/linux/backend/audio/alsa.h"
 #include "userland/desktop/libkeiland/audio/audio-transport.h"
 
 #include <errno.h>

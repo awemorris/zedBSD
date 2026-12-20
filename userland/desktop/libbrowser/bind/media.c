@@ -197,15 +197,10 @@ bind_media_notify(
 		arguments[2] = vm_value_cell((struct vm_cell *)string);
 	}
 
-	/* The call; a hook that throws is reported and answers 0. */
+	/* The call; a hook that throws, or stops by an error the engine could not report, is said and answers nothing. */
 	status = vm_call(realm, vm_value_cell(window->media_hook), VM_VALUE_UNDEFINED, arguments, 3, &returned);
-	if (status == VM_THROWN) {
-		bind_report_exception(window, realm->exception);
-		realm->exception = VM_VALUE_UNDEFINED;
-		return 0;
-	}
 	if (status != 0)
-		return status;
+		return bind_callback_status(window, status, "a media element");
 
 	/* A number answers. */
 	if (answer != NULL && vm_value_is_number(returned))

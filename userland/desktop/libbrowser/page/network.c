@@ -33,7 +33,10 @@ static PORTABLE_THREAD_LOCAL struct net_loader_client *network_thread_client;
  * thread never touches a socket), anything else, or any resource of a
  * page without a loader, read as page_fetch reads it.  href is resolved
  * against the page's base; bytes receives the body and final_url (which
- * may be NULL) the URL after the redirects.  Returns 0 or an errno value.
+ * may be NULL) the URL after the redirects.  An empty href names the
+ * document's own URL (a script's request means that); an element's
+ * source is checked by its caller with page_url_blank first.  Returns 0
+ * or an errno value.
  */
 int
 page_fetch_now(
@@ -66,7 +69,9 @@ page_fetch_now(
 	/* Without the loader, or a local or data resource: read at once. */
 	if (page->loader == NULL || !remote) {
 		wb_buffer_release(&location);
+		net_http_set_kind(kind);
 		error = page_fetch(page_cookies(page), page->base, href, bytes, final_url);
+		net_http_set_kind(NET_FETCH_DOCUMENT);
 		return error;
 	}
 
@@ -132,6 +137,13 @@ page_send_response_now(
 	int remote;
 	int error;
 
+	/* A page that is closing makes no synchronous request: it fails at once. */
+	if (page->closing) {
+		net_response_init(response);
+		snprintf(response->reason, sizeof(response->reason), "%s", "the page is closing");
+		return ECANCELED;
+	}
+
 	/* Without the loader, or a location it does not take: at once. */
 	remote = net_loader_takes(location);
 	plain = 1;
@@ -154,7 +166,9 @@ page_send_response_now(
 			net_response_init(response);
 			return ENOTSUP;
 		}
+		net_http_set_kind(kind);
 		error = page_fetch_response(page_cookies(page), location, location, response);
+		net_http_set_kind(NET_FETCH_DOCUMENT);
 		return error;
 	}
 
@@ -372,12 +386,14 @@ page_net_is_remote(
 
 /*
  * Starts fetching a document (or anything) from an http or https
- * location; done is called with context when it ends.
+ * location (kind: what it is for, NET_FETCH_*, which decides its Accept
+ * header); done is called with context when it ends.
  */
 int
 page_net_fetch(
 	struct net_loader *loader,
 	const char *location,
+	int kind,
 	page_request_done done,
 	void *context,
 	struct net_request **request)
@@ -385,7 +401,7 @@ page_net_fetch(
 	int error;
 
 	/* The loader's request. */
-	error = net_loader_fetch(loader, location, done, context, request);
+	error = net_loader_fetch_kind(loader, location, kind, done, context, request);
 	if (error != 0)
 		return error;
 

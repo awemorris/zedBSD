@@ -460,9 +460,9 @@
           function (r) { if (rejected) return; rejected = true; failure(r); });
       }
     }
-    // A document that is being left (beforeunload fired, then pagehide) refuses further navigations; one that is
+    // A document that is being left (its frame loads another document) refuses further navigations; one that is
     // still on its initial about:blank has no navigate events, activation or entry state of its own.
-    var unloading = false, unloadAsked = false;
+    var unloading = false;
     function active() { return native.fullyActive() && !unloading; }
     // A document with an opaque origin has no navigation API: its calls return promises that never settle and fire nothing.
     function neverSettles() { return { committed: new Promise(function () {}), finished: new Promise(function () {}) }; }
@@ -506,10 +506,7 @@
         Object.defineProperty(frame, '__zedNav', { value: h, writable: true, configurable: true, enumerable: false });
         return true;
       }
-      if (!initialBlank()) {
-        unloading = true;
-        if (!unloadAsked) fire(g, new Event('beforeunload', { cancelable: true }));
-      }
+      if (!initialBlank()) unloading = true;
       Object.defineProperty(frame, '__zedNav', { value: h, writable: true, configurable: true, enumerable: false });
       if (native.navigateFrame(o.url)) return true;
       unloading = false;
@@ -518,9 +515,10 @@
     }
     // The frame's element sets another source (the src or srcdoc attribute): the document that loads there gets this one's
     // entries and one more, as for a navigation of its own (the old document learns of it when it is paged out).
-    g.addEventListener('pagehide', function () {
+    // A document put in the pages kept for the history (persisted) is not left: nothing is handed over.
+    g.addEventListener('pagehide', function (e) {
       var frame, url, base, old, list, target, index;
-      if (unloading) return;
+      if (unloading || e.persisted) return;
       frame = native.frameElement();
       if (!frame || frame.__zedNav || initialBlank()) return;
       if (frame.getAttribute('srcdoc') !== null) {
@@ -688,19 +686,11 @@
     // A traversal runs as a task, like the browser's own back and forward.
     function traverse(find) {
       setTimeout(function () {
-        var entry = find(), t, same, proceed;
+        var entry = find(), t, same;
         if (!entry) return;
         t = upcomingTraverse.get(entry.key) || null;
         if (entry === entries[current]) { if (t) resolveFinished(t); return; }
         same = entry.docId === docId;
-        // A traversal to another document asks to unload this one first, before its navigate event.
-        if (!same && native.frameElement() && !initialBlank()) {
-          unloading = true;
-          proceed = fire(g, new Event('beforeunload', { cancelable: true }));
-          unloading = false;
-          if (!proceed) return;
-          unloadAsked = true;
-        }
         fireNavigate({ type: 'traverse', url: entry.url, entry: entry, navState: entry.navState, sameDocument: same,
           hashChange: same && noFrag(entry.url) === noFrag(docURL()) && frag(entry.url) !== frag(docURL()),
           commit: function () { commitTraverse(entry); } });
@@ -988,8 +978,9 @@
       }
     })();
 
-    // A window that a link, a form or window.open() names: _top and _parent, or a frame of this document with the name; only a window of
-    // this origin (its initial about:blank counts) is navigated, as a navigation of its own that fires its navigate event.
+    // A window that a link, a form or window.open() names: _top and _parent, or a window whose name is the name (this window, its descendants,
+    // and the frames of a same-origin ancestor); a window of this origin (its initial about:blank counts) is navigated, as a navigation of its
+    // own that fires its navigate event, and one of another origin through its location's href.
     function sameOriginWindow(w) {
       try {
         if (!w) return null;
@@ -997,17 +988,40 @@
       } catch (e) { /* another origin */ }
       return null;
     }
-    function namedFrame(name) {
-      var list, i, w;
-      if (typeof name !== 'string' || name === '' || /^\s*_/.test(name)) return null;
-      list = document.querySelectorAll('iframe[name], frame[name]');
+    // The window named in the frames of a window's document, and of the same-origin frames inside them (in tree order); skip is a window left out.
+    function namedIn(w, name, skip, depth) {
+      var list, i, el, cw, found;
+      if (depth > 64) return null;
+      try { list = w.document.querySelectorAll('iframe, frame'); } catch (e) { return null; }
       for (i = 0; i < list.length; i++) {
-        if (list[i].getAttribute('name') === name) {
-          w = list[i].contentWindow;
-          return w ? sameOriginWindow(w) : null;
+        el = list[i];
+        if (native.frameName(el) === name) {
+          cw = el.contentWindow;
+          if (cw && cw !== skip) return cw;
+          continue;
         }
+        if (!native.frameHasWindow(el)) continue;
+        cw = el.contentWindow;
+        if (!cw || cw === skip || !sameOriginWindow(cw)) continue;
+        found = namedIn(cw, name, skip, depth + 1);
+        if (found) return found;
       }
       return null;
+    }
+    function namedFrame(name) {
+      var root, p, found;
+      if (typeof name !== 'string' || name === '' || /^_/.test(name)) return null;
+      if (g.name === name) return g;
+      found = namedIn(g, name, null, 0);
+      if (found) return found;
+      // The top of the same-origin ancestors, and the frames of its whole tree besides this window's own.
+      root = g;
+      try {
+        for (p = g.parent; p && p !== root && sameOriginWindow(p); p = root.parent) root = p;
+      } catch (e) { /* another origin */ }
+      if (root === g) return null;
+      if (root.name === name) return root;
+      return namedIn(root, name, g, 0);
     }
     // An ancestor of another origin is navigated through its location's href (a frame of another agent's proxy).
     function otherOrigin(w, u) {
@@ -1019,7 +1033,13 @@
       var w;
       if (/^\s*_top\s*$/i.test(name)) w = sameOriginWindow(g.top) || (user ? otherOrigin(g.top, u) : null);
       else if (/^\s*_parent\s*$/i.test(name)) w = sameOriginWindow(g.parent) || (user ? otherOrigin(g.parent, u) : null);
-      else w = namedFrame(name);
+      else {
+        w = /^\s*_blank\s*$/i.test(name) ? null : namedFrame(name);
+        // A window of another origin is navigated through its location's href.
+        if (w && !sameOriginWindow(w)) w = otherOrigin(w, u);
+        // A user's click with no window to open it in (no tab here) navigates the top.
+        if (!w && user) w = sameOriginWindow(g.top) || otherOrigin(g.top, u);
+      }
       if (w === true) return true;
       if (!w) return false;
       // The element that started it, for the navigate event of the window that is navigated.
@@ -1041,7 +1061,10 @@
         w = namedFrame(name);
         if (w) {
           u = url === undefined || url === null || String(url) === '' ? null : resolveURL(url);
-          if (u !== null) { try { w.location.assign(u); } catch (e) { /* refused */ } }
+          if (u !== null) {
+            if (sameOriginWindow(w)) { try { w.location.assign(u); } catch (e) { /* refused */ } }
+            else otherOrigin(w, u);
+          }
           return w;
         }
         return typeof nativeOpen === 'function' ? nativeOpen.apply(this, arguments) : null;
@@ -1271,6 +1294,8 @@
       }
       setTimeout(function () { navigateTo(u, { history: handling, navState: null, sourceElement: source, formData: data }); }, 0);
     }
+    // A submission the user started (its submit event fired and not canceled) is carried out here, by the form's window.
+    native.setFormSubmitter(function (form, submitter) { submitForm(form, submitter); });
     if (g.HTMLFormElement && !g.HTMLFormElement.prototype.submit) {
       def(g.HTMLFormElement.prototype, 'submit', function submit() { submitForm(this, null); });
       def(g.HTMLFormElement.prototype, 'requestSubmit', function requestSubmit(submitter) {

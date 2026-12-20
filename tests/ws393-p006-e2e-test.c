@@ -7,9 +7,9 @@
 
 /*
  * End-to-end TCP loopback integration test:
- *   client (librdp + libssl-compat TLS client + h264sw decoder)
+ *   client (librdp + libssl TLS client + h264sw decoder)
  *   <->
- *   server (libssl-compat TLS server + librdp + h264sw-enc + rdpd HID)
+ *   server (libssl TLS server + librdp + h264sw-enc + rdpd HID)
  */
 
 #include "userland/desktop/libmedia/media-decoder.h"
@@ -17,7 +17,7 @@
 #include "userland/desktop/librdp/rdp.h"
 #include "userland/desktop/rdpd/rdpd.h"
 
-#include <compat/ssl/ssl.h>
+#include <ssl/ssl.h>
 
 #include <arpa/inet.h>
 #include <assert.h>

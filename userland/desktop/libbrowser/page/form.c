@@ -94,7 +94,7 @@ static struct dom_element *form_owner(struct dom_element *element);
 static struct dom_element *form_default_button(struct dom_element *form);
 static int form_disabled(const struct dom_element *element);
 static int form_toggle(struct page *page, struct dom_element *element);
-static int form_clear_group(struct page *page, struct dom_element *element);
+static int form_clear_group(struct dom_element *element);
 static int form_entries(struct dom_element *form, struct dom_element *submitter, int encoding, struct wb_buffer *query);
 static int form_entry_value(struct dom_element *element, int kind, const struct vm_string *name, const struct dom_element *submitter, int encoding, struct wb_units *value, int *included);
 static int form_add_entry(struct wb_buffer *query, const struct vm_string *name, const uint16_t *value, size_t length, int encoding);
@@ -107,25 +107,36 @@ static int form_option_value(const struct dom_element *option, struct wb_units *
 static const struct dom_node *form_next(const struct dom_node *node, const struct dom_node *root);
 static int form_equal_folded(const struct vm_string *string, const char *ascii);
 static int form_delete_around(struct dom_element *element, uint32_t before, uint32_t after, int *changed);
+static int form_cut_selection(struct dom_element *element, int *changed);
 static size_t form_utf8_length(const struct wb_units *units, size_t start, size_t end);
 
 /*
  * Tells whether the focused element takes typing: a text field, a
- * password field or a textarea that is neither disabled nor read-only.
+ * password field or a textarea that is neither disabled nor read-only, or
+ * an editing host.
  */
 int
 page_is_editing(
 	struct page *page)
 {
 	struct dom_element *element;
+	int host;
 
 	/* The focused control that takes typing, if any. */
 	element = form_editable(page);
+	if (element != NULL)
+		return 1;
+
+	/* The focused element is an editing host. */
+	element = page_focused_element(page);
 	if (element == NULL)
 		return 0;
+	host = dom_element_editing_host(element);
+	if (host)
+		return 1;
 
-	/* The focus is in a text control. */
-	return 1;
+	/* The focus is not in anything that takes typing. */
+	return 0;
 }
 
 /*
@@ -248,12 +259,18 @@ page_activate_control(
 		submitter = form_default_button(form);
 		if (submitter != NULL) {
 			memset(&mouse, 0, sizeof(mouse));
-			error = bind_fire_mouse_event(page->window, &submitter->node, "click", &mouse, &canceled);
+			error = bind_fire_mouse_event(page_input_window(page, &submitter->node), &submitter->node, "click", &mouse, &canceled);
 			if (error != 0)
 				return error;
 			if (canceled)
 				return 0;
 		}
+	}
+
+	/* A form in an iframe's document is submitted by that document's window (the view navigates the page's only). */
+	if (form->node.document != page->document) {
+		error = bind_submit_form(page_input_window(page, &form->node), form, submitter, &canceled);
+		return error;
 	}
 
 	/* The submission. */
@@ -305,7 +322,7 @@ page_submit_form(
 	}
 
 	/* The form hears of it first, and may cancel it. */
-	error = bind_fire_event(page->window, &form->node, "submit", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE, &canceled);
+	error = bind_fire_event(page_input_window(page, &form->node), &form->node, "submit", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE, &canceled);
 	if (error != 0)
 		return error;
 	if (canceled)
@@ -343,11 +360,14 @@ page_place_caret(
 	struct page *page,
 	int x)
 {
+	struct layout_tree *tree;
 	struct dom_element *element;
 	struct dom_control *control;
 	const struct layout_box *box;
 	struct text_font font;
 	struct wb_units value;
+	layout_unit left;
+	layout_unit top;
 	layout_unit target;
 	layout_unit pen;
 	layout_unit advance;
@@ -374,13 +394,17 @@ page_place_caret(
 		return ENOMEM;
 	if (!control->drawn || !page->laid_out)
 		return 0;
-	box = layout_box_of(&page->layout, &element->node);
+
+	/* The layout of its document (an iframe's is placed on the page apart), and its box there. */
+	if (!page_frame_tree(page, element->node.document, &tree, &left, &top))
+		return 0;
+	box = layout_box_of(tree, &element->node);
 	if (box == NULL)
 		return 0;
 
-	/* The point from the text's start, as the text was scrolled. */
-	target = (layout_unit)x * LAYOUT_UNIT - control->content_x + control->scroll_x;
-	layout_font_of(&page->layout, box->style, &font);
+	/* The point from the text's start, in its document, as the text was scrolled. */
+	target = (layout_unit)x * LAYOUT_UNIT - left - control->content_x + control->scroll_x;
+	layout_font_of(tree, box->style, &font);
 
 	/* The value, whose characters are measured one by one (a password's as bullets). */
 	wb_units_init(&value);
@@ -396,9 +420,9 @@ page_place_caret(
 	bullet = 0x2022U;
 	for (index = 0; index < value.length; index++) {
 		if (kind == DOM_CONTROL_PASSWORD)
-			error = layout_units_width(page->layout.text, &font, &bullet, 1, &advance);
+			error = layout_units_width(tree->text, &font, &bullet, 1, &advance);
 		else
-			error = layout_units_width(page->layout.text, &font, &value.data[index], 1, &advance);
+			error = layout_units_width(tree->text, &font, &value.data[index], 1, &advance);
 		if (error != 0)
 			break;
 		if (target < pen + advance / 2)
@@ -413,7 +437,7 @@ page_place_caret(
 		return error;
 
 	/* The caret moves there, which the page paints again. */
-	control->caret = best;
+	dom_control_collapse(control, best);
 	page->focus_generation++;
 
 	/* Succeeded: the caret is placed. */
@@ -445,7 +469,7 @@ page_caret_to_end(
 	wb_units_init(&value);
 	error = dom_control_value(element, &value);
 	if (error == 0)
-		control->caret = value.length;
+		dom_control_collapse(control, value.length);
 	wb_units_release(&value);
 	if (error != 0)
 		return error;
@@ -464,6 +488,22 @@ int
 page_paint_caret(
 	struct page *page)
 {
+	/* The caret of a control of the page's own document (an iframe's document draws its own, page_paint_frame_focus). */
+	return page_paint_caret_in(page, &page->paint, &page->layout, page->document);
+}
+
+/*
+ * Adds the caret of the focused text control to a display list just made
+ * of a document laid out in a tree, when the control is of that document
+ * and the view has its program's focus.
+ */
+int
+page_paint_caret_in(
+	struct page *page,
+	struct paint_list *list,
+	const struct layout_tree *tree,
+	const struct dom_document *document)
+{
 	struct dom_element *element;
 	struct dom_control *control;
 	const struct layout_box *box;
@@ -471,28 +511,28 @@ page_paint_caret(
 	uint32_t pin;
 	int error;
 
-	/* A caret only in a focused text control, while the view has the focus. */
+	/* A caret only in a focused text control of the document, while the view has the focus. */
 	if (!page->window_focused)
 		return 0;
 	element = form_editable(page);
-	if (element == NULL || element->control == NULL)
+	if (element == NULL || element->control == NULL || element->node.document != document)
 		return 0;
 	control = element->control;
 	if (!control->drawn)
 		return 0;
 
 	/* The caret, a pixel wide, in the text's color. */
-	first = page->paint.items.count;
-	error = paint_add_rect(&page->paint, control->caret_x, control->caret_top, LAYOUT_UNIT, control->caret_height, control->caret_color);
+	first = list->items.count;
+	error = paint_add_rect(list, control->caret_x, control->caret_top, LAYOUT_UNIT, control->caret_height, control->caret_color);
 	if (error != 0)
 		return error;
 
 	/* The caret moves as the box of its control does. */
 	pin = 0;
-	box = layout_box_of(&page->layout, &element->node);
+	box = layout_box_of(tree, &element->node);
 	if (box != NULL)
-		pin = layout_pin_of(&page->layout, box);
-	paint_pin_items(&page->paint, first, pin);
+		pin = layout_pin_of(tree, box);
+	paint_pin_items(list, first, pin);
 
 	/* Succeeded: the caret is drawn. */
 	return 0;
@@ -644,6 +684,7 @@ page_compose(
 	size_t length;
 	size_t index;
 	size_t kept;
+	int cut;
 	int error;
 
 	/* Only a control an input method composes in shows it. */
@@ -709,8 +750,23 @@ page_compose(
 		wb_units_release(&chosen);
 	}
 
+	/* Composed text takes the place of what is selected. */
+	cut = 0;
+	if (control->preedit.length != 0) {
+		error = form_cut_selection(element, &cut);
+		if (error != 0)
+			return error;
+	}
+
 	/* The control is painted again with them. */
 	page->focus_generation++;
+
+	/* A cut is a change the page hears of. */
+	if (cut) {
+		error = form_changed(page, element);
+		if (error != 0)
+			return error;
+	}
 
 	/* Succeeded: the composed text is shown at the caret. */
 	return 0;
@@ -732,6 +788,7 @@ page_commit_text(
 	struct dom_element *element;
 	struct dom_control *control;
 	int changed;
+	int cut;
 	int error;
 
 	/* Only a control an input method composes in takes it. */
@@ -750,10 +807,14 @@ page_commit_text(
 		page->focus_generation++;
 	}
 
-	/* The bytes around the caret it asks to delete. */
+	/* What is selected goes, then the bytes around the caret it asks to delete. */
+	error = form_cut_selection(element, &cut);
+	if (error != 0)
+		return error;
 	error = form_delete_around(element, before, after, &changed);
 	if (error != 0)
 		return error;
+	changed |= cut;
 
 	/* The text goes in like typing, which fires input. */
 	if (text[0] != '\0') {
@@ -876,17 +937,13 @@ form_editable(
 {
 	struct dom_element *element;
 	struct vm_string *read_only;
-	int connected;
 	int kind;
 	int text;
 	int disabled;
 
-	/* The focused element, still in the document. */
-	element = page->focused;
+	/* The focused element, still in the document that has the focus (the page's own, or an iframe's). */
+	element = page_focused_element(page);
 	if (element == NULL)
-		return NULL;
-	connected = dom_is_inclusive_ancestor(&page->document->node, &element->node);
-	if (!connected)
 		return NULL;
 
 	/* A text control. */
@@ -963,7 +1020,9 @@ form_insert(
 	size_t index;
 	size_t kept;
 	size_t caret;
+	size_t end;
 	size_t inserted;
+	int backward;
 	int single_line;
 	int kind;
 	int error;
@@ -1006,9 +1065,12 @@ form_insert(
 		return error;
 	}
 
-	/* A caret past the value's end comes back to it. */
-	if (control->caret > value.length)
-		control->caret = value.length;
+	/* What is selected goes first: the text takes its place (an empty selection is the caret). */
+	dom_control_selection(control, value.length, &caret, &end, &backward);
+	if (end > caret) {
+		memmove(value.data + caret, value.data + end, (value.length - end) * sizeof(uint16_t));
+		value.length -= end - caret;
+	}
 
 	/* No more than maxlength leaves room for. */
 	limit = form_limit(element);
@@ -1019,7 +1081,6 @@ form_insert(
 		typed.length = room;
 
 	/* The new value: the part before the caret, the text, the part after. */
-	caret = control->caret;
 	inserted = typed.length;
 	error = wb_units_reserve(&value, inserted);
 	if (error == 0) {
@@ -1035,7 +1096,7 @@ form_insert(
 	if (error == 0)
 		error = dom_control_set_value(element, value.data, value.length);
 	if (error == 0)
-		control->caret = caret + inserted;
+		dom_control_collapse(control, caret + inserted);
 	wb_units_release(&value);
 	if (error != 0)
 		return error;
@@ -1061,6 +1122,9 @@ form_edit(
 	size_t caret;
 	size_t start;
 	size_t end;
+	size_t selected_start;
+	size_t selected_end;
+	int backward;
 	int changed;
 	int error;
 
@@ -1083,6 +1147,22 @@ form_edit(
 	/* The range an edit removes (none for a move), and where the caret goes. */
 	start = caret;
 	end = caret;
+	dom_control_selection(control, value.length, &selected_start, &selected_end, &backward);
+	if (selected_end > selected_start && edit != FORM_EDIT_NEWLINE) {
+		/* With a selection, a deletion takes it, the arrows go to its ends, Home and End as ever. */
+		caret = selected_start;
+		if (edit == FORM_EDIT_BACKSPACE || edit == FORM_EDIT_DELETE) {
+			start = selected_start;
+			end = selected_end;
+		} else if (edit == FORM_EDIT_RIGHT) {
+			caret = selected_end;
+		} else if (edit == FORM_EDIT_HOME) {
+			caret = 0;
+		} else if (edit == FORM_EDIT_END) {
+			caret = value.length;
+		}
+		edit = FORM_EDIT_NONE;
+	}
 	switch (edit) {
 	case FORM_EDIT_BACKSPACE:
 		/* The character before the caret. */
@@ -1133,7 +1213,7 @@ form_edit(
 		return error;
 
 	/* The caret's new place, which the page paints again. */
-	control->caret = caret;
+	dom_control_collapse(control, caret);
 	page->focus_generation++;
 
 	/* A removal is a change the page hears of. */
@@ -1208,7 +1288,7 @@ form_changed(
 	page->focus_generation++;
 
 	/* input, which bubbles and cannot be canceled. */
-	error = bind_fire_event(page->window, &element->node, "input", BIND_EVENT_BUBBLES, &canceled);
+	error = bind_fire_event(page_input_window(page, &element->node), &element->node, "input", BIND_EVENT_BUBBLES, &canceled);
 	if (error != 0)
 		return error;
 
@@ -1344,7 +1424,7 @@ form_toggle(
 		control->checked_dirty = 1;
 
 		/* The other radio buttons of its group are cleared. */
-		error = form_clear_group(page, element);
+		error = form_clear_group(element);
 		if (error != 0)
 			return error;
 	}
@@ -1353,10 +1433,10 @@ form_toggle(
 	page->focus_generation++;
 
 	/* input and change, which bubble. */
-	error = bind_fire_event(page->window, &element->node, "input", BIND_EVENT_BUBBLES, &canceled);
+	error = bind_fire_event(page_input_window(page, &element->node), &element->node, "input", BIND_EVENT_BUBBLES, &canceled);
 	if (error != 0)
 		return error;
-	error = bind_fire_event(page->window, &element->node, "change", BIND_EVENT_BUBBLES, &canceled);
+	error = bind_fire_event(page_input_window(page, &element->node), &element->node, "change", BIND_EVENT_BUBBLES, &canceled);
 	if (error != 0)
 		return error;
 
@@ -1370,7 +1450,6 @@ form_toggle(
  */
 static int
 form_clear_group(
-	struct page *page,
 	struct dom_element *element)
 {
 	struct dom_control *other_control;
@@ -1390,7 +1469,7 @@ form_clear_group(
 
 	/* The group is searched in the form, or the document. */
 	form = form_owner(element);
-	root = &page->document->node;
+	root = &element->node.document->node;
 	if (form != NULL)
 		root = &form->node;
 
@@ -2063,7 +2142,7 @@ form_delete_around(
 		value.length -= end - start;
 		error = dom_control_set_value(element, value.data, value.length);
 		if (error == 0) {
-			control->caret = start;
+			dom_control_collapse(control, start);
 			*changed = 1;
 		}
 	}
@@ -2074,6 +2153,58 @@ form_delete_around(
 		return error;
 
 	/* Succeeded: the bytes asked for are deleted. */
+	return 0;
+}
+
+/* Takes what is selected in a control out of its value, the caret at its place; *changed says something went. */
+static int
+form_cut_selection(
+	struct dom_element *element,
+	int *changed)
+{
+	struct dom_control *control;
+	struct wb_units value;
+	size_t start;
+	size_t end;
+	int backward;
+	int error;
+
+	/* Nothing selected, nothing goes. */
+	*changed = 0;
+	control = dom_control_of(element);
+	if (control == NULL)
+		return ENOMEM;
+	if (control->caret == control->anchor)
+		return 0;
+
+	/* The value and the selection in it. */
+	wb_units_init(&value);
+	error = dom_control_value(element, &value);
+	if (error != 0) {
+		wb_units_release(&value);
+		return error;
+	}
+	dom_control_selection(control, value.length, &start, &end, &backward);
+
+	/* The selection goes, and the caret stays at its start. */
+	if (end > start) {
+		memmove(value.data + start, value.data + end, (value.length - end) * sizeof(uint16_t));
+		value.length -= end - start;
+		error = dom_control_set_value(element, value.data, value.length);
+		if (error == 0) {
+			dom_control_collapse(control, start);
+			*changed = 1;
+		}
+	} else {
+		dom_control_collapse(control, start);
+	}
+
+	/* The value is the control's own again. */
+	wb_units_release(&value);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: nothing is selected. */
 	return 0;
 }
 

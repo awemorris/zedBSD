@@ -133,7 +133,8 @@ static const struct page_frame_calls frames_calls = {
 	view_remotes_load,
 	view_remotes_close,
 	view_remotes_frame,
-	&view_remote_parent_calls
+	&view_remote_parent_calls,
+	view_remotes_before_unload
 };
 
 /* Makes the frames of a view (none yet). */

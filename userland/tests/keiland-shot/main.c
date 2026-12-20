@@ -27,7 +27,7 @@
  * (status 1).
  *
  * The PNG is 8-bit RGB, its image data stored uncompressed in the deflate
- * stream (zedBSD's libz-compat only inflates); a host tool may recompress.
+ * stream (zedBSD's libz only inflates); a host tool may recompress.
  */
 
 #include <dirent.h>

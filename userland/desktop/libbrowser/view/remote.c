@@ -74,7 +74,8 @@ enum remote_entry_kind {
 	REMOTE_ENTRY_MESSAGE,
 	REMOTE_ENTRY_POINTER,
 	REMOTE_ENTRY_KEY,
-	REMOTE_ENTRY_PORT
+	REMOTE_ENTRY_PORT,
+	REMOTE_ENTRY_BEFOREUNLOAD
 };
 
 /*
@@ -82,7 +83,8 @@ enum remote_entry_kind {
  * message (its tape, the sender's origin, the origin it may go to and what
  * the sender is to the frame), a message for a message port at home in the
  * frame (its tape and the end's number), a pointer's input (type, pointer)
- * or a key's (type, key, code, repeat, modifiers).
+ * or a key's (type, key, code, repeat, modifiers), or a beforeunload asked
+ * for (its serial).
  */
 struct remote_entry {
 	int kind;
@@ -91,8 +93,15 @@ struct remote_entry {
 	size_t mime_length;
 	unsigned char *body;
 	size_t length;
+	char *ancestor_urls;
+	size_t ancestor_urls_length;
+	char *ancestor_origins;
+	size_t ancestor_origins_length;
+	/* The frame's target name (a response). */
+	char *name;
 	struct bind_tape tape;
 	uint64_t port;
+	uint64_t serial;
 	char *origin;
 	char *target;
 	int source;
@@ -144,7 +153,9 @@ struct remote_up {
  * lock: inbox, rung, ending.  The frame's thread's: own (its page), told
  * (its load was told), epoch_ns, laid (the size it was laid out at).
  * agent is its page's agent, published for the question of a page that
- * does not answer (through portable_atomic).  refs counts the frame's holders
+ * does not answer (through portable_atomic).  unload_asked is the view's
+ * agent's holder's; unload_answered is under its own lock, and answered is
+ * broadcast with it when the frame answered a beforeunload.  refs counts the frame's holders
  * (the list, the queue's entries) and is changed atomically.
  */
 struct view_remote {
@@ -167,6 +178,7 @@ struct view_remote {
 	int height;
 	int sized;
 	struct paint_scene *scene;
+	uint64_t scene_generation;
 	layout_unit scroll_x;
 	layout_unit scroll_y;
 	int frames_count;
@@ -174,12 +186,19 @@ struct view_remote {
 	int top_count;
 	int parent_is_top;
 	int dark;
+	int screen_width;
+	int screen_height;
 	struct page *own;
 	int told;
 	uint64_t epoch_ns;
 	int laid_width;
 	int laid_height;
 	struct vm_agent *agent;
+	struct wb_cond answered;
+	uint64_t unload_asked;
+	uint64_t unload_answered;
+	/* The embedding page's frame count, shared with the child page. */
+	struct bind_frame_tally *tally;
 };
 
 /* The frames of other agents of a view. */
@@ -229,6 +248,7 @@ static void remote_entry_discard(struct view_remotes *remotes, struct remote_ent
 static void remote_notify(void *context);
 static void remote_run(void *argument);
 static void remote_round(struct view_remote *remote, struct wb_vector *taken);
+static void remote_unload(struct view_remote *remote);
 static void remote_show(struct view_remote *remote, struct remote_entry *entry);
 static void remote_input(struct view_remote *remote, struct remote_entry *entry);
 static void remote_loaded_check(struct view_remote *remote);
@@ -240,6 +260,8 @@ static int remote_count_frames(struct page *page);
 static int remote_count_document(struct dom_document *document);
 static void remote_release(struct view_remote *remote);
 static void remote_end(struct view_remote *remote);
+static void remote_before_unload_run(struct view_remote *remote, struct vm_agent *agent);
+static void remote_unload_answer(struct view_remote *remote, uint64_t serial);
 static void remote_terminate(struct view_remote *remote, uint32_t task);
 static void remote_set_agent(struct view_remote *remote, struct vm_agent *agent);
 static int remote_navigate_self(struct view_remote *remote, const char *url, int replace);
@@ -437,13 +459,19 @@ view_remotes_load(
 		mime = response->mime;
 	entry.mime = remote_strdup(mime, response->mime_length);
 	entry.mime_length = response->mime_length;
+	if (response->name != NULL)
+		entry.name = remote_strdup(response->name, response->name_length);
 	body_size = response->length;
 	if (body_size == 0)
 		body_size = 1U;
 	entry.body = malloc(body_size);
 	entry.length = response->length;
+	entry.ancestor_urls = remote_strdup(response->ancestor_urls != NULL ? response->ancestor_urls : "", response->ancestor_urls != NULL ? response->ancestor_urls_length : 0);
+	entry.ancestor_urls_length = response->ancestor_urls != NULL ? response->ancestor_urls_length : 0;
+	entry.ancestor_origins = remote_strdup(response->ancestor_origins != NULL ? response->ancestor_origins : "", response->ancestor_origins != NULL ? response->ancestor_origins_length : 0);
+	entry.ancestor_origins_length = response->ancestor_origins != NULL ? response->ancestor_origins_length : 0;
 	bind_tape_init(&entry.tape);
-	if (entry.url == NULL || entry.mime == NULL || entry.body == NULL) {
+	if (entry.url == NULL || entry.mime == NULL || entry.body == NULL || entry.ancestor_urls == NULL || entry.ancestor_origins == NULL || (response->name != NULL && entry.name == NULL)) {
 		remote_entry_free(&entry);
 		return ENOMEM;
 	}
@@ -464,7 +492,7 @@ view_remotes_load(
 			return error;
 		if (!remote->loading) {
 			remote->loading = 1;
-			page_remote_loading(remote->page);
+			page_remote_loading(remote->page, element);
 		}
 
 		/* Succeeded: the frame has the response queued. */
@@ -494,12 +522,18 @@ view_remotes_load(
 	remote->attached = 1;
 	remote->parent_is_top = element->node.document->view == page->window;
 	remote->dark = page->dark;
+	remote->screen_width = page->screen_width;
+	remote->screen_height = page->screen_height;
+	remote->tally = page->frame_tally;
+	bind_frame_tally_retain(remote->tally);
 	remote->parent_count = remote_count_document(element->node.document);
 	remote->top_count = remote_count_document(page->document);
 	wb_vector_init(&remote->inbox, sizeof(struct remote_entry));
 	error = wb_mutex_init(&remote->lock);
 	if (error == 0)
 		error = wb_cond_init(&remote->changed);
+	if (error == 0)
+		error = wb_cond_init(&remote->answered);
 	if (error == 0)
 		error = net_loader_client_open(page->loader, remote_notify, remote, &remote->client);
 	if (error == 0)
@@ -541,7 +575,7 @@ view_remotes_load(
 	element->frame_remote = remote;
 	element->frame_proxy = NULL;
 	remote->loading = 1;
-	page_remote_loading(page);
+	page_remote_loading(page, element);
 	return 0;
 }
 
@@ -567,6 +601,76 @@ view_remotes_close(
 	element->frame_remote = NULL;
 	element->frame_proxy = NULL;
 	remote_end(remote);
+}
+
+/*
+ * Has the frames some iframes show fire beforeunload, all at once, and
+ * waits until each answered, ended, or milliseconds passed (the view's
+ * agent held, no lock).
+ */
+void
+view_remotes_before_unload(
+	void *context,
+	struct dom_element *const *elements,
+	size_t count,
+	uint32_t milliseconds)
+{
+	struct view_remote **asked;
+	uint64_t *serials;
+	struct remote_entry entry;
+	struct view_remote *remote;
+	uint64_t deadline;
+	uint64_t now;
+	size_t index;
+	size_t taken;
+	int ending;
+
+	UNUSED_PARAMETER(context);
+
+	/* What each frame was asked, and its serial. */
+	asked = calloc(count, sizeof(*asked));
+	serials = calloc(count, sizeof(*serials));
+	if (asked == NULL || serials == NULL) {
+		free(asked);
+		free(serials);
+		return;
+	}
+
+	/* Asks them all before waiting for any. */
+	taken = 0;
+	for (index = 0; index < count; index++) {
+		remote = elements[index]->frame_remote;
+		if (remote == NULL)
+			continue;
+		memset(&entry, 0, sizeof(entry));
+		entry.kind = REMOTE_ENTRY_BEFOREUNLOAD;
+		bind_tape_init(&entry.tape);
+		entry.serial = ++remote->unload_asked;
+		if (remote_queue(remote, &entry, 0) != 0)
+			continue;
+		asked[taken] = remote;
+		serials[taken] = entry.serial;
+		taken++;
+	}
+
+	/* Waits for each, to one deadline. */
+	deadline = wb_os_monotonic_ns() + (uint64_t)milliseconds * 1000000ULL;
+	for (index = 0; index < taken; index++) {
+		remote = asked[index];
+		wb_mutex_lock(&remote->lock);
+		for (;;) {
+			ending = portable_atomic_load(&remote->ending, PORTABLE_ACQUIRE);
+			if (remote->unload_answered >= serials[index] || ending)
+				break;
+			now = wb_os_monotonic_ns();
+			if (now >= deadline)
+				break;
+			(void)wb_cond_wait_for(&remote->answered, &remote->lock, (uint32_t)((deadline - now + 999999ULL) / 1000000ULL));
+		}
+		wb_mutex_unlock(&remote->lock);
+	}
+	free(asked);
+	free(serials);
 }
 
 /* Ends a frame (the view's agent held; its element's state is the caller's). */
@@ -1794,7 +1898,10 @@ remote_entry_free(
 	/* Its strings, its bytes and its tape. */
 	free(entry->url);
 	free(entry->mime);
+	free(entry->name);
 	free(entry->body);
+	free(entry->ancestor_urls);
+	free(entry->ancestor_origins);
 	bind_tape_release(&entry->tape);
 	free(entry->origin);
 	free(entry->target);
@@ -1887,13 +1994,47 @@ remote_run(
 		deadline = remote_deadline(remote);
 	}
 
-	/* The page goes on its thread (the message ports at home in it are closed first). */
+	/* The page shown hears that it is left, then goes on its thread (the message ports at home in it are closed first). */
 	if (remote->own != NULL) {
+		remote_unload(remote);
 		remote_forget_page(remote);
 		remote_set_agent(remote, NULL);
 		page_destroy(remote->own);
 		remote->own = NULL;
 	}
+}
+
+/*
+ * Fires pagehide, visibilitychange (hidden) and unload at the page a frame
+ * shows, and at the pages of the frames inside it, as the frame ends (on
+ * its thread), with PAGE_UNLOAD_MS for the listeners, after which they
+ * are stopped; a page whose script was stopped hears nothing.  Its
+ * synchronous requests fail at once.
+ */
+static void
+remote_unload(
+	struct view_remote *remote)
+{
+	struct vm_agent *agent;
+	int stopped;
+
+	/* A page without a window, or one whose task was stopped, runs no more script. */
+	if (remote->own->window == NULL)
+		return;
+	stopped = bind_window_was_terminated(remote->own->window);
+	if (stopped)
+		return;
+
+	/* The document is left for good: no synchronous request. */
+	remote->own->closing = 1;
+
+	/* One task, its deadline set inside it (the task's beginning clears one set before). */
+	agent = vm_heap_agent(remote->own->heap);
+	vm_agent_task_begin(agent);
+	vm_agent_set_deadline(agent, PAGE_UNLOAD_MS);
+	(void)page_unload(remote->own);
+	vm_agent_clear_deadline(agent);
+	vm_agent_task_end(agent);
 }
 
 /*
@@ -1926,6 +2067,8 @@ remote_round(
 
 		/* Drops an entry of a frame without a document, and the response that was just shown. */
 		if (remote->own == NULL || entry->kind == REMOTE_ENTRY_LOAD) {
+			if (entry->kind == REMOTE_ENTRY_BEFOREUNLOAD)
+				remote_unload_answer(remote, entry->serial);
 			remote_entry_discard(remote->remotes, entry);
 			continue;
 		}
@@ -1940,9 +2083,13 @@ remote_round(
 			(void)bind_remote_deliver(remote->own->window, &entry->tape, entry->origin, entry->target, entry->source, NULL);
 		else if (entry->kind == REMOTE_ENTRY_PORT)
 			remote_round_port(remote, entry);
+		else if (entry->kind == REMOTE_ENTRY_BEFOREUNLOAD)
+			remote_before_unload_run(remote, agent);
 		else
 			remote_input(remote, entry);
 		vm_agent_task_end(agent);
+		if (entry->kind == REMOTE_ENTRY_BEFOREUNLOAD)
+			remote_unload_answer(remote, entry->serial);
 		remote_entry_free(entry);
 	}
 
@@ -1989,6 +2136,8 @@ remote_show(
 	struct vm_agent *agent;
 	int width;
 	int height;
+	int screen_width;
+	int screen_height;
 	int parent_is_top;
 	int error;
 
@@ -2011,14 +2160,34 @@ remote_show(
 	width = remote->width > 0 ? remote->width : 300;
 	height = remote->height > 0 ? remote->height : 150;
 	parent_is_top = remote->parent_is_top;
+	screen_width = remote->screen_width;
+	screen_height = remote->screen_height;
 	remote->sized = 0;
 
 	wb_mutex_unlock(&remotes->lock);
 
 	/* The new page, its heap's stack this thread's. */
-	error = view_make_remote_page(remotes->view, PORTABLE_FRAME_ADDRESS(), width, height, remote->dark, &made);
+	error = view_make_remote_page(remotes->view, PORTABLE_FRAME_ADDRESS(), width, height, remote->dark, screen_width, screen_height, &made);
 	if (error != 0)
 		return;
+
+	/* The documents that embed the frame, which its iframes may not name again. */
+	if (entry->ancestor_urls_length != 0) {
+		error = wb_buffer_append(&made->embedder_urls, entry->ancestor_urls, entry->ancestor_urls_length);
+		if (error != 0) {
+			page_destroy(made);
+			return;
+		}
+	}
+	if (entry->ancestor_origins_length != 0) {
+		error = wb_buffer_append(&made->embedder_origins, entry->ancestor_origins, entry->ancestor_origins_length);
+		if (error != 0) {
+			page_destroy(made);
+			return;
+		}
+	}
+	if (remote->tally != NULL)
+		page_set_frame_tally(made, remote->tally);
 	bind_window_set_remote(made->window, &remote_child_calls, remote, 1, parent_is_top);
 	remote->own = made;
 	remote->told = 0;
@@ -2030,9 +2199,48 @@ remote_show(
 	/* The document, its scripts run (one asked to end is no error). */
 	agent = vm_heap_agent(made->heap);
 	vm_agent_task_begin(agent);
+	if (entry->name != NULL && entry->name[0] != '\0')
+		(void)bind_window_set_target_name(made->window, entry->name, strlen(entry->name));
 	error = page_load_bytes(made, entry->body, entry->length, entry->url, entry->mime, entry->mime_length);
 	vm_agent_task_end(agent);
 	(void)error;
+}
+
+/*
+ * The page shown fires beforeunload with its frames, in the task begun:
+ * PAGE_UNLOAD_MS for its listeners, after which they are stopped; a page
+ * whose script was stopped hears nothing.
+ */
+static void
+remote_before_unload_run(
+	struct view_remote *remote,
+	struct vm_agent *agent)
+{
+	int stopped;
+
+	if (remote->own->window == NULL)
+		return;
+	stopped = bind_window_was_terminated(remote->own->window);
+	if (stopped)
+		return;
+
+	/* The deadline is set after the task began, which clears it. */
+	vm_agent_set_deadline(agent, PAGE_UNLOAD_MS);
+	(void)page_before_unload(remote->own);
+	vm_agent_clear_deadline(agent);
+}
+
+/* Tells the view's agent that a frame answered the beforeunload of that serial. */
+static void
+remote_unload_answer(
+	struct view_remote *remote,
+	uint64_t serial)
+{
+	wb_mutex_lock(&remote->lock);
+	if (remote->unload_answered < serial)
+		remote->unload_answered = serial;
+	wb_cond_broadcast(&remote->answered);
+	wb_mutex_unlock(&remote->lock);
 }
 
 /* A pointer's or a key's input for a frame's page (its task begun). */
@@ -2165,7 +2373,7 @@ remote_navigate_self(
 
 	/* Resolved against the page's location. */
 	wb_buffer_init(&path);
-	error = page_resolve_location(remote->own->base, url, &path);
+	error = page_resolve_document(remote->own->base, url, &path);
 	if (error != 0) {
 		wb_buffer_release(&path);
 		return error;
@@ -2226,7 +2434,8 @@ remote_commit(
 		kept = 0;
 		if (error == 0 && page_paint_kept(page)) {
 			/* The layout stood as it was: the list, or the scene made of it, is the page's still. */
-			kept = page->paint_taken && remote->scene != NULL;
+			page_paint_skip(page);
+			kept = page->paint_taken && remote->scene != NULL && remote->scene_generation == page->paint_generation;
 		} else if (error == 0) {
 			error = page_paint(page);
 		}
@@ -2266,6 +2475,7 @@ remote_commit(
 
 	old = remote->scene;
 	remote->scene = made;
+	remote->scene_generation = page->paint_generation;
 	remote->scroll_x = layout_from_px((float)page->scroll_x);
 	remote->scroll_y = layout_from_px((float)page->scroll_y);
 
@@ -2382,7 +2592,9 @@ remote_release(
 	if (remote->client != NULL)
 		net_loader_client_close(remote->client);
 	paint_scene_release(remote->scene);
+	bind_frame_tally_release(remote->tally);
 	wb_cond_destroy(&remote->changed);
+	wb_cond_destroy(&remote->answered);
 	wb_mutex_destroy(&remote->lock);
 	free(remote);
 }

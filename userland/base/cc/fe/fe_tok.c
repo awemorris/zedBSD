@@ -234,8 +234,8 @@ static enum fe_char_kind literal_kind(const struct pp_token *pp_token);
 static unsigned literal_element_size(const struct zc_target *target, enum fe_char_kind kind);
 static uint64_t literal_element_limit(const struct zc_target *target, enum fe_char_kind kind);
 static int decode_utf8(const char **cursor, const char *end, uint64_t *code_point);
-static int read_ucn(const char **cursor, const char *end, uint64_t *code_point, int *forbidden);
-static int ucn_is_forbidden(uint64_t code_point);
+static int read_ucn(const char **cursor, const char *end, uint64_t *code_point);
+static int ucn_is_forbidden(uint64_t code_point, enum fe_standard standard);
 static unsigned encode_utf8(uint64_t code_point, unsigned char bytes[4]);
 static int push_ucn_elements(struct fe_lexer *lexer, const struct zc_loc *loc, enum fe_char_kind kind, uint64_t limit, uint64_t code_point, struct zc_vec *elements);
 static const char *identifier_spelling(struct fe_lexer *lexer, const struct pp_token *pp_token, size_t *length);
@@ -2654,8 +2654,10 @@ parse_hex_float(
  * Decodes the universal character name whose letter u or U is at *cursor: 1 with the code point and *cursor past the name, or 0 after a diagnostic.
  *
  * Procedure referenced: [C99] 6.4.3 (\\u and four hexadecimal digits, \\U and
- * eight; paragraph 2: the value shall not be below 00A0 other than 0024,
- * 0040 and 0060, nor in D800 to DFFF, and not above 10FFFF).
+ * eight; paragraph 2 up to [C17]: the value shall not be below 00A0 other
+ * than 0024, 0040 and 0060, nor in D800 to DFFF; [C23] paragraph 2: in a
+ * character constant or string literal only D800 to DFFF is forbidden;
+ * above 10FFFF is refused in every edition).
  */
 static int
 decode_ucn(
@@ -2675,11 +2677,13 @@ decode_ucn(
 	start = *cursor - 1;
 
 	/* Reads the digits; a name that is too short is incomplete. */
-	status = read_ucn(cursor, end, code_point, &forbidden);
+	status = read_ucn(cursor, end, code_point);
 	if (status == 0) {
 		zc_error(lexer->diag, loc, "incomplete universal character name");
 		return 0;
 	}
+
+	forbidden = ucn_is_forbidden(*code_point, lexer->options->standard);
 
 	/* A value the constraint forbids is named as it was written. */
 	if (forbidden != 0) {
@@ -2697,15 +2701,13 @@ decode_ucn(
 /*
  * Reads the digits of a universal character name whose letter u or U is at *cursor, without any diagnostic: 1, or 0 when the letter or the digits are missing.
  *
- * *forbidden is 1 when the value breaks the constraint of [C99] 6.4.3
- * paragraph 2.  *cursor moves past the name only on success.
+ * *cursor moves past the name only on success.
  */
 static int
 read_ucn(
 	const char **cursor,
 	const char *end,
-	uint64_t *code_point,
-	int *forbidden)
+	uint64_t *code_point)
 {
 	const char *text;
 	uint64_t value;
@@ -2739,24 +2741,28 @@ read_ucn(
 		value = value * 16 + (uint64_t)digit;
 	}
 
-	/* Succeeded: the code point, and whether the constraint forbids it. */
+	/* Succeeded: the code point. */
 	*code_point = value;
-	*forbidden = ucn_is_forbidden(value);
 	*cursor = text + digit_count + 1;
 	return 1;
 }
 
 /*
- * Tells whether a code point may not be written as a universal character name: 1 or 0.
+ * Tells whether a code point may not be written as a universal character name in a character constant or string literal: 1 or 0.
  *
- * Values referenced: [C99] 6.4.3 paragraph 2.
+ * The rule for a name in an identifier is checked by the preprocessor.
+ *
+ * Values referenced: [C99] 6.4.3 paragraph 2 up to [C17] (below 00A0 only
+ * 0024, 0040 and 0060 are allowed); [C23] 6.4.3 paragraph 2 (inside a
+ * literal only D800 to DFFF and above 10FFFF are forbidden).
  */
 static int
 ucn_is_forbidden(
-	uint64_t code_point)
+	uint64_t code_point,
+	enum fe_standard standard)
 {
-	/* Below 00A0 only the three characters of the basic set that have no other spelling are allowed. */
-	if (code_point < 0xA0) {
+	/* Before C23, below 00A0 only the three characters of the basic set that have no other spelling are allowed; from C23 on a literal may hold any of them. */
+	if (code_point < 0xA0 && standard < FE_STD_C23) {
 		if (code_point == 0x24 || code_point == 0x40 || code_point == 0x60)
 			return 0;
 
@@ -2890,7 +2896,6 @@ identifier_spelling(
 	size_t size;
 	size_t index;
 	unsigned count;
-	int forbidden;
 	int status;
 
 	text = pp_token->spelling;
@@ -2910,7 +2915,7 @@ identifier_spelling(
 	while (index < size) {
 		if (text[index] == '\\') {
 			cursor = text + index + 1;
-			status = read_ucn(&cursor, text + size, &code_point, &forbidden);
+			status = read_ucn(&cursor, text + size, &code_point);
 			if (status != 0) {
 				count = encode_utf8(code_point, bytes);
 				zc_buf_append(&converted, bytes, count);

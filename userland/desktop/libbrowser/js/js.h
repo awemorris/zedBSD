@@ -25,6 +25,7 @@
 /* How a source is parsed. */
 #define JS_PARSE_STRICT		0x1U
 #define JS_PARSE_MODULE		0x2U
+#define JS_PARSE_SCOPED		0x4U
 
 /*
  * The kinds of syntax-tree node.  The comment of each names what its
@@ -135,7 +136,8 @@ enum js_node_kind {
 #define JS_FLAG_METHOD		0x10000U
 #define JS_FLAG_BLOCK_FUNCTION	0x20000U	/* set by the compiler: a function declaration made when its block is entered */
 #define JS_FLAG_STATIC_INIT	0x40000U	/* made by the compiler: the function that runs a class's static fields and blocks */
-#define JS_FLAG_IMPORT_CALL	0x80000U	/* made by the parser: the call that stands for import() */
+#define JS_FLAG_IMPORT_CALL	0x80000U	/* made by the parser: the call that stands for import(); the compiler adds the base URL of the script or module as a third argument */
+#define JS_FLAG_FIELD_NEW_TARGET	0x100000U	/* made by the compiler: a new.target in an instance field's initializer, which is undefined */
 
 /* The kinds of property and method (op of JS_NODE_PROPERTY and JS_NODE_METHOD). */
 enum js_property_kind {
@@ -186,6 +188,7 @@ struct js_node {
 struct js_program {
 	struct wb_arena arena;
 	struct js_node *root;
+	int scoped;
 };
 
 /*
@@ -221,11 +224,26 @@ struct js_module_import_info {
 	int unknown_key;
 };
 int js_compile(struct vm_realm *realm, struct js_program *program, struct vm_function **function, struct js_syntax_error *error);
+
+/*
+ * Where an eval's code is compiled: the record of the scopes around a
+ * direct eval's call (NULL for an indirect eval) and the environment of
+ * the call (NULL for none).
+ */
+struct js_eval_site {
+	const struct vm_string *record;
+	struct vm_env *env;
+};
+
+int js_compile_eval(struct vm_realm *realm, struct js_program *program, const struct js_eval_site *site, struct vm_function **function, struct js_syntax_error *error);
 int js_run_script(struct vm_realm *realm, const uint16_t *source, size_t length, unsigned how, vm_value *result, struct js_syntax_error *error);
+int js_run_script_source(struct vm_realm *realm, const uint16_t *source, size_t length, unsigned how, vm_value metadata, vm_value *result, struct js_syntax_error *error);
 int js_module_create(struct vm_realm *realm, const uint16_t *source, size_t length, struct js_module **module, struct js_syntax_error *error);
 int js_module_evaluate(struct js_module *module);
+void js_module_set_source(struct js_module *module, vm_value source);
 int js_module_export(struct js_module *module, const uint16_t *name, size_t length, vm_value *value);
 int js_module_namespace(struct js_module *module, vm_value *object);
+int js_module_meta_object(struct js_module *module, struct vm_object **meta);
 size_t js_module_import_count(const struct js_module *module);
 int js_module_import_at(const struct js_module *module, size_t index, struct js_module_import_info *info);
 int js_module_link_import(struct js_module *module, const uint16_t *specifier, size_t specifier_length, const uint16_t *local, size_t local_length, struct js_module *target, const uint16_t *exported, size_t exported_length);
@@ -237,6 +255,12 @@ typedef int (*js_module_resolve)(void *context, const char *base, const uint16_t
 	size_t length, struct wb_buffer *url);
 typedef int (*js_module_fetch)(void *context, const char *url, struct wb_units *source);
 int js_module_graph_set_json_fetch(struct js_module_graph *graph, js_module_fetch fetch);
+/* The host gives a module's source metadata (undefined for none), which the functions made in the module inherit. */
+typedef int (*js_module_source)(void *context, const char *url, vm_value *source);
+int js_module_graph_set_source(struct js_module_graph *graph, js_module_source source);
+/* The host defines the properties of the import.meta of a module (meta is the object, url the module's canonical URL). */
+typedef int (*js_module_meta)(void *context, const char *url, struct vm_object *meta);
+int js_module_graph_set_meta(struct js_module_graph *graph, js_module_meta meta);
 int js_module_graph_create(struct vm_realm *realm, js_module_resolve resolve,
 	js_module_fetch fetch, void *context, struct js_module_graph **graph);
 int js_module_graph_run(struct js_module_graph *graph, const char *url,
@@ -276,6 +300,7 @@ int js_builtin_string(struct vm_realm *realm, const char *text, vm_value *value)
 int js_builtin_array(struct vm_realm *realm, const vm_value *values, uint32_t count, vm_value *array);
 int js_builtin_integer(struct vm_realm *realm, vm_value value, double *integer);
 int js_builtin_length(struct vm_realm *realm, vm_value object, uint32_t *length);
+int js_builtin_to_length(struct vm_realm *realm, vm_value object, uint64_t *length);
 
 /* The script shell's own functions (script.c). */
 int js_define_print(struct vm_realm *realm);

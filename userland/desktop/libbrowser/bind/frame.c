@@ -17,10 +17,15 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* Bounds synchronous recursive retirement through nested child Documents. */
 #define FRAME_MAX_DEPTH 64U
+
+/* The most frames a page may have, in all its agents (fewer where the address space is small). */
+#define FRAME_TALLY_MAX_64 1000U
+#define FRAME_TALLY_MAX_32 100U
 
 /* The calling thread's runner (bind_set_thread_runner): NULL on a page's own thread. */
 static PORTABLE_THREAD_LOCAL void *frame_runner;
@@ -66,6 +71,8 @@ static int frame_origin(struct bind_window *window, struct wb_buffer *origin);
 static int frame_web_origin(const struct wb_buffer *origin);
 static void frame_removed(struct dom_document *document, struct dom_node *node);
 static void frame_remove_subtree(struct dom_node *root);
+static int frame_unload_gather(struct dom_node *root, int with_root, struct bind_window ***list, size_t *count, size_t *capacity, unsigned depth);
+static int frame_windows_apply(struct bind_window *window, int what, int persisted);
 
 /*
  * Tells whether a frame's sandbox lets its document run scripts: no sandbox attribute, or one with the allow-scripts token.
@@ -273,6 +280,21 @@ bind_frame_sandboxed(
 }
 
 /*
+ * Gives a frame element's browsing context its target name (window.name):
+ * the name attribute as it is when the context is made.  A later change of
+ * the attribute does not rename it, and a name already set stays.
+ */
+void
+bind_frame_name_start(
+	struct dom_element *element)
+{
+	if (element->frame_named)
+		return;
+	element->frame_name = dom_attribute_ascii(element, "name");
+	element->frame_named = 1;
+}
+
+/*
  * Reports an object's actual loaded Document without creating a blank context.
  */
 int
@@ -422,7 +444,11 @@ bind_frame_viewport(
 		status = EOVERFLOW;
 	} else {
 		/* Exact zero stays zero; the established viewport contract uses integral CSS pixels. */
-		bind_window_set_viewport(window, (int)width, (int)height);
+		bind_window_set_viewport_exact(window, (int)width, (int)height, width, height);
+
+		/* The document in a zoomed frame draws at the frame's zoom: its device pixels per CSS pixel. */
+		if (found && box.device_zoom > 0.0)
+			bind_window_set_device_scale(window, box.device_zoom);
 	}
 
 	/* No managed ownership edge is registered beyond this one geometry observation. */
@@ -924,6 +950,33 @@ frame_context(
 	return 0;
 }
 
+/* Gives a connected iframe its initial blank context (the one it has, if any), without throwing. */
+int
+bind_frame_initial(
+	struct bind_window *parent,
+	struct dom_element *element,
+	struct bind_window **window)
+{
+	struct vm_realm *child;
+
+	/* An existing context is reported as it is. */
+	*window = NULL;
+	if (element->child_context != NULL) {
+		child = (struct vm_realm *)element->child_context;
+		*window = child->host;
+		return 0;
+	}
+
+	/* An iframe without a context of this agent, or too deep, gets none. */
+	if (element->frame_refused || element->frame_remote != NULL)
+		return 0;
+	if (parent->context_depth >= FRAME_MAX_DEPTH)
+		return 0;
+
+	/* Succeeded or failed: the initial context is built as a script's first look at it would. */
+	return frame_create(parent->realm, parent, element, window);
+}
+
 /* Builds an initial blank tree under explicit ownership before context installation. */
 static int
 frame_create(
@@ -941,6 +994,10 @@ frame_create(
 		status = vm_throw_range_error(caller, "Maximum frame nesting depth exceeded.");
 		return status;
 	}
+
+	/* A frame more than the page may have gets no context. */
+	if (bind_frame_admit(parent, element) != 0)
+		return 0;
 
 	/* The context's thread first, where the embedder gives frames threads; one it refuses leaves the iframe without a context. */
 	if (parent->host.frame_attach != NULL && element->frame_thread == NULL) {
@@ -1090,6 +1147,348 @@ frame_window_this(
 	return 0;
 }
 
+/*
+ * Fires pagehide, visibilitychange (hidden) and unload at the windows of the
+ * frames in a subtree that is about to leave its document (the root itself
+ * counts when with_root is set), each window before its own frames', then
+ * retires them.  Nothing runs while the windows are collected.
+ */
+int
+bind_frames_unload(
+	struct dom_node *root,
+	int with_root)
+{
+	struct bind_window **list;
+	struct vm_cell **slots;
+	struct vm_heap *heap;
+	struct dom_node *child;
+	struct dom_node *next;
+	size_t count;
+	size_t capacity;
+	size_t index;
+	size_t registered;
+	int canceled;
+	int status;
+
+	/* The windows of the frames, parents before children. */
+	list = NULL;
+	count = 0;
+	capacity = 0;
+	status = frame_unload_gather(root, with_root, &list, &count, &capacity, 0);
+	if (status != 0 || count == 0) {
+		free(list);
+		return status;
+	}
+
+	/* The windows stay alive over the listeners' collections, so they get stable root slots. */
+	slots = calloc(count, sizeof(*slots));
+	if (slots == NULL) {
+		free(list);
+		return ENOMEM;
+	}
+	heap = root->document->heap;
+	registered = 0;
+	for (index = 0; index < count && status == 0; index++) {
+		slots[index] = &list[index]->realm->cell;
+		status = vm_heap_add_root(heap, &slots[index]);
+		if (status == 0)
+			registered++;
+	}
+
+	/* Each window that is still there hears that its document is left. */
+	for (index = 0; index < count && status == 0; index++) {
+		/* A listener has already retired it, or is unloading it. */
+		if (list[index]->detached || list[index]->unloading)
+			continue;
+
+		/* The mark keeps the same window from hearing it twice. */
+		bind_window_set_unloading(list[index]);
+		status = bind_fire_page_transition(list[index], "pagehide", 0);
+		if (status == 0)
+			status = bind_window_set_hidden(list[index], 1);
+		if (status == 0)
+			status = bind_fire_event(list[index], NULL, "unload", BIND_EVENT_DOCUMENT, &canceled);
+	}
+
+	/* The windows that heard it go, whatever the operation does next. */
+	if (status == 0) {
+		if (with_root) {
+			frame_remove_subtree(root);
+		} else {
+			child = root->first_child;
+			while (child != NULL) {
+				next = child->next;
+				frame_remove_subtree(child);
+				child = next;
+			}
+		}
+	}
+
+	/* The root slots go in the reverse order. */
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(heap, &slots[registered]);
+	}
+	free(slots);
+	free(list);
+
+	/* Succeeded or failed as the listeners left it. */
+	return status;
+}
+
+/* Unloads the documents of the frames below a window's document, each before its own frames', then retires them. */
+int
+bind_window_unload_frames(
+	struct bind_window *window)
+{
+	/* A window already retired has no frames left to unload. */
+	if (window == NULL || window->detached)
+		return 0;
+
+	/* The frames below its document, not the document itself. */
+	return bind_frames_unload(&window->document->node, 0);
+}
+
+/* What frame_windows_apply does at each window of the frames. */
+#define FRAME_APPLY_HIDE	0
+#define FRAME_APPLY_SHOW	1
+#define FRAME_APPLY_HIDDEN	2
+#define FRAME_APPLY_VISIBLE	3
+
+/*
+ * Fires pageshow (show) or pagehide, persisted as asked, at the windows of
+ * the frames below a window's document, each before its own frames', as
+ * its page is shown again from or put in the pages kept for the history:
+ * a pagehide at a document whose page is showing, a pageshow at a loaded
+ * one whose page is not; each followed by the microtasks its listeners
+ * queued.  Stops at the first error.
+ */
+int
+bind_window_frames_page_transition(
+	struct bind_window *window,
+	int show,
+	int persisted)
+{
+	return frame_windows_apply(window, show ? FRAME_APPLY_SHOW : FRAME_APPLY_HIDE, persisted);
+}
+
+/*
+ * Sets the visibility state of the documents of the frames below a
+ * window's document, each before its own frames', firing visibilitychange
+ * at those that change, each followed by its microtasks.  Stops at the
+ * first error.
+ */
+int
+bind_window_frames_set_hidden(
+	struct bind_window *window,
+	int hidden)
+{
+	return frame_windows_apply(window, hidden ? FRAME_APPLY_HIDDEN : FRAME_APPLY_VISIBLE, 0);
+}
+
+/* Does what is asked (FRAME_APPLY_*) at the windows of the frames below a window's document, parents before children. */
+static int
+frame_windows_apply(
+	struct bind_window *window,
+	int what,
+	int persisted)
+{
+	struct bind_window **list;
+	struct bind_window *each;
+	struct vm_cell **slots;
+	struct vm_heap *heap;
+	size_t count;
+	size_t capacity;
+	size_t index;
+	size_t registered;
+	int status;
+
+	/* A window already retired has no frames. */
+	if (window == NULL || window->detached)
+		return 0;
+
+	/* The windows of the frames, parents before children. */
+	list = NULL;
+	count = 0;
+	capacity = 0;
+	status = frame_unload_gather(&window->document->node, 0, &list, &count, &capacity, 0);
+	if (status != 0 || count == 0) {
+		free(list);
+		return status;
+	}
+
+	/* The windows stay alive over the listeners' collections. */
+	slots = calloc(count, sizeof(*slots));
+	if (slots == NULL) {
+		free(list);
+		return ENOMEM;
+	}
+	heap = window->document->heap;
+	registered = 0;
+	for (index = 0; index < count && status == 0; index++) {
+		slots[index] = &list[index]->realm->cell;
+		status = vm_heap_add_root(heap, &slots[index]);
+		if (status == 0)
+			registered++;
+	}
+
+	/* Each window that is still there. */
+	for (index = 0; index < count && status == 0; index++) {
+		each = list[index];
+		if (each->detached || each->unloading)
+			continue;
+		if (what == FRAME_APPLY_HIDE) {
+			if (!each->showing)
+				continue;
+			each->showing = 0;
+			status = bind_fire_page_transition(each, "pagehide", persisted);
+		} else if (what == FRAME_APPLY_SHOW) {
+			if (each->showing || !each->load_ended)
+				continue;
+			each->showing = 1;
+			status = bind_fire_page_transition(each, "pageshow", persisted);
+		} else {
+			status = bind_window_set_hidden(each, what == FRAME_APPLY_HIDDEN);
+		}
+		if (status == 0)
+			status = bind_checkpoint(each);
+	}
+
+	/* The root slots go in the reverse order. */
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(heap, &slots[registered]);
+	}
+	free(slots);
+	free(list);
+	return status;
+}
+
+/*
+ * Asks the windows of the frames below a window's document, parents before children, one after another until one
+ * answers (anything but ENOENT); each stays alive over the others' calls.  Reports that answer, ENOENT when none
+ * answers (or there is none), or ENOMEM.
+ */
+int
+bind_frames_ask(
+	struct bind_window *window,
+	int (*ask)(struct bind_window *each, void *argument),
+	void *argument)
+{
+	struct bind_window **list;
+	struct vm_cell **slots;
+	struct vm_heap *heap;
+	size_t count;
+	size_t capacity;
+	size_t index;
+	size_t registered;
+	int status;
+	int answer;
+
+	/* A window already retired has no frames. */
+	if (window == NULL || window->detached)
+		return ENOENT;
+
+	/* The windows of the frames, parents before children. */
+	list = NULL;
+	count = 0;
+	capacity = 0;
+	status = frame_unload_gather(&window->document->node, 0, &list, &count, &capacity, 0);
+	if (status != 0 || count == 0) {
+		free(list);
+		return status != 0 ? status : ENOENT;
+	}
+
+	/* The windows stay alive over the calls. */
+	slots = calloc(count, sizeof(*slots));
+	if (slots == NULL) {
+		free(list);
+		return ENOMEM;
+	}
+	heap = window->document->heap;
+	registered = 0;
+	for (index = 0; index < count && status == 0; index++) {
+		slots[index] = &list[index]->realm->cell;
+		status = vm_heap_add_root(heap, &slots[index]);
+		if (status == 0)
+			registered++;
+	}
+
+	/* Each window that is still there, until one answers. */
+	answer = status != 0 ? status : ENOENT;
+	for (index = 0; index < count && status == 0; index++) {
+		if (list[index]->detached)
+			continue;
+		answer = ask(list[index], argument);
+		if (answer != ENOENT)
+			break;
+	}
+
+	/* The root slots go in the reverse order. */
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(heap, &slots[registered]);
+	}
+	free(slots);
+	free(list);
+	return answer;
+}
+
+/* Adds the windows of the frames in a subtree (the root itself or not), each before its own frames', to a list. */
+static int
+frame_unload_gather(
+	struct dom_node *root,
+	int with_root,
+	struct bind_window ***list,
+	size_t *count,
+	size_t *capacity,
+	unsigned depth)
+{
+	struct dom_node *walk;
+	struct dom_element *element;
+	struct bind_window *window;
+	struct bind_window **grown;
+	size_t size;
+	int status;
+
+	/* Nested documents go only so deep. */
+	if (depth > FRAME_MAX_DEPTH)
+		return 0;
+
+	/* The subtree in document order. */
+	walk = with_root ? root : bind_following(root, root);
+	while (walk != NULL) {
+		if (walk->type == DOM_ELEMENT) {
+			element = (struct dom_element *)walk;
+			window = NULL;
+			if (element->child_context != NULL)
+				window = ((struct vm_realm *)element->child_context)->host;
+
+			/* A window that is already retired or unloading is not unloaded again. */
+			if (window != NULL && !window->detached && !window->unloading) {
+				if (*count == *capacity) {
+					size = *capacity == 0 ? 4 : *capacity * 2;
+					grown = realloc(*list, size * sizeof(**list));
+					if (grown == NULL)
+						return ENOMEM;
+					*list = grown;
+					*capacity = size;
+				}
+				(*list)[(*count)++] = window;
+
+				/* Its own frames come after it. */
+				status = frame_unload_gather(&window->document->node, 0, list, count, capacity, depth + 1);
+				if (status != 0)
+					return status;
+			}
+		}
+		walk = bind_following(walk, root);
+	}
+
+	/* Succeeded: every window found is in the list. */
+	return 0;
+}
+
 /* Removes browsing-context ownership before DOM unlinks the removed subtree. */
 static void
 frame_removed(
@@ -1131,6 +1530,9 @@ frame_remove_subtree(
 			element->child_navigation = NULL;
 			element->frame_proxy = NULL;
 			element->frame_refused = 0;
+			element->frame_name = NULL;
+			element->frame_named = 0;
+			bind_frame_leave(element);
 
 			/* Its thread ends first (the embedder's), then its context. */
 			owner = element->node.document->view;
@@ -1354,4 +1756,110 @@ frame_web_origin(
 
 	/* Succeeded: the origin is a web one. */
 	return 1;
+}
+
+/*
+ * Counts the frames of one top-level page and every document embedded in it, so that one page cannot make
+ * more than a fixed number.  One instance is shared by the page and its embedded documents; each frame
+ * element that was admitted and each holder of the tally keeps it alive until the last one lets go.
+ */
+struct bind_frame_tally {
+	size_t count;
+	size_t limit;
+	unsigned refs;
+};
+
+/*
+ * Creates a tally with no frames counted and one reference held by the caller.
+ * The limit depends on the width of a pointer.  Returns ENOMEM if it cannot be allocated.
+ */
+int
+bind_frame_tally_create(
+	struct bind_frame_tally **tally)
+{
+	struct bind_frame_tally *made;
+
+	*tally = NULL;
+	made = calloc(1, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+	made->limit = FRAME_TALLY_MAX_64;
+	if (sizeof(void *) < 8U)
+		made->limit = FRAME_TALLY_MAX_32;
+	made->refs = 1U;
+	*tally = made;
+	return 0;
+}
+
+/*
+ * Takes one more reference on a tally.
+ * The tally must not be NULL.
+ */
+void
+bind_frame_tally_retain(
+	struct bind_frame_tally *tally)
+{
+	(void)portable_atomic_add_fetch(&tally->refs, 1U, PORTABLE_ACQ_REL);
+}
+
+/*
+ * Drops one reference on a tally and frees it when the last one is gone.
+ * A NULL tally is ignored.
+ */
+void
+bind_frame_tally_release(
+	struct bind_frame_tally *tally)
+{
+	if (tally == NULL)
+		return;
+	if (portable_atomic_sub_fetch(&tally->refs, 1U, PORTABLE_ACQ_REL) == 0U)
+		free(tally);
+}
+
+/*
+ * Counts a frame element in its parent's tally, unless it is counted already or the parent has no tally.
+ * Returns EAGAIN, and reports it in the console, when the page already has as many frames as it may; the
+ * element is then marked refused and stays refused.
+ */
+int
+bind_frame_admit(
+	struct bind_window *parent,
+	struct dom_element *element)
+{
+	struct bind_frame_tally *tally;
+	size_t count;
+
+	if (element->frame_refused)
+		return EAGAIN;
+	tally = parent->host.frame_tally;
+	if (element->frame_tally != NULL || tally == NULL)
+		return 0;
+	count = portable_atomic_add_fetch(&tally->count, 1U, PORTABLE_ACQ_REL);
+	if (count > tally->limit) {
+		(void)portable_atomic_sub_fetch(&tally->count, 1U, PORTABLE_ACQ_REL);
+		element->frame_refused = 1;
+		bind_console(parent, BIND_CONSOLE_ERROR, "A frame got no browsing context: the page has as many frames as it may");
+		return EAGAIN;
+	}
+	bind_frame_tally_retain(tally);
+	element->frame_tally = tally;
+	return 0;
+}
+
+/*
+ * Removes a frame element from the tally it was counted in and drops the reference it held.
+ * An element that was never admitted is left alone.
+ */
+void
+bind_frame_leave(
+	struct dom_element *element)
+{
+	struct bind_frame_tally *tally;
+
+	tally = element->frame_tally;
+	if (tally == NULL)
+		return;
+	element->frame_tally = NULL;
+	(void)portable_atomic_sub_fetch(&tally->count, 1U, PORTABLE_ACQ_REL);
+	bind_frame_tally_release(tally);
 }

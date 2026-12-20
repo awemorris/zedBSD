@@ -164,6 +164,18 @@ int wb_os_socket_send(wb_os_socket socket, const void *bytes, size_t length, siz
  */
 int wb_os_socket_receive(wb_os_socket socket, void *bytes, size_t length, size_t *received);
 
+/*
+ * Makes a socket blocking or non-blocking, as wb_os_socket_connect's
+ * blocking argument does when it creates one; a non-blocking connect that
+ * has ended (wb_os_socket_connect_result returned 0) may be made blocking
+ * for the sends and receives that follow.
+ *
+ * socket:   a socket from wb_os_socket_connect; not WB_OS_SOCKET_NONE.
+ * blocking: 1 for blocking, 0 for non-blocking.
+ * Returns 0, EINVAL (WB_OS_SOCKET_NONE), EIO (or the system's error).
+ */
+int wb_os_socket_set_blocking(wb_os_socket socket, int blocking);
+
 /* Closes a socket.  WB_OS_SOCKET_NONE does nothing. */
 void wb_os_socket_close(wb_os_socket socket);
 

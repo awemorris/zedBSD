@@ -9,7 +9,8 @@
 // of a request is a string, sent as UTF-8, or an ArrayBuffer or a view, sent as its bytes; a response's body is an ArrayBuffer),
 // cancel(id) drops it, syncGet(url) is a blocking GET as [url, buffer], syncSend(method, url, headers, body, credentials, mode)
 // a blocking request of any method for a synchronous XMLHttpRequest as [status, url, headerLines, buffer], and
-// decode(buffer) reads bytes as UTF-8 text (a byte order mark at the start is dropped).
+// decode(buffer) reads bytes as UTF-8 text (a byte order mark at the start is dropped), and
+// parseDocument(text, type, unsafe, url, mime) makes the document of a response (null when the XML is not well formed).
 // tools/gen-prelude.py makes bind/prelude-net.inc from this file.
 (function (native, g) {
   'use strict';
@@ -71,6 +72,11 @@
       if (m) return m[1].replace(/^"(.*)"$/, '$1').replace(/^\s+|\s+$/g, '').toLowerCase();
     }
     return null;
+  }
+  // The essence of a media type (type/subtype in lower case), or null when it is not a valid media type.
+  function mimeEssence(type) {
+    var m = /^[\t\n\r ]*([!#$%&'*+\-.^_`|~0-9A-Za-z]+)\/([!#$%&'*+\-.^_`|~0-9A-Za-z]+)[\t\n\r ]*(;|$)/.exec(String(type === null || type === undefined ? '' : type));
+    return m ? (m[1] + '/' + m[2]).toLowerCase() : null;
   }
   function bodyBytes(src) { return src === null ? new Uint8Array(0) : typeof src === 'string' ? utf8Encode(src) : copyBytes(src); }
   function concatBytes(list) {
@@ -237,12 +243,20 @@
   if (!g.File) def(g, 'File', File);
 
   // ---- FormData
+  // A form's controls come from the native getter: a control named "elements" hides the form's own member.
+  var formElements = g.HTMLFormElement ? Object.getOwnPropertyDescriptor(g.HTMLFormElement.prototype, 'elements') : undefined;
+  function controlsOf(form) {
+    if (formElements && formElements.get) {
+      try { return formElements.get.call(form); } catch (e) { }
+    }
+    return form.elements;
+  }
   class FormData {
     constructor(form) {
-      var self = this;
+      var self = this, controls = form ? controlsOf(form) : null;
       hidden(this, '_entries', []);
-      if (form && form.elements) {
-        Array.from(form.elements).forEach(function (el) {
+      if (controls) {
+        Array.from(controls).forEach(function (el) {
           var type = lower(el.type || '');
           if (!el.name || el.disabled) return;
           if ((type === 'checkbox' || type === 'radio') && !el.checked) return;
@@ -721,24 +735,40 @@
       var type = this._responseType, value;
       if (this._state !== 4 && !(this._state === 3 && (type === '' || type === 'text'))) return type === '' || type === 'text' ? '' : null;
       if (type === '' || type === 'text') return this._textOf();
+      if (type === 'document') return this._documentOf();
       // The object of a binary type is made once: the same one is returned each time.
       if (this._responseCache === null) {
         switch (type) {
           case 'json': try { value = JSON.parse(this._textOf()); } catch (e) { value = null; } break;
           case 'arraybuffer': value = bodyBytes(this._body).buffer; break;
           case 'blob': value = new Blob([this._body === null ? '' : this._body], { type: this._responseHeaders.get('content-type') || '' }); break;
-          case 'document':
-            try { value = new g.DOMParser().parseFromString(this._textOf(), (this._responseHeaders.get('content-type') || 'text/html').split(';')[0]); } catch (e) { value = null; }
-            break;
           default: value = this._textOf(); break;
         }
         this._responseCache = { value: value };
       }
       return this._responseCache.value;
     }
+    // The document of the response, made once and shared by response and responseXML: HTML only for the 'document'
+    // type, XML for an XML media type (the override, else Content-Type, else text/xml), and null for anything else.
+    _documentOf() {
+      var essence, kind = null;
+      if (this._responseCache === null) {
+        this._responseCache = { value: null };
+        if (this._body === null) return null;
+        essence = mimeEssence(this._mime !== '' ? this._mime : this._responseHeaders.get('content-type'));
+        if (essence === null) essence = this._mime !== '' ? 'application/octet-stream' : 'text/xml';
+        if (essence === 'text/html') { if (this._responseType === 'document') kind = 'text/html'; }
+        else if (essence === 'application/xhtml+xml' || essence === 'image/svg+xml') kind = essence;
+        else if (essence === 'text/xml' || essence === 'application/xml' || /\+xml$/.test(essence)) kind = 'application/xml';
+        if (kind !== null) this._responseCache.value = native.parseDocument(this._textOf(), kind, false, this._responseUrl, essence);
+      }
+      return this._responseCache.value;
+    }
     get responseXML() {
+      if (this._responseType !== '' && this._responseType !== 'document')
+        throw new DOMException("Failed to read the 'responseXML' property from 'XMLHttpRequest': The value is only accessible if the object's 'responseType' is '' or 'document' (was '" + this._responseType + "').", 'InvalidStateError');
       if (this._state !== 4) return null;
-      try { return new g.DOMParser().parseFromString(this._textOf(), 'text/xml'); } catch (e) { return null; }
+      return this._documentOf();
     }
     open(method, url, async, user, password) {
       var m = String(method);

@@ -11,8 +11,8 @@
  * and MIKUTERM_PATH_MAX bounds.
  */
 
-#include "apps/mikuterm-common/sftp-local.h"
-#include "apps/terminal-android/jni/mikuterm-android.h"
+#include "apps/terminal/common/sftp-local.h"
+#include "apps/terminal/android/jni/mikuterm-android.h"
 
 #include <errno.h>
 #include <stdio.h>

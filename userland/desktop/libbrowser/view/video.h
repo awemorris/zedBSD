@@ -96,6 +96,13 @@ void view_video_count(struct view_video *video, int what);
 int view_video_cpu_post(struct view_video *video, uint32_t layer, struct media_frame *frame);
 int view_video_cpu_info(struct view_video *video, uint32_t layer, int *width, int *height, uint64_t *posted);
 
+/*
+ * view_video_cpu_hold lends the page's thread the newest picture a layer has in the CPU's memory: 1 with *frame a
+ * reference of the caller's (freed with media_frame_free, on any thread) and *serial the posting it came with, or 0 for
+ * a layer that has none or ended.
+ */
+int view_video_cpu_hold(struct view_video *video, uint32_t layer, struct media_frame **frame, uint64_t *serial);
+
 /* The call that asks the program to draw the latest committed frame again (its frame_wake), made when a picture came; any thread, no call into the view. */
 void view_video_set_redraw(struct view_video *video, void (*redraw)(void *context), void *context);
 

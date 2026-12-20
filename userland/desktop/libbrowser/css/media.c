@@ -10,11 +10,12 @@
  * and of <link media> read into tests of the viewport, and evaluated when
  * an element is styled (a sheet is parsed once and used at any size).
  *
- * The browser is a screen with a fine pointer that hovers, one device
- * pixel per CSS pixel and no wish for reduced motion; the features that
- * depend only on that are decided while parsing, and the width, height,
- * aspect ratio, orientation and the color scheme (light or dark, as the
- * program set its view's) stay tests.  A feature this pass does not know
+ * The browser is a screen with a fine pointer that hovers and no wish
+ * for reduced motion; the features that depend only on that are decided
+ * while parsing, and the width, height, aspect ratio, orientation, the
+ * resolution (the document's device pixels per CSS pixel), the device's
+ * size and the color scheme (light or dark, as the program set its
+ * view's) stay tests.  A feature this pass does not know
  * makes its query false.
  */
 
@@ -39,7 +40,10 @@ enum media_feature {
 	MEDIA_FEATURE_RESOLUTION,
 	MEDIA_FEATURE_COLOR,
 	MEDIA_FEATURE_MONOCHROME,
-	MEDIA_FEATURE_COLOR_SCHEME
+	MEDIA_FEATURE_COLOR_SCHEME,
+	MEDIA_FEATURE_DEVICE_WIDTH,
+	MEDIA_FEATURE_DEVICE_HEIGHT,
+	MEDIA_FEATURE_DEVICE_ASPECT_RATIO
 };
 
 /* How a test compares the feature with its value. */
@@ -91,9 +95,15 @@ static const struct media_name media_names[] = {
     {"height", MEDIA_FEATURE_HEIGHT, MEDIA_EQUAL},
     {"min-height", MEDIA_FEATURE_HEIGHT, MEDIA_AT_LEAST},
     {"max-height", MEDIA_FEATURE_HEIGHT, MEDIA_AT_MOST},
-    {"device-width", MEDIA_FEATURE_WIDTH, MEDIA_EQUAL},
-    {"min-device-width", MEDIA_FEATURE_WIDTH, MEDIA_AT_LEAST},
-    {"max-device-width", MEDIA_FEATURE_WIDTH, MEDIA_AT_MOST},
+    {"device-width", MEDIA_FEATURE_DEVICE_WIDTH, MEDIA_EQUAL},
+    {"min-device-width", MEDIA_FEATURE_DEVICE_WIDTH, MEDIA_AT_LEAST},
+    {"max-device-width", MEDIA_FEATURE_DEVICE_WIDTH, MEDIA_AT_MOST},
+    {"device-height", MEDIA_FEATURE_DEVICE_HEIGHT, MEDIA_EQUAL},
+    {"min-device-height", MEDIA_FEATURE_DEVICE_HEIGHT, MEDIA_AT_LEAST},
+    {"max-device-height", MEDIA_FEATURE_DEVICE_HEIGHT, MEDIA_AT_MOST},
+    {"device-aspect-ratio", MEDIA_FEATURE_DEVICE_ASPECT_RATIO, MEDIA_EQUAL},
+    {"min-device-aspect-ratio", MEDIA_FEATURE_DEVICE_ASPECT_RATIO, MEDIA_AT_LEAST},
+    {"max-device-aspect-ratio", MEDIA_FEATURE_DEVICE_ASPECT_RATIO, MEDIA_AT_MOST},
     {"aspect-ratio", MEDIA_FEATURE_ASPECT_RATIO, MEDIA_EQUAL},
     {"min-aspect-ratio", MEDIA_FEATURE_ASPECT_RATIO, MEDIA_AT_LEAST},
     {"max-aspect-ratio", MEDIA_FEATURE_ASPECT_RATIO, MEDIA_AT_MOST},
@@ -138,8 +148,8 @@ static int media_scheme(const struct css_token *name, const struct css_token *va
 static int media_value(const struct css_token *tokens, size_t count, int feature, float *value);
 static int media_operator(const struct css_token *tokens, size_t count, size_t *index, int *comparison);
 static int media_flip(int comparison);
-static int media_test_holds(const struct css_media_test *test, float width, float height, int dark);
-static int media_query_holds(const struct css_media_query *query, float width, float height, int dark);
+static int media_test_holds(const struct css_media_test *test, const struct css_media_env *env);
+static int media_query_holds(const struct css_media_query *query, const struct css_media_env *env);
 static size_t media_skip_space(const struct css_token *tokens, size_t count, size_t index);
 static size_t media_close(const struct css_token *tokens, size_t count, size_t open);
 static int media_or_splits(const struct css_token *tokens, size_t count, size_t index, int depth, size_t start);
@@ -223,16 +233,15 @@ css_media_parse(
 }
 
 /*
- * Tests a media query list and its parents against the CSS viewport and
- * the color scheme (dark nonzero for the dark one).
+ * Tests a media query list and its parents against the environment:
+ * the CSS viewport, the color scheme (dark nonzero for the dark one),
+ * the resolution and the screen.
  * A NULL list holds at every viewport size.
  */
 int
 css_media_matches(
 	const struct css_media *media,
-	float width,
-	float height,
-	int dark)
+	const struct css_media_env *env)
 {
 	const struct css_media *list;
 	size_t index;
@@ -247,7 +256,7 @@ css_media_matches(
 		/* One of its queries must hold. */
 		holds = 0;
 		for (index = 0; index < list->query_count; index++) {
-			holds = media_query_holds(&list->queries[index], width, height, dark);
+			holds = media_query_holds(&list->queries[index], env);
 			if (holds)
 				break;
 		}
@@ -263,16 +272,14 @@ css_media_matches(
 
 /*
  * Tests a media query list written as text (what matchMedia is given)
- * against a viewport and the color scheme; *matches is 1 when it holds.
+ * against an environment; *matches is 1 when it holds.
  * An unreadable list is false.  Returns 0, or ENOMEM.
  */
 int
 css_media_text_matches(
 	const uint16_t *units,
 	size_t length,
-	float width,
-	float height,
-	int dark,
+	const struct css_media_env *env,
 	int *matches)
 {
 	struct wb_arena arena;
@@ -292,7 +299,7 @@ css_media_text_matches(
 		error = css_media_parse(&arena, tokens, count, NULL, &parsed);
 	}
 	if (error == 0)
-		*matches = css_media_matches(parsed, width, height, dark);
+		*matches = css_media_matches(parsed, env);
 	wb_arena_release(&arena);
 	return error;
 }
@@ -773,7 +780,8 @@ media_value(
 	token = &tokens[index];
 
 	/* A calc() of lengths for a size feature: its group must end the value. */
-	if ((feature == MEDIA_FEATURE_WIDTH || feature == MEDIA_FEATURE_HEIGHT) &&
+	if ((feature == MEDIA_FEATURE_WIDTH || feature == MEDIA_FEATURE_HEIGHT ||
+	     feature == MEDIA_FEATURE_DEVICE_WIDTH || feature == MEDIA_FEATURE_DEVICE_HEIGHT) &&
 	    token->type == CSS_TOKEN_FUNCTION && css_ident_equal(token, "calc")) {
 		float result;
 		int is_length;
@@ -795,7 +803,7 @@ media_value(
 
 	/* Ordinary values must consume the complete condition token sequence. */
 	end = media_skip_space(tokens, count, index + 1U);
-	if (feature != MEDIA_FEATURE_ASPECT_RATIO && end != count)
+	if (feature != MEDIA_FEATURE_ASPECT_RATIO && feature != MEDIA_FEATURE_DEVICE_ASPECT_RATIO && end != count)
 		return EINVAL;
 
 	/* The kind of feature picks the kind of value. */
@@ -818,6 +826,8 @@ media_value(
 		return 0;
 	case MEDIA_FEATURE_WIDTH:
 	case MEDIA_FEATURE_HEIGHT:
+	case MEDIA_FEATURE_DEVICE_WIDTH:
+	case MEDIA_FEATURE_DEVICE_HEIGHT:
 		/* A length: zero, px or em (rem) at the initial size. */
 		if (token->type == CSS_TOKEN_NUMBER && token->number == 0) {
 			*value = 0;
@@ -842,6 +852,7 @@ media_value(
 		*value = (float)token->number * MEDIA_EM_PIXELS;
 		return 0;
 	case MEDIA_FEATURE_ASPECT_RATIO:
+	case MEDIA_FEATURE_DEVICE_ASPECT_RATIO:
 		/* A ratio: a number, or a number / a number. */
 		if (token->type != CSS_TOKEN_NUMBER)
 			return EINVAL;
@@ -989,11 +1000,23 @@ media_flip(
 static int
 media_test_holds(
 	const struct css_media_test *test,
-	float width,
-	float height,
-	int dark)
+	const struct css_media_env *env)
 {
+	float width;
+	float height;
+	float device_width;
+	float device_height;
 	float actual;
+
+	/* The viewport, and the screen (the viewport where the screen is not known). */
+	width = env->width;
+	height = env->height;
+	device_width = env->device_width;
+	device_height = env->device_height;
+	if (device_width <= 0 || device_height <= 0) {
+		device_width = width;
+		device_height = height;
+	}
 
 	/* The feature's value in this viewport. */
 	switch (test->feature) {
@@ -1010,6 +1033,17 @@ media_test_holds(
 		if (height > 0)
 			actual = width / height;
 		break;
+	case MEDIA_FEATURE_DEVICE_WIDTH:
+		actual = device_width;
+		break;
+	case MEDIA_FEATURE_DEVICE_HEIGHT:
+		actual = device_height;
+		break;
+	case MEDIA_FEATURE_DEVICE_ASPECT_RATIO:
+		actual = 0;
+		if (device_height > 0)
+			actual = device_width / device_height;
+		break;
 	case MEDIA_FEATURE_ORIENTATION:
 		actual = 0;
 		if (width > height)
@@ -1024,12 +1058,13 @@ media_test_holds(
 		actual = 0;
 		break;
 	case MEDIA_FEATURE_RESOLUTION:
-		actual = 1;
+		/* The document's device pixels per CSS pixel. */
+		actual = env->resolution;
 		break;
 	case MEDIA_FEATURE_COLOR_SCHEME:
 		/* The view's scheme: 0 light, 1 dark. */
 		actual = 0;
-		if (dark)
+		if (env->dark)
 			actual = 1;
 		break;
 	default:
@@ -1055,9 +1090,7 @@ media_test_holds(
 static int
 media_query_holds(
 	const struct css_media_query *query,
-	float width,
-	float height,
-	int dark)
+	const struct css_media_env *env)
 {
 	size_t index;
 	int holds;
@@ -1065,7 +1098,7 @@ media_query_holds(
 	/* The type, then each test. */
 	holds = query->type_matches;
 	for (index = 0; index < query->test_count && holds; index++) {
-		holds = media_test_holds(&query->tests[index], width, height, dark);
+		holds = media_test_holds(&query->tests[index], env);
 	}
 
 	/* not turns the answer round. */

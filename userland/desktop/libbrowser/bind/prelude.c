@@ -55,7 +55,13 @@ static int prelude_frame_element(struct vm_realm *realm, vm_value this_value, co
 static int prelude_scroll_fragment(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fire(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_follower(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_submitter(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_node_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_focus(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_focused(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_caret_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_position_at(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_text_rects(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_popover(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_frame_proxy_maker(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_global(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -65,6 +71,8 @@ static int prelude_is_opaque(struct vm_realm *realm, vm_value this_value, const 
 static int prelude_set_animation_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_media_matches(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_media_query_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_viewport_exact(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_viewport_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_hold(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_view_transition(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_view_transition_active(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -550,6 +558,165 @@ prelude_fire(
 	return 0;
 }
 
+/* caretRect(node, offset): the caret's [x, y, height] in the viewport at a boundary point, or null when the page has none. */
+static int
+prelude_caret_rect(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *node;
+	struct vm_object *array;
+	struct bind_rect rect;
+	double scroll_x;
+	double scroll_y;
+	double offset;
+	double part[3];
+	int index;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	window = bind_window_of(realm);
+	*result = VM_VALUE_NULL;
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || window->host.caret_rect == NULL)
+		return 0;
+	status = vm_to_number(realm, js_argument(args, count, 1), &offset);
+	if (status != 0)
+		return status;
+	if (!(offset >= 0.0) || offset > 4294967295.0)
+		return 0;
+	memset(&rect, 0, sizeof(rect));
+	if (!window->host.caret_rect(window->host.context, node, (uint32_t)offset, &rect))
+		return 0;
+	scroll_x = 0.0;
+	scroll_y = 0.0;
+	if (window->host.scroll != NULL)
+		window->host.scroll(window->host.context, &scroll_x, &scroll_y);
+	part[0] = rect.x - scroll_x;
+	part[1] = rect.y - scroll_y;
+	part[2] = rect.height;
+	status = bind_array_create(realm, &array);
+	if (status != 0)
+		return status;
+	for (index = 0; index < 3; index++) {
+		status = vm_object_define(realm->heap, array, vm_value_int32(index), vm_value_number(part[index]), VM_PROPERTY_DEFAULT);
+		if (status != 0)
+			return status;
+	}
+	*result = vm_value_cell(array);
+	return 0;
+}
+
+/*
+ * positionAt(root, x, y): the boundary point nearest a point of the viewport, as [node, offset], or null when the
+ * page has no line there.  The root (a node, or null for the whole page) limits the boxes looked at.
+ */
+static int
+prelude_position_at(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *root;
+	struct dom_node *node;
+	vm_value parts[2];
+	double x;
+	double y;
+	uint32_t offset;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	window = bind_window_of(realm);
+	*result = VM_VALUE_NULL;
+	if (window->host.position_at == NULL)
+		return 0;
+
+	/* The root is a node or null; the point is a pair of numbers. */
+	root = bind_node_of(js_argument(args, count, 0));
+	status = vm_to_number(realm, js_argument(args, count, 1), &x);
+	if (status != 0)
+		return status;
+	status = vm_to_number(realm, js_argument(args, count, 2), &y);
+	if (status != 0)
+		return status;
+	node = NULL;
+	offset = 0;
+	if (!window->host.position_at(window->host.context, root, x, y, &node, &offset) || node == NULL)
+		return 0;
+
+	/* Succeeded: the node and the offset in it. */
+	status = bind_wrap(window, node, &parts[0]);
+	if (status != 0)
+		return status;
+	parts[1] = vm_value_number((double)offset);
+	return js_builtin_array(realm, parts, 2, result);
+}
+
+/*
+ * textRects(node, start, end): the rectangles in the viewport of the part [start, end) of a text node's data, one for
+ * each line, as a flat array of [x, y, width, height] for each; null when the text has none.
+ */
+static int
+prelude_text_rects(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *node;
+	struct bind_rect rects[64];
+	vm_value parts[256];
+	double scroll_x;
+	double scroll_y;
+	double start;
+	double end;
+	size_t found;
+	size_t index;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	window = bind_window_of(realm);
+	*result = VM_VALUE_NULL;
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || window->host.text_rects == NULL)
+		return 0;
+	status = vm_to_number(realm, js_argument(args, count, 1), &start);
+	if (status != 0)
+		return status;
+	status = vm_to_number(realm, js_argument(args, count, 2), &end);
+	if (status != 0)
+		return status;
+	if (!(start >= 0.0) || !(end > start) || end > 4294967295.0)
+		return 0;
+	found = 0;
+	if (!window->host.text_rects(window->host.context, node, (uint32_t)start, (uint32_t)end, rects, 64, &found) || found == 0)
+		return 0;
+
+	/* The page's places less the scroll. */
+	scroll_x = 0.0;
+	scroll_y = 0.0;
+	if (window->host.scroll != NULL)
+		window->host.scroll(window->host.context, &scroll_x, &scroll_y);
+	for (index = 0; index < found; index++) {
+		parts[index * 4U] = vm_value_number(rects[index].x - scroll_x);
+		parts[index * 4U + 1U] = vm_value_number(rects[index].y - scroll_y);
+		parts[index * 4U + 2U] = vm_value_number(rects[index].width);
+		parts[index * 4U + 3U] = vm_value_number(rects[index].height);
+	}
+
+	/* Succeeded: the numbers, four for each line. */
+	return js_builtin_array(realm, parts, (uint32_t)(found * 4U), result);
+}
+
 /* setHyperlinkFollower(function): the function bind_follow_hyperlink calls with a clicked link. */
 static int
 prelude_set_follower(
@@ -573,6 +740,32 @@ prelude_set_follower(
 	/* Succeeded: the window keeps it (its trace marks it). */
 	window = bind_window_of(realm);
 	window->follow_hyperlink = vm_value_as_cell(follower);
+	return 0;
+}
+
+/* setFormSubmitter(function): the function bind_submit_form calls with a form and its submitter after the submit event. */
+static int
+prelude_set_submitter(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value submitter;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only a function can submit forms. */
+	*result = VM_VALUE_UNDEFINED;
+	submitter = js_argument(args, count, 0);
+	if (!vm_value_is_callable(submitter))
+		return vm_throw_type_error(realm, "setFormSubmitter: parameter 1 is not a function.");
+
+	/* Succeeded: the window keeps it (its trace marks it). */
+	window = bind_window_of(realm);
+	window->submit_form = vm_value_as_cell(submitter);
 	return 0;
 }
 
@@ -695,6 +888,69 @@ prelude_frame_opaque(
 	return 0;
 }
 
+/* The iframe or frame element a value is, of any document (NULL for anything else). */
+static struct dom_element *
+prelude_frame_node(
+	struct vm_realm *realm,
+	const vm_value *args,
+	unsigned count)
+{
+	struct dom_node *node;
+
+	if (!vm_value_is_object(js_argument(args, count, 0)) || bind_this_node(realm, js_argument(args, count, 0), &node) != 0)
+		return NULL;
+	if (node->type != DOM_ELEMENT)
+		return NULL;
+	return (struct dom_element *)node;
+}
+
+/*
+ * frameName(element): the target name of the browsing context an <iframe> element has (its window.name): the name
+ * attribute until the context is made, then what the context holds.
+ */
+static int
+prelude_frame_name(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct vm_string *name;
+
+	UNUSED_PARAMETER(this_value);
+	element = prelude_frame_node(realm, args, count);
+	if (element == NULL) {
+		*result = VM_VALUE_NULL;
+		return 0;
+	}
+
+	/* A context made takes the name it holds; before that the attribute is the name. */
+	name = element->frame_named ? element->frame_name : dom_attribute_ascii(element, "name");
+	if (name == NULL)
+		return bind_string(realm, "", result);
+	*result = vm_value_cell(name);
+	return 0;
+}
+
+/* frameHasWindow(element): whether an <iframe> element has a browsing context already (without making one). */
+static int
+prelude_frame_has_window(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+
+	UNUSED_PARAMETER(this_value);
+	element = prelude_frame_node(realm, args, count);
+	*result = vm_value_boolean(element != NULL && (element->child_context != NULL || element->frame_remote != NULL));
+	return 0;
+}
+
 /* setWindowWrapper(function): the function that makes this window's restricted view of another window. */
 static int
 prelude_set_window_wrapper(
@@ -770,6 +1026,7 @@ prelude_media_matches(
 	struct bind_window *window;
 	struct vm_string *text;
 	struct wb_units units;
+	struct css_media_env env;
 	vm_value argument;
 	size_t index;
 	int matches;
@@ -797,9 +1054,15 @@ prelude_media_matches(
 		}
 	}
 
-	/* The list tested at the viewport. */
+	/* The list tested at the viewport, the resolution and the screen. */
 	matches = 0;
-	status = css_media_text_matches(units.data, units.length, (float)window->viewport_width, (float)window->viewport_height, window->dark, &matches);
+	env.width = (float)window->viewport_exact_width;
+	env.height = (float)window->viewport_exact_height;
+	env.dark = window->dark;
+	env.resolution = (float)window->device_scale;
+	env.device_width = (float)window->screen_width;
+	env.device_height = (float)window->screen_height;
+	status = css_media_text_matches(units.data, units.length, &env, &matches);
 	wb_units_release(&units);
 	if (status != 0)
 		return status;
@@ -831,6 +1094,57 @@ prelude_set_media_query_hook(
 	return 0;
 }
 
+/* setViewportHook(function): the function the window calls when the viewport's real size changed (visualViewport's resize). */
+static int
+prelude_set_viewport_hook(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value hook;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	hook = js_argument(args, count, 0);
+	if (!vm_value_is_callable(hook))
+		return vm_throw_type_error(realm, "setViewportHook: parameter 1 is not a function.");
+	window = bind_window_of(realm);
+	window->viewport_hook = vm_value_as_cell(hook);
+	return 0;
+}
+
+/* viewportExact(): the viewport's width and height in CSS pixels as real numbers, in a new array. */
+static int
+prelude_viewport_exact(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value sizes[2];
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* A frame's viewport is its element's content box now. */
+	window = bind_window_of(realm);
+	status = bind_frame_viewport(window);
+	if (status != 0)
+		return status;
+
+	/* The two sizes. */
+	sizes[0] = vm_value_number(window->viewport_exact_width);
+	sizes[1] = vm_value_number(window->viewport_exact_height);
+	return js_builtin_array(realm, sizes, 2, result);
+}
+
 /*
  * Tells whether the steps of a rendering update that follow a change of
  * the viewport are waiting: a resize event not yet fired, or media query
@@ -848,6 +1162,11 @@ bind_viewport_steps_pending(
 	if (window->viewport_width != window->reported_width || window->viewport_height != window->reported_height)
 		return 1;
 
+	/* The real size differs from the one visualViewport's resize last reported. */
+	if (window->viewport_hook != NULL &&
+	    (window->viewport_exact_width != window->reported_exact_width || window->viewport_exact_height != window->reported_exact_height))
+		return 1;
+
 	/* The media query lists, when the prelude has the hook to ask them. */
 	if (window->media_changed && window->media_query_hook != NULL)
 		return 1;
@@ -856,8 +1175,9 @@ bind_viewport_steps_pending(
 
 /*
  * Runs the steps of a rendering update that follow a change of the
- * viewport: the window's resize event, then the media query lists whose
- * result changed fire their change events (in the order they were made).
+ * viewport: the window's resize event, visualViewport's resize event, then
+ * the media query lists whose result changed fire their change events (in
+ * the order they were made).
  */
 int
 bind_viewport_steps(
@@ -883,15 +1203,25 @@ bind_viewport_steps(
 			return status;
 	}
 
+	/* visualViewport's resize, after the window's. */
+	if (window->viewport_hook != NULL &&
+	    (window->viewport_exact_width != window->reported_exact_width || window->viewport_exact_height != window->reported_exact_height)) {
+		window->reported_exact_width = window->viewport_exact_width;
+		window->reported_exact_height = window->viewport_exact_height;
+		status = vm_call(window->realm, vm_value_cell(window->viewport_hook), VM_VALUE_UNDEFINED, NULL, 0, &returned);
+		status = bind_callback_status(window, status, "a visualViewport listener");
+		if (status != 0)
+			return status;
+		status = bind_checkpoint(window);
+		if (status != 0)
+			return status;
+	}
+
 	/* The media query lists, after the resize. */
 	if (window->media_changed && window->media_query_hook != NULL) {
 		window->media_changed = 0;
 		status = vm_call(window->realm, vm_value_cell(window->media_query_hook), VM_VALUE_UNDEFINED, NULL, 0, &returned);
-		if (status == VM_THROWN) {
-			bind_report_exception(window, window->realm->exception);
-			window->realm->exception = VM_VALUE_UNDEFINED;
-			status = 0;
-		}
+		status = bind_callback_status(window, status, "a media query listener");
 		if (status != 0)
 			return status;
 		status = bind_checkpoint(window);
@@ -939,12 +1269,7 @@ bind_animation_sync(
 	arguments[4] = vm_value_number(duration);
 	arguments[5] = vm_value_number(iterations);
 	status = vm_call(realm, vm_value_cell(window->animation_hook), VM_VALUE_UNDEFINED, arguments, 6, &returned);
-	if (status == VM_THROWN) {
-		bind_report_exception(window, realm->exception);
-		realm->exception = VM_VALUE_UNDEFINED;
-		return 0;
-	}
-	return status;
+	return bind_callback_status(window, status, "an animation event");
 }
 
 /* frameHold(on): a document in a frame holds its painting (the page keeps showing the last one) or lets it go. */
@@ -1347,6 +1672,91 @@ prelude_set_popover(
 	return 0;
 }
 
+
+/*
+ * focus(element, how): asks the page that keeps the window's focus to focus
+ * an element (how: 1 as the page decides the ring, 2 shown, 3 not shown) or
+ * to take the focus from it (0).  Returns true when the page keeps the
+ * focus (whether it moved or not), false when the window's scripts keep it.
+ */
+static int
+prelude_focus(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *node;
+	double how;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* A window whose page keeps no focus leaves it to its scripts. */
+	window = bind_window_of(realm);
+	*result = VM_VALUE_FALSE;
+	if (window->host.focus == NULL)
+		return 0;
+	*result = VM_VALUE_TRUE;
+
+	/* Only an element of this window's document is asked of the page. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT || node->document != window->document)
+		return 0;
+	status = vm_to_number(realm, js_argument(args, count, 1), &how);
+	if (status != 0)
+		return status;
+
+	/* The page moves the focus and runs the events. */
+	status = window->host.focus(window->host.context, (struct dom_element *)node, (int)how);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the page has done what was asked. */
+	return 0;
+}
+
+/*
+ * focused(): the element that has the window's focus, null when none does,
+ * or undefined when the window's scripts keep the focus themselves.
+ */
+static int
+prelude_focused(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_element *element;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* A window whose page keeps no focus. */
+	window = bind_window_of(realm);
+	*result = VM_VALUE_UNDEFINED;
+	if (window->host.focused == NULL)
+		return 0;
+
+	/* The page's focused element, or nothing. */
+	*result = VM_VALUE_NULL;
+	element = window->host.focused(window->host.context, window->document);
+	if (element == NULL)
+		return 0;
+	status = bind_wrap(window, &element->node, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the element. */
+	return 0;
+}
+
 /* nodeRect(node): where a node's boxes are in the viewport as [x, y, width, height], or null without a box. */
 static int
 prelude_node_rect(
@@ -1381,8 +1791,7 @@ prelude_node_rect(
 	/* The page's place less the scroll. */
 	scroll_x = 0.0;
 	scroll_y = 0.0;
-	if (window->host.scroll != NULL)
-		window->host.scroll(window->host.context, &scroll_x, &scroll_y);
+	bind_window_scroll(window, &scroll_x, &scroll_y);
 	part[0] = box.x - scroll_x;
 	part[1] = box.y - scroll_y;
 	part[2] = box.width;
@@ -1610,12 +2019,7 @@ prelude_request_done(
 		}
 	}
 	result = vm_call(realm, callback, vm_value_cell(realm->global), arguments, 5, &returned);
-	if (result == VM_THROWN) {
-		bind_report_exception(window, realm->exception);
-		realm->exception = VM_VALUE_UNDEFINED;
-	} else if (result != 0 && getenv("BROWSER_STACK") != NULL) {
-		fprintf(stderr, "request callback stopped by error %d (%s)\n", result, wb_os_error_text(result));
-	}
+	(void)bind_callback_status(window, result, "a request callback");
 	prelude_request_end(pending);
 }
 
@@ -1670,7 +2074,7 @@ prelude_send(
 	if (status == 0)
 		status = prelude_choice_argument(realm, args, count, 6, prelude_mode_names, 4, &mode);
 	pending = NULL;
-	if (status == 0 && (!has_href || window->host.request == NULL || window->detached))
+	if (status == 0 && !has_href)
 		status = EINVAL;
 	if (status == 0) {
 		pending = calloc(1, sizeof(*pending));
@@ -1700,7 +2104,9 @@ prelude_send(
 		request.credentials = credentials;
 		request.mode = mode;
 		handle = NULL;
-		status = window->host.request(window->host.context, &request, prelude_request_done, pending, &handle);
+		status = ENOSYS;
+		if (window->host.request != NULL && !window->detached)
+			status = window->host.request(window->host.context, &request, prelude_request_done, pending, &handle);
 		if (getenv("BROWSER_NET_DUMP") != NULL)
 			fprintf(stderr, "request %lu: %s %.200s (body %lu) credentials=%d mode=%d -> start %d\n", id, request.method, request.href,
 			    (unsigned long)body.length, request.credentials, request.mode, status);
@@ -2075,6 +2481,71 @@ bind_follow_hyperlink(
 	return 0;
 }
 
+/*
+ * Submits a form the user activated in a window: fires submit at it (a
+ * SubmitEvent with the submitter, NULL for none) and, unless a listener
+ * cancels it, hands the form to the prelude, which navigates the window
+ * its target names.  *canceled says the submission was canceled.
+ */
+int
+bind_submit_form(
+	struct bind_window *window,
+	struct dom_element *form,
+	struct dom_element *submitter,
+	int *canceled)
+{
+	struct vm_cell *roots[2];
+	struct vm_realm *realm;
+	vm_value arguments[2];
+	vm_value returned;
+	int status;
+
+	/* The window of the form's document, whose prelude submits it. */
+	*canceled = 1;
+	if (form->node.document->view != NULL)
+		window = form->node.document->view;
+	realm = window->realm;
+
+	/* The form and the submitter stay alive through the listeners and the wrapping (no stack is scanned). */
+	roots[0] = &form->node.cell;
+	roots[1] = NULL;
+	if (submitter != NULL)
+		roots[1] = &submitter->node.cell;
+	status = vm_heap_add_root(realm->heap, &roots[0]);
+	if (status != 0)
+		return status;
+	status = vm_heap_add_root(realm->heap, &roots[1]);
+	if (status != 0) {
+		vm_heap_remove_root(realm->heap, &roots[0]);
+		return status;
+	}
+
+	/* The submit event, which a listener may cancel. */
+	status = bind_submit_event(window, form, submitter, canceled);
+
+	/* The prelude's function, with the form's and the submitter's objects, unless canceled or not set yet. */
+	if (status == 0 && !*canceled && window->submit_form != NULL) {
+		arguments[1] = VM_VALUE_NULL;
+		status = bind_wrap(window, &form->node, &arguments[0]);
+		if (status == 0 && submitter != NULL)
+			status = bind_wrap(window, &submitter->node, &arguments[1]);
+		if (status == 0)
+			status = vm_call(realm, vm_value_cell(window->submit_form), VM_VALUE_UNDEFINED, arguments, 2, &returned);
+
+		/* A script's exception is the console's, not an error of the page. */
+		if (status == VM_THROWN) {
+			bind_report_exception(window, realm->exception);
+			realm->exception = VM_VALUE_UNDEFINED;
+			status = 0;
+		}
+	}
+
+	/* The roots, released whatever happened. */
+	vm_heap_remove_root(realm->heap, &roots[1]);
+	vm_heap_remove_root(realm->heap, &roots[0]);
+	return status;
+}
+
 /* Cancels the window's pending script requests with its host and forgets them (their callbacks are not called). */
 void
 bind_requests_cancel(
@@ -2228,9 +2699,33 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setHyperlinkFollower", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "setFormSubmitter", 1, prelude_set_submitter, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "setFormSubmitter", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "nodeRect", 1, prelude_node_rect, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "nodeRect", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "focus", 2, prelude_focus, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "focus", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "focused", 0, prelude_focused, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "focused", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "caretRect", 2, prelude_caret_rect, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "caretRect", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "positionAt", 3, prelude_position_at, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "positionAt", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "textRects", 3, prelude_text_rects, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "textRects", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setPopover", 2, prelude_set_popover, NULL, &function);
 	if (status == 0)
@@ -2288,6 +2783,14 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "frameOpaque", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "frameName", 1, prelude_frame_name, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "frameName", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "frameHasWindow", 1, prelude_frame_has_window, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "frameHasWindow", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "setWindowWrapper", 1, prelude_set_window_wrapper, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setWindowWrapper", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -2307,6 +2810,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setMediaQueryHook", 1, prelude_set_media_query_hook, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setMediaQueryHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setViewportHook", 1, prelude_set_viewport_hook, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "setViewportHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "viewportExact", 0, prelude_viewport_exact, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "viewportExact", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "frameHold", 1, prelude_frame_hold, NULL, &function);
 	if (status == 0)
@@ -2333,6 +2844,8 @@ bind_install_prelude(
 		status = bind_port_natives(realm, natives);
 	if (status == 0)
 		status = bind_navigator_natives(realm, natives);
+	if (status == 0)
+		status = bind_implementation_natives(realm, natives);
 	if (status != 0)
 		return status;
 	status = prelude_run(window, prelude_source, sizeof(prelude_source) / sizeof(prelude_source[0]), vm_value_cell(natives));
@@ -2367,6 +2880,8 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "decodeUserDefined", 1, prelude_decode_user_defined, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "decodeUserDefined", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = bind_implementation_natives(realm, natives);
 	if (status != 0)
 		return status;
 	return prelude_run(window, prelude_net_source, sizeof(prelude_net_source) / sizeof(prelude_net_source[0]), vm_value_cell(natives));

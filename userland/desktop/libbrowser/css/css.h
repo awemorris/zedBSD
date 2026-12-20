@@ -809,9 +809,17 @@ struct css_custom;
 /* A media query list (css/internal.h). */
 struct css_media;
 
+/* A range of code points of an @font-face rule's unicode-range, first to last inclusive. */
+struct css_unicode_range {
+	uint32_t first;
+	uint32_t last;
+};
+
 /*
  * One @font-face rule: the family it names (an atom), the
- * range of weights it covers, whether it is italic (or oblique), and its
+ * range of weights it covers, whether it is italic (or oblique), its
+ * unicode-range (sorted, with the touching ranges joined, in the sheet's
+ * arena; none for every code point), and its
  * sources in order of preference (URLs as atoms, resolved against the
  * sheet once the page resolves the sheet's URLs, each with its format;
  * local() sources are not kept).
@@ -821,6 +829,8 @@ struct css_font_face {
 	int weight_min;
 	int weight_max;
 	int italic;
+	const struct css_unicode_range *ranges;
+	size_t range_count;
 	struct vm_string *sources[CSS_FONT_SOURCES];
 	int formats[CSS_FONT_SOURCES];
 	size_t source_count;
@@ -1390,6 +1400,7 @@ void css_engine_set_owner(struct css_engine *engine, struct dom_element *owner);
 /* Tells the engine that a page has shadow trees, so its selectors stay in their own tree. */
 void css_engine_set_shadow_scopes(struct css_engine *engine);
 size_t css_engine_sheet_count(const struct css_engine *engine);
+const struct css_sheet *css_engine_sheet(const struct css_engine *engine, size_t index);
 int css_engine_names_attribute(const struct css_engine *engine, const struct vm_string *name);
 /* Tells whether an attr() of one of the engine's sheets may read the attribute (NULL: any attribute). */
 int css_engine_names_generated_attribute(const struct css_engine *engine, const struct vm_string *name);
@@ -1400,9 +1411,20 @@ void css_animation_off(int off);
 int css_animation_is_off(void);
 void css_engine_set_scope(struct css_engine *engine, struct dom_node *scope);
 int css_engine_parse_media(struct css_engine *engine, const uint16_t *units, size_t length, const struct css_media **media);
-int css_media_text_matches(const uint16_t *units, size_t length, float width, float height, int dark, int *matches);
+/* What a media query is tested against: the viewport (CSS pixels), the color scheme, the resolution (dppx) and the screen (CSS pixels; 0 or less: the viewport stands for it). */
+struct css_media_env {
+	float width;
+	float height;
+	int dark;
+	float resolution;
+	float device_width;
+	float device_height;
+};
+int css_media_text_matches(const uint16_t *units, size_t length, const struct css_media_env *env, int *matches);
 void css_engine_set_viewport(struct css_engine *engine, float width, float height);
 void css_engine_set_color_scheme(struct css_engine *engine, int dark);
+/* Tells the engine the screen's size in CSS pixels (device-width, device-height); 0 and 0 when not known. */
+void css_engine_set_screen(struct css_engine *engine, float width, float height);
 int css_engine_has_keyframes(const struct css_engine *engine, const struct vm_string *name);
 void css_engine_set_base_zoom(struct css_engine *engine, float zoom);
 float css_engine_base_zoom(const struct css_engine *engine);
@@ -1457,6 +1479,7 @@ extern const char *const css_blend_names[];
 int css_engine_apply_text(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const char *text);
 int css_engine_compute_vt_pseudo(struct css_engine *engine, struct dom_element *element, int pseudo, const struct vm_string *name, const struct vm_string *classes, int siblings, const struct css_style *parent, struct css_style *style);
 void css_initial_style(struct css_style *style);
+int css_custom_value(const struct css_style *style, const struct vm_string *name, struct wb_units *out, int *found);
 
 /* The keywords a touch-action declaration names, as the bits of css_style.touch_action (0 is auto). */
 #define CSS_TOUCH_ACTION_NONE 0x001U

@@ -41,6 +41,7 @@ static void expr_member_get(struct js_function_compiler *fc, struct js_node *mem
 static void expr_member_put(struct js_function_compiler *fc, struct js_node *member, uint32_t object, uint32_t key, uint32_t source);
 static void expr_member(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_call(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
+static void expr_import_call(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_new(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static uint32_t expr_arguments(struct js_function_compiler *fc, struct js_node *list, uint32_t *count);
 static void expr_throw_text(struct js_function_compiler *fc, const char *text);
@@ -212,6 +213,11 @@ js_compile_expression_named(
 static void expr_load_binding_plain(struct js_function_compiler *fc, const uint16_t *name, size_t length, uint32_t target, int typeof_mode);
 static void expr_load_binding_with(struct js_function_compiler *fc, const uint16_t *name, size_t length, uint32_t target, int typeof_mode);
 static void expr_store_binding_plain(struct js_function_compiler *fc, const struct js_node *node, const uint16_t *name, size_t length, uint32_t source);
+static void expr_with_search(struct js_function_compiler *fc, const uint16_t *name, size_t length, int action, uint32_t target, uint32_t this_value, uint32_t end);
+static int expr_passes_with(const struct js_function_compiler *fc, const uint16_t *name, size_t length);
+static void expr_callee_name(struct js_function_compiler *fc, struct js_node *callee, uint32_t function, uint32_t this_value);
+static void expr_delete_name(struct js_function_compiler *fc, struct js_node *place, uint32_t target);
+static void expr_direct_eval(struct js_function_compiler *fc, struct js_node *node, uint32_t target, uint32_t function, uint32_t this_value);
 
 /* Reads a name, searching active with objects before its static binding. */
 void
@@ -237,6 +243,10 @@ expr_load_binding_plain(
 	uint32_t hops;
 	uint32_t key;
 	uint32_t opcode;
+	uint32_t mark;
+	uint32_t object;
+	uint32_t global;
+	uint32_t end;
 
 	/* A global (or a script's top-level let or const, which the global lookup checks). */
 	binding = js_scope_resolve(fc, name, length, &hops);
@@ -245,7 +255,24 @@ expr_load_binding_plain(
 		opcode = VM_OP_GET_GLOBAL;
 		if (typeof_mode)
 			opcode = VM_OP_GET_GLOBAL_TYPEOF;
+		if (!fc->compiler->scoped) {
+			js_emit2(fc, opcode, target, key);
+			return;
+		}
+
+		/* Scoped code first looks in its function's scope objects. */
+		mark = fc->temp_top;
+		object = js_temp(fc);
+		global = js_label_new(fc);
+		end = js_label_new(fc);
+		js_emit2(fc, VM_OP_FIND_SCOPE, object, key);
+		js_emit_jump(fc, VM_OP_JUMP_IF_FALSE, object, global);
+		js_emit3(fc, VM_OP_GET_PROP, target, object, key);
+		js_emit_jump(fc, VM_OP_JUMP, 0, end);
+		js_label_place(fc, global);
 		js_emit2(fc, opcode, target, key);
+		js_label_place(fc, end);
+		fc->temp_top = mark;
 		return;
 	}
 	if (binding->kind == JS_BINDING_IMPORT) {
@@ -269,7 +296,110 @@ expr_load_binding_plain(
 	}
 }
 
-/* Reads a name through the innermost with object that has it, then its static binding. */
+/* What expr_with_search does with the with object that binds a name. */
+enum expr_with_action {
+	EXPR_WITH_GET,
+	EXPR_WITH_PUT,
+	EXPR_WITH_DELETE,
+	EXPR_WITH_CALL
+};
+
+/*
+ * Searches the objects of the with statements a name passes on its way
+ * out to its binding, from the innermost: the first that binds the name
+ * is read into target, written from target, has the name deleted (the
+ * result in target), or gives the function to call (in target, with the
+ * object as this in this_value), and the code goes on at end.  Code that
+ * passes no with emits nothing.
+ */
+static void
+expr_with_search(
+	struct js_function_compiler *fc,
+	const uint16_t *name,
+	size_t length,
+	int action,
+	uint32_t target,
+	uint32_t this_value,
+	uint32_t end)
+{
+	struct js_binding *binding;
+	uint32_t index;
+	uint32_t hops;
+	uint32_t mark;
+	uint32_t object;
+	uint32_t found;
+	uint32_t next;
+	uint32_t key;
+
+	/* Each with the name passes, from the inside out. */
+	mark = fc->temp_top;
+	object = js_temp(fc);
+	found = js_temp(fc);
+	key = 0;
+	for (index = 0;; index++) {
+		binding = js_scope_with(fc, name, length, index, &hops);
+		if (binding == NULL)
+			break;
+		if (index == 0U)
+			key = js_constant_key(fc, name, length);
+
+		/* Its object, from the frame or from the environment of the with's scope. */
+		if (binding->in_env) {
+			js_emit4(fc, VM_OP_GET_ENV, object, fc->env_register, hops, binding->location);
+		} else {
+			js_emit2(fc, VM_OP_MOV, object, binding->location);
+		}
+
+		/* An object that does not bind the name passes it on. */
+		next = js_label_new(fc);
+
+		/* An eval's var object is undefined until eval code declares a var, and then binds nothing. */
+		if (binding->kind == JS_BINDING_EVAL)
+			js_emit_jump(fc, VM_OP_JUMP_IF_FALSE, object, next);
+		js_emit3(fc, VM_OP_HAS_BINDING, found, object, key);
+		js_emit_jump(fc, VM_OP_JUMP_IF_FALSE, found, next);
+		switch (action) {
+		case EXPR_WITH_GET:
+			js_emit3(fc, VM_OP_GET_PROP, target, object, key);
+			break;
+		case EXPR_WITH_PUT:
+			js_emit3(fc, VM_OP_PUT_PROP, object, key, target);
+			break;
+		case EXPR_WITH_DELETE:
+			js_emit3(fc, VM_OP_DELETE_PROP, target, object, key);
+			break;
+		default:
+			/* A with's object is this; a name an eval declared is called with undefined. */
+			js_emit3(fc, VM_OP_GET_PROP, target, object, key);
+			if (binding->kind == JS_BINDING_EVAL) {
+				js_load_value(fc, this_value, VM_VALUE_UNDEFINED);
+			} else {
+				js_emit2(fc, VM_OP_MOV, this_value, object);
+			}
+			break;
+		}
+		js_emit_jump(fc, VM_OP_JUMP, 0, end);
+		js_label_place(fc, next);
+	}
+
+	/* The temporaries are free again. */
+	fc->temp_top = mark;
+}
+
+/* Tells whether a name passes a with statement on its way out to its binding. */
+static int
+expr_passes_with(
+	const struct js_function_compiler *fc,
+	const uint16_t *name,
+	size_t length)
+{
+	uint32_t hops;
+
+	/* The innermost with it passes, if any. */
+	return js_scope_with(fc, name, length, 0, &hops) != NULL;
+}
+
+/* Reads a name: from the first with object on its way out that binds it, then from its static binding. */
 static void
 expr_load_binding_with(
 	struct js_function_compiler *fc,
@@ -278,48 +408,28 @@ expr_load_binding_with(
 	uint32_t target,
 	int typeof_mode)
 {
-	struct js_with *active;
-	uint32_t mark;
-	uint32_t key;
-	uint32_t key_value;
-	uint32_t found;
-	uint32_t next;
 	uint32_t end;
 
-	/* Without a with statement, the ordinary static path is enough. */
-	if (fc->with == NULL) {
+	/* Without a with statement on the way, the ordinary static path is enough. */
+	if (!expr_passes_with(fc, name, length)) {
 		expr_load_binding_plain(fc, name, length, target, typeof_mode);
 		return;
 	}
 
-	/* Each with object is searched from the inside out. */
-	mark = fc->temp_top;
-	key = js_constant_key(fc, name, length);
-	key_value = js_temp(fc);
-	found = js_temp(fc);
-	js_emit2(fc, VM_OP_LOAD_CONST, key_value, key);
+	/* The with objects, then the static binding. */
 	end = js_label_new(fc);
-	for (active = fc->with; active != NULL; active = active->outer) {
-		next = js_label_new(fc);
-		js_emit3(fc, VM_OP_IN, found, key_value, active->object);
-		js_emit_jump(fc, VM_OP_JUMP_IF_FALSE, found, next);
-		js_emit3(fc, VM_OP_GET_PROP, target, active->object, key);
-		js_emit_jump(fc, VM_OP_JUMP, 0, end);
-		js_label_place(fc, next);
-	}
-
-	/* A name absent from every with object comes from its static binding. */
+	expr_with_search(fc, name, length, EXPR_WITH_GET, target, 0, end);
 	expr_load_binding_plain(fc, name, length, target, typeof_mode);
 	js_label_place(fc, end);
-	fc->temp_top = mark;
 }
 
 /*
- * Writes a register's value to a name: its register, its environment's
- * slot, or the global object.  A named function expression's own name
- * cannot be written (silently in sloppy code, a TypeError in strict code);
- * a let or const cannot be written before its declaration runs, and a
- * const not at all.
+ * Writes a register's value to a name: the first with object on its way
+ * out that binds it, or its register, its environment's slot, or the
+ * global object.  A named function expression's own name cannot be
+ * written (silently in sloppy code, a TypeError in strict code); a let or
+ * const cannot be written before its declaration runs, and a const not at
+ * all.
  */
 void
 js_store_binding(
@@ -329,40 +439,32 @@ js_store_binding(
 	size_t length,
 	uint32_t source)
 {
-	struct js_with *active;
-	uint32_t mark;
-	uint32_t key;
-	uint32_t key_value;
-	uint32_t found;
-	uint32_t next;
 	uint32_t end;
 
-	/* A matching property of the innermost with object receives the value. */
-	if (fc->with == NULL) {
+	/* Without a with statement on the way, the ordinary static path is enough. */
+	if (!expr_passes_with(fc, name, length)) {
 		expr_store_binding_plain(fc, node, name, length, source);
 		return;
 	}
 
-	/* The shared key is tested against each active object. */
-	mark = fc->temp_top;
-	key = js_constant_key(fc, name, length);
-	key_value = js_temp(fc);
-	found = js_temp(fc);
-	js_emit2(fc, VM_OP_LOAD_CONST, key_value, key);
+	/* The with objects, then the static binding. */
 	end = js_label_new(fc);
-	for (active = fc->with; active != NULL; active = active->outer) {
-		next = js_label_new(fc);
-		js_emit3(fc, VM_OP_IN, found, key_value, active->object);
-		js_emit_jump(fc, VM_OP_JUMP_IF_FALSE, found, next);
-		js_emit3(fc, VM_OP_PUT_PROP, active->object, key, source);
-		js_emit_jump(fc, VM_OP_JUMP, 0, end);
-		js_label_place(fc, next);
-	}
-
-	/* A name absent from every with object is written to its static binding. */
+	expr_with_search(fc, name, length, EXPR_WITH_PUT, source, 0, end);
 	expr_store_binding_plain(fc, node, name, length, source);
 	js_label_place(fc, end);
-	fc->temp_top = mark;
+}
+
+/* Writes a register to a name's binding past any with object (a block's function declaration to its var, Annex B). */
+void
+js_store_binding_static(
+	struct js_function_compiler *fc,
+	const struct js_node *node,
+	const uint16_t *name,
+	size_t length,
+	uint32_t source)
+{
+	/* The static binding (in scoped code, a global may still be a scope object's). */
+	expr_store_binding_plain(fc, node, name, length, source);
 }
 
 /* Writes a register to the name's static binding. */
@@ -374,6 +476,8 @@ expr_store_binding_plain(
 	size_t length,
 	uint32_t source)
 {
+	uint32_t global;
+	uint32_t end;
 	struct js_binding *binding;
 	uint32_t hops;
 	uint32_t key;
@@ -386,7 +490,24 @@ expr_store_binding_plain(
 	binding = js_scope_resolve(fc, name, length, &hops);
 	if (binding == NULL) {
 		key = js_constant_key(fc, name, length);
+		if (!fc->compiler->scoped) {
+			js_emit2(fc, VM_OP_PUT_GLOBAL, key, source);
+			return;
+		}
+
+		/* Scoped code writes the scope object that has the name, if one has. */
+		mark = fc->temp_top;
+		current = js_temp(fc);
+		global = js_label_new(fc);
+		end = js_label_new(fc);
+		js_emit2(fc, VM_OP_FIND_SCOPE, current, key);
+		js_emit_jump(fc, VM_OP_JUMP_IF_FALSE, current, global);
+		js_emit3(fc, VM_OP_PUT_PROP, current, key, source);
+		js_emit_jump(fc, VM_OP_JUMP, 0, end);
+		js_label_place(fc, global);
 		js_emit2(fc, VM_OP_PUT_GLOBAL, key, source);
+		js_label_place(fc, end);
+		fc->temp_top = mark;
 		return;
 	}
 	if (binding->kind == JS_BINDING_IMPORT) {
@@ -405,7 +526,7 @@ expr_store_binding_plain(
 	if (binding->kind == JS_BINDING_LET || binding->kind == JS_BINDING_CONST) {
 		mark = fc->temp_top;
 		current = js_temp(fc);
-		js_load_binding(fc, name, length, current);
+		expr_load_binding_plain(fc, name, length, current, 0);
 		fc->temp_top = mark;
 		if (binding->kind == JS_BINDING_CONST) {
 			js_emit_throw_error(fc, VM_ERROR_TYPE, "Assignment to constant variable.");
@@ -847,7 +968,7 @@ expr_super_call(
 	js_compile_fields(fc, fc->info->class_node, 0);
 }
 
-/* Reads new.target (import.meta comes with modules). */
+/* Reads new.target, or import.meta. */
 static void
 expr_new_target(
 	struct js_function_compiler *fc,
@@ -856,12 +977,26 @@ expr_new_target(
 {
 	int is_target;
 
-	/* Only new.target, in a function that is not an arrow function. */
+	/* import.meta: the object of the module, from the program's hidden binding. */
 	is_target = js_text_is(node->text, node->text_length, "target");
-	if (!is_target)
-		expr_unsupported(fc, node);
-	if ((fc->info->node->flags & JS_FLAG_ARROW) != 0U || fc->info->program)
+	if (!is_target) {
+		expr_load_binding_plain(fc, js_import_meta_name, JS_IMPORT_META_NAME_LENGTH, target, 0);
+		return;
+	}
+
+	/* In an instance field's initializer it is undefined. */
+	if ((node->flags & JS_FLAG_FIELD_NEW_TARGET) != 0U) {
+		js_load_value(fc, target, VM_VALUE_UNDEFINED);
+		return;
+	}
+	if (fc->info->program)
 		js_compile_unsupported(fc->compiler, node, "new.target outside a function");
+
+	/* An arrow function reads the new.target of the function around it from that function's hidden binding. */
+	if ((fc->info->node->flags & JS_FLAG_ARROW) != 0U) {
+		expr_load_binding_plain(fc, js_new_target_name, JS_NEW_TARGET_NAME_LENGTH, target, 0);
+		return;
+	}
 
 	/* The frame's new.target. */
 	js_emit1(fc, VM_OP_LOAD_NEW_TARGET, target);
@@ -1142,6 +1277,8 @@ expr_tagged_template(
 		key = js_temp(fc);
 		expr_member_parts(fc, tag, this_value, key);
 		expr_member_get(fc, tag, this_value, key, function);
+	} else if (tag->kind == JS_NODE_IDENTIFIER) {
+		expr_callee_name(fc, node->first, function, this_value);
 	} else {
 		js_compile_expression(fc, node->first, function);
 		js_load_value(fc, this_value, VM_VALUE_UNDEFINED);
@@ -1772,18 +1909,14 @@ expr_typeof(
 	struct js_binding *binding;
 	struct js_node *place;
 	uint32_t hops;
-	uint32_t key;
 
 	/* A global name is read without the error. */
 	place = expr_unwrap(operand);
 	binding = NULL;
 	if (place->kind == JS_NODE_IDENTIFIER)
 		binding = js_scope_resolve(fc, place->text, place->text_length, &hops);
-	if (place->kind == JS_NODE_IDENTIFIER && fc->with != NULL) {
+	if (place->kind == JS_NODE_IDENTIFIER && (binding == NULL || expr_passes_with(fc, place->text, place->text_length))) {
 		expr_load_binding_with(fc, place->text, place->text_length, target, 1);
-	} else if (place->kind == JS_NODE_IDENTIFIER && binding == NULL) {
-		key = js_constant_key(fc, place->text, place->text_length);
-		js_emit2(fc, VM_OP_GET_GLOBAL_TYPEOF, target, key);
 	} else {
 		js_compile_expression(fc, operand, target);
 	}
@@ -1799,13 +1932,12 @@ expr_delete(
 	struct js_node *operand,
 	uint32_t target)
 {
-	struct js_binding *binding;
 	struct js_node *place;
 	uint32_t mark;
 	uint32_t object;
 	uint32_t key;
-	uint32_t hops;
 	uint32_t constant;
+	uint32_t end;
 
 	/* A property. */
 	place = expr_unwrap(operand);
@@ -1831,23 +1963,64 @@ expr_delete(
 		return;
 	}
 
-	/* A name: a global is deleted from the global object; a declared one stays (false). */
+	/* A name: a with object that binds it loses it; a global is deleted from the global object; a declared one stays (false). */
 	if (place->kind == JS_NODE_IDENTIFIER) {
-		binding = js_scope_resolve(fc, place->text, place->text_length, &hops);
-		if (binding != NULL) {
-			js_load_value(fc, target, VM_VALUE_FALSE);
+		if (expr_passes_with(fc, place->text, place->text_length)) {
+			end = js_label_new(fc);
+			expr_with_search(fc, place->text, place->text_length, EXPR_WITH_DELETE, target, 0, end);
+			expr_delete_name(fc, place, target);
+			js_label_place(fc, end);
 			return;
 		}
-
-		/* A global is deleted from the global object. */
-		constant = js_constant_key(fc, place->text, place->text_length);
-		js_emit2(fc, VM_OP_DELETE_GLOBAL, target, constant);
+		expr_delete_name(fc, place, target);
 		return;
 	}
 
 	/* Anything else is evaluated and deleted trivially. */
 	js_compile_expression(fc, operand, target);
 	js_load_value(fc, target, VM_VALUE_TRUE);
+}
+
+/* Compiles delete of a name past any with object: a global is deleted from the global object; a declared one stays (false). */
+static void
+expr_delete_name(
+	struct js_function_compiler *fc,
+	struct js_node *place,
+	uint32_t target)
+{
+	struct js_binding *binding;
+	uint32_t mark;
+	uint32_t object;
+	uint32_t hops;
+	uint32_t constant;
+	uint32_t global;
+	uint32_t end;
+
+	/* A declared name stays (false). */
+	binding = js_scope_resolve(fc, place->text, place->text_length, &hops);
+	if (binding != NULL) {
+		js_load_value(fc, target, VM_VALUE_FALSE);
+		return;
+	}
+
+	/* A global is deleted from the global object (in scoped code, from the scope object that has it). */
+	constant = js_constant_key(fc, place->text, place->text_length);
+	if (fc->compiler->scoped) {
+		mark = fc->temp_top;
+		object = js_temp(fc);
+		global = js_label_new(fc);
+		end = js_label_new(fc);
+		js_emit2(fc, VM_OP_FIND_SCOPE, object, constant);
+		js_emit_jump(fc, VM_OP_JUMP_IF_FALSE, object, global);
+		js_emit3(fc, VM_OP_DELETE_PROP, target, object, constant);
+		js_emit_jump(fc, VM_OP_JUMP, 0, end);
+		js_label_place(fc, global);
+		js_emit2(fc, VM_OP_DELETE_GLOBAL, target, constant);
+		js_label_place(fc, end);
+		fc->temp_top = mark;
+		return;
+	}
+	js_emit2(fc, VM_OP_DELETE_GLOBAL, target, constant);
 }
 
 /* Compiles ++ and --: the new number is written back; the value is the new one (prefix) or the old number (postfix). */
@@ -2377,6 +2550,12 @@ expr_call(
 	uint32_t end;
 	int spread;
 
+	/* import() also passes the base URL of the script it is in. */
+	if ((node->flags & JS_FLAG_IMPORT_CALL) != 0U) {
+		expr_import_call(fc, node, target);
+		return;
+	}
+
 	/* super(...) constructs with the parent. */
 	callee = expr_unwrap(node->first);
 	if (callee->kind == JS_NODE_SUPER) {
@@ -2409,6 +2588,8 @@ expr_call(
 		js_load_value(fc, this_value, VM_VALUE_UNDEFINED);
 		js_label_place(fc, end);
 		fc->chain_label = saved_chain;
+	} else if (callee->kind == JS_NODE_IDENTIFIER) {
+		expr_callee_name(fc, node->first, function, this_value);
 	} else {
 		js_compile_expression(fc, node->first, function);
 		js_load_value(fc, this_value, VM_VALUE_UNDEFINED);
@@ -2416,6 +2597,13 @@ expr_call(
 
 	/* ?.() leaves the chain when the function is undefined or null. */
 	expr_optional_check(fc, node, function);
+
+	/* eval(...) is a direct eval when the function is the realm's eval. */
+	if (js_is_direct_eval(node)) {
+		expr_direct_eval(fc, node, target, function, this_value);
+		fc->temp_top = mark;
+		return;
+	}
 
 	/* With a spread, the arguments are gathered in an array. */
 	spread = expr_has_spread(node->second);
@@ -2431,6 +2619,184 @@ expr_call(
 	first = expr_arguments(fc, node->second, &count);
 	js_emit5(fc, VM_OP_CALL, target, function, this_value, first, count);
 	fc->temp_top = mark;
+}
+
+/*
+ * Compiles import(specifier, options): a call of the page's loader with the
+ * specifier, the options (undefined when none) and, as a third argument, the
+ * base URL of the script or module the call is in (undefined when it has
+ * none), which the loader resolves the specifier against.
+ */
+static void
+expr_import_call(
+	struct js_function_compiler *fc,
+	struct js_node *node,
+	uint32_t target)
+{
+	struct js_node *options;
+	uint32_t mark;
+	uint32_t function;
+	uint32_t this_value;
+	uint32_t first;
+
+	/* The loader function, called with this undefined (as it is named, its lookup is a call's). */
+	mark = fc->temp_top;
+	function = js_temp(fc);
+	this_value = js_temp(fc);
+	expr_callee_name(fc, node->first, function, this_value);
+
+	/* Three argument registers, taken together so they follow each other. */
+	first = js_temp(fc);
+	js_temp(fc);
+	js_temp(fc);
+
+	/* The specifier, and the options when there are some. */
+	js_compile_expression(fc, node->second, first);
+	options = node->second->next;
+	if (options != NULL) {
+		js_compile_expression(fc, options, first + 1U);
+	} else {
+		js_load_value(fc, first + 1U, VM_VALUE_UNDEFINED);
+	}
+
+	/* The base URL of the running code's script. */
+	js_emit1(fc, VM_OP_LOAD_SCRIPT_BASE, first + 2U);
+
+	/* The call. */
+	js_emit5(fc, VM_OP_CALL, target, function, this_value, first, 3U);
+	fc->temp_top = mark;
+}
+
+/*
+ * Computes a called name's function and this (a call's callee, a tagged
+ * template's tag, either in parentheses): the first with object on the
+ * name's way out that binds it gives the function and is this; in scoped
+ * code, a global name a scope object binds is called with that object as
+ * this; otherwise this is undefined.
+ */
+static void
+expr_callee_name(
+	struct js_function_compiler *fc,
+	struct js_node *callee,
+	uint32_t function,
+	uint32_t this_value)
+{
+	struct js_node *name;
+	uint32_t hops;
+	uint32_t key;
+	uint32_t global;
+	uint32_t end;
+	int with;
+	int scoped;
+
+	/* Code that passes no with and is not scoped reads the name as any expression. */
+	name = expr_unwrap(callee);
+	with = expr_passes_with(fc, name->text, name->text_length);
+	scoped = fc->compiler->scoped && js_scope_resolve(fc, name->text, name->text_length, &hops) == NULL;
+	if (!with && !scoped) {
+		js_compile_expression(fc, callee, function);
+		js_load_value(fc, this_value, VM_VALUE_UNDEFINED);
+		return;
+	}
+
+	/* The with objects first. */
+	end = js_label_new(fc);
+	expr_with_search(fc, name->text, name->text_length, EXPR_WITH_CALL, function, this_value, end);
+
+	/* A global of scoped code: the scope object that binds it, or the global object. */
+	if (scoped) {
+		key = js_constant_key(fc, name->text, name->text_length);
+		global = js_label_new(fc);
+		js_emit2(fc, VM_OP_FIND_SCOPE, this_value, key);
+		js_emit_jump(fc, VM_OP_JUMP_IF_FALSE, this_value, global);
+		js_emit3(fc, VM_OP_GET_PROP, function, this_value, key);
+		js_emit_jump(fc, VM_OP_JUMP, 0, end);
+		js_label_place(fc, global);
+		js_emit2(fc, VM_OP_GET_GLOBAL, function, key);
+		js_load_value(fc, this_value, VM_VALUE_UNDEFINED);
+		js_label_place(fc, end);
+		return;
+	}
+
+	/* Otherwise the static binding, with this undefined. */
+	expr_load_binding_plain(fc, name->text, name->text_length, function, 0);
+	js_load_value(fc, this_value, VM_VALUE_UNDEFINED);
+	js_label_place(fc, end);
+}
+
+/*
+ * Compiles the rest of eval(...) once its function and this are known:
+ * the arguments, then, when the function is the realm's eval, a direct
+ * eval of the first argument in the scopes around the call, and otherwise
+ * an ordinary call.
+ */
+static void
+expr_direct_eval(
+	struct js_function_compiler *fc,
+	struct js_node *node,
+	uint32_t target,
+	uint32_t function,
+	uint32_t this_value)
+{
+	uint32_t arguments;
+	uint32_t first;
+	uint32_t count;
+	uint32_t source;
+	uint32_t eval_this;
+	uint32_t record;
+	uint32_t call;
+	uint32_t end;
+	int spread;
+
+	/* The arguments, in registers or, with a spread, an array. */
+	spread = expr_has_spread(node->second);
+	arguments = 0;
+	first = 0;
+	count = 0;
+	if (spread) {
+		arguments = js_temp(fc);
+		expr_spread_list(fc, node->second, arguments);
+	} else {
+		first = expr_arguments(fc, node->second, &count);
+	}
+
+	/* Another function is an ordinary call. */
+	call = js_label_new(fc);
+	end = js_label_new(fc);
+	source = js_temp(fc);
+	js_emit2(fc, VM_OP_IS_EVAL, source, function);
+	js_emit_jump(fc, VM_OP_JUMP_IF_FALSE, source, call);
+
+	/* The first argument is the source. */
+	if (spread) {
+		js_load_number(fc, source, 0);
+		js_emit3(fc, VM_OP_GET_ELEM, source, arguments, source);
+	} else if (count == 0U) {
+		js_load_value(fc, source, VM_VALUE_UNDEFINED);
+	} else {
+		js_emit2(fc, VM_OP_MOV, source, first);
+	}
+
+	/* An arrow function passes the this of the function around it; any other's is the frame's. */
+	eval_this = target;
+	if (!fc->info->program && (fc->info->node->flags & JS_FLAG_ARROW) != 0U) {
+		eval_this = js_temp(fc);
+		js_load_binding(fc, js_this_name, JS_THIS_NAME_LENGTH, eval_this);
+	}
+
+	/* The direct eval. */
+	record = js_eval_record(fc);
+	js_emit5(fc, VM_OP_DIRECT_EVAL, target, source, eval_this, fc->env_register, record);
+	js_emit_jump(fc, VM_OP_JUMP, 0, end);
+
+	/* The ordinary call. */
+	js_label_place(fc, call);
+	if (spread) {
+		js_emit4(fc, VM_OP_CALL_ARRAY, target, function, this_value, arguments);
+	} else {
+		js_emit5(fc, VM_OP_CALL, target, function, this_value, first, count);
+	}
+	js_label_place(fc, end);
 }
 
 /* Compiles new: the constructor, the arguments, then the construction. */

@@ -17,7 +17,7 @@
 #   sshd_SRCS := ...
 #   include ../package.mk
 #
-#   SHLIB := libz-compat                a shared library (SO_NAME names
+#   SHLIB := libz                a shared library (SO_NAME names
 #   LIB := curses                       the file), a static library
 #
 # The other variables of a declaration are CLASS, REQUIRE, MODE, DATA,

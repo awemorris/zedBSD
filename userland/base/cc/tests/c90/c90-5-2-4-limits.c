@@ -30,11 +30,16 @@
 #define LIMITS_USABLE_IN_IF 0
 #endif
 
-/* Whether the implementation limits are the ones of the 64-bit targets, seen by the preprocessor. */
+/*
+ * The width of long in bits as the preprocessor sees the limits: 64 on the
+ * LP64 targets, 32 on the ILP32 targets (i386, ppc32, m68k), 0 for neither.
+ */
 #if INT_MAX == 2147483647 && LONG_MAX == 9223372036854775807L
-#define LIMITS_ARE_LP64 1
+#define LIMITS_LONG_BITS 64
+#elif INT_MAX == 2147483647 && LONG_MAX == 2147483647L
+#define LIMITS_LONG_BITS 32
 #else
-#define LIMITS_ARE_LP64 0
+#define LIMITS_LONG_BITS 0
 #endif
 
 /* Checks the integer limits against the minimum magnitudes the standard requires. */
@@ -146,19 +151,25 @@ check_integer_values(void)
 	C90_CHECK((CHAR_MIN < 0) == plain_is_signed);
 	C90_CHECK((CHAR_MAX == 127) == plain_is_signed);
 
-	/* 5.2.4.2.1: short is 16 bits, int is 32 bits and long is 64 bits on the LP64 targets. */
+	/* 5.2.4.2.1: short is 16 bits, int is 32 bits, and long is 64 bits on the LP64 targets and 32 bits on the ILP32 targets. */
 	C90_CHECK(SHRT_MIN == -32768);
 	C90_CHECK(SHRT_MAX == 32767);
 	C90_CHECK(USHRT_MAX == 65535);
 	C90_CHECK(INT_MAX == 2147483647);
 	C90_CHECK(INT_MIN == -2147483647 - 1);
 	C90_CHECK(UINT_MAX == 4294967295U);
+#if ULONG_MAX > 0xffffffffUL
 	C90_CHECK(LONG_MAX == 9223372036854775807L);
 	C90_CHECK(LONG_MIN == -9223372036854775807L - 1L);
 	C90_CHECK(ULONG_MAX == 18446744073709551615UL);
+#else
+	C90_CHECK(LONG_MAX == 2147483647L);
+	C90_CHECK(LONG_MIN == -2147483647L - 1L);
+	C90_CHECK(ULONG_MAX == 4294967295UL);
+#endif
 
-	/* 5.2.4.2.1: the preprocessor sees the same values as the compiler. */
-	C90_CHECK(LIMITS_ARE_LP64 == 1);
+	/* 5.2.4.2.1: the preprocessor sees the same width of long as the compiler. */
+	C90_CHECK(LIMITS_LONG_BITS == (int)sizeof(long) * CHAR_BIT);
 }
 
 /* Checks that the integer limits have the types the standard gives them. */

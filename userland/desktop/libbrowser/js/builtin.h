@@ -54,6 +54,7 @@ int js_typed_buffer_from(struct vm_realm *realm, const unsigned char *bytes, siz
 int js_typed_random_fill(vm_value value);
 void js_typed_detach(vm_value value);
 int js_typed_detached(vm_value value);
+int js_typed_view_detached(vm_value value);
 int js_builtin_install_iterator(struct vm_realm *realm);
 int js_builtin_install_collection(struct vm_realm *realm);
 int js_builtin_install_uri(struct vm_realm *realm);
@@ -73,12 +74,18 @@ int js_builtin_install_tags(struct vm_realm *realm);
 #define JS_ITERATOR_STRING	1U
 #define JS_ITERATOR_MAP		2U
 #define JS_ITERATOR_SET		3U
+#define JS_ITERATOR_REGEXP_STRING	4U
+#define JS_MATCH_ALL_GLOBAL	1U
+#define JS_MATCH_ALL_UNICODE	2U
 int js_iterator_create(struct vm_realm *realm, uint32_t family, vm_value source, uint32_t kind, vm_value *result);
 int js_iterator_result(struct vm_realm *realm, vm_value value, int done, vm_value *result);
+int js_iterator_create_regexp_string(struct vm_realm *realm, vm_value regexp, struct vm_string *string, uint32_t kind, vm_value *result);
 int js_collection_step(vm_value collection, uint32_t *index, vm_value *key, vm_value *value);
 
-/* RegExp's algorithms that String.prototype's methods use (builtin_regexp.c). */
+/* RegExp's algorithms (builtin_regexp.c): String.prototype's methods call RegExp.prototype's by their symbols, not through these. */
 int js_regexp_is(vm_value value);
+int js_regexp_is_regexp(struct vm_realm *realm, vm_value value, int *is_regexp);
+int js_regexp_match_all_step(struct vm_realm *realm, vm_value regexp, struct vm_string *string, uint32_t kind, vm_value *result);
 int js_regexp_create(struct vm_realm *realm, vm_value pattern, vm_value flags, vm_value *result);
 int js_regexp_symbol_match(struct vm_realm *realm, vm_value regexp, struct vm_string *string, vm_value *result);
 int js_regexp_symbol_replace(struct vm_realm *realm, vm_value regexp, struct vm_string *string, vm_value replace_value, vm_value *result);
@@ -88,5 +95,6 @@ int js_regexp_substitution(struct vm_realm *realm, struct vm_string *matched, st
 
 /* Evaluating source text for eval and the Function constructor (builtin_global.c). */
 int js_builtin_evaluate(struct vm_realm *realm, const struct vm_string *source, int strict, vm_value *result);
+int js_builtin_evaluate_dynamic(struct vm_realm *realm, const struct vm_string *source, int strict, vm_value *result);
 
 #endif

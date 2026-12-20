@@ -85,6 +85,11 @@ static struct fe_expr *parse_binary(struct fe_ctx *ctx, unsigned min_level);
 static unsigned binary_level(enum fe_punct punct);
 static struct fe_expr *parse_cast(struct fe_ctx *ctx);
 static struct fe_expr *parse_unary(struct fe_ctx *ctx);
+static struct fe_expr *parse_unary_nested(struct fe_ctx *ctx);
+static struct fe_expr *nested_cast(struct fe_ctx *ctx);
+static struct fe_expr *nested_assignment(struct fe_ctx *ctx);
+static struct fe_expr *nested_expression(struct fe_ctx *ctx);
+static struct fe_expr *nested_conditional(struct fe_ctx *ctx);
 static struct fe_expr *parse_postfix(struct fe_ctx *ctx);
 static struct fe_expr *parse_postfix_tail(struct fe_ctx *ctx, struct fe_expr *expr);
 static void skip_braces(struct fe_ctx *ctx);
@@ -96,6 +101,7 @@ static struct fe_expr *parse_offsetof(struct fe_ctx *ctx);
 static enum fe_punct compound_operator(enum fe_punct punct);
 static void dump_expr(const struct fe_expr *expr, struct zc_buf *out);
 static struct fe_expr *parse_compound_literal(struct fe_ctx *ctx, const struct fe_type *type, const struct zc_loc *loc, const struct fe_literal_storage *storage);
+static struct fe_expr *parse_compound_literal_nested(struct fe_ctx *ctx, const struct fe_type *type, const struct zc_loc *loc, const struct fe_literal_storage *storage);
 static int starts_literal_storage(struct fe_ctx *ctx, unsigned distance);
 static void parse_literal_storage(struct fe_ctx *ctx, struct fe_literal_storage *storage);
 static struct fe_expr *parse_storage_literal(struct fe_ctx *ctx, const struct zc_loc *loc);
@@ -193,7 +199,7 @@ fe_parse_assignment(
 	/* A plain assignment. */
 	if (punct == FE_P_ASSIGN) {
 		fe_advance(&ctx->lexer);
-		right = fe_parse_assignment(ctx);
+		right = nested_assignment(ctx);
 
 		node = fe_expr_new(ctx, FE_E_ASSIGN, &loc);
 		node->left = left;
@@ -210,7 +216,7 @@ fe_parse_assignment(
 
 	/* A compound assignment keeps the binary operator it applies. */
 	fe_advance(&ctx->lexer);
-	right = fe_parse_assignment(ctx);
+	right = nested_assignment(ctx);
 
 	node = fe_expr_new(ctx, FE_E_COMPOUND, &loc);
 	node->op = binary;
@@ -256,7 +262,7 @@ fe_parse_conditional(
 
 	/* Reads the first arm, which is a full expression, and the colon after it. */
 	errors_before = ctx->diag->error_count;
-	then_part = fe_parse_expression(ctx);
+	then_part = nested_expression(ctx);
 	has_colon = fe_accept_punct(&ctx->lexer, FE_P_COLON);
 	if (has_colon == 0 && ctx->diag->error_count == errors_before)
 		fe_expect_punct(&ctx->lexer, FE_P_COLON, "the true arm of '?'");
@@ -265,7 +271,7 @@ fe_parse_conditional(
 	if (has_colon == 0) {
 		else_part = error_expression(ctx, &loc);
 	} else {
-		else_part = fe_parse_conditional(ctx);
+		else_part = nested_conditional(ctx);
 	}
 
 	node = fe_expr_new(ctx, FE_E_COND, &loc);
@@ -511,7 +517,7 @@ parse_cast(
 	}
 
 	/* The operand of the cast is itself a cast-expression. */
-	operand = parse_cast(ctx);
+	operand = nested_cast(ctx);
 
 	node = fe_expr_new(ctx, FE_E_CAST, &loc);
 	node->type_operand = type;
@@ -523,6 +529,30 @@ parse_cast(
 }
 
 /*
+ * Parses a unary-expression as one nesting level: past the limit it is an
+ * error and reads as the stand-in expression.
+ */
+static struct fe_expr *
+parse_unary(
+	struct fe_ctx *ctx)
+{
+	struct fe_expr *node;
+	struct zc_loc loc;
+	int status;
+
+	loc = fe_peek(&ctx->lexer, 0)->loc;
+	status = fe_nest_enter(ctx, "expression");
+	if (status != 0) {
+		node = error_expression(ctx, &loc);
+		return node;
+	}
+
+	node = parse_unary_nested(ctx);
+	fe_nest_leave(ctx);
+	return node;
+}
+
+/*
  * Parses a unary-expression (C90 6.3.3).
  *
  * The prefix ++ and -- take a unary expression; the other unary operators
@@ -530,7 +560,7 @@ parse_cast(
  * unary expression.
  */
 static struct fe_expr *
-parse_unary(
+parse_unary_nested(
 	struct fe_ctx *ctx)
 {
 	struct fe_expr *node;
@@ -1502,6 +1532,31 @@ dump_expr(
 }
 
 /*
+ * Parses a compound literal as one nesting level: past the limit it is an
+ * error and reads as the stand-in expression.
+ */
+static struct fe_expr *
+parse_compound_literal(
+	struct fe_ctx *ctx,
+	const struct fe_type *type,
+	const struct zc_loc *loc,
+	const struct fe_literal_storage *storage)
+{
+	struct fe_expr *node;
+	int status;
+
+	status = fe_nest_enter(ctx, "expression");
+	if (status != 0) {
+		node = error_expression(ctx, loc);
+		return node;
+	}
+
+	node = parse_compound_literal_nested(ctx, type, loc, storage);
+	fe_nest_leave(ctx);
+	return node;
+}
+
+/*
  * Parses what follows the ) of a compound literal (C99 6.5.2.5).
  *
  * The brace list is an initializer for the type, which may be an array of
@@ -1521,7 +1576,7 @@ dump_expr(
  * compound literal need not be distinct from another).
  */
 static struct fe_expr *
-parse_compound_literal(
+parse_compound_literal_nested(
 	struct fe_ctx *ctx,
 	const struct fe_type *type,
 	const struct zc_loc *loc,
@@ -2154,6 +2209,102 @@ expect_closing(
 
 	/* Otherwise the punctuator has to be there. */
 	fe_expect_punct(&ctx->lexer, punct, context);
+}
+
+/*
+ * Reads a cast-expression as one nesting level: past the limit it is an error and reads
+ * as the stand-in expression.
+ */
+static struct fe_expr *
+nested_cast(
+	struct fe_ctx *ctx)
+{
+	struct fe_expr *node;
+	struct zc_loc loc;
+	int status;
+
+	loc = fe_peek(&ctx->lexer, 0)->loc;
+	status = fe_nest_enter(ctx, "expression");
+	if (status != 0) {
+		node = error_expression(ctx, &loc);
+		return node;
+	}
+
+	node = parse_cast(ctx);
+	fe_nest_leave(ctx);
+	return node;
+}
+
+/*
+ * Reads an assignment-expression as one nesting level: past the limit it is an error and reads
+ * as the stand-in expression.
+ */
+static struct fe_expr *
+nested_assignment(
+	struct fe_ctx *ctx)
+{
+	struct fe_expr *node;
+	struct zc_loc loc;
+	int status;
+
+	loc = fe_peek(&ctx->lexer, 0)->loc;
+	status = fe_nest_enter(ctx, "expression");
+	if (status != 0) {
+		node = error_expression(ctx, &loc);
+		return node;
+	}
+
+	node = fe_parse_assignment(ctx);
+	fe_nest_leave(ctx);
+	return node;
+}
+
+/*
+ * Reads an expression as one nesting level: past the limit it is an error and reads
+ * as the stand-in expression.
+ */
+static struct fe_expr *
+nested_expression(
+	struct fe_ctx *ctx)
+{
+	struct fe_expr *node;
+	struct zc_loc loc;
+	int status;
+
+	loc = fe_peek(&ctx->lexer, 0)->loc;
+	status = fe_nest_enter(ctx, "expression");
+	if (status != 0) {
+		node = error_expression(ctx, &loc);
+		return node;
+	}
+
+	node = fe_parse_expression(ctx);
+	fe_nest_leave(ctx);
+	return node;
+}
+
+/*
+ * Reads a conditional-expression as one nesting level: past the limit it is an error and reads
+ * as the stand-in expression.
+ */
+static struct fe_expr *
+nested_conditional(
+	struct fe_ctx *ctx)
+{
+	struct fe_expr *node;
+	struct zc_loc loc;
+	int status;
+
+	loc = fe_peek(&ctx->lexer, 0)->loc;
+	status = fe_nest_enter(ctx, "expression");
+	if (status != 0) {
+		node = error_expression(ctx, &loc);
+		return node;
+	}
+
+	node = fe_parse_conditional(ctx);
+	fe_nest_leave(ctx);
+	return node;
 }
 
 /*

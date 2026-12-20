@@ -616,6 +616,41 @@ wb_os_socket_receive(
 }
 
 /*
+ * Makes a socket blocking or non-blocking.
+ */
+int
+wb_os_socket_set_blocking(
+	wb_os_socket socket,
+	int blocking)
+{
+	u_long enabled;
+	int status;
+	int error;
+
+	/* Refuses a socket that holds nothing. */
+	if (socket < 0)
+		return EINVAL;
+
+	/* Starts Windows Sockets if this is the first call that needs it. */
+	error = os_net_start();
+	if (error != 0)
+		return error;
+
+	/* Sets or clears the non-blocking mode. */
+	enabled = blocking != 0 ? 0 : 1;
+	status = ioctlsocket((SOCKET)socket, FIONBIO, &enabled);
+	if (status == SOCKET_ERROR) {
+		error = os_net_last_error();
+		if (error == 0)
+			error = EIO;
+		return error;
+	}
+
+	/* Succeeded: the socket waits, or does not, as asked. */
+	return 0;
+}
+
+/*
  * Closes a socket.
  */
 void

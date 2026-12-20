@@ -1,0 +1,44 @@
+# zedBSD
+# Copyright (C) 2026 Awe Morris
+#
+# SPDX-License-Identifier: Zlib
+
+KEILAND_FREEBSD_BACKEND_SOURCES := \
+	userland/desktop/wayland/backend/backend.c \
+	userland/desktop/wayland/backend/media/media.c \
+	userland/desktop/wayland/backend/print/print.c \
+	userland/desktop/wayland/backend/machine/machine.c \
+	userland/desktop/wayland/backend/machine/filesystems.c \
+	userland/desktop/wayland/backend/machine/users.c \
+	userland/desktop/wayland/backend/machine/mounts.c \
+	apps/keiland/freebsd/backend/mounts-freebsd.c \
+	apps/keiland/freebsd/backend/users-freebsd.c \
+	apps/keiland/freebsd/backend/wpa/network-wpa.c \
+	apps/keiland/freebsd/backend/wpa/network-config-wpa.c \
+	apps/keiland/freebsd/backend/network-link-freebsd.c \
+	apps/keiland/freebsd/backend/monitor-freebsd.c \
+	apps/keiland/freebsd/backend/audio-freebsd.c \
+	apps/keiland/freebsd/backend/audio-stream-freebsd.c \
+	apps/keiland/freebsd/backend/audio/pump.c \
+	apps/keiland/freebsd/backend/unsupported/power-unsupported.c \
+	apps/keiland/freebsd/backend/unsupported/events-unsupported.c \
+	apps/keiland/freebsd/backend/unsupported/account-unsupported.c \
+	apps/keiland/freebsd/backend/unsupported/backlight-unsupported.c \
+	apps/keiland/freebsd/backend/unsupported/volume-unsupported.c \
+	apps/keiland/freebsd/backend/unsupported/bluetooth-unsupported.c \
+	apps/keiland/freebsd/backend/unsupported/phone-unsupported.c \
+	apps/keiland/freebsd/backend/unsupported/sharing-unsupported.c \
+	userland/desktop/wayland/backend/unsupported/notify-unsupported.c \
+	apps/keiland/freebsd/backend/session/session-none.c \
+	apps/keiland/freebsd/backend/seat-freebsd.c \
+	apps/keiland/freebsd/backend/evdev/input-evdev.c \
+	apps/keiland/freebsd/backend/drm/display-drm.c \
+	userland/desktop/wayland/backend/peer/peer-getpeereid.c \
+	apps/keiland/freebsd/backend/peer-freebsd.c \
+	apps/keiland/freebsd/backend/dmabuf/gpu-dmabuf.c \
+	apps/keiland/freebsd/backend/unsupported/overlay-unsupported.c \
+	apps/keiland/freebsd/backend/sync-freebsd.c
+
+$(eval $(call KEILAND_FREEBSD_STATIC,keiland-backend,libkeiland-backend.a,$(KEILAND_FREEBSD_BACKEND_SOURCES)))
+
+$(KEILAND_FREEBSD_BUILD)/obj/apps/keiland/freebsd/backend/seat-freebsd.o: $(KEILAND_FREEBSD_BUILD)/include/libseat.h

@@ -12,4 +12,4 @@ RDP_SOURCES := \
 	userland/desktop/rdp/input.c \
 	$(LIBRDP_SOURCES)
 
-$(eval $(call USERLAND_PACKAGE,rdp,rdp - Remote Desktop Client,x86_64,n,basic,$(RDP_SOURCES),y,desktop,desktop/rdp,desktop/libmedia desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype base/libssl-compat base/libcrypto-compat,0755,program,,,usr/bin))
+$(eval $(call USERLAND_PACKAGE,rdp,rdp - Remote Desktop Client,x86_64,n,basic,$(RDP_SOURCES),y,desktop,desktop/rdp,desktop/libmedia desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype base/libssl base/libcrypto,0755,program,,,usr/bin))

@@ -59,7 +59,9 @@ bind_submit_event(
 
 	/* The form and input must survive removal while the original dispatch remains in progress. */
 	roots[0] = &form->node.cell;
-	roots[1] = &submitter->node.cell;
+	roots[1] = NULL;
+	if (submitter != NULL)
+		roots[1] = &submitter->node.cell;
 	roots[2] = NULL;
 
 	/* Registers each original participant before event preparation may collect. */
@@ -80,7 +82,9 @@ bind_submit_event(
 
 	/* Roots the event object before constructing its independently traced submitter wrapper. */
 	roots[2] = vm_value_as_cell(value);
-	error = bind_wrap(window, &submitter->node, &event->submitter);
+	error = 0;
+	if (submitter != NULL)
+		error = bind_wrap(window, &submitter->node, &event->submitter);
 	if (error != 0) {
 		error = submit_release(window->realm->heap, roots, 3U, error);
 		return error;

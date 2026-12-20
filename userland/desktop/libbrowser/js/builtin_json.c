@@ -488,11 +488,9 @@ json_stringify(
 	/* The text, or undefined when the value has none. */
 	*result = VM_VALUE_UNDEFINED;
 	if (written) {
-		text = vm_string_from_units(realm->heap, writer.out.data, writer.out.length);
-		if (text == NULL) {
-			status = ENOMEM;
+		status = vm_units_string(realm, writer.out.data, writer.out.length, &text);
+		if (status != 0)
 			goto cleanup;
-		}
 
 		/* Publishes the complete allocated serialization. */
 		*result = vm_value_cell(text);
@@ -1428,6 +1426,8 @@ json_property(
 	/* All early exits from the property algorithm pass through this ownership boundary. */
 	status = json_property_inner(&roots, written);
 	vm_heap_remove_tracer(writer->realm->heap, json_trace_property, &roots);
+	if (status == 0)
+		status = vm_string_room(writer->realm, writer->out.length, 0);
 	if (status != 0)
 		return status;
 
@@ -1654,6 +1654,11 @@ json_quote(
 	int lone;
 	int printed;
 	int status;
+
+	/* A result too long is the script's error, before the text grows. */
+	status = vm_string_room(writer->realm, writer->out.length, (size_t)string->length + 2U);
+	if (status != 0)
+		return status;
 
 	/* The opening quote. */
 	status = json_text(writer, "\"");

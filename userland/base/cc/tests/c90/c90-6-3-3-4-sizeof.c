@@ -11,12 +11,35 @@
  * Clauses: 6.3.3.4.
  *
  * The sizes of the structures follow the alignment rules of the processor
- * ABIs, which are the same on the three targets for these types.
+ * ABIs: the LP64 targets and ppc32 align int to 4 and double to 8, i386
+ * aligns double to 4, and m68k aligns every type wider than a byte to 2.
  */
 
 #include <stddef.h>
+#include <limits.h>
 
 #include "c90check.h"
+
+/* The sizes of the structures below by the alignments of the target's ABI. */
+#if defined(__m68k__)
+#define SIZE_PADDED_INSIDE 6
+#define SIZE_PADDED_AT_END 6
+#define SIZE_WIDE_MEMBER 10
+#define SIZE_NESTED 14
+#define SIZE_OVERLAY 12
+#elif defined(__i386__)
+#define SIZE_PADDED_INSIDE 8
+#define SIZE_PADDED_AT_END 8
+#define SIZE_WIDE_MEMBER 12
+#define SIZE_NESTED 16
+#define SIZE_OVERLAY 12
+#else
+#define SIZE_PADDED_INSIDE 8
+#define SIZE_PADDED_AT_END 8
+#define SIZE_WIDE_MEMBER 16
+#define SIZE_NESTED 16
+#define SIZE_OVERLAY 16
+#endif
 
 /* A structure whose padding comes after the first member. */
 struct padded_inside {
@@ -122,7 +145,7 @@ check_result_type(void)
 
 	/* 6.3.3.4: the type of the result is size_t, which is an unsigned integer type. */
 	C90_CHECK(sizeof(sizeof(int)) == sizeof(size_t));
-	C90_CHECK(sizeof(int) - sizeof(long) > 0);
+	C90_CHECK(sizeof(char) - sizeof(int) > 0);
 	C90_CHECK(sizeof(int) - 5 > 0);
 	C90_CHECK((size_t)-1 > sizeof(int));
 	C90_CHECK(sizeof(size_t) == sizeof(unsigned long));
@@ -215,16 +238,27 @@ check_basic_sizes(void)
 	C90_CHECK(sizeof(unsigned char) == 1);
 	C90_CHECK(sizeof(char) < sizeof(short));
 
-	/* 6.3.3.4: the sizes of the other types on the 64-bit targets. */
+	/* 6.3.3.4: the sizes of the other types: long and pointers are 8 bytes on the LP64 targets and 4 on the ILP32 targets, and long double is binary64 on some targets. */
 	C90_CHECK(sizeof(short) == 2);
 	C90_CHECK(sizeof(int) == 4);
-	C90_CHECK(sizeof(long) == 8);
 	C90_CHECK(sizeof(float) == 4);
 	C90_CHECK(sizeof(double) == 8);
-	C90_CHECK(sizeof(long double) == 16);
+#if ULONG_MAX > 0xffffffffUL
+	C90_CHECK(sizeof(long) == 8);
 	C90_CHECK(sizeof(char *) == 8);
 	C90_CHECK(sizeof(void *) == 8);
 	C90_CHECK(sizeof(function) == 8);
+#else
+	C90_CHECK(sizeof(long) == 4);
+	C90_CHECK(sizeof(char *) == 4);
+	C90_CHECK(sizeof(void *) == 4);
+	C90_CHECK(sizeof(function) == 4);
+#endif
+#if defined(__x86_64__) || defined(__aarch64__) || defined(__riscv)
+	C90_CHECK(sizeof(long double) == 16);
+#else
+	C90_CHECK(sizeof(long double) == 8);
+#endif
 	C90_CHECK(sizeof(enum { SIZEOF_ONE = 1 }) == sizeof(int));
 
 	/* 6.3.3.4: the size of an array is the size of an element times the number of elements. */
@@ -254,12 +288,12 @@ check_aggregate_sizes(void)
 	struct padded_at_end elements[3];
 
 	/* 6.3.3.4: a structure includes the padding the alignment of its members needs. */
-	C90_CHECK(sizeof(struct padded_inside) == 8);
-	C90_CHECK(sizeof(struct padded_at_end) == 8);
-	C90_CHECK(sizeof(struct wide_member) == 16);
+	C90_CHECK(sizeof(struct padded_inside) == SIZE_PADDED_INSIDE);
+	C90_CHECK(sizeof(struct padded_at_end) == SIZE_PADDED_AT_END);
+	C90_CHECK(sizeof(struct wide_member) == SIZE_WIDE_MEMBER);
 	C90_CHECK(sizeof(struct packed_ints) == 12);
 	C90_CHECK(sizeof(struct one_byte) == 1);
-	C90_CHECK(sizeof(struct nested) == 16);
+	C90_CHECK(sizeof(struct nested) == SIZE_NESTED);
 
 	/* 6.3.3.4: the size of a structure is at least the sum of the sizes of its members. */
 	C90_CHECK(sizeof(struct padded_inside) >= sizeof(char) + sizeof(int));
@@ -270,7 +304,7 @@ check_aggregate_sizes(void)
 	C90_CHECK(sizeof elements / sizeof elements[0] == 3);
 
 	/* 6.3.3.4: a union is as big as its largest member, rounded up to the strictest alignment. */
-	C90_CHECK(sizeof(union overlay) == 16);
+	C90_CHECK(sizeof(union overlay) == SIZE_OVERLAY);
 	C90_CHECK(sizeof(union overlay) >= sizeof(double));
 	C90_CHECK(sizeof(union overlay) >= 11);
 }

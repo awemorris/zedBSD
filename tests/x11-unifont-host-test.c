@@ -15,7 +15,7 @@
  * Build and run from the top of the tree:
  *   cc -std=gnu99 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
  *      -fsanitize=address,undefined -fno-sanitize-recover=all \
- *      -I. -Iuserland/desktop/include \
+ *      -I. -Iapps/keiland/include \
  *      tests/x11-unifont-host-test.c \
  *      userland/desktop/xserver/font.c \
  *      userland/desktop/xserver/glyphs.c \

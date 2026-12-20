@@ -79,6 +79,7 @@ int view_remotes_key(struct view_remotes *remotes, uint64_t frame, const char *t
 int view_remotes_load(void *context, struct page *page, struct dom_element *element, const struct page_remote_response *response);
 void view_remotes_close(void *context, struct dom_element *element);
 uint64_t view_remotes_frame(void *context, const struct dom_element *element, int width, int height);
+void view_remotes_before_unload(void *context, struct dom_element *const *elements, size_t count, uint32_t milliseconds);
 const struct bind_remote_calls *view_remotes_parent_calls(void);
 extern const struct bind_remote_calls view_remote_parent_calls;
 
@@ -92,6 +93,6 @@ int view_remotes_busy(struct view_remotes *remotes, uint32_t *task, uint32_t *mi
 int view_remotes_stop(struct view_remotes *remotes, uint32_t task);
 
 /* Makes a frame's page on its thread (view.c): the view's fonts, console, loader and instance, the size it is laid out at, its heap's stack to here. */
-int view_make_remote_page(struct browser_view *view, const void *stack_base, int width, int height, int dark, struct page **page);
+int view_make_remote_page(struct browser_view *view, const void *stack_base, int width, int height, int dark, int screen_width, int screen_height, struct page **page);
 
 #endif

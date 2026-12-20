@@ -10,14 +10,45 @@
  *
  * Clauses: 7.1.6.
  *
- * The widths of the types are those of the 64-bit targets.  The signedness
+ * The widths of size_t and ptrdiff_t are those of a pointer: 64 bits on
+ * the LP64 targets and 32 bits on the ILP32 targets.  The signedness
  * of wchar_t differs between the targets, so it is not assumed.
  */
 
 #include <stddef.h>
 #include <stddef.h>
 
+#include <limits.h>
+
 #include "c90check.h"
+
+/* The offsets of struct located by the target's ABI: i386 aligns double to 4, and m68k aligns every type wider than a byte to 2. */
+#if defined(__m68k__)
+#define LOCATED_SECOND 2
+#define LOCATED_THIRD 6
+#define LOCATED_FOURTH 8
+#define LOCATED_FIFTH 16
+#define LOCATED_SIXTH 20
+#elif defined(__i386__)
+#define LOCATED_SECOND 4
+#define LOCATED_THIRD 8
+#define LOCATED_FOURTH 12
+#define LOCATED_FIFTH 20
+#define LOCATED_SIXTH 24
+#else
+#define LOCATED_SECOND 4
+#define LOCATED_THIRD 8
+#define LOCATED_FOURTH 16
+#define LOCATED_FIFTH 24
+#define LOCATED_SIXTH 28
+#endif
+
+/* The width of size_t and ptrdiff_t: that of a pointer and of long, 8 bytes on the LP64 targets and 4 on the ILP32 targets. */
+#if ULONG_MAX > 0xffffffffUL
+#define POINTER_BYTES 8
+#else
+#define POINTER_BYTES 4
+#endif
 
 /* A structure whose members are located with offsetof. */
 struct located {
@@ -137,15 +168,15 @@ check_offsetof(void)
 	C90_CHECK(offsetof(struct located, sixth) >= offsetof(struct located, fifth) + 3);
 	C90_CHECK(sizeof(struct located) >= offsetof(struct located, sixth) + sizeof(short));
 
-	/* 7.1.6: the offsets on the 64-bit targets follow the alignment of each member. */
-	C90_CHECK(offsetof(struct located, second) == 4);
-	C90_CHECK(offsetof(struct located, third) == 8);
-	C90_CHECK(offsetof(struct located, fourth) == 16);
-	C90_CHECK(offsetof(struct located, fifth) == 24);
-	C90_CHECK(offsetof(struct located, sixth) == 28);
+	/* 7.1.6: the offsets follow the alignment of each member in the target's ABI. */
+	C90_CHECK(offsetof(struct located, second) == LOCATED_SECOND);
+	C90_CHECK(offsetof(struct located, third) == LOCATED_THIRD);
+	C90_CHECK(offsetof(struct located, fourth) == LOCATED_FOURTH);
+	C90_CHECK(offsetof(struct located, fifth) == LOCATED_FIFTH);
+	C90_CHECK(offsetof(struct located, sixth) == LOCATED_SIXTH);
 
 	/* 7.1.6: the result is a constant expression, here the size of an array, and has type size_t. */
-	C90_CHECK(sizeof buffer == 16);
+	C90_CHECK(sizeof buffer == LOCATED_FOURTH);
 	C90_CHECK(sizeof(offsetof(struct located, second)) == sizeof(size_t));
 	C90_CHECK(offsetof(struct located, second) - 5 > 0);
 }
@@ -173,14 +204,14 @@ check_types(void)
 	C90_CHECK((size_t)-1 > 0);
 	C90_CHECK((size_t)0 - 1 > 0);
 	C90_CHECK(size == 10 * sizeof(int));
-	C90_CHECK(sizeof(size_t) == 8);
+	C90_CHECK(sizeof(size_t) == POINTER_BYTES);
 
 	/* 7.1.6: ptrdiff_t is the signed integer type of the difference of two pointers. */
 	C90_CHECK(sizeof(ptrdiff_t) == sizeof(&array[1] - &array[0]));
 	C90_CHECK((ptrdiff_t)-1 < 0);
 	C90_CHECK(difference == 7);
 	C90_CHECK(&array[2] - &array[9] == -7);
-	C90_CHECK(sizeof(ptrdiff_t) == 8);
+	C90_CHECK(sizeof(ptrdiff_t) == POINTER_BYTES);
 
 	/* 7.1.6: wchar_t is an integer type that holds the value of each wide character, so the character constants fit. */
 	C90_CHECK(wide == L'x');

@@ -116,6 +116,7 @@ box_build_tree(
 	memset(tree, 0, sizeof(*tree));
 	wb_arena_init(&tree->arena, 0);
 	tree->text = text;
+	tree->font_scope = document->font_scope;
 	tree->image_lookup = image_lookup;
 	tree->url_lookup = url_lookup;
 	tree->image_context = image_context;
@@ -562,7 +563,7 @@ layout_clips(
  */
 void
 layout_font_of(
-	struct layout_tree *tree,
+	const struct layout_tree *tree,
 	const struct css_style *style,
 	struct text_font *font)
 {
@@ -580,7 +581,7 @@ layout_font_of(
 	if (tree->text->family_count == 0)
 		return;
 	for (index = 0; index < style->family_count; index++) {
-		found = text_select_family(tree->text, style->families[index], style->font_weight, style->font_italic, font);
+		found = text_select_family(tree->text, tree->font_scope, style->families[index], style->font_weight, style->font_italic, font);
 		if (found)
 			return;
 	}
@@ -1218,6 +1219,7 @@ box_first_letter_in(
 			return ENOMEM;
 		letter->text = child->text;
 		letter->text_length = end;
+		letter->text_source = child->text_source;
 		letter->parent = parent;
 		letter->next = child;
 		if (parent->first_child == child) {
@@ -1230,6 +1232,7 @@ box_first_letter_in(
 		}
 		child->text += end;
 		child->text_length -= end;
+		child->text_source += end;
 		*done = 1;
 		return 0;
 	}
@@ -1817,6 +1820,7 @@ box_new(
 	/* Records its kind, node and its own copy of the style, and the tree it is made for. */
 	box->kind = kind;
 	box->node = node;
+	box->node_element = (unsigned char)(node != NULL && node->type == DOM_ELEMENT);
 	own = wb_arena_alloc(&tree->arena, sizeof(*own));
 	if (own == NULL)
 		return NULL;

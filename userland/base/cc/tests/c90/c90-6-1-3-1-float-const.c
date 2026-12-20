@@ -107,10 +107,14 @@ check_suffixes(void)
 	C90_CHECK(sizeof 1e3L == sizeof(long double));
 	C90_CHECK(sizeof .5L == sizeof(long double));
 
-	/* 6.1.3.1: the three types are of the sizes of this implementation. */
+	/* 6.1.3.1: the three types are of the sizes of this implementation; long double is binary64 on some targets. */
 	C90_CHECK(sizeof 1.0F == 4);
 	C90_CHECK(sizeof 1.0 == 8);
+#if LDBL_MANT_DIG == DBL_MANT_DIG
+	C90_CHECK(sizeof 1.0L == 8);
+#else
 	C90_CHECK(sizeof 1.0L == 16);
+#endif
 
 	/* 6.1.3.1: a suffixed constant still has the exact value when it is representable. */
 	C90_CHECK(1.5f == 1.5);
@@ -131,9 +135,13 @@ check_values(void)
 	tenth_double = 0.1;
 	tenth_long = 0.1L;
 
-	/* 6.1.3.1: one tenth is not a binary fraction, so each type holds a different approximation. */
+	/* 6.1.3.1: one tenth is not a binary fraction, so each type holds a different approximation; a binary64 long double holds the one of double. */
 	C90_CHECK((double)tenth_float != tenth_double);
+#if LDBL_MANT_DIG > DBL_MANT_DIG
 	C90_CHECK((long double)tenth_double != tenth_long);
+#else
+	C90_CHECK((long double)tenth_double == tenth_long);
+#endif
 	C90_CHECK((long double)tenth_float != tenth_long);
 
 	/* 6.1.3.1: one tenth rounded to float, then converted to double, differs from the double one tenth by a small amount. */

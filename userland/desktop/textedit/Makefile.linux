@@ -20,4 +20,4 @@ KEILAND_LINUX_TEXTEDIT_SOURCES := \
 	userland/desktop/textedit/text.c \
 	userland/desktop/picture/color-glyph.c
 
-$(eval $(call KEILAND_LINUX_PROGRAM,textedit,bin,$(KEILAND_LINUX_TEXTEDIT_SOURCES),libkeiland.so libtruetype.so libpng-compat.so libz-compat.so libwayland-client.so libvulkan.so.1,-lm))
+$(eval $(call KEILAND_LINUX_PROGRAM,textedit,bin,$(KEILAND_LINUX_TEXTEDIT_SOURCES),libkeiland.so libtruetype.so libpng.so libz.so libwayland-client.so libvulkan.so.1,-lm))

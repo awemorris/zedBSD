@@ -7,9 +7,12 @@
 
 /*
  * String: the constructor, String.fromCharCode, fromCodePoint and raw, and
- * String.prototype's methods; match, replace, replaceAll, search and split
- * hand a regular expression to RegExp's algorithms (builtin_regexp.c,
- * ws074-p027; matchAll waits for the iterators).  Strings are
+ * String.prototype's methods; match, replace, replaceAll, search, split and
+ * matchAll call the method keyed by Symbol.match, replace, search, split or
+ * matchAll of an object argument (a regular expression's, or a user's).
+ * Without one, match, search and matchAll make a regular expression from the
+ * argument and call its method, and replace, replaceAll and split work on
+ * the argument as a string.  Strings are
  * worked on as UTF-16 code units; the case mappings come from the
  * generated Unicode tables (base/unicode.c), with the final sigma rule.
  * normalize returns the string unchanged for now (the normalization tables
@@ -45,6 +48,8 @@ struct string_entry {
 #define STRING_TRIM_END		2
 
 static int string_delegate(struct vm_realm *realm, vm_value this_value, vm_value argument, int which, const vm_value *extra, unsigned extra_count, int *done, vm_value *result);
+static int string_invoke(struct vm_realm *realm, vm_value regexp, int which, struct vm_string *string, vm_value *result);
+static int string_require_global(struct vm_realm *realm, vm_value regexp, const char *method);
 static int string_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int string_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int string_from_char_code(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -90,6 +95,7 @@ static uint32_t string_code_point_before(const struct vm_string *string, uint32_
 static int string_pad(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, int at_start, vm_value *result);
 static int string_trim_with(struct vm_realm *realm, vm_value this_value, int ends, vm_value *result);
 static int string_match(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int string_match_all(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int string_replace(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int string_replace_all(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int string_search(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -97,7 +103,6 @@ static int string_split(struct vm_realm *realm, vm_value this_value, const vm_va
 static int string_replace_text(struct vm_realm *realm, struct vm_string *string, vm_value search_value, vm_value replace_value, int all, vm_value *result);
 static int string_append_range(struct wb_units *units, const struct vm_string *string, uint32_t start, uint32_t end);
 static int string_push(struct vm_realm *realm, vm_value array, vm_value value);
-static int string_is_regexp(vm_value value);
 static int string_position(struct vm_realm *realm, vm_value value, uint32_t length, uint32_t fallback, uint32_t *position);
 
 /*
@@ -116,6 +121,7 @@ static const struct string_entry string_methods[] = {
 	{ "lastIndexOf", 1, string_last_index_of },
 	{ "localeCompare", 1, string_locale_compare },
 	{ "match", 1, string_match },
+	{ "matchAll", 1, string_match_all },
 	{ "normalize", 0, string_normalize },
 	{ "padEnd", 1, string_pad_end },
 	{ "padStart", 1, string_pad_start },
@@ -396,9 +402,13 @@ string_raw(
 		if (status == 0)
 			status = vm_to_string(realm, value, &part);
 		if (status == 0)
+			status = vm_string_room(realm, units.length, part->length);
+		if (status == 0)
 			status = vm_string_append_units(part, &units);
 		if (status == 0 && index + 1U < length && index + 1U < count) {
 			status = vm_to_string(realm, args[index + 1U], &part);
+			if (status == 0)
+				status = vm_string_room(realm, units.length, part->length);
 			if (status == 0)
 				status = vm_string_append_units(part, &units);
 		}
@@ -555,6 +565,8 @@ string_concat(
 	for (index = 0; status == 0 && index < count; index++) {
 		status = vm_to_string(realm, args[index], &part);
 		if (status == 0)
+			status = vm_string_room(realm, units.length, part->length);
+		if (status == 0)
 			status = vm_string_append_units(part, &units);
 	}
 
@@ -585,7 +597,9 @@ string_ends_with(
 	status = string_this(realm, this_value, "endsWith", &string);
 	if (status != 0)
 		return status;
-	regexp = string_is_regexp(js_argument(args, count, 0));
+	status = js_regexp_is_regexp(realm, js_argument(args, count, 0), &regexp);
+	if (status != 0)
+		return status;
 	if (regexp) {
 		status = vm_throw_type_error(realm, "First argument to String.prototype.endsWith must not be a regular expression");
 		return status;
@@ -628,7 +642,9 @@ string_includes(
 	status = string_this(realm, this_value, "includes", &string);
 	if (status != 0)
 		return status;
-	regexp = string_is_regexp(js_argument(args, count, 0));
+	status = js_regexp_is_regexp(realm, js_argument(args, count, 0), &regexp);
+	if (status != 0)
+		return status;
 	if (regexp) {
 		status = vm_throw_type_error(realm, "First argument to String.prototype.includes must not be a regular expression");
 		return status;
@@ -899,7 +915,7 @@ string_repeat(
 	}
 
 	/* Too long a result. */
-	if (times * (double)string->length > 268435456.0) {
+	if (times * (double)string->length > (double)VM_STRING_LENGTH_MAX) {
 		status = vm_throw_range_error(realm, "Invalid string length");
 		return status;
 	}
@@ -984,7 +1000,9 @@ string_starts_with(
 	status = string_this(realm, this_value, "startsWith", &string);
 	if (status != 0)
 		return status;
-	regexp = string_is_regexp(js_argument(args, count, 0));
+	status = js_regexp_is_regexp(realm, js_argument(args, count, 0), &regexp);
+	if (status != 0)
+		return status;
 	if (regexp) {
 		status = vm_throw_type_error(realm, "First argument to String.prototype.startsWith must not be a regular expression");
 		return status;
@@ -1426,11 +1444,12 @@ string_units_value(
 	vm_value *result)
 {
 	struct vm_string *string;
+	int status;
 
 	/* The string (an empty list is the empty string). */
-	string = vm_string_from_units(realm->heap, units->data, units->length);
-	if (string == NULL)
-		return ENOMEM;
+	status = vm_units_string(realm, units->data, units->length, &string);
+	if (status != 0)
+		return status;
 	*result = vm_value_cell(string);
 	return 0;
 }
@@ -1629,7 +1648,7 @@ string_pad(
 	/* An empty filler adds nothing. */
 	if (filler->length == 0)
 		return 0;
-	if (length > 268435456.0) {
+	if (length > (double)VM_STRING_LENGTH_MAX) {
 		status = vm_throw_range_error(realm, "Invalid string length");
 		return status;
 	}
@@ -1704,33 +1723,97 @@ string_match(
 {
 	struct vm_string *string;
 	vm_value regexp;
-	int is_regexp;
 	int done;
 	int status;
 
-	/* An object's Symbol.match does the work (ws074-p087). */
+	/* An object's Symbol.match does the work. */
 	status = string_delegate(realm, this_value, js_argument(args, count, 0), VM_SYMBOL_MATCH, NULL, 0, &done, result);
 	if (status != 0 || done)
 		return status;
 
-	/* The string, and the regular expression (one made from anything else). */
+	/* The string, and a regular expression made from the argument. */
 	status = string_this(realm, this_value, "match", &string);
 	if (status != 0)
 		return status;
-	regexp = js_argument(args, count, 0);
-	is_regexp = js_regexp_is(regexp);
-	if (!is_regexp) {
-		status = js_regexp_create(realm, regexp, VM_VALUE_UNDEFINED, &regexp);
-		if (status != 0)
-			return status;
-	}
+	status = js_regexp_create(realm, js_argument(args, count, 0), VM_VALUE_UNDEFINED, &regexp);
+	if (status != 0)
+		return status;
 
 	/* The matches. */
-	status = js_regexp_symbol_match(realm, regexp, string, result);
+	status = string_invoke(realm, regexp, VM_SYMBOL_MATCH, string, result);
 	if (status != 0)
 		return status;
 
 	/* Succeeded: the result. */
+	return 0;
+}
+
+/* String.prototype.matchAll(regexp): an iterator of every match of a regular expression (one made from the argument) with g. */
+static int
+string_match_all(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_string *string;
+	struct vm_string *global_flag;
+	vm_value regexp;
+	vm_value method;
+	vm_value argument;
+	int is_regexp;
+	int is_object;
+	int status;
+
+	/* this must not be undefined or null. */
+	*result = VM_VALUE_UNDEFINED;
+	if (this_value == VM_VALUE_UNDEFINED || this_value == VM_VALUE_NULL) {
+		status = vm_throw_type_error(realm, "String.prototype.matchAll called on null or undefined");
+		return status;
+	}
+
+	/* An object argument: a regular expression must have g, and its @@matchAll makes the iterator. */
+	regexp = js_argument(args, count, 0);
+	is_object = vm_value_is_object(regexp);
+	if (is_object) {
+		status = js_regexp_is_regexp(realm, regexp, &is_regexp);
+		if (status != 0)
+			return status;
+		if (is_regexp) {
+			status = string_require_global(realm, regexp, "matchAll");
+			if (status != 0)
+				return status;
+		}
+
+		/* The method called with this. */
+		status = vm_get_method(realm, regexp, vm_symbol_key(realm, VM_SYMBOL_MATCH_ALL), &method);
+		if (status != 0)
+			return status;
+		if (method != VM_VALUE_UNDEFINED) {
+			argument = this_value;
+			status = vm_call(realm, method, regexp, &argument, 1, result);
+			return status;
+		}
+	}
+
+	/* The string, and a global regular expression made from the argument. */
+	status = string_this(realm, this_value, "matchAll", &string);
+	if (status != 0)
+		return status;
+	global_flag = vm_string_from_latin1(realm->heap, (const unsigned char *)"g", 1);
+	if (global_flag == NULL)
+		return ENOMEM;
+	status = js_regexp_create(realm, regexp, vm_value_cell(global_flag), &regexp);
+	if (status != 0)
+		return status;
+
+	/* Its @@matchAll, called with the string. */
+	status = string_invoke(realm, regexp, VM_SYMBOL_MATCH_ALL, string, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the iterator. */
 	return 0;
 }
 
@@ -1745,27 +1828,19 @@ string_replace(
 {
 	struct vm_string *string;
 	vm_value replacement;
-	int is_regexp;
 	int done;
 	int status;
 
-	/* An object's Symbol.replace does the work (ws074-p087). */
+	/* An object's Symbol.replace does the work. */
 	replacement = js_argument(args, count, 1);
 	status = string_delegate(realm, this_value, js_argument(args, count, 0), VM_SYMBOL_REPLACE, &replacement, 1, &done, result);
 	if (status != 0 || done)
 		return status;
 
-	/* A regular expression replaces by its own algorithm. */
+	/* The string, and the first occurrence of the search string. */
 	status = string_this(realm, this_value, "replace", &string);
 	if (status != 0)
 		return status;
-	is_regexp = js_regexp_is(js_argument(args, count, 0));
-	if (is_regexp) {
-		status = js_regexp_symbol_replace(realm, js_argument(args, count, 0), string, js_argument(args, count, 1), result);
-		return status;
-	}
-
-	/* A string's first occurrence. */
 	status = string_replace_text(realm, string, js_argument(args, count, 0), js_argument(args, count, 1), 0, result);
 	if (status != 0)
 		return status;
@@ -1784,58 +1859,43 @@ string_replace_all(
 	vm_value *result)
 {
 	struct vm_string *string;
-	struct vm_string *flags_text;
 	vm_value search;
-	vm_value flags;
-	vm_value key;
-	uint32_t index;
-	uint16_t letter;
-	int global;
+	vm_value replacement;
 	int is_regexp;
+	int done;
 	int status;
 
-	/* A regular expression must have g, then replaces by its own algorithm. */
-	status = string_this(realm, this_value, "replaceAll", &string);
-	if (status != 0)
-		return status;
-	search = js_argument(args, count, 0);
-	is_regexp = js_regexp_is(search);
-	if (is_regexp) {
-		key = vm_key_from_ascii(realm->heap, "flags");
-		if (key == VM_VALUE_EMPTY)
-			return ENOMEM;
-		status = vm_get(realm, search, key, &flags);
-		if (status != 0)
-			return status;
-		if (flags == VM_VALUE_UNDEFINED || flags == VM_VALUE_NULL) {
-			status = vm_throw_type_error(realm, "String.prototype.replaceAll called with a RegExp without flags");
-			return status;
-		}
-
-		/* The flags must have g. */
-		status = vm_to_string(realm, flags, &flags_text);
-		if (status != 0)
-			return status;
-		global = 0;
-		for (index = 0; index < flags_text->length; index++) {
-			letter = vm_string_at(flags_text, index);
-			if (letter == 'g')
-				global = 1;
-		}
-
-		/* Without g replaceAll is refused. */
-		if (!global) {
-			status = vm_throw_type_error(realm, "replaceAll must be called with a global RegExp");
-			return status;
-		}
-
-		/* The regular expression's algorithm. */
-		status = js_regexp_symbol_replace(realm, search, string, js_argument(args, count, 1), result);
+	/* this must not be undefined or null. */
+	*result = VM_VALUE_UNDEFINED;
+	if (this_value == VM_VALUE_UNDEFINED || this_value == VM_VALUE_NULL) {
+		status = vm_throw_type_error(realm, "String.prototype.replaceAll called on null or undefined");
 		return status;
 	}
 
-	/* Every occurrence of a string. */
-	status = string_replace_text(realm, string, search, js_argument(args, count, 1), 1, result);
+	/* A regular expression must have g. */
+	search = js_argument(args, count, 0);
+	if (vm_value_is_object(search)) {
+		status = js_regexp_is_regexp(realm, search, &is_regexp);
+		if (status != 0)
+			return status;
+		if (is_regexp) {
+			status = string_require_global(realm, search, "replaceAll");
+			if (status != 0)
+				return status;
+		}
+	}
+
+	/* An object's Symbol.replace does the work. */
+	replacement = js_argument(args, count, 1);
+	status = string_delegate(realm, this_value, search, VM_SYMBOL_REPLACE, &replacement, 1, &done, result);
+	if (status != 0 || done)
+		return status;
+
+	/* Every occurrence of the search string. */
+	status = string_this(realm, this_value, "replaceAll", &string);
+	if (status != 0)
+		return status;
+	status = string_replace_text(realm, string, search, replacement, 1, result);
 	if (status != 0)
 		return status;
 
@@ -1854,29 +1914,24 @@ string_search(
 {
 	struct vm_string *string;
 	vm_value regexp;
-	int is_regexp;
 	int done;
 	int status;
 
-	/* An object's Symbol.search does the work (ws074-p087). */
+	/* An object's Symbol.search does the work. */
 	status = string_delegate(realm, this_value, js_argument(args, count, 0), VM_SYMBOL_SEARCH, NULL, 0, &done, result);
 	if (status != 0 || done)
 		return status;
 
-	/* The string, and the regular expression (one made from anything else). */
+	/* The string, and a regular expression made from the argument. */
 	status = string_this(realm, this_value, "search", &string);
 	if (status != 0)
 		return status;
-	regexp = js_argument(args, count, 0);
-	is_regexp = js_regexp_is(regexp);
-	if (!is_regexp) {
-		status = js_regexp_create(realm, regexp, VM_VALUE_UNDEFINED, &regexp);
-		if (status != 0)
-			return status;
-	}
+	status = js_regexp_create(realm, js_argument(args, count, 0), VM_VALUE_UNDEFINED, &regexp);
+	if (status != 0)
+		return status;
 
 	/* The search. */
-	status = js_regexp_symbol_search(realm, regexp, string, result);
+	status = string_invoke(realm, regexp, VM_SYMBOL_SEARCH, string, result);
 	if (status != 0)
 		return status;
 
@@ -1907,27 +1962,21 @@ string_split(
 	uint32_t parts;
 	uint32_t start;
 	uint32_t found;
-	int is_regexp;
 	int present;
 	int done;
 	int status;
 
-	/* An object's Symbol.split does the work (ws074-p087). */
+	/* An object's Symbol.split does the work. */
 	separator_value = js_argument(args, count, 0);
 	limit_value = js_argument(args, count, 1);
 	status = string_delegate(realm, this_value, separator_value, VM_SYMBOL_SPLIT, &limit_value, 1, &done, result);
 	if (status != 0 || done)
 		return status;
 
-	/* A regular expression splits by its own algorithm. */
+	/* The string. */
 	status = string_this(realm, this_value, "split", &string);
 	if (status != 0)
 		return status;
-	is_regexp = js_regexp_is(separator_value);
-	if (is_regexp) {
-		status = js_regexp_symbol_split(realm, separator_value, string, limit_value, result);
-		return status;
-	}
 
 	/* The limit (2^32 - 1 without one) and the separator as a string. */
 	limit = UINT32_MAX;
@@ -2085,6 +2134,8 @@ string_replace_text(
 		if (status == 0)
 			status = string_append_range(&out, string, end, *position);
 		if (status == 0)
+			status = vm_string_room(realm, out.length, text->length);
+		if (status == 0)
 			status = vm_string_append_units(text, &out);
 		end = *position + search->length;
 	}
@@ -2152,26 +2203,6 @@ string_push(
 		return status;
 
 	/* Succeeded: the value is at the end. */
-	return 0;
-}
-
-/* Tells whether a value is a regular expression (only RegExp objects for now; Symbol.match comes later). */
-static int
-string_is_regexp(
-	vm_value value)
-{
-	struct vm_object *object;
-	int is_object;
-
-	/* A RegExp object. */
-	is_object = vm_value_is_object(value);
-	if (!is_object)
-		return 0;
-	object = (struct vm_object *)vm_value_as_cell(value);
-	if (object->kind == VM_KIND_REGEXP)
-		return 1;
-
-	/* Anything else. */
 	return 0;
 }
 
@@ -2249,10 +2280,94 @@ string_delegate(
 	if (extra_count > 0)
 		arguments[1] = extra[0];
 	*done = 1;
-	status = vm_call(realm, method, argument, arguments, 2, result);
+	status = vm_call(realm, method, argument, arguments, extra_count + 1U, result);
 	if (status != 0)
 		return status;
 
 	/* Succeeded: the method's result. */
+	return 0;
+}
+
+/*
+ * Invoke(regexp, the method keyed by a well-known symbol, string): the
+ * method must be callable.
+ */
+static int
+string_invoke(
+	struct vm_realm *realm,
+	vm_value regexp,
+	int which,
+	struct vm_string *string,
+	vm_value *result)
+{
+	vm_value method;
+	vm_value argument;
+	int callable;
+	int status;
+
+	/* The method. */
+	status = vm_get(realm, regexp, vm_symbol_key(realm, which), &method);
+	if (status != 0)
+		return status;
+	callable = vm_value_is_callable(method);
+	if (!callable) {
+		status = vm_throw_type_error(realm, "RegExp method is not a function");
+		return status;
+	}
+
+	/* The call with the string. */
+	argument = vm_value_cell(string);
+	status = vm_call(realm, method, regexp, &argument, 1, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the method's result. */
+	return 0;
+}
+
+/* Refuses a regular expression whose flags have no g (matchAll and replaceAll need it). */
+static int
+string_require_global(
+	struct vm_realm *realm,
+	vm_value regexp,
+	const char *method)
+{
+	struct vm_string *flags_text;
+	vm_value flags;
+	vm_value key;
+	char message[96];
+	uint32_t index;
+	int global;
+	int status;
+
+	/* The flags. */
+	key = vm_key_from_ascii(realm->heap, "flags");
+	if (key == VM_VALUE_EMPTY)
+		return ENOMEM;
+	status = vm_get(realm, regexp, key, &flags);
+	if (status != 0)
+		return status;
+	if (flags == VM_VALUE_UNDEFINED || flags == VM_VALUE_NULL) {
+		snprintf(message, sizeof(message), "String.prototype.%s called with a RegExp without flags", method);
+		status = vm_throw_type_error(realm, message);
+		return status;
+	}
+
+	/* They must have g. */
+	status = vm_to_string(realm, flags, &flags_text);
+	if (status != 0)
+		return status;
+	global = 0;
+	for (index = 0; index < flags_text->length; index++) {
+		if (vm_string_at(flags_text, index) == 'g')
+			global = 1;
+	}
+	if (!global) {
+		snprintf(message, sizeof(message), "String.prototype.%s called with a non-global RegExp argument", method);
+		status = vm_throw_type_error(realm, message);
+		return status;
+	}
+
+	/* Succeeded. */
 	return 0;
 }

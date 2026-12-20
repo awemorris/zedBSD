@@ -12,13 +12,13 @@
 #include <errno.h>
 
 static int click_html(const struct dom_element *element, int tag);
-static int click_disabled(struct dom_element *element);
 static int click_kind(struct dom_element *element);
 static int click_event(struct bind_window *window, struct dom_element *element, const char *type, int interface, unsigned flags, struct vm_cell **root, int *canceled);
 static int click_finish(struct bind_window *window, struct dom_element *element, struct vm_cell **roots, unsigned count, int status);
 static int click_restore(struct dom_element *element, struct dom_element *previous, int checked, int indeterminate);
 static int click_submit(struct bind_window *window, struct dom_element *element);
 static int click_link(struct dom_element *element);
+static int click_space(char c);
 static int click_notify(struct bind_window *window, struct dom_element *element, int old_checked, struct vm_cell **root);
 
 /*
@@ -43,7 +43,7 @@ bind_click(
 	int status;
 
 	/* A disabled built-in or an already executing click has no script-visible side effect. */
-	disabled = click_disabled(element);
+	disabled = dom_element_disabled(element);
 	if (disabled || element->click_in_progress)
 		return 0;
 
@@ -197,6 +197,88 @@ bind_click_follow(
 	return 0;
 }
 
+/*
+ * Tells whether the link that is an element or its nearest ancestor names a
+ * browsing context to open in: a target that is not empty and not _self.
+ */
+int
+bind_click_targeted(
+	struct dom_element *element)
+{
+	struct dom_node *walk;
+	struct vm_string *target;
+	struct wb_buffer text;
+	const char *chars;
+	size_t first;
+	size_t last;
+	size_t index;
+	int targeted;
+
+	/* An input has its own activation. */
+	if (click_html(element, DOM_TAG_INPUT))
+		return 0;
+
+	/* The nearest inclusive ancestor that is a link. */
+	for (walk = &element->node; walk != NULL; walk = walk->parent) {
+		if (walk->type == DOM_ELEMENT && click_link((struct dom_element *)walk))
+			break;
+	}
+	if (walk == NULL)
+		return 0;
+
+	/* Its target attribute, without the ASCII white space around it. */
+	target = dom_attribute_ascii((struct dom_element *)walk, "target");
+	if (target == NULL)
+		return 0;
+	wb_buffer_init(&text);
+	if (vm_string_to_utf8(target, &text) != 0) {
+		wb_buffer_release(&text);
+		return 0;
+	}
+	chars = wb_buffer_string(&text);
+	first = 0;
+	last = text.length;
+	while (first < last && click_space(chars[first]))
+		first++;
+	while (last > first && click_space(chars[last - 1U]))
+		last--;
+
+	/* Empty and _self (in any case) open in the link's own context. */
+	targeted = first < last;
+	if (last - first == 5U) {
+		targeted = 0;
+		for (index = 0; index < 5U; index++) {
+			char c;
+
+			c = chars[first + index];
+			if (c >= 'A' && c <= 'Z')
+				c = (char)(c - 'A' + 'a');
+			if (c != "_self"[index]) {
+				targeted = 1;
+				break;
+			}
+		}
+	}
+	wb_buffer_release(&text);
+	return targeted;
+}
+
+/* Tells whether a character is ASCII white space. */
+static int
+click_space(
+	char c)
+{
+	return c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r';
+}
+
+/* Tells whether a form control is disabled, by its own disabled attribute or a disabled fieldset's (outside its first legend). */
+int
+bind_element_disabled(
+	struct dom_element *element)
+{
+	return dom_element_disabled(element);
+}
+
 /* Tells whether an element is a hyperlink: an HTML a or area, or an SVG a. */
 static int
 click_link(
@@ -240,98 +322,6 @@ click_html(
 
 	/* Succeeded: the element has this exact HTML local identity. */
 	return 1;
-}
-
-/* Checks effective disabling, including each disabled fieldset's first legend exception. */
-static int
-click_disabled(
-	struct dom_element *element)
-{
-	struct dom_element *ancestor;
-	struct dom_node *node;
-	struct dom_node *child;
-	struct dom_node *legend;
-	struct dom_node *path;
-	struct vm_string *attribute;
-	int control;
-	int fieldset;
-	int actual;
-
-	/* Only the built-in disabling-capable controls honor their disabled attribute. */
-	control = 0;
-
-	/* Selects only HTML interfaces that implement built-in disabling. */
-	switch (element->tag) {
-	case DOM_TAG_INPUT:
-	case DOM_TAG_BUTTON:
-	case DOM_TAG_SELECT:
-	case DOM_TAG_TEXTAREA:
-	case DOM_TAG_FIELDSET:
-	case DOM_TAG_OPTGROUP:
-	case DOM_TAG_OPTION:
-		control = click_html(element, element->tag);
-		break;
-	default:
-		break;
-	}
-
-	/* An ordinary element's unrelated disabled attribute does not suppress its click. */
-	if (!control)
-		return 0;
-
-	/* An eligible control's own disabled attribute suppresses activation. */
-	attribute = dom_attribute_ascii(element, "disabled");
-	if (attribute != NULL)
-		return 1;
-
-	/* Options and optgroups do not inherit fieldset disabling like interactive controls. */
-	if (element->tag == DOM_TAG_OPTION || element->tag == DOM_TAG_OPTGROUP)
-		return 0;
-
-	/* Each disabled ancestor independently decides whether its first legend exempts this node. */
-	for (node = element->node.parent; node != NULL; node = node->parent) {
-		/* A fragment or non-element ancestor cannot be a disabling fieldset. */
-		if (node->type != DOM_ELEMENT)
-			continue;
-
-		/* An actual HTML fieldset can impose inherited disabling. */
-		ancestor = (struct dom_element *)node;
-		fieldset = click_html(ancestor, DOM_TAG_FIELDSET);
-		if (!fieldset)
-			continue;
-
-		/* Only a disabled ancestor needs a legend exception check. */
-		attribute = dom_attribute_ascii(ancestor, "disabled");
-		if (attribute == NULL)
-			continue;
-
-		/* Only the first direct actual HTML legend supplies an exception subtree. */
-		legend = NULL;
-		for (child = node->first_child; child != NULL; child = child->next) {
-			/* Non-elements and foreign legends do not occupy the first legend slot. */
-			if (child->type != DOM_ELEMENT)
-				continue;
-
-			/* The first genuine HTML legend alone occupies the exemption slot. */
-			actual = click_html((struct dom_element *)child, DOM_TAG_LEGEND);
-			if (actual) {
-				legend = child;
-				break;
-			}
-		}
-
-		/* Climb to this ancestor's direct child to test the legend exception. */
-		path = &element->node;
-		while (path->parent != node)
-			path = path->parent;
-
-		/* An ordinary child outside the first legend subtree remains disabled. */
-		if (path != legend)
-			return 1;
-	}
-
-	/* No own attribute or non-exempt disabled fieldset suppresses activation. */
-	return 0;
 }
 
 /* Selects checkbox/radio behavior from actual input identity and current content type. */
@@ -533,7 +523,7 @@ click_submit(
 		return 0;
 
 	/* A listener can disable this nonmutable submit input before activation begins. */
-	disabled = click_disabled(element);
+	disabled = dom_element_disabled(element);
 	if (disabled)
 		return 0;
 

@@ -14,7 +14,8 @@
  * (tls.c) under the same requests.
  *
  * net_http_fetch blocks the caller while it runs: the name lookup, the
- * connection and each read (a read waits NET_HTTP_TIMEOUT at most).  The
+ * connection (each address within a short time while another remains, all
+ * within NET_HTTP_TIMEOUT) and each read (a read waits NET_HTTP_TIMEOUT at most).  The
  * asynchronous loader (loader.c) makes the same requests and reads the
  * same responses without blocking, through net_http_request_text and
  * net_http_parse_response; persistent connections and the cache are the
@@ -29,7 +30,7 @@
 #include "base/stats.h"
 #include "userland/desktop/portable.h"
 
-#include <compat/zlib/zlib.h>
+#include <zlib/zlib.h>
 
 #include <errno.h>
 #include <stdio.h>
@@ -39,27 +40,42 @@
 /* How long a connection may stay silent, in milliseconds. */
 #define NET_HTTP_TIMEOUT	30000
 
+/* How long a connect may take while another address remains, in milliseconds. */
+#define NET_HTTP_CONNECT_STEP	2000
+
 /* The most redirects a fetch follows. */
 #define NET_HTTP_REDIRECTS	20
 
 /* The largest response a fetch reads, in bytes. */
 #define NET_HTTP_MAX_RESPONSE	((size_t)256U * 1024U * 1024U)
 
+/* The language lines of every request: Japanese, then English. */
+#define NET_HTTP_LANGUAGE	"Accept-Language: ja,en-US;q=0.9,en;q=0.8\r\n"
+
 /*
- * The other headers of every request: the types a browser's navigation
- * accepts, the star, the slash and the star (written apart so that they do
- * not read as a comment) last; Japanese, then English; and the content
- * codings are added by the request's text.
+ * The types a browser's navigation accepts (a document, a frame, an object):
+ * the star, the slash and the star (written apart so that they do not read
+ * as a comment) last.  WebP and APNG are the image types the decoders read
+ * that a navigation names.
  * A server may answer "any type" with nothing a page can use: AWS WAF's
  * challenge (Amazon) sends its page, which gets the token, only
  * to a client that accepts HTML, and an empty 202 otherwise.
  */
-#define NET_HTTP_HEADERS	"Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*" "/" "*;q=0.8\r\n" \
-				"Accept-Language: ja,en-US;q=0.9,en;q=0.8\r\n"
+#define NET_HTTP_DOCUMENT_ACCEPT	"Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/apng,*" "/" "*;q=0.8\r\n"
 
-/* The fixed headers of an image's request: only the formats the decoders read. */
-#define NET_HTTP_IMAGE_HEADERS	"Accept: image/webp,image/png,image/jpeg,image/gif\r\n" \
-				"Accept-Language: ja,en-US;q=0.9,en;q=0.8\r\n"
+/*
+ * An image's Accept: the formats the decoders read (WebP, PNG, GIF, JPEG
+ * and SVG) are named first.  AVIF and JPEG XL are not named, as the
+ * decoders do not read them, so a server that varies by Accept answers
+ * with a format they do.
+ */
+#define NET_HTTP_IMAGE_ACCEPT	"Accept: image/webp,image/apng,image/svg+xml,image/*,*" "/" "*;q=0.8\r\n"
+
+/* A style sheet's Accept. */
+#define NET_HTTP_STYLE_ACCEPT	"Accept: text/css,*" "/" "*;q=0.1\r\n"
+
+/* The Accept of a script, a font and a media file: any type. */
+#define NET_HTTP_ANY_ACCEPT	"Accept: *" "/" "*\r\n"
 
 /* The kind of the blocking fetches that follow (NET_FETCH_*); each thread has its own, for the fetches it makes. */
 static PORTABLE_THREAD_LOCAL int http_fetch_kind = NET_FETCH_DOCUMENT;
@@ -70,6 +86,25 @@ net_http_set_kind(
 	int kind)
 {
 	http_fetch_kind = kind;
+}
+
+/* The Accept line a kind of fetch sends. */
+static const char *
+http_accept(
+	int kind)
+{
+	switch (kind) {
+	case NET_FETCH_IMAGE:
+		return NET_HTTP_IMAGE_ACCEPT;
+	case NET_FETCH_STYLE:
+		return NET_HTTP_STYLE_ACCEPT;
+	case NET_FETCH_SCRIPT:
+	case NET_FETCH_FONT:
+	case NET_FETCH_MEDIA:
+		return NET_HTTP_ANY_ACCEPT;
+	default:
+		return NET_HTTP_DOCUMENT_ACCEPT;
+	}
 }
 
 /*
@@ -100,6 +135,7 @@ struct http_connection {
 static int http_request(struct net_cookie_jar *jar, const struct net_url *url, const struct net_send *send, struct net_response *response, struct wb_buffer *location);
 static int http_decode_body(int encoding, struct net_response *response);
 static int http_connect(const struct net_url *url, wb_os_socket *socket);
+static int http_connect_one(const struct wb_os_addresses *found, size_t index, int more, uint64_t deadline, wb_os_socket *socket);
 static int http_send_all(const struct http_connection *connection, const unsigned char *bytes, size_t length);
 static int http_receive_all(const struct http_connection *connection, struct wb_buffer *raw);
 static int http_receive(const struct http_connection *connection, unsigned char *bytes, size_t length, size_t *received);
@@ -267,9 +303,9 @@ net_http_request_text(
 }
 
 /*
- * The same, for a kind of fetch: an image is asked for as WebP, PNG, JPEG
- * or GIF only (the decoders do not read AVIF, so a server that varies by
- * Accept answers with one that they do).
+ * The same, for a kind of fetch: each kind has its own Accept (an image is
+ * asked for in the formats the decoders read, which do not include AVIF, so a
+ * server that varies by Accept answers with one that they do).
  */
 int
 net_http_request_text_kind(
@@ -375,7 +411,6 @@ net_http_request_text_send(
 {
 	const char *target;
 	const char *method;
-	const char *fixed;
 	const char *coding;
 	int error;
 
@@ -407,12 +442,13 @@ net_http_request_text_send(
 	/* The fixed headers; a script's request keeps its own Accept and Accept-Language. */
 	if (error == 0 && kind == NET_FETCH_SCRIPT_API) {
 		if (!http_has_header(send != NULL ? send->headers : NULL, "accept"))
-			error = wb_buffer_append_string(request, "Accept: *" "/" "*\r\n");
+			error = wb_buffer_append_string(request, NET_HTTP_ANY_ACCEPT);
 		if (error == 0 && !http_has_header(send != NULL ? send->headers : NULL, "accept-language"))
-			error = wb_buffer_append_string(request, "Accept-Language: ja,en-US;q=0.9,en;q=0.8\r\n");
+			error = wb_buffer_append_string(request, NET_HTTP_LANGUAGE);
 	} else if (error == 0) {
-		fixed = kind == NET_FETCH_IMAGE ? NET_HTTP_IMAGE_HEADERS : NET_HTTP_HEADERS;
-		error = wb_buffer_append_string(request, fixed);
+		error = wb_buffer_append_string(request, http_accept(kind));
+		if (error == 0)
+			error = wb_buffer_append_string(request, NET_HTTP_LANGUAGE);
 	}
 
 	/* The content codings: one line, unless the extra lines give their own. */
@@ -711,7 +747,11 @@ http_request(
 	return 0;
 }
 
-/* Looks up a URL's host and connects to its port (the first address that answers). */
+/*
+ * Looks up a URL's host and connects to its port: the addresses in turn, each
+ * within NET_HTTP_CONNECT_STEP while another remains and all within
+ * NET_HTTP_TIMEOUT; the connected socket is blocking.
+ */
 static int
 http_connect(
 	const struct net_url *url,
@@ -723,6 +763,7 @@ http_connect(
 	size_t length;
 	size_t count;
 	size_t index;
+	uint64_t deadline;
 	int number;
 	int status;
 	int error;
@@ -749,14 +790,17 @@ http_connect(
 	if (status != 0)
 		return EHOSTUNREACH;
 
-	/* The first that accepts a connection (a blocking one; a failed one closes its socket). */
+	/* The first that accepts a connection in its time; the socket is made blocking once connected. */
 	error = ECONNREFUSED;
 	count = wb_os_addresses_count(found);
+	deadline = wb_os_monotonic_ns() + (uint64_t)NET_HTTP_TIMEOUT * 1000000U;
 	for (index = 0; index < count; index++) {
-		error = wb_os_socket_connect(found, index, 1, socket);
+		error = http_connect_one(found, index, index + 1U < count, deadline, socket);
 		if (error == 0)
 			break;
 		*socket = WB_OS_SOCKET_NONE;
+		if (error == ETIMEDOUT && wb_os_monotonic_ns() >= deadline)
+			break;
 	}
 
 	/* The addresses are no longer needed. */
@@ -765,6 +809,61 @@ http_connect(
 		return error;
 
 	/* Succeeded: the connection is open. */
+	return 0;
+}
+
+/* Connects to one address of a list within its time (a step when another address follows, else what is left). */
+static int
+http_connect_one(
+	const struct wb_os_addresses *found,
+	size_t index,
+	int more,
+	uint64_t deadline,
+	wb_os_socket *socket)
+{
+	struct wb_os_poll_item waiting;
+	uint64_t now;
+	uint64_t until;
+	uint64_t left;
+	size_t ready;
+	int error;
+
+	/* The address's own end. */
+	now = wb_os_monotonic_ns();
+	until = deadline;
+	if (more && now + (uint64_t)NET_HTTP_CONNECT_STEP * 1000000U < deadline)
+		until = now + (uint64_t)NET_HTTP_CONNECT_STEP * 1000000U;
+
+	/* A non-blocking connect, waited for (a wait a signal cut short is begun again). */
+	error = wb_os_socket_connect(found, index, 0, socket);
+	while (error == EINPROGRESS) {
+		now = wb_os_monotonic_ns();
+		if (now >= until) {
+			error = ETIMEDOUT;
+			break;
+		}
+		left = (until - now + 999999U) / 1000000U;
+		waiting.socket = *socket;
+		waiting.wants = WB_OS_POLL_WRITABLE;
+		waiting.found = 0;
+		error = wb_os_poll(&waiting, 1U, (int)left, &ready);
+		if (error != 0)
+			break;
+		error = EINPROGRESS;
+		if (ready != 0)
+			error = wb_os_socket_connect_result(*socket);
+	}
+
+	/* Connected: the sends, the reads and TLS that follow wait. */
+	if (error == 0)
+		error = wb_os_socket_set_blocking(*socket, 1);
+	if (error != 0) {
+		wb_os_socket_close(*socket);
+		*socket = WB_OS_SOCKET_NONE;
+		return error;
+	}
+
+	/* Succeeded: the socket is connected and blocking. */
 	return 0;
 }
 

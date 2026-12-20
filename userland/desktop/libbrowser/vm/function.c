@@ -43,6 +43,7 @@ struct function_proxy_roots {
 static void function_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void function_env_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void function_import_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void function_script_source_trace(struct vm_heap *heap, struct vm_cell *cell);
 
 /* The cell type of functions: objects that also hold their realm's objects through the realm's tracer. */
 const struct vm_cell_type vm_function_type = {
@@ -52,6 +53,11 @@ const struct vm_cell_type vm_function_type = {
 /* The cell type of environments: they hold their parent and their slots. */
 const struct vm_cell_type vm_env_type = {
 	"environment", function_env_trace, NULL
+};
+
+/* The cell type of script source metadata: it keeps its script's URLs alive, and nothing else. */
+const struct vm_cell_type vm_script_source_type = {
+	"script source", function_script_source_trace, NULL
 };
 
 /* An import binding keeps the target module environment alive. */
@@ -139,6 +145,7 @@ vm_function_create_native(
 	function->object.kind = VM_KIND_FUNCTION;
 	function->data = VM_VALUE_UNDEFINED;
 	function->source = VM_VALUE_UNDEFINED;
+	function->scope = VM_VALUE_UNDEFINED;
 
 	/* Acquires the heap-owned length key before defining its configurable property. */
 	key = vm_key_from_ascii(heap, "length");
@@ -255,6 +262,7 @@ vm_function_create(
 	function->object.kind = VM_KIND_FUNCTION;
 	function->data = VM_VALUE_UNDEFINED;
 	function->source = VM_VALUE_UNDEFINED;
+	function->scope = VM_VALUE_UNDEFINED;
 
 	/* Uses the parameter count before a default or rest parameter when the code records it. */
 	length = code->parameter_count;
@@ -971,6 +979,78 @@ vm_throw_stack(
 	return realm->throw_stack;
 }
 
+/*
+ * Makes the metadata of a script (see struct vm_script_source): its URL and
+ * the base URL of its import() calls (each NULL when not known) and
+ * VM_SOURCE_* flags.  Returns NULL without memory.
+ */
+struct vm_script_source *
+vm_script_source_create(
+	struct vm_heap *heap,
+	struct vm_string *url,
+	struct vm_string *base,
+	uint32_t flags)
+{
+	struct vm_script_source *source;
+	struct vm_cell *roots[2];
+	unsigned registered;
+	unsigned index;
+
+	/* The strings stay reachable while the cell is allocated, which may collect. */
+	roots[0] = NULL;
+	roots[1] = NULL;
+	if (url != NULL)
+		roots[0] = &url->cell;
+	if (base != NULL)
+		roots[1] = &base->cell;
+	registered = 0;
+	for (index = 0; index < 2U; index++) {
+		if (vm_heap_add_root(heap, &roots[index]) != 0)
+			break;
+		registered++;
+	}
+	source = NULL;
+	if (registered == 2U)
+		source = vm_heap_alloc(heap, &vm_script_source_type, sizeof(*source));
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(heap, &roots[registered]);
+	}
+	if (source == NULL)
+		return NULL;
+	source->url = url;
+	source->base = base;
+	source->flags = flags;
+
+	/* Succeeded: the metadata, not yet attached to any function. */
+	return source;
+}
+
+/*
+ * Reads function->source (or a frame's) as script source metadata; NULL
+ * when the value is not one (undefined when the function has none).
+ */
+const struct vm_script_source *
+vm_script_source_of(
+	vm_value source)
+{
+	struct vm_cell *cell;
+	int managed;
+
+	/* Only a cell can be one. */
+	managed = vm_value_is_cell(source);
+	if (!managed)
+		return NULL;
+
+	/* Only this type of cell is, whatever else the embedder keeps there. */
+	cell = vm_value_as_cell(source);
+	if (cell->type != &vm_script_source_type)
+		return NULL;
+
+	/* Succeeded: the metadata. */
+	return (const struct vm_script_source *)cell;
+}
+
 /* Owns direct invocation values without depending on conservative C-stack scanning. */
 static int
 function_retain(
@@ -1322,6 +1402,11 @@ function_run_native(
 	vm_value saved[2];
 	int status;
 
+	/* A native nested too deep for the C stack is a stack overflow for the script. */
+	status = vm_stack_check(realm);
+	if (status != 0)
+		return status;
+
 	/* Retains suspended callee and new.target edges before temporarily replacing them. */
 	saved[0] = realm->callee;
 	saved[1] = realm->new_target;
@@ -1413,8 +1498,28 @@ function_trace(
 
 	/* The embedding owns source interpretation; functions only retain its managed value. */
 	vm_heap_mark_value(heap, function->source);
+	vm_heap_mark_value(heap, function->scope);
 
 	/* Succeeded: the function's owned graph was marked. */
+	return;
+}
+
+/* Marks the URLs a source metadata cell holds. */
+static void
+function_script_source_trace(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	struct vm_script_source *source;
+
+	/* The URLs are the only cells it refers to; it holds no Document and no realm. */
+	source = (struct vm_script_source *)cell;
+	if (source->url != NULL)
+		vm_heap_mark(heap, &source->url->cell);
+	if (source->base != NULL)
+		vm_heap_mark(heap, &source->base->cell);
+
+	/* Succeeded: the URL is kept. */
 	return;
 }
 

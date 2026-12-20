@@ -181,7 +181,7 @@ file, and the ports tree uses the same cross environment.
 
 **`foreign.mk`** has targets for the host side, not for building a zedBSD platform: `mikuscape-win32` and
 `terminal-win32` (Windows). The Keiland desktop's Linux and FreeBSD builds are not part of the zedBSD build: they are
-`apps/keiland-linux/Makefile` and `apps/keiland-freebsd/Makefile` (`mk/tools/keiland-prerequisites.sh` checks whether the
+`apps/keiland/linux/Makefile` and `apps/keiland/freebsd/Makefile` (`mk/tools/keiland-prerequisites.sh` checks whether the
 host's packages are sufficient).
 
 ### 3.3 libc, userland, rootfs and tracking
@@ -269,7 +269,7 @@ targets):
 |---|---|---|
 | `defaults.mk` | `ARCHITECTURE` and `BOARD`, the defaults of `CONFIG_*`, and the list of packages to include with `CONFIG_USERLAND_PROGRAMS +=` | (variables only) |
 | `libc.mk` | Reads `mk/libc.mk` and sets the platform's flags (`<ARCH>_LIBC_STATIC_CFLAGS`, `..._DYNAMIC_CFLAGS`) and rules | `libc-platform`. In `$(BUILD)/libc/`: `libc.a`, `libc.so`, `libm.a`, `libpthread.a`, `libdl.a`, `librt.a` and `libxnet.a` (empty archives: the C library carries their functions), `libutil.a`/`.so`, `ld.so` (`src/rtld`), `libc.o`, `crt0.o`, `crt1.o`, `libzedbsd-compiler-rt.a`/`.o` and `libclang_rt.builtins.a` |
-| `sysroot.mk` | Copies the public headers (`include/libc`, `include/uapi`, `userland/desktop/include`) to `$(BUILD)/sysroot/usr/include`, and the libraries, crt files and linker scripts (`user.ld`, `vmunix.ld`) under `usr/lib`; shared libraries are also placed in `$(BUILD)/dynamic/`. Finally it links a small program as a check | `sysroot-platform`, stamp `$(BUILD)/sysroot/.zedbsd-sysroot-complete` |
+| `sysroot.mk` | Copies the public headers (`include/libc`, `include/uapi`) to `$(BUILD)/sysroot/usr/include`, and the libraries, crt files and linker scripts (`user.ld`, `vmunix.ld`) under `usr/lib`; shared libraries are also placed in `$(BUILD)/dynamic/`. Finally it links a small program as a check | `sysroot-platform`, stamp `$(BUILD)/sysroot/.zedbsd-sysroot-complete` |
 | `vmunix.mk` | Reads `mk/kernel.mk` and sets `KERN_CPPFLAGS` and `KERN_CFLAGS`, the HAL and platform kernel sources (`KERN_SOURCES`, `KERN_ASM`), the object list `VMUNIX_OBJS` and the link rule | `vmunix-platform`, `$(BUILD)/vmunix`. After linking, it checks that there are no unresolved symbols |
 | `firmware.mk` | Fetches firmware and device trees (an empty target on platforms that have none) | `firmware-platform`, `firmware-licenses-platform` |
 | `bootloader.mk` | Builds the files used for booting (an empty target on platforms that have none) | `bootloader-platform` |
@@ -407,7 +407,7 @@ A rule that links or builds an output and then runs a check on it writes to `$@.
 | Tool | Contents |
 |---|---|
 | `gen-cross-toolchain.sh`, `gen-meson-cross.sh` | Called by `cross-env.mk`. They generate the compiler wrappers and the CMake and Meson files |
-| `keiland-prerequisites.sh` | Called by `apps/keiland-linux/Makefile` and `apps/keiland-freebsd/Makefile`. It checks the host's packages |
+| `keiland-prerequisites.sh` | Called by `apps/keiland/linux/Makefile` and `apps/keiland/freebsd/Makefile`. It checks the host's packages |
 | `gen-removed-files.py` | From the packages' records, builds the "list of moved files" that `sysinst prune-moved` uses |
 | `installer-manifest.py`, `installer-units.py`, `installer-live.py`, `installer-root-size.py` | Split the installer's image into units and assemble it |
 | `tr.py` | Keiland's translation catalogs |

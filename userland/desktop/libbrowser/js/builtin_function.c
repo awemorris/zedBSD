@@ -207,7 +207,7 @@ function_call_constructor(
 	}
 
 	/* Evaluation reads the completed UTF-16 source and publishes its result. */
-	status = js_builtin_evaluate(realm, text, 0, result);
+	status = js_builtin_evaluate_dynamic(realm, text, 0, result);
 
 cleanup:
 	/* The native source buffer is released on success and every failure. */
@@ -797,11 +797,9 @@ function_bound_name(
 
 	/* The prefix stays alive until the joined name owns its characters. */
 	roots[1] = &prefix->cell;
-	joined = vm_string_concat(realm->heap, prefix, (struct vm_string *)vm_value_as_cell(value));
-	if (joined == NULL) {
-		status = ENOMEM;
+	status = vm_concat(realm, prefix, (struct vm_string *)vm_value_as_cell(value), &joined);
+	if (status != 0)
 		goto cleanup;
-	}
 
 	/* Succeeded: the name. */
 	*name = vm_value_cell(joined);

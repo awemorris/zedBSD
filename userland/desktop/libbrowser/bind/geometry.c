@@ -36,6 +36,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* How long the user's scrolls stop before the scrollend event follows (milliseconds). */
+#define GEOMETRY_SCROLL_SETTLE_MS 100.0
+
 /*
  * The measures of an element the getters report (the part a getter asks
  * geometry_measure for).
@@ -93,6 +96,8 @@ struct geometry_rect_member {
 static int geometry_measure(struct vm_realm *realm, vm_value this_value, int part, vm_value *result);
 static int geometry_element_this(struct vm_realm *realm, vm_value this_value, struct dom_element **element);
 static int geometry_box(struct bind_window *window, struct dom_element *element, struct bind_box *box);
+static int geometry_target(struct bind_window *window, struct dom_element *anchor, const double *part, struct bind_box *box);
+static void geometry_reveal(struct bind_window *window, struct dom_element *element, int block_align, int inline_align);
 static void geometry_element_scroll(struct bind_window *window, struct dom_element *element, double x, int given_x, double y, int given_y);
 static int geometry_is_root(const struct bind_window *window, const struct dom_element *element);
 static void geometry_scroll(const struct bind_window *window, double *x, double *y);
@@ -889,8 +894,12 @@ enum {
 	ALIGN_START,
 	ALIGN_END,
 	ALIGN_CENTER,
-	ALIGN_NEAREST
+	ALIGN_NEAREST,
+	ALIGN_CENTER_IF_NEEDED
 };
+
+/* How many frames a target is brought into view through (as page_frame_owner goes). */
+#define GEOMETRY_FRAME_DEPTH	16
 
 /* Reads a scrollIntoView alignment option ("start", "end", "center" or "nearest"); the default stays when it is absent. */
 static int
@@ -945,6 +954,14 @@ geometry_align_distance(
 			return t0 - s0;
 		return t1 - s1;
 	}
+	if (align == ALIGN_CENTER_IF_NEEDED) {
+		/* Inside the port, or over all of it, stays; partly in, the nearer edge; out of it, the center. */
+		if ((t0 >= s0 && t1 <= s1) || (t0 <= s0 && t1 >= s1))
+			return 0.0;
+		if (t1 > s0 && t0 < s1)
+			return geometry_align_distance(ALIGN_NEAREST, flip, t0, t1, s0, s1);
+		return (t0 + t1) / 2.0 - (s0 + s1) / 2.0;
+	}
 	if (align == ALIGN_CENTER)
 		return (t0 + t1) / 2.0 - (s0 + s1) / 2.0;
 	if ((align == ALIGN_START) != (flip != 0))
@@ -967,19 +984,9 @@ bind_scroll_into_view(
 {
 	struct bind_window *window;
 	struct dom_element *element;
-	struct dom_element *scroller;
-	const struct dom_node *walk;
-	struct bind_box box;
-	struct bind_box port;
 	vm_value argument;
-	double scroll_x;
-	double scroll_y;
-	double y;
-	double dx;
-	double dy;
 	int block_align;
 	int inline_align;
-	int found;
 	int status;
 
 	/* The element and where its edges go. */
@@ -1001,42 +1008,152 @@ bind_scroll_into_view(
 		block_align = ALIGN_END;
 	}
 
-	/* Nothing moves for an element without a box. */
-	found = geometry_box(window, element, &box);
-	if (!found)
-		return 0;
-
-	/* The scroll containers around it, nearest first (the root and the body scroll with the document). */
-	for (walk = dom_flat_parent(&element->node); walk != NULL; walk = dom_flat_parent(walk)) {
-		if (walk->type != DOM_ELEMENT)
-			continue;
-		scroller = (struct dom_element *)walk;
-		if (walk->parent == &window->document->node || (walk->parent != NULL && walk->parent->parent == &window->document->node))
-			continue;
-		if (!geometry_box(window, scroller, &port) || !port.block || !port.scrolls)
-			continue;
-		found = geometry_box(window, element, &box);
-		if (!found)
-			return 0;
-
-		/* The block axis is the vertical one in a horizontal writing mode. */
-		dx = geometry_align_distance(port.scroll_vertical ? block_align : inline_align, port.scroll_flip_x, box.x, box.x + box.width,
-		    port.x + port.border_left, port.x + port.width - port.border_right);
-		dy = geometry_align_distance(port.scroll_vertical ? inline_align : block_align, port.scroll_flip_y, box.y, box.y + box.height,
-		    port.y + port.border_top, port.y + port.height - port.border_bottom);
-		geometry_element_scroll(window, scroller, scroller->scroll_x + dx, 1, scroller->scroll_y + dy, 1);
-	}
-
-	/* The document scrolls down to the block edge. */
-	found = geometry_box(window, element, &box);
-	if (!found)
-		return 0;
-	geometry_scroll(window, &scroll_x, &scroll_y);
-	y = scroll_y + geometry_align_distance(block_align, 0, box.y, box.y + box.height, scroll_y, scroll_y + window->viewport_height);
-
-	/* Succeeded: the document scrolls there. */
-	geometry_scroll_move(window, scroll_x, y);
+	/* Succeeded: the element's scroll containers, document and frames move. */
+	geometry_reveal(window, element, block_align, inline_align);
 	return 0;
+}
+
+/*
+ * Finds where a target is in its window's document, in CSS pixels: the anchor's border box, or the part of it that
+ * starts part[0], part[1] from its top left and is part[2] by part[3] (part NULL for all of it).  Reports whether the
+ * anchor has a box.
+ */
+static int
+geometry_target(
+	struct bind_window *window,
+	struct dom_element *anchor,
+	const double *part,
+	struct bind_box *box)
+{
+	int found;
+
+	found = geometry_box(window, anchor, box);
+	if (!found)
+		return 0;
+	if (part != NULL) {
+		box->x += part[0];
+		box->y += part[1];
+		box->width = part[2];
+		box->height = part[3];
+	}
+	return 1;
+}
+
+/*
+ * Scrolls so that an element is in view, as scrollIntoView and focus() do: the scroll containers around it, nearest first,
+ * then its document (down to the block edge; the document does not scroll sideways), then, for an element of an iframe's
+ * document, the same in the document the iframe is in, for the part of the iframe's content box the element is in.  An element without a box moves nothing.
+ */
+static void
+geometry_reveal(
+	struct bind_window *window,
+	struct dom_element *element,
+	int block_align,
+	int inline_align)
+{
+	struct bind_window *parent;
+	struct dom_element *anchor;
+	struct dom_element *scroller;
+	struct dom_element *frame;
+	const struct dom_node *walk;
+	const double *part;
+	struct bind_box box;
+	struct bind_box port;
+	double piece[4];
+	double scroll_x;
+	double scroll_y;
+	double width;
+	double height;
+	double left;
+	double top;
+	double right;
+	double bottom;
+	double y;
+	double dx;
+	double dy;
+	int depth;
+
+	anchor = element;
+	part = NULL;
+	for (depth = 0; depth < GEOMETRY_FRAME_DEPTH; depth++) {
+		/* Nothing moves for a target without a box. */
+		if (!geometry_target(window, anchor, part, &box))
+			return;
+
+		/* The scroll containers around it, nearest first (the root and the body scroll with the document). */
+		for (walk = dom_flat_parent(&anchor->node); walk != NULL; walk = dom_flat_parent(walk)) {
+			if (walk->type != DOM_ELEMENT)
+				continue;
+			scroller = (struct dom_element *)walk;
+			if (walk->parent == &window->document->node || (walk->parent != NULL && walk->parent->parent == &window->document->node))
+				continue;
+			if (!geometry_box(window, scroller, &port) || !port.block || !port.scrolls)
+				continue;
+			if (!geometry_target(window, anchor, part, &box))
+				return;
+
+			/* The block axis is the vertical one in a horizontal writing mode. */
+			dx = geometry_align_distance(port.scroll_vertical ? block_align : inline_align, port.scroll_flip_x, box.x, box.x + box.width,
+			    port.x + port.border_left, port.x + port.width - port.border_right);
+			dy = geometry_align_distance(port.scroll_vertical ? inline_align : block_align, port.scroll_flip_y, box.y, box.y + box.height,
+			    port.y + port.border_top, port.y + port.height - port.border_bottom);
+			geometry_element_scroll(window, scroller, scroller->scroll_x + dx, 1, scroller->scroll_y + dy, 1);
+		}
+
+		/* The document scrolls down to the block edge. */
+		if (!geometry_target(window, anchor, part, &box))
+			return;
+		geometry_scroll(window, &scroll_x, &scroll_y);
+		y = scroll_y + geometry_align_distance(block_align, 0, box.y, box.y + box.height, scroll_y, scroll_y + window->viewport_height);
+		geometry_scroll_move(window, scroll_x, y);
+
+		/* An iframe's document: the iframe that shows it, in its own document, takes the target on. */
+		frame = window->frame;
+		if (frame == NULL || bind_frame_child(&frame->node) != window || frame->node.document == NULL)
+			return;
+		parent = frame->node.document->view;
+		if (parent == NULL || parent == window)
+			return;
+		if (!geometry_box(parent, frame, &port))
+			return;
+
+		/* Where the target is in the iframe's viewport, after its document has scrolled to show it. */
+		if (!geometry_target(window, anchor, part, &box))
+			return;
+		geometry_scroll(window, &scroll_x, &scroll_y);
+		box.x -= scroll_x;
+		box.y -= scroll_y;
+
+		/* The part of the iframe's content box the target is in (all of it when the target is outside). */
+		width = port.width - port.border_left - port.padding_left - port.border_right - port.padding_right;
+		height = port.height - port.border_top - port.padding_top - port.border_bottom - port.padding_bottom;
+		left = box.x < 0.0 ? 0.0 : box.x;
+		top = box.y < 0.0 ? 0.0 : box.y;
+		right = box.x + box.width > width ? width : box.x + box.width;
+		bottom = box.y + box.height > height ? height : box.y + box.height;
+		if (right <= left || bottom <= top) {
+			left = 0.0;
+			top = 0.0;
+			right = width;
+			bottom = height;
+		}
+		piece[0] = port.border_left + port.padding_left + left;
+		piece[1] = port.border_top + port.padding_top + top;
+		piece[2] = right - left;
+		piece[3] = bottom - top;
+		part = piece;
+		anchor = frame;
+		window = parent;
+	}
+}
+
+/* Brings a focused element into view as focus() does (bind.h). */
+void
+bind_scroll_focus_into_view(
+	struct bind_window *window,
+	struct dom_element *element)
+{
+	geometry_reveal(window, element, ALIGN_CENTER_IF_NEEDED, ALIGN_CENTER_IF_NEEDED);
 }
 
 /* Reports how far the document is scrolled across (scrollX and pageXOffset). */
@@ -1125,7 +1242,9 @@ geometry_measure(
 	/* The document's size and scroll, which the root reports. */
 	document_width = 0.0;
 	document_height = 0.0;
-	if (root && window->host.document_size != NULL)
+	if (root && window->frame != NULL && window->host.child_document_size != NULL)
+		window->host.child_document_size(window->host.context, window, &document_width, &document_height);
+	else if (root && window->frame == NULL && window->host.document_size != NULL)
 		window->host.document_size(window->host.context, &document_width, &document_height);
 	geometry_scroll(window, &scroll_x, &scroll_y);
 
@@ -1351,6 +1470,7 @@ geometry_element_scroll(
 	element->scroll_x = next_x;
 	element->scroll_y = next_y;
 	dom_note_change(&element->node, DOM_CHANGE_SCROLL, NULL, NULL);
+	(void)bind_note_scroll(&element->node, 0);
 }
 
 /* Finds how far the document is scrolled, in CSS pixels (0 when the host does not say). */
@@ -1364,9 +1484,34 @@ geometry_scroll(
 	*x = 0.0;
 	*y = 0.0;
 
-	/* The host's scroll. */
+	/* A frame's document keeps its own; the page's is the host's. */
+	if (window->frame != NULL && window->document != NULL) {
+		*x = window->document->scroll_x;
+		*y = window->document->scroll_y;
+		return;
+	}
 	if (window->host.scroll != NULL)
 		window->host.scroll(window->host.context, x, y);
+}
+
+/* Finds how far the window's document is scrolled (geometry_scroll, for the rest of the binding). */
+void
+bind_window_scroll(
+	const struct bind_window *window,
+	double *x,
+	double *y)
+{
+	geometry_scroll(window, x, y);
+}
+
+/* Scrolls the window's document to a place (geometry_scroll_move, for the rest of the binding). */
+void
+bind_window_scroll_move(
+	struct bind_window *window,
+	double x,
+	double y)
+{
+	geometry_scroll_move(window, x, y);
 }
 
 /* Rounds a measure to whole pixels, halves up. */
@@ -1409,6 +1554,27 @@ geometry_rect_create(
 
 	/* Succeeded: the rectangle. */
 	*value = vm_value_cell(object);
+	return 0;
+}
+
+/* Makes a DOMRect with a place and a size, for the other parts of the binding. */
+int
+bind_rect_create(
+	struct bind_window *window,
+	double x,
+	double y,
+	double width,
+	double height,
+	vm_value *value)
+{
+	int status;
+
+	/* The same object a DOMRect's getBoundingClientRect gives. */
+	status = geometry_rect_create(window, x, y, width, height, value);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the rectangle. */
 	return 0;
 }
 
@@ -1934,6 +2100,13 @@ geometry_scroll_move(
 	double x,
 	double y)
 {
+	/* A frame's document, which the host keeps inside it. */
+	if (window->frame != NULL) {
+		if (window->host.child_scroll_to != NULL)
+			window->host.child_scroll_to(window->host.context, window, x, y);
+		return;
+	}
+
 	/* Nothing without a host that scrolls. */
 	if (window->host.scroll_to == NULL)
 		return;
@@ -1974,5 +2147,345 @@ geometry_stops_offset(
 	}
 
 	/* Any other element is not. */
+	return 0;
+}
+
+/* Finds a scroll event of a kind at a target in the window's list (its index), or reports none. */
+static int
+geometry_scroll_find(
+	const struct bind_window *window,
+	const struct dom_node *target,
+	int kind,
+	size_t *index)
+{
+	const struct bind_scroll_pending *item;
+	size_t at;
+
+	for (at = 0; at < window->scroll_pending.count; at++) {
+		item = wb_vector_at(&window->scroll_pending, at);
+		if (item->target == target && item->kind == kind) {
+			*index = at;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/* Takes the scroll event at an index off the list, the later ones moved down. */
+static void
+geometry_scroll_remove(
+	struct bind_window *window,
+	size_t index)
+{
+	struct bind_scroll_pending *items;
+
+	items = window->scroll_pending.items;
+	memmove(&items[index], &items[index + 1U], (window->scroll_pending.count - index - 1U) * sizeof(items[0]));
+	window->scroll_pending.count--;
+}
+
+/* Adds a scroll event of a kind at a target unless it waits already. */
+static int
+geometry_scroll_add(
+	struct bind_window *window,
+	struct dom_node *target,
+	int kind)
+{
+	struct bind_scroll_pending item;
+	size_t index;
+	int status;
+
+	if (geometry_scroll_find(window, target, kind, &index))
+		return 0;
+	item.target = target;
+	item.kind = kind;
+	status = wb_vector_push(&window->scroll_pending, &item);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the event waits. */
+	return 0;
+}
+
+/* Tells whether an attribute of an element has a name (ASCII). */
+static int
+geometry_has_attribute(
+	const struct dom_element *element,
+	const char *name)
+{
+	size_t index;
+
+	for (index = 0; index < element->attribute_count; index++) {
+		if (element->attributes[index].ns == DOM_NS_NONE && vm_string_equal_ascii(element->attributes[index].name, name))
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * Tells whether anything may hear a scroll event at a target: a listener or handler of scroll or scrollend
+ * was added in the window, or a handler content attribute the parser set stands for one (the element's own;
+ * for the document, the onscroll of the body or frameset, which is the window's, and a body's or frameset's
+ * own onscroll is not its own but the window's).
+ */
+static int
+geometry_scroll_wanted(
+	const struct bind_window *window,
+	const struct dom_node *target)
+{
+	const struct dom_node *root;
+	const struct dom_node *body;
+	const struct dom_element *element;
+
+	if (window->scroll_watched)
+		return 1;
+	if (target->type == DOM_ELEMENT) {
+		element = (const struct dom_element *)target;
+		if (element->ns != DOM_NS_HTML && element->ns != DOM_NS_SVG && element->ns != DOM_NS_MATHML)
+			return 0;
+		if (dom_element_is(target, DOM_NS_HTML, DOM_TAG_BODY) || dom_element_is(target, DOM_NS_HTML, DOM_TAG_FRAMESET))
+			return geometry_has_attribute(element, "onscrollend");
+		return geometry_has_attribute(element, "onscroll") || geometry_has_attribute(element, "onscrollend");
+	}
+
+	/* The document: the window's handler, from the first body or frameset of the root element. */
+	for (root = window->document->node.first_child; root != NULL && root->type != DOM_ELEMENT; root = root->next)
+		continue;
+	if (root == NULL || !dom_element_is(root, DOM_NS_HTML, DOM_TAG_HTML))
+		return 0;
+	for (body = root->first_child; body != NULL; body = body->next) {
+		if (dom_element_is(body, DOM_NS_HTML, DOM_TAG_BODY) || dom_element_is(body, DOM_NS_HTML, DOM_TAG_FRAMESET))
+			return geometry_has_attribute((const struct dom_element *)body, "onscroll");
+	}
+	return 0;
+}
+
+/*
+ * Notes that a document's viewport (the document node) or an element was scrolled: its scroll event waits
+ * for the next rendering update, with its scrollend (a script's scroll is done at once; the user's when no
+ * scroll of the user's followed for a while).  The update is asked for only when something may hear them.
+ * The callers ignore a failure for memory: that scroll's events are lost, nothing else.
+ */
+int
+bind_note_scroll(
+	struct dom_node *target,
+	int user)
+{
+	struct bind_window *window;
+	size_t index;
+	int status;
+
+	window = target->document != NULL ? target->document->view : NULL;
+	if (target->type == DOM_DOCUMENT)
+		window = ((struct dom_document *)target)->view;
+	if (window == NULL || window->detached || window->document == NULL)
+		return 0;
+	status = geometry_scroll_add(window, target, BIND_SCROLL_EVENT);
+	if (status == 0 && !user) {
+		if (geometry_scroll_find(window, target, BIND_SCROLL_SETTLING, &index))
+			geometry_scroll_remove(window, index);
+		status = geometry_scroll_add(window, target, BIND_SCROLL_END);
+	}
+	if (status == 0 && user) {
+		status = geometry_scroll_add(window, target, BIND_SCROLL_SETTLING);
+		window->scroll_settle_due = window->now + GEOMETRY_SCROLL_SETTLE_MS;
+	}
+	if (status != 0)
+		return status;
+	(void)bind_intersection_note(window);
+	if (!geometry_scroll_wanted(window, target))
+		return 0;
+	status = bind_rendering_request(window);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the events wait, and the next update fires them. */
+	return 0;
+}
+
+/* The user's scrolls that settled get their scrollend in the next rendering update. */
+int
+bind_scroll_settle(
+	struct bind_window *window)
+{
+	struct bind_scroll_pending *item;
+	size_t index;
+	size_t other;
+	int moved;
+	int status;
+
+	if (window->scroll_settle_due > window->now)
+		return 0;
+	moved = 0;
+	index = 0;
+	while (index < window->scroll_pending.count) {
+		item = wb_vector_at(&window->scroll_pending, index);
+		if (item->kind != BIND_SCROLL_SETTLING) {
+			index++;
+			continue;
+		}
+		if (geometry_scroll_find(window, item->target, BIND_SCROLL_END, &other)) {
+			geometry_scroll_remove(window, index);
+			continue;
+		}
+		item->kind = BIND_SCROLL_END;
+		if (geometry_scroll_wanted(window, item->target))
+			moved = 1;
+		index++;
+	}
+	if (!moved)
+		return 0;
+	status = bind_rendering_request(window);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the settled scrolls have their scrollend in the next update. */
+	return 0;
+}
+
+/* A listener or handler of scroll or scrollend makes the window fire its scroll events (from the next update on). */
+void
+bind_scroll_watch(
+	struct bind_window *window,
+	vm_value target,
+	const struct vm_string *type)
+{
+	struct dom_node *node;
+	struct bind_window *other;
+
+	if (!vm_string_equal_ascii(type, "scroll") && !vm_string_equal_ascii(type, "scrollend"))
+		return;
+	other = NULL;
+	node = bind_node_of(target);
+	if (node != NULL && node->document != NULL)
+		other = node->document->view;
+	if (node != NULL && node->type == DOM_DOCUMENT)
+		other = ((struct dom_document *)node)->view;
+	if (!window->scroll_watched) {
+		window->scroll_watched = 1;
+		if (window->scroll_pending.count != 0)
+			(void)bind_rendering_request(window);
+	}
+	if (other != NULL && other != window && !other->scroll_watched) {
+		other->scroll_watched = 1;
+		if (other->scroll_pending.count != 0)
+			(void)bind_rendering_request(other);
+	}
+}
+
+/* Marks the targets of the scroll events that wait. */
+void
+bind_scroll_trace(
+	struct vm_heap *heap,
+	struct bind_window *window)
+{
+	const struct bind_scroll_pending *item;
+	size_t index;
+
+	for (index = 0; index < window->scroll_pending.count; index++) {
+		item = wb_vector_at(&window->scroll_pending, index);
+		vm_heap_mark(heap, &item->target->cell);
+	}
+}
+
+/*
+ * The scroll steps of a rendering update: the scroll and scrollend events that wait, in the order they
+ * came (one at a document bubbles to its window; one at an element does not bubble).  The ones of a user's
+ * scroll that has not settled stay; events that come while these run wait for the next update.
+ */
+int
+bind_scroll_steps(
+	struct bind_window *window)
+{
+	struct wb_vector taken;
+	struct bind_scroll_pending *item;
+	struct bind_scroll_pending kept;
+	struct vm_cell **roots;
+	size_t index;
+	size_t count;
+	int canceled;
+	int status;
+
+	if (window->scroll_pending.count == 0 || window->detached)
+		return 0;
+
+	/* The ones to fire leave the list; a settling one stays. */
+	wb_vector_init(&taken, sizeof(struct bind_scroll_pending));
+	count = 0;
+	status = 0;
+	for (index = 0; index < window->scroll_pending.count && status == 0; index++) {
+		item = wb_vector_at(&window->scroll_pending, index);
+		if (item->kind == BIND_SCROLL_SETTLING) {
+			kept = *item;
+			*(struct bind_scroll_pending *)wb_vector_at(&window->scroll_pending, count) = kept;
+			count++;
+			continue;
+		}
+		if (item->target->document != window->document && item->target != &window->document->node)
+			continue;
+		if (!geometry_scroll_wanted(window, item->target))
+			continue;
+		status = wb_vector_push(&taken, item);
+	}
+	window->scroll_pending.count = count;
+	if (status != 0) {
+		wb_vector_release(&taken);
+		return status;
+	}
+
+	/* The targets stay alive while the listeners run. */
+	roots = NULL;
+	if (taken.count != 0) {
+		roots = calloc(taken.count, sizeof(*roots));
+		if (roots == NULL) {
+			wb_vector_release(&taken);
+			return ENOMEM;
+		}
+	}
+	for (index = 0; index < taken.count && status == 0; index++) {
+		item = wb_vector_at(&taken, index);
+		roots[index] = &item->target->cell;
+		status = vm_heap_add_root(window->realm->heap, &roots[index]);
+		if (status != 0)
+			roots[index] = NULL;
+	}
+
+	for (index = 0; index < taken.count && status == 0 && !window->detached; index++) {
+		item = wb_vector_at(&taken, index);
+		status = bind_fire_event(window, item->target, item->kind == BIND_SCROLL_EVENT ? "scroll" : "scrollend",
+		    item->target->type == DOM_DOCUMENT ? BIND_EVENT_BUBBLES : 0, &canceled);
+		if (status == 0)
+			status = bind_checkpoint(window);
+	}
+
+	for (index = 0; index < taken.count; index++) {
+		if (roots[index] != NULL)
+			vm_heap_remove_root(window->realm->heap, &roots[index]);
+	}
+	free(roots);
+	wb_vector_release(&taken);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the events that waited were fired. */
+	return 0;
+}
+
+/* Reports when the user's scrolls settle, when a settling one may be heard (0: none waits). */
+int
+bind_scroll_settle_due(
+	const struct bind_window *window,
+	double *due)
+{
+	const struct bind_scroll_pending *item;
+	size_t index;
+
+	for (index = 0; index < window->scroll_pending.count; index++) {
+		item = wb_vector_at(&window->scroll_pending, index);
+		if (item->kind == BIND_SCROLL_SETTLING && geometry_scroll_wanted(window, item->target)) {
+			*due = window->scroll_settle_due;
+			return 1;
+		}
+	}
 	return 0;
 }

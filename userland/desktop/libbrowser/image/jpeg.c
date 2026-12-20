@@ -6,7 +6,7 @@
  */
 
 /*
- * JPEG through libjpeg-compat: the whole file from memory, rows of RGB,
+ * JPEG through libjpeg: the whole file from memory, rows of RGB,
  * gray or CMYK packed into the bitmap.  CMYK is made RGB as browsers make
  * it: an Adobe file stores its channels inverted, so red is C * K / 255 of
  * the stored values; a file without the Adobe marker stores them plain.
@@ -15,7 +15,7 @@
 
 #include "image/image.h"
 
-#include <compat/jpeglib.h>
+#include <jpeglib.h>
 
 #include <errno.h>
 #include <setjmp.h>
@@ -37,7 +37,7 @@ static void jpeg_image_row(const struct jpeg_decompress_struct *cinfo, const JSA
 static uint32_t jpeg_image_pixel(unsigned red, unsigned green, unsigned blue);
 
 /*
- * Decodes a JPEG file into a bitmap; EINVAL when libjpeg-compat refuses
+ * Decodes a JPEG file into a bitmap; EINVAL when libjpeg refuses
  * it.
  */
 int

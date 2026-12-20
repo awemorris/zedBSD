@@ -56,6 +56,9 @@
 /* How long a task of the script thread runs before it counts as a long one, in microseconds (the threshold of the W3C Long Tasks API). */
 #define FRONT_LONG_TASK_US	50000
 
+/* How long the program waits at the view's end for the task that runs to end by itself, in milliseconds. */
+#define FRONT_CLOSE_WAIT_MS	1000U
+
 /* The time between two frames a view commits at most when no present came (60 frames a second), in microseconds. */
 #define FRONT_FRAME_US		16667
 
@@ -74,6 +77,7 @@ enum front_kind {
 	FRONT_STOP,
 	FRONT_RESIZE,
 	FRONT_SCHEME,
+	FRONT_SCREEN,
 	FRONT_SCROLL_TO,
 	FRONT_OVERSCROLL,
 	FRONT_MOVE,
@@ -82,6 +86,7 @@ enum front_kind {
 	FRONT_WHEEL,
 	FRONT_TOUCH,
 	FRONT_TOUCH_TAP,
+	FRONT_SCROLL_GESTURE,
 	FRONT_KEY,
 	FRONT_FOCUS,
 	FRONT_FOCUS_FIELD,
@@ -250,6 +255,10 @@ struct view_front {
 	size_t presses;
 	int rung;
 	int ending;
+	/* The script thread left its loop for the view's end (set under the lock; the program waits for it a moment). */
+	int closing;
+	/* The program is stopping the page's work (front_navigation) at the end: the script thread waits before it closes the view. */
+	int stopping;
 	int created;
 	int error;
 	struct browser_view_options options;
@@ -311,6 +320,7 @@ static void front_input_settle(struct view_front *front, const struct wb_vector 
 static void front_unit_noted(void *context, int64_t length_us, int counted);
 static int front_scroll_superseded(const struct wb_vector *taken, size_t index);
 static void front_navigation(struct view_front *front);
+static void front_abort_waits(struct view_front *front);
 static int front_note(struct view_front *front, struct front_note *note);
 static void front_note_free(struct front_note *note);
 static void front_item_free(struct front_item *item);
@@ -444,18 +454,45 @@ view_front_destroy(
 	struct front_item *item;
 	struct front_note *note;
 	size_t index;
-
-	/* The page's work is stopped where it is. */
-	front = view_front_of(view);
-	front_navigation(front);
+	uint64_t until;
+	uint64_t now;
+	uint32_t left;
+	int stop;
 
 	/* The end, which the script thread sees before any entry left. */
+	front = view_front_of(view);
 	wb_mutex_lock(&front->lock);
 
 	portable_atomic_store(&front->ending, 1, PORTABLE_RELEASE);
-	wb_cond_signal(&front->changed);
+	wb_cond_broadcast(&front->changed);
+
+	/* A moment for the task that runs to end by itself, so that the page hears that it closes. */
+	until = wb_os_monotonic_ns() + (uint64_t)FRONT_CLOSE_WAIT_MS * 1000000U;
+	for (;;) {
+		if (front->closing)
+			break;
+		now = wb_os_monotonic_ns();
+		if (now >= until)
+			break;
+		left = (uint32_t)((until - now + 999999U) / 1000000U);
+		(void)wb_cond_wait_for(&front->changed, &front->lock, left);
+	}
+	stop = !front->closing;
+	if (stop)
+		front->stopping = 1;
 
 	wb_mutex_unlock(&front->lock);
+
+	/* A task that did not end in time is stopped where it is (its page hears nothing then), and the waits are woken. */
+	if (stop) {
+		front_navigation(front);
+		wb_mutex_lock(&front->lock);
+
+		front->stopping = 0;
+		wb_cond_broadcast(&front->changed);
+
+		wb_mutex_unlock(&front->lock);
+	}
 
 	/* The thread ends the view and itself. */
 	wb_thread_join(&front->thread);
@@ -613,6 +650,23 @@ view_front_color_scheme(
 	memset(&item, 0, sizeof(item));
 	item.kind = FRONT_SCHEME;
 	item.number = scheme;
+	(void)front_push(view, &item);
+}
+
+/* Queues the screen's size. */
+void
+view_front_screen(
+	struct browser_view *view,
+	unsigned width,
+	unsigned height)
+{
+	struct front_item item;
+
+	/* The entry (only a lack of memory loses it). */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_SCREEN;
+	item.width = width;
+	item.height = height;
 	(void)front_push(view, &item);
 }
 
@@ -778,6 +832,30 @@ view_front_touch(
 
 	/* Succeeded: the finger is queued. */
 	return 0;
+}
+
+/* Queues a step of the program's scroll gesture: its beginning (0), a move (1) or its end (2). */
+int
+view_front_scroll_gesture(
+	struct browser_view *view,
+	int step,
+	uint32_t gesture,
+	float x,
+	float y,
+	float dx,
+	float dy)
+{
+	struct front_item item;
+
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_SCROLL_GESTURE;
+	item.number = step;
+	item.sequence = gesture;
+	item.x = x;
+	item.y = y;
+	item.dx = dx;
+	item.dy = dy;
+	return front_push(view, &item);
 }
 
 /* Queues a tap of a finger that was lifted (the button the tap presses and lets go). */
@@ -1765,10 +1843,24 @@ front_run(
 	front_loop(front);
 	vm_agent_set_unit_hook(&front->agent, NULL, NULL);
 
+	/* The program hears that the loop ended; a stop it began ends before the view closes (it reads the view's loader). */
+	wb_mutex_lock(&front->lock);
+
+	while (front->stopping)
+		wb_cond_wait(&front->changed, &front->lock);
+	front->closing = 1;
+	wb_cond_broadcast(&front->changed);
+
+	wb_mutex_unlock(&front->lock);
+
 	/* The presenter ends before the view's pages and board go. */
 	view_presenter_stop(front->presenter);
 	front->presenter = NULL;
 	view_frames_enter(front->frames);
+
+	/* The page hears that the view closes, then the iframes' waits are woken (the program did not stop them). */
+	view_close_page(view);
+	front_abort_waits(front);
 	browser_view_destroy(view);
 	view_frames_leave(front->frames);
 	view_frames_destroy(front->frames);
@@ -1986,6 +2078,9 @@ front_execute(
 	case FRONT_SCHEME:
 		browser_view_set_color_scheme(view, (enum browser_color_scheme)item->number);
 		break;
+	case FRONT_SCREEN:
+		browser_view_set_screen(view, item->width, item->height);
+		break;
 	case FRONT_SCROLL_TO:
 		error = browser_view_scroll_to(view, item->x, item->y);
 		front->scroll_done = item->sequence;
@@ -2012,6 +2107,14 @@ front_execute(
 		break;
 	case FRONT_TOUCH_TAP:
 		error = browser_view_touch_tap(view, (uint32_t)item->sequence, (float)item->x, (float)item->y, item->number, item->modifiers);
+		break;
+	case FRONT_SCROLL_GESTURE:
+		if (item->number == 0)
+			error = browser_view_scroll_begin(view, (uint32_t)item->sequence, (float)item->x, (float)item->y, (float)item->dx, (float)item->dy);
+		else if (item->number == 1)
+			error = browser_view_scroll_by(view, (uint32_t)item->sequence, (float)item->dx, (float)item->dy);
+		else
+			error = browser_view_scroll_end(view, (uint32_t)item->sequence);
 		break;
 	case FRONT_KEY:
 		error = browser_view_key(view, item->text, item->code, item->typed, item->pressed, item->other, item->modifiers);
@@ -2534,8 +2637,8 @@ front_push(
 	if (front->items.count != 0)
 		last = wb_vector_at(&front->items, front->items.count - 1U);
 	if (last != NULL && last->kind == item->kind) {
-		if (item->kind == FRONT_MOVE || item->kind == FRONT_RESIZE || item->kind == FRONT_SCHEME) {
-			/* The newer move, size or scheme stands for both, with the older times (the wait of the first). */
+		if (item->kind == FRONT_MOVE || item->kind == FRONT_RESIZE || item->kind == FRONT_SCHEME || item->kind == FRONT_SCREEN) {
+			/* The newer move, size, scheme or screen stands for both, with the older times (the wait of the first). */
 			older_pushed_us = last->pushed_us;
 			older_stamp_us = last->stamp_us;
 			*last = *item;
@@ -2549,6 +2652,11 @@ front_push(
 			*last = *item;
 			last->pushed_us = older_pushed_us;
 			last->stamp_us = older_stamp_us;
+			merged = 1;
+		} else if (item->kind == FRONT_SCROLL_GESTURE && item->number == 1 && last->number == 1 && last->sequence == item->sequence) {
+			/* The moves of the same gesture add up. */
+			last->dx += item->dx;
+			last->dy += item->dy;
 			merged = 1;
 		} else if (item->kind == FRONT_WHEEL && last->modifiers == item->modifiers) {
 			/* The turns add up, at the newer place. */
@@ -2652,6 +2760,7 @@ front_input_kind(
 	case FRONT_WHEEL:
 	case FRONT_TOUCH:
 	case FRONT_TOUCH_TAP:
+	case FRONT_SCROLL_GESTURE:
 	case FRONT_KEY:
 	case FRONT_FOCUS:
 	case FRONT_COMPOSE:
@@ -2687,6 +2796,9 @@ front_input_demand(
 	case FRONT_COMMIT:
 	case FRONT_TOUCH_TAP:
 		return 1;
+	case FRONT_SCROLL_GESTURE:
+		/* A gesture's beginning and its moves ask for an answer; its end does not. */
+		return item->number != 2;
 	case FRONT_TOUCH:
 		/* A finger's going down and its lifting ask for an answer; its moves and its being taken away do not. */
 		return item->number == BROWSER_TOUCH_DOWN || item->number == BROWSER_TOUCH_UP;
@@ -2773,14 +2885,24 @@ static void
 front_navigation(
 	struct view_front *front)
 {
-	struct net_loader *loader;
 	uint32_t task;
 
 	/* The task that runs now, whatever it is. */
 	task = vm_agent_task_current(&front->agent);
 	vm_agent_request_termination(&front->agent, task);
 
-	/* The requests the script thread and the iframes' threads wait for (the loader lives as long as the view). */
+	/* The requests it waits for. */
+	front_abort_waits(front);
+}
+
+/* Wakes the requests the script thread and the iframes' threads wait for (the loader lives as long as the view). */
+static void
+front_abort_waits(
+	struct view_front *front)
+{
+	struct net_loader *loader;
+
+	/* The loader's and the iframes' waits. */
 	loader = view_loader(front->view);
 	if (loader != NULL)
 		net_loader_client_abort_waited(net_loader_own_client(loader));
@@ -2964,6 +3086,8 @@ front_snapshot_same(
 		if (left->touch_answers[index].contact != right->touch_answers[index].contact || left->touch_answers[index].actions != right->touch_answers[index].actions)
 			return 0;
 	}
+	if (left->scroll_answer_next != right->scroll_answer_next)
+		return 0;
 
 	/* The same. */
 	return 1;
