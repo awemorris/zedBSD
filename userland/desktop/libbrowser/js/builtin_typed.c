@@ -1358,6 +1358,61 @@ buffer_detached(struct vm_realm *realm, vm_value this_value, const vm_value *arg
 	return 0;
 }
 
+/* ArrayBuffer.prototype.resizable: no buffer here can grow or shrink. */
+static int
+buffer_resizable(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
+{
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	if (typed_buffer_of(this_value) == NULL)
+		return vm_throw_type_error(realm, "Receiver is not an ArrayBuffer");
+	*result = VM_VALUE_FALSE;
+	return 0;
+}
+
+/* ArrayBuffer.prototype.maxByteLength: a fixed-length buffer's byteLength (0 once detached). */
+static int
+buffer_max_byte_length(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
+{
+	return buffer_byte_length(realm, this_value, args, count, result);
+}
+
+/* ArrayBuffer.prototype.transfer and transferToFixedLength (ArrayBufferCopyAndDetach): every buffer here is fixed-length, so the two are one. */
+static int
+buffer_transfer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
+{
+	struct typed_buffer *buffer;
+	struct typed_buffer *copy;
+	double length;
+	size_t copied;
+	int status;
+
+	buffer = typed_buffer_of(this_value);
+	if (buffer == NULL)
+		return vm_throw_type_error(realm, "Receiver is not an ArrayBuffer");
+	length = (double)buffer->length;
+	if (js_argument(args, count, 0) != VM_VALUE_UNDEFINED) {
+		status = js_builtin_integer(realm, js_argument(args, count, 0), &length);
+		if (status != 0)
+			return status;
+		if (length < 0.0 || length > 9007199254740991.0)
+			return vm_throw_range_error(realm, "Invalid array buffer length");
+	}
+	if (buffer->detached)
+		return vm_throw_type_error(realm, "Cannot transfer a detached ArrayBuffer");
+	if (length > (double)TYPED_BYTES_MAX)
+		return vm_throw_range_error(realm, "Array buffer allocation failed");
+	status = typed_make_buffer(realm, (size_t)length, NULL, result);
+	if (status != 0)
+		return status;
+	copy = typed_buffer_of(*result);
+	copied = copy->length < buffer->length ? copy->length : buffer->length;
+	if (copied != 0U)
+		memcpy(copy->data, buffer->data, copied);
+	js_typed_detach(this_value);
+	return 0;
+}
+
 static int
 buffer_slice(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
 {
@@ -1656,6 +1711,14 @@ js_builtin_install_typed(
 		error = js_builtin_accessor(realm, prototype, "detached", buffer_detached, NULL);
 	if (error == 0)
 		error = js_builtin_method(realm, prototype, "slice", 2, buffer_slice);
+	if (error == 0)
+		error = js_builtin_accessor(realm, prototype, "maxByteLength", buffer_max_byte_length, NULL);
+	if (error == 0)
+		error = js_builtin_accessor(realm, prototype, "resizable", buffer_resizable, NULL);
+	if (error == 0)
+		error = js_builtin_method(realm, prototype, "transfer", 0, buffer_transfer);
+	if (error == 0)
+		error = js_builtin_method(realm, prototype, "transferToFixedLength", 0, buffer_transfer);
 	if (error == 0)
 		error = js_builtin_method(realm, &array_buffer->object, "isView", 1, buffer_is_view);
 	if (error == 0)
