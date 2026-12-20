@@ -948,12 +948,8 @@ mutation_notify(
 		status = vm_call(realm, observer->callback, arguments[1], arguments, 2, &ignored);
 		vm_heap_remove_root(realm->heap, &array_root);
 
-		/* A callback's exception is reported and the next observer is served. */
-		if (status == VM_THROWN) {
-			bind_report_exception(window, realm->exception);
-			realm->exception = VM_VALUE_UNDEFINED;
-			status = 0;
-		}
+		/* A callback's exception, or an error the engine could not report, is said and the next observer is served. */
+		status = bind_callback_status(window, status, "a MutationObserver");
 		if (status != 0)
 			break;
 	}

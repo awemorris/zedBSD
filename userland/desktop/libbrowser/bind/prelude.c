@@ -1078,11 +1078,7 @@ bind_viewport_steps(
 	if (window->media_changed && window->media_query_hook != NULL) {
 		window->media_changed = 0;
 		status = vm_call(window->realm, vm_value_cell(window->media_query_hook), VM_VALUE_UNDEFINED, NULL, 0, &returned);
-		if (status == VM_THROWN) {
-			bind_report_exception(window, window->realm->exception);
-			window->realm->exception = VM_VALUE_UNDEFINED;
-			status = 0;
-		}
+		status = bind_callback_status(window, status, "a media query listener");
 		if (status != 0)
 			return status;
 		status = bind_checkpoint(window);
@@ -1130,12 +1126,7 @@ bind_animation_sync(
 	arguments[4] = vm_value_number(duration);
 	arguments[5] = vm_value_number(iterations);
 	status = vm_call(realm, vm_value_cell(window->animation_hook), VM_VALUE_UNDEFINED, arguments, 6, &returned);
-	if (status == VM_THROWN) {
-		bind_report_exception(window, realm->exception);
-		realm->exception = VM_VALUE_UNDEFINED;
-		return 0;
-	}
-	return status;
+	return bind_callback_status(window, status, "an animation event");
 }
 
 /* frameHold(on): a document in a frame holds its painting (the page keeps showing the last one) or lets it go. */
@@ -1885,12 +1876,7 @@ prelude_request_done(
 		}
 	}
 	result = vm_call(realm, callback, vm_value_cell(realm->global), arguments, 5, &returned);
-	if (result == VM_THROWN) {
-		bind_report_exception(window, realm->exception);
-		realm->exception = VM_VALUE_UNDEFINED;
-	} else if (result != 0 && getenv("BROWSER_STACK") != NULL) {
-		fprintf(stderr, "request callback stopped by error %d (%s)\n", result, wb_os_error_text(result));
-	}
+	(void)bind_callback_status(window, result, "a request callback");
 	prelude_request_end(pending);
 }
 
