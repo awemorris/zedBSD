@@ -74,6 +74,9 @@ struct page_script {
 
 	/* A parser-inserted async external classic script: it runs once the parse ends, and the window's load waits for it. */
 	int delays_load;
+
+	/* Why a failed entry failed (an errno value; 0 is not known), for the console. */
+	int fail_error;
 };
 
 /*
@@ -1255,8 +1258,14 @@ script_document_write(
 	struct page *page;
 	int error;
 
-	/* Late writes need a script-created parser, outside this implementation. */
+	/* A file's script that runs after the parse ignores the write, as the standard's counter says. */
 	page = context;
+	if (page->parser == NULL && page->ignore_writes > 0) {
+		bind_console(page->window, BIND_CONSOLE_WARN, "document.write was ignored: a script that runs after the parse cannot write into the document");
+		return 0;
+	}
+
+	/* Late writes need a script-created parser, outside this implementation. */
 	if (page->parser == NULL)
 		return ENOTSUP;
 
@@ -1490,6 +1499,7 @@ script_prepare_external(
 	char *location_final;
 	int remote;
 	int blank;
+	int unresolved;
 	int status;
 	int error;
 
@@ -1532,8 +1542,17 @@ script_prepare_external(
 	}
 	net_url_release(&base);
 	net_url_release(&parsed);
+
+	/* A source that is no URL is a script that fails to load: its element hears error, and the parse goes on. */
+	unresolved = 0;
+	if (error != 0 && error != ENOMEM) {
+		entry->fail_error = error;
+		unresolved = 1;
+		blank = 1;
+		error = 0;
+	}
 	if (error == 0) {
-		entry->location = strdup(blank ? "" : wb_buffer_string(&location));
+		entry->location = strdup(unresolved ? wb_buffer_string(&href) : blank ? "" : wb_buffer_string(&location));
 		if (entry->location == NULL)
 			error = ENOMEM;
 	}
@@ -1565,7 +1584,7 @@ script_prepare_external(
 	/* Web URLs use the page's asynchronous loader; local bytes are ready for the next checkpoint. */
 	remote = net_loader_takes(entry->location);
 	ahead = NULL;
-	if (!blank && window == page->window)
+	if (parser_async && !blank && window == page->window)
 		ahead = page_prefetched_find(page, entry->location);
 	if (blank) {
 		entry->failed = 1;
@@ -1574,6 +1593,7 @@ script_prepare_external(
 		/* A script the view fetched ahead ends as its fetch ended, without the network. */
 		if (ahead->error != 0 || ahead->status < 200 || ahead->status > 299) {
 			entry->failed = 1;
+			entry->fail_error = ahead->error != 0 ? ahead->error : EINVAL;
 		} else {
 			error = script_decode(entry, ahead->bytes.data, ahead->bytes.length);
 			if (error == 0 && ahead->final_url != NULL) {
@@ -1615,6 +1635,7 @@ script_prepare_external(
 	if (error != 0) {
 		entry->failed = 1;
 		entry->ready = 1;
+		entry->fail_error = error;
 		if (error == ENOMEM) {
 			wb_buffer_release(&href);
 			wb_buffer_release(&location);
@@ -1848,10 +1869,19 @@ script_finish(
 		wb_buffer_init(&url);
 		error = script_location_url(entry->location, &url);
 		if (error == 0) {
+			/* document.write is ignored while a file's script runs after the parse. */
+			entry->page->ignore_writes++;
 			bind_window_set_current_script(window, &entry->element->node);
 			error = bind_run_script_external(window, entry->source.data, entry->source.length, wb_buffer_string(&url));
 			bind_window_set_current_script(window, NULL);
+			entry->page->ignore_writes--;
 		}
+		wb_buffer_release(&url);
+	} else if (entry->module == 0) {
+		/* The console says which script could not load, and why. */
+		wb_buffer_init(&url);
+		if (wb_buffer_printf(&url, "Failed to load the script %s: %s", entry->location, wb_os_error_text(entry->fail_error != 0 ? entry->fail_error : EINVAL)) == 0)
+			bind_console(window, BIND_CONSOLE_ERROR, wb_buffer_string(&url));
 		wb_buffer_release(&url);
 	}
 	event_type = "load";
@@ -1899,8 +1929,10 @@ script_arrived(
 	/* Decodes a successful response, or records a load failure. */
 	if (error == 0)
 		error = script_decode(entry, response->body.data, response->body.length);
-	if (error != 0)
+	if (error != 0) {
 		entry->failed = 1;
+		entry->fail_error = error;
+	}
 	entry->ready = 1;
 
 	/* Loader callbacks are task boundaries; a load held back for an async script goes on once it ran. */

@@ -409,6 +409,8 @@ struct page {
 	char failure_reason[NET_TLS_REASON_MAX];
 	/* Defer nested ready-script drains while the outer insertion-order loop runs. */
 	int scripts_running;
+	/* How many external scripts are running (document.write is ignored in them once the parse has ended). */
+	int ignore_writes;
 	struct wb_vector fonts;
 	uint32_t fonts_generation;
 	/* The last number given to a document's web fonts. */
