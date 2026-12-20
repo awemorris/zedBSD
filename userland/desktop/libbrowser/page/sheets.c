@@ -1713,7 +1713,7 @@ sheets_add_edited_owned(
 	}
 
 	/* The sheets it imports, then its own rules, which the engine owns from here. */
-	error = sheets_add_imports(page, engine, sheet, entry->location, entry->blocking, chain, 1);
+	error = sheets_add_imports(page, engine, sheet, entry->location, 0, chain, 1);
 	if (error == 0)
 		error = css_engine_add_owned(engine, sheet, chain, 1);
 	if (error != 0) {
@@ -1855,7 +1855,12 @@ page_sheets_link_state(
 	state->bytes = entry->bytes;
 	state->length = entry->bytes_length;
 	state->clean = entry->same_origin;
-	if (!state->clean)
+
+	/*
+	 * Only a link with a crossorigin attribute is a CORS fetch; the credentialed answer decides it.  The anonymous
+	 * answer (cors_anonymous) is kept for the fetch that tells the modes apart.
+	 */
+	if (!state->clean && dom_attribute_ascii(element, "crossorigin") != NULL)
 		state->clean = entry->cors_credentials;
 	return 0;
 }

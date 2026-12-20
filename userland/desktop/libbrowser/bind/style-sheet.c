@@ -329,6 +329,9 @@ sheet_link_state(
 	struct bind_link_state *state)
 {
 	struct bind_window *window;
+	struct bind_window *top;
+	int depth;
+	int error;
 
 	memset(state, 0, sizeof(*state));
 	state->status = BIND_LINK_NONE;
@@ -339,7 +342,20 @@ sheet_link_state(
 	window = element->node.document->view;
 	if (window == NULL || window->detached || window->host.link_sheet_state == NULL)
 		return 0;
-	return window->host.link_sheet_state(window->host.context, element, state);
+	error = window->host.link_sheet_state(window->host.context, element, state);
+	if (error != 0)
+		return error;
+
+	/*
+	 * The host decides cleanness against the page's origin; a link of a frame that cannot reach the page's window (an
+	 * opaque origin, another web origin) shows the page's origin's sheet text to scripts of another origin.
+	 */
+	top = window;
+	for (depth = 0; depth < 64 && top->frame != NULL && top->frame->node.document->view != NULL; depth++)
+		top = top->frame->node.document->view;
+	if (state->clean && !bind_window_reachable(window, top))
+		state->clean = 0;
+	return 0;
 }
 
 /*
