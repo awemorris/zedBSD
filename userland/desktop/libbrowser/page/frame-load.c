@@ -3109,6 +3109,50 @@ frame_generation_walk(
 }
 
 /*
+ * Adds up what frame_generation_walk adds up below the document node of a frame's document at depth (its iframes
+ * found through the document's list of embedding elements, not by a walk of its tree), and counts them in *iframes.
+ */
+static uint64_t
+frame_document_sum(
+	struct dom_document *document,
+	int depth,
+	size_t *iframes)
+{
+	struct dom_embedder_cursor cursor;
+	struct dom_element *element;
+	const struct dom_node *walk;
+	const struct vm_realm *realm;
+	const struct bind_window *window;
+	uint64_t sum;
+	int at;
+
+	sum = 0;
+	if (depth > 64)
+		return 0;
+	for (element = dom_embedder_first(&cursor, document); element != NULL; element = dom_embedder_next(&cursor)) {
+		if (element->tag != DOM_TAG_IFRAME)
+			continue;
+
+		/* The depth the walk would meet it at; one deeper than the walk goes is left out. */
+		at = depth + 1;
+		for (walk = element->node.parent; walk != NULL && walk != &document->node && at <= 64; walk = walk->parent)
+			at++;
+		if (at > 64)
+			continue;
+		(*iframes)++;
+		if (element->child_context == NULL)
+			continue;
+		realm = (const struct vm_realm *)element->child_context;
+		window = realm->host;
+		if (window != NULL && !window->detached && window->document != NULL) {
+			sum += window->document->generation + 1U + (window->frame_hold ? 1000003U : 0U);
+			sum += frame_document_sum(window->document, at + 1, iframes);
+		}
+	}
+	return sum;
+}
+
+/*
  * Tells whether a document is one the page shows: its own, or that of an
  * iframe of a document it shows (laid out and painted with the page).
  */
@@ -3215,7 +3259,7 @@ frame_elements_sum(
 		window = realm->host;
 		if (window != NULL && !window->detached && window->document != NULL) {
 			sum += window->document->generation + 1U + (window->frame_hold ? 1000003U : 0U);
-			sum += frame_generation_walk(&window->document->node, found->depth + 1, iframes);
+			sum += frame_document_sum(window->document, found->depth + 1, iframes);
 		}
 	}
 
