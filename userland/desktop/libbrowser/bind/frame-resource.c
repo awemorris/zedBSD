@@ -264,6 +264,10 @@ bind_frame_install(
 		host.frame = element;
 		host.authenticator = parent->host.authenticator;
 
+		/* The page that keeps the parent's focus keeps the frame's too (the focus can go into its document). */
+		host.focused = parent->host.focused;
+		host.focus = parent->host.focus;
+
 		/* Where frames have threads of their own, a frame makes its own requests on its thread, and its frames get threads too. */
 		if (parent->host.frame_attach != NULL) {
 			host.frame_attach = parent->host.frame_attach;

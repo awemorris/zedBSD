@@ -184,6 +184,7 @@ enum bind_interface_index {
 	BIND_CANVAS_RENDERING_CONTEXT_2D,
 	BIND_CANVAS_GRADIENT,
 	BIND_CANVAS_PATTERN,
+	BIND_MATHML_ELEMENT,
 	BIND_INTERFACES
 };
 
@@ -631,6 +632,7 @@ extern const struct bind_interface bind_document_type_interface;
 extern const struct bind_interface bind_document_fragment_interface;
 extern const struct bind_interface bind_element_interface;
 extern const struct bind_interface bind_html_element_interface;
+extern const struct bind_interface bind_mathml_element_interface;
 int bind_details_queue_toggle(struct bind_window *window, struct dom_element *element);
 extern const struct bind_interface bind_window_interface;
 extern const struct bind_interface bind_event_interface;
@@ -986,6 +988,7 @@ void bind_unit_end(void *unit);
 int bind_event_prepare(struct bind_window *window, struct dom_node *target, int interface, const char *type, unsigned flags, vm_value *event_value, vm_value *target_value, struct bind_event **event);
 int bind_event_construct(struct vm_realm *realm, int interface, const vm_value *args, unsigned count, vm_value *result, struct bind_event **event);
 int bind_event_init_mouse(struct vm_realm *realm, vm_value init, struct bind_event *event);
+int bind_event_init_related(struct vm_realm *realm, vm_value init, struct bind_event *event);
 int bind_event_is_mouse(int interface);
 
 /* The modifiers' getters of MouseEvent and KeyboardEvent, and the modifiers of an event's init (input.c). */

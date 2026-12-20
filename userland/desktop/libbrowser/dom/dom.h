@@ -522,6 +522,12 @@ struct dom_document {
 	/* Binding view hooks are opaque to DOM; managed context traces their owner. */
 	void *view;
 	void (*removed)(struct dom_document *document, struct dom_node *node);
+	/*
+	 * Told of a node inserted into one of the document's trees, with what is below it, once its links are complete
+	 * (the page's; NULL: nobody).  It may not allocate, collect, run a script or change a tree.
+	 */
+	void (*inserted)(void *context, struct dom_node *node);
+	void *inserted_context;
 	/* Weak pre-removal registrations outlive either GC finalization order. */
 	struct dom_removal_registry *removals;
 	struct vm_heap *heap;

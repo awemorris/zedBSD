@@ -180,8 +180,10 @@ page_create(
 		return error;
 	}
 
-	/* Keeps the focused element alive as a root (none yet). */
+	/* Keeps the focused element and its document alive as roots (none yet). */
 	error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->focused);
+	if (error == 0)
+		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->focus_document);
 	if (error != 0) {
 		vm_heap_destroy(created->heap);
 		free(created);
@@ -206,6 +208,14 @@ page_create(
 	created->pointers[0].type = BIND_POINTER_MOUSE;
 	created->pointers[0].primary = 1;
 	created->next_pointer_id = 2;
+
+	/* Keeps the autofocus candidates alive as roots (none yet), and watches the document's insertions for them. */
+	error = page_autofocus_init(created);
+	if (error != 0) {
+		vm_heap_destroy(created->heap);
+		free(created);
+		return error;
+	}
 
 	/* A page starts in a view that has its program's focus (the view says otherwise). */
 	created->window_focused = 1;
@@ -248,6 +258,7 @@ page_destroy(
 	page_media_release(page);
 	page_images_release(page);
 	page_cache_report(page);
+	page_autofocus_release(page);
 	if (page->document != NULL) {
 		page->document->change_scope = NULL;
 		page->document->change_removed = NULL;

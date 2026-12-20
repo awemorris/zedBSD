@@ -250,7 +250,8 @@ static const struct bind_interface *const window_interfaces[BIND_INTERFACES] = {
 	&bind_resize_observer_interface,
 	&bind_canvas_rendering_context_2d_interface,
 	&bind_canvas_gradient_interface,
-	&bind_canvas_pattern_interface
+	&bind_canvas_pattern_interface,
+	&bind_mathml_element_interface
 };
 
 static int window_script_run(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline);
@@ -1789,6 +1790,8 @@ window_make_interface(
 
 	/* HTML elements, the document and the window have the event handler attributes. */
 	if (index == BIND_HTML_ELEMENT ||
+	    index == BIND_SVG_ELEMENT ||
+	    index == BIND_MATHML_ELEMENT ||
 	    index == BIND_DOCUMENT ||
 	    index == BIND_WINDOW) {
 		error = bind_define_handlers(window, prototype);

@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 
-  // ---- Dialog: open, returnValue, show(), showModal() and close() (a modal dialog is in the top layer: a high z-index, fixed)
+  // ---- Dialog: open, returnValue, show(), showModal() and close() (a modal dialog is in the top layer: a high z-index, fixed).
+  // A dialog shown moves the focus into it (the page picks the element: native.focus with 4, the dialog's).
   if (typeof g.HTMLDialogElement === 'function') (function () {
     var P = g.HTMLDialogElement.prototype;
     function isOpen(d) { return d.hasAttribute('open'); }
@@ -23,6 +24,7 @@
         return;
       }
       this.setAttribute('open', '');
+      native.focus(this, 4);
     });
     def(P, 'showModal', function showModal() {
       if (isOpen(this)) {
@@ -33,6 +35,7 @@
       this.setAttribute('open', '');
       hidden(this, '__zedModal', true);
       native.setPopover(this, true);
+      native.focus(this, 4);
     });
     def(P, 'close', function close(returnValue) {
       var d = this;

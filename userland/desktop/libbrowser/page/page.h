@@ -128,8 +128,12 @@ struct page_cache_counts {
  * sheets_generation counts the sheets that arrived, styled_sheets is its
  * value when the page was last styled, and styling numbers the stylings.
  *
- * The focus (input.c): focused is the element the keys go to (NULL for
- * none: the body gets them), a root of the heap; focus_visible says the
+ * The focus (input.c): focus_document is the document whose window has
+ * the focus (NULL for the page's own; else one its iframes of the same
+ * agent show, at any depth), and focused the element of it the keys go to
+ * (NULL for none: its body gets them), both roots of the heap; an iframe
+ * on the way to focus_document is its document's active element.
+ * focus_visible says the
  * keyboard moved it there, so its ring is drawn while window_focused says
  * the view has the focus of its program.  focus_generation counts the
  * changes of the three, and painted_focus is its value when the display
@@ -202,6 +206,9 @@ struct page_frame_calls {
  * of the page's heap.
  */
 #define PAGE_POINTERS_MAX 11U
+
+/* The most autofocus candidates a page keeps (input.c); the ones inserted past them are not taken. */
+#define PAGE_AUTOFOCUS_MAX 16U
 struct page_pointer_state {
 	/* Whether the slot is a pointer now. */
 	int used;
@@ -362,7 +369,16 @@ struct page {
 	void *authenticator_context;
 	page_script_time script_time;
 	void *script_time_context;
+	struct dom_document *focus_document;
 	struct dom_element *focused;
+	/*
+	 * The autofocus candidates (input.c): the elements with autofocus inserted into the document, oldest first, roots
+	 * of the heap; autofocus_done says the document's autofocus is settled (one was focused, or a focus or the URL's
+	 * target came first, or the page is a frame's): no more are taken.
+	 */
+	struct dom_element *autofocus[PAGE_AUTOFOCUS_MAX];
+	size_t autofocus_count;
+	int autofocus_done;
 	struct page_pointer_state pointers[PAGE_POINTERS_MAX];
 	int32_t next_pointer_id;
 	struct page_touch_prevent touch_prevents[PAGE_TOUCH_PREVENTS];
@@ -549,6 +565,16 @@ int page_focus_at(struct page *page, int x, int y);
 int page_focus_move(struct page *page, int backward);
 int page_focus_field(struct page *page, const char *token);
 int page_window_focus(struct page *page, int focused);
+int page_focus_fixup(struct page *page, int *moved);
+int page_autofocus_init(struct page *page);
+void page_autofocus_release(struct page *page);
+int page_autofocus_flush(struct page *page, int *moved);
+void page_set_nested(struct page *page);
+struct dom_element *page_focused_host(void *context, struct dom_document *document);
+struct dom_element *page_focused_element(struct page *page);
+struct dom_document *page_focused_document(struct page *page);
+uint32_t page_compose_session(struct page *page);
+int page_focus_host(void *context, struct dom_element *element, int how);
 int page_page_transition(struct page *page, const char *type, int persisted);
 int page_unload(struct page *page);
 int page_close(struct page *page);
@@ -569,6 +595,8 @@ int page_submit_form(struct page *page, struct dom_element *form, struct dom_ele
 int page_place_caret(struct page *page, int x);
 int page_caret_to_end(struct page *page);
 int page_paint_caret(struct page *page);
+int page_paint_caret_in(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
+int page_paint_frame_focus(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
 struct dom_element *page_compose_element(struct page *page);
 int page_compose(struct page *page, const char *text, int begin, int cursor);
 
@@ -632,6 +660,9 @@ int page_node_box(void *context, struct dom_node *node, struct bind_box *box);
 int page_pseudo_box(void *context, struct dom_node *node, int pseudo, struct bind_box *box);
 struct dom_node *page_hit_node(struct page *page, int x, int y, int *offset_x, int *offset_y);
 struct dom_node *page_hit_node_in(struct page *page, int x, int y, int *offset_x, int *offset_y, const struct layout_tree **found);
+struct dom_element *page_frame_owner(struct page *page, const struct dom_document *document, int *shown);
+struct dom_document *page_frame_document(struct page *page, const struct dom_element *element);
+int page_frame_tree(struct page *page, const struct dom_document *document, struct layout_tree **tree, layout_unit *left, layout_unit *top);
 int page_frame_view_transition(void *context, struct dom_element *element, int step);
 double page_frame_view_transition_duration(void *context, struct dom_element *element);
 double page_transition_longest(const struct layout_box *box, int depth);
@@ -655,6 +686,7 @@ int page_cascaded_style(void *context, struct dom_element *element, struct css_s
 void page_box_index_release(struct page *page);
 void page_scroll_to(void *context, double x, double y);
 void page_rendering(void *context);
+int page_layout_current(struct page *page);
 struct dom_node *page_element_at(void *context, double x, double y);
 struct dom_node *page_child_element_at(void *context, struct bind_window *window, double x, double y);
 

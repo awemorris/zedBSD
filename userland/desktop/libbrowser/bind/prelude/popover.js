@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 
-  // ---- Popover: the popover attribute and showPopover(), hidePopover(), togglePopover() (the top layer is a high z-index)
+  // ---- Popover: the popover attribute and showPopover(), hidePopover(), togglePopover() (the top layer is a high z-index).
+  // A popover shown moves the focus to its autofocus element (the page picks it: native.focus with 5, the popover's).
   if (typeof g.Element === 'function' && !g.Element.prototype.showPopover) (function () {
     function kind(element) {
       var v = element.getAttribute('popover');
@@ -43,7 +44,7 @@
           if (other !== this && kind(other) === 'auto' && !other.contains(this) && !this.contains(other)) change(other, 'closed');
         }, this);
       }
-      change(this, 'open');
+      if (change(this, 'open')) native.focus(this, 5);
     });
     def(g.Element.prototype, 'hidePopover', function hidePopover() {
       need(this);
