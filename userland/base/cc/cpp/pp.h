@@ -118,6 +118,9 @@ struct pp_options {
 	const struct zc_target *target;	/* NULL is allowed only for -E of the cpp program with no target macros */
 	struct zc_vec include_dirs;	/* const char *, -I in order (caller-owned strings) */
 	struct zc_vec system_dirs;	/* const char *, -isystem in order */
+	struct zc_vec quote_dirs;	/* const char *, -iquote in order: searched for "..." only, before include_dirs */
+	struct zc_vec after_dirs;	/* const char *, -idirafter in order: searched after standard_dir */
+	struct zc_vec forced_includes;	/* const char *, -include files in order, read before the main file */
 	const char *standard_dir;	/* searched last unless no_standard_includes: "/usr/include" */
 	int no_standard_includes;	/* -nostdinc */
 	struct zc_vec predefines;	/* struct pp_define, filled by pp_options_init from the target */
@@ -148,7 +151,7 @@ struct pp_state;
 void pp_options_init(struct pp_options *options, const struct zc_target *target);
 
 /*
- * Frees the four vectors of options (not the strings, which belong to the
+ * Frees the vectors of options (not the strings, which belong to the
  * caller or to static tables).
  */
 void pp_options_free(struct pp_options *options);
@@ -222,6 +225,9 @@ const struct zc_vec *pp_dependencies(const struct pp_state *pp);
 
 /* The deepest include nesting; one more is an error that stops preprocessing. */
 #define PP_INCLUDE_DEPTH_MAX	200
+
+/* The "angled" argument of an include search for a -include file: searched as a "..." name from the current directory. */
+#define PP_SEARCH_FORCED	2
 
 /* The deepest nesting of argument pre-expansion; one more stops preprocessing. */
 #define PP_EXPANSION_DEPTH_MAX	256
@@ -421,6 +427,8 @@ struct pp_state {
 	int keep_pragmas;		/* pp_write_text is reading: #pragma lines are returned as PP_TOKEN_PRAGMA tokens */
 	int collecting_arguments;	/* a function-like macro's arguments are being read: a directive line there is an error */
 	int ended;			/* END was returned */
+	int forced_done;		/* the first pp_next opened the first -include file */
+	size_t forced_next;		/* index of the next -include file to open */
 	const char *name_defined;	/* interned "defined" */
 	const char *name_pragma_once;	/* interned "once" */
 	const char *name_va_args;	/* interned "__VA_ARGS__" (C99 6.10.3): allowed only in the replacement list of a variadic macro */

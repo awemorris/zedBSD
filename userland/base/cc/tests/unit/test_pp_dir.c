@@ -94,6 +94,12 @@ struct run_config {
 	unsigned include_count;
 	const char *const *system_dirs;
 	unsigned system_count;
+	const char *const *quote_dirs;
+	unsigned quote_count;
+	const char *const *after_dirs;
+	unsigned after_count;
+	const char *const *forced_includes;
+	unsigned forced_count;
 	const char *standard_dir;
 	int no_standard_includes;
 	int assembler;
@@ -200,6 +206,21 @@ harness_open(
 	for (index = 0; index < config->system_count; index++) {
 		slot = zc_vec_push(&harness->options.system_dirs);
 		*slot = config->system_dirs[index];
+	}
+
+	for (index = 0; index < config->quote_count; index++) {
+		slot = zc_vec_push(&harness->options.quote_dirs);
+		*slot = config->quote_dirs[index];
+	}
+
+	for (index = 0; index < config->after_count; index++) {
+		slot = zc_vec_push(&harness->options.after_dirs);
+		*slot = config->after_dirs[index];
+	}
+
+	for (index = 0; index < config->forced_count; index++) {
+		slot = zc_vec_push(&harness->options.forced_includes);
+		*slot = config->forced_includes[index];
 	}
 
 	/* Turns each "-D" or "-U" text into the option that pp_open_memory applies. */
@@ -495,6 +516,8 @@ tree_setup(void)
 	tree_make_dir("sys");
 	tree_make_dir("std");
 	tree_make_dir("sub");
+	tree_make_dir("quote");
+	tree_make_dir("after");
 
 	/* The files that tell the search order apart. */
 	tree_write("a.h", "HERE\n");
@@ -504,6 +527,16 @@ tree_setup(void)
 	tree_write("std/a.h", "STD\n");
 	tree_write("sub/b.h", "#include \"c.h\"\nB\n");
 	tree_write("sub/c.h", "C\n");
+
+	/* The files of the -iquote, -idirafter and -include tests. */
+	tree_write("quote/q.h", "QUOTE\n");
+	tree_write("quote/a.h", "QA\n");
+	tree_write("after/a.h", "AFTER\n");
+	tree_write("after/z.h", "ZAFTER\n");
+	tree_write("force1.h", "#define X 3\nF1\n");
+	tree_write("force2.h", "F2 X\n");
+	tree_write("forcea.h", "#include \"forceb.h\"\n");
+	tree_write("forceb.h", "#pragma once\nstruct s { int x; };\n");
 
 	/* The files that read once. */
 	tree_write("once.h", "#pragma once\nONCE\n");
@@ -762,6 +795,146 @@ test_ifdef_ifndef(void)
 	/* Nested tests in a group that is not taken, and #elif after #ifdef. */
 	expect_default("#ifdef Y\n#ifdef Z\n#endif\n#elif 1\nok\n#endif\n", "ok", 0, 0);
 	expect_default("#ifndef Y\n#ifndef Z\nin\n#endif\n#endif\n", "in", 0, 0);
+}
+
+/* Checks the search of -iquote and -idirafter, and the files of -include. */
+static void
+test_include_extra_options(void)
+{
+	struct run_config config;
+	struct run_result result;
+	char quote[PATH_MAX_TEST];
+	char after[PATH_MAX_TEST];
+	char inc1[PATH_MAX_TEST];
+	char std[PATH_MAX_TEST];
+	char main_work[PATH_MAX_TEST];
+	char force1[PATH_MAX_TEST];
+	char force2[PATH_MAX_TEST];
+	char forcea[PATH_MAX_TEST];
+	char forceb[PATH_MAX_TEST];
+	const char *quote_dirs[1];
+	const char *after_dirs[1];
+	const char *include_dirs[1];
+	const char *forced[2];
+
+	tree_path(quote, sizeof(quote), "quote");
+	tree_path(after, sizeof(after), "after");
+	tree_path(inc1, sizeof(inc1), "inc1");
+	tree_path(std, sizeof(std), "std");
+	tree_path(main_work, sizeof(main_work), "work/main.c");
+	tree_path(force1, sizeof(force1), "force1.h");
+	tree_path(force2, sizeof(force2), "force2.h");
+	tree_path(forcea, sizeof(forcea), "forcea.h");
+	tree_path(forceb, sizeof(forceb), "forceb.h");
+	quote_dirs[0] = quote;
+	after_dirs[0] = after;
+	include_dirs[0] = inc1;
+	forced[0] = force1;
+	forced[1] = force2;
+
+	/* -iquote: a "..." name finds q.h there; a <...> name does not. */
+	run_config_init(&config, "#include \"q.h\"\n");
+	config.name = main_work;
+	config.quote_dirs = quote_dirs;
+	config.quote_count = 1;
+	run_text(&config, &result);
+	expect_text(&result, "QUOTE", 0, 0);
+	run_config_init(&config, "#include <q.h>\n");
+	config.name = main_work;
+	config.quote_dirs = quote_dirs;
+	config.quote_count = 1;
+	run_text(&config, &result);
+	expect_text(&result, "", 1, 0);
+
+	/* -iquote comes before -I for a "..." name, and has no effect on a <...> name. */
+	run_config_init(&config, "#include \"a.h\"\n");
+	config.name = main_work;
+	config.quote_dirs = quote_dirs;
+	config.quote_count = 1;
+	config.include_dirs = include_dirs;
+	config.include_count = 1;
+	run_text(&config, &result);
+	expect_text(&result, "QA", 0, 0);
+	run_config_init(&config, "#include <a.h>\n");
+	config.name = main_work;
+	config.quote_dirs = quote_dirs;
+	config.quote_count = 1;
+	config.include_dirs = include_dirs;
+	config.include_count = 1;
+	run_text(&config, &result);
+	expect_text(&result, "INC1", 0, 0);
+
+	/* -idirafter: searched after the standard directory, for both forms. */
+	run_config_init(&config, "#include <a.h>\n");
+	config.name = main_work;
+	config.standard_dir = std;
+	config.after_dirs = after_dirs;
+	config.after_count = 1;
+	run_text(&config, &result);
+	expect_text(&result, "STD", 0, 0);
+	run_config_init(&config, "#include <z.h>\n");
+	config.name = main_work;
+	config.standard_dir = std;
+	config.after_dirs = after_dirs;
+	config.after_count = 1;
+	run_text(&config, &result);
+	expect_text(&result, "ZAFTER", 0, 0);
+	run_config_init(&config, "#include \"z.h\"\n");
+	config.name = main_work;
+	config.standard_dir = std;
+	config.after_dirs = after_dirs;
+	config.after_count = 1;
+	run_text(&config, &result);
+	expect_text(&result, "ZAFTER", 0, 0);
+
+	/* -include: the files are read in order before the main file, and a macro one defines is seen by the next and by the main file. */
+	run_config_init(&config, "int y = X;\n");
+	config.name = main_work;
+	config.forced_includes = forced;
+	config.forced_count = 2;
+	run_text(&config, &result);
+	expect_text(&result, "F1 F2 3 int y = 3 ;", 0, 0);
+
+	/* A file that cannot be found is an error that names it; the main file is still read. */
+	forced[0] = "no-such-forced.h";
+	run_config_init(&config, "ok\n");
+	config.name = main_work;
+	config.forced_includes = forced;
+	config.forced_count = 1;
+	run_text(&config, &result);
+	expect_text(&result, "ok", 1, 0);
+	CHECK(strstr(result.messages, "-include: cannot find 'no-such-forced.h'") != NULL);
+
+	/* Each -include file is read on its own, not inside the next one: a file that the first one includes and that has #pragma once is not read a second time. */
+	forced[0] = forcea;
+	forced[1] = forceb;
+	run_config_init(&config, "ok\n");
+	config.name = main_work;
+	config.forced_includes = forced;
+	config.forced_count = 2;
+	run_text(&config, &result);
+	expect_text(&result, "struct s { int x ; } ; ok", 0, 0);
+
+	/* Files that cannot be found are reported in the order of the command line. */
+	forced[0] = "nx1-forced.h";
+	forced[1] = "nx2-forced.h";
+	run_config_init(&config, "ok\n");
+	config.name = main_work;
+	config.forced_includes = forced;
+	config.forced_count = 2;
+	run_text(&config, &result);
+	expect_text(&result, "ok", 2, 0);
+	{
+		const char *first;
+		const char *second;
+
+		first = strstr(result.messages, "nx1-forced.h");
+		second = strstr(result.messages, "nx2-forced.h");
+		CHECK(first != NULL);
+		CHECK(second != NULL);
+		if (first != NULL && second != NULL)
+			CHECK(first < second);
+	}
 }
 
 /* Checks include search. */
@@ -2168,6 +2341,7 @@ main(void)
 	test_conditionals();
 	test_ifdef_ifndef();
 	test_include_search();
+	test_include_extra_options();
 	test_include_macro_form();
 	test_include_errors();
 	test_pragma_once_and_guard();

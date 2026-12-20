@@ -57,7 +57,9 @@ enum flag_action {
 	FLAG_OPENMP,
 	FLAG_NO_OPENMP,
 	FLAG_WARN_UNKNOWN_PRAGMAS,
-	FLAG_NO_WARN_UNKNOWN_PRAGMAS
+	FLAG_NO_WARN_UNKNOWN_PRAGMAS,
+	FLAG_NO_DEBUG,
+	FLAG_ACCEPTED
 };
 
 /*
@@ -76,6 +78,10 @@ enum value_action {
 	VALUE_UNDEFINE,
 	VALUE_INCLUDE_DIR,
 	VALUE_SYSTEM_DIR,
+	VALUE_QUOTE_DIR,
+	VALUE_AFTER_DIR,
+	VALUE_FORCED_INCLUDE,
+	VALUE_PREPROCESSOR_LIST,
 	VALUE_LIBRARY_DIR,
 	VALUE_LIBRARY,
 	VALUE_OUTPUT,
@@ -200,6 +206,18 @@ static const struct flag_entry flag_table[] = {
 	{ "-S", FLAG_ASSEMBLY_ONLY },
 	{ "-E", FLAG_PREPROCESS_ONLY },
 	{ "-g", FLAG_DEBUG },
+	{ "-ggdb", FLAG_DEBUG },
+	{ "-g0", FLAG_NO_DEBUG },
+	{ "-g1", FLAG_DEBUG },
+	{ "-g2", FLAG_DEBUG },
+	{ "-g3", FLAG_DEBUG },
+	{ "-gdwarf", FLAG_DEBUG },
+	{ "-gdwarf-2", FLAG_DEBUG },
+	{ "-gdwarf-3", FLAG_DEBUG },
+	{ "-gdwarf-4", FLAG_DEBUG },
+	{ "-gdwarf-5", FLAG_DEBUG },
+	{ "-pthread", FLAG_ACCEPTED },
+	{ "-pipe", FLAG_ACCEPTED },
 	{ "-s", FLAG_STRIP },
 	{ "-static", FLAG_STATIC },
 	{ "-shared", FLAG_SHARED },
@@ -246,6 +264,9 @@ static const struct value_entry value_table[] = {
 	{ "-U", FORM_EITHER, VALUE_UNDEFINE },
 	{ "-I", FORM_EITHER, VALUE_INCLUDE_DIR },
 	{ "-isystem", FORM_EITHER, VALUE_SYSTEM_DIR },
+	{ "-iquote", FORM_EITHER, VALUE_QUOTE_DIR },
+	{ "-idirafter", FORM_EITHER, VALUE_AFTER_DIR },
+	{ "-include", FORM_NEXT, VALUE_FORCED_INCLUDE },
 	{ "-L", FORM_EITHER, VALUE_LIBRARY_DIR },
 	{ "-l", FORM_EITHER, VALUE_LIBRARY },
 	{ "-o", FORM_EITHER, VALUE_OUTPUT },
@@ -253,8 +274,10 @@ static const struct value_entry value_table[] = {
 	{ "-x", FORM_EITHER, VALUE_LANGUAGE },
 	{ "-MF", FORM_EITHER, VALUE_DEPENDENCY_FILE },
 	{ "-MT", FORM_EITHER, VALUE_DEPENDENCY_TARGET },
+	{ "-MQ", FORM_EITHER, VALUE_DEPENDENCY_TARGET },
 	{ "-Xlinker", FORM_NEXT, VALUE_LINKER_WORD },
 	{ "-Wl,", FORM_ATTACHED, VALUE_LINKER_LIST },
+	{ "-Wp,", FORM_ATTACHED, VALUE_PREPROCESSOR_LIST },
 	{ "--sysroot=", FORM_ATTACHED, VALUE_SYSROOT },
 	{ "--sysroot", FORM_NEXT, VALUE_SYSROOT },
 	{ "--target=", FORM_ATTACHED, VALUE_TARGET },
@@ -298,6 +321,7 @@ static int parse_standard(struct ccd_options *options, const char *value, struct
 static int parse_optimize(struct ccd_options *options, const char *value, struct zc_diag *diag);
 static int parse_language(struct ccd_options *options, const char *value, enum ccd_language *language, struct zc_diag *diag);
 static int split_linker_words(struct ccd_options *options, const char *list);
+static int apply_preprocessor_list(struct ccd_options *options, struct parse_state *state, const char *list, struct zc_diag *diag);
 static int accepted_and_ignored(const char *word);
 static void add_operand(struct ccd_options *options, enum ccd_operand_kind kind, const char *text, enum ccd_language language);
 
@@ -351,6 +375,9 @@ ccd_options_init(
 	zc_vec_init(&options->operands, sizeof(struct ccd_operand));
 	zc_vec_init(&options->include_dirs, sizeof(const char *));
 	zc_vec_init(&options->system_dirs, sizeof(const char *));
+	zc_vec_init(&options->quote_dirs, sizeof(const char *));
+	zc_vec_init(&options->after_dirs, sizeof(const char *));
+	zc_vec_init(&options->forced_includes, sizeof(const char *));
 	zc_vec_init(&options->library_dirs, sizeof(const char *));
 	zc_vec_init(&options->runpath_dirs, sizeof(const char *));
 	zc_vec_init(&options->defines, sizeof(struct pp_define));
@@ -368,6 +395,9 @@ ccd_options_free(
 	zc_vec_free(&options->operands);
 	zc_vec_free(&options->include_dirs);
 	zc_vec_free(&options->system_dirs);
+	zc_vec_free(&options->quote_dirs);
+	zc_vec_free(&options->after_dirs);
+	zc_vec_free(&options->forced_includes);
 	zc_vec_free(&options->library_dirs);
 	zc_vec_free(&options->runpath_dirs);
 	zc_vec_free(&options->defines);
@@ -752,6 +782,125 @@ split_linker_words(
 	return count;
 }
 
+/*
+ * Reads the words of -Wp,a,b,c as options of the preprocessor.
+ *
+ * Only the options the driver reads itself are taken: -MD and -MMD (a word
+ * after them that is not an option names the dependency file, as -MF does),
+ * -MF, -MT, -MQ and -MP, and -D, -U and -I with the argument attached or in
+ * the next word.  Any other word is a usage error.  Returns 0, or -1 after
+ * a usage error.
+ */
+static int
+apply_preprocessor_list(
+	struct ccd_options *options,
+	struct parse_state *state,
+	const char *list,
+	struct zc_diag *diag)
+{
+	static const struct {
+		const char *text;
+		enum value_action action;
+	} with_argument[] = {
+		{ "-MF", VALUE_DEPENDENCY_FILE },
+		{ "-MT", VALUE_DEPENDENCY_TARGET },
+		{ "-MQ", VALUE_DEPENDENCY_TARGET },
+		{ "-D", VALUE_DEFINE },
+		{ "-U", VALUE_UNDEFINE },
+		{ "-I", VALUE_INCLUDE_DIR }
+	};
+	struct zc_vec words;
+	const char *start;
+	const char *end;
+	const char *word;
+	const char *argument;
+	const char **slot;
+	size_t index;
+	size_t entry;
+	size_t length;
+	int comparison;
+	int taken;
+	int status;
+	int result;
+
+	/* Cuts the list at its commas into words (an empty word is dropped). */
+	zc_vec_init(&words, sizeof(const char *));
+	start = list;
+	for (;;) {
+		end = strchr(start, ',');
+		if (end == NULL)
+			end = start + strlen(start);
+		if (end != start) {
+			slot = zc_vec_push(&words);
+			*slot = zc_arena_strndup(&options->arena, start, (size_t)(end - start));
+		}
+		if (*end == '\0')
+			break;
+		start = end + 1;
+	}
+
+	/* Reads the words in order. */
+	result = 0;
+	for (index = 0; index < words.count; index++) {
+		word = *(const char *const *)zc_vec_at(&words, index);
+
+		/* -MD and -MMD, with an optional dependency file. */
+		comparison = strcmp(word, "-MD");
+		if (comparison == 0 || strcmp(word, "-MMD") == 0) {
+			if (comparison == 0)
+				options->dependencies = CCD_DEPS_ALL;
+			else
+				options->dependencies = CCD_DEPS_USER;
+			if (index + 1 < words.count) {
+				argument = *(const char *const *)zc_vec_at(&words, index + 1);
+				if (argument[0] != '-') {
+					options->dependency_file = argument;
+					index++;
+				}
+			}
+			continue;
+		}
+		if (strcmp(word, "-MP") == 0) {
+			options->dependency_phony = 1;
+			continue;
+		}
+
+		/* The options with an argument, attached or in the next word. */
+		taken = 0;
+		for (entry = 0; entry < ZC_COUNTOF(with_argument); entry++) {
+			length = strlen(with_argument[entry].text);
+			if (strncmp(word, with_argument[entry].text, length) != 0)
+				continue;
+			if (word[length] != '\0') {
+				argument = word + length;
+			} else if (index + 1 < words.count) {
+				index++;
+				argument = *(const char *const *)zc_vec_at(&words, index);
+			} else {
+				zc_error(diag, NULL, "option %s of -Wp needs an argument", with_argument[entry].text);
+				result = -1;
+				taken = 1;
+				break;
+			}
+			status = apply_value(options, state, with_argument[entry].action, argument, diag);
+			if (status != 0)
+				result = -1;
+			taken = 1;
+			break;
+		}
+		if (taken != 0)
+			continue;
+
+		/* Anything else is not a preprocessor option the driver reads. */
+		zc_error(diag, NULL, "unsupported -Wp option `%s'", word);
+		result = -1;
+	}
+
+	/* The words are in the arena; the list is not needed. */
+	zc_vec_free(&words);
+	return result;
+}
+
 /* Tells whether word is a -f or -W option that the driver takes and does nothing for: 1 or 0. */
 static int
 accepted_and_ignored(
@@ -925,6 +1074,11 @@ apply_flag(
 	case FLAG_DEBUG:
 		options->debug = 1;
 		break;
+	case FLAG_NO_DEBUG:
+		options->debug = 0;
+		break;
+	case FLAG_ACCEPTED:
+		break;
 	case FLAG_STRIP:
 		options->strip = 1;
 		break;
@@ -1080,6 +1234,21 @@ apply_value(
 		directory = zc_vec_push(&options->system_dirs);
 		*directory = value;
 		break;
+	case VALUE_QUOTE_DIR:
+		directory = zc_vec_push(&options->quote_dirs);
+		*directory = value;
+		break;
+	case VALUE_AFTER_DIR:
+		directory = zc_vec_push(&options->after_dirs);
+		*directory = value;
+		break;
+	case VALUE_FORCED_INCLUDE:
+		directory = zc_vec_push(&options->forced_includes);
+		*directory = value;
+		break;
+	case VALUE_PREPROCESSOR_LIST:
+		status = apply_preprocessor_list(options, state, value, diag);
+		return status;
 	case VALUE_LIBRARY_DIR:
 		directory = zc_vec_push(&options->library_dirs);
 		*directory = value;

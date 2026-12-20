@@ -560,6 +560,7 @@ static int collect_line(struct pp_state *pp, struct zc_vec *tokens);
 static int skipping(const struct pp_state *pp);
 static int open_include(struct pp_state *pp, const char *name, int angled, const struct zc_loc *loc);
 static char *search_include(struct pp_state *pp, const char *name, int angled, int *system);
+static void open_next_forced(struct pp_state *pp);
 static void set_date_time(struct pp_state *pp);
 static void pop_source(struct pp_state *pp);
 static void install_standard_predefines(struct pp_state *pp);
@@ -621,6 +622,9 @@ pp_options_init(
 	options->standard_dir = "/usr/include";
 	zc_vec_init(&options->include_dirs, sizeof(const char *));
 	zc_vec_init(&options->system_dirs, sizeof(const char *));
+	zc_vec_init(&options->quote_dirs, sizeof(const char *));
+	zc_vec_init(&options->after_dirs, sizeof(const char *));
+	zc_vec_init(&options->forced_includes, sizeof(const char *));
 	zc_vec_init(&options->predefines, sizeof(struct pp_define));
 	zc_vec_init(&options->defines, sizeof(struct pp_define));
 
@@ -679,7 +683,7 @@ pp_options_init(
 }
 
 /*
- * Frees the four vectors of options (not the strings, which belong to the caller or to static tables).
+ * Frees the vectors of options (not the strings, which belong to the caller or to static tables).
  */
 void
 pp_options_free(
@@ -688,6 +692,9 @@ pp_options_free(
 	/* Releases the lists; the strings in them are not owned. */
 	zc_vec_free(&options->include_dirs);
 	zc_vec_free(&options->system_dirs);
+	zc_vec_free(&options->quote_dirs);
+	zc_vec_free(&options->after_dirs);
+	zc_vec_free(&options->forced_includes);
 	zc_vec_free(&options->predefines);
 	zc_vec_free(&options->defines);
 }
@@ -828,6 +835,14 @@ pp_next(
 		memset(token, 0, sizeof(*token));
 		token->kind = PP_TOKEN_END;
 		return 0;
+	}
+
+	/* The -include files are read before the first token of the main file. */
+	if (pp->forced_done == 0) {
+		pp->forced_done = 1;
+		open_next_forced(pp);
+		if (pp->stopped)
+			return -1;
 	}
 
 	/* Reads raw tokens until one is not replaced by a macro expansion. */
@@ -1074,6 +1089,12 @@ pp_read_raw(
 		if (at_end) {
 			if (source->parent != NULL) {
 				pop_source(pp);
+
+				/* Back in the main file: the next -include file is read before its text. */
+				if (pp->source->parent == NULL)
+					open_next_forced(pp);
+				if (pp->stopped)
+					break;
 			} else {
 				/* The main file ends the translation unit; its open groups are checked once. */
 				if (pp->ended == 0)
@@ -2169,6 +2190,38 @@ skipping(
 }
 
 /*
+ * Pushes the next -include file over the main file.
+ *
+ * The files are read one at a time, each as if included from the main file's
+ * first line.  A file that cannot be found is an error and the next one is
+ * tried; a file already read under #pragma once or an include guard gives
+ * nothing, so the following one is tried too.  Stops after the first file that
+ * is pushed.
+ */
+static void
+open_next_forced(
+	struct pp_state *pp)
+{
+	const char *const *slot;
+	const struct pp_source *top;
+
+	/* Preprocessed input has already had its -include files read. */
+	if (pp->options->preprocessed != 0)
+		return;
+
+	top = pp->source;
+	while (pp->forced_next < pp->options->forced_includes.count) {
+		slot = zc_vec_at(&pp->options->forced_includes, pp->forced_next);
+		pp->forced_next++;
+		open_include(pp, *slot, PP_SEARCH_FORCED, NULL);
+		if (pp->stopped)
+			return;
+		if (pp->source != top)
+			return;
+	}
+}
+
+/*
  * Finds an include file by name and pushes it as the innermost source.
  *
  * A file already read under #pragma once, or one whose include guard macro
@@ -2207,7 +2260,9 @@ open_include(
 	system = 0;
 	path = search_include(pp, name, angled, &system);
 	if (path == NULL) {
-		if (angled != 0)
+		if (angled == PP_SEARCH_FORCED)
+			zc_error(pp->diag, loc, "-include: cannot find '%s'", name);
+		else if (angled != 0)
 			zc_error(pp->diag, loc, "<%s>: no such file or directory", name);
 		else
 			zc_error(pp->diag, loc, "\"%s\": no such file or directory", name);
@@ -2273,9 +2328,12 @@ open_include(
  * Returns the malloc'd path of the file an include name stands for, or NULL when none is readable.
  *
  * An absolute name stands for itself.  A "..." name is looked for first in the
- * including file's directory, then, like a <...> name, in the -I directories,
- * the -isystem directories and the standard directory.  *system tells that the
- * file came from the system directories or from a system file's own directory.
+ * including file's directory, then in the -iquote directories, then, like a
+ * <...> name, in the -I directories, the -isystem directories, the standard
+ * directory and the -idirafter directories.  A -include name (angled is
+ * PP_SEARCH_FORCED) is searched as a "..." name whose first directory is the
+ * current one.  *system tells that the file came from the system directories
+ * or from a system file's own directory.
  */
 static char *
 search_include(
@@ -2305,7 +2363,7 @@ search_include(
 		return NULL;
 	}
 
-	/* A "..." name is tried next to the file that includes it. */
+	/* A "..." name is tried next to the file that includes it; a -include name, in the current directory. */
 	if (angled == 0) {
 		directory = zc_path_dirname(pp->source->path);
 		candidate = zc_path_join(directory, name);
@@ -2317,6 +2375,26 @@ search_include(
 		}
 
 		free(candidate);
+	} else if (angled == PP_SEARCH_FORCED) {
+		candidate = zc_path_join("", name);
+		readable = candidate_readable(candidate);
+		if (readable != 0)
+			return candidate;
+
+		free(candidate);
+	}
+
+	/* A "..." name is tried in the -iquote directories in order, before the -I directories. */
+	if (angled == 0 || angled == PP_SEARCH_FORCED) {
+		for (index = 0; index < options->quote_dirs.count; index++) {
+			slot = zc_vec_at(&options->quote_dirs, index);
+			candidate = zc_path_join(*slot, name);
+			readable = candidate_readable(candidate);
+			if (readable != 0)
+				return candidate;
+
+			free(candidate);
+		}
 	}
 
 	/* Tries the -I directories in order. */
@@ -2346,6 +2424,19 @@ search_include(
 	/* Tries the standard directory last, unless -nostdinc. */
 	if (options->no_standard_includes == 0 && options->standard_dir != NULL) {
 		candidate = zc_path_join(options->standard_dir, name);
+		readable = candidate_readable(candidate);
+		if (readable != 0) {
+			*system = 1;
+			return candidate;
+		}
+
+		free(candidate);
+	}
+
+	/* Tries the -idirafter directories in order, after the standard directory. */
+	for (index = 0; index < options->after_dirs.count; index++) {
+		slot = zc_vec_at(&options->after_dirs, index);
+		candidate = zc_path_join(*slot, name);
 		readable = candidate_readable(candidate);
 		if (readable != 0) {
 			*system = 1;

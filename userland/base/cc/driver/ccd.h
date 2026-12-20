@@ -107,6 +107,9 @@ struct ccd_options {
 	struct zc_vec operands;		/* struct ccd_operand */
 	struct zc_vec include_dirs;	/* const char *, -I */
 	struct zc_vec system_dirs;	/* const char *, -isystem */
+	struct zc_vec quote_dirs;	/* const char *, -iquote in order: searched for "..." only, before include_dirs */
+	struct zc_vec after_dirs;	/* const char *, -idirafter in order: searched after the standard directory */
+	struct zc_vec forced_includes;	/* const char *, -include files in order, read before the main file */
 	struct zc_vec library_dirs;	/* const char *, -L */
 	struct zc_vec runpath_dirs;	/* const char *, -R */
 	struct zc_vec defines;		/* struct pp_define, -D and -U */
