@@ -32,8 +32,10 @@ shell_unresponsive_init(
  * gives in *timeout when to look again, in milliseconds: when the task
  * watched is due, soon while a question shows (its task may end, its input
  * may be answered) or while a task that is due waits for an input, and
- * otherwise a whole SHELL_UNRESPONSIVE_MS (a task that begins after this
- * look is due no sooner).
+ * a whole SHELL_UNRESPONSIVE_MS while an input waits and no task runs yet (a
+ * task that begins after this look is due no sooner), and -1 (no look
+ * needed) while no task runs and no input waits: only an input can make a
+ * question, and the window looks again whenever it gives the view one.
  */
 enum shell_unresponsive_change
 shell_unresponsive_step(
@@ -74,8 +76,10 @@ shell_unresponsive_step(
 		change = SHELL_UNRESPONSIVE_SHOW;
 	}
 
-	/* When to look again. */
-	if (task == 0U) {
+	/* When to look again: never while nothing runs and no input waits (the next input comes through the window's thread, which looks before it waits). */
+	if (task == 0U && !waiting) {
+		*timeout = -1;
+	} else if (task == 0U) {
 		*timeout = (int)SHELL_UNRESPONSIVE_MS;
 	} else if (rule->shown) {
 		*timeout = (int)SHELL_UNRESPONSIVE_POLL_MS;
