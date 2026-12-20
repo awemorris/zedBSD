@@ -60,6 +60,8 @@ struct inline_piece {
 	size_t source;
 	size_t source_length;
 	size_t unit;
+	/* The state of the walk over grapheme clusters before the piece's first character, when that character continues a cluster begun before the piece (zeroed otherwise). */
+	struct text_cluster cluster;
 };
 
 /*
@@ -85,6 +87,8 @@ struct inline_cutter {
 	int word_fallback;
 	uint32_t previous;
 	struct text_cluster cluster;
+	/* The cluster walk's state before the word's first character, when it continues a cluster (zeroed otherwise). */
+	struct text_cluster word_cluster;
 	int after_space;
 	struct text_font font;
 	int error;
@@ -156,7 +160,7 @@ static void inline_piece_source(struct inline_cutter *cutter, size_t source, siz
 static void inline_piece_units(struct inline_cutter *cutter, const struct layout_box *box, size_t unit, size_t length);
 static void inline_piece_extend(struct inline_cutter *cutter, const struct layout_box *box, size_t source, size_t length);
 static layout_unit inline_advance(struct inline_cutter *cutter, uint32_t code_point);
-static int inline_wrap_before(struct inline_cutter *cutter, struct layout_box *box, uint32_t first, int atomic);
+static int inline_wrap_before(struct inline_cutter *cutter, struct layout_box *box, uint32_t first, int atomic, int continues);
 static void inline_mark_wrap(struct inline_cutter *cutter, int wrap);
 static const struct layout_box *inline_common_ancestor(const struct layout_box *block, const struct layout_box *a, const struct layout_box *b);
 static layout_unit inline_run_width(const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
@@ -605,6 +609,8 @@ inline_collect(
 		inline_flush_word(cutter);
 		cutter->soft_break = 1;
 		cutter->open_edge = SIZE_MAX;
+		/* A break opportunity given by the element ends the cluster. */
+		memset(&cutter->cluster, 0, sizeof(cutter->cluster));
 		return;
 	}
 
@@ -675,6 +681,8 @@ inline_cut_text(
 	int space;
 	int opportunity;
 	int joins;
+	int continues;
+	struct text_cluster before;
 	int tab;
 
 	/* The font and the white-space behaviour of the text. */
@@ -745,16 +753,22 @@ inline_cut_text(
 		}
 
 		/* A break opportunity before this character ends the word (only where lines wrap), but never inside a grapheme cluster. */
+		before = cutter->cluster;
 		joins = text_cluster_add(&cutter->cluster, code_point);
+		continues = joins && !text_is_space(cutter->previous);
 		opportunity = text_break_between(cutter->previous, code_point);
-		if (joins && !text_is_space(cutter->previous))
+		if (continues)
 			opportunity = 0;
 		if (cutter->word != NULL && opportunity && wrap_lines)
 			inline_flush_word(cutter);
 
 		/* The character joins the word; a preserved tab is as wide as several spaces. */
 		if (cutter->word == NULL) {
-			cutter->word_wrap = inline_wrap_before(cutter, box, code_point, 0);
+			cutter->word_wrap = inline_wrap_before(cutter, box, code_point, 0, continues);
+			if (continues)
+				cutter->word_cluster = before;
+			else
+				memset(&cutter->word_cluster, 0, sizeof(cutter->word_cluster));
 			cutter->word = box->text + offset;
 			cutter->word_length = 0;
 			cutter->word_width = 0;
@@ -801,7 +815,7 @@ inline_add_replaced(
 
 	/* The word before it ends, and the box is a piece of its own. */
 	inline_flush_word(cutter);
-	wrap = inline_wrap_before(cutter, box, 0, 1);
+	wrap = inline_wrap_before(cutter, box, 0, 1, 0);
 	cutter->box = box;
 	inline_add_piece(cutter, NULL, 0, width, 0, 0);
 	if (cutter->error != 0)
@@ -873,7 +887,7 @@ inline_add_atomic(
 
 	/* The word before it ends, and the box is a piece of its own. */
 	inline_flush_word(cutter);
-	wrap = inline_wrap_before(cutter, box, 0, 1);
+	wrap = inline_wrap_before(cutter, box, 0, 1, 0);
 	cutter->box = box;
 	inline_add_piece(cutter, NULL, 0, width, 0, 0);
 	if (cutter->error != 0)
@@ -1053,6 +1067,7 @@ inline_flush_word(
 		inline_piece_units(cutter, cutter->box, unit, cutter->word_length);
 		piece = wb_vector_at(&cutter->pieces, cutter->pieces.count - 1U);
 		piece->unit = unit;
+		piece->cluster = cutter->word_cluster;
 	}
 	inline_mark_wrap(cutter, cutter->word_wrap);
 	cutter->previous_atomic = 0;
@@ -1180,7 +1195,8 @@ inline_wrap_before(
 	struct inline_cutter *cutter,
 	struct layout_box *box,
 	uint32_t first,
-	int atomic)
+	int atomic,
+	int continues)
 {
 	int opportunity;
 
@@ -1195,6 +1211,10 @@ inline_wrap_before(
 	/* A word break opportunity element. */
 	if (cutter->soft_break)
 		return 1;
+
+	/* A character that continues a grapheme cluster stays with the one before it, whatever box holds it. */
+	if (continues)
+		return 0;
 
 	/* Beside a replaced or inline-block box a break is always allowed. */
 	if (atomic || cutter->previous_atomic)
@@ -1411,19 +1431,22 @@ inline_split_point(
 	layout_unit advance;
 	size_t offset;
 	size_t end;
-	size_t at;
 	size_t used;
+	struct text_cluster walk;
+	int joined;
 	int error;
 
-	/* Takes the characters of the word one cluster at a time. */
+	/* The walk goes on from the cluster the piece's first character may continue. */
+	walk = piece->cluster;
+	used = wb_utf16_decode(piece->text, piece->length, &code_point);
+	joined = text_cluster_add(&walk, code_point);
 	offset = 0;
 	whole = 0;
 	while (offset < piece->length) {
-		/* The cluster: a character and the ones that continue it. */
-		end = text_cluster_end(piece->text, piece->length, offset);
+		/* The cluster: this character and the ones that continue it. */
+		end = offset;
 		cluster = 0;
-		for (at = offset; at < end; at += used) {
-			used = wb_utf16_decode(piece->text + at, piece->length - at, &code_point);
+		for (;;) {
 			error = text_glyph(tree->text, &piece->font, code_point, 0, &glyph);
 			if (error != 0)
 				return error;
@@ -1435,10 +1458,16 @@ inline_split_point(
 				advance = (layout_unit)glyph.advance_units * INLINE_TAB_SPACES;
 			}
 			cluster += advance;
+			end += used;
+			if (end >= piece->length)
+				break;
+			used = wb_utf16_decode(piece->text + end, piece->length - end, &code_point);
+			if (!text_cluster_add(&walk, code_point))
+				break;
 		}
 
-		/* The first cluster is taken when it must be; a later one only when it fits. */
-		if ((offset != 0 || !least) && whole + cluster > room)
+		/* The first cluster is taken when it must be, or when it continues one begun before the piece; a later one only when it fits. */
+		if ((offset != 0 || (!least && !joined)) && whole + cluster > room)
 			break;
 		whole += cluster;
 		offset = end;
@@ -1646,6 +1675,8 @@ inline_build_lines(
 				pieces[index].text += units;
 				pieces[index].length -= units;
 				pieces[index].width -= head;
+				/* The rest starts at a boundary between clusters. */
+				memset(&pieces[index].cluster, 0, sizeof(pieces[index].cluster));
 				if (whole.unit != SIZE_MAX) {
 					pieces[index].unit += units;
 					pieces[index].source = layout_text_source(whole.box, pieces[index].unit, 0);
