@@ -5368,13 +5368,6 @@ static const char prelude_source_17[] =
 	"      get: function () { return this.documentElement; }, configurable: true, enumerable: true\n"
 	"    });\n"
 	"  }\n"
-	"  // ---- document.getElementsByName: the elements whose name attribute is the value, in tree order (a NodeList that is not live)\n"
-	"  if (typeof g.Document === 'function' && !g.Document.prototype.getElementsByName) {\n"
-	"    def(g.Document.prototype, 'getElementsByName', function getElementsByName(name) {\n"
-	"      var quoted = String(name).replace(/[\\\\\"]/g, '\\\\$&').replace(/\\n/g, '\\\\a ').replace(/\\0/g, '�');\n"
-	"      return this.querySelectorAll('[name=\"' + quoted + '\"]');\n"
-	"    });\n"
-	"  }\n"
 	"  // ---- Symbol.unscopables of the DOM interfaces: the names a with statement or an event handler attribute does not take from the object\n"
 	"  (function () {\n"
 	"    var u = function (C, names) {\n"
@@ -5631,7 +5624,8 @@ static const char prelude_source_18[] =
 	"            do { args.push(parseOr()); } while (eat(','));\n"
 	"            expect(')');\n"
 	"          }\n"
-	"          spec = FUNCTIONS[t.v];\n"
+	"          spec = FUNCTIONS[t.v];\n";
+static const char prelude_source_18[] =
 	"          if (args.length < spec[0] || (spec[1] >= 0 && args.length > spec[1])) throw syntaxError(src);\n"
 	"          return { t: 'fn', name: t.v, args: args };\n"
 	"        }\n"
@@ -6011,7 +6005,8 @@ static const char prelude_source_19[] =
 	"    }\n"
 	"    tag(XPathResult, 'XPathResult');\n"
 	"    TYPE_NAMES.forEach(function (name, index) {\n"
-	"      var d = { value: index, writable: false, configurable: false, enumerable: true };\n"
+	"      var d = { value: index, writable: false, configurable: false, enumerable: true };\n";
+static const char prelude_source_19[] =
 	"      Object.defineProperty(XPathResult, name, d);\n"
 	"      Object.defineProperty(XPathResult.prototype, name, d);\n"
 	"    });\n"
@@ -6295,7 +6290,8 @@ static const char prelude_source_20[] =
 	"        space = String(settings.colorSpace);\n"
 	"        if (space !== 'srgb' && space !== 'display-p3') throw new TypeError(\"Failed to execute '\" + method + \"' on '\" + owner + \"': The provided value '\" + space + \"' is not a valid enum value of type PredefinedColorSpace.\");\n"
 	"        if (space === 'display-p3') throw canvasDOM(\"Failed to execute '\" + method + \"' on '\" + owner + \"': The color space 'display-p3' is not supported.\", 'NotSupportedError');\n"
-	"      }\n"
+	"      }\n";
+static const char prelude_source_20[] =
 	"      if (settings !== undefined && settings !== null && settings.pixelFormat !== undefined) {\n"
 	"        var format = String(settings.pixelFormat);\n"
 	"        if (format !== 'rgba-unorm8' && format !== 'rgba-float16') throw new TypeError(\"Failed to execute '\" + method + \"' on '\" + owner + \"': The provided value '\" + format + \"' is not a valid enum value of type ImageDataPixelFormat.\");\n"
@@ -6540,7 +6536,8 @@ static const char prelude_source_21[] =
 	"        if (v === null) return;\n"
 	"        if (v[2] < 0) throw canvasDOM(\"Failed to execute 'arc' on '\" + O + \"': The radius provided (\" + v[2] + \") is negative.\", 'IndexSizeError');\n"
 	"        call(this, OP.ellipse, [v[0], v[1], v[2], v[2], 0, v[3], v[4], counterclockwise ? 1 : 0]);\n"
-	"      },\n"
+	"      },\n";
+static const char prelude_source_21[] =
 	"      ellipse(x, y, radiusX, radiusY, rotation, startAngle, endAngle, counterclockwise = false) {\n"
 	"        native.canvasAttributes(this);\n"
 	"        if (arguments.length < 7) throw argumentsRequired('ellipse', 7, arguments.length);\n"
@@ -6829,7 +6826,8 @@ static const char prelude_source_22[] =
 	"        callPullIfNeeded(this);\n"
 	"      }\n"
 	"      close() {\n"
-	"        var s = this._stream;\n"
+	"        var s = this._stream;\n";
+static const char prelude_source_22[] =
 	"        if (this._closeRequested || s._state !== 'readable') throw new TypeError('Failed to execute \\'close\\' on \\'ReadableStreamDefaultController\\': The stream is not in a state that permits close');\n"
 	"        this._closeRequested = true;\n"
 	"        if (this._queue.length === 0) rsClose(s);\n"
@@ -7124,7 +7122,8 @@ static const char prelude_source_23[] =
 	"      function () { return mediaState(this)[8]; },\n"
 	"      function (value) { native.mediaCall(this, MEDIA_RATE, mediaDouble(value, 'HTMLMediaElement', 'playbackRate')); });\n"
 	"    mediaAccessor(P, 'defaultPlaybackRate',\n"
-	"      function () { return mediaState(this)[9]; },\n"
+	"      function () { return mediaState(this)[9]; },\n";
+static const char prelude_source_23[] =
 	"      function (value) { native.mediaCall(this, MEDIA_DEFAULT_RATE, mediaDouble(value, 'HTMLMediaElement', 'defaultPlaybackRate')); });\n"
 	"    mediaAccessor(P, 'preservesPitch',\n"
 	"      function () { return mediaState(this)[12] !== 0; },\n"
@@ -7434,7 +7433,8 @@ static const char prelude_source_24[] =
 	"    get timestampOffset() { return this._offset; }\n"
 	"    set timestampOffset(value) {\n"
 	"      var offset = Number(value), ms = this._parent;\n"
-	"      if (!isFinite(offset)) throw new TypeError(\"Failed to set the 'timestampOffset' property on 'SourceBuffer': The provided double value is non-finite.\");\n"
+	"      if (!isFinite(offset)) throw new TypeError(\"Failed to set the 'timestampOffset' property on 'SourceBuffer': The provided double value is non-finite.\");\n";
+static const char prelude_source_24[] =
 	"      if (this._id === 0 || this._updating) throw mseDOM(\"Failed to set the 'timestampOffset' property on 'SourceBuffer': This SourceBuffer is still processing an 'appendBuffer' or 'remove' operation, or has been removed.\", 'InvalidStateError');\n"
 	"      if (ms._state === 'ended') {\n"
 	"        ms._state = 'open';\n"
@@ -7724,7 +7724,8 @@ static const char prelude_source_25[] =
 	"    }\n"
 	"    mseFire(ms, 'sourceclose');\n"
 	"  };\n"
-	"  // ---- Web Authentication: navigator.credentials and PublicKeyCredential\n"
+	"  // ---- Web Authentication: navigator.credentials and PublicKeyCredential\n";
+static const char prelude_source_25[] =
 	"  // The program's authenticators answer (the natives webauthnAvailable, webauthnBegin and webauthnCancel); a program\n"
 	"  // without any has neither navigator.credentials nor the interfaces.  The request and the answer travel as records of\n"
 	"  // items (a tag byte, four bytes of length, the bytes): see bind/webauthn.c for the tags.\n"
@@ -8039,7 +8040,8 @@ static const char prelude_source_26[] =
 	"      json.type = this.type;\n"
 	"      return json;\n"
 	"    }\n"
-	"    static isUserVerifyingPlatformAuthenticatorAvailable() { return Promise.resolve(false); }\n"
+	"    static isUserVerifyingPlatformAuthenticatorAvailable() { return Promise.resolve(false); }\n";
+static const char prelude_source_26[] =
 	"    static isConditionalMediationAvailable() { return Promise.resolve(false); }\n"
 	"    static getClientCapabilities() {\n"
 	"      return Promise.resolve({ conditionalCreate: false, conditionalGet: false, hybridTransport: false, passkeyPlatformAuthenticator: false,\n"

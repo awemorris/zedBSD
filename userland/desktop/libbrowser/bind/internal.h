@@ -1047,6 +1047,13 @@ int bind_next_element_sibling(struct vm_realm *realm, vm_value this_value, const
 int bind_get_elements_by_tag_name(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_get_elements_by_class_name(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
+/* Live collections of the document-order queries and of child nodes (collection.c, mixin.c). */
+int bind_collection_tag_name(struct vm_realm *realm, struct dom_node *root, struct vm_string *name, struct vm_string *lower, vm_value *result);
+int bind_collection_class_name(struct vm_realm *realm, struct dom_node *root, struct vm_object *names, vm_value *result);
+int bind_collection_element_name(struct vm_realm *realm, struct dom_node *root, struct vm_string *name, vm_value *result);
+int bind_child_nodes(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_qualified_name_matches(const struct dom_element *element, const struct vm_string *name, const struct vm_string *lower);
+
 /* Elements (element.c). */
 int bind_element_has_class(const struct dom_element *element, const struct vm_string *name);
 
