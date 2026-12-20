@@ -4,13 +4,13 @@
 #
 # SPDX-License-Identifier: Zlib
 #
-# Builds the compiler runtime's integer and conversion files with the host
+# Builds the compiler runtime's integer, conversion, complex-arithmetic and power files with the host
 # compiler three ways, runs the table test against each, and checks which
 # object defines which name.  The last line is `rt-test: PASS (N vectors)` on
 # success.
 #
 # Usage: sh run-host.sh [vectors-file...]
-# Without arguments both tables are run: vectors-int.txt and vectors-conv.txt.
+# Without arguments every table is run: vectors-int.txt, vectors-conv.txt, vectors-complex.txt and vectors-powi.txt.
 
 set -eu
 
@@ -20,13 +20,13 @@ rt="$root/src/libc/rt"
 if [ $# -gt 0 ]; then
 	vectors="$*"
 else
-	vectors="$here/vectors-int.txt $here/vectors-conv.txt"
+	vectors="$here/vectors-int.txt $here/vectors-conv.txt $here/vectors-complex.txt $here/vectors-powi.txt"
 fi
 work=${TMPDIR:-$root/build/tmp}/rt-test
 cc=${CC:-gcc}
 
-cflags="-std=c11 -O1 -Wall -Wextra -Werror -Wmissing-prototypes -fsanitize=address,undefined -fno-builtin -fno-tree-loop-distribute-patterns -I$rt"
-members="rt-helpers rt-conv-helpers rt-int32 rt-int64-div rt-int64 rt-int128 rt-trapv rt-conv rt-conv-xf"
+cflags="-std=c11 -O1 -Wall -Wextra -Werror -Wmissing-prototypes -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-builtin -fno-tree-loop-distribute-patterns -ffp-contract=off -I$rt"
+members="rt-helpers rt-conv-helpers rt-int32 rt-int64-div rt-int64 rt-int128 rt-trapv rt-conv rt-conv-xf rt-complex rt-complex-xf rt-powi rt-powi-xf"
 
 fail() {
 	echo "rt-test: FAIL: $*"
@@ -46,7 +46,7 @@ build_variant() {
 		objects="$objects $dir/$member.o"
 	done
 	$cc $cflags $test_extra -c -o "$dir/rt-test.o" "$here/rt-test.c" || fail "compile rt-test ($variant)"
-	$cc $cflags -o "$dir/rt-test" "$dir/rt-test.o" $objects || fail "link ($variant)"
+	$cc $cflags -o "$dir/rt-test" "$dir/rt-test.o" $objects -lm || fail "link ($variant)"
 }
 
 rm -rf "$work"
@@ -85,7 +85,7 @@ done
 # The runtime's own definitions are the ones in the test program, not the host library's.
 for variant in a b c; do
 	dir="$work/$variant"
-	names=$(nm -g --defined-only $dir/rt-*.o | awk '$3 ~ /^__(div|udiv|mod|umod|mul|ashl|ashr|lshr|neg|cmp|ucmp|clz|ctz|ffs|parity|popcount|bswap|add|sub|abs|float|fix)/ { print $3 }' | sort -u)
+	names=$(nm -g --defined-only $dir/rt-*.o | awk '$3 ~ /^__(div|udiv|mod|umod|mul|ashl|ashr|lshr|neg|cmp|ucmp|clz|ctz|ffs|parity|popcount|bswap|add|sub|abs|float|fix|powi)/ { print $3 }' | sort -u)
 	trace=""
 	for name in $names; do
 		trace="$trace -Wl,-y,$name"
@@ -94,7 +94,7 @@ for variant in a b c; do
 	for member in $members; do
 		member_objects="$member_objects $dir/$member.o"
 	done
-	$cc $cflags -o "$dir/rt-test-trace" "$dir/rt-test.o" $member_objects $trace > "$dir/trace.txt" 2>&1 || fail "link with trace ($variant)"
+	$cc $cflags -o "$dir/rt-test-trace" "$dir/rt-test.o" $member_objects -lm $trace > "$dir/trace.txt" 2>&1 || fail "link with trace ($variant)"
 	for name in $names; do
 		grep "definition of $name\$" "$dir/trace.txt" | grep -q "/rt-[a-z0-9-]*\.o" || fail "$name is not defined by a runtime object ($variant)"
 	done

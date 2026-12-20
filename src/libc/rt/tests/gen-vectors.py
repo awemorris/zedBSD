@@ -43,12 +43,34 @@ A floating-point value in the table is its bit pattern: 8, 16 or 20
 hexadecimal digits for binary32, binary64 and x87 (sign and exponent in the
 digits above the 64-bit significand).
 
+The complex table (a file named vectors-complex*) holds the product and the
+quotient of two complex numbers of the three formats, and the power table (a
+file named vectors-powi*) holds the raising of a number to an integer power.
+Their expected values are made by carrying out the documented procedure in
+exact rational arithmetic with IEEE 754-2019 rounding after every operation
+(4.3.1, round to nearest, ties to even; 6.1 to 6.3 for the infinities, the NaNs
+and the signs of zeros; 7.4 for the overflow to infinity):
+
+  * the complex product and quotient follow the example functions of ISO/IEC
+    9899:2018 Annex G.5.1 step by step, one rounded operation at a time, and
+    each table starts with cases whose results were worked out by hand from that
+    text (the recovery of infinities); the program checks that its own
+    procedure gives the hand-worked results before it writes anything;
+  * the power multiplies the base into the result for each set bit of the
+    magnitude of the exponent, lowest bit first, squaring the base between
+    bits, and takes the reciprocal for a negative exponent; an exponent of 0
+    gives 1 for any base.
+
+A NaN result is written as one quiet NaN; the test accepts any NaN for it.  A
+value in these tables is the bit pattern of its format as for the conversions.
+
 Usage:
   gen-vectors.py [--random N] [--seed S] OUTPUT   write the table
   gen-vectors.py [--random N] [--seed S] --check FILE   regenerate and compare
 
 The table is chosen by the file name: vectors-conv* is the conversion table,
-anything else the integer table.
+vectors-complex* the complex table, vectors-powi* the power table, anything else
+the integer table.
 """
 
 import math
@@ -59,6 +81,7 @@ from fractions import Fraction
 
 DEFAULT_RANDOM = 1000
 DEFAULT_RANDOM_CONV = 1000
+DEFAULT_RANDOM_FP = 1000
 DEFAULT_SEED = 20261221
 
 SUFFIX = {32: "si", 64: "di", 128: "ti"}
@@ -578,6 +601,603 @@ def build_conv(count, seed):
     return "\n".join(table.lines) + "\n"
 
 
+# ---------------------------------------------------------------------------
+# Floating-point arithmetic: exact values with IEEE 754 rounding after each operation.
+#
+# A value is ("nan", negative, None), ("inf", negative, None) or ("num", negative, Fraction)
+# where the Fraction is the magnitude and is exactly representable in the format; a zero is
+# a "num" with magnitude 0 and keeps its sign.  The sign of a NaN only matters for a NaN that is
+# an operand of the examples' copysign, so a NaN made by an operation always has sign 0.
+# ---------------------------------------------------------------------------
+
+NAN = ("nan", False, None)
+POSITIVE_INFINITY = ("inf", False, None)
+POSITIVE_ZERO = ("num", False, Fraction(0))
+NEGATIVE_ZERO = ("num", True, Fraction(0))
+
+
+def floor_log2(value):
+    """The e with 2^e <= value < 2^(e+1) for a positive Fraction."""
+    numerator = value.numerator
+    denominator = value.denominator
+    exponent = numerator.bit_length() - denominator.bit_length()
+    if exponent >= 0:
+        low = numerator
+        high = denominator << exponent
+    else:
+        low = numerator << (-exponent)
+        high = denominator
+    if low < high:
+        exponent -= 1
+    return exponent
+
+
+def fp_round(fmt, negative, exact):
+    """Rounds the magnitude `exact` (a Fraction >= 0) to the format, ties to even; overflow gives infinity."""
+    _, precision, _ = fmt
+    bias = format_bias(fmt)
+    if exact == 0:
+        return ("num", negative, Fraction(0))
+    smallest_exponent = 1 - bias
+    largest_exponent = bias
+    exponent = floor_log2(exact)
+    if exponent < smallest_exponent:
+        exponent = smallest_exponent
+    quantum_exponent = exponent - (precision - 1)
+    scaled = exact / (Fraction(2) ** quantum_exponent)
+    whole = scaled.numerator // scaled.denominator
+    rest = scaled - whole
+    if rest > Fraction(1, 2) or (rest == Fraction(1, 2) and whole % 2 == 1):
+        whole += 1
+    result = Fraction(whole) * (Fraction(2) ** quantum_exponent)
+    if result >= Fraction(2) ** (largest_exponent + 1):
+        return ("inf", negative, None)
+    return ("num", negative, result)
+
+
+def fp_decode(fmt, bits):
+    """The value a bit pattern stands for; a NaN keeps its sign bit."""
+    kind, negative, magnitude = decode_float(fmt, bits)
+    if kind == "nan":
+        sign = (bits >> (format_bits(fmt) - 1)) & 1
+        return ("nan", bool(sign), None)
+    return (kind, bool(negative), magnitude)
+
+
+def fp_to_bits(fmt, value):
+    """The bit pattern of a value."""
+    kind, negative, magnitude = value
+    _, precision, exponent_bits = fmt
+    bias = format_bias(fmt)
+    maximum = (1 << exponent_bits) - 1
+    sign = 1 if negative else 0
+    fraction_bits = 63 if fmt is X87 else precision - 1
+    if kind == "nan":
+        return encode_special(fmt, sign, maximum, 1 << (fraction_bits - 1))
+    if kind == "inf":
+        return encode_special(fmt, sign, maximum, 0)
+    if magnitude == 0:
+        return encode_special(fmt, sign, 0, 0, 0)
+    smallest_exponent = 1 - bias
+    exponent = floor_log2(magnitude)
+    if exponent < smallest_exponent:
+        significand = magnitude / (Fraction(2) ** (smallest_exponent - (precision - 1)))
+        assert significand.denominator == 1
+        return encode_special(fmt, sign, 0, int(significand), 0)
+    significand = magnitude / (Fraction(2) ** (exponent - (precision - 1)))
+    assert significand.denominator == 1
+    fraction = int(significand) - (1 << (precision - 1))
+    return encode_special(fmt, sign, exponent + bias, fraction, 1)
+
+
+def fp_signed(value):
+    """The signed Fraction of a finite value."""
+    if value[1]:
+        return -value[2]
+    return value[2]
+
+
+def fp_is_nan(value):
+    return value[0] == "nan"
+
+
+def fp_is_inf(value):
+    return value[0] == "inf"
+
+
+def fp_is_finite(value):
+    return value[0] == "num"
+
+
+def fp_is_zero(value):
+    return value[0] == "num" and value[2] == 0
+
+
+def fp_neg(value):
+    if value[0] == "nan":
+        return value
+    return (value[0], not value[1], value[2])
+
+
+def fp_mul(fmt, x, y):
+    if fp_is_nan(x) or fp_is_nan(y):
+        return NAN
+    negative = x[1] != y[1]
+    if fp_is_inf(x) or fp_is_inf(y):
+        if fp_is_zero(x) or fp_is_zero(y):
+            return NAN
+        return ("inf", negative, None)
+    return fp_round(fmt, negative, x[2] * y[2])
+
+
+def fp_add(fmt, x, y):
+    if fp_is_nan(x) or fp_is_nan(y):
+        return NAN
+    if fp_is_inf(x) and fp_is_inf(y):
+        if x[1] != y[1]:
+            return NAN
+        return x
+    if fp_is_inf(x):
+        return x
+    if fp_is_inf(y):
+        return y
+    total = fp_signed(x) + fp_signed(y)
+    if total == 0:
+        # Two zeros of one sign keep it; every other exact zero is +0 in round to nearest (IEEE 754 6.3).
+        if fp_is_zero(x) and fp_is_zero(y) and x[1] == y[1]:
+            return ("num", x[1], Fraction(0))
+        return POSITIVE_ZERO
+    return fp_round(fmt, total < 0, abs(total))
+
+
+def fp_sub(fmt, x, y):
+    return fp_add(fmt, x, fp_neg(y))
+
+
+def fp_div(fmt, x, y):
+    if fp_is_nan(x) or fp_is_nan(y):
+        return NAN
+    negative = x[1] != y[1]
+    if fp_is_inf(x):
+        if fp_is_inf(y):
+            return NAN
+        return ("inf", negative, None)
+    if fp_is_inf(y):
+        return ("num", negative, Fraction(0))
+    if fp_is_zero(y):
+        if fp_is_zero(x):
+            return NAN
+        return ("inf", negative, None)
+    return fp_round(fmt, negative, x[2] / y[2])
+
+
+def fp_fabs(value):
+    if value[0] == "nan":
+        return value
+    return (value[0], False, value[2])
+
+
+def fp_copysign(value, sign_source):
+    if value[0] == "nan":
+        return ("nan", sign_source[1], None)
+    return (value[0], sign_source[1], value[2])
+
+
+def fp_fmax(x, y):
+    if fp_is_nan(x):
+        return y
+    if fp_is_nan(y):
+        return x
+    if fp_is_inf(x):
+        if x[1]:
+            return y
+        return x
+    if fp_is_inf(y):
+        if y[1]:
+            return x
+        return y
+    if fp_signed(y) > fp_signed(x):
+        return y
+    return x
+
+
+def fp_logb(value):
+    """C17 7.12.6.11: the unbiased exponent as a value; logb(0) is -infinity, logb(infinity) +infinity."""
+    if fp_is_nan(value):
+        return value
+    if fp_is_inf(value):
+        return POSITIVE_INFINITY
+    if value[2] == 0:
+        return ("inf", True, None)
+    exponent = floor_log2(value[2])
+    return ("num", exponent < 0, Fraction(abs(exponent)))
+
+
+def fp_scalbn(fmt, value, count):
+    """The value times 2^count, rounded once."""
+    if value[0] != "num" or value[2] == 0:
+        return value
+    return fp_round(fmt, value[1], value[2] * (Fraction(2) ** count))
+
+
+def fp_unit(value):
+    """The example functions' copysign(isinf(v) ? 1 : 0, v)."""
+    magnitude = Fraction(0)
+    if fp_is_inf(value):
+        magnitude = Fraction(1)
+    return ("num", value[1], magnitude)
+
+
+def fp_clear_nan(value):
+    """The example functions' isnan(v) ? copysign(0, v) : v."""
+    if fp_is_nan(value):
+        return ("num", value[1], Fraction(0))
+    return value
+
+
+def complex_multiply(fmt, a, b, c, d):
+    """ISO/IEC 9899:2018 Annex G.5.1 EXAMPLE 1 carried out one rounded operation at a time."""
+    ac = fp_mul(fmt, a, c)
+    bd = fp_mul(fmt, b, d)
+    ad = fp_mul(fmt, a, d)
+    bc = fp_mul(fmt, b, c)
+    x = fp_sub(fmt, ac, bd)
+    y = fp_add(fmt, ad, bc)
+    if fp_is_nan(x) and fp_is_nan(y):
+        recalculate = False
+        if fp_is_inf(a) or fp_is_inf(b):
+            a = fp_unit(a)
+            b = fp_unit(b)
+            c = fp_clear_nan(c)
+            d = fp_clear_nan(d)
+            recalculate = True
+        if fp_is_inf(c) or fp_is_inf(d):
+            c = fp_unit(c)
+            d = fp_unit(d)
+            a = fp_clear_nan(a)
+            b = fp_clear_nan(b)
+            recalculate = True
+        if not recalculate and (fp_is_inf(ac) or fp_is_inf(bd) or fp_is_inf(ad) or fp_is_inf(bc)):
+            a = fp_clear_nan(a)
+            b = fp_clear_nan(b)
+            c = fp_clear_nan(c)
+            d = fp_clear_nan(d)
+            recalculate = True
+        if recalculate:
+            ac = fp_mul(fmt, a, c)
+            bd = fp_mul(fmt, b, d)
+            ad = fp_mul(fmt, a, d)
+            bc = fp_mul(fmt, b, c)
+            x = fp_mul(fmt, POSITIVE_INFINITY, fp_sub(fmt, ac, bd))
+            y = fp_mul(fmt, POSITIVE_INFINITY, fp_add(fmt, ad, bc))
+    return x, y
+
+
+def complex_divide(fmt, a, b, c, d):
+    """ISO/IEC 9899:2018 Annex G.5.1 EXAMPLE 2 carried out one rounded operation at a time."""
+    larger = fp_fmax(fp_fabs(c), fp_fabs(d))
+    scale = fp_logb(larger)
+    exponent = 0
+    if fp_is_finite(scale):
+        exponent = int(fp_signed(scale))
+        c = fp_scalbn(fmt, c, -exponent)
+        d = fp_scalbn(fmt, d, -exponent)
+    denominator = fp_add(fmt, fp_mul(fmt, c, c), fp_mul(fmt, d, d))
+    numerator_real = fp_add(fmt, fp_mul(fmt, a, c), fp_mul(fmt, b, d))
+    numerator_imaginary = fp_sub(fmt, fp_mul(fmt, b, c), fp_mul(fmt, a, d))
+    x = fp_scalbn(fmt, fp_div(fmt, numerator_real, denominator), -exponent)
+    y = fp_scalbn(fmt, fp_div(fmt, numerator_imaginary, denominator), -exponent)
+    if fp_is_nan(x) and fp_is_nan(y):
+        if fp_is_zero(denominator) and (not fp_is_nan(a) or not fp_is_nan(b)):
+            signed_infinity = fp_copysign(POSITIVE_INFINITY, c)
+            x = fp_mul(fmt, signed_infinity, a)
+            y = fp_mul(fmt, signed_infinity, b)
+        elif (fp_is_inf(a) or fp_is_inf(b)) and fp_is_finite(c) and fp_is_finite(d):
+            a = fp_unit(a)
+            b = fp_unit(b)
+            real = fp_add(fmt, fp_mul(fmt, a, c), fp_mul(fmt, b, d))
+            imaginary = fp_sub(fmt, fp_mul(fmt, b, c), fp_mul(fmt, a, d))
+            x = fp_mul(fmt, POSITIVE_INFINITY, real)
+            y = fp_mul(fmt, POSITIVE_INFINITY, imaginary)
+        elif scale == POSITIVE_INFINITY and fp_is_finite(a) and fp_is_finite(b):
+            c = fp_unit(c)
+            d = fp_unit(d)
+            real = fp_add(fmt, fp_mul(fmt, a, c), fp_mul(fmt, b, d))
+            imaginary = fp_sub(fmt, fp_mul(fmt, b, c), fp_mul(fmt, a, d))
+            x = fp_mul(fmt, POSITIVE_ZERO, real)
+            y = fp_mul(fmt, POSITIVE_ZERO, imaginary)
+    return x, y
+
+
+def power_of_integer(fmt, a, b):
+    """The power: the base is multiplied in for each set bit of |b|, lowest first, squaring between bits."""
+    negative = b < 0
+    count = (-b) if negative else b
+    result = ("num", False, Fraction(1))
+    base = a
+    while count != 0:
+        if count & 1:
+            result = fp_mul(fmt, result, base)
+        count >>= 1
+        if count != 0:
+            base = fp_mul(fmt, base, base)
+    if negative:
+        result = fp_div(fmt, ("num", False, Fraction(1)), result)
+    return result
+
+
+def largest_finite(fmt):
+    _, precision, _ = fmt
+    bias = format_bias(fmt)
+    return Fraction((1 << precision) - 1) * (Fraction(2) ** (bias - (precision - 1)))
+
+
+def token_value(fmt, token):
+    """A value named in the hand-written tables."""
+    names = {
+        "+0": POSITIVE_ZERO,
+        "-0": NEGATIVE_ZERO,
+        "1": ("num", False, Fraction(1)),
+        "-1": ("num", True, Fraction(1)),
+        "2": ("num", False, Fraction(2)),
+        "-2": ("num", True, Fraction(2)),
+        "-4": ("num", True, Fraction(4)),
+        "M": ("num", False, largest_finite(fmt)),
+        "+inf": ("inf", False, None),
+        "-inf": ("inf", True, None),
+        "nan": ("nan", False, None),
+        "-nan": ("nan", True, None),
+    }
+    return names[token]
+
+
+def same_value(x, y):
+    """Whether two values are the same result; any NaN is the same as any other."""
+    if x[0] == "nan" or y[0] == "nan":
+        return x[0] == y[0]
+    return x == y
+
+
+# The product cases worked out by hand from the example function of G.5.1.  Each is
+# (a, b, c, d, real, imaginary) for (a + bi)(c + di).  M is the largest finite value.
+HAND_MULTIPLY = [
+    # (inf, NaN)(1, 0): the factor is boxed to (1, 0); real = inf * (1*1 - 0*0) = inf, imaginary = inf * (1*0 + 0*1) = inf * 0 = NaN.
+    ("+inf", "nan", "1", "+0", "+inf", "nan"),
+    # (inf, 1)(0, 0): boxed to (1, 0); real = inf * (1*0 - 0*0) = inf * 0 = NaN, and so is the imaginary part.
+    ("+inf", "1", "+0", "+0", "nan", "nan"),
+    # (inf, inf)(1, 0): boxed to (1, 1); real = inf * (1 - 0) = inf, imaginary = inf * (0 + 1) = inf.
+    ("+inf", "+inf", "1", "+0", "+inf", "+inf"),
+    # (1, 0)(inf, NaN): the divisor side is boxed to (1, +0); real = inf * (1 - 0) = inf, imaginary = inf * (0 + 0) = NaN.
+    ("1", "+0", "+inf", "nan", "+inf", "nan"),
+    # (NaN, inf)(0, 1): the first factor is boxed to (+0, 1); real = inf * (0*0 - 1*1) = -inf, imaginary = inf * (0*1 + 1*0) = NaN.
+    ("nan", "+inf", "+0", "1", "-inf", "nan"),
+    # (M, NaN)(M, 0): no operand is infinite but M*M overflows; the NaN becomes 0; real = inf * (inf - 0) = inf, imaginary = inf * 0 = NaN.
+    ("M", "nan", "M", "+0", "+inf", "nan"),
+    # (NaN, NaN)(1, 1): nothing is infinite and nothing overflows, so nothing is recovered.
+    ("nan", "nan", "1", "1", "nan", "nan"),
+    # (0, 0)(NaN, inf): the second factor is boxed to (+0, 1) with the zeros of the first; both parts are inf * 0 = NaN.
+    ("+0", "+0", "nan", "+inf", "nan", "nan"),
+    # (-inf, NaN)(-1, 0): boxed to (-1, +0); real = inf * (1 - 0) = inf, imaginary = inf * (-0 + -0) = NaN.
+    ("-inf", "nan", "-1", "+0", "+inf", "nan"),
+    # (NaN, 1)(inf, 1): the NaN becomes 0 and the divisor side is boxed to (1, 0); real = inf * (0 - 0) = NaN, imaginary = inf * (0 + 1) = inf.
+    ("nan", "1", "+inf", "1", "nan", "+inf"),
+    # (inf, 0)(NaN, 1): the NaN becomes 0 and the infinity is boxed to (1, 0); real = inf * (0 - 0) = NaN, imaginary = inf * (1 + 0) = inf.
+    ("+inf", "+0", "nan", "1", "nan", "+inf"),
+    # (-inf, -inf)(-inf, NaN): both sides are infinite and boxed to (-1, -1) and (-1, +0); real = inf * (1 + 0) = inf, imaginary = inf * (-0 + 1) = inf.
+    ("-inf", "-inf", "-inf", "nan", "+inf", "+inf"),
+]
+
+# The quotient cases worked out by hand from the example function of G.5.1.  Each is
+# (a, b, c, d, real, imaginary) for (a + bi) / (c + di).
+HAND_DIVIDE = [
+    # A number over (+0, +0): infinity with the sign of c, times the parts of the dividend.
+    ("1", "1", "+0", "+0", "+inf", "+inf"),
+    # The sign of the zero divisor decides the sign of the infinity: -inf * 1 and -inf * -2.
+    ("1", "-2", "-0", "+0", "-inf", "+inf"),
+    # (inf, inf) / (0, 1): the dividend is boxed to (1, 1); real = inf * (0 + 1) = inf, imaginary = inf * (0 - 1) = -inf.
+    ("+inf", "+inf", "+0", "1", "+inf", "-inf"),
+    # (1, 1) / (inf, 0): the scale is infinite; the divisor is boxed to (1, 0); both parts are 0 * 1 = +0.
+    ("1", "1", "+inf", "+0", "+0", "+0"),
+    # (1, 1) / (-inf, NaN): the divisor is boxed to (-1, +0); both parts are 0 * -1 = -0.
+    ("1", "1", "-inf", "nan", "-0", "-0"),
+    # A NaN dividend over a finite divisor stays NaN.
+    ("nan", "1", "1", "1", "nan", "nan"),
+    # A NaN dividend over a zero divisor stays NaN, since neither part of it is a number.
+    ("nan", "nan", "+0", "+0", "nan", "nan"),
+    # Zero over zero is NaN: infinity * 0.
+    ("+0", "+0", "+0", "+0", "nan", "nan"),
+    # (2, 0) / (0, 0): real = inf * 2 = inf, imaginary = inf * 0 = NaN.
+    ("2", "+0", "+0", "+0", "+inf", "nan"),
+    # (inf, 0) / (inf, 0): neither recovery applies.
+    ("+inf", "+0", "+inf", "+0", "nan", "nan"),
+    # (inf, inf) / (2, 0): the divisor is scaled to (1, 0); the dividend is boxed to (1, 1); both parts are inf.
+    ("+inf", "+inf", "2", "+0", "+inf", "+inf"),
+    # (inf, inf) / (-4, 0): the divisor is scaled to (-1, 0); both parts are inf * -1.
+    ("+inf", "+inf", "-4", "+0", "-inf", "-inf"),
+]
+
+
+def check_hand_cases():
+    """Fails unless the procedure above gives the hand-worked results in every format."""
+    for fmt in (BINARY32, BINARY64, X87):
+        for table, procedure in ((HAND_MULTIPLY, complex_multiply), (HAND_DIVIDE, complex_divide)):
+            for case in table:
+                operands = [token_value(fmt, token) for token in case[:4]]
+                want = [token_value(fmt, token) for token in case[4:]]
+                got = procedure(fmt, *operands)
+                for index in range(2):
+                    if not same_value(got[index], want[index]):
+                        raise SystemExit("gen-vectors: hand case %r disagrees with the procedure in %s: %r vs %r"
+                                         % (case, fmt[0], got, want))
+
+
+FP_FORMATS = (("sf", BINARY32), ("df", BINARY64), ("xf", X87))
+POWI_NAME = {"sf": "__powisf2", "df": "__powidf2", "xf": "__powixf2"}
+INT_MAX = (1 << 31) - 1
+INT_MIN = -(1 << 31)
+
+
+class FloatTable:
+    def __init__(self, count, seed):
+        self.count = count
+        self.rng = random.Random(seed)
+        self.lines = []
+
+    def emit_bits(self, name, inputs, outputs):
+        fields = [name]
+        fields.extend(hexs(value) for value in inputs)
+        fields.extend(hexs(value) for value in outputs)
+        self.lines.append(" ".join(fields))
+
+    def special_values(self, fmt):
+        """Values that matter whatever the operation: zeros, units, extremes, infinities, NaNs."""
+        _, precision, exponent_bits = fmt
+        bias = format_bias(fmt)
+        smallest_subnormal = Fraction(2) ** (1 - bias - (precision - 1))
+        smallest_normal = Fraction(2) ** (1 - bias)
+        return [
+            POSITIVE_ZERO, NEGATIVE_ZERO,
+            ("num", False, Fraction(1)), ("num", True, Fraction(1)),
+            ("num", False, Fraction(1, 2)), ("num", False, Fraction(3)),
+            ("num", False, smallest_subnormal), ("num", True, smallest_subnormal),
+            ("num", False, smallest_normal), ("num", True, smallest_normal),
+            ("num", False, largest_finite(fmt)), ("num", True, largest_finite(fmt)),
+            ("inf", False, None), ("inf", True, None),
+            ("nan", False, None), ("nan", True, None),
+        ]
+
+    def random_value(self, fmt):
+        """A random value: mostly of moderate size, some of any size, some special."""
+        _, precision, exponent_bits = fmt
+        bias = format_bias(fmt)
+        maximum = (1 << exponent_bits) - 1
+        fraction_bits = 63 if fmt is X87 else precision - 1
+        choice = self.rng.randrange(100)
+        sign = self.rng.getrandbits(1)
+        if choice < 12:
+            specials = self.special_values(fmt)
+            return specials[self.rng.randrange(len(specials))]
+        if choice < 20:
+            # A NaN with a random payload and sign.
+            payload = self.rng.getrandbits(fraction_bits - 1)
+            bits = encode_special(fmt, sign, maximum, (1 << (fraction_bits - 1)) | payload)
+            return fp_decode(fmt, bits)
+        if choice < 38:
+            stored = self.rng.randrange(1, maximum)
+        elif choice < 42:
+            stored = 0
+        else:
+            stored = bias + self.rng.randrange(-8, 9)
+        fraction = self.rng.getrandbits(fraction_bits)
+        if self.rng.randrange(4) == 0:
+            # Few significant bits, so that products and quotients are often exact or land on a tie.
+            fraction = self.rng.getrandbits(4) << (fraction_bits - 4)
+        if fmt is X87:
+            bits = encode_special(fmt, sign, stored, fraction, 0 if stored == 0 else 1)
+        else:
+            bits = encode_special(fmt, sign, stored, fraction)
+        return fp_decode(fmt, bits)
+
+    def complex_table(self):
+        grid_tokens = ["+0", "-0", "1", "-2", "M", "+inf", "-inf", "nan"]
+        for suffix, fmt in FP_FORMATS:
+            for operation, hand, procedure in (("mul", HAND_MULTIPLY, complex_multiply),
+                                               ("div", HAND_DIVIDE, complex_divide)):
+                name = "__%s%sc3" % (operation, suffix[0])
+                if suffix == "xf":
+                    name = "__%sxc3" % operation
+                operands = []
+                for case in hand:
+                    operands.append([token_value(fmt, token) for token in case[:4]])
+                for a in grid_tokens:
+                    for b in grid_tokens:
+                        for c in grid_tokens:
+                            for d in grid_tokens:
+                                operands.append([token_value(fmt, token) for token in (a, b, c, d)])
+                for _ in range(self.count):
+                    operands.append([self.random_value(fmt) for _ in range(4)])
+                for values in operands:
+                    x, y = procedure(fmt, *values)
+                    self.emit_bits(name, [fp_to_bits(fmt, value) for value in values],
+                                   [fp_to_bits(fmt, x), fp_to_bits(fmt, y)])
+
+    def power_table(self):
+        exponents = [0, 1, -1, 2, -2, 3, -3, 4, 5, 7, -8, 10, -10, 31, 63, -64, 127, 128, -129, 1000, -1000,
+                     INT_MAX, INT_MAX - 1, INT_MIN, INT_MIN + 1, 1 << 30, -(1 << 30)]
+        for suffix, fmt in FP_FORMATS:
+            name = POWI_NAME[suffix]
+            bases = self.special_values(fmt)
+            bases.extend([("num", False, Fraction(2)), ("num", True, Fraction(2)),
+                          ("num", False, Fraction(10)), ("num", False, Fraction(1) + Fraction(1, 1 << 20))])
+            cases = []
+            for base in bases:
+                for exponent in exponents:
+                    cases.append((base, exponent))
+            for _ in range(self.count):
+                base = self.random_value(fmt)
+                choice = self.rng.randrange(10)
+                if choice < 5:
+                    exponent = self.rng.randrange(-40, 41)
+                elif choice < 8:
+                    exponent = self.rng.randrange(-5000, 5001)
+                else:
+                    exponent = self.rng.randrange(INT_MIN, INT_MAX + 1)
+                cases.append((base, exponent))
+            for base, exponent in cases:
+                result = power_of_integer(fmt, base, exponent)
+                self.emit_bits(name, [fp_to_bits(fmt, base), exponent & 0xFFFFFFFF], [fp_to_bits(fmt, result)])
+
+
+def check_hand_powers():
+    """Fails unless the power procedure gives these results, worked out by hand, in every format."""
+    one = ("num", False, Fraction(1))
+    for fmt in (BINARY32, BINARY64, X87):
+        cases = [
+            # A zero exponent gives 1 for every base, a NaN and an infinity included.
+            (("nan", False, None), 0, one),
+            (("inf", True, None), 0, one),
+            (POSITIVE_ZERO, 0, one),
+            # An exact power of two and its reciprocal.
+            (("num", False, Fraction(2)), 10, ("num", False, Fraction(1024))),
+            (("num", False, Fraction(2)), -3, ("num", False, Fraction(1, 8))),
+            (("num", True, Fraction(2)), 3, ("num", True, Fraction(8))),
+            (("num", False, Fraction(3)), 4, ("num", False, Fraction(81))),
+            # A zero base with a negative exponent is an infinity whose sign follows the sign of the base and the parity.
+            (NEGATIVE_ZERO, -3, ("inf", True, None)),
+            (NEGATIVE_ZERO, -4, ("inf", False, None)),
+            (POSITIVE_ZERO, -1, ("inf", False, None)),
+            # An infinite base with a negative exponent is a zero of the sign of the base to the parity.
+            (("inf", False, None), -1, POSITIVE_ZERO),
+            (("inf", True, None), -3, NEGATIVE_ZERO),
+            (("inf", True, None), 3, ("inf", True, None)),
+            # The most negative exponent: 2^31 is even, so a negative one gives +1; 2 overflows and its reciprocal is +0.
+            (("num", True, Fraction(1)), INT_MIN, one),
+            (("num", True, Fraction(1)), INT_MIN + 1, ("num", True, Fraction(1))),
+            (("num", False, Fraction(2)), INT_MIN, POSITIVE_ZERO),
+            (("num", False, Fraction(2)), INT_MAX, ("inf", False, None)),
+            (("num", False, largest_finite(fmt)), 2, ("inf", False, None)),
+        ]
+        for base, exponent, want in cases:
+            got = power_of_integer(fmt, base, exponent)
+            if not same_value(got, want):
+                raise SystemExit("gen-vectors: hand power case %r %d disagrees with the procedure in %s: %r vs %r"
+                                 % (base, exponent, fmt[0], got, want))
+
+
+def build_complex(count, seed):
+    check_hand_cases()
+    table = FloatTable(count, seed)
+    table.complex_table()
+    return "\n".join(table.lines) + "\n"
+
+
+def build_power(count, seed):
+    check_hand_powers()
+    table = FloatTable(count, seed)
+    table.power_table()
+    return "\n".join(table.lines) + "\n"
+
+
 def main(argv):
     count = None
     seed = DEFAULT_SEED
@@ -599,6 +1219,10 @@ def main(argv):
         return 2
     if os.path.basename(path).startswith("vectors-conv"):
         text = build_conv(DEFAULT_RANDOM_CONV if count is None else count, seed)
+    elif os.path.basename(path).startswith("vectors-complex"):
+        text = build_complex(DEFAULT_RANDOM_FP if count is None else count, seed)
+    elif os.path.basename(path).startswith("vectors-powi"):
+        text = build_power(DEFAULT_RANDOM_FP if count is None else count, seed)
     else:
         text = build(DEFAULT_RANDOM if count is None else count, seed)
     if check:

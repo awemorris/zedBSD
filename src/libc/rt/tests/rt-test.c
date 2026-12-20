@@ -6,14 +6,16 @@
  */
 
 /*
- * Host test for the compiler runtime's integer and conversion functions.
+ * Host test for the compiler runtime's integer, conversion, complex and power functions.
  *
  * It reads one or more tables of `function input... expected...` lines in hexadecimal,
  * calls the function with the compiler's own types, and compares the results.
  * The table is made by gen-vectors.py from the rules of C, not from the
  * output of any runtime.  A floating-point value in a table is its bit pattern, which
  * the test copies into and out of the floating-point type without a floating-point
- * operation.  Then it calls each trapping function with an
+ * operation.  A table of complex arithmetic or of powers is compared the same way,
+ * except that an expected NaN accepts any NaN, since the bits of a NaN made by an
+ * operation are not defined.  Then it calls each trapping function with an
  * overflowing operand in a child process and checks the child ends with
  * SIGABRT.
  *
@@ -28,6 +30,7 @@
 /* The test uses fork, waitpid and strtok_r, which C11 alone does not declare. */
 #define _POSIX_C_SOURCE 200809L
 
+#include <complex.h>
 #include <float.h>
 #include <signal.h>
 #include <stdint.h>
@@ -91,6 +94,12 @@ enum format {
 	FORMAT_X87		/* long double of x86, ten bytes of its storage */
 };
 
+/* The shapes of the floating-point arithmetic functions under test. */
+enum fp_kind {
+	FP_COMPLEX,	/* four values in, the real and the imaginary part of a complex number out */
+	FP_POWI		/* a value and an int in, one value out */
+};
+
 typedef void (*generic_fn)(void);
 
 /* One function under test. */
@@ -98,6 +107,16 @@ struct entry {
 	const char *name;
 	enum kind kind;
 	int width;
+	generic_fn function;
+};
+
+/*
+ * One floating-point arithmetic function under test: a complex product or quotient, or a power.
+ */
+struct fp_entry {
+	const char *name;
+	enum fp_kind kind;
+	enum format format;
 	generic_fn function;
 };
 
@@ -143,6 +162,12 @@ typedef test_tu (*f64_to_tu_fn)(double);
 typedef test_tu (*x87_to_tu_fn)(long double);
 typedef uint64_t (*x87_to_u64_fn)(long double);
 typedef uint32_t (*x87_to_u32_fn)(long double);
+typedef float _Complex (*complex32_fn)(float, float, float, float);
+typedef double _Complex (*complex64_fn)(double, double, double, double);
+typedef long double _Complex (*complex80_fn)(long double, long double, long double, long double);
+typedef float (*powi32_fn)(float, int);
+typedef double (*powi64_fn)(double, int);
+typedef long double (*powi80_fn)(long double, int);
 
 /* The runtime's functions, declared with the unsigned types this test calls them with. */
 uint32_t __divsi3(uint32_t a, uint32_t b);
@@ -229,6 +254,15 @@ uint64_t __fixunsxfdi(long double a);
 uint32_t __fixunsxfsi(long double a);
 test_tu __fixxfti(long double a);
 test_tu __fixunsxfti(long double a);
+float _Complex __mulsc3(float a, float b, float c, float d);
+float _Complex __divsc3(float a, float b, float c, float d);
+double _Complex __muldc3(double a, double b, double c, double d);
+double _Complex __divdc3(double a, double b, double c, double d);
+long double _Complex __mulxc3(long double a, long double b, long double c, long double d);
+long double _Complex __divxc3(long double a, long double b, long double c, long double d);
+float __powisf2(float a, int b);
+double __powidf2(double a, int b);
+long double __powixf2(long double a, int b);
 
 /*
  * Every function under test.
@@ -333,9 +367,29 @@ static const struct conv_entry conv_entries[] = {
 	{ "__fixunsxfti", 0, FORMAT_X87, 128, (generic_fn)__fixunsxfti },
 };
 
+/*
+ * Every complex arithmetic and power function under test.
+ */
+static const struct fp_entry fp_entries[] = {
+	{ "__mulsc3", FP_COMPLEX, FORMAT_BINARY32, (generic_fn)__mulsc3 },
+	{ "__divsc3", FP_COMPLEX, FORMAT_BINARY32, (generic_fn)__divsc3 },
+	{ "__muldc3", FP_COMPLEX, FORMAT_BINARY64, (generic_fn)__muldc3 },
+	{ "__divdc3", FP_COMPLEX, FORMAT_BINARY64, (generic_fn)__divdc3 },
+	{ "__mulxc3", FP_COMPLEX, FORMAT_X87, (generic_fn)__mulxc3 },
+	{ "__divxc3", FP_COMPLEX, FORMAT_X87, (generic_fn)__divxc3 },
+	{ "__powisf2", FP_POWI, FORMAT_BINARY32, (generic_fn)__powisf2 },
+	{ "__powidf2", FP_POWI, FORMAT_BINARY64, (generic_fn)__powidf2 },
+	{ "__powixf2", FP_POWI, FORMAT_X87, (generic_fn)__powixf2 },
+};
+
 /* Forward declarations. */
 static const struct entry *find_entry(const char *name);
 static const struct conv_entry *find_conv_entry(const char *name);
+static const struct fp_entry *find_fp_entry(const char *name);
+static void call_fp_entry(const struct fp_entry *entry, const struct value *in, struct value *out);
+static int value_is_nan(enum format format, struct value value);
+static int fp_values_match(enum format format, struct value actual, struct value expected);
+static int run_fp_vector(const struct fp_entry *entry, char **saveptr, long number);
 static void call_conv_entry(const struct conv_entry *entry, struct value in, struct value *out);
 static int run_conv_vector(const struct conv_entry *entry, char **saveptr, long number);
 static int run_table(const char *path, long *number);
@@ -798,6 +852,244 @@ run_conv_vector(
 }
 
 /*
+ * Finds a complex arithmetic or power function of the table by its name.
+ */
+static const struct fp_entry *
+find_fp_entry(
+	const char *name)
+{
+	size_t index;
+
+	/* Looks at each entry in turn. */
+	for (index = 0;
+	     index < sizeof(fp_entries) / sizeof(fp_entries[0]);
+	     index++) {
+		if (strcmp(fp_entries[index].name, name) == 0)
+			return &fp_entries[index];
+	}
+
+	/* No such function. */
+	return NULL;
+}
+
+/*
+ * Calls one complex arithmetic or power function with its inputs and gathers its output.
+ *
+ * The inputs and the outputs are bit patterns.  The real part of a complex result goes to the first output and the
+ * imaginary part to the second.  Each call is made with the function's own types, not through a widened type, so the
+ * test checks the calling convention of the entry point as well.
+ */
+static void
+call_fp_entry(
+	const struct fp_entry *entry,
+	const struct value *in,
+	struct value *out)
+{
+	complex32_fn complex32;
+	complex64_fn complex64;
+	complex80_fn complex80;
+	powi32_fn powi32;
+	powi64_fn powi64;
+	powi80_fn powi80;
+	float _Complex result32;
+	double _Complex result64;
+	long double _Complex result80;
+	int exponent;
+
+	/* Starts with an empty output. */
+	memset(out, 0, 2 * sizeof(*out));
+
+	/* A power takes a value and an int, and gives one value. */
+	if (entry->kind == FP_POWI) {
+		exponent = (int)(int32_t)(uint32_t)in[1].low;
+		if (entry->format == FORMAT_BINARY32) {
+			powi32 = (powi32_fn)entry->function;
+			out[0] = f32_to_value(powi32(value_to_f32(in[0]), exponent));
+		} else if (entry->format == FORMAT_BINARY64) {
+			powi64 = (powi64_fn)entry->function;
+			out[0] = f64_to_value(powi64(value_to_f64(in[0]), exponent));
+		} else {
+			powi80 = (powi80_fn)entry->function;
+			out[0] = x87_to_value(powi80(value_to_x87(in[0]), exponent));
+		}
+
+		return;
+	}
+
+	/* A complex function takes four values and gives a complex number. */
+	if (entry->format == FORMAT_BINARY32) {
+		complex32 = (complex32_fn)entry->function;
+		result32 = complex32(value_to_f32(in[0]), value_to_f32(in[1]), value_to_f32(in[2]), value_to_f32(in[3]));
+		out[0] = f32_to_value(crealf(result32));
+		out[1] = f32_to_value(cimagf(result32));
+	} else if (entry->format == FORMAT_BINARY64) {
+		complex64 = (complex64_fn)entry->function;
+		result64 = complex64(value_to_f64(in[0]), value_to_f64(in[1]), value_to_f64(in[2]), value_to_f64(in[3]));
+		out[0] = f64_to_value(creal(result64));
+		out[1] = f64_to_value(cimag(result64));
+	} else {
+		complex80 = (complex80_fn)entry->function;
+		result80 = complex80(value_to_x87(in[0]), value_to_x87(in[1]), value_to_x87(in[2]), value_to_x87(in[3]));
+		out[0] = x87_to_value(creall(result80));
+		out[1] = x87_to_value(cimagl(result80));
+	}
+}
+
+/*
+ * Reports 1 when the bit pattern is a NaN of the format.
+ */
+static int
+value_is_nan(
+	enum format format,
+	struct value value)
+{
+	/* binary32: an all-ones exponent and a fraction that is not zero. */
+	if (format == FORMAT_BINARY32) {
+		if (((value.low >> 23) & 0xFF) != 0xFF)
+			return 0;
+		if ((value.low & 0x7FFFFF) == 0)
+			return 0;
+
+		return 1;
+	}
+
+	/* binary64: the same with eleven exponent bits and fifty-two fraction bits. */
+	if (format == FORMAT_BINARY64) {
+		if (((value.low >> 52) & 0x7FF) != 0x7FF)
+			return 0;
+		if ((value.low & UINT64_C(0xFFFFFFFFFFFFF)) == 0)
+			return 0;
+
+		return 1;
+	}
+
+	/* x87: an all-ones exponent and a fraction, below the stored leading bit, that is not zero. */
+	if ((value.high & 0x7FFF) != 0x7FFF)
+		return 0;
+	if ((value.low & UINT64_C(0x7FFFFFFFFFFFFFFF)) == 0)
+		return 0;
+
+	/* A NaN. */
+	return 1;
+}
+
+/*
+ * Reports 1 when an actual result is the expected one: the same bits, or a NaN where a NaN is expected.
+ */
+static int
+fp_values_match(
+	enum format format,
+	struct value actual,
+	struct value expected)
+{
+	/* An expected NaN accepts any NaN, and only a NaN. */
+	if (value_is_nan(format, expected) != 0) {
+		if (value_is_nan(format, actual) != 0)
+			return 1;
+
+		return 0;
+	}
+
+	/* Anything else must be the same bits. */
+	if (format == FORMAT_BINARY32) {
+		if ((actual.low & width_mask(32)) != expected.low)
+			return 0;
+
+		return 1;
+	}
+	if (actual.low != expected.low)
+		return 0;
+	if (format == FORMAT_X87) {
+		if ((actual.high & 0xFFFF) != expected.high)
+			return 0;
+	}
+
+	/* The same bits. */
+	return 1;
+}
+
+/*
+ * Runs one complex arithmetic or power line of the table and reports 1 when a result differs.
+ *
+ * The line's name has been read; the inputs and the expected outputs follow.
+ */
+static int
+run_fp_vector(
+	const struct fp_entry *entry,
+	char **saveptr,
+	long number)
+{
+	struct value in[4];
+	struct value expected[2];
+	struct value actual[2];
+	char *token;
+	int inputs;
+	int outputs;
+	int index;
+	int match;
+
+	/* A complex function has four inputs and two outputs; a power has two inputs and one output. */
+	inputs = 4;
+	outputs = 2;
+	if (entry->kind == FP_POWI) {
+		inputs = 2;
+		outputs = 1;
+	}
+
+	/* Reads the inputs and then the expected outputs. */
+	memset(in, 0, sizeof(in));
+	memset(expected, 0, sizeof(expected));
+	for (index = 0;
+	     index < inputs + outputs;
+	     index++) {
+		token = strtok_r(NULL, " \n", saveptr);
+		if (token == NULL) {
+			fprintf(stderr, "rt-test: line %ld: too few fields\n", number);
+
+			return 1;
+		}
+		if (index < inputs)
+			in[index] = parse_hex(token);
+		else
+			expected[index - inputs] = parse_hex(token);
+	}
+
+	/* Calls the function. */
+	call_fp_entry(entry, in, actual);
+
+	/* Compares each output. */
+	match = 1;
+	for (index = 0;
+	     index < outputs;
+	     index++) {
+		if (fp_values_match(entry->format, actual[index], expected[index]) == 0)
+			match = 0;
+	}
+
+	/* Reports the first few mismatches. */
+	if (match == 0 && reported < REPORT_LIMIT) {
+		reported++;
+		fprintf(stderr, "rt-test: line %ld: %s mismatch: in %llx:%llx %llx:%llx %llx:%llx %llx:%llx got %llx:%llx %llx:%llx want %llx:%llx %llx:%llx\n",
+			number, entry->name,
+			(unsigned long long)in[0].high, (unsigned long long)in[0].low,
+			(unsigned long long)in[1].high, (unsigned long long)in[1].low,
+			(unsigned long long)in[2].high, (unsigned long long)in[2].low,
+			(unsigned long long)in[3].high, (unsigned long long)in[3].low,
+			(unsigned long long)actual[0].high, (unsigned long long)actual[0].low,
+			(unsigned long long)actual[1].high, (unsigned long long)actual[1].low,
+			(unsigned long long)expected[0].high, (unsigned long long)expected[0].low,
+			(unsigned long long)expected[1].high, (unsigned long long)expected[1].low);
+	}
+
+	/* Reports whether the line failed. */
+	if (match == 0)
+		return 1;
+
+	/* Succeeded: every output matched. */
+	return 0;
+}
+
+/*
  * Finds a function of the table by its name.
  */
 static const struct entry *
@@ -1161,6 +1453,7 @@ run_vector(
 {
 	const struct entry *entry;
 	const struct conv_entry *conv;
+	const struct fp_entry *fp;
 	struct value in[2];
 	struct value expected[2];
 	struct value actual[2];
@@ -1180,6 +1473,9 @@ run_vector(
 	conv = find_conv_entry(token);
 	if (conv != NULL)
 		return run_conv_vector(conv, &saveptr, number);
+	fp = find_fp_entry(token);
+	if (fp != NULL)
+		return run_fp_vector(fp, &saveptr, number);
 	entry = find_entry(token);
 	if (entry == NULL) {
 		fprintf(stderr, "rt-test: line %ld: unknown function %s\n", number, token);
