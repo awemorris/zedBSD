@@ -2000,6 +2000,43 @@ frame_web_origin(
 }
 
 /*
+ * Writes the URL whose origin the host keeps a window's cookies and storage under: left empty for the page's own
+ * window (the host's own URL), the document's for a frame, and for an about:blank or about:srcdoc frame that of the
+ * nearest window up whose document is neither.  *usable is 0 when there is none: a window on the way is opaque or
+ * left its frame (or there is no window).  0 or ENOMEM.
+ */
+int
+bind_window_origin_url(
+	struct bind_window *window,
+	struct wb_buffer *url,
+	int *usable)
+{
+	const char *text;
+	int error;
+
+	/* Walked up while the document takes its parent's origin. */
+	*usable = 0;
+	for (;;) {
+		wb_buffer_clear(url);
+		if (window == NULL || window->detached || window->opaque)
+			return 0;
+		if (!window->owned)
+			break;
+		error = bind_document_url(window->document, 0, url);
+		if (error != 0)
+			return error;
+		text = wb_buffer_string(url);
+		if (strncmp(text, "about:srcdoc", 12U) != 0 && strncmp(text, "about:blank", 11U) != 0)
+			break;
+		window = window->frame != NULL ? window->frame->node.document->view : NULL;
+	}
+
+	/* Succeeded: the URL, empty for the page's own. */
+	*usable = 1;
+	return 0;
+}
+
+/*
  * Writes the origin a window's requests are made from when it is not the page's own, and sets *given: "null" for an
  * opaque frame (a blank or srcdoc one takes its parent's), or a frame's web origin.  *given is 0 for the page's own
  * window and for a frame whose location has no web origin of its own (a file, or one that does not parse).

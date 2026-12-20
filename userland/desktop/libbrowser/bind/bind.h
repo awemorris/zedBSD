@@ -147,7 +147,9 @@ struct bind_box {
 
 /*
  * What the window asks of its host for Web Storage: the
- * items of a storage area of the page's origin, keys and values in UTF-16.
+ * items of a storage area of an origin, keys and values in UTF-16.
+ * url names the origin: NULL for the page's own URL, a frame's document's
+ * URL (url_length bytes) otherwise.
  * key reports the index-th key in the host's order (found is 0 past the
  * last); get reports a key's value (found is 0 for a key not there); set
  * reports ENOSPC when the item would take the origin past its quota; each
@@ -155,12 +157,12 @@ struct bind_box {
  * callback table for its lifetime; returned units are appended to caller storage.
  */
 struct bind_storage_calls {
-	int (*length)(void *context, int area, size_t *count);
-	int (*key)(void *context, int area, size_t index, struct wb_units *key, int *found);
-	int (*get)(void *context, int area, const uint16_t *key, size_t key_length, struct wb_units *value, int *found);
-	int (*set)(void *context, int area, const uint16_t *key, size_t key_length, const uint16_t *value, size_t value_length);
-	int (*remove)(void *context, int area, const uint16_t *key, size_t key_length);
-	int (*clear)(void *context, int area);
+	int (*length)(void *context, const char *url, size_t url_length, int area, size_t *count);
+	int (*key)(void *context, const char *url, size_t url_length, int area, size_t index, struct wb_units *key, int *found);
+	int (*get)(void *context, const char *url, size_t url_length, int area, const uint16_t *key, size_t key_length, struct wb_units *value, int *found);
+	int (*set)(void *context, const char *url, size_t url_length, int area, const uint16_t *key, size_t key_length, const uint16_t *value, size_t value_length);
+	int (*remove)(void *context, const char *url, size_t url_length, int area, const uint16_t *key, size_t key_length);
+	int (*clear)(void *context, const char *url, size_t url_length, int area);
 };
 
 /*

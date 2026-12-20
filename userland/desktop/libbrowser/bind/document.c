@@ -1556,31 +1556,18 @@ document_cookie_window(
 	struct bind_window **window,
 	struct wb_buffer *url)
 {
-	struct bind_window *current;
-	const char *text;
+	int usable;
 	int error;
 
-	/* The window that shows the document, walked up while the document takes its parent's origin. */
+	/* The window that shows the document, and the URL of the document whose origin it has. */
 	*window = NULL;
-	current = document->view;
-	for (;;) {
-		if (current == NULL || current->detached || current->opaque)
-			return 0;
-		if (!current->owned)
-			break;
-		wb_buffer_clear(url);
-		error = bind_document_url(current->document, 0, url);
-		if (error != 0)
-			return error;
-		text = wb_buffer_string(url);
-		if (strncmp(text, "about:srcdoc", 12U) != 0 && strncmp(text, "about:blank", 11U) != 0)
-			break;
-		wb_buffer_clear(url);
-		current = current->frame != NULL ? current->frame->node.document->view : NULL;
-	}
+	error = bind_window_origin_url(document->view, url, &usable);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the document's own window keeps them (its host is its page's). */
-	*window = document->view;
+	if (usable)
+		*window = document->view;
 	return 0;
 }
 
