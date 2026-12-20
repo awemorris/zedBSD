@@ -26,6 +26,7 @@
 #define JS_PARSE_STRICT		0x1U
 #define JS_PARSE_MODULE		0x2U
 #define JS_PARSE_SCOPED		0x4U
+#define JS_PARSE_NEW_TARGET	0x8U	/* eval code whose top level may use new.target */
 
 /*
  * The kinds of syntax-tree node.  The comment of each names what its
@@ -137,7 +138,8 @@ enum js_node_kind {
 #define JS_FLAG_BLOCK_FUNCTION	0x20000U	/* set by the compiler: a function declaration made when its block is entered */
 #define JS_FLAG_STATIC_INIT	0x40000U	/* made by the compiler: the function that runs a class's static fields and blocks */
 #define JS_FLAG_IMPORT_CALL	0x80000U	/* made by the parser: the call that stands for import(); the compiler adds the base URL of the script or module as a third argument */
-#define JS_FLAG_FIELD_NEW_TARGET	0x100000U	/* made by the compiler: a new.target in an instance field's initializer, which is undefined */
+#define JS_FLAG_EVAL_NEW_TARGET	0x200000U	/* made by the compiler: a direct eval's call whose code may write new.target */
+#define JS_FLAG_FIELD_NEW_TARGET	0x100000U	/* made by the compiler: a new.target in an instance field's initializer, or a direct eval's call in one (the code's new.target is undefined) */
 
 /* The kinds of property and method (op of JS_NODE_PROPERTY and JS_NODE_METHOD). */
 enum js_property_kind {

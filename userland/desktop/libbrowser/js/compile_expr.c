@@ -989,6 +989,10 @@ expr_new_target(
 		js_load_value(fc, target, VM_VALUE_UNDEFINED);
 		return;
 	}
+	if (fc->info->program && fc->compiler->eval_record != NULL) {
+		expr_load_binding_plain(fc, js_new_target_name, JS_NEW_TARGET_NAME_LENGTH, target, 0);
+		return;
+	}
 	if (fc->info->program)
 		js_compile_unsupported(fc->compiler, node, "new.target outside a function");
 
@@ -2785,7 +2789,7 @@ expr_direct_eval(
 	}
 
 	/* The direct eval. */
-	record = js_eval_record(fc);
+	record = js_eval_record(fc, node);
 	js_emit5(fc, VM_OP_DIRECT_EVAL, target, source, eval_this, fc->env_register, record);
 	js_emit_jump(fc, VM_OP_JUMP, 0, end);
 
