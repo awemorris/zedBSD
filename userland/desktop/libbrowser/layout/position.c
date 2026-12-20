@@ -879,11 +879,17 @@ layout_content_width(
 			    box->style->display != CSS_DISPLAY_GRID && box->style->display != CSS_DISPLAY_INLINE_GRID)
 				width += child->style->margin[CSS_LEFT].unit == CSS_UNIT_PX ? layout_from_px(child->style->margin[CSS_LEFT].value) : 0;
 			else
-				width += child->margin[CSS_LEFT];
+				width += child->style->margin[CSS_LEFT].unit == CSS_UNIT_PERCENT ? layout_from_px(child->style->margin[CSS_LEFT].offset) : child->margin[CSS_LEFT];
 		}
 		width += position_frame(child);
+
+		/* A percentage padding or margin is cyclic here and counts as zero: only its fixed part adds. */
+		if (child->style->padding[CSS_LEFT].unit == CSS_UNIT_PERCENT)
+			width -= child->padding[CSS_LEFT] - layout_from_px(child->style->padding[CSS_LEFT].offset);
+		if (child->style->padding[CSS_RIGHT].unit == CSS_UNIT_PERCENT)
+			width -= child->padding[CSS_RIGHT] - layout_from_px(child->style->padding[CSS_RIGHT].offset);
 		if (child->style->margin[CSS_RIGHT].unit != CSS_UNIT_AUTO)
-			width += child->margin[CSS_RIGHT];
+			width += child->style->margin[CSS_RIGHT].unit == CSS_UNIT_PERCENT ? layout_from_px(child->style->margin[CSS_RIGHT].offset) : child->margin[CSS_RIGHT];
 
 		/*
 		 * Floats stand side by side (ws074-p074): a right one adds its margin
