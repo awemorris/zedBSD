@@ -187,6 +187,8 @@ modules_release(
 		free(entry->url);
 		free(entry->base);
 		free(entry->integrity);
+		if (entry->element != NULL)
+			vm_heap_remove_root(m->page->heap, (struct vm_cell **)&entry->element);
 		free(entry);
 	}
 	wb_vector_release(&m->scripts);
@@ -363,8 +365,15 @@ module_add(
 				if (*copy == NULL)
 					status = ENOMEM;
 			}
-			if (status == 0)
+
+			/* The script element is kept for the load or error it will hear; the entry is a separate allocation, so its slot stays put. */
+			if (status == 0 && entry->element != NULL)
+				status = vm_heap_add_root(m->page->heap, (struct vm_cell **)&entry->element);
+			if (status == 0) {
 				status = wb_vector_push(&m->scripts, &entry);
+				if (status != 0 && entry->element != NULL)
+					vm_heap_remove_root(m->page->heap, (struct vm_cell **)&entry->element);
+			}
 			wb_buffer_release(&url);
 			wb_buffer_release(&base_text);
 			if (status != 0) {
