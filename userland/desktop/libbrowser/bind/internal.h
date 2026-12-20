@@ -634,6 +634,22 @@ extern const struct bind_interface bind_element_interface;
 extern const struct bind_interface bind_html_element_interface;
 extern const struct bind_interface bind_mathml_element_interface;
 int bind_details_queue_toggle(struct bind_window *window, struct dom_element *element);
+
+/*
+ * The selection API of input and textarea (html-input.c): what op does
+ * (BIND_TEXT_*) for the receiver, an HTMLTextAreaElement when textarea is
+ * set, else an HTMLInputElement.
+ */
+#define BIND_TEXT_START_GET		0
+#define BIND_TEXT_START_SET		1
+#define BIND_TEXT_END_GET		2
+#define BIND_TEXT_END_SET		3
+#define BIND_TEXT_DIRECTION_GET		4
+#define BIND_TEXT_DIRECTION_SET		5
+#define BIND_TEXT_SET_RANGE		6
+#define BIND_TEXT_SET_RANGE_TEXT	7
+#define BIND_TEXT_SELECT		8
+int bind_text_selection(struct vm_realm *realm, vm_value receiver, int textarea, int op, const vm_value *args, unsigned count, vm_value *result);
 extern const struct bind_interface bind_window_interface;
 extern const struct bind_interface bind_event_interface;
 extern const struct bind_interface bind_submit_event_interface;

@@ -2387,8 +2387,7 @@ list_caret_offset(
 	}
 
 	/* A caret past the value's end comes back to it. */
-	if (control->caret > value.length)
-		control->caret = value.length;
+	dom_control_clamp(control, value.length);
 
 	/* A password's caret is after as many bullets. */
 	if (box->control == DOM_CONTROL_PASSWORD) {
@@ -2461,8 +2460,7 @@ list_textarea(
 	}
 
 	/* A caret past the value's end comes back to it. */
-	if (control->caret > value.length)
-		control->caret = value.length;
+	dom_control_clamp(control, value.length);
 
 	/* While an input method composes, its text shows at the caret, and the caret at its cursor. */
 	caret = control->caret;
