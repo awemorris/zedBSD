@@ -250,6 +250,8 @@ struct page {
 	uint64_t paint_generation;
 	/* Whether the display list painted last was taken into a scene (the page's list is empty until it paints again). */
 	int paint_taken;
+	/* Whether the last layout was the previous one again (the gate let it stand), so the display list made of it is still its own. */
+	int layout_gated;
 	/* Whether its animation frames wait for the presents of a drawing thread (frames_presented), and how many came. */
 	int frames_presented;
 	uint64_t frames;
@@ -545,6 +547,7 @@ int page_click_follow(struct page *page, int x, int y, int frames_only, int *han
 int page_focus_pressable(struct page *page);
 int page_focus_rect(struct page *page, struct layout_rect *rect);
 int page_needs_paint(const struct page *page);
+int page_paint_kept(const struct page *page);
 int page_paint_focus(struct page *page);
 
 /* Forms (form.c). */

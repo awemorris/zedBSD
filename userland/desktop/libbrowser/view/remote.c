@@ -2201,6 +2201,7 @@ remote_commit(
 	int height;
 	int changed;
 	int needs_paint;
+	int kept;
 	int error;
 
 	/* The size its parent gives. */
@@ -2222,12 +2223,19 @@ remote_commit(
 		error = page_open_fonts(page, page->font_paths);
 		if (error == 0)
 			error = page_layout(page, width, height);
-		if (error == 0)
+		kept = 0;
+		if (error == 0 && page_paint_kept(page)) {
+			/* The layout stood as it was: the list, or the scene made of it, is the page's still. */
+			kept = page->paint_taken && remote->scene != NULL;
+		} else if (error == 0) {
 			error = page_paint(page);
+		}
 		if (error != 0)
 			return;
 		remote->laid_width = width;
 		remote->laid_height = height;
+		if (kept)
+			changed = 0;
 	} else {
 		needs_paint = page_needs_paint(page);
 		if (needs_paint) {
