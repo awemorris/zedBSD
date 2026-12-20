@@ -1423,7 +1423,7 @@ prelude_focused(
 
 	/* The page's focused element, or nothing. */
 	*result = VM_VALUE_NULL;
-	element = window->host.focused(window->host.context);
+	element = window->host.focused(window->host.context, window->document);
 	if (element == NULL)
 		return 0;
 	status = bind_wrap(window, &element->node, result);

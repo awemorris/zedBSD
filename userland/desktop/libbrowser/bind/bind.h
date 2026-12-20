@@ -553,13 +553,14 @@ struct bind_host {
 	void (*view_transition_style)(void *context, int pseudo, const struct vm_string *name, const char *text);
 	/*
 	 * The focus of the window's document, which the page keeps (both may be NULL: the window's scripts keep it
-	 * themselves).  focused gives the element that has it, or NULL (the body stands for it); focus does what an
+	 * themselves).  focused gives a document's active element (the element that has the focus, or the iframe of the
+	 * document the focus is in), or NULL (the body stands for it); focus does what an
 	 * element's focus() asks (how: BIND_FOCUS_SCRIPT, _SHOWN or _HIDDEN, whether the ring shows) or its blur()
 	 * (BIND_FOCUS_BLUR: the focus leaves the element if it has it), or moves it into a dialog or a popover that was
 	 * just shown (BIND_FOCUS_DIALOG, _POPOVER: to the element of it that takes it, which settles the document's
 	 * autofocus).  Nothing happens for an element that cannot be focused; the events run before focus returns.
 	 */
-	struct dom_element *(*focused)(void *context);
+	struct dom_element *(*focused)(void *context, struct dom_document *document);
 	int (*focus)(void *context, struct dom_element *element, int how);
 	/* The frame element of a child window, known from its creation (its scripts may read it at once). */
 	struct dom_element *frame;

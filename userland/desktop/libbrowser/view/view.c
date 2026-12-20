@@ -2376,7 +2376,7 @@ browser_view_text_session(
 
 	/* The changes within the page shown, in the lower half. */
 	if (view->page != NULL)
-		session |= view->page->document->compose_session;
+		session |= page_compose_session(view->page);
 
 	/* Reports the session. */
 	return session;
@@ -2394,8 +2394,11 @@ browser_view_text_target(
 	struct browser_view *view,
 	float caret[4])
 {
+	struct layout_tree *tree;
 	struct dom_element *element;
 	struct dom_control *control;
+	layout_unit frame_top;
+	layout_unit left;
 	layout_unit top;
 	int windowed;
 	const struct view_snapshot *shown;
@@ -2421,11 +2424,11 @@ browser_view_text_target(
 	if (element == NULL)
 		return 0;
 
-	/* Its caret where the display list drew it, below the scroll the page is drawn at. */
+	/* Its caret where the display list drew it (an iframe's document is placed on the page apart), below the scroll the page is drawn at. */
 	control = element->control;
-	if (control != NULL && control->drawn) {
-		top = control->caret_top - view_drawn_scroll(view);
-		caret[0] = layout_to_px(control->caret_x);
+	if (control != NULL && control->drawn && page_frame_tree(view->page, element->node.document, &tree, &left, &frame_top)) {
+		top = frame_top + control->caret_top - view_drawn_scroll(view);
+		caret[0] = layout_to_px(left + control->caret_x);
 		caret[1] = layout_to_px(top);
 		caret[2] = 1.0f;
 		caret[3] = layout_to_px(control->caret_height);

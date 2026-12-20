@@ -180,8 +180,10 @@ page_create(
 		return error;
 	}
 
-	/* Keeps the focused element alive as a root (none yet). */
+	/* Keeps the focused element and its document alive as roots (none yet). */
 	error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->focused);
+	if (error == 0)
+		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->focus_document);
 	if (error != 0) {
 		vm_heap_destroy(created->heap);
 		free(created);
