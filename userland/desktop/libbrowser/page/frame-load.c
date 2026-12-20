@@ -3147,70 +3147,194 @@ page_frame_tree(
 }
 
 /*
- * Scrolls a document the page shows through its iframes of the same agent by a distance (pixels of the page, down and
- * right positive), or, when it is at its end that way, the document around it, out to the page's own (not scrolled:
- * the view scrolls it).  Returns whether a document moved.
+ * Moves a scroller the person may move by a distance (pixels of the page, down and right positive) inside its range,
+ * or only tells whether it would (apply 0): an element whose overflow lets the person scroll it (page_user_scroll_range,
+ * in the layout its document was painted in), or the document of an iframe of the same agent (node is the document).
+ * Gives where it is and its range, in the page's pixels, when state is not NULL, and the iframe of a document in
+ * *owner when owner is not NULL (NULL when it has none).  Returns whether it moves; 0 for one that is no longer shown.
  */
-int
-page_frame_scroll_by(
+static int
+frame_scroller_move(
 	struct page *page,
-	struct dom_document *document,
+	struct dom_node *node,
+	int apply,
 	double delta_x,
-	double delta_y)
+	double delta_y,
+	struct page_scroll_state *state,
+	struct dom_element **owner)
 {
+	struct page_scroll_state own;
 	struct layout_tree *tree;
 	struct layout_tree *outer;
 	const struct layout_box *box;
-	struct dom_element *owner;
+	struct dom_document *document;
+	struct dom_element *element;
+	struct dom_element *frame;
 	layout_unit left;
 	layout_unit top;
 	double zoom;
-	double low_x;
-	double high_x;
-	double low_y;
-	double high_y;
 	double next_x;
 	double next_y;
 	int shown;
-	int depth;
 
-	for (depth = 0; document != NULL && document != page->document && depth <= FRAME_DEPTH; depth++) {
-		/* The iframe that shows it, its layout as painted, and the zoom its iframe is under. */
-		owner = page_frame_owner(page, document, &shown);
-		if (owner == NULL)
-			return 0;
-		if (!page_frame_tree(page, document, &tree, &left, &top) || !page_frame_tree(page, owner->node.document, &outer, &left, &top))
-			return 0;
-		box = layout_box_of(outer, &owner->node);
-		zoom = 1.0;
-		if (box != NULL && box->style != NULL && box->style->zoom_eff > 0.0f)
-			zoom = box->style->zoom_eff;
+	if (state == NULL)
+		state = &own;
+	memset(state, 0, sizeof(*state));
+	if (owner != NULL)
+		*owner = NULL;
+	if (node == NULL || node->document == NULL)
+		return 0;
+	document = node->document;
+	if (!page_frame_tree(page, document, &tree, &left, &top))
+		return 0;
 
-		/* Its new place, inside it; one that does not move passes the distance on. */
-		page_scroll_limits(tree, layout_to_px(tree->viewport_width), layout_to_px(tree->viewport_height), &low_x, &high_x, &low_y, &high_y);
-		next_x = document->scroll_x + delta_x / zoom;
-		next_y = document->scroll_y + delta_y / zoom;
-		page_scroll_clamp(&next_x, low_x / zoom, high_x / zoom);
-		page_scroll_clamp(&next_y, low_y / zoom, high_y / zoom);
-		if (next_x != document->scroll_x || next_y != document->scroll_y) {
-			document->scroll_x = next_x;
-			document->scroll_y = next_y;
-			dom_note_change(&document->node, DOM_CHANGE_SCROLL, NULL, NULL);
-			return 1;
+	/* An element, in its document's layout (whose pixels are the page's). */
+	if (node->type == DOM_ELEMENT) {
+		element = (struct dom_element *)node;
+		if (!dom_is_inclusive_ancestor(&document->node, node) || !page_user_scroll_range(tree, element, state))
+			return 0;
+		next_x = element->scroll_x;
+		next_y = element->scroll_y;
+		if (state->high_x > state->low_x)
+			next_x += delta_x;
+		if (state->high_y > state->low_y)
+			next_y += delta_y;
+		page_scroll_clamp(&next_x, state->low_x, state->high_x);
+		page_scroll_clamp(&next_y, state->low_y, state->high_y);
+		if (next_x == element->scroll_x && next_y == element->scroll_y)
+			return 0;
+		if (apply) {
+			element->scroll_x = next_x;
+			element->scroll_y = next_y;
+			state->x = next_x;
+			state->y = next_y;
+			dom_note_change(&element->node, DOM_CHANGE_SCROLL, NULL, NULL);
 		}
-		document = owner->node.document;
+		return 1;
 	}
 
-	/* None moved. */
-	return 0;
+	/* A frame's document: the iframe that shows it, and the zoom it is under (its scroll is in its own pixels). */
+	if (node != &document->node || document == page->document)
+		return 0;
+	frame = page_frame_owner(page, document, &shown);
+	if (frame == NULL || !page_frame_tree(page, frame->node.document, &outer, &left, &top))
+		return 0;
+	if (owner != NULL)
+		*owner = frame;
+	box = layout_box_of(outer, &frame->node);
+	zoom = 1.0;
+	if (box != NULL && box->style != NULL && box->style->zoom_eff > 0.0f)
+		zoom = box->style->zoom_eff;
+	state->width = layout_to_px(tree->viewport_width);
+	state->height = layout_to_px(tree->viewport_height);
+	page_scroll_limits(tree, state->width, state->height, &state->low_x, &state->high_x, &state->low_y, &state->high_y);
+	state->x = document->scroll_x * zoom;
+	state->y = document->scroll_y * zoom;
+	next_x = document->scroll_x + delta_x / zoom;
+	next_y = document->scroll_y + delta_y / zoom;
+	page_scroll_clamp(&next_x, state->low_x / zoom, state->high_x / zoom);
+	page_scroll_clamp(&next_y, state->low_y / zoom, state->high_y / zoom);
+	if (next_x == document->scroll_x && next_y == document->scroll_y)
+		return 0;
+	if (apply) {
+		document->scroll_x = next_x;
+		document->scroll_y = next_y;
+		state->x = next_x * zoom;
+		state->y = next_y * zoom;
+		dom_note_change(&document->node, DOM_CHANGE_SCROLL, NULL, NULL);
+	}
+	return 1;
 }
 
 /*
- * Scrolls by a wheel's distance the document of the page's iframes under a point of the page (document coordinates in
- * pixels), or one around it (page_frame_scroll_by).  Returns whether one moved.
+ * Finds the innermost scroller around a node that can move by a distance (pixels of the page, down and right
+ * positive): the elements around the node that the person may scroll, then the node's document when an iframe of the
+ * same agent shows it, then the same in the document around that, out to the page's own document (whose elements
+ * count, but not the document itself: the view scrolls it).  Returns the element or the frame's document, or NULL
+ * when none can (the page's scroll is the view's), with where it is and its range in *state.
+ */
+struct dom_node *
+page_scroll_find(
+	struct page *page,
+	struct dom_node *node,
+	double delta_x,
+	double delta_y,
+	struct page_scroll_state *state)
+{
+	struct layout_tree *tree;
+	struct dom_document *document;
+	struct dom_element *owner;
+	struct dom_node *walk;
+	layout_unit left;
+	layout_unit top;
+	int depth;
+
+	for (depth = 0; node != NULL && node->document != NULL && depth <= FRAME_DEPTH; depth++) {
+		/* The elements around the node in its document, nearest first. */
+		document = node->document;
+		if (page_frame_tree(page, document, &tree, &left, &top)) {
+			for (walk = node; walk != NULL && walk != &document->node; walk = dom_flat_parent(walk)) {
+				if (walk->type == DOM_ELEMENT && frame_scroller_move(page, walk, 0, delta_x, delta_y, state, NULL))
+					return walk;
+			}
+		}
+
+		/* The page's own document is the view's; a frame's can move, or the one around it is next. */
+		if (document == page->document)
+			return NULL;
+		if (frame_scroller_move(page, &document->node, 0, delta_x, delta_y, state, &owner))
+			return &document->node;
+		if (owner == NULL)
+			return NULL;
+		node = &owner->node;
+	}
+
+	/* None can. */
+	return NULL;
+}
+
+/*
+ * Moves a scroller page_scroll_find found by a distance (pixels of the page) inside its range, and only it, with
+ * where it is then and its range in *state (NULL: not given).  Returns whether it moved (0 too for one that is no
+ * longer shown).
  */
 int
-page_frame_wheel(
+page_scroll_move(
+	struct page *page,
+	struct dom_node *scroller,
+	double delta_x,
+	double delta_y,
+	struct page_scroll_state *state)
+{
+	return frame_scroller_move(page, scroller, 1, delta_x, delta_y, state, NULL);
+}
+
+/*
+ * Scrolls by a distance the innermost scroller around a node that can move that way (page_scroll_find), and only it.
+ * Returns whether one moved (0: none can, the view scrolls the page).
+ */
+int
+page_scroll_chain_by(
+	struct page *page,
+	struct dom_node *node,
+	double delta_x,
+	double delta_y)
+{
+	struct page_scroll_state state;
+	struct dom_node *scroller;
+
+	scroller = page_scroll_find(page, node, delta_x, delta_y, &state);
+	if (scroller == NULL)
+		return 0;
+	return page_scroll_move(page, scroller, delta_x, delta_y, NULL);
+}
+
+/*
+ * Scrolls by a wheel's distance the innermost scroller under a point of the page (document coordinates in pixels) that
+ * can move that way (page_scroll_chain_by).  Returns whether one moved (0: the view scrolls the page).
+ */
+int
+page_scroll_wheel(
 	struct page *page,
 	int x,
 	int y,
@@ -3222,9 +3346,9 @@ page_frame_wheel(
 	int offset_y;
 
 	node = page_hit_node(page, x, y, &offset_x, &offset_y);
-	if (node == NULL || node->document == page->document)
+	if (node == NULL)
 		return 0;
-	return page_frame_scroll_by(page, node->document, delta_x, delta_y);
+	return page_scroll_chain_by(page, node, delta_x, delta_y);
 }
 
 /* Finds the node under a point of the page, going into the documents of its iframes (page_hit_node_in without the layout). */

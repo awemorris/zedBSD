@@ -798,6 +798,62 @@ page_child_scroll_to(
 	dom_note_change(&document->node, DOM_CHANGE_SCROLL, NULL, NULL);
 }
 
+/* Tells whether an axis's overflow lets the person scroll it (auto or scroll; visible counts as auto when the other axis is not visible or clip). */
+static int
+geometry_user_axis(
+	int own,
+	int other)
+{
+	if (own == CSS_OVERFLOW_VISIBLE && other != CSS_OVERFLOW_VISIBLE && other != CSS_OVERFLOW_CLIP)
+		own = CSS_OVERFLOW_AUTO;
+	return own == CSS_OVERFLOW_AUTO || own == CSS_OVERFLOW_SCROLL;
+}
+
+/*
+ * Finds how far the person may scroll an element of a laid out tree (a wheel, a finger), in that tree's pixels: the
+ * range of each axis from the scroll origin, as script scrolls it, and none on an axis its overflow keeps from the
+ * person (hidden scrolls by script only).  Returns 0 when its box is not a scroll container (the root's and the body's
+ * overflow are the viewport's).
+ */
+int
+page_user_scroll_range(
+	const struct layout_tree *tree,
+	const struct dom_element *element,
+	struct page_scroll_state *state)
+{
+	const struct layout_box *first;
+	struct bind_box box;
+	double range_x;
+	double range_y;
+
+	memset(state, 0, sizeof(*state));
+	first = layout_box_of(tree, &element->node);
+	if (first == NULL || first->kind != LAYOUT_BLOCK || !layout_clips(first))
+		return 0;
+	memset(&box, 0, sizeof(box));
+	if (!geometry_tree_box(tree, first, (struct dom_node *)&element->node, &box) || !box.scrolls)
+		return 0;
+	range_x = box.scroll_width - (box.width - box.border_left - box.border_right);
+	range_y = box.scroll_height - (box.height - box.border_top - box.border_bottom);
+	if (range_x < 0.0 || !geometry_user_axis(first->style->overflow_x, first->style->overflow_y))
+		range_x = 0.0;
+	if (range_y < 0.0 || !geometry_user_axis(first->style->overflow_y, first->style->overflow_x))
+		range_y = 0.0;
+	if (box.scroll_flip_x)
+		state->low_x = -range_x;
+	else
+		state->high_x = range_x;
+	if (box.scroll_flip_y)
+		state->low_y = -range_y;
+	else
+		state->high_y = range_y;
+	state->x = element->scroll_x;
+	state->y = element->scroll_y;
+	state->width = box.width - box.border_left - box.border_right;
+	state->height = box.height - box.border_top - box.border_bottom;
+	return 1;
+}
+
 /*
  * Frees the page's index of boxes.
  */

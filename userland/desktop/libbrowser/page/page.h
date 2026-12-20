@@ -704,8 +704,25 @@ void page_child_document_size(void *context, struct bind_window *window, double 
 void page_child_scroll_to(void *context, struct bind_window *window, double x, double y);
 void page_scroll_limits(const struct layout_tree *tree, double width, double height, double *low_x, double *high_x, double *low_y, double *high_y);
 void page_scroll_clamp(double *value, double low, double high);
-int page_frame_wheel(struct page *page, int x, int y, double delta_x, double delta_y);
-int page_frame_scroll_by(struct page *page, struct dom_document *document, double delta_x, double delta_y);
+int page_scroll_wheel(struct page *page, int x, int y, double delta_x, double delta_y);
+/*
+ * A scroller the person moves (an element or a frame's document): where it is scrolled (x, y), how far it goes
+ * (low_x..high_x, low_y..high_y, from the scroll origin) and the size it shows (width, height), in the page's pixels.
+ */
+struct page_scroll_state {
+	double x;
+	double y;
+	double low_x;
+	double high_x;
+	double low_y;
+	double high_y;
+	double width;
+	double height;
+};
+int page_user_scroll_range(const struct layout_tree *tree, const struct dom_element *element, struct page_scroll_state *state);
+struct dom_node *page_scroll_find(struct page *page, struct dom_node *node, double delta_x, double delta_y, struct page_scroll_state *state);
+int page_scroll_move(struct page *page, struct dom_node *scroller, double delta_x, double delta_y, struct page_scroll_state *state);
+int page_scroll_chain_by(struct page *page, struct dom_node *node, double delta_x, double delta_y);
 
 /* Web Storage (storage.c): the window's calls, and the release of an instance's areas. */
 const struct bind_storage_calls *page_storage_calls(void);

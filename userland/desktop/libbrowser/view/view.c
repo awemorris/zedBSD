@@ -2108,8 +2108,8 @@ browser_view_wheel(
 	if (canceled)
 		return 0;
 
-	/* A frame's document under the point that can move takes it, and is drawn again. */
-	if (page_frame_wheel(view->page, pointer.x, pointer.y, (double)delta_x, (double)delta_y)) {
+	/* The innermost scroller under the point (an element or a frame's document) that can move takes it, and is drawn again. */
+	if (page_scroll_wheel(view->page, pointer.x, pointer.y, (double)delta_x, (double)delta_y)) {
 		view_changed(view);
 		return 0;
 	}
