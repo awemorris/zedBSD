@@ -34,9 +34,15 @@ static const struct bind_constant svg_text_constants[] = {
     {"LENGTHADJUST_SPACINGANDGLYPHS", 2},
     {NULL, 0}};
 
-/* Canonical SVG nodes retain the ordinary native Element and EventTarget graph. */
+/* SVGElement includes HTMLOrSVGElement (dataset) and ElementCSSInlineStyle (style), as HTMLElement does. */
+static const struct bind_attribute svg_element_attributes[] = {
+    {"dataset", bind_dataset, NULL},
+    {"style", bind_style, bind_style_set},
+    {NULL, NULL, NULL}};
+
+/* Canonical SVG nodes inherit Element and have the inline style and dataset members of their mixins. */
 const struct bind_interface bind_svg_element_interface = {
-    "SVGElement", BIND_ELEMENT, 0, NULL, NULL, NULL, NULL};
+    "SVGElement", BIND_ELEMENT, 0, NULL, svg_element_attributes, NULL, NULL};
 
 /* Supported graphical SVG text nodes have their actual inherited interface identity. */
 const struct bind_interface bind_svg_graphics_element_interface = {
