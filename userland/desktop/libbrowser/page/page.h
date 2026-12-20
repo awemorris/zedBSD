@@ -885,6 +885,8 @@ const struct img_bitmap *page_media_picture(struct page *page, const struct dom_
 int page_url_own_origin(const struct page *page, const char *url);
 int page_origin_text(const struct page *page, struct wb_buffer *origin);
 int page_cors_allows(const struct page *page, const char *headers, size_t length, int credentials);
+int page_cors_allows_origin(const char *origin, const char *headers, size_t length, int credentials);
+int page_origin_owns(const char *origin, const char *url);
 int page_media_timeout(const struct page *page);
 void page_media_process(struct page *page);
 int page_media_play(struct page *page, const struct dom_element *element, int play);

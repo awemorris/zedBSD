@@ -305,7 +305,9 @@ struct bind_image {
  * the bytes are sent as they are).  credentials and mode are what the script
  * asked for (a BIND_CREDENTIALS_* and a BIND_MODE_*): the host applies them
  * (the cookies sent and kept, and the CORS check of another origin's
- * response: refused, or opaque for no-cors).
+ * response: refused, or opaque for no-cors).  origin is the origin the
+ * request is made from when it is not the page's own (a frame's: "null" for
+ * an opaque one, or scheme://host[:port]); NULL for the page's.
  */
 struct bind_request {
 	const char *method;
@@ -315,6 +317,7 @@ struct bind_request {
 	size_t body_length;
 	int credentials;
 	int mode;
+	const char *origin;
 };
 
 /*
@@ -757,6 +760,11 @@ int bind_remote_deliver(struct bind_window *window, const struct bind_tape *tape
     struct dom_element *source_element);
 int bind_frame_foreign(struct bind_window *parent, const char *url, size_t length);
 int bind_window_request_navigation(struct bind_window *window, const char *url, int replace);
+/*
+ * Writes the origin a window's requests are made from when it is not the page's own (*given 1): "null" for a frame of
+ * an opaque origin, or a frame's web origin.  *given is 0 for the page's own window and a frame of no web origin.
+ */
+int bind_window_request_origin(struct bind_window *window, struct wb_buffer *origin, int *given);
 int bind_port_deliver(struct bind_window *window, uint64_t id, const struct bind_tape *tape);
 void bind_port_drop(struct bind_window *window, const struct bind_tape *tape);
 void bind_frame_retire(struct bind_window *parent, struct dom_element *element);

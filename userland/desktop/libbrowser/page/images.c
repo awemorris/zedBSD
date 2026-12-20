@@ -1420,6 +1420,27 @@ page_cors_allows(
 	int credentials)
 {
 	struct wb_buffer owner;
+	int allowed;
+
+	/* The page's origin, serialized. */
+	wb_buffer_init(&owner);
+	allowed = page_origin_text(page, &owner) == 0 &&
+	    page_cors_allows_origin(wb_buffer_string(&owner), headers, length, credentials);
+	wb_buffer_release(&owner);
+	return allowed;
+}
+
+/*
+ * The same for a request made from an origin (serialized: "null" for an
+ * opaque one) other than the page's.
+ */
+int
+page_cors_allows_origin(
+	const char *origin,
+	const char *headers,
+	size_t length,
+	int credentials)
+{
 	const char *value;
 	size_t value_length;
 	int allowed;
@@ -1433,16 +1454,33 @@ page_cors_allows(
 	if (!credentials && value_length == 1U && value[0] == '*')
 		return 1;
 
-	/* Exactly the page's origin, and the credentials allowed for a request that had them. */
-	wb_buffer_init(&owner);
-	allowed = page_origin_text(page, &owner) == 0 && value_length == owner.length &&
-	    memcmp(value, owner.data, value_length) == 0;
-	wb_buffer_release(&owner);
+	/* Exactly the origin, and the credentials allowed for a request that had them. */
+	allowed = value_length == strlen(origin) && memcmp(value, origin, value_length) == 0;
 	if (allowed && credentials) {
 		value = images_header_value(headers, length, "Access-Control-Allow-Credentials", &value_length);
 		allowed = value != NULL && value_length == 4U && memcmp(value, "true", 4U) == 0;
 	}
 	return allowed;
+}
+
+/*
+ * Tells whether a web URL is of an origin (serialized; "null", an opaque
+ * one, owns none).
+ */
+int
+page_origin_owns(
+	const char *origin,
+	const char *url)
+{
+	struct wb_buffer target;
+	int web;
+	int own;
+
+	wb_buffer_init(&target);
+	web = 0;
+	own = images_origin_text(url, &web, &target) == 0 && web && strcmp(wb_buffer_string(&target), origin) == 0;
+	wb_buffer_release(&target);
+	return own;
 }
 
 /*
