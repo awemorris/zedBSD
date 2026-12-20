@@ -1827,7 +1827,7 @@ vm_define_own_property(
 	}
 
 	/* An array takes no index past a length that cannot change. */
-	is_index = vm_value_is_array_index(key, &index);
+	is_index = vm_key_array_index(key, &index);
 	if (is_array &&
 	    is_index &&
 	    !found &&
@@ -3036,6 +3036,7 @@ access_get_receiver(
 	int is_object;
 	int is_string;
 	int found;
+	int ends;
 	int status;
 
 	/* undefined and null have no properties. */
@@ -3086,6 +3087,13 @@ access_get_receiver(
 			return -found;
 		if (found)
 			break;
+
+		/* A typed array answers canonical numeric keys itself: an invalid index is undefined, with no prototype lookup. */
+		status = vm_object_lookup_ends(holder, key, &ends);
+		if (status != 0)
+			return status;
+		if (ends)
+			return 0;
 		holder = holder->prototype;
 	}
 
@@ -3286,6 +3294,7 @@ access_has_property(
 {
 	struct vm_property property;
 	int present;
+	int ends;
 	int status;
 
 	/* Presence never invokes an ordinary accessor's getter. */
@@ -3308,6 +3317,13 @@ access_has_property(
 			*found = 1;
 			return 0;
 		}
+
+		/* A typed array answers canonical numeric keys itself: an invalid index is absent, with no prototype lookup. */
+		status = vm_object_lookup_ends(object, key, &ends);
+		if (status != 0)
+			return status;
+		if (ends)
+			return 0;
 
 		/* A missing own descriptor continues on the ordinary prototype chain. */
 		object = object->prototype;

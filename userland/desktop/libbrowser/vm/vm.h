@@ -781,6 +781,7 @@ void vm_heap_mark_value(struct vm_heap *heap, vm_value value);
 int vm_value_is_object(vm_value value);
 int vm_value_is_string(vm_value value);
 int vm_value_is_array_index(vm_value key, uint32_t *index);
+int vm_key_array_index(vm_value key, uint32_t *index);
 int vm_key_from_string(struct vm_heap *heap, struct vm_string *string, vm_value *key);
 vm_value vm_key_from_ascii(struct vm_heap *heap, const char *ascii);
 
@@ -797,6 +798,7 @@ struct vm_accessor *vm_accessor_create(struct vm_heap *heap, vm_value getter, vm
 int vm_object_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
 int vm_object_get_own_ordinary(struct vm_object *object, vm_value key, struct vm_property *property);
 int vm_object_find(struct vm_object *object, vm_value key, struct vm_property *property);
+int vm_object_lookup_ends(const struct vm_object *object, vm_value key, int *ends);
 int vm_object_define(struct vm_heap *heap, struct vm_object *object, vm_value key, vm_value value, uint32_t attributes);
 int vm_object_get(struct vm_object *object, vm_value key, vm_value *value);
 int vm_object_set(struct vm_heap *heap, struct vm_object *object, vm_value key, vm_value value, int *done);
