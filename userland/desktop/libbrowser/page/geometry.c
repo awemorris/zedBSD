@@ -1083,8 +1083,11 @@ page_scroll_to(
 
 	/* The boxes that stay with the viewport (fixed ones) move with the scroll now, and the display list is built again. */
 	moved = x != page->scroll_x || y != page->scroll_y;
-	if (laid_out && layout_sticky_apply(&page->layout, layout_from_px((float)x), layout_from_px((float)y)))
+	if (laid_out && layout_sticky_apply(&page->layout, layout_from_px((float)x), layout_from_px((float)y)) && page->painted) {
+		/* The list the boxes were painted into goes (a list a scene took holds nothing here). */
+		paint_release(&page->paint);
 		page->painted = 0;
+	}
 
 	/* Succeeded: the view takes it. */
 	page->scroll_x = x;

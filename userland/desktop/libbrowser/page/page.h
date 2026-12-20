@@ -613,6 +613,7 @@ int page_focus_pressable(struct page *page);
 int page_focus_rect(struct page *page, struct layout_rect *rect);
 int page_needs_paint(const struct page *page);
 int page_paint_kept(const struct page *page);
+void page_paint_skip(struct page *page);
 int page_paint_focus(struct page *page);
 
 /* Forms (form.c). */
