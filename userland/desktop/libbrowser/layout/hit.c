@@ -16,7 +16,7 @@
  * painted below it.  An inline block is searched like a float among its
  * line's content.  A box with pointer-events: none or visibility: hidden
  * is never the one hit (what is under it is), though its descendants may
- * be.  A block's descendants that overflow it are searched too, unless it
+ * be.  Floats that overflow a block are searched too, unless it
  * clips its overflow.
  */
 
@@ -27,14 +27,14 @@
 #define HIT_ANY		1
 
 static const struct layout_box *hit_box(const struct layout_box *box, layout_unit x, layout_unit y, int depth);
-static const struct layout_box *hit_block(const struct layout_box *box, layout_unit x, layout_unit y, int depth);
+static const struct layout_box *hit_block(const struct layout_box *box, layout_unit x, layout_unit y, int depth, int floats_only);
 static int hit_is_items(const struct layout_box *box);
-static const struct layout_box *hit_items(const struct layout_box *box, layout_unit x, layout_unit y, int depth, int text);
+static const struct layout_box *hit_items(const struct layout_box *box, layout_unit x, layout_unit y, int depth, int text, int floats_only);
 static int hit_before(const struct layout_box *box, const struct layout_box *first, const struct layout_box *second);
 static const struct layout_box *hit_lines(const struct layout_box *box, layout_unit x, layout_unit y);
 static const struct layout_box *hit_in(const struct layout_box *box, layout_unit x, layout_unit y, int what);
 static const struct layout_box *hit_inline_floats(const struct layout_box *box, layout_unit x, layout_unit y, int depth);
-static const struct layout_box *hit_inline_blocks(const struct layout_box *box, layout_unit x, layout_unit y, int depth);
+static const struct layout_box *hit_inline_blocks(const struct layout_box *box, layout_unit x, layout_unit y, int depth, int floats_only);
 static const struct layout_box *hit_inline_float_blocks(const struct layout_box *box, layout_unit x, layout_unit y, int depth);
 static const struct layout_box *hit_ordered(const struct layout_tree *tree, layout_unit x, layout_unit y, int what);
 static int hit_target(const struct layout_box *box);
@@ -121,7 +121,7 @@ hit_box(
 
 	/* The items of a flex or grid container are searched from the one painted last. */
 	if (hit_is_items(box))
-		return hit_items(box, x, y, depth, 1);
+		return hit_items(box, x, y, depth, 1, 0);
 
 	/* A block of blocks: the first child with text under the point. */
 	for (child = box->first_child; child != NULL; child = child->next) {
@@ -200,13 +200,15 @@ hit_block(
 	const struct layout_box *box,
 	layout_unit x,
 	layout_unit y,
-	int depth)
+	int depth,
+	int floats_only)
 {
 	const struct layout_box *child;
 	const struct layout_box *found;
 	layout_unit width;
 	layout_unit height;
 	int inside;
+	int below;
 
 	/* A box position-visibility hides cannot be hit. */
 	if (box->anchor_hidden)
@@ -225,26 +227,31 @@ hit_block(
 	if (!inside && layout_clips(box))
 		return NULL;
 
+	/* Outside a border box only a float is hit (a block there is not painted over a later sibling); a float's own box holds its content again. */
+	if (box->floating != CSS_FLOAT_NONE)
+		floats_only = 0;
+	below = floats_only || !inside;
+
 	/* The items of a flex or grid container are painted one by one in order, the last on top: it is searched first. */
 	if (!box->children_inline && hit_is_items(box)) {
-		found = hit_items(box, x, y, depth, 0);
+		found = hit_items(box, x, y, depth, 0, below);
 		if (found != NULL)
 			return found;
-		if (!inside || !hit_target(box))
+		if (floats_only || !inside || !hit_target(box))
 			return NULL;
 		return box;
 	}
 
 	/* A child block that holds it is deeper. */
 	for (child = box->first_child; !box->children_inline && child != NULL; child = child->next) {
-		found = hit_block(child, x, y, depth + 1);
+		found = hit_block(child, x, y, depth + 1, below);
 		if (found != NULL)
 			return found;
 	}
 
 	/* So is an inline block among its lines' content, and then a float among it (painted under the lines). */
 	if (box->children_inline) {
-		found = hit_inline_blocks(box, x, y, depth + 1);
+		found = hit_inline_blocks(box, x, y, depth + 1, below);
 		if (found != NULL)
 			return found;
 		found = hit_inline_float_blocks(box, x, y, depth + 1);
@@ -253,7 +260,7 @@ hit_block(
 	}
 
 	/* The block itself, unless the point is outside it or the pointer passes through it. */
-	if (!inside || !hit_target(box))
+	if (floats_only || !inside || !hit_target(box))
 		return NULL;
 	return box;
 }
@@ -274,7 +281,8 @@ hit_items(
 	layout_unit x,
 	layout_unit y,
 	int depth,
-	int text)
+	int text,
+	int floats_only)
 {
 	const struct layout_box *found;
 	const struct layout_box *best;
@@ -301,7 +309,7 @@ hit_items(
 		}
 		if (best == NULL)
 			return NULL;
-		found = text ? hit_box(best, x, y, depth + 1) : hit_block(best, x, y, depth + 1);
+		found = text ? hit_box(best, x, y, depth + 1) : hit_block(best, x, y, depth + 1, floats_only);
 		if (found != NULL)
 			return found;
 
@@ -339,7 +347,8 @@ hit_inline_blocks(
 	const struct layout_box *box,
 	layout_unit x,
 	layout_unit y,
-	int depth)
+	int depth,
+	int floats_only)
 {
 	const struct layout_box *child;
 	const struct layout_box *found;
@@ -353,9 +362,9 @@ hit_inline_blocks(
 		if (child->out_of_flow || child->floating != CSS_FLOAT_NONE)
 			continue;
 		if (child->atomic) {
-			found = hit_block(child, x, y, depth + 1);
+			found = hit_block(child, x, y, depth + 1, floats_only);
 		} else {
-			found = hit_inline_blocks(child, x, y, depth + 1);
+			found = hit_inline_blocks(child, x, y, depth + 1, floats_only);
 		}
 
 		/* The first block found. */
@@ -387,7 +396,7 @@ hit_inline_float_blocks(
 		if (child->out_of_flow || (child->atomic && child->floating == CSS_FLOAT_NONE))
 			continue;
 		if (child->floating != CSS_FLOAT_NONE) {
-			found = hit_block(child, x, y, depth + 1);
+			found = hit_block(child, x, y, depth + 1, 0);
 		} else {
 			found = hit_inline_float_blocks(child, x, y, depth + 1);
 		}
@@ -418,7 +427,7 @@ hit_in(
 
 	/* Then the deepest block, when that is wanted. */
 	if (what == HIT_ANY)
-		found = hit_block(box, x, y, 0);
+		found = hit_block(box, x, y, 0, 0);
 
 	/* The box found, or NULL. */
 	return found;
