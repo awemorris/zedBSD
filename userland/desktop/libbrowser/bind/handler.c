@@ -74,7 +74,7 @@ static int handler_is_window_event(const struct vm_string *type);
 static struct dom_element *handler_body(const struct bind_window *window);
 static int handler_attribute_name(struct vm_realm *realm, const struct vm_string *type, struct vm_string **name);
 static int handler_scope(struct bind_window *window, struct dom_element *element, struct vm_object **scope, struct vm_cell **root);
-static int handler_compile(struct bind_window *window, struct dom_node *node, const struct vm_string *source, vm_value *handler);
+static int handler_compile(struct bind_window *window, struct dom_node *node, struct vm_string *type, const struct vm_string *source, vm_value *handler);
 
 /*
  * Defines the event handler attributes (onclick and the like) on an
@@ -260,7 +260,7 @@ bind_handler_prepare(
 
 	/* Its text compiled (null when it does not compile, which keeps the place). */
 	source = listeners->items[index].source;
-	status = handler_compile(window, bind_node_of(current), source, &compiled);
+	status = handler_compile(window, bind_node_of(current), type, source, &compiled);
 	if (status != 0)
 		return status;
 	if (bind_listeners_find_handler(listeners, type, &index) && listeners->items[index].source == source) {
@@ -664,32 +664,51 @@ handler_scope(
 	return status;
 }
 
-/* Compiles a handler attribute's text into a function of event; null when it does not compile (reported). */
+/*
+ * Compiles a handler attribute's text into a function named for its
+ * attribute, with the parameters of its target (the event; the window's
+ * error handler has the five of its legacy form); null when it does not
+ * compile (reported).
+ */
 static int
 handler_compile(
 	struct bind_window *window,
 	struct dom_node *node,
+	struct vm_string *type,
 	const struct vm_string *source,
 	vm_value *handler)
 {
-	static const char prefix[] = "(function (event) {\n";
+	static const char head[] = "(function (";
+	static const char tail[] = ") {\n";
 	static const char suffix[] = "\n})";
+	const char *parameters;
+	struct vm_string *name;
 	struct js_syntax_error syntax;
 	struct wb_units units;
 	struct wb_buffer line;
 	struct vm_object *scope;
 	struct vm_cell *scope_root;
 	struct vm_function *function;
+	struct vm_cell *function_root;
 	unsigned how;
 	size_t index;
 	int status;
+
+	/* The parameters the target's handler is called with. */
+	parameters = "event";
+	if (node == NULL && vm_string_equal_ascii(type, "error"))
+		parameters = "event, source, lineno, colno, error";
 
 	/* The function's source: the attribute's text as its body. */
 	*handler = VM_VALUE_NULL;
 	wb_units_init(&units);
 	status = 0;
-	for (index = 0; status == 0 && prefix[index] != '\0'; index++)
-		status = wb_units_append_code_point(&units, (unsigned char)prefix[index]);
+	for (index = 0; status == 0 && head[index] != '\0'; index++)
+		status = wb_units_append_code_point(&units, (unsigned char)head[index]);
+	for (index = 0; status == 0 && parameters[index] != '\0'; index++)
+		status = wb_units_append_code_point(&units, (unsigned char)parameters[index]);
+	for (index = 0; status == 0 && tail[index] != '\0'; index++)
+		status = wb_units_append_code_point(&units, (unsigned char)tail[index]);
 	if (status == 0)
 		status = vm_string_append_units(source, &units);
 	for (index = 0; status == 0 && suffix[index] != '\0'; index++)
@@ -715,9 +734,20 @@ handler_compile(
 	/* The function, or the report of why it does not compile. */
 	status = js_run_script(window->realm, units.data, units.length, how, handler, &syntax);
 	wb_units_release(&units);
-	if (status == 0 && scope != NULL && vm_value_is_callable(*handler)) {
+	if (status == 0 && vm_value_is_callable(*handler)) {
 		function = (struct vm_function *)vm_value_as_cell(*handler);
-		function->scope = vm_value_cell(scope);
+		if (scope != NULL)
+			function->scope = vm_value_cell(scope);
+
+		/* The function keeps the attribute's name (rooted while the name is made). */
+		function_root = &function->object.cell;
+		status = vm_heap_add_root(window->realm->heap, &function_root);
+		if (status == 0) {
+			status = handler_attribute_name(window->realm, type, &name);
+			if (status == 0)
+				status = vm_set_function_name(window->realm, *handler, vm_value_cell(name), 0U);
+			vm_heap_remove_root(window->realm->heap, &function_root);
+		}
 	}
 	if (scope_root != NULL)
 		vm_heap_remove_root(window->realm->heap, &scope_root);
