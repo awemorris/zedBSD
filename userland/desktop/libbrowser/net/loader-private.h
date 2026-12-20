@@ -1,0 +1,374 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * What the asynchronous loader is made of: its constants, the states of a
+ * request and the records of the loader (a request, a client, the loader,
+ * the names looked up, the pool's idle connections and the memory cache's
+ * entries).  loader.c and the files that carry other protocols for it
+ * include this header; nothing else does.  The rules of who touches which
+ * field are those said at each record.
+ */
+
+#ifndef KEILAND_BROWSER_NET_LOADER_PRIVATE_H
+#define KEILAND_BROWSER_NET_LOADER_PRIVATE_H
+
+#include "net/net.h"
+#include "base/os-net.h"
+#include "base/os-system.h"
+#include "base/thread.h"
+#include "storage/records.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* How long a request may make no progress, in milliseconds. */
+#define LOADER_TIMEOUT		30000U
+
+/* How long a connection to an address that has a successor may stay silent, in milliseconds. */
+#define LOADER_CONNECT_STEP	2000U
+
+/* The most redirects a request follows. */
+#define LOADER_REDIRECTS	20
+
+/* The largest response a request reads, in bytes. */
+#define LOADER_MAX_RESPONSE	((size_t)256U * 1024U * 1024U)
+
+/* The bytes read from a connection at a time. */
+#define LOADER_CHUNK		16384U
+
+/* The most bytes of a response one step reads before it gives way to the other connections. */
+#define LOADER_STEP_BYTES	((size_t)65536U)
+
+/* What a step of a request returns when it read its share and has more to read. */
+#define LOADER_YIELD		(-1)
+
+/* The most connections open to one scheme, host and port at a time. */
+#define LOADER_PER_HOST		6
+
+/* How long an idle connection is kept, in milliseconds. */
+#define LOADER_IDLE		30000U
+
+/* The most bytes of bodies the memory cache keeps. */
+#define LOADER_CACHE_MAX	((size_t)64U * 1024U * 1024U)
+
+/* The longest place (scheme://host:port) a connection is kept for. */
+#define LOADER_KEY_MAX		320U
+
+/* How long the network thread waits at most when it could not poll every connection, in milliseconds. */
+#define LOADER_CUT_WAIT		10
+
+/* The most clients a loader has at once (its own among them). */
+#define LOADER_CLIENTS_MAX	96U
+
+/* The threads that look host names up. */
+#define LOADER_RESOLVERS	4U
+
+/* How long a host's addresses are kept after its lookup answered, in milliseconds. */
+#define LOADER_NAME_TTL		60000U
+
+/* The most host names whose addresses the loader keeps (lookups under way may pass it). */
+#define LOADER_NAMES_MAX	128U
+
+/* The deadline of a request that waits for a connection (it does not time out while it waits). */
+#define LOADER_NEVER		((uint64_t)-1)
+
+/* A request's states. */
+enum loader_state {
+	LOADER_READY,
+	LOADER_WAITING,
+	LOADER_RESOLVING,
+	LOADER_CONNECTING,
+	LOADER_HANDSHAKE,
+	LOADER_SENDING,
+	LOADER_RECEIVING,
+	LOADER_ENDED
+};
+
+/* What a name's lookup came to. */
+enum loader_name_state {
+	LOADER_NAME_PENDING,
+	LOADER_NAME_READY,
+	LOADER_NAME_FAILED
+};
+
+/*
+ * A host and port the loader looks up: in the loader's list (most recently
+ * used first) while it is linked.  The state says whether its lookup is
+ * under way, answered (addresses, until expires on the loader's clock) or
+ * failed.  refs counts the holders: the list while the name is linked, each
+ * request that waits for the name or uses its addresses, and each walk of
+ * the answers.  The network thread alone touches a name and its
+ * references.
+ */
+struct loader_name {
+	struct loader_name *next;
+	char host[256];
+	char port[16];
+	int state;
+	int linked;
+	unsigned refs;
+	struct wb_os_addresses *addresses;
+	uint64_t expires;
+};
+
+/*
+ * A lookup for a resolver's thread: the name it is for, the host and the
+ * port; then the answer.  Jobs wait in the loader's queue and answers in
+ * its list of results, both under its lock.  A resolver's thread touches
+ * the host, the port, the addresses and the status, never the name, which
+ * the network thread alone uses when it takes the answer.
+ */
+struct loader_job {
+	struct loader_job *next;
+	struct loader_name *name;
+	char host[256];
+	char port[16];
+	struct wb_os_addresses *addresses;
+	int status;
+};
+
+/*
+ * An idle connection of the pool: the place it goes to (its key), its
+ * socket and TLS, and since when it has been idle.
+ */
+struct loader_connection {
+	struct loader_connection *next;
+	char key[LOADER_KEY_MAX];
+	wb_os_socket socket;
+	struct net_tls *tls;
+	uint64_t idle_since;
+};
+
+/*
+ * A response of the memory cache: its URL (the key), what it gives back
+ * (the Content-Type, the body and the header lines), its ETag, when it was
+ * stored or last revalidated, and how long it stays fresh (max-age in seconds, -1 for
+ * none; no_cache revalidates it every time).
+ *
+ * The time is kept twice: stored_at on the loader's monotonic clock, and
+ * stored_wall on the wall clock (milliseconds since 1970 UTC, which is
+ * what the persistent cache's record keeps).  An entry read from the
+ * persistent cache has no meaningful stored_at (the monotonic clock does
+ * not span runs), so wall_clock is set and its age is the wall clock's;
+ * a revalidation gives it a new stored_at and clears wall_clock.
+ */
+struct loader_entry {
+	struct loader_entry *next;
+	char *url;
+	struct wb_buffer content_type;
+	struct wb_buffer body;
+	struct wb_buffer etag;
+
+	/* The header lines kept: those of the response but the ones a cache does not keep. */
+	struct wb_buffer headers;
+	uint64_t stored_at;
+	int64_t stored_wall;
+	int wall_clock;
+	long max_age;
+	int no_cache;
+};
+
+/*
+ * One request: its number, the URL it asks for now (after the redirects so
+ * far), its state and connection (the addresses and the index of the one
+ * tried now, the socket,
+ * TLS, and what the socket must become ready for; the place it goes to,
+ * whether the connection came from the pool and whether a kept connection
+ * was replaced already), the request's text and how much of it went, the
+ * response's bytes so far and how far they frame it, the cache entry it
+ * revalidates (or NULL), when it times out (on the loader's monotonic
+ * clock, in milliseconds), and its callback.  error, response and reason
+ * (the TLS failure's) are the outcome the callback reads.
+ *
+ * Who touches what: the caller's thread fills the request and hands it to
+ * the network thread through the loader's incoming list; from then on the
+ * network thread alone runs it (the state, the connection, cancelled and
+ * retired), until it hands it back through the completed list.  The
+ * caller's thread alone reads delivered and dropped, and frees the
+ * request.  asked_cancel is under the loader's lock.  queue_next links the
+ * request in whichever of the incoming, ended and completed lists holds
+ * it.  The client it belongs to, the navigation's epoch it was made in and
+ * whether it is waited for are fixed when it is made; its links in the
+ * client's list of live requests (live_prev, live_next) and finished (it
+ * ended, for a waited one) are under the loader's lock; aborted is the
+ * client's thread's (what asked_cancel said when the request came back).
+ * timing is when its steps happened (the network thread writes it; it is
+ * read once the request has ended).  The network thread's own besides:
+ * wait_order is the place of the request among those waiting for their
+ * place (the order they began to wait in), step_round the round of the
+ * loader's last step of it, step_bytes how much of the response that step
+ * read, and resume that the step gave way with more to read; name is the
+ * name its lookup waits for or whose addresses it connects to (the
+ * request's addresses are the name's, borrowed), which the network thread
+ * lets go of when the connection is made or the request closes.
+ */
+struct net_request {
+	struct net_loader *loader;
+	struct net_loader_client *client;
+	struct net_request *live_prev;
+	struct net_request *live_next;
+	uint64_t epoch;
+	int waited;
+	int finished;
+	int aborted;
+	struct net_request *next;
+	struct net_request *queue_next;
+	uint64_t number;
+	int state;
+	int cancelled;
+	int retired;
+	int asked_cancel;
+	int delivered;
+	int dropped;
+	struct net_url url;
+	int redirects;
+	struct loader_name *name;
+	struct wb_os_addresses *addresses;
+	size_t address_index;
+	size_t address_count;
+	wb_os_socket socket;
+	struct net_tls *tls;
+	unsigned wants;
+	char key[LOADER_KEY_MAX];
+	int reused;
+	int retried;
+	struct wb_buffer request;
+	size_t sent;
+	struct wb_buffer raw;
+	struct net_http_framing framing;
+	struct loader_entry *validating;
+	int revalidated;
+	uint64_t deadline;
+	uint64_t connect_deadline;
+	net_request_done done;
+	void *context;
+	int error;
+	struct net_response response;
+	char reason[NET_TLS_REASON_MAX];
+	int kind;
+	char *method;
+	char *headers;
+	unsigned char *body;
+	size_t body_length;
+	int has_body;
+	int plain;
+	int credentials;
+	int cookies_off;
+	struct net_timing timing;
+	uint64_t wait_order;
+	uint64_t step_round;
+	size_t step_bytes;
+	int resume;
+};
+
+/*
+ * One client of a loader: the requests it made that are not freed yet
+ * (live, live_count), those that ended and wait for its thread (completed
+ * to completed_last), whether it was told of them (notified), how many of
+ * the network thread's calls of its notify are under way (telling), and
+ * whether it closes (closing): all under the loader's lock, with the
+ * clients' list (next).  Its thread's own: the notify function and context
+ * (fixed when it is opened), how many requests it started that have
+ * neither ended to it nor been cancelled (pending), and the epoch its
+ * requests are made in.  own says it is the loader's own, which lives in
+ * the loader.
+ */
+struct net_loader_client {
+	struct net_loader *loader;
+	struct net_loader_client *next;
+	struct net_request *live;
+	size_t live_count;
+	struct net_request *completed;
+	struct net_request *completed_last;
+	int notified;
+	int telling;
+	int closing;
+	int tell;
+	net_loader_notify notify;
+	void *notify_context;
+	size_t pending;
+	uint64_t epoch;
+	int own;
+};
+
+/*
+ * The loader.
+ *
+ * The network thread's own: the requests it runs (requests), the ones
+ * that ended since it last handed them over (ended to ended_last, in the
+ * order they ended), the pool of idle connections, the memory cache (most
+ * recently used first) with the bytes of its bodies, the next request's
+ * number, the next place in the order of the waiting requests (next_wait),
+ * the round of the network thread (round), the items of its wait (items,
+ * room for items_capacity), and whether net_loader_ring rang since the
+ * caller was last told (rang).
+ *
+ * The names looked up (names, most recently used first, name_count of
+ * them) are the network thread's.
+ *
+ * The resolvers' threads have the queue of jobs (jobs to jobs_last, in the
+ * order they were made), the list of answers and resolver_stopping under
+ * resolver_lock (resolver_wake tells them a job is there), and ring the
+ * answers waker for each answer.
+ *
+ * Under lock, the clients' threads and the network thread meet: the
+ * requests started and not yet taken by the network thread (incoming),
+ * whether a cancel was asked of a running request (cancel_asked), the
+ * clients (clients, the loader's own first; each with its requests ended
+ * and not yet taken), whether net_loader_ring was called since the network
+ * thread last looked (rung), and whether the network thread is to stop.
+ * changed is broadcast when a client is told of news, a waited request
+ * finishes, or a closing client's request or call of its notify ends.
+ * Ringing the control waker wakes the network thread from its wait.
+ *
+ * The thread that made the loader has its own client (own), and sets the
+ * cookie jar of the requests (cookies, set before the first request and
+ * read by the network thread; the jar has its own lock) and the persistent
+ * cache behind the memory cache (disk, set and read the same way; NULL for
+ * none, with its own lock).
+ */
+struct net_loader {
+	struct net_request *requests;
+	struct net_request *ended;
+	struct net_request *ended_last;
+	struct loader_connection *idle;
+	struct loader_entry *cache;
+	size_t cache_bytes;
+	uint64_t next_number;
+	uint64_t next_wait;
+	uint64_t round;
+	struct wb_os_poll_item *items;
+	size_t items_capacity;
+	int rang;
+	struct loader_name *names;
+	size_t name_count;
+	struct wb_thread resolvers[LOADER_RESOLVERS];
+	struct wb_mutex resolver_lock;
+	struct wb_cond resolver_wake;
+	struct loader_job *jobs;
+	struct loader_job *jobs_last;
+	struct loader_job *answers;
+	int resolver_stopping;
+	struct wb_os_waker *answers_waker;
+	struct wb_thread thread;
+	struct wb_mutex lock;
+	struct wb_cond changed;
+	struct net_request *incoming;
+	struct net_request *incoming_last;
+	struct net_loader_client *clients;
+	size_t client_count;
+	int cancel_asked;
+	int rung;
+	int stopping;
+	struct wb_os_waker *control;
+	struct net_loader_client own;
+	struct net_cookie_jar *cookies;
+	struct net_cache *disk;
+};
+
+#endif

@@ -220,9 +220,20 @@ void net_response_release(struct net_response *response);
 
 /* TLS for https (tls.c): libssl and libcrypto, linked. */
 struct net_tls;
+
+/* What a connection offers in ALPN (net_tls_start_offer). */
+#define NET_TLS_OFFER_H1	0	/* "http/1.1" */
+#define NET_TLS_OFFER_H2	1	/* "h2", then "http/1.1" */
+
+/* The protocol a connection's handshake settled (net_tls_protocol). */
+#define NET_TLS_PROTOCOL_H1	1	/* "http/1.1", or no ALPN answer */
+#define NET_TLS_PROTOCOL_H2	2	/* "h2" */
+
 int net_tls_add_ca_file(const char *path);
 int net_tls_open(wb_os_socket socket, const char *host, char *reason, struct net_tls **tls);
 int net_tls_start(wb_os_socket socket, const char *host, char *reason, struct net_tls **tls);
+int net_tls_start_offer(wb_os_socket socket, const char *host, int offer, char *reason, struct net_tls **tls);
+int net_tls_protocol(const struct net_tls *tls);
 int net_tls_handshake(struct net_tls *tls, unsigned *wants);
 int net_tls_read_some(struct net_tls *tls, unsigned char *bytes, size_t length, size_t *received, unsigned *wants);
 int net_tls_write_some(struct net_tls *tls, const unsigned char *bytes, size_t length, size_t *sent, unsigned *wants);
