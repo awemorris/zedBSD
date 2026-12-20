@@ -102,6 +102,7 @@ static struct text_glyph_entry **font_slot(struct text_system *system, uint64_t 
 static int font_grow(struct text_system *system);
 static void font_entry_free(struct text_glyph_entry *entry);
 static void font_bytes_count(struct text_bytes *bytes);
+static unsigned font_find(struct text_system *system, const struct text_font *font, uint32_t code_point, int *face_index);
 static int font_measure(struct text_system *system, const struct text_font *font, uint32_t code_point, struct text_glyph_entry *entry);
 static int font_draw(struct text_system *system, const struct text_font *font, struct text_glyph_entry *entry);
 static int font_open_face(struct text_face *face, const char *path);
@@ -838,6 +839,51 @@ font_grow(
 	return 0;
 }
 
+/*
+ * Reads the outline of a code point's glyph in a font (the glyph text_glyph
+ * finds: the font's own, or the fallback's), in the face's design units
+ * with y up.  The outline's arrays are the caller's; when they are too
+ * small ENOSPC is reported with the counts they need (truetype_glyph_outline).
+ * *units_per_em is the size of the face's em in the same units and *face the
+ * face the glyph is from.  A glyph a face draws as a bitmap only has no
+ * contours.
+ */
+int
+text_glyph_outline(
+	struct text_system *system,
+	const struct text_font *font,
+	uint32_t code_point,
+	struct truetype_glyph_outline *outline,
+	unsigned *units_per_em,
+	int *face)
+{
+	struct truetype_design_metrics design;
+	struct text_face *drawn;
+	unsigned index;
+	int bold_face;
+	int error;
+
+	/* The face that has the glyph. */
+	index = font_find(system, font, code_point, face);
+	drawn = &system->faces[*face];
+
+	/* Bold from the face's bold companion when it has the glyph (a face that has none is not widened here). */
+	bold_face = 0;
+	if (font->bold)
+		bold_face = truetype_glyph_bold_face(drawn->face, index);
+	error = truetype_set_bold(drawn->face, bold_face);
+	if (error != 0)
+		return error;
+
+	/* The face's em, and the contours. */
+	error = truetype_design_metrics(drawn->face, &design);
+	if (error != 0)
+		return error;
+	*units_per_em = design.units_per_em;
+	return truetype_glyph_outline(drawn->face, index, outline);
+}
+
+
 /* Frees a cached glyph (its bitmap and the record) and gives back what was counted for it. */
 static void
 font_entry_free(
@@ -860,6 +906,47 @@ font_bytes_count(
 	wb_stats_memory_add(WB_MEMORY_FONT, (int64_t)bytes->counted);
 }
 
+/*
+ * Finds the face that draws a code point of a font (the font's own, or the
+ * fallback, or the monospaced face when the font lacks it) and its glyph's
+ * index there (0 when none has it).
+ */
+static unsigned
+font_find(
+	struct text_system *system,
+	const struct text_font *font,
+	uint32_t code_point,
+	int *face_index)
+{
+	unsigned index;
+
+	/* The font's own face, or the fallback when it lacks the glyph. */
+	*face_index = font->face;
+	index = truetype_glyph_index(system->faces[*face_index].face, code_point);
+
+	/* A no-break space a face lacks is its space (a fallback face would change the line's height). */
+	if (index == 0 && code_point == 0xa0U)
+		index = truetype_glyph_index(system->faces[*face_index].face, 0x20U);
+
+	/* A character the font lacks is the first to need the fallback, which opens now. */
+	if (index == 0)
+		font_fallback_open(system);
+	if (index == 0 && system->faces[TEXT_FACE_FALLBACK].open) {
+		index = truetype_glyph_index(system->faces[TEXT_FACE_FALLBACK].face, code_point);
+		if (index != 0)
+			*face_index = TEXT_FACE_FALLBACK;
+	}
+
+	/* Signs neither face has (the ellipsis, arrows) come from the monospaced face when it has them. */
+	if (index == 0 && *face_index != TEXT_FACE_MONO && system->faces[TEXT_FACE_MONO].open) {
+		index = truetype_glyph_index(system->faces[TEXT_FACE_MONO].face, code_point);
+		if (index != 0)
+			*face_index = TEXT_FACE_MONO;
+	}
+
+	return index;
+}
+
 /* Finds the face and index of a code point's glyph and measures its advance and box. */
 static int
 font_measure(
@@ -877,29 +964,8 @@ font_measure(
 	int widened;
 	int error;
 
-	/* The font's own face, or the fallback when it lacks the glyph. */
-	face_index = font->face;
-	index = truetype_glyph_index(system->faces[face_index].face, code_point);
-
-	/* A no-break space a face lacks is its space (a fallback face would change the line's height). */
-	if (index == 0 && code_point == 0xa0U)
-		index = truetype_glyph_index(system->faces[face_index].face, 0x20U);
-
-	/* A character the font lacks is the first to need the fallback, which opens now. */
-	if (index == 0)
-		font_fallback_open(system);
-	if (index == 0 && system->faces[TEXT_FACE_FALLBACK].open) {
-		index = truetype_glyph_index(system->faces[TEXT_FACE_FALLBACK].face, code_point);
-		if (index != 0)
-			face_index = TEXT_FACE_FALLBACK;
-	}
-
-	/* Signs neither face has (the ellipsis, arrows) come from the monospaced face when it has them. */
-	if (index == 0 && face_index != TEXT_FACE_MONO && system->faces[TEXT_FACE_MONO].open) {
-		index = truetype_glyph_index(system->faces[TEXT_FACE_MONO].face, code_point);
-		if (index != 0)
-			face_index = TEXT_FACE_MONO;
-	}
+	/* The face that has the glyph, and its index there. */
+	index = font_find(system, font, code_point, &face_index);
 
 	/*
 	 * A bold glyph its face's bold companion has (Mahora Bold)
