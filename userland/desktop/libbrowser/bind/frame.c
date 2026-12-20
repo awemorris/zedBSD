@@ -1832,6 +1832,17 @@ bind_frame_tally_release(
 }
 
 /*
+ * Reports how many frame elements the tally counts now (none: the page holds no frame with a context).
+ * The tally must not be NULL.
+ */
+size_t
+bind_frame_tally_count(
+	struct bind_frame_tally *tally)
+{
+	return portable_atomic_load(&tally->count, PORTABLE_RELAXED);
+}
+
+/*
  * Counts a frame element in its parent's tally, unless it is counted already or the parent has no tally.
  * Returns EAGAIN, and reports it in the console, when the page already has as many frames as it may; the
  * element is then marked refused and stays refused.

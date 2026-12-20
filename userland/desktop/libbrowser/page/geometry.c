@@ -423,7 +423,8 @@ geometry_seen_step(
 		sy = parent->scroll_y;
 	}
 	ok = 0;
-	if (first != NULL && geometry_own_place(first)) {
+	/* An iframe's box is a replaced box in a line or outside one: either way its own rectangle. */
+	if (first != NULL && (first->kind == LAYOUT_BLOCK || first->kind == LAYOUT_REPLACED)) {
 		geometry_edges_of(first, 1, edges);
 		edges[0] += layout_to_px(first->padding[CSS_LEFT]);
 		edges[1] += layout_to_px(first->padding[CSS_TOP]);
@@ -518,8 +519,13 @@ page_frame_seen(
 		if (!geometry_edges_meet(seen.clip, view))
 			seen.any = 0;
 	}
-	memcpy(edges, seen.clip, sizeof(seen.clip));
 	*any = seen.any && seen.bounded;
+
+	/* Nothing seen is the same whatever the page scrolled to. */
+	if (*any)
+		memcpy(edges, seen.clip, sizeof(seen.clip));
+	else
+		memset(edges, 0, sizeof(seen.clip));
 }
 
 /*

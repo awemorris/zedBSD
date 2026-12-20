@@ -821,6 +821,9 @@ view_remotes_seen(
 	remotes = view_frames_remotes(context);
 	if (remotes == NULL || remotes->seeing)
 		return;
+	/* A layout that is out of date is not done here; the one that follows tells again. */
+	if (page_needs_layout(page))
+		return;
 	remotes->seeing = 1;
 	for (index = 0; index < remotes->live.count; index++) {
 		remote = *(struct view_remote **)wb_vector_at(&remotes->live, index);
@@ -2183,7 +2186,6 @@ remote_round(
 		remote->rung = 1;
 		wb_mutex_unlock(&remote->lock);
 	}
-
 
 	/* What of the frame is shown moved. */
 	remote_seen_give(remote, remote->own, 1);

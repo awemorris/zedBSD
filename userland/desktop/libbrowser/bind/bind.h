@@ -713,6 +713,7 @@ void bind_frame_retire(struct bind_window *parent, struct dom_element *element);
 int bind_frame_tally_create(struct bind_frame_tally **tally);
 void bind_frame_tally_retain(struct bind_frame_tally *tally);
 void bind_frame_tally_release(struct bind_frame_tally *tally);
+size_t bind_frame_tally_count(struct bind_frame_tally *tally);
 void bind_frame_leave(struct dom_element *element);
 
 /* The window (window.c). */
