@@ -26,6 +26,7 @@
 #include "net/net.h"
 #include "base/os-error.h"
 
+#include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -184,7 +185,9 @@ static int script_request_sync(void *context, const struct bind_request *request
 static void script_fetch_arrived(void *context, struct net_request *request);
 static int script_access_start(struct page *page, const struct bind_request *request, const char *location, struct script_access *access);
 static int script_request_headers(struct page *page, const struct bind_request *request, const struct script_access *access, struct wb_buffer *lines);
-static int script_access_check(struct page *page, const struct script_access *access, const char *location, const char *url, const char *headers, size_t length, int *opaque);
+static int script_access_check(struct page *page, const struct script_access *access, const char *location, const char *url, const char *headers, size_t length, int *opaque, int *cors);
+static int script_cors_headers(const char *headers, size_t length, int include, struct wb_buffer *out);
+static int script_cors_listed(const char *name, size_t name_length, const char *list, size_t list_length);
 static void script_access_refused(struct page *page, const struct script_access *access, const char *location, const char *why);
 static int script_access_owns(struct page *page, const struct script_access *access, const char *url);
 static void script_fetch_remove(struct page_fetch_request *entry);
@@ -780,7 +783,8 @@ script_access_owns(
  * Checks a response to a script's request against its access: a response
  * of the page's origin is given as it is; one of another origin is made
  * opaque for the no-cors mode (*opaque is 1), refused for the same-origin
- * mode, and otherwise given only when its headers let the page read it.
+ * mode, and otherwise given only when its headers let the page read it
+ * (*cors is 1 then, and script_cors_headers() narrows what it reads).
  * url is the response's last URL.  Returns 0 or EACCES.
  */
 static int
@@ -791,9 +795,11 @@ script_access_check(
 	const char *url,
 	const char *headers,
 	size_t length,
-	int *opaque)
+	int *opaque,
+	int *cors)
 {
 	*opaque = 0;
+	*cors = 0;
 	if (access->own && url != NULL && url[0] != '\0' && script_access_owns(page, access, url))
 		return 0;
 	if (access->mode == BIND_MODE_NO_CORS) {
@@ -805,12 +811,123 @@ script_access_check(
 		return EACCES;
 	}
 	if (access->origin[0] != '\0' ? page_cors_allows_origin(access->origin, headers, length, access->include) :
-	    page_cors_allows(page, headers, length, access->include))
+	    page_cors_allows(page, headers, length, access->include)) {
+		*cors = 1;
 		return 0;
+	}
 	script_access_refused(page, access, location, access->include ?
 	    "the response does not allow it with credentials (Access-Control-Allow-Origin, Access-Control-Allow-Credentials)" :
 	    "the response does not allow it (Access-Control-Allow-Origin)");
 	return EACCES;
+}
+
+/* Tells whether a header name (name_length bytes) is one of the comma-separated tokens of list. */
+static int
+script_cors_listed(
+	const char *name,
+	size_t name_length,
+	const char *list,
+	size_t list_length)
+{
+	const char *end;
+	size_t start;
+	size_t stop;
+	size_t index;
+	size_t token;
+	int same;
+
+	/* Each token, without the white space around it. */
+	start = 0;
+	while (start <= list_length) {
+		end = memchr(list + start, ',', list_length - start);
+		stop = end != NULL ? (size_t)(end - list) : list_length;
+		token = stop;
+		while (start < token && (list[start] == ' ' || list[start] == '\t' || list[start] == '\r'))
+			start++;
+		while (token > start && (list[token - 1U] == ' ' || list[token - 1U] == '\t' || list[token - 1U] == '\r'))
+			token--;
+		if (token - start == name_length && name_length != 0) {
+			same = 1;
+			for (index = 0; index < name_length; index++) {
+				if (tolower((unsigned char)list[start + index]) != tolower((unsigned char)name[index]))
+					same = 0;
+			}
+			if (same)
+				return 1;
+		}
+		start = stop + 1U;
+	}
+	return 0;
+}
+
+/*
+ * Writes into out the header lines another origin's response shows a script: the CORS-safelisted ones and the
+ * ones its Access-Control-Expose-Headers names (all of them for "*" when the request carried no credentials).
+ * headers is a list of "Name: value" lines, each ending in LF.  Returns 0 or ENOMEM.
+ */
+static int
+script_cors_headers(
+	const char *headers,
+	size_t length,
+	int include,
+	struct wb_buffer *out)
+{
+	static const char expose[] = "access-control-expose-headers";
+	static const char safelisted[] = "cache-control,content-language,content-length,content-type,expires,last-modified,pragma";
+	struct wb_buffer list;
+	const char *line;
+	const char *end;
+	const char *colon;
+	const char *value;
+	size_t span;
+	size_t name_length;
+	size_t value_length;
+	size_t remain;
+	int all;
+	int error;
+
+	/* The names exposed: every such header line, joined. */
+	wb_buffer_init(&list);
+	error = 0;
+	line = headers;
+	remain = length;
+	while (error == 0 && remain != 0) {
+		end = memchr(line, '\n', remain);
+		span = end != NULL ? (size_t)(end - line) : remain;
+		colon = memchr(line, ':', span);
+		if (colon != NULL && (size_t)(colon - line) == sizeof(expose) - 1U &&
+		    script_cors_listed(line, (size_t)(colon - line), expose, sizeof(expose) - 1U)) {
+			value = colon + 1;
+			value_length = span - (size_t)(colon - line) - 1U;
+			if (list.length != 0)
+				error = wb_buffer_append_byte(&list, ',');
+			if (error == 0)
+				error = wb_buffer_append(&list, value, value_length);
+		}
+		line += end != NULL ? span + 1U : span;
+		remain -= end != NULL ? span + 1U : span;
+	}
+	all = error == 0 && !include && script_cors_listed("*", 1U, wb_buffer_string(&list), list.length);
+
+	/* The lines to show. */
+	line = headers;
+	remain = length;
+	while (error == 0 && remain != 0) {
+		end = memchr(line, '\n', remain);
+		span = end != NULL ? (size_t)(end - line) : remain;
+		colon = memchr(line, ':', span);
+		name_length = colon != NULL ? (size_t)(colon - line) : 0;
+		if (name_length != 0 && (all || script_cors_listed(line, name_length, safelisted, sizeof(safelisted) - 1U) ||
+		    script_cors_listed(line, name_length, wb_buffer_string(&list), list.length))) {
+			error = wb_buffer_append(out, line, span);
+			if (error == 0)
+				error = wb_buffer_append_byte(out, '\n');
+		}
+		line += end != NULL ? span + 1U : span;
+		remain -= end != NULL ? span + 1U : span;
+	}
+	wb_buffer_release(&list);
+	return error;
 }
 
 /*
@@ -865,7 +982,9 @@ script_request_sync(
 	struct script_access access;
 	struct wb_buffer location;
 	struct wb_buffer lines;
+	struct wb_buffer exposed;
 	int opaque;
+	int cors;
 	int remote;
 	int error;
 
@@ -900,22 +1019,28 @@ script_request_sync(
 	error = page_send_response_now(page, wb_buffer_string(&location), NET_FETCH_SCRIPT_API, &send, &response);
 	wb_buffer_release(&lines);
 	opaque = 0;
+	cors = 0;
 	if (error == 0 && remote)
 		error = script_access_check(page, &access, wb_buffer_string(&location), wb_buffer_string(&response.url),
-		    wb_buffer_string(&response.headers), response.headers.length, &opaque);
+		    wb_buffer_string(&response.headers), response.headers.length, &opaque, &cors);
 	wb_buffer_release(&location);
+	wb_buffer_init(&exposed);
+	if (error == 0 && !opaque && cors)
+		error = script_cors_headers(wb_buffer_string(&response.headers), response.headers.length, access.include, &exposed);
 
 	/* The binding copies what it keeps before the response goes. */
 	if (error == 0 && opaque) {
 		done(done_context, 0, 0, "", "", NULL, 0);
 	} else if (error == 0) {
-		done(done_context, 0, response.status, wb_buffer_string(&response.url), wb_buffer_string(&response.headers),
+		done(done_context, 0, response.status, wb_buffer_string(&response.url),
+		    cors ? wb_buffer_string(&exposed) : wb_buffer_string(&response.headers),
 		    response.body.data, response.body.length);
 	} else {
 		done(done_context, error, 0, NULL, "", NULL, 0);
 	}
 
 	/* Gives the response back. */
+	wb_buffer_release(&exposed);
 	net_response_release(&response);
 
 	/* Succeeded: done has been called. */
@@ -1005,7 +1130,9 @@ script_request(
 	/* Without a loader a web resource is read at once (blocking), with the method, headers and body. */
 	if (error == 0 && remote) {
 		struct net_response response;
+		struct wb_buffer exposed;
 		int opaque;
+		int cors;
 
 		memset(&send, 0, sizeof(send));
 		send.method = request->method;
@@ -1015,16 +1142,22 @@ script_request(
 		send.credentials = access.credentials;
 		error = net_http_fetch_send(page_cookies(page), wb_buffer_string(&location), &send, &response);
 		opaque = 0;
+		cors = 0;
 		if (error == 0)
 			error = script_access_check(page, &access, wb_buffer_string(&location), wb_buffer_string(&response.url),
-			    wb_buffer_string(&response.headers), response.headers.length, &opaque);
+			    wb_buffer_string(&response.headers), response.headers.length, &opaque, &cors);
+		wb_buffer_init(&exposed);
+		if (error == 0 && !opaque && cors)
+			error = script_cors_headers(wb_buffer_string(&response.headers), response.headers.length, access.include, &exposed);
 		if (error == 0 && opaque)
 			done(done_context, 0, 0, "", "", NULL, 0);
 		else if (error == 0)
-			done(done_context, 0, response.status, wb_buffer_string(&response.url), wb_buffer_string(&response.headers),
+			done(done_context, 0, response.status, wb_buffer_string(&response.url),
+			    cors ? wb_buffer_string(&exposed) : wb_buffer_string(&response.headers),
 			    response.body.data, response.body.length);
 		else
 			done(done_context, error, 0, NULL, "", NULL, 0);
+		wb_buffer_release(&exposed);
 		net_response_release(&response);
 		wb_buffer_release(&lines);
 		wb_buffer_release(&location);
@@ -1096,8 +1229,10 @@ script_fetch_arrived(
 	const char *headers;
 	const unsigned char *bytes;
 	size_t length;
+	struct wb_buffer exposed;
 	int response_status;
 	int opaque;
+	int cors;
 	int error;
 
 	/* The result remains valid for the duration of this loader callback. */
@@ -1111,15 +1246,19 @@ script_fetch_arrived(
 	bytes = NULL;
 	length = 0;
 	opaque = 0;
+	cors = 0;
+	wb_buffer_init(&exposed);
 	if (error == 0)
 		error = script_access_check(entry->page, &entry->access, wb_buffer_string(&response->url), wb_buffer_string(&response->url),
-		    wb_buffer_string(&response->headers), response->headers.length, &opaque);
+		    wb_buffer_string(&response->headers), response->headers.length, &opaque, &cors);
+	if (error == 0 && !opaque && cors)
+		error = script_cors_headers(wb_buffer_string(&response->headers), response->headers.length, entry->access.include, &exposed);
 	if (error == 0 && opaque) {
 		response_url = "";
 	} else if (error == 0) {
 		response_status = response->status;
 		response_url = wb_buffer_string(&response->url);
-		headers = wb_buffer_string(&response->headers);
+		headers = cors ? wb_buffer_string(&exposed) : wb_buffer_string(&response->headers);
 		bytes = response->body.data;
 		length = response->body.length;
 	}
@@ -1128,6 +1267,7 @@ script_fetch_arrived(
 	script_fetch_unlink(entry);
 	entry->done(entry->done_context, error, response_status, response_url, headers, bytes, length);
 	(void)bind_checkpoint(entry->page->window);
+	wb_buffer_release(&exposed);
 	free(entry);
 }
 
