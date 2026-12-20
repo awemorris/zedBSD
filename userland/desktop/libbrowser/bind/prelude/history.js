@@ -1152,59 +1152,81 @@
       });
     });
   })();
+    // What a window shows another that may not reach it (an opaque origin, another origin): postMessage, closed and the window's own names, and nothing else.
+    // Nothing here reads or calls the other window's own objects, and the built-ins used are the ones taken before any script of the page ran (head.js): the window
+    // acts on the other only through the natives, which give back primitives and objects of this window.
+    function viewShown(k) {
+      return k === 'postMessage' || k === 'closed' || k === 'window' || k === 'self' || k === 'frames' || k === 'parent' || k === 'top' || k === 'opener' || k === 'length' ||
+        k === 'focus' || k === 'blur' || k === 'close';
+    }
+    function viewBlocked() { return new SAFE_DOM_EXCEPTION('Blocked a frame from accessing a cross-origin frame.', 'SecurityError'); }
+    function viewNoop() {}
+    // The value of a shown name of the window w; self is the view or proxy of w, and post its postMessage.
+    function viewGet(w, k, self, post) {
+      if (k === 'postMessage') return post;
+      if (k === 'closed') return native.windowClosed(w);
+      if (k === 'window' || k === 'self' || k === 'frames') return self;
+      if (k === 'parent' || k === 'top') return native.windowRelative(w, k === 'top' ? 1 : 0);
+      if (k === 'opener') return null;
+      if (k === 'length') return 0;
+      if (k === 'focus' || k === 'blur' || k === 'close') return viewNoop;
+      if (k === SYMBOL_TO_STRING_TAG) return 'Window';
+      if (k === 'then') return undefined;
+      throw viewBlocked();
+    }
     // The window an <iframe> element gives when its document is of another origin, or of an opaque one (contentWindow, and the source of the
     // messages its document posts), is one proxy that follows the element's current document and shows postMessage and little else.
     // The element keeps its proxy (bind/frame.c), and the proxy keeps the methods it binds to its current window: the collections here
     // hold their keys strongly, so a table of elements or windows would keep every frame's document alive.
     (function () {
-      function blocked() { return new DOMException('Blocked a frame from accessing a cross-origin frame.', 'SecurityError'); }
       native.setFrameProxyMaker(function (element) {
-        var proxy, last = null, boundWindow = null, bound = null;
+        var proxy, last = null, boundWindow = null, bound = null, post;
         // The window of the element's document now; after the frame is removed, the last one it had (a window kept by a script goes on).
         function current() { var w = native.frameGlobal(element); if (w !== null) last = w; return w !== null ? w : last; }
+        // Whether the element's window now (w) is out of this window's reach: a frame that is gone shows the same as one of another origin.
+        function outside(w) { return w === null || native.windowOutOfReach(w); }
         // A method of the window, bound to it (the same function each time while the window stays the frame's).
+        // The name test reads the function's own name; the window is one this window reaches, whose scripts it already trusts as its own.
         function method(w, v) {
           var b;
           if (typeof v !== 'function' || /^[A-Z]/.test(v.name || '')) return v;
-          if (boundWindow !== w) { boundWindow = w; bound = new Map(); }
-          b = bound.get(v);
-          if (!b) { b = function () { return Reflect.apply(v, w, arguments); }; bound.set(v, b); }
+          if (boundWindow !== w) { boundWindow = w; bound = new SAFE_MAP(); }
+          b = MAP_GET(bound, v);
+          if (!b) { b = function () { return REFLECT_APPLY(v, w, arguments); }; MAP_SET(bound, v, b); }
           return b;
         }
-        proxy = new Proxy(Object.create(null), {
+        // The postMessage this window gives for a window it may not reach: it posts to whichever window the element shows when it is called.
+        post = function postMessage(message, options) {
+          var w = current();
+          if (w !== null) native.windowPost(w, message, options, arguments.length > 2 ? arguments[2] : undefined);
+        };
+        proxy = new SAFE_PROXY(OBJECT_CREATE(null), {
+          __proto__: null,
           get: function (t, k) {
             var w = current();
-            if (w === null) return k === 'closed' ? true : (k === 'postMessage' ? function () {} : undefined);
+            if (w === null) return k === 'closed' ? true : (k === 'postMessage' ? post : ((k === 'parent' || k === 'top') ? null : undefined));
+            if (native.windowOutOfReach(w)) return viewGet(w, k, proxy, post);
             if (k === 'window' || k === 'self' || k === 'frames') return proxy;
-            if (native.frameOpaque(element)) {
-              if (k === 'postMessage') return w.postMessage;
-              if (k === 'closed') return w.closed;
-              if (k === 'length') return 0;
-              if (k === 'parent' || k === 'top' || k === 'opener') return w[k];
-              if (k === Symbol.toStringTag) return 'Window';
-              if (k === 'then') return undefined;
-              throw blocked();
-            }
-            return method(w, Reflect.get(w, k));
+            return method(w, REFLECT_GET(w, k));
           },
           set: function (t, k, v) {
             var w = current();
             if (w === null) return true;
-            if (native.frameOpaque(element)) throw blocked();
-            return Reflect.set(w, k, v);
+            if (native.windowOutOfReach(w)) throw viewBlocked();
+            return REFLECT_SET(w, k, v);
           },
-          has: function (t, k) { var w = current(); return w !== null && Reflect.has(w, k); },
-          ownKeys: function () { var w = current(); return w === null || native.frameOpaque(element) ? [] : Reflect.ownKeys(w); },
+          has: function (t, k) { var w = current(); if (w === null) return false; return native.windowOutOfReach(w) ? viewShown(k) : REFLECT_HAS(w, k); },
+          ownKeys: function () { var w = current(); return outside(w) ? [] : REFLECT_OWN_KEYS(w); },
           getOwnPropertyDescriptor: function (t, k) {
             var w = current(), d;
-            if (w === null || native.frameOpaque(element)) return undefined;
-            d = Reflect.getOwnPropertyDescriptor(w, k);
+            if (outside(w)) return undefined;
+            d = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(w, k);
             if (d) d.configurable = true;
             return d;
           },
-          defineProperty: function (t, k, d) { var w = current(); if (w === null || native.frameOpaque(element)) throw blocked(); return Reflect.defineProperty(w, k, d); },
-          deleteProperty: function (t, k) { var w = current(); if (w === null || native.frameOpaque(element)) throw blocked(); return Reflect.deleteProperty(w, k); },
-          getPrototypeOf: function () { var w = current(); return w === null || native.frameOpaque(element) ? null : Reflect.getPrototypeOf(w); },
+          defineProperty: function (t, k, d) { var w = current(); if (outside(w)) throw viewBlocked(); return REFLECT_DEFINE_PROPERTY(w, k, d); },
+          deleteProperty: function (t, k) { var w = current(); if (outside(w)) throw viewBlocked(); return REFLECT_DELETE_PROPERTY(w, k); },
+          getPrototypeOf: function () { var w = current(); return outside(w) ? null : REFLECT_GET_PROTOTYPE_OF(w); },
           setPrototypeOf: function () { return false; },
           preventExtensions: function () { return false; },
           isExtensible: function () { return true; }
@@ -1215,36 +1237,26 @@
     // A window with an opaque origin (a sandboxed frame without allow-same-origin) and the windows around it see each other only through
     // a restricted view: postMessage, closed and the window's own names.  The same view is the event source of the messages one sends the other.
     (function () {
-      var views = new WeakMap();
-      function blocked() { return new DOMException('Blocked a frame from accessing a cross-origin frame.', 'SecurityError'); }
+      var views = new SAFE_WEAK_MAP();
       function wrap(w) {
-        var view = views.get(w);
+        var view = WEAK_MAP_GET(views, w), post;
         if (view) return view;
-        view = new Proxy(Object.create(null), {
-          get: function (t, k) {
-            if (k === 'postMessage') return w.postMessage;
-            if (k === 'closed') return w.closed;
-            if (k === 'window' || k === 'self' || k === 'frames') return view;
-            if (k === 'parent' || k === 'top') { var p = w[k]; return p === w ? view : wrap(p); }
-            if (k === 'opener') { var o = w.opener; return o ? wrap(o) : null; }
-            if (k === 'length') return 0;
-            if (k === 'focus' || k === 'blur' || k === 'close') return function () {};
-            if (k === Symbol.toStringTag) return 'Window';
-            if (k === 'then') return undefined;
-            throw blocked();
-          },
-          set: function () { throw blocked(); },
-          has: function (t, k) { return k === 'postMessage' || k === 'closed' || k === 'window' || k === 'self' || k === 'frames' || k === 'parent' || k === 'top' || k === 'opener' || k === 'length'; },
+        post = function postMessage(message, options) { native.windowPost(w, message, options, arguments.length > 2 ? arguments[2] : undefined); };
+        view = new SAFE_PROXY(OBJECT_CREATE(null), {
+          __proto__: null,
+          get: function (t, k) { return viewGet(w, k, view, post); },
+          set: function () { throw viewBlocked(); },
+          has: function (t, k) { return viewShown(k); },
           ownKeys: function () { return []; },
           getPrototypeOf: function () { return null; },
           setPrototypeOf: function () { return false; },
-          defineProperty: function () { throw blocked(); },
-          deleteProperty: function () { throw blocked(); },
+          defineProperty: function () { throw viewBlocked(); },
+          deleteProperty: function () { throw viewBlocked(); },
           getOwnPropertyDescriptor: function () { return undefined; },
           preventExtensions: function () { return false; },
           isExtensible: function () { return true; }
         });
-        views.set(w, view);
+        WEAK_MAP_SET(views, w, view);
         return view;
       }
       native.setWindowWrapper(wrap);

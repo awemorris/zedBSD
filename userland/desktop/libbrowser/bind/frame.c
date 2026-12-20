@@ -67,6 +67,8 @@ static int frame_context(struct vm_realm *realm, vm_value this_value, struct bin
 static int frame_create(struct vm_realm *caller, struct bind_window *parent, struct dom_element *element, struct bind_window **window);
 static int frame_tree(struct dom_document *document);
 static int frame_window_this(struct vm_realm *realm, vm_value this_value, struct bind_window **window);
+static int frame_view_valid(vm_value value, struct bind_window *target);
+static int frame_view_refused(struct vm_realm *realm);
 static int frame_origin(struct bind_window *window, struct wb_buffer *origin);
 static int frame_web_origin(const struct wb_buffer *origin);
 static void frame_removed(struct dom_document *document, struct dom_node *node);
@@ -162,18 +164,22 @@ bind_frame_sandbox_flags(
  */
 int
 bind_window_view(
+	struct vm_realm *realm,
 	struct bind_window *viewer,
 	struct bind_window *target,
 	vm_value *result)
 {
 	struct bind_window *owner;
-	struct vm_realm *realm;
+	struct vm_realm *call_realm;
 	vm_value argument;
 	int status;
 
-	*result = vm_value_cell(target->realm->global);
-	if (viewer == target)
+	/* Nothing is shown unless a rule below shows it: the target's own global goes only to a window that may reach it. */
+	*result = VM_VALUE_NULL;
+	if (viewer == target) {
+		*result = vm_value_cell(target->realm->global);
 		return 0;
+	}
 
 	/*
 	 * A frame whose document its parent cannot reach (of another origin, or of an opaque one) is seen through the one
@@ -193,30 +199,65 @@ bind_window_view(
 		status = bind_wrap(owner, &target->frame->node, &argument);
 		if (status != 0)
 			return status;
-		realm = owner->realm;
-		status = vm_call(realm, vm_value_cell(owner->frame_proxy_maker), VM_VALUE_UNDEFINED, &argument, 1, result);
+		call_realm = owner->realm;
+		status = vm_call(call_realm, vm_value_cell(owner->frame_proxy_maker), VM_VALUE_UNDEFINED, &argument, 1, result);
 		if (status == VM_THROWN) {
-			realm->exception = VM_VALUE_UNDEFINED;
-			*result = vm_value_cell(target->realm->global);
-			return 0;
+			/* The maker failed: the window is not shown, and the call of the script that asked fails. */
+			call_realm->exception = VM_VALUE_UNDEFINED;
+			*result = VM_VALUE_NULL;
+			return frame_view_refused(realm);
 		}
-		if (status == 0 && vm_value_is_object(*result))
-			target->frame->frame_proxy = vm_value_as_cell(*result);
-		return status;
+		if (status == 0 && !frame_view_valid(*result, target)) {
+			*result = VM_VALUE_NULL;
+			return frame_view_refused(realm);
+		}
+		if (status != 0) {
+			*result = VM_VALUE_NULL;
+			return status;
+		}
+		target->frame->frame_proxy = vm_value_as_cell(*result);
+		return 0;
 	}
 
 	/* A window of another origin (or of an opaque one) is seen only through a restricted view. */
-	if (bind_window_reachable(viewer, target) || viewer->window_wrapper == NULL)
-		return 0;
-	realm = viewer->realm;
-	argument = vm_value_cell(target->realm->global);
-	status = vm_call(realm, vm_value_cell(viewer->window_wrapper), VM_VALUE_UNDEFINED, &argument, 1, result);
-	if (status == VM_THROWN) {
-		realm->exception = VM_VALUE_UNDEFINED;
+	if (bind_window_reachable(viewer, target)) {
 		*result = vm_value_cell(target->realm->global);
 		return 0;
 	}
+	if (viewer->window_wrapper == NULL)
+		return frame_view_refused(realm);
+	call_realm = viewer->realm;
+	argument = vm_value_cell(target->realm->global);
+	status = vm_call(call_realm, vm_value_cell(viewer->window_wrapper), VM_VALUE_UNDEFINED, &argument, 1, result);
+	if (status == VM_THROWN) {
+		call_realm->exception = VM_VALUE_UNDEFINED;
+		*result = VM_VALUE_NULL;
+		return frame_view_refused(realm);
+	}
+	if (status == 0 && !frame_view_valid(*result, target)) {
+		*result = VM_VALUE_NULL;
+		return frame_view_refused(realm);
+	}
+	if (status != 0)
+		*result = VM_VALUE_NULL;
 	return status;
+}
+
+/* Tells whether what a view maker gave is an object other than the target's own global. */
+static int
+frame_view_valid(
+	vm_value value,
+	struct bind_window *target)
+{
+	return vm_value_is_object(value) && value != vm_value_cell(target->realm->global);
+}
+
+/* Throws what a script sees when its window may not be shown the other (in the realm of the script that asked). */
+static int
+frame_view_refused(
+	struct vm_realm *realm)
+{
+	return bind_throw_dom(realm, "SecurityError", "Blocked a frame from accessing a cross-origin frame.");
 }
 
 /*
@@ -681,6 +722,47 @@ bind_frame_navigate(
 }
 
 /*
+ * Reports the window a window's parent (or, with top set, its outermost ancestor) is as the viewer sees it: the global
+ * of a window the viewer reaches, the viewer's restricted view of another, and nothing (null) for a frame of another
+ * agent that a window other than the viewer asks about.  The realm is the one whose script asked.
+ */
+int
+bind_frame_relative(
+	struct vm_realm *realm,
+	struct bind_window *viewer,
+	struct bind_window *window,
+	int top,
+	vm_value *result)
+{
+	struct bind_window *relative;
+	struct vm_object *global;
+	int status;
+
+	/* The top-level window of a frame of another agent sees its parent and top through a proxy, and no other window sees them. */
+	*result = VM_VALUE_NULL;
+	if (window->remote_framed && !window->detached) {
+		if (viewer != window)
+			return 0;
+		return bind_remote_relative(window, top ? BIND_REMOTE_TOP : BIND_REMOTE_PARENT, result);
+	}
+
+	/* The relation remains readable from a saved detached Window; a top-level context has no separate ancestor global. */
+	global = top ? window->top_global : window->parent_global;
+	if (global == NULL)
+		global = window->realm->global;
+	status = bind_window_of_global(realm, vm_value_cell(global), &relative);
+	if (status != 0)
+		return status;
+
+	/* A global that is no live window's is not shown. */
+	if (relative == NULL)
+		return 0;
+
+	/* A window of another origin (or an opaque one) is seen only through the restricted view. */
+	return bind_window_view(realm, viewer, relative, result);
+}
+
+/*
  * Reports the receiver Window's parent, or itself for a top-level context.
  */
 int
@@ -692,7 +774,6 @@ bind_frame_parent(
 	vm_value *result)
 {
 	struct bind_window *window;
-	struct vm_object *global;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -703,23 +784,8 @@ bind_frame_parent(
 	if (status != 0)
 		return status;
 
-	/* The top-level window of a frame of another agent sees its parent through a proxy. */
-	if (window->remote_framed && !window->detached)
-		return bind_remote_relative(window, BIND_REMOTE_PARENT, result);
-
-	/* The parent relation remains readable from a saved detached Window. */
-	global = window->parent_global;
-	if (global == NULL)
-		global = window->realm->global;
-	*result = vm_value_cell(global);
-
-	/* A parent of another origin (or a frame of an opaque one) is seen only through the restricted view. */
-	if (window->frame != NULL && window->frame->node.document->view != NULL &&
-	    !bind_window_reachable(window, window->frame->node.document->view))
-		return bind_window_view(window, window->frame->node.document->view, result);
-
-	/* Succeeded: the receiver's parent identity is reported. */
-	return 0;
+	/* The receiver reports its own parent. */
+	return bind_frame_relative(realm, window, window, 0, result);
 }
 
 /*
@@ -734,9 +800,6 @@ bind_frame_top(
 	vm_value *result)
 {
 	struct bind_window *window;
-	struct bind_window *top;
-	struct vm_object *global;
-	int depth;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -747,25 +810,8 @@ bind_frame_top(
 	if (status != 0)
 		return status;
 
-	/* The top-level window of a frame of another agent sees its top through a proxy. */
-	if (window->remote_framed && !window->detached)
-		return bind_remote_relative(window, BIND_REMOTE_TOP, result);
-
-	/* A top-level context has no separate ancestor global. */
-	global = window->top_global;
-	if (global == NULL)
-		global = window->realm->global;
-	*result = vm_value_cell(global);
-
-	/* A top window of another origin (or seen from a frame of an opaque one) is seen only through the restricted view. */
-	top = window;
-	for (depth = 0; depth < 64 && top->frame != NULL && top->frame->node.document->view != NULL; depth++)
-		top = top->frame->node.document->view;
-	if (top != window && !bind_window_reachable(window, top))
-		return bind_window_view(window, top, result);
-
-	/* Succeeded: the outermost ancestor's identity is reported. */
-	return 0;
+	/* The receiver reports its own outermost ancestor. */
+	return bind_frame_relative(realm, window, window, 1, result);
 }
 
 /*
@@ -937,13 +983,11 @@ frame_global(
 	if (window == NULL)
 		return 0;
 
-	/* Publishes this child's own global, independently of the caller's realm (an opaque origin's through the parent's restricted view of it). */
-	*result = vm_value_cell(window->realm->global);
-	if (window->frame != NULL && window->frame->node.document->view != NULL)
-		return bind_window_view(window->frame->node.document->view, window, result);
-
-	/* Succeeded: a distinct initial child Window is reported. */
-	return 0;
+	/* Publishes the child as its parent sees it (its global when the parent reaches it, else the restricted view); a child with no parent window is not shown. */
+	*result = VM_VALUE_NULL;
+	if (window->frame == NULL || window->frame->node.document->view == NULL)
+		return 0;
+	return bind_window_view(realm, window->frame->node.document->view, window, result);
 }
 
 /* Finds or creates an initial child only while its owning Document is active. */
@@ -1142,6 +1186,60 @@ frame_tree(
 	return 0;
 }
 
+/*
+ * Finds the Window a value is the global of, through its immutable own document property and owner, and runs no script:
+ * the Window is left NULL for any other value.  Fails only for lack of memory.
+ */
+int
+bind_window_of_global(
+	struct vm_realm *realm,
+	vm_value value,
+	struct bind_window **window)
+{
+	struct bind_window *owner;
+	struct vm_object *object;
+	struct vm_property property;
+	struct dom_node *node;
+	vm_value key;
+	int found;
+
+	/* No property getter or user code runs while the value is branded. */
+	*window = NULL;
+	if (!vm_value_is_object(value))
+		return 0;
+
+	/* Real Window.document is an own, immutable data property in this binding. */
+	object = (struct vm_object *)vm_value_as_cell(value);
+	key = vm_key_from_ascii(realm->heap, "document");
+	if (key == VM_VALUE_EMPTY)
+		return ENOMEM;
+	found = vm_object_get_own_ordinary(object, key, &property);
+	if (!found)
+		return 0;
+
+	/* An arbitrary accessor property cannot impersonate a real Window. */
+	if ((property.attributes & VM_PROPERTY_ACCESSOR) != 0)
+		return 0;
+
+	/* A fake object with somebody else's Document still fails global identity. */
+	node = bind_node_of(*property.value);
+	if (node == NULL || node->type != DOM_DOCUMENT)
+		return 0;
+
+	/* Saved detached windows retain their owner, but released primaries do not. */
+	owner = node->document->view;
+	if (owner == NULL)
+		return 0;
+
+	/* The Document must name this exact global, not merely a copied property. */
+	if (owner->realm->global != object)
+		return 0;
+
+	/* Succeeded: this value has a live retained Window record. */
+	*window = owner;
+	return 0;
+}
+
 /* Validates a Window through its immutable own document property and owner. */
 static int
 frame_window_this(
@@ -1149,58 +1247,14 @@ frame_window_this(
 	vm_value this_value,
 	struct bind_window **window)
 {
-	struct vm_object *object;
-	struct vm_property property;
-	struct dom_node *node;
-	vm_value key;
-	int object_value;
-	int found;
 	int status;
 
-	/* No property getter or user code runs while the receiver is branded. */
-	*window = NULL;
-	object_value = vm_value_is_object(this_value);
-	if (!object_value) {
-		status = bind_throw_illegal(realm);
+	/* Anything that is not a real Window is an illegal invocation. */
+	status = bind_window_of_global(realm, this_value, window);
+	if (status != 0)
 		return status;
-	}
-
-	/* Real Window.document is an own, immutable data property in this binding. */
-	object = (struct vm_object *)vm_value_as_cell(this_value);
-	key = vm_key_from_ascii(realm->heap, "document");
-	if (key == VM_VALUE_EMPTY)
-		return ENOMEM;
-	found = vm_object_get_own_ordinary(object, key, &property);
-	if (!found) {
-		status = bind_throw_illegal(realm);
-		return status;
-	}
-
-	/* An arbitrary accessor property cannot impersonate a real Window. */
-	if ((property.attributes & VM_PROPERTY_ACCESSOR) != 0) {
-		status = bind_throw_illegal(realm);
-		return status;
-	}
-
-	/* A fake object with somebody else's Document still fails global identity. */
-	node = bind_node_of(*property.value);
-	if (node == NULL || node->type != DOM_DOCUMENT) {
-		status = bind_throw_illegal(realm);
-		return status;
-	}
-
-	/* Saved detached windows retain their owner, but released primaries do not. */
-	*window = node->document->view;
-	if (*window == NULL) {
-		status = bind_throw_illegal(realm);
-		return status;
-	}
-
-	/* The Document must name this exact global, not merely a copied property. */
-	if ((*window)->realm->global != object) {
-		status = bind_throw_illegal(realm);
-		return status;
-	}
+	if (*window == NULL)
+		return bind_throw_illegal(realm);
 
 	/* Succeeded: this receiver has a live retained Window record. */
 	return 0;
