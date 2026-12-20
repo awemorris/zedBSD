@@ -35,7 +35,7 @@ static const struct layout_box *hit_lines(const struct layout_box *box, layout_u
 static const struct layout_box *hit_in(const struct layout_box *box, layout_unit x, layout_unit y, int what);
 static const struct layout_box *hit_inline_floats(const struct layout_box *box, layout_unit x, layout_unit y, int depth);
 static const struct layout_box *hit_inline_blocks(const struct layout_box *box, layout_unit x, layout_unit y, int depth, int floats_only);
-static const struct layout_box *hit_inline_float_blocks(const struct layout_box *box, layout_unit x, layout_unit y, int depth);
+static const struct layout_box *hit_inline_float_blocks(const struct layout_box *box, layout_unit x, layout_unit y, int depth, int floats_only);
 static const struct layout_box *hit_ordered(const struct layout_tree *tree, layout_unit x, layout_unit y, int what);
 static int hit_target(const struct layout_box *box);
 
@@ -244,6 +244,9 @@ hit_block(
 
 	/* A child block that holds it is deeper. */
 	for (child = box->first_child; !box->children_inline && child != NULL; child = child->next) {
+		/* Below a layer a layered child is not under the point: it paints above, and its own layer was searched. */
+		if (below && layout_is_layered(child))
+			continue;
 		found = hit_block(child, x, y, depth + 1, below);
 		if (found != NULL)
 			return found;
@@ -254,7 +257,7 @@ hit_block(
 		found = hit_inline_blocks(box, x, y, depth + 1, below);
 		if (found != NULL)
 			return found;
-		found = hit_inline_float_blocks(box, x, y, depth + 1);
+		found = hit_inline_float_blocks(box, x, y, depth + 1, below);
 		if (found != NULL)
 			return found;
 	}
@@ -309,7 +312,12 @@ hit_items(
 		}
 		if (best == NULL)
 			return NULL;
-		found = text ? hit_box(best, x, y, depth + 1) : hit_block(best, x, y, depth + 1, floats_only);
+		/* A layered item is painted over the flow and is searched by its own layer, not under a block (the layers are searched by the caller). */
+		found = NULL;
+		if (text)
+			found = hit_box(best, x, y, depth + 1);
+		else if (!(floats_only && layout_is_layered(best)))
+			found = hit_block(best, x, y, depth + 1, floats_only);
 		if (found != NULL)
 			return found;
 
@@ -362,6 +370,8 @@ hit_inline_blocks(
 		if (child->out_of_flow || child->floating != CSS_FLOAT_NONE)
 			continue;
 		if (child->atomic) {
+			if (floats_only && layout_is_layered(child))
+				continue;
 			found = hit_block(child, x, y, depth + 1, floats_only);
 		} else {
 			found = hit_inline_blocks(child, x, y, depth + 1, floats_only);
@@ -382,7 +392,8 @@ hit_inline_float_blocks(
 	const struct layout_box *box,
 	layout_unit x,
 	layout_unit y,
-	int depth)
+	int depth,
+	int floats_only)
 {
 	const struct layout_box *child;
 	const struct layout_box *found;
@@ -396,9 +407,11 @@ hit_inline_float_blocks(
 		if (child->out_of_flow || (child->atomic && child->floating == CSS_FLOAT_NONE))
 			continue;
 		if (child->floating != CSS_FLOAT_NONE) {
+			if (floats_only && layout_is_layered(child))
+				continue;
 			found = hit_block(child, x, y, depth + 1, 0);
 		} else {
-			found = hit_inline_float_blocks(child, x, y, depth + 1);
+			found = hit_inline_float_blocks(child, x, y, depth + 1, floats_only);
 		}
 
 		/* The first block found. */
