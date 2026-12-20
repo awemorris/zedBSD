@@ -1129,8 +1129,8 @@ page_layout(
 	page->laid_out_visits = page->visits_generation;
 	page->layout_serial++;
 
-	/* A new layout moves what an IntersectionObserver watches (a failure for memory only loses this evaluation). */
-	(void)bind_intersection_note(page->window);
+	/* A new layout moves what an observer watches (a failure for memory only loses this evaluation). */
+	(void)bind_layout_observer_note(page->window);
 
 	/* The changes recorded so far are in this layout (a style pass has taken the style ones already). */
 	dom_changes_clear_layout(page->document);

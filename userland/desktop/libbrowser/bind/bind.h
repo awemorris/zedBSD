@@ -141,6 +141,8 @@ struct bind_box {
 	double zoom;
 	/* The whole zoom the box's lengths are under in its layout, its document's base zoom included (0 when not known). */
 	double device_zoom;
+	/* Whether the box's writing mode is vertical (its inline axis is vertical). */
+	int vertical;
 };
 
 /*
@@ -729,6 +731,8 @@ void bind_window_set_screen(struct bind_window *window, int width, int height);
 int bind_note_scroll(struct dom_node *target, int user);
 /* Asks for a rendering update when an IntersectionObserver watches something in the window and none runs (the scroll, the layout or the document changed). 0 or ENOMEM. */
 int bind_intersection_note(struct bind_window *window);
+/* Asks for a rendering update when an IntersectionObserver or a ResizeObserver watches something in the window and none runs (the layout or the document changed). 0 or ENOMEM. */
+int bind_layout_observer_note(struct bind_window *window);
 /* Scrolls so that an element is in view as focus() does (its scroll containers, document and frames, centered where it is out of view, to the nearer edge where it is partly in it). */
 void bind_scroll_focus_into_view(struct bind_window *window, struct dom_element *element);
 void bind_window_set_color_scheme(struct bind_window *window, int dark);
