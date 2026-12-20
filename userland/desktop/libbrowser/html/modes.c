@@ -426,12 +426,14 @@ modes_declarative_shadow(
 	struct dom_shadow_root *root;
 	struct dom_element *host;
 	struct dom_node *child;
+	int delegates_focus;
 	int closed;
 
 	host = tb_declarative_shadow_host(p, template, &closed);
 	if (host == NULL)
 		return;
-	root = dom_shadow_attach(host, closed);
+	delegates_focus = dom_attribute_ascii(template, "shadowrootdelegatesfocus") != NULL;
+	root = dom_shadow_attach(host, closed, delegates_focus);
 	if (root == NULL) {
 		p->failed = 1;
 		return;

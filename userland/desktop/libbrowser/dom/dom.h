@@ -507,6 +507,8 @@ struct dom_shadow_root {
 	struct dom_node node;
 	struct dom_element *host;
 	int closed;
+	/* Whether a focus asked of the host goes to an element of the tree (delegatesFocus). */
+	int delegates_focus;
 	int slot_manual;
 	/* The binding's SameObject styleSheets list. */
 	struct vm_object *style_sheets;
@@ -775,7 +777,7 @@ void dom_changes_clear_layout(struct dom_document *document);
 void dom_changes_mark_layout(struct dom_node *node);
 
 /* Shadow trees (shadow.c). */
-struct dom_shadow_root *dom_shadow_attach(struct dom_element *host, int closed);
+struct dom_shadow_root *dom_shadow_attach(struct dom_element *host, int closed, int delegates_focus);
 struct dom_shadow_root *dom_shadow_of(const struct dom_node *node);
 struct dom_element *dom_shadow_host(const struct dom_node *node);
 struct dom_node *dom_tree_root(const struct dom_node *node);

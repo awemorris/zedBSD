@@ -1624,7 +1624,8 @@ dom_fragment_host(
 struct dom_shadow_root *
 dom_shadow_attach(
 	struct dom_element *host,
-	int closed)
+	int closed,
+	int delegates_focus)
 {
 	struct dom_shadow_root *root;
 	struct vm_cell *host_root;
@@ -1643,6 +1644,7 @@ dom_shadow_attach(
 	/* The root belongs to its host. */
 	root->host = host;
 	root->closed = closed;
+	root->delegates_focus = delegates_focus;
 	host->shadow_root = &root->node;
 	dom_note_change(&host->node, DOM_CHANGE_SHADOW, NULL, NULL);
 
