@@ -563,6 +563,38 @@ page_cascaded_style(
 }
 
 /*
+ * Computes an element's style for bind_host.custom_style: the engine's own,
+ * which a style's custom properties live as long as (a box's copy of it is
+ * not changed when only a custom property is).  ENOENT for an element
+ * outside the document.
+ */
+int
+page_custom_style(
+	void *context,
+	struct dom_element *element,
+	struct css_style *style)
+{
+	const struct dom_node *walk;
+	struct page *page;
+	int error;
+
+	/* An element outside the document has no style. */
+	page = context;
+	for (walk = &element->node; dom_flat_parent(walk) != NULL; walk = dom_flat_parent(walk))
+		continue;
+	if (walk != &page->document->node)
+		return ENOENT;
+
+	/* The cascade's. */
+	error = geometry_cascade(page, element, style, NULL);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the style. */
+	return 0;
+}
+
+/*
  * Moves the page's scroll within document bounds for bind_host.scroll_to.
  * The range of each axis runs from the scroll origin: zero up to the overflow, or down to minus the overflow when the
  * root's writing mode and direction start that axis at the far edge.

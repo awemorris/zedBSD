@@ -336,7 +336,9 @@ typedef void (*bind_request_done)(void *context, int error, int status, const ch
  * laid out and the element has one, otherwise the cascade's; 0, ENOENT
  * for an element not in the document, or ENOMEM; cascaded_style, which may
  * be NULL, gives the same values of the properties that do not depend on
- * the layout without laying a changed page out again), and takes a scroll a
+ * the layout without laying a changed page out again; custom_style, which
+ * may be NULL, gives the style the engine keeps, which the custom properties
+ * are read from), and takes a scroll a
  * script asks for (scroll_to, in CSS pixels; the host keeps it inside the
  * document, and scroll reports where it went).  A NULL callback reads as nothing and
  * writes nothing: no engine matches selectors, and missing layout supplies no geometry proof.
@@ -481,6 +483,8 @@ struct bind_host {
 	const struct bind_storage_calls *storage;
 	int (*computed_style)(void *context, struct dom_element *element, struct css_style *style);
 	int (*cascaded_style)(void *context, struct dom_element *element, struct css_style *style);
+	/* Computes the style the engine keeps for an element, whose custom properties are good until the engine is made anew (ENOENT: not in the document; may be NULL). */
+	int (*custom_style)(void *context, struct dom_element *element, struct css_style *style);
 	void (*scroll_to)(void *context, double x, double y);
 	/* The animation frames of a round of timers are about to run their callbacks: the rendering update before the first of them happens (may be NULL). */
 	void (*rendering)(void *context);

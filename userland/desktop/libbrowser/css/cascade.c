@@ -350,6 +350,14 @@ static int cascade_customs(struct css_engine *engine, struct css_style *style, c
 static int cascade_customs_equal(const struct css_custom *left, const struct css_custom *right);
 static int cascade_substitute(const struct css_custom *list, const struct css_token *tokens, size_t count, int depth, struct wb_vector *out);
 static const struct css_custom *cascade_custom_find(const struct css_custom *list, const struct css_token *name);
+static const struct css_custom *cascade_custom_lookup(const struct css_custom *list, const struct vm_string *name);
+static int cascade_custom_keyword(const struct css_token *tokens, size_t count);
+static int cascade_write_tokens(const struct css_token *tokens, size_t count, struct wb_units *out);
+static int cascade_write_ascii(struct wb_units *out, const char *ascii);
+static int cascade_write_name(struct wb_units *out, const uint16_t *text, size_t length, int identifier);
+static int cascade_write_number(struct wb_units *out, double value);
+static int cascade_write_token(struct wb_units *out, const struct css_token *token);
+static int cascade_comment_between(const struct css_token *left, const struct css_token *right);
 static int cascade_keep_tokens(struct css_engine *engine, const struct css_token *tokens, size_t count, const struct css_token **kept);
 static int cascade_resolve_pending(struct css_engine *engine, const struct css_style *style, struct wb_vector *list, struct wb_arena *scratch);
 static struct css_length cascade_calc(struct css_engine *engine, const struct css_calc *calc, float font_size);
@@ -1175,7 +1183,8 @@ css_engine_compute(
 				/*
 				 * A style that differs only in its custom properties changes nothing a box is made of (they reach
 				 * a box only through the properties that use them, which differ then): kept as it is now, without
-				 * telling anyone.  Nothing outside the cascade reads the custom properties of a style.
+				 * telling anyone.  A script reads the custom properties from the style the engine keeps (the
+				 * host's custom_style), not from a box's copy of it.
 				 */
 				if (cascade_style_same_but_custom(cached->style, style))
 					same = 1;
@@ -3048,14 +3057,18 @@ cascade_customs(
 	const struct cascade_match *matches,
 	size_t count)
 {
+	const struct css_custom *inherited;
+	const struct css_custom *parent;
 	struct css_custom *node;
 	struct css_custom **own;
 	struct wb_vector owned;
 	struct wb_vector tokens;
 	size_t index;
+	int keyword;
 	int error;
 
 	/* The element's own properties go in front of the inherited list, in cascade order. */
+	inherited = style->custom;
 	wb_vector_init(&owned, sizeof(struct css_custom *));
 	for (index = 0; index < count; index++) {
 		if (matches[index].declaration->property != CSS_PROP_CUSTOM)
@@ -3075,6 +3088,27 @@ cascade_customs(
 		node->count = matches[index].declaration->raw_count;
 		node->next = style->custom;
 		style->custom = node;
+
+		/* A CSS-wide keyword is no value to replace: initial makes the property invalid, the others take the parent's. */
+		keyword = cascade_custom_keyword(node->tokens, node->count);
+		if (keyword == 1) {
+			node->invalid = 1;
+			node->tokens = NULL;
+			node->count = 0;
+			continue;
+		}
+		if (keyword == 2) {
+			parent = cascade_custom_lookup(inherited, node->name);
+			node->tokens = NULL;
+			node->count = 0;
+			if (parent != NULL && !parent->invalid) {
+				node->tokens = parent->tokens;
+				node->count = parent->count;
+			} else {
+				node->invalid = 1;
+			}
+			continue;
+		}
 		error = wb_vector_push(&owned, &node);
 		if (error != 0) {
 			wb_vector_release(&owned);
@@ -3285,6 +3319,452 @@ cascade_custom_find(
 
 	/* No property of the name. */
 	return NULL;
+}
+
+/* Finds the first custom property of a name in a list, valid or not (NULL when it has none). */
+static const struct css_custom *
+cascade_custom_lookup(
+	const struct css_custom *list,
+	const struct vm_string *name)
+{
+	const struct css_custom *node;
+	int same;
+
+	/* The first node of the name is the one that wins. */
+	for (node = list; node != NULL; node = node->next) {
+		same = node->name == name || vm_string_equal(node->name, name);
+		if (same)
+			return node;
+	}
+
+	/* No property of the name. */
+	return NULL;
+}
+
+/*
+ * Tells which CSS-wide keyword a custom property's value is: 1 for
+ * initial, 2 for inherit, unset, revert and revert-layer (they all give the
+ * parent's value for a custom property), 0 for any other value.
+ */
+static int
+cascade_custom_keyword(
+	const struct css_token *tokens,
+	size_t count)
+{
+	const struct css_token *word;
+	size_t index;
+
+	/* The one token that is not a space. */
+	word = NULL;
+	for (index = 0; index < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE || tokens[index].type == CSS_TOKEN_EOF)
+			continue;
+		if (word != NULL)
+			return 0;
+		word = &tokens[index];
+	}
+	if (word == NULL || word->type != CSS_TOKEN_IDENT)
+		return 0;
+
+	/* The keywords. */
+	if (css_ident_equal(word, "initial"))
+		return 1;
+	if (css_ident_equal(word, "inherit") || css_ident_equal(word, "unset") ||
+	    css_ident_equal(word, "revert") || css_ident_equal(word, "revert-layer"))
+		return 2;
+
+	/* An ordinary value. */
+	return 0;
+}
+
+/*
+ * Writes the value of a custom property of a style as a script reads it:
+ * its tokens serialized.  *found is 0 when the style has no valid property
+ * of the name.  The list the style points at lives as long as the engine
+ * that computed it.
+ */
+int
+css_custom_value(
+	const struct css_style *style,
+	const struct vm_string *name,
+	struct wb_units *out,
+	int *found)
+{
+	const struct css_custom *node;
+	int error;
+
+	/* The first node of the name decides; an invalid one is as good as none. */
+	*found = 0;
+	node = cascade_custom_lookup(style->custom, name);
+	if (node == NULL || node->invalid)
+		return 0;
+
+	/* Its tokens. */
+	error = cascade_write_tokens(node->tokens, node->count, out);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the value is written. */
+	*found = 1;
+	return 0;
+}
+
+/*
+ * Writes tokens as CSS text: leading and trailing spaces dropped, a run of
+ * them one space, and a comment between two tokens that would read as one
+ * token when written side by side.
+ */
+static int
+cascade_write_tokens(
+	const struct css_token *tokens,
+	size_t count,
+	struct wb_units *out)
+{
+	const struct css_token *previous;
+	size_t index;
+	int space;
+	int error;
+
+	/* Each token. */
+	previous = NULL;
+	space = 0;
+	for (index = 0; index < count; index++) {
+		/* A space is written only when something follows it, and not first. */
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE) {
+			space = previous != NULL;
+			continue;
+		}
+
+		/* A token with nothing to write. */
+		if (tokens[index].type == CSS_TOKEN_EOF || tokens[index].type == CSS_TOKEN_BAD_STRING || tokens[index].type == CSS_TOKEN_BAD_URL)
+			continue;
+
+		/* The pending space, or the comment that keeps two tokens apart. */
+		if (space) {
+			error = cascade_write_ascii(out, " ");
+			if (error != 0)
+				return error;
+		} else if (previous != NULL && cascade_comment_between(previous, &tokens[index])) {
+			error = cascade_write_ascii(out, "/**/");
+			if (error != 0)
+				return error;
+		}
+
+		/* The token. */
+		error = cascade_write_token(out, &tokens[index]);
+		if (error != 0)
+			return error;
+		previous = &tokens[index];
+		space = 0;
+	}
+
+	/* Succeeded: the tokens are written. */
+	return 0;
+}
+
+/* Appends ASCII characters. */
+static int
+cascade_write_ascii(
+	struct wb_units *out,
+	const char *ascii)
+{
+	uint16_t unit;
+	size_t index;
+	int error;
+
+	/* Each character as a UTF-16 unit. */
+	for (index = 0; ascii[index] != '\0'; index++) {
+		unit = (uint16_t)(unsigned char)ascii[index];
+		error = wb_units_append(out, &unit, 1);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the characters are appended. */
+	return 0;
+}
+
+/*
+ * Writes a name as CSS serializes one: NUL becomes U+FFFD, a control
+ * character is escaped as a code point, and so is a digit that starts an
+ * identifier (or follows its starting hyphen), a lone hyphen is escaped,
+ * and any other character that is not a name character gets a backslash.
+ * A name that is not an identifier (a hash's) may start with a digit.
+ */
+static int
+cascade_write_name(
+	struct wb_units *out,
+	const uint16_t *text,
+	size_t length,
+	int identifier)
+{
+	char escape[16];
+	uint16_t unit;
+	size_t index;
+	int code_point;
+	int plain;
+	int error;
+
+	/* Each character, looking back at the first. */
+	for (index = 0; index < length; index++) {
+		unit = text[index];
+
+		/* NUL becomes the replacement character. */
+		if (unit == 0) {
+			unit = 0xfffd;
+			error = wb_units_append(out, &unit, 1);
+			if (error != 0)
+				return error;
+			continue;
+		}
+
+		/* Controls, and a digit at the start of an identifier or after its starting hyphen, are code points. */
+		code_point = 0;
+		if ((unit >= 0x01 && unit <= 0x1f) || unit == 0x7f)
+			code_point = 1;
+		else if (identifier && index == 0 && unit >= '0' && unit <= '9')
+			code_point = 1;
+		else if (identifier && index == 1 && text[0] == '-' && unit >= '0' && unit <= '9')
+			code_point = 1;
+		if (code_point) {
+			snprintf(escape, sizeof(escape), "\\%x ", (unsigned)unit);
+			error = cascade_write_ascii(out, escape);
+			if (error != 0)
+				return error;
+			continue;
+		}
+
+		/* A hyphen alone is escaped. */
+		if (identifier && index == 0 && unit == '-' && length == 1) {
+			error = cascade_write_ascii(out, "\\-");
+			if (error != 0)
+				return error;
+			continue;
+		}
+
+		/* Name characters stay as they are. */
+		plain = 0;
+		if (unit >= 0x80 || unit == '-' || unit == '_')
+			plain = 1;
+		else if ((unit >= '0' && unit <= '9') || (unit >= 'a' && unit <= 'z') || (unit >= 'A' && unit <= 'Z'))
+			plain = 1;
+		if (plain) {
+			error = wb_units_append(out, &unit, 1);
+			if (error != 0)
+				return error;
+			continue;
+		}
+
+		/* Anything else is escaped with a backslash. */
+		escape[0] = '\\';
+		escape[1] = (char)unit;
+		escape[2] = '\0';
+		error = cascade_write_ascii(out, escape);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the name is written. */
+	return 0;
+}
+
+/* Writes a number with 15 significant digits, a point for the decimal mark and no negative zero. */
+static int
+cascade_write_number(
+	struct wb_units *out,
+	double value)
+{
+	char text[64];
+	size_t index;
+
+	/* The digits, whatever the locale's decimal mark is. */
+	snprintf(text, sizeof(text), "%.15g", value);
+	for (index = 0; text[index] != '\0'; index++) {
+		if (text[index] == ',')
+			text[index] = '.';
+	}
+
+	/* Zero has no sign. */
+	if (strcmp(text, "-0") == 0)
+		return cascade_write_ascii(out, "0");
+
+	/* Succeeded: the text. */
+	return cascade_write_ascii(out, text);
+}
+
+/* Writes one token as CSS text (a token that writes nothing is not given). */
+static int
+cascade_write_token(
+	struct wb_units *out,
+	const struct css_token *token)
+{
+	char escape[16];
+	uint16_t unit;
+	size_t index;
+	int error;
+
+	switch (token->type) {
+	case CSS_TOKEN_IDENT:
+		return cascade_write_name(out, token->text, token->length, 1);
+	case CSS_TOKEN_FUNCTION:
+		error = cascade_write_name(out, token->text, token->length, 1);
+		if (error != 0)
+			return error;
+		return cascade_write_ascii(out, "(");
+	case CSS_TOKEN_AT_KEYWORD:
+		error = cascade_write_ascii(out, "@");
+		if (error != 0)
+			return error;
+		return cascade_write_name(out, token->text, token->length, 1);
+	case CSS_TOKEN_HASH:
+		error = cascade_write_ascii(out, "#");
+		if (error != 0)
+			return error;
+		return cascade_write_name(out, token->text, token->length, 0);
+	case CSS_TOKEN_STRING:
+		/* Quoted, with the quote and the backslash escaped. */
+		error = cascade_write_ascii(out, "\"");
+		if (error != 0)
+			return error;
+		for (index = 0; index < token->length; index++) {
+			unit = token->text[index];
+			if (unit == 0) {
+				unit = 0xfffd;
+				error = wb_units_append(out, &unit, 1);
+			} else if ((unit >= 0x01 && unit <= 0x1f) || unit == 0x7f) {
+				snprintf(escape, sizeof(escape), "\\%x ", (unsigned)unit);
+				error = cascade_write_ascii(out, escape);
+			} else if (unit == '"' || unit == '\\') {
+				escape[0] = '\\';
+				escape[1] = (char)unit;
+				escape[2] = '\0';
+				error = cascade_write_ascii(out, escape);
+			} else {
+				error = wb_units_append(out, &unit, 1);
+			}
+			if (error != 0)
+				return error;
+		}
+		return cascade_write_ascii(out, "\"");
+	case CSS_TOKEN_URL:
+		/* The address, with what would end or quote it escaped. */
+		error = cascade_write_ascii(out, "url(");
+		if (error != 0)
+			return error;
+		for (index = 0; index < token->length; index++) {
+			unit = token->text[index];
+			if (unit == 0) {
+				unit = 0xfffd;
+				error = wb_units_append(out, &unit, 1);
+			} else if (unit <= 0x20 || unit == 0x7f) {
+				snprintf(escape, sizeof(escape), "\\%x ", (unsigned)unit);
+				error = cascade_write_ascii(out, escape);
+			} else if (unit == '(' || unit == ')' || unit == '"' || unit == '\'' || unit == '\\') {
+				escape[0] = '\\';
+				escape[1] = (char)unit;
+				escape[2] = '\0';
+				error = cascade_write_ascii(out, escape);
+			} else {
+				error = wb_units_append(out, &unit, 1);
+			}
+			if (error != 0)
+				return error;
+		}
+		return cascade_write_ascii(out, ")");
+	case CSS_TOKEN_DELIM:
+		/* A backslash that escapes nothing is followed by a newline. */
+		error = wb_units_append_code_point(out, token->delim);
+		if (error != 0)
+			return error;
+		if (token->delim == '\\')
+			return cascade_write_ascii(out, "\n");
+		return 0;
+	case CSS_TOKEN_NUMBER:
+		return cascade_write_number(out, token->number);
+	case CSS_TOKEN_PERCENTAGE:
+		error = cascade_write_number(out, token->number);
+		if (error != 0)
+			return error;
+		return cascade_write_ascii(out, "%");
+	case CSS_TOKEN_DIMENSION:
+		error = cascade_write_number(out, token->number);
+		if (error != 0)
+			return error;
+		return cascade_write_name(out, token->text, token->length, 1);
+	case CSS_TOKEN_WHITESPACE:
+		return cascade_write_ascii(out, " ");
+	case CSS_TOKEN_CDO:
+		return cascade_write_ascii(out, "<!--");
+	case CSS_TOKEN_CDC:
+		return cascade_write_ascii(out, "-->");
+	case CSS_TOKEN_COLON:
+		return cascade_write_ascii(out, ":");
+	case CSS_TOKEN_SEMICOLON:
+		return cascade_write_ascii(out, ";");
+	case CSS_TOKEN_COMMA:
+		return cascade_write_ascii(out, ",");
+	case CSS_TOKEN_OPEN_SQUARE:
+		return cascade_write_ascii(out, "[");
+	case CSS_TOKEN_CLOSE_SQUARE:
+		return cascade_write_ascii(out, "]");
+	case CSS_TOKEN_OPEN_PAREN:
+		return cascade_write_ascii(out, "(");
+	case CSS_TOKEN_CLOSE_PAREN:
+		return cascade_write_ascii(out, ")");
+	case CSS_TOKEN_OPEN_CURLY:
+		return cascade_write_ascii(out, "{");
+	case CSS_TOKEN_CLOSE_CURLY:
+		return cascade_write_ascii(out, "}");
+	default:
+		/* The end and the bad tokens write nothing. */
+		return 0;
+	}
+}
+
+/*
+ * Tells whether a comment must stand between two tokens written side by
+ * side, so that they read back as the same two tokens (the pairs of CSS
+ * Syntax Level 3, "Serialization").
+ */
+static int
+cascade_comment_between(
+	const struct css_token *left,
+	const struct css_token *right)
+{
+	int name;
+	int number;
+	int minus;
+	int cdc;
+
+	/* What the right token is. */
+	name = right->type == CSS_TOKEN_IDENT || right->type == CSS_TOKEN_FUNCTION || right->type == CSS_TOKEN_URL || right->type == CSS_TOKEN_BAD_URL;
+	number = right->type == CSS_TOKEN_NUMBER || right->type == CSS_TOKEN_PERCENTAGE || right->type == CSS_TOKEN_DIMENSION;
+	minus = right->type == CSS_TOKEN_DELIM && right->delim == '-';
+	cdc = right->type == CSS_TOKEN_CDC;
+
+	/* What the left one is. */
+	switch (left->type) {
+	case CSS_TOKEN_IDENT:
+		return name || minus || number || cdc || right->type == CSS_TOKEN_OPEN_PAREN;
+	case CSS_TOKEN_AT_KEYWORD:
+	case CSS_TOKEN_HASH:
+	case CSS_TOKEN_DIMENSION:
+		return name || minus || number || cdc;
+	case CSS_TOKEN_NUMBER:
+		return name || number || (right->type == CSS_TOKEN_DELIM && right->delim == '%');
+	case CSS_TOKEN_DELIM:
+		if (left->delim == '#' || left->delim == '-')
+			return name || minus || number || cdc;
+		if (left->delim == '@')
+			return name || minus || cdc;
+		if (left->delim == '.' || left->delim == '+')
+			return number;
+		if (left->delim == '/')
+			return right->type == CSS_TOKEN_DELIM && right->delim == '*';
+		return 0;
+	default:
+		return 0;
+	}
 }
 
 /* Copies tokens and their text into the engine's arena. */
