@@ -2741,7 +2741,7 @@ read_ucn(
 		value = value * 16 + (uint64_t)digit;
 	}
 
-	/* Succeeded: the code point, and whether the constraint forbids it. */
+	/* Succeeded: the code point. */
 	*code_point = value;
 	*cursor = text + digit_count + 1;
 	return 1;
