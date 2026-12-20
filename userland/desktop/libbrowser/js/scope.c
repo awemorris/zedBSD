@@ -1998,7 +1998,6 @@ scope_eval_conflicts(
 	struct js_global_name *name;
 	struct js_scope *scope;
 	struct js_binding *binding;
-	char message[160];
 
 	/* Only sloppy eval code puts its vars outside itself. */
 	if (info->eval != JS_EVAL_FUNCTION && info->eval != JS_EVAL_GLOBAL)
@@ -2009,8 +2008,7 @@ scope_eval_conflicts(
 		for (scope = info->scope->parent; scope != NULL; scope = scope->parent) {
 			binding = scope_find(scope, name->name, name->length);
 			if (binding != NULL && (binding->kind == JS_BINDING_LET || binding->kind == JS_BINDING_CONST)) {
-				snprintf(message, sizeof(message), "Identifier has already been declared");
-				js_compile_fail(compiler, info->node, message);
+				js_compile_fail(compiler, info->node, "Identifier has already been declared");
 			}
 			if (scope->with != NULL && scope->with->kind == JS_BINDING_EVAL)
 				break;
@@ -2076,6 +2074,8 @@ scope_record_units(
 			if (binding->in_env)
 				count++;
 		}
+		if (count > 0xffffU)
+			js_compile_fail(fc->compiler, fc->info->node, "Too many bindings for a direct eval");
 		SCOPE_RECORD_PUT(JS_EVAL_RECORD_SCOPE);
 		SCOPE_RECORD_PUT(scope->kind);
 		SCOPE_RECORD_PUT(scope->has_env);
@@ -2085,6 +2085,8 @@ scope_record_units(
 		for (binding = scope->bindings; binding != NULL; binding = binding->next) {
 			if (!binding->in_env)
 				continue;
+			if (binding->length > 0xffffU)
+				js_compile_fail(fc->compiler, fc->info->node, "Identifier too long for a direct eval");
 			SCOPE_RECORD_PUT(binding->kind);
 			SCOPE_RECORD_PUT(binding == scope->with);
 			SCOPE_RECORD_PUT(binding->location & 0xffffU);
@@ -2119,6 +2121,18 @@ js_eval_record(
 
 	/* The string constant. */
 	return js_constant_string(fc, units, length);
+}
+
+/* Reads the next unit of a direct eval's record; fails the compilation when the record ends. */
+static uint16_t
+scope_record_unit(
+	struct js_compiler *compiler,
+	const struct vm_string *record,
+	uint32_t *at)
+{
+	if (*at >= record->length)
+		js_compile_fail(compiler, NULL, "Corrupt record of a direct eval");
+	return vm_string_at(record, (*at)++);
 }
 
 /*
@@ -2156,11 +2170,11 @@ scope_outer(
 	previous = NULL;
 	at = 1;
 	while (at < record->length) {
-		mark = vm_string_at(record, at++);
+		mark = scope_record_unit(compiler, record, &at);
 
 		/* A function: its flags. */
 		if (mark == JS_EVAL_RECORD_FUNCTION) {
-			flags = vm_string_at(record, at++);
+			flags = scope_record_unit(compiler, record, &at);
 			function = wb_arena_zalloc(compiler->arena, sizeof(*function));
 			if (function == NULL)
 				js_compile_out_of_memory(compiler);
@@ -2181,9 +2195,9 @@ scope_outer(
 		}
 
 		/* A scope of the function. */
-		kind = vm_string_at(record, at++);
+		kind = scope_record_unit(compiler, record, &at);
 		scope = scope_new(compiler, NULL, function, kind);
-		scope->has_env = vm_string_at(record, at++) != 0U;
+		scope->has_env = scope_record_unit(compiler, record, &at) != 0U;
 		if (kind == JS_SCOPE_FUNCTION)
 			function->scope = scope;
 		if (last != NULL) {
@@ -2194,13 +2208,15 @@ scope_outer(
 		last = scope;
 
 		/* Its bindings, each in an environment. */
-		count = vm_string_at(record, at++);
+		count = scope_record_unit(compiler, record, &at);
 		for (index = 0; index < count; index++) {
-			kind = vm_string_at(record, at++);
-			is_with = vm_string_at(record, at++) != 0U;
-			location = vm_string_at(record, at++);
-			location |= (uint32_t)vm_string_at(record, at++) << 16;
-			length = vm_string_at(record, at++);
+			kind = scope_record_unit(compiler, record, &at);
+			is_with = scope_record_unit(compiler, record, &at) != 0U;
+			location = scope_record_unit(compiler, record, &at);
+			location |= (uint32_t)scope_record_unit(compiler, record, &at) << 16;
+			length = scope_record_unit(compiler, record, &at);
+			if (length > record->length - at)
+				js_compile_fail(compiler, NULL, "Corrupt record of a direct eval");
 			name = wb_arena_alloc(compiler->arena, (length + 1U) * sizeof(uint16_t));
 			if (name == NULL)
 				js_compile_out_of_memory(compiler);
