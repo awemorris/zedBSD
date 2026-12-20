@@ -1961,8 +1961,8 @@ test_gnu_atomic_pointer_fetch_error(void)
 /*
  * Checks that a declared name is an ordinary function.
  *
- * Expected values: a name the program declares is called as a function, and a
- * name the table does not have is an implicit function.
+ * Expected values: a name the program declares is called as a function, and an
+ * undeclared name that the table does not have is an unsupported builtin.
  */
 static void
 test_gnu_atomic_declared_name(void)
@@ -1972,7 +1972,8 @@ test_gnu_atomic_declared_name(void)
 	expect_errors(source, 0);
 	expect_text(source, "f", "atomic.load", 0);
 	expect_text(source, "f", "call.", 1);
-	expect_diagnostic_absent("int f(void) { return __atomic_foo(1); }", "unsupported builtin");
+	expect_error("int f(void) { return __atomic_foo(1); }", "unsupported builtin '__atomic_foo'");
+	expect_error("int f(void) { int x = 0; int e = 0; __atomic_load(&x, &e, 5); return x; }", "unsupported builtin '__atomic_load'");
 }
 
 /*

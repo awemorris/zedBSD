@@ -1883,7 +1883,7 @@ sema_call(
 		is_atomic_name = strncmp(callee->name, "__zcc_atomic_", 13);
 		is_gnu_atomic_name = strncmp(callee->name, "__atomic_", 9);
 		is_unreachable_name = strcmp(callee->name, "__zcc_unreachable");
-		if (symbol == NULL && (is_builtin_name == 0 || is_complex_name == 0 || is_atomic_name == 0 || is_unreachable_name == 0)) {
+		if (symbol == NULL && (is_builtin_name == 0 || is_complex_name == 0 || is_atomic_name == 0 || is_gnu_atomic_name == 0 || is_unreachable_name == 0)) {
 			builtin = fe_builtin_lookup(ctx, callee->name);
 			if (builtin == FE_BUILTIN_NONE) {
 				zc_error(ctx->diag, &callee->loc, "unsupported builtin '%s'", callee->name);
@@ -1893,15 +1893,6 @@ sema_call(
 
 			node = sema_builtin_call(ctx, expr, builtin);
 			return node;
-		}
-
-		/* An undeclared name of the GNU atomic operations is a builtin when the table has it, and an implicit function otherwise. */
-		if (symbol == NULL && is_gnu_atomic_name == 0) {
-			builtin = fe_builtin_lookup(ctx, callee->name);
-			if (builtin != FE_BUILTIN_NONE) {
-				node = sema_builtin_call(ctx, expr, builtin);
-				return node;
-			}
 		}
 
 		/* A function after which the program continues twice keeps all of its locals in memory. */

@@ -1455,6 +1455,9 @@ The weak argument of
 is an integer constant.
 The operations that add to or subtract from a pointer object are an error.
 A name that the program declares is an ordinary function.
+An undeclared name that begins with
+.B __atomic_
+and is not one of these is an error.
 A read or write of an object of a scalar type of 8 bytes or less that is
 qualified with
 .B volatile
