@@ -31,7 +31,7 @@
  * controls step through the history and reload.
  *
  * The program writes lines to standard output that the guest tests read
- * (ZBROWSER READY, FRAME, LINK, NAVIGATE, TITLEBAR, CONSOLE, LOADING,
+ * (ZBROWSER READY, FRAME, LINK, NAVIGATE, URL, TITLEBAR, CONSOLE, LOADING,
  * STOPPED, ERROR, TOUCH); they are its diagnostic interface.
  */
 
@@ -130,6 +130,8 @@
  * loading is the location of the load under way (empty when none), which
  * the titlebar shows from the click on, before its page is shown, while
  * its box fills as the load goes on (browser_view_load_progress).
+ * shown is the page's location as the window showed it last (NULL before
+ * that), which the page's scripts may change without another page.
  *
  * stats and autopilot are the diagnostic lines of the counters (stats.c) and
  * the script of the window's input for the tests (autopilot.c; NULL when
@@ -169,6 +171,7 @@ struct shell_state {
 	uint64_t text_session;
 	char load_failure[SHELL_FAILURE_MAX];
 	char loading[SHELL_LOCATION_MAX + 1U];
+	char *shown;
 	const char *start;
 	const char *search;
 	int started;
@@ -194,6 +197,7 @@ struct shell_text {
 
 static void shell_show_state(struct shell_state *state);
 static void shell_show_titlebar(struct shell_state *state);
+static void shell_show_url(struct shell_state *state, int line);
 static void shell_input(struct shell_state *state, const struct shell_event *event);
 static void shell_button(struct shell_state *state, const struct shell_event *event);
 static void shell_image(void *context, struct browser_view *view, int error, struct browser_image *image);
@@ -552,6 +556,8 @@ shell_run(
 		if (serial != shown_serial) {
 			shown_serial = serial;
 			shell_text_input(&state);
+			if (state.ready && state.started)
+				shell_show_url(&state, 1);
 		}
 	}
 
@@ -626,6 +632,35 @@ shell_show_state(
 	fflush(stdout);
 
 	/* The titlebar. */
+	shell_show_url(state, 0);
+	shell_show_titlebar(state);
+}
+
+/* Keeps the page's location as shown; one its scripts changed is shown again in the window and the titlebar, with the URL line when asked. */
+static void
+shell_show_url(
+	struct shell_state *state,
+	int line)
+{
+	const char *url;
+	char *copy;
+
+	/* The same location is no change. */
+	url = shell_string(browser_view_url(state->view));
+	if (state->shown != NULL && strcmp(state->shown, url) == 0)
+		return;
+	copy = strdup(url);
+	if (copy == NULL)
+		return;
+	free(state->shown);
+	state->shown = copy;
+	if (!line)
+		return;
+
+	/* The window's title (the location when the page has none), the line the tests read and the titlebar. */
+	shell_window_title(&state->window, shell_string(browser_view_title(state->view)));
+	printf("ZBROWSER URL path=%s\n", url);
+	fflush(stdout);
 	shell_show_titlebar(state);
 }
 
@@ -1498,6 +1533,10 @@ shell_release(
 	/* The URL of the page that said why the start page did not open, which no view shows any more. */
 	free(state->failure_page);
 	state->failure_page = NULL;
+
+	/* The location shown last. */
+	free(state->shown);
+	state->shown = NULL;
 }
 
 /* The view's callback: a script changed the title, which the window shows. */
