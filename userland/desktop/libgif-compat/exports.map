@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Zlib
  */
 
-/* Only the calls <compat/gif_lib.h> declares leave the library. */
+/* Only the calls <gif_lib.h> declares leave the library. */
 {
 	global:
 		DGifOpenFileName;

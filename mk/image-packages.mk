@@ -80,11 +80,14 @@ ROOTFS_EXTRA_INPUTS += $(IMAGE_PACKAGES_CONFIG)
 ifneq ($(strip $(CONFIG_IMAGE_PACKAGES)),)
 
 # sysinst for the machine the build runs on.  The C library's own headers that
-# the sources name as compat/... are reached by a link in a directory of their
-# own, since that library's other headers must not shadow the host's.
+# the sources name as crypto/..., zlib/... and so on are reached by links in a
+# directory of their own, since that library's other headers must not shadow the
+# host's.
 $(IMAGE_PACKAGES_HOST_SYSINST): $(IMAGE_PACKAGES_HOST_SOURCES) mk/image-packages.mk
 	@mkdir -p $(dir $@) $(IMAGE_PACKAGES_HOST_INCLUDE)
-	@ln -sfn $(abspath include/libc/compat) $(IMAGE_PACKAGES_HOST_INCLUDE)/compat
+	@for name in crypto ssl png zlib webp jpeglib.h gif_lib.h; do \
+		ln -sfn $(abspath include/libc)/$$name $(IMAGE_PACKAGES_HOST_INCLUDE)/$$name; \
+	done
 	$(HOST_CC) -std=gnu99 -Wall -D_GNU_SOURCE -I. -I$(IMAGE_PACKAGES_HOST_INCLUDE) userland/base/sysinst/*.c -o $@
 
 $(IMAGE_PACKAGES_STAMP): $(BUILD)/rootfs/.stamp $(IMAGE_PACKAGES_CONFIG) \

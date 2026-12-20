@@ -11,7 +11,7 @@
  * no libwebp code; the names and the values are libwebp 1.5.0's
  * <webp/types.h>, declared here anew.  Programs of the packages use the
  * real libwebp (/usr/include/webp/types.h); base programs include
- * <compat/webp/types.h> (usually through <compat/webp/decode.h>).
+ * <webp/types.h> (usually through <webp/decode.h>).
  *
  * This header gives the memory calls every buffer the library hands out
  * is freed with, and the macros the other header's declarations use.

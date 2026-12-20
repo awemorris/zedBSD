@@ -23,7 +23,7 @@
 #ifndef KERN_LIBJPEG_COMPAT_INTERNAL_H
 #define KERN_LIBJPEG_COMPAT_INTERNAL_H
 
-#include <compat/jpeglib.h>
+#include <jpeglib.h>
 
 #include <stdint.h>
 

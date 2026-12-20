@@ -42,7 +42,7 @@
  * It is written to be read, not to be fast.
  */
 
-#include <compat/zlib/zlib.h>
+#include <zlib/zlib.h>
 
 #include <stdint.h>
 #include <stdlib.h>

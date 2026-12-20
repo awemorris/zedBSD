@@ -38,8 +38,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <compat/crypto/evp.h>
-#include <compat/ssl/ssl.h>
+#include <crypto/evp.h>
+#include <ssl/ssl.h>
 
 /* The most extra CA files the tests may add. */
 #define TLS_CA_FILES_MAX	4U

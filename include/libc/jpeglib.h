@@ -15,7 +15,7 @@
  * real ones: only programs built against this header use the library
  * (its SONAME is libjpeg-compat.so).  Programs of the packages use the
  * real libjpeg (/usr/include/jpeglib.h); base programs include
- * <compat/jpeglib.h>.
+ * <jpeglib.h>.
  *
  * It decodes baseline, extended sequential and progressive Huffman JPEG
  * (8-bit samples) with any sampling factors and restart intervals:

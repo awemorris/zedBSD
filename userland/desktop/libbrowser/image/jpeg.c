@@ -15,7 +15,7 @@
 
 #include "image/image.h"
 
-#include <compat/jpeglib.h>
+#include <jpeglib.h>
 
 #include <errno.h>
 #include <setjmp.h>

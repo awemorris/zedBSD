@@ -17,9 +17,9 @@
 #include <limits.h>
 #include <string.h>
 
-#include <compat/crypto/crypto.h>
-#include <compat/crypto/evp.h>
-#include <compat/crypto/rand.h>
+#include <crypto/crypto.h>
+#include <crypto/evp.h>
+#include <crypto/rand.h>
 
 #include "ssh-crypto.h"
 

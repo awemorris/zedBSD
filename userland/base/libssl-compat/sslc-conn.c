@@ -12,7 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <compat/ssl/ssl.h>
+#include <ssl/ssl.h>
 
 #include "sslc-conn.h"
 
@@ -33,7 +33,7 @@
 /*
  * What an SSL_R_ reason says for the alert a handshake failure sent.  The
  * handshake module names an alert and not a reason, so the connection gives
- * the public error queue the nearest reason of <compat/ssl/ssl.h>; the
+ * the public error queue the nearest reason of <ssl/ssl.h>; the
  * alerts not in the table give SSL_R_SSL_HANDSHAKE_FAILURE, and
  * internal_error gives no reason (0: the errno value says what happened).
  * The failures of the record layer and of the connection itself name their

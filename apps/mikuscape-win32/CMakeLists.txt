@@ -225,13 +225,15 @@ set(MIKUSCAPE_CA_FILE ${MIKUSCAPE_SOURCES_DIR}/${MIKUSCAPE_CA_ARCHIVE})
 mikuscape_fetch(${MIKUSCAPE_CA_FILE} ${MIKUSCAPE_CA_URL} ${MIKUSCAPE_CA_SHA256})
 
 #
-# The headers the sources read by a name of their own: the compat headers (<compat/zlib/zlib.h>
+# The headers the sources read by a name of their own: the compat headers (<zlib/zlib.h>
 # and the others), copied from zedBSD's C library side so that the rest of that side is not on
 # the include path, the kernel's interface headers (<uapi/gpu.h>) and Vulkan's zedBSD extension.
 #
 set(MIKUSCAPE_INCLUDE ${MIKUSCAPE_BIN}/include)
 file(GLOB_RECURSE MIKUSCAPE_COMPAT_HEADERS CONFIGURE_DEPENDS RELATIVE ${MIKUSCAPE_ROOT}/include/libc
-	${MIKUSCAPE_ROOT}/include/libc/compat/*.h)
+	${MIKUSCAPE_ROOT}/include/libc/crypto/*.h ${MIKUSCAPE_ROOT}/include/libc/ssl/*.h ${MIKUSCAPE_ROOT}/include/libc/png/*.h
+	${MIKUSCAPE_ROOT}/include/libc/zlib/*.h ${MIKUSCAPE_ROOT}/include/libc/webp/*.h
+	${MIKUSCAPE_ROOT}/include/libc/jpeglib.h ${MIKUSCAPE_ROOT}/include/libc/gif_lib.h)
 foreach(header IN LISTS MIKUSCAPE_COMPAT_HEADERS)
 	configure_file(${MIKUSCAPE_ROOT}/include/libc/${header} ${MIKUSCAPE_INCLUDE}/${header} COPYONLY)
 endforeach()

@@ -7,7 +7,7 @@
 
 /*
  * The structures behind libssl-compat's public object types (SSL,
- * SSL_CTX, SSL_METHOD of <compat/ssl/ssl.h>), shared by its api-ssl.c
+ * SSL_CTX, SSL_METHOD of <ssl/ssl.h>), shared by its api-ssl.c
  * and its unit tests; not installed.
  *
  * An SSL_CTX is set up by one thread and then may be read by several
@@ -26,7 +26,7 @@
 #ifndef LIBSSL_COMPAT_SSLC_API_H
 #define LIBSSL_COMPAT_SSLC_API_H
 
-#include <compat/ssl/ssl.h>
+#include <ssl/ssl.h>
 
 #include "../libcrypto-compat/cryc-api.h"
 #include "sslc-conn.h"

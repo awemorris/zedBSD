@@ -8,12 +8,12 @@
 /*
  * <openssl/rand.h> for a program written for OpenSSL that is built against
  * libcrypto-compat: the build puts userland/base/libcrypto-compat/openssl-names
- * on the include path, and the name leads to <compat/crypto/rand.h>.
+ * on the include path, and the name leads to <crypto/rand.h>.
  */
 
 #ifndef LIBCRYPTO_COMPAT_OPENSSL_RAND_H
 #define LIBCRYPTO_COMPAT_OPENSSL_RAND_H
 
-#include <compat/crypto/rand.h>
+#include <crypto/rand.h>
 
 #endif

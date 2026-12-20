@@ -7,7 +7,7 @@
 
 /*
  * The structures behind libcrypto-compat's public object types (the
- * opaque X509, X509_STORE, EVP_PKEY, ... of <compat/crypto/types.h>), and
+ * opaque X509, X509_STORE, EVP_PKEY, ... of <crypto/types.h>), and
  * the private functions libssl-compat uses on them.  Shared by the
  * api-*.c files of libcrypto-compat and by libssl-compat's API layer; not
  * installed.
@@ -19,15 +19,15 @@
 #ifndef LIBCRYPTO_COMPAT_CRYC_API_H
 #define LIBCRYPTO_COMPAT_CRYC_API_H
 
-#include <compat/crypto/core_names.h>
-#include <compat/crypto/crypto.h>
-#include <compat/crypto/err.h>
-#include <compat/crypto/evp.h>
-#include <compat/crypto/hmac.h>
-#include <compat/crypto/kdf.h>
-#include <compat/crypto/params.h>
-#include <compat/crypto/rand.h>
-#include <compat/crypto/x509.h>
+#include <crypto/core_names.h>
+#include <crypto/crypto.h>
+#include <crypto/err.h>
+#include <crypto/evp.h>
+#include <crypto/hmac.h>
+#include <crypto/kdf.h>
+#include <crypto/params.h>
+#include <crypto/rand.h>
+#include <crypto/x509.h>
 
 #include "cryc-aes.h"
 #include "cryc-chain.h"

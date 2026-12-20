@@ -21,7 +21,7 @@ OLD=${2:-}
 LIB=$ROOT/userland/base/libz-compat
 DEFLATE_C=${DEFLATE_C:-$LIB/deflate.c}
 mkdir -p "$WORK/inc"
-ln -sfn "$ROOT/include/libc/compat" "$WORK/inc/compat"
+ln -sfn "$ROOT/include/libc/zlib" "$WORK/inc/zlib"
 fail=0
 
 CFLAGS="-std=c11 -O2 -Wall -Wextra -Werror -I $WORK/inc"

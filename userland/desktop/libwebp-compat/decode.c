@@ -6,12 +6,12 @@
  */
 
 /*
- * The calls of <compat/webp/decode.h> and <compat/webp/types.h>: the
+ * The calls of <webp/decode.h> and <webp/types.h>: the
  * container's parsing, the lossy or lossless decoding with the alpha
  * chunk, and the output into the caller's colour space and buffer.
  */
 
-#include <compat/webp/decode.h>
+#include <webp/decode.h>
 
 #include "common.h"
 #include "alpha.h"

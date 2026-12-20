@@ -12,7 +12,7 @@
  *
  * A code packs a library number and a reason number as OpenSSL 3 does,
  * so ERR_GET_LIB and ERR_GET_REASON read it; the reason numbers used are
- * OpenSSL's for the same conditions (SSL_R_* in <compat/ssl/ssl.h>).  The
+ * OpenSSL's for the same conditions (SSL_R_* in <ssl/ssl.h>).  The
  * text of ERR_error_string_n has OpenSSL 3's layout,
  * "error:<code in 8 hex digits>:<library>::<reason>", with libcrypto-
  * compat's own wording of the reason.
@@ -21,7 +21,7 @@
 #ifndef KERN_COMPAT_CRYPTO_ERR_H
 #define KERN_COMPAT_CRYPTO_ERR_H
 
-#include <compat/crypto/types.h>
+#include <crypto/types.h>
 
 #ifdef __cplusplus
 extern "C" {

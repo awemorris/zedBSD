@@ -19,8 +19,8 @@
  * "POLY1305"), Ed25519 (EVP_PKEY_ED25519) for signatures, X25519
  * (EVP_PKEY_X25519) for key agreement, ML-KEM-768 ("ML-KEM-768") for key
  * encapsulation, and EC keys on P-256 ("EC" with the group "prime256v1")
- * for ECDSA verification with SHA-256 and ECDH.  HMAC (<compat/crypto/
- * hmac.h>) and HKDF (<compat/crypto/kdf.h>) are beside.  Anything else
+ * for ECDSA verification with SHA-256 and ECDH.  HMAC (<crypto/
+ * hmac.h>) and HKDF (<crypto/kdf.h>) are beside.  Anything else
  * (another digest, cipher, key type or operation) fails.  Every ENGINE,
  * OSSL_LIB_CTX and property query argument must be NULL, and so must
  * every OSSL_PARAM array argument except those of EVP_PKEY_fromdata.
@@ -42,7 +42,7 @@
 #ifndef KERN_COMPAT_CRYPTO_EVP_H
 #define KERN_COMPAT_CRYPTO_EVP_H
 
-#include <compat/crypto/types.h>
+#include <crypto/types.h>
 
 #ifdef __cplusplus
 extern "C" {

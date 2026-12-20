@@ -17,7 +17,7 @@
 #include "userland/desktop/rdpd/rdpd.h"
 #include "userland/desktop/wayland/rdp-headless.h"
 
-#include <compat/ssl/ssl.h>
+#include <ssl/ssl.h>
 
 #include <arpa/inet.h>
 #include <assert.h>

@@ -39,7 +39,7 @@
 #include <string.h>
 #include <time.h>
 
-#include <compat/zlib/zlib.h>
+#include <zlib/zlib.h>
 #include <pdf.h>
 
 #include "internal.h"

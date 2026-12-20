@@ -20,7 +20,7 @@
 #include "userland/desktop/libmedia/media-encoder.h"
 
 #include <arpa/inet.h>
-#include <compat/crypto/crypto.h>
+#include <crypto/crypto.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>

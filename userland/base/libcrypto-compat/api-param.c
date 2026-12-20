@@ -6,7 +6,7 @@
  */
 
 /*
- * The constructors of OpenSSL 3's parameters (<compat/crypto/params.h>),
+ * The constructors of OpenSSL 3's parameters (<crypto/params.h>),
  * and the comparisons of names the public functions that take parameters
  * share (cryc-api.h).
  *

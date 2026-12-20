@@ -18,7 +18,7 @@
  * small buffers in under 16 MiB.  "--dump DIR" writes streams and their data
  * for a check by another zlib.
  *
- *	B=build/<dir>; mkdir -p $B/inc; ln -sfn $PWD/include/libc/compat $B/inc/compat
+ *	B=build/<dir>; mkdir -p $B/inc; ln -sfn $PWD/include/libc/zlib $B/inc/zlib
  *	cc -std=c11 -O2 -Wall -Wextra -Werror -I $B/inc \
  *	   tests/libz-compat-deflate-host-test.c \
  *	   userland/base/libz-compat/inflate.c \
@@ -29,7 +29,7 @@
  * any size is checked without keeping the data.
  */
 
-#include <compat/zlib/zlib.h>
+#include <zlib/zlib.h>
 
 #include <stdint.h>
 #include <stdio.h>

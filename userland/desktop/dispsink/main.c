@@ -17,9 +17,9 @@
 #include "userland/desktop/librdp/rdp.h"
 
 #include <arpa/inet.h>
-#include <compat/crypto/crypto.h>
-#include <compat/crypto/evp.h>
-#include <compat/crypto/rand.h>
+#include <crypto/crypto.h>
+#include <crypto/evp.h>
+#include <crypto/rand.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>

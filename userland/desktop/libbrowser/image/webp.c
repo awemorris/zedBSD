@@ -13,7 +13,7 @@
 
 #include "image/image.h"
 
-#include <compat/webp/decode.h>
+#include <webp/decode.h>
 
 #include <errno.h>
 #include <string.h>

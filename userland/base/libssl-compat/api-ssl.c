@@ -39,7 +39,7 @@ enum ssl_operation {
 
 /*
  * The reasons libssl-compat queues, in the order of sslc_reason_texts: the
- * SSL_R_ reasons of <compat/ssl/ssl.h>, then the alerts a peer can send,
+ * SSL_R_ reasons of <ssl/ssl.h>, then the alerts a peer can send,
  * each as SSL_AD_REASON_OFFSET plus the alert's description.
  * Values referenced: OpenSSL 3.5.8 include/openssl/sslerr.h (SSL_R_*),
  * include/openssl/ssl.h.in (SSL_AD_REASON_OFFSET); RFC 8446 Appendix B.2

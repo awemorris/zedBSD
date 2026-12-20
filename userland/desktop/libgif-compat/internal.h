@@ -15,7 +15,7 @@
 #ifndef KERN_LIBGIF_COMPAT_INTERNAL_H
 #define KERN_LIBGIF_COMPAT_INTERNAL_H
 
-#include <compat/gif_lib.h>
+#include <gif_lib.h>
 
 #include <stdint.h>
 

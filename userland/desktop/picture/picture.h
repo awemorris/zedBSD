@@ -18,7 +18,7 @@
 #ifndef KEILAND_PICTURE_H
 #define KEILAND_PICTURE_H
 
-#include <compat/gif_lib.h>
+#include <gif_lib.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>

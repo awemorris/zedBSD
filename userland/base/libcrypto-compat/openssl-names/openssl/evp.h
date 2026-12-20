@@ -8,12 +8,12 @@
 /*
  * <openssl/evp.h> for a program written for OpenSSL that is built against
  * libcrypto-compat: the build puts userland/base/libcrypto-compat/openssl-names
- * on the include path, and the name leads to <compat/crypto/evp.h>.
+ * on the include path, and the name leads to <crypto/evp.h>.
  */
 
 #ifndef LIBCRYPTO_COMPAT_OPENSSL_EVP_H
 #define LIBCRYPTO_COMPAT_OPENSSL_EVP_H
 
-#include <compat/crypto/evp.h>
+#include <crypto/evp.h>
 
 #endif

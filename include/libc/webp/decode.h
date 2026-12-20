@@ -13,7 +13,7 @@
  * like the real ones: only programs built against this header use the
  * library (its SONAME is libwebp-compat.so).  Programs of the packages use
  * the real libwebp (/usr/include/webp/decode.h); base programs include
- * <compat/webp/decode.h>.
+ * <webp/decode.h>.
  *
  * The subset: still images in every form a WebP file takes them (the
  * lossy VP8 key frame, the lossless VP8L image, the ALPH transparency of a
@@ -25,7 +25,7 @@
  *   - WebPInitDecoderConfig, WebPDecode, WebPInitDecBuffer and
  *     WebPFreeDecBuffer, with the options bypass_filtering,
  *     no_fancy_upsampling and flip;
- *   - WebPMalloc and WebPFree (<compat/webp/types.h>).
+ *   - WebPMalloc and WebPFree (<webp/types.h>).
  *
  * Differences from libwebp, each refused with VP8_STATUS_UNSUPPORTED_FEATURE
  * (the simple calls return NULL):
@@ -66,7 +66,7 @@
 #ifndef KERN_COMPAT_WEBP_DECODE_H
 #define KERN_COMPAT_WEBP_DECODE_H
 
-#include <compat/webp/types.h>
+#include <webp/types.h>
 
 #ifdef __cplusplus
 extern "C" {

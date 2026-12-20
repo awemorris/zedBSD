@@ -7,7 +7,7 @@
 
 /*
  * libcrypto-compat's constructors of OpenSSL 3's parameters (OSSL_PARAM,
- * <compat/crypto/types.h>), with OpenSSL's names: a UTF-8 string, an
+ * <crypto/types.h>), with OpenSSL's names: a UTF-8 string, an
  * octet string, and the end of an array.  A constructor only fills the
  * structure; it copies nothing, so the buffer it points to must live as
  * long as the parameter is used.
@@ -16,7 +16,7 @@
 #ifndef KERN_COMPAT_CRYPTO_PARAMS_H
 #define KERN_COMPAT_CRYPTO_PARAMS_H
 
-#include <compat/crypto/types.h>
+#include <crypto/types.h>
 
 #ifdef __cplusplus
 extern "C" {

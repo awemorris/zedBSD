@@ -15,7 +15,7 @@
 
 #include "color-glyph.h"
 
-#include <compat/png/png.h>
+#include <png/png.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>

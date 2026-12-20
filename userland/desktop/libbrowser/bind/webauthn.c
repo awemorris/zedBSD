@@ -36,7 +36,7 @@
 #include "net/net.h"
 
 #include <browser/browser.h>
-#include <compat/crypto/evp.h>
+#include <crypto/evp.h>
 
 #include <errno.h>
 #include <stdint.h>

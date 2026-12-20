@@ -42,7 +42,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <compat/ssl/ssl.h>
+#include <ssl/ssl.h>
 
 
 /* The longest text of the library's error kept in a reason. */

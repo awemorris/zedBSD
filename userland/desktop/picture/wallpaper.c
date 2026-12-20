@@ -20,8 +20,8 @@
 
 #include "wallpaper.h"
 
-#include <compat/jpeglib.h>
-#include <compat/png/png.h>
+#include <jpeglib.h>
+#include <png/png.h>
 #include <errno.h>
 #include <setjmp.h>
 #include <stdio.h>

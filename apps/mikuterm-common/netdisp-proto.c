@@ -11,13 +11,13 @@
 
 #include "netdisp-proto.h"
 
-#include <compat/crypto/core_names.h>
-#include <compat/crypto/crypto.h>
-#include <compat/crypto/evp.h>
-#include <compat/crypto/hmac.h>
-#include <compat/crypto/kdf.h>
-#include <compat/crypto/params.h>
-#include <compat/crypto/rand.h>
+#include <crypto/core_names.h>
+#include <crypto/crypto.h>
+#include <crypto/evp.h>
+#include <crypto/hmac.h>
+#include <crypto/kdf.h>
+#include <crypto/params.h>
+#include <crypto/rand.h>
 
 #include <stdio.h>
 #include <string.h>

@@ -15,7 +15,7 @@
 #ifndef KERN_COMPAT_CRYPTO_KDF_H
 #define KERN_COMPAT_CRYPTO_KDF_H
 
-#include <compat/crypto/types.h>
+#include <crypto/types.h>
 
 #ifdef __cplusplus
 extern "C" {

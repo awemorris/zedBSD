@@ -20,7 +20,7 @@
 #define KERN_COMPAT_CRYPTO_CORE_NAMES_H
 
 /* The parameter type the names are used with. */
-#include <compat/crypto/types.h>
+#include <crypto/types.h>
 
 /* An algorithm's digest, by name (a UTF-8 string, for HKDF "SHA256"). */
 #define OSSL_ALG_PARAM_DIGEST			"digest"

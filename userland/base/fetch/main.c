@@ -58,7 +58,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#include <compat/ssl/ssl.h>
+#include <ssl/ssl.h>
 
 #include "include/kern/os-name.h"
 #include "userland/base/fetch/sigv4.h"

@@ -23,7 +23,7 @@
 
 #include "userland/base/common/lzw.h"
 
-#include <compat/zlib/zlib.h>
+#include <zlib/zlib.h>
 
 #include <errno.h>
 #include <fcntl.h>

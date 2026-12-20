@@ -6,8 +6,8 @@
  */
 
 /*
- * The one-shot HMAC (<compat/crypto/hmac.h>) and HKDF through OpenSSL 3's
- * EVP_KDF interface (<compat/crypto/kdf.h>), over cryc-hash.h.
+ * The one-shot HMAC (<crypto/hmac.h>) and HKDF through OpenSSL 3's
+ * EVP_KDF interface (<crypto/kdf.h>), over cryc-hash.h.
  *
  * A function that fails queues exactly one error of the EVP library and
  * returns the failure value of its interface; a function that succeeds

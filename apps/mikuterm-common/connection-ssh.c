@@ -35,7 +35,7 @@
 #include "login-shell.h"
 #include "x11-tab.h"
 
-#include <compat/crypto/crypto.h>
+#include <crypto/crypto.h>
 
 #include <errno.h>
 #include <stdio.h>

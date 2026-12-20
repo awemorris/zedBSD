@@ -23,7 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <compat/zlib/zlib.h>
+#include <zlib/zlib.h>
 
 #include <pdf.h>
 

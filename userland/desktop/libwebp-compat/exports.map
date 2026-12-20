@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Zlib
  */
 
-/* Only the calls <compat/webp/decode.h> and <compat/webp/types.h> declare leave the library. */
+/* Only the calls <webp/decode.h> and <webp/types.h> declare leave the library. */
 {
 	global:
 		WebPDecode;

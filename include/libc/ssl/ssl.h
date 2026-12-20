@@ -11,7 +11,7 @@
  * speaks TLS 1.3 only.
  * It holds no OpenSSL code; the names, the signatures and the numeric
  * values are OpenSSL 3.5's, so that the same program works with either
- * library.  It is built on libcrypto-compat (<compat/crypto/...>), which
+ * library.  It is built on libcrypto-compat (<crypto/...>), which
  * holds the error queue and the certificates.
  *
  * Range: a client (TLS_client_method) with certificate verification
@@ -31,8 +31,8 @@
 #ifndef KERN_COMPAT_SSL_SSL_H
 #define KERN_COMPAT_SSL_SSL_H
 
-#include <compat/crypto/err.h>
-#include <compat/crypto/x509.h>
+#include <crypto/err.h>
+#include <crypto/x509.h>
 
 #ifdef __cplusplus
 extern "C" {

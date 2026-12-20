@@ -58,7 +58,7 @@
  * the transport failed; never a close_notify after a fatal alert), marks
  * itself failed, and every later operation
  * returns EPROTO.  The reason for the public error queue is in
- * conn->reason (an SSL_R_ value of <compat/ssl/ssl.h>, or 1000 plus a
+ * conn->reason (an SSL_R_ value of <ssl/ssl.h>, or 1000 plus a
  * received alert's description).
  */
 

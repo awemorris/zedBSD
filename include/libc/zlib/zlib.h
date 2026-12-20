@@ -10,7 +10,7 @@
  * interface its base programs use (plan/ws035/ws.md, D1 to D6).  It holds
  * no zlib code; the names and values are zlib's so that a program written
  * for zlib reads the same.  Programs of the packages use the real zlib
- * (/usr/include/zlib.h); base programs include <compat/zlib/zlib.h>.
+ * (/usr/include/zlib.h); base programs include <zlib/zlib.h>.
  *
  * It decompresses (inflate, uncompress), compresses (deflate, compress,
  * compress2) and checksums (adler32, crc32).  inflate reads

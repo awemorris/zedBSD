@@ -25,9 +25,9 @@
 #include "userland/desktop/librdp/rdp.h"
 #include "userland/desktop/mediafile/mediafile.h"
 
-#include <compat/crypto/evp.h>
-#include <compat/crypto/rand.h>
-#include <compat/ssl/ssl.h>
+#include <crypto/evp.h>
+#include <crypto/rand.h>
+#include <ssl/ssl.h>
 
 #include <winsock2.h>
 #include <ws2tcpip.h>

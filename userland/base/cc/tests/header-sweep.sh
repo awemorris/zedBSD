@@ -5,7 +5,7 @@
 #
 # SPDX-License-Identifier: Zlib
 #
-# Compiles every header of include/libc (compat/ included), one at a time
+# Compiles every header of include/libc (the subdirectories included), one at a time
 # after a POSIX or an XSI feature macro, and reports each as ok or with its
 # first diagnostic.  The last line is "header-sweep: PASS <n>" (n headers
 # compiled) or "header-sweep: FAIL <n>" (n headers with an error).

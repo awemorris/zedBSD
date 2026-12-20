@@ -255,8 +255,9 @@ WIN32_PROGRAM_ARCHIVES := $(WIN32_TREE_ARCHIVES) $(WIN32_COMPAT_ARCHIVES) $(WIN3
 MIKUSCAPE_WIN32_TESTS := $(MIKUSCAPE_WIN32_BUILD)/tests
 TEST_PROGRAM_OBJECTS := $(patsubst %.c,$(MIKUSCAPE_WIN32_OBJ)/%.o,$(TEST_PROGRAM_SOURCES))
 
-# The compat headers (<compat/zlib/zlib.h> and the others), copied from zedBSD's C library side.
-WIN32_COMPAT_HEADERS := $(wildcard include/libc/compat/*.h include/libc/compat/*/*.h)
+# The compat headers (<zlib/zlib.h> and the others), copied from zedBSD's C library side.
+WIN32_COMPAT_HEADERS := $(wildcard $(addprefix include/libc/,crypto/*.h ssl/*.h png/*.h zlib/*.h webp/*.h)) \
+	include/libc/jpeglib.h include/libc/gif_lib.h
 WIN32_COMPAT_HEADER_COPIES := $(patsubst include/libc/%,$(MIKUSCAPE_WIN32_OBJ)/include/%,$(WIN32_COMPAT_HEADERS))
 
 # <uapi/gpu.h> and <vulkan/vulkan_zedbsd.h>, which libmedia's picture and Vulkan video code reads.
@@ -321,7 +322,7 @@ $(WIN32_COMPAT_OBJECTS): $(MIKUSCAPE_WIN32_OBJ)/%.o: %.c | $(WIN32_COMPAT_HEADER
 	@mkdir -p $(dir $@)
 	$(WIN32_CC) $(WIN32_COMPAT_CFLAGS) -c $< -o $@ 2> $@.log || { cat $@.log; exit 1; }
 
-$(MIKUSCAPE_WIN32_OBJ)/include/compat/%.h: include/libc/compat/%.h
+$(WIN32_COMPAT_HEADER_COPIES): $(MIKUSCAPE_WIN32_OBJ)/include/%: include/libc/%
 	@mkdir -p $(dir $@)
 	cp $< $@
 

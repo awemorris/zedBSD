@@ -13,7 +13,7 @@
 #ifndef KERN_COMPAT_CRYPTO_HMAC_H
 #define KERN_COMPAT_CRYPTO_HMAC_H
 
-#include <compat/crypto/evp.h>
+#include <crypto/evp.h>
 
 #ifdef __cplusplus
 extern "C" {

@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Zlib
  */
 
-/* Only the calls <compat/jpeglib.h> declares leave the library. */
+/* Only the calls <jpeglib.h> declares leave the library. */
 {
 	global:
 		jpeg_std_error;

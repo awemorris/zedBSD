@@ -12,7 +12,7 @@ ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
 WORK=${1:-$ROOT/build/tmp/libz-deflate-mut}
 LIB=$ROOT/userland/base/libz-compat
 mkdir -p "$WORK/inc"
-ln -sfn "$ROOT/include/libc/compat" "$WORK/inc/compat"
+ln -sfn "$ROOT/include/libc/zlib" "$WORK/inc/zlib"
 missed=0
 count=0
 

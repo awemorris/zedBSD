@@ -15,7 +15,7 @@
 
 #include "userland/desktop/librdp/rdp.h"
 
-#include <compat/ssl/ssl.h>
+#include <ssl/ssl.h>
 
 #include <errno.h>
 #include <stdio.h>

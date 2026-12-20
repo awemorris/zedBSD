@@ -49,7 +49,7 @@
 #include "userland/base/ssh/ssh-crypto.h"
 #include "userland/base/ssh/ssh-key.h"
 
-#include <compat/crypto/crypto.h>
+#include <crypto/crypto.h>
 
 #ifdef _WIN32
 #include <windows.h>

@@ -14,7 +14,7 @@
 
 #include "text/text.h"
 
-#include <compat/zlib/zlib.h>
+#include <zlib/zlib.h>
 #include <errno.h>
 #include <string.h>
 

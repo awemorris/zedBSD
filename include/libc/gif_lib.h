@@ -13,7 +13,7 @@
  * promised to be laid out like the real ones: only programs built against
  * this header use the library (its SONAME is libgif-compat.so).  Programs
  * of the packages use the real giflib (/usr/include/gif_lib.h); base
- * programs include <compat/gif_lib.h>.
+ * programs include <gif_lib.h>.
  *
  * The subset is what a program needs to read a whole file: DGifOpen (a
  * reading callback), DGifOpenFileName and DGifOpenFileHandle, DGifSlurp

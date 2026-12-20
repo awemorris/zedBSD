@@ -15,8 +15,8 @@
  * exchange, signatures, X.509 and path validation, the random source, the
  * error queue); libssl-compat is a TLS client (TLS 1.3 and TLS 1.2) built
  * on it.  Their public faces are subsets of OpenSSL's libcrypto and
- * libssl interfaces, in <compat/crypto/...> and <compat/ssl/...>
- * (include/libc/compat/).  Everything named cryc_ is libcrypto-compat's
+ * libssl interfaces, in <crypto/...> and <ssl/...>
+ * (include/libc/).  Everything named cryc_ is libcrypto-compat's
  * internal interface: libcrypto-compat exports it to libssl-compat under
  * a private version node, with no promise to any other program; sslc_
  * names are libssl-compat's own and are not exported.
@@ -27,7 +27,7 @@
  * DllMain): every external name of the two libraries then shares the
  * namespace of the program's own code.  So every
  * function or object that is not static is either a public name of the
- * subset (in <compat/crypto/...> or <compat/ssl/...>) or starts with
+ * subset (in <crypto/...> or <ssl/...>) or starts with
  * cryc_ (libcrypto-compat) or sslc_ (libssl-compat); everything else is
  * static.  No header carries an export, import or visibility attribute:
  * what a shared object exports is set by its version script alone.

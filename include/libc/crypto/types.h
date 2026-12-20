@@ -11,7 +11,7 @@
  * the names, the types' tags and the numeric values are OpenSSL's so that
  * a program written for OpenSSL reads the same.  Programs of the packages
  * use the real OpenSSL (/usr/include/openssl); base and desktop programs
- * include <compat/crypto/...> and <compat/ssl/...> and link
+ * include <crypto/...> and <ssl/...> and link
  * libcrypto-compat and libssl-compat.
  *
  * This file names the opaque object types.  The struct tags are
@@ -81,7 +81,7 @@ typedef struct ossl_lib_ctx_st OSSL_LIB_CTX;
 
 /*
  * A parameter of OpenSSL 3's parameter arrays (made with the constructors
- * of <compat/crypto/params.h>; an array ends with a parameter whose key is
+ * of <crypto/params.h>; an array ends with a parameter whose key is
  * NULL).  Only EVP_PKEY_fromdata and EVP_KDF_derive take parameters, and
  * only the ones their comments name; every other OSSL_PARAM array argument
  * must be NULL.

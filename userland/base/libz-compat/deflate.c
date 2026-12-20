@@ -38,7 +38,7 @@
  * its own.  Z_PARTIAL_FLUSH, Z_BLOCK and Z_TREES are taken as Z_SYNC_FLUSH.
  */
 
-#include <compat/zlib/zlib.h>
+#include <zlib/zlib.h>
 
 #include <stdint.h>
 #include <stdlib.h>

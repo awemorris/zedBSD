@@ -6,7 +6,7 @@
 #
 # The terminal, and the parts of zedBSD's SSH library its settings' tab
 # makes keys with and checks an ssh_config with, on libcrypto-compat
-# compiled in (its sources.mk; the build copies its <compat/crypto/...>
+# compiled in (its sources.mk; the build copies its <crypto/...>
 # headers).
 #
 include userland/base/libcrypto-compat/sources.mk

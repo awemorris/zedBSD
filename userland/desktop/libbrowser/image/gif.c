@@ -15,7 +15,7 @@
 
 #include "image/image.h"
 
-#include <compat/gif_lib.h>
+#include <gif_lib.h>
 
 #include <errno.h>
 #include <string.h>

@@ -14,7 +14,7 @@
 #ifndef KERN_COMPAT_CRYPTO_RAND_H
 #define KERN_COMPAT_CRYPTO_RAND_H
 
-#include <compat/crypto/types.h>
+#include <crypto/types.h>
 
 #ifdef __cplusplus
 extern "C" {

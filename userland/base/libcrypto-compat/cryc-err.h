@@ -6,7 +6,7 @@
  */
 
 /*
- * The error queue behind the public ERR_* functions (<compat/crypto/
+ * The error queue behind the public ERR_* functions (<crypto/
  * err.h>): one queue per thread, kept with cryc_os_thread_value, shared
  * by libcrypto-compat and libssl-compat (libssl-compat calls
  * cryc_err_put through libcrypto-compat's private interface, so a program

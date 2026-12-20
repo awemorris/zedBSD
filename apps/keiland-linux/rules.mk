@@ -20,7 +20,8 @@ KEILAND_LINUX_LDFLAGS := -Wl,-rpath,$(KEILAND_PREFIX)/lib -Wl,--enable-new-dtags
 	-Wl,-rpath-link,$(KEILAND_LINUX_BUILD)/lib -L$(KEILAND_LINUX_BUILD)/lib
 
 # The headers the Linux build takes from zedBSD's C library side: copies, never -Iinclude/libc (it would hide glibc's).
-KEILAND_LINUX_HEADERS := $(shell find include/libc/compat -type f -name '*.h') \
+KEILAND_LINUX_HEADERS := $(shell find include/libc/crypto include/libc/ssl include/libc/png include/libc/zlib include/libc/webp -type f -name '*.h') \
+	include/libc/jpeglib.h include/libc/gif_lib.h \
 	include/libc/pdf.h include/libc/sha2.h include/libc/md5.h include/libc/sha1.h
 KEILAND_LINUX_HEADER_COPIES := $(patsubst include/libc/%,$(KEILAND_LINUX_BUILD)/include/%,$(KEILAND_LINUX_HEADERS))
 

@@ -31,7 +31,7 @@
 #include "userland/tests/camcheck/analyze.h"
 #include "userland/tests/camcommon/camcommon.h"
 
-#include <compat/jpeglib.h>
+#include <jpeglib.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <setjmp.h>

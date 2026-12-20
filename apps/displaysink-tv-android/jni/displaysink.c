@@ -26,8 +26,8 @@
 
 #include "apps/displaysink-tv-android/jni/displaysink.h"
 
-#include <compat/crypto/crypto.h>
-#include <compat/crypto/rand.h>
+#include <crypto/crypto.h>
+#include <crypto/rand.h>
 
 #include <android/log.h>
 

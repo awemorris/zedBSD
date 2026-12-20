@@ -8,12 +8,12 @@
 /*
  * <openssl/kdf.h> for a program written for OpenSSL that is built against
  * libcrypto-compat: the build puts userland/base/libcrypto-compat/openssl-names
- * on the include path, and the name leads to <compat/crypto/kdf.h>.
+ * on the include path, and the name leads to <crypto/kdf.h>.
  */
 
 #ifndef LIBCRYPTO_COMPAT_OPENSSL_KDF_H
 #define LIBCRYPTO_COMPAT_OPENSSL_KDF_H
 
-#include <compat/crypto/kdf.h>
+#include <crypto/kdf.h>
 
 #endif

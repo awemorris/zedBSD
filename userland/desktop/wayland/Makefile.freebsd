@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: Zlib
 
 # The network display and the RDP headless session (netdisp.c, rdp-headless.c) take their keys and
-# digests from libcrypto-compat, compiled in (its sources.mk; the build copies its <compat/crypto/...>
+# digests from libcrypto-compat, compiled in (its sources.mk; the build copies its <crypto/...>
 # headers).  Their encoder (libmedia) is not built here: media-encoder-none.c answers ENOTSUP, so
 # these two cannot be started.
 include userland/base/libcrypto-compat/sources.mk

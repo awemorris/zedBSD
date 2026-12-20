@@ -28,8 +28,8 @@
 
 #include "../picture/picture.h"
 
-#include <compat/gif_lib.h>
-#include <compat/png/png.h>
+#include <gif_lib.h>
+#include <png/png.h>
 
 #include <errno.h>
 #include <stdio.h>

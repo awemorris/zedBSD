@@ -49,11 +49,13 @@ list(TRANSFORM DISPSINK_KEILAND_COMMON PREPEND ${DISPSINK_ROOT}/)
 set(DISPSINK_KEILAND_ANDROID ${KEILAND_ANDROID_SOURCES})
 list(TRANSFORM DISPSINK_KEILAND_ANDROID PREPEND ${DISPSINK_ROOT}/)
 
-# The compat headers (<compat/zlib/zlib.h> and the others), copied from zedBSD's C library side so
+# The compat headers (<zlib/zlib.h> and the others), copied from zedBSD's C library side so
 # that the rest of that side is not on the include path.
 set(DISPSINK_INCLUDE ${CMAKE_CURRENT_BINARY_DIR}/include)
 file(GLOB_RECURSE DISPSINK_COMPAT_HEADERS CONFIGURE_DEPENDS RELATIVE ${DISPSINK_ROOT}/include/libc
-	${DISPSINK_ROOT}/include/libc/compat/*.h)
+	${DISPSINK_ROOT}/include/libc/crypto/*.h ${DISPSINK_ROOT}/include/libc/ssl/*.h ${DISPSINK_ROOT}/include/libc/png/*.h
+	${DISPSINK_ROOT}/include/libc/zlib/*.h ${DISPSINK_ROOT}/include/libc/webp/*.h
+	${DISPSINK_ROOT}/include/libc/jpeglib.h ${DISPSINK_ROOT}/include/libc/gif_lib.h)
 foreach(header IN LISTS DISPSINK_COMPAT_HEADERS)
 	configure_file(${DISPSINK_ROOT}/include/libc/${header} ${DISPSINK_INCLUDE}/${header} COPYONLY)
 endforeach()

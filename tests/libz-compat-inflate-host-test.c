@@ -13,7 +13,7 @@
  * exactly the size of the data, reports truncated and corrupt streams, and
  * needs memory that does not grow with the size of a stream.
  *
- *	B=build/<dir>; mkdir -p $B/inc; ln -sfn $PWD/include/libc/compat $B/inc/compat
+ *	B=build/<dir>; mkdir -p $B/inc; ln -sfn $PWD/include/libc/zlib $B/inc/zlib
  *	cc -std=c11 -O2 -Wall -Wextra -Werror -I $B/inc \
  *	   tests/libz-compat-inflate-host-test.c \
  *	   userland/base/libz-compat/inflate.c \
@@ -24,7 +24,7 @@
  * 4.5 GiB, more than a 32-bit size can hold.
  */
 
-#include <compat/zlib/zlib.h>
+#include <zlib/zlib.h>
 
 #include <stdint.h>
 #include <stdio.h>

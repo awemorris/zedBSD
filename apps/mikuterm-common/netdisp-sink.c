@@ -25,8 +25,8 @@
 
 #include "netdisp-sink.h"
 
-#include <compat/crypto/crypto.h>
-#include <compat/crypto/rand.h>
+#include <crypto/crypto.h>
+#include <crypto/rand.h>
 
 #ifdef _WIN32
 #include <winsock2.h>

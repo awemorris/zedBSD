@@ -127,11 +127,13 @@ set(MIKUTERM_X11_NAMES
 list(TRANSFORM MIKUTERM_X11_NAMES PREPEND ${MIKUTERM_ROOT}/userland/desktop/xserver/ OUTPUT_VARIABLE MIKUTERM_X11_SOURCES)
 list(TRANSFORM MIKUTERM_X11_SOURCES APPEND .c)
 
-# The compat headers (<compat/zlib/zlib.h> and the others), copied from zedBSD's C library side so
+# The compat headers (<zlib/zlib.h> and the others), copied from zedBSD's C library side so
 # that the rest of that side is not on the include path (it would hide the C library's).
 set(MIKUTERM_INCLUDE ${CMAKE_CURRENT_BINARY_DIR}/include)
 file(GLOB_RECURSE MIKUTERM_COMPAT_HEADERS CONFIGURE_DEPENDS RELATIVE ${MIKUTERM_ROOT}/include/libc
-	${MIKUTERM_ROOT}/include/libc/compat/*.h)
+	${MIKUTERM_ROOT}/include/libc/crypto/*.h ${MIKUTERM_ROOT}/include/libc/ssl/*.h ${MIKUTERM_ROOT}/include/libc/png/*.h
+	${MIKUTERM_ROOT}/include/libc/zlib/*.h ${MIKUTERM_ROOT}/include/libc/webp/*.h
+	${MIKUTERM_ROOT}/include/libc/jpeglib.h ${MIKUTERM_ROOT}/include/libc/gif_lib.h)
 foreach(header IN LISTS MIKUTERM_COMPAT_HEADERS)
 	configure_file(${MIKUTERM_ROOT}/include/libc/${header} ${MIKUTERM_INCLUDE}/${header} COPYONLY)
 endforeach()

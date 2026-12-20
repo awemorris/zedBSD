@@ -16,8 +16,8 @@
  * straight (not premultiplied), as libpng gives it.
  */
 
-#include <compat/png/png.h>
-#include <compat/zlib/zlib.h>
+#include <png/png.h>
+#include <zlib/zlib.h>
 
 #include <stdio.h>
 #include <stdlib.h>

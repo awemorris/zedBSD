@@ -25,8 +25,8 @@
 #include "../picture/picture.h"
 #include "../picture/png-write.h"
 
-#include <compat/png/png.h>
-#include <compat/zlib/zlib.h>
+#include <png/png.h>
+#include <zlib/zlib.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>

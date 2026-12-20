@@ -31,7 +31,7 @@
 
 #include "userland/base/common/sha256.h"
 
-#include <compat/zlib/zlib.h>
+#include <zlib/zlib.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>

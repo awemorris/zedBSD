@@ -17,7 +17,7 @@
 #include "userland/desktop/librdp/rdp.h"
 #include "userland/desktop/rdpd/rdpd.h"
 
-#include <compat/ssl/ssl.h>
+#include <ssl/ssl.h>
 
 #include <arpa/inet.h>
 #include <assert.h>
