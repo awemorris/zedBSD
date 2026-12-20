@@ -199,6 +199,22 @@ const struct bind_interface bind_html_element_interface = {
 	"HTMLElement", BIND_ELEMENT, 0, NULL, html_element_attributes, html_element_operations, NULL
 };
 
+/*
+ * The attributes of MathMLElement.
+ */
+static const struct bind_attribute mathml_element_attributes[] = {
+	{ "dataset", bind_dataset, NULL },
+	{ "style", bind_style, bind_style_set },
+	{ NULL, NULL, NULL }
+};
+
+/*
+ * The MathMLElement interface.
+ */
+const struct bind_interface bind_mathml_element_interface = {
+	"MathMLElement", BIND_ELEMENT, 0, NULL, mathml_element_attributes, NULL, NULL
+};
+
 /* The boolean open attribute belongs only to HTMLDetailsElement. */
 static const struct bind_attribute details_attributes[] = {
 	{ "open", details_open_get, details_open_set },

@@ -184,6 +184,7 @@ enum bind_interface_index {
 	BIND_CANVAS_RENDERING_CONTEXT_2D,
 	BIND_CANVAS_GRADIENT,
 	BIND_CANVAS_PATTERN,
+	BIND_MATHML_ELEMENT,
 	BIND_INTERFACES
 };
 
@@ -629,6 +630,7 @@ extern const struct bind_interface bind_document_type_interface;
 extern const struct bind_interface bind_document_fragment_interface;
 extern const struct bind_interface bind_element_interface;
 extern const struct bind_interface bind_html_element_interface;
+extern const struct bind_interface bind_mathml_element_interface;
 int bind_details_queue_toggle(struct bind_window *window, struct dom_element *element);
 extern const struct bind_interface bind_window_interface;
 extern const struct bind_interface bind_event_interface;

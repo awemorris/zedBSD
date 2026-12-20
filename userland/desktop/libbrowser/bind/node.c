@@ -1753,6 +1753,8 @@ node_prototype_index(
 		/* All other HTML elements get the interface their tag names (HTMLElement for most semantic tags). */
 		if (element->ns == DOM_NS_HTML)
 			return bind_html_interface_of(element);
+		if (element->ns == DOM_NS_MATHML)
+			return BIND_MATHML_ELEMENT;
 		return BIND_ELEMENT;
 	case DOM_TEXT:
 		return BIND_TEXT;
