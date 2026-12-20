@@ -98,10 +98,10 @@ wb_encoding_from_label(
 	if (end - start > ENCODING_LABEL_MAX)
 		return WB_ENCODING_NONE;
 
-	/* Copies the label in lower case, refusing a unit that is not ASCII. */
+	/* Copies the label in lower case, refusing a unit that is NUL or not ASCII. */
 	for (index = start; index < end; index++) {
 		unit = label[index];
-		if (unit >= 0x80U)
+		if (unit == 0U || unit >= 0x80U)
 			return WB_ENCODING_NONE;
 		if (unit >= (unsigned)'A' && unit <= (unsigned)'Z')
 			unit = unit - (unsigned)'A' + (unsigned)'a';
@@ -141,10 +141,10 @@ wb_encoding_from_ascii(
 	if (end - start > ENCODING_LABEL_MAX)
 		return WB_ENCODING_NONE;
 
-	/* Copies the label in lower case, refusing a byte that is not ASCII. */
+	/* Copies the label in lower case, refusing a byte that is NUL or not ASCII. */
 	for (index = start; index < end; index++) {
 		unit = label[index];
-		if (unit >= 0x80U)
+		if (unit == 0U || unit >= 0x80U)
 			return WB_ENCODING_NONE;
 		if (unit >= (unsigned)'A' && unit <= (unsigned)'Z')
 			unit = unit - (unsigned)'A' + (unsigned)'a';
