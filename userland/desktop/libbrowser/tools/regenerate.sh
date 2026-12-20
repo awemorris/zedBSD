@@ -1,8 +1,8 @@
 #!/bin/sh
 # Regenerates browser's committed tables from the published lists they are made from
-# (plan/ws074/design.md §17 D4: the generated tables are committed, so the base build needs no
-# network).  Each list is downloaded into build/browser-lists/ (not the source tree), checked
-# against the SHA-256 pinned here, and turned into its table by the generator next to this script:
+# (the generated tables are committed, so the base build needs no network).  Each list is
+# downloaded into build/browser-lists/ (not the source tree), checked against the SHA-256
+# pinned here, and turned into its table by the generator next to this script:
 #
 #   html/entities-table.c        the WHATWG HTML Standard's named character references (CC BY 4.0)
 #   base/encoding-table.c        the WHATWG Encoding Standard's labels and indexes (CC BY 4.0)

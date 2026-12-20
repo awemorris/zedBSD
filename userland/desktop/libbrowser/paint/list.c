@@ -1572,10 +1572,10 @@ list_line_fragment(
 /*
  * Finds how much of a text fragment fits a room: the longest front part
  * that is no wider, as a number of UTF-16 units and a width, cut between
- * characters (a combining mark or a joined character stays with the
- * character before it).  The width is measured as list_fragment sets the
- * pen.  When none fits, a front part of one character is taken if least is
- * set.
+ * grapheme clusters (a character with its marks, a flag's pair of regional
+ * indicators, a joined emoji sequence, a Hangul syllable's jamo).  The
+ * width is measured as list_fragment sets the pen.  When none fits, a front
+ * part of one character is taken if least is set.
  */
 static int
 list_fit_prefix(
@@ -1588,12 +1588,12 @@ list_fit_prefix(
 {
 	struct text_glyph glyph;
 	uint32_t code_point;
-	uint32_t next;
 	layout_unit whole;
 	layout_unit cluster;
 	layout_unit advance;
 	size_t offset;
 	size_t end;
+	size_t at;
 	size_t used;
 	int error;
 
@@ -1602,10 +1602,10 @@ list_fit_prefix(
 	whole = 0;
 	while (offset < fragment->length) {
 		/* The cluster: a character and the ones that continue it. */
-		end = offset;
+		end = text_cluster_end(fragment->text, fragment->length, offset);
 		cluster = 0;
-		for (;;) {
-			used = wb_utf16_decode(fragment->text + end, fragment->length - end, &code_point);
+		for (at = offset; at < end; at += used) {
+			used = wb_utf16_decode(fragment->text + at, fragment->length - at, &code_point);
 			error = text_glyph(walk->text, &fragment->font, code_point, 0, &glyph);
 			if (error != 0)
 				return error;
@@ -1617,12 +1617,6 @@ list_fit_prefix(
 				advance = (layout_unit)glyph.advance_units * LIST_TAB_SPACES;
 			}
 			cluster += advance;
-			end += used;
-			if (end >= fragment->length)
-				break;
-			wb_utf16_decode(fragment->text + end, fragment->length - end, &next);
-			if (!text_is_cluster_extend(next) && code_point != 0x200dU)
-				break;
 		}
 
 		/* A cluster that does not fit ends the front part (the first one is taken only when least asks). */
