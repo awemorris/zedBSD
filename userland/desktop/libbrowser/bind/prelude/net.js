@@ -366,7 +366,7 @@
       if (image !== null) imageEntries(list, image);
       fd = new FormData();
       fd._entries = list;
-      native.fire(form, new FormDataEvent('formdata', { bubbles: true, formData: fd }));
+      native.fire(form, new FormDataEvent('formdata', { bubbles: true, formData: fd }), 'formdata');
       return fd._entries.slice();
     } finally {
       constructing.delete(form);

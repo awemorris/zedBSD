@@ -79,7 +79,7 @@
       m = list[i]; st = mqlState.get(m); now = native.mediaMatches(st.media);
       if (now === st.last) continue;
       st.last = now;
-      native.fire(m, new MediaQueryListEvent('change', { media: st.media, matches: now }));
+      native.fire(m, new MediaQueryListEvent('change', { media: st.media, matches: now }), 'change');
     }
   });
   def(g, 'MediaQueryList', MediaQueryList);

@@ -365,7 +365,7 @@ static const char prelude_net_source_1[] =
 	"      if (image !== null) imageEntries(list, image);\n"
 	"      fd = new FormData();\n"
 	"      fd._entries = list;\n"
-	"      native.fire(form, new FormDataEvent('formdata', { bubbles: true, formData: fd }));\n"
+	"      native.fire(form, new FormDataEvent('formdata', { bubbles: true, formData: fd }), 'formdata');\n"
 	"      return fd._entries.slice();\n"
 	"    } finally {\n"
 	"      constructing.delete(form);\n"

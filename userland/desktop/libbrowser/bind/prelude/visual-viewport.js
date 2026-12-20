@@ -45,7 +45,7 @@
   tag(VisualViewport, 'VisualViewport');
   def(g, 'VisualViewport', VisualViewport);
   native.setViewportHook(function () {
-    if (vvObject !== null) native.fire(vvObject, new Event('resize'));
+    if (vvObject !== null) native.fire(vvObject, new SAFE_EVENT('resize'), 'resize');
   });
   Object.defineProperty(g, 'visualViewport', {
     get: function visualViewport() {
