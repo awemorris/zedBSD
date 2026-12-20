@@ -975,6 +975,7 @@ void layout_font_of(const struct layout_tree *tree, const struct css_style *styl
 int layout_dump(const struct layout_tree *tree, struct wb_buffer *out);
 const struct layout_box *layout_hit(const struct layout_tree *tree, layout_unit x, layout_unit y);
 struct dom_node *layout_hit_node(const struct layout_tree *tree, layout_unit x, layout_unit y);
+int layout_hit_elements(const struct layout_tree *tree, layout_unit x, layout_unit y, struct wb_vector *elements, struct dom_node **target);
 int layout_node_bounds(const struct layout_tree *tree, const struct dom_node *node, struct layout_rect *rect);
 int layout_node_bounds_from(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, struct layout_rect *rect);
 size_t layout_node_line_rects(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, struct layout_rect *rects, size_t max);

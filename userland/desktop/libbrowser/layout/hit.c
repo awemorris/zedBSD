@@ -36,6 +36,13 @@
 #define HIT_TEXT	0
 #define HIT_ANY		1
 
+/* The kinds of box a list gathers apart, in the order they are listed: the one painted last first. */
+#define LIST_TEXT	0
+#define LIST_ATOMIC	1
+#define LIST_FLOAT	2
+#define LIST_BLOCK	3
+#define LIST_KINDS	4
+
 /*
  * The topmost box under a point found so far in each painting phase of a
  * flow: in-flow blocks paint first, floats over them, and inline blocks and
@@ -70,6 +77,14 @@ static const struct layout_box *hit_ordered(const struct layout_tree *tree, layo
 static int hit_target(const struct layout_box *box);
 static int hit_unclipped(const struct layout_box *layer, layout_unit x, layout_unit y);
 static int hit_clipped_out(const struct layout_box *box, layout_unit x, layout_unit y);
+static int hit_inside(const struct layout_box *box, layout_unit x, layout_unit y);
+static int list_element(const struct layout_box *box, struct wb_vector *elements);
+static int list_ordered(const struct layout_tree *tree, layout_unit x, layout_unit y, struct wb_vector *boxes);
+static int list_turn(const struct layout_stack_entry *turn, layout_unit x, layout_unit y, struct wb_vector *boxes);
+static int list_unit(const struct layout_box *box, layout_unit x, layout_unit y, int depth, int skip, struct wb_vector *boxes);
+static int list_walk(const struct layout_box *box, layout_unit x, layout_unit y, int depth, int skip, struct wb_vector *parts);
+static int list_walk_inline(const struct layout_box *box, layout_unit x, layout_unit y, int depth, struct wb_vector *parts);
+static void list_sort_items(struct wb_vector *items, size_t first);
 
 /*
  * Finds the box of the text under a point in document coordinates (layout
@@ -121,6 +136,340 @@ layout_hit_node(
 
 	/* The node. */
 	return found->node;
+}
+
+/*
+ * Lists the elements under a point in document coordinates (layout units),
+ * from the top, each once: first the one layout_hit_node finds, then those of
+ * every box under the point in the order they are painted, from the last
+ * (a text stands for its element and the inline boxes around it; a box the
+ * pointer passes through is left out).  Items are struct dom_node *, as the
+ * boxes have them (not retargeted).  Also gives the element a click there
+ * targets (NULL when there is none): for a text, the element it is a child of
+ * in the document tree, which is not always the element of the box around it
+ * (a text a slot holds is a child of the shadow host).
+ */
+int
+layout_hit_elements(
+	const struct layout_tree *tree,
+	layout_unit x,
+	layout_unit y,
+	struct wb_vector *elements,
+	struct dom_node **target)
+{
+	const struct layout_box *box;
+	const struct layout_box *around;
+	struct wb_vector boxes;
+	size_t index;
+	int status;
+
+	/* An empty page has nothing under any point. */
+	*target = NULL;
+	if (tree->root == NULL)
+		return 0;
+
+	/* The box a click there targets comes first, so the first element is the one elementFromPoint reports. */
+	box = hit_ordered(tree, x, y, HIT_ANY);
+	status = 0;
+	if (box != NULL) {
+		status = list_element(box, elements);
+		if (box->node != NULL && !box->node_element && box->node->parent != NULL && box->node->parent->type == DOM_ELEMENT) {
+			*target = box->node->parent;
+		} else {
+			for (around = box; around != NULL && (around->node == NULL || !around->node_element); around = around->parent)
+				;
+			if (around != NULL)
+				*target = around->node;
+		}
+	}
+
+	/* Then every box under the point, from the one painted last. */
+	wb_vector_init(&boxes, sizeof(const struct layout_box *));
+	if (status == 0)
+		status = list_ordered(tree, x, y, &boxes);
+	for (index = 0; status == 0 && index < boxes.count; index++)
+		status = list_element(*(const struct layout_box **)wb_vector_at(&boxes, index), elements);
+	wb_vector_release(&boxes);
+	return status;
+}
+
+/* Adds the element a box under the point stands for, and for a text the inline boxes around it, each element once. */
+static int
+list_element(
+	const struct layout_box *box,
+	struct wb_vector *elements)
+{
+	const struct layout_box *element;
+	struct dom_node *node;
+	size_t index;
+	int status;
+
+	for (;;) {
+		/* A text, an anonymous block or a generated box stands for the element around it. */
+		element = box;
+		while (element != NULL && (element->node == NULL || !element->node_element))
+			element = element->parent;
+		if (element == NULL)
+			return 0;
+
+		/* Each element once, where it is first found. */
+		node = element->node;
+		for (index = 0; index < elements->count; index++) {
+			if (*(struct dom_node **)wb_vector_at(elements, index) == node)
+				break;
+		}
+		if (index == elements->count) {
+			status = wb_vector_push(elements, &node);
+			if (status != 0)
+				return status;
+		}
+
+		/* A text is inside the inline boxes around it, which are under the point as well (one the pointer passes through is not listed). */
+		if (box->kind != LAYOUT_TEXT && box->kind != LAYOUT_INLINE)
+			return 0;
+		do
+			box = box->parent;
+		while (box != NULL && box->kind == LAYOUT_INLINE && !hit_target(box));
+		if (box == NULL || box->kind != LAYOUT_INLINE)
+			return 0;
+	}
+}
+
+/* Lists the boxes under a point from the layer painted last down to the first, the normal flow in its place among them. */
+static int
+list_ordered(
+	const struct layout_tree *tree,
+	layout_unit x,
+	layout_unit y,
+	struct wb_vector *boxes)
+{
+	struct wb_vector order;
+	size_t flow_index;
+	size_t index;
+	int status;
+
+	/* The positioned boxes in painting order, as hit_ordered takes them. */
+	wb_vector_init(&order, sizeof(struct layout_stack_entry));
+	status = layout_stacking_order(tree, &order, &flow_index);
+	if (status != 0) {
+		wb_vector_clear(&order);
+		flow_index = 0;
+	}
+
+	/* The layers above the flow, the flow, then the layers below it. */
+	status = 0;
+	for (index = order.count; status == 0 && index > flow_index; index--)
+		status = list_turn(wb_vector_at(&order, index - 1U), x, y, boxes);
+	if (status == 0)
+		status = list_unit(tree->root, x, y, 0, 0, boxes);
+	for (index = flow_index; status == 0 && index > 0; index--)
+		status = list_turn(wb_vector_at(&order, index - 1U), x, y, boxes);
+	wb_vector_release(&order);
+	return status;
+}
+
+/* Lists the boxes under a point in one turn of a layer: the whole box, its own border box only, or what is inside it. */
+static int
+list_turn(
+	const struct layout_stack_entry *turn,
+	layout_unit x,
+	layout_unit y,
+	struct wb_vector *boxes)
+{
+	const struct layout_box *box;
+
+	/* A layer is searched only inside the clips it is painted in. */
+	box = turn->box;
+	if (!hit_unclipped(box, x, y))
+		return 0;
+	if (turn->part != LAYOUT_STACK_BACKGROUND)
+		return list_unit(box, x, y, 0, turn->part == LAYOUT_STACK_CONTENT, boxes);
+
+	/* The background turn: the box itself, when its border box holds the point. */
+	if (box->anchor_hidden || !hit_target(box) || !hit_inside(box, x, y))
+		return 0;
+	return wb_vector_push(boxes, &box);
+}
+
+/*
+ * Lists the boxes under a point in a box painted as a whole (a layer, a float,
+ * an inline block, an item), from the top: the texts, then the inline blocks
+ * and items, then the floats (each with what it holds), then the blocks, each
+ * kind from the last in tree order; a layered box is left to its own layer.
+ * The box itself is left out when skip is set (its background has its own turn).
+ */
+static int
+list_unit(
+	const struct layout_box *box,
+	layout_unit x,
+	layout_unit y,
+	int depth,
+	int skip,
+	struct wb_vector *boxes)
+{
+	struct wb_vector parts[LIST_KINDS];
+	const struct layout_box *part;
+	size_t index;
+	int kind;
+	int status;
+
+	/* The boxes under the point, each kind apart, in tree order. */
+	for (kind = 0; kind < LIST_KINDS; kind++)
+		wb_vector_init(&parts[kind], sizeof(const struct layout_box *));
+	status = list_walk(box, x, y, depth, skip, parts);
+
+	/* Each kind from the box painted last, an inline block or a float with what it holds. */
+	for (kind = 0; status == 0 && kind < LIST_KINDS; kind++) {
+		for (index = parts[kind].count; status == 0 && index > 0; index--) {
+			part = *(const struct layout_box **)wb_vector_at(&parts[kind], index - 1U);
+			if (kind == LIST_ATOMIC || kind == LIST_FLOAT)
+				status = list_unit(part, x, y, depth + 1, 0, boxes);
+			else
+				status = wb_vector_push(boxes, &part);
+		}
+	}
+	for (kind = 0; kind < LIST_KINDS; kind++)
+		wb_vector_release(&parts[kind]);
+	return status;
+}
+
+/* Gathers the boxes under a point in a block of a flow and its in-flow descendants in tree order, as hit_flow_block searches them. */
+static int
+list_walk(
+	const struct layout_box *box,
+	layout_unit x,
+	layout_unit y,
+	int depth,
+	int skip,
+	struct wb_vector *parts)
+{
+	const struct layout_box *child;
+	const struct layout_box *text;
+	size_t first;
+	int status;
+
+	/* What hit_flow_block leaves out. */
+	if (box->anchor_hidden || depth > LAYOUT_DEPTH_MAX)
+		return 0;
+	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_ANONYMOUS_BLOCK)
+		return 0;
+	if (!hit_inside(box, x, y) && hit_clipped_out(box, x, y))
+		return 0;
+
+	/* The block itself, then what it paints over it unless it clips that out there. */
+	if (!skip && hit_inside(box, x, y) && hit_target(box)) {
+		status = wb_vector_push(&parts[LIST_BLOCK], &box);
+		if (status != 0)
+			return status;
+	}
+	if (hit_clipped_out(box, x, y))
+		return 0;
+
+	/* The items of a flex or grid container in the order they paint (by order, then in tree order). */
+	if (!box->children_inline && hit_is_items(box)) {
+		first = parts[LIST_ATOMIC].count;
+		for (child = box->first_child; child != NULL; child = child->next) {
+			if (layout_is_layered(child))
+				continue;
+			status = wb_vector_push(&parts[LIST_ATOMIC], &child);
+			if (status != 0)
+				return status;
+		}
+		list_sort_items(&parts[LIST_ATOMIC], first);
+		return 0;
+	}
+
+	/* A block of lines: the text under the point, and its floats and inline blocks. */
+	if (box->children_inline) {
+		text = hit_lines(box, x, y);
+		if (text != NULL) {
+			status = wb_vector_push(&parts[LIST_TEXT], &text);
+			if (status != 0)
+				return status;
+		}
+		return list_walk_inline(box, x, y, depth + 1, parts);
+	}
+
+	/* The children in tree order; a float is painted as a whole. */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (layout_is_layered(child))
+			continue;
+		if (child->floating != CSS_FLOAT_NONE)
+			status = wb_vector_push(&parts[LIST_FLOAT], &child);
+		else
+			status = list_walk(child, x, y, depth + 1, 0, parts);
+		if (status != 0)
+			return status;
+	}
+	return 0;
+}
+
+/* Gathers the floats and inline blocks among a block's inline content in tree order (inline boxes are searched through). */
+static int
+list_walk_inline(
+	const struct layout_box *box,
+	layout_unit x,
+	layout_unit y,
+	int depth,
+	struct wb_vector *parts)
+{
+	const struct layout_box *child;
+	int status;
+
+	if (depth > LAYOUT_DEPTH_MAX)
+		return 0;
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow || layout_is_layered(child))
+			continue;
+		status = 0;
+		if (child->floating != CSS_FLOAT_NONE)
+			status = wb_vector_push(&parts[LIST_FLOAT], &child);
+		else if (child->atomic)
+			status = wb_vector_push(&parts[LIST_ATOMIC], &child);
+		else
+			status = list_walk_inline(child, x, y, depth + 1, parts);
+		if (status != 0)
+			return status;
+	}
+	return 0;
+}
+
+/* Puts the items of one container, from first on, in the order they paint: by order, then in tree order (an insertion sort keeps the tree order of equal ones). */
+static void
+list_sort_items(
+	struct wb_vector *items,
+	size_t first)
+{
+	const struct layout_box **slot;
+	const struct layout_box *item;
+	size_t index;
+	size_t place;
+
+	for (index = first + 1U; index < items->count; index++) {
+		item = *(const struct layout_box **)wb_vector_at(items, index);
+		for (place = index; place > first; place--) {
+			slot = wb_vector_at(items, place - 1U);
+			if ((*slot)->style->order <= item->style->order)
+				break;
+			*(const struct layout_box **)wb_vector_at(items, place) = *slot;
+		}
+		*(const struct layout_box **)wb_vector_at(items, place) = item;
+	}
+}
+
+/* Tells whether a box's border box holds a point. */
+static int
+hit_inside(
+	const struct layout_box *box,
+	layout_unit x,
+	layout_unit y)
+{
+	layout_unit width;
+	layout_unit height;
+
+	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+	return x >= box->x && x < box->x + width && y >= box->y && y < box->y + height;
 }
 
 /* Searches a block and its descendants for the text under a point. */

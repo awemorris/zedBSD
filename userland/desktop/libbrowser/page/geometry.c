@@ -1066,59 +1066,45 @@ page_scroll(
 }
 
 /*
- * Finds the top element at a point in viewport coordinates.
+ * Lists the elements at a point in viewport coordinates, from the top (flat tree elements, not retargeted), and gives
+ * the element a click there targets.
+ * ENOENT when the point is outside the viewport or there is no current layout.
  */
-struct dom_node *
-page_element_at(
+int
+page_elements_at(
 	void *context,
 	double x,
-	double y)
+	double y,
+	struct wb_vector *elements,
+	struct dom_node **target)
 {
 	struct page *page;
-	struct dom_node *node;
-	int laid_out;
 
-	/* Points outside the viewport do not hit the document. */
 	page = context;
-	if (!(x >= 0.0) ||
-	    !(y >= 0.0) ||
-	    x >= page->viewport_width ||
-	    y >= page->viewport_height)
-		return NULL;
-
-	/* Uses only a current successful layout for hit testing. */
-	laid_out = geometry_layout(page);
-	if (!laid_out)
-		return NULL;
-
-	/* Layout uses document coordinates; the hit's element in the flat tree, seen from the document (a shadow tree's is its host). */
+	if (!(x >= 0.0) || !(y >= 0.0) || x >= page->viewport_width || y >= page->viewport_height)
+		return ENOENT;
+	if (!geometry_layout(page))
+		return ENOENT;
 	x += page->scroll_x;
 	y += page->scroll_y;
-	node = layout_hit_node(&page->layout, (layout_unit)(x * LAYOUT_UNIT), (layout_unit)(y * LAYOUT_UNIT));
-	while (node != NULL && node->type != DOM_ELEMENT)
-		node = dom_flat_parent(node);
-	if (node == NULL)
-		return NULL;
-	node = dom_retarget(node, &page->document->node);
-
-	/* Succeeded: the hit resolves to an actual DOM element. */
-	return node;
+	return layout_hit_elements(&page->layout, (layout_unit)(x * LAYOUT_UNIT), (layout_unit)(y * LAYOUT_UNIT), elements, target);
 }
 
 /*
- * Finds the top element of a frame's document at a point in that frame's viewport,
- * in a transient layout of the document made at the frame's viewport size.
+ * Lists the elements of a frame's document at a point in that frame's viewport, in a transient layout of the
+ * document made at the frame's viewport size, with the element a click there targets.  ENOENT when the frame has nothing there.
  */
-struct dom_node *
-page_child_element_at(
+int
+page_child_elements_at(
 	void *context,
 	struct bind_window *window,
 	double x,
-	double y)
+	double y,
+	struct wb_vector *elements,
+	struct dom_node **target)
 {
 	struct page *page;
 	struct dom_document *document;
-	struct dom_node *node;
 	struct css_engine *engine;
 	struct layout_tree tree;
 	struct vm_cell *root;
@@ -1127,36 +1113,31 @@ page_child_element_at(
 	int status;
 
 	page = context;
-	node = NULL;
 	document = bind_window_child_document(window);
 	if (document == NULL)
-		return NULL;
+		return ENOENT;
 	if (!geometry_layout(page))
-		return NULL;
+		return ENOENT;
 	status = bind_window_child_styles(window, &engine, &width, &height);
 	if (status != 0 || engine == NULL)
-		return NULL;
+		return ENOENT;
 	if (!(x >= 0.0) || !(y >= 0.0) || x >= width || y >= height)
-		return NULL;
+		return ENOENT;
 	if (width <= 0 || height <= 0 || width > INT_MAX / LAYOUT_UNIT || height > INT_MAX / LAYOUT_UNIT)
-		return NULL;
-
-	/* The document stays alive while its layout is made. */
+		return ENOENT;
 	root = &document->node.cell;
-	if (vm_heap_add_root(page->heap, &root) != 0)
-		return NULL;
+	status = vm_heap_add_root(page->heap, &root);
+	if (status != 0)
+		return status;
 	memset(&tree, 0, sizeof(tree));
 	status = page_lend_layout(page, &tree, engine, document, width, height, layout_from_px((float)document->scroll_x), layout_from_px((float)document->scroll_y), NULL);
-	if (status == 0 && bind_window_child_document(window) == document) {
-		node = layout_hit_node(&tree, (layout_unit)((x + document->scroll_x) * LAYOUT_UNIT), (layout_unit)((y + document->scroll_y) * LAYOUT_UNIT));
-		while (node != NULL && node->type != DOM_ELEMENT)
-			node = dom_flat_parent(node);
-		if (node != NULL)
-			node = dom_retarget(node, &document->node);
-	}
+	if (status == 0 && bind_window_child_document(window) != document)
+		status = ENOENT;
+	if (status == 0)
+		status = layout_hit_elements(&tree, (layout_unit)((x + document->scroll_x) * LAYOUT_UNIT), (layout_unit)((y + document->scroll_y) * LAYOUT_UNIT), elements, target);
 	layout_release(&tree);
 	vm_heap_remove_root(page->heap, &root);
-	return node;
+	return status;
 }
 
 /*
@@ -2018,7 +1999,7 @@ geometry_child_box(
 	    width <= INT_MAX / LAYOUT_UNIT &&
 	    height <= INT_MAX / LAYOUT_UNIT) {
 		/*
-		 * A frame's document is laid out, painted and hit at its own scroll (frame_tree, page_child_element_at):
+		 * A frame's document is laid out, painted and hit at its own scroll (frame_tree, page_child_elements_at):
 		 * the page's scroll is the top document's and does not place the frame's fixed and sticky boxes.
 		 */
 		status = page_lend_layout(page, &tree, engine, document, width, height, layout_from_px((float)document->scroll_x), layout_from_px((float)document->scroll_y), NULL);

@@ -613,8 +613,8 @@ page_start_scripts(
 	host.request_sync = script_request_sync;
 	host.focused = page_focused_host;
 	host.focus = page_focus_host;
-	host.element_at = page_element_at;
-	host.child_element_at = page_child_element_at;
+	host.elements_at = page_elements_at;
+	host.child_elements_at = page_child_elements_at;
 	host.child_document_size = page_child_document_size;
 	host.child_scroll_to = page_child_scroll_to;
 	host.pointer_capture = page_pointer_capture;

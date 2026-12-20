@@ -607,9 +607,14 @@ struct bind_host {
 	int (*fetch_sync)(void *context, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url);
 	/* Makes a request and waits for it: done is called once before it returns (may be NULL: no synchronous requests). */
 	int (*request_sync)(void *context, const struct bind_request *request, bind_request_done done, void *done_context);
-	struct dom_node *(*element_at)(void *context, double x, double y);
-	/* The same for a frame's document: the top element of that window's own layout (NULL when it has none). */
-	struct dom_node *(*child_element_at)(void *context, struct bind_window *window, double x, double y);
+	/*
+	 * The elements at a point of the viewport, from the top (struct dom_node *, as layout_hit_elements lists them, not
+	 * retargeted), and in *target the element a click there targets (NULL when none).  ENOENT when the point is outside the viewport or the page has no layout (nothing is there, not even the
+	 * root element); another error when the list cannot be made.
+	 */
+	int (*elements_at)(void *context, double x, double y, struct wb_vector *elements, struct dom_node **target);
+	/* The same for a frame's document, in that window's own layout. */
+	int (*child_elements_at)(void *context, struct bind_window *window, double x, double y, struct wb_vector *elements, struct dom_node **target);
 	/* The same for a frame's document: its laid out width and height, and a scroll its scripts ask for (kept inside the document, in its scroll_x and scroll_y). */
 	void (*child_document_size)(void *context, struct bind_window *window, double *width, double *height);
 	void (*child_scroll_to)(void *context, struct bind_window *window, double x, double y);
