@@ -978,6 +978,7 @@ js_module_create(
 	return 0;
 }
 
+/* Records a function declaration of the module's body, made when the module is linked. */
 static void
 compile_module_function(
 	struct js_compiler *compiler,
@@ -996,6 +997,12 @@ compile_module_function(
 	module->function_count++;
 }
 
+/*
+ * Makes the function declarations of a module's body in its environment, once. Called after
+ * js_module_set_source (the closures inherit its source) and before the module is evaluated, so a
+ * module of a cycle may call them before it runs. On ENOMEM the closures already made stay in the
+ * environment and a later call makes them again; the graph does not link a failed module again.
+ */
 int
 js_module_instantiate(
 	struct js_module *module)
@@ -1004,11 +1011,14 @@ js_module_instantiate(
 	struct vm_code *code;
 	size_t index;
 
+	/* The link and the evaluation both call this; the declarations are made only once. */
 	if (module->instantiated)
 		return 0;
+	/* Each declaration gets one closure, so the object seen before and after the evaluation is the same. */
 	for (index = 0; index < module->function_count; index++) {
 		code = (struct vm_code *)vm_value_as_cell(module->function->code->constants[module->functions[index].constant]);
 		closure = vm_closure_create(module->realm, code, module->env);
+		/* Out of memory: the module fails to link. */
 		if (closure == NULL)
 			return ENOMEM;
 		closure->source = module->function->source;
@@ -2338,7 +2348,8 @@ compile_hoisted(
 		constant = js_constant(fc, vm_value_cell(code));
 		if (fc->compiler->module != NULL && info->program) {
 			binding = js_scope_find(info->scope, hoisted->node->text, hoisted->node->text_length);
-			if (binding != NULL && binding->in_env) {
+			if (binding != NULL && binding->in_env
+			    && (binding->kind == JS_BINDING_FUNCTION || binding->kind == JS_BINDING_VAR)) {
 				compile_module_function(fc->compiler, fc->compiler->module, constant, binding->location);
 				fc->temp_top = mark;
 				continue;
