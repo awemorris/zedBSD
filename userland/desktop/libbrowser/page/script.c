@@ -1300,21 +1300,17 @@ script_node_inserted(
 	struct dom_node *node)
 {
 	struct page *page;
-	struct dom_node *root;
 	struct dom_document *document;
 	struct bind_window *window;
 	int error;
 
-	/* The root of the tree the subtree went into: only a document's tree is connected. */
+	/* Only a subtree that went into its document's tree, or a shadow tree in it, is connected. */
 	page = context;
-	root = node;
-	while (root->parent != NULL)
-		root = root->parent;
-	if (root->type != DOM_DOCUMENT)
+	if (node->document == NULL || !dom_is_connected(node))
 		return 0;
 
 	/* Scripts run in the window of the document they went into: the page's or one of its frames'. */
-	document = (struct dom_document *)root;
+	document = node->document;
 	window = document->view;
 	if (window == NULL || window->detached)
 		return 0;
@@ -1460,7 +1456,12 @@ script_walk_inserted(
 			return error;
 	}
 
-	/* Then its descendants in tree order. */
+	/* Then a host's shadow tree, and its descendants, in shadow-including tree order. */
+	if (node->type == DOM_ELEMENT && ((struct dom_element *)node)->shadow_root != NULL) {
+		error = script_walk_inserted(page, window, ((struct dom_element *)node)->shadow_root, depth + 1);
+		if (error != 0)
+			return error;
+	}
 	for (child = node->first_child; child != NULL; child = child->next) {
 		error = script_walk_inserted(page, window, child, depth + 1);
 		if (error != 0)

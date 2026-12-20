@@ -298,8 +298,8 @@ frame_threads_walk(
 				return error;
 		}
 
-		/* Moves on to the next node of the document. */
-		walk = bind_following(walk, &window->document->node);
+		/* Moves on to the next node of the document, through its shadow trees. */
+		walk = dom_shadow_following(walk, &window->document->node);
 	}
 
 	/* Succeeded: every iframe has its thread, or none. */
@@ -390,7 +390,7 @@ frame_unload_collect(
 			if (error != 0)
 				return error;
 		}
-		walk = bind_following(walk, &window->document->node);
+		walk = dom_shadow_following(walk, &window->document->node);
 	}
 	return 0;
 }
@@ -728,7 +728,7 @@ frame_iframe_inserted(
 	owner = element->node.document->view;
 	if (owner == NULL || owner->detached || owner->host.context != (void *)page)
 		return 0;
-	if (!dom_is_inclusive_ancestor(&owner->document->node, &element->node))
+	if (element->node.document != owner->document || !dom_is_connected(&element->node))
 		return 0;
 
 	/* A srcdoc document loads later. */
@@ -781,7 +781,7 @@ page_frames_inserted(
 
 	/* Counts the iframes in the subtree; most insertions have none. */
 	count = 0;
-	for (walk = node; walk != NULL; walk = bind_following(walk, node)) {
+	for (walk = node; walk != NULL; walk = dom_shadow_following(walk, node)) {
 		if (dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IFRAME))
 			count++;
 	}
@@ -793,7 +793,7 @@ page_frames_inserted(
 	if (list == NULL)
 		return ENOMEM;
 	index = 0;
-	for (walk = node; walk != NULL; walk = bind_following(walk, node)) {
+	for (walk = node; walk != NULL; walk = dom_shadow_following(walk, node)) {
 		if (dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IFRAME))
 			list[index++] = (struct dom_element *)walk;
 	}
@@ -1719,7 +1719,7 @@ frame_load_current(
 	window = element->node.document->view;
 	if (window == NULL || window->detached)
 		return 0;
-	connected = dom_is_inclusive_ancestor(&window->document->node, &element->node);
+	connected = element->node.document == window->document && dom_is_connected(&element->node);
 	if (!connected)
 		return 0;
 	/* Attribute edits during completion events invalidate the remaining work immediately. */
@@ -2742,7 +2742,7 @@ frame_load_waiting(
 	while (walk != NULL) {
 		if (walk->type == DOM_ELEMENT && ((struct dom_element *)walk)->frame_remote_loading)
 			return 1;
-		walk = bind_following(walk, &window->document->node);
+		walk = dom_shadow_following(walk, &window->document->node);
 	}
 
 	/* A sheet its links name is on its way. */
@@ -3084,8 +3084,8 @@ page_frame_capture(
 }
 
 /*
- * Adds up the generations of the documents the iframes below a document hold (a change in any of them changes the
- * sum), and counts the iframe elements met in *iframes.
+ * Adds up the generations of the documents the iframes below a document (and in the shadow trees of its hosts) hold
+ * (a change in any of them changes the sum), and counts the iframe elements met in *iframes.
  */
 static uint64_t
 frame_generation_walk(
@@ -3114,6 +3114,8 @@ frame_generation_walk(
 				sum += frame_generation_walk(&window->document->node, depth + 1, iframes);
 			}
 		}
+		if (element->shadow_root != NULL)
+			sum += frame_generation_walk(element->shadow_root, depth + 1, iframes);
 	}
 	for (child = node->first_child; child != NULL; child = child->next)
 		sum += frame_generation_walk(child, depth + 1, iframes);
@@ -3147,8 +3149,14 @@ frame_document_sum(
 
 		/* The depth the walk would meet it at; one deeper than the walk goes is left out. */
 		at = depth + 1;
-		for (walk = element->node.parent; walk != NULL && walk != &document->node && at <= 64; walk = walk->parent)
+		walk = element->node.parent;
+		while (walk != NULL && walk != &document->node && at <= 64) {
 			at++;
+			if (walk->parent != NULL)
+				walk = walk->parent;
+			else
+				walk = dom_shadow_of(walk) != NULL ? &dom_shadow_of(walk)->host->node : NULL;
+		}
 		if (at > 64)
 			continue;
 		(*iframes)++;
@@ -3205,7 +3213,7 @@ page_frames_generation(
 
 /*
  * Finds the iframe elements of a document the way frame_generation_walk meets them (the same depth limit), in the
- * order of the tree; ENOMEM when one cannot be kept.
+ * order of the tree (the shadow tree of a host after the host); ENOMEM when one cannot be kept.
  */
 static int
 frame_elements_walk(
@@ -3229,6 +3237,11 @@ frame_elements_walk(
 			found.element = element;
 			found.depth = depth;
 			error = wb_vector_push(list, &found);
+			if (error != 0)
+				return error;
+		}
+		if (element->shadow_root != NULL) {
+			error = frame_elements_walk(element->shadow_root, depth + 1, list);
 			if (error != 0)
 				return error;
 		}
@@ -3454,7 +3467,7 @@ page_frame_owner(
 		element = window->frame;
 		if (bind_frame_child(&element->node) != window || element->node.document == NULL)
 			return NULL;
-		connected = dom_is_inclusive_ancestor(&element->node.document->node, &element->node);
+		connected = dom_is_connected(&element->node);
 		if (!connected)
 			return NULL;
 
@@ -3944,6 +3957,8 @@ frame_observers_walk(
 			if (window != NULL)
 				frame_observers_window(window, what, frames + 1);
 		}
+		if (element->shadow_root != NULL)
+			frame_observers_walk(element->shadow_root, what, depth + 1, frames);
 	}
 	for (child = node->first_child; child != NULL; child = child->next)
 		frame_observers_walk(child, what, depth + 1, frames);
@@ -4054,6 +4069,8 @@ frame_waiting_walk(
 		if (frame_waiting_walk(&window->document->node, 0, frames + 1))
 			return 1;
 	}
+	if (node->type == DOM_ELEMENT && ((const struct dom_element *)node)->shadow_root != NULL && frame_waiting_walk(((const struct dom_element *)node)->shadow_root, depth + 1, frames))
+		return 1;
 	for (child = node->first_child; child != NULL; child = child->next) {
 		if (frame_waiting_walk(child, depth + 1, frames))
 			return 1;

@@ -17,7 +17,8 @@
  * asks for them (the timers of the frames, the load of a frame's source, the
  * names a Window answers) asks on every task, and the tree changes far less
  * often than that.  The walk is the one a caller made itself before: the
- * document's descendants in tree order, shadow trees not entered.
+ * document's descendants in tree order; the list of embedding elements goes through shadow trees (a host's shadow
+ * tree comes before its children), the table of ids does not.
  *
  * The lists hold elements only, never strings: an element that is in the
  * tree stays alive with it, and a list made before a change is never read.
@@ -109,8 +110,8 @@ dom_lookup_affected_by(
 				return 1;
 		}
 
-		/* The next node below the root. */
-		walk = lookup_following(walk, root);
+		/* The next node below the root, through its shadow trees. */
+		walk = dom_shadow_following(walk, root);
 	}
 
 	/* Nothing the lists know of. */
@@ -129,10 +130,10 @@ lookup_embedders_make(
 	struct dom_node *walk;
 	size_t capacity;
 
-	/* A walk of the document's descendants in tree order. */
+	/* A walk of the document's descendants in shadow-including tree order. */
 	document->embedders_valid = 0;
 	document->embedder_count = 0;
-	for (walk = document->node.first_child; walk != NULL; walk = lookup_following(walk, &document->node)) {
+	for (walk = document->node.first_child; walk != NULL; walk = dom_shadow_following(walk, &document->node)) {
 		if (!lookup_is_embedder(walk))
 			continue;
 
@@ -187,7 +188,7 @@ dom_embedder_first(
 	}
 
 	/* No list: the walk of the tree itself. */
-	for (walk = document->node.first_child; walk != NULL; walk = lookup_following(walk, &document->node)) {
+	for (walk = document->node.first_child; walk != NULL; walk = dom_shadow_following(walk, &document->node)) {
 		if (lookup_is_embedder(walk)) {
 			cursor->last = (struct dom_element *)walk;
 			return cursor->last;
@@ -229,7 +230,7 @@ dom_embedder_next(
 	}
 
 	/* The links themselves. */
-	for (walk = lookup_following(&cursor->last->node, &document->node); walk != NULL; walk = lookup_following(walk, &document->node)) {
+	for (walk = dom_shadow_following(&cursor->last->node, &document->node); walk != NULL; walk = dom_shadow_following(walk, &document->node)) {
 		if (lookup_is_embedder(walk)) {
 			cursor->last = (struct dom_element *)walk;
 			return cursor->last;
