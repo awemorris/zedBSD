@@ -37,10 +37,12 @@ programs differ only in their `main`, which names the defaults to apply
 `cc` does not start `cpp`, `as` or `ld`. It calls their code as libraries in
 its own process, and the text and the objects it passes between the stages
 stay in memory. `cc -S` and `cc -c` write the assembly text and the object
-only when the user asks for them, and every file that `cc` writes is made
-complete and then renamed into place, so that a failure leaves no
-half-written file. Because no stage is a separate program, `cc` makes no
-temporary files and reads no environment variable except
+only when the user asks for them. A regular file that `cc` writes is first
+written under a temporary name beside its destination and then renamed into
+place, so that a failure leaves no half-written file; an output that is a
+device, a pipe or a terminal is written directly, because a rename would
+replace it. Because no stage is a separate program, there are no files
+between the stages, and `cc` reads no environment variable except
 `SOURCE_DATE_EPOCH`.
 
 The separate `cpp`, `as` and `ld` are thin `main` functions over the same
@@ -115,13 +117,15 @@ has not yet arrived. Its properties are the ones other stages rely on.
 - The module has a text form for tests and a reference interpreter that
   executes it on the host. Neither is used by `cc` when it compiles.
 
-There is one level of optimization. `-O0` runs no pass on the IR; every
-other level runs the same passes, which are control-flow simplification,
-promotion of scalar locals to registers, constant folding, copy propagation
-and removal of dead code. The passes never remove or reorder an operation
-that has an effect, and never fold an operation that would trap at run time.
-The register allocator runs at every level; with the optimizer on it also
-chooses registers so that more copies between registers become free.
+There is one level of optimization, and it is on by default: `cc` and the
+other driver programs compile as with `-O1` unless `-O0` is given. `-O0`
+runs no pass on the IR; every other level runs the same passes, which are
+control-flow simplification, promotion of scalar locals to registers,
+constant folding, copy propagation and removal of dead code. The passes
+never remove or reorder an operation that has an effect, and never fold an
+operation that would trap at run time. The register allocator runs at every
+level; with the optimizer on it also chooses registers so that more copies
+between registers become free.
 
 ## Targets
 
@@ -131,14 +135,17 @@ chooses registers so that more copies between registers become free.
 | arm64 | AAPCS64 and ELF for the Arm 64-bit Architecture | unsigned | binary128, through run-time functions | fixed 4-byte instructions; position independent | `-march=` names `armv8-a` to `armv9.5-a`; `-mcpu=` names a core; the code is the same whatever the value |
 | riscv64 | RISC-V ELF psABI, `lp64d` | unsigned | binary128, through run-time functions | no compressed instructions; position independent | `-march=` is an ISA string that must include `m`, `a`, `f` and `d`; the code is the same whatever the value |
 
-All three are LP64 and little endian, with 4096-byte pages, a 16-byte maximum
-fundamental alignment and a first address of `0x400000` for a static
+All three are LP64 and little endian, with 4096-byte pages, a 16-byte
+maximum fundamental alignment and a first address of `0x400000` for a static
 executable. The code of these targets is always position independent: a
 symbol that may live in another object is reached through the GOT (data) or
 the PLT (calls), and a symbol of the same object is reached relative to the
 program counter. The default link is a dynamic position independent
-executable; `-static` selects a static one. Which of the choices of
-`cc(1)` apply to which target is stated there.
+executable; `-static` selects a static one. There is no choice of code
+model. The linker refuses an output that spans more than 2 GiB less one byte
+from its first address, so that every 32-bit relative reference between two
+places of the output reaches. Which of the choices of `cc(1)` apply to which
+target is stated there.
 
 Further targets (i386, ppc32, ppc64 and m68k) are listed in
 `lib/zc_target.c`, which is the single table of their type sizes, alignments,
@@ -162,12 +169,14 @@ requires, and every object marks its stack as not executable.
 
 **What the linker reads.** `ld` takes relocatable objects, archives and
 shared objects. The linker indexes an archive by the symbols its members
-define: a member is taken when it defines a symbol that is still undefined,
-and the scan repeats until nothing more is taken, so archives need no
-particular order and may be put in a group. Of a shared object the linker reads the dynamic symbol table, and it
-records the object as a needed library. Symbol resolution prefers strong
-definitions over weak ones over common symbols, keeps one copy of a section
-group, and gives an undefined weak symbol the value zero.
+define: a member is taken when it defines a symbol that is still undefined
+and is referenced strongly (a weak undefined reference takes no member), and
+the scan repeats until nothing more is taken, so archives need no particular
+order and may be put in a group. Of a shared object the linker reads the
+dynamic symbol table, and it records the object as a needed library. Symbol
+resolution prefers strong definitions over weak ones over common symbols,
+keeps one copy of a section group, and gives an undefined weak symbol the
+value zero.
 
 **What the linker writes.** There are three kinds of output.
 
@@ -175,7 +184,7 @@ group, and gives an undefined weak symbol the value zero.
 | --- | --- | --- |
 | Static executable | `ET_EXEC` | Linked at the target's fixed first address. No dynamic sections. |
 | Position independent executable | `ET_DYN` with `PT_INTERP` | The default for the 64-bit targets. The interpreter is `/lib/ld.so`, the path of the run-time loader in the running system. |
-| Shared object | `ET_DYN` | Needs a name for itself (`-soname`, or the output file name). |
+| Shared object | `ET_DYN` | Carries `DT_SONAME` when `-soname` is given. `cc` supplies the name of the output file when there is no `-soname`; `ld` on its own writes no `DT_SONAME` then. |
 
 The linker does not write a relocatable object from several (a partial
 link), and it does not read linker scripts: the layout is fixed. The one
@@ -193,20 +202,21 @@ ordinary data. No page belongs to two segments, and no segment is both
 writable and executable. The program headers that can appear are `PT_PHDR`,
 `PT_LOAD`, `PT_INTERP`, `PT_DYNAMIC`, `PT_TLS`, `PT_GNU_RELRO` and
 `PT_GNU_STACK`; the last states a readable and writable stack, never
-executable, whose size (by default 1 MiB, changed with `-z stack-size=`) is
-the stack the program asks for.
+executable, whose size is the stack the program asks for. The size is 1 MiB
+by default; `-z stack-size=` can lower it, and a larger value is an error,
+because 1 MiB is the most that the kernel's loader accepts.
 
 **Dynamic linking.** The run-time loader binds every symbol when the program
 is loaded, so the PLT is a list of indirect jumps through GOT slots, with no
-resolver and no lazy binding, and the GOT is a single section. The dynamic
-table holds `DT_NEEDED`, `DT_SONAME` for a shared object, `DT_RUNPATH` when
-`-R` was given, `DT_HASH`, `DT_SYMTAB`, `DT_STRTAB`, the `DT_RELA` (or
-`DT_REL`) and `DT_JMPREL` groups, the init and fini arrays when the inputs
-have them, `DT_FLAGS` with `DF_BIND_NOW`, and `DT_DEBUG` in an executable.
-Only the System V hash table is written; there is no `DT_GNU_HASH`. `ld`
-accepts `--hash-style=`, `-z now`, `-z relro` and `-z separate-code` and
-changes nothing because of them, since the output always has those
-properties.
+resolver and no lazy binding, and the GOT is a single section. The main
+entries of the dynamic table are `DT_NEEDED`, `DT_SONAME` for a shared
+object, `DT_RUNPATH` when `-R` was given, `DT_HASH`, `DT_SYMTAB`,
+`DT_STRTAB`, the `DT_RELA` (or `DT_REL`) and `DT_JMPREL` groups, the init
+and fini arrays when the inputs have them, `DT_FLAGS` with `DF_BIND_NOW`,
+and `DT_DEBUG` in an executable. Only the System V hash table is written;
+there is no `DT_GNU_HASH`. `ld` accepts `--hash-style=`, `-z now`, `-z
+relro` and `-z separate-code` and changes nothing because of them, since the
+output always has those properties.
 
 **Thread-local storage.** Thread-local variables are described by one
 `PT_TLS` segment, placed as [executable thread-local
@@ -215,10 +225,23 @@ i386, variant I on the other targets. The compiler chooses an access model
 for each variable: local-exec for a variable defined in the same translation
 unit, initial-exec for one defined elsewhere, and general-dynamic (a call of
 `__tls_get_addr`) in code that may go into a shared object (`-fPIC`,
-`-fpic`, `-shared`). The linker rewrites the general-dynamic,
-local-dynamic and initial-exec sequences of a symbol that the output defines
-itself to local-exec, except in a shared object. The size of the TLS block of
-an executable is limited by the kernel as that specification says.
+`-fpic`, `-shared`). A shared object keeps the general-dynamic and
+initial-exec sequences and the loader fills the slots they read. In an
+executable the linker rewrites sequences, and which it rewrites depends on
+the target:
+
+- x86_64 rewrites the general-dynamic, local-dynamic and initial-exec
+  sequences of a symbol that the output defines to local-exec, and the
+  general-dynamic sequence of a symbol of a shared object to initial-exec.
+- arm64 rewrites only the general-dynamic sequence: to local-exec for a
+  symbol that the output defines, to initial-exec for a symbol of a shared
+  object. An initial-exec sequence is left as it is.
+- riscv64 rewrites nothing. A position independent executable keeps the
+  general-dynamic sequence, and a static executable cannot have one (there
+  is no `__tls_get_addr` to call), so the link fails.
+
+The size of the TLS block of an executable is limited by the kernel as that
+specification says.
 
 **Relaxation.** On x86_64 the linker turns a load of an address through the
 GOT into a direct address computation when the symbol is defined in the
@@ -265,7 +288,7 @@ that are not in the oldest revisions, and so do programs written for other
 systems. The compiler therefore accepts a small set of extensions in every
 revision. They are the ones the headers need and nothing more:
 
-- spellings of later keywords (`long long`, `restrict`, `inline`, `_Bool`,
+- constructs of later revisions (`long long`, `restrict`, `inline`, `_Bool`,
   `_Static_assert`, unnamed structure and union members, flexible array
   members, a trailing comma in an enumeration, initializers of automatic
   aggregates that are not constant);
@@ -275,8 +298,13 @@ revision. They are the ones the headers need and nothing more:
   that the compiler cannot honor (`alias`, `constructor`, `destructor`,
   `cleanup`, `vector_size`, `mode`) is an error rather than being dropped;
 - `__extension__`, the `__builtin_va_*` family that implements `<stdarg.h>`,
-  `__builtin_offsetof`, the byte-swap, infinity and NaN builtins, and
-  `__builtin_alloca`.
+  `__builtin_offsetof`, the byte-swap, infinity and NaN builtins,
+  `__builtin_alloca` and `__builtin_expect`;
+- the builtins that the library headers use for `<stdatomic.h>`,
+  `<complex.h>` and `<stddef.h>`: the `__zcc_atomic_*` operations (load, store, exchange,
+  compare-exchange, the fetch operations, the fences and the lock-free
+  query), `__zcc_complex` and `__zcc_unreachable`. These names belong to this
+  compiler and are for those headers, not for programs.
 
 Each use is an extension only in the revisions whose standard does not have
 the construct. `-pedantic` warns about the first use of each kind, and
@@ -288,8 +316,10 @@ STANDARDS section of `cc(1)`.
 ## Libraries and start files
 
 The compiler and the linker find the target's files under the sysroot given
-with `--sysroot`. When the target is the CPU the system itself runs on, the
-sysroot may be left out and the root directory of the running system is used.
+with `--sysroot`. A `cc` that runs on zedBSD may leave it out when the target
+is the CPU the system itself runs on, and the root directory of the running
+system is used. A `cc` built on another host, and a `cc` on zedBSD that makes
+code for another CPU, always needs `--sysroot`.
 
 | File | Used for |
 | --- | --- |
@@ -303,12 +333,15 @@ sysroot may be left out and the root directory of the running system is used.
 There is one start file for each kind of program, and no `crti`, `crtn` or
 begin and end files: the C library's start code calls `main` and `exit`. `-l`
 searches the `-L` directories and then `usr/lib` and `lib` of the sysroot for
-`lib<name>.so` and then `lib<name>.a`; the names `c`, `m`, `pthread`, `rt`
-and `xnet` are satisfied by the C library that every link already contains.
+`lib<name>.so` and then `lib<name>.a`; `-l:file` names the file exactly. The
+names `c`, `m`, `pthread`, `rt` and `xnet` are satisfied by the C library that
+every link already contains, but only when no directory has a file of that
+name.
 
 A compiler may need to call a function where the target has no instruction,
-and the programs it produces need those functions at run time. The names are
-fixed per target, in `lib/zc_target.c`:
+and the programs it produces need those functions at run time. The names of
+the arithmetic helpers and of `memcpy` and `memset` are fixed per target, in
+`lib/zc_target.c`; the generic atomic functions are named by the front end:
 
 | Function | When the compiler calls it | Provided by |
 | --- | --- | --- |
@@ -344,7 +377,7 @@ scripts in `userland/base/cc/tests/`:
 | S1 | The tools built on the host by S0h for the target system (`build-stage.sh`). |
 | S2 | The tools built on the target system by S1, from the source tree. |
 | S3 | The tools built on the target system by S2. |
-| S1z | The tools built on the target system by the tools of another build (given with `--s0z`), when there is one. |
+| S1z | The tools built on the target system by S0z, a `cc` that another compiler built: the program given with `--s0z`, or the target system's own `/usr/bin/cc` when none is given. |
 
 The check passes when the objects and programs of S2 and S3 are the same
 byte for byte, and the objects of S1 are the same as those of S2 and of S1z.
@@ -405,6 +438,9 @@ for the points that concern a user of the compiler.
   output always does are accepted and ignored.
 - m68k has no dynamic link, and i386, ppc32 and ppc64 link statically unless
   `-pie` or `-shared` is given.
+- On riscv64 a static link fails if any of its objects uses the
+  general-dynamic thread-local model, which is what `-fPIC` selects; compile
+  such code without `-fPIC`, or link it dynamically.
 - The compiler translates C only. It has no vector types and no SIMD
   intrinsics, no `_Imaginary` types, no bounds-checking functions of Annex K,
   and makes no claim for Annex F.
@@ -416,14 +452,27 @@ for the points that concern a user of the compiler.
 
 The toolchain was written from standards and manufacturers' documents, and
 from the zedBSD tree's own headers and libraries for the facts of the system.
-No other compiler, assembler or linker, and no documentation of the inside of
-one, was used for its code, its structure or its expected outputs.
+No source code of any other compiler, assembler or linker was read, and none
+was copied. Where the standards and the processor documents do not fix a
+value, a few choices follow the existing conventions of the target's system
+and the published manuals of other toolchains: the format of `long double`
+on the targets other than the three 64-bit ones (the same as `double`, to
+agree with the C library the tree builds for them), the default alignment
+of some types on m68k, the names of some predefined macros of i386 and
+m68k, and the way ppc64 adds the addend of one relocation. The comment above
+each such table says which. The general shape of the intermediate
+representation is the one place where a published description of another
+compiler's design was read (see the last item below).
 
-- Language: ISO/IEC 9899:1990, 1999, 2011, 2018 and 2024, with the published
-  working drafts that follow them where the standard itself is not freely
-  available (the 1999 draft that includes Technical Corrigenda 1 to 3, the
-  final C23 working draft). POSIX.1-2024 (IEEE Std 1003.1-2024) for the `c17`
-  utility and the headers' feature selection, and POSIX.1-2008 for `c99`.
+- Language: the ISO C standards, read in the freely published texts that
+  stand for them: the late public draft of ANSI X3.159-1989, which ISO/IEC
+  9899:1990 adopts (its section numbers are read across to the 1990 ones);
+  the committee draft N1256, which is ISO/IEC 9899:1999 with Technical
+  Corrigenda 1 to 3; N2310, the first working draft after C17, for C17; and
+  the C23 working drafts N3096 and N3220. There is no text of C11 among them:
+  C11 is read by the rules of C17. POSIX.1-2024 (IEEE Std 1003.1-2024) for
+  the `c17` utility and the headers' feature selection, and POSIX.1-2008 for
+  `c99`.
 - Object files and linking: the System V Application Binary Interface,
   generic part (Edition 4.1 and the later working text of the object file
   and program loading chapters), and Ulrich Drepper, *ELF Handling For
@@ -436,11 +485,12 @@ one, was used for its code, its structure or its expected outputs.
   for m68k, the System V practice recorded in the M68000 Family Programmer's
   Reference Manual and the processor's user's manuals.
 - Instruction sets: the Intel 64 and IA-32 Architectures Software Developer's
-  Manual (combined volumes); the Arm Architecture Reference Manual for the
-  A-profile and its A64 instruction set description; *The RISC-V Instruction
-  Set Manual, Volume I: Unprivileged ISA* (20240411); the PowerPC Programming
-  Environments Manuals for 32-bit and 64-bit implementations; the M68000
-  Family Programmer's Reference Manual and the M68040 User's Manual.
+  Manual (combined volumes); the Arm *A64 Instruction Set for A-profile
+  architecture* (DDI 0596) and the A64 ISA XML release that goes with it;
+  *The RISC-V Instruction Set Manual, Volume I: Unprivileged ISA* (20240411);
+  the PowerPC Programming Environments Manuals for 32-bit and 64-bit
+  implementations; the M68000 Family Programmer's Reference Manual and the
+  M68040 User's Manual.
 - Floating point: IEEE 754.
 - Algorithms: M. Poletto and V. Sarkar, "Linear Scan Register Allocation"
   (1999), for the register allocator; A. V. Aho, R. Sethi and J. D. Ullman,
@@ -449,9 +499,10 @@ one, was used for its code, its structure or its expected outputs.
 - The OpenMP API specification (versions 2.5 and 5.2), for the OpenMP code
   that the driver does not enable.
 - The intermediate representation owes its general shape to the basic block
-  and terminator model of compiler intermediate languages and to the typed,
-  sign-less integer values of WebAssembly (WebAssembly Core Specification,
-  version 2.0); it is not compatible with either.
+  and terminator model of the LLVM Language Reference Manual (the idea only:
+  the IR here is not in SSA form and has a text form of its own), and to the
+  typed, sign-less integer values of WebAssembly (WebAssembly Core
+  Specification, version 2.0); it is not compatible with either.
 
 Where a table in the source uses a number from one of these documents (an
 opcode, a relocation type, a size), the comment above it names the document
