@@ -294,7 +294,8 @@ static int event_is_ui(int interface);
 static int event_ui_this(struct vm_realm *realm, vm_value this_value, struct bind_event **event);
 static int event_window_value(struct vm_realm *realm, vm_value given, vm_value *view);
 static void event_initialize(struct bind_event *event, struct vm_string *type, int bubbles, int cancelable);
-static int event_build_path(struct bind_window *window, vm_value target, const struct bind_event *event, struct vm_object *path);
+static int event_build_path(struct bind_window *window, vm_value target, const struct bind_event *event, struct vm_object *path, int *empty);
+static int event_retargets(struct bind_window *window, vm_value target, const struct bind_event *event, const struct vm_object *path, struct vm_object *targets, struct vm_object *relateds);
 static int event_invoke(struct bind_window *window, vm_value current, vm_value event_value, int phase, unsigned kinds);
 static int event_call_listener(struct bind_window *window, vm_value callback, vm_value current, vm_value event_value, int legacy_error, vm_value *returned);
 static int event_is_window_error(struct bind_window *window, vm_value current, const struct bind_event *event, int handler);
@@ -443,17 +444,27 @@ event_dispatch_run(
 {
 	struct bind_event *event;
 	struct vm_object *path;
-	struct vm_cell *roots[3];
-	unsigned root_index;
+	struct vm_object *targets;
+	struct vm_object *relateds;
+	struct vm_cell *roots[5];
+	struct dom_node *origin;
+	struct dom_node *related;
 	vm_value current;
+	vm_value first_target;
+	vm_value first_related;
 	uint32_t index;
+	unsigned root_index;
+	int empty;
+	int shadowed;
 	int status;
 
 	/* Retain target, event and the detached path through arbitrary listener-triggered GC. */
 	roots[0] = vm_value_as_cell(target);
 	roots[1] = vm_value_as_cell(event_value);
 	roots[2] = NULL;
-	for (root_index = 0; root_index < 3U; root_index++) {
+	roots[3] = NULL;
+	roots[4] = NULL;
+	for (root_index = 0; root_index < 5U; root_index++) {
 		status = vm_heap_add_root(window->realm->heap, &roots[root_index]);
 		if (status != 0) {
 			/* Failed registration unwinds only slots which this dispatch actually owns. */
@@ -472,35 +483,57 @@ event_dispatch_run(
 		event->target = event->target_override;
 	event->stop = 0;
 	event->stop_immediate = 0;
+	first_target = event->target;
+	first_related = event->related;
 
-	/* The path from the target up. */
+	/* The path from the target up, and the target and relatedTarget each of its items sees. */
 	path = NULL;
+	targets = NULL;
+	relateds = NULL;
+	empty = 0;
 	status = bind_array_create(window->realm, &path);
 	if (status == 0) {
 		roots[2] = &path->cell;
-		status = event_build_path(window, target, event, path);
+		status = bind_array_create(window->realm, &targets);
 	}
+	if (status == 0) {
+		roots[3] = &targets->cell;
+		status = bind_array_create(window->realm, &relateds);
+	}
+	if (status == 0) {
+		roots[4] = &relateds->cell;
+		status = event_build_path(window, target, event, path, &empty);
+	}
+	if (status == 0)
+		status = event_retargets(window, target, event, path, targets, relateds);
 
 	/* The capture phase, from the top down to the target's parent. */
 	index = 0;
-	if (status == 0)
+	if (status == 0 && !empty)
 		index = path->length;
 	for (;
 	     status == 0 && index > 1U;
 	     index--) {
 		current = path->elements[index - 1U];
+		event->target = targets->elements[index - 1U];
+		event->related = relateds->elements[index - 1U];
 		status = event_invoke(window, current, event_value, BIND_PHASE_CAPTURING, EVENT_INVOKE_CAPTURE);
 	}
 
 	/* The target: its capture listeners, then its handler and the others. */
-	if (status == 0)
+	if (status == 0 && !empty) {
+		event->target = targets->elements[0];
+		event->related = relateds->elements[0];
 		status = event_invoke(window, target, event_value, BIND_PHASE_AT_TARGET, EVENT_INVOKE_CAPTURE);
-	if (status == 0)
+	}
+	if (status == 0 && !empty)
 		status = event_invoke(window, target, event_value, BIND_PHASE_AT_TARGET, EVENT_INVOKE_BUBBLE);
 
 	/* The bubble phase, from the target's parent up, for an event that bubbles. */
-	for (index = 1; status == 0 && event->bubbles && index < path->length; index++) {
+	for (index = 1; status == 0 && !empty && event->bubbles && index < path->length; index++) {
 		current = path->elements[index];
+		event->target = targets->elements[index];
+		event->related = relateds->elements[index];
 		status = event_invoke(window, current, event_value, BIND_PHASE_BUBBLING, EVENT_INVOKE_BUBBLE);
 	}
 
@@ -511,8 +544,21 @@ event_dispatch_run(
 	event->stop = 0;
 	event->stop_immediate = 0;
 
+	/* An event from or to a shadow tree no longer names the nodes in it; any other keeps its own. */
+	origin = bind_node_of(target);
+	related = bind_node_of(first_related);
+	shadowed = (origin != NULL && dom_shadow_of(dom_tree_root(origin)) != NULL) ||
+	    (related != NULL && dom_shadow_of(dom_tree_root(related)) != NULL);
+	if (shadowed) {
+		event->target = VM_VALUE_NULL;
+		event->related = VM_VALUE_NULL;
+	} else {
+		event->target = first_target;
+		event->related = first_related;
+	}
+
 	/* Every path/event root is removed after dispatch state is reset, including failures. */
-	for (root_index = 0; root_index < 3U; root_index++)
+	for (root_index = 0; root_index < 5U; root_index++)
 		vm_heap_remove_root(window->realm->heap, &roots[root_index]);
 	if (status != 0)
 		return status;
@@ -783,7 +829,7 @@ bind_fire_mouse_event(
 	int status;
 
 	/* A MouseEvent at the pointer's place. */
-	status = event_fire(window, target, BIND_MOUSE_EVENT, type, BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE, mouse, VM_VALUE_NULL, canceled);
+	status = event_fire(window, target, BIND_MOUSE_EVENT, type, BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, mouse, VM_VALUE_NULL, canceled);
 	if (status != 0)
 		return status;
 
@@ -904,6 +950,10 @@ bind_event_construct(
 	if (status != 0)
 		goto cleanup;
 	(*event)->cancelable = vm_to_boolean(value);
+	status = bind_get_option(realm, js_argument(args, count, 1), "composed", &present, &value);
+	if (status != 0)
+		goto cleanup;
+	(*event)->composed = vm_to_boolean(value);
 
 	/* The constructed wrapper now carries the initialized state. */
 cleanup:
@@ -3370,37 +3420,63 @@ event_message_ports(
 	return 0;
 }
 
-/* Builds an event's path: the target, its ancestors, and the window above a document (not for load). */
+/*
+ * Builds an event's path: the target, its ancestors (the slot of a node assigned to one, the host of a
+ * shadow root for an event that is composed), and the window above a document (not for load).  An event
+ * whose relatedTarget is the same as the target seen from the target's tree has no path to run
+ * (*empty is set); a path stops below the node that is the relatedTarget seen from where it crosses
+ * out of a shadow tree.
+ */
 static int
 event_build_path(
 	struct bind_window *window,
 	vm_value target,
 	const struct bind_event *event,
-	struct vm_object *path)
+	struct vm_object *path,
+	int *empty)
 {
 	struct dom_node *node;
-	struct dom_node *walk;
+	struct dom_node *origin;
+	struct dom_node *current;
+	struct dom_node *related;
+	struct dom_node *parent;
 	uint32_t length;
 	int is_load;
 	int status;
 
 	/* The target is the path's start. */
+	*empty = 0;
 	status = vm_object_define(window->realm->heap, path, vm_value_int32(0), target, VM_PROPERTY_DEFAULT);
 	if (status != 0)
 		return status;
 
 	/* A target that is not a node has no ancestors. */
-	node = bind_node_of(target);
-	if (node == NULL)
+	origin = bind_node_of(target);
+	if (origin == NULL)
 		return 0;
 
+	/* A target that is its own relatedTarget (seen from its tree) is not reached at all. */
+	related = bind_node_of(event->related);
+	if (related != NULL && related != origin && dom_retarget(related, origin) == origin) {
+		*empty = 1;
+		return 0;
+	}
+
 	/* The ancestors, nearest first. */
+	node = origin;
+	current = origin;
 	length = 1;
-	for (walk = node->parent; walk != NULL && length < EVENT_PATH_MAX; walk = walk->parent) {
-		status = bind_array_push_node(window, path, walk);
+	for (parent = dom_event_parent(node, origin, event->composed); parent != NULL && length < EVENT_PATH_MAX; parent = dom_event_parent(node, origin, event->composed)) {
+		/* Out of the tree of the target, a node that is the relatedTarget ends the path. */
+		if (!dom_shadow_including_ancestor(dom_tree_root(current), parent)) {
+			if (related != NULL && dom_retarget(related, parent) == parent)
+				break;
+			current = parent;
+		}
+		status = bind_array_push_node(window, path, parent);
 		if (status != 0)
 			return status;
-		node = walk;
+		node = parent;
 		length++;
 	}
 
@@ -3413,6 +3489,63 @@ event_build_path(
 		return status;
 
 	/* Succeeded: the path is built. */
+	return 0;
+}
+
+/*
+ * Makes the target and the relatedTarget each item of the path sees: the ones of the event, retargeted
+ * against the item (as the same array indexes as the path).
+ */
+static int
+event_retargets(
+	struct bind_window *window,
+	vm_value target,
+	const struct bind_event *event,
+	const struct vm_object *path,
+	struct vm_object *targets,
+	struct vm_object *relateds)
+{
+	struct dom_node *origin;
+	struct dom_node *related;
+	struct dom_node *item;
+	vm_value global;
+	vm_value wrapped;
+	uint32_t index;
+	int status;
+
+	/* An event of a target that is not a node, or of the window's load, is not retargeted. */
+	origin = bind_node_of(target);
+	related = bind_node_of(event->related);
+	global = vm_value_cell(window->realm->global);
+	for (index = 0; index < path->length; index++) {
+		item = bind_node_of(path->elements[index]);
+		if (item == NULL && path->elements[index] == global)
+			item = &window->document->node;
+
+		/* The target. */
+		wrapped = event->target;
+		if (item != NULL && origin != NULL && event->target_override == VM_VALUE_EMPTY) {
+			status = bind_wrap(window, dom_retarget(origin, item), &wrapped);
+			if (status != 0)
+				return status;
+		}
+		status = vm_object_define(window->realm->heap, targets, vm_value_int32((int32_t)index), wrapped, VM_PROPERTY_DEFAULT);
+		if (status != 0)
+			return status;
+
+		/* The relatedTarget. */
+		wrapped = event->related;
+		if (item != NULL && related != NULL) {
+			status = bind_wrap(window, dom_retarget(related, item), &wrapped);
+			if (status != 0)
+				return status;
+		}
+		status = vm_object_define(window->realm->heap, relateds, vm_value_int32((int32_t)index), wrapped, VM_PROPERTY_DEFAULT);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: the retargeted values are made. */
 	return 0;
 }
 
