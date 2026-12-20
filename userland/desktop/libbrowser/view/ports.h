@@ -42,7 +42,7 @@ struct view_ports;
  */
 struct view_ports_route {
 	int (*to_view)(void *context, void *runner, uint64_t id, int64_t seq, struct bind_tape *tape);
-	int (*to_frame)(void *context, uint64_t frame, uint64_t id, int64_t seq, struct bind_tape *tape);
+	int (*to_frame)(void *context, uint64_t frame, uint64_t id, int64_t seq, struct bind_tape *tape, int bounded);
 };
 
 /* Makes a registry and lets it go (what is left in it goes). */
