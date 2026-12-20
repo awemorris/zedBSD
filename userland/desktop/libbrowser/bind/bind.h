@@ -698,6 +698,10 @@ void bind_window_set_unloading(struct bind_window *window);
 int bind_window_set_hidden(struct bind_window *window, int hidden);
 /* Unloads the documents of the frames below the window's document (each before its own frames'), then retires them. */
 int bind_window_unload_frames(struct bind_window *window);
+/* Fires pageshow (show) or pagehide, persisted as asked, at the documents of the frames below the window's document whose page is not showing or is (each before its own frames'). */
+int bind_window_frames_page_transition(struct bind_window *window, int show, int persisted);
+/* Sets the visibility state of the documents of the frames below the window's document (each before its own frames'). */
+int bind_window_frames_set_hidden(struct bind_window *window, int hidden);
 void bind_window_set_current_script(struct bind_window *window, struct dom_node *script);
 /*
  * Tells a media element's script side what the host saw (BIND_MEDIA_NOTIFY_*

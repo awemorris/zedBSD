@@ -365,6 +365,8 @@ struct bind_window {
 	int unloading;
 	/* Set while the window's document is hidden (visibilityState "hidden"): from its page's pagehide until it is shown again. */
 	int hidden;
+	/* Set while a frame's document's page is showing: from its pageshow, or its completion in place, to its pagehide. */
+	int showing;
 	struct dom_node *current_script;
 	struct vm_object *location;
 	double time_origin;

@@ -1745,7 +1745,10 @@ page_fire_load_resume(
  * them) or for a page left for good (not persisted), then the microtasks
  * its listeners queued.  A pagehide fires only while the page is showing.
  * A pagehide hides the document (visibilitychange follows it), a pageshow
- * from the kept pages shows it again before the event.
+ * from the kept pages shows it again before the event.  Put in or shown
+ * again from the kept pages, the documents of its frames hear it too (all
+ * the pagehide or pageshow events first, parents before children, then the
+ * visibility changes; on a show the visibility changes come first).
  */
 int
 page_page_transition(
@@ -1770,9 +1773,12 @@ page_page_transition(
 		page->showing = 1;
 	}
 
-	/* A page shown again from the kept pages is visible before its event. */
+	/* A page shown again from the kept pages is visible before its event, and so are its frames' documents. */
 	if (not_hide != 0 && persisted) {
 		error = bind_window_set_hidden(page->window, 0);
+		if (error != 0)
+			return error;
+		error = bind_window_frames_set_hidden(page->window, 0);
 		if (error != 0)
 			return error;
 	}
@@ -1787,6 +1793,13 @@ page_page_transition(
 	if (error != 0)
 		return error;
 
+	/* Put in or shown again from the kept pages: the documents of its frames hear it too, each before its own frames'. */
+	if (persisted) {
+		error = bind_window_frames_page_transition(page->window, not_hide != 0, 1);
+		if (error != 0)
+			return error;
+	}
+
 	/* A page that was hidden has its document hidden, and the microtasks that queued. */
 	if (not_hide == 0) {
 		error = bind_window_set_hidden(page->window, 1);
@@ -1795,6 +1808,11 @@ page_page_transition(
 		error = bind_checkpoint(page->window);
 		if (error != 0)
 			return error;
+		if (persisted) {
+			error = bind_window_frames_set_hidden(page->window, 1);
+			if (error != 0)
+				return error;
+		}
 	}
 
 	/* Succeeded: the event has run. */

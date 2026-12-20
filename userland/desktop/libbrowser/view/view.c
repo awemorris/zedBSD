@@ -665,6 +665,7 @@ view_before_unload(
 	struct browser_view *view)
 {
 	struct vm_agent *agent;
+	struct vm_agent *began;
 	struct page *page;
 	char *dropped;
 	int replace;
@@ -678,11 +679,13 @@ view_before_unload(
 	if (stopped)
 		return;
 
-	/* The listeners' time, in the agent the page's tasks run in. */
+	/* The listeners' time, in the agent the page's tasks run in (set inside a task, as an event's dispatch begins one that clears a deadline set before). */
 	agent = vm_heap_agent(page->heap);
+	began = vm_agent_unit_begin(agent, 0);
 	vm_agent_set_deadline(agent, VIEW_UNLOAD_MS);
 	(void)page_before_unload(page);
 	vm_agent_clear_deadline(agent);
+	vm_agent_unit_end(began);
 
 	/* A navigation asked for while the page was being left is not taken. */
 	dropped = bind_take_navigation(page->window, &replace);
@@ -5112,7 +5115,9 @@ view_keep(
 	size_t index)
 {
 	struct view_kept *kept;
+	struct vm_agent *began;
 	size_t slot;
+	int error;
 	int stopped;
 
 	/*
@@ -5130,16 +5135,24 @@ view_keep(
 
 	/*
 	 * The page hears that it is put away for the history (a failure leaves
-	 * it kept all the same); in a view of its own threads its handlers have
-	 * a second, after which they are stopped and the page is not kept.
+	 * it kept all the same, but a script of it or of its frames that was
+	 * stopped); in a view of its own threads its handlers have a second,
+	 * after which they are stopped and the page is not kept.  The deadline
+	 * is set inside a task, as the dispatch of an event begins a task of
+	 * its own that would clear one set before.
 	 */
-	if (view->front != NULL)
+	began = NULL;
+	if (view->front != NULL) {
+		began = vm_agent_unit_begin(view_front_agent(view->front), 0);
 		vm_agent_set_deadline(view_front_agent(view->front), VIEW_UNLOAD_MS);
-	(void)page_page_transition(page, "pagehide", 1);
-	if (view->front != NULL)
+	}
+	error = page_page_transition(page, "pagehide", 1);
+	if (view->front != NULL) {
 		vm_agent_clear_deadline(view_front_agent(view->front));
+		vm_agent_unit_end(began);
+	}
 	stopped = bind_window_was_terminated(page->window);
-	if (stopped) {
+	if (stopped || error == VM_TERMINATED) {
 		page_destroy(page);
 		return;
 	}

@@ -1068,9 +1068,10 @@ static const char prelude_source_3[] =
 	"    }\n"
 	"    // The frame's element sets another source (the src or srcdoc attribute): the document that loads there gets this one's\n"
 	"    // entries and one more, as for a navigation of its own (the old document learns of it when it is paged out).\n"
-	"    g.addEventListener('pagehide', function () {\n"
+	"    // A document put in the pages kept for the history (persisted) is not left: nothing is handed over.\n"
+	"    g.addEventListener('pagehide', function (e) {\n"
 	"      var frame, url, base, old, list, target, index;\n"
-	"      if (unloading) return;\n"
+	"      if (unloading || e.persisted) return;\n"
 	"      frame = native.frameElement();\n"
 	"      if (!frame || frame.__zedNav || initialBlank()) return;\n"
 	"      if (frame.getAttribute('srcdoc') !== null) {\n"
@@ -1281,12 +1282,12 @@ static const char prelude_source_3[] =
 	"      fireNavigate({ type: 'push', url: url, navState: null, sameDocument: false, attribute: true });\n"
 	"      return !!frame.__zedNav || initialBlank();\n"
 	"    }\n"
-	"    class Navigation extends EventTarget {\n"
+	"    class Navigation extends EventTarget {\n";
+static const char prelude_source_4[] =
 	"      constructor(key) {\n"
 	"        if (key !== KEY) throw new TypeError('Illegal constructor');\n"
 	"        super();\n"
-	"      }\n";
-static const char prelude_source_4[] =
+	"      }\n"
 	"      addEventListener(type, callback, options) {\n"
 	"        var args = arguments;\n"
 	"        if (initialBlank() && callback !== null && callback !== undefined) {\n"
@@ -1562,10 +1563,10 @@ static const char prelude_source_4[] =
 	"      var w;\n"
 	"      if (/^\\s*_top\\s*$/i.test(name)) w = sameOriginWindow(g.top) || (user ? otherOrigin(g.top, u) : null);\n"
 	"      else if (/^\\s*_parent\\s*$/i.test(name)) w = sameOriginWindow(g.parent) || (user ? otherOrigin(g.parent, u) : null);\n"
-	"      else w = namedFrame(name);\n"
-	"      if (w === true) return true;\n"
-	"      if (!w) return false;\n";
+	"      else w = namedFrame(name);\n";
 static const char prelude_source_5[] =
+	"      if (w === true) return true;\n"
+	"      if (!w) return false;\n"
 	"      // The element that started it, for the navigate event of the window that is navigated.\n"
 	"      if (source) Object.defineProperty(w, '__zedSource', { value: source, writable: true, configurable: true, enumerable: false });\n"
 	"      if (formData) Object.defineProperty(w, '__zedForm', { value: formData, writable: true, configurable: true, enumerable: false });\n"
@@ -1844,9 +1845,9 @@ static const char prelude_source_5[] =
 	"      if (!frame) return;\n"
 	"      h = frame.__zedNav;\n"
 	"      if (h) { delete frame.__zedNav; handover = h; }\n"
-	"    })();\n"
-	"    var navigation = new Navigation(KEY);\n";
+	"    })();\n";
 static const char prelude_source_6[] =
+	"    var navigation = new Navigation(KEY);\n"
 	"    // A frame whose document was loaded from a resource says so, so that its element can ask it before another source is set.\n"
 	"    (function () {\n"
 	"      var frame = native.frameElement();\n"
@@ -2146,11 +2147,11 @@ static const char prelude_source_6[] =
 	"          v = String(v);\n"
 	"          for (i = 0; i < o.length; i++) if (o[i].value === v) { this.selectedIndex = i; return; }\n"
 	"          this.selectedIndex = -1;\n"
-	"        },\n"
+	"        },\n";
+static const char prelude_source_7[] =
 	"        configurable: true, enumerable: true\n"
 	"      });\n"
-	"    }\n";
-static const char prelude_source_7[] =
+	"    }\n"
 	"  })();\n"
 	"  // ---- HTMLScriptElement's reflected attributes that keep no state of their own: defer and noModule (booleans), crossOrigin, referrerPolicy and\n"
 	"  // fetchPriority (enumerated), integrity and the obsolete charset, event and htmlFor; and supports().\n"
@@ -2443,9 +2444,9 @@ static const char prelude_source_7[] =
 	"      schedule();\n"
 	"    }\n"
 	"    function typesOf(options) {\n"
-	"      if (!options) return [];\n"
-	"      if (options.type !== undefined) return [String(options.type)];\n";
+	"      if (!options) return [];\n";
 static const char prelude_source_8[] =
+	"      if (options.type !== undefined) return [String(options.type)];\n"
 	"      return Array.isArray(options.entryTypes) ? options.entryTypes.map(String) : [];\n"
 	"    }\n"
 	"    function wanted(options) { var t = typesOf(options); return t.indexOf(TYPE) >= 0 || t.indexOf('paint') >= 0; }\n"
