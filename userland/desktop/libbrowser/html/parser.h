@@ -114,6 +114,9 @@ struct html_parser {
 	struct dom_element *head;
 	struct dom_element *form;
 
+	/* Whether a template with shadowrootmode becomes a shadow root. */
+	int shadow_roots;
+
 	/* The flags of the standard: scripting, frameset-ok, foster parenting. */
 	int scripting;
 	int frameset_ok;

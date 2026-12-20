@@ -10,10 +10,10 @@
     }
     if (typeof g.Element === 'function' && !g.Element.prototype.setHTMLUnsafe) def(g.Element.prototype, 'setHTMLUnsafe', function setHTMLUnsafe(html) { return setUnsafe.apply(this, arguments); });
     if (typeof g.ShadowRoot === 'function' && !g.ShadowRoot.prototype.setHTMLUnsafe) def(g.ShadowRoot.prototype, 'setHTMLUnsafe', function setHTMLUnsafe(html) { return setUnsafe.apply(this, arguments); });
-    if (typeof g.Document === 'function' && typeof g.DOMParser === 'function' && !g.Document.parseHTMLUnsafe) {
+    if (typeof g.Document === 'function' && typeof native.parseDocument === 'function' && !g.Document.parseHTMLUnsafe) {
       def(g.Document, 'parseHTMLUnsafe', function parseHTMLUnsafe(html) {
         if (arguments.length < 1) throw new TypeError("Failed to execute 'parseHTMLUnsafe' on 'Document': 1 argument required, but only 0 present.");
-        return new g.DOMParser().parseFromString(String(html), 'text/html');
+        return native.parseDocument(String(html), 'text/html', true);
       });
     }
     })();

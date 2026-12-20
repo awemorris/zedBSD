@@ -2685,6 +2685,8 @@ bind_install_prelude(
 		status = bind_port_natives(realm, natives);
 	if (status == 0)
 		status = bind_navigator_natives(realm, natives);
+	if (status == 0)
+		status = bind_implementation_natives(realm, natives);
 	if (status != 0)
 		return status;
 	status = prelude_run(window, prelude_source, sizeof(prelude_source) / sizeof(prelude_source[0]), vm_value_cell(natives));
