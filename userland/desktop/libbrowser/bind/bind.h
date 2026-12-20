@@ -537,8 +537,12 @@ struct bind_host {
 	 * another origin, or one the document may not take.
 	 */
 	int (*url_set)(void *context, const char *href, size_t length);
-	int (*cookie_get)(void *context, struct wb_buffer *out);
-	int (*cookie_set)(void *context, const char *text, size_t length);
+	/*
+	 * Reads and sets the cookies a script may see for a URL (url, of url_length bytes; NULL: the page's own URL): the
+	 * document a frame of the page's agent shows gives its own.
+	 */
+	int (*cookie_get)(void *context, const char *url, size_t url_length, struct wb_buffer *out);
+	int (*cookie_set)(void *context, const char *url, size_t url_length, const char *text, size_t length);
 	struct css_engine *(*selector_engine)(void *context);
 	/* May copy no_generated_box proof even when the ordinary bounds query returns zero. */
 	int (*node_box)(void *context, struct dom_node *node, struct bind_box *box);

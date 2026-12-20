@@ -162,8 +162,9 @@ static int script_authenticator_start(void *context, struct bind_window *window,
 static void script_authenticator_cancel(void *context, struct bind_window *window, uint64_t id);
 static int script_location(void *context, int part, struct wb_buffer *out);
 static int script_url_set(void *context, const char *href, size_t length);
-static int script_cookie_get(void *context, struct wb_buffer *out);
-static int script_cookie_set(void *context, const char *text, size_t length);
+static int script_cookie_url(struct page *page, const char *text, size_t length, struct net_url *url);
+static int script_cookie_get(void *context, const char *url, size_t url_length, struct wb_buffer *out);
+static int script_cookie_set(void *context, const char *url, size_t url_length, const char *text, size_t length);
 static int script_attribute(struct page *page, const struct dom_element *element, const char *name, struct dom_attribute **attribute);
 static int script_run_file(struct page *page, struct dom_element *element, const struct vm_string *src, int *failed);
 static int script_range_equal_folded(const struct vm_string *string, size_t start, size_t end, const char *ascii);
@@ -3058,17 +3059,38 @@ script_url_set(
 	return 0;
 }
 
-/* Writes the cookies a script may see for the page's URL (the window's host callback). */
+/*
+ * Parses the URL whose cookies a script reads or sets: the given one (a frame's document's), or the page's own when
+ * text is NULL.  0, ENOMEM, or another error when there is none (no cookies then).
+ */
+static int
+script_cookie_url(
+	struct page *page,
+	const char *text,
+	size_t length,
+	struct net_url *url)
+{
+	/* The page's own URL. */
+	if (text == NULL)
+		return page_url(page, url);
+
+	/* The frame's document's. */
+	return net_url_parse(text, length, NULL, url);
+}
+
+/* Writes the cookies a script may see for a URL (the window's host callback). */
 static int
 script_cookie_get(
 	void *context,
+	const char *location,
+	size_t location_length,
 	struct wb_buffer *out)
 {
 	struct net_url url;
 	int error;
 
-	/* A page without a URL has no cookies. */
-	error = page_url(context, &url);
+	/* A document without a URL has no cookies. */
+	error = script_cookie_url(context, location, location_length, &url);
 	if (error == ENOMEM)
 		return error;
 	if (error != 0)
@@ -3084,18 +3106,20 @@ script_cookie_get(
 	return 0;
 }
 
-/* Keeps a cookie a script set on the page (the window's host callback). */
+/* Keeps a cookie a script set for a URL (the window's host callback). */
 static int
 script_cookie_set(
 	void *context,
+	const char *location,
+	size_t location_length,
 	const char *text,
 	size_t length)
 {
 	struct net_url url;
 	int error;
 
-	/* A page without a URL keeps no cookies. */
-	error = page_url(context, &url);
+	/* A document without a URL keeps no cookies. */
+	error = script_cookie_url(context, location, location_length, &url);
 	if (error == ENOMEM)
 		return error;
 	if (error != 0)
