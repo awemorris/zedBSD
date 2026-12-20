@@ -40,7 +40,7 @@
 static const uint16_t control_zero[1] = { 0x30U };
 
 static long control_number(const struct dom_element *element, const char *name, long fallback);
-static int control_widest_option(struct layout_tree *tree, struct dom_element *select, const struct text_font *font, layout_unit *widest);
+static int control_widest_option(struct layout_tree *tree, struct dom_element *select, const struct text_font *font, int kind, layout_unit *widest);
 
 /*
  * Measures a form control's box: its natural width and height and the
@@ -55,6 +55,7 @@ layout_control_measure(
 	struct dom_element *element;
 	struct text_font font;
 	struct wb_units label;
+	struct layout_shown shown;
 	layout_unit line;
 	layout_unit ascent;
 	layout_unit average;
@@ -112,9 +113,13 @@ layout_control_measure(
 	    box->control == DOM_CONTROL_SUBMIT ||
 	    box->control == DOM_CONTROL_RESET) {
 		wb_units_init(&label);
+		layout_shown_init(&shown);
 		error = dom_control_label(element, &label);
 		if (error == 0)
-			error = layout_units_width(tree->text, &font, label.data, label.length, &width);
+			error = layout_shown_transform(box->style->text_transform, label.data, label.length, &shown);
+		if (error == 0)
+			error = layout_units_width(tree->text, &font, shown.text.data, shown.text.length, &width);
+		layout_shown_release(&shown);
 		wb_units_release(&label);
 		if (error != 0)
 			return error;
@@ -127,7 +132,7 @@ layout_control_measure(
 
 	/* A select is as wide as its widest option and its arrow, and one line tall. */
 	if (box->control == DOM_CONTROL_SELECT) {
-		error = control_widest_option(tree, element, &font, &width);
+		error = control_widest_option(tree, element, &font, box->style->text_transform, &width);
 		if (error != 0)
 			return error;
 		box->natural_width = width + CONTROL_ARROW_ROOM * LAYOUT_UNIT;
@@ -244,10 +249,12 @@ control_widest_option(
 	struct layout_tree *tree,
 	struct dom_element *select,
 	const struct text_font *font,
+	int kind,
 	layout_unit *widest)
 {
 	struct dom_node *node;
 	struct wb_units label;
+	struct layout_shown shown;
 	layout_unit width;
 	int is_option;
 	int error;
@@ -256,6 +263,7 @@ control_widest_option(
 	*widest = 0;
 	error = 0;
 	wb_units_init(&label);
+	layout_shown_init(&shown);
 	node = select->node.first_child;
 	while (node != NULL && error == 0) {
 		is_option = dom_element_is(node, DOM_NS_HTML, DOM_TAG_OPTION);
@@ -263,7 +271,9 @@ control_widest_option(
 			/* The label's width widens the select. */
 			error = dom_option_text((struct dom_element *)node, &label);
 			if (error == 0)
-				error = layout_units_width(tree->text, font, label.data, label.length, &width);
+				error = layout_shown_transform(kind, label.data, label.length, &shown);
+			if (error == 0)
+				error = layout_units_width(tree->text, font, shown.text.data, shown.text.length, &width);
 			if (error == 0 && width > *widest)
 				*widest = width;
 		}
@@ -281,6 +291,7 @@ control_widest_option(
 	}
 
 	/* The label is no longer needed. */
+	layout_shown_release(&shown);
 	wb_units_release(&label);
 	if (error != 0)
 		return error;

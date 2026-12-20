@@ -29,6 +29,7 @@
 
 #include <errno.h>
 #include <stdint.h>
+#include <stdlib.h>
 
 static int transform_walk(struct layout_tree *tree, struct layout_box *box, uint32_t *previous, int depth);
 static int transform_text(struct layout_tree *tree, struct layout_box *box, uint32_t *previous);
@@ -36,6 +37,9 @@ static unsigned transform_point(int kind, const uint16_t *text, size_t length, s
 static int transform_joins(uint32_t code_point);
 static int transform_sigma_final(const uint16_t *text, size_t length, size_t next, uint32_t previous);
 static uint32_t transform_last(const struct layout_box *box, uint32_t previous);
+static uint32_t transform_measure(int kind, const uint16_t *text, size_t length, uint32_t previous, size_t *count, int *changed, int *sized);
+static void transform_write(int kind, const uint16_t *text, size_t length, size_t base, uint32_t previous, uint16_t *units, size_t *map);
+static size_t transform_find(const size_t *map, size_t length, size_t source);
 
 /* Transforms the text of the boxes this build made below a root.  Returns 0 or ENOMEM. */
 int
@@ -121,47 +125,17 @@ transform_text(
 	struct layout_box *box,
 	uint32_t *previous)
 {
-	uint32_t mapped[WB_CASE_MAX];
-	uint32_t code_point;
-	uint32_t walk;
 	uint16_t *units;
 	size_t *map;
-	size_t offset;
-	size_t used;
-	size_t count;
 	size_t length;
-	size_t at;
-	size_t written;
-	unsigned items;
-	unsigned item;
+	uint32_t walk;
 	int kind;
 	int changed;
 	int sized;
 
-	kind = box->style->text_transform;
-
 	/* The length of the transformed text, and whether any character changes or changes its length. */
-	length = 0;
-	changed = 0;
-	sized = 0;
-	walk = *previous;
-	for (offset = 0; offset < box->text_length; offset += used) {
-		used = wb_utf16_decode(box->text + offset, box->text_length - offset, &code_point);
-		items = transform_point(kind, box->text, box->text_length, offset + used, code_point, walk, mapped);
-		count = 0;
-		for (item = 0; item < items; item++) {
-			count += mapped[item] > 0xffffU ? 2U : 1U;
-			if (mapped[item] != code_point)
-				changed = 1;
-		}
-		if (items != 1U)
-			changed = 1;
-		if (count != used)
-			sized = 1;
-		length += count;
-		if (!wb_case_is_ignorable(code_point))
-			walk = code_point;
-	}
+	kind = box->style->text_transform;
+	walk = transform_measure(kind, box->text, box->text_length, *previous, &length, &changed, &sized);
 
 	/* Text that does not change keeps the node's data. */
 	if (!changed) {
@@ -179,25 +153,7 @@ transform_text(
 		if (map == NULL)
 			return ENOMEM;
 	}
-	at = 0;
-	walk = *previous;
-	for (offset = 0; offset < box->text_length; offset += used) {
-		used = wb_utf16_decode(box->text + offset, box->text_length - offset, &code_point);
-		items = transform_point(kind, box->text, box->text_length, offset + used, code_point, walk, mapped);
-		for (item = 0; item < items; item++) {
-			written = wb_utf16_encode(mapped[item], units + at);
-			if (map != NULL) {
-				map[at] = box->text_source + offset;
-				if (written == 2U)
-					map[at + 1U] = box->text_source + offset;
-			}
-			at += written;
-		}
-		if (!wb_case_is_ignorable(code_point))
-			walk = code_point;
-	}
-	if (map != NULL)
-		map[length] = box->text_source + box->text_length;
+	transform_write(kind, box->text, box->text_length, box->text_source, *previous, units, map);
 
 	/* The box shows the transformed text. */
 	box->text = units;
@@ -205,6 +161,95 @@ transform_text(
 	box->text_map = map;
 	*previous = walk;
 	return 0;
+}
+
+/*
+ * Measures what a run of text becomes: how many units, whether any character changes, and whether any changes
+ * its length.  Returns the run's last character that is not case-ignorable (previous when it has none).
+ */
+static uint32_t
+transform_measure(
+	int kind,
+	const uint16_t *text,
+	size_t length,
+	uint32_t previous,
+	size_t *count,
+	int *changed,
+	int *sized)
+{
+	uint32_t mapped[WB_CASE_MAX];
+	uint32_t code_point;
+	size_t offset;
+	size_t used;
+	size_t units;
+	unsigned items;
+	unsigned item;
+
+	*count = 0;
+	*changed = 0;
+	*sized = 0;
+	for (offset = 0; offset < length; offset += used) {
+		used = wb_utf16_decode(text + offset, length - offset, &code_point);
+		items = transform_point(kind, text, length, offset + used, code_point, previous, mapped);
+		units = 0;
+		for (item = 0; item < items; item++) {
+			units += mapped[item] > 0xffffU ? 2U : 1U;
+			if (mapped[item] != code_point)
+				*changed = 1;
+		}
+		if (items != 1U)
+			*changed = 1;
+		if (units != used)
+			*sized = 1;
+		*count += units;
+		if (!wb_case_is_ignorable(code_point))
+			previous = code_point;
+	}
+	return previous;
+}
+
+/*
+ * Writes what a run of text becomes into units (as many as transform_measure counted) and, when map is not
+ * NULL, for each unit base plus where in the run its character starts, and base plus the run's length after
+ * the last.
+ */
+static void
+transform_write(
+	int kind,
+	const uint16_t *text,
+	size_t length,
+	size_t base,
+	uint32_t previous,
+	uint16_t *units,
+	size_t *map)
+{
+	uint32_t mapped[WB_CASE_MAX];
+	uint32_t code_point;
+	size_t offset;
+	size_t used;
+	size_t at;
+	size_t written;
+	unsigned items;
+	unsigned item;
+
+	at = 0;
+	for (offset = 0; offset < length; offset += used) {
+		used = wb_utf16_decode(text + offset, length - offset, &code_point);
+		items = transform_point(kind, text, length, offset + used, code_point, previous, mapped);
+		for (item = 0; item < items; item++) {
+			written = wb_utf16_encode(mapped[item], units + at);
+			if (map != NULL) {
+				map[at] = base + offset;
+				if (written == 2U)
+					map[at + 1U] = base + offset;
+			}
+			at += written;
+		}
+		if (!wb_case_is_ignorable(code_point))
+			previous = code_point;
+	}
+	if (map != NULL)
+		map[at] = base + length;
 }
 
 /* Maps one code point by a text-transform; next is where the text after it starts.  Reports how many code points it became. */
@@ -325,10 +370,6 @@ layout_text_unit(
 	const struct layout_box *box,
 	size_t source)
 {
-	size_t low;
-	size_t high;
-	size_t middle;
-
 	if (box->text_map == NULL) {
 		if (source <= box->text_source)
 			return 0;
@@ -336,17 +377,7 @@ layout_text_unit(
 			return box->text_length;
 		return source - box->text_source;
 	}
-	low = 0;
-	high = box->text_length;
-	while (low < high) {
-		middle = low + (high - low) / 2U;
-		if (box->text_map[middle] < source) {
-			low = middle + 1U;
-		} else {
-			high = middle;
-		}
-	}
-	return low;
+	return transform_find(box->text_map, box->text_length, source);
 }
 
 /* Finds the place in a text box's node's data nearest a unit of its text: inside what one character became, its start or end, whichever is nearer. */
@@ -373,4 +404,102 @@ layout_text_nearest(
 	if ((unit - start) * 2U < end - start)
 		return box->text_map[start];
 	return box->text_map[end];
+}
+
+/* Finds in a map of a text of length units the first unit whose place is at or after source. */
+static size_t
+transform_find(
+	const size_t *map,
+	size_t length,
+	size_t source)
+{
+	size_t low;
+	size_t high;
+	size_t middle;
+
+	low = 0;
+	high = length;
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		if (map[middle] < source) {
+			low = middle + 1U;
+		} else {
+			high = middle;
+		}
+	}
+	return low;
+}
+
+/* Prepares the text a form control shows, empty. */
+void
+layout_shown_init(
+	struct layout_shown *shown)
+{
+	wb_units_init(&shown->text);
+	shown->map = NULL;
+}
+
+/* Frees the text a form control shows. */
+void
+layout_shown_release(
+	struct layout_shown *shown)
+{
+	wb_units_release(&shown->text);
+	free(shown->map);
+	shown->map = NULL;
+}
+
+/*
+ * Makes the text a form control shows of a run of its value or label standing alone (its content starts with
+ * it) by a text-transform.  Returns 0 or ENOMEM.
+ */
+int
+layout_shown_transform(
+	int kind,
+	const uint16_t *text,
+	size_t length,
+	struct layout_shown *shown)
+{
+	size_t count;
+	int changed;
+	int sized;
+	int error;
+
+	/* Nothing of a former run stays. */
+	wb_units_clear(&shown->text);
+	free(shown->map);
+	shown->map = NULL;
+
+	/* Text that no character of changes shows as it is. */
+	changed = 0;
+	sized = 0;
+	count = length;
+	if (kind != CSS_TEXT_TRANSFORM_NONE)
+		(void)transform_measure(kind, text, length, 0, &count, &changed, &sized);
+	if (!changed)
+		return wb_units_append(&shown->text, text, length);
+
+	/* The transformed text, and where its units came from when characters changed their length. */
+	error = wb_units_reserve(&shown->text, count);
+	if (error != 0)
+		return error;
+	if (sized) {
+		shown->map = malloc((count + 1U) * sizeof(*shown->map));
+		if (shown->map == NULL)
+			return ENOMEM;
+	}
+	transform_write(kind, text, length, 0, 0, shown->text.data, shown->map);
+	shown->text.length = count;
+	return 0;
+}
+
+/* Finds the unit of the text a form control shows where a place in its run (0 to the run's length) is drawn. */
+size_t
+layout_shown_unit(
+	const struct layout_shown *shown,
+	size_t source)
+{
+	if (shown->map == NULL)
+		return source < shown->text.length ? source : shown->text.length;
+	return transform_find(shown->map, shown->text.length, source);
 }

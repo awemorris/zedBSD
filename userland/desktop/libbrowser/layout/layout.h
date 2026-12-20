@@ -991,6 +991,20 @@ size_t layout_text_source(const struct layout_box *box, size_t unit, int after);
 size_t layout_text_unit(const struct layout_box *box, size_t source);
 size_t layout_text_nearest(const struct layout_box *box, size_t unit);
 
+/*
+ * The text a form control shows of its value or label, which its text-transform made: map, when a character
+ * became a different number of units, gives for each unit where in the run its character starts (text.length + 1
+ * entries, malloc'd); NULL when unit i is drawn for the run's unit i.
+ */
+struct layout_shown {
+	struct wb_units text;
+	size_t *map;
+};
+void layout_shown_init(struct layout_shown *shown);
+void layout_shown_release(struct layout_shown *shown);
+int layout_shown_transform(int kind, const uint16_t *text, size_t length, struct layout_shown *shown);
+size_t layout_shown_unit(const struct layout_shown *shown, size_t source);
+
 /* Form controls (control.c). */
 int layout_control_measure(struct layout_tree *tree, struct layout_box *box);
 int layout_control_line(struct text_system *text, const struct css_style *style, layout_unit *line, layout_unit *ascent);
