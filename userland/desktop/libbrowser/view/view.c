@@ -424,7 +424,7 @@ static void view_commit_document(struct browser_view *view, const unsigned char 
 static int view_update(struct browser_view *view);
 static int view_update_page(struct browser_view *view);
 static void view_settle_network(struct browser_view *view);
-static void view_clamp_scroll(struct browser_view *view);
+static void view_clamp_scroll(struct browser_view *view, int user);
 static layout_unit view_scroll_limit(layout_unit document_height, unsigned height);
 static layout_unit view_scroll_clamped(layout_unit scroll, layout_unit document_height, unsigned height);
 static layout_unit view_overscroll_shift(double dy, unsigned height);
@@ -1472,7 +1472,7 @@ browser_view_scroll_to(
 	/* The new place, within the document. */
 	before = view->scroll_y;
 	view->scroll_y = layout_from_px((float)y);
-	view_clamp_scroll(view);
+	view_clamp_scroll(view, 1);
 
 	/* A change is drawn again. */
 	if (view->scroll_y != before)
@@ -5630,7 +5630,7 @@ view_update_page(
 
 	/* The page fits the view now, and the scroll stays inside the new document. */
 	view->resized = 0;
-	view_clamp_scroll(view);
+	view_clamp_scroll(view, 0);
 
 	/* The sticky boxes sit for the scroll the page has now. */
 	if (page_sticky_sync(view->page, view->scroll_y)) {
@@ -5677,13 +5677,14 @@ view_settle_network(
 /* Keeps the scroll between the top and the last view's worth of the document as it is laid out. */
 static void
 view_clamp_scroll(
-	struct browser_view *view)
+	struct browser_view *view,
+	int user)
 {
 	/* The place, within the furthest the page scrolls. */
 	view->scroll_y = view_scroll_clamped(view->scroll_y, view->page->layout.document_height, view->height);
 
 	/* The page's scripts see where the view is. */
-	page_set_scroll(view->page, view->page->scroll_x, layout_to_px(view->scroll_y));
+	page_set_scroll(view->page, view->page->scroll_x, layout_to_px(view->scroll_y), user);
 }
 
 /* Reports the furthest a document of a height scrolls in a view of a height: the document's height less the view's (0 when it fits). */
@@ -5794,7 +5795,7 @@ view_scroll(
 	/* The new place, within the document. */
 	before = view->scroll_y;
 	view->scroll_y += distance;
-	view_clamp_scroll(view);
+	view_clamp_scroll(view, 1);
 
 	/* A change is drawn again. */
 	if (view->scroll_y != before)
@@ -6314,7 +6315,7 @@ view_changed(
 
 		/* A document not laid out yet has no height to keep the scroll in: the layout does that once it is made. */
 		if (!page_needs_layout(view->page))
-			view_clamp_scroll(view);
+			view_clamp_scroll(view, 0);
 		view_redraw(view);
 	}
 

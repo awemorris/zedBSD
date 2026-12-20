@@ -3196,6 +3196,7 @@ page_frame_scroll_by(
 			document->scroll_x = next_x;
 			document->scroll_y = next_y;
 			dom_note_change(&document->node, DOM_CHANGE_SCROLL, NULL, NULL);
+			(void)bind_note_scroll(&document->node, 1);
 			return 1;
 		}
 		document = owner->node.document;

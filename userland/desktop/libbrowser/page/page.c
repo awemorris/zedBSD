@@ -754,11 +754,17 @@ void
 page_set_scroll(
 	struct page *page,
 	double x,
-	double y)
+	double y,
+	int user)
 {
+	int moved;
+
 	/* The two distances. */
+	moved = x != page->scroll_x || y != page->scroll_y;
 	page->scroll_x = x;
 	page->scroll_y = y;
+	if (moved)
+		(void)bind_note_scroll(&page->document->node, user);
 }
 
 /*

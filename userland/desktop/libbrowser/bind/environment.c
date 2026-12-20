@@ -558,6 +558,7 @@ bind_environment_trace(
 		vm_heap_mark(heap, pending[index]);
 	if (window->intersection_notify != NULL)
 		vm_heap_mark(heap, window->intersection_notify);
+	bind_scroll_trace(heap, window);
 
 	/* Succeeded: every pending observer's references are visible. */
 	return;
@@ -587,6 +588,7 @@ bind_environment_disconnect(
 	}
 	wb_vector_clear(&window->layout_pending);
 	wb_vector_clear(&window->layout_serving);
+	wb_vector_clear(&window->scroll_pending);
 	wb_vector_clear(&window->frame_callbacks);
 	window->rendering_requested = 0;
 	window->intersection_task_queued = 0;
@@ -3603,6 +3605,7 @@ bind_environment_release(
 	bind_mutation_release(window);
 	wb_vector_release(&window->layout_pending);
 	wb_vector_release(&window->layout_serving);
+	wb_vector_release(&window->scroll_pending);
 	wb_vector_release(&window->frame_callbacks);
 }
 
