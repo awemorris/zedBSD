@@ -75,6 +75,7 @@ static void frame_removed(struct dom_document *document, struct dom_node *node);
 static void frame_remove_subtree(struct dom_node *root);
 static int frame_unload_gather(struct dom_node *root, int with_root, struct bind_window ***list, size_t *count, size_t *capacity, unsigned depth);
 static int frame_windows_apply(struct bind_window *window, int what, int persisted);
+static int frame_remote_relative(struct bind_window *asker, struct bind_window *root, int top, vm_value *result);
 
 /* The sandbox tokens and the flags each clears. */
 static const struct {
@@ -736,9 +737,37 @@ bind_frame_navigate(
 }
 
 /*
+ * Gives the proxy through which a window of the agent of a frame of another agent (asker) sees that frame's parent, or
+ * with top set its top (root is the frame's top-level window): the root's own for the root, and the asker's own for
+ * another window of the agent, so that the messages and navigations through it are the asker's.
+ */
+static int
+frame_remote_relative(
+	struct bind_window *asker,
+	struct bind_window *root,
+	int top,
+	vm_value *result)
+{
+	/* A window that is gone sees nothing. */
+	*result = VM_VALUE_NULL;
+	if (asker == NULL || asker->detached)
+		return 0;
+
+	/* The root keeps its parent's and top's proxies. */
+	if (asker == root)
+		return bind_remote_relative(root, top ? BIND_REMOTE_TOP : BIND_REMOTE_PARENT, result);
+
+	/* Another window of the agent: its own proxy, one for the top and for the root's parent when that is the top. */
+	if (top || root->remote_parent_is_top)
+		return bind_remote_relative(asker, BIND_REMOTE_TOP, result);
+	return bind_remote_relative(asker, BIND_REMOTE_PARENT, result);
+}
+
+/*
  * Reports the window a window's parent (or, with top set, its outermost ancestor) is as the viewer sees it: the global
- * of a window the viewer reaches, the viewer's restricted view of another, and nothing (null) for a frame of another
- * agent that a window other than the viewer asks about.  The realm is the one whose script asked.
+ * of a window the viewer reaches, the viewer's restricted view of another, and a proxy for a window of another agent
+ * (frame_remote_relative), the asking window's: the caller's when a script of another window reads the relation
+ * directly, else the window of the realm.  The realm is the one whose native was called.
  */
 int
 bind_frame_relative(
@@ -749,16 +778,19 @@ bind_frame_relative(
 	vm_value *result)
 {
 	struct bind_window *relative;
+	struct bind_window *asker;
 	struct vm_object *global;
 	int status;
 
-	/* The top-level window of a frame of another agent sees its parent and top through a proxy, and no other window sees them. */
+	/* The window whose script asked: the caller of the getter when it is of another realm, else the window of the realm. */
 	*result = VM_VALUE_NULL;
-	if (window->remote_framed && !window->detached) {
-		if (viewer != window)
-			return 0;
-		return bind_remote_relative(window, top ? BIND_REMOTE_TOP : BIND_REMOTE_PARENT, result);
-	}
+	asker = bind_window_of(realm);
+	if (realm->caller != NULL && realm->caller->host != NULL && realm->caller != realm)
+		asker = bind_window_of(realm->caller);
+
+	/* The top-level window of a frame of another agent has its parent and top in other agents. */
+	if (window->remote_framed && !window->detached)
+		return frame_remote_relative(asker, window, top, result);
 
 	/* The relation remains readable from a saved detached Window; a top-level context has no separate ancestor global. */
 	global = top ? window->top_global : window->parent_global;
@@ -771,6 +803,10 @@ bind_frame_relative(
 	/* A global that is no live window's is not shown. */
 	if (relative == NULL)
 		return 0;
+
+	/* Under the top-level window of a frame of another agent, the top is in another agent too. */
+	if (top && relative != window && relative->remote_framed && !relative->detached && !window->detached)
+		return frame_remote_relative(asker, relative, 1, result);
 
 	/* A window of another origin (or an opaque one) is seen only through the restricted view. */
 	return bind_window_view(realm, viewer, relative, result);

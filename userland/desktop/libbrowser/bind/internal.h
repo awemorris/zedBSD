@@ -278,6 +278,16 @@ struct bind_webauthn_pending;
 #define BIND_SANDBOX_NAVIGATION		0x0200U
 #define BIND_SANDBOX_ALL		0x03ffU
 
+/* Where a window stands to the window that navigates it (bind_navigation_entry). */
+#define BIND_NAVIGATOR_SELF			0	/* the navigator itself, or a descendant of it */
+#define BIND_NAVIGATOR_TOP			1	/* the navigator's top-level window */
+#define BIND_NAVIGATOR_OTHER			2	/* any other window */
+
+/* Why a window's sandbox may not navigate another (HTML's allowed by sandboxing to navigate). */
+#define BIND_NAVIGATION_REFUSED_TOP		1	/* the top-level window: neither allow-top-navigation nor allow-top-navigation-by-user-activation */
+#define BIND_NAVIGATION_REFUSED_TOP_USER	2	/* the top-level window: allow-top-navigation-by-user-activation, without a user's activation */
+#define BIND_NAVIGATION_REFUSED_OTHER		3	/* neither the window itself, a descendant of it, nor its top-level window */
+
 /* A scroll event a rendering update fires: its target (a document node or an element) and its kind. */
 #define BIND_SCROLL_EVENT	0
 #define BIND_SCROLL_END		1
@@ -400,6 +410,18 @@ struct bind_window {
 	int opaque;
 	/* The document's active sandboxing flags (BIND_SANDBOX_*): its frame's sandbox and its parent's flags, fixed when it is made. */
 	unsigned sandbox;
+	/*
+	 * While a navigation entry of the window runs (bind_navigation_entry): the window whose script called it (the
+	 * navigator): its sandboxing flags, whether it acts on a user's activation, and where this window stands to it
+	 * (BIND_NAVIGATOR_*).
+	 */
+	unsigned navigator_sandbox;
+	int navigator_activation;
+	int navigator_relation;
+	/* How many navigation entries of the window are running; with none, the window is its own navigator. */
+	unsigned navigation_depth;
+	/* Whether this window's script is navigating another window on a user's activation (a click or a submission) right now. */
+	int navigation_activation;
 	const char *ready_state;
 	/* Set once the window's load event has finished dispatching. */
 	int load_ended;
@@ -1147,6 +1169,8 @@ int bind_navigator_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_implementation_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_array_push_node(struct bind_window *window, struct vm_object *array, struct dom_node *node);
 int bind_throw_dom(struct vm_realm *realm, const char *name, const char *message);
+int bind_navigation_entry(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_navigation_refusal(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 /* Makes a DOMRect (geometry.c). */
 int bind_rect_create(struct bind_window *window, double x, double y, double width, double height, vm_value *value);
 struct dom_node *bind_following(const struct dom_node *node, const struct dom_node *root);

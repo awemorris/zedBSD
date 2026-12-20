@@ -82,6 +82,9 @@ static int prelude_window_frame(struct vm_realm *realm, vm_value this_value, con
 static int prelude_set_window_wrapper(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_is_opaque(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sandbox_flags(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_navigator_relation(struct vm_realm *realm, struct bind_window *source, struct bind_window *target, int *relation);
+static int prelude_navigation_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_navigation_activation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_animation_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_media_matches(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_media_query_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1430,6 +1433,7 @@ prelude_frame_navigate(
 	struct bind_window *owner;
 	struct bind_window *child;
 	struct wb_buffer location;
+	int relation;
 	int present;
 	int started;
 	int status;
@@ -1444,6 +1448,15 @@ prelude_frame_navigate(
 	child = ((const struct vm_realm *)element->child_context)->host;
 	if (owner == NULL || owner->detached || !bind_window_reachable(window, owner) || child == NULL || child->frame != element)
 		return 0;
+
+	/* A sandboxed window navigates only itself and its descendants. */
+	if ((window->sandbox & BIND_SANDBOX_NAVIGATION) != 0U) {
+		status = prelude_navigator_relation(realm, window, child, &relation);
+		if (status != 0)
+			return status;
+		if (relation != BIND_NAVIGATOR_SELF)
+			return 0;
+	}
 
 	/* The frame loads it at its next scan. */
 	wb_buffer_init(&location);
@@ -1493,6 +1506,190 @@ prelude_sandbox_flags(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 	*result = vm_value_number((double)bind_window_of(realm)->sandbox);
+	return 0;
+}
+
+/*
+ * Where the window target stands to the window source, for the source's navigations (HTML's allowed by sandboxing to
+ * navigate): BIND_NAVIGATOR_SELF for the source itself and its descendants, BIND_NAVIGATOR_TOP for its top-level window
+ * (a window of this agent whose parent is of another agent is not one), BIND_NAVIGATOR_OTHER for any other.
+ */
+static int
+prelude_navigator_relation(
+	struct vm_realm *realm,
+	struct bind_window *source,
+	struct bind_window *target,
+	int *relation)
+{
+	struct bind_window *window;
+	struct bind_window *parent;
+	int status;
+
+	*relation = BIND_NAVIGATOR_SELF;
+	if (source == target)
+		return 0;
+	if (target->parent_global == NULL && !target->remote_framed) {
+		*relation = source->top_global == target->realm->global ? BIND_NAVIGATOR_TOP : BIND_NAVIGATOR_OTHER;
+		return 0;
+	}
+	for (window = target; window->parent_global != NULL; window = parent) {
+		status = bind_window_of_global(realm, vm_value_cell(window->parent_global), &parent);
+		if (status != 0)
+			return status;
+		if (parent == NULL || parent == window)
+			break;
+		if (parent == source)
+			return 0;
+	}
+	*relation = BIND_NAVIGATOR_OTHER;
+	return 0;
+}
+
+/*
+ * A navigation entry called (bind_navigation_entry's function): the function it wraps, with the window whose script
+ * called it as the navigator (this window when its own script did, or none of another window).
+ */
+static int
+prelude_navigation_call(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct bind_window *source;
+	struct vm_function *callee;
+	unsigned saved_sandbox;
+	int saved_activation;
+	int saved_relation;
+	int relation;
+	int status;
+
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	callee = js_builtin_callee(realm);
+	source = window;
+	if (realm->caller != NULL && realm->caller != realm && realm->caller->host != NULL)
+		source = bind_window_of(realm->caller);
+	status = prelude_navigator_relation(realm, source, window, &relation);
+	if (status != 0)
+		return status;
+	saved_sandbox = window->navigator_sandbox;
+	saved_activation = window->navigator_activation;
+	saved_relation = window->navigator_relation;
+	window->navigator_sandbox = source->sandbox;
+	window->navigator_activation = source->navigation_activation;
+	window->navigator_relation = relation;
+	window->navigation_depth++;
+	status = vm_call(realm, callee->data, this_value, args, count, result);
+	window->navigation_depth--;
+	window->navigator_sandbox = saved_sandbox;
+	window->navigator_activation = saved_activation;
+	window->navigator_relation = saved_relation;
+	return status;
+}
+
+/*
+ * navigationEntry(fn): fn as a function that the scripts of any window call to navigate this window, or through this
+ * window's proxies a window of another agent (Location's setters and methods).  While it runs,
+ * navigationRefusal(kind) tells whether the window whose script called it may navigate the window.
+ */
+int
+bind_navigation_entry(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_function *function;
+	vm_value inner;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	inner = js_argument(args, count, 0);
+	if (!vm_value_is_callable(inner))
+		return vm_throw_type_error(realm, "navigationEntry: parameter 1 is not a function.");
+	status = js_builtin_function(realm, "", 1, prelude_navigation_call, NULL, &function);
+	if (status != 0)
+		return status;
+	function->data = inner;
+	*result = vm_value_cell(function);
+	return 0;
+}
+
+/*
+ * navigationRefusal(kind): why the window whose script called the running navigation entry may not navigate this
+ * window (kind undefined), or the window of another agent this window's proxy of that kind is (BIND_REMOTE_*), by its
+ * sandbox (BIND_NAVIGATION_REFUSED_*), or 0 when it may.
+ */
+int
+bind_navigation_refusal(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	unsigned sandbox;
+	vm_value kind;
+	int relation;
+	int activation;
+	int top;
+	int refusal;
+
+	UNUSED_PARAMETER(this_value);
+	window = bind_window_of(realm);
+	kind = js_argument(args, count, 0);
+
+	/* Called outside a navigation entry: no other window's script asked, so the window's own sandbox applies to itself. */
+	sandbox = window->navigator_sandbox;
+	relation = window->navigator_relation;
+	activation = window->navigator_activation;
+	if (window->navigation_depth == 0U) {
+		sandbox = window->sandbox;
+		relation = BIND_NAVIGATOR_SELF;
+		activation = window->navigation_activation;
+	}
+
+	/* The navigator's top-level window, or a window that is neither it, a descendant of it nor its top-level window. */
+	if (kind == vm_value_int32(BIND_REMOTE_TOP))
+		top = 1;
+	else if (kind == vm_value_int32(BIND_REMOTE_PARENT))
+		top = window->remote_parent_is_top;
+	else if (relation == BIND_NAVIGATOR_SELF)
+		top = -1;
+	else
+		top = kind == VM_VALUE_UNDEFINED && relation == BIND_NAVIGATOR_TOP;
+
+	refusal = 0;
+	if (sandbox != 0U && top == 0 && (sandbox & BIND_SANDBOX_NAVIGATION) != 0U)
+		refusal = BIND_NAVIGATION_REFUSED_OTHER;
+	if (sandbox != 0U && top == 1 && (sandbox & BIND_SANDBOX_TOP) != 0U) {
+		if ((sandbox & BIND_SANDBOX_TOP_USER) != 0U)
+			refusal = BIND_NAVIGATION_REFUSED_TOP;
+		else if (!activation)
+			refusal = BIND_NAVIGATION_REFUSED_TOP_USER;
+	}
+	*result = vm_value_int32(refusal);
+	return 0;
+}
+
+/* setNavigationActivation(on): whether this window's script now navigates another on a user's activation. */
+static int
+prelude_set_navigation_activation(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	bind_window_of(realm)->navigation_activation = js_argument(args, count, 0) == VM_VALUE_TRUE;
 	return 0;
 }
 
@@ -3718,6 +3915,18 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "sandboxFlags", 0, prelude_sandbox_flags, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "sandboxFlags", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "navigationEntry", 1, bind_navigation_entry, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "navigationEntry", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "navigationRefusal", 1, bind_navigation_refusal, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "navigationRefusal", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setNavigationActivation", 1, prelude_set_navigation_activation, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "setNavigationActivation", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "isOpaque", 0, prelude_is_opaque, NULL, &function);
 	if (status == 0)

@@ -218,10 +218,21 @@ static const char remote_source[] =
 	"    r = get();\n"
 	"    return [r, Object.freeze(ports)];\n"
 	"  }\n"
+	"  var REFUSALS = [null,\n"
+	"    \"The frame attempting navigation of the top-level window is sandboxed, but the flag of 'allow-top-navigation' or 'allow-top-navigation-by-user-activation' is not set.\",\n"
+	"    \"The frame attempting navigation of the top-level window is sandboxed with the 'allow-top-navigation-by-user-activation' flag, but has no user activation (aka gesture).\",\n"
+	"    'The frame attempting navigation is sandboxed, and is therefore disallowed from navigating its ancestors.'];\n"
 	"  function make(kind, frame, owner) {\n"
 	"    var proxy, location, post, replace, noop;\n"
 	"    function closed() { return native.info(kind, frame, 0) !== 0; }\n"
-	"    function go(url, replacing) { native.navigate(kind, frame, String(url), replacing); }\n"
+	"    function go(url, replacing, what) {\n"
+	"      var refusal = native.navigationRefusal(kind);\n"
+	"      if (refusal) {\n"
+	"        console.error(\"Unsafe attempt to initiate navigation for a frame of another origin from a sandboxed frame. \" + REFUSALS[refusal]);\n"
+	"        throw new DOMException(what + \": The current window does not have permission to navigate the target frame to '\" + String(url) + \"'.\", 'SecurityError');\n"
+	"      }\n"
+	"      native.navigate(kind, frame, String(url), replacing);\n"
+	"    }\n"
 	"    function relative(k) {\n"
 	"      if (kind === CHILD) return k === 'top' ? owner.top : owner;\n"
 	"      return g.top;\n"
@@ -243,7 +254,8 @@ static const char remote_source[] =
 	"      }\n"
 	"      native.post(kind, frame, write(message, list), target);\n"
 	"    } }.postMessage;\n"
-	"    replace = { replace(url) { go(url, true); } }.replace;\n"
+	"    replace = native.navigationEntry(function (url) { go(url, true, \"Failed to execute 'replace' on 'Location'\"); });\n"
+	"    Object.defineProperty(replace, 'name', { value: 'replace', configurable: true });\n"
 	"    noop = { focus() {} }.focus;\n"
 	"    location = new Proxy(Object.create(null), {\n"
 	"      get: function (t, k) {\n"
@@ -252,7 +264,7 @@ static const char remote_source[] =
 	"        if (k === Symbol.toStringTag) return 'Location';\n"
 	"        throw blocked();\n"
 	"      },\n"
-	"      set: function (t, k, v) { if (k === 'href') { go(v, false); return true; } throw blocked(); },\n"
+	"      set: native.navigationEntry(function (t, k, v) { if (k === 'href') { go(v, false, \"Failed to set the 'href' property on 'Location'\"); return true; } throw blocked(); }),\n"
 	"      has: function () { throw blocked(); },\n"
 	"      ownKeys: function () { return []; },\n"
 	"      getOwnPropertyDescriptor: function () { throw blocked(); },\n"
@@ -277,7 +289,7 @@ static const char remote_source[] =
 	"        if (k === Symbol.toStringTag) return 'Window';\n"
 	"        throw blocked();\n"
 	"      },\n"
-	"      set: function (t, k, v) { if (k === 'location') { go(v, false); return true; } throw blocked(); },\n"
+	"      set: native.navigationEntry(function (t, k, v) { if (k === 'location') { go(v, false, \"Failed to set the 'location' property on 'Window'\"); return true; } throw blocked(); }),\n"
 	"      has: function (t, k) { return k === 'postMessage' || k === 'closed' || k === 'length' || k === 'location' || k === 'window' ||\n"
 	"        k === 'self' || k === 'frames' || k === 'parent' || k === 'top' || k === 'opener' || k === 'focus' || k === 'blur' || k === 'close'; },\n"
 	"      ownKeys: function () { return []; },\n"
@@ -655,6 +667,8 @@ bind_remote_ready(
 		{ "setRemote", 3, remote_set },
 		{ "post", 4, remote_post },
 		{ "navigate", 4, remote_navigate },
+		{ "navigationEntry", 1, bind_navigation_entry },
+		{ "navigationRefusal", 1, bind_navigation_refusal },
 		{ "info", 3, remote_info },
 		{ "detach", 1, remote_detach },
 		{ "detached", 1, remote_detached },

@@ -697,8 +697,19 @@
       fireNavigate({ type: handling, url: url, navState: o.navState, sameDocument: false, sourceElement: o.sourceElement,
         formData: o.formData, downloadRequest: o.downloadRequest, user: o.user });
     }
-    // Location's navigation: before the load event finishes, a new entry replaces the current one.
-    function locationNavigate(url, handling) {
+    // Why a sandboxed window whose script set this window's location may not navigate it (bind/internal.h's BIND_NAVIGATION_REFUSED_*).
+    var NAVIGATION_REFUSALS = [null,
+      "The frame attempting navigation of the top-level window is sandboxed, but the flag of 'allow-top-navigation' or 'allow-top-navigation-by-user-activation' is not set.",
+      "The frame attempting navigation of the top-level window is sandboxed with the 'allow-top-navigation-by-user-activation' flag, but has no user activation (aka gesture).",
+      'The frame attempting navigation is sandboxed, and is therefore disallowed from navigating its ancestors.'];
+    // Location's navigation (what names the setter or the method for the error): the window whose script asked must be allowed by its
+    // sandbox to navigate this one; before the load event finishes, a new entry replaces the current one.
+    function locationNavigate(url, handling, what) {
+      var refusal = native.navigationRefusal();
+      if (refusal) {
+        console.error("Unsafe attempt to initiate navigation for frame with URL '" + docURL() + "' from a sandboxed frame. " + NAVIGATION_REFUSALS[refusal]);
+        throw domError('SecurityError', what + ": The current window does not have permission to navigate the target frame to '" + url + "'.");
+      }
       if (handling === 'auto' && !native.loadEnded()) handling = 'replace';
       navigateTo(url, { history: handling, navState: null });
     }
@@ -949,55 +960,66 @@
         commit: function () { updateURLAndHistory(target, classic, handling); } });
     }
 
-    // Location's setters and methods navigate (the getters read the document's URL).
+    // Location's setters and methods navigate (the getters read the document's URL), as entries that know which window's script called them.
+    function navigationEntry(name, f) {
+      var entry = native.navigationEntry(f);
+      Object.defineProperty(entry, 'name', { value: name, configurable: true });
+      return entry;
+    }
+    function setHref(v) {
+      var u = resolveURL(v);
+      if (u === null) throw invalid(v);
+      locationNavigate(u, 'auto', "Failed to set the 'href' property on 'Location'");
+    }
     function locationSetter(name, apply) {
       Object.defineProperty(LocationProto, name, {
         get: Object.getOwnPropertyDescriptor(LocationProto, name).get,
-        set: function (v) { apply(String(v)); },
+        set: navigationEntry('set ' + name, function (v) { apply(String(v)); }),
         configurable: true, enumerable: true
       });
     }
     function invalid(u) { return domError('SyntaxError', "'" + u + "' is not a valid URL."); }
-    locationSetter('href', function (v) {
-      var u = resolveURL(v);
-      if (u === null) throw invalid(v);
-      locationNavigate(u, 'auto');
-    });
+    locationSetter('href', setHref);
     locationSetter('hash', function (v) {
       var u, now = docURL();
       if (v.charAt(0) === '#') v = v.slice(1);
       u = resolveURL(noFrag(now) + '#' + v);
       if (u === null || frag(u) === frag(now)) return;
-      locationNavigate(u, 'auto');
+      locationNavigate(u, 'auto', "Failed to set the 'hash' property on 'Location'");
     });
     ['search', 'pathname', 'host', 'hostname', 'port', 'protocol'].forEach(function (name) {
       locationSetter(name, function (v) {
         var u = new URL(docURL());
         u[name] = v;
         if (name === 'protocol' && u.protocol !== 'http:' && u.protocol !== 'https:') return;
-        locationNavigate(u.href, 'auto');
+        locationNavigate(u.href, 'auto', "Failed to set the '" + name + "' property on 'Location'");
       });
     });
-    def(LocationProto, 'assign', function assign(url) {
+    def(LocationProto, 'assign', navigationEntry('assign', function (url) {
       var u = resolveURL(url);
       if (u === null) throw invalid(url);
-      locationNavigate(u, 'auto');
-    });
-    def(LocationProto, 'replace', function replace(url) {
+      locationNavigate(u, 'auto', "Failed to execute 'assign' on 'Location'");
+    }));
+    def(LocationProto, 'replace', navigationEntry('replace', function (url) {
       var u = resolveURL(url);
       if (u === null) throw invalid(url);
-      locationNavigate(u, 'replace');
-    });
+      locationNavigate(u, 'replace', "Failed to execute 'replace' on 'Location'");
+    }));
     def(LocationProto, 'reload', function reload() { locationReload(); });
     (function () {
       var loc = g.location, d = Object.getOwnPropertyDescriptor(g, 'location'), proto, dd;
       if (d && d.configurable) {
-        Object.defineProperty(g, 'location', { get: function () { return loc; }, set: function (v) { loc.href = v; }, configurable: true, enumerable: true });
+        Object.defineProperty(g, 'location', { get: function () { return loc; }, set: navigationEntry('set location', function (v) { setHref(String(v)); }),
+          configurable: true, enumerable: true });
       }
       for (proto = document; proto && !Object.prototype.hasOwnProperty.call(proto, 'location'); proto = Object.getPrototypeOf(proto));
       dd = proto ? Object.getOwnPropertyDescriptor(proto, 'location') : null;
       if (dd && dd.get && dd.configurable) {
-        Object.defineProperty(proto, 'location', { get: dd.get, set: function (v) { var l = dd.get.call(this); if (l) l.href = v; },
+        Object.defineProperty(proto, 'location', { get: dd.get, set: navigationEntry('set location', function (v) {
+            var l = dd.get.call(this);
+            if (l === loc) setHref(String(v));
+            else if (l) l.href = v;
+          }),
           configurable: true, enumerable: dd.enumerable });
       }
     })();
@@ -1083,7 +1105,12 @@
       console.error("Blocked opening '" + u + "' in a new window because " + why + '.');
       return false;
     }
+    // The windows navigated check this one's sandbox, with the user's activation when a user's click or submission asked.
     function navigateTarget(name, u, source, formData, user) {
+      native.setNavigationActivation(user === true);
+      try { return navigateNamed(name, u, source, formData, user); } finally { native.setNavigationActivation(false); }
+    }
+    function navigateNamed(name, u, source, formData, user) {
       var w, f = native.sandboxFlags(), found = { element: null };
       if (/^\s*_top\s*$/i.test(name) || (/^\s*_parent\s*$/i.test(name) && g.parent === g.top)) {
         if (!topAllowed(user)) return sandboxRefused("the 'allow-top-navigation' permission is not set", u);
@@ -1110,7 +1137,11 @@
       // The element that started it, for the navigate event of the window that is navigated.
       if (source) Object.defineProperty(w, '__zedSource', { value: source, writable: true, configurable: true, enumerable: false });
       if (formData) Object.defineProperty(w, '__zedForm', { value: formData, writable: true, configurable: true, enumerable: false });
-      try { w.location.assign(u); } catch (e) { return false; }
+      try { w.location.assign(u); } catch (e) {
+        // Refused: the target's next navigation is not this one.
+        try { if (source) delete w.__zedSource; if (formData) delete w.__zedForm; } catch (e2) { /* a window that cannot be reached holds neither */ }
+        return false;
+      }
       return true;
     }
     (function () {
