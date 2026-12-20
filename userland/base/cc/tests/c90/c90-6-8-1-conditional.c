@@ -374,12 +374,26 @@ check_types(void)
 	C90_CHECK(unsigned_range == 1);
 	C90_CHECK(unsigned_compare == 1);
 
-	/* 6.8.1: the macros of the limits header can be used and have the values of the compiler. */
+	/*
+	 * 6.8.1: the macros of the limits header can be used and have the values
+	 * of the compiler.  The arithmetic of a conditional is 64 bits on every
+	 * target, so ULONG_MAX + 1 wraps to zero where unsigned long has 64 bits
+	 * and is 2 to the 32nd where it has 32 bits.
+	 */
+#if ULONG_MAX > 0xffffffffUL
 #if LONG_MAX == 9223372036854775807L && INT_MAX == 2147483647 && CHAR_BIT == 8 && SHRT_MAX == 32767
 	limits = 1;
 #endif
 #if ULONG_MAX + 1 == 0 && UINT_MAX + 1 == 4294967296
 	wrap = 1;
+#endif
+#else
+#if LONG_MAX == 2147483647L && INT_MAX == 2147483647 && CHAR_BIT == 8 && SHRT_MAX == 32767
+	limits = 1;
+#endif
+#if ULONG_MAX + 1 == 4294967296 && UINT_MAX + 1 == 4294967296
+	wrap = 1;
+#endif
 #endif
 	C90_CHECK(limits == 1);
 	C90_CHECK(wrap == 1);

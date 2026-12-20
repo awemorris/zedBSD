@@ -11,7 +11,21 @@
  * Clauses: 6.5.2.3.
  */
 
+#include <limits.h>
+
 #include "c90check.h"
+
+/* The sizes of the structures below: a pointer is as wide as long, 8 bytes on the LP64 targets and 4 on the ILP32 targets, and m68k aligns int to 2. */
+#if defined(__m68k__)
+#define SIZE_EARLY 6
+#else
+#define SIZE_EARLY 8
+#endif
+#if ULONG_MAX > 0xffffffffUL
+#define SIZE_TREE_NODE 24
+#else
+#define SIZE_TREE_NODE 12
+#endif
 
 /* A tag declared with no members, completed later; a pointer to it can be declared before then. */
 struct early;
@@ -153,7 +167,7 @@ check_incomplete_types(void)
 	C90_CHECK(early_pointer == &object);
 
 	/* 6.5.2.3: the size of the structure is known after its completion. */
-	C90_CHECK(sizeof(struct early) == 8);
+	C90_CHECK(sizeof(struct early) == SIZE_EARLY);
 	C90_CHECK(sizeof *early_pointer == sizeof(struct early));
 }
 
@@ -194,7 +208,7 @@ check_mutual_references(void)
 	C90_CHECK(keys == 60);
 	C90_CHECK(root.left->left == 0);
 	C90_CHECK(sizeof(tree_node) == sizeof(struct tree_node));
-	C90_CHECK(sizeof(tree_node) == 24);
+	C90_CHECK(sizeof(tree_node) == SIZE_TREE_NODE);
 }
 
 /* Checks that a tag declared in an inner scope hides the one of the outer scope. */
@@ -258,7 +272,11 @@ check_other_tags(void)
 
 	/* 6.5.2.3: a union tag and an enumeration tag declare objects of those types. */
 	C90_CHECK(either.integer == 65);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+	C90_CHECK(either.character == 0);
+#else
 	C90_CHECK(either.character == 'A');
+#endif
 	C90_CHECK(choice == TAGGED_ONE);
 	C90_CHECK(sizeof(union tagged_union) == sizeof(int));
 	C90_CHECK(sizeof(enum tagged_enum) == sizeof(int));

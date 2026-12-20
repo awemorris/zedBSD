@@ -15,6 +15,8 @@
  * defines the direction that way.  The values are compared, never printed.
  */
 
+#include <limits.h>
+
 #include "c90check.h"
 
 /* Checks the conversion of a floating value to an integer type, which discards the fraction. */
@@ -72,15 +74,25 @@ check_float_to_integer(void)
 	/* 6.2.1.3: an integral value is converted without change. */
 	C90_CHECK((int)3.0 == 3);
 	C90_CHECK((int)-3.0 == -3);
+#if ULONG_MAX > 0xffffffffUL
 	C90_CHECK((long)1e10 == 10000000000L);
 	C90_CHECK((long)-1e10 == -10000000000L);
+#else
+	C90_CHECK((long)1e9 == 1000000000L);
+	C90_CHECK((long)-1e9 == -1000000000L);
+#endif
 
 	/* 6.2.1.3: the conversion to an unsigned type of a value in its range truncates the same way. */
 	C90_CHECK((unsigned int)3.99 == 3U);
 	C90_CHECK((unsigned int)4294967295.0 == 4294967295U);
 	C90_CHECK((unsigned char)255.9 == 255);
+#if ULONG_MAX > 0xffffffffUL
 	C90_CHECK((unsigned long)1e19 == 10000000000000000000UL);
 	C90_CHECK((unsigned long)18446744073709549568.0 == 18446744073709549568UL);
+#else
+	C90_CHECK((unsigned long)4e9 == 4000000000UL);
+	C90_CHECK((unsigned long)4294967295.0 == 4294967295UL);
+#endif
 
 	/* 6.2.1.3: the conversion to a narrow signed type of a value in its range is exact. */
 	C90_CHECK((signed char)-127.5 == -127);
@@ -99,9 +111,14 @@ check_integer_to_float(void)
 
 	/* Gives the variables values that are exact and values that are not exactly representable. */
 	small = -12;
+#if ULONG_MAX > 0xffffffffUL
 	large = 9007199254740993L;
-	unsigned_large = 4000000000U;
 	unsigned_wide = 18446744073709551615UL;
+#else
+	large = 16777217L;
+	unsigned_wide = 4294967295UL;
+#endif
+	unsigned_large = 4000000000U;
 
 	/* 6.2.1.3: an integer that the floating type can hold is converted exactly. */
 	C90_CHECK((double)small == -12.0);
@@ -116,14 +133,25 @@ check_integer_to_float(void)
 	C90_CHECK((float)16777219 == 16777220.0F);
 	C90_CHECK((float)16777218 == 16777218.0F);
 	C90_CHECK((float)-16777217 == -16777216.0F);
+#if ULONG_MAX > 0xffffffffUL
 	C90_CHECK((double)large == 9007199254740992.0);
 	C90_CHECK((double)9007199254740995L == 9007199254740996.0);
+#else
+	C90_CHECK((float)large == 16777216.0F);
+	C90_CHECK((float)16777219L == 16777220.0F);
+#endif
 
 	/* 6.2.1.3: an unsigned value of the full width is converted by its unsigned value, not as a negative number. */
-	C90_CHECK((double)unsigned_wide == 18446744073709551616.0);
 	C90_CHECK((double)unsigned_wide > 0.0);
 	C90_CHECK((float)unsigned_large > 0.0F);
+#if ULONG_MAX > 0xffffffffUL
+	C90_CHECK((double)unsigned_wide == 18446744073709551616.0);
 	C90_CHECK((long double)unsigned_wide == 18446744073709551615.0L);
+#else
+	C90_CHECK((double)unsigned_wide == 4294967295.0);
+	C90_CHECK((float)unsigned_wide == 4294967296.0F);
+	C90_CHECK((long double)unsigned_wide == 4294967295.0L);
+#endif
 
 	/* 6.2.1.3: a small integer converts to every floating type and compares equal to it. */
 	C90_CHECK((float)1 == 1.0F);

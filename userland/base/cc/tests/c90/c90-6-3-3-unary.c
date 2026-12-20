@@ -273,7 +273,11 @@ check_complement_and_not(void)
 	C90_CHECK(~unsigned_zero == UINT_MAX);
 	C90_CHECK(~long_zero == ULONG_MAX);
 	C90_CHECK(~0U == 4294967295U);
+#if ULONG_MAX > 0xffffffffUL
 	C90_CHECK(~0UL == 18446744073709551615UL);
+#else
+	C90_CHECK(~0UL == 4294967295UL);
+#endif
 
 	/* 6.3.3.3: the complement of a narrow operand is that of the promoted int, so the high bits are set. */
 	C90_CHECK(~byte == -16);

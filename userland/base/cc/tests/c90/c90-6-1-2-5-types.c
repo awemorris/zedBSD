@@ -124,14 +124,25 @@ check_sizes(void)
 	C90_CHECK(sizeof(float) <= sizeof(double));
 	C90_CHECK(sizeof(double) <= sizeof(long double));
 
-	/* 6.1.2.5: the sizes of the LP64 implementation. */
+	/* 6.1.2.5: the sizes of the implementation: long and pointers are 64 bits on the LP64 targets and 32 bits on the ILP32 targets. */
 	C90_CHECK(sizeof(short) == 2);
 	C90_CHECK(sizeof(int) == 4);
+#if ULONG_MAX > 0xffffffffUL
 	C90_CHECK(sizeof(long) == 8);
 	C90_CHECK(sizeof(void *) == 8);
+#else
+	C90_CHECK(sizeof(long) == 4);
+	C90_CHECK(sizeof(void *) == 4);
+#endif
 	C90_CHECK(sizeof(float) == 4);
 	C90_CHECK(sizeof(double) == 8);
+
+	/* 6.1.2.5: long double is binary64, as wide as double, on some targets, and the x87 or binary128 format in 16 bytes on the others. */
+#if defined(__x86_64__) || defined(__aarch64__) || defined(__riscv)
 	C90_CHECK(sizeof(long double) == 16);
+#else
+	C90_CHECK(sizeof(long double) == 8);
+#endif
 
 	/* 6.1.2.5: the range of the nonnegative values of a signed type fits the unsigned type of the same size. */
 	C90_CHECK((unsigned int)INT_MAX <= UINT_MAX);

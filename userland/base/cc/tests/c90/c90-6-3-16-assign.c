@@ -11,6 +11,8 @@
  * Clauses: 6.3.16.
  */
 
+#include <limits.h>
+
 #include "c90check.h"
 
 /* A structure copied by assignment. */
@@ -218,8 +220,13 @@ check_compound(void)
 	C90_CHECK(real == 2.5);
 	real += 1;
 	C90_CHECK(real == 3.5);
+#if ULONG_MAX > 0xffffffffUL
 	wide *= 1000000000L;
 	C90_CHECK(wide == 100000000000L);
+#else
+	wide *= 10000000L;
+	C90_CHECK(wide == 1000000000L);
+#endif
 
 	/* 6.3.16.2: the value of a compound assignment is the new value of the left operand. */
 	x = 1;
@@ -335,11 +342,16 @@ check_aggregates_and_pointers(void)
 	C90_CHECK((first = second).number == 8);
 	C90_CHECK(first.name[1] == 'X');
 
-	/* 6.3.16.1: a union is assigned as a whole, so all of its bytes are copied. */
+	/* 6.3.16.1: a union is assigned as a whole, so all of its bytes are copied, in the byte order of the target. */
 	copy = cell;
 	C90_CHECK(copy.integer == 0x01020304);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+	C90_CHECK(copy.bytes[0] == 1);
+	C90_CHECK(copy.bytes[3] == 4);
+#else
 	C90_CHECK(copy.bytes[0] == 4);
 	C90_CHECK(copy.bytes[3] == 1);
+#endif
 	copy.integer = 0;
 	C90_CHECK(cell.integer == 0x01020304);
 }

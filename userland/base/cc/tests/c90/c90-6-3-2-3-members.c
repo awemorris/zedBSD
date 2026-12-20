@@ -11,8 +11,9 @@
  * Clauses: 6.3.2.3.
  *
  * Reading a union member other than the one last stored reads the stored
- * bytes as the other type; the targets are little endian, as the processor
- * ABIs define.
+ * bytes as the other type, in the byte order of the processor ABI: little
+ * endian on x86_64, arm64, riscv64 and i386, big endian on ppc32, ppc64 and
+ * m68k.
  */
 
 #include "c90check.h"
@@ -235,14 +236,23 @@ check_unions(void)
 	C90_CHECK(read_kind_and_size(&shape) == 809);
 	C90_CHECK(shape.three.extra_three == 2.5);
 
-	/* 6.3.2.3: an integer member and a byte array member share storage, so the bytes are the little-endian ones. */
+	/* 6.3.2.3: an integer member and a byte array member share storage, so the bytes are the ones of the target's byte order. */
 	bytes.word = 0x01020304U;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+	C90_CHECK(bytes.byte[0] == 1);
+	C90_CHECK(bytes.byte[1] == 2);
+	C90_CHECK(bytes.byte[2] == 3);
+	C90_CHECK(bytes.byte[3] == 4);
+	rebuilt = ((unsigned int)bytes.byte[0] << 24) | ((unsigned int)bytes.byte[1] << 16) |
+		  ((unsigned int)bytes.byte[2] << 8) | (unsigned int)bytes.byte[3];
+#else
 	C90_CHECK(bytes.byte[0] == 4);
 	C90_CHECK(bytes.byte[1] == 3);
 	C90_CHECK(bytes.byte[2] == 2);
 	C90_CHECK(bytes.byte[3] == 1);
 	rebuilt = (unsigned int)bytes.byte[0] | ((unsigned int)bytes.byte[1] << 8) |
 		  ((unsigned int)bytes.byte[2] << 16) | ((unsigned int)bytes.byte[3] << 24);
+#endif
 	C90_CHECK(rebuilt == 0x01020304U);
 
 	/* 6.3.2.3: reading the other integer member of a union reads the same bits with the other signedness. */
@@ -250,6 +260,10 @@ check_unions(void)
 	C90_CHECK(bytes.signed_word == -1);
 	bytes.signed_word = -2;
 	C90_CHECK(bytes.word == 0xfffffffeU);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+	bytes.byte[3] = 7;
+#else
 	bytes.byte[0] = 7;
+#endif
 	C90_CHECK((bytes.word & 0xffU) == 7U);
 }
