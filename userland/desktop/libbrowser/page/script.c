@@ -663,6 +663,7 @@ script_request_sync(
 	}
 
 	/* The request with its method, headers and body, waited for. */
+	memset(&send, 0, sizeof(send));
 	send.method = request->method;
 	send.headers = request->headers;
 	send.body = request->body;
@@ -728,6 +729,7 @@ script_request(
 			entry->page = page;
 			entry->done = done;
 			entry->done_context = done_context;
+			memset(&send, 0, sizeof(send));
 			send.method = request->method;
 			send.headers = request->headers;
 			send.body = request->body;
@@ -758,6 +760,7 @@ script_request(
 	if (error == 0 && remote) {
 		struct net_response response;
 
+		memset(&send, 0, sizeof(send));
 		send.method = request->method;
 		send.headers = request->headers;
 		send.body = request->body;

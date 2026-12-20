@@ -290,6 +290,8 @@ struct net_request {
 	size_t body_length;
 	int has_body;
 	int plain;
+	int credentials;
+	int cookies_off;
 	struct net_timing timing;
 	uint64_t wait_order;
 	uint64_t step_round;
@@ -711,7 +713,10 @@ loader_start(
 
 	/* What a script added: the method, the header lines and the body, copied. */
 	if (send != NULL) {
-		made->plain = (send->method == NULL || strcmp(send->method, "GET") == 0) && send->headers == NULL && send->body == NULL;
+		made->plain = (send->method == NULL || strcmp(send->method, "GET") == 0) && send->headers == NULL && send->body == NULL
+		    && send->credentials == NET_CREDENTIALS_INCLUDE;
+		made->credentials = send->credentials;
+		made->cookies_off = send->credentials == NET_CREDENTIALS_OMIT;
 		if (send->method != NULL)
 			made->method = strdup(send->method);
 		if (send->headers != NULL)
@@ -2604,7 +2609,7 @@ loader_finish(
 	}
 
 	/* The response, parsed from its bytes. */
-	error = net_http_parse_response(request->loader->cookies, &request->url, &request->raw, &request->response, &location);
+	error = net_http_parse_response(request->cookies_off ? NULL : request->loader->cookies, &request->url, &request->raw, &request->response, &location);
 	wb_buffer_clear(&request->raw);
 	if (error != 0) {
 		wb_buffer_release(&url_text);
@@ -2703,6 +2708,10 @@ loader_finish(
 		request->body_length = 0;
 		request->has_body = 0;
 	}
+
+	/* A request that keeps cookies only in its own origin stops once a hop leaves it. */
+	if (request->credentials == NET_CREDENTIALS_SAME_ORIGIN && !net_url_same_origin(&request->url, &next))
+		request->cookies_off = 1;
 
 	/* The request starts again there, its times from the start; the place it held is given up, which another request may take. */
 	net_url_release(&request->url);
@@ -2960,6 +2969,7 @@ loader_prepare(
 
 	/* The text, keeping the connection. */
 	wb_buffer_clear(&request->request);
+	memset(&send, 0, sizeof(send));
 	send.method = request->method;
 	send.headers = request->headers;
 	send.body = NULL;
@@ -2971,7 +2981,7 @@ loader_prepare(
 
 	/* The text of the request. */
 	send.body_length = request->body_length;
-	error = net_http_request_text_send(request->loader->cookies, &request->url, &request->request, 1, lines, request->kind, &send);
+	error = net_http_request_text_send(request->cookies_off ? NULL : request->loader->cookies, &request->url, &request->request, 1, lines, request->kind, &send);
 	wb_buffer_release(&extra);
 	if (error != 0)
 		return error;

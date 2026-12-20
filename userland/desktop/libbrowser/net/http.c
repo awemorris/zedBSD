@@ -194,6 +194,10 @@ net_http_fetch_send(
 	if (error != 0)
 		return error;
 
+	/* A request that sends no cookies leaves the jar out. */
+	if (send != NULL && send->credentials == NET_CREDENTIALS_OMIT)
+		jar = NULL;
+
 	/* Each request, then the next one a redirect names. */
 	wb_buffer_init(&location);
 	current = send;
@@ -234,6 +238,8 @@ net_http_fetch_send(
 		error = net_url_parse(wb_buffer_string(&location), location.length, &url, &next);
 		if (error != 0)
 			break;
+		if (current != NULL && current->credentials == NET_CREDENTIALS_SAME_ORIGIN && !net_url_same_origin(&url, &next))
+			jar = NULL;
 		net_url_release(&url);
 		url = next;
 	}
@@ -250,6 +256,30 @@ net_http_fetch_send(
 
 	/* Succeeded: the response is there. */
 	return 0;
+}
+
+/*
+ * Whether two URLs are of the same origin.  An origin that cannot be
+ * written (out of memory) counts as different.
+ */
+int
+net_url_same_origin(
+	const struct net_url *a,
+	const struct net_url *b)
+{
+	struct wb_buffer left;
+	struct wb_buffer right;
+	int same;
+
+	/* Both origins. */
+	wb_buffer_init(&left);
+	wb_buffer_init(&right);
+	same = 0;
+	if (net_url_component(a, NET_URL_ORIGIN, &left) == 0 && net_url_component(b, NET_URL_ORIGIN, &right) == 0)
+		same = strcmp(wb_buffer_string(&left), wb_buffer_string(&right)) == 0;
+	wb_buffer_release(&left);
+	wb_buffer_release(&right);
+	return same;
 }
 
 /*
