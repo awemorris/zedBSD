@@ -446,6 +446,14 @@ static const struct css_line_names *cascade_line_names(struct css_engine *engine
 static const void *cascade_keep(struct css_engine *engine, const void *data, size_t size);
 static const struct css_anchor_expr *cascade_anchor_resolve(struct css_engine *engine, const struct css_style *style, const struct css_anchor_expr *expr);
 static const struct css_gradient *cascade_gradient(struct css_engine *engine, const struct css_gradient *gradient, float font_size);
+static void cascade_background_item(struct css_engine *engine, struct css_style *style, int property, const struct css_value *value);
+static void cascade_background(struct css_engine *engine, struct css_style *style, int property, const struct css_value *value);
+static void cascade_background_inherit(struct css_engine *engine, struct css_style *style, const struct css_style *parent, int property);
+static void cascade_background_fields(const struct css_style *style, struct css_background_more *more);
+static void cascade_background_expand(const struct css_style *style, struct css_background_more *more);
+static void cascade_background_copy(struct css_background_more *to, int to_slot, const struct css_background_more *from, int from_slot, int property);
+static int cascade_background_list(int property);
+static void cascade_background_finish(struct css_engine *engine, struct css_style *style, const struct css_background_more *more);
 static void cascade_try_styles(struct css_engine *engine, struct css_style *style, const struct css_style *parent);
 static void cascade_animation(struct css_engine *engine, struct css_style *style, const struct css_style *parent);
 
@@ -2003,6 +2011,7 @@ css_initial_style(
 	style->stroke_kind = CSS_PAINT_NONE;
 	style->background_color = 0;
 	style->background_image = NULL;
+	style->background_more = NULL;
 	style->background_density = 1.0f;
 	style->background_repeat = CSS_REPEAT_BOTH;
 	style->background_attachment = CSS_BACKGROUND_SCROLL;
@@ -6836,44 +6845,15 @@ cascade_apply(
 		style->background_color = value->color;
 		break;
 	case CSS_PROP_BACKGROUND_IMAGE:
-		style->background_image = NULL;
-		style->background_gradient = NULL;
-		style->background_density = 1.0f;
-		if (value->kind == CSS_VALUE_URL) {
-			style->background_image = value->url;
-			if (value->number > 0.0f)
-				style->background_density = value->number;
-		}
-		if (value->kind == CSS_VALUE_GRADIENT)
-			style->background_gradient = cascade_gradient(engine, value->gradient, style->font_size);
-		break;
 	case CSS_PROP_BACKGROUND_REPEAT:
-		style->background_repeat = value->keyword;
-		break;
 	case CSS_PROP_BACKGROUND_CLIP:
-		style->background_clip = value->keyword;
-		break;
 	case CSS_PROP_BACKGROUND_ATTACHMENT:
-		style->background_attachment = value->keyword;
-		break;
 	case CSS_PROP_BACKGROUND_POSITION_X:
 	case CSS_PROP_BACKGROUND_POSITION_Y:
-		style->background_position[property - CSS_PROP_BACKGROUND_POSITION_X] = cascade_length(engine, value, style->font_size);
-		break;
 	case CSS_PROP_BACKGROUND_SIZE_WIDTH:
-		/* contain and cover size both sides; otherwise the width. */
-		style->background_size_keyword = CSS_BACKGROUND_SIZE_LENGTHS;
-		if (value->kind == CSS_VALUE_KEYWORD && (value->keyword == CSS_BACKGROUND_SIZE_CONTAIN || value->keyword == CSS_BACKGROUND_SIZE_COVER)) {
-			style->background_size_keyword = value->keyword;
-			style->background_size[0].unit = CSS_UNIT_AUTO;
-			break;
-		}
-
-		/* A width of lengths. */
-		style->background_size[0] = cascade_length(engine, value, style->font_size);
-		break;
 	case CSS_PROP_BACKGROUND_SIZE_HEIGHT:
-		style->background_size[1] = cascade_length(engine, value, style->font_size);
+		/* Each of these has a value for every layer of the background. */
+		cascade_background(engine, style, property, value);
 		break;
 	case CSS_PROP_FONT_SIZE:
 		/* The root measures against the default size, on the keyword scale. */
@@ -7622,26 +7602,33 @@ cascade_inherit(
 		style->background_image = parent->background_image;
 		style->background_density = parent->background_density;
 		style->background_gradient = parent->background_gradient;
+		cascade_background_inherit(engine, style, parent, property);
 		break;
 	case CSS_PROP_BACKGROUND_REPEAT:
 		style->background_repeat = parent->background_repeat;
+		cascade_background_inherit(engine, style, parent, property);
 		break;
 	case CSS_PROP_BACKGROUND_CLIP:
 		style->background_clip = parent->background_clip;
+		cascade_background_inherit(engine, style, parent, property);
 		break;
 	case CSS_PROP_BACKGROUND_ATTACHMENT:
 		style->background_attachment = parent->background_attachment;
+		cascade_background_inherit(engine, style, parent, property);
 		break;
 	case CSS_PROP_BACKGROUND_POSITION_X:
 	case CSS_PROP_BACKGROUND_POSITION_Y:
 		style->background_position[property - CSS_PROP_BACKGROUND_POSITION_X] = parent->background_position[property - CSS_PROP_BACKGROUND_POSITION_X];
+		cascade_background_inherit(engine, style, parent, property);
 		break;
 	case CSS_PROP_BACKGROUND_SIZE_WIDTH:
 		style->background_size_keyword = parent->background_size_keyword;
 		style->background_size[0] = parent->background_size[0];
+		cascade_background_inherit(engine, style, parent, property);
 		break;
 	case CSS_PROP_BACKGROUND_SIZE_HEIGHT:
 		style->background_size[1] = parent->background_size[1];
+		cascade_background_inherit(engine, style, parent, property);
 		break;
 	case CSS_PROP_FONT_SIZE:
 		style->font_size = parent->font_size;
@@ -8739,6 +8726,352 @@ cascade_shape(
 
 	/* The shape is kept. */
 	return made;
+}
+
+/*
+ * Applies one entry of a background longhand's value to the style's own
+ * field: the value of the first layer, which the style keeps in its
+ * background_* fields.
+ */
+static void
+cascade_background_item(
+	struct css_engine *engine,
+	struct css_style *style,
+	int property,
+	const struct css_value *value)
+{
+	/* The longhand's field or fields. */
+	switch (property) {
+	case CSS_PROP_BACKGROUND_IMAGE:
+		style->background_image = NULL;
+		style->background_gradient = NULL;
+		style->background_density = 1.0f;
+		if (value->kind == CSS_VALUE_URL) {
+			style->background_image = value->url;
+			if (value->number > 0.0f)
+				style->background_density = value->number;
+		}
+		if (value->kind == CSS_VALUE_GRADIENT)
+			style->background_gradient = cascade_gradient(engine, value->gradient, style->font_size);
+		break;
+	case CSS_PROP_BACKGROUND_REPEAT:
+		style->background_repeat = value->keyword;
+		break;
+	case CSS_PROP_BACKGROUND_CLIP:
+		style->background_clip = value->keyword;
+		break;
+	case CSS_PROP_BACKGROUND_ATTACHMENT:
+		style->background_attachment = value->keyword;
+		break;
+	case CSS_PROP_BACKGROUND_POSITION_X:
+	case CSS_PROP_BACKGROUND_POSITION_Y:
+		style->background_position[property - CSS_PROP_BACKGROUND_POSITION_X] = cascade_length(engine, value, style->font_size);
+		break;
+	case CSS_PROP_BACKGROUND_SIZE_WIDTH:
+		/* contain and cover size both sides; otherwise the width. */
+		style->background_size_keyword = CSS_BACKGROUND_SIZE_LENGTHS;
+		if (value->kind == CSS_VALUE_KEYWORD && (value->keyword == CSS_BACKGROUND_SIZE_CONTAIN || value->keyword == CSS_BACKGROUND_SIZE_COVER)) {
+			style->background_size_keyword = value->keyword;
+			style->background_size[0].unit = CSS_UNIT_AUTO;
+			break;
+		}
+
+		/* A width of lengths. */
+		style->background_size[0] = cascade_length(engine, value, style->font_size);
+		break;
+	case CSS_PROP_BACKGROUND_SIZE_HEIGHT:
+		style->background_size[1] = cascade_length(engine, value, style->font_size);
+		break;
+	default:
+		break;
+	}
+}
+
+/* Tells which of the background's lists a longhand is. */
+static int
+cascade_background_list(
+	int property)
+{
+	/* Each longhand has its own list. */
+	switch (property) {
+	case CSS_PROP_BACKGROUND_IMAGE:
+		return CSS_BG_LIST_IMAGE;
+	case CSS_PROP_BACKGROUND_REPEAT:
+		return CSS_BG_LIST_REPEAT;
+	case CSS_PROP_BACKGROUND_CLIP:
+		return CSS_BG_LIST_CLIP;
+	case CSS_PROP_BACKGROUND_ATTACHMENT:
+		return CSS_BG_LIST_ATTACHMENT;
+	case CSS_PROP_BACKGROUND_POSITION_X:
+		return CSS_BG_LIST_POSITION_X;
+	case CSS_PROP_BACKGROUND_POSITION_Y:
+		return CSS_BG_LIST_POSITION_Y;
+	case CSS_PROP_BACKGROUND_SIZE_WIDTH:
+		return CSS_BG_LIST_SIZE_WIDTH;
+	default:
+		break;
+	}
+
+	/* The last one. */
+	return CSS_BG_LIST_SIZE_HEIGHT;
+}
+
+/*
+ * Makes lists of one entry each from a style's own background fields (what
+ * the style holds for its first layer).
+ */
+static void
+cascade_background_fields(
+	const struct css_style *style,
+	struct css_background_more *more)
+{
+	int list;
+
+	/* One entry in every list. */
+	memset(more, 0, sizeof(*more));
+	for (list = 0; list < CSS_BG_LISTS; list++)
+		more->count[list] = 1;
+	more->image[0] = style->background_image;
+	more->density[0] = style->background_density;
+	more->gradient[0] = style->background_gradient;
+	more->repeat[0] = style->background_repeat;
+	more->clip[0] = style->background_clip;
+	more->attachment[0] = style->background_attachment;
+	more->position[0][0] = style->background_position[0];
+	more->position[1][0] = style->background_position[1];
+	more->size_keyword[0] = style->background_size_keyword;
+	more->size[0][0] = style->background_size[0];
+	more->size[1][0] = style->background_size[1];
+}
+
+/*
+ * Makes the lists of a style's background: the layers it keeps, or the
+ * one layer its own fields hold when it keeps none.
+ */
+static void
+cascade_background_expand(
+	const struct css_style *style,
+	struct css_background_more *more)
+{
+	/* The layers kept as they are. */
+	if (style->background_more != NULL) {
+		memcpy(more, style->background_more, sizeof(*more));
+		return;
+	}
+
+	/* Otherwise a single layer: the style's own fields. */
+	cascade_background_fields(style, more);
+}
+
+/*
+ * Copies one longhand's entry of one layer from a set of lists to another
+ * (each slot is of its own list; the lists' counts are not touched).
+ */
+static void
+cascade_background_copy(
+	struct css_background_more *to,
+	int to_slot,
+	const struct css_background_more *from,
+	int from_slot,
+	int property)
+{
+	/* The longhand's arrays. */
+	switch (property) {
+	case CSS_PROP_BACKGROUND_IMAGE:
+		to->image[to_slot] = from->image[from_slot];
+		to->density[to_slot] = from->density[from_slot];
+		to->gradient[to_slot] = from->gradient[from_slot];
+		break;
+	case CSS_PROP_BACKGROUND_REPEAT:
+		to->repeat[to_slot] = from->repeat[from_slot];
+		break;
+	case CSS_PROP_BACKGROUND_CLIP:
+		to->clip[to_slot] = from->clip[from_slot];
+		break;
+	case CSS_PROP_BACKGROUND_ATTACHMENT:
+		to->attachment[to_slot] = from->attachment[from_slot];
+		break;
+	case CSS_PROP_BACKGROUND_POSITION_X:
+		to->position[0][to_slot] = from->position[0][from_slot];
+		break;
+	case CSS_PROP_BACKGROUND_POSITION_Y:
+		to->position[1][to_slot] = from->position[1][from_slot];
+		break;
+	case CSS_PROP_BACKGROUND_SIZE_WIDTH:
+		to->size_keyword[to_slot] = from->size_keyword[from_slot];
+		to->size[0][to_slot] = from->size[0][from_slot];
+		break;
+	case CSS_PROP_BACKGROUND_SIZE_HEIGHT:
+		to->size[1][to_slot] = from->size[1][from_slot];
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * Makes the style keep the lists: none when every list has one entry (the
+ * style's own fields hold it), otherwise the engine's copy of them (when
+ * memory runs out, only the first layer is kept).
+ */
+static void
+cascade_background_finish(
+	struct css_engine *engine,
+	struct css_style *style,
+	const struct css_background_more *more)
+{
+	int list;
+	int several;
+
+	/* Whether any list has more than one entry. */
+	several = 0;
+	for (list = 0; list < CSS_BG_LISTS; list++) {
+		if (more->count[list] > 1)
+			several = 1;
+	}
+	style->background_more = NULL;
+	if (!several)
+		return;
+
+	/* The engine keeps one copy for each different content. */
+	style->background_more = cascade_keep(engine, more, sizeof(*more));
+}
+
+/*
+ * Applies a background longhand's value, which has an entry for each layer
+ * when it is a list: the style's own fields end up with the first entry,
+ * and the lists with all of them.
+ */
+static void
+cascade_background(
+	struct css_engine *engine,
+	struct css_style *style,
+	int property,
+	const struct css_value *value)
+{
+	struct css_background_more more;
+	struct css_background_more entry;
+	struct css_background_more none;
+	const struct css_value *item;
+	int list;
+	int layers;
+	int index;
+
+	/* The lists as they are now. */
+	cascade_background_expand(style, &more);
+	memset(&none, 0, sizeof(none));
+
+	/* How many entries the value has. */
+	layers = 1;
+	if (value->kind == CSS_VALUE_LAYERS && value->layers != NULL && value->layers->count > 1) {
+		layers = (int)value->layers->count;
+		if (layers > CSS_BACKGROUND_LAYERS)
+			layers = CSS_BACKGROUND_LAYERS;
+	}
+
+	/* The last entry first, so that the style's fields end with the first one. */
+	for (index = layers - 1; index >= 0; index--) {
+		item = value;
+		if (value->kind == CSS_VALUE_LAYERS && value->layers != NULL)
+			item = &value->layers->items[index];
+		cascade_background_item(engine, style, property, item);
+		cascade_background_fields(style, &entry);
+		cascade_background_copy(&more, index, &entry, 0, property);
+	}
+
+	/* The slots past the entries are empty. */
+	for (index = layers; index < CSS_BACKGROUND_LAYERS; index++)
+		cascade_background_copy(&more, index, &none, 0, property);
+	list = cascade_background_list(property);
+	more.count[list] = layers;
+	cascade_background_finish(engine, style, &more);
+}
+
+/*
+ * Copies one background longhand's list from another style (the longhand's
+ * own fields were copied already): the entries of every layer.
+ */
+static void
+cascade_background_inherit(
+	struct css_engine *engine,
+	struct css_style *style,
+	const struct css_style *parent,
+	int property)
+{
+	struct css_background_more more;
+	struct css_background_more from;
+	int list;
+	int index;
+
+	/* Both sets of lists. */
+	cascade_background_expand(style, &more);
+	cascade_background_expand(parent, &from);
+
+	/* The parent's entries replace the style's. */
+	list = cascade_background_list(property);
+	for (index = 0; index < CSS_BACKGROUND_LAYERS; index++)
+		cascade_background_copy(&more, index, &from, index, property);
+	more.count[list] = from.count[list];
+	cascade_background_finish(engine, style, &more);
+}
+
+/* How many layers a style's background has: the entries of its image list. */
+int
+css_background_layer_count(
+	const struct css_style *style)
+{
+	/* One layer when no list has more than an entry. */
+	if (style->background_more == NULL)
+		return 1;
+	return style->background_more->count[CSS_BG_LIST_IMAGE];
+}
+
+/*
+ * Resolves the entries of the lists for one layer: a list shorter than the
+ * image list repeats from its start, and a longer one is cut off.
+ */
+void
+css_background_layer(
+	const struct css_style *style,
+	int index,
+	struct css_background_layer *layer)
+{
+	const struct css_background_more *more;
+	int slot;
+
+	/* One layer: the style's own fields. */
+	more = style->background_more;
+	if (more == NULL) {
+		layer->image = style->background_image;
+		layer->density = style->background_density;
+		layer->gradient = style->background_gradient;
+		layer->repeat = style->background_repeat;
+		layer->clip = style->background_clip;
+		layer->attachment = style->background_attachment;
+		layer->position[0] = style->background_position[0];
+		layer->position[1] = style->background_position[1];
+		layer->size_keyword = style->background_size_keyword;
+		layer->size[0] = style->background_size[0];
+		layer->size[1] = style->background_size[1];
+		return;
+	}
+
+	/* The image list. */
+	slot = index % more->count[CSS_BG_LIST_IMAGE];
+	layer->image = more->image[slot];
+	layer->density = more->density[slot];
+	layer->gradient = more->gradient[slot];
+
+	/* The other lists, each cycled over its own length. */
+	layer->repeat = more->repeat[index % more->count[CSS_BG_LIST_REPEAT]];
+	layer->clip = more->clip[index % more->count[CSS_BG_LIST_CLIP]];
+	layer->attachment = more->attachment[index % more->count[CSS_BG_LIST_ATTACHMENT]];
+	layer->position[0] = more->position[0][index % more->count[CSS_BG_LIST_POSITION_X]];
+	layer->position[1] = more->position[1][index % more->count[CSS_BG_LIST_POSITION_Y]];
+	slot = index % more->count[CSS_BG_LIST_SIZE_WIDTH];
+	layer->size_keyword = more->size_keyword[slot];
+	layer->size[0] = more->size[0][slot];
+	layer->size[1] = more->size[1][index % more->count[CSS_BG_LIST_SIZE_HEIGHT]];
 }
 
 /*

@@ -126,6 +126,22 @@ struct values_keyword {
 };
 
 /*
+ * The values one layer of a background shorthand stands for, as the
+ * shorthand reads them: every longhand has its initial value until the
+ * layer names it.
+ */
+struct values_bg_layer {
+	struct css_value color;
+	struct css_value image;
+	struct css_value repeat;
+	struct css_value attachment;
+	struct css_value x;
+	struct css_value y;
+	struct css_value width;
+	struct css_value height;
+};
+
+/*
  * One operand of a calculation while it is read: a plain number, or a sum
  * of lengths.
  */
@@ -1179,6 +1195,12 @@ static int values_rgb_function(const struct css_token *tokens, size_t count, uin
 static int values_hsl_function(const struct css_token *tokens, size_t count, uint32_t *color);
 static void values_wide_keyword(int property, const struct css_value *value, struct css_declaration *out, size_t *made);
 static int values_background(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_background_layer(struct css_parse *parse, const struct css_token *tokens, size_t count, int last, struct values_bg_layer *layer);
+static int values_background_list(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
+static int values_list_next(const struct css_token *tokens, size_t count, size_t *next, size_t *start, size_t *length);
+static int values_background_pairs(struct css_parse *parse, const struct css_token *tokens, size_t count, int size, struct css_declaration *out, size_t *made);
+static int values_background_pair_entry(const struct css_token *tokens, size_t count, int size, struct css_value *first, struct css_value *second);
+static int values_layers_value(struct css_parse *parse, struct css_value_layers **layers, struct css_value *value);
 static size_t values_function_length(const struct css_token *tokens, size_t count);
 static int values_filter_argument(const struct css_token *token, int kind, struct css_value *amount);
 static int values_filters(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
@@ -1196,8 +1218,8 @@ static int values_position_parts(const struct css_token *const *parts, size_t co
 static int values_position_part(const struct css_token *token, struct css_value *value);
 static int values_position_axis(const struct css_token *token);
 static int values_size_parts(const struct css_token *const *parts, size_t count, struct css_value *width, struct css_value *height);
-static int values_background_position(const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
-static int values_background_size(const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_background_position(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_background_size(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_takes_length(int property);
 static int values_flex(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_unitless_function(const struct css_token *tokens, size_t count);
@@ -1435,9 +1457,9 @@ css_parse_property(
 	case SHORT_ANIMATION:
 		return values_animation(parse, tokens, count, out, out_count);
 	case SHORT_BACKGROUND_POSITION:
-		return values_background_position(tokens, count, out, out_count);
+		return values_background_position(parse, tokens, count, out, out_count);
 	case SHORT_BACKGROUND_SIZE:
-		return values_background_size(tokens, count, out, out_count);
+		return values_background_size(parse, tokens, count, out, out_count);
 	case SHORT_TEXT_DECORATION:
 		return values_text_decoration(tokens, count, out, out_count);
 	case SHORT_LIST_STYLE:
@@ -2413,6 +2435,16 @@ values_single(
 	if (count == 0)
 		return EINVAL;
 	memset(value, 0, sizeof(*value));
+
+	/* A background longhand with a comma has a value for each layer. */
+	if ((property == CSS_PROP_BACKGROUND_IMAGE ||
+	    property == CSS_PROP_BACKGROUND_REPEAT ||
+	    property == CSS_PROP_BACKGROUND_ATTACHMENT ||
+	    property == CSS_PROP_BACKGROUND_CLIP ||
+	    property == CSS_PROP_BACKGROUND_POSITION_X ||
+	    property == CSS_PROP_BACKGROUND_POSITION_Y) &&
+	    values_split_at(tokens, count, CSS_TOKEN_COMMA, 0) < count)
+		return values_background_list(parse, property, tokens, count, value);
 
 	/* An inset or a size with anchor functions is kept as a sum the layout finishes. */
 	if (((property >= CSS_PROP_TOP && property <= CSS_PROP_LEFT) ||
@@ -4297,7 +4329,9 @@ values_wide_keyword(
 /*
  * Parses the background shorthand: its color, image, repeat, position
  * and, after a slash, its size, in any order; what it leaves out takes
- * its initial value (transparent, none, repeat, 0% 0%, auto).
+ * its initial value (transparent, none, repeat, 0% 0%, auto).  A comma
+ * separates the layers: each layer has an image, repeat, attachment,
+ * position and size, and the last one the color.
  */
 static int
 values_background(
@@ -4307,17 +4341,116 @@ values_background(
 	struct css_declaration *out,
 	size_t *made)
 {
+	struct values_bg_layer layer;
+	struct values_bg_layer scratch;
+	struct values_bg_layer *target;
+	struct css_value_layers *lists[7];
+	struct css_value merged[7];
+	struct css_value color;
+	size_t next;
+	size_t start;
+	size_t length;
+	size_t entry;
+	size_t at;
+	int last;
+	int error;
+
+	/* One layer: the longhands take its values as they are. */
+	if (values_split_at(tokens, count, CSS_TOKEN_COMMA, 0) >= count) {
+		error = values_background_layer(parse, tokens, count, 1, &layer);
+		if (error != 0)
+			return error;
+
+		/* Declares every longhand of the shorthand. */
+		values_add(out, made, CSS_PROP_BACKGROUND_COLOR, &layer.color);
+		values_add(out, made, CSS_PROP_BACKGROUND_IMAGE, &layer.image);
+		values_add(out, made, CSS_PROP_BACKGROUND_REPEAT, &layer.repeat);
+		values_add(out, made, CSS_PROP_BACKGROUND_ATTACHMENT, &layer.attachment);
+		values_add(out, made, CSS_PROP_BACKGROUND_POSITION_X, &layer.x);
+		values_add(out, made, CSS_PROP_BACKGROUND_POSITION_Y, &layer.y);
+		values_add(out, made, CSS_PROP_BACKGROUND_SIZE_WIDTH, &layer.width);
+		values_add(out, made, CSS_PROP_BACKGROUND_SIZE_HEIGHT, &layer.height);
+
+		/* Succeeded: the longhands are declared. */
+		return 0;
+	}
+
+	/* Several layers: a list for each longhand but the color, which only the last layer names. */
+	for (at = 0; at < 7U; at++) {
+		error = values_layers_value(parse, &lists[at], &merged[at]);
+		if (error != 0)
+			return error;
+	}
+	memset(&color, 0, sizeof(color));
+	color.kind = CSS_VALUE_COLOR;
+
+	/* Each layer, in order; the layers past the last one kept are only checked. */
+	next = 0;
+	entry = 0;
+	while (values_list_next(tokens, count, &next, &start, &length)) {
+		/* The layer after the last comma is the last one. */
+		last = next > count;
+		if (length == 0)
+			return EINVAL;
+
+		/* A layer past the ones kept is read into the scratch copy, to be checked and dropped. */
+		target = &layer;
+		if (entry >= CSS_BACKGROUND_LAYERS)
+			target = &scratch;
+		error = values_background_layer(parse, tokens + start, length, last, target);
+		if (error != 0)
+			return error;
+
+		/* The color of the last layer is the background's color. */
+		if (last)
+			color = target->color;
+
+		/* A layer that is kept gives its entry to each list. */
+		if (entry < CSS_BACKGROUND_LAYERS) {
+			lists[0]->items[entry] = target->image;
+			lists[1]->items[entry] = target->repeat;
+			lists[2]->items[entry] = target->attachment;
+			lists[3]->items[entry] = target->x;
+			lists[4]->items[entry] = target->y;
+			lists[5]->items[entry] = target->width;
+			lists[6]->items[entry] = target->height;
+			for (at = 0; at < 7U; at++)
+				lists[at]->count = entry + 1U;
+		}
+		entry++;
+	}
+
+	/* Declares every longhand of the shorthand. */
+	values_add(out, made, CSS_PROP_BACKGROUND_COLOR, &color);
+	values_add(out, made, CSS_PROP_BACKGROUND_IMAGE, &merged[0]);
+	values_add(out, made, CSS_PROP_BACKGROUND_REPEAT, &merged[1]);
+	values_add(out, made, CSS_PROP_BACKGROUND_ATTACHMENT, &merged[2]);
+	values_add(out, made, CSS_PROP_BACKGROUND_POSITION_X, &merged[3]);
+	values_add(out, made, CSS_PROP_BACKGROUND_POSITION_Y, &merged[4]);
+	values_add(out, made, CSS_PROP_BACKGROUND_SIZE_WIDTH, &merged[5]);
+	values_add(out, made, CSS_PROP_BACKGROUND_SIZE_HEIGHT, &merged[6]);
+
+	/* Succeeded: the longhands are declared. */
+	return 0;
+}
+
+/*
+ * Reads one layer of the background shorthand: its image, repeat,
+ * attachment, position and (after a slash) size, in any order, and its
+ * color when it is the last layer (last is true).  What the layer leaves
+ * out takes its initial value.
+ */
+static int
+values_background_layer(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	int last,
+	struct values_bg_layer *layer)
+{
 	const struct css_token *positions[2];
 	const struct css_token *sizes[2];
 	const struct css_token *repeats[2];
-	struct css_value color;
-	struct css_value image;
-	struct css_value repeat;
-	struct css_value attachment;
-	struct css_value x;
-	struct css_value y;
-	struct css_value width;
-	struct css_value height;
 	size_t position_count;
 	size_t size_count;
 	size_t repeat_count;
@@ -4333,14 +4466,21 @@ values_background(
 	int found;
 	int error;
 
+	/* A layer names at least one component. */
+	index = 0;
+	while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
+		index++;
+	if (index == count)
+		return EINVAL;
+
 	/* The initial values. */
-	memset(&color, 0, sizeof(color));
-	color.kind = CSS_VALUE_COLOR;
-	memset(&image, 0, sizeof(image));
-	image.kind = CSS_VALUE_KEYWORD;
-	memset(&attachment, 0, sizeof(attachment));
-	attachment.kind = CSS_VALUE_KEYWORD;
-	attachment.keyword = CSS_BACKGROUND_SCROLL;
+	memset(&layer->color, 0, sizeof(layer->color));
+	layer->color.kind = CSS_VALUE_COLOR;
+	memset(&layer->image, 0, sizeof(layer->image));
+	layer->image.kind = CSS_VALUE_KEYWORD;
+	memset(&layer->attachment, 0, sizeof(layer->attachment));
+	layer->attachment.kind = CSS_VALUE_KEYWORD;
+	layer->attachment.keyword = CSS_BACKGROUND_SCROLL;
 	position_count = 0;
 	size_count = 0;
 	repeat_count = 0;
@@ -4372,11 +4512,11 @@ values_background(
 		if (css_gradient_function(&tokens[index])) {
 			if (image_seen)
 				return EINVAL;
-			memset(&image, 0, sizeof(image));
-			error = css_gradient_parse(parse, tokens + index, rest, &image.gradient);
+			memset(&layer->image, 0, sizeof(layer->image));
+			error = css_gradient_parse(parse, tokens + index, rest, &layer->image.gradient);
 			if (error != 0)
 				return error;
-			image.kind = CSS_VALUE_GRADIENT;
+			layer->image.kind = CSS_VALUE_GRADIENT;
 			image_seen = 1;
 			index += rest;
 			continue;
@@ -4386,7 +4526,7 @@ values_background(
 		if (tokens[index].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[index], "image-set")) {
 			if (image_seen)
 				return EINVAL;
-			error = values_image_set(parse, tokens + index, rest, &image);
+			error = values_image_set(parse, tokens + index, rest, &layer->image);
 			if (error != 0)
 				return error;
 			image_seen = 1;
@@ -4404,7 +4544,7 @@ values_background(
 		if (is_url) {
 			if (image_seen)
 				return EINVAL;
-			error = values_url(parse, tokens + index, rest, &image);
+			error = values_url(parse, tokens + index, rest, &layer->image);
 			if (error != 0)
 				return error;
 			image_seen = 1;
@@ -4417,8 +4557,8 @@ values_background(
 		if (named) {
 			if (image_seen)
 				return EINVAL;
-			image.kind = CSS_VALUE_KEYWORD;
-			image.keyword = 0;
+			layer->image.kind = CSS_VALUE_KEYWORD;
+			layer->image.keyword = 0;
 			image_seen = 1;
 			index += rest;
 			continue;
@@ -4430,7 +4570,7 @@ values_background(
 			if (attachment_seen)
 				return EINVAL;
 			attachment_seen = 1;
-			attachment.keyword = keyword;
+			layer->attachment.keyword = keyword;
 			index += rest;
 			continue;
 		}
@@ -4466,7 +4606,7 @@ values_background(
 		/* Anything else must be the color. */
 		if (color_seen)
 			return EINVAL;
-		error = css_parse_color(&tokens[index], rest, &color.color);
+		error = css_parse_color(&tokens[index], rest, &layer->color.color);
 		if (error != 0)
 			return EINVAL;
 		color_seen = 1;
@@ -4474,27 +4614,21 @@ values_background(
 	}
 
 	/* The repeat, the position and the size from their parts. */
-	error = values_repeat_parts(repeats, repeat_count, &repeat);
+	error = values_repeat_parts(repeats, repeat_count, &layer->repeat);
 	if (error != 0)
 		return error;
-	error = values_position_parts(positions, position_count, &x, &y);
+	error = values_position_parts(positions, position_count, &layer->x, &layer->y);
 	if (error != 0)
 		return error;
-	error = values_size_parts(sizes, size_count, &width, &height);
+	error = values_size_parts(sizes, size_count, &layer->width, &layer->height);
 	if (error != 0)
 		return error;
 
-	/* Declares every longhand of the shorthand. */
-	values_add(out, made, CSS_PROP_BACKGROUND_COLOR, &color);
-	values_add(out, made, CSS_PROP_BACKGROUND_IMAGE, &image);
-	values_add(out, made, CSS_PROP_BACKGROUND_REPEAT, &repeat);
-	values_add(out, made, CSS_PROP_BACKGROUND_ATTACHMENT, &attachment);
-	values_add(out, made, CSS_PROP_BACKGROUND_POSITION_X, &x);
-	values_add(out, made, CSS_PROP_BACKGROUND_POSITION_Y, &y);
-	values_add(out, made, CSS_PROP_BACKGROUND_SIZE_WIDTH, &width);
-	values_add(out, made, CSS_PROP_BACKGROUND_SIZE_HEIGHT, &height);
+	/* A color belongs to the last layer only: the others cannot carry one. */
+	if (color_seen && !last)
+		return EINVAL;
 
-	/* Succeeded: the longhands are declared. */
+	/* Succeeded: every value of the layer is made. */
 	return 0;
 }
 
@@ -5124,6 +5258,7 @@ values_url(
 	struct css_value *value)
 {
 	size_t index;
+	size_t text;
 	int named;
 
 	/* none. */
@@ -5153,8 +5288,20 @@ values_url(
 	if (index >= count || tokens[index].type != CSS_TOKEN_STRING)
 		return EINVAL;
 
+	/* The string is the whole argument: only whitespace and the closing parenthesis follow it, and nothing follows that. */
+	text = index;
+	index++;
+	while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
+		index++;
+	if (index < count) {
+		if (tokens[index].type != CSS_TOKEN_CLOSE_PAREN)
+			return EINVAL;
+		if (index != count - 1U)
+			return EINVAL;
+	}
+
 	/* The string's text. */
-	value->url = vm_atom_from_units(parse->heap, tokens[index].text, tokens[index].length);
+	value->url = vm_atom_from_units(parse->heap, tokens[text].text, tokens[text].length);
 	if (value->url == NULL)
 		return ENOMEM;
 
@@ -5404,17 +5551,20 @@ values_size_parts(
 	return 0;
 }
 
-/* Parses background-position into its two longhands. */
+/*
+ * Reads one entry of background-position (size is false) or of
+ * background-size (size is true): at most two tokens, the values of the
+ * two axes (the width and the height).
+ */
 static int
-values_background_position(
+values_background_pair_entry(
 	const struct css_token *tokens,
 	size_t count,
-	struct css_declaration *out,
-	size_t *made)
+	int size,
+	struct css_value *first,
+	struct css_value *second)
 {
 	const struct css_token *parts[2];
-	struct css_value x;
-	struct css_value y;
 	size_t found;
 	size_t index;
 	int error;
@@ -5429,52 +5579,215 @@ values_background_position(
 		parts[found] = &tokens[index];
 		found++;
 	}
+	if (found == 0)
+		return EINVAL;
 
 	/* The two axes. */
-	error = values_position_parts(parts, found, &x, &y);
+	if (size)
+		error = values_size_parts(parts, found, first, second);
+	else
+		error = values_position_parts(parts, found, first, second);
+	return error;
+}
+
+/*
+ * Parses background-position (size is false) or background-size (size is
+ * true) into its two longhands; a comma separates the layers, which make
+ * a list for each longhand.
+ */
+static int
+values_background_pairs(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	int size,
+	struct css_declaration *out,
+	size_t *made)
+{
+	struct css_value_layers *first_list;
+	struct css_value_layers *second_list;
+	struct css_value first_value;
+	struct css_value second_value;
+	struct css_value first;
+	struct css_value second;
+	size_t next;
+	size_t start;
+	size_t length;
+	size_t entry;
+	int first_property;
+	int second_property;
+	int error;
+
+	/* The longhands the shorthand stands for. */
+	first_property = CSS_PROP_BACKGROUND_POSITION_X;
+	second_property = CSS_PROP_BACKGROUND_POSITION_Y;
+	if (size) {
+		first_property = CSS_PROP_BACKGROUND_SIZE_WIDTH;
+		second_property = CSS_PROP_BACKGROUND_SIZE_HEIGHT;
+	}
+
+	/* One layer: the two axes as they are. */
+	if (values_split_at(tokens, count, CSS_TOKEN_COMMA, 0) >= count) {
+		error = values_background_pair_entry(tokens, count, size, &first, &second);
+		if (error != 0)
+			return error;
+		values_add(out, made, first_property, &first);
+		values_add(out, made, second_property, &second);
+
+		/* Succeeded: both declared. */
+		return 0;
+	}
+
+	/* Several layers: a list for each axis. */
+	error = values_layers_value(parse, &first_list, &first_value);
 	if (error != 0)
 		return error;
-	values_add(out, made, CSS_PROP_BACKGROUND_POSITION_X, &x);
-	values_add(out, made, CSS_PROP_BACKGROUND_POSITION_Y, &y);
+	error = values_layers_value(parse, &second_list, &second_value);
+	if (error != 0)
+		return error;
+
+	/* Each layer, in order; the layers past the last one kept are only checked. */
+	next = 0;
+	entry = 0;
+	while (values_list_next(tokens, count, &next, &start, &length)) {
+		error = values_background_pair_entry(tokens + start, length, size, &first, &second);
+		if (error != 0)
+			return error;
+		if (entry < CSS_BACKGROUND_LAYERS) {
+			first_list->items[entry] = first;
+			second_list->items[entry] = second;
+			first_list->count = entry + 1U;
+			second_list->count = entry + 1U;
+		}
+		entry++;
+	}
+	values_add(out, made, first_property, &first_value);
+	values_add(out, made, second_property, &second_value);
 
 	/* Succeeded: both declared. */
 	return 0;
 }
 
-/* Parses background-size into its two longhands. */
+/* Parses background-position into its two longhands. */
 static int
-values_background_size(
+values_background_position(
+	struct css_parse *parse,
 	const struct css_token *tokens,
 	size_t count,
 	struct css_declaration *out,
 	size_t *made)
 {
-	const struct css_token *parts[2];
-	struct css_value width;
-	struct css_value height;
-	size_t found;
-	size_t index;
+	/* The two axes, for each layer. */
+	return values_background_pairs(parse, tokens, count, 0, out, made);
+}
+
+/* Parses background-size into its two longhands. */
+static int
+values_background_size(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_declaration *out,
+	size_t *made)
+{
+	/* The two sides, for each layer. */
+	return values_background_pairs(parse, tokens, count, 1, out, made);
+}
+
+/*
+ * Makes an empty list of declared layers in the parse's arena and a value
+ * that is that list.  The caller fills the entries and the count.
+ */
+static int
+values_layers_value(
+	struct css_parse *parse,
+	struct css_value_layers **layers,
+	struct css_value *value)
+{
+	/* The list, with every entry zero. */
+	*layers = wb_arena_zalloc(parse->arena, sizeof(**layers));
+	if (*layers == NULL)
+		return ENOMEM;
+
+	/* A value that is the list. */
+	memset(value, 0, sizeof(*value));
+	value->kind = CSS_VALUE_LAYERS;
+	value->layers = *layers;
+
+	/* Succeeded: the list is in the value. */
+	return 0;
+}
+
+/*
+ * Finds the next entry of a comma separated list: *next is where to look
+ * (zero at the start), and the entry's first token and length come back in
+ * *start and *length (zero length for an empty entry).  Returns false when
+ * the list has no more entries.
+ */
+static int
+values_list_next(
+	const struct css_token *tokens,
+	size_t count,
+	size_t *next,
+	size_t *start,
+	size_t *length)
+{
+	/* Past the end: the last entry was the one before. */
+	if (*next > count)
+		return 0;
+
+	/* The entry runs to the next comma at the top, or to the end. */
+	*start = *next;
+	*length = values_split_at(tokens + *start, count - *start, CSS_TOKEN_COMMA, 0);
+	*next = *start + *length + 1U;
+	return 1;
+}
+
+/*
+ * Parses the comma separated value of a background longhand into a list
+ * with a value for each layer.  Each entry is read as the longhand's own
+ * single value; the entries past the layers kept are checked and dropped.
+ */
+static int
+values_background_list(
+	struct css_parse *parse,
+	int property,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_value *value)
+{
+	struct css_value_layers *list;
+	struct css_value scratch;
+	struct css_value *target;
+	size_t next;
+	size_t start;
+	size_t length;
+	size_t entry;
 	int error;
 
-	/* Its parts: at most two tokens. */
-	found = 0;
-	for (index = 0; index < count; index++) {
-		if (tokens[index].type == CSS_TOKEN_WHITESPACE)
-			continue;
-		if (found == 2)
-			return EINVAL;
-		parts[found] = &tokens[index];
-		found++;
-	}
-
-	/* The two sides. */
-	error = values_size_parts(parts, found, &width, &height);
+	/* The empty list. */
+	error = values_layers_value(parse, &list, value);
 	if (error != 0)
 		return error;
-	values_add(out, made, CSS_PROP_BACKGROUND_SIZE_WIDTH, &width);
-	values_add(out, made, CSS_PROP_BACKGROUND_SIZE_HEIGHT, &height);
 
-	/* Succeeded: both declared. */
+	/* Each entry, in order. */
+	next = 0;
+	entry = 0;
+	while (values_list_next(tokens, count, &next, &start, &length)) {
+		if (length == 0)
+			return EINVAL;
+		target = &scratch;
+		if (entry < CSS_BACKGROUND_LAYERS)
+			target = &list->items[entry];
+		error = values_single(parse, property, tokens + start, length, target);
+		if (error != 0)
+			return error;
+		if (entry < CSS_BACKGROUND_LAYERS)
+			list->count = entry + 1U;
+		entry++;
+	}
+
+	/* Succeeded: the list has the kept entries. */
 	return 0;
 }
 

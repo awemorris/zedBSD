@@ -668,6 +668,28 @@ enum css_background_size {
 	CSS_BACKGROUND_SIZE_COVER = 101
 };
 
+/*
+ * How many layers of a multiple background are kept; the layers past it
+ * are dropped, as a style with that many is far beyond what a page writes.
+ */
+#define CSS_BACKGROUND_LAYERS	8
+
+/*
+ * The comma separated lists of a background: one for each longhand that
+ * takes a list (the position and the size have one list for each axis).
+ */
+enum css_background_list {
+	CSS_BG_LIST_IMAGE,
+	CSS_BG_LIST_REPEAT,
+	CSS_BG_LIST_CLIP,
+	CSS_BG_LIST_ATTACHMENT,
+	CSS_BG_LIST_POSITION_X,
+	CSS_BG_LIST_POSITION_Y,
+	CSS_BG_LIST_SIZE_WIDTH,
+	CSS_BG_LIST_SIZE_HEIGHT,
+	CSS_BG_LISTS
+};
+
 /* What a ::before or ::after box holds: nothing, or a list of strings and attributes' values. */
 enum css_content_kind {
 	CSS_CONTENT_NONE,
@@ -966,6 +988,47 @@ struct css_content {
 };
 
 /*
+ * The layers of a multiple background beyond the first, with the lists they
+ * come from.
+ *
+ * A style keeps the first entry of every list in its own background_*
+ * fields, and points at one of these only when some list has more than one
+ * entry.  The structure is kept once for each different content by the
+ * engine, so two styles with the same lists share it and a byte comparison
+ * of the styles stays right.  Every slot past a list's count is zero, and
+ * slot 0 holds the same value as the style's field.
+ */
+struct css_background_more {
+	/* How many entries each list has (at least one). */
+	int count[CSS_BG_LISTS];
+	struct vm_string *image[CSS_BACKGROUND_LAYERS];
+	float density[CSS_BACKGROUND_LAYERS];
+	const struct css_gradient *gradient[CSS_BACKGROUND_LAYERS];
+	int repeat[CSS_BACKGROUND_LAYERS];
+	int clip[CSS_BACKGROUND_LAYERS];
+	int attachment[CSS_BACKGROUND_LAYERS];
+	struct css_length position[2][CSS_BACKGROUND_LAYERS];
+	int size_keyword[CSS_BACKGROUND_LAYERS];
+	struct css_length size[2][CSS_BACKGROUND_LAYERS];
+};
+
+/*
+ * One layer of a background with every list resolved to the entry that
+ * belongs to it: what the painter reads to draw the layer.
+ */
+struct css_background_layer {
+	struct vm_string *image;
+	float density;
+	const struct css_gradient *gradient;
+	int repeat;
+	int clip;
+	int attachment;
+	struct css_length position[2];
+	int size_keyword;
+	struct css_length size[2];
+};
+
+/*
  * The computed style of one element: every property this pass knows, with
  * lengths in pixels where they do not depend on the layout.  Colors are
  * 0xAARRGGBB, not premultiplied.
@@ -1155,6 +1218,8 @@ struct css_style {
 	struct css_length object_position[2];
 	int background_size_keyword;
 	struct css_length background_size[2];
+	/* The layers past the first of a multiple background (NULL when every list has one entry). */
+	const struct css_background_more *background_more;
 
 	/*
 	 * The font.  font_size_keyword is 1 while the size still follows the
@@ -1478,6 +1543,10 @@ extern const char *const css_blend_names[];
 int css_engine_apply_text(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const char *text);
 int css_engine_compute_vt_pseudo(struct css_engine *engine, struct dom_element *element, int pseudo, const struct vm_string *name, const struct vm_string *classes, int siblings, const struct css_style *parent, struct css_style *style);
 void css_initial_style(struct css_style *style);
+/* How many layers a style's background has (the length of its background-image list; at least one). */
+int css_background_layer_count(const struct css_style *style);
+/* Resolves the entries of a style's background lists that belong to a layer (a list shorter than the layers repeats). */
+void css_background_layer(const struct css_style *style, int index, struct css_background_layer *layer);
 int css_custom_value(const struct css_style *style, const struct vm_string *name, struct wb_units *out, int *found);
 
 /* The keywords a touch-action declaration names, as the bits of css_style.touch_action (0 is auto). */

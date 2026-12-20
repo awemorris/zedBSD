@@ -343,6 +343,13 @@ struct layout_box {
 	/* The background image the style names, decoded (NULL when there is none, or it could not be had). */
 	const struct img_bitmap *background;
 
+	/*
+	 * The background images of every layer of a multiple background, decoded (in the tree's arena; one entry for each
+	 * layer, NULL where the layer has none or its image is not there yet).  NULL when the background has one layer.
+	 * Entry 0 is the same as background.
+	 */
+	const struct img_bitmap **background_layers;
+
 	/* A flex item's margin box along its container's main axis before it flexed (flex.c). */
 	layout_unit flex_hypothetical;
 
@@ -835,6 +842,9 @@ int layout_narrowest(struct layout_tree *tree, struct layout_box *box, layout_un
 int layout_stacking_order(const struct layout_tree *tree, struct wb_vector *boxes, size_t *flow_index);
 void layout_release(struct layout_tree *tree);
 size_t layout_box_count(const struct layout_tree *tree);
+
+/* Tells whether a box paints a background image or gradient in any layer (a background color is not asked). */
+int layout_box_has_background(const struct layout_box *box);
 int layout_block(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
 /* Taking boxes of the previous tree as they are, and recording what the blocks were laid out with (reuse.c). */
 int layout_reuse_open(struct layout_tree *tree, const struct layout_tree *previous);

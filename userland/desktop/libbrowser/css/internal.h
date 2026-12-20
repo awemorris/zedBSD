@@ -192,7 +192,9 @@ enum css_value_kind {
 	CSS_VALUE_ANCHOR,
 	CSS_VALUE_ANCHOR_NAMES,
 	CSS_VALUE_GRADIENT,
-	CSS_VALUE_TRY
+	CSS_VALUE_TRY,
+	/* A comma separated list of values of one longhand (a background with several layers). */
+	CSS_VALUE_LAYERS
 };
 
 /* The units a declared length can have (converted to pixels by the cascade). */
@@ -586,6 +588,18 @@ struct css_value {
 	const struct css_gradient *gradient;
 	/* position-try-fallbacks' entries (in the parse's arena). */
 	const struct css_try_list *try_list;
+	/* The entries of a list of a multiple background (in the parse's arena; the sheet's relative URLs are resolved in place). */
+	struct css_value_layers *layers;
+};
+
+/*
+ * The declared entries of a comma separated list of a background longhand,
+ * in order.  Each entry is a value of the longhand itself (none of them is
+ * a list).
+ */
+struct css_value_layers {
+	size_t count;
+	struct css_value items[CSS_BACKGROUND_LAYERS];
 };
 
 /* One declared grid track: its kind, its size (a length, or the fr share) and minmax()'s minimum. */

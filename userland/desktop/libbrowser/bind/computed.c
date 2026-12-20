@@ -250,6 +250,7 @@ static int computed_write_radius(const struct css_style *style, int index, struc
 static int computed_write_content(const struct css_style *style, struct wb_units *out);
 static int computed_write_overflow(const struct css_style *style, struct wb_units *out);
 static int computed_write_url(const struct vm_string *url, struct wb_units *out);
+static int computed_background_image(const struct css_style *style, struct wb_units *out);
 static int computed_gradient(const struct css_gradient *gradient, struct wb_units *out);
 static int computed_gradient_geometry(const struct css_gradient *gradient, struct wb_units *out, int *written);
 static int computed_gradient_length(const struct css_gradient_length *length, struct wb_units *out);
@@ -2189,15 +2190,8 @@ computed_write_keyword(
 		error = computed_color(style->background_color, out);
 		break;
 	case COMPUTED_BACKGROUND_IMAGE:
-		/* A gradient, the URL in quotes, or none. */
-		if (style->background_gradient != NULL) {
-			error = computed_gradient(style->background_gradient, out);
-		} else if (style->background_image == NULL) {
-			error = computed_ascii("none", out);
-		} else {
-			error = computed_write_url(style->background_image, out);
-		}
-
+		/* The image of each layer, with ", " between them. */
+		error = computed_background_image(style, out);
 		break;
 	case COMPUTED_OPACITY:
 		error = computed_number(style->opacity, out);
@@ -3109,6 +3103,43 @@ computed_write_overflow(
 		return error;
 	error = computed_name(computed_overflows, 5, down, out);
 	return error;
+}
+
+/* Writes background-image: the image of each layer, a gradient, the URL in quotes, or none, with ", " between them. */
+static int
+computed_background_image(
+	const struct css_style *style,
+	struct wb_units *out)
+{
+	struct css_background_layer layer;
+	int layers;
+	int index;
+	int error;
+
+	/* Each layer, in order. */
+	layers = css_background_layer_count(style);
+	for (index = 0; index < layers; index++) {
+		css_background_layer(style, index, &layer);
+		if (index > 0) {
+			error = computed_ascii(", ", out);
+			if (error != 0)
+				return error;
+		}
+
+		/* A gradient, the URL in quotes, or none. */
+		if (layer.gradient != NULL) {
+			error = computed_gradient(layer.gradient, out);
+		} else if (layer.image == NULL) {
+			error = computed_ascii("none", out);
+		} else {
+			error = computed_write_url(layer.image, out);
+		}
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: every layer is written. */
+	return 0;
 }
 
 /* Writes a URL as url("...") (background-image). */

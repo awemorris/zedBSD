@@ -223,9 +223,10 @@ static int list_vt_left_out(const struct list_walk *walk, const struct layout_bo
 static int list_vt_inline_left_out(const struct list_walk *walk, const struct layout_box *node, const struct layout_box *block);
 static void list_vt_image(struct list_walk *walk, const struct layout_box *box);
 static int list_vt_paint(struct list_walk *walk, const struct layout_box *capture);
-static void list_background_image(struct list_walk *walk, const struct layout_box *box, const struct list_area *area, const struct list_area *painting);
+static void list_background_image(struct list_walk *walk, const struct layout_box *box, const struct list_area *area, const struct list_area *painting, const struct layout_box *clip_box);
+static void list_background_layer(struct list_walk *walk, const struct layout_box *box, const struct css_background_layer *layer, const struct img_bitmap *image, const struct list_area *area, const struct list_area *painting, const struct layout_box *clip_box);
 static const struct img_bitmap *list_gradient(struct list_walk *walk, const struct css_gradient *gradient, layout_unit width, layout_unit height);
-static void list_background_size(const struct layout_box *box, const struct img_bitmap *image, const struct list_area *area, layout_unit *width, layout_unit *height);
+static void list_background_size(const struct layout_box *box, const struct css_background_layer *layer, const struct img_bitmap *image, int gradient, const struct list_area *area, layout_unit *width, layout_unit *height);
 static layout_unit list_background_length(const struct css_length *length, layout_unit whole);
 static layout_unit list_background_offset(const struct css_length *position, layout_unit room);
 static void list_clip_rect(struct list_walk *walk, const struct list_area *area);
@@ -856,7 +857,7 @@ list_canvas(
 		return NULL;
 
 	/* The root's own background (a color or an image) wins. */
-	if ((tree->root->style->background_color >> 24) != 0 || tree->root->background != NULL) {
+	if ((tree->root->style->background_color >> 24) != 0 || layout_box_has_background(tree->root)) {
 		*color = tree->root->style->background_color;
 		if ((*color >> 24) == 0)
 			*color = LIST_CANVAS_DEFAULT;
@@ -877,7 +878,7 @@ list_canvas(
 		return NULL;
 
 	/* A body without a background leaves the canvas white. */
-	if ((body->style->background_color >> 24) == 0 && body->background == NULL && body->style->background_gradient == NULL)
+	if ((body->style->background_color >> 24) == 0 && !layout_box_has_background(body))
 		return NULL;
 
 	/* The body's background is the canvas's. */
@@ -1109,6 +1110,7 @@ list_box_own(
 	int part)
 {
 	const struct layout_box *child;
+	struct css_background_layer last_layer;
 	struct list_shape shape;
 	layout_unit width;
 	layout_unit height;
@@ -1118,6 +1120,7 @@ list_box_own(
 	size_t index;
 	int clips;
 	int positioned;
+	int color_clip;
 
 	/* A hidden box paints nothing of its own, but its children may be visible. */
 	visible = 1;
@@ -1142,10 +1145,12 @@ list_box_own(
 	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
 	rounded = list_border_shape(box, &shape);
+	css_background_layer(box->style, css_background_layer_count(box->style) - 1, &last_layer);
+	color_clip = last_layer.clip;
 	if (part != LIST_BOX_INLINE && visible && box != walk->canvas_box && (box->style->background_color >> 24) != 0) {
 		if (rounded) {
 			list_round_fill(walk, &shape, box->style->background_color);
-		} else if (box->style->background_clip == 0) {
+		} else if (color_clip == 0) {
 			list_rect(walk, box->x, box->y, width, height, box->style->background_color);
 		} else {
 			layout_unit inset_x;
@@ -1156,7 +1161,7 @@ list_box_own(
 			inset_y = box->border[CSS_TOP];
 			width -= box->border[CSS_LEFT] + box->border[CSS_RIGHT];
 			height -= box->border[CSS_TOP] + box->border[CSS_BOTTOM];
-			if (box->style->background_clip == 2) {
+			if (color_clip == 2) {
 				inset_x += box->padding[CSS_LEFT];
 				inset_y += box->padding[CSS_TOP];
 				width -= box->padding[CSS_LEFT] + box->padding[CSS_RIGHT];
@@ -2103,7 +2108,7 @@ list_control(
 	area.y = box->y + box->border[CSS_TOP];
 	area.width = box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT];
 	area.height = box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
-	list_background_image(walk, box, &area, &painting);
+	list_background_image(walk, box, &area, &painting, NULL);
 
 	/* The platform's one pixel frame, or the style's borders. */
 	native = list_control_native(box);
@@ -3084,31 +3089,19 @@ list_box_background(
 	struct list_area painting;
 
 	/* A box without an image or a gradient paints none. */
-	if (box->background == NULL && box->style->background_gradient == NULL)
+	if (!layout_box_has_background(box))
 		return;
 
-	/* The border box paints it (background-clip narrows that); the padding box places it. */
+	/* The border box paints it (each layer's background-clip narrows that); the padding box places it. */
 	painting.x = box->x;
 	painting.y = box->y;
 	painting.width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 	painting.height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-	if (box->style->background_clip != 0) {
-		painting.x += box->border[CSS_LEFT];
-		painting.y += box->border[CSS_TOP];
-		painting.width -= box->border[CSS_LEFT] + box->border[CSS_RIGHT];
-		painting.height -= box->border[CSS_TOP] + box->border[CSS_BOTTOM];
-		if (box->style->background_clip == 2) {
-			painting.x += box->padding[CSS_LEFT];
-			painting.y += box->padding[CSS_TOP];
-			painting.width -= box->padding[CSS_LEFT] + box->padding[CSS_RIGHT];
-			painting.height -= box->padding[CSS_TOP] + box->padding[CSS_BOTTOM];
-		}
-	}
 	area.x = box->x + box->border[CSS_LEFT];
 	area.y = box->y + box->border[CSS_TOP];
 	area.width = box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT];
 	area.height = box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
-	list_background_image(walk, box, &area, &painting);
+	list_background_image(walk, box, &area, &painting, box);
 }
 
 /*
@@ -3127,7 +3120,7 @@ list_canvas_background(
 	/* A canvas without an image or a gradient paints none. */
 	if (walk->canvas_box == NULL)
 		return;
-	if (walk->canvas_box->background == NULL && walk->canvas_box->style->background_gradient == NULL)
+	if (!layout_box_has_background(walk->canvas_box))
 		return;
 
 	/* The whole canvas paints it; the root's padding box places it. */
@@ -3140,25 +3133,62 @@ list_canvas_background(
 	area.y = root->y + root->border[CSS_TOP];
 	area.width = root->padding[CSS_LEFT] + root->width + root->padding[CSS_RIGHT];
 	area.height = root->padding[CSS_TOP] + root->height + root->padding[CSS_BOTTOM];
-	list_background_image(walk, walk->canvas_box, &area, &painting);
+	list_background_image(walk, walk->canvas_box, &area, &painting, NULL);
 }
 
 /*
- * Paints a box's background image: sized in its positioning area (the
- * padding box, or the root's for the canvas), placed there by
- * background-position, and repeated as background-repeat says over the
- * painting area (the border box, or the canvas), which clips it.
+ * Paints a box's background images, the last layer first so that the first
+ * one is on top.  clip_box is the box whose layers' background-clip narrows
+ * the painting area (NULL when it does not: the canvas, or a control).
  */
 static void
 list_background_image(
 	struct list_walk *walk,
 	const struct layout_box *box,
 	const struct list_area *area,
-	const struct list_area *painting)
+	const struct list_area *painting,
+	const struct layout_box *clip_box)
 {
+	struct css_background_layer layer;
 	const struct img_bitmap *image;
+	int layers;
+	int index;
+
+	/* Each layer, from the bottom one up. */
+	layers = css_background_layer_count(box->style);
+	for (index = layers - 1; index >= 0; index--) {
+		css_background_layer(box->style, index, &layer);
+
+		/* The layer's image: the box's own for the first layer, the found ones for the others. */
+		image = box->background;
+		if (index > 0) {
+			image = NULL;
+			if (box->background_layers != NULL)
+				image = box->background_layers[index];
+		}
+		list_background_layer(walk, box, &layer, image, area, painting, clip_box);
+	}
+}
+
+/*
+ * Paints one layer of a box's background image: sized in its positioning
+ * area (the padding box, or the root's for the canvas), placed there by
+ * background-position, and repeated as background-repeat says over the
+ * painting area (the border box, or the canvas), which clips it.
+ */
+static void
+list_background_layer(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	const struct css_background_layer *layer,
+	const struct img_bitmap *image,
+	const struct list_area *area,
+	const struct list_area *painting,
+	const struct layout_box *clip_box)
+{
 	struct img_bitmap gradient_size;
 	struct list_area fixed;
+	struct list_area clipped;
 	const struct list_area *positioning;
 	layout_unit tile_width;
 	layout_unit tile_height;
@@ -3171,13 +3201,28 @@ list_background_image(
 	size_t tiles;
 	int repeat_x;
 	int repeat_y;
+	int gradient;
 
 	/* A zero-sized positioning area still places a canvas image. */
-	image = box->background;
 	if (walk->error != 0)
 		return;
-	if (image == NULL && box->style->background_gradient == NULL)
+	if (image == NULL && layer->gradient == NULL)
 		return;
+
+	/* The layer's background-clip narrows the painting area of a box: to the padding box, or the content box. */
+	if (clip_box != NULL && layer->clip != 0) {
+		clipped.x = painting->x + clip_box->border[CSS_LEFT];
+		clipped.y = painting->y + clip_box->border[CSS_TOP];
+		clipped.width = painting->width - clip_box->border[CSS_LEFT] - clip_box->border[CSS_RIGHT];
+		clipped.height = painting->height - clip_box->border[CSS_TOP] - clip_box->border[CSS_BOTTOM];
+		if (layer->clip == 2) {
+			clipped.x += clip_box->padding[CSS_LEFT];
+			clipped.y += clip_box->padding[CSS_TOP];
+			clipped.width -= clip_box->padding[CSS_LEFT] + clip_box->padding[CSS_RIGHT];
+			clipped.height -= clip_box->padding[CSS_TOP] + clip_box->padding[CSS_BOTTOM];
+		}
+		painting = &clipped;
+	}
 	if (painting->width <= 0)
 		return;
 	if (painting->height <= 0)
@@ -3185,7 +3230,7 @@ list_background_image(
 
 	/* A fixed image is sized and positioned against the viewport at the document origin. */
 	positioning = area;
-	if (box->style->background_attachment == CSS_BACKGROUND_FIXED) {
+	if (layer->attachment == CSS_BACKGROUND_FIXED) {
 		fixed.x = 0;
 		fixed.y = 0;
 		fixed.width = walk->viewport_width;
@@ -3194,33 +3239,35 @@ list_background_image(
 	}
 
 	/* A gradient has no size of its own: it fills the positioning area, which background-size may change. */
+	gradient = 0;
 	if (image == NULL) {
 		gradient_size.width = (int)(layout_to_px(positioning->width) + 0.5f);
 		gradient_size.height = (int)(layout_to_px(positioning->height) + 0.5f);
 		if (gradient_size.width <= 0 || gradient_size.height <= 0)
 			return;
 		image = &gradient_size;
+		gradient = 1;
 	}
 
 	/* The size of one tile; an empty one paints nothing. */
-	list_background_size(box, image, positioning, &tile_width, &tile_height);
+	list_background_size(box, layer, image, gradient, positioning, &tile_width, &tile_height);
 	if (tile_width <= 0 || tile_height <= 0)
 		return;
 
 	/* The gradient is drawn at the tile's size. */
-	if (image == &gradient_size) {
-		image = list_gradient(walk, box->style->background_gradient, tile_width, tile_height);
+	if (gradient) {
+		image = list_gradient(walk, layer->gradient, tile_width, tile_height);
 		if (image == NULL)
 			return;
 	}
 
 	/* The first tile's place, from the position in the room the area leaves. */
-	start_x = positioning->x + list_background_offset(&box->style->background_position[0], positioning->width - tile_width);
-	start_y = positioning->y + list_background_offset(&box->style->background_position[1], positioning->height - tile_height);
+	start_x = positioning->x + list_background_offset(&layer->position[0], positioning->width - tile_width);
+	start_y = positioning->y + list_background_offset(&layer->position[1], positioning->height - tile_height);
 
 	/* A repeating axis starts at the tile before the painting area and ends past it; another has one tile. */
-	repeat_x = box->style->background_repeat == CSS_REPEAT_BOTH || box->style->background_repeat == CSS_REPEAT_X;
-	repeat_y = box->style->background_repeat == CSS_REPEAT_BOTH || box->style->background_repeat == CSS_REPEAT_Y;
+	repeat_x = layer->repeat == CSS_REPEAT_BOTH || layer->repeat == CSS_REPEAT_X;
+	repeat_y = layer->repeat == CSS_REPEAT_BOTH || layer->repeat == CSS_REPEAT_Y;
 	end_x = start_x + tile_width;
 	end_y = start_y + tile_height;
 	if (repeat_x) {
@@ -3303,7 +3350,9 @@ list_gradient(
 static void
 list_background_size(
 	const struct layout_box *box,
+	const struct css_background_layer *layer,
 	const struct img_bitmap *image,
+	int gradient,
 	const struct list_area *area,
 	layout_unit *width,
 	layout_unit *height)
@@ -3318,20 +3367,20 @@ list_background_size(
 
 	/* The image's own size (its resolution and the zoom change what a CSS pixel of it is). */
 	scale = box->style->zoom_eff > 0.0f ? box->style->zoom_eff : 1.0f;
-	if (image != box->background)
+	if (gradient)
 		scale = 1.0f;
-	else if (box->style->background_density > 0.0f)
-		scale /= box->style->background_density;
+	else if (layer->density > 0.0f)
+		scale /= layer->density;
 	natural_width = (float)image->width * LAYOUT_UNIT * scale;
 	natural_height = (float)image->height * LAYOUT_UNIT * scale;
 
 	/* contain: the largest size that fits; cover: the smallest that covers. */
-	if (box->style->background_size_keyword != CSS_BACKGROUND_SIZE_LENGTHS) {
+	if (layer->size_keyword != CSS_BACKGROUND_SIZE_LENGTHS) {
 		scale = (float)area->width / natural_width;
 		scale_height = (float)area->height / natural_height;
-		if (box->style->background_size_keyword == CSS_BACKGROUND_SIZE_CONTAIN && scale_height < scale)
+		if (layer->size_keyword == CSS_BACKGROUND_SIZE_CONTAIN && scale_height < scale)
 			scale = scale_height;
-		if (box->style->background_size_keyword == CSS_BACKGROUND_SIZE_COVER && scale_height > scale)
+		if (layer->size_keyword == CSS_BACKGROUND_SIZE_COVER && scale_height > scale)
 			scale = scale_height;
 		*width = (layout_unit)(natural_width * scale + 0.5f);
 		*height = (layout_unit)(natural_height * scale + 0.5f);
@@ -3339,7 +3388,7 @@ list_background_size(
 	}
 
 	/* Each side given, or auto. */
-	sizes = box->style->background_size;
+	sizes = layer->size;
 	width_auto = sizes[0].unit != CSS_UNIT_PX && sizes[0].unit != CSS_UNIT_PERCENT;
 	height_auto = sizes[1].unit != CSS_UNIT_PX && sizes[1].unit != CSS_UNIT_PERCENT;
 	*width = (layout_unit)natural_width;
