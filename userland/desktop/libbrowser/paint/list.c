@@ -131,6 +131,8 @@ struct list_walk {
 	int loop_groups;
 	/* The layers whose filter groups are open in that loop. */
 	const struct layout_box *groups[16];
+	/* The index of each open group's PAINT_GROUP item, which is fitted to what it holds when it ends. */
+	size_t group_items[16];
 	int group_depth;
 	/* Whether the walk gives the items the pins of their boxes (only the normal pass of paint_build_items; a copy of the walk and a walk without a source tree never do), the runs of items that have one pin, and the pin of the run now. */
 	int pinning;
@@ -175,9 +177,13 @@ static void list_box_own(struct list_walk *walk, const struct layout_box *box, c
 static const struct layout_box **list_children_ordered(const struct layout_box *box);
 static const struct layout_box *list_child(const struct layout_box *from, const struct layout_box **ordered, size_t index);
 static void list_backdrop(struct list_walk *walk, const struct layout_box *box);
-static void list_group_end(struct list_walk *walk);
+static void list_group_end(struct list_walk *walk, size_t start);
+static void list_group_fit(struct list_walk *walk, size_t start);
 static void list_group_begin(struct list_walk *walk, const struct layout_box *box);
 static void list_groups_close(struct list_walk *walk, const struct layout_box *layer);
+static void list_layer_groups(struct list_walk *walk, const struct layout_box *layer);
+static int list_filter_grouped(const struct layout_box *box);
+static int list_paints_whole(const struct layout_box *box);
 static int list_box_grouped(const struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int part);
 static void list_filter_items(struct list_walk *walk, const struct layout_box *box, const struct css_filter *filters, int filter_count, int kind);
 static void list_fade(struct list_walk *walk, size_t first, float opacity);
@@ -383,16 +389,10 @@ paint_build_items(
 				fade *= up->style->opacity;
 			if (fade <= LIST_OPACITY_NONE)
 				continue;
+			list_layer_groups(&walk, layer);
 			clips = list_layer_clips(&walk, layer, 1);
 			first = list->items.count;
 
-			/* A layer's filter covers the layers of its descendants that follow it. */
-			list_groups_close(&walk, layer);
-			if (layer->style->filter_count != 0 && layer->style->backdrop_filter_count == 0 && walk.group_depth < 16 && walk.error == 0) {
-				list_group_begin(&walk, layer);
-				walk.groups[walk.group_depth++] = layer;
-				first = list->items.count;
-			}
 			list_box(&walk, layer, layer, 0);
 			if (fade < 1.0f)
 				list_fade(&walk, first, fade);
@@ -415,6 +415,8 @@ paint_build_items(
 
 	/* The items of a page that shows no view transition carry the pins of their boxes (one that is shown is drawn at its own scroll, which its flag says). */
 	walk.pinning = tree->transition == NULL || !tree->transition->show;
+	/* The loop over the layers makes the layers' filter groups, so their positioned descendants are inside them. */
+	walk.loop_groups = 1;
 
 	/* The canvas's background image, under everything. */
 	list_canvas_background(&walk, tree);
@@ -432,6 +434,7 @@ paint_build_items(
 	/* The positioned boxes below the flow, the flow from the root, then the ones above it. */
 	for (index = 0; index < order.count; index++) {
 		if (index == flow_index) {
+			list_groups_close(&walk, NULL);
 			list_pin_set(&walk, 0);
 			list_box(&walk, tree->root, NULL, 0);
 		}
@@ -441,6 +444,7 @@ paint_build_items(
 		fade = list_layer_opacity(layer, NULL);
 		if (fade <= LIST_OPACITY_NONE)
 			continue;
+		list_layer_groups(&walk, layer);
 		clips = list_layer_clips(&walk, layer, 1);
 		list_pin_box(&walk, layer);
 		first = list->items.count;
@@ -454,6 +458,7 @@ paint_build_items(
 	}
 
 	/* The flow is last when no box is above it. */
+	list_groups_close(&walk, NULL);
 	if (flow_index == order.count) {
 		list_pin_set(&walk, 0);
 		list_box(&walk, tree->root, NULL, 0);
@@ -939,6 +944,7 @@ list_box_part(
 	int part)
 {
 	size_t first;
+	size_t group_at;
 	int positioned;
 	int clipped;
 	int grouped;
@@ -970,6 +976,7 @@ list_box_part(
 
 	/* The box's filter works on its painting apart from the page: the group starts here and ends after it. */
 	grouped = list_box_grouped(walk, box, layer, part);
+	group_at = walk->list->items.count;
 	if (grouped)
 		list_group_begin(walk, box);
 
@@ -992,7 +999,7 @@ list_box_part(
 
 	/* The box's filter group ends with its painting. */
 	if (grouped)
-		list_group_end(walk);
+		list_group_end(walk, group_at);
 	else if (part != LIST_BOX_DECORATION && box->style->filter_count != 0 && box->parent != NULL && box->style->backdrop_filter_count != 0)
 		list_filter_items(walk, box, box->style->filters, box->style->filter_count, PAINT_BACKDROP);
 }
@@ -1005,10 +1012,7 @@ list_box_grouped(
 	const struct layout_box *layer,
 	int part)
 {
-	if (part == LIST_BOX_DECORATION || box->style->filter_count == 0 || box->parent == NULL)
-		return 0;
-	/* A box with a backdrop filter filters its backdrop and itself together: over what is painted so far. */
-	if (box->style->backdrop_filter_count != 0)
+	if (part == LIST_BOX_DECORATION || !list_filter_grouped(box))
 		return 0;
 	if (walk->loop_groups && box == layer)
 		return 0;
@@ -1044,11 +1048,62 @@ list_groups_close(
 		walk->group_depth--;
 		if (walk->error != 0)
 			continue;
+		list_group_fit(walk, walk->group_items[walk->group_depth]);
 		memset(&item, 0, sizeof(item));
 		item.kind = PAINT_GROUP_END;
 		error = wb_vector_push(&walk->list->items, &item);
 		if (error != 0)
 			walk->error = error;
+	}
+}
+
+/* Tells whether a box's filter makes a group of its painting (not the root's; a box with a backdrop filter filters over what is painted so far). */
+static int
+list_filter_grouped(const struct layout_box *box)
+{
+	return box->style->filter_count != 0 && box->parent != NULL && box->style->backdrop_filter_count == 0;
+}
+
+/* Tells whether a block's background and content are painted together (an effect over them all), not split around the floats. */
+static int
+list_paints_whole(const struct layout_box *box)
+{
+	return box->style->opacity < 1.0f || box->style->filter_count != 0 || box->style->backdrop_filter_count != 0;
+}
+
+/* Opens the filter groups a layer is painted in: those of the boxes that are not its ancestors end first, then each filtered ancestor (or the layer itself) whose group is not open is opened, the outermost first.  A group in the flow ended with its box's painting, so a filtered box around a layer is opened again for it. */
+static void
+list_layer_groups(
+	struct list_walk *walk,
+	const struct layout_box *layer)
+{
+	const struct layout_box *chain[16];
+	const struct layout_box *up;
+	int count;
+	int open;
+
+	list_groups_close(walk, layer);
+	count = 0;
+	for (up = layer; up != NULL; up = up->parent) {
+		if (!list_filter_grouped(up))
+			continue;
+		for (open = 0; open < walk->group_depth; open++) {
+			if (walk->groups[open] == up)
+				break;
+		}
+		if (open < walk->group_depth)
+			break;
+		if (count < 16)
+			chain[count++] = up;
+	}
+	while (count > 0 && walk->group_depth < 16 && walk->error == 0) {
+		count--;
+		list_pin_box(walk, chain[count]);
+		walk->group_items[walk->group_depth] = walk->list->items.count;
+		list_group_begin(walk, chain[count]);
+		if (walk->error != 0)
+			return;
+		walk->groups[walk->group_depth++] = chain[count];
 	}
 }
 
@@ -1259,7 +1314,7 @@ list_box_own(
 			if (child->floating != CSS_FLOAT_NONE)
 				continue;
 			positioned = layout_is_layered(child);
-			if (child->children_inline && !positioned && child->style->opacity >= 1.0f) {
+			if (child->children_inline && !positioned && !list_paints_whole(child)) {
 				list_box_part(walk, child, layer, depth + 1, LIST_BOX_DECORATION);
 			} else {
 				list_box(walk, child, layer, depth + 1);
@@ -1275,7 +1330,7 @@ list_box_own(
 		/* Inline contents of the in-flow blocks paint over those floats. */
 		for (index = 0, child = list_child(box, ordered, 0); child != NULL; child = list_child(child, ordered, ++index)) {
 			positioned = layout_is_layered(child);
-			if (child->floating == CSS_FLOAT_NONE && child->children_inline && !positioned && child->style->opacity >= 1.0f)
+			if (child->floating == CSS_FLOAT_NONE && child->children_inline && !positioned && !list_paints_whole(child))
 				list_box_part(walk, child, layer, depth + 1, LIST_BOX_INLINE);
 		}
 		free(ordered);
@@ -3595,16 +3650,85 @@ list_backdrop(
 	list_filter_items(walk, box, box->style->backdrop_filters, box->style->backdrop_filter_count, PAINT_BACKDROP);
 }
 
+/* Grows a group's rectangle (the box's border box) to cover the items in it, so that what is painted outside the box is not cut away. */
+static void
+list_group_fit(
+	struct list_walk *walk,
+	size_t start)
+{
+	struct paint_item *item;
+	layout_unit left;
+	layout_unit top;
+	layout_unit right;
+	layout_unit bottom;
+	layout_unit x;
+	layout_unit y;
+	layout_unit width;
+	layout_unit height;
+	layout_unit size;
+	size_t index;
+
+	if (walk->error != 0 || start >= walk->list->items.count)
+		return;
+	item = wb_vector_at(&walk->list->items, start);
+	if (item->kind != PAINT_GROUP)
+		return;
+	left = item->x;
+	top = item->y;
+	right = item->x + item->width;
+	bottom = item->y + item->height;
+	for (index = start + 1; index < walk->list->items.count; index++) {
+		item = wb_vector_at(&walk->list->items, index);
+		if (item->kind == PAINT_CLIP || item->kind == PAINT_UNCLIP || item->kind == PAINT_GROUP_END)
+			continue;
+		x = item->x;
+		y = item->y;
+		width = item->width;
+		height = item->height;
+		if (item->kind == PAINT_TEXT) {
+			size = layout_from_px(item->font.size);
+			if (item->vertical) {
+				x -= 2 * size;
+				y -= item->width + size;
+				width = 4 * size;
+				height = 2 * item->width + 2 * size;
+			} else {
+				x -= size;
+				y -= 2 * size;
+				width = item->width + 2 * size;
+				height = 3 * size;
+			}
+		}
+		if (width <= 0 || height <= 0)
+			continue;
+		if (x < left)
+			left = x;
+		if (y < top)
+			top = y;
+		if (x + width > right)
+			right = x + width;
+		if (y + height > bottom)
+			bottom = y + height;
+	}
+	item = wb_vector_at(&walk->list->items, start);
+	item->x = left;
+	item->y = top;
+	item->width = right - left;
+	item->height = bottom - top;
+}
+
 /* Ends the filter group of a box. */
 static void
 list_group_end(
-	struct list_walk *walk)
+	struct list_walk *walk,
+	size_t start)
 {
 	struct paint_item item;
 	int error;
 
 	if (walk->error != 0)
 		return;
+	list_group_fit(walk, start);
 	memset(&item, 0, sizeof(item));
 	item.kind = PAINT_GROUP_END;
 	error = wb_vector_push(&walk->list->items, &item);
@@ -3633,7 +3757,8 @@ list_filter_items(
 	item.y = box->y;
 	item.width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 	item.height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-	if (item.width <= 0 || item.height <= 0)
+	/* A group is added even for an empty box: its end is always added, and the group is fitted to what it holds (list_group_fit). */
+	if ((item.width <= 0 || item.height <= 0) && kind != PAINT_GROUP)
 		return;
 
 	/* The filters are the list's own (a committed list points into no style): copied into its arena, without their references. */

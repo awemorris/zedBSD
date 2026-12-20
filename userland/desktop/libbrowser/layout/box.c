@@ -574,7 +574,7 @@ layout_paints_effect(
  * Tells whether a box is painted in its own turn of its stacking context:
  * a positioned box, a flex or grid item with a z-index (which stacks as
  * a positioned box does without being positioned), or a block with an
- * opacity under one (which makes a stacking context, stacked as a
+ * opacity under one or a filter (which makes a stacking context, stacked as a
  * positioned box with z-index 0) unless a box around it, up to the nearest
  * layer (that one included), applies an effect (a scale, a filter, a
  * clip-path, a clip rect) that would not reach it painted in its own
@@ -593,8 +593,8 @@ layout_is_layered(
 	if (layout_is_positioned(box) || layout_z_index_applies(box))
 		return 1;
 
-	/* Only a translucent block under the root is layered otherwise. */
-	if (box->kind != LAYOUT_BLOCK || box->parent == NULL || box->style->opacity >= 1.0f)
+	/* Only a translucent or filtered block under the root is layered otherwise. */
+	if (box->kind != LAYOUT_BLOCK || box->parent == NULL || (box->style->opacity >= 1.0f && box->style->filter_count == 0))
 		return 0;
 
 	/* Not inside an effect, up to the nearest layer (which paints its effect on its own content only). */
