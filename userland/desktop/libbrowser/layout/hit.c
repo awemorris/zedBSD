@@ -9,36 +9,50 @@
  * Hit testing: the box under a point of the laid out page.
  *
  * A point on a line's fragment hits the text box the fragment was cut
- * from; a point on no text hits the deepest block around it (a click's
+ * from; a point on no text hits the topmost block around it (a click's
  * target and the link under a point are found this way).  The layers
  * (the positioned boxes, and the blocks under an opacity below one) are
  * searched first, the one painted last first (layout_stacking_order), then
  * the normal flow, then the layers painted below it; a layer is searched
- * only inside the clips it is painted in.  An inline block is searched
- * like a float among its line's content.  A box with pointer-events: none
- * or visibility: hidden is never the one hit (what is under it is), though
- * its descendants may be.  Floats that overflow a block are searched too,
- * unless it clips its overflow, whose content is hit only inside its padding
- * box (its border is the box's own).  A fragment moved by relatively
+ * only inside the clips it is painted in.  Blocks are searched by painting
+ * phase as in the normal flow: the in-flow blocks, then the floats over them,
+ * then the inline blocks and the flex or grid items over both, a later box
+ * over an earlier one of its phase, the content that overflows a block
+ * included; a layered box is searched only in its own layer.  A box with
+ * pointer-events: none or visibility: hidden is never the one hit (what is
+ * under it is), though its descendants may be.  A block that clips its
+ * overflow has its content hit only inside its padding box (its border is
+ * the box's own).  A fragment moved by relatively
  * positioned inline boxes is hit where it is painted.
  */
 
 #include "layout/layout.h"
 
-/* What a search looks for: text only, or text and then the deepest block. */
+/* What a search looks for: text only, or text and then the topmost block. */
 #define HIT_TEXT	0
 #define HIT_ANY		1
 
+/*
+ * The topmost box under a point found so far in each painting phase of a
+ * flow: in-flow blocks paint first, floats over them, and inline blocks and
+ * flex or grid items (painted as a whole with the inline content) last.
+ */
+struct hit_flow {
+	const struct layout_box *block;
+	const struct layout_box *floated;
+	const struct layout_box *atomic;
+};
+
 static const struct layout_box *hit_box(const struct layout_box *box, layout_unit x, layout_unit y, int depth);
-static const struct layout_box *hit_block(const struct layout_box *box, layout_unit x, layout_unit y, int depth, int floats_only);
+static const struct layout_box *hit_block(const struct layout_box *box, layout_unit x, layout_unit y, int depth);
+static void hit_flow_block(const struct layout_box *box, layout_unit x, layout_unit y, int depth, struct hit_flow *flow);
+static void hit_flow_inline(const struct layout_box *box, layout_unit x, layout_unit y, int depth, struct hit_flow *flow);
 static int hit_is_items(const struct layout_box *box);
-static const struct layout_box *hit_items(const struct layout_box *box, layout_unit x, layout_unit y, int depth, int text, int floats_only);
+static const struct layout_box *hit_items(const struct layout_box *box, layout_unit x, layout_unit y, int depth, int text);
 static int hit_before(const struct layout_box *box, const struct layout_box *first, const struct layout_box *second);
 static const struct layout_box *hit_lines(const struct layout_box *box, layout_unit x, layout_unit y);
 static const struct layout_box *hit_in(const struct layout_box *box, layout_unit x, layout_unit y, int what);
 static const struct layout_box *hit_inline_floats(const struct layout_box *box, layout_unit x, layout_unit y, int depth);
-static const struct layout_box *hit_inline_blocks(const struct layout_box *box, layout_unit x, layout_unit y, int depth, int floats_only);
-static const struct layout_box *hit_inline_float_blocks(const struct layout_box *box, layout_unit x, layout_unit y, int depth, int floats_only);
 static const struct layout_box *hit_ordered(const struct layout_tree *tree, layout_unit x, layout_unit y, int what);
 static int hit_target(const struct layout_box *box);
 static int hit_unclipped(const struct layout_box *layer, layout_unit x, layout_unit y);
@@ -69,7 +83,7 @@ layout_hit(
 
 /*
  * Finds the DOM node under a point in document coordinates (layout
- * units): the text there, or else the deepest block whose border box holds
+ * units): the text there, or else the topmost block whose border box holds
  * the point (NULL outside the root's box).  A click's target is this
  * node's element.
  */
@@ -81,7 +95,7 @@ layout_hit_node(
 {
 	const struct layout_box *found;
 
-	/* The text under the point, or the deepest block around it, from the top layer down. */
+	/* The text under the point, or the topmost block around it, from the top layer down. */
 	found = NULL;
 	if (tree->root != NULL)
 		found = hit_ordered(tree, x, y, HIT_ANY);
@@ -130,7 +144,7 @@ hit_box(
 
 	/* The items of a flex or grid container are searched from the one painted last. */
 	if (hit_is_items(box))
-		return hit_items(box, x, y, depth, 1, 0);
+		return hit_items(box, x, y, depth, 1);
 
 	/* A block of blocks: the first child with text under the point. */
 	for (child = box->first_child; child != NULL; child = child->next) {
@@ -223,14 +237,42 @@ hit_lines(
 	return found;
 }
 
-/* Finds the deepest block box whose border box holds a point, from a block down. */
+/*
+ * Finds the topmost block box whose border box holds a point, from a block
+ * down: an inline block or a flex or grid item, else a float, else an in-flow
+ * block, each the last painted of its kind.
+ */
 static const struct layout_box *
 hit_block(
 	const struct layout_box *box,
 	layout_unit x,
 	layout_unit y,
+	int depth)
+{
+	struct hit_flow flow;
+
+	/* The block and its flow, each phase apart. */
+	flow.block = NULL;
+	flow.floated = NULL;
+	flow.atomic = NULL;
+	hit_flow_block(box, x, y, depth, &flow);
+
+	/* The phase painted last wins. */
+	if (flow.atomic != NULL)
+		return flow.atomic;
+	if (flow.floated != NULL)
+		return flow.floated;
+	return flow.block;
+}
+
+/* Searches a block of a flow and its in-flow descendants in tree order, keeping the last box found of each phase. */
+static void
+hit_flow_block(
+	const struct layout_box *box,
+	layout_unit x,
+	layout_unit y,
 	int depth,
-	int floats_only)
+	struct hit_flow *flow)
 {
 	const struct layout_box *child;
 	const struct layout_box *found;
@@ -238,17 +280,16 @@ hit_block(
 	layout_unit height;
 	int inside;
 	int clipped;
-	int below;
 
 	/* A box position-visibility hides cannot be hit. */
 	if (box->anchor_hidden)
-		return NULL;
+		return;
 
 	/* Stops at the depth the layout stops at, and at boxes that are not blocks. */
 	if (depth > LAYOUT_DEPTH_MAX)
-		return NULL;
+		return;
 	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_ANONYMOUS_BLOCK)
-		return NULL;
+		return;
 
 	/* The box itself is hit only inside its border box; its content only inside its padding box when it clips its overflow (on the axes it clips). */
 	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
@@ -256,54 +297,76 @@ hit_block(
 	inside = x >= box->x && x < box->x + width && y >= box->y && y < box->y + height;
 	clipped = hit_clipped_out(box, x, y);
 	if (!inside && clipped)
-		return NULL;
+		return;
 
-	/* Outside a border box only a float is hit (a block there is not painted over a later sibling); a float's own box holds its content again. */
-	if (box->floating != CSS_FLOAT_NONE)
-		floats_only = 0;
-	below = floats_only || !inside;
+	/* The box paints before its content: what its content holds is over it. */
+	if (inside && hit_target(box))
+		flow->block = box;
 
 	/* On the border of a box that clips its overflow none of its content is painted: only the box itself is hit there. */
-	if (clipped) {
-		if (floats_only || !hit_target(box))
-			return NULL;
-		return box;
-	}
+	if (clipped)
+		return;
 
-	/* The items of a flex or grid container are painted one by one in order, the last on top: it is searched first. */
+	/* The items of a flex or grid container paint each as a whole, over the in-flow blocks and the floats. */
 	if (!box->children_inline && hit_is_items(box)) {
-		found = hit_items(box, x, y, depth, 0, below);
+		found = hit_items(box, x, y, depth, 0);
 		if (found != NULL)
-			return found;
-		if (floats_only || !inside || !hit_target(box))
-			return NULL;
-		return box;
+			flow->atomic = found;
+		return;
 	}
 
-	/* A child block that holds it is deeper. */
-	for (child = box->first_child; !box->children_inline && child != NULL; child = child->next) {
-		/* Below a layer a layered child is not under the point: it paints above, and its own layer was searched. */
-		if (below && layout_is_layered(child))
-			continue;
-		found = hit_block(child, x, y, depth + 1, below);
-		if (found != NULL)
-			return found;
-	}
-
-	/* So is an inline block among its lines' content, and then a float among it (painted under the lines). */
+	/* A block of lines: its floats and inline blocks. */
 	if (box->children_inline) {
-		found = hit_inline_blocks(box, x, y, depth + 1, below);
-		if (found != NULL)
-			return found;
-		found = hit_inline_float_blocks(box, x, y, depth + 1, below);
-		if (found != NULL)
-			return found;
+		hit_flow_inline(box, x, y, depth + 1, flow);
+		return;
 	}
 
-	/* The block itself, unless the point is outside it or the pointer passes through it. */
-	if (floats_only || !inside || !hit_target(box))
-		return NULL;
-	return box;
+	/* The children in tree order; a layered child is searched by its own layer, and a float as a whole. */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (layout_is_layered(child))
+			continue;
+		if (child->floating != CSS_FLOAT_NONE) {
+			found = hit_block(child, x, y, depth + 1);
+			if (found != NULL)
+				flow->floated = found;
+			continue;
+		}
+		hit_flow_block(child, x, y, depth + 1, flow);
+	}
+}
+
+/* Searches the floats and inline blocks among a block's inline content in tree order (inline boxes are searched through). */
+static void
+hit_flow_inline(
+	const struct layout_box *box,
+	layout_unit x,
+	layout_unit y,
+	int depth,
+	struct hit_flow *flow)
+{
+	const struct layout_box *child;
+	const struct layout_box *found;
+
+	/* Stops at the depth the layout stops at. */
+	if (depth > LAYOUT_DEPTH_MAX)
+		return;
+
+	/* A float or an inline block is searched as a whole; a layered one by its own layer. */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow || layout_is_layered(child))
+			continue;
+		if (child->floating != CSS_FLOAT_NONE) {
+			found = hit_block(child, x, y, depth + 1);
+			if (found != NULL)
+				flow->floated = found;
+		} else if (child->atomic) {
+			found = hit_block(child, x, y, depth + 1);
+			if (found != NULL)
+				flow->atomic = found;
+		} else {
+			hit_flow_inline(child, x, y, depth + 1, flow);
+		}
+	}
 }
 
 /* Tells whether a block is a flex or grid container. */
@@ -315,15 +378,14 @@ hit_is_items(
 	    box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID;
 }
 
-/* Finds the deepest block holding a point among a container's items, searching them from the last in order painting (order, then document order). */
+/* Finds the topmost block holding a point among a container's items, searching them from the last in order painting (order, then document order). */
 static const struct layout_box *
 hit_items(
 	const struct layout_box *box,
 	layout_unit x,
 	layout_unit y,
 	int depth,
-	int text,
-	int floats_only)
+	int text)
 {
 	const struct layout_box *found;
 	const struct layout_box *best;
@@ -354,8 +416,8 @@ hit_items(
 		found = NULL;
 		if (text)
 			found = hit_box(best, x, y, depth + 1);
-		else if (!(floats_only && layout_is_layered(best)))
-			found = hit_block(best, x, y, depth + 1, floats_only);
+		else if (!layout_is_layered(best))
+			found = hit_block(best, x, y, depth + 1);
 		if (found != NULL)
 			return found;
 
@@ -387,80 +449,6 @@ hit_before(
 	return 0;
 }
 
-/* Finds the deepest block holding a point inside the inline blocks among a block's inline content. */
-static const struct layout_box *
-hit_inline_blocks(
-	const struct layout_box *box,
-	layout_unit x,
-	layout_unit y,
-	int depth,
-	int floats_only)
-{
-	const struct layout_box *child;
-	const struct layout_box *found;
-
-	/* Stops at the depth the layout stops at. */
-	if (depth > LAYOUT_DEPTH_MAX)
-		return NULL;
-
-	/* An inline block is searched like a block; an inline box is searched through. */
-	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child->out_of_flow || child->floating != CSS_FLOAT_NONE)
-			continue;
-		if (child->atomic) {
-			if (floats_only && layout_is_layered(child))
-				continue;
-			found = hit_block(child, x, y, depth + 1, floats_only);
-		} else {
-			found = hit_inline_blocks(child, x, y, depth + 1, floats_only);
-		}
-
-		/* The first block found. */
-		if (found != NULL)
-			return found;
-	}
-
-	/* No inline block holds the point. */
-	return NULL;
-}
-
-/* Finds the deepest block holding a point inside the floats among a block's inline content. */
-static const struct layout_box *
-hit_inline_float_blocks(
-	const struct layout_box *box,
-	layout_unit x,
-	layout_unit y,
-	int depth,
-	int floats_only)
-{
-	const struct layout_box *child;
-	const struct layout_box *found;
-
-	/* Stops at the depth the layout stops at. */
-	if (depth > LAYOUT_DEPTH_MAX)
-		return NULL;
-
-	/* A float is searched like a block; an inline box is searched through (an inline block's floats are its own). */
-	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child->out_of_flow || (child->atomic && child->floating == CSS_FLOAT_NONE))
-			continue;
-		if (child->floating != CSS_FLOAT_NONE) {
-			if (floats_only && layout_is_layered(child))
-				continue;
-			found = hit_block(child, x, y, depth + 1, 0);
-		} else {
-			found = hit_inline_float_blocks(child, x, y, depth + 1, floats_only);
-		}
-
-		/* The first block found. */
-		if (found != NULL)
-			return found;
-	}
-
-	/* No float holds the point. */
-	return NULL;
-}
-
 /* Searches one layer (a positioned box, or the root's normal flow) for text, then for a block when asked. */
 static const struct layout_box *
 hit_in(
@@ -476,9 +464,9 @@ hit_in(
 	if (found != NULL)
 		return found;
 
-	/* Then the deepest block, when that is wanted. */
+	/* Then the topmost block, when that is wanted. */
 	if (what == HIT_ANY)
-		found = hit_block(box, x, y, 0, 0);
+		found = hit_block(box, x, y, 0);
 
 	/* The box found, or NULL. */
 	return found;
