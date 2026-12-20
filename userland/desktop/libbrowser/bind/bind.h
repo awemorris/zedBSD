@@ -342,7 +342,7 @@ typedef void (*bind_request_done)(void *context, int error, int status, const ch
  * script asks for (scroll_to, in CSS pixels; the host keeps it inside the
  * document, and scroll reports where it went).  A NULL callback reads as nothing and
  * writes nothing: no engine matches selectors, and missing layout supplies no geometry proof.
- * node_inserted is told after a script changes a DOM tree; checkpoint is
+ * node_inserted is told after a script changes a DOM tree, or gives a script element a src; checkpoint is
  * called after the outermost script task and its microtasks have finished.
  *
  * The Window copies this record. Its context, user_agent and optional storage
