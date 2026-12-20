@@ -946,6 +946,48 @@ script_cors_listed(
 	return 0;
 }
 
+/* One token of the exposed-names list: bytes points into the (lower-cased) list. */
+struct script_cors_token {
+	const char *bytes;
+	size_t length;
+};
+
+/* Orders tokens by their bytes ignoring ASCII case, then by length (for qsort and bsearch). */
+static int
+script_cors_token_compare(const void *left, const void *right)
+{
+	const struct script_cors_token *a;
+	const struct script_cors_token *b;
+	size_t common;
+	size_t index;
+	int difference;
+
+	a = left;
+	b = right;
+	common = a->length < b->length ? a->length : b->length;
+	for (index = 0; index < common; index++) {
+		difference = tolower((unsigned char)a->bytes[index]) - tolower((unsigned char)b->bytes[index]);
+		if (difference != 0)
+			return difference;
+	}
+	if (a->length != b->length)
+		return a->length < b->length ? -1 : 1;
+	return 0;
+}
+
+/* Tells whether the sorted tokens (count of them) hold the name (length bytes). */
+static int
+script_cors_token_found(const struct wb_vector *tokens, const char *name, size_t length)
+{
+	struct script_cors_token key;
+
+	if (tokens->count == 0 || length == 0)
+		return 0;
+	key.bytes = name;
+	key.length = length;
+	return bsearch(&key, tokens->items, tokens->count, sizeof(key), script_cors_token_compare) != NULL;
+}
+
 /*
  * Writes into out the header lines another origin's response shows a script: the CORS-safelisted ones and the
  * ones its Access-Control-Expose-Headers names (all of them for "*" when the request carried no credentials).
@@ -961,6 +1003,8 @@ script_cors_headers(
 	static const char expose[] = "access-control-expose-headers";
 	static const char safelisted[] = "cache-control,content-language,content-length,content-type,expires,last-modified,pragma";
 	struct wb_buffer list;
+	struct wb_vector tokens;
+	struct script_cors_token token;
 	const char *line;
 	const char *end;
 	const char *colon;
@@ -969,6 +1013,9 @@ script_cors_headers(
 	size_t name_length;
 	size_t value_length;
 	size_t remain;
+	size_t start;
+	size_t stop;
+	size_t index;
 	int all;
 	int error;
 
@@ -993,7 +1040,30 @@ script_cors_headers(
 		line += end != NULL ? span + 1U : span;
 		remain -= end != NULL ? span + 1U : span;
 	}
-	all = error == 0 && !include && script_cors_listed("*", 1U, wb_buffer_string(&list), list.length);
+
+	/* The tokens of the list, lower-cased in place and sorted, so each line costs one binary search. */
+	wb_vector_init(&tokens, sizeof(struct script_cors_token));
+	for (index = 0; index < list.length; index++)
+		list.data[index] = (unsigned char)tolower(list.data[index]);
+	start = 0;
+	while (error == 0 && start <= list.length && list.length != 0) {
+		end = memchr(list.data + start, ',', list.length - start);
+		stop = end != NULL ? (size_t)(end - (const char *)list.data) : list.length;
+		token.length = stop;
+		while (start < token.length && (list.data[start] == ' ' || list.data[start] == '\t' || list.data[start] == '\r'))
+			start++;
+		while (token.length > start && (list.data[token.length - 1U] == ' ' || list.data[token.length - 1U] == '\t' ||
+		    list.data[token.length - 1U] == '\r'))
+			token.length--;
+		token.length -= start;
+		token.bytes = (const char *)list.data + start;
+		if (token.length != 0)
+			error = wb_vector_push(&tokens, &token);
+		start = stop + 1U;
+	}
+	if (error == 0 && tokens.count > 1U)
+		qsort(tokens.items, tokens.count, sizeof(token), script_cors_token_compare);
+	all = error == 0 && !include && script_cors_token_found(&tokens, "*", 1U);
 
 	/* The lines to show. */
 	line = headers;
@@ -1004,7 +1074,7 @@ script_cors_headers(
 		colon = memchr(line, ':', span);
 		name_length = colon != NULL ? (size_t)(colon - line) : 0;
 		if (name_length != 0 && (all || script_cors_listed(line, name_length, safelisted, sizeof(safelisted) - 1U) ||
-		    script_cors_listed(line, name_length, wb_buffer_string(&list), list.length))) {
+		    script_cors_token_found(&tokens, line, name_length))) {
 			error = wb_buffer_append(out, line, span);
 			if (error == 0)
 				error = wb_buffer_append_byte(out, '\n');
@@ -1012,6 +1082,7 @@ script_cors_headers(
 		line += end != NULL ? span + 1U : span;
 		remain -= end != NULL ? span + 1U : span;
 	}
+	wb_vector_release(&tokens);
 	wb_buffer_release(&list);
 	return error;
 }
