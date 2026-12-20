@@ -91,7 +91,7 @@ struct net_response {
 	int no_store;
 	int no_cache;
 	struct wb_buffer etag;
-	/* The response headers but Set-Cookie, one "Name: value" per line, each ending in LF. */
+	/* The response headers but Set-Cookie and Set-Cookie2, one "Name: value" per line, each ending in LF. */
 	struct wb_buffer headers;
 	char reason[NET_TLS_REASON_MAX];
 };

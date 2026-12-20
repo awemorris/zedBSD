@@ -1141,9 +1141,11 @@ http_header(
 	int differs;
 	int error;
 
-	/* Every header but the cookies is kept for a script, one a line. */
+	/* Every header but the cookies (Set-Cookie and Set-Cookie2) is kept for a script, one a line. */
 	error = 0;
 	found = http_header_value(line, length, "set-cookie", &value, &value_length);
+	if (!found)
+		found = http_header_value(line, length, "set-cookie2", &value, &value_length);
 	if (!found) {
 		error = wb_buffer_append(&response->headers, line, length);
 		if (error == 0)
