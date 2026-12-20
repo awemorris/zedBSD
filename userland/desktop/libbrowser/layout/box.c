@@ -1971,6 +1971,10 @@ layout_box_has_background(
 	if (box->background != NULL)
 		return 1;
 
+	/* One layer: the style's own gradient. */
+	if (box->style->background_more == NULL)
+		return box->style->background_gradient != NULL;
+
 	/* A gradient or an image in any layer. */
 	layers = css_background_layer_count(box->style);
 	for (index = 0; index < layers; index++) {

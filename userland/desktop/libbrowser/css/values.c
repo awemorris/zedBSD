@@ -1200,7 +1200,8 @@ static int values_background_list(struct css_parse *parse, int property, const s
 static int values_list_next(const struct css_token *tokens, size_t count, size_t *next, size_t *start, size_t *length);
 static int values_background_pairs(struct css_parse *parse, const struct css_token *tokens, size_t count, int size, struct css_declaration *out, size_t *made);
 static int values_background_pair_entry(const struct css_token *tokens, size_t count, int size, struct css_value *first, struct css_value *second);
-static int values_layers_value(struct css_parse *parse, struct css_value_layers **layers, struct css_value *value);
+static int values_layers_value(struct css_parse *parse, size_t capacity, struct css_value_layers **layers, struct css_value *value);
+static size_t values_list_layers(const struct css_token *tokens, size_t count);
 static size_t values_function_length(const struct css_token *tokens, size_t count);
 static int values_filter_argument(const struct css_token *token, int kind, struct css_value *amount);
 static int values_filters(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
@@ -4377,7 +4378,7 @@ values_background(
 
 	/* Several layers: a list for each longhand but the color, which only the last layer names. */
 	for (at = 0; at < 7U; at++) {
-		error = values_layers_value(parse, &lists[at], &merged[at]);
+		error = values_layers_value(parse, values_list_layers(tokens, count), &lists[at], &merged[at]);
 		if (error != 0)
 			return error;
 	}
@@ -5639,10 +5640,10 @@ values_background_pairs(
 	}
 
 	/* Several layers: a list for each axis. */
-	error = values_layers_value(parse, &first_list, &first_value);
+	error = values_layers_value(parse, values_list_layers(tokens, count), &first_list, &first_value);
 	if (error != 0)
 		return error;
-	error = values_layers_value(parse, &second_list, &second_value);
+	error = values_layers_value(parse, values_list_layers(tokens, count), &second_list, &second_value);
 	if (error != 0)
 		return error;
 
@@ -5695,18 +5696,23 @@ values_background_size(
 }
 
 /*
- * Makes an empty list of declared layers in the parse's arena and a value
- * that is that list.  The caller fills the entries and the count.
+ * Makes a list of declared layers in the parse's arena, with room for the
+ * capacity entries (every one zero), and a value that is that list.  The
+ * caller fills the entries and the count.
  */
 static int
 values_layers_value(
 	struct css_parse *parse,
+	size_t capacity,
 	struct css_value_layers **layers,
 	struct css_value *value)
 {
-	/* The list, with every entry zero. */
+	/* The list, and its entries. */
 	*layers = wb_arena_zalloc(parse->arena, sizeof(**layers));
 	if (*layers == NULL)
+		return ENOMEM;
+	(*layers)->items = wb_arena_zalloc(parse->arena, capacity * sizeof(struct css_value));
+	if ((*layers)->items == NULL)
 		return ENOMEM;
 
 	/* A value that is the list. */
@@ -5743,6 +5749,26 @@ values_list_next(
 	return 1;
 }
 
+/* Counts the entries of a comma separated list that a background keeps (those past the layers it has room for are only checked). */
+static size_t
+values_list_layers(
+	const struct css_token *tokens,
+	size_t count)
+{
+	size_t next;
+	size_t start;
+	size_t length;
+	size_t entries;
+
+	next = 0;
+	entries = 0;
+	while (values_list_next(tokens, count, &next, &start, &length))
+		entries++;
+	if (entries > CSS_BACKGROUND_LAYERS)
+		entries = CSS_BACKGROUND_LAYERS;
+	return entries;
+}
+
 /*
  * Parses the comma separated value of a background longhand into a list
  * with a value for each layer.  Each entry is read as the longhand's own
@@ -5766,7 +5792,7 @@ values_background_list(
 	int error;
 
 	/* The empty list. */
-	error = values_layers_value(parse, &list, value);
+	error = values_layers_value(parse, values_list_layers(tokens, count), &list, value);
 	if (error != 0)
 		return error;
 

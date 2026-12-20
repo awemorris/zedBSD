@@ -1145,8 +1145,11 @@ list_box_own(
 	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
 	rounded = list_border_shape(box, &shape);
-	css_background_layer(box->style, css_background_layer_count(box->style) - 1, &last_layer);
-	color_clip = last_layer.clip;
+	color_clip = box->style->background_clip;
+	if (box->style->background_more != NULL) {
+		css_background_layer(box->style, css_background_layer_count(box->style) - 1, &last_layer);
+		color_clip = last_layer.clip;
+	}
 	if (part != LIST_BOX_INLINE && visible && box != walk->canvas_box && (box->style->background_color >> 24) != 0) {
 		if (rounded) {
 			list_round_fill(walk, &shape, box->style->background_color);

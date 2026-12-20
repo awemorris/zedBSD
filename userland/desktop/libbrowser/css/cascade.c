@@ -97,6 +97,7 @@ struct cascade_sheet {
 struct cascade_kept {
 	const void *data;
 	size_t size;
+	uint64_t hash;
 };
 
 /* One place of the engine's table of custom property nodes: the node (NULL: the place is free) and its hash. */
@@ -154,8 +155,22 @@ struct css_engine {
 	 * each distinct value.
 	 */
 	struct wb_vector kept_areas;
-	/* Anchor sums and names copied into the arena (struct cascade_kept), each kept once. */
-	struct wb_vector kept_anchors;
+	/*
+	 * Values copied into the arena (struct cascade_kept), each kept once: a
+	 * table of open addressing, probed from the hash of the bytes (a free
+	 * place has no data).
+	 */
+	struct cascade_kept *kept_table;
+	size_t kept_capacity;
+	size_t kept_count;
+	/*
+	 * The lists of the background layers of the style being computed, while
+	 * its declarations are applied: they are kept by the engine once, when
+	 * the last declaration is applied.  Nonzero bg_pending tells the lists
+	 * here, not the style's background_more, are the style's.
+	 */
+	struct css_background_more bg_work;
+	int bg_pending;
 	struct wb_vector kept_names;
 	int pseudo_wanted;
 	int pseudo_seen;
@@ -450,10 +465,10 @@ static void cascade_background_item(struct css_engine *engine, struct css_style 
 static void cascade_background(struct css_engine *engine, struct css_style *style, int property, const struct css_value *value);
 static void cascade_background_inherit(struct css_engine *engine, struct css_style *style, const struct css_style *parent, int property);
 static void cascade_background_fields(const struct css_style *style, struct css_background_more *more);
-static void cascade_background_expand(const struct css_style *style, struct css_background_more *more);
+static struct css_background_more *cascade_background_work(struct css_engine *engine, const struct css_style *style);
+static void cascade_background_flush(struct css_engine *engine, struct css_style *style);
 static void cascade_background_copy(struct css_background_more *to, int to_slot, const struct css_background_more *from, int from_slot, int property);
 static int cascade_background_list(int property);
-static void cascade_background_finish(struct css_engine *engine, struct css_style *style, const struct css_background_more *more);
 static void cascade_try_styles(struct css_engine *engine, struct css_style *style, const struct css_style *parent);
 static void cascade_animation(struct css_engine *engine, struct css_style *style, const struct css_style *parent);
 
@@ -507,7 +522,6 @@ css_engine_create(
 	wb_vector_init(&created->class_atoms, sizeof(struct vm_string *));
 	wb_vector_init(&created->container_uses, sizeof(struct cascade_container_use));
 	wb_vector_init(&created->kept_areas, sizeof(const struct css_grid_areas *));
-	wb_vector_init(&created->kept_anchors, sizeof(struct cascade_kept));
 	wb_vector_init(&created->kept_names, sizeof(const struct css_line_names *));
 	wb_arena_init(&created->arena, 0);
 	created->atom_id = vm_atom_from_ascii(heap, "id");
@@ -578,7 +592,7 @@ css_engine_destroy(
 	css_intern_destroy(engine->intern);
 	wb_vector_release(&engine->container_uses);
 	wb_vector_release(&engine->kept_areas);
-	wb_vector_release(&engine->kept_anchors);
+	free(engine->kept_table);
 	wb_vector_release(&engine->kept_names);
 	free(engine->scope_memo);
 	free(engine->custom_slots);
@@ -1451,6 +1465,7 @@ css_engine_apply_text(
 	if (error == 0) {
 		for (index = 0; index < count; index++)
 			cascade_apply(engine, style, parent, &declarations[index]);
+		cascade_background_flush(engine, style);
 	}
 	wb_arena_release(&arena);
 	wb_units_release(&units);
@@ -1658,6 +1673,7 @@ cascade_compute(
 
 	/* Starts from the initial values, with the inherited ones from the parent. */
 	css_initial_style(style);
+	engine->bg_pending = 0;
 
 	/* A view transition group begins with the UA's transform, which the author's rules may replace. */
 	if (pseudo == CSS_PSEUDO_ELEMENT_VT_GROUP && engine->vt_names) {
@@ -1820,6 +1836,9 @@ cascade_compute(
 		if (matches[index].scoped && matches[index].declaration->property == CSS_PROP_VIEW_TRANSITION_CLASS)
 			style->view_transition_class = NULL;
 	}
+
+	/* The style keeps the background layers the declarations made. */
+	cascade_background_flush(engine, style);
 
 	/* The lists are no longer needed. */
 	wb_vector_release(&list);
@@ -8857,25 +8876,6 @@ cascade_background_fields(
 }
 
 /*
- * Makes the lists of a style's background: the layers it keeps, or the
- * one layer its own fields hold when it keeps none.
- */
-static void
-cascade_background_expand(
-	const struct css_style *style,
-	struct css_background_more *more)
-{
-	/* The layers kept as they are. */
-	if (style->background_more != NULL) {
-		memcpy(more, style->background_more, sizeof(*more));
-		return;
-	}
-
-	/* Otherwise a single layer: the style's own fields. */
-	cascade_background_fields(style, more);
-}
-
-/*
  * Copies one longhand's entry of one layer from a set of lists to another
  * (each slot is of its own list; the lists' counts are not touched).
  */
@@ -8950,6 +8950,42 @@ cascade_background_finish(
 }
 
 /*
+ * Gives the lists of the background layers of the style being computed: the
+ * layers it keeps (or the one layer its own fields hold) on the first call
+ * while its declarations are applied, then the same lists, which each
+ * declaration changes in turn.  The style keeps them when the declarations
+ * end (cascade_background_flush).
+ */
+static struct css_background_more *
+cascade_background_work(
+	struct css_engine *engine,
+	const struct css_style *style)
+{
+	/* The first call: the lists as the style has them now. */
+	if (!engine->bg_pending) {
+		if (style->background_more != NULL)
+			memcpy(&engine->bg_work, style->background_more, sizeof(engine->bg_work));
+		else
+			cascade_background_fields(style, &engine->bg_work);
+		engine->bg_pending = 1;
+	}
+	return &engine->bg_work;
+}
+
+/* Makes the style keep the lists the declarations applied to it ended with (nothing happens when none touched them). */
+static void
+cascade_background_flush(
+	struct css_engine *engine,
+	struct css_style *style)
+{
+	/* No declaration needed the lists. */
+	if (!engine->bg_pending)
+		return;
+	engine->bg_pending = 0;
+	cascade_background_finish(engine, style, &engine->bg_work);
+}
+
+/*
  * Applies a background longhand's value, which has an entry for each layer
  * when it is a list: the style's own fields end up with the first entry,
  * and the lists with all of them.
@@ -8961,17 +8997,22 @@ cascade_background(
 	int property,
 	const struct css_value *value)
 {
-	struct css_background_more more;
+	struct css_background_more *more;
 	struct css_background_more entry;
-	struct css_background_more none;
+	static const struct css_background_more none;
 	const struct css_value *item;
 	int list;
 	int layers;
 	int index;
 
+	/* One layer, with no list to keep: only the style's own field changes. */
+	if (value->kind != CSS_VALUE_LAYERS && style->background_more == NULL && !engine->bg_pending) {
+		cascade_background_item(engine, style, property, value);
+		return;
+	}
+
 	/* The lists as they are now. */
-	cascade_background_expand(style, &more);
-	memset(&none, 0, sizeof(none));
+	more = cascade_background_work(engine, style);
 
 	/* How many entries the value has. */
 	layers = 1;
@@ -8988,15 +9029,14 @@ cascade_background(
 			item = &value->layers->items[index];
 		cascade_background_item(engine, style, property, item);
 		cascade_background_fields(style, &entry);
-		cascade_background_copy(&more, index, &entry, 0, property);
+		cascade_background_copy(more, index, &entry, 0, property);
 	}
 
 	/* The slots past the entries are empty. */
 	for (index = layers; index < CSS_BACKGROUND_LAYERS; index++)
-		cascade_background_copy(&more, index, &none, 0, property);
+		cascade_background_copy(more, index, &none, 0, property);
 	list = cascade_background_list(property);
-	more.count[list] = layers;
-	cascade_background_finish(engine, style, &more);
+	more->count[list] = layers;
 }
 
 /*
@@ -9010,21 +9050,27 @@ cascade_background_inherit(
 	const struct css_style *parent,
 	int property)
 {
-	struct css_background_more more;
+	struct css_background_more *more;
 	struct css_background_more from;
 	int list;
 	int index;
 
+	/* Neither has a list to keep: the fields copied are all there is. */
+	if (style->background_more == NULL && !engine->bg_pending && parent->background_more == NULL)
+		return;
+
 	/* Both sets of lists. */
-	cascade_background_expand(style, &more);
-	cascade_background_expand(parent, &from);
+	more = cascade_background_work(engine, style);
+	if (parent->background_more != NULL)
+		memcpy(&from, parent->background_more, sizeof(from));
+	else
+		cascade_background_fields(parent, &from);
 
 	/* The parent's entries replace the style's. */
 	list = cascade_background_list(property);
 	for (index = 0; index < CSS_BACKGROUND_LAYERS; index++)
-		cascade_background_copy(&more, index, &from, index, property);
-	more.count[list] = from.count[list];
-	cascade_background_finish(engine, style, &more);
+		cascade_background_copy(more, index, &from, index, property);
+	more->count[list] = from.count[list];
 }
 
 /* How many layers a style's background has: the entries of its image list. */
@@ -9133,6 +9179,80 @@ cascade_gradient(
 	return cascade_keep(engine, &resolved, sizeof(resolved));
 }
 
+/* Hashes the bytes of a kept value (FNV-1a). */
+static uint64_t
+cascade_kept_hash(
+	const void *data,
+	size_t size)
+{
+	const unsigned char *bytes;
+	uint64_t hash;
+	size_t index;
+
+	bytes = data;
+	hash = 0xcbf29ce484222325ULL;
+	for (index = 0; index < size; index++) {
+		hash ^= bytes[index];
+		hash *= 0x100000001b3ULL;
+	}
+	return hash;
+}
+
+/* Finds the place of the table a hash probes to: the one holding the value, or the free one it would go to. */
+static struct cascade_kept *
+cascade_kept_slot(
+	struct cascade_kept *table,
+	size_t capacity,
+	uint64_t hash,
+	const void *data,
+	size_t size)
+{
+	struct cascade_kept *slot;
+	size_t index;
+
+	/* Probes on until a free place or the value. */
+	index = (size_t)hash & (capacity - 1U);
+	for (;;) {
+		slot = &table[index];
+		if (slot->data == NULL)
+			return slot;
+		if (slot->hash == hash && slot->size == size && memcmp(slot->data, data, size) == 0)
+			return slot;
+		index = (index + 1U) & (capacity - 1U);
+	}
+}
+
+/* Doubles the table of kept values and moves every entry to the place its hash probes to. */
+static int
+cascade_kept_grow(
+	struct css_engine *engine)
+{
+	struct cascade_kept *table;
+	struct cascade_kept *slot;
+	size_t capacity;
+	size_t index;
+
+	/* The larger, empty table. */
+	capacity = engine->kept_capacity * 2U;
+	if (capacity < 256U)
+		capacity = 256U;
+	table = calloc(capacity, sizeof(*table));
+	if (table == NULL)
+		return ENOMEM;
+
+	/* The entries, each to the free place it probes to. */
+	for (index = 0; index < engine->kept_capacity; index++) {
+		if (engine->kept_table[index].data == NULL)
+			continue;
+		slot = cascade_kept_slot(table, capacity, engine->kept_table[index].hash, engine->kept_table[index].data, engine->kept_table[index].size);
+		*slot = engine->kept_table[index];
+	}
+	free(engine->kept_table);
+	engine->kept_table = table;
+	engine->kept_capacity = capacity;
+	return 0;
+}
+
 /* Copies a value into the engine's arena, once for each different value. */
 static const void *
 cascade_keep(
@@ -9140,17 +9260,16 @@ cascade_keep(
 	const void *data,
 	size_t size)
 {
-	const struct cascade_kept *kept;
-	struct cascade_kept made;
+	struct cascade_kept *slot;
+	uint64_t hash;
 	void *copy;
-	size_t index;
-	int error;
 
 	/* A copy kept before with the same bytes. */
-	for (index = 0; index < engine->kept_anchors.count; index++) {
-		kept = wb_vector_at(&engine->kept_anchors, index);
-		if (kept->size == size && memcmp(kept->data, data, size) == 0)
-			return kept->data;
+	hash = cascade_kept_hash(data, size);
+	if (engine->kept_capacity != 0) {
+		slot = cascade_kept_slot(engine->kept_table, engine->kept_capacity, hash, data, size);
+		if (slot->data != NULL)
+			return slot->data;
 	}
 
 	/* A new copy. */
@@ -9158,11 +9277,17 @@ cascade_keep(
 	if (copy == NULL)
 		return NULL;
 	memcpy(copy, data, size);
-	made.data = copy;
-	made.size = size;
-	error = wb_vector_push(&engine->kept_anchors, &made);
-	if (error != 0)
-		return NULL;
+
+	/* A place for it: the table is at most half full. */
+	if ((engine->kept_count + 1U) * 2U > engine->kept_capacity) {
+		if (cascade_kept_grow(engine) != 0)
+			return NULL;
+	}
+	slot = cascade_kept_slot(engine->kept_table, engine->kept_capacity, hash, copy, size);
+	slot->data = copy;
+	slot->size = size;
+	slot->hash = hash;
+	engine->kept_count++;
 
 	/* Succeeded: the copy lives as long as the engine. */
 	return copy;

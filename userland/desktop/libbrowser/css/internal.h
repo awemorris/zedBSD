@@ -557,6 +557,8 @@ struct css_calc {
 	struct css_calc_sum sums[CSS_CALC_ARGUMENTS];
 };
 
+struct css_value_layers;
+
 /*
  * A declared value, as parsed: a keyword, a length, a number, a color or
  * font families.  A length whose unit is CSS_DUNIT_CALC is the
@@ -586,10 +588,15 @@ struct css_value {
 	const struct css_anchor_names *anchor_names;
 	/* A background image that is a gradient (in the parse's arena). */
 	const struct css_gradient *gradient;
-	/* position-try-fallbacks' entries (in the parse's arena). */
-	const struct css_try_list *try_list;
-	/* The entries of a list of a multiple background (in the parse's arena; the sheet's relative URLs are resolved in place). */
-	struct css_value_layers *layers;
+	/*
+	 * position-try-fallbacks' entries, or the entries of a list of a
+	 * multiple background (kind CSS_VALUE_LAYERS; the sheet's relative URLs
+	 * are resolved in place); in the parse's arena.
+	 */
+	union {
+		const struct css_try_list *try_list;
+		struct css_value_layers *layers;
+	};
 };
 
 /*
@@ -599,7 +606,7 @@ struct css_value {
  */
 struct css_value_layers {
 	size_t count;
-	struct css_value items[CSS_BACKGROUND_LAYERS];
+	struct css_value *items;
 };
 
 /* One declared grid track: its kind, its size (a length, or the fr share) and minmax()'s minimum. */
