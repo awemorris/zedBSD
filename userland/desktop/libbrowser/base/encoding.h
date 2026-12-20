@@ -105,6 +105,7 @@ struct wb_decoder {
 	int have_lead;		/* UTF-16: 1 when lead holds a byte (a UTF-16 byte can be 0; for the others 0 is no lead) */
 	int jis0212;		/* EUC-JP: 1 when the pair being read is of the JIS X 0212 index */
 	int replaced;		/* replacement: 1 once its one error was made */
+	unsigned long errors;	/* how many sequences were errors since the stream began */
 };
 
 /* The tables of the standard's lists (base/encoding-table.c). */
@@ -159,9 +160,12 @@ void wb_decoder_init(struct wb_decoder *decoder, int encoding);
 /*
  * Decodes bytes of the stream and appends the text to out.
  *
- * Each sequence that is an error gives U+FFFD.  When last is 1 the stream
- * ends with these bytes, so a sequence left unfinished is an error too.
- * Returns 0, or ENOMEM.
+ * Each sequence that is an error gives U+FFFD and adds one to the
+ * decoder's errors, so a caller can tell an error from a real U+FFFD.  When
+ * last is 1 the stream ends with these bytes, so a sequence left unfinished
+ * is an error too.  Returns 0, ENOMEM, or EINVAL for UTF-8 and for an
+ * encoding wb_encoding_decodes says 0 for (nothing is read, out is not
+ * changed).
  */
 int wb_decoder_feed(struct wb_decoder *decoder, const unsigned char *bytes, size_t length, int last, struct wb_units *out);
 
