@@ -6,10 +6,10 @@
  */
 
 /*
- * Draws a linear gradient (https://drafts.csswg.org/css-images-3/#linear-gradients)
- * into a bitmap the size of its tile: each pixel takes the color at its
- * centre's place along the gradient line, mixed between the two stops around
- * it with premultiplied alpha.
+ * Draws a linear, radial or conic gradient (https://drafts.csswg.org/css-images-3/ and
+ * css-images-4) into a bitmap the size of its tile: each pixel takes the color at its
+ * centre's place along the gradient (the line, the distance from the center, or the
+ * angle around it), mixed between the two stops around it with premultiplied alpha.
  */
 
 #include "paint/paint.h"
@@ -22,6 +22,14 @@
 /* The ratio of the half turn's radians to degrees. */
 #define GRADIENT_RADIANS_PER_DEGREE 0.017453292519943295f
 
+/* The ratio of degrees to the half turn's radians. */
+#define GRADIENT_DEGREES_PER_RADIAN 57.29577951308232f
+
+static void gradient_fill_linear(const struct css_gradient *gradient, int width, int height, struct img_bitmap *bitmap);
+static void gradient_fill_radial(const struct css_gradient *gradient, int width, int height, struct img_bitmap *bitmap);
+static void gradient_fill_conic(const struct css_gradient *gradient, int width, int height, struct img_bitmap *bitmap);
+static void gradient_center(const struct css_gradient *gradient, int width, int height, float *center_x, float *center_y);
+static void gradient_radial_radii(const struct css_gradient *gradient, int width, int height, float center_x, float center_y, float *radius_x, float *radius_y);
 static void gradient_positions(const struct css_gradient *gradient, float line, float *at);
 static uint32_t gradient_color(const struct css_gradient *gradient, const float *at, float t);
 
@@ -37,26 +45,21 @@ paint_gradient_render(
 	struct img_bitmap *bitmap)
 {
 	struct css_gradient plain;
-	float at[CSS_GRADIENT_STOPS];
-	float direction_x;
-	float direction_y;
-	float norm;
-	float radians;
-	float line;
-	float t;
 	size_t count;
-	int x;
-	int y;
 
-	/* Only a linear gradient is drawn here, and its transition hints are not honored: the color stops alone. */
-	if (gradient->kind != CSS_GRADIENT_LINEAR)
+	/* Only the three kinds are drawn here; the transition hints are not honored: the color stops alone. */
+	if (gradient->kind != CSS_GRADIENT_LINEAR && gradient->kind != CSS_GRADIENT_RADIAL && gradient->kind != CSS_GRADIENT_CONIC)
 		return EINVAL;
 	css_gradient_color_stops(gradient, &plain);
 	gradient = &plain;
+	if (gradient->count == 0)
+		return EINVAL;
 
 	/* The pixels. */
+	if (width <= 0 || height <= 0)
+		return EINVAL;
 	count = (size_t)width * (size_t)height;
-	if (width <= 0 || height <= 0 || count > IMG_PIXELS_MAX)
+	if (count > IMG_PIXELS_MAX)
 		return EINVAL;
 	bitmap->pixels = wb_arena_alloc(arena, count * sizeof(uint32_t));
 	if (bitmap->pixels == NULL)
@@ -64,6 +67,36 @@ paint_gradient_render(
 	bitmap->width = width;
 	bitmap->height = height;
 	img_bitmap_renew(bitmap);
+
+	/* Each kind finds a pixel's place along its gradient its own way. */
+	if (gradient->kind == CSS_GRADIENT_LINEAR)
+		gradient_fill_linear(gradient, width, height, bitmap);
+	else if (gradient->kind == CSS_GRADIENT_RADIAL)
+		gradient_fill_radial(gradient, width, height, bitmap);
+	else
+		gradient_fill_conic(gradient, width, height, bitmap);
+
+	/* Succeeded: the bitmap is drawn. */
+	return 0;
+}
+
+/* Fills the bitmap with a linear gradient: a pixel's place is its distance along the gradient line. */
+static void
+gradient_fill_linear(
+	const struct css_gradient *gradient,
+	int width,
+	int height,
+	struct img_bitmap *bitmap)
+{
+	float at[CSS_GRADIENT_STOPS];
+	float direction_x;
+	float direction_y;
+	float norm;
+	float radians;
+	float line;
+	float t;
+	int x;
+	int y;
 
 	/* The direction of the gradient line, pointing where the color goes to 100%. */
 	if (gradient->corner == 0) {
@@ -96,9 +129,182 @@ paint_gradient_render(
 			bitmap->pixels[(size_t)y * (size_t)width + (size_t)x] = gradient_color(gradient, at, t);
 		}
 	}
+}
 
-	/* Succeeded: the bitmap is drawn. */
-	return 0;
+/* Fills the bitmap with a radial gradient: a pixel's place is its distance from the center, as a share of the ending shape's radius. */
+static void
+gradient_fill_radial(
+	const struct css_gradient *gradient,
+	int width,
+	int height,
+	struct img_bitmap *bitmap)
+{
+	float at[CSS_GRADIENT_STOPS];
+	float center_x;
+	float center_y;
+	float radius_x;
+	float radius_y;
+	float delta_x;
+	float delta_y;
+	float t;
+	int x;
+	int y;
+
+	/* The center and the ending shape's radii. */
+	gradient_center(gradient, width, height, &center_x, &center_y);
+	gradient_radial_radii(gradient, width, height, center_x, center_y, &radius_x, &radius_y);
+
+	/* An ending shape with no size is all its last color. */
+	if (radius_x <= 0.0f || radius_y <= 0.0f) {
+		for (y = 0; y < height; y++) {
+			for (x = 0; x < width; x++)
+				bitmap->pixels[(size_t)y * (size_t)width + (size_t)x] = gradient->stops[gradient->count - 1U].color;
+		}
+		return;
+	}
+
+	/* A stop in pixels is a length along a ray, which is the horizontal radius. */
+	gradient_positions(gradient, radius_x, at);
+
+	/* Each pixel's centre. */
+	for (y = 0; y < height; y++) {
+		for (x = 0; x < width; x++) {
+			delta_x = ((float)x + 0.5f - center_x) / radius_x;
+			delta_y = ((float)y + 0.5f - center_y) / radius_y;
+			t = sqrtf(delta_x * delta_x + delta_y * delta_y);
+			bitmap->pixels[(size_t)y * (size_t)width + (size_t)x] = gradient_color(gradient, at, t);
+		}
+	}
+}
+
+/* Fills the bitmap with a conic gradient: a pixel's place is its angle around the center, clockwise from the top. */
+static void
+gradient_fill_conic(
+	const struct css_gradient *gradient,
+	int width,
+	int height,
+	struct img_bitmap *bitmap)
+{
+	float at[CSS_GRADIENT_STOPS];
+	float center_x;
+	float center_y;
+	float delta_x;
+	float delta_y;
+	float degrees;
+	float t;
+	int x;
+	int y;
+
+	/* The center. */
+	gradient_center(gradient, width, height, &center_x, &center_y);
+
+	/* A conic gradient has no stop in pixels. */
+	gradient_positions(gradient, 1.0f, at);
+
+	/* Each pixel's centre. */
+	for (y = 0; y < height; y++) {
+		for (x = 0; x < width; x++) {
+			delta_x = (float)x + 0.5f - center_x;
+			delta_y = (float)y + 0.5f - center_y;
+			degrees = 0.0f;
+			if (delta_x != 0.0f || delta_y != 0.0f)
+				degrees = atan2f(delta_x, -delta_y) * GRADIENT_DEGREES_PER_RADIAN;
+			degrees = degrees - gradient->angle;
+			degrees = degrees - 360.0f * floorf(degrees / 360.0f);
+			t = degrees / 360.0f;
+			bitmap->pixels[(size_t)y * (size_t)width + (size_t)x] = gradient_color(gradient, at, t);
+		}
+	}
+}
+
+/* Works out the center of a radial or conic gradient in pixels from the box's top left. */
+static void
+gradient_center(
+	const struct css_gradient *gradient,
+	int width,
+	int height,
+	float *center_x,
+	float *center_y)
+{
+	/* A percentage of the box plus pixels, on each axis. */
+	*center_x = gradient->at[0].percent * (float)width / 100.0f + gradient->at[0].pixels;
+	*center_y = gradient->at[1].percent * (float)height / 100.0f + gradient->at[1].pixels;
+}
+
+/* Works out the radii of a radial gradient's ending shape; both are 0 or less when the shape has no size. */
+static void
+gradient_radial_radii(
+	const struct css_gradient *gradient,
+	int width,
+	int height,
+	float center_x,
+	float center_y,
+	float *radius_x,
+	float *radius_y)
+{
+	float side_x;
+	float side_y;
+	float corner_x;
+	float corner_y;
+	float near_x;
+	float near_y;
+	float far_x;
+	float far_y;
+	float ratio;
+	int closest;
+	int corner;
+
+	/* Explicit radii: a percentage is of the box's width for the horizontal one and of its height for the vertical one. */
+	if (gradient->extent[0] == CSS_GRADIENT_EXTENT_NONE) {
+		*radius_x = gradient->radius[0].percent * (float)width / 100.0f + gradient->radius[0].pixels;
+		*radius_y = gradient->radius[1].percent * (float)height / 100.0f + gradient->radius[1].pixels;
+		if (gradient->circle != 0)
+			*radius_y = *radius_x;
+		return;
+	}
+
+	/* The distances from the center to the nearest and to the farthest side on each axis. */
+	near_x = fminf(fabsf(center_x), fabsf((float)width - center_x));
+	near_y = fminf(fabsf(center_y), fabsf((float)height - center_y));
+	far_x = fmaxf(center_x, (float)width - center_x);
+	far_y = fmaxf(center_y, (float)height - center_y);
+
+	/* Which side or corner the shape reaches. */
+	closest = gradient->extent[0] == CSS_GRADIENT_CLOSEST_SIDE || gradient->extent[0] == CSS_GRADIENT_CLOSEST_CORNER;
+	corner = gradient->extent[0] == CSS_GRADIENT_CLOSEST_CORNER || gradient->extent[0] == CSS_GRADIENT_FARTHEST_CORNER;
+	side_x = closest != 0 ? near_x : far_x;
+	side_y = closest != 0 ? near_y : far_y;
+	corner_x = side_x;
+	corner_y = side_y;
+
+	/* A circle reaches the nearest or farthest side, or the corner. */
+	if (gradient->circle != 0) {
+		if (corner != 0)
+			*radius_x = sqrtf(corner_x * corner_x + corner_y * corner_y);
+		else if (closest != 0)
+			*radius_x = fminf(side_x, side_y);
+		else
+			*radius_x = fmaxf(side_x, side_y);
+		*radius_y = *radius_x;
+		return;
+	}
+
+	/* An ellipse reaching a side has the distances as its radii. */
+	if (corner == 0) {
+		*radius_x = side_x;
+		*radius_y = side_y;
+		return;
+	}
+
+	/* An ellipse reaching a corner keeps the proportions it would have reaching the sides. */
+	if (side_x <= 0.0f || side_y <= 0.0f) {
+		*radius_x = 0.0f;
+		*radius_y = 0.0f;
+		return;
+	}
+	ratio = side_x / side_y;
+	*radius_x = sqrtf(corner_x * corner_x + corner_y * corner_y * ratio * ratio);
+	*radius_y = *radius_x / ratio;
 }
 
 /* Works out where each stop is along the line (0 to 1): the ones not given spread evenly, and none goes back. */
@@ -121,6 +327,8 @@ gradient_positions(
 			at[index] = gradient->stops[index].position / line;
 		if (gradient->stops[index].unit == CSS_GRADIENT_AT_PERCENT)
 			at[index] = gradient->stops[index].position / 100.0f;
+		if (gradient->stops[index].unit == CSS_GRADIENT_AT_DEGREES)
+			at[index] = gradient->stops[index].position / 360.0f;
 	}
 
 	/* The first and the last default to the ends. */

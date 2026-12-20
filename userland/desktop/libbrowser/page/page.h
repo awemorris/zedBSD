@@ -851,7 +851,7 @@ void page_set_authenticator(struct page *page, const struct bind_authenticator_c
 extern const struct bind_authenticator_calls page_authenticator_calls;
 void page_set_script_time(struct page *page, page_script_time script_time, void *context);
 const char *page_failure_reason(const struct page *page);
-const struct img_bitmap *page_image_of(void *context, const struct dom_element *element, const struct css_style *style);
+const struct img_bitmap *page_image_of(void *context, struct css_engine *css, const struct dom_element *element, const struct css_style *style);
 
 /* What an inline svg's root takes from the page's style: its color (for currentColor) and its fill and stroke (css_paint_kind and the color of each). */
 struct page_svg_paint {
@@ -860,7 +860,11 @@ struct page_svg_paint {
 	uint32_t stroke;
 	int fill_kind;
 	int stroke_kind;
+	/* The engine and the svg element's own style: the HTML inside a <foreignObject> is styled by them (both NULL for none). */
+	struct css_engine *css;
+	const struct css_style *style;
 };
+uint64_t page_svg_style_digest(const struct dom_element *svg, const struct page_svg_paint *paint);
 int page_svg_render(const struct dom_element *svg, struct img_bitmap *bitmap, int width, int height, const struct page_svg_paint *paint);
 int page_svg_decode(struct page *page, const unsigned char *bytes, size_t length, struct img_bitmap *bitmap, int width, int height);
 const struct img_bitmap *page_image_variant(void *context, const struct img_bitmap *image, int width, int height);
