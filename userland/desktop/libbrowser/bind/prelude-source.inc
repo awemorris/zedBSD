@@ -3725,10 +3725,10 @@ static const char prelude_source_11[] =
 	"      member(P, 'focus', function focus() {\n"
 	"        var old = focused, options = arguments[0], how = 1, visible;\n"
 	"        check(this);\n"
-	"        // FocusOptions: focusVisible decides the ring (preventScroll is not read: focus() does not scroll).\n"
-	"        if (options !== undefined && options !== null) {\n"
-	"          if (typeof options !== 'object' && typeof options !== 'function')\n";
+	"        // FocusOptions: focusVisible decides the ring (preventScroll is not read: focus() does not scroll).\n";
 static const char prelude_source_12[] =
+	"        if (options !== undefined && options !== null) {\n"
+	"          if (typeof options !== 'object' && typeof options !== 'function')\n"
 	"            throw new TypeError(\"Failed to execute 'focus' on '\" + C.name + \"': The provided value is not of type 'FocusOptions'.\");\n"
 	"          visible = options.focusVisible;\n"
 	"          if (visible !== undefined) how = visible ? 2 : 3;\n"
