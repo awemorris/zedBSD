@@ -1600,7 +1600,7 @@ test_sema_assign_rules(void)
 }
 
 /*
- * Checks the qualifiers a pointer conversion may drop: those of the elements of an array count as the qualifiers of the array (C23 6.7.4.1p10), and _Atomic alone is not a loss.
+ * Checks the qualifiers a pointer conversion may drop: those of the elements of an array count as the qualifiers of the array (C23 6.7.4.1p10), and _Atomic alone is not a loss when the target is a pointer to void.
  *
  * Each case is a program of declarations whose last call passes the argument to the parameter, the number of warnings the rules give (0 or 1, never an error), and the text of the warning when there is one.
  */
@@ -1624,9 +1624,14 @@ test_sema_pointer_qualifier_conversions(void)
 		{ "void g(const int (*p)[3]); void f(int (*q)[4]) { g(q); }\n", 1, "incompatible pointer types" },
 		{ "void g(const long (*p)[3]); void f(int (*q)[3]) { g(q); }\n", 1, "incompatible pointer types" },
 		{ "void g(const int (*p)[3]); void f(int (*q)[2][3]) { g(q); }\n", 1, "incompatible pointer types" },
-		/* A pointer to _Atomic loses nothing by becoming a plain pointer. */
+		/* A pointer to _Atomic loses nothing by becoming a pointer to void, and only then. */
 		{ "void g(void *p); void f(_Atomic int *q) { g(q); }\n", 0, NULL },
-		{ "void g(int *p); void f(_Atomic int *q) { g(q); }\n", 0, NULL },
+		{ "void g(void *p); void f(_Atomic int (*q)[3]) { g(q); }\n", 0, NULL },
+		{ "void g(int *p); void f(_Atomic int *q) { g(q); }\n", 1, "incompatible pointer types" },
+		{ "void g(_Atomic int (*p)[3]); void f(int (*q)[3]) { g(q); }\n", 1, "incompatible pointer types" },
+		{ "void g(int (*p)[3]); void f(_Atomic int (*q)[3]) { g(q); }\n", 1, "incompatible pointer types" },
+		/* The qualifiers of the elements of an array count when it becomes a pointer to void. */
+		{ "void g(void *p); void f(const int (*q)[3]) { g(q); }\n", 1, "discards a qualifier" },
 		/* const, volatile and the rest of the pair are still reported, with _Atomic or not. */
 		{ "void g(void *p); void f(const int *q) { g(q); }\n", 1, "discards a qualifier" },
 		{ "void g(void *p); void f(volatile int *q) { g(q); }\n", 1, "discards a qualifier" },

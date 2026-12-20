@@ -1515,6 +1515,7 @@ assign_to_pointer(
 	int is_integer;
 	unsigned target_element_quals;
 	unsigned source_element_quals;
+	const struct fe_type *element;
 	int compatible;
 	int contains;
 	int different;
@@ -1561,6 +1562,13 @@ assign_to_pointer(
 	/* A pointer to a compatible type must not lose a qualifier of what it points to. */
 	compatible = pointers_compatible_ignoring_quals(target, source);
 	if (compatible != 0) {
+		/* _Atomic changes the type itself, so pointers that differ in it point to different types. */
+		if (((target_base->quals ^ source_base->quals) & FE_QUAL_ATOMIC) != 0) {
+			report_conversion(ctx, &expr->loc, 0, "incompatible pointer types", context, source, target);
+			converted = fe_sema_convert(ctx, expr, target);
+			return converted;
+		}
+
 		contains = qualifiers_contain(target_base->quals, source_base->quals);
 		if (contains == 0)
 			report_conversion(ctx, &expr->loc, 0, "discards a qualifier of the pointed-to type", context, source, target);
@@ -1582,7 +1590,12 @@ assign_to_pointer(
 
 	/* A pointer to void and a pointer to an object or an incomplete type convert to each other. */
 	if (target_base->kind == FE_TY_VOID && source_base->kind != FE_TY_FUNCTION) {
-		contains = qualifiers_contain(target_base->quals, source_base->quals);
+		/* The qualifiers of an array are those of its innermost element; _Atomic is set aside because a pointer to void may hold the address of an atomic object. */
+		element = source_base;
+		while (element->kind == FE_TY_ARRAY)
+			element = element->base;
+
+		contains = qualifiers_contain(target_base->quals, element->quals & ~FE_QUAL_ATOMIC);
 		if (contains == 0)
 			report_conversion(ctx, &expr->loc, 0, "discards a qualifier of the pointed-to type", context, source, target);
 
@@ -3752,6 +3765,10 @@ array_pointees_differ_in_quals(
 	if (match == 0)
 		return 0;
 
+	/* _Atomic changes the type itself, so it cannot differ. */
+	if ((left->quals & FE_QUAL_ATOMIC) != (right->quals & FE_QUAL_ATOMIC))
+		return 0;
+
 	/* Succeeded: the elements' qualifiers. */
 	*target_quals = left->quals;
 	*source_quals = right->quals;
@@ -3762,8 +3779,7 @@ array_pointees_differ_in_quals(
  * Tells whether outer has every qualifier of inner: 1 or 0.
  *
  * restrict is left out: it says nothing about which object is reached, so a
- * pointer may be stored through one that lacks it.  _Atomic is left out too,
- * because code passes the address of an atomic object on as a plain pointer.
+ * pointer may be stored through one that lacks it.
  */
 static int
 qualifiers_contain(
@@ -3773,7 +3789,7 @@ qualifiers_contain(
 	unsigned needed;
 
 	/* The qualifiers that matter for the conversion. */
-	needed = inner & ~(FE_QUAL_RESTRICT | FE_QUAL_ATOMIC);
+	needed = inner & ~FE_QUAL_RESTRICT;
 
 	/* Every one of them has to be in outer. */
 	if ((outer & needed) != needed)
