@@ -36,6 +36,7 @@
 static uint64_t touch_time(const struct shell_touch_event *event);
 static void touch_pad(struct shell_touch *touch, const struct shell_touch_event *event, uint64_t time);
 static void touch_pad_stop(struct shell_touch *touch, const struct shell_touch_event *event, uint64_t time);
+static void touch_pad_answered(struct shell_touch *touch);
 static void touch_bounds(struct shell_touch *touch);
 static void touch_press(struct shell_touch *touch, uint64_t now);
 static void touch_place(struct shell_touch *touch, double x, double y);
@@ -929,6 +930,7 @@ touch_begin(
 		return;
 
 	/* The drag's way so far. */
+	touch->wait_page = 0;
 	touch->begin_us = now;
 	touch->drag_x = 0.0;
 	touch->drag_y = 0.0;
@@ -994,6 +996,7 @@ touch_judge(
 			touch_scroll_when_ready(touch, now, actions);
 			return;
 		}
+		touch->wait_page = 1;
 		touch->owner = SHELL_TOUCH_OWNER_WAITING;
 		return;
 	}
@@ -1028,6 +1031,8 @@ touch_to_scroll(
 	unsigned actions)
 {
 	uint64_t waited;
+	double carry_x;
+	double carry_y;
 	int was_waiting;
 
 	/* How long the drag waited for the page. */
@@ -1046,8 +1051,17 @@ touch_to_scroll(
 	touch->owner = SHELL_TOUCH_OWNER_SCROLL;
 	touch->dragging = 1;
 	touch_use_target(touch);
-	if (was_waiting || touch->target == SHELL_TOUCH_TARGET_INNER)
+	if (was_waiting || touch->target == SHELL_TOUCH_TARGET_INNER) {
+		carry_x = touch->base_x;
+		carry_y = touch->base_y;
 		touch_press(touch, now);
+
+		/* What the fingers moved while only the view's answer was waited for is not lost: the drag is measured from where they went down. */
+		if (!touch->wait_page && touch->followed > 0U) {
+			touch->base_x = carry_x;
+			touch->base_y = carry_y;
+		}
+	}
 }
 
 /* The page has the fingers: the scroller is let go still and does nothing more with them. */
@@ -1120,12 +1134,7 @@ touch_pad(
 			touch->pad_y += (double)event->y;
 			return;
 		}
-		touch->pad_waiting = 0;
-		touch_use_target(touch);
-		if (touch->inner_bounds)
-			kl_scroller_set_position(touch->scroller, touch->inner_x, touch->inner_y);
-		else
-			kl_scroller_set_position(touch->scroller, 0.0, touch->scroll);
+		touch_pad_answered(touch);
 	}
 
 	/* The scroller follows the fingers and owns the scroll until it rests. */
@@ -1137,6 +1146,19 @@ touch_pad(
 		printf("ZBROWSER TOUCH caught source=finger scroll=%.0f\n", touch->scroll);
 		fflush(stdout);
 	}
+}
+
+/* The view's answer for a touch pad's gesture is in: the scroller takes the gesture's scroller and its place. */
+static void
+touch_pad_answered(
+	struct shell_touch *touch)
+{
+	touch->pad_waiting = 0;
+	touch_use_target(touch);
+	if (touch->inner_bounds)
+		kl_scroller_set_position(touch->scroller, touch->inner_x, touch->inner_y);
+	else
+		kl_scroller_set_position(touch->scroller, 0.0, touch->scroll);
 }
 
 /* The touch pad's fingers lift: the page flies on at their velocity, as libkeiland's scroller throws it (ws090-p019). */
@@ -1151,16 +1173,23 @@ touch_pad_stop(
 	int flung;
 
 	/* Fingers lifted before the view answered moved nothing: their gesture is over. */
-	if (touch->pad_waiting) {
+	if (touch->pad_waiting && touch->target == SHELL_TOUCH_TARGET_ASKING) {
 		touch->pad_waiting = 0;
 		touch->pad_x = 0.0;
 		touch->pad_y = 0.0;
-		if (touch->target == SHELL_TOUCH_TARGET_ASKING) {
-			touch->target = SHELL_TOUCH_TARGET_PAGE;
-			touch->ended = touch->scroll_gesture;
-			touch->scroll_gesture = 0U;
-		}
+		touch->target = SHELL_TOUCH_TARGET_PAGE;
+		touch->ended = touch->scroll_gesture;
+		touch->scroll_gesture = 0U;
 		return;
+	}
+
+	/* The view answered but the next move did not come: what they moved meanwhile goes to the scroller first. */
+	if (touch->pad_waiting) {
+		touch_pad_answered(touch);
+		(void)kl_scroller_axis(touch->scroller, touch->pad_x, touch->pad_y, time, event->arrival);
+		touch->pad_x = 0.0;
+		touch->pad_y = 0.0;
+		touch->moving = 1;
 	}
 
 	/* The scroller throws the page the fingers held. */
@@ -1235,6 +1264,7 @@ shell_touch_target(
 	touch->inner_height = height < 1.0 ? 1.0 : height;
 	touch->inner_dx = 0.0;
 	touch->inner_dy = 0.0;
+	touch->inner_gesture = gesture;
 	printf("ZBROWSER TOUCH target=inner gesture=%u y=%.0f range=%.0f..%.0f\n", (unsigned)gesture, y, low_y, high_y);
 	fflush(stdout);
 }
@@ -1250,14 +1280,27 @@ shell_touch_inner(
 	double *dx,
 	double *dy)
 {
-	if (touch->target != SHELL_TOUCH_TARGET_INNER ||
-	    (fabs(touch->inner_dx) < TOUCH_CHANGE_MIN && fabs(touch->inner_dy) < TOUCH_CHANGE_MIN))
+	uint32_t inner;
+
+	/* The distance of the gesture's inner scroller, also when the gesture ended since (its last move still goes to the view). */
+	inner = touch->inner_gesture;
+	if (inner == 0U)
 		return 0;
-	*gesture = touch->scroll_gesture;
+	if (fabs(touch->inner_dx) < TOUCH_CHANGE_MIN && fabs(touch->inner_dy) < TOUCH_CHANGE_MIN) {
+		if (touch->target != SHELL_TOUCH_TARGET_INNER) {
+			touch->inner_gesture = 0U;
+			touch->inner_dx = 0.0;
+			touch->inner_dy = 0.0;
+		}
+		return 0;
+	}
+	*gesture = inner;
 	*dx = touch->inner_dx;
 	*dy = touch->inner_dy;
 	touch->inner_dx = 0.0;
 	touch->inner_dy = 0.0;
+	if (touch->target != SHELL_TOUCH_TARGET_INNER)
+		touch->inner_gesture = 0U;
 	return 1;
 }
 

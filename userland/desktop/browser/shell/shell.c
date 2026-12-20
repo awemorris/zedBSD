@@ -1809,7 +1809,9 @@ shell_touch_round(
 		(void)browser_view_set_overscroll(state->view, 0.0, overscroll);
 	}
 
-	/* The view is told of a gesture that ended, asked which scroller a new one moves (a touch pad's from the pointer), and given the distance an inner scroller moved. */
+	/* The view is given the distance an inner scroller moved (a gesture's last move before its end), told of a gesture that ended, and asked which scroller a new one moves (a touch pad's from the pointer). */
+	if (shell_touch_inner(&state->touch, &gesture, &dx, &dy))
+		(void)browser_view_scroll_by(state->view, gesture, (float)dx, (float)dy);
 	gesture = shell_touch_ended(&state->touch);
 	if (gesture != 0U)
 		(void)browser_view_scroll_end(state->view, gesture);
@@ -1820,8 +1822,6 @@ shell_touch_round(
 		}
 		(void)browser_view_scroll_begin(state->view, question.gesture, question.x, question.y, (float)question.dx, (float)question.dy);
 	}
-	if (shell_touch_inner(&state->touch, &gesture, &dx, &dy))
-		(void)browser_view_scroll_by(state->view, gesture, (float)dx, (float)dy);
 
 	/* The events they made for the page, in order. */
 	for (;;) {

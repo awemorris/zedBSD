@@ -1472,6 +1472,9 @@ browser_view_scroll_to(
 	if (view->page == NULL)
 		return ENOENT;
 
+	/* The page's clock first: a scroll event it gets reads it. */
+	view_page_time_sync(view);
+
 	/* The document as it is laid out now, which the scroll stays inside. */
 	error = view_update(view);
 	if (error != 0)
@@ -2081,6 +2084,9 @@ browser_view_scroll_begin(
 	if (view_front_window(view))
 		return view_front_scroll_gesture(view, 0, gesture, x, y, dx, dy);
 
+	/* The page's clock first. */
+	view_page_time_sync(view);
+
 	/* The scroller under the place, on the page as it is now (none: the page's own). */
 	scroller = NULL;
 	memset(&state, 0, sizeof(state));
@@ -2165,6 +2171,7 @@ browser_view_scroll_by(
 		return view_front_scroll_gesture(view, 1, gesture, 0.0f, 0.0f, dx, dy);
 	if (view->page == NULL || view->page->scroll_gesture != gesture || view->page->scroll_latch == NULL)
 		return 0;
+	view_page_time_sync(view);
 	error = view_update(view);
 	if (error != 0)
 		return error;

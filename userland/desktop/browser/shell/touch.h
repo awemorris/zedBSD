@@ -185,7 +185,7 @@ struct shell_touch_finger {
  *
  * owner says who has the fingers (SHELL_TOUCH_OWNER_*).  uses is whether
  * the page shown has any touch-action (as the main loop last said) and
- * page_uses its value when the first finger went down; down_us is when
+ * page_uses its value when the first finger went down, wait_page that the drag waited for the page's answer; down_us is when
  * that was and begin_us when the drag began (microseconds), drag_x and
  * drag_y how far the fingers had moved then.  fingers are the ones the
  * page was told of; last_contact is the one lifted last.  pages are the
@@ -230,6 +230,7 @@ struct shell_touch {
 	double drag_y;
 	uint32_t next_contact;
 	uint32_t last_contact;
+	int wait_page;
 	struct shell_touch_finger fingers[SHELL_TOUCH_FINGERS];
 
 	/*
@@ -238,7 +239,9 @@ struct shell_touch {
 	 * was made, the gesture whose end the view is not told yet (ended, 0:
 	 * none), and an inner scroller's range and place (its pixels) as the
 	 * fingers last put it, with the distance the main loop has not taken.
-	 * inner_bounds says the scroller holds the inner one's bounds.
+	 * inner_bounds says the scroller holds the inner one's bounds, and
+	 * inner_gesture is the gesture of the inner scroller whose distance is
+	 * not taken yet (it stays after the gesture is over, until the view gets it).
 	 * pad_x and pad_y hold the pad moves dropped while the view was asked, for the first move after the answer.
 	 */
 	int target;
@@ -252,6 +255,7 @@ struct shell_touch {
 	uint64_t ask_us;
 	uint32_t ended;
 	int inner_bounds;
+	uint32_t inner_gesture;
 	double inner_x;
 	double inner_y;
 	double inner_low_x;
