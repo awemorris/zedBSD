@@ -495,8 +495,11 @@ layout_contains_fixed(
 
 /*
  * Tells whether a box is painted in its own turn of its stacking context:
- * a positioned box, or a flex or grid item with a z-index (which stacks as
- * a positioned box does without being positioned).
+ * a positioned box, a flex or grid item with a z-index (which stacks as
+ * a positioned box does without being positioned), or a block with an
+ * opacity under one (which makes a stacking context, stacked as a
+ * positioned box with z-index 0).
+ * https://drafts.csswg.org/css-color-3/#transparency
  * https://drafts.csswg.org/css-flexbox-1/#painting
  * https://drafts.csswg.org/css-grid-2/#z-order
  */
@@ -510,8 +513,16 @@ layout_is_layered(
 	if (layout_is_positioned(box))
 		return 1;
 
+	/* Only a block under the root is layered otherwise. */
+	if (box->kind != LAYOUT_BLOCK || box->parent == NULL)
+		return 0;
+
+	/* A translucent block makes a stacking context, which stacks as a positioned box with z-index 0. */
+	if (box->style->opacity < 1.0f)
+		return 1;
+
 	/* An in-flow flex or grid item with an integer z-index. */
-	if (box->kind != LAYOUT_BLOCK || box->style->z_index_auto || box->out_of_flow || box->parent == NULL)
+	if (box->style->z_index_auto || box->out_of_flow)
 		return 0;
 	display = box->parent->style->display;
 	if (display == CSS_DISPLAY_FLEX || display == CSS_DISPLAY_INLINE_FLEX ||
@@ -520,6 +531,48 @@ layout_is_layered(
 
 	/* Other boxes. */
 	return 0;
+}
+
+/*
+ * Lists the boxes that clip a layer's painting to their padding boxes: its
+ * ancestors that clip their overflow and that it does not escape, the
+ * nearest first, at most max of them; reports how many.  An absolute box
+ * escapes the ancestors up to its containing block (its nearest positioned
+ * ancestor), and a fixed one all of them; a box inside one escapes what
+ * that one escapes.
+ */
+int
+layout_layer_clips(
+	const struct layout_box *layer,
+	const struct layout_box **around,
+	int max)
+{
+	const struct layout_box *up;
+	int count;
+	int reached;
+
+	/* What the layer itself escapes. */
+	count = 0;
+	if (layer->style->position == CSS_POSITION_FIXED && layer->kind == LAYOUT_BLOCK)
+		return 0;
+	reached = !(layer->style->position == CSS_POSITION_ABSOLUTE && layer->kind == LAYOUT_BLOCK);
+
+	/* Each ancestor: a clipping one counts once the containing block is reached. */
+	for (up = layer->parent; up != NULL && count < max; up = up->parent) {
+		if (layout_is_positioned(up))
+			reached = 1;
+		if (reached && layout_clips(up))
+			around[count++] = up;
+
+		/* What an absolute or fixed ancestor escapes, the layer escapes too. */
+		if (up->style->position == CSS_POSITION_FIXED && up->kind == LAYOUT_BLOCK)
+			break;
+		if (up->style->position == CSS_POSITION_ABSOLUTE && up->kind == LAYOUT_BLOCK)
+			reached = 0;
+	}
+
+	/* The count. */
+	return count;
 }
 
 /*

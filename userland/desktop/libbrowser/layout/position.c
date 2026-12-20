@@ -19,8 +19,11 @@
  * is placed like an absolute one against the viewport's rectangle and
  * scrolls with the page in this pass.
  *
- * The painting order lists every positioned box as a layer.  A box under
- * an ancestor with an explicit z-index stays in that ancestor's outer
+ * The painting order lists every positioned box, and every translucent
+ * block (stacked as a positioned box with z-index 0), as a layer.  A box
+ * with an explicit z-index or an opacity under one makes a stacking
+ * context of its own, which holds its descendants' layers: a box under
+ * such an ancestor stays in that ancestor's outer
  * stacking level; this keeps the whole subtree above or below the
  * ancestor's siblings.  Within a level, tree order keeps an ancestor
  * before its positioned descendants.  The negative levels are painted
@@ -58,7 +61,7 @@ struct position_block {
 struct position_entry {
 	const struct layout_box *box;
 	int z;
-	/* Whether the box makes a stacking context of its own (an integer z-index). */
+	/* Whether the box makes a stacking context of its own (an integer z-index, or an opacity under one). */
 	int context;
 	/* The depth to search the box's descendants at. */
 	int depth;
@@ -84,6 +87,7 @@ static layout_unit position_frame(const struct layout_box *box);
 static layout_unit position_outer_height(const struct layout_box *box);
 static int position_collect(const struct layout_box *box, struct wb_vector *entries, int depth);
 static int position_emit(const struct layout_box *root, int depth, struct wb_vector *boxes, size_t *flow_index);
+static int position_level(const struct layout_box *box, int *context);
 static layout_unit position_inline_floats(const struct layout_box *box, int depth);
 static void position_min_content_sizes(const struct layout_box *box, struct css_length *sizes);
 static int position_min_content_kept(const struct layout_tree *tree, const struct layout_box *box);
@@ -2060,12 +2064,9 @@ position_collect(
 		if (child->anchor_hidden)
 			continue;
 		if (layout_is_layered(child)) {
-			child_z = child->style->z_index;
-			if (child->style->z_index_auto)
-				child_z = 0;
+			child_z = position_level(child, &entry.context);
 			entry.box = child;
 			entry.z = child_z;
-			entry.context = !child->style->z_index_auto;
 			entry.depth = depth + 1;
 			error = wb_vector_push(entries, &entry);
 			if (error != 0) {
@@ -2088,6 +2089,34 @@ position_collect(
 	free(ordered);
 
 	/* Succeeded: the boxes are listed. */
+	return 0;
+}
+
+/*
+ * Reports the level a layered box stacks at in its parent's stacking
+ * context: its integer z-index where one applies (a positioned box, or a
+ * flex or grid item in the flow), else 0.  context tells whether the box
+ * makes a stacking context of its own: an integer z-index that applies, or
+ * an opacity under one.
+ */
+static int
+position_level(
+	const struct layout_box *box,
+	int *context)
+{
+	int display;
+
+	/* An integer z-index applies to a positioned box and to a flex or grid item. */
+	display = box->parent != NULL ? box->parent->style->display : CSS_DISPLAY_BLOCK;
+	if (!box->style->z_index_auto && (layout_is_positioned(box) || (!box->out_of_flow &&
+	    (display == CSS_DISPLAY_FLEX || display == CSS_DISPLAY_INLINE_FLEX ||
+	    display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID)))) {
+		*context = 1;
+		return box->style->z_index;
+	}
+
+	/* Else level 0, a context of its own when translucent. */
+	*context = box->style->opacity < 1.0f;
 	return 0;
 }
 

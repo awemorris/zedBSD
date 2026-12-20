@@ -10,10 +10,11 @@
  *
  * A point on a line's fragment hits the text box the fragment was cut
  * from; a point on no text hits the deepest block around it (a click's
- * target and the link under a point are found this way).  The positioned
- * boxes are searched first, the one painted last first
- * (layout_stacking_order), then the normal flow, then the positioned boxes
- * painted below it.  An inline block is searched like a float among its
+ * target and the link under a point are found this way).  The layers
+ * (the positioned boxes, and the blocks under an opacity below one) are
+ * searched first, the one painted last first (layout_stacking_order), then
+ * the normal flow, then the layers painted below it; a layer is searched
+ * only inside the clips it is painted in.  An inline block is searched like a float among its
  * line's content.  A box with pointer-events: none or visibility: hidden
  * is never the one hit (what is under it is), though its descendants may
  * be.  Floats that overflow a block are searched too, unless it
@@ -27,6 +28,9 @@
 #define HIT_TEXT	0
 #define HIT_ANY		1
 
+/* The most clipping boxes a layer is searched inside of. */
+#define HIT_CLIP_DEPTH	64
+
 static const struct layout_box *hit_box(const struct layout_box *box, layout_unit x, layout_unit y, int depth);
 static const struct layout_box *hit_block(const struct layout_box *box, layout_unit x, layout_unit y, int depth, int floats_only);
 static int hit_is_items(const struct layout_box *box);
@@ -39,6 +43,7 @@ static const struct layout_box *hit_inline_blocks(const struct layout_box *box, 
 static const struct layout_box *hit_inline_float_blocks(const struct layout_box *box, layout_unit x, layout_unit y, int depth, int floats_only);
 static const struct layout_box *hit_ordered(const struct layout_tree *tree, layout_unit x, layout_unit y, int what);
 static int hit_target(const struct layout_box *box);
+static int hit_unclipped(const struct layout_box *layer, layout_unit x, layout_unit y);
 
 /*
  * Finds the box of the text under a point in document coordinates (layout
@@ -494,7 +499,8 @@ hit_ordered(
 	found = NULL;
 	for (index = order.count; found == NULL && index > flow_index; index--) {
 		layer = *(const struct layout_box **)wb_vector_at(&order, index - 1U);
-		found = hit_in(layer, x, y, what);
+		if (hit_unclipped(layer, x, y))
+			found = hit_in(layer, x, y, what);
 	}
 
 	/* The flow, then the layers under it. */
@@ -502,7 +508,8 @@ hit_ordered(
 		found = hit_in(tree->root, x, y, what);
 	for (index = flow_index; found == NULL && index > 0; index--) {
 		layer = *(const struct layout_box **)wb_vector_at(&order, index - 1U);
-		found = hit_in(layer, x, y, what);
+		if (hit_unclipped(layer, x, y))
+			found = hit_in(layer, x, y, what);
 	}
 
 	/* The box found, or NULL. */
@@ -551,4 +558,34 @@ hit_target(
 	const struct layout_box *box)
 {
 	return box->style->pointer_events == 0 && box->style->visibility == 0;
+}
+
+/* Tells whether a point is inside the padding boxes of every box that clips a layer's painting. */
+static int
+hit_unclipped(
+	const struct layout_box *layer,
+	layout_unit x,
+	layout_unit y)
+{
+	const struct layout_box *around[HIT_CLIP_DEPTH];
+	const struct layout_box *box;
+	layout_unit left;
+	layout_unit top;
+	int count;
+	int index;
+
+	/* Each clipping box's padding box must hold the point. */
+	count = layout_layer_clips(layer, around, HIT_CLIP_DEPTH);
+	for (index = 0; index < count; index++) {
+		box = around[index];
+		left = box->x + box->border[CSS_LEFT];
+		top = box->y + box->border[CSS_TOP];
+		if (x < left || x >= left + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT])
+			return 0;
+		if (y < top || y >= top + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM])
+			return 0;
+	}
+
+	/* No clip leaves it out. */
+	return 1;
 }
