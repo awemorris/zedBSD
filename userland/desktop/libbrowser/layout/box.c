@@ -2978,43 +2978,27 @@ box_inline_relative(
 	struct layout_box *block)
 {
 	struct layout_line *line;
-	const struct layout_box *walk;
 	layout_unit dx;
 	layout_unit dy;
-	layout_unit x;
-	layout_unit y;
 	size_t index;
 	size_t at;
-	int depth;
 
 	/* Each fragment and decoration: the sum of its inline ancestors' offsets. */
 	for (index = 0; index < block->line_count; index++) {
 		line = &block->lines[index];
 		for (at = 0; at < line->fragment_count; at++) {
-			dx = 0;
-			dy = 0;
-			for (walk = line->fragments[at].box, depth = 0; walk != NULL && walk != block && depth < 64;
-			    walk = walk->parent, depth++) {
-				if (walk->kind != LAYOUT_INLINE)
-					continue;
-				box_relative_within(walk, block, &x, &y);
-				dx += x;
-				dy += y;
-			}
+			layout_inline_offset(line->fragments[at].box, block, &dx, &dy);
 			line->fragments[at].x += dx;
 			line->fragments[at].shift += dy;
+
+			/* The line's hit band widens to where its fragments are painted. */
+			if (dy < line->relative_low)
+				line->relative_low = dy;
+			if (dy > line->relative_high)
+				line->relative_high = dy;
 		}
 		for (at = 0; at < line->decoration_count; at++) {
-			dx = 0;
-			dy = 0;
-			for (walk = line->decorations[at].box, depth = 0; walk != NULL && walk != block && depth < 64;
-			    walk = walk->parent, depth++) {
-				if (walk->kind != LAYOUT_INLINE)
-					continue;
-				box_relative_within(walk, block, &x, &y);
-				dx += x;
-				dy += y;
-			}
+			layout_inline_offset(line->decorations[at].box, block, &dx, &dy);
 			line->decorations[at].x += dx;
 			line->decorations[at].shift += dy;
 		}
@@ -3151,5 +3135,29 @@ box_static_inline(
 
 		/* An inline box's content. */
 		box_static_inline(block, child, x, y, breaks);
+	}
+}
+
+/* Sums the offsets of the relatively positioned inline boxes from a box up to the block whose lines hold it. */
+void
+layout_inline_offset(
+	const struct layout_box *box,
+	const struct layout_box *block,
+	layout_unit *dx,
+	layout_unit *dy)
+{
+	const struct layout_box *walk;
+	layout_unit x;
+	layout_unit y;
+	int depth;
+
+	*dx = 0;
+	*dy = 0;
+	for (walk = box, depth = 0; walk != NULL && walk != block && depth < 64; walk = walk->parent, depth++) {
+		if (walk->kind != LAYOUT_INLINE)
+			continue;
+		box_relative_within(walk, block, &x, &y);
+		*dx += x;
+		*dy += y;
 	}
 }

@@ -137,6 +137,9 @@ struct layout_line {
 	layout_unit height;
 	layout_unit baseline;
 	layout_unit left;
+	/* How far relatively positioned inline boxes move the line's fragments across the line, at most upward (<= 0) and downward (>= 0). */
+	layout_unit relative_low;
+	layout_unit relative_high;
 	struct layout_fragment *fragments;
 	size_t fragment_count;
 	struct layout_decoration *decorations;
@@ -711,6 +714,7 @@ void layout_replaced_size(struct layout_box *box, layout_unit containing_width, 
 void layout_absolute(struct layout_box *box, layout_unit x, layout_unit y);
 int layout_is_positioned(const struct layout_box *box);
 int layout_is_layered(const struct layout_box *box);
+void layout_inline_offset(const struct layout_box *box, const struct layout_box *block, layout_unit *dx, layout_unit *dy);
 int layout_contains_absolute(const struct layout_box *box);
 /* The containment of a box: its contain bits and what a container type adds (size 1, layout 2, style 8, inline-size 16). */
 static inline unsigned
