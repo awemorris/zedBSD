@@ -6171,6 +6171,7 @@ static const char prelude_source_19[] =
 	"  // ---- HTMLElement.innerText and outerText: the text as it is rendered (an approximation of the HTML standard's rendered text collection)\n"
 	"  (function () {\n"
 	"    if (typeof g.HTMLElement !== 'function' || 'innerText' in g.HTMLElement.prototype) return;\n"
+	"    var replaceChildren = g.Element.prototype.replaceChildren;\n"
 	"    // A fragment of the text with a <br> in place of each line break (an empty part makes no Text).\n"
 	"    var textFragment = function (element, value) {\n"
 	"      var doc = element.ownerDocument, fragment = doc.createDocumentFragment(), parts = String(value).split(/\\r\\n|\\r|\\n/);\n"
@@ -6278,9 +6279,7 @@ static const char prelude_source_19[] =
 	"    Object.defineProperty(g.HTMLElement.prototype, 'innerText', {\n"
 	"      get: function () { return renderedText(this); },\n"
 	"      set: function (value) {\n"
-	"        var fragment = textFragment(this, value === null ? '' : value);\n"
-	"        while (this.firstChild) this.removeChild(this.firstChild);\n"
-	"        if (fragment.firstChild) this.appendChild(fragment);\n"
+	"        replaceChildren.call(this, textFragment(this, value === null ? '' : value));\n"
 	"      },\n"
 	"      configurable: true, enumerable: true\n"
 	"    });\n"
@@ -6288,9 +6287,9 @@ static const char prelude_source_19[] =
 	"      get: function () { return renderedText(this); },\n"
 	"      set: function (value) {\n"
 	"        var parent = this.parentNode;\n"
-	"        if (!parent) throw new g.DOMException('The element has no parent.', 'NoModificationAllowedError');\n";
+	"        if (!parent) throw new g.DOMException('The element has no parent.', 'NoModificationAllowedError');\n"
+	"        var fragment = textFragment(this, value === null ? '' : value), prev = this.previousSibling, next = this.nextSibling;\n";
 static const char prelude_source_20[] =
-	"        var fragment = textFragment(this, value === null ? '' : value), prev = this.previousSibling, next = this.nextSibling;\n"
 	"        // As the standard: the text joins a Text node next to it, and a replacement of nothing leaves one empty Text node.\n"
 	"        if (!fragment.firstChild) fragment.appendChild(this.ownerDocument.createTextNode(''));\n"
 	"        parent.replaceChild(fragment, this);\n"
@@ -6531,10 +6530,10 @@ static const char prelude_source_20[] =
 	"\n"
 	"    // The transform, the state stack and the path: each method converts its arguments to numbers, ignores a call with one that is not finite, and hands the rest to one native by the numbers of its operations.\n"
 	"    var OP = { save: 0, restore: 1, transform: 2, setTransform: 3, beginPath: 4, closePath: 5, moveTo: 6, lineTo: 7, quadraticCurveTo: 8, bezierCurveTo: 9, arcTo: 10, ellipse: 11, rect: 12, roundRect: 13, fill: 14, clip: 15, isPointInPath: 16, stroke: 17, isPointInStroke: 18, lineGet: 19, lineSet: 20, dashClear: 21, dashPush: 22, dashGet: 23, smoothingGet: 24, smoothingSet: 25 };\n"
-	"    function argumentsRequired(method, required, given) {\n";
-static const char prelude_source_21[] =
+	"    function argumentsRequired(method, required, given) {\n"
 	"      return new TypeError(\"Failed to execute '\" + method + \"' on '\" + O + \"': \" + required + (required === 1 ? ' argument' : ' arguments') + \" required, but only \" + given + \" present.\");\n"
-	"    }\n"
+	"    }\n";
+static const char prelude_source_21[] =
 	"    function numbers(args, count) {\n"
 	"      var list = [], i, finite = true;\n"
 	"      for (i = 0; i < count; i++) {\n"
@@ -6783,10 +6782,10 @@ static const char prelude_source_21[] =
 	"      set: function (v) { if (v) { if (!isOpen(this)) this.setAttribute('open', ''); } else if (isOpen(this)) this.close(); },\n"
 	"      configurable: true, enumerable: true\n"
 	"    });\n"
-	"    Object.defineProperty(P, 'returnValue', {\n";
-static const char prelude_source_22[] =
+	"    Object.defineProperty(P, 'returnValue', {\n"
 	"      get: function () { return this.__zedReturn === undefined ? '' : this.__zedReturn; },\n"
-	"      set: function (v) { hidden(this, '__zedReturn', String(v)); },\n"
+	"      set: function (v) { hidden(this, '__zedReturn', String(v)); },\n";
+static const char prelude_source_22[] =
 	"      configurable: true, enumerable: true\n"
 	"    });\n"
 	"    def(P, 'show', function show() {\n"
@@ -7118,10 +7117,10 @@ static const char prelude_source_22[] =
 	"    if (token !== mediaRangesToken) throw new TypeError('Illegal constructor');\n"
 	"    hidden(this, '_r', data);\n"
 	"  }\n"
-	"  Object.defineProperty(TimeRanges.prototype, 'length', { get: function () { return this._r.length / 2; }, enumerable: true, configurable: true });\n";
-static const char prelude_source_23[] =
+	"  Object.defineProperty(TimeRanges.prototype, 'length', { get: function () { return this._r.length / 2; }, enumerable: true, configurable: true });\n"
 	"  function mediaRangeIndex(ranges, args, which) {\n"
-	"    var index;\n"
+	"    var index;\n";
+static const char prelude_source_23[] =
 	"    if (args.length < 1) throw new TypeError(\"Failed to execute '\" + which + \"' on 'TimeRanges': 1 argument required, but only 0 present.\");\n"
 	"    index = Number(args[0]) >>> 0;\n"
 	"    if (index >= ranges._r.length / 2) {\n"

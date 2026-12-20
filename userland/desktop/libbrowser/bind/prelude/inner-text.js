@@ -5,6 +5,7 @@
   // ---- HTMLElement.innerText and outerText: the text as it is rendered (an approximation of the HTML standard's rendered text collection)
   (function () {
     if (typeof g.HTMLElement !== 'function' || 'innerText' in g.HTMLElement.prototype) return;
+    var replaceChildren = g.Element.prototype.replaceChildren;
     // A fragment of the text with a <br> in place of each line break (an empty part makes no Text).
     var textFragment = function (element, value) {
       var doc = element.ownerDocument, fragment = doc.createDocumentFragment(), parts = String(value).split(/\r\n|\r|\n/);
@@ -112,9 +113,7 @@
     Object.defineProperty(g.HTMLElement.prototype, 'innerText', {
       get: function () { return renderedText(this); },
       set: function (value) {
-        var fragment = textFragment(this, value === null ? '' : value);
-        while (this.firstChild) this.removeChild(this.firstChild);
-        if (fragment.firstChild) this.appendChild(fragment);
+        replaceChildren.call(this, textFragment(this, value === null ? '' : value));
       },
       configurable: true, enumerable: true
     });

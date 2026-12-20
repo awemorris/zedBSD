@@ -3894,39 +3894,6 @@ bind_environment_release(
 }
 
 /*
- * Records an existing single-node notification through the sequence implementation.
- */
-int
-bind_environment_child_mutation(
-	struct bind_window *window,
-	struct dom_node *parent,
-	struct dom_node *added,
-	struct dom_node *removed)
-{
-	size_t added_count;
-	size_t removed_count;
-	int status;
-
-	/* Preserve the old zero-or-one collection shape and sibling fields for existing callers. */
-	added_count = 0;
-	if (added != NULL)
-		added_count = 1;
-
-	/* Removal is independently optional for the existing single-node interface. */
-	removed_count = 0;
-	if (removed != NULL)
-		removed_count = 1;
-
-	/* The sequence API owns every native participant during record construction. */
-	status = bind_environment_children_mutation(window, parent, &added, added_count, &removed, removed_count, NULL, NULL);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: matching observers retain this single-node change. */
-	return 0;
-}
-
-/*
  * Records one complete child-list mutation with independent lists for each observer.
  * Input arrays are borrowed for this call; native roots retain all detached participants.
  */
