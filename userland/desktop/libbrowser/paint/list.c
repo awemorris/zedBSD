@@ -31,10 +31,12 @@
  * translucent copies grown and shrunk by up to its blur radius; an outline
  * is four rectangles around the border box; and a box's opacity scales the
  * alpha of the rectangles, text and images painted for it and its content
- * (an inline replaced box's with the inline boxes' around it), a box of no
- * opacity painting nothing.  A
- * clip-path inset() clips the box's painting, its shadows included, to its
- * border box moved in (or out) by the inset.
+ * (an inline box's own background and borders, and an inline block, float or
+ * inline replaced box inside it, with the opacity of the inline boxes around
+ * them; a positioned box, painted in its own turn, with its ancestors'), a box
+ * of no opacity painting nothing.  A clip-path inset() clips the box's
+ * painting, its shadows included, to its border box moved in (or out) by the
+ * inset.
  */
 
 #include "paint/paint.h"
@@ -186,6 +188,7 @@ static void list_shadow(struct list_walk *walk, const struct list_shape *border,
 static void list_grow_shape(const struct list_shape *shape, layout_unit amount, struct list_shape *grown);
 static void list_outline(struct list_walk *walk, const struct layout_box *box);
 static float list_inline_opacity(const struct layout_box *box);
+static float list_layer_opacity(const struct layout_box *layer, const struct layout_box *top);
 static int list_clip_path(struct list_walk *walk, const struct layout_box *box);
 static void list_borders(struct list_walk *walk, const struct layout_box *box);
 static int list_point_borders(struct list_walk *walk, const struct layout_box *box);
@@ -429,9 +432,17 @@ paint_build_items(
 			list_box(&walk, tree->root, NULL, 0);
 		}
 		layer = *(const struct layout_box **)wb_vector_at(&order, index);
+
+		/* A layer is painted apart from its ancestors, so their opacity is applied here. */
+		fade = list_layer_opacity(layer, NULL);
+		if (fade <= LIST_OPACITY_NONE)
+			continue;
 		clips = list_layer_clips(&walk, layer, 1);
 		list_pin_box(&walk, layer);
+		first = list->items.count;
 		list_box(&walk, layer, layer, 0);
+		if (fade < 1.0f)
+			list_fade(&walk, first, fade);
 		while (clips > 0) {
 			list_unclip(&walk);
 			clips--;
@@ -1346,6 +1357,8 @@ list_inline_floats(
 	int depth)
 {
 	const struct layout_box *child;
+	size_t first;
+	float opacity;
 
 	/* Stops at the depth the layout stops at. */
 	if (depth > LAYOUT_DEPTH_MAX)
@@ -1359,7 +1372,13 @@ list_inline_floats(
 		if (child->out_of_flow || child->atomic)
 			continue;
 		if (child->floating != CSS_FLOAT_NONE) {
+			opacity = list_inline_opacity(child);
+			if (opacity <= LIST_OPACITY_NONE)
+				continue;
+			first = walk->list->items.count;
 			list_box(walk, child, layer, depth + 1);
+			if (opacity < 1.0f)
+				list_fade(walk, first, opacity);
 			continue;
 		}
 
@@ -1501,6 +1520,8 @@ list_lines(
 	layout_unit top;
 	size_t index;
 	size_t item;
+	size_t first;
+	float opacity;
 
 	/* The content box's origin, which the lines are placed from. */
 	left = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
@@ -1524,9 +1545,15 @@ list_lines(
 			if (list_vt_inline_left_out(walk, fragment->box, box))
 				continue;
 
-			/* An inline block paints itself where the line put it. */
+			/* An inline block paints itself where the line put it, faded by the inline boxes around it. */
 			if (fragment->box->atomic) {
+				opacity = list_inline_opacity(fragment->box);
+				if (opacity <= LIST_OPACITY_NONE)
+					continue;
+				first = walk->list->items.count;
 				list_box(walk, fragment->box, layer, depth);
+				if (opacity < 1.0f)
+					list_fade(walk, first, opacity);
 				continue;
 			}
 
@@ -1561,11 +1588,18 @@ list_inline_decoration(
 	layout_unit x1;
 	layout_unit top;
 	layout_unit side;
+	size_t first;
+	float opacity;
 	int visible;
 
 	/* A hidden box paints nothing of its own. */
 	visible = decoration->box->style->visibility != LIST_VISIBILITY_HIDDEN;
 	if (!visible)
+		return;
+
+	/* Its opacity and the inline boxes' around it fade it; none paints nothing. */
+	opacity = decoration->box->style->opacity * list_inline_opacity(decoration->box);
+	if (opacity <= LIST_OPACITY_NONE)
 		return;
 
 	/* The border box over the span: the margins are outside it, the sides the line lacks have no edge. */
@@ -1596,6 +1630,7 @@ list_inline_decoration(
 	placed.margin[CSS_RIGHT] = 0;
 
 	/* The background color, the image over it, then the borders. */
+	first = walk->list->items.count;
 	if ((placed.style->background_color >> 24) != 0)
 		list_rect(walk, placed.x, placed.y,
 		    placed.border[CSS_LEFT] + placed.padding[CSS_LEFT] + placed.width + placed.padding[CSS_RIGHT] + placed.border[CSS_RIGHT],
@@ -1603,6 +1638,8 @@ list_inline_decoration(
 		    placed.style->background_color);
 	list_box_background(walk, &placed);
 	list_borders(walk, &placed);
+	if (opacity < 1.0f)
+		list_fade(walk, first, opacity);
 }
 
 /*
@@ -1627,9 +1664,16 @@ list_inline_decoration_vertical(
 	layout_unit side;
 	int start_side;
 	int end_side;
+	size_t first;
+	float opacity;
 
 	/* A hidden box paints nothing of its own. */
 	if (decoration->box->style->visibility == LIST_VISIBILITY_HIDDEN)
+		return;
+
+	/* Its opacity and the inline boxes' around it fade it; none paints nothing. */
+	opacity = decoration->box->style->opacity * list_inline_opacity(decoration->box);
+	if (opacity <= LIST_OPACITY_NONE)
 		return;
 
 	/* The span along the line, from the content box's top (or up from its bottom), and the physical sides of its start and end. */
@@ -1683,6 +1727,7 @@ list_inline_decoration_vertical(
 	placed.margin[CSS_RIGHT] = 0;
 
 	/* The background color, the image over it, then the borders. */
+	first = walk->list->items.count;
 	if ((placed.style->background_color >> 24) != 0)
 		list_rect(walk, placed.x, placed.y,
 		    placed.border[CSS_LEFT] + placed.padding[CSS_LEFT] + placed.width + placed.padding[CSS_RIGHT] + placed.border[CSS_RIGHT],
@@ -1690,6 +1735,8 @@ list_inline_decoration_vertical(
 		    placed.style->background_color);
 	list_box_background(walk, &placed);
 	list_borders(walk, &placed);
+	if (opacity < 1.0f)
+		list_fade(walk, first, opacity);
 }
 
 /*
@@ -3745,6 +3792,30 @@ list_inline_opacity(
 }
 
 /*
+ * Multiplies the opacities of a layer's ancestors up to and with a box (NULL:
+ * up to the root): a layer is painted in its own turn, apart from them.
+ */
+static float
+list_layer_opacity(
+	const struct layout_box *layer,
+	const struct layout_box *top)
+{
+	const struct layout_box *ancestor;
+	float opacity;
+
+	/* Each ancestor up to the top. */
+	opacity = 1.0f;
+	for (ancestor = layer->parent; ancestor != NULL; ancestor = ancestor->parent) {
+		opacity *= ancestor->style->opacity;
+		if (ancestor == top)
+			break;
+	}
+
+	/* The product. */
+	return opacity;
+}
+
+/*
  * Finds a box's border box with its corners' radii in layout units (a
  * percentage of the border box's width or height), shrunk together when
  * two radii on a side would overlap.  Reports whether any corner is round.
@@ -4472,6 +4543,8 @@ list_vt_paint(
 	uint32_t color;
 	size_t flow_index;
 	size_t index;
+	size_t first;
+	float fade;
 	int clips;
 	int error;
 
@@ -4500,8 +4573,14 @@ list_vt_paint(
 			layer = *(const struct layout_box **)wb_vector_at(&order, index);
 			if (list_vt_blocked(&sub, layer, NULL))
 				continue;
+			fade = list_layer_opacity(layer, NULL);
+			if (fade <= LIST_OPACITY_NONE)
+				continue;
 			clips = list_layer_clips(&sub, layer, 1);
+			first = sub.list->items.count;
 			list_box(&sub, layer, layer, 0);
+			if (fade < 1.0f)
+				list_fade(&sub, first, fade);
 			while (clips > 0) {
 				list_unclip(&sub);
 				clips--;
@@ -4529,8 +4608,14 @@ list_vt_paint(
 				;
 			if (up == NULL || list_vt_blocked(&sub, layer, capture))
 				continue;
+			fade = list_layer_opacity(layer, capture);
+			if (fade <= LIST_OPACITY_NONE)
+				continue;
 			clips = list_layer_clips(&sub, layer, 1);
+			first = sub.list->items.count;
 			list_box(&sub, layer, layer, 0);
+			if (fade < 1.0f)
+				list_fade(&sub, first, fade);
 			while (clips > 0) {
 				list_unclip(&sub);
 				clips--;
