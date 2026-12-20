@@ -59,6 +59,7 @@ static int prelude_fire(struct vm_realm *realm, vm_value this_value, const vm_va
 static int prelude_element_target(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_form_query(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_form_units(struct vm_realm *realm, vm_value value, struct wb_units *units);
+static int prelude_control_disabled(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_follower(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_submitter(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_node_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -927,6 +928,31 @@ prelude_form_query(
 	if (string == NULL)
 		return ENOMEM;
 	*result = vm_value_cell(string);
+	return 0;
+}
+
+/* controlDisabled(element): whether a form control is disabled, by its own attribute or by a disabled fieldset around it outside that fieldset's first legend. */
+static int
+prelude_control_disabled(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	int disabled;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only an element can be disabled. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return vm_throw_type_error(realm, "controlDisabled: parameter 1 is not an element.");
+
+	/* Succeeded: whether it is disabled. */
+	disabled = dom_element_disabled((const struct dom_element *)node);
+	*result = vm_value_boolean(disabled);
 	return 0;
 }
 
@@ -3448,6 +3474,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "decodeText", 3, prelude_decode_text, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "decodeText", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "fire", 2, prelude_fire, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "fire", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "controlDisabled", 1, prelude_control_disabled, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "controlDisabled", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = bind_implementation_natives(realm, natives);
 	if (status != 0)
