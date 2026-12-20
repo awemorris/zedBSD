@@ -32,6 +32,8 @@ struct frame_load {
 	int error;
 	int blank;
 	int srcdoc;
+	/* The load completed the initial about:blank document in place (no pageshow, as in other browsers). */
+	int in_place;
 };
 
 /* The painted frame of an iframe the page keeps (the last one made), for a frame whose painting is held. */
@@ -1393,6 +1395,7 @@ frame_load_activate(
 
 	/* Existing initial blank ownership is distinct from replacement of a loaded resource. */
 	if (load->blank && window != NULL) {
+		load->in_place = 1;
 		realm = (struct vm_realm *)load->element->child_context;
 		window = realm->host;
 		document = window->document;
@@ -2174,6 +2177,17 @@ frame_load_events(
 	error = bind_fire_event(parent, &load->element->node, "load", 0, &canceled);
 	if (error != 0)
 		return error;
+
+	/* From then on its page is showing: a document that loaded hears pageshow (not persisted), after its element's load. */
+	current = frame_load_current(load);
+	if (!current || window->detached)
+		return 0;
+	window->showing = 1;
+	if (!load->in_place) {
+		error = bind_fire_page_transition(window, "pageshow", 0);
+		if (error != 0)
+			return error;
+	}
 
 	/* Succeeded: the real current resource completed exactly one native load task. */
 	return 0;
