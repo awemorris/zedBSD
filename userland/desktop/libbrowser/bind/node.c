@@ -379,6 +379,257 @@ bind_child_text_content(
 }
 
 /*
+ * Takes a node out of its parent and records the removal, with the siblings
+ * it had (nothing happens when it has no parent).
+ */
+int
+bind_remove_node(
+	struct bind_window *window,
+	struct dom_node *node)
+{
+	struct dom_node *parent;
+	struct dom_node *previous;
+	struct dom_node *next;
+	int status;
+
+	/* A node without a parent has nothing to leave. */
+	parent = node->parent;
+	if (parent == NULL)
+		return 0;
+
+	/* The siblings are taken before the node goes; the record keeps the place it left. */
+	previous = node->previous;
+	next = node->next;
+	dom_remove(node);
+	status = bind_environment_children_mutation(window, parent, NULL, 0, &node, 1, previous, next);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the node is out and its removal recorded. */
+	return 0;
+}
+
+/*
+ * Puts a node, already adopted and without a parent, into parent before
+ * reference (at the end when reference is NULL); a fragment's children go
+ * in, and the fragment, left empty, has its own record.  The nodes put in
+ * are kept in inserted, which the caller releases; no record of parent is
+ * made, nor does the host hear of the nodes (bind_insert_finish does).
+ */
+int
+bind_insert_nodes(
+	struct bind_window *window,
+	struct dom_node *parent,
+	struct dom_node *node,
+	struct dom_node *reference,
+	struct bind_node_snapshot *inserted)
+{
+	size_t index;
+	int status;
+
+	/* Any other node than a fragment goes in as it is. */
+	if (node->type != DOM_DOCUMENT_FRAGMENT) {
+		status = bind_node_snapshot_capture(node, 0, inserted);
+		if (status != 0)
+			return status;
+		dom_insert_before(parent, node, reference);
+
+		/* Succeeded: the node is in. */
+		return 0;
+	}
+
+	/* A fragment's children are held while they leave it. */
+	status = bind_node_snapshot_capture(node, 1, inserted);
+	if (status != 0)
+		return status;
+	for (index = 0; index < inserted->count; index++)
+		dom_remove(inserted->nodes[index]);
+
+	/* The fragment's emptying is one record of its own. */
+	if (inserted->count != 0) {
+		status = bind_environment_children_mutation(window, node, NULL, 0, inserted->nodes, inserted->count, NULL, NULL);
+		if (status != 0)
+			return status;
+	}
+
+	/* The children move, in order. */
+	for (index = 0; index < inserted->count; index++)
+		dom_insert_before(parent, inserted->nodes[index], reference);
+
+	/* Succeeded: every child is in. */
+	return 0;
+}
+
+/*
+ * Tells the host of the nodes that bind_insert_nodes put in, once their
+ * record is made.
+ */
+int
+bind_insert_finish(
+	struct bind_window *window,
+	const struct bind_node_snapshot *inserted)
+{
+	size_t index;
+	int status;
+
+	/* Each node, in order. */
+	if (window->host.node_inserted == NULL)
+		return 0;
+	for (index = 0; index < inserted->count; index++) {
+		status = window->host.node_inserted(window->host.context, inserted->nodes[index]);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: the host has heard of every node. */
+	return 0;
+}
+
+/*
+ * Replaces all the children of parent with node (nothing when node is NULL)
+ * as one change with one record.  The caller has checked that the node may
+ * go in and has unloaded the frames of the children.
+ */
+int
+bind_replace_all(
+	struct vm_realm *realm,
+	struct dom_node *parent,
+	struct dom_node *node)
+{
+	struct bind_window *window;
+	struct bind_node_snapshot added = {0};
+	struct bind_node_snapshot removed = {0};
+	int finish;
+	int status;
+
+	/* The window of the parent's own document hears of it. */
+	window = bind_window_of(realm);
+	if (parent->document->view != NULL)
+		window = parent->document->view;
+
+	/* The children that go are held only when someone watches, so that an unwatched change allocates nothing. */
+	if (bind_mutation_watched(parent)) {
+		status = bind_node_snapshot_capture(parent, 1, &removed);
+		if (status != 0)
+			return status;
+	}
+
+	/* The children go, repairing ranges, iterators and embedded views. */
+	while (parent->first_child != NULL)
+		dom_remove(parent->first_child);
+
+	/* The node, adopted after the others are gone, takes their place. */
+	status = 0;
+	if (node != NULL) {
+		status = bind_adopt_with_removal(realm, parent, node);
+		if (status != 0)
+			goto cleanup;
+		status = bind_insert_nodes(window, parent, node, NULL, &added);
+		if (status != 0)
+			goto cleanup;
+	}
+
+	/* The host hears of the new nodes (and runs inserted scripts) before the parent's record, as replace all does. */
+	finish = bind_insert_finish(window, &added);
+
+	/* One record for the whole change; an empty parent made empty has none.  The record is made even when the host failed. */
+	if (added.count != 0 || removed.count != 0) {
+		status = bind_environment_children_mutation(window, parent, added.nodes, added.count, removed.nodes, removed.count, NULL, NULL);
+		if (status != 0)
+			goto cleanup;
+	}
+
+	/* The first error is the one returned. */
+	status = finish;
+
+cleanup:
+	/* The nodes are held until the record owns them. */
+	bind_node_snapshot_release(&added);
+	bind_node_snapshot_release(&removed);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the node replaced the children. */
+	return 0;
+}
+
+/*
+ * Replaces a child of parent with node as one change with one record.  The
+ * caller has checked that the node may go in, has unloaded the frames of
+ * both nodes, and has made sure the two differ.
+ */
+int
+bind_replace_child(
+	struct vm_realm *realm,
+	struct dom_node *parent,
+	struct dom_node *node,
+	struct dom_node *child)
+{
+	struct bind_window *window;
+	struct bind_node_snapshot added = {0};
+	struct dom_node *reference;
+	struct dom_node *previous;
+	struct vm_cell *roots[2];
+	struct vm_heap *heap;
+	unsigned registered;
+	unsigned index;
+	int status;
+
+	/* The window of the parent's own document hears of it. */
+	window = bind_window_of(realm);
+	if (parent->document->view != NULL)
+		window = parent->document->view;
+
+	/* The node goes before the child's next sibling, or before the node's own next when it is that sibling. */
+	reference = child->next;
+	if (reference == node)
+		reference = node->next;
+
+	/* The node and the child outlive the tree edges they lose. */
+	heap = parent->document->heap;
+	roots[0] = &node->cell;
+	roots[1] = &child->cell;
+	registered = 0;
+	status = 0;
+	for (index = 0; index < 2U && status == 0; index++) {
+		status = vm_heap_add_root(heap, &roots[index]);
+		if (status == 0)
+			registered++;
+	}
+	if (status != 0)
+		goto cleanup;
+
+	/* Moving the node leaves its old parent first, with its own record; the child's previous sibling is taken after that. */
+	status = bind_adopt_with_removal(realm, parent, node);
+	if (status != 0)
+		goto cleanup;
+	previous = child->previous;
+	dom_remove(child);
+	status = bind_insert_nodes(window, parent, node, reference, &added);
+	if (status != 0)
+		goto cleanup;
+
+	/* One record holds what came in and what went. */
+	status = bind_environment_children_mutation(window, parent, added.nodes, added.count, &child, 1, previous, reference);
+	if (status != 0)
+		goto cleanup;
+	status = bind_insert_finish(window, &added);
+
+cleanup:
+	/* The nodes are held until the record owns them. */
+	bind_node_snapshot_release(&added);
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(heap, &roots[registered]);
+	}
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the node stands where the child was. */
+	return 0;
+}
+
+/*
  * Inserts a node into parent before reference (at the end when reference
  * is NULL), after the checks of the DOM's pre-insertion; a fragment
  * inserts its children.  Throws a DOM error when the insertion is not
@@ -392,8 +643,8 @@ bind_insert(
 	struct dom_node *reference)
 {
 	struct bind_window *window;
-	struct bind_node_snapshot moved = {0};
-	size_t index;
+	struct bind_node_snapshot inserted = {0};
+	struct dom_node *previous;
 	int status;
 
 	/* Validate the whole operation before adoption, host resolution or fragment splicing. */
@@ -425,37 +676,39 @@ bind_insert(
 	if (status != 0)
 		return status;
 
-	/* A fragment's children move, in order, and the host hears of them after all are in; the fragment is left empty. */
-	if (node->type == DOM_DOCUMENT_FRAGMENT) {
-		status = bind_node_snapshot_capture(node, 1, &moved);
-		if (status != 0)
-			return status;
-		for (index = 0; index < moved.count && status == 0; index++) {
-			dom_insert_before(parent, moved.nodes[index], reference);
-			status = bind_environment_child_mutation(window, parent, moved.nodes[index], NULL);
-		}
-		for (index = 0; index < moved.count && status == 0 && window->host.node_inserted != NULL; index++)
-			status = window->host.node_inserted(window->host.context, moved.nodes[index]);
-		bind_node_snapshot_release(&moved);
-		if (status != 0)
-			return status;
+	/* The record names the siblings the node comes between, as they are once it is out of its old place. */
+	previous = parent->last_child;
+	if (reference != NULL)
+		previous = reference->previous;
 
-		/* Succeeded: every child was moved. */
+	/* Any other node than a fragment goes in at once, without allocating. */
+	if (node->type != DOM_DOCUMENT_FRAGMENT) {
+		dom_insert_before(parent, node, reference);
+		status = bind_environment_children_mutation(window, parent, &node, 1, NULL, 0, previous, reference);
+		if (status != 0)
+			return status;
+		if (window->host.node_inserted != NULL) {
+			status = window->host.node_inserted(window->host.context, node);
+			if (status != 0)
+				return status;
+		}
+
+		/* Succeeded: the node is in the parent. */
 		return 0;
 	}
 
-	/* Any other node moves from where it was. */
-	dom_insert_before(parent, node, reference);
-	status = bind_environment_child_mutation(window, parent, node, NULL);
+	/* A fragment's children go in together, as one record, and the host hears of them after it; an empty fragment makes none. */
+	status = bind_insert_nodes(window, parent, node, reference, &inserted);
+	if (status == 0 && inserted.count != 0) {
+		status = bind_environment_children_mutation(window, parent, inserted.nodes, inserted.count, NULL, 0, previous, reference);
+		if (status == 0)
+			status = bind_insert_finish(window, &inserted);
+	}
+	bind_node_snapshot_release(&inserted);
 	if (status != 0)
 		return status;
-	if (window->host.node_inserted != NULL) {
-		status = window->host.node_inserted(window->host.context, node);
-		if (status != 0)
-			return status;
-	}
 
-	/* Succeeded: the node is in the parent. */
+	/* Succeeded: every child was moved. */
 	return 0;
 }
 
@@ -831,45 +1084,33 @@ bind_replace_all_text(
 	const uint16_t *units,
 	size_t length)
 {
-	struct bind_window *window;
-	struct bind_window *host;
-	struct dom_node *removed;
 	struct dom_node *text;
+	struct vm_cell *root;
 	int status;
 
-	window = bind_window_of(realm);
-
-	/* The children go. */
-	while (node->first_child != NULL) {
-		removed = node->first_child;
-		dom_remove(removed);
-		status = bind_environment_child_mutation(window, node, NULL, removed);
-		if (status != 0)
-			return status;
-	}
-
-	/* One text node takes their place, unless the text is empty. */
+	/* One text node takes the place of the children, unless the text is empty. */
+	text = NULL;
 	if (length != 0) {
 		text = dom_text_create(node->document, units, length);
 		if (text == NULL)
 			return ENOMEM;
+	}
 
-		/* The node holds the text. */
-		dom_append_child(node, text);
-		status = bind_environment_child_mutation(window, node, text, NULL);
+	/* The text survives the allocations of the change until the node holds it. */
+	root = NULL;
+	if (text != NULL) {
+		root = &text->cell;
+		status = vm_heap_add_root(node->document->heap, &root);
 		if (status != 0)
 			return status;
-
-		/* Insertion's host work (a script element runs its new text) sees the text, through its own Document's window. */
-		host = window;
-		if (node->document->view != NULL)
-			host = node->document->view;
-		if (host->host.node_inserted != NULL) {
-			status = host->host.node_inserted(host->host.context, text);
-			if (status != 0)
-				return status;
-		}
 	}
+
+	/* The children go and the text takes their place, as one change. */
+	status = bind_replace_all(realm, node, text);
+	if (text != NULL)
+		vm_heap_remove_root(node->document->heap, &root);
+	if (status != 0)
+		return status;
 
 	/* Succeeded: the node holds the text. */
 	return 0;
@@ -1300,8 +1541,7 @@ node_remove_child(
 
 	/* The removal. */
 	window = bind_window_of(realm);
-	dom_remove(child);
-	status = bind_environment_child_mutation(window, parent, NULL, child);
+	status = bind_remove_node(window, child);
 	if (status != 0)
 		return status;
 
@@ -1319,11 +1559,9 @@ node_replace_child(
 	unsigned count,
 	vm_value *result)
 {
-	struct bind_window *window;
 	struct dom_node *parent;
 	struct dom_node *node;
 	struct dom_node *child;
-	struct dom_node *reference;
 	int status;
 
 	/* The parent, the new node and the child it replaces. */
@@ -1349,6 +1587,11 @@ node_replace_child(
 		return 0;
 	}
 
+	/* The replacement is checked before anything leaves its place. */
+	status = bind_validate_replace(realm, parent, node, child);
+	if (status != 0)
+		return status;
+
 	/* The frames in the two nodes that leave their documents are unloaded first; the listeners may have moved the child. */
 	status = bind_frames_unload(child, 1);
 	if (status == 0 && node->parent != NULL)
@@ -1360,16 +1603,13 @@ node_replace_child(
 		return status;
 	}
 
-	/* The new node goes where the child was, and the child goes. */
-	window = bind_window_of(realm);
-	reference = child->next;
-	if (reference == node)
-		reference = node->next;
-	dom_remove(child);
-	status = bind_environment_child_mutation(window, parent, NULL, child);
+	/* What the listeners did is checked again. */
+	status = bind_validate_replace(realm, parent, node, child);
 	if (status != 0)
 		return status;
-	status = bind_insert(realm, parent, node, reference);
+
+	/* The new node goes where the child was, and the child goes, as one change. */
+	status = bind_replace_child(realm, parent, node, child);
 	if (status != 0)
 		return status;
 

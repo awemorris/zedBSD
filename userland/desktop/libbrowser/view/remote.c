@@ -199,6 +199,14 @@ struct view_remote {
 	uint64_t unload_answered;
 	/* The embedding page's frame count, shared with the child page. */
 	struct bind_frame_tally *tally;
+	/*
+	 * What of the frame the top-level viewport shows (left, top, right, bottom, in the frame's viewport; seen_any 0:
+	 * none of it), as the parent's page last found it, and whether the frame's page has not been told it yet (the
+	 * frames' lock).
+	 */
+	double seen[4];
+	int seen_any;
+	int seen_changed;
 };
 
 /* The frames of other agents of a view. */
@@ -210,6 +218,8 @@ struct view_remotes {
 	struct wb_vector up;
 	uint64_t next_number;
 	struct view_ports *ports;
+	/* The frames' places are being worked out (view_remotes_seen does not run again inside). */
+	int seeing;
 };
 
 static int remote_post(void *context, struct bind_window *from, int kind, uint64_t frame, struct bind_tape *tape, const char *target_origin, const char *origin);
@@ -254,6 +264,7 @@ static void remote_input(struct view_remote *remote, struct remote_entry *entry)
 static void remote_loaded_check(struct view_remote *remote);
 static void remote_script_navigation(struct view_remote *remote);
 static void remote_commit(struct view_remote *remote);
+static void remote_seen_give(struct view_remote *remote, struct page *page, int only_changed);
 static uint64_t remote_deadline(struct view_remote *remote);
 static double remote_time(const struct view_remote *remote);
 static int remote_count_frames(struct page *page);
@@ -529,6 +540,10 @@ view_remotes_load(
 	remote->parent_count = remote_count_document(element->node.document);
 	remote->top_count = remote_count_document(page->document);
 	wb_vector_init(&remote->inbox, sizeof(struct remote_entry));
+
+	/* What of it the top-level viewport shows to begin with. */
+	page_frame_seen(page, element, remote->seen, &remote->seen_any);
+	remote->seen_changed = 1;
 	error = wb_mutex_init(&remote->lock);
 	if (error == 0)
 		error = wb_cond_init(&remote->changed);
@@ -786,6 +801,69 @@ view_remotes_frame(
 
 	wb_mutex_unlock(&remotes->lock);
 	return number;
+}
+
+/*
+ * Finds again what of each frame of other agents of a page the top-level viewport shows (the page's layout, a scroll
+ * or a document changed it), and wakes the thread of the ones it changed for.
+ */
+void
+view_remotes_seen(
+	void *context,
+	struct page *page)
+{
+	struct view_remotes *remotes;
+	struct view_remote *remote;
+	double seen[4];
+	size_t index;
+	int any;
+
+	remotes = view_frames_remotes(context);
+	if (remotes == NULL || remotes->seeing)
+		return;
+	/* A layout that is out of date is not done here; the one that follows tells again. */
+	if (page_needs_layout(page))
+		return;
+	remotes->seeing = 1;
+	for (index = 0; index < remotes->live.count; index++) {
+		remote = *(struct view_remote **)wb_vector_at(&remotes->live, index);
+		if (remote->page != page || remote->element == NULL)
+			continue;
+		page_frame_seen(page, remote->element, seen, &any);
+		wb_mutex_lock(&remotes->lock);
+		if (any != remote->seen_any || memcmp(seen, remote->seen, sizeof(seen)) != 0) {
+			memcpy(remote->seen, seen, sizeof(seen));
+			remote->seen_any = any;
+			remote->seen_changed = 1;
+			wb_mutex_lock(&remote->lock);
+			remote->rung = 1;
+			wb_cond_signal(&remote->changed);
+			wb_mutex_unlock(&remote->lock);
+		}
+		wb_mutex_unlock(&remotes->lock);
+	}
+	remotes->seeing = 0;
+}
+
+/* Gives a frame's page what of it the top-level viewport shows (only when it was not given since it changed, if only_changed). */
+static void
+remote_seen_give(
+	struct view_remote *remote,
+	struct page *page,
+	int only_changed)
+{
+	double seen[4];
+	int any;
+	int changed;
+
+	wb_mutex_lock(&remote->remotes->lock);
+	changed = remote->seen_changed;
+	memcpy(seen, remote->seen, sizeof(seen));
+	any = remote->seen_any;
+	remote->seen_changed = 0;
+	wb_mutex_unlock(&remote->remotes->lock);
+	if (changed || !only_changed)
+		page_set_frame_seen(page, seen, any);
 }
 
 /*
@@ -2109,6 +2187,9 @@ remote_round(
 		wb_mutex_unlock(&remote->lock);
 	}
 
+	/* What of the frame is shown moved. */
+	remote_seen_give(remote, remote->own, 1);
+
 	/* Brings the page's time up to the frame's. */
 	error = page_set_time(remote->own, remote_time(remote));
 	if (error == 0)
@@ -2189,6 +2270,7 @@ remote_show(
 	if (remote->tally != NULL)
 		page_set_frame_tally(made, remote->tally);
 	bind_window_set_remote(made->window, &remote_child_calls, remote, 1, parent_is_top);
+	remote_seen_give(remote, made, 0);
 	remote->own = made;
 	remote->told = 0;
 	remote->epoch_ns = wb_os_monotonic_ns();

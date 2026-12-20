@@ -162,6 +162,7 @@ bind_split_text(
 	struct dom_character_data *text;
 	struct dom_node *suffix;
 	struct dom_node *parent;
+	struct dom_node *next;
 	struct bind_window *window;
 	struct vm_cell *roots[2];
 	const uint16_t *units;
@@ -229,8 +230,9 @@ bind_split_text(
 
 	/* Attached splits repair insertion positions before transferring Text and equal parent points. */
 	parent = node->parent;
+	next = node->next;
 	if (parent != NULL) {
-		dom_insert_before(parent, suffix, node->next);
+		dom_insert_before(parent, suffix, next);
 		dom_split_notify(node->document, node, suffix, offset);
 	}
 
@@ -243,7 +245,7 @@ bind_split_text(
 
 	/* Actual host observers see the complete split and all repaired live boundaries. */
 	if (parent != NULL) {
-		status = bind_environment_child_mutation(window, parent, suffix, NULL);
+		status = bind_environment_children_mutation(window, parent, &suffix, 1, NULL, 0, node, next);
 		if (status != 0) {
 			text_unroot(realm->heap, roots, 2);
 			return status;

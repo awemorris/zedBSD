@@ -7,7 +7,7 @@
   // (the last three from a MutationObserver, so a little after the change).
   if (!g.customElements && typeof g.HTMLElement === 'function' && typeof document !== 'undefined') (function () {
     var Native = g.HTMLElement, NS = 'http://www.w3.org/1999/xhtml';
-    var byName = new Map(), byCtor = new Map(), waiting = new Map(), pending = null, observed = new WeakSet(), live = new WeakSet(), touched = null;
+    var byName = new Map(), byCtor = new Map(), waiting = new Map(), pending = null, observed = new WeakMap(), live = new WeakSet(), touched = null;
     var createElement = document.createElement, createElementNS = document.createElementNS;
     function validName(name) {
       return /^[a-z][-.0-9_a-z]*-[-.0-9_a-z]*$/.test(name) &&
@@ -84,13 +84,13 @@
     }
     function walk(root, visit) {
       var list, i, e;
+      if (byName.size === 0) return;
       if (root.nodeType === 1) visit(root);
       list = root.querySelectorAll ? root.querySelectorAll('*') : [];
       for (i = 0; i < list.length; i++) {
         e = list[i];
         visit(e);
       }
-      list = root.querySelectorAll ? root.querySelectorAll('*') : [];
       for (i = 0; i < list.length; i++) {
         e = list[i];
         if (e.shadowRoot) { watch(e.shadowRoot); walk(e.shadowRoot, visit); }
@@ -122,12 +122,36 @@
     }
     // The trees are watched from the first definition on: until then there is nothing to upgrade or call, and the records an observer
     // keeps until they are delivered would keep removed nodes alive.  A shadow root attached before then waits in early.
-    var observer = new MutationObserver(handle), watching = false, early = [];
+    // Attribute changes are observed only for the names some definition lists in its observedAttributes.  When a definition adds a
+    // name, the roots are observed again with the longer list (a root's options are replaced by observing it again): the document by
+    // define, the shadow roots by the walk of the document that define runs next, each when it is met.  A closed shadow root, and a
+    // shadow root whose host is outside the document, is not met by that walk; it is observed for every attribute (marked -1) until
+    // it is connected, when the walk of the connected tree meets it.  Past FILTER_MAX names the filter costs more than it saves, so
+    // every root is observed for every attribute and is not observed again.
+    var FILTER_MAX = 32;
+    var observer = new MutationObserver(handle), watching = false, early = [], filterNames = [], generation = 0, unfiltered = false;
+    // A root the document walk cannot reach (closed, under a closed root, or off the document) keeps watching every attribute.
+    function reachable(root) {
+      var r = root;
+      while (r !== document && r.host) {
+        if (r.mode === 'closed' || !r.host.isConnected) return false;
+        r = r.host.getRootNode();
+      }
+      return r === document;
+    }
     function watch(root) {
       if (!watching) { if (early.indexOf(root) < 0) early.push(root); return; }
-      if (observed.has(root)) return;
-      observed.add(root);
-      observer.observe(root, { childList: true, subtree: true, attributes: true, attributeOldValue: true });
+      if (!reachable(root)) {
+        if (observed.get(root) === -1) return;
+        observed.set(root, -1);
+        observer.observe(root, { childList: true, subtree: true, attributes: true, attributeOldValue: true });
+        return;
+      }
+      if (observed.get(root) === generation) return;
+      observed.set(root, generation);
+      if (unfiltered) observer.observe(root, { childList: true, subtree: true, attributes: true, attributeOldValue: true });
+      else if (filterNames.length) observer.observe(root, { childList: true, subtree: true, attributeFilter: filterNames, attributeOldValue: true });
+      else observer.observe(root, { childList: true, subtree: true });
     }
     function startWatching() {
       var roots = early;
@@ -151,7 +175,14 @@
       definition = { name: name, ctor: ctor, callbacks: callbacks, observedAttributes: list };
       byName.set(name, definition);
       byCtor.set(ctor, definition);
+      for (i = 0; i < list.length && !unfiltered; i++) {
+        if (filterNames.indexOf(list[i]) >= 0) continue;
+        if (filterNames.length >= FILTER_MAX) unfiltered = true;
+        else filterNames.push(list[i]);
+        generation++;
+      }
       startWatching();
+      watch(document);
       upgradeTree(document);
       if (waiting.has(name)) { waiting.get(name).resolve(ctor); waiting.delete(name); }
     }

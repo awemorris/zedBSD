@@ -76,6 +76,7 @@ dom_document_create(
 	document->heap = heap;
 	document->quirks = DOM_NO_QUIRKS;
 	document->content = DOM_CONTENT_HTML;
+	document->character_set = 0;
 
 	/* A binding owner installs mutation notification only after attaching its Window. */
 	document->attribute_changed = NULL;
@@ -1158,6 +1159,7 @@ document_finalize(
 	/* Subscription tokens independently keep their C registry alive until their cleanup. */
 	document = (struct dom_document *)cell;
 	dom_removal_release(document);
+	dom_lookup_release(document);
 
 	/* Succeeded: this Document no longer owns a removal registry. */
 	return;

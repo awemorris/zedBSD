@@ -1328,7 +1328,7 @@ compile_prologue(
 	if (info->has_env && !(fc->compiler->module_instance && info->program))
 		js_emit3(fc, VM_OP_NEW_ENV, fc->env_register, fc->env_register, env_count);
 
-	/* The hidden bindings of this, of the home object and of new.target, which the arrow functions inside read, and of import.meta. */
+	/* The hidden bindings of this, of the home object and of new.target, which the arrow functions inside and the code of a direct eval read, and of import.meta. */
 	for (binding = info->scope->bindings; binding != NULL; binding = binding->next) {
 		if (binding->kind == JS_BINDING_IMPORT_META) {
 			compile_import_meta(fc, binding);

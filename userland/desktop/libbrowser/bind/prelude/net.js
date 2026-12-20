@@ -9,8 +9,10 @@
 // of a request is a string, sent as UTF-8, or an ArrayBuffer or a view, sent as its bytes; a response's body is an ArrayBuffer),
 // cancel(id) drops it, syncGet(url) is a blocking GET as [url, buffer], syncSend(method, url, headers, body, credentials, mode)
 // a blocking request of any method for a synchronous XMLHttpRequest as [status, url, headerLines, buffer], and
-// decode(buffer) reads bytes as UTF-8 text (a byte order mark at the start is dropped), and
-// parseDocument(text, type, unsafe, url, mime) makes the document of a response (null when the XML is not well formed).
+// decode(buffer) reads bytes as UTF-8 text (a byte order mark at the start is dropped),
+// decodeText(buffer, label, sniff) reads bytes in the encoding a label names (sniff 1: an HTML meta prescan, 2: an XML
+// declaration, when the label names none) as [text, encodingNumber], and
+// parseDocument(text, type, unsafe, url, mime, encodingNumber) makes the document of a response (null when the XML is not well formed).
 // tools/gen-prelude.py makes bind/prelude-net.inc from this file.
 (function (native, g) {
   'use strict';
@@ -77,6 +79,14 @@
   function mimeEssence(type) {
     var m = /^[\t\n\r ]*([!#$%&'*+\-.^_`|~0-9A-Za-z]+)\/([!#$%&'*+\-.^_`|~0-9A-Za-z]+)[\t\n\r ]*(;|$)/.exec(String(type === null || type === undefined ? '' : type));
     return m ? (m[1] + '/' + m[2]).toLowerCase() : null;
+  }
+  function isXmlEssence(e) { return e === 'text/xml' || e === 'application/xml' || /\+xml$/.test(e); }
+  // The MIME type of a data: URL (the part before the comma, less ";base64"), as its response's Content-Type.
+  function dataUrlType(url) {
+    var t = (/^data:([^,]*)/i.exec(url) || [0, ''])[1].replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, '');
+    t = t.replace(/;[ ]*base64$/i, '');
+    if (t.charAt(0) === ';') t = 'text/plain' + t;
+    return mimeEssence(t) !== null ? t : 'text/plain;charset=US-ASCII';
   }
   function bodyBytes(src) { return src === null ? new Uint8Array(0) : typeof src === 'string' ? utf8Encode(src) : copyBytes(src); }
   function concatBytes(list) {
@@ -545,7 +555,7 @@
         response._redirected = finalUrl !== request._url.split('#')[0] && finalUrl !== request._url;
         response._type = sameOrigin(request._url) ? 'basic' : 'cors';
         if (response._headers.get('content-type') === null && /^data:/i.test(request._url)) {
-          response._headers.set('content-type', (/^data:([^,;]*)/i.exec(request._url) || [0, 'text/plain'])[1] || 'text/plain');
+          response._headers.set('content-type', dataUrlType(request._url));
         }
         resolve(response);
       }, request._credentials, request._mode);
@@ -637,7 +647,7 @@
           case 'buffer': result = copyBytes(bytes).buffer; break;
           case 'binary': result = latin1(bytes); break;
           case 'url': result = 'data:' + (blob.type || 'application/octet-stream') + ';base64,' + g.btoa(latin1(bytes)); break;
-          default: result = new g.TextDecoder(label === undefined ? 'utf-8' : label).decode(bytes); break;
+          default: result = native.decodeText(bytes, label === undefined ? null : String(label), 0)[0]; break;
         }
         fire(self, 'progress', n);
         if (self._run !== run) return;
@@ -686,6 +696,7 @@
       hidden(this, '_statusText', '');
       hidden(this, '_body', null);
       hidden(this, '_textCache', null);
+      hidden(this, '_textEncoding', 0);
       hidden(this, '_responseCache', null);
       hidden(this, '_responseHeaders', new Headers());
       hidden(this, '_responseUrl', '');
@@ -715,17 +726,28 @@
     }
     // The response as text, read from the bytes the first time it is asked for.
     _textOf() {
-      var label;
+      var sniff = 0, got;
       if (this._textCache === null) {
-        label = this._mime !== '' ? mimeCharset(this._mime) : null;
-        if (label === null) label = mimeCharset(this._responseHeaders.get('content-type'));
-        if (label === 'x-user-defined' && this._body !== null && typeof this._body !== 'string') this._textCache = native.decodeUserDefined(this._body);
-        else this._textCache = bodyText(this._body);
+        if (this._body === null) { this._textCache = ''; return ''; }
+        if (this._responseType === 'document') sniff = this._finalEssence() === 'text/html' ? 1 : 2;
+        else if (this._responseType === '' && isXmlEssence(this._finalEssence())) sniff = 2;
+        got = native.decodeText(this._body, this._finalCharset(), sniff);
+        this._textCache = got[0]; this._textEncoding = got[1];
       }
       return this._textCache;
     }
+    // The charset of the override MIME type, else of Content-Type (an unknown label is kept: it means UTF-8).
+    _finalCharset() {
+      var label = this._mime !== '' ? mimeCharset(this._mime) : null;
+      return label !== null ? label : mimeCharset(this._responseHeaders.get('content-type'));
+    }
+    // The essence of the final MIME type: the override's, else Content-Type's, else text/xml.
+    _finalEssence() {
+      var essence = mimeEssence(this._mime !== '' ? this._mime : this._responseHeaders.get('content-type'));
+      return essence !== null ? essence : this._mime !== '' ? 'application/octet-stream' : 'text/xml';
+    }
     // Forgets the response (a new open, an abort, a timeout, an error).
-    _clear() { this._body = null; this._textCache = null; this._responseCache = null; }
+    _clear() { this._body = null; this._textCache = null; this._textEncoding = 0; this._responseCache = null; }
     get responseText() {
       if (this._responseType !== '' && this._responseType !== 'text')
         throw new DOMException("Failed to read the 'responseText' property from 'XMLHttpRequest': The value is only accessible if the object's 'responseType' is '' or 'text' (was '" + this._responseType + "').", 'InvalidStateError');
@@ -739,7 +761,7 @@
       // The object of a binary type is made once: the same one is returned each time.
       if (this._responseCache === null) {
         switch (type) {
-          case 'json': try { value = JSON.parse(this._textOf()); } catch (e) { value = null; } break;
+          case 'json': try { value = JSON.parse(bodyText(this._body)); } catch (e) { value = null; } break;
           case 'arraybuffer': value = bodyBytes(this._body).buffer; break;
           case 'blob': value = new Blob([this._body === null ? '' : this._body], { type: this._responseHeaders.get('content-type') || '' }); break;
           default: value = this._textOf(); break;
@@ -755,12 +777,11 @@
       if (this._responseCache === null) {
         this._responseCache = { value: null };
         if (this._body === null) return null;
-        essence = mimeEssence(this._mime !== '' ? this._mime : this._responseHeaders.get('content-type'));
-        if (essence === null) essence = this._mime !== '' ? 'application/octet-stream' : 'text/xml';
+        essence = this._finalEssence();
         if (essence === 'text/html') { if (this._responseType === 'document') kind = 'text/html'; }
         else if (essence === 'application/xhtml+xml' || essence === 'image/svg+xml') kind = essence;
         else if (essence === 'text/xml' || essence === 'application/xml' || /\+xml$/.test(essence)) kind = 'application/xml';
-        if (kind !== null) this._responseCache.value = native.parseDocument(this._textOf(), kind, false, this._responseUrl, essence);
+        if (kind !== null) this._responseCache.value = native.parseDocument(this._textOf(), kind, false, this._responseUrl, essence, kind === 'text/html' ? this._textEncoding : undefined);
       }
       return this._responseCache.value;
     }
@@ -812,7 +833,7 @@
         this._responseHeaders = parseHeaderLines(lines);
         this._responseUrl = finalUrl;
         if (/^data:/i.test(this._url) && !this._responseHeaders.has('content-type'))
-          this._responseHeaders.set('content-type', (/^data:([^,;]*)/i.exec(this._url) || [0, 'text/plain'])[1] || 'text/plain');
+          this._responseHeaders.set('content-type', dataUrlType(this._url));
         setState(this, 2);
         this._body = new Uint8Array(buffer);
         length = this._body.length;

@@ -520,10 +520,17 @@ struct bind_host {
 	/*
 	 * Finds how the targets (elements of document) meet a root (NULL: the document's viewport; an element of the
 	 * document, or the document) grown by margins, the scroll containers on the way grown by scroll_margins; gives
-	 * the root's rectangle in the document's viewport.  0 or ENOMEM.
+	 * the root's rectangle in the document's viewport.  The viewport of a document in a frame is the top-level
+	 * viewport as the frames show it (the rectangle is in the top-level viewport's coordinates); *root_given is
+	 * 0 when the document may not know it (a frame of another origin: no margins, no rectangle).  0 or ENOMEM.
 	 */
 	int (*intersections)(void *context, struct dom_document *document, struct dom_node *root, const struct bind_margins *margins,
-	    const struct bind_margins *scroll_margins, double root_rect[4], struct bind_intersection *items, size_t count);
+	    const struct bind_margins *scroll_margins, double root_rect[4], int *root_given, struct bind_intersection *items, size_t count);
+	/*
+	 * A window's document changed (BIND_FRAMES_CHANGED) or it or an element of it scrolled (BIND_FRAMES_SCROLLED): the
+	 * observers of the windows of the frames below it may have to measure again.
+	 */
+	void (*frames_note)(void *context, struct bind_window *window, int what);
 	/* The same for the box of an element's ::before or ::after pseudo-element (CSS_PSEUDO_ELEMENT_BEFORE or _AFTER). */
 	int (*pseudo_box)(void *context, struct dom_node *node, int pseudo, struct bind_box *box);
 	/* Paints the document an <iframe> shows now and keeps it, to show while the frame holds its painting. */
@@ -617,7 +624,7 @@ struct bind_host {
 	void (*view_transition_time)(void *context, double milliseconds);
 	void (*view_transition_time_of)(void *context, double milliseconds, int pseudo, const struct vm_string *name);
 	/* Loads, links and evaluates a module (a JSON module when json) at a URL for import(); gives its namespace, or throws. */
-	int (*import_module)(void *context, const char *url, int json, vm_value *namespace_object);
+	int (*import_module)(void *context, struct bind_window *window, const char *url, int json, vm_value *namespace_object);
 	/* Appends the shown transition's names, "name flags" per line (1: old snapshot, 2: new snapshot). */
 	int (*view_transition_names)(void *context, struct wb_units *units);
 	void (*view_transition_style)(void *context, int pseudo, const struct vm_string *name, const char *text);
@@ -742,6 +749,7 @@ void bind_frame_retire(struct bind_window *parent, struct dom_element *element);
 int bind_frame_tally_create(struct bind_frame_tally **tally);
 void bind_frame_tally_retain(struct bind_frame_tally *tally);
 void bind_frame_tally_release(struct bind_frame_tally *tally);
+size_t bind_frame_tally_count(struct bind_frame_tally *tally);
 void bind_frame_leave(struct dom_element *element);
 
 /* The window (window.c). */
@@ -769,6 +777,14 @@ int bind_note_scroll(struct dom_node *target, int user);
 int bind_intersection_note(struct bind_window *window);
 /* Asks for a rendering update when an IntersectionObserver or a ResizeObserver watches something in the window and none runs (the layout or the document changed). 0 or ENOMEM. */
 int bind_layout_observer_note(struct bind_window *window);
+/* Which IntersectionObservers bind_intersection_frame_note asks for: those with the implicit root, and those whose root is in another document. */
+#define BIND_WATCH_IMPLICIT 1U
+#define BIND_WATCH_FOREIGN 2U
+/* Asks for a rendering update when an IntersectionObserver of the window that measures against what is outside its document (which: BIND_WATCH_*) watches something and none runs. 0 or ENOMEM. */
+int bind_intersection_frame_note(struct bind_window *window, unsigned which);
+/* What the host is told of a window: its document changed (BIND_FRAMES_CHANGED), or it or an element of it scrolled (BIND_FRAMES_SCROLLED). */
+#define BIND_FRAMES_SCROLLED 0
+#define BIND_FRAMES_CHANGED 1
 /* Scrolls so that an element is in view as focus() does (its scroll containers, document and frames, centered where it is out of view, to the nearer edge where it is partly in it). */
 void bind_scroll_focus_into_view(struct bind_window *window, struct dom_element *element);
 void bind_window_set_color_scheme(struct bind_window *window, int dark);

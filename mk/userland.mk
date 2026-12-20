@@ -11,6 +11,19 @@ include mk/config.mk
 include mk/platform-$(PLATFORM)/defaults.mk
 include $(ZEDBSD_CONFIGMK)
 
+# The commands that build the programs.  They are the target's toolchain
+# unless USERLAND_TOOLCHAIN chooses another (see toolchain-zcc/zcc.mk).
+USERLAND_CC      ?= $(CC)
+USERLAND_AS      ?= $(AS)
+USERLAND_LD      ?= $(LD)
+USERLAND_AR      ?= $(AR)
+USERLAND_RANLIB  ?= $(RANLIB)
+USERLAND_NM      ?= $(NM)
+USERLAND_OBJCOPY ?= $(OBJCOPY)
+USERLAND_OBJDUMP ?= $(OBJDUMP)
+USERLAND_READELF ?= $(READELF)
+USERLAND_STRIP   ?= $(STRIP)
+
 # Import KERN_MANPAGES and KERN_REQ_FIRMWARE
 include mk/kernel.mk
 
@@ -100,12 +113,12 @@ _DIR_NAMES_$(1) := $$(patsubst %/.,%,$$(wildcard $$(addsuffix /.,$$(_ALL_SRCS_$(
 _PKG_SRCS_$(1) := $$(filter-out $$(_CHILD_SRCS_$(1)) $$(_DIR_NAMES_$(1)),$$(_ALL_SRCS_$(1)))
 
 $$(BUILD)/packages/$(notdir $(patsubst %/,%,$(1)))/.stamp: $$(_PKG_SRCS_$(1)) userland/base/package.mk $$(PACKAGE_CONFIG_STAMP)
-	@$$(MAKE) -C $(1) $$(SUBMAKE_CONFIG) CC="$$(CC)" CPPFLAGS="$$(USER_CPPFLAGS)" CFLAGS="$$(USER_CFLAGS)" AS="$$(AS)" LD="$$(LD)" RANLIB="$$(RANLIB)" NM="$$(NM)" OBJCOPY="$$(OBJCOPY)" OBJDUMP="$$(OBJDUMP)" READELF="$$(READELF)" STRIP="$$(STRIP)"
+	@$$(MAKE) -C $(1) $$(SUBMAKE_CONFIG) CC="$$(USERLAND_CC)" CPPFLAGS="$$(USER_CPPFLAGS)" CFLAGS="$$(USER_CFLAGS)" AS="$$(USERLAND_AS)" LD="$$(USERLAND_LD)" RANLIB="$$(USERLAND_RANLIB)" NM="$$(USERLAND_NM)" OBJCOPY="$$(USERLAND_OBJCOPY)" OBJDUMP="$$(USERLAND_OBJDUMP)" READELF="$$(USERLAND_READELF)" STRIP="$$(USERLAND_STRIP)" $$(USERLAND_AR_ARG)
 	@mkdir -p $$(dir $$@) && touch $$@
 
 .PHONY: $(1) $(patsubst %/,%,$(1))
 $(1) $(patsubst %/,%,$(1)): $$(BUILD)/packages/$(notdir $(patsubst %/,%,$(1)))/.stamp
-	@$$(MAKE) -C $(1) $$(SUBMAKE_CONFIG) CC="$$(CC)" CPPFLAGS="$$(USER_CPPFLAGS)" CFLAGS="$$(USER_CFLAGS)" AS="$$(AS)" LD="$$(LD)" RANLIB="$$(RANLIB)" NM="$$(NM)" OBJCOPY="$$(OBJCOPY)" OBJDUMP="$$(OBJDUMP)" READELF="$$(READELF)" STRIP="$$(STRIP)"
+	@$$(MAKE) -C $(1) $$(SUBMAKE_CONFIG) CC="$$(USERLAND_CC)" CPPFLAGS="$$(USER_CPPFLAGS)" CFLAGS="$$(USER_CFLAGS)" AS="$$(USERLAND_AS)" LD="$$(USERLAND_LD)" RANLIB="$$(USERLAND_RANLIB)" NM="$$(USERLAND_NM)" OBJCOPY="$$(USERLAND_OBJCOPY)" OBJDUMP="$$(USERLAND_OBJDUMP)" READELF="$$(USERLAND_READELF)" STRIP="$$(USERLAND_STRIP)" $$(USERLAND_AR_ARG)
 endef
 
 $(foreach d,$(ALL_PROGRAM_DIRS),$(eval $(call PROGRAM_RULE,$(d))))

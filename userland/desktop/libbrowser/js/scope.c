@@ -82,11 +82,12 @@ static void scope_check_vars(struct js_compiler *compiler, const struct js_scope
 static void scope_check_var_target(struct js_compiler *compiler, const struct js_scope *block, struct js_node *target);
 static void scope_block_function(struct js_compiler *compiler, struct js_scope *block, struct js_node *node);
 static void scope_visit_with(struct js_compiler *compiler, struct js_scope *scope, struct js_node *node);
-static void scope_direct_eval(struct js_compiler *compiler, struct js_scope *scope);
+static void scope_direct_eval(struct js_compiler *compiler, struct js_scope *scope, struct js_node *node);
+static uint16_t scope_eval_flags(const struct js_compiler *compiler);
 static struct js_scope *scope_outer(struct js_compiler *compiler, const struct vm_string *record);
 static int scope_eval_mode(const struct js_function_info *info, const struct js_scope *parent);
 static void scope_eval_conflicts(struct js_compiler *compiler, struct js_function_info *info);
-static uint32_t scope_record_units(const struct js_function_compiler *fc, uint16_t *units);
+static uint32_t scope_record_units(const struct js_function_compiler *fc, const struct js_node *call, uint16_t *units);
 
 /*
  * The hidden binding of a function's this that its arrow functions read:
@@ -859,7 +860,7 @@ scope_visit(
 	case JS_NODE_CALL:
 		/* A direct eval sees every name around it; then the callee and arguments as any call's. */
 		if (js_is_direct_eval(node))
-			scope_direct_eval(compiler, scope);
+			scope_direct_eval(compiler, scope, node);
 		break;
 	case JS_NODE_META_PROPERTY:
 		scope_meta_property(compiler, scope, node);
@@ -1971,15 +1972,38 @@ js_is_direct_eval(
 static void
 scope_direct_eval(
 	struct js_compiler *compiler,
-	struct js_scope *scope)
+	struct js_scope *scope,
+	struct js_node *node)
 {
 	struct js_function_info *function;
+	struct js_function_info *owner;
 	struct js_scope *search;
 	struct js_binding *binding;
+	uint16_t flags;
 
 	/* The this and the arguments the code sees. */
 	scope_arrow_this(compiler, scope);
 	scope_reference(compiler, scope, scope_arguments_name, SCOPE_ARGUMENTS_LENGTH);
+
+	/* The new.target the code sees: that of the nearest function around it that is not an arrow function (undefined in an instance field's initializer). */
+	owner = scope->function;
+	while (!owner->program && (owner->node->flags & JS_FLAG_ARROW) != 0U)
+		owner = owner->parent;
+	if (!owner->program && owner == compiler->field_function) {
+		node->flags |= JS_FLAG_EVAL_NEW_TARGET | JS_FLAG_FIELD_NEW_TARGET;
+	} else if (!owner->program) {
+		node->flags |= JS_FLAG_EVAL_NEW_TARGET;
+		scope_declare(compiler, owner->scope, js_new_target_name, JS_NEW_TARGET_NAME_LENGTH, JS_BINDING_NEW_TARGET);
+		scope_reference(compiler, scope, js_new_target_name, JS_NEW_TARGET_NAME_LENGTH);
+	} else {
+		flags = scope_eval_flags(compiler);
+		if ((flags & VM_EVAL_RECORD_NEW_TARGET) != 0U)
+			node->flags |= JS_FLAG_EVAL_NEW_TARGET;
+		if ((flags & VM_EVAL_RECORD_FIELD) != 0U)
+			node->flags |= JS_FLAG_FIELD_NEW_TARGET;
+		else if ((flags & VM_EVAL_RECORD_NEW_TARGET) != 0U)
+			scope_reference(compiler, scope, js_new_target_name, JS_NEW_TARGET_NAME_LENGTH);
+	}
 
 	/* A sloppy function's eval code declares its vars in an object its hidden binding holds (a script's, and eval code's own, are elsewhere). */
 	function = scope->function;
@@ -2076,6 +2100,7 @@ scope_eval_conflicts(
 static uint32_t
 scope_record_units(
 	const struct js_function_compiler *fc,
+	const struct js_node *call,
 	uint16_t *units)
 {
 	const struct js_scope *scope;
@@ -2096,6 +2121,10 @@ scope_record_units(
 		flags |= VM_EVAL_RECORD_SCOPED;
 	if (!fc->info->program && (fc->info->node->flags & JS_FLAG_ARROW) != 0U)
 		flags |= VM_EVAL_RECORD_ARROW;
+	if ((call->flags & JS_FLAG_EVAL_NEW_TARGET) != 0U)
+		flags |= VM_EVAL_RECORD_NEW_TARGET;
+	if ((call->flags & JS_FLAG_FIELD_NEW_TARGET) != 0U)
+		flags |= VM_EVAL_RECORD_FIELD;
 	SCOPE_RECORD_PUT(flags);
 
 	/* Each scope out from the call's. */
@@ -2156,17 +2185,18 @@ scope_record_units(
 /* Adds the record of the scopes around a direct eval's call as a constant of the code; reports its constant. */
 uint32_t
 js_eval_record(
-	struct js_function_compiler *fc)
+	struct js_function_compiler *fc,
+	const struct js_node *call)
 {
 	uint16_t *units;
 	uint32_t length;
 
 	/* Counted, then written in the arena. */
-	length = scope_record_units(fc, NULL);
+	length = scope_record_units(fc, call, NULL);
 	units = wb_arena_alloc(fc->compiler->arena, length * sizeof(uint16_t));
 	if (units == NULL)
 		js_compile_out_of_memory(fc->compiler);
-	scope_record_units(fc, units);
+	scope_record_units(fc, call, units);
 
 	/* The string constant. */
 	return js_constant_string(fc, units, length);
@@ -2322,6 +2352,16 @@ scope_meta_property(
 		return;
 	}
 
+	/* Direct eval code reads the new.target of the function around its call (undefined in an instance field's initializer). */
+	if (owner->program && compiler->eval_record != NULL) {
+		if ((scope_eval_flags(compiler) & VM_EVAL_RECORD_FIELD) != 0U) {
+			node->flags |= JS_FLAG_FIELD_NEW_TARGET;
+			return;
+		}
+		scope_reference(compiler, scope, js_new_target_name, JS_NEW_TARGET_NAME_LENGTH);
+		return;
+	}
+
 	/* A function reads its own new.target. */
 	if (owner == scope->function || owner->program)
 		return;
@@ -2329,4 +2369,14 @@ scope_meta_property(
 	/* Its hidden binding, which the arrow's use captures. */
 	scope_declare(compiler, owner->scope, js_new_target_name, JS_NEW_TARGET_NAME_LENGTH, JS_BINDING_NEW_TARGET);
 	scope_reference(compiler, scope, js_new_target_name, JS_NEW_TARGET_NAME_LENGTH);
+}
+
+/* The flags of the record of a direct eval's call whose code is being compiled (0 for other code). */
+static uint16_t
+scope_eval_flags(
+	const struct js_compiler *compiler)
+{
+	if (compiler->eval_record == NULL)
+		return 0;
+	return vm_string_at(compiler->eval_record, 0);
 }

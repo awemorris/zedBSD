@@ -18,8 +18,6 @@
 #include <string.h>
 #include <stdlib.h>
 
-static int mixin_move_replacement(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node);
-static int mixin_insert_values(struct vm_realm *realm, struct dom_node *parent, const vm_value *args, unsigned count, struct dom_node *reference);
 static int mixin_element_link(struct vm_realm *realm, struct dom_node *node, vm_value *result);
 
 /*
@@ -140,6 +138,7 @@ bind_append(
 	unsigned count,
 	vm_value *result)
 {
+	struct bind_converted converted;
 	struct dom_node *node;
 	int status;
 
@@ -149,8 +148,12 @@ bind_append(
 	if (status != 0)
 		return status;
 
-	/* The arguments at the end, in order. */
-	status = mixin_insert_values(realm, node, args, count, NULL);
+	/* The arguments become one node, which goes at the end. */
+	status = bind_convert_nodes(realm, node, args, count, &converted);
+	if (status != 0)
+		return status;
+	status = bind_insert(realm, node, converted.node, NULL);
+	bind_converted_nodes_release(&converted);
 	if (status != 0)
 		return status;
 
@@ -170,7 +173,9 @@ bind_prepend(
 	unsigned count,
 	vm_value *result)
 {
+	struct bind_converted converted;
 	struct dom_node *node;
+	struct vm_cell *reference_root;
 	int status;
 
 	/* The parent. */
@@ -179,8 +184,21 @@ bind_prepend(
 	if (status != 0)
 		return status;
 
-	/* The arguments before the first child, in order. */
-	status = mixin_insert_values(realm, node, args, count, node->first_child);
+	/* The arguments become one node, which goes before what is the first child once they are converted. */
+	status = bind_convert_nodes(realm, node, args, count, &converted);
+	if (status != 0)
+		return status;
+	reference_root = NULL;
+	if (node->first_child != NULL)
+		reference_root = &node->first_child->cell;
+	status = vm_heap_add_root(realm->heap, &reference_root);
+	if (status != 0) {
+		bind_converted_nodes_release(&converted);
+		return status;
+	}
+	status = bind_insert(realm, node, converted.node, node->first_child);
+	vm_heap_remove_root(realm->heap, &reference_root);
+	bind_converted_nodes_release(&converted);
 	if (status != 0)
 		return status;
 
@@ -200,20 +218,8 @@ bind_replace_children(
 	unsigned count,
 	vm_value *result)
 {
-	struct bind_window *window;
-	struct vm_heap *heap;
+	struct bind_converted converted;
 	struct dom_node *parent;
-	struct dom_node *node;
-	struct dom_node *replacement;
-	struct vm_string *string;
-	struct vm_cell **converted;
-	struct vm_cell *roots[3];
-	struct wb_units units;
-	struct bind_node_snapshot added = {0};
-	struct bind_node_snapshot removed = {0};
-	unsigned index;
-	unsigned registered;
-	unsigned fixed_registered;
 	int status;
 
 	/* Only ParentNode receivers can provide the destination Document and heap. */
@@ -235,159 +241,14 @@ bind_replace_children(
 	if (status != 0)
 		return status;
 
-	/* Stable slots must not move after registration with the owning heap. */
-	heap = parent->document->heap;
-	converted = NULL;
-	if (count != 0) {
-		converted = calloc(count, sizeof(*converted));
-		if (converted == NULL)
-			return ENOMEM;
-	}
-
-	/* The parent, temporary fragment and detached outgoing node have independent owners. */
-	memset(roots, 0, sizeof(roots));
-	roots[0] = &parent->cell;
-	registered = 0;
-	fixed_registered = 0;
-	for (index = 0; index < 3U; index++) {
-		status = vm_heap_add_root(heap, &roots[index]);
-		if (status != 0)
-			goto cleanup;
-
-		/* Cleanup releases only slots successfully published to the heap. */
-		fixed_registered++;
-	}
-
-	/* All string conversions finish before fragment assembly can move an argument. */
-	for (index = 0; index < count; index++) {
-		/* Native Node arguments retain identity, while every other value uses ToString. */
-		node = bind_node_of(args[index]);
-		if (node == NULL) {
-			status = bind_to_string(realm, args[index], &string);
-			if (status != 0)
-				goto cleanup;
-
-			/* Copy UTF-16 units before allocating the new collectible Text node. */
-			wb_units_init(&units);
-			status = vm_string_append_units(string, &units);
-			if (status != 0) {
-				wb_units_release(&units);
-				goto cleanup;
-			}
-
-			/* The new Text owns its copy, and the native character buffer can leave. */
-			node = dom_text_create(parent->document, units.data, units.length);
-			wb_units_release(&units);
-			if (node == NULL) {
-				status = ENOMEM;
-				goto cleanup;
-			}
-		}
-
-		/* The existing adoption implementation cannot transfer cells between independent heaps. */
-		if (node->document->heap != heap) {
-			status = EINVAL;
-			goto cleanup;
-		}
-
-		/* Earlier converted nodes survive later user conversion and fragment allocation. */
-		converted[index] = &node->cell;
-		status = vm_heap_add_root(heap, &converted[index]);
-		if (status != 0)
-			goto cleanup;
-
-		/* Each registered argument owns one cleanup obligation, including duplicate nodes. */
-		registered++;
-	}
-
-	/* A single argument is used directly; every other arity is converted through a fragment. */
-	if (count == 1U) {
-		replacement = (struct dom_node *)converted[0];
-	} else {
-		replacement = dom_fragment_create(parent->document);
-		if (replacement == NULL) {
-			status = ENOMEM;
-			goto cleanup;
-		}
-
-		/* The fragment retains assembled children without replacing per-argument roots. */
-		roots[1] = &replacement->cell;
-
-		/* Appending through the checked insertion path preserves duplicate-node move order. */
-		for (index = 0; index < count; index++) {
-			node = (struct dom_node *)converted[index];
-			status = mixin_move_replacement(realm, replacement, node);
-			if (status != 0)
-				goto cleanup;
-		}
-	}
-
-	/* Invalid replacement leaves every still-existing destination child in place. */
-	status = bind_validate_replace_all(realm, parent, replacement);
+	/* The arguments become one node, and an invalid replacement leaves every child in place. */
+	status = bind_convert_nodes(realm, parent, args, count, &converted);
 	if (status != 0)
-		goto cleanup;
-
-	/* Resolve notifications against the actual destination rather than the borrowed method realm. */
-	window = bind_window_of(realm);
-	if (parent->document->view != NULL)
-		window = parent->document->view;
-
-	/* Detached outgoing children remain alive until the complete replacement record owns them. */
-	status = bind_node_snapshot_capture(parent, 1, &removed);
-	if (status != 0)
-		goto cleanup;
-
-	/* Capture the incoming sequence before insertion empties any argument fragment. */
-	if (replacement->type == DOM_DOCUMENT_FRAGMENT) {
-		status = bind_node_snapshot_capture(replacement, 1, &added);
-	} else {
-		status = bind_node_snapshot_capture(replacement, 0, &added);
-	}
-
-	/* No child can leave the destination until both independent snapshots exist. */
-	if (status != 0)
-		goto cleanup;
-
-	/* Native removal repairs ranges, iterators, embedded views and style generations. */
-	while (parent->first_child != NULL) {
-		node = parent->first_child;
-		roots[2] = &node->cell;
-		dom_remove(node);
-	}
-
-	/* The validated replacement now enters the empty destination through ordinary insertion. */
-	status = mixin_move_replacement(realm, parent, replacement);
-	if (status != 0)
-		goto cleanup;
-
-	/* Replace-all contributes one target record, and empty-to-empty replacement contributes none. */
-	if (added.count != 0 || removed.count != 0) {
-		status = bind_environment_children_mutation(window, parent, added.nodes, added.count, removed.nodes, removed.count, NULL, NULL);
-		if (status != 0)
-			goto cleanup;
-	}
-
-cleanup:
-	/* Complete and partially acquired snapshots release every registered node before native storage. */
-	bind_node_snapshot_release(&added);
-	bind_node_snapshot_release(&removed);
-
-	/* Detached argument ownership lasts through all native and observer notifications. */
-	while (registered != 0) {
-		registered--;
-		vm_heap_remove_root(heap, &converted[registered]);
-	}
-
-	/* Release each acquired fixed slot before its stack storage disappears. */
-	while (fixed_registered != 0) {
-		fixed_registered--;
-		vm_heap_remove_root(heap, &roots[fixed_registered]);
-	}
-
-	/* The stable slot array is native storage and has no remaining heap registrations. */
-	free(converted);
-
-	/* Failed conversion, validation or notification propagates after ownership cleanup. */
+		return status;
+	status = bind_validate_replace_all(realm, parent, converted.node);
+	if (status == 0)
+		status = bind_replace_all(realm, parent, converted.node);
+	bind_converted_nodes_release(&converted);
 	if (status != 0)
 		return status;
 
@@ -407,7 +268,6 @@ bind_remove(
 	vm_value *result)
 {
 	struct bind_window *window;
-	struct dom_node *parent;
 	struct dom_node *node;
 	int status;
 
@@ -427,13 +287,9 @@ bind_remove(
 
 	/* Out of its parent, if it has one. */
 	window = bind_window_of(realm);
-	parent = node->parent;
-	dom_remove(node);
-	if (parent != NULL) {
-		status = bind_environment_child_mutation(window, parent, NULL, node);
-		if (status != 0)
-			return status;
-	}
+	status = bind_remove_node(window, node);
+	if (status != 0)
+		return status;
 
 	/* Succeeded: the node is detached. */
 	return 0;
@@ -940,175 +796,133 @@ cleanup:
 	return 0;
 }
 
-/* Moves a validated replacement without emitting individual destination insertion records. */
-static int
-mixin_move_replacement(
-	struct vm_realm *realm,
-	struct dom_node *parent,
-	struct dom_node *node)
-{
-	struct bind_window *window;
-	struct bind_window *source_window;
-	struct dom_node *child;
-	struct bind_node_snapshot children = {0};
-	size_t index;
-	int status;
-
-	/* Conversion fragments use ordinary insertion constraints before any source mutation. */
-	status = bind_validate_insert(realm, parent, node, NULL);
-	if (status != 0)
-		return status;
-
-	/* Source fragment observers stay associated with their original hosting window. */
-	source_window = bind_window_of(realm);
-	if (node->document->view != NULL)
-		source_window = node->document->view;
-
-	/* A borrowed method resolves insertion callbacks through the actual destination Document. */
-	window = bind_window_of(realm);
-	if (parent->document->view != NULL)
-		window = parent->document->view;
-
-	/* Adoption records the node's own source-parent removal before insertion. */
-	status = bind_adopt_with_removal(realm, parent, node);
-	if (status != 0)
-		return status;
-
-	/* A fragment contributes its children, while any other argument contributes itself. */
-	if (node->type == DOM_DOCUMENT_FRAGMENT) {
-		status = bind_node_snapshot_capture(node, 1, &children);
-	} else {
-		status = bind_node_snapshot_capture(node, 0, &children);
-	}
-
-	/* Snapshot failure cannot discard children from an argument fragment. */
-	if (status != 0)
-		return status;
-
-	/* Empty a fragment under suppressed per-child observer records. */
-	if (node->type == DOM_DOCUMENT_FRAGMENT) {
-		/* Preserve native removal hooks while the snapshot retains all detached children. */
-		for (index = 0; index < children.count; index++)
-			dom_remove(children.nodes[index]);
-
-		/* The fragment's complete child removal is one observable record. */
-		if (children.count != 0) {
-			status = bind_environment_children_mutation(source_window, node, NULL, 0, children.nodes, children.count, NULL, NULL);
-			if (status != 0)
-				goto cleanup;
-		}
-	}
-
-	/* Insert each already-adopted child with the existing host notification contract. */
-	for (index = 0; index < children.count; index++) {
-		child = children.nodes[index];
-		dom_insert_before(parent, child, NULL);
-	}
-
-	/* Host-side style, script and embedded-content processing sees every insertion after all of them. */
-	for (index = 0; index < children.count && window->host.node_inserted != NULL; index++) {
-		status = window->host.node_inserted(window->host.context, children.nodes[index]);
-		if (status != 0)
-			goto cleanup;
-	}
-
-	/* The caller owns the eventual single target record for the complete replacement. */
-	status = 0;
-
-cleanup:
-	/* Inserted nodes have tree edges, and failed partial insertion retains no native snapshots. */
-	bind_node_snapshot_release(&children);
-
-	/* Propagate the first host or source-record failure. */
-	if (status != 0)
-		return status;
-
-	/* Succeeded: all incoming nodes entered the target without per-node target records. */
-	return 0;
-}
-
-/* Inserts append's or prepend's arguments before reference: nodes as they are, other values as text. */
-static int
-mixin_insert_values(
+/*
+ * Makes one node of the arguments of append, prepend and replaceChildren: the
+ * node of a single argument, or a fragment that holds the nodes of all of
+ * them (an empty one when there are none).  A node is taken as it is, and any
+ * other value becomes a text node of its string.  Every node is rooted until
+ * bind_converted_nodes_release; on failure nothing is left to release.
+ */
+int
+bind_convert_nodes(
 	struct vm_realm *realm,
 	struct dom_node *parent,
 	const vm_value *args,
 	unsigned count,
-	struct dom_node *reference)
+	struct bind_converted *converted)
 {
 	struct dom_node *node;
-	struct vm_cell *node_root;
-	struct vm_cell *reference_root;
+	struct dom_node *fragment;
 	struct vm_string *string;
 	struct wb_units units;
 	unsigned index;
 	int status;
 
-	/* An unpublished text node survives insertion callbacks until the parent owns it. */
-	node_root = NULL;
-	status = vm_heap_add_root(realm->heap, &node_root);
-	if (status != 0)
-		return status;
-
-	/* The place survives the listeners that the insertions run. */
-	reference_root = reference != NULL ? &reference->cell : NULL;
-	status = vm_heap_add_root(realm->heap, &reference_root);
-	if (status != 0) {
-		vm_heap_remove_root(realm->heap, &node_root);
-		return status;
+	/* The roots are kept in slots that do not move once they are registered. */
+	memset(converted, 0, sizeof(*converted));
+	converted->heap = parent->document->heap;
+	if (count != 0) {
+		converted->slots = calloc(count, sizeof(*converted->slots));
+		if (converted->slots == NULL)
+			return ENOMEM;
 	}
 
-	/* Each argument in order. */
+	/* All string conversions finish before the nodes are put together, since a conversion can run script. */
 	for (index = 0; index < count; index++) {
-		/* A node is inserted as it is. */
+		/* A node stays what it is, and every other value uses ToString. */
 		node = bind_node_of(args[index]);
-
-		/* Any other value becomes a text node of its string. */
 		if (node == NULL) {
 			status = bind_to_string(realm, args[index], &string);
 			if (status != 0)
-				goto cleanup;
+				goto failure;
+
+			/* The units are copied before the text node is allocated. */
 			wb_units_init(&units);
 			status = vm_string_append_units(string, &units);
-			if (status == 0) {
-				node = dom_text_create(parent->document, units.data, units.length);
-				if (node == NULL)
-					status = ENOMEM;
-				else
-					node_root = &node->cell;
+			if (status != 0) {
+				wb_units_release(&units);
+				goto failure;
 			}
 
-			/* The characters are in the node now. */
+			/* The new text owns its copy, and the buffer can leave. */
+			node = dom_text_create(parent->document, units.data, units.length);
 			wb_units_release(&units);
-			if (status != 0)
-				goto cleanup;
+			if (node == NULL) {
+				status = ENOMEM;
+				goto failure;
+			}
 		}
 
-		/* Before the reference (a reference that is being moved stays the place). */
-		node_root = &node->cell;
-		if (reference == node)
-			reference = node->next;
-		reference_root = reference != NULL ? &reference->cell : NULL;
-		status = bind_insert(realm, parent, node, reference);
+		/* The existing adoption implementation cannot transfer cells between independent heaps. */
+		if (node->document->heap != converted->heap) {
+			status = EINVAL;
+			goto failure;
+		}
+
+		/* The node survives the later conversions and the allocations of the fragment. */
+		converted->slots[index] = &node->cell;
+		status = vm_heap_add_root(converted->heap, &converted->slots[index]);
 		if (status != 0)
-			goto cleanup;
-		node_root = NULL;
+			goto failure;
+
+		/* Each registered slot has one release, also for a node that is repeated. */
+		converted->registered++;
 	}
 
-	/* Every inserted node now has a durable parent edge. */
-	status = 0;
+	/* A single argument is used as it is. */
+	if (count == 1U) {
+		converted->node = (struct dom_node *)converted->slots[0];
+		return 0;
+	}
 
-cleanup:
-	/* The native slots outlive no insertion attempt. */
-	vm_heap_remove_root(realm->heap, &reference_root);
-	vm_heap_remove_root(realm->heap, &node_root);
-
-	/* Failed conversion or insertion reports the error after cleanup. */
+	/* Any other number of arguments is put together in a fragment, in order. */
+	fragment = dom_fragment_create(parent->document);
+	if (fragment == NULL) {
+		status = ENOMEM;
+		goto failure;
+	}
+	converted->fragment = &fragment->cell;
+	status = vm_heap_add_root(converted->heap, &converted->fragment);
 	if (status != 0)
-		return status;
+		goto failure;
+	converted->fragment_registered = 1;
+	converted->node = fragment;
+	for (index = 0; index < count; index++) {
+		node = (struct dom_node *)converted->slots[index];
+		status = bind_insert(realm, fragment, node, NULL);
+		if (status != 0)
+			goto failure;
+	}
 
-	/* Succeeded: every argument is inserted. */
+	/* Succeeded: the fragment holds the nodes of the arguments. */
 	return 0;
+
+failure:
+	/* Nothing registered stays behind. */
+	bind_converted_nodes_release(converted);
+	return status;
+}
+
+/* Releases the roots and the storage of converted nodes. */
+void
+bind_converted_nodes_release(
+	struct bind_converted *converted)
+{
+	/* Every registered slot leaves the heap before its storage goes. */
+	while (converted->registered != 0) {
+		converted->registered--;
+		vm_heap_remove_root(converted->heap, &converted->slots[converted->registered]);
+	}
+	if (converted->fragment_registered) {
+		vm_heap_remove_root(converted->heap, &converted->fragment);
+		converted->fragment_registered = 0;
+	}
+	free(converted->slots);
+	converted->slots = NULL;
+	converted->node = NULL;
+
+	/* Succeeded: nothing is held. */
+	return;
 }
 
 /* Reports an element that an attribute leads to, or null. */

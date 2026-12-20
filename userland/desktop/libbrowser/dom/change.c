@@ -110,6 +110,7 @@ change_note(
 
 	/* A change that reaches the whole document. */
 	if (kind == DOM_CHANGE_DOCUMENT) {
+		document->tree_generation++;
 		document->change_count++;
 		document->change_full_style = 1;
 		document->change_full_layout = 1;
@@ -160,6 +161,14 @@ change_note(
 		if (kind == DOM_CHANGE_CHILDREN && child != NULL && child->parent == NULL)
 			change_clear_subtree(child);
 		return;
+	}
+
+	/* The tables of embedding elements and of ids follow the shape of the tree: a subtree with such an element going in or out (a child not known may have one), or an id that changed (an attribute not known may be one). */
+	if (kind == DOM_CHANGE_CHILDREN) {
+		if (child == NULL || dom_lookup_affected_by(child))
+			document->tree_generation++;
+	} else if (kind == DOM_CHANGE_ATTRIBUTE && (attribute == NULL || change_name_is(attribute, "id"))) {
+		document->tree_generation++;
 	}
 
 	/* A subtree that went out of the document: the style engine drops what it kept for it (past the limit too, so that it never keeps an element that left). */
