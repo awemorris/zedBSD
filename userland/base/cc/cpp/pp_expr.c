@@ -1045,8 +1045,8 @@ convert_integer(
 		return -1;
 	}
 
-	/* A long long suffix is an extension of the C90 this compiler follows. */
-	if (l_count == 2 && state->pp->options->pedantic != 0) {
+	/* A long long suffix is an extension in C90 (C99 6.4.4.1 has it), reported only there. */
+	if (l_count == 2 && state->pp->options->pedantic != 0 && state->pp->options->standard == PP_STD_C89) {
 		if (state->pp->options->pedantic_errors != 0) {
 			zc_error(state->pp->diag, &token->loc, "'long long' integer constant in preprocessor expression");
 			return -1;

@@ -124,7 +124,7 @@ struct pp_options {
 	struct zc_vec defines;		/* struct pp_define, -D and -U from the command line */
 	int assembler;			/* preprocessing a .S file: unknown '#' lines are dropped, unterminated quotes are allowed */
 	int preprocessed;		/* input is already preprocessed (.i): only line markers and #pragma are read, no macro is expanded */
-	int pedantic;			/* -pedantic: warn on extensions (LL in #if, empty arguments) */
+	int pedantic;			/* -pedantic: warn on extensions (LL in #if in C90, empty arguments) */
 	int pedantic_errors;		/* -pedantic-errors: those warnings are errors */
 	int has_source_epoch;		/* SOURCE_DATE_EPOCH given */
 	long source_epoch;		/* seconds since 1970-01-01 UTC */
