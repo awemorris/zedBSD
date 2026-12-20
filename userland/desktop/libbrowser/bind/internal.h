@@ -271,6 +271,7 @@ struct bind_webauthn_pending;
 #define BIND_SANDBOX_ORIGIN		0x0008U
 #define BIND_SANDBOX_FORMS		0x0010U
 #define BIND_SANDBOX_SCRIPTS		0x0020U
+/* allow-popups-to-escape-sandbox: a new window would not inherit the sandbox. There is no new window: a popup opens in place of the top-level page, which needs BIND_SANDBOX_TOP or BIND_SANDBOX_TOP_USER clear whatever this says. */
 #define BIND_SANDBOX_ESCAPE		0x0040U
 #define BIND_SANDBOX_MODALS		0x0080U
 #define BIND_SANDBOX_DOWNLOADS		0x0100U
