@@ -140,6 +140,11 @@ change_note(
 	} else if (kind == DOM_CHANGE_ATTRIBUTE) {
 		if (change_is_sheet(node))
 			document->change_sheets = 1;
+
+		/* A link whose disabled, rel or crossorigin changed has a new sheet (made again when it is next read), not the one script edited. */
+		if (node->type == DOM_ELEMENT && ((struct dom_element *)node)->ns == DOM_NS_HTML && ((struct dom_element *)node)->tag == DOM_TAG_LINK
+		    && attribute != NULL && (vm_string_equal_ascii(attribute, "disabled") || vm_string_equal_ascii(attribute, "rel") || vm_string_equal_ascii(attribute, "crossorigin")))
+			((struct dom_element *)node)->style_sheet = NULL;
 	}
 
 	/* A comment has no box and no style: nothing needs computing again. */
