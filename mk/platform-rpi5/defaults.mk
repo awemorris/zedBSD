@@ -182,6 +182,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	nl \
 	nm \
 	readelf \
+	objdump \
 	nohup \
 	nologin \
 	nslookup \

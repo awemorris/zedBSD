@@ -35,4 +35,5 @@ CONFIG_USERLAND_PROGRAMS          += \
 	ls \
 	sh \
 	uname \
-	readelf
+	readelf \
+	objdump
