@@ -285,6 +285,8 @@ struct dom_node {
 	struct vm_object *wrapper;
 	/* SameObject children survives while its actual node remains reachable. */
 	struct vm_object *children_collection;
+	/* SameObject childNodes survives while its actual node remains reachable. */
+	struct vm_object *child_nodes_collection;
 	struct vm_cell *listeners;
 	/* The binding's registered observer list of this node (NULL until a mutation observer registers on it). */
 	struct vm_cell *observers;

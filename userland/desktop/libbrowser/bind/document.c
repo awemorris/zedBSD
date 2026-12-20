@@ -38,6 +38,7 @@ static int document_title_set(struct vm_realm *realm, vm_value this_value, const
 static int document_ready_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_fonts(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_default_view(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int document_get_elements_by_name(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_get_element_by_id(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_create_element(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_create_element_ns(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -118,6 +119,7 @@ static const struct bind_operation document_operations[] = {
 	{ "getElementById", 1, document_get_element_by_id },
 	{ "getElementsByTagName", 1, bind_get_elements_by_tag_name },
 	{ "getElementsByClassName", 1, bind_get_elements_by_class_name },
+	{ "getElementsByName", 1, document_get_elements_by_name },
 	{ "createElement", 1, document_create_element },
 	{ "createElementNS", 2, document_create_element_ns },
 	{ "createAttribute", 1, document_create_attribute },
@@ -1845,6 +1847,36 @@ document_default_view(
 		*result = vm_value_cell(window->realm->global);
 
 	/* Succeeded: the actual active owner, or null, is reported. */
+	return 0;
+}
+
+/* Reports the live NodeList of the HTML elements whose name attribute is a string (getElementsByName). */
+static int
+document_get_elements_by_name(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_document *document;
+	struct vm_string *name;
+	int status;
+
+	/* The document and the name. */
+	status = document_this(realm, this_value, &document);
+	if (status != 0)
+		return status;
+	status = bind_to_string(realm, js_argument(args, count, 0), &name);
+	if (status != 0)
+		return status;
+
+	/* The list reads the tree each time it is used. */
+	status = bind_collection_element_name(realm, &document->node, name, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the list is reported. */
 	return 0;
 }
 

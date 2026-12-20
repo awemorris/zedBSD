@@ -10,8 +10,8 @@
  * Node interface (the tree's links, textContent, and inserting, removing
  * and cloning nodes), and the helpers the other node interfaces share.
  *
- * Lists of nodes (childNodes, children, getElementsByTagName) are arrays
- * made when asked for, not the DOM's live collections.
+ * Lists of nodes (childNodes, children, getElementsByTagName) are the DOM's
+ * live collections (collection.c).
  */
 
 #include "bind/internal.h"
@@ -34,7 +34,6 @@ static int node_previous_sibling(struct vm_realm *realm, vm_value this_value, co
 static int node_next_sibling(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int node_owner_document(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int node_is_connected(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int node_child_nodes(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int node_append_child(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int node_insert_before(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int node_remove_child(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -65,7 +64,7 @@ static const struct bind_attribute node_attributes[] = {
 	{ "nextSibling", node_next_sibling, NULL },
 	{ "ownerDocument", node_owner_document, NULL },
 	{ "isConnected", node_is_connected, NULL },
-	{ "childNodes", node_child_nodes, NULL },
+	{ "childNodes", bind_child_nodes, NULL },
 	{ NULL, NULL, NULL }
 };
 
@@ -1186,45 +1185,6 @@ node_is_connected(
 
 	/* Succeeded: the answer is reported. */
 	*result = vm_value_boolean(connected);
-	return 0;
-}
-
-/* Reports the node's children as an array (childNodes). */
-static int
-node_child_nodes(
-	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
-	vm_value *result)
-{
-	struct bind_window *window;
-	struct dom_node *node;
-	struct dom_node *child;
-	struct vm_object *array;
-	int status;
-
-	UNUSED_PARAMETER(args);
-	UNUSED_PARAMETER(count);
-
-	/* The node and an empty list. */
-	window = bind_window_of(realm);
-	status = bind_this_node(realm, this_value, &node);
-	if (status != 0)
-		return status;
-	status = bind_array_create(realm, &array);
-	if (status != 0)
-		return status;
-
-	/* Each child in order. */
-	for (child = node->first_child; child != NULL; child = child->next) {
-		status = bind_array_push_node(window, array, child);
-		if (status != 0)
-			return status;
-	}
-
-	/* Succeeded: the list is reported. */
-	*result = vm_value_cell(array);
 	return 0;
 }
 
