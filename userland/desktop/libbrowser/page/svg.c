@@ -10,13 +10,15 @@
  * bitmap at its own size, which the layout then treats as a replaced
  * element's picture (as for an <img>).  The subset is what logos and icons
  * use: g, path (every command, arcs too), rect (rounded), circle, ellipse,
- * polygon and polyline filled; the viewBox with preserveAspectRatio's
- * default; transform lists; fill, fill-opacity, opacity, fill-rule and
+ * polygon and polyline filled; the viewBox with preserveAspectRatio; nested
+ * <svg> and <symbol> (through <use>) as viewports of their own (x, y, width,
+ * height, viewBox, overflow clip); transform lists; fill, fill-opacity,
+ * opacity, fill-rule and
  * display, from attributes and the style attribute, inherited through g; a
  * gradient fill by its first stop.  The root element's fill, stroke and color
  * come from the page's CSS (which also reads the root's attributes), and
  * currentColor is the element's color.  Strokes, clip paths, masks, filters,
- * <use>, text and CSS rules from style sheets for the descendants are not drawn.
+ * text and CSS rules from style sheets for the descendants are not drawn.
  *
  * Shapes are filled by scanlines with SVG_SUBLINES sub-scanlines per row and
  * exact horizontal coverage, nonzero or even-odd.
@@ -61,6 +63,14 @@ struct svg_matrix {
 	float d;
 	float e;
 	float f;
+};
+
+/* Where preserveAspectRatio puts a viewBox in its viewport: the share of the spare room on the left and the top, stretched, or covering. */
+struct svg_aspect {
+	float align_x;
+	float align_y;
+	int none;
+	int slice;
 };
 
 /* The presentation state a shape inherits from its ancestors. */
@@ -169,6 +179,13 @@ static const struct dom_element *svg_find_id(const struct dom_node *node, const 
 static uint32_t svg_gradient_color(const struct dom_element *svg, const char *reference, uint32_t fallback, int *found);
 static float svg_parse_attribute_number(const struct dom_element *element, const char *name, float fallback);
 static float svg_percent_length(const char *text, const char *name, float fallback);
+static int svg_view_box_read(const struct dom_element *element, float box[4]);
+static void svg_aspect_read(const struct dom_element *element, struct svg_aspect *aspect);
+static void svg_view_box_matrix(const float box[4], float width, float height, const struct svg_aspect *aspect, struct svg_matrix *matrix);
+static int svg_overflow_clips(const struct dom_element *element);
+static int svg_draw_viewport(struct svg_canvas *canvas, const struct dom_element *element, const struct dom_element *use, const struct svg_matrix *matrix, const struct svg_style *style, int depth);
+static int svg_composite_masked(struct svg_canvas *canvas, const struct svg_canvas *layer, const struct svg_canvas *mask);
+static int svg_canvas_like(struct svg_canvas *canvas, const struct svg_canvas *model);
 
 /*
  * Draws an <svg> element into a new bitmap at its width and height (its
@@ -195,7 +212,6 @@ page_svg_render(
 	float height;
 	float view_width;
 	float view_height;
-	float scale;
 	float scale_x;
 	float scale_y;
 	float shift_x;
@@ -335,7 +351,7 @@ page_svg_render(
 	if (pixel_width < 1 || pixel_height < 1)
 		return EINVAL;
 
-	/* The transform from the viewBox to the bitmap: preserveAspectRatio's default (meet, centered). */
+	/* The transform from the viewBox to the bitmap, by preserveAspectRatio. */
 	matrix.a = 1.0f;
 	matrix.b = 0.0f;
 	matrix.c = 0.0f;
@@ -347,15 +363,15 @@ page_svg_render(
 	shift_x = 0.0f;
 	shift_y = 0.0f;
 	if (have_view) {
-		scale_x = (float)pixel_width / view_width;
-		scale_y = (float)pixel_height / view_height;
-		scale = scale_x;
-		if (scale_y < scale)
-			scale = scale_y;
-		scale_x = scale;
-		scale_y = scale;
-		shift_x = ((float)pixel_width - view_width * scale) / 2.0f - box[0] * scale;
-		shift_y = ((float)pixel_height - view_height * scale) / 2.0f - box[1] * scale;
+		struct svg_aspect aspect;
+		struct svg_matrix fit;
+
+		svg_aspect_read(svg, &aspect);
+		svg_view_box_matrix(box, (float)pixel_width, (float)pixel_height, &aspect, &fit);
+		scale_x = fit.a;
+		scale_y = fit.d;
+		shift_x = fit.e;
+		shift_y = fit.f;
 	}
 	svg_view_width = have_view ? view_width : width / scale_x;
 	svg_view_height = have_view ? view_height : height / scale_y;
@@ -2332,7 +2348,9 @@ svg_draw_node(
 	const struct svg_style *style,
 	int depth)
 {
-	if (svg_name_is(element, "g") || svg_name_is(element, "a") || svg_name_is(element, "svg") || svg_name_is(element, "switch"))
+	if (svg_name_is(element, "svg"))
+		return svg_draw_viewport(canvas, element, NULL, matrix, style, depth);
+	if (svg_name_is(element, "g") || svg_name_is(element, "a") || svg_name_is(element, "switch"))
 		return svg_walk(canvas, &element->node, matrix, style, depth + 1);
 	if (svg_name_is(element, "use"))
 		return svg_draw_use(canvas, element, matrix, style, depth);
@@ -2439,11 +2457,6 @@ svg_draw_clipped(
 	struct svg_canvas layer;
 	struct svg_canvas mask;
 	struct svg_style plain;
-	size_t pixel;
-	size_t count;
-	float cover;
-	float alpha;
-	int channel;
 	int error;
 
 	error = svg_canvas_like(&layer, canvas);
@@ -2467,20 +2480,8 @@ svg_draw_clipped(
 		plain.stroke_opacity = 1.0f;
 		error = svg_walk(&mask, &clip->node, matrix, &plain, depth + 1);
 	}
-	if (error == 0) {
-		count = (size_t)canvas->width * (size_t)canvas->height;
-		for (pixel = 0; pixel < count; pixel++) {
-			cover = mask.pixels[pixel * 4U + 3U];
-			if (cover <= 0.0f)
-				continue;
-			if (cover > 1.0f)
-				cover = 1.0f;
-			alpha = layer.pixels[pixel * 4U + 3U];
-			for (channel = 0; channel < 4; channel++)
-				canvas->pixels[pixel * 4U + (size_t)channel] = layer.pixels[pixel * 4U + (size_t)channel] * cover +
-				    canvas->pixels[pixel * 4U + (size_t)channel] * (1.0f - alpha * cover);
-		}
-	}
+	if (error == 0)
+		error = svg_composite_masked(canvas, &layer, &mask);
 	free(layer.pixels);
 	free(layer.coverage);
 	free(mask.pixels);
@@ -2567,6 +2568,308 @@ svg_draw_use(
 	svg_style_read(target, &own, &hidden, 0);
 	if (hidden)
 		return 0;
+	if (svg_name_is(target, "svg") || svg_name_is(target, "symbol"))
+		return svg_draw_viewport(canvas, target, element, &placed, &own, depth + 1);
 	error = svg_draw_node(canvas, target, &placed, &own, depth + 1);
+	return error;
+}
+
+/* Puts a layer onto a canvas where a mask covers it (premultiplied "over", scaled by the mask's alpha). */
+static int
+svg_composite_masked(
+	struct svg_canvas *canvas,
+	const struct svg_canvas *layer,
+	const struct svg_canvas *mask)
+{
+	size_t pixel;
+	size_t count;
+	float cover;
+	float alpha;
+	int channel;
+
+	count = (size_t)canvas->width * (size_t)canvas->height;
+	for (pixel = 0; pixel < count; pixel++) {
+		cover = mask->pixels[pixel * 4U + 3U];
+		if (cover <= 0.0f)
+			continue;
+		if (cover > 1.0f)
+			cover = 1.0f;
+		alpha = layer->pixels[pixel * 4U + 3U];
+		for (channel = 0; channel < 4; channel++)
+			canvas->pixels[pixel * 4U + (size_t)channel] = layer->pixels[pixel * 4U + (size_t)channel] * cover +
+			    canvas->pixels[pixel * 4U + (size_t)channel] * (1.0f - alpha * cover);
+	}
+	return 0;
+}
+
+/* Reads a viewBox: 1 for four numbers with a size, -1 for a width or a height of zero (nothing drawn), 0 for none (absent, or negative and so ignored). */
+static int
+svg_view_box_read(
+	const struct dom_element *element,
+	float box[4])
+{
+	struct wb_buffer buffer;
+	const char *text;
+	int count;
+	int result;
+
+	result = 0;
+	wb_buffer_init(&buffer);
+	text = svg_attribute(element, "viewBox", &buffer);
+	if (text != NULL) {
+		count = 0;
+		while (count < 4 && svg_number(&text, &box[count]))
+			count++;
+		if (count == 4 && box[2] > 0.0f && box[3] > 0.0f)
+			result = 1;
+		else if (count == 4 && box[2] >= 0.0f && box[3] >= 0.0f)
+			result = -1;
+	}
+	wb_buffer_release(&buffer);
+	return result;
+}
+
+/* Reads preserveAspectRatio ([defer] <align> [meet|slice]); xMidYMid meet when it has none or is not valid. */
+static void
+svg_aspect_read(
+	const struct dom_element *element,
+	struct svg_aspect *aspect)
+{
+	static const char *names[] = { "Min", "Mid", "Max" };
+	struct wb_buffer buffer;
+	const char *text;
+	int column;
+	int row;
+	int found;
+
+	aspect->align_x = 0.5f;
+	aspect->align_y = 0.5f;
+	aspect->none = 0;
+	aspect->slice = 0;
+	wb_buffer_init(&buffer);
+	text = svg_attribute(element, "preserveAspectRatio", &buffer);
+	if (text == NULL) {
+		wb_buffer_release(&buffer);
+		return;
+	}
+	svg_skip(&text);
+	if (strncmp(text, "defer", 5) == 0) {
+		text += 5;
+		svg_skip(&text);
+	}
+	found = 0;
+	if (strncmp(text, "none", 4) == 0) {
+		aspect->none = 1;
+		text += 4;
+		found = 1;
+	} else if (strlen(text) >= 8 && text[0] == 'x' && text[4] == 'Y') {
+		for (column = 0; column < 3 && !found; column++) {
+			if (strncmp(text + 1, names[column], 3) != 0)
+				continue;
+			for (row = 0; row < 3 && !found; row++) {
+				if (strncmp(text + 5, names[row], 3) != 0)
+					continue;
+				aspect->align_x = (float)column / 2.0f;
+				aspect->align_y = (float)row / 2.0f;
+				text += 8;
+				found = 1;
+			}
+		}
+	}
+	if (found) {
+		svg_skip(&text);
+		if (strncmp(text, "slice", 5) == 0)
+			aspect->slice = 1;
+	}
+	wb_buffer_release(&buffer);
+}
+
+/* The transform that fits a viewBox into a viewport of a width and a height at its origin. */
+static void
+svg_view_box_matrix(
+	const float box[4],
+	float width,
+	float height,
+	const struct svg_aspect *aspect,
+	struct svg_matrix *matrix)
+{
+	float scale_x;
+	float scale_y;
+
+	scale_x = width / box[2];
+	scale_y = height / box[3];
+	if (!aspect->none) {
+		if ((aspect->slice && scale_y > scale_x) || (!aspect->slice && scale_y < scale_x))
+			scale_x = scale_y;
+		scale_y = scale_x;
+	}
+	matrix->a = scale_x;
+	matrix->b = 0.0f;
+	matrix->c = 0.0f;
+	matrix->d = scale_y;
+	matrix->e = (width - box[2] * scale_x) * aspect->align_x - box[0] * scale_x;
+	matrix->f = (height - box[3] * scale_y) * aspect->align_y - box[1] * scale_y;
+}
+
+/* Whether an element's overflow clips (hidden, the default, scroll or clip) rather than shows (visible, auto); the style attribute over the attribute. */
+static int
+svg_overflow_clips(
+	const struct dom_element *element)
+{
+	struct wb_buffer buffer;
+	const char *text;
+	const char *value;
+	int clips;
+
+	value = NULL;
+	clips = -1;
+	wb_buffer_init(&buffer);
+	text = svg_attribute(element, "style", &buffer);
+	while (text != NULL && (text = strstr(text, "overflow")) != NULL) {
+		text += 8;
+		while (*text == ' ')
+			text++;
+		if (*text != ':')
+			continue;
+		value = text + 1;
+		while (*value == ' ')
+			value++;
+		clips = !(strncmp(value, "visible", 7) == 0 || strncmp(value, "auto", 4) == 0);
+	}
+	wb_buffer_release(&buffer);
+	if (clips >= 0)
+		return clips;
+	clips = 1;
+	wb_buffer_init(&buffer);
+	text = svg_attribute(element, "overflow", &buffer);
+	if (text != NULL) {
+		svg_skip(&text);
+		clips = !(strncmp(text, "visible", 7) == 0 || strncmp(text, "auto", 4) == 0);
+	}
+	wb_buffer_release(&buffer);
+	return clips;
+}
+
+/*
+ * Draws a nested <svg>, or the svg or symbol a <use> names, as a viewport of
+ * its own: placed at its x and y with its width and height (the use's over
+ * its own, 100% of the parent's viewport by default; a percentage is of the
+ * parent's viewport), its viewBox fitted by preserveAspectRatio, its children
+ * clipped to it unless overflow shows them, and their percentages of it.
+ */
+static int
+svg_draw_viewport(
+	struct svg_canvas *canvas,
+	const struct dom_element *element,
+	const struct dom_element *use,
+	const struct svg_matrix *matrix,
+	const struct svg_style *style,
+	int depth)
+{
+	struct svg_aspect aspect;
+	struct svg_matrix place;
+	struct svg_matrix fit;
+	struct svg_matrix moved;
+	struct svg_matrix inner;
+	struct svg_canvas layer;
+	struct svg_canvas mask;
+	struct svg_shape shape;
+	float box[4];
+	float x;
+	float y;
+	float width;
+	float height;
+	float saved_width;
+	float saved_height;
+	float left;
+	float right;
+	float top;
+	float bottom;
+	int view;
+	int clips;
+	int error;
+
+	/* The position and the size in the parent's viewport; nothing for an empty one. */
+	x = svg_parse_attribute_number(element, "x", 0.0f);
+	y = svg_parse_attribute_number(element, "y", 0.0f);
+	width = svg_parse_attribute_number(element, "width", svg_view_width);
+	height = svg_parse_attribute_number(element, "height", svg_view_height);
+	if (use != NULL) {
+		width = svg_parse_attribute_number(use, "width", width);
+		height = svg_parse_attribute_number(use, "height", height);
+	}
+	if (!(width > 0.0f) || !(height > 0.0f))
+		return 0;
+	view = svg_view_box_read(element, box);
+	if (view < 0)
+		return 0;
+
+	/* The children's transform: moved to x and y, then the viewBox fitted. */
+	place.a = 1.0f;
+	place.b = 0.0f;
+	place.c = 0.0f;
+	place.d = 1.0f;
+	place.e = x;
+	place.f = y;
+	svg_matrix_multiply(&moved, matrix, &place);
+	inner = moved;
+	if (view > 0) {
+		svg_aspect_read(element, &aspect);
+		svg_view_box_matrix(box, width, height, &aspect, &fit);
+		svg_matrix_multiply(&inner, &moved, &fit);
+	}
+
+	/* Whether the clip matters: not for overflow shown, nor for a viewport (axis-aligned) that covers the canvas. */
+	clips = svg_overflow_clips(element);
+	if (clips && matrix->b == 0.0f && matrix->c == 0.0f) {
+		left = matrix->a * x + matrix->e;
+		right = matrix->a * (x + width) + matrix->e;
+		top = matrix->d * y + matrix->f;
+		bottom = matrix->d * (y + height) + matrix->f;
+		if (left > right) {
+			float swap = left;
+			left = right;
+			right = swap;
+		}
+		if (top > bottom) {
+			float swap = top;
+			top = bottom;
+			bottom = swap;
+		}
+		if (left <= 0.0f && top <= 0.0f && right >= (float)canvas->width && bottom >= (float)canvas->height)
+			clips = 0;
+	}
+
+	/* The children, their percentages of this viewport. */
+	saved_width = svg_view_width;
+	saved_height = svg_view_height;
+	svg_view_width = view > 0 ? box[2] : width;
+	svg_view_height = view > 0 ? box[3] : height;
+	if (!clips) {
+		error = svg_walk(canvas, &element->node, &inner, style, depth + 1);
+	} else {
+		/* The mask comes after the children so that nested viewports hold fewer canvases at once. */
+		error = svg_canvas_like(&layer, canvas);
+		if (error == 0) {
+			error = svg_walk(&layer, &element->node, &inner, style, depth + 1);
+			if (error == 0)
+				error = svg_canvas_like(&mask, canvas);
+			if (error == 0) {
+				memset(&shape, 0, sizeof(shape));
+				error = svg_shape_rect(&shape, matrix, x, y, width, height, 0.0f, 0.0f);
+				if (error == 0)
+					error = svg_fill(&mask, &shape, 0xffffffffU, 1.0f, SVG_NONZERO);
+				free(shape.points);
+				if (error == 0)
+					error = svg_composite_masked(canvas, &layer, &mask);
+				free(mask.pixels);
+				free(mask.coverage);
+			}
+			free(layer.pixels);
+			free(layer.coverage);
+		}
+	}
+	svg_view_width = saved_width;
+	svg_view_height = saved_height;
 	return error;
 }
