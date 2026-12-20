@@ -3,7 +3,7 @@
 #
 # SPDX-License-Identifier: Zlib
 
-LIBVULKAN_COMPAT_DIR := userland/desktop/libvulkan-compat
+LIBVULKAN_COMPAT_DIR := apps/libvulkan
 LIBVULKAN_COMPAT_GEN := $(KEILAND_LINUX_BUILD)/gen/libvulkan-compat
 
 LIBVULKAN_COMPAT_SOURCES := \
@@ -23,7 +23,7 @@ $(LIBVULKAN_COMPAT_GEN)/forward.inc $(LIBVULKAN_COMPAT_GEN)/exports.map &: $(LIB
 	sh $(LIBVULKAN_COMPAT_DIR)/gen-forward.sh $(LIBVULKAN_COMPAT_DIR)/functions.tsv $(LIBVULKAN_COMPAT_GEN)
 
 # The generated forwarders are included by dispatch.c; every source sees the generated directory.
-KEILAND_LINUX_CPPFLAGS_userland_desktop_libvulkan-compat_ := -I$(LIBVULKAN_COMPAT_GEN) -DKEILAND_VULKAN_BACKEND_PATHS='"/usr/lib/$(KEILAND_LINUX_MULTIARCH)/libvulkan.so.1:/usr/lib/x86_64-linux-gnu/libvulkan.so.1:/usr/lib/aarch64-linux-gnu/libvulkan.so.1:/usr/lib64/libvulkan.so.1:/usr/lib/libvulkan.so.1"'
+KEILAND_LINUX_CPPFLAGS_apps_libvulkan_ := -I$(LIBVULKAN_COMPAT_GEN) -DKEILAND_VULKAN_BACKEND_PATHS='"/usr/lib/$(KEILAND_LINUX_MULTIARCH)/libvulkan.so.1:/usr/lib/x86_64-linux-gnu/libvulkan.so.1:/usr/lib/aarch64-linux-gnu/libvulkan.so.1:/usr/lib64/libvulkan.so.1:/usr/lib/libvulkan.so.1"'
 
 $(patsubst %.c,$(KEILAND_LINUX_BUILD)/obj/%.o,$(LIBVULKAN_COMPAT_SOURCES)): $(LIBVULKAN_COMPAT_GEN)/forward.inc
 

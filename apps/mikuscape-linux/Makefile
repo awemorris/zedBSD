@@ -74,7 +74,7 @@ include userland/desktop/libjpeg/Makefile.linux
 include userland/desktop/libgif/Makefile.linux
 include userland/desktop/libwayland/Makefile.linux
 include userland/desktop/libtruetype/Makefile.linux
-include userland/desktop/libvulkan-compat/Makefile.linux
+include apps/libvulkan/Makefile.linux
 include apps/libkeiland/linux/Makefile.linux
 include userland/tests/kuidemo/Makefile.linux
 

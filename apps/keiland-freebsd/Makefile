@@ -141,7 +141,7 @@ KEILAND_FREEBSD_PACKAGES ?= userland/base/libz/Makefile.freebsd \
 	apps/keiland-freebsd/compat/Makefile.freebsd \
 	userland/desktop/libwayland/Makefile.freebsd \
 	userland/desktop/libtruetype/Makefile.freebsd \
-	userland/desktop/libvulkan-compat/Makefile.freebsd \
+	apps/libvulkan/Makefile.freebsd \
 	apps/keiland-freebsd/backend/Makefile.freebsd \
 	userland/desktop/libkeiland/Makefile.freebsd \
 	userland/desktop/libpdf/Makefile.freebsd \

@@ -65,7 +65,7 @@ KEILAND_LINUX_PACKAGES ?= userland/base/libz/Makefile.linux \
 	apps/keiland-linux/compat/Makefile.linux \
 	userland/desktop/libwayland/Makefile.linux \
 	userland/desktop/libtruetype/Makefile.linux \
-	userland/desktop/libvulkan-compat/Makefile.linux \
+	apps/libvulkan/Makefile.linux \
 	apps/keiland-linux/backend/Makefile.linux \
 	userland/desktop/libkeiland/Makefile.linux \
 	userland/desktop/wayland/Makefile.linux \
