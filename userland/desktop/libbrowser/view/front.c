@@ -56,6 +56,9 @@
 /* How long a task of the script thread runs before it counts as a long one, in microseconds (the threshold of the W3C Long Tasks API). */
 #define FRONT_LONG_TASK_US	50000
 
+/* How long the program waits at the view's end for the task that runs to end by itself, in milliseconds. */
+#define FRONT_CLOSE_WAIT_MS	1000U
+
 /* The time between two frames a view commits at most when no present came (60 frames a second), in microseconds. */
 #define FRONT_FRAME_US		16667
 
@@ -250,6 +253,10 @@ struct view_front {
 	size_t presses;
 	int rung;
 	int ending;
+	/* The script thread left its loop for the view's end (set under the lock; the program waits for it a moment). */
+	int closing;
+	/* The program is stopping the page's work (front_navigation) at the end: the script thread waits before it closes the view. */
+	int stopping;
 	int created;
 	int error;
 	struct browser_view_options options;
@@ -311,6 +318,7 @@ static void front_input_settle(struct view_front *front, const struct wb_vector 
 static void front_unit_noted(void *context, int64_t length_us, int counted);
 static int front_scroll_superseded(const struct wb_vector *taken, size_t index);
 static void front_navigation(struct view_front *front);
+static void front_abort_waits(struct view_front *front);
 static int front_note(struct view_front *front, struct front_note *note);
 static void front_note_free(struct front_note *note);
 static void front_item_free(struct front_item *item);
@@ -444,18 +452,45 @@ view_front_destroy(
 	struct front_item *item;
 	struct front_note *note;
 	size_t index;
-
-	/* The page's work is stopped where it is. */
-	front = view_front_of(view);
-	front_navigation(front);
+	uint64_t until;
+	uint64_t now;
+	uint32_t left;
+	int stop;
 
 	/* The end, which the script thread sees before any entry left. */
+	front = view_front_of(view);
 	wb_mutex_lock(&front->lock);
 
 	portable_atomic_store(&front->ending, 1, PORTABLE_RELEASE);
-	wb_cond_signal(&front->changed);
+	wb_cond_broadcast(&front->changed);
+
+	/* A moment for the task that runs to end by itself, so that the page hears that it closes. */
+	until = wb_os_monotonic_ns() + (uint64_t)FRONT_CLOSE_WAIT_MS * 1000000U;
+	for (;;) {
+		if (front->closing)
+			break;
+		now = wb_os_monotonic_ns();
+		if (now >= until)
+			break;
+		left = (uint32_t)((until - now + 999999U) / 1000000U);
+		(void)wb_cond_wait_for(&front->changed, &front->lock, left);
+	}
+	stop = !front->closing;
+	if (stop)
+		front->stopping = 1;
 
 	wb_mutex_unlock(&front->lock);
+
+	/* A task that did not end in time is stopped where it is (its page hears nothing then), and the waits are woken. */
+	if (stop) {
+		front_navigation(front);
+		wb_mutex_lock(&front->lock);
+
+		front->stopping = 0;
+		wb_cond_broadcast(&front->changed);
+
+		wb_mutex_unlock(&front->lock);
+	}
 
 	/* The thread ends the view and itself. */
 	wb_thread_join(&front->thread);
@@ -1765,10 +1800,24 @@ front_run(
 	front_loop(front);
 	vm_agent_set_unit_hook(&front->agent, NULL, NULL);
 
+	/* The program hears that the loop ended; a stop it began ends before the view closes (it reads the view's loader). */
+	wb_mutex_lock(&front->lock);
+
+	while (front->stopping)
+		wb_cond_wait(&front->changed, &front->lock);
+	front->closing = 1;
+	wb_cond_broadcast(&front->changed);
+
+	wb_mutex_unlock(&front->lock);
+
 	/* The presenter ends before the view's pages and board go. */
 	view_presenter_stop(front->presenter);
 	front->presenter = NULL;
 	view_frames_enter(front->frames);
+
+	/* The page hears that the view closes, then the iframes' waits are woken (the program did not stop them). */
+	view_close_page(view);
+	front_abort_waits(front);
 	browser_view_destroy(view);
 	view_frames_leave(front->frames);
 	view_frames_destroy(front->frames);
@@ -2773,14 +2822,24 @@ static void
 front_navigation(
 	struct view_front *front)
 {
-	struct net_loader *loader;
 	uint32_t task;
 
 	/* The task that runs now, whatever it is. */
 	task = vm_agent_task_current(&front->agent);
 	vm_agent_request_termination(&front->agent, task);
 
-	/* The requests the script thread and the iframes' threads wait for (the loader lives as long as the view). */
+	/* The requests it waits for. */
+	front_abort_waits(front);
+}
+
+/* Wakes the requests the script thread and the iframes' threads wait for (the loader lives as long as the view). */
+static void
+front_abort_waits(
+	struct view_front *front)
+{
+	struct net_loader *loader;
+
+	/* The loader's and the iframes' waits. */
 	loader = view_loader(front->view);
 	if (loader != NULL)
 		net_loader_client_abort_waited(net_loader_own_client(loader));
