@@ -1087,39 +1087,51 @@ script_prepare_dynamic(
 	int runs;
 	int error;
 
-	/* A prepared script is never prepared again, even when it is moved. */
-	if ((script->node.flags & DOM_NODE_SCRIPT_STARTED) != 0)
-		return 0;
-	script->node.flags |= DOM_NODE_SCRIPT_STARTED;
-
-	/* Modules and data blocks are outside this pass. */
-	runs = script_type_runs(script);
-	if (!runs)
+	/* A prepared script is never prepared again; the parser prepares the scripts it makes. */
+	if ((script->node.flags & (DOM_NODE_SCRIPT_STARTED | DOM_NODE_PARSER_CREATED)) != 0)
 		return 0;
 
-	/* A frame whose sandbox lacks allow-scripts runs none. */
-	if (window->frame != NULL && !bind_frame_scripts_allowed(window->frame))
-		return 0;
-
-	/* External dynamic scripts are fetched now and run in a later task. */
+	/* Its src, and otherwise its child text: an empty inline script waits for text. */
 	error = script_attribute(page, script, "src", &src);
 	if (error != 0)
 		return error;
-	if (src != NULL && window != page->window)
-		return 0;
-	if (src != NULL)
-		return script_prepare_external(page, script, src->value);
-
-	/* An inline dynamic script runs synchronously during its insertion. */
 	wb_units_init(&text);
-	error = 0;
-	for (child = script->node.first_child; child != NULL && error == 0; child = child->next) {
+	for (child = script->node.first_child; src == NULL && child != NULL && error == 0; child = child->next) {
 		if (child->type != DOM_TEXT && child->type != DOM_CDATA_SECTION)
 			continue;
 		data = (const struct dom_character_data *)child;
 		error = wb_units_append(&text, data->data.data, data->data.length);
 	}
+	if (error != 0 || (src == NULL && text.length == 0)) {
+		wb_units_release(&text);
+		return error;
+	}
 
+	/* A type that is not a classic script leaves it unstarted (modules are outside this pass). */
+	runs = script_type_runs(script);
+	if (!runs) {
+		wb_units_release(&text);
+		return 0;
+	}
+	script->node.flags |= DOM_NODE_SCRIPT_STARTED;
+
+	/* A frame whose sandbox lacks allow-scripts runs none. */
+	if (window->frame != NULL && !bind_frame_scripts_allowed(window->frame)) {
+		wb_units_release(&text);
+		return 0;
+	}
+
+	/* External dynamic scripts are fetched now and run in a later task. */
+	if (src != NULL && window != page->window) {
+		wb_units_release(&text);
+		return 0;
+	}
+	if (src != NULL) {
+		wb_units_release(&text);
+		return script_prepare_external(page, script, src->value);
+	}
+
+	/* An inline dynamic script runs synchronously during its insertion. */
 	/* The inline source runs under a copy of the page's name: the script may change the page's URL. */
 	name = "(inline)";
 	owned = NULL;
