@@ -121,6 +121,7 @@ bind_frame_sandbox_flags(
 	struct vm_string *sandbox;
 	struct wb_buffer text;
 	const char *at;
+	const char *end;
 	size_t length;
 	size_t index;
 	unsigned flags;
@@ -131,14 +132,17 @@ bind_frame_sandbox_flags(
 	flags = BIND_SANDBOX_ALL;
 	wb_buffer_init(&text);
 	if (vm_string_to_utf8(sandbox, &text) == 0) {
+		/* The text is read by its length: a NUL is a character of a token like any other, and so spoils it. */
 		at = wb_buffer_string(&text);
+		end = at + text.length;
 		for (;;) {
-			while (*at == ' ' || *at == '\t' || *at == '\n' || *at == '\f' || *at == '\r')
+			while (at < end && (*at == ' ' || *at == '\t' || *at == '\n' || *at == '\f' || *at == '\r'))
 				at++;
-			if (*at == '\0')
+			if (at >= end)
 				break;
 			length = 0;
-			while (at[length] != '\0' && at[length] != ' ' && at[length] != '\t' && at[length] != '\n' && at[length] != '\f' && at[length] != '\r')
+			while (at + length < end && at[length] != ' ' && at[length] != '\t' && at[length] != '\n' && at[length] != '\f' &&
+			    at[length] != '\r')
 				length++;
 			for (index = 0; index < sizeof(frame_sandbox_tokens) / sizeof(frame_sandbox_tokens[0]); index++) {
 				if (strlen(frame_sandbox_tokens[index].token) == length && frame_token_equal(at, frame_sandbox_tokens[index].token, length))

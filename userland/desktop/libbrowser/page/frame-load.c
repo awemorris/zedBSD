@@ -1765,6 +1765,7 @@ frame_load_activate(
 	int recursive;
 	int sandboxed;
 	int foreign;
+	unsigned flags;
 	int current;
 	int waiting;
 	int error;
@@ -1845,6 +1846,17 @@ frame_load_activate(
 	if (realm != NULL) {
 		window = realm->host;
 		if (window->document->resource_url != NULL)
+			window = NULL;
+	}
+
+	/* A blank document whose sandbox is not what the element and its parent give now is not reused: a new one is made. */
+	if (window != NULL) {
+		flags = bind_frame_sandbox_flags(load->element);
+		if (parent != NULL)
+			flags |= parent->sandbox;
+		else
+			flags = BIND_SANDBOX_ALL;
+		if (flags != window->sandbox)
 			window = NULL;
 	}
 
