@@ -532,6 +532,121 @@ expect_match "the file after a missing one is written" "$work/missing" '^  Type:
 run "$work/empty.out" -h "$work/empty"
 expect_equal "an empty file" "$status" 1
 
+# A write error of the standard output is a failure of the command.
+if [ -w /dev/full ]; then
+	"$readelf" -a "$object" > /dev/full 2> "$work/full.err"
+	expect_equal "output to a full device: status" "$?" 1
+fi
+
+# ---------------------------------------------------------------------------
+# Values the specifications leave to the file, patched into copies of the
+# object byte by byte.
+
+# put FILE OFFSET VALUE WIDTH: writes VALUE as WIDTH little-endian bytes at
+# OFFSET of FILE, leaving the rest of the file as it is.
+put() {
+	put_index=0
+	while [ "$put_index" -lt "$4" ]; do
+		bytes $((($3 >> (8 * put_index)) & 255)) |
+			dd of="$1" bs=1 seek=$(($2 + put_index)) conv=notrunc 2> /dev/null
+		put_index=$((put_index + 1))
+	done
+}
+
+# The bit 0x80000000 of sh_flags is a processor-specific bit: it has no flag
+# letter, so it is written as "x" (not as a letter of its own).  The flags of
+# the .data section header are the 8 bytes at offset 8 of the header, so the
+# bit is the top bit of byte 3.
+shoff=$(($(sed -n 's/^  Section headers: *offset \(0x[0-9a-f]*\),.*$/\1/p' "$work/object-h")))
+cp "$object" "$work/flag-object"
+put "$work/flag-object" $((shoff + data_nr * 64 + 8 + 3)) 128 1
+run "$work/flag-object-S" -S "$work/flag-object"
+expect_equal "bit 31 of sh_flags status" "$status" 0
+expect_equal "bit 31 of sh_flags is x" "$(field "$work/flag-object-S" 2 .data 8)" WAx
+
+# R_X86_64_RELATIVE64 is relocation type 38 of the x86-64 psABI: the first
+# relocation of .rela.data (r_info at offset 8 of the entry, the type in its
+# low byte) is rewritten from type 1 to type 38.
+rela_data_offset=$(($(field "$S" 2 .rela.data 5)))
+cp "$object" "$work/reloc-object"
+put "$work/reloc-object" $((rela_data_offset + 8)) 38 1
+run "$work/reloc-object-r" -r "$work/reloc-object"
+expect_equal "type 38 status" "$status" 0
+expect_equal "type 38 row" "$(awk '$2 == "R_X86_64_RELATIVE64" { print $1, $3, $4 }' "$work/reloc-object-r")" "0x0000000000000000 h 0"
+
+# ---------------------------------------------------------------------------
+# A file with 65300 sections, so that e_shnum is 0 and the count is in the
+# size of section 0, and e_shstrndx is SHN_XINDEX and the number is in the
+# link of section 0.  Section 1 is a symbol table of two symbols, the second
+# a section symbol whose st_shndx is SHN_XINDEX; the table of extended section
+# indexes (section 4) holds 65299 (0xff13) for it.  The numbers 65299 and
+# above are not reserved values here, because the file has sections that
+# many.
+#
+#   section headers: 64 .. 64 + 65300 * 64 = 4179264
+#   symbol table (48 bytes) at 4179264, string table (1 byte) at 4179312,
+#   extended index table (8 bytes) at 4179320, name table (41 bytes) at 4179328
+
+big=$work/big-xindex
+base=4179264
+craft_header "$big" 2 1 62 1
+printf '\000' | dd of="$big" bs=1 seek=$((base + 41 + 64 - 1)) conv=notrunc 2> /dev/null
+put "$big" 40 64 8
+put "$big" 58 64 2
+put "$big" 62 65535 2
+
+# Section 0: the number of sections and the section name table.
+put "$big" $((64 + 32)) 65300 8
+put "$big" $((64 + 40)) 3 4
+
+# Section 1, .symtab: type SYMTAB (2), link to section 2, one local symbol.
+put "$big" $((64 + 64 + 0)) 1 4
+put "$big" $((64 + 64 + 4)) 2 4
+put "$big" $((64 + 64 + 24)) $base 8
+put "$big" $((64 + 64 + 32)) 48 8
+put "$big" $((64 + 64 + 40)) 2 4
+put "$big" $((64 + 64 + 44)) 1 4
+put "$big" $((64 + 64 + 56)) 24 8
+
+# Section 2, .strtab: type STRTAB (3), one byte.
+put "$big" $((64 + 128 + 0)) 9 4
+put "$big" $((64 + 128 + 4)) 3 4
+put "$big" $((64 + 128 + 24)) $((base + 48)) 8
+put "$big" $((64 + 128 + 32)) 1 8
+
+# Section 3, .shstrtab: type STRTAB (3), 41 bytes.
+put "$big" $((64 + 192 + 0)) 17 4
+put "$big" $((64 + 192 + 4)) 3 4
+put "$big" $((64 + 192 + 24)) $((base + 64)) 8
+put "$big" $((64 + 192 + 32)) 41 8
+
+# Section 4, .symtab_shndx: type SYMTAB_SHNDX (18), linked to the symbol table.
+put "$big" $((64 + 256 + 0)) 27 4
+put "$big" $((64 + 256 + 4)) 18 4
+put "$big" $((64 + 256 + 24)) $((base + 56)) 8
+put "$big" $((64 + 256 + 32)) 8 8
+put "$big" $((64 + 256 + 40)) 1 4
+put "$big" $((64 + 256 + 56)) 4 8
+
+# The symbol 1 is a section symbol (type 3) with st_shndx SHN_XINDEX; its
+# extended index is 65299.
+put "$big" $((base + 24 + 4)) 3 1
+put "$big" $((base + 24 + 6)) 65535 2
+put "$big" $((base + 56 + 4)) 65299 4
+
+# The names of the sections.
+printf '\000.symtab\000.strtab\000.shstrtab\000.symtab_shndx\000' |
+	dd of="$big" bs=1 seek=$((base + 64)) conv=notrunc 2> /dev/null
+
+run "$work/big-h" -h "$big"
+expect_equal "big -h status" "$status" 0
+expect_match "big -h section count" "$work/big-h" '^  Section headers: +offset 0x40, 65300 entries of 64 bytes$'
+expect_match "big -h section name table is the link of section 0" "$work/big-h" '^  Section name table: +3$'
+
+run "$work/big-s" -s "$big"
+expect_equal "big -s status" "$status" 0
+expect_equal "big -s symbol 1 section" "$(field "$work/big-s" 1 1: 7)" 65299
+
 # ---------------------------------------------------------------------------
 # Damaged files: truncations and overwritten header fields never crash the
 # command (the build has the sanitizers on), and the exit status is 0 or 1.

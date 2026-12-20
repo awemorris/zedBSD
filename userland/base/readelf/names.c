@@ -129,8 +129,9 @@ static const struct name_entry dynamic_tag_names[] = {
  * The x86_64 relocation types.
  *
  * Values referenced: [X64] Section 4.4.1 Table 4.10 (Relocation Types),
- * including R_X86_64_GOTPCRELX and R_X86_64_REX_GOTPCRELX of the later
- * revisions of the table.
+ * including R_X86_64_RELATIVE64 (the ILP32 form of RELATIVE) and
+ * R_X86_64_GOTPCRELX and R_X86_64_REX_GOTPCRELX of the later revisions of the
+ * table.
  */
 static const struct name_entry relocation_x86_64_names[] = {
 	{0, "R_X86_64_NONE"},
@@ -171,6 +172,7 @@ static const struct name_entry relocation_x86_64_names[] = {
 	{35, "R_X86_64_TLSDESC_CALL"},
 	{36, "R_X86_64_TLSDESC"},
 	{37, "R_X86_64_IRELATIVE"},
+	{38, "R_X86_64_RELATIVE64"},
 	{41, "R_X86_64_GOTPCRELX"},
 	{42, "R_X86_64_REX_GOTPCRELX"}
 };

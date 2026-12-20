@@ -46,14 +46,6 @@
 #define HEADER_NAME_WIDTH 24
 
 /*
- * The section flag SHF_EXCLUDE.
- *
- * Values referenced: [GABI] Figure 4-11 (Section Attribute Flags,
- * sh_flags).
- */
-#define SECTION_FLAG_EXCLUDE 0x80000000UL
-
-/*
  * An index that names no section, for a section that has no companion.
  */
 #define NO_SECTION ((size_t)-1)
@@ -90,8 +82,7 @@ static const struct flag_letter section_flag_letters[] = {
 	{ELF_FILE_SHF_OS_NONCONFORMING, 'O'},
 	{ELF_FILE_SHF_GROUP, 'G'},
 	{ELF_FILE_SHF_TLS, 'T'},
-	{ELF_FILE_SHF_COMPRESSED, 'C'},
-	{SECTION_FLAG_EXCLUDE, 'E'}
+	{ELF_FILE_SHF_COMPRESSED, 'C'}
 };
 
 static void usage(void);
@@ -121,6 +112,7 @@ static const char *section_flags_text(char *buffer, size_t size, uint64_t flags)
 static const char *segment_flags_text(char *buffer, uint32_t flags);
 static const char *name_or_hex(char *buffer, size_t size, const char *name, uint64_t value);
 static int address_digits(const struct elf_file *file);
+static uint64_t section_names_number(const struct elf_file *file);
 static int is_dynamic_string_tag(int64_t tag);
 static int is_size_tag(int64_t tag);
 static size_t find_dynamic_string_section(const struct elf_file *file);
@@ -163,6 +155,12 @@ main(
 		status = process_file(argv[index], argc - first_operand > 1);
 		if (status != 0)
 			failed = 1;
+	}
+
+	/* A write that failed is a failure of the command, as one of the files is. */
+	if (fflush(stdout) != 0 || ferror(stdout) != 0) {
+		fprintf(stderr, "readelf: cannot write the standard output\n");
+		failed = 1;
 	}
 
 	/* Reports whether any file failed. */
@@ -597,7 +595,7 @@ show_header(
 	show_header_line("Header size:", decimal_text(number, sizeof(number), file->header.ehsize));
 
 	/* The index of the section that holds the section names. */
-	show_header_line("Section name table:", decimal_text(number, sizeof(number), file->header.shstrndx));
+	show_header_line("Section name table:", decimal_text(number, sizeof(number), section_names_number(file)));
 }
 
 /* Writes one line of the file header: the name padded to its column, then the value. */
@@ -924,6 +922,8 @@ show_symbol_table(
 		/* Names the section the symbol is in, or the special value it holds. */
 		if (symbol.shndx == ELF_FILE_SHN_UNDEF)
 			snprintf(section_text, sizeof(section_text), "UND");
+		else if (symbol.shndx < file->section_count)
+			snprintf(section_text, sizeof(section_text), "%lu", (unsigned long)symbol.shndx);
 		else if (symbol.shndx == ELF_FILE_SHN_ABS)
 			snprintf(section_text, sizeof(section_text), "ABS");
 		else if (symbol.shndx == ELF_FILE_SHN_COMMON)
@@ -934,7 +934,7 @@ show_symbol_table(
 			snprintf(section_text, sizeof(section_text), "%u", (unsigned)symbol.shndx);
 
 		/* A section symbol has no name of its own, so it is named by its section. */
-		if (symbol.type == ELF_FILE_STT_SECTION && symbol.shndx < ELF_FILE_SHN_LORESERVE) {
+		if (symbol.type == ELF_FILE_STT_SECTION && symbol.shndx < file->section_count) {
 			name = elf_file_section_name(file, symbol.shndx);
 		} else {
 			/* Reads the name from the string table the table links to. */
@@ -1386,6 +1386,24 @@ name_or_hex(
 
 	/* Reports the text. */
 	return buffer;
+}
+
+/*
+ * Returns the number of the section that holds the section names: e_shstrndx,
+ * or the sh_link of section 0 when e_shstrndx is SHN_XINDEX.
+ */
+static uint64_t
+section_names_number(
+	const struct elf_file *file)
+{
+	/* An ordinary number is the one the header holds. */
+	if (file->header.shstrndx != ELF_FILE_SHN_XINDEX || file->section_count == 0) {
+		/* Reports the number of the header. */
+		return file->header.shstrndx;
+	}
+
+	/* The escape value is resolved by section 0. */
+	return file->sections[0].link;
 }
 
 /* Returns the number of hexadecimal digits of an address of the file's class. */

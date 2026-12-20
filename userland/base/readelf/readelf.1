@@ -2,7 +2,7 @@
 .SH NAME
 readelf \- write the contents of ELF files
 .SH SYNOPSIS
-\fBreadelf\fR [\fB\-aSdhlnrsW\fR] [\fB\-\-file\-header\fR] [\fB\-\-section\-headers\fR] [\fB\-\-program\-headers\fR] [\fB\-\-symbols\fR] [\fB\-\-dyn\-syms\fR] [\fB\-\-relocs\fR] [\fB\-\-dynamic\fR] [\fB\-\-notes\fR] [\fB\-\-all\fR] [\fB\-\-wide\fR] \fIfile\fR...
+\fBreadelf\fR [\fB\-aSdhlnrsW\fR] [\fB\-\-file\-header\fR] [\fB\-\-section\-headers\fR] [\fB\-\-program\-headers\fR] [\fB\-\-symbols\fR] [\fB\-\-syms\fR] [\fB\-\-dyn\-syms\fR] [\fB\-\-relocs\fR] [\fB\-\-dynamic\fR] [\fB\-\-notes\fR] [\fB\-\-all\fR] [\fB\-\-wide\fR] \fIfile\fR...
 .SH DESCRIPTION
 Write the parts of each \fIfile\fR, an ELF object file, executable or shared object, that the options choose. At least one part must be chosen. The parts are written in a fixed order whatever the order of the options: the file header, the section table, the program header table, the symbol tables, the relocations, the dynamic array and the notes. Short options may be written together (\fB\-hS\fR).
 .PP
@@ -15,7 +15,7 @@ The form of the output is this command's own: columns of fixed width, numbers of
 Write the ELF header: the class, data encoding, OS ABI, type, machine, version, entry point, the offsets, counts and entry sizes of the two header tables, flags, the size of the header, and the index of the section name table.
 .TP
 \fB\-S\fR, \fB\-\-section\-headers\fR
-Write one line for each section: number, name, type, address, offset, size, entry size, flags, link, info and alignment. The flag letters are W (write), A (alloc), X (execute), M (merge), S (strings), I (info link), L (link order), O (OS non\-conforming), G (group), T (TLS), C (compressed) and E (exclude); x stands for a bit with no letter.
+Write one line for each section: number, name, type, address, offset, size, entry size, flags, link, info and alignment. The flag letters are W (write), A (alloc), X (execute), M (merge), S (strings), I (info link), L (link order), O (OS non\-conforming), G (group), T (TLS) and C (compressed); x stands for a bit with no letter.
 .TP
 \fB\-l\fR, \fB\-\-program\-headers\fR
 Write one line for each segment: type, offset, virtual and physical address, size in the file and in memory, flags (R, W and E in place, a dash for a missing one) and alignment. The path of the interpreter follows the line of the interpreter segment. After the table, for each segment, the names of the sections that lie inside it are written.

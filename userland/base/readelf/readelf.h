@@ -10,8 +10,9 @@
  *
  * Every function turns one number of an ELF file into the name the
  * specifications give it, with the prefix of the family (EM_, SHT_, PT_, DT_,
- * R_X86_64_, STT_, STB_, STV_) removed.  A value the tables do not know
- * yields NULL, and the caller prints the number itself.
+ * STT_, STB_, STV_) removed; a relocation type keeps its R_X86_64_ prefix.
+ * A value the tables do not know yields NULL, and the caller prints the
+ * number itself.
  */
 
 #ifndef USERLAND_BASE_READELF_READELF_H

@@ -61,7 +61,7 @@ ZCC_HOST_SRCS_strip := userland/base/strip/main.c userland/base/common/archive.c
 ZCC_HOST_CFLAGS := -std=c11 -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -O1 -Wall -Wextra -Werror -I$(REPO_ROOT)
 
 define ZCC_HOST_TOOL_RULE
-$$(ZCC_BIN)/$(1): $$(addprefix $$(REPO_ROOT)/,$$(ZCC_HOST_SRCS_$(1))) $$(wildcard $$(REPO_ROOT)/userland/base/common/*.h)
+$$(ZCC_BIN)/$(1): $$(addprefix $$(REPO_ROOT)/,$$(ZCC_HOST_SRCS_$(1))) $$(wildcard $$(REPO_ROOT)/userland/base/common/*.h) $$(wildcard $$(REPO_ROOT)/userland/base/$(1)/*.h)
 	@mkdir -p $$(ZCC_BIN)
 	$$(HOST_CC) $$(ZCC_HOST_CFLAGS) -o $$@.tmp $$(addprefix $$(REPO_ROOT)/,$$(ZCC_HOST_SRCS_$(1)))
 	@mv -f $$@.tmp $$@
