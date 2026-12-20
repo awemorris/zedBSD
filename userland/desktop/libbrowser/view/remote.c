@@ -188,6 +188,7 @@ struct view_remote {
 	struct wb_cond answered;
 	uint64_t unload_asked;
 	uint64_t unload_answered;
+	struct bind_frame_tally *tally;
 };
 
 /* The frames of other agents of a view. */
@@ -505,6 +506,8 @@ view_remotes_load(
 	remote->attached = 1;
 	remote->parent_is_top = element->node.document->view == page->window;
 	remote->dark = page->dark;
+	remote->tally = page->frame_tally;
+	bind_frame_tally_retain(remote->tally);
 	remote->parent_count = remote_count_document(element->node.document);
 	remote->top_count = remote_count_document(page->document);
 	wb_vector_init(&remote->inbox, sizeof(struct remote_entry));
@@ -2142,6 +2145,8 @@ remote_show(
 	error = view_make_remote_page(remotes->view, PORTABLE_FRAME_ADDRESS(), width, height, remote->dark, &made);
 	if (error != 0)
 		return;
+	if (remote->tally != NULL)
+		page_set_frame_tally(made, remote->tally);
 	bind_window_set_remote(made->window, &remote_child_calls, remote, 1, parent_is_top);
 	remote->own = made;
 	remote->told = 0;
@@ -2542,6 +2547,7 @@ remote_release(
 	if (remote->client != NULL)
 		net_loader_client_close(remote->client);
 	paint_scene_release(remote->scene);
+	bind_frame_tally_release(remote->tally);
 	wb_cond_destroy(&remote->changed);
 	wb_cond_destroy(&remote->answered);
 	wb_mutex_destroy(&remote->lock);

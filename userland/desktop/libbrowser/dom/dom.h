@@ -466,6 +466,8 @@ struct dom_element {
 	 */
 	void *frame_thread;
 	int frame_refused;
+	/* The tally of the page's frames the element holds one of (NULL: none). */
+	void *frame_tally;
 	/* The browsing context of another agent the iframe shows (the embedder's; NULL for none), whose number the frame's window proxy names. */
 	void *frame_remote;
 	/* That frame is loading a document (its parent's load waits for it). */

@@ -102,6 +102,18 @@ page_frames_init(
 	return;
 }
 
+void
+page_set_frame_tally(
+	struct page *page,
+	struct bind_frame_tally *tally)
+{
+	bind_frame_tally_retain(tally);
+	bind_frame_tally_release(page->frame_tally);
+	page->frame_tally = tally;
+	if (page->window != NULL)
+		page->window->host.frame_tally = tally;
+}
+
 /*
  * Gives a page the embedder's threads for its iframes (NULL: they run on
  * the page's thread), before its document is loaded.
@@ -157,6 +169,7 @@ page_frame_attach(
 	if (error == 0)
 		return 0;
 	element->frame_refused = 1;
+	bind_frame_leave(element);
 	window = element->node.document->view;
 	if (window != NULL)
 		bind_console(window, BIND_CONSOLE_ERROR, "An iframe got no browsing context: no thread could run it (too many frames, or the system refused one)");
@@ -1102,6 +1115,13 @@ frame_load_start(
 	int recursive;
 	int remote;
 	int error;
+
+	/* A frame more than the page may have gets no browsing context (an object without data gets none to count). */
+	if (element->tag == DOM_TAG_IFRAME || (source != NULL && !frame_load_blank(source))) {
+		error = bind_frame_admit(element->node.document->view, element);
+		if (error != 0)
+			return 0;
+	}
 
 	/* An iframe gets its thread before its first document, where the embedder gives them (one it refuses gets no document). */
 	if (element->tag == DOM_TAG_IFRAME && page->frame_calls != NULL && element->frame_thread == NULL) {

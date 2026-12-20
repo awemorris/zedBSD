@@ -457,6 +457,8 @@ struct bind_authenticator_calls {
 /* Or-ed into a focus()'s how: the scroll stays (preventScroll); otherwise the element is brought into view. */
 #define BIND_FOCUS_KEEP_SCROLL	0x100
 
+struct bind_frame_tally;
+
 struct bind_host {
 	void *context;
 	void (*console)(void *context, int level, const char *text, size_t length);
@@ -581,6 +583,8 @@ struct bind_host {
 	 */
 	int (*frame_attach)(void *context, struct dom_element *element);
 	void (*frame_detach)(void *context, struct dom_element *element);
+	/* The frames of the page, in all its agents, and how many it may have (NULL: no bound). */
+	struct bind_frame_tally *frame_tally;
 	/* How the window reaches windows of other agents (NULL: none are), with its context. */
 	const struct bind_remote_calls *remote;
 	void *remote_context;
@@ -663,6 +667,10 @@ int bind_window_request_navigation(struct bind_window *window, const char *url, 
 int bind_port_deliver(struct bind_window *window, uint64_t id, const struct bind_tape *tape);
 void bind_port_drop(struct bind_window *window, const struct bind_tape *tape);
 void bind_frame_retire(struct bind_window *parent, struct dom_element *element);
+int bind_frame_tally_create(struct bind_frame_tally **tally);
+void bind_frame_tally_retain(struct bind_frame_tally *tally);
+void bind_frame_tally_release(struct bind_frame_tally *tally);
+void bind_frame_leave(struct dom_element *element);
 
 /* The window (window.c). */
 /* The picture a canvas element shows (its context's bitmap), or NULL when it has none now; only reads (canvas.c). */

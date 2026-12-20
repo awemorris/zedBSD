@@ -302,6 +302,7 @@ struct page {
 	/* The embedder's threads for the iframes (NULL: they run on the page's thread), with their context. */
 	const struct page_frame_calls *frame_calls;
 	void *frame_calls_context;
+	struct bind_frame_tally *frame_tally;
 	struct browser_instance *instance;
 	uint32_t images_generation;
 	uint32_t laid_out_images;
@@ -496,6 +497,7 @@ void page_frames_release(struct page *page);
 int page_frames_checkpoint(struct page *page);
 int page_frames_inserted(struct page *page, struct dom_node *node);
 void page_frames_size(struct page *page);
+void page_set_frame_tally(struct page *page, struct bind_frame_tally *tally);
 void page_set_frame_calls(struct page *page, const struct page_frame_calls *calls, void *context);
 int page_frame_attach(void *context, struct dom_element *element);
 void page_frame_detach(void *context, struct dom_element *element);

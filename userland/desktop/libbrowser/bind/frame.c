@@ -23,6 +23,10 @@
 /* Bounds synchronous recursive retirement through nested child Documents. */
 #define FRAME_MAX_DEPTH 64U
 
+/* The most frames a page may have, in all its agents (fewer where the address space is small). */
+#define FRAME_TALLY_MAX_64 1000U
+#define FRAME_TALLY_MAX_32 100U
+
 /* The calling thread's runner (bind_set_thread_runner): NULL on a page's own thread. */
 static PORTABLE_THREAD_LOCAL void *frame_runner;
 
@@ -971,6 +975,10 @@ frame_create(
 		return status;
 	}
 
+	/* A frame more than the page may have gets no context. */
+	if (bind_frame_admit(parent, element) != 0)
+		return 0;
+
 	/* The context's thread first, where the embedder gives frames threads; one it refuses leaves the iframe without a context. */
 	if (parent->host.frame_attach != NULL && element->frame_thread == NULL) {
 		status = parent->host.frame_attach(parent->host.context, element);
@@ -1317,6 +1325,7 @@ frame_remove_subtree(
 			element->child_navigation = NULL;
 			element->frame_proxy = NULL;
 			element->frame_refused = 0;
+			bind_frame_leave(element);
 
 			/* Its thread ends first (the embedder's), then its context. */
 			owner = element->node.document->view;
@@ -1540,4 +1549,84 @@ frame_web_origin(
 
 	/* Succeeded: the origin is a web one. */
 	return 1;
+}
+
+struct bind_frame_tally {
+	size_t count;
+	size_t limit;
+	unsigned refs;
+};
+
+int
+bind_frame_tally_create(
+	struct bind_frame_tally **tally)
+{
+	struct bind_frame_tally *made;
+
+	*tally = NULL;
+	made = calloc(1, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+	made->limit = FRAME_TALLY_MAX_64;
+	if (sizeof(void *) < 8U)
+		made->limit = FRAME_TALLY_MAX_32;
+	made->refs = 1U;
+	*tally = made;
+	return 0;
+}
+
+void
+bind_frame_tally_retain(
+	struct bind_frame_tally *tally)
+{
+	(void)portable_atomic_add_fetch(&tally->refs, 1U, PORTABLE_ACQ_REL);
+}
+
+void
+bind_frame_tally_release(
+	struct bind_frame_tally *tally)
+{
+	if (tally == NULL)
+		return;
+	if (portable_atomic_sub_fetch(&tally->refs, 1U, PORTABLE_ACQ_REL) == 0U)
+		free(tally);
+}
+
+int
+bind_frame_admit(
+	struct bind_window *parent,
+	struct dom_element *element)
+{
+	struct bind_frame_tally *tally;
+	size_t count;
+
+	if (element->frame_refused)
+		return EAGAIN;
+	tally = parent->host.frame_tally;
+	if (element->frame_tally != NULL || tally == NULL)
+		return 0;
+	count = portable_atomic_add_fetch(&tally->count, 1U, PORTABLE_ACQ_REL);
+	if (count > tally->limit) {
+		(void)portable_atomic_sub_fetch(&tally->count, 1U, PORTABLE_ACQ_REL);
+		element->frame_refused = 1;
+		bind_console(parent, BIND_CONSOLE_ERROR, "A frame got no browsing context: the page has as many frames as it may");
+		return EAGAIN;
+	}
+	bind_frame_tally_retain(tally);
+	element->frame_tally = tally;
+	return 0;
+}
+
+void
+bind_frame_leave(
+	struct dom_element *element)
+{
+	struct bind_frame_tally *tally;
+
+	tally = element->frame_tally;
+	if (tally == NULL)
+		return;
+	element->frame_tally = NULL;
+	(void)portable_atomic_sub_fetch(&tally->count, 1U, PORTABLE_ACQ_REL);
+	bind_frame_tally_release(tally);
 }

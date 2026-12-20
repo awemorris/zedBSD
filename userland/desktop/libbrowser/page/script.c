@@ -499,6 +499,7 @@ page_start_scripts(
 	host.rendering = page_rendering;
 	host.yield = page_yield;
 	host.frame_count = page_frame_count;
+	host.frame_tally = page->frame_tally;
 	host.node_inserted = script_node_inserted;
 	host.checkpoint = script_checkpoint;
 	host.script_time = script_time;

@@ -265,6 +265,7 @@ bind_frame_install(
 		host.pointer_capture = parent->host.pointer_capture;
 		host.frame_count = parent->host.frame_count;
 		host.frame = element;
+		host.frame_tally = parent->host.frame_tally;
 		host.authenticator = parent->host.authenticator;
 
 		/* The page that keeps the parent's focus keeps the frame's too (the focus can go into its document). */

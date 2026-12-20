@@ -220,6 +220,13 @@ page_create(
 	/* A page starts in a view that has its program's focus (the view says otherwise). */
 	created->window_focused = 1;
 
+	error = bind_frame_tally_create(&created->frame_tally);
+	if (error != 0) {
+		vm_heap_destroy(created->heap);
+		free(created);
+		return error;
+	}
+
 	/* The realm whose global object is the document's window. */
 	error = page_start_scripts(created);
 	if (error != 0) {
@@ -281,6 +288,7 @@ page_destroy(
 	bind_window_destroy(page->window);
 	vm_realm_destroy(page->realm);
 	vm_heap_destroy(page->heap);
+	bind_frame_tally_release(page->frame_tally);
 	free(page->base);
 	free(page);
 }
