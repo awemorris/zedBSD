@@ -22,8 +22,16 @@
  * width.  Collapsed borders are approximated: the cells overlap by the
  * first cell's border (one line where they meet, when the borders are
  * alike) and the table's edges have no spacing.  Not in this pass: the
- * fixed layout, the resolution of collapsed borders, column boxes and
- * baselines.
+ * resolution of collapsed borders and baselines.
+ *
+ * A table of table-layout: fixed and a width of its own takes the fixed
+ * layout, which reads no cell's content: a column takes the width of its
+ * column element, else of its first row's cell (a width in pixels, or a
+ * percentage of the table); the table is as wide as its width, at least
+ * its columns of a width in pixels; what is left goes to the columns of no
+ * width (the percentages first shrinking to fit), else to the columns of a
+ * width in pixels in proportion, else to the percentages; a cell's content
+ * is laid out in its column's width, and overflows it when it cannot break.
  */
 
 #include "layout/layout.h"
@@ -32,8 +40,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The most columns a cell spans. */
-#define TABLE_SPAN_MAX	1000
+/* What a column of a fixed layout's table is given (the fixed array of the table's state). */
+#define TABLE_COLUMN_AUTO	0
+#define TABLE_COLUMN_FIXED	1
+#define TABLE_COLUMN_PERCENT	2
 
 /*
  * One cell on its way through the algorithm: its box, its row's index and
@@ -53,7 +63,9 @@ struct table_cell {
  * collapsed borders overlap) and at the table's edges, its rows (the
  * boxes) and cells in order, and each column's narrowest, widest, whether
  * a cell gave it a width in pixels, the share of the table a cell gave it
- * (0 for none), and its width.
+ * (0 for none), and its width.  In the fixed layout, fixed holds what a
+ * column was given (TABLE_COLUMN_*): a width in pixels in least, or a share
+ * in percent with the pixels added to it in most.
  */
 struct table_state {
 	layout_unit across;
@@ -98,6 +110,9 @@ static int table_cell_widths(struct layout_tree *tree, struct layout_box *cell, 
 static layout_unit table_wanted(const struct table_state *state, layout_unit spacing, layout_unit sum_most);
 static void table_spread(layout_unit *widths, int first, int span, layout_unit spacing, layout_unit wanted);
 static void table_columns(struct table_state *state, layout_unit room);
+static void table_fixed_widths(struct layout_box *box, struct table_state *state);
+static void table_fixed_set(struct table_state *state, int first, int span, const struct css_length *width, layout_unit frame, int only_auto);
+static void table_fixed_columns(struct table_state *state, layout_unit room);
 static int table_lay_rows(struct layout_tree *tree, struct table_state *state, layout_unit used, layout_unit *cursor, layout_unit total);
 static void table_place_groups(struct layout_box *box, layout_unit edge, layout_unit used, layout_unit cursor);
 static void table_collapse(struct table_state *state);
@@ -133,6 +148,7 @@ layout_table(
 	layout_unit total;
 	layout_unit sizing;
 	int column;
+	int fixed;
 	int error;
 
 	/* The spacing between the cells and at the edges. */
@@ -149,6 +165,9 @@ layout_table(
 	state.edge_y = state.down;
 	if (box->style->border_collapse)
 		table_collapse(&state);
+	fixed = layout_table_fixed(box);
+	if (fixed && box->table_columns != NULL && box->table_columns->columns > state.columns)
+		state.columns = box->table_columns->columns;
 	if (error == 0) {
 		state.least = calloc((size_t)state.columns + 1U, sizeof(*state.least));
 		state.most = calloc((size_t)state.columns + 1U, sizeof(*state.most));
@@ -159,75 +178,97 @@ layout_table(
 			error = ENOMEM;
 	}
 
-	/* The columns' narrowest and widest. */
-	if (error == 0)
+	/* The columns' narrowest and widest (the fixed layout reads no cell's content). */
+	if (error == 0 && !fixed)
 		error = table_measure(tree, box, &state);
 	if (error != 0) {
 		table_release(&state);
 		return error;
 	}
 
-	/* The table's width: its columns' wants (the percentages holding) within the room, at least their least. */
+	/* The spacing between the columns and at the table's edges. */
 	spacing = 0;
 	if (state.columns > 0)
 		spacing = 2 * state.edge_x + state.across * (layout_unit)(state.columns - 1);
-	sum_least = spacing;
-	sum_most = spacing;
-	for (column = 0; column < state.columns; column++) {
-		sum_least += state.least[column];
-		sum_most += state.most[column];
-	}
 
-	/* The widest caption's narrowest width: the table is at least as wide. */
-	caption_least = 0;
-	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child->out_of_flow || child->style->display != CSS_DISPLAY_TABLE_CAPTION)
-			continue;
-		error = layout_min_content(tree, child, &least);
-		if (error != 0) {
-			table_release(&state);
-			return error;
+	if (fixed) {
+		/* The columns' widths come from the column elements and the first row; the table is as wide as its width, at least its fixed columns. */
+		table_fixed_widths(box, &state);
+		sum_least = spacing;
+		for (column = 0; column < state.columns; column++) {
+			if (state.fixed[column] == TABLE_COLUMN_FIXED)
+				sum_least += state.least[column];
 		}
-		least += child->margin[CSS_LEFT] + child->margin[CSS_RIGHT] + table_frame(child);
-		if (least > caption_least)
-			caption_least = least;
-	}
+		used = box->width;
+		if (used < sum_least)
+			used = sum_least;
+		box->grid_content = used;
+		if (used != box->width) {
+			containing = box->margin[CSS_LEFT] + table_frame(box) + box->width + box->margin[CSS_RIGHT];
+			box->width = used;
+			layout_auto_margins(box, containing);
+		}
+		table_fixed_columns(&state, used - spacing);
+	} else {
+		/* The table's width: its columns' wants (the percentages holding) within the room, at least their least. */
+		sum_least = spacing;
+		sum_most = spacing;
+		for (column = 0; column < state.columns; column++) {
+			sum_least += state.least[column];
+			sum_most += state.most[column];
+		}
 
-	/* An auto table is as wide as it wants (at most the room), and never narrower than its columns' least or its captions'. */
-	box->grid_content = table_wanted(&state, spacing, sum_most);
-	if (box->grid_content < caption_least)
-		box->grid_content = caption_least;
-	used = box->width;
-	if (box->style->width.unit == CSS_UNIT_AUTO && used > box->grid_content)
-		used = box->grid_content;
-	if (used < sum_least)
-		used = sum_least;
-	if (box->style->width.unit == CSS_UNIT_AUTO && used < caption_least && caption_least <= box->width)
-		used = caption_least;
+		/* The widest caption's narrowest width: the table is at least as wide. */
+		caption_least = 0;
+		for (child = box->first_child; child != NULL; child = child->next) {
+			if (child->out_of_flow || child->style->display != CSS_DISPLAY_TABLE_CAPTION)
+				continue;
+			error = layout_min_content(tree, child, &least);
+			if (error != 0) {
+				table_release(&state);
+				return error;
+			}
+			least += child->margin[CSS_LEFT] + child->margin[CSS_RIGHT] + table_frame(child);
+			if (least > caption_least)
+				caption_least = least;
+		}
 
-	/*
-	 * The content is as wide as the table is in this room with its width
-	 * left to it: its wants in a room wide enough (its max-content width),
-	 * its columns' and captions' least in no room (its min-content width).
-	 */
-	if (box->style->width.unit == CSS_UNIT_AUTO || box->style->width.unit == CSS_UNIT_PERCENT) {
-		if (box->width < box->grid_content)
-			box->grid_content = box->width;
-		if (box->grid_content < sum_least)
-			box->grid_content = sum_least;
+		/* An auto table is as wide as it wants (at most the room), and never narrower than its columns' least or its captions'. */
+		box->grid_content = table_wanted(&state, spacing, sum_most);
 		if (box->grid_content < caption_least)
 			box->grid_content = caption_least;
-	}
+		used = box->width;
+		if (box->style->width.unit == CSS_UNIT_AUTO && used > box->grid_content)
+			used = box->grid_content;
+		if (used < sum_least)
+			used = sum_least;
+		if (box->style->width.unit == CSS_UNIT_AUTO && used < caption_least && caption_least <= box->width)
+			used = caption_least;
 
-	/* A narrower (or wider) table takes its auto margins again in the same containing block. */
-	if (used != box->width) {
-		containing = box->margin[CSS_LEFT] + table_frame(box) + box->width + box->margin[CSS_RIGHT];
-		box->width = used;
-		layout_auto_margins(box, containing);
-	}
+		/*
+		 * The content is as wide as the table is in this room with its width
+		 * left to it: its wants in a room wide enough (its max-content width),
+		 * its columns' and captions' least in no room (its min-content width).
+		 */
+		if (box->style->width.unit == CSS_UNIT_AUTO || box->style->width.unit == CSS_UNIT_PERCENT) {
+			if (box->width < box->grid_content)
+				box->grid_content = box->width;
+			if (box->grid_content < sum_least)
+				box->grid_content = sum_least;
+			if (box->grid_content < caption_least)
+				box->grid_content = caption_least;
+		}
 
-	/* The columns' widths in what the spacing leaves. */
-	table_columns(&state, used - spacing);
+		/* A narrower (or wider) table takes its auto margins again in the same containing block. */
+		if (used != box->width) {
+			containing = box->margin[CSS_LEFT] + table_frame(box) + box->width + box->margin[CSS_RIGHT];
+			box->width = used;
+			layout_auto_margins(box, containing);
+		}
+
+		/* The columns' widths in what the spacing leaves. */
+		table_columns(&state, used - spacing);
+	}
 
 	/* The captions above the rows (those of caption-side: bottom are laid out for their height, and placed below the rows). */
 	cursor = 0;
@@ -283,6 +324,15 @@ layout_table(
 	/* Succeeded: the table is as tall as its captions, rows and spacing. */
 	box->height = cursor;
 	return 0;
+}
+
+/* Tells whether a table takes the fixed layout: table-layout: fixed and a width of its own. */
+int
+layout_table_fixed(
+	const struct layout_box *box)
+{
+	return box->style->table_layout == CSS_TABLE_LAYOUT_FIXED &&
+	    (box->style->width.unit == CSS_UNIT_PX || box->style->width.unit == CSS_UNIT_PERCENT);
 }
 
 /* Gathers a table's rows (those of its row groups too) and their cells in order; counts the columns. */
@@ -466,8 +516,8 @@ table_span(
 		if (unit < '0' || unit > '9')
 			break;
 		span = span * 10 + (int)(unit - '0');
-		if (span > TABLE_SPAN_MAX)
-			span = TABLE_SPAN_MAX;
+		if (span > LAYOUT_TABLE_SPAN_MAX)
+			span = LAYOUT_TABLE_SPAN_MAX;
 	}
 
 	/* One at least. */
@@ -809,6 +859,192 @@ table_columns(
 	for (column = 0; column < state->columns; column++) {
 		if (state->percent[column] <= 0.0f)
 			state->widths[column] = state->least[column];
+	}
+}
+
+/* Takes the fixed layout's column widths from the column elements, then from the first row's cells. */
+static void
+table_fixed_widths(
+	struct layout_box *box,
+	struct table_state *state)
+{
+	const struct layout_table_column *item;
+	struct table_cell *cell;
+	layout_unit frame;
+	size_t index;
+	uint32_t number;
+
+	if (box->table_columns != NULL) {
+		for (number = 0; number < box->table_columns->count; number++) {
+			item = &box->table_columns->items[number];
+			table_fixed_set(state, item->first, item->span, &item->width, -1, 0);
+		}
+	}
+
+	/* The cells run in the order of their rows: the first row's come first. */
+	for (index = 0; index < state->cells.count; index++) {
+		cell = wb_vector_at(&state->cells, index);
+		if (cell->row != 0)
+			break;
+		layout_box_model(cell->box, box->width);
+		frame = 0;
+		if (cell->box->style->box_sizing != CSS_BOX_SIZING_BORDER)
+			frame = table_frame(cell->box);
+		table_fixed_set(state, cell->column, cell->span, &cell->box->style->width, frame, 1);
+	}
+}
+
+/*
+ * Gives columns a width in pixels or a share of the table.  A column
+ * element's (frame -1) is each column's whole; a cell's, with the frame it
+ * adds to its columns, is divided among the columns it spans (only_auto:
+ * the columns a column element gave nothing).
+ */
+static void
+table_fixed_set(
+	struct table_state *state,
+	int first,
+	int span,
+	const struct css_length *width,
+	layout_unit frame,
+	int only_auto)
+{
+	layout_unit each;
+	layout_unit add;
+	float share;
+	int column;
+
+	if (width->unit != CSS_UNIT_PX && width->unit != CSS_UNIT_PERCENT)
+		return;
+	each = 0;
+	add = 0;
+	share = 0.0f;
+	if (frame < 0) {
+		if (width->unit == CSS_UNIT_PX)
+			each = layout_from_px(width->value);
+		else {
+			share = width->value / 100.0f;
+			add = layout_from_px(width->offset);
+		}
+	} else if (width->unit == CSS_UNIT_PX) {
+		each = (layout_from_px(width->value) + frame - state->across * (layout_unit)(span - 1)) / span;
+	} else {
+		share = width->value / 100.0f / (float)span;
+		add = (layout_from_px(width->offset) + frame - state->across * (layout_unit)(span - 1)) / span;
+	}
+	if (each < 0)
+		each = 0;
+	for (column = first; column < first + span && column < state->columns; column++) {
+		if (only_auto && state->fixed[column] != TABLE_COLUMN_AUTO)
+			continue;
+		if (width->unit == CSS_UNIT_PX) {
+			state->fixed[column] = TABLE_COLUMN_FIXED;
+			state->least[column] = each;
+		} else {
+			state->fixed[column] = TABLE_COLUMN_PERCENT;
+			state->percent[column] = share;
+			state->most[column] = add;
+		}
+	}
+}
+
+/*
+ * Shares the room among the fixed layout's columns: those of a width in
+ * pixels take it, the percentages their share of the room (shrunk together
+ * to fit what the others leave), and what is left goes to the columns of no
+ * width, else to those of a width in pixels, else to the percentages, in
+ * proportion to their widths (equally when those are none).
+ */
+static void
+table_fixed_columns(
+	struct table_state *state,
+	layout_unit room)
+{
+	layout_unit sum_fixed;
+	layout_unit sum_percent;
+	layout_unit left;
+	layout_unit rest;
+	layout_unit given;
+	layout_unit base;
+	layout_unit share;
+	int autos;
+	int kind;
+	int count;
+	int last;
+	int column;
+
+	sum_fixed = 0;
+	sum_percent = 0;
+	autos = 0;
+	for (column = 0; column < state->columns; column++) {
+		state->widths[column] = 0;
+		if (state->fixed[column] == TABLE_COLUMN_FIXED) {
+			state->widths[column] = state->least[column];
+			sum_fixed += state->widths[column];
+		} else if (state->fixed[column] == TABLE_COLUMN_PERCENT) {
+			state->widths[column] = (layout_unit)((float)room * state->percent[column]) + state->most[column];
+			if (state->widths[column] < 0)
+				state->widths[column] = 0;
+			sum_percent += state->widths[column];
+		} else {
+			autos++;
+		}
+	}
+
+	/* The percentages shrink together to what the columns of a width in pixels leave. */
+	left = room - sum_fixed;
+	if (left < 0)
+		left = 0;
+	if (sum_percent > left) {
+		given = 0;
+		for (column = 0; column < state->columns; column++) {
+			if (state->fixed[column] != TABLE_COLUMN_PERCENT)
+				continue;
+			state->widths[column] = (layout_unit)((float)left * (float)state->widths[column] / (float)sum_percent);
+			given += state->widths[column];
+		}
+		sum_percent = given;
+	}
+
+	/* What is left goes to the columns of no width, else those of a width in pixels, else the percentages. */
+	rest = room - sum_fixed - sum_percent;
+	if (rest <= 0 || state->columns == 0)
+		return;
+	kind = TABLE_COLUMN_AUTO;
+	count = 0;
+	last = 0;
+	if (autos == 0) {
+		kind = TABLE_COLUMN_PERCENT;
+		for (column = 0; column < state->columns; column++) {
+			if (state->fixed[column] == TABLE_COLUMN_FIXED)
+				kind = TABLE_COLUMN_FIXED;
+		}
+	}
+	for (column = 0; column < state->columns; column++) {
+		if (state->fixed[column] == kind) {
+			count++;
+			last = column;
+		}
+	}
+	if (count == 0)
+		return;
+	base = 0;
+	if (kind == TABLE_COLUMN_FIXED)
+		base = sum_fixed;
+	else if (kind == TABLE_COLUMN_PERCENT)
+		base = sum_percent;
+	given = 0;
+	for (column = 0; column < state->columns; column++) {
+		if (state->fixed[column] != kind)
+			continue;
+		if (column == last)
+			share = rest - given;
+		else if (base > 0)
+			share = (layout_unit)((float)rest * (float)state->widths[column] / (float)base);
+		else
+			share = rest / count;
+		state->widths[column] += share;
+		given += share;
 	}
 }
 

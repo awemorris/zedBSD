@@ -116,6 +116,20 @@ restyle_element(
 	if (error != 0)
 		return error;
 
+	/* A column group's columns have styles a table's layout reads (box_build_element). */
+	if (style->display == CSS_DISPLAY_TABLE_COLUMN && dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_COLGROUP)) {
+		struct dom_node *child;
+
+		for (child = element->node.first_child; child != NULL; child = child->next) {
+			if (child->type != DOM_ELEMENT || !dom_element_is(child, DOM_NS_HTML, DOM_TAG_COL))
+				continue;
+			error = restyle_element(walk, (struct dom_element *)child, style, depth + 1);
+			if (error != 0)
+				return error;
+		}
+		return 0;
+	}
+
 	/* display: none makes no box, for the element or its children (a table column neither). */
 	if (style->display == CSS_DISPLAY_NONE || style->display == CSS_DISPLAY_TABLE_COLUMN)
 		return 0;

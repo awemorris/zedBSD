@@ -1979,7 +1979,7 @@ flex_base_size(
 	/* A table in a row is never narrower than its columns' least width, whatever minimum it is given. */
 	if (row && (own->display == CSS_DISPLAY_TABLE || own->display == CSS_DISPLAY_INLINE_TABLE) &&
 	    own->writing_mode == CSS_WRITING_HORIZONTAL_TB && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
-	    !child->replaced) {
+	    !child->replaced && !layout_table_fixed(child)) {
 		struct layout_context table_context;
 		struct wb_vector table_floats;
 		struct css_length table_width;
