@@ -335,6 +335,7 @@ bind_frame_install(
 		bind_window_set_device_scale(made, parent->device_scale);
 		bind_window_set_screen(made, parent->screen_width, parent->screen_height);
 		bind_window_set_time(made, parent->now);
+		made->clock_epoch_ns = parent->clock_epoch_ns;
 
 		/* Saved references keep the former Document, but no timer or host callback remains active. */
 		previous = (struct vm_realm *)element->child_context;

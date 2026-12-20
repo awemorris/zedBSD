@@ -17,6 +17,7 @@
 #include "net/net.h"
 #include "base/os-error.h"
 #include "base/stats.h"
+#include "base/os-time.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -433,6 +434,39 @@ bind_window_set_time(
 	/* The time only moves forward. */
 	if (now > window->now)
 		window->now = now;
+}
+
+/*
+ * The time a script reads: the window's time, or the live clock when it is
+ * later (a task that runs long still sees time pass), and never less than
+ * what was last given.  The window's own time stays as the task began.
+ */
+double
+bind_window_current_time(
+	struct bind_window *window)
+{
+	uint64_t mono;
+	double now;
+	double live;
+
+	/* The time the page gave the window. */
+	now = window->now;
+
+	/* The live clock, in whole milliseconds. */
+	if (window->clock_epoch_ns != 0) {
+		mono = wb_os_monotonic_ns();
+		if (mono > window->clock_epoch_ns) {
+			live = (double)((mono - window->clock_epoch_ns) / 1000000U);
+			if (live > now)
+				now = live;
+		}
+	}
+
+	/* The time only moves forward. */
+	if (window->clock_seen > now)
+		now = window->clock_seen;
+	window->clock_seen = now;
+	return now;
 }
 
 /*

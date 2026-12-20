@@ -2313,7 +2313,7 @@ environment_performance_now(
 
 	/* The time the page gave the window. */
 	window = bind_window_of(realm);
-	*result = vm_value_number(window->now);
+	*result = vm_value_number(bind_window_current_time(window));
 
 	/* Succeeded: the time is reported. */
 	return 0;
@@ -2599,7 +2599,7 @@ environment_mark_create(
 	}
 
 	/* The receiver's managed global keeps a child host alive across conversions. */
-	start = window->now;
+	start = bind_window_current_time(window);
 	if (present) {
 		status = vm_to_number(realm, timestamp, &start);
 		if (status != 0)

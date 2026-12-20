@@ -641,6 +641,8 @@ int page_fire_load_resume(struct page *page);
 int page_set_time(struct page *page, double now);
 /* Moves the page's clock, and its frames', to now without running a timer. */
 void page_advance_time(struct page *page, double now);
+/* Gives the page's scripts a live clock that began at epoch_ns (a monotonic time in nanoseconds); without one the time moves only when the page is told. */
+void page_set_clock_epoch(struct page *page, uint64_t epoch_ns);
 int page_next_timer(const struct page *page, double *due);
 int page_settle(struct page *page, double budget);
 int page_needs_layout(struct page *page);

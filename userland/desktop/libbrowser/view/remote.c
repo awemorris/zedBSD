@@ -2274,6 +2274,7 @@ remote_show(
 	remote->own = made;
 	remote->told = 0;
 	remote->epoch_ns = wb_os_monotonic_ns();
+	page_set_clock_epoch(made, remote->epoch_ns);
 	remote->laid_width = 0;
 	remote->laid_height = 0;
 	remote_set_agent(remote, vm_heap_agent(made->heap));

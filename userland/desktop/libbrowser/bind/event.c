@@ -382,7 +382,7 @@ bind_event_create(
 	/* Other message and dispatch references begin empty. */
 	state->source = VM_VALUE_NULL;
 	state->ports = VM_VALUE_NULL;
-	state->time_stamp = window->now;
+	state->time_stamp = bind_window_current_time(window);
 
 	/* The object with the interface's prototype. */
 	state_root = &state->cell;
