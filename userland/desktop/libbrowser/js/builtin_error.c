@@ -92,11 +92,11 @@ js_builtin_install_error(
 		return error;
 
 	/* The getter and setter every error's own stack accessor is made of (Error.prototype has no stack). */
-	error = js_builtin_function(realm, "get stack", 0, error_stack_get, NULL, &stack_getter);
+	error = js_builtin_function(realm, "", 0, error_stack_get, NULL, &stack_getter);
 	if (error != 0)
 		return error;
 	realm->intrinsics[VM_INTRINSIC_ERROR_STACK_GETTER] = &stack_getter->object;
-	error = js_builtin_function(realm, "set stack", 1, error_stack_set, NULL, &stack_setter);
+	error = js_builtin_function(realm, "", 1, error_stack_set, NULL, &stack_setter);
 	if (error != 0)
 		return error;
 	realm->intrinsics[VM_INTRINSIC_ERROR_STACK_SETTER] = &stack_setter->object;
@@ -208,8 +208,8 @@ error_create(
 		return ENOMEM;
 	made->kind = VM_KIND_ERROR;
 
-	/* The call stack it was made in, and the stack property that tells it (before the message, as V8 orders them). */
-	status = vm_error_capture(realm, made);
+	/* Its own stack property, which tells the call stack when read (before the message, as V8 orders them). */
+	status = vm_error_stack_define(realm, made);
 	if (status != 0)
 		return status;
 
@@ -243,6 +243,11 @@ error_create(
 				return status;
 		}
 	}
+
+	/* The call stack it was made in, which its stack property tells when read. */
+	status = vm_error_capture(realm, made);
+	if (status != 0)
+		return status;
 
 	/* Succeeded: the error. */
 	*result = vm_value_cell(made);
