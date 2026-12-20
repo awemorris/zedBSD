@@ -230,10 +230,13 @@ page_scan_scripts(
 {
 	struct wb_buffer src;
 	struct wb_buffer type;
+	struct wb_buffer src_unused;
 	size_t at;
+	size_t start;
 	size_t end;
 	int has_src;
 	int has_type;
+	int has_nomodule;
 	int runs;
 	int found;
 	int error;
@@ -241,6 +244,7 @@ page_scan_scripts(
 	/* The markup from its start, with no src read yet. */
 	wb_buffer_init(&src);
 	wb_buffer_init(&type);
+	wb_buffer_init(&src_unused);
 	at = 0;
 	error = 0;
 
@@ -283,6 +287,7 @@ page_scan_scripts(
 
 		/* The tag's attributes: its src and whether its type runs (no type runs; an unclosed tag ends the document). */
 		at += 7U;
+		start = at;
 		wb_buffer_clear(&src);
 		wb_buffer_clear(&type);
 		error = script_scan_tag(bytes, length, &at, "src", &src, &has_src, "type", &type, &has_type);
@@ -295,6 +300,16 @@ page_scan_scripts(
 		runs = 1;
 		if (has_type)
 			runs = script_scan_type_runs(&type);
+
+		/* A classic script with a nomodule attribute does not run: it is not fetched ahead. */
+		if (has_src && runs && src.length != 0) {
+			wb_buffer_clear(&type);
+			wb_buffer_clear(&src_unused);
+			error = script_scan_tag(bytes, length, &start, "nomodule", &src_unused, &has_nomodule, "type", &type, &has_type);
+			if (error != 0)
+				break;
+			runs = !has_nomodule;
+		}
 
 		/* A script that runs from a web URL is one to fetch ahead (an empty src loads nothing). */
 		if (has_src && runs && src.length != 0) {
@@ -311,6 +326,7 @@ page_scan_scripts(
 	/* The scratch goes. */
 	wb_buffer_release(&src);
 	wb_buffer_release(&type);
+	wb_buffer_release(&src_unused);
 
 	/* Reports a failure (memory) to keep what was found. */
 	if (error != 0)
@@ -859,6 +875,10 @@ page_run_script_element(
 	if (module)
 		return page_module_enqueue(page, script);
 
+	/* A classic script for browsers without modules does not run. */
+	if (dom_attribute_ascii(script, "nomodule") != NULL)
+		return 0;
+
 	/* Its src, and for an external one whether it is deferred or async. */
 	error = script_attribute(page, script, "src", &src);
 	if (error != 0)
@@ -1144,6 +1164,12 @@ script_prepare_dynamic(
 
 	/* A frame whose sandbox lacks allow-scripts runs none. */
 	if (window->frame != NULL && !bind_frame_scripts_allowed(window->frame)) {
+		wb_units_release(&text);
+		return 0;
+	}
+
+	/* A classic script for browsers without modules does not run (a frame runs no modules, so its nomodule scripts stay). */
+	if (window == page->window && dom_attribute_ascii(script, "nomodule") != NULL) {
 		wb_units_release(&text);
 		return 0;
 	}
