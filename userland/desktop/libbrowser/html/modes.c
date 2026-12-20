@@ -379,11 +379,13 @@ tb_mode_in_head(
 /*
  * Returns the element that a closed template would become the shadow root
  * of, or NULL when it is not a declarative shadow root. Changes nothing.
+ * When closed is not NULL it receives whether the root is a closed one.
  */
 struct dom_element *
 tb_declarative_shadow_host(
 	struct html_parser *p,
-	struct dom_element *template)
+	struct dom_element *template,
+	int *closed)
 {
 	struct dom_attribute *attribute;
 	struct dom_element *host;
@@ -405,6 +407,8 @@ tb_declarative_shadow_host(
 	host = (struct dom_element *)template->node.parent;
 	if (!dom_can_attach_shadow(host))
 		return NULL;
+	if (closed != NULL)
+		*closed = vm_string_equal_ascii(attribute->value, "closed");
 	return host;
 }
 
@@ -422,16 +426,11 @@ modes_declarative_shadow(
 	struct dom_shadow_root *root;
 	struct dom_element *host;
 	struct dom_node *child;
-	struct vm_string *name;
-	struct dom_attribute *attribute;
 	int closed;
 
-	host = tb_declarative_shadow_host(p, template);
+	host = tb_declarative_shadow_host(p, template, &closed);
 	if (host == NULL)
 		return;
-	name = vm_atom_from_ascii(p->heap, "shadowrootmode");
-	attribute = dom_element_find_attribute(template, DOM_NS_NONE, name);
-	closed = vm_string_equal_ascii(attribute->value, "closed");
 	root = dom_shadow_attach(host, closed);
 	if (root == NULL) {
 		p->failed = 1;

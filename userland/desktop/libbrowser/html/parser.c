@@ -2599,6 +2599,7 @@ parser_script_connected(
 {
 	struct dom_node *node;
 	struct dom_element *open;
+	struct dom_shadow_root *shadow;
 	size_t index;
 	size_t count;
 
@@ -2611,6 +2612,13 @@ parser_script_connected(
 		if (node->type != DOM_DOCUMENT_FRAGMENT)
 			return 0;
 
+		/* A shadow root that is already attached continues to its host. */
+		shadow = dom_shadow_of(node);
+		if (shadow != NULL) {
+			node = &shadow->host->node;
+			continue;
+		}
+
 		/* Only an open template that becomes a shadow root continues to its host. */
 		count = tb_open_count(p);
 		open = NULL;
@@ -2620,7 +2628,7 @@ parser_script_connected(
 				break;
 			open = NULL;
 		}
-		if (open == NULL || tb_declarative_shadow_host(p, open) == NULL)
+		if (open == NULL || tb_declarative_shadow_host(p, open, NULL) == NULL)
 			return 0;
 		node = open->node.parent;
 	}
