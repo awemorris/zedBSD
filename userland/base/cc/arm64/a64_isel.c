@@ -1234,6 +1234,11 @@ a64_lower_inst(
 		a64_lower_stacksave(isel, inst);
 		break;
 
+	case IR_FRAMEADDR:
+		/* x29 is the frame pointer of every function. */
+		a64_emit2(isel, A64_MOV, cg_opd_reg(isel->vreg_map[inst->result], 8), cg_opd_reg(A64_X29, 8));
+		break;
+
 	case IR_STACKRESTORE:
 		a64_lower_stackrestore(isel, inst);
 		break;

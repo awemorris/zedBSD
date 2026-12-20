@@ -147,6 +147,8 @@ static const struct keyword_entry keyword_table[] = {
 	{ "false", FE_KW_FALSE, KW_LEVEL_C23 },
 	{ "alignas", FE_KW_ALIGNAS, KW_LEVEL_C23 },
 	{ "alignof", FE_KW_ALIGNOF, KW_LEVEL_C23 },
+	{ "__alignof__", FE_KW_ALIGNOF, KW_LEVEL_ALL },
+	{ "__alignof", FE_KW_ALIGNOF, KW_LEVEL_ALL },
 	{ "static_assert", FE_KW_STATIC_ASSERT, KW_LEVEL_C23 },
 	{ "thread_local", FE_KW_THREAD_LOCAL, KW_LEVEL_C23 },
 	{ "nullptr", FE_KW_NULLPTR, KW_LEVEL_C23 },

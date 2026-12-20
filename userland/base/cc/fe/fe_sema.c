@@ -4097,13 +4097,34 @@ sema_alignof(
 	struct fe_ctx *ctx,
 	struct fe_expr *expr)
 {
+	struct fe_expr *operand;
 	struct fe_expr *node;
 	const struct fe_type *type;
 	unsigned align;
 	int is_complete;
+	int is_error;
+
+	/* The type is the one written, or that of the operand of the GNU spellings, which is not evaluated. */
+	type = expr->type_operand;
+	if (expr->left != NULL) {
+		operand = fe_sema_expr(ctx, expr->left);
+		expr->left = operand;
+		is_error = is_error_node(ctx, operand);
+		if (is_error != 0) {
+			node = fe_sema_error(ctx, &expr->loc);
+			return node;
+		}
+
+		if (operand->is_bitfield != 0) {
+			zc_error(ctx->diag, &expr->loc, "__alignof__ is applied to a bit-field");
+			node = fe_sema_error(ctx, &expr->loc);
+			return node;
+		}
+
+		type = operand->type;
+	}
 
 	/* Only a complete object type has an alignment. */
-	type = expr->type_operand;
 	is_complete = fe_type_is_complete(type);
 	if (is_complete == 0) {
 		report_operand(ctx, &expr->loc, "_Alignof is applied to a function or an incomplete type", type);

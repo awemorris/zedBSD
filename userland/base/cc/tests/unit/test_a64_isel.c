@@ -4380,6 +4380,29 @@ test_a64_lower_c17_operations(void)
 	expect_function("c17 exchange", ir, "g", expected_g);
 }
 
+/* Checks the frame address: the frame pointer register x29 is copied into the result. */
+static void
+test_a64_lower_frameaddr(void)
+{
+	static const char *const ir[] = {
+		"func $f global () -> i64 {",
+		"b0:",
+		"  v1 = frameaddr",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: B b1",
+		"1: MOV v0.8, %x29.8",
+		"1: MOV %x0.8, v0.8",
+		"1: RET mask=1",
+		NULL
+	};
+
+	expect_function("frame address", ir, "f", expected);
+}
+
 /* Checks every ir opcode covered: every operation has been seen by a test, so that none is left unlowered unnoticed. */
 static void
 test_a64_every_ir_opcode_covered(void)
@@ -4457,6 +4480,7 @@ main(void)
 	test_a64_successors();
 	test_a64_lower_floating_operations();
 	test_a64_lower_c17_operations();
+	test_a64_lower_frameaddr();
 	test_a64_every_ir_opcode_covered();
 
 	/* Prints the summary line the test runner reads. */

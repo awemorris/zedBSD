@@ -3332,14 +3332,22 @@ test_refusals(void)
 		"}",
 		NULL
 	};
-	static const char *const *const cases[1] = { ir_extended };
+	static const char *const ir_frame[] = {
+		"func $f global () -> i64 {",
+		"b0:",
+		"  v1 = frameaddr",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const *const cases[2] = { ir_extended, ir_frame };
 	struct fixture fx;
 	unsigned number;
 	int status;
 
 	/* Each function is parsed, lowered and found to have reported an error. */
 	for (number = 0;
-	     number < 1;
+	     number < 2;
 	     number++) {
 		status = fixture_parse(&fx, cases[number]);
 		if (status == 0) {

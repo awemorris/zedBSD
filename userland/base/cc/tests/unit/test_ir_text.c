@@ -489,6 +489,81 @@ test_pointer_roundtrip(void)
 	}
 }
 
+/*
+ * Checks that the frame address and the saves_all attribute of a function read, print and read again as themselves,
+ * that the attribute reaches the function, and that a declaration without a body is refused it.
+ */
+static void
+test_frame_roundtrip(void)
+{
+	static const char program[] =
+		"func $f global saves_all () -> i64 {\n"
+		"b0:\n"
+		"  v1 = frameaddr\n"
+		"  ret v1\n"
+		"}\n"
+		"func $g global () -> void {\n"
+		"b0:\n"
+		"  ret\n"
+		"}\n";
+	static const char bad_program[] = "declare func $h saves_all\n";
+	struct zc_buf first;
+	struct zc_buf second;
+	struct zc_diag diag;
+	struct ir_module module;
+	FILE *log;
+	int status;
+	int parsed;
+
+	/* The text reads, verifies and prints with both words. */
+	status = read_and_print(&zc_target_x86_64, program, strlen(program), &first);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return;
+
+	CHECK(strstr((const char *)first.data, "saves_all") != NULL);
+	CHECK(strstr((const char *)first.data, "v1 = frameaddr") != NULL);
+
+	/* Only the function that asked has it. */
+	CHECK(strstr(strstr((const char *)first.data, "func $g"), "saves_all") == NULL);
+
+	/* The printed text reads and prints as itself. */
+	status = read_and_print(&zc_target_x86_64, (const char *)first.data, first.length, &second);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		CHECK_U64(second.length, first.length);
+		if (second.length == first.length)
+			CHECK_MEM(second.data, first.data, first.length);
+
+		zc_buf_free(&second);
+	}
+
+	zc_buf_free(&first);
+
+	/* The function holds the mark, and the other does not. */
+	log = tmpfile();
+	zc_diag_init(&diag, "test_ir_text", log);
+	ir_module_init(&module, &zc_target_x86_64, &diag);
+	parsed = ir_parse(program, strlen(program), "sample.ir", &module);
+	CHECK_I64(parsed, 0);
+	if (parsed == 0) {
+		CHECK_I64(ir_symbol_at(&module, ir_symbol_find(&module, "f"))->func->saves_all_callee_saved, 1);
+		CHECK_I64(ir_symbol_at(&module, ir_symbol_find(&module, "g"))->func->saves_all_callee_saved, 0);
+	}
+
+	ir_module_free(&module);
+	fclose(log);
+
+	/* A declaration has no body to save registers in. */
+	log = tmpfile();
+	zc_diag_init(&diag, "test_ir_text", log);
+	ir_module_init(&module, &zc_target_x86_64, &diag);
+	parsed = ir_parse(bad_program, strlen(bad_program), "sample.ir", &module);
+	CHECK_I64(parsed, -1);
+	ir_module_free(&module);
+	fclose(log);
+}
+
 /* Checks parse errors. */
 static void
 test_parse_errors(void)
@@ -1408,6 +1483,7 @@ main(void)
 	test_frontend_roundtrip();
 	test_parse_errors();
 	test_pointer_roundtrip();
+	test_frame_roundtrip();
 	test_parse_fuzz();
 
 	/* Prints the summary line the test runner reads. */

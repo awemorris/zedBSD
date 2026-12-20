@@ -485,6 +485,7 @@ test_builder_emit_all_ops(void)
 	ir_vreg v_load;
 	ir_vreg v_alloca;
 	ir_vreg v_save;
+	ir_vreg v_frame;
 	ir_vreg v_aload;
 	ir_vreg v_rmw;
 	ir_vreg v_cmpxchg;
@@ -594,6 +595,12 @@ test_builder_emit_all_ops(void)
 	ir_emit_stackrestore(&builder, ir_opd_vreg(v_save));
 	inst = expect_inst(entry, index++, IR_STACKRESTORE, IR_VOID, 0);
 	CHECK_U64(inst->a[0].u.vreg, v_save);
+
+	/* The frame address has no operand and leaves no mark on the function. */
+	v_frame = ir_emit_frameaddr(&builder);
+	inst = expect_inst(entry, index++, IR_FRAMEADDR, IR_I64, v_frame);
+	CHECK_U64(inst->a[0].kind, IR_OPD_NONE);
+	CHECK_U64(func->saves_all_callee_saved, 0);
 
 	/* Atomics keep their orders and operation. */
 	v_aload = ir_emit_atomic_load(&builder, IR_I32, ir_opd_vreg(v_slot), IR_ORDER_ACQUIRE);

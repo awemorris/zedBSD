@@ -1832,6 +1832,10 @@ m68k_lower_inst(
 		m68k_emit2(isel, M68K_MOVE, cg_opd_reg(M68K_A7, 4), cg_opd_reg(isel->vreg_map[inst->result], 4));
 		break;
 
+	case IR_FRAMEADDR:
+		zc_error(isel->diag, &inst->loc, "__builtin_frame_address is not supported on this target");
+		break;
+
 	case IR_STACKRESTORE:
 		/* The saved position is a register of the function (or a constant a test supplies). */
 		source = m68k_register_value(isel, &inst->a[0], IR_I32);

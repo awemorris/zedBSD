@@ -51,6 +51,8 @@ enum attribute_kind {
 	ATTRIBUTE_USED,
 	ATTRIBUTE_NORETURN,
 	ATTRIBUTE_UNUSED,
+	ATTRIBUTE_CONSTRUCTOR,
+	ATTRIBUTE_DESTRUCTOR,
 	ATTRIBUTE_IGNORED,
 	ATTRIBUTE_UNSUPPORTED
 };
@@ -113,8 +115,8 @@ static const struct attribute_entry attribute_table[] = {
 	{ "no_stack_protector", ATTRIBUTE_IGNORED },
 	{ "fallthrough", ATTRIBUTE_IGNORED },
 	{ "alias", ATTRIBUTE_UNSUPPORTED },
-	{ "constructor", ATTRIBUTE_UNSUPPORTED },
-	{ "destructor", ATTRIBUTE_UNSUPPORTED },
+	{ "constructor", ATTRIBUTE_CONSTRUCTOR },
+	{ "destructor", ATTRIBUTE_DESTRUCTOR },
 	{ "cleanup", ATTRIBUTE_UNSUPPORTED },
 	{ "vector_size", ATTRIBUTE_UNSUPPORTED },
 	{ "mode", ATTRIBUTE_UNSUPPORTED }
@@ -175,6 +177,11 @@ static const struct builtin_entry builtin_table[] = {
 	{ "__builtin_nanl", FE_BUILTIN_NANL, 1 },
 	{ "__builtin_alloca", FE_BUILTIN_ALLOCA, 1 },
 	{ "__builtin_expect", FE_BUILTIN_EXPECT, 2 },
+	{ "__builtin_frame_address", FE_BUILTIN_FRAME_ADDRESS, 1 },
+	{ "__builtin_unwind_init", FE_BUILTIN_UNWIND_INIT, 0 },
+	{ "__builtin_add_overflow", FE_BUILTIN_ADD_OVERFLOW, 3 },
+	{ "__builtin_sub_overflow", FE_BUILTIN_SUB_OVERFLOW, 3 },
+	{ "__builtin_mul_overflow", FE_BUILTIN_MUL_OVERFLOW, 3 },
 	{ "__zcc_complex", FE_BUILTIN_COMPLEX, 2 },
 	{ "__zcc_unreachable", FE_BUILTIN_UNREACHABLE, 0 },
 	{ "__zcc_atomic_load", FE_BUILTIN_ATOMIC_LOAD, 2 },
@@ -256,6 +263,7 @@ static void skip_attribute_arguments(struct fe_ctx *ctx);
 static void skip_balanced(struct fe_ctx *ctx, unsigned depth);
 static int is_punct_next(struct fe_ctx *ctx, enum fe_punct punct);
 static void apply_aligned(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
+static void apply_priority(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
 static void apply_visibility(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
 static void apply_section(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
 static int is_failed_operand(const struct fe_ctx *ctx, const struct fe_expr *expr);
@@ -265,6 +273,17 @@ static struct fe_expr *builtin_bswap(struct fe_ctx *ctx, struct fe_expr *call, e
 static struct fe_expr *float_special(struct fe_ctx *ctx, struct fe_expr *call, enum fe_float_const_type type, int is_nan);
 static struct fe_expr *builtin_alloca(struct fe_ctx *ctx, struct fe_expr *call);
 static struct fe_expr *builtin_expect(struct fe_ctx *ctx, struct fe_expr *call);
+static struct fe_expr *builtin_frame_address(struct fe_ctx *ctx, struct fe_expr *call);
+static struct fe_expr *builtin_unwind_init(struct fe_ctx *ctx, struct fe_expr *call);
+static struct fe_expr *builtin_overflow(struct fe_ctx *ctx, struct fe_expr *call);
+static int irgen_frame_address(struct fe_irgen *gen, struct fe_value *value);
+static int irgen_overflow(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
+static struct ir_operand overflow_cut(struct fe_irgen *gen, struct ir_operand operand, enum ir_type type);
+static struct ir_operand overflow_widen(struct fe_irgen *gen, struct fe_value *operand, int is_signed);
+static struct ir_operand overflow_binary(struct fe_irgen *gen, enum ir_op op, struct ir_operand left, struct ir_operand right);
+static struct ir_operand overflow_compare(struct fe_irgen *gen, enum ir_cond cond, struct ir_operand left, struct ir_operand right);
+static struct ir_operand overflow_select(struct fe_irgen *gen, struct ir_operand mask, struct ir_operand first, struct ir_operand second);
+static void overflow_split(struct fe_irgen *gen, struct ir_operand value, int is_signed, struct ir_operand *negative, struct ir_operand *magnitude);
 static struct fe_expr *builtin_complex(struct fe_ctx *ctx, struct fe_expr *call);
 static struct fe_expr *builtin_unreachable(struct fe_ctx *ctx, struct fe_expr *call);
 static int irgen_complex(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
@@ -409,6 +428,18 @@ fe_builtin_apply_symbol_attrs(
 		symbol->attrs.noreturn = 1;
 		symbol->is_noreturn = 1;
 	}
+
+	/* A constructor or a destructor is run by the loader. */
+	if (attrs->constructor != 0 || attrs->destructor != 0) {
+		if (attrs->constructor != 0)
+			symbol->attrs.constructor = 1;
+
+		if (attrs->destructor != 0)
+			symbol->attrs.destructor = 1;
+
+		if (attrs->priority != 0)
+			symbol->attrs.priority = attrs->priority;
+	}
 }
 
 /*
@@ -548,6 +579,20 @@ fe_builtin_sema(
 		node = builtin_unreachable(ctx, call);
 		break;
 
+	case FE_BUILTIN_FRAME_ADDRESS:
+		node = builtin_frame_address(ctx, call);
+		break;
+
+	case FE_BUILTIN_UNWIND_INIT:
+		node = builtin_unwind_init(ctx, call);
+		break;
+
+	case FE_BUILTIN_ADD_OVERFLOW:
+	case FE_BUILTIN_SUB_OVERFLOW:
+	case FE_BUILTIN_MUL_OVERFLOW:
+		node = builtin_overflow(ctx, call);
+		break;
+
 	case FE_BUILTIN_ATOMIC_LOAD:
 	case FE_BUILTIN_ATOMIC_STORE:
 	case FE_BUILTIN_ATOMIC_EXCHANGE:
@@ -642,6 +687,27 @@ fe_builtin_irgen(
 	case FE_BUILTIN_COMPLEX:
 		/* The two parts are stored into a temporary that holds the complex value. */
 		status = irgen_complex(gen, call, value);
+		break;
+
+	case FE_BUILTIN_FRAME_ADDRESS:
+		/* The frame pointer of the function is read. */
+		status = irgen_frame_address(gen, value);
+		break;
+
+	case FE_BUILTIN_UNWIND_INIT:
+		/* No instruction: the back end saves every callee-saved register in the prologue. */
+		gen->func->saves_all_callee_saved = 1;
+		memset(value, 0, sizeof(*value));
+		value->kind = FE_VALUE_NONE;
+		value->type = IR_VOID;
+		status = 0;
+		break;
+
+	case FE_BUILTIN_ADD_OVERFLOW:
+	case FE_BUILTIN_SUB_OVERFLOW:
+	case FE_BUILTIN_MUL_OVERFLOW:
+		/* The result and whether it overflowed are computed on 64-bit numbers. */
+		status = irgen_overflow(gen, call, value);
 		break;
 
 	case FE_BUILTIN_UNREACHABLE:
@@ -884,6 +950,16 @@ parse_one_attribute(
 		skip_attribute_arguments(ctx);
 		break;
 
+	case ATTRIBUTE_CONSTRUCTOR:
+		attrs->constructor = 1;
+		apply_priority(ctx, &loc, name, attrs);
+		break;
+
+	case ATTRIBUTE_DESTRUCTOR:
+		attrs->destructor = 1;
+		apply_priority(ctx, &loc, name, attrs);
+		break;
+
 	case ATTRIBUTE_IGNORED:
 		skip_attribute_arguments(ctx);
 		break;
@@ -945,6 +1021,38 @@ apply_aligned(
 	/* The larger request wins when the attribute is written twice. */
 	if (value > attrs->aligned)
 		attrs->aligned = (unsigned)value;
+}
+
+/*
+ * Reads the optional priority of constructor or destructor, "( constant )" from 0 to 65535, into attrs.
+ */
+static void
+apply_priority(
+	struct fe_ctx *ctx,
+	const struct zc_loc *loc,
+	const char *name,
+	struct fe_attrs *attrs)
+{
+	uint64_t value;
+	int has_argument;
+	int status;
+
+	/* Without an argument the function has no priority. */
+	has_argument = is_punct_next(ctx, FE_P_LPAREN);
+	if (has_argument == 0)
+		return;
+
+	status = attribute_int_argument(ctx, name, &value);
+	if (status != 0)
+		return;
+
+	/* The priority is one of the 16-bit numbers. */
+	if (value > 65535U) {
+		zc_error(ctx->diag, loc, "the priority of '%s' is not between 0 and 65535", name);
+		return;
+	}
+
+	attrs->priority = (unsigned)value;
 }
 
 /*
@@ -1442,6 +1550,604 @@ builtin_unreachable(
 
 	/* Succeeded: the typed call. */
 	return call;
+}
+
+/*
+ * Types __builtin_frame_address(level): a pointer to void, for level 0 only.
+ *
+ * Every function of the targets that support it keeps a frame pointer, so
+ * the answer for level 0 is that register.  The frames above are not
+ * followed.
+ */
+static struct fe_expr *
+builtin_frame_address(
+	struct fe_ctx *ctx,
+	struct fe_expr *call)
+{
+	struct fe_expr *node;
+	uint64_t level;
+	int is_integer;
+	int status;
+
+	/* The level is an integer constant. */
+	is_integer = fe_type_is_integer(call->args[0]->type);
+	if (is_integer == 0) {
+		zc_error(ctx->diag, &call->args[0]->loc, "the argument of '%s' is not an integer", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	status = fe_const_int(ctx, call->args[0], "the argument of __builtin_frame_address", &level);
+	if (status == 0) {
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* Only the frame of this function is known. */
+	if (level != 0) {
+		zc_error(ctx->diag, &call->args[0]->loc, "only level 0 of __builtin_frame_address is supported");
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* The result is a pointer to void and not an lvalue. */
+	call->type = fe_type_pointer(ctx, ctx->basic[FE_TY_VOID]);
+	call->is_lvalue = 0;
+
+	/* Succeeded: the typed call. */
+	return call;
+}
+
+/*
+ * Types __builtin_unwind_init(): a void expression with no argument.
+ */
+static struct fe_expr *
+builtin_unwind_init(
+	struct fe_ctx *ctx,
+	struct fe_expr *call)
+{
+	/* The call is a void expression and not an lvalue. */
+	call->type = ctx->basic[FE_TY_VOID];
+	call->is_lvalue = 0;
+
+	/* Succeeded: the typed call. */
+	return call;
+}
+
+/*
+ * Types __builtin_add_overflow, __builtin_sub_overflow and __builtin_mul_overflow(a, b, res).
+ *
+ * The first two arguments are integers of any type, and the third is a
+ * pointer to a modifiable integer that is neither an enumeration nor a
+ * _Bool.  No integer is wider than 64 bits.  The result is a _Bool.
+ *
+ * Values referenced: the GCC manual "Built-in Functions to Perform
+ * Arithmetic with Overflow Checking" (the operands and the result of the
+ * three builtins).
+ */
+static struct fe_expr *
+builtin_overflow(
+	struct fe_ctx *ctx,
+	struct fe_expr *call)
+{
+	struct fe_expr *node;
+	const struct fe_type *target;
+	unsigned index;
+	int is_integer;
+
+	/* The operands are integers that fit 64 bits. */
+	for (index = 0;
+	     index < 2;
+	     index++) {
+		is_integer = fe_type_is_integer(call->args[index]->type);
+		if (is_integer == 0 || call->args[index]->type->kind == FE_TY_BITINT || call->args[index]->type->kind == FE_TY_UBITINT) {
+			zc_error(ctx->diag, &call->args[index]->loc, "the argument of '%s' is not an integer", call->name);
+			node = fe_sema_error(ctx, &call->loc);
+			return node;
+		}
+	}
+
+	/* The result is stored through a pointer to an integer. */
+	if (call->args[2]->type->kind != FE_TY_POINTER) {
+		zc_error(ctx->diag, &call->args[2]->loc, "the third argument of '%s' is not a pointer", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	target = call->args[2]->type->base;
+	is_integer = fe_type_is_integer(target);
+	if (is_integer == 0 || target->kind == FE_TY_BOOL || target->kind == FE_TY_ENUM || target->kind == FE_TY_BITINT || target->kind == FE_TY_UBITINT) {
+		zc_error(ctx->diag, &call->args[2]->loc, "the third argument of '%s' does not point to an integer", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	if ((target->quals & FE_QUAL_CONST) != 0) {
+		zc_error(ctx->diag, &call->args[2]->loc, "the third argument of '%s' points to a const object", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* The answer is a _Bool and not an lvalue. */
+	call->type = ctx->basic[FE_TY_BOOL];
+	call->is_lvalue = 0;
+
+	/* Succeeded: the typed call. */
+	return call;
+}
+
+/*
+ * Generates __builtin_frame_address(0): the frame pointer of the function.
+ */
+static int
+irgen_frame_address(
+	struct fe_irgen *gen,
+	struct fe_value *value)
+{
+	ir_vreg result;
+
+	/* Opens a block when the code after a jump has none, then reads the register. */
+	atomic_open_block(gen);
+	result = ir_emit_frameaddr(&gen->builder);
+	atomic_set_scalar(value, ir_pointer_type(gen->module), ir_opd_vreg(result));
+
+	/* Succeeded: the frame pointer. */
+	return 0;
+}
+
+/*
+ * Emits a binary operation on 64-bit numbers and returns its result.
+ *
+ * An operation on two constants is done here, and a constant that is the
+ * left operand of an operation that is not commutative is first put in a
+ * register, so the back ends meet the forms they all accept.
+ */
+static struct ir_operand
+overflow_binary(
+	struct fe_irgen *gen,
+	enum ir_op op,
+	struct ir_operand left,
+	struct ir_operand right)
+{
+	struct ir_operand swap;
+	uint64_t x;
+	uint64_t y;
+	uint64_t z;
+	ir_vreg result;
+
+	/* Two constants give a constant. */
+	if (left.kind == IR_OPD_IMM && right.kind == IR_OPD_IMM) {
+		x = left.u.imm;
+		y = right.u.imm;
+		z = 0;
+		switch (op) {
+		case IR_ADD:
+			z = x + y;
+			break;
+
+		case IR_SUB:
+			z = x - y;
+			break;
+
+		case IR_MUL:
+			z = x * y;
+			break;
+
+		case IR_AND:
+			z = x & y;
+			break;
+
+		case IR_OR:
+			z = x | y;
+			break;
+
+		case IR_XOR:
+			z = x ^ y;
+			break;
+
+		case IR_UDIV:
+			z = x / y;
+			break;
+
+		case IR_LSHR:
+			z = x >> y;
+			break;
+
+		case IR_ASHR:
+			z = (uint64_t)((int64_t)x >> y);
+			break;
+
+		default:
+			zc_internal_error(__FILE__, __LINE__, "constant overflow operation");
+			break;
+		}
+
+		return ir_opd_imm(z);
+	}
+
+	/* A commutative operation takes its constant on the right. */
+	if (left.kind == IR_OPD_IMM && (op == IR_ADD || op == IR_MUL || op == IR_AND || op == IR_OR || op == IR_XOR)) {
+		swap = left;
+		left = right;
+		right = swap;
+	}
+
+	/* The other operations take a register on the left. */
+	if (left.kind == IR_OPD_IMM) {
+		result = ir_emit_copy(&gen->builder, IR_I64, left);
+		left = ir_opd_vreg(result);
+	}
+
+	result = ir_emit_binary(&gen->builder, op, IR_I64, left, right);
+	return ir_opd_vreg(result);
+}
+
+/*
+ * Emits a comparison of 64-bit numbers and returns its 0 or 1 widened to 64 bits.
+ *
+ * A comparison of two constants is done here; a constant on the left is
+ * moved to the right with the condition turned round.
+ */
+static struct ir_operand
+overflow_compare(
+	struct fe_irgen *gen,
+	enum ir_cond cond,
+	struct ir_operand left,
+	struct ir_operand right)
+{
+	struct ir_operand swap;
+	uint64_t x;
+	uint64_t y;
+	uint64_t z;
+	ir_vreg flag;
+	ir_vreg wide;
+
+	/* Two constants give a constant. */
+	if (left.kind == IR_OPD_IMM && right.kind == IR_OPD_IMM) {
+		x = left.u.imm;
+		y = right.u.imm;
+		z = 0;
+		switch (cond) {
+		case IR_EQ:
+			z = (x == y);
+			break;
+
+		case IR_NE:
+			z = (x != y);
+			break;
+
+		case IR_ULT:
+			z = (x < y);
+			break;
+
+		case IR_ULE:
+			z = (x <= y);
+			break;
+
+		case IR_UGT:
+			z = (x > y);
+			break;
+
+		case IR_UGE:
+			z = (x >= y);
+			break;
+
+		default:
+			zc_internal_error(__FILE__, __LINE__, "constant overflow comparison");
+			break;
+		}
+
+		return ir_opd_imm(z);
+	}
+
+	/* The constant is the right operand. */
+	if (left.kind == IR_OPD_IMM) {
+		swap = left;
+		left = right;
+		right = swap;
+		switch (cond) {
+		case IR_ULT:
+			cond = IR_UGT;
+			break;
+
+		case IR_ULE:
+			cond = IR_UGE;
+			break;
+
+		case IR_UGT:
+			cond = IR_ULT;
+			break;
+
+		case IR_UGE:
+			cond = IR_ULE;
+			break;
+
+		default:
+			break;
+		}
+	}
+
+	flag = ir_emit_compare(&gen->builder, IR_ICMP, cond, IR_I64, left, right);
+	wide = ir_emit_convert(&gen->builder, IR_ZEXT, IR_I64, IR_I32, ir_opd_vreg(flag));
+	return ir_opd_vreg(wide);
+}
+
+/* Returns first where the 0 or 1 flag is 1 and second where it is 0, computed on 64 bits with a mask. */
+static struct ir_operand
+overflow_select(
+	struct fe_irgen *gen,
+	struct ir_operand flag,
+	struct ir_operand first,
+	struct ir_operand second)
+{
+	struct ir_operand mask;
+	struct ir_operand difference;
+	ir_vreg negated;
+
+	/* A flag known now picks one of them now. */
+	if (flag.kind == IR_OPD_IMM) {
+		if (flag.u.imm != 0)
+			return first;
+
+		return second;
+	}
+
+	/* The mask is all ones for a flag of 1; the result is second with the differing bits taken from first under the mask. */
+	negated = ir_emit_unary(&gen->builder, IR_NEG, IR_I64, flag);
+	mask = ir_opd_vreg(negated);
+	difference = overflow_binary(gen, IR_XOR, first, second);
+	difference = overflow_binary(gen, IR_AND, difference, mask);
+	return overflow_binary(gen, IR_XOR, second, difference);
+}
+
+/* Cuts a 64-bit value to the integer type given, which is narrower or the same. */
+static struct ir_operand
+overflow_cut(
+	struct fe_irgen *gen,
+	struct ir_operand operand,
+	enum ir_type type)
+{
+	ir_vreg cut;
+	uint64_t bits;
+
+	/* The same width needs nothing. */
+	if (type == IR_I64)
+		return operand;
+
+	/* A constant is cut here. */
+	if (operand.kind == IR_OPD_IMM) {
+		bits = ir_type_size(type) * 8;
+		return ir_opd_imm(operand.u.imm & (((uint64_t)1 << bits) - 1));
+	}
+
+	cut = ir_emit_convert(&gen->builder, IR_TRUNC, type, IR_I64, operand);
+	return ir_opd_vreg(cut);
+}
+
+/* Widens an integer value to 64 bits by the sign of its C type, so its value is kept. */
+static struct ir_operand
+overflow_widen(
+	struct fe_irgen *gen,
+	struct fe_value *operand,
+	int is_signed)
+{
+	ir_vreg wide;
+	enum ir_op op;
+	uint64_t bits;
+	uint64_t mask;
+	uint64_t wide_value;
+
+	/* A 64-bit value is as wide as it gets. */
+	if (operand->type == IR_I64)
+		return operand->operand;
+
+	/* A constant is widened here: its bits are cut to the width and the sign bit is copied upward. */
+	if (operand->operand.kind == IR_OPD_IMM) {
+		bits = ir_type_size(operand->type) * 8;
+		mask = ((uint64_t)1 << bits) - 1;
+		wide_value = operand->operand.u.imm & mask;
+		if (is_signed != 0 && (wide_value >> (bits - 1)) != 0)
+			wide_value |= ~mask;
+
+		return ir_opd_imm(wide_value);
+	}
+
+	op = IR_ZEXT;
+	if (is_signed != 0)
+		op = IR_SEXT;
+
+	wide = ir_emit_convert(&gen->builder, op, IR_I64, operand->type, operand->operand);
+	return ir_opd_vreg(wide);
+}
+
+/*
+ * Splits a 64-bit value into its sign (1 for negative) and its size (the absolute value as an unsigned number).
+ *
+ * An unsigned value is its own size and is never negative.
+ */
+static void
+overflow_split(
+	struct fe_irgen *gen,
+	struct ir_operand value,
+	int is_signed,
+	struct ir_operand *negative,
+	struct ir_operand *magnitude)
+{
+	struct ir_operand mask;
+	struct ir_operand flipped;
+
+	/* An unsigned number has no sign. */
+	if (is_signed == 0) {
+		*negative = ir_opd_imm(0);
+		*magnitude = value;
+		return;
+	}
+
+	/* The mask is all ones for a negative value; the size is (value xor mask) - mask. */
+	mask = overflow_binary(gen, IR_ASHR, value, ir_opd_imm(63));
+	*negative = overflow_binary(gen, IR_LSHR, value, ir_opd_imm(63));
+	flipped = overflow_binary(gen, IR_XOR, value, mask);
+	*magnitude = overflow_binary(gen, IR_SUB, flipped, mask);
+}
+
+/*
+ * Generates the three overflow builtins.
+ *
+ * The numbers a and b are widened to 64 bits (which keeps their values) and
+ * split into a sign and a size.  The sign and the size of the true result
+ * are found from these without a wider number: the sizes are added, or
+ * subtracted the smaller from the larger, or multiplied, and a carry out of
+ * 64 bits or a product that does not fit is an overflow.  The result
+ * overflows when it is outside the range of the type res points to.  What is
+ * stored is the 64-bit result cut to that type, which is the true result
+ * modulo the type's width.
+ *
+ * Values referenced: the GCC manual "Built-in Functions to Perform
+ * Arithmetic with Overflow Checking".
+ */
+static int
+irgen_overflow(
+	struct fe_irgen *gen,
+	const struct fe_expr *call,
+	struct fe_value *value)
+{
+	struct fe_value first;
+	struct fe_value second;
+	struct fe_value pointer;
+	struct ir_operand a;
+	struct ir_operand b;
+	struct ir_operand negative_a;
+	struct ir_operand negative_b;
+	struct ir_operand magnitude_a;
+	struct ir_operand magnitude_b;
+	struct ir_operand negative;
+	struct ir_operand magnitude;
+	struct ir_operand carry;
+	struct ir_operand wrapped;
+	struct ir_operand same;
+	struct ir_operand larger;
+	struct ir_operand sum;
+	struct ir_operand difference;
+	struct ir_operand other;
+	struct ir_operand limit;
+	struct ir_operand fits;
+	struct ir_operand nonzero;
+	struct ir_operand is_zero;
+	struct ir_operand divisor;
+	struct ir_operand quotient;
+	struct ir_operand unsigned_max;
+	struct ir_operand overflowed;
+	const struct fe_type *target;
+	enum ir_type target_type;
+	uint64_t size;
+	uint64_t positive_limit;
+	unsigned bits;
+	unsigned align;
+	int a_signed;
+	int b_signed;
+	int target_signed;
+	struct ir_operand flag;
+	int status;
+
+	/* The two numbers, then the place the result goes to. */
+	status = fe_irgen_rvalue(gen, call->args[0], &first);
+	if (status != 0)
+		return -1;
+
+	status = fe_irgen_rvalue(gen, call->args[1], &second);
+	if (status != 0)
+		return -1;
+
+	status = fe_irgen_rvalue(gen, call->args[2], &pointer);
+	if (status != 0)
+		return -1;
+
+	atomic_open_block(gen);
+	target = call->args[2]->type->base->unqualified;
+	target_type = fe_type_ir(gen->ctx, target);
+	size = fe_type_size(gen->ctx, target, &call->loc);
+	bits = (unsigned)(size * 8);
+	align = fe_type_align(gen->ctx, target);
+	a_signed = fe_type_is_signed(gen->ctx, call->args[0]->type);
+	b_signed = fe_type_is_signed(gen->ctx, call->args[1]->type);
+	target_signed = fe_type_is_signed(gen->ctx, target);
+	a = overflow_widen(gen, &first, a_signed);
+	b = overflow_widen(gen, &second, b_signed);
+
+	/* The 64-bit result that is stored after it is cut to the type. */
+	if (call->builtin == FE_BUILTIN_ADD_OVERFLOW)
+		wrapped = overflow_binary(gen, IR_ADD, a, b);
+	else if (call->builtin == FE_BUILTIN_SUB_OVERFLOW)
+		wrapped = overflow_binary(gen, IR_SUB, a, b);
+	else
+		wrapped = overflow_binary(gen, IR_MUL, a, b);
+
+	/* The sign and the size of each number; the second of a subtraction is negated. */
+	overflow_split(gen, a, a_signed, &negative_a, &magnitude_a);
+	overflow_split(gen, b, b_signed, &negative_b, &magnitude_b);
+	carry = ir_opd_imm(0);
+	if (call->builtin == FE_BUILTIN_MUL_OVERFLOW) {
+		/* The sign is the difference of the signs; the size is the product, which overflows when the larger size does not fit the quotient. */
+		negative = overflow_binary(gen, IR_XOR, negative_a, negative_b);
+		magnitude = overflow_binary(gen, IR_MUL, magnitude_a, magnitude_b);
+		is_zero = overflow_compare(gen, IR_EQ, magnitude_a, ir_opd_imm(0));
+		divisor = overflow_binary(gen, IR_ADD, magnitude_a, is_zero);
+		unsigned_max = ir_opd_imm(~(uint64_t)0);
+		quotient = overflow_binary(gen, IR_UDIV, unsigned_max, divisor);
+		carry = overflow_compare(gen, IR_UGT, magnitude_b, quotient);
+	} else {
+		if (call->builtin == FE_BUILTIN_SUB_OVERFLOW)
+			negative_b = overflow_binary(gen, IR_XOR, negative_b, ir_opd_imm(1));
+
+		/* Equal signs add the sizes, and a carry out of 64 bits is an overflow. */
+		sum = overflow_binary(gen, IR_ADD, magnitude_a, magnitude_b);
+		same = overflow_compare(gen, IR_EQ, negative_a, negative_b);
+		carry = overflow_compare(gen, IR_ULT, sum, magnitude_a);
+		carry = overflow_binary(gen, IR_AND, carry, same);
+
+		/* Different signs subtract the smaller size from the larger, and the larger one's sign wins. */
+		larger = overflow_compare(gen, IR_UGE, magnitude_a, magnitude_b);
+		difference = overflow_binary(gen, IR_SUB, magnitude_a, magnitude_b);
+		other = overflow_binary(gen, IR_SUB, magnitude_b, magnitude_a);
+		difference = overflow_select(gen, larger, difference, other);
+		other = overflow_select(gen, larger, negative_a, negative_b);
+
+		/* Equal signs keep the sign and the sum; different signs take the difference and the sign of the larger. */
+		magnitude = overflow_select(gen, same, sum, difference);
+		negative = overflow_select(gen, same, negative_a, other);
+	}
+
+	/* The range of the type: a signed one reaches 2^(N-1) below zero and 2^(N-1)-1 above, an unsigned one 2^N-1 above and nothing below. */
+	if (target_signed != 0) {
+		positive_limit = ((uint64_t)1 << (bits - 1)) - 1;
+		limit = overflow_binary(gen, IR_ADD, ir_opd_imm(positive_limit), negative);
+		fits = overflow_compare(gen, IR_ULE, magnitude, limit);
+	} else {
+		unsigned_max = ir_opd_imm(~(uint64_t)0);
+		if (bits < 64)
+			unsigned_max = ir_opd_imm(((uint64_t)1 << bits) - 1);
+
+		fits = overflow_compare(gen, IR_ULE, magnitude, unsigned_max);
+		nonzero = overflow_compare(gen, IR_NE, magnitude, ir_opd_imm(0));
+		nonzero = overflow_binary(gen, IR_AND, nonzero, negative);
+		nonzero = overflow_binary(gen, IR_XOR, nonzero, ir_opd_imm(1));
+		fits = overflow_binary(gen, IR_AND, fits, nonzero);
+	}
+
+	/* The result overflowed when it does not fit or when the size itself overflowed. */
+	overflowed = overflow_binary(gen, IR_XOR, fits, ir_opd_imm(1));
+	overflowed = overflow_binary(gen, IR_OR, overflowed, carry);
+
+	/* The cut result is stored, whatever the answer is. */
+	wrapped = overflow_cut(gen, wrapped, target_type);
+	ir_emit_store(&gen->builder, target_type, pointer.operand, 0, wrapped, align, 0);
+
+	/* The answer is a _Bool: one byte holding 0 or 1. */
+	flag = overflow_cut(gen, overflowed, IR_I8);
+	atomic_set_scalar(value, IR_I8, flag);
+
+	/* Succeeded: the answer. */
+	return 0;
 }
 
 /*

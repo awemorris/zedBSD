@@ -2655,6 +2655,10 @@ p32_lower_inst(
 		p32_lower_stackrestore(state, inst);
 		break;
 
+	case IR_FRAMEADDR:
+		zc_error(state->base.diag, &inst->loc, "__builtin_frame_address is not supported on this target");
+		break;
+
 	case IR_VACOPY:
 		/* The two va_list objects are structures of 12 bytes. */
 		p32_run_block_copy(state, &inst->a[0], &inst->a[1], P32_VA_LIST_SIZE, 4);

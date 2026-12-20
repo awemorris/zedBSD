@@ -131,6 +131,7 @@ enum ir_op {
 	IR_ALLOCA,	/* result(I64) = new stack block of a0 bytes, aligned to align */
 	IR_STACKSAVE,	/* result(I64) = the stack position (C99 VLA scopes) */
 	IR_STACKRESTORE,	/* a0 = a position from IR_STACKSAVE; frees later IR_ALLOCA blocks */
+	IR_FRAMEADDR,	/* result(I64) = the frame pointer of the current function */
 	/* atomics (C11/C17 _Atomic; type = I8..I64; order = memory_order) */
 	IR_ATOMIC_LOAD,	/* result = *a0 */
 	IR_ATOMIC_STORE,	/* *a0 = a1 */
@@ -293,6 +294,7 @@ struct ir_func {
 	uint32_t vreg_count;		/* registers are 1 .. vreg_count */
 	struct zc_vec vreg_types;	/* enum ir_type, index = vreg */
 	int calls_alloca;
+	int saves_all_callee_saved;	/* __builtin_unwind_init: every callee-saved register is saved in the prologue */
 	struct zc_vec omp_regions;	/* struct ir_omp_region, in the order om_region_begin made them; empty (made by ir_func_new) in a function with no OpenMP region and after outlining */
 };
 
@@ -866,6 +868,11 @@ ir_vreg ir_emit_alloca(struct ir_builder *builder, struct ir_operand size, unsig
  * Emits a save of the stack position (C99 variable-length array scopes).
  */
 ir_vreg ir_emit_stacksave(struct ir_builder *builder);
+
+/*
+ * Emits a read of the frame pointer of the current function (I64).
+ */
+ir_vreg ir_emit_frameaddr(struct ir_builder *builder);
 
 /*
  * Emits a restore of a stack position from ir_emit_stacksave.

@@ -1336,6 +1336,10 @@ p64_lower_inst(
 		p64_lower_stackrestore(isel, inst);
 		break;
 
+	case IR_FRAMEADDR:
+		zc_error(isel->diag, &inst->loc, "__builtin_frame_address is not supported on this target");
+		break;
+
 	case IR_CALL:
 		p64_isel_call(isel, inst);
 		break;

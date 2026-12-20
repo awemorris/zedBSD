@@ -563,6 +563,7 @@ outline_build_child(
 
 	/* The child returns nothing and takes the context and the thread number. */
 	child = ir_func_new(state->m, child_symbol, IR_VOID, NULL, 0);
+	child->saves_all_callee_saved = func->saves_all_callee_saved;
 	ir_param_add(child, ir_pointer_type(state->m), NULL);
 	ir_param_add(child, IR_I32, NULL);
 
