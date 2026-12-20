@@ -495,6 +495,7 @@
       method = init.method !== undefined ? String(init.method) : (src ? src._method : 'GET');
       if (METHODS[method.toUpperCase()]) method = method.toUpperCase();
       if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(method)) throw new TypeError("Failed to construct 'Request': '" + method + "' is not a valid HTTP method.");
+      if (/^(connect|trace|track)$/i.test(method)) throw new TypeError("Failed to construct 'Request': '" + method + "' HTTP method is unsupported.");
       headers = requestHeaders(init.headers !== undefined ? init.headers : (src ? src._headers : undefined));
       hidden(this, '_method', method);
       hidden(this, '_headers', headers);

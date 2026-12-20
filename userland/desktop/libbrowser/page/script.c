@@ -811,7 +811,8 @@ script_access_check(
 
 /*
  * Writes the header lines a script's request goes out with: the binding's, then the Origin: of a request that is not
- * a GET or HEAD, or whose mode is CORS to another origin.  The binding has dropped the headers a script may not set.
+ * a GET or HEAD, or whose mode is CORS (a redirect may take it to another origin).  The binding has dropped the
+ * headers a script may not set.
  */
 static int
 script_request_headers(
@@ -828,7 +829,7 @@ script_request_headers(
 	if (request->headers != NULL)
 		error = wb_buffer_append_string(lines, request->headers);
 	method = request->method != NULL ? request->method : "GET";
-	if (error == 0 && ((access->mode == BIND_MODE_CORS && !access->own) || (strcmp(method, "GET") != 0 && strcmp(method, "HEAD") != 0))) {
+	if (error == 0 && (access->mode == BIND_MODE_CORS || (strcmp(method, "GET") != 0 && strcmp(method, "HEAD") != 0))) {
 		wb_buffer_init(&origin);
 		if (access->origin[0] != '\0')
 			error = wb_buffer_append_string(&origin, access->origin);

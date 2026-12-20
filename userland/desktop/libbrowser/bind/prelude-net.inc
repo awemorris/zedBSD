@@ -494,6 +494,7 @@ static const char prelude_net_source_1[] =
 	"      method = init.method !== undefined ? String(init.method) : (src ? src._method : 'GET');\n"
 	"      if (METHODS[method.toUpperCase()]) method = method.toUpperCase();\n"
 	"      if (!/^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$/.test(method)) throw new TypeError(\"Failed to construct 'Request': '\" + method + \"' is not a valid HTTP method.\");\n"
+	"      if (/^(connect|trace|track)$/i.test(method)) throw new TypeError(\"Failed to construct 'Request': '\" + method + \"' HTTP method is unsupported.\");\n"
 	"      headers = requestHeaders(init.headers !== undefined ? init.headers : (src ? src._headers : undefined));\n"
 	"      hidden(this, '_method', method);\n"
 	"      hidden(this, '_headers', headers);\n"
@@ -575,9 +576,9 @@ static const char prelude_net_source_1[] =
 	"          response._status = 0; response._statusText = ''; response._url = ''; response._type = 'opaque';\n"
 	"          resolve(response);\n"
 	"          return;\n"
-	"        }\n"
-	"        response = new Response(null, { status: status < 200 ? 200 : status, headers: new Headers() });\n";
+	"        }\n";
 static const char prelude_net_source_2[] =
+	"        response = new Response(null, { status: status < 200 ? 200 : status, headers: new Headers() });\n"
 	"        if (!(status === 204 || status === 205 || status === 304 || request._method === 'HEAD')) { response._body = new Uint8Array(buffer); response._owned = true; }\n"
 	"        if (signal && onabort && response._body === null) signal.removeEventListener('abort', onabort);\n"
 	"        response._status = status;\n"
@@ -885,9 +886,9 @@ static const char prelude_net_source_2[] =
 	"      var self = this, b, headers, got;\n"
 	"      if (this._state !== 1 || this._sent) throw new DOMException(\"Failed to execute 'send' on 'XMLHttpRequest': The object's state must be OPENED.\", 'InvalidStateError');\n"
 	"      if (this._method === 'GET' || this._method === 'HEAD') body = null;\n"
-	"      b = extractBody(body);\n"
-	"      headers = new Headers(this._headers);\n";
+	"      b = extractBody(body);\n";
 static const char prelude_net_source_3[] =
+	"      headers = new Headers(this._headers);\n"
 	"      if (b.src !== null && !headers.has('content-type') && b.type) headers.set('content-type', b.type);\n"
 	"      if (!headers.has('x-requested-with') && false) headers.set('x-requested-with', 'XMLHttpRequest');\n"
 	"      if (/^(data|blob|file):/i.test(this._url)) headers = new Headers();\n"

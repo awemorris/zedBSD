@@ -2210,6 +2210,18 @@ prelude_names_forbidden_method(
 	return 0;
 }
 
+/* Tells whether a method is one a script's request may not use (CONNECT, TRACE or TRACK, any case). */
+static int
+prelude_method_forbidden(
+	const char *method)
+{
+	size_t length;
+
+	length = strlen(method);
+	return prelude_ascii_is(method, length, "connect", 0) || prelude_ascii_is(method, length, "trace", 0) ||
+	    prelude_ascii_is(method, length, "track", 0);
+}
+
 /* Tells whether a header (its name and value) is a forbidden request-header of Fetch, which a script may not set. */
 static int
 prelude_header_forbidden(
@@ -2421,8 +2433,10 @@ prelude_send(
 		memset(&request, 0, sizeof(request));
 		request.method = has_method ? wb_buffer_string(&method) : "GET";
 		request.href = wb_buffer_string(&href);
-		status = prelude_request_headers(window, request.href, has_origin ? wb_buffer_string(&origin) : NULL,
-		    has_headers ? wb_buffer_string(&headers) : NULL, &lines);
+		status = EACCES;
+		if (!prelude_method_forbidden(request.method))
+			status = prelude_request_headers(window, request.href, has_origin ? wb_buffer_string(&origin) : NULL,
+			    has_headers ? wb_buffer_string(&headers) : NULL, &lines);
 		request.headers = lines.length != 0 ? wb_buffer_string(&lines) : NULL;
 		request.body = has_body ? (const unsigned char *)(body.data == NULL ? "" : (const char *)body.data) : NULL;
 		request.body_length = body.length;
@@ -2653,8 +2667,10 @@ prelude_sync_send(
 		memset(&request, 0, sizeof(request));
 		request.method = has_method ? wb_buffer_string(&method) : "GET";
 		request.href = wb_buffer_string(&href);
-		status = prelude_request_headers(window, request.href, has_origin ? wb_buffer_string(&origin) : NULL,
-		    has_headers ? wb_buffer_string(&headers) : NULL, &lines);
+		status = EACCES;
+		if (!prelude_method_forbidden(request.method))
+			status = prelude_request_headers(window, request.href, has_origin ? wb_buffer_string(&origin) : NULL,
+			    has_headers ? wb_buffer_string(&headers) : NULL, &lines);
 		request.headers = lines.length != 0 ? wb_buffer_string(&lines) : NULL;
 		request.body = has_body ? (const unsigned char *)(body.data == NULL ? "" : (const char *)body.data) : NULL;
 		request.body_length = body.length;
