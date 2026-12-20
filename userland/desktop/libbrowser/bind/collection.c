@@ -27,8 +27,16 @@ enum collection_kind {
 	COLLECTION_OPTIONS,
 	COLLECTION_IMAGES,
 	COLLECTION_SCRIPTS,
-	COLLECTION_EMPTY_NODE_LIST
+	COLLECTION_EMPTY_NODE_LIST,
+	COLLECTION_CHILD_NODES,
+	COLLECTION_TAG_NAME,
+	COLLECTION_CLASS_NAME,
+	COLLECTION_ELEMENT_NAME
 };
+
+/* The cached position and length are valid for the cache's Document and generation. */
+#define COLLECTION_CACHE_NODE 1U
+#define COLLECTION_CACHE_LENGTH 2U
 
 /* A wrapper retains its actual root and therefore its relevant Document owner. */
 struct collection_state {
@@ -37,6 +45,15 @@ struct collection_state {
 	enum collection_kind kind;
 	/* Duplicate lists retain their original exact name across attribute mutations. */
 	struct vm_string *name;
+	/* The folded name (a vm_string, getElementsByTagName) or the class atoms (an array, getElementsByClassName). */
+	struct vm_cell *filter;
+	/* A position remembered while the root's Document has not changed (collection_cached kinds). */
+	struct dom_document *cache_document;
+	struct dom_node *cache_node;
+	uint32_t cache_generation;
+	uint32_t cache_index;
+	uint32_t cache_length;
+	unsigned cache_valid;
 };
 
 static void collection_trace(struct vm_heap *heap, struct vm_cell *cell);
@@ -236,6 +253,8 @@ static int collection_section_rank(const struct dom_node *node);
 static struct dom_node *collection_table_next(struct collection_state *state, struct dom_node *node);
 static int collection_table_get(struct vm_realm *realm, vm_value receiver, enum collection_kind kind, vm_value *result);
 static int collection_radio(enum collection_kind kind);
+static int collection_node_list(enum collection_kind kind);
+static int collection_cached(struct collection_state *state);
 static void form_count(struct dom_element *form, struct vm_string *name, int counts[2], struct dom_node *first[2]);
 static int form_named(struct dom_element *form, struct vm_string *name, vm_value *result);
 static int form_supported(struct dom_element *form, struct vm_string *name);
@@ -306,6 +325,118 @@ bind_children(
 
 	/* Succeeded: the node retains the identity of its live element list. */
 	*result = vm_value_cell(node->children_collection);
+	return 0;
+}
+
+/*
+ * Reports the same live NodeList of child nodes on every observation.
+ */
+int
+bind_child_nodes(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	struct vm_object *wrapper;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Every kind of node has child nodes, the empty ones included. */
+	status = bind_this_node(realm, receiver, &node);
+	if (status != 0)
+		return status;
+
+	/* Publish the cache only after its complete native wrapper has been allocated. */
+	if (node->child_nodes_collection == NULL) {
+		status = collection_create(realm, node, COLLECTION_CHILD_NODES, NULL, &wrapper);
+		if (status != 0)
+			return status;
+		node->child_nodes_collection = wrapper;
+	}
+
+	/* Succeeded: the node retains the identity of its live child node list. */
+	*result = vm_value_cell(node->child_nodes_collection);
+	return 0;
+}
+
+/*
+ * Makes a live collection of the descendant elements with a qualified name.
+ */
+int
+bind_collection_tag_name(
+	struct vm_realm *realm,
+	struct dom_node *root,
+	struct vm_string *name,
+	struct vm_string *lower,
+	vm_value *result)
+{
+	struct collection_state *state;
+	struct vm_object *wrapper;
+	int status;
+
+	/* The folded spelling is stored before any further allocation can collect it. */
+	status = collection_create(realm, root, COLLECTION_TAG_NAME, name, &wrapper);
+	if (status != 0)
+		return status;
+	state = (struct collection_state *)vm_value_as_cell(wrapper->internal);
+	state->filter = &lower->cell;
+
+	/* Succeeded: the wrapper owns both spellings. */
+	*result = vm_value_cell(wrapper);
+	return 0;
+}
+
+/*
+ * Makes a live collection of the descendant elements that have every class of a list.
+ */
+int
+bind_collection_class_name(
+	struct vm_realm *realm,
+	struct dom_node *root,
+	struct vm_object *names,
+	vm_value *result)
+{
+	struct collection_state *state;
+	struct vm_object *wrapper;
+	int status;
+
+	/* The class atoms are stored before any further allocation can collect them. */
+	status = collection_create(realm, root, COLLECTION_CLASS_NAME, NULL, &wrapper);
+	if (status != 0)
+		return status;
+	state = (struct collection_state *)vm_value_as_cell(wrapper->internal);
+	state->filter = &names->cell;
+
+	/* Succeeded: the wrapper owns the atoms. */
+	*result = vm_value_cell(wrapper);
+	return 0;
+}
+
+/*
+ * Makes a live NodeList of the HTML elements of a document that have a name attribute.
+ */
+int
+bind_collection_element_name(
+	struct vm_realm *realm,
+	struct dom_node *root,
+	struct vm_string *name,
+	vm_value *result)
+{
+	struct vm_object *wrapper;
+	int status;
+
+	/* The state keeps the exact name. */
+	status = collection_create(realm, root, COLLECTION_ELEMENT_NAME, name, &wrapper);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the wrapper owns the name. */
+	*result = vm_value_cell(wrapper);
 	return 0;
 }
 
@@ -590,6 +721,14 @@ collection_trace(
 	if (state->name != NULL)
 		vm_heap_mark(heap, &state->name->cell);
 
+	/* The name filter and the remembered position are traced so a stale cache never aliases a reused address. */
+	if (state->filter != NULL)
+		vm_heap_mark(heap, state->filter);
+	if (state->cache_document != NULL)
+		vm_heap_mark(heap, &state->cache_document->node.cell);
+	if (state->cache_node != NULL)
+		vm_heap_mark(heap, &state->cache_node->cell);
+
 	/* Succeeded: every collection-owned DOM edge is traced. */
 	return;
 }
@@ -638,6 +777,10 @@ collection_create(
 		index = BIND_HTML_FORM_CONTROLS_COLLECTION;
 	if (collection_radio(kind))
 		index = BIND_RADIO_NODE_LIST;
+
+	/* The other live NodeLists use the base NodeList prototype. */
+	if (collection_node_list(kind) && !collection_radio(kind))
+		index = BIND_NODE_LIST;
 
 	/* Attribute mutations own empty NodeLists with the genuine base prototype. */
 	if (kind == COLLECTION_EMPTY_NODE_LIST)
@@ -779,8 +922,7 @@ collection_this(
 	/* NodeList and HTMLCollection are independent brands despite shared storage helpers. */
 	if (list) {
 		/* NodeList operations accept both duplicate live lists and immutable empty lists. */
-		if (!collection_radio(((struct collection_state *)cell)->kind) &&
-		    ((struct collection_state *)cell)->kind != COLLECTION_EMPTY_NODE_LIST) {
+		if (!collection_node_list(((struct collection_state *)cell)->kind)) {
 			status = bind_throw_illegal(realm);
 			if (status != VM_THROWN)
 				return status;
@@ -800,8 +942,7 @@ collection_this(
 		}
 	} else {
 		/* HTMLCollection methods cannot read either genuine NodeList kind. */
-		if (collection_radio(((struct collection_state *)cell)->kind) ||
-		    ((struct collection_state *)cell)->kind == COLLECTION_EMPTY_NODE_LIST) {
+		if (collection_node_list(((struct collection_state *)cell)->kind)) {
 			status = bind_throw_illegal(realm);
 			if (status != VM_THROWN)
 				return status;
@@ -854,6 +995,7 @@ collection_next(
 
 	/* Children never includes descendants below a direct child. */
 	if (state->kind == COLLECTION_CHILDREN ||
+	    state->kind == COLLECTION_CHILD_NODES ||
 	    state->kind == COLLECTION_TABLE_BODIES ||
 	    state->kind == COLLECTION_SECTION_ROWS ||
 	    state->kind == COLLECTION_ROW_CELLS)
@@ -928,14 +1070,47 @@ collection_matches(
 	struct dom_element *element;
 	struct vm_string *href;
 	struct dom_element *owner;
+	struct vm_object *names;
+	struct vm_string *atom;
+	uint32_t position;
 	int same;
 	int member;
+
+	/* A NodeList of child nodes holds every kind of node, doctypes, text and comments included. */
+	if (state->kind == COLLECTION_CHILD_NODES)
+		return 1;
 
 	/* Text, comments and doctypes cannot occur in an HTMLCollection. */
 	if (node->type != DOM_ELEMENT)
 		return 0;
 	if (state->kind == COLLECTION_CHILDREN)
 		return 1;
+
+	/* The name and class lists look at every namespace and every descendant element. */
+	if (state->kind == COLLECTION_TAG_NAME)
+		return bind_qualified_name_matches((struct dom_element *)node, state->name, (struct vm_string *)state->filter);
+	if (state->kind == COLLECTION_CLASS_NAME) {
+		names = (struct vm_object *)state->filter;
+		if (names->length == 0)
+			return 0;
+		for (position = 0; position < names->length; position++) {
+			atom = (struct vm_string *)vm_value_as_cell(names->elements[position]);
+			same = bind_element_has_class((struct dom_element *)node, atom);
+			if (!same)
+				return 0;
+		}
+
+		/* Succeeded: the element has every class of the list. */
+		return 1;
+	}
+	if (state->kind == COLLECTION_ELEMENT_NAME) {
+		if (((struct dom_element *)node)->ns != DOM_NS_HTML)
+			return 0;
+		href = dom_attribute_ascii((struct dom_element *)node, "name");
+		if (href == NULL)
+			return 0;
+		return vm_string_equal(href, state->name);
+	}
 
 	/* Ordinary live form ownership can include controls outside the form subtree. */
 	element = (struct dom_element *)node;
@@ -1068,20 +1243,47 @@ collection_index(
 	uint32_t index)
 {
 	struct dom_node *node;
+	uint32_t position;
+	int cached;
 	int matches;
 
-	/* Count only current members in their actual tree order. */
-	node = collection_next(state, NULL);
+	/* A remembered length rules out an index past the end without a walk. */
+	cached = collection_cached(state);
+	if (cached && (state->cache_valid & COLLECTION_CACHE_LENGTH) != 0 && index >= state->cache_length)
+		return NULL;
+
+	/* Count only current members in their actual tree order, from the remembered one when it is not past the index. */
+	if (cached && (state->cache_valid & COLLECTION_CACHE_NODE) != 0 && index >= state->cache_index) {
+		if (index == state->cache_index)
+			return state->cache_node;
+		node = collection_next(state, state->cache_node);
+		position = state->cache_index + 1U;
+	} else {
+		node = collection_next(state, NULL);
+		position = 0;
+	}
 	while (node != NULL) {
 		matches = collection_matches(state, node);
 		if (matches) {
-			if (index == 0U)
+			if (index == position) {
+				if (cached) {
+					state->cache_node = node;
+					state->cache_index = index;
+					state->cache_valid |= COLLECTION_CACHE_NODE;
+				}
 				return node;
-			index--;
+			}
+			position++;
 		}
 
 		/* Continue through the current rooted links after this candidate. */
 		node = collection_next(state, node);
+	}
+
+	/* The walk reached the end: the count is the length. */
+	if (cached) {
+		state->cache_length = position;
+		state->cache_valid |= COLLECTION_CACHE_LENGTH;
 	}
 
 	/* Succeeded: no indexed member exists, permitting ordinary property fallback. */
@@ -1191,19 +1393,19 @@ collection_get_own(
 		attributes |= VM_PROPERTY_ENUMERABLE;
 	} else {
 		/* Duplicate lists expose indices only, leaving every nonindex key ordinary. */
-		if (collection_radio(state->kind))
+		if (collection_node_list(state->kind))
 			return 0;
 
 		/* Symbols are ordinary expandos rather than legacy member names. */
 		is_string = vm_value_is_string(key);
 		if (!is_string)
 			return 0;
-		node = collection_named(state, (struct vm_string *)vm_value_as_cell(key));
-		if (node == NULL)
-			return 0;
 		visible = bind_legacy_name_visible(object, key);
 		if (visible <= 0)
 			return visible;
+		node = collection_named(state, (struct vm_string *)vm_value_as_cell(key));
+		if (node == NULL)
+			return 0;
 	}
 
 	/* Returning missing lets the VM inspect its actual ordinary own storage. */
@@ -1313,7 +1515,7 @@ collection_own_keys(
 	}
 
 	/* NodeList has no legacy supported property names. */
-	if (collection_radio(state->kind))
+	if (collection_node_list(state->kind))
 		return 0;
 
 	/* Each current member contributes its id, followed by its HTML namespace name. */
@@ -1384,7 +1586,7 @@ collection_define(
 
 	/* NodeList permits ordinary string expandos even when they match member ids or names. */
 	state = (struct collection_state *)vm_value_as_cell(object->internal);
-	if (collection_radio(state->kind))
+	if (collection_node_list(state->kind))
 		return 0;
 
 	/* A supported member name has no named setter even when a prototype hides it. */
@@ -1494,7 +1696,15 @@ collection_read_length(
 {
 	struct dom_node *node;
 	uint32_t length;
+	int cached;
 	int matches;
+
+	/* A length remembered for this tree is current. */
+	cached = collection_cached(state);
+	if (cached && (state->cache_valid & COLLECTION_CACHE_LENGTH) != 0) {
+		*result = vm_value_number((double)state->cache_length);
+		return 0;
+	}
 
 	/* Overflow is an error rather than an unsigned wrap into an empty collection. */
 	length = 0;
@@ -1509,6 +1719,12 @@ collection_read_length(
 
 		/* Continue through the current rooted links after this candidate. */
 		node = collection_next(state, node);
+	}
+
+	/* Remember the count until the tree changes. */
+	if (cached) {
+		state->cache_length = length;
+		state->cache_valid |= COLLECTION_CACHE_LENGTH;
 	}
 
 	/* Succeeded: the full unsigned member count is returned without int32 truncation. */
@@ -2403,6 +2619,52 @@ row_cells(
 
 	/* Succeeded: the correctly branded root supplies its complete SameObject live collection. */
 	return 0;
+}
+
+/* Tells whether a kind is a NodeList rather than an HTMLCollection. */
+static int
+collection_node_list(
+	enum collection_kind kind)
+{
+	/* Duplicate lists, the empty list, child nodes and getElementsByName are NodeLists. */
+	if (collection_radio(kind) ||
+	    kind == COLLECTION_EMPTY_NODE_LIST ||
+	    kind == COLLECTION_CHILD_NODES ||
+	    kind == COLLECTION_ELEMENT_NAME)
+		return 1;
+	return 0;
+}
+
+/*
+ * Tells whether the kind remembers a position and a length, and drops them
+ * when the Document it was read in has changed or is not the root's Document.
+ */
+static int
+collection_cached(
+	struct collection_state *state)
+{
+	struct dom_document *document;
+
+	/* Only the lists that depend on the root's subtree alone are remembered. */
+	if (state->kind != COLLECTION_CHILDREN &&
+	    state->kind != COLLECTION_CHILD_NODES &&
+	    state->kind != COLLECTION_TAG_NAME &&
+	    state->kind != COLLECTION_CLASS_NAME &&
+	    state->kind != COLLECTION_ELEMENT_NAME)
+		return 0;
+
+	/* A tree change, an attribute change or an adoption leaves a different Document or generation. */
+	document = state->root->document;
+	if (state->cache_document != document ||
+	    state->cache_generation != document->generation) {
+		state->cache_valid = 0;
+		state->cache_node = NULL;
+		state->cache_document = document;
+		state->cache_generation = document->generation;
+	}
+
+	/* Succeeded: the remembered position belongs to the current tree. */
+	return 1;
 }
 
 /* Tells whether a kind is a RadioNodeList: a form's controls or images of one name. */

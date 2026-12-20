@@ -197,6 +197,7 @@ struct view_kept {
 struct view_prefetch_script {
 	struct browser_view *view;
 	char *location;
+	char *final_url;
 	struct net_request *request;
 	int error;
 	int status;
@@ -5251,7 +5252,7 @@ view_commit_document(
 	if (error == 0 && scripts != NULL) {
 		for (index = 0; index < scripts->count; index++) {
 			script = *(const struct view_prefetch_script **)wb_vector_at(scripts, index);
-			error = page_add_prefetched(page, script->location, script->error, script->status, wb_buffer_string(&script->mime),
+			error = page_add_prefetched(page, script->location, script->final_url, script->error, script->status, wb_buffer_string(&script->mime),
 			    script->bytes.data, script->bytes.length);
 			if (error != 0)
 				break;
@@ -5648,6 +5649,11 @@ view_prefetch_arrived(
 		script->status = response->status;
 		error = wb_buffer_append(&script->mime, response->content_type.data, response->content_type.length);
 	}
+	if (error == 0) {
+		script->final_url = strdup(url);
+		if (script->final_url == NULL)
+			error = ENOMEM;
+	}
 	if (error == 0)
 		error = wb_buffer_append(&script->bytes, bytes, length);
 	script->error = error;
@@ -5718,6 +5724,7 @@ view_prefetch_free(
 		if (script->request != NULL)
 			page_net_cancel(script->request);
 		free(script->location);
+		free(script->final_url);
 		wb_buffer_release(&script->mime);
 		wb_buffer_release(&script->bytes);
 		free(script);

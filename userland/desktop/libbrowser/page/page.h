@@ -57,12 +57,14 @@ typedef void (*page_request_done)(void *context, struct net_request *request);
 /*
  * A parser-blocking script or a style sheet fetched before its document
  * was parsed (script.c): its location (resolved against the document's
- * URL), how the fetch ended (0, or an errno value), the response's status
- * and Content-Type, and the bytes it brought.  The page owns it from
+ * URL), the URL the response came from after its redirects (NULL when the
+ * fetch gave none), how the fetch ended (0, or an errno value), the
+ * response's status and Content-Type, and the bytes it brought.  The page owns it from
  * page_add_prefetched to page_destroy.
  */
 struct page_prefetched {
 	char *location;
+	char *final_url;
 	int error;
 	int status;
 	struct wb_buffer mime;
@@ -268,6 +270,8 @@ struct page {
 	int gate_verifying;
 	/* How many display lists of this page are being built now (their iframes ask the geometry of the tree that stands; no layout may start then). */
 	int painting;
+	/* How many works of this page are lent now (the caller of the outermost lend starts the fetches its works met). */
+	int lending;
 	/* Whether its animation frames wait for the presents of a drawing thread (frames_presented), and how many came. */
 	int frames_presented;
 	uint64_t frames;
@@ -298,7 +302,7 @@ struct page {
 	struct wb_vector images;
 	/* The <img> elements (heap roots) whose load or error event is still to be fired (struct page_image_watch *). */
 	struct wb_vector image_watches;
-	/* The locations (char *) of the http and https images a work lent to the style thread met new, fetched by the page's thread when the work came back. */
+	/* The locations (char *) of the http, https and object URL images a work lent to the style thread met new, fetched by the page's thread when the work came back. */
 	struct wb_vector images_deferred;
 	struct net_loader *loader;
 	/* The embedder's threads for the iframes (NULL: they run on the page's thread), with their context. */
@@ -536,7 +540,7 @@ int page_sheets_fire_links(struct page *page);
 
 /* The parser-blocking scripts and the style sheets fetched before a document is parsed (script.c). */
 int page_scan_scripts(const char *base, const unsigned char *bytes, size_t length, struct wb_vector *locations, struct wb_vector *kinds);
-int page_add_prefetched(struct page *page, const char *location, int error, int response_status, const char *mime, const unsigned char *bytes, size_t length);
+int page_add_prefetched(struct page *page, const char *location, const char *final_url, int error, int response_status, const char *mime, const unsigned char *bytes, size_t length);
 const struct page_prefetched *page_prefetched_find(const struct page *page, const char *location);
 
 /* Style sheets (sheets.c). */
@@ -680,6 +684,7 @@ void page_set_scroll(struct page *page, double x, double y, int user);
 struct css_engine *page_selector_engine(void *context);
 int page_grid_tracks(void *context, struct dom_node *node, int columns, struct wb_vector *sizes, int *leading, int *repeats, int *found);
 int page_node_box(void *context, struct dom_node *node, struct bind_box *box);
+int page_intersections(void *context, struct dom_document *document, struct dom_node *root, const struct bind_margins *margins, const struct bind_margins *scroll_margins, double root_rect[4], struct bind_intersection *items, size_t count);
 int page_pseudo_box(void *context, struct dom_node *node, int pseudo, struct bind_box *box);
 struct dom_node *page_hit_node(struct page *page, int x, int y, int *offset_x, int *offset_y);
 struct dom_node *page_hit_node_in(struct page *page, int x, int y, int *offset_x, int *offset_y, const struct layout_tree **found);

@@ -73,8 +73,12 @@ struct xml_error {
 	int status;
 };
 
+/* The input was decoded before parsing, so any well-formed declared encoding name is accepted. */
+#define XML_PARSE_DECODED	0x1U
+
 /* Successful parse publishes one owning model; every failure leaves *document NULL. */
 int xml_document_parse(struct xml_document **document, const unsigned char *bytes, size_t length, struct xml_error *error);
+int xml_document_parse_flags(struct xml_document **document, const unsigned char *bytes, size_t length, unsigned flags, struct xml_error *error);
 void xml_document_destroy(struct xml_document *document);
 
 #endif

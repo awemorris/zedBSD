@@ -846,6 +846,8 @@ handler_compile(
 	struct vm_cell *scope_root;
 	struct vm_function *function;
 	struct vm_cell *function_root;
+	struct vm_cell *metadata_root;
+	vm_value metadata;
 	unsigned how;
 	size_t index;
 	int status;
@@ -887,8 +889,22 @@ handler_compile(
 		how = JS_PARSE_SCOPED;
 	}
 
+	/* The function belongs to the document's own script: its errors are the page's to see. */
+	status = bind_inline_source(window, &metadata);
+	if (status == 0) {
+		metadata_root = vm_value_as_cell(metadata);
+		status = vm_heap_add_root(window->realm->heap, &metadata_root);
+	}
+	if (status != 0) {
+		if (scope_root != NULL)
+			vm_heap_remove_root(window->realm->heap, &scope_root);
+		wb_units_release(&units);
+		return status;
+	}
+
 	/* The function, or the report of why it does not compile. */
-	status = js_run_script(window->realm, units.data, units.length, how, handler, &syntax);
+	status = js_run_script_source(window->realm, units.data, units.length, how, metadata, handler, &syntax);
+	vm_heap_remove_root(window->realm->heap, &metadata_root);
 	wb_units_release(&units);
 	if (status == 0 && vm_value_is_callable(*handler)) {
 		function = (struct vm_function *)vm_value_as_cell(*handler);

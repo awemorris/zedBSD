@@ -12,7 +12,7 @@
  * elements), matches and closest parse the script's selector list with
  * the style engine's parser and match it with the cascade's matching, in
  * a style engine the host keeps for scripts.  querySelectorAll's list is
- * static, an array like getElementsByTagName's.
+ * static, an array made when asked for.
  *
  * classList is a DOMTokenList over the element's class attribute (and the
  * sandbox, relList and htmlFor lists are the same over their own attributes,

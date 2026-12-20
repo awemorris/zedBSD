@@ -112,7 +112,9 @@ page_images_init(
 /*
  * Fetches, on the page's thread, the images a work lent to the style thread
  * met new (it starts no fetch itself), as the layout would have when it met
- * them; a failure is the image's, as it is for the layout.  Reports 0.
+ * them; a failure is the image's, as it is for the layout.  The ones decided
+ * at once count in images_generation, which lays the page out again.
+ * Reports 0.
  */
 int
 page_images_fetch_deferred(
@@ -121,16 +123,28 @@ page_images_fetch_deferred(
 	struct page_image *image;
 	char **location;
 	size_t index;
+	int settled;
+	int error;
 
 	/* Each location, fetched when it is still new (a failure stays in its entry, or leaves it to the next layout). */
+	settled = 0;
 	for (index = 0; index < page->images_deferred.count; index++) {
 		location = wb_vector_at(&page->images_deferred, index);
-		(void)images_fetch(page, *location, 0, &image);
+		error = images_fetch(page, *location, 0, &image);
+		/* One decided at once (an object URL's Blob, or a request that could not start) gets no loader's callback. */
+		if (error == 0 && image->request == NULL)
+			settled = 1;
 		free(*location);
 	}
 
 	/* None waits any more. */
 	wb_vector_clear(&page->images_deferred);
+
+	/* The page is laid out again with the images decided now (once for them all), as images_arrived does for each that comes later. */
+	if (settled) {
+		page->images_generation++;
+		dom_note_change(&page->document->node, DOM_CHANGE_RESOURCE, NULL, NULL);
+	}
 	return 0;
 }
 

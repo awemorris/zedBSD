@@ -392,7 +392,7 @@ tb_declarative_shadow_host(
 	struct vm_string *name;
 
 	/* Only a whole document's parse makes declarative shadow roots, and only from a template with contents. */
-	if (p->context != NULL || template->content == NULL || template->node.parent == NULL || template->node.parent->type != DOM_ELEMENT)
+	if (!p->shadow_roots || p->context != NULL || template->content == NULL || template->node.parent == NULL || template->node.parent->type != DOM_ELEMENT)
 		return NULL;
 	name = vm_atom_from_ascii(p->heap, "shadowrootmode");
 	if (name == NULL)

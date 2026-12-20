@@ -66,6 +66,7 @@ html_parser_create(
 	p->document = document;
 	p->heap = document->heap;
 	p->scripting = scripting;
+	p->shadow_roots = 1;
 	p->frameset_ok = 1;
 	p->mode = TB_INITIAL;
 	p->insertion_point = (size_t)-1;
@@ -171,6 +172,19 @@ html_parser_fragment_root(
 {
 	/* The root, kept apart from the stack, which a stopped parse empties. */
 	return p->fragment_root;
+}
+
+/*
+ * Sets whether a template with a shadowrootmode becomes a shadow root (the
+ * default) or stays a template.
+ */
+void
+html_parser_set_shadow_roots(
+	struct html_parser *p,
+	int allow)
+{
+	/* The choice is read when each template closes. */
+	p->shadow_roots = allow != 0;
 }
 
 /*

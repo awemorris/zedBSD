@@ -461,6 +461,25 @@ struct bind_authenticator_calls {
 
 struct bind_frame_tally;
 
+/* IntersectionObserver margins: top, right, bottom, left; a bit (1U << side) set: that side is a percentage. */
+struct bind_margins {
+	double value[4];
+	unsigned percent;
+};
+
+/*
+ * One target of an IntersectionObserver: in, the target; out, whether it has a box, whether it meets the root
+ * (edges touching count) through the clipping boxes on the way, its border box and the intersection, in the viewport
+ * of the document (x, y, width, height; the intersection all zero when it does not meet).
+ */
+struct bind_intersection {
+	struct dom_node *target;
+	int found;
+	int intersects;
+	double target_rect[4];
+	double rect[4];
+};
+
 struct bind_host {
 	void *context;
 	void (*console)(void *context, int level, const char *text, size_t length);
@@ -473,6 +492,13 @@ struct bind_host {
 	struct css_engine *(*selector_engine)(void *context);
 	/* May copy no_generated_box proof even when the ordinary bounds query returns zero. */
 	int (*node_box)(void *context, struct dom_node *node, struct bind_box *box);
+	/*
+	 * Finds how the targets (elements of document) meet a root (NULL: the document's viewport; an element of the
+	 * document, or the document) grown by margins, the scroll containers on the way grown by scroll_margins; gives
+	 * the root's rectangle in the document's viewport.  0 or ENOMEM.
+	 */
+	int (*intersections)(void *context, struct dom_document *document, struct dom_node *root, const struct bind_margins *margins,
+	    const struct bind_margins *scroll_margins, double root_rect[4], struct bind_intersection *items, size_t count);
 	/* The same for the box of an element's ::before or ::after pseudo-element (CSS_PSEUDO_ELEMENT_BEFORE or _AFTER). */
 	int (*pseudo_box)(void *context, struct dom_node *node, int pseudo, struct bind_box *box);
 	/* Paints the document an <iframe> shows now and keeps it, to show while the frame holds its painting. */
@@ -701,6 +727,8 @@ void bind_window_set_device_scale(struct bind_window *window, double scale);
 void bind_window_set_screen(struct bind_window *window, int width, int height);
 /* A document's viewport (the document node) or an element was scrolled; user: by the user (its scrollend waits until the scrolls settle). 0 or ENOMEM. */
 int bind_note_scroll(struct dom_node *target, int user);
+/* Asks for a rendering update when an IntersectionObserver watches something in the window and none runs (the scroll, the layout or the document changed). 0 or ENOMEM. */
+int bind_intersection_note(struct bind_window *window);
 /* Scrolls so that an element is in view as focus() does (its scroll containers, document and frames, centered where it is out of view, to the nearer edge where it is partly in it). */
 void bind_scroll_focus_into_view(struct bind_window *window, struct dom_element *element);
 void bind_window_set_color_scheme(struct bind_window *window, int dark);
@@ -744,8 +772,11 @@ int bind_run_script(struct bind_window *window, const uint16_t *source, size_t l
 char *bind_take_navigation(struct bind_window *window, int *replace);
 int bind_navigation_pending(const struct bind_window *window);
 int bind_run_script_source(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline);
+/* Runs a classic script fetched from url (resolved, absolute); its errors are muted for the page unless url is of the document's origin. */
+int bind_run_script_external(struct bind_window *window, const uint16_t *source, size_t length, const char *url);
 int bind_checkpoint(struct bind_window *window);
 void bind_window_terminated(struct bind_window *window);
+int bind_callback_status(struct bind_window *window, int status, const char *name);
 int bind_window_was_terminated(const struct bind_window *window);
 void bind_report_exception(struct bind_window *window, vm_value exception);
 void bind_report_exception_at(struct bind_window *window, vm_value exception, unsigned line, unsigned column);

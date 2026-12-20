@@ -738,11 +738,7 @@ bind_webauthn_complete(
 	webauthn_bytes_release(&record);
 	if (status == 0) {
 		status = vm_call(realm, callback, VM_VALUE_UNDEFINED, &argument, 1, &returned);
-		if (status == VM_THROWN) {
-			bind_report_exception(window, realm->exception);
-			realm->exception = VM_VALUE_UNDEFINED;
-			status = 0;
-		}
+		status = bind_callback_status(window, status, "a security key callback");
 	} else if (status == VM_THROWN) {
 		realm->exception = VM_VALUE_UNDEFINED;
 		status = ENOMEM;

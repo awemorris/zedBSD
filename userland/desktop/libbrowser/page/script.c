@@ -144,7 +144,8 @@ static int script_range_equal_folded(const struct vm_string *string, size_t star
 static int script_kind(const struct dom_element *script);
 static int script_request(void *context, const struct bind_request *request, bind_request_done done, void *done_context, void **handle);
 static void script_request_cancel(void *context, void *handle);
-static int script_fetch_file(struct page *page, const char *href, struct wb_buffer *bytes);
+static int script_fetch_file(struct page *page, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url);
+static int script_location_url(const char *location, struct wb_buffer *out);
 static int script_scan_starts(const unsigned char *bytes, size_t length, size_t at, const char *lower);
 static size_t script_scan_find(const unsigned char *bytes, size_t length, size_t at, const char *lower);
 static int script_scan_tag(const unsigned char *bytes, size_t length, size_t *at, const char *first_name, struct wb_buffer *first, int *has_first, const char *second_name, struct wb_buffer *second, int *has_second);
@@ -212,6 +213,7 @@ page_scripts_release(
 	for (index = 0; index < page->prefetched.count; index++) {
 		prefetched = *(struct page_prefetched **)wb_vector_at(&page->prefetched, index);
 		free(prefetched->location);
+		free(prefetched->final_url);
 		wb_buffer_release(&prefetched->mime);
 		wb_buffer_release(&prefetched->bytes);
 		free(prefetched);
@@ -361,12 +363,14 @@ page_scan_scripts(
  * was parsed: how its fetch ended (an errno value, or the status and the
  * Content-Type of the response, NULL for none) and its bytes, under the
  * location it was fetched from; the parser and the sheets take it from
- * here instead of fetching it.
+ * here instead of fetching it.  final_url (NULL for none) is the URL the
+ * response came from after its redirects.
  */
 int
 page_add_prefetched(
 	struct page *page,
 	const char *location,
+	const char *final_url,
 	int error,
 	int response_status,
 	const char *mime,
@@ -389,6 +393,16 @@ page_add_prefetched(
 		return ENOMEM;
 	}
 
+	/* The URL the response came from. */
+	if (final_url != NULL) {
+		entry->final_url = strdup(final_url);
+		if (entry->final_url == NULL) {
+			free(entry->location);
+			free(entry);
+			return ENOMEM;
+		}
+	}
+
 	/* How the fetch ended, and the bytes it brought. */
 	entry->error = error;
 	entry->status = response_status;
@@ -401,6 +415,7 @@ page_add_prefetched(
 	if (status != 0) {
 		wb_buffer_release(&entry->mime);
 		wb_buffer_release(&entry->bytes);
+		free(entry->final_url);
 		free(entry->location);
 		free(entry);
 		return status;
@@ -411,6 +426,7 @@ page_add_prefetched(
 	if (status != 0) {
 		wb_buffer_release(&entry->mime);
 		wb_buffer_release(&entry->bytes);
+		free(entry->final_url);
 		free(entry->location);
 		free(entry);
 		return status;
@@ -487,6 +503,7 @@ page_start_scripts(
 	host.cookie_set = script_cookie_set;
 	host.selector_engine = page_selector_engine;
 	host.node_box = page_node_box;
+	host.intersections = page_intersections;
 	host.pseudo_box = page_pseudo_box;
 	host.frame_capture = page_frame_capture;
 	host.frame_view_transition = page_frame_view_transition;
@@ -1257,9 +1274,11 @@ script_prepare_external(
 	struct wb_buffer href;
 	struct wb_buffer location;
 	struct wb_buffer bytes;
+	struct wb_buffer final;
 	struct page_script *last;
 	struct net_url base;
 	struct net_url parsed;
+	char *location_final;
 	int remote;
 	int blank;
 	int error;
@@ -1340,11 +1359,24 @@ script_prepare_external(
 	} else if (page->loader != NULL && remote) {
 		error = net_loader_client_send(page_client(page), entry->location, NET_FETCH_SCRIPT, NULL, script_arrived, entry, &entry->request);
 	} else {
+		wb_buffer_init(&final);
 		net_http_set_kind(NET_FETCH_SCRIPT);
-		error = page_fetch(page_cookies(page), page->base, entry->location, &bytes, NULL);
+		error = page_fetch(page_cookies(page), page->base, entry->location, &bytes, &final);
 		net_http_set_kind(NET_FETCH_DOCUMENT);
 		if (error == 0)
 			error = script_decode(entry, bytes.data, bytes.length);
+
+		/* The script is of the URL its response came from, after the redirects (none when that is not known). */
+		if (error == 0) {
+			location_final = strdup(wb_buffer_string(&final));
+			if (location_final == NULL) {
+				error = ENOMEM;
+			} else {
+				free(entry->location);
+				entry->location = location_final;
+			}
+		}
+		wb_buffer_release(&final);
 		entry->ready = 1;
 	}
 
@@ -1560,6 +1592,7 @@ script_finish(
 	struct page_script *entry,
 	struct bind_window *window)
 {
+	struct wb_buffer url;
 	const char *event_type;
 	int canceled;
 	int error;
@@ -1574,11 +1607,16 @@ script_finish(
 		return error;
 	}
 
-	/* Successful bytes run; a fetch failure skips execution. */
+	/* Successful bytes run, as the script of the URL they came from; a fetch failure skips execution. */
 	if (!entry->failed) {
-		bind_window_set_current_script(window, &entry->element->node);
-		error = bind_run_script(window, entry->source.data, entry->source.length, entry->location);
-		bind_window_set_current_script(window, NULL);
+		wb_buffer_init(&url);
+		error = script_location_url(entry->location, &url);
+		if (error == 0) {
+			bind_window_set_current_script(window, &entry->element->node);
+			error = bind_run_script_external(window, entry->source.data, entry->source.length, wb_buffer_string(&url));
+			bind_window_set_current_script(window, NULL);
+		}
+		wb_buffer_release(&url);
 	}
 	event_type = "load";
 	if (entry->failed)
@@ -2542,17 +2580,18 @@ script_run_file(
 	const struct vm_string *src)
 {
 	struct wb_buffer href;
+	struct wb_buffer location;
 	struct wb_buffer path;
 	struct wb_buffer bytes;
 	struct wb_buffer line;
 	struct wb_units units;
 	const unsigned char *data;
 	size_t length;
-	size_t name_length;
 	int error;
 
-	/* The src as UTF-8, and the bytes of the file or data: URL it names. */
+	/* The src as UTF-8, and the bytes of the file or data: URL it names; location is the URL they came from. */
 	wb_buffer_init(&href);
+	wb_buffer_init(&location);
 	wb_buffer_init(&path);
 	wb_buffer_init(&bytes);
 	wb_buffer_init(&line);
@@ -2565,12 +2604,16 @@ script_run_file(
 	if (error == 0 && page_url_blank(wb_buffer_string(&href)))
 		error = EINVAL;
 	if (error == 0)
-		error = script_fetch_file(page, wb_buffer_string(&href), &bytes);
-	name_length = href.length;
-	if (name_length > SCRIPT_NAME_MAX)
-		name_length = SCRIPT_NAME_MAX;
-	if (error == 0)
-		error = wb_buffer_append(&path, href.data, name_length);
+		error = script_fetch_file(page, wb_buffer_string(&href), &bytes, &location);
+
+	/*
+	 * The script is named by the URL its response came from, after the redirects (an empty name when that is
+	 * not known, which no origin matches); a data: URL's name is cut short, as only its start tells what it is.
+	 */
+	if (error == 0 && strncmp(wb_buffer_string(&location), "data:", 5U) == 0 && location.length > SCRIPT_NAME_MAX)
+		error = wb_buffer_append(&path, location.data, SCRIPT_NAME_MAX);
+	else if (error == 0)
+		error = script_location_url(wb_buffer_string(&location), &path);
 
 	/* The bytes, as UTF-8 text without a byte order mark. */
 	data = bytes.data;
@@ -2586,7 +2629,7 @@ script_run_file(
 
 	/* The script runs, or the console says why it could not load. */
 	if (error == 0) {
-		error = bind_run_script(page->window, units.data, units.length, wb_buffer_string(&path));
+		error = bind_run_script_external(page->window, units.data, units.length, wb_buffer_string(&path));
 	} else if (error != ENOMEM) {
 		error = wb_buffer_printf(&line, "Failed to load the script %s: %s", wb_buffer_string(&href), wb_os_error_text(error));
 		if (error == 0)
@@ -2595,6 +2638,7 @@ script_run_file(
 
 	/* Frees the buffers. */
 	wb_buffer_release(&href);
+	wb_buffer_release(&location);
 	wb_buffer_release(&path);
 	wb_buffer_release(&bytes);
 	wb_buffer_release(&line);
@@ -2638,12 +2682,35 @@ script_range_equal_folded(
 	return 1;
 }
 
-/* Reads a parser-blocking script's bytes: the ones fetched before the document was parsed, or else at once. */
+/* Writes the URL of a script from its location: the absolute path of a local file becomes its file: URL, any other location is a URL already. */
+static int
+script_location_url(
+	const char *location,
+	struct wb_buffer *out)
+{
+	int error;
+
+	/* A local file's path. */
+	if (location[0] == '/') {
+		error = net_url_from_file_path(location, out);
+		return error;
+	}
+
+	/* Already a URL. */
+	error = wb_buffer_append_string(out, location);
+	return error;
+}
+
+/*
+ * Reads a parser-blocking script's bytes: the ones fetched before the document was parsed, or else at once.
+ * The URL the response came from after its redirects goes to final_url (left empty when it is not known).
+ */
 static int
 script_fetch_file(
 	struct page *page,
 	const char *href,
-	struct wb_buffer *bytes)
+	struct wb_buffer *bytes,
+	struct wb_buffer *final_url)
 {
 	const struct page_prefetched *entry;
 	struct wb_buffer location;
@@ -2662,17 +2729,22 @@ script_fetch_file(
 		if (entry->error != 0)
 			return entry->error;
 
-		/* Its bytes, copied for the caller. */
+		/* Its bytes, copied for the caller, and the URL they came from. */
 		error = wb_buffer_append(bytes, entry->bytes.data, entry->bytes.length);
 		if (error != 0)
 			return error;
+		if (entry->final_url != NULL) {
+			error = wb_buffer_append_string(final_url, entry->final_url);
+			if (error != 0)
+				return error;
+		}
 
 		/* Succeeded: the bytes fetched ahead. */
 		return 0;
 	}
 
 	/* Any other (a local file, or one the scan did not find) is read now: a web one through the loader, waited for. */
-	error = page_fetch_now(page, href, NET_FETCH_SCRIPT, bytes, NULL);
+	error = page_fetch_now(page, href, NET_FETCH_SCRIPT, bytes, final_url);
 	if (error != 0)
 		return error;
 

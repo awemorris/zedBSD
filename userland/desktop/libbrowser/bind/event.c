@@ -3630,18 +3630,14 @@ event_call_listener(
 	if (status == 0)
 		status = vm_call(realm, method, this_value, arguments, argument_count, returned);
 
-	/* An exception is reported, and the dispatch goes on. */
-	if (status == VM_THROWN) {
-		bind_report_exception(window, realm->exception);
-		realm->exception = VM_VALUE_UNDEFINED;
-		status = 0;
-	}
-
-	/* A task asked to end stops the dispatch too, without its microtasks. */
-	if (status == VM_TERMINATED)
-		bind_window_terminated(window);
-
-	/* Running out of memory stops the dispatch. */
+	/*
+	 * An exception or an error the engine could not report is said and the
+	 * dispatch goes on; a failed listener cancels nothing.  Running out of
+	 * memory or a request to end stops the dispatch.
+	 */
+	if (status != 0)
+		*returned = VM_VALUE_UNDEFINED;
+	status = bind_callback_status(window, status, "an event listener");
 	if (status != 0)
 		return status;
 

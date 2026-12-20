@@ -1129,13 +1129,16 @@ page_layout(
 	page->laid_out_visits = page->visits_generation;
 	page->layout_serial++;
 
+	/* A new layout moves what an IntersectionObserver watches (a failure for memory only loses this evaluation). */
+	(void)bind_intersection_note(page->window);
+
 	/* The changes recorded so far are in this layout (a style pass has taken the style ones already). */
 	dom_changes_clear_layout(page->document);
 
-	/* What it was made with, for the next one to take content from it. */
+	/* What it was made with (the images the work saw, not the ones its lend decided after it), for the next one to take content from it. */
 	page->reuse_engine = page->css;
 	page->reuse_gathered = page->gathered;
-	page->reuse_images = page->images_generation;
+	page->reuse_images = page->laid_out_images;
 	page->reuse_fonts = page->laid_out_fonts;
 	page->reuse_visits = page->visits_generation;
 	page->reuse_transition = page->transition_generation;
@@ -1183,8 +1186,8 @@ cleanup:
 /*
  * Runs a work that runs no script with the page's heap and document lent
  * to the style thread of its view (on this thread for a view of the
- * caller's), then fetches the images the work met new.  Reports the work's
- * outcome.
+ * caller's), then, if it is the outermost lend, fetches the images and fonts
+ * the work and the lends inside it met.  Reports the work's outcome.
  */
 int
 page_lend(
@@ -1195,12 +1198,14 @@ page_lend(
 	int borrower;
 	int error;
 
-	/* The work, on the style thread while this one waits. */
+	/* The work, on the style thread while this one waits (on this one, without a lender). */
+	page->lending++;
 	error = vm_heap_lend(page->heap, work, argument);
+	page->lending--;
 
-	/* The page's thread starts the fetches the style thread did not (a lend inside a lend leaves them to the outer one). */
+	/* The page's thread starts the fetches the works met once the outermost lend is back (a lend inside a lend, on the style thread or on this one without a lender, leaves them to the outer one). */
 	borrower = vm_thread_is_borrower();
-	if (!borrower) {
+	if (!borrower && page->lending == 0) {
 		(void)page_images_fetch_deferred(page);
 		page_fonts_fetch_wanted(page);
 	}

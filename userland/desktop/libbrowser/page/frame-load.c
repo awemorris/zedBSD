@@ -73,7 +73,6 @@ static int frame_load_url_key(const char *text, size_t length, struct wb_buffer 
 static int frame_load_current(struct frame_load *load);
 static int frame_load_activate(struct frame_load *load);
 static int frame_load_parse(struct frame_load *load, struct dom_document **document);
-static int frame_load_error_document(struct vm_heap *heap, const struct xml_error *failure, struct dom_document **document);
 static int frame_load_metadata(struct frame_load *load, struct dom_document *document);
 static int frame_load_html(struct bind_window *window, const struct wb_buffer *body);
 static int frame_load_inline(void *context, struct dom_element *script);
@@ -1986,7 +1985,7 @@ frame_load_parse(
 		xml_document_destroy(model);
 	} else if (error != ENOMEM) {
 		/* Ordinary parse errors produce a real private error Document without recovered script nodes. */
-		error = frame_load_error_document(load->page->heap, &failure, document);
+		error = xml_document_error(load->page->heap, &failure, "urn:zedbsd:xml-parser-error", DOM_CONTENT_XML, document);
 	}
 
 	/* Preserve allocation failure as a failed native task. */
@@ -1994,104 +1993,6 @@ frame_load_parse(
 		return error;
 
 	/* Succeeded: the actual native graph reflects full parse or explicit parse failure. */
-	return 0;
-}
-
-/* Builds an actual error graph whose text records the strict parser's original offset and status. */
-static int
-frame_load_error_document(
-	struct vm_heap *heap,
-	const struct xml_error *failure,
-	struct dom_document **document)
-{
-	struct dom_document *made;
-	struct dom_element *element;
-	struct dom_node *text;
-	struct vm_string *name;
-	struct vm_cell *root;
-	struct wb_units units;
-	char message[96];
-	int length;
-	int error;
-
-	/* Prepares nullable ownership before any native construction. */
-	*document = NULL;
-	root = NULL;
-	wb_units_init(&units);
-	error = vm_heap_add_root(heap, &root);
-	if (error != 0)
-		return error;
-
-	/* Creates an XML error owner without any recovered original child. */
-	made = dom_document_create(heap);
-	if (made == NULL) {
-		error = ENOMEM;
-		goto release_graph;
-	}
-
-	/* Roots the owner before allocating its error element. */
-	root = &made->node.cell;
-	made->content = DOM_CONTENT_XML;
-	name = vm_atom_from_ascii(heap, "parsererror");
-	if (name == NULL) {
-		error = ENOMEM;
-		goto release_graph;
-	}
-
-	/* Constructs the private error element in the actual native graph. */
-	element = dom_element_create(made, DOM_NS_OTHER, name, NULL);
-	if (element == NULL) {
-		error = ENOMEM;
-		goto release_graph;
-	}
-
-	/* The rooted Document owns the element before its exact URI is allocated. */
-	dom_append_child(&made->node, &element->node);
-	element->namespace_uri = vm_string_from_utf8(heap, "urn:zedbsd:xml-parser-error", 27);
-	if (element->namespace_uri == NULL) {
-		error = ENOMEM;
-		goto release_graph;
-	}
-
-	/* Embeds the strict parser's status and offset independently of resource identity. */
-	length = snprintf(message, sizeof(message), "XML parse error %d at UTF16 offset %lu", failure->status, (unsigned long)failure->offset);
-	if (length < 0) {
-		error = EIO;
-		goto release_graph;
-	}
-
-	/* Refuses any truncation before the reported length can exceed stored bytes. */
-	if ((size_t)length >= sizeof(message)) {
-		error = EOVERFLOW;
-		goto release_graph;
-	}
-
-	/* Copies only the actual formatted bytes into temporary UTF-16 storage. */
-	if (length > 0) {
-		error = wb_utf8_to_units((const unsigned char *)message, (size_t)length, &units);
-		if (error != 0)
-			goto release_graph;
-	}
-
-	/* Creates the native text before publishing the complete error graph. */
-	text = dom_text_create(made, units.data, units.length);
-	if (text == NULL) {
-		error = ENOMEM;
-		goto release_graph;
-	}
-
-	/* Publishes no original script or recovered partial tree. */
-	dom_append_child(&element->node, text);
-	*document = made;
-
-release_graph:
-	/* Releases temporary representation and root ownership on either outcome. */
-	wb_units_release(&units);
-	vm_heap_remove_root(heap, &root);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the caller receives only the complete private error graph. */
 	return 0;
 }
 
@@ -2252,6 +2153,7 @@ frame_load_inline(
 	struct net_url parsed;
 	struct wb_buffer raw;
 	struct wb_buffer location;
+	struct wb_buffer final;
 	struct wb_buffer bytes;
 	struct wb_units units;
 	int error;
@@ -2278,6 +2180,7 @@ frame_load_inline(
 		script->node.flags |= DOM_NODE_SCRIPT_STARTED;
 		wb_buffer_init(&raw);
 		wb_buffer_init(&location);
+		wb_buffer_init(&final);
 		wb_buffer_init(&bytes);
 		wb_units_init(&units);
 		memset(&base, 0, sizeof(base));
@@ -2290,15 +2193,16 @@ frame_load_inline(
 		if (error == 0)
 			error = net_url_serialize(&parsed, 0, &location);
 		if (error == 0)
-			error = page_fetch_now(page, wb_buffer_string(&location), NET_FETCH_SCRIPT, &bytes, NULL);
+			error = page_fetch_now(page, wb_buffer_string(&location), NET_FETCH_SCRIPT, &bytes, &final);
 		if (error == 0)
 			error = wb_utf8_to_units(bytes.data, bytes.length, &units);
 		if (error == 0)
-			error = bind_run_script_source(window, units.data, units.length, wb_buffer_string(&location), 0);
+			error = bind_run_script_external(window, units.data, units.length, wb_buffer_string(&final));
 		net_url_release(&base);
 		net_url_release(&parsed);
 		wb_buffer_release(&raw);
 		wb_buffer_release(&location);
+		wb_buffer_release(&final);
 		wb_buffer_release(&bytes);
 		wb_units_release(&units);
 

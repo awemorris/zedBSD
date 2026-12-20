@@ -16,4 +16,7 @@
 /* Model must be a successful immutable parse; output never borrows its storage after conversion. */
 int xml_document_project(struct vm_heap *heap, const struct xml_document *model, enum dom_document_content content, struct dom_document **created);
 
+/* A failed parse becomes a document whose only child is a parsererror element in the given namespace. */
+int xml_document_error(struct vm_heap *heap, const struct xml_error *failure, const char *uri, enum dom_document_content content, struct dom_document **created);
+
 #endif

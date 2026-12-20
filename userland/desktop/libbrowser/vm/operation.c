@@ -1261,8 +1261,99 @@ vm_error_create(
 			return status;
 	}
 
+	/* The call stack it was made in, which its stack property tells when read. */
+	status = vm_error_capture(realm, error_object);
+	if (status != 0)
+		return status;
+
 	/* Succeeded: the error. */
 	*error_value = vm_value_cell(error_object);
+	return 0;
+}
+
+/*
+ * Reads how many frames of the call stack an error keeps: Error.stackTraceLimit
+ * when it is an own number (a getter is not called), at most 100.  *kept is
+ * 0 when it is not an own number (or was deleted), where an error keeps no
+ * call stack at all, and 1 otherwise.  Returns 0 or ENOMEM.
+ */
+int
+vm_stack_limit(
+	struct vm_realm *realm,
+	uint32_t *limit,
+	int *kept)
+{
+	struct vm_property property;
+	struct vm_object *constructor;
+	vm_value key;
+	double number;
+	int found;
+	int is_number;
+
+	/* A realm without Error has no limit to read. */
+	*limit = 0;
+	*kept = 0;
+	constructor = realm->intrinsics[VM_INTRINSIC_ERROR];
+	if (constructor == NULL)
+		return 0;
+
+	/* An own data property of Error holding a number. */
+	key = vm_key_from_ascii(realm->heap, "stackTraceLimit");
+	if (key == VM_VALUE_EMPTY)
+		return ENOMEM;
+	found = vm_object_get_own_ordinary(constructor, key, &property);
+	if (found <= 0 || (property.attributes & VM_PROPERTY_ACCESSOR) != 0U)
+		return 0;
+	is_number = vm_value_is_number(*property.value);
+	if (!is_number)
+		return 0;
+	*kept = 1;
+
+	/* Between none and 100 (a number that is not at least 1, a NaN among them, is none). */
+	number = vm_value_as_number(*property.value);
+	if (number >= 100.0) {
+		*limit = 100U;
+	} else if (number >= 1.0) {
+		*limit = (uint32_t)number;
+	}
+
+	/* Succeeded: the limit. */
+	return 0;
+}
+
+/*
+ * Keeps the call stack of the realm in an Error object (its stack
+ * property tells it when it is read), as many frames as the limit says.
+ * A realm without Error keeps none.  Returns 0 or ENOMEM.
+ */
+int
+vm_error_capture(
+	struct vm_realm *realm,
+	struct vm_object *error_object)
+{
+	struct vm_stack_trace *trace;
+	uint32_t limit;
+	int kept;
+	int status;
+
+	/* Without Error there is no stack property to tell it. */
+	if (realm->intrinsics[VM_INTRINSIC_ERROR] == NULL)
+		return 0;
+
+	/* The frames, kept in the error until its stack is read. */
+	status = vm_stack_limit(realm, &limit, &kept);
+	if (status != 0)
+		return status;
+
+	/* A limit that is no number leaves the error without a call stack, and its stack undefined. */
+	if (!kept)
+		return 0;
+	status = vm_stack_capture(realm, limit, VM_VALUE_UNDEFINED, &trace);
+	if (status != 0)
+		return status;
+	error_object->internal = vm_value_cell(trace);
+
+	/* Succeeded: the stack is kept. */
 	return 0;
 }
 
