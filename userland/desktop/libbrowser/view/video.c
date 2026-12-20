@@ -59,7 +59,7 @@
 /* The most layers the board keeps at once (a video that has a picture, or is still shown, and has not ended). */
 #define VIDEO_LAYERS		8U
 
-/* How long a take may wait for its due time at most, so that a table without a due time is looked at again now and then (milliseconds). */
+/* The longest a take waits for its due time (milliseconds); a table without a due time waits for a wake alone. */
 #define VIDEO_SOURCE_WAIT_MS	1000U
 
 /* The most pictures one call lets go of after it drops its lock (a layer's two, for each layer). */
@@ -1062,7 +1062,8 @@ view_video_source_wake(
 
 /*
  * The presenter's wait: gives the engine whose picture is due first and
- * marks it as being taken from, waiting until one is due.  Returns 1 with
+ * marks it as being taken from, waiting until one is due (with none due,
+ * until a wake, an engine registered or the end).  Returns 1 with
  * the engine's registration, or 0 once the presenter is ended.
  */
 int
@@ -1124,13 +1125,16 @@ view_video_source_claim(
 			return 1;
 		}
 
-		/* Waits for the earliest due time (rounded up to a millisecond), a wake or a change of the table. */
-		wait_ms = VIDEO_SOURCE_WAIT_MS;
-		if (found != NULL) {
-			wait_ms = (soonest - now + 999999U) / 1000000U;
-			if (wait_ms > VIDEO_SOURCE_WAIT_MS)
-				wait_ms = VIDEO_SOURCE_WAIT_MS;
+		/* No engine has a due time: only a wake, an engine registered or the end changes that. */
+		if (found == NULL) {
+			wb_cond_wait(&video->source_wake, &video->lock);
+			continue;
 		}
+
+		/* Waits for the earliest due time (rounded up to a millisecond, a second at most), a wake or a change of the table. */
+		wait_ms = (soonest - now + 999999U) / 1000000U;
+		if (wait_ms > VIDEO_SOURCE_WAIT_MS)
+			wait_ms = VIDEO_SOURCE_WAIT_MS;
 		(void)wb_cond_wait_for(&video->source_wake, &video->lock, (uint32_t)wait_ms);
 	}
 }
