@@ -625,19 +625,26 @@ software_backdrop(
 
 /*
  * Draws the items of a filtered group apart from the page: twice, over black and over white, which gives each pixel's
- * color and coverage (the bitmaps have no alpha).  The filter functions work on that color and the result is laid over the
- * page inside the group's rectangle (cut to the clip).
+ * color and coverage (the bitmaps have no alpha).  The filter functions work on that color.  The result is the group's
+ * rectangle (cut to the clip) as a color (three floats per pixel) and a coverage for each pixel, which the caller frees;
+ * a rectangle of no pixels gives a width of 0.
  */
 static int
-software_group(
+software_group_colors(
 	const struct paint_list *list,
 	struct text_system *text,
 	size_t start,
 	size_t end,
 	const struct paint_scroll *scroll,
-	struct paint_bitmap *bitmap,
+	const struct paint_bitmap *bitmap,
 	const struct paint_clip *clip,
-	const struct paint_video_state *video)
+	const struct paint_video_state *video,
+	int *first_x,
+	int *first_y,
+	int *width,
+	int *height,
+	float **colors,
+	float **coverage)
 {
 	const struct paint_item *group;
 	struct paint_video_state inner;
@@ -645,27 +652,24 @@ software_group(
 	struct paint_bitmap light;
 	float *pixels;
 	float *alpha;
-	float background;
 	float over;
 	uint32_t black;
 	uint32_t white;
 	uint32_t base;
-	uint32_t alpha_byte;
 	uint32_t shift;
 	size_t total;
 	size_t at;
-	int first_x;
-	int first_y;
-	int width;
-	int height;
 	int count;
 	int index;
 	int error;
-	int x;
 	int y;
 
+	*width = 0;
+	*height = 0;
+	*colors = NULL;
+	*coverage = NULL;
 	group = wb_vector_at(&list->items, start);
-	if (!software_region(bitmap, group, paint_item_scroll(scroll, group), clip, &first_x, &first_y, &width, &height))
+	if (!software_region(bitmap, group, paint_item_scroll(scroll, group), clip, first_x, first_y, width, height))
 		return 0;
 
 	/* The group's items over black and over white. */
@@ -692,7 +696,7 @@ software_group(
 		error = software_items(list, text, start + 1, end, scroll, &light, &inner);
 
 	/* Each pixel's color and alpha, from how far white shows through. */
-	count = width * height;
+	count = *width * *height;
 	pixels = malloc((size_t)count * 3U * sizeof(float));
 	alpha = malloc((size_t)count * sizeof(float));
 	if (error == 0 && (pixels == NULL || alpha == NULL))
@@ -702,10 +706,12 @@ software_group(
 		free(alpha);
 		paint_bitmap_release(&dark);
 		paint_bitmap_release(&light);
+		*width = 0;
+		*height = 0;
 		return error;
 	}
 	for (index = 0; index < count; index++) {
-		at = (size_t)(first_y + index / width) * (size_t)bitmap->width + (size_t)(first_x + index % width);
+		at = (size_t)(*first_y + index / *width) * (size_t)bitmap->width + (size_t)(*first_x + index % *width);
 		black = dark.pixels[at];
 		white = light.pixels[at];
 		over = 0.0f;
@@ -722,6 +728,48 @@ software_group(
 		}
 	}
 	software_filter_colors(pixels, alpha, count, group->filters, group->filter_count);
+	paint_bitmap_release(&dark);
+	paint_bitmap_release(&light);
+	*colors = pixels;
+	*coverage = alpha;
+	return 0;
+}
+
+/*
+ * Draws a filtered group apart from the page and lays the result over the page, inside the group's rectangle (cut to the
+ * clip).
+ */
+static int
+software_group(
+	const struct paint_list *list,
+	struct text_system *text,
+	size_t start,
+	size_t end,
+	const struct paint_scroll *scroll,
+	struct paint_bitmap *bitmap,
+	const struct paint_clip *clip,
+	const struct paint_video_state *video)
+{
+	float *pixels;
+	float *alpha;
+	float background;
+	float over;
+	uint32_t base;
+	uint32_t alpha_byte;
+	uint32_t shift;
+	size_t at;
+	int first_x;
+	int first_y;
+	int width;
+	int height;
+	int index;
+	int error;
+	int x;
+	int y;
+
+	error = software_group_colors(list, text, start, end, scroll, bitmap, clip, video, &first_x, &first_y, &width, &height, &pixels, &alpha);
+	if (error != 0 || width == 0)
+		return error;
 
 	/* Laid over the page. */
 	for (y = 0; y < height; y++) {
@@ -743,8 +791,84 @@ software_group(
 	}
 	free(pixels);
 	free(alpha);
-	paint_bitmap_release(&dark);
-	paint_bitmap_release(&light);
+	return 0;
+}
+
+/*
+ * Finds the end of the group that starts at an index (the last item when it is not closed), for the renderers that
+ * draw a group apart.
+ */
+size_t
+paint_group_end(
+	const struct paint_list *list,
+	size_t start,
+	size_t last)
+{
+	return software_group_end(list, start, last);
+}
+
+/*
+ * Draws a filtered group apart from the page into a picture of its rectangle (cut to the clip) in the target's pixels:
+ * straight alpha, colors 0xAARRGGBB.  A rectangle of no pixels gives a width of 0.  The caller frees the pixels.
+ */
+int
+paint_software_group(
+	const struct paint_list *list,
+	struct text_system *text,
+	size_t start,
+	size_t end,
+	const struct paint_scroll *scroll,
+	int target_width,
+	int target_height,
+	const struct paint_clip *clip,
+	const struct paint_video_state *video,
+	struct paint_group_picture *out)
+{
+	struct paint_bitmap target;
+	float *pixels;
+	float *alpha;
+	float over;
+	uint32_t alpha_byte;
+	uint32_t color;
+	uint32_t channel;
+	uint32_t shift;
+	int count;
+	int index;
+	int error;
+
+	memset(out, 0, sizeof(*out));
+	memset(&target, 0, sizeof(target));
+	target.width = target_width;
+	target.height = target_height;
+	error = software_group_colors(list, text, start, end, scroll, &target, clip, video, &out->x, &out->y, &out->width, &out->height, &pixels, &alpha);
+	if (error != 0 || out->width == 0)
+		return error;
+
+	/* Each pixel as straight alpha, a coverage of nothing as nothing. */
+	count = out->width * out->height;
+	out->pixels = malloc((size_t)count * sizeof(uint32_t));
+	if (out->pixels == NULL) {
+		free(pixels);
+		free(alpha);
+		memset(out, 0, sizeof(*out));
+		return ENOMEM;
+	}
+	for (index = 0; index < count; index++) {
+		over = alpha[index] > 1.0f ? 1.0f : alpha[index];
+		if (over <= 0.0f) {
+			out->pixels[index] = 0;
+			continue;
+		}
+		alpha_byte = over >= 1.0f ? 255U : (uint32_t)(over * 255.0f + 0.5f);
+		color = alpha_byte << 24;
+		for (shift = 0; shift <= 16U; shift += 8U) {
+			channel = (uint32_t)(pixels[3 * index + (2U - shift / 8U)] * 255.0f + 0.5f);
+			color |= channel << shift;
+		}
+		out->pixels[index] = color;
+	}
+	free(pixels);
+	free(alpha);
 	return 0;
 }
 

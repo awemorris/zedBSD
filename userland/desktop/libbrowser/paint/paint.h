@@ -336,6 +336,17 @@ void paint_clips_push(struct paint_clips *clips, const struct paint_item *item, 
 void paint_clips_pop(struct paint_clips *clips);
 const struct paint_clip *paint_clips_top(const struct paint_clips *clips);
 
+/*
+ * A filtered group drawn apart by the CPU renderer, in the target's pixels, straight alpha; the caller frees pixels.
+ */
+struct paint_group_picture {
+	uint32_t *pixels;
+	int x;
+	int y;
+	int width;
+	int height;
+};
+
 /* The CPU reference renderer (software.c). */
 int paint_bitmap_create(struct paint_bitmap *bitmap, int width, int height);
 void paint_bitmap_release(struct paint_bitmap *bitmap);
@@ -343,6 +354,8 @@ int paint_software(const struct paint_list *list, struct text_system *text, layo
 int paint_software_at(const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, struct paint_video_state *video);
 int paint_video_hole(const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, struct paint_video_state *video, int *first_x, int *first_y, int *last_x, int *last_y);
 const struct img_bitmap *paint_video_picture(const struct paint_item *item, layout_unit scroll_y, struct paint_video_state *video);
+size_t paint_group_end(const struct paint_list *list, size_t start, size_t last);
+int paint_software_group(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, int target_width, int target_height, const struct paint_clip *clip, const struct paint_video_state *video, struct paint_group_picture *out);
 int paint_write_ppm(const struct paint_bitmap *bitmap, const char *path);
 uint32_t paint_canvas_pixel(uint32_t color);
 
