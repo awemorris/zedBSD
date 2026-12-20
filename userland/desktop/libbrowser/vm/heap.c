@@ -287,6 +287,10 @@ vm_stack_check(
 	if (realm->heap->stack_base == NULL)
 		return 0;
 
+	/* Lent work runs on another thread's stack: its depth is not compared with this heap's base. */
+	if (realm->heap->lent != 0U || heap_borrower)
+		return 0;
+
 	/* The distance from the base, whichever way the stack grows. */
 	here = (uintptr_t)PORTABLE_FRAME_ADDRESS();
 	base = (uintptr_t)realm->heap->stack_base;
