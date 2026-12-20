@@ -262,6 +262,8 @@ page_destroy(
 		layout_release(&page->layout);
 	if (page->previous_laid_out)
 		layout_release(&page->previous_layout);
+	if (page->transition_on)
+		layout_transition_release(&page->transition);
 	if (page->text_open)
 		text_system_close(&page->text);
 	page_media_release(page);
