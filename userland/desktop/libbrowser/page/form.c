@@ -100,6 +100,7 @@ static int form_equal_folded(const struct vm_string *string, const char *ascii);
 static int form_delete_around(struct dom_element *element, uint32_t before, uint32_t after, int *changed);
 static int form_cut_selection(struct dom_element *element, int *changed);
 static size_t form_utf8_length(const struct wb_units *units, size_t start, size_t end);
+static void form_line_at(const struct wb_units *value, layout_unit target, layout_unit line, size_t *first, size_t *last);
 
 /*
  * Tells whether the focused element takes typing: a text field, a
@@ -367,12 +368,13 @@ page_submit_form(
 /*
  * Moves the focused text control's caret to the character boundary
  * nearest a point of the document (a press in it), using the geometry the
- * display list recorded.
+ * display list recorded: in a textarea, on the line the point is on.
  */
 int
 page_place_caret(
 	struct page *page,
-	int x)
+	int x,
+	int y)
 {
 	struct layout_tree *tree;
 	struct dom_element *element;
@@ -385,13 +387,17 @@ page_place_caret(
 	layout_unit target;
 	layout_unit pen;
 	layout_unit advance;
+	layout_unit line;
+	layout_unit ascent;
 	size_t index;
+	size_t first;
+	size_t last;
 	size_t best;
 	uint16_t bullet;
 	int kind;
 	int error;
 
-	/* Only a single-line field drawn on the page has a caret to place from a point. */
+	/* Only a text control drawn on the page has a caret to place from a point. */
 	element = form_editable(page);
 	if (element == NULL)
 		return 0;
@@ -401,7 +407,7 @@ page_place_caret(
 	if (error != 0)
 		return error;
 	kind = dom_control_kind(element);
-	if (kind != DOM_CONTROL_TEXT && kind != DOM_CONTROL_PASSWORD)
+	if (kind != DOM_CONTROL_TEXT && kind != DOM_CONTROL_PASSWORD && kind != DOM_CONTROL_TEXTAREA)
 		return 0;
 	control = dom_control_of(element);
 	if (control == NULL)
@@ -428,11 +434,23 @@ page_place_caret(
 		return error;
 	}
 
+	/* The characters the point can fall between: a field's all, a textarea's on the line the point is on. */
+	first = 0;
+	last = value.length;
+	if (kind == DOM_CONTROL_TEXTAREA) {
+		error = layout_control_line(tree->text, box->style, &line, &ascent);
+		if (error != 0) {
+			wb_units_release(&value);
+			return error;
+		}
+		form_line_at(&value, (layout_unit)y * LAYOUT_UNIT - top - control->content_y, line, &first, &last);
+	}
+
 	/* The boundary nearest the point: past a character when the point is beyond its middle. */
 	pen = 0;
-	best = 0;
+	best = first;
 	bullet = 0x2022U;
-	for (index = 0; index < value.length; index++) {
+	for (index = first; index < last; index++) {
 		if (kind == DOM_CONTROL_PASSWORD)
 			error = layout_units_width(tree->text, &font, &bullet, 1, &advance);
 		else
@@ -2017,4 +2035,52 @@ form_utf8_length(
 
 	/* The run's length in UTF-8. */
 	return bytes;
+}
+
+/*
+ * Finds the characters of a textarea's value on the line at a height from
+ * its text's top, as the display list draws its lines (each ends at a line
+ * feed, which is not on it): above the first line, none at the value's
+ * start; below the last, none at its end.
+ */
+static void
+form_line_at(
+	const struct wb_units *value,
+	layout_unit target,
+	layout_unit line,
+	size_t *first,
+	size_t *last)
+{
+	size_t row;
+	size_t start;
+	size_t index;
+
+	/* Above the first line. */
+	*first = 0;
+	*last = 0;
+	if (target < 0)
+		return;
+
+	/* The line the height is in, counted from the top. */
+	row = 0;
+	if (line > 0)
+		row = (size_t)(target / line);
+
+	/* That line's characters, when the value has it. */
+	start = 0;
+	for (index = 0; index <= value->length; index++) {
+		if (index < value->length && value->data[index] != 0x0aU)
+			continue;
+		if (row == 0) {
+			*first = start;
+			*last = index;
+			return;
+		}
+		row--;
+		start = index + 1U;
+	}
+
+	/* Below the last line. */
+	*first = value->length;
+	*last = value->length;
 }
