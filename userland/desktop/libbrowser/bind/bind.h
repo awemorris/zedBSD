@@ -301,7 +301,8 @@ struct bind_image {
 /*
  * A request a script makes (fetch and XMLHttpRequest): the
  * method, the URL (resolved by the host against the page), the header lines
- * (each "Name: value" ending in CR LF, or NULL) and the body (NULL for none;
+ * (each "Name: value" ending in CR LF, or NULL; the script's, less the forbidden
+ * request-headers of Fetch, and the Referer; the host adds the Origin) and the body (NULL for none;
  * the bytes are sent as they are).  credentials and mode are what the script
  * asked for (a BIND_CREDENTIALS_* and a BIND_MODE_*): the host applies them
  * (the cookies sent and kept, and the CORS check of another origin's

@@ -1,0 +1,890 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Unit tests of the asm statement of a function body: the tree it makes, the
+ * mistakes it reports, and the IR it translates to.
+ *
+ * Every expectation is worked out by hand from the form of the statement
+ * (a template, a list of outputs, a list of inputs, a list of clobbers) and
+ * from the rules of the constraints, not from the output of the tools.
+ */
+
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+#define CHECK_IMPLEMENTATION
+#include "tests/check.h"
+#include "lib/zc.h"
+#include "lib/zc_target.h"
+#include "cpp/pp.h"
+#include "ir/ir.h"
+#include "fe/fe.h"
+#include "tests/unit/fe_testlib.h"
+
+/*
+ * One body of a function and the tree its statements dump to.
+ */
+struct dump_case {
+	const char *body;
+	const char *expected;
+};
+
+/*
+ * One statement that is a mistake and a part of the diagnostic it makes.
+ */
+struct error_case {
+	const char *body;
+	const char *text;
+};
+
+/*
+ * The declarations the statements of the cases use: unsigned a and b, an
+ * unsigned long p, a double z, a structure with a bit-field s, a register
+ * object r.
+ */
+#define DECLARATIONS "unsigned a, b; unsigned long p; double z; struct S { int f : 3; } s; register int r; "
+
+/*
+ * The declarations of the statements that must be accepted: as DECLARATIONS
+ * with an array and no register object.
+ */
+#define OK_DECLARATIONS "unsigned a, b; unsigned long p; double z; struct S { int f : 3; } s; char buf[4]; "
+
+/*
+ * The statements of the programs of this tree, as dumps (syntax-only).
+ */
+static const struct dump_case dump_cases[] = {
+	{ "{ __asm__ __volatile__(\"cpuid\" : \"=a\"(a), \"=b\"(b) : \"a\"(l), \"c\"(0)); }",
+	  "(block (asm volatile \"cpuid\" (out \"=a\" a) (out \"=b\" b) (in \"a\" l) (in \"c\" 0)))" },
+	{ "{ __asm__(\"pause\"); }",
+	  "(block (asm basic \"pause\"))" },
+	{ "{ __asm__ volatile(\"\" ::: \"memory\"); }",
+	  "(block (asm volatile \"\" memory))" },
+	{ "{ __asm__(\"addl %[y], %[x]\" : [x] \"+r\"(a) : [y] \"r\"(b)); }",
+	  "(block (asm \"addl %1, %0\" (out [x] \"+r\" a) (in [y] \"r\" b)))" },
+	{ "{ __asm__(\"movl %k[y], %0\" : \"=r\"(a) : [y] \"r\"(b)); }",
+	  "(block (asm \"movl %k1, %0\" (out \"=r\" a) (in [y] \"r\" b)))" },
+	{ "{ __asm__(\"cld\\n\\trep movsl\" : \"+D\"(d), \"+S\"(s), \"+c\"(n) : : \"memory\", \"%eax\", \"cc\", \"rax\"); }",
+	  "(block (asm \"cld\\n\\trep movsl\" (out \"+D\" d) (out \"+S\" s) (out \"+c\" n) memory (clobber \"rax\")))" },
+	{ "{ __asm__ __inline__ volatile(\"nop\" : : ); }",
+	  "(block (asm volatile \"nop\"))" },
+	{ "{ __asm__(\"x\" : \"=&r\"(a) : \"0\"(b)); }",
+	  "(block (asm \"x\" (out \"=&r\" a) (in \"0\" b)))" },
+	{ "{ __asm__(\"%%\" ::: \"r8d\", \"r15b\", \"xmm9\", \"%ah\"); }",
+	  "(block (asm \"%%\" (clobber \"r8\" \"r15\" \"xmm9\" \"rax\")))" },
+	{ "{ __asm__(\"a\\\"b\\\\c\"); }",
+	  "(block (asm basic \"a\\\"b\\\\c\"))" }
+};
+
+/*
+ * The statements that are mistakes of one sentence each, and what the
+ * diagnostic says.  The text of a mistake that is a template or a clobber
+ * names the same statement in every case.
+ */
+static const struct error_case error_cases[] = {
+	{ "__asm__ goto(\"jmp %l0\" : : : : L); L: ;", "asm goto is not supported" },
+	{ "__asm__(\"x\" : : : : );", "asm goto is not supported" },
+	{ "__asm__(L\"x\");", "the asm template must be an ordinary string literal" },
+	{ "__asm__(\"x\" : L\"=r\"(a));", "an asm constraint must be an ordinary string literal" },
+	{ "__asm__(\"x\" : : : L\"memory\");", "an asm clobber must be an ordinary string literal" },
+	{ "__asm__(\"a\\0b\");", "the asm template contains a null character" },
+	{ "__asm__(\"x\" : \"=rm\"(a));", "unsupported asm constraint '=rm'" },
+	{ "__asm__(\"x\" : \"=g\"(a));", "unsupported asm constraint '=g'" },
+	{ "__asm__(\"x\" : \"=q\"(a));", "unsupported asm constraint '=q'" },
+	{ "__asm__(\"x\" : : \"Nd\"(a));", "unsupported asm constraint 'Nd'" },
+	{ "__asm__(\"x\" : \"=&m\"(a));", "unsupported asm constraint '=&m'" },
+	{ "__asm__(\"x\" : \"=i\"(a));", "unsupported asm constraint '=i'" },
+	{ "__asm__(\"x\" : \"r\"(a));", "an asm output constraint must begin with '=' or '+'" },
+	{ "__asm__(\"x\" : : \"=r\"(a));", "'=' is only allowed in an asm output constraint" },
+	{ "__asm__(\"x\" : : \"+r\"(a));", "'+' is only allowed in an asm output constraint" },
+	{ "__asm__(\"x\" : : \"&r\"(a));", "'&' is only allowed in an asm output constraint" },
+	{ "__asm__(\"x\" : \"=r\"(1));", "asm output operand 0 is not a modifiable lvalue" },
+	{ "__asm__(\"x\" : : \"m\"(1));", "asm memory operand 0 is not an lvalue" },
+	{ "__asm__(\"x\" : \"=r\"(z));", "the type of asm operand 0 does not fit its constraint" },
+	{ "__asm__(\"x\" : \"=x\"(a));", "the type of asm operand 0 does not fit its constraint" },
+	{ "__asm__(\"x\" : : \"r\"(s));", "the type of asm operand 0 does not fit its constraint" },
+	{ "__asm__(\"x\" : : \"i\"(a));", "an asm immediate operand is not an integer constant expression" },
+	{ "__asm__(\"x\" : \"=r\"(a) : \"1\"(b));", "asm matching constraint '1' names no register output" },
+	{ "__asm__(\"x\" : \"=m\"(a) : \"0\"(b));", "asm matching constraint '0' names no register output" },
+	{ "__asm__(\"x\" : \"=r\"(a) : \"0\"(b), \"0\"(b));", "asm output 0 is matched by more than one input" },
+	{ "__asm__(\"x\" : \"+r\"(a) : \"0\"(b));", "asm output 0 is matched by more than one input" },
+	{ "__asm__(\"x\" : \"=a\"(a), \"=a\"(b));", "two asm outputs use the register 'rax'" },
+	{ "__asm__(\"x\" : : \"a\"(a), \"a\"(b));", "two asm inputs use the register 'rax'" },
+	{ "__asm__(\"x\" : \"+c\"(a) : \"c\"(b));", "two asm inputs use the register 'rcx'" },
+	{ "__asm__(\"x\" : \"=a\"(a) : \"0\"(b), \"a\"(b));", "two asm inputs use the register 'rax'" },
+	{ "__asm__(\"x\" : \"=&a\"(a) : \"a\"(b));", "an early-clobber asm output and an input use the register 'rax'" },
+	{ "__asm__(\"x\" : \"=a\"(a) : : \"eax\");", "the asm clobber 'eax' is the register of an operand" },
+	{ "__asm__(\"x\" : : : \"foo\");", "unknown asm clobber 'foo'" },
+	{ "__asm__(\"x\" : : : \"rsp\");", "the asm clobber 'rsp' is the stack pointer or the frame pointer" },
+	{ "__asm__(\"x\" : : : \"%rbp\");", "the asm clobber '%rbp' is the stack pointer or the frame pointer" },
+	{ "__asm__(\"x\" : [n] \"=r\"(a) : [n] \"r\"(b));", "duplicate asm operand name 'n'" },
+	{ "__asm__(\"%[z]\" : \"=r\"(a));", "the asm template names no operand 'z'" },
+	{ "__asm__(\"%2\" : \"=r\"(a) : \"r\"(b));", "the asm template names operand 2, but there are 2" },
+	{ "__asm__(\"%h0\" : \"=r\"(a));", "unsupported asm operand modifier 'h'" },
+	{ "__asm__(\"%l0\" : \"=r\"(a));", "unsupported asm operand modifier 'l'" },
+	{ "__asm__(\"%k0\" : \"=x\"(z));", "the asm operand modifier 'k' does not fit operand 0" },
+	{ "__asm__(\"%c0\" : \"=r\"(a));", "the asm operand modifier 'c' does not fit operand 0" },
+	{ "__asm__(\"%k0\" : \"=m\"(a));", "the asm operand modifier 'k' does not fit operand 0" },
+	{ "__asm__(\"%=\" : \"=r\"(a));", "unsupported '=' after '%' in the asm template" },
+	{ "__asm__(\"%k\" : \"=r\"(a));", "unsupported 'k' after '%' in the asm template" },
+	{ "__asm__(\"x%\" : \"=r\"(a));", "'%' at the end of the asm template" },
+	{ "__asm__(\"%[x\" : [x] \"=r\"(a));", "unterminated operand name in the asm template" },
+	{ "__asm__(\"x\" : : \"m\"(s.f));", "the address of a bit-field is required" },
+	{ "__asm__(\"x\" : : \"m\"(r));", "the address of the register object 'r' is required" }
+};
+
+/*
+ * The statements that are accepted, with what they use.
+ */
+static const char *const ok_cases[] = {
+	"__asm__(\"x\" : \"=a\"(a) : \"a\"(b));",
+	"__asm__(\"x\" : \"=&r\"(a) : \"r\"(b));",
+	"__asm__(\"x\" : \"=&a\"(a) : \"0\"(b));",
+	"__asm__(\"x\" : \"+&a\"(a));",
+	"__asm__(\"x\" : \"+m\"(a));",
+	"__asm__(\"x\" : \"=m\"(a) : \"m\"(b));",
+	"__asm__(\"x\" : : \"i\"(40));",
+	"__asm__(\"x\" : : \"n\"(-1));",
+	"__asm__(\"x\" : \"=x\"(z) : \"x\"(z));",
+	"__asm__(\"x\" : \"+x\"(z));",
+	"__asm__(\"x\" : \"=r\"(s.f));",
+	"__asm__(\"x\" : : \"r\"(&a));",
+	"__asm__(\"x\" : : \"r\"(buf));",
+	"__asm__(\"%% %0\" : \"=r\"(a));",
+	"__asm__(\"movl %c1, %0\" : \"=r\"(a) : \"i\"(5));",
+	"__asm__(\"x\" : : : \"memory\", \"cc\", \"rbx\", \"r12d\", \"xmm0\");",
+	"__asm__(\"x\" : \"=x\"(z) : \"0\"(z));",
+	"__asm__(\"movq %q1, %w0 # %b0 %k1\" : \"=r\"(a) : \"r\"(b));"
+};
+
+/*
+ * The six statements of the programs of this tree that the x86_64 code
+ * generator will have to lower, each in a function of its own.
+ */
+static const char *const tree_cases[] = {
+	"typedef unsigned int uint32_t;\nvoid f(uint32_t leaf, uint32_t subleaf)\n{ uint32_t eax, ebx, ecx, edx; __asm__ __volatile__(\"cpuid\" : \"=a\"(eax), \"=b\"(ebx), \"=c\"(ecx), \"=d\"(edx) : \"a\"(leaf), \"c\"(subleaf)); }\n",
+	"typedef unsigned int uint32_t;\nvoid f(void)\n{ uint32_t eax, ebx, ecx, edx; __asm__ __volatile__(\"cpuid\" : \"=a\"(eax), \"=b\"(ebx), \"=c\"(ecx), \"=d\"(edx) : \"a\"(1), \"c\"(0)); }\n",
+	"typedef unsigned int uint32_t;\nvoid f(void)\n{ uint32_t eax, edx; __asm__ __volatile__(\"xgetbv\" : \"=a\"(eax), \"=d\"(edx) : \"c\"(0)); }\n",
+	"typedef unsigned int uint32_t;\nvoid f(void)\n{ uint32_t low, high; __asm__ volatile(\"rdtsc\" : \"=a\"(low), \"=d\"(high)); }\n",
+	"void f(void)\n{ __asm__ __volatile__(\"pause\"); }\n",
+	"unsigned long f(unsigned long *to, const unsigned long *from, unsigned long count)\n{ __asm__ __volatile__(\"rep movsb\" : \"+D\"(to), \"+S\"(from), \"+c\"(count) : : \"memory\"); return count; }\n"
+};
+
+static int open_source(struct fe_test_unit *unit, const char *target, const char *source, enum fe_standard standard, unsigned flags);
+static void build_body(struct zc_buf *source, const char *prelude, const char *body);
+static void check_dump(const char *body, const char *expected);
+static void expect_error(const char *body, const char *text);
+static void expect_errors_in(const char *source, const char *text);
+static void expect_ok(const char *body);
+static void expect_translated(const char *source);
+static const struct ir_func *find_function(const struct ir_module *module, const char *name);
+static const struct ir_inst *find_asm(const struct ir_func *func, unsigned wanted, const struct ir_block **block, uint32_t *position);
+static int has_slot_address_taken(const struct ir_func *func, const char *name);
+
+static void test_syntax_dump(void);
+static void test_syntax_recovery(void);
+static void test_semantic_errors(void);
+static void test_accepted_statements(void);
+static void test_tree_statements(void);
+static void test_cross_cutting_errors(void);
+static void test_translation_cpuid(void);
+static void test_translation_forms(void);
+
+/*
+ * Opens source under a target and standard: 0, or -1.
+ *
+ * The test library opens every unit as C89, so the preprocessor and the
+ * keyword table follow the standard after the options change.
+ */
+static int
+open_source(
+	struct fe_test_unit *unit,
+	const char *target,
+	const char *source,
+	enum fe_standard standard,
+	unsigned flags)
+{
+	int status;
+
+	status = fe_test_open(unit, target, source, flags);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return -1;
+
+	/* The standard changes before the first token is read. */
+	if (standard != FE_STD_C89) {
+		unit->options.standard = standard;
+		if (standard == FE_STD_C11)
+			unit->pp_options.standard = PP_STD_C11;
+		else if (standard == FE_STD_C17)
+			unit->pp_options.standard = PP_STD_C17;
+		else
+			unit->pp_options.standard = PP_STD_C23;
+
+		fe_lexer_init(&unit->ctx.lexer, unit->pp, &unit->ctx.arena, unit->target, &unit->options, &unit->diag);
+	}
+
+	/* Succeeded: the unit is open. */
+	return 0;
+}
+
+/*
+ * Writes void f(void) around the declarations and the statement.
+ */
+static void
+build_body(
+	struct zc_buf *source,
+	const char *prelude,
+	const char *body)
+{
+	zc_buf_init(source);
+	zc_buf_puts(source, "void f(void)\n{ ");
+	zc_buf_puts(source, prelude);
+	zc_buf_puts(source, body);
+	zc_buf_puts(source, " }\n");
+	zc_buf_putc(source, 0);
+	(void)prelude;
+}
+
+/*
+ * Reads the body of f syntax-only and compares the dump of its statements.
+ */
+static void
+check_dump(
+	const char *body,
+	const char *expected)
+{
+	struct fe_test_unit unit;
+	struct zc_buf source;
+	struct zc_buf text;
+	const struct fe_stmt *stmt;
+	int status;
+
+	zc_buf_init(&source);
+	zc_buf_puts(&source, "void f(void)\n");
+	zc_buf_puts(&source, body);
+	zc_buf_puts(&source, "\n");
+	zc_buf_putc(&source, 0);
+	status = open_source(&unit, "x86_64", (const char *)source.data, FE_STD_C89, FE_TEST_SYNTAX_ONLY);
+	zc_buf_free(&source);
+	if (status != 0)
+		return;
+
+	fe_test_parse(&unit);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+
+	/* Dumps the body of the function. */
+	stmt = fe_test_function_body(&unit, "f");
+	CHECK(stmt != NULL);
+	if (stmt != NULL) {
+		zc_buf_init(&text);
+		fe_stmt_dump(stmt, &text);
+		zc_buf_putc(&text, 0);
+		CHECK_STR((const char *)text.data, expected);
+		zc_buf_free(&text);
+	}
+
+	fe_test_close(&unit);
+}
+
+/*
+ * Checks that a statement is a mistake with a part of the diagnostic.
+ */
+static void
+expect_error(
+	const char *body,
+	const char *text)
+{
+	struct zc_buf source;
+
+	build_body(&source, DECLARATIONS, body);
+	expect_errors_in((const char *)source.data, text);
+	zc_buf_free(&source);
+}
+
+/*
+ * Checks that a unit is refused and its diagnostics contain text.
+ */
+static void
+expect_errors_in(
+	const char *source,
+	const char *text)
+{
+	struct fe_test_unit unit;
+	int status;
+
+	status = open_source(&unit, "x86_64", source, FE_STD_C89, 0);
+	if (status != 0)
+		return;
+
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, -1);
+	CHECK(fe_test_diag_contains(&unit, text) != 0);
+	if (fe_test_diag_contains(&unit, text) == 0)
+		printf("  source: %s", source);
+
+	fe_test_close(&unit);
+}
+
+/*
+ * Checks that a statement is accepted and its IR is valid.
+ */
+static void
+expect_ok(
+	const char *body)
+{
+	struct zc_buf source;
+
+	build_body(&source, OK_DECLARATIONS, body);
+	expect_translated((const char *)source.data);
+	zc_buf_free(&source);
+}
+
+/*
+ * Checks that a unit translates to IR that passes the checks of the IR.
+ */
+static void
+expect_translated(
+	const char *source)
+{
+	struct fe_test_unit unit;
+	int status;
+
+	status = open_source(&unit, "x86_64", source, FE_STD_C89, 0);
+	if (status != 0)
+		return;
+
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	if (status != 0) {
+		printf("  source: %s", source);
+	} else {
+		CHECK_I64(ir_verify(&unit.module, &unit.diag), 0);
+	}
+
+	fe_test_close(&unit);
+}
+
+/*
+ * Returns the body of the function name in the module, or NULL.
+ */
+static const struct ir_func *
+find_function(
+	const struct ir_module *module,
+	const char *name)
+{
+	uint32_t index;
+
+	index = ir_symbol_find(module, name);
+	if (index == IR_NONE)
+		return NULL;
+
+	return ir_symbol_at(module, index)->func;
+}
+
+/*
+ * Returns the wanted-th asm instruction of a function (from 0) with its
+ * block and its position in the block, or NULL.
+ */
+static const struct ir_inst *
+find_asm(
+	const struct ir_func *func,
+	unsigned wanted,
+	const struct ir_block **block,
+	uint32_t *position)
+{
+	const struct ir_block *current;
+	const struct ir_inst *inst;
+	uint32_t block_index;
+	uint32_t index;
+
+	/* Looks at every instruction of every block in order. */
+	for (block_index = 0;
+	     block_index < ir_block_count(func);
+	     block_index++) {
+		current = ir_block_at(func, block_index);
+		for (index = 0;
+		     index < ir_inst_count(current);
+		     index++) {
+			inst = ir_inst_at(current, index);
+			if (inst->op != IR_ASM)
+				continue;
+
+			if (wanted == 0) {
+				*block = current;
+				*position = index;
+				return inst;
+			}
+
+			wanted--;
+		}
+	}
+
+	return NULL;
+}
+
+/*
+ * Tells whether the slot named name is marked address taken.
+ */
+static int
+has_slot_address_taken(
+	const struct ir_func *func,
+	const char *name)
+{
+	const struct ir_slot *slot;
+	unsigned index;
+
+	for (index = 0;
+	     index < func->slots.count;
+	     index++) {
+		slot = ir_slot_at(func, index);
+		if (slot->name != NULL && strcmp(slot->name, name) == 0)
+			return slot->address_taken;
+	}
+
+	return -1;
+}
+
+/*
+ * The tree the syntax-only mode makes: qualifiers, operand names, the
+ * clobber forms and the escapes of the template.
+ */
+static void
+test_syntax_dump(void)
+{
+	size_t index;
+
+	/* Each body is one statement, dumped as the form says. */
+	for (index = 0; index < sizeof(dump_cases) / sizeof(dump_cases[0]); index++)
+		check_dump(dump_cases[index].body, dump_cases[index].expected);
+}
+
+/*
+ * The recovery after a mistake: a mistake of meaning keeps the next
+ * statements, and a mistake of spelling drops the rest of its statement.
+ */
+static void
+test_syntax_recovery(void)
+{
+	struct fe_test_unit unit;
+	struct zc_buf text;
+	const struct fe_stmt *stmt;
+	int status;
+
+	/* Two mistakes of meaning (the letter q, the register foo): exactly two errors, and both statements read as null. */
+	status = open_source(&unit, "x86_64", "unsigned a, b;\nvoid f(void)\n{ __asm__(\"x\" : \"=q\"(a)); b = 1; __asm__(\"y\" : : : \"foo\"); b = 2; }\n", FE_STD_C89, FE_TEST_SYNTAX_ONLY);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		CHECK_U64(fe_test_error_count(&unit), 2);
+		stmt = fe_test_function_body(&unit, "f");
+		CHECK(stmt != NULL);
+		if (stmt != NULL) {
+			zc_buf_init(&text);
+			fe_stmt_dump(stmt, &text);
+			zc_buf_putc(&text, 0);
+			CHECK_STR((const char *)text.data, "(block (null) (expr (= b 1)) (null) (expr (= b 2)))");
+			zc_buf_free(&text);
+		}
+
+		fe_test_close(&unit);
+	}
+
+	/* A mistake of spelling (the list is not closed) skips to the semicolon: the next statement stays. */
+	status = open_source(&unit, "x86_64", "unsigned a, b, c;\nvoid f(void)\n{ __asm__(\"x\" : \"=r\"(a) b = 1; c = 2; }\n", FE_STD_C89, FE_TEST_SYNTAX_ONLY);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		CHECK_U64(fe_test_error_count(&unit), 1);
+		stmt = fe_test_function_body(&unit, "f");
+		CHECK(stmt != NULL);
+		if (stmt != NULL) {
+			zc_buf_init(&text);
+			fe_stmt_dump(stmt, &text);
+			zc_buf_putc(&text, 0);
+			CHECK_STR((const char *)text.data, "(block (null) (expr (= c 2)))");
+			zc_buf_free(&text);
+		}
+
+		fe_test_close(&unit);
+	}
+}
+
+/*
+ * The mistakes of meaning, one statement each, in the typed mode.
+ */
+static void
+test_semantic_errors(void)
+{
+	struct zc_buf body;
+	size_t index;
+	unsigned count;
+
+	/* Each statement is refused with its own sentence. */
+	for (index = 0; index < sizeof(error_cases) / sizeof(error_cases[0]); index++)
+		expect_error(error_cases[index].body, error_cases[index].text);
+
+	/* Eleven outputs are one too many. */
+	zc_buf_init(&body);
+	zc_buf_puts(&body, "__asm__(\"x\" : ");
+	for (count = 0; count < 11; count++) {
+		if (count > 0)
+			zc_buf_puts(&body, ", ");
+
+		zc_buf_puts(&body, "\"=r\"(a)");
+	}
+
+	zc_buf_puts(&body, ");");
+	zc_buf_putc(&body, 0);
+	expect_error((const char *)body.data, "too many asm outputs (at most 10)");
+	zc_buf_free(&body);
+
+	/* Ten '+' outputs imply ten inputs; with eleven written inputs that is thirty-one operands. */
+	zc_buf_init(&body);
+	zc_buf_puts(&body, "__asm__(\"x\" : ");
+	for (count = 0; count < 10; count++) {
+		if (count > 0)
+			zc_buf_puts(&body, ", ");
+
+		zc_buf_puts(&body, "\"+r\"(a)");
+	}
+
+	zc_buf_puts(&body, " : ");
+	for (count = 0; count < 11; count++) {
+		if (count > 0)
+			zc_buf_puts(&body, ", ");
+
+		zc_buf_puts(&body, "\"r\"(b)");
+	}
+
+	zc_buf_puts(&body, ");");
+	zc_buf_putc(&body, 0);
+	expect_error((const char *)body.data, "too many asm operands (at most 30)");
+	zc_buf_free(&body);
+
+	/* Ten '+' outputs and ten inputs are exactly thirty operands. */
+	zc_buf_init(&body);
+	zc_buf_puts(&body, "__asm__(\"x\" : ");
+	for (count = 0; count < 10; count++) {
+		if (count > 0)
+			zc_buf_puts(&body, ", ");
+
+		zc_buf_puts(&body, "\"+r\"(a)");
+	}
+
+	zc_buf_puts(&body, " : ");
+	for (count = 0; count < 10; count++) {
+		if (count > 0)
+			zc_buf_puts(&body, ", ");
+
+		zc_buf_puts(&body, "\"r\"(b)");
+	}
+
+	zc_buf_puts(&body, ");");
+	zc_buf_putc(&body, 0);
+	expect_ok((const char *)body.data);
+	zc_buf_free(&body);
+}
+
+/*
+ * The statements that are accepted in the typed mode.
+ */
+static void
+test_accepted_statements(void)
+{
+	size_t index;
+
+	/* Each statement translates and passes the IR checks. */
+	for (index = 0; index < sizeof(ok_cases) / sizeof(ok_cases[0]); index++)
+		expect_ok(ok_cases[index]);
+}
+
+/*
+ * The statements of the programs of this tree.
+ */
+static void
+test_tree_statements(void)
+{
+	size_t index;
+
+	for (index = 0; index < sizeof(tree_cases) / sizeof(tree_cases[0]); index++)
+		expect_translated(tree_cases[index]);
+}
+
+/*
+ * The mistakes that depend on the target, the standard, OpenMP and the
+ * place of the statement.
+ */
+static void
+test_cross_cutting_errors(void)
+{
+	struct fe_test_unit unit;
+	int status;
+
+	/* Another target has no asm statements yet. */
+	status = open_source(&unit, "arm64", "void f(void)\n{ __asm__(\"nop\"); }\n", FE_STD_C89, 0);
+	if (status == 0) {
+		status = fe_test_compile(&unit);
+		CHECK_I64(status, -1);
+		CHECK(fe_test_diag_contains(&unit, "asm statements are not supported on this target yet") != 0);
+		fe_test_close(&unit);
+	}
+
+	/* An atomic object is not an operand (C11). */
+	status = open_source(&unit, "x86_64", "void f(void)\n{ _Atomic int at; __asm__(\"x\" : \"=r\"(at)); }\n", FE_STD_C11, FE_TEST_NO_CODEGEN);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		CHECK(fe_test_error_count(&unit) >= 1);
+		CHECK(fe_test_diag_contains(&unit, "asm operand 0 cannot be atomic") != 0);
+		fe_test_close(&unit);
+	}
+
+	/* Operands belong to the asm statement of a function body. */
+	status = open_source(&unit, "x86_64", "unsigned a;\n__asm__(\"x\" : \"=r\"(a));\n", FE_STD_C89, FE_TEST_NO_CODEGEN);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		CHECK_U64(fe_test_error_count(&unit), 1);
+		CHECK(fe_test_diag_contains(&unit, "extended asm is only allowed inside a function") != 0);
+		fe_test_close(&unit);
+	}
+
+	/* A structured block of OpenMP cannot hold an asm statement. */
+	status = open_source(&unit, "x86_64", "void f(void)\n{\n#pragma omp parallel\n{ __asm__(\"nop\"); }\n}\n", FE_STD_C17, FE_TEST_NO_CODEGEN);
+	if (status == 0) {
+		unit.pp_options.openmp = 1;
+		unit.options.openmp = 1;
+		fe_lexer_init(&unit.ctx.lexer, unit.pp, &unit.ctx.arena, unit.target, &unit.options, &unit.diag);
+		fe_test_parse(&unit);
+		CHECK(fe_test_error_count(&unit) >= 1);
+		CHECK(fe_test_diag_contains(&unit, "an asm statement cannot be inside an OpenMP structured block") != 0);
+		fe_test_close(&unit);
+	}
+}
+
+/*
+ * The IR of the statement of cpuid: four outputs and two inputs.
+ */
+static void
+test_translation_cpuid(void)
+{
+	struct fe_test_unit unit;
+	const struct ir_func *func;
+	const struct ir_inst *inst;
+	const struct ir_block *block;
+	const struct ir_inst *after;
+	uint32_t position;
+	unsigned index;
+	int status;
+	char letters[8];
+
+	status = open_source(&unit, "x86_64", "unsigned f(unsigned l){unsigned a,b,c,d;__asm__ __volatile__(\"cpuid\":\"=a\"(a),\"=b\"(b),\"=c\"(c),\"=d\"(d):\"a\"(l),\"c\"(0U));return a^b^c^d;}\n", FE_STD_C89, 0);
+	if (status != 0)
+		return;
+
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	func = find_function(&unit.module, "f");
+	CHECK(func != NULL);
+	if (status != 0 || func == NULL) {
+		fe_test_close(&unit);
+		return;
+	}
+
+	inst = find_asm(func, 0, &block, &position);
+	CHECK(inst != NULL);
+	if (inst != NULL) {
+		CHECK(find_asm(func, 1, &block, &position) == NULL);
+		inst = find_asm(func, 0, &block, &position);
+		CHECK_U64(inst->flags & IR_FLAG_VOLATILE, IR_FLAG_VOLATILE);
+		CHECK_U64(inst->result, 0);
+		CHECK_U64(inst->type, IR_VOID);
+		CHECK_U64(inst->inline_asm->operand_count, 6);
+		CHECK_U64(inst->inline_asm->output_count, 4);
+		for (index = 0; index < 6; index++) {
+			letters[index] = inst->inline_asm->operands[index].letter;
+			CHECK_U64(inst->inline_asm->operands[index].type, IR_I32);
+		}
+
+		letters[6] = 0;
+		CHECK_STR(letters, "abcdac");
+
+		/* The outputs are addresses held in registers; the immediate input is a 0. */
+		for (index = 0; index < 4; index++) {
+			CHECK_U64(inst->inline_asm->operands[index].value.kind, IR_OPD_VREG);
+			CHECK_U64(inst->inline_asm->operands[index].flags, IR_ASM_OPD_OUT);
+		}
+
+		CHECK_U64(inst->inline_asm->operands[5].value.kind, IR_OPD_IMM);
+		CHECK_U64(inst->inline_asm->operands[5].value.u.imm, 0);
+
+		/* After the statement each output slot is loaded and stored to the variable, in order. */
+		for (index = 0; index < 4; index++) {
+			after = ir_inst_at(block, position + 1 + 2 * index);
+			CHECK_U64(after->op, IR_LOAD);
+			CHECK_U64(after->a[0].kind, IR_OPD_VREG);
+			CHECK_U64(after->a[0].u.vreg, inst->inline_asm->operands[index].value.u.vreg);
+			after = ir_inst_at(block, position + 2 + 2 * index);
+			CHECK_U64(after->op, IR_STORE);
+		}
+	}
+
+	CHECK_I64(ir_verify(&unit.module, &unit.diag), 0);
+	fe_test_close(&unit);
+}
+
+/*
+ * The IR of the other forms: a '+' output, a memory output, the memory
+ * clobber, a basic statement and the clobber registers.
+ */
+static void
+test_translation_forms(void)
+{
+	struct fe_test_unit unit;
+	const struct ir_func *func;
+	const struct ir_inst *inst;
+	const struct ir_block *block;
+	uint32_t position;
+	int status;
+
+	/* A '+' register output adds an input of its own after the written ones. */
+	status = open_source(&unit, "x86_64", "int f(int x,int y){__asm__(\"addl %1, %0\":\"+r\"(x):\"r\"(y));return x;}\n", FE_STD_C89, 0);
+	if (status == 0) {
+		status = fe_test_compile(&unit);
+		CHECK_I64(status, 0);
+		func = find_function(&unit.module, "f");
+		inst = NULL;
+		if (func != NULL)
+			inst = find_asm(func, 0, &block, &position);
+
+		CHECK(inst != NULL);
+		if (inst != NULL) {
+			CHECK_U64(inst->inline_asm->operand_count, 3);
+			CHECK_U64(inst->inline_asm->output_count, 1);
+			CHECK_U64(inst->inline_asm->operands[2].letter, '0');
+			CHECK_U64(inst->inline_asm->operands[2].flags, 0);
+			CHECK_U64(inst->flags & IR_FLAG_VOLATILE, 0);
+			CHECK_STR(inst->inline_asm->text, "addl %1, %0");
+		}
+
+		CHECK_I64(ir_verify(&unit.module, &unit.diag), 0);
+		fe_test_close(&unit);
+	}
+
+	/* A memory output is the address of the object, which then lives in memory. */
+	status = open_source(&unit, "x86_64", "int f(int v){__asm__(\"addl $5, %0\":\"+m\"(v));return v;}\n", FE_STD_C89, 0);
+	if (status == 0) {
+		status = fe_test_compile(&unit);
+		CHECK_I64(status, 0);
+		func = find_function(&unit.module, "f");
+		inst = NULL;
+		if (func != NULL)
+			inst = find_asm(func, 0, &block, &position);
+
+		CHECK(inst != NULL);
+		if (inst != NULL) {
+			CHECK_U64(inst->inline_asm->operand_count, 1);
+			CHECK_U64(inst->inline_asm->operands[0].letter, 'm');
+			CHECK_U64(inst->inline_asm->operands[0].type, IR_VOID);
+			CHECK_U64(inst->inline_asm->operands[0].flags, IR_ASM_OPD_OUT);
+		}
+
+		CHECK_I64(has_slot_address_taken(func, "v"), 1);
+		CHECK_I64(ir_verify(&unit.module, &unit.diag), 0);
+		fe_test_close(&unit);
+	}
+
+	/* The memory clobber with no operand. */
+	status = open_source(&unit, "x86_64", "void f(void){__asm__ volatile(\"\":::\"memory\");}\n", FE_STD_C89, 0);
+	if (status == 0) {
+		status = fe_test_compile(&unit);
+		CHECK_I64(status, 0);
+		func = find_function(&unit.module, "f");
+		inst = NULL;
+		if (func != NULL)
+			inst = find_asm(func, 0, &block, &position);
+
+		CHECK(inst != NULL);
+		if (inst != NULL) {
+			CHECK_U64(inst->inline_asm->operand_count, 0);
+			CHECK_U64(inst->inline_asm->flags, IR_ASM_MEMORY);
+			CHECK_STR(inst->inline_asm->text, "");
+			CHECK_U64(inst->flags & IR_FLAG_VOLATILE, IR_FLAG_VOLATILE);
+		}
+
+		CHECK_I64(ir_verify(&unit.module, &unit.diag), 0);
+		fe_test_close(&unit);
+	}
+
+	/* A basic statement is basic and not volatile on its own account. */
+	status = open_source(&unit, "x86_64", "void f(void){__asm__(\"pause\");}\n", FE_STD_C89, 0);
+	if (status == 0) {
+		status = fe_test_compile(&unit);
+		CHECK_I64(status, 0);
+		func = find_function(&unit.module, "f");
+		inst = NULL;
+		if (func != NULL)
+			inst = find_asm(func, 0, &block, &position);
+
+		CHECK(inst != NULL);
+		if (inst != NULL) {
+			CHECK_U64(inst->inline_asm->flags, IR_ASM_BASIC);
+			CHECK_U64(inst->flags & IR_FLAG_VOLATILE, 0);
+			CHECK_STR(inst->inline_asm->text, "pause");
+		}
+
+		CHECK_I64(ir_verify(&unit.module, &unit.diag), 0);
+		fe_test_close(&unit);
+	}
+
+	/* The clobbers are 64-bit names; cc is dropped. */
+	status = open_source(&unit, "x86_64", "int f(int x){__asm__(\"x\":\"=r\"(x)::\"ebx\",\"xmm3\",\"cc\");return x;}\n", FE_STD_C89, 0);
+	if (status == 0) {
+		status = fe_test_compile(&unit);
+		CHECK_I64(status, 0);
+		func = find_function(&unit.module, "f");
+		inst = NULL;
+		if (func != NULL)
+			inst = find_asm(func, 0, &block, &position);
+
+		CHECK(inst != NULL);
+		if (inst != NULL) {
+			CHECK_U64(inst->inline_asm->clobber_count, 2);
+			if (inst->inline_asm->clobber_count == 2) {
+				CHECK_STR(inst->inline_asm->clobbers[0], "rbx");
+				CHECK_STR(inst->inline_asm->clobbers[1], "xmm3");
+			}
+		}
+
+		CHECK_I64(ir_verify(&unit.module, &unit.diag), 0);
+		fe_test_close(&unit);
+	}
+}
+
+/*
+ * Runs every test of this program and reports the counts.
+ */
+int
+main(void)
+{
+	int status;
+
+	/* Runs the tests in the order they are written. */
+	test_syntax_dump();
+	test_syntax_recovery();
+	test_semantic_errors();
+	test_accepted_statements();
+	test_tree_statements();
+	test_cross_cutting_errors();
+	test_translation_cpuid();
+	test_translation_forms();
+
+	/* Prints the summary line the test runner reads. */
+	status = check_report("test_fe_asm_stmt");
+
+	/* Reports PASS, FAIL or TODO as the exit status. */
+	return status;
+}

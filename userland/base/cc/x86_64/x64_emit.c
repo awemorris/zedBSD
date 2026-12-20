@@ -454,6 +454,7 @@ x64_mnemonic(
 	case X64_JMP_TABLE:
 	case X64_JT_TARGET:
 	case X64_TLS_GD:
+	case X64_ASM:
 	case X64_ALLOCA_ADDR:
 		return NULL;
 	default:
@@ -466,6 +467,125 @@ x64_mnemonic(
 
 	/* Succeeded: the mnemonic, valid until the next call. */
 	return text;
+}
+
+/*
+ * Writes an inline assembly statement: nothing for an empty text; else a
+ * tab, the text (expanded unless basic: %% is one %, and an optional
+ * modifier k, q, w, b or c and an operand number write that operand) and
+ * a newline unless the text already ends with one.
+ *
+ * Values referenced: GCC 14 manual, gcc.gnu.org/onlinedocs/gcc-14.2.0/gcc/
+ * Extended-Asm.html (the public user documentation, not code: %% and %N
+ * in the template, and "x86 Operand Modifiers") (k: the 32-bit name, q: the 64-bit name, w: the 16-bit name,
+ * b: the low 8-bit name, c: a constant without '$').
+ */
+void
+x64_emit_asm(
+	const struct cg_asm *inline_asm,
+	struct zc_buf *out)
+{
+	const char *text;
+	const struct cg_asm_operand *operand;
+	size_t length;
+	size_t position;
+	unsigned long number;
+	unsigned size;
+	char modifier;
+	char last;
+
+	text = inline_asm->text;
+	length = strlen(text);
+
+	/* An empty text writes nothing at all. */
+	if (length == 0)
+		return;
+
+	/* The text starts on its own line, indented like an instruction. */
+	zc_buf_putc(out, '\t');
+	last = '\0';
+
+	/* A basic statement is written as it is. */
+	if (inline_asm->is_basic) {
+		zc_buf_puts(out, text);
+		last = text[length - 1];
+	}
+
+	/* An extended statement has its operands filled in. */
+	position = 0;
+	while (!inline_asm->is_basic && position < length) {
+		/* Any character but '%' is copied. */
+		if (text[position] != '%') {
+			zc_buf_putc(out, text[position]);
+			last = text[position];
+			position++;
+			continue;
+		}
+
+		/* "%%" is one '%'. */
+		position++;
+		if (text[position] == '%') {
+			zc_buf_putc(out, '%');
+			last = '%';
+			position++;
+			continue;
+		}
+
+		/* Otherwise an optional modifier letter and an operand number follow. */
+		modifier = '\0';
+		if (text[position] == 'k' || text[position] == 'q' || text[position] == 'w' || text[position] == 'b' || text[position] == 'c') {
+			modifier = text[position];
+			position++;
+		}
+
+		if (text[position] < '0' || text[position] > '9')
+			zc_internal_error(__FILE__, __LINE__, "asm text with a '%' that names no operand");
+
+		number = 0;
+		while (text[position] >= '0' && text[position] <= '9') {
+			number = number * 10 + (unsigned long)(text[position] - '0');
+			position++;
+			if (number >= inline_asm->operand_count)
+				zc_internal_error(__FILE__, __LINE__, "asm text names an operand that does not exist");
+		}
+
+		operand = &inline_asm->operands[number];
+		last = 'x';
+
+		/* A register is written at the size the modifier names, or at its own size. */
+		if (operand->kind == CG_ASM_REG) {
+			size = operand->size;
+			if (modifier == 'k')
+				size = 4;
+			else if (modifier == 'q')
+				size = 8;
+			else if (modifier == 'w')
+				size = 2;
+			else if (modifier == 'b')
+				size = 1;
+
+			x64_emit_register(out, operand->reg, size);
+			continue;
+		}
+
+		/* A memory operand is the memory its address register holds. */
+		if (operand->kind == CG_ASM_MEM) {
+			zc_buf_putc(out, '(');
+			x64_emit_register(out, operand->reg, 8);
+			zc_buf_putc(out, ')');
+			continue;
+		}
+
+		/* A constant is written with '$' unless the modifier c asks for the bare number. */
+		if (modifier != 'c')
+			zc_buf_putc(out, '$');
+
+		x64_emit_number(out, operand->imm);
+	}
+
+	/* The statement ends its line. */
+	if (last != '\n')
+		zc_buf_putc(out, '\n');
 }
 
 /* Writes one instruction line. */
@@ -489,6 +609,12 @@ x64_emit_inst(
 	/* The call that finds a thread-local address is a fixed sequence of several lines. */
 	if (inst->opcode == X64_TLS_GD) {
 		x64_emit_tls_call(module, inst, out);
+		return;
+	}
+
+	/* An inline assembly statement is the text its author wrote, with the operands filled in. */
+	if (inst->opcode == X64_ASM) {
+		x64_emit_asm(inst->inline_asm, out);
 		return;
 	}
 

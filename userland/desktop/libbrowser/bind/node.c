@@ -805,6 +805,55 @@ bind_following(
 }
 
 /*
+ * Finds the first element in tree order below a document or fragment whose
+ * id is the argument (NonElementParentNode's getElementById), or null.  An
+ * empty id is no element's ID.
+ */
+int
+bind_element_by_id(
+	struct vm_realm *realm,
+	struct dom_node *root,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *walk;
+	struct dom_attribute *attribute;
+	struct vm_string *id;
+	struct vm_string *name;
+	struct vm_cell *id_root;
+	int status;
+
+	/* The id and the attribute's name. */
+	status = bind_to_string(realm, js_argument(args, count, 0), &id);
+	if (status != 0)
+		return status;
+	id_root = &id->cell;
+	status = vm_heap_add_root(realm->heap, &id_root);
+	if (status != 0)
+		return status;
+	name = vm_atom_from_ascii(realm->heap, "id");
+	vm_heap_remove_root(realm->heap, &id_root);
+	if (name == NULL)
+		return ENOMEM;
+
+	/* The first element whose id attribute has the value; an empty id matches none. */
+	walk = NULL;
+	if (id->length != 0) {
+		for (walk = bind_following(root, root); walk != NULL; walk = bind_following(walk, root)) {
+			if (walk->type != DOM_ELEMENT)
+				continue;
+			attribute = dom_element_find_attribute((struct dom_element *)walk, DOM_NS_NONE, name);
+			if (attribute != NULL && vm_string_equal(attribute->value, id))
+				break;
+		}
+	}
+
+	/* The element, or null. */
+	return bind_wrap_or_null(bind_window_of(realm), walk, result);
+}
+
+/*
  * Reports a node's first element child, or NULL.
  */
 struct dom_element *

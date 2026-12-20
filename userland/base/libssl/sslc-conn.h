@@ -101,6 +101,9 @@ struct sslc_transport {
  * sslc_conn_write call already sealed (OpenSSL's retry rule).
  * flags: SSLC_CONN_ bits.  empty counts records without progress.
  * reason, os_error and alert_received describe the last failure.
+ * alpn_selected is the protocol the server selected in ALPN, copied when
+ * the handshake is done and kept until the connection is freed (a later
+ * failure wipes the handshake, not this).
  */
 struct sslc_conn {
 	struct sslc_hs_config config;
@@ -123,6 +126,8 @@ struct sslc_conn {
 	unsigned reason;
 	int os_error;
 	unsigned alert_received;
+	uint8_t alpn_selected[SSLC_ALPN_NAME_MAX];
+	size_t alpn_selected_size;
 };
 
 /* The bits of flags. */

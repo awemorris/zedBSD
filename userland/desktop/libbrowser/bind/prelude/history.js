@@ -563,7 +563,11 @@
     function fireNavigate(o) {
       var t, controller, event, n, dispatched, intercepted, from, promises, i;
       // A document with an opaque origin has no navigate events: a navigation is only carried out.
-      if (native.isOpaque()) { upcomingTracker = null; if (o.sameDocument && o.commit) o.commit(); return; }
+      if (native.isOpaque()) {
+        upcomingTracker = null;
+        if (o.sameDocument) { if (o.commit) o.commit(); } else leaveForDocument(o);
+        return;
+      }
       if (initialBlank() && !o.sameDocument) {
         // The initial about:blank document is replaced by what it navigates to: no navigate event, and nothing settles.
         upcomingTracker = null;
@@ -1013,6 +1017,8 @@
       if (g.name === name) return g;
       found = namedIn(g, name, null, 0);
       if (found) return found;
+      // A sandboxed document navigates no window but itself and its descendants (the top, by name too, needs allow-top-navigation).
+      if (native.sandboxFlags() & SANDBOX_NAVIGATION) return null;
       // The top of the same-origin ancestors, and the frames of its whole tree besides this window's own.
       root = g;
       try {
@@ -1028,16 +1034,36 @@
       try { w.location.href = u; } catch (e) { return null; }
       return true;
     }
+    // The sandboxing flags (the BIND_SANDBOX_* bits of bind/internal.h) the navigations below look at.
+    var SANDBOX_POPUPS = 0x1, SANDBOX_TOP = 0x2, SANDBOX_TOP_USER = 0x4, SANDBOX_FORMS = 0x10, SANDBOX_ESCAPE = 0x40, SANDBOX_NAVIGATION = 0x200;
+    // Whether this document's sandbox lets it navigate the top-level window (a user's navigation, or a script's).
+    function topAllowed(user) {
+      var f = native.sandboxFlags();
+      if (g.top === g) return true;
+      return !(f & SANDBOX_TOP) || (user && !(f & SANDBOX_TOP_USER));
+    }
+    function sandboxRefused(what, u) {
+      console.error("Unsafe attempt to initiate navigation for frame with URL '" + u + "' from a sandboxed frame: " + what + '.');
+      return false;
+    }
     function navigateTarget(name, u, source, formData, user) {
-      var w;
-      if (/^\s*_top\s*$/i.test(name)) w = sameOriginWindow(g.top) || (user ? otherOrigin(g.top, u) : null);
-      else if (/^\s*_parent\s*$/i.test(name)) w = sameOriginWindow(g.parent) || (user ? otherOrigin(g.parent, u) : null);
-      else {
+      var w, f = native.sandboxFlags();
+      if (/^\s*_top\s*$/i.test(name) || (/^\s*_parent\s*$/i.test(name) && g.parent === g.top)) {
+        if (!topAllowed(user)) return sandboxRefused("the 'allow-top-navigation' permission is not set", u);
+        w = sameOriginWindow(g.top) || (user ? otherOrigin(g.top, u) : null);
+      } else if (/^\s*_parent\s*$/i.test(name)) {
+        if (f & SANDBOX_NAVIGATION) return sandboxRefused('the target is not its own descendant', u);
+        w = sameOriginWindow(g.parent) || (user ? otherOrigin(g.parent, u) : null);
+      } else {
         w = /^\s*_blank\s*$/i.test(name) ? null : namedFrame(name);
         // A window of another origin is navigated through its location's href.
         if (w && !sameOriginWindow(w)) w = otherOrigin(w, u);
-        // A user's click with no window to open it in (no tab here) navigates the top.
-        if (!w && user) w = sameOriginWindow(g.top) || otherOrigin(g.top, u);
+        // A user's click with no window to open it in (no tab here) navigates the top, which a sandbox allows only for a popup that escapes it.
+        if (!w && user) {
+          if (f & SANDBOX_POPUPS) return sandboxRefused("the 'allow-popups' permission is not set", u);
+          if ((f & SANDBOX_ESCAPE) && !topAllowed(true)) return sandboxRefused("the 'allow-popups-to-escape-sandbox' permission is not set", u);
+          w = sameOriginWindow(g.top) || otherOrigin(g.top, u);
+        }
       }
       if (w === true) return true;
       if (!w) return false;
@@ -1270,12 +1296,16 @@
       if (!form.isConnected || method === 'dialog') return;
       u = resolveURL(action === null || action === '' ? docURL() : action);
       if (u === null) return;
+      if (native.sandboxFlags() & SANDBOX_FORMS) {
+        console.error("Blocked form submission to '" + u + "' because the form's frame is sandboxed and the 'allow-forms' permission is not set.");
+        return;
+      }
       if (target !== null && !/^\s*(_self)?\s*$/i.test(target) && !(/^\s*_(top|parent)\s*$/i.test(target) && g.top === g)) {
         // Another window's navigation: a GET goes there with the entries as the query.
         data = typeof g.FormData === 'function' ? new g.FormData(form) : null;
         if (data && submitter && submitter.name) data.append(submitter.name, submitter.value);
         if (method !== 'post') {
-          query = data ? new URLSearchParams(data).toString() : '';
+          query = data ? native.formQuery(form, Array.from(data, function (e) { return [e[0], typeof e[1] === 'string' ? e[1] : e[1].name]; })) : '';
           u = withQuery(u, query);
           data = null;
         }
@@ -1287,7 +1317,7 @@
       source = submitter || form;
       handling = native.loadEnded() ? 'auto' : 'replace';
       if (method !== 'post') {
-        query = data ? new URLSearchParams(data).toString() : '';
+        query = data ? native.formQuery(form, Array.from(data, function (e) { return [e[0], typeof e[1] === 'string' ? e[1] : e[1].name]; })) : '';
         u = withQuery(u, query);
         data = null;
       }

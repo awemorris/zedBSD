@@ -13,6 +13,7 @@
 // decodeText(buffer, label, sniff) reads bytes in the encoding a label names (sniff 1: an HTML meta prescan, 2: an XML
 // declaration, when the label names none) as [text, encodingNumber], and
 // parseDocument(text, type, unsafe, url, mime, encodingNumber) makes the document of a response (null when the XML is not well formed).
+// The native send drops the forbidden request-headers of Fetch from a script's lines and adds the Referer (the host adds the Origin).
 // tools/gen-prelude.py makes bind/prelude-net.inc from this file.
 (function (native, g) {
   'use strict';
@@ -134,24 +135,47 @@
     if (/[\0\r\n]/.test(value)) throw new TypeError("Failed to execute on 'Headers': Invalid value");
     return value;
   }
+  // A forbidden request-header (Fetch) is never sent for a script: the headers of a Request ignore it.
+  var FORBIDDEN = ['accept-charset', 'accept-encoding', 'access-control-request-headers', 'access-control-request-method', 'connection',
+    'content-length', 'cookie', 'cookie2', 'date', 'dnt', 'expect', 'host', 'keep-alive', 'origin', 'referer', 'set-cookie', 'te', 'trailer',
+    'transfer-encoding', 'upgrade', 'via'];
+  function forbiddenHeader(n, v) {
+    if (FORBIDDEN.indexOf(n) >= 0 || n.indexOf('proxy-') === 0 || n.indexOf('sec-') === 0) return true;
+    if (n === 'x-http-method' || n === 'x-http-method-override' || n === 'x-method-override')
+      return String(v).split(',').some(function (m) { return /^(connect|trace|track)$/i.test(m.replace(/^[\t ]+|[\t ]+$/g, '')); });
+    return false;
+  }
+  function fillHeaders(self, init) {
+    if (init === undefined || init === null) return;
+    if (init instanceof Headers) {
+      // A guarded object takes the entries through append, which drops the forbidden ones and (here) any a Headers object
+      // would refuse; another copies them as they are.
+      init._list.forEach(function (p) {
+        if (self._guard !== 'request') { self._list.push([p[0], p[1]]); return; }
+        try { self.append(p[0], p[1]); } catch (e) { /* an entry the Headers object refuses is dropped */ }
+      });
+      return;
+    }
+    if (typeof init[Symbol.iterator] === 'function') {
+      Array.from(init).forEach(function (p) {
+        p = Array.from(p);
+        if (p.length !== 2) throw new TypeError("Failed to construct 'Headers': Invalid value");
+        self.append(p[0], p[1]);
+      });
+      return;
+    }
+    Object.keys(init).forEach(function (k) { self.append(k, init[k]); });
+  }
+  function requestHeaders(init) { var h = new Headers(); h._guard = 'request'; fillHeaders(h, init); return h; }
   class Headers {
     constructor(init) {
-      var self = this;
       hidden(this, '_list', []);
-      if (init === undefined || init === null) return;
-      if (init instanceof Headers) { init._list.forEach(function (p) { self._list.push([p[0], p[1]]); }); return; }
-      if (typeof init[Symbol.iterator] === 'function') {
-        Array.from(init).forEach(function (p) {
-          p = Array.from(p);
-          if (p.length !== 2) throw new TypeError("Failed to construct 'Headers': Invalid value");
-          self.append(p[0], p[1]);
-        });
-        return;
-      }
-      Object.keys(init).forEach(function (k) { self.append(k, init[k]); });
+      hidden(this, '_guard', 'none');
+      fillHeaders(this, init);
     }
     append(name, value) {
       var n = normName(name), v = normValue(value), i;
+      if (this._guard === 'request' && forbiddenHeader(n, v)) return;
       for (i = 0; i < this._list.length; i++) {
         if (this._list[i][0] === n) {
           if (n === 'set-cookie') break;
@@ -160,7 +184,7 @@
       }
       this._list.push([n, v]);
     }
-    delete(name) { var n = normName(name); this._list = this._list.filter(function (p) { return p[0] !== n; }); }
+    delete(name) { var n = normName(name); if (this._guard === 'request' && forbiddenHeader(n, '')) return; this._list = this._list.filter(function (p) { return p[0] !== n; }); }
     get(name) {
       var n = normName(name), i;
       for (i = 0; i < this._list.length; i++) if (this._list[i][0] === n) return this._list[i][1];
@@ -170,6 +194,7 @@
     has(name) { return this.get(name) !== null; }
     set(name, value) {
       var n = normName(name), v = normValue(value), i, found = false, out = [];
+      if (this._guard === 'request' && forbiddenHeader(n, v)) return;
       for (i = 0; i < this._list.length; i++) {
         if (this._list[i][0] === n) { if (!found) { out.push([n, v]); found = true; } }
         else out.push(this._list[i]);
@@ -470,7 +495,8 @@
       method = init.method !== undefined ? String(init.method) : (src ? src._method : 'GET');
       if (METHODS[method.toUpperCase()]) method = method.toUpperCase();
       if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(method)) throw new TypeError("Failed to construct 'Request': '" + method + "' is not a valid HTTP method.");
-      headers = new Headers(init.headers !== undefined ? init.headers : (src ? src._headers : undefined));
+      if (/^(connect|trace|track)$/i.test(method)) throw new TypeError("Failed to construct 'Request': '" + method + "' HTTP method is unsupported.");
+      headers = requestHeaders(init.headers !== undefined ? init.headers : (src ? src._headers : undefined));
       hidden(this, '_method', method);
       hidden(this, '_headers', headers);
       b = init.body !== undefined ? extractBody(init.body) : (src ? { src: src._body, type: null } : { src: null, type: null });
@@ -538,9 +564,6 @@
       abortReason = function () { return signal.reason !== undefined ? signal.reason : new DOMException('signal is aborted without reason', 'AbortError'); };
       if (signal && signal.aborted) { reject(abortReason()); return; }
       headers = new Headers(request._headers);
-      if (!headers.has('referer') && g.location && /^https?:/.test(g.location.href)) headers.set('referer', g.location.href.split('#')[0]);
-      if (!headers.has('origin') && g.location && /^https?:/.test(g.location.href) && (request._method !== 'GET' && request._method !== 'HEAD' || request._mode === 'cors'))
-        headers.set('origin', g.location.origin);
       body = request._body;
       if (/^(data|blob|file):/i.test(request._url)) headers = new Headers();
       id = startRequest(request._method, request._url, headerLines(headers), body, function (error, status, finalUrl, lines, buffer) {
@@ -816,7 +839,9 @@
     }
     setRequestHeader(name, value) {
       if (this._state !== 1 || this._sent) throw new DOMException("Failed to execute 'setRequestHeader' on 'XMLHttpRequest': The object's state must be OPENED.", 'InvalidStateError');
-      this._headers.append(name, value);
+      var n = normName(name), v = normValue(value);
+      if (forbiddenHeader(n, v)) return;
+      this._headers.append(n, v);
     }
     overrideMimeType(mime) {
       if (this._state >= 3) throw new DOMException("Failed to execute 'overrideMimeType' on 'XMLHttpRequest': MimeType cannot be overridden when the state is LOADING or DONE.", 'InvalidStateError');
@@ -865,9 +890,6 @@
       headers = new Headers(this._headers);
       if (b.src !== null && !headers.has('content-type') && b.type) headers.set('content-type', b.type);
       if (!headers.has('x-requested-with') && false) headers.set('x-requested-with', 'XMLHttpRequest');
-      if (!headers.has('referer') && /^https?:/.test(g.location.href)) headers.set('referer', g.location.href.split('#')[0]);
-      if (!headers.has('origin') && /^https?:/.test(g.location.href))
-        headers.set('origin', g.location.origin);
       if (/^(data|blob|file):/i.test(this._url)) headers = new Headers();
       this._sent = true;
       fire(this, 'loadstart');

@@ -1552,6 +1552,23 @@ test_control_flow(void)
 }
 
 /*
+ * Checks inline assembly: an empty statement does nothing, and any other
+ * cannot be interpreted.
+ */
+static void
+test_inline_asm(void)
+{
+	/* An empty template with no operands, even one that clobbers memory, runs as no instruction. */
+	expect_exit("empty asm", "func $main global () -> i32 {\nb0:\n  asm \"\" () memory !volatile\n  ret 7\n}\n", 7);
+
+	/* A template with an instruction traps, with a message that says why. */
+	expect_end(&zc_target_x86_64, NULL, "pause", "func $main global () -> i32 {\nb0:\n  asm \"pause\" () basic !volatile\n  ret 0\n}\n", IR_INTERP_TRAP, "asm cannot be interpreted");
+
+	/* An empty template with an operand traps too: the operand would have to get a value. */
+	expect_end(&zc_target_x86_64, NULL, "empty with operand", "func $main global () -> i32 {\n  slot s0 size 4 align 4 taken\nb0:\n  v1 = slotaddr s0\n  asm \"\" (out r.i32 [v1]) !volatile\n  ret 0\n}\n", IR_INTERP_TRAP, "asm cannot be interpreted");
+}
+
+/*
  * Checks global objects: their images, pointers written by relocations to
  * objects and functions, and a symbol's address plus an offset.
  */
@@ -2587,6 +2604,7 @@ main(void)
 	test_argv();
 	test_thread_local_as_global();
 	test_control_flow();
+	test_inline_asm();
 	test_globals();
 	test_entry();
 	test_stack_save_restore();

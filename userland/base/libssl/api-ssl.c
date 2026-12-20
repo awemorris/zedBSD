@@ -561,6 +561,8 @@ SSL_new(
 	ssl->options = ctx->options;
 	ssl->verify_mode = ctx->verify_mode;
 	ssl->verify_callback = ctx->verify_callback;
+	memcpy(ssl->alpn, ctx->alpn, ctx->alpn_size);
+	ssl->alpn_size = ctx->alpn_size;
 
 	cryc_os_mutex_unlock(&ctx->lock);
 
@@ -752,6 +754,124 @@ SSL_get0_param(
 
 	/* Succeeded: the parameters inside the SSL. */
 	return &ssl->param;
+}
+
+/*
+ * Sets the protocols a ClientHello of SSLs made after offers in ALPN, in
+ * the wire form (each name a length byte of 1 to 255 and its bytes, in
+ * preference order); protos_len 0, or protos NULL, offers none.  The list
+ * is copied.  Returns 0 on success and 1 on failure, as OpenSSL does: a
+ * missing context, a list that is not whole names, a list over
+ * SSLC_ALPN_LIST_MAX bytes.
+ */
+int
+SSL_CTX_set_alpn_protos(
+	SSL_CTX *ctx,
+	const unsigned char *protos,
+	unsigned int protos_len)
+{
+	/* A missing context has no setting to change. */
+	if (ctx == NULL) {
+		ssl_queue(CRYC_R_PASSED_NULL_PARAMETER);
+		return 1;
+	}
+
+	/* NULL clears the list whatever the length says, as OpenSSL does. */
+	if (protos == NULL)
+		protos_len = 0U;
+
+	/* A list that is not whole names, or too long, changes nothing. */
+	if (!sslc_msg_alpn_valid(protos, protos_len)) {
+		ssl_queue(CRYC_R_PASSED_INVALID_ARGUMENT);
+		return 1;
+	}
+
+	/* Replaces the list as a whole, under the lock the SSLs made from the context copy under. */
+	cryc_os_mutex_lock(&ctx->lock);
+
+	memset(ctx->alpn, 0, sizeof(ctx->alpn));
+	if (protos_len > 0U)
+		memcpy(ctx->alpn, protos, protos_len);
+	ctx->alpn_size = protos_len;
+
+	cryc_os_mutex_unlock(&ctx->lock);
+
+	/* Succeeded: the list is set. */
+	return 0;
+}
+
+/*
+ * Sets the protocols this connection's ClientHello offers in ALPN (as
+ * SSL_CTX_set_alpn_protos), before the handshake.  Returns 0 on success
+ * and 1 on failure: a missing SSL, a bad list, or a connection already
+ * started.
+ */
+int
+SSL_set_alpn_protos(
+	SSL *ssl,
+	const unsigned char *protos,
+	unsigned int protos_len)
+{
+	/* A missing SSL has no setting to change. */
+	if (ssl == NULL) {
+		ssl_queue(CRYC_R_PASSED_NULL_PARAMETER);
+		return 1;
+	}
+
+	/* NULL clears the list whatever the length says, as OpenSSL does. */
+	if (protos == NULL)
+		protos_len = 0U;
+
+	/* A list that is not whole names, or too long, changes nothing. */
+	if (!sslc_msg_alpn_valid(protos, protos_len)) {
+		ssl_queue(CRYC_R_PASSED_INVALID_ARGUMENT);
+		return 1;
+	}
+
+	/* The handshake has copied the list once the connection is made. */
+	if (ssl->started) {
+		ssl_queue(CRYC_R_PASSED_INVALID_ARGUMENT);
+		return 1;
+	}
+
+	/* Replaces the list. */
+	memset(ssl->alpn, 0, sizeof(ssl->alpn));
+	if (protos_len > 0U)
+		memcpy(ssl->alpn, protos, protos_len);
+	ssl->alpn_size = protos_len;
+
+	/* Succeeded: the list is set. */
+	return 0;
+}
+
+/*
+ * Gives the protocol the server selected in ALPN: *data points into the
+ * SSL (valid until SSL_free) and *len is its length; *data is NULL and *len
+ * 0 when none was selected, or the handshake has not finished.
+ */
+void
+SSL_get0_alpn_selected(
+	const SSL *ssl,
+	const unsigned char **data,
+	unsigned int *len)
+{
+	/* No answer yet: none selected. */
+	if (data != NULL)
+		*data = NULL;
+	if (len != NULL)
+		*len = 0U;
+	if (ssl == NULL || data == NULL || len == NULL)
+		return;
+
+	/* Only a finished handshake has a selection to report. */
+	if (!ssl->started || (ssl->conn.flags & SSLC_CONN_CONNECTED) == 0U)
+		return;
+	if (ssl->conn.alpn_selected_size == 0U)
+		return;
+
+	/* Succeeded: the name the connection kept, which a later failure of the connection leaves alone. */
+	*data = ssl->conn.alpn_selected;
+	*len = (unsigned int)ssl->conn.alpn_selected_size;
 }
 
 /*
@@ -1916,6 +2036,8 @@ ssl_start(
 	config.cert_der_len = ssl->ctx->cert_der_len;
 	config.ec_priv = ssl->ctx->ec_priv;
 	config.ec_priv_len = ssl->ctx->ec_priv_len;
+	memcpy(config.alpn, ssl->alpn, ssl->alpn_size);
+	config.alpn_size = ssl->alpn_size;
 
 	/* The transport reads and writes the SSL's socket. */
 	transport.read = ssl_transport_read;

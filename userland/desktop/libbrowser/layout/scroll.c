@@ -10,7 +10,8 @@
  * visible and clip): after the page is laid out and its boxes out of the
  * flow are placed, the content of each container moves against the container
  * by the distance it is scrolled.  The container's own box, its border and
- * its clip stay.  A box out of the flow moves with the container when its
+ * its clip stay.  Lines the container holds itself (its inline content) are
+ * placed from its content box, so they are moved on their own.  A box out of the flow moves with the container when its
  * containing block is the container or inside it; one placed against
  * something outside does not.  A box that is placed by an anchor follows the
  * scroll of the scroll containers the anchor is in, except the ones its
@@ -31,6 +32,7 @@ static int scroll_collect(const struct layout_tree *tree, const struct layout_bo
 static void scroll_shift(struct layout_box *box, const struct layout_box *root, layout_unit dx, layout_unit dy, int self, int depth);
 static int scroll_inside(const struct layout_box *box, const struct layout_box *ancestor);
 static void scroll_hold(const struct layout_box *box, double *y);
+static void scroll_lines(struct layout_box *box, layout_unit dx, layout_unit dy);
 
 /*
  * Moves the content of the scroll containers, and the boxes that follow an
@@ -44,6 +46,8 @@ layout_scroll_apply(
 	const struct layout_box *box;
 	double x;
 	double y;
+	layout_unit dx;
+	layout_unit dy;
 	size_t index;
 	int error;
 
@@ -62,7 +66,15 @@ layout_scroll_apply(
 	for (index = 0; index < containers.count; index++) {
 		box = *(const struct layout_box **)wb_vector_at(&containers, index);
 		layout_scroll_offset(box, &x, &y);
-		scroll_shift((struct layout_box *)box, box, -layout_from_px((float)x), -layout_from_px((float)y), 0, 0);
+		dx = -layout_from_px((float)x);
+		dy = -layout_from_px((float)y);
+		scroll_shift((struct layout_box *)box, box, dx, dy, 0, 0);
+
+		/*
+		 * The container's own lines are placed from its content box,
+		 * which stays: they move by themselves.
+		 */
+		scroll_lines((struct layout_box *)box, dx, dy);
 	}
 	wb_vector_release(&containers);
 	return 0;
@@ -235,5 +247,34 @@ scroll_shift(
 				continue;
 		}
 		scroll_shift(child, root, dx, dy, 1, depth + 1);
+	}
+}
+
+/*
+ * Moves a scroll container's own lines (placed from its content box, which
+ * the scroll does not move) by the scroll; their coordinates are logical,
+ * so a vertical block's lines take the physical move across (y) and along
+ * (left) as its painting maps them.
+ */
+static void
+scroll_lines(
+	struct layout_box *box,
+	layout_unit dx,
+	layout_unit dy)
+{
+	size_t index;
+
+	for (index = 0; index < box->line_count; index++) {
+		if (box->vertical_inline == 2) {
+			/* sideways-lr: the line runs up from the content box's bottom. */
+			box->lines[index].y += dx;
+			box->lines[index].left -= dy;
+		} else if (box->vertical_inline) {
+			box->lines[index].y += dx;
+			box->lines[index].left += dy;
+		} else {
+			box->lines[index].left += dx;
+			box->lines[index].y += dy;
+		}
 	}
 }

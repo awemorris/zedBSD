@@ -18,6 +18,7 @@
  */
 
 #include "page/page.h"
+#include "base/encoding.h"
 #include "bind/internal.h"
 #include "base/os-file.h"
 #include "base/os-time.h"
@@ -86,6 +87,9 @@ struct page_script {
  * sends and keeps for it (a NET_CREDENTIALS_*).
  */
 #define SCRIPT_ORIGIN_MAX 512
+
+/* The most units of a charset attribute that name an encoding. */
+#define SCRIPT_LABEL_MAX 64U
 
 struct script_access {
 	int own;
@@ -160,12 +164,12 @@ static int script_url_set(void *context, const char *href, size_t length);
 static int script_cookie_get(void *context, struct wb_buffer *out);
 static int script_cookie_set(void *context, const char *text, size_t length);
 static int script_attribute(struct page *page, const struct dom_element *element, const char *name, struct dom_attribute **attribute);
-static int script_run_file(struct page *page, const struct vm_string *src, int *failed);
+static int script_run_file(struct page *page, struct dom_element *element, const struct vm_string *src, int *failed);
 static int script_range_equal_folded(const struct vm_string *string, size_t start, size_t end, const char *ascii);
 static int script_kind(const struct dom_element *script);
 static int script_request(void *context, const struct bind_request *request, bind_request_done done, void *done_context, void **handle);
 static void script_request_cancel(void *context, void *handle);
-static int script_fetch_file(struct page *page, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url);
+static int script_fetch_file(struct page *page, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime);
 static int script_location_url(const char *location, struct wb_buffer *out);
 static int script_scan_starts(const unsigned char *bytes, size_t length, size_t at, const char *lower);
 static size_t script_scan_find(const unsigned char *bytes, size_t length, size_t at, const char *lower);
@@ -179,6 +183,7 @@ static int script_fetch_sync(void *context, const char *href, struct wb_buffer *
 static int script_request_sync(void *context, const struct bind_request *request, bind_request_done done, void *done_context);
 static void script_fetch_arrived(void *context, struct net_request *request);
 static int script_access_start(struct page *page, const struct bind_request *request, const char *location, struct script_access *access);
+static int script_request_headers(struct page *page, const struct bind_request *request, const struct script_access *access, struct wb_buffer *lines);
 static int script_access_check(struct page *page, const struct script_access *access, const char *location, const char *url, const char *headers, size_t length, int *opaque);
 static void script_access_refused(struct page *page, const struct script_access *access, const char *location, const char *why);
 static int script_access_owns(struct page *page, const struct script_access *access, const char *url);
@@ -191,7 +196,7 @@ static int script_walk_inserted(struct page *page, struct bind_window *window, s
 static int script_prepare_dynamic(struct page *page, struct bind_window *window, struct dom_element *script);
 static int script_prepare_external(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src, int parser_async);
 static int script_prepare_module(struct page *page, struct bind_window *window, struct dom_element *script, const struct dom_attribute *src);
-static int script_decode(struct page_script *entry, const unsigned char *bytes, size_t length);
+static int script_decode(struct page_script *entry, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
 static int script_run_ready(struct page *page);
 static int script_finish(struct page_script *entry, struct bind_window *window);
 static struct bind_window *script_entry_window(struct page_script *entry);
@@ -692,7 +697,7 @@ script_fetch_sync(
 	page = context;
 	if (page->base == NULL)
 		return EINVAL;
-	return page_fetch_now(page, href, NET_FETCH_SCRIPT_API, bytes, final_url, NULL);
+	return page_fetch_now(page, href, NET_FETCH_SCRIPT_API, bytes, final_url, NULL, NULL);
 }
 
 /* Tells the console why a script's request was refused. */
@@ -809,6 +814,39 @@ script_access_check(
 }
 
 /*
+ * Writes the header lines a script's request goes out with: the binding's, then the Origin: of a request that is not
+ * a GET or HEAD, or whose mode is CORS (a redirect may take it to another origin).  The binding has dropped the
+ * headers a script may not set.
+ */
+static int
+script_request_headers(
+	struct page *page,
+	const struct bind_request *request,
+	const struct script_access *access,
+	struct wb_buffer *lines)
+{
+	struct wb_buffer origin;
+	const char *method;
+	int error;
+
+	error = 0;
+	if (request->headers != NULL)
+		error = wb_buffer_append_string(lines, request->headers);
+	method = request->method != NULL ? request->method : "GET";
+	if (error == 0 && (access->mode == BIND_MODE_CORS || (strcmp(method, "GET") != 0 && strcmp(method, "HEAD") != 0))) {
+		wb_buffer_init(&origin);
+		if (access->origin[0] != '\0')
+			error = wb_buffer_append_string(&origin, access->origin);
+		else
+			error = page_origin_text(page, &origin);
+		if (error == 0)
+			error = wb_buffer_printf(lines, "Origin: %s\r\n", wb_buffer_string(&origin));
+		wb_buffer_release(&origin);
+	}
+	return error;
+}
+
+/*
  * Makes a script's request and waits for it (a synchronous XMLHttpRequest):
  * the method, headers and body go with it, done is called before this
  * returns, with the response or the error.  A local or data resource is
@@ -826,6 +864,7 @@ script_request_sync(
 	struct net_send send;
 	struct script_access access;
 	struct wb_buffer location;
+	struct wb_buffer lines;
 	int opaque;
 	int remote;
 	int error;
@@ -835,13 +874,17 @@ script_request_sync(
 	if (page->base == NULL)
 		return EINVAL;
 	wb_buffer_init(&location);
+	wb_buffer_init(&lines);
 	error = page_resolve_href(page, request->href, &location);
 	remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
 	memset(&access, 0, sizeof(access));
 	access.credentials = NET_CREDENTIALS_INCLUDE;
 	if (error == 0 && remote)
 		error = script_access_start(page, request, wb_buffer_string(&location), &access);
+	if (error == 0 && remote)
+		error = script_request_headers(page, request, &access, &lines);
 	if (error != 0) {
+		wb_buffer_release(&lines);
 		wb_buffer_release(&location);
 		return error;
 	}
@@ -849,12 +892,13 @@ script_request_sync(
 	/* The request with its method, headers and body, waited for. */
 	memset(&send, 0, sizeof(send));
 	send.method = request->method;
-	send.headers = request->headers;
+	send.headers = lines.length != 0 ? wb_buffer_string(&lines) : NULL;
 	send.body = request->body;
 	send.body_length = request->body_length;
 	send.credentials = access.credentials;
 	net_response_init(&response);
 	error = page_send_response_now(page, wb_buffer_string(&location), NET_FETCH_SCRIPT_API, &send, &response);
+	wb_buffer_release(&lines);
 	opaque = 0;
 	if (error == 0 && remote)
 		error = script_access_check(page, &access, wb_buffer_string(&location), wb_buffer_string(&response.url),
@@ -894,6 +938,7 @@ script_request(
 	struct wb_buffer location;
 	struct wb_buffer bytes;
 	struct wb_buffer final_url;
+	struct wb_buffer lines;
 	const char *response_url;
 	int response_status;
 	int kept;
@@ -907,12 +952,15 @@ script_request(
 	if (page->base == NULL)
 		return EINVAL;
 	wb_buffer_init(&location);
+	wb_buffer_init(&lines);
 	error = page_resolve_href(page, request->href, &location);
 	remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
 	plain = request->method == NULL || strcmp(request->method, "GET") == 0;
 	memset(&access, 0, sizeof(access));
 	if (error == 0 && remote)
 		error = script_access_start(page, request, wb_buffer_string(&location), &access);
+	if (error == 0 && remote)
+		error = script_request_headers(page, request, &access, &lines);
 
 	/* A web resource runs with the same loader as images and inserted scripts. */
 	if (error == 0 && page->loader != NULL && remote) {
@@ -927,7 +975,7 @@ script_request(
 			entry->access = access;
 			memset(&send, 0, sizeof(send));
 			send.method = request->method;
-			send.headers = request->headers;
+			send.headers = lines.length != 0 ? wb_buffer_string(&lines) : NULL;
 			send.body = request->body;
 			send.body_length = request->body_length;
 			send.credentials = access.credentials;
@@ -948,7 +996,8 @@ script_request(
 			}
 		}
 
-		/* The loader copied the resolved location. */
+		/* The loader copied the resolved location and the header lines. */
+		wb_buffer_release(&lines);
 		wb_buffer_release(&location);
 		return error;
 	}
@@ -960,7 +1009,7 @@ script_request(
 
 		memset(&send, 0, sizeof(send));
 		send.method = request->method;
-		send.headers = request->headers;
+		send.headers = lines.length != 0 ? wb_buffer_string(&lines) : NULL;
 		send.body = request->body;
 		send.body_length = request->body_length;
 		send.credentials = access.credentials;
@@ -977,6 +1026,7 @@ script_request(
 		else
 			done(done_context, error, 0, NULL, "", NULL, 0);
 		net_response_release(&response);
+		wb_buffer_release(&lines);
 		wb_buffer_release(&location);
 		return 0;
 	}
@@ -1005,6 +1055,7 @@ script_request(
 	done(done_context, error, response_status, response_url, "", bytes.data, bytes.length);
 	wb_buffer_release(&bytes);
 	wb_buffer_release(&final_url);
+	wb_buffer_release(&lines);
 	wb_buffer_release(&location);
 	return 0;
 }
@@ -1197,7 +1248,7 @@ page_run_script_element(
 		if (error != 0)
 			return error;
 		bind_window_set_current_script(page->window, &script->node);
-		error = script_run_file(page, src->value, &failed);
+		error = script_run_file(page, script, src->value, &failed);
 		bind_window_set_current_script(page->window, NULL);
 		if (error == 0 && !page->window->detached)
 			error = bind_fire_event(page->window, &script->node, failed ? "error" : "load", 0, &canceled);
@@ -1466,8 +1517,8 @@ script_prepare_dynamic(
 	}
 	script->node.flags |= DOM_NODE_SCRIPT_STARTED;
 
-	/* A frame whose sandbox lacks allow-scripts runs none. */
-	if (window->frame != NULL && !bind_frame_scripts_allowed(window->frame)) {
+	/* A document whose sandbox (its own or inherited) lacks allow-scripts runs none. */
+	if ((window->sandbox & BIND_SANDBOX_SCRIPTS) != 0) {
 		wb_units_release(&text);
 		return 0;
 	}
@@ -1527,6 +1578,7 @@ script_prepare_external(
 	struct wb_buffer location;
 	struct wb_buffer bytes;
 	struct wb_buffer final;
+	struct wb_buffer content_type;
 	struct page_script *last;
 	struct net_url base;
 	struct net_url parsed;
@@ -1629,7 +1681,7 @@ script_prepare_external(
 			entry->failed = 1;
 			entry->fail_error = ahead->error != 0 ? ahead->error : EINVAL;
 		} else {
-			error = script_decode(entry, ahead->bytes.data, ahead->bytes.length);
+			error = script_decode(entry, ahead->bytes.data, ahead->bytes.length, wb_buffer_string(&ahead->mime), ahead->mime.length);
 			if (error == 0 && ahead->final_url != NULL) {
 				location_final = strdup(ahead->final_url);
 				if (location_final == NULL) {
@@ -1645,11 +1697,12 @@ script_prepare_external(
 		error = net_loader_client_send(page_client(page), entry->location, NET_FETCH_SCRIPT, NULL, script_arrived, entry, &entry->request);
 	} else {
 		wb_buffer_init(&final);
-		error = page_fetch_now(page, entry->location, NET_FETCH_SCRIPT, &bytes, &final, &status);
+		wb_buffer_init(&content_type);
+		error = page_fetch_now(page, entry->location, NET_FETCH_SCRIPT, &bytes, &final, &content_type, &status);
 		if (error == 0 && (status < 200 || status > 299))
 			error = EINVAL;
 		if (error == 0)
-			error = script_decode(entry, bytes.data, bytes.length);
+			error = script_decode(entry, bytes.data, bytes.length, wb_buffer_string(&content_type), content_type.length);
 
 		/* The script is of the URL its response came from, after the redirects (none when that is not known). */
 		if (error == 0) {
@@ -1662,6 +1715,7 @@ script_prepare_external(
 			}
 		}
 		wb_buffer_release(&final);
+		wb_buffer_release(&content_type);
 		entry->ready = 1;
 	}
 
@@ -1740,23 +1794,67 @@ script_prepare_module(
 	return 0;
 }
 
-/* Decodes one external script as UTF-8, dropping its byte order mark. */
+/* Decodes one external script in the encoding its bytes, its Content-Type, its element and its document give it. */
 static int
 script_decode(
 	struct page_script *entry,
 	const unsigned char *bytes,
-	size_t length)
+	size_t length,
+	const char *mime,
+	size_t mime_length)
 {
 	int error;
 
-	/* Drops the UTF-8 byte order mark. */
-	if (length >= 3 && bytes[0] == 0xefU && bytes[1] == 0xbbU && bytes[2] == 0xbfU) {
-		bytes += 3;
-		length -= 3;
+	/* The script engine takes UTF-16 units. */
+	error = page_script_decode_text(entry->element, mime, mime_length, bytes, length, &entry->source);
+	return error;
+}
+
+/*
+ * Decodes the bytes of a classic script.
+ *
+ * The encoding is the first of: a byte order mark, the charset of the
+ * Content-Type, the charset attribute of the script element, and the
+ * encoding of the element's document (the HTML Standard's "fetch a classic
+ * script").  The mark is not part of the text.
+ */
+int
+page_script_decode_text(
+	const struct dom_element *element,
+	const char *mime,
+	size_t mime_length,
+	const unsigned char *bytes,
+	size_t length,
+	struct wb_units *out)
+{
+	struct vm_string *label;
+	uint16_t token[SCRIPT_LABEL_MAX];
+	size_t index;
+	int encoding;
+	int used;
+	int error;
+
+	/* The charset of the Content-Type. */
+	encoding = wb_encoding_from_content_type(mime, mime_length);
+
+	/* The charset attribute of the element. */
+	if (encoding == WB_ENCODING_NONE && element != NULL) {
+		label = dom_attribute_ascii(element, "charset");
+		if (label != NULL && label->length <= SCRIPT_LABEL_MAX) {
+			for (index = 0; index < label->length; index++)
+				token[index] = vm_string_at(label, index);
+			encoding = wb_encoding_from_label(token, label->length);
+		}
 	}
 
-	/* The script engine takes UTF-16 units. */
-	error = wb_utf8_to_units(bytes, length, &entry->source);
+	/* The encoding of the element's document. */
+	if (encoding == WB_ENCODING_NONE && element != NULL && element->node.document != NULL)
+		encoding = element->node.document->character_set;
+
+	/* UTF-8 when nothing says; a byte order mark wins over all of them and is dropped. */
+	if (encoding == WB_ENCODING_NONE)
+		encoding = WB_ENCODING_UTF_8;
+	error = wb_encoding_decode(encoding, bytes, length, out, &used);
 	return error;
 }
 
@@ -1962,7 +2060,7 @@ script_arrived(
 
 	/* Decodes a successful response, or records a load failure. */
 	if (error == 0)
-		error = script_decode(entry, response->body.data, response->body.length);
+		error = script_decode(entry, response->body.data, response->body.length, wb_buffer_string(&response->content_type), response->content_type.length);
 	if (error != 0) {
 		entry->failed = 1;
 		entry->fail_error = error;
@@ -2906,6 +3004,7 @@ script_attribute(
 static int
 script_run_file(
 	struct page *page,
+	struct dom_element *element,
 	const struct vm_string *src,
 	int *failed)
 {
@@ -2913,10 +3012,9 @@ script_run_file(
 	struct wb_buffer location;
 	struct wb_buffer path;
 	struct wb_buffer bytes;
+	struct wb_buffer mime;
 	struct wb_buffer line;
 	struct wb_units units;
-	const unsigned char *data;
-	size_t length;
 	int error;
 
 	/* The src as UTF-8, and the bytes of the file or data: URL it names; location is the URL they came from. */
@@ -2925,6 +3023,7 @@ script_run_file(
 	wb_buffer_init(&location);
 	wb_buffer_init(&path);
 	wb_buffer_init(&bytes);
+	wb_buffer_init(&mime);
 	wb_buffer_init(&line);
 	wb_units_init(&units);
 	error = vm_string_to_utf8(src, &href);
@@ -2935,7 +3034,7 @@ script_run_file(
 	if (error == 0 && page_url_blank(wb_buffer_string(&href)))
 		error = EINVAL;
 	if (error == 0)
-		error = script_fetch_file(page, wb_buffer_string(&href), &bytes, &location);
+		error = script_fetch_file(page, wb_buffer_string(&href), &bytes, &location, &mime);
 
 	/*
 	 * The script is named by the URL its response came from, after the redirects (an empty name when that is
@@ -2946,17 +3045,9 @@ script_run_file(
 	else if (error == 0)
 		error = script_location_url(wb_buffer_string(&location), &path);
 
-	/* The bytes, as UTF-8 text without a byte order mark. */
-	data = bytes.data;
-	length = bytes.length;
-	if (error == 0 && length >= 3 && data[0] == 0xefU && data[1] == 0xbbU && data[2] == 0xbfU) {
-		data += 3;
-		length -= 3;
-	}
-
-	/* The text as UTF-16. */
+	/* The bytes as text, in the encoding they, their Content-Type, the element or the document give them. */
 	if (error == 0)
-		error = wb_utf8_to_units(data, length, &units);
+		error = page_script_decode_text(element, wb_buffer_string(&mime), mime.length, bytes.data, bytes.length, &units);
 
 	/* The script runs, or the console says why it could not load (failed tells the caller which). */
 	if (error == 0) {
@@ -2973,6 +3064,7 @@ script_run_file(
 	wb_buffer_release(&location);
 	wb_buffer_release(&path);
 	wb_buffer_release(&bytes);
+	wb_buffer_release(&mime);
 	wb_buffer_release(&line);
 	wb_units_release(&units);
 	if (error != 0 && getenv("BROWSER_STACK") != NULL)
@@ -3035,7 +3127,8 @@ script_location_url(
 
 /*
  * Reads a parser-blocking script's bytes: the ones fetched before the document was parsed, or else at once.
- * The URL the response came from after its redirects goes to final_url (left empty when it is not known).
+ * The URL the response came from after its redirects goes to final_url (left empty when it is not known),
+ * and its Content-Type to mime (empty for a local file or a data: URL).
  * A response whose status is not ok is EINVAL.
  */
 static int
@@ -3043,7 +3136,8 @@ script_fetch_file(
 	struct page *page,
 	const char *href,
 	struct wb_buffer *bytes,
-	struct wb_buffer *final_url)
+	struct wb_buffer *final_url,
+	struct wb_buffer *mime)
 {
 	const struct page_prefetched *entry;
 	struct wb_buffer location;
@@ -3065,10 +3159,15 @@ script_fetch_file(
 		if (entry->status < 200 || entry->status > 299)
 			return EINVAL;
 
-		/* Its bytes, copied for the caller, and the URL they came from. */
+		/* Its bytes, copied for the caller, and their Content-Type. */
 		error = wb_buffer_append(bytes, entry->bytes.data, entry->bytes.length);
 		if (error != 0)
 			return error;
+		error = wb_buffer_append(mime, entry->mime.data, entry->mime.length);
+		if (error != 0)
+			return error;
+
+		/* The URL they came from. */
 		if (entry->final_url != NULL) {
 			error = wb_buffer_append_string(final_url, entry->final_url);
 			if (error != 0)
@@ -3080,7 +3179,7 @@ script_fetch_file(
 	}
 
 	/* Any other (a local file, or one the scan did not find) is read now: a web one through the loader, waited for. */
-	error = page_fetch_now(page, href, NET_FETCH_SCRIPT, bytes, final_url, &status);
+	error = page_fetch_now(page, href, NET_FETCH_SCRIPT, bytes, final_url, mime, &status);
 	if (error != 0)
 		return error;
 	if (status < 200 || status > 299)
@@ -3579,7 +3678,7 @@ page_deferred_run(
 		if (error != 0)
 			return error;
 		bind_window_set_current_script(page->window, &script->node);
-		error = script_run_file(page, src->value, &failed);
+		error = script_run_file(page, script, src->value, &failed);
 		bind_window_set_current_script(page->window, NULL);
 		if (error == 0 && !page->window->detached)
 			error = bind_fire_event(page->window, &script->node, failed ? "error" : "load", 0, &canceled);

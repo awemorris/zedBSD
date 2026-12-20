@@ -152,10 +152,12 @@ CONFIG_USERLAND_PROGRAMS          += \
 	nice \
 	nl \
 	nm \
+	readelf \
 	noct \
 	nohup \
 	nslookup \
 	ntpdate \
+	objcopy \
 	od \
 	passwd \
 	paste \

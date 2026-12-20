@@ -57,6 +57,8 @@ static int prelude_frame_element(struct vm_realm *realm, vm_value this_value, co
 static int prelude_scroll_fragment(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fire(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_element_target(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_form_query(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_form_units(struct vm_realm *realm, vm_value value, struct wb_units *units);
 static int prelude_set_follower(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_submitter(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_node_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -71,6 +73,7 @@ static int prelude_frame_global(struct vm_realm *realm, vm_value this_value, con
 static int prelude_frame_opaque(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_window_wrapper(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_is_opaque(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_sandbox_flags(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_animation_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_media_matches(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_media_query_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -833,6 +836,121 @@ prelude_element_target(
 	return 0;
 }
 
+/*
+ * formQuery(form, pairs): the entries of a form (an array of [name, value] strings) as the query of its submission,
+ * "name=value" joined with "&", each name and value serialized as application/x-www-form-urlencoded in the encoding
+ * the form is submitted in (accept-charset, else its document's).  A value that is not a form throws a TypeError.
+ */
+static int
+prelude_form_query(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	struct vm_object *list;
+	struct vm_object *pair;
+	struct vm_string *string;
+	struct wb_buffer query;
+	struct wb_units units;
+	vm_value length_value;
+	vm_value item;
+	double length;
+	size_t index;
+	int encoding;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only a form has an encoding to submit in. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT || ((struct dom_element *)node)->tag != DOM_TAG_FORM)
+		return vm_throw_type_error(realm, "formQuery: parameter 1 is not a form.");
+	encoding = dom_form_encoding((struct dom_element *)node);
+
+	/* The pairs. */
+	if (!vm_value_is_object(js_argument(args, count, 1)))
+		return vm_throw_type_error(realm, "formQuery: parameter 2 is not an array.");
+	list = (struct vm_object *)vm_value_as_cell(js_argument(args, count, 1));
+	status = vm_get(realm, vm_value_cell(list), vm_value_cell(vm_atom_from_ascii(realm->heap, "length")), &length_value);
+	if (status != 0)
+		return status;
+	status = vm_to_number(realm, length_value, &length);
+	if (status != 0)
+		return status;
+
+	/* Each pair, name=value. */
+	wb_buffer_init(&query);
+	wb_units_init(&units);
+	status = 0;
+	for (index = 0; index < (size_t)length && status == 0; index++) {
+		status = vm_get(realm, vm_value_cell(list), vm_value_int32((int32_t)index), &item);
+		if (status != 0)
+			break;
+		if (!vm_value_is_object(item)) {
+			status = vm_throw_type_error(realm, "formQuery: an entry is not an array.");
+			break;
+		}
+		pair = (struct vm_object *)vm_value_as_cell(item);
+
+		/* The separator, and the name. */
+		if (query.length != 0)
+			status = wb_buffer_append_byte(&query, '&');
+		if (status == 0)
+			status = vm_get(realm, vm_value_cell(pair), vm_value_int32(0), &item);
+		if (status == 0)
+			status = prelude_form_units(realm, item, &units);
+		if (status == 0)
+			status = wb_encoding_form_urlencode(encoding, units.data, units.length, &query);
+
+		/* The equals sign, and the value. */
+		if (status == 0)
+			status = wb_buffer_append_byte(&query, '=');
+		if (status == 0)
+			status = vm_get(realm, vm_value_cell(pair), vm_value_int32(1), &item);
+		if (status == 0)
+			status = prelude_form_units(realm, item, &units);
+		if (status == 0)
+			status = wb_encoding_form_urlencode(encoding, units.data, units.length, &query);
+	}
+	wb_units_release(&units);
+	if (status != 0) {
+		wb_buffer_release(&query);
+		return status;
+	}
+
+	/* Succeeded: the query is ASCII. */
+	string = vm_string_from_utf8(realm->heap, query.data == NULL ? "" : (const char *)query.data, query.length);
+	wb_buffer_release(&query);
+	if (string == NULL)
+		return ENOMEM;
+	*result = vm_value_cell(string);
+	return 0;
+}
+
+/* Reads a value as a string into units (replacing what they held). */
+static int
+prelude_form_units(
+	struct vm_realm *realm,
+	vm_value value,
+	struct wb_units *units)
+{
+	struct vm_string *string;
+	int status;
+
+	/* The value as a string. */
+	status = bind_to_string(realm, value, &string);
+	if (status != 0)
+		return status;
+
+	/* Its units. */
+	wb_units_clear(units);
+	status = vm_string_append_units(string, units);
+	return status;
+}
+
 /* setFormSubmitter(function): the function bind_submit_form calls with a form, its submitter and whether the user started it after the submit event. */
 static int
 prelude_set_submitter(
@@ -1060,6 +1178,22 @@ prelude_set_window_wrapper(
 		return vm_throw_type_error(realm, "setWindowWrapper: parameter 1 is not a function.");
 	window = bind_window_of(realm);
 	window->window_wrapper = vm_value_as_cell(wrapper);
+	return 0;
+}
+
+/* sandboxFlags(): the window's document's active sandboxing flags (the BIND_SANDBOX_* bits). */
+static int
+prelude_sandbox_flags(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	*result = vm_value_number((double)bind_window_of(realm)->sandbox);
 	return 0;
 }
 
@@ -2144,6 +2278,212 @@ prelude_request_done(
 	prelude_request_end(pending);
 }
 
+/* Fetch's forbidden request-header names, in lower case; names that begin with "proxy-" or "sec-" are forbidden too. */
+static const char *const prelude_forbidden_headers[] = { "accept-charset", "accept-encoding", "access-control-request-headers",
+    "access-control-request-method", "connection", "content-length", "cookie", "cookie2", "date", "dnt", "expect", "host",
+    "keep-alive", "origin", "referer", "set-cookie", "te", "trailer", "transfer-encoding", "upgrade", "via", NULL };
+
+/* Tells whether text (length bytes) equals a lower-case word, ASCII case ignored (prefix: only its start must). */
+static int
+prelude_ascii_is(
+	const char *text,
+	size_t length,
+	const char *word,
+	int prefix)
+{
+	size_t index;
+	size_t size;
+	char c;
+
+	size = strlen(word);
+	if (length < size || (!prefix && length != size))
+		return 0;
+	for (index = 0; index < size; index++) {
+		c = text[index];
+		if (c >= 'A' && c <= 'Z')
+			c = (char)(c - 'A' + 'a');
+		if (c != word[index])
+			return 0;
+	}
+	return 1;
+}
+
+/* Tells whether a byte may be in a header's name (an HTTP token). */
+static int
+prelude_token_byte(
+	unsigned char c)
+{
+	if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))
+		return 1;
+	return c != '\0' && strchr("!#$%&'*+-.^_`|~", c) != NULL;
+}
+
+/* Tells whether a header value (a comma-separated list) names the method CONNECT, TRACE or TRACK. */
+static int
+prelude_names_forbidden_method(
+	const char *value,
+	size_t length)
+{
+	size_t start;
+	size_t end;
+	size_t at;
+
+	for (at = 0; at <= length; at++) {
+		start = at;
+		while (at < length && value[at] != ',')
+			at++;
+		end = at;
+		while (start < end && (value[start] == ' ' || value[start] == '\t'))
+			start++;
+		while (end > start && (value[end - 1U] == ' ' || value[end - 1U] == '\t'))
+			end--;
+		if (prelude_ascii_is(value + start, end - start, "connect", 0) || prelude_ascii_is(value + start, end - start, "trace", 0) ||
+		    prelude_ascii_is(value + start, end - start, "track", 0))
+			return 1;
+	}
+	return 0;
+}
+
+/* Tells whether a method is one a script's request may not use (CONNECT, TRACE or TRACK, any case). */
+static int
+prelude_method_forbidden(
+	const char *method)
+{
+	size_t length;
+
+	length = strlen(method);
+	return prelude_ascii_is(method, length, "connect", 0) || prelude_ascii_is(method, length, "trace", 0) ||
+	    prelude_ascii_is(method, length, "track", 0);
+}
+
+/* Tells whether a header (its name and value) is a forbidden request-header of Fetch, which a script may not set. */
+static int
+prelude_header_forbidden(
+	const char *name,
+	size_t name_length,
+	const char *value,
+	size_t value_length)
+{
+	size_t index;
+
+	for (index = 0; prelude_forbidden_headers[index] != NULL; index++) {
+		if (prelude_ascii_is(name, name_length, prelude_forbidden_headers[index], 0))
+			return 1;
+	}
+	if (prelude_ascii_is(name, name_length, "proxy-", 1) || prelude_ascii_is(name, name_length, "sec-", 1))
+		return 1;
+	if (prelude_ascii_is(name, name_length, "x-http-method", 0) || prelude_ascii_is(name, name_length, "x-http-method-override", 0) ||
+	    prelude_ascii_is(name, name_length, "x-method-override", 0))
+		return prelude_names_forbidden_method(value, value_length);
+	return 0;
+}
+
+/*
+ * Writes the Referer a script's request to target goes out with (strict-origin-when-cross-origin): the document's URL
+ * without its fragment and credentials for the same origin, its origin for another, nothing from https to http, from
+ * a document that is not a web one, or from an opaque origin.
+ */
+static int
+prelude_referer(
+	struct bind_window *window,
+	const struct net_url *target,
+	struct wb_buffer *out)
+{
+	struct net_url source;
+	struct wb_buffer text;
+	int error;
+
+	wb_buffer_init(&text);
+	memset(&source, 0, sizeof(source));
+	error = bind_document_url(window->document, 1, &text);
+	if (error == 0 && text.length != 0 && net_url_parse(wb_buffer_string(&text), text.length, NULL, &source) == 0 &&
+	    net_http_is_web(source.scheme)) {
+		source.username[0] = '\0';
+		source.password[0] = '\0';
+		wb_buffer_clear(&text);
+		if (net_url_same_origin(&source, target))
+			error = net_url_serialize(&source, 1, &text);
+		else if (strcmp(source.scheme, "https") == 0 && strcmp(target->scheme, "http") == 0)
+			error = 0;
+		else {
+			error = net_url_component(&source, NET_URL_ORIGIN, &text);
+			if (error == 0)
+				error = wb_buffer_append_string(&text, "/");
+		}
+		if (error == 0 && text.length != 0)
+			error = wb_buffer_printf(out, "Referer: %s\r\n", wb_buffer_string(&text));
+	}
+	net_url_release(&source);
+	wb_buffer_release(&text);
+	return error;
+}
+
+/*
+ * Writes the header lines a script's request goes out with into out: each of the script's lines (lines; NULL for
+ * none) whose name is a token, whose value has no CR, LF or NUL and that is not a forbidden request-header, then the
+ * Referer of the window's document.  frame_origin is what bind_window_request_origin gave (NULL: the page's own).
+ * The host adds the Origin.  Returns 0 or ENOMEM.
+ */
+static int
+prelude_request_headers(
+	struct bind_window *window,
+	const char *href,
+	const char *frame_origin,
+	const char *lines,
+	struct wb_buffer *out)
+{
+	struct net_url target;
+	const char *end;
+	const char *colon;
+	const char *value;
+	size_t length;
+	size_t value_length;
+	size_t at;
+	int good;
+	int error;
+
+	/* The script's lines that may go. */
+	error = 0;
+	while (error == 0 && lines != NULL && *lines != '\0') {
+		end = strchr(lines, '\n');
+		length = end == NULL ? strlen(lines) : (size_t)(end - lines);
+		if (length != 0 && lines[length - 1U] == '\r')
+			length--;
+		colon = memchr(lines, ':', length);
+		good = colon != NULL && colon != lines;
+		for (at = 0; good && lines + at < colon; at++)
+			good = prelude_token_byte((unsigned char)lines[at]);
+		if (good) {
+			value = colon + 1;
+			value_length = length - (size_t)(value - lines);
+			for (at = 0; good && at < value_length; at++)
+				good = value[at] != '\r' && value[at] != '\n' && value[at] != '\0';
+			while (value_length != 0 && (*value == ' ' || *value == '\t')) {
+				value++;
+				value_length--;
+			}
+			good = good && !prelude_header_forbidden(lines, (size_t)(colon - lines), value, value_length);
+		}
+		if (good) {
+			error = wb_buffer_append(out, lines, length);
+			if (error == 0)
+				error = wb_buffer_append_string(out, "\r\n");
+		}
+		lines = end == NULL ? lines + strlen(lines) : end + 1;
+	}
+	if (error != 0)
+		return error;
+
+	/* Only a web request has a Referer, and an opaque origin sends none. */
+	if (frame_origin != NULL && strcmp(frame_origin, "null") == 0)
+		return 0;
+	memset(&target, 0, sizeof(target));
+	if (net_url_parse(href, strlen(href), NULL, &target) == 0 && net_http_is_web(target.scheme))
+		error = prelude_referer(window, &target, out);
+	net_url_release(&target);
+	return error;
+}
+
 /*
  * send(method, url, headers, body, callback, credentials, mode): starts a request; returns its number.
  * The body is a string (as UTF-8), an ArrayBuffer or a view (as bytes), or undefined or null for none.
@@ -2164,6 +2504,7 @@ prelude_send(
 	struct wb_buffer headers;
 	struct wb_buffer body;
 	struct wb_buffer origin;
+	struct wb_buffer lines;
 	vm_value callback;
 	void *handle;
 	unsigned long id;
@@ -2185,6 +2526,7 @@ prelude_send(
 	wb_buffer_init(&href);
 	wb_buffer_init(&headers);
 	wb_buffer_init(&body);
+	wb_buffer_init(&lines);
 	status = prelude_utf8_argument(args, count, 0, &method, &has_method);
 	if (status == 0)
 		status = prelude_utf8_argument(args, count, 1, &href, &has_href);
@@ -2225,16 +2567,22 @@ prelude_send(
 		memset(&request, 0, sizeof(request));
 		request.method = has_method ? wb_buffer_string(&method) : "GET";
 		request.href = wb_buffer_string(&href);
-		request.headers = has_headers ? wb_buffer_string(&headers) : NULL;
+		status = EACCES;
+		if (!prelude_method_forbidden(request.method))
+			status = prelude_request_headers(window, request.href, has_origin ? wb_buffer_string(&origin) : NULL,
+			    has_headers ? wb_buffer_string(&headers) : NULL, &lines);
+		request.headers = lines.length != 0 ? wb_buffer_string(&lines) : NULL;
 		request.body = has_body ? (const unsigned char *)(body.data == NULL ? "" : (const char *)body.data) : NULL;
 		request.body_length = body.length;
 		request.credentials = credentials;
 		request.mode = mode;
 		request.origin = has_origin ? wb_buffer_string(&origin) : NULL;
 		handle = NULL;
-		status = ENOSYS;
-		if (window->host.request != NULL && !window->detached)
-			status = window->host.request(window->host.context, &request, prelude_request_done, pending, &handle);
+		if (status == 0) {
+			status = ENOSYS;
+			if (window->host.request != NULL && !window->detached)
+				status = window->host.request(window->host.context, &request, prelude_request_done, pending, &handle);
+		}
 		if (getenv("BROWSER_NET_DUMP") != NULL)
 			fprintf(stderr, "request %lu: %s %.200s (body %lu) credentials=%d mode=%d -> start %d\n", id, request.method, request.href,
 			    (unsigned long)body.length, request.credentials, request.mode, status);
@@ -2260,6 +2608,7 @@ prelude_send(
 	wb_buffer_release(&headers);
 	wb_buffer_release(&body);
 	wb_buffer_release(&origin);
+	wb_buffer_release(&lines);
 	return status;
 }
 
@@ -2403,6 +2752,7 @@ prelude_sync_send(
 	struct wb_buffer headers;
 	struct wb_buffer body;
 	struct wb_buffer origin;
+	struct wb_buffer lines;
 	struct vm_string *strings[2];
 	vm_value parts[4];
 	int has_origin;
@@ -2426,6 +2776,7 @@ prelude_sync_send(
 	wb_buffer_init(&headers);
 	wb_buffer_init(&body);
 	wb_buffer_init(&origin);
+	wb_buffer_init(&lines);
 	has_origin = 0;
 
 	/* The arguments as UTF-8. */
@@ -2450,14 +2801,19 @@ prelude_sync_send(
 		memset(&request, 0, sizeof(request));
 		request.method = has_method ? wb_buffer_string(&method) : "GET";
 		request.href = wb_buffer_string(&href);
-		request.headers = has_headers ? wb_buffer_string(&headers) : NULL;
+		status = EACCES;
+		if (!prelude_method_forbidden(request.method))
+			status = prelude_request_headers(window, request.href, has_origin ? wb_buffer_string(&origin) : NULL,
+			    has_headers ? wb_buffer_string(&headers) : NULL, &lines);
+		request.headers = lines.length != 0 ? wb_buffer_string(&lines) : NULL;
 		request.body = has_body ? (const unsigned char *)(body.data == NULL ? "" : (const char *)body.data) : NULL;
 		request.body_length = body.length;
 		request.credentials = credentials;
 		request.mode = mode;
 		request.origin = has_origin ? wb_buffer_string(&origin) : NULL;
 		got.error = ENOSYS;
-		status = window->host.request_sync(window->host.context, &request, prelude_sync_done, &got);
+		if (status == 0)
+			status = window->host.request_sync(window->host.context, &request, prelude_sync_done, &got);
 		if (status == 0)
 			status = got.error != 0 ? got.error : got.copy_error;
 		if (getenv("BROWSER_NET_DUMP") != NULL)
@@ -2491,6 +2847,7 @@ prelude_sync_send(
 	wb_buffer_release(&headers);
 	wb_buffer_release(&body);
 	wb_buffer_release(&origin);
+	wb_buffer_release(&lines);
 	return status;
 }
 
@@ -2890,6 +3247,10 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "elementTarget", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "formQuery", 2, prelude_form_query, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "formQuery", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "setHyperlinkFollower", 1, prelude_set_follower, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setHyperlinkFollower", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -2997,6 +3358,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setWindowWrapper", 1, prelude_set_window_wrapper, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setWindowWrapper", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "sandboxFlags", 0, prelude_sandbox_flags, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "sandboxFlags", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "isOpaque", 0, prelude_is_opaque, NULL, &function);
 	if (status == 0)

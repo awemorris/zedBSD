@@ -79,7 +79,7 @@ bind_template_contents(
 
 	/* A template without contents gets them. */
 	if (element->content == NULL) {
-		element->content = dom_fragment_create(element->node.document);
+		element->content = dom_template_content_create(element);
 		if (element->content == NULL)
 			return ENOMEM;
 	}

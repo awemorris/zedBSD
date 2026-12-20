@@ -8,7 +8,9 @@
 /* Same-origin child responses become native tasks, never script inside loader callbacks. */
 
 #include "page/page.h"
+#include "base/encoding.h"
 #include "bind/internal.h"
+#include "html/encoding.h"
 #include "net/net.h"
 #include "xml/dom.h"
 #include "userland/desktop/portable.h"
@@ -83,7 +85,7 @@ static int frame_load_current(struct frame_load *load);
 static int frame_load_activate(struct frame_load *load);
 static int frame_load_parse(struct frame_load *load, struct dom_document **document);
 static int frame_load_metadata(struct frame_load *load, struct dom_document *document);
-static int frame_load_html(struct bind_window *window, const struct wb_buffer *body);
+static int frame_load_html(struct bind_window *window, const struct wb_buffer *body, const char *content_type, size_t content_type_length, int parent);
 static int frame_load_inline(void *context, struct dom_element *script);
 static int frame_load_xml_scripts(struct bind_window *window);
 static int frame_load_events(struct bind_window *window);
@@ -1257,7 +1259,7 @@ release_urls:
 		if (error == 0)
 			error = wb_buffer_append_string(&load->response.url, "about:srcdoc");
 		if (error == 0)
-			error = wb_buffer_append_string(&load->response.content_type, "text/html");
+			error = wb_buffer_append_string(&load->response.content_type, "text/html;charset=utf-8");
 		if (error != 0) {
 			wb_buffer_release(&location);
 			frame_load_release(load);
@@ -1688,7 +1690,7 @@ frame_load_embedding(
 	wb_buffer_clear(&load->response.headers);
 	wb_buffer_clear(&load->response.content_type);
 	wb_buffer_clear(&load->response.url);
-	error = wb_buffer_append_string(&load->response.content_type, "text/html");
+	error = wb_buffer_append_string(&load->response.content_type, "text/html;charset=utf-8");
 	if (error == 0)
 		error = wb_buffer_append_string(&load->response.url, "about:blank");
 	if (error != 0)
@@ -1757,9 +1759,13 @@ frame_load_activate(
 	unsigned registered;
 	int canceled;
 	int allowed;
+	const char *content_type;
+	size_t content_type_length;
+	int parent_encoding;
 	int recursive;
 	int sandboxed;
 	int foreign;
+	unsigned flags;
 	int current;
 	int waiting;
 	int error;
@@ -1799,8 +1805,8 @@ frame_load_activate(
 	if (load->element->tag == DOM_TAG_IFRAME && load->page->frame_calls != NULL && load->page->frame_calls->remote_load != NULL) {
 		parent = load->element->node.document->view;
 		if (!load->blank && !load->srcdoc && !load->blocked && parent != NULL && !parent->detached) {
-			/* A sandboxed iframe stays with this agent. */
-			sandboxed = bind_frame_sandboxed(load->element);
+			/* A sandboxed iframe, and any iframe in a sandboxed document, stays with this agent (no other agent is given the flags). */
+			sandboxed = bind_frame_sandbox_flags(load->element) != 0 || parent->sandbox != 0;
 			if (!sandboxed) {
 				/* Tells whether the response's origin is another agent's. */
 				foreign = bind_frame_foreign(parent, wb_buffer_string(&load->response.url), load->response.url.length);
@@ -1840,6 +1846,17 @@ frame_load_activate(
 	if (realm != NULL) {
 		window = realm->host;
 		if (window->document->resource_url != NULL)
+			window = NULL;
+	}
+
+	/* A blank document whose sandbox is not what the element and its parent give now is not reused: a new one is made. */
+	if (window != NULL) {
+		flags = bind_frame_sandbox_flags(load->element);
+		if (parent != NULL)
+			flags |= parent->sandbox;
+		else
+			flags = BIND_SANDBOX_ALL;
+		if (flags != window->sandbox)
 			window = NULL;
 	}
 
@@ -1929,7 +1946,24 @@ frame_load_activate(
 		/* Roots the executing child realm before the parser can invoke scripts. */
 		roots[1] = &window->realm->cell;
 		if (document->content == DOM_CONTENT_HTML) {
-			error = frame_load_html(window, &load->response.body);
+			/* A document of the same origin takes its parent's encoding when it declares none. */
+			parent_encoding = WB_ENCODING_NONE;
+			if (!load->blank && !load->srcdoc) {
+				error = frame_load_allowed(load->element->node.document, &load->response.url, 0, &allowed);
+				if (error != 0)
+					goto release_roots;
+				if (allowed)
+					parent_encoding = load->element->node.document->character_set;
+			}
+			content_type = wb_buffer_string(&load->response.content_type);
+			content_type_length = load->response.content_type.length;
+
+			/* A blank document, like one made from a string, is UTF-8. */
+			if (load->blank) {
+				content_type = "text/html;charset=utf-8";
+				content_type_length = strlen(content_type);
+			}
+			error = frame_load_html(window, &load->response.body, content_type, content_type_length, parent_encoding);
 		} else {
 			error = frame_load_xml_scripts(window);
 		}
@@ -2341,36 +2375,34 @@ frame_load_metadata(
 static int
 frame_load_html(
 	struct bind_window *window,
-	const struct wb_buffer *body)
+	const struct wb_buffer *body,
+	const char *content_type,
+	size_t content_type_length,
+	int parent)
 {
 	struct wb_units units;
 	struct html_parser *parser;
-	const unsigned char *bytes;
-	size_t length;
+	int encoding;
+	int used;
 	int error;
 	int active;
-
-	/* UTF8 and its ordinary BOM handling match the primary production HTML input path. */
-	bytes = body->data;
-	length = body->length;
-	if (length >= 3U &&
-	    bytes[0] == 0xefU &&
-	    bytes[1] == 0xbbU &&
-	    bytes[2] == 0xbfU) {
-		bytes += 3U;
-		length -= 3U;
-	}
 
 	/* Prepares both temporary input and nullable parser ownership. */
 	wb_units_init(&units);
 	parser = NULL;
 	active = 0;
-	error = wb_utf8_to_units(bytes, length, &units);
+
+	/* Decodes in the encoding the document is in; a byte order mark wins and is dropped. */
+	encoding = html_encoding_determine(body->data, body->length, content_type, content_type_length, parent);
+	error = wb_encoding_decode(encoding, body->data, body->length, &units, &used);
 	if (error != 0)
 		goto release_parser;
 
+	/* The scripts the parser runs see the encoding as document.characterSet. */
+	window->document->character_set = used;
+
 	/* Creates the actual child parser only after complete byte decoding. */
-	error = html_parser_create(&parser, window->document, 1);
+	error = html_parser_create(&parser, window->document, (window->sandbox & BIND_SANDBOX_SCRIPTS) == 0);
 	if (error != 0)
 		goto release_parser;
 
@@ -2422,15 +2454,16 @@ frame_load_inline(
 	struct wb_buffer location;
 	struct wb_buffer final;
 	struct wb_buffer bytes;
+	struct wb_buffer content_type;
 	struct wb_units units;
 	int status;
 	int failed;
 	int canceled;
 	int error;
 
-	/* A frame whose sandbox lacks allow-scripts runs none. */
+	/* A document whose sandbox (its own or inherited) lacks allow-scripts runs none. */
 	window = context;
-	if (window->frame != NULL && !bind_frame_scripts_allowed(window->frame)) {
+	if ((window->sandbox & BIND_SANDBOX_SCRIPTS) != 0) {
 		script->node.flags |= DOM_NODE_SCRIPT_STARTED;
 		return 0;
 	}
@@ -2484,6 +2517,7 @@ frame_load_inline(
 		wb_buffer_init(&location);
 		wb_buffer_init(&final);
 		wb_buffer_init(&bytes);
+		wb_buffer_init(&content_type);
 		wb_units_init(&units);
 		memset(&base, 0, sizeof(base));
 		memset(&parsed, 0, sizeof(parsed));
@@ -2495,11 +2529,11 @@ frame_load_inline(
 		if (error == 0)
 			error = net_url_serialize(&parsed, 0, &location);
 		if (error == 0)
-			error = page_fetch_now(page, wb_buffer_string(&location), NET_FETCH_SCRIPT, &bytes, &final, &status);
+			error = page_fetch_now(page, wb_buffer_string(&location), NET_FETCH_SCRIPT, &bytes, &final, &content_type, &status);
 		if (error == 0 && (status < 200 || status > 299))
 			error = EINVAL;
 		if (error == 0)
-			error = wb_utf8_to_units(bytes.data, bytes.length, &units);
+			error = page_script_decode_text(script, wb_buffer_string(&content_type), content_type.length, bytes.data, bytes.length, &units);
 
 		/* A source that could not be read is the script's failure: it hears error, and does not run. */
 		failed = 0;
@@ -2527,6 +2561,7 @@ frame_load_inline(
 		wb_buffer_release(&location);
 		wb_buffer_release(&final);
 		wb_buffer_release(&bytes);
+		wb_buffer_release(&content_type);
 		wb_units_release(&units);
 
 		/* A script that cannot be fetched, or fails, is only that script's failure. */
@@ -3086,6 +3121,50 @@ frame_generation_walk(
 }
 
 /*
+ * Adds up what frame_generation_walk adds up below the document node of a frame's document at depth (its iframes
+ * found through the document's list of embedding elements, not by a walk of its tree), and counts them in *iframes.
+ */
+static uint64_t
+frame_document_sum(
+	struct dom_document *document,
+	int depth,
+	size_t *iframes)
+{
+	struct dom_embedder_cursor cursor;
+	struct dom_element *element;
+	const struct dom_node *walk;
+	const struct vm_realm *realm;
+	const struct bind_window *window;
+	uint64_t sum;
+	int at;
+
+	sum = 0;
+	if (depth > 64)
+		return 0;
+	for (element = dom_embedder_first(&cursor, document); element != NULL; element = dom_embedder_next(&cursor)) {
+		if (element->tag != DOM_TAG_IFRAME)
+			continue;
+
+		/* The depth the walk would meet it at; one deeper than the walk goes is left out. */
+		at = depth + 1;
+		for (walk = element->node.parent; walk != NULL && walk != &document->node && at <= 64; walk = walk->parent)
+			at++;
+		if (at > 64)
+			continue;
+		(*iframes)++;
+		if (element->child_context == NULL)
+			continue;
+		realm = (const struct vm_realm *)element->child_context;
+		window = realm->host;
+		if (window != NULL && !window->detached && window->document != NULL) {
+			sum += window->document->generation + 1U + (window->frame_hold ? 1000003U : 0U);
+			sum += frame_document_sum(window->document, at + 1, iframes);
+		}
+	}
+	return sum;
+}
+
+/*
  * Tells whether a document is one the page shows: its own, or that of an
  * iframe of a document it shows (laid out and painted with the page).
  */
@@ -3192,7 +3271,7 @@ frame_elements_sum(
 		window = realm->host;
 		if (window != NULL && !window->detached && window->document != NULL) {
 			sum += window->document->generation + 1U + (window->frame_hold ? 1000003U : 0U);
-			sum += frame_generation_walk(&window->document->node, found->depth + 1, iframes);
+			sum += frame_document_sum(window->document, found->depth + 1, iframes);
 		}
 	}
 

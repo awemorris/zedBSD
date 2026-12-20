@@ -881,7 +881,7 @@ document_stream_open(
 	int status;
 
 	/* Prepare the real HTML parser before abandoning any previous input or DOM. */
-	status = html_parser_create(&parser, window->document, 1);
+	status = html_parser_create(&parser, window->document, (window->sandbox & BIND_SANDBOX_SCRIPTS) == 0);
 	if (status != 0)
 		return status;
 	html_parser_set_script_hook(parser, document_stream_script, window);
@@ -1881,51 +1881,15 @@ document_get_element_by_id(
 	vm_value *result)
 {
 	struct dom_document *document;
-	struct dom_node *walk;
-	struct dom_attribute *attribute;
-	struct vm_string *id;
-	struct vm_string *name;
-	struct vm_cell *id_root;
-	int same;
 	int status;
 
-	/* The document, the id and the attribute's name. */
+	/* The document. */
 	status = document_this(realm, this_value, &document);
 	if (status != 0)
 		return status;
-	status = bind_to_string(realm, js_argument(args, count, 0), &id);
-	if (status != 0)
-		return status;
-	id_root = &id->cell;
-	status = vm_heap_add_root(realm->heap, &id_root);
-	if (status != 0)
-		return status;
-	name = vm_atom_from_ascii(realm->heap, "id");
-	vm_heap_remove_root(realm->heap, &id_root);
-	if (name == NULL)
-		return ENOMEM;
-
-	/* The first element whose id attribute has the value. */
-	for (walk = bind_following(&document->node, &document->node);
-	     walk != NULL;
-	     walk = bind_following(walk, &document->node)) {
-		if (walk->type != DOM_ELEMENT)
-			continue;
-		attribute = dom_element_find_attribute((struct dom_element *)walk, DOM_NS_NONE, name);
-		if (attribute == NULL)
-			continue;
-		same = vm_string_equal(attribute->value, id);
-		if (same)
-			break;
-	}
 
 	/* The element, or null. */
-	status = bind_wrap_or_null(bind_window_of(realm), walk, result);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the element is reported. */
-	return 0;
+	return bind_element_by_id(realm, &document->node, args, count, result);
 }
 
 /* Creates an element using the owning Document's namespace and case policy. */

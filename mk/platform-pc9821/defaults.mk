@@ -139,9 +139,11 @@ CONFIG_USERLAND_PROGRAMS          += \
 	nice \
 	nl \
 	nm \
+	readelf \
 	nohup \
 	nslookup \
 	ntpdate \
+	objcopy \
 	od \
 	passkey-fido2 \
 	passkey \

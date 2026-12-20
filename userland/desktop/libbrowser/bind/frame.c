@@ -74,30 +74,85 @@ static void frame_remove_subtree(struct dom_node *root);
 static int frame_unload_gather(struct dom_node *root, int with_root, struct bind_window ***list, size_t *count, size_t *capacity, unsigned depth);
 static int frame_windows_apply(struct bind_window *window, int what, int persisted);
 
+/* The sandbox tokens and the flags each clears. */
+static const struct {
+	const char *token;
+	unsigned clears;
+} frame_sandbox_tokens[] = {
+	{ "allow-popups", BIND_SANDBOX_POPUPS },
+	{ "allow-top-navigation", BIND_SANDBOX_TOP | BIND_SANDBOX_TOP_USER },
+	{ "allow-top-navigation-by-user-activation", BIND_SANDBOX_TOP_USER },
+	{ "allow-same-origin", BIND_SANDBOX_ORIGIN },
+	{ "allow-forms", BIND_SANDBOX_FORMS },
+	{ "allow-scripts", BIND_SANDBOX_SCRIPTS },
+	{ "allow-popups-to-escape-sandbox", BIND_SANDBOX_ESCAPE },
+	{ "allow-modals", BIND_SANDBOX_MODALS },
+	{ "allow-downloads", BIND_SANDBOX_DOWNLOADS },
+};
+
+/* Tells whether length bytes of text are the lowercase token, ASCII case-insensitively. */
+static int
+frame_token_equal(
+	const char *text,
+	const char *token,
+	size_t length)
+{
+	size_t index;
+	char c;
+
+	for (index = 0; index < length; index++) {
+		c = text[index];
+		if (c >= 'A' && c <= 'Z')
+			c = (char)(c - 'A' + 'a');
+		if (c != token[index])
+			return 0;
+	}
+	return 1;
+}
+
 /*
- * Tells whether a frame's sandbox lets its document run scripts: no sandbox attribute, or one with the allow-scripts token.
+ * Gives the sandboxing flags a frame element's sandbox attribute sets: none without the attribute, else all but those
+ * its tokens (ASCII whitespace separated, ASCII case-insensitive) allow.
  */
-int
-bind_frame_scripts_allowed(
+unsigned
+bind_frame_sandbox_flags(
 	struct dom_element *element)
 {
 	struct vm_string *sandbox;
 	struct wb_buffer text;
 	const char *at;
-	int allowed;
+	const char *end;
+	size_t length;
+	size_t index;
+	unsigned flags;
 
 	sandbox = dom_attribute_ascii(element, "sandbox");
 	if (sandbox == NULL)
-		return 1;
+		return 0;
+	flags = BIND_SANDBOX_ALL;
 	wb_buffer_init(&text);
-	allowed = 0;
 	if (vm_string_to_utf8(sandbox, &text) == 0) {
-		at = strstr(wb_buffer_string(&text), "allow-scripts");
-		if (at != NULL && (at == wb_buffer_string(&text) || at[-1] == ' ') && (at[13] == '\0' || at[13] == ' '))
-			allowed = 1;
+		/* The text is read by its length: a NUL is a character of a token like any other, and so spoils it. */
+		at = wb_buffer_string(&text);
+		end = at + text.length;
+		for (;;) {
+			while (at < end && (*at == ' ' || *at == '\t' || *at == '\n' || *at == '\f' || *at == '\r'))
+				at++;
+			if (at >= end)
+				break;
+			length = 0;
+			while (at + length < end && at[length] != ' ' && at[length] != '\t' && at[length] != '\n' && at[length] != '\f' &&
+			    at[length] != '\r')
+				length++;
+			for (index = 0; index < sizeof(frame_sandbox_tokens) / sizeof(frame_sandbox_tokens[0]); index++) {
+				if (strlen(frame_sandbox_tokens[index].token) == length && frame_token_equal(at, frame_sandbox_tokens[index].token, length))
+					flags &= ~frame_sandbox_tokens[index].clears;
+			}
+			at += length;
+		}
 	}
 	wb_buffer_release(&text);
-	return allowed;
+	return flags;
 }
 
 /*
@@ -250,33 +305,6 @@ bind_frame_foreign(
 	wb_buffer_release(&one);
 	wb_buffer_release(&other);
 	return foreign;
-}
-
-/*
- * Tells whether a frame's sandbox leaves it an opaque origin, which no child global is exposed for: it has a sandbox
- * attribute without the allow-same-origin token.
- */
-int
-bind_frame_sandboxed(
-	struct dom_element *element)
-{
-	struct vm_string *sandbox;
-	struct wb_buffer text;
-	const char *at;
-	int sandboxed;
-
-	sandbox = dom_attribute_ascii(element, "sandbox");
-	if (sandbox == NULL)
-		return 0;
-	wb_buffer_init(&text);
-	sandboxed = 1;
-	if (vm_string_to_utf8(sandbox, &text) == 0) {
-		at = strstr(wb_buffer_string(&text), "allow-same-origin");
-		if (at != NULL && (at == wb_buffer_string(&text) || at[-1] == ' ') && (at[17] == '\0' || at[17] == ' '))
-			sandboxed = 0;
-	}
-	wb_buffer_release(&text);
-	return sandboxed;
 }
 
 /*
@@ -1687,7 +1715,7 @@ frame_loaded_document(
 	connected = dom_is_inclusive_ancestor(&node->document->node, node);
 	if (!connected)
 		return 0;
-	if (bind_frame_sandboxed(element) || element->child_context == NULL)
+	if (element->child_context == NULL)
 		return 0;
 
 	/* SVG availability follows the selected actual response MIME processing kind. */

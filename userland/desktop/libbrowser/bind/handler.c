@@ -314,8 +314,8 @@ handler_scripting(
 	if (view == NULL || view->detached)
 		return 0;
 
-	/* Nor does the document of a frame whose sandbox lacks allow-scripts. */
-	if (view->frame != NULL && !bind_frame_scripts_allowed(view->frame))
+	/* Nor does a document whose sandbox (its own or inherited) lacks allow-scripts. */
+	if ((view->sandbox & BIND_SANDBOX_SCRIPTS) != 0)
 		return 0;
 
 	/* Succeeded: scripting is enabled for the document. */

@@ -133,7 +133,8 @@ BASE_PROGS := \
 	who \
 	whoami \
 	xargs \
-	zcat
+	zcat \
+	readelf
 
 PACKAGE_PROGS := \
 	ca-certificates

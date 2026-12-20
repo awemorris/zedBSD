@@ -145,12 +145,15 @@ static void inline_add_piece(struct inline_cutter *cutter, const uint16_t *text,
 static void inline_piece_source(struct inline_cutter *cutter, size_t source, size_t length);
 static void inline_piece_extend(struct inline_cutter *cutter, const struct layout_box *box, size_t source, size_t length);
 static layout_unit inline_advance(struct inline_cutter *cutter, uint32_t code_point);
-static int inline_build_lines(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t count);
+static int inline_build_lines(struct layout_tree *tree, struct layout_box *box, struct inline_piece *pieces, size_t count);
 static int inline_finish_line(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t start, size_t end, const struct inline_bidi_context *bidi, layout_unit *cursor, struct wb_vector *lines, int first_line, layout_unit line_left, layout_unit line_width);
 static int inline_place_floats(struct layout_tree *tree, struct layout_box *content, struct layout_box *box, int depth, layout_unit *floor);
 static void inline_room(struct layout_tree *tree, struct layout_box *box, layout_unit cursor, layout_unit band, layout_unit *left, layout_unit *width);
 static int inline_line_settled(struct layout_tree *tree, const struct layout_box *box, const struct wb_vector *lines, layout_unit before, layout_unit line_left, layout_unit line_width);
 static int inline_wraps(const struct layout_box *box);
+static int inline_breaks_anywhere(const struct layout_tree *tree, const struct inline_piece *piece);
+static int inline_edges_only(const struct inline_piece *pieces, size_t start, size_t end);
+static int inline_split_point(struct layout_tree *tree, const struct inline_piece *piece, layout_unit room, size_t *units, layout_unit *width);
 static void inline_line_height(struct layout_tree *tree, const struct css_style *style, layout_unit *above, layout_unit *below);
 static void inline_font_extent(const struct layout_tree *tree, const struct text_font *font, const struct css_style *style, layout_unit *above, layout_unit *below);
 static void inline_piece_extent(struct layout_tree *tree, const struct inline_piece *piece, layout_unit *above, layout_unit *below);
@@ -1088,6 +1091,120 @@ inline_wraps(
 }
 
 /*
+ * Tells whether a word may be broken at any character where it overflows a
+ * line: it is text in a box whose white-space lets lines wrap, and its
+ * word-break is break-word or its overflow-wrap is anywhere, or break-word
+ * (which does not count in the narrowest width of a box).
+ */
+static int
+inline_breaks_anywhere(
+	const struct layout_tree *tree,
+	const struct inline_piece *piece)
+{
+	const struct css_style *style;
+
+	/* Only a word of text breaks inside. */
+	if (piece->text == NULL || piece->space || piece->replaced || piece->forced_break || piece->edge != 0)
+		return 0;
+
+	/* A line that does not wrap keeps its words whole. */
+	if (!inline_wraps(piece->box))
+		return 0;
+
+	/* The values that let a word break anywhere. */
+	style = piece->box->style;
+	if (style->word_break == CSS_WORD_BREAK_BREAK_WORD || style->overflow_wrap == CSS_OVERFLOW_WRAP_ANYWHERE)
+		return 1;
+	if (style->overflow_wrap == CSS_OVERFLOW_WRAP_BREAK_WORD && tree->narrowest == 0)
+		return 1;
+
+	/* Everything else breaks only where it may. */
+	return 0;
+}
+
+/* Tells whether the pieces [start, end) are all edges of inline boxes (and none else). */
+static int
+inline_edges_only(
+	const struct inline_piece *pieces,
+	size_t start,
+	size_t end)
+{
+	size_t index;
+
+	for (index = start; index < end; index++) {
+		if (pieces[index].edge == 0)
+			return 0;
+	}
+	return 1;
+}
+
+/*
+ * Finds where a word is broken to fill a room: the longest front part that
+ * fits, as a number of UTF-16 units and a width, cut between characters (a
+ * combining mark or a joined character stays with the character before it).
+ * It holds at least the first character, however narrow the room.
+ */
+static int
+inline_split_point(
+	struct layout_tree *tree,
+	const struct inline_piece *piece,
+	layout_unit room,
+	size_t *units,
+	layout_unit *width)
+{
+	struct text_glyph glyph;
+	uint32_t code_point;
+	uint32_t next;
+	layout_unit whole;
+	layout_unit cluster;
+	layout_unit advance;
+	size_t offset;
+	size_t end;
+	size_t used;
+	int error;
+
+	/* Takes the characters of the word one cluster at a time. */
+	offset = 0;
+	whole = 0;
+	while (offset < piece->length) {
+		/* The cluster: a character and the ones that continue it. */
+		end = offset;
+		cluster = 0;
+		for (;;) {
+			used = wb_utf16_decode(piece->text + end, piece->length - end, &code_point);
+			error = text_glyph(tree->text, &piece->font, code_point, 0, &glyph);
+			if (error != 0)
+				return error;
+			advance = (layout_unit)glyph.advance_units;
+			if (code_point == 0x09U) {
+				error = text_glyph(tree->text, &piece->font, 0x20U, 0, &glyph);
+				if (error != 0)
+					return error;
+				advance = (layout_unit)glyph.advance_units * INLINE_TAB_SPACES;
+			}
+			cluster += advance;
+			end += used;
+			if (end >= piece->length)
+				break;
+			wb_utf16_decode(piece->text + end, piece->length - end, &next);
+			if (!text_is_cluster_extend(next) && code_point != 0x200dU)
+				break;
+		}
+
+		/* The first cluster is always taken; a later one only when it fits. */
+		if (offset != 0 && whole + cluster > room)
+			break;
+		whole += cluster;
+		offset = end;
+	}
+
+	/* Reports the front part. */
+	*units = offset;
+	*width = whole;
+	return 0;
+}
+
+/*
  * Takes size bytes of a block's line store (zeroed when clear is set).  The
  * store is the block's own memory for its lines: a layout starts it again
  * from its beginning.  When it is too small, a larger one (at least twice the
@@ -1143,9 +1260,12 @@ static int
 inline_build_lines(
 	struct layout_tree *tree,
 	struct layout_box *box,
-	const struct inline_piece *pieces,
+	struct inline_piece *pieces,
 	size_t count)
 {
+	struct inline_piece whole;
+	size_t units;
+	layout_unit head;
 	struct wb_vector lines;
 	const struct layout_line *line;
 	const struct layout_fragment *last;
@@ -1224,6 +1344,60 @@ inline_build_lines(
 			start++;
 			index++;
 			continue;
+		}
+
+		/*
+		 * A word wider than the room at a line's start, where it may break anywhere, is cut where
+		 * the room ends, and the rest of it starts the next line.
+		 */
+		if (wrap_lines && !pieces[index].space && x + pieces[index].width > line_width &&
+		    inline_edges_only(pieces, start, index) && inline_breaks_anywhere(tree, &pieces[index])) {
+			whole = pieces[index];
+			error = inline_split_point(tree, &whole, line_width - x, &units, &head);
+			if (error != 0) {
+				wb_vector_release(&lines);
+				return error;
+			}
+
+			/* A front part that is all of it, or a character that is too wide for the room beside a float, is left to the rules below. */
+			if (units < whole.length && !(head > line_width - x && line_width < box->width)) {
+				pieces[index].length = units;
+				pieces[index].width = head;
+				if (whole.source_length == whole.length)
+					pieces[index].source_length = units;
+				before = cursor;
+				error = inline_finish_line(tree, box, pieces, start, index + 1U, bidi, &cursor, &lines, lines.count == 0, line_left, line_width);
+				pieces[index] = whole;
+				if (error != 0) {
+					wb_vector_release(&lines);
+					return error;
+				}
+				if (retries < 3 && !inline_line_settled(tree, box, &lines, before, line_left, line_width)) {
+					band = ((const struct layout_line *)lines.items)[lines.count - 1U].height;
+					lines.count--;
+					cursor = before;
+					retries++;
+					index = start;
+					x = 0;
+					inline_room(tree, box, cursor, band, &line_left, &line_width);
+					continue;
+				}
+
+				/* The rest of the word starts the next line. */
+				pieces[index].text += units;
+				pieces[index].length -= units;
+				pieces[index].width -= head;
+				if (whole.source_length == whole.length) {
+					pieces[index].source += units;
+					pieces[index].source_length -= units;
+				}
+				start = index;
+				x = 0;
+				band = 0;
+				retries = 0;
+				inline_room(tree, box, cursor, band, &line_left, &line_width);
+				continue;
+			}
 		}
 
 		/* A word that does not fit beside the floats at a line's start moves the line below the next one to end. */
