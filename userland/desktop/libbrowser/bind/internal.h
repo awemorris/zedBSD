@@ -837,6 +837,8 @@ int bind_anchor_rel_list_get(struct vm_realm *realm, vm_value this_value, const 
 int bind_anchor_rel_list_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_output_for_list_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_output_for_list_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_script_blocking_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_script_blocking_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_dataset(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_split_classes(struct vm_realm *realm, const struct vm_string *classes, struct vm_object *names);
 
@@ -927,6 +929,8 @@ int bind_interface_prototype(struct bind_window *window, struct dom_document *do
 int bind_this_node(struct vm_realm *realm, vm_value this_value, struct dom_node **node);
 int bind_argument_node(struct vm_realm *realm, vm_value value, struct dom_node **node);
 int bind_text_content(const struct dom_node *node, struct wb_units *units);
+int bind_child_text_content(const struct dom_node *node, struct wb_units *units);
+int bind_replace_all_text(struct vm_realm *realm, struct dom_node *node, const uint16_t *units, size_t length);
 int bind_validate_replace_all(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node);
 int bind_validate_insert(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node, struct dom_node *reference);
 int bind_split_text(struct vm_realm *realm, struct dom_node *node, uint32_t offset, struct dom_node **created);

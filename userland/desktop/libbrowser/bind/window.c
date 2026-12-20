@@ -1757,10 +1757,11 @@ window_make_interface(
 		if (error != 0)
 			return error;
 
-		/* Scoped native readonly IDL attributes enumerate on their relevant prototype. */
+		/* Scoped native IDL attributes enumerate on their relevant prototype. */
 		if (index == BIND_ABSTRACT_RANGE ||
 		    index == BIND_RANGE ||
-		    index == BIND_ERROR_EVENT) {
+		    index == BIND_ERROR_EVENT ||
+		    index == BIND_HTML_SCRIPT_ELEMENT) {
 			error = window_enumerate_dom_member(realm, prototype, attribute->name);
 			if (error != 0)
 				return error;

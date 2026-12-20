@@ -74,6 +74,9 @@ static int script_type_get(struct vm_realm *realm, vm_value this_value, const vm
 static int script_type_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int script_async_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int script_async_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int script_text_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int script_text_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int script_this(struct vm_realm *realm, vm_value this_value, struct dom_element **element);
 static int element_reflect_get(struct vm_realm *realm, vm_value this_value, const char *name, vm_value *result);
 static int element_reflect_set(struct vm_realm *realm, vm_value this_value, const char *name, const vm_value *args, unsigned count);
 
@@ -253,11 +256,13 @@ const struct bind_interface bind_html_image_element_interface = {
 	"HTMLImageElement", BIND_HTML_ELEMENT, 0, NULL, image_attributes, NULL, NULL
 };
 
-/* The reflected attributes of HTMLScriptElement needed by dynamic loaders. */
+/* The members of HTMLScriptElement that need the element's own state (the others reflect in the prelude). */
 static const struct bind_attribute script_attributes[] = {
 	{ "src", script_src_get, script_src_set },
 	{ "type", script_type_get, script_type_set },
 	{ "async", script_async_get, script_async_set },
+	{ "text", script_text_get, script_text_set },
+	{ "blocking", bind_script_blocking_get, bind_script_blocking_set },
 	{ NULL, NULL, NULL }
 };
 
@@ -1695,7 +1700,11 @@ script_type_set(
 	return element_reflect_set(realm, this_value, "type", args, count);
 }
 
-/* Reports whether the script has the async attribute. */
+/*
+ * Reports the script's async: true while its force-async state holds (the
+ * element was made by a script and neither the async property nor the async
+ * attribute has been set), and whenever the async attribute is present.
+ */
 static int
 script_async_get(
 	struct vm_realm *realm,
@@ -1704,15 +1713,22 @@ script_async_get(
 	unsigned count,
 	vm_value *result)
 {
-	vm_value name;
+	struct dom_element *element;
+	int forced;
 	int status;
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
-	status = bind_string(realm, "async", &name);
+	status = script_this(realm, this_value, &element);
 	if (status != 0)
 		return status;
-	return element_has_attribute(realm, this_value, &name, 1, result);
+
+	/* Force-async is off for a parser's script and after the property or the attribute is set. */
+	forced = (element->node.flags & (DOM_NODE_SCRIPT_ORDERED | DOM_NODE_PARSER_CREATED)) == 0U;
+	*result = vm_value_boolean(forced || dom_attribute_ascii(element, "async") != NULL);
+
+	/* Succeeded: async is reported. */
+	return 0;
 }
 
 /* Adds or removes the script's async attribute. */
@@ -1772,18 +1788,104 @@ cleanup:
 	if (status != 0)
 		return status;
 
-	/* The property set to false opts a dynamic script into insertion order. */
+	/* Setting the property, to either value, turns force-async off. */
 	status = element_this(realm, this_value, &element);
 	if (status != 0)
 		return status;
-	if (asynchronous) {
-		element->node.flags &= (uint16_t)~DOM_NODE_SCRIPT_ORDERED;
-	} else {
-		element->node.flags |= DOM_NODE_SCRIPT_ORDERED;
-	}
+	element->node.flags |= DOM_NODE_SCRIPT_ORDERED;
 
 	/* Succeeded: the attribute and ordering state follow the property. */
 	return 0;
+}
+
+/* Finds the script element a method's this value stands for, throwing a TypeError for any other receiver. */
+static int
+script_this(
+	struct vm_realm *realm,
+	vm_value this_value,
+	struct dom_element **element)
+{
+	int status;
+
+	/* The element, which must be a script in the HTML namespace. */
+	status = element_this(realm, this_value, element);
+	if (status != 0)
+		return status;
+	if ((*element)->ns != DOM_NS_HTML || (*element)->tag != DOM_TAG_SCRIPT) {
+		status = bind_throw_illegal(realm);
+		if (status != 0)
+			return status;
+
+		/* A host that failed to publish the exception still cannot admit this receiver. */
+		return EINVAL;
+	}
+
+	/* Succeeded: the script element is found. */
+	return 0;
+}
+
+/* Reports the script's text: the data of its own text children, joined. */
+static int
+script_text_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct wb_units units;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	status = script_this(realm, this_value, &element);
+	if (status != 0)
+		return status;
+
+	/* The children's text. */
+	wb_units_init(&units);
+	status = bind_child_text_content(&element->node, &units);
+	if (status == 0)
+		status = bind_units(realm, units.data, units.length, result);
+	wb_units_release(&units);
+
+	/* The text is reported, or the failure. */
+	return status;
+}
+
+/* Sets the script's text: replaces all its children with one text node (null is the text "null"). */
+static int
+script_text_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct vm_string *string;
+	struct wb_units units;
+	int status;
+
+	/* The script and the new text, converted as a DOMString. */
+	*result = VM_VALUE_UNDEFINED;
+	status = script_this(realm, this_value, &element);
+	if (status != 0)
+		return status;
+	status = bind_to_string(realm, js_argument(args, count, 0), &string);
+	if (status != 0)
+		return status;
+	wb_units_init(&units);
+	status = vm_string_append_units(string, &units);
+
+	/* The children go and the text takes their place. */
+	if (status == 0)
+		status = bind_replace_all_text(realm, &element->node, units.data, units.length);
+	wb_units_release(&units);
+
+	/* The text is set, or the failure. */
+	return status;
 }
 
 /* Reports the alt attribute, or the empty string (alt). */
