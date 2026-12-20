@@ -825,6 +825,10 @@ int layout_anchor_center(struct layout_tree *tree, struct layout_box *box, layou
 int layout_anchor_area(struct layout_tree *tree, struct layout_box *box, int cb_mode, int cb_direction, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 int layout_anchor_resolve(struct layout_tree *tree, struct layout_box *box, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 int layout_clips(const struct layout_box *box);
+/* The axes a box that clips its overflow clips (layout_clip_axes). */
+#define LAYOUT_CLIP_X	0x1U
+#define LAYOUT_CLIP_Y	0x2U
+unsigned layout_clip_axes(const struct layout_box *box);
 int layout_position(struct layout_tree *tree);
 int layout_position_box(struct layout_tree *tree, struct layout_box *box);
 /* Scroll containers' offsets (scroll.c): the content of each moves by its scroll, and a box anchored inside one follows it. */

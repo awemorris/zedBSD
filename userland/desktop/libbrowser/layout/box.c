@@ -697,6 +697,30 @@ layout_clips(
 }
 
 /*
+ * Tells on which axes a box clips its content to its padding box
+ * (LAYOUT_CLIP_X, LAYOUT_CLIP_Y; 0 when it does not clip): an axis left
+ * visible beside clip on the other axis is not clipped.
+ */
+unsigned
+layout_clip_axes(
+	const struct layout_box *box)
+{
+	unsigned axes;
+
+	/* A box that does not clip clips no axis. */
+	if (!layout_clips(box))
+		return 0U;
+
+	/* Both axes, less one left visible beside clip. */
+	axes = LAYOUT_CLIP_X | LAYOUT_CLIP_Y;
+	if (box->style->overflow_x == CSS_OVERFLOW_VISIBLE && box->style->overflow_y == CSS_OVERFLOW_CLIP)
+		axes &= ~LAYOUT_CLIP_X;
+	if (box->style->overflow_y == CSS_OVERFLOW_VISIBLE && box->style->overflow_x == CSS_OVERFLOW_CLIP)
+		axes &= ~LAYOUT_CLIP_Y;
+	return axes;
+}
+
+/*
  * Picks the font a style draws text with.
  */
 void

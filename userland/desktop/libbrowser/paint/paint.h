@@ -69,6 +69,10 @@ enum paint_kind {
 /* The deepest nesting of clips the renderers keep (deeper clips are ignored). */
 #define PAINT_CLIP_DEPTH	64
 
+/* The axes a clip item leaves open (paint_item.open). */
+#define PAINT_CLIP_OPEN_X	0x1U
+#define PAINT_CLIP_OPEN_Y	0x2U
+
 /*
  * One glyph of a text item: the code point it draws (the text system
  * finds its face and bitmap) and its pen position from the item's origin.
@@ -119,6 +123,8 @@ struct paint_item {
 	int layer_ok;
 	int video_width;
 	int video_height;
+	/* A clip's axes it leaves open (PAINT_CLIP_OPEN_*): its edges on them do not cut (PAINT_CLIP). */
+	unsigned open;
 };
 
 /*

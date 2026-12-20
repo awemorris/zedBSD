@@ -351,6 +351,7 @@ geometry_clip_up(
 {
 	const struct layout_box *up;
 	double step[4];
+	unsigned axes;
 	int escape;
 	int ok;
 
@@ -368,10 +369,20 @@ geometry_clip_up(
 			*reached = escape == 0;
 			break;
 		}
-		if (escape == 0 && up->kind == LAYOUT_BLOCK && layout_clips(up)) {
+		axes = layout_clip_axes(up);
+		if (escape == 0 && up->kind == LAYOUT_BLOCK && axes != 0U) {
 			geometry_edges_of(up, 1, step);
 			if (scroll_margins != NULL)
 				geometry_edges_grow(step, scroll_margins);
+			/* An axis the box leaves open does not cut. */
+			if ((axes & LAYOUT_CLIP_X) == 0U) {
+				step[0] = clip[0];
+				step[2] = clip[2];
+			}
+			if ((axes & LAYOUT_CLIP_Y) == 0U) {
+				step[1] = clip[1];
+				step[3] = clip[3];
+			}
 			ok = geometry_edges_meet(clip, step);
 		}
 		if (up->style->position == CSS_POSITION_FIXED)
