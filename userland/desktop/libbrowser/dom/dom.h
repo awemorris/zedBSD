@@ -387,7 +387,7 @@ struct dom_past_names {
 /*
  * An element: its name, namespace and tag number, and its attributes (a
  * malloc'd array the element owns; the strings are traced through it).
- * content is a template's contents, a document fragment.  created is the
+ * content is a template's contents, a dom_template_content.  created is the
  * document's generation when the element was made, which orders its
  * content attributes' event handlers among the listeners scripts added.
  * control is a form control's state once it has one (control.c; NULL
@@ -485,6 +485,16 @@ struct dom_element {
 	/* The last position-try fallback that fit (1-based, 0 for the base position) and the list it was found in. */
 	int anchor_last;
 	uint32_t anchor_last_key;
+};
+
+/*
+ * A template element's contents: a document fragment whose host is the
+ * template it belongs to.  It has no parent; the host only answers the
+ * host-including ancestor question and never joins the host's tree.
+ */
+struct dom_template_content {
+	struct dom_node node;
+	struct dom_element *host;
 };
 
 /*
@@ -701,6 +711,8 @@ int dom_is_character_data(const struct dom_node *node);
 int dom_is_text(const struct dom_node *node);
 struct dom_node *dom_doctype_create(struct dom_document *document, struct vm_string *name, struct vm_string *public_id, struct vm_string *system_id);
 struct dom_node *dom_fragment_create(struct dom_document *document);
+struct dom_node *dom_template_content_create(struct dom_element *host);
+struct dom_element *dom_fragment_host(const struct dom_node *node);
 
 /* The bits of a node's change (change.c). */
 #define DOM_CHANGED_STYLE		0x01U
@@ -812,6 +824,7 @@ int dom_text_set(struct dom_node *node, const uint16_t *units, size_t length);
 int dom_text_truncate(struct dom_node *node, size_t length);
 int dom_text_replace(struct dom_node *node, size_t offset, size_t count, const uint16_t *units, size_t length);
 int dom_is_inclusive_ancestor(const struct dom_node *ancestor, const struct dom_node *node);
+int dom_is_host_including_inclusive_ancestor(const struct dom_node *ancestor, const struct dom_node *node);
 
 /* Ordinary-tree ownership/categories; parser-special associations are not cached (form.c). */
 int dom_form_listed(const struct dom_element *element);
