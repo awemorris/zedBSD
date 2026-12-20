@@ -60,7 +60,10 @@ enum encoding_encode_set {
  * The full-width code point ISO-2022-JP writes for each half-width katakana
  * (U+FF61 to U+FF9F), which the encoding has no byte for.
  *
- * It is the Encoding Standard's index ISO-2022-JP katakana.
+ * Values referenced: WHATWG Encoding Standard (living standard, pinned by
+ * tools/regenerate.sh), index iso-2022-jp-katakana: the 63 full-width
+ * code points for U+FF61 to U+FF9F (U+FF9E and U+FF9F are the voiced and
+ * semi-voiced sound marks U+309B and U+309C).
  */
 static const uint16_t encoding_iso2022_katakana[63] = {
 	0x3002, 0x300C, 0x300D, 0x3001, 0x30FB, 0x30F2, 0x30A1, 0x30A3, 0x30A5, 0x30A7, 0x30A9, 0x30E3, 0x30E5,
@@ -68,6 +71,29 @@ static const uint16_t encoding_iso2022_katakana[63] = {
 	0x30B5, 0x30B7, 0x30B9, 0x30BB, 0x30BD, 0x30BF, 0x30C1, 0x30C4, 0x30C6, 0x30C8, 0x30CA, 0x30CB, 0x30CC,
 	0x30CD, 0x30CE, 0x30CF, 0x30D2, 0x30D5, 0x30D8, 0x30DB, 0x30DE, 0x30DF, 0x30E0, 0x30E1, 0x30E2, 0x30E4,
 	0x30E6, 0x30E8, 0x30E9, 0x30EA, 0x30EB, 0x30EC, 0x30ED, 0x30EF, 0x30F3, 0x309B, 0x309C
+};
+
+/*
+ * The private use code points that gb18030 writes as a pair of bytes the
+ * index reads as another character, which is how GB18030-2005 text still
+ * round-trips: the 18 characters the 2022 edition moved.
+ *
+ * Values referenced: WHATWG Encoding Standard (living standard, pinned by
+ * tools/regenerate.sh), index gb18030: the note on the code points U+E78D
+ * to U+E796, U+E81E, U+E826, U+E82B, U+E82C, U+E832, U+E843, U+E854 and
+ * U+E864, which the gb18030 encoder maps through a side table to the pairs
+ * A6D9 to A6DF, A6EC, A6ED, A6F3, FE59, FE61, FE66, FE67, FE6D, FE7E, FE90
+ * and FEA0.
+ */
+static const struct {
+	uint16_t code_point;
+	uint16_t bytes;
+} encoding_gb18030_side[18] = {
+	{ 0xE78D, 0xA6D9 }, { 0xE78E, 0xA6DA }, { 0xE78F, 0xA6DB }, { 0xE790, 0xA6DC },
+	{ 0xE791, 0xA6DD }, { 0xE792, 0xA6DE }, { 0xE793, 0xA6DF }, { 0xE794, 0xA6EC },
+	{ 0xE795, 0xA6ED }, { 0xE796, 0xA6F3 }, { 0xE81E, 0xFE59 }, { 0xE826, 0xFE61 },
+	{ 0xE82B, 0xFE66 }, { 0xE82C, 0xFE67 }, { 0xE832, 0xFE6D }, { 0xE843, 0xFE7E },
+	{ 0xE854, 0xFE90 }, { 0xE864, 0xFEA0 }
 };
 
 /*
@@ -1788,8 +1814,14 @@ encoding_encode_iso2022(
 	long pointer;
 	int error;
 
-	/* The shift controls and escape are not text in ASCII and Roman. */
-	if (*set != ENCODE_SET_JIS0208 && (*code_point == 0x0EU || *code_point == 0x0FU || *code_point == 0x1BU)) {
+	/* The shift controls and escape are not text in any set: back to ASCII first when in JIS X 0208, so the reference that follows is not read as a pair. */
+	if (*code_point == 0x0EU || *code_point == 0x0FU || *code_point == 0x1BU) {
+		if (*set == ENCODE_SET_JIS0208) {
+			*set = ENCODE_SET_ASCII;
+			error = wb_buffer_append_string(out, "\033(B");
+			if (error != 0)
+				return error;
+		}
 		*code_point = ENCODING_REPLACEMENT_CHARACTER;
 		*mapped = 0;
 		return 0;
@@ -1833,8 +1865,8 @@ encoding_encode_iso2022(
 	if (*code_point >= 0xFF61U && *code_point <= 0xFF9FU)
 		*code_point = encoding_iso2022_katakana[*code_point - 0xFF61U];
 
-	/* The first pointer of the JIS X 0208 index that has it, but for the ones the decoder gives to the user-defined area. */
-	pointer = encoding_index_find(wb_encoding_jis0208, wb_encoding_jis0208_count, *code_point, ENCODING_SJIS_EXCLUDED_FIRST, ENCODING_SJIS_EXCLUDED_LAST);
+	/* The first pointer of the JIS X 0208 index that has it. */
+	pointer = encoding_index_find(wb_encoding_jis0208, wb_encoding_jis0208_count, *code_point, -1L, -1L);
 	if (pointer < 0L) {
 		/* A character that is not in the index becomes a reference, which is ASCII: out of the JIS X 0208 set first. */
 		if (*set == ENCODE_SET_JIS0208) {
@@ -1904,6 +1936,7 @@ encoding_encode_gb18030(
 	long pointer;
 	unsigned trail;
 	unsigned offset;
+	size_t side;
 	size_t low;
 	size_t high;
 	size_t middle;
@@ -1922,6 +1955,16 @@ encoding_encode_gb18030(
 	/* GBK has the euro sign as a byte of its own. */
 	if (gbk && code_point == 0x20ACU)
 		return wb_buffer_append_byte(out, 0x80);
+
+	/* The private use code points of the side table: their pair of bytes. */
+	for (side = 0; side < sizeof(encoding_gb18030_side) / sizeof(encoding_gb18030_side[0]); side++) {
+		if (encoding_gb18030_side[side].code_point == code_point) {
+			error = wb_buffer_append_byte(out, (unsigned char)(encoding_gb18030_side[side].bytes >> 8));
+			if (error == 0)
+				error = wb_buffer_append_byte(out, (unsigned char)(encoding_gb18030_side[side].bytes & 0xFFU));
+			return error;
+		}
+	}
 
 	/* The first pointer of the index that has it: two bytes. */
 	pointer = encoding_index_find(wb_encoding_gb18030, wb_encoding_gb18030_count, code_point, -1L, -1L);
