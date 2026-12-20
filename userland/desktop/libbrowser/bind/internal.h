@@ -475,6 +475,8 @@ struct bind_window {
 	struct vm_cell *window_wrapper;
 	/* The prelude's function that gives the one window proxy an <iframe> element has (it follows the element's current document) (NULL until the prelude sets it). */
 	struct vm_cell *frame_proxy_maker;
+	/* The prelude's function that fires the navigate event before the frame's element loads another source (NULL until the prelude sets it). */
+	struct vm_cell *attribute_navigator;
 	/*
 	 * Windows of other agents (remote.c): the functions of the remote
 	 * prelude (the proxy maker, the message's writer and reader; NULL until

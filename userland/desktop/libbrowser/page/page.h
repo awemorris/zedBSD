@@ -401,6 +401,8 @@ struct page {
 	unsigned remote_loads;
 	/* The document came with Cache-Control: no-store (the view keeps no copy of it for Back and Forward). */
 	int no_store;
+	/* The document's headers sandbox it without allow-same-origin: its origin is opaque, its requests are of no origin's. */
+	int opaque;
 	/* The page is being closed for good (page_close): its synchronous requests fail at once. */
 	int closing;
 	/* The document's page is showing: set by its pageshow, cleared by its pagehide (HTML's page showing). */
@@ -564,6 +566,10 @@ enum page_frame_verdict {
 	PAGE_FRAME_BLOCKED_CSP
 };
 int page_frame_policy_check(const char *headers, size_t headers_length, const char *url, size_t url_length, const char *ancestors, size_t ancestors_length, int *verdict, struct wb_buffer *message);
+/* The sandboxing flags the Content-Security-Policy headers of a document's response set (frame-policy.c). */
+unsigned page_policy_sandbox(const char *headers, size_t headers_length);
+/* Puts the page's document in the sandbox its headers set, before its first script runs (page.c). */
+void page_sandbox_add(struct page *page, unsigned flags);
 
 /* Child response tasks (frame-load.c). */
 void page_frames_init(struct page *page);

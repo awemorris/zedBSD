@@ -100,7 +100,7 @@ static int form_equal_folded(const struct vm_string *string, const char *ascii);
 static int form_delete_around(struct dom_element *element, uint32_t before, uint32_t after, int *changed);
 static int form_cut_selection(struct dom_element *element, int *changed);
 static size_t form_utf8_length(const struct wb_units *units, size_t start, size_t end);
-static void form_line_at(const struct wb_units *value, layout_unit target, layout_unit line, size_t *first, size_t *last);
+static int form_line_at(struct text_system *text, const struct css_style *style, layout_unit room, const struct layout_shown *shown, layout_unit target, layout_unit line, size_t *first, size_t *last);
 
 /*
  * Tells whether the focused element takes typing: a text field, a
@@ -453,12 +453,14 @@ page_place_caret(
 	last = value.length;
 	if (kind == DOM_CONTROL_TEXTAREA) {
 		error = layout_control_line(tree->text, box->style, &line, &ascent);
+		if (error == 0)
+			error = form_line_at(tree->text, box->style, control->content_width, &shown,
+			    (layout_unit)y * LAYOUT_UNIT - top - control->content_y, line, &first, &last);
 		if (error != 0) {
 			layout_shown_release(&shown);
 			wb_units_release(&value);
 			return error;
 		}
-		form_line_at(&value, (layout_unit)y * LAYOUT_UNIT - top - control->content_y, line, &first, &last);
 	}
 
 	/*
@@ -2060,48 +2062,57 @@ form_utf8_length(
 
 /*
  * Finds the characters of a textarea's value on the line at a height from
- * its text's top, as the display list draws its lines (each ends at a line
- * feed, which is not on it): above the first line, none at the value's
- * start; below the last, none at its end.
+ * its text's top, as the display list sets its lines in the text its
+ * text-transform makes (a line ends at a line feed, which is not on it, or
+ * where the text wraps): above the first line, none at the value's start;
+ * below the last, none at its end.  They are places in the value.
  */
-static void
+static int
 form_line_at(
-	const struct wb_units *value,
+	struct text_system *text,
+	const struct css_style *style,
+	layout_unit room,
+	const struct layout_shown *shown,
 	layout_unit target,
 	layout_unit line,
 	size_t *first,
 	size_t *last)
 {
-	size_t row;
-	size_t start;
-	size_t index;
+	struct layout_text_lines lines;
+	struct layout_text_line row;
+	size_t count;
+	int found;
+	int error;
 
 	/* Above the first line. */
 	*first = 0;
 	*last = 0;
 	if (target < 0)
-		return;
+		return 0;
 
 	/* The line the height is in, counted from the top. */
-	row = 0;
+	count = 0;
 	if (line > 0)
-		row = (size_t)(target / line);
+		count = (size_t)(target / line);
 
-	/* That line's characters, when the value has it. */
-	start = 0;
-	for (index = 0; index <= value->length; index++) {
-		if (index < value->length && value->data[index] != 0x0aU)
-			continue;
-		if (row == 0) {
-			*first = start;
-			*last = index;
-			return;
+	/* That line's characters, when the text has it. */
+	layout_text_lines_begin(&lines, text, style, room, shown->text.data, shown->text.length);
+	for (;;) {
+		error = layout_text_lines_next(&lines, &row, &found);
+		if (error != 0)
+			return error;
+		if (!found)
+			break;
+		if (count == 0) {
+			*first = layout_shown_source(shown, row.start);
+			*last = layout_shown_source(shown, row.end);
+			return 0;
 		}
-		row--;
-		start = index + 1U;
+		count--;
 	}
 
 	/* Below the last line. */
-	*first = value->length;
-	*last = value->length;
+	*first = layout_shown_source(shown, shown->text.length);
+	*last = *first;
+	return 0;
 }

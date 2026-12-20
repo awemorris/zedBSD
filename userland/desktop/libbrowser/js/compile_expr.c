@@ -468,6 +468,34 @@ js_store_binding_static(
 	expr_store_binding_plain(fc, node, name, length, source);
 }
 
+static void expr_store_resolved(struct js_function_compiler *fc, const struct js_node *node, const uint16_t *name, size_t length, struct js_binding *binding, uint32_t hops, uint32_t source);
+
+/*
+ * Writes a register to the var of a name that a block's function
+ * declaration makes: the name looked up from outside the blocks of the
+ * running function.  Nothing is written when what that finds is not a var
+ * or function binding (a let, a catch parameter or the like), so the
+ * function stays in its block.
+ */
+void
+js_store_binding_var(
+	struct js_function_compiler *fc,
+	const struct js_node *node,
+	const uint16_t *name,
+	size_t length,
+	uint32_t source)
+{
+	struct js_binding *binding;
+	uint32_t hops;
+
+	/* The var, past the blocks. */
+	binding = js_scope_resolve_var(fc, name, length, &hops);
+	if (binding != NULL && binding->kind != JS_BINDING_VAR && binding->kind != JS_BINDING_FUNCTION &&
+	    binding->kind != JS_BINDING_ARGUMENTS)
+		return;
+	expr_store_resolved(fc, node, name, length, binding, hops, source);
+}
+
 /* Writes a register to the name's static binding. */
 static void
 expr_store_binding_plain(
@@ -477,10 +505,26 @@ expr_store_binding_plain(
 	size_t length,
 	uint32_t source)
 {
-	uint32_t global;
-	uint32_t end;
 	struct js_binding *binding;
 	uint32_t hops;
+
+	binding = js_scope_resolve(fc, name, length, &hops);
+	expr_store_resolved(fc, node, name, length, binding, hops, source);
+}
+
+/* Writes a register to a name already resolved: the global when binding is NULL, else the binding hops environments out. */
+static void
+expr_store_resolved(
+	struct js_function_compiler *fc,
+	const struct js_node *node,
+	const uint16_t *name,
+	size_t length,
+	struct js_binding *binding,
+	uint32_t hops,
+	uint32_t source)
+{
+	uint32_t global;
+	uint32_t end;
 	uint32_t key;
 	uint32_t mark;
 	uint32_t current;
@@ -488,7 +532,6 @@ expr_store_binding_plain(
 	UNUSED_PARAMETER(node);
 
 	/* A global (or a script's top-level let or const, which the global assignment checks). */
-	binding = js_scope_resolve(fc, name, length, &hops);
 	if (binding == NULL) {
 		key = js_constant_key(fc, name, length);
 		if (!fc->compiler->scoped) {

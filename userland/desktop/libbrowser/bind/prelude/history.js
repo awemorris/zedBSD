@@ -41,15 +41,18 @@
       }
       return document.baseURI;
     }
-    function resolveURL(u) { try { return new URL(String(u), baseURL()).href; } catch (e) { return null; } }
-    // Whether the document's URL can become u without loading another document.
+    // URLs are parsed by the native parser (a page may replace URL's getters): its parts are href, origin, protocol,
+    // username, password, host, hostname, port, pathname, search and hash.
+    function resolveURL(u) { var r = parseURL(String(u), String(baseURL())); return r ? r[0] : null; }
+    // Whether the document's URL can become u without loading another document: the same origin and credentials, and
+    // besides http and https the same path (file) or the same path and query (any other scheme).
     function canRewrite(u) {
-      var a, b;
-      try { a = new URL(u); b = new URL(docURL()); } catch (e) { return false; }
-      if (a.protocol !== b.protocol || a.username !== b.username || a.password !== b.password || a.host !== b.host) return false;
-      if (a.protocol === 'http:' || a.protocol === 'https:') return true;
-      if (a.protocol === 'file:' && a.pathname !== b.pathname) return false;
-      return true;
+      var a = parseURL(String(u)), b = parseURL(docURL());
+      if (!a || !b) return false;
+      if (a[2] !== b[2] || a[3] !== b[3] || a[4] !== b[4] || a[5] !== b[5]) return false;
+      if (a[2] === 'http:' || a[2] === 'https:') return true;
+      if (a[2] === 'file:') return a[8] === b[8];
+      return a[8] === b[8] && a[9] === b[9];
     }
     function enumValue(v, values, what) {
       v = String(v);
@@ -125,19 +128,23 @@
       return null;
     }
 
+    // An entry object's record is in a private field, which a page can neither read nor write.
+    var entryOf;
     class NavigationHistoryEntry extends EventTarget {
+      #e;
       constructor(key, entry) {
         if (key !== KEY) throw new TypeError('Illegal constructor');
         super();
-        hidden(this, '_e', entry);
+        this.#e = entry;
       }
       // The url of an entry of a document that was left under a no-referrer policy is hidden from the documents after it.
-      get url() { return !active() ? '' : this._e.noRef && this._e.docId !== docId ? null : urlOf(this._e); }
-      get key() { return active() ? this._e.key : ''; }
-      get id() { return active() ? this._e.id : ''; }
-      get index() { return active() ? entries.indexOf(this._e) : -1; }
-      get sameDocument() { return active() && this._e.docId === docId; }
-      getState() { return deserialize(this._e.navState); }
+      get url() { var e = this.#e; return !active() ? '' : e.noRef && e.docId !== docId ? null : urlOf(e); }
+      get key() { var e = this.#e; return active() ? e.key : ''; }
+      get id() { var e = this.#e; return active() ? e.id : ''; }
+      get index() { var e = this.#e; return active() ? entries.indexOf(e) : -1; }
+      get sameDocument() { var e = this.#e; return active() && e.docId === docId; }
+      getState() { return deserialize(this.#e.navState); }
+      static { entryOf = function (h) { return h.#e; }; }
     }
     handlerAttribute(NavigationHistoryEntry.prototype, 'dispose');
     tag(NavigationHistoryEntry, 'NavigationHistoryEntry');
@@ -190,7 +197,15 @@
     tag(NavigationActivation, 'NavigationActivation');
 
     var TYPES = ['push', 'replace', 'reload', 'traverse'];
+    // A navigate event's init and, for one the browser fired, its navigation's state are in private fields.
+    var navOf, setNav;
     class NavigateEvent extends Event {
+      #i;
+      #n = null;
+      static {
+        navOf = function (event) { return event.#n; };
+        setNav = function (event, n) { event.#n = n; };
+      }
       constructor(type, init) {
         if (arguments.length < 2) throw new TypeError("Failed to construct 'NavigateEvent': 2 arguments required.");
         init = dictionary(init, 'NavigateEventInit');
@@ -199,7 +214,7 @@
         }
         if (!(init.signal instanceof AbortSignal)) throw new TypeError("Failed to construct 'NavigateEvent': required member signal is not an AbortSignal.");
         super(type, init);
-        hidden(this, '_i', {
+        this.#i = {
           navigationType: init.navigationType === undefined ? 'push' : enumValue(init.navigationType, TYPES, 'NavigationType'),
           destination: init.destination,
           canIntercept: !!init.canIntercept,
@@ -211,29 +226,28 @@
           info: init.info,
           hasUAVisualTransition: !!init.hasUAVisualTransition,
           sourceElement: init.sourceElement === undefined ? null : init.sourceElement
-        });
-        hidden(this, '_n', null);
+        };
       }
-      get navigationType() { return this._i.navigationType; }
-      get destination() { return this._i.destination; }
-      get canIntercept() { return this._i.canIntercept; }
-      get userInitiated() { return this._i.userInitiated; }
-      get hashChange() { return this._i.hashChange; }
-      get signal() { return this._i.signal; }
-      get formData() { return this._i.formData; }
-      get downloadRequest() { return this._i.downloadRequest; }
-      get info() { return this._i.info; }
-      get hasUAVisualTransition() { return this._i.hasUAVisualTransition; }
-      get sourceElement() { return this._i.sourceElement; }
+      get navigationType() { return this.#i.navigationType; }
+      get destination() { return this.#i.destination; }
+      get canIntercept() { return this.#i.canIntercept; }
+      get userInitiated() { return this.#i.userInitiated; }
+      get hashChange() { return this.#i.hashChange; }
+      get signal() { return this.#i.signal; }
+      get formData() { return this.#i.formData; }
+      get downloadRequest() { return this.#i.downloadRequest; }
+      get info() { return this.#i.info; }
+      get hasUAVisualTransition() { return this.#i.hasUAVisualTransition; }
+      get sourceElement() { return this.#i.sourceElement; }
       intercept(options) {
-        var n = this._n, handler, focusReset, scroll;
+        var n = this.#n, handler, focusReset, scroll;
         options = dictionary(options, 'NavigationInterceptOptions');
         handler = options.handler;
         if (handler !== undefined && typeof handler !== 'function') throw new TypeError("Failed to execute 'intercept' on 'NavigateEvent': The handler is not a function.");
         focusReset = options.focusReset === undefined ? undefined : enumValue(options.focusReset, ['after-transition', 'manual'], 'NavigationFocusReset');
         scroll = options.scroll === undefined ? undefined : enumValue(options.scroll, ['after-transition', 'manual'], 'NavigationScrollBehavior');
         sharedChecks(this, 'intercept');
-        if (!this.canIntercept) throw domError('SecurityError', "Failed to execute 'intercept' on 'NavigateEvent': The navigation cannot be intercepted.");
+        if (!this.#i.canIntercept) throw domError('SecurityError', "Failed to execute 'intercept' on 'NavigateEvent': The navigation cannot be intercepted.");
         if (!n.dispatching) throw domError('InvalidStateError', "Failed to execute 'intercept' on 'NavigateEvent': intercept() may only be called while the navigate event is being dispatched.");
         n.state = 'intercepted';
         if (handler !== undefined) n.handlers.push(handler);
@@ -242,15 +256,16 @@
       }
       scroll() {
         sharedChecks(this, 'scroll');
-        if (this._n.state !== 'committed') throw domError('InvalidStateError', "Failed to execute 'scroll' on 'NavigateEvent': scroll() may only be called after the navigation commits and before it finishes or scrolls.");
+        if (this.#n.state !== 'committed') throw domError('InvalidStateError', "Failed to execute 'scroll' on 'NavigateEvent': scroll() may only be called after the navigation commits and before it finishes or scrolls.");
         processScroll(this);
       }
     }
     tag(NavigateEvent, 'NavigateEvent');
     function sharedChecks(event, method) {
-      if (!event._n) throw domError('SecurityError', "Failed to execute '" + method + "' on 'NavigateEvent': The event was not fired by the browser.");
+      var n = navOf(event);
+      if (!n) throw domError('SecurityError', "Failed to execute '" + method + "' on 'NavigateEvent': The event was not fired by the browser.");
       if (!active()) throw domError('InvalidStateError', "Failed to execute '" + method + "' on 'NavigateEvent': The document is not fully active.");
-      if (event.defaultPrevented || event._n.canceled) throw domError('InvalidStateError', "Failed to execute '" + method + "' on 'NavigateEvent': The event was canceled.");
+      if (event.defaultPrevented || n.canceled) throw domError('InvalidStateError', "Failed to execute '" + method + "' on 'NavigateEvent': The event was canceled.");
     }
 
     class NavigationCurrentEntryChangeEvent extends Event {
@@ -291,7 +306,7 @@
     }
     function notifyCommitted(t, entry) {
       t.entry = entry;
-      if (t.key === null && t.navState !== null) entry._e.navState = t.navState;
+      if (t.key === null && t.navState !== null) entryOf(entry).navState = t.navState;
       t.committed.resolve(entry);
     }
     function resolveFinished(t) { t.committed.resolve(t.entry); t.finished.resolve(t.entry); cleanUp(t); }
@@ -310,7 +325,7 @@
 
     // Aborts the navigate event under way (a new navigation, window.stop(), a canceled event).
     function abortOngoing(e) {
-      var event = ongoingEvent, n = event._n;
+      var event = ongoingEvent, n = navOf(event);
       focusChanged = false;
       suppressScroll = false;
       if (e === undefined) e = abortError();
@@ -337,7 +352,7 @@
       if (toTop || f === '' || name.toLowerCase() === 'top') g.scrollTo(0, 0);
     }
     function processScroll(event) {
-      var n = event._n;
+      var n = navOf(event);
       n.state = 'scrolled';
       if (n.type === 'traverse' || n.type === 'reload') restoreScroll(entries[current]);
       else scrollToFragment(docURL(), true);
@@ -361,7 +376,7 @@
       if (active && active !== document.body && typeof active.blur === 'function') active.blur();
     }
     function finish(event, fulfilled) {
-      var n = event._n;
+      var n = navOf(event);
       if (n.state === 'none') return;
       resetFocus(n);
       if (fulfilled && n.state !== 'scrolled' && n.scroll !== 'manual') processScroll(event);
@@ -599,7 +614,7 @@
         sourceElement: o.sourceElement || null
       });
       n = { state: 'none', handlers: [], focusReset: null, scroll: null, controller: controller, dispatching: true, canceled: false, type: o.type };
-      event._n = n;
+      setNav(event, n);
       ongoingEvent = event;
       focusChanged = false;
       suppressScroll = false;
@@ -1013,8 +1028,9 @@
       } catch (e) { /* another origin */ }
       return null;
     }
-    // The window named in the frames of a window's document, and of the same-origin frames inside them (in tree order); skip is a window left out.
-    function namedIn(w, name, skip, depth) {
+    // The window named in the frames of a window's document, and of the same-origin frames inside them (in tree order); skip is a window left out,
+    // and out (when given) takes the frame element of the window found.
+    function namedIn(w, name, skip, depth, out) {
       var list, i, el, cw, found;
       if (depth > 64) return null;
       try { list = w.document.querySelectorAll('iframe, frame'); } catch (e) { return null; }
@@ -1022,22 +1038,25 @@
         el = list[i];
         if (native.frameName(el) === name) {
           cw = el.contentWindow;
-          if (cw && cw !== skip) return cw;
+          if (cw && cw !== skip) {
+            if (out) out.element = el;
+            return cw;
+          }
           continue;
         }
         if (!native.frameHasWindow(el)) continue;
         cw = el.contentWindow;
         if (!cw || cw === skip || !sameOriginWindow(cw)) continue;
-        found = namedIn(cw, name, skip, depth + 1);
+        found = namedIn(cw, name, skip, depth + 1, out);
         if (found) return found;
       }
       return null;
     }
-    function namedFrame(name) {
+    function namedFrame(name, out) {
       var root, p, found;
       if (typeof name !== 'string' || name === '' || /^_/.test(name)) return null;
       if (g.name === name) return g;
-      found = namedIn(g, name, null, 0);
+      found = namedIn(g, name, null, 0, out);
       if (found) return found;
       // A sandboxed document navigates no window but itself and its descendants (the top, by name too, needs allow-top-navigation).
       if (native.sandboxFlags() & SANDBOX_NAVIGATION) return null;
@@ -1048,13 +1067,20 @@
       } catch (e) { /* another origin */ }
       if (root === g) return null;
       if (root.name === name) return root;
-      return namedIn(root, name, g, 0);
+      return namedIn(root, name, g, 0, out);
     }
     // An ancestor of another origin is navigated through its location's href (a frame of another agent's proxy).
     function otherOrigin(w, u) {
       if (!w || w === g) return null;
       try { w.location.href = u; } catch (e) { return null; }
       return true;
+    }
+    // A window of another origin that a name found, through its frame element (el, when the name was a frame's) or its location's href.
+    function namedOther(w, el, u) {
+      // A javascript: URL navigates only a window of the same origin.
+      if (/^\s*javascript:/i.test(u)) return false;
+      if (el && native.frameNavigate(el, u)) return true;
+      return otherOrigin(w, u);
     }
     // The sandboxing flags (the BIND_SANDBOX_* bits of bind/internal.h) the navigations below look at.
     var SANDBOX_POPUPS = 0x1, SANDBOX_TOP = 0x2, SANDBOX_TOP_USER = 0x4, SANDBOX_FORMS = 0x10, SANDBOX_NAVIGATION = 0x200;
@@ -1079,7 +1105,7 @@
       try { return navigateNamed(name, u, source, formData, user); } finally { native.setNavigationActivation(false); }
     }
     function navigateNamed(name, u, source, formData, user) {
-      var w, f = native.sandboxFlags();
+      var w, f = native.sandboxFlags(), found = { element: null };
       if (/^\s*_top\s*$/i.test(name) || (/^\s*_parent\s*$/i.test(name) && g.parent === g.top)) {
         if (!topAllowed(user)) return sandboxRefused("the 'allow-top-navigation' permission is not set", u);
         w = sameOriginWindow(g.top) || (user ? otherOrigin(g.top, u) : null);
@@ -1087,9 +1113,10 @@
         if (f & SANDBOX_NAVIGATION) return sandboxRefused('the target is not its own descendant', u);
         w = sameOriginWindow(g.parent) || (user ? otherOrigin(g.parent, u) : null);
       } else {
-        w = /^\s*_blank\s*$/i.test(name) ? null : namedFrame(name);
-        // A window of another origin is navigated through its location's href.
-        if (w && !sameOriginWindow(w)) w = otherOrigin(w, u);
+        w = /^\s*_blank\s*$/i.test(name) ? null : namedFrame(name, found);
+        // A window of another origin (or of an opaque one) is navigated through its frame or its location's href; a window that a name found
+        // is never left for another (when it cannot be navigated, nothing is).
+        if (w && !sameOriginWindow(w)) return namedOther(w, found.element, u) === true;
         // A user's click with no window to open it in opens it in place of the top-level page, as there is no new window here: a sandbox
         // must allow popups, and the top's navigation too (allow-popups-to-escape-sandbox only spares a new window the sandbox, and the
         // top-level page is not a new window).
@@ -1114,7 +1141,7 @@
     (function () {
       var nativeOpen = g.open;
       def(g, 'open', function open(url, name) {
-        var w, u;
+        var w, u, found = { element: null };
         // The window itself: a navigation of this one (none with no URL).
         if (typeof name === 'string' && /^\s*_self\s*$/i.test(name)) {
           u = url === undefined || url === null || String(url) === '' ? null : resolveURL(url);
@@ -1129,12 +1156,12 @@
           u = resolveURL(url);
           return u !== null && navigateTarget(name, u, null, undefined, false) ? w : null;
         }
-        w = namedFrame(name);
+        w = namedFrame(name, found);
         if (w) {
           u = url === undefined || url === null || String(url) === '' ? null : resolveURL(url);
           if (u !== null) {
             if (sameOriginWindow(w)) { try { w.location.assign(u); } catch (e) { /* refused */ } }
-            else otherOrigin(w, u);
+            else namedOther(w, found.element, u);
           }
           return w;
         }
@@ -1447,7 +1474,7 @@
       entries.push(makeEntry(null, null, null, null));
       activation = initialBlank() ? null : new NavigationActivation(KEY, null, nhe(entries[0]), 'push');
     }
-    hidden(navigation, '_attr', attributeNavigate);
+    native.setAttributeNavigator(attributeNavigate);
     def(g, 'navigation', navigation);
     def(g, 'history', new History(KEY));
     [['Navigation', Navigation], ['NavigationHistoryEntry', NavigationHistoryEntry], ['NavigationDestination', NavigationDestination],

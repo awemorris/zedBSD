@@ -20,7 +20,8 @@
  * parent gives it, its scene and what its proxies read (its frames'
  * count; its parent's and top's); a frame's lock guards its inbox (the
  * responses it is to show, the messages and the inputs for it) and its
- * wake.  The frames' lock is taken before a frame's, never the other way;
+ * wake, and what a settle reads of it (its round under way, its next
+ * work's time, its requests, whether a settle waits for it).  The frames' lock is taken before a frame's, never the other way;
  * a frame's thread (frames.c's) is woken under the frames' lock.  The
  * element, the page and the runner of its parent are the view's agent's:
  * read by its holder only.  The registry of the message ports that cross
@@ -67,6 +68,9 @@
 
 /* The most entries a frame's inbox holds (a message more is dropped). */
 #define REMOTE_INBOX_MAX	4096U
+
+/* The most entries the queue to the view's agent holds before a message for a message port's end is refused. */
+#define REMOTE_UP_MAX		4096U
 
 /* What waits in a frame's inbox. */
 enum remote_entry_kind {
@@ -152,7 +156,11 @@ struct remote_up {
  * for its load).  Under the frames' lock: attached, width, height, sized
  * (the size changed since the frame laid out), the scene and its scroll,
  * frames_count, parent_count, top_count, parent_is_top.  Under its own
- * lock: inbox, rung, ending.  The frame's thread's: own (its page), told
+ * lock: inbox, rung, ending, and what a settle reads of the frame: working
+ * (a round under way), due_ns (when its next timer, image or navigation is
+ * due on the monotonic clock, UINT64_MAX: none), requests (its client's
+ * requests under way after its last round) and watched (a settle waits for
+ * it: its round's end wakes the page's own thread).  The frame's thread's: own (its page), told
  * (its load was told), epoch_ns, laid (the size it was laid out at).
  * agent is its page's agent, published for the question of a page that
  * does not answer (through portable_atomic).  unload_asked is the view's
@@ -170,6 +178,10 @@ struct view_remote {
 	struct wb_vector inbox;
 	int rung;
 	int ending;
+	int working;
+	int watched;
+	uint64_t due_ns;
+	size_t requests;
 	struct net_loader_client *client;
 	struct dom_element *element;
 	struct page *page;
@@ -246,7 +258,7 @@ static int child_port_move(void *context, uint64_t id, int64_t next);
 static int child_port_claim(void *context, struct bind_window *window, uint64_t id, int64_t *next);
 static void child_port_close(void *context, uint64_t id);
 static void child_port_forget(void *context, struct bind_window *window);
-static int remote_route_view(void *context, void *runner, uint64_t id, int64_t seq, struct bind_tape *tape);
+static int remote_route_view(void *context, void *runner, uint64_t id, int64_t seq, struct bind_tape *tape, int bounded);
 static int remote_route_frame(void *context, uint64_t frame, uint64_t id, int64_t seq, struct bind_tape *tape, int bounded);
 static void remote_forget_page(struct view_remote *remote);
 static void remote_deliver_port(struct view_remotes *remotes, void *runner, struct remote_up *up);
@@ -533,6 +545,7 @@ view_remotes_load(
 
 	/* Fills the new frame in. */
 	remote->remotes = remotes;
+	remote->due_ns = UINT64_MAX;
 	remote->refs = 1U;
 	remote->element = element;
 	remote->page = page;
@@ -1225,6 +1238,51 @@ view_remotes_busy(
 }
 
 /*
+ * Tells, for a settle (the view's agent held), whether a frame has work
+ * left by a time on the monotonic clock (by_ns): an entry in its inbox,
+ * news, a round under way, a request of its client under way, or a timer,
+ * image or navigation due by then; or whether an entry waits in the queue
+ * to the view's agent.  A frame found with work wakes the page's own
+ * thread when its round ends, for the settle to look again.
+ */
+int
+view_remotes_working(
+	struct view_remotes *remotes,
+	uint64_t by_ns)
+{
+	struct view_remote *remote;
+	size_t index;
+	int ending;
+	int working;
+
+	/* No frames, nothing under way. */
+	if (remotes == NULL)
+		return 0;
+	wb_mutex_lock(&remotes->lock);
+
+	/* The queue to the view's agent, then each frame under its lock. */
+	working = remotes->up.count != 0;
+	for (index = 0; index < remotes->live.count && !working; index++) {
+		remote = *(struct view_remote **)wb_vector_at(&remotes->live, index);
+		wb_mutex_lock(&remote->lock);
+
+		ending = portable_atomic_load(&remote->ending, PORTABLE_ACQUIRE);
+		if (!ending) {
+			working = remote->rung || remote->inbox.count != 0 || remote->working || remote->requests != 0 || remote->due_ns <= by_ns;
+			if (working)
+				remote->watched = 1;
+		}
+
+		wb_mutex_unlock(&remote->lock);
+	}
+
+	wb_mutex_unlock(&remotes->lock);
+
+	/* Whether a frame has work left by then. */
+	return working;
+}
+
+/*
  * Asks the frame whose task has a number to end it, and wakes the frame
  * out of the requests it waits for (any thread).  Reports 0, or ESRCH when
  * no frame runs that task (task numbers are the process's, so at most one
@@ -1819,7 +1877,8 @@ remote_forget_page(
 
 /*
  * A message for a message port's end at home in a window of the view's agent
- * goes in the queue for the thread that runs the window (the frames' lock held).
+ * goes in the queue for the thread that runs the window (the frames' lock held);
+ * a bounded one is refused past the queue's bound (ENOBUFS).
  */
 static int
 remote_route_view(
@@ -1827,14 +1886,19 @@ remote_route_view(
 	void *runner,
 	uint64_t id,
 	int64_t seq,
-	struct bind_tape *tape)
+	struct bind_tape *tape,
+	int bounded)
 {
 	struct view_remotes *remotes;
 	struct remote_up up;
 	int status;
 
-	/* The entry has no frame: its tape and the end. */
+	/* A full queue takes no message being sent: the tape stays the caller's. */
 	remotes = context;
+	if (bounded && remotes->up.count >= REMOTE_UP_MAX)
+		return ENOBUFS;
+
+	/* The entry has no frame: its tape and the end. */
 	memset(&up, 0, sizeof(up));
 	up.kind = REMOTE_UP_PORT;
 	up.runner = runner;
@@ -2152,8 +2216,10 @@ remote_run(
 	uint64_t now;
 	uint64_t wait;
 	size_t index;
+	size_t requests;
 	int ending;
 	int reaching;
+	int watched;
 
 	/* This thread is the frame's: its requests' client, no runner (its page is its own). */
 	remote = argument;
@@ -2180,8 +2246,9 @@ remote_run(
 			reaching = portable_atomic_load(&remote->ending, PORTABLE_ACQUIRE);
 		}
 
-		/* Takes the entries queued for this round. */
+		/* Takes the entries queued for this round (a settle sees the round under way). */
 		remote->rung = 0;
+		remote->working = 1;
 		taken = remote->inbox;
 		wb_vector_init(&remote->inbox, sizeof(struct remote_entry));
 		ending = portable_atomic_load(&remote->ending, PORTABLE_ACQUIRE);
@@ -2205,6 +2272,23 @@ remote_run(
 		wb_vector_release(&taken);
 		remote_commit(remote);
 		deadline = remote_deadline(remote);
+
+		/* What a settle reads: the round ended, its next work's time and its requests; a settle that waited for the frame looks again. */
+		requests = net_loader_client_pending(remote->client);
+		wb_mutex_lock(&remote->lock);
+
+		remote->working = 0;
+		remote->due_ns = deadline;
+		remote->requests = requests;
+		watched = remote->watched;
+		remote->watched = 0;
+
+		wb_mutex_unlock(&remote->lock);
+		if (watched) {
+			wb_mutex_lock(&remote->remotes->lock);
+			view_frames_ring(remote->remotes->frames, NULL);
+			wb_mutex_unlock(&remote->remotes->lock);
+		}
 	}
 
 	/* The page shown hears that it is left, then goes on its thread (the message ports at home in it are closed first). */

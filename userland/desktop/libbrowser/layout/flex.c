@@ -107,6 +107,7 @@ static int flex_memo_usable(const struct layout_tree *tree, const struct layout_
 static int flex_memo_length_free(const struct css_length *length);
 static int flex_memo_height_free(const struct layout_box *box, int depth);
 static int flex_definite_free(const struct layout_box *box, int depth, int forced);
+static int flex_table_definite_free(const struct layout_box *box, int depth);
 static int flex_memo_neutral(struct layout_memo *record, const struct layout_box *item);
 static int flex_memo_measured(struct layout_memo *record, const struct layout_box *item, uint64_t context, const struct flex_final *final);
 static void flex_pack_add(struct flex_pack *pack, const void *data, size_t size);
@@ -437,6 +438,47 @@ flex_definite_free(
 }
 
 /*
+ * Tells whether a table item (depth 0), or a part of it below, does not read the height the flex container
+ * gives the table when the table already has that height: no caption, row group, row or cell has a size that
+ * is a percentage (a cell's content sees only the cell's own height, which the table's does not make).
+ */
+static int
+flex_table_definite_free(
+	const struct layout_box *box,
+	int depth)
+{
+	const struct layout_box *child;
+
+	if (depth > LAYOUT_DEPTH_MAX)
+		return 0;
+	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB || box->logical_root != 0 || box->physical_style != NULL ||
+	    box->style->column_count != 0 || layout_multicol_wanted(box))
+		return 0;
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow)
+			continue;
+		if (!flex_memo_length_free(&child->style->height) || !flex_memo_length_free(&child->style->min_height) ||
+		    !flex_memo_length_free(&child->style->max_height))
+			return 0;
+		switch (child->style->display) {
+		case CSS_DISPLAY_TABLE_ROW_GROUP:
+		case CSS_DISPLAY_TABLE_ROW:
+			if (!flex_table_definite_free(child, depth + 1))
+				return 0;
+			break;
+		case CSS_DISPLAY_TABLE_CELL:
+		case CSS_DISPLAY_TABLE_CAPTION:
+		case CSS_DISPLAY_TABLE_COLUMN:
+		case CSS_DISPLAY_NONE:
+			break;
+		default:
+			return 0;
+		}
+	}
+	return 1;
+}
+
+/*
  * Tells whether laying an item out at the height it was measured at (its container's main axis, the item's
  * height and minimum and maximum given as lengths and the container's main size not definite) comes out as the
  * measurement did.  That holds for an item that is a block, or a column of flex items that already fill
@@ -649,6 +691,7 @@ flex_pack_box(
 	copy.min_content_containing = 0;
 	copy.min_content_definite = 0;
 	copy.min_content_indefinite = 0;
+	copy.min_content_box = 0;
 	flex_pack_add(pack, &copy, sizeof(copy));
 	if (box->lines != NULL) {
 		for (index = 0; index < box->line_count; index++) {
@@ -1980,25 +2023,13 @@ flex_base_size(
 	if (row && (own->display == CSS_DISPLAY_TABLE || own->display == CSS_DISPLAY_INLINE_TABLE) &&
 	    own->writing_mode == CSS_WRITING_HORIZONTAL_TB && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
 	    !child->replaced && !layout_table_fixed(child)) {
-		struct layout_context table_context;
-		struct wb_vector table_floats;
-		struct css_length table_width;
 		layout_unit least;
 
-		/* Laid out in no room, its width is the least. */
-		table_width = own->width;
-		own->width.unit = CSS_UNIT_AUTO;
-		tree->measuring++;
-		tree->narrowest++;
-		layout_context_begin(tree, &table_context, &table_floats);
-		error = layout_block(tree, child, 0);
-		layout_context_end(tree, &table_context);
-		tree->narrowest--;
-		tree->measuring--;
-		own->width = table_width;
+		/* Laid out in no room, its width is the least (kept with the box's narrowest measurement). */
+		error = layout_narrowest(tree, child, &least);
 		if (error != 0)
 			return error;
-		least = child->width;
+		least = child->min_content_box;
 		if (own->box_sizing == CSS_BOX_SIZING_BORDER)
 			least += item->frame;
 		if (item->minimum < least - (own->box_sizing == CSS_BOX_SIZING_BORDER ? item->frame : 0))
@@ -3339,16 +3370,18 @@ flex_relay_cross(
 
 		/*
 		 * An item stretched to the height it already has, that was last laid out as it is now (its record holds)
-		 * and has nothing that reads the height it is given, is as the layout at that height leaves it.  When
-		 * verifying it is laid out all the same and compared.
+		 * and has nothing that reads the height it is given, is as the layout at that height leaves it.  A table
+		 * is too when it kept the width it was flexed to (what is inside resolves its percentages against the
+		 * width it is given, which is otherwise not the width it came out as).  When verifying it is laid out all
+		 * the same and compared.
 		 */
-		same = stretched && child->style->aspect_ratio <= 0.0f && child->style->display != CSS_DISPLAY_TABLE &&
-		    child->style->display != CSS_DISPLAY_INLINE_TABLE &&
+		same = stretched && child->style->aspect_ratio <= 0.0f &&
 		    (child->style->min_height.unit == CSS_UNIT_AUTO || child->style->min_height.unit == CSS_UNIT_PX) &&
 		    (child->style->max_height.unit == CSS_UNIT_NONE || child->style->max_height.unit == CSS_UNIT_PX) &&
 		    height == child->height && flex_memo_usable(tree, child) && child->memo != NULL && child->memo->valid &&
 		    child->memo->epoch == tree->memo_epoch && child->memo->state == flex_memo_state(child) &&
-		    flex_definite_free(child, 0, 0);
+		    (child->style->display == CSS_DISPLAY_TABLE || child->style->display == CSS_DISPLAY_INLINE_TABLE ?
+		    child->width == items[index].size && flex_table_definite_free(child, 0) : flex_definite_free(child, 0, 0));
 		memset(&before, 0, sizeof(before));
 		if (same) {
 			if (!flex_memo_verifying()) {

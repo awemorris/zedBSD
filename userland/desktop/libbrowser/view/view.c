@@ -339,8 +339,9 @@ struct browser_view {
 	 */
 	struct page *finishing;
 	char *finishing_url;
-	/* Whether the document that arrived last came with no-store, and the pages kept for Back and Forward, the oldest first. */
+	/* Whether the document that arrived last came with no-store, the sandboxing flags its headers set, and the pages kept for Back and Forward, the oldest first. */
 	int arrived_no_store;
+	unsigned arrived_sandbox;
 	struct view_kept kept[VIEW_KEPT_MAX];
 	size_t kept_count;
 	/* The page shown heard that the view closes (view_close_page): it does not hear it twice. */
@@ -439,6 +440,7 @@ static layout_unit view_scroll_limit(layout_unit document_height, unsigned heigh
 static layout_unit view_scroll_clamped(layout_unit scroll, layout_unit document_height, unsigned height);
 static layout_unit view_overscroll_shift(double dy, unsigned height);
 static void view_update_title(struct browser_view *view);
+static int view_update_location(struct browser_view *view);
 static void view_scroll(struct browser_view *view, layout_unit distance);
 static void view_redraw(struct browser_view *view);
 static void view_failed(struct browser_view *view, const char *url, int error, const char *reason);
@@ -853,7 +855,8 @@ browser_view_follow(
 		return error;
 	}
 
-	/* The target's location. */
+	/* The target's location, against the URL the page's scripts gave it last. */
+	(void)view_update_location(view);
 	wb_buffer_init(&path);
 	error = page_resolve_document(view->path, target, &path);
 	if (error != 0) {
@@ -955,6 +958,9 @@ browser_view_go(
 		index += (size_t)steps;
 
 	view_before_unload(view);
+
+	/* A reload goes to the URL the page's scripts gave it last, even in the same turn. */
+	(void)view_update_location(view);
 
 	/* A page kept for that step comes back as it was left. */
 	if (steps != 0) {
@@ -1365,8 +1371,9 @@ view_process_round(
 	if (view->page == NULL)
 		return;
 
-	/* A navigation the scripts asked for (a location, a form's submit, a link they clicked) goes like a followed link. */
+	/* A navigation the scripts asked for (a location, a form's submit, a link they clicked) goes like a followed link, from the URL they gave the page. */
 	phase = view_front_unit_begin(view, 1);
+	(void)view_update_location(view);
 	view_script_navigation(view);
 	view_front_unit_end(phase);
 	if (view->page == NULL)
@@ -4075,6 +4082,7 @@ view_rendering_checkpoint(
 {
 	void *phase;
 	int changed;
+	int moved;
 	int error;
 
 	/* No page has no jobs. */
@@ -4090,12 +4098,13 @@ view_rendering_checkpoint(
 	if (view->page == NULL)
 		return 0;
 
-	/* A page they left as it was needs nothing more. */
+	/* A URL they gave the page is the view's; a page they left as it was needs nothing more. */
+	moved = view_update_location(view);
 	changed = page_needs_layout(view->page);
 	if (!changed)
 		changed = page_needs_paint(view->page);
 	if (!changed)
-		return 0;
+		return moved;
 
 	/* The redraw, and the title they may have set (a phase of its own). */
 	phase = view_front_unit_begin(view, 1);
@@ -4113,7 +4122,9 @@ view_rendering_checkpoint(
  * timer of the page is due by budget, no animation frame waits for a
  * present, no image is on its way, no navigation waits and no iframe's
  * thread has work left by budget (a request, news, an animation frame
- * waiting, or a timer due by then).
+ * waiting, or a timer due by then), nor a frame of another agent (an entry
+ * in its inbox or news, a round under way, a request, or a timer due by
+ * then; an entry on its way to the view's agent).
  * Work under way keeps it from rest up to VIEW_SETTLE_NETWORK_MS past
  * budget.  Reports 0 with *done, and *wait, the most milliseconds before
  * looking again (-1: until news); ENOENT when no page is shown, ETIMEDOUT
@@ -4130,6 +4141,7 @@ view_settle_state(
 	double due;
 	double left;
 	size_t requests;
+	uint64_t by_ns;
 	int frames_busy;
 	int fetching;
 	int busy;
@@ -4187,7 +4199,7 @@ view_settle_state(
 	if (busy)
 		return 0;
 
-	/* Images on their way, a navigation, and work left to the iframes' threads keep the page going. */
+	/* Images on their way, a navigation, and work left to the iframes' threads and to the frames of other agents keep the page going. */
 	images = page_images_waiting(view->page);
 	if (images || view->page->load_pending)
 		return 0;
@@ -4198,8 +4210,13 @@ view_settle_state(
 	if (waiting)
 		return 0;
 	frames_busy = 0;
-	if (view->front != NULL)
+	if (view->front != NULL) {
 		frames_busy = view_frames_busy(view_front_frames(view->front), budget);
+		if (!frames_busy) {
+			by_ns = (view->page_epoch + (uint64_t)budget) * 1000000U;
+			frames_busy = view_remotes_working(view_frames_remotes(view_front_frames(view->front)), by_ns);
+		}
+	}
 	if (frames_busy)
 		return 0;
 
@@ -5140,6 +5157,7 @@ view_start_load(
 	if (copy == NULL)
 		return ENOMEM;
 	view->arrived_no_store = 0;
+	view->arrived_sandbox = 0;
 
 	/* The request. */
 	error = page_net_fetch(view->loader, path, NET_FETCH_DOCUMENT, view_document_arrived, view, &view->pending);
@@ -5206,6 +5224,7 @@ view_document_arrived(
 	mime = wb_buffer_string(&response->content_type);
 	mime_length = response->content_type.length;
 	view->arrived_no_store = response->no_store;
+	view->arrived_sandbox = page_policy_sandbox((const char *)response->headers.data, response->headers.length);
 
 	/* A strict XHTML document has no HTML parser-blocking script prefetch in this scope. */
 	error = page_document_content(mime, mime_length, &content);
@@ -5256,10 +5275,12 @@ view_commit_document(
 	history_index = view->pending_index;
 	view->pending_path = NULL;
 
-	/* A new page, which knows whether its document may be kept. */
+	/* A new page, which knows whether its document may be kept, in the sandbox the document's headers set. */
 	error = view_make_page(view, &page);
-	if (error == 0)
+	if (error == 0) {
 		page->no_store = view->arrived_no_store;
+		page_sandbox_add(page, view->arrived_sandbox);
+	}
 
 	/* The scripts fetched ahead, for its parser. */
 	if (error == 0 && scripts != NULL) {
@@ -5364,6 +5385,14 @@ view_keep(
 		page_destroy(page);
 		return;
 	}
+
+	/*
+	 * The step of the page shown takes the URL its scripts gave it last (in
+	 * the same turn as the step away, or in its pagehide), so that the page
+	 * comes back for that step.
+	 */
+	if (page == view->page && index == view->history_index)
+		(void)view_update_location(view);
 
 	/* A page put away runs nothing: its iframes' threads end (they are made again when it is shown again). */
 	page_frames_suspend(page);
@@ -6036,6 +6065,47 @@ view_update_title(
 	view->title = title;
 	if (view->callbacks.title != NULL)
 		view->callbacks.title(view->callbacks.context, view, wb_buffer_string(&view->title));
+}
+
+/*
+ * Takes the page's URL again when its scripts changed it within the
+ * document (pushState, replaceState, a fragment, a traversal of its own
+ * entries): the location shown and the history's step shown take it, so
+ * that a reload and the page kept for the step go to it.  Reports whether
+ * it changed (an allocation that fails leaves it for the next look).
+ */
+static int
+view_update_location(
+	struct browser_view *view)
+{
+	char *path;
+	char *step;
+
+	/* The same URL is no change. */
+	if (view->page == NULL || view->page->base == NULL || view->path == NULL)
+		return 0;
+	if (strcmp(view->page->base, view->path) == 0)
+		return 0;
+
+	/* The copies, before either is replaced. */
+	path = strdup(view->page->base);
+	step = strdup(view->page->base);
+	if (path == NULL || step == NULL) {
+		free(path);
+		free(step);
+		return 0;
+	}
+
+	/* The location and the step shown. */
+	free(view->path);
+	view->path = path;
+	if (view->history_index < view->history_count) {
+		free(view->history[view->history_index]);
+		view->history[view->history_index] = step;
+	} else {
+		free(step);
+	}
+	return 1;
 }
 
 /* Moves the scroll by a distance, kept between the top and the last view's worth of the document. */

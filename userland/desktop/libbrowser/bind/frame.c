@@ -114,46 +114,60 @@ frame_token_equal(
 }
 
 /*
- * Gives the sandboxing flags a frame element's sandbox attribute sets: none without the attribute, else all but those
- * its tokens (ASCII whitespace separated, ASCII case-insensitive) allow.
+ * Gives the sandboxing flags a list of sandbox tokens sets (a sandbox attribute's value, or a policy's sandbox
+ * directive's): all but those its tokens (ASCII whitespace separated, ASCII case-insensitive) allow.
  */
+unsigned
+bind_sandbox_tokens_flags(
+	const char *text,
+	size_t length)
+{
+	const char *at;
+	const char *end;
+	size_t token;
+	size_t index;
+	unsigned flags;
+
+	/* The text is read by its length: a NUL is a character of a token like any other, and so spoils it. */
+	flags = BIND_SANDBOX_ALL;
+	at = text;
+	end = text + length;
+	for (;;) {
+		while (at < end && (*at == ' ' || *at == '\t' || *at == '\n' || *at == '\f' || *at == '\r'))
+			at++;
+		if (at >= end)
+			break;
+		token = 0;
+		while (at + token < end && at[token] != ' ' && at[token] != '\t' && at[token] != '\n' && at[token] != '\f' &&
+		    at[token] != '\r')
+			token++;
+		for (index = 0; index < sizeof(frame_sandbox_tokens) / sizeof(frame_sandbox_tokens[0]); index++) {
+			if (strlen(frame_sandbox_tokens[index].token) == token && frame_token_equal(at, frame_sandbox_tokens[index].token, token))
+				flags &= ~frame_sandbox_tokens[index].clears;
+		}
+		at += token;
+	}
+	return flags;
+}
+
+/* Gives the sandboxing flags a frame element's sandbox attribute sets: none without the attribute. */
 unsigned
 bind_frame_sandbox_flags(
 	struct dom_element *element)
 {
 	struct vm_string *sandbox;
 	struct wb_buffer text;
-	const char *at;
-	const char *end;
-	size_t length;
-	size_t index;
 	unsigned flags;
 
 	sandbox = dom_attribute_ascii(element, "sandbox");
 	if (sandbox == NULL)
 		return 0;
+
+	/* A value that cannot be read allows nothing. */
 	flags = BIND_SANDBOX_ALL;
 	wb_buffer_init(&text);
-	if (vm_string_to_utf8(sandbox, &text) == 0) {
-		/* The text is read by its length: a NUL is a character of a token like any other, and so spoils it. */
-		at = wb_buffer_string(&text);
-		end = at + text.length;
-		for (;;) {
-			while (at < end && (*at == ' ' || *at == '\t' || *at == '\n' || *at == '\f' || *at == '\r'))
-				at++;
-			if (at >= end)
-				break;
-			length = 0;
-			while (at + length < end && at[length] != ' ' && at[length] != '\t' && at[length] != '\n' && at[length] != '\f' &&
-			    at[length] != '\r')
-				length++;
-			for (index = 0; index < sizeof(frame_sandbox_tokens) / sizeof(frame_sandbox_tokens[0]); index++) {
-				if (strlen(frame_sandbox_tokens[index].token) == length && frame_token_equal(at, frame_sandbox_tokens[index].token, length))
-					flags &= ~frame_sandbox_tokens[index].clears;
-			}
-			at += length;
-		}
-	}
+	if (vm_string_to_utf8(sandbox, &text) == 0)
+		flags = bind_sandbox_tokens_flags(wb_buffer_string(&text), text.length);
 	wb_buffer_release(&text);
 	return flags;
 }
@@ -2003,15 +2017,15 @@ bind_window_request_origin(
 	int inherits;
 	int error;
 
-	/* The page's own window, and the frames whose origin goes with another's, walked up. */
+	/* The page's own window, and the frames whose origin goes with another's, walked up; an opaque one (the page's too, which its headers sandbox) is "null". */
 	*given = 0;
 	for (;;) {
-		if (!window->owned)
-			return 0;
 		if (window->opaque) {
 			*given = 1;
 			return wb_buffer_append_string(origin, "null");
 		}
+		if (!window->owned)
+			return 0;
 		wb_buffer_init(&href);
 		error = bind_document_url(window->document, 0, &href);
 		inherits = error == 0 && (strncmp(wb_buffer_string(&href), "about:srcdoc", 12U) == 0 ||

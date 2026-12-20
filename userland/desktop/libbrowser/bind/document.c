@@ -55,6 +55,7 @@ static int document_create_comment(struct vm_realm *realm, vm_value this_value, 
 static int document_create_fragment(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_element_from_point(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_elements_from_point(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int document_cookie_window(struct dom_document *document, struct bind_window **window, struct wb_buffer *url);
 static int document_cookie_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_cookie_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_url(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1446,6 +1447,46 @@ bind_document_fonts_settle(
 }
 
 /*
+ * Finds whose cookies a document has: *window the window that shows it, whose host keeps them, and url the URL they
+ * are for, left empty for the page's own document (the host's own URL).  *window is NULL when it has none: no window
+ * shows it (it was made by a script, or its frame went), or its origin is opaque.  An about:blank or about:srcdoc
+ * document has those of the document whose origin it takes.  0 or ENOMEM.
+ */
+static int
+document_cookie_window(
+	struct dom_document *document,
+	struct bind_window **window,
+	struct wb_buffer *url)
+{
+	struct bind_window *current;
+	const char *text;
+	int error;
+
+	/* The window that shows the document, walked up while the document takes its parent's origin. */
+	*window = NULL;
+	current = document->view;
+	for (;;) {
+		if (current == NULL || current->detached || current->opaque)
+			return 0;
+		if (!current->owned)
+			break;
+		wb_buffer_clear(url);
+		error = bind_document_url(current->document, 0, url);
+		if (error != 0)
+			return error;
+		text = wb_buffer_string(url);
+		if (strncmp(text, "about:srcdoc", 12U) != 0 && strncmp(text, "about:blank", 11U) != 0)
+			break;
+		wb_buffer_clear(url);
+		current = current->frame != NULL ? current->frame->node.document->view : NULL;
+	}
+
+	/* Succeeded: the document's own window keeps them (its host is its page's). */
+	*window = document->view;
+	return 0;
+}
+
+/*
  * Reports the cookies a script may see for the document's URL, as the
  * host keeps them ("a=b; c=d", or the empty string) (cookie).
  */
@@ -1459,6 +1500,7 @@ document_cookie_get(
 {
 	struct dom_document *document;
 	struct bind_window *window;
+	struct wb_buffer url;
 	struct wb_buffer text;
 	struct vm_string *string;
 	int status;
@@ -1471,12 +1513,13 @@ document_cookie_get(
 	if (status != 0)
 		return status;
 
-	/* The host writes the cookies. */
-	window = bind_window_of(realm);
+	/* The host writes the cookies of the document's URL. */
+	wb_buffer_init(&url);
 	wb_buffer_init(&text);
-	status = 0;
-	if (window->host.cookie_get != NULL)
-		status = window->host.cookie_get(window->host.context, &text);
+	status = document_cookie_window(document, &window, &url);
+	if (status == 0 && window != NULL && window->host.cookie_get != NULL)
+		status = window->host.cookie_get(window->host.context, url.length != 0 ? wb_buffer_string(&url) : NULL, url.length, &text);
+	wb_buffer_release(&url);
 	if (status != 0) {
 		wb_buffer_release(&text);
 		return status;
@@ -1505,31 +1548,39 @@ document_cookie_set(
 	struct dom_document *document;
 	struct bind_window *window;
 	struct vm_string *value;
+	struct wb_buffer url;
 	struct wb_buffer text;
 	int status;
 
-	/* The document and the text. */
+	/* The document. */
 	*result = VM_VALUE_UNDEFINED;
 	status = document_this(realm, this_value, &document);
 	if (status != 0)
 		return status;
+
+	/* The text. */
 	status = bind_to_string(realm, js_argument(args, count, 0), &value);
 	if (status != 0)
 		return status;
 
-	/* A host that keeps no cookies drops it. */
-	window = bind_window_of(realm);
-	if (window->host.cookie_set == NULL)
-		return 0;
+	/* A document without cookies, or a host that keeps none, drops it. */
+	wb_buffer_init(&url);
+	status = document_cookie_window(document, &window, &url);
+	if (status != 0 || window == NULL || window->host.cookie_set == NULL) {
+		wb_buffer_release(&url);
+		return status;
+	}
 
 	/* The text as UTF-8, handed to the host. */
 	wb_buffer_init(&text);
 	status = vm_string_to_utf8(value, &text);
 	if (status == 0)
-		status = window->host.cookie_set(window->host.context, wb_buffer_string(&text), text.length);
+		status = window->host.cookie_set(window->host.context, url.length != 0 ? wb_buffer_string(&url) : NULL, url.length,
+		    wb_buffer_string(&text), text.length);
 	if (getenv("BROWSER_NET_DUMP") != NULL)
 		fprintf(stderr, "cookie set: %.300s -> %d\n", text.data == NULL ? "" : wb_buffer_string(&text), status);
 	wb_buffer_release(&text);
+	wb_buffer_release(&url);
 	if (status != 0)
 		return status;
 

@@ -69,8 +69,11 @@ static int prelude_caret_rect(struct vm_realm *realm, vm_value this_value, const
 static int prelude_position_at(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_text_rects(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_popover(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_custom_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_frame_proxy_maker(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_global(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_attribute_navigator(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_frame_attribute_navigate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_window_post(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_window_closed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_window_relative(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -183,7 +186,11 @@ prelude_parse_url(
 	return js_builtin_array(realm, parts, PRELUDE_URL_PARTS, result);
 }
 
-/* setURL(href): changes the document's URL within the document; false when the host cannot. */
+/*
+ * setURL(href): changes the document's URL within the document; false when the host cannot, or when the URL is not
+ * one the document may take without loading another (another origin; for a URL neither http(s) nor file, another
+ * path or query): the document's origin goes with its URL.
+ */
 static int
 prelude_set_url(
 	struct vm_realm *realm,
@@ -194,48 +201,65 @@ prelude_set_url(
 {
 	struct bind_window *window;
 	struct wb_buffer href;
+	struct wb_buffer text;
+	struct net_url current;
+	struct net_url next;
+	struct vm_string *url;
 	int present;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
-	wb_buffer_init(&href);
-
-	/* A frame's URL belongs to its frame, not to the page's host. */
-	window = bind_window_of(realm);
 	*result = vm_value_boolean(0);
-	if (window->owned) {
-		struct vm_string *url;
 
-		/* A loaded frame's document keeps the new URL in its own record. */
-		if (window->document->resource_url == NULL)
-			return 0;
-		status = prelude_utf8_argument(args, count, 0, &href, &present);
-		if (status == 0 && present) {
-			url = vm_string_from_utf8(window->document->heap, wb_buffer_string(&href), href.length);
-			if (url == NULL)
-				status = ENOMEM;
-			else
-				window->document->resource_url = url;
-		}
-		wb_buffer_release(&href);
-		if (status == ENOMEM)
-			return status;
-		*result = vm_value_boolean(status == 0 && present);
-		return 0;
-	}
-	if (window->host.url_set == NULL)
+	/* A frame's URL belongs to its frame (a loaded frame's document keeps it in its own record), a page's to the page's host. */
+	window = bind_window_of(realm);
+	if (window->owned ? window->document->resource_url == NULL : window->host.url_set == NULL)
 		return 0;
 
 	/* The href as UTF-8. */
+	wb_buffer_init(&href);
 	status = prelude_utf8_argument(args, count, 0, &href, &present);
 	if (status != 0 || !present) {
 		wb_buffer_release(&href);
 		return status;
 	}
 
-	/* The host takes the new URL; a URL it cannot parse leaves the old one. */
-	status = window->host.url_set(window->host.context, wb_buffer_string(&href), href.length);
+	/* The document's URL now, and the new one resolved against it; a URL that does not parse leaves the old one. */
+	wb_buffer_init(&text);
+	status = bind_document_url(window->document, 0, &text);
+	if (status == 0)
+		status = net_url_parse(wb_buffer_string(&text), text.length, NULL, &current);
+	wb_buffer_release(&text);
+	wb_buffer_init(&text);
+	if (status == 0) {
+		status = net_url_parse(wb_buffer_string(&href), href.length, &current, &next);
+		if (status == 0) {
+			/* Only a URL the document may take (its origin stays), serialized. */
+			if (!net_url_rewritable(&current, &next))
+				status = EACCES;
+			if (status == 0)
+				status = net_url_serialize(&next, 0, &text);
+			net_url_release(&next);
+		}
+		net_url_release(&current);
+	}
 	wb_buffer_release(&href);
+	if (status != 0) {
+		wb_buffer_release(&text);
+		return status == ENOMEM ? status : 0;
+	}
+
+	/* The frame's document, or the page's host, takes the new URL. */
+	if (window->owned) {
+		url = vm_string_from_utf8(window->document->heap, wb_buffer_string(&text), text.length);
+		if (url == NULL)
+			status = ENOMEM;
+		else
+			window->document->resource_url = url;
+	} else {
+		status = window->host.url_set(window->host.context, wb_buffer_string(&text), text.length);
+	}
+	wb_buffer_release(&text);
 	if (status == ENOMEM)
 		return status;
 	if (status != 0)
@@ -1115,6 +1139,70 @@ prelude_frame_global(
 	return 0;
 }
 
+/* setAttributeNavigator(function): the function that fires this window's navigate event before its frame's element loads another source. */
+static int
+prelude_set_attribute_navigator(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value navigator;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	navigator = js_argument(args, count, 0);
+	if (!vm_value_is_callable(navigator))
+		return vm_throw_type_error(realm, "setAttributeNavigator: parameter 1 is not a function.");
+	window = bind_window_of(realm);
+	window->attribute_navigator = vm_value_as_cell(navigator);
+	return 0;
+}
+
+/*
+ * frameAttributeNavigate(element, url): fires the navigate event of the document an <iframe> element of this window's
+ * document shows, before the element loads url from its src or srcdoc attribute; false says a listener cancelled it.
+ * Only a document this window reaches has the event, and the function called is the one its prelude set (no script of
+ * the document can replace it).
+ */
+static int
+prelude_frame_attribute_navigate(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *child;
+	vm_value url;
+	vm_value returned;
+	int status;
+
+	/* A frame of another origin, or one without the function, navigates unseen. */
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_TRUE;
+	child = prelude_frame_window(realm, args, count);
+	url = js_argument(args, count, 1);
+	if (child == NULL || child->detached || child->attribute_navigator == NULL || !vm_value_is_string(url) ||
+	    !bind_window_reachable(bind_window_of(realm), child))
+		return 0;
+
+	/* The frame's function fires the event; an exception it throws lets the navigation go on. */
+	status = vm_call(realm, vm_value_cell(child->attribute_navigator), VM_VALUE_UNDEFINED, &url, 1, &returned);
+	if (status == VM_THROWN) {
+		realm->exception = VM_VALUE_UNDEFINED;
+		return 0;
+	}
+	if (status != 0)
+		return status;
+
+	/* Succeeded: false when a listener cancelled the navigation. */
+	*result = vm_value_boolean(vm_to_boolean(returned));
+	return 0;
+}
+
 /*
  * The window an argument is the global of, or NULL (any other value, and a window that is gone): these natives of
  * the window views take the global of the window they act on, and act on no other object.
@@ -1313,6 +1401,62 @@ prelude_frame_has_window(
 	UNUSED_PARAMETER(this_value);
 	element = prelude_frame_node(realm, args, count);
 	*result = vm_value_boolean(element != NULL && (element->child_context != NULL || element->frame_remote != NULL));
+	return 0;
+}
+
+/*
+ * frameNavigate(element, url): points the window an <iframe> or <frame> element of a document this window reaches
+ * shows at the URL, as a navigation that window's script did not start (its navigate event does not fire); whether it
+ * was (not for a frame of another agent, which its proxy navigates).
+ */
+static int
+prelude_frame_navigate(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct bind_window *window;
+	struct bind_window *owner;
+	struct bind_window *child;
+	struct wb_buffer location;
+	int relation;
+	int present;
+	int started;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = vm_value_boolean(0);
+	window = bind_window_of(realm);
+	element = prelude_frame_node(realm, args, count);
+	if (window == NULL || element == NULL || element->frame_remote != NULL || element->child_context == NULL)
+		return 0;
+	owner = element->node.document->view;
+	child = ((const struct vm_realm *)element->child_context)->host;
+	if (owner == NULL || owner->detached || !bind_window_reachable(window, owner) || child == NULL || child->frame != element)
+		return 0;
+
+	/* A sandboxed window navigates only itself and its descendants. */
+	if ((window->sandbox & BIND_SANDBOX_NAVIGATION) != 0U) {
+		status = prelude_navigator_relation(realm, window, child, &relation);
+		if (status != 0)
+			return status;
+		if (relation != BIND_NAVIGATOR_SELF)
+			return 0;
+	}
+
+	/* The frame loads it at its next scan. */
+	wb_buffer_init(&location);
+	status = prelude_utf8_argument(args, count, 1, &location, &present);
+	started = 0;
+	if (status == 0 && present)
+		status = bind_frame_navigate(child, wb_buffer_string(&location), location.length, &started);
+	wb_buffer_release(&location);
+	if (status != 0)
+		return status;
+	*result = vm_value_boolean(started);
 	return 0;
 }
 
@@ -2269,6 +2413,28 @@ prelude_set_popover(
 	return 0;
 }
 
+/* setCustomState(element, built): a custom element its constructor built (true) or whose upgrade failed or is running (false). */
+static int
+prelude_set_custom_state(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	int built;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return 0;
+	built = js_argument(args, count, 1) == VM_VALUE_TRUE;
+	dom_element_set_custom_state((struct dom_element *)node, built ? DOM_CUSTOM_BUILT : DOM_CUSTOM_FAILED);
+	return 0;
+}
 
 /*
  * focus(element, how): asks the page that keeps the window's focus to focus
@@ -3631,6 +3797,10 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setPopover", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "setCustomState", 2, prelude_set_custom_state, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "setCustomState", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "importModule", 2, prelude_import_module, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "importModule", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -3687,6 +3857,14 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "frameGlobal", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "setAttributeNavigator", 1, prelude_set_attribute_navigator, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "setAttributeNavigator", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "frameAttributeNavigate", 2, prelude_frame_attribute_navigate, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "frameAttributeNavigate", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "windowPost", 4, prelude_window_post, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "windowPost", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -3714,6 +3892,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "frameHasWindow", 1, prelude_frame_has_window, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "frameHasWindow", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "frameNavigate", 2, prelude_frame_navigate, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "frameNavigate", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setWindowWrapper", 1, prelude_set_window_wrapper, NULL, &function);
 	if (status == 0)

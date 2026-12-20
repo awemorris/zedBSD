@@ -532,10 +532,17 @@ struct bind_host {
 	void (*console)(void *context, int level, const char *text, size_t length);
 	const char *user_agent;
 	int (*location)(void *context, int part, struct wb_buffer *out);
-	/* Changes this document's URL (resolved against it) without loading another document. */
+	/*
+	 * Changes this document's URL (resolved against it) without loading another document; refused (EACCES) for a URL of
+	 * another origin, or one the document may not take.
+	 */
 	int (*url_set)(void *context, const char *href, size_t length);
-	int (*cookie_get)(void *context, struct wb_buffer *out);
-	int (*cookie_set)(void *context, const char *text, size_t length);
+	/*
+	 * Reads and sets the cookies a script may see for a URL (url, of url_length bytes; NULL: the page's own URL): the
+	 * document a frame of the page's agent shows gives its own.
+	 */
+	int (*cookie_get)(void *context, const char *url, size_t url_length, struct wb_buffer *out);
+	int (*cookie_set)(void *context, const char *url, size_t url_length, const char *text, size_t length);
 	struct css_engine *(*selector_engine)(void *context);
 	/* May copy no_generated_box proof even when the ordinary bounds query returns zero. */
 	int (*node_box)(void *context, struct dom_node *node, struct bind_box *box);
@@ -793,6 +800,10 @@ int bind_document_fonts_settle(struct dom_document *document);
 void bind_window_destroy(struct bind_window *window);
 /* Cancels detached context tasks while saved script references remain valid. */
 void bind_window_detach(struct bind_window *window);
+/* Adds sandboxing flags (those a document's response sets) to a window's, before its document's first script runs. */
+void bind_window_sandbox_add(struct bind_window *window, unsigned flags);
+/* The sandboxing flags a list of sandbox tokens sets: a sandbox attribute's value, or a policy's sandbox directive's (frame.c). */
+unsigned bind_sandbox_tokens_flags(const char *text, size_t length);
 void bind_window_set_time(struct bind_window *window, double now);
 /* Moves the window's time and its frames' (the nested ones too) forward without running a timer or a script. */
 void bind_window_advance_time(struct bind_window *window, double now);

@@ -163,13 +163,13 @@
     var methods = {
       getImageData(sx, sy, sw, sh, settings = undefined) {
         var m = 'getImageData', data;
-        var bits = native.canvasAttributes(this);
+        native.canvasAttributes(this);
         if (arguments.length < 4) throw new TypeError("Failed to execute 'getImageData' on '" + O + "': 4 arguments required, but only " + arguments.length + " present.");
         sx = toLong(sx, O, m, 1); sy = toLong(sy, O, m, 2); sw = toLong(sw, O, m, 3); sh = toLong(sh, O, m, 4);
         settingsSpace(settings, O, m);
         if (sw === 0 || sh === 0) throw canvasDOM("Failed to execute 'getImageData' on '" + O + "': The source width or height is 0.", 'IndexSizeError');
-        // A canvas something of another origin was drawn on may not be read.
-        if ((bits & 4) !== 0) throw canvasDOM("Failed to execute 'getImageData' on '" + O + "': The canvas has been tainted by cross-origin data.", 'SecurityError');
+        // A canvas something of another origin was drawn on may not be read (asked after the arguments were converted, as converting one may draw).
+        if ((native.canvasAttributes(this) & 4) !== 0) throw canvasDOM("Failed to execute 'getImageData' on '" + O + "': The canvas has been tainted by cross-origin data.", 'SecurityError');
         if (sw < 0) { sx += sw; sw = -sw; }
         if (sh < 0) { sy += sh; sh = -sh; }
         data = pixelArray(sw, sh, O, m);

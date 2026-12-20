@@ -614,7 +614,10 @@ images_fetch(
 	if (mode != IMAGES_MODE_NONE && remote && page->base != NULL) {
 		wb_buffer_init(&origin);
 		web = 0;
-		if (images_origin_text(page->base, &web, &origin) == 0 && web) {
+		if (page->opaque) {
+			snprintf(header, sizeof(header), "Origin: null\r\n");
+			send.headers = header;
+		} else if (images_origin_text(page->base, &web, &origin) == 0 && web) {
 			snprintf(header, sizeof(header), "Origin: %s\r\n", wb_buffer_string(&origin));
 			send.headers = header;
 		}
@@ -1365,8 +1368,8 @@ images_origin_record(
 	if (images_origin_text(final_url, &target_web, &target) != 0 || images_origin_text(page->base, &owner_web, &owner) != 0)
 		goto done;
 
-	/* A local file of a local page is the profile the page's frames have; the same web origin is the page's. */
-	same = strcmp(wb_buffer_string(&target), wb_buffer_string(&owner)) == 0;
+	/* A local file of a local page is the profile the page's frames have; the same web origin is the page's (none is an opaque page's). */
+	same = !page->opaque && strcmp(wb_buffer_string(&target), wb_buffer_string(&owner)) == 0;
 	if ((same && !target_web && strcmp(wb_buffer_string(&target), "file") == 0) || (same && target_web && owner_web)) {
 		image->same_origin = 1;
 		goto done;
@@ -1396,7 +1399,9 @@ page_origin_text(
 	int web;
 	int error;
 
-	/* A web page's origin; any other page's is opaque. */
+	/* A web page's origin; any other page's, and one its headers sandbox, is opaque. */
+	if (page->opaque)
+		return wb_buffer_append_string(origin, "null");
 	web = 0;
 	wb_buffer_init(&text);
 	error = page->base != NULL ? images_origin_text(page->base, &web, &text) : EINVAL;
@@ -1493,7 +1498,8 @@ page_origin_owns(
 /*
  * Tells whether a location is of the page's own origin: a data: or blob:
  * URL, a web URL of the page's web origin, or a local file when the page
- * is one.  What a canvas needs to know of a video it draws.
+ * is one (no web URL or file is the own of a page its headers sandbox to an
+ * opaque origin).  What a canvas needs to know of a video it draws.
  */
 int
 page_url_own_origin(
@@ -1509,7 +1515,7 @@ page_url_own_origin(
 
 	if (strncmp(url, "data:", 5U) == 0 || strncmp(url, "blob:", 5U) == 0)
 		return 1;
-	if (page->base == NULL)
+	if (page->base == NULL || page->opaque)
 		return 0;
 	own = 0;
 	wb_buffer_init(&target);

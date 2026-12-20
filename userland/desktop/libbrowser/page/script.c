@@ -100,6 +100,13 @@ struct script_access {
 	char origin[SCRIPT_ORIGIN_MAX];
 };
 
+/* Where a synchronous GET copies its response: the error, the body and the final URL (NULL: not wanted). */
+struct script_sync_copy {
+	int error;
+	struct wb_buffer *bytes;
+	struct wb_buffer *final_url;
+};
+
 /* One Fetch API request using the page's asynchronous network loader. */
 struct page_fetch_request {
 	struct page *page;
@@ -162,8 +169,9 @@ static int script_authenticator_start(void *context, struct bind_window *window,
 static void script_authenticator_cancel(void *context, struct bind_window *window, uint64_t id);
 static int script_location(void *context, int part, struct wb_buffer *out);
 static int script_url_set(void *context, const char *href, size_t length);
-static int script_cookie_get(void *context, struct wb_buffer *out);
-static int script_cookie_set(void *context, const char *text, size_t length);
+static int script_cookie_url(struct page *page, const char *text, size_t length, struct net_url *url);
+static int script_cookie_get(void *context, const char *url, size_t url_length, struct wb_buffer *out);
+static int script_cookie_set(void *context, const char *url, size_t url_length, const char *text, size_t length);
 static int script_attribute(struct page *page, const struct dom_element *element, const char *name, struct dom_attribute **attribute);
 static int script_run_file(struct page *page, struct dom_element *element, const struct vm_string *src, int *failed);
 static int script_range_equal_folded(const struct vm_string *string, size_t start, size_t end, const char *ascii);
@@ -177,10 +185,12 @@ static size_t script_scan_find(const unsigned char *bytes, size_t length, size_t
 static int script_scan_tag(const unsigned char *bytes, size_t length, size_t *at, const char *first_name, struct wb_buffer *first, int *has_first, const char *second_name, struct wb_buffer *second, int *has_second);
 static int script_scan_tag_end(const unsigned char *bytes, size_t length, size_t at);
 static int script_scan_stylesheet(const struct wb_buffer *rel);
+static int script_scan_media_screen(const struct wb_buffer *media);
 static int script_scan_value(const unsigned char *bytes, size_t start, size_t end, struct wb_buffer *out);
 static int script_scan_type_runs(const struct wb_buffer *type);
 static int script_scan_add(const char *base, const struct wb_buffer *src, int kind, struct wb_vector *locations, struct wb_vector *kinds);
 static int script_fetch_sync(void *context, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url);
+static void script_fetch_sync_done(void *context, int error, int status, const char *url, const char *headers, const unsigned char *bytes, size_t length);
 static int script_request_sync(void *context, const struct bind_request *request, bind_request_done done, void *done_context);
 static void script_fetch_arrived(void *context, struct net_request *request);
 static int script_access_start(struct page *page, const struct bind_request *request, const char *location, struct script_access *access);
@@ -273,11 +283,13 @@ page_scripts_release(
  * <link> whose rel names a style sheet and not an alternate one, resolved
  * against base (against the document's first <base href> from there on),
  * when it is an http or https URL, each once and at most
- * SCRIPT_PREFETCH_MAX.  One it misses (a script writes it) is read as
- * before; one it finds that is not used is only fetched.  locations
- * receives a copy (char *) of each, which the caller frees; kinds
- * receives what each is for (an int, NET_FETCH_STYLE or NET_FETCH_SCRIPT) at
- * the same index.
+ * SCRIPT_PREFETCH_MAX.  A disabled link, or one whose media is not all or
+ * screen, is left to the parser, which fetches it when it reaches it and
+ * holds the scripts after it only when its media hold.  One it misses (a
+ * script writes it) is read as before; one it finds that is not used is
+ * only fetched.  locations receives a copy (char *) of each, which the
+ * caller frees; kinds receives what each is for (an int, NET_FETCH_STYLE
+ * or NET_FETCH_SCRIPT) at the same index.
  */
 int
 page_scan_scripts(
@@ -299,6 +311,7 @@ page_scan_scripts(
 	int has_src;
 	int has_type;
 	int has_nomodule;
+	int has_disabled;
 	int runs;
 	int found;
 	int error;
@@ -329,6 +342,7 @@ page_scan_scripts(
 		found = script_scan_starts(bytes, length, at, "<link");
 		if (found && script_scan_tag_end(bytes, length, at + 5U)) {
 			at += 5U;
+			start = at;
 			wb_buffer_clear(&src);
 			wb_buffer_clear(&type);
 			error = script_scan_tag(bytes, length, &at, "rel", &type, &has_type, "href", &src, &has_src);
@@ -336,7 +350,17 @@ page_scan_scripts(
 				error = 0;
 				break;
 			}
-			if (error == 0 && has_type && has_src && src.length != 0 && script_scan_stylesheet(&type))
+			runs = error == 0 && has_type && has_src && src.length != 0 && script_scan_stylesheet(&type);
+
+			/* A disabled link, or one whose media may not hold, is left to the parser. */
+			if (runs) {
+				wb_buffer_clear(&type);
+				wb_buffer_clear(&src_unused);
+				error = script_scan_tag(bytes, length, &start, "disabled", &src_unused, &has_disabled, "media", &type, &has_type);
+				if (error == 0)
+					runs = !has_disabled && (!has_type || script_scan_media_screen(&type));
+			}
+			if (error == 0 && runs)
 				error = script_scan_add(use, &src, NET_FETCH_STYLE, locations, kinds);
 			if (error != 0)
 				break;
@@ -688,7 +712,39 @@ script_settle_network(
 	return 0;
 }
 
-/* Fetches synchronously for legacy synchronous consumers such as the first XHR pass. */
+/* A synchronous GET of a web resource ended: its body and final URL are copied before the host's buffers go. */
+static void
+script_fetch_sync_done(
+	void *context,
+	int error,
+	int status,
+	const char *url,
+	const char *headers,
+	const unsigned char *bytes,
+	size_t length)
+{
+	struct script_sync_copy *copy;
+
+	UNUSED_PARAMETER(status);
+	UNUSED_PARAMETER(headers);
+	copy = context;
+	copy->error = error;
+	if (error != 0)
+		return;
+	if (copy->final_url != NULL) {
+		wb_buffer_clear(copy->final_url);
+		copy->error = wb_buffer_append_string(copy->final_url, url == NULL ? "" : url);
+	}
+	if (copy->error == 0 && length != 0U)
+		copy->error = wb_buffer_append(copy->bytes, bytes, length);
+}
+
+/*
+ * Fetches synchronously for legacy synchronous consumers such as the first
+ * XHR pass.  A web resource is requested as a script's GET of the CORS mode,
+ * so another origin's response is read only when its headers let the page
+ * read it; a local or data resource is read at once.
+ */
 static int
 script_fetch_sync(
 	void *context,
@@ -696,13 +752,41 @@ script_fetch_sync(
 	struct wb_buffer *bytes,
 	struct wb_buffer *final_url)
 {
+	struct script_sync_copy copy;
+	struct bind_request request;
+	struct wb_buffer location;
 	struct page *page;
+	int remote;
+	int error;
 
-	/* A synchronous XHR waits for the loader's request (the network runs on the loader's thread), or reads a local resource at once. */
+	/* Whether the location is a web one. */
 	page = context;
 	if (page->base == NULL)
 		return EINVAL;
-	return page_fetch_now(page, href, NET_FETCH_SCRIPT_API, bytes, final_url, NULL, NULL);
+	wb_buffer_init(&location);
+	error = page_resolve_href(page, href, &location);
+	remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
+	wb_buffer_release(&location);
+	if (error != 0)
+		return error;
+
+	/* A local or data resource is read at once. */
+	if (!remote)
+		return page_fetch_now(page, href, NET_FETCH_SCRIPT_API, bytes, final_url, NULL, NULL);
+
+	/* A web resource goes with the checks of a script's request, waited for. */
+	memset(&request, 0, sizeof(request));
+	request.method = "GET";
+	request.href = href;
+	request.credentials = BIND_CREDENTIALS_SAME_ORIGIN;
+	request.mode = BIND_MODE_CORS;
+	copy.error = ENOSYS;
+	copy.bytes = bytes;
+	copy.final_url = final_url;
+	error = script_request_sync(page, &request, script_fetch_sync_done, &copy);
+	if (error == 0)
+		error = copy.error;
+	return error;
 }
 
 /* Tells the console why a script's request was refused. */
@@ -3007,8 +3091,10 @@ script_url_set(
 	struct net_url current;
 	struct net_url next;
 	struct wb_buffer serialized;
+	struct wb_buffer before;
 	char *copy;
 	int local;
+	int same;
 	int error;
 
 	/* The new URL, resolved against the page's. */
@@ -3022,19 +3108,34 @@ script_url_set(
 		return error;
 	}
 
-	/* A page that is not a local file does not become one (its location decides what local files it reads). */
-	local = strcmp(current.scheme, "file") == 0;
-	net_url_release(&current);
-	if (!local && strcmp(next.scheme, "file") == 0) {
+	/* A page does not take a URL of another origin, or one it cannot take without loading another document. */
+	if (!net_url_rewritable(&current, &next)) {
+		net_url_release(&current);
 		net_url_release(&next);
 		return EACCES;
 	}
 
-	/* Its text. */
+	/* A page that is not a local file does not become one (its location decides what local files it reads). */
+	local = strcmp(current.scheme, "file") == 0;
+	if (!local && strcmp(next.scheme, "file") == 0) {
+		net_url_release(&current);
+		net_url_release(&next);
+		return EACCES;
+	}
+
+	/* Its text, and the page's when its location is a path. */
 	wb_buffer_init(&serialized);
+	wb_buffer_init(&before);
 	error = net_url_serialize(&next, 0, &serialized);
+	if (error == 0 && wb_os_path_is_absolute(page->base))
+		error = net_url_serialize(&current, 0, &before);
+	net_url_release(&current);
 	net_url_release(&next);
-	if (error != 0) {
+
+	/* A page read from a path keeps the path when its URL stays the same (its location keeps its form). */
+	same = error == 0 && before.length != 0 && strcmp(wb_buffer_string(&before), wb_buffer_string(&serialized)) == 0;
+	wb_buffer_release(&before);
+	if (error != 0 || same) {
 		wb_buffer_release(&serialized);
 		return error;
 	}
@@ -3051,17 +3152,38 @@ script_url_set(
 	return 0;
 }
 
-/* Writes the cookies a script may see for the page's URL (the window's host callback). */
+/*
+ * Parses the URL whose cookies a script reads or sets: the given one (a frame's document's), or the page's own when
+ * text is NULL.  0, ENOMEM, or another error when there is none (no cookies then).
+ */
+static int
+script_cookie_url(
+	struct page *page,
+	const char *text,
+	size_t length,
+	struct net_url *url)
+{
+	/* The page's own URL. */
+	if (text == NULL)
+		return page_url(page, url);
+
+	/* The frame's document's. */
+	return net_url_parse(text, length, NULL, url);
+}
+
+/* Writes the cookies a script may see for a URL (the window's host callback). */
 static int
 script_cookie_get(
 	void *context,
+	const char *location,
+	size_t location_length,
 	struct wb_buffer *out)
 {
 	struct net_url url;
 	int error;
 
-	/* A page without a URL has no cookies. */
-	error = page_url(context, &url);
+	/* A document without a URL has no cookies. */
+	error = script_cookie_url(context, location, location_length, &url);
 	if (error == ENOMEM)
 		return error;
 	if (error != 0)
@@ -3077,18 +3199,20 @@ script_cookie_get(
 	return 0;
 }
 
-/* Keeps a cookie a script set on the page (the window's host callback). */
+/* Keeps a cookie a script set for a URL (the window's host callback). */
 static int
 script_cookie_set(
 	void *context,
+	const char *location,
+	size_t location_length,
 	const char *text,
 	size_t length)
 {
 	struct net_url url;
 	int error;
 
-	/* A page without a URL keeps no cookies. */
-	error = page_url(context, &url);
+	/* A document without a URL keeps no cookies. */
+	error = script_cookie_url(context, location, location_length, &url);
 	if (error == ENOMEM)
 		return error;
 	if (error != 0)
@@ -3663,6 +3787,32 @@ script_scan_stylesheet(
 
 	/* A style sheet, and not an alternate one. */
 	return sheet && !alternate;
+}
+
+/* Tells whether a link's media is blank, all or screen (ignoring case and the spaces around it). */
+static int
+script_scan_media_screen(
+	const struct wb_buffer *media)
+{
+	const unsigned char *text;
+	size_t start;
+	size_t end;
+
+	/* The value without the spaces around it. */
+	text = (const unsigned char *)media->data;
+	start = 0;
+	end = media->length;
+	while (start < end && (text[start] == ' ' || text[start] == '\t' || text[start] == '\n' || text[start] == '\r' || text[start] == '\f'))
+		start++;
+	while (end > start && (text[end - 1U] == ' ' || text[end - 1U] == '\t' || text[end - 1U] == '\n' || text[end - 1U] == '\r' || text[end - 1U] == '\f'))
+		end--;
+
+	/* Blank, or one of the two words that hold on a screen. */
+	if (start == end)
+		return 1;
+	if (end - start == 3U && script_scan_starts(text, end, start, "all"))
+		return 1;
+	return end - start == 6U && script_scan_starts(text, end, start, "screen");
 }
 
 /* Appends an attribute's value with its common character references (&amp; and the like, and numeric ones) decoded. */

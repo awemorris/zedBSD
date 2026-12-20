@@ -1766,6 +1766,7 @@ frame_load_activate(
 	int sandboxed;
 	int foreign;
 	unsigned flags;
+	unsigned policy;
 	int current;
 	int waiting;
 	int error;
@@ -1781,6 +1782,7 @@ frame_load_activate(
 		return 0;
 
 	/* Redirects must retain the verified actual origin before any parsed DOM is exposed. */
+	policy = 0;
 	if (!load->blank && !load->srcdoc) {
 		error = frame_load_allowed(load->element->node.document, &load->response.url, load->element->tag == DOM_TAG_IFRAME, &allowed);
 		if (error != 0)
@@ -1799,14 +1801,17 @@ frame_load_activate(
 		error = frame_load_embedding(load);
 		if (error != 0)
 			return error;
+
+		/* The sandbox its headers set (none for a refused response, whose headers are gone). */
+		policy = page_policy_sandbox((const char *)load->response.headers.data, load->response.headers.length);
 	}
 
 	/* A document of another origin, where the embedder gives such frames agents of their own, goes to one; one of this agent ends the frame of another the iframe shows. */
 	if (load->element->tag == DOM_TAG_IFRAME && load->page->frame_calls != NULL && load->page->frame_calls->remote_load != NULL) {
 		parent = load->element->node.document->view;
 		if (!load->blank && !load->srcdoc && !load->blocked && parent != NULL && !parent->detached) {
-			/* A sandboxed iframe, and any iframe in a sandboxed document, stays with this agent (no other agent is given the flags). */
-			sandboxed = bind_frame_sandbox_flags(load->element) != 0 || parent->sandbox != 0;
+			/* A sandboxed iframe or document, and any iframe in a sandboxed document, stays with this agent (no other agent is given the flags). */
+			sandboxed = bind_frame_sandbox_flags(load->element) != 0 || parent->sandbox != 0 || policy != 0;
 			if (!sandboxed) {
 				/* Tells whether the response's origin is another agent's. */
 				foreign = bind_frame_foreign(parent, wb_buffer_string(&load->response.url), load->response.url.length);
@@ -1942,6 +1947,9 @@ frame_load_activate(
 		/* A document that stands for a refused response has an origin no one shares. */
 		if (load->blocked)
 			window->opaque = 1;
+
+		/* The sandbox its headers set joins its frame's, before its scripts run. */
+		bind_window_sandbox_add(window, policy);
 
 		/* Roots the executing child realm before the parser can invoke scripts. */
 		roots[1] = &window->realm->cell;

@@ -39,11 +39,11 @@ struct view_ports;
  * number the end's home first receives) and reports 0, when the tape became
  * the queue's, or why not (the tape stays the caller's, and the end is
  * closed: a message that is lost would leave a gap in the numbers).  When
- * bounded, to_frame reports ENOBUFS for a full inbox and leaves the tape the
- * caller's and the end as it was.
+ * bounded, each reports ENOBUFS for a full queue or inbox and leaves the tape
+ * the caller's and the end as it was.
  */
 struct view_ports_route {
-	int (*to_view)(void *context, void *runner, uint64_t id, int64_t seq, struct bind_tape *tape);
+	int (*to_view)(void *context, void *runner, uint64_t id, int64_t seq, struct bind_tape *tape, int bounded);
 	int (*to_frame)(void *context, uint64_t frame, uint64_t id, int64_t seq, struct bind_tape *tape, int bounded);
 };
 

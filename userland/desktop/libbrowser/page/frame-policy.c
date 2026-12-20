@@ -8,7 +8,9 @@
 /*
  * Whether a response may be shown in a frame: the frame-ancestors directive
  * of its Content-Security-Policy headers and its X-Frame-Options headers,
- * checked against the origins of the documents that would embed it.
+ * checked against the origins of the documents that would embed it; and
+ * the sandboxing flags the sandbox directive of the Content-Security-Policy
+ * headers sets on the document a response becomes.
  *
  * Nothing here touches a DOM or a VM: the headers, the response's URL and
  * the embedding origins go in, a verdict and the console's message come out.
@@ -722,6 +724,77 @@ policy_check_csp(
 
 	/* Succeeded: no policy stopped the frame. */
 	return 0;
+}
+
+/*
+ * Gives the sandboxing flags (BIND_SANDBOX_*) the Content-Security-Policy headers of a document's response set: the
+ * flags of the first sandbox directive of each policy, joined (a flag any policy sets is set).  A report-only policy,
+ * and one a meta element gives, sets none.  headers is the response's header lines (one "Name: value" and LF each).
+ */
+unsigned
+page_policy_sandbox(
+	const char *headers,
+	size_t headers_length)
+{
+	const char *cursor;
+	const char *end;
+	const char *name;
+	const char *value;
+	const char *policy;
+	const char *policy_end;
+	const char *directive;
+	const char *directive_end;
+	const char *name_end;
+	const char *tokens;
+	size_t name_length;
+	size_t value_length;
+	unsigned flags;
+
+	/* A response with no header sets none. */
+	flags = 0;
+	if (headers == NULL || headers_length == 0)
+		return 0;
+
+	/* Goes header by header; only an enforced policy counts. */
+	cursor = headers;
+	end = headers + headers_length;
+	while (policy_header_next(&cursor, end, &name, &name_length, &value, &value_length)) {
+		if (!policy_equal(name, name_length, "content-security-policy"))
+			continue;
+
+		/* A header holds policies split by commas. */
+		policy = value;
+		while (policy <= value + value_length) {
+			policy_end = memchr(policy, ',', (size_t)(value + value_length - policy));
+			if (policy_end == NULL)
+				policy_end = value + value_length;
+
+			/* A policy holds directives split by semicolons; only its first sandbox counts. */
+			directive = policy;
+			while (directive <= policy_end) {
+				directive_end = memchr(directive, ';', (size_t)(policy_end - directive));
+				if (directive_end == NULL)
+					directive_end = policy_end;
+				name = directive;
+				name_end = directive_end;
+				policy_trim(&name, &name_end, 1);
+
+				/* The directive's name runs to the first white space; its tokens follow. */
+				tokens = name;
+				while (tokens < name_end && !policy_is_space((unsigned char)*tokens, 1))
+					tokens++;
+				if (policy_equal(name, (size_t)(tokens - name), "sandbox")) {
+					flags |= bind_sandbox_tokens_flags(tokens, (size_t)(name_end - tokens));
+					break;
+				}
+				directive = directive_end + 1;
+			}
+			policy = policy_end + 1;
+		}
+	}
+
+	/* Succeeded: the flags every policy sets. */
+	return flags;
 }
 
 /* Reads the values of every X-Frame-Options header into a set. */

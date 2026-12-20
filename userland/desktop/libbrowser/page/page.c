@@ -371,8 +371,8 @@ page_parse_html(
 	/* The scripts the parser runs see the encoding as document.characterSet. */
 	page->document->character_set = used;
 
-	/* Parses the text into the document, with scripting: each script runs when the parser reaches its end. */
-	error = html_parser_create(&parser, page->document, 1);
+	/* Parses the text into the document, with scripting unless its sandbox forbids scripts: each script runs when the parser reaches its end. */
+	error = html_parser_create(&parser, page->document, (page->window->sandbox & BIND_SANDBOX_SCRIPTS) == 0);
 	if (error != 0) {
 		wb_units_release(&units);
 		return error;
@@ -631,8 +631,10 @@ page_load_location(
 	/* Why the fetch failed over TLS, for the load callback. */
 	snprintf(page->failure_reason, sizeof(page->failure_reason), "%s", response.reason);
 
-	/* The document (and whether it may be kept for Back and Forward). */
+	/* The document (and whether it may be kept for Back and Forward), in the sandbox its headers set. */
 	page->no_store = response.no_store;
+	if (error == 0)
+		page_sandbox_add(page, page_policy_sandbox((const char *)response.headers.data, response.headers.length));
 	if (error == 0)
 		error = page_load_document(page, response.body.data, response.body.length,
 		wb_buffer_string(&response.content_type), response.content_type.length);
@@ -643,6 +645,21 @@ page_load_location(
 
 	/* Succeeded: the page is loaded. */
 	return 0;
+}
+
+/*
+ * Puts the page's document in the sandbox its response's headers set (the
+ * sandbox directive of its Content-Security-Policy), before its first
+ * script runs: one without allow-same-origin gives it an opaque origin.
+ */
+void
+page_sandbox_add(
+	struct page *page,
+	unsigned flags)
+{
+	bind_window_sandbox_add(page->window, flags);
+	if ((flags & BIND_SANDBOX_ORIGIN) != 0)
+		page->opaque = 1;
 }
 
 /*

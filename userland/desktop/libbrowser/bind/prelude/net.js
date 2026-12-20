@@ -151,7 +151,7 @@
       // A guarded object takes the entries through append, which drops the forbidden ones and (here) any a Headers object
       // would refuse; an unguarded one copies them as they are.
       init._list.forEach(function (p) {
-        if (self._guard === 'none') { self._list.push([p[0], p[1]]); return; }
+        if (self._guard === 'none') { headersPush(self, p[0], p[1]); return; }
         try { self.append(p[0], p[1]); } catch (e) { /* an entry the Headers object refuses is dropped */ }
       });
       return;
@@ -174,42 +174,43 @@
     if (self._guard === 'immutable') throw new TypeError("Failed to execute '" + op + "' on 'Headers': Headers are immutable");
     return !(self._guard === 'response' && FORBIDDEN_RESPONSE.indexOf(n) >= 0);
   }
+  // A Headers object keeps its entries in order (_list) and, by name, the first entry of each (_index), so that a lookup
+  // or a combining append does not walk the list.
+  function headersPush(self, n, v) {
+    var p = [n, v];
+    self._list.push(p);
+    if (!self._index.has(n)) self._index.set(n, p);
+  }
   class Headers {
     constructor(init) {
       hidden(this, '_list', []);
+      hidden(this, '_index', new Map());
       hidden(this, '_guard', 'none');
       fillHeaders(this, init);
     }
     append(name, value) {
-      var n = normName(name), v = normValue(value), i;
+      var n = normName(name), v = normValue(value), p;
       if (!headersWrite(this, 'append', n)) return;
       if (this._guard === 'request' && forbiddenHeader(n, v)) return;
-      for (i = 0; i < this._list.length; i++) {
-        if (this._list[i][0] === n) {
-          if (n === 'set-cookie') break;
-          this._list[i][1] += ', ' + v; return;
-        }
-      }
-      this._list.push([n, v]);
+      p = this._index.get(n);
+      if (p !== undefined && n !== 'set-cookie') { p[1] += ', ' + v; return; }
+      headersPush(this, n, v);
     }
-    delete(name) { var n = normName(name); if (!headersWrite(this, 'delete', n)) return; if (this._guard === 'request' && forbiddenHeader(n, '')) return; this._list = this._list.filter(function (p) { return p[0] !== n; }); }
-    get(name) {
-      var n = normName(name), i;
-      for (i = 0; i < this._list.length; i++) if (this._list[i][0] === n) return this._list[i][1];
-      return null;
-    }
+    delete(name) { var n = normName(name); if (!headersWrite(this, 'delete', n)) return; if (this._guard === 'request' && forbiddenHeader(n, '')) return; this._list = this._list.filter(function (p) { return p[0] !== n; }); this._index.delete(n); }
+    get(name) { var p = this._index.get(normName(name)); return p !== undefined ? p[1] : null; }
     getSetCookie() { return this._list.filter(function (p) { return p[0] === 'set-cookie'; }).map(function (p) { return p[1]; }); }
     has(name) { return this.get(name) !== null; }
     set(name, value) {
-      var n = normName(name), v = normValue(value), i, found = false, out = [];
+      var n = normName(name), v = normValue(value), i, p = [n, v], found = false, out = [];
       if (!headersWrite(this, 'set', n)) return;
       if (this._guard === 'request' && forbiddenHeader(n, v)) return;
+      if (!this._index.has(n)) { headersPush(this, n, v); return; }
       for (i = 0; i < this._list.length; i++) {
-        if (this._list[i][0] === n) { if (!found) { out.push([n, v]); found = true; } }
+        if (this._list[i][0] === n) { if (!found) { out.push(p); found = true; } }
         else out.push(this._list[i]);
       }
-      if (!found) out.push([n, v]);
       this._list = out;
+      this._index.set(n, p);
     }
     _sorted() { return this._list.map(function (p) { return [p[0], p[1]]; }).sort(function (a, b) { return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0; }); }
     forEach(fn, thisArg) { var self = this; this._sorted().forEach(function (p) { fn.call(thisArg, p[1], p[0], self); }); }

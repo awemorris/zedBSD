@@ -1035,6 +1035,22 @@ cascade_media_env(
 }
 
 /*
+ * Tells whether a media list (with its parents) holds in the engine's
+ * environment now; a NULL list holds everywhere.
+ */
+int
+css_engine_media_holds(
+	const struct css_engine *engine,
+	const struct css_media *media)
+{
+	struct css_media_env env;
+
+	/* The list against what the engine's queries are tested against. */
+	cascade_media_env(engine, &env);
+	return css_media_matches(media, &env);
+}
+
+/*
  * Sets the color scheme prefers-color-scheme tests (dark nonzero for the
  * dark one; an engine starts light).
  */
@@ -5308,8 +5324,9 @@ cascade_pseudo_class(
 		if (simple->pseudo == CSS_PSEUDO_READ_WRITE)
 			return matches;
 		return !matches;
-	case CSS_PSEUDO_ALWAYS:
-		return 1;
+	case CSS_PSEUDO_DEFINED:
+		/* An element that is not a custom element waiting for its definition (or one whose upgrade failed). */
+		return dom_element_defined(element);
 	case CSS_PSEUDO_TARGET:
 		/* The element the document's URL fragment names. */
 		return element->node.document->target == &element->node;

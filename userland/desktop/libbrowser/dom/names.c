@@ -246,3 +246,90 @@ dom_tag_name(
 	/* Reports the name. */
 	return dom_tag_names[tag];
 }
+
+/*
+ * Reports whether a local name is a valid custom element name: a lower
+ * case letter, then lower case letters, digits, '-', '.' and '_' with at
+ * least one '-', and not one of the names the platform reserves.
+ */
+int
+dom_custom_name(
+	const struct vm_string *name)
+{
+	static const char *const reserved[] = {
+		"annotation-xml", "color-profile", "font-face", "font-face-src",
+		"font-face-uri", "font-face-format", "font-face-name", "missing-glyph"
+	};
+	size_t length;
+	size_t index;
+	uint16_t unit;
+	int hyphen;
+
+	/* The first character is a lower case letter. */
+	length = name->length;
+	if (length < 3)
+		return 0;
+	unit = vm_string_at(name, 0);
+	if (unit < 'a' || unit > 'z')
+		return 0;
+
+	/* The rest are the allowed characters, one at least a hyphen. */
+	hyphen = 0;
+	for (index = 1; index < length; index++) {
+		unit = vm_string_at(name, index);
+		if (unit == '-')
+			hyphen = 1;
+		else if (!((unit >= 'a' && unit <= 'z') || (unit >= '0' && unit <= '9') || unit == '.' || unit == '_'))
+			return 0;
+	}
+	if (!hyphen)
+		return 0;
+
+	/* The reserved names are not custom element names. */
+	for (index = 0; index < sizeof(reserved) / sizeof(reserved[0]); index++) {
+		if (vm_string_equal_ascii(name, reserved[index]))
+			return 0;
+	}
+
+	/* Succeeded: a valid custom element name. */
+	return 1;
+}
+
+/*
+ * Tells whether an element matches :defined: one a constructor built, or
+ * one no definition has touched that is not an HTML element of a valid
+ * custom element name (such an element waits for its definition).
+ */
+int
+dom_element_defined(
+	const struct dom_element *element)
+{
+	/* A definition's verdict. */
+	if (element->custom_state == DOM_CUSTOM_BUILT)
+		return 1;
+	if (element->custom_state == DOM_CUSTOM_FAILED)
+		return 0;
+
+	/* Otherwise the name decides (a known tag's name is no custom element name). */
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_UNKNOWN || element->local_name == NULL)
+		return 1;
+	return !dom_custom_name(element->local_name);
+}
+
+/*
+ * Sets what a definition made of an element (DOM_CUSTOM_*); the page is
+ * styled again when that changes whether the element is :defined.
+ */
+void
+dom_element_set_custom_state(
+	struct dom_element *element,
+	int state)
+{
+	int before;
+
+	/* Only a change of :defined restyles. */
+	before = dom_element_defined(element);
+	element->custom_state = state;
+	if (before != dom_element_defined(element))
+		dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
+}

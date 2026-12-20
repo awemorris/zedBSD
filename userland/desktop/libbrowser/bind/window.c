@@ -386,6 +386,21 @@ bind_window_create(
 }
 
 /*
+ * Adds sandboxing flags to a window's: those its document's response sets (the sandbox directive of its
+ * Content-Security-Policy), on top of its frame's.  It is called before the document's first script runs; what
+ * the flags take away is looked up when it is asked for (a document of an opaque origin has no cookies and no storage).
+ */
+void
+bind_window_sandbox_add(
+	struct bind_window *window,
+	unsigned flags)
+{
+	window->sandbox |= flags & BIND_SANDBOX_ALL;
+	if ((window->sandbox & BIND_SANDBOX_ORIGIN) != 0)
+		window->opaque = 1;
+}
+
+/*
  * Destroys a window's record (its objects are left to the collector).
  */
 void
@@ -3029,6 +3044,8 @@ window_trace(
 		vm_heap_mark(heap, window->window_wrapper);
 	if (window->frame_proxy_maker != NULL)
 		vm_heap_mark(heap, window->frame_proxy_maker);
+	if (window->attribute_navigator != NULL)
+		vm_heap_mark(heap, window->attribute_navigator);
 	bind_remote_trace(heap, window);
 	if (window->listeners != NULL)
 		vm_heap_mark(heap, window->listeners);

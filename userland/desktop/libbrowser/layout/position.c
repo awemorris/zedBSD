@@ -709,6 +709,7 @@ layout_narrowest(
 
 	/* The widest remaining line or child, kept. */
 	box->min_content = layout_content_width(box, 0);
+	box->min_content_box = box->width;
 	box->min_content_known = 1;
 
 	/* Succeeded: the width is measured. */

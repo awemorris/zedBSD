@@ -185,6 +185,7 @@ int net_url_default_port(const char *scheme);
 int net_url_serialize(const struct net_url *url, int exclude_fragment, struct wb_buffer *out);
 int net_url_component(const struct net_url *url, int part, struct wb_buffer *out);
 int net_url_same_origin(const struct net_url *a, const struct net_url *b);
+int net_url_rewritable(const struct net_url *document, const struct net_url *target);
 int net_url_file_path(const struct net_url *url, struct wb_buffer *out);
 int net_url_from_file_path(const char *path, struct wb_buffer *out);
 const char *net_user_agent(void);

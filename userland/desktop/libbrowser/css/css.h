@@ -1488,6 +1488,8 @@ void css_animation_off(int off);
 int css_animation_is_off(void);
 void css_engine_set_scope(struct css_engine *engine, struct dom_node *scope);
 int css_engine_parse_media(struct css_engine *engine, const uint16_t *units, size_t length, const struct css_media **media);
+/* Tells whether a media list (with its parents; NULL for none) holds in the engine's environment now. */
+int css_engine_media_holds(const struct css_engine *engine, const struct css_media *media);
 /* What a media query is tested against: the viewport (CSS pixels), the color scheme, the resolution (dppx) and the screen (CSS pixels; 0 or less: the viewport stands for it). */
 struct css_media_env {
 	float width;
