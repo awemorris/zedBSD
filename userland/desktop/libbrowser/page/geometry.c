@@ -344,7 +344,6 @@ page_intersections(
 	const struct layout_box *root_box;
 	const struct layout_box *first;
 	const struct layout_box *up;
-	const struct layout_box *start;
 	const struct layout_box **firsts;
 	struct geometry_target *targets;
 	struct layout_rect bounds;
@@ -455,14 +454,7 @@ page_intersections(
 		if (geometry_own_place(first)) {
 			geometry_edges_of(first, 0, clip);
 		} else {
-			start = tree->root;
-			for (up = first->parent; up != NULL; up = up->parent) {
-				if (up->kind == LAYOUT_BLOCK && up->node != NULL && !dom_is_inclusive_ancestor(node, up->node)) {
-					start = up;
-					break;
-				}
-			}
-			if (!layout_node_bounds_within(start, node, &bounds))
+			if (!layout_node_bounds_from(tree, first, node, &bounds))
 				continue;
 			clip[0] = layout_to_px(bounds.x);
 			clip[1] = layout_to_px(bounds.y);
@@ -549,7 +541,7 @@ page_node_rects(
 		return 0;
 	if (max > sizeof(lines) / sizeof(lines[0]))
 		max = sizeof(lines) / sizeof(lines[0]);
-	found = layout_node_line_rects(&page->layout, node, lines, max);
+	found = layout_node_line_rects(&page->layout, first, node, lines, max);
 	if (found == 0)
 		return 0;
 
@@ -1333,7 +1325,10 @@ geometry_tree_box(
 		rect.width = first->border[CSS_LEFT] + first->padding[CSS_LEFT] + first->width + first->padding[CSS_RIGHT] + first->border[CSS_RIGHT];
 		rect.height = first->border[CSS_TOP] + first->padding[CSS_TOP] + first->height + first->padding[CSS_BOTTOM] + first->border[CSS_BOTTOM];
 	} else {
-		found = layout_node_bounds(tree, node, &rect);
+		/* No box: nothing to measure (display: none or contents). */
+		if (first == NULL)
+			return 0;
+		found = layout_node_bounds_from(tree, first, node, &rect);
 		if (!found)
 			return 0;
 	}
