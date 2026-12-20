@@ -71,6 +71,9 @@ struct page_script {
 	/* A module script: SCRIPT_MODULE_INLINE or SCRIPT_MODULE_EXTERNAL (0 is a classic script). */
 	int module;
 	int ordered;
+
+	/* A parser-inserted async external classic script: it runs once the parse ends, and the window's load waits for it. */
+	int delays_load;
 };
 
 /*
@@ -179,7 +182,7 @@ static int script_checkpoint(void *context);
 static int script_document_write(void *context, const uint16_t *units, size_t length);
 static int script_walk_inserted(struct page *page, struct bind_window *window, struct dom_node *node, int depth);
 static int script_prepare_dynamic(struct page *page, struct bind_window *window, struct dom_element *script);
-static int script_prepare_external(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src);
+static int script_prepare_external(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src, int parser_async);
 static int script_prepare_module(struct page *page, struct bind_window *window, struct dom_element *script, const struct dom_attribute *src);
 static int script_decode(struct page_script *entry, const unsigned char *bytes, size_t length);
 static int script_run_ready(struct page *page);
@@ -1148,6 +1151,10 @@ page_run_script_element(
 			return error;
 		}
 
+		/* A parser-inserted external classic script with async is fetched while the parse goes on and runs after it. */
+		if (async != NULL)
+			return script_prepare_external(page, page->window, script, src->value, 1);
+
 		/* The element hears error when its script could not be fetched, otherwise load after it ran; it is rooted, as the script may remove it. A fatal external-script failure must also stop the parser. */
 		error = vm_heap_add_root(page->heap, (struct vm_cell **)&script);
 		if (error != 0)
@@ -1437,7 +1444,7 @@ script_prepare_dynamic(
 	/* External dynamic scripts are fetched now and run in a later task. */
 	if (src != NULL) {
 		wb_units_release(&text);
-		return script_prepare_external(page, window, script, src->value);
+		return script_prepare_external(page, window, script, src->value, 0);
 	}
 
 	/* An inline dynamic script runs synchronously during its insertion, under a copy of the page's name. */
@@ -1462,14 +1469,16 @@ script_prepare_dynamic(
 	return error;
 }
 
-/* Makes an entry for an external dynamic script and starts or performs its fetch. */
+/* Makes an entry for an external dynamic script (or a parser-inserted async one) and starts or performs its fetch. */
 static int
 script_prepare_external(
 	struct page *page,
 	struct bind_window *window,
 	struct dom_element *script,
-	const struct vm_string *src)
+	const struct vm_string *src,
+	int parser_async)
 {
+	const struct page_prefetched *ahead;
 	struct page_script *entry;
 	struct wb_buffer href;
 	struct wb_buffer location;
@@ -1493,6 +1502,7 @@ script_prepare_external(
 	entry->document = script->node.document;
 	entry->ordered = (script->node.flags & DOM_NODE_SCRIPT_ORDERED) != 0 &&
 	    dom_attribute_ascii(script, "async") == NULL;
+	entry->delays_load = parser_async;
 	wb_units_init(&entry->source);
 	wb_buffer_init(&href);
 	wb_buffer_init(&location);
@@ -1554,8 +1564,28 @@ script_prepare_external(
 
 	/* Web URLs use the page's asynchronous loader; local bytes are ready for the next checkpoint. */
 	remote = net_loader_takes(entry->location);
+	ahead = NULL;
+	if (!blank && window == page->window)
+		ahead = page_prefetched_find(page, entry->location);
 	if (blank) {
 		entry->failed = 1;
+		entry->ready = 1;
+	} else if (ahead != NULL) {
+		/* A script the view fetched ahead ends as its fetch ended, without the network. */
+		if (ahead->error != 0 || ahead->status < 200 || ahead->status > 299) {
+			entry->failed = 1;
+		} else {
+			error = script_decode(entry, ahead->bytes.data, ahead->bytes.length);
+			if (error == 0 && ahead->final_url != NULL) {
+				location_final = strdup(ahead->final_url);
+				if (location_final == NULL) {
+					error = ENOMEM;
+				} else {
+					free(entry->location);
+					entry->location = location_final;
+				}
+			}
+		}
 		entry->ready = 1;
 	} else if (page->loader != NULL && remote) {
 		error = net_loader_client_send(page_client(page), entry->location, NET_FETCH_SCRIPT, NULL, script_arrived, entry, &entry->request);
@@ -1700,6 +1730,10 @@ script_run_ready(
 		if (entry->done || !entry->ready)
 			continue;
 
+		/* A parser-inserted async script waits until the parse ends. */
+		if (entry->delays_load && entry->page->parser != NULL)
+			continue;
+
 		/* A script whose window is gone is dropped without running. */
 		window = script_entry_window(entry);
 		if (window == NULL) {
@@ -1841,6 +1875,7 @@ script_arrived(
 {
 	const struct net_response *response;
 	struct page_script *entry;
+	struct page *page;
 	char *location;
 	int error;
 
@@ -1868,8 +1903,34 @@ script_arrived(
 		entry->failed = 1;
 	entry->ready = 1;
 
-	/* Loader callbacks are task boundaries. */
-	(void)script_run_ready(entry->page);
+	/* Loader callbacks are task boundaries; a load held back for an async script goes on once it ran. */
+	page = entry->page;
+	(void)script_run_ready(page);
+	(void)page_fire_load_resume(page);
+}
+
+/* Runs the scripts that are ready: the parser-inserted async ones that waited for the parse to end. */
+int
+page_scripts_run_ready(
+	struct page *page)
+{
+	return script_run_ready(page);
+}
+
+/* Tells whether a parser-inserted async script has not run yet (the window's load waits for it). */
+int
+page_scripts_pending(
+	const struct page *page)
+{
+	const struct page_script *entry;
+	size_t index;
+
+	for (index = 0; index < page->scripts.count; index++) {
+		entry = *(struct page_script **)wb_vector_at(&page->scripts, index);
+		if (entry->delays_load && !entry->done)
+			return 1;
+	}
+	return 0;
 }
 
 /* Releases one dynamic script entry. */

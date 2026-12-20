@@ -412,6 +412,9 @@ page_finish_html(
 	error = page_deferred_run(page);
 	if (error != 0)
 		return error;
+	error = page_scripts_run_ready(page);
+	if (error != 0)
+		return error;
 	error = page_modules_run(page, NULL);
 	if (error != 0)
 		return error;
@@ -899,6 +902,10 @@ page_load_waiting(
 	if (page_fonts_pending(page))
 		return 1;
 	if (page_images_pending(page))
+		return 1;
+
+	/* The parser-inserted async scripts. */
+	if (page_scripts_pending(page))
 		return 1;
 
 	/* None. */
