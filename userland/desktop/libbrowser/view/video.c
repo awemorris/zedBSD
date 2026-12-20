@@ -1018,6 +1018,27 @@ view_video_source_events(
 }
 
 /*
+ * Whether the presenter is working on a picture of the engine's source
+ * (it was taken, and is not yet posted); 0 for an engine without a source.
+ */
+int
+view_video_source_busy(
+	struct view_video *video,
+	struct media_engine *engine)
+{
+	struct video_source *source;
+	int busy;
+
+	busy = 0;
+	wb_mutex_lock(&video->lock);
+	source = video_source_find(video, engine);
+	if (source != NULL)
+		busy = source->busy;
+	wb_mutex_unlock(&video->lock);
+	return busy;
+}
+
+/*
  * An engine's wake (the function the engine is opened with, the board its
  * context): something changed or a picture came, so the presenter looks at
  * every registered engine at once.  Any thread; it takes the board's lock

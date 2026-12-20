@@ -74,6 +74,10 @@
 /* How long a video stays where a layer could show it (or where one could not) before the page asks for a layer (or gives it up), in microseconds. */
 #define MEDIA_LAYER_HOLD_US	1000000
 
+/* How long a seek of a video waits for its first picture to come to the screen before it ends without it (microseconds), and how often it looks while the engine has done the seek (milliseconds). */
+#define MEDIA_SEEK_PICTURE_US	2000000U
+#define MEDIA_SEEK_POLL_MS	10
+
 /* Where a video's still came from (page_media.still_from): none, a picture the page took, or the presenter's board. */
 #define MEDIA_STILL_NONE	0
 #define MEDIA_STILL_PAGE	1
@@ -527,6 +531,8 @@ page_media_timeout(
 		media = *(struct page_media **)wb_vector_at(&page->media, index);
 		if (media->select_pending)
 			return 0;
+		if (media->engine != NULL && media->seeking && media->status.seeked >= media->seeks_asked)
+			timeout = (timeout < 0 || timeout > MEDIA_SEEK_POLL_MS) ? MEDIA_SEEK_POLL_MS : timeout;
 		if (media->engine == NULL || media->status.state != MEDIA_PLAYING)
 			continue;
 		if (media->status.has_video && !media->presenting)
@@ -592,6 +598,37 @@ page_media_process(
 		if (drawn)
 			page->media_generation++;
 	}
+}
+
+/*
+ * Whether the seek under way (the engine has done it) has its first
+ * picture where the page can read it: taken by the engine, and, for the
+ * presenter's video, posted (not being posted).  A media without video, a
+ * bitmap route that has no picture to wait for, and a seek that has waited
+ * MEDIA_SEEK_PICTURE_US (counted from the first look) are done.
+ */
+int
+media_seek_pictured(
+	struct page_media *media)
+{
+	uint64_t now;
+
+	if (!media->status.has_video)
+		return 1;
+	if (!media->presenting && media->route == PAGE_MEDIA_BITMAP && media->bitmap.pixels == NULL)
+		return 1;
+	now = (uint64_t)wb_stats_now_us();
+	if (media->seek_carried_us == 0U)
+		media->seek_carried_us = now;
+	if (now - media->seek_carried_us >= 2000000U)
+		return 1;
+
+	/* The engine's first picture after the seek, then the presenter's post of it. */
+	if (media->status.seek_shown < media->seeks_asked)
+		return 0;
+	if (media->presenting && view_video_source_busy(media->page->video, media->engine))
+		return 0;
+	return 1;
 }
 
 /*

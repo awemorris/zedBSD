@@ -144,6 +144,7 @@ void view_video_source_remove(struct view_video *video, struct media_engine *eng
 void view_video_source_note(struct view_video *video, struct media_engine *engine, unsigned event);
 void view_video_source_cpu(struct view_video *video, struct media_engine *engine);
 unsigned view_video_source_events(struct view_video *video, struct media_engine *engine);
+int view_video_source_busy(struct view_video *video, struct media_engine *engine);
 
 /* The engine's wake (a media_wake_function whose context is the board): every registered engine is looked at again at once. */
 void view_video_source_wake(void *video);

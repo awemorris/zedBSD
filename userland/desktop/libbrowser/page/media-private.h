@@ -175,6 +175,7 @@ struct page_media {
 	int object;			/* srcObject is not null */
 	int select_pending;		/* the resource selection waits for the stable state */
 	unsigned load_serial;
+	uint64_t seek_carried_us;	/* when the seek under way was first looked at with the engine done, 0 before */
 	uint64_t seeks_asked;		/* engine seeks asked since the engine opened (0 again at each open: the engine's seeked counts from its open) */
 	struct wb_ranges played;
 	double play_from;		/* start of the range being played, NaN when not playing */
@@ -269,5 +270,6 @@ void media_sound_gain(struct page_media *media);
 void media_engine_rate(struct page_media *media);
 struct page_media *media_find(const struct page *page, const struct dom_element *element);
 int media_open_feed(struct page_media *media, const struct media_feed *feed);
+int media_seek_pictured(struct page_media *media);
 
 #endif
