@@ -137,6 +137,31 @@ canvas_source_set_image(
 	return 0;
 }
 
+/*
+ * Gives a pattern a transparent picture of a size (the picture of a canvas
+ * nothing was drawn on), and the directions it repeats in.
+ *
+ * Returns 0, ENOMEM, or EINVAL for a size no picture has.
+ */
+int
+canvas_source_set_blank(
+	struct canvas_source *source,
+	int width,
+	int height,
+	int repeat_x,
+	int repeat_y)
+{
+	int error;
+
+	error = img_bitmap_create(&source->image, width, height);
+	if (error != 0)
+		return error == ENOMEM ? ENOMEM : EINVAL;
+	source->repeat_x = repeat_x;
+	source->repeat_y = repeat_y;
+	source->origin_clean = 1;
+	return 0;
+}
+
 /* Makes a shading that paints nothing yet. */
 void
 canvas_shading_init(

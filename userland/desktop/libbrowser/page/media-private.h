@@ -139,6 +139,8 @@ struct page_media {
 	struct media_status status;
 	struct img_bitmap bitmap;
 	int local;
+	int answered;
+	int foreign;
 	int sized;
 	int controls;
 	unsigned drawn_state;

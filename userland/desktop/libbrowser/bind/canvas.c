@@ -130,14 +130,12 @@ enum canvas_line_member {
 /*
  * A gradient or a pattern: the cell a canvas's paint refers to, with the
  * object the script holds.  Whatever state refers to it keeps it alive (the
- * context traces its paints); it keeps its object and the element whose
- * color currentcolor means.
+ * context traces its paints); it keeps its object.
  */
 struct canvas_source_cell {
 	struct vm_cell cell;
 	struct canvas_source source;
 	struct vm_object *object;
-	struct dom_element *element;
 };
 
 /* How many numbers the canvasOp native reads after the operation. */
@@ -155,7 +153,7 @@ static void canvas_context_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static void canvas_source_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void canvas_source_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static void canvas_trace_paint(struct vm_heap *heap, const struct canvas_paint *paint);
-static int canvas_source_make(struct vm_realm *realm, struct canvas_context *context, enum canvas_source_kind kind, struct canvas_source_cell **made);
+static int canvas_source_make(struct vm_realm *realm, enum canvas_source_kind kind, struct canvas_source_cell **made);
 static struct canvas_source_cell *canvas_source_cell_of(vm_value value);
 static int canvas_create_gradient(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, enum canvas_source_kind kind, const char *name, vm_value *result);
 static int canvas_create_linear_gradient(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -195,7 +193,7 @@ static int canvas_direction_get(struct vm_realm *realm, vm_value this_value, con
 static int canvas_direction_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_word_get(struct vm_realm *realm, vm_value this_value, enum canvas_word_kind kind, vm_value *result);
 static int canvas_word_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, enum canvas_word_kind kind);
-static int canvas_draw_source(struct vm_realm *realm, struct canvas_context *context, struct dom_element *source, const struct img_bitmap **bitmap, unsigned *flags, int *skip);
+static int canvas_draw_source(struct vm_realm *realm, struct canvas_context *context, struct dom_element *source, const char *method, const struct img_bitmap **bitmap, unsigned *flags, int *skip);
 static int canvas_computed_style(struct vm_realm *realm, struct dom_element *element, struct css_style *style);
 static int canvas_text_font(struct vm_realm *realm, const struct canvas_state *state, struct text_system *system, struct text_font *font);
 static int canvas_argument_units(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, struct wb_units *units);
@@ -386,7 +384,7 @@ canvas_trace_paint(
 		vm_heap_mark(heap, (struct vm_cell *)paint->source->handle);
 }
 
-/* Marks the object and the element of a gradient or pattern. */
+/* Marks the object of a gradient or pattern. */
 static void
 canvas_source_trace(
 	struct vm_heap *heap,
@@ -397,8 +395,6 @@ canvas_source_trace(
 	source = (struct canvas_source_cell *)cell;
 	if (source->object != NULL)
 		vm_heap_mark_value(heap, vm_value_cell(source->object));
-	if (source->element != NULL)
-		vm_heap_mark(heap, &source->element->node.cell);
 }
 
 /* Lets go of a gradient's stops or a pattern's picture. */
@@ -717,6 +713,8 @@ canvas_style_set(
 	if (made != NULL) {
 		canvas_sync_size(context, 0, &note);
 		canvas_notify(realm, context, note);
+		if (made->source.kind == CANVAS_SOURCE_PATTERN && !made->source.origin_clean)
+			context->surface.origin_clean = 0;
 		if (stroke)
 			context->surface.state.stroke.source = &made->source;
 		else
@@ -1869,7 +1867,7 @@ canvas_draw_image_method(
 	canvas_notify(realm, context, resize_note);
 
 	/* The picture; one not to be drawn (not loaded yet, or a video) ends the call without drawing. */
-	status = canvas_draw_source(realm, context, source, &bitmap, &flags, &skip);
+	status = canvas_draw_source(realm, context, source, "drawImage", &bitmap, &flags, &skip);
 	if (status != 0)
 		return status;
 	if (skip)
@@ -1920,19 +1918,22 @@ canvas_draw_image_method(
  * of another origin (*flags), and whether the call ends without drawing
  * (*skip: the picture is not there yet, or a video has no frame the page
  * holds).  Throws InvalidStateError for an image that failed to load
- * and for a canvas with no area.
+ * and for a canvas with no area, naming the method (drawImage or
+ * createPattern) in its message.
  */
 static int
 canvas_draw_source(
 	struct vm_realm *realm,
 	struct canvas_context *context,
 	struct dom_element *source,
+	const char *method,
 	const struct img_bitmap **bitmap,
 	unsigned *flags,
 	int *skip)
 {
 	struct bind_window *window;
 	const struct canvas_context *from;
+	char message[200];
 	int width;
 	int height;
 	int status;
@@ -1952,7 +1953,8 @@ canvas_draw_source(
 		*bitmap = window->host.element_bitmap(window->host.context, source, flags);
 		if ((*flags & BIND_PICTURE_BROKEN) != 0U) {
 			*bitmap = NULL;
-			status = bind_throw_dom(realm, "InvalidStateError", "Failed to execute 'drawImage' on 'CanvasRenderingContext2D': The HTMLImageElement provided is in the 'broken' state.");
+			snprintf(message, sizeof(message), "Failed to execute '%s' on 'CanvasRenderingContext2D': The HTMLImageElement provided is in the 'broken' state.", method);
+			status = bind_throw_dom(realm, "InvalidStateError", message);
 			return status;
 		}
 		if (*bitmap == NULL)
@@ -1969,7 +1971,8 @@ canvas_draw_source(
 	width = canvas_dimension(source, "width", CANVAS_DEFAULT_WIDTH);
 	height = canvas_dimension(source, "height", CANVAS_DEFAULT_HEIGHT);
 	if (width == 0 || height == 0) {
-		status = bind_throw_dom(realm, "InvalidStateError", "Failed to execute 'drawImage' on 'CanvasRenderingContext2D': The image argument is a canvas element with a width or height of 0.");
+		snprintf(message, sizeof(message), "Failed to execute '%s' on 'CanvasRenderingContext2D': The image argument is a canvas element with a width or height of 0.", method);
+		status = bind_throw_dom(realm, "InvalidStateError", message);
 		return status;
 	}
 	if (source->canvas_context == NULL)
@@ -1987,12 +1990,11 @@ canvas_draw_source(
 /*
  * Makes a gradient or a pattern for a context: its cell and the object the
  * script holds, the pattern's picture and the gradient's stops still to be
- * given.  The element is the canvas whose color currentcolor means.
+ * given.
  */
 static int
 canvas_source_make(
 	struct vm_realm *realm,
-	struct canvas_context *context,
 	enum canvas_source_kind kind,
 	struct canvas_source_cell **made)
 {
@@ -2007,7 +2009,6 @@ canvas_source_make(
 		return ENOMEM;
 	canvas_source_init(&cell->source, kind);
 	cell->source.handle = cell;
-	cell->element = context->element;
 	object = vm_object_create(realm->heap, window->prototypes[kind == CANVAS_SOURCE_PATTERN ? BIND_CANVAS_PATTERN : BIND_CANVAS_GRADIENT]);
 	if (object == NULL)
 		return ENOMEM;
@@ -2090,7 +2091,7 @@ canvas_create_gradient(
 	}
 
 	/* The gradient, with its geometry. */
-	status = canvas_source_make(realm, context, kind, &made);
+	status = canvas_source_make(realm, kind, &made);
 	if (status != 0)
 		return status;
 	if (kind == CANVAS_SOURCE_LINEAR) {
@@ -2195,13 +2196,28 @@ canvas_create_pattern(
 		return status;
 	}
 
-	/* The directions: the empty string and null are both ways. */
-	repeat_x = 1;
-	repeat_y = 1;
+	/* The directions' text, converted before the picture is looked at: the empty string and null are both ways. */
+	string = NULL;
 	if (args[1] != VM_VALUE_NULL) {
 		status = bind_to_string(realm, args[1], &string);
 		if (status != 0)
 			return status;
+	}
+
+	/* A canvas whose attributes changed starts again first, then the picture: an image not there yet gives null. */
+	canvas_sync_size(context, 0, &skip);
+	canvas_notify(realm, context, skip);
+	*result = VM_VALUE_NULL;
+	status = canvas_draw_source(realm, context, element, "createPattern", &bitmap, &flags, &skip);
+	if (status != 0)
+		return status;
+	if (skip && element->tag != DOM_TAG_CANVAS)
+		return 0;
+
+	/* The directions. */
+	repeat_x = 1;
+	repeat_y = 1;
+	if (string != NULL) {
 		if (vm_string_equal_ascii(string, "repeat-x")) {
 			repeat_y = 0;
 		} else if (vm_string_equal_ascii(string, "repeat-y")) {
@@ -2215,21 +2231,16 @@ canvas_create_pattern(
 		}
 	}
 
-	/* A canvas whose attributes changed starts again first, then the picture: one not there yet gives null. */
-	canvas_sync_size(context, 0, &skip);
-	canvas_notify(realm, context, skip);
-	*result = VM_VALUE_NULL;
-	status = canvas_draw_source(realm, context, element, &bitmap, &flags, &skip);
-	if (status != 0)
-		return status;
-	if (skip)
-		return 0;
-
 	/* The pattern, with its own copy of the picture. */
-	status = canvas_source_make(realm, context, CANVAS_SOURCE_PATTERN, &made);
+	status = canvas_source_make(realm, CANVAS_SOURCE_PATTERN, &made);
 	if (status != 0)
 		return status;
-	status = canvas_source_set_image(&made->source, bitmap, repeat_x, repeat_y, (flags & BIND_PICTURE_TAINTED) == 0U);
+	if (skip) {
+		/* A canvas nothing was drawn on is a transparent picture of the size its attributes give. */
+		status = canvas_source_set_blank(&made->source, canvas_dimension(element, "width", CANVAS_DEFAULT_WIDTH), canvas_dimension(element, "height", CANVAS_DEFAULT_HEIGHT), repeat_x, repeat_y);
+	} else {
+		status = canvas_source_set_image(&made->source, bitmap, repeat_x, repeat_y, (flags & BIND_PICTURE_TAINTED) == 0U);
+	}
 	if (status != 0)
 		return status == ENOMEM ? ENOMEM : 0;
 	*result = vm_value_cell(made->object);
@@ -2300,11 +2311,8 @@ canvas_gradient_add_color_stop(
 		status = bind_throw_dom(realm, "SyntaxError", "Failed to execute 'addColorStop' on 'CanvasGradient': The value provided could not be parsed as a color.");
 		return status;
 	}
-	if (current) {
-		status = canvas_current_color(realm, gradient->element, &color);
-		if (status != 0)
-			return status;
-	}
+	if (current)
+		color = 0xff000000U;
 
 	/* The stop; the most a gradient takes is kept, the rest ignored. */
 	status = canvas_source_add_stop(&gradient->source, offset, color);

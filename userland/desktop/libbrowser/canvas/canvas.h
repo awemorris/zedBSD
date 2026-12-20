@@ -279,6 +279,7 @@ void canvas_source_init(struct canvas_source *source, enum canvas_source_kind ki
 void canvas_source_release(struct canvas_source *source);
 int canvas_source_add_stop(struct canvas_source *source, double offset, uint32_t color);
 int canvas_source_set_image(struct canvas_source *source, const struct img_bitmap *image, int repeat_x, int repeat_y, int origin_clean);
+int canvas_source_set_blank(struct canvas_source *source, int width, int height, int repeat_x, int repeat_y);
 void canvas_shading_init(struct canvas_shading *shading);
 void canvas_shading_release(struct canvas_shading *shading);
 int canvas_paint_shader(struct canvas_surface *surface, const struct canvas_paint *paint, struct canvas_shading *shading, canvas_shader *shader);
