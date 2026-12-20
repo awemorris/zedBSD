@@ -161,6 +161,11 @@ struct h2_stream {
  *
  * decoder and encoder are the connection's HPACK contexts (hpack.h); the
  * streams' part uses them for the field blocks.
+ *
+ * The streams' part adds its own fields here (the field block being
+ * assembled, which outlives the stream it belongs to, and the place where
+ * the next DATA frame is made from); nothing in the connection's part reads
+ * them.
  */
 struct h2_session {
 	struct h2_limits limits;
@@ -306,7 +311,8 @@ void h2_calls_leave(struct h2_session *session);
  * NULL when 0).  The connection's receive window has been reduced by
  * header->length octets and the credit of the Pad Length octet and the
  * padding returned; the streams' part reduces the stream's window, passes the
- * content to the data call, notes h2_session_moved for content, and returns
+ * content to the data call, notes h2_session_moved for content or for an
+ * END_STREAM (an empty DATA that ends the stream moves), and returns
  * the connection credit of the content itself (h2_connection_credit,
  * answer 1) when it discards the frame or ends the stream with an error.
  * A stream error is raised by h2_stream_error.
@@ -355,9 +361,12 @@ int h2_stream_error(struct h2_session *session, struct h2_stream *stream, uint32
 /*
  * A GOAWAY came: every open stream whose identifier is above last_stream
  * ends with error ECONNRESET, retry 1, refused 0, by_peer 1, code the
- * GOAWAY's, with no RST_STREAM sent (h2.h).
+ * GOAWAY's, with no RST_STREAM sent (h2.h).  Returns 0; non-zero when the
+ * connection ended while the streams were ended (the credit returned for a
+ * stream's content could not be queued): the session is FAILED, the walk
+ * over the streams stops at once, and the caller passes the value up.
  */
-void h2_stream_goaway(struct h2_session *session, uint32_t last_stream, uint32_t code);
+int h2_stream_goaway(struct h2_session *session, uint32_t last_stream, uint32_t code);
 
 /*
  * The connection ended (the session is FAILED): every open stream ends with

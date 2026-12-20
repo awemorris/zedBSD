@@ -252,7 +252,7 @@ h2_session_receive(
 	 * memory may be there; when it is still short the credit stays owed and
 	 * the connection goes on.
 	 */
-	error = h2_connection_credit(session, 0U, 0);
+	(void)h2_connection_credit(session, 0U, 0);
 
 	/* Reads the octets frame by frame, in place when a frame lies whole in them. */
 	offset = 0U;
@@ -268,6 +268,10 @@ h2_session_receive(
 				error = session_dispatch(session, &header, bytes + offset + H2_FRAME_HEADER);
 				if (error != 0)
 					return error;
+
+				/* A handler that ended the connection without saying so ends the call all the same. */
+				if (session->state == H2_SESSION_FAILED)
+					return EPROTO;
 
 				offset += H2_FRAME_HEADER + (size_t)header.length;
 				continue;
@@ -313,6 +317,10 @@ h2_session_receive(
 			error = session_dispatch(session, &session->input_header, session->input + H2_FRAME_HEADER);
 			if (error != 0)
 				return error;
+
+			/* A handler that ended the connection without saying so ends the call all the same. */
+			if (session->state == H2_SESSION_FAILED)
+				return EPROTO;
 		}
 	}
 
@@ -1766,8 +1774,10 @@ session_receive_goaway(
 	if (session->state == H2_SESSION_OPEN)
 		session->state = H2_SESSION_DRAINING;
 
-	/* The streams above the last one were not and will not be processed. */
-	h2_stream_goaway(session, session->goaway_last, session->goaway_code);
+	/* The streams above the last one were not and will not be processed; a connection that ended in doing so ends the frame too. */
+	error = h2_stream_goaway(session, session->goaway_last, session->goaway_code);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the frame is handled. */
 	return 0;
@@ -1827,6 +1837,12 @@ session_receive_window_update(
 	/* A closed stream's WINDOW_UPDATE may follow the end, and is never an error (RFC 9113 6.9). */
 	if (kind == H2_ID_CLOSED)
 		return 0;
+
+	/* An increment of 0 on an open stream is a stream error (RFC 9113 6.9). */
+	if (increment == 0U) {
+		error = h2_stream_error(session, stream, H2_PROTOCOL_ERROR);
+		return error;
+	}
 
 	/* An open stream's window grows. */
 	error = h2_stream_window_update(session, stream, increment);

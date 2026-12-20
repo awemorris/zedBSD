@@ -194,7 +194,7 @@ h2_stream_error(
 /*
  * Ends the open streams a GOAWAY left out.
  */
-void
+int
 h2_stream_goaway(
 	struct h2_session *session,
 	uint32_t last_stream,
@@ -203,6 +203,9 @@ h2_stream_goaway(
 	UNUSED_PARAMETER(session);
 	UNUSED_PARAMETER(last_stream);
 	UNUSED_PARAMETER(code);
+
+	/* Not implemented yet. */
+	return 0;
 }
 
 /*
