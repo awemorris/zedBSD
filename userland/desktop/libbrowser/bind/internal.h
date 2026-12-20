@@ -809,6 +809,9 @@ int bind_window_reachable(struct bind_window *viewer, struct bind_window *target
 int bind_frame_admit(struct bind_window *parent, struct dom_element *element);
 int bind_frame_install(struct bind_window *parent, struct dom_element *element, struct dom_document *document, struct bind_window **window);
 int bind_frame_initial(struct bind_window *parent, struct dom_element *element, struct bind_window **window);
+/* How many frames a window's document has (its window.length to another window), and the index-th as the viewer sees it. */
+unsigned bind_window_frame_count(struct bind_window *window);
+int bind_window_frame_at(struct vm_realm *realm, struct bind_window *viewer, struct bind_window *window, unsigned index, vm_value *result);
 int bind_remote_child(struct bind_window *viewer, struct dom_element *element, vm_value *result);
 int bind_remote_relative(struct bind_window *window, int kind, vm_value *result);
 void bind_remote_trace(struct vm_heap *heap, struct bind_window *window);

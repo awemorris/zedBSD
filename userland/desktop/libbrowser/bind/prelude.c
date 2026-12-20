@@ -75,6 +75,7 @@ static int prelude_window_post(struct vm_realm *realm, vm_value this_value, cons
 static int prelude_window_closed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_window_relative(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_window_out_of_reach(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_window_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_window_wrapper(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_is_opaque(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sandbox_flags(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1215,6 +1216,38 @@ prelude_window_out_of_reach(
 		return error;
 	*result = vm_value_boolean(target == NULL || bind_window_of(realm) == NULL || !bind_window_reachable(bind_window_of(realm), target));
 	return 0;
+}
+
+/* windowFrame(w, index): the index-th frame of the window w as this window sees it (undefined: none); without an index, how many it has. */
+static int
+prelude_window_frame(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *target;
+	double index;
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	target = prelude_view_target(realm, args, count, &error);
+	if (error != 0)
+		return error;
+	if (target == NULL || bind_window_of(realm) == NULL) {
+		*result = count > 1U ? VM_VALUE_UNDEFINED : vm_value_int32(0);
+		return 0;
+	}
+	if (count < 2U) {
+		*result = vm_value_int32((int32_t)bind_window_frame_count(target));
+		return 0;
+	}
+	error = vm_to_number(realm, args[1], &index);
+	if (error != 0 || !(index >= 0.0 && index < 4294967295.0))
+		return error;
+	return bind_window_frame_at(realm, bind_window_of(realm), target, (unsigned)index, result);
 }
 
 /* The iframe or frame element a value is, of any document (NULL for anything else). */
@@ -3482,6 +3515,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "windowOutOfReach", 1, prelude_window_out_of_reach, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "windowOutOfReach", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "windowFrame", 2, prelude_window_frame, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "windowFrame", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "frameName", 1, prelude_frame_name, NULL, &function);
 	if (status == 0)
