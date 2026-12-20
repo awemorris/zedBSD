@@ -2064,8 +2064,13 @@ document_adopt_node(
 		attr = (struct dom_attr *)node;
 		status = dom_element_remove_attribute_record(attr->owner, dom_attr_record(attr));
 	}
-	if (status == 0)
+	if (status == 0 && node->type == DOM_DOCUMENT_FRAGMENT) {
+		/* A template's contents stay with their template; another fragment has no parent to leave. */
+		if (dom_fragment_host(node) == NULL)
+			status = dom_adopt(document, node);
+	} else if (status == 0) {
 		status = bind_adopt_with_removal(realm, &document->node, node);
+	}
 	vm_heap_remove_root(realm->heap, &node_root);
 	if (status != 0)
 		return status;

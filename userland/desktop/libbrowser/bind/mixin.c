@@ -713,7 +713,11 @@ bind_node_snapshot_release(
 	return;
 }
 
-/* Adopts a node into the parent's Document and records the removal from its original parent, ahead of any record for the later insertion. */
+/*
+ * Adopts a node into the parent's Document and records the removal from its
+ * original parent, ahead of any record for the later insertion.  A fragment
+ * itself is not adopted: its children are, one by one, as they leave it.
+ */
 int
 bind_adopt_with_removal(
 	struct vm_realm *realm,
@@ -737,6 +741,19 @@ bind_adopt_with_removal(
 	source_window = bind_window_of(realm);
 	if (node->document->view != NULL)
 		source_window = node->document->view;
+
+	/*
+	 * A fragment is not adopted: its children are, one by one, as they leave
+	 * it to be inserted.  What could make that fail is checked here, before
+	 * any of them leaves.
+	 */
+	if (node->type == DOM_DOCUMENT_FRAGMENT) {
+		if (node->document->heap != parent->document->heap)
+			return EINVAL;
+		if (node->document != parent->document && node->document->removals != NULL)
+			return dom_removal_prepare(parent->document);
+		return 0;
+	}
 
 	/* Detached nodes need no source record, but their Document ownership still changes. */
 	if (source == NULL) {
