@@ -888,6 +888,69 @@ prelude_frame_opaque(
 	return 0;
 }
 
+/* The iframe or frame element a value is, of any document (NULL for anything else). */
+static struct dom_element *
+prelude_frame_node(
+	struct vm_realm *realm,
+	const vm_value *args,
+	unsigned count)
+{
+	struct dom_node *node;
+
+	if (!vm_value_is_object(js_argument(args, count, 0)) || bind_this_node(realm, js_argument(args, count, 0), &node) != 0)
+		return NULL;
+	if (node->type != DOM_ELEMENT)
+		return NULL;
+	return (struct dom_element *)node;
+}
+
+/*
+ * frameName(element): the target name of the browsing context an <iframe> element has (its window.name): the name
+ * attribute until the context is made, then what the context holds.
+ */
+static int
+prelude_frame_name(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct vm_string *name;
+
+	UNUSED_PARAMETER(this_value);
+	element = prelude_frame_node(realm, args, count);
+	if (element == NULL) {
+		*result = VM_VALUE_NULL;
+		return 0;
+	}
+
+	/* A context made takes the name it holds; before that the attribute is the name. */
+	name = element->frame_named ? element->frame_name : dom_attribute_ascii(element, "name");
+	if (name == NULL)
+		return bind_string(realm, "", result);
+	*result = vm_value_cell(name);
+	return 0;
+}
+
+/* frameHasWindow(element): whether an <iframe> element has a browsing context already (without making one). */
+static int
+prelude_frame_has_window(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+
+	UNUSED_PARAMETER(this_value);
+	element = prelude_frame_node(realm, args, count);
+	*result = vm_value_boolean(element != NULL && (element->child_context != NULL || element->frame_remote != NULL));
+	return 0;
+}
+
 /* setWindowWrapper(function): the function that makes this window's restricted view of another window. */
 static int
 prelude_set_window_wrapper(
@@ -2719,6 +2782,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "frameOpaque", 1, prelude_frame_opaque, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "frameOpaque", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "frameName", 1, prelude_frame_name, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "frameName", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "frameHasWindow", 1, prelude_frame_has_window, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "frameHasWindow", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setWindowWrapper", 1, prelude_set_window_wrapper, NULL, &function);
 	if (status == 0)

@@ -474,6 +474,9 @@ struct dom_element {
 	void *frame_remote;
 	/* That frame is loading a document (its parent's load waits for it). */
 	int frame_remote_loading;
+	/* The target name of the iframe's browsing context (its window.name), and whether it has been taken from the name attribute yet. */
+	struct vm_string *frame_name;
+	int frame_named;
 	/* How far a scroll container's content is scrolled, in CSS pixels (the document's is the page's). */
 	double scroll_x;
 	double scroll_y;

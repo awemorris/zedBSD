@@ -2018,6 +2018,7 @@ frame_load_remote(
 {
 	struct page_remote_response response;
 	struct wb_buffer ancestors;
+	struct wb_buffer name;
 	struct bind_window *parent;
 	struct bind_window *leaving;
 	struct vm_realm *realm;
@@ -2067,15 +2068,30 @@ frame_load_remote(
 	/* Retires the window the iframe showed, which the frame of another agent replaces. */
 	bind_frame_retire(parent, load->element);
 
+	/* The frame's name goes with the response: the frame's window carries it as its own. */
+	bind_frame_name_start(load->element);
+	wb_buffer_init(&name);
+	if (load->element->frame_name != NULL) {
+		error = vm_string_to_utf8(load->element->frame_name, &name);
+		if (error != 0) {
+			wb_buffer_release(&name);
+			wb_buffer_release(&ancestors);
+			return error;
+		}
+	}
+
 	/* The response, to the frame's thread. */
 	response.url = wb_buffer_string(&load->response.url);
 	response.mime = wb_buffer_string(&load->response.content_type);
 	response.mime_length = load->response.content_type.length;
 	response.body = load->response.body.data;
 	response.length = load->response.body.length;
+	response.name = wb_buffer_string(&name);
+	response.name_length = name.length;
 	error = frame_ancestor_urls(load->page, load->element, &ancestors);
 	if (error != 0) {
 		wb_buffer_release(&ancestors);
+		wb_buffer_release(&name);
 		return error;
 	}
 	response.ancestor_urls = (const char *)ancestors.data;
@@ -2084,6 +2100,7 @@ frame_load_remote(
 	response.ancestor_origins_length = load->ancestor_origins.length;
 	error = load->page->frame_calls->remote_load(load->page->frame_calls_context, load->page, load->element, &response);
 	wb_buffer_release(&ancestors);
+	wb_buffer_release(&name);
 	if (error != 0) {
 		bind_console(parent, BIND_CONSOLE_ERROR, "A frame of another origin could not be shown: no thread could run it (too many frames, or the system refused one)");
 

@@ -1089,6 +1089,26 @@ page_click_follow(
 	return bind_click_follow(page_input_window(page, target), (struct dom_element *)target, 1);
 }
 
+/* Follows a link of the page's own document that names a browsing context to open in, by the activation of the page's window. */
+int
+page_click_follow_targeted(
+	struct page *page,
+	int x,
+	int y,
+	int *handled)
+{
+	struct dom_node *target;
+
+	*handled = 0;
+	target = page_input_element_at(page, x, y, 0);
+	if (target == NULL || target->type != DOM_ELEMENT)
+		return 0;
+	if (!bind_click_targeted((struct dom_element *)target))
+		return 0;
+	*handled = 1;
+	return bind_click_follow(page->window, (struct dom_element *)target, 1);
+}
+
 /*
  * Tells whether the focused element is pressed by Space: a button, a
  * checkbox or a radio button (Space scrolls the page otherwise).

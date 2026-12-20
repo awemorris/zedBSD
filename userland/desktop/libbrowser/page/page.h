@@ -179,6 +179,9 @@ struct page_remote_response {
 	/* The origins of the documents that embed the frame, nearest first, each ended by LF ("null" for an opaque one). */
 	const char *ancestor_origins;
 	size_t ancestor_origins_length;
+	/* The target name of the frame (its window.name), UTF-8 (NULL or empty: none). */
+	const char *name;
+	size_t name_length;
 };
 
 /* How long the listeners of beforeunload of a frame of another agent have, in milliseconds (the page asking waits as long). */
@@ -625,6 +628,7 @@ int page_close(struct page *page);
 int page_activate_focused(struct page *page, struct wb_buffer *href, int *found);
 int page_click_control(struct page *page, int x, int y, struct wb_buffer *href, int *found);
 int page_click_follow(struct page *page, int x, int y, int frames_only, int *handled);
+int page_click_follow_targeted(struct page *page, int x, int y, int *handled);
 int page_focus_pressable(struct page *page);
 int page_focus_rect(struct page *page, struct layout_rect *rect);
 int page_needs_paint(const struct page *page);

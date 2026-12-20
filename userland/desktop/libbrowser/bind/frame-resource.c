@@ -206,6 +206,9 @@ bind_frame_install(
 	/* Failed construction never exposes a partially created child owner. */
 	*window = NULL;
 
+	/* The browsing context takes its name from the element when it is made. */
+	bind_frame_name_start(element);
+
 	/* Prepare root slots before any allocation can collect the parent, frame or Document. */
 	heap = parent->realm->heap;
 	roots[0] = &parent->document->node.cell;

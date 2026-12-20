@@ -280,6 +280,21 @@ bind_frame_sandboxed(
 }
 
 /*
+ * Gives a frame element's browsing context its target name (window.name):
+ * the name attribute as it is when the context is made.  A later change of
+ * the attribute does not rename it, and a name already set stays.
+ */
+void
+bind_frame_name_start(
+	struct dom_element *element)
+{
+	if (element->frame_named)
+		return;
+	element->frame_name = dom_attribute_ascii(element, "name");
+	element->frame_named = 1;
+}
+
+/*
  * Reports an object's actual loaded Document without creating a blank context.
  */
 int
@@ -1515,6 +1530,8 @@ frame_remove_subtree(
 			element->child_navigation = NULL;
 			element->frame_proxy = NULL;
 			element->frame_refused = 0;
+			element->frame_name = NULL;
+			element->frame_named = 0;
 			bind_frame_leave(element);
 
 			/* Its thread ends first (the embedder's), then its context. */
