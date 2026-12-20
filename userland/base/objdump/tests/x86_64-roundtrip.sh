@@ -14,11 +14,11 @@
 #
 # The texts are those of the instruction tables of the assembler's encoder
 # tests (ENCODER-TESTS, the C file) and the expected texts of the table of
-# pairs, without the instructions the decoder does not cover (SSE, x87,
-# fences) and without branches to an address, which the assembler turns into
-# relocations.  The texts of the encoder tests must all be accepted by the
-# assembler; a text of the table of pairs that the assembler does not know
-# (it knows only some of the instructions) is counted and left out.
+# pairs (the integer, x87, SSE and system instructions), without branches to
+# an address, which the assembler turns into relocations.  The texts of the
+# encoder tests must all be accepted by the assembler; a text of the table of
+# pairs that the assembler does not know (it knows only some of the
+# instructions) is counted and left out.
 #
 # The last line printed is "roundtrip N" with the number of texts that went
 # round, when every one of them came back as the same bytes.
@@ -51,7 +51,7 @@ awk -F'\t' '/^[^#]/ && $2 != "-" && $2 != "" { text = $2; sub(/  # .*$/, "", tex
 
 # Leaves out what the decoder does not cover and what the assembler cannot round-trip.
 filter() {
-	grep -v -e xmm -e '%st' -e mfence -e xgetbv -e '@' -e foo -e '^\.' -e '^f' \
+	grep -v -e '@' -e foo -e '^\.' \
 	    -e '^j[a-z]* [0-9]' -e '^call [0-9]' -e '^loop' -e '^jrcxz' -e ' 0x[0-9a-f]*$' "$1" | sort -u
 }
 

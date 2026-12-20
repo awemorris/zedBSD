@@ -621,9 +621,7 @@ F3 C3	-	a repeat prefix on RET is left over
 8B 05 00 00 00 00	movl 0x0(%rip), %eax  # 0x1006	length 6, disp 0
 83 3D 10 00 00 00 01	cmpl $0x1, 0x10(%rip)  # 0x1017	the immediate follows the displacement and is part of the length 7
 67 8B 05 00 00 00 00	movl 0x0(%eip), %eax  # 0x1007	67 makes the base eip; length 7
-# --- bytes outside the integer tables ---
-D8 C1	-	x87
-0F 58 C1	-	SSE
+# --- bytes outside the tables ---
 C5 F8 77	-	VEX
 06	-	invalid in 64-bit mode
 62 F1 7C 48 28 C1	-	EVEX
@@ -631,7 +629,6 @@ C5 F8 77	-	VEX
 9A 00 00 00 00 00 00	-	invalid in 64-bit mode
 D4 0A	-	invalid in 64-bit mode
 EA 00 00 00 00 00 00	-	invalid in 64-bit mode
-0F 01 D0	-	system instructions are not in this table
 # --- the LOCK prefix: only a read-modify-write instruction with a memory destination ---
 F0 01 08	lock addl %ecx, (%rax)	LOCK ADD r/m32,r32 = F0 01 /r with a memory destination
 F0 80 00 01	lock addb $0x1, (%rax)	LOCK ADD r/m8,imm8 = F0 80 /0 ib
@@ -666,3 +663,567 @@ F3 41 90	-	REX.B makes 90 an XCHG, so the F3 is left over (it is not PAUSE)
 F2 F3 0F B8 C0	-	F2 and F3 together have no meaning
 F3 F2 A4	-	F3 and F2 together have no meaning
 67 8B 04 25 F8 FF FF FF	-	67 on an absolute address would not show in the text
+# --- x87 on memory: the reg field of the ModRM byte chooses (Tables A-7 to A-10); ModRM 00 reg 000 is (%rax) ---
+D8 00	fadds (%rax)	FADD m32fp = D8 /0: ModRM 00 000 000
+D8 08	fmuls (%rax)	FMUL m32fp = D8 /1: ModRM 00 001 000
+D8 10	fcoms (%rax)	FCOM m32fp = D8 /2: ModRM 00 010 000
+D8 18	fcomps (%rax)	FCOMP m32fp = D8 /3: ModRM 00 011 000
+D8 20	fsubs (%rax)	FSUB m32fp = D8 /4: ModRM 00 100 000
+D8 28	fsubrs (%rax)	FSUBR m32fp = D8 /5: ModRM 00 101 000
+D8 30	fdivs (%rax)	FDIV m32fp = D8 /6: ModRM 00 110 000
+D8 38	fdivrs (%rax)	FDIVR m32fp = D8 /7: ModRM 00 111 000
+D9 00	flds (%rax)	FLD m32fp = D9 /0: ModRM 00 000 000
+D9 08	-	D9 /1 is not an instruction
+D9 10	fsts (%rax)	FST m32fp = D9 /2: ModRM 00 010 000
+D9 18	fstps (%rax)	FSTP m32fp = D9 /3: ModRM 00 011 000
+D9 20	fldenv (%rax)	FLDENV m14/28byte = D9 /4: ModRM 00 100 000
+D9 28	fldcw (%rax)	FLDCW m2byte = D9 /5: ModRM 00 101 000
+D9 30	fnstenv (%rax)	FNSTENV m14/28byte = D9 /6: ModRM 00 110 000
+D9 38	fnstcw (%rax)	FNSTCW m2byte = D9 /7: ModRM 00 111 000
+DA 00	fiaddl (%rax)	FIADD m32int = DA /0: ModRM 00 000 000
+DA 08	fimull (%rax)	FIMUL m32int = DA /1: ModRM 00 001 000
+DA 10	ficoml (%rax)	FICOM m32int = DA /2: ModRM 00 010 000
+DA 18	ficompl (%rax)	FICOMP m32int = DA /3: ModRM 00 011 000
+DA 20	fisubl (%rax)	FISUB m32int = DA /4: ModRM 00 100 000
+DA 28	fisubrl (%rax)	FISUBR m32int = DA /5: ModRM 00 101 000
+DA 30	fidivl (%rax)	FIDIV m32int = DA /6: ModRM 00 110 000
+DA 38	fidivrl (%rax)	FIDIVR m32int = DA /7: ModRM 00 111 000
+DB 00	fildl (%rax)	FILD m32int = DB /0: ModRM 00 000 000
+DB 08	fisttpl (%rax)	FISTTP m32int = DB /1: ModRM 00 001 000
+DB 10	fistl (%rax)	FIST m32int = DB /2: ModRM 00 010 000
+DB 18	fistpl (%rax)	FISTP m32int = DB /3: ModRM 00 011 000
+DB 20	-	DB /4 is not an instruction
+DB 28	fldt (%rax)	FLD m80fp = DB /5: ModRM 00 101 000
+DB 30	-	DB /6 is not an instruction
+DB 38	fstpt (%rax)	FSTP m80fp = DB /7: ModRM 00 111 000
+DC 00	faddl (%rax)	FADD m64fp = DC /0: ModRM 00 000 000
+DC 08	fmull (%rax)	FMUL m64fp = DC /1: ModRM 00 001 000
+DC 10	fcoml (%rax)	FCOM m64fp = DC /2: ModRM 00 010 000
+DC 18	fcompl (%rax)	FCOMP m64fp = DC /3: ModRM 00 011 000
+DC 20	fsubl (%rax)	FSUB m64fp = DC /4: ModRM 00 100 000
+DC 28	fsubrl (%rax)	FSUBR m64fp = DC /5: ModRM 00 101 000
+DC 30	fdivl (%rax)	FDIV m64fp = DC /6: ModRM 00 110 000
+DC 38	fdivrl (%rax)	FDIVR m64fp = DC /7: ModRM 00 111 000
+DD 00	fldl (%rax)	FLD m64fp = DD /0: ModRM 00 000 000
+DD 08	fisttpq (%rax)	FISTTP m64int = DD /1: ModRM 00 001 000
+DD 10	fstl (%rax)	FST m64fp = DD /2: ModRM 00 010 000
+DD 18	fstpl (%rax)	FSTP m64fp = DD /3: ModRM 00 011 000
+DD 20	frstor (%rax)	FRSTOR m94/108byte = DD /4: ModRM 00 100 000
+DD 28	-	DD /5 is not an instruction
+DD 30	fnsave (%rax)	FNSAVE m94/108byte = DD /6: ModRM 00 110 000
+DD 38	fnstsw (%rax)	FNSTSW m2byte = DD /7: ModRM 00 111 000
+DE 00	fiadds (%rax)	FIADD m16int = DE /0: ModRM 00 000 000
+DE 08	fimuls (%rax)	FIMUL m16int = DE /1: ModRM 00 001 000
+DE 10	ficoms (%rax)	FICOM m16int = DE /2: ModRM 00 010 000
+DE 18	ficomps (%rax)	FICOMP m16int = DE /3: ModRM 00 011 000
+DE 20	fisubs (%rax)	FISUB m16int = DE /4: ModRM 00 100 000
+DE 28	fisubrs (%rax)	FISUBR m16int = DE /5: ModRM 00 101 000
+DE 30	fidivs (%rax)	FIDIV m16int = DE /6: ModRM 00 110 000
+DE 38	fidivrs (%rax)	FIDIVR m16int = DE /7: ModRM 00 111 000
+DF 00	filds (%rax)	FILD m16int = DF /0: ModRM 00 000 000
+DF 08	fisttps (%rax)	FISTTP m16int = DF /1: ModRM 00 001 000
+DF 10	fists (%rax)	FIST m16int = DF /2: ModRM 00 010 000
+DF 18	fistps (%rax)	FISTP m16int = DF /3: ModRM 00 011 000
+DF 20	fbld (%rax)	FBLD m80dec = DF /4: ModRM 00 100 000
+DF 28	fildq (%rax)	FILD m64int = DF /5: ModRM 00 101 000
+DF 30	fbstp (%rax)	FBSTP m80bcd = DF /6: ModRM 00 110 000
+DF 38	fistpq (%rax)	FISTP m64int = DF /7: ModRM 00 111 000
+D8 50 04	fcoms 0x4(%rax)	FCOM m32fp = D8 /2: ModRM 01 010 000 = 50, disp8 04
+DD 5C 24 08	fstpl 0x8(%rsp)	FSTP m64fp = DD /3: ModRM 01 011 100 = 5C, SIB 24, disp8 08
+41 D9 00	flds (%r8)	REX.B = 41 extends rm: r8
+43 DB 6C 51 10	fldt 0x10(%r9,%r10,2)	FLD m80fp = DB /5: ModRM 01 101 100 = 6C, SIB 01 010 001 = 51 (scale 2, index r10 with REX.X, base r9 with REX.B), disp8 10
+48 D9 00	-	REX.W on an x87 instruction changes nothing
+66 D9 00	-	an operand-size prefix on an x87 instruction changes nothing
+# --- x87 on registers: the ModRM byte (mod 11) chooses (Tables A-7 to A-10) ---
+9B	fwait	FWAIT = 9B
+D8 C1	fadd %st(1), %st	FADD ST(0),ST(i) = D8 C0+i: C1 is i=1
+D8 CA	fmul %st(2), %st	FMUL ST(0),ST(i) = D8 C8+i: CA is i=2
+D8 D3	fcom %st(3)	FCOM ST(i) = D8 D0+i: D3 is i=3
+D8 DC	fcomp %st(4)	FCOMP ST(i) = D8 D8+i: DC is i=4
+D8 E5	fsub %st(5), %st	FSUB ST(0),ST(i) = D8 E0+i: E5 is i=5
+D8 EE	fsubr %st(6), %st	FSUBR ST(0),ST(i) = D8 E8+i: EE is i=6
+D8 F7	fdiv %st(7), %st	FDIV ST(0),ST(i) = D8 F0+i: F7 is i=7
+D8 F8	fdivr %st(0), %st	FDIVR ST(0),ST(i) = D8 F8+i: F8 is i=0
+D9 C0	fld %st(0)	FLD ST(i) = D9 C0+i
+D9 CB	fxch %st(3)	FXCH ST(i) = D9 C8+i: CB is i=3
+D9 D0	fnop	FNOP = D9 D0
+D9 D1	-	D9 D1 is not an instruction
+D9 D8	-	D9 D8 is not an instruction (FSTP1 is reserved)
+D9 E0	fchs	FCHS = D9 E0
+D9 E1	fabs	FABS = D9 E1
+D9 E4	ftst	FTST = D9 E4
+D9 E5	fxam	FXAM = D9 E5
+D9 E8	fld1	FLD1 = D9 E8
+D9 E9	fldl2t	FLDL2T = D9 E9
+D9 EA	fldl2e	FLDL2E = D9 EA
+D9 EB	fldpi	FLDPI = D9 EB
+D9 EC	fldlg2	FLDLG2 = D9 EC
+D9 ED	fldln2	FLDLN2 = D9 ED
+D9 EE	fldz	FLDZ = D9 EE
+D9 EF	-	D9 EF is not an instruction
+D9 F0	f2xm1	F2XM1 = D9 F0
+D9 F1	fyl2x	FYL2X = D9 F1
+D9 F2	fptan	FPTAN = D9 F2
+D9 F3	fpatan	FPATAN = D9 F3
+D9 F4	fxtract	FXTRACT = D9 F4
+D9 F5	fprem1	FPREM1 = D9 F5
+D9 F6	fdecstp	FDECSTP = D9 F6
+D9 F7	fincstp	FINCSTP = D9 F7
+D9 F8	fprem	FPREM = D9 F8
+D9 F9	fyl2xp1	FYL2XP1 = D9 F9
+D9 FA	fsqrt	FSQRT = D9 FA
+D9 FB	fsincos	FSINCOS = D9 FB
+D9 FC	frndint	FRNDINT = D9 FC
+D9 FD	fscale	FSCALE = D9 FD
+D9 FE	fsin	FSIN = D9 FE
+D9 FF	fcos	FCOS = D9 FF
+DA C2	fcmovb %st(2), %st	FCMOVB ST(0),ST(i) = DA C0+i
+DA CB	fcmove %st(3), %st	FCMOVE ST(0),ST(i) = DA C8+i
+DA D4	fcmovbe %st(4), %st	FCMOVBE ST(0),ST(i) = DA D0+i
+DA DD	fcmovu %st(5), %st	FCMOVU ST(0),ST(i) = DA D8+i
+DA E9	fucompp	FUCOMPP = DA E9
+DA E8	-	DA E8 is not an instruction
+DB C1	fcmovnb %st(1), %st	FCMOVNB ST(0),ST(i) = DB C0+i
+DB CA	fcmovne %st(2), %st	FCMOVNE ST(0),ST(i) = DB C8+i
+DB D3	fcmovnbe %st(3), %st	FCMOVNBE ST(0),ST(i) = DB D0+i
+DB DC	fcmovnu %st(4), %st	FCMOVNU ST(0),ST(i) = DB D8+i
+DB E2	fnclex	FNCLEX = DB E2
+DB E3	fninit	FNINIT = DB E3
+DB E1	-	DB E1 (FNDISI) is not in the current tables
+DB E9	fucomi %st(1), %st	FUCOMI ST,ST(i) = DB E8+i
+DB F2	fcomi %st(2), %st	FCOMI ST,ST(i) = DB F0+i
+DC C1	fadd %st, %st(1)	FADD ST(i),ST(0) = DC C0+i
+DC CA	fmul %st, %st(2)	FMUL ST(i),ST(0) = DC C8+i
+DC E3	fsubr %st, %st(3)	FSUBR ST(i),ST(0) = DC E0+i (the manual swaps the names against D8)
+DC EC	fsub %st, %st(4)	FSUB ST(i),ST(0) = DC E8+i
+DC F5	fdivr %st, %st(5)	FDIVR ST(i),ST(0) = DC F0+i
+DC FE	fdiv %st, %st(6)	FDIV ST(i),ST(0) = DC F8+i
+DC D1	-	DC D0+i is not an instruction (FCOM2 is reserved)
+DD C3	ffree %st(3)	FFREE ST(i) = DD C0+i
+DD D2	fst %st(2)	FST ST(i) = DD D0+i
+DD D9	fstp %st(1)	FSTP ST(i) = DD D8+i
+DD E1	fucom %st(1)	FUCOM ST(i) = DD E0+i
+DD EA	fucomp %st(2)	FUCOMP ST(i) = DD E8+i
+DE C1	faddp %st, %st(1)	FADDP ST(i),ST(0) = DE C0+i
+DE C9	fmulp %st, %st(1)	FMULP ST(i),ST(0) = DE C8+i
+DE D9	fcompp	FCOMPP = DE D9
+DE D1	-	DE D1 is not an instruction
+DE E1	fsubrp %st, %st(1)	FSUBRP ST(i),ST(0) = DE E0+i
+DE E9	fsubp %st, %st(1)	FSUBP ST(i),ST(0) = DE E8+i
+DE F1	fdivrp %st, %st(1)	FDIVRP ST(i),ST(0) = DE F0+i
+DE F9	fdivp %st, %st(1)	FDIVP ST(i),ST(0) = DE F8+i
+DF E0	fnstsw %ax	FNSTSW AX = DF E0
+DF E9	fucomip %st(1), %st	FUCOMIP ST,ST(i) = DF E8+i
+DF F1	fcomip %st(1), %st	FCOMIP ST,ST(i) = DF F0+i
+DF C0	-	DF C0+i (FFREEP) is not in the current tables
+41 D9 C0	-	REX.B on an x87 register form changes nothing
+# --- SSE moves (0F 10 to 0F 17), Table A-3 with the columns for no prefix, 66, F3 and F2; ModRM C1 is reg 000 rm 001: xmm0 and xmm1 ---
+0F 10 C1	movups %xmm1, %xmm0	MOVUPS xmm1,xmm2/m128 = 0F 10 /r; reg=xmm0 rm=xmm1
+66 0F 10 08	movupd (%rax), %xmm1	MOVUPD = 66 0F 10 /r; ModRM 00 001 000
+F3 0F 10 C8	movss %xmm0, %xmm1	MOVSS = F3 0F 10 /r; reg=xmm1 rm=xmm0
+F2 0F 10 40 08	movsd 0x8(%rax), %xmm0	MOVSD = F2 0F 10 /r; ModRM 01 000 000, disp8 08
+0F 11 08	movups %xmm1, (%rax)	MOVUPS xmm2/m128,xmm1 = 0F 11 /r
+66 0F 11 08	movupd %xmm1, (%rax)	66 0F 11 /r
+F3 0F 11 4C 24 04	movss %xmm1, 0x4(%rsp)	F3 0F 11 /r; ModRM 01 001 100, SIB 24, disp8 04
+F2 0F 11 08	movsd %xmm1, (%rax)	F2 0F 11 /r
+0F 12 08	movlps (%rax), %xmm1	MOVLPS xmm,m64 = 0F 12 /r with a memory operand
+0F 12 C1	movhlps %xmm1, %xmm0	MOVHLPS = 0F 12 /r with mod 11
+66 0F 12 08	movlpd (%rax), %xmm1	MOVLPD xmm,m64 = 66 0F 12 /r
+66 0F 12 C1	-	MOVLPD has no register form
+F3 0F 12 C1	movsldup %xmm1, %xmm0	MOVSLDUP = F3 0F 12 /r
+F2 0F 12 C1	movddup %xmm1, %xmm0	MOVDDUP = F2 0F 12 /r
+0F 13 08	movlps %xmm1, (%rax)	MOVLPS m64,xmm = 0F 13 /r
+66 0F 13 08	movlpd %xmm1, (%rax)	MOVLPD m64,xmm = 66 0F 13 /r
+0F 13 C1	-	MOVLPS to a register is not an instruction
+0F 14 C1	unpcklps %xmm1, %xmm0	UNPCKLPS = 0F 14 /r
+66 0F 14 C1	unpcklpd %xmm1, %xmm0	UNPCKLPD = 66 0F 14 /r
+0F 15 C1	unpckhps %xmm1, %xmm0	UNPCKHPS = 0F 15 /r
+66 0F 15 C1	unpckhpd %xmm1, %xmm0	UNPCKHPD = 66 0F 15 /r
+0F 16 08	movhps (%rax), %xmm1	MOVHPS xmm,m64 = 0F 16 /r with a memory operand
+0F 16 C1	movlhps %xmm1, %xmm0	MOVLHPS = 0F 16 /r with mod 11
+66 0F 16 08	movhpd (%rax), %xmm1	MOVHPD xmm,m64 = 66 0F 16 /r
+F3 0F 16 C1	movshdup %xmm1, %xmm0	MOVSHDUP = F3 0F 16 /r
+0F 17 08	movhps %xmm1, (%rax)	MOVHPS m64,xmm = 0F 17 /r
+66 0F 17 08	movhpd %xmm1, (%rax)	MOVHPD m64,xmm = 66 0F 17 /r
+# --- SSE moves, conversions and compares (0F 28 to 0F 2F) ---
+0F 28 C1	movaps %xmm1, %xmm0	MOVAPS xmm1,xmm2/m128 = 0F 28 /r
+66 0F 28 C1	movapd %xmm1, %xmm0	MOVAPD = 66 0F 28 /r
+44 0F 28 38	movaps (%rax), %xmm15	REX.R = 44 extends reg: xmm15; ModRM 00 111 000
+45 0F 28 F8	movaps %xmm8, %xmm15	REX.R+B = 45: reg=xmm15 rm=xmm8; ModRM 11 111 000
+0F 29 0C 24	movaps %xmm1, (%rsp)	MOVAPS xmm2/m128,xmm1 = 0F 29 /r; ModRM 00 001 100, SIB 24
+66 0F 29 08	movapd %xmm1, (%rax)	MOVAPD m128,xmm = 66 0F 29 /r
+F3 0F 2A C0	cvtsi2ssl %eax, %xmm0	CVTSI2SS xmm,r/m32 = F3 0F 2A /r
+F3 48 0F 2A C0	cvtsi2ssq %rax, %xmm0	F3 REX.W 0F 2A /r
+F2 0F 2A C0	cvtsi2sdl %eax, %xmm0	CVTSI2SD xmm,r/m32 = F2 0F 2A /r
+F2 48 0F 2A 08	cvtsi2sdq (%rax), %xmm1	F2 REX.W 0F 2A /r with a memory source
+0F 2A C1	cvtpi2ps %mm1, %xmm0	CVTPI2PS xmm,mm/m64 = 0F 2A /r; rm=mm1
+66 0F 2A C1	cvtpi2pd %mm1, %xmm0	CVTPI2PD = 66 0F 2A /r
+0F 2B 08	movntps %xmm1, (%rax)	MOVNTPS m128,xmm = 0F 2B /r
+66 0F 2B 08	movntpd %xmm1, (%rax)	MOVNTPD m128,xmm = 66 0F 2B /r
+F3 0F 2C C0	cvttss2sil %xmm0, %eax	CVTTSS2SI r32,xmm/m32 = F3 0F 2C /r; reg=eax rm=xmm0
+F2 48 0F 2C C0	cvttsd2siq %xmm0, %rax	F2 REX.W 0F 2C /r
+0F 2C C1	cvttps2pi %xmm1, %mm0	CVTTPS2PI mm,xmm/m64 = 0F 2C /r
+66 0F 2C C1	cvttpd2pi %xmm1, %mm0	CVTTPD2PI = 66 0F 2C /r
+F3 0F 2D C0	cvtss2sil %xmm0, %eax	CVTSS2SI = F3 0F 2D /r
+F2 0F 2D C0	cvtsd2sil %xmm0, %eax	CVTSD2SI = F2 0F 2D /r
+0F 2D C1	cvtps2pi %xmm1, %mm0	CVTPS2PI = 0F 2D /r
+66 0F 2D C1	cvtpd2pi %xmm1, %mm0	CVTPD2PI = 66 0F 2D /r
+0F 2E C1	ucomiss %xmm1, %xmm0	UCOMISS = 0F 2E /r
+66 0F 2E C1	ucomisd %xmm1, %xmm0	UCOMISD = 66 0F 2E /r
+0F 2F C1	comiss %xmm1, %xmm0	COMISS = 0F 2F /r
+66 0F 2F C1	comisd %xmm1, %xmm0	COMISD = 66 0F 2F /r
+F3 0F 28 C1	-	MOVAPS has no F3 form
+66 F3 0F 10 C1	-	a 66 prefix beside the F3 of MOVSS changes nothing
+# --- SSE arithmetic and conversions (0F 50 to 0F 5F) ---
+0F 50 C1	movmskps %xmm1, %eax	MOVMSKPS r32,xmm = 0F 50 /r; reg=eax rm=xmm1
+66 0F 50 C1	movmskpd %xmm1, %eax	MOVMSKPD = 66 0F 50 /r
+0F 50 08	-	MOVMSKPS takes a register
+0F 51 C1	sqrtps %xmm1, %xmm0	SQRTPS = 0F 51 /r
+66 0F 51 C1	sqrtpd %xmm1, %xmm0	SQRTPD = 66 0F 51 /r
+F3 0F 51 C1	sqrtss %xmm1, %xmm0	SQRTSS = F3 0F 51 /r
+F2 0F 51 C1	sqrtsd %xmm1, %xmm0	SQRTSD = F2 0F 51 /r
+0F 52 C1	rsqrtps %xmm1, %xmm0	RSQRTPS = 0F 52 /r
+F3 0F 52 C1	rsqrtss %xmm1, %xmm0	RSQRTSS = F3 0F 52 /r
+0F 53 C1	rcpps %xmm1, %xmm0	RCPPS = 0F 53 /r
+F3 0F 53 C1	rcpss %xmm1, %xmm0	RCPSS = F3 0F 53 /r
+0F 54 C1	andps %xmm1, %xmm0	ANDPS = 0F 54 /r
+66 0F 54 C1	andpd %xmm1, %xmm0	ANDPD = 66 0F 54 /r
+0F 55 C1	andnps %xmm1, %xmm0	ANDNPS = 0F 55 /r
+66 0F 55 C1	andnpd %xmm1, %xmm0	ANDNPD = 66 0F 55 /r
+0F 56 C1	orps %xmm1, %xmm0	ORPS = 0F 56 /r
+66 0F 56 C1	orpd %xmm1, %xmm0	ORPD = 66 0F 56 /r
+0F 57 C0	xorps %xmm0, %xmm0	XORPS = 0F 57 /r
+66 0F 57 C1	xorpd %xmm1, %xmm0	XORPD = 66 0F 57 /r
+F3 0F 54 C1	-	ANDPS has no F3 form
+0F 58 C1	addps %xmm1, %xmm0	ADDPS = 0F 58 /r
+66 0F 58 C1	addpd %xmm1, %xmm0	ADDPD = 66 0F 58 /r
+F3 0F 58 C1	addss %xmm1, %xmm0	ADDSS = F3 0F 58 /r
+F2 0F 58 C1	addsd %xmm1, %xmm0	ADDSD = F2 0F 58 /r
+0F 59 C1	mulps %xmm1, %xmm0	MULPS = 0F 59 /r
+F2 0F 59 C1	mulsd %xmm1, %xmm0	MULSD = F2 0F 59 /r
+0F 5C C1	subps %xmm1, %xmm0	SUBPS = 0F 5C /r
+F3 0F 5C C1	subss %xmm1, %xmm0	SUBSS = F3 0F 5C /r
+0F 5D C1	minps %xmm1, %xmm0	MINPS = 0F 5D /r
+F2 0F 5D C1	minsd %xmm1, %xmm0	MINSD = F2 0F 5D /r
+0F 5E C1	divps %xmm1, %xmm0	DIVPS = 0F 5E /r
+F3 0F 5E C1	divss %xmm1, %xmm0	DIVSS = F3 0F 5E /r
+0F 5F C1	maxps %xmm1, %xmm0	MAXPS = 0F 5F /r
+66 0F 5F C1	maxpd %xmm1, %xmm0	MAXPD = 66 0F 5F /r
+F2 44 0F 58 10	addsd (%rax), %xmm10	F2 then REX.R = 44: reg=xmm10; ModRM 00 010 000
+F3 45 0F 5E C8	divss %xmm8, %xmm9	REX.R+B: reg=xmm9 rm=xmm8; ModRM 11 001 000
+41 0F 58 C1	addps %xmm9, %xmm0	REX.B extends rm: xmm9
+44 0F 58 C1	addps %xmm1, %xmm8	REX.R extends reg: xmm8
+48 0F 58 C1	-	REX.W on ADDPS changes nothing
+0F 5A C1	cvtps2pd %xmm1, %xmm0	CVTPS2PD = 0F 5A /r
+66 0F 5A C1	cvtpd2ps %xmm1, %xmm0	CVTPD2PS = 66 0F 5A /r
+F3 0F 5A C1	cvtss2sd %xmm1, %xmm0	CVTSS2SD = F3 0F 5A /r
+F2 0F 5A C1	cvtsd2ss %xmm1, %xmm0	CVTSD2SS = F2 0F 5A /r
+0F 5B C1	cvtdq2ps %xmm1, %xmm0	CVTDQ2PS = 0F 5B /r
+66 0F 5B C1	cvtps2dq %xmm1, %xmm0	CVTPS2DQ = 66 0F 5B /r
+F3 0F 5B C1	cvttps2dq %xmm1, %xmm0	CVTTPS2DQ = F3 0F 5B /r
+# --- MMX and SSE2 integer instructions (0F 60 to 0F 7F): with no prefix the registers are MMX, with 66 SSE; ModRM C1 is reg 0 rm 1 ---
+0F 60 C1	punpcklbw %mm1, %mm0	PUNPCKLBW mm,mm/m32 = 0F 60 /r
+66 0F 60 C1	punpcklbw %xmm1, %xmm0	PUNPCKLBW xmm,xmm/m128 = 66 0F 60 /r
+0F 61 C1	punpcklwd %mm1, %mm0	0F 61 /r
+0F 62 C1	punpckldq %mm1, %mm0	0F 62 /r
+0F 63 C1	packsswb %mm1, %mm0	0F 63 /r
+0F 64 C1	pcmpgtb %mm1, %mm0	0F 64 /r
+0F 65 C1	pcmpgtw %mm1, %mm0	0F 65 /r
+66 0F 66 C1	pcmpgtd %xmm1, %xmm0	66 0F 66 /r
+66 0F 67 C1	packuswb %xmm1, %xmm0	66 0F 67 /r
+66 0F 68 C1	punpckhbw %xmm1, %xmm0	66 0F 68 /r
+66 0F 69 C1	punpckhwd %xmm1, %xmm0	66 0F 69 /r
+66 0F 6A C1	punpckhdq %xmm1, %xmm0	66 0F 6A /r
+66 0F 6B C1	packssdw %xmm1, %xmm0	66 0F 6B /r
+66 0F 6C C1	punpcklqdq %xmm1, %xmm0	PUNPCKLQDQ = 66 0F 6C /r
+66 0F 6D C1	punpckhqdq %xmm1, %xmm0	PUNPCKHQDQ = 66 0F 6D /r
+0F 6C C1	-	PUNPCKLQDQ has no MMX form
+0F 6E C0	movd %eax, %mm0	MOVD mm,r/m32 = 0F 6E /r
+66 0F 6E C0	movd %eax, %xmm0	MOVD xmm,r/m32 = 66 0F 6E /r
+48 0F 6E C0	movq %rax, %mm0	MOVQ mm,r/m64 = REX.W 0F 6E /r
+66 48 0F 6E C0	movq %rax, %xmm0	MOVQ xmm,r/m64 = 66 REX.W 0F 6E /r
+66 4C 0F 6E F8	movq %rax, %xmm15	66 REX.W+R = 4C: reg=xmm15; ModRM 11 111 000
+0F 6F C1	movq %mm1, %mm0	MOVQ mm,mm/m64 = 0F 6F /r
+66 0F 6F C1	movdqa %xmm1, %xmm0	MOVDQA = 66 0F 6F /r
+F3 0F 6F C1	movdqu %xmm1, %xmm0	MOVDQU = F3 0F 6F /r
+0F 70 C1 05	pshufw $0x5, %mm1, %mm0	PSHUFW mm,mm/m64,imm8 = 0F 70 /r ib
+66 0F 70 C1 1B	pshufd $0x1b, %xmm1, %xmm0	PSHUFD = 66 0F 70 /r ib
+F3 0F 70 C1 1B	pshufhw $0x1b, %xmm1, %xmm0	PSHUFHW = F3 0F 70 /r ib
+F2 0F 70 C1 1B	pshuflw $0x1b, %xmm1, %xmm0	PSHUFLW = F2 0F 70 /r ib
+0F 71 D1 05	psrlw $0x5, %mm1	group 12 /2 PSRLW mm,imm8 = 0F 71 /2 ib; ModRM 11 010 001
+66 0F 71 D1 05	psrlw $0x5, %xmm1	66 0F 71 /2 ib
+66 0F 71 E1 05	psraw $0x5, %xmm1	group 12 /4 PSRAW; ModRM 11 100 001
+66 0F 71 F1 05	psllw $0x5, %xmm1	group 12 /6 PSLLW; ModRM 11 110 001
+0F 71 08 05	-	the shifts by an immediate take a register
+66 0F 72 D1 05	psrld $0x5, %xmm1	group 13 /2 PSRLD
+66 0F 72 E1 05	psrad $0x5, %xmm1	group 13 /4 PSRAD
+66 0F 72 F1 05	pslld $0x5, %xmm1	group 13 /6 PSLLD
+66 0F 73 D1 05	psrlq $0x5, %xmm1	group 14 /2 PSRLQ
+66 0F 73 D9 05	psrldq $0x5, %xmm1	group 14 /3 PSRLDQ = 66 0F 73 /3 ib; ModRM 11 011 001
+66 0F 73 F1 05	psllq $0x5, %xmm1	group 14 /6 PSLLQ
+66 0F 73 F9 05	pslldq $0x5, %xmm1	group 14 /7 PSLLDQ; ModRM 11 111 001
+0F 73 D9 05	-	PSRLDQ has no MMX form
+0F 74 C1	pcmpeqb %mm1, %mm0	PCMPEQB = 0F 74 /r
+66 0F 75 C1	pcmpeqw %xmm1, %xmm0	PCMPEQW = 66 0F 75 /r
+66 0F 76 C1	pcmpeqd %xmm1, %xmm0	PCMPEQD = 66 0F 76 /r
+0F 77	emms	EMMS = 0F 77
+66 0F 77	-	a 66 prefix on EMMS changes nothing
+66 0F 7C C1	haddpd %xmm1, %xmm0	HADDPD = 66 0F 7C /r
+F2 0F 7C C1	haddps %xmm1, %xmm0	HADDPS = F2 0F 7C /r
+66 0F 7D C1	hsubpd %xmm1, %xmm0	HSUBPD = 66 0F 7D /r
+F2 0F 7D C1	hsubps %xmm1, %xmm0	HSUBPS = F2 0F 7D /r
+0F 7E C0	movd %mm0, %eax	MOVD r/m32,mm = 0F 7E /r; reg=mm0 rm=eax
+66 0F 7E C0	movd %xmm0, %eax	MOVD r/m32,xmm = 66 0F 7E /r
+66 48 0F 7E C0	movq %xmm0, %rax	MOVQ r/m64,xmm = 66 REX.W 0F 7E /r
+F3 0F 7E C1	movq %xmm1, %xmm0	MOVQ xmm,xmm/m64 = F3 0F 7E /r
+0F 7F C1	movq %mm0, %mm1	MOVQ mm/m64,mm = 0F 7F /r; reg=mm0 is the source, rm=mm1 the destination
+66 0F 7F 08	movdqa %xmm1, (%rax)	MOVDQA xmm/m128,xmm = 66 0F 7F /r
+F3 0F 7F 08	movdqu %xmm1, (%rax)	MOVDQU = F3 0F 7F /r
+41 0F 60 C1	-	REX.B on an MMX register changes nothing
+# --- SSE compares, inserts and extracts (0F C2 to 0F C6) and the integer instructions of 0F D0 to 0F FE ---
+0F C2 C1 02	cmpps $0x2, %xmm1, %xmm0	CMPPS xmm,xmm/m128,imm8 = 0F C2 /r ib
+66 0F C2 C1 02	cmppd $0x2, %xmm1, %xmm0	CMPPD = 66 0F C2 /r ib
+F3 0F C2 C1 02	cmpss $0x2, %xmm1, %xmm0	CMPSS = F3 0F C2 /r ib
+F2 0F C2 C1 02	cmpsd $0x2, %xmm1, %xmm0	CMPSD = F2 0F C2 /r ib
+0F C3 08	movnti %ecx, (%rax)	MOVNTI m32,r32 = 0F C3 /r; ModRM 00 001 000
+48 0F C3 08	movnti %rcx, (%rax)	MOVNTI m64,r64 = REX.W 0F C3 /r
+0F C3 C1	-	MOVNTI takes a memory operand
+0F C4 C0 05	pinsrw $0x5, %eax, %mm0	PINSRW mm,r32/m16,imm8 = 0F C4 /r ib
+66 0F C4 C0 05	pinsrw $0x5, %eax, %xmm0	PINSRW xmm,r32/m16,imm8 = 66 0F C4 /r ib
+0F C5 C1 05	pextrw $0x5, %mm1, %eax	PEXTRW r32,mm,imm8 = 0F C5 /r ib; reg=eax rm=mm1
+66 0F C5 C1 05	pextrw $0x5, %xmm1, %eax	PEXTRW r32,xmm,imm8 = 66 0F C5 /r ib
+0F C6 C1 1B	shufps $0x1b, %xmm1, %xmm0	SHUFPS = 0F C6 /r ib
+66 0F C6 C1 1B	shufpd $0x1b, %xmm1, %xmm0	SHUFPD = 66 0F C6 /r ib
+66 0F D0 C1	addsubpd %xmm1, %xmm0	ADDSUBPD = 66 0F D0 /r
+F2 0F D0 C1	addsubps %xmm1, %xmm0	ADDSUBPS = F2 0F D0 /r
+0F D1 C1	psrlw %mm1, %mm0	PSRLW mm,mm/m64 = 0F D1 /r
+66 0F D2 C1	psrld %xmm1, %xmm0	PSRLD = 66 0F D2 /r
+66 0F D3 C1	psrlq %xmm1, %xmm0	PSRLQ = 66 0F D3 /r
+0F D4 C1	paddq %mm1, %mm0	PADDQ = 0F D4 /r
+66 0F D4 C1	paddq %xmm1, %xmm0	PADDQ = 66 0F D4 /r
+66 0F D5 C1	pmullw %xmm1, %xmm0	PMULLW = 66 0F D5 /r
+66 0F D6 08	movq %xmm1, (%rax)	MOVQ xmm2/m64,xmm1 = 66 0F D6 /r
+F3 0F D6 C1	movq2dq %mm1, %xmm0	MOVQ2DQ xmm,mm = F3 0F D6 /r
+F2 0F D6 C1	movdq2q %xmm1, %mm0	MOVDQ2Q mm,xmm = F2 0F D6 /r
+0F D7 C1	pmovmskb %mm1, %eax	PMOVMSKB r32,mm = 0F D7 /r
+66 0F D7 C1	pmovmskb %xmm1, %eax	PMOVMSKB r32,xmm = 66 0F D7 /r
+66 0F D8 C1	psubusb %xmm1, %xmm0	66 0F D8 /r
+66 0F DA C1	pminub %xmm1, %xmm0	66 0F DA /r
+66 0F DB C1	pand %xmm1, %xmm0	66 0F DB /r
+0F DF C1	pandn %mm1, %mm0	0F DF /r
+66 0F E0 C1	pavgb %xmm1, %xmm0	66 0F E0 /r
+66 0F E4 C1	pmulhuw %xmm1, %xmm0	66 0F E4 /r
+66 0F E6 C1	cvttpd2dq %xmm1, %xmm0	CVTTPD2DQ = 66 0F E6 /r
+F3 0F E6 C1	cvtdq2pd %xmm1, %xmm0	CVTDQ2PD = F3 0F E6 /r
+F2 0F E6 C1	cvtpd2dq %xmm1, %xmm0	CVTPD2DQ = F2 0F E6 /r
+0F E7 08	movntq %mm1, (%rax)	MOVNTQ m64,mm = 0F E7 /r
+66 0F E7 08	movntdq %xmm1, (%rax)	MOVNTDQ m128,xmm = 66 0F E7 /r
+66 0F EA C1	pminsw %xmm1, %xmm0	66 0F EA /r
+0F EB C1	por %mm1, %mm0	POR = 0F EB /r
+0F EF C0	pxor %mm0, %mm0	PXOR = 0F EF /r
+66 0F EF C0	pxor %xmm0, %xmm0	PXOR = 66 0F EF /r
+F2 0F F0 08	lddqu (%rax), %xmm1	LDDQU xmm,m128 = F2 0F F0 /r
+F2 0F F0 C1	-	LDDQU takes a memory operand
+66 0F F1 C1	psllw %xmm1, %xmm0	66 0F F1 /r
+66 0F F4 C1	pmuludq %xmm1, %xmm0	66 0F F4 /r
+66 0F F5 C1	pmaddwd %xmm1, %xmm0	66 0F F5 /r
+66 0F F6 C1	psadbw %xmm1, %xmm0	66 0F F6 /r
+0F F7 C1	maskmovq %mm1, %mm0	MASKMOVQ mm1,mm2 = 0F F7 /r
+66 0F F7 C1	maskmovdqu %xmm1, %xmm0	MASKMOVDQU = 66 0F F7 /r
+66 0F F8 C1	psubb %xmm1, %xmm0	66 0F F8 /r
+66 0F FA C1	psubd %xmm1, %xmm0	66 0F FA /r
+66 0F FB C1	psubq %xmm1, %xmm0	66 0F FB /r
+66 0F FC C1	paddb %xmm1, %xmm0	66 0F FC /r
+66 0F FE C1	paddd %xmm1, %xmm0	66 0F FE /r
+0F FF C1	-	0F FF is UD0, which is not decoded
+# --- SSSE3 and SSE4 (0F 38 and 0F 3A), Tables A-4 and A-5 ---
+0F 38 00 C1	pshufb %mm1, %mm0	PSHUFB mm,mm/m64 = 0F 38 00 /r
+66 0F 38 00 C1	pshufb %xmm1, %xmm0	PSHUFB xmm,xmm/m128 = 66 0F 38 00 /r
+66 0F 38 01 C1	phaddw %xmm1, %xmm0	66 0F 38 01 /r
+66 0F 38 02 C1	phaddd %xmm1, %xmm0	66 0F 38 02 /r
+66 0F 38 03 C1	phaddsw %xmm1, %xmm0	66 0F 38 03 /r
+66 0F 38 04 C1	pmaddubsw %xmm1, %xmm0	66 0F 38 04 /r
+66 0F 38 05 C1	phsubw %xmm1, %xmm0	66 0F 38 05 /r
+66 0F 38 08 C1	psignb %xmm1, %xmm0	66 0F 38 08 /r
+66 0F 38 0B C1	pmulhrsw %xmm1, %xmm0	66 0F 38 0B /r
+66 0F 38 10 D1	pblendvb %xmm0, %xmm1, %xmm2	PBLENDVB xmm1,xmm2/m128,<XMM0> = 66 0F 38 10 /r; reg=xmm2 rm=xmm1
+66 0F 38 14 D1	blendvps %xmm0, %xmm1, %xmm2	BLENDVPS = 66 0F 38 14 /r
+66 0F 38 15 D1	blendvpd %xmm0, %xmm1, %xmm2	BLENDVPD = 66 0F 38 15 /r
+66 0F 38 17 C1	ptest %xmm1, %xmm0	PTEST = 66 0F 38 17 /r
+0F 38 17 C1	-	PTEST has no MMX form
+66 0F 38 1C C1	pabsb %xmm1, %xmm0	66 0F 38 1C /r
+0F 38 1E C1	pabsd %mm1, %mm0	PABSD mm,mm/m64 = 0F 38 1E /r
+66 0F 38 20 C1	pmovsxbw %xmm1, %xmm0	66 0F 38 20 /r
+66 0F 38 21 C1	pmovsxbd %xmm1, %xmm0	66 0F 38 21 /r
+66 0F 38 25 C1	pmovsxdq %xmm1, %xmm0	66 0F 38 25 /r
+66 0F 38 28 C1	pmuldq %xmm1, %xmm0	66 0F 38 28 /r
+66 0F 38 29 C1	pcmpeqq %xmm1, %xmm0	66 0F 38 29 /r
+66 0F 38 2A 08	movntdqa (%rax), %xmm1	MOVNTDQA xmm,m128 = 66 0F 38 2A /r
+66 0F 38 2A C1	-	MOVNTDQA takes a memory operand
+66 0F 38 2B C1	packusdw %xmm1, %xmm0	66 0F 38 2B /r
+66 0F 38 30 C1	pmovzxbw %xmm1, %xmm0	66 0F 38 30 /r
+66 0F 38 35 C1	pmovzxdq %xmm1, %xmm0	66 0F 38 35 /r
+66 0F 38 37 C1	pcmpgtq %xmm1, %xmm0	66 0F 38 37 /r
+66 0F 38 38 C1	pminsb %xmm1, %xmm0	66 0F 38 38 /r
+66 0F 38 39 C1	pminsd %xmm1, %xmm0	66 0F 38 39 /r
+66 0F 38 3A C1	pminuw %xmm1, %xmm0	66 0F 38 3A /r
+66 0F 38 3B C1	pminud %xmm1, %xmm0	66 0F 38 3B /r
+66 0F 38 3C C1	pmaxsb %xmm1, %xmm0	66 0F 38 3C /r
+66 0F 38 3D C1	pmaxsd %xmm1, %xmm0	66 0F 38 3D /r
+66 0F 38 3E C1	pmaxuw %xmm1, %xmm0	66 0F 38 3E /r
+66 0F 38 3F C1	pmaxud %xmm1, %xmm0	66 0F 38 3F /r
+66 0F 38 40 C1	pmulld %xmm1, %xmm0	66 0F 38 40 /r
+66 0F 38 41 C1	phminposuw %xmm1, %xmm0	66 0F 38 41 /r
+66 0F 38 42 C1	-	0F 38 42 is not an instruction
+66 0F 3A 08 C1 04	roundps $0x4, %xmm1, %xmm0	ROUNDPS xmm,xmm/m128,imm8 = 66 0F 3A 08 /r ib
+66 0F 3A 09 C1 04	roundpd $0x4, %xmm1, %xmm0	66 0F 3A 09 /r ib
+66 0F 3A 0A C1 04	roundss $0x4, %xmm1, %xmm0	66 0F 3A 0A /r ib
+66 0F 3A 0B C1 04	roundsd $0x4, %xmm1, %xmm0	66 0F 3A 0B /r ib
+66 0F 3A 0C C1 05	blendps $0x5, %xmm1, %xmm0	66 0F 3A 0C /r ib
+66 0F 3A 0D C1 05	blendpd $0x5, %xmm1, %xmm0	66 0F 3A 0D /r ib
+66 0F 3A 0E C1 05	pblendw $0x5, %xmm1, %xmm0	66 0F 3A 0E /r ib
+0F 3A 0F C1 08	palignr $0x8, %mm1, %mm0	PALIGNR mm,mm/m64,imm8 = 0F 3A 0F /r ib
+66 0F 3A 0F C1 08	palignr $0x8, %xmm1, %xmm0	66 0F 3A 0F /r ib
+66 0F 3A 14 C0 01	pextrb $0x1, %xmm0, %eax	PEXTRB reg/m8,xmm,imm8 = 66 0F 3A 14 /r ib; reg=xmm0 rm=eax
+66 0F 3A 15 C0 01	pextrw $0x1, %xmm0, %eax	PEXTRW reg/m16,xmm,imm8 = 66 0F 3A 15 /r ib
+66 0F 3A 16 C0 01	pextrd $0x1, %xmm0, %eax	PEXTRD r/m32,xmm,imm8 = 66 0F 3A 16 /r ib
+66 48 0F 3A 16 C0 01	pextrq $0x1, %xmm0, %rax	PEXTRQ r/m64,xmm,imm8 = 66 REX.W 0F 3A 16 /r ib
+66 0F 3A 17 C0 01	extractps $0x1, %xmm0, %eax	EXTRACTPS reg/m32,xmm,imm8 = 66 0F 3A 17 /r ib
+66 0F 3A 20 C0 01	pinsrb $0x1, %eax, %xmm0	PINSRB xmm,r32/m8,imm8 = 66 0F 3A 20 /r ib
+66 0F 3A 21 C1 10	insertps $0x10, %xmm1, %xmm0	INSERTPS = 66 0F 3A 21 /r ib
+66 0F 3A 22 C0 01	pinsrd $0x1, %eax, %xmm0	PINSRD xmm,r/m32,imm8 = 66 0F 3A 22 /r ib
+66 48 0F 3A 22 C0 01	pinsrq $0x1, %rax, %xmm0	PINSRQ = 66 REX.W 0F 3A 22 /r ib
+66 0F 3A 40 C1 FF	dpps $0xff, %xmm1, %xmm0	DPPS = 66 0F 3A 40 /r ib
+66 0F 3A 41 C1 FF	dppd $0xff, %xmm1, %xmm0	DPPD = 66 0F 3A 41 /r ib
+66 0F 3A 42 C1 05	mpsadbw $0x5, %xmm1, %xmm0	MPSADBW = 66 0F 3A 42 /r ib
+66 0F 3A 44 C1 11	pclmulqdq $0x11, %xmm1, %xmm0	PCLMULQDQ = 66 0F 3A 44 /r ib
+66 0F 3A 60 C1 0A	pcmpestrm $0xa, %xmm1, %xmm0	PCMPESTRM = 66 0F 3A 60 /r ib
+66 0F 3A 61 C1 0A	pcmpestri $0xa, %xmm1, %xmm0	PCMPESTRI = 66 0F 3A 61 /r ib
+66 0F 3A 62 C1 0A	pcmpistrm $0xa, %xmm1, %xmm0	PCMPISTRM = 66 0F 3A 62 /r ib
+66 0F 3A 63 C1 0A	pcmpistri $0xa, %xmm1, %xmm0	PCMPISTRI = 66 0F 3A 63 /r ib
+0F 3A 63 C1 0A	-	PCMPISTRI has no MMX form
+66 0F 3A 63 C1	-	the immediate byte is missing
+# --- system instructions: the descriptor tables, the control registers, the model-specific registers, the state saves and the fences ---
+0F 00 00	sldt (%rax)	group 6 /0 SLDT r/m16 = 0F 00 /0; memory form
+0F 00 C0	sldt %eax	SLDT r32 = 0F 00 /0: ModRM 11 000 000
+66 0F 00 C0	sldt %ax	SLDT r16 with the operand-size prefix
+48 0F 00 C0	sldt %rax	SLDT r64/m16 = REX.W 0F 00 /0
+0F 00 C8	str %eax	group 6 /1 STR: ModRM 11 001 000
+0F 00 10	lldt (%rax)	group 6 /2 LLDT r/m16 = 0F 00 /2: ModRM 00 010 000
+0F 00 D0	lldt %ax	LLDT r/m16 with a register: ModRM 11 010 000
+0F 00 D8	ltr %ax	group 6 /3 LTR: ModRM 11 011 000
+0F 00 E0	verr %ax	group 6 /4 VERR: ModRM 11 100 000
+0F 00 E8	verw %ax	group 6 /5 VERW: ModRM 11 101 000
+0F 00 F0	-	group 6 /6 is not an instruction
+0F 01 00	sgdt (%rax)	group 7 /0 SGDT m = 0F 01 /0
+0F 01 08	sidt (%rax)	group 7 /1 SIDT = 0F 01 /1: ModRM 00 001 000
+0F 01 10	lgdt (%rax)	group 7 /2 LGDT = 0F 01 /2
+0F 01 18	lidt (%rax)	group 7 /3 LIDT = 0F 01 /3
+0F 01 20	smsw (%rax)	group 7 /4 SMSW r/m16 = 0F 01 /4, memory form
+0F 01 E0	smsw %eax	SMSW r32 = ModRM 11 100 000
+0F 01 30	lmsw (%rax)	group 7 /6 LMSW r/m16 = 0F 01 /6
+0F 01 F0	lmsw %ax	LMSW with a register: ModRM 11 110 000
+0F 01 38	invlpg (%rax)	group 7 /7 INVLPG m = 0F 01 /7
+0F 01 F8	swapgs	SWAPGS = 0F 01 F8
+0F 01 F9	rdtscp	RDTSCP = 0F 01 F9
+0F 01 D0	xgetbv	XGETBV = 0F 01 D0
+0F 01 D1	xsetbv	XSETBV = 0F 01 D1
+0F 01 C8	monitor	MONITOR = 0F 01 C8
+0F 01 C9	mwait	MWAIT = 0F 01 C9
+0F 01 CA	clac	CLAC = 0F 01 CA
+0F 01 CB	stac	STAC = 0F 01 CB
+0F 01 C1	-	VMCALL is not decoded
+0F 01 D2	-	0F 01 D2 is not an instruction
+41 0F 01 F8	-	REX.B on SWAPGS changes nothing
+48 0F 01 F8	-	REX.W on SWAPGS changes nothing
+0F 06	clts	CLTS = 0F 06
+0F 07	sysretl	SYSRET = 0F 07 (return to 32-bit)
+48 0F 07	sysretq	SYSRET with REX.W = 48 0F 07 (return to 64-bit)
+0F 08	invd	INVD = 0F 08
+0F 09	wbinvd	WBINVD = 0F 09
+0F 30	wrmsr	WRMSR = 0F 30
+0F 32	rdmsr	RDMSR = 0F 32
+0F 33	rdpmc	RDPMC = 0F 33
+0F 34	sysenter	SYSENTER = 0F 34
+0F 35	sysexitl	SYSEXIT = 0F 35
+48 0F 35	sysexitq	SYSEXIT with REX.W = 48 0F 35
+0F 20 C0	mov %cr0, %rax	MOV r64,CR0 = 0F 20 /r; ModRM 11 000 000: reg=cr0 rm=rax
+0F 20 D8	mov %cr3, %rax	ModRM 11 011 000: reg=cr3
+0F 20 E0	mov %cr4, %rax	ModRM 11 100 000: reg=cr4
+44 0F 20 C0	mov %cr8, %rax	REX.R = 44 makes reg 8: cr8
+41 0F 20 C0	mov %cr0, %r8	REX.B = 41 makes rm 8: r8
+0F 22 C0	mov %rax, %cr0	MOV CR0,r64 = 0F 22 /r
+0F 22 D8	mov %rax, %cr3	ModRM 11 011 000: reg=cr3
+0F 21 C0	mov %dr0, %rax	MOV r64,DR0 = 0F 21 /r
+0F 21 F8	mov %dr7, %rax	ModRM 11 111 000: reg=dr7
+0F 23 C0	mov %rax, %dr0	MOV DR0,r64 = 0F 23 /r
+0F 20 C8	-	CR1 does not exist
+0F 20 00	-	the move from a control register takes a register operand
+44 0F 21 C0	-	DR8 does not exist
+48 0F 20 C0	-	REX.W on the move from CR0 changes nothing
+66 0F 20 C0	-	an operand-size prefix on the move from CR0 changes nothing
+CF	iretl	IRET = CF
+48 CF	iretq	IRETQ = REX.W CF
+66 CF	iretw	IRET with the operand-size prefix returns 16-bit
+F4	hlt	HLT = F4
+FA	cli	CLI = FA
+FB	sti	STI = FB
+0F AE 00	fxsave (%rax)	group 15 /0 FXSAVE m512byte = 0F AE /0
+48 0F AE 00	fxsave64 (%rax)	FXSAVE64 = REX.W 0F AE /0
+0F AE 08	fxrstor (%rax)	group 15 /1 FXRSTOR = 0F AE /1
+48 0F AE 08	fxrstor64 (%rax)	FXRSTOR64 = REX.W 0F AE /1
+0F AE 10	ldmxcsr (%rax)	group 15 /2 LDMXCSR m32 = 0F AE /2
+0F AE 18	stmxcsr (%rax)	group 15 /3 STMXCSR = 0F AE /3
+0F AE 20	xsave (%rax)	group 15 /4 XSAVE = 0F AE /4
+48 0F AE 20	xsave64 (%rax)	XSAVE64 = REX.W 0F AE /4
+0F AE 28	xrstor (%rax)	group 15 /5 XRSTOR = 0F AE /5
+48 0F AE 28	xrstor64 (%rax)	XRSTOR64 = REX.W 0F AE /5
+0F AE 30	xsaveopt (%rax)	group 15 /6 XSAVEOPT = 0F AE /6
+48 0F AE 30	xsaveopt64 (%rax)	XSAVEOPT64 = REX.W 0F AE /6
+66 0F AE 30	clwb (%rax)	CLWB = 66 0F AE /6
+0F AE 38	clflush (%rax)	group 15 /7 CLFLUSH = 0F AE /7
+66 0F AE 38	clflushopt (%rax)	CLFLUSHOPT = 66 0F AE /7
+0F AE E8	lfence	LFENCE = 0F AE E8
+0F AE F0	mfence	MFENCE = 0F AE F0
+0F AE F8	sfence	SFENCE = 0F AE F8
+0F AE E9	-	0F AE E9 is not a fence
+0F AE C0	-	RDFSBASE needs the F3 prefix
+48 0F AE 10	-	REX.W on LDMXCSR changes nothing
+F0 0F AE 38	-	CLFLUSH cannot be locked
+0F C7 08	cmpxchg8b (%rax)	group 9 /1 CMPXCHG8B m64 = 0F C7 /1
+48 0F C7 08	cmpxchg16b (%rax)	CMPXCHG16B m128 = REX.W 0F C7 /1
+F0 0F C7 08	lock cmpxchg8b (%rax)	CMPXCHG8B can be locked
+0F C7 18	xrstors (%rax)	group 9 /3 XRSTORS = 0F C7 /3
+0F C7 20	xsavec (%rax)	group 9 /4 XSAVEC = 0F C7 /4
+48 0F C7 20	xsavec64 (%rax)	XSAVEC64 = REX.W 0F C7 /4
+0F C7 28	xsaves (%rax)	group 9 /5 XSAVES = 0F C7 /5
+0F C7 F0	rdrand %eax	group 9 /6 with mod 11 RDRAND r32 = 0F C7 /6: ModRM 11 110 000
+48 0F C7 F0	rdrand %rax	RDRAND r64 = REX.W 0F C7 /6
+66 0F C7 F0	rdrand %ax	RDRAND r16 = 66 0F C7 /6
+41 0F C7 F0	rdrand %r8d	REX.B makes rm 8
+0F C7 F8	rdseed %eax	group 9 /7 with mod 11 RDSEED r32: ModRM 11 111 000
+0F C7 C8	-	CMPXCHG8B takes a memory operand
+0F 18 00	prefetchnta (%rax)	group 16 /0 PREFETCHNTA m8 = 0F 18 /0
+0F 18 08	prefetcht0 (%rax)	group 16 /1 PREFETCHT0 = 0F 18 /1
+0F 18 10	prefetcht1 (%rax)	group 16 /2 PREFETCHT1 = 0F 18 /2
+0F 18 18	prefetcht2 (%rax)	group 16 /3 PREFETCHT2 = 0F 18 /3
+0F 18 C0	-	the prefetches take a memory operand
+0F 0D 08	prefetchw (%rax)	PREFETCHW m8 = 0F 0D /1
+# --- the instructions of the VEX and EVEX prefixes are not decoded ---
+C4 E2 79 18 C1	-	VEX three-byte form (VBROADCASTSS)
+C5 F9 6F C1	-	VEX two-byte form (VMOVDQA)
+62 F1 7C 48 58 C1	-	EVEX form (VADDPS zmm)
+# --- prefixes on the SSE, x87 and system instructions ---
+F0 0F 58 C1	-	LOCK on ADDPS
+F0 0F AE F0	-	LOCK on MFENCE
+64 0F 28 00	movaps %fs:(%rax), %xmm0	64 = fs override; MOVAPS xmm,m128 = 0F 28 /r with ModRM 00 000 000
+67 0F 28 00	movaps (%eax), %xmm0	67 makes the base eax
+67 0F 28 04 25 00 00 00 00	-	67 on an absolute address would not show in the text
+64 0F 28 C1	-	a segment override with a register operand is left over
+64 D9 00	flds %fs:(%rax)	FLD m32fp = D9 /0 with the fs override
+66 F2 0F 10 C1	-	a 66 prefix beside the F2 of MOVSD changes nothing
+F3 F2 0F 10 C1	-	F2 and F3 together have no meaning
+66 66 66 66 66 66 66 66 66 66 66 66 0F 28 C1	movapd %xmm1, %xmm0	12 prefixes and a 3-byte instruction: 15 bytes
+66 66 66 66 66 66 66 66 66 66 66 66 66 0F 28 C1	-	16 bytes are longer than any instruction
+66 48 0F C7 F0	-	66 beside REX.W changes nothing
+F3 0F 60 C1	-	an F3 prefix on PUNPCKLBW changes nothing

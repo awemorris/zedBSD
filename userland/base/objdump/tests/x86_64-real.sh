@@ -12,11 +12,15 @@
 #
 # The programs are compiled with zcc (CC) against the headers of the checkout,
 # which are laid out as a sysroot under the work directory.  Every object must
-# be listed without a failure.  The number of rows written as data is printed
-# with a count of the rows that begin with the opcodes the decoder leaves to a
-# later stage (the 0F map and x87) and of the rest; data in the code (the
-# tables of a switch) is in the rest.  The decoder is not given a limit on
-# these numbers: the program records them.
+# be listed without a failure.  The number of rows written as data is printed.
+# The rows are in runs; the runs that begin with an opcode of the 0F map or of
+# x87 are counted apart, because the compiler's code holds instructions of
+# those maps (SSE and x87), which the decoder reads.  A run of this kind whose
+# first four bytes are a table entry (a byte and then three bytes of 00 or FF,
+# as the offsets of a switch table are) is data in the code and is counted as
+# a table; any other run of this kind is a failure, and its bytes are printed.
+# The other runs (the tables of a switch and what follows them, which the
+# decoder reads as if it were code) are only counted.
 #
 # The cut-off sections hold two bytes of a move (48 8B, which needs a ModRM
 # byte), a lone 0F, and the first byte of a call (E8, which needs four more),
@@ -73,26 +77,35 @@ done
 
 # Counts the rows of instructions and of data, and sorts each run of data by its first opcode.
 awk -F'\t' '
-	function flush(   i, b, opcode) {
+	function flush(   i, b, opcode, first) {
 		if (run == 0)
 			return
 
 		opcode = ""
+		first = 0
 		for (i = 1; i <= run; i++) {
 			b = seq[i]
 			if (b ~ /^(66|67|f0|f2|f3|2e|36|3e|26|64|65|4[0-9a-f])$/)
 				continue
 
 			opcode = b
+			first = i
 			break
 		}
 
-		if (opcode == "0f")
-			later++
-		else if (opcode ~ /^d[89a-f]$/)
-			later++
-		else
+		if (opcode == "0f" || opcode ~ /^d[89a-f]$/) {
+			if (first == 1 && ((seq[2] == "ff" && seq[3] == "ff" && seq[4] == "ff") || (seq[2] == "00" && seq[3] == "00" && seq[4] == "00"))) {
+				tables++
+			} else {
+				later++
+				printf "unread instruction bytes:"
+				for (i = 1; i <= run; i++)
+					printf " %s", seq[i]
+				printf "\n"
+			}
+		} else {
 			other++
+		}
 
 		run = 0
 	}
@@ -116,9 +129,17 @@ awk -F'\t' '
 	END {
 		flush()
 		printf "rows %d, data rows %d\n", rows, data
-		printf "data rows are in runs; runs that begin with the 0F map or x87 (left to a later stage): %d; other runs (tables in the code and the rest): %d\n", later, other
+		printf "data rows are in runs; runs that begin with the 0F map or x87: %d unread, %d table entries; other runs (tables in the code and the rest): %d\n", later, tables, other
+		printf "unread %d\n", later > "/dev/stderr"
 	}
-' "$work/all.dump"
+' "$work/all.dump" 2> "$work/unread.count"
+
+# Instruction bytes of the 0F map or x87 that the decoder wrote as data are a failure.
+unread=$(sed -n 's/^unread \([0-9][0-9]*\)$/\1/p' "$work/unread.count")
+if [ "$unread" != "0" ]; then
+	echo "real: FAIL ($unread runs of instruction bytes of the 0F map or x87 are written as data)"
+	exit 1
+fi
 
 # A section that ends in the middle of an instruction.
 cat > "$work/cut.s" <<'EOS'

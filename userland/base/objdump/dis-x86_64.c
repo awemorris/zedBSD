@@ -7,9 +7,12 @@
 
 /*
  * The x86_64 instruction decoder of the zedBSD objdump command: the general
- * integer instructions of the one-byte and the 0F opcode maps, with the legacy
- * prefixes, the REX prefix, the ModRM and SIB bytes, displacements and
- * immediates.  It writes the AT&T spelling the zedBSD assembler reads.
+ * integer instructions of the one-byte and the 0F opcode maps, the x87, MMX and
+ * SSE instructions (the 0F, 0F 38 and 0F 3A maps) and the system instructions,
+ * with the legacy prefixes, the REX prefix, the ModRM and SIB bytes,
+ * displacements and immediates.  It writes the AT&T spelling the zedBSD
+ * assembler reads.  The instructions of the VEX and EVEX prefixes are not
+ * decoded.
  *
  * An instruction is read in the order the processor reads it: the prefixes, the
  * REX prefix, the opcode, the ModRM byte with its SIB byte and displacement,
@@ -80,6 +83,7 @@ struct x64_instruction {
 
 	int opcode_register;		/* the register in the low bits of the opcode, with REX.B */
 
+	int modrm;			/* the ModRM byte, or -1 when the instruction has none */
 	int mod;			/* the fields of the ModRM byte */
 	int reg;
 	int rm;
@@ -132,6 +136,33 @@ static const char *const x64_names_8_high[4] = {
 	"ah", "ch", "dh", "bh"
 };
 
+/* The SSE registers, in the order of their numbers. */
+static const char *const x64_names_xmm[16] = {
+	"xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7",
+	"xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15"
+};
+
+/* The MMX registers. */
+static const char *const x64_names_mmx[8] = {
+	"mm0", "mm1", "mm2", "mm3", "mm4", "mm5", "mm6", "mm7"
+};
+
+/* The control registers CR0 to CR15 (only 0, 2, 3, 4 and 8 exist). */
+static const char *const x64_names_control[16] = {
+	"cr0", "cr1", "cr2", "cr3", "cr4", "cr5", "cr6", "cr7",
+	"cr8", "cr9", "cr10", "cr11", "cr12", "cr13", "cr14", "cr15"
+};
+
+/* The debug registers DR0 to DR7. */
+static const char *const x64_names_debug[8] = {
+	"dr0", "dr1", "dr2", "dr3", "dr4", "dr5", "dr6", "dr7"
+};
+
+/* The x87 registers, as an operand. */
+static const char *const x64_names_x87[8] = {
+	"st(0)", "st(1)", "st(2)", "st(3)", "st(4)", "st(5)", "st(6)", "st(7)"
+};
+
 /* The segment registers, in the order of the segment override prefixes the table below lists. */
 static const char *const x64_segment_names[6] = {
 	"cs", "ss", "ds", "es", "fs", "gs"
@@ -149,7 +180,11 @@ static const unsigned char x64_segment_prefixes[6] = {
 
 static int x64_classify_prefix(unsigned char byte, int *segment);
 static int x64_fetch(struct x64_instruction *instruction, size_t count, uint64_t *value);
-static const struct dis_x86_64_opcode *x64_find_row(const struct dis_x86_64_opcode *table, size_t count, unsigned char opcode, int repeat, int has_rex);
+static int x64_row_fits(const struct x64_instruction *instruction, const struct dis_x86_64_opcode *row, int mod);
+static const struct dis_x86_64_opcode *x64_find_row(const struct x64_instruction *instruction, const struct dis_x86_64_opcode *table, size_t count, unsigned char opcode, int mod);
+static int x64_resolve_group(struct x64_instruction *instruction, struct dis_x86_64_opcode *row, unsigned char opcode);
+static int x64_resolve_x87(struct x64_instruction *instruction, struct dis_x86_64_opcode *row, unsigned char opcode);
+static int x64_check_operands(const struct x64_instruction *instruction, const struct dis_x86_64_opcode *row);
 static int x64_read_modrm(struct x64_instruction *instruction);
 static int x64_uses_size(const struct dis_x86_64_opcode *row);
 static int x64_read_value(struct x64_instruction *instruction, int index, int kind);
@@ -162,6 +197,7 @@ static void x64_text_register(struct x64_text *text, const char *name);
 static void x64_write_memory(struct x64_instruction *instruction, struct x64_text *text);
 static void x64_write_string_operand(struct x64_instruction *instruction, struct x64_text *text, int source);
 static void x64_write_operand(struct x64_instruction *instruction, struct x64_text *text, int kind, int index);
+static int x64_write_vector_operand(struct x64_instruction *instruction, struct x64_text *text, int kind);
 static void x64_write_names3(const char *names, int operand_size, struct x64_text *text);
 static void x64_start(struct x64_instruction *instruction, const unsigned char *bytes, size_t length, uint64_t address);
 static int x64_read_instruction(struct x64_instruction *instruction, struct dis_x86_64_opcode *row);
@@ -255,6 +291,7 @@ x64_start(
 	instruction->rex = 0;
 	instruction->operand_size = 4;
 	instruction->opcode_register = 0;
+	instruction->modrm = -1;
 	instruction->mod = 0;
 	instruction->reg = 0;
 	instruction->rm = 0;
@@ -296,7 +333,6 @@ x64_read_instruction(
 	struct dis_x86_64_opcode *row)
 {
 	const struct dis_x86_64_opcode *found;
-	const struct dis_x86_64_opcode *group_row;
 	const struct dis_x86_64_opcode *table;
 	size_t table_count;
 	uint64_t value;
@@ -363,7 +399,7 @@ x64_read_instruction(
 			return -1;
 	}
 
-	/* Chooses the opcode map: the byte 0F opens the two-byte map. */
+	/* Chooses the opcode map: the byte 0F opens the two-byte map, and 0F 38 and 0F 3A open the three-byte maps. */
 	table = dis_x86_64_one_byte;
 	table_count = dis_x86_64_one_byte_count;
 	if (byte == 0x0F) {
@@ -375,10 +411,25 @@ x64_read_instruction(
 			return -1;
 
 		byte = (unsigned char)value;
+		if (byte == 0x38 || byte == 0x3A) {
+			if (byte == 0x38) {
+				table = dis_x86_64_map_0f38;
+				table_count = dis_x86_64_map_0f38_count;
+			} else {
+				table = dis_x86_64_map_0f3a;
+				table_count = dis_x86_64_map_0f3a_count;
+			}
+
+			status = x64_fetch(instruction, 1, &value);
+			if (status != 0)
+				return -1;
+
+			byte = (unsigned char)value;
+		}
 	}
 
-	/* Finds the row of the opcode. */
-	found = x64_find_row(table, table_count, byte, instruction->repeat, instruction->has_rex);
+	/* Finds the row of the opcode; whether the operand is memory is not yet known. */
+	found = x64_find_row(instruction, table, table_count, byte, -1);
 	if (found == NULL)
 		return -1;
 
@@ -390,28 +441,44 @@ x64_read_instruction(
 		status = x64_read_modrm(instruction);
 		if (status != 0)
 			return -1;
-	}
 
-	/* Resolves a group: the reg field chooses the instruction. */
-	if ((row->flags & DIS_X64_GROUP) != 0) {
-		group_row = &dis_x86_64_groups[row->group][instruction->reg];
-		if (group_row->mnemonic == NULL)
+		/* Some opcodes have one row for a memory operand and another for a register operand. */
+		found = x64_find_row(instruction, table, table_count, byte, instruction->mod);
+		if (found == NULL)
 			return -1;
 
-		row->flags = (unsigned short)((row->flags & ~DIS_X64_GROUP) | group_row->flags);
-		row->mnemonic = group_row->mnemonic;
-		if (group_row->operands[0] != DIS_X64_OP_NONE) {
-			row->operands[0] = group_row->operands[0];
-			row->operands[1] = group_row->operands[1];
-			row->operands[2] = group_row->operands[2];
-		}
+		*row = *found;
 	}
+
+	/* Resolves a group or an x87 instruction: the ModRM byte chooses the instruction. */
+	status = x64_resolve_group(instruction, row, byte);
+	if (status != 0)
+		return -1;
+
+	status = x64_resolve_x87(instruction, row, byte);
+	if (status != 0)
+		return -1;
+
+	/* A prefix that chose the row is part of the instruction. */
+	if ((row->flags & DIS_X64_NEED_66) != 0)
+		instruction->used_operand = 1;
+	if ((row->flags & DIS_X64_MMX_OR_XMM) != 0 && instruction->operand_prefix)
+		instruction->used_operand = 1;
+	if ((row->flags & DIS_X64_NEED_F2) != 0)
+		instruction->used_repeat = 1;
 
 	/* Decides the operand size when the instruction depends on it. */
 	uses_size = x64_uses_size(row);
 	if ((row->flags & DIS_X64_FIXED_Q) != 0) {
 		/* The size is 64 bits whatever the prefixes say, so REX.W and 66 have nothing to change. */
 		instruction->operand_size = 8;
+	} else if ((row->flags & DIS_X64_WSIZE) != 0) {
+		/* REX.W chooses 64 bits instead of 32; the operand-size prefix is not an operand size here. */
+		instruction->operand_size = 4;
+		if ((instruction->rex & 0x08) != 0) {
+			instruction->used_w = 1;
+			instruction->operand_size = 8;
+		}
 	} else if (uses_size) {
 		if ((instruction->rex & 0x08) != 0) {
 			/* REX.W chooses 64 bits; a 66 prefix beside it changes nothing and is left over. */
@@ -443,6 +510,11 @@ x64_read_instruction(
 	if ((row->flags & DIS_X64_NEED_W) != 0 && instruction->operand_size != 8)
 		return -1;
 	if ((row->flags & DIS_X64_NO_16) != 0 && instruction->operand_size == 2)
+		return -1;
+
+	/* Refuses the operands that the kind of the ModRM operand or the register number does not allow. */
+	status = x64_check_operands(instruction, row);
+	if (status != 0)
 		return -1;
 
 	/* Reads the immediates and displacements the operands take, in the order of the manual. */
@@ -692,34 +764,75 @@ x64_fetch(
 }
 
 /*
+ * Tells whether a row is the one the prefixes and the operand call for.
+ *
+ * mod is the mod field of the ModRM byte, or -1 when it has not been read yet.
+ * A row with a mandatory prefix is taken only when that prefix is present; a row
+ * for the instructions with no prefix is taken only when none of 66, F2 and F3 is
+ * present; a row for a memory operand or for a register operand is taken only
+ * when the operand is of that kind; a row marked as not for REX is skipped when
+ * a REX prefix is present.
+ *
+ * Returns 1 when the row fits, 0 when it does not.
+ */
+static int
+x64_row_fits(
+	const struct x64_instruction *instruction,
+	const struct dis_x86_64_opcode *row,
+	int mod)
+{
+	/* A mandatory prefix has to be there. */
+	if ((row->flags & DIS_X64_NEED_F3) != 0 && instruction->repeat != 0xF3)
+		return 0;
+	if ((row->flags & DIS_X64_NEED_F2) != 0 && instruction->repeat != 0xF2)
+		return 0;
+	if ((row->flags & DIS_X64_NEED_66) != 0 && !instruction->operand_prefix)
+		return 0;
+
+	/* The instructions that take no mandatory prefix are the ones that come without any. */
+	if ((row->flags & DIS_X64_NO_PREFIX) != 0 && (instruction->operand_prefix || instruction->repeat != 0))
+		return 0;
+
+	/* A row that REX changes the meaning of is not taken with a REX prefix. */
+	if ((row->flags & DIS_X64_NO_REX) != 0 && instruction->has_rex)
+		return 0;
+
+	/* A row for one kind of operand is not taken for the other, once the kind is known. */
+	if (mod >= 0) {
+		if ((row->flags & DIS_X64_MEMORY_ONLY) != 0 && mod == 3)
+			return 0;
+		if ((row->flags & DIS_X64_REGISTER_ONLY) != 0 && mod != 3)
+			return 0;
+	}
+
+	/* Succeeded: the row fits. */
+	return 1;
+}
+
+/*
  * Finds the row of an opcode in a map.
  *
- * A row with the mandatory F3 prefix is taken only when an F3 prefix is
- * present, and then in preference to the row without it.  A row marked as not
- * for REX is skipped when a REX prefix is present.
+ * The rows with a mandatory prefix come before the rows without one for the same
+ * opcode, so that the first row that fits is the one the processor takes.
  */
 static const struct dis_x86_64_opcode *
 x64_find_row(
+	const struct x64_instruction *instruction,
 	const struct dis_x86_64_opcode *table,
 	size_t count,
 	unsigned char opcode,
-	int repeat,
-	int has_rex)
+	int mod)
 {
 	size_t index;
 
-	/* Looks at each row in order; the rows with a mandatory prefix come first. */
+	/* Looks at each row in order. */
 	for (index = 0;
 	     index < count;
 	     index++) {
 		if (table[index].opcode != opcode)
 			continue;
 
-		if ((table[index].flags & DIS_X64_NEED_F3) != 0 && repeat != 0xF3)
-			continue;
-
-		/* A row that REX changes the meaning of is not taken with a REX prefix. */
-		if ((table[index].flags & DIS_X64_NO_REX) != 0 && has_rex)
+		if (!x64_row_fits(instruction, &table[index], mod))
 			continue;
 
 		/* Succeeded: the row of the opcode. */
@@ -728,6 +841,186 @@ x64_find_row(
 
 	/* The opcode is not in the map. */
 	return NULL;
+}
+
+/*
+ * Resolves a row that names a group: the reg field (and for some groups the whole
+ * ModRM byte, the prefix and the kind of operand) chooses the instruction.  The row
+ * is replaced by the row of the instruction.
+ *
+ * Returns 0, or -1 when the group has no instruction for the ModRM byte.
+ *
+ * Values referenced: [SDM2] Appendix A, Table A-6 (Opcode Extensions for One- and
+ * Two-byte Opcodes by Group Number).
+ */
+static int
+x64_resolve_group(
+	struct x64_instruction *instruction,
+	struct dis_x86_64_opcode *row,
+	unsigned char opcode)
+{
+	const struct dis_x86_64_opcode *group_row;
+	size_t index;
+
+	/* A group with the rows of many conditions. */
+	if ((row->flags & DIS_X64_EXTENDED_GROUP) != 0) {
+		/* A register operand may be an instruction the whole ModRM byte chooses. */
+		if ((row->flags & DIS_X64_EXACT) != 0 && instruction->mod == 3) {
+			for (index = 0;
+			     index < dis_x86_64_exact_count;
+			     index++) {
+				if (dis_x86_64_exact[index].opcode != opcode)
+					continue;
+				if (instruction->modrm < dis_x86_64_exact[index].first || instruction->modrm > dis_x86_64_exact[index].last)
+					continue;
+
+				/* Succeeded: an instruction with no operand. */
+				row->flags = 0;
+				row->mnemonic = dis_x86_64_exact[index].mnemonic;
+				row->operands[0] = dis_x86_64_exact[index].operands[0];
+				row->operands[1] = dis_x86_64_exact[index].operands[1];
+				row->operands[2] = DIS_X64_OP_NONE;
+				row->group = 0;
+				return 0;
+			}
+		}
+
+		/* Otherwise the reg field chooses, among the rows that fit the prefix and the operand. */
+		for (index = 0;
+		     index < dis_x86_64_extended_group_count;
+		     index++) {
+			group_row = &dis_x86_64_extended_groups[index];
+			if (group_row->group != row->group || group_row->opcode != instruction->reg)
+				continue;
+			if (!x64_row_fits(instruction, group_row, instruction->mod))
+				continue;
+
+			/* Succeeded: the row replaces the one of the group. */
+			*row = *group_row;
+			return 0;
+		}
+
+		return -1;
+	}
+
+	/* A group of one row for each value of the reg field. */
+	if ((row->flags & DIS_X64_GROUP) != 0) {
+		group_row = &dis_x86_64_groups[row->group][instruction->reg];
+		if (group_row->mnemonic == NULL)
+			return -1;
+
+		row->flags = (row->flags & ~(unsigned int)DIS_X64_GROUP) | group_row->flags;
+		row->mnemonic = group_row->mnemonic;
+		if (group_row->operands[0] != DIS_X64_OP_NONE) {
+			row->operands[0] = group_row->operands[0];
+			row->operands[1] = group_row->operands[1];
+			row->operands[2] = group_row->operands[2];
+		}
+	}
+
+	/* Succeeded: the row is the instruction. */
+	return 0;
+}
+
+/*
+ * Resolves a row of the x87 opcodes D8 to DF: the reg field of a memory operand
+ * or the whole ModRM byte of a register operand chooses the instruction.
+ *
+ * Returns 0, or -1 when no x87 instruction has the ModRM byte.
+ *
+ * Values referenced: [SDM2] Appendix A, Tables A-7 to A-10.
+ */
+static int
+x64_resolve_x87(
+	struct x64_instruction *instruction,
+	struct dis_x86_64_opcode *row,
+	unsigned char opcode)
+{
+	const char *name;
+	size_t index;
+
+	/* Only the rows of the x87 opcodes. */
+	if ((row->flags & DIS_X64_X87) == 0)
+		return 0;
+
+	/* An instruction on memory is chosen by the opcode and the reg field. */
+	if (instruction->mod != 3) {
+		name = dis_x86_64_x87_memory[opcode - 0xD8][instruction->reg];
+		if (name == NULL)
+			return -1;
+
+		row->flags = 0;
+		row->mnemonic = name;
+		row->operands[0] = DIS_X64_OP_M;
+		row->operands[1] = DIS_X64_OP_NONE;
+		row->operands[2] = DIS_X64_OP_NONE;
+		return 0;
+	}
+
+	/* An instruction on registers is chosen by the opcode and the ModRM byte. */
+	for (index = 0;
+	     index < dis_x86_64_x87_register_count;
+	     index++) {
+		if (dis_x86_64_x87_register[index].opcode != opcode)
+			continue;
+		if (instruction->modrm < dis_x86_64_x87_register[index].first || instruction->modrm > dis_x86_64_x87_register[index].last)
+			continue;
+
+		/* Succeeded: the instruction. */
+		row->flags = 0;
+		row->mnemonic = dis_x86_64_x87_register[index].mnemonic;
+		row->operands[0] = dis_x86_64_x87_register[index].operands[0];
+		row->operands[1] = dis_x86_64_x87_register[index].operands[1];
+		row->operands[2] = DIS_X64_OP_NONE;
+		return 0;
+	}
+
+	/* The ModRM byte is not an instruction. */
+	return -1;
+}
+
+/*
+ * Checks the operands against the ModRM byte: an operand that is only a register
+ * is not memory, a control register is one that exists, and a debug register is
+ * one of the eight.
+ *
+ * Returns 0, or -1 when an operand cannot be.
+ *
+ * Values referenced: [SDM2] Section 2.5 (Control Registers: CR0, CR2, CR3, CR4
+ * and CR8 in 64-bit mode) and Section 17.2 (Debug Registers: DR0 to DR7).
+ */
+static int
+x64_check_operands(
+	const struct x64_instruction *instruction,
+	const struct dis_x86_64_opcode *row)
+{
+	int index;
+	int kind;
+	int number;
+
+	for (index = 0;
+	     index < 3;
+	     index++) {
+		kind = row->operands[index];
+
+		/* The ModRM operand must be a register. */
+		if ((kind == DIS_X64_OP_Ux || kind == DIS_X64_OP_Nq || kind == DIS_X64_OP_Nm) && instruction->memory)
+			return -1;
+
+		/* The control register number, with REX.R, is 0, 2, 3, 4 or 8. */
+		if (kind == DIS_X64_OP_Cr) {
+			number = instruction->reg | (((int)instruction->rex & 4) << 1);
+			if (number != 0 && number != 2 && number != 3 && number != 4 && number != 8)
+				return -1;
+		}
+
+		/* The debug registers are the eight DR0 to DR7, so REX.R has nothing to add. */
+		if (kind == DIS_X64_OP_Dr && (instruction->rex & 4) != 0)
+			return -1;
+	}
+
+	/* Succeeded: the operands can be. */
+	return 0;
 }
 
 /*
@@ -756,6 +1049,7 @@ x64_read_modrm(
 		return -1;
 
 	modrm = (int)value;
+	instruction->modrm = modrm;
 	instruction->mod = (modrm >> 6) & 3;
 	instruction->reg = (modrm >> 3) & 7;
 	instruction->rm = modrm & 7;
@@ -1215,6 +1509,18 @@ x64_write_operand(
 		return;
 	}
 
+	/* The 32-bit register of the reg field (the destination of a mask or an extracted element). */
+	if (kind == DIS_X64_OP_Gd) {
+		number = instruction->reg | (((int)instruction->rex & 4) << 1);
+		instruction->used_rex |= 4;
+		x64_text_register(text, x64_names_32[number]);
+		return;
+	}
+
+	/* The SSE and MMX registers and the operands of the system instructions. */
+	if (x64_write_vector_operand(instruction, text, kind))
+		return;
+
 	/* The register of the reg field. */
 	if (kind == DIS_X64_OP_Gb || kind == DIS_X64_OP_Gv) {
 		number = instruction->reg | (((int)instruction->rex & 4) << 1);
@@ -1303,6 +1609,99 @@ x64_write_operand(
 		x64_write_string_operand(instruction, text, 0);
 		return;
 	}
+}
+
+/*
+ * Writes an operand of an SSE, MMX, x87 or system instruction: a register of the
+ * reg field or of the rm field (which may be memory), a control or debug
+ * register, or a fixed register.
+ *
+ * Returns 1 when the kind is one of these and the operand is written, 0 when it is not.
+ *
+ * Values referenced: [SDM2] Appendix A.2.1 (Codes for Addressing Method: V, W, U,
+ * P, Q, N, C, D), Table 2-4 (REX Prefix Fields) for the register numbers.
+ */
+static int
+x64_write_vector_operand(
+	struct x64_instruction *instruction,
+	struct x64_text *text,
+	int kind)
+{
+	int number;
+	int is_xmm;
+
+	/* The register of the reg field: SSE, or MMX (or SSE with the prefix 66 for the kinds that follow it). */
+	if (kind == DIS_X64_OP_Vx || kind == DIS_X64_OP_Pq || kind == DIS_X64_OP_Pm) {
+		is_xmm = kind == DIS_X64_OP_Vx || (kind == DIS_X64_OP_Pm && instruction->operand_prefix);
+		if (is_xmm) {
+			number = instruction->reg | (((int)instruction->rex & 4) << 1);
+			instruction->used_rex |= 4;
+			x64_text_register(text, x64_names_xmm[number]);
+		} else {
+			x64_text_register(text, x64_names_mmx[instruction->reg]);
+		}
+
+		return 1;
+	}
+
+	/* The register or memory operand of the rm field. */
+	if (kind == DIS_X64_OP_Wx || kind == DIS_X64_OP_Ux || kind == DIS_X64_OP_Qq || kind == DIS_X64_OP_Nq ||
+	    kind == DIS_X64_OP_Qm || kind == DIS_X64_OP_Nm) {
+		if (instruction->memory) {
+			x64_write_memory(instruction, text);
+			return 1;
+		}
+
+		is_xmm = kind == DIS_X64_OP_Wx || kind == DIS_X64_OP_Ux ||
+		    ((kind == DIS_X64_OP_Qm || kind == DIS_X64_OP_Nm) && instruction->operand_prefix);
+		if (is_xmm) {
+			number = instruction->rm | (((int)instruction->rex & 1) << 3);
+			instruction->used_rex |= 1;
+			x64_text_register(text, x64_names_xmm[number]);
+		} else {
+			x64_text_register(text, x64_names_mmx[instruction->rm]);
+		}
+
+		return 1;
+	}
+
+	/* The implicit register of the blends. */
+	if (kind == DIS_X64_OP_XMM0) {
+		x64_text_register(text, x64_names_xmm[0]);
+		return 1;
+	}
+
+	/* The control and debug registers. */
+	if (kind == DIS_X64_OP_Cr) {
+		number = instruction->reg | (((int)instruction->rex & 4) << 1);
+		instruction->used_rex |= 4;
+		x64_text_register(text, x64_names_control[number]);
+		return 1;
+	}
+
+	if (kind == DIS_X64_OP_Dr) {
+		x64_text_register(text, x64_names_debug[instruction->reg]);
+		return 1;
+	}
+
+	/* The x87 registers and the accumulator that the status word goes to. */
+	if (kind == DIS_X64_OP_ST0) {
+		x64_text_register(text, "st");
+		return 1;
+	}
+
+	if (kind == DIS_X64_OP_STi) {
+		x64_text_register(text, x64_names_x87[instruction->rm]);
+		return 1;
+	}
+
+	if (kind == DIS_X64_OP_AX) {
+		x64_text_register(text, "ax");
+		return 1;
+	}
+
+	/* Not a kind of this function. */
+	return 0;
 }
 
 /*

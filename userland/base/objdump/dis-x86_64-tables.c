@@ -7,8 +7,8 @@
 
 /*
  * The opcode tables of the x86_64 instruction decoder of the zedBSD objdump
- * command: the one-byte map, the 0F map and the groups.  The decoder is in
- * dis-x86_64.c.
+ * command: the one-byte map, the 0F map, the 0F 38 and 0F 3A maps, the groups,
+ * and the x87 instructions.  The decoder is in dis-x86_64.c.
  */
 
 #include "userland/base/objdump/dis-x86_64.h"
@@ -147,6 +147,7 @@ const struct dis_x86_64_opcode dis_x86_64_one_byte[] = {
 	{ 0x97, DIS_X64_SUFFIX, "xchg", { DIS_X64_OP_Zv, DIS_X64_OP_rAX, DIS_X64_OP_NONE }, 0 },
 	{ 0x98, DIS_X64_NAMES3, "cbtw/cwtl/cltq", { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 	{ 0x99, DIS_X64_NAMES3, "cwtd/cltd/cqto", { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
+	{ 0x9B, 0, "fwait", { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 	{ 0x9C, 0, "pushfq", { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 	{ 0x9D, 0, "popfq", { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 	{ 0x9E, 0, "sahf", { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
@@ -205,10 +206,23 @@ const struct dis_x86_64_opcode dis_x86_64_one_byte[] = {
 	{ 0xC9, 0, "leave", { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 	{ 0xCC, 0, "int3", { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 	{ 0xCD, 0, "int", { DIS_X64_OP_Ib, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
+	{ 0xCF, DIS_X64_NAMES3, "iretw/iretl/iretq", { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 	{ 0xD0, DIS_X64_MODRM | DIS_X64_GROUP | DIS_X64_SUFFIX | DIS_X64_BYTE, NULL, { DIS_X64_OP_Eb, DIS_X64_OP_ONE, DIS_X64_OP_NONE }, DIS_X64_GROUP_2 },
 	{ 0xD1, DIS_X64_MODRM | DIS_X64_GROUP | DIS_X64_SUFFIX, NULL, { DIS_X64_OP_Ev, DIS_X64_OP_ONE, DIS_X64_OP_NONE }, DIS_X64_GROUP_2 },
 	{ 0xD2, DIS_X64_MODRM | DIS_X64_GROUP | DIS_X64_SUFFIX | DIS_X64_BYTE, NULL, { DIS_X64_OP_Eb, DIS_X64_OP_CL, DIS_X64_OP_NONE }, DIS_X64_GROUP_2 },
 	{ 0xD3, DIS_X64_MODRM | DIS_X64_GROUP | DIS_X64_SUFFIX, NULL, { DIS_X64_OP_Ev, DIS_X64_OP_CL, DIS_X64_OP_NONE }, DIS_X64_GROUP_2 },
+
+	/*
+	 * The x87 instructions (D8 to DF): the ModRM byte chooses among the tables at the end of this file.
+	 */
+	{ 0xD8, DIS_X64_MODRM | DIS_X64_X87, NULL, { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
+	{ 0xD9, DIS_X64_MODRM | DIS_X64_X87, NULL, { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
+	{ 0xDA, DIS_X64_MODRM | DIS_X64_X87, NULL, { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
+	{ 0xDB, DIS_X64_MODRM | DIS_X64_X87, NULL, { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
+	{ 0xDC, DIS_X64_MODRM | DIS_X64_X87, NULL, { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
+	{ 0xDD, DIS_X64_MODRM | DIS_X64_X87, NULL, { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
+	{ 0xDE, DIS_X64_MODRM | DIS_X64_X87, NULL, { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
+	{ 0xDF, DIS_X64_MODRM | DIS_X64_X87, NULL, { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 
 	/*
 	 * The loops and branches (E0 to E3, E8, E9, EB), hlt, cmc, group 3 (F6, F7), the flag instructions (F8 to FD) and groups 4 and 5 (FE, FF).
@@ -240,7 +254,7 @@ const size_t dis_x86_64_one_byte_count = sizeof(dis_x86_64_one_byte) / sizeof(di
 /*
  * The rows of the two-byte opcode map (the opcodes that follow 0F).
  *
- * Values referenced: [SDM2] Appendix A, Table A-3 (Two-byte Opcode Map) and Table A-6 for group 8.
+ * Values referenced: [SDM2] Appendix A, Table A-3 (Two-byte Opcode Map, with the columns of the prefixes 66, F2 and F3) and Table A-6 for group 8.
  */
 const struct dis_x86_64_opcode dis_x86_64_two_byte[] = {
 	/*
@@ -354,6 +368,250 @@ const struct dis_x86_64_opcode dis_x86_64_two_byte[] = {
 	{ 0xCD, DIS_X64_SUFFIX | DIS_X64_NO_16, "bswap", { DIS_X64_OP_Zv, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 	{ 0xCE, DIS_X64_SUFFIX | DIS_X64_NO_16, "bswap", { DIS_X64_OP_Zv, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 	{ 0xCF, DIS_X64_SUFFIX | DIS_X64_NO_16, "bswap", { DIS_X64_OP_Zv, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
+
+	/*
+	 * The system instructions: clts, sysret, invd, wbinvd, the moves to and from the control and debug registers, wrmsr, rdmsr, rdpmc, sysenter and sysexit.
+	 */
+	{ 0x06, 0, "clts", { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
+	{ 0x07, DIS_X64_NAMES3 | DIS_X64_WSIZE, "/sysretl/sysretq", { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
+	{ 0x08, 0, "invd", { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
+	{ 0x09, 0, "wbinvd", { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
+	{ 0x20, DIS_X64_MODRM | DIS_X64_REGISTER_ONLY | DIS_X64_FIXED_Q, "mov", { DIS_X64_OP_Eq, DIS_X64_OP_Cr, DIS_X64_OP_NONE }, 0 },
+	{ 0x21, DIS_X64_MODRM | DIS_X64_REGISTER_ONLY | DIS_X64_FIXED_Q, "mov", { DIS_X64_OP_Eq, DIS_X64_OP_Dr, DIS_X64_OP_NONE }, 0 },
+	{ 0x22, DIS_X64_MODRM | DIS_X64_REGISTER_ONLY | DIS_X64_FIXED_Q, "mov", { DIS_X64_OP_Cr, DIS_X64_OP_Eq, DIS_X64_OP_NONE }, 0 },
+	{ 0x23, DIS_X64_MODRM | DIS_X64_REGISTER_ONLY | DIS_X64_FIXED_Q, "mov", { DIS_X64_OP_Dr, DIS_X64_OP_Eq, DIS_X64_OP_NONE }, 0 },
+	{ 0x30, 0, "wrmsr", { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
+	{ 0x32, 0, "rdmsr", { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
+	{ 0x33, 0, "rdpmc", { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
+	{ 0x34, 0, "sysenter", { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
+	{ 0x35, DIS_X64_NAMES3 | DIS_X64_WSIZE, "/sysexitl/sysexitq", { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
+
+	/*
+	 * The groups with the many rows: sldt and its kin (00), the descriptor tables (01, the ModRM byte of a register operand chooses whole), prefetchw (0D), the prefetches (18), the shifts by an immediate (71 to 73), the group of fxsave and the fences (AE, the register forms are the fences) and group 9 (C7).
+	 */
+	{ 0x00, DIS_X64_MODRM | DIS_X64_EXTENDED_GROUP, NULL, { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_6 },
+	{ 0x01, DIS_X64_MODRM | DIS_X64_EXTENDED_GROUP | DIS_X64_EXACT, NULL, { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_7 },
+	{ 0x0D, DIS_X64_MODRM | DIS_X64_EXTENDED_GROUP, NULL, { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_PREFETCHW },
+	{ 0x18, DIS_X64_MODRM | DIS_X64_EXTENDED_GROUP, NULL, { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_16 },
+	{ 0x71, DIS_X64_MODRM | DIS_X64_EXTENDED_GROUP, NULL, { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_12 },
+	{ 0x72, DIS_X64_MODRM | DIS_X64_EXTENDED_GROUP, NULL, { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_13 },
+	{ 0x73, DIS_X64_MODRM | DIS_X64_EXTENDED_GROUP, NULL, { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_14 },
+	{ 0xAE, DIS_X64_MODRM | DIS_X64_EXTENDED_GROUP | DIS_X64_EXACT, NULL, { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_15 },
+	{ 0xC7, DIS_X64_MODRM | DIS_X64_EXTENDED_GROUP, NULL, { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_9 },
+
+	/*
+	 * The SSE moves (10 to 17): the unaligned moves, the scalar moves, the low and high halves.
+	 */
+	{ 0x10, DIS_X64_MODRM | DIS_X64_NEED_F3, "movss", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x10, DIS_X64_MODRM | DIS_X64_NEED_F2, "movsd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x10, DIS_X64_MODRM | DIS_X64_NEED_66, "movupd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x10, DIS_X64_MODRM | DIS_X64_NO_PREFIX, "movups", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x11, DIS_X64_MODRM | DIS_X64_NEED_F3, "movss", { DIS_X64_OP_Wx, DIS_X64_OP_Vx, DIS_X64_OP_NONE }, 0 },
+	{ 0x11, DIS_X64_MODRM | DIS_X64_NEED_F2, "movsd", { DIS_X64_OP_Wx, DIS_X64_OP_Vx, DIS_X64_OP_NONE }, 0 },
+	{ 0x11, DIS_X64_MODRM | DIS_X64_NEED_66, "movupd", { DIS_X64_OP_Wx, DIS_X64_OP_Vx, DIS_X64_OP_NONE }, 0 },
+	{ 0x11, DIS_X64_MODRM | DIS_X64_NO_PREFIX, "movups", { DIS_X64_OP_Wx, DIS_X64_OP_Vx, DIS_X64_OP_NONE }, 0 },
+	{ 0x12, DIS_X64_MODRM | DIS_X64_NEED_F3, "movsldup", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x12, DIS_X64_MODRM | DIS_X64_NEED_F2, "movddup", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x12, DIS_X64_MODRM | DIS_X64_NEED_66 | DIS_X64_MEMORY_ONLY, "movlpd", { DIS_X64_OP_Vx, DIS_X64_OP_M, DIS_X64_OP_NONE }, 0 },
+	{ 0x12, DIS_X64_MODRM | DIS_X64_NO_PREFIX | DIS_X64_MEMORY_ONLY, "movlps", { DIS_X64_OP_Vx, DIS_X64_OP_M, DIS_X64_OP_NONE }, 0 },
+	{ 0x12, DIS_X64_MODRM | DIS_X64_NO_PREFIX | DIS_X64_REGISTER_ONLY, "movhlps", { DIS_X64_OP_Vx, DIS_X64_OP_Ux, DIS_X64_OP_NONE }, 0 },
+	{ 0x13, DIS_X64_MODRM | DIS_X64_NEED_66, "movlpd", { DIS_X64_OP_M, DIS_X64_OP_Vx, DIS_X64_OP_NONE }, 0 },
+	{ 0x13, DIS_X64_MODRM | DIS_X64_NO_PREFIX, "movlps", { DIS_X64_OP_M, DIS_X64_OP_Vx, DIS_X64_OP_NONE }, 0 },
+	{ 0x14, DIS_X64_MODRM | DIS_X64_NEED_66, "unpcklpd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x14, DIS_X64_MODRM | DIS_X64_NO_PREFIX, "unpcklps", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x15, DIS_X64_MODRM | DIS_X64_NEED_66, "unpckhpd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x15, DIS_X64_MODRM | DIS_X64_NO_PREFIX, "unpckhps", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x16, DIS_X64_MODRM | DIS_X64_NEED_F3, "movshdup", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x16, DIS_X64_MODRM | DIS_X64_NEED_66 | DIS_X64_MEMORY_ONLY, "movhpd", { DIS_X64_OP_Vx, DIS_X64_OP_M, DIS_X64_OP_NONE }, 0 },
+	{ 0x16, DIS_X64_MODRM | DIS_X64_NO_PREFIX | DIS_X64_MEMORY_ONLY, "movhps", { DIS_X64_OP_Vx, DIS_X64_OP_M, DIS_X64_OP_NONE }, 0 },
+	{ 0x16, DIS_X64_MODRM | DIS_X64_NO_PREFIX | DIS_X64_REGISTER_ONLY, "movlhps", { DIS_X64_OP_Vx, DIS_X64_OP_Ux, DIS_X64_OP_NONE }, 0 },
+	{ 0x17, DIS_X64_MODRM | DIS_X64_NEED_66, "movhpd", { DIS_X64_OP_M, DIS_X64_OP_Vx, DIS_X64_OP_NONE }, 0 },
+	{ 0x17, DIS_X64_MODRM | DIS_X64_NO_PREFIX, "movhps", { DIS_X64_OP_M, DIS_X64_OP_Vx, DIS_X64_OP_NONE }, 0 },
+
+	/*
+	 * The SSE conversions and compares (28 to 2F).
+	 */
+	{ 0x28, DIS_X64_MODRM | DIS_X64_NEED_66, "movapd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x28, DIS_X64_MODRM | DIS_X64_NO_PREFIX, "movaps", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x29, DIS_X64_MODRM | DIS_X64_NEED_66, "movapd", { DIS_X64_OP_Wx, DIS_X64_OP_Vx, DIS_X64_OP_NONE }, 0 },
+	{ 0x29, DIS_X64_MODRM | DIS_X64_NO_PREFIX, "movaps", { DIS_X64_OP_Wx, DIS_X64_OP_Vx, DIS_X64_OP_NONE }, 0 },
+	{ 0x2A, DIS_X64_MODRM | DIS_X64_NEED_F3 | DIS_X64_NAMES3 | DIS_X64_WSIZE, "/cvtsi2ssl/cvtsi2ssq", { DIS_X64_OP_Vx, DIS_X64_OP_Ev, DIS_X64_OP_NONE }, 0 },
+	{ 0x2A, DIS_X64_MODRM | DIS_X64_NEED_F2 | DIS_X64_NAMES3 | DIS_X64_WSIZE, "/cvtsi2sdl/cvtsi2sdq", { DIS_X64_OP_Vx, DIS_X64_OP_Ev, DIS_X64_OP_NONE }, 0 },
+	{ 0x2A, DIS_X64_MODRM | DIS_X64_NEED_66, "cvtpi2pd", { DIS_X64_OP_Vx, DIS_X64_OP_Qq, DIS_X64_OP_NONE }, 0 },
+	{ 0x2A, DIS_X64_MODRM | DIS_X64_NO_PREFIX, "cvtpi2ps", { DIS_X64_OP_Vx, DIS_X64_OP_Qq, DIS_X64_OP_NONE }, 0 },
+	{ 0x2B, DIS_X64_MODRM | DIS_X64_NEED_66, "movntpd", { DIS_X64_OP_M, DIS_X64_OP_Vx, DIS_X64_OP_NONE }, 0 },
+	{ 0x2B, DIS_X64_MODRM | DIS_X64_NO_PREFIX, "movntps", { DIS_X64_OP_M, DIS_X64_OP_Vx, DIS_X64_OP_NONE }, 0 },
+	{ 0x2C, DIS_X64_MODRM | DIS_X64_NEED_F3 | DIS_X64_NAMES3 | DIS_X64_WSIZE, "/cvttss2sil/cvttss2siq", { DIS_X64_OP_Gv, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x2C, DIS_X64_MODRM | DIS_X64_NEED_F2 | DIS_X64_NAMES3 | DIS_X64_WSIZE, "/cvttsd2sil/cvttsd2siq", { DIS_X64_OP_Gv, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x2C, DIS_X64_MODRM | DIS_X64_NEED_66, "cvttpd2pi", { DIS_X64_OP_Pq, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x2C, DIS_X64_MODRM | DIS_X64_NO_PREFIX, "cvttps2pi", { DIS_X64_OP_Pq, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x2D, DIS_X64_MODRM | DIS_X64_NEED_F3 | DIS_X64_NAMES3 | DIS_X64_WSIZE, "/cvtss2sil/cvtss2siq", { DIS_X64_OP_Gv, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x2D, DIS_X64_MODRM | DIS_X64_NEED_F2 | DIS_X64_NAMES3 | DIS_X64_WSIZE, "/cvtsd2sil/cvtsd2siq", { DIS_X64_OP_Gv, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x2D, DIS_X64_MODRM | DIS_X64_NEED_66, "cvtpd2pi", { DIS_X64_OP_Pq, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x2D, DIS_X64_MODRM | DIS_X64_NO_PREFIX, "cvtps2pi", { DIS_X64_OP_Pq, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x2E, DIS_X64_MODRM | DIS_X64_NEED_66, "ucomisd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x2E, DIS_X64_MODRM | DIS_X64_NO_PREFIX, "ucomiss", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x2F, DIS_X64_MODRM | DIS_X64_NEED_66, "comisd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x2F, DIS_X64_MODRM | DIS_X64_NO_PREFIX, "comiss", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+
+	/*
+	 * The SSE arithmetic and conversions (50 to 5F).
+	 */
+	{ 0x50, DIS_X64_MODRM | DIS_X64_NEED_66, "movmskpd", { DIS_X64_OP_Gd, DIS_X64_OP_Ux, DIS_X64_OP_NONE }, 0 },
+	{ 0x50, DIS_X64_MODRM | DIS_X64_NO_PREFIX, "movmskps", { DIS_X64_OP_Gd, DIS_X64_OP_Ux, DIS_X64_OP_NONE }, 0 },
+	{ 0x51, DIS_X64_MODRM | DIS_X64_NEED_F3, "sqrtss", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x51, DIS_X64_MODRM | DIS_X64_NEED_F2, "sqrtsd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x51, DIS_X64_MODRM | DIS_X64_NEED_66, "sqrtpd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x51, DIS_X64_MODRM | DIS_X64_NO_PREFIX, "sqrtps", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x52, DIS_X64_MODRM | DIS_X64_NEED_F3, "rsqrtss", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x52, DIS_X64_MODRM | DIS_X64_NO_PREFIX, "rsqrtps", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x53, DIS_X64_MODRM | DIS_X64_NEED_F3, "rcpss", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x53, DIS_X64_MODRM | DIS_X64_NO_PREFIX, "rcpps", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x54, DIS_X64_MODRM | DIS_X64_NEED_66, "andpd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x54, DIS_X64_MODRM | DIS_X64_NO_PREFIX, "andps", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x55, DIS_X64_MODRM | DIS_X64_NEED_66, "andnpd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x55, DIS_X64_MODRM | DIS_X64_NO_PREFIX, "andnps", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x56, DIS_X64_MODRM | DIS_X64_NEED_66, "orpd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x56, DIS_X64_MODRM | DIS_X64_NO_PREFIX, "orps", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x57, DIS_X64_MODRM | DIS_X64_NEED_66, "xorpd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x57, DIS_X64_MODRM | DIS_X64_NO_PREFIX, "xorps", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x58, DIS_X64_MODRM | DIS_X64_NEED_F3, "addss", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x58, DIS_X64_MODRM | DIS_X64_NEED_F2, "addsd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x58, DIS_X64_MODRM | DIS_X64_NEED_66, "addpd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x58, DIS_X64_MODRM | DIS_X64_NO_PREFIX, "addps", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x59, DIS_X64_MODRM | DIS_X64_NEED_F3, "mulss", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x59, DIS_X64_MODRM | DIS_X64_NEED_F2, "mulsd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x59, DIS_X64_MODRM | DIS_X64_NEED_66, "mulpd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x59, DIS_X64_MODRM | DIS_X64_NO_PREFIX, "mulps", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x5A, DIS_X64_MODRM | DIS_X64_NEED_F3, "cvtss2sd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x5A, DIS_X64_MODRM | DIS_X64_NEED_F2, "cvtsd2ss", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x5A, DIS_X64_MODRM | DIS_X64_NEED_66, "cvtpd2ps", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x5A, DIS_X64_MODRM | DIS_X64_NO_PREFIX, "cvtps2pd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x5B, DIS_X64_MODRM | DIS_X64_NEED_F3, "cvttps2dq", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x5B, DIS_X64_MODRM | DIS_X64_NEED_66, "cvtps2dq", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x5B, DIS_X64_MODRM | DIS_X64_NO_PREFIX, "cvtdq2ps", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x5C, DIS_X64_MODRM | DIS_X64_NEED_F3, "subss", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x5C, DIS_X64_MODRM | DIS_X64_NEED_F2, "subsd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x5C, DIS_X64_MODRM | DIS_X64_NEED_66, "subpd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x5C, DIS_X64_MODRM | DIS_X64_NO_PREFIX, "subps", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x5D, DIS_X64_MODRM | DIS_X64_NEED_F3, "minss", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x5D, DIS_X64_MODRM | DIS_X64_NEED_F2, "minsd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x5D, DIS_X64_MODRM | DIS_X64_NEED_66, "minpd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x5D, DIS_X64_MODRM | DIS_X64_NO_PREFIX, "minps", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x5E, DIS_X64_MODRM | DIS_X64_NEED_F3, "divss", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x5E, DIS_X64_MODRM | DIS_X64_NEED_F2, "divsd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x5E, DIS_X64_MODRM | DIS_X64_NEED_66, "divpd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x5E, DIS_X64_MODRM | DIS_X64_NO_PREFIX, "divps", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x5F, DIS_X64_MODRM | DIS_X64_NEED_F3, "maxss", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x5F, DIS_X64_MODRM | DIS_X64_NEED_F2, "maxsd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x5F, DIS_X64_MODRM | DIS_X64_NEED_66, "maxpd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x5F, DIS_X64_MODRM | DIS_X64_NO_PREFIX, "maxps", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+
+	/*
+	 * The MMX and SSE2 integer instructions (60 to 7F); the ones with no prefix work on MMX registers, the ones with 66 on SSE registers.
+	 */
+	{ 0x60, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "punpcklbw", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0x61, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "punpcklwd", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0x62, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "punpckldq", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0x63, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "packsswb", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0x64, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "pcmpgtb", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0x65, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "pcmpgtw", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0x66, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "pcmpgtd", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0x67, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "packuswb", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0x68, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "punpckhbw", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0x69, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "punpckhwd", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0x6A, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "punpckhdq", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0x6B, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "packssdw", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0x6C, DIS_X64_MODRM | DIS_X64_NEED_66, "punpcklqdq", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x6D, DIS_X64_MODRM | DIS_X64_NEED_66, "punpckhqdq", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x6E, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM | DIS_X64_NAMES3 | DIS_X64_WSIZE, "/movd/movq", { DIS_X64_OP_Pm, DIS_X64_OP_Ev, DIS_X64_OP_NONE }, 0 },
+	{ 0x6F, DIS_X64_MODRM | DIS_X64_NEED_F3, "movdqu", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x6F, DIS_X64_MODRM | DIS_X64_NEED_66, "movdqa", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x6F, DIS_X64_MODRM | DIS_X64_NO_PREFIX, "movq", { DIS_X64_OP_Pq, DIS_X64_OP_Qq, DIS_X64_OP_NONE }, 0 },
+	{ 0x70, DIS_X64_MODRM | DIS_X64_NEED_F3, "pshufhw", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_Ib }, 0 },
+	{ 0x70, DIS_X64_MODRM | DIS_X64_NEED_F2, "pshuflw", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_Ib }, 0 },
+	{ 0x70, DIS_X64_MODRM | DIS_X64_NEED_66, "pshufd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_Ib }, 0 },
+	{ 0x70, DIS_X64_MODRM | DIS_X64_NO_PREFIX, "pshufw", { DIS_X64_OP_Pq, DIS_X64_OP_Qq, DIS_X64_OP_Ib }, 0 },
+	{ 0x74, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "pcmpeqb", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0x75, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "pcmpeqw", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0x76, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "pcmpeqd", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0x77, DIS_X64_NO_PREFIX, "emms", { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
+	{ 0x7C, DIS_X64_MODRM | DIS_X64_NEED_F2, "haddps", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x7C, DIS_X64_MODRM | DIS_X64_NEED_66, "haddpd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x7D, DIS_X64_MODRM | DIS_X64_NEED_F2, "hsubps", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x7D, DIS_X64_MODRM | DIS_X64_NEED_66, "hsubpd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x7E, DIS_X64_MODRM | DIS_X64_NEED_F3, "movq", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x7E, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM | DIS_X64_NAMES3 | DIS_X64_WSIZE, "/movd/movq", { DIS_X64_OP_Ev, DIS_X64_OP_Pm, DIS_X64_OP_NONE }, 0 },
+	{ 0x7F, DIS_X64_MODRM | DIS_X64_NEED_F3, "movdqu", { DIS_X64_OP_Wx, DIS_X64_OP_Vx, DIS_X64_OP_NONE }, 0 },
+	{ 0x7F, DIS_X64_MODRM | DIS_X64_NEED_66, "movdqa", { DIS_X64_OP_Wx, DIS_X64_OP_Vx, DIS_X64_OP_NONE }, 0 },
+	{ 0x7F, DIS_X64_MODRM | DIS_X64_NO_PREFIX, "movq", { DIS_X64_OP_Qq, DIS_X64_OP_Pq, DIS_X64_OP_NONE }, 0 },
+
+	/*
+	 * The SSE compares, shuffles, inserts and extracts (C2 to C6) and the MMX and SSE2 integer instructions (D0 to FE).
+	 */
+	{ 0xC2, DIS_X64_MODRM | DIS_X64_NEED_F3, "cmpss", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_Ib }, 0 },
+	{ 0xC2, DIS_X64_MODRM | DIS_X64_NEED_F2, "cmpsd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_Ib }, 0 },
+	{ 0xC2, DIS_X64_MODRM | DIS_X64_NEED_66, "cmppd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_Ib }, 0 },
+	{ 0xC2, DIS_X64_MODRM | DIS_X64_NO_PREFIX, "cmpps", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_Ib }, 0 },
+	{ 0xC3, DIS_X64_MODRM | DIS_X64_NO_PREFIX | DIS_X64_NAMES3 | DIS_X64_WSIZE, "/movnti/movnti", { DIS_X64_OP_M, DIS_X64_OP_Gv, DIS_X64_OP_NONE }, 0 },
+	{ 0xC4, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "pinsrw", { DIS_X64_OP_Pm, DIS_X64_OP_Ed, DIS_X64_OP_Ib }, 0 },
+	{ 0xC5, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "pextrw", { DIS_X64_OP_Gd, DIS_X64_OP_Nm, DIS_X64_OP_Ib }, 0 },
+	{ 0xC6, DIS_X64_MODRM | DIS_X64_NEED_66, "shufpd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_Ib }, 0 },
+	{ 0xC6, DIS_X64_MODRM | DIS_X64_NO_PREFIX, "shufps", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_Ib }, 0 },
+	{ 0xD0, DIS_X64_MODRM | DIS_X64_NEED_F2, "addsubps", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0xD0, DIS_X64_MODRM | DIS_X64_NEED_66, "addsubpd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0xD1, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "psrlw", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xD2, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "psrld", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xD3, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "psrlq", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xD4, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "paddq", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xD5, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "pmullw", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xD6, DIS_X64_MODRM | DIS_X64_NEED_F3, "movq2dq", { DIS_X64_OP_Vx, DIS_X64_OP_Nq, DIS_X64_OP_NONE }, 0 },
+	{ 0xD6, DIS_X64_MODRM | DIS_X64_NEED_F2, "movdq2q", { DIS_X64_OP_Pq, DIS_X64_OP_Ux, DIS_X64_OP_NONE }, 0 },
+	{ 0xD6, DIS_X64_MODRM | DIS_X64_NEED_66, "movq", { DIS_X64_OP_Wx, DIS_X64_OP_Vx, DIS_X64_OP_NONE }, 0 },
+	{ 0xD7, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "pmovmskb", { DIS_X64_OP_Gd, DIS_X64_OP_Nm, DIS_X64_OP_NONE }, 0 },
+	{ 0xD8, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "psubusb", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xD9, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "psubusw", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xDA, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "pminub", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xDB, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "pand", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xDC, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "paddusb", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xDD, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "paddusw", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xDE, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "pmaxub", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xDF, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "pandn", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xE0, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "pavgb", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xE1, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "psraw", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xE2, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "psrad", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xE3, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "pavgw", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xE4, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "pmulhuw", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xE5, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "pmulhw", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xE6, DIS_X64_MODRM | DIS_X64_NEED_F3, "cvtdq2pd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0xE6, DIS_X64_MODRM | DIS_X64_NEED_F2, "cvtpd2dq", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0xE6, DIS_X64_MODRM | DIS_X64_NEED_66, "cvttpd2dq", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0xE7, DIS_X64_MODRM | DIS_X64_NEED_66, "movntdq", { DIS_X64_OP_M, DIS_X64_OP_Vx, DIS_X64_OP_NONE }, 0 },
+	{ 0xE7, DIS_X64_MODRM | DIS_X64_NO_PREFIX, "movntq", { DIS_X64_OP_M, DIS_X64_OP_Pq, DIS_X64_OP_NONE }, 0 },
+	{ 0xE8, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "psubsb", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xE9, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "psubsw", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xEA, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "pminsw", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xEB, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "por", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xEC, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "paddsb", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xED, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "paddsw", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xEE, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "pmaxsw", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xEF, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "pxor", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xF0, DIS_X64_MODRM | DIS_X64_NEED_F2, "lddqu", { DIS_X64_OP_Vx, DIS_X64_OP_M, DIS_X64_OP_NONE }, 0 },
+	{ 0xF1, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "psllw", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xF2, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "pslld", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xF3, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "psllq", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xF4, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "pmuludq", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xF5, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "pmaddwd", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xF6, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "psadbw", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xF7, DIS_X64_MODRM | DIS_X64_NEED_66, "maskmovdqu", { DIS_X64_OP_Vx, DIS_X64_OP_Ux, DIS_X64_OP_NONE }, 0 },
+	{ 0xF7, DIS_X64_MODRM | DIS_X64_NO_PREFIX, "maskmovq", { DIS_X64_OP_Pq, DIS_X64_OP_Nq, DIS_X64_OP_NONE }, 0 },
+	{ 0xF8, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "psubb", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xF9, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "psubw", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xFA, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "psubd", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xFB, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "psubq", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xFC, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "paddb", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xFD, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "paddw", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0xFE, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "paddd", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
 };
 
 /* How many rows the table has. */
@@ -488,4 +746,319 @@ const struct dis_x86_64_opcode dis_x86_64_groups[DIS_X64_GROUP_COUNT][8] = {
 		{ 6, DIS_X64_LOCKABLE, "btr", { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 		{ 7, DIS_X64_LOCKABLE, "btc", { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 }
 	}
+};
+
+/*
+ * The rows of the three-byte opcode map 0F 38.  The rows with the prefix 66 work on
+ * SSE registers; the rows with no prefix flag work on MMX registers when the prefix is absent.
+ *
+ * Values referenced: [SDM2] Appendix A, Table A-4 (Three-byte Opcode Map: 08H to F7H, 0F 38).
+ */
+const struct dis_x86_64_opcode dis_x86_64_map_0f38[] = {
+	{ 0x00, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "pshufb", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0x01, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "phaddw", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0x02, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "phaddd", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0x03, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "phaddsw", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0x04, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "pmaddubsw", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0x05, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "phsubw", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0x06, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "phsubd", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0x07, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "phsubsw", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0x08, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "psignb", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0x09, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "psignw", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0x0A, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "psignd", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0x0B, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "pmulhrsw", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0x10, DIS_X64_MODRM | DIS_X64_NEED_66, "pblendvb", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_XMM0 }, 0 },
+	{ 0x14, DIS_X64_MODRM | DIS_X64_NEED_66, "blendvps", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_XMM0 }, 0 },
+	{ 0x15, DIS_X64_MODRM | DIS_X64_NEED_66, "blendvpd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_XMM0 }, 0 },
+	{ 0x17, DIS_X64_MODRM | DIS_X64_NEED_66, "ptest", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x1C, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "pabsb", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0x1D, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "pabsw", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0x1E, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "pabsd", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_NONE }, 0 },
+	{ 0x20, DIS_X64_MODRM | DIS_X64_NEED_66, "pmovsxbw", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x21, DIS_X64_MODRM | DIS_X64_NEED_66, "pmovsxbd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x22, DIS_X64_MODRM | DIS_X64_NEED_66, "pmovsxbq", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x23, DIS_X64_MODRM | DIS_X64_NEED_66, "pmovsxwd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x24, DIS_X64_MODRM | DIS_X64_NEED_66, "pmovsxwq", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x25, DIS_X64_MODRM | DIS_X64_NEED_66, "pmovsxdq", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x28, DIS_X64_MODRM | DIS_X64_NEED_66, "pmuldq", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x29, DIS_X64_MODRM | DIS_X64_NEED_66, "pcmpeqq", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x2A, DIS_X64_MODRM | DIS_X64_NEED_66, "movntdqa", { DIS_X64_OP_Vx, DIS_X64_OP_M, DIS_X64_OP_NONE }, 0 },
+	{ 0x2B, DIS_X64_MODRM | DIS_X64_NEED_66, "packusdw", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x30, DIS_X64_MODRM | DIS_X64_NEED_66, "pmovzxbw", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x31, DIS_X64_MODRM | DIS_X64_NEED_66, "pmovzxbd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x32, DIS_X64_MODRM | DIS_X64_NEED_66, "pmovzxbq", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x33, DIS_X64_MODRM | DIS_X64_NEED_66, "pmovzxwd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x34, DIS_X64_MODRM | DIS_X64_NEED_66, "pmovzxwq", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x35, DIS_X64_MODRM | DIS_X64_NEED_66, "pmovzxdq", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x37, DIS_X64_MODRM | DIS_X64_NEED_66, "pcmpgtq", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x38, DIS_X64_MODRM | DIS_X64_NEED_66, "pminsb", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x39, DIS_X64_MODRM | DIS_X64_NEED_66, "pminsd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x3A, DIS_X64_MODRM | DIS_X64_NEED_66, "pminuw", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x3B, DIS_X64_MODRM | DIS_X64_NEED_66, "pminud", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x3C, DIS_X64_MODRM | DIS_X64_NEED_66, "pmaxsb", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x3D, DIS_X64_MODRM | DIS_X64_NEED_66, "pmaxsd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x3E, DIS_X64_MODRM | DIS_X64_NEED_66, "pmaxuw", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x3F, DIS_X64_MODRM | DIS_X64_NEED_66, "pmaxud", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x40, DIS_X64_MODRM | DIS_X64_NEED_66, "pmulld", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+	{ 0x41, DIS_X64_MODRM | DIS_X64_NEED_66, "phminposuw", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+};
+
+/* How many rows the table has. */
+const size_t dis_x86_64_map_0f38_count = sizeof(dis_x86_64_map_0f38) / sizeof(dis_x86_64_map_0f38[0]);
+
+/*
+ * The rows of the three-byte opcode map 0F 3A; every row takes an immediate byte.
+ *
+ * Values referenced: [SDM2] Appendix A, Table A-5 (Three-byte Opcode Map: 00H to F7H, 0F 3A).
+ */
+const struct dis_x86_64_opcode dis_x86_64_map_0f3a[] = {
+	{ 0x08, DIS_X64_MODRM | DIS_X64_NEED_66, "roundps", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_Ib }, 0 },
+	{ 0x09, DIS_X64_MODRM | DIS_X64_NEED_66, "roundpd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_Ib }, 0 },
+	{ 0x0A, DIS_X64_MODRM | DIS_X64_NEED_66, "roundss", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_Ib }, 0 },
+	{ 0x0B, DIS_X64_MODRM | DIS_X64_NEED_66, "roundsd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_Ib }, 0 },
+	{ 0x0C, DIS_X64_MODRM | DIS_X64_NEED_66, "blendps", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_Ib }, 0 },
+	{ 0x0D, DIS_X64_MODRM | DIS_X64_NEED_66, "blendpd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_Ib }, 0 },
+	{ 0x0E, DIS_X64_MODRM | DIS_X64_NEED_66, "pblendw", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_Ib }, 0 },
+	{ 0x0F, DIS_X64_MODRM | DIS_X64_MMX_OR_XMM, "palignr", { DIS_X64_OP_Pm, DIS_X64_OP_Qm, DIS_X64_OP_Ib }, 0 },
+	{ 0x14, DIS_X64_MODRM | DIS_X64_NEED_66, "pextrb", { DIS_X64_OP_Ed, DIS_X64_OP_Vx, DIS_X64_OP_Ib }, 0 },
+	{ 0x15, DIS_X64_MODRM | DIS_X64_NEED_66, "pextrw", { DIS_X64_OP_Ed, DIS_X64_OP_Vx, DIS_X64_OP_Ib }, 0 },
+	{ 0x16, DIS_X64_MODRM | DIS_X64_NEED_66 | DIS_X64_NAMES3 | DIS_X64_WSIZE, "/pextrd/pextrq", { DIS_X64_OP_Ev, DIS_X64_OP_Vx, DIS_X64_OP_Ib }, 0 },
+	{ 0x17, DIS_X64_MODRM | DIS_X64_NEED_66, "extractps", { DIS_X64_OP_Ed, DIS_X64_OP_Vx, DIS_X64_OP_Ib }, 0 },
+	{ 0x20, DIS_X64_MODRM | DIS_X64_NEED_66, "pinsrb", { DIS_X64_OP_Vx, DIS_X64_OP_Ed, DIS_X64_OP_Ib }, 0 },
+	{ 0x21, DIS_X64_MODRM | DIS_X64_NEED_66, "insertps", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_Ib }, 0 },
+	{ 0x22, DIS_X64_MODRM | DIS_X64_NEED_66 | DIS_X64_NAMES3 | DIS_X64_WSIZE, "/pinsrd/pinsrq", { DIS_X64_OP_Vx, DIS_X64_OP_Ev, DIS_X64_OP_Ib }, 0 },
+	{ 0x40, DIS_X64_MODRM | DIS_X64_NEED_66, "dpps", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_Ib }, 0 },
+	{ 0x41, DIS_X64_MODRM | DIS_X64_NEED_66, "dppd", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_Ib }, 0 },
+	{ 0x42, DIS_X64_MODRM | DIS_X64_NEED_66, "mpsadbw", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_Ib }, 0 },
+	{ 0x44, DIS_X64_MODRM | DIS_X64_NEED_66, "pclmulqdq", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_Ib }, 0 },
+	{ 0x60, DIS_X64_MODRM | DIS_X64_NEED_66, "pcmpestrm", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_Ib }, 0 },
+	{ 0x61, DIS_X64_MODRM | DIS_X64_NEED_66, "pcmpestri", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_Ib }, 0 },
+	{ 0x62, DIS_X64_MODRM | DIS_X64_NEED_66, "pcmpistrm", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_Ib }, 0 },
+	{ 0x63, DIS_X64_MODRM | DIS_X64_NEED_66, "pcmpistri", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_Ib }, 0 },
+};
+
+/* How many rows the table has. */
+const size_t dis_x86_64_map_0f3a_count = sizeof(dis_x86_64_map_0f3a) / sizeof(dis_x86_64_map_0f3a[0]);
+
+/*
+ * The rows of the groups that depend on the prefix and on whether the operand is
+ * memory.  The group is in the last field and the value of the reg field in the first.
+ *
+ * Values referenced: [SDM2] Appendix A, Table A-6 (Opcode Extensions for One- and
+ * Two-byte Opcodes by Group Number), the groups 6, 7, 9, 12, 13, 14, 15 and 16.
+ */
+const struct dis_x86_64_opcode dis_x86_64_extended_groups[] = {
+	/* Group 6 (0F 00): the register forms of sldt and str write a register of the operand size, the memory forms 16 bits. */
+	{ 0x00, DIS_X64_MEMORY_ONLY, "sldt", { DIS_X64_OP_Ew, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_6 },
+	{ 0x00, DIS_X64_REGISTER_ONLY, "sldt", { DIS_X64_OP_Ev, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_6 },
+	{ 0x01, DIS_X64_MEMORY_ONLY, "str", { DIS_X64_OP_Ew, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_6 },
+	{ 0x01, DIS_X64_REGISTER_ONLY, "str", { DIS_X64_OP_Ev, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_6 },
+	{ 0x02, 0, "lldt", { DIS_X64_OP_Ew, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_6 },
+	{ 0x03, 0, "ltr", { DIS_X64_OP_Ew, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_6 },
+	{ 0x04, 0, "verr", { DIS_X64_OP_Ew, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_6 },
+	{ 0x05, 0, "verw", { DIS_X64_OP_Ew, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_6 },
+
+	/* Group 7 (0F 01): the descriptor tables; the register forms other than smsw and lmsw are the instructions of the exact table. */
+	{ 0x00, 0, "sgdt", { DIS_X64_OP_M, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_7 },
+	{ 0x01, 0, "sidt", { DIS_X64_OP_M, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_7 },
+	{ 0x02, 0, "lgdt", { DIS_X64_OP_M, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_7 },
+	{ 0x03, 0, "lidt", { DIS_X64_OP_M, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_7 },
+	{ 0x04, DIS_X64_MEMORY_ONLY, "smsw", { DIS_X64_OP_Ew, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_7 },
+	{ 0x04, DIS_X64_REGISTER_ONLY, "smsw", { DIS_X64_OP_Ev, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_7 },
+	{ 0x06, 0, "lmsw", { DIS_X64_OP_Ew, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_7 },
+	{ 0x07, 0, "invlpg", { DIS_X64_OP_M, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_7 },
+
+	/* Group 9 (0F C7): the 8-byte and 16-byte compare and exchange, the extended state instructions and the random numbers. */
+	{ 0x01, DIS_X64_MEMORY_ONLY | DIS_X64_LOCKABLE | DIS_X64_NAMES3 | DIS_X64_WSIZE, "/cmpxchg8b/cmpxchg16b", { DIS_X64_OP_M, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_9 },
+	{ 0x03, DIS_X64_MEMORY_ONLY | DIS_X64_NAMES3 | DIS_X64_WSIZE, "/xrstors/xrstors64", { DIS_X64_OP_M, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_9 },
+	{ 0x04, DIS_X64_MEMORY_ONLY | DIS_X64_NAMES3 | DIS_X64_WSIZE, "/xsavec/xsavec64", { DIS_X64_OP_M, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_9 },
+	{ 0x05, DIS_X64_MEMORY_ONLY | DIS_X64_NAMES3 | DIS_X64_WSIZE, "/xsaves/xsaves64", { DIS_X64_OP_M, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_9 },
+	{ 0x06, DIS_X64_REGISTER_ONLY, "rdrand", { DIS_X64_OP_Ev, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_9 },
+	{ 0x07, DIS_X64_REGISTER_ONLY, "rdseed", { DIS_X64_OP_Ev, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_9 },
+
+	/* Groups 12, 13 and 14 (0F 71, 72, 73): shifts of a register by an immediate. */
+	{ 0x02, DIS_X64_MMX_OR_XMM, "psrlw", { DIS_X64_OP_Nm, DIS_X64_OP_Ib, DIS_X64_OP_NONE }, DIS_X64_XGROUP_12 },
+	{ 0x04, DIS_X64_MMX_OR_XMM, "psraw", { DIS_X64_OP_Nm, DIS_X64_OP_Ib, DIS_X64_OP_NONE }, DIS_X64_XGROUP_12 },
+	{ 0x06, DIS_X64_MMX_OR_XMM, "psllw", { DIS_X64_OP_Nm, DIS_X64_OP_Ib, DIS_X64_OP_NONE }, DIS_X64_XGROUP_12 },
+	{ 0x02, DIS_X64_MMX_OR_XMM, "psrld", { DIS_X64_OP_Nm, DIS_X64_OP_Ib, DIS_X64_OP_NONE }, DIS_X64_XGROUP_13 },
+	{ 0x04, DIS_X64_MMX_OR_XMM, "psrad", { DIS_X64_OP_Nm, DIS_X64_OP_Ib, DIS_X64_OP_NONE }, DIS_X64_XGROUP_13 },
+	{ 0x06, DIS_X64_MMX_OR_XMM, "pslld", { DIS_X64_OP_Nm, DIS_X64_OP_Ib, DIS_X64_OP_NONE }, DIS_X64_XGROUP_13 },
+	{ 0x02, DIS_X64_MMX_OR_XMM, "psrlq", { DIS_X64_OP_Nm, DIS_X64_OP_Ib, DIS_X64_OP_NONE }, DIS_X64_XGROUP_14 },
+	{ 0x03, DIS_X64_NEED_66, "psrldq", { DIS_X64_OP_Ux, DIS_X64_OP_Ib, DIS_X64_OP_NONE }, DIS_X64_XGROUP_14 },
+	{ 0x06, DIS_X64_MMX_OR_XMM, "psllq", { DIS_X64_OP_Nm, DIS_X64_OP_Ib, DIS_X64_OP_NONE }, DIS_X64_XGROUP_14 },
+	{ 0x07, DIS_X64_NEED_66, "pslldq", { DIS_X64_OP_Ux, DIS_X64_OP_Ib, DIS_X64_OP_NONE }, DIS_X64_XGROUP_14 },
+
+	/* Group 15 (0F AE): the state saves, the control and status register of SSE and the cache line flushes; the register forms are the fences of the exact table. */
+	{ 0x00, DIS_X64_MEMORY_ONLY | DIS_X64_NAMES3 | DIS_X64_WSIZE, "/fxsave/fxsave64", { DIS_X64_OP_M, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_15 },
+	{ 0x01, DIS_X64_MEMORY_ONLY | DIS_X64_NAMES3 | DIS_X64_WSIZE, "/fxrstor/fxrstor64", { DIS_X64_OP_M, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_15 },
+	{ 0x02, 0, "ldmxcsr", { DIS_X64_OP_M, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_15 },
+	{ 0x03, 0, "stmxcsr", { DIS_X64_OP_M, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_15 },
+	{ 0x04, DIS_X64_MEMORY_ONLY | DIS_X64_NAMES3 | DIS_X64_WSIZE, "/xsave/xsave64", { DIS_X64_OP_M, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_15 },
+	{ 0x05, DIS_X64_MEMORY_ONLY | DIS_X64_NAMES3 | DIS_X64_WSIZE, "/xrstor/xrstor64", { DIS_X64_OP_M, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_15 },
+	{ 0x06, DIS_X64_NEED_66, "clwb", { DIS_X64_OP_M, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_15 },
+	{ 0x06, DIS_X64_MEMORY_ONLY | DIS_X64_NAMES3 | DIS_X64_WSIZE, "/xsaveopt/xsaveopt64", { DIS_X64_OP_M, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_15 },
+	{ 0x07, DIS_X64_NEED_66, "clflushopt", { DIS_X64_OP_M, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_15 },
+	{ 0x07, 0, "clflush", { DIS_X64_OP_M, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_15 },
+
+	/* Group 16 (0F 18) and the prefetchw of 0F 0D: the cache prefetches. */
+	{ 0x00, 0, "prefetchnta", { DIS_X64_OP_M, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_16 },
+	{ 0x01, 0, "prefetcht0", { DIS_X64_OP_M, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_16 },
+	{ 0x02, 0, "prefetcht1", { DIS_X64_OP_M, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_16 },
+	{ 0x03, 0, "prefetcht2", { DIS_X64_OP_M, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_16 },
+	{ 0x01, 0, "prefetchw", { DIS_X64_OP_M, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_PREFETCHW },
+};
+
+/* How many rows the table has. */
+const size_t dis_x86_64_extended_group_count = sizeof(dis_x86_64_extended_groups) / sizeof(dis_x86_64_extended_groups[0]);
+
+/*
+ * The instructions of an opcode with a register operand that the whole ModRM byte chooses.
+ *
+ * Values referenced: [SDM2] Appendix A, Table A-6 (the mod = 11B columns of groups 7 and 15).
+ */
+const struct dis_x86_64_modrm_row dis_x86_64_exact[] = {
+	/* Group 7 (0F 01) with a register operand. */
+	{ 0x01, 0xC8, 0xC8, "monitor", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0x01, 0xC9, 0xC9, "mwait", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0x01, 0xCA, 0xCA, "clac", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0x01, 0xCB, 0xCB, "stac", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0x01, 0xD0, 0xD0, "xgetbv", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0x01, 0xD1, 0xD1, "xsetbv", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0x01, 0xF8, 0xF8, "swapgs", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0x01, 0xF9, 0xF9, "rdtscp", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+
+	/* Group 15 (0F AE) with a register operand: the fences. */
+	{ 0xAE, 0xE8, 0xE8, "lfence", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0xAE, 0xF0, 0xF0, "mfence", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0xAE, 0xF8, 0xF8, "sfence", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+};
+
+/* How many rows the table has. */
+const size_t dis_x86_64_exact_count = sizeof(dis_x86_64_exact) / sizeof(dis_x86_64_exact[0]);
+
+/*
+ * The x87 instructions with a register operand, by the opcode D8 to DF and the range of the ModRM byte.
+ * The operands are in the order of the manual (destination first).
+ *
+ * Values referenced: [SDM2] Appendix A, Tables A-7 to A-10 (Escape Opcode Instruction Tables, ModR/M
+ * byte values C0H to FFH) and the instruction pages of Chapter 3 for the order of the operands.
+ */
+const struct dis_x86_64_modrm_row dis_x86_64_x87_register[] = {
+	/* D8: arithmetic of the top of the stack with a register, the result in the top. */
+	{ 0xD8, 0xC0, 0xC7, "fadd", { DIS_X64_OP_ST0, DIS_X64_OP_STi } },
+	{ 0xD8, 0xC8, 0xCF, "fmul", { DIS_X64_OP_ST0, DIS_X64_OP_STi } },
+	{ 0xD8, 0xD0, 0xD7, "fcom", { DIS_X64_OP_STi, DIS_X64_OP_NONE } },
+	{ 0xD8, 0xD8, 0xDF, "fcomp", { DIS_X64_OP_STi, DIS_X64_OP_NONE } },
+	{ 0xD8, 0xE0, 0xE7, "fsub", { DIS_X64_OP_ST0, DIS_X64_OP_STi } },
+	{ 0xD8, 0xE8, 0xEF, "fsubr", { DIS_X64_OP_ST0, DIS_X64_OP_STi } },
+	{ 0xD8, 0xF0, 0xF7, "fdiv", { DIS_X64_OP_ST0, DIS_X64_OP_STi } },
+	{ 0xD8, 0xF8, 0xFF, "fdivr", { DIS_X64_OP_ST0, DIS_X64_OP_STi } },
+
+	/* D9: load and exchange, and the instructions with no operand. */
+	{ 0xD9, 0xC0, 0xC7, "fld", { DIS_X64_OP_STi, DIS_X64_OP_NONE } },
+	{ 0xD9, 0xC8, 0xCF, "fxch", { DIS_X64_OP_STi, DIS_X64_OP_NONE } },
+	{ 0xD9, 0xD0, 0xD0, "fnop", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0xD9, 0xE0, 0xE0, "fchs", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0xD9, 0xE1, 0xE1, "fabs", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0xD9, 0xE4, 0xE4, "ftst", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0xD9, 0xE5, 0xE5, "fxam", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0xD9, 0xE8, 0xE8, "fld1", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0xD9, 0xE9, 0xE9, "fldl2t", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0xD9, 0xEA, 0xEA, "fldl2e", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0xD9, 0xEB, 0xEB, "fldpi", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0xD9, 0xEC, 0xEC, "fldlg2", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0xD9, 0xED, 0xED, "fldln2", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0xD9, 0xEE, 0xEE, "fldz", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0xD9, 0xF0, 0xF0, "f2xm1", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0xD9, 0xF1, 0xF1, "fyl2x", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0xD9, 0xF2, 0xF2, "fptan", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0xD9, 0xF3, 0xF3, "fpatan", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0xD9, 0xF4, 0xF4, "fxtract", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0xD9, 0xF5, 0xF5, "fprem1", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0xD9, 0xF6, 0xF6, "fdecstp", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0xD9, 0xF7, 0xF7, "fincstp", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0xD9, 0xF8, 0xF8, "fprem", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0xD9, 0xF9, 0xF9, "fyl2xp1", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0xD9, 0xFA, 0xFA, "fsqrt", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0xD9, 0xFB, 0xFB, "fsincos", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0xD9, 0xFC, 0xFC, "frndint", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0xD9, 0xFD, 0xFD, "fscale", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0xD9, 0xFE, 0xFE, "fsin", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0xD9, 0xFF, 0xFF, "fcos", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+
+	/* DA: conditional moves on the flags, and the unordered compare of two pops. */
+	{ 0xDA, 0xC0, 0xC7, "fcmovb", { DIS_X64_OP_ST0, DIS_X64_OP_STi } },
+	{ 0xDA, 0xC8, 0xCF, "fcmove", { DIS_X64_OP_ST0, DIS_X64_OP_STi } },
+	{ 0xDA, 0xD0, 0xD7, "fcmovbe", { DIS_X64_OP_ST0, DIS_X64_OP_STi } },
+	{ 0xDA, 0xD8, 0xDF, "fcmovu", { DIS_X64_OP_ST0, DIS_X64_OP_STi } },
+	{ 0xDA, 0xE9, 0xE9, "fucompp", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+
+	/* DB: the other conditional moves, the compares that set the flags, and the initializations. */
+	{ 0xDB, 0xC0, 0xC7, "fcmovnb", { DIS_X64_OP_ST0, DIS_X64_OP_STi } },
+	{ 0xDB, 0xC8, 0xCF, "fcmovne", { DIS_X64_OP_ST0, DIS_X64_OP_STi } },
+	{ 0xDB, 0xD0, 0xD7, "fcmovnbe", { DIS_X64_OP_ST0, DIS_X64_OP_STi } },
+	{ 0xDB, 0xD8, 0xDF, "fcmovnu", { DIS_X64_OP_ST0, DIS_X64_OP_STi } },
+	{ 0xDB, 0xE2, 0xE2, "fnclex", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0xDB, 0xE3, 0xE3, "fninit", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0xDB, 0xE8, 0xEF, "fucomi", { DIS_X64_OP_ST0, DIS_X64_OP_STi } },
+	{ 0xDB, 0xF0, 0xF7, "fcomi", { DIS_X64_OP_ST0, DIS_X64_OP_STi } },
+
+	/* DC: arithmetic with a register, the result in the register; the manual lists the reversed subtractions and divisions at the other places than D8 does. */
+	{ 0xDC, 0xC0, 0xC7, "fadd", { DIS_X64_OP_STi, DIS_X64_OP_ST0 } },
+	{ 0xDC, 0xC8, 0xCF, "fmul", { DIS_X64_OP_STi, DIS_X64_OP_ST0 } },
+	{ 0xDC, 0xE0, 0xE7, "fsubr", { DIS_X64_OP_STi, DIS_X64_OP_ST0 } },
+	{ 0xDC, 0xE8, 0xEF, "fsub", { DIS_X64_OP_STi, DIS_X64_OP_ST0 } },
+	{ 0xDC, 0xF0, 0xF7, "fdivr", { DIS_X64_OP_STi, DIS_X64_OP_ST0 } },
+	{ 0xDC, 0xF8, 0xFF, "fdiv", { DIS_X64_OP_STi, DIS_X64_OP_ST0 } },
+
+	/* DD: free, store and unordered compare of a register. */
+	{ 0xDD, 0xC0, 0xC7, "ffree", { DIS_X64_OP_STi, DIS_X64_OP_NONE } },
+	{ 0xDD, 0xD0, 0xD7, "fst", { DIS_X64_OP_STi, DIS_X64_OP_NONE } },
+	{ 0xDD, 0xD8, 0xDF, "fstp", { DIS_X64_OP_STi, DIS_X64_OP_NONE } },
+	{ 0xDD, 0xE0, 0xE7, "fucom", { DIS_X64_OP_STi, DIS_X64_OP_NONE } },
+	{ 0xDD, 0xE8, 0xEF, "fucomp", { DIS_X64_OP_STi, DIS_X64_OP_NONE } },
+
+	/* DE: arithmetic with a register and a pop, and the compare of two pops. */
+	{ 0xDE, 0xC0, 0xC7, "faddp", { DIS_X64_OP_STi, DIS_X64_OP_ST0 } },
+	{ 0xDE, 0xC8, 0xCF, "fmulp", { DIS_X64_OP_STi, DIS_X64_OP_ST0 } },
+	{ 0xDE, 0xD9, 0xD9, "fcompp", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0xDE, 0xE0, 0xE7, "fsubrp", { DIS_X64_OP_STi, DIS_X64_OP_ST0 } },
+	{ 0xDE, 0xE8, 0xEF, "fsubp", { DIS_X64_OP_STi, DIS_X64_OP_ST0 } },
+	{ 0xDE, 0xF0, 0xF7, "fdivrp", { DIS_X64_OP_STi, DIS_X64_OP_ST0 } },
+	{ 0xDE, 0xF8, 0xFF, "fdivp", { DIS_X64_OP_STi, DIS_X64_OP_ST0 } },
+
+	/* DF: the status word to ax, and the compares that set the flags with a pop. */
+	{ 0xDF, 0xE0, 0xE0, "fnstsw", { DIS_X64_OP_AX, DIS_X64_OP_NONE } },
+	{ 0xDF, 0xE8, 0xEF, "fucomip", { DIS_X64_OP_ST0, DIS_X64_OP_STi } },
+	{ 0xDF, 0xF0, 0xF7, "fcomip", { DIS_X64_OP_ST0, DIS_X64_OP_STi } },
+};
+
+/* How many rows the table has. */
+const size_t dis_x86_64_x87_register_count = sizeof(dis_x86_64_x87_register) / sizeof(dis_x86_64_x87_register[0]);
+
+/*
+ * The x87 instructions on memory: the names with the size of the operand, by the
+ * opcode D8 to DF and the reg field of the ModRM byte.  The suffix s is a 32-bit
+ * real or a 16-bit integer, l a 64-bit real or a 32-bit integer, t an 80-bit real, q a
+ * 64-bit integer.
+ *
+ * Values referenced: [SDM2] Appendix A, Tables A-7 to A-10 (ModR/M byte values below C0H).
+ */
+const char *const dis_x86_64_x87_memory[8][8] = {
+	/* D8 */
+	{ "fadds", "fmuls", "fcoms", "fcomps", "fsubs", "fsubrs", "fdivs", "fdivrs" },
+	/* D9 */
+	{ "flds", NULL, "fsts", "fstps", "fldenv", "fldcw", "fnstenv", "fnstcw" },
+	/* DA */
+	{ "fiaddl", "fimull", "ficoml", "ficompl", "fisubl", "fisubrl", "fidivl", "fidivrl" },
+	/* DB */
+	{ "fildl", "fisttpl", "fistl", "fistpl", NULL, "fldt", NULL, "fstpt" },
+	/* DC */
+	{ "faddl", "fmull", "fcoml", "fcompl", "fsubl", "fsubrl", "fdivl", "fdivrl" },
+	/* DD */
+	{ "fldl", "fisttpq", "fstl", "fstpl", "frstor", NULL, "fnsave", "fnstsw" },
+	/* DE */
+	{ "fiadds", "fimuls", "ficoms", "ficomps", "fisubs", "fisubrs", "fidivs", "fidivrs" },
+	/* DF */
+	{ "filds", "fisttps", "fists", "fistps", "fbld", "fildq", "fbstp", "fistpq" }
 };
