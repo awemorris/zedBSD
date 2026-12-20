@@ -268,6 +268,7 @@ static void claim_vla_nodes(const struct fe_type *type, const struct fe_symbol *
 static void seal_vla_nodes(const struct fe_type *type);
 static void enter_vla_scope(struct fe_ctx *ctx);
 static int check_flexible_member(struct fe_ctx *ctx, struct fe_record *record, struct fe_member *members, unsigned count);
+static void limit_member_depth(struct fe_ctx *ctx, struct fe_member *members, unsigned count);
 static int c99_inline_definition(struct fe_ctx *ctx, struct fe_symbol *symbol);
 static void check_inline_definitions(struct fe_ctx *ctx);
 static int object_is_const(const struct fe_type *type);
@@ -1897,6 +1898,8 @@ parse_member_declarations(
 	if (status != 0)
 		failed = 1;
 
+	limit_member_depth(ctx, (struct fe_member *)members.items, count);
+
 	status = fe_record_complete(ctx, record, (const struct fe_member *)members.items, count);
 	if (status != 0)
 		failed = 1;
@@ -1909,6 +1912,38 @@ parse_member_declarations(
 
 	/* Succeeded: the record is complete. */
 	return 0;
+}
+
+/*
+ * Keeps the depth of a struct or union within FE_NESTING_MAX: the members
+ * whose type is too deep to be a member of it are diagnosed once for the
+ * record, and each takes the type int, so a chain of records cannot grow past
+ * the limit.
+ */
+static void
+limit_member_depth(
+	struct fe_ctx *ctx,
+	struct fe_member *members,
+	unsigned count)
+{
+	unsigned index;
+	unsigned depth;
+	int reported;
+
+	/* Looks at every member in order. */
+	reported = 0;
+	for (index = 0; index < count; index++) {
+		depth = fe_type_depth(members[index].type);
+		if (depth < FE_NESTING_MAX)
+			continue;
+
+		if (reported == 0) {
+			zc_error(ctx->diag, &members[index].loc, "type is nested too deeply (the limit is %u levels)", (unsigned)FE_NESTING_MAX);
+			reported = 1;
+		}
+
+		members[index].type = ctx->basic[FE_TY_INT];
+	}
 }
 
 /*
@@ -3717,26 +3752,43 @@ declarator_derive(
 	const struct fe_type *base)
 {
 	const struct fe_type *type;
+	const struct fe_type *derived;
 	unsigned index;
+	int too_deep;
 
 	/* The pointers apply to the specifiers' type first, left to right. */
 	type = base;
-	for (index = 0; index < declarator->pointer_count; index++) {
+	too_deep = 0;
+	for (index = 0; index < declarator->pointer_count && too_deep == 0; index++) {
 		/* A restrict pointer to a function is not a restrict pointer to an object or incomplete type. */
 		if ((declarator->pointers[index].quals & FE_QUAL_RESTRICT) != 0 &&
 		    ctx->options->standard != FE_STD_C89 &&
 		    type->kind == FE_TY_FUNCTION)
 			zc_error(ctx->diag, &declarator->pointers[index].loc, "restrict requires a pointer to an object type");
 
-		type = apply_derive(ctx, &declarator->pointers[index], type);
+		/* A type deeper than the limit is refused once: the type stays what it was, and no derivation after it is applied. */
+		derived = apply_derive(ctx, &declarator->pointers[index], type);
+		if (fe_type_depth(derived) > FE_NESTING_MAX) {
+			zc_error(ctx->diag, &declarator->pointers[index].loc, "type is nested too deeply (the limit is %u levels)", (unsigned)FE_NESTING_MAX);
+			too_deep = 1;
+		} else {
+			type = derived;
+		}
 	}
 
 	/* The suffixes apply from the right, so "a[2][3]" is an array of 2 arrays of 3. */
-	for (index = declarator->suffix_count; index > 0; index--)
-		type = apply_derive(ctx, &declarator->suffixes[index - 1], type);
+	for (index = declarator->suffix_count; index > 0 && too_deep == 0; index--) {
+		derived = apply_derive(ctx, &declarator->suffixes[index - 1], type);
+		if (fe_type_depth(derived) > FE_NESTING_MAX) {
+			zc_error(ctx->diag, &declarator->suffixes[index - 1].loc, "type is nested too deeply (the limit is %u levels)", (unsigned)FE_NESTING_MAX);
+			too_deep = 1;
+		} else {
+			type = derived;
+		}
+	}
 
 	/* A parenthesized declarator then works on the type built so far. */
-	if (declarator->inner != NULL)
+	if (declarator->inner != NULL && too_deep == 0)
 		type = declarator_derive(ctx, declarator->inner, type);
 
 	/* Succeeded: the type the derivations give. */

@@ -515,6 +515,7 @@ struct fe_type {
 	struct fe_record *record;	/* STRUCT, UNION, ENUM: shared tag information */
 	unsigned forced_align;		/* __attribute__((aligned)) on a typedef or declaration; 0 none */
 	unsigned bit_width;		/* BITINT, UBITINT: the N of _BitInt(N), 1 to FE_BITINT_MAXWIDTH (2 at least for BITINT); 0 for every other kind */
+	unsigned depth;			/* the levels of derivations and members below this type; 0 for a basic type, an enum and an incomplete record (fe_type_depth reads a struct or union through its record) */
 };
 
 /*
@@ -559,6 +560,7 @@ struct fe_record {
 	int enum_fixed;			/* ENUM only: declared with an enum type specifier ": type" (C23 6.7.3.3p5), complete from that declaration on */
 	int c23_tags;			/* made in C23: the tag compatibility rules of C23 6.2.7p1 and the same-scope redefinition of C23 6.7.3.4p1 apply to it */
 	struct fe_attrs *attrs;		/* C23 standard attributes of the tag (after struct, union or enum): deprecated, nodiscard, maybe_unused and their messages are read; NULL for none (arena) */
+	unsigned depth;			/* STRUCT, UNION: set when completed, 1 plus the deepest member type's depth; 0 while incomplete */
 };
 
 
@@ -1410,6 +1412,11 @@ int fe_nest_enter_at(struct fe_ctx *ctx, const struct zc_loc *loc, const char *w
  * Closes the level the last successful fe_nest_enter or fe_nest_enter_at opened.
  */
 void fe_nest_leave(struct fe_ctx *ctx);
+
+/*
+ * The levels of derivations and members below type (a struct or union through its record).
+ */
+unsigned fe_type_depth(const struct fe_type *type);
 
 /*
  * Extension use: nothing, warning, or error per options; never diagnosed in a system header.
