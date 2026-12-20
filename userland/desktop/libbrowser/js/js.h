@@ -243,6 +243,7 @@ int js_compile_eval(struct vm_realm *realm, struct js_program *program, const st
 int js_run_script(struct vm_realm *realm, const uint16_t *source, size_t length, unsigned how, vm_value *result, struct js_syntax_error *error);
 int js_run_script_source(struct vm_realm *realm, const uint16_t *source, size_t length, unsigned how, vm_value metadata, vm_value *result, struct js_syntax_error *error);
 int js_module_create(struct vm_realm *realm, const uint16_t *source, size_t length, struct js_module **module, struct js_syntax_error *error);
+int js_module_instantiate(struct js_module *module);
 int js_module_evaluate(struct js_module *module);
 void js_module_set_source(struct js_module *module, vm_value source);
 int js_module_namespace(struct js_module *module, vm_value *object);
