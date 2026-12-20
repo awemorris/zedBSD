@@ -71,6 +71,7 @@ static int prelude_frame_global(struct vm_realm *realm, vm_value this_value, con
 static int prelude_frame_opaque(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_window_wrapper(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_is_opaque(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_sandbox_flags(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_animation_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_media_matches(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_media_query_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1060,6 +1061,22 @@ prelude_set_window_wrapper(
 		return vm_throw_type_error(realm, "setWindowWrapper: parameter 1 is not a function.");
 	window = bind_window_of(realm);
 	window->window_wrapper = vm_value_as_cell(wrapper);
+	return 0;
+}
+
+/* sandboxFlags(): the window's document's active sandboxing flags (the BIND_SANDBOX_* bits). */
+static int
+prelude_sandbox_flags(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	*result = vm_value_number((double)bind_window_of(realm)->sandbox);
 	return 0;
 }
 
@@ -2997,6 +3014,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setWindowWrapper", 1, prelude_set_window_wrapper, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setWindowWrapper", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "sandboxFlags", 0, prelude_sandbox_flags, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "sandboxFlags", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "isOpaque", 0, prelude_is_opaque, NULL, &function);
 	if (status == 0)

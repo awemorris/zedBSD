@@ -1466,8 +1466,8 @@ script_prepare_dynamic(
 	}
 	script->node.flags |= DOM_NODE_SCRIPT_STARTED;
 
-	/* A frame whose sandbox lacks allow-scripts runs none. */
-	if (window->frame != NULL && !bind_frame_scripts_allowed(window->frame)) {
+	/* A document whose sandbox (its own or inherited) lacks allow-scripts runs none. */
+	if ((window->sandbox & BIND_SANDBOX_SCRIPTS) != 0) {
 		wb_units_release(&text);
 		return 0;
 	}
