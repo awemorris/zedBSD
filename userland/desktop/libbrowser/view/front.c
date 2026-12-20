@@ -85,6 +85,7 @@ enum front_kind {
 	FRONT_WHEEL,
 	FRONT_TOUCH,
 	FRONT_TOUCH_TAP,
+	FRONT_SCROLL_GESTURE,
 	FRONT_KEY,
 	FRONT_FOCUS,
 	FRONT_FOCUS_FIELD,
@@ -813,6 +814,30 @@ view_front_touch(
 
 	/* Succeeded: the finger is queued. */
 	return 0;
+}
+
+/* Queues a step of the program's scroll gesture: its beginning (0), a move (1) or its end (2). */
+int
+view_front_scroll_gesture(
+	struct browser_view *view,
+	int step,
+	uint32_t gesture,
+	float x,
+	float y,
+	float dx,
+	float dy)
+{
+	struct front_item item;
+
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_SCROLL_GESTURE;
+	item.number = step;
+	item.sequence = gesture;
+	item.x = x;
+	item.y = y;
+	item.dx = dx;
+	item.dy = dy;
+	return front_push(view, &item);
 }
 
 /* Queues a tap of a finger that was lifted (the button the tap presses and lets go). */
@@ -2062,6 +2087,14 @@ front_execute(
 	case FRONT_TOUCH_TAP:
 		error = browser_view_touch_tap(view, (uint32_t)item->sequence, (float)item->x, (float)item->y, item->number, item->modifiers);
 		break;
+	case FRONT_SCROLL_GESTURE:
+		if (item->number == 0)
+			error = browser_view_scroll_begin(view, (uint32_t)item->sequence, (float)item->x, (float)item->y, (float)item->dx, (float)item->dy);
+		else if (item->number == 1)
+			error = browser_view_scroll_by(view, (uint32_t)item->sequence, (float)item->dx, (float)item->dy);
+		else
+			error = browser_view_scroll_end(view, (uint32_t)item->sequence);
+		break;
 	case FRONT_KEY:
 		error = browser_view_key(view, item->text, item->code, item->typed, item->pressed, item->other, item->modifiers);
 		break;
@@ -2599,6 +2632,11 @@ front_push(
 			last->pushed_us = older_pushed_us;
 			last->stamp_us = older_stamp_us;
 			merged = 1;
+		} else if (item->kind == FRONT_SCROLL_GESTURE && item->number == 1 && last->number == 1 && last->sequence == item->sequence) {
+			/* The moves of the same gesture add up. */
+			last->dx += item->dx;
+			last->dy += item->dy;
+			merged = 1;
 		} else if (item->kind == FRONT_WHEEL && last->modifiers == item->modifiers) {
 			/* The turns add up, at the newer place. */
 			last->dx += item->dx;
@@ -2701,6 +2739,7 @@ front_input_kind(
 	case FRONT_WHEEL:
 	case FRONT_TOUCH:
 	case FRONT_TOUCH_TAP:
+	case FRONT_SCROLL_GESTURE:
 	case FRONT_KEY:
 	case FRONT_FOCUS:
 	case FRONT_COMPOSE:
@@ -2736,6 +2775,9 @@ front_input_demand(
 	case FRONT_COMMIT:
 	case FRONT_TOUCH_TAP:
 		return 1;
+	case FRONT_SCROLL_GESTURE:
+		/* A gesture's beginning and its moves ask for an answer; its end does not. */
+		return item->number != 2;
 	case FRONT_TOUCH:
 		/* A finger's going down and its lifting ask for an answer; its moves and its being taken away do not. */
 		return item->number == BROWSER_TOUCH_DOWN || item->number == BROWSER_TOUCH_UP;
@@ -3023,6 +3065,8 @@ front_snapshot_same(
 		if (left->touch_answers[index].contact != right->touch_answers[index].contact || left->touch_answers[index].actions != right->touch_answers[index].actions)
 			return 0;
 	}
+	if (left->scroll_answer_next != right->scroll_answer_next)
+		return 0;
 
 	/* The same. */
 	return 1;

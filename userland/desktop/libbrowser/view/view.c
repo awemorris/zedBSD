@@ -313,6 +313,8 @@ struct browser_view {
 	unsigned buttons_down;
 	struct view_touch_answer touch_answers[VIEW_TOUCH_ANSWERS];
 	unsigned touch_answer_next;
+	struct view_scroll_answer scroll_answers[VIEW_SCROLL_ANSWERS];
+	unsigned scroll_answer_next;
 	float press_x;
 	float press_y;
 	int has_focus;
@@ -2043,6 +2045,144 @@ browser_view_touch_actions_used(
 	if (view->page == NULL)
 		return 0;
 	return view->page->touch_actions_used;
+}
+
+/*
+ * The program's scroll gesture begins at a place of the view toward a distance: the innermost scroller under it that
+ * can move that way is the gesture's (the page's own when none can), and the answer is kept for the program.
+ */
+int
+browser_view_scroll_begin(
+	struct browser_view *view,
+	uint32_t gesture,
+	float x,
+	float y,
+	float dx,
+	float dy)
+{
+	struct view_scroll_answer *answer;
+	struct page_scroll_state state;
+	struct page_pointer pointer;
+	struct dom_node *node;
+	struct dom_node *scroller;
+	int offset_x;
+	int offset_y;
+	int error;
+
+	/* A view of its own threads: the program's thread only queues it. */
+	if (gesture == 0U)
+		return EINVAL;
+	if (view_front_window(view))
+		return view_front_scroll_gesture(view, 0, gesture, x, y, dx, dy);
+
+	/* The scroller under the place, on the page as it is now (none: the page's own). */
+	scroller = NULL;
+	memset(&state, 0, sizeof(state));
+	error = 0;
+	if (view->page != NULL) {
+		error = view_update(view);
+		if (error == 0) {
+			view_pointer_at(view, x, y, BROWSER_BUTTON_PRIMARY, 0, &pointer);
+			node = page_hit_node(view->page, pointer.x, pointer.y, &offset_x, &offset_y);
+			if (node != NULL)
+				scroller = page_scroll_find(view->page, node, (double)dx, (double)dy, &state);
+		}
+		view->page->scroll_latch = scroller;
+		view->page->scroll_gesture = gesture;
+	}
+
+	/* The answer, kept in the ring (the oldest goes). */
+	answer = &view->scroll_answers[view->scroll_answer_next % VIEW_SCROLL_ANSWERS];
+	memset(answer, 0, sizeof(*answer));
+	answer->gesture = gesture;
+	answer->target.kind = BROWSER_SCROLL_TARGET_PAGE;
+	if (scroller != NULL) {
+		answer->target.kind = BROWSER_SCROLL_TARGET_INNER;
+		answer->target.x = state.x;
+		answer->target.y = state.y;
+		answer->target.low_x = state.low_x;
+		answer->target.high_x = state.high_x;
+		answer->target.low_y = state.low_y;
+		answer->target.high_y = state.high_y;
+		answer->target.width = state.width;
+		answer->target.height = state.height;
+	}
+	view->scroll_answer_next++;
+	return error;
+}
+
+/* Reports the view's answer for the program's scroll gesture (1), or that it has none yet (0). */
+int
+browser_view_scroll_target(
+	const struct browser_view *view,
+	uint32_t gesture,
+	struct browser_scroll_target *target)
+{
+	const struct view_scroll_answer *answers;
+	const struct view_snapshot *shown;
+	unsigned next;
+	unsigned index;
+
+	if (gesture == 0U)
+		return 0;
+	if (view_front_window(view)) {
+		shown = view_front_snapshot(view);
+		answers = shown->scroll_answers;
+		next = shown->scroll_answer_next;
+	} else {
+		answers = view->scroll_answers;
+		next = view->scroll_answer_next;
+	}
+	for (index = 1; index <= VIEW_SCROLL_ANSWERS && index <= next; index++) {
+		if (answers[(next - index) % VIEW_SCROLL_ANSWERS].gesture == gesture) {
+			*target = answers[(next - index) % VIEW_SCROLL_ANSWERS].target;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/* Moves the inner scroller of the program's scroll gesture by a distance, inside its range (nothing else moves). */
+int
+browser_view_scroll_by(
+	struct browser_view *view,
+	uint32_t gesture,
+	float dx,
+	float dy)
+{
+	int moved;
+	int error;
+
+	if (gesture == 0U)
+		return EINVAL;
+	if (view_front_window(view))
+		return view_front_scroll_gesture(view, 1, gesture, 0.0f, 0.0f, dx, dy);
+	if (view->page == NULL || view->page->scroll_gesture != gesture || view->page->scroll_latch == NULL)
+		return 0;
+	error = view_update(view);
+	if (error != 0)
+		return error;
+	moved = page_scroll_move(view->page, view->page->scroll_latch, (double)dx, (double)dy, NULL);
+	if (moved)
+		view_changed(view);
+	return 0;
+}
+
+/* Ends the program's scroll gesture: its scroller is let go. */
+int
+browser_view_scroll_end(
+	struct browser_view *view,
+	uint32_t gesture)
+{
+	if (gesture == 0U)
+		return EINVAL;
+	if (view_front_window(view))
+		return view_front_scroll_gesture(view, 2, gesture, 0.0f, 0.0f, 0.0f, 0.0f);
+	if (view->page != NULL && view->page->scroll_gesture == gesture) {
+		view->page->scroll_latch = NULL;
+		view->page->scroll_gesture = 0U;
+	}
+	return 0;
 }
 
 /*
@@ -4386,6 +4526,10 @@ view_fill_snapshot(
 	snapshot->touch_answer_next = view->touch_answer_next;
 	if (view->page != NULL)
 		snapshot->touch_actions_used = view->page->touch_actions_used;
+
+	/* The view's answers to the program's scroll gestures. */
+	memcpy(snapshot->scroll_answers, view->scroll_answers, sizeof(snapshot->scroll_answers));
+	snapshot->scroll_answer_next = view->scroll_answer_next;
 
 	/* The text input: its session, its caret, and the value around the caret. */
 	snapshot->text_session = browser_view_text_session(view);

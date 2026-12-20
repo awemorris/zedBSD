@@ -78,6 +78,32 @@
 #define SHELL_TOUCH_PAGE_CANCEL	3U
 #define SHELL_TOUCH_PAGE_TAP	4U
 
+/*
+ * Which scroller the fingers' gesture moves: the page's own scroll (placed
+ * by the main loop with the view's scroll and overscroll), none yet while the
+ * view is asked which one (shell_touch_question, shell_touch_target), or an
+ * inner one the view keeps for the gesture (an element or a frame's
+ * document), moved by distances (shell_touch_inner).
+ */
+#define SHELL_TOUCH_TARGET_PAGE		0
+#define SHELL_TOUCH_TARGET_ASKING	1
+#define SHELL_TOUCH_TARGET_INNER	2
+
+/*
+ * A question for the view: which scroller gesture moves, from a place
+ * (surface pixels; for a touch pad's, pad is 1 and the main loop gives the
+ * pointer's place) toward a distance (dx, dy: positive scrolls down and
+ * right).
+ */
+struct shell_touch_question {
+	uint32_t gesture;
+	int pad;
+	float x;
+	float y;
+	double dx;
+	double dy;
+};
+
 /* How many fingers the page is told of at once, and how many events for it wait for the main loop, at most. */
 #define SHELL_TOUCH_FINGERS	10U
 #define SHELL_TOUCH_PAGES	64U
@@ -206,6 +232,37 @@ struct shell_touch {
 	uint32_t last_contact;
 	struct shell_touch_finger fingers[SHELL_TOUCH_FINGERS];
 
+	/*
+	 * The scroller the gesture moves (SHELL_TOUCH_TARGET_*) and its number
+	 * (scroll_gesture, 0: none), the question for the view not yet taken (asked) and when it
+	 * was made, the gesture whose end the view is not told yet (ended, 0:
+	 * none), and an inner scroller's range and place (its pixels) as the
+	 * fingers last put it, with the distance the main loop has not taken.
+	 * inner_bounds says the scroller holds the inner one's bounds.
+	 * pad_x and pad_y hold the pad moves dropped while the view was asked, for the first move after the answer.
+	 */
+	int target;
+	uint32_t scroll_gesture;
+	uint32_t next_scroll_gesture;
+	int asked;
+	int pad_waiting;
+	double pad_x;
+	double pad_y;
+	struct shell_touch_question question;
+	uint64_t ask_us;
+	uint32_t ended;
+	int inner_bounds;
+	double inner_x;
+	double inner_y;
+	double inner_low_x;
+	double inner_high_x;
+	double inner_low_y;
+	double inner_high_y;
+	double inner_width;
+	double inner_height;
+	double inner_dx;
+	double inner_dy;
+
 	/* The events for the page made and not yet taken, oldest first. */
 	struct shell_touch_page pages[SHELL_TOUCH_PAGES];
 	unsigned page_count;
@@ -223,5 +280,11 @@ void shell_touch_answer(struct shell_touch *touch, uint32_t contact, unsigned ac
 unsigned shell_touch_unanswered(const struct shell_touch *touch, uint32_t *contacts, unsigned max);
 int shell_touch_take_page(struct shell_touch *touch, struct shell_touch_page *event);
 uint64_t shell_touch_clock(void);
+int shell_touch_question(struct shell_touch *touch, struct shell_touch_question *question);
+uint32_t shell_touch_asking(const struct shell_touch *touch);
+void shell_touch_target(struct shell_touch *touch, uint32_t gesture, int inner, double x, double y, double low_x, double high_x,
+    double low_y, double high_y, double width, double height);
+int shell_touch_inner(struct shell_touch *touch, uint32_t *gesture, double *dx, double *dy);
+uint32_t shell_touch_ended(struct shell_touch *touch);
 
 #endif

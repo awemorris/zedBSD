@@ -1175,6 +1175,44 @@ int browser_view_touch_action(const struct browser_view *view, uint32_t contact,
 int browser_view_touch_actions_used(const struct browser_view *view);
 
 /*
+ * A scroll gesture the program runs itself (fingers on the screen or a touch pad's, and the glide after them): the
+ * view chooses, where the gesture begins, the scroller it moves, and keeps it until the gesture ends; nothing passes
+ * on to the scroller around it meanwhile (one at its end stops there, and the next gesture chooses again).
+ *
+ * browser_view_scroll_begin begins the program's gesture number gesture (not 0, a new one each time) at a place of
+ * the view, toward a distance (dx, dy: pixels, positive scrolls down and right, as the wheel's): the view takes the
+ * innermost scroller under the place that can move that way, an element whose overflow lets the person scroll it or
+ * the document of a frame, or the page itself when none can.  browser_view_scroll_target reports the view's answer
+ * for the gesture in *target: 1 when it has one, 0 when it has not yet (in a view of its own threads the answer comes
+ * when the view's thread has run the call and the program has taken the state it published; the last few are kept).
+ * BROWSER_SCROLL_TARGET_PAGE is the page's own scroll, which the program places (browser_view_scroll_to and
+ * _set_overscroll); BROWSER_SCROLL_TARGET_INNER is another, with where it is scrolled, how far it goes (low to high
+ * on each axis; below 0 for one that starts at its far end) and the size it shows, in the view's pixels.
+ * browser_view_scroll_by moves the inner scroller of the gesture by a distance, inside its range, and nothing else;
+ * one that is gone (removed, or another page shown) does not move.  browser_view_scroll_end ends the gesture.  The
+ * view's options and BROWSER_API_VERSION are unchanged (calls added).
+ */
+#define BROWSER_SCROLL_TARGET_PAGE	0
+#define BROWSER_SCROLL_TARGET_INNER	1
+
+struct browser_scroll_target {
+	int kind;
+	double x;
+	double y;
+	double low_x;
+	double high_x;
+	double low_y;
+	double high_y;
+	double width;
+	double height;
+};
+
+int browser_view_scroll_begin(struct browser_view *view, uint32_t gesture, float x, float y, float dx, float dy);
+int browser_view_scroll_target(const struct browser_view *view, uint32_t gesture, struct browser_scroll_target *target);
+int browser_view_scroll_by(struct browser_view *view, uint32_t gesture, float dx, float dy);
+int browser_view_scroll_end(struct browser_view *view, uint32_t gesture);
+
+/*
  * An input method: whether the focused element takes its text (a text
  * field or a textarea; a password field takes keys only), with the
  * caret's rectangle in the view's pixels (x, y, width, height) for

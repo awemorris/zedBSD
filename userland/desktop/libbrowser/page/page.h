@@ -377,6 +377,9 @@ struct page {
 	 * target came first, or the page is a frame's): no more are taken.
 	 */
 	struct dom_element *autofocus[PAGE_AUTOFOCUS_MAX];
+	/* The scroller the program's scroll gesture moves (an element or a frame's document, a root of the heap; NULL: the page's own scroll) and the gesture's number (0: none). */
+	struct dom_node *scroll_latch;
+	uint32_t scroll_gesture;
 	size_t autofocus_count;
 	int autofocus_done;
 	struct page_pointer_state pointers[PAGE_POINTERS_MAX];
