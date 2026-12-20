@@ -1452,6 +1452,69 @@ vm_throw_uninitialized(
 }
 
 /*
+ * Throws the TypeError of a property definition an object refused (a class
+ * field on an object that takes no new property or has a fixed one of the
+ * key, or a proxy whose trap said no).
+ */
+int
+vm_throw_define_refused(
+	struct vm_realm *realm,
+	struct vm_object *object,
+	vm_value key)
+{
+	struct vm_descriptor current;
+	struct wb_buffer name;
+	struct vm_string *string;
+	struct vm_symbol *symbol;
+	char text[200];
+	int is_string;
+	int is_cell;
+	int found;
+	int status;
+
+	/* The key as UTF-8: a string, an index, or a symbol's description. */
+	wb_buffer_init(&name);
+	status = 0;
+	is_string = vm_value_is_string(key);
+	is_cell = vm_value_is_cell(key);
+	if (is_string) {
+		string = (struct vm_string *)vm_value_as_cell(key);
+		status = vm_string_to_utf8(string, &name);
+	} else if (vm_value_is_int32(key)) {
+		snprintf(text, sizeof(text), "%d", (int)vm_value_as_int32(key));
+		status = wb_buffer_append(&name, text, strlen(text));
+	} else if (is_cell && vm_value_as_cell(key)->type == &vm_symbol_type) {
+		symbol = (struct vm_symbol *)vm_value_as_cell(key);
+		status = wb_buffer_append(&name, "Symbol(", 7);
+		if (status == 0 && vm_value_is_string(symbol->description))
+			status = vm_string_to_utf8((struct vm_string *)vm_value_as_cell(symbol->description), &name);
+		if (status == 0)
+			status = wb_buffer_append(&name, ")", 1);
+	}
+	if (status != 0) {
+		wb_buffer_release(&name);
+		return status;
+	}
+
+	/* The message, as Chromium words it. */
+	found = 1;
+	if (object->kind != VM_KIND_PROXY)
+		found = vm_get_own_descriptor(object, key, &current);
+	if (object->kind == VM_KIND_PROXY) {
+		snprintf(text, sizeof(text), "'defineProperty' on proxy: trap returned falsish for property '%.120s'", wb_buffer_string(&name));
+	} else if (found == 0 && (object->flags & VM_OBJECT_NOT_EXTENSIBLE) != 0U) {
+		snprintf(text, sizeof(text), "Cannot define property %.120s, object is not extensible", wb_buffer_string(&name));
+	} else {
+		snprintf(text, sizeof(text), "Cannot redefine property: %.120s", wb_buffer_string(&name));
+	}
+	wb_buffer_release(&name);
+
+	/* Reports the throw. */
+	status = vm_throw_type_error(realm, text);
+	return status;
+}
+
+/*
  * Throws the SyntaxError of a let or const declaring a name a script has
  * declared already (a name, the key).
  */

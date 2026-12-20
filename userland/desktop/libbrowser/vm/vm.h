@@ -1002,6 +1002,7 @@ int vm_throw_reference_error(struct vm_realm *realm, const char *message);
 int vm_throw_not_defined(struct vm_realm *realm, vm_value key);
 int vm_throw_uninitialized(struct vm_realm *realm, vm_value key);
 int vm_throw_redeclared(struct vm_realm *realm, vm_value key);
+int vm_throw_define_refused(struct vm_realm *realm, struct vm_object *object, vm_value key);
 int vm_is_space(uint16_t unit);
 
 /* Properties of any value, globals and enumeration (access.c). */
