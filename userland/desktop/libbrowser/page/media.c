@@ -2565,17 +2565,17 @@ media_source_add(
 	if (media->page->video == NULL || media->layer_id == 0U || media->controls || media->engine == NULL)
 		return;
 
+	/* The pictures the layer's slot holds from an earlier engine are not this engine's (read before the engine is registered: only its presenter posts to the slot, and it may post at once). */
+	media->board_base = 0U;
+	if (view_video_cpu_info(media->page->video, media->layer_id, &width, &height, &posted))
+		media->board_base = posted;
+
 	/* The pictures go as the CPU's until the page asks for a layer. */
 	error = view_video_source_add(media->page->video, media->engine, media->layer_id, VIEW_VIDEO_ROUTE_CPU, 0, 0);
 	if (error != 0)
 		return;
 	media->presenting = 1;
 	media->board = 1;
-
-	/* The pictures the layer's slot holds from an earlier engine are not this engine's. */
-	media->board_base = 0U;
-	if (view_video_cpu_info(media->page->video, media->layer_id, &width, &height, &posted))
-		media->board_base = posted;
 }
 
 /*
