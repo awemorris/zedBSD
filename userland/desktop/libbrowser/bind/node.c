@@ -391,7 +391,8 @@ bind_insert(
 	struct dom_node *reference)
 {
 	struct bind_window *window;
-	struct dom_node *child;
+	struct bind_node_snapshot moved = {0};
+	size_t index;
 	int status;
 
 	/* Validate the whole operation before adoption, host resolution or fragment splicing. */
@@ -413,19 +414,20 @@ bind_insert(
 	if (status != 0)
 		return status;
 
-	/* A fragment's children move, in order; the fragment is left empty. */
+	/* A fragment's children move, in order, and the host hears of them after all are in; the fragment is left empty. */
 	if (node->type == DOM_DOCUMENT_FRAGMENT) {
-		for (child = node->first_child; child != NULL; child = node->first_child) {
-			dom_insert_before(parent, child, reference);
-			status = bind_environment_child_mutation(window, parent, child, NULL);
-			if (status != 0)
-				return status;
-			if (window->host.node_inserted != NULL) {
-				status = window->host.node_inserted(window->host.context, child);
-				if (status != 0)
-					return status;
-			}
+		status = bind_node_snapshot_capture(node, 1, &moved);
+		if (status != 0)
+			return status;
+		for (index = 0; index < moved.count && status == 0; index++) {
+			dom_insert_before(parent, moved.nodes[index], reference);
+			status = bind_environment_child_mutation(window, parent, moved.nodes[index], NULL);
 		}
+		for (index = 0; index < moved.count && status == 0 && window->host.node_inserted != NULL; index++)
+			status = window->host.node_inserted(window->host.context, moved.nodes[index]);
+		bind_node_snapshot_release(&moved);
+		if (status != 0)
+			return status;
 
 		/* Succeeded: every child was moved. */
 		return 0;

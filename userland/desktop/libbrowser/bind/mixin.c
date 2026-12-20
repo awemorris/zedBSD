@@ -18,20 +18,6 @@
 #include <string.h>
 #include <stdlib.h>
 
-/*
- * One stable replacement snapshot retains native nodes after their original tree edges leave.
- * Every registered root belongs to heap until release, including partially acquired snapshots.
- */
-struct mixin_node_snapshot {
-	struct vm_heap *heap;
-	struct dom_node **nodes;
-	struct vm_cell **roots;
-	size_t count;
-	size_t registered;
-};
-
-static int mixin_snapshot_capture(struct dom_node *node, int children, struct mixin_node_snapshot *snapshot);
-static void mixin_snapshot_release(struct mixin_node_snapshot *snapshot);
 static int mixin_move_replacement(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node);
 static int mixin_insert_values(struct vm_realm *realm, struct dom_node *parent, const vm_value *args, unsigned count, struct dom_node *reference);
 static int mixin_element_link(struct vm_realm *realm, struct dom_node *node, vm_value *result);
@@ -224,8 +210,8 @@ bind_replace_children(
 	struct vm_cell **converted;
 	struct vm_cell *roots[3];
 	struct wb_units units;
-	struct mixin_node_snapshot added = {0};
-	struct mixin_node_snapshot removed = {0};
+	struct bind_node_snapshot added = {0};
+	struct bind_node_snapshot removed = {0};
 	unsigned index;
 	unsigned registered;
 	unsigned fixed_registered;
@@ -343,15 +329,15 @@ bind_replace_children(
 		window = parent->document->view;
 
 	/* Detached outgoing children remain alive until the complete replacement record owns them. */
-	status = mixin_snapshot_capture(parent, 1, &removed);
+	status = bind_node_snapshot_capture(parent, 1, &removed);
 	if (status != 0)
 		goto cleanup;
 
 	/* Capture the incoming sequence before insertion empties any argument fragment. */
 	if (replacement->type == DOM_DOCUMENT_FRAGMENT) {
-		status = mixin_snapshot_capture(replacement, 1, &added);
+		status = bind_node_snapshot_capture(replacement, 1, &added);
 	} else {
-		status = mixin_snapshot_capture(replacement, 0, &added);
+		status = bind_node_snapshot_capture(replacement, 0, &added);
 	}
 
 	/* No child can leave the destination until both independent snapshots exist. */
@@ -379,8 +365,8 @@ bind_replace_children(
 
 cleanup:
 	/* Complete and partially acquired snapshots release every registered node before native storage. */
-	mixin_snapshot_release(&added);
-	mixin_snapshot_release(&removed);
+	bind_node_snapshot_release(&added);
+	bind_node_snapshot_release(&removed);
 
 	/* Detached argument ownership lasts through all native and observer notifications. */
 	while (registered != 0) {
@@ -829,11 +815,11 @@ cleanup:
 }
 
 /* Captures one node or its current children with stable independent native roots. */
-static int
-mixin_snapshot_capture(
+int
+bind_node_snapshot_capture(
 	struct dom_node *node,
 	int children,
-	struct mixin_node_snapshot *snapshot)
+	struct bind_node_snapshot *snapshot)
 {
 	struct dom_node *child;
 	size_t count;
@@ -864,7 +850,7 @@ mixin_snapshot_capture(
 	/* Root slots remain separate objects instead of aliasing differently typed node pointers. */
 	snapshot->roots = calloc(count, sizeof(*snapshot->roots));
 	if (snapshot->roots == NULL) {
-		mixin_snapshot_release(snapshot);
+		bind_node_snapshot_release(snapshot);
 		return ENOMEM;
 	}
 
@@ -889,7 +875,7 @@ mixin_snapshot_capture(
 	for (index = 0; index < count; index++) {
 		status = vm_heap_add_root(snapshot->heap, &snapshot->roots[index]);
 		if (status != 0) {
-			mixin_snapshot_release(snapshot);
+			bind_node_snapshot_release(snapshot);
 			return status;
 		}
 
@@ -902,9 +888,9 @@ mixin_snapshot_capture(
 }
 
 /* Releases a replacement snapshot, including partially initialized allocation failures. */
-static void
-mixin_snapshot_release(
-	struct mixin_node_snapshot *snapshot)
+void
+bind_node_snapshot_release(
+	struct bind_node_snapshot *snapshot)
 {
 	/* Every registered slot leaves the heap before either native array can disappear. */
 	while (snapshot->registered != 0) {
@@ -1018,7 +1004,7 @@ mixin_move_replacement(
 	struct bind_window *window;
 	struct bind_window *source_window;
 	struct dom_node *child;
-	struct mixin_node_snapshot children = {0};
+	struct bind_node_snapshot children = {0};
 	size_t index;
 	int status;
 
@@ -1044,9 +1030,9 @@ mixin_move_replacement(
 
 	/* A fragment contributes its children, while any other argument contributes itself. */
 	if (node->type == DOM_DOCUMENT_FRAGMENT) {
-		status = mixin_snapshot_capture(node, 1, &children);
+		status = bind_node_snapshot_capture(node, 1, &children);
 	} else {
-		status = mixin_snapshot_capture(node, 0, &children);
+		status = bind_node_snapshot_capture(node, 0, &children);
 	}
 
 	/* Snapshot failure cannot discard children from an argument fragment. */
@@ -1071,13 +1057,13 @@ mixin_move_replacement(
 	for (index = 0; index < children.count; index++) {
 		child = children.nodes[index];
 		dom_insert_before(parent, child, NULL);
+	}
 
-		/* Host-side style, script and embedded-content processing still sees every insertion. */
-		if (window->host.node_inserted != NULL) {
-			status = window->host.node_inserted(window->host.context, child);
-			if (status != 0)
-				goto cleanup;
-		}
+	/* Host-side style, script and embedded-content processing sees every insertion after all of them. */
+	for (index = 0; index < children.count && window->host.node_inserted != NULL; index++) {
+		status = window->host.node_inserted(window->host.context, children.nodes[index]);
+		if (status != 0)
+			goto cleanup;
 	}
 
 	/* The caller owns the eventual single target record for the complete replacement. */
@@ -1085,7 +1071,7 @@ mixin_move_replacement(
 
 cleanup:
 	/* Inserted nodes have tree edges, and failed partial insertion retains no native snapshots. */
-	mixin_snapshot_release(&children);
+	bind_node_snapshot_release(&children);
 
 	/* Propagate the first host or source-record failure. */
 	if (status != 0)

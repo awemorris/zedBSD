@@ -938,6 +938,20 @@ int bind_validate_insert(struct vm_realm *realm, struct dom_node *parent, struct
 int bind_split_text(struct vm_realm *realm, struct dom_node *node, uint32_t offset, struct dom_node **created);
 int bind_clone_node(struct vm_realm *realm, struct dom_node *source, int deep, struct dom_node **created);
 int bind_insert(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node, struct dom_node *reference);
+
+/*
+ * A rooted list of nodes that outlives their tree edges: a node's children, or the node itself (mixin.c).
+ * Every registered root belongs to heap until release, including partially acquired snapshots.
+ */
+struct bind_node_snapshot {
+	struct vm_heap *heap;
+	struct dom_node **nodes;
+	struct vm_cell **roots;
+	size_t count;
+	size_t registered;
+};
+int bind_node_snapshot_capture(struct dom_node *node, int children, struct bind_node_snapshot *snapshot);
+void bind_node_snapshot_release(struct bind_node_snapshot *snapshot);
 int bind_adopt_with_removal(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node);
 int bind_array_create(struct vm_realm *realm, struct vm_object **array);
 /* Adds the media natives (mediaState, mediaCall, ...) to the object the prelude is given (media.c). */
