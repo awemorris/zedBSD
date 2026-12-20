@@ -106,6 +106,7 @@ static const struct bind_attribute document_attributes[] = {
 	{ "childElementCount", bind_child_element_count, NULL },
 	{ "images", bind_document_images, NULL },
 	{ "scripts", bind_document_scripts, NULL },
+	{ "all", bind_document_all, NULL },
 	{ "styleSheets", bind_cssom_document_sheets, NULL },
 	{ NULL, NULL, NULL }
 };

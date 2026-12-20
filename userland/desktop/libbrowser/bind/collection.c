@@ -32,6 +32,7 @@ enum collection_kind {
 	COLLECTION_TAG_NAME,
 	COLLECTION_CLASS_NAME,
 	COLLECTION_ELEMENT_NAME,
+	COLLECTION_ALL,
 	COLLECTION_STATIC
 };
 
@@ -75,6 +76,7 @@ static int collection_prevent_extensions(struct vm_object *object, int *allowed)
 static int collection_length(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int collection_item(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int collection_named_item(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int all_item(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int controls_named_item(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int node_list_length(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int node_list_item(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
@@ -129,6 +131,18 @@ static const struct bind_operation collection_operations[] = {
 /* Only native DOM accessors can construct genuine collection wrappers. */
 const struct bind_interface bind_html_collection_interface = {
 	"HTMLCollection", BIND_NO_PARENT, 0, NULL, collection_attributes, collection_operations, NULL
+};
+
+/* item accepts an index or a name, and a missing or undefined argument gives null. */
+static const struct bind_operation all_operations[] = {
+	{ "item", 0, all_item },
+	{ "namedItem", 1, collection_named_item },
+	{ NULL, 0, NULL }
+};
+
+/* document.all: the live list of every element, which is falsy and undefined by typeof. */
+const struct bind_interface bind_html_all_collection_interface = {
+	"HTMLAllCollection", BIND_NO_PARENT, 0, NULL, collection_attributes, all_operations, NULL
 };
 
 /* Options inherit the existing native read API; mutable setters are a separate increment. */
@@ -596,6 +610,54 @@ bind_document_images(
 }
 
 /*
+ * Reports the same live collection of every descendant element (document.all).
+ */
+int
+bind_document_all(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	struct dom_document *document;
+	struct vm_object *wrapper;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Borrowing the getter never permits an Element to masquerade as a Document. */
+	status = bind_this_node(realm, receiver, &node);
+	if (status != 0)
+		return status;
+	if (node->type != DOM_DOCUMENT) {
+		status = bind_throw_illegal(realm);
+		if (status != VM_THROWN)
+			return status;
+
+		/* Succeeded: the requested native exception is installed. */
+		return VM_THROWN;
+	}
+
+	/* A Document owns its SameObject cache. */
+	document = (struct dom_document *)node;
+	if (document->all_collection == NULL) {
+		status = collection_create(realm, node, COLLECTION_ALL, NULL, &wrapper);
+		if (status != 0)
+			return status;
+
+		/* Publish only the successfully constructed complete wrapper into its traced cache. */
+		document->all_collection = wrapper;
+	}
+
+	/* Succeeded: the current elements remain observable through this saved wrapper. */
+	*result = vm_value_cell(document->all_collection);
+	return 0;
+}
+
+/*
  * Reports the same live collection of descendant HTML script elements.
  */
 int
@@ -876,6 +938,10 @@ collection_create(
 	if (collection_radio(kind))
 		index = BIND_RADIO_NODE_LIST;
 
+	/* document.all has its own interface, which is not an HTMLCollection. */
+	if (kind == COLLECTION_ALL)
+		index = BIND_HTML_ALL_COLLECTION;
+
 	/* The other live NodeLists use the base NodeList prototype. */
 	if (collection_node_list(kind) && !collection_radio(kind))
 		index = BIND_NODE_LIST;
@@ -941,6 +1007,10 @@ collection_create(
 	wrapper->kind = VM_KIND_PLATFORM;
 	wrapper->internal = vm_value_cell(state);
 	wrapper->native_operations = &collection_native;
+
+	/* document.all alone behaves as undefined under typeof, ToBoolean and ==. */
+	if (kind == COLLECTION_ALL)
+		wrapper->flags |= VM_OBJECT_HTMLDDA;
 
 	/* Return storage receives only a completely constructed genuine wrapper. */
 	*out = wrapper;
@@ -1182,6 +1252,10 @@ collection_matches(
 	if (node->type != DOM_ELEMENT)
 		return 0;
 	if (state->kind == COLLECTION_CHILDREN)
+		return 1;
+
+	/* document.all holds every descendant element of every namespace. */
+	if (state->kind == COLLECTION_ALL)
 		return 1;
 
 	/* The name and class lists look at every namespace and every descendant element. */
@@ -2019,6 +2093,66 @@ cleanup:
 	return 0;
 }
 
+/* Finds a member of document.all by an index or a name, whichever the argument spells. */
+static int
+all_item(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct collection_state *state;
+	struct dom_node *node;
+	struct vm_string *name;
+	struct vm_cell *state_root;
+	uint32_t index;
+	int indexed;
+	int status;
+
+	/* Native receiver identity is established before user argument conversion. */
+	status = collection_this(realm, receiver, 0, &state);
+	if (status != 0)
+		return status;
+
+	/* No argument, or undefined, finds nothing. */
+	*result = VM_VALUE_NULL;
+	if (count == 0 || args[0] == VM_VALUE_UNDEFINED)
+		return 0;
+
+	/* The native callee retains genuine state through user conversion and result publication. */
+	state_root = &state->cell;
+	status = vm_heap_add_root(realm->heap, &state_root);
+	if (status != 0)
+		return status;
+
+	/* A canonical index of the converted string selects by position, anything else by id or name. */
+	status = vm_to_string(realm, args[0], &name);
+	if (status != 0)
+		goto cleanup;
+	indexed = bind_legacy_index_key(vm_value_cell(name), &index);
+	if (indexed)
+		node = collection_index(state, index);
+	else
+		node = collection_named(state, name);
+
+	/* Resolve the member in its actual owning Document prototype graph. */
+	if (node != NULL) {
+		status = bind_wrap(NULL, node, result);
+		if (status != 0)
+			goto cleanup;
+	}
+
+cleanup:
+	/* Conversion errors, missing members and complete publication release the same native ownership. */
+	vm_heap_remove_root(realm->heap, &state_root);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the current member or null. */
+	return 0;
+}
+
 /* Owner-based membership follows the form after it moves to a different tree root. */
 static struct dom_node *
 collection_root(
@@ -2796,7 +2930,8 @@ collection_cached(
 	    state->kind != COLLECTION_CHILD_NODES &&
 	    state->kind != COLLECTION_TAG_NAME &&
 	    state->kind != COLLECTION_CLASS_NAME &&
-	    state->kind != COLLECTION_ELEMENT_NAME)
+	    state->kind != COLLECTION_ELEMENT_NAME &&
+	    state->kind != COLLECTION_ALL)
 		return 0;
 
 	/* A tree change, an attribute change or an adoption leaves a different Document or generation. */

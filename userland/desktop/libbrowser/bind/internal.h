@@ -188,6 +188,7 @@ enum bind_interface_index {
 	BIND_CANVAS_GRADIENT,
 	BIND_CANVAS_PATTERN,
 	BIND_MATHML_ELEMENT,
+	BIND_HTML_ALL_COLLECTION,
 	BIND_INTERFACES
 };
 
@@ -638,6 +639,7 @@ extern const struct bind_interface bind_html_object_element_interface;
 extern const struct bind_interface bind_tree_walker_interface;
 extern const struct bind_interface bind_node_iterator_interface;
 extern const struct bind_interface bind_html_collection_interface;
+extern const struct bind_interface bind_html_all_collection_interface;
 extern const struct bind_interface bind_html_table_element_interface;
 extern const struct bind_interface bind_html_table_section_element_interface;
 extern const struct bind_interface bind_html_table_row_element_interface;
@@ -763,6 +765,7 @@ int bind_document_forms(struct vm_realm *realm, vm_value receiver, const vm_valu
 int bind_document_images(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_document_links(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_document_scripts(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_document_all(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 
 /* URL resolution and frame helpers retain actual parent/child document ownership. */
 int bind_document_url(struct dom_document *document, int use_base, struct wb_buffer *out);

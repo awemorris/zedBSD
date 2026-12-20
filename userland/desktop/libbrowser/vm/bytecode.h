@@ -188,6 +188,7 @@ enum vm_opcode {
 	VM_OP_F64_MUL,		/* R dst, R left, R right */
 	VM_OP_BOX_I32,		/* R dst, R i32: the JS number of a raw i32 */
 	VM_OP_BOX_F64,		/* R dst, R f64: the JS number of a raw f64 */
+	VM_OP_IS_NULLISH,	/* R dst, R value: true when the value is undefined or null (strictly, unlike == null) */
 
 	VM_OPCODE_COUNT
 };

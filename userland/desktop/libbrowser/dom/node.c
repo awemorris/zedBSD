@@ -1285,6 +1285,10 @@ node_trace(
 		if (node->document->scripts_collection != NULL)
 			vm_heap_mark(heap, &node->document->scripts_collection->cell);
 
+		/* The all collection's identity is kept the same way. */
+		if (node->document->all_collection != NULL)
+			vm_heap_mark(heap, &node->document->all_collection->cell);
+
 		/* A Document alone preserves its current live stylesheet query identity. */
 		if (node->document->style_sheets != NULL)
 			vm_heap_mark(heap, &node->document->style_sheets->cell);

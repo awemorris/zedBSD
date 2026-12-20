@@ -1379,7 +1379,7 @@ static const char environment_structured_clone[] =
 	"      var r, tag, i, keys, C;\n"
 	"      if (typeof x === 'function') throw fail(String(x));\n"
 	"      if (typeof x === 'symbol') throw fail('Symbol()');\n"
-	"      if (x === null || typeof x !== 'object') return x;\n"
+	"      if (Object(x) !== x) return x;\n"
 	"      if (seen.has(x)) return seen.get(x);\n"
 	"      tag = Object.prototype.toString.call(x);\n"
 	"      if (Array.isArray(x)) {\n"

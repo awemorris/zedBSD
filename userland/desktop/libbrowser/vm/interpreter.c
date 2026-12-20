@@ -783,6 +783,12 @@ interpreter_step(
 		registers[words[1]] = registers[words[2]];
 		run->pc = next;
 		return 0;
+	case VM_OP_IS_NULLISH:
+		/* Strictly undefined or null: an HTMLDDA object is neither. */
+		truth = registers[words[2]] == VM_VALUE_UNDEFINED || registers[words[2]] == VM_VALUE_NULL || registers[words[2]] == VM_VALUE_EMPTY;
+		registers[words[1]] = vm_value_boolean(truth);
+		run->pc = next;
+		return 0;
 	case VM_OP_LOAD_CONST:
 		registers[words[1]] = run->code->constants[words[2]];
 		run->pc = next;
