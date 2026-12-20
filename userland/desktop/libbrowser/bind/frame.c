@@ -75,6 +75,7 @@ static void frame_removed(struct dom_document *document, struct dom_node *node);
 static void frame_remove_subtree(struct dom_node *root);
 static int frame_unload_gather(struct dom_node *root, int with_root, struct bind_window ***list, size_t *count, size_t *capacity, unsigned depth);
 static int frame_windows_apply(struct bind_window *window, int what, int persisted);
+static int frame_remote_relative(struct bind_window *asker, struct bind_window *root, int top, vm_value *result);
 
 /* The sandbox tokens and the flags each clears. */
 static const struct {
@@ -752,7 +753,7 @@ frame_remote_relative(
  * Reports the window a window's parent (or, with top set, its outermost ancestor) is as the viewer sees it: the global
  * of a window the viewer reaches, the viewer's restricted view of another, and a proxy for a window of another agent
  * (frame_remote_relative), the asking window's: the caller's when a script of another window reads the relation
- * directly, else the viewer's.  The realm is the one whose native was called.
+ * directly, else the window of the realm.  The realm is the one whose native was called.
  */
 int
 bind_frame_relative(
@@ -767,9 +768,9 @@ bind_frame_relative(
 	struct vm_object *global;
 	int status;
 
-	/* The window whose script asked: the caller of the getter when it is of another realm, else the viewer. */
+	/* The window whose script asked: the caller of the getter when it is of another realm, else the window of the realm. */
 	*result = VM_VALUE_NULL;
-	asker = viewer;
+	asker = bind_window_of(realm);
 	if (realm->caller != NULL && realm->caller->host != NULL && realm->caller != realm)
 		asker = bind_window_of(realm->caller);
 
