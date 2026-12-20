@@ -590,6 +590,8 @@ struct vm_function {
 	vm_value source;
 	/* VM-owned BoundTargetFunction is undefined for ordinary functions and traced for bound functions. */
 	vm_value bound_target;
+	/* The objects (an array, innermost first) a name the code does not bind is looked for in before the global ones, or undefined; inherited by nested closures. */
+	vm_value scope;
 };
 
 /*

@@ -86,6 +86,7 @@ parser_run(
 	/* Its arena and error, and whether the source is a module. */
 	parser->arena = &program->arena;
 	parser->error = error;
+	program->scoped = (how & JS_PARSE_SCOPED) != 0U;
 	parser->module = 0;
 	if ((how & JS_PARSE_MODULE) != 0U)
 		parser->module = 1;

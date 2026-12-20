@@ -73,7 +73,8 @@ static int handler_define(struct bind_window *window, struct vm_object *prototyp
 static int handler_is_window_event(const struct vm_string *type);
 static struct dom_element *handler_body(const struct bind_window *window);
 static int handler_attribute_name(struct vm_realm *realm, const struct vm_string *type, struct vm_string **name);
-static int handler_compile(struct bind_window *window, const struct vm_string *source, vm_value *handler);
+static int handler_scope(struct bind_window *window, struct dom_element *element, struct vm_object **scope, struct vm_cell **root);
+static int handler_compile(struct bind_window *window, struct dom_node *node, const struct vm_string *source, vm_value *handler);
 
 /*
  * Defines the event handler attributes (onclick and the like) on an
@@ -259,7 +260,7 @@ bind_handler_prepare(
 
 	/* Its text compiled (null when it does not compile, which keeps the place). */
 	source = listeners->items[index].source;
-	status = handler_compile(window, source, &compiled);
+	status = handler_compile(window, bind_node_of(current), source, &compiled);
 	if (status != 0)
 		return status;
 	if (bind_listeners_find_handler(listeners, type, &index) && listeners->items[index].source == source) {
@@ -620,10 +621,54 @@ handler_attribute_name(
 	return 0;
 }
 
+/*
+ * Makes the scope of an element's handler: the element, its form owner
+ * and its document, innermost first.  The array is rooted through root
+ * from its creation (the caller removes the root; on failure it is
+ * removed here).
+ */
+static int
+handler_scope(
+	struct bind_window *window,
+	struct dom_element *element,
+	struct vm_object **scope,
+	struct vm_cell **root)
+{
+	struct dom_element *form;
+	int status;
+
+	/* The array is rooted before anything else allocates. */
+	status = bind_array_create(window->realm, scope);
+	if (status != 0)
+		return status;
+	*root = &(*scope)->cell;
+	status = vm_heap_add_root(window->realm->heap, root);
+	if (status != 0) {
+		*root = NULL;
+		return status;
+	}
+
+	/* The element, its form owner and its document. */
+	status = bind_array_push_node(window, *scope, &element->node);
+	if (status == 0) {
+		form = dom_form_owner(element);
+		if (form != NULL)
+			status = bind_array_push_node(window, *scope, &form->node);
+	}
+	if (status == 0)
+		status = bind_array_push_node(window, *scope, &element->node.document->node);
+	if (status != 0) {
+		vm_heap_remove_root(window->realm->heap, root);
+		*root = NULL;
+	}
+	return status;
+}
+
 /* Compiles a handler attribute's text into a function of event; null when it does not compile (reported). */
 static int
 handler_compile(
 	struct bind_window *window,
+	struct dom_node *node,
 	const struct vm_string *source,
 	vm_value *handler)
 {
@@ -632,6 +677,10 @@ handler_compile(
 	struct js_syntax_error syntax;
 	struct wb_units units;
 	struct wb_buffer line;
+	struct vm_object *scope;
+	struct vm_cell *scope_root;
+	struct vm_function *function;
+	unsigned how;
 	size_t index;
 	int status;
 
@@ -650,9 +699,28 @@ handler_compile(
 		return status;
 	}
 
+	/* An element's handler looks names up in the element, its form owner and its document first. */
+	scope = NULL;
+	scope_root = NULL;
+	how = 0;
+	if (node != NULL && node->type == DOM_ELEMENT) {
+		status = handler_scope(window, (struct dom_element *)node, &scope, &scope_root);
+		if (status != 0) {
+			wb_units_release(&units);
+			return status;
+		}
+		how = JS_PARSE_SCOPED;
+	}
+
 	/* The function, or the report of why it does not compile. */
-	status = js_run_script(window->realm, units.data, units.length, 0, handler, &syntax);
+	status = js_run_script(window->realm, units.data, units.length, how, handler, &syntax);
 	wb_units_release(&units);
+	if (status == 0 && scope != NULL && vm_value_is_callable(*handler)) {
+		function = (struct vm_function *)vm_value_as_cell(*handler);
+		function->scope = vm_value_cell(scope);
+	}
+	if (scope_root != NULL)
+		vm_heap_remove_root(window->realm->heap, &scope_root);
 	if (status == EINVAL) {
 		*handler = VM_VALUE_NULL;
 		wb_buffer_init(&line);

@@ -309,6 +309,7 @@ struct js_compiler {
 	struct js_function_compiler *current;
 	int module_instance;
 	uint32_t module_env_count;
+	int scoped;
 };
 
 /* Failing (compile.c). */

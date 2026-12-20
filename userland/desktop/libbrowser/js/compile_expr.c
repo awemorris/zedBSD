@@ -237,6 +237,10 @@ expr_load_binding_plain(
 	uint32_t hops;
 	uint32_t key;
 	uint32_t opcode;
+	uint32_t mark;
+	uint32_t object;
+	uint32_t global;
+	uint32_t end;
 
 	/* A global (or a script's top-level let or const, which the global lookup checks). */
 	binding = js_scope_resolve(fc, name, length, &hops);
@@ -245,7 +249,24 @@ expr_load_binding_plain(
 		opcode = VM_OP_GET_GLOBAL;
 		if (typeof_mode)
 			opcode = VM_OP_GET_GLOBAL_TYPEOF;
+		if (!fc->compiler->scoped) {
+			js_emit2(fc, opcode, target, key);
+			return;
+		}
+
+		/* Scoped code first looks in its function's scope objects. */
+		mark = fc->temp_top;
+		object = js_temp(fc);
+		global = js_label_new(fc);
+		end = js_label_new(fc);
+		js_emit2(fc, VM_OP_FIND_SCOPE, object, key);
+		js_emit_jump(fc, VM_OP_JUMP_IF_FALSE, object, global);
+		js_emit3(fc, VM_OP_GET_PROP, target, object, key);
+		js_emit_jump(fc, VM_OP_JUMP, 0, end);
+		js_label_place(fc, global);
 		js_emit2(fc, opcode, target, key);
+		js_label_place(fc, end);
+		fc->temp_top = mark;
 		return;
 	}
 	if (binding->kind == JS_BINDING_IMPORT) {
@@ -374,6 +395,8 @@ expr_store_binding_plain(
 	size_t length,
 	uint32_t source)
 {
+	uint32_t global;
+	uint32_t end;
 	struct js_binding *binding;
 	uint32_t hops;
 	uint32_t key;
@@ -386,7 +409,24 @@ expr_store_binding_plain(
 	binding = js_scope_resolve(fc, name, length, &hops);
 	if (binding == NULL) {
 		key = js_constant_key(fc, name, length);
+		if (!fc->compiler->scoped) {
+			js_emit2(fc, VM_OP_PUT_GLOBAL, key, source);
+			return;
+		}
+
+		/* Scoped code writes the scope object that has the name, if one has. */
+		mark = fc->temp_top;
+		current = js_temp(fc);
+		global = js_label_new(fc);
+		end = js_label_new(fc);
+		js_emit2(fc, VM_OP_FIND_SCOPE, current, key);
+		js_emit_jump(fc, VM_OP_JUMP_IF_FALSE, current, global);
+		js_emit3(fc, VM_OP_PUT_PROP, current, key, source);
+		js_emit_jump(fc, VM_OP_JUMP, 0, end);
+		js_label_place(fc, global);
 		js_emit2(fc, VM_OP_PUT_GLOBAL, key, source);
+		js_label_place(fc, end);
+		fc->temp_top = mark;
 		return;
 	}
 	if (binding->kind == JS_BINDING_IMPORT) {
@@ -1772,7 +1812,6 @@ expr_typeof(
 	struct js_binding *binding;
 	struct js_node *place;
 	uint32_t hops;
-	uint32_t key;
 
 	/* A global name is read without the error. */
 	place = expr_unwrap(operand);
@@ -1782,8 +1821,7 @@ expr_typeof(
 	if (place->kind == JS_NODE_IDENTIFIER && fc->with != NULL) {
 		expr_load_binding_with(fc, place->text, place->text_length, target, 1);
 	} else if (place->kind == JS_NODE_IDENTIFIER && binding == NULL) {
-		key = js_constant_key(fc, place->text, place->text_length);
-		js_emit2(fc, VM_OP_GET_GLOBAL_TYPEOF, target, key);
+		expr_load_binding_plain(fc, place->text, place->text_length, target, 1);
 	} else {
 		js_compile_expression(fc, operand, target);
 	}
@@ -1806,6 +1844,8 @@ expr_delete(
 	uint32_t key;
 	uint32_t hops;
 	uint32_t constant;
+	uint32_t global;
+	uint32_t end;
 
 	/* A property. */
 	place = expr_unwrap(operand);
@@ -1839,8 +1879,23 @@ expr_delete(
 			return;
 		}
 
-		/* A global is deleted from the global object. */
+		/* A global is deleted from the global object (in scoped code, from the scope object that has it). */
 		constant = js_constant_key(fc, place->text, place->text_length);
+		if (fc->compiler->scoped) {
+			mark = fc->temp_top;
+			object = js_temp(fc);
+			global = js_label_new(fc);
+			end = js_label_new(fc);
+			js_emit2(fc, VM_OP_FIND_SCOPE, object, constant);
+			js_emit_jump(fc, VM_OP_JUMP_IF_FALSE, object, global);
+			js_emit3(fc, VM_OP_DELETE_PROP, target, object, constant);
+			js_emit_jump(fc, VM_OP_JUMP, 0, end);
+			js_label_place(fc, global);
+			js_emit2(fc, VM_OP_DELETE_GLOBAL, target, constant);
+			js_label_place(fc, end);
+			fc->temp_top = mark;
+			return;
+		}
 		js_emit2(fc, VM_OP_DELETE_GLOBAL, target, constant);
 		return;
 	}
@@ -2375,6 +2430,8 @@ expr_call(
 	uint32_t arguments;
 	uint32_t saved_chain;
 	uint32_t end;
+	uint32_t global;
+	uint32_t hops;
 	int spread;
 
 	/* super(...) constructs with the parent. */
@@ -2409,6 +2466,20 @@ expr_call(
 		js_load_value(fc, this_value, VM_VALUE_UNDEFINED);
 		js_label_place(fc, end);
 		fc->chain_label = saved_chain;
+	} else if (callee->kind == JS_NODE_IDENTIFIER && fc->compiler->scoped && fc->with == NULL &&
+	    js_scope_resolve(fc, callee->text, callee->text_length, &hops) == NULL) {
+		/* A name a scope object has is called with that object as this. */
+		key = js_constant_key(fc, callee->text, callee->text_length);
+		global = js_label_new(fc);
+		end = js_label_new(fc);
+		js_emit2(fc, VM_OP_FIND_SCOPE, this_value, key);
+		js_emit_jump(fc, VM_OP_JUMP_IF_FALSE, this_value, global);
+		js_emit3(fc, VM_OP_GET_PROP, function, this_value, key);
+		js_emit_jump(fc, VM_OP_JUMP, 0, end);
+		js_label_place(fc, global);
+		js_emit2(fc, VM_OP_GET_GLOBAL, function, key);
+		js_load_value(fc, this_value, VM_VALUE_UNDEFINED);
+		js_label_place(fc, end);
 	} else {
 		js_compile_expression(fc, node->first, function);
 		js_load_value(fc, this_value, VM_VALUE_UNDEFINED);
