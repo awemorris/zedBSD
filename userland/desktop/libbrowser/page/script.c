@@ -73,12 +73,26 @@ struct page_script {
 	int ordered;
 };
 
+/*
+ * What a script's request may do across origins, worked out before it is
+ * sent: whether its URL is of the page's origin, its mode (a BIND_MODE_*),
+ * whether its credentials mode is include, and the cookies the network
+ * sends and keeps for it (a NET_CREDENTIALS_*).
+ */
+struct script_access {
+	int own;
+	int mode;
+	int include;
+	int credentials;
+};
+
 /* One Fetch API request using the page's asynchronous network loader. */
 struct page_fetch_request {
 	struct page *page;
 	struct net_request *request;
 	bind_request_done done;
 	void *done_context;
+	struct script_access access;
 };
 
 /*
@@ -155,6 +169,9 @@ static int script_scan_add(const char *base, const struct wb_buffer *src, int ki
 static int script_fetch_sync(void *context, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url);
 static int script_request_sync(void *context, const struct bind_request *request, bind_request_done done, void *done_context);
 static void script_fetch_arrived(void *context, struct net_request *request);
+static int script_access_start(struct page *page, const struct bind_request *request, const char *location, struct script_access *access);
+static int script_access_check(struct page *page, const struct script_access *access, const char *location, const char *url, const char *headers, size_t length, int *opaque);
+static void script_access_refused(struct page *page, const char *location, const char *why);
 static void script_fetch_remove(struct page_fetch_request *entry);
 static void script_fetch_unlink(struct page_fetch_request *entry);
 static int script_node_inserted(void *context, struct dom_node *node);
@@ -667,6 +684,91 @@ script_fetch_sync(
 	return page_fetch_now(page, href, NET_FETCH_SCRIPT_API, bytes, final_url);
 }
 
+/* Tells the console why a script's request was refused. */
+static void
+script_access_refused(
+	struct page *page,
+	const char *location,
+	const char *why)
+{
+	struct wb_buffer origin;
+	struct wb_buffer message;
+
+	if (page->window == NULL)
+		return;
+	wb_buffer_init(&origin);
+	wb_buffer_init(&message);
+	if (page_origin_text(page, &origin) == 0 &&
+	    wb_buffer_printf(&message, "Access to %s from origin %s was blocked: %s", location, wb_buffer_string(&origin), why) == 0)
+		bind_console(page->window, BIND_CONSOLE_ERROR, wb_buffer_string(&message));
+	wb_buffer_release(&message);
+	wb_buffer_release(&origin);
+}
+
+/*
+ * Works out what a script's request to a web location may do (struct
+ * script_access) from its mode and credentials mode.  A request of the
+ * same-origin mode to another origin is refused (EACCES) before it is sent.
+ */
+static int
+script_access_start(
+	struct page *page,
+	const struct bind_request *request,
+	const char *location,
+	struct script_access *access)
+{
+	access->own = page_url_own_origin(page, location);
+	access->mode = request->mode;
+	access->include = request->credentials == BIND_CREDENTIALS_INCLUDE;
+	if (request->credentials == BIND_CREDENTIALS_INCLUDE)
+		access->credentials = NET_CREDENTIALS_INCLUDE;
+	else if (request->credentials == BIND_CREDENTIALS_OMIT || !access->own)
+		access->credentials = NET_CREDENTIALS_OMIT;
+	else
+		access->credentials = NET_CREDENTIALS_SAME_ORIGIN;
+	if (request->mode == BIND_MODE_SAME_ORIGIN && !access->own) {
+		script_access_refused(page, location, "the request's mode is same-origin");
+		return EACCES;
+	}
+	return 0;
+}
+
+/*
+ * Checks a response to a script's request against its access: a response
+ * of the page's origin is given as it is; one of another origin is made
+ * opaque for the no-cors mode (*opaque is 1), refused for the same-origin
+ * mode, and otherwise given only when its headers let the page read it.
+ * url is the response's last URL.  Returns 0 or EACCES.
+ */
+static int
+script_access_check(
+	struct page *page,
+	const struct script_access *access,
+	const char *location,
+	const char *url,
+	const char *headers,
+	size_t length,
+	int *opaque)
+{
+	*opaque = 0;
+	if (access->own && (url == NULL || url[0] == '\0' || page_url_own_origin(page, url)))
+		return 0;
+	if (access->mode == BIND_MODE_NO_CORS) {
+		*opaque = 1;
+		return 0;
+	}
+	if (access->mode == BIND_MODE_SAME_ORIGIN) {
+		script_access_refused(page, location, "the request's mode is same-origin and it was redirected to another origin");
+		return EACCES;
+	}
+	if (page_cors_allows(page, headers, length, access->include))
+		return 0;
+	script_access_refused(page, location, access->include ?
+	    "the response does not allow it with credentials (Access-Control-Allow-Origin, Access-Control-Allow-Credentials)" :
+	    "the response does not allow it (Access-Control-Allow-Origin)");
+	return EACCES;
+}
+
 /*
  * Makes a script's request and waits for it (a synchronous XMLHttpRequest):
  * the method, headers and body go with it, done is called before this
@@ -683,7 +785,10 @@ script_request_sync(
 	struct page *page;
 	struct net_response response;
 	struct net_send send;
+	struct script_access access;
 	struct wb_buffer location;
+	int opaque;
+	int remote;
 	int error;
 
 	/* The location, resolved against this page. */
@@ -692,6 +797,11 @@ script_request_sync(
 		return EINVAL;
 	wb_buffer_init(&location);
 	error = page_resolve_href(page, request->href, &location);
+	remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
+	memset(&access, 0, sizeof(access));
+	access.credentials = NET_CREDENTIALS_INCLUDE;
+	if (error == 0 && remote)
+		error = script_access_start(page, request, wb_buffer_string(&location), &access);
 	if (error != 0) {
 		wb_buffer_release(&location);
 		return error;
@@ -703,12 +813,19 @@ script_request_sync(
 	send.headers = request->headers;
 	send.body = request->body;
 	send.body_length = request->body_length;
+	send.credentials = access.credentials;
 	net_response_init(&response);
 	error = page_send_response_now(page, wb_buffer_string(&location), NET_FETCH_SCRIPT_API, &send, &response);
+	opaque = 0;
+	if (error == 0 && remote)
+		error = script_access_check(page, &access, wb_buffer_string(&location), wb_buffer_string(&response.url),
+		    wb_buffer_string(&response.headers), response.headers.length, &opaque);
 	wb_buffer_release(&location);
 
 	/* The binding copies what it keeps before the response goes. */
-	if (error == 0) {
+	if (error == 0 && opaque) {
+		done(done_context, 0, 0, "", "", NULL, 0);
+	} else if (error == 0) {
 		done(done_context, 0, response.status, wb_buffer_string(&response.url), wb_buffer_string(&response.headers),
 		    response.body.data, response.body.length);
 	} else {
@@ -734,6 +851,7 @@ script_request(
 	struct page *page;
 	struct page_fetch_request *entry;
 	struct net_send send;
+	struct script_access access;
 	struct wb_buffer location;
 	struct wb_buffer bytes;
 	struct wb_buffer final_url;
@@ -753,6 +871,9 @@ script_request(
 	error = page_resolve_href(page, request->href, &location);
 	remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
 	plain = request->method == NULL || strcmp(request->method, "GET") == 0;
+	memset(&access, 0, sizeof(access));
+	if (error == 0 && remote)
+		error = script_access_start(page, request, wb_buffer_string(&location), &access);
 
 	/* A web resource runs with the same loader as images and inserted scripts. */
 	if (error == 0 && page->loader != NULL && remote) {
@@ -764,11 +885,13 @@ script_request(
 			entry->page = page;
 			entry->done = done;
 			entry->done_context = done_context;
+			entry->access = access;
 			memset(&send, 0, sizeof(send));
 			send.method = request->method;
 			send.headers = request->headers;
 			send.body = request->body;
 			send.body_length = request->body_length;
+			send.credentials = access.credentials;
 			error = wb_vector_push(&page->fetches, &entry);
 			if (error == 0) {
 				kept = 1;
@@ -794,20 +917,27 @@ script_request(
 	/* Without a loader a web resource is read at once (blocking), with the method, headers and body. */
 	if (error == 0 && remote) {
 		struct net_response response;
+		int opaque;
 
 		memset(&send, 0, sizeof(send));
 		send.method = request->method;
 		send.headers = request->headers;
 		send.body = request->body;
 		send.body_length = request->body_length;
+		send.credentials = access.credentials;
 		error = net_http_fetch_send(page_cookies(page), wb_buffer_string(&location), &send, &response);
+		opaque = 0;
 		if (error == 0)
+			error = script_access_check(page, &access, wb_buffer_string(&location), wb_buffer_string(&response.url),
+			    wb_buffer_string(&response.headers), response.headers.length, &opaque);
+		if (error == 0 && opaque)
+			done(done_context, 0, 0, "", "", NULL, 0);
+		else if (error == 0)
 			done(done_context, 0, response.status, wb_buffer_string(&response.url), wb_buffer_string(&response.headers),
 			    response.body.data, response.body.length);
 		else
 			done(done_context, error, 0, NULL, "", NULL, 0);
-		if (error == 0)
-			net_response_release(&response);
+		net_response_release(&response);
 		wb_buffer_release(&location);
 		return 0;
 	}
@@ -872,7 +1002,10 @@ script_fetch_arrived(
 	struct page_fetch_request *entry;
 	const char *response_url;
 	const char *headers;
+	const unsigned char *bytes;
+	size_t length;
 	int response_status;
+	int opaque;
 	int error;
 
 	/* The result remains valid for the duration of this loader callback. */
@@ -883,16 +1016,25 @@ script_fetch_arrived(
 	response_status = 0;
 	response_url = NULL;
 	headers = "";
-	if (error == 0) {
+	bytes = NULL;
+	length = 0;
+	opaque = 0;
+	if (error == 0)
+		error = script_access_check(entry->page, &entry->access, wb_buffer_string(&response->url), wb_buffer_string(&response->url),
+		    wb_buffer_string(&response->headers), response->headers.length, &opaque);
+	if (error == 0 && opaque) {
+		response_url = "";
+	} else if (error == 0) {
 		response_status = response->status;
 		response_url = wb_buffer_string(&response->url);
 		headers = wb_buffer_string(&response->headers);
+		bytes = response->body.data;
+		length = response->body.length;
 	}
 
 	/* Settlement queues Promise jobs, which this task then runs; the entry is gone before the script can cancel it. */
 	script_fetch_unlink(entry);
-	entry->done(entry->done_context, error, response_status, response_url, headers,
-	    response->body.data, response->body.length);
+	entry->done(entry->done_context, error, response_status, response_url, headers, bytes, length);
 	(void)bind_checkpoint(entry->page->window);
 	free(entry);
 }

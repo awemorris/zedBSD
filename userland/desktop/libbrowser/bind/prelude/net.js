@@ -539,7 +539,7 @@
       if (signal && signal.aborted) { reject(abortReason()); return; }
       headers = new Headers(request._headers);
       if (!headers.has('referer') && g.location && /^https?:/.test(g.location.href)) headers.set('referer', g.location.href.split('#')[0]);
-      if (!headers.has('origin') && g.location && /^https?:/.test(g.location.href) && (request._method !== 'GET' && request._method !== 'HEAD' || !sameOrigin(request._url)))
+      if (!headers.has('origin') && g.location && /^https?:/.test(g.location.href) && (request._method !== 'GET' && request._method !== 'HEAD' || request._mode === 'cors'))
         headers.set('origin', g.location.origin);
       body = request._body;
       if (/^(data|blob|file):/i.test(request._url)) headers = new Headers();
@@ -547,6 +547,14 @@
         if (finished) return;
         finished = true;
         if (error !== 0) { if (signal && onabort) signal.removeEventListener('abort', onabort); reject(networkError()); return; }
+        if (status === 0 && request._mode === 'no-cors') {
+          // Another origin's response to a no-cors request: opaque (no status, headers, URL or body).
+          if (signal && onabort) signal.removeEventListener('abort', onabort);
+          response = new Response(null, { status: 200, headers: new Headers() });
+          response._status = 0; response._statusText = ''; response._url = ''; response._type = 'opaque';
+          resolve(response);
+          return;
+        }
         response = new Response(null, { status: status < 200 ? 200 : status, headers: new Headers() });
         if (!(status === 204 || status === 205 || status === 304 || request._method === 'HEAD')) { response._body = new Uint8Array(buffer); response._owned = true; }
         if (signal && onabort && response._body === null) signal.removeEventListener('abort', onabort);
@@ -555,7 +563,7 @@
         response._headers = parseHeaderLines(lines);
         response._url = finalUrl;
         response._redirected = finalUrl !== request._url.split('#')[0] && finalUrl !== request._url;
-        response._type = sameOrigin(request._url) ? 'basic' : 'cors';
+        response._type = sameOrigin(request._url) && sameOrigin(finalUrl) ? 'basic' : 'cors';
         if (response._headers.get('content-type') === null && /^data:/i.test(request._url)) {
           response._headers.set('content-type', dataUrlType(request._url));
         }
@@ -858,7 +866,7 @@
       if (b.src !== null && !headers.has('content-type') && b.type) headers.set('content-type', b.type);
       if (!headers.has('x-requested-with') && false) headers.set('x-requested-with', 'XMLHttpRequest');
       if (!headers.has('referer') && /^https?:/.test(g.location.href)) headers.set('referer', g.location.href.split('#')[0]);
-      if (!headers.has('origin') && /^https?:/.test(g.location.href) && (this._method !== 'GET' && this._method !== 'HEAD' || !sameOrigin(this._url)))
+      if (!headers.has('origin') && /^https?:/.test(g.location.href))
         headers.set('origin', g.location.origin);
       if (/^(data|blob|file):/i.test(this._url)) headers = new Headers();
       this._sent = true;
