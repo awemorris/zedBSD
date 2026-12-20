@@ -200,6 +200,7 @@ static void list_grow_shape(const struct list_shape *shape, layout_unit amount, 
 static void list_outline(struct list_walk *walk, const struct layout_box *box);
 static float list_inline_opacity(const struct layout_box *box);
 static float list_layer_opacity(const struct layout_box *layer, const struct layout_box *top);
+static void list_layer_scale(struct list_walk *walk, size_t first, const struct layout_box *layer, const struct layout_box *top);
 static int list_clip_path(struct list_walk *walk, const struct layout_box *box);
 static void list_borders(struct list_walk *walk, const struct layout_box *box);
 static int list_point_borders(struct list_walk *walk, const struct layout_box *box);
@@ -453,6 +454,7 @@ paint_build_items(
 		list_pin_box(&walk, layer);
 		first = list->items.count;
 		list_box(&walk, layer, layer, 0);
+		list_layer_scale(&walk, first, layer, NULL);
 		if (fade < 1.0f)
 			list_fade(&walk, first, fade);
 		while (clips > 0) {
@@ -4025,7 +4027,7 @@ list_fade(
  * Scales the items added since an index about the box's transform-origin by
  * its transform scale: positions and sizes, the glyphs'
  * advances and the font's size.  A positioned box inside is painted in its
- * own turn and is not scaled with it.
+ * own turn and is scaled there (list_layer_scale).
  */
 static void
 list_scale(
@@ -4141,6 +4143,28 @@ list_layer_opacity(
 
 	/* The product. */
 	return opacity;
+}
+
+/*
+ * Scales what was painted for a layer since first by its ancestors'
+ * transform scales, the nearest first, up to top (that one included; NULL:
+ * up to the root): a layer is painted in its own turn, apart from theirs.
+ */
+static void
+list_layer_scale(
+	struct list_walk *walk,
+	size_t first,
+	const struct layout_box *layer,
+	const struct layout_box *top)
+{
+	const struct layout_box *up;
+
+	/* Each ancestor that scales, up to the top. */
+	for (up = layer->parent; up != NULL; up = up->parent) {
+		list_scale(walk, first, up);
+		if (up == top)
+			break;
+	}
 }
 
 /*
@@ -4897,6 +4921,7 @@ list_vt_paint(
 			clips = list_layer_clips(&sub, layer, 1);
 			first = sub.list->items.count;
 			list_box(&sub, layer, layer, 0);
+			list_layer_scale(&sub, first, layer, NULL);
 			if (fade < 1.0f)
 				list_fade(&sub, first, fade);
 			while (clips > 0) {
@@ -4932,6 +4957,7 @@ list_vt_paint(
 			clips = list_layer_clips(&sub, layer, 1);
 			first = sub.list->items.count;
 			list_box(&sub, layer, layer, 0);
+			list_layer_scale(&sub, first, layer, capture);
 			if (fade < 1.0f)
 				list_fade(&sub, first, fade);
 			while (clips > 0) {
