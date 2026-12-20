@@ -24,7 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The most messages that wait for one end in transit (a message more is dropped). */
+/* The most messages that wait for one end in transit or in a frame's inbox (past it the end is cut: what is sent to it after is dropped). */
 #define PORTS_PENDING_MAX	4096U
 
 /* What an end is now. */
@@ -206,6 +206,7 @@ view_ports_send(
 	if (end == NULL)
 		return 0;
 	if (status == ENOBUFS) {
+		/* The end is cut: no number is taken, so the home waits for none. */
 		end->cut = 1;
 		ports_discard(ports, tape);
 		return 0;
@@ -457,8 +458,12 @@ ports_find(
 }
 
 /*
- * Routes a message to an end by the end's state; the tape is the registry's
- * from now on (gone, kept or queued).  A message that cannot be kept or
+ * Routes a message to an end by the end's state.  Reports 0, when the tape is
+ * the registry's from now on (gone, kept or queued), or ENOBUFS, when bounded
+ * and the end's queue (in transit, or the inbox of its frame) is full: the
+ * tape stays the caller's and the end is left as it was.  bounded is for a
+ * message being sent; one that has a number already is never bounded.
+ * Otherwise a message that cannot be kept or
  * queued for an end that is alive is dropped and the end closed: the numbers
  * would have a gap, and the end's home would wait for the message for ever.
  * The list of ends may move then, so no caller uses a pointer to an end after

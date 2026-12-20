@@ -28,7 +28,8 @@
  *   of the message it receives first; 0 when the end is closed.
  * - portPost(end, value, transfer, source): sends a message from an end.
  * - portRequeue(end, seq, value, transfer, failed): sends a message again to
- *   an end under its number (an unwritable one as a gap that is filled).
+ *   an end under its number (an unwritable one as a gap that is filled);
+ *   true when it went as written, false when it went as an empty tape.
  * - portMove(end, next): the end is carried; its next home receives the
  *   message numbered next first.
  * - portClose(end).
@@ -518,7 +519,8 @@ port_post(
  * portRequeue(end, seq, value, transfer, failed): sends a message again to an
  * end under the number it has.  A message that is failed, or that cannot be
  * written, goes as an empty tape: its number is still taken, so the end's
- * home does not wait for it.
+ * home does not wait for it.  Gives true when the message went as written,
+ * false when it went as an empty tape.
  */
 static int
 port_requeue(
