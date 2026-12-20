@@ -83,6 +83,7 @@ enum computed_property {
 	COMPUTED_BACKGROUND_COLOR,
 	COMPUTED_BACKGROUND_IMAGE,
 	COMPUTED_OPACITY,
+	COMPUTED_BOX_SHADOW,
 	COMPUTED_TEXT_SHADOW,
 	COMPUTED_BACKDROP_FILTER,
 	COMPUTED_FILTER,
@@ -281,6 +282,7 @@ static int computed_decoration_append(struct wb_units *out, const struct wb_unit
 static int computed_decoration(const struct css_style *style, struct wb_units *out);
 static int computed_touch_action(const struct css_style *style, struct wb_units *out);
 static int computed_text_shadow(const struct css_style *style, struct wb_units *out);
+static int computed_box_shadow(const struct css_style *style, struct wb_units *out);
 static int computed_backdrop_filter(const struct css_style *style, struct wb_units *out);
 static int computed_filter_list(const struct css_filter *filters, int count, struct wb_units *out);
 
@@ -444,6 +446,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "background-color", COMPUTED_BACKGROUND_COLOR },
 	{ "background-image", COMPUTED_BACKGROUND_IMAGE },
 	{ "opacity", COMPUTED_OPACITY },
+	{ "box-shadow", COMPUTED_BOX_SHADOW },
 	{ "text-shadow", COMPUTED_TEXT_SHADOW },
 	{ "backdrop-filter", COMPUTED_BACKDROP_FILTER },
 	{ "filter", COMPUTED_FILTER },
@@ -2122,6 +2125,9 @@ computed_write_keyword(
 	case COMPUTED_FILTER:
 		error = computed_filter_list(style->filters, style->filter_count, out);
 		break;
+	case COMPUTED_BOX_SHADOW:
+		error = computed_box_shadow(style, out);
+		break;
 	case COMPUTED_TEXT_SHADOW:
 		error = computed_text_shadow(style, out);
 		break;
@@ -3771,6 +3777,57 @@ computed_text_shadow(
 		error = computed_ascii(" ", out);
 	if (error == 0)
 		error = computed_pixels(shadow->blur, out);
+	return error;
+}
+
+/*
+ * Serializes the box shadows in their declared order, each as its color, its
+ * offset, blur and spread in pixels and inset last, or none.
+ */
+static int
+computed_box_shadow(
+	const struct css_style *style,
+	struct wb_units *out)
+{
+	const struct css_shadow *shadow;
+	double blur;
+	int index;
+	int error;
+
+	/* No shadow. */
+	if (style->shadows == NULL || style->shadow_count <= 0)
+		return computed_ascii("none", out);
+
+	/* Each shadow, separated by a comma. */
+	error = 0;
+	for (index = 0; index < style->shadow_count && error == 0; index++) {
+		shadow = &style->shadows[index];
+		if (index != 0)
+			error = computed_ascii(", ", out);
+
+		/* The color, then the offsets, the blur (never negative) and the spread. */
+		if (error == 0)
+			error = computed_color(shadow->color, out);
+		if (error == 0)
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_pixels(shadow->x, out);
+		if (error == 0)
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_pixels(shadow->y, out);
+		if (error == 0)
+			error = computed_ascii(" ", out);
+		blur = shadow->blur < 0.0f ? 0.0 : (double)shadow->blur;
+		if (error == 0)
+			error = computed_pixels(blur, out);
+		if (error == 0)
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_pixels(shadow->spread, out);
+		if (error == 0 && shadow->inset)
+			error = computed_ascii(" inset", out);
+	}
 	return error;
 }
 
