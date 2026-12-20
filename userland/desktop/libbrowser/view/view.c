@@ -100,6 +100,9 @@
 /* How long work under way (a fetch, a frame's load) keeps a settle of a view of its own threads past its budget, in milliseconds. */
 #define VIEW_SETTLE_NETWORK_MS	30000.0
 
+/* The largest budget, in milliseconds, that a headless settle accepts. */
+#define VIEW_SETTLE_BUDGET_MAX	3600000.0
+
 /* How many of the caller's image views the view keeps a framebuffer for (a swapchain's images, and a few more). */
 #define VIEW_FRAMEBUFFERS_MAX	8U
 
@@ -2580,8 +2583,10 @@ browser_view_commit_text(
  * Brings the page to rest for a headless caller: the page being fetched
  * arrives (and the requests its scripts start are waited for, at most
  * VIEW_SETTLE_NETWORK_MS past budget, then ETIMEDOUT), the page's timers
- * run on a virtual clock up to budget milliseconds, and with BROWSER_SETTLE_LAYOUT the page is laid out, the
- * images its layout asked for arrive, and it is laid out again with them.
+ * run on a virtual clock up to budget milliseconds, and with
+ * BROWSER_SETTLE_LAYOUT the page is laid out, the images its layout asked
+ * for arrive, and it is laid out again with them.  A budget that is not a
+ * number counts as 0 and a huge one as VIEW_SETTLE_BUDGET_MAX.
  * In a view of its own threads the script thread runs the page on its own
  * clock instead until it is at rest (view_settle_state) and commits it.
  * Returns ENOENT when no page is shown (its load failed, which the load
@@ -2600,6 +2605,12 @@ browser_view_settle(
 	int settled;
 	int error;
 	int windowed;
+
+	/* A budget that is not a number or is out of range cannot be cast or added to a clock. */
+	if (!(budget == budget))
+		budget = 0;
+	if (budget > VIEW_SETTLE_BUDGET_MAX)
+		budget = VIEW_SETTLE_BUDGET_MAX;
 
 	/* A view of its own threads is settled by its script thread. */
 	windowed = view_front_window(view);

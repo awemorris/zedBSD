@@ -2018,6 +2018,7 @@ script_settle_rounds(
 	double wait;
 	double elapsed;
 	double network_waited;
+	double limit;
 	double next;
 	int rounds;
 	int found;
@@ -2048,7 +2049,10 @@ script_settle_rounds(
 		/* Pending real responses need descriptor progress before the virtual clock can leap ahead. */
 		if (page->frame_loads.count != 0 || images || requests) {
 			/* Unfinished real work cannot be reported as settled at an exhausted bound. */
-			if (network_waited >= SCRIPT_SETTLE_NETWORK_MS)
+			limit = SCRIPT_SETTLE_NETWORK_MS;
+			if (requests && budget > 0)
+				limit += budget;
+			if (network_waited >= limit)
 				return ETIMEDOUT;
 			if (page->frame_loads.count != 0 && page->now >= budget)
 				return ETIMEDOUT;
