@@ -736,6 +736,7 @@ int bind_frame_scripts_allowed(struct dom_element *element);
 int bind_window_view(struct bind_window *viewer, struct bind_window *target, vm_value *result);
 int bind_window_reachable(struct bind_window *viewer, struct bind_window *target);
 int bind_frame_install(struct bind_window *parent, struct dom_element *element, struct dom_document *document, struct bind_window **window);
+int bind_frame_initial(struct bind_window *parent, struct dom_element *element, struct bind_window **window);
 int bind_remote_child(struct bind_window *viewer, struct dom_element *element, vm_value *result);
 int bind_remote_relative(struct bind_window *window, int kind, vm_value *result);
 void bind_remote_trace(struct vm_heap *heap, struct bind_window *window);
@@ -883,6 +884,8 @@ int bind_split_classes(struct vm_realm *realm, const struct vm_string *classes, 
 /* The geometry of elements and the window's scrolling (geometry.c). */
 int bind_geometry_install(struct bind_window *window);
 int bind_element_padding_origin(struct bind_window *window, struct dom_element *element, double *x, double *y);
+void bind_window_scroll(const struct bind_window *window, double *x, double *y);
+void bind_window_scroll_move(struct bind_window *window, double x, double y);
 int bind_get_bounding_client_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_get_client_rects(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_client_width(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1061,7 +1064,7 @@ int bind_listeners_find_handler(const struct bind_listeners *listeners, const st
 void bind_listeners_remove(struct bind_listeners *listeners, size_t index);
 
 /* Event handlers (handler.c). */
-int bind_define_handlers(struct bind_window *window, struct vm_object *prototype);
+int bind_define_handlers(struct bind_window *window, struct vm_object *prototype, int interface);
 int bind_handler_prepare(struct bind_window *window, vm_value current, struct vm_string *type);
 int bind_handler_attribute_type(const struct dom_element *element, const struct vm_string *name);
 int bind_handler_attribute_changed(struct bind_window *window, struct dom_element *element, int type_index, int existed);

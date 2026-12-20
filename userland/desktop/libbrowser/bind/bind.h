@@ -454,6 +454,8 @@ struct bind_authenticator_calls {
 #define BIND_FOCUS_HIDDEN	3
 #define BIND_FOCUS_DIALOG	4
 #define BIND_FOCUS_POPOVER	5
+/* Or-ed into a focus()'s how: the scroll stays (preventScroll); otherwise the element is brought into view. */
+#define BIND_FOCUS_KEEP_SCROLL	0x100
 
 struct bind_host {
 	void *context;
@@ -511,6 +513,9 @@ struct bind_host {
 	struct dom_node *(*element_at)(void *context, double x, double y);
 	/* The same for a frame's document: the top element of that window's own layout (NULL when it has none). */
 	struct dom_node *(*child_element_at)(void *context, struct bind_window *window, double x, double y);
+	/* The same for a frame's document: its laid out width and height, and a scroll its scripts ask for (kept inside the document, in its scroll_x and scroll_y). */
+	void (*child_document_size)(void *context, struct bind_window *window, double *width, double *height);
+	void (*child_scroll_to)(void *context, struct bind_window *window, double x, double y);
 	/*
 	 * An element's capture of a pointer (BIND_CAPTURE_*): set it, release it, or tell whether it holds it (*answer).  ENOENT
 	 * says the pointer is not active, EINVAL that the element is not in a document (may be NULL: no pointer is active).
@@ -674,6 +679,8 @@ void bind_window_advance_time(struct bind_window *window, double now);
 void bind_window_set_viewport(struct bind_window *window, int width, int height);
 /* A document's viewport (the document node) or an element was scrolled; user: by the user (its scrollend waits until the scrolls settle). 0 or ENOMEM. */
 int bind_note_scroll(struct dom_node *target, int user);
+/* Scrolls so that an element is in view as focus() does (its scroll containers, document and frames, centered where it is out of view, to the nearer edge where it is partly in it). */
+void bind_scroll_focus_into_view(struct bind_window *window, struct dom_element *element);
 void bind_window_set_color_scheme(struct bind_window *window, int dark);
 void bind_window_set_ready_state(struct bind_window *window, const char *state);
 int bind_window_update_ready_state(struct bind_window *window, const char *state);

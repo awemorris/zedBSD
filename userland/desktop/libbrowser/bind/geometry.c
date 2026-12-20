@@ -96,6 +96,8 @@ struct geometry_rect_member {
 static int geometry_measure(struct vm_realm *realm, vm_value this_value, int part, vm_value *result);
 static int geometry_element_this(struct vm_realm *realm, vm_value this_value, struct dom_element **element);
 static int geometry_box(struct bind_window *window, struct dom_element *element, struct bind_box *box);
+static int geometry_target(struct bind_window *window, struct dom_element *anchor, const double *part, struct bind_box *box);
+static void geometry_reveal(struct bind_window *window, struct dom_element *element, int block_align, int inline_align);
 static void geometry_element_scroll(struct bind_window *window, struct dom_element *element, double x, int given_x, double y, int given_y);
 static int geometry_is_root(const struct bind_window *window, const struct dom_element *element);
 static void geometry_scroll(const struct bind_window *window, double *x, double *y);
@@ -892,8 +894,12 @@ enum {
 	ALIGN_START,
 	ALIGN_END,
 	ALIGN_CENTER,
-	ALIGN_NEAREST
+	ALIGN_NEAREST,
+	ALIGN_CENTER_IF_NEEDED
 };
+
+/* How many frames a target is brought into view through (as page_frame_owner goes). */
+#define GEOMETRY_FRAME_DEPTH	16
 
 /* Reads a scrollIntoView alignment option ("start", "end", "center" or "nearest"); the default stays when it is absent. */
 static int
@@ -948,6 +954,14 @@ geometry_align_distance(
 			return t0 - s0;
 		return t1 - s1;
 	}
+	if (align == ALIGN_CENTER_IF_NEEDED) {
+		/* Inside the port, or over all of it, stays; partly in, the nearer edge; out of it, the center. */
+		if ((t0 >= s0 && t1 <= s1) || (t0 <= s0 && t1 >= s1))
+			return 0.0;
+		if (t1 > s0 && t0 < s1)
+			return geometry_align_distance(ALIGN_NEAREST, flip, t0, t1, s0, s1);
+		return (t0 + t1) / 2.0 - (s0 + s1) / 2.0;
+	}
 	if (align == ALIGN_CENTER)
 		return (t0 + t1) / 2.0 - (s0 + s1) / 2.0;
 	if ((align == ALIGN_START) != (flip != 0))
@@ -970,19 +984,9 @@ bind_scroll_into_view(
 {
 	struct bind_window *window;
 	struct dom_element *element;
-	struct dom_element *scroller;
-	const struct dom_node *walk;
-	struct bind_box box;
-	struct bind_box port;
 	vm_value argument;
-	double scroll_x;
-	double scroll_y;
-	double y;
-	double dx;
-	double dy;
 	int block_align;
 	int inline_align;
-	int found;
 	int status;
 
 	/* The element and where its edges go. */
@@ -1004,42 +1008,152 @@ bind_scroll_into_view(
 		block_align = ALIGN_END;
 	}
 
-	/* Nothing moves for an element without a box. */
-	found = geometry_box(window, element, &box);
-	if (!found)
-		return 0;
-
-	/* The scroll containers around it, nearest first (the root and the body scroll with the document). */
-	for (walk = dom_flat_parent(&element->node); walk != NULL; walk = dom_flat_parent(walk)) {
-		if (walk->type != DOM_ELEMENT)
-			continue;
-		scroller = (struct dom_element *)walk;
-		if (walk->parent == &window->document->node || (walk->parent != NULL && walk->parent->parent == &window->document->node))
-			continue;
-		if (!geometry_box(window, scroller, &port) || !port.block || !port.scrolls)
-			continue;
-		found = geometry_box(window, element, &box);
-		if (!found)
-			return 0;
-
-		/* The block axis is the vertical one in a horizontal writing mode. */
-		dx = geometry_align_distance(port.scroll_vertical ? block_align : inline_align, port.scroll_flip_x, box.x, box.x + box.width,
-		    port.x + port.border_left, port.x + port.width - port.border_right);
-		dy = geometry_align_distance(port.scroll_vertical ? inline_align : block_align, port.scroll_flip_y, box.y, box.y + box.height,
-		    port.y + port.border_top, port.y + port.height - port.border_bottom);
-		geometry_element_scroll(window, scroller, scroller->scroll_x + dx, 1, scroller->scroll_y + dy, 1);
-	}
-
-	/* The document scrolls down to the block edge. */
-	found = geometry_box(window, element, &box);
-	if (!found)
-		return 0;
-	geometry_scroll(window, &scroll_x, &scroll_y);
-	y = scroll_y + geometry_align_distance(block_align, 0, box.y, box.y + box.height, scroll_y, scroll_y + window->viewport_height);
-
-	/* Succeeded: the document scrolls there. */
-	geometry_scroll_move(window, scroll_x, y);
+	/* Succeeded: the element's scroll containers, document and frames move. */
+	geometry_reveal(window, element, block_align, inline_align);
 	return 0;
+}
+
+/*
+ * Finds where a target is in its window's document, in CSS pixels: the anchor's border box, or the part of it that
+ * starts part[0], part[1] from its top left and is part[2] by part[3] (part NULL for all of it).  Reports whether the
+ * anchor has a box.
+ */
+static int
+geometry_target(
+	struct bind_window *window,
+	struct dom_element *anchor,
+	const double *part,
+	struct bind_box *box)
+{
+	int found;
+
+	found = geometry_box(window, anchor, box);
+	if (!found)
+		return 0;
+	if (part != NULL) {
+		box->x += part[0];
+		box->y += part[1];
+		box->width = part[2];
+		box->height = part[3];
+	}
+	return 1;
+}
+
+/*
+ * Scrolls so that an element is in view, as scrollIntoView and focus() do: the scroll containers around it, nearest first,
+ * then its document (down to the block edge; the document does not scroll sideways), then, for an element of an iframe's
+ * document, the same in the document the iframe is in, for the part of the iframe's content box the element is in.  An element without a box moves nothing.
+ */
+static void
+geometry_reveal(
+	struct bind_window *window,
+	struct dom_element *element,
+	int block_align,
+	int inline_align)
+{
+	struct bind_window *parent;
+	struct dom_element *anchor;
+	struct dom_element *scroller;
+	struct dom_element *frame;
+	const struct dom_node *walk;
+	const double *part;
+	struct bind_box box;
+	struct bind_box port;
+	double piece[4];
+	double scroll_x;
+	double scroll_y;
+	double width;
+	double height;
+	double left;
+	double top;
+	double right;
+	double bottom;
+	double y;
+	double dx;
+	double dy;
+	int depth;
+
+	anchor = element;
+	part = NULL;
+	for (depth = 0; depth < GEOMETRY_FRAME_DEPTH; depth++) {
+		/* Nothing moves for a target without a box. */
+		if (!geometry_target(window, anchor, part, &box))
+			return;
+
+		/* The scroll containers around it, nearest first (the root and the body scroll with the document). */
+		for (walk = dom_flat_parent(&anchor->node); walk != NULL; walk = dom_flat_parent(walk)) {
+			if (walk->type != DOM_ELEMENT)
+				continue;
+			scroller = (struct dom_element *)walk;
+			if (walk->parent == &window->document->node || (walk->parent != NULL && walk->parent->parent == &window->document->node))
+				continue;
+			if (!geometry_box(window, scroller, &port) || !port.block || !port.scrolls)
+				continue;
+			if (!geometry_target(window, anchor, part, &box))
+				return;
+
+			/* The block axis is the vertical one in a horizontal writing mode. */
+			dx = geometry_align_distance(port.scroll_vertical ? block_align : inline_align, port.scroll_flip_x, box.x, box.x + box.width,
+			    port.x + port.border_left, port.x + port.width - port.border_right);
+			dy = geometry_align_distance(port.scroll_vertical ? inline_align : block_align, port.scroll_flip_y, box.y, box.y + box.height,
+			    port.y + port.border_top, port.y + port.height - port.border_bottom);
+			geometry_element_scroll(window, scroller, scroller->scroll_x + dx, 1, scroller->scroll_y + dy, 1);
+		}
+
+		/* The document scrolls down to the block edge. */
+		if (!geometry_target(window, anchor, part, &box))
+			return;
+		geometry_scroll(window, &scroll_x, &scroll_y);
+		y = scroll_y + geometry_align_distance(block_align, 0, box.y, box.y + box.height, scroll_y, scroll_y + window->viewport_height);
+		geometry_scroll_move(window, scroll_x, y);
+
+		/* An iframe's document: the iframe that shows it, in its own document, takes the target on. */
+		frame = window->frame;
+		if (frame == NULL || bind_frame_child(&frame->node) != window || frame->node.document == NULL)
+			return;
+		parent = frame->node.document->view;
+		if (parent == NULL || parent == window)
+			return;
+		if (!geometry_box(parent, frame, &port))
+			return;
+
+		/* Where the target is in the iframe's viewport, after its document has scrolled to show it. */
+		if (!geometry_target(window, anchor, part, &box))
+			return;
+		geometry_scroll(window, &scroll_x, &scroll_y);
+		box.x -= scroll_x;
+		box.y -= scroll_y;
+
+		/* The part of the iframe's content box the target is in (all of it when the target is outside). */
+		width = port.width - port.border_left - port.padding_left - port.border_right - port.padding_right;
+		height = port.height - port.border_top - port.padding_top - port.border_bottom - port.padding_bottom;
+		left = box.x < 0.0 ? 0.0 : box.x;
+		top = box.y < 0.0 ? 0.0 : box.y;
+		right = box.x + box.width > width ? width : box.x + box.width;
+		bottom = box.y + box.height > height ? height : box.y + box.height;
+		if (right <= left || bottom <= top) {
+			left = 0.0;
+			top = 0.0;
+			right = width;
+			bottom = height;
+		}
+		piece[0] = port.border_left + port.padding_left + left;
+		piece[1] = port.border_top + port.padding_top + top;
+		piece[2] = right - left;
+		piece[3] = bottom - top;
+		part = piece;
+		anchor = frame;
+		window = parent;
+	}
+}
+
+/* Brings a focused element into view as focus() does (bind.h). */
+void
+bind_scroll_focus_into_view(
+	struct bind_window *window,
+	struct dom_element *element)
+{
+	geometry_reveal(window, element, ALIGN_CENTER_IF_NEEDED, ALIGN_CENTER_IF_NEEDED);
 }
 
 /* Reports how far the document is scrolled across (scrollX and pageXOffset). */
@@ -1128,7 +1242,9 @@ geometry_measure(
 	/* The document's size and scroll, which the root reports. */
 	document_width = 0.0;
 	document_height = 0.0;
-	if (root && window->host.document_size != NULL)
+	if (root && window->frame != NULL && window->host.child_document_size != NULL)
+		window->host.child_document_size(window->host.context, window, &document_width, &document_height);
+	else if (root && window->frame == NULL && window->host.document_size != NULL)
 		window->host.document_size(window->host.context, &document_width, &document_height);
 	geometry_scroll(window, &scroll_x, &scroll_y);
 
@@ -1368,9 +1484,34 @@ geometry_scroll(
 	*x = 0.0;
 	*y = 0.0;
 
-	/* The host's scroll. */
+	/* A frame's document keeps its own; the page's is the host's. */
+	if (window->frame != NULL && window->document != NULL) {
+		*x = window->document->scroll_x;
+		*y = window->document->scroll_y;
+		return;
+	}
 	if (window->host.scroll != NULL)
 		window->host.scroll(window->host.context, x, y);
+}
+
+/* Finds how far the window's document is scrolled (geometry_scroll, for the rest of the binding). */
+void
+bind_window_scroll(
+	const struct bind_window *window,
+	double *x,
+	double *y)
+{
+	geometry_scroll(window, x, y);
+}
+
+/* Scrolls the window's document to a place (geometry_scroll_move, for the rest of the binding). */
+void
+bind_window_scroll_move(
+	struct bind_window *window,
+	double x,
+	double y)
+{
+	geometry_scroll_move(window, x, y);
 }
 
 /* Rounds a measure to whole pixels, halves up. */
@@ -1938,6 +2079,13 @@ geometry_scroll_move(
 	double x,
 	double y)
 {
+	/* A frame's document, which the host keeps inside it. */
+	if (window->frame != NULL) {
+		if (window->host.child_scroll_to != NULL)
+			window->host.child_scroll_to(window->host.context, window, x, y);
+		return;
+	}
+
 	/* Nothing without a host that scrolls. */
 	if (window->host.scroll_to == NULL)
 		return;

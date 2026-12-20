@@ -226,11 +226,13 @@ static const enum fe_type_kind enum_completion_ladder[6] = {FE_TY_INT, FE_TY_UIN
 
 static int parse_external_declaration(struct fe_ctx *ctx);
 static int parse_declspec(struct fe_ctx *ctx, struct fe_declspec *spec, int allow_storage, int allow_implicit);
+static int parse_declspec_nested(struct fe_ctx *ctx, struct fe_declspec *spec, int allow_storage, int allow_implicit);
 static const struct fe_type *declspec_type(struct fe_ctx *ctx, struct fe_declspec *spec);
 static const struct fe_type *parse_struct_or_union(struct fe_ctx *ctx, enum fe_type_kind kind);
 static int parse_member_declarations(struct fe_ctx *ctx, struct fe_record *record);
 static const struct fe_type *parse_enum(struct fe_ctx *ctx);
 static struct fe_declarator *parse_declarator(struct fe_ctx *ctx, int allow_abstract, int allow_named);
+static struct fe_declarator *parse_declarator_nested(struct fe_ctx *ctx, int allow_abstract, int allow_named);
 static int parse_pointers(struct fe_ctx *ctx, struct fe_declarator *declarator);
 static int parse_suffixes(struct fe_ctx *ctx, struct fe_declarator *declarator);
 static int parse_parameters(struct fe_ctx *ctx, struct fe_derive *derive);
@@ -266,6 +268,7 @@ static void claim_vla_nodes(const struct fe_type *type, const struct fe_symbol *
 static void seal_vla_nodes(const struct fe_type *type);
 static void enter_vla_scope(struct fe_ctx *ctx);
 static int check_flexible_member(struct fe_ctx *ctx, struct fe_record *record, struct fe_member *members, unsigned count);
+static void limit_member_depth(struct fe_ctx *ctx, struct fe_member *members, unsigned count);
 static int c99_inline_definition(struct fe_ctx *ctx, struct fe_symbol *symbol);
 static void check_inline_definitions(struct fe_ctx *ctx);
 static int object_is_const(const struct fe_type *type);
@@ -855,6 +858,35 @@ parse_external_declaration(
 }
 
 /*
+ * Parses declaration specifiers as one nesting level: past the limit it is
+ * an error, and the specifiers are left as parse_declspec_nested leaves
+ * them at its start.  Returns 0, or -1 after a diagnostic.
+ */
+static int
+parse_declspec(
+	struct fe_ctx *ctx,
+	struct fe_declspec *spec,
+	int allow_storage,
+	int allow_implicit)
+{
+	const struct fe_token *token;
+	int status;
+
+	/* Past the limit the specifiers are empty, at the place they would start. */
+	status = fe_nest_enter(ctx, "type specifier");
+	if (status != 0) {
+		memset(spec, 0, sizeof(*spec));
+		token = fe_peek(&ctx->lexer, 0);
+		spec->loc = token->loc;
+		return -1;
+	}
+
+	status = parse_declspec_nested(ctx, spec, allow_storage, allow_implicit);
+	fe_nest_leave(ctx);
+	return status;
+}
+
+/*
  * Parses declaration specifiers, with or without storage classes.
  *
  * allow_storage is DECL_STORAGE_NONE, DECL_STORAGE_ANY or
@@ -862,7 +894,7 @@ parse_external_declaration(
  * be left out.  Returns 0, or -1 after a diagnostic.
  */
 static int
-parse_declspec(
+parse_declspec_nested(
 	struct fe_ctx *ctx,
 	struct fe_declspec *spec,
 	int allow_storage,
@@ -1876,6 +1908,8 @@ parse_member_declarations(
 	if (status != 0)
 		failed = 1;
 
+	limit_member_depth(ctx, (struct fe_member *)members.items, count);
+
 	status = fe_record_complete(ctx, record, (const struct fe_member *)members.items, count);
 	if (status != 0)
 		failed = 1;
@@ -1888,6 +1922,38 @@ parse_member_declarations(
 
 	/* Succeeded: the record is complete. */
 	return 0;
+}
+
+/*
+ * Keeps the depth of a struct or union within FE_NESTING_MAX: the members
+ * whose type is too deep to be a member of it are diagnosed once for the
+ * record, and each takes the type int, so a chain of records cannot grow past
+ * the limit.
+ */
+static void
+limit_member_depth(
+	struct fe_ctx *ctx,
+	struct fe_member *members,
+	unsigned count)
+{
+	unsigned index;
+	unsigned depth;
+	int reported;
+
+	/* Looks at every member in order. */
+	reported = 0;
+	for (index = 0; index < count; index++) {
+		depth = fe_type_depth(members[index].type);
+		if (depth < FE_NESTING_MAX)
+			continue;
+
+		if (reported == 0) {
+			zc_error(ctx->diag, &members[index].loc, "type is nested too deeply (the limit is %u levels)", (unsigned)FE_NESTING_MAX);
+			reported = 1;
+		}
+
+		members[index].type = ctx->basic[FE_TY_INT];
+	}
 }
 
 /*
@@ -2914,9 +2980,28 @@ enum_has_enumerator(
 	return 0;
 }
 
-/* Parses a declarator, abstract or named as allowed. */
+/* Parses a declarator as one nesting level; NULL after a diagnostic. */
 static struct fe_declarator *
 parse_declarator(
+	struct fe_ctx *ctx,
+	int allow_abstract,
+	int allow_named)
+{
+	struct fe_declarator *declarator;
+	int status;
+
+	status = fe_nest_enter(ctx, "declarator");
+	if (status != 0)
+		return NULL;
+
+	declarator = parse_declarator_nested(ctx, allow_abstract, allow_named);
+	fe_nest_leave(ctx);
+	return declarator;
+}
+
+/* Parses a declarator, abstract or named as allowed. */
+static struct fe_declarator *
+parse_declarator_nested(
 	struct fe_ctx *ctx,
 	int allow_abstract,
 	int allow_named)
@@ -3693,26 +3778,43 @@ declarator_derive(
 	const struct fe_type *base)
 {
 	const struct fe_type *type;
+	const struct fe_type *derived;
 	unsigned index;
+	int too_deep;
 
 	/* The pointers apply to the specifiers' type first, left to right. */
 	type = base;
-	for (index = 0; index < declarator->pointer_count; index++) {
+	too_deep = 0;
+	for (index = 0; index < declarator->pointer_count && too_deep == 0; index++) {
 		/* A restrict pointer to a function is not a restrict pointer to an object or incomplete type. */
 		if ((declarator->pointers[index].quals & FE_QUAL_RESTRICT) != 0 &&
 		    ctx->options->standard != FE_STD_C89 &&
 		    type->kind == FE_TY_FUNCTION)
 			zc_error(ctx->diag, &declarator->pointers[index].loc, "restrict requires a pointer to an object type");
 
-		type = apply_derive(ctx, &declarator->pointers[index], type);
+		/* A type deeper than the limit is refused once: the type stays what it was, and no derivation after it is applied. */
+		derived = apply_derive(ctx, &declarator->pointers[index], type);
+		if (fe_type_depth(derived) > FE_NESTING_MAX) {
+			zc_error(ctx->diag, &declarator->pointers[index].loc, "type is nested too deeply (the limit is %u levels)", (unsigned)FE_NESTING_MAX);
+			too_deep = 1;
+		} else {
+			type = derived;
+		}
 	}
 
 	/* The suffixes apply from the right, so "a[2][3]" is an array of 2 arrays of 3. */
-	for (index = declarator->suffix_count; index > 0; index--)
-		type = apply_derive(ctx, &declarator->suffixes[index - 1], type);
+	for (index = declarator->suffix_count; index > 0 && too_deep == 0; index--) {
+		derived = apply_derive(ctx, &declarator->suffixes[index - 1], type);
+		if (fe_type_depth(derived) > FE_NESTING_MAX) {
+			zc_error(ctx->diag, &declarator->suffixes[index - 1].loc, "type is nested too deeply (the limit is %u levels)", (unsigned)FE_NESTING_MAX);
+			too_deep = 1;
+		} else {
+			type = derived;
+		}
+	}
 
 	/* A parenthesized declarator then works on the type built so far. */
-	if (declarator->inner != NULL)
+	if (declarator->inner != NULL && too_deep == 0)
 		type = declarator_derive(ctx, declarator->inner, type);
 
 	/* Succeeded: the type the derivations give. */

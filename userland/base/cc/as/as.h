@@ -348,6 +348,7 @@ struct as_ctx {
 	const char *file_symbol;	/* .file name, or NULL */
 	unsigned flags;			/* as_set_flag bits */
 	int64_t target_state[AS_TARGET_STATE_SLOTS];	/* as_set_state values, all 0 at the start */
+	unsigned expr_depth;		/* the parentheses open in the expression being read */
 };
 
 #endif

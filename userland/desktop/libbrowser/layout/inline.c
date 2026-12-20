@@ -1546,10 +1546,17 @@ inline_finish_line(
 			align = CSS_TEXT_ALIGN_LEFT;
 	}
 
-	/* The room goes half to each side, or all to the left. */
+	/* A line too long for its room starts at its start edge and overflows its end edge, whatever its alignment. */
+	if (room < 0) {
+		align = CSS_TEXT_ALIGN_LEFT;
+		if (box->style->direction == CSS_DIRECTION_RTL)
+			align = CSS_TEXT_ALIGN_RIGHT;
+	}
+
+	/* The room goes half to each side, or all to the left (a right-to-left line too long for it overflows to the left). */
 	if (room > 0 && align == CSS_TEXT_ALIGN_CENTER)
 		line.left = line_left + room / 2;
-	if (room > 0 && align == CSS_TEXT_ALIGN_RIGHT)
+	if (align == CSS_TEXT_ALIGN_RIGHT)
 		line.left = line_left + room;
 
 	/* Stacks the line under the ones before. */

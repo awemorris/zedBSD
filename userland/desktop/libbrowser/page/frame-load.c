@@ -32,6 +32,8 @@ struct frame_load {
 	int error;
 	int blank;
 	int srcdoc;
+	/* The document is parsed and its DOMContentLoaded fired; its load waits for its own frames. */
+	int parsed;
 };
 
 /* The painted frame of an iframe the page keeps (the last one made), for a frame whose painting is held. */
@@ -60,6 +62,9 @@ static int frame_unload_collect(struct wb_vector *windows, struct wb_vector *rem
 static int frame_unload_fire(struct page *page, struct wb_vector *windows, struct wb_vector *remotes);
 static int frame_load_start(struct page *page, struct dom_element *element, struct vm_string *source);
 static int frame_load_blank(const struct vm_string *source);
+static int frame_path_blank(const char *path);
+static int frame_source_blank(struct dom_element *element, struct vm_string *source, int *blank);
+static int frame_iframe_inserted(struct page *page, struct dom_element *element);
 static int frame_load_allowed(struct dom_document *document, const struct wb_buffer *location, int foreign, int *allowed);
 static int frame_load_recursive(struct dom_element *element, const struct wb_buffer *location, int *recursive);
 static int frame_load_url_key(const char *text, size_t length, struct wb_buffer *out, int *valid);
@@ -71,7 +76,10 @@ static int frame_load_metadata(struct frame_load *load, struct dom_document *doc
 static int frame_load_html(struct bind_window *window, const struct wb_buffer *body);
 static int frame_load_inline(void *context, struct dom_element *script);
 static int frame_load_xml_scripts(struct bind_window *window);
-static int frame_load_events(struct frame_load *load, struct bind_window *window);
+static int frame_load_events(struct bind_window *window);
+static int frame_load_finish(struct frame_load *load, struct bind_window *window);
+static int frame_load_waiting(struct page *page, const struct frame_load *load, const struct bind_window *window);
+static int frame_load_finish_held(struct page *page);
 static void frame_ring(struct page *page, void *runner);
 static int frame_load_remote(struct frame_load *load);
 static int frame_threads_walk(struct page *page, struct bind_window *window, int resume);
@@ -283,8 +291,8 @@ frame_load_asks(
 	if (element->frame_remote != NULL)
 		return 1;
 
-	/* An object with nothing to load starts no load. */
-	if (element->tag == DOM_TAG_OBJECT && target == NULL)
+	/* An object with nothing (or only spaces) to load starts no load. */
+	if (element->tag == DOM_TAG_OBJECT && (target == NULL || frame_load_blank(target)))
 		return 0;
 
 	/* No document to leave. */
@@ -598,6 +606,179 @@ page_frames_checkpoint(
 	return 0;
 }
 
+/* Tells whether a URL path is blank, ignoring case, or blank followed by a slash. */
+static int
+frame_path_blank(
+	const char *path)
+{
+	static const char word[] = "blank";
+	unsigned index;
+	char unit;
+
+	/* Matches the five letters, ignoring ASCII case. */
+	if (path == NULL)
+		return 0;
+	for (index = 0; index < 5U; index++) {
+		unit = path[index];
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (char)(unit - 'A' + 'a');
+		if (unit != word[index])
+			return 0;
+	}
+
+	/* Nothing may follow, or only a slash. */
+	if (path[5] == '\0')
+		return 1;
+	return path[5] == '/' && path[6] == '\0';
+}
+
+/* Tells whether an iframe's source names the initial blank document: none, empty, or about:blank (with a fragment only after a query, as a fragment alone only navigates within the document). */
+static int
+frame_source_blank(
+	struct dom_element *element,
+	struct vm_string *source,
+	int *blank)
+{
+	struct net_url base;
+	struct net_url parsed;
+	struct wb_buffer raw;
+	int error;
+
+	/* No source, or one of only spaces, is blank. */
+	*blank = 0;
+	if (source == NULL || frame_load_blank(source)) {
+		*blank = 1;
+		return 0;
+	}
+
+	/* Resolves the text against the document's base as a navigation would. */
+	wb_buffer_init(&raw);
+	memset(&base, 0, sizeof(base));
+	memset(&parsed, 0, sizeof(parsed));
+	error = vm_string_to_utf8(source, &raw);
+	if (error == 0)
+		error = bind_reflection_base(element->node.document, &base);
+	if (error == 0)
+		error = net_url_parse(wb_buffer_string(&raw), raw.length, &base, &parsed);
+	if (error == 0 && parsed.scheme != NULL && strcmp(parsed.scheme, "about") == 0 && parsed.host == NULL && (parsed.fragment == NULL || parsed.query != NULL))
+		*blank = frame_path_blank(parsed.path);
+
+	/* Only exhaustion is an error; an unparsable source is not blank. */
+	net_url_release(&base);
+	net_url_release(&parsed);
+	wb_buffer_release(&raw);
+	if (error == ENOMEM)
+		return error;
+	return 0;
+}
+
+/* Gives a just inserted blank iframe its initial document at once and fires its load event, as the insertion steps of an iframe do. */
+static int
+frame_iframe_inserted(
+	struct page *page,
+	struct dom_element *element)
+{
+	struct bind_window *owner;
+	struct bind_window *child;
+	struct vm_string *source;
+	int blank;
+	int canceled;
+	int error;
+
+	/* An attempt already started, or a frame of another agent, is left to the scan. */
+	if (element->child_load_seen || element->child_navigation != NULL || element->frame_remote != NULL)
+		return 0;
+
+	/* Only a connected iframe of a live document of this page. */
+	owner = element->node.document->view;
+	if (owner == NULL || owner->detached || owner->host.context != (void *)page)
+		return 0;
+	if (!dom_is_inclusive_ancestor(&owner->document->node, &element->node))
+		return 0;
+
+	/* A srcdoc document loads later. */
+	if (dom_attribute_ascii(element, "srcdoc") != NULL)
+		return 0;
+
+	/* Only a source naming the blank document loads at once. */
+	source = dom_attribute_ascii(element, "src");
+	error = frame_source_blank(element, source, &blank);
+	if (error != 0 || !blank)
+		return error;
+
+	/* The attempt's generation is taken before the context is made, which records it as the loaded one. */
+	element->child_epoch++;
+	error = bind_frame_initial(owner, element, &child);
+	if (error != 0)
+		return error;
+	if (child == NULL || child->document->resource_url != NULL)
+		return 0;
+
+	/* The scan then sees this source as loaded, as after a load of the blank document. */
+	element->child_loaded_epoch = element->child_epoch;
+	element->child_attribute = source;
+	element->child_source = source;
+	element->child_load_seen = 1;
+	bind_window_set_load_ended(child);
+
+	/* Only the element hears the event: the blank document was complete from its start. */
+	return bind_fire_event(owner, &element->node, "load", 0, &canceled);
+}
+
+/*
+ * A DOM operation inserted a subtree: the connected iframes in it (in tree
+ * order, whatever the listeners do meanwhile) get their initial documents.
+ */
+int
+page_frames_inserted(
+	struct page *page,
+	struct dom_node *node)
+{
+	struct dom_node *walk;
+	struct dom_element **list;
+	size_t count;
+	size_t index;
+	size_t rooted;
+	int error;
+
+	/* Counts the iframes in the subtree; most insertions have none. */
+	count = 0;
+	for (walk = node; walk != NULL; walk = bind_following(walk, node)) {
+		if (dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IFRAME))
+			count++;
+	}
+	if (count == 0)
+		return 0;
+
+	/* A copy in tree order survives whatever a listener does to the subtree. */
+	list = calloc(count, sizeof(*list));
+	if (list == NULL)
+		return ENOMEM;
+	index = 0;
+	for (walk = node; walk != NULL; walk = bind_following(walk, node)) {
+		if (dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IFRAME))
+			list[index++] = (struct dom_element *)walk;
+	}
+	error = 0;
+	for (rooted = 0; rooted < count; rooted++) {
+		error = vm_heap_add_root(page->heap, (struct vm_cell **)&list[rooted]);
+		if (error != 0)
+			break;
+	}
+
+	/* Each still-eligible iframe is handled in turn; the first error stops. */
+	for (index = 0; error == 0 && index < count; index++)
+		error = frame_iframe_inserted(page, list[index]);
+
+	/* Registered slots leave the heap before the list is freed. */
+	while (rooted != 0) {
+		rooted--;
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&list[rooted]);
+	}
+	free(list);
+	return error;
+}
+
 /* Drains a finite task snapshot and restores the outer checkpoint state on either outcome. */
 static int
 frame_load_drain(
@@ -622,6 +803,16 @@ frame_load_drain(
 		if (load == NULL)
 			continue;
 
+		/* A parsed document waiting for its frames is finished below; one its frame left is dropped. */
+		if (load->parsed) {
+			current = frame_load_current(load);
+			if (!current) {
+				*slot = NULL;
+				frame_load_release(load);
+			}
+			continue;
+		}
+
 		/* A response of a frame of another thread is activated there, which is woken for it. */
 		current = frame_load_current(load);
 		if (current && load->ready) {
@@ -643,12 +834,23 @@ frame_load_drain(
 					frame_load_release(load);
 					continue;
 				}
+
+				/* A document whose frames are still loading keeps its task (and the loads above it wait). */
+				if (load->parsed) {
+					slot = wb_vector_at(&page->frame_loads, index);
+					*slot = load;
+					continue;
+				}
 			}
 
 			/* Releases the terminal record after its callbacks have unwound. */
 			frame_load_release(load);
 		}
 	}
+
+	/* The parsed documents whose frames are all loaded now finish (their load events), deepest first. */
+	if (error == 0)
+		error = frame_load_finish_held(page);
 
 	/* Compact only after the snapshot so callbacks never change an outstanding loop index. */
 	kept = 0;
@@ -919,13 +1121,9 @@ frame_load_start(
 		blank = 0;
 	} else if (element->tag == DOM_TAG_IFRAME) {
 		/* Absence, empty source and about:blank use the genuine initial blank owner. */
-		if (source == NULL) {
-			blank = 1;
-		} else if (frame_load_blank(source)) {
-			blank = 1;
-		} else {
-			blank = vm_string_equal_ascii(source, "about:blank");
-		}
+		error = frame_source_blank(element, source, &blank);
+		if (error != 0)
+			return error;
 	}
 
 	/* Objects without a usable data source have no resource to navigate. */
@@ -1315,6 +1513,7 @@ frame_load_activate(
 	int sandboxed;
 	int foreign;
 	int current;
+	int waiting;
 	int error;
 
 	/* Network failures remain failed resources rather than forged successful child loads. */
@@ -1491,9 +1690,28 @@ frame_load_activate(
 			if (error != 0)
 				goto release_roots;
 		}
-		error = frame_load_events(load, window);
+		error = frame_load_events(window);
 		if (error != 0)
 			goto release_roots;
+
+		/* A loaded document's frames start now; while one is on its way its load waits (an initial blank one's does not). */
+		current = frame_load_current(load);
+		if (current && !window->detached) {
+			waiting = 0;
+			if (!load->blank) {
+				error = frame_load_scan(load->page, window, NULL);
+				if (error != 0)
+					goto release_roots;
+				waiting = frame_load_waiting(load->page, load, window);
+			}
+			if (waiting) {
+				load->parsed = 1;
+			} else {
+				error = frame_load_finish(load, window);
+				if (error != 0)
+					goto release_roots;
+			}
+		}
 	}
 
 release_roots:
@@ -1621,10 +1839,12 @@ page_frame_remote(
 /* A frame of another agent the page shows started to load a document: the window's load waits for it (the page's tasks held). */
 void
 page_remote_loading(
-	struct page *page)
+	struct page *page,
+	struct dom_element *element)
 {
-	/* One more. */
+	/* One more, and its iframe's document waits for it. */
 	page->remote_loads++;
+	element->frame_remote_loading = 1;
 }
 
 /*
@@ -1640,13 +1860,14 @@ page_remote_loaded(
 	int fire)
 {
 	struct bind_window *parent;
-	void *runner;
 	int canceled;
 	int error;
 
 	/* One less; a frame that ended (inside the removal of its iframe, say) leaves the rest to the page's own thread's next round. */
 	if (page->remote_loads != 0)
 		page->remote_loads--;
+	if (element != NULL)
+		element->frame_remote_loading = 0;
 	if (!fire) {
 		frame_ring(page, NULL);
 		return 0;
@@ -1660,22 +1881,8 @@ page_remote_loaded(
 			return error;
 	}
 
-	/* Finds the thread this runs on: a frame's thread, or none for the page's own. */
-	runner = bind_thread_runner();
-
-	/* The window's, on the page's own thread. */
-	if (runner != NULL) {
-		frame_ring(page, NULL);
-		return 0;
-	}
-
-	/* Fires the window's load on the page's own thread. */
-	error = page_fire_load_resume(page);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the frame's load and the window's are fired. */
-	return 0;
+	/* A frame's document that waited for it finishes, and the window's load fires once nothing else is waited for (on the page's own thread). */
+	return page_frames_checkpoint(page);
 }
 
 /*
@@ -2126,16 +2333,12 @@ frame_load_xml_scripts(
 	return 0;
 }
 
-/* Dispatches actual child completion and then its still-connected embedding load event. */
+/* Dispatches a parsed child document's DOMContentLoaded. */
 static int
 frame_load_events(
-	struct frame_load *load,
 	struct bind_window *window)
 {
-	struct bind_window *parent;
 	int canceled;
-	int current;
-	int present;
 	int error;
 
 	/* Document readiness becomes interactive only after actual supported parsing. */
@@ -2145,6 +2348,24 @@ frame_load_events(
 	error = bind_fire_event(window, &window->document->node, "DOMContentLoaded", BIND_EVENT_BUBBLES, &canceled);
 	if (error != 0)
 		return error;
+
+	/* Succeeded: the document is interactive. */
+	return 0;
+}
+
+/* Completes a child document: its load, then its still-connected embedding element's. */
+static int
+frame_load_finish(
+	struct frame_load *load,
+	struct bind_window *window)
+{
+	struct bind_window *parent;
+	int canceled;
+	int current;
+	int present;
+	int error;
+
+	/* A callback may have removed or superseded the native attempt since the document was parsed. */
 	current = frame_load_current(load);
 	if (!current || window->detached)
 		return 0;
@@ -2176,6 +2397,104 @@ frame_load_events(
 		return error;
 
 	/* Succeeded: the real current resource completed exactly one native load task. */
+	return 0;
+}
+
+/* Tells whether a frame of a parsed child document (its own task aside) is still loading, one of this agent or of another. */
+static int
+frame_load_waiting(
+	struct page *page,
+	const struct frame_load *load,
+	const struct bind_window *window)
+{
+	struct dom_node *walk;
+	struct frame_load *other;
+	size_t index;
+	int current;
+
+	/* A task of this agent for an element of the document, a waiting parsed one included, is a frame still loading. */
+	for (index = 0; index < page->frame_loads.count; index++) {
+		other = *(struct frame_load **)wb_vector_at(&page->frame_loads, index);
+		if (other == NULL || other == load)
+			continue;
+		if (other->element->node.document != window->document)
+			continue;
+		current = frame_load_current(other);
+		if (current)
+			return 1;
+	}
+
+	/* A frame of another agent that has not loaded its document yet. */
+	walk = window->document->node.first_child;
+	while (walk != NULL) {
+		if (walk->type == DOM_ELEMENT && ((struct dom_element *)walk)->frame_remote_loading)
+			return 1;
+		walk = bind_following(walk, &window->document->node);
+	}
+
+	/* Nothing is on its way. */
+	return 0;
+}
+
+/* Finishes the parsed child documents none of whose frames is loading any more, deepest first, until none is left to finish. */
+static int
+frame_load_finish_held(
+	struct page *page)
+{
+	struct frame_load **slot;
+	struct frame_load *load;
+	struct bind_window *window;
+	struct vm_realm *realm;
+	void *element_runner;
+	size_t index;
+	int progress;
+	int current;
+	int waiting;
+	int error;
+
+	/* A finished document can free the one above it, so the pass repeats while it makes progress. */
+	do {
+		progress = 0;
+		for (index = page->frame_loads.count; index-- > 0;) {
+			slot = wb_vector_at(&page->frame_loads, index);
+			load = *slot;
+			if (load == NULL || !load->parsed)
+				continue;
+
+			/* A document still in its frame waits while a frame of its own is loading. */
+			window = NULL;
+			current = frame_load_current(load);
+			if (current) {
+				realm = (struct vm_realm *)load->element->child_context;
+				if (realm != NULL)
+					window = realm->host;
+				if (window != NULL && !window->detached) {
+					waiting = frame_load_waiting(page, load, window);
+					if (waiting)
+						continue;
+				}
+
+				/* A frame of another thread is finished there, which is woken for it. */
+				element_runner = bind_element_runner(load->element);
+				if (element_runner != bind_thread_runner()) {
+					frame_ring(page, element_runner);
+					continue;
+				}
+			}
+
+			/* The task leaves the vector before its events run; one whose frame left only ends. */
+			*slot = NULL;
+			progress = 1;
+			error = 0;
+			if (current && window != NULL && !window->detached)
+				error = frame_load_finish(load, window);
+			frame_load_release(load);
+			if (error != 0)
+				return error;
+		}
+	} while (progress);
+
+	/* Succeeded: every document whose frames are done has completed. */
 	return 0;
 }
 
@@ -2268,8 +2587,15 @@ frame_tree(
 	struct layout_tree **out)
 {
 	struct bind_window *window;
+	struct dom_document *document;
 	struct css_engine *engine;
 	struct layout_tree *tree;
+	double scroll_x;
+	double scroll_y;
+	double low_x;
+	double high_x;
+	double low_y;
+	double high_y;
 	int viewport_width;
 	int viewport_height;
 	int status;
@@ -2297,7 +2623,24 @@ frame_tree(
 	if (tree == NULL)
 		return ENOMEM;
 	css_engine_set_base_zoom(engine, zoom);
-	status = page_lend_layout(page, tree, engine, window->document, viewport_width, viewport_height, 0, 0, transition);
+	document = window->document;
+	scroll_x = document->scroll_x;
+	scroll_y = document->scroll_y;
+	status = page_lend_layout(page, tree, engine, document, viewport_width, viewport_height, layout_from_px((float)(scroll_x * zoom)), layout_from_px((float)(scroll_y * zoom)), transition);
+
+	/* A scroll the document no longer reaches (it shrank, or its frame grew) is kept inside it, and laid out at that. */
+	if (status == 0) {
+		page_scroll_limits(tree, (double)viewport_width, (double)viewport_height, &low_x, &high_x, &low_y, &high_y);
+		page_scroll_clamp(&scroll_x, low_x / zoom, high_x / zoom);
+		page_scroll_clamp(&scroll_y, low_y / zoom, high_y / zoom);
+		if (scroll_x != document->scroll_x || scroll_y != document->scroll_y) {
+			document->scroll_x = scroll_x;
+			document->scroll_y = scroll_y;
+			layout_release(tree);
+			memset(tree, 0, sizeof(*tree));
+			status = page_lend_layout(page, tree, engine, document, viewport_width, viewport_height, layout_from_px((float)(scroll_x * zoom)), layout_from_px((float)(scroll_y * zoom)), transition);
+		}
+	}
 	if (status != 0) {
 		layout_release(tree);
 		free(tree);
@@ -2654,11 +2997,13 @@ page_hit_node_in(
 		if (px < 0 || py < 0 || px >= box->width || py >= box->height)
 			break;
 		tree = entry->frame->tree;
+		px += tree->scroll_x;
+		py += tree->scroll_y;
 		inner = layout_hit_node(tree, px, py);
 		if (inner == NULL)
 			break;
-		left += box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
-		top += box->y + box->border[CSS_TOP] + box->padding[CSS_TOP];
+		left += box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT] - tree->scroll_x;
+		top += box->y + box->border[CSS_TOP] + box->padding[CSS_TOP] - tree->scroll_y;
 		node = inner;
 	}
 	*offset_x = (int)layout_to_px(left);
@@ -2791,14 +3136,95 @@ page_frame_tree(
 		entry = frame_cache_find(page, chain[count]);
 		if (box == NULL || entry == NULL || entry->frame == NULL || entry->frame->tree == NULL)
 			return 0;
-		*left += box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
-		*top += box->y + box->border[CSS_TOP] + box->padding[CSS_TOP];
 		at = entry->frame->tree;
+		*left += box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT] - at->scroll_x;
+		*top += box->y + box->border[CSS_TOP] + box->padding[CSS_TOP] - at->scroll_y;
 	}
 
 	/* Succeeded: the document's layout. */
 	*tree = at;
 	return 1;
+}
+
+/*
+ * Scrolls a document the page shows through its iframes of the same agent by a distance (pixels of the page, down and
+ * right positive), or, when it is at its end that way, the document around it, out to the page's own (not scrolled:
+ * the view scrolls it).  Returns whether a document moved.
+ */
+int
+page_frame_scroll_by(
+	struct page *page,
+	struct dom_document *document,
+	double delta_x,
+	double delta_y)
+{
+	struct layout_tree *tree;
+	struct layout_tree *outer;
+	const struct layout_box *box;
+	struct dom_element *owner;
+	layout_unit left;
+	layout_unit top;
+	double zoom;
+	double low_x;
+	double high_x;
+	double low_y;
+	double high_y;
+	double next_x;
+	double next_y;
+	int shown;
+	int depth;
+
+	for (depth = 0; document != NULL && document != page->document && depth <= FRAME_DEPTH; depth++) {
+		/* The iframe that shows it, its layout as painted, and the zoom its iframe is under. */
+		owner = page_frame_owner(page, document, &shown);
+		if (owner == NULL)
+			return 0;
+		if (!page_frame_tree(page, document, &tree, &left, &top) || !page_frame_tree(page, owner->node.document, &outer, &left, &top))
+			return 0;
+		box = layout_box_of(outer, &owner->node);
+		zoom = 1.0;
+		if (box != NULL && box->style != NULL && box->style->zoom_eff > 0.0f)
+			zoom = box->style->zoom_eff;
+
+		/* Its new place, inside it; one that does not move passes the distance on. */
+		page_scroll_limits(tree, layout_to_px(tree->viewport_width), layout_to_px(tree->viewport_height), &low_x, &high_x, &low_y, &high_y);
+		next_x = document->scroll_x + delta_x / zoom;
+		next_y = document->scroll_y + delta_y / zoom;
+		page_scroll_clamp(&next_x, low_x / zoom, high_x / zoom);
+		page_scroll_clamp(&next_y, low_y / zoom, high_y / zoom);
+		if (next_x != document->scroll_x || next_y != document->scroll_y) {
+			document->scroll_x = next_x;
+			document->scroll_y = next_y;
+			dom_note_change(&document->node, DOM_CHANGE_SCROLL, NULL, NULL);
+			return 1;
+		}
+		document = owner->node.document;
+	}
+
+	/* None moved. */
+	return 0;
+}
+
+/*
+ * Scrolls by a wheel's distance the document of the page's iframes under a point of the page (document coordinates in
+ * pixels), or one around it (page_frame_scroll_by).  Returns whether one moved.
+ */
+int
+page_frame_wheel(
+	struct page *page,
+	int x,
+	int y,
+	double delta_x,
+	double delta_y)
+{
+	struct dom_node *node;
+	int offset_x;
+	int offset_y;
+
+	node = page_hit_node(page, x, y, &offset_x, &offset_y);
+	if (node == NULL || node->document == page->document)
+		return 0;
+	return page_frame_scroll_by(page, node->document, delta_x, delta_y);
 }
 
 /* Finds the node under a point of the page, going into the documents of its iframes (page_hit_node_in without the layout). */

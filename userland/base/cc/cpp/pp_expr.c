@@ -10,10 +10,12 @@
  *
  * The line is macro-expanded once, after every "defined X" has been
  * replaced by 1 or 0; identifiers left over are 0.  The expression is
- * evaluated in 64 bits as long or unsigned long, which C90 prescribes and
- * which is intmax_t on every target, by precedence climbing; an operand
- * short-circuiting skips is parsed without diagnostics for division by
- * zero or overflow.
+ * evaluated in 64 bits, signed or unsigned, on every target by precedence
+ * climbing: C90 6.8.1 asks for arithmetic with at least the ranges of
+ * 5.2.4.2 (int acting as long), and C99 6.10.1 for intmax_t and uintmax_t,
+ * which are 64 bits on every target; on the ILP32 targets #if is thus wider
+ * than long.  An operand short-circuiting skips is parsed without
+ * diagnostics for division by zero or overflow.
  */
 
 #include <stdio.h>
@@ -40,8 +42,8 @@
 #define CHAR_ESCAPE_MAX	0xffUL
 
 /*
- * The value of a #if subexpression: 64 bits read as long, or as unsigned
- * long after the usual arithmetic conversions made it unsigned.
+ * The value of a #if subexpression: 64 bits read as signed, or as unsigned
+ * after the usual arithmetic conversions made it unsigned.
  */
 struct pp_value {
 	uint64_t bits;

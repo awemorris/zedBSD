@@ -926,6 +926,33 @@ frame_context(
 	return 0;
 }
 
+/* Gives a connected iframe its initial blank context (the one it has, if any), without throwing. */
+int
+bind_frame_initial(
+	struct bind_window *parent,
+	struct dom_element *element,
+	struct bind_window **window)
+{
+	struct vm_realm *child;
+
+	/* An existing context is reported as it is. */
+	*window = NULL;
+	if (element->child_context != NULL) {
+		child = (struct vm_realm *)element->child_context;
+		*window = child->host;
+		return 0;
+	}
+
+	/* An iframe without a context of this agent, or too deep, gets none. */
+	if (element->frame_refused || element->frame_remote != NULL)
+		return 0;
+	if (parent->context_depth >= FRAME_MAX_DEPTH)
+		return 0;
+
+	/* Succeeded or failed: the initial context is built as a script's first look at it would. */
+	return frame_create(parent->realm, parent, element, window);
+}
+
 /* Builds an initial blank tree under explicit ownership before context installation. */
 static int
 frame_create(

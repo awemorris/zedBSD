@@ -260,6 +260,8 @@ bind_frame_install(
 		host.checkpoint = parent->host.checkpoint;
 		host.node_inserted = parent->host.node_inserted;
 		host.child_element_at = parent->host.child_element_at;
+		host.child_document_size = parent->host.child_document_size;
+		host.child_scroll_to = parent->host.child_scroll_to;
 		host.pointer_capture = parent->host.pointer_capture;
 		host.frame_count = parent->host.frame_count;
 		host.frame = element;
@@ -269,14 +271,16 @@ bind_frame_install(
 		host.focused = parent->host.focused;
 		host.focus = parent->host.focus;
 
-		/* Where frames have threads of their own, a frame makes its own requests on its thread, and its frames get threads too. */
+		/* A frame makes its requests through the page's host: on its own thread where frames have threads, else on the page's. */
+		host.request = parent->host.request;
+		host.request_cancel = parent->host.request_cancel;
+		host.fetch_sync = parent->host.fetch_sync;
+		host.request_sync = parent->host.request_sync;
+
+		/* Where frames have threads of their own, its frames get threads too. */
 		if (parent->host.frame_attach != NULL) {
 			host.frame_attach = parent->host.frame_attach;
 			host.frame_detach = parent->host.frame_detach;
-			host.request = parent->host.request;
-			host.request_cancel = parent->host.request_cancel;
-			host.fetch_sync = parent->host.fetch_sync;
-			host.request_sync = parent->host.request_sync;
 		}
 
 		/* Its frames of other agents are reached as the parent's are. */

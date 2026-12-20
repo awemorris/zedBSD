@@ -1416,10 +1416,49 @@ An expression statement that is only such an object reads it once.
 In
 .B v += 2
 the object is read once and written once.
-.SS Declarators
-The compiler sets no fixed limit on the number of pointer, array and function
-declarators that modify a type; the depth of the nesting is limited by the stack
-of the compiler.
+.SS Nesting
+The compiler reads and checks nested constructs by recursion, and it limits how
+deep they go.
+A source that goes deeper is rejected with an error of the form
+.RB \(lq "expression is nested too deeply (the limit is 1024 levels)" \(rq
+and the compiler reads on after it.
+.PP
+Each of these opens one level: a statement, a parenthesized expression, a
+unary operator, a cast, the right side of an assignment, an arm of
+.BR "?:" ,
+a compound literal, a parenthesized declarator, and the specifier of a
+structure, a union,
+.B typeof
+or
+.BR _Atomic .
+At most 1024 levels are open at once.
+The height of an expression tree counts as well, together with the levels open
+around it, so a chain such as
+.B a + b + c
+\&...
+is limited to about 1000 operands.
+.PP
+The type of a declaration is built from pointer, array and function declarators
+and from the members of structures and unions, and it may have 1024 levels of
+them.
+.PP
+The generation of code accepts 2048 levels of expressions and statements.
+A chain of subscripts such as
+.B a[0][0]
+\&...
+is limited by it to about 680 subscripts.
+The braces of an initializer nest to 64 levels.
+.PP
+The preprocessor limits the nesting of
+.B #include
+to 200 levels, of the expression of
+.B #if
+to 200 levels (a parenthesis counts two), of the arguments of a macro to 256
+levels, and of the operator
+.B _Pragma
+to 256 levels.
+The assembler limits the nesting of the parentheses and the unary operators
+of an expression to 256 levels.
 .SS Statements
 The compiler sets no limit on the number of
 .B case

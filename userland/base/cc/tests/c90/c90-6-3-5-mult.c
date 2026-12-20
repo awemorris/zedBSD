@@ -66,7 +66,11 @@ check_multiplication(void)
 	three = 3;
 	minus_four = -4;
 	big = 65536U;
+#if ULONG_MAX > 0xffffffffUL
 	wide = 4294967296UL;
+#else
+	wide = 65536UL;
+#endif
 
 	/* 6.3.5: the product of two integers is their mathematical product, with the sign of the usual rule. */
 	C90_CHECK(three * 4 == 12);
@@ -155,7 +159,11 @@ check_signed_division(void)
 	C90_CHECK(INT_MIN % 2 == 0);
 	C90_CHECK(INT_MAX / INT_MAX == 1);
 	C90_CHECK(INT_MIN / 1 == INT_MIN);
+#if ULONG_MAX > 0xffffffffUL
 	C90_CHECK(LONG_MIN / 2 == -4611686018427387904L);
+#else
+	C90_CHECK(LONG_MIN / 2 == -1073741824L);
+#endif
 	C90_CHECK(LONG_MAX % 10 == 7);
 }
 
@@ -179,14 +187,23 @@ check_unsigned_division(void)
 	C90_CHECK(top % top == 0U);
 	C90_CHECK(2147483648U / 3U == 715827882U);
 	C90_CHECK(2147483648U % 3U == 2U);
+#if ULONG_MAX > 0xffffffffUL
 	C90_CHECK(wide_top / 10UL == 1844674407370955161UL);
-	C90_CHECK(wide_top % 10UL == 5UL);
 	C90_CHECK(9223372036854775808UL / 2UL == 4611686018427387904UL);
+#else
+	C90_CHECK(wide_top / 10UL == 429496729UL);
+	C90_CHECK(2147483648UL / 2UL == 1073741824UL);
+#endif
+	C90_CHECK(wide_top % 10UL == 5UL);
 
 	/* 6.3.5: a signed operand with an unsigned one is converted to unsigned first, so a negative dividend becomes large. */
 	C90_CHECK(negative / 2U == 2147483647U);
 	C90_CHECK(negative % 3U == 2U);
+#if ULONG_MAX > 0xffffffffUL
 	C90_CHECK(negative / 2UL == 9223372036854775807UL);
+#else
+	C90_CHECK(negative / 2UL == 2147483647UL);
+#endif
 	C90_CHECK(-1 % 10U == 5U);
 
 	/* 6.3.5: a signed dividend and a larger signed divisor type keep the signed rules of the wider type. */

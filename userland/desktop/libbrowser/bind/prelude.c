@@ -1495,8 +1495,7 @@ prelude_node_rect(
 	/* The page's place less the scroll. */
 	scroll_x = 0.0;
 	scroll_y = 0.0;
-	if (window->host.scroll != NULL)
-		window->host.scroll(window->host.context, &scroll_x, &scroll_y);
+	bind_window_scroll(window, &scroll_x, &scroll_y);
 	part[0] = box.x - scroll_x;
 	part[1] = box.y - scroll_y;
 	part[2] = box.width;
@@ -1784,7 +1783,7 @@ prelude_send(
 	if (status == 0)
 		status = prelude_choice_argument(realm, args, count, 6, prelude_mode_names, 4, &mode);
 	pending = NULL;
-	if (status == 0 && (!has_href || window->host.request == NULL || window->detached))
+	if (status == 0 && !has_href)
 		status = EINVAL;
 	if (status == 0) {
 		pending = calloc(1, sizeof(*pending));
@@ -1814,7 +1813,9 @@ prelude_send(
 		request.credentials = credentials;
 		request.mode = mode;
 		handle = NULL;
-		status = window->host.request(window->host.context, &request, prelude_request_done, pending, &handle);
+		status = ENOSYS;
+		if (window->host.request != NULL && !window->detached)
+			status = window->host.request(window->host.context, &request, prelude_request_done, pending, &handle);
 		if (getenv("BROWSER_NET_DUMP") != NULL)
 			fprintf(stderr, "request %lu: %s %.200s (body %lu) credentials=%d mode=%d -> start %d\n", id, request.method, request.href,
 			    (unsigned long)body.length, request.credentials, request.mode, status);

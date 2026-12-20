@@ -1203,6 +1203,45 @@ test_zedbsd_cc_predefine(void)
 }
 
 /*
+ * Checks that _Pragma operators nested far past the limit stop the run with an
+ * error and do not exhaust the stack, and that the nesting the limit allows is
+ * not refused by it.
+ */
+static void
+test_pragma_operator_nesting(void)
+{
+	struct run_result result;
+	struct zc_buf source;
+	unsigned long index;
+	unsigned long depth;
+	static const unsigned long depths[] = { 255, 300, 100000 };
+	unsigned which;
+
+	for (which = 0; which < sizeof(depths) / sizeof(depths[0]); which++) {
+		depth = depths[which];
+		zc_buf_init(&source);
+		for (index = 0; index < depth; index++)
+			zc_buf_puts(&source, "_Pragma(");
+
+		zc_buf_puts(&source, "\"once\"");
+		for (index = 0; index < depth; index++)
+			zc_buf_putc(&source, ')');
+
+		zc_buf_putc(&source, 0);
+		run_standard(PP_STD_C99, (const char *)source.data, &result);
+		zc_buf_free(&source);
+
+		/* The run ends, and the error says the nesting is too deep once the limit is passed. */
+		CHECK_I64(result.finished, 1);
+		CHECK(result.errors >= 1);
+		if (depth > 256)
+			expect_diagnostic(&result, "_Pragma nested more than 256 deep");
+		else
+			CHECK(strstr(result.first_diagnostic, "nested more than") == NULL);
+	}
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -1225,6 +1264,7 @@ main(void)
 	test_line_limit();
 	test_pragma_operator_output();
 	test_zedbsd_cc_predefine();
+	test_pragma_operator_nesting();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_pp_c99");

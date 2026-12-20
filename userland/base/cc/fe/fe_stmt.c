@@ -83,6 +83,7 @@ static void end_fallthrough_scope(struct fe_ctx *ctx);
 static int token_is_punct(struct fe_ctx *ctx, unsigned distance, enum fe_punct punct);
 static void expect_closing(struct fe_ctx *ctx, enum fe_punct punct, const char *context, unsigned long errors_before);
 static struct fe_stmt *null_statement(struct fe_ctx *ctx, const struct zc_loc *loc);
+static struct fe_stmt *parse_statement_nested(struct fe_ctx *ctx);
 static struct fe_expr *parse_parenthesized(struct fe_ctx *ctx, const char *context);
 static struct fe_expr *condition_expression(struct fe_ctx *ctx, struct fe_expr *expr);
 static struct fe_stmt *parse_loop_body(struct fe_ctx *ctx);
@@ -107,6 +108,32 @@ static void dump_optional(const struct fe_expr *expr, struct zc_buf *out);
  */
 struct fe_stmt *
 fe_parse_statement(
+	struct fe_ctx *ctx)
+{
+	struct fe_stmt *stmt;
+	struct zc_loc loc;
+	int status;
+
+	/* Remembers where the statement starts for the error of a nesting that is too deep. */
+	loc = fe_peek(&ctx->lexer, 0)->loc;
+
+	/* A statement nested past the limit is an error and reads as a null statement; the place is reset as the body would. */
+	status = fe_nest_enter(ctx, "statement");
+	if (status != 0) {
+		ctx->omp_statement_place = FE_OMP_AS_SUBSTATEMENT;
+		return null_statement(ctx, &loc);
+	}
+
+	stmt = parse_statement_nested(ctx);
+	fe_nest_leave(ctx);
+	return stmt;
+}
+
+/*
+ * Reads the statement fe_parse_statement counted as one nesting level.
+ */
+static struct fe_stmt *
+parse_statement_nested(
 	struct fe_ctx *ctx)
 {
 	struct fe_stmt *stmt;
