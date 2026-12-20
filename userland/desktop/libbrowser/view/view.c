@@ -5819,6 +5819,8 @@ view_update_page(
 		error = page_paint(view->page);
 		if (error != 0)
 			return error;
+	} else {
+		page_paint_skip(view->page);
 	}
 
 	/* The page fits the view now, and the scroll stays inside the new document. */

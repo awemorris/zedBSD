@@ -1862,6 +1862,18 @@ page_paint(
 }
 
 /*
+ * Takes the place of page_paint when the display list stood (page_paint_kept):
+ * the shared style values no kept style holds any more go all the same.
+ */
+void
+page_paint_skip(
+	struct page *page)
+{
+	/* The same sweep page_paint ends with. */
+	css_engine_sweep_values(page->css);
+}
+
+/*
  * Builds the display list of the laid out page with its focus ring and
  * caret (a work lent by page_paint).
  */

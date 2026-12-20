@@ -172,6 +172,7 @@ struct view_remote {
 	int height;
 	int sized;
 	struct paint_scene *scene;
+	uint64_t scene_generation;
 	layout_unit scroll_x;
 	layout_unit scroll_y;
 	int frames_count;
@@ -2392,7 +2393,8 @@ remote_commit(
 		kept = 0;
 		if (error == 0 && page_paint_kept(page)) {
 			/* The layout stood as it was: the list, or the scene made of it, is the page's still. */
-			kept = page->paint_taken && remote->scene != NULL;
+			page_paint_skip(page);
+			kept = page->paint_taken && remote->scene != NULL && remote->scene_generation == page->paint_generation;
 		} else if (error == 0) {
 			error = page_paint(page);
 		}
@@ -2432,6 +2434,7 @@ remote_commit(
 
 	old = remote->scene;
 	remote->scene = made;
+	remote->scene_generation = page->paint_generation;
 	remote->scroll_x = layout_from_px((float)page->scroll_x);
 	remote->scroll_y = layout_from_px((float)page->scroll_y);
 
