@@ -184,6 +184,342 @@ page_node_box(
 	return 1;
 }
 
+/* One target of page_intersections: its node, its place in the caller's items and its first box. */
+struct geometry_target {
+	const struct dom_node *node;
+	size_t item;
+	const struct layout_box *first;
+};
+
+/* Orders the targets by their node's address. */
+static int
+geometry_target_compare(
+	const void *left,
+	const void *right)
+{
+	const struct geometry_target *first;
+	const struct geometry_target *second;
+	uintptr_t a;
+	uintptr_t b;
+
+	/* The lower address first. */
+	first = left;
+	second = right;
+	a = (uintptr_t)first->node;
+	b = (uintptr_t)second->node;
+	if (a < b)
+		return -1;
+	if (a > b)
+		return 1;
+	return 0;
+}
+
+/* Gives each target its first box (in tree order) from one walk of a box and its descendants. */
+static void
+geometry_target_boxes(
+	const struct layout_box *box,
+	struct geometry_target *targets,
+	size_t count,
+	int depth)
+{
+	const struct layout_box *child;
+	struct geometry_target key;
+	struct geometry_target *found;
+
+	/* Past the depth the layout stops at. */
+	if (depth > LAYOUT_DEPTH_MAX)
+		return;
+
+	/* A target's first box is the first the walk meets. */
+	if (box->node != NULL) {
+		key.node = box->node;
+		found = bsearch(&key, targets, count, sizeof(*targets), geometry_target_compare);
+		if (found != NULL && found->first == NULL)
+			found->first = box;
+	}
+
+	/* Each child. */
+	for (child = box->first_child; child != NULL; child = child->next)
+		geometry_target_boxes(child, targets, count, depth + 1);
+}
+
+/* Writes a box's border box (padding 0) or padding box as left, top, right and bottom, in pixels of the layout's page. */
+static void
+geometry_edges_of(
+	const struct layout_box *box,
+	int padding,
+	double edges[4])
+{
+	double left;
+	double top;
+	double width;
+	double height;
+
+	/* The origin and the size of the box between its border edges. */
+	left = layout_to_px(box->x);
+	top = layout_to_px(box->y);
+	width = layout_to_px(box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT]);
+	height = layout_to_px(box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM]);
+
+	/* The padding box is inside the borders. */
+	if (padding) {
+		left += layout_to_px(box->border[CSS_LEFT]);
+		top += layout_to_px(box->border[CSS_TOP]);
+		width -= layout_to_px(box->border[CSS_LEFT]) + layout_to_px(box->border[CSS_RIGHT]);
+		height -= layout_to_px(box->border[CSS_TOP]) + layout_to_px(box->border[CSS_BOTTOM]);
+	}
+	edges[0] = left;
+	edges[1] = top;
+	edges[2] = left + width;
+	edges[3] = top + height;
+}
+
+/* Grows a rectangle (left, top, right, bottom) by margins (a percentage is of the rectangle's own width or height). */
+static void
+geometry_edges_grow(
+	double edges[4],
+	const struct bind_margins *margins)
+{
+	double amount[4];
+	double width;
+	double height;
+	unsigned side;
+
+	/* Each side: pixels, or a part of the rectangle's size along it. */
+	width = edges[2] - edges[0];
+	height = edges[3] - edges[1];
+	for (side = 0; side < 4U; side++) {
+		amount[side] = margins->value[side];
+		if ((margins->percent & (1U << side)) != 0U)
+			amount[side] = margins->value[side] / 100.0 * ((side & 1U) != 0U ? width : height);
+	}
+	edges[1] -= amount[0];
+	edges[2] += amount[1];
+	edges[3] += amount[2];
+	edges[0] -= amount[3];
+}
+
+/* Cuts a rectangle to what it shares with another (edges that touch share a line); 0 when nothing is shared. */
+static int
+geometry_edges_meet(
+	double clip[4],
+	const double other[4])
+{
+	/* The inner edges. */
+	if (other[0] > clip[0])
+		clip[0] = other[0];
+	if (other[1] > clip[1])
+		clip[1] = other[1];
+	if (other[2] < clip[2])
+		clip[2] = other[2];
+	if (other[3] < clip[3])
+		clip[3] = other[3];
+
+	/* Succeeded: whether anything is left. */
+	if (clip[0] > clip[2] || clip[1] > clip[3])
+		return 0;
+	return 1;
+}
+
+/*
+ * Finds how an IntersectionObserver's targets meet its root for bind_host.intersections: each target's border
+ * box cut by the clipping boxes between it and the root (as the painting clips it), then by the root's rectangle
+ * grown by the margins.  Coordinates are those of the document's viewport.
+ */
+int
+page_intersections(
+	void *context,
+	struct dom_document *document,
+	struct dom_node *root,
+	const struct bind_margins *margins,
+	const struct bind_margins *scroll_margins,
+	double root_rect[4],
+	struct bind_intersection *items,
+	size_t count)
+{
+	struct page *page;
+	struct layout_tree local;
+	const struct layout_tree *tree;
+	const struct layout_box *root_box;
+	const struct layout_box *first;
+	const struct layout_box *up;
+	const struct layout_box *start;
+	const struct layout_box **firsts;
+	struct geometry_target *targets;
+	struct layout_rect bounds;
+	struct dom_node *node;
+	double rr[4];
+	double clip[4];
+	double step[4];
+	double scroll_x;
+	double scroll_y;
+	size_t index;
+	int viewport_width;
+	int viewport_height;
+	int child;
+	int reached;
+	int dead;
+	int escape;
+	int ok;
+
+	/* Nothing is found until the layout says. */
+	page = context;
+	memset(root_rect, 0, 4U * sizeof(double));
+	for (index = 0; index < count; index++) {
+		items[index].found = 0;
+		items[index].intersects = 0;
+		memset(items[index].target_rect, 0, sizeof(items[index].target_rect));
+		memset(items[index].rect, 0, sizeof(items[index].rect));
+	}
+	if (document == NULL)
+		return 0;
+
+	/* The page's own document uses its layout; a frame's document is laid out once for all the targets. */
+	child = document != page->document;
+	tree = &page->layout;
+	scroll_x = page->scroll_x;
+	scroll_y = page->scroll_y;
+	viewport_width = page->viewport_width;
+	viewport_height = page->viewport_height;
+	if (!child) {
+		if (!geometry_layout(page))
+			return 0;
+	} else {
+		if (document->view == NULL || !geometry_child_tree(page, document->view, &local, &viewport_width, &viewport_height))
+			return 0;
+		tree = &local;
+		scroll_x = document->scroll_x;
+		scroll_y = document->scroll_y;
+	}
+
+	/* The first box of each target: the page's index, or one walk of a frame's tree. */
+	targets = malloc((count != 0 ? count : 1U) * sizeof(*targets));
+	firsts = malloc((count != 0 ? count : 1U) * sizeof(*firsts));
+	if (targets == NULL || firsts == NULL) {
+		free(targets);
+		free(firsts);
+		if (child)
+			layout_release(&local);
+		return ENOMEM;
+	}
+	for (index = 0; index < count; index++) {
+		targets[index].node = items[index].target;
+		targets[index].item = index;
+		targets[index].first = NULL;
+		firsts[index] = NULL;
+		if (!child)
+			firsts[index] = geometry_first_box(page, items[index].target);
+	}
+	if (child && count != 0 && tree->root != NULL) {
+		qsort(targets, count, sizeof(*targets), geometry_target_compare);
+		geometry_target_boxes(tree->root, targets, count, 0);
+		for (index = 0; index < count; index++)
+			firsts[targets[index].item] = targets[index].first;
+	}
+
+	/* The root's rectangle: the viewport, or an element's padding box (its border box when it does not clip). */
+	root_box = NULL;
+	rr[0] = scroll_x;
+	rr[1] = scroll_y;
+	rr[2] = scroll_x + viewport_width;
+	rr[3] = scroll_y + viewport_height;
+	dead = 0;
+	if (root != NULL && root->type == DOM_ELEMENT) {
+		if (root->document == document)
+			root_box = child ? layout_box_of(tree, root) : geometry_first_box(page, root);
+		if (root_box != NULL && root_box->kind == LAYOUT_BLOCK) {
+			geometry_edges_of(root_box, layout_clips(root_box), rr);
+		} else {
+			/* An element without a block box is no root: nothing meets it. */
+			dead = 1;
+			root_box = NULL;
+		}
+	}
+	if (!dead) {
+		geometry_edges_grow(rr, margins);
+		root_rect[0] = rr[0] - scroll_x;
+		root_rect[1] = rr[1] - scroll_y;
+		root_rect[2] = rr[2] - rr[0];
+		root_rect[3] = rr[3] - rr[1];
+	}
+
+	/* Each target, in the order given. */
+	for (index = 0; index < count && !dead; index++) {
+		node = items[index].target;
+		first = firsts[index];
+		if (first == NULL || node->document != document || !dom_is_connected(node))
+			continue;
+
+		/* Its border box: a block's own, or the union of an inline element's pieces within the block that holds them. */
+		if (geometry_own_place(first)) {
+			geometry_edges_of(first, 0, clip);
+		} else {
+			start = tree->root;
+			for (up = first->parent; up != NULL; up = up->parent) {
+				if (up->kind == LAYOUT_BLOCK && up->node != NULL && !dom_is_inclusive_ancestor(node, up->node)) {
+					start = up;
+					break;
+				}
+			}
+			if (!layout_node_bounds_within(start, node, &bounds))
+				continue;
+			clip[0] = layout_to_px(bounds.x);
+			clip[1] = layout_to_px(bounds.y);
+			clip[2] = clip[0] + layout_to_px(bounds.width);
+			clip[3] = clip[1] + layout_to_px(bounds.height);
+		}
+		items[index].found = 1;
+		items[index].target_rect[0] = clip[0] - scroll_x;
+		items[index].target_rect[1] = clip[1] - scroll_y;
+		items[index].target_rect[2] = clip[2] - clip[0];
+		items[index].target_rect[3] = clip[3] - clip[1];
+
+		/* The clipping boxes between it and the root cut it, except the ones it escapes (fixed: all; absolute: up to its containing block). */
+		escape = 0;
+		if (first->style->position == CSS_POSITION_FIXED)
+			escape = 2;
+		else if (first->style->position == CSS_POSITION_ABSOLUTE)
+			escape = 1;
+		reached = root_box == NULL;
+		ok = 1;
+		for (up = first->parent; up != NULL && ok; up = up->parent) {
+			if (escape == 1 && layout_is_positioned(up))
+				escape = 0;
+			if (up == root_box) {
+				reached = escape == 0;
+				break;
+			}
+			if (escape == 0 && up->kind == LAYOUT_BLOCK && layout_clips(up)) {
+				geometry_edges_of(up, 1, step);
+				geometry_edges_grow(step, scroll_margins);
+				ok = geometry_edges_meet(clip, step);
+			}
+			if (up->style->position == CSS_POSITION_FIXED)
+				escape = 2;
+			else if (up->style->position == CSS_POSITION_ABSOLUTE && escape == 0)
+				escape = 1;
+		}
+
+		/* Then the root's rectangle. */
+		if (ok && reached)
+			ok = geometry_edges_meet(clip, rr);
+		if (!ok || !reached)
+			continue;
+		items[index].intersects = 1;
+		items[index].rect[0] = clip[0] - scroll_x;
+		items[index].rect[1] = clip[1] - scroll_y;
+		items[index].rect[2] = clip[2] - clip[0];
+		items[index].rect[3] = clip[3] - clip[1];
+	}
+
+	/* Succeeded: the targets are measured. */
+	free(targets);
+	free(firsts);
+	if (child)
+		layout_release(&local);
+	return 0;
+}
+
 /*
  * Lists the rectangles of an inline node's lines for bind_host.node_rects.
  * Reports 0 for a node whose one box is its rectangle, or in a child Document.

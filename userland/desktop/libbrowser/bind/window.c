@@ -248,6 +248,7 @@ static const struct bind_interface *const window_interfaces[BIND_INTERFACES] = {
 	&bind_mutation_record_interface,
 	&bind_intersection_observer_interface,
 	&bind_resize_observer_interface,
+	&bind_intersection_observer_entry_interface,
 	&bind_canvas_rendering_context_2d_interface,
 	&bind_canvas_gradient_interface,
 	&bind_canvas_pattern_interface,
@@ -740,6 +741,11 @@ bind_checkpoint(
 	unit = bind_unit_begin(window, 0);
 	status = window_checkpoint_run(window);
 	bind_unit_end(unit);
+
+	/* A script that changed the document moves what an IntersectionObserver watches. */
+	if (status == 0 && window->intersection_count != 0 && window->document != NULL &&
+	    window->document->generation != window->intersection_generation)
+		status = bind_intersection_note(window);
 
 	/* Reports how the checkpoint ended. */
 	if (status != 0)

@@ -1557,6 +1557,27 @@ geometry_rect_create(
 	return 0;
 }
 
+/* Makes a DOMRect with a place and a size, for the other parts of the binding. */
+int
+bind_rect_create(
+	struct bind_window *window,
+	double x,
+	double y,
+	double width,
+	double height,
+	vm_value *value)
+{
+	int status;
+
+	/* The same object a DOMRect's getBoundingClientRect gives. */
+	status = geometry_rect_create(window, x, y, width, height, value);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the rectangle. */
+	return 0;
+}
+
 /* Finds the state of the DOMRect a value is, throwing a TypeError otherwise. */
 static int
 geometry_rect_of(
@@ -2271,6 +2292,7 @@ bind_note_scroll(
 	}
 	if (status != 0)
 		return status;
+	(void)bind_intersection_note(window);
 	if (!geometry_scroll_wanted(window, target))
 		return 0;
 	status = bind_rendering_request(window);

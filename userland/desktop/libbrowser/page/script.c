@@ -487,6 +487,7 @@ page_start_scripts(
 	host.cookie_set = script_cookie_set;
 	host.selector_engine = page_selector_engine;
 	host.node_box = page_node_box;
+	host.intersections = page_intersections;
 	host.pseudo_box = page_pseudo_box;
 	host.frame_capture = page_frame_capture;
 	host.frame_view_transition = page_frame_view_transition;

@@ -125,8 +125,13 @@ struct environment_performance_list {
 
 /*
  * An IntersectionObserver or ResizeObserver: its callback, its object, which of the two it is (1 or 2), the targets
- * that wait for their first report, and (an IntersectionObserver) the entries that wait for their task.  It watches
- * nothing after the first report.  The window lists it while something waits.
+ * it watches (a ResizeObserver's wait for their first report) and (an IntersectionObserver) the entries that wait
+ * for their task.  An IntersectionObserver keeps watching, and reports a target when the threshold its share of
+ * the root has reached changes.  The window lists it while something waits.
+ *
+ * An IntersectionObserver's also: the threshold index each target last reported (int, parallel to targets; -1 before
+ * the first), its root (an Element or a Document; VM_VALUE_NULL for the implicit root), the margins of the root and
+ * of the scroll containers on the way, and its thresholds (double, ascending).
  */
 struct environment_layout_observer {
 	struct vm_cell cell;
@@ -137,9 +142,38 @@ struct environment_layout_observer {
 	uint64_t sequence;
 	int type;
 	int listed;
+	struct wb_vector previous;
+	vm_value root;
+	struct bind_margins root_margin;
+	struct bind_margins scroll_margin;
+	struct wb_vector thresholds;
+};
+
+/* What an IntersectionObserverEntry keeps: its numbers, its target and its three rectangles (DOMRects). */
+struct environment_intersection_entry {
+	struct vm_cell cell;
+	double time;
+	double ratio;
+	int intersecting;
+	vm_value target;
+	vm_value root_bounds;
+	vm_value bounding;
+	vm_value intersection;
 };
 
 static void environment_layout_observer_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void environment_intersection_entry_trace(struct vm_heap *heap, struct vm_cell *cell);
+static int environment_intersection_root_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_intersection_root_margin_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_intersection_scroll_margin_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_intersection_thresholds_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_entry_time_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_entry_root_bounds_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_entry_bounding_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_entry_intersection_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_entry_intersecting_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_entry_ratio_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_entry_target_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_intersection_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_resize_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_layout_observe(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -344,13 +378,44 @@ static const struct vm_native_operations environment_layout_observer_native = {
 	NULL, NULL, NULL, NULL, NULL
 };
 
-/* IntersectionObserver reports the target once, in the rendering update after observe; unobserve and disconnect stop what has not been reported. */
+/* An entry keeps its target and rectangles through this payload of its object. */
+static const struct vm_cell_type environment_intersection_entry_type = {
+	"intersection-entry", environment_intersection_entry_trace, NULL
+};
+
+/* Only the object an observer's update made carries this operation identity. */
+static const struct vm_native_operations environment_intersection_entry_native = {
+	NULL, NULL, NULL, NULL, NULL
+};
+
+/* IntersectionObserver reports a target when the threshold its share of the root has reached changes (and once at first); unobserve and disconnect stop it. */
 static const struct bind_operation environment_intersection_operations[] = {
 	{ "observe", 1, environment_layout_observe },
 	{ "unobserve", 1, environment_layout_unobserve },
 	{ "disconnect", 0, environment_layout_disconnect },
 	{ "takeRecords", 0, environment_layout_take_records },
 	{ NULL, 0, NULL }
+};
+
+/* The members of an IntersectionObserver that report what it was made with. */
+static const struct bind_attribute environment_intersection_attributes[] = {
+	{ "root", environment_intersection_root_get, NULL },
+	{ "rootMargin", environment_intersection_root_margin_get, NULL },
+	{ "scrollMargin", environment_intersection_scroll_margin_get, NULL },
+	{ "thresholds", environment_intersection_thresholds_get, NULL },
+	{ NULL, NULL, NULL }
+};
+
+/* The members of an entry; only an update of an observer makes one. */
+static const struct bind_attribute environment_entry_attributes[] = {
+	{ "time", environment_entry_time_get, NULL },
+	{ "rootBounds", environment_entry_root_bounds_get, NULL },
+	{ "boundingClientRect", environment_entry_bounding_get, NULL },
+	{ "intersectionRect", environment_entry_intersection_get, NULL },
+	{ "isIntersecting", environment_entry_intersecting_get, NULL },
+	{ "intersectionRatio", environment_entry_ratio_get, NULL },
+	{ "target", environment_entry_target_get, NULL },
+	{ NULL, NULL, NULL }
 };
 
 /* ResizeObserver reports the target once, in the rendering update after observe, and has no takeRecords. */
@@ -363,7 +428,12 @@ static const struct bind_operation environment_resize_operations[] = {
 
 /* Constructing retains a callback; watching starts with observe. */
 const struct bind_interface bind_intersection_observer_interface = {
-	"IntersectionObserver", BIND_NO_PARENT, 1, environment_intersection_construct, NULL, environment_intersection_operations, NULL
+	"IntersectionObserver", BIND_NO_PARENT, 1, environment_intersection_construct, environment_intersection_attributes, environment_intersection_operations, NULL
+};
+
+/* An entry is only made by an observer, so the interface has no constructor. */
+const struct bind_interface bind_intersection_observer_entry_interface = {
+	"IntersectionObserverEntry", BIND_NO_PARENT, 0, NULL, environment_entry_attributes, NULL, NULL
 };
 
 /* Constructing retains a callback; watching starts with observe. */
@@ -583,9 +653,11 @@ bind_environment_disconnect(
 	for (index = 0; index < window->layout_pending.count; index++) {
 		observer = (struct environment_layout_observer *)pending[index];
 		wb_vector_clear(&observer->targets);
+		wb_vector_clear(&observer->previous);
 		wb_vector_clear(&observer->records);
 		observer->listed = 0;
 	}
+	window->intersection_count = 0;
 	wb_vector_clear(&window->layout_pending);
 	wb_vector_clear(&window->layout_serving);
 	wb_vector_clear(&window->scroll_pending);
@@ -3681,10 +3753,11 @@ environment_layout_observer_trace(
 	/* The callback is run later, so the observer keeps it, and the object it is called on. */
 	observer = (struct environment_layout_observer *)cell;
 	vm_heap_mark_value(heap, observer->callback);
+	vm_heap_mark_value(heap, observer->root);
 	if (observer->wrapper != NULL)
 		vm_heap_mark(heap, &observer->wrapper->cell);
 
-	/* The targets wait for the rendering update, the entries for the task that delivers them. */
+	/* The targets are watched (or wait for the rendering update), the entries wait for the task that delivers them. */
 	items = observer->targets.items;
 	for (index = 0; index < observer->targets.count; index++)
 		vm_heap_mark_value(heap, items[index]);
@@ -3710,6 +3783,8 @@ environment_layout_observer_finalize(
 	observer = (struct environment_layout_observer *)cell;
 	wb_vector_release(&observer->targets);
 	wb_vector_release(&observer->records);
+	wb_vector_release(&observer->previous);
+	wb_vector_release(&observer->thresholds);
 
 	/* Succeeded: the observer's storage is released. */
 	return;
@@ -3802,6 +3877,9 @@ environment_layout_construct(
 			}
 			wb_vector_init(&observer->targets, sizeof(vm_value));
 			wb_vector_init(&observer->records, sizeof(vm_value));
+			wb_vector_init(&observer->previous, sizeof(int));
+			wb_vector_init(&observer->thresholds, sizeof(double));
+			observer->root = VM_VALUE_NULL;
 			observer->callback = callback;
 			observer->type = type;
 			observer->sequence = window->layout_sequence;
@@ -3836,6 +3914,766 @@ environment_layout_construct(
 	return 0;
 }
 
+/* Tells whether a UTF-16 unit is ASCII whitespace (TAB, LF, FF, CR, space). */
+static int
+environment_margin_space(
+	uint16_t unit)
+{
+	/* The five characters of the standard's whitespace. */
+	if (unit == 0x09U || unit == 0x0aU || unit == 0x0cU || unit == 0x0dU || unit == 0x20U)
+		return 1;
+	return 0;
+}
+
+/*
+ * Reads a margin list ("10px", "5% 10px", up to four lengths in px or %): a number and its unit, one to four of them,
+ * whitespace between; a plain 0 without a unit is not one.  Returns 0 when it is not valid.
+ */
+static int
+environment_margin_parse(
+	const struct vm_string *text,
+	struct bind_margins *margins)
+{
+	double values[4];
+	unsigned percents[4];
+	char number[64];
+	size_t length;
+	size_t position;
+	size_t start;
+	size_t end;
+	size_t cursor;
+	size_t digits;
+	size_t used;
+	unsigned tokens;
+	uint16_t unit;
+	uint16_t next;
+	unsigned side;
+
+	/* Each token: a number, then px or %. */
+	length = text->length;
+	position = 0;
+	tokens = 0;
+	memset(values, 0, sizeof(values));
+	memset(percents, 0, sizeof(percents));
+	for (;;) {
+		while (position < length && environment_margin_space(vm_string_at(text, position)))
+			position++;
+		if (position >= length)
+			break;
+		start = position;
+		while (position < length && !environment_margin_space(vm_string_at(text, position)))
+			position++;
+		end = position;
+		if (tokens == 4U)
+			return 0;
+
+		/* The number: a sign, digits with a point, an exponent when digits follow it. */
+		cursor = start;
+		used = 0;
+		digits = 0;
+		unit = cursor < end ? vm_string_at(text, cursor) : 0;
+		if (unit == '+' || unit == '-') {
+			number[used++] = (char)unit;
+			cursor++;
+		}
+		while (cursor < end && (unit = vm_string_at(text, cursor)) >= '0' && unit <= '9' && used < sizeof(number) - 1U) {
+			number[used++] = (char)unit;
+			digits++;
+			cursor++;
+		}
+		if (cursor < end && vm_string_at(text, cursor) == '.' && used < sizeof(number) - 1U) {
+			number[used++] = '.';
+			cursor++;
+			while (cursor < end && (unit = vm_string_at(text, cursor)) >= '0' && unit <= '9' && used < sizeof(number) - 1U) {
+				number[used++] = (char)unit;
+				digits++;
+				cursor++;
+			}
+		}
+		if (digits == 0)
+			return 0;
+		if (cursor < end && (vm_string_at(text, cursor) == 'e' || vm_string_at(text, cursor) == 'E')) {
+			size_t look;
+
+			look = cursor + 1U;
+			if (look < end && (vm_string_at(text, look) == '+' || vm_string_at(text, look) == '-'))
+				look++;
+			if (look < end && vm_string_at(text, look) >= '0' && vm_string_at(text, look) <= '9') {
+				while (cursor < look && used < sizeof(number) - 1U)
+					number[used++] = (char)vm_string_at(text, cursor++);
+				while (cursor < end && (unit = vm_string_at(text, cursor)) >= '0' && unit <= '9' && used < sizeof(number) - 1U) {
+					number[used++] = (char)unit;
+					cursor++;
+				}
+			}
+		}
+		if (cursor < end && used >= sizeof(number) - 1U)
+			return 0;
+		number[used] = '\0';
+
+		/* The unit: px (any case) or %. */
+		if (end - cursor == 1U && vm_string_at(text, cursor) == '%') {
+			percents[tokens] = 1U;
+		} else if (end - cursor == 2U) {
+			unit = vm_string_at(text, cursor);
+			next = vm_string_at(text, cursor + 1U);
+			if ((unit != 'p' && unit != 'P') || (next != 'x' && next != 'X'))
+				return 0;
+		} else {
+			return 0;
+		}
+		values[tokens] = number[0] == '-' ? -vm_number_parse(number + 1, used - 1U) : vm_number_parse(number + (number[0] == '+' ? 1 : 0), used - (number[0] == '+' ? 1U : 0U));
+		tokens++;
+	}
+
+	/* The sides, as margin expands one to four values: all; vertical and horizontal; top, horizontal, bottom; each. */
+	memset(margins, 0, sizeof(*margins));
+	for (side = 0; side < 4U; side++) {
+		cursor = side;
+		if (tokens == 0)
+			break;
+		if (tokens == 1U)
+			cursor = 0;
+		else if (tokens == 2U)
+			cursor = side & 1U;
+		else if (tokens == 3U && side == 3U)
+			cursor = 1;
+		margins->value[side] = values[cursor];
+		if (percents[cursor] != 0U)
+			margins->percent |= 1U << side;
+	}
+
+	/* Succeeded: the margins (zero when none was written). */
+	return 1;
+}
+
+/* Reads an IntersectionObserver's margin option (rootMargin or scrollMargin) into margins, or throws a SyntaxError. */
+static int
+environment_margin_option(
+	struct vm_realm *realm,
+	vm_value options,
+	const char *name,
+	struct bind_margins *margins)
+{
+	struct vm_string *text;
+	vm_value value;
+	int present;
+	int status;
+
+	/* Absent: 0px on every side. */
+	memset(margins, 0, sizeof(*margins));
+	status = bind_get_option(realm, options, name, &present, &value);
+	if (status != 0)
+		return status;
+	if (!present)
+		return 0;
+
+	/* The text's lengths. */
+	status = vm_to_string(realm, value, &text);
+	if (status != 0)
+		return status;
+	if (!environment_margin_parse(text, margins))
+		return bind_throw_dom(realm, "SyntaxError", "The margin is not valid.");
+
+	/* Succeeded: the margins. */
+	return 0;
+}
+
+/* Orders two thresholds. */
+static int
+environment_threshold_compare(
+	const void *left,
+	const void *right)
+{
+	double first;
+	double second;
+
+	/* The smaller first. */
+	first = *(const double *)left;
+	second = *(const double *)right;
+	if (first < second)
+		return -1;
+	if (first > second)
+		return 1;
+	return 0;
+}
+
+/* Reads one threshold value into an observer: a number from 0 to 1. */
+static int
+environment_threshold_add(
+	struct vm_realm *realm,
+	struct environment_layout_observer *observer,
+	vm_value value)
+{
+	double number;
+	int status;
+
+	/* A finite number from 0 to 1 (-0 is 0). */
+	status = vm_to_number(realm, value, &number);
+	if (status != 0)
+		return status;
+	if (number != number || number - number != 0.0)
+		return vm_throw_type_error(realm, "The threshold is not a finite number.");
+	if (number < 0.0 || number > 1.0)
+		return vm_throw_range_error(realm, "The threshold is not between 0 and 1.");
+	if (number == 0.0)
+		number = 0.0;
+	status = wb_vector_push(&observer->thresholds, &number);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the threshold is kept. */
+	return 0;
+}
+
+/*
+ * Reads the options of an IntersectionObserver (root, rootMargin, scrollMargin, threshold) into the observer.
+ * The observer is rooted by the caller.
+ */
+static int
+environment_intersection_options(
+	struct vm_realm *realm,
+	struct environment_layout_observer *observer,
+	vm_value options)
+{
+	struct vm_cell *root;
+	struct dom_node *node;
+	vm_value value;
+	vm_value item;
+	uint32_t length;
+	uint32_t index;
+	double zero;
+	int present;
+	int status;
+
+	/* No options: the defaults. */
+	root = NULL;
+	length = 0;
+	if (options != VM_VALUE_UNDEFINED && options != VM_VALUE_NULL && !vm_value_is_object(options))
+		return vm_throw_type_error(realm, "The options are not an object.");
+
+	/* The root: an Element or a Document; absent or null is the viewport. */
+	status = bind_get_option(realm, options, "root", &present, &value);
+	if (status != 0)
+		return status;
+	if (present && value != VM_VALUE_NULL) {
+		node = bind_node_of(value);
+		if (node == NULL || (node->type != DOM_ELEMENT && node->type != DOM_DOCUMENT))
+			return vm_throw_type_error(realm, "The root is not an Element or a Document.");
+		observer->root = value;
+	}
+
+	/* The margins. */
+	status = environment_margin_option(realm, options, "rootMargin", &observer->root_margin);
+	if (status != 0)
+		return status;
+	status = environment_margin_option(realm, options, "scrollMargin", &observer->scroll_margin);
+	if (status != 0)
+		return status;
+
+	/* The thresholds: a number, or a sequence of them; the array is kept alive while its elements are read. */
+	status = bind_get_option(realm, options, "threshold", &present, &value);
+	if (status != 0)
+		return status;
+	if (present && vm_value_is_object(value)) {
+		root = vm_value_as_cell(value);
+		status = vm_heap_add_root(realm->heap, &root);
+		if (status != 0)
+			return status;
+		status = js_builtin_length(realm, value, &length);
+		for (index = 0; status == 0 && index < length; index++) {
+			status = vm_get(realm, value, vm_value_int32((int32_t)index), &item);
+			if (status == 0)
+				status = environment_threshold_add(realm, observer, item);
+		}
+		vm_heap_remove_root(realm->heap, &root);
+		if (status != 0)
+			return status;
+	} else if (present) {
+		status = environment_threshold_add(realm, observer, value);
+		if (status != 0)
+			return status;
+	}
+
+	/* The thresholds ascend; none is the one 0. */
+	if (observer->thresholds.count == 0) {
+		zero = 0.0;
+		status = wb_vector_push(&observer->thresholds, &zero);
+		if (status != 0)
+			return status;
+	}
+	qsort(observer->thresholds.items, observer->thresholds.count, sizeof(double), environment_threshold_compare);
+
+	/* Succeeded: the options are kept. */
+	return 0;
+}
+
+/* Reports the IntersectionObserver a receiver stands for, or throws the error of one that is not. */
+static int
+environment_intersection_of(
+	struct vm_realm *realm,
+	vm_value receiver,
+	struct environment_layout_observer **observer)
+{
+	int status;
+
+	/* A layout observer of type 1. */
+	status = environment_layout_of(realm, receiver, observer);
+	if (status != 0)
+		return status;
+	if ((*observer)->type != 1)
+		return bind_throw_illegal(realm);
+
+	/* Succeeded: the receiver's observer. */
+	return 0;
+}
+
+/* Reports an observer's root: the element or document, or null for the viewport. */
+static int
+environment_intersection_root_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct environment_layout_observer *observer;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only an IntersectionObserver has a root. */
+	status = environment_intersection_of(realm, this_value, &observer);
+	if (status != 0)
+		return status;
+	*result = observer->root;
+
+	/* Succeeded: the root. */
+	return 0;
+}
+
+/* Makes the text of a margin list: four lengths, each in px or %. */
+static int
+environment_margin_text(
+	struct vm_realm *realm,
+	const struct bind_margins *margins,
+	vm_value *result)
+{
+	struct wb_buffer text;
+	unsigned side;
+	int status;
+
+	/* Each side's number and its unit, top first. */
+	wb_buffer_init(&text);
+	status = 0;
+	for (side = 0; status == 0 && side < 4U; side++) {
+		if (side != 0)
+			status = wb_buffer_append_string(&text, " ");
+		if (status == 0)
+			status = vm_number_to_text(margins->value[side], 10, &text);
+		if (status == 0)
+			status = wb_buffer_append_string(&text, (margins->percent & (1U << side)) != 0U ? "%" : "px");
+	}
+	if (status == 0)
+		status = bind_string(realm, wb_buffer_string(&text), result);
+	wb_buffer_release(&text);
+
+	/* Succeeded: the text. */
+	return status;
+}
+
+/* Reports an observer's rootMargin. */
+static int
+environment_intersection_root_margin_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct environment_layout_observer *observer;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only an IntersectionObserver has margins. */
+	status = environment_intersection_of(realm, this_value, &observer);
+	if (status != 0)
+		return status;
+	status = environment_margin_text(realm, &observer->root_margin, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the margins' text. */
+	return 0;
+}
+
+/* Reports an observer's scrollMargin. */
+static int
+environment_intersection_scroll_margin_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct environment_layout_observer *observer;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only an IntersectionObserver has margins. */
+	status = environment_intersection_of(realm, this_value, &observer);
+	if (status != 0)
+		return status;
+	status = environment_margin_text(realm, &observer->scroll_margin, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the margins' text. */
+	return 0;
+}
+
+/* Reports an observer's thresholds: a new frozen array each time. */
+static int
+environment_intersection_thresholds_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct environment_layout_observer *observer;
+	struct vm_object *array;
+	struct vm_cell *root;
+	const double *thresholds;
+	vm_value key;
+	size_t index;
+	int done;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only an IntersectionObserver has thresholds. */
+	status = environment_intersection_of(realm, this_value, &observer);
+	if (status != 0)
+		return status;
+
+	/* The array stays alive while its elements are defined. */
+	array = vm_array_create(realm->heap, realm->array_prototype);
+	if (array == NULL)
+		return ENOMEM;
+	root = &array->cell;
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+	thresholds = observer->thresholds.items;
+	for (index = 0; status == 0 && index < observer->thresholds.count; index++)
+		status = vm_object_define(realm->heap, array, vm_value_int32((int32_t)index), vm_value_number(thresholds[index]), VM_PROPERTY_ENUMERABLE);
+
+	/* Its length cannot change, and nothing is added: it is frozen. */
+	if (status == 0) {
+		key = vm_key_from_ascii(realm->heap, "length");
+		if (key == VM_VALUE_EMPTY)
+			status = ENOMEM;
+	}
+	if (status == 0)
+		status = vm_object_define(realm->heap, array, key, vm_value_int32((int32_t)observer->thresholds.count), 0U);
+	if (status == 0)
+		status = vm_object_prevent_extensions(array, &done);
+	if (status == 0 && !done)
+		status = EINVAL;
+	vm_heap_remove_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+	*result = vm_value_cell(array);
+
+	/* Succeeded: the thresholds. */
+	return 0;
+}
+
+/* Marks what an entry keeps: its target and its rectangles. */
+static void
+environment_intersection_entry_trace(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	struct environment_intersection_entry *entry;
+
+	/* The values are the script's objects. */
+	entry = (struct environment_intersection_entry *)cell;
+	vm_heap_mark_value(heap, entry->target);
+	vm_heap_mark_value(heap, entry->root_bounds);
+	vm_heap_mark_value(heap, entry->bounding);
+	vm_heap_mark_value(heap, entry->intersection);
+
+	/* Succeeded: the entry's graph is reachable. */
+	return;
+}
+
+/* Reports the entry a receiver stands for, or throws the error of a receiver that is not one. */
+static int
+environment_entry_of(
+	struct vm_realm *realm,
+	vm_value receiver,
+	struct environment_intersection_entry **entry)
+{
+	struct vm_object *object;
+	struct vm_cell *cell;
+
+	/* Only an object an observer's update made. */
+	if (!vm_value_is_object(receiver))
+		return bind_throw_illegal(realm);
+	object = (struct vm_object *)vm_value_as_cell(receiver);
+	if (object->native_operations != &environment_intersection_entry_native || !vm_value_is_cell(object->internal))
+		return bind_throw_illegal(realm);
+	cell = vm_value_as_cell(object->internal);
+	if (cell->type != &environment_intersection_entry_type)
+		return bind_throw_illegal(realm);
+
+	/* Succeeded: the receiver's entry. */
+	*entry = (struct environment_intersection_entry *)cell;
+	return 0;
+}
+
+/* Reports the time of an entry. */
+static int
+environment_entry_time_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct environment_intersection_entry *entry;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only an entry has a time. */
+	status = environment_entry_of(realm, this_value, &entry);
+	if (status != 0)
+		return status;
+	*result = vm_value_number(entry->time);
+
+	/* Succeeded: the time. */
+	return 0;
+}
+
+/* Reports the root's rectangle of an entry. */
+static int
+environment_entry_root_bounds_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct environment_intersection_entry *entry;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only an entry has one. */
+	status = environment_entry_of(realm, this_value, &entry);
+	if (status != 0)
+		return status;
+	*result = entry->root_bounds;
+
+	/* Succeeded: the rectangle. */
+	return 0;
+}
+
+/* Reports the target's rectangle of an entry. */
+static int
+environment_entry_bounding_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct environment_intersection_entry *entry;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only an entry has one. */
+	status = environment_entry_of(realm, this_value, &entry);
+	if (status != 0)
+		return status;
+	*result = entry->bounding;
+
+	/* Succeeded: the rectangle. */
+	return 0;
+}
+
+/* Reports the intersection's rectangle of an entry. */
+static int
+environment_entry_intersection_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct environment_intersection_entry *entry;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only an entry has one. */
+	status = environment_entry_of(realm, this_value, &entry);
+	if (status != 0)
+		return status;
+	*result = entry->intersection;
+
+	/* Succeeded: the rectangle. */
+	return 0;
+}
+
+/* Reports whether an entry's target meets the root (past the first threshold). */
+static int
+environment_entry_intersecting_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct environment_intersection_entry *entry;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only an entry says. */
+	status = environment_entry_of(realm, this_value, &entry);
+	if (status != 0)
+		return status;
+	*result = vm_value_boolean(entry->intersecting);
+
+	/* Succeeded: whether it does. */
+	return 0;
+}
+
+/* Reports the share of an entry's target that meets the root. */
+static int
+environment_entry_ratio_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct environment_intersection_entry *entry;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only an entry has a ratio. */
+	status = environment_entry_of(realm, this_value, &entry);
+	if (status != 0)
+		return status;
+	*result = vm_value_number(entry->ratio);
+
+	/* Succeeded: the ratio. */
+	return 0;
+}
+
+/* Reports the target of an entry. */
+static int
+environment_entry_target_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct environment_intersection_entry *entry;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only an entry has a target. */
+	status = environment_entry_of(realm, this_value, &entry);
+	if (status != 0)
+		return status;
+	*result = entry->target;
+
+	/* Succeeded: the target. */
+	return 0;
+}
+
+/*
+ * Makes the IntersectionObserverEntry of a target (its rectangles are viewport pixels: x, y, width, height).
+ * The entry's object is not kept by anything until the caller stores it.
+ */
+static int
+environment_intersection_entry_make(
+	struct bind_window *window,
+	vm_value target,
+	double ratio,
+	int intersecting,
+	const double root_rect[4],
+	const double target_rect[4],
+	const double rect[4],
+	vm_value *result)
+{
+	struct environment_intersection_entry *entry;
+	struct vm_object *wrapper;
+	struct vm_cell *root;
+	int status;
+
+	/* The state: kept alive while the rectangles and the object are made. */
+	entry = vm_heap_alloc(window->realm->heap, &environment_intersection_entry_type, sizeof(*entry));
+	if (entry == NULL)
+		return ENOMEM;
+	entry->time = window->now;
+	entry->ratio = ratio;
+	entry->intersecting = intersecting;
+	entry->target = target;
+	root = &entry->cell;
+	status = vm_heap_add_root(window->realm->heap, &root);
+	if (status != 0)
+		return status;
+
+	/* The three rectangles, each made once (the getters give the same object). */
+	status = bind_rect_create(window, root_rect[0], root_rect[1], root_rect[2], root_rect[3], &entry->root_bounds);
+	if (status == 0)
+		status = bind_rect_create(window, target_rect[0], target_rect[1], target_rect[2], target_rect[3], &entry->bounding);
+	if (status == 0)
+		status = bind_rect_create(window, rect[0], rect[1], rect[2], rect[3], &entry->intersection);
+
+	/* The object of the interface. */
+	wrapper = NULL;
+	if (status == 0) {
+		wrapper = vm_object_create(window->realm->heap, window->prototypes[BIND_INTERSECTION_OBSERVER_ENTRY]);
+		if (wrapper == NULL)
+			status = ENOMEM;
+	}
+	vm_heap_remove_root(window->realm->heap, &root);
+	if (status != 0)
+		return status;
+	wrapper->kind = VM_KIND_PLATFORM;
+	wrapper->internal = vm_value_cell(entry);
+	wrapper->native_operations = &environment_intersection_entry_native;
+	*result = vm_value_cell(wrapper);
+
+	/* Succeeded: the entry. */
+	return 0;
+}
+
 /* Makes an IntersectionObserver. */
 static int
 environment_intersection_construct(
@@ -3845,6 +4683,8 @@ environment_intersection_construct(
 	unsigned count,
 	vm_value *result)
 {
+	struct environment_layout_observer *observer;
+	struct vm_cell *root;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -3853,6 +4693,19 @@ environment_intersection_construct(
 	status = environment_layout_construct(realm, args, count, 1, BIND_INTERSECTION_OBSERVER, result);
 	if (status != 0)
 		return status;
+
+	/* The options, read into the observer (which stays alive meanwhile); a bad one makes no observer. */
+	observer = (struct environment_layout_observer *)vm_value_as_cell(((struct vm_object *)vm_value_as_cell(*result))->internal);
+	root = vm_value_as_cell(*result);
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+	status = environment_intersection_options(realm, observer, js_argument(args, count, 1));
+	vm_heap_remove_root(realm->heap, &root);
+	if (status != 0) {
+		*result = VM_VALUE_UNDEFINED;
+		return status;
+	}
 
 	/* Succeeded: the new observer. */
 	return 0;
@@ -3978,6 +4831,18 @@ environment_layout_observe(
 	status = wb_vector_push(&observer->targets, &target);
 	if (status != 0)
 		return status;
+	if (observer->type == 1) {
+		int first;
+
+		/* An IntersectionObserver remembers what it reported of each target: nothing yet. */
+		first = -1;
+		status = wb_vector_push(&observer->previous, &first);
+		if (status != 0) {
+			observer->targets.count--;
+			return status;
+		}
+		window->intersection_count++;
+	}
 	status = environment_layout_list(window, observer);
 	if (status != 0)
 		return status;
@@ -4003,6 +4868,7 @@ environment_layout_unobserve(
 	vm_value *result)
 {
 	struct environment_layout_observer *observer;
+	struct bind_window *window;
 	struct dom_node *node;
 	vm_value *targets;
 	size_t position;
@@ -4023,6 +4889,17 @@ environment_layout_unobserve(
 		targets = observer->targets.items;
 		memmove(targets + position, targets + position + 1U, (observer->targets.count - position - 1U) * sizeof(*targets));
 		observer->targets.count--;
+		if (observer->type == 1) {
+			int *levels;
+
+			/* What it reported of the target goes with it. */
+			levels = observer->previous.items;
+			memmove(levels + position, levels + position + 1U, (observer->previous.count - position - 1U) * sizeof(*levels));
+			observer->previous.count--;
+			window = bind_window_of(realm);
+			if (window->intersection_count != 0)
+				window->intersection_count--;
+		}
 	}
 
 	/* Succeeded: the target is not reported. */
@@ -4039,6 +4916,7 @@ environment_layout_disconnect(
 	vm_value *result)
 {
 	struct environment_layout_observer *observer;
+	struct bind_window *window;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -4051,7 +4929,15 @@ environment_layout_disconnect(
 		return status;
 
 	/* Nothing it watched is reported. */
+	if (observer->type == 1) {
+		window = bind_window_of(realm);
+		if (window->intersection_count >= observer->targets.count)
+			window->intersection_count -= observer->targets.count;
+		else
+			window->intersection_count = 0;
+	}
 	wb_vector_clear(&observer->targets);
+	wb_vector_clear(&observer->previous);
 	wb_vector_clear(&observer->records);
 
 	/* Succeeded: nothing is watched. */
@@ -4436,45 +5322,150 @@ environment_intersection_schedule(
 	return 0;
 }
 
-/* Makes the IntersectionObservers' entries of the targets they wait for, and queues the task that delivers them. */
+/* Asks for a rendering update when an IntersectionObserver watches something in the window and none runs. */
+int
+bind_intersection_note(
+	struct bind_window *window)
+{
+	/* Nothing watches, or the update that runs reaches what changed itself. */
+	if (window == NULL || window->detached || window->intersection_count == 0 || window->rendering_active)
+		return 0;
+	return bind_rendering_request(window);
+}
+
+/* Finds the threshold index of a share: the position of the first threshold above it (the count when none is). */
+static int
+environment_threshold_index(
+	const struct environment_layout_observer *observer,
+	double ratio)
+{
+	const double *thresholds;
+	size_t index;
+
+	/* The thresholds ascend. */
+	thresholds = observer->thresholds.items;
+	for (index = 0; index < observer->thresholds.count; index++) {
+		if (thresholds[index] > ratio)
+			break;
+	}
+
+	/* Succeeded: the index. */
+	return (int)index;
+}
+
+/* Measures one IntersectionObserver's targets and makes an entry for each whose threshold index changed. */
+static int
+environment_intersection_measure(
+	struct bind_window *window,
+	struct environment_layout_observer *observer,
+	int *made)
+{
+	struct bind_intersection *items;
+	struct dom_document *document;
+	struct dom_node *root_node;
+	vm_value *targets;
+	vm_value entry;
+	double root_rect[4];
+	double area_target;
+	double area_meet;
+	double ratio;
+	size_t count;
+	size_t index;
+	int *previous;
+	int level;
+	int status;
+
+	/* The targets, and the document they are measured in: the window's, or the root's. */
+	count = observer->targets.count;
+	items = calloc(count, sizeof(*items));
+	if (items == NULL)
+		return ENOMEM;
+	targets = observer->targets.items;
+	for (index = 0; index < count; index++)
+		items[index].target = bind_node_of(targets[index]);
+	document = window->document;
+	root_node = NULL;
+	if (observer->root != VM_VALUE_NULL) {
+		root_node = bind_node_of(observer->root);
+		if (root_node != NULL && root_node->type == DOM_DOCUMENT)
+			document = (struct dom_document *)root_node;
+		else if (root_node != NULL)
+			document = root_node->document;
+	}
+
+	/* The page measures them (a window without it finds none). */
+	memset(root_rect, 0, sizeof(root_rect));
+	status = 0;
+	if (window->host.intersections != NULL && document != NULL)
+		status = window->host.intersections(window->host.context, document, root_node, &observer->root_margin,
+		    &observer->scroll_margin, root_rect, items, count);
+	if (status != 0 || window->detached || observer->targets.count != count) {
+		free(items);
+		return status;
+	}
+	targets = observer->targets.items;
+
+	/* An entry for each target whose share moved past a threshold (or the first report). */
+	for (index = 0; index < count && status == 0; index++) {
+		area_target = items[index].target_rect[2] * items[index].target_rect[3];
+		area_meet = items[index].rect[2] * items[index].rect[3];
+		ratio = 0.0;
+		level = 0;
+		if (items[index].intersects) {
+			ratio = area_target > 0.0 ? area_meet / area_target : 1.0;
+			if (ratio > 1.0)
+				ratio = 1.0;
+			level = environment_threshold_index(observer, ratio);
+		}
+		previous = wb_vector_at(&observer->previous, index);
+		if (*previous == level)
+			continue;
+		*previous = level;
+		status = environment_intersection_entry_make(window, targets[index], ratio, level > 0, root_rect,
+		    items[index].target_rect, items[index].rect, &entry);
+		if (status == 0)
+			status = wb_vector_push(&observer->records, &entry);
+		if (status == 0)
+			*made = 1;
+	}
+
+	/* Succeeded: the entries wait for their task. */
+	free(items);
+	return status;
+}
+
+/* Makes the IntersectionObservers' entries of the targets whose share of the root changed, and queues the task that delivers them. */
 static int
 environment_intersection_update(
 	struct bind_window *window)
 {
 	struct environment_layout_observer *observer;
 	struct vm_cell **serving;
-	vm_value *targets;
-	vm_value entry;
 	size_t index;
-	size_t target;
 	int made;
 	int status;
 
-	/* Each observer's targets become entries of its own, in the order they were made in. */
+	/* Each observer's targets are measured, in the order the observers were made in. */
 	status = environment_layout_collect(window, 1, 0);
 	if (status != 0)
 		return status;
 	made = 0;
-	for (index = 0; index < window->layout_serving.count; index++) {
+	for (index = 0; index < window->layout_serving.count && status == 0; index++) {
+		if (window->detached)
+			break;
 		serving = window->layout_serving.items;
 		observer = (struct environment_layout_observer *)serving[index];
-		targets = observer->targets.items;
-		for (target = 0; target < observer->targets.count; target++) {
-			status = environment_observer_entry(window, targets[target], 1, &entry);
-			if (status != 0)
-				break;
-			status = wb_vector_push(&observer->records, &entry);
-			if (status != 0)
-				break;
-			made = 1;
-		}
-		if (status != 0)
-			break;
-		wb_vector_clear(&observer->targets);
+		status = environment_intersection_measure(window, observer, &made);
 	}
 	wb_vector_clear(&window->layout_serving);
 	if (status != 0)
 		return status;
+	if (window->detached)
+		return 0;
+
+	/* What the measures saw of the document: a later change asks for a measure again. */
+	if (window->document != NULL)
+		window->intersection_generation = window->document->generation;
 
 	/* The entries are delivered in a task, which the next round runs. */
 	if (made) {
@@ -4490,8 +5481,8 @@ environment_intersection_update(
 
 /*
  * The observers' part of a rendering update, after the animation frame callbacks: the ResizeObservers
- * report, then the IntersectionObservers make their entries.  A target that was left (the ResizeObserver
- * depth rule) asks for the next update.
+ * report, then the IntersectionObservers make the entries of the targets that crossed a threshold.  A target
+ * that was left (the ResizeObserver depth rule) asks for the next update.
  */
 int
 bind_environment_rendering(
@@ -4516,11 +5507,11 @@ bind_environment_rendering(
 	if (status != 0)
 		return status;
 
-	/* What is left waiting is reported in the next update. */
+	/* What a ResizeObserver left waiting is reported in the next update. */
 	pending = window->layout_pending.items;
 	for (index = 0; index < window->layout_pending.count; index++) {
 		observer = (struct environment_layout_observer *)pending[index];
-		if (observer->targets.count != 0) {
+		if (observer->type == 2 && observer->targets.count != 0) {
 			status = bind_rendering_request(window);
 			if (status != 0)
 				return status;
@@ -4532,7 +5523,7 @@ bind_environment_rendering(
 	return 0;
 }
 
-/* Makes the initial IntersectionObserver or ResizeObserver entry for a target. */
+/* Makes the ResizeObserver entry for a target (type 2). */
 static int
 environment_observer_entry(
 	struct bind_window *window,
@@ -4545,14 +5536,11 @@ environment_observer_entry(
 	struct dom_node *node;
 	struct bind_box box;
 	vm_value rect;
-	vm_value root;
 	vm_value sizes;
 	double scroll_x;
 	double scroll_y;
 	double x;
 	double y;
-	int visible;
-	int found;
 	int status;
 
 	/* Observers only accept elements. */
@@ -4563,9 +5551,8 @@ environment_observer_entry(
 
 	/* Its border box in viewport coordinates. */
 	memset(&box, 0, sizeof(box));
-	found = 0;
 	if (window->host.node_box != NULL)
-		found = window->host.node_box(window->host.context, node, &box);
+		(void)window->host.node_box(window->host.context, node, &box);
 	scroll_x = 0.0;
 	scroll_y = 0.0;
 	bind_window_scroll(window, &scroll_x, &scroll_y);
@@ -4582,25 +5569,6 @@ environment_observer_entry(
 	status = js_builtin_value(realm, record, "target", target, VM_PROPERTY_DEFAULT);
 	if (status != 0)
 		return status;
-
-	/* Intersection records include the viewport root and the visible state. */
-	if (type == 1) {
-		visible = found && box.width > 0.0 && box.height > 0.0 && x < window->viewport_width && y < window->viewport_height &&
-		    x + box.width > 0.0 && y + box.height > 0.0;
-		status = environment_observer_rect(realm, 0.0, 0.0, window->viewport_width, window->viewport_height, &root);
-		if (status == 0)
-			status = js_builtin_value(realm, record, "time", vm_value_number(window->now), VM_PROPERTY_DEFAULT);
-		if (status == 0)
-			status = js_builtin_value(realm, record, "rootBounds", root, VM_PROPERTY_DEFAULT);
-		if (status == 0)
-			status = js_builtin_value(realm, record, "boundingClientRect", rect, VM_PROPERTY_DEFAULT);
-		if (status == 0)
-			status = js_builtin_value(realm, record, "intersectionRect", rect, VM_PROPERTY_DEFAULT);
-		if (status == 0)
-			status = js_builtin_value(realm, record, "isIntersecting", vm_value_boolean(visible), VM_PROPERTY_DEFAULT);
-		if (status == 0)
-			status = js_builtin_value(realm, record, "intersectionRatio", vm_value_int32(visible), VM_PROPERTY_DEFAULT);
-	}
 
 	/* Resize records include the content rectangle and all three size arrays. */
 	if (type == 2) {

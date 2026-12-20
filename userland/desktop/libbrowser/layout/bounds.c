@@ -59,6 +59,35 @@ layout_node_bounds(
 }
 
 /*
+ * Finds a node's rectangle like layout_node_bounds, in the boxes below start (a block the node's boxes all lie
+ * in) only.
+ */
+int
+layout_node_bounds_within(
+	const struct layout_box *start,
+	const struct dom_node *node,
+	struct layout_rect *rect)
+{
+	int found;
+
+	/* Nothing is found until a box is. */
+	found = 0;
+	rect->x = 0;
+	rect->y = 0;
+	rect->width = 0;
+	rect->height = 0;
+
+	/* The part of the box tree below start. */
+	if (start != NULL)
+		bounds_walk(start, node, rect, &found, 0);
+
+	/* Succeeded: whether any native box exists. */
+	if (found == 0)
+		return 0;
+	return 1;
+}
+
+/*
  * Finds the first native box of a node in tree order, or NULL when absent.
  *
  * The caret measures its form control through this first box's used style.
