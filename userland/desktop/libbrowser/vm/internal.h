@@ -168,6 +168,9 @@ struct vm_heap {
 	struct wb_vector rejecting;
 	int jobs_running;
 	uint64_t jobs_generation;
+
+	/* How many runs of script (any realm's) are on the heap's thread's stack: HTML's JavaScript execution context stack is empty at 0. */
+	unsigned script_depth;
 };
 
 /* The states of a generator (or of an async function's run). */

@@ -5,7 +5,7 @@
 // glyph's coverage is its bitmap's texel at the pixel (the glyph's rectangle is
 // on whole pixels).  An image covers a pixel as a rectangle does, with the
 // color of its texel under the pixel's centre (the same steps as the CPU
-// renderer's, in single precision).  The color goes out premultiplied (its
+// renderer's, in single precision) and its alpha scaled by the item's.  The color goes out premultiplied (its
 // alpha times the coverage, and the color times that), and the blend state
 // (one, one minus source alpha) mixes it over the target.  The atlas is read
 // through a nearest sampler at a texel's centre (no texelFetch, which the
@@ -48,7 +48,7 @@ void main()
 		vec2 place = floor((pixel + 0.5 - item_source.xy) * item_source.zw);
 		place = clamp(place, vec2(0.0), item_texels.xy - 1.0);
 		vec4 texel = fetch(floor(item_atlas.xy) + place);
-		float alpha = texel.a * overlap.x * overlap.y;
+		float alpha = texel.a * item_color.a * overlap.x * overlap.y;
 		color = vec4(texel.rgb * alpha, alpha);
 		return;
 	}

@@ -1,0 +1,115 @@
+#!/bin/sh
+# zedBSD
+# Copyright (C) 2026 Awe Morris
+#
+# SPDX-License-Identifier: Zlib
+#
+# Builds the compiler runtime's integer and conversion files with the host
+# compiler three ways, runs the table test against each, and checks which
+# object defines which name.  The last line is `rt-test: PASS (N vectors)` on
+# success.
+#
+# Usage: sh run-host.sh [vectors-file...]
+# Without arguments both tables are run: vectors-int.txt and vectors-conv.txt.
+
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../../../.." && pwd)
+rt="$root/src/libc/rt"
+if [ $# -gt 0 ]; then
+	vectors="$*"
+else
+	vectors="$here/vectors-int.txt $here/vectors-conv.txt"
+fi
+work=${TMPDIR:-$root/build/tmp}/rt-test
+cc=${CC:-gcc}
+
+cflags="-std=c11 -O1 -Wall -Wextra -Werror -Wmissing-prototypes -fsanitize=address,undefined -fno-builtin -fno-tree-loop-distribute-patterns -I$rt"
+members="rt-helpers rt-conv-helpers rt-int32 rt-int64-div rt-int64 rt-int128 rt-trapv rt-conv rt-conv-xf"
+
+fail() {
+	echo "rt-test: FAIL: $*"
+	exit 1
+}
+
+# Builds one variant: the runtime flags, the test flags, and the output directory.
+build_variant() {
+	variant=$1
+	rt_extra=$2
+	test_extra=$3
+	dir="$work/$variant"
+	mkdir -p "$dir"
+	objects=""
+	for member in $members; do
+		$cc $cflags $rt_extra -c -o "$dir/$member.o" "$rt/$member.c" || fail "compile $member ($variant)"
+		objects="$objects $dir/$member.o"
+	done
+	$cc $cflags $test_extra -c -o "$dir/rt-test.o" "$here/rt-test.c" || fail "compile rt-test ($variant)"
+	$cc $cflags -o "$dir/rt-test" "$dir/rt-test.o" $objects || fail "link ($variant)"
+}
+
+rm -rf "$work"
+mkdir -p "$work"
+
+# A: the compiler's 128-bit types on both sides.
+build_variant a "" ""
+# B: the runtime on the two-half type, called with the two-half type.
+build_variant b "-DRT_FORCE_PAIR" "-DRT_FORCE_PAIR"
+# C: the runtime on the two-half type, called with the compiler's 128-bit types.
+build_variant c "-DRT_FORCE_PAIR" "-DRT_TEST_CALL_INT128"
+
+# The 64-bit division member defines the same names as the C library's file.
+# That file is not part of the runtime, so it is compiled with the strict flags first and, if they reject it, plainly with a warning.
+if ! $cc $cflags -c -o "$work/libc-int64.o" "$root/src/libc/int64.c" > "$work/libc-int64.log" 2>&1; then
+	echo "rt-test: warning: libc int64.c is rejected by the strict flags ($(grep -c 'error:' "$work/libc-int64.log") errors, see $work/libc-int64.log); compiling it with -std=c11 -O1 only" >&2
+	$cc -std=c11 -O1 -c -o "$work/libc-int64.o" "$root/src/libc/int64.c" || fail "compile libc int64.c"
+fi
+nm -g --defined-only "$work/a/rt-int64-div.o" | awk '{ print $3 }' | sort > "$work/names-rt-int64-div.txt"
+nm -g --defined-only "$work/libc-int64.o" | awk '{ print $3 }' | sort > "$work/names-libc-int64.txt"
+if ! diff "$work/names-rt-int64-div.txt" "$work/names-libc-int64.txt" > "$work/names-diff.txt"; then
+	cat "$work/names-diff.txt"
+	fail "rt-int64-div.o and libc int64.o define different names"
+fi
+
+# No object defines a name that begins with rt_; the helpers carry the reserved prefix.
+for variant in a b c; do
+	for member in $members; do
+		if nm --defined-only "$work/$variant/$member.o" | awk '{ print $3 }' | grep '^rt_' > "$work/plain.txt"; then
+			cat "$work/plain.txt"
+			fail "$member ($variant) defines a name that starts with rt_"
+		fi
+	done
+done
+
+# The runtime's own definitions are the ones in the test program, not the host library's.
+for variant in a b c; do
+	dir="$work/$variant"
+	names=$(nm -g --defined-only $dir/rt-*.o | awk '$3 ~ /^__(div|udiv|mod|umod|mul|ashl|ashr|lshr|neg|cmp|ucmp|clz|ctz|ffs|parity|popcount|bswap|add|sub|abs|float|fix)/ { print $3 }' | sort -u)
+	trace=""
+	for name in $names; do
+		trace="$trace -Wl,-y,$name"
+	done
+	member_objects=""
+	for member in $members; do
+		member_objects="$member_objects $dir/$member.o"
+	done
+	$cc $cflags -o "$dir/rt-test-trace" "$dir/rt-test.o" $member_objects $trace > "$dir/trace.txt" 2>&1 || fail "link with trace ($variant)"
+	for name in $names; do
+		grep "definition of $name\$" "$dir/trace.txt" | grep -q "/rt-[a-z0-9-]*\.o" || fail "$name is not defined by a runtime object ($variant)"
+	done
+	if grep "definition of" "$dir/trace.txt" | grep -v "/rt-[a-z0-9-]*\.o" > "$dir/foreign.txt"; then
+		cat "$dir/foreign.txt"
+		fail "a traced name is defined outside the runtime ($variant)"
+	fi
+done
+
+# Runs the table test on each variant.
+total=""
+for variant in a b c; do
+	out=$("$work/$variant/rt-test" $vectors) || { echo "$out"; fail "variant $variant"; }
+	echo "variant $variant: $out"
+	total=$out
+done
+
+echo "$total"

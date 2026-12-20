@@ -560,6 +560,8 @@ global_run_eval(
 			how |= JS_PARSE_STRICT;
 		if ((flags & VM_EVAL_RECORD_SCOPED) != 0U)
 			how |= JS_PARSE_SCOPED;
+		if ((flags & VM_EVAL_RECORD_NEW_TARGET) != 0U)
+			how |= JS_PARSE_NEW_TARGET;
 		if (env != VM_VALUE_UNDEFINED)
 			site.env = (struct vm_env *)vm_value_as_cell(env);
 	}

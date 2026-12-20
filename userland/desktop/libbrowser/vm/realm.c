@@ -248,6 +248,7 @@ vm_jobs_init(
 {
 	/* An empty queue and an empty list of realms with rejections. */
 	wb_vector_init(&heap->jobs, sizeof(struct vm_job));
+	heap->script_depth = 0;
 	wb_vector_init(&heap->rejecting, sizeof(struct vm_realm *));
 	heap->jobs_running = 0;
 	heap->jobs_generation = 0;
@@ -303,6 +304,17 @@ vm_jobs_pending(
 {
 	/* The queue's count. */
 	return heap->jobs.count;
+}
+
+/*
+ * Tells how many runs of script are on the agent's stack.
+ */
+unsigned
+vm_script_depth(
+	const struct vm_heap *heap)
+{
+	/* The agent's execution context stack is empty at zero. */
+	return heap->script_depth;
 }
 
 /*

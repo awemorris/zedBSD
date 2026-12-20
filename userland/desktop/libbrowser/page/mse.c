@@ -97,6 +97,8 @@ struct mse_track {
 	int64_t last_duration;
 	int highest_set;
 	int64_t highest_end;
+	int back_set;			/* the track has a frame, and back_end is the largest end of its frames */
+	int64_t back_end;
 	int need_rap;
 	int64_t max_duration;		/* the largest duration seen (the slack) */
 	int dirty;			/* the frames changed since ranges was made */
@@ -197,6 +199,7 @@ static int64_t mse_us(double seconds);
 static unsigned mse_kind_of(unsigned media_kind);
 static int mse_fits(const struct mse_buffer *buffer, size_t incoming);
 static int64_t mse_track_slack(const struct mse_track *track);
+static void mse_track_back_scan(struct mse_track *track);
 static size_t mse_track_upper(const struct mse_track *track, int64_t dts);
 static size_t mse_track_gop_end(const struct mse_track *track, size_t from);
 static void mse_track_take(struct mse_buffer *buffer, struct mse_track *track, size_t from, size_t to);
@@ -1248,10 +1251,14 @@ mse_track_take(
 {
 	struct mse_frame *frame;
 	size_t i;
+	int back_lost;
 
 	/* Gives back the frames' bytes to the buffer's account and lets the frames go. */
+	back_lost = 0;
 	for (i = from; i < to; i++) {
 		frame = track->frames[i];
+		if (track->back_set && frame->pts + frame->duration >= track->back_end)
+			back_lost = 1;
 		buffer->bytes -= sizeof(struct mse_frame) + frame->size;
 		if (frame->refs == 0U)
 			free(frame);
@@ -1262,6 +1269,10 @@ mse_track_take(
 	/* Closes the gap in the array. */
 	memmove(track->frames + from, track->frames + to, (track->count - to) * sizeof(track->frames[0]));
 	track->count -= to - from;
+
+	/* The largest end is found again when a frame that held it went. */
+	if (back_lost)
+		mse_track_back_scan(track);
 
 	/* The buffered ranges have to be made again. */
 	track->dirty = 1;
@@ -1295,6 +1306,7 @@ mse_track_erase(
 	int dropping;
 	int drop;
 	int gone;
+	int back_lost;
 
 	/* A track buffer without frames loses none. */
 	if (track->count == 0U)
@@ -1318,6 +1330,7 @@ mse_track_erase(
 	/* Takes each frame in decode order: the ones in range go, and the ones that depend on them. */
 	dropping = 0;
 	write = 0;
+	back_lost = 0;
 	for (read = 0; read < track->count; read++) {
 		frame = track->frames[read];
 
@@ -1346,6 +1359,10 @@ mse_track_erase(
 				*lost_last = 1;
 		}
 
+		/* Whether it held the largest end. */
+		if (track->back_set && frame->pts + frame->duration >= track->back_end)
+			back_lost = 1;
+
 		/* Gives back the frame's bytes; a frame the feed holds is freed at its release. */
 		buffer->bytes -= sizeof(struct mse_frame) + frame->size;
 		if (frame->refs == 0U)
@@ -1360,8 +1377,34 @@ mse_track_erase(
 	if (gone > 0)
 		track->dirty = 1;
 
+	/* The largest end is found again when a frame that held it went. */
+	if (back_lost)
+		mse_track_back_scan(track);
+
 	/* How many went. */
 	return gone;
+}
+
+/*
+ * Finds the largest end of the frames of a track buffer again, after
+ * frames went: one pass over the frames that are left.
+ */
+static void
+mse_track_back_scan(
+	struct mse_track *track)
+{
+	int64_t end;
+	size_t i;
+
+	/* Without frames there is no end. */
+	track->back_set = 0;
+	track->back_end = 0;
+	for (i = 0; i < track->count; i++) {
+		end = track->frames[i]->pts + track->frames[i]->duration;
+		if (!track->back_set || end > track->back_end)
+			track->back_end = end;
+		track->back_set = 1;
+	}
 }
 
 /*
@@ -1491,6 +1534,11 @@ mse_track_insert(
 	track->highest_set = 1;
 	if (frame->duration > track->max_duration)
 		track->max_duration = frame->duration;
+
+	/* The largest end of the frames. */
+	if (!track->back_set || frame->pts + frame->duration > track->back_end)
+		track->back_end = frame->pts + frame->duration;
+	track->back_set = 1;
 
 	/* The buffered ranges have to be made again. */
 	track->dirty = 1;
@@ -2102,22 +2150,21 @@ mse_highest_end(
 	struct mse_buffer *buffer;
 	struct mse_track *track;
 	unsigned kind;
-	size_t i;
 	int64_t end;
 	int found;
 
-	/* The largest end of any frame. */
+	/* The largest end of any frame: each track keeps its own. */
 	found = 0;
 	*highest = 0;
 	for (buffer = source->buffers; buffer != NULL; buffer = buffer->next) {
 		for (kind = 0; kind < MSE_KINDS; kind++) {
 			track = &buffer->tracks[kind];
-			for (i = 0; i < track->count; i++) {
-				end = track->frames[i]->pts + track->frames[i]->duration;
-				if (!found || end > *highest)
-					*highest = end;
-				found = 1;
-			}
+			if (!track->back_set)
+				continue;
+			end = track->back_end;
+			if (!found || end > *highest)
+				*highest = end;
+			found = 1;
 		}
 	}
 

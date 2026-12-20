@@ -81,7 +81,8 @@ bind_next_timer(
 	double *due)
 {
 	const struct bind_timer *timer;
-	const struct dom_node *walk;
+	struct dom_embedder_cursor cursor;
+	const struct dom_element *walk;
 	const struct bind_window *child;
 	double child_due;
 	void *child_runner;
@@ -121,9 +122,8 @@ bind_next_timer(
 	if (window->context_depth < 64U) {
 		own_runner = bind_window_runner(window);
 
-		walk = window->document->node.first_child;
-		while (walk != NULL) {
-			child = bind_frame_child(walk);
+		for (walk = dom_embedder_first(&cursor, window->document); walk != NULL; walk = dom_embedder_next(&cursor)) {
+			child = bind_frame_child(&walk->node);
 			if (child != NULL) {
 				/* A frame that runs on another thread keeps its own timers. */
 				child_runner = bind_window_runner(child);
@@ -135,7 +135,6 @@ bind_next_timer(
 					*due = child_due;
 				found = 1;
 			}
-			walk = bind_following(walk, &window->document->node);
 		}
 	}
 
@@ -158,7 +157,8 @@ timer_run_children(
 	struct bind_window *window)
 {
 	struct wb_vector children;
-	struct dom_node *walk;
+	struct dom_embedder_cursor cursor;
+	struct dom_element *walk;
 	struct bind_window *child;
 	struct vm_cell **slot;
 	struct vm_cell *cell;
@@ -172,9 +172,9 @@ timer_run_children(
 	wb_vector_init(&children, sizeof(struct vm_cell *));
 	status = 0;
 	own_runner = bind_window_runner(window);
-	walk = window->document->node.first_child;
+	walk = dom_embedder_first(&cursor, window->document);
 	while (walk != NULL && status == 0) {
-		child = bind_frame_child(walk);
+		child = bind_frame_child(&walk->node);
 		if (child != NULL) {
 			/* A frame that runs on another thread runs its own timers. */
 			child_runner = bind_window_runner(child);
@@ -185,7 +185,7 @@ timer_run_children(
 			cell = &child->realm->cell;
 			status = wb_vector_push(&children, &cell);
 		}
-		walk = bind_following(walk, &window->document->node);
+		walk = dom_embedder_next(&cursor);
 	}
 
 	/* Each is rooted where it stays in the list, which no longer grows. */
@@ -237,7 +237,8 @@ bind_window_advance_time(
 	struct bind_window *window,
 	double now)
 {
-	struct dom_node *walk;
+	struct dom_embedder_cursor cursor;
+	struct dom_element *walk;
 	struct bind_window *child;
 
 	/* The window's own time; it only moves forward. */
@@ -246,12 +247,10 @@ bind_window_advance_time(
 	/* The frames' documents, to the depth the timers go to. */
 	if (window->document == NULL || window->context_depth >= 64U)
 		return;
-	walk = window->document->node.first_child;
-	while (walk != NULL) {
-		child = bind_frame_child(walk);
+	for (walk = dom_embedder_first(&cursor, window->document); walk != NULL; walk = dom_embedder_next(&cursor)) {
+		child = bind_frame_child(&walk->node);
 		if (child != NULL && !child->detached)
 			bind_window_advance_time(child, window->now);
-		walk = bind_following(walk, &window->document->node);
 	}
 }
 

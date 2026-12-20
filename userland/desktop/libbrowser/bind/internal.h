@@ -350,6 +350,8 @@ struct bind_window {
 	size_t intersection_count;
 	size_t resize_count;
 	uint32_t observer_generation;
+	/* The document's generation the host's frames_note last saw. */
+	uint32_t frames_generation;
 	uint32_t next_timer_id;
 	uint64_t next_sequence;
 	double now;
@@ -461,6 +463,14 @@ struct bind_style_sheet {
 	/* Current source identity retains its independently collectible public wrappers. */
 	struct vm_object *wrapper;
 	struct vm_object *rules;
+	/* A <link>'s sheet: the host's key of the sheet it was made from (malloc), its href as the CSSOM gives it, and whether the document may read its rules. */
+	int link;
+	char *location;
+	struct vm_string *href;
+	int clean;
+	/* The media text the CSSOM set, and the media attribute's string it was set against (a changed attribute wins again). */
+	struct vm_string *media_text;
+	struct vm_string *media_attribute;
 };
 
 /* URL reflection helpers borrow the network module's parsed URL record. */
@@ -790,6 +800,10 @@ void bind_frames_release(struct bind_window *window);
 int bind_frames_ask(struct bind_window *window, int (*ask)(struct bind_window *each, void *argument), void *argument);
 int bind_frame_parent(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 struct bind_window *bind_frame_child(const struct dom_node *node);
+/* The window of the document that holds the window's embedding element, or NULL. */
+struct bind_window *bind_window_frame_parent(struct bind_window *window);
+/* The generation of what the window's observers measure (its document's and those of the other documents their roots are in). */
+uint32_t bind_observer_generation(struct bind_window *window);
 int bind_frame_navigate(struct bind_window *window, const char *location, size_t length, int *started);
 int bind_frame_top(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_frame_self(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -829,6 +843,20 @@ int bind_cssom_rule_replace(struct vm_realm *realm, vm_value receiver, const vm_
 /* Inline source association stays native before public CSSOM wrapper construction. */
 int bind_style_sheet_get(struct dom_element *element, struct bind_style_sheet **sheet);
 void bind_style_sheet_changed(struct bind_style_sheet *sheet);
+/* Invalidates the cascade for a current sheet without marking its model edited. */
+void bind_style_sheet_note(struct bind_style_sheet *sheet);
+/* The sheet of a <style> (its inline source) or of a <link> (the one the host's sheet makes); NULL when the element has none. */
+int bind_element_sheet_get(struct dom_element *element, struct bind_style_sheet **sheet);
+/* Tells whether a <link> has a sheet now (one came or failed, or an earlier one stays while a new one is awaited); makes none. */
+int bind_link_sheet_present(struct dom_element *element);
+/* The media text that applies to a sheet now. */
+struct vm_string *bind_style_sheet_media_now(struct bind_style_sheet *sheet);
+int bind_cssom_link_sheet(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_cssom_title(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_cssom_type(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_cssom_null(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_cssom_media_text(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_cssom_media_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 
 /* Window-owned child CSS cascade and connected ancestor inheritance. */
 int bind_frame_viewport(struct bind_window *window);
@@ -859,12 +887,12 @@ int bind_mutation_attribute(struct dom_document *document, struct dom_element *e
 int bind_character_data_replace(struct dom_node *node, size_t offset, size_t count, const uint16_t *units, size_t length);
 int bind_mutation_character_interest(struct dom_node *node);
 int bind_mutation_character_data(struct dom_document *document, struct dom_node *node, struct vm_string *old_value);
+int bind_mutation_watched(struct dom_node *node);
 int bind_mutation_children(struct bind_window *window, struct dom_node *parent, struct dom_node *const *added, size_t added_count, struct dom_node *const *removed, size_t removed_count, struct dom_node *previous, struct dom_node *next);
 int bind_environment_attribute_mutation(struct dom_document *document, struct dom_element *element, struct vm_string *name, int ns, struct vm_string *namespace_uri, struct vm_string *old_value);
 int bind_environment_character_mutation(struct dom_document *document, struct dom_node *node, struct vm_string *old_value);
 int bind_empty_node_list(struct bind_window *window, vm_value *result);
 int bind_environment_children_mutation(struct bind_window *window, struct dom_node *parent, struct dom_node *const *added, size_t added_count, struct dom_node *const *removed, size_t removed_count, struct dom_node *previous, struct dom_node *next);
-int bind_environment_child_mutation(struct bind_window *window, struct dom_node *parent, struct dom_node *added, struct dom_node *removed);
 
 /* Markup (markup.c). */
 int bind_template_contents(struct dom_element *element, struct dom_node **contents);
@@ -1016,6 +1044,7 @@ int bind_text_content(const struct dom_node *node, struct wb_units *units);
 int bind_child_text_content(const struct dom_node *node, struct wb_units *units);
 int bind_replace_all_text(struct vm_realm *realm, struct dom_node *node, const uint16_t *units, size_t length);
 int bind_validate_replace_all(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node);
+int bind_validate_replace(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node, struct dom_node *child);
 int bind_validate_insert(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node, struct dom_node *reference);
 int bind_split_text(struct vm_realm *realm, struct dom_node *node, uint32_t offset, struct dom_node **created);
 int bind_clone_node(struct vm_realm *realm, struct dom_node *source, int deep, struct dom_node **created);
@@ -1035,6 +1064,27 @@ struct bind_node_snapshot {
 int bind_node_snapshot_capture(struct dom_node *node, int children, struct bind_node_snapshot *snapshot);
 void bind_node_snapshot_release(struct bind_node_snapshot *snapshot);
 int bind_adopt_with_removal(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node);
+/* Insertions that make one record for a whole change (node.c). */
+int bind_remove_node(struct bind_window *window, struct dom_node *node);
+int bind_insert_nodes(struct bind_window *window, struct dom_node *parent, struct dom_node *node, struct dom_node *reference, struct bind_node_snapshot *inserted);
+int bind_insert_finish(struct bind_window *window, const struct bind_node_snapshot *inserted);
+int bind_replace_all(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node);
+int bind_replace_child(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node, struct dom_node *child);
+
+/*
+ * The nodes of the arguments of append, prepend and replaceChildren, converted to one node: a node as it is, any other value
+ * as a text node, and a fragment holding them when there are not exactly one.  Every node is rooted until release (mixin.c).
+ */
+struct bind_converted {
+	struct vm_heap *heap;
+	struct vm_cell **slots;
+	struct vm_cell *fragment;
+	struct dom_node *node;
+	unsigned registered;
+	int fragment_registered;
+};
+int bind_convert_nodes(struct vm_realm *realm, struct dom_node *parent, const vm_value *args, unsigned count, struct bind_converted *converted);
+void bind_converted_nodes_release(struct bind_converted *converted);
 int bind_array_create(struct vm_realm *realm, struct vm_object **array);
 /* Adds the media natives (mediaState, mediaCall, ...) to the object the prelude is given (media.c). */
 int bind_media_natives(struct vm_realm *realm, struct vm_object *natives);

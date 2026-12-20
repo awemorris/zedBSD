@@ -667,12 +667,17 @@ struct vm_stack_trace {
 /*
  * The flags in the first unit of a direct eval's record (the rest is the
  * compiler's): the calling code is strict, it is scoped (its names may
- * be its function's scope objects'), and it is an arrow function (its this
- * is passed in a register).
+ * be its function's scope objects'), it is an arrow function (its this
+ * is passed in a register), a function that is not an arrow function is
+ * around the call (the code may write new.target), and the call is in an
+ * instance field's initializer (its new.target is undefined; set along
+ * with the one before).
  */
 #define VM_EVAL_RECORD_STRICT	0x1U
 #define VM_EVAL_RECORD_SCOPED	0x2U
 #define VM_EVAL_RECORD_ARROW	0x4U
+#define VM_EVAL_RECORD_NEW_TARGET	0x8U
+#define VM_EVAL_RECORD_FIELD	0x10U
 
 /*
  * Runs the source of a direct eval (the compiler's, which the realm's eval
@@ -954,6 +959,7 @@ int vm_enqueue_job(struct vm_realm *realm, vm_value callback, vm_value argument)
 int vm_run_jobs(struct vm_realm *realm, vm_job_report report, vm_job_failure failure, void *context);
 size_t vm_jobs_pending(const struct vm_heap *heap);
 int vm_jobs_running(const struct vm_heap *heap);
+unsigned vm_script_depth(const struct vm_heap *heap);
 uint64_t vm_jobs_generation(const struct vm_heap *heap);
 void vm_jobs_retire(struct vm_realm *realm);
 void vm_jobs_clear(struct vm_heap *heap);
@@ -1064,7 +1070,9 @@ int vm_define_global_lexical(struct vm_realm *realm, vm_value key, int is_const)
 int vm_class_setup(struct vm_realm *realm, vm_value constructor, vm_value parent, vm_value *prototype);
 int vm_define_method(struct vm_realm *realm, vm_value home, vm_value key, vm_value function, uint32_t kind);
 int vm_set_function_name(struct vm_realm *realm, vm_value function, vm_value key, uint32_t prefix);
-int vm_get_super(struct vm_realm *realm, vm_value home, vm_value key, vm_value this_value, vm_value *result);
+int vm_get_super(struct vm_realm *realm, vm_value base, vm_value *key, vm_value this_value, vm_value *result);
+int vm_super_base(struct vm_realm *realm, vm_value home, vm_value *result);
+int vm_put_super(struct vm_realm *realm, vm_value base, vm_value key, vm_value value, vm_value this_value, int strict);
 int vm_throw_class_call(struct vm_realm *realm, struct vm_function *function);
 int vm_private_get(struct vm_realm *realm, vm_value object, vm_value key, vm_value *result);
 int vm_private_set(struct vm_realm *realm, vm_value object, vm_value key, vm_value value);

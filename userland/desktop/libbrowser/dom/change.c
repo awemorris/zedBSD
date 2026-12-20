@@ -110,6 +110,7 @@ change_note(
 
 	/* A change that reaches the whole document. */
 	if (kind == DOM_CHANGE_DOCUMENT) {
+		document->tree_generation++;
 		document->change_count++;
 		document->change_full_style = 1;
 		document->change_full_layout = 1;
@@ -140,6 +141,11 @@ change_note(
 	} else if (kind == DOM_CHANGE_ATTRIBUTE) {
 		if (change_is_sheet(node))
 			document->change_sheets = 1;
+
+		/* A link whose disabled, rel or crossorigin changed has a new sheet (made again when it is next read), not the one script edited. */
+		if (node->type == DOM_ELEMENT && ((struct dom_element *)node)->ns == DOM_NS_HTML && ((struct dom_element *)node)->tag == DOM_TAG_LINK
+		    && attribute != NULL && (vm_string_equal_ascii(attribute, "disabled") || vm_string_equal_ascii(attribute, "rel") || vm_string_equal_ascii(attribute, "crossorigin")))
+			((struct dom_element *)node)->style_sheet = NULL;
 	}
 
 	/* A comment has no box and no style: nothing needs computing again. */
@@ -155,6 +161,14 @@ change_note(
 		if (kind == DOM_CHANGE_CHILDREN && child != NULL && child->parent == NULL)
 			change_clear_subtree(child);
 		return;
+	}
+
+	/* The tables of embedding elements and of ids follow the shape of the tree: a subtree with such an element going in or out (a child not known may have one), or an id that changed (an attribute not known may be one). */
+	if (kind == DOM_CHANGE_CHILDREN) {
+		if (child == NULL || dom_lookup_affected_by(child))
+			document->tree_generation++;
+	} else if (kind == DOM_CHANGE_ATTRIBUTE && (attribute == NULL || change_name_is(attribute, "id"))) {
+		document->tree_generation++;
 	}
 
 	/* A subtree that went out of the document: the style engine drops what it kept for it (past the limit too, so that it never keeps an element that left). */

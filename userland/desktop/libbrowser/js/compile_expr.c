@@ -36,9 +36,10 @@ static void expr_nullish_jump(struct js_function_compiler *fc, uint32_t value, u
 static void expr_conditional(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_assign(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_assign_logical(struct js_function_compiler *fc, struct js_node *node, struct js_node *left, uint32_t target);
-static void expr_member_parts(struct js_function_compiler *fc, struct js_node *member, uint32_t object, uint32_t key);
-static void expr_member_get(struct js_function_compiler *fc, struct js_node *member, uint32_t object, uint32_t key, uint32_t target);
-static void expr_member_put(struct js_function_compiler *fc, struct js_node *member, uint32_t object, uint32_t key, uint32_t source);
+static uint32_t expr_member_base(struct js_function_compiler *fc, const struct js_node *member);
+static void expr_member_parts(struct js_function_compiler *fc, struct js_node *member, uint32_t object, uint32_t key, uint32_t base);
+static void expr_member_get(struct js_function_compiler *fc, struct js_node *member, uint32_t object, uint32_t key, uint32_t base, uint32_t target);
+static void expr_member_put(struct js_function_compiler *fc, struct js_node *member, uint32_t object, uint32_t key, uint32_t base, uint32_t source);
 static void expr_member(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_call(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_import_call(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
@@ -693,6 +694,7 @@ js_compile_class(
 		code = js_compile_function(fc->compiler, fc, node->fourth, NULL, 0);
 		constant = js_constant(fc, vm_value_cell(code));
 		js_emit3(fc, VM_OP_NEW_CLOSURE, statics, constant, fc->env_register);
+		js_emit2(fc, VM_OP_SET_HOME, statics, constructor);
 		js_emit5(fc, VM_OP_CALL, statics, statics, constructor, fc->temp_top, 0);
 	}
 
@@ -853,6 +855,7 @@ js_store_target(
 	uint32_t mark;
 	uint32_t object;
 	uint32_t key;
+	uint32_t base;
 
 	/* A name. */
 	place = expr_unwrap(target);
@@ -866,8 +869,9 @@ js_store_target(
 		mark = fc->temp_top;
 		object = js_temp(fc);
 		key = js_temp(fc);
-		expr_member_parts(fc, place, object, key);
-		expr_member_put(fc, place, object, key, source);
+		base = expr_member_base(fc, place);
+		expr_member_parts(fc, place, object, key, base);
+		expr_member_put(fc, place, object, key, base, source);
 		fc->temp_top = mark;
 		return;
 	}
@@ -987,6 +991,10 @@ expr_new_target(
 	/* In an instance field's initializer it is undefined. */
 	if ((node->flags & JS_FLAG_FIELD_NEW_TARGET) != 0U) {
 		js_load_value(fc, target, VM_VALUE_UNDEFINED);
+		return;
+	}
+	if (fc->info->program && fc->compiler->eval_record != NULL) {
+		expr_load_binding_plain(fc, js_new_target_name, JS_NEW_TARGET_NAME_LENGTH, target, 0);
 		return;
 	}
 	if (fc->info->program)
@@ -1265,6 +1273,7 @@ expr_tagged_template(
 	uint32_t function;
 	uint32_t this_value;
 	uint32_t key;
+	uint32_t base;
 	uint32_t first;
 	uint32_t count;
 
@@ -1275,8 +1284,9 @@ expr_tagged_template(
 	tag = expr_unwrap(node->first);
 	if (tag->kind == JS_NODE_MEMBER) {
 		key = js_temp(fc);
-		expr_member_parts(fc, tag, this_value, key);
-		expr_member_get(fc, tag, this_value, key, function);
+		base = expr_member_base(fc, tag);
+		expr_member_parts(fc, tag, this_value, key, base);
+		expr_member_get(fc, tag, this_value, key, base, function);
 	} else if (tag->kind == JS_NODE_IDENTIFIER) {
 		expr_callee_name(fc, node->first, function, this_value);
 	} else {
@@ -1739,6 +1749,10 @@ expr_object(
 		if (prefix != 0U || (!named && anonymous))
 			js_emit3(fc, VM_OP_SET_FUNCTION_NAME, value, key, prefix);
 
+		/* A method or an accessor's half has the object as its home object, for super. */
+		if (property->op == JS_PROPERTY_GET || property->op == JS_PROPERTY_SET || property->op == JS_PROPERTY_METHOD)
+			js_emit2(fc, VM_OP_SET_HOME, value, target);
+
 		/* An accessor's half. */
 		if (property->op == JS_PROPERTY_GET) {
 			js_emit3(fc, VM_OP_DEFINE_GETTER, target, key, value);
@@ -1936,6 +1950,7 @@ expr_delete(
 	uint32_t mark;
 	uint32_t object;
 	uint32_t key;
+	uint32_t base;
 	uint32_t constant;
 	uint32_t end;
 
@@ -1946,6 +1961,16 @@ expr_delete(
 			js_compile_fail(fc->compiler, place, "Private fields can not be deleted");
 		if ((place->flags & JS_FLAG_OPTIONAL) != 0U)
 			expr_unsupported(fc, place);
+		if (place->first->kind == JS_NODE_SUPER) {
+			mark = fc->temp_top;
+			object = js_temp(fc);
+			key = js_temp(fc);
+			base = js_temp(fc);
+			expr_member_parts(fc, place, object, key, base);
+			js_emit_throw_error(fc, VM_ERROR_REFERENCE, "Unsupported reference to 'super'");
+			fc->temp_top = mark;
+			return;
+		}
 		mark = fc->temp_top;
 		object = js_temp(fc);
 		js_compile_expression(fc, place->first, object);
@@ -2034,6 +2059,7 @@ expr_update(
 	uint32_t mark;
 	uint32_t object;
 	uint32_t key;
+	uint32_t base;
 	uint32_t updated;
 	uint32_t opcode;
 	int is_member;
@@ -2043,12 +2069,13 @@ expr_update(
 	mark = fc->temp_top;
 	object = js_temp(fc);
 	key = js_temp(fc);
+	base = expr_member_base(fc, place);
 	updated = js_temp(fc);
 	is_member = 0;
 	if (place->kind == JS_NODE_MEMBER) {
 		is_member = 1;
-		expr_member_parts(fc, place, object, key);
-		expr_member_get(fc, place, object, key, target);
+		expr_member_parts(fc, place, object, key, base);
+		expr_member_get(fc, place, object, key, base, target);
 	} else if (place->kind == JS_NODE_IDENTIFIER) {
 		js_load_binding(fc, place->text, place->text_length, target);
 	} else {
@@ -2067,7 +2094,7 @@ expr_update(
 
 	/* The new value written back; the prefix form's value is the new one. */
 	if (is_member) {
-		expr_member_put(fc, place, object, key, updated);
+		expr_member_put(fc, place, object, key, base, updated);
 	} else {
 		js_store_binding(fc, place, place->text, place->text_length, updated);
 	}
@@ -2279,6 +2306,7 @@ expr_assign(
 	uint32_t mark;
 	uint32_t object;
 	uint32_t key;
+	uint32_t base;
 	uint32_t right;
 	uint32_t opcode;
 	int negate;
@@ -2313,11 +2341,12 @@ expr_assign(
 	mark = fc->temp_top;
 	object = js_temp(fc);
 	key = js_temp(fc);
+	base = expr_member_base(fc, left);
 	right = js_temp(fc);
 	is_member = 0;
 	if (left->kind == JS_NODE_MEMBER) {
 		is_member = 1;
-		expr_member_parts(fc, left, object, key);
+		expr_member_parts(fc, left, object, key, base);
 	}
 
 	/* A plain assignment: the value (an anonymous function takes a name's name). */
@@ -2333,7 +2362,7 @@ expr_assign(
 		if (opcode == VM_OPCODE_COUNT)
 			expr_unsupported(fc, node);
 		if (is_member) {
-			expr_member_get(fc, left, object, key, target);
+			expr_member_get(fc, left, object, key, base, target);
 		} else {
 			js_load_binding(fc, left->text, left->text_length, target);
 		}
@@ -2345,7 +2374,7 @@ expr_assign(
 
 	/* The write. */
 	if (is_member) {
-		expr_member_put(fc, left, object, key, target);
+		expr_member_put(fc, left, object, key, base, target);
 	} else {
 		js_store_binding(fc, left, left->text, left->text_length, target);
 	}
@@ -2365,6 +2394,7 @@ expr_assign_logical(
 	uint32_t mark;
 	uint32_t object;
 	uint32_t key;
+	uint32_t base;
 	uint32_t end;
 	int is_member;
 
@@ -2376,11 +2406,12 @@ expr_assign_logical(
 	mark = fc->temp_top;
 	object = js_temp(fc);
 	key = js_temp(fc);
+	base = expr_member_base(fc, left);
 	is_member = 0;
 	if (left->kind == JS_NODE_MEMBER) {
 		is_member = 1;
-		expr_member_parts(fc, left, object, key);
-		expr_member_get(fc, left, object, key, target);
+		expr_member_parts(fc, left, object, key, base);
+		expr_member_get(fc, left, object, key, base, target);
 	} else {
 		js_load_binding(fc, left->text, left->text_length, target);
 	}
@@ -2398,7 +2429,7 @@ expr_assign_logical(
 	/* Otherwise the right side, written. */
 	if (is_member) {
 		js_compile_expression(fc, node->second, target);
-		expr_member_put(fc, left, object, key, target);
+		expr_member_put(fc, left, object, key, base, target);
 	} else {
 		js_compile_expression_named(fc, node->second, target, left->text, left->text_length);
 		js_store_binding(fc, left, left->text, left->text_length, target);
@@ -2409,25 +2440,36 @@ expr_assign_logical(
 	fc->temp_top = mark;
 }
 
-/* Computes a property access's object and (when computed) its key into registers. */
+/* A register for a super property's base (the home object's prototype); any other target needs none (0, never read). */
+static uint32_t
+expr_member_base(
+	struct js_function_compiler *fc,
+	const struct js_node *member)
+{
+	if (member->kind != JS_NODE_MEMBER || member->first->kind != JS_NODE_SUPER)
+		return 0;
+	return js_temp(fc);
+}
+
+/* Computes a property access's object, its key (when computed), and for super the base, into registers. */
 static void
 expr_member_parts(
 	struct js_function_compiler *fc,
 	struct js_node *member,
 	uint32_t object,
-	uint32_t key)
+	uint32_t key,
+	uint32_t base)
 {
-	/* super: the object is this, and the key is always in its register. */
+	/* super: this, the key (converted when it is used), then the home object's prototype. */
 	if (member->first->kind == JS_NODE_SUPER) {
 		expr_this(fc, object);
 		if ((member->flags & JS_FLAG_COMPUTED) != 0U) {
 			js_compile_expression(fc, member->second, key);
-			js_emit2(fc, VM_OP_TO_PROPERTY_KEY, key, key);
 		} else {
 			js_emit2(fc, VM_OP_LOAD_CONST, key, js_constant_key(fc, member->second->text, member->second->text_length));
 		}
-
-		/* super's key is ready. */
+		expr_home(fc, member, base);
+		js_emit2(fc, VM_OP_LOAD_SUPER_BASE, base, base);
 		return;
 	}
 
@@ -2447,19 +2489,14 @@ expr_member_get(
 	struct js_node *member,
 	uint32_t object,
 	uint32_t key,
+	uint32_t base,
 	uint32_t target)
 {
 	uint32_t constant;
-	uint32_t mark;
-	uint32_t home;
 
-	/* super: the property of the home object's prototype, with this (the object) as the receiver. */
+	/* super: the property of the super base, with this (the object) as the receiver. */
 	if (member->first->kind == JS_NODE_SUPER) {
-		mark = fc->temp_top;
-		home = js_temp(fc);
-		expr_home(fc, member, home);
-		js_emit4(fc, VM_OP_GET_SUPER, target, home, key, object);
-		fc->temp_top = mark;
+		js_emit4(fc, VM_OP_GET_SUPER, target, base, key, object);
 		return;
 	}
 
@@ -2487,13 +2524,16 @@ expr_member_put(
 	struct js_node *member,
 	uint32_t object,
 	uint32_t key,
+	uint32_t base,
 	uint32_t source)
 {
 	uint32_t constant;
 
-	/* Assigning through super comes later. */
-	if (member->first->kind == JS_NODE_SUPER)
-		js_compile_unsupported(fc->compiler, member->first, "assignment to a super property");
+	/* super: [[Set]] on the super base, with this (the object) as the receiver. */
+	if (member->first->kind == JS_NODE_SUPER) {
+		js_emit4(fc, VM_OP_PUT_SUPER, base, key, source, object);
+		return;
+	}
 
 	/* A private member: only the object's own. */
 	if (member->second->kind == JS_NODE_PRIVATE_NAME) {
@@ -2521,12 +2561,14 @@ expr_member(
 {
 	uint32_t mark;
 	uint32_t key;
+	uint32_t base;
 
 	/* The object into the target itself, a computed key above it, then the read. */
 	mark = fc->temp_top;
 	key = js_temp(fc);
-	expr_member_parts(fc, node, target, key);
-	expr_member_get(fc, node, target, key, target);
+	base = expr_member_base(fc, node);
+	expr_member_parts(fc, node, target, key, base);
+	expr_member_get(fc, node, target, key, base, target);
 	fc->temp_top = mark;
 }
 
@@ -2543,6 +2585,7 @@ expr_call(
 	uint32_t function;
 	uint32_t this_value;
 	uint32_t key;
+	uint32_t base;
 	uint32_t first;
 	uint32_t count;
 	uint32_t arguments;
@@ -2572,16 +2615,18 @@ expr_call(
 		chained = expr_unwrap(callee->first);
 	if (callee->kind == JS_NODE_MEMBER) {
 		key = js_temp(fc);
-		expr_member_parts(fc, callee, this_value, key);
-		expr_member_get(fc, callee, this_value, key, function);
+		base = expr_member_base(fc, callee);
+		expr_member_parts(fc, callee, this_value, key, base);
+		expr_member_get(fc, callee, this_value, key, base, function);
 	} else if (chained != NULL && chained->kind == JS_NODE_MEMBER) {
 		/* (a?.b)(): the chain's property keeps its object as this; a chain that stopped calls undefined. */
 		key = js_temp(fc);
+		base = expr_member_base(fc, chained);
 		saved_chain = fc->chain_label;
 		fc->chain_label = js_label_new(fc);
 		end = js_label_new(fc);
-		expr_member_parts(fc, chained, this_value, key);
-		expr_member_get(fc, chained, this_value, key, function);
+		expr_member_parts(fc, chained, this_value, key, base);
+		expr_member_get(fc, chained, this_value, key, base, function);
 		js_emit_jump(fc, VM_OP_JUMP, 0, end);
 		js_label_place(fc, fc->chain_label);
 		js_load_value(fc, function, VM_VALUE_UNDEFINED);
@@ -2785,7 +2830,7 @@ expr_direct_eval(
 	}
 
 	/* The direct eval. */
-	record = js_eval_record(fc);
+	record = js_eval_record(fc, node);
 	js_emit5(fc, VM_OP_DIRECT_EVAL, target, source, eval_this, fc->env_register, record);
 	js_emit_jump(fc, VM_OP_JUMP, 0, end);
 

@@ -202,6 +202,7 @@ struct view_prefetch_script {
 	int error;
 	int status;
 	struct wb_buffer mime;
+	struct wb_buffer headers;
 	struct wb_buffer bytes;
 };
 
@@ -4054,8 +4055,10 @@ view_animation_waiting(
 	if (view->page == NULL)
 		return 0;
 
-	/* The page's timers know. */
+	/* The page's timers know, and those of the frames the page holds. */
 	waits = bind_frames_waiting(view->page->window);
+	if (!waits)
+		waits = page_frames_waiting(view->page);
 	return waits;
 }
 
@@ -5259,7 +5262,7 @@ view_commit_document(
 		for (index = 0; index < scripts->count; index++) {
 			script = *(const struct view_prefetch_script **)wb_vector_at(scripts, index);
 			error = page_add_prefetched(page, script->location, script->final_url, script->error, script->status, wb_buffer_string(&script->mime),
-			    script->bytes.data, script->bytes.length);
+			    (const char *)script->headers.data, script->headers.length, script->bytes.data, script->bytes.length);
 			if (error != 0)
 				break;
 		}
@@ -5591,6 +5594,7 @@ view_prefetch_start(
 		script->view = view;
 		script->location = location;
 		wb_buffer_init(&script->mime);
+		wb_buffer_init(&script->headers);
 		wb_buffer_init(&script->bytes);
 
 		/* The view's list keeps it. */
@@ -5654,6 +5658,8 @@ view_prefetch_arrived(
 		response = net_request_response(request);
 		script->status = response->status;
 		error = wb_buffer_append(&script->mime, response->content_type.data, response->content_type.length);
+		if (error == 0 && response->headers.length != 0)
+			error = wb_buffer_append(&script->headers, response->headers.data, response->headers.length);
 	}
 	if (error == 0) {
 		script->final_url = strdup(url);
@@ -5732,6 +5738,7 @@ view_prefetch_free(
 		free(script->location);
 		free(script->final_url);
 		wb_buffer_release(&script->mime);
+		wb_buffer_release(&script->headers);
 		wb_buffer_release(&script->bytes);
 		free(script);
 	}

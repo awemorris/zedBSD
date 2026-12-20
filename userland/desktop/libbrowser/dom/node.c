@@ -76,6 +76,7 @@ dom_document_create(
 	document->heap = heap;
 	document->quirks = DOM_NO_QUIRKS;
 	document->content = DOM_CONTENT_HTML;
+	document->character_set = 0;
 
 	/* A binding owner installs mutation notification only after attaching its Window. */
 	document->attribute_changed = NULL;
@@ -1158,6 +1159,7 @@ document_finalize(
 	/* Subscription tokens independently keep their C registry alive until their cleanup. */
 	document = (struct dom_document *)cell;
 	dom_removal_release(document);
+	dom_lookup_release(document);
 
 	/* Succeeded: this Document no longer owns a removal registry. */
 	return;
@@ -1194,6 +1196,10 @@ node_style_reset_tree(
 	walk = root;
 	while (walk != NULL) {
 		node_style_reset(walk);
+
+		/* A link's sheet is made again once the link is in a document again. */
+		if (walk->type == DOM_ELEMENT && ((struct dom_element *)walk)->ns == DOM_NS_HTML && ((struct dom_element *)walk)->tag == DOM_TAG_LINK)
+			((struct dom_element *)walk)->style_sheet = NULL;
 
 		/* Descend before following siblings so every nested style observes its connection change. */
 		if (walk->first_child != NULL) {

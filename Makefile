@@ -20,6 +20,7 @@ help:
 	@echo "Targets:"
 	@echo "  world      - Everything."
 	@echo "  toolchain  - Setup the build environment."
+	@echo "  toolchain-zcc - Build zedBSD's own cc and binary tools for the host."
 	@echo "  vmunix     - Build the kernel image."
 	@echo "  userland   - Build the userland."
 	@echo "  disk       - Build the boot disk image."
@@ -68,7 +69,14 @@ $(info ARCHITECTURE: $(ARCHITECTURE))
 $(info BOARD:        $(BOARD))
 
 # Deterimine the build directory.
+USERLAND_TOOLCHAIN ?= llvm
+ifeq ($(USERLAND_TOOLCHAIN),zcc)
+BUILD := build/$(PLATFORM)-zcc
+else ifeq ($(USERLAND_TOOLCHAIN),llvm)
 BUILD := build/$(PLATFORM)
+else
+$(error USERLAND_TOOLCHAIN must be llvm or zcc)
+endif
 
 EXPORT_LIST := \
 	BUILD=$(abspath $(BUILD)) \
@@ -78,10 +86,14 @@ EXPORT_LIST := \
 	PYTHON=$(PYTHON) \
 	VERSION=$(VERSION) \
 	KERNEL_LTO=$(KERNEL_LTO) \
-	TOPLEVEL_BUILD=$(TOPLEVEL_BUILD)
+	TOPLEVEL_BUILD=$(TOPLEVEL_BUILD) \
+	$(if $(filter-out llvm,$(USERLAND_TOOLCHAIN)),USERLAND_TOOLCHAIN=$(USERLAND_TOOLCHAIN))
 
 toolchain:
 	$(MAKE) -f mk/platform-$(PLATFORM)/Makefile toolchain-platform $(EXPORT_LIST)
+
+toolchain-zcc:
+	$(MAKE) -f mk/platform-$(PLATFORM)/Makefile toolchain-platform-zcc $(EXPORT_LIST)
 
 toolchain-cached:
 	$(MAKE) -f mk/platform-$(PLATFORM)/Makefile toolchain-cached-platform $(EXPORT_LIST)
@@ -119,7 +131,7 @@ vmunix: sysroot
 	fi
 	$(MAKE) -f mk/platform-$(PLATFORM)/Makefile vmunix-platform $(EXPORT_LIST)
 
-userland: sysroot
+userland: sysroot $(if $(filter zcc,$(USERLAND_TOOLCHAIN)),toolchain-zcc)
 	$(MAKE) -f mk/platform-$(PLATFORM)/Makefile programs $(EXPORT_LIST)
 
 rootfs: vmunix userland

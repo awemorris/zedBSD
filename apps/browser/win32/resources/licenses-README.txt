@@ -27,6 +27,10 @@ WHATWG-entities.txt
     The table of HTML's named character references in the browser's
     engine, from the WHATWG HTML Living Standard.
 
+WHATWG-encoding.txt
+    The labels and indexes of the text encodings in the browser's engine,
+    from the WHATWG Encoding Standard.
+
 Unicode-License-V3.txt
     The Unicode data in the browser's engine (the case mappings, and the
     time zones' names from CLDR): the Unicode License v3.

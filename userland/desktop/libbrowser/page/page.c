@@ -410,7 +410,7 @@ page_finish_html(
 	error = page_deferred_run(page);
 	if (error != 0)
 		return error;
-	error = page_modules_run(page);
+	error = page_modules_run(page, NULL);
 	if (error != 0)
 		return error;
 	error = page_fire_load(page);
@@ -1129,8 +1129,8 @@ page_layout(
 	page->laid_out_visits = page->visits_generation;
 	page->layout_serial++;
 
-	/* A new layout moves what an observer watches (a failure for memory only loses this evaluation). */
-	(void)bind_layout_observer_note(page->window);
+	/* A new layout moves what an observer watches, in this window and in the frames below it (a failure for memory only loses this evaluation). */
+	page_observers_note(page, NULL, PAGE_OBSERVERS_LAYOUT);
 
 	/* The changes recorded so far are in this layout (a style pass has taken the style ones already). */
 	dom_changes_clear_layout(page->document);

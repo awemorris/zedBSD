@@ -4,6 +4,466 @@
 .\" SPDX-License-Identifier: Zlib
 .TH C89 1
 .SH NAME
-c89 \- the XPG4 C89 compiler
+c89 \- compile standard C programs
+.SH SYNOPSIS
+\fBc89\fR
+[\fB\-cEgGs\fR]
+[\fB\-B\fR \fIkind\fR]
+[\fB\-D\fR \fIname\fR[\fB=\fR\fIvalue\fR]]...
+[\fB\-I\fR \fIdirectory\fR]...
+[\fB\-L\fR \fIdirectory\fR]...
+[\fB\-o\fR \fIoutfile\fR]
+[\fB\-O\fR\fIoptlevel\fR]
+[\fB\-R\fR \fIdirectory\fR]...
+[\fB\-U\fR \fIname\fR]...
+\fIoperand\fR...
 .SH DESCRIPTION
-To be written.
+.B c89
+is the C compiler utility for the language of ISO/IEC 9899:1990 (C90), the
+one that the X/Open Portability Guide names
+.BR c89 .
+It translates C source files, links the objects and libraries that the
+operands name, and writes a program or a shared object.
+The macro
+.B __STDC_VERSION__
+is not defined in C90.
+.PP
+.B c89
+is the same program as
+.BR cc (1)
+started with C90 as its language.
+Everything
+.BR cc (1)
+says about the stages (preprocessing, compiling, assembling and linking), the
+targets, the sysroot and the diagnostics holds for
+.BR c89 ,
+and every option of
+.BR cc (1)
+is accepted by
+.B c89
+and means the same, the options of the traditional
+.B cc
+commands (such as
+.BR \-MD ,
+.BR \-static ,
+.BR \-shared ,
+.B \-rdynamic
+and
+.BR \-isystem )
+among them.
+Only these things differ:
+.IP \(bu 2
+The language is C90.
+.B \-ansi
+and
+.B \-std=
+with a name of C90 are accepted, and
+.B \-std=
+with any other value is an error: the later revisions are translated by
+.BR c99 (1),
+.BR c11 (1),
+.BR c17 (1)
+and
+.BR c23 (1).
+The GNU dialect values of
+.B \-std=
+are errors too.
+.IP \(bu 2
+The C library headers show only the names that C90 and POSIX define, as they
+do for
+.BR "cc \-std=c89" ,
+where plain
+.B cc
+shows every name.
+The macro
+.B __STRICT_ANSI__
+is defined, and a
+.B \-U
+option still cancels it.
+.IP \(bu 2
+.B \-pedantic
+is on from the start: every use of an extension of the language outside a
+system header is reported in a warning, and
+.B \-pedantic-errors
+makes each an error.
+There is no option that turns it off; the warnings can be hidden with
+.BR \-w .
+.IP \(bu 2
+As in C90, a function that is used without a declaration, and an implicit
+.BR int ,
+are not errors.
+.B \-Wall
+reports them in warnings.
+.IP \(bu 2
+The diagnostics carry the name
+.BR c89 .
+.PP
+The options used most with
+.B c89
+are described below, and the rest are described in
+.BR cc (1).
+.SH OPTIONS
+Options may be mixed with operands and are read in the order they are
+written.
+The word
+.B \-\-
+ends the options.
+The options
+.BR \-D ,
+.BR \-I ,
+.BR \-L ,
+.BR \-l ,
+.BR \-o ,
+.B \-R
+and
+.B \-U
+take their argument either attached to the option or as the next word.
+A word that begins with a hyphen and is not an option of
+.B c89
+or
+.BR cc (1)
+is a usage error.
+.TP
+.B \-c
+Preprocess, compile and assemble each source operand into an object file, and
+do not link.
+The object is named by
+.B \-o
+when there is exactly one file operand, and is otherwise named by the operand
+with its suffix replaced by
+.B .o
+in the current directory.
+.TP
+.BI \-D " name[=value]"
+Define the macro
+.I name
+as
+.I value
+(as 1 if no value is given) before the source is read.
+The
+.B \-D
+and
+.B \-U
+options are carried out in the order they are written, after the predefined
+macros.
+.TP
+.B \-E
+Stop after preprocessing, and write the preprocessed text, with line markers,
+to the standard output, or to the file named by
+.B \-o
+when there is exactly one file operand.
+.TP
+.B \-g
+Accepted.
+The symbol names are kept as usual, but no debugging information is produced.
+.TP
+.B \-G
+Link a shared object.
+It needs a name given with
+.BR \-o .
+No start file is added.
+.TP
+.BI \-I " directory"
+Search
+.I directory
+for the headers named by
+.B #include
+before the standard directory (see
+.BR "Header Search" ).
+The directories are searched in the order they are written.
+.TP
+.BI \-L " directory"
+Add
+.I directory
+to the directories that
+.B \-l
+searches, in the order written.
+.TP
+.BI \-l " name"
+Link the library
+.IR name ,
+at the place where the option stands among the operands (see
+.BR "Standard Libraries" ).
+An empty name is an error.
+.TP
+.BI \-O " optlevel"
+Choose the optimization.
+The level may be attached (\fB\-O2\fR).
+There is one level of optimization and it is on by default:
+.B \-O0
+turns it off, and every other level, and a lone
+.BR \-O ,
+is that one level.
+.TP
+.BI \-o " outfile"
+Name the output: the program or shared object of a link, or the one file of
+.B \-c
+or
+.BR \-E .
+Without it a link writes
+.BR a.out .
+A link with
+.B \-G
+and no
+.B \-o
+is an error, and so is
+.B \-o
+with
+.B \-c
+or
+.B \-E
+and more than one file operand.
+.TP
+.BI \-R " directory"
+Add
+.I directory
+to the run-time library search path that is written into the program or
+shared object.
+The directories are joined in the order written.
+A directory name with a colon or a dollar sign in it is an error.
+.TP
+.B \-s
+Strip the symbol table of the output of the link.
+.TP
+.BI \-U " name"
+Undefine the macro
+.IR name .
+.TP
+.BI \-B kind
+.I kind
+is
+.B static
+or
+.BR dynamic .
+.B \-Bstatic
+links a static program at a fixed address, and
+.B \-Bdynamic
+links a dynamic, position independent program that is started through the
+run-time loader.
+The kind may be attached to the option or be the next word, and any other next
+word is an error.
+.TP
+.BI \-std= standard
+Accepted only with a name of C90:
+.BR c89 ,
+.B c90
+or
+.BR iso9899:1990 .
+Any other name of a language standard (for example
+.B c99
+or
+.BR c11 ),
+and every GNU dialect name, is an error and ends the command with status 2.
+.TP
+.B \-ansi
+The same as
+.BR \-std=c89 .
+.TP
+.B \-pedantic
+Warn about each use of an extension of the language that is not in a system
+header.
+It is on without the option.
+.TP
+.B \-pedantic-errors
+Like
+.BR \-pedantic ,
+but report them as errors.
+.SS Other options
+Every other option of
+.BR cc (1)
+may be used.
+Among them are
+.BR \-S ,
+.BR \-v ,
+.BR \-x ,
+.BR \-static ,
+.BR \-shared ,
+.BR \-w ,
+.BR \-Wall ,
+.BR \-Werror ,
+.BR \-isystem ,
+.BR \-\-target ,
+.B \-\-sysroot
+and the dependency options, and so are the words that begin with
+.B \-f
+or
+.BR \-W ,
+which are accepted and ignored.
+.SH OPERANDS
+An operand that is not an option is an input file.
+Its language is chosen by
+.B \-x
+when one was given before it, and otherwise by its suffix:
+.TP
+.B .c
+C source.
+.TP
+.B .i
+C source that is already preprocessed.
+.TP
+.B .s
+.TQ
+.B .S
+Assembly source (the second kind goes through the preprocessor first).
+.PP
+Any other file is an input of the link: an object
+.RB ( .o ),
+an archive
+.RB ( .a ),
+a shared object
+.RB ( .so ),
+or a name with no suffix.
+It is unused, with a warning, when the link is not done.
+Libraries are named with
+.BR \-l .
+.PP
+The operands are taken in the order they are written, and the objects made
+from sources and the files for the linker are linked in that order.
+The standard input is not an input file: the operand
+.B \-
+is an error.
+.SH EXTENDED DESCRIPTION
+.SS Standard Libraries
+.B \-l
+searches the directories given with
+.BR \-L ,
+and then the
+.B usr/lib
+and
+.B lib
+directories of the sysroot, for
+.BI lib name .so
+and then
+.BI lib name .a
+(only the archive when the link is static).
+The names
+.BR c ,
+.BR m ,
+.BR pthread ,
+.B rt
+and
+.B xnet
+are the standard names.
+Their functions are in the libraries that every link already has (the C
+library and, for a static link, the mathematics archive), so
+.B \-l c
+and the others need no file: when no directory has a file of that name the
+option is satisfied without one, and when a directory has it, that file is
+linked where the option stands.
+.PP
+The names
+.B l
+and
+.B y
+(the libraries of
+.B lex
+and
+.BR yacc )
+and
+.B trace
+are not provided: the system has no such library.
+.B \-l l
+fails like any library that is not found.
+The message is
+.B cannot find \-ll
+(or
+.B \-ly
+or
+.BR \-ltrace ),
+the status is 1 and no output is written.
+A file of that name in a directory named by
+.B \-L
+makes the name usable.
+.SS External Symbols
+The name of an external symbol is the name of its identifier, with no prefix or
+suffix added.
+Every character of it is significant, and upper and lower case letters are
+different.
+.SS Header Search
+A header named with quotes is looked for first in the directory of the file
+that includes it.
+Then, for both forms of
+.BR #include ,
+the directories are searched in this order: the directories of
+.B \-I
+in the order written, the directories of
+.B \-isystem
+in the order written, and the standard directory of headers, which is
+.B usr/include
+under the sysroot.
+There is no other default directory.
+.SS Programming Environments
+.B c89
+makes code for the one programming environment of its target, and no option
+selects another.
+For x86_64, arm64, riscv64 and ppc64 the environment is
+.BR POSIX_V8_LP64_OFF64 ,
+and for i386, ppc32 and m68k it is
+.BR POSIX_V8_ILP32_OFF32 .
+The names that begin with
+.B POSIX_V7_
+name the same environments.
+The threads functions are in the C library.
+.PP
+.BR getconf (1)
+reports the compilation flags, the linker flags and the libraries of the
+environments (the
+.BR POSIX_V8_*_CFLAGS ,
+.BR POSIX_V8_*_LDFLAGS
+and
+.BR POSIX_V8_*_LIBS
+variables, the ones of the threads, and the same variables with the prefix
+.BR POSIX_V7_ )
+as empty strings, because
+.B c89
+needs none of them.
+.B POSIX_V8_WIDTH_RESTRICTED_ENVS
+is the name of the one environment that the system itself was built for
+.RB ( POSIX_V8_LP64_OFF64
+or
+.BR POSIX_V8_ILP32_OFF32 ).
+.SH EXIT STATUS
+.TP
+.B 0
+Every stage of every operand went well and, for a link, the output was
+written.
+.TP
+.B 1
+A source or the link failed: an error was diagnosed while the files were
+processed, or a library was not found.
+A warning counts as an error under
+.BR \-Werror .
+.TP
+.B 2
+The command line is wrong: an unknown option, a missing argument, a value that
+is not accepted (a
+.B \-std=
+value other than the names of C90),
+a contradictory combination (for example
+.B \-c
+with
+.BR \-E ),
+a missing
+.BR \-\-sysroot ,
+or no input files.
+.SH CONSEQUENCES OF ERRORS
+A source that fails to translate is diagnosed, and the other operands are still
+processed.
+Nothing is linked after a failure, so a command that links writes no program
+when one operand fails, and no object is written for the operand that failed.
+With
+.B \-c
+every operand that is correct gets its object, whether it comes before or after
+the one that fails, and the status is 1.
+A file that cannot be read is an error of the same kind.
+A file that
+.B c89
+writes is written completely and then put in place by renaming, so that a
+failure leaves no half-written file.
+.SH SEE ALSO
+.BR cc (1),
+.BR c99 (1),
+.BR c11 (1),
+.BR c17 (1),
+.BR c23 (1),
+.BR getconf (1)

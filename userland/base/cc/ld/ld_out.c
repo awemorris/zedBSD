@@ -380,12 +380,25 @@ build_symtab(
 		}
 	}
 
+	/* The names the version script made local follow the locals of the inputs: all locals come before the first global. */
+	for (index = 0; index < ctx->globals.count; index++) {
+		symbol = *(struct lk_symbol **)zc_vec_at(&ctx->globals, index);
+		if (symbol->version_local == 0)
+			continue;
+		if (symbol_is_listed(ctx, symbol) == 0)
+			continue;
+		add_symbol(ctx, symbol, symtab, strtab);
+		count++;
+	}
+
 	/* The first global symbol comes after the locals. */
 	*first_global = count;
 
 	/* The global symbols, in the order they were first seen. */
 	for (index = 0; index < ctx->globals.count; index++) {
 		symbol = *(struct lk_symbol **)zc_vec_at(&ctx->globals, index);
+		if (symbol->version_local != 0)
+			continue;
 		if (symbol_is_listed(ctx, symbol) == 0)
 			continue;
 		add_symbol(ctx, symbol, symtab, strtab);
@@ -577,6 +590,7 @@ add_symbol(
 {
 	struct zc_elf_sym entry;
 	struct zc_elf_form form;
+	unsigned binding;
 
 	/* The name goes into the string table. */
 	entry.name = (uint32_t)strtab->length;
@@ -584,7 +598,10 @@ add_symbol(
 	zc_buf_putc(strtab, 0);
 
 	/* Binding and type, visibility, and section. */
-	entry.info = (unsigned char)((symbol->binding << 4) | (symbol->type & 0xfU));
+	binding = symbol->binding;
+	if (symbol->version_local != 0)
+		binding = ZC_STB_LOCAL;
+	entry.info = (unsigned char)((binding << 4) | (symbol->type & 0xfU));
 	entry.other = symbol->visibility;
 	entry.shndx = (uint16_t)symbol_section_index(ctx, symbol);
 

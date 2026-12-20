@@ -3663,8 +3663,8 @@ event_call_listener(
 	if (status != 0)
 		return status;
 
-	/* The microtasks run after each listener when no script is running. */
-	if (realm->depth == 0) {
+	/* The microtasks run after each listener when no script of the agent (any frame's) is running. */
+	if (vm_script_depth(realm->heap) == 0) {
 		status = bind_checkpoint(window);
 		if (status != 0)
 			return status;

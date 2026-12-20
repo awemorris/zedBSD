@@ -1402,7 +1402,7 @@ gpu_stage_video(
 		}
 		black = *item;
 		black.kind = PAINT_RECT;
-		black.color = 0xff000000U;
+		black.color = item->color & 0xff000000U;
 		return gpu_stage_rect(gpu, &black, scroll_y, extent, clip);
 	}
 
@@ -1716,7 +1716,8 @@ gpu_stage_image(
 	instance.atlas[0] = (float)atlas_x;
 	instance.atlas[1] = (float)atlas_y;
 	instance.atlas[2] = GPU_KIND_IMAGE;
-	instance.color[3] = 1.0f;
+	/* The image's alpha scales its texels'. */
+	instance.color[3] = (float)(item->color >> 24) / 255.0f;
 
 	/* Adds it. */
 	error = wb_vector_push(&gpu->staged, &instance);

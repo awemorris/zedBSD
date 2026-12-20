@@ -16,7 +16,7 @@ static int click_kind(struct dom_element *element);
 static int click_event(struct bind_window *window, struct dom_element *element, const char *type, int interface, unsigned flags, struct vm_cell **root, int *canceled);
 static int click_finish(struct bind_window *window, struct dom_element *element, struct vm_cell **roots, unsigned count, int status);
 static int click_restore(struct dom_element *element, struct dom_element *previous, int checked, int indeterminate);
-static int click_submit(struct bind_window *window, struct dom_element *element);
+static int click_submit(struct bind_window *window, struct dom_element *element, int *activated);
 static int click_link(struct dom_element *element);
 static int click_space(char c);
 static int click_notify(struct bind_window *window, struct dom_element *element, int old_checked, struct vm_cell **root);
@@ -40,6 +40,7 @@ bind_click(
 	int disabled;
 	int canceled;
 	int restored;
+	int submitted;
 	int status;
 
 	/* A disabled built-in or an already executing click has no script-visible side effect. */
@@ -137,17 +138,19 @@ bind_click(
 	}
 
 	/* Runs submission activation only after ordinary notifications succeeded. */
-	status = click_submit(window, element);
+	status = click_submit(window, element, &submitted);
 	if (status != 0) {
 		status = click_finish(window, element, roots, 3U, status);
 		return status;
 	}
 
-	/* A link the click landed in is followed. */
-	status = bind_click_follow(window, element, 0);
-	if (status != 0) {
-		status = click_finish(window, element, roots, 3U, status);
-		return status;
+	/* A link the click landed in is followed, unless a submit button with a form owner took the activation. */
+	if (!submitted) {
+		status = bind_click_follow(window, element, 0);
+		if (status != 0) {
+			status = click_finish(window, element, roots, 3U, status);
+			return status;
+		}
 	}
 
 	/* Succeeded: releases the recursion protocol and all temporary graph roots. */
@@ -329,12 +332,12 @@ static int
 click_kind(
 	struct dom_element *element)
 {
-	int input;
+	int control;
 	int kind;
 
-	/* Script type expandos and uppercase XML INPUT never acquire input activation. */
-	input = click_html(element, DOM_TAG_INPUT);
-	if (!input)
+	/* Script type expandos and uppercase XML input or button never acquire control activation. */
+	control = click_html(element, DOM_TAG_INPUT) || click_html(element, DOM_TAG_BUTTON);
+	if (!control)
 		return DOM_CONTROL_NONE;
 
 	/* Returns the genuine control kind for this current HTML input. */
@@ -504,11 +507,12 @@ click_notify(
 	return 0;
 }
 
-/* Invokes the finite native submission-event stage for a current actual input Submit button. */
+/* Submits the form of a current actual input or button Submit button; sets activated when the button took the activation. */
 static int
 click_submit(
 	struct bind_window *window,
-	struct dom_element *element)
+	struct dom_element *element,
+	int *activated)
 {
 	struct dom_element *form;
 	struct dom_node *root;
@@ -518,6 +522,7 @@ click_submit(
 	int status;
 
 	/* Current type and ordinary live owner are recomputed after every click listener. */
+	*activated = 0;
 	kind = click_kind(element);
 	if (kind != DOM_CONTROL_SUBMIT)
 		return 0;
@@ -542,17 +547,11 @@ click_submit(
 		return 0;
 
 	/* The actual form guard and submitter graph remain retained through arbitrary submit callbacks. */
-	status = bind_submit_event(window, form, element, &canceled);
+	*activated = 1;
+	status = bind_submit_form(window, form, element, &canceled);
 	if (status != 0)
 		return status;
 
-	/* A canceled submission has no subsequent navigation stage. */
-	if (canceled)
-		return 0;
-
-	/* The host currently has no script navigation protocol; preserve that explicit capability boundary. */
-	bind_console(window, BIND_CONSOLE_WARN, "form: script submission navigation is not implemented");
-
-	/* Succeeded: the event stage completed within the existing navigation boundary. */
+	/* Succeeded: the submission was handed to the form's window, or canceled by a listener. */
 	return 0;
 }

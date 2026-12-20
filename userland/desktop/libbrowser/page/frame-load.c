@@ -18,9 +18,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The deepest chain of iframes the page goes through (the hit test's). */
-#define FRAME_DEPTH		16
-
 /* A longer URL of an embedding document is not handed to a frame of another agent. */
 #define FRAME_ANCESTOR_URL_MAX	65536U
 
@@ -1008,7 +1005,7 @@ frame_load_scan(
 	struct vm_string *target;
 	int starts;
 	int asks;
-	struct dom_node *walk;
+	struct dom_embedder_cursor cursor;
 	struct dom_element *element;
 	struct vm_string *source;
 	struct vm_realm *child;
@@ -1020,93 +1017,79 @@ frame_load_scan(
 	if (window->detached || window->context_depth >= 64U)
 		return 0;
 
-	/* No script executes during source scanning, so native traversal links remain stable. */
-	walk = window->document->node.first_child;
-	while (walk != NULL) {
-		/* Only real HTML embedding interfaces participate in navigation. */
-		if (walk->type == DOM_ELEMENT) {
-			element = (struct dom_element *)walk;
-			if (element->ns == DOM_NS_HTML &&
-			    (element->tag == DOM_TAG_IFRAME || element->tag == DOM_TAG_OBJECT)) {
-				{
-					/* Object data and iframe src are ordinary live native attributes. */
-					if (element->tag == DOM_TAG_IFRAME) {
-						source = dom_attribute_ascii(element, "srcdoc");
-						if (source == NULL)
-							source = dom_attribute_ascii(element, "src");
-					} else {
-						source = dom_attribute_ascii(element, "data");
-					}
+	/* No script executes during source scanning, so the list of the document's frames stays as it is. */
+	for (element = dom_embedder_first(&cursor, window->document); element != NULL; element = dom_embedder_next(&cursor)) {
+		/* Only real HTML embedding interfaces are listed.  Object data and iframe src are ordinary live native attributes. */
+		if (element->tag == DOM_TAG_IFRAME) {
+			source = dom_attribute_ascii(element, "srcdoc");
+			if (source == NULL)
+				source = dom_attribute_ascii(element, "src");
+		} else {
+			source = dom_attribute_ascii(element, "data");
+		}
 
-					/* String equality prevents reloading when an unchanged attribute has a new allocation. */
-					same = 0;
-					if (source == element->child_attribute) {
-						same = 1;
-					} else if (source != NULL && element->child_attribute != NULL) {
-						same = vm_string_equal(source, element->child_attribute);
-					}
+		/* String equality prevents reloading when an unchanged attribute has a new allocation. */
+		same = 0;
+		if (source == element->child_attribute) {
+			same = 1;
+		} else if (source != NULL && element->child_attribute != NULL) {
+			same = vm_string_equal(source, element->child_attribute);
+		}
 
-					/* The source a load would start from now, if one would (the branches below). */
-					starts = 0;
-					target = source;
-					if (!element->child_load_seen && element->child_navigation != NULL) {
-						starts = 1;
-						target = element->child_navigation;
-					} else if (!element->child_load_seen || !same) {
-						starts = 1;
-					} else if (element->child_navigation != NULL && element->child_navigation != element->child_source) {
-						starts = 1;
-						target = element->child_navigation;
-					}
+		/* The source a load would start from now, if one would (the branches below). */
+		starts = 0;
+		target = source;
+		if (!element->child_load_seen && element->child_navigation != NULL) {
+			starts = 1;
+			target = element->child_navigation;
+		} else if (!element->child_load_seen || !same) {
+			starts = 1;
+		} else if (element->child_navigation != NULL && element->child_navigation != element->child_source) {
+			starts = 1;
+			target = element->child_navigation;
+		}
 
-					/* The documents it would replace hear beforeunload first: it waits for the next scan, its documents not walked. */
-					if (starts && asked != NULL) {
-						asks = frame_load_asks(element, target);
-						if (asks) {
-							error = wb_vector_push(asked, &element);
-							if (error != 0)
-								return error;
-							walk = bind_following(walk, &window->document->node);
-							continue;
-						}
-					}
-
-					/* A frame a script navigated before its first load starts at that location: its initial about:blank never loads. */
-					if (!element->child_load_seen && element->child_navigation != NULL) {
-						element->child_attribute = source;
-						error = frame_load_start(page, element, element->child_navigation);
-						if (error != 0)
-							return error;
-					} else if (!element->child_load_seen || !same) {
-						/* A changed attribute replaces where a script in the child navigated it. */
-						element->child_attribute = source;
-						element->child_navigation = NULL;
-						error = frame_load_start(page, element, source);
-						if (error != 0)
-							return error;
-					} else if (element->child_navigation != NULL && element->child_navigation != element->child_source) {
-						/* The child navigated itself: its new location loads, the attribute unchanged. */
-						error = frame_load_start(page, element, element->child_navigation);
-						if (error != 0)
-							return error;
-					}
-				}
-
-				/* Descend through the current real child, never an unverified URL alias. */
-				child = (struct vm_realm *)element->child_context;
-				if (child != NULL) {
-					nested = child->host;
-					if (nested != NULL) {
-						error = frame_load_scan(page, nested, asked);
-						if (error != 0)
-							return error;
-					}
-				}
+		/* The documents it would replace hear beforeunload first: it waits for the next scan, its documents not walked. */
+		if (starts && asked != NULL) {
+			asks = frame_load_asks(element, target);
+			if (asks) {
+				error = wb_vector_push(asked, &element);
+				if (error != 0)
+					return error;
+				continue;
 			}
 		}
 
-		/* Advance within the current Document without recursive native DOM traversal. */
-		walk = bind_following(walk, &window->document->node);
+		/* A frame a script navigated before its first load starts at that location: its initial about:blank never loads. */
+		if (!element->child_load_seen && element->child_navigation != NULL) {
+			element->child_attribute = source;
+			error = frame_load_start(page, element, element->child_navigation);
+			if (error != 0)
+				return error;
+		} else if (!element->child_load_seen || !same) {
+			/* A changed attribute replaces where a script in the child navigated it. */
+			element->child_attribute = source;
+			element->child_navigation = NULL;
+			error = frame_load_start(page, element, source);
+			if (error != 0)
+				return error;
+		} else if (element->child_navigation != NULL && element->child_navigation != element->child_source) {
+			/* The child navigated itself: its new location loads, the attribute unchanged. */
+			error = frame_load_start(page, element, element->child_navigation);
+			if (error != 0)
+				return error;
+		}
+
+		/* Descend through the current real child, never an unverified URL alias. */
+		child = (struct vm_realm *)element->child_context;
+		if (child != NULL) {
+			nested = child->host;
+			if (nested != NULL) {
+				error = frame_load_scan(page, nested, asked);
+				if (error != 0)
+					return error;
+			}
+		}
 	}
 
 	/* Succeeded: connected changed sources now have native pending records. */
@@ -1951,6 +1934,10 @@ frame_load_activate(
 			error = frame_load_xml_scripts(window);
 		}
 
+		/* The document's modules run once it is parsed, before its DOMContentLoaded. */
+		if (error == 0 && !window->detached)
+			error = page_modules_run(load->page, window);
+
 		/* A parser or interpreter failure suppresses completion events. */
 		if (error != 0)
 			goto release_roots;
@@ -2445,8 +2432,40 @@ frame_load_inline(
 		return 0;
 	}
 
-	/* A source that names nothing is not the document's own text: the script does not run. */
+	/* A module waits in its window's graph until the document is parsed (a blank src is the graph's error). */
 	source = dom_attribute_ascii(script, "src");
+	if (page_script_module(script) && window->host.context != NULL) {
+		struct dom_node *child;
+		int empty;
+
+		empty = source == NULL;
+		for (child = script->node.first_child; empty && child != NULL; child = child->next) {
+			if ((child->type == DOM_TEXT || child->type == DOM_CDATA_SECTION) &&
+			    ((const struct dom_character_data *)child)->data.length != 0)
+				empty = 0;
+		}
+		if (empty) {
+			script->node.flags &= (uint16_t)~DOM_NODE_PARSER_CREATED;
+			return 0;
+		}
+		script->node.flags |= DOM_NODE_SCRIPT_STARTED;
+		error = page_module_enqueue(window->host.context, window, script);
+		return error == ENOMEM ? error : 0;
+	}
+
+	/* A type that is neither a classic script nor a module is not run, whatever its src. */
+	if (!page_script_classic(script)) {
+		script->node.flags |= DOM_NODE_SCRIPT_STARTED;
+		return 0;
+	}
+
+	/* A classic script for browsers without modules does not run. */
+	if (dom_attribute_ascii(script, "nomodule") != NULL) {
+		script->node.flags |= DOM_NODE_SCRIPT_STARTED;
+		return 0;
+	}
+
+	/* A source that names nothing is not the document's own text: the script does not run. */
 	if (source != NULL && frame_load_blank(source)) {
 		script->node.flags |= DOM_NODE_SCRIPT_STARTED;
 		return 0;
@@ -3159,6 +3178,21 @@ frame_elements_sum(
 	return sum;
 }
 
+/* Finds the iframe elements of the page's document as it is now, unless they are kept (frame_elements_valid stays 0 when one cannot be). */
+static void
+frame_elements_refresh(
+	struct page *page)
+{
+	if (page->frame_elements_valid && page->frame_elements_generation == page->document->generation)
+		return;
+	wb_vector_clear(&page->frame_elements);
+	page->frame_elements_valid = 0;
+	if (frame_elements_walk(&page->document->node, 0, &page->frame_elements) == 0) {
+		page->frame_elements_generation = page->document->generation;
+		page->frame_elements_valid = 1;
+	}
+}
+
 /*
  * Computes page_frames_generation and counts the iframe elements of the page's document (and of theirs) in
  * *iframes; a document of no iframe element walked again before it changes gives the same sum without them.
@@ -3175,23 +3209,13 @@ page_frames_generation_count(
 	uint64_t whole;
 	size_t whole_iframes;
 	size_t index;
-	int error;
 
 	*iframes = 0;
 	if (page->document == NULL)
 		return 0;
 
 	/* The iframe elements of the document as it is now. */
-	error = 0;
-	if (!page->frame_elements_valid || page->frame_elements_generation != page->document->generation) {
-		wb_vector_clear(&page->frame_elements);
-		page->frame_elements_valid = 0;
-		error = frame_elements_walk(&page->document->node, 0, &page->frame_elements);
-		if (error == 0) {
-			page->frame_elements_generation = page->document->generation;
-			page->frame_elements_valid = 1;
-		}
-	}
+	frame_elements_refresh(page);
 
 	/* The documents they hold, or the whole document walked as it was before they were kept (out of memory). */
 	if (page->frame_elements_valid) {
@@ -3244,6 +3268,8 @@ page_hit_node_in(
 	layout_unit py;
 	layout_unit left;
 	layout_unit top;
+	layout_unit origin_x;
+	layout_unit origin_y;
 	int depth;
 
 	*offset_x = 0;
@@ -3257,7 +3283,7 @@ page_hit_node_in(
 	node = layout_hit_node(tree, px, py);
 	left = 0;
 	top = 0;
-	for (depth = 0; node != NULL && depth < FRAME_DEPTH; depth++) {
+	for (depth = 0; node != NULL && depth < PAGE_FRAME_DEPTH; depth++) {
 		element = (const struct dom_element *)node;
 		if (node->type != DOM_ELEMENT || element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IFRAME)
 			break;
@@ -3265,10 +3291,12 @@ page_hit_node_in(
 		box = layout_box_of(tree, node);
 		if (entry == NULL || entry->frame == NULL || entry->frame->tree == NULL || box == NULL)
 			break;
+		if (!page_box_content_origin(tree, box, node, &origin_x, &origin_y))
+			break;
 
 		/* The point in the frame's own document: from its content box. */
-		px -= box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
-		py -= box->y + box->border[CSS_TOP] + box->padding[CSS_TOP];
+		px -= origin_x;
+		py -= origin_y;
 		if (px < 0 || py < 0 || px >= box->width || py >= box->height)
 			break;
 		tree = entry->frame->tree;
@@ -3277,8 +3305,8 @@ page_hit_node_in(
 		inner = layout_hit_node(tree, px, py);
 		if (inner == NULL)
 			break;
-		left += box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT] - tree->scroll_x;
-		top += box->y + box->border[CSS_TOP] + box->padding[CSS_TOP] - tree->scroll_y;
+		left += origin_x - tree->scroll_x;
+		top += origin_y - tree->scroll_y;
 		node = inner;
 	}
 	*offset_x = (int)layout_to_px(left);
@@ -3309,7 +3337,7 @@ page_frame_owner(
 	*shown = 0;
 	owner = NULL;
 	walk = document;
-	for (depth = 0; walk != NULL && depth <= FRAME_DEPTH; depth++) {
+	for (depth = 0; walk != NULL && depth <= PAGE_FRAME_DEPTH; depth++) {
 		/* The page's own document ends the chain. */
 		if (walk == page->document) {
 			*shown = 1;
@@ -3360,8 +3388,8 @@ page_frame_document(
 
 /*
  * Finds the layout a document the page shows was last laid out in (the page's own, or its iframe's as it was painted)
- * and how far that document is from the page's top left, in layout units (an iframe's content box, as page_hit_node_in
- * counts it).  Returns 0 when the document has no layout.
+ * and how far that document is from the page's top left, in layout units (an iframe's content box, from its piece of the
+ * line for an inline iframe, as page_hit_node_in counts it).  Returns 0 when the document has no layout.
  */
 int
 page_frame_tree(
@@ -3371,12 +3399,14 @@ page_frame_tree(
 	layout_unit *left,
 	layout_unit *top)
 {
-	const struct dom_element *chain[FRAME_DEPTH + 1];
+	const struct dom_element *chain[PAGE_FRAME_DEPTH + 1];
 	const struct dom_document *walk;
 	struct layout_tree *at;
 	const struct layout_box *box;
 	struct frame_cache_entry *entry;
 	struct dom_element *owner;
+	layout_unit origin_x;
+	layout_unit origin_y;
 	int count;
 	int shown;
 
@@ -3396,7 +3426,7 @@ page_frame_tree(
 	walk = document;
 	while (walk != page->document) {
 		owner = page_frame_owner(page, walk, &shown);
-		if (owner == NULL || count > FRAME_DEPTH)
+		if (owner == NULL || count > PAGE_FRAME_DEPTH)
 			return 0;
 		chain[count] = owner;
 		count++;
@@ -3411,9 +3441,11 @@ page_frame_tree(
 		entry = frame_cache_find(page, chain[count]);
 		if (box == NULL || entry == NULL || entry->frame == NULL || entry->frame->tree == NULL)
 			return 0;
+		if (!page_box_content_origin(at, box, &chain[count]->node, &origin_x, &origin_y))
+			return 0;
 		at = entry->frame->tree;
-		*left += box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT] - at->scroll_x;
-		*top += box->y + box->border[CSS_TOP] + box->padding[CSS_TOP] - at->scroll_y;
+		*left += origin_x - at->scroll_x;
+		*top += origin_y - at->scroll_y;
 	}
 
 	/* Succeeded: the document's layout. */
@@ -3546,7 +3578,7 @@ page_scroll_find(
 	layout_unit top;
 	int depth;
 
-	for (depth = 0; node != NULL && node->document != NULL && depth <= FRAME_DEPTH; depth++) {
+	for (depth = 0; node != NULL && node->document != NULL && depth <= PAGE_FRAME_DEPTH; depth++) {
 		/* The elements around the node in its document, nearest first. */
 		document = node->document;
 		if (page_frame_tree(page, document, &tree, &left, &top)) {
@@ -3751,4 +3783,207 @@ page_frame_view_transition_duration(
 	layout_release(tree);
 	free(tree);
 	return longest;
+}
+
+/* Tells whether the page holds no frame at all (none of its own agent's, none of another's), so that nothing below it needs a look. */
+static int
+page_frames_none(
+	const struct page *page)
+{
+	return page->frame_tally != NULL && bind_frame_tally_count(page->frame_tally) == 0;
+}
+
+/* Counts the frames between a window below the page's and the page's own window. */
+static int
+page_frame_depth_of(
+	const struct page *page,
+	struct bind_window *window)
+{
+	int frames;
+
+	frames = 0;
+	while (window != NULL && window != page->window && frames <= PAGE_FRAME_DEPTH) {
+		window = bind_window_frame_parent(window);
+		frames++;
+	}
+	return frames;
+}
+
+/*
+ * Asks the observers of a window below the page's to measure again (what: PAGE_OBSERVERS_*), and those of the windows
+ * below it.  The depth in the documents of a node is counted from each document's root; frames is how many frames the
+ * window is below the page's own.
+ */
+static void
+frame_observers_window(
+	struct bind_window *window,
+	int what,
+	int frames);
+
+/* Finds the iframes below a node, and notes the windows they hold. */
+static void
+frame_observers_walk(
+	const struct dom_node *node,
+	int what,
+	int depth,
+	int frames)
+{
+	const struct dom_node *child;
+	const struct dom_element *element;
+	struct bind_window *window;
+
+	if (depth > 64)
+		return;
+	if (node->type == DOM_ELEMENT) {
+		element = (const struct dom_element *)node;
+		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME) {
+			window = bind_frame_child(&element->node);
+			if (window != NULL)
+				frame_observers_window(window, what, frames + 1);
+		}
+	}
+	for (child = node->first_child; child != NULL; child = child->next)
+		frame_observers_walk(child, what, depth + 1, frames);
+}
+
+static void
+frame_observers_window(
+	struct bind_window *window,
+	int what,
+	int frames)
+{
+	if (window->detached || window->document == NULL || frames > PAGE_FRAME_DEPTH)
+		return;
+
+	/* A new layout or a changed document moves every observer; a scroll or another view of the page, the ones that measure against more than the document. */
+	if (what == PAGE_OBSERVERS_LAYOUT || what == PAGE_OBSERVERS_CHANGED)
+		(void)bind_layout_observer_note(window);
+	else
+		(void)bind_intersection_frame_note(window, BIND_WATCH_IMPLICIT | BIND_WATCH_FOREIGN);
+	frame_observers_walk(&window->document->node, what, 0, frames);
+}
+
+/*
+ * Asks the observers of the windows of the frames below a window (from; NULL or the page's own: every frame of the
+ * page, the page's own window too for a new layout and a changed view) to measure again, and tells the frames of
+ * other agents the page holds what of them is seen.
+ */
+void
+page_observers_note(
+	struct page *page,
+	struct bind_window *from,
+	int what)
+{
+	const struct frame_element *found;
+	struct bind_window *window;
+	size_t index;
+
+	if (page->window == NULL || page->document == NULL)
+		return;
+	if (what == PAGE_OBSERVERS_LAYOUT)
+		(void)bind_layout_observer_note(page->window);
+	if (what == PAGE_OBSERVERS_SEEN)
+		(void)bind_intersection_frame_note(page->window, BIND_WATCH_IMPLICIT | BIND_WATCH_FOREIGN);
+
+	/* A page that holds no frame has nothing below it to note. */
+	if (page_frames_none(page))
+		return;
+	if (from == NULL || from == page->window) {
+		frame_elements_refresh(page);
+		if (page->frame_elements_valid) {
+			for (index = 0; index < page->frame_elements.count; index++) {
+				found = wb_vector_at(&page->frame_elements, index);
+				window = bind_frame_child(&found->element->node);
+				if (window != NULL)
+					frame_observers_window(window, what, 1);
+			}
+		} else {
+			frame_observers_walk(&page->document->node, what, 0, 0);
+		}
+	} else if (from->document != NULL) {
+		frame_observers_walk(&from->document->node, what, 0, page_frame_depth_of(page, from));
+	}
+	if (what != PAGE_OBSERVERS_CHANGED && page->frame_calls != NULL && page->frame_calls->remote_seen != NULL)
+		page->frame_calls->remote_seen(page->frame_calls_context, page);
+}
+
+/* The window's host tells that a document changed or scrolled (bind_host.frames_note). */
+void
+page_frames_note(
+	void *context,
+	struct bind_window *window,
+	int what)
+{
+	page_observers_note(context, window, what == BIND_FRAMES_SCROLLED ? PAGE_OBSERVERS_SCROLLED : PAGE_OBSERVERS_CHANGED);
+}
+
+/* Takes what of its viewport the top-level viewport shows, as the page's parent gave it (a page a frame of another agent shows). */
+void
+page_set_frame_seen(
+	struct page *page,
+	const double edges[4],
+	int any)
+{
+	if (page->frame_seen_given && page->frame_seen_any == any && memcmp(page->frame_seen, edges, sizeof(page->frame_seen)) == 0)
+		return;
+	page->frame_seen_given = 1;
+	page->frame_seen_any = any;
+	memcpy(page->frame_seen, edges, sizeof(page->frame_seen));
+	page_observers_note(page, NULL, PAGE_OBSERVERS_SEEN);
+}
+
+/* Tells whether an animation frame of a window below a node waits for a present (the depth in the document; frames: the frames above it). */
+static int
+frame_waiting_walk(
+	const struct dom_node *node,
+	int depth,
+	int frames)
+{
+	const struct dom_node *child;
+	struct bind_window *window;
+
+	if (depth > 64 || frames > PAGE_FRAME_DEPTH)
+		return 0;
+	window = bind_frame_child(node);
+	if (window != NULL && !window->detached && window->document != NULL) {
+		if (bind_frames_waiting(window))
+			return 1;
+		if (frame_waiting_walk(&window->document->node, 0, frames + 1))
+			return 1;
+	}
+	for (child = node->first_child; child != NULL; child = child->next) {
+		if (frame_waiting_walk(child, depth + 1, frames))
+			return 1;
+	}
+	return 0;
+}
+
+/* Tells whether an animation frame of a window of a frame of the page waits for a present (the page's own window not looked at). */
+int
+page_frames_waiting(
+	struct page *page)
+{
+	const struct frame_element *found;
+	struct bind_window *window;
+	size_t index;
+
+	if (page->document == NULL || page_frames_none(page))
+		return 0;
+	frame_elements_refresh(page);
+	if (!page->frame_elements_valid)
+		return frame_waiting_walk(&page->document->node, 0, 0);
+	for (index = 0; index < page->frame_elements.count; index++) {
+		found = wb_vector_at(&page->frame_elements, index);
+		window = bind_frame_child(&found->element->node);
+		if (window == NULL || window->detached || window->document == NULL)
+			continue;
+
+		/* A frame with no box (not displayed) is not animated; the box is looked for only when something waits. */
+		if (!bind_frames_waiting(window) && !frame_waiting_walk(&window->document->node, 0, 1))
+			continue;
+		if (page->laid_out && !page_node_has_box(page, &found->element->node))
+			continue;
+		return 1;
+	}
+	return 0;
 }

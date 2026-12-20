@@ -114,6 +114,7 @@ struct lk_options {
 	int symbolic_functions;		/* -Bsymbolic-functions: a shared object's functions bind to themselves */
 	int symbolic;			/* -Bsymbolic: every symbol of a shared object binds to itself */
 	int no_relax;			/* --no-relax: keep every GOT load */
+	const char *version_script;	/* --version-script FILE, or NULL */
 	const struct lk_target_ops *ops;	/* a relocation part to use in place of the target's own (the tests' target without one), or NULL */
 };
 
@@ -129,8 +130,10 @@ void lk_options_init(struct lk_options *options, const struct zc_target *target)
  *
  * --start-group and --end-group append marker inputs.  A second -rpath is
  * joined to the first with ':' in a new string that lives as long as the
- * process.  -T and --version-script are refused as unsupported; other
- * unknown words are "unknown linker option".  Returns 0, or -1 with
+ * process.  --version-script FILE is kept in version_script (a second one is
+ * an error); --icf=none, --icf=safe and --icf=all are accepted and change
+ * nothing.  -T is refused as unsupported; other unknown words are "unknown
+ * linker option".  Returns 0, or -1 with
  * *index unchanged.
  */
 int lk_options_parse_word(struct lk_options *options, struct zc_vec *inputs, char **words, size_t count, size_t *index, struct zc_diag *diag);
@@ -183,6 +186,7 @@ struct lk_symbol {
 	unsigned char type;			/* ZC_STT_* of the definition (or of the first reference) */
 	unsigned char visibility;		/* most constraining seen: HIDDEN > PROTECTED > DEFAULT; INTERNAL is treated as HIDDEN */
 	int is_local;				/* STB_LOCAL of one input */
+	int version_local;			/* a global made local by the version script's local: patterns */
 	int referenced_strongly;		/* some input has a non-weak undefined reference */
 	int referenced_by_shared;		/* the name is in some shared input's .dynsym, defined or undefined (PIE export rule) */
 	uint32_t live_references;		/* relocations to it that scan passed to ops->scan (not consumed) */
@@ -627,6 +631,31 @@ int lk_symbols_finish(struct lk_ctx *ctx);
  * the scan kept, and decides which symbols the dynamic symbol table needs.
  */
 int lk_symbols_check_undefined(struct lk_ctx *ctx);
+
+/*
+ * One version script: the patterns of its anonymous node.
+ */
+struct lk_version_script {
+	struct zc_vec global_patterns;	/* const char *, pointing into text */
+	struct zc_vec local_patterns;	/* const char *, pointing into text */
+	char *text;			/* the file's bytes with each pattern ended by a NUL; patterns point into it */
+};
+
+/*
+ * Reads the version script at path: 0, or -1 after a diagnostic (unreadable, syntax error, a named node, extern "C++").
+ * The script is freed with lk_version_free even after a failure.
+ */
+int lk_version_load(const char *path, struct lk_version_script *script, struct zc_diag *diag);
+
+/*
+ * Sets version_local on each defined global or weak symbol of default or protected visibility that the script makes local: 0, or -1 when an exact name is both global and local.
+ */
+int lk_version_apply(struct lk_ctx *ctx, const struct lk_version_script *script);
+
+/*
+ * Frees what lk_version_load made.
+ */
+void lk_version_free(struct lk_version_script *script);
 
 /*
  * Returns the global symbol named name, or NULL.

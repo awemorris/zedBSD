@@ -1199,7 +1199,7 @@ static int values_background_layer(struct css_parse *parse, const struct css_tok
 static int values_background_list(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_list_next(const struct css_token *tokens, size_t count, size_t *next, size_t *start, size_t *length);
 static int values_background_pairs(struct css_parse *parse, const struct css_token *tokens, size_t count, int size, struct css_declaration *out, size_t *made);
-static int values_background_pair_entry(const struct css_token *tokens, size_t count, int size, struct css_value *first, struct css_value *second);
+static int values_background_pair_entry(struct css_parse *parse, const struct css_token *tokens, size_t count, int size, struct css_value *first, struct css_value *second);
 static int values_layers_value(struct css_parse *parse, size_t capacity, struct css_value_layers **layers, struct css_value *value);
 static size_t values_list_layers(const struct css_token *tokens, size_t count);
 static size_t values_function_length(const struct css_token *tokens, size_t count);
@@ -1215,9 +1215,21 @@ static int values_repeat_parts(const struct css_token *const *parts, size_t coun
 static int values_declared_text(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_track_list *list);
 static int values_token_utf8(const struct css_token *token, struct wb_buffer *out);
 static int values_subgrid(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_track_list *list);
-static int values_position_parts(const struct css_token *const *parts, size_t count, struct css_value *x, struct css_value *y);
-static int values_position_part(const struct css_token *token, struct css_value *value);
-static int values_position_axis(const struct css_token *token);
+#define VALUES_POSITION_PARTS 4
+/* A component of a position: one token, or a calculation with its arguments. */
+struct values_part {
+	const struct css_token *tokens;
+	size_t count;
+};
+static int values_position_split(const struct css_token *tokens, size_t count, struct values_part *parts, size_t *found);
+static int values_position_edge(const struct values_part *part);
+static int values_position_length(struct css_parse *parse, const struct values_part *part, struct css_value *value);
+static int values_position_place(struct css_parse *parse, int edge, const struct values_part *part, struct css_value *value);
+static int values_position_axis_edge(int property, const struct values_part *part);
+static int values_position_parts(struct css_parse *parse, const struct values_part *parts, size_t count, int three, struct css_value *x, struct css_value *y);
+static int values_position_function(const struct css_token *token);
+static int values_position_one(struct css_parse *parse, const struct values_part *part, struct css_value *value);
+static int values_object_position(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_size_parts(const struct css_token *const *parts, size_t count, struct css_value *width, struct css_value *height);
 static int values_background_position(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_background_size(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
@@ -1545,7 +1557,7 @@ css_parse_property(
 	case SHORT_TRANSFORM_ORIGIN:
 		return values_transform_origin(tokens, count, CSS_PROP_TRANSFORM_ORIGIN_X, out, out_count);
 	case SHORT_OBJECT_POSITION:
-		return values_transform_origin(tokens, count, CSS_PROP_OBJECT_POSITION_X, out, out_count);
+		return values_object_position(parse, tokens, count, out, out_count);
 	case SHORT_ASPECT_RATIO:
 		return values_aspect_ratio(tokens, count, out, out_count);
 	case SHORT_BORDER_SPACING:
@@ -2404,9 +2416,11 @@ values_single(
 {
 	const struct values_keyword *table;
 	const struct css_token *parts[2];
+	struct values_part places[VALUES_POSITION_PARTS];
 	size_t used;
 	size_t words;
 	size_t word;
+	int edge;
 	int keyword;
 	int is_auto;
 	int found;
@@ -3151,21 +3165,39 @@ values_single(
 		return 0;
 	}
 
+	/* One axis of background-position: a keyword, a length, or an edge and its offset. */
+	if (property == CSS_PROP_BACKGROUND_POSITION_X ||
+	    property == CSS_PROP_BACKGROUND_POSITION_Y) {
+		error = values_position_split(tokens, count, places, &words);
+		if (error != 0)
+			return error;
+		if (words == 0 ||
+		    words > 2U)
+			return EINVAL;
+
+		/* A word that cannot be on this axis is invalid. */
+		edge = values_position_axis_edge(property, &places[0]);
+		if (edge < 0)
+			return EINVAL;
+
+		/* One part: an edge or a length. */
+		if (words == 1U) {
+			if (edge == 0)
+				return values_position_length(parse, &places[0], value);
+			return values_position_place(parse, edge, NULL, value);
+		}
+
+		/* Two parts: an edge and the offset from it. */
+		if (edge == 0 ||
+		    edge == 'c' ||
+		    values_position_edge(&places[1]) != 0)
+			return EINVAL;
+		return values_position_place(parse, edge, &places[1], value);
+	}
+
 	/* The other properties take one token. */
 	if (count != 1)
 		return EINVAL;
-
-	/* One axis of background-position: a keyword or a length. */
-	if (property == CSS_PROP_BACKGROUND_POSITION_X ||
-	    property == CSS_PROP_BACKGROUND_POSITION_Y) {
-		/* Parse the selected component with its established native grammar. */
-		error = values_position_part(&tokens[0], value);
-		if (error != 0)
-			return error;
-
-		/* Succeeded: the selected native scalar component was parsed. */
-		return 0;
-	}
 
 	/* The keyword properties. */
 	table = NULL;
@@ -4449,12 +4481,14 @@ values_background_layer(
 	int last,
 	struct values_bg_layer *layer)
 {
-	const struct css_token *positions[2];
+	struct values_part positions[VALUES_POSITION_PARTS];
 	const struct css_token *sizes[2];
 	const struct css_token *repeats[2];
 	size_t position_count;
+	size_t position_end;
 	size_t size_count;
 	size_t repeat_count;
+	size_t between;
 	size_t index;
 	size_t rest;
 	int after_slash;
@@ -4483,6 +4517,7 @@ values_background_layer(
 	layer->attachment.kind = CSS_VALUE_KEYWORD;
 	layer->attachment.keyword = CSS_BACKGROUND_SCROLL;
 	position_count = 0;
+	position_end = 0;
 	size_count = 0;
 	repeat_count = 0;
 	after_slash = 0;
@@ -4597,10 +4632,21 @@ values_background_layer(
 		found = values_keyword(values_position_keywords, &tokens[index], &keyword);
 		if (tokens[index].type == CSS_TOKEN_NUMBER || tokens[index].type == CSS_TOKEN_PERCENTAGE || tokens[index].type == CSS_TOKEN_DIMENSION)
 			found = 1;
-		if (found && position_count < 2) {
-			positions[position_count] = &tokens[index];
+		if (values_position_function(&tokens[index]))
+			found = 1;
+		if (found && position_count < VALUES_POSITION_PARTS) {
+			/* The parts of the position sit side by side: nothing else comes between them. */
+			if (position_count > 0) {
+				for (between = position_end; between < index; between++) {
+					if (tokens[between].type != CSS_TOKEN_WHITESPACE)
+						return EINVAL;
+				}
+			}
+			positions[position_count].tokens = &tokens[index];
+			positions[position_count].count = rest;
 			position_count++;
 			index += rest;
+			position_end = index;
 			continue;
 		}
 
@@ -4618,7 +4664,7 @@ values_background_layer(
 	error = values_repeat_parts(repeats, repeat_count, &layer->repeat);
 	if (error != 0)
 		return error;
-	error = values_position_parts(positions, position_count, &layer->x, &layer->y);
+	error = values_position_parts(parse, positions, position_count, 1, &layer->x, &layer->y);
 	if (error != 0)
 		return error;
 	error = values_size_parts(sizes, size_count, &layer->width, &layer->height);
@@ -5374,23 +5420,298 @@ values_repeat_parts(
 }
 
 /*
- * Makes background-position's two axes from one or two parts: keywords
- * (left, center, right, top, bottom, as percentages) or lengths.  One part
- * is centred on the other axis; top and bottom name the vertical axis
- * wherever they are.
+ * Splits the tokens of a position into its parts: a single token, or a
+ * function with its arguments, each.  At most VALUES_POSITION_PARTS of
+ * them; found is how many there are.
+ */
+static int
+values_position_split(
+	const struct css_token *tokens,
+	size_t count,
+	struct values_part *parts,
+	size_t *found)
+{
+	size_t index;
+	size_t length;
+
+	/* Each part, skipping the whitespace between them. */
+	*found = 0;
+	index = 0;
+	while (index < count) {
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE) {
+			index++;
+			continue;
+		}
+
+		/* A position has no more than four parts. */
+		if (*found == VALUES_POSITION_PARTS)
+			return EINVAL;
+		length = values_function_length(tokens + index, count - index);
+		parts[*found].tokens = tokens + index;
+		parts[*found].count = length;
+		(*found)++;
+		index += length;
+	}
+
+	/* Succeeded: the parts are known. */
+	return 0;
+}
+
+/* Tells whether a token starts a calculation a position may hold. */
+static int
+values_position_function(
+	const struct css_token *token)
+{
+	int named;
+
+	/* Only a function can be one. */
+	if (token->type != CSS_TOKEN_FUNCTION)
+		return 0;
+
+	/* The calculation functions. */
+	named = css_ident_equal(token, "calc");
+	if (named)
+		return 1;
+	named = css_ident_equal(token, "-webkit-calc");
+	if (named)
+		return 1;
+	named = css_ident_equal(token, "min");
+	if (named)
+		return 1;
+	named = css_ident_equal(token, "max");
+	if (named)
+		return 1;
+	named = css_ident_equal(token, "clamp");
+	if (named)
+		return 1;
+
+	/* Nothing else is a part of a position. */
+	return 0;
+}
+
+/* Names the edge a part stands for: 'l', 'r', 't', 'b' or 'c' for its keyword, 0 for anything else. */
+static int
+values_position_edge(
+	const struct values_part *part)
+{
+	int named;
+
+	/* Only a lone keyword is an edge. */
+	if (part->count != 1U ||
+	    part->tokens[0].type != CSS_TOKEN_IDENT)
+		return 0;
+	named = css_ident_equal(&part->tokens[0], "left");
+	if (named)
+		return 'l';
+	named = css_ident_equal(&part->tokens[0], "right");
+	if (named)
+		return 'r';
+	named = css_ident_equal(&part->tokens[0], "top");
+	if (named)
+		return 't';
+	named = css_ident_equal(&part->tokens[0], "bottom");
+	if (named)
+		return 'b';
+	named = css_ident_equal(&part->tokens[0], "center");
+	if (named)
+		return 'c';
+
+	/* Any other word is not a keyword of a position. */
+	return 0;
+}
+
+/* Reads a part as a length: zero, a percentage, a length with a unit, or a calculation. */
+static int
+values_position_length(
+	struct css_parse *parse,
+	const struct values_part *part,
+	struct css_value *value)
+{
+	int error;
+
+	/* A single token is a plain length. */
+	memset(value, 0, sizeof(*value));
+	if (part->count == 1U) {
+		error = values_length(&part->tokens[0], 0, value);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the length. */
+		return 0;
+	}
+
+	/* A calculation, as any length takes it. */
+	if (part->tokens[0].type != CSS_TOKEN_FUNCTION)
+		return EINVAL;
+	error = values_calc(parse, CSS_PROP_BACKGROUND_POSITION_X, part->tokens, part->count, value);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the calculation. */
+	return 0;
+}
+
+/*
+ * Makes the value of an axis from an edge and the offset from it (part,
+ * or NULL for none): the edge as a percentage, moved inwards by the
+ * offset.  From the right or bottom edge the offset is taken off the end,
+ * so the value becomes 100% less the offset.
+ */
+static int
+values_position_place(
+	struct css_parse *parse,
+	int edge,
+	const struct values_part *part,
+	struct css_value *value)
+{
+	struct css_value offset;
+	struct css_calc *calc;
+	struct css_calc_sum other;
+	int error;
+
+	/* The edge, as a percentage. */
+	memset(value, 0, sizeof(*value));
+	value->kind = CSS_VALUE_LENGTH;
+	value->unit = CSS_DUNIT_PERCENT;
+	switch (edge) {
+	case 'c':
+		value->number = 50.0f;
+		break;
+	case 'r':
+	case 'b':
+		value->number = 100.0f;
+		break;
+	default:
+		value->number = 0.0f;
+		break;
+	}
+	if (part == NULL)
+		return 0;
+
+	/* The offset from it. */
+	error = values_position_length(parse, part, &offset);
+	if (error != 0)
+		return error;
+
+	/* From the left or top edge, the offset is the value. */
+	if (edge == 'l' ||
+	    edge == 't') {
+		*value = offset;
+		return 0;
+	}
+
+	/* From the right or bottom edge, a percentage or nothing at all is still a plain percentage. */
+	if (offset.unit == CSS_DUNIT_PERCENT) {
+		value->number = 100.0f - offset.number;
+		return 0;
+	}
+	if (offset.unit == CSS_DUNIT_PX &&
+	    offset.number == 0.0f)
+		return 0;
+
+	/* Anything else is 100% less the offset, a calculation. */
+	calc = wb_arena_zalloc(parse->arena, sizeof(*calc));
+	if (calc == NULL)
+		return ENOMEM;
+	calc->operation = CSS_CALC_SUM;
+	calc->count = 1U;
+	calc->sums[0].percent = 100.0f;
+	calc->sums[0].has_percent = 1;
+	memset(&other, 0, sizeof(other));
+	if (offset.unit == CSS_DUNIT_CALC) {
+		if (offset.calc->operation == CSS_CALC_SUM &&
+		    offset.calc->count == 1U) {
+			other = offset.calc->sums[0];
+		} else {
+			other.nested = offset.calc;
+			other.nested_factor = 1.0f;
+		}
+	} else {
+		error = values_calc_unit(part->tokens, &other);
+		if (error != 0)
+			return error;
+	}
+	error = values_calc_add(&calc->sums[0], &other, -1.0f);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the calculated length. */
+	value->unit = CSS_DUNIT_CALC;
+	value->number = 0.0f;
+	value->calc = calc;
+	return 0;
+}
+
+/*
+ * Tells which edge a part names for one axis of a position (property is
+ * background-position-x or -y): the edge, 0 for a length, or -1 for a
+ * word that cannot be on that axis.
+ */
+static int
+values_position_axis_edge(
+	int property,
+	const struct values_part *part)
+{
+	int edge;
+
+	/* A part that is not a keyword is a length, unless it is a stray word. */
+	edge = values_position_edge(part);
+	if (edge == 0) {
+		if (part->count == 1U &&
+		    part->tokens[0].type == CSS_TOKEN_IDENT)
+			return -1;
+		return 0;
+	}
+
+	/* The other axis's keywords. */
+	if (property == CSS_PROP_BACKGROUND_POSITION_X &&
+	    (edge == 't' || edge == 'b'))
+		return -1;
+	if (property == CSS_PROP_BACKGROUND_POSITION_Y &&
+	    (edge == 'l' || edge == 'r'))
+		return -1;
+
+	/* Succeeded: the edge. */
+	return edge;
+}
+
+/* Reads a part that stands alone on an axis: a keyword (as its percentage) or a length. */
+static int
+values_position_one(
+	struct css_parse *parse,
+	const struct values_part *part,
+	struct css_value *value)
+{
+	int edge;
+
+	/* A keyword is an edge; anything else a length. */
+	edge = values_position_edge(part);
+	if (edge != 0)
+		return values_position_place(parse, edge, NULL, value);
+	return values_position_length(parse, part, value);
+}
+
+/*
+ * Makes background-position's two axes from one to four parts: keywords
+ * (left, center, right, top, bottom, as percentages), lengths, and a
+ * keyword followed by its offset.  One part is centred on the other axis;
+ * top and bottom name the vertical axis wherever they are.  Three parts
+ * are taken only when three is true (object-position takes none).
  */
 static int
 values_position_parts(
-	const struct css_token *const *parts,
+	struct css_parse *parse,
+	const struct values_part *parts,
 	size_t count,
+	int three,
 	struct css_value *x,
 	struct css_value *y)
 {
-	struct css_value first;
-	struct css_value second;
-	int first_vertical;
-	int second_horizontal;
-	int axis;
+	const struct values_part *offset[2];
+	int edge[2];
+	size_t index;
+	size_t pair;
+	int a_vertical;
 	int error;
 
 	/* The initial value, 0% 0%. */
@@ -5401,103 +5722,130 @@ values_position_parts(
 	if (count == 0)
 		return 0;
 
-	/* The first part. */
-	error = values_position_part(parts[0], &first);
-	if (error != 0)
-		return error;
-	axis = values_position_axis(parts[0]);
-	first_vertical = 0;
-	if (axis == 2)
-		first_vertical = 1;
-
 	/* One part: it and the centre of the other axis. */
-	if (count == 1) {
-		second.kind = CSS_VALUE_LENGTH;
-		second.number = 50.0f;
-		second.unit = CSS_DUNIT_PERCENT;
-		*x = first;
-		*y = second;
-		if (first_vertical) {
-			*x = second;
-			*y = first;
+	if (count == 1U) {
+		edge[0] = values_position_edge(&parts[0]);
+		if (edge[0] == 't' ||
+		    edge[0] == 'b') {
+			error = values_position_place(parse, 'c', NULL, x);
+			if (error != 0)
+				return error;
+			return values_position_place(parse, edge[0], NULL, y);
 		}
-
-		/* Succeeded: one axis given, the other centred. */
-		return 0;
+		error = values_position_one(parse, &parts[0], x);
+		if (error != 0)
+			return error;
+		return values_position_place(parse, 'c', NULL, y);
 	}
 
 	/* Two parts, horizontal first unless the keywords say otherwise. */
-	error = values_position_part(parts[1], &second);
-	if (error != 0)
-		return error;
-	axis = values_position_axis(parts[1]);
-	second_horizontal = 0;
-	if (axis == 1)
-		second_horizontal = 1;
-	*x = first;
-	*y = second;
-	if (first_vertical || second_horizontal) {
-		*x = second;
-		*y = first;
+	if (count == 2U) {
+		edge[0] = values_position_edge(&parts[0]);
+		edge[1] = values_position_edge(&parts[1]);
+
+		/* A vertical keyword first, or center before a horizontal one, swaps the two. */
+		if (((edge[0] == 't' || edge[0] == 'b') &&
+		    (edge[1] == 'l' || edge[1] == 'r' || edge[1] == 'c')) ||
+		    (edge[0] == 'c' &&
+		    (edge[1] == 'l' || edge[1] == 'r'))) {
+			error = values_position_one(parse, &parts[1], x);
+			if (error != 0)
+				return error;
+			return values_position_one(parse, &parts[0], y);
+		}
+
+		/* A vertical keyword first, or a horizontal one second, is out of place. */
+		if (edge[0] == 't' ||
+		    edge[0] == 'b' ||
+		    edge[1] == 'l' ||
+		    edge[1] == 'r')
+			return EINVAL;
+		error = values_position_one(parse, &parts[0], x);
+		if (error != 0)
+			return error;
+		return values_position_one(parse, &parts[1], y);
 	}
 
-	/* Succeeded: both axes. */
-	return 0;
+	/* Three parts are for the positions that take them. */
+	if (count == 3U &&
+	    !three)
+		return EINVAL;
+
+	/* Three or four: two keywords, each with an offset when a length follows. */
+	index = 0;
+	for (pair = 0; pair < 2U; pair++) {
+		if (index >= count)
+			return EINVAL;
+		edge[pair] = values_position_edge(&parts[index]);
+		if (edge[pair] == 0)
+			return EINVAL;
+		index++;
+		offset[pair] = NULL;
+		if (index < count &&
+		    values_position_edge(&parts[index]) == 0) {
+			if (edge[pair] == 'c')
+				return EINVAL;
+			offset[pair] = &parts[index];
+			index++;
+		}
+	}
+	if (index != count)
+		return EINVAL;
+
+	/* The first pair is vertical when it names top or bottom, or is center with a horizontal second. */
+	a_vertical = 0;
+	if (edge[0] == 't' ||
+	    edge[0] == 'b' ||
+	    (edge[0] == 'c' && (edge[1] == 'l' || edge[1] == 'r')))
+		a_vertical = 1;
+	if (a_vertical) {
+		if (edge[1] == 't' ||
+		    edge[1] == 'b')
+			return EINVAL;
+		error = values_position_place(parse, edge[1], offset[1], x);
+		if (error != 0)
+			return error;
+		return values_position_place(parse, edge[0], offset[0], y);
+	}
+	if (edge[1] == 'l' ||
+	    edge[1] == 'r')
+		return EINVAL;
+	error = values_position_place(parse, edge[0], offset[0], x);
+	if (error != 0)
+		return error;
+	return values_position_place(parse, edge[1], offset[1], y);
 }
 
-/* Tells which axis a part of a position names: 1 for left and right, 2 for top and bottom, 0 for any other. */
+/* Parses object-position: one to four parts (never three), in the form background-position takes. */
 static int
-values_position_axis(
-	const struct css_token *token)
+values_object_position(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_declaration *out,
+	size_t *made)
 {
-	int named;
-
-	/* left and right are horizontal. */
-	named = css_ident_equal(token, "left");
-	if (named)
-		return 1;
-	named = css_ident_equal(token, "right");
-	if (named)
-		return 1;
-
-	/* top and bottom are vertical. */
-	named = css_ident_equal(token, "top");
-	if (named)
-		return 2;
-	named = css_ident_equal(token, "bottom");
-	if (named)
-		return 2;
-
-	/* center and lengths name neither. */
-	return 0;
-}
-
-/* Reads one part of a position: a keyword as a percentage, or a length. */
-static int
-values_position_part(
-	const struct css_token *token,
-	struct css_value *value)
-{
-	int keyword;
-	int found;
+	struct values_part parts[VALUES_POSITION_PARTS];
+	struct css_value x;
+	struct css_value y;
+	size_t found;
 	int error;
 
-	/* A keyword is a percentage of the room. */
-	memset(value, 0, sizeof(*value));
-	found = values_keyword(values_position_keywords, token, &keyword);
-	if (found) {
-		value->kind = CSS_VALUE_LENGTH;
-		value->number = (float)keyword;
-		value->unit = CSS_DUNIT_PERCENT;
-		return 0;
-	}
-
-	/* A length or a percentage. */
-	error = values_length(token, 0, value);
+	/* The parts. */
+	error = values_position_split(tokens, count, parts, &found);
 	if (error != 0)
 		return error;
+	if (found == 0)
+		return EINVAL;
 
-	/* Succeeded: the length. */
+	/* The two axes. */
+	error = values_position_parts(parse, parts, found, 0, &x, &y);
+	if (error != 0)
+		return error;
+	values_add(out, made, CSS_PROP_OBJECT_POSITION_X, &x);
+	values_add(out, made, CSS_PROP_OBJECT_POSITION_Y, &y);
+
+	/* Succeeded: both axes declared. */
 	return 0;
 }
 
@@ -5553,12 +5901,13 @@ values_size_parts(
 }
 
 /*
- * Reads one entry of background-position (size is false) or of
- * background-size (size is true): at most two tokens, the values of the
- * two axes (the width and the height).
+ * Reads one entry of background-position (size is false: one to four
+ * parts) or of background-size (size is true: at most two tokens), the
+ * values of the two axes (the width and the height).
  */
 static int
 values_background_pair_entry(
+	struct css_parse *parse,
 	const struct css_token *tokens,
 	size_t count,
 	int size,
@@ -5566,11 +5915,22 @@ values_background_pair_entry(
 	struct css_value *second)
 {
 	const struct css_token *parts[2];
+	struct values_part places[VALUES_POSITION_PARTS];
 	size_t found;
 	size_t index;
 	int error;
 
-	/* Its parts: at most two tokens. */
+	/* A position has its own parts. */
+	if (!size) {
+		error = values_position_split(tokens, count, places, &found);
+		if (error != 0)
+			return error;
+		if (found == 0)
+			return EINVAL;
+		return values_position_parts(parse, places, found, 1, first, second);
+	}
+
+	/* The size's parts: at most two tokens. */
 	found = 0;
 	for (index = 0; index < count; index++) {
 		if (tokens[index].type == CSS_TOKEN_WHITESPACE)
@@ -5583,11 +5943,8 @@ values_background_pair_entry(
 	if (found == 0)
 		return EINVAL;
 
-	/* The two axes. */
-	if (size)
-		error = values_size_parts(parts, found, first, second);
-	else
-		error = values_position_parts(parts, found, first, second);
+	/* The two sides. */
+	error = values_size_parts(parts, found, first, second);
 	return error;
 }
 
@@ -5629,7 +5986,7 @@ values_background_pairs(
 
 	/* One layer: the two axes as they are. */
 	if (values_split_at(tokens, count, CSS_TOKEN_COMMA, 0) >= count) {
-		error = values_background_pair_entry(tokens, count, size, &first, &second);
+		error = values_background_pair_entry(parse, tokens, count, size, &first, &second);
 		if (error != 0)
 			return error;
 		values_add(out, made, first_property, &first);
@@ -5651,7 +6008,7 @@ values_background_pairs(
 	next = 0;
 	entry = 0;
 	while (values_list_next(tokens, count, &next, &start, &length)) {
-		error = values_background_pair_entry(tokens + start, length, size, &first, &second);
+		error = values_background_pair_entry(parse, tokens + start, length, size, &first, &second);
 		if (error != 0)
 			return error;
 		if (entry < CSS_BACKGROUND_LAYERS) {
