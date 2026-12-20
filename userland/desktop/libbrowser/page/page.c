@@ -900,6 +900,9 @@ page_layout(
 	/* A failed rebuild must leave the prior complete layout's image generation intact. */
 	old_laid_out_images = page->laid_out_images;
 
+	/* No layout is the last one again until the gate says so. */
+	page->layout_gated = 0;
+
 	/*
 	 * The layout: the old one is kept while the new one is made, for the
 	 * sizes of the query containers of the container-relative units
@@ -990,6 +993,7 @@ page_layout(
 		page->laid_out_transition = page->transition_generation;
 		page->laid_out_visits = page->visits_generation;
 		dom_changes_clear_layout(page->document);
+		page->layout_gated = 1;
 		page->cache.gated++;
 		wb_stats_add(WB_STAT_LAYOUT_GATED_COUNT, 1);
 		return 0;

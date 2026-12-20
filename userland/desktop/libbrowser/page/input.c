@@ -664,6 +664,29 @@ page_needs_paint(
 }
 
 /*
+ * Tells whether the display list the page has is still the one of its
+ * layout, which the last page_layout left standing (the gate): the page
+ * need not be painted again after it, unless the focus, a video or a
+ * canvas moved since.  The list may have gone into a scene
+ * (page->paint_taken), which the caller knows whether it still holds.
+ */
+int
+page_paint_kept(
+	const struct page *page)
+{
+	/* A layout that was made again has a new list to make. */
+	if (!page->layout_gated)
+		return 0;
+
+	/* A list that is not the layout's own, or that the page's state moved on from. */
+	if (page_needs_paint(page))
+		return 0;
+
+	/* The list stands. */
+	return 1;
+}
+
+/*
  * Adds the focus ring to the display list just made (page_paint), when the
  * keyboard put the focus on an element with a box and the view has its
  * program's focus.

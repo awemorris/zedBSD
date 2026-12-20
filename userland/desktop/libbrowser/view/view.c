@@ -5447,6 +5447,7 @@ view_update(
 {
 	int changed;
 	int repaint;
+	int kept;
 	int error;
 
 	/* No page has nothing to lay out. */
@@ -5482,10 +5483,19 @@ view_update(
 	if (error != 0)
 		return error;
 
-	/* The display list. */
-	error = page_paint(view->page);
-	if (error != 0)
-		return error;
+	/*
+	 * The display list, unless the layout stood as it was and the list of it
+	 * is still the page's own or the view's scene (nothing was drawn
+	 * differently since).
+	 */
+	kept = page_paint_kept(view->page);
+	if (kept && view->page->paint_taken)
+		kept = view->scene != NULL && view->scene_generation == view->page->paint_generation;
+	if (!kept) {
+		error = page_paint(view->page);
+		if (error != 0)
+			return error;
+	}
 
 	/* The page fits the view now, and the scroll stays inside the new document. */
 	view->resized = 0;
