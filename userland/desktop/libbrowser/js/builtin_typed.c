@@ -1611,6 +1611,12 @@ buffer_slice(struct vm_realm *realm, vm_value this_value, const vm_value *args, 
 {
 	struct typed_buffer *buffer;
 	struct typed_buffer *copy;
+	struct vm_object *object;
+	struct vm_function *function;
+	vm_value key;
+	vm_value constructor;
+	vm_value argument;
+	double length;
 	double begin;
 	double end;
 	int status;
@@ -1620,21 +1626,66 @@ buffer_slice(struct vm_realm *realm, vm_value this_value, const vm_value *args, 
 		return vm_throw_type_error(realm, "Receiver is not an ArrayBuffer");
 	if (buffer->detached)
 		return vm_throw_type_error(realm, "Cannot perform ArrayBuffer.prototype.slice on a detached ArrayBuffer");
-	status = typed_relative(realm, js_argument(args, count, 0), (double)buffer->length, 0.0, &begin);
+	length = (double)buffer->length;
+	status = typed_relative(realm, js_argument(args, count, 0), length, 0.0, &begin);
 	if (status != 0)
 		return status;
-	status = typed_relative(realm, js_argument(args, count, 1), (double)buffer->length, (double)buffer->length, &end);
+	status = typed_relative(realm, js_argument(args, count, 1), length, length, &end);
 	if (status != 0)
 		return status;
 	if (end < begin)
 		end = begin;
-	if (buffer->detached)
-		return vm_throw_type_error(realm, "Cannot perform ArrayBuffer.prototype.slice on a detached ArrayBuffer");
-	status = typed_make_buffer(realm, (size_t)(end - begin), NULL, result);
+
+	/* SpeciesConstructor(this, %ArrayBuffer%). */
+	key = vm_key_from_ascii(realm->heap, "constructor");
+	if (key == VM_VALUE_EMPTY)
+		return ENOMEM;
+	status = vm_get(realm, this_value, key, &constructor);
 	if (status != 0)
 		return status;
+	if (constructor != VM_VALUE_UNDEFINED) {
+		if (!vm_value_is_object(constructor))
+			return vm_throw_type_error(realm, "object.constructor is not an object");
+		status = vm_get(realm, constructor, vm_symbol_key(realm, VM_SYMBOL_SPECIES), &constructor);
+		if (status != 0)
+			return status;
+		if (constructor == VM_VALUE_NULL)
+			constructor = VM_VALUE_UNDEFINED;
+		if (constructor != VM_VALUE_UNDEFINED && !vm_value_is_constructor(constructor))
+			return vm_throw_type_error(realm, "object.constructor[Symbol.species] is not a constructor");
+		if (constructor != VM_VALUE_UNDEFINED) {
+			object = (struct vm_object *)vm_value_as_cell(constructor);
+			if (object->kind == VM_KIND_FUNCTION) {
+				function = (struct vm_function *)object;
+				if (function->construct == buffer_construct && function->realm == realm)
+					constructor = VM_VALUE_UNDEFINED;
+			}
+		}
+	}
+	if (constructor == VM_VALUE_UNDEFINED) {
+		status = typed_make_buffer(realm, (size_t)(end - begin), NULL, result);
+		if (status != 0)
+			return status;
+	} else {
+		argument = vm_value_number(end - begin);
+		status = vm_construct(realm, constructor, &argument, 1, constructor, result);
+		if (status != 0)
+			return status;
+		copy = typed_buffer_of(*result);
+		if (copy == NULL)
+			return vm_throw_type_error(realm, "species constructor did not return an ArrayBuffer");
+		if (copy->detached)
+			return vm_throw_type_error(realm, "species constructor returned a detached ArrayBuffer");
+		if (copy == buffer)
+			return vm_throw_type_error(realm, "species constructor returned the same ArrayBuffer");
+		if ((double)copy->length < end - begin)
+			return vm_throw_type_error(realm, "species constructor returned an ArrayBuffer that is too small");
+	}
+	if (buffer->detached)
+		return vm_throw_type_error(realm, "Cannot perform ArrayBuffer.prototype.slice on a detached ArrayBuffer");
 	copy = typed_buffer_of(*result);
-	memcpy(copy->data, buffer->data + (size_t)begin, (size_t)(end - begin));
+	if (begin < (double)buffer->length && end > begin)
+		memcpy(copy->data, buffer->data + (size_t)begin, (size_t)(end - begin));
 	return 0;
 }
 
@@ -1902,6 +1953,8 @@ js_builtin_install_typed(
 	if (error != 0)
 		return error;
 	error = js_builtin_accessor(realm, prototype, "byteLength", buffer_byte_length, NULL);
+	if (error == 0)
+		error = js_builtin_species(realm, &array_buffer->object);
 	if (error == 0)
 		error = js_builtin_accessor(realm, prototype, "detached", buffer_detached, NULL);
 	if (error == 0)
