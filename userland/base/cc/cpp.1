@@ -5,5 +5,833 @@
 .TH CPP 1
 .SH NAME
 cpp \- the C preprocessor
+.SH SYNOPSIS
+.B cpp
+.RI [ options ]
+.RI [ input
+.RI [ output ]]
 .SH DESCRIPTION
-To be written.
+.B cpp
+reads one text, expands its macros, carries out its preprocessing directives
+(\fB#include\fR, \fB#if\fR and the others) and writes the result as text.
+It is the preprocessor that
+.BR cc (1)
+runs for
+.B cc \-E
+and for the source files of a compilation, and
+the same preprocessing is done in both.
+.PP
+.I input
+is the file to read, and
+.I output
+is the file to write.
+The name
+.B \-
+for either, and a missing operand, mean the standard input and the standard
+output.
+A named
+.I output
+is written completely and then put in place by renaming, so that a failure
+leaves no half-written file.
+Options and operands may be mixed.
+A word that begins with a hyphen is an option, except the word
+.BR \- ,
+which is an operand; the word
+.B \-\-
+ends the options, and the words after it are operands.
+More than two operands are an error.
+.PP
+The command preprocesses by the rules of C90 (ISO/IEC 9899:1990).
+Its default and its only working edition is C90:
+.B \-std=
+accepts the spellings of the later editions but refuses them with an error
+(see
+.BR OPTIONS ).
+The compiler driver
+.BR cc (1)
+runs the same preprocessor for the later editions as well, and the places
+where they differ are noted below.
+In C90 a
+.B //
+is not a comment, a macro cannot take a variable number of arguments, a
+.B _Pragma
+operator and the digraphs are not known, and the directives
+.BR #elifdef ,
+.B #elifndef
+and
+.B #embed
+do not exist.
+.PP
+An input is C text unless it is taken as assembler text: this happens with
+.B \-x assembler-with-cpp
+or when the input operand is named with the suffix
+.BR .S .
+In assembler text:
+.IP \(bu 2
+a line that begins with
+.B #
+and does not name a directive (a comment of the assembler language, for
+example) is dropped without a diagnostic, where C text makes it an error;
+a directive that is named is carried out as usual;
+.IP \(bu 2
+an unmatched quote character (an apostrophe in a comment) is an ordinary
+character and not an error;
+.IP \(bu 2
+.B //
+does not start a comment in any edition;
+.IP \(bu 2
+the macro
+.B __ASSEMBLER__
+is defined as 1; and
+.IP \(bu 2
+the lines that a backslash at the end of a line joins stay one line of the
+output, so that a statement of the assembler language is not split (in C text
+each of those lines is written as a line of its own, to keep the numbers of the
+lines).
+.PP
+.B \-x c
+makes a file with the suffix
+.B .S
+C text.
+.SS Output
+The output has one line for each line of the input that holds a token, with
+the tokens of a line separated by one space where the input had white space
+(a comment counts as white space) and by the one space that keeps two tokens
+from running together into a different token.
+A gap of up to 8 lines of the input that hold no token is kept as that many
+empty lines, so that the lines of the output keep their numbers.
+A longer gap, a change of file and a return from an included file are shown
+by a line marker instead:
+.PP
+.RS
+.nf
+# \fIline\fR "\fIfile\fR" [\fIflag\fR]
+.fi
+.RE
+.PP
+It says that the next line of the output is line
+.I line
+of the file
+.IR file ,
+the name taken as it was written after
+.B #line
+or opened (a backslash or a double quote in the name is written with a backslash
+before it).
+The flag is 1 when the line is the first of a header that was just entered and
+2 when it is the line of the including file that was returned to; the other
+markers have no flag.
+A header that is entered gets a marker with flag 1 followed by one without a
+flag.
+The text of the output begins with a marker for the first line it has.
+.PP
+A
+.B #pragma
+line is copied to the output as a line of its own, with its tokens separated as
+above (they are not macro-expanded), and the directive
+.B #pragma once
+is carried out as well.
+.PP
+The text is written even when the input has errors.
+An error that stops the run (an inclusion nested too deeply, an expansion
+nested too deeply) ends the text where the run stopped.
+.SH OPTIONS
+Each option is written as a separate word.
+The options
+.BR \-D ,
+.BR \-U
+and
+.B \-I
+take their argument either attached to the option (\fB\-Idir\fR) or as the
+next word (\fB\-I\fR \fIdir\fR);
+.BR \-isystem ,
+.BR \-x ,
+.B \-target
+and
+.B \-\-target
+take the next word, and
+.B \-\-target=
+and
+.B \-std=
+take the argument attached.
+A word that begins with a hyphen and is not described here, and an option that
+needs an argument and finds none, are usage errors.
+.TP
+.BI \-D " name" [ = value ]
+Define the macro
+.I name
+as
+.I value
+before the input is read, as if the line
+.B #define
+.I name
+.I value
+stood before it.
+Without
+.BI = value
+the macro is defined as 1, and
+.B \-D
+.IB name =
+defines it with an empty replacement list.
+A function-like macro is defined by giving its parameter list in
+.IR name ,
+as in
+.BR \-D\ \(aqf(x)=x+1\(aq .
+The macros are defined in the order of the options, after those that the
+preprocessor defines itself.
+A definition that differs from the macro it replaces draws the warning that a
+redefinition draws.
+.TP
+.BI \-U " name"
+Remove the definition of the macro
+.IR name ,
+which may be one of the predefined macros, after all the
+.B \-D
+definitions are made, whatever the order of the options on the command line:
+a name given to both
+.B \-D
+and
+.B \-U
+ends up undefined.
+.BR __FILE__ ,
+.BR __LINE__ ,
+.B __DATE__
+and
+.B __TIME__
+cannot be removed, nor can
+.BR defined ;
+trying is an error.
+.TP
+.BI \-I " dir"
+Add
+.I dir
+to the directories searched for the files that
+.B #include
+names (see
+.BR DIRECTIVES ).
+The directories are searched in the order of the options.
+.TP
+.BI \-isystem " dir"
+Add
+.I dir
+to the directories searched after those of
+.BR \-I ,
+in the order of the options.
+A file found there, and a file found in the standard directory, is a system
+header.
+.TP
+.B \-nostdinc
+Do not search the standard directory
+.BR /usr/include .
+The directories of
+.B \-I
+and
+.B \-isystem
+are still searched.
+.TP
+.B \-P
+Do not write the line markers.
+The empty lines that keep the numbers of the lines of a short gap are still
+written.
+.TP
+.B \-pedantic
+Warn about what the standard does not allow in C90 but the preprocessor
+accepts: an empty argument of a macro call, a
+.B long long
+constant (\fB1LL\fR) in the expression of
+.B #if
+or
+.BR #elif ,
+a binary constant (\fB0b101\fR) in such an expression, a
+.B #line
+number above 32767, and the directive
+.BR #warning .
+.TP
+.B \-pedantic-errors
+As
+.BR \-pedantic ,
+and make those diagnostics errors, apart from the one about the number of
+.BR #line ,
+which stays a warning.
+It also makes the warning about the incompatible redefinition of a macro an error.
+.TP
+.B \-w
+Do not write warnings.
+Errors are still written.
+.TP
+.BI \-target " name"
+.TQ
+.BI \-\-target " name"
+.TQ
+.BI \-\-target= name
+Preprocess for the target
+.IR name :
+the macros of that CPU and of its data model (see
+.BR "PREDEFINED MACROS" )
+are defined.
+The names that this page describes are
+.BR x86_64 ,
+.BR arm64
+and
+.BR riscv64 ;
+.B amd64
+is another spelling of
+.B x86_64
+and
+.B aarch64
+of
+.BR arm64 .
+The name is the name of the CPU alone: a longer name such as a triple is an
+unknown target, which is a usage error.
+Without the option the target is the CPU the
+.B cpp
+was built for.
+.TP
+.BI \-std= standard
+Select the edition of the language.
+The values that are accepted are
+.BR c89 ,
+.BR c90 ,
+.B iso9899:1990
+and
+.BR ansi ,
+all for C90, which is also what is used without the option.
+The values
+.BR c99 ,
+.BR iso9899:1999 ,
+.BR c11 ,
+.BR c1x ,
+.BR iso9899:2011 ,
+.BR c17 ,
+.BR c18 ,
+.BR iso9899:2017 ,
+.BR iso9899:2018 ,
+.BR c23 ,
+.B c2x
+and
+.B iso9899:2024
+are known, and each of them is an error that says the standard is not
+supported: this command does not follow those editions, and
+.BR cc (1)
+should be used for them.
+Any other value is an unknown standard, also an error.
+.TP
+.BI \-x " language"
+Take the input as text of the given language, whatever its name.
+The values are
+.B c
+(C text),
+.B assembler-with-cpp
+(assembler text, see
+.BR DESCRIPTION )
+and
+.BR none ,
+which goes back to deciding by the suffix of the input operand: the suffix
+.B .S
+means assembler text and any other name means C text.
+Any other value is an error.
+.SH "PREDEFINED MACROS"
+The macros are defined before the input is read and before the
+.B \-D
+and
+.B \-U
+options are applied, so that the options may change them.
+The preprocessor defines these macros for every target and every input:
+.TP
+.B __STDC__
+1.
+.TP
+.B __ZEDBSD_CC__
+1.
+This is the mark of the preprocessor that the C library headers of the system
+test for.
+.TP
+.B __FILE__
+The name of the file being read, as a string literal; it follows
+.BR #line .
+.TP
+.B __LINE__
+The number of the line, as a decimal constant; it follows
+.BR #line .
+.TP
+.B __DATE__
+The date of the translation, a string literal of the form
+.BR \(dqMmm\ dd\ yyyy\(dq ,
+with a space in place of the first digit of a day below 10.
+.TP
+.B __TIME__
+The time of the translation, a string literal of the form
+.BR \(dqhh:mm:ss\(dq .
+.PP
+.B __DATE__
+and
+.B __TIME__
+are the local time of the run, unless the environment variable
+.B SOURCE_DATE_EPOCH
+is set (see
+.BR ENVIRONMENT ).
+.B defined
+is an operator of
+.B #if
+and
+.BR #elif ,
+not a macro.
+.PP
+The macros of the editions after C90 are defined by
+.BR cc (1)
+when it preprocesses for them, and not by this command, which is always C90:
+.TP
+.B __STDC_VERSION__
+199901L for C99, 201112L for C11, 201710L for C17 and 202311L for C23;
+not defined for C90.
+.TP
+.B __STDC_HOSTED__
+1, from C99 on.
+.TP
+.B __STDC_UTF_16__ , __STDC_UTF_32__
+1, from C11 on.
+.TP
+.B __STDC_EMBED_NOT_FOUND__ , __STDC_EMBED_FOUND__ , __STDC_EMBED_EMPTY__
+0, 1 and 2, for C23.
+.TP
+.B __BITINT_MAXWIDTH__
+64, for C23.
+.PP
+.B __ASSEMBLER__
+is 1 for assembler text.
+.PP
+The other macros describe the target: the system
+(\fB__ZEDBSD__\fR, \fB__ELF__\fR, \fB__unix__\fR and \fB__unix\fR), the
+sizes of the types
+.RB ( __SIZEOF_ type __ ),
+the exact-width, least-width and fastest types of
+.B <stdint.h>
+.RB ( __INT32_TYPE__ ,
+.BR __UINT_LEAST16_MAX__ ,
+.BR __INT64_C_SUFFIX__
+and so on) and their limits, the types and limits of
+.BR size_t ,
+.BR ptrdiff_t ,
+.BR wchar_t ,
+.B intptr_t
+and
+.BR intmax_t ,
+the byte order
+.RB ( __BYTE_ORDER__ ),
+the parameters of
+.B long double
+.RB ( __LDBL_* __),
+and the marks of the CPU.
+Each macro is listed below with its replacement list; the word
+.B (empty)
+stands for a macro that is defined with an empty replacement list.
+.PP
+The tables are in the order the macros are defined in.
+The macros of every target come first, then those of the data model and the
+byte order, which are the same for the three targets described here (64-bit
+pointers and
+.BR long ,
+little endian), then those of one CPU.
+.SS "Every target"
+.nf
+__ZEDBSD__ 1
+__ELF__ 1
+__unix__ 1
+__unix 1
+__CHAR_BIT__ 8
+__SIZEOF_SHORT__ 2
+__SIZEOF_INT__ 4
+__SIZEOF_LONG_LONG__ 8
+__SIZEOF_FLOAT__ 4
+__SIZEOF_DOUBLE__ 8
+__SIZEOF_WCHAR_T__ 4
+__ORDER_LITTLE_ENDIAN__ 1234
+__ORDER_BIG_ENDIAN__ 4321
+__INT8_TYPE__ signed char
+__INT16_TYPE__ short
+__INT32_TYPE__ int
+__UINT8_TYPE__ unsigned char
+__UINT16_TYPE__ unsigned short
+__UINT32_TYPE__ unsigned int
+__INT_LEAST8_TYPE__ signed char
+__INT_LEAST16_TYPE__ short
+__INT_LEAST32_TYPE__ int
+__UINT_LEAST8_TYPE__ unsigned char
+__UINT_LEAST16_TYPE__ unsigned short
+__UINT_LEAST32_TYPE__ unsigned int
+__INT_FAST8_TYPE__ signed char
+__INT_FAST16_TYPE__ short
+__INT_FAST32_TYPE__ int
+__UINT_FAST8_TYPE__ unsigned char
+__UINT_FAST16_TYPE__ unsigned short
+__UINT_FAST32_TYPE__ unsigned int
+__CHAR16_TYPE__ unsigned short
+__CHAR32_TYPE__ unsigned int
+__INT8_MAX__ 127
+__INT16_MAX__ 32767
+__INT32_MAX__ 2147483647
+__UINT8_MAX__ 255
+__UINT16_MAX__ 65535
+__UINT32_MAX__ 4294967295U
+__INT_LEAST8_MAX__ 127
+__INT_LEAST16_MAX__ 32767
+__INT_LEAST32_MAX__ 2147483647
+__UINT_LEAST8_MAX__ 255
+__UINT_LEAST16_MAX__ 65535
+__UINT_LEAST32_MAX__ 4294967295U
+__INT_FAST8_MAX__ 127
+__INT_FAST16_MAX__ 32767
+__INT_FAST32_MAX__ 2147483647
+__UINT_FAST8_MAX__ 255
+__UINT_FAST16_MAX__ 65535
+__UINT_FAST32_MAX__ 4294967295U
+__SIG_ATOMIC_MAX__ 2147483647
+__SIG_ATOMIC_MIN__ (\-2147483647\-1)
+__INT8_C_SUFFIX__ (empty)
+__INT16_C_SUFFIX__ (empty)
+__INT32_C_SUFFIX__ (empty)
+__UINT8_C_SUFFIX__ (empty)
+__UINT16_C_SUFFIX__ (empty)
+__UINT32_C_SUFFIX__ U
+__FLT_EVAL_METHOD__ 0
+.fi
+.SS "64-bit pointers and long (x86_64, arm64 and riscv64)"
+.nf
+__LP64__ 1
+_LP64 1
+__SIZEOF_LONG__ 8
+__SIZEOF_POINTER__ 8
+__SIZEOF_SIZE_T__ 8
+__SIZEOF_PTRDIFF_T__ 8
+__INT64_TYPE__ long int
+__UINT64_TYPE__ unsigned long int
+__INT_LEAST64_TYPE__ long int
+__UINT_LEAST64_TYPE__ unsigned long int
+__INT_FAST64_TYPE__ long int
+__UINT_FAST64_TYPE__ unsigned long int
+__INTPTR_TYPE__ long int
+__UINTPTR_TYPE__ unsigned long int
+__INTMAX_TYPE__ long int
+__UINTMAX_TYPE__ unsigned long int
+__SIZE_TYPE__ unsigned long int
+__PTRDIFF_TYPE__ long int
+__INT64_MAX__ 9223372036854775807L
+__UINT64_MAX__ 18446744073709551615UL
+__INT_LEAST64_MAX__ 9223372036854775807L
+__UINT_LEAST64_MAX__ 18446744073709551615UL
+__INT_FAST64_MAX__ 9223372036854775807L
+__UINT_FAST64_MAX__ 18446744073709551615UL
+__INTPTR_MAX__ 9223372036854775807L
+__INTMAX_MAX__ 9223372036854775807L
+__PTRDIFF_MAX__ 9223372036854775807L
+__LONG_MAX__ 9223372036854775807L
+__UINTPTR_MAX__ 18446744073709551615UL
+__UINTMAX_MAX__ 18446744073709551615UL
+__SIZE_MAX__ 18446744073709551615UL
+__INT64_C_SUFFIX__ L
+__UINT64_C_SUFFIX__ UL
+__INTMAX_C_SUFFIX__ L
+__UINTMAX_C_SUFFIX__ UL
+__BYTE_ORDER__ __ORDER_LITTLE_ENDIAN__
+.fi
+.SS "long double of binary128 format (arm64 and riscv64)"
+.nf
+__SIZEOF_LONG_DOUBLE__ 16
+__LDBL_MANT_DIG__ 113
+__LDBL_DIG__ 33
+__LDBL_DECIMAL_DIG__ 36
+__LDBL_MIN_EXP__ (\-16381)
+__LDBL_MAX_EXP__ 16384
+__LDBL_MIN_10_EXP__ (\-4931)
+__LDBL_MAX_10_EXP__ 4932
+__LDBL_MAX__ 1.18973149535723176508575932662800702e+4932L
+__LDBL_MIN__ 3.36210314311209350626267781732175260e\-4932L
+__LDBL_EPSILON__ 1.92592994438723585305597794258492732e\-34L
+__LDBL_DENORM_MIN__ 6.47517511943802511092443895822764655e\-4966L
+.fi
+.SS x86_64
+.nf
+__x86_64__ 1
+__x86_64 1
+__amd64__ 1
+__amd64 1
+__SSE__ 1
+__SSE2__ 1
+__WCHAR_TYPE__ int
+__WCHAR_MAX__ 2147483647
+__WCHAR_MIN__ (\-2147483647\-1)
+__SIZEOF_LONG_DOUBLE__ 16
+__LDBL_MANT_DIG__ 64
+__LDBL_DIG__ 18
+__LDBL_DECIMAL_DIG__ 21
+__LDBL_MIN_EXP__ (\-16381)
+__LDBL_MAX_EXP__ 16384
+__LDBL_MIN_10_EXP__ (\-4931)
+__LDBL_MAX_10_EXP__ 4932
+__LDBL_MAX__ 1.18973149535723176502e+4932L
+__LDBL_MIN__ 3.36210314311209350626e\-4932L
+__LDBL_EPSILON__ 1.08420217248550443401e\-19L
+__LDBL_DENORM_MIN__ 3.64519953188247460253e\-4951L
+.fi
+.SS arm64
+.nf
+__aarch64__ 1
+__AARCH64EL__ 1
+__CHAR_UNSIGNED__ 1
+__WCHAR_TYPE__ unsigned int
+__WCHAR_MAX__ 4294967295U
+__WCHAR_MIN__ 0U
+.fi
+.SS riscv64
+.nf
+__riscv 1
+__riscv_xlen 64
+__riscv_flen 64
+__riscv_float_abi_double 1
+__riscv_mul 1
+__riscv_div 1
+__CHAR_UNSIGNED__ 1
+__WCHAR_TYPE__ int
+__WCHAR_MAX__ 2147483647
+__WCHAR_MIN__ (\-2147483647\-1)
+.fi
+.PP
+The
+.B char
+type is unsigned on arm64 and riscv64 and signed on x86_64, and the macro
+.B __CHAR_UNSIGNED__
+tells so.
+.SH DIRECTIVES
+A directive is a line whose first token is
+.B #
+(or its digraph
+.B %:
+in the editions that have digraphs); white space may come before the
+.B #
+and after it.
+A
+.B #
+alone on a line is the null directive.
+A directive that spans several lines by backslashes is one directive.
+A directive inside the arguments of a macro call is an error.
+.PP
+The directives of every edition:
+.TP
+.BI "#define " "name replacement"
+.TQ
+.BI "#define " "name" ( "parameters" ) " replacement"
+.TQ
+.BI "#undef " name
+Define a macro, and remove the definition of one.
+The operators
+.B #
+(make a string) and
+.B ##
+(join two tokens) are carried out in the replacement list of a function-like
+macro and
+.B ##
+in that of an object-like one.
+A macro that is redefined with a different replacement list draws a warning.
+A macro name is not expanded again inside its own expansion.
+.TP
+.BI #include " <file>"
+.TQ
+.BI #include " \(dqfile\(dq"
+.TQ
+.BI #include " tokens"
+Read the text of a file at this place.
+The third form is for a line that is not in either of the first two forms:
+its macros are expanded, and the result must be one of the two forms.
+A name that begins with a slash is the file's own path.
+The other names are searched in this order, and the first readable file is read:
+.RS
+.IP 1. 3
+for the form with double quotes only, the directory of the file that holds the
+.B #include
+line;
+.IP 2. 3
+the directories of
+.BR \-I ;
+.IP 3. 3
+the directories of
+.BR \-isystem ;
+.IP 4. 3
+.BR /usr/include ,
+unless
+.B \-nostdinc
+was given.
+.RE
+.IP
+A file that is not found is an error.
+Files are nested up to 200 deep, and one more stops the run.
+A file that holds the
+.B #pragma once
+line is read once, and a file that is a single
+.B #ifndef
+group is not read again while the macro of the group is defined (this changes
+nothing but the speed).
+.TP
+.BI "#if " expression
+.TQ
+.BI "#ifdef " name
+.TQ
+.BI "#ifndef " name
+.TQ
+.BI "#elif " expression
+.TQ
+.B #else
+.TQ
+.B #endif
+Include or skip a group of lines.
+The expression is evaluated in the arithmetic of
+.B intmax_t
+and
+.BR uintmax_t ,
+which are 64 bits wide, after its macros are expanded and the names that remain
+are taken as 0.
+In the expression
+.BI defined " name"
+and
+.BI defined( name )
+tell whether a macro is defined, and the three operators below are known in
+every edition:
+.B __has_include
+.RI ( header ),
+whether the header can be found as
+.B #include
+would find it;
+.B __has_embed
+.RI ( resource ),
+whether the file can be read and whether it is empty (it gives the values of
+.BR __STDC_EMBED_NOT_FOUND__ ,
+.B __STDC_EMBED_FOUND__
+and
+.BR __STDC_EMBED_EMPTY__ ,
+that is 0, 1 and 2); and
+.B __has_c_attribute
+.RI ( name ),
+which is 0 for every attribute when the edition is before C23.
+The lines of a group that is skipped are not diagnosed beyond the directives
+that open and close groups.
+A group that is not closed in the file that opened it is an error.
+.TP
+.BI "#line " "number" " [""file""]"
+Make the next line the line
+.I number
+of the file
+.I file
+(the name of the file is unchanged without it).
+The number is a decimal constant from 1 to 2147483647.
+The text of the line is macro-expanded first.
+.TP
+.BI "#error " text
+Report an error with the text.
+Preprocessing goes on, and the exit status of the run is 1.
+.TP
+.BI "#warning " text
+Report a warning with the text.
+It is an extension before C23, and
+.B \-pedantic
+warns about it.
+.TP
+.BI "#pragma " tokens
+The line is copied to the output as a line of its own, and its tokens are not
+macro-expanded.
+The only pragma the preprocessor acts on is
+.BR "#pragma once" ,
+which makes it read the file that holds it once.
+.PP
+Any other name after
+.B #
+is an error
+.RB ( "invalid preprocessing directive" )
+in C text, and is dropped in assembler text.
+.PP
+The directives
+.BR #elifdef ,
+.B #elifndef
+and
+.BR #embed
+are those of C23, which
+.BR cc (1)
+accepts when it preprocesses for C23.
+The command
+.B cpp
+does not know them, and takes them as names of no directive.
+The same is true of the
+.B _Pragma
+operator and the variable argument lists of macros (C99 on), of
+.B __VA_OPT__
+(C23), and of the
+.B //
+comments (C99 on) and the digraphs (C99 on).
+.SH ENVIRONMENT
+.TP
+.B SOURCE_DATE_EPOCH
+When it is set to a decimal number of seconds since 1970-01-01 00:00:00 UTC
+(digits only; a value that does not fit in a
+.BR long
+is not valid), the macros
+.B __DATE__
+and
+.B __TIME__
+give that moment in UTC, so that the output does not change from one run to
+another.
+A value that is not valid is ignored after a warning, and the clock is used.
+.SH FILES
+.TP
+.B /usr/include
+The standard directory of headers, searched last.
+.SH DIAGNOSTICS
+The diagnostics go to the standard error.
+A diagnostic about the input is written as
+.IB file : line : column ": error: " message
+or with
+.B warning
+in place of
+.BR error ,
+and a diagnostic about the command line or the files has the name
+.B cpp
+in place of the position.
+.SH "EXIT STATUS"
+.TP
+.B 0
+The text was written and no error was diagnosed.
+Warnings do not change the status.
+.TP
+.B 1
+An error was diagnosed in the input, a
+.B \-D
+or
+.B \-U
+option, or the file was not found or the output could not be written.
+The text is written all the same when the input could be read.
+.TP
+.B 2
+A usage error: an unknown option, an option without its argument, a value of
+.BR \-x ,
+.B \-std=
+or
+.B \-target
+that is not accepted, or more than two operands.
+The usage is printed, and nothing is read.
+.SH EXAMPLES
+Preprocess a file with a macro and a header directory, and write the text to
+the standard output:
+.PP
+.RS
+.nf
+cpp \-DDEBUG=2 \-Iinclude main.c
+.fi
+.RE
+.PP
+Preprocess assembler text for the 64-bit ARM CPU, without line markers, into a
+file:
+.PP
+.RS
+.nf
+cpp \-P \-target arm64 start.S start.s
+.fi
+.RE
+.SH "SEE ALSO"
+.BR cc (1),
+.BR as (1)
