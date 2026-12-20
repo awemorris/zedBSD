@@ -6,12 +6,14 @@
  */
 
 /*
- * Host test for the compiler runtime's integer functions.
+ * Host test for the compiler runtime's integer and conversion functions.
  *
- * It reads a table of `function input... expected...` lines in hexadecimal,
+ * It reads one or more tables of `function input... expected...` lines in hexadecimal,
  * calls the function with the compiler's own types, and compares the results.
  * The table is made by gen-vectors.py from the rules of C, not from the
- * output of any runtime.  Then it calls each trapping function with an
+ * output of any runtime.  A floating-point value in a table is its bit pattern, which
+ * the test copies into and out of the floating-point type without a floating-point
+ * operation.  Then it calls each trapping function with an
  * overflowing operand in a child process and checks the child ends with
  * SIGABRT.
  *
@@ -26,6 +28,7 @@
 /* The test uses fork, waitpid and strtok_r, which C11 alone does not declare. */
 #define _POSIX_C_SOURCE 200809L
 
+#include <float.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -81,12 +84,33 @@ enum kind {
 	KIND_COUNT	/* one value in, an int out */
 };
 
+/* The floating-point formats the conversion functions use. */
+enum format {
+	FORMAT_BINARY32,	/* float */
+	FORMAT_BINARY64,	/* double */
+	FORMAT_X87		/* long double of x86, ten bytes of its storage */
+};
+
 typedef void (*generic_fn)(void);
 
 /* One function under test. */
 struct entry {
 	const char *name;
 	enum kind kind;
+	int width;
+	generic_fn function;
+};
+
+/*
+ * One conversion function under test.
+ *
+ * A conversion goes from an integer to a floating-point format, or from a
+ * floating-point format to an integer; the width is that of the integer.
+ */
+struct conv_entry {
+	const char *name;
+	int to_float;
+	enum format format;
 	int width;
 	generic_fn function;
 };
@@ -110,6 +134,15 @@ typedef int (*cmp128_fn)(test_tu, test_tu);
 typedef int (*count32_fn)(uint32_t);
 typedef int (*count64_fn)(uint64_t);
 typedef int (*count128_fn)(test_tu);
+typedef float (*tu_to_f32_fn)(test_tu);
+typedef double (*tu_to_f64_fn)(test_tu);
+typedef long double (*tu_to_x87_fn)(test_tu);
+typedef long double (*u64_to_x87_fn)(uint64_t);
+typedef test_tu (*f32_to_tu_fn)(float);
+typedef test_tu (*f64_to_tu_fn)(double);
+typedef test_tu (*x87_to_tu_fn)(long double);
+typedef uint64_t (*x87_to_u64_fn)(long double);
+typedef uint32_t (*x87_to_u32_fn)(long double);
 
 /* The runtime's functions, declared with the unsigned types this test calls them with. */
 uint32_t __divsi3(uint32_t a, uint32_t b);
@@ -179,6 +212,23 @@ test_tu __subvti3(test_tu a, test_tu b);
 test_tu __mulvti3(test_tu a, test_tu b);
 test_tu __negvti2(test_tu a);
 test_tu __absvti2(test_tu a);
+float __floattisf(test_tu a);
+double __floattidf(test_tu a);
+float __floatuntisf(test_tu a);
+double __floatuntidf(test_tu a);
+long double __floatdixf(uint64_t a);
+long double __floatundixf(uint64_t a);
+long double __floattixf(test_tu a);
+long double __floatuntixf(test_tu a);
+test_tu __fixsfti(float a);
+test_tu __fixdfti(double a);
+test_tu __fixunssfti(float a);
+test_tu __fixunsdfti(double a);
+uint64_t __fixxfdi(long double a);
+uint64_t __fixunsxfdi(long double a);
+uint32_t __fixunsxfsi(long double a);
+test_tu __fixxfti(long double a);
+test_tu __fixunsxfti(long double a);
 
 /*
  * Every function under test.
@@ -257,8 +307,45 @@ static const struct entry entries[] = {
 	{ "__absvti2", KIND_UNARY, 128, (generic_fn)__absvti2 },
 };
 
+/*
+ * Every conversion function under test.
+ *
+ * Signed and unsigned conversions share a calling convention, so each is
+ * called through the unsigned form of its type.
+ */
+static const struct conv_entry conv_entries[] = {
+	{ "__floattisf", 1, FORMAT_BINARY32, 128, (generic_fn)__floattisf },
+	{ "__floattidf", 1, FORMAT_BINARY64, 128, (generic_fn)__floattidf },
+	{ "__floatuntisf", 1, FORMAT_BINARY32, 128, (generic_fn)__floatuntisf },
+	{ "__floatuntidf", 1, FORMAT_BINARY64, 128, (generic_fn)__floatuntidf },
+	{ "__floatdixf", 1, FORMAT_X87, 64, (generic_fn)__floatdixf },
+	{ "__floatundixf", 1, FORMAT_X87, 64, (generic_fn)__floatundixf },
+	{ "__floattixf", 1, FORMAT_X87, 128, (generic_fn)__floattixf },
+	{ "__floatuntixf", 1, FORMAT_X87, 128, (generic_fn)__floatuntixf },
+	{ "__fixsfti", 0, FORMAT_BINARY32, 128, (generic_fn)__fixsfti },
+	{ "__fixdfti", 0, FORMAT_BINARY64, 128, (generic_fn)__fixdfti },
+	{ "__fixunssfti", 0, FORMAT_BINARY32, 128, (generic_fn)__fixunssfti },
+	{ "__fixunsdfti", 0, FORMAT_BINARY64, 128, (generic_fn)__fixunsdfti },
+	{ "__fixxfdi", 0, FORMAT_X87, 64, (generic_fn)__fixxfdi },
+	{ "__fixunsxfdi", 0, FORMAT_X87, 64, (generic_fn)__fixunsxfdi },
+	{ "__fixunsxfsi", 0, FORMAT_X87, 32, (generic_fn)__fixunsxfsi },
+	{ "__fixxfti", 0, FORMAT_X87, 128, (generic_fn)__fixxfti },
+	{ "__fixunsxfti", 0, FORMAT_X87, 128, (generic_fn)__fixunsxfti },
+};
+
 /* Forward declarations. */
 static const struct entry *find_entry(const char *name);
+static const struct conv_entry *find_conv_entry(const char *name);
+static void call_conv_entry(const struct conv_entry *entry, struct value in, struct value *out);
+static int run_conv_vector(const struct conv_entry *entry, char **saveptr, long number);
+static int run_table(const char *path, long *number);
+static int check_float_formats(void);
+static float value_to_f32(struct value value);
+static double value_to_f64(struct value value);
+static long double value_to_x87(struct value value);
+static struct value f32_to_value(float number);
+static struct value f64_to_value(double number);
+static struct value x87_to_value(long double number);
 static int arity_in(enum kind kind);
 static int arity_out(enum kind kind);
 static int takes_pointer(enum kind kind);
@@ -276,44 +363,40 @@ static uint64_t width_mask(int width);
 static int reported;
 
 /*
- * Runs the whole test: the table, then the overflow cases.
+ * Runs the whole test: each table, then the overflow cases.
  */
 int
 main(
 	int argc,
 	char **argv)
 {
-	FILE *file;
-	char line[LINE_SIZE];
 	long number;
 	long failures;
+	int index;
 	int status;
 
-	/* Needs the path of the table. */
-	if (argc != 2) {
-		fprintf(stderr, "usage: rt-test vectors-file\n");
+	/* Needs the path of at least one table. */
+	if (argc < 2) {
+		fprintf(stderr, "usage: rt-test vectors-file...\n");
 
 		return 2;
 	}
 
-	/* Opens the table. */
-	file = fopen(argv[1], "r");
-	if (file == NULL) {
-		fprintf(stderr, "rt-test: cannot open %s\n", argv[1]);
-
+	/* Checks that the floating-point types are the formats the tables assume. */
+	if (check_float_formats() != 0)
 		return 2;
-	}
 
-	/* Runs every line of the table. */
+	/* Runs every line of every table. */
 	number = 0;
 	failures = 0;
-	while (fgets(line, sizeof(line), file) != NULL) {
-		number++;
-		status = run_vector(line, number);
-		if (status != 0)
-			failures++;
+	for (index = 1;
+	     index < argc;
+	     index++) {
+		status = run_table(argv[index], &number);
+		if (status < 0)
+			return 2;
+		failures += status;
 	}
-	fclose(file);
 
 	/* Runs the overflow cases of the trapping functions. */
 	status = run_abort_cases();
@@ -330,6 +413,387 @@ main(
 	/* Succeeded: every vector matched. */
 	printf("rt-test: PASS (%ld vectors)\n", number);
 
+	return 0;
+}
+
+/*
+ * Runs every line of one table and reports how many lines failed, or -1 when the table cannot be read.
+ *
+ * The line counter is shared across tables, so it is also the number of vectors run.
+ */
+static int
+run_table(
+	const char *path,
+	long *number)
+{
+	FILE *file;
+	char line[LINE_SIZE];
+	long failures;
+	int status;
+
+	/* Opens the table. */
+	file = fopen(path, "r");
+	if (file == NULL) {
+		fprintf(stderr, "rt-test: cannot open %s\n", path);
+
+		return -1;
+	}
+
+	/* Runs every line of the table. */
+	failures = 0;
+	while (fgets(line, sizeof(line), file) != NULL) {
+		(*number)++;
+		status = run_vector(line, *number);
+		if (status != 0)
+			failures++;
+	}
+	fclose(file);
+
+	/* Reports how many lines failed. */
+	return (int)failures;
+}
+
+/*
+ * Reports 1 when the floating-point types are not the formats the conversion tables describe.
+ */
+static int
+check_float_formats(void)
+{
+	/* float and double must be IEEE 754 binary32 and binary64. */
+	if (FLT_MANT_DIG != 24) {
+		fprintf(stderr, "rt-test: float is not binary32\n");
+
+		return 1;
+	}
+	if (DBL_MANT_DIG != 53) {
+		fprintf(stderr, "rt-test: double is not binary64\n");
+
+		return 1;
+	}
+
+	/* long double must be the x87 extended format, with at least ten bytes of storage. */
+	if (LDBL_MANT_DIG != 64) {
+		fprintf(stderr, "rt-test: long double is not the x87 extended format\n");
+
+		return 1;
+	}
+	if (sizeof(long double) < 10) {
+		fprintf(stderr, "rt-test: long double has fewer than ten bytes\n");
+
+		return 1;
+	}
+
+	/* The formats are the expected ones. */
+	return 0;
+}
+
+/*
+ * Finds a conversion function of the table by its name.
+ */
+static const struct conv_entry *
+find_conv_entry(
+	const char *name)
+{
+	size_t index;
+
+	/* Looks at each entry in turn. */
+	for (index = 0;
+	     index < sizeof(conv_entries) / sizeof(conv_entries[0]);
+	     index++) {
+		if (strcmp(conv_entries[index].name, name) == 0)
+			return &conv_entries[index];
+	}
+
+	/* No such function. */
+	return NULL;
+}
+
+/*
+ * Builds a float from the low 32 bits of a table value, as bits.
+ */
+static float
+value_to_f32(
+	struct value value)
+{
+	union {
+		float number;
+		uint32_t bits;
+	} holder;
+
+	/* Copies the bits in. */
+	holder.bits = (uint32_t)value.low;
+
+	/* Reports the float. */
+	return holder.number;
+}
+
+/*
+ * Builds a double from the 64 bits of a table value, as bits.
+ */
+static double
+value_to_f64(
+	struct value value)
+{
+	union {
+		double number;
+		uint64_t bits;
+	} holder;
+
+	/* Copies the bits in. */
+	holder.bits = value.low;
+
+	/* Reports the double. */
+	return holder.number;
+}
+
+/*
+ * Builds a long double from a table value: the significand in the low half and the sign and exponent in the high.
+ */
+static long double
+value_to_x87(
+	struct value value)
+{
+	union {
+		long double number;
+		unsigned char bytes[sizeof(long double)];
+	} holder;
+	size_t index;
+
+	/* Clears the storage, so the bytes after the tenth are zero. */
+	for (index = 0;
+	     index < sizeof(holder.bytes);
+	     index++)
+		holder.bytes[index] = 0;
+
+	/* Stores the significand, least significant byte first. */
+	for (index = 0;
+	     index < 8;
+	     index++)
+		holder.bytes[index] = (unsigned char)((value.low >> (8 * index)) & 0xFF);
+
+	/* Stores the sign and the exponent. */
+	holder.bytes[8] = (unsigned char)(value.high & 0xFF);
+	holder.bytes[9] = (unsigned char)((value.high >> 8) & 0xFF);
+
+	/* Reports the long double. */
+	return holder.number;
+}
+
+/*
+ * Reports the bit pattern of a float as a table value.
+ */
+static struct value
+f32_to_value(
+	float number)
+{
+	union {
+		float number;
+		uint32_t bits;
+	} holder;
+	struct value value;
+
+	/* Copies the bits out. */
+	holder.number = number;
+	value.low = holder.bits;
+	value.high = 0;
+
+	/* Reports the bits. */
+	return value;
+}
+
+/*
+ * Reports the bit pattern of a double as a table value.
+ */
+static struct value
+f64_to_value(
+	double number)
+{
+	union {
+		double number;
+		uint64_t bits;
+	} holder;
+	struct value value;
+
+	/* Copies the bits out. */
+	holder.number = number;
+	value.low = holder.bits;
+	value.high = 0;
+
+	/* Reports the bits. */
+	return value;
+}
+
+/*
+ * Reports the ten bytes of a long double as a table value.
+ */
+static struct value
+x87_to_value(
+	long double number)
+{
+	union {
+		long double number;
+		unsigned char bytes[sizeof(long double)];
+	} holder;
+	struct value value;
+	int index;
+
+	/* Copies the number out. */
+	holder.number = number;
+
+	/* Reads the significand from the first eight bytes, least significant first. */
+	value.low = 0;
+	for (index = 7;
+	     index >= 0;
+	     index--)
+		value.low = (value.low << 8) | holder.bytes[index];
+
+	/* Reads the sign and the exponent from the next two. */
+	value.high = (uint64_t)holder.bytes[8] | ((uint64_t)holder.bytes[9] << 8);
+
+	/* Reports the value. */
+	return value;
+}
+
+/*
+ * Calls one conversion function with its input and gathers its output.
+ *
+ * A floating-point value goes in and comes out as a bit pattern.
+ */
+static void
+call_conv_entry(
+	const struct conv_entry *entry,
+	struct value in,
+	struct value *out)
+{
+	tu_to_f32_fn tu_to_f32;
+	tu_to_f64_fn tu_to_f64;
+	tu_to_x87_fn tu_to_x87;
+	u64_to_x87_fn u64_to_x87;
+	f32_to_tu_fn f32_to_tu;
+	f64_to_tu_fn f64_to_tu;
+	x87_to_tu_fn x87_to_tu;
+	x87_to_u64_fn x87_to_u64;
+	x87_to_u32_fn x87_to_u32;
+
+	/* Starts with an empty output. */
+	out->low = 0;
+	out->high = 0;
+
+	/* An integer goes to a floating-point format. */
+	if (entry->to_float != 0) {
+		if (entry->format == FORMAT_BINARY32) {
+			tu_to_f32 = (tu_to_f32_fn)entry->function;
+			*out = f32_to_value(tu_to_f32(to_tu(in)));
+		} else if (entry->format == FORMAT_BINARY64) {
+			tu_to_f64 = (tu_to_f64_fn)entry->function;
+			*out = f64_to_value(tu_to_f64(to_tu(in)));
+		} else if (entry->width == 64) {
+			u64_to_x87 = (u64_to_x87_fn)entry->function;
+			*out = x87_to_value(u64_to_x87(in.low));
+		} else {
+			tu_to_x87 = (tu_to_x87_fn)entry->function;
+			*out = x87_to_value(tu_to_x87(to_tu(in)));
+		}
+
+		return;
+	}
+
+	/* A floating-point format goes to an integer. */
+	if (entry->format == FORMAT_BINARY32) {
+		f32_to_tu = (f32_to_tu_fn)entry->function;
+		*out = from_tu(f32_to_tu(value_to_f32(in)));
+	} else if (entry->format == FORMAT_BINARY64) {
+		f64_to_tu = (f64_to_tu_fn)entry->function;
+		*out = from_tu(f64_to_tu(value_to_f64(in)));
+	} else if (entry->width == 128) {
+		x87_to_tu = (x87_to_tu_fn)entry->function;
+		*out = from_tu(x87_to_tu(value_to_x87(in)));
+	} else if (entry->width == 64) {
+		x87_to_u64 = (x87_to_u64_fn)entry->function;
+		out->low = x87_to_u64(value_to_x87(in));
+	} else {
+		x87_to_u32 = (x87_to_u32_fn)entry->function;
+		out->low = x87_to_u32(value_to_x87(in));
+	}
+}
+
+/*
+ * Runs one conversion line of the table and reports 1 when the result differs.
+ *
+ * The line's name has been read; the input and the expected output follow.
+ */
+static int
+run_conv_vector(
+	const struct conv_entry *entry,
+	char **saveptr,
+	long number)
+{
+	struct value in;
+	struct value expected;
+	struct value actual;
+	char *token;
+	int match;
+
+	/* Reads the input and the expected output. */
+	token = strtok_r(NULL, " \n", saveptr);
+	if (token == NULL) {
+		fprintf(stderr, "rt-test: line %ld: too few fields\n", number);
+
+		return 1;
+	}
+	in = parse_hex(token);
+	token = strtok_r(NULL, " \n", saveptr);
+	if (token == NULL) {
+		fprintf(stderr, "rt-test: line %ld: too few fields\n", number);
+
+		return 1;
+	}
+	expected = parse_hex(token);
+
+	/* Calls the function. */
+	call_conv_entry(entry, in, &actual);
+
+	/*
+	 * Compares the result.  The width that counts is that of the floating-point
+	 * format when the function produces one, and that of the integer otherwise.
+	 */
+	match = 1;
+	if (entry->to_float != 0) {
+		if (entry->format == FORMAT_BINARY32) {
+			actual.low &= width_mask(32);
+		} else if (entry->format == FORMAT_X87) {
+			actual.high &= 0xFFFF;
+			if (actual.high != expected.high)
+				match = 0;
+		}
+		if (actual.low != expected.low)
+			match = 0;
+	} else {
+		if (entry->width == 32)
+			actual.low &= width_mask(32);
+		if (actual.low != expected.low)
+			match = 0;
+		if (entry->width == 128) {
+			if (actual.high != expected.high)
+				match = 0;
+		}
+	}
+
+	/* Reports the first few mismatches. */
+	if (match == 0 && reported < REPORT_LIMIT) {
+		reported++;
+		fprintf(stderr, "rt-test: line %ld: %s mismatch: in %llx:%llx got %llx:%llx want %llx:%llx\n",
+			number, entry->name,
+			(unsigned long long)in.high, (unsigned long long)in.low,
+			(unsigned long long)actual.high, (unsigned long long)actual.low,
+			(unsigned long long)expected.high, (unsigned long long)expected.low);
+	}
+
+	/* Reports whether the line failed. */
+	if (match == 0)
+		return 1;
+
+	/* Succeeded: the output matched. */
 	return 0;
 }
 
@@ -696,6 +1160,7 @@ run_vector(
 	long number)
 {
 	const struct entry *entry;
+	const struct conv_entry *conv;
 	struct value in[2];
 	struct value expected[2];
 	struct value actual[2];
@@ -712,6 +1177,9 @@ run_vector(
 	token = strtok_r(line, " \n", &saveptr);
 	if (token == NULL)
 		return 0;
+	conv = find_conv_entry(token);
+	if (conv != NULL)
+		return run_conv_vector(conv, &saveptr, number);
 	entry = find_entry(token);
 	if (entry == NULL) {
 		fprintf(stderr, "rt-test: line %ld: unknown function %s\n", number, token);
