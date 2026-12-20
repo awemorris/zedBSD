@@ -19,15 +19,16 @@
  * is placed like an absolute one against the viewport's rectangle and
  * scrolls with the page in this pass.
  *
- * The painting order lists every positioned box, and every translucent
- * block (stacked as a positioned box with z-index 0), as a layer.  A box
- * with an explicit z-index or an opacity under one makes a stacking
- * context of its own, which holds its descendants' layers: a box under
- * such an ancestor stays in that ancestor's outer
- * stacking level; this keeps the whole subtree above or below the
- * ancestor's siblings.  Within a level, tree order keeps an ancestor
- * before its positioned descendants.  The negative levels are painted
- * first, then the normal flow, then level zero and the positive levels.
+ * The painting order lists every positioned box, and every block that
+ * makes a stacking context (stacked as a positioned box with z-index 0), as
+ * a layer.  A box with an explicit z-index, or with an opacity, a
+ * transform, a fixed position and the like (layout_makes_context), makes a
+ * stacking context of its own, which holds its descendants' layers: a box
+ * under such an ancestor stays in that ancestor's outer stacking level;
+ * this keeps the whole subtree above or below the ancestor's siblings.
+ * Within a level, tree order keeps an ancestor before its positioned
+ * descendants.  The negative levels are painted first, then the normal
+ * flow, then level zero and the positive levels.
  */
 
 #include "layout/layout.h"
@@ -61,7 +62,7 @@ struct position_block {
 struct position_entry {
 	const struct layout_box *box;
 	int z;
-	/* Whether the box makes a stacking context of its own (an integer z-index, or an opacity under one). */
+	/* Whether the box makes a stacking context of its own (an integer z-index, or what layout_makes_context names). */
 	int context;
 	/* The depth to search the box's descendants at. */
 	int depth;
@@ -2076,7 +2077,7 @@ position_collect(
 				return error;
 			}
 
-			/* An explicit z-index holds its descendants in a context of its own. */
+			/* A stacking context holds its descendants in a context of its own. */
 			if (entry.context)
 				continue;
 		}
@@ -2099,7 +2100,8 @@ position_collect(
  * context: its integer z-index where one applies (a positioned box, or a
  * flex or grid item in the flow), else 0.  context tells whether the box
  * makes a stacking context of its own: an integer z-index that applies, or
- * an opacity under one or a filter.
+ * what layout_makes_context names (an opacity, a transform, a fixed
+ * position...).
  */
 static int
 position_level(
@@ -2112,8 +2114,8 @@ position_level(
 		return box->style->z_index;
 	}
 
-	/* Else level 0, a context of its own when translucent or filtered. */
-	*context = box->style->opacity < 1.0f || box->style->filter_count != 0;
+	/* Else level 0, a context of its own when its style makes one. */
+	*context = layout_makes_context(box);
 	return 0;
 }
 
