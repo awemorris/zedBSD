@@ -1667,12 +1667,21 @@ frame_web_origin(
 	return 1;
 }
 
+/*
+ * Counts the frames of one top-level page and every document embedded in it, so that one page cannot make
+ * more than a fixed number.  One instance is shared by the page and its embedded documents; each frame
+ * element that was admitted and each holder of the tally keeps it alive until the last one lets go.
+ */
 struct bind_frame_tally {
 	size_t count;
 	size_t limit;
 	unsigned refs;
 };
 
+/*
+ * Creates a tally with no frames counted and one reference held by the caller.
+ * The limit depends on the width of a pointer.  Returns ENOMEM if it cannot be allocated.
+ */
 int
 bind_frame_tally_create(
 	struct bind_frame_tally **tally)
@@ -1691,6 +1700,10 @@ bind_frame_tally_create(
 	return 0;
 }
 
+/*
+ * Takes one more reference on a tally.
+ * The tally must not be NULL.
+ */
 void
 bind_frame_tally_retain(
 	struct bind_frame_tally *tally)
@@ -1698,6 +1711,10 @@ bind_frame_tally_retain(
 	(void)portable_atomic_add_fetch(&tally->refs, 1U, PORTABLE_ACQ_REL);
 }
 
+/*
+ * Drops one reference on a tally and frees it when the last one is gone.
+ * A NULL tally is ignored.
+ */
 void
 bind_frame_tally_release(
 	struct bind_frame_tally *tally)
@@ -1708,6 +1725,11 @@ bind_frame_tally_release(
 		free(tally);
 }
 
+/*
+ * Counts a frame element in its parent's tally, unless it is counted already or the parent has no tally.
+ * Returns EAGAIN, and reports it in the console, when the page already has as many frames as it may; the
+ * element is then marked refused and stays refused.
+ */
 int
 bind_frame_admit(
 	struct bind_window *parent,
@@ -1733,6 +1755,10 @@ bind_frame_admit(
 	return 0;
 }
 
+/*
+ * Removes a frame element from the tally it was counted in and drops the reference it held.
+ * An element that was never admitted is left alone.
+ */
 void
 bind_frame_leave(
 	struct dom_element *element)

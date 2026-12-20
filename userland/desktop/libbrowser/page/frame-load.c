@@ -104,6 +104,12 @@ page_frames_init(
 	return;
 }
 
+/*
+ * Gives a page the tally its frames are counted in (one shared with the page that embeds it), before its
+ * document is loaded.
+ * It must be called only before the page reads a document: frames already counted keep the tally they
+ * were admitted in, so changing it later would leave them counted in another one.
+ */
 void
 page_set_frame_tally(
 	struct page *page,

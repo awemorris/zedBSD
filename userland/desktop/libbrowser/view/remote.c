@@ -188,6 +188,7 @@ struct view_remote {
 	struct wb_cond answered;
 	uint64_t unload_asked;
 	uint64_t unload_answered;
+	/* The embedding page's frame count, shared with the child page. */
 	struct bind_frame_tally *tally;
 };
 

@@ -304,6 +304,7 @@ struct page {
 	/* The embedder's threads for the iframes (NULL: they run on the page's thread), with their context. */
 	const struct page_frame_calls *frame_calls;
 	void *frame_calls_context;
+	/* The count of frames, shared with the page that embeds this one. */
 	struct bind_frame_tally *frame_tally;
 	struct browser_instance *instance;
 	uint32_t images_generation;
