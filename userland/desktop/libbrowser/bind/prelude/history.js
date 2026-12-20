@@ -451,6 +451,7 @@
       classicState = null;
       native.setURL(url);
       entriesChanged(from, handling, disposed);
+      fire(g, new PopStateEvent('popstate', { state: classicState, hasUAVisualTransition: false }));
       scrollToFragment(url, false);
       if (frag(oldURL) !== frag(url)) queueHashChange(oldURL, url);
     }
@@ -605,7 +606,7 @@
         destination: new NavigationDestination(KEY, { url: o.url, entry: o.entry || null, index: o.entry ? entries.indexOf(o.entry) : -1,
           navState: o.navState, sameDocument: o.sameDocument }),
         canIntercept: canRewrite(o.url) && (o.type !== 'traverse' || o.sameDocument),
-        userInitiated: false,
+        userInitiated: !!o.user,
         hashChange: !!o.hashChange,
         signal: controller.signal,
         formData: o.formData || null,
@@ -686,11 +687,11 @@
       f = frag(url);
       if (f !== null && noFrag(url) === noFrag(now)) {
         fireNavigate({ type: handling, url: url, navState: o.navState, sameDocument: true, hashChange: f !== frag(now),
-          sourceElement: o.sourceElement, commit: function () { navigateToFragment(url, handling, o.navState); } });
+          sourceElement: o.sourceElement, user: o.user, commit: function () { navigateToFragment(url, handling, o.navState); } });
         return;
       }
       fireNavigate({ type: handling, url: url, navState: o.navState, sameDocument: false, sourceElement: o.sourceElement,
-        formData: o.formData, downloadRequest: o.downloadRequest });
+        formData: o.formData, downloadRequest: o.downloadRequest, user: o.user });
     }
     // Location's navigation: before the load event finishes, a new entry replaces the current one.
     function locationNavigate(url, handling) {
@@ -1334,7 +1335,7 @@
         navigateTarget(target, u, link, undefined, user === true);
         return;
       }
-      navigateTo(u, { history: 'auto', navState: null, sourceElement: link });
+      navigateTo(u, { history: 'auto', navState: null, sourceElement: link, user: user === true });
     });
 
     // A form's submission navigates to its action: GET with the entries as the query, POST with them as the

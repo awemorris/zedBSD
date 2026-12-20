@@ -97,6 +97,7 @@ static int input_rendered(const struct layout_tree *tree, const struct dom_node 
 static struct dom_node *input_next(const struct dom_node *node, const struct dom_node *root);
 static int input_link_of(struct page *page, const struct dom_node *node, struct wb_buffer *href, int *found);
 static int input_is_button(const struct dom_node *node);
+static int input_link_in_document(struct page *page, const char *href);
 static int input_compare_stops(const struct input_stop *left, const struct input_stop *right);
 static int input_order(struct page *page, struct dom_document *document, struct input_stop *stops, size_t *count, int depth);
 static int input_scope_order(struct page *page, struct layout_tree *tree, struct dom_node *scope, struct input_stop *stops, size_t *count, int depth, int nesting);
@@ -1174,8 +1175,9 @@ page_activate_focused(
 	if (canceled)
 		*found = 0;
 
-	/* A link in an iframe's document, or one that names a browsing context to open in, is followed by its document's window (as a click there is), not the view. */
-	if (*found && (element->node.document != page->document || bind_click_targeted(element))) {
+	/* A link in an iframe's document, one that names a browsing context to open in, or one to a fragment of the document, is followed by its document's window (as a click there is), not the view. */
+	if (*found && (element->node.document != page->document || bind_click_targeted(element) ||
+	    input_link_in_document(page, wb_buffer_string(href)))) {
 		*found = 0;
 		error = bind_click_follow(window, element, 1);
 		if (error != 0)
@@ -1258,7 +1260,12 @@ page_click_follow(
 	return bind_click_follow(page_input_window(page, target), (struct dom_element *)target, 1);
 }
 
-/* Follows a link of the page's own document that names a browsing context to open in, by the activation of the page's window. */
+/*
+ * Follows a link of the page's own document by the activation of the
+ * page's window when the window navigates it: one that names a browsing
+ * context to open in, or one to a fragment of the document itself (which
+ * scrolls, and loads nothing).
+ */
 int
 page_click_follow_targeted(
 	struct page *page,
@@ -1266,14 +1273,26 @@ page_click_follow_targeted(
 	int y,
 	int *handled)
 {
+	struct wb_buffer href;
 	struct dom_node *target;
+	int inside;
+	int found;
+	int error;
 
 	*handled = 0;
 	target = page_input_element_at(page, x, y, 0);
 	if (target == NULL || target->type != DOM_ELEMENT)
 		return 0;
-	if (!bind_click_targeted((struct dom_element *)target))
-		return 0;
+	if (!bind_click_targeted((struct dom_element *)target)) {
+		wb_buffer_init(&href);
+		error = input_link_of(page, target, &href, &found);
+		inside = error == 0 && found && input_link_in_document(page, wb_buffer_string(&href));
+		wb_buffer_release(&href);
+		if (error != 0)
+			return error;
+		if (!inside)
+			return 0;
+	}
 	*handled = 1;
 	return bind_click_follow(page->window, (struct dom_element *)target, 1);
 }
@@ -2413,6 +2432,53 @@ input_link_of(
 	/* Succeeded: the link is found. */
 	*found = 1;
 	return 0;
+}
+
+/*
+ * Tells whether a link's absolute URL is a fragment of the page's own
+ * document (the document's URL apart from the fragment, with one), which
+ * the page's window navigates to without loading; a window whose scripts
+ * were stopped navigates nothing, so the view loads it.
+ */
+static int
+input_link_in_document(
+	struct page *page,
+	const char *href)
+{
+	struct net_url current;
+	struct net_url target;
+	struct wb_buffer left;
+	struct wb_buffer right;
+	int same;
+	int error;
+
+	/* Only a window whose scripts run navigates. */
+	if (page->window == NULL || bind_window_was_terminated(page->window))
+		return 0;
+
+	/* The page's URL, and the link's against it. */
+	error = page_url(page, &current);
+	if (error != 0)
+		return 0;
+	error = net_url_parse(href, strlen(href), &current, &target);
+	if (error != 0) {
+		net_url_release(&current);
+		return 0;
+	}
+
+	/* A fragment, and the same URL without the fragments. */
+	same = 0;
+	wb_buffer_init(&left);
+	wb_buffer_init(&right);
+	if (target.fragment != NULL &&
+	    net_url_serialize(&current, 1, &left) == 0 &&
+	    net_url_serialize(&target, 1, &right) == 0)
+		same = strcmp(wb_buffer_string(&left), wb_buffer_string(&right)) == 0;
+	wb_buffer_release(&left);
+	wb_buffer_release(&right);
+	net_url_release(&current);
+	net_url_release(&target);
+	return same;
 }
 
 /* Tells whether a node is a button (a <button>, or an input of a button's type). */
