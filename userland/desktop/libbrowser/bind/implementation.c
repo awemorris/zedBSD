@@ -11,6 +11,7 @@
  * snapshots rather than raw pointers to an explicitly retired Window.
  */
 
+#include "base/encoding.h"
 #include "bind/internal.h"
 #include "html/html.h"
 #include "js/builtin.h"
@@ -771,12 +772,13 @@ implementation_settle(
 }
 
 /*
- * parseDocument(string, type, unsafe, url, mime): the document a DOMParser
+ * parseDocument(string, type, unsafe, url, mime, encoding): the document a DOMParser
  * makes, with no browsing context and no script run.  The unsafe form (what
  * Document.parseHTMLUnsafe asks for) makes declarative shadow roots and has
  * the URL about:blank.  A url and a mime, when given, make a response's
  * document: it has that URL and MIME type, and XML that is not well formed
- * gives null.
+ * gives null.  An encoding, when given (the number of an enum wb_encoding), is
+ * the encoding the text was decoded from, which characterSet reports.
  */
 static int
 implementation_parse(
@@ -803,6 +805,7 @@ implementation_parse(
 	struct wb_buffer utf8;
 	enum dom_document_content content;
 	vm_value wrapper;
+	double encoding_number;
 	unsigned index;
 	unsigned registered;
 	int xml;
@@ -937,6 +940,13 @@ implementation_parse(
 	document->attribute_changed = bind_environment_attribute_mutation;
 	document->context = owner->context;
 	document->resource_mime = mime != NULL ? mime : type;
+
+	/* The encoding the text was decoded from, when it is told; any other value is ignored. */
+	if (vm_value_is_number(js_argument(args, count, 5))) {
+		encoding_number = vm_value_as_number(js_argument(args, count, 5));
+		if (encoding_number >= 0.0 && encoding_number < (double)WB_ENCODING_COUNT && encoding_number == (double)(int)encoding_number)
+			document->character_set = (int)encoding_number;
+	}
 
 	/* The URL is the page's, except for the unsafe form, which is about:blank. */
 	if (url != NULL) {

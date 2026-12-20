@@ -76,6 +76,7 @@ dom_document_create(
 	document->heap = heap;
 	document->quirks = DOM_NO_QUIRKS;
 	document->content = DOM_CONTENT_HTML;
+	document->character_set = 0;
 
 	/* A binding owner installs mutation notification only after attaching its Window. */
 	document->attribute_changed = NULL;

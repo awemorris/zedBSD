@@ -10,6 +10,7 @@
  * body and title), finding elements, and making nodes.
  */
 
+#include "base/encoding.h"
 #include "bind/internal.h"
 #include "html/html.h"
 
@@ -1771,7 +1772,7 @@ document_compat_mode(
 	return 0;
 }
 
-/* Reports the document's encoding: UTF-8, the one the parser reads in this pass (characterSet). */
+/* Reports the name of the encoding the document was decoded from (characterSet). */
 static int
 document_character_set(
 	struct vm_realm *realm,
@@ -1780,13 +1781,19 @@ document_character_set(
 	unsigned count,
 	vm_value *result)
 {
+	struct dom_document *document;
 	int status;
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
+	/* The document. */
+	status = document_this(realm, this_value, &document);
+	if (status != 0)
+		return status;
+
 	/* The encoding's name. */
-	status = document_constant_string(realm, this_value, "UTF-8", result);
+	status = bind_string(realm, wb_encoding_name(document->character_set), result);
 	if (status != 0)
 		return status;
 
