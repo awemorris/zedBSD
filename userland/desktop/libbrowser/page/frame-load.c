@@ -1765,6 +1765,7 @@ frame_load_activate(
 	int recursive;
 	int sandboxed;
 	int foreign;
+	unsigned flags;
 	int current;
 	int waiting;
 	int error;
@@ -1804,8 +1805,8 @@ frame_load_activate(
 	if (load->element->tag == DOM_TAG_IFRAME && load->page->frame_calls != NULL && load->page->frame_calls->remote_load != NULL) {
 		parent = load->element->node.document->view;
 		if (!load->blank && !load->srcdoc && !load->blocked && parent != NULL && !parent->detached) {
-			/* A sandboxed iframe stays with this agent. */
-			sandboxed = bind_frame_sandboxed(load->element);
+			/* A sandboxed iframe, and any iframe in a sandboxed document, stays with this agent (no other agent is given the flags). */
+			sandboxed = bind_frame_sandbox_flags(load->element) != 0 || parent->sandbox != 0;
 			if (!sandboxed) {
 				/* Tells whether the response's origin is another agent's. */
 				foreign = bind_frame_foreign(parent, wb_buffer_string(&load->response.url), load->response.url.length);
@@ -1845,6 +1846,17 @@ frame_load_activate(
 	if (realm != NULL) {
 		window = realm->host;
 		if (window->document->resource_url != NULL)
+			window = NULL;
+	}
+
+	/* A blank document whose sandbox is not what the element and its parent give now is not reused: a new one is made. */
+	if (window != NULL) {
+		flags = bind_frame_sandbox_flags(load->element);
+		if (parent != NULL)
+			flags |= parent->sandbox;
+		else
+			flags = BIND_SANDBOX_ALL;
+		if (flags != window->sandbox)
 			window = NULL;
 	}
 
@@ -2390,7 +2402,7 @@ frame_load_html(
 	window->document->character_set = used;
 
 	/* Creates the actual child parser only after complete byte decoding. */
-	error = html_parser_create(&parser, window->document, 1);
+	error = html_parser_create(&parser, window->document, (window->sandbox & BIND_SANDBOX_SCRIPTS) == 0);
 	if (error != 0)
 		goto release_parser;
 
@@ -2449,9 +2461,9 @@ frame_load_inline(
 	int canceled;
 	int error;
 
-	/* A frame whose sandbox lacks allow-scripts runs none. */
+	/* A document whose sandbox (its own or inherited) lacks allow-scripts runs none. */
 	window = context;
-	if (window->frame != NULL && !bind_frame_scripts_allowed(window->frame)) {
+	if ((window->sandbox & BIND_SANDBOX_SCRIPTS) != 0) {
 		script->node.flags |= DOM_NODE_SCRIPT_STARTED;
 		return 0;
 	}

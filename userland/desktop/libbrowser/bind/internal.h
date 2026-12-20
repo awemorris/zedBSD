@@ -264,6 +264,19 @@ struct html_parser;
 struct bind_request_pending;
 struct bind_webauthn_pending;
 
+/* A document's sandboxing flags: a set flag forbids what it names (the allow- tokens of a sandbox clear them). */
+#define BIND_SANDBOX_POPUPS		0x0001U
+#define BIND_SANDBOX_TOP		0x0002U
+#define BIND_SANDBOX_TOP_USER		0x0004U
+#define BIND_SANDBOX_ORIGIN		0x0008U
+#define BIND_SANDBOX_FORMS		0x0010U
+#define BIND_SANDBOX_SCRIPTS		0x0020U
+#define BIND_SANDBOX_ESCAPE		0x0040U
+#define BIND_SANDBOX_MODALS		0x0080U
+#define BIND_SANDBOX_DOWNLOADS		0x0100U
+#define BIND_SANDBOX_NAVIGATION		0x0200U
+#define BIND_SANDBOX_ALL		0x03ffU
+
 /* A scroll event a rendering update fires: its target (a document node or an element) and its kind. */
 #define BIND_SCROLL_EVENT	0
 #define BIND_SCROLL_END		1
@@ -384,6 +397,8 @@ struct bind_window {
 	int frame_hold;
 	/* The frame's document has an opaque origin (a sandbox without allow-same-origin): its origin is null. */
 	int opaque;
+	/* The document's active sandboxing flags (BIND_SANDBOX_*): its frame's sandbox and its parent's flags, fixed when it is made. */
+	unsigned sandbox;
 	const char *ready_state;
 	/* Set once the window's load event has finished dispatching. */
 	int load_ended;
@@ -775,9 +790,8 @@ int bind_document_all(struct vm_realm *realm, vm_value receiver, const vm_value 
 int bind_document_url(struct dom_document *document, int use_base, struct wb_buffer *out);
 int bind_inline_source(struct bind_window *window, vm_value *source);
 int bind_frame_location(struct bind_window *window, int part, struct wb_buffer *out);
-int bind_frame_sandboxed(struct dom_element *element);
 void bind_frame_name_start(struct dom_element *element);
-int bind_frame_scripts_allowed(struct dom_element *element);
+unsigned bind_frame_sandbox_flags(struct dom_element *element);
 int bind_window_view(struct bind_window *viewer, struct bind_window *target, vm_value *result);
 int bind_window_reachable(struct bind_window *viewer, struct bind_window *target);
 int bind_frame_admit(struct bind_window *parent, struct dom_element *element);

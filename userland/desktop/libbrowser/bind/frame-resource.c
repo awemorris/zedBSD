@@ -306,8 +306,6 @@ bind_frame_install(
 
 		/* Construct the independently retained owner with this complete abstract host adapter. */
 		error = bind_window_create(realm, document, &host, &made);
-		if (error == 0)
-			made->opaque = bind_frame_sandboxed(element);
 	}
 
 	/* Blank and srcdoc contexts copy the parent's document base URL as it is now; its later changes do not follow. */

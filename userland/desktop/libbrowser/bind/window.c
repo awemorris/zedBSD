@@ -299,6 +299,7 @@ bind_window_create(
 	struct bind_window **window)
 {
 	struct bind_window *made;
+	struct bind_window *parent;
 	int error;
 
 	/*
@@ -326,7 +327,19 @@ bind_window_create(
 	made->document = document;
 	made->host = *host;
 	made->frame = host->frame;
-	made->opaque = host->frame != NULL && bind_frame_sandboxed(host->frame);
+
+	/* A frame's document has the sandbox of its iframe and the flags of its parent's document. */
+	if (host->frame != NULL) {
+		made->sandbox = bind_frame_sandbox_flags(host->frame);
+		parent = host->frame->node.document->view;
+
+		/* A parent that has no window is not known to be unsandboxed: nothing is allowed then. */
+		if (parent != NULL)
+			made->sandbox |= parent->sandbox;
+		else
+			made->sandbox = BIND_SANDBOX_ALL;
+	}
+	made->opaque = (made->sandbox & BIND_SANDBOX_ORIGIN) != 0;
 	made->next_timer_id = 1;
 	made->device_scale = 1.0;
 	made->ready_state = "loading";
@@ -733,6 +746,10 @@ bind_run_script_source(
 	int kind;
 	int status;
 
+	/* A document whose sandbox (its own or inherited) lacks allow-scripts runs no script, whatever asked for it. */
+	if ((window->sandbox & BIND_SANDBOX_SCRIPTS) != 0)
+		return 0;
+
 	/* An inline script is the document's own; any other name tells nothing of where the script came from. */
 	kind = WINDOW_SCRIPT_UNKNOWN;
 	if (known_inline)
@@ -807,6 +824,10 @@ bind_run_script_external(
 {
 	void *unit;
 	int status;
+
+	/* A document whose sandbox (its own or inherited) lacks allow-scripts runs no script, whatever asked for it. */
+	if ((window->sandbox & BIND_SANDBOX_SCRIPTS) != 0)
+		return 0;
 
 	/* The script is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);

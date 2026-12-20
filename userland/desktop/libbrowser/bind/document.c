@@ -881,7 +881,7 @@ document_stream_open(
 	int status;
 
 	/* Prepare the real HTML parser before abandoning any previous input or DOM. */
-	status = html_parser_create(&parser, window->document, 1);
+	status = html_parser_create(&parser, window->document, (window->sandbox & BIND_SANDBOX_SCRIPTS) == 0);
 	if (status != 0)
 		return status;
 	html_parser_set_script_hook(parser, document_stream_script, window);
