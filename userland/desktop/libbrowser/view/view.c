@@ -662,6 +662,7 @@ view_before_unload(
 	struct browser_view *view)
 {
 	struct vm_agent *agent;
+	struct vm_agent *began;
 	struct page *page;
 	char *dropped;
 	int replace;
@@ -675,11 +676,13 @@ view_before_unload(
 	if (stopped)
 		return;
 
-	/* The listeners' time, in the agent the page's tasks run in. */
+	/* The listeners' time, in the agent the page's tasks run in (set inside a task, as an event's dispatch begins one that clears a deadline set before). */
 	agent = vm_heap_agent(page->heap);
+	began = vm_agent_unit_begin(agent, 0);
 	vm_agent_set_deadline(agent, VIEW_UNLOAD_MS);
 	(void)page_before_unload(page);
 	vm_agent_clear_deadline(agent);
+	vm_agent_unit_end(began);
 
 	/* A navigation asked for while the page was being left is not taken. */
 	dropped = bind_take_navigation(page->window, &replace);
