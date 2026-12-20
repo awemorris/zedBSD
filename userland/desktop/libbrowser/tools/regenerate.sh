@@ -59,6 +59,10 @@ fetch $ucd/ScriptExtensions.txt \
 	ec2107e58825a1586acee8e0911ce18260394ac8b87e535ca325f1ccbeb06bc6 ScriptExtensions-17.0.0.txt
 fetch $ucd/PropertyValueAliases.txt \
 	64e9a5f76f7a1e8b5a47d6a1f9a26522a251208f5276bdfa1559dac7cf2e827a PropertyValueAliases-17.0.0.txt
+fetch https://www.unicode.org/Public/17.0.0/emoji/emoji-sequences.txt \
+	12cc8267dc33cbd11ed32bcf6fc5dc2ad9c7a77bae1bdfba2f41b1b9b3ead8dd emoji-sequences-17.0.0.txt
+fetch https://www.unicode.org/Public/17.0.0/emoji/emoji-zwj-sequences.txt \
+	5b25441daed2322b068c5e70cda522946a4f0274df864445a1965a92e5fc5cad emoji-zwj-sequences-17.0.0.txt
 
 # The Public Suffix List: the file of a revision of https://github.com/publicsuffix/list (2026-12-18).
 psl=https://raw.githubusercontent.com/publicsuffix/list/12c041cdee5e0c1f58bbb79e9b5bb8866d556023
@@ -74,6 +78,7 @@ python3 "$src/tools/gen-unicode-props.py" "$lists/UnicodeData-17.0.0.txt" "$list
 	"$lists/DerivedCoreProperties-17.0.0.txt" "$lists/DerivedNormalizationProps-17.0.0.txt" \
 	"$lists/DerivedBinaryProperties-17.0.0.txt" "$lists/emoji-data-17.0.0.txt" "$lists/Scripts-17.0.0.txt" \
 	"$lists/ScriptExtensions-17.0.0.txt" "$lists/PropertyValueAliases-17.0.0.txt" \
+	"$lists/emoji-sequences-17.0.0.txt" "$lists/emoji-zwj-sequences-17.0.0.txt" \
 	"$src/js/unicode-props-table.c" "$src/js/unicode-props.h"
 python3 "$src/tools/gen-psl.py" "$lists/public_suffix_list.dat" "$src/net/psl-table.c"
 echo "regenerate: $src/html/entities-table.c, $src/base/unicode-case-table.c, $src/js/unicode-props-table.c and $src/net/psl-table.c"

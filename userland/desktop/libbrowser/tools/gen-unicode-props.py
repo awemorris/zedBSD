@@ -6,7 +6,7 @@
 
   gen-unicode-props.py UnicodeData.txt PropList.txt DerivedCoreProperties.txt DerivedNormalizationProps.txt \\
       DerivedBinaryProperties.txt emoji-data.txt Scripts.txt ScriptExtensions.txt PropertyValueAliases.txt \\
-      OUTPUT.c OUTPUT.h
+      emoji-sequences.txt emoji-zwj-sequences.txt OUTPUT.c OUTPUT.h
 
 The files are the Unicode Character Database's (Unicode 17.0.0), downloaded and checked by
 tools/regenerate.sh; they are not kept in the source tree, and the output (js/unicode-props-table.c and
@@ -14,7 +14,10 @@ js/unicode-props.h) is committed.  The properties are the ones ECMA-262 lists: t
 General_Category (the values and the groups L, LC, M, N, P, S, Z and C), Script and Script_Extensions
 (Katakana_Or_Hiragana is not a value in ECMAScript).  Each property is a sorted list of ranges of code
 points; the names (with their aliases) are sorted by kind and name so that a name is found by a binary
-search, and aliases share one list.
+search, and aliases share one list.  The seven properties of strings of the v flag (Basic_Emoji and the
+sequences of emoji-sequences.txt and emoji-zwj-sequences.txt, and RGI_Emoji, which is all of them) are a
+second table: the strings of the six sequence kinds are kept one after another, a property is a run of them
+(RGI_Emoji the whole), and the one-code-point members of Basic_Emoji are a slice of the ranges.
 """
 
 import sys
@@ -77,6 +80,17 @@ BINARY = [
     ("XID_Start", "XIDS", "DerivedCoreProperties", "XID_Start"),
 ]
 
+# The properties of strings: the type fields of the sequence files, in the order their strings are kept.
+# RGI_Emoji (all of them) is added by the generator.
+STRING_KINDS = [
+    "Basic_Emoji",
+    "Emoji_Keycap_Sequence",
+    "RGI_Emoji_Flag_Sequence",
+    "RGI_Emoji_Modifier_Sequence",
+    "RGI_Emoji_Tag_Sequence",
+    "RGI_Emoji_ZWJ_Sequence",
+]
+
 # The code point count.
 LIMIT = 0x110000
 
@@ -119,6 +133,28 @@ def read_lists(path):
                 continue
             lists.setdefault(fields[1], []).append(parse_code_points(fields[0]))
     return lists
+
+
+def read_sequences(paths):
+    """Returns {type: ([single ranges], [sequences])} of the sequence files (a sequence is a list of code points)."""
+    kinds = {kind: ([], []) for kind in STRING_KINDS}
+    for path in paths:
+        with open(path, encoding="utf-8") as stream:
+            for line in stream:
+                line = line.split("#", 1)[0].strip()
+                if not line:
+                    continue
+                fields = [field.strip() for field in line.split(";")]
+                if len(fields) < 2 or fields[1] not in kinds:
+                    sys.exit("gen-unicode-props: an unknown line of %s: %s" % (path, line))
+                points = fields[0].split()
+                if ".." in fields[0] or len(points) == 1:
+                    if fields[1] != "Basic_Emoji":
+                        sys.exit("gen-unicode-props: a single code point of %s in %s" % (fields[1], path))
+                    kinds[fields[1]][0].append(parse_code_points(fields[0]))
+                else:
+                    kinds[fields[1]][1].append([int(point, 16) for point in points])
+    return kinds
 
 
 def read_unicode_data(path):
@@ -181,11 +217,12 @@ def merge(ranges):
 
 def main():
     args = sys.argv[1:]
-    if len(args) != 11:
+    if len(args) != 13:
         sys.exit("usage: gen-unicode-props.py UnicodeData PropList DerivedCoreProperties DerivedNormalizationProps "
-                 "DerivedBinaryProperties emoji-data Scripts ScriptExtensions PropertyValueAliases OUTPUT.c OUTPUT.h")
+                 "DerivedBinaryProperties emoji-data Scripts ScriptExtensions PropertyValueAliases emoji-sequences "
+                 "emoji-zwj-sequences OUTPUT.c OUTPUT.h")
     data_path, prop_path, core_path, norm_path, binary_path, emoji_path, scripts_path, extensions_path, \
-        aliases_path, output_c, output_h = args
+        aliases_path, sequences_path, zwj_path, output_c, output_h = args
     categories = read_unicode_data(data_path)
     sources = {
         "PropList": read_lists(prop_path),
@@ -276,6 +313,28 @@ def main():
         properties.append((KIND_SC, names, to_ranges(script_points.get(fields[1], []))))
         properties.append((KIND_SCX, names, to_ranges(extension_points.get(fields[1], []))))
 
+    # The properties of strings: the strings of the six kinds one after another, and each property's slice.
+    sequences = read_sequences([sequences_path, zwj_path])
+    string_points = []
+    string_offsets = [0]
+    string_properties = []
+    seen_strings = set()
+    for kind in STRING_KINDS:
+        singles, strings = sequences[kind]
+        first = len(string_offsets) - 1
+        for string in strings:
+            if len(string) < 2 or tuple(string) in seen_strings:
+                sys.exit("gen-unicode-props: the sequence %r of %s is short or in two kinds" % (string, kind))
+            seen_strings.add(tuple(string))
+            string_points.extend(string)
+            string_offsets.append(len(string_points))
+        string_properties.append((kind, merge(singles) if singles else [], first, len(strings)))
+    if len(string_offsets) - 1 > 0xFFFF or len(string_points) > 0xFFFF:
+        sys.exit("gen-unicode-props: the offsets of the strings do not fit in 16 bits")
+    string_total = len(string_offsets) - 1
+    string_properties.append(("RGI_Emoji", string_properties[0][1], 0, string_total))
+    string_properties.sort(key=lambda entry: entry[0])
+
     # The lists, shared between the names that have the same one.
     pool = []
     pool_index = {}
@@ -290,6 +349,14 @@ def main():
         first, count = pool_index[key]
         for name in names:
             entries.append((kind, name, first, count))
+    string_ranges = []
+    for name, ranges, first, count in string_properties:
+        key = tuple(ranges)
+        if key not in pool_index:
+            pool_index[key] = (total, len(ranges))
+            pool.append(ranges)
+            total += len(ranges)
+        string_ranges.append(pool_index[key])
     entries.sort(key=lambda entry: (entry[0], entry[1]))
     for index in range(1, len(entries)):
         if entries[index][:2] == entries[index - 1][:2]:
@@ -311,7 +378,8 @@ def main():
     header.append(" * From the Unicode Character Database 17.0.0 (UnicodeData.txt, PropList.txt,")
     header.append(" * DerivedCoreProperties.txt, DerivedNormalizationProps.txt,")
     header.append(" * DerivedBinaryProperties.txt, emoji-data.txt, Scripts.txt,")
-    header.append(" * ScriptExtensions.txt, PropertyValueAliases.txt).  Copyright (C) 1991-2026")
+    header.append(" * ScriptExtensions.txt, PropertyValueAliases.txt, emoji-sequences.txt and")
+    header.append(" * emoji-zwj-sequences.txt).  Copyright (C) 1991-2026")
     header.append(" * Unicode, Inc.  Distributed under the Unicode License V3")
     header.append(" * (https://www.unicode.org/license.txt): the copyright and permission notice")
     header.append(" * appears with all copies of the data files, in")
@@ -340,6 +408,32 @@ def main():
         lines.append("\t{ %d, %d, %d, %d }," % (entry[0], offset, entry[2], entry[3]))
     lines.append("};")
     lines.append("const size_t js_property_count = sizeof(js_properties) / sizeof(js_properties[0]);")
+    lines.append("")
+    lines.append("const char js_string_property_names[] =")
+    string_name_offsets = []
+    string_blob = 0
+    for name, ranges, first, count in string_properties:
+        string_name_offsets.append(string_blob)
+        string_blob += len(name) + 1
+        lines.append('\t"%s\\0"' % name)
+    lines.append("\t;")
+    lines.append("")
+    lines.append("const struct js_string_property js_string_properties[] = {")
+    for (name, ranges, first, count), offset, (range_first, range_count) in zip(
+            string_properties, string_name_offsets, string_ranges):
+        lines.append("\t{ %d, %d, %d, %d, %d }," % (offset, range_first, range_count, first, count))
+    lines.append("};")
+    lines.append("const size_t js_string_property_count = sizeof(js_string_properties) / sizeof(js_string_properties[0]);")
+    lines.append("")
+    lines.append("const uint16_t js_property_string_offsets[] = {")
+    for start in range(0, len(string_offsets), 12):
+        lines.append("\t" + " ".join("%d," % value for value in string_offsets[start:start + 12]))
+    lines.append("};")
+    lines.append("")
+    lines.append("const uint32_t js_property_string_points[] = {")
+    for start in range(0, len(string_points), 8):
+        lines.append("\t" + " ".join("0x%X," % value for value in string_points[start:start + 8]))
+    lines.append("};")
     lines.append("")
     with open(output_c, "w", encoding="utf-8") as stream:
         stream.write("\n".join(lines))
@@ -380,6 +474,27 @@ def main():
     lines.append("extern const char js_property_names[];")
     lines.append("extern const struct js_property js_properties[];")
     lines.append("extern const size_t js_property_count;")
+    lines.append("")
+    lines.append("/*")
+    lines.append(" * A property of strings (of the v flag): its name's offset in js_string_property_names, the")
+    lines.append(" * ranges of its one-code-point members (a slice of js_property_ranges) and its strings of")
+    lines.append(" * two or more code points (a run of the strings of js_property_string_offsets: the string")
+    lines.append(" * i is the points from the offset i to the offset i + 1 of js_property_string_points).")
+    lines.append(" * The properties are sorted by name (strcmp).")
+    lines.append(" */")
+    lines.append("struct js_string_property {")
+    lines.append("\tuint32_t name;")
+    lines.append("\tuint32_t range_first;")
+    lines.append("\tuint32_t range_count;")
+    lines.append("\tuint32_t string_first;")
+    lines.append("\tuint32_t string_count;")
+    lines.append("};")
+    lines.append("")
+    lines.append("extern const char js_string_property_names[];")
+    lines.append("extern const struct js_string_property js_string_properties[];")
+    lines.append("extern const size_t js_string_property_count;")
+    lines.append("extern const uint16_t js_property_string_offsets[];")
+    lines.append("extern const uint32_t js_property_string_points[];")
     lines.append("")
     lines.append("#endif")
     lines.append("")
