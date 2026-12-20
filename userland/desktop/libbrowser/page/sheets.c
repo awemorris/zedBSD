@@ -143,8 +143,8 @@ page_sheets_add(
 }
 
 /*
- * Tells whether a sheet of the page's own document is still on its way
- * (ws074-p071): the page, once styled, waits for the lot before it is
+ * Tells whether a sheet of the page's own document is still on its way:
+ * the page, once styled, waits for the lot before it is
  * styled again (a frame's sheets are waited for by the frame's load).
  */
 int
