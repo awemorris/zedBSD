@@ -129,7 +129,7 @@ layout_sticky_build(
 				pin_up[index] = (int32_t)up->pin - 1;
 				break;
 			}
-			if (up->out_of_flow && up->style->position == CSS_POSITION_FIXED)
+			if (layout_fixed_to_viewport(up))
 				break;
 		}
 	}
@@ -382,7 +382,7 @@ sticky_collect(
 	held = 0;
 	block = box->kind == LAYOUT_BLOCK || box->kind == LAYOUT_ANONYMOUS_BLOCK;
 	if (((box->style->position == CSS_POSITION_STICKY && !box->out_of_flow) ||
-	    (box->style->position == CSS_POSITION_FIXED && box->out_of_flow)) && block) {
+	    layout_fixed_to_viewport(box)) && block) {
 		held = 1;
 		box->sticky_dx = 0;
 		box->sticky_dy = 0;
@@ -397,7 +397,7 @@ sticky_collect(
 		/* Only a plain block is painted as a layer of its own. */
 		if (inside && box->kind != LAYOUT_BLOCK)
 			tree->pin_flags |= LAYOUT_PIN_ODD;
-	} else if (inside && box->style->position == CSS_POSITION_FIXED && box->out_of_flow) {
+	} else if (inside && layout_fixed_to_viewport(box)) {
 		/* A fixed box that is not a block is not moved by the pass, and not by its parent's move either. */
 		tree->pin_flags |= LAYOUT_PIN_ODD;
 	}
@@ -513,7 +513,7 @@ layout_pin_of(
 		depth++;
 		if (up->pin != 0 && up->pin_serial == tree->serial && up->pin < tree->pin_count)
 			return up->pin;
-		if (up->out_of_flow && up->style->position == CSS_POSITION_FIXED)
+		if (layout_fixed_to_viewport(up))
 			return 0;
 	}
 
@@ -548,7 +548,7 @@ sticky_shift(
 		box->cb_bottom += dy;
 	}
 	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child->out_of_flow && child->style->position == CSS_POSITION_FIXED)
+		if (layout_fixed_to_viewport(child))
 			continue;
 		sticky_shift(child, dx, dy, depth + 1);
 	}

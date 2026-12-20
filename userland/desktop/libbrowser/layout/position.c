@@ -945,7 +945,7 @@ position_walk(
 	if (depth > LAYOUT_DEPTH_MAX)
 		return 0;
 
-	/* A positioned (or transformed) block is the containing block of the boxes out of the flow inside it (a transformed one of the fixed ones too). */
+	/* A positioned (or transformed) block is the containing block of the boxes out of the flow inside it (a transformed one, or one with a filter or containment, of the fixed ones too). */
 	inner = containing;
 	positioned = layout_contains_absolute(box);
 	if (positioned) {
@@ -998,8 +998,8 @@ position_place(
 {
 	int error;
 
-	/* A fixed box without insets sits where the flow would put it in the viewport: at the scroll the tree was built for. */
-	if (box->style->position == CSS_POSITION_FIXED && !box->static_scrolled) {
+	/* A fixed box in the viewport without insets sits where the flow would put it in the viewport: at the scroll the tree was built for. */
+	if (box->style->position == CSS_POSITION_FIXED && !box->static_scrolled && layout_fixed_to_viewport(box)) {
 		box->static_x += tree->scroll_x;
 		box->static_y += tree->scroll_y;
 		box->static_scrolled = 1;

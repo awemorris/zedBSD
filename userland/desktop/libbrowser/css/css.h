@@ -1550,6 +1550,8 @@ extern const char *const css_blend_names[];
 int css_engine_apply_text(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const char *text);
 int css_engine_compute_vt_pseudo(struct css_engine *engine, struct dom_element *element, int pseudo, const struct vm_string *name, const struct vm_string *classes, int siblings, const struct css_style *parent, struct css_style *style);
 void css_initial_style(struct css_style *style);
+/* Whether a box of a style is the containing block of the fixed boxes inside it (root: the box is the document's root). */
+int css_style_contains_fixed(const struct css_style *style, int root);
 /* How many layers a style's background has (the length of its background-image list; at least one). */
 int css_background_layer_count(const struct css_style *style);
 /* Resolves the entries of a style's background lists that belong to a layer (a list shorter than the layers repeats). */

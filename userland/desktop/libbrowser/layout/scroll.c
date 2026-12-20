@@ -212,7 +212,7 @@ scroll_inside(
 
 /*
  * Moves the boxes below a box (and the box too, when self is set): the ones in the flow, and the ones out of the flow
- * whose containing block is inside root.  An inline box has no place of its own, and a fixed box stays.
+ * whose containing block is inside root.  An inline box has no place of its own, and a fixed box in the viewport stays.
  */
 static void
 scroll_shift(
@@ -240,8 +240,6 @@ scroll_shift(
 	}
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (child->out_of_flow) {
-			if (child->style->position == CSS_POSITION_FIXED)
-				continue;
 			containing = layout_containing_box(child);
 			if (containing == NULL || !scroll_inside(containing, root))
 				continue;

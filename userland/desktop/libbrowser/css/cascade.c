@@ -2167,6 +2167,32 @@ css_initial_style(
 	style->text_decoration_current_color = 1;
 }
 
+/*
+ * Tells whether a box of a style is the containing block of the fixed boxes
+ * inside it: a transform, a filter or a backdrop filter (not the root's), a
+ * will-change that names one of those, paint or layout containment, or a
+ * content-visibility that is not visible (which contains the paint).
+ * https://drafts.csswg.org/css-transforms-1/#containing-block-for-all-descendants
+ * https://drafts.fxtf.org/filter-effects-1/#FilterProperty
+ * https://drafts.csswg.org/css-contain-2/#containment-paint
+ */
+int
+css_style_contains_fixed(
+	const struct css_style *style,
+	int root)
+{
+	/* A transform, or a will-change that names a property that makes one. */
+	if (style->transform_set || (style->will_change_contains & 1) != 0)
+		return 1;
+
+	/* A filter or a backdrop filter, except the root's. */
+	if (!root && (style->filter_count != 0 || style->backdrop_filter_count != 0))
+		return 1;
+
+	/* Layout or paint containment, which content-visibility auto and hidden bring. */
+	return (style->contain & 6U) != 0 || style->content_visibility != 0;
+}
+
 /* Makes the URL values of parsed declarations absolute with the engine's resolver; one it cannot resolve stays. */
 static int
 cascade_resolve_urls(
