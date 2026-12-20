@@ -3,7 +3,7 @@
 #
 # SPDX-License-Identifier: Zlib
 
-# The source list of libtruetype, read by its Makefile, Makefile.linux, Makefile.freebsd and apps/mikuscape-win32/Makefile.
+# The source list of libtruetype, read by its Makefile, Makefile.linux, Makefile.freebsd and apps/browser/win32/Makefile.
 
 LIBTRUETYPE_SOURCES := userland/desktop/libtruetype/face.c \
 	userland/desktop/libtruetype/cmap.c userland/desktop/libtruetype/outline.c \

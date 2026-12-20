@@ -21,4 +21,4 @@ KEILAND_FREEBSD_MEDIASTORAGE_SOURCES := \
 	userland/desktop/preview/scale.c \
 	userland/desktop/preview/info.c
 
-$(eval $(call KEILAND_FREEBSD_PROGRAM,mediastorage,bin,$(KEILAND_FREEBSD_MEDIASTORAGE_SOURCES),libkeiland-compat.a libkeiland.so libwayland-client.so libpdf.so libtruetype.so libpng-compat.so libjpeg-compat.so libgif-compat.so libz-compat.so,-lm))
+$(eval $(call KEILAND_FREEBSD_PROGRAM,mediastorage,bin,$(KEILAND_FREEBSD_MEDIASTORAGE_SOURCES),libkeiland-compat.a libkeiland.so libwayland-client.so libpdf.so libtruetype.so libpng.so libjpeg.so libgif.so libz.so,-lm))

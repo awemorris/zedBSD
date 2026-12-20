@@ -1,4 +1,4 @@
-# The Linux build of libgif-compat.so; the zedBSD build remains in Makefile.
+# The Linux build of libgif.so; the zedBSD build remains in Makefile.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 
 include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk

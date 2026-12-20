@@ -7,11 +7,11 @@
 
 /*
  * Host unit test for local root-tab pan, pinch-to-zoom, resize, and
- * pointer coordinate mapping in apps/mikuterm-common/x11-tab.c.
+ * pointer coordinate mapping in apps/terminal/common/x11-tab.c.
  */
 
-#include "apps/mikuterm-common/session.h"
-#include "apps/mikuterm-common/x11-tab.h"
+#include "apps/terminal/common/session.h"
+#include "apps/terminal/common/x11-tab.h"
 #include "userland/desktop/terminal/connection.h"
 
 #include <assert.h>

@@ -119,7 +119,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	join \
 	kill \
 	less \
-	libz-compat \
+	libz \
 	link \
 	ln \
 	locale \
@@ -244,8 +244,8 @@ CONFIG_USERLAND_PROGRAMS          += \
 	zshell \
 	zterm \
 	zwm \
-	libcrypto-compat \
-	libssl-compat \
+	libcrypto \
+	libssl \
 	ca-certificates
 
 # The cc driver's machine flags for this platform, read before the command line.

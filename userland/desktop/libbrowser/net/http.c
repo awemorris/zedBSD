@@ -29,7 +29,7 @@
 #include "base/stats.h"
 #include "userland/desktop/portable.h"
 
-#include <compat/zlib/zlib.h>
+#include <zlib/zlib.h>
 
 #include <errno.h>
 #include <stdio.h>

@@ -40,8 +40,8 @@
 #include <time.h>
 #include <unistd.h>
 
-#include <compat/crypto/evp.h>
-#include <compat/crypto/hmac.h>
+#include <crypto/evp.h>
+#include <crypto/hmac.h>
 
 #include "userland/base/fetch/sigv4.h"
 

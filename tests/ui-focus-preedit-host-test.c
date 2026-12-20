@@ -10,8 +10,8 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "userland/desktop/include/keiland/keiland_ui.h"
-#include "userland/desktop/include/keiland/keiland_window.h"
+#include "include/libc/keiland/keiland_ui.h"
+#include "include/libc/keiland/keiland_window.h"
 #include "userland/desktop/libkeiland/ui/internal.h"
 
 int

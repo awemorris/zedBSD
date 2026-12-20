@@ -6,7 +6,7 @@
 #
 # Static library build for libmedia (userland/desktop/libmedia and userland/desktop/mediafile).
 #
-# Reusable via add_subdirectory() by apps/terminal-win32 and other CMake builds.
+# Reusable via add_subdirectory() by apps/terminal/win32 and other CMake builds.
 # On Windows, media-os-win32.c replaces media-os-posix.c and vulkan-1.dll is loaded
 # dynamically at runtime through LoadLibraryExW (no link-time import library).
 #
@@ -92,7 +92,7 @@ set_target_properties(libmedia PROPERTIES OUTPUT_NAME media)
 
 target_include_directories(libmedia PUBLIC
 	${LIBMEDIA_ROOT}
-	${LIBMEDIA_ROOT}/userland/desktop/include)
+	${LIBMEDIA_ROOT}/apps/keiland/include)
 target_include_directories(libmedia PRIVATE
 	${LIBMEDIA_ROOT}/userland/desktop/libmedia
 	${LIBMEDIA_INCLUDE}

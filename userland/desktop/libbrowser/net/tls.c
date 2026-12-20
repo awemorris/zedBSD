@@ -6,7 +6,7 @@
  */
 
 /*
- * TLS for https through libssl-compat and libcrypto-compat, zedBSD's own
+ * TLS for https through libssl and libcrypto, zedBSD's own
  * TLS library (the interface and the numeric values are OpenSSL 3.5's), called
  * directly.  On zedBSD libbrowser.so links the two shared libraries; on
  * Windows the program links them statically.
@@ -42,7 +42,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <compat/ssl/ssl.h>
+#include <ssl/ssl.h>
 
 
 /* The longest text of the library's error kept in a reason. */

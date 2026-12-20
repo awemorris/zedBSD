@@ -1,0 +1,33 @@
+id: io.noctvm.mikuterm
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+command: mikuterm
+
+# A Wayland program (libkeiland has no X11 backend) that draws in shared
+# memory (no GPU device) and connects to SSH servers (the network).  Its
+# settings, hosts and keys are in its own XDG configuration directory
+# (~/.var/app/io.noctvm.mikuterm/config/mikuterm), so no host directory
+# is shared.  It runs no program of the computer's (MIKUTERM_FLATPAK: no
+# login shell, no ProxyCommand, no GitHub Codespaces), only its SSH
+# connections and its own X server.
+finish-args:
+  - --socket=wayland
+  - --share=network
+
+modules:
+  - name: mikuterm
+    buildsystem: cmake-ninja
+    subdir: apps/terminal/linux
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DMIKUTERM_FLATPAK=ON
+      - -DMIKUTERM_VULKAN_INCLUDE=/usr/include
+      - -DMIKUTERM_DISTFILES=/run/build/mikuterm/distfiles
+    sources:
+      - type: dir
+        path: ../../../../..
+        skip:
+          - .git
+          - build
+          - plan

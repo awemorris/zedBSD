@@ -18,7 +18,6 @@
  * tests/sysinst-after-required-dirs-host-test.sh.
  *
  *   mkdir -p build/tmp/sysinst-include
- *   ln -sfn $PWD/include/libc/compat build/tmp/sysinst-include/compat
  *   cc -std=gnu99 -Wall -Wextra -Werror -D_GNU_SOURCE -I. \
  *      -Ibuild/tmp/sysinst-include -Iuserland/base/sysinst \
  *      tests/sysinst-required-dirs-host-test.c -o build/tmp/sysinst-required-dirs-host-test

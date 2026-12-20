@@ -17,7 +17,7 @@
  * values are worked out from the rules written in glass.c, not from its output.
  *
  * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
- *    -Iuserland/desktop/wayland -Iuserland/desktop/include -no-pie -Wl,--unresolved-symbols=ignore-all \
+ *    -Iuserland/desktop/wayland -Iapps/keiland/include -no-pie -Wl,--unresolved-symbols=ignore-all \
  *    -fsanitize=address,undefined tests/wayland-plain-lite-host-test.c \
  *    -o <out> -pthread -lm && <out>
  */

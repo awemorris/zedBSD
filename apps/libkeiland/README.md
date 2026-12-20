@@ -9,7 +9,7 @@ library on another operating system.
 - `win32/`: the Windows backend.  It implements the window, input, IME, clipboard,
   drag and drop, title bar and presentation on the Win32 API, and the stubs
   (`unsupported.c`) of what Windows does not have.  It is used by
-  `apps/terminal-win32` (mikuterm for Windows) and `apps/mikuscape-win32`.
+  `apps/terminal/win32` (mikuterm for Windows) and `apps/browser/win32`.
 - `android/`: the Android backend.  It runs a libkeiland program as a
   NativeActivity: the Activity's callbacks and the input queue become libkeiland's
   events (`activity.c`, `app.c`, `input.c`), the one native window is shown as
@@ -19,20 +19,20 @@ library on another operating system.
   system's light or dark mode and accent, the insets) comes through a bridge
   (`bridge.c`, `bridge-jni.c`, and the classes in `java/io/noctvm/keiland/`).  The
   functions it does not have are stubbed in `unsupported.c`.  It is used by
-  `apps/terminal-android` and `apps/displaysink-tv-android`.
+  `apps/terminal/android` and `apps/displaysink-tv/android`.
 - `linux/`: the layer for an ordinary Wayland compositor on Linux (weston, GNOME,
   KDE, Sway and the like).  It is described in the next section.  It is used by
-  `apps/mikuscape-linux`.
+  `apps/browser/linux`.
 - `cmake/keiland-sources.cmake`: the lists of source files a CMake build reads, as
   paths from the root of the tree.  `KEILAND_COMMON_SOURCES` are the files every
   system shares; `KEILAND_WIN32_SOURCES` are a Windows program's files (the Windows
   platform layer in `userland/desktop/libkeiland/platform/` and `win32/`);
   `KEILAND_ANDROID_SOURCES` are an Android program's files (`android/`), which a
-  program builds with `KEILAND_POSIX_SOURCES`.  `apps/terminal-win32/CMakeLists.txt`,
-  `apps/terminal-android/native/CMakeLists.txt` and
-  `apps/displaysink-tv-android/native/CMakeLists.txt` include it.
+  program builds with `KEILAND_POSIX_SOURCES`.  `apps/terminal/win32/CMakeLists.txt`,
+  `apps/terminal/android/native/CMakeLists.txt` and
+  `apps/displaysink-tv/android/native/CMakeLists.txt` include it.
 
-`apps/mikuscape-win32/Makefile` names the same Windows files in its own lists.
+`apps/browser/win32/Makefile` names the same Windows files in its own lists.
 
 ## These layers have no Keiland compositor
 
@@ -52,9 +52,9 @@ The Linux layer below is the one that has a way to play sound.
 
 `linux/` builds libkeiland as a client of an ordinary Wayland compositor on Linux, one
 that has none of Keiland's extensions.  It is a layer for running and testing a libkeiland
-program on a development machine, such as the Browser App in `apps/mikuscape-linux`.  It is
+program on a development machine, such as the Browser App in `apps/browser/linux`.  It is
 not the library that the Keiland compositor's own Linux build uses: that one
-(`apps/keiland-linux`) talks to Keiland's compositor through the extensions, as it does on
+(`apps/keiland/linux`) talks to Keiland's compositor through the extensions, as it does on
 zedBSD.  Both are described in "Where libkeiland runs" of the architecture document.
 
 ### What it is made of
@@ -73,7 +73,7 @@ ordinary compositor does not give.  `linux.mk` lists the files, by name:
   of the appearance never calls back.
 - `audio-local.c`, `audio-sink.c` and `audio-clock.c`: sound (below).
 - `unsupported.c`: the stubs, generated.
-- Two files of `apps/keiland-linux/backend/`, which the layer compiles as they are: the
+- Two files of `apps/keiland/linux/backend/`, which the layer compiles as they are: the
   pump that carries a stream's frames to a device (`audio/pump.c`) and the code that
   plays to alsa-lib's PCMs (`audio-stream-linux.c`).
 
@@ -90,7 +90,7 @@ What works is what the standard protocols carry:
 - Sound (below).
 
 The security keys (`kl_security_key_*`) are not stubbed on Linux: libkeiland talks to the
-keys on `/dev/hidrawN` in its own process (libpasskey's CTAP2 and U2F, with libcrypto-compat
+keys on `/dev/hidrawN` in its own process (libpasskey's CTAP2 and U2F, with libcrypto
 built into libkeiland.so).  The Windows and Android layers stub them and
 `kl_security_key_capabilities` answers 0 there.
 
@@ -115,11 +115,11 @@ does not define is a stub and not a link error:
 
 ### Building
 
-The Linux layer has no build of its own.  `apps/mikuscape-linux/Makefile` includes
-`linux/Makefile.linux`, which makes `lib/libkeiland.so`; `make -f apps/mikuscape-linux/Makefile
+The Linux layer has no build of its own.  `apps/browser/linux/Makefile` includes
+`linux/Makefile.linux`, which makes `lib/libkeiland.so`; `make -f apps/browser/linux/Makefile
 keiland` builds it with `bin/kuidemo` (a demonstration program of the widgets) and the fonts.
 The build needs the host's compiler, GNU make and the Vulkan headers.  See
-`apps/mikuscape-linux/README.md` for the variables, the other targets and how to run
+`apps/browser/linux/README.md` for the variables, the other targets and how to run
 a program.
 
 ### Sound

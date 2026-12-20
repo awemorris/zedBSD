@@ -15,7 +15,7 @@ ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
     -Wl,--wrap=calloc \
     ${SYSTEM_INCLUDE:+-I"$SYSTEM_INCLUDE"} \
-    -I. -Iuserland/desktop/wayland -Iuserland/desktop/include -Iinclude \
+    -I. -Iuserland/desktop/wayland -Iapps/keiland/include -Iinclude \
     tests/system-key-flow-host-test.c tests/system-key-flow-host-stubs.c \
     -o "$out/test" || { echo "FAIL (build)"; exit 1; }
 ASAN_OPTIONS=detect_leaks=0 timeout 120 "$out/test" >"$out/run.log" 2>&1

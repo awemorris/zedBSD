@@ -30,7 +30,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <compat/zlib/zlib.h>
+#include <zlib/zlib.h>
 
 /* The fewest edits a page's array grows to. */
 #define EDIT_GROW_MIN		8U

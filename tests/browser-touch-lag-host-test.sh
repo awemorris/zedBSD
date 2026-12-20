@@ -10,7 +10,7 @@ out=${1:-build/tmp/browser-touch-lag}
 mkdir -p "$out"
 ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -Iuserland/desktop/include -Iuserland/desktop/browser \
+    -Iapps/keiland/include -Iuserland/desktop/browser \
     tests/browser-touch-lag-host-test.c \
     userland/desktop/browser/shell/touch.c \
     userland/desktop/libkeiland/scroll.c \

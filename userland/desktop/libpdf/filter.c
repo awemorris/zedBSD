@@ -7,7 +7,7 @@
 
 /*
  * The stream filters of libpdf's reader (stages 1 and 2 of design-pdf.md):
- * FlateDecode through libz-compat and LZWDecode, both with the PNG and TIFF
+ * FlateDecode through libz and LZWDecode, both with the PNG and TIFF
  * predictors, ASCIIHexDecode, ASCII85Decode, RunLengthDecode and (stage
  * 3) CCITTFaxDecode through the fax decoder (ccitt.c).  DCTDecode is not
  * decoded here: an image's JPEG bytes are handed to the image decoder
@@ -23,7 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <compat/zlib/zlib.h>
+#include <zlib/zlib.h>
 
 #include <pdf.h>
 

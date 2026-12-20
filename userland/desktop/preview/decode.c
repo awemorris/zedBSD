@@ -8,8 +8,8 @@
 /*
  * The decoding of keiland-preview (WS168 p003; preview.h): the input's
  * kind told by its first bytes, and decoded into premultiplied pixels --
- * a PNG (libpng-compat), a JPEG turned as its EXIF orientation says and a
- * GIF's first frame (libjpeg-compat and libgif-compat through the
+ * a PNG (libpng), a JPEG turned as its EXIF orientation says and a
+ * GIF's first frame (libjpeg and libgif through the
  * decoding Image Viewer and Files share, userland/desktop/picture), a
  * binary PPM or PGM of 8 bits, and a PDF's first page drawn on white by
  * libpdf at the scale the size asked needs.  libpdf is built for this
@@ -21,7 +21,7 @@
 
 #include "userland/desktop/picture/picture.h"
 
-#include <compat/png/png.h>
+#include <png/png.h>
 #include <errno.h>
 #include <pdf.h>
 #include <stdlib.h>
@@ -35,7 +35,7 @@
 #define DECODE_PNM		4
 #define DECODE_PDF		5
 
-/* A GIF's bytes being read by libgif-compat: the bytes, their count and how far it has read. */
+/* A GIF's bytes being read by libgif: the bytes, their count and how far it has read. */
 struct decode_gif_source {
 	const unsigned char *data;
 	size_t size;
@@ -282,7 +282,7 @@ decode_gif(
 	return 0;
 }
 
-/* Gives libgif-compat up to a count of the GIF's bytes; returns how many were given. */
+/* Gives libgif up to a count of the GIF's bytes; returns how many were given. */
 static int
 decode_gif_read(
 	GifFileType *gif,

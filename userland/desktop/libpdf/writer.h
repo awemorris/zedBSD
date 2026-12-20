@@ -266,7 +266,7 @@ typedef int (*pdf_writer_update_layout)(struct pdf_writer *writer, struct pdf_bu
  * Each graphics state of the document is one of states.  The grains, their
  * colours and their tiling patterns are the document's; pack compresses
  * their samples and, when content_flate is set, the pages' content (both
- * set by paint.c, which brings in libz-compat; the writer works without).
+ * set by paint.c, which brings in libz; the writer works without).
  */
 struct pdf_writer {
 	struct pdf_writer_page **pages;

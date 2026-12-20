@@ -6,20 +6,20 @@
  */
 
 /*
- * PNG through libpng-compat's simplified API: the file from memory, read
+ * PNG through libpng's simplified API: the file from memory, read
  * as 8-bit RGBA and packed into the bitmap with its alpha.
  */
 
 #include "image/image.h"
 
-#include <compat/png/png.h>
+#include <png/png.h>
 
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 
 /*
- * Decodes a PNG file into a bitmap; EINVAL when libpng-compat refuses it.
+ * Decodes a PNG file into a bitmap; EINVAL when libpng refuses it.
  */
 int
 img_decode_png(

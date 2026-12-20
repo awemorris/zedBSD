@@ -8,7 +8,7 @@
 /*
  * Host regression test for BUG-514: clicking and rendering the Behavior
  * pane in terminal settings-page.c when the program provides more than 12
- * items (matching apps/mikuterm-common/page.c's 13 items, with the 13th
+ * items (matching apps/terminal/common/page.c's 13 items, with the 13th
  * item in TERMINAL_PANE_BEHAVIOR).
  */
 

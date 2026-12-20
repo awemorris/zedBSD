@@ -13,7 +13,7 @@
  *
  * The Wayland headers are on the include path as for
  * tests/libwayland-generic-host-test.c (INCLUDE is a directory of links to
- * userland/desktop/include/wayland and the headers beside it; SOURCES is
+ * include/libc/wayland and the headers beside it; SOURCES is
  * every .c file of userland/desktop/libwayland):
  *
  *   CC -std=gnu99 -O2 -Wall -Wextra -Werror -IINCLUDE -I. SOURCES \
