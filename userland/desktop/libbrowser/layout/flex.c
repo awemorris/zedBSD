@@ -1988,9 +1988,11 @@ flex_base_size(
 		table_width = own->width;
 		own->width.unit = CSS_UNIT_AUTO;
 		tree->measuring++;
+		tree->narrowest++;
 		layout_context_begin(tree, &table_context, &table_floats);
 		error = layout_block(tree, child, 0);
 		layout_context_end(tree, &table_context);
+		tree->narrowest--;
 		tree->measuring--;
 		own->width = table_width;
 		if (error != 0)
