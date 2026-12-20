@@ -130,9 +130,19 @@
     // every root is observed for every attribute and is not observed again.
     var FILTER_MAX = 32;
     var observer = new MutationObserver(handle), watching = false, early = [], filterNames = [], generation = 0, unfiltered = false;
+    // A root the document walk cannot reach (closed, under a closed root, or off the document) keeps watching every attribute.
+    function reachable(root) {
+      var r = root;
+      while (r !== document && r.host) {
+        if (r.mode === 'closed' || !r.host.isConnected) return false;
+        r = r.host.getRootNode();
+      }
+      return r === document;
+    }
     function watch(root) {
       if (!watching) { if (early.indexOf(root) < 0) early.push(root); return; }
-      if (root !== document && (root.mode === 'closed' || !root.host.isConnected)) {
+      if (!reachable(root)) {
+        if (observed.get(root) === -1) return;
         observed.set(root, -1);
         observer.observe(root, { childList: true, subtree: true, attributes: true, attributeOldValue: true });
         return;
