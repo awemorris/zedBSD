@@ -53,7 +53,11 @@
  * H2_SECTION_TRAILERS when the stream's final response came already, 0
  * until the :status of a response's section says which section it is;
  * end_stream is the END_STREAM flag of the block's HEADERS; reason is one
- * of SINK_*.
+ * of SINK_*; failed is what resetting the stream for a call's nonzero
+ * answer returned (nonzero: the connection ended meanwhile).  A stream
+ * the caller's call reset is forgotten at once, while the rest of its
+ * block is decoded, so that nothing, not even a connection error found
+ * further on, names it again.
  */
 struct block_sink {
 	struct h2_session *session;
@@ -62,6 +66,7 @@ struct block_sink {
 	int section;
 	int end_stream;
 	int reason;
+	int failed;
 };
 
 static void stream_unlink(struct h2_session *session, struct h2_stream *stream);
@@ -1232,6 +1237,7 @@ block_finish(
 	sink.section = 0;
 	sink.end_stream = session->block_end_stream;
 	sink.reason = SINK_NONE;
+	sink.failed = 0;
 	h2_fields_start(&sink.fields, H2_FIELDS_RESPONSE);
 	if (stream != NULL && stream->final_seen) {
 		sink.section = H2_SECTION_TRAILERS;
@@ -1246,6 +1252,10 @@ block_finish(
 	    &scratch, block_sink, &sink);
 	wb_buffer_release(&scratch);
 	block_release(session);
+
+	/* A call reset the stream meanwhile, and the connection ended doing it. */
+	if (sink.failed != 0)
+		return sink.failed;
 
 	/*
 	 * The decoder's errors end the connection, each with its code (RFC
@@ -1269,8 +1279,8 @@ block_finish(
 		return error;
 	}
 
-	/* A block for a closed stream is decoded and nothing more. */
-	if (stream == NULL)
+	/* A block for a closed stream is decoded and nothing more; so is one whose stream a call reset (it is gone already). */
+	if (stream == NULL || sink.reason == SINK_CALL)
 		return 0;
 
 	/* A list above header_list: the stream is reset and its caller hears it was too large. */
@@ -1292,10 +1302,6 @@ block_finish(
 
 	/* The sink stopped: a malformed section, too many interim responses, or a call that wants the stream reset. */
 	if (error == ECANCELED) {
-		if (sink.reason == SINK_CALL) {
-			error = stream_reset(session, stream);
-			return error;
-		}
 		if (sink.reason == SINK_TOO_MANY) {
 			error = h2_stream_error(session, stream, H2_ENHANCE_YOUR_CALM);
 			return error;
@@ -1400,6 +1406,8 @@ block_sink(
 	h2_calls_leave(session);
 	if (result != 0) {
 		sink->reason = SINK_CALL;
+		sink->stream = NULL;
+		sink->failed = stream_reset(session, stream);
 		return ECANCELED;
 	}
 
