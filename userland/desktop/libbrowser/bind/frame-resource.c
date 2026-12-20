@@ -258,6 +258,7 @@ bind_frame_install(
 		host.node_rects = parent->host.node_rects;
 		host.user_agent = parent->host.user_agent;
 		host.checkpoint = parent->host.checkpoint;
+		host.node_inserted = parent->host.node_inserted;
 		host.child_element_at = parent->host.child_element_at;
 		host.pointer_capture = parent->host.pointer_capture;
 		host.frame_count = parent->host.frame_count;

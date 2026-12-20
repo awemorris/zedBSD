@@ -703,6 +703,17 @@ bind_environment_attribute_mutation(
 	if (status != 0)
 		return status;
 
+	/* A script element that gains a src is prepared, through the insertion hook. */
+	if (ns == DOM_NS_NONE && old_value == NULL &&
+	    element->ns == DOM_NS_HTML && element->tag == DOM_TAG_SCRIPT &&
+	    window->host.node_inserted != NULL &&
+	    vm_string_equal_ascii(name, "src") &&
+	    dom_element_find_attribute(element, DOM_NS_NONE, name) != NULL) {
+		status = window->host.node_inserted(window->host.context, &element->node);
+		if (status != 0)
+			return status;
+	}
+
 	/* An event handler content attribute's change reaches its handler. */
 	if (handler_type >= 0) {
 		status = bind_handler_attribute_changed(window, element, handler_type, existed);

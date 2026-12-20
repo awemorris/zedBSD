@@ -22,13 +22,13 @@ struct page_inline_module {
 	struct wb_units source;
 	/* A root named by the script's src: fetched like any dependency, not held here. */
 	int external;
-	/* Whether the src names nothing: nothing is fetched and the element hears error. */
-	int blank;
 	/* The script element of an external root, which hears load or error, and its integrity attribute (NULL when it has none). */
 	struct dom_element *element;
 	char *integrity;
 	/* Whether an external root is fetched with credentials (crossorigin="use-credentials"). */
 	int credentials;
+	/* Inserted by a script: it runs as a task of its own, not after the parse. */
+	int dynamic;
 };
 
 static int module_resolve(void *context, const char *base, const uint16_t *specifier,
@@ -36,12 +36,15 @@ static int module_resolve(void *context, const char *base, const uint16_t *speci
 static int module_fetch(void *context, const char *url, struct wb_units *source);
 static int module_fetch_json(void *context, const char *url, struct wb_units *source);
 static int module_json_mime(const struct wb_buffer *type);
+static int module_add(struct page *page, struct dom_element *script, int dynamic, char **copy);
+static int module_graph_ensure(struct page *page);
+static int module_run_root(struct page *page, const char *url, struct dom_element *element);
 static int module_fetch_response(struct page *page, const char *url, struct net_response *response);
 static int module_fetch_blob(struct page *page, const char *url, struct net_response *response);
 static int module_specifier_relative(const char *specifier);
 static int module_ascii_equal(const char *text, const char *lower);
 static int module_javascript_mime(const struct wb_buffer *type);
-static void module_report(struct page *page, const struct page_inline_module *entry,
+static void module_report(struct page *page, const char *url,
 	int status, const struct js_syntax_error *syntax);
 
 /* Starts the page's ordered parser-inserted module list empty. */
@@ -80,6 +83,27 @@ page_module_enqueue(
 	struct page *page,
 	struct dom_element *script)
 {
+	return module_add(page, script, 0, NULL);
+}
+
+/* Saves a module script a DOM operation inserted; *url is a copy of its root's URL (NULL when its src names none). */
+int
+page_module_prepare(
+	struct page *page,
+	struct dom_element *script,
+	char **url)
+{
+	return module_add(page, script, 1, url);
+}
+
+/* Saves one module script's root (its source, or its src's URL) in the page's list; a copy of the root's URL goes to *copy when it is given. */
+static int
+module_add(
+	struct page *page,
+	struct dom_element *script,
+	int dynamic,
+	char **copy)
+{
 	struct page_inline_module *entry;
 	const struct dom_character_data *data;
 	struct dom_node *child;
@@ -92,9 +116,12 @@ page_module_enqueue(
 	int blank;
 	int status;
 
+	if (copy != NULL)
+		*copy = NULL;
 	entry = calloc(1, sizeof(*entry));
 	if (entry == NULL)
 		return ENOMEM;
+	entry->dynamic = dynamic;
 	wb_units_init(&entry->source);
 	wb_buffer_init(&url);
 	status = 0;
@@ -114,9 +141,11 @@ page_module_enqueue(
 			wb_buffer_release(&href);
 			if (status == 0) {
 				entry->url = strdup(blank ? "" : wb_buffer_string(&url));
-				entry->blank = blank;
 				entry->external = 1;
-				entry->element = script;
+
+				/* An inserted script's entry in the page's script table keeps its element alive, not this one. */
+				if (!dynamic)
+					entry->element = script;
 				if (entry->url == NULL)
 					status = ENOMEM;
 			}
@@ -143,10 +172,19 @@ page_module_enqueue(
 					entry->credentials = module_ascii_equal(wb_buffer_string(&href), "use-credentials");
 				wb_buffer_release(&href);
 			}
+			if (status == 0 && copy != NULL) {
+				*copy = strdup(entry->url);
+				if (*copy == NULL)
+					status = ENOMEM;
+			}
 			if (status == 0)
 				status = wb_vector_push(&page->module_scripts, &entry);
 			wb_buffer_release(&url);
 			if (status != 0) {
+				if (copy != NULL) {
+					free(*copy);
+					*copy = NULL;
+				}
 				wb_units_release(&entry->source);
 				free(entry->url);
 				free(entry->integrity);
@@ -182,10 +220,19 @@ page_module_enqueue(
 		if (entry->url == NULL)
 			status = ENOMEM;
 	}
+	if (status == 0 && copy != NULL) {
+		*copy = strdup(entry->url);
+		if (*copy == NULL)
+			status = ENOMEM;
+	}
 	if (status == 0)
 		status = wb_vector_push(&page->module_scripts, &entry);
 	wb_buffer_release(&url);
 	if (status != 0) {
+		if (copy != NULL) {
+			free(*copy);
+			*copy = NULL;
+		}
 		wb_units_release(&entry->source);
 		free(entry->url);
 		free(entry);
@@ -199,41 +246,84 @@ page_modules_run(
 	struct page *page)
 {
 	struct page_inline_module *entry;
-	struct js_syntax_error syntax;
 	size_t index;
-	int canceled;
 	int status;
 
 	if (page->module_scripts.count == 0)
 		return 0;
-	if (page->module_graph == NULL) {
-		status = js_module_graph_create(page->realm, module_resolve, module_fetch,
-		    page, &page->module_graph);
-		if (status != 0)
-			return status;
-		status = js_module_graph_set_json_fetch(page->module_graph, module_fetch_json);
-		if (status != 0)
-			return status;
-	}
+	status = module_graph_ensure(page);
+	if (status != 0)
+		return status;
+
+	/* A script inserted a module runs as a task of its own: the ones the parser queued run here. */
 	for (index = 0; index < page->module_scripts.count; index++) {
 		entry = *(struct page_inline_module **)wb_vector_at(&page->module_scripts, index);
-		status = entry->blank ? ENOENT : js_module_graph_run(page->module_graph, entry->url, &syntax);
-		if (status == ENOMEM)
-			return status;
-		if (status != 0 && !entry->blank)
-			module_report(page, entry, status, &syntax);
-
-		/* A script with a src hears load when its graph fetched (even if it threw), else error. */
-		if (entry->external && entry->element != NULL) {
-			status = bind_fire_event(page->window, &entry->element->node, status == 0 || status == VM_THROWN ? "load" : "error", 0, &canceled);
-			if (status == ENOMEM)
-				return status;
-		}
-		status = bind_checkpoint(page->window);
+		if (entry->dynamic)
+			continue;
+		status = module_run_root(page, entry->url, entry->external ? entry->element : NULL);
 		if (status != 0)
 			return status;
 	}
 	return 0;
+}
+
+/* Runs the module graph rooted at a URL a script inserted (its script element hears load or error when it is given). */
+int
+page_module_run(
+	struct page *page,
+	const char *url,
+	struct dom_element *element)
+{
+	return module_run_root(page, url, element);
+}
+
+/* Makes the page's module graph when it has none. */
+static int
+module_graph_ensure(
+	struct page *page)
+{
+	int status;
+
+	if (page->module_graph != NULL)
+		return 0;
+	status = js_module_graph_create(page->realm, module_resolve, module_fetch,
+	    page, &page->module_graph);
+	if (status != 0)
+		return status;
+	return js_module_graph_set_json_fetch(page->module_graph, module_fetch_json);
+}
+
+/* Runs one root's graph, reports its failure, tells its script element, and lets the microtasks run. */
+static int
+module_run_root(
+	struct page *page,
+	const char *url,
+	struct dom_element *element)
+{
+	struct js_syntax_error syntax;
+	int canceled;
+	int blank;
+	int status;
+
+	status = module_graph_ensure(page);
+	if (status != 0)
+		return status;
+
+	/* A src that names nothing has no URL: nothing is fetched and the element hears error. */
+	blank = url[0] == '\0';
+	status = blank ? ENOENT : js_module_graph_run(page->module_graph, url, &syntax);
+	if (status == ENOMEM)
+		return status;
+	if (status != 0 && !blank)
+		module_report(page, url, status, &syntax);
+
+	/* A script with a src hears load when its graph fetched (even if it threw), else error. */
+	if (element != NULL) {
+		status = bind_fire_event(page->window, &element->node, status == 0 || status == VM_THROWN ? "load" : "error", 0, &canceled);
+		if (status == ENOMEM)
+			return status;
+	}
+	return bind_checkpoint(page->window);
 }
 
 /* Loads a module for import(): through the page's graph (a SyntaxError or TypeError is thrown for a module that does not load). */
@@ -250,15 +340,9 @@ page_import_module(
 
 	page = context;
 	*namespace_object = VM_VALUE_UNDEFINED;
-	if (page->module_graph == NULL) {
-		status = js_module_graph_create(page->realm, module_resolve, module_fetch,
-		    page, &page->module_graph);
-		if (status != 0)
-			return status;
-		status = js_module_graph_set_json_fetch(page->module_graph, module_fetch_json);
-		if (status != 0)
-			return status;
-	}
+	status = module_graph_ensure(page);
+	if (status != 0)
+		return status;
 	status = js_module_graph_import(page->module_graph, url, json, &syntax, namespace_object);
 	if (status == 0 || status == VM_THROWN || status == ENOMEM)
 		return status;
@@ -595,7 +679,7 @@ module_javascript_mime(
 static void
 module_report(
 	struct page *page,
-	const struct page_inline_module *entry,
+	const char *url,
 	int status,
 	const struct js_syntax_error *syntax)
 {
@@ -617,7 +701,7 @@ module_report(
 		return;
 	} else
 		written = wb_buffer_printf(&message, "Failed to load module %s: %s",
-		    entry->url, wb_os_error_text(status));
+		    url, wb_os_error_text(status));
 	if (written == 0)
 		bind_console(page->window, BIND_CONSOLE_ERROR, wb_buffer_string(&message));
 	wb_buffer_release(&message);
