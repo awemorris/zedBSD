@@ -1387,20 +1387,6 @@ inline_breaks_anywhere(
 	return 0;
 }
 
-/* Tells whether a place in a word is inside what one character of its node's data became, where it is not cut. */
-static int
-inline_inside_expansion(
-	const struct inline_piece *piece,
-	size_t at)
-{
-	size_t unit;
-
-	if (piece->unit == SIZE_MAX || piece->box->text_map == NULL || at == 0 || at >= piece->length)
-		return 0;
-	unit = piece->unit + at;
-	return piece->box->text_map[unit] == piece->box->text_map[unit - 1U];
-}
-
 /*
  * Finds where a word is broken to fill a room: the longest front part that
  * fits, as a number of UTF-16 units and a width, cut between grapheme
@@ -1435,10 +1421,6 @@ inline_split_point(
 	while (offset < piece->length) {
 		/* The cluster: a character and the ones that continue it. */
 		end = text_cluster_end(piece->text, piece->length, offset);
-
-		/* A place inside what one character of the node's data became is not a cut. */
-		while (end < piece->length && inline_inside_expansion(piece, end))
-			end++;
 		cluster = 0;
 		for (at = offset; at < end; at += used) {
 			used = wb_utf16_decode(piece->text + at, piece->length - at, &code_point);

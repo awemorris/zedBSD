@@ -699,11 +699,11 @@ struct layout_tree {
 	uint64_t reuse_grafts;
 	uint64_t reuse_boxes;
 	/* The bytes of the arena counted as the process's layout memory when the tree was built (layout_release gives them back). */
+	size_t stats_bytes;
 	/* Whether a box of a vertical writing mode was made in this build (box_new): the build marks the boxes in one. */
 	int vertical_seen;
 	/* Whether a text box whose style has a text-transform was made in this build (box_new). */
 	int transform_seen;
-	size_t stats_bytes;
 	/*
 	 * Whether the flex containers remember the layouts of their items (during the layout of the root, and of the
 	 * boxes out of the flow, in their passes), the number of the pass (a record of another is no record), how many

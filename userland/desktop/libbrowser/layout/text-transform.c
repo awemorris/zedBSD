@@ -29,7 +29,6 @@
 
 #include <errno.h>
 #include <stdint.h>
-#include <string.h>
 
 static int transform_walk(struct layout_tree *tree, struct layout_box *box, uint32_t *previous, int depth);
 static int transform_text(struct layout_tree *tree, struct layout_box *box, uint32_t *previous);
