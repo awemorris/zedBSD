@@ -30,6 +30,28 @@
 #include <stdlib.h>
 #include <string.h>
 
+/*
+ * Under the address sanitizer a local whose address is taken may live in a
+ * fake frame outside the C stack (to find a use after return); the real
+ * frame keeps the fake frame's address, so the stack scan follows it there.
+ */
+#if defined(__SANITIZE_ADDRESS__)
+#define HEAP_FAKE_FRAMES	1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define HEAP_FAKE_FRAMES	1
+#endif
+#endif
+#if defined(PORTABLE_MSVC) && defined(HEAP_FAKE_FRAMES)
+#undef HEAP_FAKE_FRAMES
+#endif
+#ifndef HEAP_FAKE_FRAMES
+#define HEAP_FAKE_FRAMES	0
+#endif
+#if HEAP_FAKE_FRAMES
+#include <sanitizer/asan_interface.h>
+#endif
+
 #if defined(__clang__) && __GCC_ATOMIC_LLONG_LOCK_FREE != 2
 /*
  * Where an 8-byte atomic is not lock-free (i386), the C library's runtime
@@ -87,6 +109,9 @@ static void heap_note_range(struct vm_heap *heap, uintptr_t start, uintptr_t end
 static void heap_mark_roots(struct vm_heap *heap);
 PORTABLE_NOINLINE static void heap_scan_stack(struct vm_heap *heap);
 static void heap_scan_range(struct vm_heap *heap, const unsigned char *low, const unsigned char *high);
+#if HEAP_FAKE_FRAMES
+static void heap_scan_fake_frame(struct vm_heap *heap, void *fake_stack, uintptr_t word, const unsigned char *low, const unsigned char *high);
+#endif
 static void heap_drain(struct vm_heap *heap);
 static void heap_sweep(struct vm_heap *heap);
 static void heap_sweep_blocks(struct vm_heap *heap);
@@ -1520,7 +1545,8 @@ heap_scan_stack(
 	/*
 	 * The stack runs between this frame and the base, whichever way it grows.
 	 * The frame address is taken rather than a local's, which a sanitizer may
-	 * move to a stack of its own.
+	 * move to a stack of its own; the locals of the frames in the range that
+	 * the sanitizer did move are followed by heap_scan_range.
 	 */
 	here = PORTABLE_FRAME_ADDRESS();
 	low = here;
@@ -1550,6 +1576,12 @@ heap_scan_range(
 {
 	const unsigned char *cursor;
 	uintptr_t word;
+#if HEAP_FAKE_FRAMES
+	void *fake_stack;
+
+	/* The sanitizer's stack of fake frames, if this thread has one. */
+	fake_stack = __asan_get_current_fake_stack();
+#endif
 
 	/* Rounds the start up to a word boundary. */
 	cursor = (const unsigned char *)(((uintptr_t)low + sizeof(uintptr_t) - 1U) & ~(uintptr_t)(sizeof(uintptr_t) - 1U));
@@ -1558,9 +1590,58 @@ heap_scan_range(
 	while (cursor + sizeof(uintptr_t) <= high) {
 		word = *(const uintptr_t *)cursor;
 		vm_heap_mark_word(heap, word);
+#if HEAP_FAKE_FRAMES
+		/* A word that points into a fake frame of a live function leads to the locals kept there. */
+		if (fake_stack != NULL)
+			heap_scan_fake_frame(heap, fake_stack, word, low, high);
+#endif
 		cursor += sizeof(uintptr_t);
 	}
 }
+
+#if HEAP_FAKE_FRAMES
+/*
+ * Marks every cell a word of the fake frame the word points into points into.
+ *
+ * Only a frame whose real frame lies in [low, high) is read, which leaves out
+ * the old fake frames of functions that have returned.  The words read are
+ * the sanitizer's own memory, redzones among them; the scan is exempt.
+ */
+PORTABLE_NO_SANITIZE_SCAN
+static void
+heap_scan_fake_frame(
+	struct vm_heap *heap,
+	void *fake_stack,
+	uintptr_t word,
+	const unsigned char *low,
+	const unsigned char *high)
+{
+	void *real;
+	void *frame_low;
+	void *frame_high;
+	const unsigned char *cursor;
+	const unsigned char *end;
+
+	/* Takes only a word that points into a fake frame. */
+	frame_low = NULL;
+	frame_high = NULL;
+	real = __asan_addr_is_in_fake_stack(fake_stack, (void *)word, &frame_low, &frame_high);
+	if (real == NULL)
+		return;
+
+	/* Takes only a frame of a function still running on the scanned stack. */
+	if ((uintptr_t)real < (uintptr_t)low || (uintptr_t)real > (uintptr_t)high)
+		return;
+
+	/* Reads every aligned word of the frame and marks the cell it points into. */
+	cursor = (const unsigned char *)(((uintptr_t)frame_low + sizeof(uintptr_t) - 1U) & ~(uintptr_t)(sizeof(uintptr_t) - 1U));
+	end = (const unsigned char *)frame_high;
+	while (cursor + sizeof(uintptr_t) <= end) {
+		vm_heap_mark_word(heap, *(const uintptr_t *)cursor);
+		cursor += sizeof(uintptr_t);
+	}
+}
+#endif
 
 /* Traces the marked cells until no cell waits. */
 static void
