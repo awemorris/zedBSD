@@ -37,6 +37,39 @@
 #define ENCODING_SJIS_PRIVATE_FIRST	8836L
 #define ENCODING_SJIS_PRIVATE_LAST	10715L
 
+/* The first and the last pointer of the JIS X 0208 index that Shift_JIS and ISO-2022-JP encode nothing to (the decoder reads them as the user-defined area). */
+#define ENCODING_SJIS_EXCLUDED_FIRST	8272L
+#define ENCODING_SJIS_EXCLUDED_LAST	8835L
+
+/* The first pointer of the Big5 index that is encoded to: the pointers before it are the lead bytes below 0xA1. */
+#define ENCODING_BIG5_FIRST	5024U
+
+/*
+ * The character sets the ISO-2022-JP encoder has selected.
+ *
+ * The encoder writes an escape sequence whenever a character is of a set
+ * other than the selected one.
+ */
+enum encoding_encode_set {
+	ENCODE_SET_ASCII = 0,	/* ASCII, where it starts and ends */
+	ENCODE_SET_ROMAN,	/* JIS X 0201 Roman, which has the yen sign and the overline */
+	ENCODE_SET_JIS0208	/* JIS X 0208, the pairs of bytes */
+};
+
+/*
+ * The full-width code point ISO-2022-JP writes for each half-width katakana
+ * (U+FF61 to U+FF9F), which the encoding has no byte for.
+ *
+ * It is the Encoding Standard's index ISO-2022-JP katakana.
+ */
+static const uint16_t encoding_iso2022_katakana[63] = {
+	0x3002, 0x300C, 0x300D, 0x3001, 0x30FB, 0x30F2, 0x30A1, 0x30A3, 0x30A5, 0x30A7, 0x30A9, 0x30E3, 0x30E5,
+	0x30E7, 0x30C3, 0x30FC, 0x30A2, 0x30A4, 0x30A6, 0x30A8, 0x30AA, 0x30AB, 0x30AD, 0x30AF, 0x30B1, 0x30B3,
+	0x30B5, 0x30B7, 0x30B9, 0x30BB, 0x30BD, 0x30BF, 0x30C1, 0x30C4, 0x30C6, 0x30C8, 0x30CA, 0x30CB, 0x30CC,
+	0x30CD, 0x30CE, 0x30CF, 0x30D2, 0x30D5, 0x30D8, 0x30DB, 0x30DE, 0x30DF, 0x30E0, 0x30E1, 0x30E2, 0x30E4,
+	0x30E6, 0x30E8, 0x30E9, 0x30EA, 0x30EB, 0x30EC, 0x30ED, 0x30EF, 0x30F3, 0x309B, 0x309C
+};
+
 /*
  * The states of the ISO-2022-JP decoder.
  *
@@ -72,6 +105,17 @@ static int encoding_step_gb18030(struct wb_decoder *decoder, int byte, struct wb
 static uint32_t encoding_gb18030_ranges(long pointer);
 static int encoding_step_big5(struct wb_decoder *decoder, int byte, struct wb_units *out);
 static int encoding_step_euc_kr(struct wb_decoder *decoder, int byte, struct wb_units *out);
+static long encoding_index_find(const uint16_t *index, size_t count, uint32_t code_point, long skip_first, long skip_last);
+static int encoding_encode_point(int encoding, uint32_t code_point, struct wb_buffer *out, int *mapped);
+static int encoding_encode_single_byte(int encoding, uint32_t code_point, struct wb_buffer *out, int *mapped);
+static int encoding_encode_user_defined(uint32_t code_point, struct wb_buffer *out, int *mapped);
+static int encoding_encode_shift_jis(uint32_t code_point, struct wb_buffer *out, int *mapped);
+static int encoding_encode_euc_jp(uint32_t code_point, struct wb_buffer *out, int *mapped);
+static int encoding_encode_iso2022(int *set, uint32_t *code_point, struct wb_buffer *out, int *mapped);
+static int encoding_encode_euc_kr(uint32_t code_point, struct wb_buffer *out, int *mapped);
+static int encoding_encode_gb18030(uint32_t code_point, int gbk, struct wb_buffer *out, int *mapped);
+static uint32_t encoding_big5_point(size_t pointer);
+static int encoding_encode_big5(uint32_t code_point, struct wb_buffer *out, int *mapped);
 
 /*
  * Returns the encoding a label names, or WB_ENCODING_NONE.
@@ -517,6 +561,144 @@ wb_encoding_decode(
 		return error;
 
 	/* Succeeded: the text is at the end of out. */
+	return 0;
+}
+
+/*
+ * Returns the encoding the Encoding Standard's "get an output encoding"
+ * gives for an encoding.
+ *
+ * The decoders of replacement and of UTF-16 have no encoder; text goes out
+ * as UTF-8 for them, and for a value that is not an encoding.
+ */
+int
+wb_encoding_output(
+	int encoding)
+{
+	/* No encoder of their own. */
+	if (encoding == WB_ENCODING_REPLACEMENT || encoding == WB_ENCODING_UTF_16BE || encoding == WB_ENCODING_UTF_16LE)
+		return WB_ENCODING_UTF_8;
+
+	/* A value that is not an encoding. */
+	if (!wb_encoding_decodes(encoding))
+		return WB_ENCODING_UTF_8;
+
+	/* The others encode as they decode. */
+	return encoding;
+}
+
+/*
+ * Encodes text in an encoding, as the Encoding Standard's encoders do with
+ * the "html" error mode (the encoders are those of the standard's "get an
+ * encoder" for each encoding).
+ *
+ * A character the encoding cannot hold is written as the decimal character
+ * reference "&#N;".  A lone surrogate is U+FFFD first.
+ */
+int
+wb_encoding_encode(
+	int encoding,
+	const uint16_t *units,
+	size_t length,
+	struct wb_buffer *out)
+{
+	uint32_t code_point;
+	size_t position;
+	size_t used;
+	int set;
+	int mapped;
+	int error;
+
+	/* The encoding that encodes for this one. */
+	encoding = wb_encoding_output(encoding);
+
+	/* UTF-8 holds every character. */
+	if (encoding == WB_ENCODING_UTF_8)
+		return wb_units_to_utf8(units, length, out);
+
+	/* Each character in turn; ISO-2022-JP keeps the character set the last one left it in. */
+	set = ENCODE_SET_ASCII;
+	position = 0;
+	while (position < length) {
+		used = wb_utf16_decode(units + position, length - position, &code_point);
+		position += used;
+		if (code_point >= 0xD800U && code_point <= 0xDFFFU)
+			code_point = ENCODING_REPLACEMENT_CHARACTER;
+
+		/* One character, in the encoding's bytes. */
+		mapped = 1;
+		if (encoding == WB_ENCODING_ISO_2022_JP) {
+			error = encoding_encode_iso2022(&set, &code_point, out, &mapped);
+		} else {
+			error = encoding_encode_point(encoding, code_point, out, &mapped);
+		}
+		if (error != 0)
+			return error;
+
+		/* A character the encoding cannot hold is written as a character reference. */
+		if (!mapped) {
+			error = wb_buffer_printf(out, "&#%lu;", (unsigned long)code_point);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* ISO-2022-JP ends in ASCII. */
+	if (set != ENCODE_SET_ASCII)
+		return wb_buffer_append_string(out, "\033(B");
+
+	/* Succeeded: the bytes are at the end of out. */
+	return 0;
+}
+
+/*
+ * Encodes one name or value as the application/x-www-form-urlencoded
+ * serializer does.
+ *
+ * The text goes through wb_encoding_encode; of the bytes, letters, digits
+ * and *-._ stay, a space is "+", and the others are "%" and two upper-case
+ * hexadecimal digits.
+ */
+int
+wb_encoding_form_urlencode(
+	int encoding,
+	const uint16_t *units,
+	size_t length,
+	struct wb_buffer *out)
+{
+	static const char hex[] = "0123456789ABCDEF";
+	struct wb_buffer bytes;
+	size_t index;
+	unsigned char byte;
+	int kept;
+	int error;
+
+	/* The text in the encoding's bytes. */
+	wb_buffer_init(&bytes);
+	error = wb_encoding_encode(encoding, units, length, &bytes);
+
+	/* Each byte, kept, as a plus sign, or percent-encoded. */
+	for (index = 0; index < bytes.length && error == 0; index++) {
+		byte = bytes.data[index];
+		kept = (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9')
+		    || byte == '*' || byte == '-' || byte == '.' || byte == '_';
+		if (kept) {
+			error = wb_buffer_append_byte(out, byte);
+		} else if (byte == ' ') {
+			error = wb_buffer_append_byte(out, '+');
+		} else {
+			error = wb_buffer_append_byte(out, '%');
+			if (error == 0)
+				error = wb_buffer_append_byte(out, (unsigned char)hex[byte >> 4]);
+			if (error == 0)
+				error = wb_buffer_append_byte(out, (unsigned char)hex[byte & 0x0FU]);
+		}
+	}
+	wb_buffer_release(&bytes);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the serialized text is at the end of out. */
 	return 0;
 }
 
@@ -1375,4 +1557,477 @@ encoding_step_euc_kr(
 
 	/* Any other byte is an error. */
 	return encoding_emit_error(decoder, out);
+}
+
+/*
+ * Finds the first pointer of an index whose code point is the one asked for.
+ *
+ * Pointers from skip_first to skip_last are not looked at (the standard
+ * excludes some of the JIS X 0208 index); a negative skip_first looks at all.
+ * Returns the pointer, or -1.
+ */
+static long
+encoding_index_find(
+	const uint16_t *index,
+	size_t count,
+	uint32_t code_point,
+	long skip_first,
+	long skip_last)
+{
+	size_t pointer;
+
+	/* The index holds 16 bits of a code point; the others are not in it. */
+	if (code_point > 0xFFFFU)
+		return -1L;
+
+	/* The first match. */
+	for (pointer = 0; pointer < count; pointer++) {
+		if (skip_first >= 0L && (long)pointer >= skip_first && (long)pointer <= skip_last)
+			continue;
+		if (index[pointer] == code_point)
+			return (long)pointer;
+	}
+	return -1L;
+}
+
+/* Encodes one character of an encoding that keeps no state: the bytes are appended, or *mapped is set to 0 and nothing is. */
+static int
+encoding_encode_point(
+	int encoding,
+	uint32_t code_point,
+	struct wb_buffer *out,
+	int *mapped)
+{
+	/* The single-byte encodings share one encoder. */
+	if (encoding >= WB_ENCODING_SINGLE_BYTE_FIRST
+	    && encoding < WB_ENCODING_SINGLE_BYTE_FIRST + WB_ENCODING_SINGLE_BYTE_COUNT)
+		return encoding_encode_single_byte(encoding, code_point, out, mapped);
+
+	/* The others each have an encoder of their own. */
+	switch (encoding) {
+	case WB_ENCODING_X_USER_DEFINED:
+		return encoding_encode_user_defined(code_point, out, mapped);
+	case WB_ENCODING_SHIFT_JIS:
+		return encoding_encode_shift_jis(code_point, out, mapped);
+	case WB_ENCODING_EUC_JP:
+		return encoding_encode_euc_jp(code_point, out, mapped);
+	case WB_ENCODING_EUC_KR:
+		return encoding_encode_euc_kr(code_point, out, mapped);
+	case WB_ENCODING_GBK:
+		return encoding_encode_gb18030(code_point, 1, out, mapped);
+	case WB_ENCODING_GB18030:
+		return encoding_encode_gb18030(code_point, 0, out, mapped);
+	case WB_ENCODING_BIG5:
+		return encoding_encode_big5(code_point, out, mapped);
+	default:
+		break;
+	}
+
+	/* An encoding that has no encoder holds nothing. */
+	*mapped = 0;
+	return 0;
+}
+
+/* Encodes one character of a single-byte encoding: ASCII is itself, the rest is found in the encoding's table. */
+static int
+encoding_encode_single_byte(
+	int encoding,
+	uint32_t code_point,
+	struct wb_buffer *out,
+	int *mapped)
+{
+	const uint16_t *table;
+	size_t index;
+
+	/* ASCII is the same in all of them. */
+	if (code_point < 0x80U)
+		return wb_buffer_append_byte(out, (unsigned char)code_point);
+
+	/* The first byte whose table entry is the code point. */
+	table = wb_encoding_single_byte[encoding - WB_ENCODING_SINGLE_BYTE_FIRST];
+	for (index = 0; index < 128U; index++) {
+		if (table[index] == code_point)
+			return wb_buffer_append_byte(out, (unsigned char)(0x80U + index));
+	}
+
+	/* None has it. */
+	*mapped = 0;
+	return 0;
+}
+
+/* Encodes one character of x-user-defined: ASCII is itself, U+F780 to U+F7FF are the bytes 0x80 to 0xFF. */
+static int
+encoding_encode_user_defined(
+	uint32_t code_point,
+	struct wb_buffer *out,
+	int *mapped)
+{
+	/* ASCII is itself. */
+	if (code_point < 0x80U)
+		return wb_buffer_append_byte(out, (unsigned char)code_point);
+
+	/* The private use area is the bytes past ASCII. */
+	if (code_point >= 0xF780U && code_point <= 0xF7FFU)
+		return wb_buffer_append_byte(out, (unsigned char)(code_point - 0xF780U + 0x80U));
+
+	/* Nothing else. */
+	*mapped = 0;
+	return 0;
+}
+
+/* Encodes one character of Shift_JIS: single bytes, the half-width katakana and pairs of the JIS X 0208 index. */
+static int
+encoding_encode_shift_jis(
+	uint32_t code_point,
+	struct wb_buffer *out,
+	int *mapped)
+{
+	long pointer;
+	unsigned lead;
+	unsigned trail;
+	unsigned offset;
+	int error;
+
+	/* ASCII and U+0080 are themselves. */
+	if (code_point <= 0x80U)
+		return wb_buffer_append_byte(out, (unsigned char)code_point);
+
+	/* The yen sign and the overline take the places of two ASCII characters. */
+	if (code_point == 0x00A5U)
+		return wb_buffer_append_byte(out, 0x5C);
+	if (code_point == 0x203EU)
+		return wb_buffer_append_byte(out, 0x7E);
+
+	/* The half-width katakana are the bytes 0xA1 to 0xDF. */
+	if (code_point >= 0xFF61U && code_point <= 0xFF9FU)
+		return wb_buffer_append_byte(out, (unsigned char)(code_point - 0xFF61U + 0xA1U));
+
+	/* The minus sign is the full-width one. */
+	if (code_point == 0x2212U)
+		code_point = 0xFF0DU;
+
+	/* The first pointer of the JIS X 0208 index that has it, but for the ones the decoder gives to the user-defined area. */
+	pointer = encoding_index_find(wb_encoding_jis0208, wb_encoding_jis0208_count, code_point, ENCODING_SJIS_EXCLUDED_FIRST, ENCODING_SJIS_EXCLUDED_LAST);
+	if (pointer < 0L) {
+		*mapped = 0;
+		return 0;
+	}
+
+	/* The pair of bytes the decoder reads as that pointer. */
+	lead = (unsigned)(pointer / 188L);
+	trail = (unsigned)(pointer % 188L);
+	lead += lead < 0x1FU ? 0x81U : 0xC1U;
+	offset = trail < 0x3FU ? 0x40U : 0x41U;
+	error = wb_buffer_append_byte(out, (unsigned char)lead);
+	if (error == 0)
+		error = wb_buffer_append_byte(out, (unsigned char)(trail + offset));
+	return error;
+}
+
+/* Encodes one character of EUC-JP: single bytes, the half-width katakana and pairs of the JIS X 0208 index. */
+static int
+encoding_encode_euc_jp(
+	uint32_t code_point,
+	struct wb_buffer *out,
+	int *mapped)
+{
+	long pointer;
+	int error;
+
+	/* ASCII is itself. */
+	if (code_point < 0x80U)
+		return wb_buffer_append_byte(out, (unsigned char)code_point);
+
+	/* The yen sign and the overline take the places of two ASCII characters. */
+	if (code_point == 0x00A5U)
+		return wb_buffer_append_byte(out, 0x5C);
+	if (code_point == 0x203EU)
+		return wb_buffer_append_byte(out, 0x7E);
+
+	/* The half-width katakana follow 0x8E. */
+	if (code_point >= 0xFF61U && code_point <= 0xFF9FU) {
+		error = wb_buffer_append_byte(out, 0x8E);
+		if (error == 0)
+			error = wb_buffer_append_byte(out, (unsigned char)(code_point - 0xFF61U + 0xA1U));
+		return error;
+	}
+
+	/* The minus sign is the full-width one. */
+	if (code_point == 0x2212U)
+		code_point = 0xFF0DU;
+
+	/* The first pointer of the JIS X 0208 index that has it. */
+	pointer = encoding_index_find(wb_encoding_jis0208, wb_encoding_jis0208_count, code_point, -1L, -1L);
+	if (pointer < 0L) {
+		*mapped = 0;
+		return 0;
+	}
+
+	/* The pair of bytes the decoder reads as that pointer. */
+	error = wb_buffer_append_byte(out, (unsigned char)(0xA1L + pointer / 94L));
+	if (error == 0)
+		error = wb_buffer_append_byte(out, (unsigned char)(0xA1L + pointer % 94L));
+	return error;
+}
+
+/*
+ * Encodes one character of ISO-2022-JP, which keeps the character set it
+ * last selected in *set: an escape sequence is written before a character
+ * of another set, and before a character reference that follows a JIS X
+ * 0208 one.
+ *
+ * *code_point becomes U+FFFD for the controls the encoding cannot carry.
+ */
+static int
+encoding_encode_iso2022(
+	int *set,
+	uint32_t *code_point,
+	struct wb_buffer *out,
+	int *mapped)
+{
+	long pointer;
+	int error;
+
+	/* The shift controls and escape are not text in ASCII and Roman. */
+	if (*set != ENCODE_SET_JIS0208 && (*code_point == 0x0EU || *code_point == 0x0FU || *code_point == 0x1BU)) {
+		*code_point = ENCODING_REPLACEMENT_CHARACTER;
+		*mapped = 0;
+		return 0;
+	}
+
+	/* ASCII in the ASCII set. */
+	if (*set == ENCODE_SET_ASCII && *code_point < 0x80U)
+		return wb_buffer_append_byte(out, (unsigned char)*code_point);
+
+	/* In the Roman set the yen sign and the overline are 0x5C and 0x7E, and the rest of ASCII is itself. */
+	if (*set == ENCODE_SET_ROMAN) {
+		if (*code_point < 0x80U && *code_point != 0x5CU && *code_point != 0x7EU)
+			return wb_buffer_append_byte(out, (unsigned char)*code_point);
+		if (*code_point == 0x00A5U)
+			return wb_buffer_append_byte(out, 0x5C);
+		if (*code_point == 0x203EU)
+			return wb_buffer_append_byte(out, 0x7E);
+	}
+
+	/* ASCII from another set goes back to the ASCII set first. */
+	if (*code_point < 0x80U) {
+		*set = ENCODE_SET_ASCII;
+		error = wb_buffer_append_string(out, "\033(B");
+		if (error == 0)
+			error = wb_buffer_append_byte(out, (unsigned char)*code_point);
+		return error;
+	}
+
+	/* The yen sign and the overline are in the Roman set. */
+	if (*code_point == 0x00A5U || *code_point == 0x203EU) {
+		*set = ENCODE_SET_ROMAN;
+		error = wb_buffer_append_string(out, "\033(J");
+		if (error == 0)
+			error = wb_buffer_append_byte(out, *code_point == 0x00A5U ? 0x5C : 0x7E);
+		return error;
+	}
+
+	/* The minus sign is the full-width one; the half-width katakana are written as the full-width ones. */
+	if (*code_point == 0x2212U)
+		*code_point = 0xFF0DU;
+	if (*code_point >= 0xFF61U && *code_point <= 0xFF9FU)
+		*code_point = encoding_iso2022_katakana[*code_point - 0xFF61U];
+
+	/* The first pointer of the JIS X 0208 index that has it, but for the ones the decoder gives to the user-defined area. */
+	pointer = encoding_index_find(wb_encoding_jis0208, wb_encoding_jis0208_count, *code_point, ENCODING_SJIS_EXCLUDED_FIRST, ENCODING_SJIS_EXCLUDED_LAST);
+	if (pointer < 0L) {
+		/* A character that is not in the index becomes a reference, which is ASCII: out of the JIS X 0208 set first. */
+		if (*set == ENCODE_SET_JIS0208) {
+			*set = ENCODE_SET_ASCII;
+			error = wb_buffer_append_string(out, "\033(B");
+			if (error != 0)
+				return error;
+		}
+		*mapped = 0;
+		return 0;
+	}
+
+	/* The JIS X 0208 set, selected when the last character was of another. */
+	if (*set != ENCODE_SET_JIS0208) {
+		*set = ENCODE_SET_JIS0208;
+		error = wb_buffer_append_string(out, "\033$B");
+		if (error != 0)
+			return error;
+	}
+
+	/* The pair of bytes the decoder reads as that pointer. */
+	error = wb_buffer_append_byte(out, (unsigned char)(0x21L + pointer / 94L));
+	if (error == 0)
+		error = wb_buffer_append_byte(out, (unsigned char)(0x21L + pointer % 94L));
+	return error;
+}
+
+/* Encodes one character of EUC-KR: ASCII and pairs of the index. */
+static int
+encoding_encode_euc_kr(
+	uint32_t code_point,
+	struct wb_buffer *out,
+	int *mapped)
+{
+	long pointer;
+	int error;
+
+	/* ASCII is itself. */
+	if (code_point < 0x80U)
+		return wb_buffer_append_byte(out, (unsigned char)code_point);
+
+	/* The first pointer of the index that has it. */
+	pointer = encoding_index_find(wb_encoding_euc_kr, wb_encoding_euc_kr_count, code_point, -1L, -1L);
+	if (pointer < 0L) {
+		*mapped = 0;
+		return 0;
+	}
+
+	/* The pair of bytes the decoder reads as that pointer. */
+	error = wb_buffer_append_byte(out, (unsigned char)(0x81L + pointer / 190L));
+	if (error == 0)
+		error = wb_buffer_append_byte(out, (unsigned char)(0x41L + pointer % 190L));
+	return error;
+}
+
+/*
+ * Encodes one character of gb18030, or of GBK (which is the same but for
+ * the euro sign, and holds no four-byte sequence).
+ */
+static int
+encoding_encode_gb18030(
+	uint32_t code_point,
+	int gbk,
+	struct wb_buffer *out,
+	int *mapped)
+{
+	long pointer;
+	unsigned trail;
+	unsigned offset;
+	size_t low;
+	size_t high;
+	size_t middle;
+	int error;
+
+	/* ASCII is itself. */
+	if (code_point < 0x80U)
+		return wb_buffer_append_byte(out, (unsigned char)code_point);
+
+	/* One private use character is left out of both. */
+	if (code_point == 0xE5E5U) {
+		*mapped = 0;
+		return 0;
+	}
+
+	/* GBK has the euro sign as a byte of its own. */
+	if (gbk && code_point == 0x20ACU)
+		return wb_buffer_append_byte(out, 0x80);
+
+	/* The first pointer of the index that has it: two bytes. */
+	pointer = encoding_index_find(wb_encoding_gb18030, wb_encoding_gb18030_count, code_point, -1L, -1L);
+	if (pointer >= 0L) {
+		trail = (unsigned)(pointer % 190L);
+		offset = trail < 0x3FU ? 0x40U : 0x41U;
+		error = wb_buffer_append_byte(out, (unsigned char)(0x81L + pointer / 190L));
+		if (error == 0)
+			error = wb_buffer_append_byte(out, (unsigned char)(trail + offset));
+		return error;
+	}
+
+	/* GBK has no four-byte sequences. */
+	if (gbk) {
+		*mapped = 0;
+		return 0;
+	}
+
+	/* The pointer of the four-byte ranges: one exception, the supplementary planes, or the last range at or before the code point. */
+	if (code_point == 0xE7C7U) {
+		pointer = 7457L;
+	} else if (code_point >= 0x10000U) {
+		pointer = 189000L + (long)(code_point - 0x10000U);
+	} else {
+		low = 0;
+		high = wb_encoding_gb18030_ranges_count;
+		while (high - low > 1U) {
+			middle = low + (high - low) / 2U;
+			if (wb_encoding_gb18030_ranges[middle][1] <= code_point)
+				low = middle;
+			else
+				high = middle;
+		}
+		pointer = (long)wb_encoding_gb18030_ranges[low][0] + (long)(code_point - wb_encoding_gb18030_ranges[low][1]);
+	}
+
+	/* The four bytes the decoder reads as that pointer. */
+	error = wb_buffer_append_byte(out, (unsigned char)(0x81L + pointer / 12600L));
+	if (error == 0)
+		error = wb_buffer_append_byte(out, (unsigned char)(0x30L + pointer % 12600L / 1260L));
+	if (error == 0)
+		error = wb_buffer_append_byte(out, (unsigned char)(0x81L + pointer % 1260L / 10L));
+	if (error == 0)
+		error = wb_buffer_append_byte(out, (unsigned char)(0x30L + pointer % 10L));
+	return error;
+}
+
+/* Returns the code point of a pointer of the Big5 index (the flag of plane 2 adds what the 16 bits kept leave out), or 0 for a pointer that has none. */
+static uint32_t
+encoding_big5_point(
+	size_t pointer)
+{
+	uint32_t code_point;
+
+	/* A pointer that has none. */
+	code_point = wb_encoding_big5[pointer];
+	if (code_point == 0U)
+		return 0;
+
+	/* The flag. */
+	if ((wb_encoding_big5_plane2[pointer >> 3] >> (pointer & 7U)) & 1U)
+		code_point += 0x20000U;
+	return code_point;
+}
+
+/* Encodes one character of Big5: ASCII and pairs of the index. */
+static int
+encoding_encode_big5(
+	uint32_t code_point,
+	struct wb_buffer *out,
+	int *mapped)
+{
+	size_t pointer;
+	size_t found;
+	unsigned trail;
+	unsigned offset;
+	int last;
+	int error;
+
+	/* ASCII is itself. */
+	if (code_point < 0x80U)
+		return wb_buffer_append_byte(out, (unsigned char)code_point);
+
+	/* Six characters have more than one pointer, and the last is the one the standard takes. */
+	last = code_point == 0x2550U || code_point == 0x255EU || code_point == 0x2561U || code_point == 0x256AU
+	    || code_point == 0x5341U || code_point == 0x5345U;
+
+	/* The first pointer (or that last one) of the index, from the pointer the lead byte 0xA1 starts. */
+	found = 0;
+	for (pointer = ENCODING_BIG5_FIRST; pointer < wb_encoding_big5_count; pointer++) {
+		if (encoding_big5_point(pointer) != code_point)
+			continue;
+		found = pointer;
+		if (!last)
+			break;
+	}
+	if (found == 0) {
+		*mapped = 0;
+		return 0;
+	}
+
+	/* The pair of bytes the decoder reads as that pointer. */
+	trail = (unsigned)(found % 157U);
+	offset = trail < 0x3FU ? 0x40U : 0x62U;
+	error = wb_buffer_append_byte(out, (unsigned char)(0x81U + found / 157U));
+	if (error == 0)
+		error = wb_buffer_append_byte(out, (unsigned char)(trail + offset));
+	return error;
 }

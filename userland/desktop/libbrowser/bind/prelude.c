@@ -57,6 +57,8 @@ static int prelude_frame_element(struct vm_realm *realm, vm_value this_value, co
 static int prelude_scroll_fragment(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fire(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_element_target(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_form_query(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_form_units(struct vm_realm *realm, vm_value value, struct wb_units *units);
 static int prelude_set_follower(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_submitter(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_node_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -831,6 +833,121 @@ prelude_element_target(
 	if (target != NULL)
 		*result = vm_value_cell(target);
 	return 0;
+}
+
+/*
+ * formQuery(form, pairs): the entries of a form (an array of [name, value] strings) as the query of its submission,
+ * "name=value" joined with "&", each name and value serialized as application/x-www-form-urlencoded in the encoding
+ * the form is submitted in (accept-charset, else its document's).  A value that is not a form throws a TypeError.
+ */
+static int
+prelude_form_query(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	struct vm_object *list;
+	struct vm_object *pair;
+	struct vm_string *string;
+	struct wb_buffer query;
+	struct wb_units units;
+	vm_value length_value;
+	vm_value item;
+	double length;
+	size_t index;
+	int encoding;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only a form has an encoding to submit in. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT || ((struct dom_element *)node)->tag != DOM_TAG_FORM)
+		return vm_throw_type_error(realm, "formQuery: parameter 1 is not a form.");
+	encoding = dom_form_encoding((struct dom_element *)node);
+
+	/* The pairs. */
+	if (!vm_value_is_object(js_argument(args, count, 1)))
+		return vm_throw_type_error(realm, "formQuery: parameter 2 is not an array.");
+	list = (struct vm_object *)vm_value_as_cell(js_argument(args, count, 1));
+	status = vm_get(realm, vm_value_cell(list), vm_value_cell(vm_atom_from_ascii(realm->heap, "length")), &length_value);
+	if (status != 0)
+		return status;
+	status = vm_to_number(realm, length_value, &length);
+	if (status != 0)
+		return status;
+
+	/* Each pair, name=value. */
+	wb_buffer_init(&query);
+	wb_units_init(&units);
+	status = 0;
+	for (index = 0; index < (size_t)length && status == 0; index++) {
+		status = vm_get(realm, vm_value_cell(list), vm_value_int32((int32_t)index), &item);
+		if (status != 0)
+			break;
+		if (!vm_value_is_object(item)) {
+			status = vm_throw_type_error(realm, "formQuery: an entry is not an array.");
+			break;
+		}
+		pair = (struct vm_object *)vm_value_as_cell(item);
+
+		/* The separator, and the name. */
+		if (query.length != 0)
+			status = wb_buffer_append_byte(&query, '&');
+		if (status == 0)
+			status = vm_get(realm, vm_value_cell(pair), vm_value_int32(0), &item);
+		if (status == 0)
+			status = prelude_form_units(realm, item, &units);
+		if (status == 0)
+			status = wb_encoding_form_urlencode(encoding, units.data, units.length, &query);
+
+		/* The equals sign, and the value. */
+		if (status == 0)
+			status = wb_buffer_append_byte(&query, '=');
+		if (status == 0)
+			status = vm_get(realm, vm_value_cell(pair), vm_value_int32(1), &item);
+		if (status == 0)
+			status = prelude_form_units(realm, item, &units);
+		if (status == 0)
+			status = wb_encoding_form_urlencode(encoding, units.data, units.length, &query);
+	}
+	wb_units_release(&units);
+	if (status != 0) {
+		wb_buffer_release(&query);
+		return status;
+	}
+
+	/* Succeeded: the query is ASCII. */
+	string = vm_string_from_utf8(realm->heap, query.data == NULL ? "" : (const char *)query.data, query.length);
+	wb_buffer_release(&query);
+	if (string == NULL)
+		return ENOMEM;
+	*result = vm_value_cell(string);
+	return 0;
+}
+
+/* Reads a value as a string into units (replacing what they held). */
+static int
+prelude_form_units(
+	struct vm_realm *realm,
+	vm_value value,
+	struct wb_units *units)
+{
+	struct vm_string *string;
+	int status;
+
+	/* The value as a string. */
+	status = bind_to_string(realm, value, &string);
+	if (status != 0)
+		return status;
+
+	/* Its units. */
+	wb_units_clear(units);
+	status = vm_string_append_units(string, units);
+	return status;
 }
 
 /* setFormSubmitter(function): the function bind_submit_form calls with a form, its submitter and whether the user started it after the submit event. */
@@ -2889,6 +3006,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "elementTarget", 2, prelude_element_target, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "elementTarget", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "formQuery", 2, prelude_form_query, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "formQuery", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setHyperlinkFollower", 1, prelude_set_follower, NULL, &function);
 	if (status == 0)

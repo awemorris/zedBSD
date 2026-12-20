@@ -8,6 +8,7 @@
 /* Ordinary-tree form ownership follows current ancestry, IDs and explicit form attributes. */
 
 #include "dom/dom.h"
+#include "base/encoding.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -21,10 +22,64 @@ static void form_past_remove(struct dom_past_names *names, size_t index);
 static int form_edit_state(const struct dom_element *element);
 static int form_equal_folded(const struct vm_string *string, const char *ascii);
 
+/* The most units of a label of accept-charset that is looked at; a longer one names no encoding. */
+#define FORM_LABEL_MAX	64U
+
 /* What an element's contenteditable says of it: nothing of its own, editable, or not editable. */
 #define FORM_EDIT_INHERIT	0
 #define FORM_EDIT_ON		1
 #define FORM_EDIT_OFF		2
+
+/*
+ * Returns the encoding a form is submitted in.
+ *
+ * It is the first label of the form's accept-charset (separated by ASCII
+ * white space and commas) that names an encoding, else the encoding of the
+ * form's document; replacement and UTF-16 are UTF-8.  This is the HTML
+ * Standard's "pick an encoding for the form".
+ */
+int
+dom_form_encoding(
+	const struct dom_element *form)
+{
+	struct vm_string *label;
+	uint16_t token[FORM_LABEL_MAX];
+	size_t index;
+	size_t length;
+	uint16_t unit;
+	int encoding;
+
+	/* The labels of accept-charset, in order. */
+	label = dom_attribute_ascii(form, "accept-charset");
+	length = 0;
+	for (index = 0; label != NULL && index <= label->length; index++) {
+		unit = 0;
+		if (index < label->length)
+			unit = vm_string_at(label, index);
+
+		/* A label ends at white space, a comma or the end of the value. */
+		if (index == label->length || unit == ' ' || unit == '\t' || unit == '\n' || unit == '\f' || unit == '\r' || unit == ',') {
+			encoding = WB_ENCODING_NONE;
+			if (length != 0 && length <= FORM_LABEL_MAX)
+				encoding = wb_encoding_from_label(token, length);
+			if (encoding != WB_ENCODING_NONE)
+				return wb_encoding_output(encoding);
+			length = 0;
+			continue;
+		}
+
+		/* A label too long to name an encoding is counted but not kept. */
+		if (length < FORM_LABEL_MAX)
+			token[length] = unit;
+		length++;
+	}
+
+	/* The document's encoding. */
+	encoding = WB_ENCODING_UTF_8;
+	if (form->node.document != NULL)
+		encoding = form->node.document->character_set;
+	return wb_encoding_output(encoding);
+}
 
 /*
  * Classifies built-in listed controls by actual namespace and exact local name.

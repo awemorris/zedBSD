@@ -192,4 +192,27 @@ int wb_decoder_feed(struct wb_decoder *decoder, const unsigned char *bytes, size
  */
 int wb_encoding_decode(int encoding, const unsigned char *bytes, size_t length, struct wb_units *out, int *used);
 
+/*
+ * Returns the encoding the Encoding Standard's "get an output encoding"
+ * gives for an encoding: replacement, UTF-16BE and UTF-16LE give UTF-8.
+ */
+int wb_encoding_output(int encoding);
+
+/*
+ * Encodes text in an encoding, appending the bytes to out.
+ *
+ * A lone surrogate is U+FFFD, and a character the encoding cannot hold is
+ * written as the decimal character reference "&#N;" (the standard's "html"
+ * error mode).  Returns 0, or ENOMEM.
+ */
+int wb_encoding_encode(int encoding, const uint16_t *units, size_t length, struct wb_buffer *out);
+
+/*
+ * Appends one name or value as application/x-www-form-urlencoded to out:
+ * the text as wb_encoding_encode makes it, then its letters, digits and
+ * "*-._" kept, a space as "+" and each other byte as "%" and two upper-case
+ * hexadecimal digits.  Returns 0, or ENOMEM.
+ */
+int wb_encoding_form_urlencode(int encoding, const uint16_t *units, size_t length, struct wb_buffer *out);
+
 #endif

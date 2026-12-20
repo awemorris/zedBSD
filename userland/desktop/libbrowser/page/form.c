@@ -17,8 +17,8 @@
  * are not disabled, the submitter among the buttons, checked checkboxes
  * and radio buttons, a select's chosen option), encodes them as
  * application/x-www-form-urlencoded in the form's character encoding
- * (UTF-8, or windows-1252 with the characters it lacks written as
- * "&#N;"), and gives the view the action with that query to follow.  Only
+ * (accept-charset, or the document's; the characters it lacks are written
+ * as "&#N;"), and gives the view the action with that query to follow.  Only
  * GET is submitted in this pass.
  *
  * An input method (ws090-p025) composes text at the caret of a text field
@@ -29,6 +29,7 @@
  */
 
 #include "page/page.h"
+#include "base/encoding.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -40,12 +41,6 @@
 
 /* The most characters a field takes when maxlength says nothing. */
 #define FORM_LENGTH_MAX		524288U
-
-/* The encodings a form is submitted in. */
-enum form_encoding {
-	FORM_UTF8,
-	FORM_WINDOWS_1252
-};
 
 /* The editing a key asks of a text control. */
 enum form_edit {
@@ -98,10 +93,6 @@ static int form_clear_group(struct dom_element *element);
 static int form_entries(struct dom_element *form, struct dom_element *submitter, int encoding, struct wb_buffer *query);
 static int form_entry_value(struct dom_element *element, int kind, const struct vm_string *name, const struct dom_element *submitter, int encoding, struct wb_units *value, int *included);
 static int form_add_entry(struct wb_buffer *query, const struct vm_string *name, const uint16_t *value, size_t length, int encoding);
-static int form_encode(struct wb_buffer *query, const uint16_t *units, size_t length, int encoding);
-static int form_encode_byte(struct wb_buffer *query, unsigned char byte);
-static int form_encoding(struct page *page, const struct dom_element *form);
-static int form_charset_named(const struct vm_string *label, size_t start, size_t end, int *encoding);
 static int form_action(const struct dom_element *form, struct wb_buffer *href);
 static int form_option_value(const struct dom_element *option, struct wb_units *out);
 static const struct dom_node *form_next(const struct dom_node *node, const struct dom_node *root);
@@ -336,7 +327,7 @@ page_submit_form(
 		return 0;
 
 	/* The entries, encoded. */
-	encoding = form_encoding(page, form);
+	encoding = dom_form_encoding(form);
 	wb_buffer_init(&query);
 	error = form_entries(form, submitter, encoding, &query);
 
@@ -1601,11 +1592,10 @@ form_entry_value(
 	int *included)
 {
 	static const uint16_t on[2] = { 'o', 'n' };
-	static const char utf8_name[] = "UTF-8";
-	static const char latin_name[] = "windows-1252";
 	struct dom_element *option;
 	struct vm_string *given;
 	struct wb_units lines;
+	const char *charset_name;
 	size_t index;
 	int checked;
 	int charset;
@@ -1652,10 +1642,8 @@ form_entry_value(
 		charset = form_equal_folded(name, "_charset_");
 		if (charset) {
 			*included = 1;
-			if (encoding == FORM_UTF8)
-				error = wb_utf8_to_units((const unsigned char *)utf8_name, sizeof(utf8_name) - 1U, value);
-			else
-				error = wb_utf8_to_units((const unsigned char *)latin_name, sizeof(latin_name) - 1U, value);
+			charset_name = wb_encoding_name(encoding);
+			error = wb_utf8_to_units((const unsigned char *)charset_name, strlen(charset_name), value);
 			return error;
 		}
 
@@ -1719,248 +1707,16 @@ form_add_entry(
 
 	/* name=value. */
 	if (error == 0)
-		error = form_encode(query, units.data, units.length, encoding);
+		error = wb_encoding_form_urlencode(encoding, units.data, units.length, query);
 	if (error == 0)
 		error = wb_buffer_append_byte(query, '=');
 	if (error == 0)
-		error = form_encode(query, value, length, encoding);
+		error = wb_encoding_form_urlencode(encoding, value, length, query);
 	wb_units_release(&units);
 	if (error != 0)
 		return error;
 
 	/* Succeeded: the entry is appended. */
-	return 0;
-}
-
-/*
- * Encodes text as application/x-www-form-urlencoded: into the encoding's
- * bytes (a character windows-1252 lacks as "&#N;"), then the bytes that
- * are not letters, digits or *-._ percent-encoded and spaces as "+".
- */
-static int
-form_encode(
-	struct wb_buffer *query,
-	const uint16_t *units,
-	size_t length,
-	int encoding)
-{
-	unsigned char bytes[8];
-	char reference[16];
-	uint32_t code_point;
-	size_t position;
-	size_t used;
-	size_t count;
-	size_t index;
-	int error;
-
-	/* Each character in turn. */
-	position = 0;
-	error = 0;
-	while (position < length && error == 0) {
-		used = wb_utf16_decode(units + position, length - position, &code_point);
-		position += used;
-
-		/* Its bytes: UTF-8, or a byte of windows-1252 (only its Latin-1 part), or a character reference. */
-		if (encoding == FORM_UTF8) {
-			count = wb_utf8_encode(code_point, bytes);
-		} else if (code_point < 0x100U) {
-			bytes[0] = (unsigned char)code_point;
-			count = 1;
-		} else {
-			count = (size_t)snprintf(reference, sizeof(reference), "&#%lu;", (unsigned long)code_point);
-			memcpy(bytes, reference, count);
-		}
-
-		/* Each byte, escaped as the form encoding asks. */
-		for (index = 0; index < count && error == 0; index++)
-			error = form_encode_byte(query, bytes[index]);
-	}
-
-	/* Reports a failed append. */
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the text is encoded. */
-	return 0;
-}
-
-/* Appends one byte of an entry: kept, a space as "+", or percent-encoded. */
-static int
-form_encode_byte(
-	struct wb_buffer *query,
-	unsigned char byte)
-{
-	static const char hex[] = "0123456789ABCDEF";
-	int kept;
-	int error;
-
-	/* Letters, digits and *-._ stay as they are. */
-	kept = 0;
-	if (byte >= 'a' && byte <= 'z')
-		kept = 1;
-	if (byte >= 'A' && byte <= 'Z')
-		kept = 1;
-	if (byte >= '0' && byte <= '9')
-		kept = 1;
-	if (byte == '*' || byte == '-' || byte == '.' || byte == '_')
-		kept = 1;
-	if (kept) {
-		error = wb_buffer_append_byte(query, byte);
-		return error;
-	}
-
-	/* A space is a plus sign. */
-	if (byte == ' ') {
-		error = wb_buffer_append_byte(query, '+');
-		return error;
-	}
-
-	/* Anything else is %XX. */
-	error = wb_buffer_append_byte(query, '%');
-	if (error == 0)
-		error = wb_buffer_append_byte(query, (unsigned char)hex[byte >> 4]);
-	if (error == 0)
-		error = wb_buffer_append_byte(query, (unsigned char)hex[byte & 0x0fU]);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the byte is escaped. */
-	return 0;
-}
-
-/*
- * Picks the encoding a form is submitted in: the first label of its
- * accept-charset this pass knows, else the document's <meta charset> (or
- * http-equiv Content-Type) when it names one, else UTF-8.
- */
-static int
-form_encoding(
-	struct page *page,
-	const struct dom_element *form)
-{
-	const struct dom_node *node;
-	const struct dom_element *meta;
-	struct vm_string *label;
-	struct vm_string *equiv;
-	size_t start;
-	size_t end;
-	size_t index;
-	uint16_t unit;
-	int encoding;
-	int known;
-	int is_meta;
-
-	/* accept-charset: its labels, separated by spaces. */
-	label = dom_attribute_ascii(form, "accept-charset");
-	start = 0;
-	while (label != NULL && start < label->length) {
-		end = start;
-		while (end < label->length) {
-			unit = vm_string_at(label, end);
-			if (unit == ' ' || unit == '\t' || unit == ',')
-				break;
-			end++;
-		}
-
-		/* The first label known decides. */
-		known = form_charset_named(label, start, end, &encoding);
-		if (known)
-			return encoding;
-		start = end + 1U;
-	}
-
-	/* The document's <meta charset>, or the charset= of an http-equiv Content-Type. */
-	for (node = page->document->node.first_child; node != NULL; node = form_next(node, &page->document->node)) {
-		is_meta = dom_element_is(node, DOM_NS_HTML, DOM_TAG_META);
-		if (!is_meta)
-			continue;
-		meta = (const struct dom_element *)node;
-		label = dom_attribute_ascii(meta, "charset");
-		if (label != NULL) {
-			known = form_charset_named(label, 0, label->length, &encoding);
-			if (known)
-				return encoding;
-			continue;
-		}
-
-		/* An http-equiv Content-Type: the text after the "=" of "charset=". */
-		label = dom_attribute_ascii(meta, "content");
-		equiv = dom_attribute_ascii(meta, "http-equiv");
-		if (label == NULL || equiv == NULL)
-			continue;
-		for (index = 0; index < label->length; index++) {
-			unit = vm_string_at(label, index);
-			if (unit != '=')
-				continue;
-			known = form_charset_named(label, index + 1U, label->length, &encoding);
-			if (known)
-				return encoding;
-		}
-	}
-
-	/* UTF-8 by default. */
-	return FORM_UTF8;
-}
-
-/*
- * Tells whether the part [start, end) of a string names an encoding this
- * pass submits in: UTF-8, or one of the labels of windows-1252 (which
- * includes ISO-8859-1 and US-ASCII).
- */
-static int
-form_charset_named(
-	const struct vm_string *label,
-	size_t start,
-	size_t end,
-	int *encoding)
-{
-	static const char *const latin[] = {
-		"windows-1252", "iso-8859-1", "iso8859-1", "latin1", "l1", "us-ascii", "ascii", "cp1252", NULL
-	};
-	char name[32];
-	size_t length;
-	size_t index;
-	uint16_t unit;
-	int differs;
-
-	/* The label in lower case, up to a ";" or a quote (a long one is no label this pass knows). */
-	length = 0;
-	for (index = start; index < end; index++) {
-		unit = vm_string_at(label, index);
-		if (unit == ';' || unit == '"' || unit == '\'')
-			break;
-		if (length + 1U >= sizeof(name))
-			return 0;
-		if (unit > 0x7fU)
-			return 0;
-		if (unit >= 'A' && unit <= 'Z')
-			unit = (uint16_t)(unit - 'A' + 'a');
-		name[length] = (char)unit;
-		length++;
-	}
-
-	/* The label ends there. */
-	name[length] = '\0';
-
-	/* UTF-8 under its two labels. */
-	differs = strcmp(name, "utf-8");
-	if (differs != 0)
-		differs = strcmp(name, "utf8");
-	if (differs == 0) {
-		*encoding = FORM_UTF8;
-		return 1;
-	}
-
-	/* The labels of windows-1252. */
-	for (index = 0; latin[index] != NULL; index++) {
-		differs = strcmp(name, latin[index]);
-		if (differs == 0) {
-			*encoding = FORM_WINDOWS_1252;
-			return 1;
-		}
-	}
-
-	/* A label this pass does not know. */
 	return 0;
 }
 
