@@ -260,6 +260,7 @@ flex_memo_context(
 	context = flex_hash(context, &shrink, sizeof(shrink));
 	context = flex_hash(context, &room, sizeof(room));
 	context = flex_hash(context, &tree->measuring, sizeof(tree->measuring));
+	context = flex_hash(context, &tree->narrowest, sizeof(tree->narrowest));
 	context = flex_hash(context, &tree->containing_height, sizeof(tree->containing_height));
 	context = flex_hash(context, &tree->containing_height_definite, sizeof(tree->containing_height_definite));
 	context = flex_hash(context, &child->table_wrapper_height, sizeof(child->table_wrapper_height));
