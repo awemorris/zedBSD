@@ -959,6 +959,7 @@ int vm_enqueue_job(struct vm_realm *realm, vm_value callback, vm_value argument)
 int vm_run_jobs(struct vm_realm *realm, vm_job_report report, vm_job_failure failure, void *context);
 size_t vm_jobs_pending(const struct vm_heap *heap);
 int vm_jobs_running(const struct vm_heap *heap);
+unsigned vm_script_depth(const struct vm_heap *heap);
 uint64_t vm_jobs_generation(const struct vm_heap *heap);
 void vm_jobs_retire(struct vm_realm *realm);
 void vm_jobs_clear(struct vm_heap *heap);

@@ -956,6 +956,10 @@ window_checkpoint_run(
 	if (vm_jobs_running(window->realm->heap))
 		return 0;
 
+	/* Only the outermost script of the agent, in any frame, ends in a checkpoint. */
+	if (vm_script_depth(window->realm->heap) != 0)
+		return 0;
+
 	/* Foreign callbacks can retire this child while its native checkpoint still owns the Window record. */
 	realm_root = NULL;
 	registered = 0;
@@ -982,7 +986,7 @@ window_checkpoint_run(
 	/* Host frame processing follows the completed checkpoint and may legitimately request another one. */
 	if (status == 0 &&
 	    !window->detached &&
-	    window->realm->depth == 0 &&
+	    vm_script_depth(window->realm->heap) == 0 &&
 	    window->host.checkpoint != NULL)
 		status = window->host.checkpoint(window->host.context);
 
