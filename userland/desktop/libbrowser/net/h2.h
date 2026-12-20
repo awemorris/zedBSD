@@ -59,7 +59,7 @@
 #define H2_SESSION_FAILED	3	/* a connection error: every stream is closed, the rest of h2_session_take is its GOAWAY */
 
 /* Which field section a field belongs to (struct h2_calls). */
-#define H2_SECTION_INFORMATIONAL	1	/* an interim (1xx) response, any number of them (RFC 9113 8.1) */
+#define H2_SECTION_INFORMATIONAL	1	/* an interim (1xx) response, at most 8 of them for a stream (RFC 9113 8.1) */
 #define H2_SECTION_FINAL		2	/* the final response's header section */
 #define H2_SECTION_TRAILERS		3	/* the trailer section, after the content (RFC 9113 8.1) */
 
@@ -369,12 +369,15 @@ void h2_session_destroy(struct h2_session *session);
  *    past its limit (EOVERFLOW): connection error ENHANCE_YOUR_CALM
  *    (10.5); a decoded list above header_list: the
  *    stream (if open) ends with RST_STREAM CANCEL and closed with error
- *    EMSGSIZE, by_peer 0;
+ *    EMSGSIZE, by_peer 0 (when that RST_STREAM, an answer, cannot be
+ *    queued, the connection ends instead, and closed's error is EPROTO
+ *    for output_limit, ENOMEM for memory);
  *  - the section: the first HEADERS of a stream, and every HEADERS while
  *    only interim responses came, is a response section; its :status
- *    100 or 102 to 199 makes it interim (any number may come), 200 to 599
- *    final, 101 or any other value a stream error PROTOCOL_ERROR (8.1,
- *    8.6; RFC 9110 15); a HEADERS after the final one is the trailers;
+ *    100 or 102 to 199 makes it interim (at most 8 may come: the 9th is a
+ *    stream error ENHANCE_YOUR_CALM, 10.5), 200 to 599 final, 101 or any
+ *    other value a stream error PROTOCOL_ERROR (8.1, 8.6; RFC 9110 15); a
+ *    HEADERS after the final one is the trailers;
  *  - the fields are checked as h2_fields_take and h2_fields_finish say
  *    (8.1.1, 8.2, 8.3); a malformed one, an interim HEADERS with
  *    END_STREAM, trailers without END_STREAM, a HEADERS after the
