@@ -76,49 +76,6 @@ text_break_between(
 	return 0;
 }
 
-/*
- * Tells whether a code point continues the character before it (a combining
- * mark, a variation selector, a skin tone modifier, a zero width joiner or a
- * tag), so that a line may not break before it.
- */
-int
-text_is_cluster_extend(
-	uint32_t code_point)
-{
-	/* The combining marks. */
-	if (code_point >= 0x0300U && code_point <= 0x036fU)
-		return 1;
-	if (code_point >= 0x0483U && code_point <= 0x0489U)
-		return 1;
-	if (code_point >= 0x1ab0U && code_point <= 0x1affU)
-		return 1;
-	if (code_point >= 0x1dc0U && code_point <= 0x1dffU)
-		return 1;
-	if (code_point >= 0x20d0U && code_point <= 0x20ffU)
-		return 1;
-	if (code_point >= 0xfe20U && code_point <= 0xfe2fU)
-		return 1;
-	if (code_point >= 0x3099U && code_point <= 0x309aU)
-		return 1;
-
-	/* The variation selectors. */
-	if (code_point >= 0xfe00U && code_point <= 0xfe0fU)
-		return 1;
-	if (code_point >= 0xe0100U && code_point <= 0xe01efU)
-		return 1;
-
-	/* The skin tone modifiers, the zero width joiner and the tags. */
-	if (code_point >= 0x1f3fbU && code_point <= 0x1f3ffU)
-		return 1;
-	if (code_point == 0x200dU)
-		return 1;
-	if (code_point >= 0xe0020U && code_point <= 0xe007fU)
-		return 1;
-
-	/* Anything else starts a character. */
-	return 0;
-}
-
 /* Tells whether a code point is a CJK ideograph, kana, hangul or CJK punctuation. */
 static int
 linebreak_is_cjk(

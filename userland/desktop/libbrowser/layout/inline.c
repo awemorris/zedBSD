@@ -83,6 +83,7 @@ struct inline_cutter {
 	layout_unit word_width;
 	int word_fallback;
 	uint32_t previous;
+	struct text_cluster cluster;
 	int after_space;
 	struct text_font font;
 	int error;
@@ -668,6 +669,7 @@ inline_cut_text(
 	int wrap_lines;
 	int space;
 	int opportunity;
+	int joins;
 	int tab;
 
 	/* The font and the white-space behaviour of the text. */
@@ -708,6 +710,7 @@ inline_cut_text(
 			inline_piece_source(cutter, box->text_source + offset, used);
 			cutter->after_space = 1;
 			cutter->previous = 0;
+			memset(&cutter->cluster, 0, sizeof(cutter->cluster));
 			cutter->previous_box = NULL;
 			cutter->space_box = NULL;
 			cutter->soft_break = 0;
@@ -730,12 +733,16 @@ inline_cut_text(
 			}
 			cutter->after_space = 1;
 			cutter->previous = 0x20U;
+			memset(&cutter->cluster, 0, sizeof(cutter->cluster));
 			offset += used;
 			continue;
 		}
 
-		/* A break opportunity before this character ends the word (only where lines wrap). */
+		/* A break opportunity before this character ends the word (only where lines wrap), but never inside a grapheme cluster. */
+		joins = text_cluster_add(&cutter->cluster, code_point);
 		opportunity = text_break_between(cutter->previous, code_point);
+		if (joins && !text_is_space(cutter->previous))
+			opportunity = 0;
 		if (cutter->word != NULL && opportunity && wrap_lines)
 			inline_flush_word(cutter);
 
@@ -801,6 +808,7 @@ inline_add_replaced(
 	/* What follows is not after a space, and starts a new word. */
 	cutter->after_space = 0;
 	cutter->previous = 0;
+	memset(&cutter->cluster, 0, sizeof(cutter->cluster));
 }
 
 /*
@@ -872,6 +880,7 @@ inline_add_atomic(
 	/* What follows is not after a space, and starts a new word. */
 	cutter->after_space = 0;
 	cutter->previous = 0;
+	memset(&cutter->cluster, 0, sizeof(cutter->cluster));
 }
 
 /* Tells whether a child is the legend of a fieldset (its baselines are not the fieldset's), or a caption of a table. */
@@ -1352,8 +1361,9 @@ inline_breaks_anywhere(
 
 /*
  * Finds where a word is broken to fill a room: the longest front part that
- * fits, as a number of UTF-16 units and a width, cut between characters (a
- * combining mark or a joined character stays with the character before it).
+ * fits, as a number of UTF-16 units and a width, cut between grapheme
+ * clusters (a character with its marks, a flag's pair of regional
+ * indicators, a joined emoji sequence, a Hangul syllable's jamo).
  * It holds at least the first character, however narrow the room, when
  * least is set, and may hold none otherwise.
  */
@@ -1368,12 +1378,12 @@ inline_split_point(
 {
 	struct text_glyph glyph;
 	uint32_t code_point;
-	uint32_t next;
 	layout_unit whole;
 	layout_unit cluster;
 	layout_unit advance;
 	size_t offset;
 	size_t end;
+	size_t at;
 	size_t used;
 	int error;
 
@@ -1382,10 +1392,10 @@ inline_split_point(
 	whole = 0;
 	while (offset < piece->length) {
 		/* The cluster: a character and the ones that continue it. */
-		end = offset;
+		end = text_cluster_end(piece->text, piece->length, offset);
 		cluster = 0;
-		for (;;) {
-			used = wb_utf16_decode(piece->text + end, piece->length - end, &code_point);
+		for (at = offset; at < end; at += used) {
+			used = wb_utf16_decode(piece->text + at, piece->length - at, &code_point);
 			error = text_glyph(tree->text, &piece->font, code_point, 0, &glyph);
 			if (error != 0)
 				return error;
@@ -1397,12 +1407,6 @@ inline_split_point(
 				advance = (layout_unit)glyph.advance_units * INLINE_TAB_SPACES;
 			}
 			cluster += advance;
-			end += used;
-			if (end >= piece->length)
-				break;
-			wb_utf16_decode(piece->text + end, piece->length - end, &next);
-			if (!text_is_cluster_extend(next) && code_point != 0x200dU)
-				break;
 		}
 
 		/* The first cluster is taken when it must be; a later one only when it fits. */
