@@ -2172,12 +2172,18 @@ geometry_scroll_add(
 {
 	struct bind_scroll_pending item;
 	size_t index;
+	int status;
 
 	if (geometry_scroll_find(window, target, kind, &index))
 		return 0;
 	item.target = target;
 	item.kind = kind;
-	return wb_vector_push(&window->scroll_pending, &item);
+	status = wb_vector_push(&window->scroll_pending, &item);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the event waits. */
+	return 0;
 }
 
 /* Tells whether an attribute of an element has a name (ASCII). */
@@ -2197,8 +2203,9 @@ geometry_has_attribute(
 
 /*
  * Tells whether anything may hear a scroll event at a target: a listener or handler of scroll or scrollend
- * was added in the window, or a handler content attribute the parser set stands for one (the element's own,
- * or the body's onscroll for the document, which is the window's).
+ * was added in the window, or a handler content attribute the parser set stands for one (the element's own;
+ * for the document, the onscroll of the body or frameset, which is the window's, and a body's or frameset's
+ * own onscroll is not its own but the window's).
  */
 static int
 geometry_scroll_wanted(
@@ -2215,14 +2222,18 @@ geometry_scroll_wanted(
 		element = (const struct dom_element *)target;
 		if (element->ns != DOM_NS_HTML && element->ns != DOM_NS_SVG && element->ns != DOM_NS_MATHML)
 			return 0;
+		if (dom_element_is(target, DOM_NS_HTML, DOM_TAG_BODY) || dom_element_is(target, DOM_NS_HTML, DOM_TAG_FRAMESET))
+			return geometry_has_attribute(element, "onscrollend");
 		return geometry_has_attribute(element, "onscroll") || geometry_has_attribute(element, "onscrollend");
 	}
+
+	/* The document: the window's handler, from the first body or frameset of the root element. */
 	for (root = window->document->node.first_child; root != NULL && root->type != DOM_ELEMENT; root = root->next)
 		continue;
 	if (root == NULL || !dom_element_is(root, DOM_NS_HTML, DOM_TAG_HTML))
 		return 0;
 	for (body = root->first_child; body != NULL; body = body->next) {
-		if (dom_element_is(body, DOM_NS_HTML, DOM_TAG_BODY))
+		if (dom_element_is(body, DOM_NS_HTML, DOM_TAG_BODY) || dom_element_is(body, DOM_NS_HTML, DOM_TAG_FRAMESET))
 			return geometry_has_attribute((const struct dom_element *)body, "onscroll");
 	}
 	return 0;
@@ -2262,7 +2273,12 @@ bind_note_scroll(
 		return status;
 	if (!geometry_scroll_wanted(window, target))
 		return 0;
-	return bind_rendering_request(window);
+	status = bind_rendering_request(window);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the events wait, and the next update fires them. */
+	return 0;
 }
 
 /* The user's scrolls that settled get their scrollend in the next rendering update. */
@@ -2274,6 +2290,7 @@ bind_scroll_settle(
 	size_t index;
 	size_t other;
 	int moved;
+	int status;
 
 	if (window->scroll_settle_due > window->now)
 		return 0;
@@ -2290,12 +2307,18 @@ bind_scroll_settle(
 			continue;
 		}
 		item->kind = BIND_SCROLL_END;
-		moved = 1;
+		if (geometry_scroll_wanted(window, item->target))
+			moved = 1;
 		index++;
 	}
 	if (!moved)
 		return 0;
-	return bind_rendering_request(window);
+	status = bind_rendering_request(window);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the settled scrolls have their scrollend in the next update. */
+	return 0;
 }
 
 /* A listener or handler of scroll or scrollend makes the window fire its scroll events (from the next update on). */
@@ -2419,7 +2442,11 @@ bind_scroll_steps(
 	}
 	free(roots);
 	wb_vector_release(&taken);
-	return status;
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the events that waited were fired. */
+	return 0;
 }
 
 /* Reports when the user's scrolls settle, when a settling one may be heard (0: none waits). */

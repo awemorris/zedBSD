@@ -791,21 +791,30 @@ timer_run_frame(
 		bind_unit_end(unit);
 	}
 
-	/* The scroll steps: the scroll and scrollend events that wait, before the animation frame callbacks. */
+	/*
+	 * The scroll steps: the scroll and scrollend events that wait, before the animation frame callbacks.  The update
+	 * that was asked for is this one (its frame is off the queue), so the request is over before a listener runs and
+	 * may ask for the next; a failure leaves it so, and the page can ask again.
+	 */
+	if (first->id == 0U && first->callback == VM_VALUE_EMPTY)
+		window->rendering_requested = 0;
 	steps_from = window->next_sequence;
-	unit = bind_unit_begin(window, 0);
-	status = bind_scroll_steps(window);
-	bind_unit_end(unit);
-	if (status != 0)
-		return status;
-	if (window->detached)
-		return 0;
-	steps_to = window->next_sequence;
+	steps_to = steps_from;
+	if (window->scroll_pending.count != 0) {
+		unit = bind_unit_begin(window, 0);
+		status = bind_scroll_steps(window);
+		bind_unit_end(unit);
+		if (status != 0)
+			return status;
+		if (window->detached)
+			return 0;
+		steps_to = window->next_sequence;
+	}
 
 	/* The callbacks that are due: the first, and the animation frames of this round the present has brought. */
 	wb_vector_clear(&window->frame_callbacks);
 	status = wb_vector_push(&window->frame_callbacks, first);
-	internal = first->id == 0U && first->callback == VM_VALUE_EMPTY;
+	internal = 0;
 	for (index = 0; status == 0 && index < window->timers.count; index++) {
 		queued = wb_vector_at(&window->timers, index);
 		eligible = queued->animation && ((queued->due <= window->now && queued->sequence < limit && !timer_waits_frame(window, queued)) ||

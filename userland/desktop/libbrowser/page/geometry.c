@@ -798,6 +798,7 @@ page_child_scroll_to(
 	document->scroll_x = x;
 	document->scroll_y = y;
 	dom_note_change(&document->node, DOM_CHANGE_SCROLL, NULL, NULL);
+	(void)bind_note_scroll(&document->node, 0);
 }
 
 /*
