@@ -3430,19 +3430,19 @@ test_end_to_end(void)
 	CHECK(strstr((const char *)bytes.data, "char *t = \"00:00:00\";") != NULL);
 	zc_buf_free(&bytes);
 
-	/* -pedantic warns about a long long constant in #if, -pedantic-errors fails on it, neither is needed without. */
+	/* In C89, -pedantic warns about a long long constant in #if, -pedantic-errors fails on it, neither is needed without. */
 	write_file_in_run("pe.c", "#if 10000000000LL > 0\n#endif\nint pe;\n");
-	tool_command(command, run_directory, host_bin, "cc", sysroot, "-E pe.c");
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-E -std=c89 pe.c");
 	status = run_command(command);
 	CHECK_I64(status, 0);
-	tool_command(command, run_directory, host_bin, "cc", sysroot, "-E -pedantic pe.c");
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-E -std=c89 -pedantic pe.c");
 	status = run_command(command);
 	CHECK_I64(status, 0);
 	snprintf(path, sizeof(path), "%s/err.txt", run_directory);
 	read_text(path, &messages);
 	CHECK(strstr((const char *)messages.data, "warning") != NULL);
 	zc_buf_free(&messages);
-	tool_command(command, run_directory, host_bin, "cc", sysroot, "-E -pedantic-errors pe.c");
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-E -std=c89 -pedantic-errors pe.c");
 	status = run_command(command);
 	CHECK_I64(status, 1);
 
