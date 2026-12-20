@@ -16,7 +16,8 @@
  * painted below it.  An inline block is searched like a float among its
  * line's content.  A box with pointer-events: none or visibility: hidden
  * is never the one hit (what is under it is), though its descendants may
- * be.
+ * be.  A block's descendants that overflow it are searched too, unless it
+ * clips its overflow.
  */
 
 #include "layout/layout.h"
@@ -34,6 +35,7 @@ static const struct layout_box *hit_lines(const struct layout_box *box, layout_u
 static const struct layout_box *hit_in(const struct layout_box *box, layout_unit x, layout_unit y, int what);
 static const struct layout_box *hit_inline_floats(const struct layout_box *box, layout_unit x, layout_unit y, int depth);
 static const struct layout_box *hit_inline_blocks(const struct layout_box *box, layout_unit x, layout_unit y, int depth);
+static const struct layout_box *hit_inline_float_blocks(const struct layout_box *box, layout_unit x, layout_unit y, int depth);
 static const struct layout_box *hit_ordered(const struct layout_tree *tree, layout_unit x, layout_unit y, int what);
 static int hit_target(const struct layout_box *box);
 
@@ -204,6 +206,7 @@ hit_block(
 	const struct layout_box *found;
 	layout_unit width;
 	layout_unit height;
+	int inside;
 
 	/* A box position-visibility hides cannot be hit. */
 	if (box->anchor_hidden)
@@ -215,12 +218,11 @@ hit_block(
 	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_ANONYMOUS_BLOCK)
 		return NULL;
 
-	/* The border box must hold the point. */
+	/* The box itself is hit only inside its border box; what overflows it is searched unless the box clips it. */
 	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-	if (x < box->x || x >= box->x + width)
-		return NULL;
-	if (y < box->y || y >= box->y + height)
+	inside = x >= box->x && x < box->x + width && y >= box->y && y < box->y + height;
+	if (!inside && layout_clips(box))
 		return NULL;
 
 	/* The items of a flex or grid container are painted one by one in order, the last on top: it is searched first. */
@@ -228,7 +230,7 @@ hit_block(
 		found = hit_items(box, x, y, depth, 0);
 		if (found != NULL)
 			return found;
-		if (!hit_target(box))
+		if (!inside || !hit_target(box))
 			return NULL;
 		return box;
 	}
@@ -240,15 +242,18 @@ hit_block(
 			return found;
 	}
 
-	/* So is an inline block among its lines' content. */
+	/* So is an inline block among its lines' content, and then a float among it (painted under the lines). */
 	if (box->children_inline) {
 		found = hit_inline_blocks(box, x, y, depth + 1);
 		if (found != NULL)
 			return found;
+		found = hit_inline_float_blocks(box, x, y, depth + 1);
+		if (found != NULL)
+			return found;
 	}
 
-	/* The block itself, unless the pointer passes through it. */
-	if (!hit_target(box))
+	/* The block itself, unless the point is outside it or the pointer passes through it. */
+	if (!inside || !hit_target(box))
 		return NULL;
 	return box;
 }
@@ -359,6 +364,40 @@ hit_inline_blocks(
 	}
 
 	/* No inline block holds the point. */
+	return NULL;
+}
+
+/* Finds the deepest block holding a point inside the floats among a block's inline content. */
+static const struct layout_box *
+hit_inline_float_blocks(
+	const struct layout_box *box,
+	layout_unit x,
+	layout_unit y,
+	int depth)
+{
+	const struct layout_box *child;
+	const struct layout_box *found;
+
+	/* Stops at the depth the layout stops at. */
+	if (depth > LAYOUT_DEPTH_MAX)
+		return NULL;
+
+	/* A float is searched like a block; an inline box is searched through (an inline block's floats are its own). */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow || (child->atomic && child->floating == CSS_FLOAT_NONE))
+			continue;
+		if (child->floating != CSS_FLOAT_NONE) {
+			found = hit_block(child, x, y, depth + 1);
+		} else {
+			found = hit_inline_float_blocks(child, x, y, depth + 1);
+		}
+
+		/* The first block found. */
+		if (found != NULL)
+			return found;
+	}
+
+	/* No float holds the point. */
 	return NULL;
 }
 
