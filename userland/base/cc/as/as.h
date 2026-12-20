@@ -356,7 +356,7 @@ struct as_ctx {
 	unsigned flags;			/* as_set_flag bits */
 	int64_t target_state[AS_TARGET_STATE_SLOTS];	/* as_set_state values, all 0 at the start */
 	unsigned expr_depth;		/* the parentheses open in the expression being read */
-	const char *const *include_dirs;	/* the directories .incbin searches before the current directory, borrowed for the assembly; NULL for none */
+	const char *const *include_dirs;	/* the directories .incbin searches after the current directory, borrowed for the assembly; NULL for none */
 	size_t include_dir_count;	/* the number of include_dirs */
 };
 

@@ -17,6 +17,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <sys/types.h>
+#include <sys/stat.h>
 
 #include "lib/zc.h"
 #include "lib/zc_elf.h"
@@ -199,6 +201,7 @@ static int as_pad(struct as_ctx *ctx, uint64_t alignment, int has_fill, uint64_t
 static void as_emit_data_value(struct as_ctx *ctx, const struct as_expr *expr, unsigned size);
 static void as_emit_zeros(struct as_ctx *ctx, uint64_t count, unsigned char fill);
 static FILE *as_incbin_open(const struct as_ctx *ctx, const char *path);
+static FILE *as_incbin_try(const char *path);
 static int as_incbin_emit(struct as_ctx *ctx, const char *path, int64_t skip, int has_count, int64_t count);
 
 /*
@@ -1267,9 +1270,37 @@ as_dir_incbin(
 }
 
 /*
- * Opens the file of an .incbin: a path that starts with '/' as it is,
- * otherwise the include directories in order and then the current directory.
- * Returns the open file, or NULL when none of the places has it.
+ * Opens one candidate path of an .incbin: the file when it is a regular
+ * file, NULL when it cannot be opened or is something else (a directory).
+ */
+static FILE *
+as_incbin_try(
+	const char *path)
+{
+	struct stat info;
+	FILE *file;
+	int status;
+
+	/* Opens it, and refuses what is not a regular file so the search goes on. */
+	file = fopen(path, "rb");
+	if (file == NULL)
+		return NULL;
+
+	status = fstat(fileno(file), &info);
+	if (status != 0 || !S_ISREG(info.st_mode)) {
+		fclose(file);
+		return NULL;
+	}
+
+	/* Succeeded: a regular file. */
+	return file;
+}
+
+/*
+ * Opens the file of an .incbin, in the order of the other assemblers: a path
+ * that starts with '/' as it is, otherwise the current directory and then the
+ * include directories in order.  Returns the open file, or NULL when none of
+ * the places has it.
  */
 static FILE *
 as_incbin_open(
@@ -1281,10 +1312,13 @@ as_incbin_open(
 	size_t index;
 
 	/* A path from the root is the only place to look. */
-	if (path[0] == '/') {
-		file = fopen(path, "rb");
+	if (path[0] == '/')
+		return as_incbin_try(path);
+
+	/* The current directory comes first. */
+	file = as_incbin_try(path);
+	if (file != NULL)
 		return file;
-	}
 
 	/* Looks in each include directory in the order given. */
 	for (index = 0;
@@ -1295,15 +1329,14 @@ as_incbin_open(
 		zc_buf_putc(&candidate, '/');
 		zc_buf_puts(&candidate, path);
 		zc_buf_putc(&candidate, 0);
-		file = fopen((const char *)candidate.data, "rb");
+		file = as_incbin_try((const char *)candidate.data);
 		zc_buf_free(&candidate);
 		if (file != NULL)
 			return file;
 	}
 
-	/* The current directory is the last place. */
-	file = fopen(path, "rb");
-	return file;
+	/* Not found anywhere. */
+	return NULL;
 }
 
 /* Appends skip bytes onward of a file (count of them when has_count) to the current section: 0, or -1 after a diagnostic. */
@@ -1326,7 +1359,7 @@ as_incbin_emit(
 	/* Opens the file, in the places the directive searches. */
 	file = as_incbin_open(ctx, path);
 	if (file == NULL) {
-		zc_error(ctx->diag, &ctx->loc, ".incbin: cannot open '%s' (searched %lu include directories and the current directory)", path, (unsigned long)ctx->include_dir_count);
+		zc_error(ctx->diag, &ctx->loc, ".incbin: cannot open '%s' (searched the current directory and %lu include directories)", path, (unsigned long)ctx->include_dir_count);
 		return -1;
 	}
 

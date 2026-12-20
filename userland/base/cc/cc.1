@@ -1704,6 +1704,13 @@ gives the declared name the symbol name
 .IR string ,
 exactly as written (nothing is added to it).
 All the declarations of an identifier have to agree on the label.
+A label that comes after a use of the identifier at file scope (in an
+initializer) is an error; one that comes after a use in the body of a
+function is not, and then every reference, the earlier ones too, names the
+label (as in gcc).
+Two identifiers that end up with one symbol name are an error when both
+define it or when one is a function and the other an object; declarations
+that do not define it, of the same kind, share the symbol.
 An asm label on an object of a block that has no linkage, and on a typedef,
 is an error.
 The assembler reads the directive
@@ -1714,12 +1721,19 @@ current section: from the byte
 .I skip
 for
 .I count
-bytes, or to the end of the file.
+bytes, or to the end of the file; a
+.I count
+of 0 is 0 bytes.
 The file is looked for as it is when its name begins with
 .BR / ,
-otherwise in the directories of
+otherwise in the current directory and then in the directories of
 .B \-I
-in order and then in the current directory.
+in order, as gcc and clang do; something that is not a regular file is passed
+over.
+.B as
+used alone has no
+.BR \-I ,
+so it looks in the current directory only.
 .PP
 The attributes that
 .B __attribute__

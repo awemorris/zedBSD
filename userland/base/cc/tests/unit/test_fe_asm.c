@@ -15,8 +15,8 @@
  * the assembler as written, after the code of the unit and in source order; an
  * asm label replaces the symbol name of the declaration with the text of the
  * label; .incbin appends the bytes of a file, from a byte offset skip for a
- * count of bytes, and looks for the file in the include directories in order
- * and then in the current directory.
+ * count of bytes, and looks for the file in the current directory and then in
+ * the include directories in order.
  */
 
 #include <stdio.h>
@@ -93,6 +93,8 @@ static void test_file_asm_order(void);
 static void test_asm_label_function(void);
 static void test_asm_label_object(void);
 static void test_asm_label_errors(void);
+static void test_asm_label_after_use(void);
+static void test_asm_label_shared_name(void);
 static void test_asm_identifier_in_c(void);
 static void test_ir_text_roundtrip(void);
 static void test_pie_link(void);
@@ -505,10 +507,11 @@ test_incbin_skip_and_count(void)
 }
 
 /*
- * The directories are searched in order and then the current directory: the
- * file of the second directory is found when the first has none, the first
- * directory wins when both have the name, a file only in the current
- * directory is found last, and no directory at all is an error.
+ * The current directory is searched first and then the directories in order:
+ * the file of the second directory is found when the first has none, the
+ * first directory wins when both have the name, the current directory wins
+ * over both, a directory of the searched name is passed over, and a file that
+ * is nowhere is an error.
  */
 static void
 test_incbin_search_order(void)
@@ -565,19 +568,40 @@ test_incbin_search_order(void)
 	zc_obj_free(&obj);
 	zc_buf_free(&messages);
 
-	/* The current directory is the last place: a file only there is found. */
+	/* The current directory is a place too: a file only there is found. */
 	write_file_in_run("cwdonly", cwd_contents, sizeof(cwd_contents));
+	write_file_in_run("both", cwd_contents, sizeof(cwd_contents));
+	make_directory_in_run("d1/dirname");
+	write_file_in_run("d2/dirname", second_contents, sizeof(second_contents));
 	CHECK(getcwd(original, sizeof(original)) != NULL);
 	changed = chdir(run_directory);
 	CHECK_I64(changed, 0);
 	zc_buf_init(&messages);
 	status = assemble_text(".data\n.incbin \"cwdonly\"\n", directories, 1, &obj, &messages);
-	changed = chdir(original);
-	CHECK_I64(changed, 0);
 	CHECK_I64(status, 0);
 	CHECK(section_has_bytes(&obj, ".data", cwd_bytes, sizeof(cwd_bytes)));
 	zc_obj_free(&obj);
 	zc_buf_free(&messages);
+
+	/* The file of the current directory wins over the one of a directory with the same name. */
+	directories[0] = first_dir;
+	directories[1] = second_dir;
+	zc_buf_init(&messages);
+	status = assemble_text(".data\n.incbin \"both\"\n", directories, 2, &obj, &messages);
+	CHECK_I64(status, 0);
+	CHECK(section_has_bytes(&obj, ".data", cwd_bytes, sizeof(cwd_bytes)));
+	zc_obj_free(&obj);
+	zc_buf_free(&messages);
+
+	/* A directory of that name in the first directory is passed over, and the file of the second is found. */
+	zc_buf_init(&messages);
+	status = assemble_text(".data\n.incbin \"dirname\"\n", directories, 2, &obj, &messages);
+	CHECK_I64(status, 0);
+	CHECK(section_has_bytes(&obj, ".data", second_bytes, sizeof(second_bytes)));
+	zc_obj_free(&obj);
+	zc_buf_free(&messages);
+	changed = chdir(original);
+	CHECK_I64(changed, 0);
 }
 
 /*
@@ -810,7 +834,13 @@ test_asm_label_errors(void)
 		{ "extern int x __asm__(L\"a\");\n", "expected a string literal" },
 		{ "extern int x __asm__(1);\n", "expected a string literal" },
 		{ "__asm__(L\"nop\");\n", "expected a string literal" },
-		{ "__asm__(\"nop\")\nint x;\n", "expected ';'" }
+		{ "__asm__(\"nop\")\nint x;\n", "expected ';'" },
+		{ "int x __asm__(\"f\") = 1;\nint f(void) { return x; }\n", "have the same symbol name" },
+		{ "int f(void) { return 0; }\nint g(void) __asm__(\"f\");\nint g(void) { return 1; }\n", "have the same symbol name" },
+		{ "int a __asm__(\"same\") = 1;\nint b __asm__(\"same\") = 2;\n", "have the same symbol name" },
+		{ "int a __asm__(\"same\");\nint b __asm__(\"same\");\n", "have the same symbol name" },
+		{ "int same;\nint q __asm__(\"same\");\n", "have the same symbol name" },
+		{ "int g;\nint *p = &g;\nextern int g __asm__(\"gg\");\n", "comes after its symbol was used" }
 	};
 	struct fe_test_unit unit;
 	size_t index;
@@ -830,6 +860,56 @@ test_asm_label_errors(void)
 		CHECK(fe_test_diag_contains(&unit, cases[index].message));
 		fe_test_close(&unit);
 	}
+}
+
+/*
+ * An asm label that comes after a use inside a function body is not an
+ * error, and every reference, those before the label too, names the label.
+ */
+static void
+test_asm_label_after_use(void)
+{
+	static const char source[] =
+		"extern int g;\n"
+		"int use(void) { return g; }\n"
+		"extern int g __asm__(\"gg\");\n";
+	struct built built;
+	int status;
+
+	status = built_make(&built, source, 0);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		CHECK(relocation_names_symbol(&built.obj, ".text", "gg"));
+		CHECK(zc_obj_find_symbol(&built.obj, "g") == ZC_OBJ_NONE);
+	}
+
+	built_free(&built);
+}
+
+/*
+ * Extern declarations that give two identifiers one label, and an extern
+ * declaration with the label of an object that is defined, share the symbol
+ * and are no error.
+ */
+static void
+test_asm_label_shared_name(void)
+{
+	static const char source[] =
+		"extern int a __asm__(\"s\");\n"
+		"extern int b __asm__(\"s\");\n"
+		"int c __asm__(\"s\") = 5;\n"
+		"int use(void) { return a + b; }\n";
+	struct built built;
+	int status;
+
+	status = built_make(&built, source, 0);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		CHECK(zc_obj_find_symbol(&built.obj, "s") != ZC_OBJ_NONE);
+		CHECK(relocation_names_symbol(&built.obj, ".text", "s"));
+	}
+
+	built_free(&built);
 }
 
 /*
@@ -1192,6 +1272,8 @@ main(void)
 	test_asm_label_function();
 	test_asm_label_object();
 	test_asm_label_errors();
+	test_asm_label_after_use();
+	test_asm_label_shared_name();
 	test_asm_identifier_in_c();
 	test_ir_text_roundtrip();
 	test_pie_link();
