@@ -6634,11 +6634,6 @@ view_move_focus(
 		return error;
 	view_changed(view);
 
-	/* The focused element in view. */
-	error = view_scroll_into_view(view);
-	if (error != 0)
-		return error;
-
 	/* Succeeded: the focus moved. */
 	return 0;
 }

@@ -454,6 +454,8 @@ struct bind_authenticator_calls {
 #define BIND_FOCUS_HIDDEN	3
 #define BIND_FOCUS_DIALOG	4
 #define BIND_FOCUS_POPOVER	5
+/* Or-ed into a focus()'s how: the scroll stays (preventScroll); otherwise the element is brought into view. */
+#define BIND_FOCUS_KEEP_SCROLL	0x100
 
 struct bind_host {
 	void *context;
@@ -675,6 +677,8 @@ void bind_window_set_time(struct bind_window *window, double now);
 /* Moves the window's time and its frames' (the nested ones too) forward without running a timer or a script. */
 void bind_window_advance_time(struct bind_window *window, double now);
 void bind_window_set_viewport(struct bind_window *window, int width, int height);
+/* Scrolls so that an element is in view as focus() does (its scroll containers, document and frames, centered where it is out of view, to the nearer edge where it is partly in it). */
+void bind_scroll_focus_into_view(struct bind_window *window, struct dom_element *element);
 void bind_window_set_color_scheme(struct bind_window *window, int dark);
 void bind_window_set_ready_state(struct bind_window *window, const char *state);
 int bind_window_update_ready_state(struct bind_window *window, const char *state);

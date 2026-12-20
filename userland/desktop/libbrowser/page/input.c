@@ -77,6 +77,7 @@ static void input_autofocus_inserted(void *context, struct dom_node *node);
 static void input_autofocus_add(struct page *page, struct dom_element *element);
 static void input_autofocus_take(struct page *page, size_t index);
 static void input_autofocus_settle(struct page *page);
+static void input_reveal(struct page *page);
 static int input_takes_focus(struct page *page, struct dom_element *element, int laid_out);
 static struct dom_element *input_delegate(struct page *page, struct dom_element *root, int how, int laid_out);
 static int input_svg_link(struct page *page, const struct dom_element *element, struct dom_attribute **attribute);
@@ -367,6 +368,9 @@ page_focus_move(
 	error = page_caret_to_end(page);
 	if (error != 0)
 		return error;
+
+	/* The element reached in view. */
+	input_reveal(page);
 
 	/* Succeeded: the focus moved. */
 	return 0;
@@ -756,10 +760,15 @@ page_focus_host(
 	int visible;
 	int editing;
 	int shown;
+	int keep;
 	int error;
 
-	/* blur(): only the focused element loses the focus. */
+	/* Whether the scroll stays (preventScroll), apart from what is asked. */
 	page = context;
+	keep = (how & BIND_FOCUS_KEEP_SCROLL) != 0;
+	how &= ~BIND_FOCUS_KEEP_SCROLL;
+
+	/* blur(): only the focused element loses the focus. */
 	if (how == BIND_FOCUS_BLUR) {
 		if (input_focused(page) != element)
 			return 0;
@@ -831,6 +840,10 @@ page_focus_host(
 		page->focus_visible = 1;
 		page->focus_generation++;
 	}
+
+	/* The element in view, unless the scroll stays or a listener moved the focus on. */
+	if (!keep && input_focused(page) == element)
+		input_reveal(page);
 
 	/* Succeeded: the focus is where the script asked. */
 	return 0;
@@ -2407,4 +2420,32 @@ input_delegate(
 	if (takes)
 		return root;
 	return NULL;
+}
+
+/*
+ * Brings the focused element into view, as focus() and Tab do: its scroll
+ * containers, its document and the iframes it is in (an SVG element's
+ * outermost svg, which has the box).  Nothing focused moves nothing.
+ */
+static void
+input_reveal(
+	struct page *page)
+{
+	struct dom_element *element;
+	const struct dom_node *node;
+	struct bind_window *window;
+
+	/* The focused element and its document's window. */
+	element = input_focused(page);
+	if (element == NULL)
+		return;
+	window = element->node.document->view;
+	if (window == NULL)
+		return;
+
+	/* The element with the box. */
+	node = input_box_node(element);
+	if (node->type != DOM_ELEMENT)
+		return;
+	bind_scroll_focus_into_view(window, (struct dom_element *)node);
 }
