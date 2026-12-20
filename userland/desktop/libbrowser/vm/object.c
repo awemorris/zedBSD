@@ -1294,7 +1294,11 @@ vm_array_move_dense(
 		return 0;
 	}
 
-	/* Opening a gap: the elements moved are present. */
+	/* Opening a gap: the range must still end at the length the caller read, since script may have grown it. */
+	if ((uint64_t)source + count != array->length)
+		return 0;
+
+	/* The elements moved are present. */
 	for (index = source; index < source + count; index++) {
 		if (array->elements[index] == VM_VALUE_EMPTY)
 			return 0;
