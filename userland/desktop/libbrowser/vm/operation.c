@@ -1247,6 +1247,11 @@ vm_error_create(
 		return ENOMEM;
 	error_object->kind = VM_KIND_ERROR;
 
+	/* The call stack it was made in, which its stack property tells when read (before the message, as V8 orders them). */
+	status = vm_error_capture(realm, error_object);
+	if (status != 0)
+		return status;
+
 	/* The message: writable and configurable, not enumerable. */
 	if (message[0] != '\0') {
 		text = vm_string_from_utf8(realm->heap, message, strlen(message));
@@ -1260,11 +1265,6 @@ vm_error_create(
 		if (status != 0)
 			return status;
 	}
-
-	/* The call stack it was made in, which its stack property tells when read. */
-	status = vm_error_capture(realm, error_object);
-	if (status != 0)
-		return status;
 
 	/* Succeeded: the error. */
 	*error_value = vm_value_cell(error_object);
@@ -1322,9 +1322,9 @@ vm_stack_limit(
 }
 
 /*
- * Keeps the call stack of the realm in an Error object (its stack
- * property tells it when it is read), as many frames as the limit says.
- * A realm without Error keeps none.  Returns 0 or ENOMEM.
+ * Gives an Error object its own stack accessor and keeps the call stack of
+ * the realm in it (the accessor tells it when it is read), as many frames
+ * as the limit says.  A realm without Error keeps none.  Returns 0 or ENOMEM.
  */
 int
 vm_error_capture(
@@ -1332,6 +1332,11 @@ vm_error_capture(
 	struct vm_object *error_object)
 {
 	struct vm_stack_trace *trace;
+	struct vm_accessor *accessor;
+	struct vm_cell *accessor_root;
+	struct vm_object *getter;
+	struct vm_object *setter;
+	vm_value key;
 	uint32_t limit;
 	int kept;
 	int status;
@@ -1339,6 +1344,31 @@ vm_error_capture(
 	/* Without Error there is no stack property to tell it. */
 	if (realm->intrinsics[VM_INTRINSIC_ERROR] == NULL)
 		return 0;
+
+	/* The own stack accessor, whose getter and setter every error shares. */
+	getter = realm->intrinsics[VM_INTRINSIC_ERROR_STACK_GETTER];
+	setter = realm->intrinsics[VM_INTRINSIC_ERROR_STACK_SETTER];
+	if (getter != NULL && setter != NULL) {
+		accessor = vm_accessor_create(realm->heap, vm_value_cell(getter), vm_value_cell(setter));
+		if (accessor == NULL)
+			return ENOMEM;
+
+		/* The pair is held while the key is made and the property is published. */
+		accessor_root = &accessor->cell;
+		status = vm_heap_add_root(realm->heap, &accessor_root);
+		if (status != 0)
+			return status;
+		key = vm_key_from_ascii(realm->heap, "stack");
+		if (key == VM_VALUE_EMPTY) {
+			vm_heap_remove_root(realm->heap, &accessor_root);
+			return ENOMEM;
+		}
+		status = vm_object_define(realm->heap, error_object, key, vm_value_cell(accessor),
+		    VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE);
+		vm_heap_remove_root(realm->heap, &accessor_root);
+		if (status != 0)
+			return status;
+	}
 
 	/* The frames, kept in the error until its stack is read. */
 	status = vm_stack_limit(realm, &limit, &kept);
