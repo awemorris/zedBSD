@@ -19,10 +19,12 @@
  * TLS 1.2 and for certificates only, 4.2.3).  Extensions: server_name,
  * supported_groups, ec_point_formats (1.2), signature_algorithms,
  * extended_master_secret (1.2),
- * supported_versions, cookie, key_share, renegotiation_info (1.2).  No
- * session resumption, no 0-RTT, no PSK, no client certificates (an empty
- * Certificate answers a CertificateRequest), no renegotiation, no
- * post-handshake authentication, no ALPN.
+ * supported_versions, cookie, key_share, renegotiation_info (1.2), and
+ * ALPN (RFC 7301; the client offers a list and takes the server's choice,
+ * a server never selects).  No session resumption, no 0-RTT, no PSK, no
+ * client certificates (an empty Certificate answers a
+ * CertificateRequest), no renegotiation, no post-handshake
+ * authentication.
  */
 
 #ifndef LIBSSL_SSLC_TLS_H
@@ -176,6 +178,14 @@
 #define SSLC_EXT_PSK_KEY_EXCHANGE_MODES		45U
 #define SSLC_EXT_KEY_SHARE			51U
 #define SSLC_EXT_RENEGOTIATION_INFO		0xff01U
+
+/*
+ * The ALPN limits (RFC 7301 3.1): the most bytes of a client's offer
+ * (ProtocolNameList without its length; the protocol allows 2^16 - 1) and
+ * the longest protocol name (a name is 1 to 255 bytes).
+ */
+#define SSLC_ALPN_LIST_MAX			255U
+#define SSLC_ALPN_NAME_MAX			255U
 
 /*
  * The record limits (5.1, 5.2, 5.4; RFC 5246 6.2.1 to 6.2.3): a

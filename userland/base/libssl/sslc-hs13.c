@@ -215,18 +215,25 @@ sslc_hs13_encrypted_extensions(
 	const uint8_t *message,
 	size_t size)
 {
+	struct sslc_encrypted_extensions extensions;
 	unsigned alert;
-	int server_name_ack;
 	int error;
 
 	/* Its syntax, and only the extensions the client may be answered with. */
-	error = sslc_msg_parse_encrypted_extensions(message + 4, size - 4U, &server_name_ack, &alert);
+	error = sslc_msg_parse_encrypted_extensions(message + 4, size - 4U, &extensions, &alert);
 	if (error != 0)
 		return sslc_hs13_fail(hs, alert, error);
 
 	/* A server_name acknowledgement answers a server_name the client sent, and nothing else (4.2). */
-	if (server_name_ack && hs->config->server_name == NULL)
+	if (extensions.server_name_ack && hs->config->server_name == NULL)
 		return sslc_hs13_fail(hs, SSLC_ALERT_UNSUPPORTED_EXTENSION, EPROTO);
+
+	/* The ALPN answer: the one protocol the server selected, from the offered list. */
+	if (extensions.alpn != NULL) {
+		error = sslc_hs_take_alpn(hs, extensions.alpn, extensions.alpn_size);
+		if (error != 0)
+			return error;
+	}
 
 	/* Succeeded: part of the transcript; a CertificateRequest or the Certificate comes next. */
 	sslc_transcript_update(&hs->transcript, message, size);

@@ -40,7 +40,9 @@ struct ssl_method_st {
  * A context.  lock guards the settings below while SSLs are made from
  * other threads.  min_version and max_version are 0 (unset: TLS 1.2 to
  * 1.3) or a version; options the SSL_OP_ bits; verify_mode and
- * verify_callback as set; store holds one reference.
+ * verify_callback as set; store holds one reference.  alpn holds the
+ * protocols a connection made from the context offers in ALPN (alpn_size
+ * bytes of whole names, each a length byte and its bytes; 0: none).
  */
 struct ssl_ctx_st {
 	volatile long references;
@@ -56,6 +58,8 @@ struct ssl_ctx_st {
 	size_t cert_der_len;
 	uint8_t *ec_priv;
 	size_t ec_priv_len;
+	uint8_t alpn[SSLC_ALPN_LIST_MAX];
+	size_t alpn_size;
 };
 
 /*
@@ -72,9 +76,10 @@ struct ssl_ctx_st {
  * holds one reference to the server's leaf certificate from the end of
  * the handshake until the SSL is freed (NULL before; SSL_get1_peer_certificate).
  * min_version,
- * max_version, options, verify_mode and verify_callback are the SSL's own
- * settings: copied from the context by SSL_new, the version bounds then
- * changed by SSL_ctrl until the handshake starts.
+ * max_version, options, verify_mode, verify_callback and alpn are the
+ * SSL's own settings: copied from the context by SSL_new, the version
+ * bounds then changed by SSL_ctrl and the ALPN list by
+ * SSL_set_alpn_protos until the handshake starts.
  */
 struct ssl_st {
 	SSL_CTX *ctx;
@@ -83,6 +88,8 @@ struct ssl_st {
 	uint64_t options;
 	int verify_mode;
 	SSL_verify_cb verify_callback;
+	uint8_t alpn[SSLC_ALPN_LIST_MAX];
+	size_t alpn_size;
 	intptr_t descriptor;
 	X509_VERIFY_PARAM param;
 	char server_name[CRYC_NAME_HOST_MAX + 1U];

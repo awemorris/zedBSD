@@ -47,6 +47,7 @@
 #define SSLC_SEEN_RENEGOTIATION_INFO	0x0010U
 #define SSLC_SEEN_EC_POINT_FORMATS	0x0020U
 #define SSLC_SEEN_SERVER_NAME		0x0040U
+#define SSLC_SEEN_ALPN			0x0080U
 
 /* One key share the client sends: its group and its public key (a view). */
 struct sslc_key_share {
@@ -71,11 +72,17 @@ struct sslc_key_share {
  *                             (RFC 6066 3), or NULL (an address: no SNI).
  *   cookie                    The cookie of a HelloRetryRequest, echoed
  *                             in the second ClientHello (4.2.2), or none.
+ *   alpn, alpn_size           The ProtocolNameList of application_layer_
+ *                             protocol_negotiation (RFC 7301 3.1) without
+ *                             its outer 2-byte length: names, each a
+ *                             length byte (1 to 255) and its bytes.
+ *                             alpn_size 0 sends no extension.
  *
  * Written in this order: legacy_version 0x0303, random, session_id,
  * cipher_suites (plus EMPTY_RENEGOTIATION_INFO_SCSV when TLS 1.2 is
  * offered), compression_methods {null}, then the extensions: server_name,
- * supported_groups, ec_point_formats {uncompressed} and
+ * supported_groups, application_layer_protocol_negotiation (when alpn_size
+ * is not 0), ec_point_formats {uncompressed} and
  * extended_master_secret (when TLS 1.2 is offered), signature_algorithms,
  * supported_versions (when TLS 1.3 is offered, max first), cookie,
  * key_share (when TLS 1.3 is offered).  No padding extension, no GREASE.
@@ -97,6 +104,8 @@ struct sslc_client_hello {
 	const char *server_name;
 	const uint8_t *cookie;
 	size_t cookie_size;
+	const uint8_t *alpn;
+	size_t alpn_size;
 };
 
 /*
@@ -107,7 +116,9 @@ struct sslc_client_hello {
  * value; share_group and share_key the key_share (a HelloRetryRequest has
  * only the group); cookie (HelloRetryRequest only); renegotiation_info is
  * the renegotiated_connection bytes (must be empty for the client's first
- * handshake; checked by the handshake).
+ * handshake; checked by the handshake); alpn the one protocol name of
+ * ALPN (a view; whether it was offered and is in the offered list is the
+ * handshake's check).
  */
 struct sslc_server_hello {
 	uint16_t legacy_version;
@@ -126,6 +137,19 @@ struct sslc_server_hello {
 	size_t cookie_size;
 	const uint8_t *renegotiation_info;
 	size_t renegotiation_info_size;
+	const uint8_t *alpn;
+	size_t alpn_size;
+};
+
+/*
+ * What an EncryptedExtensions carries (4.3.1): server_name_ack is 1 when
+ * the server_name acknowledgement was present; alpn is the one protocol
+ * name of ALPN (a view into the body; NULL with alpn_size 0 when absent).
+ */
+struct sslc_encrypted_extensions {
+	int server_name_ack;
+	const uint8_t *alpn;
+	size_t alpn_size;
 };
 
 /*
@@ -171,7 +195,9 @@ void sslc_msg_header(const uint8_t *in, unsigned *type, size_t *length);
  * SSLC_MSG_LIST_MAX; more than SSLC_MSG_MAX_SHARES shares, a share
  * without TLS 1.3, a share key NULL, empty or over 2^16 - 1 bytes; a
  * cookie without TLS 1.3, NULL with a size, or over SSLC_MSG_COOKIE_MAX;
- * an empty server name or one over CRYC_NAME_HOST_MAX.
+ * an empty server name or one over CRYC_NAME_HOST_MAX; an alpn list that
+ * is NULL with a size, over SSLC_ALPN_LIST_MAX bytes, or not whole names
+ * of 1 to 255 bytes each.
  */
 int sslc_msg_write_client_hello(const struct sslc_client_hello *hello, uint8_t *out, size_t room, size_t *written);
 
@@ -187,7 +213,8 @@ int sslc_msg_write_client_hello(const struct sslc_client_hello *hello, uint8_t *
  * sslc-hs.h), extended_master_secret (empty),
  * renegotiation_info, ec_point_formats (its list must contain
  * uncompressed, RFC 8422 5.2, else illegal_parameter), server_name
- * (empty).  Another extension the ClientHello carries (signature_algorithms,
+ * (empty), ALPN (exactly one name of 1 to 255 bytes, RFC 7301 3.1; the
+ * handshake checks that it was offered).  Another extension the ClientHello carries (signature_algorithms,
  * supported_groups) is illegal_parameter (4.2: recognized, not specified
  * for this message), any other unsupported_extension (EPROTO).  A cookie
  * over SSLC_MSG_COOKIE_MAX is illegal_parameter.
@@ -198,14 +225,15 @@ int sslc_msg_parse_server_hello(const uint8_t *body, size_t size, struct sslc_se
 
 /*
  * Parses an EncryptedExtensions body (4.3.1): an extensions block, each
- * well formed, no type twice; allowed: server_name (empty) and
- * supported_groups (a list, ignored, 4.2.7); another extension the
+ * well formed, no type twice; allowed: server_name (empty),
+ * supported_groups (a list, ignored, 4.2.7) and ALPN (exactly one name of
+ * 1 to 255 bytes, RFC 7301 3.1; the handshake checks that it was
+ * offered); another extension the
  * ClientHello carries (or renegotiation_info) is illegal_parameter (4.2:
  * recognized, not specified for this message), any other
- * unsupported_extension.  *server_name_ack is 1 when server_name was
- * present.  Returns 0, EINVAL or EPROTO with *alert.
+ * unsupported_extension.  Returns 0, EINVAL or EPROTO with *alert.
  */
-int sslc_msg_parse_encrypted_extensions(const uint8_t *body, size_t size, int *server_name_ack, unsigned *alert);
+int sslc_msg_parse_encrypted_extensions(const uint8_t *body, size_t size, struct sslc_encrypted_extensions *extensions, unsigned *alert);
 
 /*
  * Parses a Certificate body: TLS 1.3 (4.4.2) when tls13 is 1, else TLS

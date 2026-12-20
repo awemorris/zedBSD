@@ -212,6 +212,30 @@ long SSL_ctrl(SSL *ssl, int command, long number, void *pointer);
  */
 int SSL_set1_host(SSL *ssl, const char *host);
 
+/*
+ * Sets the protocols a ClientHello offers in ALPN (RFC 7301 3.1), in the
+ * wire format: each name a length byte (1 to 255) and its bytes, in
+ * preference order; protos_len 0 (protos may then be NULL) offers none.
+ * The list is copied.  An SSL made by SSL_new afterwards starts with the
+ * context's list.  Returns 0 on success and 1 on failure (OpenSSL's
+ * convention): a malformed list (a zero length byte, a name that runs past
+ * the end), a list longer than 255 bytes, or a missing context.
+ */
+int SSL_CTX_set_alpn_protos(SSL_CTX *ctx, const unsigned char *protos, unsigned int protos_len);
+
+/*
+ * The same for one connection, before the handshake starts (SSL_connect,
+ * SSL_read or SSL_write); returns 1 once it has started.
+ */
+int SSL_set_alpn_protos(SSL *ssl, const unsigned char *protos, unsigned int protos_len);
+
+/*
+ * The protocol the server selected: *data points into the SSL (valid until
+ * SSL_free) and *len is its length, or *data NULL and *len 0 when none was
+ * selected (no ALPN answer, or the handshake has not finished).
+ */
+void SSL_get0_alpn_selected(const SSL *ssl, const unsigned char **data, unsigned int *len);
+
 /* Returns the SSL's verification parameters (owned by the SSL). */
 X509_VERIFY_PARAM *SSL_get0_param(SSL *ssl);
 
