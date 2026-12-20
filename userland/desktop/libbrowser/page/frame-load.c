@@ -8,7 +8,9 @@
 /* Same-origin child responses become native tasks, never script inside loader callbacks. */
 
 #include "page/page.h"
+#include "base/encoding.h"
 #include "bind/internal.h"
+#include "html/encoding.h"
 #include "net/net.h"
 #include "xml/dom.h"
 #include "userland/desktop/portable.h"
@@ -83,7 +85,7 @@ static int frame_load_current(struct frame_load *load);
 static int frame_load_activate(struct frame_load *load);
 static int frame_load_parse(struct frame_load *load, struct dom_document **document);
 static int frame_load_metadata(struct frame_load *load, struct dom_document *document);
-static int frame_load_html(struct bind_window *window, const struct wb_buffer *body);
+static int frame_load_html(struct bind_window *window, const struct wb_buffer *body, const char *content_type, size_t content_type_length, int parent);
 static int frame_load_inline(void *context, struct dom_element *script);
 static int frame_load_xml_scripts(struct bind_window *window);
 static int frame_load_events(struct bind_window *window);
@@ -1257,7 +1259,7 @@ release_urls:
 		if (error == 0)
 			error = wb_buffer_append_string(&load->response.url, "about:srcdoc");
 		if (error == 0)
-			error = wb_buffer_append_string(&load->response.content_type, "text/html");
+			error = wb_buffer_append_string(&load->response.content_type, "text/html;charset=utf-8");
 		if (error != 0) {
 			wb_buffer_release(&location);
 			frame_load_release(load);
@@ -1688,7 +1690,7 @@ frame_load_embedding(
 	wb_buffer_clear(&load->response.headers);
 	wb_buffer_clear(&load->response.content_type);
 	wb_buffer_clear(&load->response.url);
-	error = wb_buffer_append_string(&load->response.content_type, "text/html");
+	error = wb_buffer_append_string(&load->response.content_type, "text/html;charset=utf-8");
 	if (error == 0)
 		error = wb_buffer_append_string(&load->response.url, "about:blank");
 	if (error != 0)
@@ -1757,6 +1759,9 @@ frame_load_activate(
 	unsigned registered;
 	int canceled;
 	int allowed;
+	const char *content_type;
+	size_t content_type_length;
+	int parent_encoding;
 	int recursive;
 	int sandboxed;
 	int foreign;
@@ -1929,7 +1934,24 @@ frame_load_activate(
 		/* Roots the executing child realm before the parser can invoke scripts. */
 		roots[1] = &window->realm->cell;
 		if (document->content == DOM_CONTENT_HTML) {
-			error = frame_load_html(window, &load->response.body);
+			/* A document of the same origin takes its parent's encoding when it declares none. */
+			parent_encoding = WB_ENCODING_NONE;
+			if (!load->blank && !load->srcdoc) {
+				error = frame_load_allowed(load->element->node.document, &load->response.url, 0, &allowed);
+				if (error != 0)
+					goto release_roots;
+				if (allowed)
+					parent_encoding = load->element->node.document->character_set;
+			}
+			content_type = wb_buffer_string(&load->response.content_type);
+			content_type_length = load->response.content_type.length;
+
+			/* A blank document, like one made from a string, is UTF-8. */
+			if (load->blank) {
+				content_type = "text/html;charset=utf-8";
+				content_type_length = strlen(content_type);
+			}
+			error = frame_load_html(window, &load->response.body, content_type, content_type_length, parent_encoding);
 		} else {
 			error = frame_load_xml_scripts(window);
 		}
@@ -2341,33 +2363,31 @@ frame_load_metadata(
 static int
 frame_load_html(
 	struct bind_window *window,
-	const struct wb_buffer *body)
+	const struct wb_buffer *body,
+	const char *content_type,
+	size_t content_type_length,
+	int parent)
 {
 	struct wb_units units;
 	struct html_parser *parser;
-	const unsigned char *bytes;
-	size_t length;
+	int encoding;
+	int used;
 	int error;
 	int active;
-
-	/* UTF8 and its ordinary BOM handling match the primary production HTML input path. */
-	bytes = body->data;
-	length = body->length;
-	if (length >= 3U &&
-	    bytes[0] == 0xefU &&
-	    bytes[1] == 0xbbU &&
-	    bytes[2] == 0xbfU) {
-		bytes += 3U;
-		length -= 3U;
-	}
 
 	/* Prepares both temporary input and nullable parser ownership. */
 	wb_units_init(&units);
 	parser = NULL;
 	active = 0;
-	error = wb_utf8_to_units(bytes, length, &units);
+
+	/* Decodes in the encoding the document is in; a byte order mark wins and is dropped. */
+	encoding = html_encoding_determine(body->data, body->length, content_type, content_type_length, parent);
+	error = wb_encoding_decode(encoding, body->data, body->length, &units, &used);
 	if (error != 0)
 		goto release_parser;
+
+	/* The scripts the parser runs see the encoding as document.characterSet. */
+	window->document->character_set = used;
 
 	/* Creates the actual child parser only after complete byte decoding. */
 	error = html_parser_create(&parser, window->document, (window->sandbox & BIND_SANDBOX_SCRIPTS) == 0);
@@ -2422,6 +2442,7 @@ frame_load_inline(
 	struct wb_buffer location;
 	struct wb_buffer final;
 	struct wb_buffer bytes;
+	struct wb_buffer content_type;
 	struct wb_units units;
 	int status;
 	int failed;
@@ -2484,6 +2505,7 @@ frame_load_inline(
 		wb_buffer_init(&location);
 		wb_buffer_init(&final);
 		wb_buffer_init(&bytes);
+		wb_buffer_init(&content_type);
 		wb_units_init(&units);
 		memset(&base, 0, sizeof(base));
 		memset(&parsed, 0, sizeof(parsed));
@@ -2495,11 +2517,11 @@ frame_load_inline(
 		if (error == 0)
 			error = net_url_serialize(&parsed, 0, &location);
 		if (error == 0)
-			error = page_fetch_now(page, wb_buffer_string(&location), NET_FETCH_SCRIPT, &bytes, &final, &status);
+			error = page_fetch_now(page, wb_buffer_string(&location), NET_FETCH_SCRIPT, &bytes, &final, &content_type, &status);
 		if (error == 0 && (status < 200 || status > 299))
 			error = EINVAL;
 		if (error == 0)
-			error = wb_utf8_to_units(bytes.data, bytes.length, &units);
+			error = page_script_decode_text(script, wb_buffer_string(&content_type), content_type.length, bytes.data, bytes.length, &units);
 
 		/* A source that could not be read is the script's failure: it hears error, and does not run. */
 		failed = 0;
@@ -2527,6 +2549,7 @@ frame_load_inline(
 		wb_buffer_release(&location);
 		wb_buffer_release(&final);
 		wb_buffer_release(&bytes);
+		wb_buffer_release(&content_type);
 		wb_units_release(&units);
 
 		/* A script that cannot be fetched, or fails, is only that script's failure. */

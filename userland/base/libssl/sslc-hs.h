@@ -185,6 +185,13 @@ struct sslc_hs_actions {
  *   callback, callback_context  Called once with preverified and the
  *                             verdict when verify_peer is 1 (may be NULL).
  *   random, random_context    The random source (cryc_os_random in use).
+ *   alpn, alpn_size           The protocols offered in ALPN, in the
+ *                             ProtocolNameList wire form without its
+ *                             length (each name a length byte of 1 to 255
+ *                             and its bytes, at most SSLC_ALPN_LIST_MAX
+ *                             bytes); alpn_size 0 offers none.  A
+ *                             connection copies its configuration, so the
+ *                             list is held here and not by pointer.
  */
 struct sslc_hs_config {
 	uint16_t min_version;
@@ -202,6 +209,8 @@ struct sslc_hs_config {
 	size_t cert_der_len;
 	const uint8_t *ec_priv;
 	size_t ec_priv_len;
+	uint8_t alpn[SSLC_ALPN_LIST_MAX];
+	size_t alpn_size;
 };
 
 /* The states (Appendix A.1 for TLS 1.3; RFC 5246 7.3's flow for TLS 1.2). */
@@ -279,6 +288,8 @@ struct sslc_hs {
 	uint8_t request_context[255];
 	size_t request_context_size;
 	int has_request;
+	uint8_t alpn_selected[SSLC_ALPN_NAME_MAX];
+	size_t alpn_selected_size;
 	uint8_t out[SSLC_HS_OUT_MAX];
 	unsigned alert;
 };
@@ -374,6 +385,15 @@ int sslc_hs_certificate(struct sslc_hs *hs, int tls13, const uint8_t *body, size
  * a bad share or a group without a key pair of ours.
  */
 int sslc_hs_shared_secret(struct sslc_hs *hs, uint16_t group, const uint8_t *share, size_t share_size, uint8_t *shared, size_t *shared_size);
+
+/*
+ * Takes the protocol name a server's ServerHello (TLS 1.2) or
+ * EncryptedExtensions (TLS 1.3) selected in ALPN (RFC 7301 3.1) and
+ * records it in hs->alpn_selected.  Returns 0, or EPROTO with hs->alert
+ * unsupported_extension when the client offered no ALPN (RFC 8446 4.2),
+ * or illegal_parameter when the name is not in the list offered.
+ */
+int sslc_hs_take_alpn(struct sslc_hs *hs, const uint8_t *name, size_t size);
 
 /* TLS 1.3 after its ServerHello: the handshake secrets and keys (sslc-hs13.c).  Returns 0 or an error with hs->alert. */
 int sslc_hs13_server_hello(struct sslc_hs *hs, const struct sslc_server_hello *hello, struct sslc_hs_actions *actions);

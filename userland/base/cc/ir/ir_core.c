@@ -65,6 +65,7 @@ static const char *const op_names[] = {
 	"load", "store", "memcpy", "memset", "alloca", "stacksave", "stackrestore", "frameaddr",
 	"atomic.load", "atomic.store", "atomic.rmw", "cmpxchg", "fence",
 	"call", "vastart", "vaarg", "vacopy", "vaend",
+	"asm",
 	"br", "cbr", "switch", "ret", "unreachable"
 };
 
@@ -960,6 +961,35 @@ ir_switch_new(
 }
 
 /*
+ * Returns a new inline assembly description (module arena).
+ */
+struct ir_asm *
+ir_asm_new(
+	struct ir_module *module,
+	unsigned operand_count,
+	unsigned clobber_count)
+{
+	struct ir_asm *inline_asm;
+
+	/* A statement past the limits is a mistake of the caller. */
+	if (operand_count > IR_ASM_MAX_OPERANDS || clobber_count > IR_ASM_MAX_CLOBBERS)
+		zc_internal_error(__FILE__, __LINE__, "too many inline assembly operands or clobbers");
+
+	/* Makes the description and, when there are any, the operands and the clobbers. */
+	inline_asm = zc_arena_alloc(&module->arena, sizeof(*inline_asm), 8);
+	inline_asm->operand_count = operand_count;
+	inline_asm->clobber_count = clobber_count;
+	if (operand_count > 0)
+		inline_asm->operands = zc_arena_alloc(&module->arena, (size_t)operand_count * sizeof(*inline_asm->operands), 8);
+
+	if (clobber_count > 0)
+		inline_asm->clobbers = zc_arena_alloc(&module->arena, (size_t)clobber_count * sizeof(*inline_asm->clobbers), 8);
+
+	/* Succeeded: the zeroed description. */
+	return inline_asm;
+}
+
+/*
  * Returns an empty operand.
  */
 struct ir_operand
@@ -1629,6 +1659,23 @@ ir_emit_call(
 }
 
 /*
+ * Emits an inline assembly statement; it has no result.
+ */
+void
+ir_emit_asm(
+	struct ir_builder *builder,
+	struct ir_asm *inline_asm,
+	unsigned flags)
+{
+	struct ir_inst *inst;
+
+	/* The statement keeps its description and its flags. */
+	inst = builder_append(builder, IR_ASM, IR_VOID);
+	inst->inline_asm = inline_asm;
+	inst->flags = flags;
+}
+
+/*
  * Emits va_start on the va_list object at list.
  */
 void
@@ -1975,6 +2022,10 @@ ir_inst_operand_count(
 	if (inst->op == IR_CALL && inst->call != NULL)
 		count += inst->call->arg_count + 2;
 
+	/* An inline assembly statement keeps the value of every operand in its description. */
+	if (inst->op == IR_ASM && inst->inline_asm != NULL)
+		count += inst->inline_asm->operand_count;
+
 	/* The number of operand positions. */
 	return count;
 }
@@ -1999,8 +2050,12 @@ ir_inst_operand_at(
 	if (index < inline_count)
 		return &inst->a[index];
 
-	/* The callee is the first of the call's operands. */
+	/* The operands of an inline assembly statement follow in order. */
 	index -= inline_count;
+	if (inst->op == IR_ASM)
+		return &inst->inline_asm->operands[index].value;
+
+	/* The callee is the first of the call's operands. */
 	if (index == 0)
 		return &inst->call->callee;
 
@@ -2024,6 +2079,8 @@ ir_inst_copy(
 {
 	struct ir_call *call;
 	struct ir_switch *table;
+	struct ir_asm *inline_asm;
+	struct ir_asm_operand *operands;
 	struct ir_call_arg *args;
 	struct ir_case *cases;
 
@@ -2043,6 +2100,17 @@ ir_inst_copy(
 		if (call->arg_count > 0)
 			memcpy(call->args, src->call->args, (size_t)call->arg_count * sizeof(*call->args));
 		dst->call = call;
+	}
+
+	/* An inline assembly statement has its own operand array; the text and the clobber names are shared. */
+	if (src->inline_asm != NULL) {
+		inline_asm = ir_asm_new(module, src->inline_asm->operand_count, 0);
+		operands = inline_asm->operands;
+		*inline_asm = *src->inline_asm;
+		inline_asm->operands = operands;
+		if (inline_asm->operand_count > 0)
+			memcpy(inline_asm->operands, src->inline_asm->operands, (size_t)inline_asm->operand_count * sizeof(*inline_asm->operands));
+		dst->inline_asm = inline_asm;
 	}
 
 	/* A switch has its own case table. */

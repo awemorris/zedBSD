@@ -20,7 +20,6 @@ static int shadow_mode_get(struct vm_realm *realm, vm_value this_value, const vm
 static int shadow_host_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int shadow_false_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int shadow_slot_assignment_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int shadow_get_element_by_id(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* The attributes of ShadowRoot (the fragment's ParentNode ones are inherited). */
 static const struct bind_attribute shadow_attributes[] = {
@@ -37,7 +36,6 @@ static const struct bind_attribute shadow_attributes[] = {
 
 /* The operations of ShadowRoot. */
 static const struct bind_operation shadow_operations[] = {
-	{ "getElementById", 1, shadow_get_element_by_id },
 	{ NULL, 0, NULL }
 };
 
@@ -151,47 +149,6 @@ shadow_host_get(
 	if (status != 0)
 		return status;
 	return bind_wrap(bind_window_of(realm), &root->host->node, result);
-}
-
-/* Finds the first element under the root whose id is the string (getElementById). */
-static int
-shadow_get_element_by_id(
-	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
-	vm_value *result)
-{
-	struct dom_shadow_root *root;
-	struct dom_node *walk;
-	struct dom_attribute *attribute;
-	struct vm_string *id;
-	struct vm_string *name;
-	struct vm_cell *id_root;
-	int status;
-
-	status = shadow_this(realm, this_value, &root);
-	if (status != 0)
-		return status;
-	status = bind_to_string(realm, js_argument(args, count, 0), &id);
-	if (status != 0)
-		return status;
-	id_root = &id->cell;
-	status = vm_heap_add_root(realm->heap, &id_root);
-	if (status != 0)
-		return status;
-	name = vm_atom_from_ascii(realm->heap, "id");
-	vm_heap_remove_root(realm->heap, &id_root);
-	if (name == NULL)
-		return ENOMEM;
-	for (walk = bind_following(&root->node, &root->node); walk != NULL; walk = bind_following(walk, &root->node)) {
-		if (walk->type != DOM_ELEMENT)
-			continue;
-		attribute = dom_element_find_attribute((struct dom_element *)walk, DOM_NS_NONE, name);
-		if (attribute != NULL && vm_string_equal(attribute->value, id))
-			break;
-	}
-	return bind_wrap_or_null(bind_window_of(realm), walk, result);
 }
 
 /*

@@ -101,6 +101,8 @@ static uint64_t flex_hash(uint64_t hash, const void *data, size_t size);
 static void flex_memo_clean(struct css_length *length);
 static uint64_t flex_memo_style(const struct css_style *style, int core);
 static uint64_t flex_memo_state(const struct layout_box *box);
+static uint64_t flex_memo_context(const struct layout_tree *tree, const struct layout_box *child, int shrink, layout_unit room);
+static void flex_memo_unrecord(struct layout_box *box);
 static int flex_memo_usable(const struct layout_tree *tree, const struct layout_box *child);
 static int flex_memo_length_free(const struct css_length *length);
 static int flex_memo_height_free(const struct layout_box *box, int depth);
@@ -225,8 +227,48 @@ flex_memo_state(
 	copy.item_column = 0;
 	copy.height_indefinite = 0;
 	copy.table_wrapper_height = 0;
+	flex_memo_unrecord(&copy);
 	copy.memo = NULL;
 	return flex_hash(FLEX_MEMO_SEED, &copy, sizeof(copy));
+}
+
+/* Clears what a container remembers of an item's content height, which is not of the layout. */
+static void
+flex_memo_unrecord(
+	struct layout_box *box)
+{
+	box->content_serial = 0;
+	box->content_epoch = 0;
+	box->content_container = 0;
+	box->content_height = 0;
+	box->content_key = 0U;
+	box->content_stretch = 0;
+}
+
+/* Hashes what a layout of an item is given besides its style: the room, the measuring and the sizes the tree and the item carry. */
+static uint64_t
+flex_memo_context(
+	const struct layout_tree *tree,
+	const struct layout_box *child,
+	int shrink,
+	layout_unit room)
+{
+	uint64_t context;
+	int free_widths;
+
+	context = FLEX_MEMO_SEED;
+	context = flex_hash(context, &shrink, sizeof(shrink));
+	context = flex_hash(context, &room, sizeof(room));
+	context = flex_hash(context, &tree->measuring, sizeof(tree->measuring));
+	context = flex_hash(context, &tree->narrowest, sizeof(tree->narrowest));
+	context = flex_hash(context, &tree->containing_height, sizeof(tree->containing_height));
+	context = flex_hash(context, &tree->containing_height_definite, sizeof(tree->containing_height_definite));
+	context = flex_hash(context, &child->table_wrapper_height, sizeof(child->table_wrapper_height));
+	context = flex_hash(context, &child->grid_orthogonal, sizeof(child->grid_orthogonal));
+	context = flex_hash(context, &child->grid_room, sizeof(child->grid_room));
+	context = flex_hash(context, &child->max_width_hidden, sizeof(child->max_width_hidden));
+	free_widths = tree->max_content_level != 0 && tree->measuring == tree->max_content_level;
+	return flex_hash(context, &free_widths, sizeof(free_widths));
 }
 
 /* Tells whether an item may be remembered: a block laid out in the plain horizontal flow of the pass. */
@@ -567,6 +609,7 @@ flex_pack_box(
 	/* Where the lines are kept is the box's own memory, which a layout may take again from elsewhere. */
 	copy.lines = NULL;
 	memset(&copy.line_store, 0, sizeof(copy.line_store));
+	flex_memo_unrecord(&copy);
 	if (box == top) {
 		/* What the container writes of an item. */
 		copy.x = 0;
@@ -721,7 +764,6 @@ flex_item_layout(
 	uint64_t key;
 	uint64_t state;
 	uint64_t style;
-	int free_widths;
 	int measured;
 	int same;
 	int error;
@@ -734,18 +776,7 @@ flex_item_layout(
 	memset(&before, 0, sizeof(before));
 	if (flex_memo_usable(tree, child)) {
 		/* What the layout is given. */
-		context = FLEX_MEMO_SEED;
-		context = flex_hash(context, &shrink, sizeof(shrink));
-		context = flex_hash(context, &room, sizeof(room));
-		context = flex_hash(context, &tree->measuring, sizeof(tree->measuring));
-		context = flex_hash(context, &tree->containing_height, sizeof(tree->containing_height));
-		context = flex_hash(context, &tree->containing_height_definite, sizeof(tree->containing_height_definite));
-		context = flex_hash(context, &child->table_wrapper_height, sizeof(child->table_wrapper_height));
-		context = flex_hash(context, &child->grid_orthogonal, sizeof(child->grid_orthogonal));
-		context = flex_hash(context, &child->grid_room, sizeof(child->grid_room));
-		context = flex_hash(context, &child->max_width_hidden, sizeof(child->max_width_hidden));
-		free_widths = tree->max_content_level != 0 && tree->measuring == tree->max_content_level;
-		context = flex_hash(context, &free_widths, sizeof(free_widths));
+		context = flex_memo_context(tree, child, shrink, room);
 		style = flex_memo_style(child->style, 0);
 		key = flex_hash(context, &child->height_indefinite, sizeof(child->height_indefinite));
 		key = flex_hash(key, &style, sizeof(style));
@@ -1958,9 +1989,11 @@ flex_base_size(
 		table_width = own->width;
 		own->width.unit = CSS_UNIT_AUTO;
 		tree->measuring++;
+		tree->narrowest++;
 		layout_context_begin(tree, &table_context, &table_floats);
 		error = layout_block(tree, child, 0);
 		layout_context_end(tree, &table_context);
+		tree->narrowest--;
 		tree->measuring--;
 		own->width = table_width;
 		if (error != 0)
@@ -2783,7 +2816,42 @@ flex_content_height(
 	struct css_length saved_height;
 	struct css_length saved_minimum;
 	struct css_length saved_maximum;
+	const struct css_style *style;
+	uint64_t hash;
+	uint32_t key;
+	layout_unit measured;
+	int stretch;
+	int usable;
 	int error;
+
+	/* What the measure reads of the item's style besides the height it leaves out: the width, the sides across, and the box. */
+	style = child->style;
+	stretch = style->width.unit == CSS_UNIT_AUTO && !child->replaced && style->writing_mode == box->style->writing_mode &&
+	    (flex_align_of(box, child) != CSS_ALIGN_STRETCH ||
+	    style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO || style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO);
+	hash = flex_memo_context(tree, child, stretch, box->width);
+	hash = flex_hash(hash, &child->height_indefinite, sizeof(child->height_indefinite));
+	hash = flex_hash(hash, &style->width, sizeof(style->width));
+	hash = flex_hash(hash, &style->min_width, sizeof(style->min_width));
+	hash = flex_hash(hash, &style->max_width, sizeof(style->max_width));
+	hash = flex_hash(hash, &style->margin[CSS_LEFT], sizeof(style->margin[CSS_LEFT]));
+	hash = flex_hash(hash, &style->margin[CSS_RIGHT], sizeof(style->margin[CSS_RIGHT]));
+	hash = flex_hash(hash, &style->padding[CSS_LEFT], sizeof(style->padding[CSS_LEFT]));
+	hash = flex_hash(hash, &style->padding[CSS_RIGHT], sizeof(style->padding[CSS_RIGHT]));
+	hash = flex_hash(hash, &style->border_width[CSS_LEFT], sizeof(style->border_width[CSS_LEFT]));
+	hash = flex_hash(hash, &style->border_width[CSS_RIGHT], sizeof(style->border_width[CSS_RIGHT]));
+	hash = flex_hash(hash, &style->border_style[CSS_LEFT], sizeof(style->border_style[CSS_LEFT]));
+	hash = flex_hash(hash, &style->border_style[CSS_RIGHT], sizeof(style->border_style[CSS_RIGHT]));
+	hash = flex_hash(hash, &style->box_sizing, sizeof(style->box_sizing));
+	key = (uint32_t)hash;
+
+	/* The same item measured again in this layout at the same width, with the same things given. */
+	usable = flex_memo_usable(tree, child);
+	if (usable && child->content_serial == tree->serial && child->content_epoch == tree->memo_epoch && child->content_container == box->width &&
+	    child->content_stretch == (unsigned char)stretch && child->content_key == key && !flex_memo_verifying()) {
+		*height = child->content_height;
+		return 0;
+	}
 
 	own = layout_style_w(tree, child);
 	if (own == NULL)
@@ -2796,15 +2864,25 @@ flex_content_height(
 	own->height.unit = CSS_UNIT_AUTO;
 	own->min_height.unit = CSS_UNIT_AUTO;
 	own->max_height.unit = CSS_UNIT_NONE;
-	error = flex_item_layout(tree, child,
-	    own->width.unit == CSS_UNIT_AUTO && !child->replaced && own->writing_mode == box->style->writing_mode &&
-	    (flex_align_of(box, child) != CSS_ALIGN_STRETCH ||
-	    own->margin[CSS_LEFT].unit == CSS_UNIT_AUTO || own->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO),
-	    box->width, 0, NULL);
-	*height = child->height;
+	error = flex_item_layout(tree, child, stretch, box->width, 0, NULL);
+	measured = child->height;
 	own->height = saved_height;
 	own->min_height = saved_minimum;
 	own->max_height = saved_maximum;
+	if (error == 0 && usable) {
+		if (child->content_serial == tree->serial && child->content_epoch == tree->memo_epoch && child->content_container == box->width &&
+		    child->content_stretch == (unsigned char)stretch && child->content_key == key &&
+		    child->content_height != measured)
+			fprintf(stderr, "layout memo: a content height left out differs (%d, measured %d)\n",
+			    (int)child->content_height, (int)measured);
+		child->content_serial = tree->serial;
+		child->content_epoch = tree->memo_epoch;
+		child->content_container = box->width;
+		child->content_height = measured;
+		child->content_key = key;
+		child->content_stretch = (unsigned char)stretch;
+	}
+	*height = measured;
 	return error;
 }
 

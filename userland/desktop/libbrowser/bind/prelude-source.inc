@@ -1871,7 +1871,7 @@ static const char prelude_source_6[] =
 	"        data = typeof g.FormData === 'function' ? new g.FormData(form) : null;\n"
 	"        if (data && submitter && submitter.name) data.append(submitter.name, submitter.value);\n"
 	"        if (method !== 'post') {\n"
-	"          query = data ? new URLSearchParams(data).toString() : '';\n"
+	"          query = data ? native.formQuery(form, Array.from(data, function (e) { return [e[0], typeof e[1] === 'string' ? e[1] : e[1].name]; })) : '';\n"
 	"          u = withQuery(u, query);\n"
 	"          data = null;\n"
 	"        }\n"
@@ -1883,7 +1883,7 @@ static const char prelude_source_6[] =
 	"      source = submitter || form;\n"
 	"      handling = native.loadEnded() ? 'auto' : 'replace';\n"
 	"      if (method !== 'post') {\n"
-	"        query = data ? new URLSearchParams(data).toString() : '';\n"
+	"        query = data ? native.formQuery(form, Array.from(data, function (e) { return [e[0], typeof e[1] === 'string' ? e[1] : e[1].name]; })) : '';\n"
 	"        u = withQuery(u, query);\n"
 	"        data = null;\n"
 	"      }\n"
@@ -2137,11 +2137,11 @@ static const char prelude_source_6[] =
 	"        get: function () { var u = parsedHref(this); return u ? u.origin : ''; },\n"
 	"        configurable: true, enumerable: true\n"
 	"      });\n"
-	"      PARTS.forEach(function (part) {\n"
+	"      PARTS.forEach(function (part) {\n";
+static const char prelude_source_7[] =
 	"        Object.defineProperty(P, part, {\n"
 	"          get: function () { var u = parsedHref(this); return u ? u[part] : ''; },\n"
-	"          set: function (v) {\n";
-static const char prelude_source_7[] =
+	"          set: function (v) {\n"
 	"            var u = parsedHref(this);\n"
 	"            if (!u) return;\n"
 	"            try { u[part] = String(v); } catch (e) { return; }\n"
@@ -2448,11 +2448,11 @@ static const char prelude_source_7[] =
 	"    function area(rect) { return rect ? (rect[2] - rect[0]) * (rect[3] - rect[1]) : 0; }\n"
 	"    function scan() {\n"
 	"      scheduled = false;\n"
-	"      if (!document.body) return schedule();\n"
+	"      if (!document.body) return schedule();\n";
+static const char prelude_source_8[] =
 	"      var candidates = [], texts = new Map(), walker = document.createTreeWalker(document.body, 5), node;\n"
 	"      while ((node = walker.nextNode())) {\n"
-	"        if (node.nodeType === 3) {\n";
-static const char prelude_source_8[] =
+	"        if (node.nodeType === 3) {\n"
 	"          if (!/\\S/.test(node.data) || !node.parentElement) continue;\n"
 	"          var parent = node.parentElement, h = holder(parent);\n"
 	"          if (!shown(parent) || transparent(getComputedStyle(parent))) continue;\n"
@@ -2738,9 +2738,9 @@ static const char prelude_source_8[] =
 	"          if (n._ce && n._ce.observedAttributes.indexOf(r.attributeName) >= 0)\n"
 	"            callback(n, 'attributeChangedCallback', [r.attributeName, r.oldValue, r.attributeNamespace === null ? n.getAttribute(r.attributeName) : n.getAttributeNS(r.attributeNamespace, r.attributeName), r.attributeNamespace]);\n"
 	"          continue;\n"
-	"        }\n"
-	"        for (j = 0; j < r.removedNodes.length; j++) if (r.removedNodes[j].nodeType === 1) disconnectedTree(r.removedNodes[j]);\n";
+	"        }\n";
 static const char prelude_source_9[] =
+	"        for (j = 0; j < r.removedNodes.length; j++) if (r.removedNodes[j].nodeType === 1) disconnectedTree(r.removedNodes[j]);\n"
 	"        for (j = 0; j < r.addedNodes.length; j++) if (r.addedNodes[j].nodeType === 1 && r.addedNodes[j].isConnected) connectedTree(r.addedNodes[j]);\n"
 	"      }\n"
 	"      for (i = 0; i < touched.length; i++) {\n"
@@ -3048,11 +3048,11 @@ static const char prelude_source_9[] =
 	"            else if (s[k] === close) depth--;\n"
 	"            k++;\n"
 	"          }\n"
-	"          var inner = s.slice(i + 1, k - 1);\n"
+	"          var inner = s.slice(i + 1, k - 1);\n";
+static const char prelude_source_10[] =
 	"          out += c + (c === '(' ? selectorInner(inner, out) : trim(inner)) + close;\n"
 	"          i = k;\n"
-	"          continue;\n";
-static const char prelude_source_10[] =
+	"          continue;\n"
 	"        }\n"
 	"        if (c === ',') { out = out.replace(/\\s+$/, '') + ', '; i++; while (s[i] === ' ') i++; continue; }\n"
 	"        if (c === '\\\\') { out += s.slice(i, i + 2); i += 2; continue; }\n"

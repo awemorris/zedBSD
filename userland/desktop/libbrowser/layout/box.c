@@ -3228,6 +3228,8 @@ box_static_inline(
 {
 	struct layout_box *child;
 	const struct layout_line *line;
+	layout_unit dx;
+	layout_unit dy;
 
 	/* The inline boxes are searched through; a box out of the flow or a float is not entered. */
 	for (child = box->first_child; child != NULL; child = child->next) {
@@ -3260,9 +3262,10 @@ box_static_inline(
 			continue;
 		}
 
-		/* A float or an inline block moves with the content box. */
+		/* A float or an inline block moves with the content box, and with the relatively positioned inline boxes around it. */
 		if (child->floating != CSS_FLOAT_NONE || child->atomic) {
-			layout_absolute(child, x, y);
+			layout_inline_offset(child, block, &dx, &dy);
+			layout_absolute(child, x + dx, y + dy);
 			continue;
 		}
 

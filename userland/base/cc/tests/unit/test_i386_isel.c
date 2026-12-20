@@ -4945,7 +4945,8 @@ test_every_ir_opcode_covered(void)
 	for (op = 0;
 	     op <= IR_UNREACHABLE;
 	     op++) {
-		excluded = 0;
+		/* Inline assembly is lowered only by x86_64. */
+		excluded = (op == IR_ASM);
 		switch ((enum ir_op)op) {
 		case IR_FRAMEADDR:
 		case IR_FADD:

@@ -373,11 +373,11 @@ The make files that read `gcc.mk` are `mk/toolchain.mk` (which `platform-macppc3
 
 This builds zedBSD's own C compiler and binary tools as host programs (cross tools), with the host compiler, and
 installs them into `build/zcc/bin/`: `cc`, `cpp`, `as` and `ld` (from `userland/base/cc`, by its
-`tests/build-host-tools.sh`) and `ar`, `nm` and `strip` (from `userland/base/{ar,nm,strip}`).
+`tests/build-host-tools.sh`) and `ar`, `nm`, `readelf` and `strip` (from `userland/base/{ar,nm,readelf,strip}`).
 
 | File | Contents |
 |---|---|
-| `zcc.mk` | `toolchain-zcc` (build the tools above) and the switch of the userland's commands: with `USERLAND_TOOLCHAIN=zcc`, `USERLAND_CC`, `USERLAND_AS`, `USERLAND_LD`, `USERLAND_AR`, `USERLAND_NM` and `USERLAND_STRIP` name these tools (`ranlib`, `objcopy`, `objdump` and `readelf` are still LLVM's) |
+| `zcc.mk` | `toolchain-zcc` (build the tools above) and the switch of the userland's commands: with `USERLAND_TOOLCHAIN=zcc`, `USERLAND_CC`, `USERLAND_AS`, `USERLAND_LD`, `USERLAND_AR`, `USERLAND_NM`, `USERLAND_READELF` and `USERLAND_STRIP` name these tools (`ranlib`, `objcopy` and `objdump` are still LLVM's) |
 | `Makefile` | A stand-alone entry point (`make -C mk/toolchain-zcc`, which builds `toolchain-zcc`) |
 
 `USERLAND_TOOLCHAIN` (`llvm` by default, set in `mk/config.mk`) chooses the commands that build the userland programs in

@@ -12,9 +12,11 @@
  */
 
 #include "page/page.h"
+#include "base/encoding.h"
 #include "base/os-file.h"
 #include "base/stats.h"
 #include "bind/internal.h"
+#include "html/encoding.h"
 #include "net/net.h"
 #include "xml/dom.h"
 #include "userland/desktop/portable.h"
@@ -110,7 +112,8 @@ static int page_load_xhtml(struct page *page, const unsigned char *bytes, size_t
 static int page_xhtml_inline_scripts(struct page *page);
 static int page_xhtml_script_eligible(const struct dom_node *node, const struct dom_document *document);
 static int page_load_document(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
-static int page_parse_html(struct page *page, const unsigned char *bytes, size_t length);
+static int page_parse_html(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
+static int page_load_html_typed(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
 static int page_finish_html(struct page *page, int started);
 static int page_file_xhtml(const char *path);
 static int page_link_visited(void *context, struct dom_element *element);
@@ -262,6 +265,8 @@ page_destroy(
 		layout_release(&page->layout);
 	if (page->previous_laid_out)
 		layout_release(&page->previous_layout);
+	if (page->transition_on)
+		layout_transition_release(&page->transition);
 	if (page->text_open)
 		text_system_close(&page->text);
 	page_media_release(page);
@@ -298,8 +303,10 @@ page_destroy(
 }
 
 /*
- * Loads an HTML document from its bytes (UTF-8 in this pass) and gathers
- * its style sheets.
+ * Loads an HTML document from its bytes and gathers its style sheets.
+ *
+ * The bytes are read in the encoding they declare themselves (a byte order
+ * mark or a meta), or are guessed to be in.
  */
 int
 page_load_html(
@@ -307,10 +314,23 @@ page_load_html(
 	const unsigned char *bytes,
 	size_t length)
 {
+	/* A document with no Content-Type of its own. */
+	return page_load_html_typed(page, bytes, length, NULL, 0);
+}
+
+/* Loads an HTML document whose Content-Type may name its encoding, and gathers its style sheets. */
+static int
+page_load_html_typed(
+	struct page *page,
+	const unsigned char *bytes,
+	size_t length,
+	const char *mime,
+	size_t mime_length)
+{
 	int error;
 
 	/* The parse, then what follows it once the sheets came. */
-	error = page_parse_html(page, bytes, length);
+	error = page_parse_html(page, bytes, length, mime, mime_length);
 	if (error != 0)
 		return error;
 	error = page_finish_html(page, 0);
@@ -326,28 +346,30 @@ static int
 page_parse_html(
 	struct page *page,
 	const unsigned char *bytes,
-	size_t length)
+	size_t length,
+	const char *mime,
+	size_t mime_length)
 {
 	struct html_parser *parser;
 	struct wb_units units;
+	int encoding;
+	int used;
 	int error;
 
 	/* The document's bytes are in hand, which a document read at once reports as its first bytes. */
 	page->fetched_us = wb_stats_now_us();
 
-	/* Decodes the bytes, dropping a UTF-8 byte order mark. */
-	if (length >= 3 && bytes[0] == 0xefU && bytes[1] == 0xbbU && bytes[2] == 0xbfU) {
-		bytes += 3;
-		length -= 3;
-	}
-
-	/* Decodes the text. */
+	/* Decodes the text in the encoding the document is in; a byte order mark wins and is dropped. */
+	encoding = html_encoding_determine(bytes, length, mime, mime_length, WB_ENCODING_NONE);
 	wb_units_init(&units);
-	error = wb_utf8_to_units(bytes, length, &units);
+	error = wb_encoding_decode(encoding, bytes, length, &units, &used);
 	if (error != 0) {
 		wb_units_release(&units);
 		return error;
 	}
+
+	/* The scripts the parser runs see the encoding as document.characterSet. */
+	page->document->character_set = used;
 
 	/* Parses the text into the document, with scripting: each script runs when the parser reaches its end. */
 	error = html_parser_create(&parser, page->document, 1);
@@ -495,7 +517,7 @@ page_load_begin(
 	}
 
 	/* An HTML document is parsed, and the sheets it links so far start loading; the rest waits for them. */
-	error = page_parse_html(page, bytes, length);
+	error = page_parse_html(page, bytes, length, mime, mime_length);
 	if (error == 0)
 		error = page_update_styles(page);
 	if (error != 0)
@@ -2696,7 +2718,7 @@ page_load_document(
 		if (error == 0 && content == DOM_CONTENT_XHTML)
 			return page_load_xhtml(page, bytes, length);
 	}
-	return page_load_html(page, bytes, length);
+	return page_load_html_typed(page, bytes, length, mime, mime_length);
 }
 
 /* Local top-level XHTML has extension-derived MIME just as file URL fetches do. */

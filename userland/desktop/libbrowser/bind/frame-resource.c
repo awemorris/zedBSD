@@ -15,8 +15,10 @@
 #include <errno.h>
 #include <string.h>
 
+static int frame_document_base(struct dom_document *document, struct wb_buffer *out);
+
 /*
- * Copies the actual Document URL or its inherited blank fallback base.
+ * Copies the actual Document URL or its inherited blank fallback base (the base URL its parent had when it was made).
  */
 int
 bind_document_url(
@@ -306,9 +308,9 @@ bind_frame_install(
 		error = bind_window_create(realm, document, &host, &made);
 	}
 
-	/* Blank contexts need a copied inherited fallback before publication. */
+	/* Blank and srcdoc contexts copy the parent's document base URL as it is now; its later changes do not follow. */
 	if (error == 0 && (document->resource_url == NULL || vm_string_equal_ascii(document->resource_url, "about:srcdoc"))) {
-		error = bind_document_url(parent->document, 1, &base);
+		error = frame_document_base(parent->document, &base);
 		if (error == 0) {
 			made->base_url = vm_string_from_utf8(heap, wb_buffer_string(&base), base.length);
 			if (made->base_url == NULL)
@@ -327,12 +329,14 @@ bind_frame_install(
 		made->frame = element;
 		made->context_depth = parent->context_depth + 1U;
 
-		/* Initialize the child with the parent's current viewport and timer origin before publication. */
+		/* Initialize the child with the parent's current viewport and time base before publication. */
 		bind_window_set_viewport(made, parent->viewport_width, parent->viewport_height);
 		bind_window_set_color_scheme(made, parent->dark);
 		bind_window_set_device_scale(made, parent->device_scale);
 		bind_window_set_screen(made, parent->screen_width, parent->screen_height);
 		bind_window_set_time(made, parent->now);
+		made->base_now = parent->base_now;
+		made->base_ns = parent->base_ns;
 
 		/* Saved references keep the former Document, but no timer or host callback remains active. */
 		previous = (struct vm_realm *)element->child_context;
@@ -366,4 +370,34 @@ bind_frame_install(
 
 	/* Succeeded: the element owns a complete collectible child context. */
 	return 0;
+}
+
+/*
+ * Copies a Document's base URL: its first usable <base href> resolved against
+ * its fallback, or the fallback itself when the base cannot be parsed.
+ */
+static int
+frame_document_base(
+	struct dom_document *document,
+	struct wb_buffer *out)
+{
+	struct net_url url;
+	int error;
+
+	/* The base the Document's URL reflection finds. */
+	memset(&url, 0, sizeof(url));
+	error = bind_reflection_base(document, &url);
+	if (error == 0) {
+		error = net_url_serialize(&url, 0, out);
+		net_url_release(&url);
+		return error;
+	}
+
+	/* Memory failure is not a fallback. */
+	if (error == ENOMEM)
+		return error;
+
+	/* A fallback that is not a URL is copied as it is. */
+	wb_buffer_clear(out);
+	return bind_document_url(document, 1, out);
 }

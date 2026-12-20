@@ -249,7 +249,7 @@ bind_fire_key_event(
 }
 
 /*
- * Fires a trusted wheel event (it bubbles and can be canceled) at a node,
+ * Fires a trusted wheel event (it bubbles, can be canceled and is composed) at a node,
  * with the pointer's place and the distances.
  */
 int
@@ -271,7 +271,7 @@ bind_fire_wheel_event(
 		target,
 		BIND_WHEEL_EVENT,
 		"wheel",
-		BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE,
+		BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED,
 		&event_value,
 		&target_value,
 		&event);

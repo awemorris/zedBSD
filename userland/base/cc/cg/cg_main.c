@@ -418,6 +418,14 @@ mark_from_func(
 			     operand_number++)
 				mark_operand(module, &inst->a[operand_number], referenced, worklist);
 
+			/* An inline assembly statement may name a symbol in any of its operands. */
+			if (inst->op == IR_ASM && inst->inline_asm != NULL) {
+				for (operand_number = 0;
+				     operand_number < inst->inline_asm->operand_count;
+				     operand_number++)
+					mark_operand(module, &inst->inline_asm->operands[operand_number].value, referenced, worklist);
+			}
+
 			/* A call names its target, its arguments and the place of an aggregate result. */
 			call = inst->call;
 			if (inst->op != IR_CALL || call == NULL)

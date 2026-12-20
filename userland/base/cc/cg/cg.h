@@ -92,6 +92,47 @@ struct cg_operand {
 #define CG_MAX_OPERANDS 4
 
 /*
+ * Where one operand of an inline assembly statement is, after the lowering
+ * placed it.
+ */
+enum cg_asm_kind {
+	CG_ASM_REG,		/* the value is in reg, size bytes of it */
+	CG_ASM_MEM,		/* the memory is at the address held in reg (a general register) */
+	CG_ASM_IMM		/* the constant imm */
+};
+
+/*
+ * One operand of an inline assembly statement in the machine code.
+ */
+struct cg_asm_operand {
+	enum cg_asm_kind kind;
+	cg_reg reg;		/* REG, MEM: a physical register */
+	unsigned size;		/* REG: the bytes written for the operand (1, 2, 4, 8; 4 or 8 for a vector register) */
+	int64_t imm;		/* IMM */
+};
+
+/* The most registers one inline assembly statement reads, writes or destroys, in each list. */
+#define CG_ASM_MAX_REGS		32
+
+/*
+ * An inline assembly statement in the machine code (the target's asm
+ * opcode): the text its emitter expands, where each operand is, and the
+ * physical registers it reads, writes and destroys.  Each register list
+ * ends with CG_REG_NONE.  Register allocation sees only the three lists,
+ * through the target's operand information; the text is not looked at
+ * before emission.
+ */
+struct cg_asm {
+	const char *text;		/* NUL-terminated; owned by the IR module */
+	int is_basic;			/* 1: the text is written as it is */
+	unsigned operand_count;
+	const struct cg_asm_operand *operands;	/* function arena */
+	cg_reg uses[CG_ASM_MAX_REGS + 1];
+	cg_reg defs[CG_ASM_MAX_REGS + 1];
+	cg_reg clobbers[CG_ASM_MAX_REGS + 1];
+};
+
+/*
  * One machine instruction of the target, with operands that may still name
  * virtual registers.
  */
@@ -100,6 +141,7 @@ struct cg_inst {
 	unsigned operand_count;
 	struct cg_operand op[CG_MAX_OPERANDS];
 	struct zc_loc loc;
+	const struct cg_asm *inline_asm;	/* the target's inline assembly opcode only; NULL otherwise */
 };
 
 /*
