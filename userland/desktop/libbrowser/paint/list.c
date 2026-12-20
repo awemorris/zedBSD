@@ -2787,8 +2787,8 @@ list_caret_offset(
 
 /*
  * Draws a textarea's value line by line from its content box's top,
- * clipped to the content box, and records its caret (lines do not wrap in
- * this pass).
+ * clipped to the content box, and records its caret; its lines wrap at the
+ * content box's width when its white-space lets them.
  */
 static void
 list_textarea(
@@ -2803,13 +2803,15 @@ list_textarea(
 	struct dom_control *control;
 	struct wb_units value;
 	struct layout_shown shown;
+	struct layout_text_lines lines;
+	struct layout_text_line row;
 	layout_unit caret_x;
 	layout_unit caret_top;
 	layout_unit y;
 	size_t caret;
-	size_t start;
-	size_t index;
 	int composing;
+	int found;
+	int on;
 	int error;
 
 	/* The state that the caret is kept in, and the value. */
@@ -2861,15 +2863,20 @@ list_textarea(
 	caret_top = content->y;
 	list_clip_rect(walk, content);
 	y = content->y;
-	start = 0;
-	for (index = 0; index <= shown.text.length && walk->error == 0; index++) {
-		/* A line ends at a line feed or at the end of the value. */
-		if (index < shown.text.length && shown.text.data[index] != 0x0aU)
-			continue;
+	layout_text_lines_begin(&lines, walk->text, box->style, content->width, shown.text.data, shown.text.length);
+	while (walk->error == 0) {
+		error = layout_text_lines_next(&lines, &row, &found);
+		if (error != 0) {
+			walk->error = error;
+			break;
+		}
+		if (!found)
+			break;
 
-		/* The caret is on this line when it falls within it. */
-		if (caret >= start && caret <= index) {
-			error = layout_units_width(walk->text, font, shown.text.data + start, caret - start, &caret_x);
+		/* The caret is on this line when it falls within it (at a wrap, on the line after). */
+		on = caret >= row.start && (caret < row.end || (caret == row.end && !row.soft));
+		if (on) {
+			error = layout_units_width(walk->text, font, shown.text.data + row.start, caret - row.start, &caret_x);
 			if (error != 0)
 				walk->error = error;
 			caret_x += content->x;
@@ -2877,15 +2884,12 @@ list_textarea(
 		}
 
 		/* The line's text, with the composed text underlined when it is on it. */
-		list_text_run(walk, font, box->style->color, shown.text.data + start, index - start, content->x, y + ascent);
-		if (composing &&
-		    caret >= start &&
-		    caret <= index)
-			list_preedit_underline(walk, font, control, &shown, start, content->x, y + ascent, box->style->color);
+		list_text_run(walk, font, box->style->color, shown.text.data + row.start, row.end - row.start, content->x, y + ascent);
+		if (composing && on)
+			list_preedit_underline(walk, font, control, &shown, row.start, content->x, y + ascent, box->style->color);
 
 		/* The next line below it. */
 		y += line;
-		start = index + 1U;
 	}
 
 	/* The clip ends with the lines, and the text is no longer needed. */

@@ -368,3 +368,137 @@ control_number(
 	/* Succeeded: the number. */
 	return number;
 }
+
+/*
+ * Starts a walk over the lines of a textarea's text in a room as wide as
+ * its content box, under its style's white-space, overflow-wrap and
+ * word-break.
+ */
+void
+layout_text_lines_begin(
+	struct layout_text_lines *lines,
+	struct text_system *text,
+	const struct css_style *style,
+	layout_unit room,
+	const uint16_t *units,
+	size_t length)
+{
+	int monospace;
+
+	/* The face the text is drawn in. */
+	monospace = 0;
+	if (style->generic_family == CSS_FAMILY_MONOSPACE)
+		monospace = 1;
+	text_select_font(text, monospace, style->font_size, style->font_weight, &lines->font);
+
+	/* The text, the room, and how its lines may wrap. */
+	lines->text = text;
+	lines->units = units;
+	lines->length = length;
+	lines->room = room;
+	lines->wrap = style->white_space != CSS_WHITE_SPACE_PRE && style->white_space != CSS_WHITE_SPACE_NOWRAP;
+	lines->break_all = style->word_break == CSS_WORD_BREAK_BREAK_ALL;
+	lines->anywhere = lines->break_all || style->word_break == CSS_WORD_BREAK_BREAK_WORD ||
+	    style->overflow_wrap != CSS_OVERFLOW_WRAP_NORMAL;
+	lines->next = 0;
+	lines->done = 0;
+}
+
+/*
+ * Finds the next line of the walk; found is 0 past the last (the text
+ * always has one line, an empty one when it is empty, and one more after
+ * a line feed at its end).
+ */
+int
+layout_text_lines_next(
+	struct layout_text_lines *lines,
+	struct layout_text_line *line,
+	int *found)
+{
+	struct text_glyph glyph;
+	struct text_cluster cluster;
+	uint32_t code_point;
+	uint32_t previous;
+	layout_unit pen;
+	size_t start;
+	size_t hard;
+	size_t index;
+	size_t used;
+	size_t wrap_at;
+	int joined;
+	int space;
+	int over;
+	int error;
+
+	/* Past the last line. */
+	*found = 0;
+	if (lines->done)
+		return 0;
+
+	/* The line runs at most to the next line feed. */
+	start = lines->next;
+	hard = start;
+	while (hard < lines->length && lines->units[hard] != 0x0aU)
+		hard++;
+	line->start = start;
+	line->end = hard;
+	line->soft = 0;
+
+	/* Where a line that wraps breaks: before the word that passes the room, or inside one that cannot fit. */
+	if (lines->wrap) {
+		pen = 0;
+		wrap_at = start;
+		over = 0;
+		previous = 0;
+		cluster.property = 0;
+		cluster.flags = 0;
+		index = start;
+		while (index < hard) {
+			used = wb_utf16_decode(lines->units + index, hard - index, &code_point);
+			joined = text_cluster_add(&cluster, code_point);
+			space = text_is_space(code_point);
+
+			/* A break before this character (spaces stay on the line before it, a mark with its base). */
+			if (index > start && !space && !joined &&
+			    (lines->break_all || text_break_between(previous, code_point))) {
+				if (over) {
+					line->end = index;
+					line->soft = 1;
+					break;
+				}
+				wrap_at = index;
+			}
+
+			/* A character other than a space that passes the room wraps the line. */
+			error = text_glyph(lines->text, &lines->font, code_point, 0, &glyph);
+			if (error != 0)
+				return error;
+			if (index > start && !space && !joined && pen + (layout_unit)glyph.advance_units > lines->room) {
+				if (wrap_at > start) {
+					line->end = wrap_at;
+					line->soft = 1;
+					break;
+				}
+				if (lines->anywhere) {
+					line->end = index;
+					line->soft = 1;
+					break;
+				}
+				over = 1;
+			}
+			pen += (layout_unit)glyph.advance_units;
+			previous = code_point;
+			index += used;
+		}
+	}
+
+	/* The next line starts at the wrap, after the line feed, or nowhere. */
+	if (line->soft)
+		lines->next = line->end;
+	else if (hard < lines->length)
+		lines->next = hard + 1U;
+	else
+		lines->done = 1;
+	*found = 1;
+	return 0;
+}

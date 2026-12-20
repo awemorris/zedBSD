@@ -503,3 +503,16 @@ layout_shown_unit(
 		return source < shown->text.length ? source : shown->text.length;
 	return transform_find(shown->map, shown->text.length, source);
 }
+
+/* Finds the place in a control's run (its value or label) of a unit of the text it shows, which a character's units share. */
+size_t
+layout_shown_source(
+	const struct layout_shown *shown,
+	size_t unit)
+{
+	if (unit > shown->text.length)
+		unit = shown->text.length;
+	if (shown->map == NULL)
+		return unit;
+	return shown->map[unit];
+}

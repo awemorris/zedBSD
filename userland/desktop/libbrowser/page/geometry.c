@@ -63,6 +63,7 @@ static int geometry_child_box(struct page *page, struct dom_node *node, struct b
 static int geometry_child_tree(struct page *page, struct bind_window *window, struct layout_tree *tree, int *width, int *height);
 static void geometry_overflow(const struct layout_box *box, int depth, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
 static void geometry_scroll_size(const struct layout_box *first, struct bind_box *box);
+static void geometry_textarea_size(const struct layout_tree *tree, const struct layout_box *first, struct dom_element *element, struct bind_box *box);
 static void geometry_lines_overflow(const struct layout_box *box, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
 static int geometry_layout(struct page *page);
 static const struct layout_box *geometry_first_box(struct page *page, const struct dom_node *node);
@@ -1646,6 +1647,11 @@ geometry_tree_box(
 		    first->style->overflow_y == CSS_OVERFLOW_AUTO);
 	}
 
+	/* A textarea scrolls over the lines of its value. */
+	if (first != NULL && first->kind == LAYOUT_REPLACED && first->control == DOM_CONTROL_TEXTAREA &&
+	    node->type == DOM_ELEMENT)
+		geometry_textarea_size(tree, first, (struct dom_element *)node, box);
+
 	/* Succeeded: the node has a box. */
 	return 1;
 }
@@ -2548,4 +2554,91 @@ page_touch_action(
 
 	/* Succeeded: the actions the browser keeps. */
 	return actions;
+}
+
+/*
+ * Finds what a textarea scrolls over: its padding box, and its value's
+ * lines as the display list sets them (in the text its text-transform
+ * makes, in the width it drew them in once drawn), with the padding around
+ * them.  The spaces a wrapped line ends in hang past its end and are not
+ * counted.
+ */
+static void
+geometry_textarea_size(
+	const struct layout_tree *tree,
+	const struct layout_box *first,
+	struct dom_element *element,
+	struct bind_box *box)
+{
+	struct dom_control *control;
+	struct wb_units value;
+	struct layout_shown shown;
+	struct layout_text_lines lines;
+	struct layout_text_line row;
+	layout_unit room;
+	layout_unit line;
+	layout_unit ascent;
+	layout_unit height;
+	layout_unit width;
+	layout_unit widest;
+	size_t end;
+	int found;
+	int error;
+
+	/* Its padding box. */
+	box->scroll_width = layout_to_px(first->padding[CSS_LEFT] + first->width + first->padding[CSS_RIGHT]);
+	box->scroll_height = layout_to_px(first->padding[CSS_TOP] + first->height + first->padding[CSS_BOTTOM]);
+
+	/* The width its lines wrap in: the one they were drawn in, or its content box's. */
+	control = dom_control_of(element);
+	if (control == NULL)
+		return;
+	room = first->width;
+	if (control->drawn)
+		room = control->content_width;
+
+	/* The text it shows of its value (a measure that fails leaves the padding box). */
+	error = layout_control_line(tree->text, first->style, &line, &ascent);
+	if (error != 0)
+		return;
+	wb_units_init(&value);
+	layout_shown_init(&shown);
+	error = dom_control_value(element, &value);
+	if (error == 0)
+		error = layout_shown_transform(first->style->text_transform, value.data, value.length, &shown);
+	wb_units_release(&value);
+	if (error != 0) {
+		layout_shown_release(&shown);
+		return;
+	}
+
+	/* Its lines, the widest and how many. */
+	height = 0;
+	widest = 0;
+	layout_text_lines_begin(&lines, tree->text, first->style, room, shown.text.data, shown.text.length);
+	for (;;) {
+		error = layout_text_lines_next(&lines, &row, &found);
+		if (error != 0 || !found)
+			break;
+		end = row.end;
+		while (row.soft && end > row.start && text_is_space(shown.text.data[end - 1U]))
+			end--;
+		error = layout_units_width(tree->text, &lines.font, shown.text.data + row.start, end - row.start, &width);
+		if (error != 0)
+			break;
+		if (width > widest)
+			widest = width;
+		height += line;
+	}
+	layout_shown_release(&shown);
+	if (error != 0)
+		return;
+
+	/* With the padding around them, when they pass the padding box. */
+	width = first->padding[CSS_LEFT] + widest + first->padding[CSS_RIGHT];
+	height += first->padding[CSS_TOP] + first->padding[CSS_BOTTOM];
+	if (layout_to_px(width) > box->scroll_width)
+		box->scroll_width = layout_to_px(width);
+	if (layout_to_px(height) > box->scroll_height)
+		box->scroll_height = layout_to_px(height);
 }

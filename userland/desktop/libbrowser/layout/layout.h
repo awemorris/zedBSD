@@ -1005,10 +1005,38 @@ void layout_shown_init(struct layout_shown *shown);
 void layout_shown_release(struct layout_shown *shown);
 int layout_shown_transform(int kind, const uint16_t *text, size_t length, struct layout_shown *shown);
 size_t layout_shown_unit(const struct layout_shown *shown, size_t source);
+size_t layout_shown_source(const struct layout_shown *shown, size_t unit);
 
 /* Form controls (control.c). */
 int layout_control_measure(struct layout_tree *tree, struct layout_box *box);
 int layout_control_line(struct text_system *text, const struct css_style *style, layout_unit *line, layout_unit *ascent);
 int layout_units_width(struct text_system *text, const struct text_font *font, const uint16_t *units, size_t length, layout_unit *width);
+
+/*
+ * A walk over the lines a textarea sets its text in: a line ends at a line
+ * feed (which is on no line) or, when white-space lets lines wrap, where
+ * the next word would pass the room; the spaces before a wrap stay on its
+ * line.  A line's end is soft when the text goes on at that same offset on
+ * the next line (a caret there stands on the next line).
+ */
+struct layout_text_lines {
+	struct text_system *text;
+	struct text_font font;
+	const uint16_t *units;
+	size_t length;
+	layout_unit room;
+	int wrap;
+	int anywhere;
+	int break_all;
+	size_t next;
+	int done;
+};
+struct layout_text_line {
+	size_t start;
+	size_t end;
+	int soft;
+};
+void layout_text_lines_begin(struct layout_text_lines *lines, struct text_system *text, const struct css_style *style, layout_unit room, const uint16_t *units, size_t length);
+int layout_text_lines_next(struct layout_text_lines *lines, struct layout_text_line *line, int *found);
 
 #endif
