@@ -597,6 +597,14 @@ int page_modules_run(struct page *page, struct bind_window *window);
 void page_modules_prune(struct page *page);
 int page_script_module(const struct dom_element *script);
 int page_script_classic(const struct dom_element *script);
+
+/*
+ * Decodes the bytes of a classic script: a byte order mark, else the charset of the Content-Type
+ * (mime, NULL for none), else the charset attribute of the element, else its document's encoding.
+ * Appends the text to out.  Returns 0, or ENOMEM.
+ */
+int page_script_decode_text(const struct dom_element *element, const char *mime, size_t mime_length,
+    const unsigned char *bytes, size_t length, struct wb_units *out);
 int page_integrity_matches(const char *metadata, const unsigned char *data, size_t length);
 int page_import_module(void *context, struct bind_window *window, const char *url, int json, vm_value *namespace_object);
 int page_deferred_run(struct page *page);
@@ -913,7 +921,7 @@ extern const struct bind_mse_calls page_mse_calls;
 int page_fetch(struct net_cookie_jar *jar, const char *base, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url);
 /* Fresh response storage receives owned metadata/body, or an empty response on failure. */
 int page_fetch_response(struct net_cookie_jar *jar, const char *base, const char *href, struct net_response *response);
-int page_fetch_now(struct page *page, const char *href, int kind, struct wb_buffer *bytes, struct wb_buffer *final_url, int *status);
+int page_fetch_now(struct page *page, const char *href, int kind, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *content_type, int *status);
 int page_fetch_response_now(struct page *page, const char *location, int kind, struct net_response *response);
 /* The same with a method, headers and body (send; NULL is a plain GET), for a synchronous XMLHttpRequest. */
 int page_send_response_now(struct page *page, const char *location, int kind, const struct net_send *send, struct net_response *response);

@@ -33,7 +33,9 @@ static PORTABLE_THREAD_LOCAL struct net_loader_client *network_thread_client;
  * thread never touches a socket), anything else, or any resource of a
  * page without a loader, read as page_fetch reads it.  href is resolved
  * against the document's base URL; bytes receives the body and final_url (which
- * may be NULL) the URL after the redirects.  An empty href names the
+ * may be NULL) the URL after the redirects, and content_type (which may
+ * be NULL) the response's Content-Type, left empty for a local file or a
+ * data: URL.  An empty href names the
  * document's own URL (a script's request means that); an element's
  * source is checked by its caller with page_url_blank first.  status
  * (NULL for none) receives the response's HTTP status, or 200 for a
@@ -47,6 +49,7 @@ page_fetch_now(
 	int kind,
 	struct wb_buffer *bytes,
 	struct wb_buffer *final_url,
+	struct wb_buffer *content_type,
 	int *status)
 {
 	struct net_response response;
@@ -86,6 +89,10 @@ page_fetch_now(
 					wb_buffer_clear(final_url);
 					error = wb_buffer_append(final_url, response.url.data, response.url.length);
 				}
+				if (error == 0 && content_type != NULL) {
+					wb_buffer_clear(content_type);
+					error = wb_buffer_append(content_type, response.content_type.data, response.content_type.length);
+				}
 				if (error == 0 && status != NULL)
 					*status = response.status;
 				net_response_release(&response);
@@ -112,6 +119,10 @@ page_fetch_now(
 	if (error == 0 && final_url != NULL) {
 		wb_buffer_clear(final_url);
 		error = wb_buffer_append(final_url, response.url.data, response.url.length);
+	}
+	if (error == 0 && content_type != NULL) {
+		wb_buffer_clear(content_type);
+		error = wb_buffer_append(content_type, response.content_type.data, response.content_type.length);
 	}
 	if (error == 0 && status != NULL)
 		*status = response.status;

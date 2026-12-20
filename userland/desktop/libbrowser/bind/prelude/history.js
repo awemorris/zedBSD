@@ -1275,7 +1275,7 @@
         data = typeof g.FormData === 'function' ? new g.FormData(form) : null;
         if (data && submitter && submitter.name) data.append(submitter.name, submitter.value);
         if (method !== 'post') {
-          query = data ? new URLSearchParams(data).toString() : '';
+          query = data ? native.formQuery(form, Array.from(data, function (e) { return [e[0], typeof e[1] === 'string' ? e[1] : e[1].name]; })) : '';
           u = withQuery(u, query);
           data = null;
         }
@@ -1287,7 +1287,7 @@
       source = submitter || form;
       handling = native.loadEnded() ? 'auto' : 'replace';
       if (method !== 'post') {
-        query = data ? new URLSearchParams(data).toString() : '';
+        query = data ? native.formQuery(form, Array.from(data, function (e) { return [e[0], typeof e[1] === 'string' ? e[1] : e[1].name]; })) : '';
         u = withQuery(u, query);
         data = null;
       }

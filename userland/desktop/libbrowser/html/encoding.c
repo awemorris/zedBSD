@@ -6,12 +6,14 @@
  */
 
 /*
- * The HTML Standard's prescan of a byte stream for its encoding.
+ * The HTML Standard's prescan of a byte stream for its encoding, and the
+ * whole of "determining the character encoding".
  *
  * The start of the document is read byte by byte for tags, skipping
  * comments; the attributes of each meta element are read to find a charset
- * or a Content-Type pragma that names the encoding.  Nothing is allocated:
- * a name and a value are ranges of the bytes read.
+ * or a Content-Type pragma that names the encoding.  Nothing is allocated
+ * by the prescan: a name and a value are ranges of the bytes read.  The
+ * last step, a guess from the bytes themselves, decodes them twice.
  */
 
 #include "base/base.h"
@@ -19,6 +21,16 @@
 #include "html/encoding.h"
 
 #include <stddef.h>
+#include <stdint.h>
+
+/* The most bytes of a document the guess from the bytes reads for Shift_JIS and EUC-JP. */
+#define DETECT_WINDOW_MAX	HTML_ENCODING_DETECT_MAX
+
+/* How many times as much as the fewer errors of the two decoders the non-ASCII bytes must be for the text to be Japanese. */
+#define DETECT_ERROR_WEIGHT	8UL
+
+/* What one error of a decoder costs in the score of a guess, against one half-width katakana. */
+#define DETECT_ERROR_COST	4UL
 
 /*
  * Where the prescan has got to.
@@ -27,7 +39,7 @@
  */
 struct prescan_cursor {
 	const unsigned char *bytes;	/* the document's bytes */
-	size_t limit;			/* how many of them are read: at most HTML_ENCODING_PRESCAN_MAX */
+	size_t limit;			/* how many of them are read */
 	size_t position;		/* the next byte to read */
 };
 
@@ -69,6 +81,10 @@ static int prescan_attribute_value(struct prescan_cursor *cursor, struct prescan
 static int prescan_extract(const unsigned char *value, size_t length);
 static void prescan_meta_attribute(struct prescan_meta *meta, const unsigned char *bytes, const struct prescan_attribute *attribute);
 static int prescan_meta(struct prescan_cursor *cursor, int *encoding);
+static int prescan_run(const unsigned char *bytes, size_t length, size_t limit, int head);
+static int prescan_head_continues(const unsigned char *bytes, size_t length, size_t start);
+static int detect_scan(const unsigned char *bytes, size_t length, int *valid_utf8);
+static int detect_japanese(const unsigned char *bytes, size_t length);
 
 /*
  * Reads the encoding a meta element names in the first 1024 bytes.
@@ -81,6 +97,108 @@ html_encoding_prescan(
 	const unsigned char *bytes,
 	size_t length)
 {
+	/* The standard's prescan reads 1024 bytes and does not stop at the end of the head. */
+	return prescan_run(bytes, length, HTML_ENCODING_PRESCAN_MAX, 0);
+}
+
+/*
+ * Reads the encoding a meta element names anywhere in the head.
+ *
+ * It stands in for the standard's "change the encoding": the whole
+ * document is in hand, so the meta past the first 1024 bytes is read here
+ * instead of by parsing again.  It reads up to HTML_ENCODING_HEAD_MAX
+ * bytes and stops at the first tag that is not one of a head.
+ */
+int
+html_encoding_prescan_head(
+	const unsigned char *bytes,
+	size_t length)
+{
+	return prescan_run(bytes, length, HTML_ENCODING_HEAD_MAX, 1);
+}
+
+/*
+ * Determines the encoding of a document, as the HTML Standard's "determining
+ * the character encoding" does with the whole document in hand.
+ *
+ * The steps run in the standard's order: the byte order mark, the transport
+ * layer's charset, the prescan, the encoding of the parent (when the caller
+ * says the document is of the same origin), and then a guess from the bytes.
+ */
+int
+html_encoding_determine(
+	const unsigned char *bytes,
+	size_t length,
+	const char *content_type,
+	size_t content_type_length,
+	int parent)
+{
+	size_t skip;
+	int valid_utf8;
+	int nonascii;
+	int encoding;
+	size_t index;
+
+	/* A byte order mark decides. */
+	encoding = wb_encoding_bom(bytes, length, &skip);
+	if (encoding != WB_ENCODING_NONE)
+		return encoding;
+
+	/* The transport layer's charset, UTF-16 as it says. */
+	encoding = wb_encoding_from_content_type(content_type, content_type_length);
+	if (encoding != WB_ENCODING_NONE)
+		return encoding;
+
+	/* A meta in the first 1024 bytes, and then one in the rest of the head. */
+	encoding = html_encoding_prescan(bytes, length);
+	if (encoding != WB_ENCODING_NONE)
+		return encoding;
+	encoding = html_encoding_prescan_head(bytes, length);
+	if (encoding != WB_ENCODING_NONE)
+		return encoding;
+
+	/* The encoding of the parent document, which an iframe of the same origin takes. */
+	if (parent != WB_ENCODING_NONE && parent != WB_ENCODING_UTF_16BE && parent != WB_ENCODING_UTF_16LE)
+		return parent;
+
+	/* The guess: bytes that are valid UTF-8 and not all ASCII are UTF-8. */
+	nonascii = detect_scan(bytes, length, &valid_utf8);
+	if (nonascii && valid_utf8)
+		return WB_ENCODING_UTF_8;
+
+	/* Text of ASCII only is ISO-2022-JP when it holds an escape into a Japanese set, else the default. */
+	if (!nonascii) {
+		for (index = 0; index + 2U < length; index++) {
+			if (bytes[index] != 0x1BU)
+				continue;
+			if (bytes[index + 1U] == (unsigned char)'$' && (bytes[index + 2U] == (unsigned char)'B'
+			    || bytes[index + 2U] == (unsigned char)'@'))
+				return WB_ENCODING_ISO_2022_JP;
+			if (bytes[index + 1U] == (unsigned char)'(' && bytes[index + 2U] == (unsigned char)'J')
+				return WB_ENCODING_ISO_2022_JP;
+		}
+		return HTML_ENCODING_DEFAULT;
+	}
+
+	/* Non-ASCII bytes that are not UTF-8: Shift_JIS, EUC-JP or a single-byte text. */
+	return detect_japanese(bytes, length);
+}
+
+/*
+ * Reads the bytes of a document for the start of the head's tags and the
+ * encoding a meta element names in them.
+ *
+ * With head set, the scan stops at the first tag that a head does not hold.
+ * Returns WB_ENCODING_NONE when none is named, or when the bytes end in
+ * the middle of a tag.
+ */
+static int
+prescan_run(
+	const unsigned char *bytes,
+	size_t length,
+	size_t limit,
+	int head)
+{
 	struct prescan_cursor cursor;
 	struct prescan_attribute attribute;
 	size_t search;
@@ -91,7 +209,7 @@ html_encoding_prescan(
 
 	/* Reads only the start of the bytes. */
 	cursor.bytes = bytes;
-	cursor.limit = length < HTML_ENCODING_PRESCAN_MAX ? length : HTML_ENCODING_PRESCAN_MAX;
+	cursor.limit = length < limit ? length : limit;
 	cursor.position = 0;
 
 	/* Reads each byte; only a tag is of interest. */
@@ -136,6 +254,9 @@ html_encoding_prescan(
 		if (position + 1U < cursor.limit && (prescan_is_alpha(bytes[position + 1U])
 		    || (bytes[position + 1U] == (unsigned char)'/' && position + 2U < cursor.limit
 		    && prescan_is_alpha(bytes[position + 2U])))) {
+			/* In the head, a tag that is not of a head ends the search. */
+			if (head && !prescan_head_continues(bytes, cursor.limit, position + 1U))
+				return WB_ENCODING_NONE;
 			cursor.position = position + 1U;
 			while (cursor.position < cursor.limit && !prescan_is_space(bytes[cursor.position])
 			    && bytes[cursor.position] != (unsigned char)'>')
@@ -166,6 +287,170 @@ html_encoding_prescan(
 
 	/* The bytes ended with no encoding named. */
 	return WB_ENCODING_NONE;
+}
+
+/*
+ * Tells whether the tag whose name starts at start (just past its less-than
+ * sign, a slash or not) may be in the head.
+ *
+ * A closing head or body tag, and an opening tag that is not one of the
+ * elements a head holds, end the head.
+ */
+static int
+prescan_head_continues(
+	const unsigned char *bytes,
+	size_t length,
+	size_t start)
+{
+	static const char *const allowed[] = {
+		"html", "head", "title", "base", "link", "style", "script", "noscript", "template", "meta"
+	};
+	size_t index;
+	size_t end;
+	int closing;
+
+	/* A closing tag. */
+	closing = 0;
+	if (bytes[start] == (unsigned char)'/') {
+		closing = 1;
+		start++;
+	}
+
+	/* The name runs to white space, a slash or the end of the tag. */
+	end = start;
+	while (end < length && !prescan_is_space(bytes[end]) && bytes[end] != (unsigned char)'>'
+	    && bytes[end] != (unsigned char)'/')
+		end++;
+
+	/* A closing head or body tag ends the head. */
+	if (closing && (prescan_equals(bytes + start, end - start, "head") || prescan_equals(bytes + start, end - start, "body")))
+		return 0;
+
+	/* A closing tag of anything else is skipped. */
+	if (closing)
+		return 1;
+
+	/* An opening tag is one a head holds, or it ends the head. */
+	for (index = 0; index < sizeof(allowed) / sizeof(allowed[0]); index++) {
+		if (prescan_equals(bytes + start, end - start, allowed[index]))
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * Reads the bytes of a document for non-ASCII bytes and whether they are UTF-8.
+ *
+ * Returns 1 when a byte is not ASCII, else 0; *valid_utf8 is 1 when every
+ * sequence is UTF-8 (a real U+FFFD, EF BF BD, is one).
+ */
+static int
+detect_scan(
+	const unsigned char *bytes,
+	size_t length,
+	int *valid_utf8)
+{
+	size_t offset;
+	size_t used;
+	uint32_t code_point;
+	int nonascii;
+
+	/* Reads each sequence. */
+	nonascii = 0;
+	*valid_utf8 = 1;
+	offset = 0;
+	while (offset < length) {
+		if (bytes[offset] < 0x80U) {
+			offset++;
+			continue;
+		}
+		nonascii = 1;
+		used = wb_utf8_decode(bytes + offset, length - offset, &code_point);
+
+		/* A replacement character that the bytes did not spell is a malformed sequence. */
+		if (code_point == 0xFFFDU && !(used == 3U && bytes[offset] == 0xEFU && bytes[offset + 1U] == 0xBFU
+		    && bytes[offset + 2U] == 0xBDU)) {
+			*valid_utf8 = 0;
+			return nonascii;
+		}
+		offset += used;
+	}
+	return nonascii;
+}
+
+/*
+ * Guesses between Shift_JIS, EUC-JP and windows-1252 for bytes that are not UTF-8.
+ *
+ * The start of the bytes is read by both Japanese decoders.  A text that
+ * both read with many errors for its non-ASCII bytes is not Japanese; one of
+ * them read it well otherwise, where the half-width katakana, which a
+ * Shift_JIS reading makes of the bytes of EUC-JP, count against Shift_JIS.
+ */
+static int
+detect_japanese(
+	const unsigned char *bytes,
+	size_t length)
+{
+	struct wb_decoder decoder;
+	struct wb_units sjis_text;
+	struct wb_units euc_text;
+	unsigned long sjis_errors;
+	unsigned long euc_errors;
+	unsigned long sjis_score;
+	unsigned long euc_score;
+	unsigned long nonascii;
+	unsigned long fewer;
+	size_t window;
+	size_t index;
+	int error;
+
+	/* The window the guess reads. */
+	window = length < DETECT_WINDOW_MAX ? length : DETECT_WINDOW_MAX;
+	nonascii = 0;
+	for (index = 0; index < window; index++) {
+		if (bytes[index] >= 0x80U)
+			nonascii++;
+	}
+
+	/* Reads the window as Shift_JIS. */
+	wb_units_init(&sjis_text);
+	wb_decoder_init(&decoder, WB_ENCODING_SHIFT_JIS);
+	error = wb_decoder_feed(&decoder, bytes, window, 1, &sjis_text);
+	sjis_errors = decoder.errors;
+	if (error != 0) {
+		wb_units_release(&sjis_text);
+		return HTML_ENCODING_DEFAULT;
+	}
+
+	/* And as EUC-JP. */
+	wb_units_init(&euc_text);
+	wb_decoder_init(&decoder, WB_ENCODING_EUC_JP);
+	error = wb_decoder_feed(&decoder, bytes, window, 1, &euc_text);
+	euc_errors = decoder.errors;
+	wb_units_release(&euc_text);
+	if (error != 0) {
+		wb_units_release(&sjis_text);
+		return HTML_ENCODING_DEFAULT;
+	}
+
+	/* The half-width katakana of the Shift_JIS reading count against it. */
+	sjis_score = sjis_errors * DETECT_ERROR_COST;
+	for (index = 0; index < sjis_text.length; index++) {
+		if (sjis_text.data[index] >= 0xFF61U && sjis_text.data[index] <= 0xFF9FU)
+			sjis_score++;
+	}
+	wb_units_release(&sjis_text);
+	euc_score = euc_errors * DETECT_ERROR_COST;
+
+	/* Many errors in both: a single-byte text. */
+	fewer = sjis_errors < euc_errors ? sjis_errors : euc_errors;
+	if (fewer * DETECT_ERROR_WEIGHT > nonascii)
+		return WB_ENCODING_WINDOWS_1252;
+
+	/* The reading with the lower score; a tie is Shift_JIS. */
+	if (euc_score < sjis_score)
+		return WB_ENCODING_EUC_JP;
+	return WB_ENCODING_SHIFT_JIS;
 }
 
 /* Tells whether a byte is the ASCII white space of HTML. */
