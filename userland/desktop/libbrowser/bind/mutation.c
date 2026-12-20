@@ -2335,12 +2335,14 @@ mutation_observe(
 				break;
 		}
 
-		/* A registration that is replaced leaves no transient registration behind. */
+		/* A registration that is replaced leaves no transient registration behind (an observer with none has nothing to purge). */
 		if (index < list->entries.count) {
 			id = registrations[index].id;
-			status = mutation_purge_core(core, MUTATION_PURGE_SOURCE, id);
-			if (status != 0)
-				return status;
+			if (core->transient_count != 0U) {
+				status = mutation_purge_core(core, MUTATION_PURGE_SOURCE, id);
+				if (status != 0)
+					return status;
+			}
 
 			/* The purge may have moved the registrations of this very list. */
 			registrations = list->entries.items;
