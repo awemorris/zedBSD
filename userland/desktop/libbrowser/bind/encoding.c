@@ -6,23 +6,29 @@
  */
 
 /*
- * The Encoding API for scripts (ws074-p080): TextEncoder and TextDecoder,
- * UTF-8 only.
+ * The Encoding API for scripts: TextEncoder and TextDecoder.
  *
- * The encoder writes a string's UTF-8, a lone surrogate as U+FFFD.  The
- * decoder is the Encoding Standard's UTF-8 decoder: a byte sequence that
- * is not UTF-8 decodes to U+FFFD for each maximal part of it (or throws a
+ * The encoder writes a string's UTF-8, a lone surrogate as U+FFFD.
+ *
+ * The decoder takes every label of the Encoding Standard.  UTF-8 is read
+ * by the Encoding Standard's UTF-8 decoder here: a byte sequence that is
+ * not UTF-8 decodes to U+FFFD for each maximal part of it (or throws a
  * TypeError when the decoder is fatal), a leading byte order mark is
  * dropped unless ignoreBOM, and with {stream: true} an unfinished
- * sequence waits for the next call.
+ * sequence waits for the next call.  The other encodings are read by the
+ * decoders of the base library (wb_decoder) with the same options.  GBK,
+ * gb18030, Big5 and EUC-KR have no decoder there, so they are read as
+ * UTF-8 while encoding still names them.  The labels "replacement" and
+ * those of an encoding the standard does not list throw a RangeError.
  *
- * The engine has no typed arrays yet, so encode returns an array of the
- * bytes' numbers, and decode and encodeInto take any array-like object
- * (its length and its elements, each byte taken modulo 256): an array, the
- * arrays encode returns, and typed arrays once the engine has them.
+ * The input is an ArrayBuffer, a typed array or a DataView, or else any
+ * array-like object (its length and its elements, each byte taken modulo
+ * 256), such as an array or the array encode returns.
  */
 
 #include "bind/internal.h"
+#include "base/encoding.h"
+#include "js/builtin.h"
 
 #include <errno.h>
 #include <string.h>
@@ -34,14 +40,19 @@
 #define ENCODING_BOM		0xfeffU
 
 /*
- * The state of a TextDecoder, the cell its object wraps: its options, and
- * the UTF-8 decoder's state between calls of a stream (the bytes still
+ * The state of a TextDecoder, the cell its object wraps: the encoding
+ * its label named and whether the UTF-8 reader below reads its bytes, its
+ * options, the state of the base library's decoder for the other encodings,
+ * and the UTF-8 reader's state between calls of a stream (the bytes still
  * needed and seen for the sequence under way, the code point so far and
  * the range the next byte must be in), and whether the byte order mark was
  * looked for since the stream began.
  */
 struct encoding_decoder {
 	struct vm_cell cell;
+	int encoding;
+	int reads_utf8;
+	struct wb_decoder legacy;
 	int fatal;
 	int ignore_bom;
 	int bom_seen;
@@ -54,7 +65,7 @@ struct encoding_decoder {
 
 static int encoding_decoder_of(struct vm_realm *realm, vm_value value, struct encoding_decoder **decoder);
 static int encoding_encoder_check(struct vm_realm *realm, vm_value value);
-static int encoding_label_is_utf8(const struct vm_string *label);
+static int encoding_decode_legacy(struct vm_realm *realm, struct encoding_decoder *decoder, const unsigned char *bytes, size_t length, int stream, struct wb_units *out);
 static int encoding_bytes(struct vm_realm *realm, vm_value input, struct wb_buffer *bytes);
 static int encoding_decode_bytes(struct vm_realm *realm, struct encoding_decoder *decoder, const unsigned char *bytes, size_t length, int stream, struct wb_units *out);
 static int encoding_step(struct encoding_decoder *decoder, unsigned byte, struct wb_units *out, int *consumed, int *error);
@@ -77,14 +88,6 @@ static const struct vm_cell_type encoding_decoder_type = { "text-decoder", NULL,
 
 /* The mark of a TextEncoder's object, which has no state. */
 static const struct vm_cell_type encoding_encoder_type = { "text-encoder", NULL, NULL };
-
-/*
- * The labels of UTF-8 (the Encoding Standard's table).  The table is
- * constant for the life of the program and ends with NULL.
- */
-static const char *const encoding_utf8_labels[] = {
-	"unicode-1-1-utf-8", "unicode11utf8", "unicode20utf8", "utf-8", "utf8", "x-unicode20utf8", NULL
-};
 
 /*
  * The attributes of TextEncoder.  The table is constant for the life of
@@ -359,7 +362,7 @@ encoding_encode_into(
 
 /*
  * Makes a TextDecoder (new TextDecoder(label, {fatal, ignoreBOM})); a label
- * other than UTF-8's throws a RangeError.
+ * that names no encoding, or "replacement", throws a RangeError.
  */
 static int
 encoding_decoder_construct(
@@ -374,25 +377,49 @@ encoding_decoder_construct(
 	struct vm_object *object;
 	struct vm_string *label;
 	struct wb_buffer message;
+	struct wb_units units;
 	vm_value option;
+	int fatal;
+	int ignore_bom;
 	int present;
-	int utf8;
+	int encoding;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
 
 	/* The label, UTF-8's when none is given. */
 	window = bind_window_of(realm);
-	utf8 = 1;
+	encoding = WB_ENCODING_UTF_8;
+	label = NULL;
 	if (count > 0 && args[0] != VM_VALUE_UNDEFINED) {
 		status = bind_to_string(realm, args[0], &label);
 		if (status != 0)
 			return status;
-		utf8 = encoding_label_is_utf8(label);
+		wb_units_init(&units);
+		status = vm_string_append_units(label, &units);
+		if (status == 0)
+			encoding = wb_encoding_from_label(units.data, units.length);
+		wb_units_release(&units);
+		if (status != 0)
+			return status;
 	}
 
-	/* Another label is an encoding this pass does not have. */
-	if (!utf8) {
+	/* fatal and ignoreBOM, read before the label is judged. */
+	fatal = 0;
+	ignore_bom = 0;
+	status = bind_get_option(realm, js_argument(args, count, 1), "fatal", &present, &option);
+	if (status != 0)
+		return status;
+	if (present)
+		fatal = vm_to_boolean(option);
+	status = bind_get_option(realm, js_argument(args, count, 1), "ignoreBOM", &present, &option);
+	if (status != 0)
+		return status;
+	if (present)
+		ignore_bom = vm_to_boolean(option);
+
+	/* A label that names no encoding, or "replacement", is refused. */
+	if (encoding == WB_ENCODING_NONE || encoding == WB_ENCODING_REPLACEMENT) {
 		wb_buffer_init(&message);
 		status = wb_buffer_append_string(&message, "Failed to construct 'TextDecoder': The encoding label provided ('");
 		if (status == 0)
@@ -409,24 +436,13 @@ encoding_decoder_construct(
 	decoder = vm_heap_alloc(realm->heap, &encoding_decoder_type, sizeof(*decoder));
 	if (decoder == NULL)
 		return ENOMEM;
-	decoder->fatal = 0;
-	decoder->ignore_bom = 0;
+	decoder->encoding = encoding;
+	decoder->reads_utf8 = encoding == WB_ENCODING_UTF_8 || !wb_encoding_decodes(encoding);
+	wb_decoder_init(&decoder->legacy, encoding);
+	decoder->fatal = fatal;
+	decoder->ignore_bom = ignore_bom;
 	encoding_reset(decoder);
 	decoder->bom_seen = 0;
-
-	/* fatal. */
-	status = bind_get_option(realm, js_argument(args, count, 1), "fatal", &present, &option);
-	if (status != 0)
-		return status;
-	if (present)
-		decoder->fatal = vm_to_boolean(option);
-
-	/* ignoreBOM. */
-	status = bind_get_option(realm, js_argument(args, count, 1), "ignoreBOM", &present, &option);
-	if (status != 0)
-		return status;
-	if (present)
-		decoder->ignore_bom = vm_to_boolean(option);
 
 	/* The object with TextDecoder's prototype. */
 	object = vm_object_create(realm->heap, window->prototypes[BIND_TEXT_DECODER]);
@@ -440,7 +456,7 @@ encoding_decoder_construct(
 	return 0;
 }
 
-/* Reports a TextDecoder's encoding, always "utf-8" (encoding). */
+/* Reports the encoding a TextDecoder's label named, in the lower case of its standard name (encoding). */
 static int
 encoding_decoder_encoding(
 	struct vm_realm *realm,
@@ -450,6 +466,9 @@ encoding_decoder_encoding(
 	vm_value *result)
 {
 	struct encoding_decoder *decoder;
+	const char *standard;
+	char name[32];
+	size_t index;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -460,8 +479,17 @@ encoding_decoder_encoding(
 	if (status != 0)
 		return status;
 
+	/* The standard's name in lower case (the longest is 14 characters). */
+	standard = wb_encoding_name(decoder->encoding);
+	for (index = 0; standard[index] != '\0' && index + 1U < sizeof(name); index++) {
+		name[index] = standard[index];
+		if (name[index] >= 'A' && name[index] <= 'Z')
+			name[index] = (char)(name[index] + 0x20);
+	}
+	name[index] = '\0';
+
 	/* Succeeded: the name. */
-	status = bind_string(realm, "utf-8", result);
+	status = bind_string(realm, name, result);
 	if (status != 0)
 		return status;
 	return 0;
@@ -518,8 +546,8 @@ encoding_decoder_ignore_bom(
 }
 
 /*
- * Decodes bytes as UTF-8 into a string (decode(input, {stream})); without
- * input only what a stream left waiting is finished.
+ * Decodes bytes into a string (decode(input, {stream})); without input only
+ * what a stream left waiting is finished.
  */
 static int
 encoding_decode(
@@ -561,7 +589,10 @@ encoding_decode(
 
 	/* The characters. */
 	wb_units_init(&out);
-	status = encoding_decode_bytes(realm, decoder, (const unsigned char *)bytes.data, bytes.length, stream, &out);
+	if (decoder->reads_utf8)
+		status = encoding_decode_bytes(realm, decoder, (const unsigned char *)bytes.data, bytes.length, stream, &out);
+	else
+		status = encoding_decode_legacy(realm, decoder, (const unsigned char *)bytes.data, bytes.length, stream, &out);
 	wb_buffer_release(&bytes);
 	if (status != 0) {
 		wb_units_release(&out);
@@ -670,73 +701,9 @@ encoding_encoder_check(
 }
 
 /*
- * Tells whether a label names UTF-8: the label without its leading and
- * trailing ASCII whitespace, in lower case, is one of UTF-8's labels.
- */
-static int
-encoding_label_is_utf8(
-	const struct vm_string *label)
-{
-	char folded[32];
-	size_t start;
-	size_t end;
-	size_t index;
-	size_t made;
-	uint16_t unit;
-	int space;
-	int same;
-
-	/* The label without the whitespace around it. */
-	start = 0;
-	end = label->length;
-	while (start < end) {
-		unit = vm_string_at(label, start);
-		space = vm_is_space(unit);
-		if (!space)
-			break;
-		start++;
-	}
-	while (end > start) {
-		unit = vm_string_at(label, end - 1U);
-		space = vm_is_space(unit);
-		if (!space)
-			break;
-		end--;
-	}
-
-	/* A label longer than any of the table's is none of them. */
-	if (end - start >= sizeof(folded))
-		return 0;
-
-	/* In lower case; a character past ASCII is in no label. */
-	made = 0;
-	for (index = start; index < end; index++) {
-		unit = vm_string_at(label, index);
-		if (unit > 0x7fU)
-			return 0;
-		if (unit >= 'A' && unit <= 'Z')
-			unit = (uint16_t)(unit + 0x20U);
-		folded[made] = (char)unit;
-		made++;
-	}
-
-	/* The folded label ends. */
-	folded[made] = '\0';
-
-	/* Compares it with each of UTF-8's labels. */
-	for (index = 0; encoding_utf8_labels[index] != NULL; index++) {
-		same = strcmp(folded, encoding_utf8_labels[index]);
-		if (same == 0)
-			return 1;
-	}
-
-	/* Succeeded: it is not UTF-8's. */
-	return 0;
-}
-
-/*
- * Reads the bytes of an array-like input: its length, then each element
- * as a number modulo 256.  Anything but an object throws a TypeError.
+ * Reads the bytes of an input: those of an ArrayBuffer, a typed array or a
+ * DataView, or else of an array-like object (its length, then each element
+ * as a number modulo 256).  Anything but an object throws a TypeError.
  */
 static int
 encoding_bytes(
@@ -751,8 +718,20 @@ encoding_bytes(
 	uint32_t index;
 	uint32_t byte;
 	unsigned char value;
+	unsigned char *typed_data;
+	size_t typed_length;
+	int typed;
 	int is_object;
 	int status;
+
+	/* An ArrayBuffer or a view of one is copied whole. */
+	typed = js_typed_bytes(input, &typed_data, &typed_length);
+	if (typed) {
+		if (typed_length == 0)
+			return 0;
+		status = wb_buffer_append(bytes, typed_data, typed_length);
+		return status;
+	}
 
 	/* Only an object holds bytes. */
 	is_object = vm_value_is_object(input);
@@ -846,6 +825,62 @@ encoding_decode_bytes(
 
 	/* Succeeded: the characters are appended, and the next call starts a new stream. */
 	decoder->bom_seen = 0;
+	return 0;
+}
+
+/*
+ * Runs the base library's decoder of the label's encoding over bytes,
+ * appending the characters.  A fatal decoder throws a TypeError when the
+ * bytes made an error, and then starts over; a byte order mark is dropped
+ * from UTF-16 unless ignoreBOM (for the others U+FEFF is a character).
+ * Without stream the stream ends with the bytes and the next call starts a
+ * new one.
+ */
+static int
+encoding_decode_legacy(
+	struct vm_realm *realm,
+	struct encoding_decoder *decoder,
+	const unsigned char *bytes,
+	size_t length,
+	int stream,
+	struct wb_units *out)
+{
+	unsigned long errors;
+	int status;
+
+	/* The errors made before these bytes. */
+	errors = decoder->legacy.errors;
+
+	/* Reads the bytes. */
+	status = wb_decoder_feed(&decoder->legacy, bytes, length, !stream, out);
+	if (status != 0)
+		return status;
+
+	/* An error in a fatal decoder throws, and the stream starts over. */
+	if (decoder->fatal && decoder->legacy.errors != errors) {
+		wb_decoder_init(&decoder->legacy, decoder->encoding);
+		decoder->bom_seen = 0;
+		status = vm_throw_type_error(realm, "Failed to execute 'decode' on 'TextDecoder': The encoded data was not valid.");
+		return status;
+	}
+
+	/* The first character of the stream is the byte order mark of UTF-16. */
+	if (out->length > 0 && !decoder->bom_seen) {
+		decoder->bom_seen = 1;
+		if ((decoder->encoding == WB_ENCODING_UTF_16BE || decoder->encoding == WB_ENCODING_UTF_16LE)
+		    && !decoder->ignore_bom && out->data[0] == ENCODING_BOM) {
+			memmove(out->data, out->data + 1, (out->length - 1U) * sizeof(out->data[0]));
+			out->length--;
+		}
+	}
+
+	/* The end of the stream: the next call is a new one. */
+	if (!stream) {
+		wb_decoder_init(&decoder->legacy, decoder->encoding);
+		decoder->bom_seen = 0;
+	}
+
+	/* Succeeded: the characters are at the end of out. */
 	return 0;
 }
 
