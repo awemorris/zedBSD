@@ -176,6 +176,9 @@ struct page_remote_response {
 	/* The URLs of the documents that embed the frame, fragments excluded, nearest first, each ended by LF. */
 	const char *ancestor_urls;
 	size_t ancestor_urls_length;
+	/* The origins of the documents that embed the frame, nearest first, each ended by LF ("null" for an opaque one). */
+	const char *ancestor_origins;
+	size_t ancestor_origins_length;
 };
 
 /* How long the listeners of beforeunload of a frame of another agent have, in milliseconds (the page asking waits as long). */
@@ -347,6 +350,8 @@ struct page {
 	struct wb_vector frame_loads;
 	/* The URLs of the documents of another agent that embed this page's document, fragments excluded, nearest first, each ended by LF (empty for a top-level page). */
 	struct wb_buffer embedder_urls;
+	/* The origins of the documents of another agent that embed this page's document, nearest first, each ended by LF (empty for a top-level page). */
+	struct wb_buffer embedder_origins;
 	/* The painted documents of the page's iframes, the last ones made (struct frame_cache_entry). */
 	struct wb_vector frame_cache;
 	/*
@@ -510,6 +515,14 @@ int page_wait_sheets(struct page *page);
 int page_load_waiting(const struct page *page);
 int page_paint(struct page *page);
 int page_title(const struct page *page, struct wb_buffer *out);
+
+/* Whether a response may be shown in a frame (frame-policy.c). */
+enum page_frame_verdict {
+	PAGE_FRAME_ALLOWED,
+	PAGE_FRAME_BLOCKED_XFO,
+	PAGE_FRAME_BLOCKED_CSP
+};
+int page_frame_policy_check(const char *headers, size_t headers_length, const char *url, size_t url_length, const char *ancestors, size_t ancestors_length, int *verdict, struct wb_buffer *message);
 
 /* Child response tasks (frame-load.c). */
 void page_frames_init(struct page *page);
