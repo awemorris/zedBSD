@@ -1084,11 +1084,19 @@
       var nativeOpen = g.open;
       def(g, 'open', function open(url, name) {
         var w, u;
-        // The window itself: a navigation of this one.
-        if (typeof name === 'string' && /^\s*_self\s*$/i.test(name) && url !== undefined && url !== null && String(url) !== '') {
-          u = resolveURL(url);
+        // The window itself: a navigation of this one (none with no URL).
+        if (typeof name === 'string' && /^\s*_self\s*$/i.test(name)) {
+          u = url === undefined || url === null || String(url) === '' ? null : resolveURL(url);
           if (u !== null) navigateTo(u, { history: 'auto', navState: null });
           return g;
+        }
+        // The top-level window or the parent: navigated as a link a script clicks that names it is (the sandbox's checks with no user
+        // activation); null when it is not navigated, and the window with no URL.
+        if (typeof name === 'string' && /^\s*_(top|parent)\s*$/i.test(name)) {
+          w = /^\s*_top\s*$/i.test(name) ? g.top : g.parent;
+          if (url === undefined || url === null || String(url) === '') return w;
+          u = resolveURL(url);
+          return u !== null && navigateTarget(name, u, null, undefined, false) ? w : null;
         }
         w = namedFrame(name);
         if (w) {
