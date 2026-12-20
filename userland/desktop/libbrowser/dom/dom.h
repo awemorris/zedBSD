@@ -609,7 +609,7 @@ struct dom_document {
 	uint32_t tree_generation;
 	/* Grows only when what the document's base URL is made of may change: a subtree that goes in or out holds an HTML base element, an HTML base element's attribute changes, or the whole document changes.  It stays 0 while no HTML base was ever in the document. */
 	unsigned long base_generation;
-	/* The HTML iframe and object elements of the tree, in tree order, as of embedders_generation (lookup.c). */
+	/* The HTML iframe and object elements of the tree, in shadow-including tree order, as of embedders_generation (lookup.c). */
 	struct dom_element **embedders;
 	size_t embedder_count;
 	size_t embedder_capacity;
@@ -653,7 +653,7 @@ struct dom_id_slot {
 };
 
 /*
- * A walk over the HTML iframe and object elements of a document in tree
+ * A walk over the HTML iframe and object elements of a document in shadow-including tree
  * order.  It reads the document's list of them while the tree is not
  * changed, and follows the live links, as a walk of the tree does, from the
  * moment it is (or when no list could be made).
@@ -790,6 +790,7 @@ struct dom_node *dom_event_parent(const struct dom_node *node, const struct dom_
 int dom_shadow_including_ancestor(const struct dom_node *a, const struct dom_node *b);
 struct dom_node *dom_retarget(struct dom_node *a, const struct dom_node *b);
 int dom_is_connected(const struct dom_node *node);
+struct dom_node *dom_shadow_following(const struct dom_node *node, const struct dom_node *root);
 struct dom_node *dom_adopted_sheets(struct dom_node *root, int create);
 void dom_adopted_set(struct dom_node *root, struct dom_node **nodes, size_t count);
 int dom_assigned_to(const struct dom_element *slot, const struct dom_node *node);

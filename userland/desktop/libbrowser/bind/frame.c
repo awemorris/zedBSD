@@ -449,7 +449,7 @@ bind_frame_viewport(
 		return 0;
 
 	/* Mere ownership by a Document does not make a detached frame rendered. */
-	connected = dom_is_inclusive_ancestor(&parent->document->node, &frame->node);
+	connected = frame->node.document == parent->document && dom_is_connected(&frame->node);
 	if (!connected)
 		return 0;
 
@@ -1029,7 +1029,7 @@ frame_context(
 		return 0;
 
 	/* Mere ownership by a Document does not connect a detached element. */
-	connected = dom_is_inclusive_ancestor(&node->document->node, node);
+	connected = dom_is_connected(node);
 	if (!connected)
 		return 0;
 
@@ -1568,8 +1568,8 @@ frame_unload_gather(
 	if (depth > FRAME_MAX_DEPTH)
 		return 0;
 
-	/* The subtree in document order. */
-	walk = with_root ? root : bind_following(root, root);
+	/* The subtree in shadow-including tree order (the root's own shadow tree only with the root). */
+	walk = with_root ? root : root->first_child;
 	while (walk != NULL) {
 		if (walk->type == DOM_ELEMENT) {
 			element = (struct dom_element *)walk;
@@ -1595,7 +1595,7 @@ frame_unload_gather(
 					return status;
 			}
 		}
-		walk = bind_following(walk, root);
+		walk = dom_shadow_following(walk, root);
 	}
 
 	/* Succeeded: every window found is in the list. */
@@ -1671,7 +1671,7 @@ frame_remove_subtree(
 		}
 
 		/* Context retirement never changes the enclosing DOM traversal links. */
-		walk = bind_following(walk, root);
+		walk = dom_shadow_following(walk, root);
 	}
 
 	/* Succeeded: every connected child edge in this subtree was retired. */
@@ -1782,7 +1782,7 @@ frame_loaded_document(
 	parent = node->document->view;
 	if (parent == NULL || parent->detached)
 		return 0;
-	connected = dom_is_inclusive_ancestor(&node->document->node, node);
+	connected = dom_is_connected(node);
 	if (!connected)
 		return 0;
 	if (element->child_context == NULL)

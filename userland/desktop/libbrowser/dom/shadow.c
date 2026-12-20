@@ -242,6 +242,45 @@ dom_retarget(
 	}
 }
 
+/*
+ * Reports the node after a node in shadow-including tree order within root's subtree (a host's shadow root comes
+ * after the host and before its children), or NULL at its end.
+ */
+struct dom_node *
+dom_shadow_following(
+	const struct dom_node *node,
+	const struct dom_node *root)
+{
+	const struct dom_node *walk;
+	struct dom_shadow_root *shadow;
+
+	/* A host's shadow root comes next, then a node's first child. */
+	if (node->type == DOM_ELEMENT && ((const struct dom_element *)node)->shadow_root != NULL)
+		return ((const struct dom_element *)node)->shadow_root;
+	if (node->first_child != NULL)
+		return node->first_child;
+
+	/* Otherwise the next sibling of the node or of its nearest ancestor below root; a finished shadow tree goes on to its host's children. */
+	walk = node;
+	while (walk != NULL && walk != root) {
+		if (walk->next != NULL)
+			return walk->next;
+		if (walk->parent != NULL) {
+			walk = walk->parent;
+			continue;
+		}
+		shadow = dom_shadow_of(walk);
+		if (shadow == NULL)
+			return NULL;
+		walk = &shadow->host->node;
+		if (walk->first_child != NULL)
+			return walk->first_child;
+	}
+
+	/* The subtree is done. */
+	return NULL;
+}
+
 /* Tells whether a node is in its document's shadow-including tree. */
 int
 dom_is_connected(
