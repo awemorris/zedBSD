@@ -818,13 +818,15 @@ sheets_external(
 			entry->failed = 1;
 	} else if (page->loader != NULL && remote) {
 		entry->client = page_client(page);
-		error = net_loader_client_send(entry->client, entry->location, NET_FETCH_DOCUMENT, NULL, sheets_arrived, entry, &entry->request);
+		error = net_loader_client_send(entry->client, entry->location, NET_FETCH_STYLE, NULL, sheets_arrived, entry, &entry->request);
 		if (error != 0)
 			entry->failed = 1;
 	} else {
 		/* The bytes, then the parse; either failing marks the sheet failed. */
 		wb_buffer_init(&bytes);
+		net_http_set_kind(NET_FETCH_STYLE);
 		error = page_fetch(page_cookies(page), page->base, entry->location, &bytes, NULL);
+		net_http_set_kind(NET_FETCH_DOCUMENT);
 		if (error == 0)
 			error = sheets_parse(page, entry, bytes.data, bytes.length);
 		wb_buffer_release(&bytes);

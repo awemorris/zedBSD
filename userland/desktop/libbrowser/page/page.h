@@ -523,7 +523,7 @@ int page_deferred_run(struct page *page);
 int page_sheets_fire_links(struct page *page);
 
 /* The parser-blocking scripts and the style sheets fetched before a document is parsed (script.c). */
-int page_scan_scripts(const char *base, const unsigned char *bytes, size_t length, struct wb_vector *locations);
+int page_scan_scripts(const char *base, const unsigned char *bytes, size_t length, struct wb_vector *locations, struct wb_vector *kinds);
 int page_add_prefetched(struct page *page, const char *location, int error, int response_status, const char *mime, const unsigned char *bytes, size_t length);
 const struct page_prefetched *page_prefetched_find(const struct page *page, const char *location);
 
@@ -645,7 +645,7 @@ size_t page_net_pending(const struct net_loader *loader);
 void page_net_wait(struct net_loader *loader, int timeout);
 void page_net_process(struct net_loader *loader);
 int page_net_is_remote(const char *location);
-int page_net_fetch(struct net_loader *loader, const char *location, page_request_done done, void *context, struct net_request **request);
+int page_net_fetch(struct net_loader *loader, const char *location, int kind, page_request_done done, void *context, struct net_request **request);
 void page_net_cancel(struct net_request *request);
 int page_net_result(const struct net_request *request, const unsigned char **bytes, size_t *length, const char **url);
 const char *page_net_reason(const struct net_request *request);

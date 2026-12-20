@@ -479,7 +479,7 @@ fonts_start(
 	/* An http or https font with a loader is fetched without blocking. */
 	remote = net_loader_takes(location);
 	if (page->loader != NULL && remote) {
-		error = net_loader_client_send(page_client(page), location, NET_FETCH_DOCUMENT, NULL, fonts_arrived, font, &font->request);
+		error = net_loader_client_send(page_client(page), location, NET_FETCH_FONT, NULL, fonts_arrived, font, &font->request);
 		if (error != 0) {
 			fonts_next_source(font);
 			page->fonts_generation++;
@@ -489,7 +489,9 @@ fonts_start(
 
 	/* Any other location is read now. */
 	wb_buffer_init(&bytes);
+	net_http_set_kind(NET_FETCH_FONT);
 	error = page_fetch(page_cookies(page), page->base, location, &bytes, NULL);
+	net_http_set_kind(NET_FETCH_DOCUMENT);
 	if (error == 0) {
 		fonts_read(font, (const unsigned char *)bytes.data, bytes.length);
 	} else {

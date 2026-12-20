@@ -148,7 +148,7 @@ static int script_scan_tag_end(const unsigned char *bytes, size_t length, size_t
 static int script_scan_stylesheet(const struct wb_buffer *rel);
 static int script_scan_value(const unsigned char *bytes, size_t start, size_t end, struct wb_buffer *out);
 static int script_scan_type_runs(const struct wb_buffer *type);
-static int script_scan_add(const char *base, const struct wb_buffer *src, struct wb_vector *locations);
+static int script_scan_add(const char *base, const struct wb_buffer *src, int kind, struct wb_vector *locations, struct wb_vector *kinds);
 static int script_fetch_sync(void *context, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url);
 static int script_request_sync(void *context, const struct bind_request *request, bind_request_done done, void *done_context);
 static void script_fetch_arrived(void *context, struct net_request *request);
@@ -232,14 +232,17 @@ page_scripts_release(
  * against base, when it is an http or https URL, each once and at most
  * SCRIPT_PREFETCH_MAX.  One it misses (a script writes it) is read as
  * before; one it finds that is not used is only fetched.  locations
- * receives a copy (char *) of each, which the caller frees.
+ * receives a copy (char *) of each, which the caller frees; kinds
+ * receives what each is for (an int, NET_FETCH_STYLE or NET_FETCH_SCRIPT) at
+ * the same index.
  */
 int
 page_scan_scripts(
 	const char *base,
 	const unsigned char *bytes,
 	size_t length,
-	struct wb_vector *locations)
+	struct wb_vector *locations,
+	struct wb_vector *kinds)
 {
 	struct wb_buffer src;
 	struct wb_buffer type;
@@ -285,7 +288,7 @@ page_scan_scripts(
 				break;
 			}
 			if (error == 0 && has_type && has_src && src.length != 0 && script_scan_stylesheet(&type))
-				error = script_scan_add(base, &src, locations);
+				error = script_scan_add(base, &src, NET_FETCH_STYLE, locations, kinds);
 			if (error != 0)
 				break;
 			continue;
@@ -326,7 +329,7 @@ page_scan_scripts(
 
 		/* A script that runs from a web URL is one to fetch ahead (an empty src loads nothing). */
 		if (has_src && runs && src.length != 0) {
-			error = script_scan_add(base, &src, locations);
+			error = script_scan_add(base, &src, NET_FETCH_SCRIPT, locations, kinds);
 			if (error != 0)
 				break;
 		}
@@ -1322,9 +1325,11 @@ script_prepare_external(
 		entry->failed = 1;
 		entry->ready = 1;
 	} else if (page->loader != NULL && remote) {
-		error = net_loader_client_send(page_client(page), entry->location, NET_FETCH_DOCUMENT, NULL, script_arrived, entry, &entry->request);
+		error = net_loader_client_send(page_client(page), entry->location, NET_FETCH_SCRIPT, NULL, script_arrived, entry, &entry->request);
 	} else {
+		net_http_set_kind(NET_FETCH_SCRIPT);
 		error = page_fetch(page_cookies(page), page->base, entry->location, &bytes, NULL);
+		net_http_set_kind(NET_FETCH_DOCUMENT);
 		if (error == 0)
 			error = script_decode(entry, bytes.data, bytes.length);
 		entry->ready = 1;
@@ -2601,7 +2606,7 @@ script_fetch_file(
 	}
 
 	/* Any other (a local file, or one the scan did not find) is read now: a web one through the loader, waited for. */
-	error = page_fetch_now(page, href, NET_FETCH_DOCUMENT, bytes, NULL);
+	error = page_fetch_now(page, href, NET_FETCH_SCRIPT, bytes, NULL);
 	if (error != 0)
 		return error;
 
@@ -3011,7 +3016,9 @@ static int
 script_scan_add(
 	const char *base,
 	const struct wb_buffer *src,
-	struct wb_vector *locations)
+	int kind,
+	struct wb_vector *locations,
+	struct wb_vector *kinds)
 {
 	struct wb_buffer location;
 	const char *known;
@@ -3058,9 +3065,15 @@ script_scan_add(
 	if (copy == NULL)
 		return ENOMEM;
 
-	/* The list keeps it. */
+	/* The list keeps it, and what it is for beside it. */
 	error = wb_vector_push(locations, &copy);
 	if (error != 0) {
+		free(copy);
+		return error;
+	}
+	error = wb_vector_push(kinds, &kind);
+	if (error != 0) {
+		wb_vector_pop(locations);
 		free(copy);
 		return error;
 	}
