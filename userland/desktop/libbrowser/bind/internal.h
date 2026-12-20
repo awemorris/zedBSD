@@ -1038,7 +1038,7 @@ int bind_listeners_find_handler(const struct bind_listeners *listeners, const st
 void bind_listeners_remove(struct bind_listeners *listeners, size_t index);
 
 /* Event handlers (handler.c). */
-int bind_define_handlers(struct bind_window *window, struct vm_object *prototype);
+int bind_define_handlers(struct bind_window *window, struct vm_object *prototype, int interface);
 int bind_handler_prepare(struct bind_window *window, vm_value current, struct vm_string *type);
 int bind_handler_attribute_type(const struct dom_element *element, const struct vm_string *name);
 int bind_handler_attribute_changed(struct bind_window *window, struct dom_element *element, int type_index, int existed);
