@@ -572,9 +572,11 @@ table_cell_widths(
 
 	/* The narrowest: its content laid out as narrow as it goes. */
 	tree->measuring++;
+	tree->narrowest++;
 	layout_context_begin(tree, &context, &floats);
 	error = layout_block(tree, cell, 0);
 	layout_context_end(tree, &context);
+	tree->narrowest--;
 	tree->measuring--;
 	style->width = width;
 	if (error != 0)

@@ -620,6 +620,8 @@ struct layout_tree {
 	void *image_context;
 	layout_image_variant image_variant;
 	int measuring;
+	/* The min-content measurements in progress (a break at overflow-wrap: break-word does not count in one). */
+	int narrowest;
 	/* The max-content measurement in progress (its measuring count, 0 for none) and the box it measures. */
 	int max_content_level;
 	const struct layout_box *max_content_root;

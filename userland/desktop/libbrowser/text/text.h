@@ -264,5 +264,6 @@ int text_font_char_widths(struct text_system *system, const struct text_font *fo
 /* Line breaking (linebreak.c). */
 int text_is_space(uint32_t code_point);
 int text_break_between(uint32_t before, uint32_t after);
+int text_is_cluster_extend(uint32_t code_point);
 
 #endif
