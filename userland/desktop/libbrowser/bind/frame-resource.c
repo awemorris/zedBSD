@@ -260,6 +260,8 @@ bind_frame_install(
 		host.checkpoint = parent->host.checkpoint;
 		host.node_inserted = parent->host.node_inserted;
 		host.child_element_at = parent->host.child_element_at;
+		host.child_document_size = parent->host.child_document_size;
+		host.child_scroll_to = parent->host.child_scroll_to;
 		host.pointer_capture = parent->host.pointer_capture;
 		host.frame_count = parent->host.frame_count;
 		host.frame = element;

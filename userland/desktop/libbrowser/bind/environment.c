@@ -850,9 +850,9 @@ bind_scroll_to_fragment(
 	error = environment_reveal_target(window, target);
 	if (error == 0 &&
 	    dom_is_inclusive_ancestor(&window->document->node, target) &&
-	    window->host.node_box != NULL && window->host.scroll_to != NULL &&
+	    window->host.node_box != NULL &&
 	    window->host.node_box(window->host.context, target, &box))
-		window->host.scroll_to(window->host.context, 0.0, box.y);
+		bind_window_scroll_move(window, 0.0, box.y);
 	vm_heap_remove_root(window->realm->heap, &target_root);
 	if (error != 0)
 		return error;
@@ -4565,8 +4565,7 @@ environment_observer_entry(
 		found = window->host.node_box(window->host.context, node, &box);
 	scroll_x = 0.0;
 	scroll_y = 0.0;
-	if (window->host.scroll != NULL)
-		window->host.scroll(window->host.context, &scroll_x, &scroll_y);
+	bind_window_scroll(window, &scroll_x, &scroll_y);
 	x = box.x - scroll_x;
 	y = box.y - scroll_y;
 	status = environment_observer_rect(realm, x, y, box.width, box.height, &rect);

@@ -2268,8 +2268,15 @@ frame_tree(
 	struct layout_tree **out)
 {
 	struct bind_window *window;
+	struct dom_document *document;
 	struct css_engine *engine;
 	struct layout_tree *tree;
+	double scroll_x;
+	double scroll_y;
+	double low_x;
+	double high_x;
+	double low_y;
+	double high_y;
 	int viewport_width;
 	int viewport_height;
 	int status;
@@ -2297,7 +2304,24 @@ frame_tree(
 	if (tree == NULL)
 		return ENOMEM;
 	css_engine_set_base_zoom(engine, zoom);
-	status = page_lend_layout(page, tree, engine, window->document, viewport_width, viewport_height, 0, 0, transition);
+	document = window->document;
+	scroll_x = document->scroll_x;
+	scroll_y = document->scroll_y;
+	status = page_lend_layout(page, tree, engine, document, viewport_width, viewport_height, layout_from_px((float)(scroll_x * zoom)), layout_from_px((float)(scroll_y * zoom)), transition);
+
+	/* A scroll the document no longer reaches (it shrank, or its frame grew) is kept inside it, and laid out at that. */
+	if (status == 0) {
+		page_scroll_limits(tree, (double)viewport_width, (double)viewport_height, &low_x, &high_x, &low_y, &high_y);
+		page_scroll_clamp(&scroll_x, low_x / zoom, high_x / zoom);
+		page_scroll_clamp(&scroll_y, low_y / zoom, high_y / zoom);
+		if (scroll_x != document->scroll_x || scroll_y != document->scroll_y) {
+			document->scroll_x = scroll_x;
+			document->scroll_y = scroll_y;
+			layout_release(tree);
+			memset(tree, 0, sizeof(*tree));
+			status = page_lend_layout(page, tree, engine, document, viewport_width, viewport_height, layout_from_px((float)(scroll_x * zoom)), layout_from_px((float)(scroll_y * zoom)), transition);
+		}
+	}
 	if (status != 0) {
 		layout_release(tree);
 		free(tree);
@@ -2654,11 +2678,13 @@ page_hit_node_in(
 		if (px < 0 || py < 0 || px >= box->width || py >= box->height)
 			break;
 		tree = entry->frame->tree;
+		px += tree->scroll_x;
+		py += tree->scroll_y;
 		inner = layout_hit_node(tree, px, py);
 		if (inner == NULL)
 			break;
-		left += box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
-		top += box->y + box->border[CSS_TOP] + box->padding[CSS_TOP];
+		left += box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT] - tree->scroll_x;
+		top += box->y + box->border[CSS_TOP] + box->padding[CSS_TOP] - tree->scroll_y;
 		node = inner;
 	}
 	*offset_x = (int)layout_to_px(left);
@@ -2791,14 +2817,95 @@ page_frame_tree(
 		entry = frame_cache_find(page, chain[count]);
 		if (box == NULL || entry == NULL || entry->frame == NULL || entry->frame->tree == NULL)
 			return 0;
-		*left += box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
-		*top += box->y + box->border[CSS_TOP] + box->padding[CSS_TOP];
 		at = entry->frame->tree;
+		*left += box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT] - at->scroll_x;
+		*top += box->y + box->border[CSS_TOP] + box->padding[CSS_TOP] - at->scroll_y;
 	}
 
 	/* Succeeded: the document's layout. */
 	*tree = at;
 	return 1;
+}
+
+/*
+ * Scrolls a document the page shows through its iframes of the same agent by a distance (pixels of the page, down and
+ * right positive), or, when it is at its end that way, the document around it, out to the page's own (not scrolled:
+ * the view scrolls it).  Returns whether a document moved.
+ */
+int
+page_frame_scroll_by(
+	struct page *page,
+	struct dom_document *document,
+	double delta_x,
+	double delta_y)
+{
+	struct layout_tree *tree;
+	struct layout_tree *outer;
+	const struct layout_box *box;
+	struct dom_element *owner;
+	layout_unit left;
+	layout_unit top;
+	double zoom;
+	double low_x;
+	double high_x;
+	double low_y;
+	double high_y;
+	double next_x;
+	double next_y;
+	int shown;
+	int depth;
+
+	for (depth = 0; document != NULL && document != page->document && depth <= FRAME_DEPTH; depth++) {
+		/* The iframe that shows it, its layout as painted, and the zoom its iframe is under. */
+		owner = page_frame_owner(page, document, &shown);
+		if (owner == NULL)
+			return 0;
+		if (!page_frame_tree(page, document, &tree, &left, &top) || !page_frame_tree(page, owner->node.document, &outer, &left, &top))
+			return 0;
+		box = layout_box_of(outer, &owner->node);
+		zoom = 1.0;
+		if (box != NULL && box->style != NULL && box->style->zoom_eff > 0.0f)
+			zoom = box->style->zoom_eff;
+
+		/* Its new place, inside it; one that does not move passes the distance on. */
+		page_scroll_limits(tree, layout_to_px(tree->viewport_width), layout_to_px(tree->viewport_height), &low_x, &high_x, &low_y, &high_y);
+		next_x = document->scroll_x + delta_x / zoom;
+		next_y = document->scroll_y + delta_y / zoom;
+		page_scroll_clamp(&next_x, low_x / zoom, high_x / zoom);
+		page_scroll_clamp(&next_y, low_y / zoom, high_y / zoom);
+		if (next_x != document->scroll_x || next_y != document->scroll_y) {
+			document->scroll_x = next_x;
+			document->scroll_y = next_y;
+			dom_note_change(&document->node, DOM_CHANGE_SCROLL, NULL, NULL);
+			return 1;
+		}
+		document = owner->node.document;
+	}
+
+	/* None moved. */
+	return 0;
+}
+
+/*
+ * Scrolls by a wheel's distance the document of the page's iframes under a point of the page (document coordinates in
+ * pixels), or one around it (page_frame_scroll_by).  Returns whether one moved.
+ */
+int
+page_frame_wheel(
+	struct page *page,
+	int x,
+	int y,
+	double delta_x,
+	double delta_y)
+{
+	struct dom_node *node;
+	int offset_x;
+	int offset_y;
+
+	node = page_hit_node(page, x, y, &offset_x, &offset_y);
+	if (node == NULL || node->document == page->document)
+		return 0;
+	return page_frame_scroll_by(page, node->document, delta_x, delta_y);
 }
 
 /* Finds the node under a point of the page, going into the documents of its iframes (page_hit_node_in without the layout). */

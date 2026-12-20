@@ -2108,6 +2108,12 @@ browser_view_wheel(
 	if (canceled)
 		return 0;
 
+	/* A frame's document under the point that can move takes it, and is drawn again. */
+	if (page_frame_wheel(view->page, pointer.x, pointer.y, (double)delta_x, (double)delta_y)) {
+		view_changed(view);
+		return 0;
+	}
+
 	/* The scroll, by the vertical distance (the page does not scroll sideways yet). */
 	view_scroll(view, layout_from_px(delta_y));
 
@@ -6631,11 +6637,6 @@ view_move_focus(
 	if (error != 0)
 		return error;
 	view_changed(view);
-
-	/* The focused element in view. */
-	error = view_scroll_into_view(view);
-	if (error != 0)
-		return error;
 
 	/* Succeeded: the focus moved. */
 	return 0;
