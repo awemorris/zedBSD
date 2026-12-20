@@ -306,12 +306,10 @@ struct page {
 	int frames_presented;
 	uint64_t frames;
 	char *base;
-	/* The document's base URL page_document_base found (NULL: none yet), the location (base) and the document's generation it was found for. */
+	/* The document's base URL page_document_base found (NULL: none yet), the location (base) and the document's base generation it was found for. */
 	char *base_url;
 	char *base_url_location;
-	uint32_t base_url_generation;
-	/* Whether an HTML <base> was ever inserted into the document. */
-	int base_elements;
+	unsigned long base_url_generation;
 	double now;
 	/*
 	 * When the document's bytes were in hand for the page to read (a

@@ -323,7 +323,7 @@ page_scan_scripts(
 				based = 1;
 				wb_buffer_clear(&scan_base);
 				error = page_resolve_location(base, wb_buffer_string(&src), &scan_base);
-				if (error == 0 && scan_base.length != 0)
+				if (error == 0 && scan_base.length != 0 && strncmp(wb_buffer_string(&scan_base), "data:", 5U) != 0 && strncmp(wb_buffer_string(&scan_base), "javascript:", 11U) != 0)
 					use = wb_buffer_string(&scan_base);
 				else if (error == EINVAL || error == EPROTONOSUPPORT || error == ENOENT)
 					error = 0;

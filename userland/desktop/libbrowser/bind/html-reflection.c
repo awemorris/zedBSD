@@ -395,6 +395,10 @@ bind_reflection_base(
 	if (error != 0)
 		return error;
 
+	/* A document that never held an HTML base keeps its own URL, without a walk of the tree. */
+	if (document->base_generation == 0)
+		return 0;
+
 	/* Only the first HTML base carrying href participates, even if it is invalid. */
 	for (walk = bind_following(&document->node, &document->node);
 	     walk != NULL;
@@ -418,6 +422,7 @@ bind_reflection_base(
 		error = vm_string_to_utf8(attribute, &text);
 		if (error != 0) {
 			wb_buffer_release(&text);
+			net_url_release(base);
 			return error;
 		}
 
@@ -428,8 +433,10 @@ bind_reflection_base(
 			break;
 
 		/* Memory failure is not a successful fallback. */
-		if (error != 0)
+		if (error != 0) {
+			net_url_release(base);
 			return error;
+		}
 
 		/* Data and javascript URLs cannot replace the HTML document base. */
 		javascript = strcmp(candidate.scheme, "javascript");

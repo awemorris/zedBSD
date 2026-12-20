@@ -866,7 +866,7 @@ link_image_box(
  * The pointer written stays valid until the next call after the document
  * or the page's location changes.  A page whose document never held a
  * <base> answers its location at once; otherwise the URL found is kept
- * for the document's generation.  Style threads call this too: the work
+ * for the document's base generation.  Style threads call this too: the work
  * that lends the page's heap waits for them, so the keeping is exclusive.
  *
  * Returns ENOMEM when a copy cannot be made.
@@ -884,11 +884,11 @@ page_document_base(
 
 	/* Without a <base> ever inserted, the location is the base. */
 	*base = page->base;
-	if (page->base == NULL || page->document == NULL || !page->base_elements)
+	if (page->base == NULL || page->document == NULL || page->document->base_generation == 0)
 		return 0;
 
-	/* The one found for this generation of the document and this location. */
-	if (page->base_url != NULL && page->base_url_generation == page->document->generation && strcmp(page->base_url_location, page->base) == 0) {
+	/* The one found for this generation of the document's base and this location. */
+	if (page->base_url != NULL && page->base_url_generation == page->document->base_generation && strcmp(page->base_url_location, page->base) == 0) {
 		*base = page->base_url;
 		return 0;
 	}
@@ -920,7 +920,7 @@ page_document_base(
 	free(page->base_url_location);
 	page->base_url = copy;
 	page->base_url_location = from;
-	page->base_url_generation = page->document->generation;
+	page->base_url_generation = page->document->base_generation;
 	*base = page->base_url;
 
 	/* Succeeded: the base URL of the document. */

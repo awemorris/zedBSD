@@ -2247,8 +2247,7 @@ input_compare_stops(
 
 /*
  * Told of a node inserted into a tree of the document (its inserted hook:
- * no allocation, no script): whether a <base> element is brought in is
- * noted, and the elements with autofocus it brings into
+ * no allocation, no script): the elements with autofocus it brings into
  * the document become candidates, in tree order, while the document's
  * autofocus is not settled.  A candidate taken out again stays until the
  * flush, which passes over it.
@@ -2263,18 +2262,8 @@ input_autofocus_inserted(
 	struct page *page;
 	int connected;
 
-	/* A <base> element brought in changes what the document's relative URLs resolve against. */
-	page = context;
-	if (!page->base_elements) {
-		for (walk = node; walk != NULL; walk = input_next(walk, node)) {
-			if (dom_element_is(walk, DOM_NS_HTML, DOM_TAG_BASE)) {
-				page->base_elements = 1;
-				break;
-			}
-		}
-	}
-
 	/* A settled document takes no more. */
+	page = context;
 	if (page->autofocus_done)
 		return;
 
