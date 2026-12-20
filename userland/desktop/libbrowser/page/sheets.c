@@ -415,15 +415,17 @@ sheets_add_style(
 		}
 	}
 
-	/* The text, when a known entry matched it, is no longer needed; a parser's style element makes its imports block the parser's scripts. */
+	/* The text, when a known entry matched it, is no longer needed. */
 	wb_units_release(&units);
-	if ((element->node.flags & DOM_NODE_PARSER_CREATED) != 0U)
-		entry->blocking = 1;
 
-	/* The element's media list, then the sheet after its imports. */
+	/* The element's media list; a parser's style element whose media hold makes its imports block the parser's scripts. */
 	error = sheets_element_media(page->css, element, chain);
 	if (error != 0)
 		return error;
+	if ((element->node.flags & DOM_NODE_PARSER_CREATED) != 0U && css_engine_media_holds(page->css, chain[0]))
+		entry->blocking = 1;
+
+	/* The sheet after its imports. */
 	first = css_engine_sheet_count(page->css);
 	error = sheets_add_loaded(page, page->css, entry, chain, 1, NULL);
 	if (error != 0)
@@ -577,19 +579,21 @@ sheets_add_link(
 		return 0;
 	}
 
-	/* The location's sheet, fetched when it is new; a parser's link makes it block the parser's scripts. */
+	/* The location's sheet, fetched when it is new. */
 	if (error == 0)
 		error = sheets_external(page, wb_buffer_string(&location), &entry);
 	wb_buffer_release(&location);
 	if (error != 0)
 		return error;
-	if ((element->node.flags & DOM_NODE_PARSER_CREATED) != 0U)
-		entry->blocking = 1;
 
-	/* The link's media list, then the sheet after its imports, once it is there. */
+	/* The link's media list; a parser's link whose media hold makes the sheet block the parser's scripts. */
 	error = sheets_element_media(page->css, element, chain);
 	if (error != 0)
 		return error;
+	if ((element->node.flags & DOM_NODE_PARSER_CREATED) != 0U && css_engine_media_holds(page->css, chain[0]))
+		entry->blocking = 1;
+
+	/* The sheet after its imports, once it is there. */
 	first = css_engine_sheet_count(page->css);
 	error = sheets_add_link_sheet(page, page->css, element, entry, chain, NULL);
 	if (error != 0)
