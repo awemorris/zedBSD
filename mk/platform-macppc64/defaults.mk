@@ -167,6 +167,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	nohup \
 	nslookup \
 	ntpdate \
+	objcopy \
 	od \
 	passwd \
 	paste \

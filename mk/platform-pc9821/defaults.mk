@@ -143,6 +143,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	nohup \
 	nslookup \
 	ntpdate \
+	objcopy \
 	od \
 	passkey-fido2 \
 	passkey \
