@@ -396,6 +396,84 @@ test_memory_functions(void)
 	CHECK_U64(block[0], 0);
 }
 
+/* The conversion functions of <uchar.h>: the values are written by hand from the UTF-8 and UTF-16 encodings. */
+static void
+test_uchar(void)
+{
+	struct urun_mbstate state;
+	unsigned long error;
+	unsigned long incomplete;
+	unsigned long stored;
+	unsigned int code_point;
+	unsigned short unit;
+	char buffer[8];
+
+	error = (unsigned long)-1;
+	incomplete = (unsigned long)-2;
+	stored = (unsigned long)-3;
+
+	/* A basic character is one byte, and the null byte is the null character with the result 0. */
+	memset(&state, 0, sizeof(state));
+	code_point = 0x1234U;
+	CHECK_U64(urun_mbrtoc32(&code_point, "A", 1, &state), 1);
+	CHECK_U64(code_point, 0x41);
+	CHECK_U64(urun_mbrtoc32(&code_point, "", 1, &state), 0);
+	CHECK_U64(code_point, 0);
+
+	/* Only the bytes of the first character are used, and a character of two or three bytes is read whole. */
+	CHECK_U64(urun_mbrtoc32(&code_point, "\xc3\xa9z", 3, &state), 2);
+	CHECK_U64(code_point, 0xe9);
+	CHECK_U64(urun_mbrtoc32(&code_point, "\xe2\x82\xac", 3, &state), 3);
+	CHECK_U64(code_point, 0x20ac);
+	CHECK_U64(urun_mbrtoc32(&code_point, "\xf0\x9f\x98\x80", 4, &state), 4);
+	CHECK_U64(code_point, 0x1f600);
+
+	/* A character given in two calls: the first has no result yet, the second counts only its own bytes. */
+	CHECK_U64(urun_mbrtoc32(&code_point, "\xe2", 1, &state), incomplete);
+	CHECK_U64(urun_mbrtoc32(&code_point, "\x82\xac", 2, &state), 2);
+	CHECK_U64(code_point, 0x20ac);
+
+	/* No byte gives no character; an invalid first byte, an overlong form, a surrogate, a value above 0x10ffff and a missing continuation are errors. */
+	CHECK_U64(urun_mbrtoc32(&code_point, "A", 0, &state), incomplete);
+	CHECK_U64(urun_mbrtoc32(&code_point, "\x80", 1, &state), error);
+	CHECK_U64(urun_mbrtoc32(&code_point, "\xc0\x80", 2, &state), error);
+	CHECK_U64(urun_mbrtoc32(&code_point, "\xe0\x80\x80", 3, &state), error);
+	CHECK_U64(urun_mbrtoc32(&code_point, "\xed\xa0\x80", 3, &state), error);
+	CHECK_U64(urun_mbrtoc32(&code_point, "\xf4\x90\x80\x80", 4, &state), error);
+	CHECK_U64(urun_mbrtoc32(&code_point, "\xc3z", 2, &state), error);
+
+	/* The other way: the bytes by the size of the value, and no byte for a surrogate or a value above 0x10ffff. */
+	CHECK_U64(urun_c32rtomb(buffer, 'Z', &state), 1);
+	CHECK_U64(buffer[0], 'Z');
+	CHECK_U64(urun_c32rtomb(buffer, 0xe9, &state), 2);
+	CHECK_MEM(buffer, "\xc3\xa9", 2);
+	CHECK_U64(urun_c32rtomb(buffer, 0x20ac, &state), 3);
+	CHECK_MEM(buffer, "\xe2\x82\xac", 3);
+	CHECK_U64(urun_c32rtomb(buffer, 0x1f600, &state), 4);
+	CHECK_MEM(buffer, "\xf0\x9f\x98\x80", 4);
+	CHECK_U64(urun_c32rtomb(buffer, 0xd800, &state), error);
+	CHECK_U64(urun_c32rtomb(buffer, 0x110000, &state), error);
+	CHECK_U64(urun_c32rtomb((char *)0, 0, &state), 1);
+
+	/* A character above the basic plane is two units, the second from a call that uses no byte. */
+	memset(&state, 0, sizeof(state));
+	CHECK_U64(urun_mbrtoc16(&unit, "\xf0\x9f\x98\x80", 4, &state), 4);
+	CHECK_U64(unit, 0xd83d);
+	CHECK_U64(urun_mbrtoc16(&unit, "", 1, &state), stored);
+	CHECK_U64(unit, 0xde00);
+	CHECK_U64(urun_mbrtoc16(&unit, "xy", 2, &state), 1);
+	CHECK_U64(unit, 0x78);
+
+	/* The units back to bytes: a high surrogate gives no byte until its low one comes, and a low one alone is an error. */
+	memset(&state, 0, sizeof(state));
+	CHECK_U64(urun_c16rtomb(buffer, 0xd83d, &state), 0);
+	CHECK_U64(urun_c16rtomb(buffer, 0xde00, &state), 4);
+	CHECK_MEM(buffer, "\xf0\x9f\x98\x80", 4);
+	CHECK_U64(urun_c16rtomb(buffer, 'q', &state), 1);
+	CHECK_U64(buffer[0], 'q');
+	CHECK_U64(urun_c16rtomb(buffer, 0xde00, &state), error);
+}
+
 /* feraiseexcept drops every flag it is given, writes nothing and returns 0. */
 static void
 test_feraiseexcept(void)
@@ -593,6 +671,7 @@ main(void)
 	test_putchar();
 	test_exit_abort();
 	test_memory_functions();
+	test_uchar();
 	test_feraiseexcept();
 	test_tls_pointer();
 	test_atomic_8();
