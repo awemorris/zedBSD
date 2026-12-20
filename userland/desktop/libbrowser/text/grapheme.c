@@ -1,0 +1,208 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Grapheme clusters: where one user-perceived character ends and the next
+ * begins, by the rules of Unicode's extended grapheme clusters (UAX #29,
+ * GB3 to GB13, with the conjunct rule GB9c).
+ *
+ * The rules look at the character before and the one that comes, and at
+ * a little of what came earlier (how many regional indicators in a row, an
+ * emoji before a joiner, a conjunct's linker), so a walk keeps a
+ * struct text_cluster that text_cluster_add updates one code point at a
+ * time.
+ */
+
+#include "text/grapheme.h"
+#include "text/text.h"
+
+/* What a walk remembers of the cluster so far (in text_cluster's flags). */
+#define CLUSTER_OPEN	1U	/* A character has been added. */
+#define CLUSTER_RI_ODD	2U	/* The regional indicators at the end of the cluster are an odd number. */
+#define CLUSTER_PICT	4U	/* An emoji, then only Extend characters. */
+#define CLUSTER_PICT_ZWJ	8U	/* An emoji, then Extend characters, then a zero width joiner. */
+#define CLUSTER_INCB	16U	/* A consonant, then only Extend and Linker characters. */
+#define CLUSTER_LINKED	32U	/* The consonant has been followed by a Linker. */
+
+static unsigned grapheme_property(uint32_t c);
+
+/*
+ * Finds the property of a code point: its Grapheme_Cluster_Break and the
+ * flags of the table.
+ */
+static unsigned
+grapheme_property(
+	uint32_t c)
+{
+	size_t low;
+	size_t high;
+	size_t middle;
+
+	/* The printable ASCII characters are all Other. */
+	if (c >= 0x20U && c <= 0x7eU)
+		return TEXT_GCB_OTHER;
+
+	/* The Hangul syllables are computed: one in 28 has no final consonant. */
+	if (c >= 0xac00U && c <= 0xd7a3U) {
+		if ((c - 0xac00U) % 28U == 0)
+			return TEXT_GCB_LV;
+		return TEXT_GCB_LVT;
+	}
+
+	/* Anything else is in the table or is Other. */
+	low = 0;
+	high = text_grapheme_range_count;
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		if (c < text_grapheme_ranges[middle].first) {
+			high = middle;
+		} else if (c > text_grapheme_ranges[middle].last) {
+			low = middle + 1U;
+		} else {
+			return text_grapheme_ranges[middle].property;
+		}
+	}
+	return TEXT_GCB_OTHER;
+}
+
+/*
+ * Adds a code point to a walk and tells whether it continues the cluster
+ * so far (1) or starts a new one (0).  A zeroed walk is before the first
+ * code point, which starts a cluster.
+ */
+int
+text_cluster_add(
+	struct text_cluster *cluster,
+	uint32_t code_point)
+{
+	unsigned next;
+	unsigned a;
+	unsigned b;
+	unsigned flags;
+	unsigned kept;
+	int joins;
+
+	/* The property of the character that came and of the one before. */
+	next = grapheme_property(code_point);
+	a = cluster->property & TEXT_GCB_MASK;
+	b = next & TEXT_GCB_MASK;
+	flags = cluster->flags;
+
+	/* Decides whether the character continues the cluster, by the rules in their order. */
+	joins = 0;
+	if ((flags & CLUSTER_OPEN) == 0) {
+		/* The first character starts a cluster. */
+		joins = 0;
+	} else if (a == TEXT_GCB_CR && b == TEXT_GCB_LF) {
+		/* GB3: a carriage return and a line feed are one. */
+		joins = 1;
+	} else if (a == TEXT_GCB_CR || a == TEXT_GCB_LF || a == TEXT_GCB_CONTROL ||
+	    b == TEXT_GCB_CR || b == TEXT_GCB_LF || b == TEXT_GCB_CONTROL) {
+		/* GB4 and GB5: a control character stands alone. */
+		joins = 0;
+	} else if (a == TEXT_GCB_L && (b == TEXT_GCB_L || b == TEXT_GCB_V || b == TEXT_GCB_LV || b == TEXT_GCB_LVT)) {
+		/* GB6: a leading jamo takes what follows in a syllable. */
+		joins = 1;
+	} else if ((a == TEXT_GCB_LV || a == TEXT_GCB_V) && (b == TEXT_GCB_V || b == TEXT_GCB_T)) {
+		/* GB7. */
+		joins = 1;
+	} else if ((a == TEXT_GCB_LVT || a == TEXT_GCB_T) && b == TEXT_GCB_T) {
+		/* GB8. */
+		joins = 1;
+	} else if (b == TEXT_GCB_EXTEND || b == TEXT_GCB_ZWJ || b == TEXT_GCB_SPACING_MARK) {
+		/* GB9 and GB9a: a mark or a joiner stays with the character before. */
+		joins = 1;
+	} else if (a == TEXT_GCB_PREPEND) {
+		/* GB9b: a prepended character stays with the one after. */
+		joins = 1;
+	} else if ((next & TEXT_GCB_INCB_CONSONANT) != 0 && (flags & CLUSTER_INCB) != 0 && (flags & CLUSTER_LINKED) != 0) {
+		/* GB9c: a consonant joins the conjunct that a linker has linked to it. */
+		joins = 1;
+	} else if ((flags & CLUSTER_PICT_ZWJ) != 0 && (next & TEXT_GCB_PICTOGRAPHIC) != 0) {
+		/* GB11: an emoji joined by a zero width joiner continues the emoji sequence. */
+		joins = 1;
+	} else if (a == TEXT_GCB_RI && b == TEXT_GCB_RI && (flags & CLUSTER_RI_ODD) != 0) {
+		/* GB12 and GB13: regional indicators pair up. */
+		joins = 1;
+	}
+
+	/* A cluster that starts here remembers what this character begins. */
+	if (!joins) {
+		kept = CLUSTER_OPEN;
+		if (b == TEXT_GCB_RI)
+			kept |= CLUSTER_RI_ODD;
+		if ((next & TEXT_GCB_PICTOGRAPHIC) != 0)
+			kept |= CLUSTER_PICT;
+		if ((next & TEXT_GCB_INCB_CONSONANT) != 0)
+			kept |= CLUSTER_INCB;
+		cluster->property = next;
+		cluster->flags = kept;
+		return 0;
+	}
+
+	/* One that goes on counts this character in. */
+	kept = CLUSTER_OPEN;
+
+	/* The regional indicators are odd in number again when this one is not paired. */
+	if (b == TEXT_GCB_RI && (flags & CLUSTER_RI_ODD) == 0)
+		kept |= CLUSTER_RI_ODD;
+
+	/* An emoji, Extend characters and then a joiner. */
+	if (b == TEXT_GCB_ZWJ && (flags & CLUSTER_PICT) != 0)
+		kept |= CLUSTER_PICT_ZWJ;
+	if ((next & TEXT_GCB_PICTOGRAPHIC) != 0)
+		kept |= CLUSTER_PICT;
+	if (b == TEXT_GCB_EXTEND && (flags & CLUSTER_PICT) != 0)
+		kept |= CLUSTER_PICT;
+
+	/* A consonant, and the Linker and Extend characters that follow it. */
+	if ((next & TEXT_GCB_INCB_CONSONANT) != 0) {
+		kept |= CLUSTER_INCB;
+	} else if ((flags & CLUSTER_INCB) != 0 && (next & TEXT_GCB_INCB_LINKER) != 0) {
+		kept |= CLUSTER_INCB | CLUSTER_LINKED;
+	} else if ((flags & CLUSTER_INCB) != 0 && (next & TEXT_GCB_INCB_EXTEND) != 0) {
+		kept |= CLUSTER_INCB;
+		kept |= flags & CLUSTER_LINKED;
+	}
+
+	cluster->property = next;
+	cluster->flags = kept;
+	return 1;
+}
+
+/*
+ * Finds where the cluster that starts at a UTF-16 offset of a text ends:
+ * the offset of the next cluster, or the text's length.  The offset must be
+ * inside the text.
+ */
+size_t
+text_cluster_end(
+	const uint16_t *text,
+	size_t length,
+	size_t offset)
+{
+	struct text_cluster cluster;
+	uint32_t code_point;
+	size_t end;
+	size_t used;
+
+	/* The first character begins the cluster. */
+	cluster.property = 0;
+	cluster.flags = 0;
+	used = wb_utf16_decode(text + offset, length - offset, &code_point);
+	text_cluster_add(&cluster, code_point);
+	end = offset + used;
+
+	/* The characters that continue it come after. */
+	while (end < length) {
+		used = wb_utf16_decode(text + end, length - end, &code_point);
+		if (!text_cluster_add(&cluster, code_point))
+			break;
+		end += used;
+	}
+	return end;
+}

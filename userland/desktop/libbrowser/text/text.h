@@ -264,6 +264,18 @@ int text_font_char_widths(struct text_system *system, const struct text_font *fo
 /* Line breaking (linebreak.c). */
 int text_is_space(uint32_t code_point);
 int text_break_between(uint32_t before, uint32_t after);
-int text_is_cluster_extend(uint32_t code_point);
+
+/*
+ * A walk over a text's grapheme clusters (Unicode's extended grapheme
+ * clusters): zeroed, it is before the first code point.
+ */
+struct text_cluster {
+	unsigned property;
+	unsigned flags;
+};
+
+/* Grapheme clusters (grapheme.c). */
+int text_cluster_add(struct text_cluster *cluster, uint32_t code_point);
+size_t text_cluster_end(const uint16_t *text, size_t length, size_t offset);
 
 #endif
