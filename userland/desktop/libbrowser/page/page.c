@@ -1237,6 +1237,13 @@ page_lend_layout(
 	struct page_tree_args args;
 	int error;
 
+	/* A frame's document has its own web fonts (the page is laid out again to open the new ones). */
+	if (document != page->document) {
+		error = page_fonts_add_frame(page, document, engine);
+		if (error != 0)
+			return error;
+	}
+
 	/* The tree's arguments, lent. */
 	args.page = page;
 	args.tree = tree;

@@ -320,12 +320,13 @@ text_select_font(
  * unicode-range (ranges sorted and joined; none for every code point).  It
  * is not open and not fetched: a character in its range being measured or
  * drawn makes it wanted (text_take_wanted), and text_load_face opens it.
- * The face joins the composite of its family, weights and style.  *entry is
- * its number.  Returns ENOSPC at the most faces a system declares, ENOMEM.
+ * The face joins the composite of its scope (the document whose rule it is),
+ * family, weights and style.  *entry is its number.  Returns ENOSPC at the most faces a system declares, ENOMEM.
  */
 int
 text_declare_face(
 	struct text_system *system,
+	uint32_t scope,
 	const void *family,
 	int weight_min,
 	int weight_max,
@@ -370,7 +371,7 @@ text_declare_face(
 	/* The composite of the same family, weights and style, or a new one. */
 	composite = NULL;
 	for (index = 0; index < system->composite_count; index++) {
-		if (system->composites[index].family != family)
+		if (system->composites[index].scope != scope || system->composites[index].family != family)
 			continue;
 		if (system->composites[index].weight_min != weight_min || system->composites[index].weight_max != weight_max)
 			continue;
@@ -399,6 +400,7 @@ text_declare_face(
 		index = system->composite_count;
 		system->composite_count++;
 		composite = &system->composites[index];
+		composite->scope = scope;
 		composite->family = family;
 		composite->weight_min = weight_min;
 		composite->weight_max = weight_max;
@@ -570,6 +572,7 @@ text_take_wanted(
 int
 text_select_family(
 	struct text_system *system,
+	uint32_t scope,
 	const void *family,
 	int weight,
 	int italic,
@@ -591,7 +594,7 @@ text_select_family(
 	best_distance = 0;
 	for (index = 0; index < system->composite_count; index++) {
 		entry = &system->composites[index];
-		if (entry->family != family || entry->live == 0)
+		if (entry->scope != scope || entry->family != family || entry->live == 0)
 			continue;
 
 		/* How well the composite fits. */

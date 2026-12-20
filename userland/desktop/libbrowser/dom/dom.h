@@ -588,6 +588,10 @@ struct dom_document {
 	enum dom_quirks quirks;
 	uint32_t generation;
 	uint32_t quiet_generation;
+	/* The number the page gave the document's web fonts (0: none), and the generation (plus one; 0: none) and number of sheets whose faces were declared for a frame's document. */
+	uint32_t font_scope;
+	uint32_t font_sheets;
+	size_t font_sheet_count;
 	/* The summary of the changes recorded since the style and layout last read them (change.c). */
 	uint32_t change_sheets;
 	uint32_t change_full_style;
