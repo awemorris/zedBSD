@@ -32,6 +32,8 @@ struct dom_removal_subscription {
 	void (*data)(void *context, struct dom_node *node, size_t offset, size_t removed, size_t added);
 	/* Attached Text splitting repairs containers after ordinary insertion repair. */
 	void (*split)(void *context, struct dom_node *node, struct dom_node *created, uint32_t offset);
+	/* Attached Text merging repairs containers before the absorbed Text leaves its parent. */
+	void (*merge)(void *context, struct dom_node *node, struct dom_node *merged, size_t offset);
 };
 
 /* Document and token references retain this FIFO without rooting any GC context. */
@@ -318,6 +320,58 @@ dom_split_notify(
 	registry->notifying = 0;
 
 	/* Succeeded: all configured live boundaries now name their actual split containers. */
+	return;
+}
+
+/*
+ * Configures optional Text-merge repair without introducing a strong GC edge.
+ */
+void
+dom_removal_set_merge(
+	struct dom_removal_subscription *subscription,
+	void (*merge)(void *context, struct dom_node *node, struct dom_node *merged, size_t offset))
+{
+	/* Configuration precedes publication and cannot alter active notification. */
+	assert(subscription != NULL);
+	assert(!subscription->registry->notifying);
+	subscription->merge = merge;
+
+	/* Succeeded: the same weak context can repair attached merge boundaries. */
+	return;
+}
+
+/*
+ * Delivers attached Text-merge repair after the data of merged was appended to node
+ * and before merged leaves its parent; offset is the former length of node in UTF16 units.
+ */
+void
+dom_merge_notify(
+	struct dom_document *document,
+	struct dom_node *node,
+	struct dom_node *merged,
+	size_t offset)
+{
+	struct dom_removal_registry *registry;
+	struct dom_removal_subscription *entry;
+
+	/* A Document without weak subscribers has no merge boundaries to repair. */
+	registry = document->removals;
+	if (registry == NULL)
+		return;
+
+	/* Native merge callbacks obey the existing pure, non-nesting delivery contract. */
+	assert(!registry->notifying);
+	registry->notifying = 1;
+	for (entry = registry->first; entry != NULL; entry = entry->next) {
+		/* Ordinary traversal and data-only observers retain their original delivery behavior. */
+		if (entry->merge != NULL)
+			entry->merge(entry->context, node, merged, offset);
+	}
+
+	/* Completed repair allows later mutation and subscriber finalization. */
+	registry->notifying = 0;
+
+	/* Succeeded: all configured live boundaries now name the Text that absorbed their container. */
 	return;
 }
 
