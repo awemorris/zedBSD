@@ -461,6 +461,14 @@ struct bind_style_sheet {
 	/* Current source identity retains its independently collectible public wrappers. */
 	struct vm_object *wrapper;
 	struct vm_object *rules;
+	/* A <link>'s sheet: the host's key of the sheet it was made from (malloc), its href as the CSSOM gives it, and whether the document may read its rules. */
+	int link;
+	char *location;
+	struct vm_string *href;
+	int clean;
+	/* The media text the CSSOM set, and the media attribute's string it was set against (a changed attribute wins again). */
+	struct vm_string *media_text;
+	struct vm_string *media_attribute;
 };
 
 /* URL reflection helpers borrow the network module's parsed URL record. */
@@ -829,6 +837,20 @@ int bind_cssom_rule_replace(struct vm_realm *realm, vm_value receiver, const vm_
 /* Inline source association stays native before public CSSOM wrapper construction. */
 int bind_style_sheet_get(struct dom_element *element, struct bind_style_sheet **sheet);
 void bind_style_sheet_changed(struct bind_style_sheet *sheet);
+/* Invalidates the cascade for a current sheet without marking its model edited. */
+void bind_style_sheet_note(struct bind_style_sheet *sheet);
+/* The sheet of a <style> (its inline source) or of a <link> (the one the host's sheet makes); NULL when the element has none. */
+int bind_element_sheet_get(struct dom_element *element, struct bind_style_sheet **sheet);
+/* Tells whether a <link> has a sheet now (one came or failed, or an earlier one stays while a new one is awaited); makes none. */
+int bind_link_sheet_present(struct dom_element *element);
+/* The media text that applies to a sheet now. */
+struct vm_string *bind_style_sheet_media_now(struct bind_style_sheet *sheet);
+int bind_cssom_link_sheet(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_cssom_title(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_cssom_type(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_cssom_null(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_cssom_media_text(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_cssom_media_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 
 /* Window-owned child CSS cascade and connected ancestor inheritance. */
 int bind_frame_viewport(struct bind_window *window);

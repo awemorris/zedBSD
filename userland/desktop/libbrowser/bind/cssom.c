@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Zlib
  */
 
-/* Native inline sheet wrappers share actual source identity and live Document membership. */
+/* Native inline and link sheet wrappers share actual source identity and live Document membership. */
 
 #include "bind/internal.h"
 #include "css/css.h"
@@ -41,6 +41,9 @@ static const struct bind_attribute cssom_style_attributes[] = {
 static const struct bind_attribute cssom_sheet_attributes[] = {
 	{ "ownerNode", bind_cssom_owner, NULL },
 	{ "href", bind_cssom_href, NULL },
+	{ "title", bind_cssom_title, NULL },
+	{ "type", bind_cssom_type, NULL },
+	{ "parentStyleSheet", bind_cssom_null, NULL },
 	{ NULL, NULL, NULL }
 };
 
@@ -50,6 +53,7 @@ static const struct bind_attribute cssom_css_attributes[] = {
 	/* The legacy name of the same list. */
 	{ "rules", bind_cssom_rules, NULL },
 	{ "disabled", bind_cssom_disabled_get, bind_cssom_disabled_set },
+	{ "ownerRule", bind_cssom_null, NULL },
 	{ NULL, NULL, NULL }
 };
 
@@ -114,6 +118,7 @@ static int cssom_this(struct vm_realm *realm, vm_value receiver, enum cssom_kind
 static int cssom_wrap(struct vm_realm *realm, struct dom_element *element, vm_value *result);
 static struct dom_node *cssom_next(struct dom_node *root, struct dom_node *node);
 static int cssom_member(struct dom_node *node);
+static int cssom_is_style(struct dom_node *node);
 static struct dom_element *cssom_index(struct dom_node *root, uint32_t index);
 static int cssom_count(struct dom_node *root, uint32_t *count);
 static int cssom_key(vm_value key, uint32_t *index);
@@ -219,7 +224,7 @@ bind_cssom_style_sheet(
 	status = bind_this_node(realm, receiver, &node);
 	if (status != 0)
 		return status;
-	actual = cssom_member(node);
+	actual = cssom_is_style(node);
 	if (!actual) {
 		status = bind_throw_illegal(realm);
 		return status;
@@ -267,7 +272,7 @@ bind_cssom_owner(
 }
 
 /*
- * Reports null for the genuine inline sheet's absent external location.
+ * Reports the href of a link's sheet as the document resolves it, null for an inline sheet.
  */
 int
 bind_cssom_href(
@@ -288,8 +293,10 @@ bind_cssom_href(
 	if (status != 0)
 		return status;
 
-	/* Succeeded: no external URL was invented for an actual inline source. */
+	/* Succeeded: no external URL is invented for an inline source. */
 	*result = VM_VALUE_NULL;
+	if (state->source->href != NULL)
+		*result = vm_value_cell(&state->source->href->cell);
 	return 0;
 }
 
@@ -315,6 +322,8 @@ bind_cssom_rules(
 	status = cssom_this(realm, receiver, CSSOM_SHEET, &state);
 	if (status != 0)
 		return status;
+	if (!state->source->clean)
+		return bind_throw_dom(realm, "SecurityError", "Failed to read the 'cssRules' property from 'CSSStyleSheet': Cannot access rules");
 	if (state->source->rules == NULL) {
 		status = cssom_make(realm, state->document, state->source, CSSOM_RULES, &wrapper);
 		if (status != 0)
@@ -460,6 +469,8 @@ bind_cssom_insert(
 	status = cssom_this(realm, receiver, CSSOM_SHEET, &state);
 	if (status != 0)
 		return status;
+	if (!state->source->clean)
+		return bind_throw_dom(realm, "SecurityError", "Failed to execute 'insertRule' on 'CSSStyleSheet': Cannot access StyleSheet to insertRule");
 	if (count == 0) {
 		status = vm_throw_type_error(realm, "insertRule requires a rule argument.");
 		return status;
@@ -560,6 +571,8 @@ bind_cssom_delete(
 	status = cssom_this(realm, receiver, CSSOM_SHEET, &state);
 	if (status != 0)
 		return status;
+	if (!state->source->clean)
+		return bind_throw_dom(realm, "SecurityError", "Failed to execute 'deleteRule' on 'CSSStyleSheet': Cannot access StyleSheet to deleteRule");
 	if (count == 0) {
 		status = vm_throw_type_error(realm, "deleteRule requires an index argument.");
 		return status;
@@ -643,7 +656,7 @@ bind_cssom_disabled_set(
 	if (status != 0)
 		return status;
 	state->source->disabled = count > 0 && vm_to_boolean(args[0]) ? 1 : 0;
-	bind_style_sheet_changed(state->source);
+	bind_style_sheet_note(state->source);
 	return 0;
 }
 
@@ -677,6 +690,8 @@ bind_cssom_rule_info(
 	status = cssom_this(realm, receiver, CSSOM_SHEET, &state);
 	if (status != 0)
 		return status;
+	if (!state->source->clean)
+		return bind_throw_dom(realm, "SecurityError", "Cannot access rules");
 	if (count == 0)
 		return 0;
 	status = vm_to_uint32(realm, args[0], &index);
@@ -734,6 +749,8 @@ bind_cssom_rule_replace(
 	status = cssom_this(realm, receiver, CSSOM_SHEET, &state);
 	if (status != 0)
 		return status;
+	if (!state->source->clean)
+		return bind_throw_dom(realm, "SecurityError", "Cannot access rules");
 	if (count < 2U)
 		return vm_throw_type_error(realm, "ruleReplace requires an index and a rule.");
 	status = vm_to_uint32(realm, args[0], &index);
@@ -985,7 +1002,7 @@ cssom_wrap(
 
 	/* A disconnected style owns no current source or public sheet association. */
 	*result = VM_VALUE_NULL;
-	status = bind_style_sheet_get(element, &source);
+	status = bind_element_sheet_get(element, &source);
 	if (status != 0)
 		return status;
 	if (source == NULL)
@@ -1042,9 +1059,26 @@ cssom_member(
 	if (element->ns != DOM_NS_HTML)
 		return 0;
 	same = vm_string_equal_ascii(element->local_name, "style");
+	if (!same && element->tag == DOM_TAG_LINK)
+		same = bind_link_sheet_present(element);
 
 	/* Succeeded: actual native local identity decides eligibility. */
 	return same;
+}
+
+/* Tells whether a node is an HTML <style> element (the only owner whose sheet the style-sheet accessors serve). */
+static int
+cssom_is_style(
+	struct dom_node *node)
+{
+	struct dom_element *element;
+
+	if (node->type != DOM_ELEMENT)
+		return 0;
+	element = (struct dom_element *)node;
+	if (element->ns != DOM_NS_HTML)
+		return 0;
+	return vm_string_equal_ascii(element->local_name, "style");
 }
 
 /* Selects an actual current eligible descendant without caching a stale DOM member list. */
@@ -1409,4 +1443,153 @@ cssom_mutation_error(
 
 	/* Unhandled resource failures retain their original native error result. */
 	return status;
+}
+
+/* HTMLLinkElement.sheet: the sheet of the link, or null while it has none. */
+int
+bind_cssom_link_sheet(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	status = bind_this_node(realm, receiver, &node);
+	if (status != 0)
+		return status;
+	if (node->type != DOM_ELEMENT || ((struct dom_element *)node)->ns != DOM_NS_HTML || ((struct dom_element *)node)->tag != DOM_TAG_LINK)
+		return bind_throw_illegal(realm);
+	return cssom_wrap(realm, (struct dom_element *)node, result);
+}
+
+/* StyleSheet.title: the owner's title attribute, or null when it is empty or absent. */
+int
+bind_cssom_title(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct cssom_state *state;
+	struct vm_string *title;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	status = cssom_this(realm, receiver, CSSOM_SHEET, &state);
+	if (status != 0)
+		return status;
+	*result = VM_VALUE_NULL;
+	title = dom_attribute_ascii(state->source->owner, "title");
+	if (title != NULL && title->length != 0)
+		*result = vm_value_cell(&title->cell);
+	return 0;
+}
+
+/* StyleSheet.type: always text/css. */
+int
+bind_cssom_type(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct cssom_state *state;
+	struct vm_string *type;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	status = cssom_this(realm, receiver, CSSOM_SHEET, &state);
+	if (status != 0)
+		return status;
+	type = vm_atom_from_ascii(state->document->heap, "text/css");
+	if (type == NULL)
+		return ENOMEM;
+	*result = vm_value_cell(&type->cell);
+	return 0;
+}
+
+/* An attribute that is always null for these sheets (parentStyleSheet, ownerRule). */
+int
+bind_cssom_null(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct cssom_state *state;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	status = cssom_this(realm, receiver, CSSOM_SHEET, &state);
+	if (status != 0)
+		return status;
+	*result = VM_VALUE_NULL;
+	return 0;
+}
+
+/* The sheet's media text for the prelude's MediaList (empty without one). */
+int
+bind_cssom_media_text(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct cssom_state *state;
+	struct vm_string *media;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	status = cssom_this(realm, receiver, CSSOM_SHEET, &state);
+	if (status != 0)
+		return status;
+	media = bind_style_sheet_media_now(state->source);
+	if (media == NULL) {
+		media = vm_atom_from_ascii(state->document->heap, "");
+		if (media == NULL)
+			return ENOMEM;
+	}
+	*result = vm_value_cell(&media->cell);
+	return 0;
+}
+
+/* Sets the sheet's media text, which applies until the owner's media attribute changes. */
+int
+bind_cssom_media_set(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct cssom_state *state;
+	struct vm_string *text;
+	int status;
+
+	*result = VM_VALUE_UNDEFINED;
+	status = cssom_this(realm, receiver, CSSOM_SHEET, &state);
+	if (status != 0)
+		return status;
+	if (count == 0)
+		return 0;
+	status = vm_to_string(realm, args[0], &text);
+	if (status != 0)
+		return status;
+	state->source->media_text = text;
+	state->source->media_attribute = dom_attribute_ascii(state->source->owner, "media");
+	bind_style_sheet_note(state->source);
+	return 0;
 }

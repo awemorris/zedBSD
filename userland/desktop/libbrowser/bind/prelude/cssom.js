@@ -679,9 +679,17 @@
       }
       return l;
     }
-    var listDescriptor = { get: function () { return sheetList(this); }, enumerable: true, configurable: true };
-    Object.defineProperty(SheetProto, 'cssRules', listDescriptor);
-    Object.defineProperty(SheetProto, 'rules', listDescriptor);
+    Object.defineProperty(SheetProto, 'cssRules', { get: function () { nativeRules.get.call(this); return sheetList(this); }, enumerable: true, configurable: true });
+    Object.defineProperty(SheetProto, 'rules', {
+      get: function () {
+        try { nativeRules.get.call(this); } catch (e) {
+          if (e && e.name === 'SecurityError') throw new DOMException("Failed to read the 'rules' property from 'CSSStyleSheet': Cannot access rules", 'SecurityError');
+          throw e;
+        }
+        return sheetList(this);
+      },
+      enumerable: true, configurable: true
+    });
     // A rule that cannot be one is refused here (the engine's list keeps what it can parse).
     SheetProto.insertRule = function insertRule(rule, index) {
       var r = parseRule(String(rule));
@@ -700,6 +708,57 @@
       ['CSSPositionTryRule', CSSPositionTryRule], ['CSSPositionTryDescriptors', CSSPositionTryDescriptors]].forEach(function (p) { def(g, p[0], p[1]); });
   })();
 
+  // StyleSheet.media: a MediaList of the sheet's media text (native.sheetMedia, native.sheetMediaSet).
+  (function () {
+    var SS = g.StyleSheet, lists = new WeakMap(), ML;
+    if (typeof SS !== 'function' || !SS.prototype || !native.sheetMedia) return;
+    function items(t) {
+      var out = [], depth = 0, start = 0, i, c;
+      for (i = 0; i <= t.length; i++) {
+        c = t[i];
+        if (c === '(') depth++;
+        else if (c === ')') { if (depth) depth--; }
+        else if (i === t.length || (c === ',' && !depth)) { var m = t.slice(start, i).replace(/\s+/g, ' ').replace(/^ | $/g, ''); if (m !== '') out.push(m); start = i + 1; }
+      }
+      return out;
+    }
+    ML = function MediaList() { throw new TypeError('Illegal constructor'); };
+    var P = ML.prototype, sheets = new WeakMap();
+    function sheetOf(l) { var s = sheets.get(l); if (!s) throw new TypeError('Illegal invocation'); return s; }
+    function text(l) { return items(native.sheetMedia(sheetOf(l))).join(', '); }
+    Object.defineProperty(P, 'mediaText', { get: function () { return text(this); }, set: function (v) { native.sheetMediaSet(sheetOf(this), v === null ? '' : String(v)); }, enumerable: true, configurable: true });
+    Object.defineProperty(P, 'length', { get: function () { return items(native.sheetMedia(sheetOf(this))).length; }, enumerable: true, configurable: true });
+    def(P, 'item', function item(i) { var l = items(native.sheetMedia(sheetOf(this))); i = i >>> 0; return i < l.length ? l[i] : null; });
+    def(P, 'appendMedium', function appendMedium(m) { var s = sheetOf(this), l = items(native.sheetMedia(s)); m = String(m).replace(/\s+/g, ' ').replace(/^ | $/g, ''); if (m === '' || l.indexOf(m) >= 0) return; l.push(m); native.sheetMediaSet(s, l.join(', ')); });
+    def(P, 'deleteMedium', function deleteMedium(m) { var s = sheetOf(this), l = items(native.sheetMedia(s)), i; m = String(m).replace(/\s+/g, ' ').replace(/^ | $/g, ''); i = l.indexOf(m); if (i < 0) throw new DOMException("Failed to execute 'deleteMedium' on 'MediaList': Failed to delete '" + m + "'.", 'NotFoundError'); l.splice(i, 1); native.sheetMediaSet(s, l.join(', ')); });
+    def(P, 'toString', function toString() { return text(this); });
+    Object.defineProperty(P, Symbol.toStringTag, { value: 'MediaList', configurable: true });
+    def(g, 'MediaList', ML);
+    Object.defineProperty(SS.prototype, 'media', {
+      get: function () {
+        var l = lists.get(this), self = this;
+        native.sheetMedia(this);
+        if (l) return l;
+        l = new Proxy(Object.create(P), {
+          get: function (t, k, r) { if (typeof k === 'string' && /^(0|[1-9][0-9]*)$/.test(k)) { var a = items(native.sheetMedia(self)); return +k < a.length ? a[+k] : undefined; } return Reflect.get(t, k, l); }
+        });
+        sheets.set(l, this);
+        lists.set(this, l);
+        return l;
+      },
+      set: function (v) { this.media.mediaText = v; },
+      enumerable: true, configurable: true
+    });
+  })();
+
+  // HTMLLinkElement.disabled reflects the disabled attribute (a disabled link names no sheet).
+  if (typeof g.HTMLLinkElement === 'function' && !Object.getOwnPropertyDescriptor(g.HTMLLinkElement.prototype, 'disabled')) {
+    Object.defineProperty(g.HTMLLinkElement.prototype, 'disabled', {
+      get: function () { return this.hasAttribute('disabled'); },
+      set: function (v) { if (v) this.setAttribute('disabled', ''); else this.removeAttribute('disabled'); },
+      configurable: true, enumerable: true
+    });
+  }
   // HTMLStyleElement.media and HTMLLinkElement.media reflect the media attribute (which sheets the page uses depends on it).
   ['HTMLStyleElement', 'HTMLLinkElement'].forEach(function (name) {
     var C = g[name];
