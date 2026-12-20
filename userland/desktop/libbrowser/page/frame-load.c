@@ -21,6 +21,9 @@
 /* The deepest chain of iframes the page goes through (the hit test's). */
 #define FRAME_DEPTH		16
 
+/* A longer URL of an embedding document is not handed to a frame of another agent. */
+#define FRAME_ANCESTOR_URL_MAX	65536U
+
 /* One pending response owns a stable precise root and copied metadata until its task ends. */
 struct frame_load {
 	struct page *page;
@@ -68,7 +71,9 @@ static int frame_path_blank(const char *path);
 static int frame_source_blank(struct dom_element *element, struct vm_string *source, int *blank);
 static int frame_iframe_inserted(struct page *page, struct dom_element *element);
 static int frame_load_allowed(struct dom_document *document, const struct wb_buffer *location, int foreign, int *allowed);
-static int frame_load_recursive(struct dom_element *element, const struct wb_buffer *location, int *recursive);
+static int frame_load_recursive(struct page *page, struct dom_element *element, const struct wb_buffer *location, int *recursive);
+static int frame_window_key(struct bind_window *window, struct wb_buffer *text, struct wb_buffer *key, int *valid);
+static int frame_ancestor_urls(struct page *page, struct dom_element *element, struct wb_buffer *out);
 static int frame_load_url_key(const char *text, size_t length, struct wb_buffer *out, int *valid);
 static int frame_load_current(struct frame_load *load);
 static int frame_load_activate(struct frame_load *load);
@@ -99,6 +104,7 @@ page_frames_init(
 	wb_vector_init(&page->frame_elements, sizeof(struct frame_element));
 	page->frame_elements_valid = 0;
 	page->frames_running = 0;
+	wb_buffer_init(&page->embedder_urls);
 
 	/* Succeeded: no resource task or temporary root exists yet. */
 	return;
@@ -561,6 +567,7 @@ page_frames_release(
 	/* The iframe elements it found in its document. */
 	wb_vector_release(&page->frame_elements);
 	page->frame_elements_valid = 0;
+	wb_buffer_release(&page->embedder_urls);
 
 	/* Succeeded: loader completion cannot call this Page again. */
 	return;
@@ -1195,7 +1202,7 @@ frame_load_start(
 
 		/* A document the frame would show for a second time among its ancestors is not loaded. */
 		if (allowed) {
-			error = frame_load_recursive(element, &location, &recursive);
+			error = frame_load_recursive(page, element, &location, &recursive);
 			if (error != 0)
 				goto release_urls;
 			if (recursive)
@@ -1413,12 +1420,33 @@ frame_load_url_key(
 	return 0;
 }
 
+/* Writes the URL of a window's document without its fragment into key (text is scratch); valid is 0 when it names none. */
+static int
+frame_window_key(
+	struct bind_window *window,
+	struct wb_buffer *text,
+	struct wb_buffer *key,
+	int *valid)
+{
+	int error;
+
+	*valid = 0;
+	wb_buffer_clear(text);
+	wb_buffer_clear(key);
+	error = bind_document_url(window->document, 0, text);
+	if (error != 0)
+		return error;
+	return frame_load_url_key(wb_buffer_string(text), text->length, key, valid);
+}
+
 /*
  * Tells whether a frame of the element at location would show, for a second time, the document of one of
- * its ancestors (the document holding the element included), fragments aside.
+ * its ancestors (the document holding the element included), fragments aside.  The documents of other
+ * agents that embed the page are counted too, from the URLs they handed it.
  */
 static int
 frame_load_recursive(
+	struct page *page,
 	struct dom_element *element,
 	const struct wb_buffer *location,
 	int *recursive)
@@ -1427,6 +1455,9 @@ frame_load_recursive(
 	struct wb_buffer text;
 	struct wb_buffer key;
 	struct bind_window *window;
+	const char *line;
+	const char *end;
+	const char *stop;
 	unsigned depth;
 	unsigned matches;
 	int valid;
@@ -1446,12 +1477,7 @@ frame_load_recursive(
 	matches = 0;
 	depth = 0;
 	while (window != NULL && window->document != NULL && depth <= 64U) {
-		wb_buffer_clear(&text);
-		wb_buffer_clear(&key);
-		error = bind_document_url(window->document, 0, &text);
-		if (error != 0)
-			goto release_buffers;
-		error = frame_load_url_key(wb_buffer_string(&text), text.length, &key, &valid);
+		error = frame_window_key(window, &text, &key, &valid);
 		if (error != 0)
 			goto release_buffers;
 
@@ -1460,7 +1486,7 @@ frame_load_recursive(
 			matches++;
 			if (matches >= 2U) {
 				*recursive = 1;
-				break;
+				goto release_buffers;
 			}
 		}
 
@@ -1469,6 +1495,25 @@ frame_load_recursive(
 			break;
 		window = window->frame->node.document->view;
 		depth++;
+	}
+
+	/* The documents of other agents above the page's top, one URL on each line (already without fragments). */
+	line = (const char *)page->embedder_urls.data;
+	end = line;
+	if (line != NULL)
+		end += page->embedder_urls.length;
+	while (line != NULL && line < end) {
+		stop = memchr(line, '\n', (size_t)(end - line));
+		if (stop == NULL)
+			stop = end;
+		if ((size_t)(stop - line) == target.length && memcmp(line, target.data, target.length) == 0) {
+			matches++;
+			if (matches >= 2U) {
+				*recursive = 1;
+				break;
+			}
+		}
+		line = stop + 1;
 	}
 
 release_buffers:
@@ -1480,6 +1525,51 @@ release_buffers:
 
 	/* Succeeded: recursive tells whether the load stops. */
 	return 0;
+}
+
+/* Gives the URLs, fragments excluded, of the documents that embed the element's frame, nearest first, each ended by LF. */
+static int
+frame_ancestor_urls(
+	struct page *page,
+	struct dom_element *element,
+	struct wb_buffer *out)
+{
+	struct wb_buffer text;
+	struct wb_buffer key;
+	struct bind_window *window;
+	unsigned depth;
+	int valid;
+	int error;
+
+	/* Walks as far up as the match does. */
+	wb_buffer_init(&text);
+	wb_buffer_init(&key);
+	error = 0;
+	window = element->node.document->view;
+	depth = 0;
+	while (window != NULL && window->document != NULL && depth <= 64U) {
+		error = frame_window_key(window, &text, &key, &valid);
+		if (error != 0)
+			break;
+		if (valid && key.length != 0 && key.length <= FRAME_ANCESTOR_URL_MAX) {
+			error = wb_buffer_append(out, key.data, key.length);
+			if (error == 0)
+				error = wb_buffer_append(out, "\n", 1);
+			if (error != 0)
+				break;
+		}
+		if (window->frame == NULL)
+			break;
+		window = window->frame->node.document->view;
+		depth++;
+	}
+
+	/* The page's own embedders are further up. */
+	if (error == 0 && page->embedder_urls.length != 0)
+		error = wb_buffer_append(out, page->embedder_urls.data, page->embedder_urls.length);
+	wb_buffer_release(&text);
+	wb_buffer_release(&key);
+	return error;
 }
 
 /* Validates generation, actual source, active owner and connection without running script. */
@@ -1566,7 +1656,7 @@ frame_load_activate(
 			return 0;
 
 		/* A redirect that ends at a document the frame would show for a second time among its ancestors ends there. */
-		error = frame_load_recursive(load->element, &load->response.url, &recursive);
+		error = frame_load_recursive(load->page, load->element, &load->response.url, &recursive);
 		if (error != 0)
 			return error;
 		if (recursive)
@@ -1774,12 +1864,16 @@ frame_load_remote(
 	struct frame_load *load)
 {
 	struct page_remote_response response;
+	struct wb_buffer ancestors;
 	struct bind_window *parent;
 	struct bind_window *leaving;
 	struct vm_realm *realm;
 	int canceled;
 	int current;
 	int error;
+
+	/* The documents that embed the frame, for it to count against its own iframes. */
+	wb_buffer_init(&ancestors);
 
 	/* The document shown now, left for good. */
 	parent = load->element->node.document->view;
@@ -1826,7 +1920,15 @@ frame_load_remote(
 	response.mime_length = load->response.content_type.length;
 	response.body = load->response.body.data;
 	response.length = load->response.body.length;
+	error = frame_ancestor_urls(load->page, load->element, &ancestors);
+	if (error != 0) {
+		wb_buffer_release(&ancestors);
+		return error;
+	}
+	response.ancestor_urls = (const char *)ancestors.data;
+	response.ancestor_urls_length = ancestors.length;
 	error = load->page->frame_calls->remote_load(load->page->frame_calls_context, load->page, load->element, &response);
+	wb_buffer_release(&ancestors);
 	if (error != 0) {
 		bind_console(parent, BIND_CONSOLE_ERROR, "A frame of another origin could not be shown: no thread could run it (too many frames, or the system refused one)");
 

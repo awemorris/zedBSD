@@ -171,6 +171,9 @@ struct page_remote_response {
 	size_t mime_length;
 	const unsigned char *body;
 	size_t length;
+	/* The URLs of the documents that embed the frame, fragments excluded, nearest first, each ended by LF. */
+	const char *ancestor_urls;
+	size_t ancestor_urls_length;
 };
 
 /* How long the listeners of beforeunload of a frame of another agent have, in milliseconds (the page asking waits as long). */
@@ -338,6 +341,8 @@ struct page {
 	struct wb_vector prefetched;
 	/* Pending child responses own temporary native roots until task completion. */
 	struct wb_vector frame_loads;
+	/* The URLs of the documents of another agent that embed this page's document, fragments excluded, nearest first, each ended by LF (empty for a top-level page). */
+	struct wb_buffer embedder_urls;
 	/* The painted documents of the page's iframes, the last ones made (struct frame_cache_entry). */
 	struct wb_vector frame_cache;
 	/*
