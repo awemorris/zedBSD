@@ -1286,6 +1286,7 @@ prelude_media_matches(
 	env.resolution = (float)window->device_scale;
 	env.device_width = (float)window->screen_width;
 	env.device_height = (float)window->screen_height;
+	env.scripting = (window->sandbox & BIND_SANDBOX_SCRIPTS) == 0;
 	status = css_media_text_matches(units.data, units.length, &env, &matches);
 	wb_units_release(&units);
 	if (status != 0)

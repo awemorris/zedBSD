@@ -1496,10 +1496,14 @@ struct css_media_env {
 	float resolution;
 	float device_width;
 	float device_height;
+	/* Nonzero when scripting is enabled for the document (the scripting media feature). */
+	int scripting;
 };
 int css_media_text_matches(const uint16_t *units, size_t length, const struct css_media_env *env, int *matches);
 void css_engine_set_viewport(struct css_engine *engine, float width, float height);
 void css_engine_set_color_scheme(struct css_engine *engine, int dark);
+/* Tells the engine whether scripting is enabled for its document (an engine starts with it enabled). */
+void css_engine_set_scripting(struct css_engine *engine, int scripting);
 /* Tells the engine the screen's size in CSS pixels (device-width, device-height); 0 and 0 when not known. */
 void css_engine_set_screen(struct css_engine *engine, float width, float height);
 /* Sets how the URLs of the style attributes the engine reads are made absolute (NULL: as written). */

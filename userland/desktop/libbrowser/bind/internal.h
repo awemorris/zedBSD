@@ -795,6 +795,7 @@ int bind_inline_source(struct bind_window *window, vm_value *source);
 int bind_frame_location(struct bind_window *window, int part, struct wb_buffer *out);
 void bind_frame_name_start(struct dom_element *element);
 unsigned bind_frame_sandbox_flags(struct dom_element *element);
+int bind_document_scripting(const struct dom_document *document);
 int bind_window_view(struct bind_window *viewer, struct bind_window *target, vm_value *result);
 int bind_window_reachable(struct bind_window *viewer, struct bind_window *target);
 int bind_frame_admit(struct bind_window *parent, struct dom_element *element);
