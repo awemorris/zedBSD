@@ -6702,6 +6702,11 @@ cascade_apply(
 	/* The CSS-wide keywords. */
 	value = &declaration->value;
 	property = cascade_margin_property(declaration->property, style->writing_mode, style->direction, style->writing_sideways);
+
+	/* An outline-style the declarations set, other than a revert to the user agent's, replaces the focus ring. */
+	if (property == CSS_PROP_OUTLINE_STYLE && !(value->kind == CSS_VALUE_UNSET && value->keyword == 1))
+		style->outline_style_declared = 1;
+
 	if (value->kind == CSS_VALUE_INHERIT || value->kind == CSS_VALUE_UNSET) {
 		/* Unset follows inheritance only for properties whose initial cascade inherits. */
 		inherited = 0;
