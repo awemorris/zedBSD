@@ -1981,8 +1981,9 @@ remote_run(
 }
 
 /*
- * Fires pagehide and unload at the page a frame shows as the frame ends
- * (on its thread), with PAGE_UNLOAD_MS for the listeners, after which they
+ * Fires pagehide, visibilitychange (hidden) and unload at the page a frame
+ * shows, and at the pages of the frames inside it, as the frame ends (on
+ * its thread), with PAGE_UNLOAD_MS for the listeners, after which they
  * are stopped; a page whose script was stopped hears nothing.  Its
  * synchronous requests fail at once.
  */

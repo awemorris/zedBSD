@@ -67,7 +67,7 @@ static int frame_origin(struct bind_window *window, struct wb_buffer *origin);
 static int frame_web_origin(const struct wb_buffer *origin);
 static void frame_removed(struct dom_document *document, struct dom_node *node);
 static void frame_remove_subtree(struct dom_node *root);
-static int frame_unload_collect(struct dom_node *root, int with_root, struct bind_window ***list, size_t *count, size_t *capacity, unsigned depth);
+static int frame_unload_gather(struct dom_node *root, int with_root, struct bind_window ***list, size_t *count, size_t *capacity, unsigned depth);
 
 /*
  * Tells whether a frame's sandbox lets its document run scripts: no sandbox attribute, or one with the allow-scripts token.
@@ -1119,7 +1119,7 @@ bind_frames_unload(
 	list = NULL;
 	count = 0;
 	capacity = 0;
-	status = frame_unload_collect(root, with_root, &list, &count, &capacity, 0);
+	status = frame_unload_gather(root, with_root, &list, &count, &capacity, 0);
 	if (status != 0 || count == 0) {
 		free(list);
 		return status;
@@ -1196,7 +1196,7 @@ bind_window_unload_frames(
 
 /* Adds the windows of the frames in a subtree (the root itself or not), each before its own frames', to a list. */
 static int
-frame_unload_collect(
+frame_unload_gather(
 	struct dom_node *root,
 	int with_root,
 	struct bind_window ***list,
@@ -1237,7 +1237,7 @@ frame_unload_collect(
 				(*list)[(*count)++] = window;
 
 				/* Its own frames come after it. */
-				status = frame_unload_collect(&window->document->node, 0, list, count, capacity, depth + 1);
+				status = frame_unload_gather(&window->document->node, 0, list, count, capacity, depth + 1);
 				if (status != 0)
 					return status;
 			}
