@@ -226,11 +226,13 @@ static const enum fe_type_kind enum_completion_ladder[6] = {FE_TY_INT, FE_TY_UIN
 
 static int parse_external_declaration(struct fe_ctx *ctx);
 static int parse_declspec(struct fe_ctx *ctx, struct fe_declspec *spec, int allow_storage, int allow_implicit);
+static int parse_declspec_nested(struct fe_ctx *ctx, struct fe_declspec *spec, int allow_storage, int allow_implicit);
 static const struct fe_type *declspec_type(struct fe_ctx *ctx, struct fe_declspec *spec);
 static const struct fe_type *parse_struct_or_union(struct fe_ctx *ctx, enum fe_type_kind kind);
 static int parse_member_declarations(struct fe_ctx *ctx, struct fe_record *record);
 static const struct fe_type *parse_enum(struct fe_ctx *ctx);
 static struct fe_declarator *parse_declarator(struct fe_ctx *ctx, int allow_abstract, int allow_named);
+static struct fe_declarator *parse_declarator_nested(struct fe_ctx *ctx, int allow_abstract, int allow_named);
 static int parse_pointers(struct fe_ctx *ctx, struct fe_declarator *declarator);
 static int parse_suffixes(struct fe_ctx *ctx, struct fe_declarator *declarator);
 static int parse_parameters(struct fe_ctx *ctx, struct fe_derive *derive);
@@ -855,6 +857,35 @@ parse_external_declaration(
 }
 
 /*
+ * Parses declaration specifiers as one nesting level: past the limit it is
+ * an error, and the specifiers are left as parse_declspec_nested leaves
+ * them at its start.  Returns 0, or -1 after a diagnostic.
+ */
+static int
+parse_declspec(
+	struct fe_ctx *ctx,
+	struct fe_declspec *spec,
+	int allow_storage,
+	int allow_implicit)
+{
+	const struct fe_token *token;
+	int status;
+
+	/* Past the limit the specifiers are empty, at the place they would start. */
+	status = fe_nest_enter(ctx, "type specifier");
+	if (status != 0) {
+		memset(spec, 0, sizeof(*spec));
+		token = fe_peek(&ctx->lexer, 0);
+		spec->loc = token->loc;
+		return -1;
+	}
+
+	status = parse_declspec_nested(ctx, spec, allow_storage, allow_implicit);
+	fe_nest_leave(ctx);
+	return status;
+}
+
+/*
  * Parses declaration specifiers, with or without storage classes.
  *
  * allow_storage is DECL_STORAGE_NONE, DECL_STORAGE_ANY or
@@ -862,7 +893,7 @@ parse_external_declaration(
  * be left out.  Returns 0, or -1 after a diagnostic.
  */
 static int
-parse_declspec(
+parse_declspec_nested(
 	struct fe_ctx *ctx,
 	struct fe_declspec *spec,
 	int allow_storage,
@@ -2888,9 +2919,28 @@ enum_has_enumerator(
 	return 0;
 }
 
-/* Parses a declarator, abstract or named as allowed. */
+/* Parses a declarator as one nesting level; NULL after a diagnostic. */
 static struct fe_declarator *
 parse_declarator(
+	struct fe_ctx *ctx,
+	int allow_abstract,
+	int allow_named)
+{
+	struct fe_declarator *declarator;
+	int status;
+
+	status = fe_nest_enter(ctx, "declarator");
+	if (status != 0)
+		return NULL;
+
+	declarator = parse_declarator_nested(ctx, allow_abstract, allow_named);
+	fe_nest_leave(ctx);
+	return declarator;
+}
+
+/* Parses a declarator, abstract or named as allowed. */
+static struct fe_declarator *
+parse_declarator_nested(
 	struct fe_ctx *ctx,
 	int allow_abstract,
 	int allow_named)

@@ -67,6 +67,21 @@ struct fe_value;
 #define FE_EXT_TYPEOF			15U	/* __typeof__ and __typeof_unqual__: standard (as typeof) from C23 */
 #define FE_EXT_STATIC_ASSERT_MESSAGE	16U	/* a static assertion without a message: standard from C23 */
 
+/*
+ * The deepest nesting the front end reads and checks by recursion: the
+ * statements, expressions, declarators and type specifiers open at once in
+ * the parser, and the height of an expression tree with the levels open
+ * around it in the semantic pass; also the deepest chain of derivations and
+ * members of a type.  1024 levels of the costliest kind take less than 5 MiB
+ * of the 8 MiB main stack.
+ */
+#define FE_NESTING_MAX		1024U
+
+/*
+ * The deepest recursion of the IR generator (expressions and statements).
+ */
+#define FE_IRGEN_DEPTH_MAX	2048U
+
 
 /*
  * The language the source is read as (-std=).
@@ -1364,6 +1379,7 @@ struct fe_ctx {
 	struct fe_omp *omp_innermost;	/* the innermost OpenMP construct open while its statement is parsed (the outer ones through fe_omp.parent); NULL outside every construct */
 	int omp_requires_mem_order;	/* enum fe_omp_mem_order of a "requires atomic_default_mem_order" seen so far; FE_OMP_MO_NONE (0) for none */
 	int omp_statement_place;	/* enum fe_omp_place: where the next fe_parse_statement stands, set by the caller just before the call and read and reset to FE_OMP_AS_SUBSTATEMENT (0) by fe_parse_statement on entry; a caller that sets nothing (if, while and the other substatements) gives 0 */
+	unsigned nesting;		/* the nesting levels open now (FE_NESTING_MAX at most), counted by fe_nest_enter and fe_nest_enter_at; the IR generator counts its own recursion in it, which is 0 when the parse ends */
 };
 
 
@@ -1376,6 +1392,24 @@ int fe_ctx_init(struct fe_ctx *ctx, const struct fe_options *options, struct pp_
  * Frees a translation context and everything in its arena.
  */
 void fe_ctx_free(struct fe_ctx *ctx);
+
+/*
+ * Opens one nesting level at the current token: 0, or -1 after a diagnostic
+ * when FE_NESTING_MAX levels are open (the count is not raised, and the rest
+ * of the nested construct is skipped).  what names the construct.
+ */
+int fe_nest_enter(struct fe_ctx *ctx, const char *what);
+
+/*
+ * Opens one nesting level at loc: 0, or -1 after a diagnostic when
+ * FE_NESTING_MAX levels are open.  No token is skipped.
+ */
+int fe_nest_enter_at(struct fe_ctx *ctx, const struct zc_loc *loc, const char *what);
+
+/*
+ * Closes the level the last successful fe_nest_enter or fe_nest_enter_at opened.
+ */
+void fe_nest_leave(struct fe_ctx *ctx);
 
 /*
  * Extension use: nothing, warning, or error per options; never diagnosed in a system header.
