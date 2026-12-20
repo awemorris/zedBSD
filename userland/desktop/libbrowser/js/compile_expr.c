@@ -490,7 +490,8 @@ js_store_binding_var(
 
 	/* The var, past the blocks. */
 	binding = js_scope_resolve_var(fc, name, length, &hops);
-	if (binding != NULL && binding->kind != JS_BINDING_VAR && binding->kind != JS_BINDING_FUNCTION)
+	if (binding != NULL && binding->kind != JS_BINDING_VAR && binding->kind != JS_BINDING_FUNCTION &&
+	    binding->kind != JS_BINDING_ARGUMENTS)
 		return;
 	expr_store_resolved(fc, node, name, length, binding, hops, source);
 }

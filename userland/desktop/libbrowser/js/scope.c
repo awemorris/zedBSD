@@ -895,6 +895,9 @@ scope_annex_b(
 	/* Strict code and modules keep the function in its block. */
 	if (info->strict)
 		return;
+	/* Only a plain function declaration has the var: not an async function or a generator. */
+	if ((node->flags & (JS_FLAG_ASYNC | JS_FLAG_GENERATOR)) != 0U)
+		return;
 
 	/* The blocks around the one the function is in (not that block: a function and a let there clash on their own). */
 	for (frame = enclosing != NULL ? enclosing->outer : NULL; frame != NULL; frame = frame->outer) {
