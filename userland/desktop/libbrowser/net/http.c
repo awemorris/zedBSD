@@ -49,21 +49,33 @@
 /* The largest response a fetch reads, in bytes. */
 #define NET_HTTP_MAX_RESPONSE	((size_t)256U * 1024U * 1024U)
 
+/* The language lines of every request: Japanese, then English. */
+#define NET_HTTP_LANGUAGE	"Accept-Language: ja,en-US;q=0.9,en;q=0.8\r\n"
+
 /*
- * The other headers of every request: the types a browser's navigation
- * accepts, the star, the slash and the star (written apart so that they do
- * not read as a comment) last; Japanese, then English; and the content
- * codings are added by the request's text.
+ * The types a browser's navigation accepts (a document, a frame, an object):
+ * the star, the slash and the star (written apart so that they do not read
+ * as a comment) last.  WebP and APNG are the image types the decoders read
+ * that a navigation names.
  * A server may answer "any type" with nothing a page can use: AWS WAF's
  * challenge (Amazon) sends its page, which gets the token, only
  * to a client that accepts HTML, and an empty 202 otherwise.
  */
-#define NET_HTTP_HEADERS	"Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*" "/" "*;q=0.8\r\n" \
-				"Accept-Language: ja,en-US;q=0.9,en;q=0.8\r\n"
+#define NET_HTTP_DOCUMENT_ACCEPT	"Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/apng,*" "/" "*;q=0.8\r\n"
 
-/* The fixed headers of an image's request: only the formats the decoders read. */
-#define NET_HTTP_IMAGE_HEADERS	"Accept: image/webp,image/png,image/jpeg,image/gif\r\n" \
-				"Accept-Language: ja,en-US;q=0.9,en;q=0.8\r\n"
+/*
+ * An image's Accept: the formats the decoders read (WebP, PNG, GIF, JPEG
+ * and SVG) are named first.  AVIF and JPEG XL are not named, as the
+ * decoders do not read them, so a server that varies by Accept answers
+ * with a format they do.
+ */
+#define NET_HTTP_IMAGE_ACCEPT	"Accept: image/webp,image/apng,image/svg+xml,image/*,*" "/" "*;q=0.8\r\n"
+
+/* A style sheet's Accept. */
+#define NET_HTTP_STYLE_ACCEPT	"Accept: text/css,*" "/" "*;q=0.1\r\n"
+
+/* The Accept of a script, a font and a media file: any type. */
+#define NET_HTTP_ANY_ACCEPT	"Accept: *" "/" "*\r\n"
 
 /* The kind of the blocking fetches that follow (NET_FETCH_*); each thread has its own, for the fetches it makes. */
 static PORTABLE_THREAD_LOCAL int http_fetch_kind = NET_FETCH_DOCUMENT;
@@ -74,6 +86,25 @@ net_http_set_kind(
 	int kind)
 {
 	http_fetch_kind = kind;
+}
+
+/* The Accept line a kind of fetch sends. */
+static const char *
+http_accept(
+	int kind)
+{
+	switch (kind) {
+	case NET_FETCH_IMAGE:
+		return NET_HTTP_IMAGE_ACCEPT;
+	case NET_FETCH_STYLE:
+		return NET_HTTP_STYLE_ACCEPT;
+	case NET_FETCH_SCRIPT:
+	case NET_FETCH_FONT:
+	case NET_FETCH_MEDIA:
+		return NET_HTTP_ANY_ACCEPT;
+	default:
+		return NET_HTTP_DOCUMENT_ACCEPT;
+	}
 }
 
 /*
@@ -272,9 +303,9 @@ net_http_request_text(
 }
 
 /*
- * The same, for a kind of fetch: an image is asked for as WebP, PNG, JPEG
- * or GIF only (the decoders do not read AVIF, so a server that varies by
- * Accept answers with one that they do).
+ * The same, for a kind of fetch: each kind has its own Accept (an image is
+ * asked for in the formats the decoders read, which do not include AVIF, so a
+ * server that varies by Accept answers with one that they do).
  */
 int
 net_http_request_text_kind(
@@ -380,7 +411,6 @@ net_http_request_text_send(
 {
 	const char *target;
 	const char *method;
-	const char *fixed;
 	const char *coding;
 	int error;
 
@@ -412,12 +442,13 @@ net_http_request_text_send(
 	/* The fixed headers; a script's request keeps its own Accept and Accept-Language. */
 	if (error == 0 && kind == NET_FETCH_SCRIPT_API) {
 		if (!http_has_header(send != NULL ? send->headers : NULL, "accept"))
-			error = wb_buffer_append_string(request, "Accept: *" "/" "*\r\n");
+			error = wb_buffer_append_string(request, NET_HTTP_ANY_ACCEPT);
 		if (error == 0 && !http_has_header(send != NULL ? send->headers : NULL, "accept-language"))
-			error = wb_buffer_append_string(request, "Accept-Language: ja,en-US;q=0.9,en;q=0.8\r\n");
+			error = wb_buffer_append_string(request, NET_HTTP_LANGUAGE);
 	} else if (error == 0) {
-		fixed = kind == NET_FETCH_IMAGE ? NET_HTTP_IMAGE_HEADERS : NET_HTTP_HEADERS;
-		error = wb_buffer_append_string(request, fixed);
+		error = wb_buffer_append_string(request, http_accept(kind));
+		if (error == 0)
+			error = wb_buffer_append_string(request, NET_HTTP_LANGUAGE);
 	}
 
 	/* The content codings: one line, unless the extra lines give their own. */

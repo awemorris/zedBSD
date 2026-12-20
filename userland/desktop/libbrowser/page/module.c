@@ -457,8 +457,12 @@ module_fetch_response(
 	net_response_init(response);
 	if (strncmp(url, "blob:", 5U) == 0)
 		return module_fetch_blob(page, url, response);
-	if (page_url_own_origin(page, url))
-		return page_fetch_response(strncmp(url, "data:", 5U) == 0 ? NULL : page_cookies(page), url, url, response);
+	if (page_url_own_origin(page, url)) {
+		net_http_set_kind(NET_FETCH_SCRIPT);
+		status = page_fetch_response(strncmp(url, "data:", 5U) == 0 ? NULL : page_cookies(page), url, url, response);
+		net_http_set_kind(NET_FETCH_DOCUMENT);
+		return status;
+	}
 
 	/* Another origin's, with the credentials its root asked for. */
 	credentials = 0;
