@@ -1849,6 +1849,73 @@ define it or when one is a function and the other an object; declarations
 that do not define it, of the same kind, share the symbol.
 An asm label on an object of a block that has no linkage, and on a typedef,
 is an error.
+In a function the keyword also begins a statement: basic asm
+.RB \(lq "__asm__ (" " string " ");" \(rq
+(optionally
+.BR volatile ,
+which a basic statement is not unless written), and extended asm
+.RB \(lq "__asm__ volatile (" " string " ": outputs : inputs : clobbers );" \(rq
+for x86_64 only (on another target it is an error).
+Each operand is a constraint string and an expression in parentheses, with an
+optional name in square brackets that the template can use as
+.BR %[ name ] .
+The constraint letters are
+.B r
+.B a
+.B b
+.B c
+.B d
+.B S
+.B D
+(a general register, or that register),
+.B x
+(an SSE register),
+.B m
+(memory),
+.B i
+and
+.B n
+(an integer constant expression), and the digits
+.B 0
+to
+.B 9
+(the register of that output); an output begins with
+.B =
+or
+.BR + ,
+and
+.B &
+marks an early output.
+In the template
+.B %%
+is one percent sign and
+.B %N
+(or
+.BR %[ name ])
+is operand N, which may carry one of the modifiers
+.BR k ,
+.BR q ,
+.B w
+and
+.B b
+(the 32-, 64-, 16- and 8-bit register name) or
+.B c
+(a constant without the dollar sign).
+A clobber is a register (the 64-bit names
+.B rax
+to
+.BR r15 ,
+.B xmm0
+to
+.BR xmm15 ),
+.B memory
+or
+.BR cc ;
+the stack pointer, the frame pointer and the instruction pointer cannot be
+clobbered.
+At most 30 operands and 32 clobbers are accepted.
+Asm that jumps to a label (asm goto), and operand and clobber forms beyond
+these, are errors.
 The assembler reads the directive
 .B .incbin
 .IR file [, skip [, count ]]
@@ -2044,12 +2111,12 @@ and the utilities for the other revisions of C are provided in the same way.
 .B \-g
 does not produce debugging information.
 .PP
-Inline assembly is not supported: the keywords
+Inline assembly is read, checked and compiled for x86_64 only; the compiler
+chooses the registers of the operands that name no register in its own
+order, and the assembler has not every instruction an asm template may use.
+The plain word
 .B asm
-and
-.B __asm__
-are not recognized, and a statement that uses them is diagnosed as a call of an
-undeclared function.
+is not a keyword.
 .PP
 There is a single level of optimization, and
 .B \-fopenmp

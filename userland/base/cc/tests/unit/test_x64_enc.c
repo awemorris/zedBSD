@@ -537,6 +537,9 @@ static const struct x64_vector atomic_vectors[] = {
 	{ "lock xorl $1, (%rdi)", "F0 83 37 01", "83 /6: ModRM 00 110 111" },
 	{ "lock addb %cl, 8(%rsp)", "F0 00 4C 24 08", "00 /r; ModRM 01 001 100, SIB 24, disp8" },
 	{ "mfence", "0F AE F0", "MFENCE = 0F AE F0" },
+	{ "cpuid", "0F A2", "CPUID = 0F A2" },
+	{ "rdtsc", "0F 31", "RDTSC = 0F 31" },
+	{ "xgetbv", "0F 01 D0", "XGETBV = 0F 01 D0" },
 	{ "movq %fs:0, %rax", "64 48 8B 04 25 00 00 00 00", "segment prefix 64, REX.W, 8B /r, ModRM 00 000 100, SIB 00 100 101, disp32 0" },
 	{ "movq %fs:8, %rbx", "64 48 8B 1C 25 08 00 00 00", "reg=rbx(3): ModRM 00 011 100" },
 	{ "movq %fs:(%rax), %rbx", "64 48 8B 18", "segment prefix then the ordinary memory operand" },
@@ -1447,7 +1450,7 @@ static const struct {
 static const char *const plain_mnemonics[] = {
 	"movb", "movw", "movl", "movq", "movabsq", "movsbw", "movsbl", "movsbq", "movswl", "movswq", "movslq",
 	"movzbw", "movzbl", "movzbq", "movzwl", "movzwq", "leaq", "leal", "pushq", "popq",
-	"cltd", "cqto", "jmp", "call", "ret", "syscall", "int", "ud2", "pause", "nop", "mfence",
+	"cltd", "cqto", "jmp", "call", "ret", "syscall", "int", "ud2", "pause", "nop", "mfence", "cpuid", "rdtsc", "xgetbv",
 	"movss", "movsd", "movaps", "addss", "addsd", "subss", "subsd", "mulss", "mulsd", "divss", "divsd",
 	"ucomiss", "ucomisd", "xorps", "cvtsi2ssl", "cvtsi2ssq", "cvtsi2sdl", "cvtsi2sdq",
 	"cvttss2sil", "cvttss2siq", "cvttsd2sil", "cvttsd2siq", "cvtss2sd", "cvtsd2ss",

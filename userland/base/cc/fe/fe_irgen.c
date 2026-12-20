@@ -97,6 +97,7 @@ static int gen_va(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_va
 static ir_vreg bitfield_read(struct fe_irgen *gen, const struct fe_value *field);
 static ir_vreg bitfield_write(struct fe_irgen *gen, const struct fe_value *field, struct ir_operand value);
 static int gen_expression_statement(struct fe_irgen *gen, const struct fe_expr *expr);
+static int gen_asm(struct fe_irgen *gen, const struct fe_asm *inline_asm);
 static int gen_function_entry(struct fe_irgen *gen);
 static void gen_function_exit(struct fe_irgen *gen);
 static int gen_compound(struct fe_irgen *gen, const struct fe_stmt *stmt);
@@ -936,6 +937,10 @@ irgen_stmt_nested(
 	case FE_S_CONTINUE:
 	case FE_S_BREAK:
 		status = gen_break_continue(gen, stmt);
+		break;
+
+	case FE_S_ASM:
+		status = gen_asm(gen, stmt->inline_asm);
 		break;
 
 	case FE_S_OMP:
@@ -3613,6 +3618,172 @@ gen_expression_statement(
 		return -1;
 
 	/* Succeeded: the expression is evaluated. */
+	return 0;
+}
+
+/*
+ * Generates an asm statement: 0, or -1 after a diagnostic.
+ *
+ * The operands are evaluated in the order outputs, written inputs, then the
+ * inputs that '+' implies (read from the output's own lvalue, which is
+ * evaluated once).  A register output is the address of a temporary slot the
+ * statement stores into; after the statement each slot is loaded and written
+ * to its lvalue.
+ */
+static int
+gen_asm(
+	struct fe_irgen *gen,
+	const struct fe_asm *inline_asm)
+{
+	struct ir_asm *description;
+	struct ir_asm_operand *target;
+	const struct fe_asm_operand *operand;
+	struct fe_value lvalues[IR_ASM_MAX_OPERANDS];
+	struct fe_value value;
+	struct fe_value temporary;
+	struct ir_operand addresses[IR_ASM_MAX_OPERANDS];
+	enum ir_type types[IR_ASM_MAX_OPERANDS];
+	unsigned sizes[IR_ASM_MAX_OPERANDS];
+	unsigned index;
+	unsigned slot;
+	unsigned total;
+	unsigned hidden;
+	unsigned position;
+	unsigned flags;
+	ir_vreg loaded;
+	int status;
+
+	/* The statement goes into a block even where no branch enters. */
+	current_block(gen);
+
+	/* An output with '+' that is a register is read by an input of its own, added after the written inputs. */
+	hidden = 0;
+	for (index = 0;
+	     index < inline_asm->output_count;
+	     index++) {
+		operand = &inline_asm->operands[index];
+		if ((operand->flags & FE_ASM_OPD_INOUT) != 0 && operand->letter != 'm')
+			hidden++;
+	}
+
+	total = inline_asm->output_count + inline_asm->input_count + hidden;
+	description = ir_asm_new(gen->module, total, inline_asm->clobber_count);
+	description->text = zc_arena_strndup(&gen->module->arena, inline_asm->text, strlen(inline_asm->text));
+	description->output_count = inline_asm->output_count;
+	if ((inline_asm->flags & FE_ASM_BASIC) != 0)
+		description->flags |= IR_ASM_BASIC;
+
+	if ((inline_asm->flags & FE_ASM_MEMORY) != 0)
+		description->flags |= IR_ASM_MEMORY;
+
+	/* The names of the clobbered registers are copied into the module. */
+	for (index = 0;
+	     index < inline_asm->clobber_count;
+	     index++)
+		description->clobbers[index] = zc_arena_strndup(&gen->module->arena, inline_asm->clobbers[index], strlen(inline_asm->clobbers[index]));
+
+	/* The outputs: a register output is the address of a temporary slot, a memory output the address of the object. */
+	for (index = 0;
+	     index < inline_asm->output_count;
+	     index++) {
+		operand = &inline_asm->operands[index];
+		target = &description->operands[index];
+		target->letter = operand->letter;
+		target->flags = IR_ASM_OPD_OUT;
+		if ((operand->flags & FE_ASM_OPD_EARLY) != 0)
+			target->flags |= IR_ASM_OPD_EARLY;
+
+		if (operand->letter == 'm') {
+			status = fe_irgen_rvalue(gen, operand->expr, &value);
+			if (status != 0)
+				return -1;
+
+			target->type = IR_VOID;
+			target->value = value.operand;
+			continue;
+		}
+
+		status = fe_irgen_expr(gen, operand->expr, &lvalues[index]);
+		if (status != 0)
+			return -1;
+
+		types[index] = fe_type_ir(gen->ctx, operand->expr->type);
+		sizes[index] = ir_type_size(types[index]);
+		slot = temporary_slot(gen, sizes[index], sizes[index]);
+		addresses[index] = emit_slot_address(gen, slot);
+		target->type = types[index];
+		target->value = addresses[index];
+	}
+
+	/* The inputs as they were written. */
+	for (index = 0;
+	     index < inline_asm->input_count;
+	     index++) {
+		operand = &inline_asm->operands[inline_asm->output_count + index];
+		target = &description->operands[inline_asm->output_count + index];
+		target->letter = operand->letter;
+		target->flags = 0;
+		if (operand->letter == 'm') {
+			status = fe_irgen_rvalue(gen, operand->expr, &value);
+			if (status != 0)
+				return -1;
+
+			target->type = IR_VOID;
+			target->value = value.operand;
+			continue;
+		}
+
+		target->type = fe_type_ir(gen->ctx, operand->expr->type);
+		if (operand->letter == 'i' || operand->letter == 'n') {
+			target->value = immediate(target->type, operand->constant);
+			continue;
+		}
+
+		status = fe_irgen_rvalue(gen, operand->expr, &value);
+		if (status != 0)
+			return -1;
+
+		target->value = value.operand;
+	}
+
+	/* The inputs that '+' implies: the value the output's object holds before the statement, in the register of the output. */
+	position = inline_asm->output_count + inline_asm->input_count;
+	for (index = 0;
+	     index < inline_asm->output_count;
+	     index++) {
+		operand = &inline_asm->operands[index];
+		if ((operand->flags & FE_ASM_OPD_INOUT) == 0 || operand->letter == 'm')
+			continue;
+
+		target = &description->operands[position];
+		target->letter = (char)('0' + (int)index);
+		target->flags = 0;
+		target->type = types[index];
+		target->value = read_lvalue(gen, &lvalues[index]);
+		position++;
+	}
+
+	/* A basic statement is not volatile on its own account; cg keeps every statement. */
+	flags = 0;
+	if ((inline_asm->flags & FE_ASM_VOLATILE) != 0)
+		flags = IR_FLAG_VOLATILE;
+
+	ir_emit_asm(&gen->builder, description, flags);
+
+	/* Each register output is read from its slot and written to the object it stands for. */
+	for (index = 0;
+	     index < inline_asm->output_count;
+	     index++) {
+		operand = &inline_asm->operands[index];
+		if (operand->letter == 'm')
+			continue;
+
+		set_address(&temporary, addresses[index], types[index], 0, sizes[index], 0);
+		loaded = emit_load(gen, &temporary, types[index]);
+		write_lvalue(gen, &lvalues[index], ir_opd_vreg(loaded));
+	}
+
+	/* Succeeded: the statement is generated. */
 	return 0;
 }
 
