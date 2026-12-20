@@ -786,6 +786,8 @@ layout_containment(
 }
 
 int layout_contains_fixed(const struct layout_box *box);
+/* Whether a box is a fixed box that no ancestor contains: it stays where the viewport is as the page scrolls. */
+int layout_fixed_to_viewport(const struct layout_box *box);
 
 /*
  * Records a write to the style of a box that was not found to be written when it was made (box.c): counted

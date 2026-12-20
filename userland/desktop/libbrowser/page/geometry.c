@@ -338,7 +338,7 @@ struct geometry_seen {
 
 /*
  * Cuts clip (the border box of the element of first) by the clipping boxes between it and root_box (NULL: the tree's
- * root), except the ones it escapes (fixed: all; absolute: up to its containing block), each grown by
+ * root), except the ones it escapes (fixed in the viewport: all; absolute or fixed in a box: up to its containing block), each grown by
  * scroll_margins (NULL: not grown).  Reports 0 when nothing is left; *reached is 0 when the element escapes the root.
  */
 static int
@@ -356,14 +356,16 @@ geometry_clip_up(
 	int ok;
 
 	escape = 0;
-	if (first->style->position == CSS_POSITION_FIXED)
+	if (layout_fixed_to_viewport(first))
 		escape = 2;
+	else if (first->style->position == CSS_POSITION_FIXED)
+		escape = 3;
 	else if (first->style->position == CSS_POSITION_ABSOLUTE)
 		escape = 1;
 	*reached = root_box == NULL;
 	ok = 1;
 	for (up = first->parent; up != NULL && ok; up = up->parent) {
-		if (escape == 1 && layout_is_positioned(up))
+		if ((escape == 1 && layout_contains_absolute(up)) || (escape == 3 && layout_contains_fixed(up)))
 			escape = 0;
 		if (up == root_box) {
 			*reached = escape == 0;
@@ -385,8 +387,10 @@ geometry_clip_up(
 			}
 			ok = geometry_edges_meet(clip, step);
 		}
-		if (up->style->position == CSS_POSITION_FIXED)
+		if (layout_fixed_to_viewport(up))
 			escape = 2;
+		else if (up->style->position == CSS_POSITION_FIXED && escape == 0)
+			escape = 3;
 		else if (up->style->position == CSS_POSITION_ABSOLUTE && escape == 0)
 			escape = 1;
 	}

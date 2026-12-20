@@ -21,7 +21,8 @@
  * its content between a clip to its padding box and the clip's end; a
  * positioned box is clipped by the clipping boxes around it that it does
  * not escape (an absolute box escapes those outside its containing block,
- * a fixed one all of them, and a box inside one escapes what it escapes).
+ * a fixed one up to the box that contains it, or all of them in the viewport, and a box
+ * inside one escapes what it escapes).
  * A replaced box paints its background and borders, then its image over
  * its content box: a block one as a block does, an inline one where its
  * fragment is.  An inline block is painted as a block in its place among
@@ -4650,7 +4651,8 @@ _Static_assert(LAYOUT_CLIP_DEPTH == PAINT_CLIP_DEPTH, "a layer keeps the clips t
 /*
  * Adds the clips of the clipping boxes around a layer that it does not
  * escape (an absolute box escapes those inside its containing block, a
- * fixed one all of them, and a box inside one escapes what it escapes),
+ * fixed one up to the box that contains it, or all of them in the viewport, and a box
+ * inside one escapes what it escapes),
  * the outermost first, and reports how many were added (push zero
  * only counts them).
  */
