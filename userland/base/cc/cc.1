@@ -563,10 +563,13 @@ This is the default of x86_64, arm64 and riscv64.
 .B \-no-pie
 Accepted only together with
 .B \-static
+or
+.B \-Bstatic
 (in any place of the command line): a dynamic program is always position
-independent, so
+independent.
+Without one of them,
 .B \-no-pie
-without a static link is an error.
+is an error on every target, even on one whose default link is static.
 .TP
 .B \-rdynamic
 Export the symbols of the program in its dynamic symbol table.
@@ -690,6 +693,22 @@ for riscv64, and
 for ppc64.
 A target with no such option (x86_64 and the others) takes none, and the
 option is an error there.
+.PP
+The
+.BR \-march= ,
+.BR \-mcpu= ,
+.BR \-mtune= ,
+.BR \-m64 ,
+.B \-m32
+and
+.B \-msoft-float
+options below, and the sentence about every other
+.B \-m
+word after them, describe x86_64, arm64 and riscv64.
+The i386, ppc32, ppc64 and m68k targets take other values for these spellings,
+and other
+.B \-m
+words, and treat some of them differently; they are not described here.
 .TP
 .BI \-march= architecture
 Choose the architecture level of the code.
@@ -792,7 +811,7 @@ Not supported: the 64-bit targets have hardware floating point only.
 .B \-mno-relax
 Accepted for every target, with no effect.
 .PP
-Any other
+On x86_64, arm64 and riscv64, any other
 .B \-m
 word is an error.
 The
@@ -878,7 +897,10 @@ When it is set to anything else, including the empty string,
 warns that it is not a number of seconds and ignores it.
 .PP
 .B cc
-reads no other environment variable.
+itself reads no other environment variable; the local time that the macros
+stand for when
+.B SOURCE_DATE_EPOCH
+is unset follows the time zone setting of the C library.
 In particular
 .B TMPDIR
 is not read, because
