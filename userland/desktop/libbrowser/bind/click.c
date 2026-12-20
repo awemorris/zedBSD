@@ -13,34 +13,44 @@
 
 static int click_html(const struct dom_element *element, int tag);
 static int click_kind(struct dom_element *element);
+struct click_activation;
 static int click_event(struct bind_window *window, struct dom_element *element, const char *type, int interface, unsigned flags, struct vm_cell **root, int *canceled);
-static int click_finish(struct bind_window *window, struct dom_element *element, struct vm_cell **roots, unsigned count, int status);
+static struct dom_element *click_target(struct dom_node *node, int bubbles);
+static int click_activates(struct dom_element *element);
+static int click_begin(struct bind_window *window, struct click_activation *activation, struct dom_element *element);
+static int click_end(struct bind_window *window, struct click_activation *activation, int canceled, int status);
+static void click_release(struct bind_window *window, struct click_activation *activation, unsigned count);
 static int click_restore(struct dom_element *element, struct dom_element *previous, int checked, int indeterminate);
 static int click_submit(struct bind_window *window, struct dom_element *element, int *activated);
 static int click_link(struct dom_element *element);
 static int click_space(char c);
 static int click_notify(struct bind_window *window, struct dom_element *element, int old_checked, struct vm_cell **root);
 
+/* One click's activation: its target, the radio it may uncheck, and the state a cancellation restores. */
+struct click_activation {
+	struct dom_element *element;
+	struct dom_element *previous;
+	struct vm_cell *roots[3];
+	int kind;
+	int checked;
+	int indeterminate;
+};
+
 /*
- * Activates a script-clicked checkbox or radio around one untrusted click dispatch.
- * Registered roots retain a removed prior radio and the event graph without stack scanning.
+ * Clicks an element for a script (click()): fires an untrusted, bubbling,
+ * cancelable click at it, with its activation around the dispatch.
  */
 int
 bind_click(
 	struct bind_window *window,
 	struct dom_element *element)
 {
-	struct dom_element *previous;
-	struct dom_control *control;
-	struct vm_cell *roots[3];
-	unsigned index;
-	int checked;
-	int indeterminate;
-	int kind;
+	struct bind_event *event;
+	struct vm_cell *roots[2];
+	vm_value value;
+	vm_value target;
 	int disabled;
 	int canceled;
-	int restored;
-	int submitted;
 	int status;
 
 	/* A disabled built-in or an already executing click has no script-visible side effect. */
@@ -48,118 +58,235 @@ bind_click(
 	if (disabled || element->click_in_progress)
 		return 0;
 
-	/* Snapshot native state before callbacks can change any member or ownership relation. */
-	kind = click_kind(element);
-	checked = dom_control_checked(element);
-	indeterminate = 0;
-
-	/* An existing control carries the preactivation indeterminate state. */
-	if (element->control != NULL)
-		indeterminate = element->control->indeterminate;
-
-	/* Retains the previously selected radio when current group selection can change. */
-	previous = NULL;
-	if (kind == DOM_CONTROL_RADIO)
-		previous = dom_input_checked_radio(element);
-
-	/* Fixed root slots remain registered until every activation callback has completed. */
+	/* The click event, rooted with the element until its dispatch ends. */
+	status = bind_event_prepare(window, &element->node, BIND_MOUSE_EVENT, "click", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE, &value, &target, &event);
+	if (status != 0)
+		return status;
 	roots[0] = &element->node.cell;
-	roots[1] = NULL;
-	if (previous != NULL)
-		roots[1] = &previous->node.cell;
-	roots[2] = NULL;
-	for (index = 0; index < 3U; index++) {
-		/* Registers each stable stack slot before any listener can collect. */
-		status = vm_heap_add_root(window->realm->heap, &roots[index]);
-		if (status != 0) {
-			status = click_finish(window, element, roots, index, status);
-			return status;
-		}
+	roots[1] = vm_value_as_cell(value);
+	status = vm_heap_add_root(window->realm->heap, &roots[0]);
+	if (status != 0)
+		return status;
+	status = vm_heap_add_root(window->realm->heap, &roots[1]);
+	if (status != 0) {
+		vm_heap_remove_root(window->realm->heap, &roots[0]);
+		return status;
 	}
 
-	/* The guard covers click, cancellation and subsequent input/change listeners. */
+	/* A script's click is untrusted and its view is the window. */
+	event->trusted = 0;
+	event->view = vm_value_cell(window->realm->global);
+
+	/* The guard covers click, cancellation and the activation's listeners. */
 	element->click_in_progress = 1;
-
-	/* Checkbox listeners observe the flipped checkedness and cleared indeterminateness. */
-	if (kind == DOM_CONTROL_CHECKBOX) {
-		status = dom_input_set_checked(element, !checked, 1);
-		if (status != 0) {
-			status = click_finish(window, element, roots, 3U, status);
-			return status;
-		}
-
-		/* Checkbox preactivation clears the existing control's indeterminate flag. */
-		control = element->control;
-		control->indeterminate = 0;
-	} else if (kind == DOM_CONTROL_RADIO) {
-		/* Radio listeners observe the new actual group selection before any dispatch. */
-		status = dom_input_set_checked(element, 1, 1);
-		if (status != 0) {
-			status = click_finish(window, element, roots, 3U, status);
-			return status;
-		}
-	}
-
-	/* The established MouseEvent interface supplies a bubbling cancelable synthetic click. */
-	status = click_event(window, element, "click", BIND_MOUSE_EVENT, BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE, &roots[2], &canceled);
-	if (status != 0) {
-		/* Infrastructure failure restores selected state before releasing retained cells. */
-		restored = click_restore(element, previous, checked, indeterminate);
-		if (restored != 0)
-			status = restored;
-
-		/* Releases the activation protocol with the original or restoration failure. */
-		status = click_finish(window, element, roots, 3U, status);
-		return status;
-	}
-
-	/* Cancellation restores native current state using the post-listener radio group. */
-	if (canceled) {
-		status = click_restore(element, previous, checked, indeterminate);
-		if (status != 0) {
-			status = click_finish(window, element, roots, 3U, status);
-			return status;
-		}
-
-		/* Ends the canceled activation after restoring ordinary control state. */
-		status = click_finish(window, element, roots, 3U, 0);
-		if (status != 0)
-			return status;
-
-		/* Succeeded: canceled activation has restored state and released every root. */
-		return 0;
-	}
-
-	/* Only eligible connected current checkbox/radio state produces activation notifications. */
-	status = click_notify(window, element, checked, &roots[2]);
-	if (status != 0) {
-		status = click_finish(window, element, roots, 3U, status);
-		return status;
-	}
-
-	/* Runs submission activation only after ordinary notifications succeeded. */
-	status = click_submit(window, element, &submitted);
-	if (status != 0) {
-		status = click_finish(window, element, roots, 3U, status);
-		return status;
-	}
-
-	/* A link the click landed in is followed, unless a submit button with a form owner took the activation. */
-	if (!submitted) {
-		status = bind_click_follow(window, element, 0);
-		if (status != 0) {
-			status = click_finish(window, element, roots, 3U, status);
-			return status;
-		}
-	}
-
-	/* Succeeded: releases the recursion protocol and all temporary graph roots. */
-	status = click_finish(window, element, roots, 3U, 0);
+	status = bind_click_dispatch(window, target, value, &canceled);
+	element->click_in_progress = 0;
+	vm_heap_remove_root(window->realm->heap, &roots[1]);
+	vm_heap_remove_root(window->realm->heap, &roots[0]);
 	if (status != 0)
 		return status;
 
-	/* Succeeded: all activation callbacks finished and released their temporary roots. */
+	/* Succeeded: the click is dispatched and its activation done. */
 	return 0;
+}
+
+/*
+ * Dispatches an event at a target, with the activation of the element it
+ * activates when it is a click (a MouseEvent of type click): a checkbox or
+ * radio changes before the listeners and back if one cancels; otherwise a
+ * submit button submits its form, or the link is followed.
+ */
+int
+bind_click_dispatch(
+	struct bind_window *window,
+	vm_value target,
+	vm_value event_value,
+	int *canceled)
+{
+	struct click_activation activation;
+	struct bind_window *owner;
+	struct bind_event *event;
+	struct dom_element *element;
+	struct dom_node *node;
+	int status;
+
+	/* The element the click activates, if it is a click. */
+	event = bind_event_of(event_value);
+	node = bind_node_of(target);
+	element = NULL;
+	if (node != NULL && bind_event_is_mouse(event->interface) && vm_string_equal_ascii(event->type, "click"))
+		element = click_target(node, event->bubbles);
+
+	/* Nothing to activate: only the dispatch. */
+	if (element == NULL) {
+		status = bind_dispatch(window, target, event_value, canceled);
+		return status;
+	}
+
+	/* The activation runs in the window of the element's document. */
+	owner = window;
+	if (element->node.document->view != NULL)
+		owner = element->node.document->view;
+
+	/* The activation before, the dispatch, and the activation after. */
+	status = click_begin(owner, &activation, element);
+	if (status != 0)
+		return status;
+	*canceled = 1;
+	status = bind_dispatch(window, target, event_value, canceled);
+	status = click_end(owner, &activation, *canceled, status);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the event is dispatched and the element activated. */
+	return 0;
+}
+
+/*
+ * Finds the element a click at a node activates: the node, if it has an
+ * activation of its own, or else, for a click that bubbles, its nearest
+ * ancestor that has one.  NULL for none.
+ */
+static struct dom_element *
+click_target(
+	struct dom_node *node,
+	int bubbles)
+{
+	struct dom_node *walk;
+
+	for (walk = node; walk != NULL; walk = walk->parent) {
+		if (walk->type == DOM_ELEMENT && click_activates((struct dom_element *)walk))
+			return (struct dom_element *)walk;
+		if (!bubbles)
+			break;
+	}
+	return NULL;
+}
+
+/* Tells whether an element has an activation of its own: an input, a button or a link. */
+static int
+click_activates(
+	struct dom_element *element)
+{
+	if (click_html(element, DOM_TAG_INPUT) || click_html(element, DOM_TAG_BUTTON))
+		return 1;
+	return click_link(element);
+}
+
+/*
+ * Starts an activation before the click's dispatch: notes the state, roots
+ * the element and the radio it may uncheck, and changes a checkbox or radio.
+ * On failure nothing stays rooted.
+ */
+static int
+click_begin(
+	struct bind_window *window,
+	struct click_activation *activation,
+	struct dom_element *element)
+{
+	unsigned index;
+	int status;
+
+	/* Snapshot native state before callbacks can change any member or ownership relation. */
+	activation->element = element;
+	activation->kind = click_kind(element);
+	activation->checked = dom_control_checked(element);
+	activation->indeterminate = 0;
+	if (element->control != NULL)
+		activation->indeterminate = element->control->indeterminate;
+	activation->previous = NULL;
+	if (activation->kind == DOM_CONTROL_RADIO)
+		activation->previous = dom_input_checked_radio(element);
+
+	/* Fixed root slots remain registered until every activation callback has completed. */
+	activation->roots[0] = &element->node.cell;
+	activation->roots[1] = NULL;
+	if (activation->previous != NULL)
+		activation->roots[1] = &activation->previous->node.cell;
+	activation->roots[2] = NULL;
+	for (index = 0; index < 3U; index++) {
+		status = vm_heap_add_root(window->realm->heap, &activation->roots[index]);
+		if (status != 0) {
+			click_release(window, activation, index);
+			return status;
+		}
+	}
+
+	/* Checkbox listeners observe the flipped checkedness and cleared indeterminateness. */
+	if (activation->kind == DOM_CONTROL_CHECKBOX) {
+		status = dom_input_set_checked(element, !activation->checked, 1);
+		if (status != 0) {
+			click_release(window, activation, 3U);
+			return status;
+		}
+		element->control->indeterminate = 0;
+	} else if (activation->kind == DOM_CONTROL_RADIO) {
+		status = dom_input_set_checked(element, 1, 1);
+		if (status != 0) {
+			click_release(window, activation, 3U);
+			return status;
+		}
+	}
+
+	/* Succeeded: the activation is ready for the dispatch. */
+	return 0;
+}
+
+/*
+ * Ends an activation after the click's dispatch, which ended with status:
+ * a failed or canceled click restores the state; another notifies a
+ * checkbox or radio, submits a submit button's form or follows the link.
+ * The roots are released whatever happens.
+ */
+static int
+click_end(
+	struct bind_window *window,
+	struct click_activation *activation,
+	int canceled,
+	int status)
+{
+	struct dom_element *element;
+	int restored;
+	int submitted;
+
+	/* A failed or canceled dispatch restores the native state. */
+	element = activation->element;
+	if (status != 0 || canceled) {
+		restored = click_restore(element, activation->previous, activation->checked, activation->indeterminate);
+		if (status == 0)
+			status = restored;
+		click_release(window, activation, 3U);
+		return status;
+	}
+
+	/* A checkbox or radio notifies its change. */
+	status = click_notify(window, element, activation->checked, &activation->roots[2]);
+
+	/* A submit button submits its form. */
+	submitted = 0;
+	if (status == 0)
+		status = click_submit(window, element, &submitted);
+
+	/* A link the click landed in is followed, unless a submit button with a form owner took the activation. */
+	if (status == 0 && !submitted)
+		status = bind_click_follow(window, element, 0);
+
+	/* The roots, released whatever happened. */
+	click_release(window, activation, 3U);
+	return status;
+}
+
+/* Releases the first count roots of an activation. */
+static void
+click_release(
+	struct bind_window *window,
+	struct click_activation *activation,
+	unsigned count)
+{
+	unsigned index;
+
+	for (index = 0; index < count; index++)
+		vm_heap_remove_root(window->realm->heap, &activation->roots[index]);
 }
 
 /*
@@ -383,32 +510,6 @@ click_event(
 		return status;
 
 	/* Succeeded: every listener saw the retained actual event graph. */
-	return 0;
-}
-
-/* Releases the recursion protocol and every root registered by this attempt. */
-static int
-click_finish(
-	struct bind_window *window,
-	struct dom_element *element,
-	struct vm_cell **roots,
-	unsigned count,
-	int status)
-{
-	unsigned index;
-
-	/* A subsequent independent click is eligible even after cancellation or allocation failure. */
-	element->click_in_progress = 0;
-
-	/* Registered slots refer to this call's stack, so none may escape its return. */
-	for (index = 0; index < count; index++)
-		vm_heap_remove_root(window->realm->heap, &roots[index]);
-
-	/* The caller receives the original dispatch or state-update outcome. */
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the recursion guard and registered root slots are released. */
 	return 0;
 }
 
