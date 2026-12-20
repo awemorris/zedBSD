@@ -3644,22 +3644,26 @@ grid_track_spec_of(
 	}
 }
 
-/* Resolves a length or percentage bound of an item (a percentage of the definite whole; -1 when it is not known). */
+/* Resolves a length or percentage bound of an item (a percentage of the definite whole), held at zero; -1 when it cannot be resolved. */
 static layout_unit
 grid_item_bound(
 	const struct css_length *length,
 	layout_unit whole)
 {
-	/* A length. */
+	layout_unit bound;
+
+	/* A length, or a percentage of the whole when that is known. */
 	if (length->unit == CSS_UNIT_PX)
-		return layout_from_px(length->value) + layout_from_px(length->offset);
+		bound = layout_from_px(length->value) + layout_from_px(length->offset);
+	else if (length->unit == CSS_UNIT_PERCENT && whole >= 0)
+		bound = (layout_unit)((float)whole * length->value / 100.0f) + layout_from_px(length->offset);
+	else
+		return -1;
 
-	/* A percentage of the whole, when that is known. */
-	if (length->unit == CSS_UNIT_PERCENT && whole >= 0)
-		return (layout_unit)((float)whole * length->value / 100.0f) + layout_from_px(length->offset);
-
-	/* Not a bound that can be resolved. */
-	return -1;
+	/* A calculation that comes out negative is held at zero. */
+	if (bound < 0)
+		bound = 0;
+	return bound;
 }
 
 /*
@@ -3691,7 +3695,7 @@ grid_column_item_contribution(
 	int definite;
 	int error;
 
-	/* A percentage minimum or maximum depends on the area the contribution decides, so it counts as none. */
+	/* A percentage maximum depends on the area the contribution decides, so it counts as none; a percentage minimum counts as one of zero. */
 	item = grid_item->box;
 	*fixed = -1;
 	basis = -1;
@@ -3720,7 +3724,7 @@ grid_column_item_contribution(
 
 	/* The minimum contribution of an item with an auto width is its minimum width, when that is a length. */
 	if (kind == GRID_CONTRIBUTION_MINIMUM && !definite) {
-		bound = grid_item_bound(&item->style->min_width, basis);
+		bound = grid_item_bound(&item->style->min_width, 0);
 		if (bound >= 0) {
 			if (item->style->box_sizing == CSS_BOX_SIZING_BORDER)
 				bound -= frame;
@@ -3811,7 +3815,7 @@ grid_column_item_contribution(
 		if (content > bound)
 			content = bound;
 	}
-	bound = grid_item_bound(&own->min_width, basis);
+	bound = grid_item_bound(&own->min_width, 0);
 	if (bound >= 0) {
 		if (own->box_sizing == CSS_BOX_SIZING_BORDER)
 			bound -= frame;
