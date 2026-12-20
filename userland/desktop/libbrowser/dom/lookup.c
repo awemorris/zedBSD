@@ -8,9 +8,11 @@
 /*
  * What a document remembers about the shape of its tree.
  *
- * Two lists are made by one walk of the tree and kept until the tree's
- * shape changes (the document's tree_generation, grown by change.c when a
- * child goes in or out or an id changes): the HTML iframe and object
+ * Two lists are made by one walk of the tree and kept until what they hold
+ * may change (the document's tree_generation, grown by change.c only when a
+ * subtree going in or out holds an HTML iframe or object or an element with
+ * an id, when an id attribute changes, or when the whole document changes;
+ * not on every change of the tree's shape): the HTML iframe and object
  * elements in tree order, and a table of the elements by their id.  What
  * asks for them (the timers of the frames, the load of a frame's source, the
  * names a Window answers) asks on every task, and the tree changes far less

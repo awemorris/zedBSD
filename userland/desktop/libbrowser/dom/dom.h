@@ -591,7 +591,7 @@ struct dom_document {
 	enum dom_quirks quirks;
 	uint32_t generation;
 	uint32_t quiet_generation;
-	/* Grows when the shape of the connected tree changes (a child inserted or removed, an id attribute set or removed), which is what the lookup tables below depend on. */
+	/* Grows only when what the lookup tables below hold may change: a subtree that goes in or out holds an HTML iframe or object or an element with a non-empty id, an attribute named id changes, or the whole document changes.  It is not a generation of the tree's shape in general: a child going in or out without those does not grow it. */
 	uint32_t tree_generation;
 	/* The HTML iframe and object elements of the tree, in tree order, as of embedders_generation (lookup.c). */
 	struct dom_element **embedders;
