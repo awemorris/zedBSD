@@ -100,6 +100,13 @@ struct script_access {
 	char origin[SCRIPT_ORIGIN_MAX];
 };
 
+/* Where a synchronous GET copies its response: the error, the body and the final URL (NULL: not wanted). */
+struct script_sync_copy {
+	int error;
+	struct wb_buffer *bytes;
+	struct wb_buffer *final_url;
+};
+
 /* One Fetch API request using the page's asynchronous network loader. */
 struct page_fetch_request {
 	struct page *page;
@@ -183,6 +190,7 @@ static int script_scan_value(const unsigned char *bytes, size_t start, size_t en
 static int script_scan_type_runs(const struct wb_buffer *type);
 static int script_scan_add(const char *base, const struct wb_buffer *src, int kind, struct wb_vector *locations, struct wb_vector *kinds);
 static int script_fetch_sync(void *context, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url);
+static void script_fetch_sync_done(void *context, int error, int status, const char *url, const char *headers, const unsigned char *bytes, size_t length);
 static int script_request_sync(void *context, const struct bind_request *request, bind_request_done done, void *done_context);
 static void script_fetch_arrived(void *context, struct net_request *request);
 static int script_access_start(struct page *page, const struct bind_request *request, const char *location, struct script_access *access);
@@ -704,7 +712,39 @@ script_settle_network(
 	return 0;
 }
 
-/* Fetches synchronously for legacy synchronous consumers such as the first XHR pass. */
+/* A synchronous GET of a web resource ended: its body and final URL are copied before the host's buffers go. */
+static void
+script_fetch_sync_done(
+	void *context,
+	int error,
+	int status,
+	const char *url,
+	const char *headers,
+	const unsigned char *bytes,
+	size_t length)
+{
+	struct script_sync_copy *copy;
+
+	UNUSED_PARAMETER(status);
+	UNUSED_PARAMETER(headers);
+	copy = context;
+	copy->error = error;
+	if (error != 0)
+		return;
+	if (copy->final_url != NULL) {
+		wb_buffer_clear(copy->final_url);
+		copy->error = wb_buffer_append_string(copy->final_url, url == NULL ? "" : url);
+	}
+	if (copy->error == 0 && length != 0U)
+		copy->error = wb_buffer_append(copy->bytes, bytes, length);
+}
+
+/*
+ * Fetches synchronously for legacy synchronous consumers such as the first
+ * XHR pass.  A web resource is requested as a script's GET of the CORS mode,
+ * so another origin's response is read only when its headers let the page
+ * read it; a local or data resource is read at once.
+ */
 static int
 script_fetch_sync(
 	void *context,
@@ -712,13 +752,41 @@ script_fetch_sync(
 	struct wb_buffer *bytes,
 	struct wb_buffer *final_url)
 {
+	struct script_sync_copy copy;
+	struct bind_request request;
+	struct wb_buffer location;
 	struct page *page;
+	int remote;
+	int error;
 
-	/* A synchronous XHR waits for the loader's request (the network runs on the loader's thread), or reads a local resource at once. */
+	/* Whether the location is a web one. */
 	page = context;
 	if (page->base == NULL)
 		return EINVAL;
-	return page_fetch_now(page, href, NET_FETCH_SCRIPT_API, bytes, final_url, NULL, NULL);
+	wb_buffer_init(&location);
+	error = page_resolve_href(page, href, &location);
+	remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
+	wb_buffer_release(&location);
+	if (error != 0)
+		return error;
+
+	/* A local or data resource is read at once. */
+	if (!remote)
+		return page_fetch_now(page, href, NET_FETCH_SCRIPT_API, bytes, final_url, NULL, NULL);
+
+	/* A web resource goes with the checks of a script's request, waited for. */
+	memset(&request, 0, sizeof(request));
+	request.method = "GET";
+	request.href = href;
+	request.credentials = BIND_CREDENTIALS_SAME_ORIGIN;
+	request.mode = BIND_MODE_CORS;
+	copy.error = ENOSYS;
+	copy.bytes = bytes;
+	copy.final_url = final_url;
+	error = script_request_sync(page, &request, script_fetch_sync_done, &copy);
+	if (error == 0)
+		error = copy.error;
+	return error;
 }
 
 /* Tells the console why a script's request was refused. */
