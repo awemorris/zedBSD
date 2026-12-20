@@ -256,6 +256,12 @@ page_activate_control(
 		}
 	}
 
+	/* A form in an iframe's document is submitted by that document's window (the view navigates the page's only). */
+	if (form->node.document != page->document) {
+		error = bind_submit_form(page_input_window(page, &form->node), form, submitter, &canceled);
+		return error;
+	}
+
 	/* The submission. */
 	error = page_submit_form(page, form, submitter, href, found);
 	if (error != 0)

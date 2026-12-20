@@ -972,7 +972,7 @@ page_activate_focused(
 	if (kind != DOM_CONTROL_NONE) {
 		error = input_activate_control(page, element, href, found);
 
-		/* The view navigates the page, not an iframe's document: a submission there goes nowhere yet. */
+		/* The view navigates the page only: a submission in an iframe's document navigated that document's window (page_activate_control). */
 		if (element->node.document != page->document)
 			*found = 0;
 		return error;
@@ -1058,7 +1058,11 @@ page_click_follow(
 	int frames_only,
 	int *handled)
 {
+	struct wb_buffer href;
 	struct dom_node *target;
+	int activated;
+	int found;
+	int error;
 
 	*handled = 0;
 	target = page_input_element_at(page, x, y, 1);
@@ -1067,6 +1071,15 @@ page_click_follow(
 	if (frames_only && target->document == page->document)
 		return 0;
 	*handled = 1;
+
+	/* A form control in an iframe's document does what it does there (a submission navigates that document's window). */
+	if (target->document != page->document) {
+		wb_buffer_init(&href);
+		error = page_activate_control(page, (struct dom_element *)target, 0, &href, &found, &activated);
+		wb_buffer_release(&href);
+		if (error != 0 || activated)
+			return error;
+	}
 	return bind_click_follow(page_input_window(page, target), (struct dom_element *)target, 1);
 }
 

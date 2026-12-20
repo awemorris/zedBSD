@@ -1260,6 +1260,8 @@
       }
       setTimeout(function () { navigateTo(u, { history: handling, navState: null, sourceElement: source, formData: data }); }, 0);
     }
+    // A submission the user started (its submit event fired and not canceled) is carried out here, by the form's window.
+    native.setFormSubmitter(function (form, submitter) { submitForm(form, submitter); });
     if (g.HTMLFormElement && !g.HTMLFormElement.prototype.submit) {
       def(g.HTMLFormElement.prototype, 'submit', function submit() { submitForm(this, null); });
       def(g.HTMLFormElement.prototype, 'requestSubmit', function requestSubmit(submitter) {
