@@ -5,5 +5,939 @@
 .TH AS 1
 .SH NAME
 as \- the assembler
+.SH SYNOPSIS
+.B as
+.RB [ \-o
+.IR output ]
+.RB [ \-\-target=\fIname\fP ]
+.RB [ \-W ]
+.RB [ \-\-fatal\-warnings ]
+.RB [ \-g ]
+.RB [ \-\-64 ]
+.RI [ file " ...]"
 .SH DESCRIPTION
-To be written.
+.B as
+reads assembly text and writes one ELF relocatable object.
+The text is read as it stands: there is no preprocessing, so macros,
+.B #include
+and conditional lines are not carried out.
+A source file with the suffix
+.B .S
+has to be run through
+.BR cpp (1)
+first (the compiler driver
+.BR cc (1)
+does this before it assembles); the text that
+.B as
+reads is the result.
+.PP
+Every
+.I file
+operand is read, in the order given, and all of them are assembled as one
+text, so that a label defined in one file can be used in the next, and
+the object has one set of sections.
+The name
+.B \-
+and a missing operand mean the standard input.
+Each file is joined to the text after a line that names it, so that every
+message names the file and the line of the statement.
+A file that does not end with a newline is taken as if it did.
+.PP
+The object is written completely and then put in place by renaming, so a
+failure leaves no half-written file.
+It has mode 0644.
+Nothing is written after an error: every statement is still read, so that
+one run lists every problem, but the output file is then not made.
+.PP
+The object always has the three sections
+.BR .text ,
+.B .data
+and
+.BR .bss ,
+in that order, even when they are empty, followed by the sections that the
+text names, a relocation section for each section that has relocations, and
+an empty
+.B .note.GNU\-stack
+section (unless the text made one) that says the code needs no executable
+stack.
+Its symbol table has the symbol of the
+.B .file
+directive, if there is one, then one symbol of type section for each section,
+then the local symbols, then the global and weak symbols, in the order the
+names first appeared.
+A name that begins with
+.B .L
+is a temporary label of the assembler: it is not written to the symbol table
+(see
+.BR SYNTAX ).
+A relocation has an addend field (the RELA form) on the three targets that
+this page describes.
+.PP
+The CPU is chosen by the target: the CPU of the host the tool was built for,
+or the one named with
+.BR \-\-target= .
+The instruction syntax is that of the CPU (see
+.BR SYNTAX );
+the lines, the expressions and the directives are the same for all of them.
+.SH OPTIONS
+Options and operands may be mixed.
+A word that begins with a hyphen and is not described here is a usage error.
+.TP
+.BI \-o " output"
+Write the object to
+.IR output .
+The name may follow
+.B \-o
+as the next word or be attached to it.
+The name
+.B \-
+means the standard output.
+Without this option the object is written to a file named
+.BR a.out .
+.TP
+.BI \-\-target= name
+.TQ
+.BI \-target " name"
+.TQ
+.BI \-\-target " name"
+Assemble for the target
+.IR name :
+.BR x86_64 ,
+.BR arm64 ,
+.BR riscv64 ,
+or one of the other names listed under
+.BR TARGETS .
+The name is attached to
+.B \-\-target=
+and is the next word after
+.B \-target
+or
+.BR \-\-target .
+A name that is not a target is a usage error.
+Without the option the target is the CPU the tool was built for; a build
+for a CPU that has no assembler needs the option.
+.TP
+.B \-W
+Do not print warnings.
+.TP
+.B \-\-fatal\-warnings
+Count every warning as an error.
+The object is then not written, and the status is 1.
+.TP
+.B \-g
+Accepted and ignored.
+The assembler makes no debugging information.
+.TP
+.B \-\-64
+Accepted for the x86_64 target, where it only says what the target already
+is.
+For any other target it is a usage error.
+.SH SYNTAX
+.SS "Lines and statements"
+The text is read line by line.
+A line holds any number of statements, separated by
+.BR ; .
+A statement is, in this order, any number of labels, and then either
+an assignment, a directive or an instruction.
+Blank space is spaces and tabs; a statement may be empty.
+A statement whose first word begins with a dot is a directive; any other
+first word is the mnemonic of an instruction, unless the word is followed
+by an equals sign.
+Anything left in a statement after it is complete is an error.
+.PP
+A comment runs from a comment character to the end of the line.
+A comment character inside a string does not begin one.
+The comment characters are:
+.TP
+.B x86_64
+.B #
+anywhere on the line.
+.TP
+.B riscv64
+.B #
+anywhere on the line.
+.TP
+.B arm64
+.B //
+anywhere on the line, and
+.B #
+as the first character of the line other than blank space (elsewhere
+.B #
+marks an immediate value).
+.PP
+A line of the form
+.RS
+.PP
+.B #
+.I line
+.RB [ \(dq\fIfile\fP\(dq ]
+.RE
+.PP
+is a line marker, as
+.BR cpp (1)
+writes it: it says that the next line of the text is line
+.I line
+of
+.IR file ,
+or of the same file when none is given.
+The form
+.B #line
+is the same.
+A comment that begins with a number and then other words that are not a quoted
+name is not a marker.
+.SS "Names, numbers and strings"
+A name is made of letters, digits,
+.BR _ ,
+.B .
+and
+.BR $ ,
+and of the bytes 0x80 to 0xFF (so that a name may be written in UTF-8).
+It does not begin with a digit or
+.BR $ .
+Names are case sensitive.
+.PP
+A number is decimal, or hexadecimal with the prefix
+.B 0x
+or
+.BR 0X ,
+or binary with
+.B 0b
+or
+.BR 0B ,
+or octal when it has a leading zero and more digits.
+A number must fit 64 bits.
+There are no character constants and no floating-point constants.
+.PP
+A string is written between double quotes and must end on its line.
+In a string a backslash begins an escape:
+.BR \en ,
+.BR \et ,
+.BR \er ,
+.BR \eb ,
+.BR \ef ,
+.BR \ev ,
+.BR \ea ,
+.BR \e\e ,
+.BR \e\(dq ,
+.B \ex
+and one or two hexadecimal digits, or one to three octal digits.
+Any other escape is an error.
+.SS "Labels and symbols"
+A label is a name followed by a colon; it defines the name as the current
+position in the current section.
+A name may be defined once only.
+A name that is used and not defined is an undefined global symbol of the
+object.
+A defined name is local unless
+.B .globl
+or
+.B .weak
+says otherwise.
+.PP
+A decimal number followed by a colon is a numeric label, which may be defined
+any number of times.
+A reference to it is the number followed by
+.B b
+(the nearest definition before the reference) or
+.B f
+(the nearest one after it), for example
+.B 1b
+and
+.BR 2f .
+A reference to a number that has no definition is an error.
+.PP
+A name that begins with
+.B .L
+is a temporary label, and so are the numeric labels: they serve the
+assembler and are not written to the symbol table, except where the object
+needs the label by name (a label of a thread-local section that a relocation
+refers to, and the labels that the riscv64 pairs of relocations name).
+A temporary label that is used and never defined is an error.
+.PP
+The name
+.B .
+alone in an expression is the current position.
+.PP
+.IB name " = " expression
+and the directive
+.B .set
+give a name a value.
+A name that has a value cannot be given another.
+.SS "Expressions"
+An expression is made of numbers, names, numeric label references, the
+current position
+.BR . ,
+parentheses and the operators below, from the loosest binding to the
+strongest:
+.PP
+.RS
+.nf
+|
+^
+&
+<<  >>
++  \-
+*  /  %
+unary  \-  +  ~  !
+.fi
+.RE
+.PP
+The operators on one line bind equally and are taken from left to right.
+Values are 64-bit and arithmetic wraps around.
+.B /
+and
+.B %
+round toward zero, and the remainder takes the sign of the dividend; a
+division by zero is an error.
+.B >>
+is an arithmetic shift, and a shift count must be from 0 to 63.
+.B !
+gives 1 for 0 and 0 for any other value.
+.PP
+A value that involves a symbol can be only a symbol plus or minus a
+constant, or the difference of two symbols plus or minus a constant (the
+difference of two labels of one section is a constant once the section is
+laid out).
+Any other operator applied to a symbol is an error.
+A target modifier may follow a name (for example
+.B @PLT
+on x86_64).
+.SS "x86_64"
+The syntax is the AT&T one: the source comes first and the destination last.
+Registers are written with a percent sign and in lower case
+.RB ( %rax ,
+.BR %eax ,
+.BR %al ,
+.BR %xmm0 ,
+.BR %rip ),
+and an immediate with a dollar sign
+.RB ( $1 ,
+.BR $sym+8 ).
+.PP
+The mnemonic carries the operand size as a suffix
+.RB ( b ,
+.BR w ,
+.B l
+or
+.BR q ),
+as in
+.B movq
+and
+.BR addl ;
+a spelling that is not in the assembler's table, such as
+.B mov
+with two registers and no suffix, is an unknown instruction.
+Mnemonics that have no size, such as
+.BR ret ,
+.BR call ,
+.B jmp
+and the conditional jumps, are written bare.
+.PP
+A memory operand is
+.IB disp ( base , index , scale )
+with any part omitted that the instruction allows,
+.IB sym ( %rip )
+for a position-relative address, or a bare expression for an absolute address.
+The override
+.B %fs:
+may begin a memory operand; the other segment registers are refused.
+The target of an indirect call or jump is written after an asterisk
+.RB ( "call *%rax" ,
+.BR "jmp *8(%rax)" ).
+The prefix
+.B lock
+may be written before the instructions that accept it.
+.PP
+A name followed by
+.B @
+and a modifier asks for the relocation of that kind (the modifier is read
+without regard to case):
+.BR plt ,
+.BR gotpcrel ,
+.BR tpoff ,
+.BR gottpoff ,
+.BR tlsgd ,
+.B tlsld
+and
+.BR dtpoff .
+.PP
+Branches and calls are always written with a 32-bit displacement: the
+assembler does not choose a shorter form.
+The instructions known are those the compiler writes and the system's
+assembly sources use: the integer instructions, the x87 instructions, and the
+scalar SSE and SSE2 floating-point instructions.
+An instruction outside that set, such as an AVX instruction, is unknown.
+.SS "arm64"
+Registers are
+.B x0
+to
+.BR x30 ,
+.B w0
+to
+.BR w30 ,
+.BR sp ,
+.BR wsp ,
+.BR xzr ,
+.B wzr
+and
+.BR lr ,
+and the scalar floating-point registers
+.B b0
+to
+.BR b31 ,
+.B h0
+to
+.BR h31 ,
+.B s0
+to
+.BR s31 ,
+.B d0
+to
+.B d31
+and
+.B q0
+to
+.BR q31 .
+An immediate begins with
+.BR # .
+A memory operand is
+.BR [base] ,
+.BR "[base, #imm]" ,
+.BR "[base, #imm]!" ,
+.B [base], #imm
+or
+.BR "[base, xm{, lsl #n}]" .
+A register may be followed by
+.BR lsl ,
+.B lsr
+or
+.B asr
+and an amount.
+A conditional branch is written with the condition after a dot
+.RB ( b.eq ,
+.BR b.ne ).
+The condition codes, the options of the barrier instructions
+.RB ( sy ,
+.BR ish ,
+.BR ld ,
+and the others) and the system register
+.B tpidr_el0
+are names that are read as such where an instruction expects them, so a
+symbol with one of those names cannot be used bare as a branch target.
+.PP
+A symbol operand may carry a relocation operator in front, with or without the
+.BR # :
+.BR :lo12: ,
+.BR :got: ,
+.BR :got_lo12: ,
+.BR :tprel_hi12: ,
+.BR :tprel_lo12_nc: ,
+.BR :gottprel: ,
+.BR :gottprel_lo12: ,
+.B :tlsgd:
+and
+.BR :tlsgd_lo12: .
+A branch or address target that is a plain number is a byte distance from the
+instruction.
+.PP
+The instructions known are those the compiler writes and the system's
+assembly sources use: integer arithmetic and logic, loads and stores
+(including the exclusive and the acquire and release forms), branches, scalar
+floating-point arithmetic and conversions, barriers and a few system
+instructions.
+Vector instructions are unknown.
+.SS "riscv64"
+Registers are
+.B x0
+to
+.BR x31 ,
+the ABI names
+.RB ( zero ,
+.BR ra ,
+.BR sp ,
+.BR a0 ,
+.BR t0 ,
+.BR s0 ,
+and the others;
+.B fp
+is a second name of
+.BR s0 ),
+and for floating point
+.B f0
+to
+.B f31
+and their ABI names
+.RB ( fa0 ,
+.BR ft0 ,
+.BR fs0 ,
+and the others).
+A memory operand is
+.IB offset ( base )
+or
+.BR (base) .
+An operand that is an expression may be written with a modifier,
+.BI % name ( expression ) :
+.BR %hi ,
+.BR %lo ,
+.BR %pcrel_hi ,
+.BR %pcrel_lo ,
+.BR %got_pcrel_hi ,
+.BR %tls_ie_pcrel_hi ,
+.BR %tls_gd_pcrel_hi ,
+.BR %tprel_hi ,
+.B %tprel_lo
+and
+.BR %tprel_add .
+After the operands of a floating-point instruction a rounding mode may be
+written
+.RB ( rne ,
+.BR rtz ,
+.BR rdn ,
+.BR rup ,
+.B rmm
+or
+.BR dyn ).
+The operand of
+.B fence
+is a set of the letters
+.BR i ,
+.BR o ,
+.B r
+and
+.BR w ,
+and
+.B .aq
+and
+.B .rl
+may follow the mnemonic of an atomic instruction.
+.PP
+The instructions known are those of the base integer set, the multiplication
+and division set, the atomic set, and the single and double precision
+floating-point sets, and the pseudo-instructions
+.BR nop ,
+.BR mv ,
+.BR li ,
+.BR la ,
+.BR lla ,
+.BR neg ,
+.BR not ,
+.BR seqz ,
+.BR snez ,
+.BR sext.w ,
+.BR j ,
+.BR jal ,
+.BR jalr ,
+.BR jr ,
+.BR ret ,
+.BR call ,
+.BR tail ,
+.BR fence ,
+.BR beqz ,
+.BR bnez ,
+.BR blez ,
+.BR bgez ,
+.BR bltz ,
+.BR bgtz ,
+.BR bgt ,
+.BR ble ,
+.BR bgtu ,
+.BR bleu ,
+.BR fmv.s ,
+.BR fmv.d ,
+.BR fneg.s ,
+.BR fneg.d ,
+.B fabs.s
+and
+.BR fabs.d .
+The compressed instructions and the instructions that read and write the
+control and status registers are unknown.
+The assembler never makes a compressed form and never leaves a relocation
+that asks the linker to shorten code.
+.SH DIRECTIVES
+A directive is a name that begins with a dot, as the first word of a
+statement.
+The directives of the target are tried first, and then the core ones
+below.
+A name that is neither is an error, and the statement is skipped.
+The operands of a directive are separated by commas.
+.SS "Core directives"
+.TP
+.B .text
+.TQ
+.B .data
+.TQ
+.B .bss
+.TQ
+.B .rodata
+Make the section of that name the current section, making it when it does
+not exist.
+An operand (a subsection number) is an error.
+.TP
+.BI .section " name" ", \(dqflags\(dq, @type, entsize, group, comdat"
+.TQ
+.BI .pushsection " name" ", ..."
+Make the section
+.I name
+current, making it if needed.
+The name is written bare or in double quotes.
+Everything after the name is optional, and comes in the order shown.
+.I flags
+is a string of letters:
+.B a
+(allocated),
+.B w
+(writable),
+.B x
+(executable),
+.B M
+(mergeable; the entry size is required),
+.B S
+(strings),
+.B T
+(thread-local),
+.B G
+(a member of a group) and
+.B R
+(accepted and dropped).
+.I type
+is
+.BI @ name
+or
+.BI % name
+with the name
+.BR progbits ,
+.BR nobits ,
+.BR note ,
+.BR init_array ,
+.B fini_array
+or
+.BR preinit_array ;
+the default is
+.BR progbits .
+.I entsize
+is the size of the entries of a mergeable section.
+With the flag
+.B G
+the name of the group follows the type (it stands where the entry size would,
+unless the flag
+.B M
+is also given), and then the word
+.B comdat
+for a group of which the linker keeps one copy.
+A section named again with other flags or another type is an error.
+A section named without flags takes the usual ones of its name:
+.B .text
+(allocated, executable),
+.B .data
+(allocated, writable),
+.B .bss
+(allocated, writable, no contents),
+.B .rodata
+(allocated),
+.B .tdata
+and
+.B .tbss
+(thread-local),
+.BR .init_array ,
+.B .fini_array
+and
+.B .preinit_array
+(allocated, writable, of their types),
+.B .note
+(allocated, a note),
+.B .comment
+(mergeable strings) and
+.B .note.GNU\-stack
+(no flags).
+A name that is one of these followed by a dot and more takes the same
+flags.
+Any other name gets no flags and a warning.
+.B .pushsection
+also saves the section left, up to 16 levels deep.
+.TP
+.B .popsection
+Make current the section that the last
+.B .pushsection
+left.
+.TP
+.B .previous
+Exchange the current section with the one before it.
+.TP
+.BI .globl " name" ", ..."
+.TQ
+.BI .global " name" ", ..."
+Make each name a global symbol (at most 64 names in one directive).
+A name already made weak is an error.
+.TP
+.BI .local " name" ", ..."
+Make each name a local symbol.
+.TP
+.BI .weak " name" ", ..."
+Make each name a weak symbol.
+.TP
+.BI .hidden " name" ", ..."
+.TQ
+.BI .protected " name" ", ..."
+.TQ
+.BI .internal " name" ", ..."
+Give each name the visibility of the directive.
+.TP
+.BI .type " name" ", @" kind
+Give the symbol a type:
+.BR function ,
+.BR object ,
+.B notype
+or
+.BR tls_object .
+A percent sign may be written for the at sign.
+.TP
+.BI .size " name" ", " expression
+Give the symbol a size.
+The expression is worked out at the end of the text, so that it may be
+the distance between two labels, as in
+.BR ".size f, .\-f" .
+.TP
+.BI .align " amount" ", \fIfill\fP, \fImax\fP"
+.TQ
+.BI .p2align " power" ", \fIfill\fP, \fImax\fP"
+.TQ
+.BI .balign " bytes" ", \fIfill\fP, \fImax\fP"
+Pad the current section to a multiple of an alignment.
+For
+.B .p2align
+the amount is the logarithm of the alignment in bytes; for
+.B .balign
+it is the alignment in bytes, a power of two.
+.B .align
+is
+.B .balign
+on x86_64 and
+.B .p2align
+on the other targets.
+The alignment is at most 2^24.
+.I fill
+and
+.I max
+are optional;
+.I fill
+may be left empty before
+.IR max .
+The padding is the byte
+.IR fill ;
+without one it is no-ops in a section with code and zero bytes in any other
+section.
+When the padding would be more than
+.I max
+bytes, none is written.
+The section is given at least this alignment.
+.TP
+.BI .byte " expression" ", ..."
+Write each value as one byte.
+.TP
+.BI .short " expression" ", ..."
+.TQ
+.BI .2byte " expression" ", ..."
+.TQ
+.BI .hword " expression" ", ..."
+Write each value as two bytes.
+.TP
+.BI .long " expression" ", ..."
+.TQ
+.BI .4byte " expression" ", ..."
+.TQ
+.BI .int " expression" ", ..."
+Write each value as four bytes.
+.TP
+.BI .quad " expression" ", ..."
+.TQ
+.BI .8byte " expression" ", ..."
+Write each value as eight bytes.
+.TP
+.BI .word " expression" ", ..."
+Write each value as two bytes on x86_64 and four bytes on the other targets.
+.PP
+.RS
+The data directives write the bytes in the byte order of the target.
+A constant must fit the size, as a signed or an unsigned number.
+A value with a symbol is written as zeros with a relocation, for the sizes
+where the target has one: 1, 2, 4 and 8 bytes on x86_64, 2, 4 and 8 on
+arm64, and 4 and 8 on riscv64.
+.RE
+.TP
+.BI .zero " count" ", \fIfill\fP"
+.TQ
+.BI .skip " count" ", \fIfill\fP"
+.TQ
+.BI .space " count" ", \fIfill\fP"
+Reserve
+.I count
+bytes, filled with the byte
+.I fill
+(zero by default).
+In a section with contents a count is at most 1 GiB; in a section that has
+no contents in the file only zero may be the fill.
+.TP
+.BI .ascii " string" ", ..."
+Write the bytes of each string.
+.TP
+.BI .asciz " string" ", ..."
+.TQ
+.BI .string " string" ", ..."
+Write the bytes of each string and a zero byte after each.
+.TP
+.BI .comm " name" ", \fIsize\fP, \fIalign\fP"
+Make the name a global common symbol of that size.
+Its value is the alignment in bytes, a power of two (1 when omitted).
+.TP
+.BI .lcomm " name" ", \fIsize\fP, \fIalign\fP"
+Make the name a local symbol that takes the room in
+.BR .bss .
+.TP
+.BI .set " name" ", " expression
+.TQ
+.BI .equ " name" ", " expression
+Give the name a value (see
+.BR SYNTAX ).
+.TP
+.BI .file " \(dqname\(dq"
+Name the source file of the object: the object gets a symbol of type file
+with this name.
+The form that begins with a number is accepted and dropped.
+.TP
+.B .ident
+.TQ
+.B .loc
+.TQ
+.B .addrsig
+.TQ
+.B .addrsig_sym
+.TQ
+.B .cfi_*
+Accepted, with whatever follows them on the line, and dropped.
+The last is the whole family of directives whose name begins with
+.BR .cfi_ .
+No unwind information is made.
+.SS "Directives of the targets"
+.TP
+.B .code64
+(x86_64) Accepted; it is the only mode.
+.B .code32
+and
+.B .code16
+are errors.
+.TP
+.BI .arch " name"
+(arm64) Accepted when the name is
+.B armv8\-a
+with or without extensions after a plus sign (such as
+.BR armv8\-a+fp+simd );
+the extensions have no effect.
+Any other architecture is an error.
+.TP
+.BI .option " name"
+(riscv64) The names
+.BR push ,
+.BR pop ,
+.BR norelax ,
+.BR relax ,
+.BR rvc ,
+.BR norvc ,
+.B pic
+and
+.B nopic
+are accepted and have no effect, since no relaxation and no compression is
+done; other names are errors.
+.TP
+.B .attribute
+(riscv64) Accepted, with the rest of the line, and dropped.
+.SH TARGETS
+The assembler has parts for these targets, named as
+.B \-\-target=
+takes them:
+.BR x86_64 ,
+.BR arm64 ,
+.BR riscv64 ,
+.BR i386 ,
+.BR ppc32 ,
+.B ppc64
+and
+.BR m68k .
+The names
+.BR amd64 ,
+.BR aarch64 ,
+.B powerpc
+and
+.B powerpc64
+mean
+.BR x86_64 ,
+.BR arm64 ,
+.B ppc32
+and
+.BR ppc64 .
+The syntax of the first three is described above.
+The others use the same lines, expressions and directives, with the syntax of
+their own CPUs, which this page does not describe.
+.SH "EXIT STATUS"
+.TP
+.B 0
+The object was written.
+Warnings do not change the status, except under
+.BR \-\-fatal\-warnings .
+.TP
+.B 1
+An error was diagnosed in the text, an input could not be read or the output
+could not be written.
+No object is written.
+.TP
+.B 2
+A usage error: an unknown option, an option without its argument, a target
+that is unknown or that does not fit
+.BR \-\-64 .
+The usage line is printed and nothing is read.
+.SH EXAMPLES
+Assemble a file for the CPU of the host, and name the object:
+.PP
+.RS
+.nf
+as \-o start.o start.s
+.fi
+.RE
+.PP
+Assemble a file for 64-bit ARM:
+.PP
+.RS
+.nf
+as \-\-target=arm64 \-o start.o start.s
+.fi
+.RE
+.SH "SEE ALSO"
+.BR cc (1),
+.BR cpp (1),
+.BR ld (1)
+.SH BUGS
+.IP \(bu 2
+Subsections are not supported.
+.IP \(bu 2
+There are no macros, no repetition and no conditional assembly (use
+.BR cpp (1)),
+no
+.B .include
+and no directives for floating-point data.
+A directive that is not listed above is an error.
+.IP \(bu 2
+A name cannot be given a value twice, so
+.B .set
+cannot be used to change a name as the text goes on.
+.IP \(bu 2
+A value with a symbol is only the symbol plus or minus a constant, or the
+difference of two symbols; other expressions with symbols are errors.
+.IP \(bu 2
+No debugging information is made, and
+.B \-g
+does nothing.
+.IP \(bu 2
+Branches are never made shorter or longer to suit the distance: on x86_64
+they are always the 32-bit form.
+.IP \(bu 2
+Only the 64-bit mode of x86_64 is assembled, and only the baseline 64-bit
+ARM architecture.
