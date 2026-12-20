@@ -391,6 +391,7 @@ geometry_seen_step(
 {
 	struct dom_document *parent;
 	struct layout_tree local;
+	struct layout_rect bounds;
 	const struct layout_box *first;
 	double edges[4];
 	double clip[4];
@@ -425,7 +426,21 @@ geometry_seen_step(
 	ok = 0;
 	/* An iframe's box is a replaced box in a line or outside one: either way its own rectangle. */
 	if (first != NULL && (first->kind == LAYOUT_BLOCK || first->kind == LAYOUT_REPLACED)) {
-		geometry_edges_of(first, 1, edges);
+		if (geometry_own_place(first)) {
+			geometry_edges_of(first, 1, edges);
+		} else {
+			/* In a line the box has no place of its own; its piece of the line is its border box. */
+			if (!layout_node_bounds_from(child ? &local : &page->layout, first, &element->node, &bounds)) {
+				seen->any = 0;
+				if (child)
+					layout_release(&local);
+				return;
+			}
+			edges[0] = layout_to_px(bounds.x) + layout_to_px(first->border[CSS_LEFT]);
+			edges[1] = layout_to_px(bounds.y) + layout_to_px(first->border[CSS_TOP]);
+			edges[2] = layout_to_px(bounds.x) + layout_to_px(bounds.width) - layout_to_px(first->border[CSS_RIGHT]);
+			edges[3] = layout_to_px(bounds.y) + layout_to_px(bounds.height) - layout_to_px(first->border[CSS_BOTTOM]);
+		}
 		edges[0] += layout_to_px(first->padding[CSS_LEFT]);
 		edges[1] += layout_to_px(first->padding[CSS_TOP]);
 		edges[2] -= layout_to_px(first->padding[CSS_RIGHT]);
@@ -2107,6 +2122,15 @@ geometry_box_lookup(
 	const struct dom_node *node)
 {
 	return geometry_first_box(context, node);
+}
+
+/* Tells whether a node of the page's own document has a box in the layout, by the box index. */
+int
+page_node_has_box(
+	struct page *page,
+	const struct dom_node *node)
+{
+	return geometry_first_box(page, node) != NULL;
 }
 
 /*

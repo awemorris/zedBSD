@@ -3927,11 +3927,12 @@ page_frames_waiting(
 		if (window == NULL || window->detached || window->document == NULL)
 			continue;
 
-		/* A frame with no box (not displayed) is not animated. */
-		if (page->laid_out && layout_box_of(&page->layout, &found->element->node) == NULL)
+		/* A frame with no box (not displayed) is not animated; the box is looked for only when something waits. */
+		if (!bind_frames_waiting(window) && !frame_waiting_walk(&window->document->node, 0, 1))
 			continue;
-		if (bind_frames_waiting(window) || frame_waiting_walk(&window->document->node, 0, 1))
-			return 1;
+		if (page->laid_out && !page_node_has_box(page, &found->element->node))
+			continue;
+		return 1;
 	}
 	return 0;
 }
