@@ -859,12 +859,12 @@ int bind_mutation_attribute(struct dom_document *document, struct dom_element *e
 int bind_character_data_replace(struct dom_node *node, size_t offset, size_t count, const uint16_t *units, size_t length);
 int bind_mutation_character_interest(struct dom_node *node);
 int bind_mutation_character_data(struct dom_document *document, struct dom_node *node, struct vm_string *old_value);
+int bind_mutation_watched(struct dom_node *node);
 int bind_mutation_children(struct bind_window *window, struct dom_node *parent, struct dom_node *const *added, size_t added_count, struct dom_node *const *removed, size_t removed_count, struct dom_node *previous, struct dom_node *next);
 int bind_environment_attribute_mutation(struct dom_document *document, struct dom_element *element, struct vm_string *name, int ns, struct vm_string *namespace_uri, struct vm_string *old_value);
 int bind_environment_character_mutation(struct dom_document *document, struct dom_node *node, struct vm_string *old_value);
 int bind_empty_node_list(struct bind_window *window, vm_value *result);
 int bind_environment_children_mutation(struct bind_window *window, struct dom_node *parent, struct dom_node *const *added, size_t added_count, struct dom_node *const *removed, size_t removed_count, struct dom_node *previous, struct dom_node *next);
-int bind_environment_child_mutation(struct bind_window *window, struct dom_node *parent, struct dom_node *added, struct dom_node *removed);
 
 /* Markup (markup.c). */
 int bind_template_contents(struct dom_element *element, struct dom_node **contents);
@@ -1016,6 +1016,7 @@ int bind_text_content(const struct dom_node *node, struct wb_units *units);
 int bind_child_text_content(const struct dom_node *node, struct wb_units *units);
 int bind_replace_all_text(struct vm_realm *realm, struct dom_node *node, const uint16_t *units, size_t length);
 int bind_validate_replace_all(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node);
+int bind_validate_replace(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node, struct dom_node *child);
 int bind_validate_insert(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node, struct dom_node *reference);
 int bind_split_text(struct vm_realm *realm, struct dom_node *node, uint32_t offset, struct dom_node **created);
 int bind_clone_node(struct vm_realm *realm, struct dom_node *source, int deep, struct dom_node **created);
@@ -1035,6 +1036,27 @@ struct bind_node_snapshot {
 int bind_node_snapshot_capture(struct dom_node *node, int children, struct bind_node_snapshot *snapshot);
 void bind_node_snapshot_release(struct bind_node_snapshot *snapshot);
 int bind_adopt_with_removal(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node);
+/* Insertions that make one record for a whole change (node.c). */
+int bind_remove_node(struct bind_window *window, struct dom_node *node);
+int bind_insert_nodes(struct bind_window *window, struct dom_node *parent, struct dom_node *node, struct dom_node *reference, struct bind_node_snapshot *inserted);
+int bind_insert_finish(struct bind_window *window, const struct bind_node_snapshot *inserted);
+int bind_replace_all(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node);
+int bind_replace_child(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node, struct dom_node *child);
+
+/*
+ * The nodes of the arguments of append, prepend and replaceChildren, converted to one node: a node as it is, any other value
+ * as a text node, and a fragment holding them when there are not exactly one.  Every node is rooted until release (mixin.c).
+ */
+struct bind_converted {
+	struct vm_heap *heap;
+	struct vm_cell **slots;
+	struct vm_cell *fragment;
+	struct dom_node *node;
+	unsigned registered;
+	int fragment_registered;
+};
+int bind_convert_nodes(struct vm_realm *realm, struct dom_node *parent, const vm_value *args, unsigned count, struct bind_converted *converted);
+void bind_converted_nodes_release(struct bind_converted *converted);
 int bind_array_create(struct vm_realm *realm, struct vm_object **array);
 /* Adds the media natives (mediaState, mediaCall, ...) to the object the prelude is given (media.c). */
 int bind_media_natives(struct vm_realm *realm, struct vm_object *natives);

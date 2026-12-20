@@ -6202,6 +6202,7 @@ static const char prelude_source_19[] =
 	"  // ---- HTMLElement.innerText and outerText: the text as it is rendered (an approximation of the HTML standard's rendered text collection)\n"
 	"  (function () {\n"
 	"    if (typeof g.HTMLElement !== 'function' || 'innerText' in g.HTMLElement.prototype) return;\n"
+	"    var replaceChildren = g.Element.prototype.replaceChildren;\n"
 	"    // A fragment of the text with a <br> in place of each line break (an empty part makes no Text).\n"
 	"    var textFragment = function (element, value) {\n"
 	"      var doc = element.ownerDocument, fragment = doc.createDocumentFragment(), parts = String(value).split(/\\r\\n|\\r|\\n/);\n"
@@ -6280,9 +6281,9 @@ static const char prelude_source_19[] =
 	"      if (count) items.push(count);\n"
 	"    };\n"
 	"    // The rendered text of the element: the items joined, the breaks at the ends dropped and the others as the most that are asked.\n"
-	"    var renderedText = function (element) {\n"
-	"      var cache = new Map(), items = [], out = '', pending = 0, trailing = false, i, item;\n";
+	"    var renderedText = function (element) {\n";
 static const char prelude_source_20[] =
+	"      var cache = new Map(), items = [], out = '', pending = 0, trailing = false, i, item;\n"
 	"      if (!isRendered(element, cache)) return element.textContent;\n"
 	"      for (var c = element.firstChild; c; c = c.nextSibling) collect(c, items, cache);\n"
 	"      for (i = 0; i < items.length; i++) {\n"
@@ -6310,9 +6311,7 @@ static const char prelude_source_20[] =
 	"    Object.defineProperty(g.HTMLElement.prototype, 'innerText', {\n"
 	"      get: function () { return renderedText(this); },\n"
 	"      set: function (value) {\n"
-	"        var fragment = textFragment(this, value === null ? '' : value);\n"
-	"        while (this.firstChild) this.removeChild(this.firstChild);\n"
-	"        if (fragment.firstChild) this.appendChild(fragment);\n"
+	"        replaceChildren.call(this, textFragment(this, value === null ? '' : value));\n"
 	"      },\n"
 	"      configurable: true, enumerable: true\n"
 	"    });\n"

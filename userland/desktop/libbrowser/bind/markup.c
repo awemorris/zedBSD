@@ -139,11 +139,9 @@ bind_inner_html_set(
 	unsigned count,
 	vm_value *result)
 {
-	struct bind_window *window;
 	struct dom_element *element;
 	struct dom_node *target;
 	struct dom_node *fragment;
-	struct dom_node *removed;
 	struct dom_shadow_root *shadow;
 	struct vm_cell *fragment_root;
 	int status;
@@ -170,7 +168,6 @@ bind_inner_html_set(
 		if (status != 0)
 			return status;
 	}
-	window = bind_window_of(realm);
 
 	/* The fragment survives the listeners of the frames that are unloaded. */
 	fragment_root = &fragment->cell;
@@ -183,17 +180,8 @@ bind_inner_html_set(
 	if (status != 0)
 		goto cleanup;
 
-	/* The old children go. */
-	while (target->first_child != NULL) {
-		removed = target->first_child;
-		dom_remove(removed);
-		status = bind_environment_child_mutation(window, target, NULL, removed);
-		if (status != 0)
-			goto cleanup;
-	}
-
-	/* The fragment's nodes are the children. */
-	status = bind_insert(realm, target, fragment, NULL);
+	/* The old children go and the fragment's nodes are the children, as one change. */
+	status = bind_replace_all(realm, target, fragment);
 
 cleanup:
 	/* The fragment is held until the children are inserted. */
@@ -252,6 +240,7 @@ bind_outer_html_set(
 	struct dom_element *context;
 	struct dom_node *parent;
 	struct dom_node *fragment;
+	struct vm_cell *fragment_root;
 	int status;
 
 	/* The element and its parent. */
@@ -283,16 +272,21 @@ bind_outer_html_set(
 	if (status != 0)
 		return status;
 
-	/* Its nodes go where the element was. */
-	status = bind_insert(realm, parent, fragment, &element->node);
+	/* The fragment survives the listeners of the frames that are unloaded. */
+	fragment_root = &fragment->cell;
+	status = vm_heap_add_root(realm->heap, &fragment_root);
 	if (status != 0)
 		return status;
 
-	/* Succeeded: the element goes. */
-	dom_remove(&element->node);
-	status = bind_environment_child_mutation(window, parent, NULL, &element->node);
+	/* Its nodes go where the element was, and the element goes, as one change. */
+	status = bind_validate_replace(realm, parent, fragment, &element->node);
+	if (status == 0)
+		status = bind_replace_child(realm, parent, fragment, &element->node);
+	vm_heap_remove_root(realm->heap, &fragment_root);
 	if (status != 0)
 		return status;
+
+	/* Succeeded: the element is replaced. */
 	return 0;
 }
 

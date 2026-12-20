@@ -548,8 +548,7 @@ table_change(
 
 	/* Replacement/removal follows the specified first-child removal before insertion validation. */
 	if (existing != NULL) {
-		dom_remove(existing);
-		status = bind_environment_child_mutation(window, table, NULL, existing);
+		status = bind_remove_node(window, existing);
 		if (status != 0)
 			return status;
 	}

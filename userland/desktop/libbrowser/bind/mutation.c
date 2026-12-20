@@ -1544,6 +1544,20 @@ mutation_observed(
 	return 0;
 }
 
+/* Reports whether the node or one of its ancestors is watched by any observer, for the changes that hold nodes only for a record. */
+int
+bind_mutation_watched(
+	struct dom_node *node)
+{
+	int watched;
+
+	/* The answer of the walk over the node and its ancestors. */
+	watched = mutation_observed(node);
+
+	/* Succeeded: the answer is reported. */
+	return watched;
+}
+
 /* Leaves a transient registration on a removed node for the observer a subtree registration belongs to. */
 static int
 mutation_transient_add(
