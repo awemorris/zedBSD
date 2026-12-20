@@ -17,7 +17,8 @@
  * line's content.  A box with pointer-events: none or visibility: hidden
  * is never the one hit (what is under it is), though its descendants may
  * be.  Floats that overflow a block are searched too, unless it
- * clips its overflow.
+ * clips its overflow.  A fragment moved by relatively positioned inline
+ * boxes is hit where it is painted.
  */
 
 #include "layout/layout.h"
@@ -143,9 +144,17 @@ hit_lines(
 {
 	const struct layout_line *line;
 	const struct layout_fragment *fragment;
+	const struct layout_box *found;
 	layout_unit left;
 	layout_unit top;
 	layout_unit start;
+	layout_unit across;
+	layout_unit band;
+	layout_unit low;
+	layout_unit high;
+	layout_unit offset;
+	layout_unit dx;
+	layout_unit dy;
 	size_t index;
 	size_t item;
 
@@ -153,20 +162,27 @@ hit_lines(
 	left = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
 	top = box->y + box->border[CSS_TOP] + box->padding[CSS_TOP];
 
-	/* The line whose band holds the point. */
+	/* Fragments painted later win, so every line is searched and the last hit is kept. */
+	found = NULL;
 	for (index = 0; index < box->line_count; index++) {
 		line = &box->lines[index];
 
 		/* The line occupies an x band vertically and a y band horizontally. */
 		if (box->vertical_inline) {
-			if (x < left + line->y || x >= left + line->y + line->height)
-				continue;
+			across = x;
+			band = left + line->y;
 		} else {
-			if (y < top + line->y || y >= top + line->y + line->height)
-				continue;
+			across = y;
+			band = top + line->y;
 		}
 
-		/* The fragment of that line whose run holds the point (an inline block's text was searched before). */
+		/* The band widens by how far relatively positioned inline boxes moved the line's fragments (a vertical line paints them mirrored). */
+		low = box->vertical_inline ? -line->relative_high : line->relative_low;
+		high = box->vertical_inline ? -line->relative_low : line->relative_high;
+		if (across < band + low || across >= band + line->height + high)
+			continue;
+
+		/* The fragments of that line whose run holds the point (an inline block's text was searched before). */
 		for (item = 0; item < line->fragment_count; item++) {
 			fragment = &line->fragments[item];
 
@@ -177,21 +193,26 @@ hit_lines(
 			/* The run's logical advance maps to the physical y or x axis. */
 			if (box->vertical_inline) {
 				start = top + line->left + fragment->x;
-				if (y >= start && y < start + fragment->width)
-					return fragment->box;
+				if (y < start || y >= start + fragment->width)
+					continue;
 			} else {
 				start = left + line->left + fragment->x;
-				if (x >= start && x < start + fragment->width)
-					return fragment->box;
+				if (x < start || x >= start + fragment->width)
+					continue;
 			}
-		}
 
-		/* The point is on the line but on no fragment. */
-		return NULL;
+			/* The fragment is hit across the line where it was painted. */
+			offset = 0;
+			if (line->relative_low != 0 || line->relative_high != 0) {
+				layout_inline_offset(fragment->box, box, &dx, &dy);
+				offset = box->vertical_inline ? -dy : dy;
+			}
+			if (across >= band + offset && across < band + offset + line->height)
+				found = fragment->box;
+		}
 	}
 
-	/* The point is on none of the lines. */
-	return NULL;
+	return found;
 }
 
 /* Finds the deepest block box whose border box holds a point, from a block down. */
