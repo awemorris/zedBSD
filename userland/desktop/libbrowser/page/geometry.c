@@ -1086,7 +1086,11 @@ geometry_child_box(
 	    height >= 0 &&
 	    width <= INT_MAX / LAYOUT_UNIT &&
 	    height <= INT_MAX / LAYOUT_UNIT) {
-		status = page_lend_layout(page, &tree, engine, document, width, height, layout_from_px((float)page->scroll_x), layout_from_px((float)page->scroll_y), NULL);
+		/*
+		 * A frame's document is laid out, painted and hit at its own scroll, which is the origin (frame_tree, page_child_element_at):
+		 * the page's scroll is the top document's and does not place the frame's fixed and sticky boxes.
+		 */
+		status = page_lend_layout(page, &tree, engine, document, width, height, 0, 0, NULL);
 		if (status != 0) {
 			layout_release(&tree);
 			goto release_roots;
