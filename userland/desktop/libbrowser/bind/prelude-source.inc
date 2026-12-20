@@ -1687,11 +1687,19 @@ static const char prelude_source_5[] =
 	"      var nativeOpen = g.open;\n"
 	"      def(g, 'open', function open(url, name) {\n"
 	"        var w, u;\n"
-	"        // The window itself: a navigation of this one.\n"
-	"        if (typeof name === 'string' && /^\\s*_self\\s*$/i.test(name) && url !== undefined && url !== null && String(url) !== '') {\n"
-	"          u = resolveURL(url);\n"
+	"        // The window itself: a navigation of this one (none with no URL).\n"
+	"        if (typeof name === 'string' && /^\\s*_self\\s*$/i.test(name)) {\n"
+	"          u = url === undefined || url === null || String(url) === '' ? null : resolveURL(url);\n"
 	"          if (u !== null) navigateTo(u, { history: 'auto', navState: null });\n"
 	"          return g;\n"
+	"        }\n"
+	"        // The top-level window or the parent: navigated as a link a script clicks that names it is (the sandbox's checks with no user\n"
+	"        // activation); null when it is not navigated, and the window with no URL.\n"
+	"        if (typeof name === 'string' && /^\\s*_(top|parent)\\s*$/i.test(name)) {\n"
+	"          w = /^\\s*_top\\s*$/i.test(name) ? g.top : g.parent;\n"
+	"          if (url === undefined || url === null || String(url) === '') return w;\n"
+	"          u = resolveURL(url);\n"
+	"          return u !== null && navigateTarget(name, u, null, undefined, false) ? w : null;\n"
 	"        }\n"
 	"        w = namedFrame(name);\n"
 	"        if (w) {\n"
@@ -1815,7 +1823,8 @@ static const char prelude_source_5[] =
 	"          get: function (t, k) {\n"
 	"            var w = current();\n"
 	"            if (w === null) return k === 'closed' ? true : (k === 'postMessage' ? post : ((k === 'parent' || k === 'top') ? null : undefined));\n"
-	"            if (native.windowOutOfReach(w)) return viewGet(w, k, proxy, post);\n"
+	"            if (native.windowOutOfReach(w)) return viewGet(w, k, proxy, post);\n";
+static const char prelude_source_6[] =
 	"            if (k === 'window' || k === 'self' || k === 'frames') return proxy;\n"
 	"            return method(w, REFLECT_GET(w, k));\n"
 	"          },\n"
@@ -1825,8 +1834,7 @@ static const char prelude_source_5[] =
 	"            if (native.windowOutOfReach(w)) throw viewBlocked();\n"
 	"            return REFLECT_SET(w, k, v);\n"
 	"          },\n"
-	"          has: function (t, k) { var w = current(); if (w === null) return false; return native.windowOutOfReach(w) ? viewShown(k) : REFLECT_HAS(w, k); },\n";
-static const char prelude_source_6[] =
+	"          has: function (t, k) { var w = current(); if (w === null) return false; return native.windowOutOfReach(w) ? viewShown(k) : REFLECT_HAS(w, k); },\n"
 	"          ownKeys: function () { var w = current(); return outside(w) ? [] : REFLECT_OWN_KEYS(w); },\n"
 	"          getOwnPropertyDescriptor: function (t, k) {\n"
 	"            var w = current(), d;\n"
@@ -2089,7 +2097,8 @@ static const char prelude_source_6[] =
 	"        return { brands: values.brands(), mobile: false, platform: osName };\n"
 	"      }\n"
 	"    }\n"
-	"    // The members in the order the interface lists them, the constructor last.\n"
+	"    // The members in the order the interface lists them, the constructor last.\n";
+static const char prelude_source_7[] =
 	"    delete NavigatorUAData.prototype.constructor;\n"
 	"    Object.defineProperties(NavigatorUAData.prototype, {\n"
 	"      brands: { enumerable: true }, mobile: { enumerable: true }, platform: { enumerable: true },\n"
@@ -2097,8 +2106,7 @@ static const char prelude_source_6[] =
 	"      constructor: { value: NavigatorUAData, writable: true, configurable: true, enumerable: false }\n"
 	"    });\n"
 	"    tag(NavigatorUAData, 'NavigatorUAData');\n"
-	"    def(g, 'NavigatorUAData', NavigatorUAData);\n";
-static const char prelude_source_7[] =
+	"    def(g, 'NavigatorUAData', NavigatorUAData);\n"
 	"    Object.defineProperty(g.Navigator ? g.Navigator.prototype : Object.getPrototypeOf(g.navigator), 'userAgentData', {\n"
 	"      get: function userAgentData() { return secureContext() ? new NavigatorUAData(token) : undefined; }, enumerable: true, configurable: true\n"
 	"    });\n"
@@ -2400,7 +2408,8 @@ static const char prelude_source_7[] =
 	"    class PerformanceObserver {\n"
 	"      constructor(f) { hidden(this, '_f', f); }\n"
 	"      observe() {}\n"
-	"      disconnect() {}\n"
+	"      disconnect() {}\n";
+static const char prelude_source_8[] =
 	"      takeRecords() { return []; }\n"
 	"    }\n"
 	"    PerformanceObserver.supportedEntryTypes = [];\n"
@@ -2409,8 +2418,7 @@ static const char prelude_source_7[] =
 	"  // ---- Largest Contentful Paint: after each frame that follows a change, the largest text or image painted so far\n"
 	"  // (its visible area, an image's scaled down to its natural one) becomes an entry for the observers of the type.\n"
 	"  (function () {\n"
-	"    var Native = g.PerformanceObserver, Entry = g.PerformanceEntry;\n";
-static const char prelude_source_8[] =
+	"    var Native = g.PerformanceObserver, Entry = g.PerformanceEntry;\n"
 	"    if (typeof Native !== 'function' || g.LargestContentfulPaint) return;\n"
 	"    var TYPE = 'largest-contentful-paint';\n"
 	"    var buffer = [], observers = new Set(), largest = 0, active = false, scheduled = false;\n"
@@ -2693,12 +2701,12 @@ static const char prelude_source_8[] =
 	"      configurable: true, enumerable: true\n"
 	"    });\n"
 	"  })();\n"
-	"  // Custom elements (https://html.spec.whatwg.org/multipage/custom-elements.html): definitions, upgrades of the elements in the\n"
+	"  // Custom elements (https://html.spec.whatwg.org/multipage/custom-elements.html): definitions, upgrades of the elements in the\n";
+static const char prelude_source_9[] =
 	"  // document and in shadow trees, creation by createElement and by `new`, and the connected, disconnected and attribute callbacks\n"
 	"  // (the last three from a MutationObserver, so a little after the change).\n"
 	"  if (!g.customElements && typeof g.HTMLElement === 'function' && typeof document !== 'undefined') (function () {\n"
-	"    var Native = g.HTMLElement, NS = 'http://www.w3.org/1999/xhtml';\n";
-static const char prelude_source_9[] =
+	"    var Native = g.HTMLElement, NS = 'http://www.w3.org/1999/xhtml';\n"
 	"    var byName = new Map(), byCtor = new Map(), waiting = new Map(), pending = null, observed = new WeakMap(), live = new WeakSet(), touched = null;\n"
 	"    var createElement = document.createElement, createElementNS = document.createElementNS;\n"
 	"    function validName(name) {\n"
@@ -2981,13 +2989,13 @@ static const char prelude_source_9[] =
 	"    }\n"
 	"    tag(PromiseRejectionEvent, 'PromiseRejectionEvent');\n"
 	"    def(g, 'PromiseRejectionEvent', PromiseRejectionEvent);\n"
-	"  }\n"
+	"  }\n";
+static const char prelude_source_10[] =
 	"  // ---- CSSOM rule objects.  The engine keeps each top-level rule of a sheet as source text (native.ruleInfo, native.ruleReplace);\n"
 	"  // the objects here are parsed from that text, and any change to one is written back as the rule's canonical text.\n"
 	"  if (typeof document !== 'undefined' && typeof g.CSSStyleSheet === 'function' && !g.CSSPositionTryRule) (function () {\n"
 	"    var RK = {};\n"
-	"    var SheetProto = g.CSSStyleSheet.prototype;\n";
-static const char prelude_source_10[] =
+	"    var SheetProto = g.CSSStyleSheet.prototype;\n"
 	"    var nativeRules = Object.getOwnPropertyDescriptor(SheetProto, 'cssRules');\n"
 	"    if (!nativeRules || !nativeRules.get) return;\n"
 	"    var nativeInsert = SheetProto.insertRule;\n"
@@ -3328,7 +3336,8 @@ static const char prelude_source_10[] =
 	"    tag(CSSNamespaceRule, 'CSSNamespaceRule');\n"
 	"    class CSSImportRule extends CSSRule {\n"
 	"      get href() { var m = /^(?:url\\(\\s*[\"']?([^\"')]*)[\"']?\\s*\\)|[\"']([^\"']*)[\"'])/.exec(this._prelude); return m ? (m[1] !== undefined ? m[1] : m[2]) : ''; }\n"
-	"      get media() { return { mediaText: '', length: 0 }; }\n"
+	"      get media() { return { mediaText: '', length: 0 }; }\n";
+static const char prelude_source_11[] =
 	"      get styleSheet() { return null; }\n"
 	"      get layerName() { return null; }\n"
 	"      get supportsText() { return null; }\n"
@@ -3341,8 +3350,7 @@ static const char prelude_source_10[] =
 	"        return this._list;\n"
 	"      }\n"
 	"    }\n"
-	"    tag(CSSKeyframesRule, 'CSSKeyframesRule');\n";
-static const char prelude_source_11[] =
+	"    tag(CSSKeyframesRule, 'CSSKeyframesRule');\n"
 	"    class CSSKeyframeRule extends CSSRule {\n"
 	"      get keyText() { return this._prelude; }\n"
 	"      get style() { if (!this._proxy) hidden(this, '_proxy', declProxy(this)); return this._proxy; }\n"
@@ -3671,12 +3679,12 @@ static const char prelude_source_11[] =
 	"        return sheetList(this);\n"
 	"      },\n"
 	"      enumerable: true, configurable: true\n"
-	"    });\n"
+	"    });\n";
+static const char prelude_source_12[] =
 	"    // A rule that cannot be one is refused here (the engine's list keeps what it can parse).\n"
 	"    SheetProto.insertRule = function insertRule(rule, index) {\n"
 	"      var r = parseRule(String(rule));\n"
-	"      if (r.at === 'position-try' && !/^--[^\\s,{}]+$/.test(r.prelude)) throw new DOMException('The input is not one supported CSS rule.', 'SyntaxError');\n";
-static const char prelude_source_12[] =
+	"      if (r.at === 'position-try' && !/^--[^\\s,{}]+$/.test(r.prelude)) throw new DOMException('The input is not one supported CSS rule.', 'SyntaxError');\n"
 	"      return arguments.length > 1 ? nativeInsert.call(this, rule, index) : nativeInsert.call(this, rule);\n"
 	"    };\n"
 	"    def(SheetProto, 'insertRule', SheetProto.insertRule);\n"
@@ -3950,13 +3958,13 @@ static const char prelude_source_12[] =
 	"      }\n"
 	"      if (ns === NS_SVG && name === 'a') return el.hasAttribute('href') || el.hasAttributeNS(NS_XLINK, 'href');\n"
 	"      return false;\n"
-	"    }\n"
+	"    }\n";
+static const char prelude_source_13[] =
 	"    function fire(el, type, related) {\n"
 	"      var ev;\n"
 	"      try { ev = new FocusEvent(type, { relatedTarget: related, bubbles: false }); } catch (e) { ev = new Event(type); }\n"
 	"      el.dispatchEvent(ev);\n"
-	"      try { el.dispatchEvent(new FocusEvent(type === 'focus' ? 'focusin' : 'focusout', { relatedTarget: related, bubbles: true })); } catch (e) { /* no FocusEvent */ }\n";
-static const char prelude_source_13[] =
+	"      try { el.dispatchEvent(new FocusEvent(type === 'focus' ? 'focusin' : 'focusout', { relatedTarget: related, bubbles: true })); } catch (e) { /* no FocusEvent */ }\n"
 	"    }\n"
 	"    function member(P, name, value) {\n"
 	"      Object.defineProperty(P, name, { value: value, writable: true, configurable: true, enumerable: true });\n"
@@ -4272,7 +4280,8 @@ static const char prelude_source_13[] =
 	"  if (typeof document !== 'undefined' && typeof g.Element === 'function' && !g.Element.prototype.animate) (function () {\n"
 	"    var ANIM = {};\n"
 	"    function deferred() {\n"
-	"      var d = {};\n"
+	"      var d = {};\n";
+static const char prelude_source_14[] =
 	"      d.promise = new Promise(function (resolve, reject) { d.resolve = resolve; d.reject = reject; });\n"
 	"      return d;\n"
 	"    }\n"
@@ -4280,8 +4289,7 @@ static const char prelude_source_13[] =
 	"    class Animation extends EventTarget {\n"
 	"      constructor(key, target, keyframes, options) {\n"
 	"        if (key !== ANIM) throw new TypeError('Illegal constructor');\n"
-	"        super();\n";
-static const char prelude_source_14[] =
+	"        super();\n"
 	"        var o = typeof options === 'number' ? { duration: options } : (options || {});\n"
 	"        hidden(this, '_target', target);\n"
 	"        hidden(this, '_keyframes', keyframes);\n"
@@ -4583,12 +4591,12 @@ static const char prelude_source_14[] =
 	"        this.oncancel = null;\n"
 	"        hidden(this, '_ready', Promise.resolve(this));\n"
 	"        hidden(this, '_finished', new Promise(function () {}));\n"
-	"      }\n"
+	"      }\n";
+static const char prelude_source_15[] =
 	"      get effect() {\n"
 	"        var a = this, style = this._style;\n"
 	"        return {\n"
-	"          target: document.documentElement, pseudoElement: this._pseudo,\n";
-static const char prelude_source_15[] =
+	"          target: document.documentElement, pseudoElement: this._pseudo,\n"
 	"          getTiming: function () { return { delay: vtTimeAt(style.animationDelay, a._index), endDelay: 0, fill: 'both', iterations: 1, duration: vtTimeAt(style.animationDuration, a._index), direction: 'normal', easing: style.animationTimingFunction }; },\n"
 	"          getComputedTiming: function () { return { progress: 0, currentIteration: 0 }; },\n"
 	"          getKeyframes: function () { return []; }\n"
@@ -4908,11 +4916,11 @@ static const char prelude_source_15[] =
 	"          continue;\n"
 	"        }\n"
 	"        if (FILTER_ARGS[m[1]] === undefined) return null;\n"
-	"        arg = m[2].trim();\n"
+	"        arg = m[2].trim();\n";
+static const char prelude_source_16[] =
 	"        if (FILTER_ARGS[m[1]][0] === 'len') {\n"
 	"          if (!/^[+-]?[\\d.]+(?:e[+-]?\\d+)?px$/i.test(arg)) return null;\n"
-	"          arg = parseFloat(arg);\n";
-static const char prelude_source_16[] =
+	"          arg = parseFloat(arg);\n"
 	"        } else if (FILTER_ARGS[m[1]][0] === 'deg') {\n"
 	"          if (!/^[+-]?[\\d.]+(?:e[+-]?\\d+)?deg$/i.test(arg)) return null;\n"
 	"          arg = parseFloat(arg);\n"
@@ -5210,10 +5218,10 @@ static const char prelude_source_16[] =
 	"          dur = seconds(nth(cs.getPropertyValue('transition-duration'), index));\n"
 	"          delay = seconds(nth(cs.getPropertyValue('transition-delay'), index));\n"
 	"          behavior = nth(cs.getPropertyValue('transition-behavior'), index);\n"
-	"          timing = nth(cs.getPropertyValue('transition-timing-function'), index);\n"
-	"          if (dur + delay > 0 && (behavior === 'allow-discrete' || interpolable(type, last, base))) {\n"
-	"            from = last;\n";
+	"          timing = nth(cs.getPropertyValue('transition-timing-function'), index);\n";
 static const char prelude_source_17[] =
+	"          if (dur + delay > 0 && (behavior === 'allow-discrete' || interpolable(type, last, base))) {\n"
+	"            from = last;\n"
 	"            tr = st.trans[prop] = { from: from, to: base, dur: dur, delay: delay, timing: timing, start: nowSeconds(), type: type, discrete: type === 'discrete' };\n"
 	"            current = transitionAt(tr, el, prop);\n"
 	"            if (current === null) { delete st.trans[prop]; current = base; }\n"
@@ -5508,9 +5516,9 @@ static const char prelude_source_17[] =
 	"      set: function (v) { this.setAttribute('srcdoc', String(v)); },\n"
 	"      configurable: true, enumerable: true\n"
 	"    });\n"
-	"  }\n"
-	"  // ---- An iframe's src or srcdoc set from a script: the frame's own navigate event fires first, and may cancel the load.\n";
+	"  }\n";
 static const char prelude_source_18[] =
+	"  // ---- An iframe's src or srcdoc set from a script: the frame's own navigate event fires first, and may cancel the load.\n"
 	"  (function () {\n"
 	"    var proto = typeof g.HTMLIFrameElement === 'function' ? g.HTMLIFrameElement.prototype : null;\n"
 	"    function wrap(name) {\n"
@@ -5828,10 +5836,10 @@ static const char prelude_source_18[] =
 	"        while (peek().k === 'name' && peek().v === 'or') { pos++; a = { t: 'or', a: a, b: parseAnd() }; }\n"
 	"        return a;\n"
 	"      }\n"
-	"      function parseAnd() {\n"
-	"        var a = parseEq();\n"
-	"        while (peek().k === 'name' && peek().v === 'and') { pos++; a = { t: 'and', a: a, b: parseEq() }; }\n";
+	"      function parseAnd() {\n";
 static const char prelude_source_19[] =
+	"        var a = parseEq();\n"
+	"        while (peek().k === 'name' && peek().v === 'and') { pos++; a = { t: 'and', a: a, b: parseEq() }; }\n"
 	"        return a;\n"
 	"      }\n"
 	"      function parseEq() {\n"
@@ -6217,9 +6225,9 @@ static const char prelude_source_19[] =
 	"          return list;\n"
 	"      }\n"
 	"    }\n"
-	"\n"
-	"    // ---- XPathResult\n";
+	"\n";
 static const char prelude_source_20[] =
+	"    // ---- XPathResult\n"
 	"    var TYPE_NAMES = ['ANY_TYPE', 'NUMBER_TYPE', 'STRING_TYPE', 'BOOLEAN_TYPE', 'UNORDERED_NODE_ITERATOR_TYPE', 'ORDERED_NODE_ITERATOR_TYPE',\n"
 	"      'UNORDERED_NODE_SNAPSHOT_TYPE', 'ORDERED_NODE_SNAPSHOT_TYPE', 'ANY_UNORDERED_NODE_TYPE', 'FIRST_ORDERED_NODE_TYPE'];\n"
 	"    var live = [];\n"
