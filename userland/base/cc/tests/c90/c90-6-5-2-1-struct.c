@@ -13,9 +13,10 @@
  * The bit-fields are laid out as the processor ABIs lay them out: within a
  * storage unit the first field takes the low-order bits on the little-endian
  * targets and the high-order bits on the big-endian ones (ppc32, ppc64,
- * m68k), a field does not cross the boundary of its declared type, and a
- * plain int bit-field is signed.  These are implementation-defined in the
- * standard.  The members are aligned as the ABIs say: i386 aligns double to
+ * m68k), a field does not cross the boundary of its declared type (on m68k
+ * it only has to lie in a window of the type's size that starts at a
+ * multiple of 2 bytes, so it may continue across a unit), and a plain int
+ * bit-field is signed.  These are implementation-defined in the standard.  The members are aligned as the ABIs say: i386 aligns double to
  * 4, and m68k aligns every type wider than a byte to 2.
  */
 
@@ -120,11 +121,19 @@ union with_gap {
 	unsigned int whole;
 };
 
-/* A structure whose second field cannot fit in the unit of the first and so starts a new unit. */
+/* A structure whose second field does not fit in the rest of the unit of the first. */
 struct crossing {
 	unsigned int first : 30;
 	unsigned int second : 6;
 };
+
+#if defined(__m68k__)
+/* The crossing structure overlaid with its bytes, to show where its fields are placed. */
+union crossing_bytes {
+	struct crossing fields;
+	unsigned char bytes[6];
+};
+#endif
 
 /* A structure with a zero-width bit-field that forces the next field to the next unit. */
 struct zero_width {
@@ -374,6 +383,10 @@ check_bit_field_layout(void)
 	union with_gap gap;
 	struct crossing crossing;
 	struct zero_width zero_width;
+#if defined(__m68k__)
+	union crossing_bytes crossing_bytes;
+	int index;
+#endif
 
 	/* Fills the overlay unions through their bit-fields. */
 	nibbles.whole = 0;
@@ -396,10 +409,24 @@ check_bit_field_layout(void)
 	C90_CHECK(gap.parts.first == 0xa);
 	C90_CHECK(gap.parts.second == 0xb);
 
-	/* 6.5.2.1: a bit-field that does not fit in the rest of the unit goes to the next unit, so the two units give eight bytes (six on m68k, whose next window starts two bytes on). */
+	/* 6.5.2.1: a bit-field that does not fit in the rest of the unit goes to the next unit, so the two units give eight bytes. */
+	/* On m68k it needs only a window of four bytes that starts at a multiple of two, so it continues across the unit and the structure takes six bytes. */
 	C90_CHECK(crossing.first == 1);
 	C90_CHECK(crossing.second == 2);
 	C90_CHECK(sizeof(struct crossing) == SIZE_CROSSING);
+#if defined(__m68k__)
+	/* The first field is bits 0 to 29 from the high end and the second bits 30 to 35, so the second one lies across the fourth and the fifth byte. */
+	for (index = 0; index < 6; index++)
+		crossing_bytes.bytes[index] = 0;
+	crossing_bytes.fields.first = 1;
+	crossing_bytes.fields.second = 2;
+	C90_CHECK(crossing_bytes.bytes[0] == 0x00);
+	C90_CHECK(crossing_bytes.bytes[1] == 0x00);
+	C90_CHECK(crossing_bytes.bytes[2] == 0x00);
+	C90_CHECK(crossing_bytes.bytes[3] == 0x04);
+	C90_CHECK(crossing_bytes.bytes[4] == 0x20);
+	C90_CHECK(crossing_bytes.bytes[5] == 0x00);
+#endif
 
 	/* 6.5.2.1: a bit-field of width zero ends the current unit, so the next field starts a new one (at the next multiple of the alignment of int, two bytes on m68k). */
 	C90_CHECK(zero_width.first == 3);

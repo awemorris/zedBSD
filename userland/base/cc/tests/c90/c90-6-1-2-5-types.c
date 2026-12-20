@@ -12,7 +12,6 @@
  */
 
 #include <limits.h>
-#include <float.h>
 
 #include "c90check.h"
 
@@ -139,10 +138,10 @@ check_sizes(void)
 	C90_CHECK(sizeof(double) == 8);
 
 	/* 6.1.2.5: long double is binary64, as wide as double, on some targets, and the x87 or binary128 format in 16 bytes on the others. */
-#if LDBL_MANT_DIG == DBL_MANT_DIG
-	C90_CHECK(sizeof(long double) == 8);
-#else
+#if defined(__x86_64__) || defined(__aarch64__) || defined(__riscv)
 	C90_CHECK(sizeof(long double) == 16);
+#else
+	C90_CHECK(sizeof(long double) == 8);
 #endif
 
 	/* 6.1.2.5: the range of the nonnegative values of a signed type fits the unsigned type of the same size. */

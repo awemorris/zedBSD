@@ -17,7 +17,6 @@
 
 #include <stddef.h>
 #include <limits.h>
-#include <float.h>
 
 #include "c90check.h"
 
@@ -255,10 +254,10 @@ check_basic_sizes(void)
 	C90_CHECK(sizeof(void *) == 4);
 	C90_CHECK(sizeof(function) == 4);
 #endif
-#if LDBL_MANT_DIG == DBL_MANT_DIG
-	C90_CHECK(sizeof(long double) == 8);
-#else
+#if defined(__x86_64__) || defined(__aarch64__) || defined(__riscv)
 	C90_CHECK(sizeof(long double) == 16);
+#else
+	C90_CHECK(sizeof(long double) == 8);
 #endif
 	C90_CHECK(sizeof(enum { SIZEOF_ONE = 1 }) == sizeof(int));
 
