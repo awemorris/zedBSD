@@ -1208,8 +1208,9 @@ canvas_native_read(
 
 	/*
 	 * A canvas something of another origin was drawn on may not be read.
-	 * Asked here, just before the pixels are copied, as the prelude's own
-	 * check comes before script it calls (an argument's valueOf) may draw.
+	 * Asked again here, just before the pixels are copied: script that runs
+	 * after the prelude's own check (a constructor the page replaced) may
+	 * have drawn one.
 	 */
 	if (!context->surface.origin_clean) {
 		status = bind_throw_dom(realm, "SecurityError", "Failed to execute 'getImageData' on 'CanvasRenderingContext2D': The canvas has been tainted by cross-origin data.");
