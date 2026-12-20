@@ -3022,6 +3022,13 @@ script_url_set(
 		return error;
 	}
 
+	/* A page does not take a URL of another origin, or one it cannot take without loading another document. */
+	if (!net_url_rewritable(&current, &next)) {
+		net_url_release(&current);
+		net_url_release(&next);
+		return EACCES;
+	}
+
 	/* A page that is not a local file does not become one (its location decides what local files it reads). */
 	local = strcmp(current.scheme, "file") == 0;
 	net_url_release(&current);

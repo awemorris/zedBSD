@@ -2099,3 +2099,45 @@ url_agent_make(
 		"Mozilla/5.0 (%s) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" WB_AGENT_FULL " Safari/537.36",
 		system);
 }
+
+/* Whether two parts of URLs are the same (a part one URL lacks is the same only as a part the other lacks). */
+static int
+url_same_part(
+	const char *a,
+	const char *b)
+{
+	if (a == NULL || b == NULL)
+		return a == b;
+	return strcmp(a, b) == 0;
+}
+
+/*
+ * Whether a document whose URL is document may take target as its URL
+ * without loading another document: the same scheme, user name, password,
+ * host and port, and then any path and query for http and https, the same
+ * path for file, and the same path and query for any other scheme (only
+ * the fragment changes).  A document's origin goes with its URL, so a URL
+ * of another origin is never one.
+ */
+int
+net_url_rewritable(
+	const struct net_url *document,
+	const struct net_url *target)
+{
+	/* The parts of the origin, and the credentials. */
+	if (!url_same_part(document->scheme, target->scheme) || !url_same_part(document->username, target->username) ||
+	    !url_same_part(document->password, target->password) || !url_same_part(document->host, target->host) ||
+	    document->port != target->port)
+		return 0;
+
+	/* A web URL: its path and query may change. */
+	if (strcmp(target->scheme, "http") == 0 || strcmp(target->scheme, "https") == 0)
+		return 1;
+
+	/* Any other: the path stays, and the query too unless it is a local file. */
+	if (document->opaque_path != target->opaque_path || !url_same_part(document->path, target->path))
+		return 0;
+	if (strcmp(target->scheme, "file") == 0)
+		return 1;
+	return url_same_part(document->query, target->query);
+}

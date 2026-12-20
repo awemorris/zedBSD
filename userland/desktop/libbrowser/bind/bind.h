@@ -532,7 +532,10 @@ struct bind_host {
 	void (*console)(void *context, int level, const char *text, size_t length);
 	const char *user_agent;
 	int (*location)(void *context, int part, struct wb_buffer *out);
-	/* Changes this document's URL (resolved against it) without loading another document. */
+	/*
+	 * Changes this document's URL (resolved against it) without loading another document; refused (EACCES) for a URL of
+	 * another origin, or one the document may not take.
+	 */
 	int (*url_set)(void *context, const char *href, size_t length);
 	int (*cookie_get)(void *context, struct wb_buffer *out);
 	int (*cookie_set)(void *context, const char *text, size_t length);
