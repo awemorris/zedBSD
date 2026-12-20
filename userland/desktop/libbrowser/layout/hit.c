@@ -26,6 +26,8 @@
  * positioned inline boxes is hit where it is painted.
  */
 
+#include <stdlib.h>
+
 #include "layout/layout.h"
 
 /* What a search looks for: text only, or text and then the topmost block. */
@@ -43,13 +45,21 @@ struct hit_flow {
 	const struct layout_box *atomic;
 };
 
+/* An item of a flex or grid container and its place among the children, to sort the items in the order they paint. */
+struct hit_slot {
+	const struct layout_box *box;
+	size_t index;
+};
+
 static const struct layout_box *hit_box(const struct layout_box *box, layout_unit x, layout_unit y, int depth);
 static const struct layout_box *hit_block(const struct layout_box *box, layout_unit x, layout_unit y, int depth);
 static void hit_flow_block(const struct layout_box *box, layout_unit x, layout_unit y, int depth, struct hit_flow *flow);
 static void hit_flow_inline(const struct layout_box *box, layout_unit x, layout_unit y, int depth, struct hit_flow *flow);
 static int hit_is_items(const struct layout_box *box);
 static const struct layout_box *hit_items(const struct layout_box *box, layout_unit x, layout_unit y, int depth, int text);
-static int hit_before(const struct layout_box *box, const struct layout_box *first, const struct layout_box *second);
+static const struct layout_box *hit_items_unsorted(const struct layout_box *box, layout_unit x, layout_unit y, int depth, int text);
+static int hit_item(const struct layout_box *item, layout_unit x, layout_unit y, int depth, int text, const struct layout_box **found);
+static int hit_slot_compare(const void *first, const void *second);
 static const struct layout_box *hit_lines(const struct layout_box *box, layout_unit x, layout_unit y);
 static const struct layout_box *hit_in(const struct layout_box *box, layout_unit x, layout_unit y, int what);
 static const struct layout_box *hit_inline_floats(const struct layout_box *box, layout_unit x, layout_unit y, int depth);
@@ -387,65 +397,138 @@ hit_items(
 	int depth,
 	int text)
 {
+	struct hit_slot *slots;
+	const struct layout_box *child;
+	const struct layout_box *found;
+	size_t count;
+	size_t index;
+	int ordered;
+
+	/* The number of items, and whether any of them is moved by order. */
+	count = 0;
+	ordered = 0;
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->style->order != 0)
+			ordered = 1;
+		count++;
+	}
+	if (count == 0)
+		return NULL;
+
+	/* The items in document order (without memory for them, searched without the list). */
+	slots = malloc(count * sizeof(*slots));
+	if (slots == NULL)
+		return hit_items_unsorted(box, x, y, depth, text);
+	index = 0;
+	for (child = box->first_child; child != NULL; child = child->next) {
+		slots[index].box = child;
+		slots[index].index = index;
+		index++;
+	}
+
+	/* Then in the order they paint: by order, then in document order. */
+	if (ordered)
+		qsort(slots, count, sizeof(*slots), hit_slot_compare);
+
+	/* From the item painted last. */
+	found = NULL;
+	for (index = count; index > 0; index--) {
+		if (hit_item(slots[index - 1U].box, x, y, depth, text, &found))
+			break;
+	}
+	free(slots);
+	return found;
+}
+
+/* Searches a container's items from the last in order painting without a list of them, each step taking the item that paints last among those not yet searched. */
+static const struct layout_box *
+hit_items_unsorted(
+	const struct layout_box *box,
+	layout_unit x,
+	layout_unit y,
+	int depth,
+	int text)
+{
 	const struct layout_box *found;
 	const struct layout_box *best;
 	const struct layout_box *child;
-	const struct layout_box *limit_child;
+	size_t best_index;
+	size_t limit_index;
+	size_t index;
+	int best_order;
 	int limit_order;
 	int limit_set;
-	int order;
 
-	/* Each step takes the item that paints last among those not yet searched. */
 	limit_set = 0;
-	limit_child = NULL;
 	limit_order = 0;
+	limit_index = 0;
+	found = NULL;
 	for (;;) {
+		/* The item painting last before the one searched last (a later one of the same order paints over an earlier). */
 		best = NULL;
-		order = 0;
-		for (child = box->first_child; child != NULL; child = child->next) {
-			if (limit_set && (child == limit_child || child->style->order > limit_order || (child->style->order == limit_order && !hit_before(box, child, limit_child))))
+		best_order = 0;
+		best_index = 0;
+		index = 0;
+		for (child = box->first_child; child != NULL; child = child->next, index++) {
+			if (limit_set && (child->style->order > limit_order || (child->style->order == limit_order && index >= limit_index)))
 				continue;
-			if (best == NULL || child->style->order > order || (child->style->order == order && hit_before(box, best, child))) {
+			if (best == NULL || child->style->order >= best_order) {
 				best = child;
-				order = child->style->order;
+				best_order = child->style->order;
+				best_index = index;
 			}
 		}
 		if (best == NULL)
 			return NULL;
-		/* A layered item is painted over the flow and is searched by its own layer, not under a block (the layers are searched by the caller). */
-		found = NULL;
-		if (text)
-			found = hit_box(best, x, y, depth + 1);
-		else if (!layout_is_layered(best))
-			found = hit_block(best, x, y, depth + 1);
-		if (found != NULL)
+		if (hit_item(best, x, y, depth, text, &found))
 			return found;
-
-		/* An item over the point without text of its own covers the ones under it (one the pointer passes through does not). */
-		if (text && hit_target(best) && x >= best->x && x < best->x + best->border[CSS_LEFT] + best->padding[CSS_LEFT] + best->width + best->padding[CSS_RIGHT] + best->border[CSS_RIGHT] &&
-		    y >= best->y && y < best->y + best->border[CSS_TOP] + best->padding[CSS_TOP] + best->height + best->padding[CSS_BOTTOM] + best->border[CSS_BOTTOM])
-			return NULL;
 		limit_set = 1;
-		limit_child = best;
-		limit_order = best->style->order;
+		limit_order = best_order;
+		limit_index = best_index;
 	}
 }
 
-/* Tells whether a child comes before another among a box's children. */
+/* Searches one item of a container; tells whether the search ends there (the box found, or an item without text over the point). */
 static int
-hit_before(
-	const struct layout_box *box,
-	const struct layout_box *first,
-	const struct layout_box *second)
+hit_item(
+	const struct layout_box *item,
+	layout_unit x,
+	layout_unit y,
+	int depth,
+	int text,
+	const struct layout_box **found)
 {
-	const struct layout_box *child;
+	/* A layered item is painted over the flow and is searched by its own layer, not under a block (the layers are searched by the caller). */
+	*found = NULL;
+	if (text)
+		*found = hit_box(item, x, y, depth + 1);
+	else if (!layout_is_layered(item))
+		*found = hit_block(item, x, y, depth + 1);
+	if (*found != NULL)
+		return 1;
 
-	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child == first)
-			return 1;
-		if (child == second)
-			return 0;
-	}
+	/* An item over the point without text of its own covers the ones under it (one the pointer passes through does not). */
+	if (text && hit_target(item) && x >= item->x && x < item->x + item->border[CSS_LEFT] + item->padding[CSS_LEFT] + item->width + item->padding[CSS_RIGHT] + item->border[CSS_RIGHT] &&
+	    y >= item->y && y < item->y + item->border[CSS_TOP] + item->padding[CSS_TOP] + item->height + item->padding[CSS_BOTTOM] + item->border[CSS_BOTTOM])
+		return 1;
+	return 0;
+}
+
+/* Orders two items of a container as they paint: by order, then in document order. */
+static int
+hit_slot_compare(
+	const void *first,
+	const void *second)
+{
+	const struct hit_slot *one;
+	const struct hit_slot *other;
+
+	one = first;
+	other = second;
+	if (one->box->style->order != other->box->style->order)
+		return one->box->style->order < other->box->style->order ? -1 : 1;
+	if (one->index != other->index)
+		return one->index < other->index ? -1 : 1;
 	return 0;
 }
 
