@@ -475,10 +475,10 @@
           function (r) { if (rejected) return; rejected = true; failure(r); });
       }
     }
-    // A document that is being left (its frame loads another document) refuses further navigations; one that is
-    // still on its initial about:blank has no navigate events, activation or entry state of its own.
-    var unloading = false;
-    function active() { return native.fullyActive() && !unloading; }
+    // A document stays active while its frame loads another one, until that one replaces it (a response that brings no
+    // document, such as 204, leaves it as it was, and a later navigation replaces the one under way); one that is still
+    // on its initial about:blank has no navigate events, activation or entry state of its own.
+    function active() { return native.fullyActive(); }
     // A document with an opaque origin has no navigation API: its calls return promises that never settle and fire nothing.
     function neverSettles() { return { committed: new Promise(function () {}), finished: new Promise(function () {}) }; }
     function initialBlank() { return native.initialBlank(); }
@@ -486,8 +486,11 @@
     function packEntry(e) {
       return { url: urlOf(e), key: e.key, id: e.id, navState: e.navState, classic: e.classic, scrollMode: e.scrollMode, docId: e.docId, noRef: e.noRef };
     }
+    // The step a navigation under way adds to the top-level page's joint session history, recorded once this document is
+    // left for it (a navigation replaced by another, or one whose response brings no document, adds none).
+    var pendingJoint = null;
     function leaveForDocument(o) {
-      var frame = null, list, target, index, old, h;
+      var frame = null, list, target, index, old, h, step = null;
       frame = native.frameElement();
       if (o.formData || (o.downloadRequest !== undefined && o.downloadRequest !== null)) return false;
       // A top-level window: the program loads the other document in its place (a traversal is the program's history's own).
@@ -501,7 +504,7 @@
       if (o.type === 'push') {
         target = makeEntry(o.url, o.navState, null, old);
         target.docId = uuid();
-        jointRecord(old.key, target.key);
+        step = [old.key, target.key];
         list.splice(current + 1);
         list.push(target);
         index = list.length - 1;
@@ -516,16 +519,16 @@
         index = entries.indexOf(o.entry);
       }
       h = { url: o.url, type: o.type, current: index, from: initialBlank() ? null : packEntry(old), entries: list.map(packEntry) };
+      pendingJoint = step;
       if (o.attribute) {
         // The frame's element sets the source: the document loads from the attribute, with these entries.
         Object.defineProperty(frame, '__zedNav', { value: h, writable: true, configurable: true, enumerable: false });
         return true;
       }
-      if (!initialBlank()) unloading = true;
       Object.defineProperty(frame, '__zedNav', { value: h, writable: true, configurable: true, enumerable: false });
       if (native.navigateFrame(o.url)) return true;
-      unloading = false;
       delete frame.__zedNav;
+      pendingJoint = null;
       return false;
     }
     // The frame's element sets another source (the src or srcdoc attribute): the document that loads there gets this one's
@@ -533,7 +536,8 @@
     // A document put in the pages kept for the history (persisted) is not left: nothing is handed over.
     g.addEventListener('pagehide', function (e) {
       var frame, url, base, old, list, target, index;
-      if (unloading || e.persisted) return;
+      if (pendingJoint) { jointRecord(pendingJoint[0], pendingJoint[1]); pendingJoint = null; }
+      if (e.persisted) return;
       frame = native.frameElement();
       if (!frame || frame.__zedNav || initialBlank()) return;
       if (frame.getAttribute('srcdoc') !== null) {
@@ -743,8 +747,9 @@
     // cancelled the navigation.
     function attributeNavigate(url) {
       var frame = native.frameElement();
-      if (!frame || !native.fullyActive() || unloading) return true;
+      if (!frame || !native.fullyActive()) return true;
       delete frame.__zedNav;
+      pendingJoint = null;
       fireNavigate({ type: 'push', url: url, navState: null, sameDocument: false, attribute: true });
       return !!frame.__zedNav || initialBlank();
     }
