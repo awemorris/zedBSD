@@ -93,6 +93,8 @@ struct remote_entry {
 	size_t mime_length;
 	unsigned char *body;
 	size_t length;
+	/* The frame's target name (a response). */
+	char *name;
 	struct bind_tape tape;
 	uint64_t port;
 	uint64_t serial;
@@ -450,13 +452,15 @@ view_remotes_load(
 		mime = response->mime;
 	entry.mime = remote_strdup(mime, response->mime_length);
 	entry.mime_length = response->mime_length;
+	if (response->name != NULL)
+		entry.name = remote_strdup(response->name, response->name_length);
 	body_size = response->length;
 	if (body_size == 0)
 		body_size = 1U;
 	entry.body = malloc(body_size);
 	entry.length = response->length;
 	bind_tape_init(&entry.tape);
-	if (entry.url == NULL || entry.mime == NULL || entry.body == NULL) {
+	if (entry.url == NULL || entry.mime == NULL || entry.body == NULL || (response->name != NULL && entry.name == NULL)) {
 		remote_entry_free(&entry);
 		return ENOMEM;
 	}
@@ -1881,6 +1885,7 @@ remote_entry_free(
 	/* Its strings, its bytes and its tape. */
 	free(entry->url);
 	free(entry->mime);
+	free(entry->name);
 	free(entry->body);
 	bind_tape_release(&entry->tape);
 	free(entry->origin);
@@ -2159,6 +2164,8 @@ remote_show(
 	/* The document, its scripts run (one asked to end is no error). */
 	agent = vm_heap_agent(made->heap);
 	vm_agent_task_begin(agent);
+	if (entry->name != NULL && entry->name[0] != '\0')
+		(void)bind_window_set_target_name(made->window, entry->name, strlen(entry->name));
 	error = page_load_bytes(made, entry->body, entry->length, entry->url, entry->mime, entry->mime_length);
 	vm_agent_task_end(agent);
 	(void)error;

@@ -1571,6 +1571,27 @@ bind_window_of(
 }
 
 /*
+ * Sets the name of a window that no frame element holds the name of.
+ */
+int
+bind_window_set_target_name(
+	struct bind_window *window,
+	const char *utf8,
+	size_t length)
+{
+	struct vm_string *name;
+
+	/* The name is the string of the bytes given. */
+	name = vm_string_from_utf8(window->realm->heap, utf8, length);
+	if (name == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the window has its name. */
+	window->target_name = name;
+	return 0;
+}
+
+/*
  * Makes the interfaces and the window's own properties on the global
  * object.
  */
@@ -2716,6 +2737,8 @@ window_trace(
 	/* Initial blank fallback metadata belongs to this managed owner. */
 	if (window->base_url != NULL)
 		vm_heap_mark(heap, &window->base_url->cell);
+	if (window->target_name != NULL)
+		vm_heap_mark(heap, &window->target_name->cell);
 
 	/* Saved child Windows retain their ancestors and their connected frame. */
 	if (window->parent_global != NULL)

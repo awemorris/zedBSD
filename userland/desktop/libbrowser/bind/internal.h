@@ -308,6 +308,8 @@ struct bind_window {
 	unsigned context_depth;
 	/* Initial blank children retain the actual inherited fallback base URL. */
 	struct vm_string *base_url;
+	/* The window's name (window.name) when no frame element holds it: a top-level window's, or a window of another agent's frame. */
+	struct vm_string *target_name;
 	struct dom_document *document;
 	struct bind_host host;
 	/* This child-only C cache owns engine storage without registering VM roots. */
@@ -740,6 +742,7 @@ int bind_document_url(struct dom_document *document, int use_base, struct wb_buf
 int bind_inline_source(struct bind_window *window, vm_value *source);
 int bind_frame_location(struct bind_window *window, int part, struct wb_buffer *out);
 int bind_frame_sandboxed(struct dom_element *element);
+void bind_frame_name_start(struct dom_element *element);
 int bind_frame_scripts_allowed(struct dom_element *element);
 int bind_window_view(struct bind_window *viewer, struct bind_window *target, vm_value *result);
 int bind_window_reachable(struct bind_window *viewer, struct bind_window *target);
@@ -929,6 +932,7 @@ int bind_scroll_to_fragment(struct bind_window *window, const struct wb_buffer *
 
 /* The window and the shared helpers (window.c). */
 struct bind_window *bind_window_of(struct vm_realm *realm);
+int bind_window_set_target_name(struct bind_window *window, const char *utf8, size_t length);
 int bind_window_install(struct bind_window *window);
 int bind_throw_illegal(struct vm_realm *realm);
 int bind_illegal_constructor(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
