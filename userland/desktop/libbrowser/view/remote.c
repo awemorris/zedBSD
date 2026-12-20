@@ -68,6 +68,9 @@
 /* The most entries a frame's inbox holds (a message more is dropped). */
 #define REMOTE_INBOX_MAX	4096U
 
+/* The most entries the queue to the view's agent holds before a message for a message port's end is refused. */
+#define REMOTE_UP_MAX		4096U
+
 /* What waits in a frame's inbox. */
 enum remote_entry_kind {
 	REMOTE_ENTRY_LOAD,
@@ -246,7 +249,7 @@ static int child_port_move(void *context, uint64_t id, int64_t next);
 static int child_port_claim(void *context, struct bind_window *window, uint64_t id, int64_t *next);
 static void child_port_close(void *context, uint64_t id);
 static void child_port_forget(void *context, struct bind_window *window);
-static int remote_route_view(void *context, void *runner, uint64_t id, int64_t seq, struct bind_tape *tape);
+static int remote_route_view(void *context, void *runner, uint64_t id, int64_t seq, struct bind_tape *tape, int bounded);
 static int remote_route_frame(void *context, uint64_t frame, uint64_t id, int64_t seq, struct bind_tape *tape, int bounded);
 static void remote_forget_page(struct view_remote *remote);
 static void remote_deliver_port(struct view_remotes *remotes, void *runner, struct remote_up *up);
@@ -1819,7 +1822,8 @@ remote_forget_page(
 
 /*
  * A message for a message port's end at home in a window of the view's agent
- * goes in the queue for the thread that runs the window (the frames' lock held).
+ * goes in the queue for the thread that runs the window (the frames' lock held);
+ * a bounded one is refused past the queue's bound (ENOBUFS).
  */
 static int
 remote_route_view(
@@ -1827,14 +1831,19 @@ remote_route_view(
 	void *runner,
 	uint64_t id,
 	int64_t seq,
-	struct bind_tape *tape)
+	struct bind_tape *tape,
+	int bounded)
 {
 	struct view_remotes *remotes;
 	struct remote_up up;
 	int status;
 
-	/* The entry has no frame: its tape and the end. */
+	/* A full queue takes no message being sent: the tape stays the caller's. */
 	remotes = context;
+	if (bounded && remotes->up.count >= REMOTE_UP_MAX)
+		return ENOBUFS;
+
+	/* The entry has no frame: its tape and the end. */
 	memset(&up, 0, sizeof(up));
 	up.kind = REMOTE_UP_PORT;
 	up.runner = runner;

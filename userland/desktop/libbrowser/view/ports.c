@@ -24,7 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The most messages that wait for one end in transit or in a frame's inbox (past it the end is cut: what is sent to it after is dropped). */
+/* The most messages that wait for one end in transit (past it the end is cut: what is sent to it after is dropped; a home's queue has its own bound). */
 #define PORTS_PENDING_MAX	4096U
 
 /* What an end is now. */
@@ -460,10 +460,10 @@ ports_find(
 /*
  * Routes a message to an end by the end's state.  Reports 0, when the tape is
  * the registry's from now on (gone, kept or queued), or ENOBUFS, when bounded
- * and the end's queue (in transit, or the inbox of its frame) is full: the
- * tape stays the caller's and the end is left as it was.  bounded is for a
- * message being sent; one that has a number already is never bounded.
- * Otherwise a message that cannot be kept or
+ * and the end's queue (in transit, the queue of the view's agent, or the
+ * inbox of its frame) is full: the tape stays the caller's and the end is
+ * left as it was.  bounded is for a message being sent; one that has a number
+ * already is never bounded.  Otherwise a message that cannot be kept or
  * queued for an end that is alive is dropped and the end closed: the numbers
  * would have a gap, and the end's home would wait for the message for ever.
  * The list of ends may move then, so no caller uses a pointer to an end after
@@ -511,7 +511,7 @@ ports_route(
 	frame = end->frame;
 	runner = end->runner;
 	if (frame == 0)
-		status = ports->route->to_view(ports->context, runner, id, seq, tape);
+		status = ports->route->to_view(ports->context, runner, id, seq, tape, bounded);
 	else
 		status = ports->route->to_frame(ports->context, frame, id, seq, tape, bounded);
 	if (status == ENOBUFS && bounded)
