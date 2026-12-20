@@ -184,6 +184,7 @@ enum bind_interface_index {
 	BIND_CANVAS_RENDERING_CONTEXT_2D,
 	BIND_CANVAS_GRADIENT,
 	BIND_CANVAS_PATTERN,
+	BIND_MATHML_ELEMENT,
 	BIND_INTERFACES
 };
 
@@ -631,6 +632,7 @@ extern const struct bind_interface bind_document_type_interface;
 extern const struct bind_interface bind_document_fragment_interface;
 extern const struct bind_interface bind_element_interface;
 extern const struct bind_interface bind_html_element_interface;
+extern const struct bind_interface bind_mathml_element_interface;
 int bind_details_queue_toggle(struct bind_window *window, struct dom_element *element);
 extern const struct bind_interface bind_window_interface;
 extern const struct bind_interface bind_event_interface;
@@ -838,6 +840,8 @@ int bind_anchor_rel_list_get(struct vm_realm *realm, vm_value this_value, const 
 int bind_anchor_rel_list_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_output_for_list_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_output_for_list_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_script_blocking_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_script_blocking_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_dataset(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_split_classes(struct vm_realm *realm, const struct vm_string *classes, struct vm_object *names);
 
@@ -918,6 +922,7 @@ int bind_remove_attribute_ns(struct vm_realm *realm, vm_value this_value, const 
 /* A legacy platform object's indices and names (collection.c). */
 int bind_legacy_index_key(vm_value key, uint32_t *index);
 int bind_legacy_name_visible(struct vm_object *object, vm_value key);
+extern const struct vm_native_operations bind_form_native;
 int bind_document_implementation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* Nodes (node.c). */
@@ -928,6 +933,8 @@ int bind_interface_prototype(struct bind_window *window, struct dom_document *do
 int bind_this_node(struct vm_realm *realm, vm_value this_value, struct dom_node **node);
 int bind_argument_node(struct vm_realm *realm, vm_value value, struct dom_node **node);
 int bind_text_content(const struct dom_node *node, struct wb_units *units);
+int bind_child_text_content(const struct dom_node *node, struct wb_units *units);
+int bind_replace_all_text(struct vm_realm *realm, struct dom_node *node, const uint16_t *units, size_t length);
 int bind_validate_replace_all(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node);
 int bind_validate_insert(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node, struct dom_node *reference);
 int bind_split_text(struct vm_realm *realm, struct dom_node *node, uint32_t offset, struct dom_node **created);
@@ -983,6 +990,7 @@ void bind_unit_end(void *unit);
 int bind_event_prepare(struct bind_window *window, struct dom_node *target, int interface, const char *type, unsigned flags, vm_value *event_value, vm_value *target_value, struct bind_event **event);
 int bind_event_construct(struct vm_realm *realm, int interface, const vm_value *args, unsigned count, vm_value *result, struct bind_event **event);
 int bind_event_init_mouse(struct vm_realm *realm, vm_value init, struct bind_event *event);
+int bind_event_init_related(struct vm_realm *realm, vm_value init, struct bind_event *event);
 int bind_event_is_mouse(int interface);
 
 /* The modifiers' getters of MouseEvent and KeyboardEvent, and the modifiers of an event's init (input.c). */

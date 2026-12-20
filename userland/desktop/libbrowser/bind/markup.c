@@ -611,10 +611,10 @@ markup_mark_scripts(
 	if (depth > 512)
 		return;
 
-	/* A script in the fragment is already started and remains inert. */
+	/* A script in the fragment is already started and remains inert; a fragment parser's script is not force-async. */
 	script = dom_element_is(node, DOM_NS_HTML, DOM_TAG_SCRIPT);
 	if (script)
-		node->flags |= DOM_NODE_SCRIPT_STARTED;
+		node->flags |= DOM_NODE_SCRIPT_STARTED | DOM_NODE_SCRIPT_ORDERED;
 
 	/* Marks ordinary children, and a template's separate contents. */
 	for (child = node->first_child; child != NULL; child = child->next)

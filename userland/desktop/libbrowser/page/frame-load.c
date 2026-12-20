@@ -18,6 +18,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The deepest chain of iframes the page goes through (the hit test's). */
+#define FRAME_DEPTH		16
+
 /* One pending response owns a stable precise root and copied metadata until its task ends. */
 struct frame_load {
 	struct page *page;
@@ -2182,6 +2185,8 @@ frame_make(
 	frame->tree = tree;
 	frame->refs = 1U;
 	status = page_lend_paint(page, &frame->list, tree);
+	if (status == 0)
+		status = page_paint_frame_focus(page, &frame->list, tree, bind_frame_child(&element->node)->document);
 	if (status != 0) {
 		paint_frame_release(frame);
 		return status;
@@ -2477,7 +2482,7 @@ page_hit_node_in(
 	node = layout_hit_node(tree, px, py);
 	left = 0;
 	top = 0;
-	for (depth = 0; node != NULL && depth < 16; depth++) {
+	for (depth = 0; node != NULL && depth < FRAME_DEPTH; depth++) {
 		element = (const struct dom_element *)node;
 		if (node->type != DOM_ELEMENT || element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IFRAME)
 			break;
@@ -2503,6 +2508,140 @@ page_hit_node_in(
 	*offset_y = (int)layout_to_px(top);
 	*found = tree;
 	return node;
+}
+
+/*
+ * Finds the iframe element that shows a document the page shows through its iframes of the same agent: NULL for the
+ * page's own document, or for a document it does not show (its window gone, or its iframe left its document).
+ * *shown says whether the page shows the document at all (its own, or through a chain of such iframes).
+ */
+struct dom_element *
+page_frame_owner(
+	struct page *page,
+	const struct dom_document *document,
+	int *shown)
+{
+	const struct dom_document *walk;
+	struct bind_window *window;
+	struct dom_element *element;
+	struct dom_element *owner;
+	int connected;
+	int depth;
+
+	/* The chain from the document up to the page's own. */
+	*shown = 0;
+	owner = NULL;
+	walk = document;
+	for (depth = 0; walk != NULL && depth <= FRAME_DEPTH; depth++) {
+		/* The page's own document ends the chain. */
+		if (walk == page->document) {
+			*shown = 1;
+			return owner;
+		}
+
+		/* A window still shown by its iframe, which is in its own document. */
+		window = walk->view;
+		if (window == NULL || window->detached || window->frame == NULL || window->document != walk)
+			return NULL;
+		element = window->frame;
+		if (bind_frame_child(&element->node) != window || element->node.document == NULL)
+			return NULL;
+		connected = dom_is_inclusive_ancestor(&element->node.document->node, &element->node);
+		if (!connected)
+			return NULL;
+
+		/* The first iframe is the document's own; the walk goes on to the document it is in. */
+		if (owner == NULL)
+			owner = element;
+		walk = element->node.document;
+	}
+
+	/* Too deep, or no document. */
+	return NULL;
+}
+
+/*
+ * Finds the document an iframe of the page shows in the page's agent (NULL for none: no document yet, or one of
+ * another agent).
+ */
+struct dom_document *
+page_frame_document(
+	struct page *page,
+	const struct dom_element *element)
+{
+	struct bind_window *window;
+	int shown;
+
+	window = bind_frame_child(&element->node);
+	if (window == NULL || window->detached || window->document == NULL)
+		return NULL;
+	(void)page_frame_owner(page, window->document, &shown);
+	if (!shown)
+		return NULL;
+	return window->document;
+}
+
+/*
+ * Finds the layout a document the page shows was last laid out in (the page's own, or its iframe's as it was painted)
+ * and how far that document is from the page's top left, in layout units (an iframe's content box, as page_hit_node_in
+ * counts it).  Returns 0 when the document has no layout.
+ */
+int
+page_frame_tree(
+	struct page *page,
+	const struct dom_document *document,
+	struct layout_tree **tree,
+	layout_unit *left,
+	layout_unit *top)
+{
+	const struct dom_element *chain[FRAME_DEPTH + 1];
+	const struct dom_document *walk;
+	struct layout_tree *at;
+	const struct layout_box *box;
+	struct frame_cache_entry *entry;
+	struct dom_element *owner;
+	int count;
+	int shown;
+
+	/* The page's own document. */
+	*tree = NULL;
+	*left = 0;
+	*top = 0;
+	if (!page->laid_out)
+		return 0;
+	if (document == page->document) {
+		*tree = &page->layout;
+		return 1;
+	}
+
+	/* The iframes from the document up to the page's own. */
+	count = 0;
+	walk = document;
+	while (walk != page->document) {
+		owner = page_frame_owner(page, walk, &shown);
+		if (owner == NULL || count > FRAME_DEPTH)
+			return 0;
+		chain[count] = owner;
+		count++;
+		walk = owner->node.document;
+	}
+
+	/* Down from the page's layout, each iframe's box and painted frame, as the hit test goes. */
+	at = &page->layout;
+	while (count > 0) {
+		count--;
+		box = layout_box_of(at, &chain[count]->node);
+		entry = frame_cache_find(page, chain[count]);
+		if (box == NULL || entry == NULL || entry->frame == NULL || entry->frame->tree == NULL)
+			return 0;
+		*left += box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
+		*top += box->y + box->border[CSS_TOP] + box->padding[CSS_TOP];
+		at = entry->frame->tree;
+	}
+
+	/* Succeeded: the document's layout. */
+	*tree = at;
+	return 1;
 }
 
 /* Finds the node under a point of the page, going into the documents of its iframes (page_hit_node_in without the layout). */

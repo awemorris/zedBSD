@@ -339,6 +339,7 @@ page_rendering(
 	void *context)
 {
 	struct page *page;
+	int moved;
 
 	page = context;
 	page->rendering = 1;
@@ -346,6 +347,18 @@ page_rendering(
 		dom_note_change(&page->document->node, DOM_CHANGE_DOCUMENT, NULL, NULL);
 	geometry_layout(page);
 	page->rendering = 0;
+
+	/* The autofocus candidates, then the focus leaves an element that can no longer have it (the update's focus fixup; a failure leaves it for the next). */
+	(void)page_autofocus_flush(page, &moved);
+	(void)page_focus_fixup(page, &moved);
+}
+
+/* Lays the page out when it changed, as a script's geometry query does; returns whether it is laid out. */
+int
+page_layout_current(
+	struct page *page)
+{
+	return geometry_layout(page);
 }
 
 /*
@@ -557,6 +570,38 @@ page_cascaded_style(
 		error = page_computed_style(context, element, style);
 		return error;
 	}
+
+	/* Succeeded: the style. */
+	return 0;
+}
+
+/*
+ * Computes an element's style for bind_host.custom_style: the engine's own,
+ * which a style's custom properties live as long as (a box's copy of it is
+ * not changed when only a custom property is).  ENOENT for an element
+ * outside the document.
+ */
+int
+page_custom_style(
+	void *context,
+	struct dom_element *element,
+	struct css_style *style)
+{
+	const struct dom_node *walk;
+	struct page *page;
+	int error;
+
+	/* An element outside the document has no style. */
+	page = context;
+	for (walk = &element->node; dom_flat_parent(walk) != NULL; walk = dom_flat_parent(walk))
+		continue;
+	if (walk != &page->document->node)
+		return ENOENT;
+
+	/* The cascade's. */
+	error = geometry_cascade(page, element, style, NULL);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the style. */
 	return 0;
@@ -1086,7 +1131,11 @@ geometry_child_box(
 	    height >= 0 &&
 	    width <= INT_MAX / LAYOUT_UNIT &&
 	    height <= INT_MAX / LAYOUT_UNIT) {
-		status = page_lend_layout(page, &tree, engine, document, width, height, layout_from_px((float)page->scroll_x), layout_from_px((float)page->scroll_y), NULL);
+		/*
+		 * A frame's document is laid out, painted and hit at its own scroll, which is the origin (frame_tree, page_child_element_at):
+		 * the page's scroll is the top document's and does not place the frame's fixed and sticky boxes.
+		 */
+		status = page_lend_layout(page, &tree, engine, document, width, height, 0, 0, NULL);
 		if (status != 0) {
 			layout_release(&tree);
 			goto release_roots;

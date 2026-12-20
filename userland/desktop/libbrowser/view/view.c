@@ -422,6 +422,7 @@ static void view_prefetch_clear(struct browser_view *view);
 static void view_prefetch_free(struct wb_vector *scripts);
 static void view_commit_document(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length, struct wb_vector *scripts);
 static int view_update(struct browser_view *view);
+static int view_update_page(struct browser_view *view);
 static void view_settle_network(struct browser_view *view);
 static void view_clamp_scroll(struct browser_view *view);
 static layout_unit view_scroll_limit(layout_unit document_height, unsigned height);
@@ -2417,7 +2418,7 @@ browser_view_text_session(
 
 	/* The changes within the page shown, in the lower half. */
 	if (view->page != NULL)
-		session |= view->page->document->compose_session;
+		session |= page_compose_session(view->page);
 
 	/* Reports the session. */
 	return session;
@@ -2435,8 +2436,11 @@ browser_view_text_target(
 	struct browser_view *view,
 	float caret[4])
 {
+	struct layout_tree *tree;
 	struct dom_element *element;
 	struct dom_control *control;
+	layout_unit frame_top;
+	layout_unit left;
 	layout_unit top;
 	int windowed;
 	const struct view_snapshot *shown;
@@ -2462,11 +2466,11 @@ browser_view_text_target(
 	if (element == NULL)
 		return 0;
 
-	/* Its caret where the display list drew it, below the scroll the page is drawn at. */
+	/* Its caret where the display list drew it (an iframe's document is placed on the page apart), below the scroll the page is drawn at. */
 	control = element->control;
-	if (control != NULL && control->drawn) {
-		top = control->caret_top - view_drawn_scroll(view);
-		caret[0] = layout_to_px(control->caret_x);
+	if (control != NULL && control->drawn && page_frame_tree(view->page, element->node.document, &tree, &left, &frame_top)) {
+		top = frame_top + control->caret_top - view_drawn_scroll(view);
+		caret[0] = layout_to_px(left + control->caret_x);
 		caret[1] = layout_to_px(top);
 		caret[2] = 1.0f;
 		caret[3] = layout_to_px(control->caret_height);
@@ -4702,6 +4706,9 @@ view_make_remote_page(
 	if (error != 0)
 		return error;
 
+	/* A frame's document has no autofocus of its own. */
+	page_set_nested(made);
+
 	/* Its scripts see its size, its parent's color scheme and the view's fonts, write their console through the view. */
 	page_set_viewport(made, width, height);
 	page_set_color_scheme(made, dark);
@@ -5515,10 +5522,48 @@ view_stop_load(
 /*
  * Lays the page out at the view's size and paints it when it changed or
  * the view was resized since it was last laid out (opening the fonts the
- * first time), and keeps the scroll inside the new document.
+ * first time), and keeps the scroll inside the new document.  The focus
+ * then leaves an element that can no longer have it (the rendering
+ * update's focus fixup); what the listeners of its blur and focusout
+ * changed is laid out again.
  */
 static int
 view_update(
+	struct browser_view *view)
+{
+	int focused;
+	int moved;
+	int error;
+
+	/* The page as it is. */
+	error = view_update_page(view);
+	if (error != 0)
+		return error;
+	if (view->page == NULL)
+		return 0;
+
+	/* The autofocus candidates, then the focus, which the layout may have hidden. */
+	error = page_autofocus_flush(view->page, &focused);
+	if (error != 0)
+		return error;
+	error = page_focus_fixup(view->page, &moved);
+	if (error != 0)
+		return error;
+	if (!moved && !focused)
+		return 0;
+
+	/* The page as the focus's listeners left it (a change they make to the focus waits for the next update). */
+	error = view_update_page(view);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the page is ready to draw. */
+	return 0;
+}
+
+/* Lays the page out at the view's size and paints it when it changed (view_update). */
+static int
+view_update_page(
 	struct browser_view *view)
 {
 	int changed;

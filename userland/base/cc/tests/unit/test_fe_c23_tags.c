@@ -601,6 +601,13 @@ test_tag_redefinition_same_scope(void)
 	check_errors("struct in { int a; };\nstruct out { struct in m; };\nstruct out { struct in m; };\n", FE_STD_C23, 0);
 	check_errors("struct n { struct n *next; int v; };\nstruct n { struct n *next; int v; };\n", FE_STD_C23, 0);
 
+	/* A definition inside the list of the same tag is an error in C23 as well, and does not stop the compiler. */
+	check_errors("struct s { struct s { int a; } m; };\n", FE_STD_C23, 1);
+	check_errors("struct s { typeof(struct s { int a; }) m; };\n", FE_STD_C23, 1);
+	check_errors("enum e : int { A = sizeof(enum e : int { B }) };\n", FE_STD_C23, 1);
+	check_errors("enum e : int;\nenum e : int { A = sizeof(enum e : int { B }) };\n", FE_STD_C23, 1);
+	check_errors("struct s { int a; };\nstruct s { struct s { int a; } m; };\n", FE_STD_C23, 1);
+
 	/* Array, function pointer and qualified struct members are the same type in both definitions. */
 	check_errors("struct s { int a[3]; };\nstruct s { int a[3]; };\n", FE_STD_C23, 0);
 	check_errors("struct s { void (*f)(int); };\nstruct s { void (*f)(int); };\n", FE_STD_C23, 0);

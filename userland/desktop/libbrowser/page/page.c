@@ -180,8 +180,10 @@ page_create(
 		return error;
 	}
 
-	/* Keeps the focused element alive as a root (none yet). */
+	/* Keeps the focused element and its document alive as roots (none yet). */
 	error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->focused);
+	if (error == 0)
+		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->focus_document);
 	if (error != 0) {
 		vm_heap_destroy(created->heap);
 		free(created);
@@ -206,6 +208,14 @@ page_create(
 	created->pointers[0].type = BIND_POINTER_MOUSE;
 	created->pointers[0].primary = 1;
 	created->next_pointer_id = 2;
+
+	/* Keeps the autofocus candidates alive as roots (none yet), and watches the document's insertions for them. */
+	error = page_autofocus_init(created);
+	if (error != 0) {
+		vm_heap_destroy(created->heap);
+		free(created);
+		return error;
+	}
 
 	/* A page starts in a view that has its program's focus (the view says otherwise). */
 	created->window_focused = 1;
@@ -248,6 +258,7 @@ page_destroy(
 	page_media_release(page);
 	page_images_release(page);
 	page_cache_report(page);
+	page_autofocus_release(page);
 	if (page->document != NULL) {
 		page->document->change_scope = NULL;
 		page->document->change_removed = NULL;
@@ -1438,8 +1449,8 @@ page_gate_verify_work(
 /*
  * Gives the tree a layout may take the boxes of its blocks from: the last
  * complete one, when it was laid out for the style engine, sheets, fonts,
- * images, links and view transition the page has now, and the cache is on;
- * otherwise NULL (the page is laid out whole).
+ * images, links and view transition the page has now, and the cache is on, and
+ * no change since asks for everything; otherwise NULL (the page is laid out whole).
  */
 static struct layout_tree *
 page_layout_previous(
@@ -1450,6 +1461,10 @@ page_layout_previous(
 
 	/* Boxes are taken only when the styles were made current first (the marks of what changed are then all there). */
 	if (!page->restyled)
+		return NULL;
+
+	/* A layout that asks for everything takes no box (layout_reuse_take refuses them all): no index of the previous tree is made. */
+	if (page->document->change_full_layout != 0U)
 		return NULL;
 	if (page->css != page->reuse_engine || page->gathered != page->reuse_gathered)
 		return NULL;

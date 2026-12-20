@@ -1041,7 +1041,7 @@ js_scope_enter(
 		constant = js_constant(fc, vm_value_cell(code));
 		closure = js_temp(fc);
 		js_emit3(fc, VM_OP_NEW_CLOSURE, closure, constant, fc->env_register);
-		js_store_binding(fc, entry->node, entry->node->text, entry->node->text_length, closure);
+		js_store_binding_static(fc, entry->node, entry->node->text, entry->node->text_length, closure);
 		fc->temp_top = mark;
 	}
 }
@@ -1475,25 +1475,41 @@ compile_statement(
 	fc->column = saved_column;
 }
 
-/* Compiles sloppy-mode with: names in the body first search the value's properties. */
+/*
+ * Compiles sloppy-mode with: the value as an object is the binding of the
+ * body's scope, which the names that pass the scope look in first (the
+ * code of nested functions too, from the scope's environment).
+ */
 static void
 compile_with(
 	struct js_function_compiler *fc,
 	struct js_node *node)
 {
-	struct js_with active;
+	struct js_scope *saved_scope;
+	struct js_binding *binding;
+	uint32_t saved_env;
 	uint32_t mark;
+	uint32_t object;
 
-	/* The object remains in a temporary register for the whole body. */
+	/* The object (ToObject: undefined and null throw). */
 	mark = fc->temp_top;
-	active.object = js_temp(fc);
-	js_compile_expression(fc, node->first, active.object);
-	js_emit1(fc, VM_OP_CHECK_COERCIBLE, active.object);
-	active.outer = fc->with;
-	fc->with = &active;
-	compile_statement(fc, node->fourth);
-	fc->with = active.outer;
+	object = js_temp(fc);
+	js_compile_expression(fc, node->first, object);
+	js_emit2(fc, VM_OP_TO_OBJECT, object, object);
+
+	/* The body's scope, whose binding takes the object. */
+	js_scope_enter(fc, node->scope, &saved_scope, &saved_env);
+	binding = node->scope->with;
+	if (binding->in_env) {
+		js_emit4(fc, VM_OP_PUT_ENV, fc->env_register, 0, binding->location, object);
+	} else {
+		js_emit2(fc, VM_OP_MOV, binding->location, object);
+	}
 	fc->temp_top = mark;
+
+	/* The body, in it. */
+	compile_statement(fc, node->fourth);
+	js_scope_leave(fc, saved_scope, saved_env);
 }
 
 /* Compiles a var statement: each declarator with an initializer assigns it. */

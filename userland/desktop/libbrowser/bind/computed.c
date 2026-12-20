@@ -233,6 +233,7 @@ static void computed_trace(struct vm_heap *heap, struct vm_cell *cell);
 static int computed_box_shorthand(struct vm_realm *realm, struct dom_element *element, const struct vm_string *name, vm_value *result, int *found);
 static int computed_find(const struct vm_string *name, int *property);
 static int computed_value_of(struct vm_realm *realm, struct dom_element *element, int property, vm_value *result);
+static int computed_custom_value(struct vm_realm *realm, struct dom_element *element, const struct vm_string *name, vm_value *result);
 static int computed_fallback_value(struct vm_realm *realm, struct dom_element *element, const struct vm_string *name, vm_value *result);
 static int computed_write_grid(struct bind_window *window, struct dom_element *element, const struct css_style *style, int property, struct wb_units *out, int *handled);
 static int computed_write_subgrid(struct bind_window *window, struct dom_element *element, const struct css_style *style, int columns, struct wb_units *out);
@@ -903,6 +904,10 @@ bind_computed_value(
 	int found;
 	int status;
 
+	/* A custom property's value is read from the style the engine keeps. */
+	if (name->length > 2U && vm_string_at(name, 0) == '-' && vm_string_at(name, 1) == '-')
+		return computed_custom_value(realm, element, name, result);
+
 	/* A shorthand of the sides of a box is its longhands' values, put together. */
 	status = computed_box_shorthand(realm, element, name, result, &found);
 	if (status != 0 || found)
@@ -946,6 +951,84 @@ computed_value_of(
 	if (status != 0)
 		return status;
 	return 0;
+}
+
+/*
+ * Reports the resolved value of a custom property (a name that starts with
+ * two hyphens) of an element, as its tokens written out; the empty string
+ * when it has none, is invalid, or the element is outside the document.
+ */
+static int
+computed_custom_value(
+	struct vm_realm *realm,
+	struct dom_element *element,
+	const struct vm_string *name,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct css_style *style;
+	struct wb_units units;
+	int found;
+	int error;
+
+	/* Uses the element's owning Document even for a borrowed parent method. */
+	window = bind_window_of(realm);
+	if (element->node.document->view != NULL)
+		window = element->node.document->view;
+
+	/* A pseudo-element argument that did not parse has no values. */
+	if (computed_pseudo < 0)
+		return bind_string(realm, "", result);
+
+	/* Only active initial children can compute without a primary page host. */
+	if (window->host.computed_style == NULL) {
+		if (!window->owned ||
+		    window->context_depth == 0 ||
+		    window->detached)
+			return bind_string(realm, "", result);
+	}
+
+	/* The element's style (on the heap: it is large). */
+	style = malloc(sizeof(*style));
+	if (style == NULL)
+		return ENOMEM;
+
+	/* The style the engine keeps: a box's copy does not follow a change of a custom property alone. */
+	if (computed_pseudo != 0 && window->host.vt_pseudo_style != NULL)
+		error = window->host.vt_pseudo_style(window->host.context, element, computed_pseudo, computed_pseudo_name, style);
+	else if (window->host.custom_style != NULL)
+		error = window->host.custom_style(window->host.context, element, style);
+	else if (window->host.computed_style != NULL)
+		error = window->host.computed_style(window->host.context, element, style);
+	else
+		error = bind_style_context_compute(window, element, style);
+
+	/* Detached or disconnected elements have empty resolved values. */
+	if (error == ENOENT) {
+		free(style);
+		return bind_string(realm, "", result);
+	}
+	if (error != 0) {
+		free(style);
+		return error;
+	}
+
+	/* The value, written before the engine can be made anew. */
+	wb_units_init(&units);
+	found = 0;
+	error = css_custom_value(style, name, &units, &found);
+	free(style);
+	if (error != 0) {
+		wb_units_release(&units);
+		return error;
+	}
+
+	/* Succeeded: as a string. */
+	if (!found)
+		units.length = 0;
+	error = bind_units(realm, units.data, units.length, result);
+	wb_units_release(&units);
+	return error;
 }
 
 /* Reports how many properties a computed declaration lists (length). */

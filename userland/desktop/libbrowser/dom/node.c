@@ -364,6 +364,8 @@ dom_insert_before(
 
 	/* Repair live boundaries before any option, layout or host observer sees the insertion. */
 	dom_insertion_notify(parent->document, child);
+	if (parent->document->inserted != NULL)
+		parent->document->inserted(parent->document->inserted_context, child);
 
 	/* Reconcile option owners after the complete incoming subtree has its final links. */
 	dom_select_tree_changed(child);
@@ -509,6 +511,13 @@ dom_element_add_attribute(
 		if (is_style)
 			element->inline_style_source = NULL;
 	}
+
+	/* Gaining an async attribute turns a script's force-async state off. */
+	if (ns == DOM_NS_NONE &&
+	    element->ns == DOM_NS_HTML &&
+	    element->tag == DOM_TAG_SCRIPT &&
+	    vm_string_equal_ascii(name, "async"))
+		element->node.flags |= DOM_NODE_SCRIPT_ORDERED;
 
 	/* Only no-namespace content attributes affect native select selectedness. */
 	if (ns == DOM_NS_NONE)
@@ -1353,6 +1362,14 @@ element_trace(
 	/* A form alone retains its cached live controls list across collection. */
 	if (element->controls_collection != NULL)
 		vm_heap_mark(heap, &element->controls_collection->cell);
+
+	/* A form's past names keep their names and elements. */
+	if (element->past_names != NULL) {
+		for (index = 0; index < element->past_names->count; index++) {
+			vm_heap_mark(heap, &element->past_names->entries[index].name->cell);
+			vm_heap_mark(heap, &element->past_names->entries[index].element->node.cell);
+		}
+	}
 	if (element->attributes_collection != NULL)
 		vm_heap_mark(heap, &element->attributes_collection->cell);
 
@@ -1427,6 +1444,10 @@ element_finalize(
 	/* The strings are cells of their own; only the array and a control's state are the element's. */
 	element = (struct dom_element *)cell;
 	free(element->attributes);
+	if (element->past_names != NULL) {
+		free(element->past_names->entries);
+		free(element->past_names);
+	}
 	dom_control_free(element);
 	wb_stats_memory_add(WB_MEMORY_DOM, -(int64_t)sizeof(*element));
 }

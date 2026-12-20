@@ -1589,10 +1589,18 @@ parse_struct_or_union(
 		 * same tag in the same scope is allowed when it agrees with the
 		 * first): the fresh record is compared with the first once its members
 		 * are read, and the first stays the type of the tag.
+		 *
+		 * A definition inside the member list of the same tag is a nested
+		 * redefinition, and its members go into a fresh record as well.
+		 * Procedure referenced: [C23] 6.7.3.4p1 (one shall not be nested
+		 * within the other), [C17] 6.7.2.3p1.
 		 */
 		old_record = NULL;
 		is_redefinition = 0;
-		if (record != NULL && record->complete != 0) {
+		if (record != NULL && record->being_defined != 0) {
+			zc_error(ctx->diag, &tag_loc, "nested redefinition of '%s %s'", kind_name, tag);
+			record = NULL;
+		} else if (record != NULL && record->complete != 0) {
 			if (ctx->options->standard >= FE_STD_C23) {
 				old_record = record;
 				is_redefinition = 1;
@@ -1613,7 +1621,9 @@ parse_struct_or_union(
 		if (has_attrs != 0)
 			fe_builtin_apply_record_attrs(ctx, record, &attrs);
 
+		record->being_defined = 1;
 		status = parse_member_declarations(ctx, record);
+		record->being_defined = 0;
 
 		/* A second definition that agrees with the first declares the first type; one that does not is a redefinition. */
 		if (is_redefinition != 0 && status == 0) {
@@ -2057,10 +2067,14 @@ parse_enum_definition(
 	if (record == NULL) {
 		/* No tag, or one that cannot be used: a record that is not entered in the scope. */
 		use_fresh = 1;
+	} else if (record->being_defined != 0 && has_spec == 0) {
+		/* A definition inside the enumerator list of the same tag. */
+		zc_error(ctx->diag, tag_loc, "nested redefinition of 'enum %s'", tag);
+		use_fresh = 1;
 	} else if (pre_existing != 0 && has_spec == 0) {
 		/* An enumerator list with no enum type specifier over a tag declared before. */
 		if (record->complete == 0) {
-			/* The list of this very enumeration is still being read: the record is used as it is. */
+			/* An earlier list of this tag that failed left the record incomplete: this list completes it. */
 			use_fresh = 0;
 		} else if (c23 == 0) {
 			zc_error(ctx->diag, tag_loc, "redefinition of 'enum %s'", tag);
@@ -2099,8 +2113,18 @@ parse_enum_definition(
 			return record->type;
 		}
 
-		/* A fixed enumeration that already has its enumerators is defined a second time: the new list is read apart and compared. */
-		if (use_fresh == 0 && pre_existing != 0 && record->member_count != 0) {
+		if (use_fresh == 0 && record->being_defined != 0) {
+			/* A definition inside the enumerator list of the same tag: it is read into a record that stands apart. */
+			zc_error(ctx->diag, tag_loc, "nested redefinition of 'enum %s'", tag);
+			fresh = new_tag_record(ctx, FE_TY_ENUM, tag, loc);
+			fresh->enum_underlying = record->enum_underlying;
+			fresh->enum_fixed = 1;
+			fresh->complete = 1;
+			fresh->size = record->size;
+			fresh->align = record->align;
+			record = fresh;
+		} else if (use_fresh == 0 && pre_existing != 0 && record->member_count != 0) {
+			/* A fixed enumeration that already has its enumerators is defined a second time: the new list is read apart and compared. */
 			old_record = record;
 			fresh = new_tag_record(ctx, FE_TY_ENUM, tag, loc);
 			fresh->enum_underlying = old_record->enum_underlying;
@@ -2114,7 +2138,9 @@ parse_enum_definition(
 
 	/* Takes the opening brace and reads the enumerators. */
 	fe_advance(&ctx->lexer);
+	record->being_defined = 1;
 	status = parse_enumerators(ctx, record, old_record, loc);
+	record->being_defined = 0;
 	if (status != 0)
 		return record->type;
 

@@ -455,6 +455,7 @@ page_start_scripts(
 	host.storage = page_storage_calls();
 	host.computed_style = page_computed_style;
 	host.cascaded_style = page_cascaded_style;
+	host.custom_style = page_custom_style;
 	host.scroll_to = page_scroll_to;
 	host.rendering = page_rendering;
 	host.yield = page_yield;
@@ -466,6 +467,8 @@ page_start_scripts(
 	host.request_cancel = script_request_cancel;
 	host.fetch_sync = script_fetch_sync;
 	host.request_sync = script_request_sync;
+	host.focused = page_focused_host;
+	host.focus = page_focus_host;
 	host.element_at = page_element_at;
 	host.child_element_at = page_child_element_at;
 	host.pointer_capture = page_pointer_capture;
@@ -1141,7 +1144,8 @@ script_prepare_external(
 		return ENOMEM;
 	entry->page = page;
 	entry->element = script;
-	entry->ordered = (script->node.flags & DOM_NODE_SCRIPT_ORDERED) != 0;
+	entry->ordered = (script->node.flags & DOM_NODE_SCRIPT_ORDERED) != 0 &&
+	    dom_attribute_ascii(script, "async") == NULL;
 	wb_units_init(&entry->source);
 	wb_buffer_init(&href);
 	wb_buffer_init(&location);

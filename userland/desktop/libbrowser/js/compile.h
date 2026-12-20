@@ -62,8 +62,16 @@ enum js_binding_kind {
 	JS_BINDING_LET,
 	JS_BINDING_CONST,
 	JS_BINDING_IMPORT,
-	JS_BINDING_HOME
+	JS_BINDING_HOME,
+	JS_BINDING_WITH
 };
+
+/*
+ * The name of the hidden binding that keeps a with statement's object, in
+ * the with's own scope (a name no identifier can have), and its length.
+ */
+#define JS_WITH_NAME_LENGTH	5U
+extern const uint16_t js_with_name[JS_WITH_NAME_LENGTH];
 
 /* The name of the hidden binding that keeps a method's home object for the arrow functions inside it, and its length. */
 #define JS_HOME_NAME_LENGTH	5U
@@ -114,6 +122,10 @@ struct js_binding {
  * (so each run of a loop's body has its own), with env_count slots, kept
  * in the register env_register; functions lists the function
  * declarations made when the block is entered.
+ *
+ * A with statement's body has a block scope of its own whose one binding
+ * (with) holds the statement's object: a name that passes the scope on its
+ * way out to its binding is looked for in the object first.
  */
 struct js_scope {
 	struct js_scope *parent;
@@ -130,6 +142,7 @@ struct js_scope {
 	int has_env;
 	uint32_t env_count;
 	uint32_t env_register;
+	struct js_binding *with;
 };
 
 /*
@@ -235,12 +248,6 @@ struct js_finally {
 	int next_code;
 };
 
-/* One active sloppy-mode with statement and its object register. */
-struct js_with {
-	struct js_with *outer;
-	uint32_t object;
-};
-
 /*
  * A jump or a handler to fix up when the code is finished: the word to
  * write, the instruction it belongs to and the label it goes to.
@@ -290,7 +297,6 @@ struct js_function_compiler {
 	struct js_target *targets;
 	struct js_label_name *pending_labels;
 	struct js_finally *finally;
-	struct js_with *with;
 	uint32_t finally_depth;
 	int released;
 };
@@ -310,6 +316,7 @@ struct js_compiler {
 	int module_instance;
 	uint32_t module_env_count;
 	int scoped;
+	int has_with;
 };
 
 /* Failing (compile.c). */
@@ -320,6 +327,7 @@ PORTABLE_NORETURN void js_compile_out_of_memory(struct js_compiler *compiler);
 /* The scope pass (scope.c). */
 struct js_function_info *js_scope_analyze(struct js_compiler *compiler, struct js_node *program);
 struct js_binding *js_scope_resolve(const struct js_function_compiler *fc, const uint16_t *name, size_t length, uint32_t *hops);
+struct js_binding *js_scope_with(const struct js_function_compiler *fc, const uint16_t *name, size_t length, uint32_t index, uint32_t *hops);
 
 /* Writing code (emit.c). */
 void js_emit_begin(struct js_function_compiler *fc);
@@ -358,6 +366,7 @@ void js_compile_expression(struct js_function_compiler *fc, struct js_node *node
 void js_compile_expression_named(struct js_function_compiler *fc, struct js_node *node, uint32_t target, const uint16_t *name, size_t length);
 void js_load_binding(struct js_function_compiler *fc, const uint16_t *name, size_t length, uint32_t target);
 void js_store_binding(struct js_function_compiler *fc, const struct js_node *node, const uint16_t *name, size_t length, uint32_t source);
+void js_store_binding_static(struct js_function_compiler *fc, const struct js_node *node, const uint16_t *name, size_t length, uint32_t source);
 void js_init_binding(struct js_function_compiler *fc, const uint16_t *name, size_t length, uint32_t source);
 void js_bind_pattern(struct js_function_compiler *fc, struct js_node *target, uint32_t value, int mode);
 void js_compile_class(struct js_function_compiler *fc, struct js_node *node, uint32_t target, const uint16_t *name, size_t length);

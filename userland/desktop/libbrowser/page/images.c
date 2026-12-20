@@ -33,6 +33,13 @@
 #define IMAGES_DEPTH		512
 
 /*
+ * The location an <img> that names no image is watched under.  It is no
+ * image of the table's: images_fetch takes only resolved URLs, so the table
+ * never holds an entry for it, and the watch ends with an error event.
+ */
+#define IMAGES_NO_LOCATION	""
+
+/*
  * One image of the page: the location its source resolved to (the key),
  * the decoded bitmap, whether it failed, and while it is being fetched its
  * request and the page it is for.  The table holds pointers to these, so
@@ -72,6 +79,7 @@ struct page_image_watch {
 };
 
 static int images_walk(struct page *page, const struct dom_node *node, const struct vm_string *src, const struct vm_string *data, int depth);
+static int images_blank(const char *text);
 static int images_source(struct page *page, const struct dom_element *element, const struct vm_string *src, struct wb_buffer *location, int *found);
 static struct page_image *images_find(const struct page *page, const char *location);
 static int images_load(struct page *page, const struct dom_element *element, const struct vm_string *src);
@@ -238,6 +246,13 @@ page_image_by_url(
 	wb_buffer_init(&location);
 	error = vm_string_to_utf8(url, &text);
 
+	/* A URL that names nothing names no image. */
+	if (error == 0 && images_blank(wb_buffer_string(&text))) {
+		wb_buffer_release(&text);
+		wb_buffer_release(&location);
+		return NULL;
+	}
+
 	/* Its location against the page's. */
 	if (error == 0)
 		error = page_resolve_location(page->base, wb_buffer_string(&text), &location);
@@ -345,6 +360,18 @@ images_walk(
 	return 0;
 }
 
+/* Tells whether a source names nothing: it is empty, or only HTML spaces. */
+static int
+images_blank(
+	const char *text)
+{
+	size_t spaces;
+
+	/* The run of HTML spaces at the start reaches the end of the text. */
+	spaces = strspn(text, " \t\n\f\r");
+	return text[spaces] == '\0';
+}
+
 /*
  * Writes an element's source resolved against the page's location;
  * *found is 0 for an element with no source (or a page with no location
@@ -374,6 +401,12 @@ images_source(
 	if (error != 0) {
 		wb_buffer_release(&href);
 		return error;
+	}
+
+	/* A source that names nothing is not the page's own location. */
+	if (images_blank(wb_buffer_string(&href))) {
+		wb_buffer_release(&href);
+		return 0;
 	}
 
 	/* The location it names; a source that is not a URL has none. */
@@ -890,7 +923,18 @@ page_image_host(
 		return ENOMEM;
 	wb_buffer_init(&location);
 	error = images_source(page, element, src, &location, &found);
-	if (error != 0 || !found) {
+	if (error == 0 && !found) {
+		/* An image with a src attribute that names nothing fails at once, and its error event fires. */
+		if (dom_element_find_attribute(element, DOM_NS_NONE, src) != NULL && page->base != NULL) {
+			if (restart || !element->image_watched)
+				error = images_watch(page, element, IMAGES_NO_LOCATION);
+			if (error == 0 && state != NULL)
+				state->state = BIND_IMAGE_BROKEN;
+		}
+		wb_buffer_release(&location);
+		return error;
+	}
+	if (error != 0) {
 		wb_buffer_release(&location);
 		return error;
 	}
@@ -1203,8 +1247,6 @@ images_origin_record(
 {
 	struct wb_buffer target;
 	struct wb_buffer owner;
-	const char *value;
-	size_t value_length;
 	int target_web;
 	int owner_web;
 	int same;
@@ -1238,23 +1280,81 @@ images_origin_record(
 	/* Another origin's picture says in its response whether the page's origin may read it. */
 	if (headers == NULL || !target_web)
 		goto done;
-	value = images_header_value(headers, headers_length, "Access-Control-Allow-Origin", &value_length);
-	if (value == NULL)
-		goto done;
-	if (value_length == 1U && value[0] == '*') {
-		image->cors_anonymous = 1;
-		goto done;
-	}
-	if (value_length == owner.length && memcmp(value, owner.data, value_length) == 0) {
-		image->cors_anonymous = 1;
-		value = images_header_value(headers, headers_length, "Access-Control-Allow-Credentials", &value_length);
-		if (value != NULL && value_length == 4U && memcmp(value, "true", 4U) == 0)
-			image->cors_credentials = 1;
-	}
+	image->cors_anonymous = page_cors_allows(page, headers, headers_length, 0);
+	image->cors_credentials = page_cors_allows(page, headers, headers_length, 1);
 
 done:
 	wb_buffer_release(&target);
 	wb_buffer_release(&owner);
+}
+
+/*
+ * Writes the serialization of the page's origin ("scheme://host:port" for a
+ * web page, "null" for any other), as an Origin header carries it.
+ */
+int
+page_origin_text(
+	const struct page *page,
+	struct wb_buffer *origin)
+{
+	struct wb_buffer text;
+	int web;
+	int error;
+
+	/* A web page's origin; any other page's is opaque. */
+	web = 0;
+	wb_buffer_init(&text);
+	error = page->base != NULL ? images_origin_text(page->base, &web, &text) : EINVAL;
+	if (error == ENOMEM) {
+		wb_buffer_release(&text);
+		return error;
+	}
+	if (error == 0 && web)
+		error = wb_buffer_append(origin, text.data, text.length);
+	else
+		error = wb_buffer_append_string(origin, "null");
+	wb_buffer_release(&text);
+	return error;
+}
+
+/*
+ * Tells whether the headers of another origin's response ("Name: value"
+ * lines, each ending in a line feed) let the page's origin read it: its
+ * Access-Control-Allow-Origin is "*" or the page's origin, or, for a request
+ * made with credentials, exactly the page's origin with
+ * Access-Control-Allow-Credentials "true".
+ */
+int
+page_cors_allows(
+	const struct page *page,
+	const char *headers,
+	size_t length,
+	int credentials)
+{
+	struct wb_buffer owner;
+	const char *value;
+	size_t value_length;
+	int allowed;
+
+	/* The origin the response names. */
+	if (headers == NULL)
+		return 0;
+	value = images_header_value(headers, length, "Access-Control-Allow-Origin", &value_length);
+	if (value == NULL)
+		return 0;
+	if (!credentials && value_length == 1U && value[0] == '*')
+		return 1;
+
+	/* Exactly the page's origin, and the credentials allowed for a request that had them. */
+	wb_buffer_init(&owner);
+	allowed = page_origin_text(page, &owner) == 0 && value_length == owner.length &&
+	    memcmp(value, owner.data, value_length) == 0;
+	wb_buffer_release(&owner);
+	if (allowed && credentials) {
+		value = images_header_value(headers, length, "Access-Control-Allow-Credentials", &value_length);
+		allowed = value != NULL && value_length == 4U && memcmp(value, "true", 4U) == 0;
+	}
+	return allowed;
 }
 
 /*
