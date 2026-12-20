@@ -29,14 +29,34 @@
 /* The color a translucent canvas is laid over: white. */
 #define SOFTWARE_BACKDROP	0xffffffffU
 
+/*
+ * The drawings of the groups inside a group, by the index of each group's first item.  A group's color and coverage do
+ * not depend on what it is drawn over, so the two passes of the outer group (over black and over white) share one
+ * drawing of each group inside, and the time grows with the depth of the groups, not with its power of two.
+ */
+struct software_memo_entry {
+	size_t start;
+	int first_x;
+	int first_y;
+	int width;
+	int height;
+	float *colors;
+	float *coverage;
+};
+
+struct software_memo {
+	struct wb_vector entries;
+};
+
 static void software_rect(struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip);
 static int software_text(struct paint_bitmap *bitmap, struct text_system *text, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip);
 static void software_image(struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip);
 static void software_video(struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, struct paint_video_state *video);
 static int software_backdrop(struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip);
 static size_t software_group_end(const struct paint_list *list, size_t start, size_t last);
-static int software_items(const struct paint_list *list, struct text_system *text, size_t first, size_t last, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, struct paint_video_state *video);
-static int software_group(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, const struct paint_clip *clip, const struct paint_video_state *video);
+static int software_items(const struct paint_list *list, struct text_system *text, size_t first, size_t last, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, struct paint_video_state *video, struct software_memo *memo, const struct paint_clip *base);
+static int software_group(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, const struct paint_clip *clip, const struct paint_video_state *video, struct software_memo *memo);
+static void software_group_over(struct paint_bitmap *bitmap, int first_x, int first_y, int width, int height, const float *pixels, const float *alpha);
 static void software_filter_colors(float *pixels, float *alpha, int count, const struct css_filter *filters, int filter_count);
 static int software_region(const struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, int *first_x, int *first_y, int *width, int *height);
 static void software_blend(struct paint_bitmap *bitmap, int x, int y, uint32_t color, float coverage, int nearest);
@@ -111,7 +131,9 @@ software_items(
 	size_t last,
 	const struct paint_scroll *scroll,
 	struct paint_bitmap *bitmap,
-	struct paint_video_state *video)
+	struct paint_video_state *video,
+	struct software_memo *memo,
+	const struct paint_clip *base)
 {
 	const struct paint_item *item;
 	struct paint_clips clips;
@@ -120,7 +142,10 @@ software_items(
 	size_t end;
 	int error;
 
+	/* The whole target is drawn into, or the part the caller needs (base). */
 	paint_clips_init(&clips, bitmap->width, bitmap->height);
+	if (base != NULL)
+		clips.stack[0] = *base;
 	for (index = first; index < last; index++) {
 		item = wb_vector_at(&list->items, index);
 		item_scroll = paint_item_scroll(scroll, item);
@@ -155,10 +180,12 @@ software_items(
 			continue;
 		}
 
-		/* A filtered group: what is inside is painted apart, filtered and laid over the page. */
+		/* A filtered group: what is inside is painted apart, filtered and laid over the page.  A group that changes nothing is only its items. */
 		if (item->kind == PAINT_GROUP) {
+			if (!paint_group_draws(item))
+				continue;
 			end = software_group_end(list, index, last);
-			error = software_group(list, text, index, end, scroll, bitmap, paint_clips_top(&clips), video);
+			error = software_group(list, text, index, end, scroll, bitmap, paint_clips_top(&clips), video, memo);
 			if (error != 0)
 				return error;
 			index = end;
@@ -236,7 +263,7 @@ paint_software_at(
 		video->count = 0;
 
 	/* Draws each item in painting order, inside the clips the list starts and ends. */
-	error = software_items(list, text, 0, list->items.count, scroll, bitmap, video);
+	error = software_items(list, text, 0, list->items.count, scroll, bitmap, video, NULL, NULL);
 	if (error != 0)
 		return error;
 
@@ -625,50 +652,56 @@ software_backdrop(
 
 /*
  * Draws the items of a filtered group apart from the page: twice, over black and over white, which gives each pixel's
- * color and coverage (the bitmaps have no alpha).  The filter functions work on that color and the result is laid over the
- * page inside the group's rectangle (cut to the clip).
+ * color and coverage (the bitmaps have no alpha).  The filter functions work on that color.  The result is the group's
+ * rectangle (cut to the clip) as a color (three floats per pixel) and a coverage for each pixel, which the caller frees;
+ * a rectangle of no pixels gives a width of 0.
  */
 static int
-software_group(
+software_group_colors(
 	const struct paint_list *list,
 	struct text_system *text,
 	size_t start,
 	size_t end,
 	const struct paint_scroll *scroll,
-	struct paint_bitmap *bitmap,
+	const struct paint_bitmap *bitmap,
 	const struct paint_clip *clip,
-	const struct paint_video_state *video)
+	const struct paint_video_state *video,
+	int *first_x,
+	int *first_y,
+	int *width,
+	int *height,
+	float **colors,
+	float **coverage)
 {
 	const struct paint_item *group;
+	const struct software_memo_entry *entry;
+	struct software_memo memo;
+	struct paint_clip region;
 	struct paint_video_state inner;
 	struct paint_bitmap dark;
 	struct paint_bitmap light;
 	float *pixels;
 	float *alpha;
-	float background;
 	float over;
 	uint32_t black;
 	uint32_t white;
 	uint32_t base;
-	uint32_t alpha_byte;
 	uint32_t shift;
-	size_t total;
 	size_t at;
-	int first_x;
-	int first_y;
-	int width;
-	int height;
 	int count;
 	int index;
 	int error;
-	int x;
 	int y;
 
+	*width = 0;
+	*height = 0;
+	*colors = NULL;
+	*coverage = NULL;
 	group = wb_vector_at(&list->items, start);
-	if (!software_region(bitmap, group, paint_item_scroll(scroll, group), clip, &first_x, &first_y, &width, &height))
+	if (!software_region(bitmap, group, paint_item_scroll(scroll, group), clip, first_x, first_y, width, height))
 		return 0;
 
-	/* The group's items over black and over white. */
+	/* The group's items over black and over white, drawn inside its rectangle only. */
 	error = paint_bitmap_create(&dark, bitmap->width, bitmap->height);
 	if (error != 0)
 		return error;
@@ -677,22 +710,40 @@ software_group(
 		paint_bitmap_release(&dark);
 		return error;
 	}
-	total = (size_t)bitmap->width * (size_t)bitmap->height;
-	for (at = 0; at < total; at++) {
-		dark.pixels[at] = 0xff000000U;
-		light.pixels[at] = 0xffffffffU;
+	for (y = *first_y; y < *first_y + *height; y++) {
+		for (index = *first_x; index < *first_x + *width; index++) {
+			at = (size_t)y * (size_t)bitmap->width + (size_t)index;
+			dark.pixels[at] = 0xff000000U;
+			light.pixels[at] = 0xffffffffU;
+		}
 	}
+	memset(&region, 0, sizeof(region));
+	region.left = (float)*first_x;
+	region.top = (float)*first_y;
+	region.right = (float)(*first_x + *width);
+	region.bottom = (float)(*first_y + *height);
+	region.pixel_left = *first_x;
+	region.pixel_top = *first_y;
+	region.pixel_right = *first_x + *width;
+	region.pixel_bottom = *first_y + *height;
 	memset(&inner, 0, sizeof(inner));
 	if (video != NULL) {
 		inner.picture = video->picture;
 		inner.picture_context = video->picture_context;
 	}
-	error = software_items(list, text, start + 1, end, scroll, &dark, &inner);
+	wb_vector_init(&memo.entries, sizeof(struct software_memo_entry));
+	error = software_items(list, text, start + 1, end, scroll, &dark, &inner, &memo, &region);
 	if (error == 0)
-		error = software_items(list, text, start + 1, end, scroll, &light, &inner);
+		error = software_items(list, text, start + 1, end, scroll, &light, &inner, &memo, &region);
+	for (index = 0; (size_t)index < memo.entries.count; index++) {
+		entry = wb_vector_at(&memo.entries, (size_t)index);
+		free(entry->colors);
+		free(entry->coverage);
+	}
+	wb_vector_release(&memo.entries);
 
 	/* Each pixel's color and alpha, from how far white shows through. */
-	count = width * height;
+	count = *width * *height;
 	pixels = malloc((size_t)count * 3U * sizeof(float));
 	alpha = malloc((size_t)count * sizeof(float));
 	if (error == 0 && (pixels == NULL || alpha == NULL))
@@ -702,10 +753,12 @@ software_group(
 		free(alpha);
 		paint_bitmap_release(&dark);
 		paint_bitmap_release(&light);
+		*width = 0;
+		*height = 0;
 		return error;
 	}
 	for (index = 0; index < count; index++) {
-		at = (size_t)(first_y + index / width) * (size_t)bitmap->width + (size_t)(first_x + index % width);
+		at = (size_t)(*first_y + index / *width) * (size_t)bitmap->width + (size_t)(*first_x + index % *width);
 		black = dark.pixels[at];
 		white = light.pixels[at];
 		over = 0.0f;
@@ -722,6 +775,95 @@ software_group(
 		}
 	}
 	software_filter_colors(pixels, alpha, count, group->filters, group->filter_count);
+	paint_bitmap_release(&dark);
+	paint_bitmap_release(&light);
+	*colors = pixels;
+	*coverage = alpha;
+	return 0;
+}
+
+/*
+ * Draws a filtered group apart from the page and lays the result over the page, inside the group's rectangle (cut to the
+ * clip).  With a memo (the group is inside another group's passes) the drawing is kept in it, or taken from it when an
+ * earlier pass made it; the memo frees it.
+ */
+static int
+software_group(
+	const struct paint_list *list,
+	struct text_system *text,
+	size_t start,
+	size_t end,
+	const struct paint_scroll *scroll,
+	struct paint_bitmap *bitmap,
+	const struct paint_clip *clip,
+	const struct paint_video_state *video,
+	struct software_memo *memo)
+{
+	const struct software_memo_entry *known;
+	struct software_memo_entry entry;
+	float *pixels;
+	float *alpha;
+	int first_x;
+	int first_y;
+	int width;
+	int height;
+	int index;
+	int error;
+
+	/* The drawing an earlier pass made. */
+	if (memo != NULL) {
+		for (index = 0; (size_t)index < memo->entries.count; index++) {
+			known = wb_vector_at(&memo->entries, (size_t)index);
+			if (known->start == start)
+				break;
+		}
+		if ((size_t)index < memo->entries.count) {
+			software_group_over(bitmap, known->first_x, known->first_y, known->width, known->height, known->colors, known->coverage);
+			return 0;
+		}
+	}
+	error = software_group_colors(list, text, start, end, scroll, bitmap, clip, video, &first_x, &first_y, &width, &height, &pixels, &alpha);
+	if (error != 0 || width == 0)
+		return error;
+	software_group_over(bitmap, first_x, first_y, width, height, pixels, alpha);
+
+	/* Kept for the next pass, or freed. */
+	if (memo != NULL) {
+		entry.start = start;
+		entry.first_x = first_x;
+		entry.first_y = first_y;
+		entry.width = width;
+		entry.height = height;
+		entry.colors = pixels;
+		entry.coverage = alpha;
+		if (wb_vector_push(&memo->entries, &entry) == 0)
+			return 0;
+	}
+	free(pixels);
+	free(alpha);
+	return 0;
+}
+
+/* Lays a group's drawing (colors and coverage of a rectangle) over the page. */
+static void
+software_group_over(
+	struct paint_bitmap *bitmap,
+	int first_x,
+	int first_y,
+	int width,
+	int height,
+	const float *pixels,
+	const float *alpha)
+{
+	float background;
+	float over;
+	uint32_t base;
+	uint32_t alpha_byte;
+	uint32_t shift;
+	size_t at;
+	int index;
+	int x;
+	int y;
 
 	/* Laid over the page. */
 	for (y = 0; y < height; y++) {
@@ -741,10 +883,102 @@ software_group(
 			bitmap->pixels[at] = base;
 		}
 	}
+}
+
+/*
+ * Reports whether a group's mark changes what is drawn: whether it has a filter the CPU renderer draws (a blur, a
+ * drop shadow and a url are not drawn).  A group that has none is only its items, drawn as they are by every renderer.
+ */
+int
+paint_group_draws(
+	const struct paint_item *group)
+{
+	int index;
+
+	for (index = 0; index < group->filter_count; index++) {
+		if (group->filters[index].kind != CSS_FILTER_BLUR &&
+		    group->filters[index].kind != CSS_FILTER_DROP_SHADOW &&
+		    group->filters[index].kind != CSS_FILTER_URL)
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * Finds the end of the group that starts at an index (the last item when it is not closed), for the renderers that
+ * draw a group apart.
+ */
+size_t
+paint_group_end(
+	const struct paint_list *list,
+	size_t start,
+	size_t last)
+{
+	return software_group_end(list, start, last);
+}
+
+/*
+ * Draws a filtered group apart from the page into a picture of its rectangle (cut to the clip) in the target's pixels:
+ * straight alpha, colors 0xAARRGGBB.  A rectangle of no pixels gives a width of 0.  The caller frees the pixels.
+ */
+int
+paint_software_group(
+	const struct paint_list *list,
+	struct text_system *text,
+	size_t start,
+	size_t end,
+	const struct paint_scroll *scroll,
+	int target_width,
+	int target_height,
+	const struct paint_clip *clip,
+	const struct paint_video_state *video,
+	struct paint_group_picture *out)
+{
+	struct paint_bitmap target;
+	float *pixels;
+	float *alpha;
+	float over;
+	uint32_t alpha_byte;
+	uint32_t color;
+	uint32_t channel;
+	uint32_t shift;
+	int count;
+	int index;
+	int error;
+
+	memset(out, 0, sizeof(*out));
+	memset(&target, 0, sizeof(target));
+	target.width = target_width;
+	target.height = target_height;
+	error = software_group_colors(list, text, start, end, scroll, &target, clip, video, &out->x, &out->y, &out->width, &out->height, &pixels, &alpha);
+	if (error != 0 || out->width == 0)
+		return error;
+
+	/* Each pixel as straight alpha, a coverage of nothing as nothing. */
+	count = out->width * out->height;
+	out->pixels = malloc((size_t)count * sizeof(uint32_t));
+	if (out->pixels == NULL) {
+		free(pixels);
+		free(alpha);
+		memset(out, 0, sizeof(*out));
+		return ENOMEM;
+	}
+	for (index = 0; index < count; index++) {
+		over = alpha[index] > 1.0f ? 1.0f : alpha[index];
+		if (over <= 0.0f) {
+			out->pixels[index] = 0;
+			continue;
+		}
+		alpha_byte = over >= 1.0f ? 255U : (uint32_t)(over * 255.0f + 0.5f);
+		color = alpha_byte << 24;
+		for (shift = 0; shift <= 16U; shift += 8U) {
+			channel = (uint32_t)(pixels[3 * index + (2U - shift / 8U)] * 255.0f + 0.5f);
+			color |= channel << shift;
+		}
+		out->pixels[index] = color;
+	}
 	free(pixels);
 	free(alpha);
-	paint_bitmap_release(&dark);
-	paint_bitmap_release(&light);
 	return 0;
 }
 

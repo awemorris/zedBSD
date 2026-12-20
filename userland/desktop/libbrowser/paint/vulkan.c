@@ -18,7 +18,8 @@
  * list's order in one call, and Vulkan blends them in that order.  The
  * hole of a video layer is an instance too, drawn by a second pipeline
  * (the same without blending), so the instances around it are drawn in
- * calls of their own.
+ * calls of their own.  A filtered group is drawn apart by the CPU renderer
+ * and staged as an image of the atlas.
  */
 
 #include "paint/gpu.h"
@@ -105,6 +106,20 @@ struct paint_gpu_slot {
 	uint32_t y;
 };
 
+/*
+ * The serial given to a group's picture: the picture is drawn again every frame, so the same pixels get the same serial
+ * and the atlas keeps their place.
+ */
+struct paint_gpu_group {
+	uint64_t hash;
+	int width;
+	int height;
+	uint64_t serial;
+};
+
+/* The most group pictures remembered at once. */
+#define GPU_GROUPS_MAX	256U
+
 static VkResult gpu_memory(VkPhysicalDevice physical, VkDevice device, const VkMemoryRequirements *requirements, VkMemoryPropertyFlags wanted, VkDeviceMemory *memory, const char **operation);
 static VkResult gpu_pass(struct paint_gpu *gpu, VkImageLayout final_layout);
 static VkResult gpu_descriptors(struct paint_gpu *gpu);
@@ -114,6 +129,9 @@ static VkResult gpu_instances(struct paint_gpu *gpu, size_t count);
 static void gpu_instances_free(struct paint_gpu *gpu);
 static VkResult gpu_pipeline(struct paint_gpu *gpu);
 static VkResult gpu_prepare(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, VkExtent2D extent, struct paint_video_state *video);
+static int gpu_stage_group(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, size_t start, size_t end, VkExtent2D extent, const struct paint_clip *clip, const struct paint_video_state *video, int *skipped);
+static int gpu_group_shows_layer(const struct paint_list *list, size_t start, size_t end, const struct paint_video_state *video);
+static uint64_t gpu_group_hash(const uint32_t *pixels, size_t count);
 static VkResult gpu_module(struct paint_gpu *gpu, const uint32_t *code, size_t size, VkShaderModule *module);
 static VkResult gpu_commands(struct paint_gpu *gpu);
 static int gpu_stage(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, VkExtent2D extent, struct paint_video_state *video);
@@ -167,6 +185,7 @@ paint_gpu_open(
 	wb_vector_init(&gpu->staged, sizeof(struct gpu_instance));
 	wb_vector_init(&gpu->holes, sizeof(size_t));
 	wb_vector_init(&gpu->images, sizeof(struct paint_gpu_image));
+	wb_vector_init(&gpu->groups, sizeof(struct paint_gpu_group));
 
 	/* The pass that draws into the caller's images. */
 	error = gpu_pass(gpu, final_layout);
@@ -452,6 +471,7 @@ paint_gpu_close(
 	wb_vector_release(&gpu->staged);
 	wb_vector_release(&gpu->holes);
 	wb_vector_release(&gpu->images);
+	wb_vector_release(&gpu->groups);
 	free(gpu->slots);
 	memset(gpu, 0, sizeof(*gpu));
 }
@@ -1302,6 +1322,8 @@ gpu_stage(
 	struct paint_clips clips;
 	layout_unit item_scroll;
 	size_t index;
+	size_t end;
+	int skipped;
 	int status;
 
 	/* Starts the frame's instances empty, and no hole is made yet. */
@@ -1328,8 +1350,28 @@ gpu_stage(
 			continue;
 		}
 
+		/*
+		 * A filtered group is drawn apart by the CPU renderer and staged as one image.  A group that changes nothing, or
+		 * that holds a video a layer shows (the layer is a hole in the page, which the CPU drawing cannot make), or that
+		 * the CPU has no memory to draw, is only its items.
+		 */
+		if (item->kind == PAINT_GROUP) {
+			if (!paint_group_draws(item))
+				continue;
+			end = paint_group_end(list, index, list->items.count);
+			if (gpu_group_shows_layer(list, index, end, video))
+				continue;
+			skipped = 0;
+			status = gpu_stage_group(gpu, list, text, scroll, index, end, extent, paint_clips_top(&clips), video, &skipped);
+			if (status != 0)
+				return status;
+			if (!skipped)
+				index = end;
+			continue;
+		}
+
 		/* A backdrop filter works on pixels already drawn; the GPU path draws none of it. */
-		if (item->kind == PAINT_BACKDROP || item->kind == PAINT_GROUP || item->kind == PAINT_GROUP_END)
+		if (item->kind == PAINT_BACKDROP || item->kind == PAINT_GROUP_END)
 			continue;
 
 		/* A frame committed apart that the drawing did not resolve shows nothing. */
@@ -1368,6 +1410,142 @@ gpu_stage(
 
 	/* Succeeded: the instances are staged. */
 	return 0;
+}
+
+/* Hashes pixels: 64-bit FNV-1a over each pixel as one word. */
+static uint64_t
+gpu_group_hash(
+	const uint32_t *pixels,
+	size_t count)
+{
+	uint64_t hash;
+	size_t index;
+
+	hash = 0xcbf29ce484222325ULL;
+	for (index = 0; index < count; index++) {
+		hash ^= pixels[index];
+		hash *= 0x100000001b3ULL;
+	}
+	return hash;
+}
+
+/* Reports whether a group holds a video that a layer shows. */
+static int
+gpu_group_shows_layer(
+	const struct paint_list *list,
+	size_t start,
+	size_t end,
+	const struct paint_video_state *video)
+{
+	const struct paint_item *item;
+	size_t index;
+	size_t layer;
+
+	if (video == NULL)
+		return 0;
+	for (index = start + 1; index < end; index++) {
+		item = wb_vector_at(&list->items, index);
+		if (item->kind != PAINT_VIDEO || !item->layer_ok)
+			continue;
+		for (layer = 0; layer < video->ready_count; layer++) {
+			if (video->ready[layer] == item->layer)
+				return 1;
+		}
+	}
+	return 0;
+}
+
+/*
+ * Stages a filtered group: drawn apart by the CPU renderer (the filters work on its pixels) and put on the page as an
+ * image over the group's rectangle.  The same pixels as an earlier frame's get the same serial, so the atlas keeps them.
+ */
+static int
+gpu_stage_group(
+	struct paint_gpu *gpu,
+	const struct paint_list *list,
+	struct text_system *text,
+	const struct paint_scroll *scroll,
+	size_t start,
+	size_t end,
+	VkExtent2D extent,
+	const struct paint_clip *clip,
+	const struct paint_video_state *video,
+	int *skipped)
+{
+	const struct paint_item *group;
+	struct paint_group_picture picture;
+	struct paint_video_state inner;
+	struct paint_gpu_group *known;
+	struct paint_gpu_group entry;
+	struct paint_item shown;
+	struct img_bitmap image;
+	layout_unit group_scroll;
+	uint64_t hash;
+	size_t index;
+	int status;
+
+	/* The group's items see the same video pictures as the page does; there is no layer hole in a group. */
+	memset(&inner, 0, sizeof(inner));
+	if (video != NULL) {
+		inner.picture = video->picture;
+		inner.picture_context = video->picture_context;
+	}
+	*skipped = 0;
+	status = paint_software_group(list, text, start, end, scroll, (int)extent.width, (int)extent.height, clip, &inner, &picture);
+	if (status == ENOMEM) {
+		/* No memory to draw it apart: the caller stages its items as they are. */
+		*skipped = 1;
+		return 0;
+	}
+	if (status != 0)
+		return status;
+	if (picture.width == 0)
+		return 0;
+
+	/* Its serial: the one of the same pixels in an earlier frame, or a new one. */
+	hash = gpu_group_hash(picture.pixels, (size_t)picture.width * (size_t)picture.height);
+	memset(&image, 0, sizeof(image));
+	for (index = 0; index < gpu->groups.count; index++) {
+		known = wb_vector_at(&gpu->groups, index);
+		if (known->hash == hash && known->width == picture.width && known->height == picture.height) {
+			image.serial = known->serial;
+			break;
+		}
+	}
+	if (index == gpu->groups.count) {
+		if (gpu->groups.count >= GPU_GROUPS_MAX)
+			wb_vector_clear(&gpu->groups);
+		img_bitmap_renew(&image);
+		entry.hash = hash;
+		entry.width = picture.width;
+		entry.height = picture.height;
+		entry.serial = image.serial;
+		status = wb_vector_push(&gpu->groups, &entry);
+		if (status != 0) {
+			free(picture.pixels);
+			return status;
+		}
+	}
+
+	/* The picture as an image over the group's rectangle (already scrolled, so the item's scroll goes back in). */
+	group = wb_vector_at(&list->items, start);
+	group_scroll = paint_item_scroll(scroll, group);
+	image.pixels = picture.pixels;
+	image.width = picture.width;
+	image.height = picture.height;
+	memset(&shown, 0, sizeof(shown));
+	shown.kind = PAINT_IMAGE;
+	shown.x = layout_from_px((float)picture.x);
+	shown.y = layout_from_px((float)picture.y) + group_scroll;
+	shown.width = layout_from_px((float)picture.width);
+	shown.height = layout_from_px((float)picture.height);
+	shown.color = 0xff000000U;
+	shown.image = &image;
+	status = gpu_stage_image(gpu, &shown, group_scroll, extent, clip);
+
+	/* The atlas holds a copy of the texels already. */
+	free(picture.pixels);
+	return status;
 }
 
 /* Stages a video: a hole where a layer shows it, the picture the CPU holds where there is one, a black rectangle where none does. */
@@ -2036,6 +2214,7 @@ gpu_atlas_reset(
 		memset(gpu->slots, 0, gpu->slot_capacity * sizeof(*gpu->slots));
 	gpu->slot_count = 0;
 	wb_vector_clear(&gpu->images);
+	wb_vector_clear(&gpu->groups);
 	gpu->shelf_x = 0U;
 	gpu->shelf_y = 0U;
 	gpu->shelf_height = 0U;

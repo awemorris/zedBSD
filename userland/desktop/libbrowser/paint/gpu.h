@@ -32,6 +32,7 @@
 
 struct paint_gpu_slot;
 struct paint_gpu_image;
+struct paint_gpu_group;
 
 /*
  * The Vulkan objects of the GPU renderer.
@@ -98,6 +99,8 @@ struct paint_gpu {
 	size_t slot_capacity;
 	size_t slot_count;
 	struct wb_vector images;
+	/* The serial given to each group picture drawn by the CPU, by its pixels' hash and size. */
+	struct wb_vector groups;
 	int full;
 
 	/* One command buffer and the fence its submission signals. */
