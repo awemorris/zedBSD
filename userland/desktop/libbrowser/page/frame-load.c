@@ -61,6 +61,8 @@ static int frame_unload_fire(struct page *page, struct wb_vector *windows, struc
 static int frame_load_start(struct page *page, struct dom_element *element, struct vm_string *source);
 static int frame_load_blank(const struct vm_string *source);
 static int frame_load_allowed(struct dom_document *document, const struct wb_buffer *location, int foreign, int *allowed);
+static int frame_load_recursive(struct dom_element *element, const struct wb_buffer *location, int *recursive);
+static int frame_load_url_key(const char *text, size_t length, struct wb_buffer *out, int *valid);
 static int frame_load_current(struct frame_load *load);
 static int frame_load_activate(struct frame_load *load);
 static int frame_load_parse(struct frame_load *load, struct dom_document **document);
@@ -904,6 +906,7 @@ frame_load_start(
 	int blank;
 	int srcdoc;
 	int allowed;
+	int recursive;
 	int remote;
 	int error;
 
@@ -969,6 +972,15 @@ frame_load_start(
 		error = frame_load_allowed(element->node.document, &location, element->tag == DOM_TAG_IFRAME, &allowed);
 		if (error != 0)
 			goto release_urls;
+
+		/* A document the frame would show for a second time among its ancestors is not loaded. */
+		if (allowed) {
+			error = frame_load_recursive(element, &location, &recursive);
+			if (error != 0)
+				goto release_urls;
+			if (recursive)
+				allowed = 0;
+		}
 	}
 
 release_urls:
@@ -1148,6 +1160,108 @@ release_origins:
 	return 0;
 }
 
+/* Writes an absolute URL without its fragment into out; valid is 0 when the text does not parse. */
+static int
+frame_load_url_key(
+	const char *text,
+	size_t length,
+	struct wb_buffer *out,
+	int *valid)
+{
+	struct net_url url;
+	int error;
+
+	/* A text that does not parse names no document to compare. */
+	*valid = 0;
+	memset(&url, 0, sizeof(url));
+	error = net_url_parse(text, length, NULL, &url);
+	if (error != 0) {
+		net_url_release(&url);
+		if (error == ENOMEM)
+			return error;
+		return 0;
+	}
+
+	/* The serialization without the fragment is the key. */
+	error = net_url_serialize(&url, 1, out);
+	net_url_release(&url);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: out holds the key. */
+	*valid = 1;
+	return 0;
+}
+
+/*
+ * Tells whether a frame of the element at location would show, for a second time, the document of one of
+ * its ancestors (the document holding the element included), fragments aside.
+ */
+static int
+frame_load_recursive(
+	struct dom_element *element,
+	const struct wb_buffer *location,
+	int *recursive)
+{
+	struct wb_buffer target;
+	struct wb_buffer text;
+	struct wb_buffer key;
+	struct bind_window *window;
+	unsigned depth;
+	unsigned matches;
+	int valid;
+	int error;
+
+	/* The element's own document is the nearest ancestor. */
+	*recursive = 0;
+	wb_buffer_init(&target);
+	wb_buffer_init(&text);
+	wb_buffer_init(&key);
+	error = frame_load_url_key(wb_buffer_string(location), location->length, &target, &valid);
+	if (error != 0 || !valid)
+		goto release_buffers;
+
+	/* Walks the ancestors from the nearest, within the depth a window nests to. */
+	window = element->node.document->view;
+	matches = 0;
+	depth = 0;
+	while (window != NULL && window->document != NULL && depth <= 64U) {
+		wb_buffer_clear(&text);
+		wb_buffer_clear(&key);
+		error = bind_document_url(window->document, 0, &text);
+		if (error != 0)
+			goto release_buffers;
+		error = frame_load_url_key(wb_buffer_string(&text), text.length, &key, &valid);
+		if (error != 0)
+			goto release_buffers;
+
+		/* A second match stops the load. */
+		if (valid && key.length == target.length && memcmp(key.data, target.data, target.length) == 0) {
+			matches++;
+			if (matches >= 2U) {
+				*recursive = 1;
+				break;
+			}
+		}
+
+		/* The top window has no frame. */
+		if (window->frame == NULL)
+			break;
+		window = window->frame->node.document->view;
+		depth++;
+	}
+
+release_buffers:
+	wb_buffer_release(&target);
+	wb_buffer_release(&text);
+	wb_buffer_release(&key);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: recursive tells whether the load stops. */
+	return 0;
+}
+
 /* Validates generation, actual source, active owner and connection without running script. */
 static int
 frame_load_current(
@@ -1206,6 +1320,7 @@ frame_load_activate(
 	unsigned registered;
 	int canceled;
 	int allowed;
+	int recursive;
 	int sandboxed;
 	int foreign;
 	int current;
@@ -1227,6 +1342,13 @@ frame_load_activate(
 		if (error != 0)
 			return error;
 		if (!allowed)
+			return 0;
+
+		/* A redirect that ends at a document the frame would show for a second time among its ancestors ends there. */
+		error = frame_load_recursive(load->element, &load->response.url, &recursive);
+		if (error != 0)
+			return error;
+		if (recursive)
 			return 0;
 	}
 
