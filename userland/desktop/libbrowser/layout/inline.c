@@ -1021,8 +1021,8 @@ inline_advance(
 		return 0;
 	}
 
-	/* A glyph the font's own face lacks came from the fallback face. */
-	if (glyph.face != cutter->font.face)
+	/* A glyph the font's own face lacks came from the fallback face (a member of the font's composite is not a fallback). */
+	if (glyph.face != cutter->font.face && glyph.face < TEXT_FACE_WEB)
 		cutter->word_fallback = 1;
 
 	/* Reports the advance in layout units. */
@@ -2234,6 +2234,7 @@ inline_piece_extent(
 	/* The fallback face at the piece's size raises the extent where it reaches further. */
 	fallback = piece->font;
 	fallback.face = TEXT_FACE_FALLBACK;
+	fallback.composite = 0;
 	inline_font_extent(tree, &fallback, piece->box->style, &fallback_above, &fallback_below);
 	if (fallback_above > *above)
 		*above = fallback_above;

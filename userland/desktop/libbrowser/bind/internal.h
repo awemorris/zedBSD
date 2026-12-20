@@ -373,6 +373,8 @@ struct bind_window {
 	uint64_t mutation_priority;
 	/* The prelude's function that follows a clicked hyperlink (NULL until the prelude sets it). */
 	struct vm_cell *follow_hyperlink;
+	/* The prelude's function that carries out a form's submission after its submit event (NULL until the prelude sets it). */
+	struct vm_cell *submit_form;
 	/* A top-level window's navigation to another document a script asked for, which the program carries out (NULL for none). */
 	char *top_navigation;
 	int top_navigation_replace;
@@ -720,6 +722,7 @@ int bind_object_document(struct vm_realm *realm, vm_value receiver, const vm_val
 int bind_object_svg_document(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 void bind_frames_attach(struct bind_window *window);
 void bind_frames_detach(struct bind_window *window);
+int bind_frames_unload(struct dom_node *root, int with_root);
 void bind_frames_release(struct bind_window *window);
 int bind_frame_parent(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 struct bind_window *bind_frame_child(const struct dom_node *node);
@@ -921,6 +924,7 @@ int bind_remove_attribute_ns(struct vm_realm *realm, vm_value this_value, const 
 /* A legacy platform object's indices and names (collection.c). */
 int bind_legacy_index_key(vm_value key, uint32_t *index);
 int bind_legacy_name_visible(struct vm_object *object, vm_value key);
+extern const struct vm_native_operations bind_form_native;
 int bind_document_implementation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* Nodes (node.c). */

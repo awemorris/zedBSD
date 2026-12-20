@@ -2,6 +2,41 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 
+  // Editing: the contenteditable states, and which HTML elements are editable or editing hosts (the parts after this one use them too).
+  var EDIT_NS_HTML = 'http://www.w3.org/1999/xhtml';
+  // The state of the contenteditable attribute: 'true' (also the empty value), 'false', 'plaintext-only', or 'inherit'
+  // (absent or any other value).  The keywords are matched in ASCII case-insensitively.
+  function editableState(el) {
+    var v = el.getAttribute('contenteditable');
+    if (v === null) return 'inherit';
+    v = asciiLower(v);
+    if (v === '' || v === 'true') return 'true';
+    if (v === 'false' || v === 'plaintext-only') return v;
+    return 'inherit';
+  }
+  function asciiLower(v) {
+    return v.replace(/[A-Z]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) + 32); });
+  }
+  // Whether an HTML element is editable or an editing host: the nearest of it and its ancestors with a state of its own
+  // decides, and the walk ends (not editable) at a parent that is not an HTML element (an SVG or MathML element, a
+  // shadow root, a fragment or the document).
+  function isEditable(el) {
+    var e, state;
+    for (e = el; e && e.nodeType === 1 && e.namespaceURI === EDIT_NS_HTML; e = e.parentNode) {
+      state = editableState(e);
+      if (state === 'true' || state === 'plaintext-only') return true;
+      if (state === 'false') return false;
+    }
+    return false;
+  }
+  // An editing host that focus() takes: an HTML element that is made editable by its own attribute, inside no editable
+  // HTML parent (a host nested in an editable region is part of it, as in Chromium).
+  function isEditingHost(el) {
+    var state = editableState(el), p = el.parentNode;
+    if (state !== 'true' && state !== 'plaintext-only') return false;
+    return !(p && p.nodeType === 1 && p.namespaceURI === EDIT_NS_HTML && isEditable(p));
+  }
+
   // ---- HTMLOrSVGElement: tabIndex, nonce, autofocus, focus() and blur() of HTMLElement, SVGElement and MathMLElement.
   // The page keeps the focus of its document (native.focus and native.focused): the keys, Tab, a press and focus() move
   // the same one.  A window whose page keeps none (a frame's) keeps it here, as focused.
@@ -46,38 +81,6 @@
         return 0;
       }
       return -1;
-    }
-    // The state of the contenteditable attribute: 'true' (also the empty value), 'false', 'plaintext-only', or 'inherit'
-    // (absent or any other value).  The keywords are matched in ASCII case-insensitively.
-    function editableState(el) {
-      var v = el.getAttribute('contenteditable');
-      if (v === null) return 'inherit';
-      v = asciiLower(v);
-      if (v === '' || v === 'true') return 'true';
-      if (v === 'false' || v === 'plaintext-only') return v;
-      return 'inherit';
-    }
-    function asciiLower(v) {
-      return v.replace(/[A-Z]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) + 32); });
-    }
-    // Whether an HTML element is editable or an editing host: the nearest of it and its ancestors with a state of its own
-    // decides, and the walk ends (not editable) at a parent that is not an HTML element (an SVG or MathML element, a
-    // shadow root, a fragment or the document).
-    function isEditable(el) {
-      var e, state;
-      for (e = el; e && e.nodeType === 1 && e.namespaceURI === NS_HTML; e = e.parentNode) {
-        state = editableState(e);
-        if (state === 'true' || state === 'plaintext-only') return true;
-        if (state === 'false') return false;
-      }
-      return false;
-    }
-    // An editing host that focus() takes: an HTML element that is made editable by its own attribute, inside no editable
-    // HTML parent (a host nested in an editable region is part of it, as in Chromium).
-    function isEditingHost(el) {
-      var state = editableState(el), p = el.parentNode;
-      if (state !== 'true' && state !== 'plaintext-only') return false;
-      return !(p && p.nodeType === 1 && p.namespaceURI === NS_HTML && isEditable(p));
     }
     // Whether focus() can focus an element: a tabindex that parses, or an element focusable by its kind.
     function canFocus(el) {

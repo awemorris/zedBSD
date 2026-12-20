@@ -676,9 +676,13 @@ void bind_window_set_color_scheme(struct bind_window *window, int dark);
 void bind_window_set_ready_state(struct bind_window *window, const char *state);
 int bind_window_update_ready_state(struct bind_window *window, const char *state);
 void bind_window_set_load_ended(struct bind_window *window);
+/* Scrolls to the fragment of the document's URL after its parse (environment.c). */
+int bind_scroll_to_url_fragment(struct bind_window *window, int *present);
 void bind_window_set_unloading(struct bind_window *window);
 /* Sets the visibility state of the window's document ("hidden" or "visible"), firing visibilitychange at it when it changes. */
 int bind_window_set_hidden(struct bind_window *window, int hidden);
+/* Unloads the documents of the frames below the window's document (each before its own frames'), then retires them. */
+int bind_window_unload_frames(struct bind_window *window);
 void bind_window_set_current_script(struct bind_window *window, struct dom_node *script);
 /*
  * Tells a media element's script side what the host saw (BIND_MEDIA_NOTIFY_*
@@ -734,6 +738,7 @@ int bind_fire_page_transition(struct bind_window *window, const char *type, int 
 int bind_fire_mouse_event(struct bind_window *window, struct dom_node *target, const char *type, const struct bind_mouse *mouse, int *canceled);
 int bind_fire_mouse_event_ex(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, struct dom_node *related, int *canceled);
 int bind_click_follow(struct bind_window *window, struct dom_element *element, int user);
+int bind_submit_form(struct bind_window *window, struct dom_element *form, struct dom_element *submitter, int *canceled);
 int bind_element_disabled(struct dom_element *element);
 
 /* The events of the keyboard, the wheel and the focus (input.c). */

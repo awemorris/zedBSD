@@ -1245,6 +1245,7 @@ script_prepare_external(
 	struct net_url base;
 	struct net_url parsed;
 	int remote;
+	int blank;
 	int error;
 
 	/* A stable entry owns the source and roots its element while pending. */
@@ -1265,7 +1266,11 @@ script_prepare_external(
 	memset(&base, 0, sizeof(base));
 	memset(&parsed, 0, sizeof(parsed));
 	error = vm_string_to_utf8(src, &href);
-	if (window == page->window) {
+	/* A source that names nothing is fetched from nowhere and fails at the next checkpoint. */
+	blank = error == 0 && page_url_blank(wb_buffer_string(&href));
+	if (blank) {
+		/* Nothing to resolve. */
+	} else if (window == page->window) {
 		if (error == 0 && page->base == NULL)
 			error = EINVAL;
 		if (error == 0)
@@ -1282,7 +1287,7 @@ script_prepare_external(
 	net_url_release(&base);
 	net_url_release(&parsed);
 	if (error == 0) {
-		entry->location = strdup(wb_buffer_string(&location));
+		entry->location = strdup(blank ? "" : wb_buffer_string(&location));
 		if (entry->location == NULL)
 			error = ENOMEM;
 	}
@@ -1313,7 +1318,10 @@ script_prepare_external(
 
 	/* Web URLs use the page's asynchronous loader; local bytes are ready for the next checkpoint. */
 	remote = net_loader_takes(entry->location);
-	if (page->loader != NULL && remote) {
+	if (blank) {
+		entry->failed = 1;
+		entry->ready = 1;
+	} else if (page->loader != NULL && remote) {
 		error = net_loader_client_send(page_client(page), entry->location, NET_FETCH_DOCUMENT, NULL, script_arrived, entry, &entry->request);
 	} else {
 		error = page_fetch(page_cookies(page), page->base, entry->location, &bytes, NULL);
@@ -1634,6 +1642,7 @@ page_fire_load(
 	struct page *page)
 {
 	int canceled;
+	int present;
 	int error;
 
 	/* The document is interactive, and its DOMContentLoaded bubbles to the window. */
@@ -1646,6 +1655,13 @@ page_fire_load(
 	page->dcl_us = wb_stats_now_us();
 	if (error != 0)
 		return error;
+
+	/* The document is parsed and its DOMContentLoaded listeners ran: the URL's fragment is scrolled to. */
+	error = bind_scroll_to_url_fragment(page->window, &present);
+	if (error != 0)
+		return error;
+	page->fragment_pending = present;
+	page->fragment_y = page->scroll_y;
 
 	/* The frames, and with the loader the style sheets, fonts and images the document embeds, start loading now. */
 	error = page_frames_checkpoint(page);
@@ -1773,8 +1789,9 @@ page_page_transition(
  * history (HTML's unload a document, its salvageable state false):
  * pagehide with persisted false when its page is showing, then unload at
  * the window with the document as its target, each followed by the
- * microtasks its listeners queued.  A navigation its listeners ask for is
- * not taken, as the page goes.
+ * microtasks its listeners queued; then the documents of its frames the
+ * same way, each before its own frames', which are retired.  A navigation
+ * its listeners ask for is not taken, as the page goes.
  */
 int
 page_unload(
@@ -1802,6 +1819,11 @@ page_unload(
 
 	/* The microtasks it queued. */
 	error = bind_checkpoint(page->window);
+	if (error != 0)
+		return error;
+
+	/* Then the documents of its frames, each before its own frames' (they are retired then). */
+	error = bind_window_unload_frames(page->window);
 	if (error != 0)
 		return error;
 
@@ -1857,7 +1879,20 @@ page_fire_load_events(
 	struct page *page)
 {
 	int canceled;
+	int present;
+	double moved;
 	int error;
+
+	/* The fragment is scrolled to again for the layout as it is now, unless the scroll moved since (by a script or the user). */
+	if (page->fragment_pending) {
+		page->fragment_pending = 0;
+		moved = page->scroll_y - page->fragment_y;
+		if (moved < 1.0 && moved > -1.0) {
+			error = bind_scroll_to_url_fragment(page->window, &present);
+			if (error != 0)
+				return error;
+		}
+	}
 
 	/* The document is complete, and the window's load fires. */
 	error = bind_window_update_ready_state(page->window, "complete");
@@ -2454,6 +2489,10 @@ script_run_file(
 	error = vm_string_to_utf8(src, &href);
 	if (error == 0 && page->base == NULL)
 		error = EINVAL;
+
+	/* A source that names nothing is not the page's own document. */
+	if (error == 0 && page_url_blank(wb_buffer_string(&href)))
+		error = EINVAL;
 	if (error == 0)
 		error = script_fetch_file(page, wb_buffer_string(&href), &bytes);
 	name_length = href.length;
@@ -2981,6 +3020,10 @@ script_scan_add(
 	int remote;
 	int same;
 	int error;
+
+	/* A src that names nothing is fetched from nowhere. */
+	if (page_url_blank(wb_buffer_string(src)))
+		return 0;
 
 	/* The location the parser would fetch (a src that is no URL is the parser's to report). */
 	wb_buffer_init(&location);

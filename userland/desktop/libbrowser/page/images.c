@@ -79,7 +79,6 @@ struct page_image_watch {
 };
 
 static int images_walk(struct page *page, const struct dom_node *node, const struct vm_string *src, const struct vm_string *data, int depth);
-static int images_blank(const char *text);
 static int images_source(struct page *page, const struct dom_element *element, const struct vm_string *src, struct wb_buffer *location, int *found);
 static struct page_image *images_find(const struct page *page, const char *location);
 static int images_load(struct page *page, const struct dom_element *element, const struct vm_string *src);
@@ -247,7 +246,7 @@ page_image_by_url(
 	error = vm_string_to_utf8(url, &text);
 
 	/* A URL that names nothing names no image. */
-	if (error == 0 && images_blank(wb_buffer_string(&text))) {
+	if (error == 0 && page_url_blank(wb_buffer_string(&text))) {
 		wb_buffer_release(&text);
 		wb_buffer_release(&location);
 		return NULL;
@@ -360,18 +359,6 @@ images_walk(
 	return 0;
 }
 
-/* Tells whether a source names nothing: it is empty, or only HTML spaces. */
-static int
-images_blank(
-	const char *text)
-{
-	size_t spaces;
-
-	/* The run of HTML spaces at the start reaches the end of the text. */
-	spaces = strspn(text, " \t\n\f\r");
-	return text[spaces] == '\0';
-}
-
 /*
  * Writes an element's source resolved against the page's location;
  * *found is 0 for an element with no source (or a page with no location
@@ -404,7 +391,7 @@ images_source(
 	}
 
 	/* A source that names nothing is not the page's own location. */
-	if (images_blank(wb_buffer_string(&href))) {
+	if (page_url_blank(wb_buffer_string(&href))) {
 		wb_buffer_release(&href);
 		return 0;
 	}

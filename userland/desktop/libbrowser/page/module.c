@@ -113,6 +113,7 @@ module_add(
 	const char *fragment;
 	size_t index;
 	size_t integrity;
+	int blank;
 	int status;
 
 	if (copy != NULL)
@@ -134,11 +135,12 @@ module_add(
 			base = page->base;
 			if (base == NULL)
 				base = "about:blank";
-			if (status == 0)
+			blank = status == 0 && page_url_blank(wb_buffer_string(&href));
+			if (status == 0 && !blank)
 				status = page_resolve_location(base, wb_buffer_string(&href), &url);
 			wb_buffer_release(&href);
 			if (status == 0) {
-				entry->url = strdup(wb_buffer_string(&url));
+				entry->url = strdup(blank ? "" : wb_buffer_string(&url));
 				entry->external = 1;
 
 				/* An inserted script's entry in the page's script table keeps its element alive, not this one. */
@@ -300,15 +302,19 @@ module_run_root(
 {
 	struct js_syntax_error syntax;
 	int canceled;
+	int blank;
 	int status;
 
 	status = module_graph_ensure(page);
 	if (status != 0)
 		return status;
-	status = js_module_graph_run(page->module_graph, url, &syntax);
+
+	/* A src that names nothing has no URL: nothing is fetched and the element hears error. */
+	blank = url[0] == '\0';
+	status = blank ? ENOENT : js_module_graph_run(page->module_graph, url, &syntax);
 	if (status == ENOMEM)
 		return status;
-	if (status != 0)
+	if (status != 0 && !blank)
 		module_report(page, url, status, &syntax);
 
 	/* A script with a src hears load when its graph fetched (even if it threw), else error. */
