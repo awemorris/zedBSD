@@ -420,11 +420,24 @@ text_declare_face(
 	composite->live++;
 	system->family_count++;
 
-	/* A character may now be drawn from the new member instead of what it was. */
+	/* Succeeded: the face is declared (text_faces_declared forgets the glyphs it may change). */
+	return 0;
+}
+
+/*
+ * Tells the system that faces were declared: a character may now be drawn
+ * from a new member instead of what it was, so every cached glyph goes.
+ * One call after a run of text_declare_face does what each of them would.
+ */
+void
+text_faces_declared(
+	struct text_system *system)
+{
+	/* The cached glyphs. */
 	font_cache_clear(system);
 
-	/* Succeeded: the face is declared. */
-	return 0;
+	/* Nothing to report: the cache is empty. */
+	return;
 }
 
 /*
@@ -1187,7 +1200,7 @@ font_find(
 	/* The composite's members cover the code points of their ranges. */
 	*face_index = font->face;
 	index = 0;
-	if (font->composite != 0) {
+	if (font->composite > 0 && font->composite - 1 < system->composite_count) {
 		index = font_composite_find(system, font->composite - 1, code_point, face_index);
 		if (index != 0)
 			return index;

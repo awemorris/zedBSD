@@ -1251,7 +1251,9 @@ page_layout_work(
 	/* The web fonts that arrived join the text system. */
 	args = argument;
 	page = args->page;
-	page_fonts_install(page);
+	error = page_fonts_install(page);
+	if (error != 0)
+		return error;
 
 	/* Builds and lays out the box tree, the images found by their elements (the ones there are now), with the styles gathered last. */
 	previous = page_layout_previous(page);

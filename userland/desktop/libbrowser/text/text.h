@@ -235,6 +235,7 @@ const char *text_default_path(int face);
 void text_system_close(struct text_system *system);
 void text_select_font(const struct text_system *system, int monospace, float size, int weight, struct text_font *font);
 int text_declare_face(struct text_system *system, const void *family, int weight_min, int weight_max, int italic, const struct text_range *ranges, size_t range_count, int *entry);
+void text_faces_declared(struct text_system *system);
 int text_load_face(struct text_system *system, int entry, struct wb_buffer *data);
 void text_fail_face(struct text_system *system, int entry);
 int text_take_wanted(struct text_system *system, int entry);

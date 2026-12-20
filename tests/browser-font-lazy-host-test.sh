@@ -235,17 +235,23 @@ work = sys.argv[1]
 han = [int(c) for c in open(os.path.join(work, "han.txt")).read().split(",")]
 faces = set()
 biggest = 0
+shown = ""
 for line in open(os.path.join(work, "slots.dump"), encoding="utf-8", errors="replace"):
 	if "text" not in line:
 		continue
+	q = re.search(r'"(.*)"\s*$', line)
+	if q:
+		shown += q.group(1)
 	m = re.search(r"face[= ](\d+)", line)
 	if m:
 		n = int(m.group(1))
 		biggest = max(biggest, n)
 		if n >= 3:
 			faces.add(n)
-print("slots: %d web faces, largest %d" % (len(faces), biggest))
-sys.exit(0 if len(faces) == 256 and biggest <= 258 else 1)
+# The text the dump shows, run after run, is all of the 300 characters.
+every = "".join(chr(c) for c in han)
+print("slots: %d web faces, largest %d, %d of %d characters shown" % (len(faces), biggest, len(shown), len(every)))
+sys.exit(0 if len(faces) == 256 and biggest <= 258 and shown == every else 1)
 PY
 slot_status=$?
 if [ $render_status -eq 0 ] && [ $dump_status -eq 0 ] && [ $slot_status -eq 0 ]; then

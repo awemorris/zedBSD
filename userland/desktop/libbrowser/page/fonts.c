@@ -122,21 +122,26 @@ page_fonts_add_sheet(
  * that arrived in the page's text system (its fonts must be open) and tells
  * it about the ones that failed, so that the next layout finds their
  * families.  A face that arrived and does not open goes on to its next
- * source.
+ * source.  Returns ENOMEM when a font could not be opened for want of
+ * memory (it is tried again at the next install).
  */
-void
+int
 page_fonts_install(
 	struct page *page)
 {
 	struct page_font *font;
 	size_t index;
+	int declared;
 	int error;
+	int result;
 
 	/* Nothing is declared before the text system is open. */
 	if (!page->text_open)
-		return;
+		return 0;
 
 	/* Each font. */
+	declared = 0;
+	result = 0;
 	for (index = 0; index < page->fonts.count; index++) {
 		font = *(struct page_font **)wb_vector_at(&page->fonts, index);
 
@@ -146,6 +151,8 @@ page_fonts_install(
 			if (error != 0) {
 				font->entry = -1;
 				font->state = FONTS_FAILED;
+			} else {
+				declared = 1;
 			}
 		}
 
@@ -156,6 +163,10 @@ page_fonts_install(
 				font->state = FONTS_ADDED;
 			} else if (error == ENOSPC) {
 				font->state = FONTS_FAILED;
+			} else if (error == ENOMEM) {
+				/* Not the file's fault: the font stays arrived for the next install, and the error is reported. */
+				result = error;
+				break;
 			} else {
 				fonts_next_source(font);
 			}
@@ -167,8 +178,19 @@ page_fonts_install(
 			text_fail_face(&page->text, font->entry);
 	}
 
+	/* The glyphs drawn before the faces were declared may now come from them. */
+	if (declared)
+		text_faces_declared(&page->text);
+
+	/* Out of memory: the layout does not go on. */
+	if (result != 0)
+		return result;
+
 	/* The layout that follows has every font that arrived. */
 	page->laid_out_fonts = page->fonts_generation;
+
+	/* Succeeded: the fonts that arrived are open. */
+	return 0;
 }
 
 /*
