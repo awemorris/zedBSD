@@ -5,43 +5,532 @@
 .TH LD 1
 .SH NAME
 ld \- the linker
+.SH SYNOPSIS
+.B ld
+.RB [ \-o
+.IR file ]
+.RB [ \-static " | " \-Bstatic " | " \-pie " | " \-shared ]
+.RB [ \-e
+.IR entry ]
+.RB [ \-L
+.IR dir ]...
+.RB [ \-soname
+.IR name ]
+.RB [ \-R
+.IR dir ]...
+.RB [ \-s ]
+.RB [ \-m
+.IR emulation ]
+.RB [ \-z
+.IR keyword ]...
+.IR file ...
+.RB [ \-l
+.IR name ]...
 .SH DESCRIPTION
-To be written.
-.SH OPTIONS
+.B ld
+joins relocatable objects, archives and shared objects into one output file:
+a static executable, a position-independent executable, or a shared object.
+It does what the command line says and nothing else: it reads no linker
+script, the layout of the output is fixed (see below), and it adds no start
+file and no library of its own.
+The compiler driver
+.BR cc (1)
+makes its links with the same linker and adds the start file and the default
+libraries to them.
+.PP
+The output is written completely beside its name and then put in place by
+renaming, with mode 0755, so a failure leaves no half-written file.
+After an error nothing is written; the link goes on to the end of the stage
+that found the error, so that the errors of that stage are all shown.
+.SS "The three outputs"
 .TP
-.BI \-\-version-script= file
+.B "static executable"
+.RB ( \-static ,
+.BR \-Bstatic ).
+An executable file (ELF type
+.BR ET_EXEC )
+at a fixed address: 0x400000 on x86_64, arm64 and riscv64.
+It has no dynamic sections and needs no run-time loader.
+A shared object among the inputs is an error.
+.TP
+.B "position-independent executable"
+.RB ( \-pie ,
+.BR \-Bdynamic ,
+and the default).
+An ELF shared-object type file linked at address 0, started through a
+run-time loader whose path is in the file
+.RB ( PT_INTERP ;
+.B /lib/ld.so
+unless
+.B \-\-dynamic\-linker
+says otherwise).
+It has a symbol table for the loader and a table of the relocations the loader
+makes.
+.TP
+.B "shared object"
+.RB ( \-shared ).
+An ELF shared-object type file linked at address 0, without a loader path.
+It exports the defined names (see
+.BR \-\-version\-script ),
+may leave names undefined for the loader to find, and needs no entry symbol.
+.PP
+The words that choose the kind of output may stand anywhere on the command
+line; when several are given, the last one decides for the whole line.
+.SS "Inputs"
+Each operand, and each library found with
+.BR \-l ,
+is an input, read in the order of the command line.
+The kind of an input is found from its contents.
+.TP
+.B "relocatable object"
+An ELF relocatable file for the target of the link.
+Every object operand is part of the output.
+An object for another CPU is an error.
+.TP
+.B archive
+A file in the format of
+.BR ar (1)
+(System V names, and the longer names that
+.BR ar (1)
+makes).
+A member is part of the output only when it defines a name that is
+undefined and referenced by a strong reference; the archive's own table of
+symbols is not used.
+The members are chosen again and again, over all archives, until no member is
+wanted, so that the order of the archives does not matter, and
+.B \-\-start\-group
+and
+.B \-\-end\-group
+change nothing.
+.TP
+.B "shared object"
+An ELF file of the shared-object type.
+Its dynamic symbols can satisfy references, and it becomes a needed
+object of the output (an entry of the dynamic section, named by the object's
+own name, or by its file name when it has none).
+A second shared object with the same name is the same library and is
+dropped.
+.PP
+Names are resolved by these rules: a strong definition wins over a weak one,
+and a weak one over a common symbol; of equal ones the first is kept; two
+strong definitions of one name are an error.
+A group of sections of the COMDAT kind is kept once.
+Common symbols get their room in the zero-filled data.
+A name with a reference that is not weak and with no definition is an error
+in an executable; in a shared object it is left for the run-time loader,
+unless its visibility is hidden or protected.
+A name that is only weakly referenced and not defined is zero.
+.SS "Sections and layout"
+The input sections are put into output sections by their kind, in this order
+in the file and in memory:
+.BR .interp ,
+.BR .dynsym ,
+.BR .dynstr ,
+.BR .hash ,
+.BR .rela.dyn ,
+.BR .rela.plt ,
+.BR .rodata ,
+.BR .plt ,
+.BR .text ,
+.BR .tdata ,
+.BR .tbss ,
+.BR .preinit_array ,
+.BR .init_array ,
+.BR .fini_array ,
+.BR .data.rel.ro ,
+.BR .dynamic ,
+.BR .got ,
+.B .data
+and
+.BR .bss .
+The sections from
+.B .interp
+to
+.B .rela.plt
+exist in the dynamic outputs only (and
+.B .interp
+in an executable only).
+A section with executable contents goes to
+.BR .text ,
+other zero-filled contents to
+.BR .bss ,
+other writable contents to
+.BR .data ,
+and everything else that is allocated to
+.BR .rodata ;
+the sections named
+.B .data.rel.ro
+and the thread-local, initialization and termination sections go to their
+own.
+A section whose name is a C identifier keeps its name and its permissions, so
+that the symbols
+.BI __start_ name
+and
+.BI __stop_ name
+exist for it.
+.PP
+Sections that are not allocated (symbol and debugging information), notes, and
+the unwind tables
+.RB ( .eh_frame
+and the like) are left out of the output.
+A section that is both writable and executable, a section with compressed or
+link-order contents, a zero-filled section that is not writable, and the
+.B .ctors
+and
+.B .dtors
+tables are errors; use the initialization and termination arrays.
+.PP
+The output has four parts, each beginning on a page boundary (4096 bytes) with
+file offsets that agree with the addresses: the first holds the ELF header, the
+program headers and the read-only sections; the second the executable
+sections; the third the writable sections that the loader makes read-only
+once it has relocated them; the fourth the other data.
+The program headers are
+.B PT_PHDR
+(not in a shared object),
+.B PT_INTERP
+(a position-independent executable),
+the
+.B PT_LOAD
+headers (readable; readable and executable; readable and writable),
+.B PT_DYNAMIC
+and
+.B PT_GNU_RELRO
+(dynamic outputs),
+.B PT_TLS
+(when there is thread-local data) and
+.BR PT_GNU_STACK .
+No segment is both writable and executable, and the stack is never executable.
+The output has section headers, and, unless
+.B \-s
+is given, a symbol table.
+.SS "Dynamic outputs"
+A position-independent executable and a shared object have a dynamic symbol
+table, a System V hash table (there is no GNU hash table), the relocations of
+the data and of the global offset table, and a procedure linkage table whose
+entries jump through the table's slots.
+Every name is bound when the object is loaded: the dynamic section always
+sets the bind-now flag, and no lazy binding is done.
+The dynamic section has the needed objects, the name
+.RB ( \-soname )
+and the search path
+.RB ( DT_RUNPATH ,
+from
+.BR \-rpath ),
+the tables, the initialization and termination arrays
+(there are no
+.B DT_INIT
+and
+.BR DT_FINI ),
+and, in an executable, a word for a debugger.
+.PP
+The names in the dynamic symbol table are the names the output imports (names
+of shared objects that a relocation uses, and in a shared object the
+undefined names) and the names it exports.
+A shared object exports every defined global and weak name of default or
+protected visibility, except the ones that a version script makes local.
+An executable exports the names that a shared object it links also refers to,
+or all of that kind with
+.BR \-E .
+.SS "Thread-local storage"
+Thread-local sections are collected in
+.B .tdata
+and
+.BR .tbss ,
+described by the one
+.B PT_TLS
+header (at most 1 MiB, aligned to at most 4096).
+The layout is the one of the target: the data is below the thread pointer on
+x86_64, and above it on arm64 and riscv64.
+.PP
+In an executable, on x86_64 the general-dynamic, local-dynamic and
+initial-exec access sequences are rewritten to the local-exec form when the
+symbol is defined in the output.
+On arm64 the general-dynamic sequence is rewritten, to the local-exec form
+for such a symbol and to the initial-exec form for a symbol of a shared object.
+On riscv64 the sequences are kept as they are.
+In a shared object the sequences are never rewritten.
+.PP
+A load of an address through the global offset table that x86_64 code marks as
+relaxable
+.RB ( R_X86_64_GOTPCRELX
+and
+.BR R_X86_64_REX_GOTPCRELX )
+becomes an address computation when the symbol is defined in the output and
+cannot be replaced at run time, unless
+.B \-\-no\-relax
+is given.
+An riscv64 input made with linker relaxation (one that has alignment
+relocations) is refused: build it without relaxation.
+.SH OPTIONS
+Each option is a separate word.
+An option's argument is the next word; the options
+.BR \-L ,
+.B \-l
+and
+.B \-m
+also take it attached to the option, and
+.B \-\-target=
+takes it attached.
+An option that needs an argument and finds none is a usage error.
+A word that begins with a hyphen and is not described here or under
+.B "LINK OPTIONS"
+is a usage error, as is
+.BR \-T .
+The word
+.B \-
+alone and any word that does not begin with a hyphen are inputs.
+.TP
+.BI \-o " file"
+Write the output to
+.IR file .
+The default is
+.BR a.out .
+.TP
+.BI \-e " symbol"
+Make the symbol the entry point of the output.
+The default is
+.BR _start .
+An executable whose entry symbol is not defined is an error.
+.TP
+.B \-s
+Do not write the symbol table
+.RB ( .symtab
+and
+.BR .strtab )
+of the output.
+.TP
+.BI \-L dir
+.TQ
+.BI \-L " dir"
+Search the directory
+.I dir
+for the libraries of
+.BR \-l .
+The directories are searched in the order given, wherever on the command line
+the options stand, and the default directory is searched after them.
+.TP
+.BI \-l name
+.TQ
+.BI \-l " name"
+.TQ
+.BI \-l :file
+Take a library from the search directories.
+For each directory in turn,
+.B \-l
+.I name
+means the file
+.BI lib name .so
+and then the file
+.BI lib name .a
+(only the second for a static link), and
+.BI \-l :file
+means the file
+.I file
+itself.
+The library takes the place of the option on the command line.
+A library that is not found is an error, and the link is not tried.
+.TP
+.B \-static
+.TQ
+.B \-Bstatic
+Make a static executable.
+With
+.B \-l
+only archives are looked for.
+.TP
+.B \-shared
+Make a shared object.
+.TP
+.B \-pie
+.TQ
+.B \-Bdynamic
+Make a position-independent executable.
+This is the default.
+(The word
+.B \-Bdynamic
+chooses the kind of the output and does not turn anything on or off for the
+libraries that follow it.)
+.TP
+.BI \-m " emulation"
+.TQ
+.BI \-m emulation
+Choose the target by the name an older linker gives it:
+.B elf_x86_64
+(x86_64),
+.B aarch64elf
+and
+.B aarch64linux
+(arm64),
+.B elf64lriscv
+(riscv64),
+and, for the other targets, the names
+.BR elf_i386 ,
+.BR elf32ppc ,
+.BR elf64ppc ,
+.B m68kelf
+and
+.BR elf32\-m68k .
+An unknown name is a usage error.
+.TP
+.BI \-\-target= cpu
+Choose the target by its name:
+.BR x86_64 ,
+.BR arm64 ,
+.BR riscv64 ,
+and for the other targets
+.BR i386 ,
+.BR ppc32 ,
+.B ppc64
+and
+.BR m68k .
+The names
+.BR amd64 ,
+.BR aarch64 ,
+.B powerpc
+and
+.B powerpc64
+are accepted.
+Without
+.B \-\-target=
+and
+.B \-m
+the target is the CPU the tool was built for; if both are given the last one
+decides.
+The inputs must be for the target.
+.SH "LINK OPTIONS"
+These options are read by the link's own option reader; the compiler
+driver passes them on with
+.B \-Wl,
+and
+.BR \-Xlinker .
+A value is given either attached with an equals sign
+or as the next word.
+.TP
+.BI \-\-dynamic\-linker " path"
+.TQ
+.BI \-dynamic\-linker " path"
+Set the path of the run-time loader that a position-independent executable
+names.
+The default is
+.BR /lib/ld.so .
+.TP
+.BI \-soname " name"
+.TQ
+.BI \-h " name"
+Give a shared object the name that other objects record when they need it.
+Without it the shared object has no name of its own.
+.TP
+.BI \-rpath " dir"
+.TQ
+.BI \-R " dir"
+Record the directory as a place the loader searches for the shared objects of
+this one (as a
+.B DT_RUNPATH
+entry).
+Each further option adds a directory, joined with a colon.
+.TP
+.BI \-rpath\-link " dir"
+Accepted and ignored.
+.TP
+.B \-E
+.TQ
+.B \-\-export\-dynamic
+Put every defined global name of an executable in its dynamic symbol table.
+.TP
+.B \-Bsymbolic
+Make the names a shared object defines bind inside that shared object,
+so that another object cannot replace them.
+.TP
+.B \-Bsymbolic\-functions
+The same for the functions only.
+.TP
+.BI \-z " keyword"
+.TQ
+.BI \-z keyword
+Set a keyword.
+.BI stack\-size= number
+sets the size that the program's stack may have (decimal, or hexadecimal with
+a leading
+.BR 0x ;
+from 1 to 0x100000, which is also the default).
+The keywords
+.BR now ,
+.BR relro ,
+.B separate\-code
+and
+.B noexecstack
+name what the linker does anyway and have no effect.
+Any other keyword is an error.
+.TP
+.BI \-\-version\-script= file
+.TQ
+.BI \-\-version\-script " file"
 Read the version script
 .I file
-and use it for a shared object.
+and use it to decide which names a shared object exports.
+The option may be given once.
+The script is read, and a mistake in it is an error, for every kind of output;
+it takes effect only for a shared object.
+.IP
 The script is one unnamed node,
 .RB `` "{ global: " "pattern" "; ... local: " "pattern" "; ... };" '',
-with C comments allowed between the words.
-Each
-.I pattern
-is a name or a shell pattern with
+with C comments
+.RB ( /* " ... " */ )
+allowed between the words.
+The labels
+.B global:
+and
+.B local:
+may each be written once, in either order; patterns before the first label are
+global.
+Each pattern ends with a semicolon, the closing brace is followed by a
+semicolon, and nothing follows it: the last semicolon is required.
+A pattern is made of letters, digits and the characters
+.BR _ ,
+.BR . ,
+.BR $ ,
+.B \-
+and
+.BR ! ,
+and may use the shell wildcards
 .BR * ,
 .B ?
 and
 .BR [ ]
 (see
 .BR fnmatch (3)).
-A defined name that is written out in
+A pattern in double quotes, a comment that begins with
+.BR # ,
+a named version node and an
+.B extern
+block are errors.
+.IP
+Only the defined global and weak names of default or protected visibility are
+looked at; undefined names, hidden names and the symbols that the linker
+defines are not changed.
+Such a name is dealt with by the first of these rules that applies: a name
+written out in
 .B global:
-is exported; otherwise a name written out in
+is exported; a name written out in
 .B local:
-is made local; otherwise a name that a pattern of
+is made local; a name that a wildcard of
 .B global:
-matches is exported; otherwise a name that a pattern of
+matches is exported; a name that a wildcard of
 .B local:
 matches is made local; a name that no pattern matches is exported.
-A name made local is left out of the dynamic symbol table, binds inside the
-shared object, and is a local symbol of the static symbol table.
-A name written out in both lists is an error.
-A named version node and
-.B extern
-blocks are errors.
-The script is read for every output but only a shared object uses it.
-The option may be written as two words, and given once.
+A pattern that is only
+.B *
+is a wildcard like any other: in
+.B "{ global: *; local: foo_*; };"
+every name is exported, because the wildcards of
+.B global:
+are tried before those of
+.BR local: .
+A name that is made local is left out of the dynamic symbol table, binds
+inside the shared object, and is a local symbol of the static symbol table.
+A name written out (with no wildcard) in both lists is an error, and only when
+the output is a shared object.
 .TP
 .BI \-\-icf= mode
 .I mode
@@ -52,3 +541,164 @@ or
 .BR all .
 The mode is accepted and nothing changes: functions with the same code are
 not merged.
+.TP
+.B \-\-no\-relax
+Keep every load through the global offset table as it is (see the
+relaxation above).
+.TP
+.BI \-\-hash\-style= style
+.TQ
+.BI \-\-hash\-style " style"
+Accepted and ignored; the only hash table that is made is the System V one.
+.TP
+.B \-\-gc\-sections
+.TQ
+.B \-\-no\-gc\-sections
+.TQ
+.B \-\-build\-id=none
+.TQ
+.B \-\-allow\-shlib\-undefined
+Accepted and ignored: sections that nothing refers to are kept, no build
+identifier is made, and a shared object may leave names to the loader.
+.TP
+.B \-\-start\-group
+.TQ
+.B \-\-end\-group
+Accepted; they change nothing (see
+.BR Inputs ).
+.SH "LINKER-DEFINED SYMBOLS"
+The linker defines these names when an input refers to one and no input
+defines it.
+Each is global with hidden visibility, so that it is bound inside the output.
+.TP
+.B _GLOBAL_OFFSET_TABLE_
+The start of the global offset table.
+.TP
+.B _DYNAMIC
+The start of the dynamic section (not in a static executable).
+.TP
+.B __ehdr_start
+The address of the ELF header.
+.TP
+.B __preinit_array_start
+.TQ
+.B __preinit_array_end
+.TQ
+.B __init_array_start
+.TQ
+.B __init_array_end
+.TQ
+.B __fini_array_start
+.TQ
+.B __fini_array_end
+The start and the end of the array of functions of that name.
+.TP
+.B _etext
+.TQ
+.B etext
+.TQ
+.B __etext
+The end of the executable sections.
+.TP
+.B _edata
+.TQ
+.B edata
+The end of the initialized writable data.
+.TP
+.B __bss_start
+The start of the zero-filled data.
+.TP
+.B _end
+.TQ
+.B end
+The end of the writable data.
+.TP
+.B .TOC.
+The base of the table of contents (ppc64 only).
+.TP
+.BI __start_ name
+.TQ
+.BI __stop_ name
+The start and the end of the output section
+.IR name ,
+for a section whose name is a C identifier (the name is not defined when
+no such section is in the output).
+.SH FILES
+.TP
+.B /usr/lib
+The directory that
+.B \-l
+searches after the directories of
+.BR \-L .
+(The name is set when the linker is built.)
+.TP
+.B /lib/ld.so
+The path of the run-time loader that a position-independent executable names,
+unless
+.B \-\-dynamic\-linker
+says otherwise.
+.TP
+.B a.out
+The default output.
+.SH "EXIT STATUS"
+.TP
+.B 0
+The output was written.
+Warnings do not change the status.
+.TP
+.B 1
+The link failed: an input could not be read or was not recognized, a library was
+not found, a name was undefined or defined twice, a relocation was out of range
+or otherwise refused, or the output could not be written.
+No output is written.
+.TP
+.B 2
+A usage error: no input, an unknown option or emulation or target, an option
+without its argument, or a mistake in the value of an option.
+The usage is printed (for no input) and nothing is linked.
+.SH EXAMPLES
+Make a shared object that exports only the names of its interface:
+.PP
+.RS
+.nf
+ld \-shared \-soname libm.so \-\-version\-script exports.map \-o libm.so m.o
+.fi
+.RE
+.PP
+Make a static executable from objects and an archive:
+.PP
+.RS
+.nf
+ld \-static \-o prog start.o main.o util.o \-L/usr/lib \-lc
+.fi
+.RE
+.SH "SEE ALSO"
+.BR cc (1),
+.BR as (1),
+.BR ar (1)
+.SH BUGS
+.IP \(bu 2
+Linker scripts are not read; the layout cannot be changed.
+.IP \(bu 2
+There is no relocatable output
+.RB ( \-r ),
+no
+.B \-\-whole\-archive
+and no map file: such options are errors.
+.IP \(bu 2
+Sections that are not used are not removed.
+.B \-\-gc\-sections
+and
+.B \-\-icf=
+do not change the output.
+.IP \(bu 2
+The unwind tables of the inputs are dropped, and so are notes.
+.IP \(bu 2
+Symbols of the indirect function type are an error.
+.IP \(bu 2
+A version script can only be the one anonymous node of patterns; named
+versions, version references and
+.B extern
+blocks are errors.
+.IP \(bu 2
+Binding is never lazy, and there is no GNU hash table.
