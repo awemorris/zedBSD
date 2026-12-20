@@ -2880,6 +2880,8 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "decodeUserDefined", 1, prelude_decode_user_defined, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "decodeUserDefined", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = bind_implementation_natives(realm, natives);
 	if (status != 0)
 		return status;
 	return prelude_run(window, prelude_net_source, sizeof(prelude_net_source) / sizeof(prelude_net_source[0]), vm_value_cell(natives));

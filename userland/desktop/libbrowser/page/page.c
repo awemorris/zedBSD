@@ -1208,6 +1208,7 @@ page_lend(
 	if (!borrower && page->lending == 0) {
 		(void)page_images_fetch_deferred(page);
 		page_fonts_fetch_wanted(page);
+		page_sheets_fetch_deferred(page);
 	}
 	if (error != 0)
 		return error;

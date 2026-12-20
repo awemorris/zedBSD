@@ -339,6 +339,8 @@ struct page {
 	struct wb_vector sheets;
 	struct wb_vector link_events;
 	uint32_t sheets_generation;
+	/* A sheet of a frame's link came or failed (the frames are laid out again, the page's own styling stays). */
+	uint32_t frame_sheets_generation;
 	uint32_t styled_sheets;
 	/* How many times the sheets were gathered, and the count the layout was made with (a gathering outside a layout makes it stale). */
 	uint32_t gathered;
@@ -586,6 +588,13 @@ const struct page_prefetched *page_prefetched_find(const struct page *page, cons
 /* Style sheets (sheets.c). */
 void page_sheets_init(struct page *page);
 int page_sheets_add(struct page *page);
+/* The host's callbacks for the links of a frame's document, and what the frame's load does with them. */
+int page_sheets_link(void *context, struct css_engine *engine, struct dom_element *element, const char *base);
+uint32_t page_sheets_frame_generation(void *context);
+void page_sheets_fetch_deferred(struct page *page);
+int page_sheets_frame_start(struct page *page, struct dom_document *document);
+int page_sheets_frame_pending(struct page *page, struct dom_document *document);
+int page_sheets_frame_fire(struct page *page, struct bind_window *window);
 int page_sheets_pending(const struct page *page);
 int page_sheets_blocking(const struct page *page);
 int page_sheets_blocking_for(const struct page *page, const struct net_loader_client *client);

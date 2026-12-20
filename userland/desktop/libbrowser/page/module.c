@@ -455,6 +455,10 @@ page_modules_run(
 
 	/* A script inserted a module runs as a task of its own: the ones the parser queued run here. */
 	for (index = 0; index < m->scripts.count; index++) {
+
+		/* A module that removed its own frame stops the rest of its document's modules. */
+		if (m->window != NULL && m->window->detached)
+			break;
 		entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
 		if (entry->dynamic)
 			continue;
@@ -740,6 +744,10 @@ page_import_module(
 
 	page = context;
 	*namespace_object = VM_VALUE_UNDEFINED;
+
+	/* A removed frame imports nothing, whether or not its module state is still kept. */
+	if (window != NULL && window != page->window && window->detached)
+		return vm_throw_error(window->realm, VM_ERROR_TYPE, "Failed to fetch dynamically imported module");
 	status = modules_of(page, window, 1, &m);
 	if (status == ENOENT)
 		return vm_throw_error(window != NULL ? window->realm : page->realm, VM_ERROR_TYPE, "Failed to fetch dynamically imported module");

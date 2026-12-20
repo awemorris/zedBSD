@@ -829,7 +829,8 @@ bind_environment_install(
 }
 
 /*
- * Queues ordinary attribute snapshots for the active Document's native observer registrations.
+ * Queues ordinary attribute snapshots for the native observer registrations
+ * of a Document, with or without an active window.
  */
 int
 bind_environment_attribute_mutation(
@@ -845,10 +846,9 @@ bind_environment_attribute_mutation(
 	int existed;
 	int status;
 
-	/* Detached or standalone Documents have no active native callback owner. */
 	window = document->view;
-	if (window == NULL || window->detached)
-		return 0;
+	if (window != NULL && window->detached)
+		window = NULL;
 
 	/* Whether it is an event handler content attribute, decided before anything allocates. */
 	handler_type = -1;
@@ -857,7 +857,7 @@ bind_environment_attribute_mutation(
 	existed = old_value != NULL;
 
 	/* An image whose source changed loads it again, its load or error event to follow. */
-	if (ns == DOM_NS_NONE &&
+	if (window != NULL && ns == DOM_NS_NONE &&
 	    element->ns == DOM_NS_HTML &&
 	    element->tag == DOM_TAG_IMG &&
 	    window->host.image != NULL &&
@@ -868,7 +868,7 @@ bind_environment_attribute_mutation(
 	}
 
 	/* A media element whose source changed loads again (taking the attribute away does not). */
-	if (ns == DOM_NS_NONE &&
+	if (window != NULL && ns == DOM_NS_NONE &&
 	    element->ns == DOM_NS_HTML &&
 	    (element->tag == DOM_TAG_VIDEO || element->tag == DOM_TAG_AUDIO) &&
 	    window->host.media != NULL &&
@@ -885,7 +885,7 @@ bind_environment_attribute_mutation(
 		return status;
 
 	/* A script element that gains a src is prepared, through the insertion hook. */
-	if (ns == DOM_NS_NONE && old_value == NULL &&
+	if (window != NULL && ns == DOM_NS_NONE && old_value == NULL &&
 	    element->ns == DOM_NS_HTML && element->tag == DOM_TAG_SCRIPT &&
 	    window->host.node_inserted != NULL &&
 	    vm_string_equal_ascii(name, "src") &&
@@ -915,13 +915,7 @@ bind_environment_character_mutation(
 	struct dom_node *node,
 	struct vm_string *old_value)
 {
-	struct bind_window *window;
 	int status;
-
-	/* Detached or standalone Documents have no active native callback owner. */
-	window = document->view;
-	if (window == NULL || window->detached)
-		return 0;
 
 	/* The observers registered on the node and on the ancestors that watch its subtree get their records. */
 	status = bind_mutation_character_data(document, node, old_value);
