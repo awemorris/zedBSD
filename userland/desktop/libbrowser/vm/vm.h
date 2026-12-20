@@ -275,6 +275,8 @@ enum vm_intrinsic {
 	VM_INTRINSIC_EVAL,
 	VM_INTRINSIC_REGEXP_STRING_ITERATOR_PROTOTYPE,
 	VM_INTRINSIC_ERROR,
+	VM_INTRINSIC_ERROR_STACK_GETTER,
+	VM_INTRINSIC_ERROR_STACK_SETTER,
 	VM_INTRINSICS
 };
 
@@ -1007,6 +1009,7 @@ int vm_typeof(struct vm_realm *realm, vm_value value, vm_value *result);
 int vm_throw_error(struct vm_realm *realm, int kind, const char *message);
 int vm_error_create(struct vm_realm *realm, int kind, const char *message, vm_value *error_value);
 int vm_stack_limit(struct vm_realm *realm, uint32_t *limit, int *kept);
+int vm_error_stack_define(struct vm_realm *realm, struct vm_object *error_object);
 int vm_error_capture(struct vm_realm *realm, struct vm_object *error_object);
 int vm_throw_type_error(struct vm_realm *realm, const char *message);
 int vm_throw_range_error(struct vm_realm *realm, const char *message);
