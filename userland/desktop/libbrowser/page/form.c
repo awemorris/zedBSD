@@ -111,21 +111,31 @@ static size_t form_utf8_length(const struct wb_units *units, size_t start, size_
 
 /*
  * Tells whether the focused element takes typing: a text field, a
- * password field or a textarea that is neither disabled nor read-only.
+ * password field or a textarea that is neither disabled nor read-only, or
+ * an editing host.
  */
 int
 page_is_editing(
 	struct page *page)
 {
 	struct dom_element *element;
+	int host;
 
 	/* The focused control that takes typing, if any. */
 	element = form_editable(page);
+	if (element != NULL)
+		return 1;
+
+	/* The focused element is an editing host. */
+	element = page_focused_element(page);
 	if (element == NULL)
 		return 0;
+	host = dom_element_editing_host(element);
+	if (host)
+		return 1;
 
-	/* The focus is in a text control. */
-	return 1;
+	/* The focus is not in anything that takes typing. */
+	return 0;
 }
 
 /*

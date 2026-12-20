@@ -5065,6 +5065,15 @@ cascade_pseudo_class(
 		if (simple->pseudo == CSS_PSEUDO_REQUIRED)
 			return attribute != NULL;
 		return attribute == NULL;
+	case CSS_PSEUDO_READ_WRITE:
+	case CSS_PSEUDO_READ_ONLY:
+		/* Only an HTML element is in either state, :read-only being the one that is not read-write. */
+		if (element->ns != DOM_NS_HTML)
+			return 0;
+		matches = dom_element_read_write(element);
+		if (simple->pseudo == CSS_PSEUDO_READ_WRITE)
+			return matches;
+		return !matches;
 	case CSS_PSEUDO_ALWAYS:
 		return 1;
 	case CSS_PSEUDO_TARGET:

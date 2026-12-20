@@ -13,6 +13,13 @@ static int form_html(const struct dom_element *element, int tag);
 static struct dom_node *form_root(struct dom_node *node);
 static struct dom_node *form_next(struct dom_node *node, struct dom_node *root);
 static int form_image(const struct dom_element *element);
+static int form_edit_state(const struct dom_element *element);
+static int form_equal_folded(const struct vm_string *string, const char *ascii);
+
+/* What an element's contenteditable says of it: nothing of its own, editable, or not editable. */
+#define FORM_EDIT_INHERIT	0
+#define FORM_EDIT_ON		1
+#define FORM_EDIT_OFF		2
 
 /*
  * Classifies built-in listed controls by actual namespace and exact local name.
@@ -264,4 +271,284 @@ form_image(
 
 	/* Succeeded: the input type attribute denotes the image state. */
 	return 1;
+}
+
+/* Compares a string with ASCII lower case letters, folding the string's ASCII upper case letters. */
+static int
+form_equal_folded(
+	const struct vm_string *string,
+	const char *ascii)
+{
+	size_t index;
+	uint16_t unit;
+
+	/* The lengths must agree before any unit is read. */
+	if (string->length != strlen(ascii))
+		return 0;
+
+	/* Each unit, with its ASCII upper case folded. */
+	for (index = 0; index < string->length; index++) {
+		unit = vm_string_at(string, index);
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (uint16_t)(unit + ('a' - 'A'));
+		if (unit != (unsigned char)ascii[index])
+			return 0;
+	}
+
+	/* Succeeded: the string spells the keyword. */
+	return 1;
+}
+
+/*
+ * Reads an HTML element's contenteditable attribute: FORM_EDIT_ON (empty,
+ * "true" or "plaintext-only", in any ASCII case), FORM_EDIT_OFF ("false"),
+ * or FORM_EDIT_INHERIT (none, or another value).
+ */
+static int
+form_edit_state(
+	const struct dom_element *element)
+{
+	struct vm_string *value;
+
+	/* No attribute inherits. */
+	value = dom_attribute_ascii(element, "contenteditable");
+	if (value == NULL)
+		return FORM_EDIT_INHERIT;
+
+	/* The keywords. */
+	if (value->length == 0 || form_equal_folded(value, "true") || form_equal_folded(value, "plaintext-only"))
+		return FORM_EDIT_ON;
+	if (form_equal_folded(value, "false"))
+		return FORM_EDIT_OFF;
+
+	/* Any other value inherits. */
+	return FORM_EDIT_INHERIT;
+}
+
+/*
+ * Tells whether an HTML element is editable: the nearest of it and its
+ * ancestors with a contenteditable state of its own decides, and the walk
+ * ends (not editable) at a parent that is not an HTML element (an SVG or
+ * MathML element, a shadow root, a fragment or the document).
+ */
+int
+dom_element_editable(
+	const struct dom_element *element)
+{
+	const struct dom_node *node;
+	int state;
+
+	/* Each HTML element from the element upward. */
+	node = &element->node;
+	while (node != NULL && node->type == DOM_ELEMENT && ((const struct dom_element *)node)->ns == DOM_NS_HTML) {
+		/* The first state of its own decides. */
+		state = form_edit_state((const struct dom_element *)node);
+		if (state == FORM_EDIT_ON)
+			return 1;
+		if (state == FORM_EDIT_OFF)
+			return 0;
+		node = node->parent;
+	}
+
+	/* The walk left the HTML elements without a state: not editable. */
+	return 0;
+}
+
+/*
+ * Tells whether an element is an editing host: an HTML element its own
+ * contenteditable makes editable, whose parent is not editable (a host
+ * inside an editable region is part of it).
+ */
+int
+dom_element_editing_host(
+	const struct dom_element *element)
+{
+	const struct dom_node *parent;
+	int editable;
+
+	/* Its own attribute makes it editable. */
+	if (element->ns != DOM_NS_HTML)
+		return 0;
+	if (form_edit_state(element) != FORM_EDIT_ON)
+		return 0;
+
+	/* A parent that is an editable HTML element makes it a part of that region. */
+	parent = element->node.parent;
+	if (parent != NULL && parent->type == DOM_ELEMENT && ((const struct dom_element *)parent)->ns == DOM_NS_HTML) {
+		editable = dom_element_editable((const struct dom_element *)parent);
+		if (editable)
+			return 0;
+	}
+
+	/* No editable parent: the element is a host. */
+	return 1;
+}
+
+/*
+ * Finds the editing host of an editable element: the outermost element of
+ * its editable region that its own contenteditable makes editable.  Returns
+ * NULL for an element that is not editable.
+ */
+struct dom_element *
+dom_editing_host_of(
+	const struct dom_element *element)
+{
+	const struct dom_node *node;
+	const struct dom_element *host;
+	int state;
+
+	/* Each HTML element from the element upward, until a state turns editing off. */
+	host = NULL;
+	node = &element->node;
+	while (node != NULL && node->type == DOM_ELEMENT && ((const struct dom_element *)node)->ns == DOM_NS_HTML) {
+		state = form_edit_state((const struct dom_element *)node);
+		if (state == FORM_EDIT_OFF)
+			break;
+		if (state == FORM_EDIT_ON)
+			host = (const struct dom_element *)node;
+		node = node->parent;
+	}
+
+	/* Succeeded: the last element that turned editing on, if any. */
+	return (struct dom_element *)host;
+}
+
+/*
+ * Checks effective disabling of a form control: its own disabled attribute,
+ * or a disabled fieldset ancestor that does not hold it in its first legend.
+ */
+int
+dom_element_disabled(
+	const struct dom_element *element)
+{
+	const struct dom_element *ancestor;
+	const struct dom_node *node;
+	const struct dom_node *child;
+	const struct dom_node *legend;
+	const struct dom_node *path;
+	struct vm_string *attribute;
+	int control;
+	int fieldset;
+	int actual;
+
+	/* Only the built-in disabling-capable controls honor their disabled attribute. */
+	control = 0;
+
+	/* Selects only HTML interfaces that implement built-in disabling. */
+	switch (element->tag) {
+	case DOM_TAG_INPUT:
+	case DOM_TAG_BUTTON:
+	case DOM_TAG_SELECT:
+	case DOM_TAG_TEXTAREA:
+	case DOM_TAG_FIELDSET:
+	case DOM_TAG_OPTGROUP:
+	case DOM_TAG_OPTION:
+		control = form_html(element, element->tag);
+		break;
+	default:
+		break;
+	}
+
+	/* An ordinary element's unrelated disabled attribute does not disable it. */
+	if (!control)
+		return 0;
+
+	/* An eligible control's own disabled attribute disables it. */
+	attribute = dom_attribute_ascii(element, "disabled");
+	if (attribute != NULL)
+		return 1;
+
+	/* Options and optgroups do not inherit fieldset disabling like interactive controls. */
+	if (element->tag == DOM_TAG_OPTION || element->tag == DOM_TAG_OPTGROUP)
+		return 0;
+
+	/* Each disabled ancestor independently decides whether its first legend exempts this node. */
+	for (node = element->node.parent; node != NULL; node = node->parent) {
+		/* A fragment or non-element ancestor cannot be a disabling fieldset. */
+		if (node->type != DOM_ELEMENT)
+			continue;
+
+		/* An actual HTML fieldset can impose inherited disabling. */
+		ancestor = (const struct dom_element *)node;
+		fieldset = form_html(ancestor, DOM_TAG_FIELDSET);
+		if (!fieldset)
+			continue;
+
+		/* Only a disabled ancestor needs a legend exception check. */
+		attribute = dom_attribute_ascii(ancestor, "disabled");
+		if (attribute == NULL)
+			continue;
+
+		/* Only the first direct actual HTML legend supplies an exception subtree. */
+		legend = NULL;
+		for (child = node->first_child; child != NULL; child = child->next) {
+			/* Non-elements and foreign legends do not occupy the first legend slot. */
+			if (child->type != DOM_ELEMENT)
+				continue;
+
+			/* The first genuine HTML legend alone occupies the exemption slot. */
+			actual = form_html((const struct dom_element *)child, DOM_TAG_LEGEND);
+			if (actual) {
+				legend = child;
+				break;
+			}
+		}
+
+		/* Climb to this ancestor's direct child to test the legend exception. */
+		path = &element->node;
+		while (path->parent != node)
+			path = path->parent;
+
+		/* An ordinary child outside the first legend subtree remains disabled. */
+		if (path != legend)
+			return 1;
+	}
+
+	/* No own attribute or non-exempt disabled fieldset disables it. */
+	return 0;
+}
+
+/*
+ * Tells whether an element is read-write for :read-write: a text-like input
+ * or a textarea that is neither read-only nor disabled, or an editable HTML
+ * element.
+ */
+int
+dom_element_read_write(
+	const struct dom_element *element)
+{
+	struct vm_string *attribute;
+	int kind;
+	int disabled;
+
+	/* Only HTML elements are in either state. */
+	if (element->ns != DOM_NS_HTML)
+		return 0;
+
+	/* An input of a type whose value the user types, or a textarea. */
+	if (element->tag == DOM_TAG_INPUT || element->tag == DOM_TAG_TEXTAREA) {
+		kind = dom_control_kind(element);
+		if (kind != DOM_CONTROL_TEXT && kind != DOM_CONTROL_PASSWORD && kind != DOM_CONTROL_TEXTAREA)
+			return 0;
+
+		/* The types that read as text here but are not typed into. */
+		attribute = dom_attribute_ascii(element, "type");
+		if (element->tag == DOM_TAG_INPUT && attribute != NULL) {
+			if (form_equal_folded(attribute, "file") || form_equal_folded(attribute, "range") ||
+			    form_equal_folded(attribute, "color"))
+				return 0;
+		}
+
+		/* Neither read-only nor disabled. */
+		attribute = dom_attribute_ascii(element, "readonly");
+		if (attribute != NULL)
+			return 0;
+		disabled = dom_element_disabled(element);
+		if (disabled)
+			return 0;
+		return 1;
+	}
+
+	/* Any other element is read-write when it is editable. */
+	return dom_element_editable(element);
 }
