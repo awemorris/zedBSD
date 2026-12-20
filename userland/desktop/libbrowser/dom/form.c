@@ -159,6 +159,7 @@ dom_form_owner(
 	int associated;
 	int same;
 	int actual;
+	int connected;
 
 	/* Only listed built-ins and historical images participate in this scoped model. */
 	if (element == NULL)
@@ -174,8 +175,9 @@ dom_form_owner(
 	if (!associated)
 		return NULL;
 
-	/* Connected means the actual tree root is a Document, including XML Documents. */
+	/* The element's own tree (a shadow tree ends at its shadow root) is searched for the ID. */
 	root = form_root((struct dom_node *)&element->node);
+	connected = dom_is_connected(&element->node);
 	reference = NULL;
 
 	/* Only listed controls honor an explicit form attribute. */
@@ -183,7 +185,7 @@ dom_form_owner(
 		reference = dom_attribute_ascii(element, "form");
 
 	/* Resolve a connected explicit reference without falling back to ancestry. */
-	if (reference != NULL && root->type == DOM_DOCUMENT) {
+	if (reference != NULL && connected) {
 		/* An empty explicit attribute has no matching nonempty ID and never falls back. */
 		if (reference->length == 0)
 			return NULL;
@@ -376,7 +378,7 @@ form_html(
 	return 1;
 }
 
-/* Finds the current tree root instead of assuming ownerDocument means connected. */
+/* Finds the root of the element's own tree (a shadow root for a node in a shadow tree). */
 static struct dom_node *
 form_root(
 	struct dom_node *node)
