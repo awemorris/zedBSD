@@ -11,8 +11,9 @@
  * A sticky box is laid out where it would be in the flow (it is a positioned
  * box); this pass then moves it, with everything inside it, so that its
  * border box stays inside the scrollport shrunk by its top, right, bottom and
- * left offsets, as far as its parent's content box less the box's margins
- * allows (an auto margin counts as none; see
+ * left offsets, as far as its containing block's content box less the box's
+ * margins allows (the table's, for a cell, row or row group of a table; an
+ * auto margin counts as none; see
  * https://drafts.csswg.org/css-position-3/#stickypos-insets).  The scrollport
  * is the viewport at the page's scroll, or, for a box inside an element that
  * clips, that element's padding box (the scroll of such an element is already
@@ -38,6 +39,7 @@ static void sticky_follow(struct layout_box *box, const struct layout_box *stick
 static int sticky_edge(const struct css_length *length, layout_unit size, layout_unit *result);
 static layout_unit sticky_clamp(layout_unit shift, layout_unit low, layout_unit high);
 static layout_unit sticky_margin(const struct layout_box *box, int side);
+static struct layout_box *sticky_limit_box(struct layout_box *box);
 static void sticky_axis(layout_unit start, layout_unit end, layout_unit port_start, layout_unit port_end, const struct css_length *lead, const struct css_length *trail, layout_unit limit_start, layout_unit limit_end, layout_unit *shift);
 
 /*
@@ -228,10 +230,8 @@ layout_sticky_apply(
 			continue;
 		}
 
-		/* The nearest block around it gives the limit, the nearest clipping box the scrollport. */
-		block = box->parent;
-		while (block != NULL && block->kind != LAYOUT_BLOCK && block->kind != LAYOUT_ANONYMOUS_BLOCK)
-			block = block->parent;
+		/* Its containing block gives the limit (a table's cell, row or row group: the table), the nearest clipping box from there the scrollport. */
+		block = sticky_limit_box(box);
 		if (block == NULL) {
 			/* Not moved by itself: what is inside it moves with the box above, if any. */
 			if (above_moves)
@@ -254,7 +254,7 @@ layout_sticky_apply(
 			port_bottom = scroll_y + tree->viewport_height;
 		}
 
-		/* Where the border box would be without the move, and the room its parent's content box less its margins gives. */
+		/* Where the border box would be without the move, and the room its containing block's content box less its margins gives. */
 		natural_x = box->x - box->sticky_dx;
 		natural_y = box->y - box->sticky_dy;
 		left = block->x + block->border[CSS_LEFT] + block->padding[CSS_LEFT];
@@ -589,8 +589,8 @@ sticky_clamp(
 /*
  * One axis: the border box from start to end moves into the scrollport
  * shrunk by the lead and trail offsets, the trail offset first so that the lead
- * one wins; then the limits (the parent's content box less the box's margins)
- * hold it.
+ * one wins; then the limits (the containing block's content box less the box's
+ * margins) hold it.
  */
 static void
 sticky_axis(
@@ -617,7 +617,7 @@ sticky_axis(
 	*shift = moved;
 }
 
-/* The margin a sticky box keeps from its parent's content box: an auto one counts as none. */
+/* The margin a sticky box keeps from its containing block's content box: an auto one counts as none. */
 static layout_unit
 sticky_margin(
 	const struct layout_box *box,
@@ -626,4 +626,40 @@ sticky_margin(
 	if (box->style->margin[side].unit == CSS_UNIT_AUTO)
 		return 0;
 	return box->margin[side];
+}
+
+/*
+ * Gives the box whose content box limits how far a sticky box moves: for a
+ * table's cell, row or row group the table (rows and row groups are not
+ * containers of their own), for any other box the nearest block around it;
+ * NULL for none.
+ */
+static struct layout_box *
+sticky_limit_box(
+	struct layout_box *box)
+{
+	struct layout_box *up;
+	int display;
+	int depth;
+
+	/* A part of a table: up through its row and row group to the table. */
+	display = box->style->display;
+	if (display == CSS_DISPLAY_TABLE_CELL || display == CSS_DISPLAY_TABLE_ROW || display == CSS_DISPLAY_TABLE_ROW_GROUP) {
+		up = box->parent;
+		depth = 0;
+		while (up != NULL && depth <= STICKY_DEPTH &&
+		    (up->style->display == CSS_DISPLAY_TABLE_ROW || up->style->display == CSS_DISPLAY_TABLE_ROW_GROUP)) {
+			up = up->parent;
+			depth++;
+		}
+		if (up != NULL && (up->kind == LAYOUT_BLOCK || up->kind == LAYOUT_ANONYMOUS_BLOCK) &&
+		    (up->style->display == CSS_DISPLAY_TABLE || up->style->display == CSS_DISPLAY_INLINE_TABLE))
+			return up;
+	}
+
+	/* Any other box, and a cell that is not in a table (a flex item): the nearest block around it. */
+	up = box->parent;
+	while (up != NULL && up->kind != LAYOUT_BLOCK && up->kind != LAYOUT_ANONYMOUS_BLOCK)
+		up = up->parent;
+	return up;
 }

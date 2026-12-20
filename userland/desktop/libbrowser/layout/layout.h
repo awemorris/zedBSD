@@ -546,7 +546,8 @@ struct layout_transition {
  * against the viewport: lead is its top offset less the top of its border
  * box where the flow put it (has_lead: a top offset), trail the viewport's
  * height less its bottom offset less the bottom of that box (has_trail),
- * low and high the limits its parent's content box less its margins gives.
+ * low and high the limits its containing block's content box less its
+ * margins gives.
  */
 struct layout_pin {
 	int kind;

@@ -75,8 +75,8 @@ reference_clamp(layout_unit shift, layout_unit low, layout_unit high)
 /*
  * The sticky pass's formula for one axis against a scrollport: the border
  * box from start to end, the scrollport from port_start to port_end, the
- * offsets already resolved (has_lead, has_trail), the parent's content box
- * less the box's margins from limit_start to limit_end.
+ * offsets already resolved (has_lead, has_trail), the containing block's
+ * content box less the box's margins from limit_start to limit_end.
  */
 static layout_unit
 reference_axis(layout_unit start, layout_unit end, layout_unit port_start, layout_unit port_end,

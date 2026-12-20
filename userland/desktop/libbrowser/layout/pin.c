@@ -42,7 +42,7 @@ layout_pin_shift(
 	if (pin->has_lead && moved < scroll_y + pin->lead)
 		moved = scroll_y + pin->lead;
 
-	/* The limits the parent's content box gives hold a box that moved. */
+	/* The limits the containing block's content box gives hold a box that moved. */
 	if (moved != 0) {
 		if (moved > pin->high)
 			moved = pin->high;
@@ -58,8 +58,9 @@ layout_pin_shift(
  * Makes the pin of a sticky box against the viewport: start and end are the
  * top and the bottom of its border box where the flow put it, the insets are
  * the top and bottom offsets (has_lead and has_trail say whether it has
- * them), and the limits are the top and the bottom of its parent's content
- * box less the box's margins.
+ * them), and the limits are the top and the bottom of its containing block's
+ * content box (the table's, for a cell, row or row group of a table) less the
+ * box's margins.
  */
 void
 layout_pin_sticky(
@@ -84,7 +85,7 @@ layout_pin_sticky(
 	pin->lead = lead_inset - start;
 	pin->trail = viewport_height - trail_inset - end;
 
-	/* How far up and down the parent's content box lets it move (at most up to the top, and down to the bottom). */
+	/* How far up and down the containing block's content box lets it move (at most up to the top, and down to the bottom). */
 	room_up = limit_start - start;
 	if (room_up > 0)
 		room_up = 0;
