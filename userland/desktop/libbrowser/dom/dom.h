@@ -326,7 +326,9 @@ struct dom_attr {
  * and lives as long as its element (the element's finalizer frees it).
  * value is the control's value once dirty says it no longer follows the
  * element's value attribute (or a textarea's text); caret is an offset
- * into the value in UTF-16 units.  checked is a checkbox's or radio
+ * into the value in UTF-16 units, and anchor the selection's other end (the
+ * selection runs between them, none when they are equal; backward says the
+ * caret is at its start, as setSelectionRange can ask of an empty one too).  checked is a checkbox's or radio
  * button's checkedness once checked_dirty says it no longer follows the
  * checked attribute.  preedit is the text an input method is composing
  * at the caret (UTF-16, not part of the value; empty when none), drawn
@@ -343,6 +345,8 @@ struct dom_control {
 	struct wb_units value;
 	int dirty;
 	size_t caret;
+	size_t anchor;
+	int backward;
 	int checked;
 	int checked_dirty;
 	/* Group unchecking can establish current state without changing the dirty flag. */
@@ -764,6 +768,10 @@ int dom_control_value(struct dom_element *element, struct wb_units *out);
 int dom_input_set_value(struct dom_element *element, const uint16_t *units, size_t length);
 int dom_input_clone_value(struct dom_element *destination, const struct dom_element *source);
 int dom_control_set_value(struct dom_element *element, const uint16_t *units, size_t length);
+void dom_control_select(struct dom_control *control, size_t start, size_t end, int backward);
+void dom_control_collapse(struct dom_control *control, size_t offset);
+void dom_control_clamp(struct dom_control *control, size_t length);
+void dom_control_selection(const struct dom_control *control, size_t length, size_t *start, size_t *end, int *backward);
 int dom_control_label(const struct dom_element *element, struct wb_units *out);
 int dom_option_text(const struct dom_element *option, struct wb_units *out);
 struct dom_element *dom_select_chosen(struct dom_element *select);
