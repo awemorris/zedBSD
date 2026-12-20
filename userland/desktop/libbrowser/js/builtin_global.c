@@ -133,6 +133,8 @@ js_builtin_evaluate_dynamic(
 
 	/* The script that is running, which the code made here belongs to. */
 	parent = vm_script_source_of(vm_running_source(realm));
+	if (parent == NULL && realm->caller != NULL && realm->caller != realm)
+		parent = vm_script_source_of(vm_running_source(realm->caller));
 	if (parent == NULL) {
 		status = global_evaluate(realm, source, strict, VM_VALUE_UNDEFINED, result);
 		return status;
@@ -590,6 +592,8 @@ global_run_eval(
 
 	/* The code belongs to the script that is running, marked as made at run time. */
 	parent = vm_script_source_of(caller != NULL ? caller->source : vm_running_source(realm));
+	if (parent == NULL && caller == NULL && realm->caller != NULL && realm->caller != realm)
+		parent = vm_script_source_of(vm_running_source(realm->caller));
 	if (parent != NULL) {
 		root = &function->object.cell;
 		status = vm_heap_add_root(realm->heap, &root);

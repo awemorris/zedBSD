@@ -209,6 +209,15 @@ struct vm_heap {
 
 	/* How many runs of script (any realm's) are on the heap's thread's stack: HTML's JavaScript execution context stack is empty at 0. */
 	unsigned script_depth;
+
+	/*
+	 * The innermost run of the interpreter of any realm of the heap (NULL when none), and while a callback runs that
+	 * a script queued, the realm of that script (HTML's backup incumbent) with the run that was innermost when the
+	 * callback began: the runs from there out are not looked at for the incumbent (vm_incumbent_realm).
+	 */
+	struct interpreter *running;
+	struct vm_realm *incumbent;
+	struct interpreter *incumbent_floor;
 };
 
 /* The states of a generator (or of an async function's run). */

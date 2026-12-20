@@ -795,11 +795,14 @@ struct vm_realm {
  * reaction, or the resolution of a promise with a thenable) with its
  * argument.  realm is the realm the job runs in (the one of the handler
  * it calls), and VM_VALUE_EMPTY as callback marks a job that was dropped.
+ * incumbent is the realm of the script that queued it (NULL for none), the
+ * incumbent while it runs unless a script runs in it.
  */
 struct vm_job {
 	vm_value callback;
 	vm_value argument;
 	struct vm_realm *realm;
+	struct vm_realm *incumbent;
 };
 
 /*
@@ -969,6 +972,7 @@ extern const struct vm_cell_type vm_stack_trace_type;
 struct vm_script_source *vm_script_source_create(struct vm_heap *heap, struct vm_string *url, struct vm_string *base, uint32_t flags);
 const struct vm_script_source *vm_script_source_of(vm_value source);
 vm_value vm_running_source(const struct vm_realm *realm);
+struct vm_realm *vm_incumbent_realm(const struct vm_heap *heap);
 int vm_stack_capture(struct vm_realm *realm, uint32_t limit, vm_value skip, struct vm_stack_trace **trace);
 
 /* Realms (realm.c). */
