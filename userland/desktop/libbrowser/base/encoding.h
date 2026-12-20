@@ -144,6 +144,14 @@ const char *wb_encoding_name(int encoding);
 int wb_encoding_decodes(int encoding);
 
 /*
+ * Reads the encoding the first charset parameter of a Content-Type names.
+ *
+ * Returns WB_ENCODING_NONE when type is NULL or empty, has no charset, or
+ * names no encoding the standard's list holds.
+ */
+int wb_encoding_from_content_type(const char *type, size_t length);
+
+/*
  * Reads a byte order mark at the start of bytes.
  *
  * Returns UTF-8 (skip 3), UTF-16BE or UTF-16LE (skip 2) and sets *skip to

@@ -55,6 +55,7 @@ enum encoding_iso2022_state {
 
 static int encoding_is_label_space(unsigned unit);
 static int encoding_is_xml_space(unsigned char byte);
+static int encoding_is_http_space(unsigned char byte);
 static int encoding_search(const char *label);
 static int encoding_emit(struct wb_units *out, uint32_t code_point);
 static int encoding_emit_error(struct wb_decoder *decoder, struct wb_units *out);
@@ -304,6 +305,115 @@ wb_encoding_xml_declared(
 }
 
 /*
+ * Reads the encoding the first charset parameter of a Content-Type names.
+ *
+ * The parameters are read from the left after each semicolon: a name, an
+ * equals sign and a value that is a token up to the next semicolon or a
+ * quoted string (where a backslash makes the next byte itself).  This is
+ * the charset of the MIME Sniffing Standard's "parse a MIME type" as the
+ * HTML Standard's "determining the character encoding" takes it.
+ */
+int
+wb_encoding_from_content_type(
+	const char *type,
+	size_t length)
+{
+	const unsigned char *bytes;
+	char value[ENCODING_LABEL_MAX + 1U];
+	size_t position;
+	size_t name_start;
+	size_t name_end;
+	size_t value_length;
+	size_t index;
+	unsigned char letter;
+	int is_charset;
+	int quoted;
+
+	/* Nothing is declared by a missing or empty header. */
+	if (type == NULL || length == 0U)
+		return WB_ENCODING_NONE;
+	bytes = (const unsigned char *)type;
+
+	/* Skips the essence: the parameters start after its first semicolon. */
+	position = 0;
+	while (position < length && bytes[position] != (unsigned char)';')
+		position++;
+
+	/* Reads each parameter. */
+	while (position < length) {
+		/* Past the semicolon and the white space before the name. */
+		position++;
+		while (position < length && encoding_is_http_space(bytes[position]))
+			position++;
+
+		/* The name runs to an equals sign or the next semicolon. */
+		name_start = position;
+		while (position < length && bytes[position] != (unsigned char)'=' && bytes[position] != (unsigned char)';')
+			position++;
+		name_end = position;
+		while (name_end > name_start && encoding_is_http_space(bytes[name_end - 1U]))
+			name_end--;
+
+		/* A parameter with no value is skipped. */
+		if (position >= length || bytes[position] == (unsigned char)';')
+			continue;
+		position++;
+
+		/* Whether this is the charset, without regard to the case of ASCII letters. */
+		is_charset = 0;
+		if (name_end - name_start == 7U) {
+			is_charset = 1;
+			for (index = 0; index < 7U; index++) {
+				letter = bytes[name_start + index];
+				if (letter >= (unsigned char)'A' && letter <= (unsigned char)'Z')
+					letter = (unsigned char)(letter - (unsigned char)'A' + (unsigned char)'a');
+				if (letter != (unsigned char)"charset"[index])
+					is_charset = 0;
+			}
+		}
+
+		/* A quoted value runs to the closing quote, a backslash escaping the next byte. */
+		value_length = 0;
+		quoted = position < length && bytes[position] == (unsigned char)'"';
+		if (quoted) {
+			position++;
+			while (position < length && bytes[position] != (unsigned char)'"') {
+				if (bytes[position] == (unsigned char)'\\' && position + 1U < length)
+					position++;
+				if (is_charset && value_length < ENCODING_LABEL_MAX)
+					value[value_length++] = (char)bytes[position];
+				else if (is_charset)
+					value_length = ENCODING_LABEL_MAX + 1U;
+				position++;
+			}
+			if (position < length)
+				position++;
+			while (position < length && bytes[position] != (unsigned char)';')
+				position++;
+		} else {
+			/* An unquoted value runs to the next semicolon. */
+			while (position < length && bytes[position] != (unsigned char)';') {
+				if (is_charset && value_length < ENCODING_LABEL_MAX)
+					value[value_length++] = (char)bytes[position];
+				else if (is_charset)
+					value_length = ENCODING_LABEL_MAX + 1U;
+				position++;
+			}
+		}
+
+		/* Only the first charset counts; a label that is too long names nothing. */
+		if (is_charset) {
+			if (value_length > ENCODING_LABEL_MAX)
+				return WB_ENCODING_NONE;
+			return wb_encoding_from_ascii((const unsigned char *)value, value_length);
+		}
+	}
+
+	/* No charset parameter. */
+	return WB_ENCODING_NONE;
+}
+
+/*
  * Prepares a decoder for the encoding at the start of a stream.
  *
  * Every field is zero but the ISO-2022-JP state, which starts in ASCII,
@@ -426,6 +536,15 @@ encoding_is_xml_space(
 {
 	/* Space, tab, line feed and carriage return. */
 	return byte == 0x20U || byte == 0x09U || byte == 0x0AU || byte == 0x0DU;
+}
+
+/* Tells whether a byte is the white space of an HTTP header value. */
+static int
+encoding_is_http_space(
+	unsigned char byte)
+{
+	/* Tab, line feed, carriage return and space. */
+	return byte == 0x09U || byte == 0x0AU || byte == 0x0DU || byte == 0x20U;
 }
 
 /* Finds a label, already in lower case, in the sorted list and returns its encoding, or WB_ENCODING_NONE. */
