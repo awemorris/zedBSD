@@ -52,6 +52,7 @@
 struct page_script {
 	struct page *page;
 	struct dom_element *element;
+	struct dom_document *document;
 	char *location;
 	struct wb_units source;
 	struct net_request *request;
@@ -59,6 +60,7 @@ struct page_script {
 	int failed;
 	int done;
 	int rooted;
+	int document_rooted;
 	int ordered;
 };
 
@@ -151,10 +153,14 @@ static int script_checkpoint(void *context);
 static int script_document_write(void *context, const uint16_t *units, size_t length);
 static int script_walk_inserted(struct page *page, struct bind_window *window, struct dom_node *node, int depth);
 static int script_prepare_dynamic(struct page *page, struct bind_window *window, struct dom_element *script);
-static int script_prepare_external(struct page *page, struct dom_element *script, const struct vm_string *src);
+static int script_prepare_external(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src);
 static int script_decode(struct page_script *entry, const unsigned char *bytes, size_t length);
 static int script_run_ready(struct page *page);
-static int script_finish(struct page_script *entry);
+static int script_finish(struct page_script *entry, struct bind_window *window);
+static struct bind_window *script_entry_window(struct page_script *entry);
+static int script_ordered_waits(struct page *page, size_t index, const struct dom_document *document);
+static void script_ring(struct page *page, void *runner);
+static void script_complete(struct page_script *entry);
 static void script_arrived(void *context, struct net_request *request);
 static void script_release(struct page_script *entry);
 
@@ -1175,13 +1181,9 @@ script_prepare_dynamic(
 	}
 
 	/* External dynamic scripts are fetched now and run in a later task. */
-	if (src != NULL && window != page->window) {
-		wb_units_release(&text);
-		return 0;
-	}
 	if (src != NULL) {
 		wb_units_release(&text);
-		return script_prepare_external(page, script, src->value);
+		return script_prepare_external(page, window, script, src->value);
 	}
 
 	/* An inline dynamic script runs synchronously during its insertion. */
@@ -1210,6 +1212,7 @@ script_prepare_dynamic(
 static int
 script_prepare_external(
 	struct page *page,
+	struct bind_window *window,
 	struct dom_element *script,
 	const struct vm_string *src)
 {
@@ -1218,6 +1221,8 @@ script_prepare_external(
 	struct wb_buffer location;
 	struct wb_buffer bytes;
 	struct page_script *last;
+	struct net_url base;
+	struct net_url parsed;
 	int remote;
 	int error;
 
@@ -1227,6 +1232,7 @@ script_prepare_external(
 		return ENOMEM;
 	entry->page = page;
 	entry->element = script;
+	entry->document = script->node.document;
 	entry->ordered = (script->node.flags & DOM_NODE_SCRIPT_ORDERED) != 0 &&
 	    dom_attribute_ascii(script, "async") == NULL;
 	wb_units_init(&entry->source);
@@ -1235,11 +1241,25 @@ script_prepare_external(
 	wb_buffer_init(&bytes);
 
 	/* Resolves the source before keeping the entry. */
+	memset(&base, 0, sizeof(base));
+	memset(&parsed, 0, sizeof(parsed));
 	error = vm_string_to_utf8(src, &href);
-	if (error == 0 && page->base == NULL)
-		error = EINVAL;
-	if (error == 0)
-		error = page_resolve_location(page->base, wb_buffer_string(&href), &location);
+	if (window == page->window) {
+		if (error == 0 && page->base == NULL)
+			error = EINVAL;
+		if (error == 0)
+			error = page_resolve_location(page->base, wb_buffer_string(&href), &location);
+	} else {
+		/* A frame's script resolves against its own document's base. */
+		if (error == 0)
+			error = bind_reflection_base(script->node.document, &base);
+		if (error == 0)
+			error = net_url_parse(wb_buffer_string(&href), href.length, &base, &parsed);
+		if (error == 0)
+			error = net_url_serialize(&parsed, 0, &location);
+	}
+	net_url_release(&base);
+	net_url_release(&parsed);
 	if (error == 0) {
 		entry->location = strdup(wb_buffer_string(&location));
 		if (entry->location == NULL)
@@ -1253,6 +1273,10 @@ script_prepare_external(
 		error = vm_heap_add_root(page->heap, (struct vm_cell **)&entry->element);
 	if (error == 0)
 		entry->rooted = 1;
+	if (error == 0)
+		error = vm_heap_add_root(page->heap, (struct vm_cell **)&entry->document);
+	if (error == 0)
+		entry->document_rooted = 1;
 	if (error != 0) {
 		last = NULL;
 		if (page->scripts.count != 0)
@@ -1316,44 +1340,50 @@ script_decode(
 	return error;
 }
 
-/* Runs every ready external script in insertion order. */
+/* Runs every ready external script in insertion order; each runs on the thread of its window's tasks, and the others are woken for theirs. */
 static int
 script_run_ready(
 	struct page *page)
 {
 	struct page_script *entry;
+	struct bind_window *window;
 	size_t index;
 	void *runner;
-	int ordered_blocked;
+	void *own;
 	int error;
 
 	/* A script's checkpoint may recurse while this loop runs. */
 	if (page->scripts_running)
 		return 0;
 
-	/* The page's scripts run on its own thread (a frame's thread leaves them to it). */
-	runner = bind_thread_runner();
-	if (runner != NULL)
-		return 0;
-
 	/* Each ready entry runs once, in the table's insertion order. */
+	own = bind_thread_runner();
 	page->scripts_running = 1;
 	error = 0;
-	ordered_blocked = 0;
 	for (index = 0; index < page->scripts.count && error == 0; index++) {
 		entry = *(struct page_script **)wb_vector_at(&page->scripts, index);
-		if (entry->done)
+		if (entry->done || !entry->ready)
 			continue;
-		if (entry->ordered && !entry->ready) {
-			ordered_blocked = 1;
+
+		/* A script whose window is gone is dropped without running. */
+		window = script_entry_window(entry);
+		if (window == NULL) {
+			script_complete(entry);
 			continue;
 		}
 
-		/* Async entries may pass an ordered one that is still waiting. */
-		if (!entry->ready || (entry->ordered && ordered_blocked))
+		/* A script waits for the ordered ones before it in its own document; async entries pass it. */
+		if (entry->ordered && script_ordered_waits(page, index, entry->document))
 			continue;
+
+		/* Another thread's script is left to it. */
+		runner = bind_window_runner(window);
+		if (runner != own) {
+			script_ring(page, runner);
+			continue;
+		}
 		entry->ready = 0;
-		error = script_finish(entry);
+		error = script_finish(entry, window);
 	}
 
 	/* Later checkpoints may drain entries that arrive afterwards. */
@@ -1361,10 +1391,73 @@ script_run_ready(
 	return error;
 }
 
-/* Runs a fetched script, fires load or error, and lets its element be collected. */
+/* Tells the window a script runs in: the one of the document it was inserted into, or NULL when that is gone. */
+static struct bind_window *
+script_entry_window(
+	struct page_script *entry)
+{
+	struct bind_window *window;
+
+	/* A script moved to another document does not run (the standard's execution check). */
+	if (entry->element->node.document != entry->document)
+		return NULL;
+	window = entry->document->view;
+	if (window == NULL || window->detached)
+		return NULL;
+	return window;
+}
+
+/* Tells whether an ordered script of the document that is not done precedes the entry at index. */
+static int
+script_ordered_waits(
+	struct page *page,
+	size_t index,
+	const struct dom_document *document)
+{
+	const struct page_script *earlier;
+	size_t at;
+
+	for (at = 0; at < index; at++) {
+		earlier = *(struct page_script **)wb_vector_at(&page->scripts, at);
+		if (!earlier->done && earlier->ordered && earlier->document == document)
+			return 1;
+	}
+	return 0;
+}
+
+/* Wakes a thread (NULL is the page's) to run its tasks, where the embedder gives frames threads. */
+static void
+script_ring(
+	struct page *page,
+	void *runner)
+{
+	if (page->frame_calls != NULL)
+		page->frame_calls->ring(page->frame_calls_context, runner);
+}
+
+/* Marks an entry done: its roots go and its source is released. */
+static void
+script_complete(
+	struct page_script *entry)
+{
+	entry->done = 1;
+	entry->ready = 0;
+	if (entry->rooted)
+		vm_heap_remove_root(entry->page->heap, (struct vm_cell **)&entry->element);
+	if (entry->document_rooted)
+		vm_heap_remove_root(entry->page->heap, (struct vm_cell **)&entry->document);
+	entry->rooted = 0;
+	entry->document_rooted = 0;
+	entry->element = NULL;
+	entry->document = NULL;
+	wb_units_release(&entry->source);
+}
+
+/* Runs a fetched script in its window, fires load or error, and lets its element be collected. */
 static int
 script_finish(
-	struct page_script *entry)
+	struct page_script *entry,
+	struct bind_window *window)
 {
 	const char *event_type;
 	int canceled;
@@ -1373,22 +1466,20 @@ script_finish(
 	/* Successful bytes run; a fetch failure skips execution. */
 	error = 0;
 	if (!entry->failed) {
-		bind_window_set_current_script(entry->page->window, &entry->element->node);
-		error = bind_run_script(entry->page->window, entry->source.data, entry->source.length, entry->location);
-		bind_window_set_current_script(entry->page->window, NULL);
+		bind_window_set_current_script(window, &entry->element->node);
+		error = bind_run_script(window, entry->source.data, entry->source.length, entry->location);
+		bind_window_set_current_script(window, NULL);
 	}
 	event_type = "load";
 	if (entry->failed)
 		event_type = "error";
-	if (error == 0)
-		error = bind_fire_event(entry->page->window, &entry->element->node, event_type, 0, &canceled);
 
-	/* Completion releases the source and the element's temporary root. */
-	entry->done = 1;
-	vm_heap_remove_root(entry->page->heap, (struct vm_cell **)&entry->element);
-	entry->rooted = 0;
-	entry->element = NULL;
-	wb_units_release(&entry->source);
+	/* A script that took its own frame away has no window to hear it. */
+	if (error == 0 && !window->detached)
+		error = bind_fire_event(window, &entry->element->node, event_type, 0, &canceled);
+
+	/* Completion releases the source and the roots. */
+	script_complete(entry);
 	return error;
 }
 
@@ -1441,6 +1532,8 @@ script_release(
 	net_request_cancel(entry->request);
 	if (entry->rooted)
 		vm_heap_remove_root(entry->page->heap, (struct vm_cell **)&entry->element);
+	if (entry->document_rooted)
+		vm_heap_remove_root(entry->page->heap, (struct vm_cell **)&entry->document);
 	wb_units_release(&entry->source);
 	free(entry->location);
 	free(entry);
