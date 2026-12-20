@@ -28,7 +28,8 @@
  * - canvasReset(canvas): the canvas's width or height was set; the context
  *   it has starts again at the attributes' size.
  * - canvasRead(context, x, y, width, height, bytes): the rectangle's RGBA
- *   bytes into the typed array.
+ *   bytes into the typed array.  A canvas that may not be read throws a
+ *   SecurityError.
  * - canvasWrite(context, bytes, imageWidth, imageHeight, x, y, dirtyX,
  *   dirtyY, dirtyWidth, dirtyHeight): the dirty rectangle of the RGBA
  *   bytes onto the picture.
@@ -1204,6 +1205,16 @@ canvas_native_read(
 	/* A canvas whose attributes changed starts again first. */
 	canvas_sync_size(context, 0, &note);
 	canvas_notify(realm, context, note);
+
+	/*
+	 * A canvas something of another origin was drawn on may not be read.
+	 * Asked here, just before the pixels are copied, as the prelude's own
+	 * check comes before script it calls (an argument's valueOf) may draw.
+	 */
+	if (!context->surface.origin_clean) {
+		status = bind_throw_dom(realm, "SecurityError", "Failed to execute 'getImageData' on 'CanvasRenderingContext2D': The canvas has been tainted by cross-origin data.");
+		return status;
+	}
 
 	/* The pixels. */
 	canvas_read(&context->surface, numbers[0], numbers[1], numbers[2], numbers[3], bytes);
