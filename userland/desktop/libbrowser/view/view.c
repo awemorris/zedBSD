@@ -855,7 +855,8 @@ browser_view_follow(
 		return error;
 	}
 
-	/* The target's location. */
+	/* The target's location, against the URL the page's scripts gave it last. */
+	(void)view_update_location(view);
 	wb_buffer_init(&path);
 	error = page_resolve_document(view->path, target, &path);
 	if (error != 0) {
@@ -957,6 +958,9 @@ browser_view_go(
 		index += (size_t)steps;
 
 	view_before_unload(view);
+
+	/* A reload goes to the URL the page's scripts gave it last, even in the same turn. */
+	(void)view_update_location(view);
 
 	/* A page kept for that step comes back as it was left. */
 	if (steps != 0) {
@@ -5381,6 +5385,14 @@ view_keep(
 		page_destroy(page);
 		return;
 	}
+
+	/*
+	 * The step of the page shown takes the URL its scripts gave it last (in
+	 * the same turn as the step away, or in its pagehide), so that the page
+	 * comes back for that step.
+	 */
+	if (page == view->page && index == view->history_index)
+		(void)view_update_location(view);
 
 	/* A page put away runs nothing: its iframes' threads end (they are made again when it is shown again). */
 	page_frames_suspend(page);
