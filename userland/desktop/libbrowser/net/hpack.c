@@ -61,13 +61,15 @@ struct hpack_static_entry {
  * One string being read from a block: its octets, and where they are
  * when the decoder made them in its scratch buffer (the buffer may move
  * while the other string of the field is read, so the place is kept as an
- * offset until both are read).
+ * offset until both are read).  in_table is 1 when the octets are an entry of
+ * the dynamic table's, which the decoder copies when it keeps them.
  */
 struct hpack_view {
 	const uint8_t *bytes;
 	size_t length;
 	size_t offset;
 	int in_scratch;
+	int in_table;
 };
 
 /*
@@ -221,6 +223,8 @@ hpack_decode_block(
 	struct hpack_field field;
 	size_t position;
 	size_t list_size;
+	size_t copy_limit;
+	size_t copied;
 	size_t field_size;
 	uint32_t index;
 	uint32_t new_size;
@@ -243,6 +247,13 @@ hpack_decode_block(
 	decoder->block_started = 0;
 	position = 0;
 	list_size = 0;
+
+	/* What the block may copy out of the dynamic table (net/hpack.h), saturated rather than wrapped. */
+	if (size > (SIZE_MAX - HPACK_DECODER_COPY_BASE) / HPACK_DECODER_COPY_PER_OCTET)
+		copy_limit = SIZE_MAX;
+	else
+		copy_limit = size * HPACK_DECODER_COPY_PER_OCTET + HPACK_DECODER_COPY_BASE;
+	copied = 0;
 	stopped = 0;
 	result = 0;
 
@@ -271,6 +282,13 @@ hpack_decode_block(
 			error = hpack_read_literal(decoder, block, size, &position, HPACK_PREFIX_INCREMENTAL, scratch, &name, &value);
 			if (error != 0)
 				return error;
+
+			/* A name taken from the dynamic table is copied into the new entry: the block may not make that work grow past its share. */
+			if (name.in_table != 0) {
+				if (name.length > copy_limit - copied)
+					return EOVERFLOW;
+				copied += name.length;
+			}
 			indexing = HPACK_INDEX;
 			add = 1;
 			decoder->block_started = 1;
@@ -764,6 +782,8 @@ hpack_table_lookup(
 		name->length = strlen(hpack_static_table[index - 1U].name);
 		value->bytes = (const uint8_t *)hpack_static_table[index - 1U].value;
 		value->length = strlen(hpack_static_table[index - 1U].value);
+		name->in_table = 0;
+		value->in_table = 0;
 		return 0;
 	}
 
@@ -776,6 +796,8 @@ hpack_table_lookup(
 	name->length = entry->name_length;
 	value->bytes = entry->bytes + entry->name_length;
 	value->length = entry->value_length;
+	name->in_table = 1;
+	value->in_table = 1;
 
 	/* Succeeded: the views are of the table's own octets. */
 	return 0;
@@ -873,6 +895,7 @@ hpack_read_string(
 		view->bytes = octets;
 		view->length = length;
 		view->in_scratch = 0;
+		view->in_table = 0;
 		return 0;
 	}
 
@@ -883,6 +906,7 @@ hpack_read_string(
 		return error;
 	view->length = scratch->length - view->offset;
 	view->in_scratch = 1;
+	view->in_table = 0;
 
 	/* Succeeded: the string is read. */
 	return 0;
