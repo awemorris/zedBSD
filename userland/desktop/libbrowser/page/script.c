@@ -48,6 +48,9 @@
 /* The most parser-blocking scripts a document's scan names for fetching ahead. */
 #define SCRIPT_PREFETCH_MAX	64U
 
+#define SCRIPT_MODULE_INLINE	1
+#define SCRIPT_MODULE_EXTERNAL	2
+
 /* An external script prepared by insertion and waiting for its task or fetch. */
 struct page_script {
 	struct page *page;
@@ -61,6 +64,9 @@ struct page_script {
 	int done;
 	int rooted;
 	int document_rooted;
+
+	/* A module script: SCRIPT_MODULE_INLINE or SCRIPT_MODULE_EXTERNAL (0 is a classic script). */
+	int module;
 	int ordered;
 };
 
@@ -154,6 +160,7 @@ static int script_document_write(void *context, const uint16_t *units, size_t le
 static int script_walk_inserted(struct page *page, struct bind_window *window, struct dom_node *node, int depth);
 static int script_prepare_dynamic(struct page *page, struct bind_window *window, struct dom_element *script);
 static int script_prepare_external(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src);
+static int script_prepare_module(struct page *page, struct dom_element *script, const struct dom_attribute *src);
 static int script_decode(struct page_script *entry, const unsigned char *bytes, size_t length);
 static int script_run_ready(struct page *page);
 static int script_finish(struct page_script *entry, struct bind_window *window);
@@ -1138,6 +1145,7 @@ script_prepare_dynamic(
 	const char *name;
 	char *owned;
 	int runs;
+	int module;
 	int error;
 
 	/* A prepared script is never prepared again; the parser prepares the scripts it makes. */
@@ -1160,9 +1168,10 @@ script_prepare_dynamic(
 		return error;
 	}
 
-	/* A type that is not a classic script leaves it unstarted (modules are outside this pass). */
+	/* A type that is neither a classic script nor a module leaves it unstarted. */
 	runs = script_type_runs(script);
-	if (!runs) {
+	module = !runs && script_type_module(script);
+	if (!runs && !module) {
 		wb_units_release(&text);
 		return 0;
 	}
@@ -1172,6 +1181,18 @@ script_prepare_dynamic(
 	if (window->frame != NULL && !bind_frame_scripts_allowed(window->frame)) {
 		wb_units_release(&text);
 		return 0;
+	}
+
+	/* A module runs in the page's graph, so a frame's module does not run. */
+	if (module && window != page->window) {
+		wb_units_release(&text);
+		return 0;
+	}
+
+	/* A module (nomodule does not stop it) runs as a task of its own; its source is read again from the children. */
+	if (module) {
+		wb_units_release(&text);
+		return script_prepare_module(page, script, src);
 	}
 
 	/* A classic script for browsers without modules does not run (a frame runs no modules, so its nomodule scripts stay). */
@@ -1186,7 +1207,7 @@ script_prepare_dynamic(
 		return script_prepare_external(page, window, script, src->value);
 	}
 
-	/* An inline dynamic script runs synchronously during its insertion. */
+	/* An inline dynamic script runs synchronously during its insertion, under a copy of the page's name. */
 	/* The inline source runs under a copy of the page's name: the script may change the page's URL. */
 	name = "(inline)";
 	owned = NULL;
@@ -1317,6 +1338,60 @@ script_prepare_external(
 	wb_buffer_release(&href);
 	wb_buffer_release(&location);
 	wb_buffer_release(&bytes);
+	return 0;
+}
+
+/* Makes an entry for a module script a DOM operation inserted; its graph runs at the next checkpoint. */
+static int
+script_prepare_module(
+	struct page *page,
+	struct dom_element *script,
+	const struct dom_attribute *src)
+{
+	struct page_script *entry;
+	struct page_script *last;
+	int error;
+
+	/* A stable entry roots its element and its document while pending. */
+	entry = calloc(1, sizeof(*entry));
+	if (entry == NULL)
+		return ENOMEM;
+	entry->page = page;
+	entry->element = script;
+	entry->document = script->node.document;
+	entry->ordered = (script->node.flags & DOM_NODE_SCRIPT_ORDERED) != 0 &&
+	    dom_attribute_ascii(script, "async") == NULL;
+	entry->module = src != NULL ? SCRIPT_MODULE_EXTERNAL : SCRIPT_MODULE_INLINE;
+	wb_units_init(&entry->source);
+
+	/* The root is saved with the page's modules (an empty src fetches nothing and is an error). */
+	error = 0;
+	if (src == NULL || src->value->length != 0)
+		error = page_module_prepare(page, script, &entry->location);
+
+	/* A src that names no URL is an error event, not a run. */
+	if (error == 0 && entry->location == NULL)
+		entry->failed = 1;
+	if (error == 0)
+		error = wb_vector_push(&page->scripts, &entry);
+	if (error == 0)
+		error = vm_heap_add_root(page->heap, (struct vm_cell **)&entry->element);
+	if (error == 0)
+		entry->rooted = 1;
+	if (error == 0)
+		error = vm_heap_add_root(page->heap, (struct vm_cell **)&entry->document);
+	if (error == 0)
+		entry->document_rooted = 1;
+	if (error != 0) {
+		last = NULL;
+		if (page->scripts.count != 0)
+			last = *(struct page_script **)wb_vector_at(&page->scripts, page->scripts.count - 1);
+		if (last == entry)
+			page->scripts.count--;
+		script_release(entry);
+		return error;
+	}
+	entry->ready = 1;
 	return 0;
 }
 
@@ -1463,8 +1538,17 @@ script_finish(
 	int canceled;
 	int error;
 
-	/* Successful bytes run; a fetch failure skips execution. */
+	/* A module's graph runs with no current script, and an external one hears load or error. */
 	error = 0;
+	if (entry->module != 0 && !entry->failed) {
+		bind_window_set_current_script(window, NULL);
+		error = page_module_run(entry->page, entry->location,
+		    entry->module == SCRIPT_MODULE_EXTERNAL ? entry->element : NULL);
+		script_complete(entry);
+		return error;
+	}
+
+	/* Successful bytes run; a fetch failure skips execution. */
 	if (!entry->failed) {
 		bind_window_set_current_script(window, &entry->element->node);
 		error = bind_run_script(window, entry->source.data, entry->source.length, entry->location);

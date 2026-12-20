@@ -2149,7 +2149,7 @@ static const char prelude_source_6[] =
 	"      });\n"
 	"    }\n"
 	"  })();\n"
-	"  // ---- HTMLScriptElement's reflected attributes that keep no state of their own: defer (a boolean), crossOrigin, referrerPolicy and\n";
+	"  // ---- HTMLScriptElement's reflected attributes that keep no state of their own: defer and noModule (booleans), crossOrigin, referrerPolicy and\n";
 static const char prelude_source_7[] =
 	"  // fetchPriority (enumerated), integrity and the obsolete charset, event and htmlFor; and supports().\n"
 	"  if (typeof g.HTMLScriptElement === 'function') (function () {\n"
@@ -2179,6 +2179,7 @@ static const char prelude_source_7[] =
 	"      }, function (v) { this.setAttribute(attr, v); });\n"
 	"    }\n"
 	"    bool('defer', 'defer');\n"
+	"    bool('noModule', 'nomodule');\n"
 	"    string('integrity', 'integrity');\n"
 	"    string('charset', 'charset');\n"
 	"    string('event', 'event');\n"
@@ -2190,13 +2191,13 @@ static const char prelude_source_7[] =
 	"      if (v === null) return null;\n"
 	"      return lower(v) === 'use-credentials' ? 'use-credentials' : 'anonymous';\n"
 	"    }, function (v) { if (v === null) this.removeAttribute('crossorigin'); else this.setAttribute('crossorigin', v); });\n"
-	"    // Only classic scripts run when a script is inserted by a script, so only that type is reported as supported.\n"
+	"    // Classic scripts and modules run when a script is inserted by a script.\n"
 	"    if (!('supports' in C)) Object.defineProperty(C, 'supports', {\n"
 	"      value: function supports(type) {\n"
 	"        if (arguments.length < 1) throw new TypeError(\"Failed to execute 'supports' on 'HTMLScriptElement': 1 argument required, but only 0 present.\");\n"
 	"        if (typeof type === 'symbol') throw new TypeError(\"Failed to execute 'supports' on 'HTMLScriptElement': Cannot convert a Symbol value to a string\");\n"
 	"        type = String(type);\n"
-	"        return type === 'classic';\n"
+	"        return type === 'classic' || type === 'module';\n"
 	"      },\n"
 	"      writable: true, configurable: true, enumerable: true\n"
 	"    });\n"
