@@ -5088,14 +5088,22 @@ static const char prelude_source_16[] =
 	"    function rects(range) {\n"
 	"      var out = [], start = range.startContainer, end = range.endContainer, root, walker, node, probe, from, to;\n"
 	"      function add(text, first, last) {\n"
-	"        var list = native.textRects ? native.textRects(text, first, last) : null, i;\n"
-	"        if (!list) return;\n"
+	"        var list = native.textRects ? native.textRects(text, first, last) : null, i, r;\n"
+	"        if (!list) {\n"
+	"          r = native.nodeRect(text);\n"
+	"          if (r) out.push(new g.DOMRect(r[0], r[1], r[2], r[3]));\n"
+	"          return;\n"
+	"        }\n"
 	"        for (i = 0; i + 3 < list.length; i += 4) out.push(new g.DOMRect(list[i], list[i + 1], list[i + 2], list[i + 3]));\n"
 	"      }\n"
 	"      if (range.collapsed) {\n"
 	"        if (start.nodeType === 3 && native.caretRect) {\n"
-	"          var c = native.caretRect(start, range.startOffset);\n"
-	"          if (c) out.push(new g.DOMRect(c[0], c[1], 0, c[2]));\n"
+	"          var c = native.caretRect(start, range.startOffset), n;\n"
+	"          if (c) {\n"
+	"            out.push(new g.DOMRect(c[0], c[1], 0, c[2]));\n"
+	"          } else if ((n = native.nodeRect(start))) {\n"
+	"            out.push(new g.DOMRect(n[0], n[1], 0, n[3]));\n"
+	"          }\n"
 	"        }\n"
 	"        return out;\n"
 	"      }\n"
@@ -5271,14 +5279,14 @@ static const char prelude_source_16[] =
 	"          return Reflect.get(target, key, target);\n"
 	"        },\n"
 	"        has: function (target, key) {\n"
-	"          if (typeof key === 'string' && /^(0|[1-9][0-9]*)$/.test(key)) return Number(key) < children().length;\n"
+	"          if (typeof key === 'string' && /^(0|[1-9][0-9]*)$/.test(key)) return Number(key) < children().length;\n";
+static const char prelude_source_17[] =
 	"          return Reflect.has(target, key);\n"
 	"        }\n"
 	"      });\n"
 	"      Object.defineProperty(g, 'frames', { get: function () { return view; }, configurable: true, enumerable: true });\n"
 	"    }\n"
-	"  })();\n";
-static const char prelude_source_17[] =
+	"  })();\n"
 	"  // ---- Popover: the popover attribute and showPopover(), hidePopover(), togglePopover() (the top layer is a high z-index).\n"
 	"  // A popover shown moves the focus to its autofocus element (the page picks it: native.focus with 5, the popover's).\n"
 	"  if (typeof g.Element === 'function' && !g.Element.prototype.showPopover) (function () {\n"
@@ -5592,11 +5600,11 @@ static const char prelude_source_17[] =
 	"        return { t: 'path', abs: false, filter: null, steps: fuse(steps) };\n"
 	"      }\n"
 	"      function parsePrimary() {\n"
-	"        var t = peek(), args, spec, e;\n"
+	"        var t = peek(), args, spec, e;\n";
+static const char prelude_source_18[] =
 	"        if (t.k === 'str') { pos++; return { t: 'str', v: t.v }; }\n"
 	"        if (t.k === 'num') { pos++; return { t: 'num', v: t.v }; }\n"
-	"        if (eat('(')) { e = parseOr(); expect(')'); return { t: 'group', e: e }; }\n";
-static const char prelude_source_18[] =
+	"        if (eat('(')) { e = parseOr(); expect(')'); return { t: 'group', e: e }; }\n"
 	"        if (t.k === 'name' && t.prefix === null && FUNCTIONS.hasOwnProperty(t.v)) {\n"
 	"          pos += 2;\n"
 	"          args = [];\n"
@@ -5971,14 +5979,14 @@ static const char prelude_source_18[] =
 	"      get snapshotLength() { if (this._t !== 6 && this._t !== 7) throw notA('a snapshot'); return this._v.length; }\n"
 	"      iterateNext() {\n"
 	"        if (this._t !== 4 && this._t !== 5) throw notA('an iterator');\n"
-	"        if (stale(this)) throw new DOMException('The document has mutated since the result was returned.', 'InvalidStateError');\n"
+	"        if (stale(this)) throw new DOMException('The document has mutated since the result was returned.', 'InvalidStateError');\n";
+static const char prelude_source_19[] =
 	"        if (this._i >= this._v.length) { unwatch(this); return null; }\n"
 	"        return this._v[this._i++];\n"
 	"      }\n"
 	"      snapshotItem(index) {\n"
 	"        if (this._t !== 6 && this._t !== 7) throw notA('a snapshot');\n"
-	"        index = Number(index);\n";
-static const char prelude_source_19[] =
+	"        index = Number(index);\n"
 	"        return index >= 0 && index < this._v.length && index === Math.floor(index) ? this._v[index] : null;\n"
 	"      }\n"
 	"    }\n"
@@ -6263,9 +6271,9 @@ static const char prelude_source_19[] =
 	"    function settingsSpace(settings, owner, method) {\n"
 	"      var space = 'srgb';\n"
 	"      if (settings !== undefined && settings !== null && typeof settings !== 'object' && typeof settings !== 'function') throw new TypeError(\"Failed to execute '\" + method + \"' on '\" + owner + \"': The settings provided are not an object.\");\n"
-	"      if (settings !== undefined && settings !== null && settings.colorSpace !== undefined) {\n"
-	"        space = String(settings.colorSpace);\n";
+	"      if (settings !== undefined && settings !== null && settings.colorSpace !== undefined) {\n";
 static const char prelude_source_20[] =
+	"        space = String(settings.colorSpace);\n"
 	"        if (space !== 'srgb' && space !== 'display-p3') throw new TypeError(\"Failed to execute '\" + method + \"' on '\" + owner + \"': The provided value '\" + space + \"' is not a valid enum value of type PredefinedColorSpace.\");\n"
 	"        if (space === 'display-p3') throw canvasDOM(\"Failed to execute '\" + method + \"' on '\" + owner + \"': The color space 'display-p3' is not supported.\", 'NotSupportedError');\n"
 	"      }\n"

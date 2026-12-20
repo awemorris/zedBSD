@@ -7,14 +7,22 @@
     function rects(range) {
       var out = [], start = range.startContainer, end = range.endContainer, root, walker, node, probe, from, to;
       function add(text, first, last) {
-        var list = native.textRects ? native.textRects(text, first, last) : null, i;
-        if (!list) return;
+        var list = native.textRects ? native.textRects(text, first, last) : null, i, r;
+        if (!list) {
+          r = native.nodeRect(text);
+          if (r) out.push(new g.DOMRect(r[0], r[1], r[2], r[3]));
+          return;
+        }
         for (i = 0; i + 3 < list.length; i += 4) out.push(new g.DOMRect(list[i], list[i + 1], list[i + 2], list[i + 3]));
       }
       if (range.collapsed) {
         if (start.nodeType === 3 && native.caretRect) {
-          var c = native.caretRect(start, range.startOffset);
-          if (c) out.push(new g.DOMRect(c[0], c[1], 0, c[2]));
+          var c = native.caretRect(start, range.startOffset), n;
+          if (c) {
+            out.push(new g.DOMRect(c[0], c[1], 0, c[2]));
+          } else if ((n = native.nodeRect(start))) {
+            out.push(new g.DOMRect(n[0], n[1], 0, n[3]));
+          }
         }
         return out;
       }

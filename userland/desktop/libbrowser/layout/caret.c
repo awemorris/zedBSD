@@ -33,6 +33,7 @@ struct caret_best {
 	int found;
 };
 
+static const struct layout_box *caret_box(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node);
 static size_t caret_index(const struct dom_node *node);
 static size_t caret_text_length(const struct dom_node *node);
 static const struct layout_box *caret_block_of(const struct layout_box *box);
@@ -47,15 +48,27 @@ static void caret_fragment_rect(const struct layout_box *block, const struct lay
 static void caret_strut_rect(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, layout_unit advance, struct layout_rect *rect);
 static void caret_line_end(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, struct layout_rect *rect);
 static void caret_line_start(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, struct layout_rect *rect);
-static int caret_text_rect(const struct layout_tree *tree, const struct dom_node *node, size_t offset, struct layout_rect *rect);
-static int caret_break_rect(const struct layout_tree *tree, const struct dom_node *node, int after, struct layout_rect *rect);
-static int caret_atom_rect(const struct layout_tree *tree, const struct dom_node *node, int after, struct layout_rect *rect);
-static int caret_empty_rect(const struct layout_tree *tree, const struct dom_node *node, struct layout_rect *rect);
-static int caret_edge_rect(const struct layout_tree *tree, const struct dom_node *node, int after, struct layout_rect *rect, int depth);
+static int caret_text_rect(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, size_t offset, struct layout_rect *rect);
+static int caret_break_rect(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, int after, struct layout_rect *rect);
+static int caret_atom_rect(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, int after, struct layout_rect *rect);
+static int caret_empty_rect(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, struct layout_rect *rect);
+static int caret_edge_rect(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, int after, struct layout_rect *rect, int depth);
 static void caret_scan(const struct layout_box *box, const struct dom_node *root, layout_unit x, layout_unit y, struct caret_best *best, int depth);
 static void caret_nearest(const struct layout_box *block, const struct layout_line **line_out, layout_unit y);
 static int caret_pick(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, layout_unit x, struct dom_node **node, size_t *offset);
 static int caret_pick_text(const struct layout_tree *tree, const struct layout_fragment *fragment, layout_unit x, struct dom_node **node, size_t *offset);
+
+/* Finds a node's first box: by the caller's finder when it has one, else by searching the tree. */
+static const struct layout_box *
+caret_box(
+	const struct layout_tree *tree,
+	const struct layout_finder *find,
+	const struct dom_node *node)
+{
+	if (find != NULL && find->lookup != NULL)
+		return find->lookup(find->context, node);
+	return layout_box_of(tree, node);
+}
 
 /* Counts the siblings before a node: its index among its parent's children. */
 static size_t
@@ -293,6 +306,7 @@ caret_line_start(
 static int
 caret_text_rect(
 	const struct layout_tree *tree,
+	const struct layout_finder *find,
 	const struct dom_node *node,
 	size_t offset,
 	struct layout_rect *rect)
@@ -309,7 +323,7 @@ caret_text_rect(
 	size_t index;
 	size_t item;
 
-	text_box = layout_box_of(tree, node);
+	text_box = caret_box(tree, find, node);
 	if (text_box == NULL || text_box->kind != LAYOUT_TEXT)
 		return 0;
 	block = caret_block_of(text_box);
@@ -376,6 +390,7 @@ caret_text_rect(
 static int
 caret_break_rect(
 	const struct layout_tree *tree,
+	const struct layout_finder *find,
 	const struct dom_node *node,
 	int after,
 	struct layout_rect *rect)
@@ -384,7 +399,7 @@ caret_break_rect(
 	const struct layout_box *block;
 	size_t index;
 
-	box = layout_box_of(tree, node);
+	box = caret_box(tree, find, node);
 	if (box == NULL || box->kind != LAYOUT_LINE_BREAK)
 		return 0;
 	block = caret_block_of(box);
@@ -406,6 +421,7 @@ caret_break_rect(
 static int
 caret_atom_rect(
 	const struct layout_tree *tree,
+	const struct layout_finder *find,
 	const struct dom_node *node,
 	int after,
 	struct layout_rect *rect)
@@ -419,7 +435,7 @@ caret_atom_rect(
 	size_t index;
 	size_t item;
 
-	box = layout_box_of(tree, node);
+	box = caret_box(tree, find, node);
 	if (box == NULL)
 		return 0;
 
@@ -460,6 +476,7 @@ caret_atom_rect(
 static int
 caret_empty_rect(
 	const struct layout_tree *tree,
+	const struct layout_finder *find,
 	const struct dom_node *node,
 	struct layout_rect *rect)
 {
@@ -472,7 +489,7 @@ caret_empty_rect(
 
 	if (node->type != DOM_ELEMENT)
 		return 0;
-	box = layout_box_of(tree, node);
+	box = caret_box(tree, find, node);
 	if (box == NULL || (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_ANONYMOUS_BLOCK))
 		return 0;
 	caret_origin(box, &left, &top);
@@ -492,6 +509,7 @@ caret_empty_rect(
 static int
 caret_edge_rect(
 	const struct layout_tree *tree,
+	const struct layout_finder *find,
 	const struct dom_node *node,
 	int after,
 	struct layout_rect *rect,
@@ -504,33 +522,33 @@ caret_edge_rect(
 	if (depth > LAYOUT_DEPTH_MAX)
 		return 0;
 	if (node->type == DOM_TEXT)
-		return caret_text_rect(tree, node, after ? caret_text_length(node) : 0, rect);
+		return caret_text_rect(tree, find, node, after ? caret_text_length(node) : 0, rect);
 	if (node->type != DOM_ELEMENT)
 		return 0;
 	element = (const struct dom_element *)node;
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_BR)
-		return caret_break_rect(tree, node, after, rect);
+		return caret_break_rect(tree, find, node, after, rect);
 
 	/* A replaced or atomic box is not entered. */
-	box = layout_box_of(tree, node);
+	box = caret_box(tree, find, node);
 	if (box != NULL && caret_is_atom_box(box))
-		return caret_atom_rect(tree, node, after, rect);
+		return caret_atom_rect(tree, find, node, after, rect);
 
 	/* The first (or last) child that is drawn. */
 	if (!after) {
 		for (child = node->first_child; child != NULL; child = child->next) {
-			if (caret_edge_rect(tree, child, 0, rect, depth + 1))
+			if (caret_edge_rect(tree, find, child, 0, rect, depth + 1))
 				return 1;
 		}
 	} else {
 		for (child = node->last_child; child != NULL; child = child->previous) {
-			if (caret_edge_rect(tree, child, 1, rect, depth + 1))
+			if (caret_edge_rect(tree, find, child, 1, rect, depth + 1))
 				return 1;
 		}
 	}
 
 	/* A block with nothing drawn in it has its own place. */
-	return caret_empty_rect(tree, node, rect);
+	return caret_empty_rect(tree, find, node, rect);
 }
 
 /*
@@ -544,6 +562,7 @@ caret_edge_rect(
 int
 layout_caret_rect(
 	const struct layout_tree *tree,
+	const struct layout_finder *find,
 	const struct dom_node *node,
 	size_t offset,
 	struct layout_rect *rect)
@@ -559,7 +578,7 @@ layout_caret_rect(
 
 	/* A text node's offset is a place in its text; a text that is not drawn is the place between its siblings. */
 	if (node->type == DOM_TEXT) {
-		if (caret_text_rect(tree, node, offset, rect))
+		if (caret_text_rect(tree, find, node, offset, rect))
 			return 1;
 		if (node->parent == NULL)
 			return 0;
@@ -576,7 +595,7 @@ layout_caret_rect(
 
 		/* The children from the offset on, from their start. */
 		while (child != NULL) {
-			if (child != skip && caret_edge_rect(tree, child, 0, rect, 0))
+			if (child != skip && caret_edge_rect(tree, find, child, 0, rect, 0))
 				return 1;
 			child = child->next;
 		}
@@ -587,13 +606,13 @@ layout_caret_rect(
 			child = child->next;
 		child = child != NULL ? child->previous : node->last_child;
 		while (child != NULL) {
-			if (child != skip && caret_edge_rect(tree, child, 1, rect, 0))
+			if (child != skip && caret_edge_rect(tree, find, child, 1, rect, 0))
 				return 1;
 			child = child->previous;
 		}
 
 		/* A block that draws nothing is its own place. */
-		if (caret_empty_rect(tree, node, rect))
+		if (caret_empty_rect(tree, find, node, rect))
 			return 1;
 
 		/* Nothing near is drawn: the place between the node and its siblings. */
@@ -608,6 +627,7 @@ layout_caret_rect(
 size_t
 layout_text_rects(
 	const struct layout_tree *tree,
+	const struct layout_finder *find,
 	const struct dom_node *node,
 	size_t start,
 	size_t end,
@@ -632,7 +652,7 @@ layout_text_rects(
 	count = 0;
 	if (tree->root == NULL || node->type != DOM_TEXT || start >= end)
 		return 0;
-	text_box = layout_box_of(tree, node);
+	text_box = caret_box(tree, find, node);
 	if (text_box == NULL || text_box->kind != LAYOUT_TEXT)
 		return 0;
 	block = caret_block_of(text_box);

@@ -67,6 +67,7 @@ static void geometry_lines_overflow(const struct layout_box *box, layout_unit *l
 static int geometry_layout(struct page *page);
 static const struct layout_box *geometry_first_box(struct page *page, const struct dom_node *node);
 static int geometry_own_place(const struct layout_box *box);
+static const struct layout_box *geometry_box_lookup(void *context, const struct dom_node *node);
 static int geometry_index(struct page *page);
 static size_t geometry_count_boxes(const struct layout_box *box, int depth);
 static void geometry_index_boxes(struct page *page, const struct layout_box *box, int depth);
@@ -238,11 +239,14 @@ page_caret_rect(
 {
 	struct page *page;
 	struct layout_rect caret;
+	struct layout_finder find;
 
 	page = context;
 	if (node->document != page->document || !geometry_layout(page))
 		return 0;
-	if (!layout_caret_rect(&page->layout, node, offset, &caret))
+	find.lookup = geometry_box_lookup;
+	find.context = page;
+	if (!layout_caret_rect(&page->layout, &find, node, offset, &caret))
 		return 0;
 	rect->x = layout_to_px(caret.x);
 	rect->y = layout_to_px(caret.y);
@@ -296,6 +300,7 @@ page_text_rects(
 {
 	struct page *page;
 	struct layout_rect lines[64];
+	struct layout_finder find;
 	size_t found;
 	size_t index;
 
@@ -306,7 +311,9 @@ page_text_rects(
 		return 0;
 	if (max > sizeof(lines) / sizeof(lines[0]))
 		max = sizeof(lines) / sizeof(lines[0]);
-	found = layout_text_rects(&page->layout, node, start, end, lines, max);
+	find.lookup = geometry_box_lookup;
+	find.context = page;
+	found = layout_text_rects(&page->layout, &find, node, start, end, lines, max);
 	if (found == 0)
 		return 0;
 
@@ -1474,6 +1481,15 @@ geometry_first_box(
 
 	/* Succeeded: the index supplies the node's first box. */
 	return box;
+}
+
+/* Finds a node's first box for the layout's caret and text rectangles (a layout_box_lookup of the page). */
+static const struct layout_box *
+geometry_box_lookup(
+	void *context,
+	const struct dom_node *node)
+{
+	return geometry_first_box(context, node);
 }
 
 /*

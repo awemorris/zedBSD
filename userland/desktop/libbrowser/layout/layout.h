@@ -75,6 +75,15 @@ typedef const struct img_bitmap *(*layout_image_variant)(void *context, const st
  * Finds the decoded image a style's URL names (a background image; NULL
  * when it cannot be had), for the page to supply likewise.
  */
+/* Finds a node's first box for a caller that keeps an index of them (NULL when the node has none). */
+typedef const struct layout_box *(*layout_box_lookup)(void *context, const struct dom_node *node);
+
+/* How the caret and text rectangles find a node's box: the lookup (NULL: search the tree) and its context. */
+struct layout_finder {
+	layout_box_lookup lookup;
+	void *context;
+};
+
 typedef const struct img_bitmap *(*layout_url_lookup)(void *context, const struct vm_string *url);
 
 /*
@@ -866,9 +875,9 @@ int layout_node_bounds(const struct layout_tree *tree, const struct dom_node *no
 size_t layout_node_line_rects(const struct layout_tree *tree, const struct dom_node *node, struct layout_rect *rects, size_t max);
 const struct layout_box *layout_box_of(const struct layout_tree *tree, const struct dom_node *node);
 void layout_strut(const struct layout_tree *tree, const struct css_style *style, layout_unit *ascent, layout_unit *descent, layout_unit *above);
-int layout_caret_rect(const struct layout_tree *tree, const struct dom_node *node, size_t offset, struct layout_rect *rect);
+int layout_caret_rect(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, size_t offset, struct layout_rect *rect);
 int layout_position_at(const struct layout_tree *tree, const struct dom_node *root, layout_unit x, layout_unit y, struct dom_node **node, size_t *offset);
-size_t layout_text_rects(const struct layout_tree *tree, const struct dom_node *node, size_t start, size_t end, struct layout_rect *rects, size_t max);
+size_t layout_text_rects(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, size_t start, size_t end, struct layout_rect *rects, size_t max);
 layout_unit layout_from_px(float px);
 float layout_to_px(layout_unit value);
 
