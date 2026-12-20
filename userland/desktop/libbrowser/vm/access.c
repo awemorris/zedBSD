@@ -1107,6 +1107,11 @@ vm_ordinary_has_instance(
 	if (!callable)
 		return 0;
 
+	/* A chain of bound callables recurses natively: a native nested too deep for the C stack is a stack overflow for the script. */
+	status = vm_stack_check(realm);
+	if (status != 0)
+		return status;
+
 	/* A managed caller, constructor and original value survive key allocation and constructor getters. */
 	roots.realm = realm;
 	roots.base = constructor;
@@ -1185,8 +1190,9 @@ cleanup:
 }
 
 /*
- * Defines a data property of an object literal (not an assignment: a
- * setter on the chain is not called).
+ * Defines a data property of an object literal or a class field
+ * (CreateDataPropertyOrThrow: a setter on the chain is not called, and a
+ * refusal is a TypeError).
  */
 int
 vm_define_data(
@@ -1195,14 +1201,38 @@ vm_define_data(
 	vm_value key,
 	vm_value value)
 {
+	struct vm_descriptor descriptor;
+	struct vm_property property;
 	struct vm_object *target;
+	int found;
+	int done;
 	int status;
 
-	/* The property, writable, enumerable and configurable. */
+	/* An extensible ordinary object without native policy takes the property at once unless it has a fixed one of the key (an object literal always does). */
 	target = (struct vm_object *)vm_value_as_cell(object);
-	status = vm_object_define(realm->heap, target, key, value, VM_PROPERTY_DEFAULT);
+	if (target->kind == VM_KIND_OBJECT &&
+	    target->native_operations == NULL &&
+	    (target->flags & (VM_OBJECT_NOT_EXTENSIBLE | VM_OBJECT_ARRAY)) == 0U) {
+		found = vm_object_get_own_ordinary(target, key, &property);
+		if (!found || (property.attributes & VM_PROPERTY_CONFIGURABLE) != 0U) {
+			status = vm_object_define(realm->heap, target, key, value, VM_PROPERTY_DEFAULT);
+			return status;
+		}
+	}
+
+	/* Any other object (a class field's) takes it as the language defines one (CreateDataPropertyOrThrow). */
+	descriptor.has = VM_HAS_VALUE | VM_HAS_WRITABLE | VM_HAS_ENUMERABLE | VM_HAS_CONFIGURABLE;
+	descriptor.attributes = VM_PROPERTY_DEFAULT;
+	descriptor.value = value;
+	descriptor.getter = VM_VALUE_UNDEFINED;
+	descriptor.setter = VM_VALUE_UNDEFINED;
+	status = vm_define_own_property(realm, target, key, &descriptor, &done);
 	if (status != 0)
 		return status;
+	if (!done) {
+		status = vm_throw_define_refused(realm, target, key);
+		return status;
+	}
 
 	/* Succeeded: the property is defined. */
 	return 0;

@@ -584,6 +584,28 @@ bind_listeners_of(
 }
 
 /*
+ * Finds a node's listeners without a window, making the empty set when
+ * create is set and there is none; *listeners is NULL for a node without any.
+ */
+int
+bind_node_listeners(
+	struct dom_node *node,
+	int create,
+	struct bind_listeners **listeners)
+{
+	/* A node without listeners gets an empty set in its document's heap when one is wanted. */
+	if (node->listeners == NULL && create) {
+		node->listeners = vm_heap_alloc(node->document->heap, &listeners_type, sizeof(struct bind_listeners));
+		if (node->listeners == NULL)
+			return ENOMEM;
+	}
+
+	/* Succeeded: the listeners (or NULL) are found. */
+	*listeners = (struct bind_listeners *)node->listeners;
+	return 0;
+}
+
+/*
  * Adds a listener to a target's listeners at a position (the count for
  * the end), the listeners from there on moving up one place.
  */

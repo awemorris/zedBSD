@@ -102,7 +102,8 @@ static unsigned handler_interface_sets(int interface);
 static int handler_has_attributes(const struct dom_element *element);
 static int handler_is_body(const struct dom_element *element);
 static struct dom_element *handler_body(const struct bind_window *window);
-static int handler_attribute_name(struct vm_realm *realm, const struct vm_string *type, struct vm_string **name);
+static int handler_attribute_name(struct vm_heap *heap, const struct vm_string *type, struct vm_string **name);
+static int handler_standalone_changed(struct dom_element *element, struct vm_string *type, int existed);
 static int handler_scope(struct bind_window *window, struct dom_element *element, struct vm_object **scope, struct vm_cell **root);
 static int handler_compile(struct bind_window *window, struct dom_node *node, struct vm_string *type, const struct vm_string *source, vm_value *handler);
 static int handler_scripting(struct bind_window *window, vm_value current);
@@ -219,7 +220,7 @@ handler_slot(
 	element = handler_source(window, current);
 	if (element == NULL)
 		return 0;
-	status = handler_attribute_name(window->realm, type, &name);
+	status = handler_attribute_name(window->realm->heap, type, &name);
 	if (status != 0)
 		return status;
 	attribute = dom_element_find_attribute(element, DOM_NS_NONE, name);
@@ -402,6 +403,7 @@ bind_handler_attribute_type(
  * Follows a change of an event handler content attribute: a new value
  * becomes the handler's uncompiled text (keeping its place, or at the end
  * when it had none), and taking the attribute away leaves no handler.
+ * The window is NULL when the element's document has no active window.
  */
 int
 bind_handler_attribute_changed(
@@ -421,10 +423,17 @@ bind_handler_attribute_changed(
 	int status;
 
 	/* The type, and the target whose handler it is (the window for a body or frameset element's of its events). */
-	type = vm_atom_from_ascii(window->realm->heap, handler_types[type_index].name);
+	type = vm_atom_from_ascii(element->node.document->heap, handler_types[type_index].name);
 	if (type == NULL)
 		return ENOMEM;
 	to_window = (handler_types[type_index].sets & (HANDLER_WINDOW | HANDLER_REFLECT)) != 0U && handler_is_body(element);
+
+	/* Without an active window: no target for the window's, and the element's own change without one. */
+	if (window == NULL) {
+		if (to_window)
+			return 0;
+		return handler_standalone_changed(element, type, existed);
+	}
 	if (to_window) {
 		current = vm_value_cell(window->realm->global);
 	} else {
@@ -434,7 +443,7 @@ bind_handler_attribute_changed(
 	}
 
 	/* The attribute's name is made last: nothing allocates between it and its use. */
-	status = handler_attribute_name(window->realm, type, &name);
+	status = handler_attribute_name(window->realm->heap, type, &name);
 	if (status != 0)
 		return status;
 
@@ -474,6 +483,66 @@ bind_handler_attribute_changed(
 
 	/* Otherwise the handler goes at the end. */
 	return handler_append(window, current, type, VM_VALUE_NULL, attribute->value);
+}
+
+/* Follows a change of an element's handler content attribute in a document without an active window. */
+static int
+handler_standalone_changed(
+	struct dom_element *element,
+	struct vm_string *type,
+	int existed)
+{
+	struct bind_listeners *listeners;
+	struct bind_listener listener;
+	struct dom_attribute *attribute;
+	struct vm_string *name;
+	size_t index;
+	int found;
+	int status;
+
+	/* The attribute's name. */
+	status = handler_attribute_name(element->node.document->heap, type, &name);
+	if (status != 0)
+		return status;
+
+	status = bind_node_listeners(&element->node, 0, &listeners);
+	if (status != 0)
+		return status;
+	found = 0;
+	if (listeners != NULL)
+		found = bind_listeners_find_handler(listeners, type, &index);
+	attribute = dom_element_find_attribute(element, DOM_NS_NONE, name);
+
+	if (attribute == NULL) {
+		if (found) {
+			listeners->items[index].callback = VM_VALUE_NULL;
+			listeners->items[index].source = NULL;
+			listeners->items[index].inactive = 1;
+		}
+		return 0;
+	}
+	if (found && !listeners->items[index].inactive) {
+		listeners->items[index].callback = VM_VALUE_NULL;
+		listeners->items[index].source = attribute->value;
+		return 0;
+	}
+	if (found)
+		bind_listeners_remove(listeners, index);
+	else if (existed)
+		return 0;
+
+	listener.type = type;
+	listener.callback = VM_VALUE_NULL;
+	listener.source = attribute->value;
+	listener.capture = 0;
+	listener.once = 0;
+	listener.handler = 1;
+	listener.inactive = 0;
+	listener.generation = element->node.document->generation;
+	status = bind_node_listeners(&element->node, 1, &listeners);
+	if (status != 0)
+		return status;
+	return bind_listeners_add(listeners, &listener, listeners->count);
 }
 
 /*
@@ -789,7 +858,7 @@ handler_body(
 /* Makes the atom of a handler's content attribute: on and the type. */
 static int
 handler_attribute_name(
-	struct vm_realm *realm,
+	struct vm_heap *heap,
 	const struct vm_string *type,
 	struct vm_string **name)
 {
@@ -809,7 +878,7 @@ handler_attribute_name(
 	}
 
 	/* Their atom. */
-	*name = vm_atom_from_units(realm->heap, units.data, units.length);
+	*name = vm_atom_from_units(heap, units.data, units.length);
 	wb_units_release(&units);
 	if (*name == NULL)
 		return ENOMEM;
@@ -956,7 +1025,7 @@ handler_compile(
 		function_root = &function->object.cell;
 		status = vm_heap_add_root(window->realm->heap, &function_root);
 		if (status == 0) {
-			status = handler_attribute_name(window->realm, type, &name);
+			status = handler_attribute_name(window->realm->heap, type, &name);
 			if (status == 0)
 				status = vm_set_function_name(window->realm, *handler, vm_value_cell(name), 0U);
 			vm_heap_remove_root(window->realm->heap, &function_root);

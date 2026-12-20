@@ -200,7 +200,7 @@ static int canvas_word_get(struct vm_realm *realm, vm_value this_value, enum can
 static int canvas_word_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, enum canvas_word_kind kind);
 static int canvas_draw_source(struct vm_realm *realm, struct canvas_context *context, struct dom_element *source, const char *method, const struct img_bitmap **bitmap, unsigned *flags, int *skip);
 static int canvas_computed_style(struct vm_realm *realm, struct dom_element *element, struct css_style *style);
-static int canvas_text_font(struct vm_realm *realm, const struct canvas_state *state, struct text_system *system, struct text_font *font);
+static int canvas_text_font(struct vm_realm *realm, const struct canvas_state *state, struct text_system *system, uint32_t scope, struct text_font *font);
 static int canvas_argument_units(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, struct wb_units *units);
 static int canvas_base64(struct wb_buffer *out, const unsigned char *bytes, size_t length);
 static int canvas_context_of(struct vm_realm *realm, vm_value value, struct canvas_context **context);
@@ -1364,7 +1364,8 @@ canvas_current_color(
 /*
  * Reads the element's computed style into *style (large: the caller keeps
  * it on the heap).  Returns ENOENT when the element has none (it is not in
- * the document, or the window has no host to say), or ENOMEM.
+ * the document, or the window is a top one without a host or a retired one),
+ * or ENOMEM.
  */
 static int
 canvas_computed_style(
@@ -1375,10 +1376,18 @@ canvas_computed_style(
 	struct bind_window *window;
 	int error;
 
-	/* Only a window with a host, and an element of its document. */
+	/* An element of the window's document; a frame's window without a host computes it from its own cascade. */
 	window = bind_window_of(realm);
-	if (window->host.computed_style == NULL || element->node.document != window->document)
+	if (element->node.document != window->document)
 		return ENOENT;
+	if (window->host.computed_style == NULL) {
+		if (!window->owned || window->context_depth == 0 || window->detached)
+			return ENOENT;
+		error = bind_style_context_compute(window, element, style);
+		if (error != 0)
+			return error == ENOMEM ? ENOMEM : ENOENT;
+		return 0;
+	}
 
 	/* The host's. */
 	error = window->host.computed_style(window->host.context, element, style);
@@ -2401,6 +2410,7 @@ canvas_text_font(
 	struct vm_realm *realm,
 	const struct canvas_state *state,
 	struct text_system *system,
+	uint32_t scope,
 	struct text_font *font)
 {
 	struct vm_string *family;
@@ -2417,7 +2427,7 @@ canvas_text_font(
 		family = vm_atom_from_units(realm->heap, state->font.family[index], state->font.family_length[index]);
 		if (family == NULL)
 			return ENOMEM;
-		found = text_select_family(system, family, state->font.weight, state->font.italic, font);
+		found = text_select_family(system, scope, family, state->font.weight, state->font.italic, font);
 		if (found)
 			return 0;
 	}
@@ -2490,7 +2500,7 @@ canvas_text_setup(
 	}
 
 	/* The font. */
-	status = canvas_text_font(realm, &context->surface.state, *system, font);
+	status = canvas_text_font(realm, &context->surface.state, *system, window->document != NULL ? window->document->font_scope : 0U, font);
 	if (status != 0) {
 		free(*points);
 		*points = NULL;

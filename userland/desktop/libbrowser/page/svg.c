@@ -172,7 +172,8 @@ static float svg_percent_length(const char *text, const char *name, float fallba
 
 /*
  * Draws an <svg> element into a new bitmap at its width and height (its
- * viewBox's size when it has none).
+ * viewBox's size when it has none).  Drawn at another size, a picture with no
+ * viewBox is stretched from its own size, as an image is.
  *
  * Returns 0, or an errno value (EINVAL for an svg with no area).
  */
@@ -200,6 +201,10 @@ page_svg_render(
 	float shift_x;
 	float shift_y;
 	float shrink;
+	float natural_x;
+	float natural_y;
+	float stretch_x;
+	float stretch_y;
 	int have_view;
 	int no_size;
 	int has_width;
@@ -261,6 +266,9 @@ page_svg_render(
 			height = 0.0f;
 	}
 	wb_buffer_release(&buffer);
+	/* Without a viewBox, the attributes' sizes are the viewport the picture is drawn in before it is stretched to the size it is shown at. */
+	natural_x = !have_view && has_width && width > 0.0f ? width : 0.0f;
+	natural_y = !have_view && has_height && height > 0.0f ? height : 0.0f;
 	no_size = width <= 0.0f && height <= 0.0f && !have_view;
 	natural_set = 0;
 	natural_width = 0;
@@ -297,10 +305,21 @@ page_svg_render(
 		no_size = !have_view;
 	}
 
-	/* Drawn at the size it is shown at: that is the viewport the picture is laid out in (its viewBox meets it). */
+	/*
+	 * Drawn at the size it is shown at: with a viewBox that is the viewport (the
+	 * viewBox meets it); without one, each side with a natural size is drawn at
+	 * it and stretched to the size shown, as an image is, and a side without one
+	 * is drawn at the size shown.
+	 */
+	stretch_x = 1.0f;
+	stretch_y = 1.0f;
 	if (out_width > 0 && out_height > 0) {
 		width = (float)out_width;
 		height = (float)out_height;
+		if (natural_x > 0.0f)
+			stretch_x = width / natural_x;
+		if (natural_y > 0.0f)
+			stretch_y = height / natural_y;
 	}
 
 	/* A size larger than a bitmap's bound is scaled down, keeping the ratio. */
@@ -323,8 +342,8 @@ page_svg_render(
 	matrix.d = 1.0f;
 	matrix.e = 0.0f;
 	matrix.f = 0.0f;
-	scale_x = shrink;
-	scale_y = shrink;
+	scale_x = shrink * stretch_x;
+	scale_y = shrink * stretch_y;
 	shift_x = 0.0f;
 	shift_y = 0.0f;
 	if (have_view) {
@@ -338,8 +357,8 @@ page_svg_render(
 		shift_x = ((float)pixel_width - view_width * scale) / 2.0f - box[0] * scale;
 		shift_y = ((float)pixel_height - view_height * scale) / 2.0f - box[1] * scale;
 	}
-	svg_view_width = have_view ? view_width : width;
-	svg_view_height = have_view ? view_height : height;
+	svg_view_width = have_view ? view_width : width / scale_x;
+	svg_view_height = have_view ? view_height : height / scale_y;
 	matrix.a = scale_x;
 	matrix.d = scale_y;
 	matrix.e = shift_x;

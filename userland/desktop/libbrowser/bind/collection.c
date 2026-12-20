@@ -31,12 +31,20 @@ enum collection_kind {
 	COLLECTION_CHILD_NODES,
 	COLLECTION_TAG_NAME,
 	COLLECTION_CLASS_NAME,
-	COLLECTION_ELEMENT_NAME
+	COLLECTION_ELEMENT_NAME,
+	COLLECTION_STATIC
 };
 
 /* The cached position and length are valid for the cache's Document and generation. */
 #define COLLECTION_CACHE_NODE 1U
 #define COLLECTION_CACHE_LENGTH 2U
+
+/* The members of a static NodeList, fixed when it was made. */
+struct collection_nodes {
+	struct vm_cell cell;
+	uint32_t count;
+	struct dom_node *nodes[];
+};
 
 /* A wrapper retains its actual root and therefore its relevant Document owner. */
 struct collection_state {
@@ -45,7 +53,7 @@ struct collection_state {
 	enum collection_kind kind;
 	/* Duplicate lists retain their original exact name across attribute mutations. */
 	struct vm_string *name;
-	/* The folded name (a vm_string, getElementsByTagName) or the class atoms (an array, getElementsByClassName). */
+	/* The folded name (a vm_string, getElementsByTagName), the class atoms (an array, getElementsByClassName) or the members of a static list (struct collection_nodes). */
 	struct vm_cell *filter;
 	/* A position remembered while the root's Document has not changed (collection_cached kinds). */
 	struct dom_document *cache_document;
@@ -57,6 +65,8 @@ struct collection_state {
 };
 
 static void collection_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void collection_nodes_trace(struct vm_heap *heap, struct vm_cell *cell);
+static int collection_index_key(struct vm_heap *heap, uint32_t index, struct wb_vector *keys);
 static int collection_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
 static int collection_own_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);
 static int collection_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
@@ -83,6 +93,7 @@ static int form_delete(struct vm_heap *heap, struct vm_object *object, vm_value 
 
 /* No raw realm or Window lifetime participates in collection reachability. */
 static const struct vm_cell_type collection_type = { "html-collection", collection_trace, NULL };
+static const struct vm_cell_type collection_nodes_type = { "static-node-list", collection_nodes_trace, NULL };
 
 /* Legacy data properties remain virtual and collection objects remain extensible. */
 static const struct vm_native_operations collection_native = {
@@ -705,6 +716,93 @@ bind_empty_node_list(
 	return 0;
 }
 
+/*
+ * Creates a static NodeList of the given nodes, owned by the owner's Document.
+ * The caller keeps the nodes reachable for the duration of the call.
+ */
+int
+bind_static_node_list(
+	struct vm_realm *realm,
+	struct dom_node *owner,
+	struct dom_node *const *nodes,
+	size_t count,
+	vm_value *result)
+{
+	struct collection_nodes *list;
+	struct collection_state *state;
+	struct vm_object *wrapper;
+	struct vm_heap *heap;
+	struct vm_cell *owner_root;
+	struct vm_cell *list_root;
+	size_t index;
+	int owner_added;
+	int list_added;
+	int status;
+
+	/* The member count must fit the list's length and its storage size. */
+	if (count > UINT32_MAX || count > (SIZE_MAX - sizeof(*list)) / sizeof(list->nodes[0]))
+		return EOVERFLOW;
+
+	/* The owner stays alive while the list and its wrapper are allocated. */
+	heap = owner->document->heap;
+	owner_root = &owner->cell;
+	owner_added = 0;
+	list_added = 0;
+	list_root = NULL;
+	status = vm_heap_add_root(heap, &owner_root);
+	if (status != 0)
+		return status;
+	owner_added = 1;
+
+	/* The members are copied into a traced cell. */
+	list = vm_heap_alloc(heap, &collection_nodes_type, sizeof(*list) + count * sizeof(list->nodes[0]));
+	if (list == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	list->count = (uint32_t)count;
+	for (index = 0; index < count; index++)
+		list->nodes[index] = nodes[index];
+	list_root = &list->cell;
+	status = vm_heap_add_root(heap, &list_root);
+	if (status != 0)
+		goto cleanup;
+	list_added = 1;
+
+	/* The wrapper takes the list without any allocation in between. */
+	status = collection_create(realm, owner, COLLECTION_STATIC, NULL, &wrapper);
+	if (status != 0)
+		goto cleanup;
+	state = (struct collection_state *)vm_value_as_cell(wrapper->internal);
+	state->filter = &list->cell;
+	*result = vm_value_cell(wrapper);
+
+cleanup:
+	/* Only the roots that were registered are released. */
+	if (list_added)
+		vm_heap_remove_root(heap, &list_root);
+	if (owner_added)
+		vm_heap_remove_root(heap, &owner_root);
+
+	/* Succeeded: the wrapper holds the owner and the members. */
+	return status;
+}
+
+/* Marks the members of a static NodeList. */
+static void
+collection_nodes_trace(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	struct collection_nodes *list;
+	uint32_t index;
+
+	/* Each member is kept alive by the list, whether or not it is still in a document. */
+	list = (struct collection_nodes *)cell;
+	for (index = 0; index < list->count; index++)
+		vm_heap_mark(heap, &list->nodes[index]->cell);
+}
+
 /* Marks the root even when no external variable retains a Node or Document wrapper. */
 static void
 collection_trace(
@@ -966,7 +1064,7 @@ collection_next(
 	struct dom_node *root;
 
 	/* A static empty NodeList never gains members when its owner Document changes. */
-	if (state->kind == COLLECTION_EMPTY_NODE_LIST)
+	if (state->kind == COLLECTION_EMPTY_NODE_LIST || state->kind == COLLECTION_STATIC)
 		return NULL;
 
 	/* Native options use the same current membership as typed numeric addition. */
@@ -1243,9 +1341,18 @@ collection_index(
 	uint32_t index)
 {
 	struct dom_node *node;
+	struct collection_nodes *list;
 	uint32_t position;
 	int cached;
 	int matches;
+
+	/* A static list reads its fixed members directly. */
+	if (state->kind == COLLECTION_STATIC) {
+		list = (struct collection_nodes *)state->filter;
+		if (index < list->count)
+			return list->nodes[index];
+		return NULL;
+	}
 
 	/* A remembered length rules out an index past the end without a walk. */
 	cached = collection_cached(state);
@@ -1463,6 +1570,41 @@ collection_name_key(
 	return 0;
 }
 
+/* Appends one index's key, normalized exactly as script access does. */
+static int
+collection_index_key(
+	struct vm_heap *heap,
+	uint32_t index,
+	struct wb_vector *keys)
+{
+	vm_value key;
+	char text[11];
+	int printed;
+	int status;
+
+	/* Decimal keys preserve full uint32 index identity instead of signed-int32 aliases. */
+	printed = snprintf(text, sizeof(text), "%u", (unsigned)index);
+	if (printed < 0 || (size_t)printed >= sizeof(text))
+		return EINVAL;
+
+	/* Normalize common keys exactly as script access does, preserving native deduplication. */
+	if (index <= INT32_MAX) {
+		key = vm_value_int32((int32_t)index);
+	} else {
+		key = vm_key_from_ascii(heap, text);
+		if (key == VM_VALUE_EMPTY)
+			return ENOMEM;
+	}
+
+	/* The key prefix observes the same normalized identity as property lookup. */
+	status = wb_vector_push(keys, &key);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the key is appended. */
+	return 0;
+}
+
 /* Enumerates current numeric indices before tree-ordered nonenumerable member names. */
 static int
 collection_own_keys(
@@ -1473,16 +1615,25 @@ collection_own_keys(
 	struct collection_state *state;
 	struct dom_node *node;
 	struct dom_element *element;
+	struct collection_nodes *list;
 	struct vm_string *name;
-	vm_value key;
 	uint32_t index;
-	char text[11];
 	int matches;
-	int printed;
 	int status;
 
-	/* Decimal keys preserve full uint32 index identity instead of signed-int32 aliases. */
+	/* A static list has an index key for each fixed member and no names. */
 	state = (struct collection_state *)vm_value_as_cell(object->internal);
+	if (state->kind == COLLECTION_STATIC) {
+		list = (struct collection_nodes *)state->filter;
+		for (index = 0; index < list->count; index++) {
+			status = collection_index_key(heap, index, keys);
+			if (status != 0)
+				return status;
+		}
+		return 0;
+	}
+
+	/* Decimal keys preserve full uint32 index identity instead of signed-int32 aliases. */
 	index = 0;
 	node = collection_next(state, NULL);
 	while (node != NULL) {
@@ -1490,21 +1641,7 @@ collection_own_keys(
 		if (matches) {
 			if (index == UINT32_MAX)
 				return EOVERFLOW;
-			printed = snprintf(text, sizeof(text), "%u", (unsigned)index);
-			if (printed < 0 || (size_t)printed >= sizeof(text))
-				return EINVAL;
-
-			/* Normalize common keys exactly as script access does, preserving native deduplication. */
-			if (index <= INT32_MAX) {
-				key = vm_value_int32((int32_t)index);
-			} else {
-				key = vm_key_from_ascii(heap, text);
-				if (key == VM_VALUE_EMPTY)
-					return ENOMEM;
-			}
-
-			/* The key prefix observes the same normalized identity as property lookup. */
-			status = wb_vector_push(keys, &key);
+			status = collection_index_key(heap, index, keys);
 			if (status != 0)
 				return status;
 			index++;
@@ -1694,10 +1831,18 @@ collection_read_length(
 	struct collection_state *state,
 	vm_value *result)
 {
+	struct collection_nodes *list;
 	struct dom_node *node;
 	uint32_t length;
 	int cached;
 	int matches;
+
+	/* A static list's length is fixed. */
+	if (state->kind == COLLECTION_STATIC) {
+		list = (struct collection_nodes *)state->filter;
+		*result = vm_value_number((double)list->count);
+		return 0;
+	}
 
 	/* A length remembered for this tree is current. */
 	cached = collection_cached(state);
@@ -2629,6 +2774,7 @@ collection_node_list(
 	/* Duplicate lists, the empty list, child nodes and getElementsByName are NodeLists. */
 	if (collection_radio(kind) ||
 	    kind == COLLECTION_EMPTY_NODE_LIST ||
+	    kind == COLLECTION_STATIC ||
 	    kind == COLLECTION_CHILD_NODES ||
 	    kind == COLLECTION_ELEMENT_NAME)
 		return 1;

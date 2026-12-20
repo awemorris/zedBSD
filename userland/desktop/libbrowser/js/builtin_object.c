@@ -1630,11 +1630,9 @@ object_to_string(
 			if (status != 0)
 				goto cleanup;
 			roots[2] = vm_value_as_cell(prefix);
-			text_string = vm_string_concat(realm->heap, (struct vm_string *)vm_value_as_cell(prefix), (struct vm_string *)vm_value_as_cell(named));
-			if (text_string == NULL) {
-				status = ENOMEM;
+			status = vm_concat(realm, (struct vm_string *)vm_value_as_cell(prefix), (struct vm_string *)vm_value_as_cell(named), &text_string);
+			if (status != 0)
 				goto cleanup;
-			}
 
 			/* The first concatenation must survive suffix allocation. */
 			roots[3] = &text_string->cell;
@@ -1642,11 +1640,9 @@ object_to_string(
 			if (status != 0)
 				goto cleanup;
 			roots[2] = vm_value_as_cell(prefix);
-			text_string = vm_string_concat(realm->heap, text_string, (struct vm_string *)vm_value_as_cell(prefix));
-			if (text_string == NULL) {
-				status = ENOMEM;
+			status = vm_concat(realm, text_string, (struct vm_string *)vm_value_as_cell(prefix), &text_string);
+			if (status != 0)
 				goto cleanup;
-			}
 
 			/* The custom tag is the result after roots are released. */
 			*result = vm_value_cell(text_string);

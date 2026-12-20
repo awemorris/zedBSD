@@ -280,6 +280,21 @@ bind_frame_sandboxed(
 }
 
 /*
+ * Gives a frame element's browsing context its target name (window.name):
+ * the name attribute as it is when the context is made.  A later change of
+ * the attribute does not rename it, and a name already set stays.
+ */
+void
+bind_frame_name_start(
+	struct dom_element *element)
+{
+	if (element->frame_named)
+		return;
+	element->frame_name = dom_attribute_ascii(element, "name");
+	element->frame_named = 1;
+}
+
+/*
  * Reports an object's actual loaded Document without creating a blank context.
  */
 int
@@ -1349,6 +1364,76 @@ frame_windows_apply(
 	return status;
 }
 
+/*
+ * Asks the windows of the frames below a window's document, parents before children, one after another until one
+ * answers (anything but ENOENT); each stays alive over the others' calls.  Reports that answer, ENOENT when none
+ * answers (or there is none), or ENOMEM.
+ */
+int
+bind_frames_ask(
+	struct bind_window *window,
+	int (*ask)(struct bind_window *each, void *argument),
+	void *argument)
+{
+	struct bind_window **list;
+	struct vm_cell **slots;
+	struct vm_heap *heap;
+	size_t count;
+	size_t capacity;
+	size_t index;
+	size_t registered;
+	int status;
+	int answer;
+
+	/* A window already retired has no frames. */
+	if (window == NULL || window->detached)
+		return ENOENT;
+
+	/* The windows of the frames, parents before children. */
+	list = NULL;
+	count = 0;
+	capacity = 0;
+	status = frame_unload_gather(&window->document->node, 0, &list, &count, &capacity, 0);
+	if (status != 0 || count == 0) {
+		free(list);
+		return status != 0 ? status : ENOENT;
+	}
+
+	/* The windows stay alive over the calls. */
+	slots = calloc(count, sizeof(*slots));
+	if (slots == NULL) {
+		free(list);
+		return ENOMEM;
+	}
+	heap = window->document->heap;
+	registered = 0;
+	for (index = 0; index < count && status == 0; index++) {
+		slots[index] = &list[index]->realm->cell;
+		status = vm_heap_add_root(heap, &slots[index]);
+		if (status == 0)
+			registered++;
+	}
+
+	/* Each window that is still there, until one answers. */
+	answer = status != 0 ? status : ENOENT;
+	for (index = 0; index < count && status == 0; index++) {
+		if (list[index]->detached)
+			continue;
+		answer = ask(list[index], argument);
+		if (answer != ENOENT)
+			break;
+	}
+
+	/* The root slots go in the reverse order. */
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(heap, &slots[registered]);
+	}
+	free(slots);
+	free(list);
+	return answer;
+}
+
 /* Adds the windows of the frames in a subtree (the root itself or not), each before its own frames', to a list. */
 static int
 frame_unload_gather(
@@ -1445,6 +1530,8 @@ frame_remove_subtree(
 			element->child_navigation = NULL;
 			element->frame_proxy = NULL;
 			element->frame_refused = 0;
+			element->frame_name = NULL;
+			element->frame_named = 0;
 			bind_frame_leave(element);
 
 			/* Its thread ends first (the embedder's), then its context. */

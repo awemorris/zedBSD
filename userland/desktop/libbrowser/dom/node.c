@@ -1357,6 +1357,10 @@ element_trace(
 	if (element->canvas_context != NULL)
 		vm_heap_mark(heap, &element->canvas_context->cell);
 
+	/* A frame element keeps the target name of its browsing context. */
+	if (element->frame_name != NULL)
+		vm_heap_mark(heap, &element->frame_name->cell);
+
 	/* A frame element keeps the window proxy its scripts were given. */
 	if (element->frame_proxy != NULL)
 		vm_heap_mark(heap, element->frame_proxy);

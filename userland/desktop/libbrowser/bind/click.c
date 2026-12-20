@@ -18,6 +18,7 @@ static int click_finish(struct bind_window *window, struct dom_element *element,
 static int click_restore(struct dom_element *element, struct dom_element *previous, int checked, int indeterminate);
 static int click_submit(struct bind_window *window, struct dom_element *element);
 static int click_link(struct dom_element *element);
+static int click_space(char c);
 static int click_notify(struct bind_window *window, struct dom_element *element, int old_checked, struct vm_cell **root);
 
 /*
@@ -194,6 +195,80 @@ bind_click_follow(
 
 	/* Succeeded: the link is followed. */
 	return 0;
+}
+
+/*
+ * Tells whether the link that is an element or its nearest ancestor names a
+ * browsing context to open in: a target that is not empty and not _self.
+ */
+int
+bind_click_targeted(
+	struct dom_element *element)
+{
+	struct dom_node *walk;
+	struct vm_string *target;
+	struct wb_buffer text;
+	const char *chars;
+	size_t first;
+	size_t last;
+	size_t index;
+	int targeted;
+
+	/* An input has its own activation. */
+	if (click_html(element, DOM_TAG_INPUT))
+		return 0;
+
+	/* The nearest inclusive ancestor that is a link. */
+	for (walk = &element->node; walk != NULL; walk = walk->parent) {
+		if (walk->type == DOM_ELEMENT && click_link((struct dom_element *)walk))
+			break;
+	}
+	if (walk == NULL)
+		return 0;
+
+	/* Its target attribute, without the ASCII white space around it. */
+	target = dom_attribute_ascii((struct dom_element *)walk, "target");
+	if (target == NULL)
+		return 0;
+	wb_buffer_init(&text);
+	if (vm_string_to_utf8(target, &text) != 0) {
+		wb_buffer_release(&text);
+		return 0;
+	}
+	chars = wb_buffer_string(&text);
+	first = 0;
+	last = text.length;
+	while (first < last && click_space(chars[first]))
+		first++;
+	while (last > first && click_space(chars[last - 1U]))
+		last--;
+
+	/* Empty and _self (in any case) open in the link's own context. */
+	targeted = first < last;
+	if (last - first == 5U) {
+		targeted = 0;
+		for (index = 0; index < 5U; index++) {
+			char c;
+
+			c = chars[first + index];
+			if (c >= 'A' && c <= 'Z')
+				c = (char)(c - 'A' + 'a');
+			if (c != "_self"[index]) {
+				targeted = 1;
+				break;
+			}
+		}
+	}
+	wb_buffer_release(&text);
+	return targeted;
+}
+
+/* Tells whether a character is ASCII white space. */
+static int
+click_space(
+	char c)
+{
+	return c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r';
 }
 
 /* Tells whether a form control is disabled, by its own disabled attribute or a disabled fieldset's (outside its first legend). */

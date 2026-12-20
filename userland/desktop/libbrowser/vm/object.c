@@ -38,6 +38,7 @@
 /* The largest index kept as an int32 key. */
 #define OBJECT_INDEX_MAX	0x7FFFFFFFU
 
+static int object_key_is_private(vm_value key);
 static void object_proxy_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void object_symbol_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void object_accessor_trace(struct vm_heap *heap, struct vm_cell *cell);
@@ -883,8 +884,8 @@ vm_object_define(
 		return 0;
 	}
 
-	/* A new property of an object that takes none is refused (Object.freeze changes the attributes of what is there). */
-	if ((object->flags & VM_OBJECT_NOT_EXTENSIBLE) != 0U && !existing)
+	/* A new property of an object that takes none is refused (Object.freeze changes the attributes of what is there); a private name is no property and still goes on. */
+	if ((object->flags & VM_OBJECT_NOT_EXTENSIBLE) != 0U && !existing && !object_key_is_private(key))
 		return EPERM;
 
 	/* A new named property. */
@@ -2036,4 +2037,26 @@ vm_key_array_index(
 
 	/* Succeeded: the existing atom names one exact array index, including indices above signed int32. */
 	return 1;
+}
+
+/* Tells whether a key is a class's private name (a symbol so marked). */
+static int
+object_key_is_private(
+	vm_value key)
+{
+	struct vm_cell *cell;
+	int is_cell;
+
+	/* Only a symbol cell can be one. */
+	is_cell = vm_value_is_cell(key);
+	if (!is_cell)
+		return 0;
+	cell = vm_value_as_cell(key);
+	if (cell->type != &vm_symbol_type)
+		return 0;
+
+	/* Its mark. */
+	if (((struct vm_symbol *)cell)->private_name)
+		return 1;
+	return 0;
 }

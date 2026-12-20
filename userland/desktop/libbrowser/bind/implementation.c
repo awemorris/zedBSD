@@ -370,6 +370,7 @@ implementation_document(
 	/* Protect the new Document until its wrapper and root are installed. */
 	roots[1] = &document->node.cell;
 	document->binding_prototypes = state->prototypes;
+	document->attribute_changed = bind_environment_attribute_mutation;
 	document->context = state->document->context;
 	document->content = DOM_CONTENT_XML;
 
@@ -504,6 +505,7 @@ implementation_html_document(
 	}
 	roots[1] = &document->node.cell;
 	document->binding_prototypes = state->prototypes;
+	document->attribute_changed = bind_environment_attribute_mutation;
 	document->context = state->document->context;
 
 	/* The doctype, then the root with its head (and title) and body. */
@@ -769,10 +771,12 @@ implementation_settle(
 }
 
 /*
- * parseDocument(string, type, unsafe): the document a DOMParser makes, with
- * no browsing context and no script run.  The unsafe form (what
+ * parseDocument(string, type, unsafe, url, mime): the document a DOMParser
+ * makes, with no browsing context and no script run.  The unsafe form (what
  * Document.parseHTMLUnsafe asks for) makes declarative shadow roots and has
- * the URL about:blank.
+ * the URL about:blank.  A url and a mime, when given, make a response's
+ * document: it has that URL and MIME type, and XML that is not well formed
+ * gives null.
  */
 static int
 implementation_parse(
@@ -792,7 +796,9 @@ implementation_parse(
 	struct vm_string *text;
 	struct vm_string *type;
 	struct vm_string *href;
-	struct vm_cell *roots[4];
+	struct vm_string *url;
+	struct vm_string *mime;
+	struct vm_cell *roots[6];
 	struct wb_units units;
 	struct wb_buffer utf8;
 	enum dom_document_content content;
@@ -810,10 +816,14 @@ implementation_parse(
 	roots[1] = NULL;
 	roots[2] = NULL;
 	roots[3] = NULL;
+	roots[4] = NULL;
+	roots[5] = NULL;
+	url = NULL;
+	mime = NULL;
 	registered = 0;
 	wb_units_init(&units);
 	wb_buffer_init(&utf8);
-	for (index = 0; index < 4U; index++) {
+	for (index = 0; index < 6U; index++) {
 		status = vm_heap_add_root(realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
@@ -861,6 +871,20 @@ implementation_parse(
 	}
 	unsafe = js_argument(args, count, 2) == VM_VALUE_TRUE;
 
+	/* A response's document: its own URL and MIME type, and no document when the XML is not well formed. */
+	if (js_argument(args, count, 3) != VM_VALUE_UNDEFINED) {
+		status = bind_to_string(realm, js_argument(args, count, 3), &url);
+		if (status != 0)
+			goto cleanup;
+		roots[4] = &url->cell;
+	}
+	if (js_argument(args, count, 4) != VM_VALUE_UNDEFINED) {
+		status = bind_to_string(realm, js_argument(args, count, 4), &mime);
+		if (status != 0)
+			goto cleanup;
+		roots[5] = &mime->cell;
+	}
+
 	/* The text as UTF-16 units, for either parser. */
 	status = vm_string_append_units(text, &units);
 	if (status != 0)
@@ -896,6 +920,10 @@ implementation_parse(
 		if (status == 0) {
 			status = xml_document_project(owner->heap, model, content, &document);
 			xml_document_destroy(model);
+		} else if (status != ENOMEM && mime != NULL) {
+			*result = VM_VALUE_NULL;
+			status = 0;
+			goto cleanup;
 		} else if (status != ENOMEM) {
 			status = xml_document_error(owner->heap, &failure, IMPLEMENTATION_PARSER_ERROR_URI, content, &document);
 		}
@@ -906,11 +934,14 @@ implementation_parse(
 
 	/* Prototypes and context follow the page's; the view stays NULL, so scripting is off and defaultView is null. */
 	document->binding_prototypes = state->prototypes;
+	document->attribute_changed = bind_environment_attribute_mutation;
 	document->context = owner->context;
-	document->resource_mime = type;
+	document->resource_mime = mime != NULL ? mime : type;
 
 	/* The URL is the page's, except for the unsafe form, which is about:blank. */
-	if (!unsafe) {
+	if (url != NULL) {
+		document->resource_url = url;
+	} else if (!unsafe) {
 		href = owner->resource_url;
 		if (href == NULL) {
 			status = bind_location_part(window, BIND_LOCATION_HREF, &wrapper);

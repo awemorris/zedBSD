@@ -24,7 +24,9 @@
  * system marks it wanted and the page fetches it, then opens it with
  * text_load_face.  Until it is open the character comes from the next
  * member of the composite that has it or from the fallback.  A style's
- * font-family finds a composite before the sans font.
+ * font-family finds a composite before the sans font.  Each face is
+ * declared in the scope of the document whose sheet has it, and a style's
+ * font-family finds only the composites of its document's scope.
  *
  * The files of the default fonts are read once for the process and every
  * text system opens its faces on the same bytes (a web font's file stays
@@ -144,6 +146,8 @@ struct text_family {
  * members that have not failed.
  */
 struct text_composite {
+	/* The number of the document whose rule declared it. */
+	uint32_t scope;
 	const void *family;
 	int weight_min;
 	int weight_max;
@@ -234,12 +238,12 @@ int text_system_open_with(struct text_system *system, const struct text_font_pat
 const char *text_default_path(int face);
 void text_system_close(struct text_system *system);
 void text_select_font(const struct text_system *system, int monospace, float size, int weight, struct text_font *font);
-int text_declare_face(struct text_system *system, const void *family, int weight_min, int weight_max, int italic, const struct text_range *ranges, size_t range_count, int *entry);
+int text_declare_face(struct text_system *system, uint32_t scope, const void *family, int weight_min, int weight_max, int italic, const struct text_range *ranges, size_t range_count, int *entry);
 void text_faces_declared(struct text_system *system);
 int text_load_face(struct text_system *system, int entry, struct wb_buffer *data);
 void text_fail_face(struct text_system *system, int entry);
 int text_take_wanted(struct text_system *system, int entry);
-int text_select_family(struct text_system *system, const void *family, int weight, int italic, struct text_font *font);
+int text_select_family(struct text_system *system, uint32_t scope, const void *family, int weight, int italic, struct text_font *font);
 struct text_bytes *text_face_bytes(const struct text_system *system, int face);
 void text_bytes_release(struct text_bytes *bytes);
 int text_system_use_face(struct text_system *system, int face, struct text_bytes *bytes, int *changed);

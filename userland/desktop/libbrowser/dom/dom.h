@@ -474,6 +474,9 @@ struct dom_element {
 	void *frame_remote;
 	/* That frame is loading a document (its parent's load waits for it). */
 	int frame_remote_loading;
+	/* The target name of the iframe's browsing context (its window.name), and whether it has been taken from the name attribute yet. */
+	struct vm_string *frame_name;
+	int frame_named;
 	/* How far a scroll container's content is scrolled, in CSS pixels (the document's is the page's). */
 	double scroll_x;
 	double scroll_y;
@@ -588,6 +591,10 @@ struct dom_document {
 	enum dom_quirks quirks;
 	uint32_t generation;
 	uint32_t quiet_generation;
+	/* The number the page gave the document's web fonts (0: none), and the generation (plus one; 0: none) and number of sheets whose faces were declared for a frame's document. */
+	uint32_t font_scope;
+	uint32_t font_sheets;
+	size_t font_sheet_count;
 	/* The summary of the changes recorded since the style and layout last read them (change.c). */
 	uint32_t change_sheets;
 	uint32_t change_full_style;

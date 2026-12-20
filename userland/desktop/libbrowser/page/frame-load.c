@@ -35,6 +35,10 @@ struct frame_load {
 	int error;
 	int blank;
 	int srcdoc;
+	/* The response was refused for a frame (a header forbids it), and an empty document stands in its place. */
+	int blocked;
+	/* The origins of the documents that embed the frame, nearest first, each ended by LF (found when the response came). */
+	struct wb_buffer ancestor_origins;
 	/* The load completed the initial about:blank document in place (no pageshow, as in other browsers). */
 	int in_place;
 	/* The document is parsed and its DOMContentLoaded fired; its load waits for its own frames. */
@@ -74,6 +78,9 @@ static int frame_load_allowed(struct dom_document *document, const struct wb_buf
 static int frame_load_recursive(struct page *page, struct dom_element *element, const struct wb_buffer *location, int *recursive);
 static int frame_window_key(struct bind_window *window, struct wb_buffer *text, struct wb_buffer *key, int *valid);
 static int frame_ancestor_urls(struct page *page, struct dom_element *element, struct wb_buffer *out);
+static int frame_window_origin(struct bind_window *window, struct wb_buffer *out);
+static int frame_ancestor_origins(struct page *page, struct dom_element *element, struct wb_buffer *out);
+static int frame_load_embedding(struct frame_load *load);
 static int frame_load_url_key(const char *text, size_t length, struct wb_buffer *out, int *valid);
 static int frame_load_current(struct frame_load *load);
 static int frame_load_activate(struct frame_load *load);
@@ -104,6 +111,7 @@ page_frames_init(
 	page->frame_elements_valid = 0;
 	page->frames_running = 0;
 	wb_buffer_init(&page->embedder_urls);
+	wb_buffer_init(&page->embedder_origins);
 
 	/* Succeeded: no resource task or temporary root exists yet. */
 	return;
@@ -567,6 +575,7 @@ page_frames_release(
 	wb_vector_release(&page->frame_elements);
 	page->frame_elements_valid = 0;
 	wb_buffer_release(&page->embedder_urls);
+	wb_buffer_release(&page->embedder_origins);
 
 	/* Succeeded: loader completion cannot call this Page again. */
 	return;
@@ -916,6 +925,7 @@ frame_load_release(
 	/* Drops the stable native root before releasing copied response storage. */
 	vm_heap_remove_root(load->page->heap, (struct vm_cell **)&load->element);
 	net_response_release(&load->response);
+	wb_buffer_release(&load->ancestor_origins);
 	free(load);
 
 	/* Succeeded: neither loader nor heap retains this task record. */
@@ -962,6 +972,14 @@ frame_load_done(
 
 	/* Copies the complete body before marking the response ready. */
 	error = wb_buffer_append(&load->response.body, response->body.data, response->body.length);
+	if (error != 0) {
+		load->error = error;
+		load->ready = 1;
+		return;
+	}
+
+	/* Copies the header lines, which tell whether the document may be shown in a frame. */
+	error = wb_buffer_append(&load->response.headers, response->headers.data, response->headers.length);
 	if (error != 0) {
 		load->error = error;
 		load->ready = 1;
@@ -1236,6 +1254,7 @@ release_urls:
 	load->blank = blank;
 	load->srcdoc = srcdoc;
 	net_response_init(&load->response);
+	wb_buffer_init(&load->ancestor_origins);
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&load->element);
 	if (error != 0) {
 		wb_buffer_release(&location);
@@ -1571,6 +1590,132 @@ frame_ancestor_urls(
 	return error;
 }
 
+/* Writes the origin of a window's document into out ("null" when it has none, or an opaque one). */
+static int
+frame_window_origin(
+	struct bind_window *window,
+	struct wb_buffer *out)
+{
+	struct wb_buffer origin;
+	int error;
+
+	/* The window says it as its location object does. */
+	wb_buffer_init(&origin);
+	if (window->owned) {
+		error = bind_frame_location(window, BIND_LOCATION_ORIGIN, &origin);
+	} else if (window->host.location != NULL) {
+		error = window->host.location(window->host.context, BIND_LOCATION_ORIGIN, &origin);
+	} else {
+		error = ENOENT;
+	}
+
+	/* A window with no origin to give is opaque to whoever asks. */
+	if (error == ENOMEM) {
+		wb_buffer_release(&origin);
+		return ENOMEM;
+	}
+	if (error != 0 || origin.length == 0)
+		error = wb_buffer_append(out, "null", 4U);
+	else
+		error = wb_buffer_append(out, origin.data, origin.length);
+	wb_buffer_release(&origin);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: out ends with the origin. */
+	return 0;
+}
+
+/* Gives the origins of the documents that embed the element's frame, nearest first, each ended by LF. */
+static int
+frame_ancestor_origins(
+	struct page *page,
+	struct dom_element *element,
+	struct wb_buffer *out)
+{
+	struct bind_window *window;
+	unsigned depth;
+	int error;
+
+	/* Walks as far up as the URLs do. */
+	error = 0;
+	window = element->node.document->view;
+	depth = 0;
+	while (window != NULL && !window->detached && window->document != NULL && depth <= 64U) {
+		error = frame_window_origin(window, out);
+		if (error == 0)
+			error = wb_buffer_append(out, "\n", 1);
+		if (error != 0)
+			return error;
+		if (window->frame == NULL)
+			break;
+		window = window->frame->node.document->view;
+		depth++;
+	}
+
+	/* The page's own embedders are further up. */
+	if (page->embedder_origins.length != 0)
+		error = wb_buffer_append(out, page->embedder_origins.data, page->embedder_origins.length);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: out holds every embedding origin. */
+	return 0;
+}
+
+/*
+ * Applies the response's frame headers (X-Frame-Options, the frame-ancestors of a Content-Security-Policy) to the
+ * frame that would show it: a response they forbid is told to the embedding window's console and replaced by an
+ * empty document.
+ */
+static int
+frame_load_embedding(
+	struct frame_load *load)
+{
+	struct wb_buffer message;
+	struct bind_window *parent;
+	int verdict;
+	int error;
+
+	/* Finds who embeds the frame, then checks the headers against them. */
+	wb_buffer_clear(&load->ancestor_origins);
+	error = frame_ancestor_origins(load->page, load->element, &load->ancestor_origins);
+	if (error != 0)
+		return error;
+	wb_buffer_init(&message);
+	error = page_frame_policy_check((const char *)load->response.headers.data, load->response.headers.length, wb_buffer_string(&load->response.url), load->response.url.length, (const char *)load->ancestor_origins.data, load->ancestor_origins.length, &verdict, &message);
+	if (error != 0) {
+		wb_buffer_release(&message);
+		return error;
+	}
+	if (verdict == PAGE_FRAME_ALLOWED) {
+		wb_buffer_release(&message);
+		return 0;
+	}
+
+	/* Tells the embedding document's console why the frame stays empty. */
+	parent = load->element->node.document->view;
+	if (parent != NULL && !parent->detached && message.length != 0)
+		bind_console(parent, BIND_CONSOLE_ERROR, wb_buffer_string(&message));
+	wb_buffer_release(&message);
+
+	/* An empty HTML document stands for the refused response. */
+	load->blocked = 1;
+	wb_buffer_clear(&load->response.body);
+	wb_buffer_clear(&load->response.headers);
+	wb_buffer_clear(&load->response.content_type);
+	wb_buffer_clear(&load->response.url);
+	error = wb_buffer_append_string(&load->response.content_type, "text/html");
+	if (error == 0)
+		error = wb_buffer_append_string(&load->response.url, "about:blank");
+	if (error != 0)
+		return error;
+	load->response.status = 200;
+
+	/* Succeeded: the frame shows an empty document. */
+	return 0;
+}
+
 /* Validates generation, actual source, active owner and connection without running script. */
 static int
 frame_load_current(
@@ -1660,12 +1805,17 @@ frame_load_activate(
 			return error;
 		if (recursive)
 			return 0;
+
+		/* The headers may forbid the document to be shown in a frame: it then stays an empty one of this agent. */
+		error = frame_load_embedding(load);
+		if (error != 0)
+			return error;
 	}
 
 	/* A document of another origin, where the embedder gives such frames agents of their own, goes to one; one of this agent ends the frame of another the iframe shows. */
 	if (load->element->tag == DOM_TAG_IFRAME && load->page->frame_calls != NULL && load->page->frame_calls->remote_load != NULL) {
 		parent = load->element->node.document->view;
-		if (!load->blank && !load->srcdoc && parent != NULL && !parent->detached) {
+		if (!load->blank && !load->srcdoc && !load->blocked && parent != NULL && !parent->detached) {
 			/* A sandboxed iframe stays with this agent. */
 			sandboxed = bind_frame_sandboxed(load->element);
 			if (!sandboxed) {
@@ -1789,6 +1939,10 @@ frame_load_activate(
 		if (error != 0)
 			goto release_roots;
 
+		/* A document that stands for a refused response has an origin no one shares. */
+		if (load->blocked)
+			window->opaque = 1;
+
 		/* Roots the executing child realm before the parser can invoke scripts. */
 		roots[1] = &window->realm->cell;
 		if (document->content == DOM_CONTENT_HTML) {
@@ -1806,7 +1960,7 @@ frame_load_activate(
 	current = frame_load_current(load);
 	if (window != NULL && current) {
 		/* The parent can observe this verified child navigation before its load event. */
-		if (!load->blank && !load->srcdoc) {
+		if (!load->blank && !load->srcdoc && !load->blocked) {
 			error = page_record_visited(load->page, &load->response.url);
 			if (error != 0)
 				goto release_roots;
@@ -1864,6 +2018,7 @@ frame_load_remote(
 {
 	struct page_remote_response response;
 	struct wb_buffer ancestors;
+	struct wb_buffer name;
 	struct bind_window *parent;
 	struct bind_window *leaving;
 	struct vm_realm *realm;
@@ -1913,21 +2068,39 @@ frame_load_remote(
 	/* Retires the window the iframe showed, which the frame of another agent replaces. */
 	bind_frame_retire(parent, load->element);
 
+	/* The frame's name goes with the response: the frame's window carries it as its own. */
+	bind_frame_name_start(load->element);
+	wb_buffer_init(&name);
+	if (load->element->frame_name != NULL) {
+		error = vm_string_to_utf8(load->element->frame_name, &name);
+		if (error != 0) {
+			wb_buffer_release(&name);
+			wb_buffer_release(&ancestors);
+			return error;
+		}
+	}
+
 	/* The response, to the frame's thread. */
 	response.url = wb_buffer_string(&load->response.url);
 	response.mime = wb_buffer_string(&load->response.content_type);
 	response.mime_length = load->response.content_type.length;
 	response.body = load->response.body.data;
 	response.length = load->response.body.length;
+	response.name = wb_buffer_string(&name);
+	response.name_length = name.length;
 	error = frame_ancestor_urls(load->page, load->element, &ancestors);
 	if (error != 0) {
 		wb_buffer_release(&ancestors);
+		wb_buffer_release(&name);
 		return error;
 	}
 	response.ancestor_urls = (const char *)ancestors.data;
 	response.ancestor_urls_length = ancestors.length;
+	response.ancestor_origins = (const char *)load->ancestor_origins.data;
+	response.ancestor_origins_length = load->ancestor_origins.length;
 	error = load->page->frame_calls->remote_load(load->page->frame_calls_context, load->page, load->element, &response);
 	wb_buffer_release(&ancestors);
+	wb_buffer_release(&name);
 	if (error != 0) {
 		bind_console(parent, BIND_CONSOLE_ERROR, "A frame of another origin could not be shown: no thread could run it (too many frames, or the system refused one)");
 
@@ -2850,6 +3023,30 @@ frame_generation_walk(
 	for (child = node->first_child; child != NULL; child = child->next)
 		sum += frame_generation_walk(child, depth + 1, iframes);
 	return sum;
+}
+
+/*
+ * Tells whether a document is one the page shows: its own, or that of an
+ * iframe of a document it shows (laid out and painted with the page).
+ */
+int
+page_document_shown(
+	const struct page *page,
+	const struct dom_document *document)
+{
+	const struct bind_window *window;
+	unsigned depth;
+
+	/* Up through the frames, as far as their nesting goes. */
+	for (depth = 0; document != NULL && depth <= 64U; depth++) {
+		if (document == page->document)
+			return 1;
+		window = document->view;
+		if (window == NULL || window->detached || window->frame == NULL)
+			return 0;
+		document = window->frame->node.document;
+	}
+	return 0;
 }
 
 /* The sum of the generations of the documents in the page's iframes, which the page's layout notes (the frames are painted into it). */

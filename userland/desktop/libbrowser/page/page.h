@@ -176,6 +176,12 @@ struct page_remote_response {
 	/* The URLs of the documents that embed the frame, fragments excluded, nearest first, each ended by LF. */
 	const char *ancestor_urls;
 	size_t ancestor_urls_length;
+	/* The origins of the documents that embed the frame, nearest first, each ended by LF ("null" for an opaque one). */
+	const char *ancestor_origins;
+	size_t ancestor_origins_length;
+	/* The target name of the frame (its window.name), UTF-8 (NULL or empty: none). */
+	const char *name;
+	size_t name_length;
 };
 
 /* How long the listeners of beforeunload of a frame of another agent have, in milliseconds (the page asking waits as long). */
@@ -347,6 +353,8 @@ struct page {
 	struct wb_vector frame_loads;
 	/* The URLs of the documents of another agent that embed this page's document, fragments excluded, nearest first, each ended by LF (empty for a top-level page). */
 	struct wb_buffer embedder_urls;
+	/* The origins of the documents of another agent that embed this page's document, nearest first, each ended by LF (empty for a top-level page). */
+	struct wb_buffer embedder_origins;
 	/* The painted documents of the page's iframes, the last ones made (struct frame_cache_entry). */
 	struct wb_vector frame_cache;
 	/*
@@ -374,6 +382,8 @@ struct page {
 	int scripts_running;
 	struct wb_vector fonts;
 	uint32_t fonts_generation;
+	/* The last number given to a document's web fonts. */
+	uint32_t font_scopes;
 	uint32_t laid_out_fonts;
 	uint32_t styling;
 	page_console console;
@@ -509,6 +519,14 @@ int page_load_waiting(const struct page *page);
 int page_paint(struct page *page);
 int page_title(const struct page *page, struct wb_buffer *out);
 
+/* Whether a response may be shown in a frame (frame-policy.c). */
+enum page_frame_verdict {
+	PAGE_FRAME_ALLOWED,
+	PAGE_FRAME_BLOCKED_XFO,
+	PAGE_FRAME_BLOCKED_CSP
+};
+int page_frame_policy_check(const char *headers, size_t headers_length, const char *url, size_t url_length, const char *ancestors, size_t ancestors_length, int *verdict, struct wb_buffer *message);
+
 /* Child response tasks (frame-load.c). */
 void page_frames_init(struct page *page);
 void page_frames_release(struct page *page);
@@ -558,7 +576,8 @@ void page_sheets_release(struct page *page);
 
 /* Web fonts (fonts.c). */
 void page_fonts_init(struct page *page);
-int page_fonts_add_sheet(struct page *page, const struct css_sheet *sheet);
+int page_fonts_add_sheet(struct page *page, struct dom_document *document, const struct css_sheet *sheet);
+int page_fonts_add_frame(struct page *page, struct dom_document *document, const struct css_engine *engine);
 int page_fonts_install(struct page *page);
 void page_fonts_fetch_wanted(struct page *page);
 int page_fonts_pending(const struct page *page);
@@ -609,6 +628,7 @@ int page_close(struct page *page);
 int page_activate_focused(struct page *page, struct wb_buffer *href, int *found);
 int page_click_control(struct page *page, int x, int y, struct wb_buffer *href, int *found);
 int page_click_follow(struct page *page, int x, int y, int frames_only, int *handled);
+int page_click_follow_targeted(struct page *page, int x, int y, int *handled);
 int page_focus_pressable(struct page *page);
 int page_focus_rect(struct page *page, struct layout_rect *rect);
 int page_needs_paint(const struct page *page);
@@ -701,6 +721,7 @@ int page_frame_view_transition(void *context, struct dom_element *element, int s
 double page_frame_view_transition_duration(void *context, struct dom_element *element);
 double page_transition_longest(const struct layout_box *box, int depth);
 int page_frame_capture(void *context, struct dom_element *element);
+int page_document_shown(const struct page *page, const struct dom_document *document);
 uint64_t page_frames_generation(struct page *page);
 uint64_t page_frames_generation_count(struct page *page, size_t *iframes);
 int page_frame_paint(void *context, const struct dom_element *element, layout_unit width, layout_unit height, float zoom, struct paint_frame **out);

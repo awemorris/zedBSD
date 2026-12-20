@@ -695,6 +695,8 @@ static int environment_flags(struct vm_realm *realm, struct vm_object *object, c
 static int environment_part_accessor(struct vm_realm *realm, struct vm_object *object, const char *name, vm_native getter, vm_native setter, int part);
 static int environment_empty_array(struct vm_realm *realm, vm_value *value);
 static int environment_screen_size(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_name_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_name_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_device_pixel_ratio(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_device_pixel_ratio_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_location_part(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -827,7 +829,8 @@ bind_environment_install(
 }
 
 /*
- * Queues ordinary attribute snapshots for the active Document's native observer registrations.
+ * Queues ordinary attribute snapshots for the native observer registrations
+ * of a Document, with or without an active window.
  */
 int
 bind_environment_attribute_mutation(
@@ -843,10 +846,9 @@ bind_environment_attribute_mutation(
 	int existed;
 	int status;
 
-	/* Detached or standalone Documents have no active native callback owner. */
 	window = document->view;
-	if (window == NULL || window->detached)
-		return 0;
+	if (window != NULL && window->detached)
+		window = NULL;
 
 	/* Whether it is an event handler content attribute, decided before anything allocates. */
 	handler_type = -1;
@@ -855,7 +857,7 @@ bind_environment_attribute_mutation(
 	existed = old_value != NULL;
 
 	/* An image whose source changed loads it again, its load or error event to follow. */
-	if (ns == DOM_NS_NONE &&
+	if (window != NULL && ns == DOM_NS_NONE &&
 	    element->ns == DOM_NS_HTML &&
 	    element->tag == DOM_TAG_IMG &&
 	    window->host.image != NULL &&
@@ -866,7 +868,7 @@ bind_environment_attribute_mutation(
 	}
 
 	/* A media element whose source changed loads again (taking the attribute away does not). */
-	if (ns == DOM_NS_NONE &&
+	if (window != NULL && ns == DOM_NS_NONE &&
 	    element->ns == DOM_NS_HTML &&
 	    (element->tag == DOM_TAG_VIDEO || element->tag == DOM_TAG_AUDIO) &&
 	    window->host.media != NULL &&
@@ -883,7 +885,7 @@ bind_environment_attribute_mutation(
 		return status;
 
 	/* A script element that gains a src is prepared, through the insertion hook. */
-	if (ns == DOM_NS_NONE && old_value == NULL &&
+	if (window != NULL && ns == DOM_NS_NONE && old_value == NULL &&
 	    element->ns == DOM_NS_HTML && element->tag == DOM_TAG_SCRIPT &&
 	    window->host.node_inserted != NULL &&
 	    vm_string_equal_ascii(name, "src") &&
@@ -913,13 +915,7 @@ bind_environment_character_mutation(
 	struct dom_node *node,
 	struct vm_string *old_value)
 {
-	struct bind_window *window;
 	int status;
-
-	/* Detached or standalone Documents have no active native callback owner. */
-	window = document->view;
-	if (window == NULL || window->detached)
-		return 0;
 
 	/* The observers registered on the node and on the ancestors that watch its subtree get their records. */
 	status = bind_mutation_character_data(document, node, old_value);
@@ -1620,7 +1616,6 @@ environment_install_window(
 {
 	struct vm_realm *realm;
 	struct vm_object *global;
-	vm_value self;
 	int error;
 
 	/* The device pixels per CSS pixel the document is drawn at: a replaceable accessor, as the global object has it elsewhere. */
@@ -1667,10 +1662,8 @@ environment_install_window(
 
 	/* The count of the window's frames (length) is the prelude's: it counts the windows of the document's frames. */
 
-	/* The window has no name and is open. */
-	error = bind_string(realm, "", &self);
-	if (error == 0)
-		error = js_builtin_value(realm, global, "name", self, VM_PROPERTY_DEFAULT);
+	/* The window's name is an accessor: a frame's is its element's. */
+	error = environment_part_accessor(realm, global, "name", environment_name_get, environment_name_set, 0);
 
 	/* A failed name allocation or definition ends environment installation. */
 	if (error != 0)
@@ -2153,6 +2146,69 @@ environment_navigator_send_beacon(
 
 	/* Succeeded: the beacon is taken. */
 	*result = VM_VALUE_TRUE;
+	return 0;
+}
+
+/* Reports the window's name (window.name). */
+static int
+environment_name_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct vm_string *name;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* A frame's name is its element's; any other window keeps its own. */
+	window = bind_window_of(realm);
+	name = window->target_name;
+	if (window->frame != NULL)
+		name = window->frame->frame_name;
+	if (name == NULL)
+		return bind_string(realm, "", result);
+
+	/* Succeeded: the name is the string held. */
+	*result = vm_value_cell(name);
+	return 0;
+}
+
+/* Sets the window's name (window.name) to a string. */
+static int
+environment_name_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct vm_string *name;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The value is converted to a string first. */
+	status = vm_to_string(realm, js_argument(args, count, 0), &name);
+	if (status != 0)
+		return status;
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	if (window->detached)
+		return 0;
+
+	/* A frame's name is kept by its element, so it outlives the frame's documents. */
+	if (window->frame != NULL) {
+		window->frame->frame_name = name;
+		window->frame->frame_named = 1;
+		return 0;
+	}
+	window->target_name = name;
 	return 0;
 }
 

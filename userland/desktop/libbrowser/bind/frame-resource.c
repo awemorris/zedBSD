@@ -206,6 +206,9 @@ bind_frame_install(
 	/* Failed construction never exposes a partially created child owner. */
 	*window = NULL;
 
+	/* The browsing context takes its name from the element when it is made. */
+	bind_frame_name_start(element);
+
 	/* Prepare root slots before any allocation can collect the parent, frame or Document. */
 	heap = parent->realm->heap;
 	roots[0] = &parent->document->node.cell;
@@ -268,6 +271,10 @@ bind_frame_install(
 		host.frame = element;
 		host.frame_tally = parent->host.frame_tally;
 		host.authenticator = parent->host.authenticator;
+
+		/* A canvas measures and draws its text with the page's fonts, and the page that lays the frame out shows its changes. */
+		host.text_system = parent->host.text_system;
+		host.canvas_changed = parent->host.canvas_changed;
 
 		/* The page that keeps the parent's focus keeps the frame's too (the focus can go into its document). */
 		host.focused = parent->host.focused;
