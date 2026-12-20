@@ -237,6 +237,7 @@ static void remote_entry_discard(struct view_remotes *remotes, struct remote_ent
 static void remote_notify(void *context);
 static void remote_run(void *argument);
 static void remote_round(struct view_remote *remote, struct wb_vector *taken);
+static void remote_unload(struct view_remote *remote);
 static void remote_show(struct view_remote *remote, struct remote_entry *entry);
 static void remote_input(struct view_remote *remote, struct remote_entry *entry);
 static void remote_loaded_check(struct view_remote *remote);
@@ -1969,13 +1970,46 @@ remote_run(
 		deadline = remote_deadline(remote);
 	}
 
-	/* The page goes on its thread (the message ports at home in it are closed first). */
+	/* The page shown hears that it is left, then goes on its thread (the message ports at home in it are closed first). */
 	if (remote->own != NULL) {
+		remote_unload(remote);
 		remote_forget_page(remote);
 		remote_set_agent(remote, NULL);
 		page_destroy(remote->own);
 		remote->own = NULL;
 	}
+}
+
+/*
+ * Fires pagehide and unload at the page a frame shows as the frame ends
+ * (on its thread), with PAGE_UNLOAD_MS for the listeners, after which they
+ * are stopped; a page whose script was stopped hears nothing.  Its
+ * synchronous requests fail at once.
+ */
+static void
+remote_unload(
+	struct view_remote *remote)
+{
+	struct vm_agent *agent;
+	int stopped;
+
+	/* A page without a window, or one whose task was stopped, runs no more script. */
+	if (remote->own->window == NULL)
+		return;
+	stopped = bind_window_was_terminated(remote->own->window);
+	if (stopped)
+		return;
+
+	/* The document is left for good: no synchronous request. */
+	remote->own->closing = 1;
+
+	/* One task, its deadline set inside it (the task's beginning clears one set before). */
+	agent = vm_heap_agent(remote->own->heap);
+	vm_agent_task_begin(agent);
+	vm_agent_set_deadline(agent, PAGE_UNLOAD_MS);
+	(void)page_unload(remote->own);
+	vm_agent_clear_deadline(agent);
+	vm_agent_task_end(agent);
 }
 
 /*

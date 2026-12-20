@@ -1301,8 +1301,26 @@ frame_load_activate(
 			if (!current)
 				goto release_roots;
 
-			/* unload, with the document as its target, once pagehide's listeners left the frame to this attempt. */
+			/* The document left is hidden, as a page left is. */
+			error = bind_window_set_hidden(leaving, 1);
+			if (error != 0)
+				goto release_roots;
+			current = frame_load_current(load);
+			if (!current)
+				goto release_roots;
+
+			/* unload, with the document as its target, once the listeners left the frame to this attempt. */
 			error = bind_fire_event(leaving, NULL, "unload", BIND_EVENT_DOCUMENT, &canceled);
+			if (error != 0)
+				goto release_roots;
+			current = frame_load_current(load);
+			if (!current)
+				goto release_roots;
+		}
+
+		/* The documents of its frames are left with it (an initial blank one's too), unless a later attempt took the frame. */
+		if (leaving != NULL) {
+			error = bind_window_unload_frames(leaving);
 			if (error != 0)
 				goto release_roots;
 			current = frame_load_current(load);
@@ -1384,7 +1402,7 @@ frame_load_remote(
 	if (realm != NULL)
 		leaving = realm->host;
 
-	/* Fires pagehide and unload on the document that is left, unless a later attempt took the frame meanwhile. */
+	/* Fires pagehide, visibilitychange and unload on the document that is left, unless a later attempt took the frame meanwhile. */
 	if (leaving != NULL && leaving->document->resource_url != NULL) {
 		bind_window_set_unloading(leaving);
 		error = bind_fire_page_transition(leaving, "pagehide", 0);
@@ -1393,7 +1411,23 @@ frame_load_remote(
 		current = frame_load_current(load);
 		if (!current)
 			return 0;
+		error = bind_window_set_hidden(leaving, 1);
+		if (error != 0)
+			return error;
+		current = frame_load_current(load);
+		if (!current)
+			return 0;
 		error = bind_fire_event(leaving, NULL, "unload", BIND_EVENT_DOCUMENT, &canceled);
+		if (error != 0)
+			return error;
+		current = frame_load_current(load);
+		if (!current)
+			return 0;
+	}
+
+	/* The documents of its frames are left with it, unless a later attempt took the frame meanwhile. */
+	if (leaving != NULL) {
+		error = bind_window_unload_frames(leaving);
 		if (error != 0)
 			return error;
 		current = frame_load_current(load);

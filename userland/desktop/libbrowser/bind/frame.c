@@ -1181,6 +1181,19 @@ bind_frames_unload(
 	return status;
 }
 
+/* Unloads the documents of the frames below a window's document, each before its own frames', then retires them. */
+int
+bind_window_unload_frames(
+	struct bind_window *window)
+{
+	/* A window already retired has no frames left to unload. */
+	if (window == NULL || window->detached)
+		return 0;
+
+	/* The frames below its document, not the document itself. */
+	return bind_frames_unload(&window->document->node, 0);
+}
+
 /* Adds the windows of the frames in a subtree (the root itself or not), each before its own frames', to a list. */
 static int
 frame_unload_collect(
