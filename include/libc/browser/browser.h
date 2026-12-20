@@ -1238,9 +1238,11 @@ uint64_t browser_view_text_session(const struct browser_view *view);
 
 /*
  * The side without a window: the page brought to rest (the page being
- * fetched has arrived, its timers have run on a virtual clock up to budget
- * milliseconds, and with BROWSER_SETTLE_LAYOUT it is laid out with the
- * images its layout asked for), drawn with the CPU into 0xAARRGGBB pixels
+ * fetched has arrived, the requests its scripts started have ended (each
+ * pass waits for them at most 30 s past budget, then ETIMEDOUT), its timers
+ * have run on a virtual clock up to budget milliseconds, and with
+ * BROWSER_SETTLE_LAYOUT it is laid out with the images its layout asked
+ * for), drawn with the CPU into 0xAARRGGBB pixels
  * whose rows are stride bytes apart, or dumped as text (*text is the
  * program's to free with browser_free).
  *
