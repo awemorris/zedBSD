@@ -271,6 +271,8 @@ bind_frame_install(
 		host.frame = element;
 		host.frame_tally = parent->host.frame_tally;
 		host.authenticator = parent->host.authenticator;
+		host.link_sheet = parent->host.link_sheet;
+		host.sheets_generation = parent->host.sheets_generation;
 
 		/* A canvas measures and draws its text with the page's fonts, and the page that lays the frame out shows its changes. */
 		host.text_system = parent->host.text_system;

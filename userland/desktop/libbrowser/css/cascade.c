@@ -121,6 +121,9 @@ struct cascade_custom_slot {
  */
 struct css_engine {
 	struct vm_heap *heap;
+	/* Makes the URL a style attribute names absolute (NULL: they stay as written). */
+	css_url_resolver url_resolve;
+	void *url_context;
 	struct wb_vector sheets;
 	struct vm_string *atom_id;
 	struct vm_string *atom_class;
@@ -358,6 +361,7 @@ static const struct cascade_hint_keyword cascade_clear[] = {
 };
 
 static int cascade_collect(struct css_engine *engine, struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
+static int cascade_resolve_urls(struct css_engine *engine, struct css_declaration *declarations, size_t count);
 static int cascade_presentational(struct css_engine *engine, struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
 static int cascade_hint_ascii(struct wb_units *units, const char *text);
 static int cascade_hint_length(struct wb_units *units, const char *property, const struct vm_string *value);
@@ -961,6 +965,21 @@ css_engine_set_screen(
 	/* Remembers the size. */
 	engine->screen_width = width;
 	engine->screen_height = height;
+}
+
+/*
+ * Sets how the URLs of the style attributes the engine reads are made absolute (a document that is not the
+ * page's own has its base URL).
+ */
+void
+css_engine_set_url_resolver(
+	struct css_engine *engine,
+	css_url_resolver resolve,
+	void *context)
+{
+	/* Remembers the resolver. */
+	engine->url_resolve = resolve;
+	engine->url_context = context;
 }
 
 /*
@@ -2118,6 +2137,36 @@ css_initial_style(
 	style->text_decoration_current_color = 1;
 }
 
+/* Makes the URL values of parsed declarations absolute with the engine's resolver; one it cannot resolve stays. */
+static int
+cascade_resolve_urls(
+	struct css_engine *engine,
+	struct css_declaration *declarations,
+	size_t count)
+{
+	struct vm_string *resolved;
+	size_t index;
+	int error;
+
+	/* Nothing to do for the page's own document. */
+	if (engine->url_resolve == NULL)
+		return 0;
+
+	/* Only a URL value is resolved. */
+	for (index = 0; index < count; index++) {
+		if (declarations[index].value.kind != CSS_VALUE_URL || declarations[index].value.url == NULL)
+			continue;
+		error = engine->url_resolve(engine->url_context, declarations[index].value.url, &resolved);
+		if (error == ENOMEM)
+			return error;
+		if (error == 0)
+			declarations[index].value.url = resolved;
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
 /* Gathers every declaration that applies to an element: the matching rules' and the style attribute's. */
 static int
 cascade_collect(
@@ -2201,6 +2250,11 @@ cascade_collect(
 		return error;
 	if (error != 0)
 		return 0;
+
+	/* The URLs it names are the document's, not the page's. */
+	error = cascade_resolve_urls(engine, declarations, declaration_count);
+	if (error != 0)
+		return error;
 
 	/* They come after every sheet's rules. */
 	error = cascade_add_declarations(matches, declarations, declaration_count, CSS_ORIGIN_AUTHOR, 0xffffffffU, CASCADE_UNSCOPED, 0, (uint64_t)engine->sheets.count << 44,

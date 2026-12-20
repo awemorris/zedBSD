@@ -628,6 +628,14 @@ struct bind_host {
 	const struct bind_authenticator_calls *authenticator;
 	/* Tells that a classic script (named name; known_inline when it is inline) took microseconds to compile and run (may be NULL). */
 	void (*script_time)(void *context, const char *name, int known_inline, int64_t microseconds);
+	/*
+	 * A <link> of a frame's document (link_sheet): when it names a style sheet in use, that sheet and the ones its @import
+	 * rules name are added to engine after the sheets added before it, its href resolved against base (the document's base
+	 * URL); a location met the first time is fetched.  sheets_generation changes whenever such a sheet came or failed (the
+	 * frame's cascade is then made again).  Both may be NULL: a frame's links name no sheet.
+	 */
+	int (*link_sheet)(void *context, struct css_engine *engine, struct dom_element *element, const char *base);
+	uint32_t (*sheets_generation)(void *context);
 };
 
 /*

@@ -24,6 +24,7 @@
  */
 
 #include "page/page.h"
+#include "bind/internal.h"
 #include "net/net.h"
 
 #include <errno.h>
@@ -57,6 +58,10 @@ struct page_sheet {
 	struct net_loader_client *client;
 	/* A parser's link or style element names it, or such a sheet imports it: the parser's scripts wait for it. */
 	int blocking;
+	/* Met by the style thread with a loader: the page's thread sends it once the lent work is back. */
+	int deferred;
+	/* The page's own document uses it (or a sheet it uses imports it); the others are only its frames'. */
+	int top;
 };
 
 /*
@@ -74,9 +79,9 @@ static int sheets_add_style(struct page *page, struct dom_element *element);
 static int sheets_add_link(struct page *page, struct dom_element *element);
 static int sheets_is_stylesheet_link(const struct dom_element *element);
 static int sheets_word_in(const struct vm_string *list, const char *word);
-static int sheets_add_loaded(struct page *page, struct page_sheet *entry, const struct css_media **chain, size_t depth);
+static int sheets_add_loaded(struct page *page, struct css_engine *engine, struct page_sheet *entry, const struct css_media **chain, size_t depth);
 static int sheets_imports_settled(const struct page *page, const struct page_sheet *entry, size_t depth, int *failed);
-static int sheets_element_media(struct page *page, const struct dom_element *element, const struct css_media **chain);
+static int sheets_element_media(struct css_engine *engine, const struct dom_element *element, const struct css_media **chain);
 static int sheets_external(struct page *page, const char *location, struct page_sheet **found);
 static struct page_sheet *sheets_find_location(const struct page *page, const char *location);
 static int sheets_parse(struct page *page, struct page_sheet *entry, const unsigned char *bytes, size_t length);
@@ -99,6 +104,7 @@ page_sheets_init(
 	wb_vector_init(&page->sheets, sizeof(struct page_sheet *));
 	wb_vector_init(&page->link_events, sizeof(struct page_link_event));
 	page->sheets_generation = 0;
+	page->frame_sheets_generation = 0;
 	page->styled_sheets = 0;
 	page->styling = 0;
 }
@@ -137,8 +143,9 @@ page_sheets_add(
 }
 
 /*
- * Tells whether a sheet of the page is still on its way (ws074-p071): the
- * page, once styled, waits for the lot before it is styled again.
+ * Tells whether a sheet of the page's own document is still on its way:
+ * the page, once styled, waits for the lot before it is
+ * styled again (a frame's sheets are waited for by the frame's load).
  */
 int
 page_sheets_pending(
@@ -150,7 +157,7 @@ page_sheets_pending(
 	/* Any entry with a request under way. */
 	for (index = 0; index < page->sheets.count; index++) {
 		entry = *(struct page_sheet *const *)wb_vector_at(&page->sheets, index);
-		if (entry->request != NULL)
+		if ((entry->request != NULL || entry->deferred) && entry->top)
 			return 1;
 	}
 
@@ -391,11 +398,11 @@ sheets_add_style(
 		entry->blocking = 1;
 
 	/* The element's media list, then the sheet after its imports. */
-	error = sheets_element_media(page, element, chain);
+	error = sheets_element_media(page->css, element, chain);
 	if (error != 0)
 		return error;
 	first = css_engine_sheet_count(page->css);
-	error = sheets_add_loaded(page, entry, chain, 1);
+	error = sheets_add_loaded(page, page->css, entry, chain, 1);
 	if (error != 0)
 		return error;
 
@@ -537,11 +544,11 @@ sheets_add_link(
 		entry->blocking = 1;
 
 	/* The link's media list, then the sheet after its imports, once it is there. */
-	error = sheets_element_media(page, element, chain);
+	error = sheets_element_media(page->css, element, chain);
 	if (error != 0)
 		return error;
 	first = css_engine_sheet_count(page->css);
-	error = sheets_add_loaded(page, entry, chain, 1);
+	error = sheets_add_loaded(page, page->css, entry, chain, 1);
 	if (error != 0)
 		return error;
 	css_engine_set_owner_from(page->css, first, element);
@@ -659,7 +666,7 @@ sheets_word_in(
  */
 static int
 sheets_element_media(
-	struct page *page,
+	struct css_engine *engine,
 	const struct dom_element *element,
 	const struct css_media **chain)
 {
@@ -685,7 +692,7 @@ sheets_element_media(
 	}
 
 	/* The list, kept by the engine. */
-	error = css_engine_parse_media(page->css, units.data, units.length, &chain[0]);
+	error = css_engine_parse_media(engine, units.data, units.length, &chain[0]);
 	wb_units_release(&units);
 	if (error != 0)
 		return error;
@@ -703,6 +710,7 @@ sheets_element_media(
 static int
 sheets_add_loaded(
 	struct page *page,
+	struct css_engine *engine,
 	struct page_sheet *entry,
 	const struct css_media **chain,
 	size_t depth)
@@ -717,6 +725,8 @@ sheets_add_loaded(
 
 	/* The styling uses the entry, loaded or not (a fetch under way is kept). */
 	entry->used = page->styling;
+	if (engine == page->css)
+		entry->top = 1;
 	if (entry->sheet == NULL)
 		return 0;
 
@@ -751,15 +761,19 @@ sheets_add_loaded(
 
 		/* Its own imports and rules, under the import's media list too. */
 		chain[depth] = css_sheet_import_media(entry->sheet, index);
-		error = sheets_add_loaded(page, imported, chain, depth + 1U);
+		error = sheets_add_loaded(page, engine, imported, chain, depth + 1U);
 		if (error != 0)
 			return error;
 	}
 
 	/* Then the sheet's own rules. */
-	error = css_engine_add_parsed(page->css, entry->sheet, chain, depth);
+	error = css_engine_add_parsed(engine, entry->sheet, chain, depth);
 	if (error != 0)
 		return error;
+
+	/* A frame's web fonts are its document's own (declared where the frame is laid out). */
+	if (engine != page->css)
+		return 0;
 
 	/* And its web fonts, loaded when they are new (ws074-p070). */
 	error = page_fonts_add_sheet(page, page->document, entry->sheet);
@@ -816,6 +830,9 @@ sheets_external(
 		}
 		if (error != 0)
 			entry->failed = 1;
+	} else if (page->loader != NULL && remote && vm_thread_is_borrower()) {
+		/* The style thread starts no fetch: the page's thread sends it after the lend (page_sheets_fetch_deferred). */
+		entry->deferred = 1;
 	} else if (page->loader != NULL && remote) {
 		entry->client = page_client(page);
 		error = net_loader_client_send(entry->client, entry->location, NET_FETCH_STYLE, NULL, sheets_arrived, entry, &entry->request);
@@ -1010,8 +1027,10 @@ sheets_arrived(
 	if (error == 0)
 		sheets_fetch_imports(entry->page, entry);
 
-	/* The page is styled and laid out again with it. */
-	entry->page->sheets_generation++;
+	/* The page is styled and laid out again with it; a sheet only a frame uses lays out the frames again. */
+	entry->page->frame_sheets_generation++;
+	if (entry->top)
+		entry->page->sheets_generation++;
 }
 
 /*
@@ -1112,6 +1131,8 @@ sheets_fetch_imports(
 			break;
 		if (entry->blocking)
 			imported->blocking = 1;
+		if (entry->top)
+			imported->top = 1;
 	}
 }
 
@@ -1185,4 +1206,310 @@ page_sheets_fire_links(
 		error = bind_fire_event(page->window, &list[index].element->node, list[index].failed ? "error" : "load", 0, &canceled);
 	free(list);
 	return error;
+}
+
+
+/*
+ * Tells the location a <link> of a document names against base (the
+ * document's base URL): EINVAL when it names no style sheet in use, or
+ * names nothing.
+ */
+static int
+sheets_link_location(
+	const struct dom_element *element,
+	const char *base,
+	struct wb_buffer *location)
+{
+	struct vm_string *href;
+	struct wb_buffer text;
+	int error;
+
+	/* Only a link to a style sheet counts. */
+	if (!sheets_is_stylesheet_link(element))
+		return EINVAL;
+	href = dom_attribute_ascii(element, "href");
+	if (href == NULL)
+		return EINVAL;
+
+	/* An href that names nothing is not the document itself. */
+	wb_buffer_init(&text);
+	error = vm_string_to_utf8(href, &text);
+	if (error == 0 && page_url_blank(wb_buffer_string(&text)))
+		error = EINVAL;
+	if (error == 0)
+		error = page_resolve_location(base, wb_buffer_string(&text), location);
+	wb_buffer_release(&text);
+	return error;
+}
+
+/*
+ * The host's callback for a <link> of a frame's document (struct
+ * bind_host's link_sheet): the sheet it names, and the ones that sheet
+ * imports, go into the frame's engine, fetched when they are new.
+ */
+int
+page_sheets_link(
+	void *context,
+	struct css_engine *engine,
+	struct dom_element *element,
+	const char *base)
+{
+	struct page *page;
+	struct page_sheet *entry;
+	struct wb_buffer location;
+	const struct css_media *chain[CSS_MEDIA_CHAIN_MAX];
+	size_t first;
+	int error;
+
+	/* The location the link names; a link that names no sheet adds none. */
+	page = context;
+	wb_buffer_init(&location);
+	error = sheets_link_location(element, base, &location);
+	if (error == EINVAL) {
+		wb_buffer_release(&location);
+		return 0;
+	}
+
+	/* The location's sheet, fetched when it is new. */
+	if (error == 0)
+		error = sheets_external(page, wb_buffer_string(&location), &entry);
+	wb_buffer_release(&location);
+	if (error != 0)
+		return error;
+
+	/* The link's media list (the frame's viewport decides it), then the sheet after its imports. */
+	error = sheets_element_media(engine, element, chain);
+	if (error != 0)
+		return error;
+	first = css_engine_sheet_count(engine);
+	error = sheets_add_loaded(page, engine, entry, chain, 1);
+	if (error != 0)
+		return error;
+	css_engine_set_owner_from(engine, first, element);
+
+	/* Succeeded: the link's sheet is in the engine, or on its way. */
+	return 0;
+}
+
+/*
+ * Tells the number that changes whenever a sheet of a frame's link came
+ * or failed (struct bind_host's sheets_generation).
+ */
+uint32_t
+page_sheets_frame_generation(
+	void *context)
+{
+	/* The page's count. */
+	return ((struct page *)context)->frame_sheets_generation;
+}
+
+/*
+ * Sends the fetches the style thread met (sheets_external), once the
+ * page's thread has its lent work back.
+ */
+void
+page_sheets_fetch_deferred(
+	struct page *page)
+{
+	struct page_sheet *entry;
+	size_t index;
+	int error;
+
+	/* Each entry waiting to be sent. */
+	for (index = 0; index < page->sheets.count; index++) {
+		entry = *(struct page_sheet **)wb_vector_at(&page->sheets, index);
+		if (!entry->deferred)
+			continue;
+
+		/* A fetch that cannot be sent failed, which the styling learns as for one that came back so. */
+		entry->deferred = 0;
+		entry->client = page_client(page);
+		error = net_loader_client_send(entry->client, entry->location, NET_FETCH_STYLE, NULL, sheets_arrived, entry, &entry->request);
+		if (error != 0) {
+			entry->failed = 1;
+			page->frame_sheets_generation++;
+			if (entry->top)
+				page->sheets_generation++;
+		}
+	}
+}
+
+/*
+ * Starts the sheets a loaded sheet imports (and theirs, not too deep).
+ * A sheet read at once parses without fetching its imports, which are
+ * the frame's load to wait for.
+ */
+static int
+sheets_start_imports(
+	struct page *page,
+	struct page_sheet *entry,
+	size_t depth)
+{
+	struct page_sheet *imported;
+	struct wb_buffer location;
+	size_t count;
+	size_t index;
+	int error;
+
+	/* Only a parsed sheet has imports. */
+	if (entry->sheet == NULL || depth >= SHEETS_IMPORT_DEPTH)
+		return 0;
+
+	/* Each import (parsed to an absolute location), fetched when it is new. */
+	count = css_sheet_import_count(entry->sheet);
+	for (index = 0; index < count; index++) {
+		wb_buffer_init(&location);
+		error = vm_string_to_utf8(css_sheet_import(entry->sheet, index), &location);
+		if (error == 0 && page_url_blank(wb_buffer_string(&location))) {
+			wb_buffer_release(&location);
+			continue;
+		}
+		imported = NULL;
+		if (error == 0)
+			error = sheets_external(page, wb_buffer_string(&location), &imported);
+		wb_buffer_release(&location);
+		if (error == ENOMEM)
+			return error;
+
+		/* Its own imports. */
+		if (error == 0)
+			error = sheets_start_imports(page, imported, depth + 1U);
+		if (error == ENOMEM)
+			return error;
+	}
+
+	/* Succeeded: what could start has. */
+	return 0;
+}
+
+/* What sheets_frame_walk does with each link of a frame's document. */
+#define SHEETS_FRAME_START	0
+#define SHEETS_FRAME_PENDING	1
+#define SHEETS_FRAME_FIRE	2
+
+/*
+ * Goes through the links of a frame's document that name a style sheet:
+ * starts their sheets (SHEETS_FRAME_START), tells whether any is still on
+ * its way (SHEETS_FRAME_PENDING, *pending), or fires the load (or error)
+ * event of those whose sheet is in or failed (SHEETS_FRAME_FIRE, in window).
+ */
+static int
+sheets_frame_walk(
+	struct page *page,
+	struct dom_document *document,
+	struct bind_window *window,
+	int mode,
+	int *pending)
+{
+	struct net_url url;
+	struct wb_buffer base;
+	struct wb_buffer location;
+	struct dom_node *walk;
+	struct dom_element *element;
+	struct page_sheet *entry;
+	int failed;
+	int canceled;
+	int error;
+
+	/* The document's base URL, which the links' hrefs resolve against. */
+	*pending = 0;
+	wb_buffer_init(&base);
+	error = bind_reflection_base(document, &url);
+	if (error == 0) {
+		error = net_url_serialize(&url, 1, &base);
+		net_url_release(&url);
+	}
+	if (error != 0) {
+		wb_buffer_release(&base);
+		return error == ENOMEM ? error : 0;
+	}
+
+	/* Each link of the connected document, in order. */
+	walk = bind_following(&document->node, &document->node);
+	while (walk != NULL) {
+		if (walk->type != DOM_ELEMENT || !dom_element_is(walk, DOM_NS_HTML, DOM_TAG_LINK)) {
+			walk = bind_following(walk, &document->node);
+			continue;
+		}
+		element = (struct dom_element *)walk;
+
+		/* The sheet the link names, found or started. */
+		wb_buffer_init(&location);
+		entry = NULL;
+		error = sheets_link_location(element, wb_buffer_string(&base), &location);
+		if (error == 0 && mode == SHEETS_FRAME_START) {
+			error = sheets_external(page, wb_buffer_string(&location), &entry);
+			if (error == 0)
+				error = sheets_start_imports(page, entry, 1);
+		} else if (error == 0) {
+			entry = sheets_find_location(page, wb_buffer_string(&location));
+		}
+		wb_buffer_release(&location);
+		if (error == ENOMEM) {
+			wb_buffer_release(&base);
+			return error;
+		}
+		walk = bind_following(walk, &document->node);
+		if (entry == NULL)
+			continue;
+
+		/* Still on its way: itself, or a sheet it imports. */
+		if (mode == SHEETS_FRAME_PENDING) {
+			failed = 0;
+			if (entry->request != NULL || entry->deferred || !sheets_imports_settled(page, entry, 1, &failed))
+				*pending = 1;
+		}
+
+		/* In, or failed: the link's event, once (the next node is taken first, a handler may change the document). */
+		if (mode == SHEETS_FRAME_FIRE && (element->node.flags & DOM_NODE_LINK_LOADED) == 0U &&
+		    (entry->sheet != NULL || entry->failed)) {
+			element->node.flags |= DOM_NODE_LINK_LOADED;
+			error = bind_fire_event(window, &element->node, entry->failed ? "error" : "load", 0, &canceled);
+			if (error != 0 || window->detached) {
+				wb_buffer_release(&base);
+				return error;
+			}
+		}
+	}
+
+	/* Succeeded. */
+	wb_buffer_release(&base);
+	return 0;
+}
+
+/* Starts the sheets the links of a frame's document name (its load waits for them). */
+int
+page_sheets_frame_start(
+	struct page *page,
+	struct dom_document *document)
+{
+	int pending;
+
+	/* The links' sheets. */
+	return sheets_frame_walk(page, document, NULL, SHEETS_FRAME_START, &pending);
+}
+
+/* Tells whether a sheet the links of a frame's document name is still on its way. */
+int
+page_sheets_frame_pending(
+	struct page *page,
+	struct dom_document *document)
+{
+	int pending;
+
+	/* The links' sheets. */
+	(void)sheets_frame_walk(page, document, NULL, SHEETS_FRAME_PENDING, &pending);
+	return pending;
+}
+
+/* Fires the load (or error) event of the links of a frame's document whose sheets are in or failed. */
+int
+page_sheets_frame_fire(
+	struct page *page,
+	struct bind_window *window)
+{
+	int pending;
+
+	/* The links' events. */
+	return sheets_frame_walk(page, window->document, window, SHEETS_FRAME_FIRE, &pending);
 }
