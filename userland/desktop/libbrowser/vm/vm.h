@@ -269,6 +269,7 @@ enum vm_intrinsic {
 	VM_INTRINSIC_ASYNC_GENERATOR_PROTOTYPE,
 	VM_INTRINSIC_ASYNC_GENERATOR_FUNCTION_PROTOTYPE,
 	VM_INTRINSIC_ASYNC_FROM_SYNC_ITERATOR_PROTOTYPE,
+	VM_INTRINSIC_EVAL,
 	VM_INTRINSIC_REGEXP_STRING_ITERATOR_PROTOTYPE,
 	VM_INTRINSICS
 };
@@ -627,6 +628,27 @@ struct vm_function {
  * came meanwhile; reporting_rejection is set while the report of one runs,
  * so the embedder writes it as a promise's ("Uncaught (in promise)").
  */
+struct vm_realm;
+
+/*
+ * The flags in the first unit of a direct eval's record (the rest is the
+ * compiler's): the calling code is strict, it is scoped (its names may
+ * be its function's scope objects'), and it is an arrow function (its this
+ * is passed in a register).
+ */
+#define VM_EVAL_RECORD_STRICT	0x1U
+#define VM_EVAL_RECORD_SCOPED	0x2U
+#define VM_EVAL_RECORD_ARROW	0x4U
+
+/*
+ * Runs the source of a direct eval (the compiler's, which the realm's eval
+ * installs): the record of the call's scopes (a string constant of the
+ * calling code), the environment the call runs in, the this the code
+ * sees, and the calling function (for its scope objects and its source);
+ * stores the completion value.
+ */
+typedef int (*vm_direct_eval)(struct vm_realm *realm, vm_value source, vm_value record, vm_value env, vm_value this_value, struct vm_function *caller, vm_value *result);
+
 struct vm_realm {
 	struct vm_cell cell;
 	struct vm_heap *heap;
@@ -639,6 +661,8 @@ struct vm_realm {
 	struct vm_object *function_prototype;
 	struct vm_object *array_prototype;
 	struct vm_object *intrinsics[VM_INTRINSICS];
+	/* What runs a direct eval of the intrinsic eval (NULL until the global functions are installed). */
+	vm_direct_eval direct_eval;
 	struct vm_symbol *symbols[VM_SYMBOLS];
 	struct vm_object *lexicals;
 	vm_value exception;

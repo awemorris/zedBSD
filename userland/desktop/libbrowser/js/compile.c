@@ -79,7 +79,8 @@ struct js_module {
 
 static void compile_trace(struct vm_heap *heap, void *context);
 static void compile_release_all(struct js_compiler *compiler);
-static int compile_program(struct vm_realm *realm, struct js_program *program, struct vm_function **function, struct js_module *module, struct js_syntax_error *error);
+static int compile_program(struct vm_realm *realm, struct js_program *program, struct vm_function **function, struct js_module *module, const struct js_eval_site *site, struct js_syntax_error *error);
+static void compile_eval_vars(struct js_function_compiler *fc);
 static void compile_module_exports(struct js_compiler *compiler, struct js_function_info *info, struct js_module *module);
 static void compile_module_export_name(struct js_compiler *compiler, struct js_function_info *info, struct js_module *module, struct js_node *name, struct js_node *exported);
 static void compile_module_imports(struct js_compiler *compiler, struct js_function_info *info, struct js_module *module);
@@ -139,7 +140,33 @@ js_compile(
 
 	/* Compiles, and counts what it took. */
 	started = wb_stats_now_us();
-	status = compile_program(realm, program, function, NULL, error);
+	status = compile_program(realm, program, function, NULL, NULL, error);
+	wb_stats_add(WB_STAT_JS_COMPILE_US, wb_stats_now_us() - started);
+
+	/* Succeeded or not: the compile's own result. */
+	return status;
+}
+
+/*
+ * Compiles the code of an eval into a function to call with the this its
+ * caller sees: an indirect eval's (site's record NULL) at the top, a
+ * direct eval's inside the scopes its record describes, with the
+ * environment of the call.  Returns as js_compile does.
+ */
+int
+js_compile_eval(
+	struct vm_realm *realm,
+	struct js_program *program,
+	const struct js_eval_site *site,
+	struct vm_function **function,
+	struct js_syntax_error *error)
+{
+	int64_t started;
+	int status;
+
+	/* Compiles, and counts what it took. */
+	started = wb_stats_now_us();
+	status = compile_program(realm, program, function, NULL, site, error);
 	wb_stats_add(WB_STAT_JS_COMPILE_US, wb_stats_now_us() - started);
 
 	/* Succeeded or not: the compile's own result. */
@@ -153,6 +180,7 @@ compile_program(
 	struct js_program *program,
 	struct vm_function **function,
 	struct js_module *module,
+	const struct js_eval_site *site,
 	struct js_syntax_error *error)
 {
 	struct js_compiler *compiler;
@@ -175,6 +203,10 @@ compile_program(
 	compiler->arena = &program->arena;
 	compiler->error = error;
 	compiler->module_instance = module != NULL;
+	if (site != NULL) {
+		compiler->eval_code = 1;
+		compiler->eval_record = site->record;
+	}
 	compiler->scoped = program->scoped;
 
 	/* The constants of the code being written are the collector's to see. */
@@ -227,6 +259,10 @@ compile_program(
 				vm_env_slots(env)[module->exports[index].slot] = VM_VALUE_EMPTY;
 		}
 	}
+
+	/* A direct eval's code runs in the environment of its call. */
+	if (site != NULL)
+		env = site->env;
 
 	/* The program as a function, retaining the module environment when present. */
 	made = vm_closure_create(realm, code, env);
@@ -596,7 +632,7 @@ js_module_create(
 	/* The module program, then its retained closure and export slots. */
 	status = js_parse(source, length, JS_PARSE_MODULE, &program, error);
 	if (status == 0) {
-		status = compile_program(realm, &program, &created->function, created, error);
+		status = compile_program(realm, &program, &created->function, created, NULL, error);
 		js_program_release(&program);
 	}
 	if (status != 0) {
@@ -1304,8 +1340,14 @@ compile_hoisted(
 	uint32_t constant;
 	uint32_t key;
 
-	/* Each declaration (not one its block makes): its closure, bound to its name. */
+	/* Sloppy eval code inside a function: its functions and vars in that function's var scope. */
 	info = fc->info;
+	if (info->eval == JS_EVAL_FUNCTION) {
+		compile_eval_vars(fc);
+		return;
+	}
+
+	/* Each declaration (not one its block makes): its closure, bound to its name. */
 	mark = fc->temp_top;
 	for (hoisted = info->hoisted; hoisted != NULL; hoisted = hoisted->next) {
 		if ((hoisted->node->flags & JS_FLAG_BLOCK_FUNCTION) != 0U)
@@ -1316,7 +1358,7 @@ compile_hoisted(
 		js_emit3(fc, VM_OP_NEW_CLOSURE, closure, constant, fc->env_register);
 
 		/* The program's function is a global; a function's is its binding. */
-		if (info->program && (info->node->flags & JS_FLAG_MODULE) == 0U) {
+		if (js_vars_are_global(info)) {
 			key = js_constant_key(fc, hoisted->node->text, hoisted->node->text_length);
 			js_emit2(fc, VM_OP_DEFINE_GLOBAL_FUNCTION, key, closure);
 		} else {
@@ -2778,5 +2820,86 @@ compile_class_declaration(
 
 	/* The declaration of its name runs. */
 	js_init_binding(fc, node->text, node->text_length, value);
+	fc->temp_top = mark;
+}
+
+/*
+ * Declares the functions and vars of sloppy eval code inside a function
+ * in that function's var scope: a name it binds already is its binding
+ * (a function is stored in it), any other a property of the function's
+ * eval var object (made now), undefined for a var it does not have yet.
+ */
+static void
+compile_eval_vars(
+	struct js_function_compiler *fc)
+{
+	struct js_function_info *info;
+	struct js_hoisted *hoisted;
+	struct js_global_name *global;
+	struct js_binding *vars;
+	struct js_binding *binding;
+	struct js_scope *scope;
+	struct vm_code *code;
+	uint32_t mark;
+	uint32_t object;
+	uint32_t closure;
+	uint32_t constant;
+	uint32_t found;
+	uint32_t skip;
+	uint32_t hops;
+	uint32_t key;
+
+	/* Nothing to declare. */
+	info = fc->info;
+	if (info->global_vars == NULL)
+		return;
+
+	/* The var scope: the function scope out from the code whose binding holds the eval var object. */
+	vars = js_scope_resolve(fc, js_eval_name, JS_EVAL_NAME_LENGTH, &hops);
+	for (scope = fc->scope; scope != NULL && scope->with != vars; scope = scope->parent)
+		;
+	if (vars == NULL || scope == NULL)
+		js_compile_fail(fc->compiler, info->node, "eval code without its function's var scope");
+
+	/* The object. */
+	mark = fc->temp_top;
+	object = js_temp(fc);
+	js_emit4(fc, VM_OP_EVAL_VARS, object, fc->env_register, hops, vars->location);
+
+	/* Each function declaration (not one its block makes): its closure in the binding or on the object. */
+	for (hoisted = info->hoisted; hoisted != NULL; hoisted = hoisted->next) {
+		if ((hoisted->node->flags & JS_FLAG_BLOCK_FUNCTION) != 0U)
+			continue;
+		code = js_compile_function(fc->compiler, fc, hoisted->node, NULL, 0);
+		constant = js_constant(fc, vm_value_cell(code));
+		closure = js_temp(fc);
+		js_emit3(fc, VM_OP_NEW_CLOSURE, closure, constant, fc->env_register);
+		binding = js_scope_find(scope, hoisted->node->text, hoisted->node->text_length);
+		if (binding != NULL) {
+			js_emit4(fc, VM_OP_PUT_ENV, fc->env_register, hops, binding->location, closure);
+		} else {
+			key = js_constant_key(fc, hoisted->node->text, hoisted->node->text_length);
+			js_emit3(fc, VM_OP_PUT_PROP, object, key, closure);
+		}
+		fc->temp_top = mark + 1U;
+	}
+
+	/* Each var the scope does not bind and the object does not have yet: undefined. */
+	for (global = info->global_vars; global != NULL; global = global->next) {
+		binding = js_scope_find(scope, global->name, global->length);
+		if (binding != NULL)
+			continue;
+		key = js_constant_key(fc, global->name, global->length);
+		found = js_temp(fc);
+		skip = js_label_new(fc);
+		js_emit3(fc, VM_OP_HAS_BINDING, found, object, key);
+		js_emit_jump(fc, VM_OP_JUMP_IF_TRUE, found, skip);
+		js_load_value(fc, found, VM_VALUE_UNDEFINED);
+		js_emit3(fc, VM_OP_PUT_PROP, object, key, found);
+		js_label_place(fc, skip);
+		fc->temp_top = mark + 1U;
+	}
+
+	/* The temporaries are free again. */
 	fc->temp_top = mark;
 }
