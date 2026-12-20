@@ -1170,8 +1170,10 @@
     // What a window shows another that may not reach it (an opaque origin, another origin): postMessage, closed and the window's own names, and nothing else.
     // Nothing here reads or calls the other window's own objects, and the built-ins used are the ones taken before any script of the page ran (head.js): the window
     // acts on the other only through the natives, which give back primitives and objects of this window.
-    function viewShown(k) {
-      return k === 'postMessage' || k === 'closed' || k === 'window' || k === 'self' || k === 'frames' || k === 'parent' || k === 'top' || k === 'opener' || k === 'length' ||
+    // Whether k is the index of one of the frames of the window w.
+    function viewIndex(w, k) { return typeof k === 'string' && String(+k >>> 0) === k && +k < native.windowFrame(w); }
+    function viewShown(w, k) {
+      return viewIndex(w, k) || k === 'postMessage' || k === 'closed' || k === 'window' || k === 'self' || k === 'frames' || k === 'parent' || k === 'top' || k === 'opener' || k === 'length' ||
         k === 'focus' || k === 'blur' || k === 'close';
     }
     function viewBlocked() { return new SAFE_DOM_EXCEPTION('Blocked a frame from accessing a cross-origin frame.', 'SecurityError'); }
@@ -1183,7 +1185,8 @@
       if (k === 'window' || k === 'self' || k === 'frames') return self;
       if (k === 'parent' || k === 'top') return native.windowRelative(w, k === 'top' ? 1 : 0);
       if (k === 'opener') return null;
-      if (k === 'length') return 0;
+      if (k === 'length') return native.windowFrame(w);
+      if (viewIndex(w, k)) return native.windowFrame(w, +k);
       if (k === 'focus' || k === 'blur' || k === 'close') return viewNoop;
       if (k === SYMBOL_TO_STRING_TAG) return 'Window';
       if (k === 'then') return undefined;
@@ -1230,7 +1233,7 @@
             if (native.windowOutOfReach(w)) throw viewBlocked();
             return REFLECT_SET(w, k, v);
           },
-          has: function (t, k) { var w = current(); if (w === null) return false; return native.windowOutOfReach(w) ? viewShown(k) : REFLECT_HAS(w, k); },
+          has: function (t, k) { var w = current(); if (w === null) return false; return native.windowOutOfReach(w) ? viewShown(w, k) : REFLECT_HAS(w, k); },
           ownKeys: function () { var w = current(); return outside(w) ? [] : REFLECT_OWN_KEYS(w); },
           getOwnPropertyDescriptor: function (t, k) {
             var w = current(), d;
@@ -1261,7 +1264,7 @@
           __proto__: null,
           get: function (t, k) { return viewGet(w, k, view, post); },
           set: function () { throw viewBlocked(); },
-          has: function (t, k) { return viewShown(k); },
+          has: function (t, k) { return viewShown(w, k); },
           ownKeys: function () { return []; },
           getPrototypeOf: function () { return null; },
           setPrototypeOf: function () { return false; },

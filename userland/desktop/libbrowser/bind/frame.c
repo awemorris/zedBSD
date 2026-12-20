@@ -1080,6 +1080,84 @@ bind_frame_initial(
 	return frame_create(parent->realm, parent, element, window);
 }
 
+/* The index-th iframe of a window's document, in tree order, that has a window or shows a frame of another agent (NULL: none). */
+static struct dom_element *
+frame_nth(
+	struct bind_window *window,
+	unsigned index,
+	unsigned *count)
+{
+	struct dom_element *element;
+	struct dom_node *walk;
+	unsigned seen;
+
+	/* A window gone has no frames. */
+	seen = 0;
+	if (window->detached || window->document == NULL) {
+		*count = 0;
+		return NULL;
+	}
+	for (walk = window->document->node.first_child; walk != NULL; walk = bind_following(walk, &window->document->node)) {
+		if (!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IFRAME))
+			continue;
+		element = (struct dom_element *)walk;
+		if (element->frame_refused && element->frame_remote == NULL)
+			continue;
+		if (seen == index && count == NULL)
+			return element;
+		seen++;
+	}
+	if (count != NULL)
+		*count = seen;
+	return NULL;
+}
+
+/* Counts the frames of a window's document (its window.length as another window reads it). */
+unsigned
+bind_window_frame_count(
+	struct bind_window *window)
+{
+	unsigned count;
+
+	(void)frame_nth(window, 0, &count);
+	return count;
+}
+
+/*
+ * Gives the index-th frame of a window's document as the viewer sees it (undefined when there is none).  A frame of
+ * another agent is seen through its element's proxy only by a window that reaches the frame's parent.
+ */
+int
+bind_window_frame_at(
+	struct vm_realm *realm,
+	struct bind_window *viewer,
+	struct bind_window *window,
+	unsigned index,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct bind_window *child;
+	int status;
+
+	*result = VM_VALUE_UNDEFINED;
+	element = frame_nth(window, index, NULL);
+	if (element == NULL)
+		return 0;
+	if (element->frame_remote != NULL) {
+		if (!bind_window_reachable(viewer, window))
+			return frame_view_refused(realm);
+		return bind_remote_child(viewer, element, result);
+	}
+	status = bind_frame_initial(window, element, &child);
+	if (status != 0)
+		return status;
+	if (child == NULL) {
+		*result = VM_VALUE_NULL;
+		return 0;
+	}
+	return bind_window_view(realm, viewer, child, result);
+}
+
 /* Builds an initial blank tree under explicit ownership before context installation. */
 static int
 frame_create(
