@@ -54,6 +54,7 @@ int js_typed_buffer_from(struct vm_realm *realm, const unsigned char *bytes, siz
 int js_typed_random_fill(vm_value value);
 void js_typed_detach(vm_value value);
 int js_typed_detached(vm_value value);
+int js_typed_view_detached(vm_value value);
 int js_builtin_install_iterator(struct vm_realm *realm);
 int js_builtin_install_collection(struct vm_realm *realm);
 int js_builtin_install_uri(struct vm_realm *realm);

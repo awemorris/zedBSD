@@ -99,29 +99,33 @@ static const char typed_prelude[] =
 	"  var AP = Array.prototype;\n"
 	"  function def(o, name, f) { Object.defineProperty(o, name, { value: f, writable: true, configurable: true, enumerable: false }); }\n"
 	"  function named(f, name) { Object.defineProperty(f, 'name', { value: name, configurable: true }); return f; }\n"
-	"  function viaArray(name) { var f = AP[name]; def(P, name, named({ m() { return f.apply(this, arguments); } }.m, name)); }\n"
+	"  function viaArray(name) { var f = AP[name]; def(P, name, named({ m() { A(this); return f.apply(this, arguments); } }.m, name)); }\n"
 	"  ['indexOf', 'lastIndexOf', 'includes', 'join', 'reverse', 'find', 'findIndex', 'findLast', 'findLastIndex', 'fill',\n"
 	"   'copyWithin', 'at', 'toLocaleString'].forEach(viaArray);\n"
 	"  var lengthOf = Object.getOwnPropertyDescriptor(P, 'length').get;\n"
 	"  function callable(f) { if (typeof f !== 'function') throw new TypeError('callbackfn is not a function'); }\n"
 	"  def(P, 'forEach', { forEach(f) {\n"
+	"    A(this);\n"
 	"    var n = lengthOf.call(this), t = arguments[1], i;\n"
 	"    callable(f);\n"
 	"    for (i = 0; i < n; i++) f.call(t, this[i], i, this);\n"
 	"  } }.forEach);\n"
 	"  def(P, 'every', { every(f) {\n"
+	"    A(this);\n"
 	"    var n = lengthOf.call(this), t = arguments[1], i;\n"
 	"    callable(f);\n"
 	"    for (i = 0; i < n; i++) if (!f.call(t, this[i], i, this)) return false;\n"
 	"    return true;\n"
 	"  } }.every);\n"
 	"  def(P, 'some', { some(f) {\n"
+	"    A(this);\n"
 	"    var n = lengthOf.call(this), t = arguments[1], i;\n"
 	"    callable(f);\n"
 	"    for (i = 0; i < n; i++) if (f.call(t, this[i], i, this)) return true;\n"
 	"    return false;\n"
 	"  } }.some);\n"
 	"  def(P, 'reduce', { reduce(f) {\n"
+	"    A(this);\n"
 	"    var n = lengthOf.call(this), i = 0, acc;\n"
 	"    callable(f);\n"
 	"    if (arguments.length > 1) acc = arguments[1];\n"
@@ -131,6 +135,7 @@ static const char typed_prelude[] =
 	"    return acc;\n"
 	"  } }.reduce);\n"
 	"  def(P, 'reduceRight', { reduceRight(f) {\n"
+	"    A(this);\n"
 	"    var n = lengthOf.call(this), i = n - 1, acc;\n"
 	"    callable(f);\n"
 	"    if (arguments.length > 1) acc = arguments[1];\n"
@@ -141,30 +146,33 @@ static const char typed_prelude[] =
 	"  } }.reduceRight);\n"
 	"  function make(self, n) { return new self.constructor(n); }\n"
 	"  def(P, 'map', { map(f, thisArg) {\n"
+	"    A(this);\n"
 	"    var n = this.length, r = make(this, n), i;\n"
 	"    for (i = 0; i < n; i++) r[i] = f.call(thisArg, this[i], i, this);\n"
 	"    return r;\n"
 	"  } }.map);\n"
 	"  def(P, 'filter', { filter(f, thisArg) {\n"
-	"    var kept = [], i;\n"
-	"    for (i = 0; i < this.length; i++) if (f.call(thisArg, this[i], i, this)) kept.push(this[i]);\n"
+	"    A(this);\n"
+	"    var n = this.length, kept = [], i, v;\n"
+	"    for (i = 0; i < n; i++) { v = this[i]; if (f.call(thisArg, v, i, this)) kept.push(v); }\n"
 	"    var r = make(this, kept.length);\n"
 	"    for (i = 0; i < kept.length; i++) r[i] = kept[i];\n"
 	"    return r;\n"
 	"  } }.filter);\n"
 	"  def(P, 'sort', { sort(cmp) {\n"
+	"    A(this);\n"
 	"    var a = AP.slice.call(this), i;\n"
 	"    a.sort(cmp || function (x, y) { return x < y ? -1 : x > y ? 1 : 0; });\n"
 	"    for (i = 0; i < a.length; i++) this[i] = a[i];\n"
 	"    return this;\n"
 	"  } }.sort);\n"
-	"  def(P, 'toSorted', { toSorted(cmp) { return this.slice().sort(cmp); } }.toSorted);\n"
-	"  def(P, 'toReversed', { toReversed() { return this.slice().reverse(); } }.toReversed);\n"
-	"  def(P, 'with', { with(index, value) { var r = this.slice(); r[index < 0 ? this.length + index : index] = value; return r; } }.with);\n"
+	"  def(P, 'toSorted', { toSorted(cmp) { A(this); return this.slice().sort(cmp); } }.toSorted);\n"
+	"  def(P, 'toReversed', { toReversed() { A(this); return this.slice().reverse(); } }.toReversed);\n"
+	"  def(P, 'with', { with(index, value) { A(this); var r = this.slice(); r[index < 0 ? this.length + index : index] = value; return r; } }.with);\n"
 	"  def(P, 'toString', AP.toString);\n"
-	"  def(P, 'keys', { keys() { return AP.keys.call(this); } }.keys);\n"
-	"  def(P, 'entries', { entries() { return AP.entries.call(this); } }.entries);\n"
-	"  var values = { values() { return AP.values.call(this); } }.values;\n"
+	"  def(P, 'keys', { keys() { A(this); return AP.keys.call(this); } }.keys);\n"
+	"  def(P, 'entries', { entries() { A(this); return AP.entries.call(this); } }.entries);\n"
+	"  var values = { values() { A(this); return AP.values.call(this); } }.values;\n"
 	"  def(P, 'values', values);\n"
 	"  def(P, Symbol.iterator, values);\n"
 	"  def(T, 'of', { of() { var r = new this(arguments.length), i; for (i = 0; i < arguments.length; i++) r[i] = arguments[i]; return r; } }.of);\n"
@@ -440,6 +448,23 @@ js_typed_detach(
 		return;
 	buffer->length = 0;
 	buffer->detached = 1;
+}
+
+/* Tells whether a typed array or DataView has a detached buffer. */
+int
+js_typed_view_detached(
+	vm_value value)
+{
+	struct vm_object *object;
+	struct typed_view *view;
+
+	view = typed_view_of(value);
+	if (view == NULL && vm_value_is_object(value)) {
+		object = (struct vm_object *)vm_value_as_cell(value);
+		if (object->kind == VM_KIND_DATA_VIEW)
+			view = (struct typed_view *)vm_value_as_cell(object->internal);
+	}
+	return view != NULL && view->buffer->detached;
 }
 
 /* Tells whether an ArrayBuffer was detached. */
@@ -842,6 +867,27 @@ typed_this(
 	if (*view != NULL)
 		return 0;
 	return vm_throw_type_error(realm, "this is not a typed array.");
+}
+
+/* The prelude's ValidateTypedArray(value): throws unless value is a typed array whose buffer is not detached. */
+static int
+typed_validate(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct typed_view *view;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	view = typed_view_of(js_argument(args, count, 0));
+	if (view == NULL)
+		return vm_throw_type_error(realm, "this is not a typed array.");
+	if (view->buffer->detached)
+		return vm_throw_type_error(realm, "Cannot perform %TypedArray%.prototype method on a detached ArrayBuffer");
+	return 0;
 }
 
 /* A relative index argument clamped into [0, length]. */
@@ -1562,6 +1608,7 @@ js_builtin_install_typed(
 	struct vm_object *prototype;
 	struct vm_object *base_prototype;
 	struct vm_string *text;
+	struct vm_function *validate;
 	vm_value source;
 	vm_value function;
 	vm_value arguments[3];
@@ -1700,8 +1747,11 @@ js_builtin_install_typed(
 		return status;
 	arguments[0] = vm_value_cell(base_prototype);
 	arguments[1] = vm_value_cell(base);
-	arguments[2] = VM_VALUE_UNDEFINED;
-	status = vm_call(realm, function, VM_VALUE_UNDEFINED, arguments, 2, &ignored);
+	validate = vm_function_create_native(realm, "validate", 1, typed_validate);
+	if (validate == NULL)
+		return ENOMEM;
+	arguments[2] = vm_value_cell(validate);
+	status = vm_call(realm, function, VM_VALUE_UNDEFINED, arguments, 3, &ignored);
 	if (status != 0)
 		return status;
 
