@@ -2519,7 +2519,7 @@ frame_load_inline(
 		if (error == 0 && (status < 200 || status > 299))
 			error = EINVAL;
 		if (error == 0)
-			error = wb_utf8_to_units(bytes.data, bytes.length, &units);
+			error = page_script_decode_text(script, NULL, 0, bytes.data, bytes.length, &units);
 
 		/* A source that could not be read is the script's failure: it hears error, and does not run. */
 		failed = 0;

@@ -595,6 +595,14 @@ int page_modules_run(struct page *page, struct bind_window *window);
 void page_modules_prune(struct page *page);
 int page_script_module(const struct dom_element *script);
 int page_script_classic(const struct dom_element *script);
+
+/*
+ * Decodes the bytes of a classic script: a byte order mark, else the charset of the Content-Type
+ * (mime, NULL for none), else the charset attribute of the element, else its document's encoding.
+ * Appends the text to out.  Returns 0, or ENOMEM.
+ */
+int page_script_decode_text(const struct dom_element *element, const char *mime, size_t mime_length,
+    const unsigned char *bytes, size_t length, struct wb_units *out);
 int page_integrity_matches(const char *metadata, const unsigned char *data, size_t length);
 int page_import_module(void *context, struct bind_window *window, const char *url, int json, vm_value *namespace_object);
 int page_deferred_run(struct page *page);
