@@ -38,6 +38,8 @@
 #include "layout/layout.h"
 
 #include <errno.h>
+#include <limits.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -84,6 +86,12 @@ struct table_state {
 	/* The columns run from the right (direction: rtl), over the width the table's cells span. */
 	int rtl;
 	layout_unit span_width;
+	/*
+	 * While the rows are gathered: for each of the slots columns, the first
+	 * row (an index in rows) that no cell gathered so far covers.
+	 */
+	size_t *free_from;
+	int slots;
 };
 
 /*
@@ -105,6 +113,7 @@ static int table_collect(struct layout_box *box, struct table_state *state);
 static int table_collect_row(struct layout_box *row, struct table_state *state);
 static int table_group_pass(const struct layout_box *group);
 static int table_slot_taken(const struct table_state *state, size_t row, int column);
+static int table_cover(struct table_state *state, size_t row, int column, int span, int row_span);
 static int table_span(const struct layout_box *cell, const char *name);
 static int table_measure(struct layout_tree *tree, struct layout_box *box, struct table_state *state);
 static int table_cell_widths(struct layout_tree *tree, struct layout_box *cell, layout_unit containing, layout_unit *least, layout_unit *most, int *fixed, float *percent);
@@ -426,6 +435,7 @@ table_collect_row(
 		if (child->out_of_flow || child->floating != CSS_FLOAT_NONE)
 			continue;
 		cell.span = table_span(child, "colspan");
+		cell.row_span = table_span(child, "rowspan");
 		for (;;) {
 			/* Skips columns occupied by a cell from an earlier row. */
 			taken = table_slot_taken(state, row_number, column);
@@ -451,8 +461,12 @@ table_collect_row(
 		cell.box = child;
 		cell.row = row_number;
 		cell.column = column;
-		cell.row_span = table_span(child, "rowspan");
 		cell.wanted = 0;
+
+		/* Marks the columns the cell covers, for the cells of the later rows. */
+		error = table_cover(state, row_number, column, cell.span, cell.row_span);
+		if (error != 0)
+			return error;
 		error = wb_vector_push(&state->cells, &cell);
 		if (error != 0)
 			return error;
@@ -474,21 +488,64 @@ table_slot_taken(
 	size_t row,
 	int column)
 {
-	const struct table_cell *cell;
+	/*
+	 * Cells are gathered row by row, and each is put only where no cell
+	 * still covers, so the last cell put in a column is the one that
+	 * reaches farthest down it.  A column past the slots is covered by none.
+	 */
+	if (column >= state->slots)
+		return 0;
+	return state->free_from[column] > row;
+}
+
+/*
+ * Marks the columns of a cell as covered from its row through its row span,
+ * and grows the table of covered columns when the cell reaches past it.
+ */
+static int
+table_cover(
+	struct table_state *state,
+	size_t row,
+	int column,
+	int span,
+	int row_span)
+{
+	size_t *grown;
+	size_t need;
+	size_t room;
 	size_t index;
 
-	/* A cell covers its columns from its first row through its row span. */
-	for (index = 0; index < state->cells.count; index++) {
-		cell = wb_vector_at(&state->cells, index);
-		if (cell->row > row)
-			break;
-		if (row - cell->row >= (size_t)cell->row_span)
-			continue;
-		if (column >= cell->column && column < cell->column + cell->span)
-			return 1;
+	/* The columns the cell reaches must fit in an int. */
+	need = (size_t)column + (size_t)span;
+	if (need > (size_t)INT_MAX)
+		return EOVERFLOW;
+
+	/* Grows to the larger of the need and twice the slots, never under 16. */
+	if (need > (size_t)state->slots) {
+		room = (size_t)state->slots * 2U;
+		if (room < need)
+			room = need;
+		if (room < 16U)
+			room = 16U;
+		if (room > (size_t)INT_MAX)
+			room = (size_t)INT_MAX;
+		if (room > SIZE_MAX / sizeof(*grown))
+			return ENOMEM;
+		grown = realloc(state->free_from, room * sizeof(*grown));
+		if (grown == NULL)
+			return ENOMEM;
+
+		/* The new columns are covered by none: row 0 is never past a row. */
+		memset(grown + state->slots, 0, (room - (size_t)state->slots) * sizeof(*grown));
+		state->free_from = grown;
+		state->slots = (int)room;
 	}
 
-	/* No preceding cell covers the slot. */
+	/* Each column of the cell stays covered until the row after its last. */
+	for (index = (size_t)column; index < need; index++)
+		state->free_from[index] = row + (size_t)row_span;
+
+	/* Succeeded: the columns are marked. */
 	return 0;
 }
 
@@ -1081,6 +1138,8 @@ table_lay_rows(
 	layout_unit *row_baselines;
 	layout_unit have;
 	layout_unit missing;
+	layout_unit next_x;
+	int next_column;
 	size_t index;
 	size_t number;
 	size_t last_row;
@@ -1099,11 +1158,23 @@ table_lay_rows(
 	}
 
 	/* Lay every cell out at its width, and let one-row cells size their row. */
+	next_column = 0;
+	next_x = 0;
 	for (index = 0; index < state->cells.count; index++) {
 		cell = wb_vector_at(&state->cells, index);
-		x = 0;
-		for (column = 0; column < cell->column; column++)
-			x += state->widths[column] + state->across;
+
+		/*
+		 * The cells come left to right in a row, so the left edge goes on
+		 * from the previous cell's; it restarts at the first column when
+		 * the cells go back.
+		 */
+		if (cell->column < next_column) {
+			next_column = 0;
+			next_x = 0;
+		}
+		for (; next_column < cell->column; next_column++)
+			next_x += state->widths[next_column] + state->across;
+		x = next_x;
 		width = state->across * (layout_unit)(cell->span - 1);
 		for (column = cell->column;
 		    column < cell->column + cell->span && column < state->columns;
@@ -1505,6 +1576,7 @@ table_release(
 	free(state->fixed);
 	free(state->percent);
 	free(state->widths);
+	free(state->free_from);
 	wb_vector_release(&state->rows);
 	wb_vector_release(&state->cells);
 }
