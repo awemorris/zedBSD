@@ -149,9 +149,9 @@
     if (init === undefined || init === null) return;
     if (init instanceof Headers) {
       // A guarded object takes the entries through append, which drops the forbidden ones and (here) any a Headers object
-      // would refuse; another copies them as they are.
+      // would refuse; an unguarded one copies them as they are.
       init._list.forEach(function (p) {
-        if (self._guard !== 'request') { self._list.push([p[0], p[1]]); return; }
+        if (self._guard === 'none') { self._list.push([p[0], p[1]]); return; }
         try { self.append(p[0], p[1]); } catch (e) { /* an entry the Headers object refuses is dropped */ }
       });
       return;
@@ -167,6 +167,13 @@
     Object.keys(init).forEach(function (k) { self.append(k, init[k]); });
   }
   function requestHeaders(init) { var h = new Headers(); h._guard = 'request'; fillHeaders(h, init); return h; }
+  function responseHeaders(init) { var h = new Headers(); h._guard = 'response'; fillHeaders(h, init); return h; }
+  // A page may neither read nor write the cookies of a response, and the headers of a response from the network are read-only.
+  var FORBIDDEN_RESPONSE = ['set-cookie', 'set-cookie2'];
+  function headersWrite(self, op, n) {
+    if (self._guard === 'immutable') throw new TypeError("Failed to execute '" + op + "' on 'Headers': Headers are immutable");
+    return !(self._guard === 'response' && FORBIDDEN_RESPONSE.indexOf(n) >= 0);
+  }
   class Headers {
     constructor(init) {
       hidden(this, '_list', []);
@@ -175,6 +182,7 @@
     }
     append(name, value) {
       var n = normName(name), v = normValue(value), i;
+      if (!headersWrite(this, 'append', n)) return;
       if (this._guard === 'request' && forbiddenHeader(n, v)) return;
       for (i = 0; i < this._list.length; i++) {
         if (this._list[i][0] === n) {
@@ -184,7 +192,7 @@
       }
       this._list.push([n, v]);
     }
-    delete(name) { var n = normName(name); if (this._guard === 'request' && forbiddenHeader(n, '')) return; this._list = this._list.filter(function (p) { return p[0] !== n; }); }
+    delete(name) { var n = normName(name); if (!headersWrite(this, 'delete', n)) return; if (this._guard === 'request' && forbiddenHeader(n, '')) return; this._list = this._list.filter(function (p) { return p[0] !== n; }); }
     get(name) {
       var n = normName(name), i;
       for (i = 0; i < this._list.length; i++) if (this._list[i][0] === n) return this._list[i][1];
@@ -194,6 +202,7 @@
     has(name) { return this.get(name) !== null; }
     set(name, value) {
       var n = normName(name), v = normValue(value), i, found = false, out = [];
+      if (!headersWrite(this, 'set', n)) return;
       if (this._guard === 'request' && forbiddenHeader(n, v)) return;
       for (i = 0; i < this._list.length; i++) {
         if (this._list[i][0] === n) { if (!found) { out.push([n, v]); found = true; } }
@@ -516,7 +525,7 @@
       init = init || {};
       status = init.status === undefined ? 200 : Number(init.status);
       if (status < 200 || status > 599) throw new RangeError("Failed to construct 'Response': The status provided (" + status + ') is outside the range [200, 599].');
-      headers = new Headers(init.headers);
+      headers = responseHeaders(init.headers);
       if (b.src !== null && !headers.has('content-type') && b.type) headers.set('content-type', b.type);
       hidden(this, '_body', b.src);
       hidden(this, '_used', false);
@@ -544,10 +553,11 @@
       if (this._used || (this._stream && (this._stream.locked || this._stream._disturbed))) throw new TypeError("Failed to execute 'clone' on 'Response': Response body is already used");
       r = new Response(null, { status: this._status === 0 ? 200 : this._status, statusText: this._statusText, headers: this._headers });
       this._cloned = r._cloned = true;
+      r._headers._guard = this._headers._guard;
       r._body = this._body; r._url = this._url; r._redirected = this._redirected; r._type = this._type; r._status = this._status;
       return r;
     }
-    static error() { var r = new Response(null, { status: 200 }); r._status = 0; r._type = 'error'; return r; }
+    static error() { var r = new Response(null, { status: 200 }); r._status = 0; r._type = 'error'; r._headers._guard = 'immutable'; return r; }
     static json(data, init) {
       var r = new Response(JSON.stringify(data), init);
       if (!(init && init.headers && new Headers(init.headers).has('content-type'))) r._headers.set('content-type', 'application/json');
@@ -556,6 +566,7 @@
     static redirect(url, status) {
       var r = new Response(null, { status: status === undefined ? 302 : status });
       r._headers.set('location', new g.URL(url, apiBase()).href);
+      r._headers._guard = 'immutable';
       return r;
     }
   }
@@ -655,6 +666,7 @@
           // Another origin's response to a no-cors request: opaque (no status, headers, URL or body).
           if (signal && onabort) signal.removeEventListener('abort', onabort);
           response = new Response(null, { status: 200, headers: new Headers() });
+          response._headers._guard = 'immutable';
           response._status = 0; response._statusText = ''; response._url = ''; response._type = 'opaque';
           resolve(response);
           return;
@@ -671,6 +683,7 @@
         if (response._headers.get('content-type') === null && /^data:/i.test(request._url)) {
           response._headers.set('content-type', dataUrlType(request._url));
         }
+        response._headers._guard = 'immutable';
         resolve(response);
       }, request._credentials, request._mode);
       if (signal) {

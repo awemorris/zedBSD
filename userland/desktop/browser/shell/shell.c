@@ -474,11 +474,6 @@ shell_run(
 		if (mail_due >= 0 && (timeout < 0 || mail_due < timeout))
 			timeout = mail_due;
 
-		/* The page's running task, looked at for the question about a page that does not respond (when to look again). */
-		prompt_due = shell_prompt_round(&state.prompt, state.view, &state.render, shell_clock());
-		if (prompt_due >= 0 && (timeout < 0 || prompt_due < timeout))
-			timeout = prompt_due;
-
 		/* The script of input: what is due now, and when it looks again. */
 		autopilot_due = -1;
 		if (state.autopilot != NULL) {
@@ -492,6 +487,11 @@ shell_run(
 		}
 		if (autopilot_due >= 0 && (timeout < 0 || autopilot_due < timeout))
 			timeout = autopilot_due;
+
+		/* The page's running task, looked at for the question about a page that does not respond (when to look again; after every input this round gave the view, the script's too, so that none waits unseen). */
+		prompt_due = shell_prompt_round(&state.prompt, state.view, &state.render, shell_clock());
+		if (prompt_due >= 0 && (timeout < 0 || prompt_due < timeout))
+			timeout = prompt_due;
 
 		/* The time left to the next line of the counters, as the last round said. */
 		if (stats_due >= 0 && (timeout < 0 || stats_due < timeout))

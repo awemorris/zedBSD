@@ -247,7 +247,7 @@ static int child_port_claim(void *context, struct bind_window *window, uint64_t 
 static void child_port_close(void *context, uint64_t id);
 static void child_port_forget(void *context, struct bind_window *window);
 static int remote_route_view(void *context, void *runner, uint64_t id, int64_t seq, struct bind_tape *tape);
-static int remote_route_frame(void *context, uint64_t frame, uint64_t id, int64_t seq, struct bind_tape *tape);
+static int remote_route_frame(void *context, uint64_t frame, uint64_t id, int64_t seq, struct bind_tape *tape, int bounded);
 static void remote_forget_page(struct view_remote *remote);
 static void remote_deliver_port(struct view_remotes *remotes, void *runner, struct remote_up *up);
 static void remote_round_port(struct view_remote *remote, struct remote_entry *entry);
@@ -704,9 +704,12 @@ remote_end(
 	struct view_remote **slot;
 	struct remote_up *up;
 	struct remote_entry *entry;
+	struct remote_entry one;
 	struct wb_vector ported;
 	size_t index;
 	size_t kept;
+	int more;
+	int single;
 
 	/* Out of the list, its entries out of the queue. */
 	remotes = remote->remotes;
@@ -744,27 +747,45 @@ remote_end(
 	/*
 	 * The messages for message ports that wait in the frame's inbox are sent again, each under its number: an end that
 	 * moved on out of the frame gets them at its home now (an end at home here was closed above).  They are taken out
-	 * of the inbox under the frame's lock, then sent with the frames' lock alone.
+	 * of the inbox under the frame's lock, then sent with the frames' lock alone.  When the table of those taken has no
+	 * room, those taken are sent and the inbox looked at again; with no room at all, one at a time.
 	 */
 	wb_vector_init(&ported, sizeof(struct remote_entry));
-	wb_mutex_lock(&remote->lock);
+	do {
+		more = 0;
+		single = 0;
+		wb_mutex_lock(&remote->lock);
 
-	kept = 0;
-	for (index = 0; index < remote->inbox.count; index++) {
-		entry = wb_vector_at(&remote->inbox, index);
-		if (entry->kind == REMOTE_ENTRY_PORT && wb_vector_push(&ported, entry) == 0)
-			continue;
-		*(struct remote_entry *)wb_vector_at(&remote->inbox, kept) = *entry;
-		kept++;
-	}
-	remote->inbox.count = kept;
+		kept = 0;
+		for (index = 0; index < remote->inbox.count; index++) {
+			entry = wb_vector_at(&remote->inbox, index);
+			if (entry->kind == REMOTE_ENTRY_PORT && !more) {
+				if (wb_vector_push(&ported, entry) == 0)
+					continue;
+				more = 1;
+				if (ported.count == 0) {
+					one = *entry;
+					single = 1;
+					continue;
+				}
+			}
+			*(struct remote_entry *)wb_vector_at(&remote->inbox, kept) = *entry;
+			kept++;
+		}
+		remote->inbox.count = kept;
 
-	wb_mutex_unlock(&remote->lock);
-	for (index = 0; index < ported.count; index++) {
-		entry = wb_vector_at(&ported, index);
-		view_ports_resend(remotes->ports, entry->port, entry->seq, &entry->tape);
-		remote_entry_free(entry);
-	}
+		wb_mutex_unlock(&remote->lock);
+		for (index = 0; index < ported.count; index++) {
+			entry = wb_vector_at(&ported, index);
+			view_ports_resend(remotes->ports, entry->port, entry->seq, &entry->tape);
+			remote_entry_free(entry);
+		}
+		wb_vector_clear(&ported);
+		if (single) {
+			view_ports_resend(remotes->ports, one.port, one.seq, &one.tape);
+			remote_entry_free(&one);
+		}
+	} while (more);
 	wb_vector_release(&ported);
 
 	wb_mutex_unlock(&remotes->lock);
@@ -1837,7 +1858,8 @@ remote_route_frame(
 	uint64_t frame,
 	uint64_t id,
 	int64_t seq,
-	struct bind_tape *tape)
+	struct bind_tape *tape,
+	int bounded)
 {
 	struct view_remotes *remotes;
 	struct view_remote *remote;
@@ -1856,7 +1878,7 @@ remote_route_frame(
 	entry.port = id;
 	entry.seq = seq;
 	entry.tape = *tape;
-	status = remote_queue(remote, &entry, 1);
+	status = remote_queue(remote, &entry, bounded);
 	if (status != 0)
 		return status;
 

@@ -22,6 +22,28 @@
       }
     }, 0);
   }
+  // Closes a port (and the end it is, when it crosses agents); the messages that wait in it let go of the ports they own.
+  function shut(port) {
+    var queue = port._queue, early = port._early, i;
+    if (port._neutered || !port._open) return;
+    port._open = false; port._queue = []; port._early = null;
+    if (port._id !== 0) { native.portClose(port._id); remotePorts.delete(port._id); }
+    for (i = 0; i < queue.length; i++) dropItem(queue[i]);
+    if (early !== null) early.forEach(dropItem);
+  }
+  // A message that is not delivered closes the ports it owns (those made for it when it arrived from another agent).
+  function dropItem(item) {
+    var i;
+    if (item.own) for (i = 0; i < item.ports.length; i++) shut(item.ports[i]);
+  }
+  // A message that waited in a port that is carried goes to the end's next home under its number; one that could not be written there is a gap that is filled, and its ports are closed.
+  function requeue(end, item) {
+    var written = false;
+    try { written = native.portRequeue(end, item.seq, item.data, item.ports, item.failed === true); } catch (e) {
+      try { native.portRequeue(end, item.seq, undefined, undefined, true); } catch (e2) { /* the end is gone */ }
+    }
+    if (!written) dropItem(item);
+  }
   class MessagePort extends EventTarget {
     constructor(key) {
       if (key !== KEY) throw new TypeError('Illegal constructor');
@@ -63,11 +85,7 @@
       portFlush(peer);
     }
     start() { if (this._neutered) return; this._started = true; portFlush(this); }
-    close() {
-      if (this._neutered) return;
-      this._open = false;
-      if (this._id !== 0) { native.portClose(this._id); remotePorts.delete(this._id); this._early = null; }
-    }
+    close() { shut(this); }
     // The port's other end went to another agent: this port is the end the embedder keeps under that number, at home here.
     _goRemote(id) {
       var next, queue = this._queue, i;
@@ -81,21 +99,18 @@
     }
     // The port is carried in a message to another agent: its number there, and it is no more.
     _export() {
-      var move, ids, peer, queued, early, i;
-      queued = this._queue;
-      if (this._id !== 0) {
-        move = this._id;
+      var move = this._id, ids = null, peer = this._peer, queued = this._queue, early = this._early, next = this._next, i;
+      // A pair that does not cross agents yet is opened first (nothing has changed when that throws).
+      if (move === 0) ids = native.portOpen(peer !== null && peer._open ? peer._queue.length : 0);
+      // The port is gone before anything below writes a message, which may run the page's code (that cannot carry it again).
+      this._neutered = true; this._open = false; this._queue = []; this._early = null; this._id = 0; this._peer = null;
+      if (ids === null) {
         // The next home receives the messages from the first that did not reach a handler; what waited here is sent again under its numbers.
-        native.portMove(move, queued.length !== 0 ? queued[0].seq : this._next);
+        native.portMove(move, queued.length !== 0 ? queued[0].seq : next);
         remotePorts.delete(move);
-        early = this._early;
-        if (early !== null) early.forEach(function (item) { queued = queued.concat([item]); });
-        for (i = 0; i < queued.length; i++) {
-          try { native.portRequeue(move, queued[i].seq, queued[i].data, queued[i].ports, queued[i].failed === true); } catch (e) { /* a message that cannot be sent is lost */ }
-        }
+        if (early !== null) early.forEach(function (item) { queued.push(item); });
+        for (i = 0; i < queued.length; i++) requeue(move, queued[i]);
       } else {
-        peer = this._peer;
-        ids = native.portOpen(peer !== null && peer._open ? peer._queue.length : 0);
         if (peer !== null && peer._open) peer._goRemote(ids[0]); else native.portClose(ids[0]);
         move = ids[1];
         // What waited in this port goes on to its new home first.
@@ -103,7 +118,6 @@
           try { native.portPost(move ^ 1, queued[i].data, queued[i].ports); } catch (e) { /* a message that cannot be sent is lost */ }
         }
       }
-      this._neutered = true; this._open = false; this._queue = []; this._early = null; this._id = 0; this._peer = null;
       return move;
     }
   }
@@ -125,12 +139,11 @@
     },
     // A message of the end under its number: the messages are put in the queue in the order of their numbers, whichever way they came.
     receive: function (id, seq, data, ports, failed) {
-      var port = remotePorts.get(id), i, item;
-      if (!port || !port._open || seq < port._next) { for (i = 0; i < ports.length; i++) ports[i].close(); return; }
-      item = { seq: seq, data: data, ports: ports, failed: failed === true };
+      var port = remotePorts.get(id), item = { seq: seq, data: data, ports: ports || [], failed: failed === true, own: true };
+      if (!port || !port._open || seq < port._next) { dropItem(item); return; }
       if (seq !== port._next) {
         if (port._early === null) port._early = new Map();
-        if (!port._early.has(seq)) port._early.set(seq, item);
+        if (port._early.has(seq)) dropItem(item); else port._early.set(seq, item);
         return;
       }
       port._queue.push(item);

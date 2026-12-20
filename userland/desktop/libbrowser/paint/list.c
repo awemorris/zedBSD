@@ -17,7 +17,9 @@
  * filter or a clip around them would not reach them), are painted apart,
  * each with its descendants that are not layers of their own, in the order
  * layout_stacking_order gives: those with a negative z-index before the
- * normal flow, the others after it.  A box that clips its overflow puts
+ * normal flow, the others after it.  A stacking context other than the
+ * page's is painted in two turns when it holds negative layers: its own
+ * background and borders, then (after those layers) its content.  A box that clips its overflow puts
  * its content between a clip to its padding box and the clip's end; a
  * positioned box is clipped by the clipping boxes around it that it does
  * not escape (an absolute box escapes those outside its containing block,
@@ -71,7 +73,7 @@
 /* The most tiles one background image is painted in (a tiny tile over a huge page stops there). */
 #define LIST_TILES_MAX		16384U
 
-/* Which part of a block is being painted while inline content is deferred past sibling floats. */
+/* Which part of a block is being painted while inline content is deferred past sibling floats, or while a stacking context's content waits for its negative layers; INLINE is what is inside the block, without its own background and borders. */
 #define LIST_BOX_FULL		0
 #define LIST_BOX_DECORATION	1
 #define LIST_BOX_INLINE		2
@@ -175,6 +177,7 @@ static int paint_build_items(struct paint_list *list, const struct layout_tree *
 static void list_box(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth);
 static void list_box_part(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, int part);
 static void list_box_own(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, int part);
+static void list_layer_turn(struct list_walk *walk, const struct layout_stack_entry *turn);
 static const struct layout_box **list_children_ordered(const struct layout_box *box);
 static const struct layout_box *list_child(const struct layout_box *from, const struct layout_box **ordered, size_t index);
 static void list_backdrop(struct list_walk *walk, const struct layout_box *box);
@@ -315,6 +318,7 @@ paint_build_items(
 	struct layout_pin *pins;
 	struct wb_vector order;
 	struct wb_vector order_vt;
+	const struct layout_stack_entry *turn;
 	const struct layout_box *layer;
 	const struct layout_box *up;
 	size_t first;
@@ -364,7 +368,7 @@ paint_build_items(
 		wb_vector_release(&walk.pin_runs);
 		return 0;
 	}
-	wb_vector_init(&order_vt, sizeof(const struct layout_box *));
+	wb_vector_init(&order_vt, sizeof(struct layout_stack_entry));
 
 	/* While a view transition is shown the boxes it names are painted by its images; with the root named, only its tree is painted (over the white page). */
 	if (tree->transition != NULL && tree->transition->show) {
@@ -384,7 +388,8 @@ paint_build_items(
 			return error;
 		}
 		for (index = 0; index < order_vt.count; index++) {
-			layer = *(const struct layout_box **)wb_vector_at(&order_vt, index);
+			turn = wb_vector_at(&order_vt, index);
+			layer = turn->box;
 			if (!layer->vt_tree)
 				continue;
 
@@ -398,7 +403,7 @@ paint_build_items(
 			clips = list_layer_clips(&walk, layer, 1);
 			first = list->items.count;
 
-			list_box(&walk, layer, layer, 0);
+			list_layer_turn(&walk, turn);
 			if (fade < 1.0f)
 				list_fade(&walk, first, fade);
 			while (clips > 0) {
@@ -427,7 +432,7 @@ paint_build_items(
 	list_canvas_background(&walk, tree);
 
 	/* The positioned boxes in painting order, and where the normal flow goes among them. */
-	wb_vector_init(&order, sizeof(const struct layout_box *));
+	wb_vector_init(&order, sizeof(struct layout_stack_entry));
 	error = layout_stacking_order(tree, &order, &flow_index);
 	if (error != 0) {
 		wb_vector_release(&order);
@@ -443,7 +448,8 @@ paint_build_items(
 			list_pin_set(&walk, 0);
 			list_box(&walk, tree->root, NULL, 0);
 		}
-		layer = *(const struct layout_box **)wb_vector_at(&order, index);
+		turn = wb_vector_at(&order, index);
+		layer = turn->box;
 
 		/* A layer is painted apart from its ancestors, so their opacity is applied here. */
 		fade = list_layer_opacity(layer, NULL);
@@ -453,7 +459,7 @@ paint_build_items(
 		clips = list_layer_clips(&walk, layer, 1);
 		list_pin_box(&walk, layer);
 		first = list->items.count;
-		list_box(&walk, layer, layer, 0);
+		list_layer_turn(&walk, turn);
 		list_layer_scale(&walk, first, layer, NULL);
 		if (fade < 1.0f)
 			list_fade(&walk, first, fade);
@@ -940,6 +946,20 @@ list_box(
 	list_box_part(walk, box, layer, depth, LIST_BOX_FULL);
 }
 
+/* Paints one turn of a layer: the whole box, its background and borders under its negative layers, or its content over them. */
+static void
+list_layer_turn(
+	struct list_walk *walk,
+	const struct layout_stack_entry *turn)
+{
+	if (turn->part == LAYOUT_STACK_BACKGROUND)
+		list_box_part(walk, turn->box, turn->box, 0, LIST_BOX_DECORATION);
+	else if (turn->part == LAYOUT_STACK_CONTENT)
+		list_box_part(walk, turn->box, turn->box, 0, LIST_BOX_INLINE);
+	else
+		list_box(walk, turn->box, turn->box, 0);
+}
+
 /* Adds all or one painting-order part of a block and applies its common clipping, outline and opacity. */
 static void
 list_box_part(
@@ -1018,7 +1038,7 @@ list_box_grouped(
 	const struct layout_box *layer,
 	int part)
 {
-	if (part == LIST_BOX_DECORATION || !list_filter_grouped(box))
+	if ((part == LIST_BOX_DECORATION && box != layer) || !list_filter_grouped(box))
 		return 0;
 	if (walk->loop_groups && box == layer)
 		return 0;
@@ -1045,7 +1065,7 @@ list_groups_close(
 	int error;
 
 	while (walk->group_depth > 0) {
-		for (up = layer != NULL ? layer->parent : NULL; up != NULL; up = up->parent) {
+		for (up = layer; up != NULL; up = up->parent) {
 			if (up == walk->groups[walk->group_depth - 1])
 				break;
 		}
@@ -4880,6 +4900,7 @@ list_vt_paint(
 {
 	struct list_walk sub;
 	struct wb_vector order;
+	const struct layout_stack_entry *turn;
 	const struct layout_box *layer;
 	const struct layout_box *up;
 	uint32_t color;
@@ -4899,7 +4920,7 @@ list_vt_paint(
 	sub.vt_capture = capture;
 	sub.loop_groups = 0;
 	sub.group_depth = 0;
-	wb_vector_init(&order, sizeof(const struct layout_box *));
+	wb_vector_init(&order, sizeof(struct layout_stack_entry));
 	error = layout_stacking_order(walk->tree, &order, &flow_index);
 	if (error != 0) {
 		wb_vector_release(&order);
@@ -4912,7 +4933,8 @@ list_vt_paint(
 		for (index = 0; index < order.count; index++) {
 			if (index == flow_index)
 				list_box(&sub, walk->tree->root, NULL, 0);
-			layer = *(const struct layout_box **)wb_vector_at(&order, index);
+			turn = wb_vector_at(&order, index);
+			layer = turn->box;
 			if (list_vt_blocked(&sub, layer, NULL))
 				continue;
 			fade = list_layer_opacity(layer, NULL);
@@ -4920,7 +4942,7 @@ list_vt_paint(
 				continue;
 			clips = list_layer_clips(&sub, layer, 1);
 			first = sub.list->items.count;
-			list_box(&sub, layer, layer, 0);
+			list_layer_turn(&sub, turn);
 			list_layer_scale(&sub, first, layer, NULL);
 			if (fade < 1.0f)
 				list_fade(&sub, first, fade);
@@ -4942,11 +4964,25 @@ list_vt_paint(
 			list_lines(&sub, block, block, 0);
 	} else {
 		sub.canvas_box = NULL;
-		list_box(&sub, capture, capture, 0);
+
+		/* The captured box first: whole, or its background and borders when its content goes over its negative layers in its later turn. */
 		for (index = 0; index < order.count; index++) {
-			layer = *(const struct layout_box **)wb_vector_at(&order, index);
-			if (layer == capture)
+			turn = wb_vector_at(&order, index);
+			if (turn->box == capture)
+				break;
+		}
+		if (index < order.count && turn->part == LAYOUT_STACK_BACKGROUND)
+			list_box_part(&sub, capture, capture, 0, LIST_BOX_DECORATION);
+		else
+			list_box(&sub, capture, capture, 0);
+		for (index = 0; index < order.count; index++) {
+			turn = wb_vector_at(&order, index);
+			layer = turn->box;
+			if (layer == capture) {
+				if (turn->part == LAYOUT_STACK_CONTENT)
+					list_box_part(&sub, capture, capture, 0, LIST_BOX_INLINE);
 				continue;
+			}
 			for (up = layer->parent; up != NULL && up != capture; up = up->parent)
 				;
 			if (up == NULL || list_vt_blocked(&sub, layer, capture))

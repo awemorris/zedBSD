@@ -381,7 +381,7 @@ transition_sort(
 	first = transition->count != 0 && transition->names[0].is_root ? 1U : 0U;
 	if (transition->count < first + 2U)
 		return;
-	wb_vector_init(&order, sizeof(const struct layout_box *));
+	wb_vector_init(&order, sizeof(struct layout_stack_entry));
 	if (layout_stacking_order(tree, &order, &flow_index) != 0) {
 		wb_vector_release(&order);
 		return;
@@ -400,7 +400,7 @@ transition_sort(
 		/* An inline box paints in the flow of its block: after the layer it is in. */
 		for (box = named; box != NULL; box = box->parent) {
 			for (slot = 0; slot < order.count; slot++) {
-				layer = *(const struct layout_box **)wb_vector_at(&order, slot);
+				layer = ((const struct layout_stack_entry *)wb_vector_at(&order, slot))->box;
 				if (layer == box)
 					break;
 			}

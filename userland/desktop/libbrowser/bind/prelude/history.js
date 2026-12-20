@@ -1035,7 +1035,7 @@
       return true;
     }
     // The sandboxing flags (the BIND_SANDBOX_* bits of bind/internal.h) the navigations below look at.
-    var SANDBOX_POPUPS = 0x1, SANDBOX_TOP = 0x2, SANDBOX_TOP_USER = 0x4, SANDBOX_FORMS = 0x10, SANDBOX_ESCAPE = 0x40, SANDBOX_NAVIGATION = 0x200;
+    var SANDBOX_POPUPS = 0x1, SANDBOX_TOP = 0x2, SANDBOX_TOP_USER = 0x4, SANDBOX_FORMS = 0x10, SANDBOX_NAVIGATION = 0x200;
     // Whether this document's sandbox lets it navigate the top-level window (a user's navigation, or a script's).
     function topAllowed(user) {
       var f = native.sandboxFlags();
@@ -1044,6 +1044,11 @@
     }
     function sandboxRefused(what, u) {
       console.error("Unsafe attempt to initiate navigation for frame with URL '" + u + "' from a sandboxed frame: " + what + '.');
+      return false;
+    }
+    // A new window that a sandboxed document may not open (the console says why).
+    function popupRefused(why, u) {
+      console.error("Blocked opening '" + u + "' in a new window because " + why + '.');
       return false;
     }
     function navigateTarget(name, u, source, formData, user) {
@@ -1058,10 +1063,12 @@
         w = /^\s*_blank\s*$/i.test(name) ? null : namedFrame(name);
         // A window of another origin is navigated through its location's href.
         if (w && !sameOriginWindow(w)) w = otherOrigin(w, u);
-        // A user's click with no window to open it in (no tab here) navigates the top, which a sandbox allows only for a popup that escapes it.
+        // A user's click with no window to open it in opens it in place of the top-level page, as there is no new window here: a sandbox
+        // must allow popups, and the top's navigation too (allow-popups-to-escape-sandbox only spares a new window the sandbox, and the
+        // top-level page is not a new window).
         if (!w && user) {
-          if (f & SANDBOX_POPUPS) return sandboxRefused("the 'allow-popups' permission is not set", u);
-          if ((f & SANDBOX_ESCAPE) && !topAllowed(true)) return sandboxRefused("the 'allow-popups-to-escape-sandbox' permission is not set", u);
+          if (f & SANDBOX_POPUPS) return popupRefused("the request was made in a sandboxed frame whose 'allow-popups' permission is not set", u);
+          if (!topAllowed(true)) return popupRefused("there is no new window to open it in, and the sandboxed frame's 'allow-top-navigation' or 'allow-top-navigation-by-user-activation' permission, which opening it in place of the top-level page needs, is not set", u);
           w = sameOriginWindow(g.top) || otherOrigin(g.top, u);
         }
       }

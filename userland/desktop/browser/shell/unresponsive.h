@@ -19,6 +19,9 @@
  * still runs.  After the user waits (or stops it and it goes on), the same
  * task is asked about again when it ran SHELL_UNRESPONSIVE_MS more; a task
  * that ends takes its question away; another task starts the count again.
+ * With no task running and no input waiting the rule needs no look (step
+ * gives -1): the inputs come through the window's thread, which looks again
+ * after it gave them.
  */
 
 #ifndef KEILAND_BROWSER_SHELL_UNRESPONSIVE_H

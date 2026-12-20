@@ -916,6 +916,22 @@ int layout_max_content(struct layout_tree *tree, struct layout_box *box, layout_
 int layout_max_content_unlimited(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
 int layout_min_content(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
 int layout_narrowest(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
+/*
+ * One turn of a layer in the painting order: the box, and what of it is
+ * painted in that turn.  A stacking context with layers of a negative
+ * z-index has two turns: its own background and borders under them, and
+ * its content over them; any other layer has one turn of the whole box.
+ */
+struct layout_stack_entry {
+	const struct layout_box *box;
+	int part;
+};
+
+/* What of a layer a turn paints (layout_stack_entry.part). */
+#define LAYOUT_STACK_WHOLE		0
+#define LAYOUT_STACK_BACKGROUND		1
+#define LAYOUT_STACK_CONTENT		2
+
 int layout_stacking_order(const struct layout_tree *tree, struct wb_vector *boxes, size_t *flow_index);
 void layout_release(struct layout_tree *tree);
 size_t layout_box_count(const struct layout_tree *tree);

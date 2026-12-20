@@ -100,7 +100,7 @@ static int prelude_decode(struct vm_realm *realm, vm_value this_value, const vm_
 static int prelude_decode_text(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_choice_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, const char *const *names, int name_count, int *choice);
 
-/* parseURL(input, base): the parts of the URL as an array of strings, or null when it does not parse. */
+/* parseURL(input, base): the parts of the URL as an array of strings, or null when it does not parse; a TypeError when either is not a string. */
 static int
 prelude_parse_url(
 	struct vm_realm *realm,
@@ -116,23 +116,31 @@ prelude_parse_url(
 	struct vm_string *string;
 	vm_value parts[PRELUDE_URL_PARTS];
 	int have_base;
+	int present;
 	int index;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_NULL;
 
-	/* The input and the optional base as UTF-8. */
+	/* The input and the optional base as UTF-8 (a page may replace the String the prelude converts with). */
 	wb_buffer_init(&text);
 	wb_buffer_init(&part);
-	status = vm_string_to_utf8((const struct vm_string *)vm_value_as_cell(js_argument(args, count, 0)), &text);
+	status = prelude_utf8_argument(args, count, 0, &text, &present);
+	if (status == 0 && !present)
+		status = vm_throw_type_error(realm, "parseURL: parameter 1 is not a string.");
 	if (status != 0) {
 		wb_buffer_release(&text);
 		return status;
 	}
 	have_base = 0;
 	if (js_argument(args, count, 1) != VM_VALUE_UNDEFINED) {
-		status = vm_string_to_utf8((const struct vm_string *)vm_value_as_cell(js_argument(args, count, 1)), &part);
+		status = prelude_utf8_argument(args, count, 1, &part, &present);
+		if (status == 0 && !present) {
+			wb_buffer_release(&text);
+			wb_buffer_release(&part);
+			return vm_throw_type_error(realm, "parseURL: parameter 2 is not a string.");
+		}
 		if (status == 0)
 			status = net_url_parse(wb_buffer_string(&part), part.length, NULL, &base);
 		if (status != 0) {
