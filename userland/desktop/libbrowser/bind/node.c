@@ -18,6 +18,7 @@
 
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int node_type_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -47,6 +48,7 @@ static int node_clone(struct vm_realm *realm, vm_value this_value, const vm_valu
 static int node_link(struct vm_realm *realm, vm_value this_value, struct dom_node *linked, vm_value *result);
 static int node_prototype_index(const struct dom_node *node);
 static int node_attr_value_set(struct vm_realm *realm, struct dom_node *node, vm_value value);
+static int bind_insert_fragment(struct bind_window *window, struct dom_node *parent, struct dom_node *fragment, struct dom_node *reference);
 
 /*
  * The attributes of Node.  The table is constant for the life of the
@@ -380,6 +382,79 @@ bind_child_text_content(
 }
 
 /*
+ * Moves a fragment's children into parent before reference, in order.  All
+ * the children are inserted first; then each is told, as its scripts and
+ * frames may change the tree.
+ */
+static int
+bind_insert_fragment(
+	struct bind_window *window,
+	struct dom_node *parent,
+	struct dom_node *fragment,
+	struct dom_node *reference)
+{
+	struct dom_node **held;
+	struct vm_cell **roots;
+	struct dom_node *child;
+	size_t count;
+	size_t index;
+	size_t rooted;
+	int status;
+
+	/* An empty fragment inserts nothing. */
+	count = 0;
+	for (child = fragment->first_child; child != NULL; child = child->next)
+		count++;
+	if (count == 0)
+		return 0;
+
+	/* The children stay reachable while listeners run and detach them. */
+	held = calloc(count, sizeof(*held));
+	roots = calloc(count, sizeof(*roots));
+	if (held == NULL || roots == NULL) {
+		free(roots);
+		free(held);
+		return ENOMEM;
+	}
+	index = 0;
+	for (child = fragment->first_child; child != NULL; child = child->next) {
+		held[index] = child;
+		roots[index] = &child->cell;
+		index++;
+	}
+
+	/* Every slot is registered before the first child leaves the fragment. */
+	status = 0;
+	for (rooted = 0; rooted < count; rooted++) {
+		status = vm_heap_add_root(parent->document->heap, &roots[rooted]);
+		if (status != 0)
+			break;
+	}
+
+	/* The first pass only inserts and records, so no script runs while the fragment drains. */
+	for (index = 0; status == 0 && index < count; index++) {
+		child = fragment->first_child;
+		dom_insert_before(parent, child, reference);
+		status = bind_environment_child_mutation(window, parent, child, NULL);
+	}
+
+	/* The second pass notifies the host in tree order; a child moved or removed meanwhile is ignored by the host. */
+	for (index = 0; status == 0 && window->host.node_inserted != NULL && index < count; index++)
+		status = window->host.node_inserted(window->host.context, held[index]);
+
+	/* Registered slots leave the heap before the arrays disappear. */
+	while (rooted != 0) {
+		rooted--;
+		vm_heap_remove_root(parent->document->heap, &roots[rooted]);
+	}
+	free(roots);
+	free(held);
+
+	/* Succeeded or failed: the first error is returned. */
+	return status;
+}
+
+/*
  * Inserts a node into parent before reference (at the end when reference
  * is NULL), after the checks of the DOM's pre-insertion; a fragment
  * inserts its children.  Throws a DOM error when the insertion is not
@@ -393,7 +468,6 @@ bind_insert(
 	struct dom_node *reference)
 {
 	struct bind_window *window;
-	struct dom_node *child;
 	int status;
 
 	/* Validate the whole operation before adoption, host resolution or fragment splicing. */
@@ -426,22 +500,8 @@ bind_insert(
 		return status;
 
 	/* A fragment's children move, in order; the fragment is left empty. */
-	if (node->type == DOM_DOCUMENT_FRAGMENT) {
-		for (child = node->first_child; child != NULL; child = node->first_child) {
-			dom_insert_before(parent, child, reference);
-			status = bind_environment_child_mutation(window, parent, child, NULL);
-			if (status != 0)
-				return status;
-			if (window->host.node_inserted != NULL) {
-				status = window->host.node_inserted(window->host.context, child);
-				if (status != 0)
-					return status;
-			}
-		}
-
-		/* Succeeded: every child was moved. */
-		return 0;
-	}
+	if (node->type == DOM_DOCUMENT_FRAGMENT)
+		return bind_insert_fragment(window, parent, node, reference);
 
 	/* Any other node moves from where it was. */
 	dom_insert_before(parent, node, reference);

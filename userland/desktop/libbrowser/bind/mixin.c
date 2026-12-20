@@ -1077,17 +1077,17 @@ mixin_move_replacement(
 		}
 	}
 
-	/* Insert each already-adopted child with the existing host notification contract. */
+	/* Every already-adopted child is inserted first. */
 	for (index = 0; index < children.count; index++) {
 		child = children.nodes[index];
 		dom_insert_before(parent, child, NULL);
+	}
 
-		/* Host-side style, script and embedded-content processing still sees every insertion. */
-		if (window->host.node_inserted != NULL) {
-			status = window->host.node_inserted(window->host.context, child);
-			if (status != 0)
-				goto cleanup;
-		}
+	/* Host-side style, script and embedded-content processing then sees every insertion, as its scripts and frames may change the tree. */
+	for (index = 0; window->host.node_inserted != NULL && index < children.count; index++) {
+		status = window->host.node_inserted(window->host.context, children.nodes[index]);
+		if (status != 0)
+			goto cleanup;
 	}
 
 	/* The caller owns the eventual single target record for the complete replacement. */
