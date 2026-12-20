@@ -17,12 +17,12 @@ With \fB\-O binary\fR the output is a flat image of what a loader that knows no 
 The output format. The only format that can be named is \fBbinary\fR.
 .TP
 \fB\-j\fR \fIname\fR, \fB\-\-only\-section\fR=\fIname\fR
-Keep only the sections of this name (and, in an ELF output, the section name table). The option can be given more than once. Everything else is removed as if by \fB\-R\fR.
+Keep only the sections of this name (and, in an ELF output, the section name table). The option can be given more than once. Everything else is removed as if by \fB\-R\fR. An ELF output of a relocatable object cannot be made with this option, because the relocations of the sections that are left out would be lost without notice; the option is for \fB\-O binary\fR and for executables and shared objects.
 .TP
 \fB\-R\fR \fIname\fR, \fB\-\-remove\-section\fR=\fIname\fR
 Remove the sections of this name. The option can be given more than once. A relocation section goes with the section it applies to. The section name table cannot be removed.
 .IP
-A section cannot be removed while a symbol refers to it, or a relocation, a section group or another section that stays. The refusal names the section, as in \fBcannot remove '.data': symbols refer to it\fR. The section symbol of a removed section is the one exception: it is dropped, if no relocation names it. The sections after a removed one change their numbers, and the section headers, symbols, relocations and groups are changed to match. The program headers are not changed, so a section that is mapped can not be removed from an executable or a shared object.
+A section cannot be removed while a symbol refers to it, or a relocation, a section group or another section that stays. The refusal names the section, as in \fBcannot remove '.data': symbols refer to it\fR. The section symbol of a removed section is the one exception: it is dropped, if no relocation names it. The sections after a removed one change their numbers, and the section headers, symbols, relocations and groups are changed to match. The program headers are not changed, so a section that is loaded (\fBSHF_ALLOC\fR) cannot be removed from an executable or a shared object: the refusal is \fBcannot remove '.data': section is loaded\fR.
 .TP
 \fB\-\-redefine\-sym\fR \fIold\fR=\fInew\fR
 Rename the symbol \fIold\fR of the symbol table (\fB.symtab\fR) to \fInew\fR. The option can be given more than once, but no \fIold\fR can be named twice. A name that matches no symbol is ignored. The names in the dynamic symbol table are not changed. The string table of the symbols is made again; it must not be shared with another section.
@@ -54,6 +54,8 @@ The input could not be read or converted, or the output could not be written.
 The usage was wrong.
 .SH NOTES
 An ELF file with 0xff00 sections or more, or with an extended section index table, is not rewritten. The \fB\-O\fR formats of other names, and the options that choose the input format or the architecture, are not supported.
+.PP
+When \fIinput\fR is replaced, the new file is a new file with the permissions of the old one. A symbolic link is replaced by the file, other hard links keep the old contents, and the owner is the user who runs \fBobjcopy\fR.
 .SH EXAMPLES
 Make the flat image of a boot loader's code:
 .RS

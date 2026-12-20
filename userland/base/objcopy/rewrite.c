@@ -56,7 +56,7 @@
  * The largest section alignment the layout pads to.  A larger value in a
  * file is treated as damage.
  */
-#define ALIGN_LIMIT ((uint64_t)0x10000)
+#define ALIGN_LIMIT ((uint64_t)1 << 30)
 
 /*
  * Everything one rewrite knows about the file and the decisions made so far.
@@ -632,6 +632,14 @@ rewrite_mark_removals(
 	/* Looks at each section but the null section. */
 	options = state->options;
 	names_index = state->file->header.shstrndx;
+
+	/* An object file loses the relocations of every section the only list leaves out. */
+	if (options->only.count != 0 && state->file->header.type == ELF_FILE_ET_REL) {
+		refuse(options, "the only-section option cannot be used on a relocatable object");
+		return EINVAL;
+	}
+
+	/* Marks the sections the options remove. */
 	for (index = 1;
 	     index < state->count;
 	     index++) {
@@ -673,6 +681,18 @@ rewrite_mark_removals(
 
 	/* The relocations of a section that goes go with it. */
 	rewrite_cascade_removals(state);
+
+	/* A loaded section of a linked file cannot go: the program headers still map it. */
+	if (state->file->header.type == ELF_FILE_ET_EXEC || state->file->header.type == ELF_FILE_ET_DYN) {
+		for (index = 1;
+		     index < state->count;
+		     index++) {
+			if (state->removed[index] && (state->file->sections[index].flags & ELF_FILE_SHF_ALLOC) != 0) {
+				refuse_removal(options, elf_file_section_name(state->file, index), "section is loaded");
+				return EINVAL;
+			}
+		}
+	}
 
 	/* Succeeded: the removals are decided. */
 	return 0;
@@ -880,8 +900,12 @@ rewrite_mark_referenced(
 				return EINVAL;
 			}
 
-			if (relocation.symbol < symbol_count)
-				referenced[relocation.symbol] = 1;
+			/* A relocation names a symbol of the table. */
+			if (relocation.symbol >= symbol_count) {
+				refuse(state->options, "a relocation names a symbol outside the symbol table");
+				return EINVAL;
+			}
+			referenced[relocation.symbol] = 1;
 		}
 	}
 
@@ -1049,7 +1073,7 @@ rewrite_plan_symbols(
 		if (name == NULL)
 			continue;
 		plan->strings_size += (uint64_t)strlen(name) + 1U;
-		if (plan->strings_size > OUTPUT_LIMIT) {
+		if (plan->strings_size >= OUTPUT_LIMIT || plan->strings_size >= (uint64_t)SIZE_MAX) {
 			refuse(state->options, "string table would be too large");
 			return EINVAL;
 		}
@@ -1324,9 +1348,12 @@ rewrite_relocations(
 				symbol = info >> 8;
 			}
 
-			/* A symbol outside the table is left alone; the table cannot name it. */
-			if (symbol >= symbol_count)
-				continue;
+			/* A relocation names a symbol of the table. */
+			if (symbol >= symbol_count) {
+				free(bytes);
+				refuse(state->options, "a relocation names a symbol outside the symbol table");
+				return EINVAL;
+			}
 
 			if (map[symbol] == SYMBOL_DROPPED) {
 				free(bytes);
@@ -1610,7 +1637,7 @@ rewrite_layout(
 		state->moves[index] = 1;
 		state->new_offset[index] = running;
 		running += size;
-		if (running > OUTPUT_LIMIT) {
+		if (running >= OUTPUT_LIMIT || running >= (uint64_t)SIZE_MAX) {
 			refuse(state->options, "output file would be too large");
 			return EINVAL;
 		}
@@ -1622,7 +1649,7 @@ rewrite_layout(
 		align = 8;
 	table_offset = (running + align - 1U) / align * align;
 	total = table_offset + (uint64_t)state->new_count * (file->is64 ? SECTION_HEADER_SIZE_64 : SECTION_HEADER_SIZE_32);
-	if (total > OUTPUT_LIMIT || (!file->is64 && total > 0xffffffffU)) {
+	if (total >= OUTPUT_LIMIT || total >= (uint64_t)SIZE_MAX || (!file->is64 && total >= 0xffffffffU)) {
 		refuse(state->options, "output file would be too large");
 		return EINVAL;
 	}

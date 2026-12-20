@@ -87,6 +87,7 @@ static void test_sections(const char *directory);
 static void test_debug(const char *directory);
 static void test_executable(const char *directory);
 static void test_big32(void);
+static void test_loaded(void);
 static void test_group(void);
 static void test_random(const char *directory);
 
@@ -136,6 +137,7 @@ main(
 	test_debug(argv[1]);
 	test_executable(argv[1]);
 	test_big32();
+	test_loaded();
 	test_group();
 	test_random(argv[1]);
 
@@ -1199,26 +1201,13 @@ test_sections(
 	error = run_rewrite(data, size, &options, &out, &out_size, message, sizeof(message));
 	check(error == EINVAL, "removing .shstrtab is refused");
 
-	/* Keeping only .text drops every other section but the name table. */
+	/* An only list on an object file would silently lose its relocations, so it is refused. */
 	options_clear(&options, message, sizeof(message));
 	only[0] = ".text";
 	options.only.names = only;
 	options.only.count = 1;
 	error = run_rewrite(data, size, &options, &out, &out_size, message, sizeof(message));
-	check(error == 0, "keep only .text");
-	if (error == 0) {
-		error = elf_file_open(out, out_size, &file);
-		check(error == 0, "only-.text file opens");
-		if (error == 0) {
-			check(file.section_count == 3, "only-.text file has the null section, .text and the names");
-			check(find_section(&file, ".text") == 1 && find_section(&file, ".shstrtab") == 2, "only-.text file has .text then .shstrtab");
-			check(file.header.shstrndx == 2, "only-.text file names its section name table");
-			check(consistent(&file), "only-.text file is consistent");
-			check(file.sections[1].size == 1 && out[file.sections[1].offset] == 0xc3, ".text keeps its ret");
-			elf_file_close(&file);
-		}
-		free(out);
-	}
+	check(error == EINVAL, "-j on an object file is refused");
 	free(data);
 }
 
@@ -1284,6 +1273,7 @@ test_executable(
 	char message[256];
 	const char *old_names[1];
 	const char *new_names[1];
+	const char *only[1];
 	unsigned char *data;
 	unsigned char *out;
 	size_t size;
@@ -1340,6 +1330,25 @@ test_executable(
 		if (error == 0) {
 			check(find_section(&after, ".symtab") == (size_t)-1, "the stripped executable has no .symtab");
 			check(find_section(&after, ".text") != (size_t)-1, "the stripped executable has .text");
+			elf_file_close(&after);
+		}
+		free(out);
+	}
+
+	/* Keeping only .text drops the symbol table of the executable and nothing that is loaded. */
+	options_clear(&options, message, sizeof(message));
+	only[0] = ".text";
+	options.only.names = only;
+	options.only.count = 1;
+	error = run_rewrite(data, size, &options, &out, &out_size, message, sizeof(message));
+	check(error == 0, "keep only .text of an executable");
+	if (error == 0) {
+		error = elf_file_open(out, out_size, &after);
+		check(error == 0, "only-.text executable opens");
+		if (error == 0) {
+			check(after.section_count == 3, "only-.text executable has the null section, .text and the names");
+			check(find_section(&after, ".text") == 1 && find_section(&after, ".symtab") == (size_t)-1, "only-.text executable has .text and no .symtab");
+			check(consistent(&after), "only-.text executable is consistent");
 			elf_file_close(&after);
 		}
 		free(out);
@@ -1432,6 +1441,18 @@ test_big32(void)
 	sections[5].size = 8;
 	size = build_elf(image, 0, 1, 1, sections, 6, NULL, 0);
 
+	/* A relocation that names a symbol the table does not have is refused when symbols are dropped. */
+	store32(relocations, 4, (9U << 8) | 1U, 1);
+	size = build_elf(image, 0, 1, 1, sections, 6, NULL, 0);
+	options_clear(&options, message, sizeof(message));
+	removed[0] = ".comment";
+	options.remove.names = removed;
+	options.remove.count = 1;
+	error = run_rewrite(image, size, &options, &out, &out_size, message, sizeof(message));
+	check(error == EINVAL, "a relocation naming a missing symbol is refused");
+	store32(relocations, 4, (2U << 8) | 1U, 1);
+	size = build_elf(image, 0, 1, 1, sections, 6, NULL, 0);
+
 	/* Removes .comment and renames s: the symbol numbers, section numbers and strings all change. */
 	options_clear(&options, message, sizeof(message));
 	removed[0] = ".comment";
@@ -1469,6 +1490,90 @@ test_big32(void)
 			elf_file_close(&file);
 		}
 		free(out);
+	}
+}
+
+/* Tests that a section the program headers map cannot be removed from a linked file. */
+static void
+test_loaded(void)
+{
+	static unsigned char image[4096];
+	static const unsigned char text[4] = { 1, 2, 3, 4 };
+	static const unsigned char data_bytes[4] = { 5, 6, 7, 8 };
+	static const unsigned char comment[2] = { 'c', 0 };
+	struct spec_section sections[3];
+	struct spec_segment segments[2];
+	struct objcopy_options options;
+	struct elf_file file;
+	char message[256];
+	const char *removed[1];
+	const char *only[1];
+	unsigned char *out;
+	size_t size;
+	size_t out_size;
+	int type;
+	int error;
+
+	/* An executable and then a shared object, each with loaded .text and .data and a .comment. */
+	for (type = 2;
+	     type <= 3;
+	     type++) {
+		memset(sections, 0, sizeof(sections));
+		sections[0].name = ".text";
+		sections[0].type = 1;
+		sections[0].flags = 6;
+		sections[0].addr = 0x1000;
+		sections[0].data = text;
+		sections[0].size = 4;
+		sections[1].name = ".data";
+		sections[1].type = 1;
+		sections[1].flags = 3;
+		sections[1].addr = 0x2000;
+		sections[1].data = data_bytes;
+		sections[1].size = 4;
+		sections[2].name = ".comment";
+		sections[2].type = 1;
+		sections[2].data = comment;
+		sections[2].size = 2;
+		segments[0].section = 0;
+		segments[0].vaddr = 0x1000;
+		segments[0].paddr = 0x1000;
+		segments[1].section = 1;
+		segments[1].vaddr = 0x2000;
+		segments[1].paddr = 0x2000;
+		size = build_elf(image, 1, 0, type, sections, 3, segments, 2);
+
+		/* Removing the loaded .data is refused. */
+		options_clear(&options, message, sizeof(message));
+		removed[0] = ".data";
+		options.remove.names = removed;
+		options.remove.count = 1;
+		error = run_rewrite(image, size, &options, &out, &out_size, message, sizeof(message));
+		check(error == EINVAL, "-R of a loaded section is refused");
+		check(strcmp(message, "cannot remove '.data': section is loaded") == 0, "the refusal says the section is loaded");
+
+		/* An only list that leaves out a loaded section is refused. */
+		options_clear(&options, message, sizeof(message));
+		only[0] = ".text";
+		options.only.names = only;
+		options.only.count = 1;
+		error = run_rewrite(image, size, &options, &out, &out_size, message, sizeof(message));
+		check(error == EINVAL, "-j that leaves out a loaded section is refused");
+
+		/* Removing the section that is not loaded works, and the loaded ones keep their place. */
+		options_clear(&options, message, sizeof(message));
+		removed[0] = ".comment";
+		options.remove.names = removed;
+		options.remove.count = 1;
+		error = run_rewrite(image, size, &options, &out, &out_size, message, sizeof(message));
+		check(error == 0, "-R of a section that is not loaded works");
+		if (error == 0) {
+			error = elf_file_open(out, out_size, &file);
+			check(error == 0 && find_section(&file, ".comment") == (size_t)-1 && find_section(&file, ".data") == 2, ".comment is gone and .data remains");
+			if (error == 0)
+				elf_file_close(&file);
+			free(out);
+		}
 	}
 }
 
