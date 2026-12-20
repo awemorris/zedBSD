@@ -2771,7 +2771,11 @@ svg_draw_faded(
 		style->opacity = 1.0f;
 		return svg_draw_clipped(canvas, element, matrix, style, clip, opacity, depth);
 	}
+	/* Fades take at most half the picture's budget of layers, which keeps the rest for clips. */
 	if (opacity < 1.0f && canvas->run->fades < SVG_FADE_DEPTH && svg_needs_layer(element, style) &&
+	    canvas->run->layer_pixels < SVG_LAYER_PIXELS_MAX / 2 &&
+	    (unsigned long)canvas->width * (unsigned long)canvas->height <=
+	    SVG_LAYER_PIXELS_MAX / 2 - canvas->run->layer_pixels &&
 	    svg_layers_allowed(canvas, 1) && svg_canvas_like(&layer, canvas) == 0) {
 		style->opacity = 1.0f;
 		canvas->run->fades++;
