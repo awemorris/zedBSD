@@ -10,6 +10,7 @@
 #include "bind/internal.h"
 
 #include <errno.h>
+#include <string.h>
 
 static int click_html(const struct dom_element *element, int tag);
 static int click_kind(struct dom_element *element);
@@ -26,7 +27,24 @@ static int click_link(struct dom_element *element);
 static int click_space(char c);
 static struct vm_string *click_base_target(struct dom_document *document);
 static int click_dangling(const struct vm_string *target);
+static int click_target_kind(struct dom_element *element, struct dom_element *submitter);
 static int click_notify(struct bind_window *window, struct dom_element *element, int old_checked, struct vm_cell **root);
+
+/* The kinds of target: none (empty or _self), a keyword that is not a frame's name, a frame's name. */
+#define CLICK_TARGET_NONE 0
+#define CLICK_TARGET_KEYWORD 1
+#define CLICK_TARGET_FRAME 2
+
+/* The keywords a target may be, in lower case. */
+static const struct {
+	const char *name;
+	int kind;
+} click_keywords[] = {
+	{"_self", CLICK_TARGET_NONE},
+	{"_top", CLICK_TARGET_KEYWORD},
+	{"_parent", CLICK_TARGET_KEYWORD},
+	{"_blank", CLICK_TARGET_KEYWORD},
+};
 
 /* One click's activation: its target, the radio it may uncheck, and the state a cancellation restores. */
 struct click_activation {
@@ -365,25 +383,49 @@ bind_target_named(
 	struct dom_element *element,
 	struct dom_element *submitter)
 {
+	return click_target_kind(element, submitter) != CLICK_TARGET_NONE;
+}
+
+/*
+ * Tells whether that target is the name of a frame: not empty, not one of
+ * _self, _top, _parent and _blank (in any case), and not a name that is
+ * _blank in effect.  In the page's own document _top and _parent are the
+ * document itself, and _blank is it too, as there is no tab to open.
+ */
+int
+bind_target_frame(
+	struct dom_element *element,
+	struct dom_element *submitter)
+{
+	return click_target_kind(element, submitter) == CLICK_TARGET_FRAME;
+}
+
+/* Classifies the target of an activation (CLICK_TARGET_*). */
+static int
+click_target_kind(
+	struct dom_element *element,
+	struct dom_element *submitter)
+{
 	struct vm_string *target;
 	struct wb_buffer text;
 	const char *chars;
 	size_t first;
 	size_t last;
 	size_t index;
-	int targeted;
+	size_t keyword;
+	int kind;
 	int blank;
 
-	/* The target, without the ASCII white space around it; a name made _blank is one. */
+	/* The target, without the ASCII white space around it; a name made _blank is a keyword. */
 	target = bind_element_target(element, submitter, &blank);
 	if (blank)
-		return 1;
+		return CLICK_TARGET_KEYWORD;
 	if (target == NULL)
-		return 0;
+		return CLICK_TARGET_NONE;
 	wb_buffer_init(&text);
 	if (vm_string_to_utf8(target, &text) != 0) {
 		wb_buffer_release(&text);
-		return 0;
+		return CLICK_TARGET_NONE;
 	}
 	chars = wb_buffer_string(&text);
 	first = 0;
@@ -393,24 +435,38 @@ bind_target_named(
 	while (last > first && click_space(chars[last - 1U]))
 		last--;
 
-	/* Empty and _self (in any case) open in the element's own context. */
-	targeted = first < last;
-	if (last - first == 5U) {
-		targeted = 0;
-		for (index = 0; index < 5U; index++) {
+	/* Empty opens in the element's own context. */
+	if (first == last) {
+		wb_buffer_release(&text);
+		return CLICK_TARGET_NONE;
+	}
+
+	/* _self (in any case) too; _top, _parent and _blank are keywords; any other name is a frame's. */
+	kind = CLICK_TARGET_FRAME;
+	for (keyword = 0; keyword < sizeof(click_keywords) / sizeof(click_keywords[0]); keyword++) {
+		const char *word;
+		size_t length;
+
+		word = click_keywords[keyword].name;
+		length = strlen(word);
+		if (last - first != length)
+			continue;
+		for (index = 0; index < length; index++) {
 			char c;
 
 			c = chars[first + index];
 			if (c >= 'A' && c <= 'Z')
 				c = (char)(c - 'A' + 'a');
-			if (c != "_self"[index]) {
-				targeted = 1;
+			if (c != word[index])
 				break;
-			}
+		}
+		if (index == length) {
+			kind = click_keywords[keyword].kind;
+			break;
 		}
 	}
 	wb_buffer_release(&text);
-	return targeted;
+	return kind;
 }
 
 /*

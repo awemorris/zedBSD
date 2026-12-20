@@ -1242,13 +1242,13 @@
       target = native.elementTarget(link, null);
       u = resolveURL(href);
       if (u === null) return;
-      if (target !== null && !/^\s*(_self)?\s*$/i.test(target) && !(/^\s*_(top|parent)\s*$/i.test(target) && g.top === g)) {
-        navigateTarget(target, u, link, undefined, user === true);
-        return;
-      }
       download = !svg && link.hasAttribute('download') ? link.getAttribute('download') : null;
       if (download !== null) {
         fireNavigate({ type: 'push', url: u, navState: null, sameDocument: false, sourceElement: link, downloadRequest: download });
+        return;
+      }
+      if (target !== null && !/^\s*(_self)?\s*$/i.test(target) && !(/^\s*_(top|parent)\s*$/i.test(target) && g.top === g)) {
+        navigateTarget(target, u, link, undefined, user === true);
         return;
       }
       navigateTo(u, { history: 'auto', navState: null, sourceElement: link });
