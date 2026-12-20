@@ -291,8 +291,8 @@ frame_load_asks(
 	if (element->frame_remote != NULL)
 		return 1;
 
-	/* An object with nothing to load starts no load. */
-	if (element->tag == DOM_TAG_OBJECT && target == NULL)
+	/* An object with nothing (or only spaces) to load starts no load. */
+	if (element->tag == DOM_TAG_OBJECT && (target == NULL || frame_load_blank(target)))
 		return 0;
 
 	/* No document to leave. */
