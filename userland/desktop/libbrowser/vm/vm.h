@@ -791,6 +791,7 @@ struct vm_accessor *vm_accessor_create(struct vm_heap *heap, vm_value getter, vm
 int vm_object_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
 int vm_object_get_own_ordinary(struct vm_object *object, vm_value key, struct vm_property *property);
 int vm_object_find(struct vm_object *object, vm_value key, struct vm_property *property);
+int vm_object_lookup_ends(const struct vm_object *object, vm_value key, int *ends);
 int vm_object_define(struct vm_heap *heap, struct vm_object *object, vm_value key, vm_value value, uint32_t attributes);
 int vm_object_get(struct vm_object *object, vm_value key, vm_value *value);
 int vm_object_set(struct vm_heap *heap, struct vm_object *object, vm_value key, vm_value value, int *done);

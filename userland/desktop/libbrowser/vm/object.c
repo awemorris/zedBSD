@@ -702,6 +702,36 @@ vm_object_get_own_ordinary(
 }
 
 /*
+ * Reports whether a property lookup of a key stops at this object even when it has no such own
+ * property: a typed array answers every canonical numeric key itself and never consults its prototype.
+ * Returns zero or a positive errno.
+ */
+int
+vm_object_lookup_ends(
+	const struct vm_object *object,
+	vm_value key,
+	int *ends)
+{
+	double number;
+	int canonical;
+	int status;
+
+	/* Only integer-indexed exotic objects end the lookup. */
+	*ends = 0;
+	if (object->kind != VM_KIND_TYPED_ARRAY)
+		return 0;
+
+	/* A canonical numeric key that is no valid index reads as absent. */
+	status = vm_canonical_numeric_index(key, &number, &canonical);
+	if (status != 0)
+		return status;
+	*ends = canonical;
+
+	/* Succeeded: the caller stops walking the prototype chain when ends is set. */
+	return 0;
+}
+
+/*
  * Finds a property of a key on an object or its prototypes; zero when
  * none has it.
  */
@@ -712,6 +742,8 @@ vm_object_find(
 	struct vm_property *property)
 {
 	int found;
+	int ends;
+	int status;
 
 	/* Each object of the chain, from the object itself. */
 	while (object != NULL) {
@@ -720,6 +752,13 @@ vm_object_find(
 			return found;
 		if (found)
 			return 1;
+
+		/* A typed array answers canonical numeric keys itself. */
+		status = vm_object_lookup_ends(object, key, &ends);
+		if (status != 0)
+			return -status;
+		if (ends)
+			return 0;
 
 		/* Its prototype next. */
 		object = object->prototype;
