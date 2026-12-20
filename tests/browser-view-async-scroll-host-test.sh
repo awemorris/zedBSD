@@ -39,7 +39,7 @@ else
 fi
 # shellcheck disable=SC2086
 $compiler -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror $sanitize \
-    -Iuserland/desktop/include -I. tests/browser-view-async-scroll-host-test.c \
+    -Iapps/keiland/include -I. tests/browser-view-async-scroll-host-test.c \
     userland/tests/browser-threads/threads-posix.c -lpthread -lm \
     -L"$lib" -lbrowser -l:libvulkan.so.1 -Wl,-rpath,"$PWD/$lib" -Wl,-rpath-link,"$lib" -o "$out/test" ||
 	{ echo "FAIL (build)"; exit 1; }

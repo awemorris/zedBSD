@@ -53,7 +53,7 @@ Run the chapter's program first, then read it with the guide. Every chapter has 
 
 A chapter explains only what is new in it. For what an earlier chapter explained, it says "as in chapter N" and moves on.
 
-The interface is the C headers under [userland/desktop/include/keiland/](../../userland/desktop/include/keiland/). `<keiland/keiland.h>` includes all of them. Each `keiland_*.h` holds one component (`kl_app`, `kl_window`, `kl_ui`, the widgets, and so on) and can be included alone. The header of a call is the authority for its exact behaviour. This guide explains how the parts fit together, and each chapter links the headers it uses.
+The interface is the C headers under [include/libc/keiland/](../../include/libc/keiland/). `<keiland/keiland.h>` includes all of them. Each `keiland_*.h` holds one component (`kl_app`, `kl_window`, `kl_ui`, the widgets, and so on) and can be included alone. The header of a call is the authority for its exact behaviour. This guide explains how the parts fit together, and each chapter links the headers it uses.
 
 ## Prerequisites
 
@@ -257,7 +257,7 @@ if (event.kind == KL_APP_THEME)
 
 A program looks at `kind` first and ignores the kinds it does not use; `01-app.c` uses only `KL_APP_THEME`.
 
-The component's header is [keiland_app.h](../../userland/desktop/include/keiland/keiland_app.h).
+The component's header is [keiland_app.h](../../include/libc/keiland/keiland_app.h).
 
 ### Pitfalls
 
@@ -680,7 +680,7 @@ Then it acts on the flags: first the new size, then one frame. Many inputs make 
   | `KL_WINDOW_RESIZE`, `_CLOSE` | A new size, the close request | 2 |
   | `KL_WINDOW_ACTION` | An action chosen in the titlebar or a menu | 3, 6 |
 
-The headers are [keiland_window.h](../../userland/desktop/include/keiland/keiland_window.h) and [keiland_canvas.h](../../userland/desktop/include/keiland/keiland_canvas.h).
+The headers are [keiland_window.h](../../include/libc/keiland/keiland_window.h) and [keiland_canvas.h](../../include/libc/keiland/keiland_canvas.h).
 
 ### Pitfalls
 
@@ -1215,7 +1215,7 @@ case KL_WINDOW_CONTROL_DONE:
 - Tabs: `kl_window_set_tabs` shows a table of `struct kl_tab_entry` (an ID, a title and `KL_TAB_*` flags). A tab chosen, closed or asked for comes as `KL_WINDOW_TAB`, with `KL_WINDOW_TAB_*` in `code` and the tab's ID in `id`. This guide has no example for tabs.
 - The compositor decides how everything looks. The program picks roles and priorities, not pixels.
 
-The headers are [keiland_titlebar.h](../../userland/desktop/include/keiland/keiland_titlebar.h) and the declarative calls in [keiland_window.h](../../userland/desktop/include/keiland/keiland_window.h).
+The headers are [keiland_titlebar.h](../../include/libc/keiland/keiland_titlebar.h) and the declarative calls in [keiland_window.h](../../include/libc/keiland/keiland_window.h).
 
 ### Pitfalls
 
@@ -1800,7 +1800,7 @@ What the input calls return:
 - The lower calls tell more. `kl_ui_pointer_motion` and `kl_ui_pointer_leave` return 1 only when the lit widget changed. The partial frames in the next section use that.
 - `kl_ui_end` returns nonzero while the frame needs more frames by itself: a finger is down, a drag is going, keys are waiting for the next frame, the lit widget is changing under a still pointer, or a scroll is gliding or its bars are fading ([line 278](keiland-examples/04-counter.c#L278)).
 
-The headers are [keiland_ui.h](../../userland/desktop/include/keiland/keiland_ui.h) and [keiland_widgets.h](../../userland/desktop/include/keiland/keiland_widgets.h).
+The headers are [keiland_ui.h](../../include/libc/keiland/keiland_ui.h) and [keiland_widgets.h](../../include/libc/keiland/keiland_widgets.h).
 
 ### Pitfalls
 
@@ -3050,7 +3050,7 @@ More rules:
 - **Scrolling content of your own.** Content larger than its place scrolls with a `struct kl_scroll` (`kl_scroll_init`, `kl_scroll_set_size`), which the program records each frame with `kl_ui_scroll_region`. The wheel, a touch pad and a finger then move it, and the program draws its content at the scroll's `x` and `y`. This guide has no example for it.
 - **Drawing of your own.** Between the widgets, a program uses the canvas (`kl_canvas_fill`, `kl_canvas_round`, `kl_canvas_line`, `kl_canvas_image` and more), the text calls (`kl_text_draw`, `kl_text_width`, `kl_text_metrics`) and the icons (`kl_icon_draw`).
 
-The headers are [keiland_widgets.h](../../userland/desktop/include/keiland/keiland_widgets.h), [keiland_scroll.h](../../userland/desktop/include/keiland/keiland_scroll.h), [keiland_canvas.h](../../userland/desktop/include/keiland/keiland_canvas.h), [keiland_text.h](../../userland/desktop/include/keiland/keiland_text.h) and [keiland_icon.h](../../userland/desktop/include/keiland/keiland_icon.h).
+The headers are [keiland_widgets.h](../../include/libc/keiland/keiland_widgets.h), [keiland_scroll.h](../../include/libc/keiland/keiland_scroll.h), [keiland_canvas.h](../../include/libc/keiland/keiland_canvas.h), [keiland_text.h](../../include/libc/keiland/keiland_text.h) and [keiland_icon.h](../../include/libc/keiland/keiland_icon.h).
 
 ### Pitfalls
 
@@ -3707,7 +3707,7 @@ Copy and Paste use `kl_window_copy` and `kl_window_paste`; chapter 7 says more a
 - The window's menu shows in the titlebar, and in the system bar while the window is maximized.
 - A context menu shows once. It goes when an item is chosen or the user clicks elsewhere. Its choice comes as `KL_WINDOW_ACTION`, like the window menu's.
 
-The headers are [keiland_menu.h](../../userland/desktop/include/keiland/keiland_menu.h) and the declarative calls in [keiland_window.h](../../userland/desktop/include/keiland/keiland_window.h).
+The headers are [keiland_menu.h](../../include/libc/keiland/keiland_menu.h) and the declarative calls in [keiland_window.h](../../include/libc/keiland/keiland_window.h).
 
 ### Pitfalls
 
@@ -4273,7 +4273,7 @@ panel.kind = KL_GLASS_CARD;
 status = kl_window_set_glass(services->window, &panel, 1U);
 ```
 
-The panel's rectangle and radius go to the compositor with `kl_window_set_glass`. If it fails, with `ENOTSUP` or another error, the program stops using glass: the next frame is drawn opaque ([lines 367-371](keiland-examples/07-services.c#L367-L371)). The header is [keiland_glass.h](../../userland/desktop/include/keiland/keiland_glass.h).
+The panel's rectangle and radius go to the compositor with `kl_window_set_glass`. If it fails, with `ENOTSUP` or another error, the program stops using glass: the next frame is drawn opaque ([lines 367-371](keiland-examples/07-services.c#L367-L371)). The header is [keiland_glass.h](../../include/libc/keiland/keiland_glass.h).
 
 ### Text in the user's language
 
@@ -4323,7 +4323,7 @@ In a frame, `kl_tr` gives a text ([lines 292-304](keiland-examples/07-services.c
 (void)kl_tr_format(line, sizeof(line), kl_trn("{1} file opened", "{1} files opened", services->opened), count, (const char *)NULL);
 ```
 
-A language other than the desktop's is read with `kl_tr_open(domain, language)`. The header is [keiland_tr.h](../../userland/desktop/include/keiland/keiland_tr.h).
+A language other than the desktop's is read with `kl_tr_open(domain, language)`. The header is [keiland_tr.h](../../include/libc/keiland/keiland_tr.h).
 
 The catalog of this program, `locale/ja/services.tr`, is a text file:
 
@@ -4347,7 +4347,7 @@ A line that begins with `#` is a comment. The fields of a line are separated by 
 
 *The same program started after the desktop's language became Japanese (by Switch Language in chapter 8): the card reads "外観: ライト" and "開いたファイル 0 件", the buttons 開く..., パスをコピー and 通知, and the title サービス.*
 
-A program that has no `kl_app` has no `KL_APP_LANGUAGE`. `kl_tr_follow` ([keiland_tr.h](../../userland/desktop/include/keiland/keiland_tr.h)) does the same for it: it watches the setting `ui.language` through a `kl_settings` and needs `kl_settings_dispatch` after every dispatch of the display. An application uses `KL_APP_LANGUAGE`.
+A program that has no `kl_app` has no `KL_APP_LANGUAGE`. `kl_tr_follow` ([keiland_tr.h](../../include/libc/keiland/keiland_tr.h)) does the same for it: it watches the setting `ui.language` through a `kl_settings` and needs `kl_settings_dispatch` after every dispatch of the display. An application uses `KL_APP_LANGUAGE`.
 
 Reading catalogs is file I/O. When it may be slow, read them on a thread; the second program of chapter 8 does.
 
@@ -4379,7 +4379,7 @@ if (result == KL_FILE_CHOOSER_CHOSEN) {
 services->answered = 1;
 ```
 
-The callback keeps the path and adds it to the desktop's **recent list** with `kl_recent_add`. The chooser must be destroyed afterwards. Here the main loop does it, once it sees that the answer came ([lines 173-179](keiland-examples/07-services.c#L173-L179)). The callback may destroy it too. The headers are [keiland_file_chooser.h](../../userland/desktop/include/keiland/keiland_file_chooser.h) and [keiland_recent.h](../../userland/desktop/include/keiland/keiland_recent.h).
+The callback keeps the path and adds it to the desktop's **recent list** with `kl_recent_add`. The chooser must be destroyed afterwards. Here the main loop does it, once it sees that the answer came ([lines 173-179](keiland-examples/07-services.c#L173-L179)). The callback may destroy it too. The headers are [keiland_file_chooser.h](../../include/libc/keiland/keiland_file_chooser.h) and [keiland_recent.h](../../include/libc/keiland/keiland_recent.h).
 
 ### The clipboard
 
@@ -4390,11 +4390,11 @@ The callback keeps the path and adds it to the desktop's **recent list** with `k
 `kl_app_notify(app, title, body)` shows a notification under the program's application ID ([line 335](keiland-examples/07-services.c#L335)). `kl_app_notify_lock` also says what the lock screen shows of it.
 
 ### The desktop's settings and system
-`kl_settings_open(kl_app_display(app), name)` reads, watches and asks to change the desktop's settings (`kl_settings_get`, `kl_settings_watch`, `kl_settings_set`). `kl_app_system(app)` gives the desktop's system, `kl_system_*`: the network, the sound, the power, the removable devices, the displays and the printers. Each of these is asked of the compositor. The program reads no system file and talks to no daemon itself. The desktop's language is a setting too (`ui.language`), but an application learns of its changes from `KL_APP_LANGUAGE`, not by watching the setting. A program asks for a change with `kl_settings_set` or `kl_settings_set_int`; the change comes back as a change, to it and to every other program (`08-language.c` does this, in chapter 8). The headers are [keiland_settings.h](../../userland/desktop/include/keiland/keiland_settings.h) and [keiland_system.h](../../userland/desktop/include/keiland/keiland_system.h).
+`kl_settings_open(kl_app_display(app), name)` reads, watches and asks to change the desktop's settings (`kl_settings_get`, `kl_settings_watch`, `kl_settings_set`). `kl_app_system(app)` gives the desktop's system, `kl_system_*`: the network, the sound, the power, the removable devices, the displays and the printers. Each of these is asked of the compositor. The program reads no system file and talks to no daemon itself. The desktop's language is a setting too (`ui.language`), but an application learns of its changes from `KL_APP_LANGUAGE`, not by watching the setting. A program asks for a change with `kl_settings_set` or `kl_settings_set_int`; the change comes back as a change, to it and to every other program (`08-language.c` does this, in chapter 8). The headers are [keiland_settings.h](../../include/libc/keiland/keiland_settings.h) and [keiland_system.h](../../include/libc/keiland/keiland_system.h).
 
 ### Sound
 
-A program plays sound through a stream of the desktop: `kl_audio_stream_open`, `kl_audio_stream_write` and `kl_audio_stream_dispatch`. See [keiland_audio.h](../../userland/desktop/include/keiland/keiland_audio.h).
+A program plays sound through a stream of the desktop: `kl_audio_stream_open`, `kl_audio_stream_write` and `kl_audio_stream_dispatch`. See [keiland_audio.h](../../include/libc/keiland/keiland_audio.h).
 
 So far all the work ran on the application's thread, between two frames. A long job there would leave the window unanswered until it ended. Chapter 8 moves such a job to a thread of its own.
 
@@ -4406,7 +4406,7 @@ The eighth program counts the prime numbers below 20,000,000. That takes seconds
 
 *2.5 seconds after Start was clicked: the bar part of the way, the line "N primes below M so far.", Start disabled and Stop enabled.*
 
-It is chapter 4's counter with a count in place of the number. What is new: the two records the threads hand each other (`struct count` and `struct progress`), the worker (`primes_count`), one function for every event (`primes_event`, because the end of the program takes events too), and `primes_post`, `primes_start` and `primes_finish`. The threads are libkeiland's own ([keiland_thread.h](../../userland/desktop/include/keiland/keiland_thread.h)): `kl_thread_start` and `kl_thread_join` start and end a thread, `kl_mutex_*` and `kl_cond_*` lock and wait, and they are the same on every system the desktop runs on. A flag two threads use is a C11 atomic (`<stdatomic.h>`), which libkeiland does not wrap. The way a thread talks to the application is a **post**, `kl_app_post` in [keiland_app.h](../../userland/desktop/include/keiland/keiland_app.h) and `kl_window_post` in [keiland_window.h](../../userland/desktop/include/keiland/keiland_window.h). Build the program as the others.
+It is chapter 4's counter with a count in place of the number. What is new: the two records the threads hand each other (`struct count` and `struct progress`), the worker (`primes_count`), one function for every event (`primes_event`, because the end of the program takes events too), and `primes_post`, `primes_start` and `primes_finish`. The threads are libkeiland's own ([keiland_thread.h](../../include/libc/keiland/keiland_thread.h)): `kl_thread_start` and `kl_thread_join` start and end a thread, `kl_mutex_*` and `kl_cond_*` lock and wait, and they are the same on every system the desktop runs on. A flag two threads use is a C11 atomic (`<stdatomic.h>`), which libkeiland does not wrap. The way a thread talks to the application is a **post**, `kl_app_post` in [keiland_app.h](../../include/libc/keiland/keiland_app.h) and `kl_window_post` in [keiland_window.h](../../include/libc/keiland/keiland_window.h). Build the program as the others.
 
 
 <!-- example: keiland-examples/08-worker.c -->
@@ -5207,7 +5207,7 @@ Switch Language asks the desktop to switch between English and Japanese. It chan
 
 The two counts depend on timing. Here each language was read before the next change came, so every reading was used. A slow disk sets readings aside. The catalog [locale/ja/language.tr](keiland-examples/locale/ja/language.tr) is shown under the program; install it as in chapter 7 to see Japanese.
 
-What is new against the language handling of `07-services.c`: the reader's shared record (`struct reader`) and its answer (`struct reading`), the number of each change (the generation), and `language_changed`, `language_read`, `language_switch` and `language_reader`. The calls are `kl_tr_read`, `kl_tr_use` and `kl_tr_discard` in [keiland_tr.h](../../userland/desktop/include/keiland/keiland_tr.h), `KL_APP_LANGUAGE` and `kl_app_language` in [keiland_app.h](../../userland/desktop/include/keiland/keiland_app.h), and `kl_settings_set_int` and `kl_settings_take_result` in [keiland_settings.h](../../userland/desktop/include/keiland/keiland_settings.h).
+What is new against the language handling of `07-services.c`: the reader's shared record (`struct reader`) and its answer (`struct reading`), the number of each change (the generation), and `language_changed`, `language_read`, `language_switch` and `language_reader`. The calls are `kl_tr_read`, `kl_tr_use` and `kl_tr_discard` in [keiland_tr.h](../../include/libc/keiland/keiland_tr.h), `KL_APP_LANGUAGE` and `kl_app_language` in [keiland_app.h](../../include/libc/keiland/keiland_app.h), and `kl_settings_set_int` and `kl_settings_take_result` in [keiland_settings.h](../../include/libc/keiland/keiland_settings.h).
 
 <!-- example: keiland-examples/08-language.c -->
 ```c
@@ -5903,7 +5903,7 @@ language.thread = NULL;
 
 ### Talking over the network
 
-A program that talks to another machine waits for it: for the connection, for the answer, for room to send. [keiland_socket.h](../../userland/desktop/include/keiland/keiland_socket.h) is libkeiland's thin layer over the system's sockets (BSD sockets, or WinSock), the same on every system the desktop runs on. A socket is what the system's socket is: you open, bind, listen, connect, accept, send, receive and close it, blocking or not. What the layer adds is a wait for several sockets at once, `kl_socket_poll`, that another thread can end early with a **waker**. The application's thread never waits for a socket: a program talks over the network on a thread of its own, as chapter 8's programs do their long work, and hands what it got to the application with a post.
+A program that talks to another machine waits for it: for the connection, for the answer, for room to send. [keiland_socket.h](../../include/libc/keiland/keiland_socket.h) is libkeiland's thin layer over the system's sockets (BSD sockets, or WinSock), the same on every system the desktop runs on. A socket is what the system's socket is: you open, bind, listen, connect, accept, send, receive and close it, blocking or not. What the layer adds is a wait for several sockets at once, `kl_socket_poll`, that another thread can end early with a **waker**. The application's thread never waits for a socket: a program talks over the network on a thread of its own, as chapter 8's programs do their long work, and hands what it got to the application with a post.
 
 `08-network.c` grows out of `08-worker.c`. Start opens a network thread. The thread opens two sockets on the loopback, the network inside the machine, so that the program runs where no outside network is: one listens, the other connects to it without waiting for the connection to end. The thread waits for the connection to arrive on one socket and for the connect to end on the other, in a single wait. Then it sends the line "ping N" from one socket to the other and back a hundred times, waiting for each answer, and times each round trip. Every ten round trips the window shows how far it got and the average time so far; after each round trip the thread pauses 20 milliseconds, so that there is time to press Stop. Stop ends the thread's wait at once through its waker.
 
@@ -5911,7 +5911,7 @@ A program that talks to another machine waits for it: for the connection, for th
 
 *After Start: the bar full, the line "Done: 100 round trips, N us each.", Start enabled again and Stop disabled.*
 
-What is new against `08-worker.c`: the series' record (`struct exchange`), which holds a waker in place of the limit, and the thread's functions: `network_run`, `network_connect`, `network_join`, `network_trips`, `network_trip`, `network_pause`, `network_wait`, `network_send_line` and `network_receive_line`. The calls are in [keiland_socket.h](../../userland/desktop/include/keiland/keiland_socket.h); the window's side (`network_start`, `network_stop`, `network_post`, `network_finish`) is the worker's.
+What is new against `08-worker.c`: the series' record (`struct exchange`), which holds a waker in place of the limit, and the thread's functions: `network_run`, `network_connect`, `network_join`, `network_trips`, `network_trip`, `network_pause`, `network_wait`, `network_send_line` and `network_receive_line`. The calls are in [keiland_socket.h](../../include/libc/keiland/keiland_socket.h); the window's side (`network_start`, `network_stop`, `network_post`, `network_finish`) is the worker's.
 
 <!-- example: keiland-examples/08-network.c -->
 ```c
@@ -7069,7 +7069,7 @@ The ninth program starts the system's `sort` program as a **process**: a program
 
 *After Sort was clicked: the words, the sorted column (apple, banana, cherry, date, elderberry, fig, grape, pear) and "sort ended with the code 0.".*
 
-It is chapter 4's counter with a process in place of the number. What is new: the process and the input kept in the struct, and `sorter_start`, `sorter_write`, `sorter_news`, `sorter_read` and `sorter_end`. The program starts no thread and waits for nothing: what the process has to tell comes as events in the application's queue. The header is [keiland_process.h](../../userland/desktop/include/keiland/keiland_process.h).
+It is chapter 4's counter with a process in place of the number. What is new: the process and the input kept in the struct, and `sorter_start`, `sorter_write`, `sorter_news`, `sorter_read` and `sorter_end`. The program starts no thread and waits for nothing: what the process has to tell comes as events in the application's queue. The header is [keiland_process.h](../../include/libc/keiland/keiland_process.h).
 
 <!-- example: keiland-examples/09-sort.c -->
 ```c
@@ -8480,7 +8480,7 @@ The tenth program runs once per user, as Settings does. A second start hands its
 
 *After Start Another was clicked twice and the program was started once more from a shell with the argument From-the-shell: the list "Request 1 from Start Another", "Request 2 from Start Another" and "From-the-shell", and the line "Started: Request 2 from Start Another.".*
 
-It is chapter 4's counter with a list of requests. What is new: the instance and the program's path in the struct, `kl_instance_open` before the connection, `kl_instance_bind`, `requests_take` with `kl_activate`, `requests_launch` with `kl_launch`, and `kl_instance_close`. The headers are [keiland_instance.h](../../userland/desktop/include/keiland/keiland_instance.h) and [keiland_process.h](../../userland/desktop/include/keiland/keiland_process.h) (`kl_launch`). To run it, `XDG_RUNTIME_DIR` must be the user's own directory (mode 0700); a Keiland session sets it so.
+It is chapter 4's counter with a list of requests. What is new: the instance and the program's path in the struct, `kl_instance_open` before the connection, `kl_instance_bind`, `requests_take` with `kl_activate`, `requests_launch` with `kl_launch`, and `kl_instance_close`. The headers are [keiland_instance.h](../../include/libc/keiland/keiland_instance.h) and [keiland_process.h](../../include/libc/keiland/keiland_process.h) (`kl_launch`). To run it, `XDG_RUNTIME_DIR` must be the user's own directory (mode 0700); a Keiland session sets it so.
 
 <!-- example: keiland-examples/10-instance.c -->
 ```c
@@ -9027,4 +9027,4 @@ if (requests.instance != NULL)
 - Expecting to hear when a launched program ends. Start it as a process instead.
 - A command line in `argv[0]`. Use `options.command`.
 
-For everything else, the headers under [userland/desktop/include/keiland/](../../userland/desktop/include/keiland/) are the authority, one per component.
+For everything else, the headers under [include/libc/keiland/](../../include/libc/keiland/) are the authority, one per component.

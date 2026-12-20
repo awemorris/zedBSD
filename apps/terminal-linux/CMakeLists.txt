@@ -177,7 +177,7 @@ include(GNUInstallDirs)
 add_library(mikuterm_flags INTERFACE)
 target_include_directories(mikuterm_flags INTERFACE
 	${MIKUTERM_ROOT}
-	${MIKUTERM_ROOT}/userland/desktop/include
+	${MIKUTERM_ROOT}/apps/keiland/include
 	${MIKUTERM_INCLUDE}
 	${MIKUTERM_VULKAN_INCLUDE})
 target_compile_definitions(mikuterm_flags INTERFACE

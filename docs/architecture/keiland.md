@@ -80,7 +80,7 @@ From an application to the compositor:
 | Layer | What it is | Who uses it | Stability |
 | --- | --- | --- | --- |
 | Applications | Programs with windows: Files, Settings, Terminal, Notes, the browser and others, plus X11 programs through the X server | The user | — |
-| [libkeiland](../../userland/desktop/include/keiland/keiland.h) | The public C library of the desktop | Applications | **Stable public API** (`KL_VERSION`) |
+| [libkeiland](../../include/libc/keiland/keiland.h) | The public C library of the desktop | Applications | **Stable public API** (`KL_VERSION`) |
 | Standard Wayland and Vulkan | Core Wayland, `xdg-shell` and other standard protocols; Vulkan for drawing | Applications | Upstream standards |
 | Keiland's own Wayland extensions | `kl_*_v1` protocols (and `xdg_menu_manager_v1`) spoken between libkeiland and the compositor | libkeiland only | **Internal**; may change at any time |
 | Keiland compositor | The Wayland compositor: windows, input, system bar, on-screen keyboard, input method host | — | — |
@@ -148,7 +148,7 @@ user is known; the lock screen of a session is drawn in the session's look.
 
 ## libkeiland: the stable public API
 
-[libkeiland](../../userland/desktop/include/keiland/keiland.h) is the one interface an
+[libkeiland](../../include/libc/keiland/keiland.h) is the one interface an
 application uses to reach anything Keiland offers beyond standard Wayland and
 Vulkan. Its API is public and stable. `KL_VERSION` (119 at the time of
 writing, in `<keiland/keiland_version.h>`) increases when calls are added, and

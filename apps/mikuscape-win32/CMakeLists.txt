@@ -266,7 +266,7 @@ file(CONFIGURE OUTPUT ${MIKUSCAPE_RC_INCLUDE}/mikuscape-version.h @ONLY CONTENT
 add_library(mikuscape_flags INTERFACE)
 target_include_directories(mikuscape_flags INTERFACE
 	${MIKUSCAPE_ROOT}
-	${MIKUSCAPE_ROOT}/userland/desktop/include
+	${MIKUSCAPE_ROOT}/apps/keiland/include
 	${MIKUSCAPE_ROOT}/userland/desktop/libbrowser
 	${MIKUSCAPE_ROOT}/userland/desktop/libmedia
 	${MIKUSCAPE_INCLUDE}

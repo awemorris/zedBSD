@@ -65,7 +65,7 @@ endforeach()
 add_library(displaysink_flags INTERFACE)
 target_include_directories(displaysink_flags INTERFACE
 	${DISPSINK_ROOT}
-	${DISPSINK_ROOT}/userland/desktop/include
+	${DISPSINK_ROOT}/apps/keiland/include
 	${DISPSINK_INCLUDE})
 target_compile_definitions(displaysink_flags INTERFACE _GNU_SOURCE)
 target_compile_options(displaysink_flags INTERFACE
@@ -111,7 +111,7 @@ add_library(displaysink SHARED ${DISPSINK_JNI_SOURCES}
 	${DISPSINK_ROOT}/apps/terminal-android/native/rdp-mediacodec.c)
 target_include_directories(displaysink PRIVATE
 	${DISPSINK_ROOT}
-	${DISPSINK_ROOT}/userland/desktop/include
+	${DISPSINK_ROOT}/apps/keiland/include
 	${DISPSINK_ROOT}/apps/libkeiland/android
 	${MIKUTERM_COMMON_DIR}
 	${DISPSINK_ROOT}/userland/desktop/libmedia

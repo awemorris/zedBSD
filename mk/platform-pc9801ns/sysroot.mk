@@ -10,7 +10,7 @@ SYSROOT     := $(BUILD)/sysroot
 SYSROOT_INC := $(SYSROOT)/usr/include
 SYSROOT_LIB := $(SYSROOT)/usr/lib
 
-PUBLIC_HEADERS := $(shell find include/libc include/uapi userland/desktop/include -type f ! -name '*~' 2>/dev/null | LC_ALL=C sort)
+PUBLIC_HEADERS := $(shell find include/libc include/uapi -type f ! -name '*~' 2>/dev/null | LC_ALL=C sort)
 
 SYSROOT_COMPLETE_STAMP := $(SYSROOT)/.zedbsd-sysroot-complete
 HEADERS_INSTALLED_STAMP := $(SYSROOT)/.headers-installed
@@ -26,7 +26,6 @@ $(HEADERS_INSTALLED_STAMP): $(PUBLIC_HEADERS)
 		case "$$header" in \
 		include/libc/*) relative="$${header#include/libc/}" ;; \
 		include/uapi/*) relative="$${header#include/}" ;; \
-		userland/desktop/include/*) relative="$${header#userland/desktop/include/}" ;; \
 		*) continue ;; \
 		esac; \
 		mkdir -p "$$(dirname "$(SYSROOT_INC)/$$relative")"; \

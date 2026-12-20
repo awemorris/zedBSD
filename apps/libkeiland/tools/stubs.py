@@ -73,7 +73,7 @@ LAYERS = {
 OWN = re.compile(r"^(kl_(?!\w*_v[0-9]+(_|$))|keiui_|ka_)")
 
 # The headers the prototypes are read from, the public ones first.
-PUBLIC = sorted(glob.glob(os.path.join(ROOT, "userland/desktop/include/keiland/*.h")))
+PUBLIC = sorted(glob.glob(os.path.join(ROOT, "include/libc/keiland/*.h")))
 PRIVATE = sorted(set(glob.glob(os.path.join(ROOT, "userland/desktop/libkeiland/**/*.h"), recursive=True)))
 NOT_INCLUDED = {"ui/window.h", "ui/app.h"}
 
@@ -352,7 +352,7 @@ def main():
     headers = []
     for name in sorted(wanted):
         path = os.path.relpath(prototype[name][2], ROOT)
-        if path.startswith("userland/desktop/include/"):
+        if path.startswith("include/libc/"):
             continue
         short = os.path.relpath(path, "userland/desktop/libkeiland")
         if short in NOT_INCLUDED:

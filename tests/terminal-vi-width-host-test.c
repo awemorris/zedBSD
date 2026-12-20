@@ -16,7 +16,7 @@
  *   cc -std=gnu99 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
  *      -fsanitize=address,undefined -fno-sanitize-recover=all \
  *      -Ibuild/tmp/vi-inc -Iuserland/desktop/terminal \
- *      -Iuserland/desktop/include -I. \
+ *      -Iapps/keiland/include -I. \
  *      tests/terminal-vi-width-host-test.c \
  *      userland/desktop/terminal/screen.c \
  *      userland/desktop/terminal/width.c \

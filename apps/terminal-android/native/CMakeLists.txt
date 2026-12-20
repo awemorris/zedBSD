@@ -76,7 +76,7 @@ configure_file(${MIKUTERM_VERSION_IN} ${MIKUTERM_INCLUDE}/mikuterm-version.h @ON
 add_library(mikuterm_flags INTERFACE)
 target_include_directories(mikuterm_flags INTERFACE
 	${MIKUTERM_ROOT}
-	${MIKUTERM_ROOT}/userland/desktop/include
+	${MIKUTERM_ROOT}/apps/keiland/include
 	${MIKUTERM_INCLUDE})
 target_compile_definitions(mikuterm_flags INTERFACE _GNU_SOURCE)
 target_compile_options(mikuterm_flags INTERFACE
@@ -151,7 +151,7 @@ endif()
 add_library(mikuterm SHARED ${MIKUTERM_ANDROID_SOURCES})
 target_include_directories(mikuterm PRIVATE
 	${MIKUTERM_ROOT}
-	${MIKUTERM_ROOT}/userland/desktop/include
+	${MIKUTERM_ROOT}/apps/keiland/include
 	${MIKUTERM_ROOT}/apps/libkeiland/android
 	${MIKUTERM_COMMON_DIR}
 	${MIKUTERM_INCLUDE})

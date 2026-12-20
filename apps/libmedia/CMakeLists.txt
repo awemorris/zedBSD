@@ -92,7 +92,7 @@ set_target_properties(libmedia PROPERTIES OUTPUT_NAME media)
 
 target_include_directories(libmedia PUBLIC
 	${LIBMEDIA_ROOT}
-	${LIBMEDIA_ROOT}/userland/desktop/include)
+	${LIBMEDIA_ROOT}/apps/keiland/include)
 target_include_directories(libmedia PRIVATE
 	${LIBMEDIA_ROOT}/userland/desktop/libmedia
 	${LIBMEDIA_INCLUDE}

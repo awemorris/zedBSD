@@ -198,7 +198,7 @@ endif()
 add_library(mikuterm_flags INTERFACE)
 target_include_directories(mikuterm_flags INTERFACE
 	${MIKUTERM_ROOT}
-	${MIKUTERM_ROOT}/userland/desktop/include
+	${MIKUTERM_ROOT}/apps/keiland/include
 	${MIKUTERM_INCLUDE})
 target_compile_definitions(mikuterm_flags INTERFACE
 	_WIN32_WINNT=0x0A00 WINVER=0x0A00 UNICODE _UNICODE)

@@ -22,7 +22,7 @@
  * half; at -O0 a listener reloads the argument from its own stack slot and
  * hides a wrongly extended register.  The Wayland headers are the only
  * zedBSD headers on the include path (INCLUDE is a directory of links to
- * userland/desktop/include/wayland and the wayland-client.h,
+ * include/libc/wayland and the wayland-client.h,
  * wayland-client-core.h, wayland-client-protocol.h and wayland-util.h
  * beside it; SOURCES is every .c file of userland/desktop/libwayland):
  *
