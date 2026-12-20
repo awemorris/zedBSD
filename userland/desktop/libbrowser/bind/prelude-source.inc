@@ -5590,8 +5590,7 @@ static const char prelude_source_17[] =
 	"        var t = peek(), steps = [], filter = null;\n"
 	"        if (isOp(t, '/')) {\n"
 	"          pos++;\n"
-	"          if (startsStep(peek())) parseSteps(steps);\n";
-static const char prelude_source_18[] =
+	"          if (startsStep(peek())) parseSteps(steps);\n"
 	"          return { t: 'path', abs: true, filter: null, steps: fuse(steps) };\n"
 	"        }\n"
 	"        if (isOp(t, '//')) {\n"
@@ -5602,7 +5601,8 @@ static const char prelude_source_18[] =
 	"        }\n"
 	"        if (t.k === 'str' || t.k === 'num' || isOp(t, '(') || (t.k === 'name' && isOp(peek(1), '(') && !NODE_TYPES.hasOwnProperty(t.v))) {\n"
 	"          filter = parsePrimary();\n"
-	"          var preds = parsePreds();\n"
+	"          var preds = parsePreds();\n";
+static const char prelude_source_18[] =
 	"          if (preds.length) filter = { t: 'filter', e: filter, preds: preds };\n"
 	"          if (eat('/')) parseSteps(steps);\n"
 	"          else if (eat('//')) { steps.push(dosStep()); parseSteps(steps); }\n"
@@ -5624,8 +5624,7 @@ static const char prelude_source_18[] =
 	"            do { args.push(parseOr()); } while (eat(','));\n"
 	"            expect(')');\n"
 	"          }\n"
-	"          spec = FUNCTIONS[t.v];\n";
-static const char prelude_source_18[] =
+	"          spec = FUNCTIONS[t.v];\n"
 	"          if (args.length < spec[0] || (spec[1] >= 0 && args.length > spec[1])) throw syntaxError(src);\n"
 	"          return { t: 'fn', name: t.v, args: args };\n"
 	"        }\n"
@@ -5977,8 +5976,7 @@ static const char prelude_source_18[] =
 	"        hidden(this, '_v', value);\n"
 	"        hidden(this, '_i', 0);\n"
 	"        hidden(this, '_o', null);\n"
-	"        hidden(this, '_bad', false);\n";
-static const char prelude_source_19[] =
+	"        hidden(this, '_bad', false);\n"
 	"        if ((type === 4 || type === 5) && value.length) watch(this, root);\n"
 	"      }\n"
 	"      get resultType() { return this._t; }\n"
@@ -5986,7 +5984,8 @@ static const char prelude_source_19[] =
 	"      get stringValue() { if (this._t !== 2) throw notA('a string'); return this._v; }\n"
 	"      get booleanValue() { if (this._t !== 3) throw notA('a boolean'); return this._v; }\n"
 	"      get singleNodeValue() {\n"
-	"        if (this._t !== 8 && this._t !== 9) throw notA('a single node');\n"
+	"        if (this._t !== 8 && this._t !== 9) throw notA('a single node');\n";
+static const char prelude_source_19[] =
 	"        return this._v.length ? this._v[0] : null;\n"
 	"      }\n"
 	"      get invalidIteratorState() { return (this._t === 4 || this._t === 5) && stale(this); }\n"
@@ -6005,8 +6004,7 @@ static const char prelude_source_19[] =
 	"    }\n"
 	"    tag(XPathResult, 'XPathResult');\n"
 	"    TYPE_NAMES.forEach(function (name, index) {\n"
-	"      var d = { value: index, writable: false, configurable: false, enumerable: true };\n";
-static const char prelude_source_19[] =
+	"      var d = { value: index, writable: false, configurable: false, enumerable: true };\n"
 	"      Object.defineProperty(XPathResult, name, d);\n"
 	"      Object.defineProperty(XPathResult.prototype, name, d);\n"
 	"    });\n"
@@ -6269,8 +6267,7 @@ static const char prelude_source_19[] =
 	"    function enforce(value, low, high, owner, method, index) {\n"
 	"      var n = Number(value);\n"
 	"      if (!isFinite(n)) throw new TypeError(\"Failed to execute '\" + method + \"' on '\" + owner + \"': Argument \" + index + \" is not a finite number.\");\n"
-	"      n = Math.trunc(n) + 0;\n";
-static const char prelude_source_20[] =
+	"      n = Math.trunc(n) + 0;\n"
 	"      if (n < low || n > high) throw new TypeError(\"Failed to execute '\" + method + \"' on '\" + owner + \"': Argument \" + index + \" is outside the range of a \" + (low === 0 ? 'unsigned ' : '') + \"long.\");\n"
 	"      return n;\n"
 	"    }\n"
@@ -6281,7 +6278,8 @@ static const char prelude_source_20[] =
 	"      n = Math.trunc(n) % 4294967296;\n"
 	"      return n < 0 ? n + 4294967296 : n + 0;\n"
 	"    }\n"
-	"    function toLong(value, owner, method, index) { return enforce(value, -2147483648, 2147483647, owner, method, index); }\n"
+	"    function toLong(value, owner, method, index) { return enforce(value, -2147483648, 2147483647, owner, method, index); }\n";
+static const char prelude_source_20[] =
 	"    // The color space of an ImageDataSettings or getImageData's settings: only sRGB is kept.\n"
 	"    function settingsSpace(settings, owner, method) {\n"
 	"      var space = 'srgb';\n"
@@ -6290,8 +6288,7 @@ static const char prelude_source_20[] =
 	"        space = String(settings.colorSpace);\n"
 	"        if (space !== 'srgb' && space !== 'display-p3') throw new TypeError(\"Failed to execute '\" + method + \"' on '\" + owner + \"': The provided value '\" + space + \"' is not a valid enum value of type PredefinedColorSpace.\");\n"
 	"        if (space === 'display-p3') throw canvasDOM(\"Failed to execute '\" + method + \"' on '\" + owner + \"': The color space 'display-p3' is not supported.\", 'NotSupportedError');\n"
-	"      }\n";
-static const char prelude_source_20[] =
+	"      }\n"
 	"      if (settings !== undefined && settings !== null && settings.pixelFormat !== undefined) {\n"
 	"        var format = String(settings.pixelFormat);\n"
 	"        if (format !== 'rgba-unorm8' && format !== 'rgba-float16') throw new TypeError(\"Failed to execute '\" + method + \"' on '\" + owner + \"': The provided value '\" + format + \"' is not a valid enum value of type ImageDataPixelFormat.\");\n"
@@ -6513,8 +6510,7 @@ static const char prelude_source_20[] =
 	"        native.canvasAttributes(this);\n"
 	"        if (n >= 2 && n < 6) throw argumentsRequired('setTransform', 6, n);\n"
 	"        if (n >= 6) list = numbers(arguments, 6);\n"
-	"        else list = matrixInit(arguments[0]);\n";
-static const char prelude_source_21[] =
+	"        else list = matrixInit(arguments[0]);\n"
 	"        if (list !== null) call(this, OP.setTransform, list);\n"
 	"      },\n"
 	"      resetTransform() { native.canvasAttributes(this); call(this, OP.setTransform, [1, 0, 0, 1, 0, 0]); },\n"
@@ -6522,7 +6518,8 @@ static const char prelude_source_21[] =
 	"      closePath() { native.canvasAttributes(this); call(this, OP.closePath, []); },\n"
 	"      moveTo: numeric('moveTo', 2, function (self, v) { call(self, OP.moveTo, v); }),\n"
 	"      lineTo: numeric('lineTo', 2, function (self, v) { call(self, OP.lineTo, v); }),\n"
-	"      quadraticCurveTo: numeric('quadraticCurveTo', 4, function (self, v) { call(self, OP.quadraticCurveTo, v); }),\n"
+	"      quadraticCurveTo: numeric('quadraticCurveTo', 4, function (self, v) { call(self, OP.quadraticCurveTo, v); }),\n";
+static const char prelude_source_21[] =
 	"      bezierCurveTo: numeric('bezierCurveTo', 6, function (self, v) { call(self, OP.bezierCurveTo, v); }),\n"
 	"      arcTo: numeric('arcTo', 5, function (self, v) {\n"
 	"        if (v[4] < 0) throw canvasDOM(\"Failed to execute 'arcTo' on '\" + O + \"': The radius provided (\" + v[4] + \") is negative.\", 'IndexSizeError');\n"
@@ -6536,8 +6533,7 @@ static const char prelude_source_21[] =
 	"        if (v === null) return;\n"
 	"        if (v[2] < 0) throw canvasDOM(\"Failed to execute 'arc' on '\" + O + \"': The radius provided (\" + v[2] + \") is negative.\", 'IndexSizeError');\n"
 	"        call(this, OP.ellipse, [v[0], v[1], v[2], v[2], 0, v[3], v[4], counterclockwise ? 1 : 0]);\n"
-	"      },\n";
-static const char prelude_source_21[] =
+	"      },\n"
 	"      ellipse(x, y, radiusX, radiusY, rotation, startAngle, endAngle, counterclockwise = false) {\n"
 	"        native.canvasAttributes(this);\n"
 	"        if (arguments.length < 7) throw argumentsRequired('ellipse', 7, arguments.length);\n"
@@ -6793,8 +6789,7 @@ static const char prelude_source_21[] =
 	"\n"
 	"    class ReadableStreamDefaultController {\n"
 	"      constructor(token, stream) {\n"
-	"        if (token !== TOKEN) throw new TypeError('Illegal constructor');\n";
-static const char prelude_source_22[] =
+	"        if (token !== TOKEN) throw new TypeError('Illegal constructor');\n"
 	"        hidden(this, '_stream', stream);\n"
 	"        hidden(this, '_queue', []);\n"
 	"        hidden(this, '_queueTotalSize', 0);\n"
@@ -6810,7 +6805,8 @@ static const char prelude_source_22[] =
 	"      }\n"
 	"      get desiredSize() { return desiredSize(this); }\n"
 	"      enqueue(chunk) {\n"
-	"        var s = this._stream, request, size = 1;\n"
+	"        var s = this._stream, request, size = 1;\n";
+static const char prelude_source_22[] =
 	"        if (this._closeRequested || s._state !== 'readable') throw new TypeError('Failed to execute \\'enqueue\\' on \\'ReadableStreamDefaultController\\': Cannot enqueue a chunk into a closed or closing stream');\n"
 	"        if (s._reader && s._reader._requests.length > 0) {\n"
 	"          request = s._reader._requests.shift();\n"
@@ -6826,8 +6822,7 @@ static const char prelude_source_22[] =
 	"        callPullIfNeeded(this);\n"
 	"      }\n"
 	"      close() {\n"
-	"        var s = this._stream;\n";
-static const char prelude_source_22[] =
+	"        var s = this._stream;\n"
 	"        if (this._closeRequested || s._state !== 'readable') throw new TypeError('Failed to execute \\'close\\' on \\'ReadableStreamDefaultController\\': The stream is not in a state that permits close');\n"
 	"        this._closeRequested = true;\n"
 	"        if (this._queue.length === 0) rsClose(s);\n"
@@ -7098,8 +7093,7 @@ static const char prelude_source_22[] =
 	"        var value = this.getAttribute('crossorigin');\n"
 	"        if (value === null) return null;\n"
 	"        return value === 'use-credentials' ? 'use-credentials' : 'anonymous';\n"
-	"      },\n";
-static const char prelude_source_23[] =
+	"      },\n"
 	"      function (value) { if (value === null) this.removeAttribute('crossorigin'); else this.setAttribute('crossorigin', String(value)); });\n"
 	"    mediaAccessor(P, 'preload',\n"
 	"      function () {\n"
@@ -7109,7 +7103,8 @@ static const char prelude_source_23[] =
 	"        return value === 'none' || value === 'metadata' ? value : 'auto';\n"
 	"      },\n"
 	"      function (value) { this.setAttribute('preload', String(value)); });\n"
-	"    mediaAccessor(P, 'networkState', function () { return mediaState(this)[1]; });\n"
+	"    mediaAccessor(P, 'networkState', function () { return mediaState(this)[1]; });\n";
+static const char prelude_source_23[] =
 	"    mediaAccessor(P, 'readyState', function () { return mediaState(this)[2]; });\n"
 	"    mediaAccessor(P, 'seeking', function () { return mediaState(this)[5] !== 0; });\n"
 	"    mediaAccessor(P, 'paused', function () { return mediaState(this)[3] !== 0; });\n"
@@ -7122,8 +7117,7 @@ static const char prelude_source_23[] =
 	"      function () { return mediaState(this)[8]; },\n"
 	"      function (value) { native.mediaCall(this, MEDIA_RATE, mediaDouble(value, 'HTMLMediaElement', 'playbackRate')); });\n"
 	"    mediaAccessor(P, 'defaultPlaybackRate',\n"
-	"      function () { return mediaState(this)[9]; },\n";
-static const char prelude_source_23[] =
+	"      function () { return mediaState(this)[9]; },\n"
 	"      function (value) { native.mediaCall(this, MEDIA_DEFAULT_RATE, mediaDouble(value, 'HTMLMediaElement', 'defaultPlaybackRate')); });\n"
 	"    mediaAccessor(P, 'preservesPitch',\n"
 	"      function () { return mediaState(this)[12] !== 0; },\n"
@@ -7417,11 +7411,11 @@ static const char prelude_source_23[] =
 	"    get mode() { return 'segments'; }\n"
 	"    set mode(value) {\n"
 	"      var mode = String(value);\n"
-	"      if (mode !== 'segments' && mode !== 'sequence') {\n";
-static const char prelude_source_24[] =
+	"      if (mode !== 'segments' && mode !== 'sequence') {\n"
 	"        throw new TypeError(\"Failed to set the 'mode' property on 'SourceBuffer': The provided value '\" + mode + \"' is not a valid enum value of type AppendMode.\");\n"
 	"      }\n"
-	"      if (this._id === 0 || this._updating) throw mseDOM(\"Failed to set the 'mode' property on 'SourceBuffer': This SourceBuffer is still processing an 'appendBuffer' or 'remove' operation, or has been removed.\", 'InvalidStateError');\n"
+	"      if (this._id === 0 || this._updating) throw mseDOM(\"Failed to set the 'mode' property on 'SourceBuffer': This SourceBuffer is still processing an 'appendBuffer' or 'remove' operation, or has been removed.\", 'InvalidStateError');\n";
+static const char prelude_source_24[] =
 	"      if (this._inSegment) throw mseDOM(\"Failed to set the 'mode' property on 'SourceBuffer': The mode may not be changed while the parser is within a media segment.\", 'InvalidStateError');\n"
 	"      if (mode === 'sequence') throw mseDOM(\"Failed to set the 'mode' property on 'SourceBuffer': The 'sequence' mode is not supported.\", 'NotSupportedError');\n"
 	"    }\n"
@@ -7433,8 +7427,7 @@ static const char prelude_source_24[] =
 	"    get timestampOffset() { return this._offset; }\n"
 	"    set timestampOffset(value) {\n"
 	"      var offset = Number(value), ms = this._parent;\n"
-	"      if (!isFinite(offset)) throw new TypeError(\"Failed to set the 'timestampOffset' property on 'SourceBuffer': The provided double value is non-finite.\");\n";
-static const char prelude_source_24[] =
+	"      if (!isFinite(offset)) throw new TypeError(\"Failed to set the 'timestampOffset' property on 'SourceBuffer': The provided double value is non-finite.\");\n"
 	"      if (this._id === 0 || this._updating) throw mseDOM(\"Failed to set the 'timestampOffset' property on 'SourceBuffer': This SourceBuffer is still processing an 'appendBuffer' or 'remove' operation, or has been removed.\", 'InvalidStateError');\n"
 	"      if (ms._state === 'ended') {\n"
 	"        ms._state = 'open';\n"
@@ -7684,8 +7677,7 @@ static const char prelude_source_24[] =
 	"  def(g, 'MediaSource', MediaSource);\n"
 	"  // The host's choice of a resource found a MediaSource: it is attached to the element when it is closed.  Answers 1 (attached) or 2 (not taken).\n"
 	"  mediaObjectSelect = function (element, object) {\n"
-	"    var id;\n";
-static const char prelude_source_25[] =
+	"    var id;\n"
 	"    if (!(object instanceof MediaSource) || object._state !== 'closed') return 2;\n"
 	"    id = native.mseAttach(element);\n"
 	"    if (id === 0) return 2;\n"
@@ -7697,7 +7689,8 @@ static const char prelude_source_25[] =
 	"    return 1;\n"
 	"  };\n"
 	"  // The element gave its MediaSource up (a load, or another source): the MediaSource closes and its SourceBuffers go.\n"
-	"  mediaDetach = function (element) {\n"
+	"  mediaDetach = function (element) {\n";
+static const char prelude_source_25[] =
 	"    var ms = mseAttached.get(element), buffers, i;\n"
 	"    if (!ms) return;\n"
 	"    mseAttached.delete(element);\n"
@@ -7724,8 +7717,7 @@ static const char prelude_source_25[] =
 	"    }\n"
 	"    mseFire(ms, 'sourceclose');\n"
 	"  };\n"
-	"  // ---- Web Authentication: navigator.credentials and PublicKeyCredential\n";
-static const char prelude_source_25[] =
+	"  // ---- Web Authentication: navigator.credentials and PublicKeyCredential\n"
 	"  // The program's authenticators answer (the natives webauthnAvailable, webauthnBegin and webauthnCancel); a program\n"
 	"  // without any has neither navigator.credentials nor the interfaces.  The request and the answer travel as records of\n"
 	"  // items (a tag byte, four bytes of length, the bytes): see bind/webauthn.c for the tags.\n"
@@ -8017,13 +8009,13 @@ static const char prelude_source_25[] =
 	"      if (this._rk !== null) r.credProps = { rk: this._rk };\n"
 	"      return r;\n"
 	"    }\n"
-	"    toJSON() {\n";
-static const char prelude_source_26[] =
+	"    toJSON() {\n"
 	"      var r = this._response, response, json;\n"
 	"      if (r instanceof AuthenticatorAttestationResponse) {\n"
 	"        response = { attestationObject: waBase64url(new Uint8Array(r.attestationObject)), authenticatorData: waBase64url(r._authData),\n"
 	"          clientDataJSON: waBase64url(new Uint8Array(r.clientDataJSON)) };\n"
-	"        if (r.getPublicKey() !== null) response.publicKey = waBase64url(new Uint8Array(r.getPublicKey()));\n"
+	"        if (r.getPublicKey() !== null) response.publicKey = waBase64url(new Uint8Array(r.getPublicKey()));\n";
+static const char prelude_source_26[] =
 	"        response.publicKeyAlgorithm = r.getPublicKeyAlgorithm();\n"
 	"        response.transports = r.getTransports();\n"
 	"      } else {\n"
@@ -8040,8 +8032,7 @@ static const char prelude_source_26[] =
 	"      json.type = this.type;\n"
 	"      return json;\n"
 	"    }\n"
-	"    static isUserVerifyingPlatformAuthenticatorAvailable() { return Promise.resolve(false); }\n";
-static const char prelude_source_26[] =
+	"    static isUserVerifyingPlatformAuthenticatorAvailable() { return Promise.resolve(false); }\n"
 	"    static isConditionalMediationAvailable() { return Promise.resolve(false); }\n"
 	"    static getClientCapabilities() {\n"
 	"      return Promise.resolve({ conditionalCreate: false, conditionalGet: false, hybridTransport: false, passkeyPlatformAuthenticator: false,\n"
