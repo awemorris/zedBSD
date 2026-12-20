@@ -38,6 +38,12 @@ enum range_field {
 struct range_point {
 	struct dom_node *node;
 	uint32_t offset;
+	/*
+	 * In a live range only: the child at the boundary's offset when the container has children, NULL at the end or in
+	 * character data. It is set by the commit and kept by the insertion, removal, split and merge notifications; a child
+	 * that left the container is detected by range_child_known and the boundary falls back to counting from the start.
+	 */
+	struct dom_node *child;
 };
 
 /* Each native range retains its creator Document and both endpoint graphs without a raw realm. */
@@ -87,16 +93,17 @@ static void range_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void range_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static int range_commit(struct range_state *state, struct range_point start, struct range_point end);
 static void range_text_split(void *context, struct dom_node *node, struct dom_node *created, uint32_t offset);
-static void range_repair_split(struct range_point *point, struct dom_node *node, struct dom_node *created, struct dom_node *parent, uint32_t offset, uint32_t index);
+static void range_repair_split(struct range_point *point, struct dom_node *node, struct dom_node *created, struct dom_node *parent, uint32_t offset);
 static void range_text_merge(void *context, struct dom_node *node, struct dom_node *merged, size_t offset);
-static void range_repair_merge(struct range_point *point, struct dom_node *node, struct dom_node *merged, struct dom_node *parent, size_t offset, uint32_t index);
+static void range_repair_merge(struct range_point *point, struct dom_node *node, struct dom_node *merged, struct dom_node *parent, size_t offset);
 static int range_insert(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int range_insert_native(struct vm_realm *realm, struct range_state *state, struct dom_node *node, struct vm_cell **roots);
 static void range_removed(void *context, struct dom_node *node);
 static void range_inserted(void *context, struct dom_node *node);
+static void range_repair_insert(struct range_point *point, struct dom_node *node, struct dom_node *parent);
 static void range_data_changed(void *context, struct dom_node *node, size_t offset, size_t removed, size_t added);
 static void range_repair_data(struct range_point *point, struct dom_node *node, size_t offset, size_t removed, size_t added);
-static void range_repair_point(struct range_point *point, struct dom_node *node, struct dom_node *parent, uint32_t index);
+static void range_repair_point(struct range_point *point, struct dom_node *node, struct dom_node *parent, size_t *index);
 static int range_create(struct vm_realm *realm, struct dom_document *document, vm_value *result);
 static int range_this(struct vm_realm *realm, vm_value receiver, struct range_state **out);
 static int range_construct(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
@@ -108,6 +115,9 @@ static struct dom_node *range_root(struct dom_node *node);
 static struct dom_node *range_ancestor(struct dom_node *left, struct dom_node *right);
 static size_t range_length(struct dom_node *node);
 static size_t range_index(struct dom_node *node);
+static struct dom_node *range_child_at(struct dom_node *container, uint32_t offset);
+static int range_child_known(const struct range_point *point);
+static int range_precedes(const struct range_point *point, struct dom_node *node);
 static int range_compare(struct range_point left, struct range_point right);
 static void range_unroot(struct vm_heap *heap, struct vm_cell **roots, unsigned count);
 static int range_startContainer(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
@@ -1666,6 +1676,10 @@ range_trace(
 	vm_heap_mark(heap, &state->document->node.cell);
 	vm_heap_mark(heap, &state->start.node->cell);
 	vm_heap_mark(heap, &state->end.node->cell);
+	if (state->start.child != NULL)
+		vm_heap_mark(heap, &state->start.child->cell);
+	if (state->end.child != NULL)
+		vm_heap_mark(heap, &state->end.child->cell);
 }
 
 /* Publishes a complete native range through its actual Document's relevant interface prototype. */
@@ -1746,6 +1760,7 @@ range_create(
 	state->document = document;
 	state->start.node = &document->node;
 	state->start.offset = 0;
+	state->start.child = NULL;
 	state->end = state->start;
 	state->subscription = NULL;
 	roots[1] = &state->cell;
@@ -2786,6 +2801,10 @@ range_commit(
 		dom_removal_set_merge(subscription, range_text_merge);
 	}
 
+	/* The children that follow the boundaries are found before the commit. */
+	start.child = range_child_at(start.node, start.offset);
+	end.child = range_child_at(end.node, end.offset);
+
 	/* No script, collector or DOM notification can run between preparation and this native commit. */
 	previous = state->subscription;
 	state->start = start;
@@ -2816,15 +2835,11 @@ range_removed(
 	if (parent == NULL)
 		return;
 
-	/* This finite implementation accepts only native uint32-representable surrounding points. */
-	index = range_index(node);
-	if (index > UINT32_MAX)
-		return;
-
 	/* Inclusive removed descendants relocate before parent offsets are decremented. */
 	state = context;
-	range_repair_point(&state->start, node, parent, (uint32_t)index);
-	range_repair_point(&state->end, node, parent, (uint32_t)index);
+	index = SIZE_MAX;
+	range_repair_point(&state->start, node, parent, &index);
+	range_repair_point(&state->end, node, parent, &index);
 
 	/* Only the weak associated node changes during notification; no list or owner count changes. */
 	dom_removal_rebind_root(state->subscription, state->start.node);
@@ -2843,22 +2858,16 @@ range_text_split(
 {
 	struct range_state *state;
 	struct dom_node *parent;
-	size_t index;
 
 	/* Detached Text keeps its containers and is repaired only by suffix data truncation. */
 	parent = node->parent;
 	if (parent == NULL)
 		return;
 
-	/* The newly inserted suffix follows the original and identifies its former trailing boundary. */
-	index = range_index(created);
-	if (index > UINT32_MAX)
-		return;
-
 	/* Both native points obey the same special split transfer independently. */
 	state = context;
-	range_repair_split(&state->start, node, created, parent, offset, (uint32_t)index);
-	range_repair_split(&state->end, node, created, parent, offset, (uint32_t)index);
+	range_repair_split(&state->start, node, created, parent, offset);
+	range_repair_split(&state->end, node, created, parent, offset);
 	dom_removal_rebind_root(state->subscription, state->start.node);
 
 	/* Succeeded: later detached adoption follows the actual post-split start container. */
@@ -2872,9 +2881,10 @@ range_repair_split(
 	struct dom_node *node,
 	struct dom_node *created,
 	struct dom_node *parent,
-	uint32_t offset,
-	uint32_t index)
+	uint32_t offset)
 {
+	size_t index;
+
 	/* Only units strictly following the split move into the new same-Document Text. */
 	if (point->node == node && point->offset > offset) {
 		point->node = created;
@@ -2882,10 +2892,20 @@ range_repair_split(
 		return;
 	}
 
+	/* Only a boundary between the parent's children can move. */
+	if (point->node != parent || point->offset == UINT32_MAX)
+		return;
+
 	/* Ordinary insertion already repaired greater parent offsets; the equal trailing offset moves once now. */
-	if (point->node == parent &&
-	    point->offset == index &&
-	    point->offset < UINT32_MAX)
+	if (range_child_known(point)) {
+		if (point->child == created) {
+			point->offset++;
+			point->child = created->next;
+		}
+		return;
+	}
+	index = range_index(created);
+	if (point->offset == index)
 		point->offset++;
 
 	/* Succeeded: unrelated, earlier and equal Text boundaries retain their original tuples. */
@@ -2902,20 +2922,16 @@ range_text_merge(
 {
 	struct range_state *state;
 	struct dom_node *parent;
-	size_t index;
 
 	/* The absorbed Text is still attached, and its position identifies the equal parent boundary. */
 	parent = merged->parent;
 	if (parent == NULL)
 		return;
-	index = range_index(merged);
-	if (index > UINT32_MAX)
-		return;
 
 	/* Both native points obey the same merge transfer independently. */
 	state = context;
-	range_repair_merge(&state->start, node, merged, parent, offset, (uint32_t)index);
-	range_repair_merge(&state->end, node, merged, parent, offset, (uint32_t)index);
+	range_repair_merge(&state->start, node, merged, parent, offset);
+	range_repair_merge(&state->end, node, merged, parent, offset);
 	dom_removal_rebind_root(state->subscription, state->start.node);
 
 	/* Succeeded: later detached adoption follows the actual post-merge start container. */
@@ -2929,9 +2945,10 @@ range_repair_merge(
 	struct dom_node *node,
 	struct dom_node *merged,
 	struct dom_node *parent,
-	size_t offset,
-	uint32_t index)
+	size_t offset)
 {
+	int equal;
+
 	/* Offsets beyond the representable range cannot be shifted. */
 	if (offset > UINT32_MAX)
 		return;
@@ -2946,9 +2963,16 @@ range_repair_merge(
 	}
 
 	/* The parent boundary at the absorbed Text lands at the join; later boundaries follow the removal. */
-	if (point->node == parent && point->offset == index) {
+	if (point->node != parent)
+		return;
+	if (range_child_known(point))
+		equal = point->child == merged;
+	else
+		equal = point->offset == range_index(merged);
+	if (equal) {
 		point->node = node;
 		point->offset = (uint32_t)offset;
+		point->child = NULL;
 	}
 
 	/* Succeeded: unrelated boundaries retain their original tuples. */
@@ -2963,30 +2987,16 @@ range_inserted(
 {
 	struct range_state *state;
 	struct dom_node *parent;
-	size_t index;
 
 	/* Completed links provide the ordinary insertion position without visible script properties. */
 	parent = node->parent;
 	if (parent == NULL)
 		return;
 
-	/* Count preceding ordinary siblings only after the actual parent is known. */
-	index = range_index(node);
-	if (index > UINT32_MAX)
-		return;
-
 	/* Equal offsets stay before the new child; a following representable start gains one sibling. */
 	state = context;
-	if (state->start.node == parent &&
-	    state->start.offset > index &&
-	    state->start.offset < UINT32_MAX)
-		state->start.offset++;
-
-	/* The end obeys the same strict comparison independently of the start. */
-	if (state->end.node == parent &&
-	    state->end.offset > index &&
-	    state->end.offset < UINT32_MAX)
-		state->end.offset++;
+	range_repair_insert(&state->start, node, parent);
+	range_repair_insert(&state->end, node, parent);
 
 	/* Succeeded: endpoint containers and the token's weak root association remain unchanged. */
 	return;
@@ -3055,7 +3065,7 @@ range_repair_point(
 	struct range_point *point,
 	struct dom_node *node,
 	struct dom_node *parent,
-	uint32_t index)
+	size_t *index)
 {
 	struct dom_node *ancestor;
 
@@ -3064,8 +3074,13 @@ range_repair_point(
 	while (ancestor != NULL) {
 		/* Inclusive descendants become the old parent's position before the removed child. */
 		if (ancestor == node) {
+			if (*index == SIZE_MAX)
+				*index = range_index(node);
+			if (*index > UINT32_MAX)
+				return;
 			point->node = parent;
-			point->offset = index;
+			point->offset = (uint32_t)*index;
+			point->child = node->next;
 			return;
 		}
 
@@ -3073,12 +3088,111 @@ range_repair_point(
 		ancestor = ancestor->parent;
 	}
 
+	/* Only a boundary between the parent's children can move. */
+	if (point->node != parent)
+		return;
+
+	/* The boundary before the removed child now precedes its next sibling. */
+	if (point->child == node) {
+		point->child = node->next;
+		return;
+	}
+
 	/* Offsets after this child lose one preceding sibling; equal or earlier offsets do not. */
-	if (point->node == parent && point->offset > index)
+	if (range_precedes(point, node))
 		point->offset--;
 
 	/* Succeeded: unrelated containers and offsets keep their original boundary point. */
 	return;
+}
+
+/* Shifts a boundary between the parent's children that follows the inserted child. */
+static void
+range_repair_insert(
+	struct range_point *point,
+	struct dom_node *node,
+	struct dom_node *parent)
+{
+	/* Only a representable boundary between the parent's children can move. */
+	if (point->node != parent || point->offset == UINT32_MAX)
+		return;
+
+	/* A child put right before the boundary's child stays after the boundary. */
+	if (range_child_known(point) && node->next == point->child) {
+		point->child = node;
+		return;
+	}
+
+	/* A child put before the boundary moves it by one. */
+	if (range_precedes(point, node))
+		point->offset++;
+}
+
+/* Finds the child after a boundary between children, NULL at the end or in character data. */
+static struct dom_node *
+range_child_at(
+	struct dom_node *container,
+	uint32_t offset)
+{
+	struct dom_node *child;
+
+	if (dom_is_character_data(container))
+		return NULL;
+	child = container->first_child;
+	while (child != NULL && offset != 0) {
+		child = child->next;
+		offset--;
+	}
+	return child;
+}
+
+/* Reports whether a boundary's recorded child is still one of its container's children. */
+static int
+range_child_known(
+	const struct range_point *point)
+{
+	if (point->child == NULL)
+		return 1;
+	return point->child->parent == point->node;
+}
+
+/* Reports whether a child of the boundary's container has an index below the boundary's offset. */
+static int
+range_precedes(
+	const struct range_point *point,
+	struct dom_node *node)
+{
+	struct dom_node *forward;
+	struct dom_node *ahead;
+	uint32_t remaining;
+	int known;
+
+	known = range_child_known(point);
+	ahead = NULL;
+	if (known) {
+		if (point->child == node)
+			return 0;
+		if (point->child == NULL)
+			return 1;
+		ahead = node->next;
+	}
+	forward = point->node->first_child;
+	remaining = point->offset;
+	for (;;) {
+		if (known) {
+			if (ahead == point->child)
+				return 1;
+			if (ahead == NULL)
+				return 0;
+			ahead = ahead->next;
+		}
+		if (remaining == 0 || forward == NULL)
+			return 0;
+		if (forward == node)
+			return 1;
+		forward = forward->next;
+		remaining--;
+	}
 }
 
 /* Finds a current ordinary root without crossing a Document or separate template fragment. */

@@ -1645,6 +1645,7 @@ node_normalize(
 	struct vm_cell *root_cell;
 	size_t length;
 	size_t added;
+	int removed;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -1692,11 +1693,15 @@ node_normalize(
 			added = other->data.length;
 			if (added != 0) {
 				status = bind_character_data_replace(node, length, 0, other->data.data, added);
-				if (status != 0)
+
+				/* The characters stay joined when only the record failed, so the merge is finished first. */
+				if (status != 0 && text->data.length == length)
 					break;
 			}
 			dom_merge_notify(node->document, node, sibling, length);
-			status = bind_remove_node(window, sibling);
+			removed = bind_remove_node(window, sibling);
+			if (status == 0)
+				status = removed;
 			if (status != 0)
 				break;
 			length += added;
