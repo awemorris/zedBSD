@@ -634,7 +634,7 @@ timer_add(
 	memset(&timer, 0, sizeof(timer));
 	timer.id = window->next_timer_id;
 	timer.repeat = repeat;
-	timer.due = window->now + delay;
+	timer.due = bind_window_current_time(window) + delay;
 	timer.interval = delay;
 
 	/* Repeating timers retain the established minimum period. */

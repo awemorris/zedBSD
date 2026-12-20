@@ -397,6 +397,14 @@ static const struct x64_form x64_forms[] = {
 	{ "nop", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0x90, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
 	{ "mfence", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 3, { 0x0F, 0xAE, 0xF0 }, X64_MODRM_NONE, -1, -1, -1 },
 
+	/*
+	 * Values referenced: [SDM2] Vol.2 CPUID, RDTSC and XGETBV instruction
+	 * pages, Opcode tables (0F A2, 0F 31, 0F 01 D0).
+	 */
+	{ "cpuid", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0xA2, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "rdtsc", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x31, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "xgetbv", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 3, { 0x0F, 0x01, 0xD0 }, X64_MODRM_NONE, -1, -1, -1 },
+
 	/* Values referenced: [SDM2] Vol.2 XCHG, XADD and CMPXCHG instruction pages, Opcode tables (86 /r, 87 /r, 0F C0 /r, 0F C1 /r, 0F B0 /r, 0F B1 /r). */
 	{ "xchgb", 2, { X64F_R8, X64F_RM8, X64F_NONE }, 0, 0x00, 0, 1, { 0x86, 0x00, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
 	{ "xchgw", 2, { X64F_R16, X64F_RM16, X64F_NONE }, 2, 0x00, 0, 1, { 0x87, 0x00, 0x00 }, X64_MODRM_REG, 0, 1, -1 },

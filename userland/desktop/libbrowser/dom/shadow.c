@@ -153,6 +153,68 @@ dom_flat_parent(
 	return parent;
 }
 
+/*
+ * Reports the parent of a node in the path of an event: the slot a node is assigned to, the host of a
+ * shadow root (but not for an event that is not composed, at the root of the tree of its first target),
+ * and the parent otherwise.
+ */
+struct dom_node *
+dom_event_parent(
+	const struct dom_node *node,
+	const struct dom_node *origin,
+	int composed)
+{
+	struct dom_element *slot;
+	struct dom_shadow_root *shadow;
+
+	shadow = dom_shadow_of(node);
+	if (shadow != NULL) {
+		if (!composed && node == dom_tree_root(origin))
+			return NULL;
+		return &shadow->host->node;
+	}
+	slot = dom_slot_of(node);
+	if (slot != NULL)
+		return &slot->node;
+	return node->parent;
+}
+
+/* Tells whether a is a shadow-including inclusive ancestor of b. */
+int
+dom_shadow_including_ancestor(
+	const struct dom_node *a,
+	const struct dom_node *b)
+{
+	while (b != NULL) {
+		if (b == a)
+			return 1;
+		if (b->parent != NULL)
+			b = b->parent;
+		else
+			b = dom_shadow_of(b) != NULL ? &dom_shadow_of(b)->host->node : NULL;
+	}
+	return 0;
+}
+
+/*
+ * Retargets a against b: a, or the host of a's tree, repeated while the root of that tree is a shadow
+ * root that is not a shadow-including inclusive ancestor of b.
+ */
+struct dom_node *
+dom_retarget(
+	struct dom_node *a,
+	const struct dom_node *b)
+{
+	struct dom_node *root;
+
+	for (;;) {
+		root = dom_tree_root(a);
+		if (dom_shadow_of(root) == NULL || dom_shadow_including_ancestor(root, b))
+			return a;
+		a = &dom_shadow_of(root)->host->node;
+	}
+}
+
 /* Tells whether a node is in its document's shadow-including tree. */
 int
 dom_is_connected(

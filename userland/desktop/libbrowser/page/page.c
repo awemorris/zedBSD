@@ -265,6 +265,8 @@ page_destroy(
 		layout_release(&page->layout);
 	if (page->previous_laid_out)
 		layout_release(&page->previous_layout);
+	if (page->transition_on)
+		layout_transition_release(&page->transition);
 	if (page->text_open)
 		text_system_close(&page->text);
 	page_media_release(page);
@@ -430,6 +432,9 @@ page_finish_html(
 	if (error != 0)
 		return error;
 	error = page_deferred_run(page);
+	if (error != 0)
+		return error;
+	error = page_scripts_run_ready(page);
 	if (error != 0)
 		return error;
 	error = page_modules_run(page, NULL);
@@ -919,6 +924,10 @@ page_load_waiting(
 	if (page_fonts_pending(page))
 		return 1;
 	if (page_images_pending(page))
+		return 1;
+
+	/* The parser-inserted async scripts. */
+	if (page_scripts_pending(page))
 		return 1;
 
 	/* None. */

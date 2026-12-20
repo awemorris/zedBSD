@@ -2442,6 +2442,7 @@ frame_load_inline(
 	struct wb_buffer location;
 	struct wb_buffer final;
 	struct wb_buffer bytes;
+	struct wb_buffer content_type;
 	struct wb_units units;
 	int status;
 	int failed;
@@ -2504,6 +2505,7 @@ frame_load_inline(
 		wb_buffer_init(&location);
 		wb_buffer_init(&final);
 		wb_buffer_init(&bytes);
+		wb_buffer_init(&content_type);
 		wb_units_init(&units);
 		memset(&base, 0, sizeof(base));
 		memset(&parsed, 0, sizeof(parsed));
@@ -2515,11 +2517,11 @@ frame_load_inline(
 		if (error == 0)
 			error = net_url_serialize(&parsed, 0, &location);
 		if (error == 0)
-			error = page_fetch_now(page, wb_buffer_string(&location), NET_FETCH_SCRIPT, &bytes, &final, &status);
+			error = page_fetch_now(page, wb_buffer_string(&location), NET_FETCH_SCRIPT, &bytes, &final, &content_type, &status);
 		if (error == 0 && (status < 200 || status > 299))
 			error = EINVAL;
 		if (error == 0)
-			error = page_script_decode_text(script, NULL, 0, bytes.data, bytes.length, &units);
+			error = page_script_decode_text(script, wb_buffer_string(&content_type), content_type.length, bytes.data, bytes.length, &units);
 
 		/* A source that could not be read is the script's failure: it hears error, and does not run. */
 		failed = 0;
@@ -2547,6 +2549,7 @@ frame_load_inline(
 		wb_buffer_release(&location);
 		wb_buffer_release(&final);
 		wb_buffer_release(&bytes);
+		wb_buffer_release(&content_type);
 		wb_units_release(&units);
 
 		/* A script that cannot be fetched, or fails, is only that script's failure. */

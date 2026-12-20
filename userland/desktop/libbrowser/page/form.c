@@ -1301,8 +1301,8 @@ form_changed(
 	/* The control is painted again with its new value. */
 	page->focus_generation++;
 
-	/* input, which bubbles and cannot be canceled. */
-	error = bind_fire_event(page_input_window(page, &element->node), &element->node, "input", BIND_EVENT_BUBBLES, &canceled);
+	/* input, which bubbles, is composed and cannot be canceled. */
+	error = bind_fire_event(page_input_window(page, &element->node), &element->node, "input", BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED, &canceled);
 	if (error != 0)
 		return error;
 
@@ -1446,8 +1446,8 @@ form_toggle(
 	/* The control is painted again. */
 	page->focus_generation++;
 
-	/* input and change, which bubble. */
-	error = bind_fire_event(page_input_window(page, &element->node), &element->node, "input", BIND_EVENT_BUBBLES, &canceled);
+	/* input and change, which bubble; only input is composed. */
+	error = bind_fire_event(page_input_window(page, &element->node), &element->node, "input", BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED, &canceled);
 	if (error != 0)
 		return error;
 	error = bind_fire_event(page_input_window(page, &element->node), &element->node, "change", BIND_EVENT_BUBBLES, &canceled);

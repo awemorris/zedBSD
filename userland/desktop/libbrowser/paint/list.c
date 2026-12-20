@@ -4702,6 +4702,8 @@ list_vt_image(
 	const struct paint_snapshot *snapshot;
 	struct paint_item item;
 	struct paint_glyph *glyphs;
+	struct img_bitmap *record;
+	struct css_filter *filters;
 	struct layout_rect from;
 	layout_unit dx;
 	layout_unit dy;
@@ -4757,6 +4759,25 @@ list_vt_image(
 				memcpy(glyphs, item.glyphs, item.glyph_count * sizeof(*glyphs));
 				item.glyphs = glyphs;
 			}
+			/* The record and the filters move into the list's arena: the snapshot may go (and the canvas it shows with it) before the list does. */
+			if (item.image != NULL) {
+				record = wb_arena_alloc(&walk->list->arena, sizeof(*record));
+				if (record == NULL) {
+					walk->error = ENOMEM;
+					return;
+				}
+				*record = *item.image;
+				item.image = record;
+			}
+			if (item.filter_count > 0 && item.filters != NULL) {
+				filters = wb_arena_alloc(&walk->list->arena, (size_t)item.filter_count * sizeof(*filters));
+				if (filters == NULL) {
+					walk->error = ENOMEM;
+					return;
+				}
+				memcpy(filters, item.filters, (size_t)item.filter_count * sizeof(*filters));
+				item.filters = filters;
+			}
 			error = wb_vector_push(&walk->list->items, &item);
 			if (error != 0)
 				walk->error = error;
@@ -4769,6 +4790,121 @@ list_vt_image(
 		}
 	}
 	list_vt_remap(walk->list, first, &from, dx + left, dy + top, width, height);
+}
+
+/*
+ * Makes an image record of a snapshot's own for a bitmap an item shows: pixels it holds are held by the record
+ * too; a bitmap without pixels (a video's stand-in) is copied as it is; pixels that live in the list's arena are
+ * copied into a bitmap of their own.  0, or an error (the record is then empty).
+ */
+static int
+snapshot_image(
+	struct img_bitmap *own,
+	const struct img_bitmap *bitmap)
+{
+	int error;
+
+	if (bitmap->hold != NULL) {
+		*own = *bitmap;
+		own->hold = img_hold_retain(bitmap);
+		return 0;
+	}
+	if (bitmap->pixels == NULL) {
+		*own = *bitmap;
+		return 0;
+	}
+	error = img_bitmap_create(own, bitmap->width, bitmap->height);
+	if (error != 0)
+		return error;
+	memcpy(own->pixels, bitmap->pixels, (size_t)bitmap->width * (size_t)bitmap->height * sizeof(*own->pixels));
+	own->no_ratio = bitmap->no_ratio;
+	own->has_natural = bitmap->has_natural;
+	own->natural_width = bitmap->natural_width;
+	own->natural_height = bitmap->natural_height;
+	own->vector = bitmap->vector;
+	own->layer = bitmap->layer;
+	return 0;
+}
+
+/*
+ * Makes the images and the filters the items of a snapshot point at the snapshot's own, so that nothing of the
+ * list they were painted into is needed any more.  Items that show the same bitmap (the tiles of a repeated
+ * background) share one record of the snapshot's; an item whose bitmap cannot be kept is left out.  0, or ENOMEM.
+ */
+static int
+snapshot_own(
+	struct paint_snapshot *snapshot)
+{
+	struct snapshot_seen {
+		const struct img_bitmap *source;
+		struct img_bitmap *own;
+	} *seen;
+	struct paint_item *item;
+	size_t images;
+	size_t filters;
+	size_t used;
+	size_t index;
+	size_t kept;
+	size_t slots;
+	size_t slot;
+	int error;
+
+	images = 0;
+	filters = 0;
+	for (index = 0; index < snapshot->count; index++) {
+		item = &snapshot->items[index];
+		if (item->image != NULL)
+			images++;
+		if (item->filters != NULL && item->filter_count > 0)
+			filters += (size_t)item->filter_count;
+	}
+	snapshot->images = calloc(images == 0 ? 1 : images, sizeof(*snapshot->images));
+	snapshot->filters = calloc(filters == 0 ? 1 : filters, sizeof(*snapshot->filters));
+
+	/* The bitmaps seen so far, by address (open addressing; a record NULL is a bitmap that could not be kept). */
+	slots = 16;
+	while (slots < images * 2)
+		slots *= 2;
+	seen = calloc(slots, sizeof(*seen));
+	if (snapshot->images == NULL || snapshot->filters == NULL || seen == NULL) {
+		free(seen);
+		return ENOMEM;
+	}
+	used = 0;
+	kept = 0;
+	for (index = 0; index < snapshot->count; index++) {
+		item = &snapshot->items[index];
+		if (item->filters != NULL && item->filter_count > 0) {
+			memcpy(&snapshot->filters[used], item->filters, (size_t)item->filter_count * sizeof(*item->filters));
+			item->filters = &snapshot->filters[used];
+			used += (size_t)item->filter_count;
+			snapshot->filter_count = used;
+		}
+		if (item->image != NULL) {
+			slot = (size_t)(((uintptr_t)item->image >> 4) * 0x9e3779b1U) & (slots - 1);
+			while (seen[slot].source != NULL && seen[slot].source != item->image)
+				slot = (slot + 1) & (slots - 1);
+			if (seen[slot].source == NULL) {
+				seen[slot].source = item->image;
+				error = snapshot_image(&snapshot->images[snapshot->image_count], item->image);
+				if (error == ENOMEM) {
+					free(seen);
+					return error;
+				}
+				if (error == 0)
+					seen[slot].own = &snapshot->images[snapshot->image_count++];
+			}
+			if (seen[slot].own == NULL)
+				continue;
+			item->image = seen[slot].own;
+		}
+		if (kept != index)
+			snapshot->items[kept] = *item;
+		kept++;
+	}
+	snapshot->count = kept;
+	free(seen);
+	return 0;
 }
 
 /*
@@ -4840,6 +4976,12 @@ paint_transition_capture(
 	}
 	snapshot->count = list.items.count;
 	snapshot->glyph_count = glyphs;
+	error = snapshot_own(snapshot);
+	if (error != 0) {
+		paint_snapshot_release(snapshot);
+		paint_release(&list);
+		return error;
+	}
 	if (box == NULL) {
 		snapshot->x = 0;
 		snapshot->y = 0;
@@ -4865,8 +5007,14 @@ void
 paint_snapshot_release(
 	struct paint_snapshot *snapshot)
 {
+	size_t index;
+
 	if (snapshot == NULL)
 		return;
+	for (index = 0; index < snapshot->image_count; index++)
+		img_bitmap_release(&snapshot->images[index]);
+	free(snapshot->images);
+	free(snapshot->filters);
 	free(snapshot->items);
 	free(snapshot->glyphs);
 	free(snapshot);
