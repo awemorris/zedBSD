@@ -54,8 +54,11 @@ build_variant b "-DRT_FORCE_PAIR" "-DRT_FORCE_PAIR"
 build_variant c "-DRT_FORCE_PAIR" "-DRT_TEST_CALL_INT128"
 
 # The 64-bit division member defines the same names as the C library's file.
-$cc $cflags -c -o "$work/libc-int64.o" "$root/src/libc/int64.c" 2>/dev/null || \
+# That file is not part of the runtime, so it is compiled with the strict flags first and, if they reject it, plainly with a warning.
+if ! $cc $cflags -c -o "$work/libc-int64.o" "$root/src/libc/int64.c" > "$work/libc-int64.log" 2>&1; then
+	echo "rt-test: warning: libc int64.c is rejected by the strict flags ($(grep -c 'error:' "$work/libc-int64.log") errors, see $work/libc-int64.log); compiling it with -std=c11 -O1 only" >&2
 	$cc -std=c11 -O1 -c -o "$work/libc-int64.o" "$root/src/libc/int64.c" || fail "compile libc int64.c"
+fi
 nm -g --defined-only "$work/a/rt-int64-div.o" | awk '{ print $3 }' | sort > "$work/names-rt-int64-div.txt"
 nm -g --defined-only "$work/libc-int64.o" | awk '{ print $3 }' | sort > "$work/names-libc-int64.txt"
 if ! diff "$work/names-rt-int64-div.txt" "$work/names-libc-int64.txt" > "$work/names-diff.txt"; then

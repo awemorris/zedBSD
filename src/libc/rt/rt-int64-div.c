@@ -13,11 +13,11 @@
  * the program never sees one name defined twice.  The remaining 64-bit
  * functions are in a member of their own.
  *
- * Division by zero follows the RISC-V rule: an unsigned quotient has every
- * bit set, a signed quotient is -1, and the remainder is the dividend.  The
- * most negative value divided by -1 gives the most negative value and a zero
- * remainder.  A shift count of 64 or more gives zero, or the sign for an
- * arithmetic right shift.  A negative count is out of range as well.
+ * Dividing by zero gives an unsigned quotient with every bit set, a signed
+ * quotient of -1, and the dividend as the remainder.  The most negative
+ * value divided by -1 gives the most negative value and a zero remainder.  A
+ * shift count of 64 or more gives zero, or the sign for an arithmetic right
+ * shift.  A negative count is out of range as well.
  */
 
 #include <stdint.h>
@@ -52,7 +52,7 @@ __udivdi3(
 	uint64_t quotient;
 
 	/* Divides with the shared helper. */
-	quotient = rt_u64_divmod(numerator, denominator, 0);
+	quotient = rt_u64_divmod(numerator, denominator, NULL);
 
 	/* Reports the quotient. */
 	return quotient;
@@ -152,7 +152,7 @@ __divmoddi4(
 	quotient = divide_signed(numerator, denominator, &rest);
 
 	/* Hands the remainder back when the caller wants it. */
-	if (remainder != 0)
+	if (remainder != NULL)
 		*remainder = rest;
 
 	/* Reports the quotient. */
@@ -319,7 +319,12 @@ divide_signed(
 	uint64_t rest;
 	int negative;
 
-	/* A zero divisor gives -1 and leaves the dividend as the remainder. */
+	/*
+	 * A zero divisor gives -1 and leaves the dividend as the remainder.
+	 *
+	 * Values referenced: RISC-V Unprivileged ISA, M extension, division
+	 * operations (DIV by zero gives -1 and REM by zero gives the dividend).
+	 */
 	if (denominator == 0) {
 		*remainder = numerator;
 

@@ -68,8 +68,7 @@ __mulodi4(
 	/* Multiplies the magnitudes in full, so the exact product is known. */
 	left_magnitude = magnitude(left);
 	right_magnitude = magnitude(right);
-	product_low = rt_u64_mul_low(left_magnitude, right_magnitude);
-	product_high = rt_u64_mul_high(left_magnitude, right_magnitude);
+	product_low = rt_u64_mul_wide(left_magnitude, right_magnitude, &product_high);
 
 	/* The product is negative when exactly one factor is. */
 	negative = 0;
@@ -94,7 +93,7 @@ __mulodi4(
 	result = (int64_t)product_low;
 
 	/* Hands the overflow flag back when the caller wants it. */
-	if (overflow != 0)
+	if (overflow != NULL)
 		*overflow = overflowed;
 
 	/* Reports the truncated product. */

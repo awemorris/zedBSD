@@ -25,6 +25,9 @@
 /* Forward declarations. */
 static uint64_t multiply_halves(uint32_t left, uint32_t right);
 static uint64_t multiply_wide(uint64_t left, uint64_t right, uint64_t *high);
+#if RT_BUILD_128
+static int count_leading_zeros(struct rt_u128 value);
+#endif
 
 /*
  * Reports the high 64 bits of the 128-bit product of two 64-bit values.
@@ -45,6 +48,21 @@ rt_u64_mul_high(
 
 	/* Reports the upper half of the product. */
 	return high;
+}
+
+/*
+ * Multiplies two 64-bit values into a full 128-bit product.
+ *
+ * Returns the low half and stores the high half through the pointer.
+ */
+uint64_t
+rt_u64_mul_wide(
+	uint64_t left,
+	uint64_t right,
+	uint64_t *high)
+{
+	/* Multiplies the two values in full. */
+	return multiply_wide(left, right, high);
 }
 
 /*
@@ -84,18 +102,39 @@ rt_u64_divmod(
 	uint64_t rest;
 	int bit;
 
-	/* Gives a zero divisor the all-ones quotient and the dividend as remainder. */
+	/*
+	 * Gives a zero divisor the all-ones quotient and the dividend as remainder.
+	 *
+	 * Values referenced: RISC-V Unprivileged ISA, M extension, division
+	 * operations (DIVU by zero gives all ones and REMU by zero gives the
+	 * dividend).
+	 */
 	if (denominator == 0) {
-		if (remainder != 0)
+		if (remainder != NULL)
 			*remainder = numerator;
 
 		return UINT64_MAX;
 	}
 
-	/* Brings the dividend in one bit at a time, from the top, and subtracts the divisor whenever it fits. */
+	/* A dividend below the divisor gives a zero quotient and is its own remainder. */
+	if (numerator < denominator) {
+		if (remainder != NULL)
+			*remainder = numerator;
+
+		return 0;
+	}
+
+	/* Skips the leading zero bytes of the dividend: shifting them in changes neither the remainder nor the quotient. */
 	quotient = 0;
 	rest = 0;
-	for (bit = 0;
+	bit = 0;
+	while ((numerator >> 56) == 0) {
+		numerator <<= 8;
+		bit += 8;
+	}
+
+	/* Brings the rest of the dividend in one bit at a time, from the top, and subtracts the divisor whenever it fits. */
+	for (;
 	     bit < 64;
 	     bit++) {
 		/* Shifts the next top bit of the dividend into the remainder. */
@@ -111,14 +150,14 @@ rt_u64_divmod(
 	}
 
 	/* Hands the remainder back when the caller wants it. */
-	if (remainder != 0)
+	if (remainder != NULL)
 		*remainder = rest;
 
 	/* Reports the quotient. */
 	return quotient;
 }
 
-#if defined(__LP64__) || defined(_LP64)
+#if RT_BUILD_128
 
 /*
  * Splits the compiler's 128-bit unsigned type into two halves.
@@ -390,9 +429,56 @@ rt_s128_cmp(
 }
 
 /*
- * Divides one 128-bit value by another by shifting and subtracting.
+ * Counts the zero bits above the highest set bit of a nonzero 128-bit value.
+ */
+static int
+count_leading_zeros(
+	struct rt_u128 value)
+{
+	uint64_t bits;
+	int count;
+
+	/* Looks in the high half first, and in the low half when the high half is empty. */
+	count = 0;
+	bits = value.high;
+	if (bits == 0) {
+		count = 64;
+		bits = value.low;
+	}
+
+	/* Narrows the position of the top set bit by halves. */
+	if ((bits >> 32) == 0) {
+		count += 32;
+		bits <<= 32;
+	}
+	if ((bits >> 48) == 0) {
+		count += 16;
+		bits <<= 16;
+	}
+	if ((bits >> 56) == 0) {
+		count += 8;
+		bits <<= 8;
+	}
+	if ((bits >> 60) == 0) {
+		count += 4;
+		bits <<= 4;
+	}
+	if ((bits >> 62) == 0) {
+		count += 2;
+		bits <<= 2;
+	}
+	if ((bits >> 63) == 0)
+		count += 1;
+
+	/* Reports the count. */
+	return count;
+}
+
+/*
+ * Divides one 128-bit value by another.
  *
- * A zero divisor gives a quotient with every bit set and leaves the dividend
+ * Values that fit in 64 bits use the processor's division; the others are
+ * divided by shifting and subtracting.  A zero divisor gives a quotient with every bit set and leaves the dividend
  * as the remainder.  The remainder pointer may be null.
  */
 struct rt_u128
@@ -403,35 +489,91 @@ rt_u128_divmod(
 {
 	struct rt_u128 quotient;
 	struct rt_u128 rest;
+	uint64_t rest_low;
+	uint64_t carry;
+	uint64_t take;
 	int bit;
+	int lead;
 
-	/* Gives a zero divisor the all-ones quotient and the dividend as remainder. */
-	if (denominator.low == 0 && denominator.high == 0) {
+	/*
+	 * Gives a zero divisor the all-ones quotient and the dividend as remainder.
+	 *
+	 * Values referenced: RISC-V Unprivileged ISA, M extension, division
+	 * operations (DIVU by zero gives all ones and REMU by zero gives the
+	 * dividend).
+	 */
+	if ((denominator.low | denominator.high) == 0) {
 		quotient.low = UINT64_MAX;
 		quotient.high = UINT64_MAX;
-		if (remainder != 0)
+		if (remainder != NULL)
 			*remainder = numerator;
 
 		return quotient;
 	}
 
-	/* Uses the 64-bit division when both values fit in 64 bits. */
-	if (numerator.high == 0 && denominator.high == 0) {
+	/* A dividend below the divisor gives a zero quotient and is its own remainder. */
+	if (rt_u128_cmp(numerator, denominator) < 0) {
+		quotient.low = 0;
 		quotient.high = 0;
+		if (remainder != NULL)
+			*remainder = numerator;
+
+		return quotient;
+	}
+
+	/* Uses the processor's own 64-bit division when both values fit in 64 bits. */
+	if ((numerator.high | denominator.high) == 0) {
+		quotient.low = numerator.low / denominator.low;
+		quotient.high = 0;
+		rest.low = numerator.low % denominator.low;
 		rest.high = 0;
-		quotient.low = rt_u64_divmod(numerator.low, denominator.low, &rest.low);
-		if (remainder != 0)
+		if (remainder != NULL)
 			*remainder = rest;
 
 		return quotient;
 	}
 
-	/* Brings the dividend in one bit at a time, from the top, and subtracts the divisor whenever it fits. */
+	/*
+	 * A divisor that fits in 64 bits: the high half of the dividend divides
+	 * with the processor's division, then the low half comes in bit by bit
+	 * with a remainder that needs only 64 bits and one carry.
+	 */
+	if (denominator.high == 0) {
+		quotient.high = numerator.high / denominator.low;
+		rest_low = numerator.high % denominator.low;
+		quotient.low = 0;
+		for (bit = 0;
+		     bit < 64;
+		     bit++) {
+			/* Shifts the next top bit of the dividend into the remainder, keeping the bit that falls off the top. */
+			carry = rest_low >> 63;
+			rest_low = (rest_low << 1) | (numerator.low >> 63);
+			numerator.low <<= 1;
+			quotient.low <<= 1;
+
+			/* Takes the divisor out of the remainder when it fits, which it always does after a carry; no branch, as the outcome is unpredictable. */
+			take = carry | (uint64_t)(rest_low >= denominator.low);
+			rest_low -= denominator.low & ((uint64_t)0 - take);
+			quotient.low |= take;
+		}
+		rest.low = rest_low;
+		rest.high = 0;
+		if (remainder != NULL)
+			*remainder = rest;
+
+		return quotient;
+	}
+
+	/* Skips the leading zero bits of the dividend: shifting them in changes neither the remainder nor the quotient. */
+	lead = count_leading_zeros(numerator);
+	numerator = rt_u128_shl(numerator, (unsigned)lead);
+
+	/* Brings the rest of the dividend in one bit at a time, from the top, and subtracts the divisor whenever it fits. */
 	quotient.low = 0;
 	quotient.high = 0;
 	rest.low = 0;
 	rest.high = 0;
-	for (bit = 0;
+	for (bit = lead;
 	     bit < 128;
 	     bit++) {
 		/* Shifts the next top bit of the dividend into the remainder, and a zero into the quotient. */
@@ -450,7 +592,7 @@ rt_u128_divmod(
 	}
 
 	/* Hands the remainder back when the caller wants it. */
-	if (remainder != 0)
+	if (remainder != NULL)
 		*remainder = rest;
 
 	/* Reports the quotient. */

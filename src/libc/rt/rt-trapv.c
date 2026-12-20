@@ -36,7 +36,7 @@ int64_t __subvdi3(int64_t left, int64_t right);
 int64_t __mulvdi3(int64_t left, int64_t right);
 int64_t __negvdi2(int64_t value);
 int64_t __absvdi2(int64_t value);
-#if defined(__LP64__) || defined(_LP64)
+#if RT_BUILD_128
 rt_ti __addvti3(rt_ti left, rt_ti right);
 rt_ti __subvti3(rt_ti left, rt_ti right);
 rt_ti __mulvti3(rt_ti left, rt_ti right);
@@ -47,12 +47,12 @@ rt_ti __absvti2(rt_ti value);
 /* The multiplying functions this file builds on, defined in the other members. */
 int32_t __mulosi4(int32_t left, int32_t right, int *overflow);
 int64_t __mulodi4(int64_t left, int64_t right, int *overflow);
-#if defined(__LP64__) || defined(_LP64)
+#if RT_BUILD_128
 rt_ti __muloti4(rt_ti left, rt_ti right, int *overflow);
 #endif
 
 /* Forward declarations. */
-#if defined(__LP64__) || defined(_LP64)
+#if RT_BUILD_128
 static struct rt_u128 split_signed(rt_ti value);
 static rt_ti join_signed(struct rt_u128 value);
 #endif
@@ -293,7 +293,7 @@ __absvdi2(
 	return (int64_t)bits;
 }
 
-#if defined(__LP64__) || defined(_LP64)
+#if RT_BUILD_128
 
 /*
  * Adds two signed 128-bit values and ends the program on overflow.
@@ -382,8 +382,10 @@ __negvti2(
 
 	/* The most negative value has no positive counterpart. */
 	bits = split_signed(value);
-	if (bits.high == SIGN_BIT_64 && bits.low == 0)
-		rt_abort_overflow();
+	if (bits.high == SIGN_BIT_64) {
+		if (bits.low == 0)
+			rt_abort_overflow();
+	}
 
 	/* Negates in unsigned arithmetic. */
 	negated = rt_u128_neg(bits);
@@ -406,8 +408,10 @@ __absvti2(
 
 	/* The most negative value has no positive counterpart. */
 	bits = split_signed(value);
-	if (bits.high == SIGN_BIT_64 && bits.low == 0)
-		rt_abort_overflow();
+	if (bits.high == SIGN_BIT_64) {
+		if (bits.low == 0)
+			rt_abort_overflow();
+	}
 
 	/* Negates a negative value in unsigned arithmetic. */
 	magnitude = bits;

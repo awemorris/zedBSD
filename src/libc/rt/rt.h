@@ -12,6 +12,7 @@
 #ifndef RT_H
 #define RT_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 /*
@@ -33,6 +34,7 @@
 #define rt_u128_divmod __zedbsd_rt_u128_divmod
 #define rt_u64_mul_high __zedbsd_rt_u64_mul_high
 #define rt_u64_mul_low __zedbsd_rt_u64_mul_low
+#define rt_u64_mul_wide __zedbsd_rt_u64_mul_wide
 #define rt_u64_divmod __zedbsd_rt_u64_divmod
 #define rt_abort_overflow __zedbsd_rt_abort_overflow
 
@@ -51,7 +53,18 @@ struct rt_u128 {
 /*
  * The entry points take and return the compiler's 128-bit types when it has
  * them.  Without them (or when RT_FORCE_PAIR is defined) the two-half type
- * stands in, which uses the same registers for a first-argument value.
+ * stands in.
+ *
+ * Procedure referenced: System V AMD64 psABI 3.2.3 (a 128-bit integer and a
+ * two-eightbyte INTEGER aggregate go in the same two registers); AAPCS64 6.8.2
+ * (a composite of two 64-bit integers and a 128-bit integer are both passed
+ * in a register pair and returned in x0 and x1); RISC-V psABI integer calling
+ * convention (a register pair for both).
+ *
+ * That agreement holds for the little-endian x86_64, aarch64 and riscv64, and
+ * only where each 128-bit parameter starts on an even register, which is true
+ * of every entry point below.  A big-endian target orders the halves the
+ * other way, so there the two-half type is not an equal stand-in.
  */
 #if defined(__SIZEOF_INT128__) && !defined(RT_FORCE_PAIR)
 typedef unsigned __int128 rt_tu;
@@ -61,6 +74,22 @@ typedef __int128 rt_ti;
 typedef struct rt_u128 rt_tu;
 typedef struct rt_u128 rt_ti;
 #define RT_HAS_INT128 0
+#endif
+
+/*
+ * Whether the 128-bit entry points are built: only for 64-bit registers, and
+ * only when they can take the compiler's 128-bit type or the two-half type
+ * agrees with it.  A 64-bit target that is not known to be little-endian
+ * (including a compiler that does not say) gets no 128-bit functions, the
+ * same as a target with 32-bit registers.
+ */
+#if (defined(__LP64__) || defined(_LP64)) && \
+    (RT_HAS_INT128 || \
+     (defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && \
+      __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__))
+#define RT_BUILD_128 1
+#else
+#define RT_BUILD_128 0
 #endif
 
 struct rt_u128 rt_u128_from_tu(rt_tu value);
@@ -77,6 +106,7 @@ int rt_s128_cmp(struct rt_u128 a, struct rt_u128 b);		/* signed */
 struct rt_u128 rt_u128_divmod(struct rt_u128 n, struct rt_u128 d, struct rt_u128 *remainder);	/* d == 0: all ones, remainder n */
 uint64_t rt_u64_mul_high(uint64_t a, uint64_t b);			/* the high 64 bits of a*b, from 32-bit halves */
 uint64_t rt_u64_mul_low(uint64_t a, uint64_t b);			/* the low 64 bits of a*b, from 32-bit halves */
+uint64_t rt_u64_mul_wide(uint64_t a, uint64_t b, uint64_t *high);	/* the low 64 bits of a*b; the high 64 bits through the pointer */
 uint64_t rt_u64_divmod(uint64_t n, uint64_t d, uint64_t *remainder);	/* d == 0: UINT64_MAX, remainder n; uses no 64-bit division */
 void rt_abort_overflow(void);	/* calls abort(); in rt-trapv.c */
 

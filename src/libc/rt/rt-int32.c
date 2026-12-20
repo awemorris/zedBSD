@@ -8,13 +8,14 @@
 /*
  * The compiler runtime's 32-bit integer functions.
  *
- * Division by zero follows the RISC-V rule: an unsigned quotient has every
- * bit set, a signed quotient is -1, and the remainder is the dividend.  The
- * most negative value divided by -1 gives the most negative value and a zero
- * remainder.  The code uses no division and no wider arithmetic, so it never
- * calls itself on a target that has neither.
+ * Dividing by zero gives an unsigned quotient with every bit set, a signed
+ * quotient of -1, and the dividend as the remainder.  The most negative
+ * value divided by -1 gives the most negative value and a zero remainder.
+ * The code uses no division and no wider arithmetic, so it never calls
+ * itself on a target that has neither.
  */
 
+#include <stddef.h>
 #include <stdint.h>
 
 /* The sign bit of a 32-bit value. */
@@ -70,7 +71,7 @@ __udivsi3(
 	uint32_t quotient;
 
 	/* Divides with the shared unsigned routine. */
-	quotient = divide_unsigned(numerator, denominator, 0);
+	quotient = divide_unsigned(numerator, denominator, NULL);
 
 	/* Reports the quotient. */
 	return quotient;
@@ -134,7 +135,7 @@ __divmodsi4(
 	quotient = divide_signed(numerator, denominator, &rest);
 
 	/* Hands the remainder back when the caller wants it. */
-	if (remainder != 0)
+	if (remainder != NULL)
 		*remainder = rest;
 
 	/* Reports the quotient. */
@@ -207,7 +208,7 @@ __mulosi4(
 	result = (int32_t)product_low;
 
 	/* Hands the overflow flag back when the caller wants it. */
-	if (overflow != 0)
+	if (overflow != NULL)
 		*overflow = overflowed;
 
 	/* Reports the truncated product. */
@@ -371,9 +372,15 @@ divide_unsigned(
 	uint32_t rest;
 	int bit;
 
-	/* Gives a zero divisor the all-ones quotient and the dividend as remainder. */
+	/*
+	 * Gives a zero divisor the all-ones quotient and the dividend as remainder.
+	 *
+	 * Values referenced: RISC-V Unprivileged ISA, M extension, division
+	 * operations (DIVU by zero gives all ones and REMU by zero gives the
+	 * dividend).
+	 */
 	if (denominator == 0) {
-		if (remainder != 0)
+		if (remainder != NULL)
 			*remainder = numerator;
 
 		return UINT32_MAX;
@@ -398,7 +405,7 @@ divide_unsigned(
 	}
 
 	/* Hands the remainder back when the caller wants it. */
-	if (remainder != 0)
+	if (remainder != NULL)
 		*remainder = rest;
 
 	/* Reports the quotient. */
@@ -420,7 +427,12 @@ divide_signed(
 	uint32_t rest;
 	int negative;
 
-	/* A zero divisor gives -1 and leaves the dividend as the remainder. */
+	/*
+	 * A zero divisor gives -1 and leaves the dividend as the remainder.
+	 *
+	 * Values referenced: RISC-V Unprivileged ISA, M extension, division
+	 * operations (DIV by zero gives -1 and REM by zero gives the dividend).
+	 */
 	if (denominator == 0) {
 		*remainder = numerator;
 

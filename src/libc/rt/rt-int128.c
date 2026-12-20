@@ -13,18 +13,18 @@
  * 64-bit halves, and does the arithmetic on the halves, so the code never
  * asks the compiler for a 128-bit operation.
  *
- * Division by zero follows the RISC-V rule: an unsigned quotient has every
- * bit set, a signed quotient is -1, and the remainder is the dividend.  The
- * most negative value divided by -1 gives the most negative value and a zero
- * remainder.  A shift count of 128 or more gives zero, or the sign for an
- * arithmetic right shift.  A negative count is out of range as well.
+ * Dividing by zero gives an unsigned quotient with every bit set, a signed
+ * quotient of -1, and the dividend as the remainder.  The most negative
+ * value divided by -1 gives the most negative value and a zero remainder.  A
+ * shift count of 128 or more gives zero, or the sign for an arithmetic right
+ * shift.  A negative count is out of range as well.
  */
-
-#if defined(__LP64__) || defined(_LP64)
 
 #include <stdint.h>
 
 #include "rt.h"
+
+#if RT_BUILD_128
 
 /* The sign bit of the high half. */
 #define SIGN_BIT_64 UINT64_C(0x8000000000000000)
@@ -94,7 +94,7 @@ __udivti3(
 	rt_tu result;
 
 	/* Divides with the shared helper. */
-	quotient = rt_u128_divmod(rt_u128_from_tu(numerator), rt_u128_from_tu(denominator), 0);
+	quotient = rt_u128_divmod(rt_u128_from_tu(numerator), rt_u128_from_tu(denominator), NULL);
 	result = rt_tu_from_u128(quotient);
 
 	/* Reports the quotient. */
@@ -165,7 +165,7 @@ __divmodti4(
 	result = join_signed(quotient);
 
 	/* Hands the remainder back when the caller wants it. */
-	if (remainder != 0)
+	if (remainder != NULL)
 		*remainder = join_signed(rest);
 
 	/* Reports the quotient. */
@@ -190,7 +190,7 @@ __udivmodti4(
 	result = rt_tu_from_u128(quotient);
 
 	/* Hands the remainder back when the caller wants it. */
-	if (remainder != 0)
+	if (remainder != NULL)
 		*remainder = rt_tu_from_u128(rest);
 
 	/* Reports the quotient. */
@@ -251,8 +251,10 @@ __muloti4(
 	product.high = rt_u64_mul_high(left_magnitude.low, right_magnitude.low);
 
 	/* Both high halves set means the product reaches past 128 bits. */
-	if (left_magnitude.high != 0 && right_magnitude.high != 0)
-		overflowed = 1;
+	if (left_magnitude.high != 0) {
+		if (right_magnitude.high != 0)
+			overflowed = 1;
+	}
 
 	/* Adds the left high half times the right low half, whose upper part would go past 128 bits. */
 	cross_low = left_magnitude.high * right_magnitude.low;
@@ -295,7 +297,7 @@ __muloti4(
 	result = join_signed(product);
 
 	/* Hands the overflow flag back when the caller wants it. */
-	if (overflow != 0)
+	if (overflow != NULL)
 		*overflow = overflowed;
 
 	/* Reports the truncated product. */
@@ -503,7 +505,7 @@ __ffsti2(
 
 	/* Gives zero its own answer. */
 	bits = rt_u128_from_tu(value);
-	if (bits.low == 0 && bits.high == 0)
+	if ((bits.low | bits.high) == 0)
 		return 0;
 
 	/* Counts from 1 instead of 0. */
@@ -643,8 +645,13 @@ divide_signed(
 	int denominator_negative;
 	int negative;
 
-	/* A zero divisor gives -1 and leaves the dividend as the remainder. */
-	if (denominator.low == 0 && denominator.high == 0) {
+	/*
+	 * A zero divisor gives -1 and leaves the dividend as the remainder.
+	 *
+	 * Values referenced: RISC-V Unprivileged ISA, M extension, division
+	 * operations (DIV by zero gives -1 and REM by zero gives the dividend).
+	 */
+	if ((denominator.low | denominator.high) == 0) {
 		quotient.low = UINT64_MAX;
 		quotient.high = UINT64_MAX;
 		*remainder = numerator;

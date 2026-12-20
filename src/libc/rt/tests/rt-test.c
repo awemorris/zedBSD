@@ -44,6 +44,9 @@
 /* The longest line of the table. */
 #define LINE_SIZE 1024
 
+/* A value no overflow flag has, which a function must overwrite. */
+#define FLAG_PATTERN (-7)
+
 /* How many mismatches are printed before the test stops printing them. */
 #define REPORT_LIMIT 20
 
@@ -258,10 +261,12 @@ static const struct entry entries[] = {
 static const struct entry *find_entry(const char *name);
 static int arity_in(enum kind kind);
 static int arity_out(enum kind kind);
+static int takes_pointer(enum kind kind);
+static int index_has_high_half(enum kind kind, int index);
 static struct value parse_hex(const char *text);
 static test_tu to_tu(struct value value);
 static struct value from_tu(test_tu value);
-static void call_entry(const struct entry *entry, const struct value *in, struct value *out);
+static void call_entry(const struct entry *entry, const struct value *in, struct value *out, int null_pointer);
 static int run_vector(char *line, long number);
 static int run_abort_case(const char *name, struct value a, struct value b);
 static int run_abort_cases(void);
@@ -357,11 +362,54 @@ arity_in(
 	enum kind kind)
 {
 	/* One input for the one-value shapes. */
-	if (kind == KIND_UNARY || kind == KIND_COUNT)
+	if (kind == KIND_UNARY)
+		return 1;
+	if (kind == KIND_COUNT)
 		return 1;
 
 	/* Two inputs for the rest. */
 	return 2;
+}
+
+/*
+ * Reports 1 when a function of this shape takes a pointer for a second result.
+ */
+static int
+takes_pointer(
+	enum kind kind)
+{
+	/* Division and overflow-checking multiplication do. */
+	if (kind == KIND_DIVMOD)
+		return 1;
+	if (kind == KIND_MULO)
+		return 1;
+
+	/* The rest do not. */
+	return 0;
+}
+
+/*
+ * Reports 1 when output number index of a 128-bit function of this shape has a high half to compare.
+ */
+static int
+index_has_high_half(
+	enum kind kind,
+	int index)
+{
+	/* The comparison and counting functions give an int. */
+	if (kind == KIND_CMP)
+		return 0;
+	if (kind == KIND_COUNT)
+		return 0;
+
+	/* The first output is a 128-bit value; the second is one only for a division. */
+	if (index == 0)
+		return 1;
+	if (kind == KIND_DIVMOD)
+		return 1;
+
+	/* The overflow flag has no high half. */
+	return 0;
 }
 
 /*
@@ -372,7 +420,9 @@ arity_out(
 	enum kind kind)
 {
 	/* A quotient and a second value for these. */
-	if (kind == KIND_DIVMOD || kind == KIND_MULO)
+	if (kind == KIND_DIVMOD)
+		return 2;
+	if (kind == KIND_MULO)
 		return 2;
 
 	/* One result for the rest. */
@@ -396,10 +446,10 @@ parse_hex(
 	     *text != '\0';
 	     text++) {
 		digit = 0;
-		if (*text >= '0' && *text <= '9')
-			digit = *text - '0';
-		if (*text >= 'a' && *text <= 'f')
+		if (*text >= 'a')
 			digit = *text - 'a' + 10;
+		else
+			digit = *text - '0';
 		value.high = (value.high << 4) | (value.low >> 60);
 		value.low = (value.low << 4) | (uint64_t)digit;
 	}
@@ -472,12 +522,18 @@ from_tu(
 
 /*
  * Calls one function with its inputs and gathers its outputs.
+ *
+ * With null_pointer set, the pointer a division or overflow-checking function
+ * takes is null, so only the returned value is gathered.  Otherwise the
+ * pointed-to value starts as a pattern no result has, so a function that
+ * leaves it unwritten is caught.
  */
 static void
 call_entry(
 	const struct entry *entry,
 	const struct value *in,
-	struct value *out)
+	struct value *out,
+	int null_pointer)
 {
 	bin32_fn bin32;
 	bin64_fn bin64;
@@ -501,6 +557,11 @@ call_entry(
 	uint32_t rest32;
 	uint64_t rest64;
 	test_tu rest128;
+	uint32_t *rest32_pointer;
+	uint64_t *rest64_pointer;
+	test_tu *rest128_pointer;
+	int *flag_pointer;
+	struct value pattern;
 	int flag;
 	int number;
 
@@ -509,10 +570,27 @@ call_entry(
 	out[0].high = 0;
 	out[1].low = 0;
 	out[1].high = 0;
-	flag = 0;
 	number = 0;
-	rest32 = 0;
-	rest64 = 0;
+
+	/* Gives the pointed-to values a pattern that no correct result has. */
+	flag = FLAG_PATTERN;
+	rest32 = UINT32_C(0xA5A5A5A5);
+	rest64 = UINT64_C(0xA5A5A5A5A5A5A5A5);
+	pattern.low = UINT64_C(0xA5A5A5A5A5A5A5A5);
+	pattern.high = UINT64_C(0xA5A5A5A5A5A5A5A5);
+	rest128 = to_tu(pattern);
+
+	/* Points at them, or at nothing when the caller asked for the null path. */
+	rest32_pointer = &rest32;
+	rest64_pointer = &rest64;
+	rest128_pointer = &rest128;
+	flag_pointer = &flag;
+	if (null_pointer != 0) {
+		rest32_pointer = NULL;
+		rest64_pointer = NULL;
+		rest128_pointer = NULL;
+		flag_pointer = NULL;
+	}
 
 	/* Calls the function the way its shape and width say. */
 	switch (entry->kind) {
@@ -531,28 +609,28 @@ call_entry(
 	case KIND_DIVMOD:
 		if (entry->width == 32) {
 			divmod32 = (divmod32_fn)entry->function;
-			out[0].low = divmod32((uint32_t)in[0].low, (uint32_t)in[1].low, &rest32);
+			out[0].low = divmod32((uint32_t)in[0].low, (uint32_t)in[1].low, rest32_pointer);
 			out[1].low = rest32;
 		} else if (entry->width == 64) {
 			divmod64 = (divmod64_fn)entry->function;
-			out[0].low = divmod64(in[0].low, in[1].low, &rest64);
+			out[0].low = divmod64(in[0].low, in[1].low, rest64_pointer);
 			out[1].low = rest64;
 		} else {
 			divmod128 = (divmod128_fn)entry->function;
-			out[0] = from_tu(divmod128(to_tu(in[0]), to_tu(in[1]), &rest128));
+			out[0] = from_tu(divmod128(to_tu(in[0]), to_tu(in[1]), rest128_pointer));
 			out[1] = from_tu(rest128);
 		}
 		break;
 	case KIND_MULO:
 		if (entry->width == 32) {
 			mulo32 = (mulo32_fn)entry->function;
-			out[0].low = mulo32((uint32_t)in[0].low, (uint32_t)in[1].low, &flag);
+			out[0].low = mulo32((uint32_t)in[0].low, (uint32_t)in[1].low, flag_pointer);
 		} else if (entry->width == 64) {
 			mulo64 = (mulo64_fn)entry->function;
-			out[0].low = mulo64(in[0].low, in[1].low, &flag);
+			out[0].low = mulo64(in[0].low, in[1].low, flag_pointer);
 		} else {
 			mulo128 = (mulo128_fn)entry->function;
-			out[0] = from_tu(mulo128(to_tu(in[0]), to_tu(in[1]), &flag));
+			out[0] = from_tu(mulo128(to_tu(in[0]), to_tu(in[1]), flag_pointer));
 		}
 		out[1].low = (uint64_t)(unsigned int)flag;
 		break;
@@ -621,6 +699,7 @@ run_vector(
 	struct value in[2];
 	struct value expected[2];
 	struct value actual[2];
+	struct value with_null[2];
 	char *saveptr;
 	char *token;
 	int inputs;
@@ -661,7 +740,7 @@ run_vector(
 	}
 
 	/* Calls the function. */
-	call_entry(entry, in, actual);
+	call_entry(entry, in, actual, 0);
 
 	/* Compares the outputs; a width of 64 or less leaves the high half unused. */
 	match = 1;
@@ -670,10 +749,21 @@ run_vector(
 	     index++) {
 		if (actual[index].low != expected[index].low)
 			match = 0;
-		if (entry->width == 128 && entry->kind != KIND_CMP && entry->kind != KIND_COUNT) {
-			if (index == 0 && actual[index].high != expected[index].high)
-				match = 0;
-			if (index == 1 && entry->kind == KIND_DIVMOD && actual[index].high != expected[index].high)
+		if (entry->width == 128) {
+			if (index_has_high_half(entry->kind, index) != 0) {
+				if (actual[index].high != expected[index].high)
+					match = 0;
+			}
+		}
+	}
+
+	/* A null pointer must not change the returned value. */
+	if (takes_pointer(entry->kind) != 0) {
+		call_entry(entry, in, with_null, 1);
+		if (with_null[0].low != expected[0].low)
+			match = 0;
+		if (entry->width == 128) {
+			if (with_null[0].high != expected[0].high)
 				match = 0;
 		}
 	}
@@ -740,7 +830,7 @@ run_abort_case(
 		limit.rlim_cur = 0;
 		limit.rlim_max = 0;
 		setrlimit(RLIMIT_CORE, &limit);
-		call_entry(entry, in, out);
+		call_entry(entry, in, out, 0);
 		_exit(0);
 	}
 
@@ -753,7 +843,12 @@ run_abort_case(
 	}
 
 	/* The function must have ended the child with SIGABRT. */
-	if (!WIFSIGNALED(status) || WTERMSIG(status) != SIGABRT) {
+	if (!WIFSIGNALED(status)) {
+		fprintf(stderr, "rt-test: %s did not abort on overflow\n", name);
+
+		return 1;
+	}
+	if (WTERMSIG(status) != SIGABRT) {
 		fprintf(stderr, "rt-test: %s did not abort on overflow\n", name);
 
 		return 1;
@@ -777,6 +872,7 @@ run_abort_cases(void)
 	struct value two;
 	struct value largest;
 	struct value smallest;
+	struct value minus_one;
 	int failures;
 	int index;
 
@@ -799,16 +895,22 @@ run_abort_cases(void)
 			largest.high = 0;
 			smallest.low = UINT64_C(0x80000000);
 			smallest.high = 0;
+			minus_one.low = UINT64_C(0xFFFFFFFF);
+			minus_one.high = 0;
 		} else if (widths[index] == 64) {
 			largest.low = UINT64_C(0x7FFFFFFFFFFFFFFF);
 			largest.high = 0;
 			smallest.low = UINT64_C(0x8000000000000000);
 			smallest.high = 0;
+			minus_one.low = UINT64_MAX;
+			minus_one.high = 0;
 		} else {
 			largest.low = UINT64_MAX;
 			largest.high = UINT64_C(0x7FFFFFFFFFFFFFFF);
 			smallest.low = 0;
 			smallest.high = UINT64_C(0x8000000000000000);
+			minus_one.low = UINT64_MAX;
+			minus_one.high = UINT64_MAX;
 		}
 
 		/* The largest value plus one overflows. */
@@ -818,6 +920,18 @@ run_abort_cases(void)
 		/* The smallest value minus one overflows. */
 		snprintf(name, sizeof(name), "__subv%s3", suffixes[index]);
 		failures += run_abort_case(name, smallest, one);
+
+		/* The smallest value plus -1 overflows the other way. */
+		snprintf(name, sizeof(name), "__addv%s3", suffixes[index]);
+		failures += run_abort_case(name, smallest, minus_one);
+
+		/* The largest value minus -1 overflows upward. */
+		snprintf(name, sizeof(name), "__subv%s3", suffixes[index]);
+		failures += run_abort_case(name, largest, minus_one);
+
+		/* The smallest value times -1 has no representation. */
+		snprintf(name, sizeof(name), "__mulv%s3", suffixes[index]);
+		failures += run_abort_case(name, smallest, minus_one);
 
 		/* The largest value times two overflows. */
 		snprintf(name, sizeof(name), "__mulv%s3", suffixes[index]);
