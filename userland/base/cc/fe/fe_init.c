@@ -350,6 +350,8 @@ init_object(
 	int is_char;
 	int is_scalar;
 	int is_designation;
+	int is_comma;
+	int is_close;
 	int status;
 
 	token = fe_peek(&ctx->lexer, 0);
@@ -410,6 +412,14 @@ init_object(
 		status = init_string(ctx, init, type, offset);
 		if (status != 0)
 			return status;
+
+		/* A comma may come before the closing brace, as after any list of initializers (C90 6.5.7). */
+		is_comma = token_is_punct(ctx, 0, FE_P_COMMA);
+		if (is_comma != 0) {
+			is_close = token_is_punct(ctx, 1, FE_P_RBRACE);
+			if (is_close != 0)
+				fe_advance(&ctx->lexer);
+		}
 
 		status = close_braces(ctx);
 		return status;
