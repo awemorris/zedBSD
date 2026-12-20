@@ -187,6 +187,7 @@ static const struct vm_native_operations module_namespace_native = {
 static void compile_release_all(struct js_compiler *compiler);
 static int compile_program(struct vm_realm *realm, struct js_program *program, struct vm_function **function, struct js_module *module, const struct js_eval_site *site, struct js_syntax_error *error);
 static void compile_eval_vars(struct js_function_compiler *fc);
+static void compile_annex_b_var(struct js_function_compiler *fc, struct js_node *node);
 static void compile_module_exports(struct js_compiler *compiler, struct js_function_info *info, struct js_module *module);
 static void compile_module_export_name(struct js_compiler *compiler, struct js_function_info *info, struct js_module *module, struct js_node *name, struct js_node *exported);
 static void compile_module_export_local(struct js_compiler *compiler, struct js_function_info *info, struct js_module *module, struct js_node *local, struct js_node *exported);
@@ -2021,7 +2022,7 @@ js_scope_enter(
 	fc->scope = scope;
 	compile_lexicals_empty(fc, scope);
 
-	/* Each function declared in the block: its closure sees the block, and its var takes it (Annex B). */
+	/* Each function declared in the block: its closure sees the block, and is the block's binding (the declaration's statement copies it to the var, Annex B). */
 	mark = fc->temp_top;
 	for (entry = scope->functions; entry != NULL; entry = entry->next) {
 		code = js_compile_function(fc->compiler, fc, entry->node, NULL, 0);
@@ -2452,6 +2453,10 @@ compile_statement(
 		compile_variables(fc, node);
 		break;
 	case JS_NODE_FUNCTION_DECLARATION:
+		/* The binding of its block was made when the block was entered; a function that also makes a var copies itself to it here. */
+		if ((node->flags & JS_FLAG_ANNEX_B_VAR) != 0U)
+			compile_annex_b_var(fc, node);
+		break;
 	case JS_NODE_EMPTY:
 	case JS_NODE_DEBUGGER:
 		/* A declaration was made by the prologue; the others do nothing. */
@@ -3941,4 +3946,59 @@ js_module_meta_object(
 	value = vm_env_slots(module->env)[module->meta_slot];
 	*meta = (struct vm_object *)vm_value_as_cell(value);
 	return 0;
+}
+
+/*
+ * Copies the function of a block's function declaration, now that the
+ * declaration is run, from its block's binding to the var of the same
+ * name (Annex B).  In sloppy eval code in a function the var is the
+ * function's: a binding of its var scope or a property of the eval var
+ * object.
+ */
+static void
+compile_annex_b_var(
+	struct js_function_compiler *fc,
+	struct js_node *node)
+{
+	struct js_binding *vars;
+	struct js_binding *binding;
+	struct js_scope *scope;
+	uint32_t mark;
+	uint32_t value;
+	uint32_t object;
+	uint32_t hops;
+	uint32_t key;
+
+	/* The function the block's binding holds. */
+	mark = fc->temp_top;
+	value = js_temp(fc);
+	js_load_binding(fc, node->text, node->text_length, value);
+
+	/* Outside eval code the var is found by name, past the block's own binding. */
+	if (fc->info->eval != JS_EVAL_FUNCTION) {
+		js_store_binding_var(fc, node, node->text, node->text_length, value);
+		fc->temp_top = mark;
+		return;
+	}
+
+	/* The var scope: the function scope out from the code whose binding holds the eval var object. */
+	vars = js_scope_resolve(fc, js_eval_name, JS_EVAL_NAME_LENGTH, &hops);
+	for (scope = fc->scope; scope != NULL && scope->with != vars; scope = scope->parent)
+		;
+	if (vars == NULL || scope == NULL)
+		js_compile_fail(fc->compiler, node, "eval code without its function's var scope");
+
+	/* The binding of the var scope, or else a property of the eval var object. */
+	binding = js_scope_find(scope, node->text, node->text_length);
+	if (binding != NULL) {
+		js_emit4(fc, VM_OP_PUT_ENV, fc->env_register, hops, binding->location, value);
+	} else {
+		object = js_temp(fc);
+		js_emit4(fc, VM_OP_EVAL_VARS, object, fc->env_register, hops, vars->location);
+		key = js_constant_key(fc, node->text, node->text_length);
+		js_emit3(fc, VM_OP_PUT_PROP, object, key, value);
+	}
+
+	/* The temporaries are free again. */
+	fc->temp_top = mark;
 }

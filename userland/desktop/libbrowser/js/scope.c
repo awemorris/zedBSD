@@ -23,10 +23,13 @@
  * for statement's head or the switch's cases they are written in, or of
  * the function's scope at the top level of its body; at the top level of
  * the program they are listed for the realm's shared record of them.  A
- * function declaration is hoisted to its function like a var (the ES5
- * practice); inside a block that has a scope it is made when the block is
- * entered, so that it sees the block's bindings, and its var then takes
- * it (Annex B).  class is left for the code pass to refuse.
+ * function declaration at the top level of a function or the program is
+ * hoisted to it like a var.  A function declaration inside a block is a
+ * binding of the block, made when the block is entered; in sloppy code,
+ * and only when no let, const, class, catch parameter or parameter of an
+ * enclosing scope has its name, the function's var takes it too when the
+ * declaration is run (Annex B).  In strict code and in a module it stays
+ * in the block.  class is left for the code pass to refuse.
  */
 
 #include "js/compile.h"
@@ -51,8 +54,22 @@ static struct js_binding *scope_find(const struct js_scope *scope, const uint16_
 static uint32_t scope_hash(const uint16_t *name, size_t length);
 static void scope_index(struct js_compiler *compiler, struct js_scope *scope);
 static struct js_binding *scope_declare(struct js_compiler *compiler, struct js_scope *scope, const uint16_t *name, size_t length, int kind);
-static void scope_declare_var(struct js_compiler *compiler, struct js_function_info *info, const uint16_t *name, size_t length);
-static void scope_declarations(struct js_compiler *compiler, struct js_function_info *info, struct js_node *list);
+struct scope_enclosing {
+	const struct scope_enclosing *outer;
+	const struct js_node *node;
+	int kind;
+};
+#define SCOPE_ENCLOSING_LIST	0
+#define SCOPE_ENCLOSING_CASES	1
+#define SCOPE_ENCLOSING_PATTERN	2
+static void scope_declare_var(struct js_compiler *compiler, struct js_function_info *info, const struct js_node *target, const uint16_t *name, size_t length);
+static void scope_declarations(struct js_compiler *compiler, struct js_function_info *info, struct js_node *list, const struct scope_enclosing *enclosing, int top);
+static int scope_is_module(const struct js_function_info *info);
+static int scope_target_has_name(const struct js_node *target, const uint16_t *name, size_t length);
+static int scope_list_declares_lexical(const struct js_node *list, const uint16_t *name, size_t length, int functions);
+static void scope_annex_b(struct js_compiler *compiler, struct js_function_info *info, struct js_node *node, const struct scope_enclosing *enclosing);
+static int scope_declare_block_function(struct js_compiler *compiler, struct js_scope *scope, struct js_node *node);
+static void scope_check_lexicals(struct js_compiler *compiler, const struct js_scope *outer, struct js_node *list);
 static void scope_declare_function(struct js_compiler *compiler, struct js_function_info *info, struct js_node *node);
 static void scope_declare_target(struct js_compiler *compiler, struct js_function_info *info, struct js_node *target);
 static void scope_visit_list(struct js_compiler *compiler, struct js_scope *scope, struct js_node *list);
@@ -78,7 +95,7 @@ static void scope_visit_switch(struct js_compiler *compiler, struct js_scope *sc
 static int scope_is_lexical(const struct js_node *node);
 static void scope_visit_parameters(struct js_compiler *compiler, struct js_function_info *info);
 static void scope_redeclared(struct js_compiler *compiler, const struct js_node *target);
-static void scope_check_vars(struct js_compiler *compiler, const struct js_scope *block, struct js_node *list, int direct);
+static void scope_check_vars(struct js_compiler *compiler, const struct js_scope *block, struct js_node *list);
 static void scope_check_var_target(struct js_compiler *compiler, const struct js_scope *block, struct js_node *target);
 static void scope_block_function(struct js_compiler *compiler, struct js_scope *block, struct js_node *node);
 static void scope_visit_with(struct js_compiler *compiler, struct js_scope *scope, struct js_node *node);
@@ -217,6 +234,42 @@ js_scope_resolve(
 	}
 
 	/* No scope declares it: a global. */
+	return NULL;
+}
+
+/*
+ * Resolves a name like js_scope_resolve, except that the block, catch and
+ * other scopes of the running function that have an environment are not
+ * looked in (their hops still count): it finds the var a block's function
+ * declaration makes, not the binding of the block itself.
+ */
+struct js_binding *
+js_scope_resolve_var(
+	const struct js_function_compiler *fc,
+	const uint16_t *name,
+	size_t length,
+	uint32_t *hops)
+{
+	const struct js_scope *scope;
+	const struct js_function_info *function;
+	struct js_binding *binding;
+
+	*hops = 0;
+	function = fc->info;
+	for (scope = fc->scope; scope != NULL; scope = scope->parent) {
+		if (scope->function != function) {
+			if (function->has_env)
+				(*hops)++;
+			function = scope->function;
+		}
+		if (!(scope->function == fc->info && js_scope_has_env_kind(scope))) {
+			binding = scope_find(scope, name, length);
+			if (binding != NULL)
+				return binding;
+		}
+		if (js_scope_passes_env(scope))
+			(*hops)++;
+	}
 	return NULL;
 }
 
@@ -407,7 +460,7 @@ scope_function(
 
 	/* The declarations of the body (the program's let and const are the realm's), then the names it uses. */
 	if (program) {
-		scope_declarations(compiler, info, node->first);
+		scope_declarations(compiler, info, node->first, NULL, 1);
 		scope_eval_conflicts(compiler, info);
 		scope_declare_lexicals(compiler, info->scope, node->first);
 		scope_visit_list(compiler, info->scope, node->first);
@@ -417,7 +470,7 @@ scope_function(
 		scope_visit(compiler, info->scope, node->second);
 		scope_mapped_arguments(info);
 	} else {
-		scope_declarations(compiler, info, node->second);
+		scope_declarations(compiler, info, node->second, NULL, 1);
 		scope_declare_lexicals(compiler, info->scope, node->second);
 		scope_arguments_var(info);
 		scope_visit_parameters(compiler, info);
@@ -597,15 +650,20 @@ static void
 scope_declare_var(
 	struct js_compiler *compiler,
 	struct js_function_info *info,
+	const struct js_node *target,
 	const uint16_t *name,
 	size_t length)
 {
 	struct js_global_name *global;
 	struct js_global_name *listed;
+	struct js_binding *declared;
 	int same;
 
 	/* A function's, a module's or strict eval code's var is a binding, not a global property (sloppy eval code's are listed too, for its function's eval var object). */
 	if (!js_vars_are_global(info) && info->eval != JS_EVAL_FUNCTION) {
+		declared = scope_find(info->scope, name, length);
+		if (declared != NULL && (declared->kind == JS_BINDING_IMPORT || (declared->kind == JS_BINDING_FUNCTION && scope_is_module(info))))
+			scope_redeclared(compiler, target);
 		scope_declare(compiler, info->scope, name, length, JS_BINDING_VAR);
 		return;
 	}
@@ -640,10 +698,13 @@ static void
 scope_declarations(
 	struct js_compiler *compiler,
 	struct js_function_info *info,
-	struct js_node *list)
+	struct js_node *list,
+	const struct scope_enclosing *enclosing,
+	int top)
 {
 	struct js_node *node;
 	struct js_node *declarator;
+	struct scope_enclosing frame;
 
 	/* Each statement by its kind. */
 	for (node = list; node != NULL; node = node->next) {
@@ -662,7 +723,7 @@ scope_declarations(
 		case JS_NODE_EXPORT:
 			/* A declaration with export still declares its local names. */
 			if (js_export_is_declaration(node))
-				scope_declarations(compiler, info, node->first);
+				scope_declarations(compiler, info, node->first, enclosing, top);
 			break;
 		case JS_NODE_VARIABLES:
 			/* Only var hoists (let and const are refused by the code pass). */
@@ -672,41 +733,226 @@ scope_declarations(
 				scope_declare_target(compiler, info, declarator->first);
 			break;
 		case JS_NODE_FUNCTION_DECLARATION:
-			scope_declare_function(compiler, info, node);
+			/* A top-level function is hoisted; one in a block is the block's, and its var only in Annex B. */
+			if (top)
+				scope_declare_function(compiler, info, node);
+			else
+				scope_annex_b(compiler, info, node, enclosing);
 			break;
 		case JS_NODE_BLOCK:
-			scope_declarations(compiler, info, node->first);
+			/* The block's own list is the innermost enclosing list. */
+			frame.outer = enclosing;
+			frame.node = node->first;
+			frame.kind = SCOPE_ENCLOSING_LIST;
+			scope_declarations(compiler, info, node->first, &frame, 0);
 			break;
 		case JS_NODE_IF:
-			scope_declarations(compiler, info, node->second);
-			scope_declarations(compiler, info, node->third);
+			scope_declarations(compiler, info, node->second, enclosing, 0);
+			scope_declarations(compiler, info, node->third, enclosing, 0);
 			break;
 		case JS_NODE_FOR:
 		case JS_NODE_FOR_IN:
 		case JS_NODE_FOR_OF:
-			/* The head's declaration, then the body. */
-			scope_declarations(compiler, info, node->first);
-			scope_declarations(compiler, info, node->fourth);
+			/* The head's declaration, then the body (a let or const head encloses it). */
+			scope_declarations(compiler, info, node->first, enclosing, 0);
+			if (node->first != NULL && scope_is_lexical(node->first)) {
+				frame.outer = enclosing;
+				frame.node = node->first;
+				frame.kind = SCOPE_ENCLOSING_LIST;
+				scope_declarations(compiler, info, node->fourth, &frame, 0);
+			} else {
+				scope_declarations(compiler, info, node->fourth, enclosing, 0);
+			}
 			break;
 		case JS_NODE_WHILE:
 		case JS_NODE_DO_WHILE:
 		case JS_NODE_WITH:
+			scope_declarations(compiler, info, node->fourth, enclosing, 0);
+			break;
 		case JS_NODE_LABELED:
-			scope_declarations(compiler, info, node->fourth);
+			scope_declarations(compiler, info, node->fourth, enclosing, top);
 			break;
 		case JS_NODE_TRY:
-			scope_declarations(compiler, info, node->first);
-			scope_declarations(compiler, info, node->third);
-			scope_declarations(compiler, info, node->fourth);
+			/* The block, the catch clause's block (its pattern parameter encloses it) and the finally block. */
+			scope_declarations(compiler, info, node->first, enclosing, 0);
+			if (node->second != NULL && node->second->kind != JS_NODE_IDENTIFIER) {
+				frame.outer = enclosing;
+				frame.node = node->second;
+				frame.kind = SCOPE_ENCLOSING_PATTERN;
+				scope_declarations(compiler, info, node->third, &frame, 0);
+			} else {
+				scope_declarations(compiler, info, node->third, enclosing, 0);
+			}
+			scope_declarations(compiler, info, node->fourth, enclosing, 0);
 			break;
 		case JS_NODE_SWITCH:
-			/* Each case's statements. */
+			/* Each case's statements, all in the switch's one block scope. */
+			frame.outer = enclosing;
+			frame.node = node->second;
+			frame.kind = SCOPE_ENCLOSING_CASES;
 			for (declarator = node->second; declarator != NULL; declarator = declarator->next)
-				scope_declarations(compiler, info, declarator->second);
+				scope_declarations(compiler, info, declarator->second, &frame, 0);
 			break;
 		default:
 			break;
 		}
+	}
+}
+
+/* Tells whether a function is the program of a module (not eval code). */
+static int
+scope_is_module(
+	const struct js_function_info *info)
+{
+	return info->program && info->eval == 0 && (info->node->flags & JS_FLAG_MODULE) != 0U;
+}
+
+/* Tells whether a binding target (a name, or the names inside a pattern) binds a name. */
+static int
+scope_target_has_name(
+	const struct js_node *target,
+	const uint16_t *name,
+	size_t length)
+{
+	const struct js_node *element;
+
+	if (target == NULL)
+		return 0;
+	if (target->kind == JS_NODE_IDENTIFIER)
+		return js_text_equal(target->text, target->text_length, name, length);
+	for (element = target->first; element != NULL; element = element->next) {
+		if (element->kind == JS_NODE_PROPERTY) {
+			if (scope_target_has_name(element->second, name, length))
+				return 1;
+		} else if (scope_target_has_name(element, name, length)) {
+			return 1;
+		}
+	}
+	if (target->kind == JS_NODE_ASSIGNMENT_PATTERN)
+		return scope_target_has_name(target->first, name, length);
+	return 0;
+}
+
+/*
+ * Tells whether a list of statements declares a name with let, const or
+ * class directly in it (and, with functions, as a function declaration
+ * too, a label before it looked through).  An export's declaration counts.
+ */
+static int
+scope_list_declares_lexical(
+	const struct js_node *list,
+	const uint16_t *name,
+	size_t length,
+	int functions)
+{
+	const struct js_node *node;
+	const struct js_node *item;
+	const struct js_node *declarator;
+
+	for (node = list; node != NULL; node = node->next) {
+		item = node;
+		if (item->kind == JS_NODE_EXPORT) {
+			if (!js_export_is_declaration(item))
+				continue;
+			item = item->first;
+		}
+		while (functions && item->kind == JS_NODE_LABELED)
+			item = item->fourth;
+		if (item->kind == JS_NODE_VARIABLES && item->op != JS_P_VAR) {
+			for (declarator = item->first; declarator != NULL; declarator = declarator->next) {
+				if (scope_target_has_name(declarator->first, name, length))
+					return 1;
+			}
+		}
+		if (item->kind == JS_NODE_CLASS_DECLARATION && item->text != NULL && js_text_equal(item->text, item->text_length, name, length))
+			return 1;
+		if (functions && item->kind == JS_NODE_FUNCTION_DECLARATION && js_text_equal(item->text, item->text_length, name, length))
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * Declares the var that a function declaration inside a block makes in
+ * sloppy code (Annex B), unless that would clash with a let, const, class
+ * or function of an enclosing block or the function's body, a catch
+ * parameter, or a parameter; then the function stays in its block only.
+ * A function that makes the var is marked, so that the code pass copies
+ * the function to it when the declaration is run.
+ */
+static void
+scope_annex_b(
+	struct js_compiler *compiler,
+	struct js_function_info *info,
+	struct js_node *node,
+	const struct scope_enclosing *enclosing)
+{
+	const struct scope_enclosing *frame;
+	const struct js_node *clause;
+	const struct js_node *parameter;
+	const struct js_node *body;
+
+	/* Strict code and modules keep the function in its block. */
+	if (info->strict)
+		return;
+	/* Only a plain function declaration has the var: not an async function or a generator. */
+	if ((node->flags & (JS_FLAG_ASYNC | JS_FLAG_GENERATOR)) != 0U)
+		return;
+
+	/* The blocks around the one the function is in (not that block: a function and a let there clash on their own). */
+	for (frame = enclosing != NULL ? enclosing->outer : NULL; frame != NULL; frame = frame->outer) {
+		if (frame->kind == SCOPE_ENCLOSING_LIST && scope_list_declares_lexical(frame->node, node->text, node->text_length, 1))
+			return;
+		if (frame->kind == SCOPE_ENCLOSING_PATTERN && scope_target_has_name(frame->node, node->text, node->text_length))
+			return;
+		if (frame->kind == SCOPE_ENCLOSING_CASES) {
+			for (clause = frame->node; clause != NULL; clause = clause->next) {
+				if (scope_list_declares_lexical(clause->second, node->text, node->text_length, 1))
+					return;
+			}
+		}
+	}
+
+	/* The function's body or the program (its own functions are vars, not lexical names). */
+	body = info->program ? info->node->first : info->node->second;
+	if (scope_list_declares_lexical(body, node->text, node->text_length, 0))
+		return;
+
+	/* The parameters. */
+	if (!info->program) {
+		for (parameter = info->node->first; parameter != NULL; parameter = parameter->next) {
+			if (scope_target_has_name(parameter->kind == JS_NODE_REST ? parameter->first : parameter, node->text, node->text_length))
+				return;
+		}
+	}
+
+	/* No clash: the var. */
+	node->flags |= JS_FLAG_ANNEX_B_VAR;
+	scope_declare_var(compiler, info, node, node->text, node->text_length);
+}
+
+/* Fails the compilation when a let, const, class or function declared directly in a list has the name of a binding of a scope. */
+static void
+scope_check_lexicals(
+	struct js_compiler *compiler,
+	const struct js_scope *outer,
+	struct js_node *list)
+{
+	struct js_node *node;
+	struct js_node *item;
+	struct js_node *declarator;
+
+	for (node = list; node != NULL; node = node->next) {
+		item = node;
+		while (item->kind == JS_NODE_LABELED)
+			item = item->fourth;
+		if (item->kind == JS_NODE_VARIABLES && item->op != JS_P_VAR) {
+			for (declarator = item->first; declarator != NULL; declarator = declarator->next)
+				scope_check_var_target(compiler, outer, declarator->first);
+		}
+		if ((item->kind == JS_NODE_CLASS_DECLARATION || item->kind == JS_NODE_FUNCTION_DECLARATION) && item->text != NULL &&
+		    scope_find(outer, item->text, item->text_length) != NULL)
+			scope_redeclared(compiler, item);
 	}
 }
 
@@ -721,8 +967,10 @@ scope_declare_function(
 
 	/* The name, like a var (a function's binding records that it is a function). */
 	if (js_vars_are_global(info) || info->eval == JS_EVAL_FUNCTION) {
-		scope_declare_var(compiler, info, node->text, node->text_length);
+		scope_declare_var(compiler, info, node, node->text, node->text_length);
 	} else {
+		if (scope_is_module(info) && scope_find(info->scope, node->text, node->text_length) != NULL)
+			scope_redeclared(compiler, node);
 		scope_declare(compiler, info->scope, node->text, node->text_length, JS_BINDING_FUNCTION);
 	}
 
@@ -756,7 +1004,7 @@ scope_declare_target(
 
 	/* A name. */
 	if (target->kind == JS_NODE_IDENTIFIER) {
-		scope_declare_var(compiler, info, target->text, target->text_length);
+		scope_declare_var(compiler, info, target, target->text, target->text_length);
 		return;
 	}
 
@@ -902,6 +1150,13 @@ scope_visit_try(
 			scope_visit(compiler, clause, node->second);
 		}
 
+		/* The clause's block may not declare the parameter's name as a let, const, class or function, nor (with a pattern parameter) as a var. */
+		if (node->second != NULL && node->third->kind == JS_NODE_BLOCK) {
+			scope_check_lexicals(compiler, clause, node->third->first);
+			if (node->second->kind != JS_NODE_IDENTIFIER)
+				scope_check_vars(compiler, clause, node->third->first);
+		}
+
 		/* The clause's block, in the clause's scope. */
 		scope_visit_list(compiler, clause, node->third);
 	}
@@ -998,6 +1253,12 @@ scope_declare_lexicals(
 			continue;
 		}
 
+		/* A function declaration in a block is a binding of the block. */
+		if (scope->kind == JS_SCOPE_BLOCK && scope_declare_block_function(compiler, scope, node)) {
+			found = 1;
+			continue;
+		}
+
 		/* A class declaration's name is a let. */
 		if (node->kind == JS_NODE_CLASS_DECLARATION && node->text != NULL) {
 			found = 1;
@@ -1039,6 +1300,50 @@ scope_declare_lexicals(
 
 	/* Reports whether the list declared any. */
 	return found;
+}
+
+/*
+ * Declares the function a statement of a block is, if it is a function
+ * declaration (a label before it is looked through): its name is a
+ * binding of the block.  In sloppy code two plain functions (not async or
+ * generator) of the same name in one block are one binding, the last
+ * made; any other repeat is a SyntaxError.  Reports whether the statement
+ * was a function declaration.
+ */
+static int
+scope_declare_block_function(
+	struct js_compiler *compiler,
+	struct js_scope *scope,
+	struct js_node *node)
+{
+	struct js_node *function;
+	struct js_binding *declared;
+	int plain;
+
+	/* Looks through the labels. */
+	function = node;
+	while (function->kind == JS_NODE_LABELED)
+		function = function->fourth;
+	if (function->kind != JS_NODE_FUNCTION_DECLARATION)
+		return 0;
+
+	/* Whether the function is an ordinary one, which a sloppy block may declare twice. */
+	plain = 0;
+	if ((function->flags & (JS_FLAG_ASYNC | JS_FLAG_GENERATOR)) == 0U)
+		plain = 1;
+
+	/* A second declaration. */
+	declared = scope_find(scope, function->text, function->text_length);
+	if (declared != NULL) {
+		if (scope->function->strict || declared->kind != JS_BINDING_FUNCTION || !declared->plain_function || !plain)
+			scope_redeclared(compiler, function);
+		return 1;
+	}
+
+	/* The first. */
+	declared = scope_declare(compiler, scope, function->text, function->text_length, JS_BINDING_FUNCTION);
+	declared->plain_function = plain;
+	return 1;
 }
 
 /* Declares the names of a let or const target (a name, or the names inside a pattern) in a scope. */
@@ -1175,12 +1480,12 @@ scope_lexical_block(
 	if (!any)
 		return parent;
 
-	/* A var inside the block, or a function declared in it, may not have the name of one of its let or const. */
+	/* A var inside the block may not have the name of one of its let, const, class or function. */
 	if (switch_cases) {
 		for (clause = list; clause != NULL; clause = clause->next)
-			scope_check_vars(compiler, block, clause->second, 1);
+			scope_check_vars(compiler, block, clause->second);
 	} else {
-		scope_check_vars(compiler, block, list, 1);
+		scope_check_vars(compiler, block, list);
 	}
 
 	/* Succeeded: the block's scope. */
@@ -1229,6 +1534,10 @@ scope_visit_for(
 	if (lexical) {
 		head = scope_lexical_block(compiler, scope, node->first, 0);
 		node->scope = head;
+
+		/* A var in the body may not have the name of one of the head's let or const. */
+		if (head != scope)
+			scope_check_vars(compiler, head, node->fourth);
 	}
 
 	/* A plain for statement: every part in the head's scope. */
@@ -1314,19 +1623,17 @@ scope_is_lexical(
 
 /*
  * Fails the compilation when a var in a list of statements (down through
- * blocks, not into functions), or a function declared directly in it
- * (direct), has the name of a let or const of a block scope.
+ * blocks, not into functions) has the name of a let, const or function of
+ * a block scope.
  */
 static void
 scope_check_vars(
 	struct js_compiler *compiler,
 	const struct js_scope *block,
-	struct js_node *list,
-	int direct)
+	struct js_node *list)
 {
 	struct js_node *node;
 	struct js_node *declarator;
-	struct js_binding *declared;
 
 	/* Each statement by its kind. */
 	for (node = list; node != NULL; node = node->next) {
@@ -1338,41 +1645,33 @@ scope_check_vars(
 			for (declarator = node->first; declarator != NULL; declarator = declarator->next)
 				scope_check_var_target(compiler, block, declarator->first);
 			break;
-		case JS_NODE_FUNCTION_DECLARATION:
-			/* A function declared in the block itself. */
-			if (!direct)
-				break;
-			declared = scope_find(block, node->text, node->text_length);
-			if (declared != NULL)
-				scope_redeclared(compiler, node);
-			break;
 		case JS_NODE_BLOCK:
-			scope_check_vars(compiler, block, node->first, 0);
+			scope_check_vars(compiler, block, node->first);
 			break;
 		case JS_NODE_IF:
-			scope_check_vars(compiler, block, node->second, 0);
-			scope_check_vars(compiler, block, node->third, 0);
+			scope_check_vars(compiler, block, node->second);
+			scope_check_vars(compiler, block, node->third);
 			break;
 		case JS_NODE_FOR:
 		case JS_NODE_FOR_IN:
 		case JS_NODE_FOR_OF:
-			scope_check_vars(compiler, block, node->first, 0);
-			scope_check_vars(compiler, block, node->fourth, 0);
+			scope_check_vars(compiler, block, node->first);
+			scope_check_vars(compiler, block, node->fourth);
 			break;
 		case JS_NODE_WHILE:
 		case JS_NODE_DO_WHILE:
 		case JS_NODE_WITH:
 		case JS_NODE_LABELED:
-			scope_check_vars(compiler, block, node->fourth, 0);
+			scope_check_vars(compiler, block, node->fourth);
 			break;
 		case JS_NODE_TRY:
-			scope_check_vars(compiler, block, node->first, 0);
-			scope_check_vars(compiler, block, node->third, 0);
-			scope_check_vars(compiler, block, node->fourth, 0);
+			scope_check_vars(compiler, block, node->first);
+			scope_check_vars(compiler, block, node->third);
+			scope_check_vars(compiler, block, node->fourth);
 			break;
 		case JS_NODE_SWITCH:
 			for (declarator = node->second; declarator != NULL; declarator = declarator->next)
-				scope_check_vars(compiler, block, declarator->second, 0);
+				scope_check_vars(compiler, block, declarator->second);
 			break;
 		default:
 			break;
@@ -1619,7 +1918,7 @@ scope_visit_class(
 			scope_visit(compiler, info->scope, member->second);
 		if (member->kind != JS_NODE_STATIC_BLOCK)
 			continue;
-		scope_declarations(compiler, info, member->first);
+		scope_declarations(compiler, info, member->first, NULL, 1);
 		scope_declare_lexicals(compiler, info->scope, member->first);
 		scope_visit_list(compiler, info->scope, member->first);
 	}

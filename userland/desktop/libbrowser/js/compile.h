@@ -150,6 +150,7 @@ struct js_binding {
 	uint32_t parameter;
 	int in_env;
 	uint32_t location;
+	int plain_function;
 };
 
 /*
@@ -385,6 +386,7 @@ struct js_function_info *js_scope_analyze(struct js_compiler *compiler, struct j
 int js_scope_has_env_kind(const struct js_scope *scope);
 int js_scope_passes_env(const struct js_scope *scope);
 struct js_binding *js_scope_resolve(const struct js_function_compiler *fc, const uint16_t *name, size_t length, uint32_t *hops);
+struct js_binding *js_scope_resolve_var(const struct js_function_compiler *fc, const uint16_t *name, size_t length, uint32_t *hops);
 struct js_binding *js_scope_with(const struct js_function_compiler *fc, const uint16_t *name, size_t length, uint32_t index, uint32_t *hops);
 int js_is_direct_eval(const struct js_node *node);
 uint32_t js_eval_record(struct js_function_compiler *fc, const struct js_node *call);
@@ -429,6 +431,7 @@ void js_compile_expression_named(struct js_function_compiler *fc, struct js_node
 void js_load_binding(struct js_function_compiler *fc, const uint16_t *name, size_t length, uint32_t target);
 void js_store_binding(struct js_function_compiler *fc, const struct js_node *node, const uint16_t *name, size_t length, uint32_t source);
 void js_store_binding_static(struct js_function_compiler *fc, const struct js_node *node, const uint16_t *name, size_t length, uint32_t source);
+void js_store_binding_var(struct js_function_compiler *fc, const struct js_node *node, const uint16_t *name, size_t length, uint32_t source);
 void js_init_binding(struct js_function_compiler *fc, const uint16_t *name, size_t length, uint32_t source);
 void js_bind_pattern(struct js_function_compiler *fc, struct js_node *target, uint32_t value, int mode);
 void js_compile_class(struct js_function_compiler *fc, struct js_node *node, uint32_t target, const uint16_t *name, size_t length);

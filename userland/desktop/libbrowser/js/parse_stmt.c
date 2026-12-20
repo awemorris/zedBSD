@@ -518,7 +518,8 @@ stmt_if(
 	/* The consequent. */
 	js_next_regexp(parser);
 	if (parser->lexer.token.keyword == JS_W_FUNCTION && !parser->context.strict) {
-		node->second = stmt_function_declaration(parser, 0);
+		node->second = js_node_new(parser, JS_NODE_BLOCK);
+		node->second->first = stmt_function_declaration(parser, 0);
 	} else {
 		node->second = stmt_statement(parser);
 	}
@@ -528,7 +529,8 @@ stmt_if(
 		js_next(parser);
 		js_next_regexp(parser);
 		if (parser->lexer.token.keyword == JS_W_FUNCTION && !parser->context.strict) {
-			node->third = stmt_function_declaration(parser, 0);
+			node->third = js_node_new(parser, JS_NODE_BLOCK);
+			node->third->first = stmt_function_declaration(parser, 0);
 		} else {
 			node->third = stmt_statement(parser);
 		}
