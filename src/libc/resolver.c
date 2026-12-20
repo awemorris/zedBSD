@@ -14,6 +14,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <net/if.h>
 #include <netdb.h>
 #include <pthread.h>
@@ -46,7 +47,6 @@ static pthread_mutex_t resolver_counter_lock = PTHREAD_MUTEX_INITIALIZER;
 static int resolver_follow_alias(const struct resolver_config *config, uint16_t type, const struct sockaddr *server, socklen_t server_length, struct resolver_result *result, unsigned depth, int error);
 static void resolver_exchange(const struct resolver_config *config, const char *name, struct resolver_question **pending, unsigned count, const struct sockaddr *server, socklen_t server_length);
 static void resolver_query_both(const struct resolver_config *config, const char *name, struct resolver_question *questions, unsigned count);
-static int64_t resolver_now_ms(void);
 static void resolver_config_line(char *line, struct resolver_config *config);
 static void resolver_config_domain(char *word, struct resolver_config *config);
 static void resolver_config_option(const char *word, struct resolver_config *config);
@@ -57,9 +57,11 @@ static unsigned resolver_rotation;
 static int resolver_query_server_depth(const struct resolver_config *config, const char *name, uint16_t type, const struct sockaddr *server, socklen_t server_length, struct resolver_result *result, unsigned depth);
 static int resolver_same_peer(const struct sockaddr *server, const struct sockaddr_storage *source);
 static uint16_t query_id(const char *name);
-static int tcp_query(const struct sockaddr *server, socklen_t server_length, const uint8_t *query, size_t query_length, uint16_t id, const char *name, uint16_t type, struct resolver_result *result);
-static int write_all_socket(int descriptor, const uint8_t *buffer, size_t length);
-static int read_exact_socket(int descriptor, uint8_t *buffer, size_t length);
+static int tcp_query(const struct sockaddr *server, socklen_t server_length, const uint8_t *query, size_t query_length, uint16_t id, const char *name, uint16_t type, unsigned wait_ms, struct resolver_result *result);
+static ssize_t resolver_stream_talk(int descriptor, const struct sockaddr *server, socklen_t server_length, const uint8_t *framed, size_t framed_length, uint8_t *answer, size_t capacity, int64_t deadline);
+static int resolver_stream_wait(int descriptor, short events, int64_t deadline);
+static int resolver_stream_send(int descriptor, const uint8_t *buffer, size_t length, int64_t deadline);
+static int resolver_stream_receive(int descriptor, uint8_t *buffer, size_t length, int64_t deadline);
 static int parse_service(const char *service, const char *protocol, uint16_t *port);
 static int make_ptr_name(struct in_addr address, char *output, size_t capacity);
 
@@ -737,8 +739,8 @@ resolver_follow_alias(
 	return 0;
 }
 
-/* The time of the monotonic clock in milliseconds. */
-static int64_t
+/* The monotonic clock in milliseconds, for the waits of the resolver. */
+int64_t
 resolver_now_ms(void)
 {
 	struct timespec now;
@@ -887,7 +889,7 @@ resolver_exchange(
 		if (!truncated[index])
 			continue;
 		memset(&question->result, 0, sizeof(question->result));
-		question->error = tcp_query(server, server_length, query[index], length[index], id[index], name, question->type, &question->result);
+		question->error = tcp_query(server, server_length, query[index], length[index], id[index], name, question->type, wait_ms, &question->result);
 	}
 }
 
@@ -1789,7 +1791,10 @@ query_id(
 	return (uint16_t)(hash ^ hash >> 16);
 }
 
-/* Supports the tcp query operation. */
+/*
+ * Asks one server one question over TCP, all of it within wait_ms: a server
+ * that takes the connection and does not answer is given up at that time.
+ */
 static int
 tcp_query(
 	const struct sockaddr *server,
@@ -1799,90 +1804,193 @@ tcp_query(
 	uint16_t id,
 	const char *name,
 	uint16_t type,
+	unsigned wait_ms,
 	struct resolver_result *result)
 {
-	uint8_t request[514], response[2048], prefix[2];
-	uint16_t length;
-	int descriptor, error, truncated;
+	uint8_t request[514], response[2048];
+	ssize_t length;
+	int error, truncated;
 
+	/* The question after its length. */
+	if (query_length > sizeof(request) - 2U)
+		return EAI_FAIL;
 	request[0] = (uint8_t)(query_length >> 8);
 	request[1] = (uint8_t)query_length;
 	memcpy(request + 2, query, query_length);
-	descriptor = socket(server->sa_family, SOCK_STREAM, IPPROTO_TCP);
 
-	/* Checks the file descriptor. */
-	if (descriptor < 0)
-		return EAI_AGAIN;
-
-	/* Handles a failed connect operation. */
-	if (connect(descriptor, server, server_length) != 0 ||
-	    write_all_socket(descriptor, request, query_length + 2U) != 0 ||
-	    read_exact_socket(descriptor, prefix, 2U) != 0) {
-		close(descriptor);
-
-		/* Returns the computed result. */
-		return EAI_AGAIN;
-	}
-	length = (uint16_t)((uint16_t)prefix[0] << 8 | prefix[1]);
-
-	/* Handles a failed read exact socket operation. */
-	if (length > sizeof(response) ||
-	    read_exact_socket(descriptor, response, length) != 0) {
-		close(descriptor);
-
-		/* Returns the computed result. */
+	/* No answer in time is the server's failure; an answer too large to hold is the answer's. */
+	length = resolver_stream_exchange(server, server_length, request, query_length + 2U, response, sizeof(response), wait_ms);
+	if (length == -2)
 		return EAI_FAIL;
-	}
-	close(descriptor);
-	error = resolver_dns_parse(response, length, id, name, type, result,
-				   &truncated);
+	if (length < 0)
+		return EAI_AGAIN;
+	error = resolver_dns_parse(response, (size_t)length, id, name, type, result, &truncated);
 
 	/* Returns the computed result. */
 	return truncated ? EAI_FAIL : error;
 }
 
-/* Supports the write all socket operation. */
+/*
+ * Sends a question that carries its length before it (framed) to a server
+ * over TCP and reads the answer that comes back the same way, into answer.
+ * The connection, the sending and the reading together have wait_ms.
+ * Returns the answer's length; -2 for an answer longer than capacity; -1
+ * when there is no answer (no connection, the connection closed, an error,
+ * or the time over).  On -1 and -2, answer may hold part of what came.
+ */
+ssize_t
+resolver_stream_exchange(
+	const struct sockaddr *server,
+	socklen_t server_length,
+	const uint8_t *framed,
+	size_t framed_length,
+	uint8_t *answer,
+	size_t capacity,
+	unsigned wait_ms)
+{
+	ssize_t length;
+	int descriptor;
+
+	if (server == NULL || framed == NULL || framed_length < 3U || answer == NULL)
+		return -1;
+	descriptor = socket(server->sa_family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_TCP);
+	if (descriptor < 0)
+		return -1;
+	length = resolver_stream_talk(descriptor, server, server_length, framed, framed_length, answer, capacity, resolver_now_ms() + (int64_t)wait_ms);
+	close(descriptor);
+
+	/* Returns the computed result. */
+	return length;
+}
+
+/* The exchange of resolver_stream_exchange on a socket that does not block, until the deadline. */
+static ssize_t
+resolver_stream_talk(
+	int descriptor,
+	const struct sockaddr *server,
+	socklen_t server_length,
+	const uint8_t *framed,
+	size_t framed_length,
+	uint8_t *answer,
+	size_t capacity,
+	int64_t deadline)
+{
+	uint8_t prefix[2];
+	socklen_t error_length;
+	size_t length;
+	int error;
+
+	/* The connection: at once, or when the socket can be written. */
+	if (connect(descriptor, server, server_length) != 0) {
+		if (errno != EINPROGRESS && errno != EINTR)
+			return -1;
+		if (resolver_stream_wait(descriptor, POLLOUT, deadline) != 0)
+			return -1;
+		error = 0;
+		error_length = sizeof(error);
+		if (getsockopt(descriptor, SOL_SOCKET, SO_ERROR, &error, &error_length) != 0 || error != 0)
+			return -1;
+	}
+
+	/* The question, then the answer's length and the answer. */
+	if (resolver_stream_send(descriptor, framed, framed_length, deadline) != 0 ||
+	    resolver_stream_receive(descriptor, prefix, 2U, deadline) != 0)
+		return -1;
+	length = (size_t)prefix[0] << 8 | prefix[1];
+	if (length > capacity)
+		return -2;
+	if (resolver_stream_receive(descriptor, answer, length, deadline) != 0)
+		return -1;
+
+	/* Returns the computed result. */
+	return (ssize_t)length;
+}
+
+/* Waits until the socket is ready for events: 0, or -1 when the deadline passes or poll fails. */
 static int
-write_all_socket(
+resolver_stream_wait(
+	int descriptor,
+	short events,
+	int64_t deadline)
+{
+	struct pollfd poller;
+	int64_t remaining;
+	int ready;
+
+	/* Continue until the operation reaches a terminal state. */
+	while (1) {
+		remaining = deadline - resolver_now_ms();
+		if (remaining <= 0)
+			return -1;
+		if (remaining > INT_MAX)
+			remaining = INT_MAX;
+		poller.fd = descriptor;
+		poller.events = events;
+		poller.revents = 0;
+		ready = poll(&poller, 1, (int)remaining);
+
+		/* An error or a hang-up is ready too: the next call reports it. */
+		if (ready > 0)
+			return 0;
+		if (ready == 0 || errno != EINTR)
+			return -1;
+	}
+}
+
+/* Sends all of a buffer before the deadline: 0, or -1. */
+static int
+resolver_stream_send(
 	int descriptor,
 	const uint8_t *buffer,
-	size_t length)
+	size_t length,
+	int64_t deadline)
 {
 	ssize_t count;
 
 	/* Process each remaining element. */
 	while (length != 0U) {
-		count = send(descriptor, buffer, length, 0);
-
-		/* Checks the remaining item count. */
-		if (count <= 0)
-			return -1;
-		buffer += count;
-		length -= (size_t)count;
+		count = send(descriptor, buffer, length, MSG_NOSIGNAL);
+		if (count > 0) {
+			buffer += count;
+			length -= (size_t)count;
+			continue;
+		}
+		if (count < 0 && (errno == EAGAIN || errno == EINTR)) {
+			if (resolver_stream_wait(descriptor, POLLOUT, deadline) != 0)
+				return -1;
+			continue;
+		}
+		return -1;
 	}
 
 	/* Reports successful completion. */
 	return 0;
 }
 
-/* Supports the read exact socket operation. */
+/* Reads exactly length bytes before the deadline: 0, or -1 (the peer closed, an error, or the time over). */
 static int
-read_exact_socket(
+resolver_stream_receive(
 	int descriptor,
 	uint8_t *buffer,
-	size_t length)
+	size_t length,
+	int64_t deadline)
 {
 	ssize_t count;
 
 	/* Process each remaining element. */
 	while (length != 0U) {
 		count = recv(descriptor, buffer, length, 0);
-
-		/* Checks the remaining item count. */
-		if (count <= 0)
-			return -1;
-		buffer += count;
-		length -= (size_t)count;
+		if (count > 0) {
+			buffer += count;
+			length -= (size_t)count;
+			continue;
+		}
+		if (count < 0 && (errno == EAGAIN || errno == EINTR)) {
+			if (resolver_stream_wait(descriptor, POLLIN, deadline) != 0)
+				return -1;
+			continue;
+		}
+		return -1;
 	}
 
 	/* Reports successful completion. */

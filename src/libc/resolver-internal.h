@@ -15,6 +15,8 @@
 #include <netinet/in.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <sys/socket.h>
+#include <sys/types.h>
 
 #define DNS_TYPE_A 1U
 #define DNS_TYPE_CNAME 5U
@@ -89,6 +91,10 @@ int resolver_dns_parse(const uint8_t *, size_t, uint16_t, const char *,
 int resolver_dns_matches(const uint8_t *, size_t, uint16_t, const char *,
 			 uint16_t);
 int resolver_load_config(struct resolver_config *);
+int64_t resolver_now_ms(void);
+ssize_t resolver_stream_exchange(const struct sockaddr *server, socklen_t server_length,
+				 const uint8_t *framed, size_t framed_length,
+				 uint8_t *answer, size_t capacity, unsigned wait_ms);
 int resolver_search_names(const char *name, unsigned ndots, const char *const *domains,
 			  unsigned domain_count, char (*names)[RESOLVER_NAME_LENGTH],
 			  unsigned capacity, unsigned *count);

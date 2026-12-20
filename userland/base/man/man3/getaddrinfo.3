@@ -260,7 +260,13 @@ lines of
 .IR /etc/resolv.conf ;
 an IPv6 address may carry an interface suffix such as
 .IR fe80::1%ue0 .
-Queries use port 53, UDP first, then TCP when an answer is cut.
+Queries use port 53, UDP first, then TCP when an answer is cut;
+the TCP connection, the question and the answer together are given up after the same wait as a try over UDP
+(the
+.B timeout
+option of
+.IR /etc/resolv.conf ,
+2 seconds by default).
 An address and a name found in
 .I /etc/hosts
 are never completed by the search list.
