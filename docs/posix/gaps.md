@@ -15,7 +15,7 @@ Impact and effort are the scales of the overview: impact `H` widely used, `M` us
 | System interfaces: kernel | [syscalls.md](syscalls.md) | 192 functions: 4 n/a, 0 partial, 188 supported |
 | System interfaces: C library | [libc.md](libc.md) | 866 functions: 0 missing, 54 partial, 812 supported |
 | Threads and realtime | [threads-realtime.md](threads-realtime.md) | 185 functions: 27 n/a, 8 partial, 150 supported |
-| Utilities | [utilities.md](utilities.md) | 155 utilities: 1 missing, 9 n/a, 8 partial, 137 supported |
+| Utilities | [utilities.md](utilities.md) | 155 utilities: 1 missing, 7 n/a, 8 partial, 139 supported |
 | XSI and option groups | [xsi.md](xsi.md), [options.md](options.md) | 123 XSI functions: 123 supported, 0 partial; 36 XSI utilities: 32 supported, 4 partial |
 | Shell | [shell.md](shell.md) | 211 cases: 199 match the expected output, none fail, 12 have no expected output (checked) |
 | Environment | [environment.md](environment.md) | 80 variables: 27 missing, 9 n/a, 44 supported; other sections are listed by row |
@@ -54,7 +54,7 @@ Impact and effort are the scales of the overview: impact `H` widely used, `M` us
 | --- | --- | --- | --- | --- | --- |
 | Base | `at`, `batch` | M | M | `-m`, `-q`, `-t` and `-l job_id` are not accepted | [utilities](utilities.md) |
 | Base | `pax` options | M | M | `-H -L -X -b -c -d -i -k -l -n -o -t -u` are not in the option string | [utilities](utilities.md) |
-| CD, SD, FR, UU | `lex`, `yacc`, `strip`, `xgettext`, `asa`, `uucp`, `uustat`, `uux` | L | L | no program of these names in the base system | [utilities](utilities.md) |
+| CD, FR, UU | `lex`, `yacc`, `xgettext`, `asa`, `uucp`, `uustat`, `uux` | L | L | no program of these names in the base system | [utilities](utilities.md) |
 | XSI | Message catalogs in utilities | L | L | only `gettext` uses `NLSPATH`; the other utilities print English text, which is what the POSIX locale requires. Translated catalogs for the utilities are not planned | [xsi](xsi.md) |
 | Base | `ctags` | L | M | no program | [utilities](utilities.md) |
 | UP | `ex` | L | M | `ex` is not installed as a command | [utilities](utilities.md) |
@@ -87,7 +87,7 @@ These are not gaps against POSIX conformance (the options are optional and the m
 | Sporadic servers | SS, TSP | a scheduler policy | L | XL |
 | User portability utilities | UP | `ex` as a command; the rest is present; required by XSI | M | M |
 | C-language development utilities | CD | `lex`, `yacc`, `xgettext` | M | L |
-| Software development utilities | SD | `strip` | L | M |
+| Software development utilities | SD | the option is not advertised (`_POSIX2_SW_DEV` is `-1`) although `make`, `ar` and `strip` are installed | L | M |
 | FORTRAN runtime and UUCP utilities | FR, UU | `asa`; `uucp`, `uustat`, `uux` | L | XL |
 
 ## Known limits of this survey

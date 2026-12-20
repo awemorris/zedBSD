@@ -37,7 +37,7 @@ The survey was made at commit `a8a987eb1a`. The interfaces that the tree gained 
 | Limits and environment | `sysconf`, `pathconf`, `fpathconf`, `confstr`, `<limits.h>`, `getenv`, `setenv`, `unsetenv`, `putenv`, `uselocale`, the POSIX locale (`mbrtowc`, `wcrtomb`, `btowc`, `wctob`, `isw*`, `tow*`, `wcwidth`) |
 | Threads | `pthread_mutexattr_getpshared`, `pthread_condattr_getpshared`, `pthread_rwlockattr_getpshared`, `pthread_barrierattr_getpshared` |
 | Headers | the names of `<pthread.h>`, `<signal.h>`, `<stdlib.h>`, `<sys/mman.h>` and `<unistd.h>`, `<stdio.h>`, `<wchar.h>`, `<monetary.h>`, `<wordexp.h>`, `<complex.h>`, `<iso646.h>`, `<tgmath.h>` |
-| Utilities | `c17` (read again at commit `1a34d723d1`: the program is installed by `userland/base/cc`; the CD option as a whole is still reported unsupported) |
+| Utilities | `c17` (read again at commit `1a34d723d1`: the program is installed by `userland/base/cc`; the CD option as a whole is still reported unsupported), `strip` (the program is installed by `userland/base/strip`; the SD option as a whole is still reported unsupported) |
 
 The revised rows were run in host tests (depth `H`): the source files of the C library compiled for the host, renamed, and driven with expected values worked out from the standard (an exact rational computation for the floating-point output). A fake file system or database stands in where a function opens files. **None of these rows was run on a target machine**; where a row says "not run on a target" the gap is that, not a failure. The 113-bit `long double` of arm64 and riscv64 was run on the host only, because the machines at hand are x86_64.
 
