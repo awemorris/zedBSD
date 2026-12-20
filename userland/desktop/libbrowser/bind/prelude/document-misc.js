@@ -8,13 +8,6 @@
       get: function () { return this.documentElement; }, configurable: true, enumerable: true
     });
   }
-  // ---- document.getElementsByName: the elements whose name attribute is the value, in tree order (a NodeList that is not live)
-  if (typeof g.Document === 'function' && !g.Document.prototype.getElementsByName) {
-    def(g.Document.prototype, 'getElementsByName', function getElementsByName(name) {
-      var quoted = String(name).replace(/[\\"]/g, '\\$&').replace(/\n/g, '\\a ').replace(/\0/g, '�');
-      return this.querySelectorAll('[name="' + quoted + '"]');
-    });
-  }
   // ---- Symbol.unscopables of the DOM interfaces: the names a with statement or an event handler attribute does not take from the object
   (function () {
     var u = function (C, names) {

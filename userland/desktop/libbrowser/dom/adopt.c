@@ -23,6 +23,7 @@ dom_adopt(
 	struct dom_document *document,
 	struct dom_node *node)
 {
+	struct dom_document *origin;
 	int status;
 
 	/* Invalid native arguments cannot create a partial ownership change. */
@@ -35,7 +36,14 @@ dom_adopt(
 		return status;
 
 	/* Original Document observers repair references while every old link still exists. */
+	origin = node->document;
 	dom_remove(node);
+
+	/* A rootless subtree leaves its Document without a removal, so cached collections over it must still go stale. */
+	if (origin != document) {
+		origin->generation++;
+		origin->quiet_generation++;
+	}
 
 	/* Transfers the prepared subtree without replacing its native identities. */
 	status = adopt_tree(document, node);
