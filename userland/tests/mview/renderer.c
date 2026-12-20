@@ -57,6 +57,7 @@
 #define RENDERER_PASS_FIRST		1U
 #define RENDERER_PASS_MIDDLE		2U
 #define RENDERER_PASS_LAST		3U
+#define RENDERER_PASS_LOAD		4U
 
 static VkResult renderer_device(struct mview_renderer *renderer);
 static VkResult renderer_display_surface(struct mview_renderer *renderer, VkPhysicalDevice physical);
@@ -67,6 +68,8 @@ static VkResult renderer_depth(struct mview_renderer *renderer);
 static VkImageAspectFlags renderer_depth_aspect(VkFormat format);
 static VkResult renderer_targets(struct mview_renderer *renderer);
 static VkResult renderer_offscreen_images(struct mview_renderer *renderer);
+static VkResult renderer_queries(struct mview_renderer *renderer);
+static void renderer_stamp(struct mview_renderer *renderer, uint32_t query, VkPipelineStageFlagBits stage);
 static void renderer_targets_free(struct mview_renderer *renderer);
 static VkResult renderer_commands(struct mview_renderer *renderer);
 static VkResult renderer_layout(struct mview_renderer *renderer);
@@ -110,6 +113,12 @@ static void renderer_buffer_free(struct mview_renderer *renderer, struct mview_b
  * A nonzero plain colours the model without sampling any texture (see
  * mview_model_plain).  A device that is not NULL restricts the choice of
  * physical device to the first whose name contains that text.
+ *
+ * A nonzero depth_load or color_load makes a frame load the depth or colour
+ * image as the frame before left it instead of clearing it (one submission
+ * a frame only; the first frame into each image still clears).  A nonzero
+ * gpu_times asks for the GPU's timestamps of each frame's stages; a device
+ * without valid timestamp bits leaves them off and sets gpu_unsupported.
  */
 VkResult
 mview_renderer_open(
@@ -127,7 +136,10 @@ mview_renderer_open(
 	uint32_t images,
 	int plain,
 	const char *device,
-	int direct)
+	int direct,
+	int depth_load,
+	int color_load,
+	int gpu_times)
 {
 	VkApplicationInfo application;
 	VkInstanceCreateInfo instance;
@@ -156,6 +168,9 @@ mview_renderer_open(
 	renderer->images = images;
 	renderer->plain = plain;
 	renderer->device_match = device;
+	renderer->depth_load = depth_load;
+	renderer->color_load = color_load;
+	renderer->gpu_times = gpu_times;
 
 	/* The application requests only standard instance extensions. */
 	extensions[0] = VK_KHR_SURFACE_EXTENSION_NAME;
@@ -194,6 +209,11 @@ mview_renderer_open(
 
 	/* Selects a graphics queue with presentation support for this surface (any graphics queue offscreen; a direct run takes a display of the device too). */
 	error = renderer_device(renderer);
+	if (error != VK_SUCCESS)
+		return error;
+
+	/* Creates the timestamp queries when they are asked for and the queue can write them. */
+	error = renderer_queries(renderer);
 	if (error != VK_SUCCESS)
 		return error;
 
@@ -537,6 +557,7 @@ mview_renderer_recreate(
 	renderer->swapchain = VK_NULL_HANDLE;
 	renderer_targets_free(renderer);
 	renderer_image_free(renderer, &renderer->depth);
+	renderer->depth_primed = 0;
 	renderer->extent.width = width;
 	renderer->extent.height = height;
 
@@ -650,6 +671,10 @@ mview_renderer_close(
 		renderer_targets_free(renderer);
 		renderer_image_free(renderer, &renderer->depth);
 
+		/* The timestamp queries are done with once the device is idle. */
+		if (renderer->queries != VK_NULL_HANDLE)
+			vkDestroyQueryPool(renderer->device, renderer->queries, NULL);
+
 		/* The pool owns the application's sole command buffer. */
 		if (renderer->pool != VK_NULL_HANDLE)
 			vkDestroyCommandPool(renderer->device, renderer->pool, NULL);
@@ -661,6 +686,8 @@ mview_renderer_close(
 			if (renderer->part_passes[index] != VK_NULL_HANDLE)
 				vkDestroyRenderPass(renderer->device, renderer->part_passes[index], NULL);
 		}
+		if (renderer->load_pass != VK_NULL_HANDLE)
+			vkDestroyRenderPass(renderer->device, renderer->load_pass, NULL);
 		free(renderer->commands);
 
 		/* The acquire semaphores have no future render submission to serve; the final completion wait consumed the fences' purpose. */
@@ -786,6 +813,7 @@ renderer_device(
 			if (error == VK_SUCCESS && supported != VK_FALSE) {
 				renderer->physical = devices[index];
 				renderer->family = family;
+				renderer->timestamp_bits = families[family].timestampValidBits;
 				break;
 			}
 		}
@@ -811,6 +839,9 @@ renderer_device(
 	vkGetPhysicalDeviceMemoryProperties(renderer->physical, &renderer->memory);
 	vkGetPhysicalDeviceProperties(renderer->physical, &properties);
 	renderer->max_texture_side = properties.limits.maxImageDimension2D;
+	renderer->timestamp_period = properties.limits.timestampPeriod;
+	if (properties.limits.timestampComputeAndGraphics == VK_FALSE)
+		renderer->timestamp_bits = 0U;
 
 	/* The chosen device's name is kept for the log, always terminated. */
 	memcpy(renderer->device_name, properties.deviceName, sizeof(renderer->device_name));
@@ -1208,6 +1239,102 @@ renderer_offscreen_images(
 }
 
 /*
+ * Creates the timestamp queries (--gpu-times): four stamps of a frame (its
+ * start, the end of the pass's clears, the last draw's end and the pass's
+ * end).  The queue must have valid timestamp bits and the device a nonzero
+ * period; otherwise the stamps stay off and gpu_unsupported says so.  A
+ * device that cannot make the pool is treated the same way.
+ */
+static VkResult
+renderer_queries(
+	struct mview_renderer *renderer)
+{
+	VkQueryPoolCreateInfo create;
+	VkResult error;
+
+	/* Nothing is asked for. */
+	if (renderer->gpu_times == 0)
+		return VK_SUCCESS;
+
+	/* A queue with no valid timestamp bits, or a device with no tick period, cannot give times. */
+	if (renderer->timestamp_bits == 0U || renderer->timestamp_period <= 0.0f) {
+		renderer->gpu_times = 0;
+		renderer->gpu_unsupported = 1;
+		return VK_SUCCESS;
+	}
+
+	/* One pool of four timestamp queries. */
+	memset(&create, 0, sizeof(create));
+	create.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+	create.queryType = VK_QUERY_TYPE_TIMESTAMP;
+	create.queryCount = 4U;
+	renderer->operation = "vkCreateQueryPool";
+	error = vkCreateQueryPool(renderer->device, &create, NULL, &renderer->queries);
+	if (error != VK_SUCCESS) {
+		renderer->queries = VK_NULL_HANDLE;
+		renderer->gpu_times = 0;
+		renderer->gpu_unsupported = 1;
+	}
+
+	/* Succeeded: the stamps are on, or off with the reason recorded. */
+	return VK_SUCCESS;
+}
+
+/* Writes one timestamp of the current command buffer. */
+static void
+renderer_stamp(
+	struct mview_renderer *renderer,
+	uint32_t query,
+	VkPipelineStageFlagBits stage)
+{
+	vkCmdWriteTimestamp(renderer->command, stage, renderer->queries, query);
+
+	/* Succeeded: the stamp is recorded. */
+	return;
+}
+
+/*
+ * Gives the last frame's GPU time (--gpu-times) in milliseconds: the clear
+ * (the pass's start to the end of its clears), the draw (the end of the
+ * clears to the last draw's end) and the end (the last draw's end to the
+ * pass's end).  Returns zero, or nonzero when the stamps are off or their
+ * results are not there.  The frame's fence must have been waited on (one
+ * frame in flight).
+ */
+int
+mview_renderer_gpu_times(
+	struct mview_renderer *renderer,
+	double *clear_ms,
+	double *draw_ms,
+	double *end_ms)
+{
+	uint64_t value[4];
+	uint64_t mask;
+	double scale;
+	VkResult error;
+
+	/* Without queries there is nothing to read. */
+	if (renderer->queries == VK_NULL_HANDLE)
+		return -1;
+
+	/* The four values, waiting for them (their submission's fence has been waited on). */
+	error = vkGetQueryPoolResults(renderer->device, renderer->queries, 0U, 4U, sizeof(value), value, sizeof(value[0]),
+				      VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+	if (error != VK_SUCCESS)
+		return -1;
+
+	/* Only the valid bits count; the counter may wrap inside them. */
+	mask = renderer->timestamp_bits >= 64U ? ~(uint64_t)0 : (((uint64_t)1 << renderer->timestamp_bits) - 1U);
+	scale = (double)renderer->timestamp_period / 1000000.0;
+	*clear_ms = (double)((value[1] - value[0]) & mask) * scale;
+	*draw_ms = (double)((value[2] - value[1]) & mask) * scale;
+	*end_ms = (double)((value[3] - value[2]) & mask) * scale;
+
+	/* Succeeded: the three stages. */
+	return 0;
+}
+
+/*
  * Reports whether the offscreen colour images can be linear images in
  * host-visible coherent memory: the format draws, blends and copies out
  * on a linear image of the size, and the device has a type the host maps.
@@ -1386,6 +1513,13 @@ renderer_pass(
 	if (error != VK_SUCCESS)
 		return error;
 
+	/* The pass that loads what the frame before left (--depth=load, --color=load). */
+	if (renderer->depth_load != 0 || renderer->color_load != 0) {
+		error = renderer_pass_kind(renderer, RENDERER_PASS_LOAD, &renderer->load_pass);
+		if (error != VK_SUCCESS)
+			return error;
+	}
+
 	/* A frame of one submission needs no other. */
 	if (renderer->submits <= 1U)
 		return VK_SUCCESS;
@@ -1406,7 +1540,11 @@ renderer_pass(
  * keep colour for presentation), the first part (clear, keep both for the
  * next part), a middle part (load and keep both) or the last part (load,
  * keep colour for presentation).  Passes of every kind are compatible, so
- * the framebuffers serve them all.
+ * the framebuffers serve them all.  A fifth kind is the whole frame that
+ * loads the colour image, the depth image or both as the frame before left
+ * them (the whole-frame pass clears the others); a run that loads keeps the
+ * depth image's contents with the clearing pass too, so the load pass may
+ * follow it.
  */
 static VkResult
 renderer_pass_kind(
@@ -1445,6 +1583,22 @@ renderer_pass_kind(
 	attachments[1].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 	attachments[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
 
+	/* A whole frame that loads keeps its depth image for the frame after. */
+	if (renderer->depth_load != 0)
+		attachments[1].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+
+	/* The frame that loads starts from the layouts the frame before left. */
+	if (kind == RENDERER_PASS_LOAD) {
+		if (renderer->color_load != 0) {
+			attachments[0].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+			attachments[0].initialLayout = renderer->offscreen ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+		}
+		if (renderer->depth_load != 0) {
+			attachments[1].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+			attachments[1].initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+		}
+	}
+
 	/* A part after the first loads what the part before kept. */
 	if (kind == RENDERER_PASS_MIDDLE || kind == RENDERER_PASS_LAST) {
 		attachments[0].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
@@ -1482,6 +1636,12 @@ renderer_pass_kind(
 	dependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
 	dependency.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
 	dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+
+	/* A load reads what the frame before wrote. */
+	if (kind == RENDERER_PASS_LOAD) {
+		dependency.srcAccessMask |= VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+		dependency.dstAccessMask |= VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+	}
 
 	/* Publishes both attachments and the single subpass as one render pass. */
 	memset(&create, 0, sizeof(create));
@@ -1850,8 +2010,8 @@ renderer_layout(
 			return error;
 	}
 
-	/* The copies' places: one mapped per-instance vertex buffer, written when the grid's shift changes. */
-	error = renderer_buffer(renderer, &renderer->instances, (VkDeviceSize)renderer->copies * RENDERER_INSTANCE_STRIDE, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, 1);
+	/* The copies' places: one mapped per-instance vertex buffer (room for one even when no copy is drawn), written when the grid's shift changes. */
+	error = renderer_buffer(renderer, &renderer->instances, (VkDeviceSize)(renderer->copies != 0U ? renderer->copies : 1U) * RENDERER_INSTANCE_STRIDE, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, 1);
 	if (error != VK_SUCCESS)
 		return error;
 	renderer->instance_basis[0] = -1.0f;
@@ -2986,6 +3146,13 @@ renderer_record(
 	memset(&pass, 0, sizeof(pass));
 	pass.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
 	pass.renderPass = renderer->pass;
+	if (renderer->load_pass != VK_NULL_HANDLE && renderer->submits <= 1U) {
+		/* Loads once every image that is loaded has been drawn into; the frames until then clear and prime them. */
+		if ((renderer->depth_load == 0 || renderer->depth_primed != 0) && (renderer->color_load == 0 || renderer->targets[image].primed != 0))
+			pass.renderPass = renderer->load_pass;
+		renderer->depth_primed = 1;
+		renderer->targets[image].primed = 1;
+	}
 	if (renderer->submits > 1U) {
 		/* A part of a frame of several submissions: the first clears, the last presents. */
 		pass.renderPass = renderer->part_passes[1];
@@ -2998,7 +3165,16 @@ renderer_record(
 	pass.renderArea.extent = renderer->extent;
 	pass.clearValueCount = 2U;
 	pass.pClearValues = clear;
+	if (renderer->queries != VK_NULL_HANDLE && part == 0U) {
+		/* The frame's stamps start from fresh queries; the first is taken before anything of the frame runs. */
+		vkCmdResetQueryPool(renderer->command, renderer->queries, 0U, 4U);
+		renderer_stamp(renderer, 0U, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT);
+	}
 	vkCmdBeginRenderPass(renderer->command, &pass, VK_SUBPASS_CONTENTS_INLINE);
+
+	/* The pass's clears are done once everything the pass began with has finished. */
+	if (renderer->queries != VK_NULL_HANDLE && part == 0U)
+		renderer_stamp(renderer, 1U, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
 
 	/* The viewport and scissor cover the whole current extent. */
 	memset(&viewport, 0, sizeof(viewport));
@@ -3107,8 +3283,16 @@ renderer_record(
 		}
 	}
 
+	/* The last draw has finished (the last part's stamps end the frame). */
+	if (renderer->queries != VK_NULL_HANDLE && part + 1U == renderer->submits)
+		renderer_stamp(renderer, 2U, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+
 	/* Ends the pass, which leaves the image ready to present. */
 	vkCmdEndRenderPass(renderer->command);
+
+	/* The pass's end (its stores and the image's layout change) has finished. */
+	if (renderer->queries != VK_NULL_HANDLE && part + 1U == renderer->submits)
+		renderer_stamp(renderer, 3U, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
 
 	/* Succeeded: the frame is recorded. */
 	return;

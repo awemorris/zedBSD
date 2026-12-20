@@ -32,11 +32,14 @@ It shows a model converted by `tools/fbx2mview.py` (format:
 | `--size=WxH` | the window's size when the compositor leaves it to the viewer (64–4096 each, default 640x480) |
 | `--content=none\|video\|game` | the content type the window says it shows (`wp_content_type_v1`, when the compositor offers it); `game` lets Keiland show a fullscreen window straight on the display (default `none`) |
 | `--present=fifo\|mailbox\|immediate` | the swapchain's presentation mode; FIFO when the surface does not offer the one asked (default `fifo`) |
-| `--copies=N` | draws N copies of the model (1–65536) side by side in a grid, the viewer moved back so the grid shows: a heavier scene for measuring (default 1).  Each copy's place is a per-instance vertex attribute (location 3) |
+| `--copies=N` | draws N copies of the model (1–65536) side by side in a grid, the viewer moved back so the grid shows: a heavier scene for measuring (default 1).  With `--direct`, 0 draws nothing: a frame of an empty render pass.  Each copy's place is a per-instance vertex attribute (location 3) |
 | `--draws=instanced\|each` | one instanced draw per material group for all copies (default), or each copy its own draws (16 per copy for qs40): many commands in one command buffer |
 | `--submits=N` | splits each frame into N command buffers submitted one by one (1–4096; the first clears, the last presents), the copies shared out among them |
 | `--inflight=N` | how many frames may be in flight (1–2, default 1): with 1 a frame waits for its own fence before the next is recorded; with 2 each frame has its own command buffers, fence and acquire semaphore and waits only for the frame two before it |
 | `--images=N` | the swapchain's image count (2–8, at least the surface's minimum); by default the surface's minimum, at least three.  Linux's RADV gives a Wayland mailbox swapchain four, so the measurements ask four on both systems |
+| `--depth=clear\|load` | `load` makes a frame load the depth image as the frame before left it instead of clearing it (the first frame still clears; one submission a frame), to tell the cost of a depth clear from the rest (default `clear`) |
+| `--color=clear\|load` | the same for the colour image (the first frame into each image of the chain clears; default `clear`) |
+| `--gpu-times` | with `--offscreen` or `--direct` and one frame in flight, prints the GPU's own time for each frame's stages from timestamps (see Log) |
 | `--direct` | no Wayland and no compositor: draws straight to the first display of the GPU through `VK_KHR_display`, at the display's first mode (or the mode `--size` names), the model turning about the vertical axis by the clock (36 degrees a second; there is no input).  Ends after `--frames` frames, `--timeout-s` or `--spin` seconds, or on SIGINT or SIGTERM, and gives the display back.  `--frames`, `--timeout-s`, `--spin`, `--shading`, `--present` and the measuring options apply; `--display`, `--windowed`, `--content` and `--offscreen` do not.  When another process (the compositor) holds the display it prints `mview: display held by another process (compositor?)` and exits with 1 |
 | `--offscreen` | no window: draws `--frames` frames (one when none is asked) of the first view at `--size` into images of its own and reads the last one back |
 | `--shot=FILE.ppm` | with `--offscreen`, writes the last frame as a binary PPM |
@@ -96,6 +99,13 @@ is printed for every frame an offscreen run writes (`--shots`), with the yaw
 the frame was drawn at and the checksum of its RGB bytes.  With `--shots` the
 time `MVIEW OFFSCREEN` reports for a frame includes reading it back and
 writing the file.
+
+With `--gpu-times` each frame prints `MVIEW GPU run=... frame=N clear_ms= draw_ms=
+end_ms= total_ms=`: from timestamps, the pass's start to the end of its clears,
+that to the last draw's end, and that to the pass's end.  After the run
+`MVIEW GPU SUMMARY` gives the average, least and most of each stage (and the
+total) over the frames after the first.  A device whose queue has no valid
+timestamp bits prints `MVIEW GPU ... unsupported` once instead.
 
 A `--direct` run prints `MVIEW DISPLAY` (the display mode's size) after the
 device, and `MVIEW DIRECT` at the end: the rate over the frames after the first

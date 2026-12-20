@@ -51,6 +51,15 @@
 /* Set by a signal that asks a direct run to end, so the display is given back. */
 static volatile sig_atomic_t main_stop;
 
+/* The GPU's time of each stage of the frames counted (--gpu-times): clear, draw, end and their total. */
+#define MAIN_GPU_STAGES		4U
+struct main_gpu {
+	uint32_t frames;
+	double sum[MAIN_GPU_STAGES];
+	double least[MAIN_GPU_STAGES];
+	double most[MAIN_GPU_STAGES];
+};
+
 /* One invocation's display, model, log token and run bounds. */
 struct main_options {
 	const char *display;
@@ -82,7 +91,7 @@ struct main_options {
 	/* The presentation mode asked for (--present, FIFO by default). */
 	VkPresentModeKHR present;
 
-	/* How many copies of the model each frame draws (--copies, one by default). */
+	/* How many copies of the model each frame draws (--copies, one by default; none is a direct run's, an empty pass). */
 	uint32_t copies;
 
 	/* Nonzero when each copy is its own draws (--draws=each) instead of one instanced draw a group. */
@@ -130,6 +139,13 @@ struct main_options {
 
 	/* Nonzero to colour the model without sampling any texture (--texture=off). */
 	int plain;
+
+	/* Nonzero when a frame loads the depth image (--depth=load) or the colour image (--color=load) the frame before left, instead of clearing it. */
+	int depth_load;
+	int color_load;
+
+	/* Nonzero to time each stage of a frame on the GPU (--gpu-times; an offscreen or direct run with one frame in flight). */
+	int gpu_times;
 
 	/* The text the physical device's name must contain (--device), NULL for the first usable device. */
 	const char *device;
@@ -179,6 +195,8 @@ static void main_device_log(const char *token, const struct mview_renderer *rend
 static VkResult main_offscreen(const struct main_options *options, const struct mview_model *model, struct mview_camera *camera, struct mview_renderer *renderer, uint32_t *completed);
 static VkResult main_direct(const struct main_options *options, const struct mview_model *model, struct mview_camera *camera, struct mview_renderer *renderer, uint32_t *completed, const char **reason);
 static void main_stop_signal(int number);
+static void main_gpu_frame(const struct main_options *options, struct mview_renderer *renderer, uint32_t frame, int counted, struct main_gpu *gpu);
+static void main_gpu_report(const struct main_options *options, const struct main_gpu *gpu);
 
 /*
  * Loads the model, opens the window and renderer, and runs until quit.
@@ -218,7 +236,7 @@ main(
 	/* Argument failure starts no connection or GPU namespace. */
 	status = options_parse(argc, argv, &options);
 	if (status != 0) {
-		fprintf(stderr, "usage: mview [--display=NAME] [--model=DIR] [--token=NAME] [--frames=N] [--timeout-s=N] [--spin=SECONDS] [--shading=vertex|pixel] [--windowed] [--size=WxH] [--content=none|video|game] [--present=fifo|mailbox|immediate] [--copies=N] [--draws=instanced|each] [--submits=N] [--inflight=N] [--cull=all] [--images=N] [--texture=on|off] [--device=TEXT] [--direct] [--offscreen [--shot=FILE.ppm] [--zoom=N] [--look=XxY] [--shots=DIR] [--turn=DEG] [--pitch=DEG] [--first=N]]\n");
+		fprintf(stderr, "usage: mview [--display=NAME] [--model=DIR] [--token=NAME] [--frames=N] [--timeout-s=N] [--spin=SECONDS] [--shading=vertex|pixel] [--windowed] [--size=WxH] [--content=none|video|game] [--present=fifo|mailbox|immediate] [--copies=N] [--draws=instanced|each] [--submits=N] [--inflight=N] [--cull=all] [--images=N] [--texture=on|off] [--device=TEXT] [--depth=clear|load] [--color=clear|load] [--gpu-times] [--direct] [--offscreen [--shot=FILE.ppm] [--zoom=N] [--look=XxY] [--shots=DIR] [--turn=DEG] [--pitch=DEG] [--first=N]]\n");
 		return 2;
 	}
 
@@ -256,7 +274,7 @@ main(
 	if (options.offscreen) {
 		result = mview_renderer_open(&renderer, NULL, options.width, options.height, options.pixel_shading, options.present,
 					     options.copies, options.each_draw, options.submits, options.inflight, options.cull_all, options.images,
-					     options.plain, options.device, 0);
+					     options.plain, options.device, 0, options.depth_load, options.color_load, options.gpu_times);
 		operation = renderer.operation;
 		if (result == VK_SUCCESS) {
 			main_device_log(options.token, &renderer);
@@ -277,7 +295,8 @@ main(
 	if (options.direct) {
 		result = mview_renderer_open(&renderer, NULL, options.size_set ? options.width : 0U, options.size_set ? options.height : 0U,
 					     options.pixel_shading, options.present, options.copies, options.each_draw, options.submits, options.inflight,
-					     options.cull_all, options.images, options.plain, options.device, 1);
+					     options.cull_all, options.images, options.plain, options.device, 1, options.depth_load, options.color_load,
+					     options.gpu_times);
 		operation = renderer.operation;
 		if (result == VK_SUCCESS) {
 			main_device_log(options.token, &renderer);
@@ -317,7 +336,7 @@ main(
 
 	/* Creates renderer ownership only after the native surface is configured. */
 	result = mview_renderer_open(&renderer, &window, 0U, 0U, options.pixel_shading, options.present, options.copies, options.each_draw, options.submits,
-				     options.inflight, options.cull_all, options.images, options.plain, options.device, 0);
+				     options.inflight, options.cull_all, options.images, options.plain, options.device, 0, 0, 0, 0);
 	operation = renderer.operation;
 	if (result != VK_SUCCESS) {
 		status = -1;
@@ -780,14 +799,43 @@ options_parse(
 			continue;
 		}
 
-		/* The copies of the model drawn each frame, at least one. */
+		/* The copies of the model drawn each frame (none is checked below: only a direct run may draw none). */
 		match = strncmp(argv[index], "--copies=", 9U);
 		if (match == 0) {
 			status = option_number(argv[index] + 9U, MAIN_COPIES_MAX, &options->copies);
 			if (status != 0)
 				return -1;
-			if (options->copies == 0U)
-				return -1;
+			continue;
+		}
+
+		/* The depth image cleared (the default) or loaded as the frame before left it. */
+		match = strcmp(argv[index], "--depth=clear");
+		if (match == 0) {
+			options->depth_load = 0;
+			continue;
+		}
+		match = strcmp(argv[index], "--depth=load");
+		if (match == 0) {
+			options->depth_load = 1;
+			continue;
+		}
+
+		/* The colour image cleared (the default) or loaded as the frame before left it. */
+		match = strcmp(argv[index], "--color=clear");
+		if (match == 0) {
+			options->color_load = 0;
+			continue;
+		}
+		match = strcmp(argv[index], "--color=load");
+		if (match == 0) {
+			options->color_load = 1;
+			continue;
+		}
+
+		/* The GPU's own time for each stage of a frame. */
+		match = strcmp(argv[index], "--gpu-times");
+		if (match == 0) {
+			options->gpu_times = 1;
 			continue;
 		}
 
@@ -868,6 +916,18 @@ options_parse(
 
 	/* A direct run has no Wayland connection, window or offscreen image. */
 	if (options->direct != 0 && (options->offscreen != 0 || options->display != NULL || options->windowed != 0 || options->content != WP_CONTENT_TYPE_V1_TYPE_NONE))
+		return -1;
+
+	/* No copies is an empty pass, a direct run's measurement. */
+	if (options->copies == 0U && options->direct == 0)
+		return -1;
+
+	/* A frame that loads is one submission, so that the pass that loads is the whole frame. */
+	if ((options->depth_load != 0 || options->color_load != 0) && options->submits != 1U)
+		return -1;
+
+	/* The GPU's timestamps are read after each frame's own fence, so an offscreen or direct run with one frame in flight has them. */
+	if (options->gpu_times != 0 && ((options->offscreen == 0 && options->direct == 0) || options->inflight != 1U))
 		return -1;
 
 	/* Skipped frames are an offscreen run's, and fewer than it draws. */
@@ -1302,11 +1362,19 @@ main_offscreen(
 	double gap;
 	double shortest;
 	double longest;
+	struct main_gpu gpu;
 	char path[MVIEW_PATH_MAX];
 	uint32_t frames;
 	uint32_t skipped;
 	uint32_t checksum;
 	VkResult result;
+
+	/* A device that cannot time the GPU's stages says so once, instead of printing times that are not there. */
+	memset(&gpu, 0, sizeof(gpu));
+	if (options->gpu_times && renderer->gpu_unsupported) {
+		printf("MVIEW GPU run=%s unsupported timestamp_bits=%u\n", options->token, renderer->timestamp_bits);
+		fflush(stdout);
+	}
 
 	/* The first view frames the whole model from the front. */
 	mview_camera_fit(camera, model->minimum, model->maximum, renderer->extent.width, renderer->extent.height);
@@ -1357,6 +1425,9 @@ main_offscreen(
 		}
 		previous = now;
 
+		/* The GPU's own time for the frame's stages. */
+		main_gpu_frame(options, renderer, options->first + *completed, *completed >= 1U, &gpu);
+
 		/* Writes the frame just drawn to its own file, noting the yaw it was drawn at. */
 		if (options->shots != NULL) {
 			snprintf(path, sizeof(path), "%s/mview-%04u.ppm", options->shots, options->first + *completed);
@@ -1382,6 +1453,9 @@ main_offscreen(
 		mview_renderer_report_stages(renderer, options->token, main_seconds(&first, &previous));
 	}
 
+	/* The GPU's time per frame over the frames after the first. */
+	main_gpu_report(options, &gpu);
+
 	/* Reads the last frame back, into the file when asked. */
 	result = mview_renderer_read(renderer, options->shot, &checksum);
 	if (result != VK_SUCCESS)
@@ -1392,6 +1466,71 @@ main_offscreen(
 
 	/* Succeeded: the frames were drawn and the last one read. */
 	return VK_SUCCESS;
+}
+
+/*
+ * Prints the GPU's time for the stages of the frame just drawn (--gpu-times)
+ * and, when the frame is counted, adds it to the sums, least and most of the
+ * run.  Nothing happens when the stamps are off or their results are not
+ * there.
+ */
+static void
+main_gpu_frame(
+	const struct main_options *options,
+	struct mview_renderer *renderer,
+	uint32_t frame,
+	int counted,
+	struct main_gpu *gpu)
+{
+	double value[MAIN_GPU_STAGES];
+	unsigned stage;
+
+	/* The stages of the frame, then their total. */
+	if (!options->gpu_times || mview_renderer_gpu_times(renderer, &value[0], &value[1], &value[2]) != 0)
+		return;
+	value[3] = value[0] + value[1] + value[2];
+	printf("MVIEW GPU run=%s frame=%u clear_ms=%.3f draw_ms=%.3f end_ms=%.3f total_ms=%.3f\n", options->token, frame,
+	       value[0], value[1], value[2], value[3]);
+
+	/* The frames past the first count toward the summary. */
+	if (counted) {
+		for (stage = 0U; stage < MAIN_GPU_STAGES; stage++) {
+			gpu->sum[stage] += value[stage];
+			if (gpu->frames == 0U || value[stage] < gpu->least[stage])
+				gpu->least[stage] = value[stage];
+			if (value[stage] > gpu->most[stage])
+				gpu->most[stage] = value[stage];
+		}
+		gpu->frames++;
+	}
+	fflush(stdout);
+
+	/* Succeeded: the frame's times are printed. */
+	return;
+}
+
+/* Prints the GPU's time per frame over the frames counted (--gpu-times); nothing when none was counted. */
+static void
+main_gpu_report(
+	const struct main_options *options,
+	const struct main_gpu *gpu)
+{
+	static const char *const names[MAIN_GPU_STAGES] = { "clear", "draw", "end", "total" };
+	unsigned stage;
+
+	/* No frame was counted. */
+	if (gpu->frames == 0U)
+		return;
+
+	/* One line: the average, least and most of each stage. */
+	printf("MVIEW GPU SUMMARY run=%s frames=%u", options->token, gpu->frames);
+	for (stage = 0U; stage < MAIN_GPU_STAGES; stage++)
+		printf(" %s_avg=%.3f %s_min=%.3f %s_max=%.3f", names[stage], gpu->sum[stage] / (double)gpu->frames, names[stage], gpu->least[stage], names[stage], gpu->most[stage]);
+	printf("\n");
+	fflush(stdout);
+
+	/* Succeeded: the summary is printed. */
+	return;
 }
 
 /* Notes that the run was asked to end. */
@@ -1431,9 +1570,17 @@ main_direct(
 	double gap;
 	double shortest;
 	double longest;
+	struct main_gpu gpu;
 	uint32_t stale;
 	int done;
 	VkResult result;
+
+	/* A device that cannot time the GPU's stages says so once, instead of printing times that are not there. */
+	memset(&gpu, 0, sizeof(gpu));
+	if (options->gpu_times && renderer->gpu_unsupported) {
+		printf("MVIEW GPU run=%s unsupported timestamp_bits=%u\n", options->token, renderer->timestamp_bits);
+		fflush(stdout);
+	}
 
 	/* The first view frames the whole model from the front, as the window of the display's size. */
 	mview_camera_fit(camera, model->minimum, model->maximum, renderer->extent.width, renderer->extent.height);
@@ -1503,6 +1650,9 @@ main_direct(
 				longest = gap;
 		}
 		previous = now;
+
+		/* The GPU's own time for the frame's stages. */
+		main_gpu_frame(options, renderer, *completed, *completed >= 1U, &gpu);
 		(*completed)++;
 
 		/* A frame count ends the run once reached. */
@@ -1528,6 +1678,9 @@ main_direct(
 		mview_renderer_report_stages(renderer, options->token, main_seconds(&first, &previous));
 		fflush(stdout);
 	}
+
+	/* The GPU's time per frame over the frames after the first. */
+	main_gpu_report(options, &gpu);
 
 	/* Succeeded: the frames were drawn and presented. */
 	return VK_SUCCESS;

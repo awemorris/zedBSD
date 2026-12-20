@@ -63,6 +63,9 @@ struct mview_target {
 	VkImageView view;
 	VkFramebuffer framebuffer;
 	VkSemaphore rendered;
+
+	/* Nonzero once a frame has been drawn into the image, so that a load pass may start from its contents. */
+	int primed;
 };
 
 /* One application-owned image with its bound allocation and a full view. */
@@ -237,6 +240,33 @@ struct mview_renderer {
 	float (*plain_colors)[4];
 	uint32_t plain_color_count;
 
+	/*
+	 * Nonzero when a frame loads the depth image's (--depth=load) or the
+	 * colour image's (--color=load) contents of the frame before instead of
+	 * clearing them.  The first frame into an image (the depth image, or a
+	 * colour image of the chain) is drawn with the clearing pass, which
+	 * puts the image in the layout the load pass expects; load_pass is the
+	 * whole-frame pass that loads, and depth_primed says the depth image
+	 * has been drawn.  Both need one submission a frame.
+	 */
+	int depth_load;
+	int color_load;
+	int depth_primed;
+	VkRenderPass load_pass;
+
+	/*
+	 * GPU timestamps of the stages of a frame (--gpu-times): gpu_times is
+	 * nonzero when they are written, gpu_unsupported when they were asked
+	 * and the device cannot (no valid timestamp bits on the queue).  The
+	 * query pool holds the frame's four stamps: the start, the end of the
+	 * pass's clears, the last draw's end and the end of the pass.
+	 */
+	int gpu_times;
+	int gpu_unsupported;
+	uint32_t timestamp_bits;
+	float timestamp_period;
+	VkQueryPool queries;
+
 	/* The text a physical device's name must contain (--device), NULL for the first usable one, and the name of the one chosen. */
 	const char *device_match;
 	char device_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
@@ -248,11 +278,12 @@ int mview_window_dispatch(struct mview_window *window, int timeout);
 void mview_window_close(struct mview_window *window);
 
 /* Renderer cleanup releases Vulkan ownership before the native window closes. */
-VkResult mview_renderer_open(struct mview_renderer *renderer, struct mview_window *window, uint32_t width, uint32_t height, int pixel_shading, VkPresentModeKHR present_mode, uint32_t copies, int each_draw, uint32_t submits, uint32_t inflight, int cull_all, uint32_t images, int plain, const char *device, int direct);
+VkResult mview_renderer_open(struct mview_renderer *renderer, struct mview_window *window, uint32_t width, uint32_t height, int pixel_shading, VkPresentModeKHR present_mode, uint32_t copies, int each_draw, uint32_t submits, uint32_t inflight, int cull_all, uint32_t images, int plain, const char *device, int direct, int depth_load, int color_load, int gpu_times);
 VkResult mview_renderer_load(struct mview_renderer *renderer, const struct mview_model *model);
 VkResult mview_renderer_draw(struct mview_renderer *renderer, const struct mview_model *model, const struct mview_camera *camera);
 VkResult mview_renderer_recreate(struct mview_renderer *renderer, uint32_t width, uint32_t height);
 VkResult mview_renderer_close(struct mview_renderer *renderer);
+int mview_renderer_gpu_times(struct mview_renderer *renderer, double *clear_ms, double *draw_ms, double *end_ms);
 VkResult mview_renderer_read(struct mview_renderer *renderer, const char *path, uint32_t *checksum);
 
 #endif
