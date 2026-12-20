@@ -104,6 +104,7 @@ enum computed_property {
 	COMPUTED_LIST_STYLE_POSITION,
 	COMPUTED_BORDER_COLLAPSE,
 	COMPUTED_CAPTION_SIDE,
+	COMPUTED_TABLE_LAYOUT,
 	COMPUTED_COLUMN_COUNT,
 	COMPUTED_COLUMN_WIDTH,
 	COMPUTED_COLUMN_FILL,
@@ -347,7 +348,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "counter-reset", "none" },
 	{ "list-style-image", "none" },
 	{ "empty-cells", "show" },
-	{ "table-layout", "auto" },
 	{ "stroke-width", "1px" },
 	/* The caret takes the text color (its value "auto" is currentcolor). */
 	{ "caret-color", NULL },
@@ -475,6 +475,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "list-style-position", COMPUTED_LIST_STYLE_POSITION },
 	{ "border-collapse", COMPUTED_BORDER_COLLAPSE },
 	{ "caption-side", COMPUTED_CAPTION_SIDE },
+	{ "table-layout", COMPUTED_TABLE_LAYOUT },
 	{ "column-count", COMPUTED_COLUMN_COUNT },
 	{ "column-width", COMPUTED_COLUMN_WIDTH },
 	{ "column-fill", COMPUTED_COLUMN_FILL },
@@ -669,6 +670,7 @@ static const char *const computed_list_styles[] = { "disc", "circle", "square", 
 /* The names of border-collapse. */
 static const char *const computed_collapses[] = { "separate", "collapse" };
 static const char *const computed_caption_sides[] = { "top", "bottom" };
+static const char *const computed_table_layouts[] = { "auto", "fixed" };
 static const char *const computed_column_fills[] = { "balance", "auto", "balance-all" };
 static const char *const computed_column_spans[] = { "none", "all" };
 static const char *const computed_breaks[] = {
@@ -2346,6 +2348,9 @@ computed_write_keyword(
 		break;
 	case COMPUTED_CAPTION_SIDE:
 		error = computed_name(computed_caption_sides, 2, style->caption_side, out);
+		break;
+	case COMPUTED_TABLE_LAYOUT:
+		error = computed_name(computed_table_layouts, 2, style->table_layout, out);
 		break;
 	case COMPUTED_FLEX_DIRECTION:
 		error = computed_name(computed_flex_directions, 4, style->flex_direction, out);

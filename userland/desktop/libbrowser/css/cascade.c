@@ -7074,6 +7074,9 @@ cascade_apply(
 	case CSS_PROP_CAPTION_SIDE:
 		style->caption_side = value->keyword;
 		break;
+	case CSS_PROP_TABLE_LAYOUT:
+		style->table_layout = value->keyword;
+		break;
 	case CSS_PROP_COLUMN_COUNT:
 		style->multicol_count = (int)value->number;
 		break;
@@ -7822,6 +7825,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_CAPTION_SIDE:
 		style->caption_side = parent->caption_side;
+		break;
+	case CSS_PROP_TABLE_LAYOUT:
+		style->table_layout = parent->table_layout;
 		break;
 	case CSS_PROP_COLUMN_COUNT:
 		style->multicol_count = parent->multicol_count;

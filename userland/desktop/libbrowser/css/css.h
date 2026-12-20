@@ -1028,6 +1028,12 @@ struct css_background_layer {
 	struct css_length size[2];
 };
 
+/* The values of table-layout. */
+enum css_table_layout {
+	CSS_TABLE_LAYOUT_AUTO,
+	CSS_TABLE_LAYOUT_FIXED
+};
+
 /*
  * The computed style of one element: every property this pass knows, with
  * lengths in pixels where they do not depend on the layout.  Colors are
@@ -1252,6 +1258,8 @@ struct css_style {
 	float border_spacing[2];
 	int border_collapse;
 	int caption_side;
+	/* table-layout (css_table_layout; not inherited). */
+	int table_layout;
 	/* Multiple columns: column-count (0 for auto), column-width in pixels (0 for auto), column-fill, column-span, and the breaks (css_break_*). */
 	int multicol_count;
 	float multicol_width;

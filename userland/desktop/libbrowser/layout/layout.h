@@ -221,6 +221,27 @@ struct layout_memo {
 	int neutral;
 };
 
+/* The most columns a cell or a column element spans, and a table's column elements stand for. */
+#define LAYOUT_TABLE_SPAN_MAX	1000
+
+/*
+ * A table's column elements (box.c, read by table.c): each one's width and
+ * the first of the columns it stands for (it stands for span of them).
+ */
+struct layout_table_column {
+	struct css_length width;
+	int first;
+	int span;
+};
+
+/* The column elements of a table in order, and the number of columns they stand for. */
+struct layout_table_columns {
+	struct layout_table_column *items;
+	uint32_t count;
+	uint32_t room;
+	int columns;
+};
+
 struct layout_transition_name;
 struct layout_box {
 	int kind;
@@ -492,6 +513,8 @@ struct layout_box {
 	int continuation;
 	/* A flex container gave a table its whole height (captions included), not its grid box's (set while it is laid out). */
 	int table_wrapper_height;
+	/* A table's column elements (NULL: none). */
+	struct layout_table_columns *table_columns;
 
 	/*
 	 * While a vertical writing mode's domain is laid out in logical
@@ -917,6 +940,7 @@ int position_area_mode(const struct css_style *style);
 int layout_logical_wanted(const struct layout_tree *tree, const struct layout_box *box);
 int layout_logical(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
 int layout_table(struct layout_tree *tree, struct layout_box *box);
+int layout_table_fixed(const struct layout_box *box);
 layout_unit layout_flex_content_width(const struct layout_box *box);
 void layout_font_of(const struct layout_tree *tree, const struct css_style *style, struct text_font *font);
 int layout_dump(const struct layout_tree *tree, struct wb_buffer *out);
