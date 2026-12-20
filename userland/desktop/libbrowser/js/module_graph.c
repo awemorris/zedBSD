@@ -340,7 +340,7 @@ module_graph_link(
 
 	if (entry->link_state == 2 || entry->link_state == 1)
 		return 0;
-	if (entry->link_state < 0)
+	if (entry->link_state < 0 || entry->load_state < 0)
 		return module_graph_failure(graph, entry);
 	entry->link_state = 1;
 	status = 0;
@@ -381,7 +381,7 @@ module_graph_evaluate(
 
 	if (entry->eval_state == 2 || entry->eval_state == 1)
 		return 0;
-	if (entry->eval_state < 0)
+	if (entry->eval_state < 0 || entry->link_state < 0 || entry->load_state < 0)
 		return module_graph_failure(graph, entry);
 	entry->eval_state = 1;
 	for (index = 0; index < entry->dependency_count; index++) {
