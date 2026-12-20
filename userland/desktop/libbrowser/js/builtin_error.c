@@ -317,12 +317,12 @@ error_to_string(
 	separator = vm_string_from_utf8(realm->heap, ": ", 2);
 	if (separator == NULL)
 		return ENOMEM;
-	joined = vm_string_concat(realm->heap, name, separator);
-	if (joined == NULL)
-		return ENOMEM;
-	joined = vm_string_concat(realm->heap, joined, message);
-	if (joined == NULL)
-		return ENOMEM;
+	status = vm_concat(realm, name, separator, &joined);
+	if (status != 0)
+		return status;
+	status = vm_concat(realm, joined, message, &joined);
+	if (status != 0)
+		return status;
 
 	/* Succeeded: the text. */
 	*result = vm_value_cell(joined);

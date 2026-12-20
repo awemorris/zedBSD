@@ -53,7 +53,7 @@
 #include <string.h>
 
 /* The longest string, in units (lengths are 32-bit and JavaScript caps them lower). */
-#define STRING_MAX_LENGTH	((1U << 30) - 1U)
+#define STRING_MAX_LENGTH	VM_STRING_LENGTH_MAX
 
 /* A concatenation at least this long (in units) is made in a buffer that appending can go on in. */
 #define STRING_BUFFER_MIN	1024U

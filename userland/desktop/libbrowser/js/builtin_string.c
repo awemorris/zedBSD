@@ -402,9 +402,13 @@ string_raw(
 		if (status == 0)
 			status = vm_to_string(realm, value, &part);
 		if (status == 0)
+			status = vm_string_room(realm, units.length, part->length);
+		if (status == 0)
 			status = vm_string_append_units(part, &units);
 		if (status == 0 && index + 1U < length && index + 1U < count) {
 			status = vm_to_string(realm, args[index + 1U], &part);
+			if (status == 0)
+				status = vm_string_room(realm, units.length, part->length);
 			if (status == 0)
 				status = vm_string_append_units(part, &units);
 		}
@@ -560,6 +564,8 @@ string_concat(
 	status = vm_string_append_units(string, &units);
 	for (index = 0; status == 0 && index < count; index++) {
 		status = vm_to_string(realm, args[index], &part);
+		if (status == 0)
+			status = vm_string_room(realm, units.length, part->length);
 		if (status == 0)
 			status = vm_string_append_units(part, &units);
 	}
@@ -909,7 +915,7 @@ string_repeat(
 	}
 
 	/* Too long a result. */
-	if (times * (double)string->length > 268435456.0) {
+	if (times * (double)string->length > (double)VM_STRING_LENGTH_MAX) {
 		status = vm_throw_range_error(realm, "Invalid string length");
 		return status;
 	}
@@ -1438,11 +1444,12 @@ string_units_value(
 	vm_value *result)
 {
 	struct vm_string *string;
+	int status;
 
 	/* The string (an empty list is the empty string). */
-	string = vm_string_from_units(realm->heap, units->data, units->length);
-	if (string == NULL)
-		return ENOMEM;
+	status = vm_units_string(realm, units->data, units->length, &string);
+	if (status != 0)
+		return status;
 	*result = vm_value_cell(string);
 	return 0;
 }
@@ -1641,7 +1648,7 @@ string_pad(
 	/* An empty filler adds nothing. */
 	if (filler->length == 0)
 		return 0;
-	if (length > 268435456.0) {
+	if (length > (double)VM_STRING_LENGTH_MAX) {
 		status = vm_throw_range_error(realm, "Invalid string length");
 		return status;
 	}
@@ -2126,6 +2133,8 @@ string_replace_text(
 		/* The text before the occurrence, then its replacement. */
 		if (status == 0)
 			status = string_append_range(&out, string, end, *position);
+		if (status == 0)
+			status = vm_string_room(realm, out.length, text->length);
 		if (status == 0)
 			status = vm_string_append_units(text, &out);
 		end = *position + search->length;

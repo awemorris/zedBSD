@@ -940,9 +940,9 @@ vm_add(
 		status = vm_to_string(realm, right_primitive, &right_string);
 		if (status != 0)
 			return status;
-		joined = vm_string_concat(realm->heap, left_string, right_string);
-		if (joined == NULL)
-			return ENOMEM;
+		status = vm_concat(realm, left_string, right_string, &joined);
+		if (status != 0)
+			return status;
 		*result = vm_value_cell(joined);
 		return 0;
 	}
@@ -1512,6 +1512,96 @@ vm_throw_define_refused(
 	/* Reports the throw. */
 	status = vm_throw_type_error(realm, text);
 	return status;
+}
+
+/*
+ * Throws the RangeError of a string longer than a string may be.
+ */
+int
+vm_throw_string_length(
+	struct vm_realm *realm)
+{
+	int status;
+
+	/* As Chromium words it. */
+	status = vm_throw_range_error(realm, "Invalid string length");
+	return status;
+}
+
+/*
+ * Checks that a string of length units can take extra more; the RangeError
+ * of a string too long when it cannot.
+ */
+int
+vm_string_room(
+	struct vm_realm *realm,
+	size_t length,
+	size_t extra)
+{
+	int status;
+
+	/* Too long. */
+	if (length > VM_STRING_LENGTH_MAX || extra > VM_STRING_LENGTH_MAX - length) {
+		status = vm_throw_string_length(realm);
+		return status;
+	}
+
+	/* Succeeded: there is room. */
+	return 0;
+}
+
+/*
+ * Makes the string of left followed by right: the RangeError of a result
+ * too long, or ENOMEM.
+ */
+int
+vm_concat(
+	struct vm_realm *realm,
+	const struct vm_string *left,
+	const struct vm_string *right,
+	struct vm_string **result)
+{
+	int status;
+
+	/* A result too long is the script's error. */
+	status = vm_string_room(realm, left->length, right->length);
+	if (status != 0)
+		return status;
+
+	/* Otherwise only memory can fail. */
+	*result = vm_string_concat(realm->heap, left, right);
+	if (*result == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the joined string. */
+	return 0;
+}
+
+/*
+ * Makes a string of length UTF-16 units: the RangeError of a string too
+ * long, or ENOMEM.
+ */
+int
+vm_units_string(
+	struct vm_realm *realm,
+	const uint16_t *units,
+	size_t length,
+	struct vm_string **result)
+{
+	int status;
+
+	/* A string too long is the script's error. */
+	status = vm_string_room(realm, length, 0);
+	if (status != 0)
+		return status;
+
+	/* Otherwise only memory can fail. */
+	*result = vm_string_from_units(realm->heap, units, length);
+	if (*result == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the string. */
+	return 0;
 }
 
 /*

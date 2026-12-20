@@ -3136,6 +3136,8 @@ array_join_with(
 	for (index = 0; status == 0 && index < length; index++) {
 		value_root = NULL;
 		if (index > 0)
+			status = vm_string_room(realm, text.length, separator->length);
+		if (index > 0 && status == 0)
 			status = vm_string_append_units(separator, &text);
 		if (status == 0)
 			status = array_get(realm, object, index, &value);
@@ -3164,6 +3166,8 @@ array_join_with(
 		if (status == 0)
 			status = vm_to_string(realm, value, &part);
 		if (status == 0)
+			status = vm_string_room(realm, text.length, part->length);
+		if (status == 0)
 			status = vm_string_append_units(part, &text);
 	}
 
@@ -3176,12 +3180,12 @@ array_join_with(
 	}
 
 	/* The text as a string. */
-	joined = vm_string_from_units(realm->heap, text.data, text.length);
+	status = vm_units_string(realm, text.data, text.length, &joined);
 	wb_units_release(&text);
 	vm_heap_remove_root(realm->heap, &value_root);
 	vm_heap_remove_root(realm->heap, &separator_root);
-	if (joined == NULL)
-		return ENOMEM;
+	if (status != 0)
+		return status;
 	*result = vm_value_cell(joined);
 	return 0;
 }
