@@ -2961,15 +2961,14 @@ svg_draw_viewport(
 	saved_height = svg_view_height;
 	svg_view_width = view > 0 ? box[2] : width;
 	svg_view_height = view > 0 ? box[3] : height;
+
+	/* Past the picture's budget of layers the children are drawn unclipped, which keeps an icon that stays in its box. */
+	if (clips && !svg_layers_allowed(canvas, 2))
+		clips = 0;
 	if (!clips) {
 		error = svg_walk(canvas, &element->node, &inner, style, depth + 1);
 	} else {
 		/* The mask comes after the children so that nested viewports hold fewer canvases at once. */
-		if (!svg_layers_allowed(canvas, 2)) {
-			svg_view_width = saved_width;
-			svg_view_height = saved_height;
-			return 0;
-		}
 		error = svg_canvas_like(&layer, canvas);
 		if (error == 0) {
 			error = svg_walk(&layer, &element->node, &inner, style, depth + 1);
