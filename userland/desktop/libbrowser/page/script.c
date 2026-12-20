@@ -1447,6 +1447,8 @@ page_fire_load_resume(
  * the history (persisted when it is shown again from them or put in
  * them) or for a page left for good (not persisted), then the microtasks
  * its listeners queued.  A pagehide fires only while the page is showing.
+ * A pagehide hides the document (visibilitychange follows it), a pageshow
+ * from the kept pages shows it again before the event.
  */
 int
 page_page_transition(
@@ -1471,6 +1473,13 @@ page_page_transition(
 		page->showing = 1;
 	}
 
+	/* A page shown again from the kept pages is visible before its event. */
+	if (not_hide != 0 && persisted) {
+		error = bind_window_set_hidden(page->window, 0);
+		if (error != 0)
+			return error;
+	}
+
 	/* The event. */
 	error = bind_fire_page_transition(page->window, type, persisted);
 	if (error != 0)
@@ -1480,6 +1489,16 @@ page_page_transition(
 	error = bind_checkpoint(page->window);
 	if (error != 0)
 		return error;
+
+	/* A page that was hidden has its document hidden, and the microtasks that queued. */
+	if (not_hide == 0) {
+		error = bind_window_set_hidden(page->window, 1);
+		if (error != 0)
+			return error;
+		error = bind_checkpoint(page->window);
+		if (error != 0)
+			return error;
+	}
 
 	/* Succeeded: the event has run. */
 	return 0;
@@ -1523,6 +1542,50 @@ page_unload(
 		return error;
 
 	/* Succeeded: the document heard that it is left. */
+	return 0;
+}
+
+/*
+ * Closes the page's document as its view goes (HTML's prompt to unload,
+ * its answer ignored, then unload a document): beforeunload at the
+ * window, then what page_unload fires, each followed by the microtasks
+ * its listeners queued.  A page whose script was stopped hears nothing,
+ * and nothing after a listener that was stopped.  Its navigations are
+ * refused from the start, and its synchronous requests fail.
+ */
+int
+page_close(
+	struct page *page)
+{
+	int canceled;
+	int stopped;
+	int error;
+
+	/* A page without a window has no listeners; one whose script was stopped runs no more. */
+	if (page->window == NULL)
+		return 0;
+	stopped = bind_window_was_terminated(page->window);
+	if (stopped)
+		return 0;
+
+	/* The document is being left: no navigation, no synchronous request. */
+	page->closing = 1;
+	bind_window_set_unloading(page->window);
+
+	/* beforeunload, whose cancel the closing does not ask about. */
+	error = bind_fire_event(page->window, NULL, "beforeunload", BIND_EVENT_CANCELABLE, &canceled);
+	if (error == 0)
+		error = bind_checkpoint(page->window);
+	stopped = bind_window_was_terminated(page->window);
+	if (error != 0 || stopped)
+		return error;
+
+	/* pagehide, the hidden state and unload. */
+	error = page_unload(page);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the document heard that it closes. */
 	return 0;
 }
 

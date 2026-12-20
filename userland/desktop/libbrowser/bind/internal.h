@@ -345,6 +345,8 @@ struct bind_window {
 	int load_ended;
 	/* Set when the window's document is being left for another (its page is hidden): its navigation methods are refused. */
 	int unloading;
+	/* Set while the window's document is hidden (visibilityState "hidden"): from its page's pagehide until it is shown again. */
+	int hidden;
 	struct dom_node *current_script;
 	struct vm_object *location;
 	double time_origin;

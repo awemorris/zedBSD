@@ -233,6 +233,7 @@ void view_attach_front(struct browser_view *view, struct view_front *front);
 struct view_front *view_front_of(const struct browser_view *view);
 struct net_loader *view_loader(const struct browser_view *view);
 struct view_stats *view_stats_of(struct browser_view *view);
+void view_close_page(struct browser_view *view);
 int view_fill_snapshot(struct browser_view *view, struct view_snapshot *snapshot);
 int view_commit_scene(struct browser_view *view, struct paint_scene **scene, struct view_place *place);
 void view_frame_opportunity(struct browser_view *view);

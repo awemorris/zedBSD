@@ -132,6 +132,13 @@ page_send_response_now(
 	int remote;
 	int error;
 
+	/* A page that is closing makes no synchronous request: it fails at once. */
+	if (page->closing) {
+		net_response_init(response);
+		snprintf(response->reason, sizeof(response->reason), "%s", "the page is closing");
+		return ECANCELED;
+	}
+
 	/* Without the loader, or a location it does not take: at once. */
 	remote = net_loader_takes(location);
 	plain = 1;
