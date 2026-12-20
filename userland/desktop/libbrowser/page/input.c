@@ -2168,8 +2168,8 @@ input_link_of(
 				break;
 		}
 
-		/* Otherwise its parent. */
-		node = node->parent;
+		/* Otherwise its parent in an event's path. */
+		node = dom_event_parent(node, node, 1);
 	}
 
 	/* No link around the node. */

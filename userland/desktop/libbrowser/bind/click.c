@@ -16,9 +16,10 @@ static int click_html(const struct dom_element *element, int tag);
 static int click_kind(struct dom_element *element);
 struct click_activation;
 static int click_event(struct bind_window *window, struct dom_element *element, const char *type, int interface, unsigned flags, struct vm_cell **root, int *canceled);
-static struct dom_element *click_target(struct dom_node *node, int bubbles);
+static struct dom_element *click_target(struct dom_node *node, int bubbles, int composed);
 static int click_activates(struct dom_element *element);
-static int click_begin(struct bind_window *window, struct click_activation *activation, struct dom_element *element);
+static int click_begin(struct bind_window *window, struct click_activation *activation, struct dom_element *element, struct dom_node *origin, int composed);
+static int click_follow(struct bind_window *window, struct dom_element *element, struct dom_node *origin, int composed, int user);
 static int click_end(struct bind_window *window, struct click_activation *activation, int canceled, int status);
 static void click_release(struct bind_window *window, struct click_activation *activation, unsigned count);
 static int click_restore(struct dom_element *element, struct dom_element *previous, int checked, int indeterminate);
@@ -50,7 +51,9 @@ static const struct {
 struct click_activation {
 	struct dom_element *element;
 	struct dom_element *previous;
-	struct vm_cell *roots[3];
+	struct dom_node *origin;
+	struct vm_cell *roots[4];
+	int composed;
 	int kind;
 	int checked;
 	int indeterminate;
@@ -79,7 +82,7 @@ bind_click(
 		return 0;
 
 	/* The click event, rooted with the element until its dispatch ends. */
-	status = bind_event_prepare(window, &element->node, BIND_MOUSE_EVENT, "click", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE, &value, &target, &event);
+	status = bind_event_prepare(window, &element->node, BIND_MOUSE_EVENT, "click", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, &value, &target, &event);
 	if (status != 0)
 		return status;
 	roots[0] = &element->node.cell;
@@ -135,7 +138,7 @@ bind_click_dispatch(
 	node = bind_node_of(target);
 	element = NULL;
 	if (node != NULL && bind_event_is_mouse(event->interface) && vm_string_equal_ascii(event->type, "click"))
-		element = click_target(node, event->bubbles);
+		element = click_target(node, event->bubbles, event->composed);
 
 	/* Nothing to activate: only the dispatch. */
 	if (element == NULL) {
@@ -149,7 +152,7 @@ bind_click_dispatch(
 		owner = element->node.document->view;
 
 	/* The activation before, the dispatch, and the activation after. */
-	status = click_begin(owner, &activation, element);
+	status = click_begin(owner, &activation, element, node, event->composed);
 	if (status != 0)
 		return status;
 	*canceled = 1;
@@ -165,16 +168,17 @@ bind_click_dispatch(
 /*
  * Finds the element a click at a node activates: the node, if it has an
  * activation of its own, or else, for a click that bubbles, its nearest
- * ancestor that has one.  NULL for none.
+ * ancestor (in the path of the event) that has one.  NULL for none.
  */
 static struct dom_element *
 click_target(
 	struct dom_node *node,
-	int bubbles)
+	int bubbles,
+	int composed)
 {
 	struct dom_node *walk;
 
-	for (walk = node; walk != NULL; walk = walk->parent) {
+	for (walk = node; walk != NULL; walk = dom_event_parent(walk, node, composed)) {
 		if (walk->type == DOM_ELEMENT && click_activates((struct dom_element *)walk))
 			return (struct dom_element *)walk;
 		if (!bubbles)
@@ -202,13 +206,17 @@ static int
 click_begin(
 	struct bind_window *window,
 	struct click_activation *activation,
-	struct dom_element *element)
+	struct dom_element *element,
+	struct dom_node *origin,
+	int composed)
 {
 	unsigned index;
 	int status;
 
 	/* Snapshot native state before callbacks can change any member or ownership relation. */
 	activation->element = element;
+	activation->origin = origin;
+	activation->composed = composed;
 	activation->kind = click_kind(element);
 	activation->checked = dom_control_checked(element);
 	activation->indeterminate = 0;
@@ -224,7 +232,8 @@ click_begin(
 	if (activation->previous != NULL)
 		activation->roots[1] = &activation->previous->node.cell;
 	activation->roots[2] = NULL;
-	for (index = 0; index < 3U; index++) {
+	activation->roots[3] = &origin->cell;
+	for (index = 0; index < 4U; index++) {
 		status = vm_heap_add_root(window->realm->heap, &activation->roots[index]);
 		if (status != 0) {
 			click_release(window, activation, index);
@@ -236,14 +245,14 @@ click_begin(
 	if (activation->kind == DOM_CONTROL_CHECKBOX) {
 		status = dom_input_set_checked(element, !activation->checked, 1);
 		if (status != 0) {
-			click_release(window, activation, 3U);
+			click_release(window, activation, 4U);
 			return status;
 		}
 		element->control->indeterminate = 0;
 	} else if (activation->kind == DOM_CONTROL_RADIO) {
 		status = dom_input_set_checked(element, 1, 1);
 		if (status != 0) {
-			click_release(window, activation, 3U);
+			click_release(window, activation, 4U);
 			return status;
 		}
 	}
@@ -275,7 +284,7 @@ click_end(
 		restored = click_restore(element, activation->previous, activation->checked, activation->indeterminate);
 		if (status == 0)
 			status = restored;
-		click_release(window, activation, 3U);
+		click_release(window, activation, 4U);
 		return status;
 	}
 
@@ -289,10 +298,10 @@ click_end(
 
 	/* A link the click landed in is followed, unless a submit button with a form owner took the activation. */
 	if (status == 0 && !submitted)
-		status = bind_click_follow(window, element, 0);
+		status = click_follow(window, element, activation->origin, activation->composed, 0);
 
 	/* The roots, released whatever happened. */
-	click_release(window, activation, 3U);
+	click_release(window, activation, 4U);
 	return status;
 }
 
@@ -310,15 +319,17 @@ click_release(
 }
 
 /*
- * Follows the link that is a clicked element or its nearest ancestor.
+ * Follows the link that is a clicked element or its nearest ancestor in the path of the click (the one
+ * of an event at origin).
  *
- * A click's activation behavior; an input's own activation is the only one
- * it has.
+ * A click's activation behavior; an input's own activation is the only one it has.
  */
-int
-bind_click_follow(
+static int
+click_follow(
 	struct bind_window *window,
 	struct dom_element *element,
+	struct dom_node *origin,
+	int composed,
 	int user)
 {
 	struct dom_node *walk;
@@ -329,7 +340,7 @@ bind_click_follow(
 		return 0;
 
 	/* The nearest inclusive ancestor that is a link. */
-	for (walk = &element->node; walk != NULL; walk = walk->parent) {
+	for (walk = &element->node; walk != NULL; walk = dom_event_parent(walk, origin, composed)) {
 		if (walk->type == DOM_ELEMENT && click_link((struct dom_element *)walk))
 			break;
 	}
@@ -348,6 +359,18 @@ bind_click_follow(
 }
 
 /*
+ * Follows the link that is a clicked element or its nearest ancestor (a click of the user is composed).
+ */
+int
+bind_click_follow(
+	struct bind_window *window,
+	struct dom_element *element,
+	int user)
+{
+	return click_follow(window, element, &element->node, 1, user);
+}
+
+/*
  * Tells whether the link that is an element or its nearest ancestor names a
  * browsing context to open in: a target that is not empty and not _self.
  */
@@ -362,7 +385,7 @@ bind_click_targeted(
 		return 0;
 
 	/* The nearest inclusive ancestor that is a link. */
-	for (walk = &element->node; walk != NULL; walk = walk->parent) {
+	for (walk = &element->node; walk != NULL; walk = dom_event_parent(walk, &element->node, 1)) {
 		if (walk->type == DOM_ELEMENT && click_link((struct dom_element *)walk))
 			break;
 	}
