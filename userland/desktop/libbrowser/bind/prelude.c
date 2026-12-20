@@ -1272,6 +1272,52 @@ prelude_frame_has_window(
 	return 0;
 }
 
+/*
+ * frameNavigate(element, url): points the window an <iframe> or <frame> element of a document this window reaches
+ * shows at the URL, as a navigation that window's script did not start (its navigate event does not fire); whether it
+ * was (not for a frame of another agent, which its proxy navigates).
+ */
+static int
+prelude_frame_navigate(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct bind_window *window;
+	struct bind_window *owner;
+	struct bind_window *child;
+	struct wb_buffer location;
+	int present;
+	int started;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = vm_value_boolean(0);
+	window = bind_window_of(realm);
+	element = prelude_frame_node(realm, args, count);
+	if (window == NULL || element == NULL || element->frame_remote != NULL || element->child_context == NULL)
+		return 0;
+	owner = element->node.document->view;
+	child = ((const struct vm_realm *)element->child_context)->host;
+	if (owner == NULL || owner->detached || !bind_window_reachable(window, owner) || child == NULL || child->frame != element)
+		return 0;
+
+	/* The frame loads it at its next scan. */
+	wb_buffer_init(&location);
+	status = prelude_utf8_argument(args, count, 1, &location, &present);
+	started = 0;
+	if (status == 0 && present)
+		status = bind_frame_navigate(child, wb_buffer_string(&location), location.length, &started);
+	wb_buffer_release(&location);
+	if (status != 0)
+		return status;
+	*result = vm_value_boolean(started);
+	return 0;
+}
+
 /* setWindowWrapper(function): the function that makes this window's restricted view of another window. */
 static int
 prelude_set_window_wrapper(
@@ -3482,6 +3528,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "frameHasWindow", 1, prelude_frame_has_window, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "frameHasWindow", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "frameNavigate", 2, prelude_frame_navigate, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "frameNavigate", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setWindowWrapper", 1, prelude_set_window_wrapper, NULL, &function);
 	if (status == 0)

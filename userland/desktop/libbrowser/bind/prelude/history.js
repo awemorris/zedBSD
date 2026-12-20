@@ -991,8 +991,9 @@
       } catch (e) { /* another origin */ }
       return null;
     }
-    // The window named in the frames of a window's document, and of the same-origin frames inside them (in tree order); skip is a window left out.
-    function namedIn(w, name, skip, depth) {
+    // The window named in the frames of a window's document, and of the same-origin frames inside them (in tree order); skip is a window left out,
+    // and out (when given) takes the frame element of the window found.
+    function namedIn(w, name, skip, depth, out) {
       var list, i, el, cw, found;
       if (depth > 64) return null;
       try { list = w.document.querySelectorAll('iframe, frame'); } catch (e) { return null; }
@@ -1000,22 +1001,25 @@
         el = list[i];
         if (native.frameName(el) === name) {
           cw = el.contentWindow;
-          if (cw && cw !== skip) return cw;
+          if (cw && cw !== skip) {
+            if (out) out.element = el;
+            return cw;
+          }
           continue;
         }
         if (!native.frameHasWindow(el)) continue;
         cw = el.contentWindow;
         if (!cw || cw === skip || !sameOriginWindow(cw)) continue;
-        found = namedIn(cw, name, skip, depth + 1);
+        found = namedIn(cw, name, skip, depth + 1, out);
         if (found) return found;
       }
       return null;
     }
-    function namedFrame(name) {
+    function namedFrame(name, out) {
       var root, p, found;
       if (typeof name !== 'string' || name === '' || /^_/.test(name)) return null;
       if (g.name === name) return g;
-      found = namedIn(g, name, null, 0);
+      found = namedIn(g, name, null, 0, out);
       if (found) return found;
       // A sandboxed document navigates no window but itself and its descendants (the top, by name too, needs allow-top-navigation).
       if (native.sandboxFlags() & SANDBOX_NAVIGATION) return null;
@@ -1026,13 +1030,18 @@
       } catch (e) { /* another origin */ }
       if (root === g) return null;
       if (root.name === name) return root;
-      return namedIn(root, name, g, 0);
+      return namedIn(root, name, g, 0, out);
     }
     // An ancestor of another origin is navigated through its location's href (a frame of another agent's proxy).
     function otherOrigin(w, u) {
       if (!w || w === g) return null;
       try { w.location.href = u; } catch (e) { return null; }
       return true;
+    }
+    // A window of another origin that a name found, through its frame element (el, when the name was a frame's) or its location's href.
+    function namedOther(w, el, u) {
+      if (el && native.frameNavigate(el, u)) return true;
+      return otherOrigin(w, u);
     }
     // The sandboxing flags (the BIND_SANDBOX_* bits of bind/internal.h) the navigations below look at.
     var SANDBOX_POPUPS = 0x1, SANDBOX_TOP = 0x2, SANDBOX_TOP_USER = 0x4, SANDBOX_FORMS = 0x10, SANDBOX_NAVIGATION = 0x200;
@@ -1052,7 +1061,7 @@
       return false;
     }
     function navigateTarget(name, u, source, formData, user) {
-      var w, f = native.sandboxFlags();
+      var w, f = native.sandboxFlags(), found = { element: null };
       if (/^\s*_top\s*$/i.test(name) || (/^\s*_parent\s*$/i.test(name) && g.parent === g.top)) {
         if (!topAllowed(user)) return sandboxRefused("the 'allow-top-navigation' permission is not set", u);
         w = sameOriginWindow(g.top) || (user ? otherOrigin(g.top, u) : null);
@@ -1060,9 +1069,10 @@
         if (f & SANDBOX_NAVIGATION) return sandboxRefused('the target is not its own descendant', u);
         w = sameOriginWindow(g.parent) || (user ? otherOrigin(g.parent, u) : null);
       } else {
-        w = /^\s*_blank\s*$/i.test(name) ? null : namedFrame(name);
-        // A window of another origin is navigated through its location's href.
-        if (w && !sameOriginWindow(w)) w = otherOrigin(w, u);
+        w = /^\s*_blank\s*$/i.test(name) ? null : namedFrame(name, found);
+        // A window of another origin (or of an opaque one) is navigated through its frame or its location's href; a window that a name found
+        // is never left for another (when it cannot be navigated, nothing is).
+        if (w && !sameOriginWindow(w)) return namedOther(w, found.element, u) === true;
         // A user's click with no window to open it in opens it in place of the top-level page, as there is no new window here: a sandbox
         // must allow popups, and the top's navigation too (allow-popups-to-escape-sandbox only spares a new window the sandbox, and the
         // top-level page is not a new window).
@@ -1083,19 +1093,19 @@
     (function () {
       var nativeOpen = g.open;
       def(g, 'open', function open(url, name) {
-        var w, u;
+        var w, u, found = { element: null };
         // The window itself: a navigation of this one.
         if (typeof name === 'string' && /^\s*_self\s*$/i.test(name) && url !== undefined && url !== null && String(url) !== '') {
           u = resolveURL(url);
           if (u !== null) navigateTo(u, { history: 'auto', navState: null });
           return g;
         }
-        w = namedFrame(name);
+        w = namedFrame(name, found);
         if (w) {
           u = url === undefined || url === null || String(url) === '' ? null : resolveURL(url);
           if (u !== null) {
             if (sameOriginWindow(w)) { try { w.location.assign(u); } catch (e) { /* refused */ } }
-            else otherOrigin(w, u);
+            else namedOther(w, found.element, u);
           }
           return w;
         }
