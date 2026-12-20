@@ -359,8 +359,9 @@ struct layout_box {
 	/* A flex item's max-content contribution to the row container being measured: what the container's content width sums (flex.c). */
 	layout_unit flex_contribution;
 
-	/* A column flex item's content height as measured in one layout (flex.c): the build, the container's width, the key of what the measure reads, whether it stretched, and the height. */
+	/* A column flex item's content height as measured in one layout (flex.c): the build and pass, the container's width, the key of what the measure reads, whether it stretched, and the height. */
 	uint64_t content_serial;
+	uint64_t content_epoch;
 	layout_unit content_container;
 	layout_unit content_height;
 	uint32_t content_key;
