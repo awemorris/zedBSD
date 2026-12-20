@@ -90,6 +90,8 @@ int resolver_dns_parse(const uint8_t *, size_t, uint16_t, const char *,
 		       uint16_t, struct resolver_result *, int *);
 int resolver_dns_matches(const uint8_t *, size_t, uint16_t, const char *,
 			 uint16_t);
+int resolver_dns_answers(const uint8_t *query, size_t query_length,
+			 const uint8_t *message, size_t length);
 int resolver_load_config(struct resolver_config *);
 int64_t resolver_now_ms(void);
 ssize_t resolver_stream_exchange(const struct sockaddr *server, socklen_t server_length,

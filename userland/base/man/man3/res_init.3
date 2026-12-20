@@ -90,12 +90,21 @@ sends the query to the name servers in order, by UDP, up to
 times per server, with a receive timeout of
 .I retrans
 seconds.
-A reply is accepted only if it comes from the server's address and port and carries the query's ID.
+A reply is accepted only if it comes from the server's address and port, carries the query's ID, is a response with the query's opcode,
+and has the query's question (the name without regard to the case of ASCII letters, the type and the class).
+A reply with no question is accepted only when its response code reports an error.
+Any other datagram is ignored, and the wait of the try goes on until its
+.I retrans
+seconds are over.
 If the reply has the truncation bit set and
 .B RES_IGNTC
-is not set, the query is repeated over TCP; with
+is not set, the query is repeated over TCP to the same server; when no usable answer comes over TCP, the next server is asked.
+With
 .B RES_USEVC
 TCP is used from the start.
+The TCP connection, the sending and the answer together are given up after
+.I retrans
+seconds, and a TCP answer that is not the answer to the query is a failure.
 .PP
 .B res_query
 initializes the resolver if necessary, builds a query for
