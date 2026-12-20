@@ -37,6 +37,7 @@ struct js_module_graph {
 	js_module_fetch fetch;
 	js_module_fetch fetch_json;
 	js_module_source source;
+	js_module_meta meta;
 	void *context;
 	struct js_module_graph_entry *entries;
 };
@@ -174,6 +175,7 @@ module_graph_get(
 	struct js_module_graph_entry *found;
 	struct wb_units source;
 	vm_value metadata;
+	struct vm_object *meta_object;
 	int status;
 
 	*entry = NULL;
@@ -214,6 +216,17 @@ module_graph_get(
 		if (status == 0) {
 			js_module_set_source(found->module, metadata);
 		} else {
+			js_module_release(found->module);
+			found->module = NULL;
+		}
+	}
+
+	/* The host defines the properties of import.meta of a module that reads it. */
+	if (status == 0 && !json && graph->meta != NULL) {
+		status = js_module_meta_object(found->module, &meta_object);
+		if (status == 0 && meta_object != NULL)
+			status = graph->meta(graph->context, url, meta_object);
+		if (status != 0) {
 			js_module_release(found->module);
 			found->module = NULL;
 		}
@@ -415,6 +428,18 @@ js_module_graph_set_source(
 	if (graph == NULL)
 		return EINVAL;
 	graph->source = source;
+	return 0;
+}
+
+/* Gives the graph the host's way to define the properties of the import.meta of each module. */
+int
+js_module_graph_set_meta(
+	struct js_module_graph *graph,
+	js_module_meta meta)
+{
+	if (graph == NULL)
+		return EINVAL;
+	graph->meta = meta;
 	return 0;
 }
 
