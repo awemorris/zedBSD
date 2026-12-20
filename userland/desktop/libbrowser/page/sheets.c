@@ -1704,7 +1704,7 @@ sheets_origin(
 {
 	/* A local file of a local page is the page's own. */
 	if ((final_url[0] == '/' || strncmp(final_url, "file:", 5U) == 0) && page->base != NULL)
-		entry->same_origin = page->base[0] == '/' || strncmp(page->base, "file:", 5U) == 0;
+		entry->same_origin = page->origin.kind == BIND_ORIGIN_FILE;
 	else
 		entry->same_origin = page_url_own_origin(page, final_url);
 

@@ -78,6 +78,8 @@ static int prelude_window_out_of_reach(struct vm_realm *realm, vm_value this_val
 static int prelude_window_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_window_wrapper(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_is_opaque(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_origin(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_owns_url(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sandbox_flags(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_animation_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_media_matches(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1431,6 +1433,54 @@ prelude_is_opaque(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 	*result = vm_value_boolean(bind_window_of(realm)->opaque != 0);
+	return 0;
+}
+
+/* origin(): the serialization of this window's document's origin ("null" for an opaque one and for local files). */
+static int
+prelude_origin(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct bind_origin *origin;
+	struct vm_string *string;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	origin = bind_window_origin(bind_window_of(realm));
+	string = vm_string_from_utf8(realm->heap, origin->text, strlen(origin->text));
+	if (string == NULL)
+		return ENOMEM;
+	*result = vm_value_cell(string);
+	return 0;
+}
+
+/* ownsURL(url): whether the URL is of this window's document's origin's own (a data: or blob: URL, a file of the file profile, a web URL of its origin). */
+static int
+prelude_owns_url(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct wb_buffer url;
+	int present;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	wb_buffer_init(&url);
+	status = prelude_utf8_argument(args, count, 0, &url, &present);
+	if (status != 0) {
+		wb_buffer_release(&url);
+		return status;
+	}
+	*result = vm_value_boolean(present && bind_origin_owns_url(bind_window_origin(bind_window_of(realm)), wb_buffer_string(&url)));
+	wb_buffer_release(&url);
 	return 0;
 }
 
@@ -3611,6 +3661,14 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "isOpaque", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "origin", 0, prelude_origin, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "origin", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "ownsURL", 1, prelude_owns_url, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "ownsURL", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "setAnimationHook", 1, prelude_set_animation_hook, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setAnimationHook", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -3700,6 +3758,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "controlDisabled", 1, prelude_control_disabled, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "controlDisabled", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "ownsURL", 1, prelude_owns_url, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "ownsURL", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = bind_implementation_natives(realm, natives);
 	if (status != 0)

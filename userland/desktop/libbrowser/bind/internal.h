@@ -396,7 +396,9 @@ struct bind_window {
 	int dark;
 	/* A frame's document is holding its painting (a view transition's update callback is running): the page shows the last one. */
 	int frame_hold;
-	/* The frame's document has an opaque origin (a sandbox without allow-same-origin): its origin is null. */
+	/* The document's origin, fixed when the document is made; a later change of its URL does not change it. */
+	struct bind_origin origin;
+	/* The document's origin is an opaque one (always the same as the origin's kind): its origin is null. */
 	int opaque;
 	/* The document's active sandboxing flags (BIND_SANDBOX_*): its frame's sandbox and its parent's flags, fixed when it is made. */
 	unsigned sandbox;
