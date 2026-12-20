@@ -252,6 +252,8 @@ struct page {
 	int paint_taken;
 	/* Whether the last layout was the previous one again (the gate let it stand), so the display list made of it is still its own. */
 	int layout_gated;
+	/* Set while a gated layout is being verified (the display lists of the verify ask the geometry of the tree that stood; no layout may start then). */
+	int gate_verifying;
 	/* Whether its animation frames wait for the presents of a drawing thread (frames_presented), and how many came. */
 	int frames_presented;
 	uint64_t frames;

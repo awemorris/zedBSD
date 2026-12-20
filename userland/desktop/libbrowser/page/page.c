@@ -896,6 +896,12 @@ page_layout(
 	int replaced;
 	int error;
 	uint32_t old_laid_out_images;
+	uint32_t old_gathered;
+	uint32_t old_generation;
+	uint64_t old_frames;
+	size_t old_iframes;
+	uint32_t old_transition;
+	uint32_t old_visits;
 
 	/* A failed rebuild must leave the prior complete layout's image generation intact. */
 	old_laid_out_images = page->laid_out_images;
@@ -956,15 +962,6 @@ page_layout(
 	args.height = height;
 	args.replaced = NULL;
 	if (page_layout_gate(page, width, height, &frames, &iframes)) {
-		/* With the cache being verified, the tree is compared with one made whole (and the display lists made of them). */
-		replaced = 0;
-		if (page_cache_mode() == PAGE_CACHE_VERIFY) {
-			args.replaced = &replaced;
-			error = page_lend(page, page_gate_verify_work, &args);
-			if (error != 0)
-				goto cleanup;
-		}
-
 		/* The ready promise may allocate; retain the prior layout if it fails. */
 		if (!page_sheets_pending(page) && !page_fonts_pending(page)) {
 			error = bind_document_fonts_settle(page->document);
@@ -972,17 +969,19 @@ page_layout(
 				goto cleanup;
 		}
 
+		/* What the page was laid out with, kept for a verify that fails. */
+		old_gathered = page->laid_out_gathered;
+		old_generation = page->laid_out_generation;
+		old_frames = page->laid_out_frames;
+		old_iframes = page->laid_out_iframes;
+		old_transition = page->laid_out_transition;
+		old_visits = page->laid_out_visits;
+
 		/* The last layout is this one again. */
 		page->layout = page->previous_layout;
 		page->laid_out = 1;
 		page->previous_laid_out = 0;
 		memset(&page->previous_layout, 0, sizeof(page->previous_layout));
-
-		/* The display list was made of the tree that went, when a whole one took its place. */
-		if (replaced && page->painted) {
-			paint_release(&page->paint);
-			page->painted = 0;
-		}
 
 		/* What the layout was made with is what it was before. */
 		page->laid_out_images = page->images_generation;
@@ -992,6 +991,45 @@ page_layout(
 		page->laid_out_iframes = iframes;
 		page->laid_out_transition = page->transition_generation;
 		page->laid_out_visits = page->visits_generation;
+
+		/*
+		 * With the cache being verified, the tree is compared with one made
+		 * whole (and the display lists made of them).  The page stands laid
+		 * out with the tree meanwhile, so the display lists, which ask the
+		 * boxes of their iframes, never start a layout of this page.
+		 */
+		replaced = 0;
+		if (page_cache_mode() == PAGE_CACHE_VERIFY) {
+			args.replaced = &replaced;
+			page->gate_verifying = 1;
+			error = page_lend(page, page_gate_verify_work, &args);
+			page->gate_verifying = 0;
+			if (error != 0) {
+				/* As before: the layout did not advance (the next question lays the page out again), and the tree the gate let stand stays. */
+				page->laid_out_images = old_laid_out_images;
+				page->laid_out_gathered = old_gathered;
+				page->laid_out_generation = old_generation;
+				page->laid_out_frames = old_frames;
+				page->laid_out_iframes = old_iframes;
+				page->laid_out_transition = old_transition;
+				page->laid_out_visits = old_visits;
+				if (page->painted) {
+					paint_release(&page->paint);
+					page->painted = 0;
+				}
+				return error;
+			}
+		}
+
+		/* The display list was made of the tree that went, when a whole one took its place; so was the index of its boxes. */
+		if (replaced) {
+			if (page->painted) {
+				paint_release(&page->paint);
+				page->painted = 0;
+			}
+			page->layout_serial++;
+		}
+
 		dom_changes_clear_layout(page->document);
 		page->layout_gated = 1;
 		page->cache.gated++;
@@ -1384,7 +1422,7 @@ page_layout_gate(
 	return 1;
 }
 
-/* Verifies the tree a layout stood for, with the display list made of it (a work lent by page_layout). */
+/* Verifies the tree a layout stood for, with the display list made of it (a work lent by page_layout; the page is laid out with that tree when it runs). */
 static int
 page_gate_verify_work(
 	void *argument)
@@ -1394,7 +1432,7 @@ page_gate_verify_work(
 
 	args = argument;
 	page = args->page;
-	return page_layout_verify(page, args, &page->previous_layout, 1, args->replaced);
+	return page_layout_verify(page, args, &page->layout, 1, args->replaced);
 }
 
 /*
