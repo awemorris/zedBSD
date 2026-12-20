@@ -819,6 +819,7 @@ bind_replace_all_text(
 	size_t length)
 {
 	struct bind_window *window;
+	struct bind_window *host;
 	struct dom_node *removed;
 	struct dom_node *text;
 	int status;
@@ -845,6 +846,16 @@ bind_replace_all_text(
 		status = bind_environment_child_mutation(window, node, text, NULL);
 		if (status != 0)
 			return status;
+
+		/* Insertion's host work (a script element runs its new text) sees the text, through its own Document's window. */
+		host = window;
+		if (node->document->view != NULL)
+			host = node->document->view;
+		if (host->host.node_inserted != NULL) {
+			status = host->host.node_inserted(host->host.context, text);
+			if (status != 0)
+				return status;
+		}
 	}
 
 	/* Succeeded: the node holds the text. */

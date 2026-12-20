@@ -936,6 +936,7 @@ script_node_inserted(
 	struct dom_node *root;
 	struct dom_document *document;
 	struct bind_window *window;
+	int error;
 
 	/* The root of the tree the subtree went into: only a document's tree is connected. */
 	page = context;
@@ -952,6 +953,13 @@ script_node_inserted(
 		return 0;
 	if (document != page->document && window->frame == NULL)
 		return 0;
+
+	/* A node inserted into a script element prepares that script first: its children changed. */
+	if (node->parent != NULL && dom_element_is(node->parent, DOM_NS_HTML, DOM_TAG_SCRIPT)) {
+		error = script_prepare_dynamic(page, window, (struct dom_element *)node->parent);
+		if (error != 0)
+			return error;
+	}
 	return script_walk_inserted(page, window, node, 0);
 }
 
