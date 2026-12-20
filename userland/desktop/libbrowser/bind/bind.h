@@ -481,6 +481,12 @@ struct bind_host {
 	 * (at most max) when the node is laid out as inline content, 0 when its one box is its rectangle.
 	 */
 	int (*node_rects)(void *context, struct dom_node *node, struct bind_rect *rects, size_t max, size_t *count);
+	/* The caret's rectangle at a boundary point, in the page's pixels; 0 when it has none. */
+	int (*caret_rect)(void *context, struct dom_node *node, uint32_t offset, struct bind_rect *rect);
+	/* The boundary point nearest a point of the viewport among the boxes inside the root node (all when NULL); 0 when the page has no line there. */
+	int (*position_at)(void *context, struct dom_node *root, double x, double y, struct dom_node **node, uint32_t *offset);
+	/* The rectangles of the part [start, end) of a text node's data, one for each line, in the page's pixels: returns 1 and the count (at most max). */
+	int (*text_rects)(void *context, struct dom_node *node, uint32_t start, uint32_t end, struct bind_rect *rects, size_t max, size_t *count);
 	/*
 	 * Appends used CSS-pixel Grid tracks to a caller-owned double vector and
 	 * reports how many implicit ones come before the explicit grid and how

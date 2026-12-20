@@ -2,18 +2,48 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 
-  // ---- Range.getClientRects() and getBoundingClientRect(): the rectangles of the text nodes the range covers (whole nodes)
+  // ---- Range.getClientRects() and getBoundingClientRect(): the rectangles of the text the range covers, one for each line of each text node (only the part of a node the range holds), and a collapsed range in a text is the caret's place (zero wide)
   if (typeof g.Range === 'function' && typeof g.DOMRect === 'function' && !g.Range.prototype.getBoundingClientRect) (function () {
     function rects(range) {
-      var out = [], start = range.startContainer, end = range.endContainer;
-      function add(node) {
-        var r = native.nodeRect(node);
-        if (r) out.push(new g.DOMRect(r[0], r[1], r[2], r[3]));
+      var out = [], start = range.startContainer, end = range.endContainer, root, walker, node, probe, from, to;
+      function add(text, first, last) {
+        var list = native.textRects ? native.textRects(text, first, last) : null, i, r;
+        if (!list) {
+          r = native.nodeRect(text);
+          if (r) out.push(new g.DOMRect(r[0], r[1], r[2], r[3]));
+          return;
+        }
+        for (i = 0; i + 3 < list.length; i += 4) out.push(new g.DOMRect(list[i], list[i + 1], list[i + 2], list[i + 3]));
       }
-      if (start === end && start.nodeType === 3) { add(start); return out; }
-      var walker = document.createTreeWalker(range.commonAncestorContainer, 4), node;
+      if (range.collapsed) {
+        if (start.nodeType === 3 && native.caretRect) {
+          var c = native.caretRect(start, range.startOffset), n;
+          if (c) {
+            out.push(new g.DOMRect(c[0], c[1], 0, c[2]));
+          } else if ((n = native.nodeRect(start))) {
+            out.push(new g.DOMRect(n[0], n[1], 0, n[3]));
+          }
+        }
+        return out;
+      }
+      root = range.commonAncestorContainer;
+      if (root.nodeType === 3) { add(root, range.startOffset, range.endOffset); return out; }
+      walker = document.createTreeWalker(root, 4);
+      probe = document.createRange();
       while ((node = walker.nextNode())) {
-        if (typeof range.intersectsNode !== 'function' || range.intersectsNode(node)) add(node);
+        from = 0;
+        to = node.data.length;
+        if (node === start) {
+          from = range.startOffset;
+        } else if (node !== end) {
+          probe.selectNodeContents(node);
+          if (range.compareBoundaryPoints(g.Range.START_TO_START, probe) > 0 || range.compareBoundaryPoints(g.Range.END_TO_END, probe) < 0) continue;
+        } else {
+          probe.selectNodeContents(node);
+          if (range.compareBoundaryPoints(g.Range.START_TO_START, probe) > 0) continue;
+        }
+        if (node === end) to = range.endOffset;
+        if (to > from) add(node, from, to);
       }
       return out;
     }
