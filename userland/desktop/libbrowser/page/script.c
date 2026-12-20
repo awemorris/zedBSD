@@ -18,6 +18,7 @@
  */
 
 #include "page/page.h"
+#include "bind/internal.h"
 #include "base/os-file.h"
 #include "base/os-time.h"
 #include "base/stats.h"
@@ -142,8 +143,8 @@ static void script_fetch_unlink(struct page_fetch_request *entry);
 static int script_node_inserted(void *context, struct dom_node *node);
 static int script_checkpoint(void *context);
 static int script_document_write(void *context, const uint16_t *units, size_t length);
-static int script_walk_inserted(struct page *page, struct dom_node *node, int depth);
-static int script_prepare_dynamic(struct page *page, struct dom_element *script);
+static int script_walk_inserted(struct page *page, struct bind_window *window, struct dom_node *node, int depth);
+static int script_prepare_dynamic(struct page *page, struct bind_window *window, struct dom_element *script);
 static int script_prepare_external(struct page *page, struct dom_element *script, const struct vm_string *src);
 static int script_decode(struct page_script *entry, const unsigned char *bytes, size_t length);
 static int script_run_ready(struct page *page);
@@ -919,17 +920,26 @@ script_node_inserted(
 	struct dom_node *node)
 {
 	struct page *page;
-	struct dom_node *ancestor;
+	struct dom_node *root;
+	struct dom_document *document;
+	struct bind_window *window;
 
-	/* Only insertion into the page's document prepares scripts. */
+	/* The root of the tree the subtree went into: only a document's tree is connected. */
 	page = context;
-	for (ancestor = node; ancestor != NULL; ancestor = ancestor->parent) {
-		if (ancestor == &page->document->node)
-			return script_walk_inserted(page, node, 0);
-	}
+	root = node;
+	while (root->parent != NULL)
+		root = root->parent;
+	if (root->type != DOM_DOCUMENT)
+		return 0;
 
-	/* A detached subtree does not prepare its scripts until it is connected. */
-	return 0;
+	/* Scripts run in the window of the document they went into: the page's or one of its frames'. */
+	document = (struct dom_document *)root;
+	window = document->view;
+	if (window == NULL || window->detached)
+		return 0;
+	if (document != page->document && window->frame == NULL)
+		return 0;
+	return script_walk_inserted(page, window, node, 0);
 }
 
 /* Inserts a document write into the parser owned by the current load. */
@@ -1030,6 +1040,7 @@ script_checkpoint(
 static int
 script_walk_inserted(
 	struct page *page,
+	struct bind_window *window,
 	struct dom_node *node,
 	int depth)
 {
@@ -1044,14 +1055,14 @@ script_walk_inserted(
 	/* The node itself, when it is a script. */
 	script = dom_element_is(node, DOM_NS_HTML, DOM_TAG_SCRIPT);
 	if (script) {
-		error = script_prepare_dynamic(page, (struct dom_element *)node);
+		error = script_prepare_dynamic(page, window, (struct dom_element *)node);
 		if (error != 0)
 			return error;
 	}
 
 	/* Then its descendants in tree order. */
 	for (child = node->first_child; child != NULL; child = child->next) {
-		error = script_walk_inserted(page, child, depth + 1);
+		error = script_walk_inserted(page, window, child, depth + 1);
 		if (error != 0)
 			return error;
 	}
@@ -1064,6 +1075,7 @@ script_walk_inserted(
 static int
 script_prepare_dynamic(
 	struct page *page,
+	struct bind_window *window,
 	struct dom_element *script)
 {
 	struct dom_attribute *src;
@@ -1085,10 +1097,16 @@ script_prepare_dynamic(
 	if (!runs)
 		return 0;
 
+	/* A frame whose sandbox lacks allow-scripts runs none. */
+	if (window->frame != NULL && !bind_frame_scripts_allowed(window->frame))
+		return 0;
+
 	/* External dynamic scripts are fetched now and run in a later task. */
 	error = script_attribute(page, script, "src", &src);
 	if (error != 0)
 		return error;
+	if (src != NULL && window != page->window)
+		return 0;
 	if (src != NULL)
 		return script_prepare_external(page, script, src->value);
 
@@ -1112,10 +1130,10 @@ script_prepare_dynamic(
 		else
 			name = owned;
 	}
-	bind_window_set_current_script(page->window, &script->node);
+	bind_window_set_current_script(window, &script->node);
 	if (error == 0)
-		error = bind_run_script_source(page->window, text.data, text.length, name, 1);
-	bind_window_set_current_script(page->window, NULL);
+		error = bind_run_script_source(window, text.data, text.length, name, 1);
+	bind_window_set_current_script(window, NULL);
 	wb_units_release(&text);
 	free(owned);
 
