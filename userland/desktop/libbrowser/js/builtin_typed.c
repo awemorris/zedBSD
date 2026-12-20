@@ -1336,6 +1336,20 @@ buffer_byte_length(struct vm_realm *realm, vm_value this_value, const vm_value *
 }
 
 static int
+buffer_detached(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
+{
+	struct typed_buffer *buffer;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	buffer = typed_buffer_of(this_value);
+	if (buffer == NULL)
+		return vm_throw_type_error(realm, "Receiver is not an ArrayBuffer");
+	*result = vm_value_boolean(buffer->detached);
+	return 0;
+}
+
+static int
 buffer_slice(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
 {
 	struct typed_buffer *buffer;
@@ -1626,6 +1640,8 @@ js_builtin_install_typed(
 	if (error != 0)
 		return error;
 	error = js_builtin_accessor(realm, prototype, "byteLength", buffer_byte_length, NULL);
+	if (error == 0)
+		error = js_builtin_accessor(realm, prototype, "detached", buffer_detached, NULL);
 	if (error == 0)
 		error = js_builtin_method(realm, prototype, "slice", 2, buffer_slice);
 	if (error == 0)
