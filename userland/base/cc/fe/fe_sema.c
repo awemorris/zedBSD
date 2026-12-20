@@ -191,10 +191,22 @@ fe_sema_expr(
 	struct fe_expr *expr)
 {
 	struct fe_expr *typed;
+	int status;
 
 	/* A node that is typed already, such as one a check made itself, is finished. */
 	if (expr->type != NULL)
 		return expr;
+
+	/* The stand-in of a mistake already reported is a leaf and is not counted, so it adds no second report. */
+	if (expr->kind == FE_E_INT && expr->symbol == (struct fe_symbol *)(void *)ctx)
+		return sema_constant(ctx, expr);
+
+	/* The height of the tree is a nesting level of its own; past the limit the node is the stand-in. */
+	status = fe_nest_enter_at(ctx, &expr->loc, "expression");
+	if (status != 0) {
+		typed = fe_sema_error(ctx, &expr->loc);
+		return typed;
+	}
 
 	/* Chooses the check by the kind of node. */
 	switch (expr->kind) {
@@ -344,6 +356,9 @@ fe_sema_expr(
 		typed = expr;
 		break;
 	}
+
+	/* The level is closed. */
+	fe_nest_leave(ctx);
 
 	/* Succeeded: the typed node, which may replace the one given. */
 	return typed;

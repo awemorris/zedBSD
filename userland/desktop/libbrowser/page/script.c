@@ -510,6 +510,8 @@ page_start_scripts(
 	host.focus = page_focus_host;
 	host.element_at = page_element_at;
 	host.child_element_at = page_child_element_at;
+	host.child_document_size = page_child_document_size;
+	host.child_scroll_to = page_child_scroll_to;
 	host.pointer_capture = page_pointer_capture;
 	host.document_write = script_document_write;
 	host.media = page_media_host;
@@ -1002,7 +1004,10 @@ script_node_inserted(
 		if (error != 0)
 			return error;
 	}
-	return script_walk_inserted(page, window, node, 0);
+	error = script_walk_inserted(page, window, node, 0);
+	if (error != 0)
+		return error;
+	return page_frames_inserted(page, node);
 }
 
 /* Inserts a document write into the parser owned by the current load. */
