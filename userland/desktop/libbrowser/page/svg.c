@@ -2663,10 +2663,10 @@ svg_aspect_read(
 		text += 4;
 		found = 1;
 	} else if (strlen(text) >= 8 && text[0] == 'x' && text[4] == 'Y') {
-		for (column = 0; column < 3; column++) {
+		for (column = 0; column < 3 && !found; column++) {
 			if (strncmp(text + 1, names[column], 3) != 0)
 				continue;
-			for (row = 0; row < 3; row++) {
+			for (row = 0; row < 3 && !found; row++) {
 				if (strncmp(text + 5, names[row], 3) != 0)
 					continue;
 				aspect->align_x = (float)column / 2.0f;
