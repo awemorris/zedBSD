@@ -1425,6 +1425,8 @@ void css_engine_set_viewport(struct css_engine *engine, float width, float heigh
 void css_engine_set_color_scheme(struct css_engine *engine, int dark);
 /* Tells the engine the screen's size in CSS pixels (device-width, device-height); 0 and 0 when not known. */
 void css_engine_set_screen(struct css_engine *engine, float width, float height);
+/* Sets how the URLs of the style attributes the engine reads are made absolute (NULL: as written). */
+void css_engine_set_url_resolver(struct css_engine *engine, css_url_resolver resolve, void *context);
 int css_engine_has_keyframes(const struct css_engine *engine, const struct vm_string *name);
 void css_engine_set_base_zoom(struct css_engine *engine, float zoom);
 float css_engine_base_zoom(const struct css_engine *engine);
