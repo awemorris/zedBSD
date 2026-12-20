@@ -2273,7 +2273,9 @@ prelude_sync_get(
 	struct wb_buffer href;
 	struct wb_buffer bytes;
 	struct wb_buffer final_url;
+	struct wb_buffer origin;
 	vm_value parts[2];
+	int given;
 	int present;
 	int status;
 
@@ -2283,8 +2285,16 @@ prelude_sync_get(
 	wb_buffer_init(&href);
 	wb_buffer_init(&bytes);
 	wb_buffer_init(&final_url);
+	wb_buffer_init(&origin);
+	given = 0;
 	status = prelude_utf8_argument(args, count, 0, &href, &present);
-	if (status == 0 && present && window->host.fetch_sync != NULL)
+
+	/* A frame of its own origin reads no local resource (a data: URL carries its own bytes). */
+	if (status == 0 && present)
+		status = bind_window_request_origin(window, &origin, &given);
+	if (status == 0 && given && strncmp(wb_buffer_string(&href), "data:", 5U) != 0)
+		status = EACCES;
+	else if (status == 0 && present && window->host.fetch_sync != NULL)
 		status = window->host.fetch_sync(window->host.context, wb_buffer_string(&href), &bytes, &final_url);
 	else if (status == 0)
 		status = ENOSYS;
@@ -2301,6 +2311,7 @@ prelude_sync_get(
 	wb_buffer_release(&href);
 	wb_buffer_release(&bytes);
 	wb_buffer_release(&final_url);
+	wb_buffer_release(&origin);
 	return status;
 }
 

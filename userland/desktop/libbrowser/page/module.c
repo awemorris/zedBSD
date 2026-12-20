@@ -1105,7 +1105,7 @@ module_fetch_response(
 	return status;
 }
 
-/* Reads the Blob an object URL names as a response: its bytes, its type, the URL (a frame's graph reads the page's own too: a parent made it). */
+/* Reads the Blob an object URL names as a response: its bytes, its type, the URL (a frame's graph reads the page's own too when it is of the page's origin). */
 static int
 module_fetch_blob(
 	struct page_modules *m,
@@ -1113,15 +1113,27 @@ module_fetch_blob(
 	struct net_response *response)
 {
 	struct bind_window *window;
+	struct wb_buffer origin;
+	int given;
 	int status;
 
 	window = modules_window(m);
 	if (window == NULL)
 		return ENOENT;
 	status = bind_object_url_bytes(window, url, &response->body);
+
+	/* The page's own object URLs only for a frame that is of the page's origin. */
 	if (status == ENOENT && m->window != NULL && m->page->window != NULL) {
-		window = m->page->window;
-		status = bind_object_url_bytes(window, url, &response->body);
+		wb_buffer_init(&origin);
+		given = 0;
+		status = bind_window_request_origin(m->window, &origin, &given);
+		wb_buffer_release(&origin);
+		if (status == 0 && !given) {
+			window = m->page->window;
+			status = bind_object_url_bytes(window, url, &response->body);
+		} else if (status == 0) {
+			status = ENOENT;
+		}
 	}
 	if (status == 0)
 		status = bind_object_url_type(window, url, &response->content_type);

@@ -753,7 +753,7 @@ script_access_start(
 	return 0;
 }
 
-/* Tells whether a URL is of the origin a script's request is made from (a data: or blob: URL is, for any). */
+/* Tells whether a URL is of the origin a script's request is made from. */
 static int
 script_access_owns(
 	struct page *page,
@@ -762,7 +762,7 @@ script_access_owns(
 {
 	if (access->origin[0] == '\0')
 		return page_url_own_origin(page, url);
-	return strncmp(url, "data:", 5U) == 0 || strncmp(url, "blob:", 5U) == 0 || page_origin_owns(access->origin, url);
+	return page_origin_owns(access->origin, url);
 }
 
 /*
@@ -984,6 +984,8 @@ script_request(
 		wb_buffer_clear(&location);
 		error = page_resolve_href_url(page, request->href, &location);
 	}
+	if (error == 0 && request->origin != NULL && strncmp(wb_buffer_string(&location), "data:", 5U) != 0)
+		error = EACCES;
 	if (error == 0)
 		error = page_fetch(page_cookies(page), page->base, wb_buffer_string(&location), &bytes, &final_url);
 	response_status = 0;
