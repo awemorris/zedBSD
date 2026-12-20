@@ -1410,9 +1410,20 @@ void css_animation_off(int off);
 int css_animation_is_off(void);
 void css_engine_set_scope(struct css_engine *engine, struct dom_node *scope);
 int css_engine_parse_media(struct css_engine *engine, const uint16_t *units, size_t length, const struct css_media **media);
-int css_media_text_matches(const uint16_t *units, size_t length, float width, float height, int dark, int *matches);
+/* What a media query is tested against: the viewport (CSS pixels), the color scheme, the resolution (dppx) and the screen (CSS pixels; 0 or less: the viewport stands for it). */
+struct css_media_env {
+	float width;
+	float height;
+	int dark;
+	float resolution;
+	float device_width;
+	float device_height;
+};
+int css_media_text_matches(const uint16_t *units, size_t length, const struct css_media_env *env, int *matches);
 void css_engine_set_viewport(struct css_engine *engine, float width, float height);
 void css_engine_set_color_scheme(struct css_engine *engine, int dark);
+/* Tells the engine the screen's size in CSS pixels (device-width, device-height); 0 and 0 when not known. */
+void css_engine_set_screen(struct css_engine *engine, float width, float height);
 int css_engine_has_keyframes(const struct css_engine *engine, const struct vm_string *name);
 void css_engine_set_base_zoom(struct css_engine *engine, float zoom);
 float css_engine_base_zoom(const struct css_engine *engine);

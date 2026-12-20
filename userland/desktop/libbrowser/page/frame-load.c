@@ -2550,6 +2550,9 @@ frame_size_walk(
 	const struct dom_element *element;
 	const struct vm_realm *child;
 	struct bind_window *window;
+	double exact_width;
+	double exact_height;
+	float zoom;
 
 	for (; box != NULL; box = box->next) {
 		if (box->node != NULL && box->node->type == DOM_ELEMENT) {
@@ -2560,8 +2563,13 @@ frame_size_walk(
 			if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME && element->child_context != NULL) {
 				child = (const struct vm_realm *)element->child_context;
 				window = child->host;
-				if (window != NULL && !window->detached)
-					bind_window_set_viewport(window, (int)(layout_to_px(box->width) / (box->style->zoom_eff > 0.0f ? box->style->zoom_eff : 1.0f)), (int)(layout_to_px(box->height) / (box->style->zoom_eff > 0.0f ? box->style->zoom_eff : 1.0f)));
+				if (window != NULL && !window->detached) {
+					zoom = box->style->zoom_eff > 0.0f ? box->style->zoom_eff : 1.0f;
+					exact_width = (double)layout_to_px(box->width) / (double)zoom;
+					exact_height = (double)layout_to_px(box->height) / (double)zoom;
+					bind_window_set_viewport_exact(window, (int)exact_width, (int)exact_height, exact_width, exact_height);
+					bind_window_set_device_scale(window, (double)zoom);
+				}
 			}
 		}
 

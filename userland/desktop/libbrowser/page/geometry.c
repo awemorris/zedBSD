@@ -102,6 +102,7 @@ page_selector_engine(
 	/* Succeeded: the engine, told of the active view transition and the color scheme. */
 	css_engine_set_view_transition(page->query_css, page->vt_active, page->vt_types, page->vt_type_count);
 	css_engine_set_color_scheme(page->query_css, page->dark);
+	css_engine_set_screen(page->query_css, (float)page->screen_width, (float)page->screen_height);
 	return page->query_css;
 }
 
@@ -1039,6 +1040,7 @@ geometry_tree_box(
 		box->padding_bottom = layout_to_px(first->padding[2]);
 		box->padding_left = layout_to_px(first->padding[3]);
 		box->zoom = first->style->zoom_eff;
+		box->device_zoom = first->style->zoom_eff;
 		box->inset_known = first->used_inset_known;
 		box->inset[0] = layout_to_px(first->used_inset[0]);
 		box->inset[1] = layout_to_px(first->used_inset[1]);

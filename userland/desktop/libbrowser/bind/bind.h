@@ -139,6 +139,8 @@ struct bind_box {
 	int scrolls;
 	/* The zoom the box's lengths are under (0 when not known). */
 	double zoom;
+	/* The whole zoom the box's lengths are under in its layout, its document's base zoom included (0 when not known). */
+	double device_zoom;
 };
 
 /*
@@ -691,6 +693,12 @@ void bind_window_set_time(struct bind_window *window, double now);
 /* Moves the window's time and its frames' (the nested ones too) forward without running a timer or a script. */
 void bind_window_advance_time(struct bind_window *window, double now);
 void bind_window_set_viewport(struct bind_window *window, int width, int height);
+/* The viewport's whole sizes (innerWidth, innerHeight) and its real sizes in CSS pixels (visualViewport, media queries). */
+void bind_window_set_viewport_exact(struct bind_window *window, int width, int height, double exact_width, double exact_height);
+/* The device pixels per CSS pixel (devicePixelRatio); a value that is not positive is 1. */
+void bind_window_set_device_scale(struct bind_window *window, double scale);
+/* The screen's size in CSS pixels (0 and 0: not known, the viewport stands for it). */
+void bind_window_set_screen(struct bind_window *window, int width, int height);
 /* A document's viewport (the document node) or an element was scrolled; user: by the user (its scrollend waits until the scrolls settle). 0 or ENOMEM. */
 int bind_note_scroll(struct dom_node *target, int user);
 /* Scrolls so that an element is in view as focus() does (its scroll containers, document and frames, centered where it is out of view, to the nearer edge where it is partly in it). */

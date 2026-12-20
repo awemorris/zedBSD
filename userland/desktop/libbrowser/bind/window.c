@@ -322,6 +322,7 @@ bind_window_create(
 	made->frame = host->frame;
 	made->opaque = host->frame != NULL && bind_frame_sandboxed(host->frame);
 	made->next_timer_id = 1;
+	made->device_scale = 1.0;
 	made->ready_state = "loading";
 	wb_vector_init(&made->timers, sizeof(struct bind_timer));
 	wb_vector_init(&made->frame_callbacks, sizeof(struct bind_timer));
@@ -481,8 +482,42 @@ bind_window_set_hidden(
 }
 
 /*
+ * Tells the window the size of the viewport, in CSS pixels: the whole
+ * numbers innerWidth and innerHeight report, and the real sizes
+ * visualViewport and the media queries see.
+ */
+void
+bind_window_set_viewport_exact(
+	struct bind_window *window,
+	int width,
+	int height,
+	double exact_width,
+	double exact_height)
+{
+	/* The sizes before the document has loaded are the one the page starts with, which no resize event reports. */
+	if (!window->viewport_reported || !window->load_ended) {
+		window->viewport_reported = 1;
+		window->reported_width = width;
+		window->reported_height = height;
+		window->reported_exact_width = exact_width;
+		window->reported_exact_height = exact_height;
+	}
+
+	/* The media query lists are asked again when a size changes. */
+	if (width != window->viewport_width || height != window->viewport_height ||
+	    exact_width != window->viewport_exact_width || exact_height != window->viewport_exact_height)
+		window->media_changed = 1;
+
+	/* The sizes. */
+	window->viewport_width = width;
+	window->viewport_height = height;
+	window->viewport_exact_width = exact_width;
+	window->viewport_exact_height = exact_height;
+}
+
+/*
  * Tells the window the size of the viewport, in CSS pixels
- * (innerWidth and innerHeight).
+ * (innerWidth and innerHeight), a whole number of them.
  */
 void
 bind_window_set_viewport(
@@ -490,20 +525,50 @@ bind_window_set_viewport(
 	int width,
 	int height)
 {
-	/* The sizes before the document has loaded are the one the page starts with, which no resize event reports. */
-	if (!window->viewport_reported || !window->load_ended) {
-		window->viewport_reported = 1;
-		window->reported_width = width;
-		window->reported_height = height;
+	bind_window_set_viewport_exact(window, width, height, (double)width, (double)height);
+}
+
+/*
+ * Tells the window how many device pixels one CSS pixel is
+ * (devicePixelRatio, and the resolution media queries); a value that is
+ * not a positive number is 1.
+ */
+void
+bind_window_set_device_scale(
+	struct bind_window *window,
+	double scale)
+{
+	/* Not a positive number (a NaN fails the test too). */
+	if (!(scale > 0.0))
+		scale = 1.0;
+
+	/* The media query lists are asked again when the ratio changes. */
+	if (scale != window->device_scale)
+		window->media_changed = 1;
+	window->device_scale = scale;
+}
+
+/*
+ * Tells the window the size of the screen in CSS pixels (0 and 0 when it
+ * is not known), which screen and device-width see.
+ */
+void
+bind_window_set_screen(
+	struct bind_window *window,
+	int width,
+	int height)
+{
+	/* Not known: the viewport stands for it. */
+	if (width <= 0 || height <= 0) {
+		width = 0;
+		height = 0;
 	}
 
 	/* The media query lists are asked again when the size changes. */
-	if (width != window->viewport_width || height != window->viewport_height)
+	if (width != window->screen_width || height != window->screen_height)
 		window->media_changed = 1;
-
-	/* The two sizes. */
-	window->viewport_width = width;
-	window->viewport_height = height;
+	window->screen_width = width;
+	window->screen_height = height;
 }
 
 /*
@@ -2495,6 +2560,8 @@ window_trace(
 		vm_heap_mark(heap, window->object_url_reader);
 	if (window->media_query_hook != NULL)
 		vm_heap_mark(heap, window->media_query_hook);
+	if (window->viewport_hook != NULL)
+		vm_heap_mark(heap, window->viewport_hook);
 	if (window->window_wrapper != NULL)
 		vm_heap_mark(heap, window->window_wrapper);
 	if (window->frame_proxy_maker != NULL)

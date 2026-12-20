@@ -350,6 +350,16 @@ struct bind_window {
 	int viewport_reported;
 	int reported_width;
 	int reported_height;
+	/* The pixels per CSS pixel the document is drawn at (devicePixelRatio; 1 until the host says otherwise). */
+	double device_scale;
+	/* The screen's size in CSS pixels (0 while not known: the viewport stands for it). */
+	int screen_width;
+	int screen_height;
+	/* The viewport's size in CSS pixels as real numbers (visualViewport), and the one its resize event last reported. */
+	double viewport_exact_width;
+	double viewport_exact_height;
+	double reported_exact_width;
+	double reported_exact_height;
 	/* The viewport or the color scheme changed since the media query hook last ran. */
 	int media_changed;
 	/* Nonzero when the view's color scheme is dark (prefers-color-scheme, matchMedia). */
@@ -401,6 +411,8 @@ struct bind_window {
 	struct vm_cell *animation_hook;
 	/* The prelude's function that tells the media query lists whose result changed (NULL until the prelude sets it). */
 	struct vm_cell *media_query_hook;
+	/* The prelude's function that fires visualViewport's resize event (NULL until the prelude sets it). */
+	struct vm_cell *viewport_hook;
 	/* The prelude's function that takes what a media element's host saw: events to queue, play() promises to settle (NULL until the prelude sets it). */
 	struct vm_cell *media_hook;
 	/* The prelude's function that gives the bytes of the Blob an object URL names, or null (NULL until the prelude sets it). */

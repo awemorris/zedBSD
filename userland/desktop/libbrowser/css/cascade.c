@@ -139,6 +139,9 @@ struct css_engine {
 	/* Whether the root element's writing mode is vertical (vi and vb follow it). */
 	int root_vertical;
 	float viewport_height;
+	/* The screen's size in CSS pixels (device-width, device-height); 0 while not known. */
+	float screen_width;
+	float screen_height;
 	/* Nonzero when the view's color scheme is dark (prefers-color-scheme). */
 	int dark;
 	struct wb_vector class_keys;
@@ -408,6 +411,7 @@ static struct cascade_cached *cascade_style_slot(struct css_engine *engine, cons
 static void cascade_style_keep(struct css_engine *engine, struct dom_element *element, const struct css_style *style, int contained);
 static int cascade_style_grow(struct css_engine *engine);
 static void cascade_style_forget(struct css_engine *engine);
+static void cascade_media_env(const struct css_engine *engine, struct css_media_env *env);
 static size_t cascade_style_home(const struct css_engine *engine, const struct dom_element *element);
 static void cascade_style_drop(struct css_engine *engine, const struct dom_element *element);
 static int cascade_drop_tree(struct css_engine *engine, const struct dom_node *node, unsigned depth, int drop);
@@ -903,6 +907,44 @@ css_engine_set_viewport(
 	/* Remembers the size. */
 	engine->viewport_width = width;
 	engine->viewport_height = height;
+}
+
+/*
+ * Sets the screen's size in CSS pixels, which device-width and
+ * device-height test (0 and 0 while it is not known: the viewport
+ * stands for it).
+ */
+void
+css_engine_set_screen(
+	struct css_engine *engine,
+	float width,
+	float height)
+{
+	/* The styles computed against another screen may differ (the media queries). */
+	if (engine->screen_width != width || engine->screen_height != height)
+		cascade_style_forget(engine);
+
+	/* Remembers the size. */
+	engine->screen_width = width;
+	engine->screen_height = height;
+}
+
+/*
+ * Gives the environment the engine's media queries are tested in: the
+ * viewport, the color scheme, the zoom the document is under as its
+ * resolution, and the screen.
+ */
+static void
+cascade_media_env(
+	const struct css_engine *engine,
+	struct css_media_env *env)
+{
+	env->width = engine->viewport_width;
+	env->height = engine->viewport_height;
+	env->dark = engine->dark;
+	env->resolution = engine->base_zoom;
+	env->device_width = engine->screen_width;
+	env->device_height = engine->screen_height;
 }
 
 /*
@@ -2053,6 +2095,7 @@ cascade_collect(
 	size_t declaration_count;
 	size_t sheet;
 	size_t index;
+	struct css_media_env env;
 	int holds;
 	int error;
 
@@ -2075,8 +2118,9 @@ cascade_collect(
 	sheets = engine->sheets.items;
 	for (sheet = 0; sheet < engine->sheets.count; sheet++) {
 		holds = 1;
+		cascade_media_env(engine, &env);
 		for (index = 0; index < sheets[sheet].media_count && holds; index++)
-			holds = css_media_matches(sheets[sheet].media[index], engine->viewport_width, engine->viewport_height, engine->dark);
+			holds = css_media_matches(sheets[sheet].media[index], &env);
 		if (!holds)
 			continue;
 
@@ -2656,6 +2700,7 @@ cascade_collect_sheet(
 	size_t group;
 	size_t item;
 	int matched;
+	struct css_media_env env;
 	int holds;
 	int selector_matched;
 	int error;
@@ -2708,8 +2753,10 @@ cascade_collect_sheet(
 
 		/* A rule inside @media applies only while its lists hold. */
 		holds = 1;
-		if (rule->media != NULL)
-			holds = css_media_matches(rule->media, engine->viewport_width, engine->viewport_height, engine->dark);
+		if (rule->media != NULL) {
+			cascade_media_env(engine, &env);
+			holds = css_media_matches(rule->media, &env);
+		}
 		if (holds && rule->container != NULL)
 			holds = cascade_container_holds(engine, rule->container);
 
@@ -4431,6 +4478,7 @@ cascade_container_holds(
 {
 	struct cascade_cached *cached;
 	struct dom_node *node;
+	struct css_media_env env;
 	float width;
 	float height;
 	int missed;
@@ -4449,7 +4497,13 @@ cascade_container_holds(
 			return 0;
 		if (cached->style->container_type != CSS_CONTAINER_SIZE)
 			height = -1.0f;
-		return css_media_matches(conditions, width, height, engine->dark);
+		env.width = width;
+		env.height = height;
+		env.dark = engine->dark;
+		env.resolution = 1.0f;
+		env.device_width = 0.0f;
+		env.device_height = 0.0f;
+		return css_media_matches(conditions, &env);
 	}
 	return 0;
 }
@@ -8502,6 +8556,7 @@ cascade_try_rule(
 	size_t index;
 	size_t rule;
 	size_t media;
+	struct css_media_env env;
 	int holds;
 	int rank;
 	int best;
@@ -8536,8 +8591,9 @@ cascade_try_rule(
 
 		/* A sheet whose media do not hold gives no rules. */
 		holds = 1;
+		cascade_media_env(engine, &env);
 		for (media = 0; media < sheets[index].media_count && holds; media++)
-			holds = css_media_matches(sheets[index].media[media], engine->viewport_width, engine->viewport_height, engine->dark);
+			holds = css_media_matches(sheets[index].media[media], &env);
 		if (!holds)
 			continue;
 		for (rule = 0; rule < sheets[index].sheet->try_rule_count; rule++) {
