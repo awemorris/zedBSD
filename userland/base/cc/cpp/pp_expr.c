@@ -10,8 +10,9 @@
  *
  * The line is macro-expanded once, after every "defined X" has been
  * replaced by 1 or 0; identifiers left over are 0.  The expression is
- * evaluated in 64 bits as long or unsigned long, which C90 prescribes and
- * which is intmax_t on every target, by precedence climbing; an operand
+ * evaluated in 64 bits as long or unsigned long on every target (C90
+ * requires at least the range of long, and the arithmetic of #if is
+ * intmax_t whatever the width of long is) by precedence climbing; an operand
  * short-circuiting skips is parsed without diagnostics for division by
  * zero or overflow.
  */

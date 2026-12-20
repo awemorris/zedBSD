@@ -11,14 +11,65 @@
  * Clauses: 6.5.2.1.
  *
  * The bit-fields are laid out as the processor ABIs lay them out: within a
- * storage unit the first field takes the low-order bits, a field does not
- * cross the boundary of its declared type, and a plain int bit-field is
- * signed.  These are implementation-defined in the standard.
+ * storage unit the first field takes the low-order bits on the little-endian
+ * targets and the high-order bits on the big-endian ones (ppc32, ppc64,
+ * m68k), a field does not cross the boundary of its declared type, and a
+ * plain int bit-field is signed.  These are implementation-defined in the
+ * standard.  The members are aligned as the ABIs say: i386 aligns double to
+ * 4, and m68k aligns every type wider than a byte to 2.
  */
 
 #include <stddef.h>
 
 #include "c90check.h"
+
+/* The offsets and the size of struct layout, and the alignments of int and double in it, by the target's ABI. */
+#if defined(__m68k__)
+#define LAYOUT_NUMBER 2
+#define LAYOUT_SMALL 6
+#define LAYOUT_REAL 8
+#define LAYOUT_TAIL 16
+#define LAYOUT_SIZE 18
+#define ALIGN_INT 2
+#define ALIGN_DOUBLE 2
+#elif defined(__i386__)
+#define LAYOUT_NUMBER 4
+#define LAYOUT_SMALL 8
+#define LAYOUT_REAL 12
+#define LAYOUT_TAIL 20
+#define LAYOUT_SIZE 24
+#define ALIGN_INT 4
+#define ALIGN_DOUBLE 4
+#else
+#define LAYOUT_NUMBER 4
+#define LAYOUT_SMALL 8
+#define LAYOUT_REAL 16
+#define LAYOUT_TAIL 24
+#define LAYOUT_SIZE 32
+#define ALIGN_INT 4
+#define ALIGN_DOUBLE 8
+#endif
+
+/*
+ * The bit-field layouts by byte order and by the m68k rule that a bit-field
+ * only has to lie in a window of its type's size at a multiple of 2: the
+ * values of the overlaid unsigned int, and the sizes of the structures whose
+ * fields need a second unit.
+ */
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#define NIBBLES_WHOLE 0x12000000U
+#define GAP_WHOLE 0xa0b00000U
+#else
+#define NIBBLES_WHOLE 0x21U
+#define GAP_WHOLE 0xb0aU
+#endif
+#if defined(__m68k__)
+#define SIZE_CROSSING 6
+#define SIZE_ZERO_WIDTH 4
+#else
+#define SIZE_CROSSING 8
+#define SIZE_ZERO_WIDTH 8
+#endif
 
 /* A structure of members of different sizes, whose addresses and offsets are compared. */
 struct layout {
@@ -157,13 +208,13 @@ check_member_order(void)
 	C90_CHECK(offsetof(struct layout, tail) >= offsetof(struct layout, real) + sizeof(double));
 
 	/* 6.5.2.1: padding is added so that each member is suitably aligned, in the way of the processor ABI. */
-	C90_CHECK(offsetof(struct layout, number) == 4);
-	C90_CHECK(offsetof(struct layout, small) == 8);
-	C90_CHECK(offsetof(struct layout, real) == 16);
-	C90_CHECK(offsetof(struct layout, tail) == 24);
-	C90_CHECK(sizeof(struct layout) == 32);
-	C90_CHECK(offsetof(struct layout, number) % sizeof(int) == 0);
-	C90_CHECK(offsetof(struct layout, real) % sizeof(double) == 0);
+	C90_CHECK(offsetof(struct layout, number) == LAYOUT_NUMBER);
+	C90_CHECK(offsetof(struct layout, small) == LAYOUT_SMALL);
+	C90_CHECK(offsetof(struct layout, real) == LAYOUT_REAL);
+	C90_CHECK(offsetof(struct layout, tail) == LAYOUT_TAIL);
+	C90_CHECK(sizeof(struct layout) == LAYOUT_SIZE);
+	C90_CHECK(offsetof(struct layout, number) % ALIGN_INT == 0);
+	C90_CHECK(offsetof(struct layout, real) % ALIGN_DOUBLE == 0);
 
 	/* 6.5.2.1: the members keep their values and can be changed independently. */
 	layout.number = 99;
@@ -336,24 +387,24 @@ check_bit_field_layout(void)
 	zero_width.first = 3;
 	zero_width.second = 4;
 
-	/* 6.5.2.1: the first field of a storage unit takes the low-order bits on these little-endian targets. */
-	C90_CHECK(nibbles.whole == 0x21);
+	/* 6.5.2.1: the first field of a storage unit takes the low-order bits on the little-endian targets and the high-order bits on the big-endian ones. */
+	C90_CHECK(nibbles.whole == NIBBLES_WHOLE);
 	C90_CHECK(sizeof nibbles == 4);
 
 	/* 6.5.2.1: an unnamed bit-field skips its bits, and the following field starts after them. */
-	C90_CHECK(gap.whole == 0xb0a);
+	C90_CHECK(gap.whole == GAP_WHOLE);
 	C90_CHECK(gap.parts.first == 0xa);
 	C90_CHECK(gap.parts.second == 0xb);
 
-	/* 6.5.2.1: a bit-field that does not fit in the rest of the unit goes to the next unit, so the two units give eight bytes. */
+	/* 6.5.2.1: a bit-field that does not fit in the rest of the unit goes to the next unit, so the two units give eight bytes (six on m68k, whose next window starts two bytes on). */
 	C90_CHECK(crossing.first == 1);
 	C90_CHECK(crossing.second == 2);
-	C90_CHECK(sizeof(struct crossing) == 8);
+	C90_CHECK(sizeof(struct crossing) == SIZE_CROSSING);
 
-	/* 6.5.2.1: a bit-field of width zero ends the current unit, so the next field starts a new one. */
+	/* 6.5.2.1: a bit-field of width zero ends the current unit, so the next field starts a new one (at the next multiple of the alignment of int, two bytes on m68k). */
 	C90_CHECK(zero_width.first == 3);
 	C90_CHECK(zero_width.second == 4);
-	C90_CHECK(sizeof(struct zero_width) == 8);
+	C90_CHECK(sizeof(struct zero_width) == SIZE_ZERO_WIDTH);
 
 	/* 6.5.2.1: bit-fields that together fill exactly one unit take the size of that unit. */
 	C90_CHECK(sizeof(struct fields) == 4);

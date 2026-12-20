@@ -274,7 +274,11 @@ check_arithmetic_initializers(void)
 	C90_CHECK(wrapped == 1U);
 
 	/* 6.4: the sizeof operator, comparisons and character constants take part. */
+#if ULONG_MAX > 0xffffffffUL
 	C90_CHECK(mixed == 8 * 10 + 1 + 1);
+#else
+	C90_CHECK(mixed == 4 * 10 + 1 + 1);
+#endif
 }
 
 /* Checks the address constants in static initializers. */

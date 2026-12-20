@@ -13,6 +13,7 @@
 
 #include <stdarg.h>
 #include <stddef.h>
+#include <limits.h>
 
 #include "c90check.h"
 
@@ -424,10 +425,15 @@ check_integers(void)
 	C90_CHECK(sum_ints(12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12) == 78);
 	C90_CHECK(sum_ints(20, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20) == 210);
 
-	/* 7.8.1: an argument read as a long must have been passed as a long, which is wider than an int. */
+	/* 7.8.1: an argument read as a long must have been passed as a long, which is wider than an int on the LP64 targets. */
 	C90_CHECK(sum_longs(3, 1L, 2L, 3L) == 6L);
+#if ULONG_MAX > 0xffffffffUL
 	C90_CHECK(sum_longs(2, 4000000000L, 4000000000L) == 8000000000L);
 	C90_CHECK(sum_longs(2, -1L, 0x100000000L) == 0xffffffffL);
+#else
+	C90_CHECK(sum_longs(2, 1000000000L, 1000000000L) == 2000000000L);
+	C90_CHECK(sum_longs(2, -1L, 0x7fffffffL) == 0x7ffffffeL);
+#endif
 	C90_CHECK(sum_longs(8, 1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L) == 36L);
 
 	/* 7.8.1: the narrow arguments are passed as int, and the float as double, after the default promotions. */
