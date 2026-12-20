@@ -143,6 +143,8 @@ struct bind_box {
 	double device_zoom;
 	/* Whether the box's writing mode is vertical (its inline axis is vertical). */
 	int vertical;
+	/* Where the box is painted: x, y, width and height with the transforms' scales of it and its ancestors. */
+	struct bind_rect drawn;
 };
 
 /*
