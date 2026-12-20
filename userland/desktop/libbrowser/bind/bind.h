@@ -786,8 +786,6 @@ void bind_window_detach(struct bind_window *window);
 void bind_window_set_time(struct bind_window *window, double now);
 /* Moves the window's time and its frames' (the nested ones too) forward without running a timer or a script. */
 void bind_window_advance_time(struct bind_window *window, double now);
-/* Sets the live clock's origin (a monotonic time in nanoseconds) for the window and its frames; 0 turns the live clock off. */
-void bind_window_set_clock_epoch(struct bind_window *window, uint64_t epoch_ns);
 void bind_window_set_viewport(struct bind_window *window, int width, int height);
 /* The viewport's whole sizes (innerWidth, innerHeight) and its real sizes in CSS pixels (visualViewport, media queries). */
 void bind_window_set_viewport_exact(struct bind_window *window, int width, int height, double exact_width, double exact_height);

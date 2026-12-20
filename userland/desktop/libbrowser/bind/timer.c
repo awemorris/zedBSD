@@ -255,32 +255,6 @@ bind_window_advance_time(
 }
 
 /*
- * Sets the live clock's origin for the window and its frames (the nested
- * ones too).  No timer runs and no script is called.
- */
-void
-bind_window_set_clock_epoch(
-	struct bind_window *window,
-	uint64_t epoch_ns)
-{
-	struct dom_embedder_cursor cursor;
-	struct dom_element *walk;
-	struct bind_window *child;
-
-	/* The window's own origin. */
-	window->clock_epoch_ns = epoch_ns;
-
-	/* The frames' documents, to the depth the timers go to. */
-	if (window->document == NULL || window->context_depth >= 64U)
-		return;
-	for (walk = dom_embedder_first(&cursor, window->document); walk != NULL; walk = dom_embedder_next(&cursor)) {
-		child = bind_frame_child(&walk->node);
-		if (child != NULL && !child->detached)
-			bind_window_set_clock_epoch(child, epoch_ns);
-	}
-}
-
-/*
  * Runs the timers due at the window's time, earliest first, each
  * followed by a microtask checkpoint.  Returns 0, or ENOMEM.
  */

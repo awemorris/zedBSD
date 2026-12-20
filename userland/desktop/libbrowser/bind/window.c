@@ -435,12 +435,17 @@ bind_window_set_time(
 	/* The time only moves forward. */
 	if (now > window->now)
 		window->now = now;
+
+	/* Where the live clock counts from: the window's time as of now. */
+	window->base_now = window->now;
+	window->base_ns = wb_os_monotonic_ns();
 }
 
 /*
- * The time a script reads: the window's time, or the live clock when it is
- * later (a task that runs long still sees time pass), and never less than
- * what was last given.  The window's own time stays as the task began.
+ * The time a script reads: the window's time plus the whole milliseconds
+ * that passed since it was last given (a task that runs long still sees
+ * time pass), and never less than what was last read.  The window's own time
+ * stays as the task began.
  */
 double
 bind_window_current_time(
@@ -453,11 +458,11 @@ bind_window_current_time(
 	/* The time the page gave the window. */
 	now = window->now;
 
-	/* The live clock, in whole milliseconds. */
-	if (window->clock_epoch_ns != 0) {
+	/* The time that has passed since the window was last given its time, in whole milliseconds. */
+	if (window->base_ns != 0) {
 		mono = wb_os_monotonic_ns();
-		if (mono > window->clock_epoch_ns) {
-			live = (double)((mono - window->clock_epoch_ns) / 1000000U);
+		if (mono > window->base_ns) {
+			live = window->base_now + (double)((mono - window->base_ns) / 1000000U);
 			if (live > now)
 				now = live;
 		}

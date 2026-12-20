@@ -356,8 +356,9 @@ struct bind_window {
 	uint32_t next_timer_id;
 	uint64_t next_sequence;
 	double now;
-	/* The live clock's origin in nanoseconds (0: no live clock, the time only moves when the page says so), and the last time the script was given. */
-	uint64_t clock_epoch_ns;
+	/* The window's time and the monotonic clock's reading in nanoseconds when it was last given (0: never, the time only moves when the page says so), and the last time the script was given. */
+	double base_now;
+	uint64_t base_ns;
 	double clock_seen;
 	int viewport_width;
 	int viewport_height;

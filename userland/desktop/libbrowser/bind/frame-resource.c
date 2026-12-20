@@ -329,13 +329,14 @@ bind_frame_install(
 		made->frame = element;
 		made->context_depth = parent->context_depth + 1U;
 
-		/* Initialize the child with the parent's current viewport and timer origin before publication. */
+		/* Initialize the child with the parent's current viewport and time base before publication. */
 		bind_window_set_viewport(made, parent->viewport_width, parent->viewport_height);
 		bind_window_set_color_scheme(made, parent->dark);
 		bind_window_set_device_scale(made, parent->device_scale);
 		bind_window_set_screen(made, parent->screen_width, parent->screen_height);
 		bind_window_set_time(made, parent->now);
-		made->clock_epoch_ns = parent->clock_epoch_ns;
+		made->base_now = parent->base_now;
+		made->base_ns = parent->base_ns;
 
 		/* Saved references keep the former Document, but no timer or host callback remains active. */
 		previous = (struct vm_realm *)element->child_context;

@@ -4900,7 +4900,9 @@ view_make_page(
 	page_set_script_time(made, view_script_time, view);
 	page_set_authenticator(made, &view_authenticator_calls, view);
 	view->open_epoch = view_clock();
-	page_set_clock_epoch(made, view->open_epoch * 1000000U);
+
+	/* Its scripts' time counts from here. */
+	page_advance_time(made, 0.0);
 
 	/* Its http and https images come through the loader (without one, they are read at once), with the instance's cookies and storage. */
 	page_set_loader(made, view->loader);
@@ -5454,7 +5456,7 @@ view_restore(
 	view->page = kept.page;
 	view->page_serial++;
 	view->page_epoch = kept.page_epoch + (view_clock() - kept.left_at);
-	page_set_clock_epoch(view->page, view->page_epoch * 1000000U);
+	view_page_time_sync(view);
 	free(view->path);
 	view->path = copy;
 	view->scroll_y = kept.scroll_y;

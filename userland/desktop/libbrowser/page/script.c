@@ -2366,18 +2366,6 @@ page_advance_time(
 }
 
 /*
- * Gives the page's window, and its frames', the origin of a live clock.
- */
-void
-page_set_clock_epoch(
-	struct page *page,
-	uint64_t epoch_ns)
-{
-	if (page->window != NULL)
-		bind_window_set_clock_epoch(page->window, epoch_ns);
-}
-
-/*
  * Reports when the page's next timer is due; zero when it has none.
  */
 int
