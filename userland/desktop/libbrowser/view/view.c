@@ -4054,8 +4054,10 @@ view_animation_waiting(
 	if (view->page == NULL)
 		return 0;
 
-	/* The page's timers know. */
+	/* The page's timers know, and those of the frames the page holds. */
 	waits = bind_frames_waiting(view->page->window);
+	if (!waits)
+		waits = page_frames_waiting(view->page);
 	return waits;
 }
 

@@ -348,6 +348,8 @@ struct bind_window {
 	size_t intersection_count;
 	size_t resize_count;
 	uint32_t observer_generation;
+	/* The document's generation the host's frames_note last saw. */
+	uint32_t frames_generation;
 	uint32_t next_timer_id;
 	uint64_t next_sequence;
 	double now;
@@ -786,6 +788,10 @@ int bind_frames_unload(struct dom_node *root, int with_root);
 void bind_frames_release(struct bind_window *window);
 int bind_frame_parent(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 struct bind_window *bind_frame_child(const struct dom_node *node);
+/* The window of the document that holds the window's embedding element, or NULL. */
+struct bind_window *bind_window_frame_parent(struct bind_window *window);
+/* The generation of what the window's observers measure (its document's and those of the other documents their roots are in). */
+uint32_t bind_observer_generation(struct bind_window *window);
 int bind_frame_navigate(struct bind_window *window, const char *location, size_t length, int *started);
 int bind_frame_top(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_frame_self(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

@@ -323,6 +323,206 @@ geometry_edges_meet(
 }
 
 /*
+ * What the top-level viewport shows of a document's viewport: clip (left, top, right, bottom, in the document's
+ * viewport; bounded 0: no iframe and no frame of another agent cut it yet), any (0: none of it), top (the top-level
+ * viewport is the page's own; 0 in a page a frame of another agent shows) and origin (where the document's viewport's
+ * top left is in the top-level viewport, when top).
+ */
+struct geometry_seen {
+	double clip[4];
+	int bounded;
+	int any;
+	int top;
+	double origin[2];
+};
+
+/*
+ * Cuts clip (the border box of the element of first) by the clipping boxes between it and root_box (NULL: the tree's
+ * root), except the ones it escapes (fixed: all; absolute: up to its containing block), each grown by
+ * scroll_margins (NULL: not grown).  Reports 0 when nothing is left; *reached is 0 when the element escapes the root.
+ */
+static int
+geometry_clip_up(
+	const struct layout_box *first,
+	const struct layout_box *root_box,
+	const struct bind_margins *scroll_margins,
+	double clip[4],
+	int *reached)
+{
+	const struct layout_box *up;
+	double step[4];
+	int escape;
+	int ok;
+
+	escape = 0;
+	if (first->style->position == CSS_POSITION_FIXED)
+		escape = 2;
+	else if (first->style->position == CSS_POSITION_ABSOLUTE)
+		escape = 1;
+	*reached = root_box == NULL;
+	ok = 1;
+	for (up = first->parent; up != NULL && ok; up = up->parent) {
+		if (escape == 1 && layout_is_positioned(up))
+			escape = 0;
+		if (up == root_box) {
+			*reached = escape == 0;
+			break;
+		}
+		if (escape == 0 && up->kind == LAYOUT_BLOCK && layout_clips(up)) {
+			geometry_edges_of(up, 1, step);
+			if (scroll_margins != NULL)
+				geometry_edges_grow(step, scroll_margins);
+			ok = geometry_edges_meet(clip, step);
+		}
+		if (up->style->position == CSS_POSITION_FIXED)
+			escape = 2;
+		else if (up->style->position == CSS_POSITION_ABSOLUTE && escape == 0)
+			escape = 1;
+	}
+	return ok;
+}
+
+/* Narrows what is seen of a document to what is seen of the document an iframe element of it holds (one iframe down). */
+static void
+geometry_seen_step(
+	struct page *page,
+	const struct dom_element *element,
+	struct geometry_seen *seen)
+{
+	struct dom_document *parent;
+	struct layout_tree local;
+	const struct layout_box *first;
+	double edges[4];
+	double clip[4];
+	double sx;
+	double sy;
+	int width;
+	int height;
+	int child;
+	int reached;
+	int ok;
+
+	parent = element->node.document;
+	child = parent != page->document;
+	first = NULL;
+	if (!child) {
+		if (!geometry_layout(page)) {
+			seen->any = 0;
+			return;
+		}
+		first = geometry_first_box(page, &element->node);
+		sx = page->scroll_x;
+		sy = page->scroll_y;
+	} else {
+		if (parent->view == NULL || !geometry_child_tree(page, parent->view, &local, &width, &height)) {
+			seen->any = 0;
+			return;
+		}
+		first = layout_box_of(&local, &element->node);
+		sx = parent->scroll_x;
+		sy = parent->scroll_y;
+	}
+	ok = 0;
+	if (first != NULL && geometry_own_place(first)) {
+		geometry_edges_of(first, 1, edges);
+		edges[0] += layout_to_px(first->padding[CSS_LEFT]);
+		edges[1] += layout_to_px(first->padding[CSS_TOP]);
+		edges[2] -= layout_to_px(first->padding[CSS_RIGHT]);
+		edges[3] -= layout_to_px(first->padding[CSS_BOTTOM]);
+		memcpy(clip, edges, sizeof(clip));
+		ok = geometry_clip_up(first, NULL, NULL, clip, &reached);
+
+		/* In the document's viewport. */
+		edges[0] -= sx;
+		edges[2] -= sx;
+		edges[1] -= sy;
+		edges[3] -= sy;
+		clip[0] -= sx;
+		clip[2] -= sx;
+		clip[1] -= sy;
+		clip[3] -= sy;
+		if (ok && seen->bounded)
+			ok = geometry_edges_meet(clip, seen->clip);
+		seen->clip[0] = clip[0] - edges[0];
+		seen->clip[1] = clip[1] - edges[1];
+		seen->clip[2] = clip[2] - edges[0];
+		seen->clip[3] = clip[3] - edges[1];
+		seen->bounded = 1;
+		seen->origin[0] += edges[0];
+		seen->origin[1] += edges[1];
+	}
+	if (!ok)
+		seen->any = 0;
+	if (child)
+		layout_release(&local);
+}
+
+/* Finds what the top-level viewport shows of a document of the page: its viewport as the iframes above it, and the page's own frame, cut it. */
+static void
+geometry_document_seen(
+	struct page *page,
+	const struct dom_document *document,
+	struct geometry_seen *seen)
+{
+	struct dom_element *chain[PAGE_FRAME_DEPTH + 1];
+	struct dom_element *owner;
+	const struct dom_document *walk;
+	int count;
+	int shown;
+
+	memset(seen, 0, sizeof(*seen));
+	seen->any = 1;
+	seen->top = !page->frame_seen_given;
+	if (page->frame_seen_given) {
+		memcpy(seen->clip, page->frame_seen, sizeof(seen->clip));
+		seen->bounded = 1;
+		seen->any = page->frame_seen_any;
+	}
+	count = 0;
+	for (walk = document; walk != page->document; walk = owner->node.document) {
+		owner = page_frame_owner(page, walk, &shown);
+		if (owner == NULL || count > PAGE_FRAME_DEPTH) {
+			seen->any = 0;
+			return;
+		}
+		chain[count++] = owner;
+	}
+	while (count > 0 && seen->any) {
+		count--;
+		geometry_seen_step(page, chain[count], seen);
+	}
+}
+
+/*
+ * Finds what of the content of an iframe element the top-level viewport shows, in the frame's viewport, for the page
+ * of a frame of another agent (the margins of an observer are not used there).
+ */
+void
+page_frame_seen(
+	struct page *page,
+	const struct dom_element *element,
+	double edges[4],
+	int *any)
+{
+	struct geometry_seen seen;
+	double view[4];
+
+	geometry_document_seen(page, element->node.document, &seen);
+	if (seen.any)
+		geometry_seen_step(page, element, &seen);
+	if (seen.any && seen.top) {
+		view[0] = -seen.origin[0];
+		view[1] = -seen.origin[1];
+		view[2] = page->viewport_width - seen.origin[0];
+		view[3] = page->viewport_height - seen.origin[1];
+		if (!geometry_edges_meet(seen.clip, view))
+			seen.any = 0;
+	}
+	memcpy(edges, seen.clip, sizeof(seen.clip));
+	*any = seen.any && seen.bounded;
+}
+
+/*
  * Finds how an IntersectionObserver's targets meet its root for bind_host.intersections: each target's border
  * box cut by the clipping boxes between it and the root (as the painting clips it), then by the root's rectangle
  * grown by the margins.  Coordinates are those of the document's viewport.
@@ -335,6 +535,7 @@ page_intersections(
 	const struct bind_margins *margins,
 	const struct bind_margins *scroll_margins,
 	double root_rect[4],
+	int *root_given,
 	struct bind_intersection *items,
 	size_t count)
 {
@@ -343,14 +544,14 @@ page_intersections(
 	const struct layout_tree *tree;
 	const struct layout_box *root_box;
 	const struct layout_box *first;
-	const struct layout_box *up;
 	const struct layout_box **firsts;
 	struct geometry_target *targets;
 	struct layout_rect bounds;
+	struct geometry_seen seen;
 	struct dom_node *node;
 	double rr[4];
+	double frame_rr[4];
 	double clip[4];
-	double step[4];
 	double scroll_x;
 	double scroll_y;
 	size_t index;
@@ -358,8 +559,9 @@ page_intersections(
 	int viewport_height;
 	int child;
 	int reached;
+	int framed;
+	int hidden;
 	int dead;
-	int escape;
 	int ok;
 
 	/* Nothing is found until the layout says. */
@@ -371,8 +573,39 @@ page_intersections(
 		memset(items[index].target_rect, 0, sizeof(items[index].target_rect));
 		memset(items[index].rect, 0, sizeof(items[index].rect));
 	}
+	*root_given = 1;
 	if (document == NULL)
 		return 0;
+
+	/* The implicit root of a frame's document is the top-level viewport, seen through the iframes. */
+	framed = 0;
+	hidden = 0;
+	if (root == NULL && (document != page->document || page->frame_seen_given)) {
+		framed = 1;
+		geometry_document_seen(page, document, &seen);
+		if (seen.top) {
+			frame_rr[0] = 0.0;
+			frame_rr[1] = 0.0;
+			frame_rr[2] = page->viewport_width;
+			frame_rr[3] = page->viewport_height;
+			geometry_edges_grow(frame_rr, margins);
+			root_rect[0] = frame_rr[0];
+			root_rect[1] = frame_rr[1];
+			root_rect[2] = frame_rr[2] - frame_rr[0];
+			root_rect[3] = frame_rr[3] - frame_rr[1];
+			frame_rr[0] -= seen.origin[0];
+			frame_rr[2] -= seen.origin[0];
+			frame_rr[1] -= seen.origin[1];
+			frame_rr[3] -= seen.origin[1];
+			if (seen.bounded && !geometry_edges_meet(frame_rr, seen.clip))
+				hidden = 1;
+		} else {
+			*root_given = 0;
+			memcpy(frame_rr, seen.clip, sizeof(frame_rr));
+		}
+		if (!seen.any)
+			hidden = 1;
+	}
 
 	/* The page's own document uses its layout; a frame's document is laid out once for all the targets. */
 	child = document != page->document;
@@ -435,7 +668,12 @@ page_intersections(
 			root_box = NULL;
 		}
 	}
-	if (!dead) {
+	if (framed) {
+		rr[0] = frame_rr[0] + scroll_x;
+		rr[1] = frame_rr[1] + scroll_y;
+		rr[2] = frame_rr[2] + scroll_x;
+		rr[3] = frame_rr[3] + scroll_y;
+	} else if (!dead) {
 		geometry_edges_grow(rr, margins);
 		root_rect[0] = rr[0] - scroll_x;
 		root_rect[1] = rr[1] - scroll_y;
@@ -467,36 +705,13 @@ page_intersections(
 		items[index].target_rect[2] = clip[2] - clip[0];
 		items[index].target_rect[3] = clip[3] - clip[1];
 
-		/* The clipping boxes between it and the root cut it, except the ones it escapes (fixed: all; absolute: up to its containing block). */
-		escape = 0;
-		if (first->style->position == CSS_POSITION_FIXED)
-			escape = 2;
-		else if (first->style->position == CSS_POSITION_ABSOLUTE)
-			escape = 1;
-		reached = root_box == NULL;
-		ok = 1;
-		for (up = first->parent; up != NULL && ok; up = up->parent) {
-			if (escape == 1 && layout_is_positioned(up))
-				escape = 0;
-			if (up == root_box) {
-				reached = escape == 0;
-				break;
-			}
-			if (escape == 0 && up->kind == LAYOUT_BLOCK && layout_clips(up)) {
-				geometry_edges_of(up, 1, step);
-				geometry_edges_grow(step, scroll_margins);
-				ok = geometry_edges_meet(clip, step);
-			}
-			if (up->style->position == CSS_POSITION_FIXED)
-				escape = 2;
-			else if (up->style->position == CSS_POSITION_ABSOLUTE && escape == 0)
-				escape = 1;
-		}
+		/* The clipping boxes between it and the root cut it. */
+		ok = geometry_clip_up(first, root_box, scroll_margins, clip, &reached);
 
 		/* Then the root's rectangle. */
 		if (ok && reached)
 			ok = geometry_edges_meet(clip, rr);
-		if (!ok || !reached)
+		if (!ok || !reached || hidden)
 			continue;
 		items[index].intersects = 1;
 		items[index].rect[0] = clip[0] - scroll_x;

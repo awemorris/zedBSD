@@ -574,6 +574,21 @@ bind_frame_child(
 	return realm->host;
 }
 
+/* Reports the window of the document that holds the window's embedding element, or NULL (none, or a retired one). */
+struct bind_window *
+bind_window_frame_parent(
+	struct bind_window *window)
+{
+	struct bind_window *parent;
+
+	if (window == NULL || window->frame == NULL || window->frame->node.document == NULL)
+		return NULL;
+	parent = window->frame->node.document->view;
+	if (parent == NULL || parent->detached || parent == window)
+		return NULL;
+	return parent;
+}
+
 /*
  * Points a frame's own document at another location, as the document's script
  * does when it navigates: the frame element's source attribute stays, and the
