@@ -50,6 +50,7 @@ static void print_address(const struct ir_module *module, const struct ir_operan
 static void print_const(const struct ir_inst *inst, struct zc_buf *out);
 static void print_call(const struct ir_module *module, const struct ir_inst *inst, struct zc_vec *aggs, struct zc_buf *out);
 static void print_string(const char *text, struct zc_buf *out);
+static void print_asm(const struct ir_module *module, const struct ir_inst *inst, struct zc_buf *out);
 static void print_atomic(const struct ir_module *module, const struct ir_inst *inst, struct zc_buf *out);
 static void print_function(const struct ir_module *module, const struct ir_symbol *symbol, struct zc_vec *aggs, struct zc_buf *out);
 static void print_agg_line(const struct ir_agg *agg, unsigned number, struct zc_buf *out);
@@ -604,6 +605,10 @@ print_inst(
 		print_bracketed(module, &inst->a[0], out);
 		break;
 
+	case IR_ASM:
+		print_asm(module, inst, out);
+		break;
+
 	case IR_BR:
 		zc_buf_puts(out, "br ");
 		print_operand(module, &inst->a[0], IR_I32, out);
@@ -637,7 +642,7 @@ print_inst(
 	}
 
 	/* A volatile access is marked so that the reader keeps it from being merged. */
-	if ((op == IR_LOAD || op == IR_STORE) && (inst->flags & IR_FLAG_VOLATILE) != 0)
+	if ((op == IR_LOAD || op == IR_STORE || op == IR_ASM) && (inst->flags & IR_FLAG_VOLATILE) != 0)
 		zc_buf_puts(out, " !volatile");
 
 	/* The source position, when the instruction has one. */
@@ -801,6 +806,75 @@ print_call(
 		put_decimal(out, agg_number(aggs, call->ret_agg));
 		zc_buf_putc(out, ' ');
 		print_bracketed(module, &call->ret_address, out);
+	}
+}
+
+/* Prints an inline assembly statement: the text, the operands, then the marks and the clobbers. */
+static void
+print_asm(
+	const struct ir_module *module,
+	const struct ir_inst *inst,
+	struct zc_buf *out)
+{
+	const struct ir_asm *inline_asm;
+	const struct ir_asm_operand *operand;
+	unsigned index;
+	int is_output;
+
+	inline_asm = inst->inline_asm;
+
+	/* The operation and the template. */
+	zc_buf_puts(out, "asm ");
+	print_string(inline_asm->text, out);
+
+	/* The operands: the outputs first, each with its letter and type. */
+	zc_buf_puts(out, " (");
+	for (index = 0;
+	     index < inline_asm->operand_count;
+	     index++) {
+		operand = &inline_asm->operands[index];
+		is_output = (operand->flags & IR_ASM_OPD_OUT) != 0;
+		if (index > 0)
+			zc_buf_puts(out, ", ");
+
+		zc_buf_puts(out, is_output ? "out" : "in");
+		if ((operand->flags & IR_ASM_OPD_EARLY) != 0)
+			zc_buf_putc(out, '&');
+
+		zc_buf_putc(out, ' ');
+		zc_buf_putc(out, operand->letter);
+		zc_buf_putc(out, '.');
+		zc_buf_puts(out, ir_type_name(operand->type));
+		zc_buf_putc(out, ' ');
+
+		/* An output and a memory operand are addresses; the others are values. */
+		if (is_output != 0 || operand->letter == 'm')
+			print_bracketed(module, &operand->value, out);
+		else
+			print_operand(module, &operand->value, operand->type, out);
+	}
+
+	zc_buf_putc(out, ')');
+
+	/* The marks and the clobbers. */
+	if ((inline_asm->flags & IR_ASM_BASIC) != 0)
+		zc_buf_puts(out, " basic");
+
+	if ((inline_asm->flags & IR_ASM_MEMORY) != 0)
+		zc_buf_puts(out, " memory");
+
+	if (inline_asm->clobber_count > 0) {
+		zc_buf_puts(out, " clobber(");
+		for (index = 0;
+		     index < inline_asm->clobber_count;
+		     index++) {
+			if (index > 0)
+				zc_buf_puts(out, ", ");
+
+			print_string(inline_asm->clobbers[index], out);
+		}
+
+		zc_buf_putc(out, ')');
 	}
 }
 

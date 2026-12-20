@@ -31,6 +31,7 @@
 #include "cpp/pp.h"
 #include "ir/ir.h"
 
+struct fe_asm;
 struct fe_attrs;
 struct fe_ctx;
 struct fe_expr;
@@ -1118,6 +1119,7 @@ enum fe_stmt_kind {
 	FE_S_IF, FE_S_SWITCH, FE_S_WHILE, FE_S_DO, FE_S_FOR,
 	FE_S_GOTO, FE_S_CONTINUE, FE_S_BREAK, FE_S_RETURN,
 	FE_S_LABEL, FE_S_CASE, FE_S_DEFAULT,
+	FE_S_ASM,		/* an asm statement (fe_asm.c); inline_asm holds it */
 	FE_S_OMP			/* an OpenMP construct or stand-alone directive (fe_omp.h); only with fe_options.openmp */
 };
 
@@ -1150,6 +1152,58 @@ struct fe_local_decl {
 };
 
 /*
+ * The flags of an asm statement (struct fe_asm).
+ */
+#define FE_ASM_VOLATILE		1U	/* volatile, __volatile or __volatile__ was written */
+#define FE_ASM_BASIC		2U	/* no colon: the text is written as it is and there are no operands */
+#define FE_ASM_MEMORY		4U	/* the "memory" clobber */
+
+/*
+ * The flags of one operand of an asm statement.
+ */
+#define FE_ASM_OPD_OUTPUT	1U	/* in the output list ('=' or '+') */
+#define FE_ASM_OPD_INOUT	2U	/* '+': read and written */
+#define FE_ASM_OPD_EARLY	4U	/* '&': written before every input is read */
+
+/*
+ * One operand of an asm statement.
+ *
+ * letter is one of r a b c d S D x m i n, or '0' to '9' for an input that
+ * must share the register of that output.  expr is typed (unless the
+ * front end runs syntax-only): the lvalue of a register output, the
+ * FE_E_ADDR node of the lvalue of an m operand, the rvalue of a register
+ * input and the typed constant expression of i and n.
+ */
+struct fe_asm_operand {
+	char letter;
+	unsigned flags;			/* FE_ASM_OPD_* */
+	const char *name;		/* interned [name], or NULL */
+	struct fe_expr *expr;
+	uint64_t constant;		/* i, n: the value, sign- or zero-extended from its type */
+	struct zc_loc loc;		/* the constraint string */
+};
+
+/*
+ * An asm statement inside a function.
+ *
+ * text is the template with every %[name] written as its operand number,
+ * so the later stages see only %N, %%, and a modifier letter before N.
+ * The operands are the outputs in order, then the inputs in order; the
+ * inputs that '+' implies are added by the translation to IR, not here.
+ * clobbers holds the normalized register names ("rax" to "r15", "xmm0" to
+ * "xmm15"), each once; "memory" is FE_ASM_MEMORY and "cc" is dropped.
+ */
+struct fe_asm {
+	const char *text;		/* arena, NUL-terminated */
+	unsigned flags;			/* FE_ASM_* */
+	unsigned output_count;
+	unsigned input_count;
+	struct fe_asm_operand *operands;	/* arena: output_count + input_count */
+	const char **clobbers;		/* arena: clobber_count names, each a static string */
+	unsigned clobber_count;
+};
+
+/*
  * One statement node (arena).
  */
 struct fe_stmt {
@@ -1172,6 +1226,7 @@ struct fe_stmt {
 	int has_vla;			/* COMPOUND, FOR: a VLA is declared inside (irgen saves and restores the stack) */
 	const struct fe_vla_scope *vla_scope;	/* GOTO, CASE, DEFAULT, SWITCH: the innermost variable length array in scope at the statement, NULL for none */
 	struct fe_omp *omp;		/* OMP: the construct (fe_omp.h); NULL for every other kind */
+	struct fe_asm *inline_asm;	/* ASM: the statement; NULL for every other kind */
 };
 
 /*
@@ -1486,6 +1541,24 @@ void fe_expr_dump(const struct fe_expr *expr, struct zc_buf *out);
  * 6.6.
  */
 struct fe_stmt *fe_parse_statement(struct fe_ctx *ctx);
+
+/*
+ * Parses an asm statement from its keyword (fe_asm.c); the token at the
+ * lexer is the keyword.
+ *
+ * Reads the qualifiers, the template, the operand and clobber lists and
+ * the closing semicolon, checks them (unless syntax-only, where only the
+ * spelling is checked) and returns an FE_S_ASM statement.  After an error
+ * the rest of the statement is skipped and an FE_S_NULL statement is
+ * returned.  Never NULL.
+ */
+struct fe_stmt *fe_parse_asm_statement(struct fe_ctx *ctx);
+
+/*
+ * Writes an asm statement in the S-expression form of fe_stmt_dump
+ * (fe_asm.c).
+ */
+void fe_asm_dump(const struct fe_asm *inline_asm, struct zc_buf *out);
 
 /*
  * 6.6.2; open_scope 0 for a function body (the prototype scope is used).

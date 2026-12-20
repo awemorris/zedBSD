@@ -143,6 +143,8 @@ enum ir_op {
 	IR_VAARG,	/* scalar: result = next argument of `type`; IR_BLK: copy it to a1 (agg) */
 	IR_VACOPY,	/* *a0 = *a1 (va_list objects) */
 	IR_VAEND,	/* a0 */
+	/* inline assembly */
+	IR_ASM,		/* inline_asm; flags IR_FLAG_VOLATILE; no result */
 	/* terminators (last instruction of every block, and only there) */
 	IR_BR,		/* a0 = BLOCK */
 	IR_CBR,		/* a0 = condition (I32, nonzero = true), a1 = true BLOCK, a2 = false BLOCK */
@@ -163,6 +165,60 @@ enum ir_cond {
 
 #define IR_FLAG_VOLATILE	1U
 #define IR_FLAG_SIGNAL_FENCE	2U
+
+/*
+ * The flags of an inline assembly statement (struct ir_asm).
+ */
+#define IR_ASM_BASIC		1U	/* the text is written as it is: no operands, no clobbers, no expansion */
+#define IR_ASM_MEMORY		2U	/* the "memory" clobber: memory is read and written in ways the operands do not show */
+
+/*
+ * The flags of one operand of an inline assembly statement.
+ */
+#define IR_ASM_OPD_OUT		1U	/* an output: written by the statement */
+#define IR_ASM_OPD_EARLY	2U	/* an output written before every input is read: no input shares its register */
+
+/* The most operands one statement has (outputs, inputs and the inputs '+' implies) and the most clobbers. */
+#define IR_ASM_MAX_OPERANDS	30
+#define IR_ASM_MAX_CLOBBERS	32
+
+/*
+ * One operand of an inline assembly statement.
+ *
+ * letter is r a b c d S D x m i n, or '0' to '9' for an input that shares
+ * the register of that output.  The value is:
+ *   - an output of a register letter: the address of a slot the statement's
+ *     result is stored into (type is the result's type);
+ *   - m (output or input): the address of the memory (type is IR_VOID);
+ *   - a register input or a matching input: the value (VREG, IMM or GLOBAL);
+ *   - i and n: an IMM of the given integer type.
+ */
+struct ir_asm_operand {
+	char letter;
+	unsigned flags;			/* IR_ASM_OPD_* */
+	enum ir_type type;		/* I8 to I64, F32, F64; IR_VOID for m */
+	struct ir_operand value;
+};
+
+/*
+ * An inline assembly statement (IR_ASM).
+ *
+ * text is the template: in a basic statement it is written as it is; in
+ * an extended one "%%" is one '%', and '%', an optional modifier letter
+ * (k q w b c) and a decimal operand number name an operand.  operands
+ * holds the outputs first (output_count of them), then the inputs.
+ * clobbers are register names of the target ("rax" to "r15", "xmm0" to
+ * "xmm15" on x86_64).  Everything lives in the module arena.
+ */
+struct ir_asm {
+	const char *text;
+	unsigned flags;			/* IR_ASM_* */
+	unsigned operand_count;
+	unsigned output_count;
+	struct ir_asm_operand *operands;
+	const char **clobbers;
+	unsigned clobber_count;
+};
 
 /*
  * C11 7.17.3 memory_order, in the order of the standard's enumeration.
@@ -245,6 +301,7 @@ struct ir_inst {
 	enum ir_rmw_op rmw_op;		/* IR_ATOMIC_RMW */
 	struct ir_call *call;		/* IR_CALL */
 	struct ir_switch *switch_table;	/* IR_SWITCH */
+	struct ir_asm *inline_asm;	/* IR_ASM */
 	struct zc_loc loc;
 };
 
@@ -713,6 +770,15 @@ struct ir_call *ir_call_new(struct ir_module *module, unsigned arg_count);
 struct ir_switch *ir_switch_new(struct ir_module *module, unsigned case_count);
 
 /*
+ * Allocates an inline assembly description with operand_count zeroed
+ * operands and clobber_count clobber pointers (NULL), in the module arena.
+ * text is NULL and flags 0; the caller fills every field.  operand_count
+ * above IR_ASM_MAX_OPERANDS or clobber_count above IR_ASM_MAX_CLOBBERS is
+ * an internal error.
+ */
+struct ir_asm *ir_asm_new(struct ir_module *module, unsigned operand_count, unsigned clobber_count);
+
+/*
  * Operands
  */
 
@@ -744,8 +810,9 @@ struct ir_operand ir_opd_block(uint32_t block);
 /*
  * Returns how many operand positions inst has: a[0] to a[2], and for an
  * IR_CALL with a description also the callee, every argument and the
- * result address (arg_count + 2 more).  Every register and block an
- * instruction refers to is at one of these positions or in its
+ * result address (arg_count + 2 more); for an IR_ASM with a description
+ * the value of every operand (operand_count more).  Every register and
+ * block an instruction refers to is at one of these positions or in its
  * switch_table.  The positions of an operation that does not use them
  * hold IR_OPD_NONE.
  */
@@ -754,8 +821,9 @@ unsigned ir_inst_operand_count(const struct ir_inst *inst);
 /*
  * Returns the operand at index, below ir_inst_operand_count: a[0] to
  * a[2], then the callee, the arguments in order and the result address of
- * a call.  The pointer points into the instruction or into its call
- * description in the module arena, so a change through it changes every
+ * a call, or the values of the operands of an asm in order.  The pointer
+ * points into the instruction or into its call or asm description in the
+ * module arena, so a change through it changes every
  * instruction that shares that description: change only the copies
  * ir_inst_copy made.  An index out of range is an internal error.
  */
@@ -763,7 +831,9 @@ struct ir_operand *ir_inst_operand_at(struct ir_inst *inst, unsigned index);
 
 /*
  * Copies src into dst, deeply: a call description (with its argument
- * array) and a switch table are copied into module's arena, so dst and
+ * array), an inline assembly description (with its operand array; the
+ * text and the clobber names are shared, they are never changed) and a
+ * switch table are copied into module's arena, so dst and
  * src share nothing and either can be changed alone.  Every other field
  * is copied as it is.  dst and src must not be the same instruction.
  * Every path that copies IR instructions uses this function.
@@ -902,6 +972,12 @@ void ir_emit_fence(struct ir_builder *builder, enum ir_memory_order order, int s
  * BLK.
  */
 ir_vreg ir_emit_call(struct ir_builder *builder, struct ir_call *call);
+
+/*
+ * Emits an inline assembly statement; flags are 0 or IR_FLAG_VOLATILE.
+ * The instruction has no result and type IR_VOID.
+ */
+void ir_emit_asm(struct ir_builder *builder, struct ir_asm *inline_asm, unsigned flags);
 
 /*
  * Emits va_start on the va_list object at list.

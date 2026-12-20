@@ -933,6 +933,7 @@ test_type_helpers(void)
 	CHECK_STR(ir_op_name(IR_FENCE), "fence");
 	CHECK_STR(ir_op_name(IR_CALL), "call");
 	CHECK_STR(ir_op_name(IR_VAEND), "vaend");
+	CHECK_STR(ir_op_name(IR_ASM), "asm");
 	CHECK_STR(ir_op_name(IR_BR), "br");
 	CHECK_STR(ir_op_name(IR_UNREACHABLE), "unreachable");
 
@@ -958,6 +959,7 @@ test_type_helpers(void)
 	CHECK_U64(ir_op_is_terminator(IR_UNREACHABLE), 1);
 	CHECK_U64(ir_op_is_terminator(IR_CALL), 0);
 	CHECK_U64(ir_op_is_terminator(IR_VAEND), 0);
+	CHECK_U64(ir_op_is_terminator(IR_ASM), 0);
 	CHECK_U64(ir_op_is_terminator(IR_ADD), 0);
 }
 
@@ -1027,6 +1029,95 @@ test_pointer_type(void)
 	}
 }
 
+/* Checks an inline assembly statement: its shape, its operand positions and its copy. */
+static void
+test_inline_asm(void)
+{
+	static const char *const names[] = { "rbx", "xmm1" };
+	struct zc_diag diag;
+	struct ir_module module;
+	struct ir_func *func;
+	struct ir_builder builder;
+	struct ir_block *entry;
+	struct ir_asm *inline_asm;
+	struct ir_inst *inst;
+	struct ir_inst copy;
+	uint32_t function;
+	ir_vreg first;
+	ir_vreg second;
+
+	zc_diag_init(&diag, "test_ir_core", stderr);
+	ir_module_init(&module, &zc_target_x86_64, &diag);
+	function = ir_symbol_get(&module, "f", IR_SYM_FUNCTION);
+	func = ir_func_new(&module, function, IR_VOID, NULL, 1);
+	entry = ir_block_new(func);
+	ir_builder_init(&builder, &module, func);
+	ir_builder_set_block(&builder, entry);
+	first = ir_emit_const(&builder, IR_I32, 5, 0);
+	second = ir_emit_const(&builder, IR_I32, 6, 0);
+
+	/* An asm of two operands and two clobbers: an output and an input. */
+	inline_asm = ir_asm_new(&module, 2, 2);
+	CHECK_U64(inline_asm->operand_count, 2);
+	CHECK_U64(inline_asm->clobber_count, 2);
+	CHECK(inline_asm->operands != NULL);
+	CHECK(inline_asm->clobbers != NULL);
+	inline_asm->text = "nop";
+	inline_asm->flags = IR_ASM_MEMORY;
+	inline_asm->output_count = 1;
+	inline_asm->operands[0].letter = 'r';
+	inline_asm->operands[0].flags = IR_ASM_OPD_OUT;
+	inline_asm->operands[0].type = IR_I32;
+	inline_asm->operands[0].value = ir_opd_vreg(first);
+	inline_asm->operands[1].letter = 'r';
+	inline_asm->operands[1].flags = 0;
+	inline_asm->operands[1].type = IR_I32;
+	inline_asm->operands[1].value = ir_opd_vreg(second);
+	inline_asm->clobbers[0] = names[0];
+	inline_asm->clobbers[1] = names[1];
+	ir_emit_asm(&builder, inline_asm, IR_FLAG_VOLATILE);
+
+	/* The statement has no result, keeps its flags, and is not a terminator. */
+	inst = expect_inst(entry, ir_inst_count(entry) - 1, IR_ASM, IR_VOID, 0);
+	CHECK_U64(inst->flags, IR_FLAG_VOLATILE);
+	CHECK(inst->inline_asm == inline_asm);
+
+	/* The operand positions are the three inline ones, then the value of every asm operand in order. */
+	CHECK_U64(ir_inst_operand_count(inst), 5);
+	CHECK(ir_inst_operand_at(inst, 0) == &inst->a[0]);
+	CHECK(ir_inst_operand_at(inst, 2) == &inst->a[2]);
+	CHECK(ir_inst_operand_at(inst, 3) == &inline_asm->operands[0].value);
+	CHECK(ir_inst_operand_at(inst, 4) == &inline_asm->operands[1].value);
+
+	/* A copy has its own operand array with the same values; the text and the clobbers are shared. */
+	memset(&copy, 0, sizeof(copy));
+	ir_inst_copy(&module, &copy, inst);
+	CHECK_U64(copy.op, IR_ASM);
+	CHECK_U64(copy.flags, IR_FLAG_VOLATILE);
+	CHECK(copy.inline_asm != NULL);
+	CHECK(copy.inline_asm != inline_asm);
+	CHECK(copy.inline_asm->operands != inline_asm->operands);
+	CHECK_U64(copy.inline_asm->operand_count, 2);
+	CHECK_U64(copy.inline_asm->output_count, 1);
+	CHECK_U64(copy.inline_asm->flags, IR_ASM_MEMORY);
+	CHECK_U64(copy.inline_asm->operands[0].value.kind, inline_asm->operands[0].value.kind);
+	CHECK_U64(copy.inline_asm->operands[0].value.u.vreg, first);
+	CHECK_U64(copy.inline_asm->operands[1].value.u.vreg, second);
+	CHECK_STR(copy.inline_asm->text, "nop");
+	CHECK_STR(copy.inline_asm->clobbers[1], "xmm1");
+
+	/* Changing the copy's operand leaves the original alone. */
+	copy.inline_asm->operands[0].value = ir_opd_vreg(second);
+	CHECK_U64(inline_asm->operands[0].value.u.vreg, first);
+
+	/* An asm with no operands and no clobbers has no arrays. */
+	inline_asm = ir_asm_new(&module, 0, 0);
+	CHECK(inline_asm->operands == NULL);
+	CHECK(inline_asm->clobbers == NULL);
+
+	ir_module_free(&module);
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -1047,6 +1138,7 @@ main(void)
 	test_switch_sorts_cases();
 	test_type_helpers();
 	test_pointer_type();
+	test_inline_asm();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_ir_core");

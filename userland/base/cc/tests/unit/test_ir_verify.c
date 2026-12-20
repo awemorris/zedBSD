@@ -6,7 +6,7 @@
  */
 
 /*
- * Unit tests of the IR rules V1 to V24, each with a passing and a breaking example.
+ * Unit tests of the IR rules V1 to V25, each with a passing and a breaking example.
  *
  * Every test builds a small module with the builder, checks that it passes,
  * then breaks one thing (usually by writing a field the builder would have
@@ -1895,6 +1895,409 @@ test_pointer_type(void)
 }
 
 /*
+ * Sets one operand of an inline assembly description.
+ */
+static void
+set_asm_operand(struct ir_asm *inline_asm, unsigned index, char letter, unsigned flags, enum ir_type type, struct ir_operand value)
+{
+	/* The four fields of the operand. */
+	inline_asm->operands[index].letter = letter;
+	inline_asm->operands[index].flags = flags;
+	inline_asm->operands[index].type = type;
+	inline_asm->operands[index].value = value;
+}
+
+/*
+ * Emits an inline assembly statement with one output "r" (the address of a
+ * new slot) and, when inputs is 1, one input "r" (the parameter), and returns
+ * its description; the test then breaks one field of it.
+ */
+static struct ir_asm *
+emit_simple_asm(struct fixture *f, const char *text, unsigned inputs)
+{
+	struct ir_asm *inline_asm;
+	ir_vreg address;
+
+	address = slot_address(f);
+	inline_asm = ir_asm_new(&f->module, 1 + inputs, 0);
+	inline_asm->text = text;
+	inline_asm->output_count = 1;
+	set_asm_operand(inline_asm, 0, 'r', IR_ASM_OPD_OUT, IR_I32, ir_opd_vreg(address));
+	if (inputs == 1)
+		set_asm_operand(inline_asm, 1, 'r', 0, IR_I32, ir_opd_vreg(1));
+
+	ir_emit_asm(&f->builder, inline_asm, IR_FLAG_VOLATILE);
+	return inline_asm;
+}
+
+/* Checks v25 inline assembly. */
+static void
+test_v25_inline_asm(void)
+{
+	struct fixture f;
+	struct ir_asm *inline_asm;
+	ir_vreg first;
+	ir_vreg second;
+	ir_vreg wide;
+	ir_vreg single;
+	uint32_t object;
+
+	/* The cpuid form: two fixed outputs and two fixed inputs, one of them an immediate. */
+	fixture_open_default(&f);
+	first = slot_address(&f);
+	second = slot_address(&f);
+	inline_asm = ir_asm_new(&f.module, 4, 0);
+	inline_asm->text = "cpuid";
+	inline_asm->output_count = 2;
+	set_asm_operand(inline_asm, 0, 'a', IR_ASM_OPD_OUT, IR_I32, ir_opd_vreg(first));
+	set_asm_operand(inline_asm, 1, 'b', IR_ASM_OPD_OUT, IR_I32, ir_opd_vreg(second));
+	set_asm_operand(inline_asm, 2, 'a', 0, IR_I32, ir_opd_vreg(1));
+	set_asm_operand(inline_asm, 3, 'c', 0, IR_I32, ir_opd_imm(0));
+	ir_emit_asm(&f.builder, inline_asm, IR_FLAG_VOLATILE);
+	finish(&f);
+	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	/* A basic statement with no operands, and one that clobbers memory, pass. */
+	fixture_open_default(&f);
+	inline_asm = ir_asm_new(&f.module, 0, 0);
+	inline_asm->text = "pause";
+	inline_asm->flags = IR_ASM_BASIC;
+	ir_emit_asm(&f.builder, inline_asm, IR_FLAG_VOLATILE);
+	inline_asm = ir_asm_new(&f.module, 0, 0);
+	inline_asm->text = "";
+	inline_asm->flags = IR_ASM_MEMORY;
+	ir_emit_asm(&f.builder, inline_asm, IR_FLAG_VOLATILE);
+	finish(&f);
+	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	/* An early output, a tied-in memory operand, a matching input and clobbers pass. */
+	fixture_open_default(&f);
+	first = slot_address(&f);
+	wide = ir_emit_const(&f.builder, IR_I64, 1, 0);
+	inline_asm = ir_asm_new(&f.module, 4, 2);
+	inline_asm->text = "movq %2, %0; %3 %%";
+	inline_asm->output_count = 1;
+	set_asm_operand(inline_asm, 0, 'r', IR_ASM_OPD_OUT | IR_ASM_OPD_EARLY, IR_I64, ir_opd_vreg(first));
+	set_asm_operand(inline_asm, 1, '0', 0, IR_I64, ir_opd_vreg(wide));
+	set_asm_operand(inline_asm, 2, 'r', 0, IR_I64, ir_opd_vreg(wide));
+	set_asm_operand(inline_asm, 3, 'm', 0, IR_VOID, ir_opd_vreg(first));
+	inline_asm->clobbers[0] = "rbx";
+	inline_asm->clobbers[1] = "xmm1";
+	ir_emit_asm(&f.builder, inline_asm, 0);
+	finish(&f);
+	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	/* 1: no description, a result, a type, or a flag other than volatile. */
+	fixture_open_default(&f);
+	raw(&f, IR_ASM, IR_VOID);
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	emit_simple_asm(&f, "nop", 0);
+	last_inst(&f)->flags = 4;
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	emit_simple_asm(&f, "nop", 0);
+	last_inst(&f)->result = 1;
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	fixture_close(&f);
+
+	/* 2: more outputs than operands, and no text. */
+	fixture_open_default(&f);
+	inline_asm = emit_simple_asm(&f, "nop", 0);
+	inline_asm->output_count = 2;
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	emit_simple_asm(&f, NULL, 0);
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	fixture_close(&f);
+
+	/* 3: a basic statement with an operand or a clobber. */
+	fixture_open_default(&f);
+	inline_asm = emit_simple_asm(&f, "nop", 0);
+	inline_asm->flags = IR_ASM_BASIC;
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	inline_asm = ir_asm_new(&f.module, 0, 1);
+	inline_asm->text = "nop";
+	inline_asm->flags = IR_ASM_BASIC;
+	inline_asm->clobbers[0] = "rax";
+	ir_emit_asm(&f.builder, inline_asm, IR_FLAG_VOLATILE);
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	fixture_close(&f);
+
+	/* 4: an output that is not marked, an output of the letter i, an input marked as an output or early, and an input of an unknown letter. */
+	fixture_open_default(&f);
+	inline_asm = emit_simple_asm(&f, "nop", 0);
+	inline_asm->operands[0].flags = 0;
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	inline_asm = emit_simple_asm(&f, "nop", 0);
+	inline_asm->operands[0].letter = 'i';
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	inline_asm = emit_simple_asm(&f, "nop", 1);
+	inline_asm->operands[1].flags = IR_ASM_OPD_OUT;
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	inline_asm = emit_simple_asm(&f, "nop", 1);
+	inline_asm->operands[1].flags = IR_ASM_OPD_EARLY;
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	inline_asm = emit_simple_asm(&f, "nop", 1);
+	inline_asm->operands[1].letter = 'q';
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	fixture_close(&f);
+
+	/* 5: a register operand of a float type, an operand m with a type, and an x operand of an integer type. */
+	fixture_open_default(&f);
+	single = ir_emit_const(&f.builder, IR_F32, 0, 0);
+	inline_asm = emit_simple_asm(&f, "nop", 1);
+	set_asm_operand(inline_asm, 1, 'r', 0, IR_F32, ir_opd_vreg(single));
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	inline_asm = emit_simple_asm(&f, "nop", 1);
+	inline_asm->operands[1].letter = 'm';
+	inline_asm->operands[1].type = IR_I32;
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	inline_asm = emit_simple_asm(&f, "nop", 1);
+	inline_asm->operands[1].letter = 'x';
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	fixture_close(&f);
+
+	/* 5: a matching input of a number with no output, an input that ties to a memory output, and two inputs on one output. */
+	fixture_open_default(&f);
+	inline_asm = emit_simple_asm(&f, "nop", 1);
+	inline_asm->operands[1].letter = '1';
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	inline_asm = emit_simple_asm(&f, "nop", 1);
+	inline_asm->operands[0].letter = 'm';
+	inline_asm->operands[0].type = IR_VOID;
+	inline_asm->operands[1].letter = '0';
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	inline_asm = ir_asm_new(&f.module, 3, 0);
+	inline_asm->text = "nop";
+	inline_asm->output_count = 1;
+	set_asm_operand(inline_asm, 0, 'r', IR_ASM_OPD_OUT, IR_I32, ir_opd_vreg(slot_address(&f)));
+	set_asm_operand(inline_asm, 1, '0', 0, IR_I32, ir_opd_vreg(1));
+	set_asm_operand(inline_asm, 2, '0', 0, IR_I32, ir_opd_vreg(1));
+	ir_emit_asm(&f.builder, inline_asm, IR_FLAG_VOLATILE);
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	fixture_close(&f);
+
+	/* 6: a register output given as an immediate or as a global, an i input given as a register, and an x input given as an immediate. */
+	fixture_open_default(&f);
+	inline_asm = emit_simple_asm(&f, "nop", 0);
+	inline_asm->operands[0].value = ir_opd_imm(0);
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	object = ir_symbol_get(&f.module, "obj", IR_SYM_OBJECT);
+	inline_asm = emit_simple_asm(&f, "nop", 0);
+	inline_asm->operands[0].value = ir_opd_global(object, 0);
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	inline_asm = emit_simple_asm(&f, "nop", 1);
+	inline_asm->operands[1].letter = 'i';
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	inline_asm = emit_simple_asm(&f, "nop", 1);
+	set_asm_operand(inline_asm, 1, 'x', 0, IR_F32, ir_opd_imm(0));
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	fixture_close(&f);
+
+	/* 6: a register of the wrong type for its operand. */
+	fixture_open_default(&f);
+	inline_asm = emit_simple_asm(&f, "nop", 1);
+	inline_asm->operands[1].type = IR_I64;
+	finish(&f);
+	CHECK(has_rule(&f, "V8"));
+	fixture_close(&f);
+
+	/* 7: a symbol outside the module. */
+	fixture_open_default(&f);
+	inline_asm = emit_simple_asm(&f, "nop", 1);
+	set_asm_operand(inline_asm, 1, 'm', 0, IR_VOID, ir_opd_global(9999, 0));
+	finish(&f);
+	CHECK(has_rule(&f, "V6"));
+	fixture_close(&f);
+
+	/* 8: two outputs in the same register, two inputs in the same register, an early output and an input in one register, and a clobber of a register an input fixes. */
+	fixture_open_default(&f);
+	inline_asm = ir_asm_new(&f.module, 2, 0);
+	inline_asm->text = "nop";
+	inline_asm->output_count = 2;
+	set_asm_operand(inline_asm, 0, 'a', IR_ASM_OPD_OUT, IR_I32, ir_opd_vreg(slot_address(&f)));
+	set_asm_operand(inline_asm, 1, 'a', IR_ASM_OPD_OUT, IR_I32, ir_opd_vreg(slot_address(&f)));
+	ir_emit_asm(&f.builder, inline_asm, IR_FLAG_VOLATILE);
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	inline_asm = ir_asm_new(&f.module, 2, 0);
+	inline_asm->text = "nop";
+	set_asm_operand(inline_asm, 0, 'c', 0, IR_I32, ir_opd_vreg(1));
+	set_asm_operand(inline_asm, 1, 'c', 0, IR_I32, ir_opd_vreg(1));
+	ir_emit_asm(&f.builder, inline_asm, IR_FLAG_VOLATILE);
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	inline_asm = ir_asm_new(&f.module, 2, 0);
+	inline_asm->text = "nop";
+	inline_asm->output_count = 1;
+	set_asm_operand(inline_asm, 0, 'a', IR_ASM_OPD_OUT | IR_ASM_OPD_EARLY, IR_I32, ir_opd_vreg(slot_address(&f)));
+	set_asm_operand(inline_asm, 1, 'a', 0, IR_I32, ir_opd_vreg(1));
+	ir_emit_asm(&f.builder, inline_asm, IR_FLAG_VOLATILE);
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	inline_asm = ir_asm_new(&f.module, 1, 1);
+	inline_asm->text = "nop";
+	set_asm_operand(inline_asm, 0, 'a', 0, IR_I32, ir_opd_vreg(1));
+	inline_asm->clobbers[0] = "rax";
+	ir_emit_asm(&f.builder, inline_asm, IR_FLAG_VOLATILE);
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	fixture_close(&f);
+
+	/* 9: a clobber the target has no register of, and any asm on another target. */
+	fixture_open_default(&f);
+	inline_asm = ir_asm_new(&f.module, 0, 1);
+	inline_asm->text = "nop";
+	inline_asm->clobbers[0] = "r16";
+	ir_emit_asm(&f.builder, inline_asm, IR_FLAG_VOLATILE);
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	fixture_close(&f);
+
+	fixture_open(&f, &zc_target_arm64, IR_I32, 0);
+	inline_asm = ir_asm_new(&f.module, 0, 0);
+	inline_asm->text = "nop";
+	ir_emit_asm(&f.builder, inline_asm, IR_FLAG_VOLATILE);
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	fixture_close(&f);
+
+	/* 10: a template with a lone percent sign, an operand number past the last, an unknown modifier, a register modifier on a memory operand, and c on a register. */
+	fixture_open_default(&f);
+	emit_simple_asm(&f, "nop %", 0);
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	emit_simple_asm(&f, "nop %1", 0);
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	emit_simple_asm(&f, "nop %z0", 0);
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	inline_asm = emit_simple_asm(&f, "nop %k1", 1);
+	inline_asm->operands[1].letter = 'm';
+	inline_asm->operands[1].type = IR_VOID;
+	inline_asm->operands[1].value = ir_opd_vreg(slot_address(&f));
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	emit_simple_asm(&f, "nop %c0", 0);
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	fixture_close(&f);
+
+	/* V16: the address of a slot that is not address-taken used as an asm operand. */
+	fixture_open_default(&f);
+	inline_asm = ir_asm_new(&f.module, 1, 0);
+	inline_asm->text = "nop %0";
+	first = ir_emit_slotaddr(&f.builder, ir_slot_new(f.func, 4, 4, "local"));
+	ir_slot_at(f.func, 0)->address_taken = 0;
+	set_asm_operand(inline_asm, 0, 'm', 0, IR_VOID, ir_opd_vreg(first));
+	ir_emit_asm(&f.builder, inline_asm, IR_FLAG_VOLATILE);
+	finish(&f);
+	CHECK(has_rule(&f, "V16"));
+	fixture_close(&f);
+
+	/* V15: a register only the asm reads and nothing writes. */
+	fixture_open_default(&f);
+	single = ir_vreg_new(f.func, IR_I32);
+	inline_asm = ir_asm_new(&f.module, 1, 0);
+	inline_asm->text = "nop %0";
+	set_asm_operand(inline_asm, 0, 'r', 0, IR_I32, ir_opd_vreg(single));
+	ir_emit_asm(&f.builder, inline_asm, IR_FLAG_VOLATILE);
+	finish(&f);
+	CHECK(has_rule(&f, "V15"));
+	fixture_close(&f);
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -1927,6 +2330,7 @@ main(void)
 	test_v22_rmw_op();
 	test_v23_thread_local();
 	test_v24_discardable();
+	test_v25_inline_asm();
 	test_pointer_type();
 
 	/* Prints the summary line the test runner reads. */

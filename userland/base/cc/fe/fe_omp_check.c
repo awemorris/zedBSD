@@ -621,6 +621,9 @@ walk_stmt(
 
 		walk_stmt(walk, stmt->body);
 		break;
+	case FE_S_ASM:
+		zc_error(walk->ctx->diag, &stmt->loc, "an asm statement cannot be inside an OpenMP structured block");
+		break;
 	case FE_S_OMP:
 		/* The statements of a section are the sections construct's own; every other construct checked itself. */
 		if (stmt->omp != NULL && stmt->omp->kind == FE_OMP_SECTION)

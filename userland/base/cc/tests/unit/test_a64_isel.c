@@ -4390,6 +4390,10 @@ test_a64_every_ir_opcode_covered(void)
 	for (op = 0;
 	     op <= IR_UNREACHABLE;
 	     op++) {
+		/* Inline assembly is lowered only by x86_64. */
+		if (op == IR_ASM)
+			continue;
+
 		if (!covered_operations[op])
 			printf("  operation %s was never lowered\n", ir_op_name((enum ir_op)op));
 

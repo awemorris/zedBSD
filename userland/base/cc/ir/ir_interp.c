@@ -2267,6 +2267,14 @@ interp_inst(
 		stopped = exec_va(interp, frame, inst);
 		break;
 
+	case IR_ASM:
+		/* The interpreter has no machine instructions: an empty text only orders the statements around it. */
+		stopped = 0;
+		if (inst->inline_asm == NULL || inst->inline_asm->text[0] != '\0' || inst->inline_asm->operand_count != 0)
+			stopped = trap(interp, inst, "asm cannot be interpreted");
+
+		break;
+
 	case IR_BR:
 	case IR_CBR:
 	case IR_SWITCH:

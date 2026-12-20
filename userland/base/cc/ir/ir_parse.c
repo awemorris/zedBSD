@@ -125,6 +125,7 @@ static int parse_operand(struct parse_state *state, enum ir_type type, struct ir
 static int parse_address(struct parse_state *state, struct ir_operand *base, int64_t *offset);
 static int parse_call(struct parse_state *state, struct ir_inst *draft);
 static int parse_switch(struct parse_state *state, struct ir_inst *draft);
+static int parse_asm_inst(struct parse_state *state, struct ir_inst *draft);
 static int parse_atomic(struct parse_state *state, struct ir_inst *draft);
 static int parse_order(struct parse_state *state, enum ir_memory_order *order);
 static int parse_int(struct parse_state *state, int64_t *value);
@@ -1588,6 +1589,10 @@ parse_inst(
 		status = parse_call(state, &draft);
 		break;
 
+	case IR_ASM:
+		status = parse_asm_inst(state, &draft);
+		break;
+
 	case IR_VASTART:
 	case IR_VAEND:
 		status = parse_bracketed(state, &draft.a[0]);
@@ -2527,6 +2532,180 @@ parse_name(
 	return 0;
 }
 
+/* Reads an inline assembly statement: the text, the operands in parentheses, then basic, memory and clobber(...). */
+static int
+parse_asm_inst(
+	struct parse_state *state,
+	struct ir_inst *draft)
+{
+	struct ir_asm_operand operands[IR_ASM_MAX_OPERANDS];
+	const char *clobbers[IR_ASM_MAX_CLOBBERS];
+	const char *text;
+	struct ir_asm_operand *operand;
+	struct ir_asm *inline_asm;
+	unsigned operand_count;
+	unsigned output_count;
+	unsigned clobber_count;
+	unsigned flags;
+	enum ir_type type;
+	int is_output;
+	int status;
+	int has_inputs;
+	int letter;
+
+	/* The template, kept in the module. */
+	zc_buf_reset(&state->string);
+	status = parse_string(state, &state->string);
+	if (status != 0)
+		return status;
+
+	text = zc_arena_strndup(&state->module->arena, (const char *)state->string.data, state->string.length);
+	flags = 0;
+	operand_count = 0;
+	output_count = 0;
+	clobber_count = 0;
+	has_inputs = 0;
+	memset(operands, 0, sizeof(operands));
+	status = expect_char(state, '(');
+	if (status != 0)
+		return status;
+
+	/* Each operand: out or in, '&' for an early output, its letter and type, then its value. */
+	skip_blanks(state);
+	if (peek(state) != ')') {
+		for (;;) {
+			if (at_word(state, "out")) {
+				expect_word(state, "out");
+				is_output = 1;
+			} else if (at_word(state, "in")) {
+				expect_word(state, "in");
+				is_output = 0;
+			} else {
+				parse_error(state, "expected out or in");
+				return -1;
+			}
+
+			if (operand_count >= IR_ASM_MAX_OPERANDS) {
+				parse_error(state, "too many asm operands");
+				return -1;
+			}
+
+			operand = &operands[operand_count];
+			if (is_output != 0) {
+				if (has_inputs != 0) {
+					parse_error(state, "asm outputs come before inputs");
+					return -1;
+				}
+
+				operand->flags |= IR_ASM_OPD_OUT;
+				output_count++;
+				if (peek(state) == '&') {
+					state->position++;
+					operand->flags |= IR_ASM_OPD_EARLY;
+				}
+			} else {
+				has_inputs = 1;
+			}
+
+			skip_blanks(state);
+			letter = peek(state);
+			if (strchr("rabcdSDxmin0123456789", letter) == NULL || letter == '\0') {
+				parse_error(state, "expected an asm operand letter");
+				return -1;
+			}
+
+			state->position++;
+			operand->letter = (char)letter;
+			status = expect_char(state, '.');
+			if (status != 0)
+				return status;
+
+			status = parse_type_word(state, 1, 0, &type);
+			if (status != 0)
+				return status;
+
+			if (type != IR_VOID && !ir_type_is_int(type) && type != IR_F32 && type != IR_F64) {
+				parse_error(state, "expected an asm operand type");
+				return -1;
+			}
+
+			operand->type = type;
+
+			/* An output and a memory operand are addresses; the others are values. */
+			if (is_output != 0 || operand->letter == 'm')
+				status = parse_bracketed(state, &operand->value);
+			else
+				status = parse_operand(state, type, &operand->value);
+
+			if (status != 0)
+				return status;
+
+			operand_count++;
+			if (!accept_char(state, ','))
+				break;
+		}
+	}
+
+	status = expect_char(state, ')');
+	if (status != 0)
+		return status;
+
+	/* The marks after the list, in this order, each at most once. */
+	if (at_word(state, "basic")) {
+		expect_word(state, "basic");
+		flags |= IR_ASM_BASIC;
+	}
+
+	if (at_word(state, "memory")) {
+		expect_word(state, "memory");
+		flags |= IR_ASM_MEMORY;
+	}
+
+	if (at_word(state, "clobber")) {
+		expect_word(state, "clobber");
+		status = expect_char(state, '(');
+		if (status != 0)
+			return status;
+
+		for (;;) {
+			if (clobber_count >= IR_ASM_MAX_CLOBBERS) {
+				parse_error(state, "too many asm clobbers");
+				return -1;
+			}
+
+			zc_buf_reset(&state->string);
+			status = parse_string(state, &state->string);
+			if (status != 0)
+				return status;
+
+			clobbers[clobber_count] = zc_arena_strndup(&state->module->arena, (const char *)state->string.data, state->string.length);
+			clobber_count++;
+			if (!accept_char(state, ','))
+				break;
+		}
+
+		status = expect_char(state, ')');
+		if (status != 0)
+			return status;
+	}
+
+	/* The description goes into the module. */
+	inline_asm = ir_asm_new(state->module, operand_count, clobber_count);
+	inline_asm->text = text;
+	inline_asm->flags = flags;
+	inline_asm->output_count = output_count;
+	if (operand_count > 0)
+		memcpy(inline_asm->operands, operands, (size_t)operand_count * sizeof(*operands));
+
+	if (clobber_count > 0)
+		memcpy(inline_asm->clobbers, clobbers, (size_t)clobber_count * sizeof(*clobbers));
+
+	draft->inline_asm = inline_asm;
+
+	/* Succeeded: the statement is read. */
+	return 0;
+}
+
 /* Reads a quoted string with escapes into text (the bytes only, no NUL). */
 static int
 parse_string(
@@ -3351,8 +3530,8 @@ parse_trailers(
 		if (status != 0)
 			return status;
 
-		if (draft->op != IR_LOAD && draft->op != IR_STORE) {
-			parse_error(state, "only a load or a store can be volatile");
+		if (draft->op != IR_LOAD && draft->op != IR_STORE && draft->op != IR_ASM) {
+			parse_error(state, "only a load, a store or an asm can be volatile");
 			return -1;
 		}
 
@@ -3719,6 +3898,7 @@ fixed_type_of(
 	case IR_VASTART:
 	case IR_VACOPY:
 	case IR_VAEND:
+	case IR_ASM:
 	case IR_BR:
 	case IR_CBR:
 	case IR_RET:

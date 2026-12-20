@@ -9,7 +9,7 @@
  * Checking a module against the IR rules.
  *
  * Every broken rule is reported as one diagnostic that names the rule
- * (V1 to V24) at the instruction's location, or at the symbol's name when
+ * (V1 to V25) at the instruction's location, or at the symbol's name when
  * there is no location, and checking goes on so that one run lists every
  * problem.
  *
@@ -42,6 +42,13 @@ static int verify_block(const struct ir_module *module, const struct ir_func *fu
 static int verify_inst(const struct ir_module *module, const struct ir_func *func, const struct ir_inst *inst, struct zc_diag *diag);
 static int verify_operand_type(const struct ir_module *module, const struct ir_func *func, const struct ir_inst *inst, unsigned position, enum ir_type expected, struct zc_diag *diag);
 static int verify_call(const struct ir_module *module, const struct ir_func *func, const struct ir_inst *inst, struct zc_diag *diag);
+static int verify_asm(const struct ir_module *module, const struct ir_func *func, const struct ir_inst *inst, struct zc_diag *diag);
+static int verify_asm_operand(const struct ir_module *module, const struct ir_func *func, const struct ir_inst *inst, unsigned index, struct zc_diag *diag);
+static int verify_asm_registers(const struct ir_inst *inst, struct zc_diag *diag);
+static int verify_asm_clobbers(const struct ir_module *module, const struct ir_inst *inst, struct zc_diag *diag);
+static int verify_asm_text(const struct ir_inst *inst, struct zc_diag *diag);
+static const char *asm_fixed_register(char letter);
+static int asm_is_general(char letter);
 static int verify_slot_uses(const struct ir_func *func, struct zc_diag *diag);
 static int verify_defined_somewhere(const struct ir_func *func, struct zc_diag *diag);
 static int is_power_of_two(uint64_t value);
@@ -646,6 +653,11 @@ verify_inst(
 		problems += verify_call(module, func, inst, diag);
 		break;
 
+	case IR_ASM:
+		/* V25: the inline assembly description is checked on its own. */
+		problems += verify_asm(module, func, inst, diag);
+		break;
+
 	case IR_VASTART:
 		/* V13 and V8: va_start only in a variadic function, on an address. */
 		problems += verify_result(func, inst, IR_VOID, diag);
@@ -938,6 +950,518 @@ verify_call(
 	return problems;
 }
 
+/* The x86_64 register names an inline assembly statement may clobber. */
+static const char *const asm_clobber_names[] = {
+	"rax", "rbx", "rcx", "rdx", "rsi", "rdi",
+	"r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15",
+	"xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7",
+	"xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15"
+};
+
+/* Returns the register a constraint letter fixes (a b c d S D), or NULL for a letter that fixes none. */
+static const char *
+asm_fixed_register(
+	char letter)
+{
+	/* The letters of x86_64. */
+	switch (letter) {
+	case 'a':
+		return "rax";
+	case 'b':
+		return "rbx";
+	case 'c':
+		return "rcx";
+	case 'd':
+		return "rdx";
+	case 'S':
+		return "rsi";
+	case 'D':
+		return "rdi";
+	default:
+		break;
+	}
+
+	/* The other letters leave the register to the code generator. */
+	return NULL;
+}
+
+/* Tells whether the letter names a general register: r a b c d S D. */
+static int
+asm_is_general(
+	char letter)
+{
+	/* The letters that take an integer or a pointer in a general register. */
+	if (letter == 'r' || asm_fixed_register(letter) != NULL)
+		return 1;
+
+	return 0;
+}
+
+/* Checks an inline assembly statement (V25, V6, V8, V9). */
+static int
+verify_asm(
+	const struct ir_module *module,
+	const struct ir_func *func,
+	const struct ir_inst *inst,
+	struct zc_diag *diag)
+{
+	const struct ir_asm *inline_asm;
+	unsigned index;
+	int problems;
+
+	problems = 0;
+	inline_asm = inst->inline_asm;
+
+	/* V25: the instruction carries a description. */
+	if (inline_asm == NULL) {
+		report_format(diag, &inst->loc, "V25", "asm without a description");
+		return 1;
+	}
+
+	/* V25: no result, void type, and no flag but volatile. */
+	if (inst->result != 0 || inst->type != IR_VOID) {
+		report_format(diag, &inst->loc, "V25", "asm has a result or a type");
+		problems++;
+	}
+
+	if ((inst->flags & ~IR_FLAG_VOLATILE) != 0) {
+		report_format(diag, &inst->loc, "V25", "asm has a flag other than volatile");
+		problems++;
+	}
+
+	/* V25: the counts and the text. */
+	if (inline_asm->operand_count > IR_ASM_MAX_OPERANDS || inline_asm->output_count > inline_asm->operand_count || inline_asm->clobber_count > IR_ASM_MAX_CLOBBERS) {
+		report_format(diag, &inst->loc, "V25", "asm has too many operands or clobbers, or more outputs than operands");
+		return problems + 1;
+	}
+
+	if (inline_asm->text == NULL) {
+		report_format(diag, &inst->loc, "V25", "asm without a text");
+		return problems + 1;
+	}
+
+	/* V25: only the x86_64 code generator lowers an asm statement. */
+	if (module->target == NULL || module->target->arch != ZC_ARCH_X86_64) {
+		report_format(diag, &inst->loc, "V25", "asm is not supported on this target");
+		return problems + 1;
+	}
+
+	/* V25: a basic statement has no operands and no clobbers. */
+	if ((inline_asm->flags & IR_ASM_BASIC) != 0 && (inline_asm->operand_count != 0 || inline_asm->clobber_count != 0)) {
+		report_format(diag, &inst->loc, "V25", "a basic asm has operands or clobbers");
+		problems++;
+	}
+
+	/* The operands one by one, then what they share. */
+	for (index = 0;
+	     index < inline_asm->operand_count;
+	     index++)
+		problems += verify_asm_operand(module, func, inst, index, diag);
+
+	if (problems == 0)
+		problems += verify_asm_registers(inst, diag);
+
+	problems += verify_asm_clobbers(module, inst, diag);
+	if ((inline_asm->flags & IR_ASM_BASIC) == 0 && problems == 0)
+		problems += verify_asm_text(inst, diag);
+
+	/* Reports how many rules the statement breaks. */
+	return problems;
+}
+
+/* Checks one operand of an inline assembly statement: its flags, letter, type and value. */
+static int
+verify_asm_operand(
+	const struct ir_module *module,
+	const struct ir_func *func,
+	const struct ir_inst *inst,
+	unsigned index,
+	struct zc_diag *diag)
+{
+	const struct ir_asm *inline_asm;
+	const struct ir_asm_operand *operand;
+	const struct ir_asm_operand *output;
+	struct ir_inst probe;
+	enum ir_type pointer;
+	enum ir_type expected;
+	unsigned other;
+	unsigned number;
+	int is_output;
+	int is_address;
+	int allows_imm;
+	int allows_global;
+	int problems;
+	char letter;
+
+	problems = 0;
+	pointer = ir_pointer_type(module);
+	inline_asm = inst->inline_asm;
+	operand = &inline_asm->operands[index];
+	letter = operand->letter;
+	is_output = index < inline_asm->output_count;
+
+	/* V25: an output is written, an input is not, and only an output is early. */
+	if (is_output != 0 && (operand->flags & IR_ASM_OPD_OUT) == 0) {
+		report_format(diag, &inst->loc, "V25", "asm output %u is not marked as an output", index);
+		problems++;
+	}
+
+	if (is_output == 0 && (operand->flags & (IR_ASM_OPD_OUT | IR_ASM_OPD_EARLY)) != 0) {
+		report_format(diag, &inst->loc, "V25", "asm input %u is marked as an output", index);
+		problems++;
+	}
+
+	if ((operand->flags & ~(IR_ASM_OPD_OUT | IR_ASM_OPD_EARLY)) != 0) {
+		report_format(diag, &inst->loc, "V25", "asm operand %u has an unknown flag", index);
+		problems++;
+	}
+
+	if ((operand->flags & IR_ASM_OPD_EARLY) != 0 && (operand->flags & IR_ASM_OPD_OUT) == 0) {
+		report_format(diag, &inst->loc, "V25", "asm operand %u is early without being an output", index);
+		problems++;
+	}
+
+	/* V25: the letter suits the side it is on, and fixes the type and the value the operand may have. */
+	is_address = 0;
+	allows_imm = 0;
+	allows_global = 0;
+	expected = IR_VOID;
+	if (letter == 'x') {
+		expected = operand->type;
+		if (operand->type != IR_F32 && operand->type != IR_F64) {
+			report_format(diag, &inst->loc, "V25", "asm operand %u of letter x has type %s", index, ir_type_name(operand->type));
+			problems++;
+		}
+	} else if (letter == 'm') {
+		is_address = 1;
+		allows_global = 1;
+		if (operand->type != IR_VOID) {
+			report_format(diag, &inst->loc, "V25", "asm memory operand %u has type %s", index, ir_type_name(operand->type));
+			problems++;
+		}
+	} else if (letter == 'i' || letter == 'n') {
+		allows_imm = 1;
+		if (is_output != 0) {
+			report_format(diag, &inst->loc, "V25", "asm output %u has the letter %c", index, letter);
+			problems++;
+		}
+
+		if (!ir_type_is_int(operand->type)) {
+			report_format(diag, &inst->loc, "V25", "asm operand %u of letter %c has type %s", index, letter, ir_type_name(operand->type));
+			problems++;
+		}
+
+		expected = operand->type;
+	} else if (letter >= '0' && letter <= '9') {
+		number = (unsigned)(letter - '0');
+		if (is_output != 0) {
+			report_format(diag, &inst->loc, "V25", "asm output %u has a matching letter", index);
+			problems++;
+		} else if (number >= inline_asm->output_count) {
+			report_format(diag, &inst->loc, "V25", "asm matching input %u names output %u, which does not exist", index, number);
+			problems++;
+		} else {
+			output = &inline_asm->operands[number];
+			if (output->letter == 'm') {
+				report_format(diag, &inst->loc, "V25", "asm matching input %u names a memory output", index);
+				problems++;
+			} else if (output->letter == 'x') {
+				if (operand->type != output->type) {
+					report_format(diag, &inst->loc, "V25", "asm matching input %u differs in type from output %u", index, number);
+					problems++;
+				}
+
+				expected = operand->type;
+			} else {
+				allows_imm = 1;
+				allows_global = 1;
+				if (!ir_type_is_int(operand->type)) {
+					report_format(diag, &inst->loc, "V25", "asm matching input %u has type %s", index, ir_type_name(operand->type));
+					problems++;
+				}
+
+				expected = operand->type;
+			}
+		}
+
+		/* One output is matched by at most one input. */
+		for (other = 0;
+		     other < index;
+		     other++) {
+			if (inline_asm->operands[other].letter == letter) {
+				report_format(diag, &inst->loc, "V25", "asm output %u is matched by more than one input", number);
+				problems++;
+				break;
+			}
+		}
+	} else if (asm_is_general(letter) != 0) {
+		allows_imm = is_output == 0;
+		allows_global = is_output == 0;
+		expected = operand->type;
+		if (!ir_type_is_int(operand->type)) {
+			report_format(diag, &inst->loc, "V25", "asm operand %u of letter %c has type %s", index, letter, ir_type_name(operand->type));
+			problems++;
+		}
+	} else {
+		report_format(diag, &inst->loc, "V25", "asm operand %u has the unknown letter '%c'", index, letter);
+		return problems + 1;
+	}
+
+	/* An output of a register letter is the address of a slot; the address holds the type of the operand. */
+	if (is_output != 0 && is_address == 0) {
+		is_address = 1;
+		allows_global = 0;
+		allows_imm = 0;
+	}
+
+	if (is_address != 0)
+		expected = pointer;
+
+	/* V25 and V6: the value is of a kind the letter allows, and a register or a symbol that exists. */
+	switch (operand->value.kind) {
+	case IR_OPD_VREG:
+		/* A constant operand is an immediate: the template names its value, not a register. */
+		if (letter == 'i' || letter == 'n') {
+			report_format(diag, &inst->loc, "V25", "asm operand %u of letter %c must be an immediate", index, letter);
+			problems++;
+			break;
+		}
+
+		memset(&probe, 0, sizeof(probe));
+		probe.op = IR_ASM;
+		probe.loc = inst->loc;
+		probe.a[0] = operand->value;
+		if (expected != IR_VOID)
+			problems += verify_operand_type(module, func, &probe, 0, expected, diag);
+
+		break;
+
+	case IR_OPD_IMM:
+		if (allows_imm == 0) {
+			report_format(diag, &inst->loc, "V25", "asm operand %u of letter %c cannot be an immediate", index, letter);
+			problems++;
+		}
+
+		break;
+
+	case IR_OPD_GLOBAL:
+		if (allows_global == 0) {
+			report_format(diag, &inst->loc, "V25", "asm operand %u of letter %c cannot be a symbol address", index, letter);
+			problems++;
+		} else if (expected != IR_VOID && expected != pointer && is_address == 0) {
+			report_format(diag, &inst->loc, "V25", "asm operand %u is a symbol address of type %s", index, ir_type_name(expected));
+			problems++;
+		}
+
+		if (operand->value.u.global.symbol >= ir_symbol_count(module)) {
+			report_format(diag, &inst->loc, "V6", "asm operand %u names a missing symbol", index);
+			problems++;
+		}
+
+		break;
+
+	default:
+		report_format(diag, &inst->loc, "V25", "asm operand %u has no value", index);
+		problems++;
+		break;
+	}
+
+	/* Reports how many rules the operand breaks. */
+	return problems;
+}
+
+/* Checks that no two outputs, no two inputs and no early output and input share a fixed register (V25). */
+static int
+verify_asm_registers(
+	const struct ir_inst *inst,
+	struct zc_diag *diag)
+{
+	const struct ir_asm *inline_asm;
+	const struct ir_asm_operand *operand;
+	const struct ir_asm_operand *other;
+	const char *name;
+	const char *other_name;
+	unsigned index;
+	unsigned second;
+	int problems;
+
+	problems = 0;
+	inline_asm = inst->inline_asm;
+	for (index = 0;
+	     index < inline_asm->operand_count;
+	     index++) {
+		operand = &inline_asm->operands[index];
+		name = asm_fixed_register(operand->letter);
+		if (operand->letter >= '0' && operand->letter <= '9' && (unsigned)(operand->letter - '0') < inline_asm->output_count)
+			name = asm_fixed_register(inline_asm->operands[operand->letter - '0'].letter);
+
+		if (name == NULL)
+			continue;
+
+		for (second = index + 1;
+		     second < inline_asm->operand_count;
+		     second++) {
+			other = &inline_asm->operands[second];
+			other_name = asm_fixed_register(other->letter);
+			if (other->letter >= '0' && other->letter <= '9' && (unsigned)(other->letter - '0') < inline_asm->output_count)
+				other_name = asm_fixed_register(inline_asm->operands[other->letter - '0'].letter);
+
+			if (other_name == NULL || strcmp(name, other_name) != 0)
+				continue;
+
+			/* Two outputs, or two inputs. */
+			if ((index < inline_asm->output_count) == (second < inline_asm->output_count)) {
+				report_format(diag, &inst->loc, "V25", "two asm %s use the register '%s'", index < inline_asm->output_count ? "outputs" : "inputs", name);
+				problems++;
+				continue;
+			}
+
+			/* An early output and an input, unless the input is tied to that output. */
+			if ((operand->flags & IR_ASM_OPD_EARLY) != 0 && other->letter != (char)('0' + (int)index)) {
+				report_format(diag, &inst->loc, "V25", "an early-clobber asm output and an input use the register '%s'", name);
+				problems++;
+			}
+		}
+	}
+
+	/* The registers the statement clobbers are not the registers of an operand. */
+	for (index = 0;
+	     index < inline_asm->clobber_count;
+	     index++) {
+		for (second = 0;
+		     second < inline_asm->operand_count;
+		     second++) {
+			other = &inline_asm->operands[second];
+			other_name = asm_fixed_register(other->letter);
+			if (other->letter >= '0' && other->letter <= '9' && (unsigned)(other->letter - '0') < inline_asm->output_count)
+				other_name = asm_fixed_register(inline_asm->operands[other->letter - '0'].letter);
+
+			if (other_name != NULL && inline_asm->clobbers[index] != NULL && strcmp(inline_asm->clobbers[index], other_name) == 0) {
+				report_format(diag, &inst->loc, "V25", "the asm clobber '%s' is the register of an operand", other_name);
+				problems++;
+				break;
+			}
+		}
+	}
+
+	/* Reports how many rules the registers break. */
+	return problems;
+}
+
+/* Checks that every clobber names a register of the target (V25). */
+static int
+verify_asm_clobbers(
+	const struct ir_module *module,
+	const struct ir_inst *inst,
+	struct zc_diag *diag)
+{
+	const struct ir_asm *inline_asm;
+	unsigned index;
+	unsigned name;
+	int problems;
+	int found;
+
+	problems = 0;
+	inline_asm = inst->inline_asm;
+	(void)module;
+	for (index = 0;
+	     index < inline_asm->clobber_count;
+	     index++) {
+		found = 0;
+		if (inline_asm->clobbers[index] != NULL) {
+			for (name = 0;
+			     name < ZC_COUNTOF(asm_clobber_names);
+			     name++) {
+				if (strcmp(inline_asm->clobbers[index], asm_clobber_names[name]) == 0)
+					found = 1;
+			}
+		}
+
+		if (found == 0) {
+			report_format(diag, &inst->loc, "V25", "unknown asm clobber '%s'", inline_asm->clobbers[index] != NULL ? inline_asm->clobbers[index] : "(null)");
+			problems++;
+		}
+	}
+
+	/* Reports how many clobbers break the rule. */
+	return problems;
+}
+
+/* Checks the template of an extended statement: %% or % with an optional modifier and an operand number (V25). */
+static int
+verify_asm_text(
+	const struct ir_inst *inst,
+	struct zc_diag *diag)
+{
+	const struct ir_asm *inline_asm;
+	const struct ir_asm_operand *operand;
+	const char *cursor;
+	unsigned long number;
+	char modifier;
+	char letter;
+	int problems;
+
+	problems = 0;
+	inline_asm = inst->inline_asm;
+	cursor = inline_asm->text;
+	while (*cursor != '\0') {
+		if (*cursor != '%') {
+			cursor++;
+			continue;
+		}
+
+		cursor++;
+		if (*cursor == '%') {
+			cursor++;
+			continue;
+		}
+
+		/* An optional modifier, then the decimal number of an operand. */
+		modifier = '\0';
+		if (*cursor == 'k' || *cursor == 'q' || *cursor == 'w' || *cursor == 'b' || *cursor == 'c') {
+			modifier = *cursor;
+			cursor++;
+		}
+
+		if (*cursor < '0' || *cursor > '9') {
+			report_format(diag, &inst->loc, "V25", "the asm text has a '%%' that names no operand");
+			return problems + 1;
+		}
+
+		number = 0;
+		while (*cursor >= '0' && *cursor <= '9') {
+			number = number * 10 + (unsigned long)(*cursor - '0');
+			if (number > 1000)
+				number = 1000;
+
+			cursor++;
+		}
+
+		if (number >= inline_asm->operand_count) {
+			report_format(diag, &inst->loc, "V25", "the asm text names operand %lu, but there are %u", number, inline_asm->operand_count);
+			problems++;
+			continue;
+		}
+
+		/* The modifier has to suit the operand: a size for a general register, c for a constant. */
+		operand = &inline_asm->operands[number];
+		letter = operand->letter;
+		if (letter >= '0' && letter <= '9' && (unsigned)(letter - '0') < inline_asm->output_count)
+			letter = inline_asm->operands[letter - '0'].letter;
+
+		if (modifier == 'c' && operand->letter != 'i' && operand->letter != 'n') {
+			report_format(diag, &inst->loc, "V25", "the asm modifier 'c' does not fit operand %lu", number);
+			problems++;
+		} else if (modifier != '\0' && modifier != 'c' && asm_is_general(letter) == 0) {
+			report_format(diag, &inst->loc, "V25", "the asm modifier '%c' does not fit operand %lu", modifier, number);
+			problems++;
+		}
+	}
+
+	/* Reports how many references break the rule. */
+	return problems;
+}
+
 /* V16: the address of a slot that does not escape is only used to load and store through. */
 static int
 verify_slot_uses(
@@ -998,6 +1522,21 @@ verify_slot_uses(
 
 				report_format(diag, &inst->loc, "V16", "address of a slot that is not address-taken is used by %s", ir_op_name(inst->op));
 				problems++;
+			}
+
+			/* The value of every operand of an inline assembly statement is a use too. */
+			if (inst->op == IR_ASM && inst->inline_asm != NULL) {
+				for (arg_number = 0;
+				     arg_number < inst->inline_asm->operand_count;
+				     arg_number++) {
+					if (inst->inline_asm->operands[arg_number].value.kind != IR_OPD_VREG)
+						continue;
+
+					if (inst->inline_asm->operands[arg_number].value.u.vreg <= func->vreg_count && restricted[inst->inline_asm->operands[arg_number].value.u.vreg]) {
+						report_format(diag, &inst->loc, "V16", "address of a slot that is not address-taken is used by asm");
+						problems++;
+					}
+				}
 			}
 
 			if (inst->op != IR_CALL || inst->call == NULL)
@@ -1082,6 +1621,19 @@ verify_defined_somewhere(
 			     position++) {
 				if (inst->a[position].kind == IR_OPD_VREG && inst->a[position].u.vreg != 0 && inst->a[position].u.vreg <= func->vreg_count)
 					used[inst->a[position].u.vreg] = 1;
+			}
+
+			if (inst->op == IR_ASM && inst->inline_asm != NULL) {
+				for (arg_number = 0;
+				     arg_number < inst->inline_asm->operand_count;
+				     arg_number++) {
+					if (inst->inline_asm->operands[arg_number].value.kind != IR_OPD_VREG)
+						continue;
+
+					vreg = inst->inline_asm->operands[arg_number].value.u.vreg;
+					if (vreg != 0 && vreg <= func->vreg_count)
+						used[vreg] = 1;
+				}
 			}
 
 			if (inst->op != IR_CALL || inst->call == NULL)

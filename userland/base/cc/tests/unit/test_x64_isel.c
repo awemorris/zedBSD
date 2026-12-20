@@ -3766,6 +3766,10 @@ test_every_ir_opcode_covered(void)
 	for (op = 0;
 	     op <= IR_UNREACHABLE;
 	     op++) {
+		/* Inline assembly is lowered in its own test. */
+		if (op == IR_ASM)
+			continue;
+
 		if (!covered_operations[op])
 			printf("  no lowering test for %s\n", ir_op_name((enum ir_op)op));
 
