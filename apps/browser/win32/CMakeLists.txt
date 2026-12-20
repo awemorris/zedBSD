@@ -510,6 +510,7 @@ set(MIKUSCAPE_SHARE
 	"licenses/JetBrainsMono-OFL.txt=${MIKUSCAPE_ROOT}/userland/desktop/fonts/jetbrains-mono/LICENSE.txt"
 	"licenses/DroidSansFallback-LICENSE.txt=${MIKUSCAPE_ROOT}/userland/desktop/fonts/droid-sans-fallback/LICENSE.txt"
 	"licenses/WHATWG-entities.txt=${MIKUSCAPE_ROOT}/userland/base/licenses/browser/WHATWG-entities"
+	"licenses/WHATWG-encoding.txt=${MIKUSCAPE_ROOT}/userland/base/licenses/browser/WHATWG-encoding"
 	"licenses/Unicode-License-V3.txt=${MIKUSCAPE_ROOT}/userland/base/licenses/browser/Unicode-License-V3"
 	"licenses/ca-certificates-MPL-2.0.txt=${MIKUSCAPE_ROOT}/userland/base/ca-certificates/MPL-2.0.txt"
 	"licenses/Public-Suffix-List-MPL-2.0.txt=${MIKUSCAPE_ROOT}/userland/base/licenses/browser/Public-Suffix-List-MPL-2.0"

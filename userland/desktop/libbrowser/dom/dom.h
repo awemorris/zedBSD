@@ -585,6 +585,8 @@ struct dom_document {
 	/* Loaded Documents own their final URL and normalized declared MIME essence. */
 	struct vm_string *resource_url;
 	struct vm_string *resource_mime;
+	/* The encoding the document was decoded from (a wb_encoding; 0 is UTF-8). */
+	int character_set;
 	/* The element the URL's fragment last named (:target), or NULL. */
 	struct dom_node *target;
 	enum dom_document_content content;

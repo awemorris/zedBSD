@@ -2,7 +2,7 @@
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 LIBBROWSER_DIR := userland/desktop/libbrowser
 
-# The tables made from published lists (the HTML named character references, the Unicode case
+# The tables made from published lists (the HTML named character references, the text encodings, the Unicode case
 # mappings, Mozilla's Public Suffix List) are committed: tools/regenerate.sh downloads the lists at their pinned SHA-256 and runs the
 # generators, and the licences' notices are installed with the library (plan/ws074/design.md §17 D4).
 # The script core (the base library, the virtual machine and the JavaScript language), then the engine
@@ -86,6 +86,9 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/base/audio.c \
 	$(LIBBROWSER_DIR)/base/media-type.c \
 	$(LIBBROWSER_DIR)/base/ranges.c \
+	$(LIBBROWSER_DIR)/base/encoding.c \
+	$(LIBBROWSER_DIR)/base/encoding-table.c \
+	$(LIBBROWSER_DIR)/html/encoding.c \
 	$(LIBBROWSER_DIR)/html/input.c \
 	$(LIBBROWSER_DIR)/html/entities-table.c \
 	$(LIBBROWSER_DIR)/html/tokenizer.c \
