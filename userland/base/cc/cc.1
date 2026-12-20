@@ -1049,6 +1049,9 @@ A universal character name (\fB\eu\fIhhhh\fR or \fB\eU\fIhhhhhhhh\fR) may be
 used in an identifier from C99 on, and a name written with one is the same
 name as the one written with the character itself, which is read by its UTF-8
 bytes only from C23 on.
+In an identifier a name whose value is below 0xA0 is an error, except the
+dollar sign, the commercial at and the grave accent before C23; from C23 on
+those three are an error too.
 .SS Characters
 A byte has 8 bits, and there are no shift states.
 The source character set and the execution character set are bytes: a byte of
@@ -1163,9 +1166,14 @@ or
 literal it is one element, and in a
 .B u
 literal one or two.
-A name whose value is below 0xA0 (other than the dollar sign, the commercial
-at and the grave accent), in the range 0xD800 to 0xDFFF or above 0x10FFFF is an
-error.
+A name in the range 0xD800 to 0xDFFF or above 0x10FFFF is an error.
+Before C23 a name whose value is below 0xA0 (other than the dollar sign, the
+commercial at and the grave accent) is an error too; from C23 on such a name is
+allowed in a character constant or string literal and stands for its code point
+there, so
+.B \(aq\eu0041\(aq
+is
+.BR \(aqA\(aq .
 .PP
 In a
 .B #if

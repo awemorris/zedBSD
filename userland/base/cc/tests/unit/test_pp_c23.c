@@ -1074,7 +1074,6 @@ test_char_prefixes_in_if(void)
 		expect_if_error(standard, "U'ab'");
 		expect_if_error(standard, "u'\\x10000'");
 		expect_if_error(standard, "U'\\x100000000'");
-		expect_if_error(standard, "u'\\u0041'");
 		expect_if_error(standard, "U'\\uD800'");
 		expect_if_error(standard, "U'\\U00110000'");
 		expect_if_error(standard, "u'\\u12'");
@@ -1092,6 +1091,31 @@ test_char_prefixes_in_if(void)
 	expect_text(&result, "T", 0, 1);
 	run_standard(PP_STD_C17, "#if u'\\xD83D\\xDE00' == 0xD83D\nT\n#else\nF\n#endif\n", &result);
 	expect_text(&result, "T", 0, 1);
+
+	/* Before C23 a name below 00A0 other than $, @ and ` is an error in a constant too. */
+	expect_if_error(PP_STD_C11, "u'\\u0041'");
+	expect_if_error(PP_STD_C17, "u'\\u0041'");
+	expect_if_error(PP_STD_C17, "'\\u0041'");
+	expect_if_error(PP_STD_C17, "U'\\u0000'");
+	expect_if_error(PP_STD_C99, "L'\\u007F'");
+
+	/* In C23 it is allowed inside a character constant, where it is the code point. */
+	expect_if(PP_STD_C23, "u'\\u0041' == 65", 1);
+	expect_if(PP_STD_C23, "U'\\U00000041' == 'A'", 1);
+	expect_if(PP_STD_C23, "'\\u0041' == 'A'", 1);
+	expect_if(PP_STD_C23, "L'\\u0000' == 0", 1);
+	expect_if(PP_STD_C23, "u8'\\u007F' == 127", 1);
+	expect_if(PP_STD_C23, "U'\\u009F' == 0x9F", 1);
+	run_standard(PP_STD_C23, "#if '\\u0080' == 0xc280\nT\n#else\nF\n#endif\n", &result);
+	expect_text(&result, "T", 0, 1);
+	expect_if_error(PP_STD_C23, "U'\\uDFFF'");
+	expect_if_error(PP_STD_C23, "U'\\U00110000'");
+
+	/* Outside a constant C23 forbids every name below 00A0, $, @ and ` included. */
+	run_standard(PP_STD_C23, "a\\u0024 b\\u0040 c\\u0060 d\\u0041", &result);
+	expect_text(&result, "a\\u0024 b\\u0040 c\\u0060 d\\u0041", 4, 0);
+	run_standard(PP_STD_C17, "a\\u0024 b\\u0040 c\\u0060", &result);
+	expect_text(&result, "a\\u0024 b\\u0040 c\\u0060", 0, 0);
 
 	/* In C23 such a constant is an error. */
 	expect_if_error(PP_STD_C23, "u'\\U0001F600' == 0xD83D");

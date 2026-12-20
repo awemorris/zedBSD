@@ -1350,7 +1350,9 @@ add_code_point(
  * value of an element, 1 with a code point that the caller encodes by the
  * prefix of the constant, or -1 after a diagnostic.
  *
- * Values referenced: [C99] 6.4.3 (universal character names).
+ * Values referenced: [C99] 6.4.3 (universal character names); [C23] 6.4.3
+ * paragraph 2 (inside a character constant only D800 to DFFF and above
+ * 10FFFF are forbidden).
  */
 static int
 read_escape(
@@ -1493,7 +1495,8 @@ read_escape(
 			}
 			result = result * 16 + (uint64_t)digit;
 		}
-		if ((result < 0xa0 && result != 0x24 && result != 0x40 && result != 0x60) ||
+		if ((result < 0xa0 && result != 0x24 && result != 0x40 && result != 0x60 &&
+		     state->pp->options->standard < PP_STD_C23) ||
 		    (result >= 0xd800 && result <= 0xdfff) || result > 0x10ffff) {
 			zc_error(state->pp->diag, &token->loc, "universal character name \\%c%.*s is not allowed", character, (int)digits, text + *index);
 			return -1;
