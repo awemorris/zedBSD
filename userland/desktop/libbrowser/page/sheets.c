@@ -762,7 +762,7 @@ sheets_add_loaded(
 		return error;
 
 	/* And its web fonts, loaded when they are new (ws074-p070). */
-	error = page_fonts_add_sheet(page, entry->sheet);
+	error = page_fonts_add_sheet(page, page->document, entry->sheet);
 	if (error != 0)
 		return error;
 

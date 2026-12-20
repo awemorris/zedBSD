@@ -704,6 +704,18 @@ css_engine_sheet_count(
 	return engine->sheets.count;
 }
 
+/* Gives one of the engine's sheets, in the order they were added. */
+const struct css_sheet *
+css_engine_sheet(
+	const struct css_engine *engine,
+	size_t index)
+{
+	const struct cascade_sheet *entry;
+
+	entry = wb_vector_at(&engine->sheets, index);
+	return entry->sheet;
+}
+
 /*
  * Tells whether a sheet of the engine may name an attribute: one of its
  * identifiers that may name a data-*, aria-*, role or tabindex attribute

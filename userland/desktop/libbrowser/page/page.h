@@ -374,6 +374,8 @@ struct page {
 	int scripts_running;
 	struct wb_vector fonts;
 	uint32_t fonts_generation;
+	/* The last number given to a document's web fonts. */
+	uint32_t font_scopes;
 	uint32_t laid_out_fonts;
 	uint32_t styling;
 	page_console console;
@@ -558,7 +560,8 @@ void page_sheets_release(struct page *page);
 
 /* Web fonts (fonts.c). */
 void page_fonts_init(struct page *page);
-int page_fonts_add_sheet(struct page *page, const struct css_sheet *sheet);
+int page_fonts_add_sheet(struct page *page, struct dom_document *document, const struct css_sheet *sheet);
+int page_fonts_add_frame(struct page *page, struct dom_document *document, const struct css_engine *engine);
 int page_fonts_install(struct page *page);
 void page_fonts_fetch_wanted(struct page *page);
 int page_fonts_pending(const struct page *page);

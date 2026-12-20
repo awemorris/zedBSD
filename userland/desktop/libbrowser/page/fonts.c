@@ -21,6 +21,10 @@
  * the page out again.  A face none of whose sources can be fetched or read
  * is remembered as failed, and its family falls to the next one of the
  * style.
+ *
+ * The faces of each document are its own: a frame's document's are declared
+ * when the page lays it out, in the scope of that document, and a style
+ * finds only the faces of its document.
  */
 
 #include "page/page.h"
@@ -39,6 +43,8 @@
  * a source is fetched it has its request and the page it is for.
  */
 struct page_font {
+	/* The number of the document whose rule declared it. */
+	uint32_t scope;
 	struct vm_string *family;
 	int weight_min;
 	int weight_max;
@@ -69,7 +75,7 @@ enum fonts_state {
 	FONTS_FAILED
 };
 
-static int fonts_add_face(struct page *page, const struct css_font_face *face);
+static int fonts_add_face(struct page *page, uint32_t scope, const struct css_font_face *face);
 static int fonts_source_readable(const struct css_font_face *face, size_t index);
 static int fonts_url_ends(const struct vm_string *url, const char *ending);
 static int fonts_same(const struct page_font *left, const struct page_font *right);
@@ -99,21 +105,69 @@ page_fonts_init(
 int
 page_fonts_add_sheet(
 	struct page *page,
+	struct dom_document *document,
 	const struct css_sheet *sheet)
 {
 	size_t count;
 	size_t index;
 	int error;
 
-	/* Each rule's face. */
+	/* Nothing to declare. */
 	count = css_sheet_font_face_count(sheet);
+	if (count == 0)
+		return 0;
+
+	/* The document's number for its fonts. */
+	if (document->font_scope == 0) {
+		page->font_scopes++;
+		document->font_scope = page->font_scopes;
+	}
+
+	/* Each rule's face. */
 	for (index = 0; index < count; index++) {
-		error = fonts_add_face(page, css_sheet_font_face(sheet, index));
+		error = fonts_add_face(page, document->font_scope, css_sheet_font_face(sheet, index));
 		if (error != 0)
 			return error;
 	}
 
 	/* Succeeded: the sheet's faces are declared. */
+	return 0;
+}
+
+/*
+ * Declares the faces of the sheets of a frame's document (an engine of its
+ * own) once for each generation of the document; new ones make the page lay
+ * itself out again, which declares them in the text system.
+ */
+int
+page_fonts_add_frame(
+	struct page *page,
+	struct dom_document *document,
+	const struct css_engine *engine)
+{
+	size_t before;
+	size_t count;
+	size_t index;
+	int error;
+
+	/* The sheets of this generation were declared already. */
+	count = css_engine_sheet_count(engine);
+	if (document->font_sheets == document->generation + 1U && document->font_sheet_count == count)
+		return 0;
+
+	/* Each sheet's faces. */
+	before = page->fonts.count;
+	for (index = 0; index < count; index++) {
+		error = page_fonts_add_sheet(page, document, css_engine_sheet(engine, index));
+		if (error != 0)
+			return error;
+	}
+	document->font_sheets = document->generation + 1U;
+	document->font_sheet_count = count;
+
+	/* New faces: the page is laid out again. */
+	if (page->fonts.count != before)
+		page->fonts_generation++;
 	return 0;
 }
 
@@ -147,7 +201,7 @@ page_fonts_install(
 
 		/* A face the text system does not know is declared (one it cannot hold fails). */
 		if (font->entry < 0 && font->state != FONTS_FAILED) {
-			error = text_declare_face(&page->text, font->family, font->weight_min, font->weight_max, font->italic, font->ranges, font->range_count, &font->entry);
+			error = text_declare_face(&page->text, font->scope, font->family, font->weight_min, font->weight_max, font->italic, font->ranges, font->range_count, &font->entry);
 			if (error != 0) {
 				font->entry = -1;
 				font->state = FONTS_FAILED;
@@ -272,6 +326,7 @@ page_fonts_release(
 static int
 fonts_add_face(
 	struct page *page,
+	uint32_t scope,
 	const struct css_font_face *face)
 {
 	struct page_font *font;
@@ -285,6 +340,7 @@ fonts_add_face(
 	font = calloc(1, sizeof(*font));
 	if (font == NULL)
 		return ENOMEM;
+	font->scope = scope;
 	font->family = face->family;
 	font->weight_min = face->weight_min;
 	font->weight_max = face->weight_max;
@@ -434,7 +490,7 @@ fonts_same(
 	size_t index;
 	int differs;
 
-	if (left->family != right->family || left->italic != right->italic)
+	if (left->scope != right->scope || left->family != right->family || left->italic != right->italic)
 		return 0;
 	if (left->weight_min != right->weight_min || left->weight_max != right->weight_max)
 		return 0;

@@ -597,6 +597,8 @@ struct layout_tree {
 	struct wb_arena arena;
 	struct layout_box *root;
 	struct text_system *text;
+	/* The scope of the document's web fonts, which its styles' families are looked up in. */
+	uint32_t font_scope;
 	layout_unit viewport_width;
 	layout_unit viewport_height;
 	layout_unit document_height;
