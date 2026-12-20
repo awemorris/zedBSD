@@ -732,7 +732,7 @@ click_notify(
 	int old_checked,
 	struct vm_cell **root)
 {
-	struct dom_node *node;
+	int connected;
 	int kind;
 	int checked;
 	int canceled;
@@ -750,17 +750,13 @@ click_notify(
 			return 0;
 	}
 
-	/* Detached and independent template trees can toggle but cannot emit activation notifications. */
-	node = &element->node;
-	while (node->parent != NULL)
-		node = node->parent;
-
-	/* Only a node connected to an actual Document emits these notifications. */
-	if (node->type != DOM_DOCUMENT)
+	/* Detached and independent template trees can toggle but cannot emit activation notifications; a shadow tree of a document is connected. */
+	connected = dom_is_connected(&element->node);
+	if (!connected)
 		return 0;
 
-	/* Input precedes change; both bubble and neither can cancel completed activation. */
-	status = click_event(window, element, "input", BIND_EVENT, BIND_EVENT_BUBBLES, root, &canceled);
+	/* Input precedes change; both bubble and neither can cancel completed activation; only input is composed. */
+	status = click_event(window, element, "input", BIND_EVENT, BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED, root, &canceled);
 	if (status != 0)
 		return status;
 
@@ -781,7 +777,7 @@ click_submit(
 	int *activated)
 {
 	struct dom_element *form;
-	struct dom_node *root;
+	int connected;
 	int kind;
 	int disabled;
 	int canceled;
@@ -803,13 +799,9 @@ click_submit(
 	if (form == NULL)
 		return 0;
 
-	/* Only a connected form in an actual browsing document has submission events here. */
-	root = &element->node;
-	while (root->parent != NULL)
-		root = root->parent;
-
-	/* A connected ordinary form needs a real browsing Document. */
-	if (root->type != DOM_DOCUMENT || root->document->view == NULL)
+	/* Only a connected submitter (in a shadow tree or not) of an actual browsing document has submission events here. */
+	connected = dom_is_connected(&element->node);
+	if (!connected || element->node.document->view == NULL)
 		return 0;
 
 	/* The actual form guard and submitter graph remain retained through arbitrary submit callbacks. */
