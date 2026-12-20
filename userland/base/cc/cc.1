@@ -561,13 +561,22 @@ Link a dynamic, position independent executable.
 This is the default of x86_64, arm64 and riscv64.
 .TP
 .B \-no-pie
-Accepted only together with
+Accepted only when the link is static: the last of
+.BR \-static ,
+.BR \-Bstatic ,
+.BR \-pie ,
+.BR \-Bdynamic ,
+.B \-shared
+and
+.B \-G
+on the command line (in any place relative to
+.BR \-no-pie )
+is
 .B \-static
 or
-.B \-Bstatic
-(in any place of the command line): a dynamic program is always position
-independent.
-Without one of them,
+.BR \-Bstatic .
+A dynamic program is always position independent.
+Otherwise
 .B \-no-pie
 is an error on every target, even on one whose default link is static.
 .TP
@@ -968,6 +977,723 @@ The shared C library of a dynamic link.
 The run-time loader that a dynamic program asks for.
 The sysroot is not put in front of this path, because it is the path the
 program uses when it runs.
+.SH IMPLEMENTATION-DEFINED BEHAVIOR
+The language standards leave some behavior to each implementation, and the
+implementation has to say what it does.
+The sections below follow the order of the list of implementation-defined
+behavior in Annex G.3 of the 1990 standard; the later editions keep the items
+and add a few, which are given where they belong.
+What is said here holds for the targets x86_64, arm64 and riscv64, and for the
+revisions of the language chosen by
+.BR \-std= ,
+unless a revision is named.
+Where the targets differ, the text gives each one.
+The other targets that
+.B \-\-target
+accepts are not described here.
+.SS Translation
+A diagnostic is one line on the standard error:
+.IB file : line : column ": error: " message
+or
+.IB file : line : column ": warning: " message\fR.
+The file is the name of the source, which a
+.B #line
+directive can change, and the line and the column count from 1.
+A problem that belongs to no place in a source is shown as
+.RB \(lq "cc: error:" \(rq
+or
+.RB \(lq "cc: warning:" \(rq
+without a position.
+An error does not stop the other diagnostics of the same source, but a source
+with an error produces no output file, and the exit status of
+.B cc
+is 1.
+A warning does not stop anything unless
+.B \-Werror
+is given.
+.SS Environment
+The program starts in the start file, which calls
+.B main
+with three arguments, the number of arguments, the array of argument strings
+and the array of environment strings (as in
+.IR "int main(int argc, char **argv, char **envp)" ),
+and gives the value that
+.B main
+returns to
+.BR exit .
+A
+.B main
+declared with fewer parameters ignores the rest.
+The strings are the bytes the kernel was given, with no conversion.
+A
+.B main
+whose body ends without a
+.B return
+returns 0, in every revision of the language.
+The compiler does not decide what an interactive device is: the streams
+.IR stdin ,
+.I stdout
+and
+.I stderr
+belong to the C library.
+Every revision except C89 defines
+.B __STDC_HOSTED__
+as 1.
+.SS Identifiers
+All the characters of an identifier are significant, whether it has external
+linkage or not, and upper and lower case letters are different.
+An external name is the name of its ELF symbol, with no prefix or suffix added.
+An identifier is made of the letters of the basic set, digits and the
+underscore; a dollar sign is an error.
+A universal character name (\fB\eu\fIhhhh\fR or \fB\eU\fIhhhhhhhh\fR) may be
+used in an identifier from C99 on, and a name written with one is the same
+name as the one written with the character itself, which is read by its UTF-8
+bytes only from C23 on.
+.SS Characters
+A byte has 8 bits, and there are no shift states.
+The source character set and the execution character set are bytes: a byte of
+a source file outside the basic set is copied to the program unchanged, so a
+character written in UTF-8 in a narrow string literal is the sequence of its
+UTF-8 bytes in the program.
+The types of characters are these:
+.TP
+.B char
+Signed on x86_64; unsigned on arm64 and riscv64.
+.TP
+.B wchar_t
+An
+.B int
+on all three: signed on x86_64 and riscv64, unsigned on arm64.
+.TP
+.BR char16_t ", " char32_t
+.B char16_t
+is
+.B "unsigned short"
+and
+.B char32_t
+is
+.BR "unsigned int" .
+The elements of
+.B u
+and
+.B U
+literals are UTF-16 and UTF-32 code units (the revisions from C11 on define
+.B __STDC_UTF_16__
+and
+.BR __STDC_UTF_32__ ).
+.PP
+The value of a character constant is this:
+.TP
+One character
+The byte, taken as a
+.B char
+of the target and widened to
+.BR int :
+.B \(aq\e377\(aq
+is \-1 on x86_64 and 255 on arm64 and riscv64.
+.TP
+Several characters
+The bytes taken from the first to the last as the digits of a number of base
+256 and kept in 32 bits, with the first one as the most significant, as an
+.BR int ;
+a warning is given, and a second one when there are more than four, because the
+first characters are shifted out.
+.B \(aqab\(aq
+is 0x6162.
+A character outside ASCII in a narrow constant is several characters.
+.TP
+.B L
+The first element, converted to
+.BR wchar_t ;
+more than one element gives a warning.
+A source character is decoded as UTF-8; a byte that is not part of a
+well-formed sequence stands for its own value.
+A letter e with an acute accent written in UTF-8 has the value 0xE9.
+.TP
+.B u
+.TQ
+.B U
+One character as
+.B char16_t
+or
+.BR char32_t .
+For
+.B u
+a character above 0xFFFF is two code units: the constant is the first (a
+surrogate) with a warning, and an error from C23 on.
+More than one character is an error.
+.TP
+.B u8
+A C23 constant: one code unit of the type
+.B char8_t
+(an unsigned char); a character that needs more than one is an error.
+Before C23 the prefix is not read, so
+.B u8\(aqa\(aq
+is an error.
+.PP
+The prefixes
+.BR u ,
+.B U
+and
+.B u8
+of string literals, and
+.B u
+and
+.B U
+of character constants, are read from C11 on.
+Joining string literals of different prefixes is an error, except that a
+literal without a prefix takes the prefix of the other.
+.PP
+The value of an escape sequence that gives a number (octal or hexadecimal) must
+fit the element type of the constant, an
+.B unsigned char
+for a narrow one, or it is an error.
+An escape sequence that is not defined gives a warning and stands for the
+character after the backslash.
+A universal character name is read from C99 on (in C89 it is such an
+undefined escape sequence).
+In a narrow or
+.B u8
+constant or string it is the UTF-8 bytes of the code point; in an
+.B L
+or
+.B U
+literal it is one element, and in a
+.B u
+literal one or two.
+A name whose value is below 0xA0 (other than the dollar sign, the commercial
+at and the grave accent), in the range 0xD800 to 0xDFFF or above 0x10FFFF is an
+error.
+.PP
+In a
+.B #if
+line a constant with no prefix, with the prefix
+.B L
+and (from C23) with the prefix
+.B u8
+has the value it has in the program, so
+.B #if \(aq\e377\(aq < 0
+is true only on x86_64.
+.SS Integers
+Integers are two's complement.
+Converting a value to a signed type that cannot hold it keeps the low-order
+bits that fit and reads them as a signed number; converting to an unsigned type
+reduces it modulo 2 to the power of the number of bits of the type.
+The bitwise operations act on the bits of the two's complement form.
+The right shift of a negative signed value is an arithmetic shift, which
+copies the sign bit (\-1 >> 1 is \-1).
+A division is rounded toward zero, and the remainder has the sign of the
+dividend (\-7 / 2 is \-3 and \-7 % 2 is \-1).
+The integer types have these sizes and alignments, in bytes, on all three
+targets:
+.B char
+1,
+.B short
+2,
+.B int
+4,
+.BR long ,
+.B "long long"
+and pointers 8.
+In a constant expression that must be evaluated at translation time an overflow,
+a division by zero and a shift by the width of the type or more are errors.
+An enumeration constant must fit an
+.BR int ,
+and an enumeration type is an
+.B int
+(from C23 an enumeration may name its own underlying type).
+.SS Floating point
+.B float
+is the IEEE 754 binary32 format and
+.B double
+the binary64 format.
+.B "long double"
+is 16 bytes, aligned to 16, on all three targets, but its format differs: on
+x86_64 it is the 80-bit x87 extended format, held in the first 10 of the 16 bytes
+(the other 6 are padding); on arm64 and riscv64 it is the IEEE 754 binary128 format, and
+its arithmetic and conversions are calls of the functions of the compiler
+run-time library (such as
+.BR __addtf3 ).
+A value is computed in the format of its own type (the macro
+.B __FLT_EVAL_METHOD__
+is 0).
+A conversion from an integer, or from a wider floating type, that cannot be
+exact gives the nearest value, and a tie goes to the one whose last digit is
+even: the constants the compiler folds are rounded so, and the code it
+generates uses the instructions of the target, which follow the rounding mode
+of the program (to nearest unless the program changes it).
+Converting a floating value to an integer discards the fraction (rounds toward
+zero); in a constant expression a value outside the range of the integer type is
+an error.
+The compiler does not define
+.BR __STDC_IEC_559__ ,
+so it makes no claim to follow Annex F of the standard.
+.PP
+A complex type holds its two parts one after the other, as an array of two
+elements of the real type: its size is twice that of the real type and its
+alignment that of the real type.
+The product of two complex values is computed as
+.IR "(ac \- bd) + (ad + bc)i" ,
+and the quotient as
+.IR "((ac + bd) / (cc + dd)) + ((bc \- ad) / (cc + dd))i" ,
+with no scaling of the parts and no step that recovers an infinity or a not-a-number
+from a result that is not a number, so a quotient whose
+.I cc + dd
+overflows is not what the mathematics gives.
+A real operand is not turned into a complex one: the other value is multiplied
+or divided part by part.
+The constants the compiler folds are computed in the same way.
+.SS Arrays and pointers
+.B size_t
+is
+.B "unsigned long"
+and
+.B ptrdiff_t
+is
+.BR long .
+A pointer is converted to an integer of the same size without change of its bits,
+and to a narrower integer by keeping the low-order bits.
+An integer is converted to a pointer as an integer is converted to a type of
+the size of a pointer: a signed value is sign-extended and an unsigned value
+is zero-extended.
+.SS Registers
+The storage class
+.B register
+does not decide where an object is kept; its only effect is the one the
+language gives it, that the address of the object cannot be taken, which is an
+error.
+.SS Structures, unions, enumerations and bit-fields
+A member of a structure or union is aligned to the alignment of its type,
+which is the size of the type for the integer, pointer and floating types
+(16 for
+.BR "long double" ),
+and for an array or structure that of its element or its largest member.
+Padding is added after a member to bring the next one to its alignment, and at
+the end to make the size a multiple of the alignment of the structure.
+These are the rules of the processor ABI of each target (the System V x86-64
+ABI, the Arm 64-bit ABI and the RISC-V ELF ABI).
+The attribute
+.B packed
+makes the alignment of a structure and of its members 1,
+.B aligned
+and the specifier
+.B _Alignas
+raise the alignment of what they apply to, and neither lowers it.
+A union member read through another member of a different type gives the
+stored bytes read as that type.
+.PP
+A bit-field may have the type
+.BR _Bool ,
+a
+.BR char ,
+.BR short ,
+.BR int ,
+.B long
+or
+.B "long long"
+type (signed or unsigned), an enumeration type, and from C23 a
+.B _BitInt
+type.
+Any other type, and an atomic type, is an error; the types other than
+.BR int ,
+.B unsigned
+and
+.B _Bool
+are an extension that
+.B \-pedantic
+reports for C89.
+Its width is a constant expression that is not negative and not above the number of
+bits of the type (the width of a
+.B _BitInt
+type), and only an unnamed bit-field may have the width 0.
+A bit-field in a structure with the attribute
+.BR packed ,
+and an alignment specifier on a bit-field, are errors, and so is a structure
+with no named member.
+.PP
+A bit-field of a plain
+.B int
+type is signed, and the sign of a plain
+.B char
+bit-field is the sign of
+.B char
+of the target (signed on x86_64, unsigned on arm64 and riscv64).
+An enumeration type is unsigned when it has no negative enumerator (and no
+underlying type of its own), and signed otherwise; a
+.B _Bool
+bit-field is unsigned.
+.PP
+The bits are given out from the least significant bit of the storage unit up,
+in the order of the declarations (all three targets are little endian), and a
+bit-field of a union starts at the first bit.
+The storage unit has the size and the alignment of the declared type of the
+bit-field.
+A bit-field that would cross the end of its unit starts in the next unit, so a
+bit-field never lies across a boundary of its unit, but bit-fields of
+different types may share a unit.
+.B "struct { char a : 7; char b : 2; }"
+has size 2, and
+.B "struct { int a : 30; int b : 4; }"
+has size 8.
+A bit-field of width 0 moves the next member to the next boundary of the
+alignment of its type, without taking any bits.
+A named bit-field gives the alignment of its type to the structure.
+Whether an unnamed bit-field and a bit-field of width 0 give it too differs:
+.TP
+.B x86_64
+No.
+.TQ
+.B riscv64
+No.
+.TQ
+.B arm64
+Yes.
+.PP
+So
+.B "struct { char a; int : 0; char b; }"
+has size 5 and alignment 1 on x86_64 and riscv64, and size 8 and alignment 4
+on arm64.
+.PP
+The value of a bit-field in an expression is promoted by this rule: if the
+width is less than that of
+.BR int ,
+the type is
+.BR int ;
+if it is the same, the type is
+.B int
+when the bit-field is signed and
+.B "unsigned int"
+when it is not; if it is more, the type is the declared type of the bit-field.
+The value of a bit-field of a
+.B _BitInt
+type is converted to that type itself, whatever the width.
+.PP
+An enumeration type is
+.BR int :
+the size of its values is 4 and the enumerators have the type
+.BR int .
+.SS Qualifiers
+An atomic type has the size of the type it qualifies.
+Its alignment is its size when the size is 1, 2, 4, 8 or 16 bytes (so an atomic
+.B int
+is aligned to 4 and an atomic
+.B long double
+to 16), and otherwise the alignment of the type.
+An atomic object of 1, 2, 4 or 8 bytes is lock-free, which means that it is read and
+written with instructions of the target; any other size, the 16 bytes of a
+.B "long double"
+included, is not, and is reached through the generic functions of the C library.
+A read or write of an object of a type qualified with
+.B volatile
+is carried out once for each time it is evaluated, as one access of the size of
+the object (for a bit-field, of the storage unit), and is not combined with
+another or dropped.
+An expression statement that is only such an object reads it once.
+In
+.B v += 2
+the object is read once and written once.
+.SS Declarators
+The compiler sets no limit on the number of pointer, array and function
+declarators that modify a type, except that the memory is finite.
+.SS Statements
+The compiler sets no limit on the number of
+.B case
+labels of a
+.B switch
+statement (a statement of 20000 labels is accepted), except that the memory
+is finite.
+.SS Preprocessing directives
+A carriage return followed by a line feed ends a line like a line feed does,
+and the carriage return is dropped.
+A carriage return that is not followed by a line feed is an ordinary
+character of the line.
+A file whose last line has no line feed is accepted with a warning.
+.PP
+For
+.B #include
+a name in angle brackets or quotes is looked for in this order, and the first
+file that can be read is used: if it is an absolute path, itself; for a
+quoted name, the directory of the file that contains the directive; the
+directories of
+.B \-I
+in order; the directories of
+.B \-isystem
+in order; and the standard directory
+.I sysroot/usr/include
+(unless
+.B \-nostdinc
+was given).
+A file found in the
+.B \-isystem
+and the standard directories, and one found next to such a file, is a system
+header: it gets no diagnostic for the extensions that
+.B \-pedantic
+reports and none for an unknown pragma.
+When the directive is not one of the two plain forms its tokens are expanded
+first, and the result must be a string literal without a prefix, whose text
+between the quotes is the name (its escape sequences are not read), or a
+.B <
+and a
+.B >
+with the tokens between them, whose spellings are joined with one space where
+the source had white space (not before the first).
+A file that holds
+.B #pragma once
+and one that an include guard hides is not read again.
+.PP
+The only pragma that
+.B cc
+acts on is
+.BR "#pragma once" .
+Every other pragma, including those whose first word is
+.B omp
+and
+.BR STDC ,
+is dropped without a diagnostic (and kept as it is in the output of
+.BR \-E ),
+or with the warning
+.RB \(lq "unknown pragma ignored" \(rq
+under
+.B \-Wunknown-pragmas
+unless the line is in a system header.
+The operator
+.B _Pragma
+of C99 and later is the same as a line of
+.BR #pragma .
+.PP
+.B __DATE__
+and
+.B __TIME__
+are the date and the time at which the source is read, in local time, or the
+time that
+.B SOURCE_DATE_EPOCH
+gives, in UTC.
+A line number of
+.B #line
+must be between 1 and 2147483647.
+The expression of
+.B #if
+is computed in 64-bit integers.
+.SH STANDARDS
+.B cc
+reads the revisions of the C language that
+.B \-std=
+names (see
+.BR OPTIONS ).
+Without the option it reads C17, and accepts the names of the library that are
+outside the standard; the options that name an ISO revision (and the
+utilities
+.BR c89 ,
+.BR c99 ,
+.BR c11 ,
+.BR c17
+and
+.BR c23 )
+make the library headers show the names of that revision only.
+The macro
+.B __STDC_VERSION__
+has this value:
+.TP
+C89, C90
+Not defined.
+.TQ
+C99
+199901L
+.TQ
+C11
+201112L
+.TQ
+C17
+201710L
+.TQ
+C23
+202311L
+.PP
+C11 is read by the rules of C17 (the differences between them are only in the
+name that the diagnostics give to the revision).
+The implementation is a hosted one:
+.B __STDC_HOSTED__
+is 1 from C99 on.
+.SS Extensions
+The compiler accepts a number of constructs of later revisions of the language, and
+a few of its own, when it reads an earlier revision, because the headers of the
+system and the programs written for other systems use them.
+Each is an extension in the revisions where the standard does not have it.
+.B \-pedantic
+reports an extension in a warning, once for each kind, and
+.B \-pedantic-errors
+reports every use of it as an error.
+No extension is reported for a token that comes from a system header, nor when
+the word is spelled with two leading underscores (the spellings
+.BR __restrict ,
+.BR __inline__ ,
+.B __typeof__
+and the like are never reported).
+The kinds are:
+.TP
+.B long long
+The type, and the integer constants with the suffix
+.BR LL ,
+in C89.
+.TP
+.B restrict
+The qualifier, which has no effect on the code.
+It is a keyword from C99 on; in C89 only the spellings
+.B __restrict
+and
+.B __restrict__
+are accepted.
+.TP
+.B inline
+The function specifier, accepted as a keyword in C89 as well unless
+.B \-pedantic
+is given (a system header always has it); the spellings
+.B __inline
+and
+.B __inline__
+are always accepted.
+.TP
+.B _Static_assert
+In C89 and C99.
+.TP
+.B _Bool
+In C89, where it is accepted by default.
+.TP
+.B "an initializer of an automatic aggregate that is not constant"
+In C89.
+.TP
+.B "an unnamed structure or union member"
+In C89, C99.
+.TP
+.B "a flexible array member"
+.TQ
+.B "a trailing comma in the list of enumerators"
+In C89.
+.TP
+.B "a bit-field of a type other than int"
+In C89.
+.TP
+.B "an empty translation unit"
+In every revision.
+.TP
+.B "a binary constant (0b)"
+.TQ
+.B "a static assertion without a message"
+Before C23.
+.TP
+.B typeof
+The keyword is read from C23 on; the spelling
+.B __typeof__
+is accepted in every revision and never reported.
+.TP
+.B __attribute__
+.TQ
+.B __extension__
+.TQ
+.BR __builtin_ "... names"
+Accepted in every revision, never reported.
+.PP
+The attributes that
+.B __attribute__
+accepts are
+.BR packed ,
+.BR aligned ,
+.BR weak ,
+.BR visibility ,
+.BR section ,
+.B used
+and
+.BR noreturn ,
+which are carried out, and
+.BR format ,
+.BR format_arg ,
+.BR nonnull ,
+.BR unused ,
+.BR const ,
+.BR pure ,
+.BR malloc ,
+.BR warn_unused_result ,
+.BR deprecated ,
+.BR always_inline ,
+.BR noinline ,
+.BR cold ,
+.BR hot ,
+.B returns_twice
+and
+.BR sentinel ,
+which are accepted and have no effect.
+.BR alias ,
+.BR constructor ,
+.BR destructor ,
+.BR cleanup ,
+.B vector_size
+and
+.B mode
+are errors (\(lqnot supported\(rq), and any other name gives a warning and is skipped.
+.PP
+.B \-pedantic
+also reports a lone semicolon outside a function or in a member list, the
+empty initializer list
+.B {}
+before C23, the directive
+.B #warning
+before C23, a binary constant in a
+.B #if
+line before C23, and (in C89) an empty argument of a macro call and a line number
+above 32767; with
+.B \-pedantic-errors
+these are errors.
+.SS Optional features
+The compiler does not define any of
+.BR __STDC_NO_ATOMICS__ ,
+.BR __STDC_NO_COMPLEX__ ,
+.B __STDC_NO_THREADS__
+and
+.BR __STDC_NO_VLA__ :
+it translates
+.BR _Atomic ,
+.BR _Complex ,
+.B _Thread_local
+and variable length arrays.
+The library headers
+.IR stdatomic.h ,
+.IR complex.h
+and
+.I threads.h
+are part of the system, and the functions behind them are in the C library.
+An atomic object of 1, 2, 4 or 8 bytes is accessed by instructions, and any
+other size by the generic functions of the C library (such as
+.BR __atomic_load ),
+so a program that uses one of those links only with the library.
+The words
+.B _Complex
+and
+.B _Generic
+are keywords from C99 on, and
+.BR _Alignas ,
+.BR _Alignof ,
+.BR _Atomic ,
+.B _Noreturn
+and
+.B _Thread_local
+from C11 on.
+.PP
+The compiler does not define
+.BR __STDC_IEC_559__ ,
+.BR __STDC_IEC_559_COMPLEX__ ,
+.B __STDC_LIB_EXT1__
+and
+.BR __STDC_ANALYZABLE__ :
+it supports neither the imaginary types of Annex G nor the bounds-checking
+functions of Annex K, and makes no claim for Annex F.
+.SS POSIX
+The utility
+.B c17
+of POSIX is
+.BR cc
+with C17 as the only revision it accepts (see
+.BR c17 (1)),
+and the utilities for the other revisions of C are provided in the same way.
 .SH SEE ALSO
 .BR c89 (1),
 .BR c99 (1),
