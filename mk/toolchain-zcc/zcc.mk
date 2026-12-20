@@ -28,6 +28,7 @@ ZCC_LD    := $(ZCC_BIN)/ld
 ZCC_AR    := $(ZCC_BIN)/ar
 ZCC_NM    := $(ZCC_BIN)/nm
 ZCC_STRIP := $(ZCC_BIN)/strip
+ZCC_READELF := $(ZCC_BIN)/readelf
 
 # cc, cpp, as and ld come from one script that builds the compiler's
 # sources in strict C89 and links the four programs.
@@ -47,19 +48,20 @@ $(ZCC_DIR)/.cc-stamp: $(if $(ZCC_CC_MISSING),zcc-force) $(ZCC_CC_SOURCES) $(REPO
 	for t in cc cpp as ld; do cp $(ZCC_DIR)/cc-build/$$t $(ZCC_BIN)/$$t.tmp && mv -f $(ZCC_BIN)/$$t.tmp $(ZCC_BIN)/$$t || exit 1; done
 	@touch $@
 
-# ar, nm and strip are the userland's own programs, built for the host.
+# ar, nm, readelf and strip are the userland's own programs, built for the host.
 # The source lists below must be kept in step with the *_SOURCES lists in
 # userland/base/<tool>/Makefile.
-ZCC_HOST_TOOLS := ar nm strip
+ZCC_HOST_TOOLS := ar nm readelf strip
 
 ZCC_HOST_SRCS_ar := userland/base/ar/main.c userland/base/common/archive.c userland/base/common/archive_index.c userland/base/common/elf_symbols.c
 ZCC_HOST_SRCS_nm := userland/base/nm/main.c userland/base/common/archive.c userland/base/common/elf_symbols.c
+ZCC_HOST_SRCS_readelf := userland/base/readelf/main.c userland/base/readelf/names.c userland/base/common/elf_file.c
 ZCC_HOST_SRCS_strip := userland/base/strip/main.c userland/base/common/archive.c userland/base/common/archive_index.c userland/base/common/elf_strip.c userland/base/common/elf_symbols.c
 
 ZCC_HOST_CFLAGS := -std=c11 -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -O1 -Wall -Wextra -Werror -I$(REPO_ROOT)
 
 define ZCC_HOST_TOOL_RULE
-$$(ZCC_BIN)/$(1): $$(addprefix $$(REPO_ROOT)/,$$(ZCC_HOST_SRCS_$(1))) $$(wildcard $$(REPO_ROOT)/userland/base/common/*.h)
+$$(ZCC_BIN)/$(1): $$(addprefix $$(REPO_ROOT)/,$$(ZCC_HOST_SRCS_$(1))) $$(wildcard $$(REPO_ROOT)/userland/base/common/*.h) $$(wildcard $$(REPO_ROOT)/userland/base/$(1)/*.h)
 	@mkdir -p $$(ZCC_BIN)
 	$$(HOST_CC) $$(ZCC_HOST_CFLAGS) -o $$@.tmp $$(addprefix $$(REPO_ROOT)/,$$(ZCC_HOST_SRCS_$(1)))
 	@mv -f $$@.tmp $$@
@@ -82,9 +84,9 @@ USERLAND_AR      := $(ZCC_AR)
 USERLAND_NM      := $(ZCC_NM)
 USERLAND_STRIP   := $(ZCC_STRIP)
 USERLAND_AR_ARG  := AR="$(ZCC_AR)"
+USERLAND_READELF := $(ZCC_READELF)
 # Not written yet: the LLVM ones stand in until zcc has its own.
 USERLAND_RANLIB  := $(REPO_ROOT)/build/llvm/bin/llvm-ranlib
 USERLAND_OBJCOPY := $(REPO_ROOT)/build/llvm/bin/llvm-objcopy
 USERLAND_OBJDUMP := $(REPO_ROOT)/build/llvm/bin/llvm-objdump
-USERLAND_READELF := $(REPO_ROOT)/build/llvm/bin/llvm-readelf
 endif

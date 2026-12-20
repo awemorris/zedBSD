@@ -235,7 +235,7 @@ static const struct fe_type *parse_enum(struct fe_ctx *ctx);
 static struct fe_declarator *parse_declarator(struct fe_ctx *ctx, int allow_abstract, int allow_named);
 static struct fe_declarator *parse_declarator_nested(struct fe_ctx *ctx, int allow_abstract, int allow_named);
 static struct fe_declarator *parse_declarator_with_label(struct fe_ctx *ctx);
-static int parse_asm_string(struct fe_ctx *ctx, const char *context, const char **text);
+static int parse_asm_string(struct fe_ctx *ctx, const char *context, int is_file_scope, const char **text);
 static int parse_toplevel_asm(struct fe_ctx *ctx);
 static int parse_pointers(struct fe_ctx *ctx, struct fe_declarator *declarator);
 static int parse_suffixes(struct fe_ctx *ctx, struct fe_declarator *declarator);
@@ -3036,7 +3036,7 @@ parse_declarator_with_label(
 	has_label = token_is_keyword(ctx, 0, FE_KW_ASM);
 	if (has_label != 0) {
 		fe_advance(&ctx->lexer);
-		status = parse_asm_string(ctx, "the asm label", &declarator->asm_name);
+		status = parse_asm_string(ctx, "the asm label", 0, &declarator->asm_name);
 		if (status != 0)
 			return NULL;
 
@@ -3060,6 +3060,7 @@ static int
 parse_asm_string(
 	struct fe_ctx *ctx,
 	const char *context,
+	int is_file_scope,
 	const char **text)
 {
 	const struct fe_token *token;
@@ -3088,6 +3089,13 @@ parse_asm_string(
 	*text = pp_intern(ctx->pp, (const char *)token->bytes, token->element_count - 1);
 	fe_advance(&ctx->lexer);
 
+	/* Operands and clobbers belong to the asm statement of a function body. */
+	token = fe_peek(&ctx->lexer, 0);
+	if (is_file_scope != 0 && token->kind == FE_T_PUNCT && (token->punct == FE_P_COLON || token->punct == FE_P_COLONCOLON)) {
+		zc_error(ctx->diag, &token->loc, "extended asm is only allowed inside a function");
+		return -1;
+	}
+
 	/* The closing parenthesis ends the text. */
 	status = fe_expect_punct(&ctx->lexer, FE_P_RPAREN, context);
 	if (status == 0)
@@ -3108,7 +3116,7 @@ parse_toplevel_asm(
 
 	/* Takes the asm word, the text in parentheses and the semicolon. */
 	fe_advance(&ctx->lexer);
-	status = parse_asm_string(ctx, "the asm declaration", &text);
+	status = parse_asm_string(ctx, "the asm declaration", 1, &text);
 	if (status != 0) {
 		skip_declaration(ctx);
 		return -1;

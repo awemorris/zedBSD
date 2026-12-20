@@ -81,6 +81,8 @@ enum x64_op {
 	/* Atomics and thread-local storage for C11 (selected only by the C11 lowering). */
 	X64_XCHG, X64_LOCK_XADD, X64_LOCK_CMPXCHG, X64_LOCK_ADD, X64_LOCK_AND, X64_LOCK_OR, X64_LOCK_XOR,
 	X64_MFENCE, X64_TLS_GD, X64_FS_BASE,
+	/* An inline assembly statement: no operands; cg_inst.inline_asm describes it. */
+	X64_ASM,
 	X64_OP_LIMIT
 };
 
@@ -228,6 +230,14 @@ const char *x64_register_name(cg_reg reg, unsigned size);
  * Returns the AT&T mnemonic of an instruction with its size suffix.
  */
 const char *x64_mnemonic(const struct cg_inst *inst);
+
+/*
+ * Writes an inline assembly statement: nothing for an empty text; else a
+ * tab, the text (expanded unless basic: %% is one %, and an optional
+ * modifier k, q, w, b or c and an operand number write that operand) and
+ * a newline unless the text already ends with one.
+ */
+void x64_emit_asm(const struct cg_asm *inline_asm, struct zc_buf *out);
 
 /* The tables the target layer registers (x64_isel.c defines the first, x64_enc.c the second). */
 extern const struct cg_target_ops x64_cg_target_ops;

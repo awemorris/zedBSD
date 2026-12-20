@@ -17,6 +17,7 @@
 #include "net/net.h"
 #include "base/os-error.h"
 #include "base/stats.h"
+#include "base/os-time.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -257,7 +258,8 @@ static const struct bind_interface *const window_interfaces[BIND_INTERFACES] = {
 
 static int window_script_run(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int kind);
 static int window_checkpoint_run(struct bind_window *window);
-static int window_run_source(struct bind_window *window, const uint16_t *source, size_t length, int kind, const char *url, vm_value *completion, struct js_syntax_error *syntax, int *rejected);
+static int window_run_source(struct bind_window *window, const uint16_t *source, size_t length, int kind, const char *url, vm_value *completion);
+static int window_throw_syntax(struct vm_realm *realm, const struct js_syntax_error *syntax, vm_value metadata);
 static int window_script_muted(struct bind_window *window, const char *url);
 static struct vm_cell *window_exception_cell(vm_value value);
 static int window_report_event(struct bind_window *window, vm_value exception, vm_value source, const struct wb_buffer *message, uint32_t line, uint32_t column, int *canceled);
@@ -434,6 +436,44 @@ bind_window_set_time(
 	/* The time only moves forward. */
 	if (now > window->now)
 		window->now = now;
+
+	/* Where the live clock counts from: the window's time as of now. */
+	window->base_now = window->now;
+	window->base_ns = wb_os_monotonic_ns();
+}
+
+/*
+ * The time a script reads: the window's time plus the whole milliseconds
+ * that passed since it was last given (a task that runs long still sees
+ * time pass), and never less than what was last read.  The window's own time
+ * stays as the task began.
+ */
+double
+bind_window_current_time(
+	struct bind_window *window)
+{
+	uint64_t mono;
+	double now;
+	double live;
+
+	/* The time the page gave the window. */
+	now = window->now;
+
+	/* The time that has passed since the window was last given its time, in whole milliseconds. */
+	if (window->base_ns != 0) {
+		mono = wb_os_monotonic_ns();
+		if (mono > window->base_ns) {
+			live = window->base_now + (double)((mono - window->base_ns) / 1000000U);
+			if (live > now)
+				now = live;
+		}
+	}
+
+	/* The time only moves forward. */
+	if (window->clock_seen > now)
+		now = window->clock_seen;
+	window->clock_seen = now;
+	return now;
 }
 
 /*
@@ -650,8 +690,9 @@ bind_window_set_current_script(
  * Runs a classic script's source text in the window, then a microtask
  * checkpoint.
  *
- * A syntax error or an exception is reported to the console, as a browser
- * reports an uncaught error, and is not a failure; name says where the
+ * A syntax error or an exception is reported as an uncaught exception (an
+ * error event at the window, then the console unless it is canceled), and
+ * is not a failure; name says where the
  * script came from.  Returns 0, or ENOMEM.
  */
 int
@@ -789,28 +830,18 @@ window_script_run(
 	const char *name,
 	int kind)
 {
-	struct js_syntax_error syntax;
-	struct wb_buffer line;
 	vm_value completion;
 	int64_t started;
-	int rejected;
 	int status;
 
 	/* Runs the script, and tells the host how long that took. */
 	started = wb_stats_now_us();
-	status = window_run_source(window, source, length, kind, name, &completion, &syntax, &rejected);
+	status = window_run_source(window, source, length, kind, name, &completion);
 	if (!window->detached && window->host.script_time != NULL)
 		window->host.script_time(window->host.context, name, kind == WINDOW_SCRIPT_INLINE, wb_stats_now_us() - started);
 
-	/* A script that does not parse, or uses what the engine does not support yet, is reported. */
-	if (status == EINVAL && rejected) {
-		wb_buffer_init(&line);
-		status = wb_buffer_printf(&line, "Uncaught SyntaxError: %s (%s:%u:%u)", syntax.message, name,
-					  (unsigned)syntax.line, (unsigned)syntax.column);
-		if (status == 0)
-			bind_console(window, BIND_CONSOLE_ERROR, wb_buffer_string(&line));
-		wb_buffer_release(&line);
-	} else if (status == VM_THROWN) {
+	/* An exception, a script's syntax error among them, is reported and cleared. */
+	if (status == VM_THROWN) {
 		/* An exception is reported and cleared. */
 		window_report_exception(window, window->realm->exception);
 		window->realm->exception = VM_VALUE_UNDEFINED;
@@ -1494,6 +1525,7 @@ cleanup:
  *
  * An inline script's metadata names the Document's URL; an external one's names url, and is muted
  * for the page unless the URL is of the Document's origin.  A script of unknown origin has none.
+ * A source that does not compile throws its SyntaxError from the place the parser found, with the same metadata.
  */
 static int
 window_run_source(
@@ -1502,10 +1534,10 @@ window_run_source(
 	size_t length,
 	int kind,
 	const char *url,
-	vm_value *completion,
-	struct js_syntax_error *syntax,
-	int *rejected)
+	vm_value *completion)
 {
+	struct js_syntax_error syntax;
+	vm_value metadata;
 	struct vm_realm *realm;
 	struct vm_function *function;
 	struct vm_script_source *origin;
@@ -1522,7 +1554,6 @@ window_run_source(
 
 	/* A retired owner cannot compile or run saved source. */
 	*completion = VM_VALUE_UNDEFINED;
-	*rejected = 0;
 	if (window->detached)
 		return 0;
 
@@ -1544,21 +1575,8 @@ window_run_source(
 		registered++;
 	}
 
-	/* The ordinary production parser and compiler remain unchanged. */
-	status = js_parse(source, length, 0, &program, syntax);
-	if (status != 0) {
-		*rejected = status == EINVAL;
-		goto cleanup;
-	}
-	status = js_compile(realm, &program, &function, syntax);
-	js_program_release(&program);
-	if (status != 0) {
-		*rejected = status == EINVAL;
-		goto cleanup;
-	}
-	roots[1] = &function->object.cell;
-
 	/* Only a script whose origin is known gets source metadata. */
+	metadata = VM_VALUE_UNDEFINED;
 	if (kind != WINDOW_SCRIPT_UNKNOWN) {
 		/* An inline script is named by the Document's URL, rather than its base; an external one by its own. */
 		flags = 0;
@@ -1588,10 +1606,25 @@ window_run_source(
 			goto cleanup;
 		}
 		roots[2] = &origin->cell;
-
-		/* The immutable opaque value is attached before code can create any nested closures. */
-		function->source = vm_value_cell(origin);
+		metadata = vm_value_cell(origin);
 	}
+
+	/* The ordinary production parser and compiler remain unchanged. */
+	status = js_parse(source, length, 0, &program, &syntax);
+	if (status == 0) {
+		status = js_compile(realm, &program, &function, &syntax);
+		js_program_release(&program);
+	}
+	if (status == EINVAL) {
+		status = window_throw_syntax(realm, &syntax, metadata);
+		goto cleanup;
+	}
+	if (status != 0)
+		goto cleanup;
+	roots[1] = &function->object.cell;
+
+	/* The immutable opaque value is attached before code can create any nested closures. */
+	function->source = metadata;
 
 	/* Classic top-level this remains the real Window global. */
 	status = vm_call(realm, vm_value_cell(function), vm_value_cell(realm->global), NULL, 0, completion);
@@ -1610,6 +1643,38 @@ cleanup:
 
 	/* Succeeded: source ran through the ordinary VM with its actual defining context. */
 	return 0;
+}
+
+/*
+ * Throws the SyntaxError of a classic script that does not compile (what the engine does not support yet
+ * included), from the place the parser found in the script whose metadata is given.
+ */
+static int
+window_throw_syntax(
+	struct vm_realm *realm,
+	const struct js_syntax_error *syntax,
+	vm_value metadata)
+{
+	int status;
+
+	/* The error object. */
+	status = vm_throw_error(realm, VM_ERROR_SYNTAX, syntax->message);
+	if (status != VM_THROWN)
+		return status;
+
+	/* A failure with no place is reported at the script's start. */
+	realm->throw_value = realm->exception;
+	realm->throw_source = metadata;
+	realm->throw_line = 1;
+	realm->throw_column = 1;
+	if (syntax->line != 0) {
+		realm->throw_line = syntax->line;
+		realm->throw_column = syntax->column;
+	}
+	realm->throw_stack[0] = '\0';
+
+	/* Succeeded: the error is the realm's exception. */
+	return VM_THROWN;
 }
 
 /*

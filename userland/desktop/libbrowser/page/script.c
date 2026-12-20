@@ -18,6 +18,7 @@
  */
 
 #include "page/page.h"
+#include "base/encoding.h"
 #include "bind/internal.h"
 #include "base/os-file.h"
 #include "base/os-time.h"
@@ -71,6 +72,12 @@ struct page_script {
 	/* A module script: SCRIPT_MODULE_INLINE or SCRIPT_MODULE_EXTERNAL (0 is a classic script). */
 	int module;
 	int ordered;
+
+	/* A parser-inserted async external classic script: it runs once the parse ends, and the window's load waits for it. */
+	int delays_load;
+
+	/* Why a failed entry failed (an errno value; 0 is not known), for the console. */
+	int fail_error;
 };
 
 /*
@@ -80,6 +87,9 @@ struct page_script {
  * sends and keeps for it (a NET_CREDENTIALS_*).
  */
 #define SCRIPT_ORIGIN_MAX 512
+
+/* The most units of a charset attribute that name an encoding. */
+#define SCRIPT_LABEL_MAX 64U
 
 struct script_access {
 	int own;
@@ -154,12 +164,12 @@ static int script_url_set(void *context, const char *href, size_t length);
 static int script_cookie_get(void *context, struct wb_buffer *out);
 static int script_cookie_set(void *context, const char *text, size_t length);
 static int script_attribute(struct page *page, const struct dom_element *element, const char *name, struct dom_attribute **attribute);
-static int script_run_file(struct page *page, const struct vm_string *src, int *failed);
+static int script_run_file(struct page *page, struct dom_element *element, const struct vm_string *src, int *failed);
 static int script_range_equal_folded(const struct vm_string *string, size_t start, size_t end, const char *ascii);
 static int script_kind(const struct dom_element *script);
 static int script_request(void *context, const struct bind_request *request, bind_request_done done, void *done_context, void **handle);
 static void script_request_cancel(void *context, void *handle);
-static int script_fetch_file(struct page *page, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url);
+static int script_fetch_file(struct page *page, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime);
 static int script_location_url(const char *location, struct wb_buffer *out);
 static int script_scan_starts(const unsigned char *bytes, size_t length, size_t at, const char *lower);
 static size_t script_scan_find(const unsigned char *bytes, size_t length, size_t at, const char *lower);
@@ -183,9 +193,9 @@ static int script_checkpoint(void *context);
 static int script_document_write(void *context, const uint16_t *units, size_t length);
 static int script_walk_inserted(struct page *page, struct bind_window *window, struct dom_node *node, int depth);
 static int script_prepare_dynamic(struct page *page, struct bind_window *window, struct dom_element *script);
-static int script_prepare_external(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src);
+static int script_prepare_external(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src, int parser_async);
 static int script_prepare_module(struct page *page, struct bind_window *window, struct dom_element *script, const struct dom_attribute *src);
-static int script_decode(struct page_script *entry, const unsigned char *bytes, size_t length);
+static int script_decode(struct page_script *entry, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
 static int script_run_ready(struct page *page);
 static int script_finish(struct page_script *entry, struct bind_window *window);
 static struct bind_window *script_entry_window(struct page_script *entry);
@@ -686,7 +696,7 @@ script_fetch_sync(
 	page = context;
 	if (page->base == NULL)
 		return EINVAL;
-	return page_fetch_now(page, href, NET_FETCH_SCRIPT_API, bytes, final_url, NULL);
+	return page_fetch_now(page, href, NET_FETCH_SCRIPT_API, bytes, final_url, NULL, NULL);
 }
 
 /* Tells the console why a script's request was refused. */
@@ -1182,12 +1192,16 @@ page_run_script_element(
 			return error;
 		}
 
+		/* A parser-inserted external classic script with async is fetched while the parse goes on and runs after it. */
+		if (async != NULL)
+			return script_prepare_external(page, page->window, script, src->value, 1);
+
 		/* The element hears error when its script could not be fetched, otherwise load after it ran; it is rooted, as the script may remove it. A fatal external-script failure must also stop the parser. */
 		error = vm_heap_add_root(page->heap, (struct vm_cell **)&script);
 		if (error != 0)
 			return error;
 		bind_window_set_current_script(page->window, &script->node);
-		error = script_run_file(page, src->value, &failed);
+		error = script_run_file(page, script, src->value, &failed);
 		bind_window_set_current_script(page->window, NULL);
 		if (error == 0 && !page->window->detached)
 			error = bind_fire_event(page->window, &script->node, failed ? "error" : "load", 0, &canceled);
@@ -1282,8 +1296,14 @@ script_document_write(
 	struct page *page;
 	int error;
 
-	/* Late writes need a script-created parser, outside this implementation. */
+	/* A file's script that runs after the parse ignores the write, as the standard's counter says. */
 	page = context;
+	if (page->parser == NULL && page->ignore_writes > 0) {
+		bind_console(page->window, BIND_CONSOLE_WARN, "document.write was ignored: a script that runs after the parse cannot write into the document");
+		return 0;
+	}
+
+	/* Late writes need a script-created parser, outside this implementation. */
 	if (page->parser == NULL)
 		return ENOTSUP;
 
@@ -1471,7 +1491,7 @@ script_prepare_dynamic(
 	/* External dynamic scripts are fetched now and run in a later task. */
 	if (src != NULL) {
 		wb_units_release(&text);
-		return script_prepare_external(page, window, script, src->value);
+		return script_prepare_external(page, window, script, src->value, 0);
 	}
 
 	/* An inline dynamic script runs synchronously during its insertion, under a copy of the page's name. */
@@ -1496,25 +1516,29 @@ script_prepare_dynamic(
 	return error;
 }
 
-/* Makes an entry for an external dynamic script and starts or performs its fetch. */
+/* Makes an entry for an external dynamic script (or a parser-inserted async one) and starts or performs its fetch. */
 static int
 script_prepare_external(
 	struct page *page,
 	struct bind_window *window,
 	struct dom_element *script,
-	const struct vm_string *src)
+	const struct vm_string *src,
+	int parser_async)
 {
+	const struct page_prefetched *ahead;
 	struct page_script *entry;
 	struct wb_buffer href;
 	struct wb_buffer location;
 	struct wb_buffer bytes;
 	struct wb_buffer final;
+	struct wb_buffer content_type;
 	struct page_script *last;
 	struct net_url base;
 	struct net_url parsed;
 	char *location_final;
 	int remote;
 	int blank;
+	int unresolved;
 	int status;
 	int error;
 
@@ -1527,6 +1551,7 @@ script_prepare_external(
 	entry->document = script->node.document;
 	entry->ordered = (script->node.flags & DOM_NODE_SCRIPT_ORDERED) != 0 &&
 	    dom_attribute_ascii(script, "async") == NULL;
+	entry->delays_load = parser_async;
 	wb_units_init(&entry->source);
 	wb_buffer_init(&href);
 	wb_buffer_init(&location);
@@ -1556,8 +1581,17 @@ script_prepare_external(
 	}
 	net_url_release(&base);
 	net_url_release(&parsed);
+
+	/* A source that is no URL is a script that fails to load: its element hears error, and the parse goes on. */
+	unresolved = 0;
+	if (error != 0 && error != ENOMEM) {
+		entry->fail_error = error;
+		unresolved = 1;
+		blank = 1;
+		error = 0;
+	}
 	if (error == 0) {
-		entry->location = strdup(blank ? "" : wb_buffer_string(&location));
+		entry->location = strdup(unresolved ? wb_buffer_string(&href) : blank ? "" : wb_buffer_string(&location));
 		if (entry->location == NULL)
 			error = ENOMEM;
 	}
@@ -1588,18 +1622,40 @@ script_prepare_external(
 
 	/* Web URLs use the page's asynchronous loader; local bytes are ready for the next checkpoint. */
 	remote = net_loader_takes(entry->location);
+	ahead = NULL;
+	if (parser_async && !blank && window == page->window)
+		ahead = page_prefetched_find(page, entry->location);
 	if (blank) {
 		entry->failed = 1;
+		entry->ready = 1;
+	} else if (ahead != NULL) {
+		/* A script the view fetched ahead ends as its fetch ended, without the network. */
+		if (ahead->error != 0 || ahead->status < 200 || ahead->status > 299) {
+			entry->failed = 1;
+			entry->fail_error = ahead->error != 0 ? ahead->error : EINVAL;
+		} else {
+			error = script_decode(entry, ahead->bytes.data, ahead->bytes.length, wb_buffer_string(&ahead->mime), ahead->mime.length);
+			if (error == 0 && ahead->final_url != NULL) {
+				location_final = strdup(ahead->final_url);
+				if (location_final == NULL) {
+					error = ENOMEM;
+				} else {
+					free(entry->location);
+					entry->location = location_final;
+				}
+			}
+		}
 		entry->ready = 1;
 	} else if (page->loader != NULL && remote) {
 		error = net_loader_client_send(page_client(page), entry->location, NET_FETCH_SCRIPT, NULL, script_arrived, entry, &entry->request);
 	} else {
 		wb_buffer_init(&final);
-		error = page_fetch_now(page, entry->location, NET_FETCH_SCRIPT, &bytes, &final, &status);
+		wb_buffer_init(&content_type);
+		error = page_fetch_now(page, entry->location, NET_FETCH_SCRIPT, &bytes, &final, &content_type, &status);
 		if (error == 0 && (status < 200 || status > 299))
 			error = EINVAL;
 		if (error == 0)
-			error = script_decode(entry, bytes.data, bytes.length);
+			error = script_decode(entry, bytes.data, bytes.length, wb_buffer_string(&content_type), content_type.length);
 
 		/* The script is of the URL its response came from, after the redirects (none when that is not known). */
 		if (error == 0) {
@@ -1612,6 +1668,7 @@ script_prepare_external(
 			}
 		}
 		wb_buffer_release(&final);
+		wb_buffer_release(&content_type);
 		entry->ready = 1;
 	}
 
@@ -1619,6 +1676,7 @@ script_prepare_external(
 	if (error != 0) {
 		entry->failed = 1;
 		entry->ready = 1;
+		entry->fail_error = error;
 		if (error == ENOMEM) {
 			wb_buffer_release(&href);
 			wb_buffer_release(&location);
@@ -1689,23 +1747,67 @@ script_prepare_module(
 	return 0;
 }
 
-/* Decodes one external script as UTF-8, dropping its byte order mark. */
+/* Decodes one external script in the encoding its bytes, its Content-Type, its element and its document give it. */
 static int
 script_decode(
 	struct page_script *entry,
 	const unsigned char *bytes,
-	size_t length)
+	size_t length,
+	const char *mime,
+	size_t mime_length)
 {
 	int error;
 
-	/* Drops the UTF-8 byte order mark. */
-	if (length >= 3 && bytes[0] == 0xefU && bytes[1] == 0xbbU && bytes[2] == 0xbfU) {
-		bytes += 3;
-		length -= 3;
+	/* The script engine takes UTF-16 units. */
+	error = page_script_decode_text(entry->element, mime, mime_length, bytes, length, &entry->source);
+	return error;
+}
+
+/*
+ * Decodes the bytes of a classic script.
+ *
+ * The encoding is the first of: a byte order mark, the charset of the
+ * Content-Type, the charset attribute of the script element, and the
+ * encoding of the element's document (the HTML Standard's "fetch a classic
+ * script").  The mark is not part of the text.
+ */
+int
+page_script_decode_text(
+	const struct dom_element *element,
+	const char *mime,
+	size_t mime_length,
+	const unsigned char *bytes,
+	size_t length,
+	struct wb_units *out)
+{
+	struct vm_string *label;
+	uint16_t token[SCRIPT_LABEL_MAX];
+	size_t index;
+	int encoding;
+	int used;
+	int error;
+
+	/* The charset of the Content-Type. */
+	encoding = wb_encoding_from_content_type(mime, mime_length);
+
+	/* The charset attribute of the element. */
+	if (encoding == WB_ENCODING_NONE && element != NULL) {
+		label = dom_attribute_ascii(element, "charset");
+		if (label != NULL && label->length <= SCRIPT_LABEL_MAX) {
+			for (index = 0; index < label->length; index++)
+				token[index] = vm_string_at(label, index);
+			encoding = wb_encoding_from_label(token, label->length);
+		}
 	}
 
-	/* The script engine takes UTF-16 units. */
-	error = wb_utf8_to_units(bytes, length, &entry->source);
+	/* The encoding of the element's document. */
+	if (encoding == WB_ENCODING_NONE && element != NULL && element->node.document != NULL)
+		encoding = element->node.document->character_set;
+
+	/* UTF-8 when nothing says; a byte order mark wins over all of them and is dropped. */
+	if (encoding == WB_ENCODING_NONE)
+		encoding = WB_ENCODING_UTF_8;
+	error = wb_encoding_decode(encoding, bytes, length, out, &used);
 	return error;
 }
 
@@ -1732,6 +1834,10 @@ script_run_ready(
 	for (index = 0; index < page->scripts.count && error == 0; index++) {
 		entry = *(struct page_script **)wb_vector_at(&page->scripts, index);
 		if (entry->done || !entry->ready)
+			continue;
+
+		/* A parser-inserted async script waits until the parse ends. */
+		if (entry->delays_load && entry->page->parser != NULL)
 			continue;
 
 		/* A script whose window is gone is dropped without running. */
@@ -1848,10 +1954,19 @@ script_finish(
 		wb_buffer_init(&url);
 		error = script_location_url(entry->location, &url);
 		if (error == 0) {
+			/* document.write is ignored while a file's script runs after the parse. */
+			entry->page->ignore_writes++;
 			bind_window_set_current_script(window, &entry->element->node);
 			error = bind_run_script_external(window, entry->source.data, entry->source.length, wb_buffer_string(&url));
 			bind_window_set_current_script(window, NULL);
+			entry->page->ignore_writes--;
 		}
+		wb_buffer_release(&url);
+	} else if (entry->module == 0) {
+		/* The console says which script could not load, and why. */
+		wb_buffer_init(&url);
+		if (wb_buffer_printf(&url, "Failed to load the script %s: %s", entry->location, wb_os_error_text(entry->fail_error != 0 ? entry->fail_error : EINVAL)) == 0)
+			bind_console(window, BIND_CONSOLE_ERROR, wb_buffer_string(&url));
 		wb_buffer_release(&url);
 	}
 	event_type = "load";
@@ -1875,6 +1990,7 @@ script_arrived(
 {
 	const struct net_response *response;
 	struct page_script *entry;
+	struct page *page;
 	char *location;
 	int error;
 
@@ -1897,13 +2013,41 @@ script_arrived(
 
 	/* Decodes a successful response, or records a load failure. */
 	if (error == 0)
-		error = script_decode(entry, response->body.data, response->body.length);
-	if (error != 0)
+		error = script_decode(entry, response->body.data, response->body.length, wb_buffer_string(&response->content_type), response->content_type.length);
+	if (error != 0) {
 		entry->failed = 1;
+		entry->fail_error = error;
+	}
 	entry->ready = 1;
 
-	/* Loader callbacks are task boundaries. */
-	(void)script_run_ready(entry->page);
+	/* Loader callbacks are task boundaries; a load held back for an async script goes on once it ran. */
+	page = entry->page;
+	(void)script_run_ready(page);
+	(void)page_fire_load_resume(page);
+}
+
+/* Runs the scripts that are ready: the parser-inserted async ones that waited for the parse to end. */
+int
+page_scripts_run_ready(
+	struct page *page)
+{
+	return script_run_ready(page);
+}
+
+/* Tells whether a parser-inserted async script has not run yet (the window's load waits for it). */
+int
+page_scripts_pending(
+	const struct page *page)
+{
+	const struct page_script *entry;
+	size_t index;
+
+	for (index = 0; index < page->scripts.count; index++) {
+		entry = *(struct page_script **)wb_vector_at(&page->scripts, index);
+		if (entry->delays_load && !entry->done)
+			return 1;
+	}
+	return 0;
 }
 
 /* Releases one dynamic script entry. */
@@ -2813,6 +2957,7 @@ script_attribute(
 static int
 script_run_file(
 	struct page *page,
+	struct dom_element *element,
 	const struct vm_string *src,
 	int *failed)
 {
@@ -2820,10 +2965,9 @@ script_run_file(
 	struct wb_buffer location;
 	struct wb_buffer path;
 	struct wb_buffer bytes;
+	struct wb_buffer mime;
 	struct wb_buffer line;
 	struct wb_units units;
-	const unsigned char *data;
-	size_t length;
 	int error;
 
 	/* The src as UTF-8, and the bytes of the file or data: URL it names; location is the URL they came from. */
@@ -2832,6 +2976,7 @@ script_run_file(
 	wb_buffer_init(&location);
 	wb_buffer_init(&path);
 	wb_buffer_init(&bytes);
+	wb_buffer_init(&mime);
 	wb_buffer_init(&line);
 	wb_units_init(&units);
 	error = vm_string_to_utf8(src, &href);
@@ -2842,7 +2987,7 @@ script_run_file(
 	if (error == 0 && page_url_blank(wb_buffer_string(&href)))
 		error = EINVAL;
 	if (error == 0)
-		error = script_fetch_file(page, wb_buffer_string(&href), &bytes, &location);
+		error = script_fetch_file(page, wb_buffer_string(&href), &bytes, &location, &mime);
 
 	/*
 	 * The script is named by the URL its response came from, after the redirects (an empty name when that is
@@ -2853,17 +2998,9 @@ script_run_file(
 	else if (error == 0)
 		error = script_location_url(wb_buffer_string(&location), &path);
 
-	/* The bytes, as UTF-8 text without a byte order mark. */
-	data = bytes.data;
-	length = bytes.length;
-	if (error == 0 && length >= 3 && data[0] == 0xefU && data[1] == 0xbbU && data[2] == 0xbfU) {
-		data += 3;
-		length -= 3;
-	}
-
-	/* The text as UTF-16. */
+	/* The bytes as text, in the encoding they, their Content-Type, the element or the document give them. */
 	if (error == 0)
-		error = wb_utf8_to_units(data, length, &units);
+		error = page_script_decode_text(element, wb_buffer_string(&mime), mime.length, bytes.data, bytes.length, &units);
 
 	/* The script runs, or the console says why it could not load (failed tells the caller which). */
 	if (error == 0) {
@@ -2880,6 +3017,7 @@ script_run_file(
 	wb_buffer_release(&location);
 	wb_buffer_release(&path);
 	wb_buffer_release(&bytes);
+	wb_buffer_release(&mime);
 	wb_buffer_release(&line);
 	wb_units_release(&units);
 	if (error != 0 && getenv("BROWSER_STACK") != NULL)
@@ -2942,7 +3080,8 @@ script_location_url(
 
 /*
  * Reads a parser-blocking script's bytes: the ones fetched before the document was parsed, or else at once.
- * The URL the response came from after its redirects goes to final_url (left empty when it is not known).
+ * The URL the response came from after its redirects goes to final_url (left empty when it is not known),
+ * and its Content-Type to mime (empty for a local file or a data: URL).
  * A response whose status is not ok is EINVAL.
  */
 static int
@@ -2950,7 +3089,8 @@ script_fetch_file(
 	struct page *page,
 	const char *href,
 	struct wb_buffer *bytes,
-	struct wb_buffer *final_url)
+	struct wb_buffer *final_url,
+	struct wb_buffer *mime)
 {
 	const struct page_prefetched *entry;
 	struct wb_buffer location;
@@ -2972,10 +3112,15 @@ script_fetch_file(
 		if (entry->status < 200 || entry->status > 299)
 			return EINVAL;
 
-		/* Its bytes, copied for the caller, and the URL they came from. */
+		/* Its bytes, copied for the caller, and their Content-Type. */
 		error = wb_buffer_append(bytes, entry->bytes.data, entry->bytes.length);
 		if (error != 0)
 			return error;
+		error = wb_buffer_append(mime, entry->mime.data, entry->mime.length);
+		if (error != 0)
+			return error;
+
+		/* The URL they came from. */
 		if (entry->final_url != NULL) {
 			error = wb_buffer_append_string(final_url, entry->final_url);
 			if (error != 0)
@@ -2987,7 +3132,7 @@ script_fetch_file(
 	}
 
 	/* Any other (a local file, or one the scan did not find) is read now: a web one through the loader, waited for. */
-	error = page_fetch_now(page, href, NET_FETCH_SCRIPT, bytes, final_url, &status);
+	error = page_fetch_now(page, href, NET_FETCH_SCRIPT, bytes, final_url, mime, &status);
 	if (error != 0)
 		return error;
 	if (status < 200 || status > 299)
@@ -3486,7 +3631,7 @@ page_deferred_run(
 		if (error != 0)
 			return error;
 		bind_window_set_current_script(page->window, &script->node);
-		error = script_run_file(page, src->value, &failed);
+		error = script_run_file(page, script, src->value, &failed);
 		bind_window_set_current_script(page->window, NULL);
 		if (error == 0 && !page->window->detached)
 			error = bind_fire_event(page->window, &script->node, failed ? "error" : "load", 0, &canceled);

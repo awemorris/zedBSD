@@ -261,6 +261,9 @@ parse_statement_nested(
 		case FE_KW_DEFAULT:
 			stmt = parse_labeled(ctx, 0, NULL);
 			return stmt;
+		case FE_KW_ASM:
+			stmt = fe_parse_asm_statement(ctx);
+			return stmt;
 		default:
 			break;
 		}
@@ -1599,6 +1602,9 @@ dump_stmt(
 		zc_buf_puts(out, "(default ");
 		dump_stmt(stmt->body, depth + 1, out);
 		zc_buf_putc(out, ')');
+		break;
+	case FE_S_ASM:
+		fe_asm_dump(stmt->inline_asm, out);
 		break;
 	case FE_S_OMP:
 		fe_omp_dump(stmt->omp, out);

@@ -564,6 +564,59 @@ test_frame_roundtrip(void)
 	fclose(log);
 }
 
+/* Five asm inputs, to build a statement past the operand limit. */
+#define ASM_FIVE_INPUTS "in r.i32 v1, in r.i32 v1, in r.i32 v1, in r.i32 v1, in r.i32 v1, "
+
+/*
+ * Checks that every form of inline assembly reads, verifies, prints as the
+ * text below and reads again as itself.
+ */
+static void
+test_asm_roundtrip(void)
+{
+	static const char text[] =
+		"func $f global (i32 v1, i64 v2) -> void {\n"
+		"  slot s0 size 4 align 4 taken\n"
+		"  slot s1 size 4 align 4 taken\n"
+		"  slot s2 size 8 align 8 taken\n"
+		"b0:\n"
+		"  v3 = slotaddr s0\n"
+		"  v4 = slotaddr s1\n"
+		"  v5 = slotaddr s2\n"
+		"  asm \"cpuid\" (out a.i32 [v3], out b.i32 [v4], in a.i32 v1, in c.i32 0) !volatile\n"
+		"  asm \"\" () memory !volatile\n"
+		"  asm \"pause\" () basic !volatile\n"
+		"  asm \"movq %1, %0\" (out& r.i64 [v5], in r.i64 v2, in m.void [v5]) clobber(\"rbx\", \"xmm1\")\n"
+		"  ret\n"
+		"}\n";
+	struct zc_buf first;
+	struct zc_buf second;
+	int status;
+
+	/* The text reads and verifies, and prints as itself. */
+	status = read_and_print(&zc_target_x86_64, text, sizeof(text) - 1, &first);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return;
+
+	CHECK_U64(first.length, sizeof(text) - 1);
+	if (first.length == sizeof(text) - 1)
+		CHECK_MEM(first.data, text, first.length);
+
+	/* The printed text reads and prints as itself. */
+	status = read_and_print(&zc_target_x86_64, (const char *)first.data, first.length, &second);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		CHECK_U64(second.length, first.length);
+		if (second.length == first.length)
+			CHECK_MEM(second.data, first.data, first.length);
+
+		zc_buf_free(&second);
+	}
+
+	zc_buf_free(&first);
+}
+
 /* Checks parse errors. */
 static void
 test_parse_errors(void)
@@ -596,7 +649,7 @@ test_parse_errors(void)
 		{ "result of br", "func $f global () -> void {\nb0:\n  v1 = br b0\n}\n", 0, "gives no result" },
 		{ "missing result", "func $f global (i32 v1) -> void {\nb0:\n  add.i32 v1, v1\n  ret\n}\n", 0, "needs a result register" },
 		{ "only a comment", "; nothing here\n", 0, "no declarations" },
-		{ "volatile add", "func $f global (i32 v1) -> void {\nb0:\n  v2 = add.i32 v1, v1 !volatile\n  ret\n}\n", 0, "only a load or a store" },
+		{ "volatile add", "func $f global (i32 v1) -> void {\nb0:\n  v2 = add.i32 v1, v1 !volatile\n  ret\n}\n", 0, "only a load, a store or an asm" },
 		{ "open function", "func $f global () -> void {\nb0:\n  ret\n", 0, "ends inside a function body" },
 		{ "pointer too long", "declare func $g\nobject $o size 4 align 4 global {\n  ptr $g+0\n}\n", 0, "does not fit" },
 		{ "wide case", "func $f global (i8 v1) -> void {\nb0:\n  switch.i8 v1 [300: b0] default b0\n}\n", 0, "does not fit the type" },
@@ -610,7 +663,12 @@ test_parse_errors(void)
 		{ "huge parameter register", "func $f global (i32 v99999) -> void {\nb0:\n  ret\n}\n", 0, "parameter register must be v1 or a larger number" },
 		{ "memory order", "func $f global (i64 v1) -> void {\nb0:\n  v2 = atomic.load.i32 [v1] mostly\n  ret\n}\n", 0, "memory order" },
 		{ "void returns a value", "func $f global () -> void {\nb0:\n  ret 1\n}\n", 0, "returns no value" },
-		{ "aggregate return", "declare func $g\nfunc $f global () -> void {\nb0:\n  call.blk $g()\n  ret\n}\n", 0, "needs ret" }
+		{ "aggregate return", "declare func $g\nfunc $f global () -> void {\nb0:\n  call.blk $g()\n  ret\n}\n", 0, "needs ret" },
+		{ "asm input before output", "func $f global (i32 v1, i64 v2) -> void {\nb0:\n  asm \"x\" (in r.i32 v1, out r.i32 [v2]) !volatile\n  ret\n}\n", 0, "asm outputs come before inputs" },
+		{ "asm operand type", "func $f global (i32 v1, i64 v2) -> void {\nb0:\n  asm \"x\" (in r.f80 v1) !volatile\n  ret\n}\n", 0, "expected an asm operand type" },
+		{ "asm operand letter", "func $f global (i32 v1, i64 v2) -> void {\nb0:\n  asm \"x\" (in q.i32 v1) !volatile\n  ret\n}\n", 0, "expected an asm operand letter" },
+		{ "asm open clobbers", "func $f global (i32 v1, i64 v2) -> void {\nb0:\n  asm \"x\" () clobber(\"rax\"\n  ret\n}\n", 0, "expected ')'" },
+		{ "asm too many operands", "func $f global (i32 v1, i64 v2) -> void {\nb0:\n  asm \"x\" (" ASM_FIVE_INPUTS ASM_FIVE_INPUTS ASM_FIVE_INPUTS ASM_FIVE_INPUTS ASM_FIVE_INPUTS ASM_FIVE_INPUTS "in r.i32 v1) !volatile\n  ret\n}\n", 0, "too many asm operands" }
 	};
 	struct zc_diag diag;
 	struct ir_module module;
@@ -1481,6 +1539,7 @@ main(void)
 	test_param_gaps();
 	test_const_bits();
 	test_frontend_roundtrip();
+	test_asm_roundtrip();
 	test_parse_errors();
 	test_pointer_roundtrip();
 	test_frame_roundtrip();

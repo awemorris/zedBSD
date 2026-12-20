@@ -75,6 +75,7 @@ static const char *const stats_names[] = {
 	"net.requests.count",
 	"net.dns.us",
 	"net.dns.max.us",
+	"net.dns.lookups.count",
 	"net.connect.us",
 	"net.connect.max.us",
 	"net.tls.us",

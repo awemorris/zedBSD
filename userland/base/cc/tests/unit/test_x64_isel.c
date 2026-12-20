@@ -47,7 +47,7 @@ static const char *const opcode_names[X64_OP_LIMIT] = {
 	"FLD", "FSTP", "FILD", "FISTP", "FARITH", "FCHS", "FUCOMIP", "FPOP",
 	"FNSTCW", "FLDCW",
 	"XCHG", "LOCK_XADD", "LOCK_CMPXCHG", "LOCK_ADD", "LOCK_AND", "LOCK_OR", "LOCK_XOR",
-	"MFENCE", "TLS_GD", "FS_BASE"
+	"MFENCE", "TLS_GD", "FS_BASE", "ASM"
 };
 
 /* The names of the physical registers, indexed by the register number of the target. */
@@ -3271,10 +3271,11 @@ test_operand_info_every_opcode(void)
 			printf("  in opcode %s\n", opcode_names[info_rows[row].opcode]);
 	}
 
-	/* The three that are not in the table are checked below. */
+	/* The four that are not in the table are checked below. */
 	seen[X64_CALL]++;
 	seen[X64_RET]++;
 	seen[X64_TLS_GD]++;
+	seen[X64_ASM]++;
 
 	/* Every opcode has exactly one description. */
 	for (opcode = 1;
@@ -3776,6 +3777,322 @@ test_lower_frameaddr(void)
 	expect_function("frame address", ir, "f", -1, expected);
 }
 
+/* One operand a hand-written expectation of an inline assembly statement: its kind, register, size and constant. */
+struct asm_operand_expectation {
+	enum cg_asm_kind kind;
+	cg_reg reg;
+	unsigned size;
+	int64_t imm;
+};
+
+/* Checks a CG_REG_NONE-terminated register list against the expected registers (ended by CG_REG_NONE). */
+static void
+check_asm_register_list(
+	const char *what,
+	const cg_reg *actual,
+	const cg_reg *expected)
+{
+	unsigned position;
+
+	/* Every expected register is there, in order, and nothing follows. */
+	for (position = 0;
+	     expected[position] != CG_REG_NONE;
+	     position++) {
+		CHECK_U64(actual[position], expected[position]);
+		if (actual[position] != expected[position]) {
+			printf("  in the %s list, entry %u\n", what, position);
+			return;
+		}
+	}
+
+	CHECK_U64(actual[position], CG_REG_NONE);
+}
+
+/* Lowers one function of IR text and checks its machine code, the description of its inline assembly statement and the callee-saved set. */
+static void
+expect_asm_function(
+	const char *name,
+	const char *const *ir_lines,
+	const char *function,
+	const char *const *expected_lines,
+	unsigned operand_count,
+	const struct asm_operand_expectation *operands,
+	const cg_reg *uses,
+	const cg_reg *defs,
+	const cg_reg *clobbers,
+	uint64_t callee_saved)
+{
+	struct fixture fx;
+	struct zc_buf actual;
+	struct zc_buf expected;
+	const struct cg_inst *inst;
+	const struct cg_asm *description;
+	struct cg_operand_info info;
+	unsigned number;
+
+	fixture_parse(&fx, ir_lines);
+	if (fx.parsed)
+		fixture_lower(&fx, function);
+
+	if (fx.lowered) {
+		/* The machine code, line by line. */
+		zc_buf_init(&actual);
+		zc_buf_init(&expected);
+		print_function(&actual, &fx.module, &fx.func);
+		join_lines(&expected, expected_lines);
+		zc_buf_putc(&expected, 0);
+		compare_text(name, (const char *)actual.data, (const char *)expected.data);
+		zc_buf_free(&actual);
+		zc_buf_free(&expected);
+
+		/* The description of the statement. */
+		inst = find_instruction(&fx.func, X64_ASM, 0);
+		CHECK(inst != NULL);
+		if (inst != NULL) {
+			description = inst->inline_asm;
+			CHECK(description != NULL);
+			CHECK_U64(inst->operand_count, 0);
+			CHECK_U64(description->operand_count, operand_count);
+			for (number = 0;
+			     number < operand_count && number < description->operand_count;
+			     number++) {
+				CHECK_U64(description->operands[number].kind, operands[number].kind);
+				if (operands[number].kind == CG_ASM_IMM) {
+					CHECK_I64(description->operands[number].imm, operands[number].imm);
+				} else {
+					CHECK_U64(description->operands[number].reg, operands[number].reg);
+				}
+
+				if (operands[number].kind == CG_ASM_REG)
+					CHECK_U64(description->operands[number].size, operands[number].size);
+			}
+
+			check_asm_register_list("uses", description->uses, uses);
+			check_asm_register_list("defs", description->defs, defs);
+			check_asm_register_list("clobbers", description->clobbers, clobbers);
+
+			/* The operand information of the statement is those three lists. */
+			ask_operand_info(inst, &info);
+			CHECK(info.implicit_uses == description->uses);
+			CHECK(info.implicit_defs == description->defs);
+			CHECK(info.clobbers == description->clobbers);
+		}
+
+		CHECK_U64(fx.func.used_callee_saved, callee_saved);
+	}
+
+	fixture_close(&fx);
+}
+
+/* Checks lower asm: fixed letters, the order registers are chosen in, matching inputs, constants and clobbers. */
+static void
+test_lower_asm(void)
+{
+	static const char *const fixed_ir[] = {
+		"func $f global (i32 v1) -> i32 {",
+		"  slot s0 size 4 align 4 taken",
+		"  slot s1 size 4 align 4 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  v3 = slotaddr s1",
+		"  asm \"cpuid\" (out a.i32 [v2], out b.i32 [v3], in a.i32 v1, in c.i32 0) !volatile",
+		"  v4 = load.i32 [v2+0] align 4",
+		"  v5 = load.i32 [v3+0] align 4",
+		"  v6 = add.i32 v4, v5",
+		"  ret v6",
+		"}",
+		NULL
+	};
+	static const char *const fixed_mir[] = {
+		"0: MOV v0.4, %rdi.4",
+		"0: JMP b1",
+		"1: LEA v1.8, [s0+0].8",
+		"1: LEA v2.8, [s1+0].8",
+		"1: MOV %rax.4, v0.4",
+		"1: MOV %rcx.4, $0",
+		"1: ASM",
+		"1: MOV [v1+0].4, %rax.4",
+		"1: MOV [v2+0].4, %rbx.4",
+		"1: MOV v3.4, [v1+0].4",
+		"1: MOV v4.4, [v2+0].4",
+		"1: MOV v5.4, v3.4",
+		"1: ADD v5.4, v4.4",
+		"1: MOV %rax.4, v5.4",
+		"1: RET mask=1",
+		NULL
+	};
+	static const struct asm_operand_expectation fixed_operands[4] = {
+		{ CG_ASM_REG, X64_RAX, 4, 0 }, { CG_ASM_REG, X64_RBX, 4, 0 },
+		{ CG_ASM_REG, X64_RAX, 4, 0 }, { CG_ASM_REG, X64_RCX, 4, 0 }
+	};
+	static const cg_reg fixed_uses[] = { X64_RAX, X64_RCX, CG_REG_NONE };
+	static const cg_reg fixed_defs[] = { X64_RAX, X64_RBX, CG_REG_NONE };
+	static const cg_reg none[] = { CG_REG_NONE };
+
+	static const char *const chosen_ir[] = {
+		"func $g global (i64 v1, i64 v2) -> i64 {",
+		"  slot s0 size 8 align 8 taken",
+		"b0:",
+		"  v3 = slotaddr s0",
+		"  asm \"T\" (out& r.i64 [v3], in r.i64 v1, in m.void [v2]) clobber(\"rax\", \"rcx\")",
+		"  v4 = load.i64 [v3+0] align 8",
+		"  ret v4",
+		"}",
+		NULL
+	};
+	static const char *const chosen_mir[] = {
+		"0: MOV v0.8, %rdi.8",
+		"0: MOV v1.8, %rsi.8",
+		"0: JMP b1",
+		"1: LEA v2.8, [s0+0].8",
+		"1: MOV %rsi.8, v0.8",
+		"1: MOV %rdi.8, v1.8",
+		"1: ASM",
+		"1: MOV [v2+0].8, %rdx.8",
+		"1: MOV v3.8, [v2+0].8",
+		"1: MOV %rax.8, v3.8",
+		"1: RET mask=1",
+		NULL
+	};
+	static const struct asm_operand_expectation chosen_operands[3] = {
+		{ CG_ASM_REG, X64_RDX, 8, 0 }, { CG_ASM_REG, X64_RSI, 8, 0 }, { CG_ASM_MEM, X64_RDI, 0, 0 }
+	};
+	static const cg_reg chosen_uses[] = { X64_RSI, X64_RDI, CG_REG_NONE };
+	static const cg_reg chosen_defs[] = { X64_RDX, CG_REG_NONE };
+	static const cg_reg chosen_clobbers[] = { X64_RAX, X64_RCX, CG_REG_NONE };
+
+	static const char *const matched_ir[] = {
+		"func $h global (i32 v1) -> i32 {",
+		"  slot s0 size 4 align 4 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  asm \"addl %2, %0\" (out r.i32 [v2], in 0.i32 v1, in i.i32 40) clobber(\"rbx\", \"r12\")",
+		"  v3 = load.i32 [v2+0] align 4",
+		"  ret v3",
+		"}",
+		NULL
+	};
+	static const char *const matched_mir[] = {
+		"0: MOV v0.4, %rdi.4",
+		"0: JMP b1",
+		"1: LEA v1.8, [s0+0].8",
+		"1: MOV %rax.4, v0.4",
+		"1: ASM",
+		"1: MOV [v1+0].4, %rax.4",
+		"1: MOV v2.4, [v1+0].4",
+		"1: MOV %rax.4, v2.4",
+		"1: RET mask=1",
+		NULL
+	};
+	static const struct asm_operand_expectation matched_operands[3] = {
+		{ CG_ASM_REG, X64_RAX, 4, 0 }, { CG_ASM_REG, X64_RAX, 4, 0 }, { CG_ASM_IMM, 0, 0, 40 }
+	};
+	static const cg_reg matched_uses[] = { X64_RAX, CG_REG_NONE };
+	static const cg_reg matched_defs[] = { X64_RAX, CG_REG_NONE };
+	static const cg_reg matched_clobbers[] = { X64_RBX, X64_R12, CG_REG_NONE };
+
+	static const char *const later_ir[] = {
+		"func $k global (i32 v1, i32 v2) -> i32 {",
+		"  slot s0 size 4 align 4 taken",
+		"b0:",
+		"  v3 = slotaddr s0",
+		"  asm \"T\" (out a.i32 [v3], in r.i32 v1, in c.i32 v2)",
+		"  v4 = load.i32 [v3+0] align 4",
+		"  ret v4",
+		"}",
+		NULL
+	};
+	static const char *const later_mir[] = {
+		"0: MOV v0.4, %rdi.4",
+		"0: MOV v1.4, %rsi.4",
+		"0: JMP b1",
+		"1: LEA v2.8, [s0+0].8",
+		"1: MOV %rdx.4, v0.4",
+		"1: MOV %rcx.4, v1.4",
+		"1: ASM",
+		"1: MOV [v2+0].4, %rax.4",
+		"1: MOV v3.4, [v2+0].4",
+		"1: MOV %rax.4, v3.4",
+		"1: RET mask=1",
+		NULL
+	};
+	static const struct asm_operand_expectation later_operands[3] = {
+		{ CG_ASM_REG, X64_RAX, 4, 0 }, { CG_ASM_REG, X64_RDX, 4, 0 }, { CG_ASM_REG, X64_RCX, 4, 0 }
+	};
+	static const cg_reg later_uses[] = { X64_RDX, X64_RCX, CG_REG_NONE };
+	static const cg_reg later_defs[] = { X64_RAX, CG_REG_NONE };
+
+	static const char *const empty_ir[] = {
+		"func $e global (i32 v1) -> i32 {",
+		"  slot s0 size 4 align 4 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  asm \"T\" (out r.i32 [v2]) clobber(\"rax\", \"rcx\", \"rdx\", \"rsi\", \"rdi\", \"r8\", \"r9\", \"rbx\", \"r12\", \"r13\", \"r14\", \"r15\")",
+		"  v3 = load.i32 [v2+0] align 4",
+		"  ret v3",
+		"}",
+		NULL
+	};
+	struct fixture fx;
+	struct cg_func out;
+	const struct cg_inst *inst;
+	struct cg_operand_info info;
+	FILE *sink;
+	char message[512];
+	size_t length;
+	int status;
+
+	expect_asm_function("asm fixed registers", fixed_ir, "f", fixed_mir, 4, fixed_operands, fixed_uses, fixed_defs, none, (uint64_t)1 << X64_RBX);
+	expect_asm_function("asm chosen registers", chosen_ir, "g", chosen_mir, 3, chosen_operands, chosen_uses, chosen_defs, chosen_clobbers, 0);
+	expect_asm_function("asm matched and constant", matched_ir, "h", matched_mir, 3, matched_operands, matched_uses, matched_defs, matched_clobbers, ((uint64_t)1 << X64_RBX) | ((uint64_t)1 << X64_R12));
+	expect_asm_function("asm fixed input after a register input", later_ir, "k", later_mir, 3, later_operands, later_uses, later_defs, none, 0);
+
+	/* The operand information of a statement without its description is a fault of the lowering; with one it says nothing else. */
+	fixture_parse(&fx, matched_ir);
+	if (fx.parsed)
+		fixture_lower(&fx, "h");
+
+	if (fx.lowered) {
+		inst = find_instruction(&fx.func, X64_ASM, 0);
+		CHECK(inst != NULL);
+		if (inst != NULL) {
+			ask_operand_info(inst, &info);
+			CHECK_U64(info.flags[0], 0);
+			CHECK_U64(info.flags[1], 0);
+			CHECK_U64(info.flags[2], 0);
+			CHECK_U64(info.flags[3], 0);
+			CHECK_U64(info.is_call, 0);
+			CHECK_U64(info.is_terminator, 0);
+			CHECK_U64(info.is_copy, 0);
+		}
+	}
+
+	fixture_close(&fx);
+
+	/* When the clobbers leave no register for an output, the lowering reports it and the function is not lowered. */
+	fixture_parse(&fx, empty_ir);
+	if (fx.parsed) {
+		sink = tmpfile();
+		CHECK(sink != NULL);
+		if (sink != NULL) {
+			zc_diag_init(&fx.diag, "test_x64_isel", sink);
+			fx.ir = fixture_function(&fx, "e");
+			cg_func_init(&out, &fx.arena, "e");
+			status = x64_lower_function(&out, &fx.module, fx.ir, &fx.diag);
+			CHECK_I64(status, -1);
+			fflush(sink);
+			rewind(sink);
+			length = fread(message, 1, sizeof(message) - 1, sink);
+			message[length] = '\0';
+			CHECK(strstr(message, "no register is left for asm operand 0") != NULL);
+			cg_func_free(&out);
+			fclose(sink);
+		}
+	}
+
+	fixture_close(&fx);
+}
+
 /* Checks every ir opcode covered: every IR operation has a lowering test. */
 static void
 test_every_ir_opcode_covered(void)
@@ -3845,6 +4162,7 @@ main(void)
 	test_lower_floating_operations();
 	test_lower_c17_operations();
 	test_lower_frameaddr();
+	test_lower_asm();
 	test_every_ir_opcode_covered();
 
 	/* Prints the summary line the test runner reads. */

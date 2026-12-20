@@ -32,6 +32,7 @@ cc_SRCS := \
 	cpp/pp_lex.c \
 	cpp/pp_macro.c \
 	cpp/pp_out.c \
+	fe/fe_asm.c \
 	fe/fe_attr.c \
 	fe/fe_builtin.c \
 	fe/fe_const.c \
@@ -155,6 +156,7 @@ c89_SRCS := \
 	cpp/pp_lex.c \
 	cpp/pp_macro.c \
 	cpp/pp_out.c \
+	fe/fe_asm.c \
 	fe/fe_attr.c \
 	fe/fe_builtin.c \
 	fe/fe_const.c \
@@ -278,6 +280,7 @@ c99_SRCS := \
 	cpp/pp_lex.c \
 	cpp/pp_macro.c \
 	cpp/pp_out.c \
+	fe/fe_asm.c \
 	fe/fe_attr.c \
 	fe/fe_builtin.c \
 	fe/fe_const.c \
@@ -401,6 +404,7 @@ c17_SRCS := \
 	cpp/pp_lex.c \
 	cpp/pp_macro.c \
 	cpp/pp_out.c \
+	fe/fe_asm.c \
 	fe/fe_attr.c \
 	fe/fe_builtin.c \
 	fe/fe_const.c \
@@ -524,6 +528,7 @@ c11_SRCS := \
 	cpp/pp_lex.c \
 	cpp/pp_macro.c \
 	cpp/pp_out.c \
+	fe/fe_asm.c \
 	fe/fe_attr.c \
 	fe/fe_builtin.c \
 	fe/fe_const.c \
@@ -647,6 +652,7 @@ c23_SRCS := \
 	cpp/pp_lex.c \
 	cpp/pp_macro.c \
 	cpp/pp_out.c \
+	fe/fe_asm.c \
 	fe/fe_attr.c \
 	fe/fe_builtin.c \
 	fe/fe_const.c \

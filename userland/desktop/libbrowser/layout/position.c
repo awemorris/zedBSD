@@ -642,9 +642,11 @@ layout_narrowest(
 	given = own->width;
 	own->width.unit = CSS_UNIT_AUTO;
 	tree->measuring++;
+	tree->narrowest++;
 	layout_context_begin(tree, &context, &floats);
 	error = layout_block(tree, box, 0);
 	layout_context_end(tree, &context);
+	tree->narrowest--;
 	tree->measuring--;
 	own->width = given;
 	if (error != 0)

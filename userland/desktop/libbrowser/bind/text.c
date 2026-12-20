@@ -35,6 +35,7 @@ static int doctype_name(struct vm_realm *realm, vm_value this_value, const vm_va
 static int doctype_public_id(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int doctype_system_id(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int fragment_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int fragment_get_element_by_id(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /*
  * The attributes of CharacterData, with the element siblings of
@@ -139,6 +140,7 @@ static const struct bind_operation fragment_operations[] = {
 	{ "replaceChildren", 0, bind_replace_children },
 	{ "querySelector", 1, bind_query_selector },
 	{ "querySelectorAll", 1, bind_query_selector_all },
+	{ "getElementById", 1, fragment_get_element_by_id },
 	{ NULL, 0, NULL }
 };
 
@@ -1021,4 +1023,24 @@ fragment_construct(
 
 	/* Succeeded: the fragment is made. */
 	return 0;
+}
+
+/* Finds an element by id below a fragment, a template's contents or a shadow root. */
+static int
+fragment_get_element_by_id(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+
+	/* The fragment. */
+	node = bind_node_of(this_value);
+	if (node == NULL || node->type != DOM_DOCUMENT_FRAGMENT)
+		return bind_throw_illegal(realm);
+
+	/* The element, or null. */
+	return bind_element_by_id(realm, node, args, count, result);
 }

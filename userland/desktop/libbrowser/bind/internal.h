@@ -356,6 +356,10 @@ struct bind_window {
 	uint32_t next_timer_id;
 	uint64_t next_sequence;
 	double now;
+	/* The window's time and the monotonic clock's reading in nanoseconds when it was last given (0: never, the time only moves when the page says so), and the last time the script was given. */
+	double base_now;
+	uint64_t base_ns;
+	double clock_seen;
 	int viewport_width;
 	int viewport_height;
 	/* The size the window's resize event last reported (valid once viewport_reported is set; it follows the size until the load event has ended). */
@@ -803,6 +807,8 @@ void bind_frames_release(struct bind_window *window);
 int bind_frames_ask(struct bind_window *window, int (*ask)(struct bind_window *each, void *argument), void *argument);
 int bind_frame_parent(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 struct bind_window *bind_frame_child(const struct dom_node *node);
+/* The time a script sees now: the later of the window's time and the live clock, never going back; the window's own time is not moved. */
+double bind_window_current_time(struct bind_window *window);
 /* The window of the document that holds the window's embedding element, or NULL. */
 struct bind_window *bind_window_frame_parent(struct bind_window *window);
 /* The generation of what the window's observers measure (its document's and those of the other documents their roots are in). */
@@ -1111,6 +1117,7 @@ int bind_throw_dom(struct vm_realm *realm, const char *name, const char *message
 /* Makes a DOMRect (geometry.c). */
 int bind_rect_create(struct bind_window *window, double x, double y, double width, double height, vm_value *value);
 struct dom_node *bind_following(const struct dom_node *node, const struct dom_node *root);
+int bind_element_by_id(struct vm_realm *realm, struct dom_node *root, const vm_value *args, unsigned count, vm_value *result);
 struct dom_element *bind_first_element_child(const struct dom_node *node);
 
 /* The mixins' getters and methods shared by several interfaces (node.c). */

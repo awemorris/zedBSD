@@ -31,6 +31,8 @@ static const struct vm_cell_type document_type = { "document", node_trace, docum
 
 /* A document fragment (a template's contents, a fragment being parsed). */
 static const struct vm_cell_type fragment_type = { "document-fragment", node_trace, NULL };
+static void template_content_trace(struct vm_heap *heap, struct vm_cell *cell);
+static const struct vm_cell_type template_content_type = { "template-content", template_content_trace, NULL };
 
 /* A shadow root, which also refers to its host. */
 static void shadow_trace(struct vm_heap *heap, struct vm_cell *cell);
@@ -250,6 +252,32 @@ dom_fragment_create(
 
 	/* Succeeded: the fragment is empty. */
 	return fragment;
+}
+
+/*
+ * Makes the empty contents of a template element.
+ */
+struct dom_node *
+dom_template_content_create(
+	struct dom_element *host)
+{
+	struct dom_template_content *content;
+	struct vm_cell *host_root;
+	int error;
+
+	/* The host stays alive while the contents are allocated. */
+	host_root = &host->node.cell;
+	error = vm_heap_add_root(host->node.document->heap, &host_root);
+	if (error != 0)
+		return NULL;
+	content = (struct dom_template_content *)node_alloc(host->node.document, &template_content_type, sizeof(*content), DOM_DOCUMENT_FRAGMENT);
+	vm_heap_remove_root(host->node.document->heap, &host_root);
+	if (content == NULL)
+		return NULL;
+
+	/* Succeeded: the contents belong to their template. */
+	content->host = host;
+	return &content->node;
 }
 
 /*
@@ -593,6 +621,8 @@ dom_is_node(
 	if (cell->type == &document_type)
 		return 1;
 	if (cell->type == &fragment_type)
+		return 1;
+	if (cell->type == &template_content_type)
 		return 1;
 	if (cell->type == &shadow_type)
 		return 1;
@@ -1127,6 +1157,38 @@ dom_text_replace(
 }
 
 /*
+ * Tells whether ancestor is node or one of node's host-including ancestors:
+ * from a root the walk goes on to the host of a shadow root or of a
+ * template's contents.
+ */
+int
+dom_is_host_including_inclusive_ancestor(
+	const struct dom_node *ancestor,
+	const struct dom_node *node)
+{
+	const struct dom_node *walk;
+	const struct dom_element *host;
+
+	/* Walks up, crossing from a fragment root to its host. */
+	walk = node;
+	while (walk != NULL) {
+		if (walk == ancestor)
+			return 1;
+		if (walk->parent != NULL) {
+			walk = walk->parent;
+			continue;
+		}
+		host = dom_fragment_host(walk);
+		if (host == NULL)
+			return 0;
+		walk = &host->node;
+	}
+
+	/* The ancestor is not on the way up. */
+	return 0;
+}
+
+/*
  * Tells whether ancestor is node or one of node's ancestors.
  */
 int
@@ -1521,6 +1583,39 @@ shadow_trace(
 		vm_heap_mark(heap, &root->style_sheets->cell);
 	if (root->adopted != NULL)
 		vm_heap_mark(heap, &root->adopted->cell);
+}
+
+/* Marks what a template's contents refer to: its links and its template. */
+static void
+template_content_trace(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	struct dom_template_content *content;
+
+	/* Marks the links every node has. */
+	node_trace(heap, cell);
+
+	/* Marks the template, which script may have dropped while keeping the contents. */
+	content = (struct dom_template_content *)cell;
+	if (content->host != NULL)
+		vm_heap_mark(heap, &content->host->node.cell);
+}
+
+/* Reports the template or shadow host of a fragment root, or NULL for another node. */
+struct dom_element *
+dom_fragment_host(
+	const struct dom_node *node)
+{
+	const struct dom_template_content *content;
+
+	if (node == NULL || node->type != DOM_DOCUMENT_FRAGMENT)
+		return NULL;
+	if (node->cell.type == &template_content_type) {
+		content = (const struct dom_template_content *)node;
+		return content->host;
+	}
+	return dom_shadow_host(node);
 }
 
 /*
