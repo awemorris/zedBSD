@@ -75,6 +75,7 @@ static void object_sync_length(struct vm_heap *heap, struct vm_object *object);
 static int object_key_compare(const void *left, const void *right);
 static int object_array_index(vm_value key, uint32_t *index);
 static int object_array_shrink_keys(struct vm_object *array, uint32_t length, struct wb_vector *keys);
+static int object_named_scan(const struct vm_object *object, int *has_index, int *length_writable);
 static int object_array_key_compare(const void *left, const void *right);
 static void object_array_keys_trace(struct vm_heap *heap, void *context);
 
@@ -1186,6 +1187,163 @@ object_array_shrink_keys(
 	free(slots);
 	free(attributes);
 	return error;
+}
+
+/*
+ * Reports whether an object's shape holds an index key, and whether it holds
+ * a writable length.
+ */
+static int
+object_named_scan(
+	const struct vm_object *object,
+	int *has_index,
+	int *length_writable)
+{
+	vm_value *named_keys;
+	uint32_t *slots;
+	uint32_t *attributes;
+	uint32_t count;
+	uint32_t index;
+	uint32_t value;
+	int is_index;
+	int is_length;
+
+	/* Nothing named: nothing found. */
+	*has_index = 0;
+	*length_writable = 0;
+	count = vm_shape_count(object->shape);
+	if (count == 0U)
+		return 0;
+	named_keys = calloc((size_t)count + 1U, sizeof(*named_keys));
+	if (named_keys == NULL)
+		return ENOMEM;
+	slots = calloc((size_t)count + 1U, sizeof(*slots));
+	if (slots == NULL) {
+		free(named_keys);
+		return ENOMEM;
+	}
+	attributes = calloc((size_t)count + 1U, sizeof(*attributes));
+	if (attributes == NULL) {
+		free(named_keys);
+		free(slots);
+		return ENOMEM;
+	}
+	vm_shape_keys(object->shape, named_keys, slots, attributes);
+
+	/* Index keys, and the length's writability. */
+	for (index = 0; index < count; index++) {
+		is_index = object_array_index(named_keys[index], &value);
+		if (is_index) {
+			*has_index = 1;
+			continue;
+		}
+		is_length = object_is_length((struct vm_object *)object, named_keys[index]);
+		if (is_length && (attributes[index] & VM_PROPERTY_WRITABLE) != 0U)
+			*length_writable = 1;
+	}
+	free(named_keys);
+	free(slots);
+	free(attributes);
+	return 0;
+}
+
+/*
+ * Moves count elements of a dense ordinary array from source to target in
+ * one step when every generic HasProperty/Get/Set the move would make is a
+ * plain own data access that runs no script and cannot fail.  *moved is 0,
+ * and nothing changes, when that cannot be shown.
+ */
+int
+vm_array_move_dense(
+	struct vm_object *array,
+	uint32_t source,
+	uint32_t target,
+	uint32_t count,
+	int *moved)
+{
+	const struct vm_object *prototype;
+	uint64_t top;
+	uint32_t index;
+	uint32_t limit;
+	uint32_t first;
+	int has_index;
+	int length_writable;
+	int error;
+
+	/* Nothing to move, or no move to make. */
+	*moved = 0;
+	if (count == 0U || source == target)
+		return 0;
+
+	/* An ordinary array whose source range is inside its elements. */
+	if (array->kind != VM_KIND_ARRAY || (array->flags & VM_OBJECT_ARRAY) == 0U)
+		return 0;
+	if (array->native_operations != NULL)
+		return 0;
+	if ((uint64_t)source + count > array->length || (uint64_t)source + count > array->element_capacity)
+		return 0;
+
+	/* Closing a gap: every element touched is present, so each access is own data. */
+	if (target < source) {
+		for (index = target; index < source + count; index++) {
+			if (array->elements[index] == VM_VALUE_EMPTY)
+				return 0;
+		}
+		memmove(&array->elements[target], &array->elements[source], (size_t)count * sizeof(vm_value));
+		*moved = 1;
+		return 0;
+	}
+
+	/* Opening a gap: the elements moved are present. */
+	for (index = source; index < source + count; index++) {
+		if (array->elements[index] == VM_VALUE_EMPTY)
+			return 0;
+	}
+
+	/* Indices past the current length become new own properties. */
+	top = (uint64_t)target + count;
+	if (top > array->length) {
+		if ((array->flags & VM_OBJECT_NOT_EXTENSIBLE) != 0U)
+			return 0;
+		error = object_named_scan(array, &has_index, &length_writable);
+		if (error != 0 || has_index || !length_writable)
+			return 0;
+
+		/* The first definition must land in dense storage, as the generic move would place it. */
+		if (top - 1U > (uint64_t)array->element_capacity + OBJECT_SPARSE_GAP)
+			return 0;
+		if (top > 0xFFFFFFFEU)
+			return 0;
+
+		/* No prototype may supply the new indices, whether by a setter, a read-only value or a trap. */
+		first = array->length;
+		for (prototype = array->prototype; prototype != NULL; prototype = prototype->prototype) {
+			if (prototype->kind != VM_KIND_OBJECT && prototype->kind != VM_KIND_ARRAY)
+				return 0;
+			if (prototype->native_operations != NULL)
+				return 0;
+			error = object_named_scan(prototype, &has_index, &length_writable);
+			if (error != 0 || has_index)
+				return 0;
+			limit = prototype->element_capacity;
+			if ((uint64_t)limit > top)
+				limit = (uint32_t)top;
+			for (index = first; index < limit; index++) {
+				if (prototype->elements[index] != VM_VALUE_EMPTY)
+					return 0;
+			}
+		}
+		error = object_grow_elements(array, (uint32_t)(top - 1U));
+		if (error != 0)
+			return error;
+	}
+	memmove(&array->elements[target], &array->elements[source], (size_t)count * sizeof(vm_value));
+	if (top > array->length) {
+		array->length = (uint32_t)top;
+		object_sync_length(NULL, array);
+	}
+	*moved = 1;
+	return 0;
 }
 
 /*

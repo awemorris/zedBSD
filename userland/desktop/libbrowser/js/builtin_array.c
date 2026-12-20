@@ -1486,6 +1486,7 @@ array_shift(
 	uint32_t length;
 	uint32_t index;
 	int found;
+	int moved;
 	int is_cell;
 	int status;
 
@@ -1513,7 +1514,17 @@ array_shift(
 	status = vm_heap_add_root(realm->heap, &result_root);
 	if (status != 0)
 		return status;
-	for (index = 1; status == 0 && index < length; index++) {
+	moved = 0;
+	if (length > 1U) {
+		/* A dense array without observable accesses moves them all at once. */
+		status = vm_heap_count_step(realm->heap);
+		if (status == 0)
+			status = vm_array_move_dense((struct vm_object *)vm_value_as_cell(object), 1U, 0U, length - 1U, &moved);
+	}
+	index = 1;
+	if (moved)
+		index = length;
+	for (; status == 0 && index < length; index++) {
 		status = array_has(realm, object, index, &found);
 		if (status == 0 && found) {
 			status = array_get(realm, object, index, &value);
@@ -1692,6 +1703,7 @@ array_splice(
 	uint32_t inserted;
 	uint32_t index;
 	int found;
+	int moved;
 	int status;
 
 	/* The object, its length, the start and how many go. */
@@ -1741,8 +1753,18 @@ array_splice(
 		goto cleanup;
 
 	/* The elements after them moved to make room or close the gap. */
+	moved = 0;
+	if (inserted != deleted && length - deleted > start &&
+	    (uint64_t)length - deleted + inserted <= 0xFFFFFFFEU) {
+		/* A dense array without observable accesses moves them all at once. */
+		status = vm_heap_count_step(realm->heap);
+		if (status == 0)
+			status = vm_array_move_dense((struct vm_object *)vm_value_as_cell(object), start + deleted, start + inserted, length - deleted - start, &moved);
+		if (status != 0)
+			goto cleanup;
+	}
 	if (inserted < deleted) {
-		for (index = start; status == 0 && index < length - deleted; index++) {
+		for (index = start; !moved && status == 0 && index < length - deleted; index++) {
 			status = array_has(realm, object, index + deleted, &found);
 			if (status == 0 && found) {
 				status = array_get(realm, object, index + deleted, &value);
@@ -1757,7 +1779,7 @@ array_splice(
 		for (index = length; status == 0 && index > length - deleted + inserted; index--)
 			status = array_remove(realm, object, index - 1U);
 	} else if (inserted > deleted) {
-		for (index = length - deleted; status == 0 && index > start; index--) {
+		for (index = length - deleted; !moved && status == 0 && index > start; index--) {
 			status = array_has(realm, object, index + deleted - 1U, &found);
 			if (status == 0 && found) {
 				status = array_get(realm, object, index + deleted - 1U, &value);
@@ -2033,6 +2055,7 @@ array_unshift(
 	uint32_t length;
 	uint32_t index;
 	int found;
+	int moved;
 	int status;
 
 	/* The object and its length. */
@@ -2040,8 +2063,19 @@ array_unshift(
 	if (status != 0)
 		return status;
 
+	/* A dense array without observable accesses moves the elements all at once. */
+	moved = 0;
+	if (count > 0U && length > 0U && (uint64_t)length + count <= 0xFFFFFFFEU) {
+		status = vm_heap_count_step(realm->heap);
+		if (status == 0)
+			status = vm_array_move_dense((struct vm_object *)vm_value_as_cell(object), 0U, count, length, &moved);
+	}
+
 	/* The elements up by the count, from the top, then the items at the start. */
-	for (index = length; count > 0 && status == 0 && index > 0; index--) {
+	index = length;
+	if (moved)
+		index = 0;
+	for (; count > 0 && status == 0 && index > 0; index--) {
 		status = array_has(realm, object, index - 1U, &found);
 		if (status == 0 && found) {
 			status = array_get(realm, object, index - 1U, &value);
