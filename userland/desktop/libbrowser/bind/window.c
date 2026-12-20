@@ -272,6 +272,8 @@ static int window_console_error(struct vm_realm *realm, vm_value this_value, con
 static int window_console_debug(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_deliver_message(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static void window_report_job(struct vm_realm *realm, vm_value exception, void *context);
+static void window_report_job_failure(struct vm_realm *realm, int status, void *context);
+static void window_report_internal(struct bind_window *window, int status, const char *name);
 static void window_report_stop(struct bind_window *window, int status);
 static void window_report_exception(struct bind_window *window, vm_value exception, const char *name);
 static void window_report_stop(struct bind_window *window, int status);
@@ -647,9 +649,7 @@ window_script_run(
 	struct js_syntax_error syntax;
 	struct wb_buffer line;
 	vm_value completion;
-	const char *reason;
 	int64_t started;
-	int format_error;
 	int rejected;
 	int status;
 
@@ -685,14 +685,8 @@ window_script_run(
 		return status;
 
 	/* Any other failure (the engine reached a limit it cannot report as an exception) ends the script; say so. */
-	if (status != 0) {
-		wb_buffer_init(&line);
-		reason = wb_os_error_text(status);
-		format_error = wb_buffer_printf(&line, "Uncaught InternalError: the script stopped (%s) (%s)", reason, name);
-		if (format_error == 0)
-			bind_console(window, BIND_CONSOLE_ERROR, wb_buffer_string(&line));
-		wb_buffer_release(&line);
-	}
+	if (status != 0)
+		window_report_internal(window, status, name);
 
 	/* The microtasks the script queued. */
 	status = bind_checkpoint(window);
@@ -701,6 +695,22 @@ window_script_run(
 
 	/* Succeeded: the script ran, or its error was reported. */
 	return 0;
+}
+
+/* Says that a script or callback stopped by an error that is not an exception, and which one. */
+static void
+window_report_internal(
+	struct bind_window *window,
+	int status,
+	const char *name)
+{
+	struct wb_buffer line;
+
+	/* The error's line. */
+	wb_buffer_init(&line);
+	if (wb_buffer_printf(&line, "Uncaught InternalError: the script stopped (%s) (%s)", wb_os_error_text(status), name) == 0)
+		bind_console(window, BIND_CONSOLE_ERROR, wb_buffer_string(&line));
+	wb_buffer_release(&line);
 }
 
 /* Says that the microtask queue stopped by an error that is not an exception. */
@@ -813,7 +823,7 @@ window_checkpoint_run(
 	/* Observers that wait with no notification queued (its microtask was dropped) get one. */
 	status = bind_mutation_requeue(window);
 	if (status == 0)
-		status = vm_run_jobs(window->realm, window_report_job, window);
+		status = vm_run_jobs(window->realm, window_report_job, window_report_job_failure, window);
 
 	/* The queue is empty after a run, so no notification microtask is queued any more. */
 	window->mutation_notify_queued = 0;
@@ -866,6 +876,48 @@ bind_window_terminated(
 		return;
 	window->terminated_task = task;
 	bind_console(window, BIND_CONSOLE_WARN, "A script was stopped: the page left it or it ran too long");
+}
+
+/*
+ * Settles how a call into script ended for a caller that goes on with its
+ * task: an exception is reported, a task asked to end is noted, and any other
+ * error but running out of memory is said as an InternalError naming the
+ * callback.  Returns 0 to go on, or ENOMEM or VM_TERMINATED, which stop the
+ * task.
+ */
+int
+bind_callback_status(
+	struct bind_window *window,
+	int status,
+	const char *name)
+{
+	/* The callback ended well. */
+	if (status == 0)
+		return 0;
+
+	/* An exception is reported and cleared. */
+	if (status == VM_THROWN) {
+		bind_report_exception(window, window->realm->exception);
+		window->realm->exception = VM_VALUE_UNDEFINED;
+		return 0;
+	}
+
+	/* A task asked to end leaves, up to whoever began it. */
+	if (status == VM_TERMINATED) {
+		bind_window_terminated(window);
+		return VM_TERMINATED;
+	}
+
+	/* Running out of memory stops the page. */
+	if (status == ENOMEM)
+		return ENOMEM;
+
+	/* Any other failure ends the callback only; say so. */
+	window->realm->exception = VM_VALUE_UNDEFINED;
+	window_report_internal(window, status, name);
+
+	/* Succeeded: the task goes on. */
+	return 0;
 }
 
 /*
@@ -2416,6 +2468,22 @@ window_report_job(
 	if (realm->host != NULL)
 		window = realm->host;
 	bind_report_exception(window, exception);
+}
+
+/* Says that a microtask ended with an error that is not an exception (the checkpoint's failure report). */
+static void
+window_report_job_failure(
+	struct vm_realm *realm,
+	int status,
+	void *context)
+{
+	struct bind_window *window;
+
+	/* Through the window of the realm it ran in (a frame's own). */
+	window = context;
+	if (realm->host != NULL)
+		window = realm->host;
+	window_report_stop(window, status);
 }
 
 /* Releases host C state without reading any potentially finalized DOM cells. */

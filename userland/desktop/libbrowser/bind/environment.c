@@ -4203,14 +4203,8 @@ environment_layout_deliver(
 	status = vm_call(realm, observer->callback, arguments[1], arguments, 2, &ignored);
 	vm_heap_remove_root(realm->heap, &root);
 
-	/* What it throws is reported; a task asked to end leaves without its microtasks. */
-	if (status == VM_THROWN) {
-		bind_report_exception(window, realm->exception);
-		realm->exception = VM_VALUE_UNDEFINED;
-		status = 0;
-	}
-	if (status == VM_TERMINATED)
-		bind_window_terminated(window);
+	/* What it throws, or an error the engine could not report, is said; running out of memory or a request to end stops. */
+	status = bind_callback_status(window, status, observer->type == 2 ? "a ResizeObserver" : "an IntersectionObserver");
 	if (status != 0)
 		return status;
 
@@ -5640,13 +5634,9 @@ environment_performance_dispatch(
 		callback_args[1] = wrapper;
 		callback_args[2] = vm_value_cell(options);
 		status = vm_call(realm, observer->callback, wrapper, callback_args, 3U, &returned);
-		if (status == VM_THROWN) {
-			bind_report_exception(window, realm->exception);
-			realm->exception = VM_VALUE_UNDEFINED;
-			status = 0;
-		}
+		status = bind_callback_status(window, status, "a PerformanceObserver");
 
-		/* Allocation or interpreter failures cannot silently discard the remaining native task work. */
+		/* Running out of memory or a request to end cannot silently discard the remaining native task work. */
 		if (status != 0)
 			goto cleanup;
 

@@ -1010,19 +1010,13 @@ timer_run(
 			arguments[count] = array->elements[count];
 	}
 
-	/* The call with the window as this; an exception is reported. */
+	/*
+	 * The call with the window as this.  An exception or an error the engine
+	 * could not report is said and the timer's microtasks still run; running
+	 * out of memory or a request to end stops.
+	 */
 	status = vm_call(realm, timer->callback, vm_value_cell(realm->global), arguments, count, &returned);
-	if (status == VM_THROWN) {
-		bind_report_exception(window, realm->exception);
-		realm->exception = VM_VALUE_UNDEFINED;
-		status = 0;
-	}
-
-	/* A task asked to end leaves without its microtasks, up to whoever began it. */
-	if (status == VM_TERMINATED)
-		bind_window_terminated(window);
-
-	/* Running out of memory stops the page. */
+	status = bind_callback_status(window, status, timer->animation ? "an animation frame" : "a timer");
 	if (status != 0)
 		return status;
 

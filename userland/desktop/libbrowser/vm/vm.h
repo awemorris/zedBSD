@@ -711,6 +711,13 @@ struct vm_job {
  */
 typedef void (*vm_job_report)(struct vm_realm *realm, vm_value exception, void *context);
 
+/*
+ * What a microtask checkpoint does with a job that ended with an error other
+ * than an exception, running out of memory or a request to end: the embedder
+ * says so and the checkpoint goes on with the next job.
+ */
+typedef void (*vm_job_failure)(struct vm_realm *realm, int status, void *context);
+
 /* Strings (string.c). */
 extern const struct vm_cell_type vm_string_type;
 
@@ -860,7 +867,7 @@ int vm_realm_create(struct vm_heap *heap, struct vm_realm **realm);
 int vm_realm_create_managed(struct vm_heap *heap, struct vm_realm **realm);
 void vm_realm_destroy(struct vm_realm *realm);
 int vm_enqueue_job(struct vm_realm *realm, vm_value callback, vm_value argument);
-int vm_run_jobs(struct vm_realm *realm, vm_job_report report, void *context);
+int vm_run_jobs(struct vm_realm *realm, vm_job_report report, vm_job_failure failure, void *context);
 size_t vm_jobs_pending(const struct vm_heap *heap);
 int vm_jobs_running(const struct vm_heap *heap);
 uint64_t vm_jobs_generation(const struct vm_heap *heap);

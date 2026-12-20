@@ -207,7 +207,7 @@ tool_run(
 
 	/* The microtasks the script queued (its promises' reactions and awaits, ws074-p086). */
 	if (!dump_code && status == 0)
-		status = vm_run_jobs(realm, tool_report_job, NULL);
+		status = vm_run_jobs(realm, tool_report_job, NULL, NULL);
 
 	/* The source is no longer needed; why the script did not run to its end is said. */
 	wb_units_release(&units);

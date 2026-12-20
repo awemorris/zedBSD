@@ -466,14 +466,18 @@ vm_jobs_add_rejection(
  * until the queue is empty: the microtask checkpoint.  realm names the heap.
  *
  * A job that throws is reported to report (with the realm it ran in and
- * context) and the rest still run.  Returns 0, ENOMEM when a job ran out of
- * memory, or VM_TERMINATED when the task was asked to end (the rest are
- * dropped).  A checkpoint that is running already does nothing.
+ * context) and the rest still run.  A job that ends with any other error but
+ * running out of memory or a request to end is told to failure (when given)
+ * and the rest still run too.  Returns 0, ENOMEM when a job ran out of memory,
+ * or VM_TERMINATED when the task was asked to end (the rest are dropped); with
+ * no failure, any other error also drops the rest and is returned.  A
+ * checkpoint that is running already does nothing.
  */
 int
 vm_run_jobs(
 	struct vm_realm *realm,
 	vm_job_report report,
+	vm_job_failure failure,
 	void *context)
 {
 	struct vm_heap *heap;
@@ -528,11 +532,15 @@ vm_run_jobs(
 			status = vm_call(owner, job.callback, VM_VALUE_UNDEFINED, &job.argument, 1, &ignored);
 		}
 
-		/* An exception is reported and cleared; any other failure ends the checkpoint. */
+		/* An exception is reported and cleared; running out of memory or a request to end ends the checkpoint. */
 		if (status == VM_THROWN) {
 			if (report != NULL)
 				report(owner, owner->exception, context);
 			owner->exception = VM_VALUE_UNDEFINED;
+		} else if (status != 0 && status != ENOMEM && status != VM_TERMINATED && failure != NULL) {
+			/* An error the engine could not raise as an exception: said, and the rest still run. */
+			owner->exception = VM_VALUE_UNDEFINED;
+			failure(owner, status, context);
 		} else if (status != 0) {
 			realm_jobs_drop(heap);
 			heap->jobs_running = 0;
