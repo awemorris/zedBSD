@@ -1107,6 +1107,11 @@ vm_ordinary_has_instance(
 	if (!callable)
 		return 0;
 
+	/* A chain of bound callables recurses natively: a native nested too deep for the C stack is a stack overflow for the script. */
+	status = vm_stack_check(realm);
+	if (status != 0)
+		return status;
+
 	/* A managed caller, constructor and original value survive key allocation and constructor getters. */
 	roots.realm = realm;
 	roots.base = constructor;
