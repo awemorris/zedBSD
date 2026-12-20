@@ -30,6 +30,13 @@
  *
  * Inputs and outputs are byte strings in the order of 3.4 (input byte n
  * is s[n mod 4, n / 4]).
+ *
+ * Two forms.  On an x86-64 CPU that has the AES instructions (AES-NI) the
+ * key is expanded for them, and the cipher, the inverse cipher and the
+ * counter mode use them (cryc-aes-x86.c); they take the same time for every
+ * operand and have no table.  Elsewhere the bitsliced form above is used.
+ * The form is chosen once, when the key is expanded, and is kept in the key.
+ * Both give the same bytes.
  */
 
 #ifndef LIBCRYPTO_CRYC_AES_H

@@ -16,8 +16,11 @@
  * every operand (x86-64, arm64, riscv64) as a carry-less product made from
  * integer multiplications of numbers with holes in them, and on any other
  * machine as the bit-by-bit loop of Algorithm 1, with each "if x_i = 1" and
- * "if LSB1(V) = 1" turned into a mask.  Both give the product of Algorithm 1.  Tags are
- * compared with cryc_ct_equal.
+ * "if LSB1(V) = 1" turned into a mask.  Both give the product of Algorithm 1.
+ * A key whose AES is in the form of the AES instructions (cryc-aes.h) also
+ * does GHASH with the carry-less multiplication instruction (PCLMULQDQ),
+ * which takes the same time for every operand.  Tags are compared with
+ * cryc_ct_equal.
  *
  * Only 16-byte tags are produced and checked (TLS uses no shorter tag).
  */
