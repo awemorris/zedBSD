@@ -1769,6 +1769,7 @@ window_named_get_own(
 	struct bind_window *window;
 	struct dom_node *walk;
 	struct dom_node *match;
+	struct dom_element *named;
 	struct vm_string *name;
 	struct vm_string *id;
 	int found;
@@ -1788,25 +1789,34 @@ window_named_get_own(
 	if (window == NULL || window->detached || window->document == NULL)
 		return 0;
 	match = NULL;
-	for (walk = bind_following(&window->document->node, &window->document->node);
-	     walk != NULL;
-	     walk = bind_following(walk, &window->document->node)) {
-		struct dom_element *element;
 
-		if (walk->type != DOM_ELEMENT)
-			continue;
-		element = (struct dom_element *)walk;
-		if (element->ns != DOM_NS_HTML)
-			continue;
-		id = dom_attribute_ascii(element, "id");
-		if (id == NULL || id->length == 0U || !vm_string_equal(id, name))
-			continue;
-		if (match != NULL)
+	/* The document's table of ids answers while it can be made; otherwise the tree is walked. */
+	status = dom_document_named_id(window->document, name, &named);
+	if (status == 0) {
+		if (named == NULL)
 			return 0;
-		match = walk;
+		match = &named->node;
+	} else {
+		for (walk = bind_following(&window->document->node, &window->document->node);
+		     walk != NULL;
+		     walk = bind_following(walk, &window->document->node)) {
+			struct dom_element *element;
+
+			if (walk->type != DOM_ELEMENT)
+				continue;
+			element = (struct dom_element *)walk;
+			if (element->ns != DOM_NS_HTML)
+				continue;
+			id = dom_attribute_ascii(element, "id");
+			if (id == NULL || id->length == 0U || !vm_string_equal(id, name))
+				continue;
+			if (match != NULL)
+				return 0;
+			match = walk;
+		}
+		if (match == NULL)
+			return 0;
 	}
-	if (match == NULL)
-		return 0;
 
 	/* The existing DOM wrapper keeps identity across global and document access. */
 	status = bind_wrap(window, match, &property->temporary);

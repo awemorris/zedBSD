@@ -591,6 +591,20 @@ struct dom_document {
 	enum dom_quirks quirks;
 	uint32_t generation;
 	uint32_t quiet_generation;
+	/* Grows when the shape of the connected tree changes (a child inserted or removed, an id attribute set or removed), which is what the lookup tables below depend on. */
+	uint32_t tree_generation;
+	/* The HTML iframe and object elements of the tree, in tree order, as of embedders_generation (lookup.c). */
+	struct dom_element **embedders;
+	size_t embedder_count;
+	size_t embedder_capacity;
+	uint32_t embedders_generation;
+	int embedders_valid;
+	/* The elements by their id, as of ids_generation (lookup.c). */
+	struct dom_id_slot *ids;
+	size_t id_capacity;
+	size_t id_used;
+	uint32_t ids_generation;
+	int ids_valid;
 	/* The number the page gave the document's web fonts (0: none), and the generation (plus one; 0: none) and number of sheets whose faces were declared for a frame's document. */
 	uint32_t font_scope;
 	uint32_t font_sheets;
@@ -612,6 +626,30 @@ struct dom_document {
 	int (*attribute_changed)(struct dom_document *document, struct dom_element *element, struct vm_string *name, int ns, struct vm_string *namespace_uri, struct vm_string *old_value);
 };
 
+/*
+ * One entry of a document's table of ids: the hash of the id, the first
+ * element that has it (NULL: the entry is free) and how many elements do.
+ */
+struct dom_id_slot {
+	uint32_t hash;
+	uint32_t count;
+	struct dom_element *element;
+};
+
+/*
+ * A walk over the HTML iframe and object elements of a document in tree
+ * order.  It reads the document's list of them while the tree is not
+ * changed, and follows the live links, as a walk of the tree does, from the
+ * moment it is (or when no list could be made).
+ */
+struct dom_embedder_cursor {
+	struct dom_document *document;
+	struct dom_element *last;
+	size_t index;
+	uint32_t generation;
+	int cached;
+};
+
 /* Separately allocated weak subscriptions own a token, never their GC context. */
 struct dom_removal_subscription;
 
@@ -630,6 +668,13 @@ void dom_data_notify(struct dom_document *document, struct dom_node *node, size_
 void dom_removal_set_split(struct dom_removal_subscription *subscription, void (*split)(void *context, struct dom_node *node, struct dom_node *created, uint32_t offset));
 void dom_split_notify(struct dom_document *document, struct dom_node *node, struct dom_node *created, uint32_t offset);
 void dom_removal_release(struct dom_document *document);
+
+/* The lookups the tree's shape allows to remember (lookup.c). */
+struct dom_element *dom_embedder_first(struct dom_embedder_cursor *cursor, struct dom_document *document);
+struct dom_element *dom_embedder_next(struct dom_embedder_cursor *cursor);
+int dom_document_named_id(struct dom_document *document, const struct vm_string *name, struct dom_element **element);
+int dom_lookup_affected_by(const struct dom_node *root);
+void dom_lookup_release(struct dom_document *document);
 
 /* The HTML serialization of nodes (serialize.c). */
 int dom_serialize_children(const struct dom_node *node, int scripting, struct wb_units *out);

@@ -1008,7 +1008,7 @@ frame_load_scan(
 	struct vm_string *target;
 	int starts;
 	int asks;
-	struct dom_node *walk;
+	struct dom_embedder_cursor cursor;
 	struct dom_element *element;
 	struct vm_string *source;
 	struct vm_realm *child;
@@ -1020,93 +1020,79 @@ frame_load_scan(
 	if (window->detached || window->context_depth >= 64U)
 		return 0;
 
-	/* No script executes during source scanning, so native traversal links remain stable. */
-	walk = window->document->node.first_child;
-	while (walk != NULL) {
-		/* Only real HTML embedding interfaces participate in navigation. */
-		if (walk->type == DOM_ELEMENT) {
-			element = (struct dom_element *)walk;
-			if (element->ns == DOM_NS_HTML &&
-			    (element->tag == DOM_TAG_IFRAME || element->tag == DOM_TAG_OBJECT)) {
-				{
-					/* Object data and iframe src are ordinary live native attributes. */
-					if (element->tag == DOM_TAG_IFRAME) {
-						source = dom_attribute_ascii(element, "srcdoc");
-						if (source == NULL)
-							source = dom_attribute_ascii(element, "src");
-					} else {
-						source = dom_attribute_ascii(element, "data");
-					}
+	/* No script executes during source scanning, so the list of the document's frames stays as it is. */
+	for (element = dom_embedder_first(&cursor, window->document); element != NULL; element = dom_embedder_next(&cursor)) {
+		/* Only real HTML embedding interfaces are listed.  Object data and iframe src are ordinary live native attributes. */
+		if (element->tag == DOM_TAG_IFRAME) {
+			source = dom_attribute_ascii(element, "srcdoc");
+			if (source == NULL)
+				source = dom_attribute_ascii(element, "src");
+		} else {
+			source = dom_attribute_ascii(element, "data");
+		}
 
-					/* String equality prevents reloading when an unchanged attribute has a new allocation. */
-					same = 0;
-					if (source == element->child_attribute) {
-						same = 1;
-					} else if (source != NULL && element->child_attribute != NULL) {
-						same = vm_string_equal(source, element->child_attribute);
-					}
+		/* String equality prevents reloading when an unchanged attribute has a new allocation. */
+		same = 0;
+		if (source == element->child_attribute) {
+			same = 1;
+		} else if (source != NULL && element->child_attribute != NULL) {
+			same = vm_string_equal(source, element->child_attribute);
+		}
 
-					/* The source a load would start from now, if one would (the branches below). */
-					starts = 0;
-					target = source;
-					if (!element->child_load_seen && element->child_navigation != NULL) {
-						starts = 1;
-						target = element->child_navigation;
-					} else if (!element->child_load_seen || !same) {
-						starts = 1;
-					} else if (element->child_navigation != NULL && element->child_navigation != element->child_source) {
-						starts = 1;
-						target = element->child_navigation;
-					}
+		/* The source a load would start from now, if one would (the branches below). */
+		starts = 0;
+		target = source;
+		if (!element->child_load_seen && element->child_navigation != NULL) {
+			starts = 1;
+			target = element->child_navigation;
+		} else if (!element->child_load_seen || !same) {
+			starts = 1;
+		} else if (element->child_navigation != NULL && element->child_navigation != element->child_source) {
+			starts = 1;
+			target = element->child_navigation;
+		}
 
-					/* The documents it would replace hear beforeunload first: it waits for the next scan, its documents not walked. */
-					if (starts && asked != NULL) {
-						asks = frame_load_asks(element, target);
-						if (asks) {
-							error = wb_vector_push(asked, &element);
-							if (error != 0)
-								return error;
-							walk = bind_following(walk, &window->document->node);
-							continue;
-						}
-					}
-
-					/* A frame a script navigated before its first load starts at that location: its initial about:blank never loads. */
-					if (!element->child_load_seen && element->child_navigation != NULL) {
-						element->child_attribute = source;
-						error = frame_load_start(page, element, element->child_navigation);
-						if (error != 0)
-							return error;
-					} else if (!element->child_load_seen || !same) {
-						/* A changed attribute replaces where a script in the child navigated it. */
-						element->child_attribute = source;
-						element->child_navigation = NULL;
-						error = frame_load_start(page, element, source);
-						if (error != 0)
-							return error;
-					} else if (element->child_navigation != NULL && element->child_navigation != element->child_source) {
-						/* The child navigated itself: its new location loads, the attribute unchanged. */
-						error = frame_load_start(page, element, element->child_navigation);
-						if (error != 0)
-							return error;
-					}
-				}
-
-				/* Descend through the current real child, never an unverified URL alias. */
-				child = (struct vm_realm *)element->child_context;
-				if (child != NULL) {
-					nested = child->host;
-					if (nested != NULL) {
-						error = frame_load_scan(page, nested, asked);
-						if (error != 0)
-							return error;
-					}
-				}
+		/* The documents it would replace hear beforeunload first: it waits for the next scan, its documents not walked. */
+		if (starts && asked != NULL) {
+			asks = frame_load_asks(element, target);
+			if (asks) {
+				error = wb_vector_push(asked, &element);
+				if (error != 0)
+					return error;
+				continue;
 			}
 		}
 
-		/* Advance within the current Document without recursive native DOM traversal. */
-		walk = bind_following(walk, &window->document->node);
+		/* A frame a script navigated before its first load starts at that location: its initial about:blank never loads. */
+		if (!element->child_load_seen && element->child_navigation != NULL) {
+			element->child_attribute = source;
+			error = frame_load_start(page, element, element->child_navigation);
+			if (error != 0)
+				return error;
+		} else if (!element->child_load_seen || !same) {
+			/* A changed attribute replaces where a script in the child navigated it. */
+			element->child_attribute = source;
+			element->child_navigation = NULL;
+			error = frame_load_start(page, element, source);
+			if (error != 0)
+				return error;
+		} else if (element->child_navigation != NULL && element->child_navigation != element->child_source) {
+			/* The child navigated itself: its new location loads, the attribute unchanged. */
+			error = frame_load_start(page, element, element->child_navigation);
+			if (error != 0)
+				return error;
+		}
+
+		/* Descend through the current real child, never an unverified URL alias. */
+		child = (struct vm_realm *)element->child_context;
+		if (child != NULL) {
+			nested = child->host;
+			if (nested != NULL) {
+				error = frame_load_scan(page, nested, asked);
+				if (error != 0)
+					return error;
+			}
+		}
 	}
 
 	/* Succeeded: connected changed sources now have native pending records. */

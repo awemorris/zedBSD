@@ -1,0 +1,434 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * What a document remembers about the shape of its tree.
+ *
+ * Two lists are made by one walk of the tree and kept until the tree's
+ * shape changes (the document's tree_generation, grown by change.c when a
+ * child goes in or out or an id changes): the HTML iframe and object
+ * elements in tree order, and a table of the elements by their id.  What
+ * asks for them (the timers of the frames, the load of a frame's source, the
+ * names a Window answers) asks on every task, and the tree changes far less
+ * often than that.  The walk is the one a caller made itself before: the
+ * document's descendants in tree order, shadow trees not entered.
+ *
+ * The lists hold elements only, never strings: an element that is in the
+ * tree stays alive with it, and a list made before a change is never read.
+ */
+
+#include "dom/dom.h"
+
+#include <errno.h>
+#include <stdlib.h>
+
+/* How many entries a table of ids starts with (a power of two). */
+#define LOOKUP_IDS_MINIMUM	16U
+
+/* The FNV-1a offset basis and prime for 32 bits. */
+#define LOOKUP_HASH_BASIS	2166136261U
+#define LOOKUP_HASH_PRIME	16777619U
+
+static struct dom_node *lookup_following(const struct dom_node *node, const struct dom_node *root);
+static int lookup_is_embedder(const struct dom_node *node);
+static int lookup_embedders_make(struct dom_document *document);
+static int lookup_ids_make(struct dom_document *document);
+static int lookup_ids_insert(struct dom_id_slot *slots, size_t capacity, uint32_t hash, struct dom_element *element, uint32_t count);
+static int lookup_ids_grow(struct dom_document *document);
+static uint32_t lookup_hash(const struct vm_string *string);
+
+/*
+ * Reports the node after a node in tree order within root's subtree, or
+ * NULL at its end.
+ */
+static struct dom_node *
+lookup_following(
+	const struct dom_node *node,
+	const struct dom_node *root)
+{
+	const struct dom_node *walk;
+
+	/* A node's first child comes next. */
+	if (node->first_child != NULL)
+		return node->first_child;
+
+	/* Otherwise the next sibling of the node or of its nearest ancestor below root that has one. */
+	for (walk = node; walk != NULL && walk != root; walk = walk->parent) {
+		if (walk->next != NULL)
+			return walk->next;
+	}
+
+	/* The subtree is done. */
+	return NULL;
+}
+
+/* Tells whether a node is an HTML iframe or object element. */
+static int
+lookup_is_embedder(
+	const struct dom_node *node)
+{
+	const struct dom_element *element;
+
+	/* Only an element of HTML can embed. */
+	if (node->type != DOM_ELEMENT)
+		return 0;
+	element = (const struct dom_element *)node;
+	if (element->ns != DOM_NS_HTML)
+		return 0;
+
+	/* An iframe or an object. */
+	return element->tag == DOM_TAG_IFRAME || element->tag == DOM_TAG_OBJECT;
+}
+
+/*
+ * Tells whether the subtree of a node that went into the tree or out of it
+ * holds what the lists remember: an HTML iframe or object, or an element
+ * with an id.  A subtree that does not leaves both lists as they are.
+ */
+int
+dom_lookup_affected_by(
+	const struct dom_node *root)
+{
+	const struct dom_node *walk;
+	const struct vm_string *id;
+
+	/* The subtree, the root first. */
+	walk = root;
+	while (walk != NULL) {
+		if (lookup_is_embedder(walk))
+			return 1;
+		if (walk->type == DOM_ELEMENT) {
+			id = dom_attribute_ascii((const struct dom_element *)walk, "id");
+			if (id != NULL && id->length != 0U)
+				return 1;
+		}
+
+		/* The next node below the root. */
+		walk = lookup_following(walk, root);
+	}
+
+	/* Nothing the lists know of. */
+	return 0;
+}
+
+/*
+ * Makes the document's list of embedding elements again.  Reports 0, or
+ * ENOMEM (the list is then not valid).
+ */
+static int
+lookup_embedders_make(
+	struct dom_document *document)
+{
+	struct dom_element **grown;
+	struct dom_node *walk;
+	size_t capacity;
+
+	/* A walk of the document's descendants in tree order. */
+	document->embedders_valid = 0;
+	document->embedder_count = 0;
+	for (walk = document->node.first_child; walk != NULL; walk = lookup_following(walk, &document->node)) {
+		if (!lookup_is_embedder(walk))
+			continue;
+
+		/* Room for one more. */
+		if (document->embedder_count == document->embedder_capacity) {
+			capacity = document->embedder_capacity == 0 ? 8U : document->embedder_capacity * 2U;
+			grown = realloc(document->embedders, capacity * sizeof(*grown));
+			if (grown == NULL)
+				return ENOMEM;
+			document->embedders = grown;
+			document->embedder_capacity = capacity;
+		}
+		document->embedders[document->embedder_count] = (struct dom_element *)walk;
+		document->embedder_count++;
+	}
+
+	/* Succeeded: the list is as of the tree now. */
+	document->embedders_generation = document->tree_generation;
+	document->embedders_valid = 1;
+	return 0;
+}
+
+/*
+ * Starts a walk over the document's embedding elements, in tree order.
+ * Reports the first, or NULL when there is none.
+ */
+struct dom_element *
+dom_embedder_first(
+	struct dom_embedder_cursor *cursor,
+	struct dom_document *document)
+{
+	struct dom_node *walk;
+	int error;
+
+	/* The list as of the tree now, unless it cannot be made. */
+	cursor->document = document;
+	cursor->last = NULL;
+	cursor->index = 0;
+	cursor->generation = document->tree_generation;
+	cursor->cached = 0;
+	error = 0;
+	if (!document->embedders_valid || document->embedders_generation != document->tree_generation)
+		error = lookup_embedders_make(document);
+
+	/* The list holds them. */
+	if (error == 0) {
+		cursor->cached = 1;
+		if (document->embedder_count == 0)
+			return NULL;
+		cursor->last = document->embedders[0];
+		return cursor->last;
+	}
+
+	/* No list: the walk of the tree itself. */
+	for (walk = document->node.first_child; walk != NULL; walk = lookup_following(walk, &document->node)) {
+		if (lookup_is_embedder(walk)) {
+			cursor->last = (struct dom_element *)walk;
+			return cursor->last;
+		}
+	}
+	return NULL;
+}
+
+/*
+ * Reports the embedding element after the last one reported, or NULL at the
+ * end.
+ */
+struct dom_element *
+dom_embedder_next(
+	struct dom_embedder_cursor *cursor)
+{
+	struct dom_document *document;
+	struct dom_node *walk;
+
+	/* The end was reached. */
+	if (cursor->last == NULL)
+		return NULL;
+	document = cursor->document;
+
+	/* The list, while the tree is as it was when the walk started. */
+	if (cursor->cached) {
+		if (document->tree_generation == cursor->generation) {
+			cursor->index++;
+			if (cursor->index >= document->embedder_count) {
+				cursor->last = NULL;
+				return NULL;
+			}
+			cursor->last = document->embedders[cursor->index];
+			return cursor->last;
+		}
+
+		/* The tree changed under the walk: it goes on from the element it was at, through the links as they are. */
+		cursor->cached = 0;
+	}
+
+	/* The links themselves. */
+	for (walk = lookup_following(&cursor->last->node, &document->node); walk != NULL; walk = lookup_following(walk, &document->node)) {
+		if (lookup_is_embedder(walk)) {
+			cursor->last = (struct dom_element *)walk;
+			return cursor->last;
+		}
+	}
+	cursor->last = NULL;
+	return NULL;
+}
+
+/* Hashes the units of a string. */
+static uint32_t
+lookup_hash(
+	const struct vm_string *string)
+{
+	uint32_t hash;
+	size_t index;
+
+	/* Folds each unit into the hash. */
+	hash = LOOKUP_HASH_BASIS;
+	for (index = 0; index < string->length; index++) {
+		hash ^= vm_string_at(string, index);
+		hash *= LOOKUP_HASH_PRIME;
+	}
+	return hash;
+}
+
+/*
+ * Counts an element under its id's hash in a table (a power of two
+ * entries, never full): the first element of an id is kept, and count says
+ * how many have it.  Reports 1 when the id took a new entry, 0 when it
+ * only counted.
+ */
+static int
+lookup_ids_insert(
+	struct dom_id_slot *slots,
+	size_t capacity,
+	uint32_t hash,
+	struct dom_element *element,
+	uint32_t count)
+{
+	struct dom_id_slot *slot;
+	struct vm_string *id;
+	struct vm_string *other;
+	size_t index;
+
+	/* The entry that has this id, or the first free one. */
+	id = dom_attribute_ascii(element, "id");
+	index = hash & (capacity - 1U);
+	for (;;) {
+		slot = &slots[index];
+		if (slot->element == NULL) {
+			slot->hash = hash;
+			slot->count = count;
+			slot->element = element;
+			return 1;
+		}
+		if (slot->hash == hash) {
+			other = dom_attribute_ascii(slot->element, "id");
+			if (other != NULL && id != NULL && vm_string_equal(other, id)) {
+				slot->count += count;
+				return 0;
+			}
+		}
+		index = (index + 1U) & (capacity - 1U);
+	}
+}
+
+/* Makes the table of ids twice as big, with what it holds.  Reports 0, or ENOMEM. */
+static int
+lookup_ids_grow(
+	struct dom_document *document)
+{
+	struct dom_id_slot *slots;
+	size_t capacity;
+	size_t index;
+
+	/* An empty table of the new size. */
+	capacity = document->id_capacity == 0 ? LOOKUP_IDS_MINIMUM : document->id_capacity * 2U;
+	slots = calloc(capacity, sizeof(*slots));
+	if (slots == NULL)
+		return ENOMEM;
+
+	/* Each entry moves, each id once. */
+	for (index = 0; index < document->id_capacity; index++) {
+		if (document->ids[index].element != NULL)
+			lookup_ids_insert(slots, capacity, document->ids[index].hash, document->ids[index].element, document->ids[index].count);
+	}
+	free(document->ids);
+	document->ids = slots;
+	document->id_capacity = capacity;
+	return 0;
+}
+
+/*
+ * Makes the table of ids again: one walk, counting the HTML elements that
+ * have an id that is not empty.  Reports 0, or ENOMEM (the table is then not
+ * valid).
+ */
+static int
+lookup_ids_make(
+	struct dom_document *document)
+{
+	struct dom_node *walk;
+	struct dom_element *element;
+	struct vm_string *id;
+	size_t index;
+	int error;
+
+	/* Empties the table. */
+	document->ids_valid = 0;
+	document->id_used = 0;
+	for (index = 0; index < document->id_capacity; index++)
+		document->ids[index].element = NULL;
+
+	/* A walk of the document's descendants in tree order. */
+	for (walk = document->node.first_child; walk != NULL; walk = lookup_following(walk, &document->node)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		element = (struct dom_element *)walk;
+		if (element->ns != DOM_NS_HTML)
+			continue;
+		id = dom_attribute_ascii(element, "id");
+		if (id == NULL || id->length == 0U)
+			continue;
+
+		/* Room for it, at most half full; an id met again only counts, the entries used are those of distinct ids. */
+		if (document->id_capacity == 0 || (document->id_used + 1U) * 2U > document->id_capacity) {
+			error = lookup_ids_grow(document);
+			if (error != 0)
+				return error;
+		}
+		document->id_used += (size_t)lookup_ids_insert(document->ids, document->id_capacity, lookup_hash(id), element, 1U);
+	}
+
+	/* Succeeded: the table is as of the tree now. */
+	document->ids_generation = document->tree_generation;
+	document->ids_valid = 1;
+	return 0;
+}
+
+/*
+ * Finds the HTML element whose id is name (the elements of the document's
+ * tree, shadow trees not entered).  *element is that element when exactly
+ * one has it, and NULL when none or several do.  Reports 0, or ENOMEM (the
+ * table could not be made: the caller walks the tree itself).
+ */
+int
+dom_document_named_id(
+	struct dom_document *document,
+	const struct vm_string *name,
+	struct dom_element **element)
+{
+	struct dom_id_slot *slot;
+	struct vm_string *id;
+	uint32_t hash;
+	size_t index;
+	int error;
+
+	/* The table as of the tree now. */
+	*element = NULL;
+	if (!document->ids_valid || document->ids_generation != document->tree_generation) {
+		error = lookup_ids_make(document);
+		if (error != 0)
+			return error;
+	}
+	if (document->id_capacity == 0 || name->length == 0U)
+		return 0;
+
+	/* The entry of this id, or a free one. */
+	hash = lookup_hash(name);
+	index = hash & (document->id_capacity - 1U);
+	for (;;) {
+		slot = &document->ids[index];
+		if (slot->element == NULL)
+			return 0;
+		if (slot->hash == hash) {
+			id = dom_attribute_ascii(slot->element, "id");
+			if (id != NULL && vm_string_equal(id, name)) {
+				if (slot->count == 1U)
+					*element = slot->element;
+				return 0;
+			}
+		}
+		index = (index + 1U) & (document->id_capacity - 1U);
+	}
+}
+
+/* Frees what a document remembers (the document is going away). */
+void
+dom_lookup_release(
+	struct dom_document *document)
+{
+	/* The lists were made with malloc. */
+	free(document->embedders);
+	document->embedders = NULL;
+	document->embedder_count = 0;
+	document->embedder_capacity = 0;
+	document->embedders_valid = 0;
+	free(document->ids);
+	document->ids = NULL;
+	document->id_capacity = 0;
+	document->id_used = 0;
+	document->ids_valid = 0;
+}

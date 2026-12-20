@@ -1158,6 +1158,7 @@ document_finalize(
 	/* Subscription tokens independently keep their C registry alive until their cleanup. */
 	document = (struct dom_document *)cell;
 	dom_removal_release(document);
+	dom_lookup_release(document);
 
 	/* Succeeded: this Document no longer owns a removal registry. */
 	return;
