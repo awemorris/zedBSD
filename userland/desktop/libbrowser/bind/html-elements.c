@@ -18,10 +18,6 @@
  * constant for the life of the program, and has no constructor (a script
  * cannot make one with new).
  */
-const struct bind_interface bind_html_base_element_interface = {
-	"HTMLBaseElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
-};
-
 const struct bind_interface bind_html_body_element_interface = {
 	"HTMLBodyElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
 };

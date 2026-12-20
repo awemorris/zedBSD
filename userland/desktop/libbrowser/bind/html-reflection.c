@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Zlib
  */
 
-/* Reflects scoped button, label, meta and object attributes on actual interfaces. */
+/* Reflects scoped base, button, label, meta and object attributes on actual interfaces. */
 
 #include "bind/internal.h"
 #include "net/net.h"
@@ -80,6 +80,8 @@ const struct bind_interface bind_html_meta_element_interface = {
 };
 
 static void reflection_url_release(struct net_url *base, struct net_url *parsed, struct wb_buffer *raw, struct wb_buffer *serialized);
+static int reflection_fallback_base(struct dom_document *document, struct net_url *base);
+static int reflection_url_text(struct vm_realm *realm, struct dom_element *element, struct vm_string *attribute, int fallback, vm_value *result);
 static int reflection_scalar(struct vm_realm *realm, struct vm_string *text, struct vm_string **scalar);
 static int reflection_this(struct vm_realm *realm, vm_value receiver, int tag, struct dom_element **element);
 static int reflection_get(struct vm_realm *realm, vm_value receiver, int tag, const char *name, vm_value *result);
@@ -170,6 +172,57 @@ const struct bind_interface bind_html_link_element_interface = {
 	"HTMLLinkElement", BIND_HTML_ELEMENT, 0, NULL, link_attributes, NULL, NULL
 };
 
+/* Resolves a base element's href against the document's fallback base, with or without the attribute. */
+static int
+base_href_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
+{
+	struct dom_element *element;
+	int error;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	error = reflection_this(realm, this_value, DOM_TAG_BASE, &element);
+	if (error != 0)
+		return error;
+	return reflection_url_text(realm, element, dom_attribute_ascii(element, "href"), 1, result);
+}
+
+static int
+base_href_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
+{
+	return bind_reflect_url_set(realm, this_value, DOM_TAG_BASE, "href", args, count, result);
+}
+
+static int
+base_target_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
+{
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	return reflection_get(realm, this_value, DOM_TAG_BASE, "target", result);
+}
+
+static int
+base_target_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
+{
+	int error;
+
+	error = reflection_set(realm, this_value, DOM_TAG_BASE, "target", args, count);
+	if (error == 0)
+		*result = VM_VALUE_UNDEFINED;
+	return error;
+}
+
+static const struct bind_attribute base_attributes[] = {
+	{ "href", base_href_get, base_href_set },
+	{ "target", base_target_get, base_target_set },
+	{ NULL, NULL, NULL }
+};
+
+/* HTML base elements inherit the ordinary HTMLElement graph. */
+const struct bind_interface bind_html_base_element_interface = {
+	"HTMLBaseElement", BIND_HTML_ELEMENT, 0, NULL, base_attributes, NULL, NULL
+};
+
 
 /*
  * Resolves a branded URL attribute against its actual owning Document.
@@ -184,11 +237,6 @@ bind_reflect_url_get(
 {
 	struct dom_element *element;
 	struct vm_string *attribute;
-	struct vm_string *text;
-	struct net_url base;
-	struct net_url parsed;
-	struct wb_buffer raw;
-	struct wb_buffer serialized;
 	int error;
 
 	/* Rejects forged or foreign-tag receivers before reading any attribute. */
@@ -207,21 +255,48 @@ bind_reflect_url_get(
 		return 0;
 	}
 
+	/* The attribute is present: resolves its text against the document base. */
+	return reflection_url_text(realm, element, attribute, 0, result);
+}
+
+/*
+ * Resolves attribute text (or the empty text, when there is none) against the document's base.
+ */
+static int
+reflection_url_text(
+	struct vm_realm *realm,
+	struct dom_element *element,
+	struct vm_string *attribute,
+	int fallback,
+	vm_value *result)
+{
+	struct vm_string *text;
+	struct net_url base;
+	struct net_url parsed;
+	struct wb_buffer raw;
+	struct wb_buffer serialized;
+	int error;
+
 	/* Initializes every owned C record before any fallible URL or text operation. */
 	memset(&base, 0, sizeof(base));
 	memset(&parsed, 0, sizeof(parsed));
 	wb_buffer_init(&raw);
 	wb_buffer_init(&serialized);
 
-	/* UTF-8 conversion replaces lone surrogates for the URL and its failure fallback. */
-	error = vm_string_to_utf8(attribute, &raw);
-	if (error != 0) {
-		reflection_url_release(&base, &parsed, &raw, &serialized);
-		return error;
+	/* UTF-8 conversion replaces lone surrogates for the URL and its failure fallback; no attribute resolves the empty text. */
+	if (attribute != NULL) {
+		error = vm_string_to_utf8(attribute, &raw);
+		if (error != 0) {
+			reflection_url_release(&base, &parsed, &raw, &serialized);
+			return error;
+		}
 	}
 
-	/* The node's document supplies the base even through a foreign-realm getter. */
-	error = bind_reflection_base(element->node.document, &base);
+	/* The node's document supplies the base even through a foreign-realm getter; a base element's own href resolves against the fallback alone. */
+	if (fallback)
+		error = reflection_fallback_base(element->node.document, &base);
+	else
+		error = bind_reflection_base(element->node.document, &base);
 	if (error != 0) {
 		reflection_url_release(&base, &parsed, &raw, &serialized);
 		return error;
@@ -355,21 +430,14 @@ cleanup:
 }
 
 /*
- * Finds the actual document fallback base and first connected HTML base.
+ * Parses the document's fallback base URL: its own URL, or the base a blank or srcdoc document inherited.
  */
-int
-bind_reflection_base(
+static int
+reflection_fallback_base(
 	struct dom_document *document,
 	struct net_url *base)
 {
-	struct dom_node *walk;
-	struct dom_element *element;
-	struct vm_string *attribute;
-	struct net_url candidate;
 	struct wb_buffer text;
-	int forbidden;
-	int javascript;
-	int data;
 	int error;
 
 	/* Documents without a location host retain their existing about:blank URL. */
@@ -392,6 +460,32 @@ bind_reflection_base(
 	/* Parses the actual host URL before considering any base element. */
 	error = net_url_parse(wb_buffer_string(&text), text.length, NULL, base);
 	wb_buffer_release(&text);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the fallback URL is parsed. */
+	return 0;
+}
+
+/*
+ * Finds the actual document fallback base and first connected HTML base.
+ */
+int
+bind_reflection_base(
+	struct dom_document *document,
+	struct net_url *base)
+{
+	struct dom_node *walk;
+	struct dom_element *element;
+	struct vm_string *attribute;
+	struct net_url candidate;
+	struct wb_buffer text;
+	int forbidden;
+	int javascript;
+	int data;
+	int error;
+
+	error = reflection_fallback_base(document, base);
 	if (error != 0)
 		return error;
 
