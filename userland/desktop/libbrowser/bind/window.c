@@ -2119,6 +2119,13 @@ window_console_write(
 					status = ENOMEM;
 				if (status == 0)
 					status = vm_get(realm, args[index], key, &stack);
+
+				/* A stack that throws when read is not the error's text: it is written by its string, and the throw ends. */
+				if (status == VM_THROWN) {
+					realm->exception = VM_VALUE_UNDEFINED;
+					status = 0;
+					stack = VM_VALUE_UNDEFINED;
+				}
 				if (status == 0 && vm_value_is_string(stack))
 					string = (struct vm_string *)vm_value_as_cell(stack);
 			}

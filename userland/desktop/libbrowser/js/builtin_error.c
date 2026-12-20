@@ -451,6 +451,7 @@ error_capture_stack_trace(
 	struct vm_string *text;
 	vm_value target;
 	uint32_t limit;
+	int kept;
 	int is_object;
 	int done;
 	int status;
@@ -467,18 +468,23 @@ error_capture_stack_trace(
 	}
 
 	/* The call stack here, and its text at once (the object's name and message are the ones it has now). */
-	status = vm_stack_limit(realm, &limit);
-	if (status != 0)
-		return status;
-	status = vm_stack_capture(realm, limit, js_argument(args, count, 1), &trace);
-	if (status != 0)
-		return status;
-	status = error_stack_format(realm, target, trace, &text);
+	status = vm_stack_limit(realm, &limit, &kept);
 	if (status != 0)
 		return status;
 
+	/* A limit that is no number gives the property, undefined. */
+	text = NULL;
+	if (kept) {
+		status = vm_stack_capture(realm, limit, js_argument(args, count, 1), &trace);
+		if (status != 0)
+			return status;
+		status = error_stack_format(realm, target, trace, &text);
+		if (status != 0)
+			return status;
+	}
+
 	/* The property; an object that cannot take it is a TypeError. */
-	status = error_stack_define(realm, target, vm_value_cell(text), &done);
+	status = error_stack_define(realm, target, text != NULL ? vm_value_cell(text) : VM_VALUE_UNDEFINED, &done);
 	if (status != 0)
 		return status;
 	if (!done) {
@@ -507,6 +513,12 @@ error_stack_format(
 	status = error_to_string(realm, target, NULL, 0, &header);
 	if (status != 0)
 		return status;
+
+	/* A getter of the name or the message may have read the stack, which wrote it: that text stands. */
+	if (trace->text != NULL) {
+		*text = trace->text;
+		return 0;
+	}
 	wb_buffer_init(&out);
 	status = vm_string_to_utf8((const struct vm_string *)vm_value_as_cell(header), &out);
 

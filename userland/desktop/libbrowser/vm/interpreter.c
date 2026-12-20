@@ -422,9 +422,9 @@ vm_stack_capture(
 		return ENOMEM;
 	}
 
-	/* The second walk fills it, in the same order (it allocates nothing). */
+	/* The second walk fills it, in the same order (it allocates nothing, and writes no more than the cell has room for). */
 	made->count = count;
-	interpreter_walk(realm, name_key, skip, limit, made, &count);
+	interpreter_walk(realm, name_key, skip, count, made, &count);
 	vm_heap_remove_root(realm->heap, &key_root);
 
 	/* Succeeded: the trace. */

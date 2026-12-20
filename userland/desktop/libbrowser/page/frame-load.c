@@ -2252,6 +2252,7 @@ frame_load_inline(
 	struct net_url parsed;
 	struct wb_buffer raw;
 	struct wb_buffer location;
+	struct wb_buffer final;
 	struct wb_buffer bytes;
 	struct wb_units units;
 	int error;
@@ -2278,6 +2279,7 @@ frame_load_inline(
 		script->node.flags |= DOM_NODE_SCRIPT_STARTED;
 		wb_buffer_init(&raw);
 		wb_buffer_init(&location);
+		wb_buffer_init(&final);
 		wb_buffer_init(&bytes);
 		wb_units_init(&units);
 		memset(&base, 0, sizeof(base));
@@ -2290,15 +2292,16 @@ frame_load_inline(
 		if (error == 0)
 			error = net_url_serialize(&parsed, 0, &location);
 		if (error == 0)
-			error = page_fetch_now(page, wb_buffer_string(&location), NET_FETCH_SCRIPT, &bytes, NULL);
+			error = page_fetch_now(page, wb_buffer_string(&location), NET_FETCH_SCRIPT, &bytes, &final);
 		if (error == 0)
 			error = wb_utf8_to_units(bytes.data, bytes.length, &units);
 		if (error == 0)
-			error = bind_run_script_external(window, units.data, units.length, wb_buffer_string(&location));
+			error = bind_run_script_external(window, units.data, units.length, wb_buffer_string(&final));
 		net_url_release(&base);
 		net_url_release(&parsed);
 		wb_buffer_release(&raw);
 		wb_buffer_release(&location);
+		wb_buffer_release(&final);
 		wb_buffer_release(&bytes);
 		wb_units_release(&units);
 
