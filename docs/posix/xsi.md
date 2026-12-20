@@ -19,13 +19,13 @@ An implementation that sets `_XOPEN_UNIX` to a value other than `-1` claims the 
 | User Portability Utilities option | missing | R | `_POSIX2_UPE` is `-1`; of the 11 UP utilities `ex` has no command (it is the line mode of `vi`) ([utilities](utilities.md)) |
 | Terminal Characteristics option | supported | P | `_POSIX2_CHAR_TERM` is `1`; `stty`, `tabs`, `tput` are installed |
 | Creation of locales | supported | P | `localedef` is installed |
-| C-language development utility `c17` | missing | P | no program of that name; the CD option is reported unsupported (`_POSIX2_C_DEV` is `-1`) |
+| C-language development utility `c17` | supported | R | `c17` is installed (userland/base/cc, see [utilities](utilities.md)); the CD option as a whole is still reported unsupported (`_POSIX2_C_DEV` is `-1`) because `lex` and `yacc` have no program |
 | XSI Development Utilities (optional) | partial | P | 13 of the 14 utilities (`admin cflow cxref delta get nm prs rmdel sact sccs unget val what`) are installed; `ctags` (a Base utility in this edition) is missing; `nm` lacks `-e -f -x` |
 | Encryption option group (`_XOPEN_CRYPT`) | supported | R | `crypt` accepts a `$6$` setting (SHA-512) and the two-character salt of the traditional DES ([libc](libc.md)); `encrypt` and `setkey` were removed from the standard |
 | Realtime, Advanced Realtime, Realtime Threads, Advanced Realtime Threads option groups | not claimed | P | `_XOPEN_REALTIME` and `_XOPEN_REALTIME_THREADS` are `-1`; consistent (see [options](options.md)) |
 | `_XOPEN_ENH_I18N`, `_XOPEN_SHM` not `-1` | supported | P | both are `1` (the standard requires a value other than `-1` on an XSI system) |
 
-Result: zedBSD defines `_XOPEN_UNIX` but does not meet the XSI requirements. It should not claim XSI conformance until `_XOPEN_VERSION` is `800`, `c17` exists and the UP utilities option is met. See the [gaps](gaps.md).
+Result: zedBSD defines `_XOPEN_UNIX` but does not meet the XSI requirements. It should not claim XSI conformance until `_XOPEN_VERSION` is `800` and the UP utilities option is met. `_POSIX2_C_DEV` stays `-1` because the CD option also covers `lex` and `yacc`, which the base system does not have. See the [gaps](gaps.md).
 
 ## XSI functions
 
