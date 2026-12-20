@@ -12,16 +12,20 @@
  * The walk is CSS 2's painting order simplified: the canvas, then each
  * block's background and borders before its content, a block's children
  * in document order, and a block's lines after its own background.  The
- * positioned boxes are painted apart, each with its descendants that are
- * not positioned, in the order layout_stacking_order gives: those with a
- * negative z-index before the normal flow, the others after it.  A box
- * that clips its overflow puts its content between a clip to its padding
- * box and the clip's end; a positioned box is clipped by the clipping
- * boxes around it that it does not escape (an absolute box escapes those
- * outside its containing block, a fixed one all of them).  A replaced box
- * paints its background and borders, then its image over its content box:
- * a block one as a block does, an inline one where its fragment is.  An
- * inline block is painted as a block in its place among its line's text.
+ * positioned boxes, and the blocks whose opacity is under one (stacking
+ * contexts stacked as positioned boxes with z-index 0, unless a scale, a
+ * filter or a clip around them would not reach them), are painted apart,
+ * each with its descendants that are not layers of their own, in the order
+ * layout_stacking_order gives: those with a negative z-index before the
+ * normal flow, the others after it.  A box that clips its overflow puts
+ * its content between a clip to its padding box and the clip's end; a
+ * positioned box is clipped by the clipping boxes around it that it does
+ * not escape (an absolute box escapes those outside its containing block,
+ * a fixed one all of them, and a box inside one escapes what it escapes).
+ * A replaced box paints its background and borders, then its image over
+ * its content box: a block one as a block does, an inline one where its
+ * fragment is.  An inline block is painted as a block in its place among
+ * its line's text.
  *
  * The decoration is made of the same rectangles, so that both
  * renderers draw it alike: a box with rounded corners fills and borders
@@ -3699,7 +3703,6 @@ list_scale(
 	size_t first,
 	const struct layout_box *box)
 {
-	const struct css_length *scale;
 	const struct css_length *origin;
 	struct paint_item *item;
 	struct paint_glyph *glyphs;
@@ -3713,12 +3716,7 @@ list_scale(
 	size_t glyph;
 
 	/* Only a plain scale. */
-	scale = box->style->transform_scale;
-	if (scale[0].unit != CSS_UNIT_PX || scale[1].unit != CSS_UNIT_PX)
-		return;
-	scale_x = scale[0].value;
-	scale_y = scale[1].value;
-	if ((scale_x == 1.0f && scale_y == 1.0f) || scale_x < 0 || scale_y < 0)
+	if (!layout_plain_scale(box, &scale_x, &scale_y))
 		return;
 
 	/* The origin in the document. */
@@ -4312,10 +4310,13 @@ list_unclip(
 		walk->error = error;
 }
 
+_Static_assert(LAYOUT_CLIP_DEPTH == PAINT_CLIP_DEPTH, "a layer keeps the clips the renderers keep");
+
 /*
- * Adds the clips of the clipping boxes around a positioned box that it
- * does not escape (an absolute box escapes those inside its containing
- * block), the outermost first, and reports how many were added (push zero
+ * Adds the clips of the clipping boxes around a layer that it does not
+ * escape (an absolute box escapes those inside its containing block, a
+ * fixed one all of them, and a box inside one escapes what it escapes),
+ * the outermost first, and reports how many were added (push zero
  * only counts them).
  */
 static int
@@ -4324,32 +4325,12 @@ list_layer_clips(
 	const struct layout_box *layer,
 	int push)
 {
-	const struct layout_box *around[PAINT_CLIP_DEPTH];
-	const struct layout_box *walk_up;
+	const struct layout_box *around[LAYOUT_CLIP_DEPTH];
 	int count;
-	int reached;
 	int clips;
-	int positioned;
 
-	/* A fixed box escapes every clip; an absolute one those between it and its containing block. */
-	count = 0;
-	if (layer->style->position == CSS_POSITION_FIXED)
-		return 0;
-	reached = 1;
-	if (layer->style->position == CSS_POSITION_ABSOLUTE)
-		reached = 0;
-
-	/* The clipping ancestors, nearest first, from the containing block up for an absolute box. */
-	for (walk_up = layer->parent; walk_up != NULL && count < PAINT_CLIP_DEPTH; walk_up = walk_up->parent) {
-		clips = layout_clips(walk_up);
-		positioned = layout_is_positioned(walk_up);
-
-		/* The containing block (the nearest positioned ancestor) and the boxes around it clip an absolute box. */
-		if (positioned)
-			reached = 1;
-		if (clips && reached)
-			around[count++] = walk_up;
-	}
+	/* The clipping ancestors it does not escape, nearest first. */
+	count = layout_layer_clips(layer, around, LAYOUT_CLIP_DEPTH);
 
 	/* The clips, the outermost first, each moved as the box of the clip is. */
 	for (clips = count; push && clips > 0; clips--) {

@@ -494,9 +494,92 @@ layout_contains_fixed(
 }
 
 /*
+ * Tells whether an integer z-index applies to a box: it is positioned, or
+ * it is an in-flow flex or grid item.
+ * https://drafts.csswg.org/css-flexbox-1/#painting
+ * https://drafts.csswg.org/css-grid-2/#z-order
+ */
+int
+layout_z_index_applies(
+	const struct layout_box *box)
+{
+	int display;
+
+	/* An automatic z-index applies to nothing. */
+	if (box->style->z_index_auto)
+		return 0;
+
+	/* Positioned boxes. */
+	if (layout_is_positioned(box))
+		return 1;
+
+	/* An in-flow flex or grid item of a block under the root. */
+	if (box->kind != LAYOUT_BLOCK || box->parent == NULL || box->out_of_flow)
+		return 0;
+	display = box->parent->style->display;
+	return display == CSS_DISPLAY_FLEX || display == CSS_DISPLAY_INLINE_FLEX ||
+	    display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID;
+}
+
+/*
+ * Reports a box's transform scale when it is a plain one that changes
+ * something (what scales the items painted for the box): 0 when it is not.
+ */
+int
+layout_plain_scale(
+	const struct layout_box *box,
+	float *scale_x,
+	float *scale_y)
+{
+	const struct css_length *scale;
+
+	/* Only a plain scale. */
+	scale = box->style->transform_scale;
+	if (scale[0].unit != CSS_UNIT_PX || scale[1].unit != CSS_UNIT_PX)
+		return 0;
+	*scale_x = scale[0].value;
+	*scale_y = scale[1].value;
+	if ((*scale_x == 1.0f && *scale_y == 1.0f) || *scale_x < 0 || *scale_y < 0)
+		return 0;
+
+	/* One that scales. */
+	return 1;
+}
+
+/*
+ * Tells whether a box applies an effect to what is painted for it and its
+ * content (and not to the layers inside it, which are painted in their own
+ * turns): a scale, a filter, a clip-path inset() or a clip: rect().
+ */
+static int
+layout_paints_effect(
+	const struct layout_box *box)
+{
+	float scale_x;
+	float scale_y;
+
+	/* A transform scale. */
+	if (layout_plain_scale(box, &scale_x, &scale_y))
+		return 1;
+
+	/* A filter (the root's is not applied), a clip-path inset(), a clip: rect() of a positioned box. */
+	if (box->style->filter_count != 0 && box->parent != NULL)
+		return 1;
+	if (box->style->clip_inset)
+		return 1;
+	return box->style->clip_rect && (box->style->position == CSS_POSITION_ABSOLUTE || box->style->position == CSS_POSITION_FIXED);
+}
+
+/*
  * Tells whether a box is painted in its own turn of its stacking context:
- * a positioned box, or a flex or grid item with a z-index (which stacks as
- * a positioned box does without being positioned).
+ * a positioned box, a flex or grid item with a z-index (which stacks as
+ * a positioned box does without being positioned), or a block with an
+ * opacity under one (which makes a stacking context, stacked as a
+ * positioned box with z-index 0) unless a box around it, up to the nearest
+ * layer (that one included), applies an effect (a scale, a filter, a
+ * clip-path, a clip rect) that would not reach it painted in its own
+ * turn: that block stays in the flow.
+ * https://drafts.csswg.org/css-color-3/#transparency
  * https://drafts.csswg.org/css-flexbox-1/#painting
  * https://drafts.csswg.org/css-grid-2/#z-order
  */
@@ -504,22 +587,76 @@ int
 layout_is_layered(
 	const struct layout_box *box)
 {
-	int display;
+	const struct layout_box *up;
 
-	/* Positioned boxes. */
-	if (layout_is_positioned(box))
+	/* Positioned boxes, and flex and grid items with a z-index. */
+	if (layout_is_positioned(box) || layout_z_index_applies(box))
 		return 1;
 
-	/* An in-flow flex or grid item with an integer z-index. */
-	if (box->kind != LAYOUT_BLOCK || box->style->z_index_auto || box->out_of_flow || box->parent == NULL)
+	/* Only a translucent block under the root is layered otherwise. */
+	if (box->kind != LAYOUT_BLOCK || box->parent == NULL || box->style->opacity >= 1.0f)
 		return 0;
-	display = box->parent->style->display;
-	if (display == CSS_DISPLAY_FLEX || display == CSS_DISPLAY_INLINE_FLEX ||
-	    display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID)
-		return 1;
 
-	/* Other boxes. */
-	return 0;
+	/* Not inside an effect, up to the nearest layer (which paints its effect on its own content only). */
+	for (up = box->parent; up != NULL; up = up->parent) {
+		if (layout_paints_effect(up))
+			return 0;
+		if (layout_is_positioned(up) || layout_z_index_applies(up))
+			break;
+	}
+
+	/* A layer of its own. */
+	return 1;
+}
+
+/*
+ * Lists the boxes that clip a layer's painting to their padding boxes: its
+ * ancestors that clip their overflow and that it does not escape, the
+ * nearest first, at most max of them (the outermost ones when there are more,
+ * as the renderers keep the outermost clips); reports how many.  An absolute box
+ * escapes the ancestors up to its containing block (its nearest positioned
+ * ancestor), and a fixed one all of them; a box inside one escapes what
+ * that one escapes.
+ */
+int
+layout_layer_clips(
+	const struct layout_box *layer,
+	const struct layout_box **around,
+	int max)
+{
+	const struct layout_box *up;
+	int count;
+	int reached;
+
+	/* What the layer itself escapes. */
+	count = 0;
+	if (max <= 0)
+		return 0;
+	if (layer->style->position == CSS_POSITION_FIXED && layer->kind == LAYOUT_BLOCK)
+		return 0;
+	reached = !(layer->style->position == CSS_POSITION_ABSOLUTE && layer->kind == LAYOUT_BLOCK);
+
+	/* Each ancestor: a clipping one counts once the containing block is reached; past max, the nearest are dropped. */
+	for (up = layer->parent; up != NULL; up = up->parent) {
+		if (layout_is_positioned(up))
+			reached = 1;
+		if (reached && layout_clips(up)) {
+			if (count == max) {
+				memmove(around, around + 1, (size_t)(max - 1) * sizeof(*around));
+				count--;
+			}
+			around[count++] = up;
+		}
+
+		/* What an absolute or fixed ancestor escapes, the layer escapes too. */
+		if (up->style->position == CSS_POSITION_FIXED && up->kind == LAYOUT_BLOCK)
+			break;
+		if (up->style->position == CSS_POSITION_ABSOLUTE && up->kind == LAYOUT_BLOCK)
+			reached = 0;
+	}
+
+	/* The count. */
+	return count;
 }
 
 /*
