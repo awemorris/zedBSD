@@ -6896,6 +6896,16 @@ merge_attrs(
 	if (from->std_noreturn != 0)
 		into->std_noreturn = 1;
 
+	/* A constructor or a destructor stays one; the later priority replaces the earlier. */
+	if (from->constructor != 0)
+		into->constructor = 1;
+
+	if (from->destructor != 0)
+		into->destructor = 1;
+
+	if (from->priority != 0)
+		into->priority = from->priority;
+
 	/* The marks of the standard attributes add up. */
 	merge_marks(into, from);
 }
@@ -6976,6 +6986,9 @@ clear_function_attrs(
 	attrs->nodiscard_message = NULL;
 	attrs->std_noreturn = 0;
 	attrs->noreturn = 0;
+	attrs->constructor = 0;
+	attrs->destructor = 0;
+	attrs->priority = 0;
 }
 
 /*

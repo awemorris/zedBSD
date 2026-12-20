@@ -1174,6 +1174,10 @@ i386_lower_inst(
 		i386_emit2(isel, I386_MOV, cg_opd_reg(isel->vreg_map[inst->result], 4), cg_opd_reg(I386_ESP, 4));
 		break;
 
+	case IR_FRAMEADDR:
+		zc_error(isel->diag, &inst->loc, "__builtin_frame_address is not supported on this target");
+		break;
+
 	case IR_STACKRESTORE:
 		/* The saved position is a register of the function (or a constant a test supplies). */
 		source = i386_register_value(isel, &inst->a[0], IR_I32);

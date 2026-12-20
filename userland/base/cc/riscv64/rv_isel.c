@@ -1220,6 +1220,11 @@ rv_lower_inst(
 		rv_lower_stacksave(isel, inst);
 		break;
 
+	case IR_FRAMEADDR:
+		/* s0 is the frame pointer of every function. */
+		rv_emit_rr(isel, RV_MV, isel->vreg_map[inst->result], RV_S0);
+		break;
+
 	case IR_STACKRESTORE:
 		rv_lower_stackrestore(isel, inst);
 		break;

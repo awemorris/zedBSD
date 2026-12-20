@@ -2248,6 +2248,12 @@ interp_inst(
 		stopped = exec_stack(interp, frame, inst);
 		break;
 
+	case IR_FRAMEADDR:
+		/* The frame has no machine address here; the stack top at entry stands for it. */
+		frame_set_int(frame, inst->result, interp->pointer_type, frame->stack_mark);
+		stopped = 0;
+		break;
+
 	case IR_ATOMIC_LOAD:
 	case IR_ATOMIC_STORE:
 	case IR_ATOMIC_RMW:

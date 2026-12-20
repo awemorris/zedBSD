@@ -583,6 +583,11 @@ verify_inst(
 		problems += verify_result(func, inst, pointer, diag);
 		break;
 
+	case IR_FRAMEADDR:
+		/* V7: the frame pointer is a pointer-typed register. */
+		problems += verify_result(func, inst, pointer, diag);
+		break;
+
 	case IR_STACKRESTORE:
 		/* V19: the position restored is a register that holds a pointer-typed value. */
 		problems += verify_result(func, inst, IR_VOID, diag);

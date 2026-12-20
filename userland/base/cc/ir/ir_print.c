@@ -372,6 +372,9 @@ print_attrs(
 	if (symbol->discardable)
 		zc_buf_puts(out, " discardable");
 
+	if (symbol->func != NULL && symbol->func->saves_all_callee_saved)
+		zc_buf_puts(out, " saves_all");
+
 	if (symbol->section != NULL) {
 		zc_buf_puts(out, " section ");
 		print_string(symbol->section, out);
@@ -539,6 +542,10 @@ print_inst(
 
 	case IR_STACKSAVE:
 		zc_buf_puts(out, "stacksave");
+		break;
+
+	case IR_FRAMEADDR:
+		zc_buf_puts(out, "frameaddr");
 		break;
 
 	case IR_STACKRESTORE:

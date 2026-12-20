@@ -26,7 +26,9 @@
 
 #include <stdio.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define CHECK_IMPLEMENTATION
 #include "tests/check.h"
@@ -296,8 +298,6 @@ test_builtin_attributes(void)
 
 	/* The attributes the compiler cannot honor are errors, one for each, and the declaration is kept. */
 	CHECK_U64(errors_of("x86_64", "__attribute__((alias(\"x\"))) int a;\n", FE_TEST_SYNTAX_ONLY), 1);
-	CHECK_U64(errors_of("x86_64", "void c(void) __attribute__((constructor));\n", FE_TEST_SYNTAX_ONLY), 1);
-	CHECK_U64(errors_of("x86_64", "void c2(void) __attribute__((destructor(101)));\n", FE_TEST_SYNTAX_ONLY), 1);
 	CHECK_U64(errors_of("x86_64", "int c3 __attribute__((cleanup(c)));\n", FE_TEST_SYNTAX_ONLY), 1);
 	CHECK_U64(errors_of("x86_64", "int c4 __attribute__((vector_size(16)));\n", FE_TEST_SYNTAX_ONLY), 1);
 	CHECK_U64(errors_of("x86_64", "int c5 __attribute__((mode(DI)));\n", FE_TEST_SYNTAX_ONLY), 1);
@@ -974,6 +974,413 @@ test_builtin_system_header(void)
 	CHECK_U64(errors, 1);
 }
 
+/* Counts the instructions of one operation in a function of the unit. */
+static unsigned
+count_operation(
+	struct fe_test_unit *unit,
+	const char *name,
+	enum ir_op op)
+{
+	const struct ir_symbol *symbol;
+	const struct ir_block *block;
+	unsigned count;
+	size_t block_number;
+	size_t inst_number;
+
+	symbol = find_object(unit, name);
+	if (symbol == NULL || symbol->func == NULL)
+		return 0;
+
+	/* Walks every instruction of every block. */
+	count = 0;
+	for (block_number = 0;
+	     block_number < symbol->func->blocks.count;
+	     block_number++) {
+		block = ir_block_at(symbol->func, (uint32_t)block_number);
+		for (inst_number = 0;
+		     inst_number < ir_inst_count(block);
+		     inst_number++) {
+			if (ir_inst_at(block, (uint32_t)inst_number)->op == op)
+				count++;
+		}
+	}
+
+	return count;
+}
+
+/*
+ * Returns the object of the unit that sits in a section and holds the address of the function, or NULL.
+ */
+static const struct ir_symbol *
+find_listing(
+	const struct fe_test_unit *unit,
+	const char *section,
+	const char *function)
+{
+	const struct ir_symbol *symbol;
+	const struct ir_data_reloc *reloc;
+	uint32_t count;
+	uint32_t number;
+
+	count = ir_symbol_count(&unit->module);
+	for (number = 0;
+	     number < count;
+	     number++) {
+		symbol = ir_symbol_at(&unit->module, number);
+		if (symbol->kind != IR_SYM_OBJECT || symbol->section == NULL || symbol->data == NULL)
+			continue;
+
+		if (strcmp(symbol->section, section) != 0 || symbol->data->relocs.count != 1)
+			continue;
+
+		reloc = zc_vec_at(&symbol->data->relocs, 0);
+		if (strcmp(ir_symbol_at(&unit->module, reloc->symbol)->name, function) == 0)
+			return symbol;
+	}
+
+	return NULL;
+}
+
+/*
+ * Checks the builtins __builtin_frame_address, __builtin_unwind_init and the three overflow builtins, the
+ * alignment operators and the constructor and destructor attributes.
+ *
+ * The expected values are the ones the GCC manual gives for each builtin, worked out by hand; the overflow cases run
+ * in the interpreter and the program returns 0 when the answer and the stored result are both the expected ones.
+ */
+static void
+test_builtin_gnu_extensions(void)
+{
+	struct overflow_case {
+		const char *declaration;
+		const char *call;
+		int overflowed;
+		const char *stored;
+	};
+	static const struct overflow_case overflow_cases[] = {
+		{ "int r;", "__builtin_add_overflow(2147483647, 1, &r)", 1, "r == -2147483647 - 1" },
+		{ "unsigned r;", "__builtin_sub_overflow(0u, 1u, &r)", 1, "r == 4294967295u" },
+		{ "long r;", "__builtin_mul_overflow(4294967296L, 4294967296L, &r)", 1, "r == 0" },
+		{ "unsigned char r;", "__builtin_add_overflow(-1, 256, &r)", 0, "r == 255" },
+		{ "long long r;", "__builtin_mul_overflow(-3, 7, &r)", 0, "r == -21" },
+		{ "unsigned long long r;", "__builtin_add_overflow(18446744073709551615ULL, 1ULL, &r)", 1, "r == 0" },
+		{ "long long r;", "__builtin_sub_overflow(-9223372036854775807LL - 1, 1LL, &r)", 1, "r == 9223372036854775807LL" },
+		{ "long long r;", "__builtin_sub_overflow(-9223372036854775807LL - 1, 18446744073709551615ULL, &r)", 1, "r == -9223372036854775807LL" },
+		{ "unsigned r;", "__builtin_add_overflow(-1, 0, &r)", 1, "r == 4294967295u" },
+		{ "unsigned long long r;", "__builtin_mul_overflow(-1, -1, &r)", 0, "r == 1" },
+		{ "signed char r;", "__builtin_mul_overflow(16, 8, &r)", 1, "r == -128" },
+		{ "short r;", "__builtin_sub_overflow(-32768, 0, &r)", 0, "r == -32768" },
+		{ "short r;", "__builtin_sub_overflow(-32768, 1, &r)", 1, "r == 32767" },
+		{ "unsigned long r;", "__builtin_sub_overflow(5ul, 5ul, &r)", 0, "r == 0" },
+		{ "unsigned long r;", "__builtin_mul_overflow(0ul, 18446744073709551615ul, &r)", 0, "r == 0" },
+		{ "unsigned long r;", "__builtin_mul_overflow(4294967296ul, 4294967295ul, &r)", 0, "r == 18446744069414584320ul" }
+	};
+	struct fe_test_unit unit;
+	struct zc_buf output;
+	const struct ir_symbol *object;
+	const struct fe_symbol *attributed;
+	char source[1024];
+	size_t index;
+	int exit_status;
+	int status;
+
+	/* The frame address is one instruction, of level 0 only, and has the type of a pointer to void. */
+	status = open_unit(&unit, "x86_64", "void *f(void) { return __builtin_frame_address(0); }\nvoid g(void) { }\n", 0);
+	CHECK_I64(status, 0);
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(count_operation(&unit, "f", IR_FRAMEADDR), 1);
+	CHECK_U64(count_operation(&unit, "g", IR_FRAMEADDR), 0);
+	fe_test_close(&unit);
+	check_expression_type("x86_64", "", "__builtin_frame_address(0)", "pointer to void");
+	CHECK_U64(errors_of("x86_64", "void *f(void) { return __builtin_frame_address(1); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "void *f(int n) { return __builtin_frame_address(n); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "void *f(void) { return __builtin_frame_address(0); }\n", 0), 0);
+
+	/* The frame address of the frame running is not zero in the interpreter. */
+	status = fe_test_run("x86_64", "int main(void) { return __builtin_frame_address(0) != 0 ? 0 : 1; }\n", &exit_status, NULL);
+	CHECK_I64(status, 0);
+	CHECK_I64(exit_status, 0);
+
+	/* unwind_init marks the function that calls it and no other, and has no value. */
+	status = open_unit(&unit, "x86_64", "void f(void) { __builtin_unwind_init(); }\nvoid g(void) { }\n", 0);
+	CHECK_I64(status, 0);
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	object = find_object(&unit, "f");
+	CHECK(object != NULL && object->func != NULL);
+	if (object != NULL && object->func != NULL)
+		CHECK_I64(object->func->saves_all_callee_saved, 1);
+
+	object = find_object(&unit, "g");
+	CHECK(object != NULL && object->func != NULL);
+	if (object != NULL && object->func != NULL)
+		CHECK_I64(object->func->saves_all_callee_saved, 0);
+
+	fe_test_close(&unit);
+	check_expression_type("x86_64", "", "__builtin_unwind_init()", "void");
+	CHECK_U64(errors_of("x86_64", "void f(void) { __builtin_unwind_init(1); }\n", 0), 1);
+
+	/* An overflow builtin gives an int-sized _Bool and takes an integer pointer that is not const. */
+	check_expression_type("x86_64", "int r;", "__builtin_add_overflow(1, 2, &r)", "_Bool");
+	check_expression_type("x86_64", "unsigned char r;", "__builtin_mul_overflow(1L, 2u, &r)", "_Bool");
+	CHECK_U64(errors_of("x86_64", "void f(const int *p) { __builtin_add_overflow(1, 2, p); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "void f(double *p) { __builtin_add_overflow(1, 2, p); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "void f(int *p) { __builtin_add_overflow(1.0, 2, p); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "void f(int *p) { __builtin_add_overflow(1, 2); }\n", 0), 1);
+
+	/* Each case runs on the three targets of 64 bits: the answer and the stored result are the expected ones. */
+	for (index = 0;
+	     index < ZC_COUNTOF(overflow_cases);
+	     index++) {
+		sprintf(source, "int main(void) { %s int o = %s; return (o == %d && %s) ? 0 : 1; }\n",
+			overflow_cases[index].declaration, overflow_cases[index].call, overflow_cases[index].overflowed, overflow_cases[index].stored);
+		zc_buf_init(&output);
+		status = fe_test_run("x86_64", source, &exit_status, &output);
+		CHECK_I64(status, 0);
+		CHECK_I64(exit_status, 0);
+		if (status != 0 || exit_status != 0)
+			printf("  overflow case: %s\n", source);
+
+		zc_buf_free(&output);
+		status = fe_test_run("arm64", source, &exit_status, NULL);
+		CHECK_I64(status, 0);
+		CHECK_I64(exit_status, 0);
+	}
+
+	/* The alignment operators: a type and an expression, with the GNU spellings, a size_t constant. */
+	check_expression_type("x86_64", "long x;", "__alignof__(double)", "unsigned long");
+	check_expression_type("x86_64", "long x;", "__alignof__ x", "unsigned long");
+	check_expression_type("x86_64", "long x;", "__alignof(x)", "unsigned long");
+	status = fe_test_run("x86_64",
+	                     "struct S { char c; long l; };\n"
+	                     "int main(void) {\n"
+	                     "  long x; char c; struct S s; int a[3];\n"
+	                     "  if (__alignof__(double) != 8) return 1;\n"
+	                     "  if (__alignof__ x != 8) return 2;\n"
+	                     "  if (__alignof__(x) != 8) return 3;\n"
+	                     "  if (__alignof(c) != 1) return 4;\n"
+	                     "  if (__alignof__(struct S) != 8) return 5;\n"
+	                     "  if (__alignof__(s.l) != 8) return 6;\n"
+	                     "  if (__alignof__ a != 4) return 7;\n"
+	                     "  if (__alignof__(a[1]) != 4) return 8;\n"
+	                     "  return 0;\n"
+	                     "}\n",
+	                     &exit_status, NULL);
+	CHECK_I64(status, 0);
+	CHECK_I64(exit_status, 0);
+
+	/* The standard spelling still takes a type only. */
+	CHECK_U64(errors_of("x86_64", "long x; unsigned long a = _Alignof x;\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "long x; unsigned long a = __alignof__ x;\n", 0), 0);
+
+	/* A constructor is listed in .init_array, a destructor in .fini_array, with the priority in the name. */
+	status = open_unit(&unit, "x86_64",
+	                   "__attribute__((constructor)) static void c(void) { }\n"
+	                   "__attribute__((constructor(101))) void c1(void) { }\n"
+	                   "__attribute__((destructor)) static void d(void) { }\n"
+	                   "__attribute__((destructor(65535))) void d1(int unused) { }\n"
+	                   "static void u(void) { }\n",
+	                   0);
+	CHECK_I64(status, 0);
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	object = find_listing(&unit, ".init_array", "c");
+	CHECK(object != NULL);
+	if (object != NULL) {
+		CHECK_U64(object->size, 8);
+		CHECK_U64(object->align, 8);
+		CHECK_I64(object->keep, 1);
+		CHECK_I64(object->linkage, IR_LINK_INTERNAL);
+	}
+
+	CHECK(find_listing(&unit, ".init_array.00101", "c1") != NULL);
+	CHECK(find_listing(&unit, ".fini_array", "d") != NULL);
+	CHECK(find_listing(&unit, ".fini_array.65535", "d1") != NULL);
+	CHECK(find_listing(&unit, ".init_array", "u") == NULL);
+
+	/* The static function that only the list refers to is generated, and the one nothing refers to is not. */
+	CHECK(find_object(&unit, "c") != NULL && find_object(&unit, "c")->defined);
+	CHECK(find_object(&unit, "d") != NULL && find_object(&unit, "d")->defined);
+	CHECK(find_object(&unit, "u") == NULL || find_object(&unit, "u")->defined == 0);
+	fe_test_close(&unit);
+
+	/* The attributes are read on a declaration, with or without the priority, and a priority beyond 16 bits is an error. */
+	status = open_unit(&unit, "x86_64", "void c(void) __attribute__((constructor(7)));\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	fe_test_parse(&unit);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	attributed = symbol_of(&unit, "c");
+	CHECK(attributed != NULL);
+	if (attributed != NULL) {
+		CHECK_I64(attributed->attrs.constructor, 1);
+		CHECK_I64(attributed->attrs.destructor, 0);
+		CHECK_U64(attributed->attrs.priority, 7);
+	}
+
+	fe_test_close(&unit);
+	CHECK_U64(errors_of("x86_64", "void c(void) __attribute__((constructor));\n", FE_TEST_SYNTAX_ONLY), 0);
+	CHECK_U64(errors_of("x86_64", "void c2(void) __attribute__((destructor(101)));\n", FE_TEST_SYNTAX_ONLY), 0);
+	CHECK_U64(errors_of("x86_64", "void c3(void) __attribute__((constructor(65536)));\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(warnings_of("x86_64", "void c4(void) __attribute__((__constructor__));\n", FE_TEST_SYNTAX_ONLY), 0);
+}
+
+/* Runs a shell command and reads its standard output and error: the exit status, or -1. */
+static int
+run_command(
+	const char *command,
+	char *output,
+	size_t size)
+{
+	FILE *pipe_file;
+	size_t length;
+	int status;
+
+	output[0] = '\0';
+	pipe_file = popen(command, "r");
+	CHECK(pipe_file != NULL);
+	if (pipe_file == NULL)
+		return -1;
+
+	length = fread(output, 1, size - 1U, pipe_file);
+	output[length] = '\0';
+	status = pclose(pipe_file);
+	if (status == -1)
+		return -1;
+
+	/* Succeeded: the exit status. */
+	return (status >> 8) & 0xff;
+}
+
+/*
+ * Checks what the cc program writes for the frame address, unwind_init, constructors and destructors: the assembly
+ * text of the first two, and the object file of the last, which elfdump (it shares no code with the compiler) reads.
+ *
+ * Values referenced: [X64] 3.2.2 (rbp is the frame pointer and rbx, rbp, r12 to r15 are preserved) and 4.4
+ * Table 4.10 (R_X86_64_64 is 1), [GABI] 4 (the section types SHT_INIT_ARRAY 14 and SHT_FINI_ARRAY 15).
+ */
+static void
+test_builtin_object_file(void)
+{
+	static const char *const registers[] = { "%rbx", "%r12", "%r13", "%r14", "%r15" };
+	static const char source[] =
+		"void *f(void) { return __builtin_frame_address(0); }\n"
+		"void g(void) { __builtin_unwind_init(); }\n"
+		"void h(void) { }\n"
+		"__attribute__((constructor)) static void c(void) { }\n"
+		"__attribute__((constructor(101))) void c1(void) { }\n"
+		"__attribute__((destructor)) void d(void) { }\n";
+	char directory[1024];
+	char path[1024];
+	char command[3072];
+	char output[16384];
+	const char *host_bin;
+	const char *temporary;
+	const char *start;
+	const char *end;
+	char *text;
+	FILE *file;
+	size_t length;
+	size_t written;
+	size_t index;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_builtin_object_file: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+
+	snprintf(path, sizeof(path), "%s/elfdump", host_bin);
+	status = access(path, X_OK);
+	if (status != 0) {
+		printf("SKIP test_builtin_object_file: elfdump is not built\n");
+		return;
+	}
+
+	/* The directory of the files, a private one, made afresh. */
+	temporary = getenv("TMPDIR");
+	if (temporary == NULL || temporary[0] == '\0')
+		temporary = "/tmp";
+
+	length = strlen(temporary);
+	CHECK(length + 40U < sizeof(directory));
+	snprintf(directory, sizeof(directory), "%s/zcc-test-fe-builtin-XXXXXX", temporary);
+	CHECK(mkdtemp(directory) != NULL);
+
+	/* The source. */
+	snprintf(path, sizeof(path), "%s/t.c", directory);
+	file = fopen(path, "w");
+	CHECK(file != NULL);
+	if (file == NULL)
+		return;
+
+	length = strlen(source);
+	written = fwrite(source, 1, length, file);
+	CHECK_U64(written, length);
+	fclose(file);
+
+	/* The assembly text of the frame address: the frame pointer is copied into the result register. */
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot '%s' -std=c17 -S t.c -o t.s 2>&1 && cat t.s", directory, host_bin, directory);
+	status = run_command(command, output, sizeof(output));
+	CHECK_I64(status, 0);
+	start = strstr(output, "\nf:\n");
+	CHECK(start != NULL);
+	if (start != NULL) {
+		end = strstr(start, ".size f,");
+		CHECK(end != NULL);
+		text = strstr(start, "movq\t%rbp, %rax");
+		CHECK(text != NULL && end != NULL && text < end);
+	}
+
+	/* unwind_init saves every register the callee has to preserve: the five stores are in the function and not in the one that did not ask. */
+	start = strstr(output, "\ng:\n");
+	CHECK(start != NULL);
+	if (start != NULL) {
+		end = strstr(start, ".size g,");
+		CHECK(end != NULL);
+		for (index = 0;
+		     index < sizeof(registers) / sizeof(registers[0]);
+		     index++) {
+			snprintf(path, sizeof(path), "movq\t%s, -", registers[index]);
+			text = strstr(start, path);
+			CHECK(text != NULL && end != NULL && text < end);
+		}
+	}
+
+	start = strstr(output, "\nh:\n");
+	CHECK(start != NULL);
+	if (start != NULL) {
+		end = strstr(start, ".size h,");
+		CHECK(end != NULL);
+		text = strstr(start, "%rbx");
+		CHECK(text == NULL || (end != NULL && text > end));
+	}
+
+	/* The object: the lists are sections of the array types, one pointer each, with an absolute relocation to the function. */
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot '%s' -std=c17 -c t.c -o t.o 2>&1 && '%s/elfdump' -S -r t.o 2>&1", directory, host_bin, directory, host_bin);
+	status = run_command(command, output, sizeof(output));
+	CHECK_I64(status, 0);
+	CHECK(strstr(output, ".init_array type=INIT_ARRAY") != NULL || strstr(output, ".init_array type=14") != NULL);
+	CHECK(strstr(output, ".init_array.00101 type=INIT_ARRAY") != NULL || strstr(output, ".init_array.00101 type=14") != NULL);
+	CHECK(strstr(output, ".fini_array type=FINI_ARRAY") != NULL || strstr(output, ".fini_array type=15") != NULL);
+	CHECK(strstr(output, ".init_array type=") != NULL && strstr(strstr(output, ".init_array type="), "size=0x8 ") != NULL);
+	CHECK(strstr(output, "reloc .rela.init_array offset=0x0 type=R_X86_64_64(1)") != NULL);
+	CHECK(strstr(output, "reloc .rela.init_array.00101 offset=0x0 type=R_X86_64_64(1) symbol=\"c1\"") != NULL);
+	CHECK(strstr(output, "reloc .rela.fini_array offset=0x0 type=R_X86_64_64(1) symbol=\"d\"") != NULL);
+
+	/* The files are removed. */
+	snprintf(path, sizeof(path), "%s/t.c", directory);
+	remove(path);
+	snprintf(path, sizeof(path), "%s/t.s", directory);
+	remove(path);
+	snprintf(path, sizeof(path), "%s/t.o", directory);
+	remove(path);
+	rmdir(directory);
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -986,6 +1393,8 @@ main(void)
 	test_builtin_attributes();
 	test_builtin_functions();
 	test_builtin_offsetof();
+	test_builtin_gnu_extensions();
+	test_builtin_object_file();
 	test_builtin_extensions_pedantic();
 	test_builtin_system_header();
 

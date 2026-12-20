@@ -867,6 +867,9 @@ struct fe_attrs {
 	const char *nodiscard_message;	/* the string of [[nodiscard("...")]], interned without quotes; NULL without one */
 	int maybe_unused;		/* [[maybe_unused]] (C23 6.7.13.4): no unused warning */
 	int std_noreturn;		/* the standard attribute [[noreturn]] or [[_Noreturn]] only, not __attribute__((noreturn)) nor the _Noreturn specifier: for the rule of the first declaration (C23 6.7.13.7p3) */
+	int constructor;		/* __attribute__((constructor)): the function runs before main */
+	int destructor;			/* __attribute__((destructor)): the function runs after main */
+	unsigned priority;		/* constructor/destructor priority, 0 when none */
 };
 
 /*
@@ -1030,6 +1033,9 @@ enum fe_builtin {
 	FE_BUILTIN_NANF, FE_BUILTIN_NAN, FE_BUILTIN_NANL,
 	FE_BUILTIN_ALLOCA,
 	FE_BUILTIN_EXPECT,	/* __builtin_expect(e, c): value of e */
+	/* GNU stack and arithmetic builtins */
+	FE_BUILTIN_FRAME_ADDRESS, FE_BUILTIN_UNWIND_INIT,
+	FE_BUILTIN_ADD_OVERFLOW, FE_BUILTIN_SUB_OVERFLOW, FE_BUILTIN_MUL_OVERFLOW,
 	/* C11 atomics for <stdatomic.h> */
 	FE_BUILTIN_ATOMIC_LOAD, FE_BUILTIN_ATOMIC_STORE, FE_BUILTIN_ATOMIC_EXCHANGE,
 	FE_BUILTIN_ATOMIC_CMPXCHG_STRONG, FE_BUILTIN_ATOMIC_CMPXCHG_WEAK,

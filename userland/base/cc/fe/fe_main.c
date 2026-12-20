@@ -28,6 +28,7 @@ static struct fe_type *basic_node(struct fe_ctx *ctx, enum fe_type_kind kind);
 static void va_list_member(struct fe_member *members, unsigned index, const char *name, const struct fe_type *type);
 static int finish_translation_unit(struct fe_ctx *ctx);
 static int finish_object(struct fe_ctx *ctx, struct fe_symbol *entity);
+static void emit_init_entry(struct fe_ctx *ctx, const struct fe_symbol *entity, int is_destructor);
 static int emit_functions(struct fe_ctx *ctx);
 static void warn_unused(struct fe_ctx *ctx);
 static int extension_is_standard(enum fe_standard standard, unsigned extension);
@@ -556,6 +557,55 @@ finish_object(
 }
 
 /*
+ * Makes the object that lists a constructor or a destructor for the loader.
+ *
+ * The object holds the address of the function and sits in .init_array (or
+ * .fini_array); a priority adds its five-digit number to the section's name.
+ * Nothing refers to the object, so it is kept.
+ */
+static void
+emit_init_entry(
+	struct fe_ctx *ctx,
+	const struct fe_symbol *entity,
+	int is_destructor)
+{
+	struct ir_symbol *object;
+	struct ir_data *data;
+	struct zc_buf text;
+	unsigned size;
+	uint32_t number;
+
+	/* Names the object after the next free number of the unit's statics. */
+	zc_buf_init(&text);
+	zc_buf_printf(&text, ".initfn.%lu", ctx->static_count);
+	ctx->static_count++;
+	number = ir_symbol_get(ctx->module, (const char *)text.data, IR_SYM_OBJECT);
+
+	/* The object is one pointer holding the address of the function. */
+	size = ctx->target->size[ZC_CT_POINTER];
+	data = ir_data_new(ctx->module, number, size, size);
+	zc_buf_zero(&data->bytes, size);
+	ir_data_add_reloc(ctx->module, data, 0, entity->ir_symbol - 1, 0);
+
+	/* The section is the list the loader reads, ordered by the priority when there is one. */
+	zc_buf_reset(&text);
+	if (is_destructor != 0)
+		zc_buf_puts(&text, ".fini_array");
+	else
+		zc_buf_puts(&text, ".init_array");
+
+	if (entity->attrs.priority != 0)
+		zc_buf_printf(&text, ".%05u", entity->attrs.priority);
+
+	object = ir_symbol_at(ctx->module, number);
+	object->linkage = IR_LINK_INTERNAL;
+	object->keep = 1;
+	object->discardable = 0;
+	object->section = pp_intern(ctx->pp, (const char *)text.data, text.length);
+	zc_buf_free(&text);
+}
+
+/*
  * Generates the IR of the functions the unit defines and keeps.
  *
  * A function with internal linkage that nothing refers to is left out, which
@@ -612,7 +662,9 @@ emit_functions(
 		/* A function that only this unit can call and nothing calls is not generated. */
 		if (entity->linkage == FE_LINK_INTERNAL &&
 		    entity->used == 0 &&
-		    entity->attrs.used == 0)
+		    entity->attrs.used == 0 &&
+		    entity->attrs.constructor == 0 &&
+		    entity->attrs.destructor == 0)
 			continue;
 
 		/* Generates the whole function. */
@@ -627,6 +679,13 @@ emit_functions(
 		target->discardable = 0;
 		if (is_inline != 0 && entity->linkage == FE_LINK_INTERNAL)
 			target->discardable = 1;
+
+		/* A constructor or a destructor is listed where the loader finds the functions to run. */
+		if (entity->attrs.constructor != 0)
+			emit_init_entry(ctx, entity, 0);
+
+		if (entity->attrs.destructor != 0)
+			emit_init_entry(ctx, entity, 1);
 	}
 
 	/* Reports whether every function was generated. */
@@ -659,6 +718,10 @@ warn_unused(
 			continue;
 
 		if (entity->used != 0 || entity->attrs.used != 0)
+			continue;
+
+		/* A constructor or a destructor is run by the loader. */
+		if (entity->attrs.constructor != 0 || entity->attrs.destructor != 0)
 			continue;
 
 		/* A name marked maybe_unused is meant to stay unused (C23 6.7.13.4). */

@@ -1105,6 +1105,11 @@ x64_lower_inst(
 		x64_lower_stackrestore(isel, inst);
 		break;
 
+	case IR_FRAMEADDR:
+		/* rbp is the frame pointer of every function. */
+		x64_emit2(isel, X64_MOV, cg_opd_reg(isel->vreg_map[inst->result], 8), cg_opd_reg(X64_RBP, 8));
+		break;
+
 	case IR_ATOMIC_LOAD:
 		x64_lower_atomic_load(isel, inst);
 		break;

@@ -214,6 +214,7 @@ compile_function(
 	struct zc_arena arena;
 	struct cg_func machine;
 	struct zc_buf text;
+	unsigned class_number;
 	int status;
 	int failed;
 
@@ -254,6 +255,14 @@ compile_function(
 		status = cg_allocate(&machine, ops, optimize, diag);
 		if (status != 0)
 			failed = 1;
+	}
+
+	/* A function that asked for every callee-saved register to be saved has the prologue save them all. */
+	if (!failed && entry->func->saves_all_callee_saved) {
+		for (class_number = 0;
+		     class_number < ops->class_count;
+		     class_number++)
+			machine.used_callee_saved |= ops->classes[class_number].callee_saved;
 	}
 
 	/* Lays out the frame and checks that nothing is left to resolve. */
