@@ -2783,7 +2783,41 @@ flex_content_height(
 	struct css_length saved_height;
 	struct css_length saved_minimum;
 	struct css_length saved_maximum;
+	const struct css_style *style;
+	uint64_t hash;
+	uint32_t key;
+	layout_unit measured;
+	int stretch;
+	int usable;
 	int error;
+
+	/* What the measure reads of the item's style besides the height it leaves out: the width, the sides across, and the box. */
+	style = child->style;
+	stretch = style->width.unit == CSS_UNIT_AUTO && !child->replaced && style->writing_mode == box->style->writing_mode &&
+	    (flex_align_of(box, child) != CSS_ALIGN_STRETCH ||
+	    style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO || style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO);
+	hash = FLEX_MEMO_SEED;
+	hash = flex_hash(hash, &style->width, sizeof(style->width));
+	hash = flex_hash(hash, &style->min_width, sizeof(style->min_width));
+	hash = flex_hash(hash, &style->max_width, sizeof(style->max_width));
+	hash = flex_hash(hash, &style->margin[CSS_LEFT], sizeof(style->margin[CSS_LEFT]));
+	hash = flex_hash(hash, &style->margin[CSS_RIGHT], sizeof(style->margin[CSS_RIGHT]));
+	hash = flex_hash(hash, &style->padding[CSS_LEFT], sizeof(style->padding[CSS_LEFT]));
+	hash = flex_hash(hash, &style->padding[CSS_RIGHT], sizeof(style->padding[CSS_RIGHT]));
+	hash = flex_hash(hash, &style->border_width[CSS_LEFT], sizeof(style->border_width[CSS_LEFT]));
+	hash = flex_hash(hash, &style->border_width[CSS_RIGHT], sizeof(style->border_width[CSS_RIGHT]));
+	hash = flex_hash(hash, &style->border_style[CSS_LEFT], sizeof(style->border_style[CSS_LEFT]));
+	hash = flex_hash(hash, &style->border_style[CSS_RIGHT], sizeof(style->border_style[CSS_RIGHT]));
+	hash = flex_hash(hash, &style->box_sizing, sizeof(style->box_sizing));
+	key = (uint32_t)hash;
+
+	/* The same item measured again in this layout at the same width, with the same things given. */
+	usable = flex_memo_usable(tree, child);
+	if (usable && child->content_serial == tree->serial && child->content_container == box->width &&
+	    child->content_stretch == (unsigned char)stretch && child->content_key == key && !flex_memo_verifying()) {
+		*height = child->content_height;
+		return 0;
+	}
 
 	own = layout_style_w(tree, child);
 	if (own == NULL)
@@ -2796,15 +2830,24 @@ flex_content_height(
 	own->height.unit = CSS_UNIT_AUTO;
 	own->min_height.unit = CSS_UNIT_AUTO;
 	own->max_height.unit = CSS_UNIT_NONE;
-	error = flex_item_layout(tree, child,
-	    own->width.unit == CSS_UNIT_AUTO && !child->replaced && own->writing_mode == box->style->writing_mode &&
-	    (flex_align_of(box, child) != CSS_ALIGN_STRETCH ||
-	    own->margin[CSS_LEFT].unit == CSS_UNIT_AUTO || own->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO),
-	    box->width, 0, NULL);
-	*height = child->height;
+	error = flex_item_layout(tree, child, stretch, box->width, 0, NULL);
+	measured = child->height;
 	own->height = saved_height;
 	own->min_height = saved_minimum;
 	own->max_height = saved_maximum;
+	if (error == 0 && usable) {
+		if (child->content_serial == tree->serial && child->content_container == box->width &&
+		    child->content_stretch == (unsigned char)stretch && child->content_key == key &&
+		    child->content_height != measured)
+			fprintf(stderr, "layout memo: a content height left out differs (%d, measured %d)\n",
+			    (int)child->content_height, (int)measured);
+		child->content_serial = tree->serial;
+		child->content_container = box->width;
+		child->content_height = measured;
+		child->content_key = key;
+		child->content_stretch = (unsigned char)stretch;
+	}
+	*height = measured;
 	return error;
 }
 
