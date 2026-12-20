@@ -2436,16 +2436,18 @@ expr_assign_logical(
 	fc->temp_top = mark;
 }
 
-/* Computes a property access's object and (when computed) its key into registers. */
 /* A register for a super property's base (the home object's prototype); any other target needs none (0, never read). */
 static uint32_t
-expr_member_base(struct js_function_compiler *fc, const struct js_node *member)
+expr_member_base(
+	struct js_function_compiler *fc,
+	const struct js_node *member)
 {
 	if (member->kind != JS_NODE_MEMBER || member->first->kind != JS_NODE_SUPER)
 		return 0;
 	return js_temp(fc);
 }
 
+/* Computes a property access's object, its key (when computed), and for super the base, into registers. */
 static void
 expr_member_parts(
 	struct js_function_compiler *fc,
