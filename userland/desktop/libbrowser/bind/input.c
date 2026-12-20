@@ -192,7 +192,7 @@ const struct bind_interface bind_wheel_event_interface = {
 };
 
 /*
- * Fires a trusted key event (keydown, keyup or keypress; it bubbles and
+ * Fires a trusted key event (keydown, keyup or keypress; it bubbles, is composed and
  * can be canceled) at a node.
  */
 int
@@ -216,7 +216,7 @@ bind_fire_key_event(
 		target,
 		BIND_KEYBOARD_EVENT,
 		type,
-		BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE,
+		BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED,
 		&event_value,
 		&target_value,
 		&event);
@@ -293,7 +293,7 @@ bind_fire_wheel_event(
 /*
  * Fires a trusted focus event at a node: focus and blur, which do not
  * bubble, or focusin and focusout, which do, with the other element of the
- * change as relatedTarget (NULL for none).  None can be canceled.
+ * change as relatedTarget (NULL for none).  None can be canceled; all are composed.
  */
 int
 bind_fire_focus_event(
@@ -312,9 +312,9 @@ bind_fire_focus_event(
 	int status;
 
 	/* Whether it bubbles. */
-	flags = 0;
+	flags = BIND_EVENT_COMPOSED;
 	if (bubbles)
-		flags = BIND_EVENT_BUBBLES;
+		flags |= BIND_EVENT_BUBBLES;
 
 	/* The other element of the change (relatedTarget), when there is one. */
 	related_value = VM_VALUE_NULL;

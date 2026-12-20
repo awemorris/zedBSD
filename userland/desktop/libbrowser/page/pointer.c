@@ -176,7 +176,7 @@ pointer_find(
 	return NULL;
 }
 
-/* Tells whether a node is in its document. */
+/* Tells whether a node is in its document's shadow-including tree. */
 static int
 pointer_connected(
 	const struct dom_node *node)
@@ -184,7 +184,7 @@ pointer_connected(
 	/* A node without a document is in none. */
 	if (node->document == NULL)
 		return 0;
-	return dom_is_inclusive_ancestor(&node->document->node, node);
+	return dom_is_connected(node);
 }
 
 /* Finds the element a pointer's events go to: the one that captures it, or the one under the place. */

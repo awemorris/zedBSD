@@ -3601,7 +3601,7 @@ frame_scroller_move(
 	/* An element, in its document's layout (whose pixels are the page's). */
 	if (node->type == DOM_ELEMENT) {
 		element = (struct dom_element *)node;
-		if (!dom_is_inclusive_ancestor(&document->node, node) || !page_user_scroll_range(tree, element, state))
+		if (!dom_is_connected(node) || !page_user_scroll_range(tree, element, state))
 			return 0;
 		next_x = element->scroll_x;
 		next_y = element->scroll_y;

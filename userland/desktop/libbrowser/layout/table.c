@@ -205,6 +205,20 @@ layout_table(
 	if (box->style->width.unit == CSS_UNIT_AUTO && used < caption_least && caption_least <= box->width)
 		used = caption_least;
 
+	/*
+	 * The content is as wide as the table is in this room with its width
+	 * left to it: its wants in a room wide enough (its max-content width),
+	 * its columns' and captions' least in no room (its min-content width).
+	 */
+	if (box->style->width.unit == CSS_UNIT_AUTO || box->style->width.unit == CSS_UNIT_PERCENT) {
+		if (box->width < box->grid_content)
+			box->grid_content = box->width;
+		if (box->grid_content < sum_least)
+			box->grid_content = sum_least;
+		if (box->grid_content < caption_least)
+			box->grid_content = caption_least;
+	}
+
 	/* A narrower (or wider) table takes its auto margins again in the same containing block. */
 	if (used != box->width) {
 		containing = box->margin[CSS_LEFT] + table_frame(box) + box->width + box->margin[CSS_RIGHT];

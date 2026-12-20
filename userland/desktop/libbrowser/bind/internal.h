@@ -556,7 +556,7 @@ struct bind_event {
 	int phase;
 	int bubbles;
 	int cancelable;
-	/* Event.composed observes native state; shadow-path construction remains separate. */
+	/* Event.composed: whether the event's path crosses out of a shadow tree. */
 	int composed;
 	int canceled;
 	int stop;
@@ -576,6 +576,9 @@ struct bind_event {
 	int persisted;
 	/* MouseEvent.relatedTarget: the other target of an enter or leave, or null. */
 	vm_value related;
+	/* While the event is dispatched: its path (the invocation targets, the target first), and for each item its closed-tree bits (EVENT_PATH_CLOSED_*), NULL when no item has any; NULL otherwise. */
+	struct vm_object *path;
+	struct vm_object *path_closed;
 	/* PointerEvent: the pointer's number, its kind (BIND_POINTER_*), whether it is the primary one, its contact size and pressure. */
 	int32_t pointer_id;
 	int pointer_type;

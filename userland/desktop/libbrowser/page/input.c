@@ -655,9 +655,10 @@ page_focus_fixup(
 
 /*
  * The active element of a document the page shows (bind_host.focused): the
- * focused element when the document has the focus, the iframe the focus is
- * in when it is in a document one of its iframes shows, or NULL (the body
- * stands for it).
+ * focused element when the document has the focus (the host of the shadow
+ * tree it is in, seen from the document), the iframe the focus is in when it
+ * is in a document one of its iframes shows, or NULL (the body stands for
+ * it).
  */
 struct dom_element *
 page_focused_host(
@@ -689,7 +690,9 @@ page_focused_host(
 	/* The document's active element. */
 	if (walk != document)
 		return NULL;
-	return active;
+	if (active == NULL)
+		return NULL;
+	return (struct dom_element *)dom_retarget(&active->node, &document->node);
 }
 
 /* The focused element (NULL for none), in the page's document or one its iframes of the same agent show. */
@@ -772,7 +775,7 @@ page_focus_host(
 	(void)page_frame_owner(page, element->node.document, &shown);
 	if (!shown)
 		return 0;
-	connected = dom_is_inclusive_ancestor(&element->node.document->node, &element->node);
+	connected = dom_is_connected(&element->node);
 	if (!connected)
 		return 0;
 
@@ -928,7 +931,7 @@ page_autofocus_flush(
 	while (page->autofocus_count != 0) {
 		element = page->autofocus[0];
 		input_autofocus_take(page, 0);
-		connected = dom_is_inclusive_ancestor(&page->document->node, &element->node);
+		connected = element->node.document == page->document && dom_is_connected(&element->node);
 		if (!connected)
 			continue;
 		focusable = input_takes_focus(page, element, laid_out);
@@ -1513,7 +1516,7 @@ input_focused(
 		return NULL;
 
 	/* An element out of that document loses the focus without events. */
-	connected = page->focused->node.document == document && dom_is_inclusive_ancestor(&document->node, &page->focused->node);
+	connected = page->focused->node.document == document && dom_is_connected(&page->focused->node);
 	if (!connected) {
 		page_compose_end(page, page->focused);
 		page->focused = NULL;
@@ -2027,7 +2030,7 @@ input_shown_document(
 		return 0;
 
 	/* The element in it. */
-	if (element != NULL && (element->node.document != document || !dom_is_inclusive_ancestor(&document->node, &element->node)))
+	if (element != NULL && (element->node.document != document || !dom_is_connected(&element->node)))
 		return 0;
 	return 1;
 }
@@ -2282,7 +2285,7 @@ input_autofocus_inserted(
 		if (dom_attribute_ascii(element, "autofocus") == NULL)
 			continue;
 		if (connected < 0)
-			connected = dom_is_inclusive_ancestor(&page->document->node, node);
+			connected = node->document == page->document && dom_is_connected(node);
 		if (!connected)
 			return;
 		input_autofocus_add(page, element);

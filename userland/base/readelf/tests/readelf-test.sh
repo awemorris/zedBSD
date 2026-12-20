@@ -648,6 +648,95 @@ expect_equal "big -s status" "$status" 0
 expect_equal "big -s symbol 1 section" "$(field "$work/big-s" 1 1: 7)" 65299
 
 # ---------------------------------------------------------------------------
+# The relocation names of the other machines: each fixture (fixtures/reloc/)
+# has a call, an absolute word and a PC-relative word; the names come from the
+# relocation tables of the ABI specifications, the offsets from the sizes of
+# the instructions and data the fixture comments count.
+
+# check_reloc MACHINE SECTION EXPECTED: the rows (offset, type, symbol) of the
+# first relocation table of the object (or of the second, for the data).
+check_reloc() {
+	name=$1
+	table=$2
+	expected=$3
+	run "$work/reloc-$name-$table" -r "$fixtures/reloc-$name.o"
+	expect_equal "reloc $name $table status" "$status" 0
+	actual=$(awk -v t="'$table'" '
+		/^Relocations in / { current = $3 }
+		$1 ~ /^0x/ && current == t { print $1, $2, $3 }
+	' "$work/reloc-$name-$table" | sed 's/^0x0*\([0-9a-f]\)/0x\1/')
+	expect_equal "reloc $name $table rows" "$actual" "$expected"
+}
+
+check_reloc i386 .rel.text "0x1 R_386_PC32 g
+0x6 R_386_PLT32 h"
+check_reloc i386 .rel.data "0x0 R_386_32 x
+0x4 R_386_PC32 x"
+check_reloc arm64 .rela.text "0x0 R_AARCH64_CALL26 g"
+check_reloc arm64 .rela.data "0x0 R_AARCH64_ABS64 x
+0x8 R_AARCH64_PREL32 x"
+check_reloc riscv64 .rela.text "0x0 R_RISCV_CALL_PLT g"
+check_reloc riscv64 .rela.data "0x0 R_RISCV_64 x
+0x8 R_RISCV_32_PCREL x"
+check_reloc ppc32 .rela.text "0x0 R_PPC_REL24 g"
+check_reloc ppc32 .rela.data "0x0 R_PPC_ADDR32 x
+0x4 R_PPC_REL32 x"
+check_reloc ppc64 .rela.text "0x0 R_PPC64_REL24 g"
+check_reloc ppc64 .rela.data "0x0 R_PPC64_ADDR64 x
+0x8 R_PPC64_REL32 x"
+check_reloc m68k .rela.text "0x2 R_68K_PC32 g
+0x8 R_68K_32 g"
+check_reloc m68k .rela.data "0x0 R_68K_32 x
+0x4 R_68K_PC32 x"
+
+# The build of the Macintosh boot block looks for R_68K in the relocations of
+# an m68k object: a file with relocations is found, one without is not.
+if "$readelf" -r "$fixtures/reloc-m68k.o" | grep R_68K > /dev/null; then
+	pass
+else
+	fail "grep R_68K finds nothing in the m68k object"
+fi
+expect_nomatch "x86_64 object has no R_68K" "$work/object-r" 'R_68K'
+
+# A relocation type that is in no table is written as a hexadecimal number:
+# type 255 is in none of the seven tables.  The type is the low byte of
+# r_info: the 4 low bytes at offset 8 of an entry of a 64-bit table with
+# addends, the low byte at offset 4 of an entry of a 32-bit table without them.
+for target in object:x86_64 reloc-arm64:arm64 reloc-i386:i386; do
+	file=${target%%:*}
+	arch=${target##*:}
+	run "$work/unknown-$arch-S" -S "$fixtures/$file.o"
+	case $arch in
+	i386)
+		section=.rel.data
+		field_offset=4
+		field_size=1
+		;;
+	*)
+		section=.rela.data
+		field_offset=8
+		field_size=4
+		;;
+	esac
+	table_offset=$(($(field "$work/unknown-$arch-S" 2 "$section" 5)))
+	cp "$fixtures/$file.o" "$work/unknown-$arch"
+	put "$work/unknown-$arch" $((table_offset + field_offset)) 255 "$field_size"
+	run "$work/unknown-$arch-r" -r "$work/unknown-$arch"
+	expect_equal "unknown type $arch status" "$status" 0
+	expect_match "unknown type $arch" "$work/unknown-$arch-r" '^0x[0-9a-f]+ +0xff +[a-z.]+ +[-0-9]+$'
+done
+
+# A machine with no table at all writes every type as a number: the e_machine
+# of the arm64 object (offset 18) is made 0x1234, and the types 283 (CALL26),
+# 257 (ABS64) and 261 (PREL32) of the arm64 table are written as 0x11b, 0x101
+# and 0x105.
+cp "$fixtures/reloc-arm64.o" "$work/machine-unknown"
+put "$work/machine-unknown" 18 4660 2
+run "$work/machine-unknown-r" -r "$work/machine-unknown"
+expect_equal "unknown machine status" "$status" 0
+expect_equal "unknown machine types" "$(awk '$1 ~ /^0x/ { print $2 }' "$work/machine-unknown-r" | tr '\n' ' ')" "0x11b 0x101 0x105 "
+
+# ---------------------------------------------------------------------------
 # Damaged files: truncations and overwritten header fields never crash the
 # command (the build has the sanitizers on), and the exit status is 0 or 1.
 

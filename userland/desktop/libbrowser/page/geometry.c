@@ -1086,14 +1086,15 @@ page_element_at(
 	if (!laid_out)
 		return NULL;
 
-	/* Layout uses document coordinates; DOM hit testing returns an element. */
+	/* Layout uses document coordinates; the hit's element in the flat tree, seen from the document (a shadow tree's is its host). */
 	x += page->scroll_x;
 	y += page->scroll_y;
 	node = layout_hit_node(&page->layout, (layout_unit)(x * LAYOUT_UNIT), (layout_unit)(y * LAYOUT_UNIT));
 	while (node != NULL && node->type != DOM_ELEMENT)
-		node = node->parent;
+		node = dom_flat_parent(node);
 	if (node == NULL)
 		return NULL;
+	node = dom_retarget(node, &page->document->node);
 
 	/* Succeeded: the hit resolves to an actual DOM element. */
 	return node;
@@ -1144,7 +1145,9 @@ page_child_element_at(
 	if (status == 0 && bind_window_child_document(window) == document) {
 		node = layout_hit_node(&tree, (layout_unit)((x + document->scroll_x) * LAYOUT_UNIT), (layout_unit)((y + document->scroll_y) * LAYOUT_UNIT));
 		while (node != NULL && node->type != DOM_ELEMENT)
-			node = node->parent;
+			node = dom_flat_parent(node);
+		if (node != NULL)
+			node = dom_retarget(node, &document->node);
 	}
 	layout_release(&tree);
 	vm_heap_remove_root(page->heap, &root);
@@ -2518,8 +2521,8 @@ page_touch_action(
 	if (node == NULL || tree == NULL)
 		return actions;
 
-	/* Each element from the one under the point to the root of its document. */
-	for (; node != NULL; node = node->parent) {
+	/* Each element from the one under the point to the root of its document, by the flat tree (a shadow tree's elements, then its host and the host's). */
+	for (; node != NULL; node = dom_flat_parent(node)) {
 		if (node->type != DOM_ELEMENT)
 			continue;
 		box = NULL;

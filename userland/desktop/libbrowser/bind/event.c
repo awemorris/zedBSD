@@ -29,6 +29,10 @@
 /* The most nodes an event's path holds (the parser caps nesting well below this). */
 #define EVENT_PATH_MAX		4096U
 
+/* The closed-tree bits of an item of a path: a closed shadow root, and a slot of a closed tree that an assigned node reached. */
+#define EVENT_PATH_CLOSED_ROOT	0x1
+#define EVENT_PATH_CLOSED_SLOT	0x2
+
 /* The listener kinds a phase invokes. */
 #define EVENT_INVOKE_CAPTURE	0x1U
 #define EVENT_INVOKE_BUBBLE	0x2U
@@ -58,6 +62,7 @@ static int event_target(struct vm_realm *realm, vm_value this_value, const vm_va
 static int event_current_target(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_phase(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_composed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int event_composed_path(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_bubbles(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_cancelable(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_default_prevented(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -141,6 +146,7 @@ static const struct bind_operation event_operations[] = {
 	{ "preventDefault", 0, event_prevent_default },
 	{ "stopPropagation", 0, event_stop_propagation },
 	{ "stopImmediatePropagation", 0, event_stop_immediate },
+	{ "composedPath", 0, event_composed_path },
 	{ NULL, 0, NULL }
 };
 
@@ -296,6 +302,8 @@ static int event_window_value(struct vm_realm *realm, vm_value given, vm_value *
 static void event_initialize(struct bind_event *event, struct vm_string *type, int bubbles, int cancelable);
 static int event_build_path(struct bind_window *window, vm_value target, const struct bind_event *event, struct vm_object *path, int *empty);
 static int event_retargets(struct bind_window *window, vm_value target, const struct bind_event *event, const struct vm_object *path, struct vm_object *targets, struct vm_object *relateds);
+static int event_closed_bits(struct bind_window *window, const struct vm_object *path, struct vm_object **closed);
+static int event_path_closed(const struct bind_event *event, uint32_t index);
 static int event_invoke(struct bind_window *window, vm_value current, vm_value event_value, int phase, unsigned kinds);
 static int event_call_listener(struct bind_window *window, vm_value callback, vm_value current, vm_value event_value, int legacy_error, vm_value *returned);
 static int event_is_window_error(struct bind_window *window, vm_value current, const struct bind_event *event, int handler);
@@ -368,6 +376,8 @@ bind_event_create(
 	state->view = VM_VALUE_NULL;
 	state->submitter = VM_VALUE_NULL;
 	state->related = VM_VALUE_NULL;
+	state->path = NULL;
+	state->path_closed = NULL;
 	state->interface = interface;
 	state->initialized = 1;
 
@@ -518,6 +528,10 @@ event_dispatch_run(
 	}
 	if (status == 0)
 		status = event_retargets(window, target, event, path, targets, relateds);
+	if (status == 0 && !empty)
+		status = event_closed_bits(window, path, &event->path_closed);
+	if (status == 0 && !empty)
+		event->path = path;
 
 	/* The capture phase, from the top down; the target and a host are at their target. */
 	index = 0;
@@ -542,8 +556,10 @@ event_dispatch_run(
 		status = event_invoke(window, path->elements[index], event_value, at_target ? BIND_PHASE_AT_TARGET : BIND_PHASE_BUBBLING, EVENT_INVOKE_BUBBLE);
 	}
 
-	/* The dispatch is over: no phase, no current target. */
+	/* The dispatch is over: no phase, no current target, no path. */
 	event->dispatching = 0;
+	event->path = NULL;
+	event->path_closed = NULL;
 	event->phase = BIND_PHASE_NONE;
 	event->current_target = VM_VALUE_NULL;
 	event->stop = 0;
@@ -1280,6 +1296,10 @@ event_trace(
 	vm_heap_mark_value(heap, event->ports);
 	vm_heap_mark_value(heap, event->target_override);
 	vm_heap_mark_value(heap, event->related);
+	if (event->path != NULL)
+		vm_heap_mark(heap, &event->path->cell);
+	if (event->path_closed != NULL)
+		vm_heap_mark(heap, &event->path_closed->cell);
 	if (event->origin != NULL)
 		vm_heap_mark(heap, &event->origin->cell);
 	if (event->last_event_id != NULL)
@@ -3302,6 +3322,108 @@ event_composed(
 	return 0;
 }
 
+/*
+ * Reports the path of an event being dispatched as its current target sees it (composedPath()): the
+ * items from the target up, without the ones in a closed shadow tree the current target is not in.
+ */
+static int
+event_composed_path(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	unsigned char keep[(EVENT_PATH_MAX + 1U + 7U) / 8U];
+	struct bind_event *event;
+	struct vm_object *path;
+	struct vm_object *list;
+	struct vm_cell *list_root;
+	uint32_t length;
+	uint32_t index;
+	uint32_t current;
+	int level;
+	int highest;
+	int start;
+	int bits;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	status = event_this(realm, this_value, &event);
+	if (status != 0)
+		return status;
+	path = event->path;
+	if (path == NULL || path->length == 0)
+		return js_builtin_array(realm, NULL, 0, result);
+	length = path->length;
+	if (length > EVENT_PATH_MAX + 1U)
+		length = EVENT_PATH_MAX + 1U;
+
+	current = 0;
+	start = 0;
+	for (index = length; index > 0; index--) {
+		bits = event_path_closed(event, index - 1U);
+		if ((bits & EVENT_PATH_CLOSED_ROOT) != 0)
+			start++;
+		if (path->elements[index - 1U] == event->current_target) {
+			current = index - 1U;
+			break;
+		}
+		if ((bits & EVENT_PATH_CLOSED_SLOT) != 0)
+			start--;
+	}
+	memset(keep, 0, sizeof(keep));
+	keep[current / 8U] |= (unsigned char)(1U << (current % 8U));
+
+	level = start;
+	highest = start;
+	for (index = current; index > 0; index--) {
+		bits = event_path_closed(event, index - 1U);
+		if ((bits & EVENT_PATH_CLOSED_ROOT) != 0)
+			level++;
+		if (level <= highest)
+			keep[(index - 1U) / 8U] |= (unsigned char)(1U << ((index - 1U) % 8U));
+		if ((bits & EVENT_PATH_CLOSED_SLOT) != 0) {
+			level--;
+			if (level < highest)
+				highest = level;
+		}
+	}
+	level = start;
+	highest = start;
+	for (index = current + 1U; index < length; index++) {
+		bits = event_path_closed(event, index);
+		if ((bits & EVENT_PATH_CLOSED_SLOT) != 0)
+			level++;
+		if (level <= highest)
+			keep[index / 8U] |= (unsigned char)(1U << (index % 8U));
+		if ((bits & EVENT_PATH_CLOSED_ROOT) != 0) {
+			level--;
+			if (level < highest)
+				highest = level;
+		}
+	}
+
+	status = bind_array_create(realm, &list);
+	if (status != 0)
+		return status;
+	list_root = &list->cell;
+	status = vm_heap_add_root(realm->heap, &list_root);
+	if (status != 0)
+		return status;
+	for (index = 0; status == 0 && index < length; index++) {
+		if ((keep[index / 8U] & (1U << (index % 8U))) == 0)
+			continue;
+		status = vm_object_define(realm->heap, list, vm_value_int32((int32_t)list->length), path->elements[index], VM_PROPERTY_DEFAULT);
+	}
+	vm_heap_remove_root(realm->heap, &list_root);
+	if (status != 0)
+		return status;
+	*result = vm_value_cell(list);
+	return 0;
+}
+
 /* Reports a custom event's detail (detail). */
 static int
 event_detail(
@@ -3562,6 +3684,77 @@ event_retargets(
 
 	/* Succeeded: the retargeted values are made. */
 	return 0;
+}
+
+/*
+ * Makes the closed-tree bits of the items of a path (EVENT_PATH_CLOSED_*): *closed is NULL when no
+ * item has any, and otherwise an array with a number for each item.
+ */
+static int
+event_closed_bits(
+	struct bind_window *window,
+	const struct vm_object *path,
+	struct vm_object **closed)
+{
+	struct dom_shadow_root *shadow;
+	struct dom_node *node;
+	struct dom_node *below;
+	struct dom_element *slot;
+	struct vm_cell *closed_root;
+	uint32_t index;
+	int32_t bits;
+	int status;
+
+	*closed = NULL;
+	closed_root = NULL;
+	status = 0;
+	for (index = 0; status == 0 && index < path->length; index++) {
+		bits = 0;
+		node = bind_node_of(path->elements[index]);
+		shadow = dom_shadow_of(node);
+		if (shadow != NULL && shadow->closed)
+			bits |= EVENT_PATH_CLOSED_ROOT;
+		below = index > 0 ? bind_node_of(path->elements[index - 1U]) : NULL;
+		slot = below != NULL && dom_element_is(node, DOM_NS_HTML, DOM_TAG_SLOT) ? dom_slot_of(below) : NULL;
+		if (slot != NULL && &slot->node == node) {
+			shadow = dom_shadow_of(dom_tree_root(node));
+			if (shadow != NULL && shadow->closed)
+				bits |= EVENT_PATH_CLOSED_SLOT;
+		}
+		if (bits == 0 && *closed == NULL)
+			continue;
+		if (*closed == NULL) {
+			status = bind_array_create(window->realm, closed);
+			if (status != 0)
+				break;
+			closed_root = &(*closed)->cell;
+			status = vm_heap_add_root(window->realm->heap, &closed_root);
+			if (status != 0) {
+				closed_root = NULL;
+				break;
+			}
+		}
+		while (status == 0 && (*closed)->length < index)
+			status = vm_object_define(window->realm->heap, *closed, vm_value_int32((int32_t)(*closed)->length), vm_value_int32(0), VM_PROPERTY_DEFAULT);
+		if (status == 0)
+			status = vm_object_define(window->realm->heap, *closed, vm_value_int32((int32_t)index), vm_value_int32(bits), VM_PROPERTY_DEFAULT);
+	}
+	if (closed_root != NULL)
+		vm_heap_remove_root(window->realm->heap, &closed_root);
+	if (status != 0)
+		*closed = NULL;
+	return status;
+}
+
+/* Reports the closed-tree bits of an item of the path of an event being dispatched. */
+static int
+event_path_closed(
+	const struct bind_event *event,
+	uint32_t index)
+{
+	if (event->path_closed == NULL || index >= event->path_closed->length)
+		return 0;
+	return vm_value_as_int32(event->path_closed->elements[index]);
 }
 
 /* Recognizes the HTML legacy error handler using actual event and current Window identity. */

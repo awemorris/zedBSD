@@ -167,6 +167,7 @@ static void inline_room(struct layout_tree *tree, struct layout_box *box, layout
 static int inline_line_settled(struct layout_tree *tree, const struct layout_box *box, const struct wb_vector *lines, layout_unit before, layout_unit line_left, layout_unit line_width);
 static int inline_wraps(const struct layout_box *box);
 static int inline_breaks_anywhere(const struct layout_tree *tree, const struct inline_piece *piece);
+static int inline_mark_ellipsis(struct layout_tree *tree, const struct layout_box *box, struct layout_line *line, int first_line, layout_unit x, layout_unit line_left, layout_unit line_width);
 static int inline_split_point(struct layout_tree *tree, const struct inline_piece *piece, layout_unit room, int least, size_t *units, layout_unit *width);
 static void inline_line_height(struct layout_tree *tree, const struct css_style *style, layout_unit *above, layout_unit *below);
 static void inline_font_extent(const struct layout_tree *tree, const struct text_font *font, const struct css_style *style, layout_unit *above, layout_unit *below);
@@ -2020,6 +2021,11 @@ inline_finish_line(
 	if (align == CSS_TEXT_ALIGN_RIGHT)
 		line.left = line_left + room;
 
+	/* A line that runs past its end edge in a block with text-overflow: ellipsis is marked for painting. */
+	error = inline_mark_ellipsis(tree, box, &line, first_line, x, line_left, line_width);
+	if (error != 0)
+		return error;
+
 	/* Stacks the line under the ones before. */
 	line.y = *cursor;
 	line.height = above + below;
@@ -2035,6 +2041,59 @@ inline_finish_line(
 		return ENOMEM;
 
 	/* Succeeded: the line is made. */
+	return 0;
+}
+
+/*
+ * Marks a line whose content runs past its inline-end edge when its block
+ * ends such lines with an ellipsis (text-overflow: ellipsis on a clipping
+ * block container; an anonymous block takes it from its parent, unless that
+ * is a flex or grid container).  x is the width of the line's content.  Only
+ * horizontal, left-to-right lines are marked.  The layout is not changed:
+ * the line keeps its full width, and painting hides what is past the edge.
+ */
+static int
+inline_mark_ellipsis(
+	struct layout_tree *tree,
+	const struct layout_box *box,
+	struct layout_line *line,
+	int first_line,
+	layout_unit x,
+	layout_unit line_left,
+	layout_unit line_width)
+{
+	const struct layout_box *owner;
+	const struct css_style *style;
+	struct text_glyph glyph;
+	int error;
+
+	/* The block whose text-overflow and overflow say whether the line ends with an ellipsis. */
+	owner = box;
+	if (box->kind == LAYOUT_ANONYMOUS_BLOCK && box->parent != NULL &&
+	    box->parent->style->display != CSS_DISPLAY_FLEX && box->parent->style->display != CSS_DISPLAY_INLINE_FLEX &&
+	    box->parent->style->display != CSS_DISPLAY_GRID && box->parent->style->display != CSS_DISPLAY_INLINE_GRID)
+		owner = box->parent;
+
+	/* Nothing to mark unless the line overflows a clipping block that asks for it, in a left-to-right horizontal line. */
+	if (owner->style->text_overflow != CSS_TEXT_OVERFLOW_ELLIPSIS || !layout_clips(owner))
+		return 0;
+	if (box->vertical_inline || box->physical_style != NULL || box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		return 0;
+	if (box->style->direction != CSS_DIRECTION_LTR || x <= line_width)
+		return 0;
+
+	/* The ellipsis is drawn in the block's own font and colour (the first line's are the ::first-line's). */
+	style = first_line && box->first_line_style != NULL ? box->first_line_style : box->style;
+	layout_font_of(tree, style, &line->ellipsis_font);
+	error = text_glyph(tree->text, &line->ellipsis_font, 0x2026U, 0, &glyph);
+	if (error != 0)
+		return error;
+	line->ellipsis_width = (layout_unit)glyph.advance_units;
+	line->ellipsis_color = style->paint_color;
+
+	/* An overflowing left-to-right line starts at the line's left, so its end edge is the room's right side. */
+	line->ellipsis_edge = line_left + line_width - line->left;
+	line->ellipsis = LAYOUT_ELLIPSIS_RIGHT;
 	return 0;
 }
 
