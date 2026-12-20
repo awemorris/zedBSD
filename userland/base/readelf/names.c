@@ -556,7 +556,7 @@ static const struct name_entry relocation_ppc64_names[] = {
 	{34, "R_PPC64_SECTOFF_LO"},
 	{35, "R_PPC64_SECTOFF_HI"},
 	{36, "R_PPC64_SECTOFF_HA"},
-	{37, "R_PPC64_REL30"},
+	{37, "R_PPC64_ADDR30"},
 	{38, "R_PPC64_ADDR64"},
 	{39, "R_PPC64_ADDR16_HIGHER"},
 	{40, "R_PPC64_ADDR16_HIGHERA"},
