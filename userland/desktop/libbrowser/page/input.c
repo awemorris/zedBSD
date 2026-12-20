@@ -1376,7 +1376,7 @@ input_tabindex(
 	const struct vm_string *text;
 	uint16_t character;
 	size_t index;
-	long number;
+	int64_t number;
 	int negative;
 	int digits;
 	int present;
@@ -1411,21 +1411,19 @@ input_tabindex(
 		character = vm_string_at(text, index);
 		if (character < '0' || character > '9')
 			break;
-		if (number <= 2147483648L)
-			number = number * 10 + (long)(character - '0');
+		if (number <= INT64_C(2147483648))
+			number = number * 10 + (int64_t)(character - '0');
 		digits++;
 	}
 
 	/* No digit is no number, and one out of the range is none either. */
 	if (digits == 0)
 		return INPUT_TABINDEX_NONE;
-	if (number > 2147483648L || (!negative && number > 2147483647L))
+	if (number > INT64_C(2147483648) || (!negative && number > INT64_C(2147483647)))
 		return INPUT_TABINDEX_NONE;
 
 	/* Succeeded: the number, with its sign. */
-	*value = number;
-	if (negative)
-		*value = -number;
+	*value = (long)(negative ? -number : number);
 	return INPUT_TABINDEX_SET;
 }
 
