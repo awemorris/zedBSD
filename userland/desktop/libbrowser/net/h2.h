@@ -454,13 +454,14 @@ void h2_session_destroy(struct h2_session *session);
  *   must answer so).
  * An unknown type: discarded (4.1, 5.5).
  *
- * Abuse (10.5).  idle_frames frames in a row that move nothing are a
- * connection error ENHANCE_YOUR_CALM.  A frame moves something when it is
- * DATA with at least one octet of content on an open stream, completes a
- * field block of an open stream, is the acknowledgement of a SETTINGS or
- * a PING the client waits for, or is a WINDOW_UPDATE that opens the send
- * window of a stream with content left to send, or the connection's while
- * one has; anything else does not (an empty DATA without END_STREAM,
+ * Abuse (10.5).  More than idle_frames frames in a row that move nothing
+ * are a connection error ENHANCE_YOUR_CALM.  A frame moves something when
+ * it is DATA with at least one octet of content on an open stream, or with
+ * END_STREAM on an open stream (an empty one completes the response),
+ * completes a field block of an open stream, is the acknowledgement of a
+ * SETTINGS or a PING the client waits for, or is a WINDOW_UPDATE that
+ * opens the send window of a stream with content left to send, or the
+ * connection's while one has; anything else does not (an empty DATA without END_STREAM,
  * PRIORITY, an unknown type, a WINDOW_UPDATE with nothing to send, the
  * server's own PING or SETTINGS, a frame on a closed stream, a field block
  * of a closed stream, which costs the decoding).  Queuing an answer that
