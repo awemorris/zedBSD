@@ -235,12 +235,20 @@ static const char prelude_net_source_0[] =
 	"  if (!g.File) def(g, 'File', File);\n"
 	"\n"
 	"  // ---- FormData\n"
+	"  // A form's controls come from the native getter: a control named \"elements\" hides the form's own member.\n"
+	"  var formElements = g.HTMLFormElement ? Object.getOwnPropertyDescriptor(g.HTMLFormElement.prototype, 'elements') : undefined;\n"
+	"  function controlsOf(form) {\n"
+	"    if (formElements && formElements.get) {\n"
+	"      try { return formElements.get.call(form); } catch (e) { }\n"
+	"    }\n"
+	"    return form.elements;\n"
+	"  }\n"
 	"  class FormData {\n"
 	"    constructor(form) {\n"
-	"      var self = this;\n"
+	"      var self = this, controls = form ? controlsOf(form) : null;\n"
 	"      hidden(this, '_entries', []);\n"
-	"      if (form && form.elements) {\n"
-	"        Array.from(form.elements).forEach(function (el) {\n"
+	"      if (controls) {\n"
+	"        Array.from(controls).forEach(function (el) {\n"
 	"          var type = lower(el.type || '');\n"
 	"          if (!el.name || el.disabled) return;\n"
 	"          if ((type === 'checkbox' || type === 'radio') && !el.checked) return;\n"
@@ -298,7 +306,8 @@ static const char prelude_net_source_0[] =
 	"    });\n"
 	"    parts.push(utf8Encode('--' + boundary + '--\\r\\n'));\n"
 	"    return concatBytes(parts);\n"
-	"  }\n"
+	"  }\n";
+static const char prelude_net_source_1[] =
 	"  function urlencoded(fd) {\n"
 	"    var p = new g.URLSearchParams();\n"
 	"    fd.forEach(function (v, k) { p.append(k, typeof v === 'string' ? v : v.name); });\n"
@@ -308,8 +317,7 @@ static const char prelude_net_source_0[] =
 	"  // ---- The body of a Request or a Response: its source (null, a string or a Uint8Array), and its Content-Type when none was given\n"
 	"  function extractBody(body) {\n"
 	"    var boundary;\n"
-	"    if (body === undefined || body === null) return { src: null, type: null };\n";
-static const char prelude_net_source_1[] =
+	"    if (body === undefined || body === null) return { src: null, type: null };\n"
 	"    if (typeof body === 'string') return { src: body, type: 'text/plain;charset=UTF-8' };\n"
 	"    if (g.URLSearchParams && body instanceof g.URLSearchParams) return { src: body.toString(), type: 'application/x-www-form-urlencoded;charset=UTF-8' };\n"
 	"    if (body instanceof FormData) {\n"
@@ -589,7 +597,8 @@ static const char prelude_net_source_1[] =
 	"  function setState(xhr, state) {\n"
 	"    xhr._state = state;\n"
 	"    fire(xhr, 'readystatechange');\n"
-	"  }\n"
+	"  }\n";
+static const char prelude_net_source_2[] =
 	"  // ---- FileReader (File API): reads a Blob in a later task and reports it through progress events\n"
 	"  function latin1(bytes) {\n"
 	"    var parts = [], i;\n"
@@ -600,8 +609,7 @@ static const char prelude_net_source_1[] =
 	"  class FileReader extends EventTarget {\n"
 	"    constructor() {\n"
 	"      super();\n"
-	"      var self = this;\n";
-static const char prelude_net_source_2[] =
+	"      var self = this;\n"
 	"      READER_EVENTS.forEach(function (t) { hidden(self, 'on' + t, null); });\n"
 	"      hidden(this, '_state', 0); hidden(this, '_result', null); hidden(this, '_error', null); hidden(this, '_run', 0);\n"
 	"    }\n"

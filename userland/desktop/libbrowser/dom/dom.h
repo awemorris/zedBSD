@@ -365,6 +365,19 @@ struct dom_control {
 	uint32_t caret_color;
 };
 
+/* One entry of a form's past names map: a name that found exactly one of its elements. */
+struct dom_past_name {
+	struct vm_string *name;
+	struct dom_element *element;
+};
+
+/* A form's past names map, oldest entry first (a malloc'd array the form owns). */
+struct dom_past_names {
+	size_t count;
+	size_t capacity;
+	struct dom_past_name *entries;
+};
+
 /*
  * An element: its name, namespace and tag number, and its attributes (a
  * malloc'd array the element owns; the strings are traced through it).
@@ -404,6 +417,8 @@ struct dom_element {
 	struct vm_object *canvas_context;
 	/* A form retains the SameObject wrapper for its live associated controls. */
 	struct vm_object *controls_collection;
+	/* A form's past names map, made when it first remembers a name (form.c). */
+	struct dom_past_names *past_names;
 	/* Element.attributes retains one live indexed wrapper for this element. */
 	struct vm_object *attributes_collection;
 	/* A select retains its SameObject live native options wrapper. */
@@ -723,6 +738,9 @@ int dom_is_inclusive_ancestor(const struct dom_node *ancestor, const struct dom_
 int dom_form_listed(const struct dom_element *element);
 int dom_form_control_member(const struct dom_element *element);
 struct dom_element *dom_form_owner(const struct dom_element *element);
+int dom_form_past_name_set(struct dom_element *form, struct vm_string *name, struct dom_element *element);
+struct dom_element *dom_form_past_name_get(struct dom_element *form, const struct vm_string *name);
+void dom_form_past_names_prune(struct dom_element *form);
 
 /* Form controls (control.c). */
 int dom_control_kind(const struct dom_element *element);

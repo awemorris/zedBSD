@@ -207,6 +207,8 @@ bind_wrap(
 	/* It stands for the node, and the node keeps it. */
 	wrapper->kind = VM_KIND_PLATFORM;
 	wrapper->internal = vm_value_cell(node);
+	if (index == BIND_HTML_FORM_ELEMENT)
+		wrapper->native_operations = &bind_form_native;
 	node->wrapper = wrapper;
 
 	/* Succeeded: the value is the node's object. */

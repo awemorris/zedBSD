@@ -3567,7 +3567,7 @@ static const char prelude_source_11[] =
 	"    var AP = Array.prototype;\n"
 	"    ['NodeList', 'HTMLCollection', 'DOMTokenList', 'HTMLAllCollection', 'HTMLFormControlsCollection', 'HTMLOptionsCollection',\n"
 	"      'DOMStringList', 'FileList', 'StyleSheetList', 'CSSRuleList', 'MediaList', 'DOMRectList', 'CSSStyleDeclaration',\n"
-	"      'NamedNodeMap', 'TouchList', 'SVGNumberList', 'SVGLengthList', 'SVGStringList', 'SVGTransformList'].forEach(function (name) {\n"
+	"      'NamedNodeMap', 'TouchList', 'HTMLFormElement', 'SVGNumberList', 'SVGLengthList', 'SVGStringList', 'SVGTransformList'].forEach(function (name) {\n"
 	"      var C = g[name];\n"
 	"      if (typeof C !== 'function' || !C.prototype || Object.prototype.hasOwnProperty.call(C.prototype, Symbol.iterator)) return;\n"
 	"      def(C.prototype, Symbol.iterator, AP.values);\n"
@@ -3723,9 +3723,9 @@ static const char prelude_source_11[] =
 	"            if (t._updateDone === 1) activate(t); else waiting = true;\n"
 	"          });\n"
 	"          callUpdate(t);\n"
-	"          then.call(t._done.promise, function () { if (fired && waiting) requestAnimationFrame(function () { activate(t); }); }, function (e) { skip(t, e); });\n"
-	"        }, 0);\n";
+	"          then.call(t._done.promise, function () { if (fired && waiting) requestAnimationFrame(function () { activate(t); }); }, function (e) { skip(t, e); });\n";
 static const char prelude_source_12[] =
+	"        }, 0);\n"
 	"      });\n"
 	"      return t;\n"
 	"    };\n"
@@ -4024,10 +4024,10 @@ static const char prelude_source_12[] =
 	"      if (pseudo && this === document.documentElement) {\n"
 	"        hidden(anim, '_pseudo', pseudo);\n"
 	"        refreshPseudo(anim);\n"
-	"      }\n"
-	"      return anim;\n"
-	"    });\n";
+	"      }\n";
 static const char prelude_source_13[] =
+	"      return anim;\n"
+	"    });\n"
 	"    ['play', 'pause', 'finish', 'cancel', '_finish'].forEach(function (name) {\n"
 	"      var original = Animation.prototype[name];\n"
 	"      def(Animation.prototype, name, function () {\n"

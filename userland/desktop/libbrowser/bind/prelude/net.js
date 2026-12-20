@@ -237,12 +237,20 @@
   if (!g.File) def(g, 'File', File);
 
   // ---- FormData
+  // A form's controls come from the native getter: a control named "elements" hides the form's own member.
+  var formElements = g.HTMLFormElement ? Object.getOwnPropertyDescriptor(g.HTMLFormElement.prototype, 'elements') : undefined;
+  function controlsOf(form) {
+    if (formElements && formElements.get) {
+      try { return formElements.get.call(form); } catch (e) { }
+    }
+    return form.elements;
+  }
   class FormData {
     constructor(form) {
-      var self = this;
+      var self = this, controls = form ? controlsOf(form) : null;
       hidden(this, '_entries', []);
-      if (form && form.elements) {
-        Array.from(form.elements).forEach(function (el) {
+      if (controls) {
+        Array.from(controls).forEach(function (el) {
           var type = lower(el.type || '');
           if (!el.name || el.disabled) return;
           if ((type === 'checkbox' || type === 'radio') && !el.checked) return;

@@ -79,6 +79,8 @@
 #define VM_PROPERTY_ENUMERABLE 0x2U
 #define VM_PROPERTY_CONFIGURABLE 0x4U
 #define VM_PROPERTY_ACCESSOR 0x8U
+/* A native view's named property, which assignment does not see (only a virtual property carries it). */
+#define VM_PROPERTY_NAMED 0x10U
 
 /* The attributes of a property made by assignment. */
 #define VM_PROPERTY_DEFAULT (VM_PROPERTY_WRITABLE | VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE)
@@ -550,6 +552,7 @@ struct vm_descriptor {
  * Get-own reports missing 0, found 1 or negative errno; other hooks return errno.
  * Virtual data belongs in property.temporary with value pointing to that member.
  * Define receives NULL realm for the heap-level assignment API; it cannot run JS.
+ * Get-own may mark a named property VM_PROPERTY_NAMED, which assignment skips.
  * Define/delete may leave handled false for ordinary fallback; own keys append
  * a prefix whose ordering is native policy. Callbacks cannot run user script.
  */
