@@ -510,6 +510,13 @@ dom_element_add_attribute(
 			element->inline_style_source = NULL;
 	}
 
+	/* Gaining an async attribute turns a script's force-async state off. */
+	if (ns == DOM_NS_NONE &&
+	    element->ns == DOM_NS_HTML &&
+	    element->tag == DOM_TAG_SCRIPT &&
+	    vm_string_equal_ascii(name, "async"))
+		element->node.flags |= DOM_NODE_SCRIPT_ORDERED;
+
 	/* Only no-namespace content attributes affect native select selectedness. */
 	if (ns == DOM_NS_NONE)
 		dom_select_attribute_changed(element, name, 0, 1);

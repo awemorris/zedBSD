@@ -1141,7 +1141,8 @@ script_prepare_external(
 		return ENOMEM;
 	entry->page = page;
 	entry->element = script;
-	entry->ordered = (script->node.flags & DOM_NODE_SCRIPT_ORDERED) != 0;
+	entry->ordered = (script->node.flags & DOM_NODE_SCRIPT_ORDERED) != 0 &&
+	    dom_attribute_ascii(script, "async") == NULL;
 	wb_units_init(&entry->source);
 	wb_buffer_init(&href);
 	wb_buffer_init(&location);

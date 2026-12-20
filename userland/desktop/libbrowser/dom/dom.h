@@ -24,7 +24,7 @@
 /* A script already prepared by the parser or by insertion is never run again. */
 #define DOM_NODE_SCRIPT_STARTED 0x0001U
 
-/* Setting a dynamic script's async property to false preserves insertion order. */
+/* The script's force-async state is off: its async property was set, it gained an async attribute, or a fragment parser made it. */
 #define DOM_NODE_SCRIPT_ORDERED 0x0002U
 
 /* A link's stylesheet has loaded (or failed) and its load or error event has been queued. */
