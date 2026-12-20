@@ -423,7 +423,7 @@ static void view_prefetch_free(struct wb_vector *scripts);
 static void view_commit_document(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length, struct wb_vector *scripts);
 static int view_update(struct browser_view *view);
 static int view_update_page(struct browser_view *view);
-static void view_settle_network(struct browser_view *view);
+static int view_settle_network(struct browser_view *view, uint64_t deadline);
 static void view_clamp_scroll(struct browser_view *view);
 static layout_unit view_scroll_limit(layout_unit document_height, unsigned height);
 static layout_unit view_scroll_clamped(layout_unit scroll, layout_unit document_height, unsigned height);
@@ -2578,8 +2578,9 @@ browser_view_commit_text(
 
 /*
  * Brings the page to rest for a headless caller: the page being fetched
- * arrives, the page's timers run on a virtual clock up to budget
- * milliseconds, and with BROWSER_SETTLE_LAYOUT the page is laid out, the
+ * arrives (and the requests its scripts start are waited for, at most
+ * VIEW_SETTLE_NETWORK_MS past budget, then ETIMEDOUT), the page's timers
+ * run on a virtual clock up to budget milliseconds, and with BROWSER_SETTLE_LAYOUT the page is laid out, the
  * images its layout asked for arrive, and it is laid out again with them.
  * In a view of its own threads the script thread runs the page on its own
  * clock instead until it is at rest (view_settle_state) and commits it.
@@ -2592,6 +2593,7 @@ browser_view_settle(
 	double budget,
 	unsigned flags)
 {
+	uint64_t deadline;
 	double due;
 	unsigned rounds;
 	int found;
@@ -2606,11 +2608,18 @@ browser_view_settle(
 		return error;
 	}
 
+	/* The network is waited for up to the bound past budget that a view of its own threads keeps. */
+	deadline = view_clock() + (uint64_t)VIEW_SETTLE_NETWORK_MS;
+	if (budget > 0)
+		deadline += (uint64_t)budget;
+
 	/* Drains each task batch before laying out and releasing its font-ready reactions. */
 	settled = 0;
 	for (rounds = 0; rounds < VIEW_SETTLE_ROUNDS; rounds++) {
 		/* The current page may change while queued native responses are delivered. */
-		view_settle_network(view);
+		error = view_settle_network(view, deadline);
+		if (error != 0)
+			return error;
 		if (view->page == NULL)
 			return ENOENT;
 
@@ -2635,7 +2644,9 @@ browser_view_settle(
 			return error;
 
 		/* Newly arrived resources are reflected before the initial font promise is observed. */
-		view_settle_network(view);
+		error = view_settle_network(view, deadline);
+		if (error != 0)
+			return error;
 		error = view_update(view);
 		if (error != 0)
 			return error;
@@ -5642,15 +5653,17 @@ view_update_page(
  * for its news (its network thread times its requests out), then runs the
  * callbacks of the requests that ended, which may start others.
  */
-static void
+static int
 view_settle_network(
-	struct browser_view *view)
+	struct browser_view *view,
+	uint64_t deadline)
 {
+	uint64_t now;
 	size_t pending;
 
 	/* A view without a loader read everything at once. */
 	if (view->loader == NULL)
-		return;
+		return 0;
 
 	/* Each round, while a request runs. */
 	for (;;) {
@@ -5658,14 +5671,20 @@ view_settle_network(
 		if (pending == 0)
 			break;
 
-		/* The news, waited for, then the callbacks, and a parsed document whose sheets came. */
-		page_net_wait(view->loader, -1);
+		/* Requests that go on past the bound (one started by the last's callback, and so on) are not waited for. */
+		now = view_clock();
+		if (now >= deadline)
+			return ETIMEDOUT;
+
+		/* The news, waited for until the bound at most, then the callbacks, and a parsed document whose sheets came. */
+		page_net_wait(view->loader, (int)(deadline - now));
 		page_net_process(view->loader);
 		view_finish_check(view);
 	}
 
 	/* A parsed document that waited for nothing more. */
 	view_finish_check(view);
+	return 0;
 }
 
 /* Keeps the scroll between the top and the last view's worth of the document as it is laid out. */
