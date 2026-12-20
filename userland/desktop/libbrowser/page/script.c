@@ -829,16 +829,29 @@ page_run_script_element(
 	const char *name;
 	char *owned;
 	int runs;
+	int module;
+	int empty;
 	int error;
 
-	/* Modules wait until parsing ends; classic scripts keep parser order. */
+	/* An empty script or one of another type is given up by the parser: a later change can prepare it. */
 	page = context;
-	script->node.flags |= DOM_NODE_SCRIPT_STARTED;
 	runs = script_type_runs(script);
-	if (!runs && script_type_module(script))
-		return page_module_enqueue(page, script);
-	if (!runs)
+	module = !runs && script_type_module(script);
+	empty = dom_attribute_ascii(script, "src") == NULL;
+	for (child = script->node.first_child; empty && child != NULL; child = child->next) {
+		if ((child->type == DOM_TEXT || child->type == DOM_CDATA_SECTION) &&
+		    ((const struct dom_character_data *)child)->data.length != 0)
+			empty = 0;
+	}
+	if (empty || (!runs && !module)) {
+		script->node.flags &= (uint16_t)~DOM_NODE_PARSER_CREATED;
 		return 0;
+	}
+
+	/* Modules wait until parsing ends; classic scripts keep parser order. */
+	script->node.flags |= DOM_NODE_SCRIPT_STARTED;
+	if (module)
+		return page_module_enqueue(page, script);
 
 	/* Its src, and for an external one whether it is deferred or async. */
 	error = script_attribute(page, script, "src", &src);
