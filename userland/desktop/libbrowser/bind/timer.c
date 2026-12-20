@@ -41,6 +41,7 @@ static int timer_run(struct bind_window *window, const struct bind_timer *timer)
 static int timer_run_due(struct bind_window *window);
 static void timer_frame_set(const struct bind_window *window, struct bind_timer *timer);
 static int timer_run_frame(struct bind_window *window, uint64_t limit, const struct bind_timer *first);
+static int timer_frame_keep(struct bind_window *window, const struct bind_timer *timer);
 static int timer_compare_sequence(const void *left, const void *right);
 
 static int timer_waits_frame(const struct bind_window *window, const struct bind_timer *timer);
@@ -771,6 +772,8 @@ timer_run_frame(
 	void *unit;
 	int internal;
 	int eligible;
+	int stopped;
+	int kept_any;
 	int status;
 
 	/* A frame inside a frame's callbacks runs on its own, without a second update. */
@@ -794,7 +797,7 @@ timer_run_frame(
 	/*
 	 * The scroll steps: the scroll and scrollend events that wait, before the animation frame callbacks.  The update
 	 * that was asked for is this one (its frame is off the queue), so the request is over before a listener runs and
-	 * may ask for the next; a failure leaves it so, and the page can ask again.
+	 * may ask for the next; a failure puts the first callback (or the update's own request) back for the next update.
 	 */
 	if (first->id == 0U && first->callback == VM_VALUE_EMPTY)
 		window->rendering_requested = 0;
@@ -804,8 +807,11 @@ timer_run_frame(
 		unit = bind_unit_begin(window, 0);
 		status = bind_scroll_steps(window);
 		bind_unit_end(unit);
-		if (status != 0)
+		if (status != 0) {
+			if (!window->detached)
+				(void)timer_frame_keep(window, first);
 			return status;
+		}
 		if (window->detached)
 			return 0;
 		steps_to = window->next_sequence;
@@ -827,6 +833,7 @@ timer_run_frame(
 	}
 	if (status != 0) {
 		wb_vector_clear(&window->frame_callbacks);
+		(void)timer_frame_keep(window, first);
 		return status;
 	}
 
@@ -851,7 +858,8 @@ timer_run_frame(
 	window->rendering_active = 1;
 
 	/* Each callback runs as a task of its own; a cancelled one is empty. */
-	for (index = 0; status == 0 && index < window->frame_callbacks.count; index++) {
+	stopped = 0;
+	for (index = 0; index < window->frame_callbacks.count; index++) {
 		queued = wb_vector_at(&window->frame_callbacks, index);
 		if (queued->callback == VM_VALUE_EMPTY)
 			continue;
@@ -861,6 +869,10 @@ timer_run_frame(
 		bind_unit_end(unit);
 		if (window->detached)
 			break;
+		if (status != 0) {
+			stopped = 1;
+			break;
+		}
 	}
 
 	/* Then the observers, in a unit of work of their own. */
@@ -870,6 +882,15 @@ timer_run_frame(
 		bind_unit_end(unit);
 	}
 	window->rendering_active = 0;
+
+	/* A callback that stopped the update leaves the callbacks after it, and the observers, to the next update. */
+	if (stopped) {
+		kept_any = 0;
+		for (index++; index < window->frame_callbacks.count; index++)
+			kept_any |= timer_frame_keep(window, wb_vector_at(&window->frame_callbacks, index));
+		if (!kept_any)
+			(void)bind_rendering_request(window);
+	}
 	wb_vector_clear(&window->frame_callbacks);
 
 	/* Report a failure of a callback or of the observers. */
@@ -878,6 +899,33 @@ timer_run_frame(
 
 	/* Succeeded: the rendering update is done. */
 	return 0;
+}
+
+/*
+ * Puts an animation frame callback that a failure kept from running back on the queue for the next
+ * rendering update, in its place in the order the callbacks were made.  A cancelled one stays out; the
+ * update's own (no callback) is asked for again.  Reports 1 when the callback was queued, 0 otherwise (when
+ * the queue cannot grow, the callback is lost).
+ */
+static int
+timer_frame_keep(
+	struct bind_window *window,
+	const struct bind_timer *timer)
+{
+	int status;
+
+	/* No callback: the update's own is asked for again, a cancelled one is not. */
+	if (timer->callback == VM_VALUE_EMPTY) {
+		if (timer->id == 0U)
+			(void)bind_rendering_request(window);
+		return 0;
+	}
+
+	/* The callback, due as it was, keeping its sequence. */
+	status = wb_vector_push(&window->timers, timer);
+	if (status != 0)
+		return 0;
+	return 1;
 }
 
 /* Finds the timer to run next: the earliest due by the window's time, made before the limit; zero when none. */
