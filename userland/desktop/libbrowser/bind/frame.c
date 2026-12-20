@@ -1937,15 +1937,14 @@ frame_loaded_document(
 
 /*
  * Copies a window's origin, serialized, into origin: a frame's is its resource's (an initial about:blank or a
- * srcdoc document has the origin of the document it was made from), a page's is its location's.
+ * srcdoc document has the origin of the document it was made from, not that of its inherited base URL), a page's is
+ * its location's.
  */
 static int
 frame_origin(
 	struct bind_window *window,
 	struct wb_buffer *origin)
 {
-	struct wb_buffer href;
-	struct net_url url;
 	int error;
 
 	/* A page's origin is the host's. */
@@ -1958,25 +1957,8 @@ frame_origin(
 		return 0;
 	}
 
-	/* A frame's URL, the inherited one for a blank or srcdoc document. */
-	wb_buffer_init(&href);
-	memset(&url, 0, sizeof(url));
-	error = bind_document_url(window->document, 1, &href);
-
-	/* Its origin. */
-	if (error == 0)
-		error = net_url_parse(wb_buffer_string(&href), href.length, NULL, &url);
-	if (error == 0)
-		error = net_url_component(&url, NET_URL_ORIGIN, origin);
-
-	/* The URL's copies are released on either outcome. */
-	net_url_release(&url);
-	wb_buffer_release(&href);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: origin holds the serialization. */
-	return 0;
+	/* A frame's, its parent's walked up for a blank or srcdoc document, as its location gives it. */
+	return bind_frame_location(window, BIND_LOCATION_ORIGIN, origin);
 }
 
 /* Tells whether a serialized origin is a web one (scheme://host[:port]), not "null" or empty. */
