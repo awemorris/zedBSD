@@ -177,6 +177,7 @@ static size_t script_scan_find(const unsigned char *bytes, size_t length, size_t
 static int script_scan_tag(const unsigned char *bytes, size_t length, size_t *at, const char *first_name, struct wb_buffer *first, int *has_first, const char *second_name, struct wb_buffer *second, int *has_second);
 static int script_scan_tag_end(const unsigned char *bytes, size_t length, size_t at);
 static int script_scan_stylesheet(const struct wb_buffer *rel);
+static int script_scan_media_screen(const struct wb_buffer *media);
 static int script_scan_value(const unsigned char *bytes, size_t start, size_t end, struct wb_buffer *out);
 static int script_scan_type_runs(const struct wb_buffer *type);
 static int script_scan_add(const char *base, const struct wb_buffer *src, int kind, struct wb_vector *locations, struct wb_vector *kinds);
@@ -273,11 +274,13 @@ page_scripts_release(
  * <link> whose rel names a style sheet and not an alternate one, resolved
  * against base (against the document's first <base href> from there on),
  * when it is an http or https URL, each once and at most
- * SCRIPT_PREFETCH_MAX.  One it misses (a script writes it) is read as
- * before; one it finds that is not used is only fetched.  locations
- * receives a copy (char *) of each, which the caller frees; kinds
- * receives what each is for (an int, NET_FETCH_STYLE or NET_FETCH_SCRIPT) at
- * the same index.
+ * SCRIPT_PREFETCH_MAX.  A disabled link, or one whose media is not all or
+ * screen, is left to the parser, which fetches it when it reaches it and
+ * holds the scripts after it only when its media hold.  One it misses (a
+ * script writes it) is read as before; one it finds that is not used is
+ * only fetched.  locations receives a copy (char *) of each, which the
+ * caller frees; kinds receives what each is for (an int, NET_FETCH_STYLE
+ * or NET_FETCH_SCRIPT) at the same index.
  */
 int
 page_scan_scripts(
@@ -299,6 +302,7 @@ page_scan_scripts(
 	int has_src;
 	int has_type;
 	int has_nomodule;
+	int has_disabled;
 	int runs;
 	int found;
 	int error;
@@ -329,6 +333,7 @@ page_scan_scripts(
 		found = script_scan_starts(bytes, length, at, "<link");
 		if (found && script_scan_tag_end(bytes, length, at + 5U)) {
 			at += 5U;
+			start = at;
 			wb_buffer_clear(&src);
 			wb_buffer_clear(&type);
 			error = script_scan_tag(bytes, length, &at, "rel", &type, &has_type, "href", &src, &has_src);
@@ -336,7 +341,17 @@ page_scan_scripts(
 				error = 0;
 				break;
 			}
-			if (error == 0 && has_type && has_src && src.length != 0 && script_scan_stylesheet(&type))
+			runs = error == 0 && has_type && has_src && src.length != 0 && script_scan_stylesheet(&type);
+
+			/* A disabled link, or one whose media may not hold, is left to the parser. */
+			if (runs) {
+				wb_buffer_clear(&type);
+				wb_buffer_clear(&src_unused);
+				error = script_scan_tag(bytes, length, &start, "disabled", &src_unused, &has_disabled, "media", &type, &has_type);
+				if (error == 0)
+					runs = !has_disabled && (!has_type || script_scan_media_screen(&type));
+			}
+			if (error == 0 && runs)
 				error = script_scan_add(use, &src, NET_FETCH_STYLE, locations, kinds);
 			if (error != 0)
 				break;
@@ -3670,6 +3685,32 @@ script_scan_stylesheet(
 
 	/* A style sheet, and not an alternate one. */
 	return sheet && !alternate;
+}
+
+/* Tells whether a link's media is blank, all or screen (ignoring case and the spaces around it). */
+static int
+script_scan_media_screen(
+	const struct wb_buffer *media)
+{
+	const unsigned char *text;
+	size_t start;
+	size_t end;
+
+	/* The value without the spaces around it. */
+	text = (const unsigned char *)media->data;
+	start = 0;
+	end = media->length;
+	while (start < end && (text[start] == ' ' || text[start] == '\t' || text[start] == '\n' || text[start] == '\r' || text[start] == '\f'))
+		start++;
+	while (end > start && (text[end - 1U] == ' ' || text[end - 1U] == '\t' || text[end - 1U] == '\n' || text[end - 1U] == '\r' || text[end - 1U] == '\f'))
+		end--;
+
+	/* Blank, or one of the two words that hold on a screen. */
+	if (start == end)
+		return 1;
+	if (end - start == 3U && script_scan_starts(text, end, start, "all"))
+		return 1;
+	return end - start == 6U && script_scan_starts(text, end, start, "screen");
 }
 
 /* Appends an attribute's value with its common character references (&amp; and the like, and numeric ones) decoded. */
