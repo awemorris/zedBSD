@@ -1104,7 +1104,11 @@
       // The element that started it, for the navigate event of the window that is navigated.
       if (source) Object.defineProperty(w, '__zedSource', { value: source, writable: true, configurable: true, enumerable: false });
       if (formData) Object.defineProperty(w, '__zedForm', { value: formData, writable: true, configurable: true, enumerable: false });
-      try { w.location.assign(u); } catch (e) { return false; }
+      try { w.location.assign(u); } catch (e) {
+        // Refused: the target's next navigation is not this one.
+        try { if (source) delete w.__zedSource; if (formData) delete w.__zedForm; } catch (e2) { /* a window that cannot be reached holds neither */ }
+        return false;
+      }
       return true;
     }
     (function () {

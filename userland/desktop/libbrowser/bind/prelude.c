@@ -1426,7 +1426,9 @@ prelude_navigation_call(
 	window->navigator_sandbox = source->sandbox;
 	window->navigator_activation = source->navigation_activation;
 	window->navigator_relation = relation;
+	window->navigation_depth++;
 	status = vm_call(realm, callee->data, this_value, args, count, result);
+	window->navigation_depth--;
 	window->navigator_sandbox = saved_sandbox;
 	window->navigator_activation = saved_activation;
 	window->navigator_relation = saved_relation;
@@ -1479,23 +1481,34 @@ bind_navigation_refusal(
 	struct bind_window *window;
 	unsigned sandbox;
 	vm_value kind;
+	int relation;
+	int activation;
 	int top;
 	int refusal;
 
 	UNUSED_PARAMETER(this_value);
 	window = bind_window_of(realm);
-	sandbox = window->navigator_sandbox;
 	kind = js_argument(args, count, 0);
+
+	/* Called outside a navigation entry: no other window's script asked, so the window's own sandbox applies to itself. */
+	sandbox = window->navigator_sandbox;
+	relation = window->navigator_relation;
+	activation = window->navigator_activation;
+	if (window->navigation_depth == 0U) {
+		sandbox = window->sandbox;
+		relation = BIND_NAVIGATOR_SELF;
+		activation = window->navigation_activation;
+	}
 
 	/* The navigator's top-level window, or a window that is neither it, a descendant of it nor its top-level window. */
 	if (kind == vm_value_int32(BIND_REMOTE_TOP))
 		top = 1;
 	else if (kind == vm_value_int32(BIND_REMOTE_PARENT))
 		top = window->remote_parent_is_top;
-	else if (window->navigator_relation == BIND_NAVIGATOR_SELF)
+	else if (relation == BIND_NAVIGATOR_SELF)
 		top = -1;
 	else
-		top = kind == VM_VALUE_UNDEFINED && window->navigator_relation == BIND_NAVIGATOR_TOP;
+		top = kind == VM_VALUE_UNDEFINED && relation == BIND_NAVIGATOR_TOP;
 
 	refusal = 0;
 	if (sandbox != 0U && top == 0 && (sandbox & BIND_SANDBOX_NAVIGATION) != 0U)
@@ -1503,7 +1516,7 @@ bind_navigation_refusal(
 	if (sandbox != 0U && top == 1 && (sandbox & BIND_SANDBOX_TOP) != 0U) {
 		if ((sandbox & BIND_SANDBOX_TOP_USER) != 0U)
 			refusal = BIND_NAVIGATION_REFUSED_TOP;
-		else if (!window->navigator_activation)
+		else if (!activation)
 			refusal = BIND_NAVIGATION_REFUSED_TOP_USER;
 	}
 	*result = vm_value_int32(refusal);

@@ -418,6 +418,8 @@ struct bind_window {
 	unsigned navigator_sandbox;
 	int navigator_activation;
 	int navigator_relation;
+	/* How many navigation entries of the window are running; with none, the window is its own navigator. */
+	unsigned navigation_depth;
 	/* Whether this window's script is navigating another window on a user's activation (a click or a submission) right now. */
 	int navigation_activation;
 	const char *ready_state;

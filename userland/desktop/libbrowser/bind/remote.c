@@ -289,7 +289,7 @@ static const char remote_source[] =
 	"        if (k === Symbol.toStringTag) return 'Window';\n"
 	"        throw blocked();\n"
 	"      },\n"
-	"      set: function (t, k, v) { if (k === 'location') { go(v, false); return true; } throw blocked(); },\n"
+	"      set: native.navigationEntry(function (t, k, v) { if (k === 'location') { go(v, false, \"Failed to set the 'location' property on 'Window'\"); return true; } throw blocked(); }),\n"
 	"      has: function (t, k) { return k === 'postMessage' || k === 'closed' || k === 'length' || k === 'location' || k === 'window' ||\n"
 	"        k === 'self' || k === 'frames' || k === 'parent' || k === 'top' || k === 'opener' || k === 'focus' || k === 'blur' || k === 'close'; },\n"
 	"      ownKeys: function () { return []; },\n"
