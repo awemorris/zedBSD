@@ -352,12 +352,14 @@ mikuscape_make_list(MIKUSCAPE_PNG_SOURCES userland/desktop/libpng-compat/sources
 mikuscape_make_list(MIKUSCAPE_JPEG_SOURCES userland/desktop/libjpeg-compat/sources.mk LIBJPEG_COMPAT_SOURCES)
 mikuscape_make_list(MIKUSCAPE_GIF_SOURCES userland/desktop/libgif-compat/sources.mk LIBGIF_COMPAT_SOURCES)
 mikuscape_make_list(MIKUSCAPE_WEBP_SOURCES userland/desktop/libwebp-compat/sources.mk LIBWEBP_COMPAT_SOURCES)
+mikuscape_make_list(MIKUSCAPE_BROTLI_SOURCES userland/desktop/libbrotli-compat/sources.mk LIBBROTLI_COMPAT_SOURCES)
 mikuscape_make_list(MIKUSCAPE_Z_SOURCES userland/base/libz-compat/sources.mk LIBZ_COMPAT_SOURCES)
 add_library(mikuscape_truetype STATIC ${MIKUSCAPE_TRUETYPE_SOURCES})
 add_library(mikuscape_png STATIC ${MIKUSCAPE_PNG_SOURCES})
 add_library(mikuscape_jpeg STATIC ${MIKUSCAPE_JPEG_SOURCES})
 add_library(mikuscape_gif STATIC ${MIKUSCAPE_GIF_SOURCES})
 add_library(mikuscape_webp STATIC ${MIKUSCAPE_WEBP_SOURCES})
+add_library(mikuscape_brotli STATIC ${MIKUSCAPE_BROTLI_SOURCES})
 add_library(mikuscape_z STATIC ${MIKUSCAPE_Z_SOURCES})
 
 # TLS: the OpenSSL-compatible libraries over the system's cryptography.
@@ -370,7 +372,7 @@ add_library(mikuscape_crypto STATIC ${MIKUSCAPE_CRYPTO_SOURCES} ${MIKUSCAPE_CRYP
 foreach(library browser ui keiland ssl crypto)
 	target_link_libraries(mikuscape_${library} PRIVATE mikuscape_strict)
 endforeach()
-foreach(library truetype png jpeg gif webp z)
+foreach(library truetype png jpeg gif webp brotli z)
 	target_link_libraries(mikuscape_${library} PRIVATE mikuscape_flags)
 endforeach()
 
@@ -462,7 +464,7 @@ add_executable(Mikuscape WIN32 ${MIKUSCAPE_DIR}/main.c ${MIKUSCAPE_DIR}/single.c
 target_link_libraries(Mikuscape PRIVATE
 	mikuscape_flags
 	mikuscape_ui mikuscape_browser libmedia mikuscape_keiland
-	mikuscape_truetype mikuscape_png mikuscape_jpeg mikuscape_gif mikuscape_webp mikuscape_z
+	mikuscape_truetype mikuscape_png mikuscape_jpeg mikuscape_gif mikuscape_webp mikuscape_brotli mikuscape_z
 	mikuscape_ssl mikuscape_crypto
 	mikuscape_vulkan_loader ${MIKUSCAPE_SYSTEM_LIBRARIES})
 target_link_libraries(Mikuscape PRIVATE mikuscape_strict)

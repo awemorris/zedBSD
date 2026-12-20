@@ -303,6 +303,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	installer \
 	sysinst \
 	libGL \
+	libbrotli-compat \
 	libbrowser \
 	libcrypto-compat \
 	libssl-compat \

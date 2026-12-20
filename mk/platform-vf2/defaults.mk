@@ -281,6 +281,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	skk-dict \
 	klsudo \
 	libGL \
+	libbrotli-compat \
 	libbrowser \
 	libcrypto-compat \
 	libssl-compat \

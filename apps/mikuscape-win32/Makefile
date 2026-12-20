@@ -212,7 +212,8 @@ MIKUSCAPE_LICENSES = \
 	WHATWG-entities.txt=userland/base/licenses/browser/WHATWG-entities \
 	Unicode-License-V3.txt=userland/base/licenses/browser/Unicode-License-V3 \
 	ca-certificates-MPL-2.0.txt=userland/base/ca-certificates/MPL-2.0.txt \
-	Public-Suffix-List-MPL-2.0.txt=userland/base/licenses/browser/Public-Suffix-List-MPL-2.0
+	Public-Suffix-List-MPL-2.0.txt=userland/base/licenses/browser/Public-Suffix-List-MPL-2.0 \
+	RFC7932-BSD-2-Clause.txt=userland/desktop/libbrotli-compat/RFC7932-BSD-2-Clause
 MIKUSCAPE_LICENSE_COPIES := $(foreach pair,$(MIKUSCAPE_LICENSES),$(MIKUSCAPE_WIN32_DIST)/share/licenses/$(word 1,$(subst =, ,$(pair))))
 
 MIKUSCAPE_ZIP := $(MIKUSCAPE_WIN32_BUILD)/Mikuscape-$(MIKUSCAPE_VERSION)-$(WIN32_NAME).zip
@@ -229,13 +230,15 @@ include userland/desktop/libpng-compat/sources.mk
 include userland/desktop/libjpeg-compat/sources.mk
 include userland/desktop/libgif-compat/sources.mk
 include userland/desktop/libwebp-compat/sources.mk
+include userland/desktop/libbrotli-compat/sources.mk
 include userland/base/libz-compat/sources.mk
-WIN32_COMPAT_LIBRARIES := truetype png-compat jpeg-compat gif-compat webp-compat z-compat
+WIN32_COMPAT_LIBRARIES := truetype png-compat jpeg-compat gif-compat webp-compat brotli-compat z-compat
 WIN32_SOURCES_truetype := $(LIBTRUETYPE_SOURCES)
 WIN32_SOURCES_png-compat := $(LIBPNG_COMPAT_SOURCES)
 WIN32_SOURCES_jpeg-compat := $(LIBJPEG_COMPAT_SOURCES)
 WIN32_SOURCES_gif-compat := $(LIBGIF_COMPAT_SOURCES)
 WIN32_SOURCES_webp-compat := $(LIBWEBP_COMPAT_SOURCES)
+WIN32_SOURCES_brotli-compat := $(LIBBROTLI_COMPAT_SOURCES)
 WIN32_SOURCES_z-compat := $(LIBZ_COMPAT_SOURCES)
 WIN32_COMPAT_SOURCES := $(foreach library,$(WIN32_COMPAT_LIBRARIES),$(WIN32_SOURCES_$(library)))
 WIN32_COMPAT_OBJECTS := $(patsubst %.c,$(MIKUSCAPE_WIN32_OBJ)/%.o,$(WIN32_COMPAT_SOURCES))

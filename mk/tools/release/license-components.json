@@ -77,6 +77,21 @@
    "note": ""
   },
   {
+   "id": "brotli-data",
+   "name": "Brotli static dictionary and tables (RFC 7932)",
+   "when": "program:libbrotli-compat",
+   "license": "BSD-2-Clause",
+   "upstream": "IETF Trust (RFC 7932)",
+   "version": "",
+   "notices": [
+    "/usr/share/licenses/libbrotli-compat/RFC7932-BSD-2-Clause"
+   ],
+   "paths": [
+    "userland/desktop/libbrotli-compat/dict.c"
+   ],
+   "note": "Data only; libbrotli-compat holds no code of the Brotli library."
+  },
+  {
    "id": "libwebp-values",
    "name": "WebP decoding constants (libwebp's default YUV to RGB conversion)",
    "when": "program:libwebp-compat",
