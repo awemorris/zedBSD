@@ -89,14 +89,10 @@
   if (!g.open) def(g, 'open', function open() { return null; });
   if (!g.close) def(g, 'close', function close() {});
   if (!g.focus) { def(g, 'focus', function focus() {}); def(g, 'blur', function blur() {}); }
-  // Node.baseURI: the document's first <base href> resolved against its URL, or the URL.
+  // Node.baseURI: the document's base URL, which the host finds (the first HTML <base href> resolved against its URL, or the URL).
   if (g.Node && !('baseURI' in g.Node.prototype)) {
     Object.defineProperty(g.Node.prototype, 'baseURI', {
-      get: function () {
-        var d = this.ownerDocument || this, url = d.URL || location.href;
-        var base = d.querySelector ? d.querySelector('base[href]') : null;
-        try { return base ? new URL(base.getAttribute('href'), url).href : url; } catch (e) { return url; }
-      },
+      get: function () { return native.documentBase(this); },
       configurable: true, enumerable: true
     });
   }
