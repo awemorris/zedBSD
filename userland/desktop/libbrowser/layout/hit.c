@@ -176,9 +176,9 @@ hit_lines(
 			band = top + line->y;
 		}
 
-		/* The band widens by how far relatively positioned inline boxes moved the line's fragments (a vertical line paints them mirrored). */
-		low = box->vertical_inline ? -line->relative_high : line->relative_low;
-		high = box->vertical_inline ? -line->relative_low : line->relative_high;
+		/* The band widens by how far relatively positioned inline boxes moved the line's fragments (a vertical-rl or vertical-lr line paints them mirrored, a sideways one does not). */
+		low = box->vertical_inline == 1 ? -line->relative_high : line->relative_low;
+		high = box->vertical_inline == 1 ? -line->relative_low : line->relative_high;
 		if (across < band + low || across >= band + line->height + high)
 			continue;
 
@@ -205,7 +205,7 @@ hit_lines(
 			offset = 0;
 			if (line->relative_low != 0 || line->relative_high != 0) {
 				layout_inline_offset(fragment->box, box, &dx, &dy);
-				offset = box->vertical_inline ? -dy : dy;
+				offset = box->vertical_inline == 1 ? -dy : dy;
 			}
 			if (across >= band + offset && across < band + offset + line->height)
 				found = fragment->box;
