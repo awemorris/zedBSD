@@ -96,6 +96,8 @@ static const struct parser_pseudo_name parser_pseudo_names[] = {
 	{ "placeholder-shown", CSS_PSEUDO_PLACEHOLDER_SHOWN },
 	{ "required", CSS_PSEUDO_REQUIRED },
 	{ "optional", CSS_PSEUDO_OPTIONAL },
+	{ "read-write", CSS_PSEUDO_READ_WRITE },
+	{ "read-only", CSS_PSEUDO_READ_ONLY },
 	{ "defined", CSS_PSEUDO_ALWAYS },
 	{ "scope", CSS_PSEUDO_SCOPE },
 	{ "target", CSS_PSEUDO_TARGET },

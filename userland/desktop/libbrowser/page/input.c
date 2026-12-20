@@ -46,11 +46,6 @@
 #define INPUT_TABINDEX_NONE	0
 #define INPUT_TABINDEX_SET	1
 
-/* What an element's contenteditable says of it: nothing of its own, editable, or not editable. */
-#define INPUT_EDIT_INHERIT	0
-#define INPUT_EDIT_ON		1
-#define INPUT_EDIT_OFF		2
-
 /*
  * One element of the sequential focus order: the element and its place in
  * the order (its tabindex when that is 1 or more, else 0), with its place
@@ -81,8 +76,6 @@ static int input_takes_focus(struct page *page, struct dom_element *element, int
 static struct dom_element *input_delegate(struct page *page, struct dom_element *root, int how, int laid_out);
 static int input_svg_link(struct page *page, const struct dom_element *element, struct dom_attribute **attribute);
 static int input_details_summary(const struct dom_element *element);
-static int input_edit_state(const struct dom_element *element);
-static int input_editing_host(const struct dom_element *element);
 static const struct dom_node *input_box_node(const struct dom_element *element);
 static int input_tabindex(struct page *page, const struct dom_element *element, long *value);
 static int input_has_attribute(struct page *page, const struct dom_element *element, const char *name, struct dom_attribute **attribute);
@@ -1705,7 +1698,7 @@ input_focusable(
 	    element->tag != DOM_TAG_INPUT &&
 	    element->tag != DOM_TAG_SELECT &&
 	    element->tag != DOM_TAG_TEXTAREA)
-		return input_editing_host(element);
+		return dom_element_editing_host(element);
 
 	/* The form controls, unless disabled (a disabled fieldset disables them too). */
 	present = bind_element_disabled((struct dom_element *)element);
@@ -1783,67 +1776,6 @@ input_details_summary(
 
 	/* None (not reached: the element is one). */
 	return 0;
-}
-
-/*
- * Reads an HTML element's contenteditable attribute: INPUT_EDIT_ON (empty,
- * "true" or "plaintext-only", in any ASCII case), INPUT_EDIT_OFF ("false"),
- * or INPUT_EDIT_INHERIT (none, or another value).
- */
-static int
-input_edit_state(
-	const struct dom_element *element)
-{
-	struct vm_string *value;
-
-	/* No attribute inherits. */
-	value = dom_attribute_ascii(element, "contenteditable");
-	if (value == NULL)
-		return INPUT_EDIT_INHERIT;
-
-	/* The keywords. */
-	if (value->length == 0 || input_equal_folded(value, "true") || input_equal_folded(value, "plaintext-only"))
-		return INPUT_EDIT_ON;
-	if (input_equal_folded(value, "false"))
-		return INPUT_EDIT_OFF;
-
-	/* Any other value inherits. */
-	return INPUT_EDIT_INHERIT;
-}
-
-/*
- * Tells whether an element is an editing host focus can go to: an HTML
- * element its own contenteditable makes editable, whose HTML parent is not
- * editable (the nearest of the parent and its HTML ancestors with a state
- * decides; a host inside an editable region is part of it).
- */
-static int
-input_editing_host(
-	const struct dom_element *element)
-{
-	const struct dom_node *node;
-	int state;
-
-	/* Its own attribute makes it editable. */
-	if (element->ns != DOM_NS_HTML)
-		return 0;
-	state = input_edit_state(element);
-	if (state != INPUT_EDIT_ON)
-		return 0;
-
-	/* The parent's state, through the HTML ancestors. */
-	for (node = element->node.parent;
-	     node != NULL && node->type == DOM_ELEMENT && ((const struct dom_element *)node)->ns == DOM_NS_HTML;
-	     node = node->parent) {
-		state = input_edit_state((const struct dom_element *)node);
-		if (state == INPUT_EDIT_ON)
-			return 0;
-		if (state == INPUT_EDIT_OFF)
-			return 1;
-	}
-
-	/* No editable parent: the element is a host. */
-	return 1;
 }
 
 /*

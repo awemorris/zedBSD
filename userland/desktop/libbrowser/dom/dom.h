@@ -748,6 +748,13 @@ int dom_form_past_name_set(struct dom_element *form, struct vm_string *name, str
 struct dom_element *dom_form_past_name_get(struct dom_element *form, const struct vm_string *name);
 void dom_form_past_names_prune(struct dom_element *form);
 
+/* Editing hosts, disabling and :read-write (form.c). */
+int dom_element_editable(const struct dom_element *element);
+int dom_element_editing_host(const struct dom_element *element);
+struct dom_element *dom_editing_host_of(const struct dom_element *element);
+int dom_element_disabled(const struct dom_element *element);
+int dom_element_read_write(const struct dom_element *element);
+
 /* Form controls (control.c). */
 int dom_control_kind(const struct dom_element *element);
 struct dom_control *dom_control_of(struct dom_element *element);
