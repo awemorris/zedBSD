@@ -99,6 +99,29 @@ vm_heap_mark_value(
 }
 
 /*
+ * Tells whether a value is an object that behaves as undefined under typeof,
+ * ToBoolean and == (a plain object carrying the HTMLDDA flag).
+ */
+int
+vm_value_is_htmldda(
+	vm_value value)
+{
+	struct vm_cell *cell;
+	int is_cell;
+
+	/* Only a cell can be one. */
+	is_cell = vm_value_is_cell(value);
+	if (!is_cell)
+		return 0;
+
+	/* Only a plain object carries the flag (a Proxy or a function never does). */
+	cell = vm_value_as_cell(value);
+	if (cell->type != &vm_object_type)
+		return 0;
+	return (((struct vm_object *)cell)->flags & VM_OBJECT_HTMLDDA) != 0;
+}
+
+/*
  * Tells whether a value is an object (a plain object, an array or a
  * function), as opposed to a primitive.
  */

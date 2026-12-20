@@ -1194,11 +1194,10 @@ expr_optional_check(
 	if (fc->chain_label == JS_LABEL_UNPLACED)
 		return;
 
-	/* == null holds exactly for undefined and null. */
+	/* Nullish holds exactly for undefined and null. */
 	mark = fc->temp_top;
 	test = js_temp(fc);
-	js_load_value(fc, test, VM_VALUE_NULL);
-	js_emit3(fc, VM_OP_LOOSE_EQ, test, value, test);
+	js_emit2(fc, VM_OP_IS_NULLISH, test, value);
 	js_emit_jump(fc, VM_OP_JUMP_IF_TRUE, test, fc->chain_label);
 	fc->temp_top = mark;
 }
@@ -2256,11 +2255,10 @@ expr_nullish_jump(
 	uint32_t mark;
 	uint32_t test;
 
-	/* == null holds exactly for undefined and null. */
+	/* Nullish holds exactly for undefined and null. */
 	mark = fc->temp_top;
 	test = js_temp(fc);
-	js_load_value(fc, test, VM_VALUE_NULL);
-	js_emit3(fc, VM_OP_LOOSE_EQ, test, value, test);
+	js_emit2(fc, VM_OP_IS_NULLISH, test, value);
 	js_emit_jump(fc, VM_OP_JUMP_IF_FALSE, test, label);
 	fc->temp_top = mark;
 }
