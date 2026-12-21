@@ -899,8 +899,7 @@ int bind_frame_install(struct bind_window *parent, struct dom_element *element, 
 int bind_frame_initial(struct bind_window *parent, struct dom_element *element, struct bind_window **window);
 /* How many frames a window's document has (its window.length to another window), and the index-th as the viewer sees it. */
 unsigned bind_window_frame_count(struct bind_window *window);
-/* The index-th iframe element of a window's document, counted as bind_window_frame_count does (NULL: none); each of them in one walk. */
-struct dom_element *bind_window_frame_element(struct bind_window *window, unsigned index);
+/* Each iframe element of a window's document, counted as bind_window_frame_count does, in one walk. */
 int bind_window_frame_each(struct bind_window *window, int (*visit)(struct dom_element *element, void *argument), void *argument);
 /* The window of the iframe of a window's document that has the number (a frame element's frame_number), made as a script's first look at it would; NULL when there is none or it shows a frame of another agent. */
 int bind_window_find_number(struct bind_window *window, uint64_t number, struct bind_window **found);

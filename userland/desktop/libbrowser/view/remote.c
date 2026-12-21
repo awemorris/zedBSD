@@ -282,7 +282,8 @@ static int remote_slot_none(void *context, int kind, uint64_t frame, size_t inde
 static uint64_t remote_self_none(void *context, int which);
 static uint64_t remote_element_number(struct view_remotes *remotes, struct dom_element *element);
 static void remote_slots_refresh(struct view_remotes *remotes, struct view_remote *remote, int force);
-static void remote_slots_update(struct view_remotes *remotes, struct page *page);
+static void remote_slots_update(struct view_remotes *remotes, struct page *page, const struct view_remote *except, int force);
+static void remote_slots_stale(struct view_remotes *remotes, struct page *page);
 static const struct remote_slot *remote_slot_find(const struct view_remote *remote, uint64_t number, int *via);
 static int remote_port_open(void *context, uint64_t reserve, uint64_t *stay, uint64_t *move);
 static int remote_port_send(void *context, uint64_t id, struct bind_tape *tape);
@@ -637,10 +638,8 @@ view_remotes_load(
 		return error;
 	}
 
-	/* The iframe shows the frame from now: the frames' lists (its own and its relatives') are made before its thread reads them. */
-	element->frame_remote = remote;
-	element->frame_proxy = NULL;
-	remote_slots_update(remotes, page);
+	/* Its own list of the frames its window names is made before its thread reads it (no relative's names it yet). */
+	remote_slots_refresh(remotes, remote, 1);
 
 	/* Its thread, which shows the response. */
 	stack = REMOTE_STACK_64;
@@ -651,13 +650,16 @@ view_remotes_load(
 		wb_mutex_lock(&remotes->lock);
 		remotes->live.count--;
 		wb_mutex_unlock(&remotes->lock);
-		element->frame_remote = NULL;
 		remote_release(remote);
-		remote_slots_update(remotes, page);
 		if (error != ENOMEM)
 			error = EAGAIN;
 		return error;
 	}
+
+	/* The iframe shows the frame from now: its relatives' lists name it. */
+	element->frame_remote = remote;
+	element->frame_proxy = NULL;
+	remote_slots_update(remotes, page, remote, 1);
 
 	/* Succeeded: the iframe shows the frame; its parent waits for its load. */
 
@@ -687,7 +689,7 @@ view_remotes_close(
 
 	UNUSED_PARAMETER(context);
 
-	/* The frame, no more the iframe's, then its end (the frames beside it name the iframe by its own number now). */
+	/* The frame, no more the iframe's, then its end (the frames beside it name the iframe by its own number from their next look). */
 	remote = element->frame_remote;
 	if (remote == NULL)
 		return;
@@ -697,7 +699,58 @@ view_remotes_close(
 	element->frame_proxy = NULL;
 	remote_end(remote);
 	if (page != NULL)
-		remote_slots_update(remotes, page);
+		remote_slots_stale(remotes, page);
+}
+
+/*
+ * A thread that ran windows of the view's agent ends (the view's agent held): no frame's list of its relatives names it
+ * as the runner of a window any more, and what waits in the queue for it goes to the page's own thread, which finds no
+ * window to give it to.
+ */
+void
+view_remotes_runner_gone(
+	struct view_remotes *remotes,
+	void *runner)
+{
+	struct view_remote *remote;
+	struct remote_slot *slot;
+	struct remote_up *up;
+	size_t index;
+	size_t at;
+	int moved;
+
+	/* Under the lock: the lists and the queue. */
+	if (remotes == NULL || runner == NULL)
+		return;
+	moved = 0;
+	wb_mutex_lock(&remotes->lock);
+
+	for (index = 0; index < remotes->live.count; index++) {
+		remote = *(struct view_remote **)wb_vector_at(&remotes->live, index);
+		for (at = 0; at < remote->parent_slots.count; at++) {
+			slot = wb_vector_at(&remote->parent_slots, at);
+			if (slot->runner == runner)
+				slot->runner = NULL;
+		}
+		for (at = 0; at < remote->top_slots.count; at++) {
+			slot = wb_vector_at(&remote->top_slots, at);
+			if (slot->runner == runner)
+				slot->runner = NULL;
+		}
+	}
+	for (index = 0; index < remotes->up.count; index++) {
+		up = wb_vector_at(&remotes->up, index);
+		if (up->runner == runner) {
+			up->runner = NULL;
+			moved = 1;
+		}
+	}
+
+	wb_mutex_unlock(&remotes->lock);
+
+	/* The page's thread takes them. */
+	if (moved)
+		view_frames_ring(remotes->frames, NULL);
 }
 
 /*
@@ -1457,6 +1510,7 @@ remote_post(
 	struct view_remote *remote;
 	struct remote_entry entry;
 	const struct remote_slot *slot;
+	struct page *page;
 	int error;
 
 	/* The entry: the tape is the frame's from now on. */
@@ -1477,17 +1531,19 @@ remote_post(
 		return ENOMEM;
 	}
 
-	/* The frame, whose lists of the frames it names are made again first (its script may name one before the next look). */
+	/* The frame's page's frames, whose lists of the frames they name are made again first if a document changed (their scripts may name one before the next look). */
 	wb_mutex_lock(&remotes->lock);
 
 	remote = remote_find(remotes, frame);
+	page = remote != NULL ? remote->page : NULL;
 
 	wb_mutex_unlock(&remotes->lock);
 	if (remote == NULL) {
 		remote_entry_discard(remotes, &entry);
 		return ENOENT;
 	}
-	remote_slots_refresh(remotes, remote, 1);
+	if (page != NULL)
+		remote_slots_update(remotes, page, NULL, 0);
 	error = ENOENT;
 	wb_mutex_lock(&remotes->lock);
 
@@ -2019,8 +2075,17 @@ remote_port_send(
 	uint64_t id,
 	struct bind_tape *tape)
 {
-	/* The view's registry. */
-	return remote_ports_send(view_frames_remotes(context), id, tape);
+	struct view_remotes *remotes;
+	struct view_remote *remote;
+	size_t index;
+
+	/* The frames' lists are made again if a document changed (the message may reach a frame that names a window by them), then the view's registry. */
+	remotes = view_frames_remotes(context);
+	for (index = 0; index < remotes->live.count; index++) {
+		remote = *(struct view_remote **)wb_vector_at(&remotes->live, index);
+		remote_slots_refresh(remotes, remote, 0);
+	}
+	return remote_ports_send(remotes, id, tape);
 }
 
 static int
@@ -2435,20 +2500,44 @@ remote_slots_refresh(
 	wb_vector_release(&old_top);
 }
 
-/* Makes the lists of every frame of a page again (the iframes a frame names changed). */
+/* Makes the lists of every frame of a page again but one (the iframes a frame names changed; not force: only if a document changed). */
 static void
 remote_slots_update(
 	struct view_remotes *remotes,
-	struct page *page)
+	struct page *page,
+	const struct view_remote *except,
+	int force)
 {
 	struct view_remote *remote;
 	size_t index;
 
 	for (index = 0; index < remotes->live.count; index++) {
 		remote = *(struct view_remote **)wb_vector_at(&remotes->live, index);
-		if (remote->page == page && remote->element != NULL)
-			remote_slots_refresh(remotes, remote, 1);
+		if (remote != except && remote->page == page && remote->element != NULL)
+			remote_slots_refresh(remotes, remote, force);
 	}
+}
+
+/* Marks the lists of every frame of a page as made of nothing: the next look makes them again. */
+static void
+remote_slots_stale(
+	struct view_remotes *remotes,
+	struct page *page)
+{
+	struct view_remote *remote;
+	size_t index;
+
+	wb_mutex_lock(&remotes->lock);
+
+	for (index = 0; index < remotes->live.count; index++) {
+		remote = *(struct view_remote **)wb_vector_at(&remotes->live, index);
+		if (remote->page == page) {
+			remote->slots_parent_document = NULL;
+			remote->slots_top_document = NULL;
+		}
+	}
+
+	wb_mutex_unlock(&remotes->lock);
 }
 
 /* Finds a frame's relative that a number names, among the frames of its parent's document (*via: BIND_REMOTE_PARENT) or its top's (BIND_REMOTE_TOP); NULL for none (the frames' lock held). */

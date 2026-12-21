@@ -1344,15 +1344,6 @@ bind_window_frame_count(
 	return count;
 }
 
-/* The index-th iframe element of a window's document, in the order window.frames has (NULL: none). */
-struct dom_element *
-bind_window_frame_element(
-	struct bind_window *window,
-	unsigned index)
-{
-	return frame_nth(window, index, NULL);
-}
-
 /*
  * Has a function look at each iframe element of a window's document, in the order window.frames has them, until it
  * returns other than 0 (which this returns).  The function changes no tree.
@@ -2037,6 +2028,9 @@ frame_remove_subtree(
 			owner = element->node.document->view;
 			if ((element->frame_thread != NULL || element->frame_remote != NULL) && owner != NULL && owner->host.frame_detach != NULL)
 				owner->host.frame_detach(owner->host.context, element);
+
+			/* A frame this element shows again is a new browsing context: no window names it by the old number. */
+			element->frame_number = 0;
 
 			/* Only published child contexts participate in synchronous retirement. */
 			if (element->child_context != NULL) {
