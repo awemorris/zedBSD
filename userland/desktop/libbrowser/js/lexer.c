@@ -159,6 +159,7 @@ js_lexer_next(
 
 	/* The blanks and comments before the token, noting a line terminator among them. */
 	token = &lexer->token;
+	lexer->previous_end = token->end;
 	memset(token, 0, sizeof(*token));
 	lexer_skip(lexer);
 	token->newline_before = lexer->token.newline_before;
