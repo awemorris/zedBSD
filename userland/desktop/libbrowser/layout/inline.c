@@ -150,7 +150,7 @@ static void inline_bidi_scan(const uint16_t *text, size_t length, int *first, in
 static void inline_bidi_fill(const struct inline_piece *pieces, size_t count, unsigned char *before, unsigned char *after);
 static void inline_align(struct layout_tree *tree, struct layout_box *box, struct layout_line *line, struct inline_reach *reach, size_t count, layout_unit *above, layout_unit *below);
 static layout_unit inline_shift(struct layout_tree *tree, const struct layout_box *box, const struct css_style *style, const struct inline_reach *reach);
-static layout_unit inline_x_height(struct layout_tree *tree, const struct css_style *style);
+static layout_unit inline_half_x_height(struct layout_tree *tree, const struct css_style *style);
 static const struct css_style *inline_align_style(const struct layout_fragment *fragment, const struct layout_box *block);
 static void inline_place_atomics(const struct layout_line *line);
 static void inline_replaced_extent(const struct layout_box *box, layout_unit *above, layout_unit *below);
@@ -2686,7 +2686,7 @@ inline_shift(
 {
 	struct text_metrics metrics;
 	struct text_font font;
-	layout_unit x_height;
+	layout_unit half_x;
 	layout_unit line_above;
 	layout_unit line_below;
 	layout_unit shift;
@@ -2697,8 +2697,8 @@ inline_shift(
 	switch (style->vertical_align) {
 	case CSS_VALIGN_MIDDLE:
 		/* The piece's middle goes to half the parent's x-height above the baseline. */
-		x_height = inline_x_height(tree, box->style);
-		shift = (reach->above - reach->below) / 2 - x_height / 2;
+		half_x = inline_half_x_height(tree, box->style);
+		shift = (reach->above - reach->below) / 2 - half_x;
 		break;
 	case CSS_VALIGN_TEXT_TOP:
 	case CSS_VALIGN_TEXT_BOTTOM:
@@ -2745,26 +2745,32 @@ inline_shift(
 }
 
 /*
- * Measures a style's font's x-height: how far the top of an "x" is above
- * the baseline, or half the font size when the glyph cannot be drawn.
+ * Measures half of a style's font's x-height: how far the middle of an
+ * "x" is above the baseline.  The x-height is the font's own measure,
+ * unrounded, as Chromium takes it; when the font has none, the top of the
+ * drawn "x" stands for it, or a quarter of the font size when the glyph
+ * cannot be drawn.
  */
 static layout_unit
-inline_x_height(
+inline_half_x_height(
 	struct layout_tree *tree,
 	const struct css_style *style)
 {
 	struct text_font font;
 	struct text_glyph glyph;
+	float x_height;
 	int error;
 
-	/* The drawn "x" of the style's font. */
+	/* The font's own x-height, halved and rounded to a layout unit. */
 	layout_font_of(tree, style, &font);
+	if (text_font_x_height(tree->text, &font, &x_height) == 0)
+		return layout_from_px(x_height / 2.0f);
+
+	/* Otherwise the drawn "x" of the style's font, its top above the baseline. */
 	error = text_glyph(tree->text, &font, 'x', 1, &glyph);
 	if (error != 0 || glyph.top <= 0)
-		return layout_from_px(style->font_size / 2.0f);
-
-	/* Its top above the baseline. */
-	return (layout_unit)glyph.top * LAYOUT_UNIT;
+		return layout_from_px(style->font_size / 4.0f);
+	return (layout_unit)glyph.top * LAYOUT_UNIT / 2;
 }
 
 /*

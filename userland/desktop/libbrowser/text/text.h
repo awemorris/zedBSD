@@ -260,6 +260,7 @@ int text_glyph(struct text_system *system, const struct text_font *font, uint32_
 int text_glyph_advance(struct text_system *system, const struct text_font *font, uint32_t code_point, int *advance);
 int text_glyph_outline(struct text_system *system, const struct text_font *font, uint32_t code_point, struct truetype_glyph_outline *outline, unsigned *units_per_em, int *face);
 int text_font_char_widths(struct text_system *system, const struct text_font *font, int *average, int *maximum);
+int text_font_x_height(struct text_system *system, const struct text_font *font, float *x_height);
 
 /* Line breaking (linebreak.c). */
 int text_is_space(uint32_t code_point);
