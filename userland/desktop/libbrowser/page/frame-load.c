@@ -1465,6 +1465,7 @@ release_urls:
 		struct wb_buffer origins;
 		struct wb_buffer site;
 		struct wb_buffer parent;
+		int policy;
 
 		memset(&send, 0, sizeof(send));
 		wb_buffer_init(&origins);
@@ -1472,15 +1473,19 @@ release_urls:
 		wb_buffer_init(&parent);
 
 		/*
-		 * The document that holds the frame is the referrer of a load its source attribute starts; a navigation
-		 * of the frame's own document carries the referrer and policy of the document that started it.  The
-		 * request is for a nested document.
+		 * The document that holds the frame is the referrer of a load its source attribute starts, under the
+		 * iframe's referrerpolicy when it names a valid one; a navigation of the frame's own document carries the
+		 * referrer and policy of the document that started it.  The request is for a nested document.
 		 */
 		error = page_referrer_send(page, element->node.document->view, &parent, &send);
 		if (initiator != NULL) {
 			send.referrer = element->child_referrer;
 			if (element->child_referrer_policy != 0)
 				send.referrer_policy = element->child_referrer_policy;
+		} else if (element->tag == DOM_TAG_IFRAME) {
+			policy = bind_element_referrer_policy(element);
+			if (policy != 0)
+				send.referrer_policy = policy;
 		}
 		send.frame = 1;
 		if (error == 0 && send.referrer != NULL) {
