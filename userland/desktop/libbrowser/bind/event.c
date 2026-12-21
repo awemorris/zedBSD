@@ -4566,9 +4566,11 @@ event_fire(
 	if (status != 0)
 		return status;
 
-	/* The pointer, for a mouse event. */
-	if (mouse != NULL)
+	/* The pointer and the count of the clicks, for a mouse event. */
+	if (mouse != NULL) {
 		bind_event_set_mouse(event, mouse);
+		event->detail = vm_value_int32(mouse->detail);
+	}
 	event->related = related;
 
 	/* The dispatch. */
