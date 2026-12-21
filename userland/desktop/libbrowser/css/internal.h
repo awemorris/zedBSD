@@ -910,6 +910,45 @@ struct css_keyframes_rule {
 #define CASCADE_FEATURE_NTH_OF		0x4U
 #define CASCADE_FEATURE_STRUCTURE	0x8U
 #define CASCADE_FEATURE_UA_STRUCTURE	0x10U
+/* A :has() whose change cannot be traced to its anchors: one inside another :has(), a :host(), ::slotted() or :nth-child(of S), an @scope root or limit, or a pseudo-class that looks at the document. */
+#define CASCADE_FEATURE_HAS_NESTED	0x20U
+
+/* What one :has() looks at (css_has_entry's flags). */
+#define CSS_HAS_SIBLING		0x1U	/* a relative selector joins siblings (+ or ~) */
+#define CSS_HAS_STATE		0x2U	/* a pseudo-class that reads the state of an element (:checked, :defined) */
+#define CSS_HAS_TEXT		0x4U	/* :empty, which the text of an element decides */
+#define CSS_HAS_ANYATTR		0x8U	/* attributes that cannot be listed (:disabled, :lang, :read-only, :link) */
+#define CSS_HAS_ANYELEM		0x10U	/* a compound that names no tag, class, id or attribute (:has(> *)), which any element can match */
+#define CSS_HAS_NESTED		0x20U	/* only while the arguments are read: the :has() cannot be traced */
+#define CSS_HAS_STRUCT		0x40U	/* the place among siblings or whether there are children (:first-child, :nth-child, :empty), which a child coming in or going out changes */
+
+/* One name a :has() argument looks at: a tag (the element's local name), a class, an id or an attribute (all atoms). */
+enum css_has_kind {
+	CSS_HAS_TAG,
+	CSS_HAS_CLASS,
+	CSS_HAS_ID,
+	CSS_HAS_ATTRIBUTE
+};
+
+struct css_has_name {
+	int kind;
+	struct vm_string *name;
+};
+
+/*
+ * One :has() of a sheet (index.c): the compound it stands in (the element
+ * it is asked of), what it looks at (CSS_HAS_*), how deep below the anchor
+ * its arguments reach when each of them is a chain of child combinators
+ * (0 when one is not), and the names its arguments mention.  Everything
+ * lives in the sheet's arena.
+ */
+struct css_has_entry {
+	const struct css_compound *anchor;
+	unsigned flags;
+	unsigned child_depth;
+	const struct css_has_name *names;
+	size_t name_count;
+};
 
 struct css_sheet {
 	struct wb_arena arena;
@@ -948,6 +987,9 @@ struct css_sheet {
 	 * every selector of the sheet again.
 	 */
 	unsigned features;
+	/* The :has() of the sheet that can be traced (css_has_entry), found with the features. */
+	struct css_has_entry *has_entries;
+	size_t has_entry_count;
 };
 
 /*

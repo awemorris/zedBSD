@@ -37,7 +37,7 @@
 /* How deep the search for style and link elements goes before it says there may be one. */
 #define CHANGE_SCAN_DEPTH	512U
 
-static void change_note(struct dom_node *node, enum dom_change_kind kind, struct dom_node *child, const struct vm_string *attribute, int ns);
+static void change_note(struct dom_node *node, enum dom_change_kind kind, struct dom_node *child, const struct vm_string *attribute, int ns, const struct vm_string *old_value);
 static int change_attribute_direct(const struct dom_element *element, int ns, const struct vm_string *name);
 static int change_name_is(const struct vm_string *name, const char *ascii);
 static int change_name_has_prefix(const struct vm_string *name, const char *ascii);
@@ -79,17 +79,34 @@ dom_note_change(
 	const struct vm_string *attribute)
 {
 	/* The namespace of a changed attribute is not known here: it counts as one the layout reads. */
-	change_note(node, kind, child, attribute, -1);
+	change_note(node, kind, child, attribute, -1, NULL);
 }
 
-/* Records the change of an element's attribute with its namespace (DOM_NS_*), which tells whether the layout can read it. */
+/* Stands for the value of an attribute the element did not have (it has no characters, and is never read as a string cell). */
+static const struct vm_string change_absent_value;
+const struct vm_string *const dom_attribute_absent = &change_absent_value;
+
+/*
+ * Records the change of an element's attribute with its namespace (DOM_NS_*), which tells whether the layout can read it, and the
+ * value it had (dom_attribute_absent when it had none, NULL when that is not known).
+ */
 void
 dom_note_attribute_change(
 	struct dom_element *element,
 	int ns,
-	const struct vm_string *name)
+	const struct vm_string *name,
+	const struct vm_string *old_value)
 {
-	change_note(&element->node, DOM_CHANGE_ATTRIBUTE, NULL, name, ns);
+	change_note(&element->node, DOM_CHANGE_ATTRIBUTE, NULL, name, ns, old_value);
+}
+
+/* Marks a node for a new style (its bits and the ancestors' that say something is below). */
+void
+dom_changes_mark_style(
+	struct dom_node *node,
+	unsigned bits)
+{
+	change_mark(node, bits & DOM_CHANGED_STYLE_BITS);
 }
 
 /* Records a change (dom_note_change); ns is the attribute's namespace, or -1 when it is not known. */
@@ -99,7 +116,8 @@ change_note(
 	enum dom_change_kind kind,
 	struct dom_node *child,
 	const struct vm_string *attribute,
-	int ns)
+	int ns,
+	const struct vm_string *old_value)
 {
 	struct dom_document *document;
 	struct dom_node *anchor;
@@ -256,7 +274,7 @@ change_note(
 		/* The parent's other children may match a different :nth-child or sibling selector now, unless the engine says no selector can. */
 		scope = DOM_RESTYLE_SUBTREE | DOM_RESTYLE_SIBLINGS;
 		if (document->change_scope != NULL && node->type == DOM_ELEMENT)
-			scope = document->change_scope(document->change_scope_context, (struct dom_element *)node, (int)kind, NULL);
+			scope = document->change_scope(document->change_scope_context, (struct dom_element *)node, (int)kind, NULL, child, NULL);
 		bits = DOM_CHANGED_LAYOUT;
 		if ((scope & DOM_RESTYLE_ALL) != 0U)
 			document->change_full_style = 1;
@@ -278,7 +296,7 @@ change_note(
 		if (parent != NULL) {
 			scope = DOM_RESTYLE_SUBTREE | DOM_RESTYLE_SIBLINGS;
 			if (document->change_scope != NULL && parent->type == DOM_ELEMENT)
-				scope = document->change_scope(document->change_scope_context, (struct dom_element *)parent, (int)kind, NULL);
+				scope = document->change_scope(document->change_scope_context, (struct dom_element *)parent, (int)kind, NULL, NULL, NULL);
 			bits = DOM_CHANGED_LAYOUT;
 			if ((scope & DOM_RESTYLE_ALL) != 0U)
 				document->change_full_style = 1;
@@ -293,7 +311,7 @@ change_note(
 		/* Selectors look at attributes and states of the element, its ancestors and its preceding siblings: what they can restyle, unless the engine says. */
 		scope = DOM_RESTYLE_SUBTREE | DOM_RESTYLE_SIBLINGS;
 		if (document->change_scope != NULL && node->type == DOM_ELEMENT)
-			scope = document->change_scope(document->change_scope_context, (struct dom_element *)node, (int)kind, attribute);
+			scope = document->change_scope(document->change_scope_context, (struct dom_element *)node, (int)kind, attribute, NULL, old_value);
 		bits = 0U;
 		if ((scope & DOM_RESTYLE_ALL) != 0U) {
 			document->change_full_style = 1;

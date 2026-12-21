@@ -336,6 +336,8 @@ css_sheet_release(
 	wb_arena_release(&sheet->arena);
 	sheet->rules = NULL;
 	sheet->rule_count = 0;
+	sheet->has_entries = NULL;
+	sheet->has_entry_count = 0;
 }
 
 /*

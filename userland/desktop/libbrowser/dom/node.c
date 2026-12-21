@@ -56,7 +56,7 @@ static struct dom_node *node_alloc(struct dom_document *document, const struct v
 static struct dom_node *character_data_create(struct dom_document *document, int node_type, const uint16_t *units, size_t length);
 static int node_set_attribute(struct dom_element *element, struct vm_string *name, struct vm_string *value, int *committed);
 static int node_attribute_notify(struct dom_element *element, struct vm_string *name, int ns, struct vm_string *namespace_uri, struct vm_string *old_value);
-static void node_attribute_changed(struct dom_element *element, int ns, const struct vm_string *name);
+static void node_attribute_changed(struct dom_element *element, int ns, const struct vm_string *name, const struct vm_string *old_value);
 
 /*
  * Makes an empty document in a heap, in no-quirks mode.
@@ -563,7 +563,7 @@ dom_element_add_attribute(
 		dom_select_attribute_changed(element, name, 0, 1);
 
 	/* The attributes changed: the document's style is out of date (unless no style can see the attribute). */
-	node_attribute_changed(element, ns, name);
+	node_attribute_changed(element, ns, name, dom_attribute_absent);
 
 	/* Succeeded: the attribute is the element's last. */
 	return 0;
@@ -810,7 +810,7 @@ dom_element_remove_attribute_record(
 	element->attribute_count--;
 	if (old_ns == DOM_NS_NONE)
 		dom_select_attribute_changed(element, old_name, 1, 0);
-	node_attribute_changed(element, old_ns, old_name);
+	node_attribute_changed(element, old_ns, old_name, old_value);
 
 	/* The retired strings are borrowed only until the hook establishes its temporary roots. */
 	error = node_attribute_notify(element, old_name, old_ns, old_uri, old_value);
@@ -844,7 +844,7 @@ dom_element_change_attribute(
 	record->value = value;
 	if (ns == DOM_NS_NONE)
 		dom_select_attribute_changed(element, name, 1, 1);
-	node_attribute_changed(element, ns, name);
+	node_attribute_changed(element, ns, name, old_value);
 
 	/* The retired value is borrowed only until the hook establishes its temporary roots. */
 	error = node_attribute_notify(element, name, ns, uri, old_value);
@@ -909,7 +909,7 @@ dom_element_attach_attr(
 		attr->owner = element;
 		if (existing->ns == DOM_NS_NONE)
 			dom_select_attribute_changed(element, existing->name, 1, 1);
-		node_attribute_changed(element, existing->ns, existing->name);
+		node_attribute_changed(element, existing->ns, existing->name, old_value);
 		*replaced = old;
 		error = node_attribute_notify(element, existing->name, existing->ns, existing->namespace_uri, old_value);
 		if (error != 0)
@@ -1865,7 +1865,7 @@ node_set_attribute(
 			element->node.document->generation++;
 			element->node.document->quiet_generation++;
 		} else {
-			node_attribute_changed(element, DOM_NS_NONE, name);
+			node_attribute_changed(element, DOM_NS_NONE, name, old_value);
 		}
 	} else {
 		/* Append publishes all native attribute edges before any notification can allocate. */
@@ -1925,13 +1925,15 @@ node_attribute_notify(
  * Counts a change to an element's attribute in its document's generation,
  * and in the quiet part of it when the attribute is a data-* one of no
  * namespace that the page says no style sheet names (which is not recorded
- * as a change); any other is recorded (dom_note_change).
+ * as a change); any other is recorded (dom_note_change), with the value
+ * the attribute had (dom_attribute_absent for none).
  */
 static void
 node_attribute_changed(
 	struct dom_element *element,
 	int ns,
-	const struct vm_string *name)
+	const struct vm_string *name,
+	const struct vm_string *old_value)
 {
 	static const char prefix[] = "data-";
 	struct dom_document *document;
@@ -1969,5 +1971,5 @@ node_attribute_changed(
 	}
 
 	/* Every other change makes the document's generation grow and is recorded. */
-	dom_note_attribute_change(element, ns, name);
+	dom_note_attribute_change(element, ns, name, old_value);
 }

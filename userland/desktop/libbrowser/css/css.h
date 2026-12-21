@@ -1599,7 +1599,7 @@ void css_engine_forget_styles(struct css_engine *engine);
  * trees (after a display list was built).  Returns how many were freed.
  */
 size_t css_engine_sweep_values(struct css_engine *engine);
-/* What a change of an element's attribute (kind DOM_CHANGE_ATTRIBUTE, the name given) or state (DOM_CHANGE_STATE) can restyle: CSS_RESTYLE_*. */
+/* What a change of an element's attribute (kind DOM_CHANGE_ATTRIBUTE, the name given and the value it had), state (DOM_CHANGE_STATE) or children (the child that came in or went out) can restyle: CSS_RESTYLE_*. Elements a :has() is asked of are marked for a new style (dom_changes_mark_style). */
 #define CSS_RESTYLE_NONE	DOM_RESTYLE_NONE
 #define CSS_RESTYLE_SUBTREE	DOM_RESTYLE_SUBTREE
 #define CSS_RESTYLE_SIBLINGS	DOM_RESTYLE_SIBLINGS
@@ -1610,7 +1610,7 @@ size_t css_engine_sweep_values(struct css_engine *engine);
 #define CSS_RESTYLE_DROP	0x10U
 /* Alone: every kept style is retired (computed again when asked for and compared with the kept one), none is forgotten. */
 #define CSS_RESTYLE_RETIRE_ALL	0x20U
-unsigned css_engine_change_scope(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute);
+unsigned css_engine_change_scope(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 void css_engine_invalidate(struct css_engine *engine, struct dom_element *element, unsigned scope);
 int css_engine_style_current(struct css_engine *engine, const struct dom_element *element);
 /* Brings an element's kept style up to date (computing it into scratch when stale or new) and gives the kept one: 0, ENOENT when the engine keeps none for it, or the error of the computation. */
