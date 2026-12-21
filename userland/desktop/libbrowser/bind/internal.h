@@ -243,6 +243,8 @@ struct bind_interface {
  * same time run in that order).  An animation frame of a window whose
  * frames are presented waits for a present too: it is due once the count
  * of presents reaches frame (0 for one that waits only for its time).
+ * incumbent is the realm of the script that made it (NULL for none), the
+ * incumbent while its callback runs.
  */
 struct bind_timer {
 	uint32_t id;
@@ -254,6 +256,7 @@ struct bind_timer {
 	uint64_t sequence;
 	vm_value callback;
 	vm_value arguments;
+	struct vm_realm *incumbent;
 };
 
 /* Window-owned C style storage and parser/request state use private definitions. */
@@ -528,7 +531,9 @@ struct net_url;
  * an object with handleEvent), its flags, and the document's generation
  * when it was added.  An event handler (onclick and the like) is a
  * listener too, marked handler, placed where it was first set; its
- * callback is null while the handler is null.
+ * callback is null while the handler is null.  incumbent is the realm of
+ * the script that added or set it (NULL for none), the incumbent while it
+ * runs.
  */
 struct bind_listener {
 	struct vm_string *type;
@@ -539,6 +544,7 @@ struct bind_listener {
 	int handler;
 	int inactive;
 	uint32_t generation;
+	struct vm_realm *incumbent;
 };
 
 /*

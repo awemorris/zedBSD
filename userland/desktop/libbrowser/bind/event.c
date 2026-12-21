@@ -305,7 +305,7 @@ static int event_retargets(struct bind_window *window, vm_value target, const st
 static int event_closed_bits(struct bind_window *window, const struct vm_object *path, struct vm_object **closed);
 static int event_path_closed(const struct bind_event *event, uint32_t index);
 static int event_invoke(struct bind_window *window, vm_value current, vm_value event_value, int phase, unsigned kinds);
-static int event_call_listener(struct bind_window *window, vm_value callback, vm_value current, vm_value event_value, int legacy_error, vm_value *returned);
+static int event_call_listener(struct bind_window *window, vm_value callback, struct vm_realm *incumbent, vm_value current, vm_value event_value, int legacy_error, vm_value *returned);
 static int event_is_window_error(struct bind_window *window, vm_value current, const struct bind_event *event, int handler);
 static int event_fire(struct bind_window *window, struct dom_node *target, int interface, const char *type, unsigned flags, const struct bind_mouse *mouse, vm_value related, int *canceled);
 
@@ -1336,6 +1336,8 @@ listeners_trace(
 		vm_heap_mark_value(heap, listeners->items[index].callback);
 		if (listeners->items[index].source != NULL)
 			vm_heap_mark(heap, &listeners->items[index].source->cell);
+		if (listeners->items[index].incumbent != NULL && listeners->items[index].incumbent->managed)
+			vm_heap_mark(heap, &listeners->items[index].incumbent->cell);
 	}
 }
 
@@ -1490,6 +1492,7 @@ event_add_listener(
 	listener.source = NULL;
 	listener.inactive = 0;
 	listener.generation = window->document->generation;
+	listener.incumbent = vm_incumbent_realm(realm->heap);
 	status = bind_listeners_add(listeners, &listener, listeners->count);
 	if (status != 0)
 		return status;
@@ -3798,6 +3801,7 @@ event_invoke(
 	struct bind_listener *listener;
 	struct vm_object *snapshot;
 	struct vm_cell *snapshot_root;
+	struct vm_realm *incumbent;
 	vm_value callback;
 	vm_value returned;
 	size_t index;
@@ -3874,6 +3878,7 @@ event_invoke(
 		present = bind_listeners_find(listeners, event->type, callback, capture, handler, &found);
 		if (!present)
 			continue;
+		incumbent = listeners->items[found].incumbent;
 		if (listeners->items[found].once)
 			event_forget_listener(listeners, found);
 
@@ -3883,7 +3888,7 @@ event_invoke(
 
 		/* Window's ErrorEvent handler uses its legacy five arguments and true cancellation. */
 		legacy_error = event_is_window_error(window, current, event, handler);
-		status = event_call_listener(window, callback, current, event_value, legacy_error, &returned);
+		status = event_call_listener(window, callback, incumbent, current, event_value, legacy_error, &returned);
 		if (status != 0)
 			goto cleanup;
 
@@ -3915,6 +3920,7 @@ static int
 event_call_listener(
 	struct bind_window *window,
 	vm_value callback,
+	struct vm_realm *incumbent,
 	vm_value current,
 	vm_value event_value,
 	int legacy_error,
@@ -3927,6 +3933,7 @@ event_call_listener(
 	vm_value arguments[5];
 	struct bind_event *event;
 	struct vm_string *empty;
+	struct vm_incumbent_saved saved;
 	unsigned argument_count;
 	int callable;
 	int status;
@@ -3934,6 +3941,8 @@ event_call_listener(
 	/* A function is called with the current target as this. */
 	*returned = VM_VALUE_UNDEFINED;
 	realm = window->realm;
+	if (incumbent != NULL)
+		vm_incumbent_enter(realm->heap, incumbent, &saved);
 	method = callback;
 	this_value = current;
 	callable = vm_value_is_callable(callback);
@@ -3942,8 +3951,11 @@ event_call_listener(
 	status = 0;
 	if (!callable) {
 		key = vm_key_from_ascii(realm->heap, "handleEvent");
-		if (key == VM_VALUE_EMPTY)
+		if (key == VM_VALUE_EMPTY) {
+			if (incumbent != NULL)
+				vm_incumbent_leave(realm->heap, &saved);
 			return ENOMEM;
+		}
 		status = vm_get(realm, callback, key, &method);
 		this_value = callback;
 		if (status == 0) {
@@ -3959,8 +3971,11 @@ event_call_listener(
 	if (status == 0 && legacy_error) {
 		event = bind_event_of(event_value);
 		empty = vm_atom_from_ascii(realm->heap, "");
-		if (empty == NULL)
+		if (empty == NULL) {
+			if (incumbent != NULL)
+				vm_incumbent_leave(realm->heap, &saved);
 			return ENOMEM;
+		}
 		arguments[0] = vm_value_cell(empty);
 		arguments[1] = vm_value_cell(empty);
 
@@ -3982,6 +3997,8 @@ event_call_listener(
 	/* Call with the exact native argument list after all defaults are ready. */
 	if (status == 0)
 		status = vm_call(realm, method, this_value, arguments, argument_count, returned);
+	if (incumbent != NULL)
+		vm_incumbent_leave(realm->heap, &saved);
 
 	/*
 	 * An exception or an error the engine could not report is said and the

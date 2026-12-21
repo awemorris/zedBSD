@@ -506,6 +506,33 @@ vm_jobs_add_rejection(
 }
 
 /*
+ * Begins a callback that a script registered (a job, a timer, an event listener): the realm of that script is
+ * the incumbent while no page's script runs in the callback (HTML's prepare to run a callback).  What it replaces
+ * goes to *saved, which vm_incumbent_leave puts back when the callback ends.
+ */
+void
+vm_incumbent_enter(
+	struct vm_heap *heap,
+	struct vm_realm *incumbent,
+	struct vm_incumbent_saved *saved)
+{
+	saved->incumbent = heap->incumbent;
+	saved->floor = heap->incumbent_floor;
+	heap->incumbent = incumbent;
+	heap->incumbent_floor = heap->running;
+}
+
+/* Ends a callback begun by vm_incumbent_enter. */
+void
+vm_incumbent_leave(
+	struct vm_heap *heap,
+	const struct vm_incumbent_saved *saved)
+{
+	heap->incumbent = saved->incumbent;
+	heap->incumbent_floor = saved->floor;
+}
+
+/*
  * Runs every queued microtask of the agent in order, including new jobs,
  * until the queue is empty: the microtask checkpoint.  realm names the heap.
  *
@@ -529,8 +556,7 @@ vm_run_jobs(
 	struct vm_realm *owner;
 	struct vm_job *queued;
 	struct vm_job job;
-	struct vm_realm *saved_incumbent;
-	struct interpreter *saved_floor;
+	struct vm_incumbent_saved saved;
 	vm_value ignored;
 	struct vm_cell *cell;
 	size_t next;
@@ -576,17 +602,13 @@ vm_run_jobs(
 		 * heap->incumbent is not marked: the job's entry stays in the queue, which is, until the checkpoint ends.  A
 		 * checkpoint runs only with no script running, so the floor is NULL here unless one ever runs inside a run.
 		 */
-		saved_incumbent = heap->incumbent;
-		saved_floor = heap->incumbent_floor;
-		heap->incumbent = job.incumbent;
-		heap->incumbent_floor = heap->running;
+		vm_incumbent_enter(heap, job.incumbent, &saved);
 		if (is_promise_job) {
 			status = vm_promise_run_job(owner, job.callback, job.argument);
 		} else {
 			status = vm_call(owner, job.callback, VM_VALUE_UNDEFINED, &job.argument, 1, &ignored);
 		}
-		heap->incumbent = saved_incumbent;
-		heap->incumbent_floor = saved_floor;
+		vm_incumbent_leave(heap, &saved);
 
 		/* An exception is reported and cleared; running out of memory or a request to end ends the checkpoint. */
 		if (status == VM_THROWN) {

@@ -29,7 +29,7 @@
 /* The longest console line kept for one call, in bytes (the rest is cut). */
 #define WINDOW_CONSOLE_MAX	(64U * 1024U)
 
-/* How a classic script reached the window: only a diagnostic name (a timer's string, a document stream), which gives its functions no source metadata. */
+/* How a classic script reached the window: only a diagnostic name, which gives its functions no source metadata. */
 #define WINDOW_SCRIPT_UNKNOWN	0
 
 /* A script of the document itself, whose errors are the page's to see. */
@@ -743,8 +743,8 @@ bind_run_script(
 {
 	int status;
 
-	/* Unverified script origins retain no disclosure authority merely from a diagnostic name. */
-	status = bind_run_script_source(window, source, length, name, 0);
+	/* A timer's string is a classic script of the document: its URL names it and its errors are not muted. */
+	status = bind_run_script_source(window, source, length, name, 1);
 	if (status != 0)
 		return status;
 
