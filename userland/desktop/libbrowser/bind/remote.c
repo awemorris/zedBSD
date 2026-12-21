@@ -1069,7 +1069,7 @@ bind_remote_tape_read(
 			value = VM_VALUE_UNDEFINED;
 			break;
 		}
-		status = vm_set(realm, *array, vm_value_int32((int32_t)index), value, 1);
+		status = vm_object_define(realm->heap, (struct vm_object *)vm_value_as_cell(*array), vm_value_int32((int32_t)index), value, VM_PROPERTY_DEFAULT);
 		if (status != 0)
 			return status;
 	}

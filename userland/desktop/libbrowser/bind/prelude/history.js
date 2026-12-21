@@ -597,7 +597,7 @@
           e.classic = null;
           if (i !== current || h.type === 'traverse') e.navState = null;
         }
-        if (i !== current && e.docId === docId && (!same || !rewritable(e.url, url))) e.docId = uuid();
+        if (i !== current && (!same || (e.docId === docId && !rewritable(e.url, url)))) e.docId = uuid();
       }
       entries[current].url = null;
       classicState = entries[current].classic ? deserialize(entries[current].classic) : null;
