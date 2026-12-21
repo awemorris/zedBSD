@@ -161,6 +161,8 @@ struct js_lexer {
 	uint32_t position;
 	uint32_t line;
 	uint32_t line_start;
+	/* Where the units begin in the whole source: the positions of the tokens are in it. */
+	uint32_t origin;
 	int module;
 	int token_on_line;
 	/* Where the token before the current one ends (the end of a construct just parsed). */
@@ -232,10 +234,60 @@ struct js_parser {
 	uint32_t arrow_start;
 	int derived;
 	uint32_t depth;
+	/* Where a function expression or an arrow that starts is likely called at once (right after a parenthesis or a !): 0 for none. */
+	uint32_t eager_hint;
 };
+
+/*
+ * What a function's node remembers of where it was parsed, to parse its
+ * source text again by itself (js_parse_lazy): its form, and the parser's
+ * context around it.  It is kept in the raw_length of the node (a
+ * function's node has no raw text).
+ */
+#define JS_LAZY_FORM_FUNCTION		0x00000001U	/* function and async function, expression or declaration, generator or not */
+#define JS_LAZY_FORM_ARROW		0x00000002U
+#define JS_LAZY_FORM_METHOD		0x00000004U	/* of an object literal: get, set, async, generator, plain */
+#define JS_LAZY_FORM_CLASS_METHOD	0x00000008U
+#define JS_LAZY_FORM_MASK		0x0000000fU
+#define JS_LAZY_DECLARATION		0x00000010U	/* a function declaration */
+#define JS_LAZY_STATIC			0x00000020U	/* a class method after static (its source text starts after static) */
+#define JS_LAZY_DERIVED			0x00000040U	/* a class method of a class with a heritage */
+#define JS_LAZY_MODULE			0x00000080U	/* in a module */
+#define JS_LAZY_IN_FUNCTION		0x00000100U
+#define JS_LAZY_IN_GENERATOR		0x00000200U
+#define JS_LAZY_IN_ASYNC		0x00000400U
+#define JS_LAZY_IN_CLASS_FIELD		0x00000800U
+#define JS_LAZY_IN_STATIC_BLOCK		0x00001000U
+#define JS_LAZY_NO_ARGUMENTS		0x00002000U
+#define JS_LAZY_STRICT			0x00004000U
+#define JS_LAZY_SUPER_CALL		0x00008000U
+#define JS_LAZY_SUPER_PROPERTY		0x00010000U
+#define JS_LAZY_NEW_TARGET		0x00020000U
+#define JS_LAZY_IN_ITERATION		0x00040000U
+#define JS_LAZY_IN_SWITCH		0x00080000U
+
+/* The state of a function's node (JS_LAZY_*); the node must be a function's. */
+static __inline uint32_t
+js_function_context(
+	const struct js_node *node)
+{
+	/* The bits kept in raw_length. */
+	return (uint32_t)node->raw_length;
+}
+
+/* Keeps the state in a function's node. */
+static __inline void
+js_function_set_context(
+	struct js_node *node,
+	uint32_t state)
+{
+	/* In raw_length; raw stays NULL. */
+	node->raw_length = (size_t)state;
+}
 
 /* The lexer (lexer.c). */
 void js_lexer_init(struct js_lexer *lexer, struct js_parser *parser, const uint16_t *source, size_t length, int module);
+void js_lexer_init_at(struct js_lexer *lexer, struct js_parser *parser, const uint16_t *source, size_t length, int module, uint32_t origin, uint32_t line, uint32_t column);
 void js_lexer_next(struct js_lexer *lexer, int regexp_allowed);
 void js_lexer_template_continue(struct js_lexer *lexer);
 void js_lexer_save(const struct js_lexer *lexer, struct js_lexer *saved);
@@ -262,6 +314,8 @@ void js_semicolon(struct js_parser *parser);
 void js_append(struct js_node **first, struct js_node **last, struct js_node *node);
 int js_text_is(const uint16_t *text, size_t length, const char *word);
 int js_text_equal(const uint16_t *left, size_t left_length, const uint16_t *right, size_t right_length);
+uint32_t js_context_state(const struct js_parser *parser);
+void js_context_restore(struct js_parser *parser, uint32_t state);
 void js_enter(struct js_parser *parser);
 void js_leave(struct js_parser *parser);
 
@@ -270,6 +324,7 @@ struct js_node *js_parse_statement_list_item(struct js_parser *parser);
 struct js_node *js_parse_function_body(struct js_parser *parser, struct js_node *function);
 struct js_node *js_parse_binding_target(struct js_parser *parser);
 struct js_node *js_parse_class(struct js_parser *parser, int declaration);
+struct js_node *js_parse_class_element(struct js_parser *parser, int *constructors, int is_static);
 struct js_node *js_parse_module_item(struct js_parser *parser);
 
 /* Expressions (parse_expr.c). */
@@ -279,7 +334,8 @@ struct js_node *js_parse_lhs(struct js_parser *parser);
 struct js_node *js_parse_expression_cover(struct js_parser *parser);
 int js_next_is_name(struct js_parser *parser, int star);
 struct js_node *js_parse_function(struct js_parser *parser, uint32_t flags, int declaration, int name_optional, uint32_t start);
-struct js_node *js_parse_method(struct js_parser *parser, struct js_node *key, uint32_t key_flags, int kind, uint32_t flags, uint32_t start);
+struct js_node *js_parse_method(struct js_parser *parser, struct js_node *key, uint32_t key_flags, int kind, uint32_t flags, uint32_t start, uint32_t form);
+struct js_node *js_parse_property_definition(struct js_parser *parser);
 struct js_node *js_parse_identifier_reference(struct js_parser *parser);
 int js_is_binding_identifier(const struct js_parser *parser);
 void js_enter_function(struct js_parser *parser, struct js_context *saved, uint32_t flags, int method);
