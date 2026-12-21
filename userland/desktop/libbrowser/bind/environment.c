@@ -41,15 +41,6 @@
 #define ENVIRONMENT_COLOR_DEPTH	24
 
 /*
- * A string property of an interface's prototype that does not change for
- * the life of the program.
- */
-struct environment_string {
-	const char *name;
-	const char *value;
-};
-
-/*
  * A number property of an interface's prototype that does not change for
  * the life of the program.
  */
@@ -58,13 +49,24 @@ struct environment_number {
 	double value;
 };
 
+/* What a member of Navigator.prototype is (environment_navigator_member). */
+#define ENVIRONMENT_NAVIGATOR_TEXT	0	/* a string (the system's name where it has none) */
+#define ENVIRONMENT_NAVIGATOR_FLAG	1	/* a Boolean, true where the number is not zero */
+#define ENVIRONMENT_NAVIGATOR_NUMBER	2	/* a number */
+#define ENVIRONMENT_NAVIGATOR_NULL	3	/* null */
+#define ENVIRONMENT_NAVIGATOR_HOST	4	/* what its native getter reports */
+#define ENVIRONMENT_NAVIGATOR_METHOD	5	/* its native, a method whose length is the number */
+
 /*
- * A Boolean property of an interface's prototype that does not change for
- * the life of the program.
+ * One member of Navigator.prototype: its name, what it is, and its string,
+ * number or native.
  */
-struct environment_flag {
+struct environment_navigator_member {
 	const char *name;
-	int value;
+	int kind;
+	const char *text;
+	double number;
+	vm_native native;
 };
 
 /*
@@ -273,6 +275,8 @@ static int environment_navigator_languages(struct vm_realm *realm, vm_value this
 static int environment_navigator_list(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_java_enabled(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_send_beacon(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_navigator_constant(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_navigator_check(struct vm_realm *realm, vm_value this_value);
 static int environment_performance_now(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_time_origin(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_nothing(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -308,42 +312,37 @@ static const struct environment_part environment_location_parts[] = {
 };
 
 /*
- * The navigator's names that never change.  The table is constant for the
- * life of the program.
+ * The members of Navigator.prototype, in the order Chrome defines them: each
+ * attribute is an enumerable accessor that throws for anything but a
+ * navigator, and each operation an enumerable method.  The values that never
+ * change: cookies are kept, the network is taken to be there, nothing drives
+ * the browser, one processor runs the page's scripts and there are no touch
+ * points.  The table is constant for the life of the program.
  */
-static const struct environment_string environment_navigator_strings[] = {
-	{ "appCodeName", "Mozilla" },
-	{ "appName", "Netscape" },
-	{ "platform", NULL },
-	{ "product", "Gecko" },
-	{ "productSub", "20030107" },
-	{ "vendor", "Google Inc." },
-	{ "vendorSub", "" },
-	{ "language", "en-US" },
-	{ NULL, NULL }
-};
-
-/*
- * The navigator's flags: cookies are kept, the network is taken to be
- * there, and nothing drives the browser.  The table is constant for the
- * life of the program.
- */
-static const struct environment_flag environment_navigator_flags[] = {
-	{ "cookieEnabled", 1 },
-	{ "onLine", 1 },
-	{ "webdriver", 0 },
-	{ "pdfViewerEnabled", 0 },
-	{ NULL, 0 }
-};
-
-/*
- * The navigator's numbers: one processor for the page's scripts, and no
- * touch points.  The table is constant for the life of the program.
- */
-static const struct environment_number environment_navigator_numbers[] = {
-	{ "hardwareConcurrency", 1.0 },
-	{ "maxTouchPoints", 0.0 },
-	{ NULL, 0.0 }
+static const struct environment_navigator_member environment_navigator_members[] = {
+	{ "vendorSub", ENVIRONMENT_NAVIGATOR_TEXT, "", 0.0, NULL },
+	{ "productSub", ENVIRONMENT_NAVIGATOR_TEXT, "20030107", 0.0, NULL },
+	{ "vendor", ENVIRONMENT_NAVIGATOR_TEXT, "Google Inc.", 0.0, NULL },
+	{ "maxTouchPoints", ENVIRONMENT_NAVIGATOR_NUMBER, NULL, 0.0, NULL },
+	{ "doNotTrack", ENVIRONMENT_NAVIGATOR_NULL, NULL, 0.0, NULL },
+	{ "hardwareConcurrency", ENVIRONMENT_NAVIGATOR_NUMBER, NULL, 1.0, NULL },
+	{ "cookieEnabled", ENVIRONMENT_NAVIGATOR_FLAG, NULL, 1.0, NULL },
+	{ "appCodeName", ENVIRONMENT_NAVIGATOR_TEXT, "Mozilla", 0.0, NULL },
+	{ "appName", ENVIRONMENT_NAVIGATOR_TEXT, "Netscape", 0.0, NULL },
+	{ "appVersion", ENVIRONMENT_NAVIGATOR_HOST, NULL, 0.0, environment_navigator_app_version },
+	{ "platform", ENVIRONMENT_NAVIGATOR_TEXT, NULL, 0.0, NULL },
+	{ "product", ENVIRONMENT_NAVIGATOR_TEXT, "Gecko", 0.0, NULL },
+	{ "userAgent", ENVIRONMENT_NAVIGATOR_HOST, NULL, 0.0, environment_navigator_user_agent },
+	{ "language", ENVIRONMENT_NAVIGATOR_TEXT, "en-US", 0.0, NULL },
+	{ "languages", ENVIRONMENT_NAVIGATOR_HOST, NULL, 0.0, environment_navigator_languages },
+	{ "onLine", ENVIRONMENT_NAVIGATOR_FLAG, NULL, 1.0, NULL },
+	{ "webdriver", ENVIRONMENT_NAVIGATOR_FLAG, NULL, 0.0, NULL },
+	{ "plugins", ENVIRONMENT_NAVIGATOR_HOST, NULL, 0.0, environment_navigator_list },
+	{ "mimeTypes", ENVIRONMENT_NAVIGATOR_HOST, NULL, 0.0, environment_navigator_list },
+	{ "pdfViewerEnabled", ENVIRONMENT_NAVIGATOR_FLAG, NULL, 0.0, NULL },
+	{ "javaEnabled", ENVIRONMENT_NAVIGATOR_METHOD, NULL, 0.0, environment_navigator_java_enabled },
+	{ "sendBeacon", ENVIRONMENT_NAVIGATOR_METHOD, NULL, 1.0, environment_navigator_send_beacon },
+	{ NULL, 0, NULL, 0.0, NULL }
 };
 
 /*
@@ -371,34 +370,11 @@ static const char *const environment_timing_names[] = {
 };
 
 /*
- * The operations of Navigator.  The table is constant for the life of the
- * program.
- */
-static const struct bind_operation environment_navigator_operations[] = {
-	{ "javaEnabled", 0, environment_navigator_java_enabled },
-	{ "sendBeacon", 1, environment_navigator_send_beacon },
-	{ NULL, 0, NULL }
-};
-
-/*
- * The attributes of Navigator that depend on the host.  The table is
- * constant for the life of the program.
- */
-static const struct bind_attribute environment_navigator_attributes[] = {
-	{ "userAgent", environment_navigator_user_agent, NULL },
-	{ "appVersion", environment_navigator_app_version, NULL },
-	{ "languages", environment_navigator_languages, NULL },
-	{ "plugins", environment_navigator_list, NULL },
-	{ "mimeTypes", environment_navigator_list, NULL },
-	{ NULL, NULL, NULL }
-};
-
-/*
- * The Navigator interface (the names and flags are added to its
- * prototype by environment_install_navigator).
+ * The Navigator interface (its members are added to its prototype by
+ * environment_install_navigator).
  */
 const struct bind_interface bind_navigator_interface = {
-	"Navigator", BIND_NO_PARENT, 0, NULL, environment_navigator_attributes, environment_navigator_operations, NULL
+	"Navigator", BIND_NO_PARENT, 0, NULL, NULL, NULL, NULL
 };
 
 /*
@@ -426,6 +402,11 @@ static const struct vm_native_operations environment_performance_observer_native
 
 /* EntryList identity is independent of mutable JS prototypes and constructor properties. */
 static const struct vm_native_operations environment_performance_list_native = {
+	NULL, NULL, NULL, NULL, NULL
+};
+
+/* Only the window's navigator carries this operation identity, which its members' natives check. */
+static const struct vm_native_operations environment_navigator_native = {
 	NULL, NULL, NULL, NULL, NULL
 };
 
@@ -693,9 +674,7 @@ static int environment_install_performance(struct bind_window *window);
 static int environment_install_image(struct bind_window *window);
 static int environment_install_window(struct bind_window *window);
 static int environment_instance(struct bind_window *window, int interface, const char *global, struct vm_object **object);
-static int environment_strings(struct vm_realm *realm, struct vm_object *object, const struct environment_string *table);
 static int environment_numbers(struct vm_realm *realm, struct vm_object *object, const struct environment_number *table);
-static int environment_flags(struct vm_realm *realm, struct vm_object *object, const struct environment_flag *table);
 static int environment_part_accessor(struct vm_realm *realm, struct vm_object *object, const char *name, vm_native getter, vm_native setter, int part);
 static int environment_empty_array(struct vm_realm *realm, vm_value *value);
 static int environment_screen_size(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1119,38 +1098,63 @@ bind_scroll_to_url_fragment(
 	return 0;
 }
 
-/* Makes navigator with its names, flags and numbers. */
+/* Makes navigator with its members. */
 static int
 environment_install_navigator(
 	struct bind_window *window)
 {
+	const struct environment_navigator_member *member;
 	struct vm_realm *realm;
 	struct vm_object *prototype;
 	struct vm_object *navigator;
+	struct vm_function *function;
+	struct vm_property property;
+	vm_native getter;
+	vm_value constructor;
+	vm_value key;
+	int deleted;
+	int found;
 	int error;
 
-	/* The prototype carries what never changes. */
+	/* The members, in Chrome's order; an attribute's getter finds its member by its index. */
 	realm = window->realm;
 	prototype = window->prototypes[BIND_NAVIGATOR];
-	error = environment_strings(realm, prototype, environment_navigator_strings);
-	if (error != 0)
-		return error;
-	error = environment_flags(realm, prototype, environment_navigator_flags);
-	if (error != 0)
-		return error;
-	error = environment_numbers(realm, prototype, environment_navigator_numbers);
+	for (member = environment_navigator_members; member->name != NULL; member++) {
+		if (member->kind == ENVIRONMENT_NAVIGATOR_METHOD) {
+			error = js_builtin_function(realm, member->name, (unsigned)member->number, member->native, NULL, &function);
+			if (error == 0)
+				error = js_builtin_value(realm, prototype, member->name, vm_value_cell(function), JS_BUILTIN_METHOD | VM_PROPERTY_ENUMERABLE);
+		} else {
+			getter = environment_navigator_constant;
+			if (member->kind == ENVIRONMENT_NAVIGATOR_HOST)
+				getter = member->native;
+			error = environment_part_accessor(realm, prototype, member->name, getter, NULL, (int)(member - environment_navigator_members));
+		}
+		if (error != 0)
+			return error;
+	}
+
+	/* The constructor follows the members, as in Chrome (the interface was made with it first). */
+	key = vm_key_from_ascii(realm->heap, "constructor");
+	if (key == VM_VALUE_EMPTY)
+		return ENOMEM;
+	found = vm_object_get_own(prototype, key, &property);
+	if (found < 0)
+		return -found;
+	if (found == 0)
+		return EINVAL;
+	constructor = *property.value;
+	error = vm_object_delete(realm->heap, prototype, key, &deleted);
+	if (error == 0)
+		error = js_builtin_value(realm, prototype, "constructor", constructor, JS_BUILTIN_METHOD);
 	if (error != 0)
 		return error;
 
-	/* doNotTrack is null: the user has not said. */
-	error = js_builtin_value(realm, prototype, "doNotTrack", VM_VALUE_NULL, VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
-	if (error != 0)
-		return error;
-
-	/* The window's navigator. */
+	/* The window's navigator, which its members know by its identity. */
 	error = environment_instance(window, BIND_NAVIGATOR, "navigator", &navigator);
 	if (error != 0)
 		return error;
+	navigator->native_operations = &environment_navigator_native;
 
 	/* Succeeded: navigator is on the global object. */
 	return 0;
@@ -1743,34 +1747,6 @@ bind_navigator_natives(
 	return 0;
 }
 
-/* Defines each string of a table on an object. */
-static int
-environment_strings(
-	struct vm_realm *realm,
-	struct vm_object *object,
-	const struct environment_string *table)
-{
-	const char *text;
-	vm_value value;
-	int error;
-
-	/* Each entry, a string that cannot be assigned (the system's name for an entry without a value). */
-	for (; table->name != NULL; table++) {
-		text = table->value;
-		if (text == NULL)
-			text = wb_os_platform_name();
-		error = bind_string(realm, text, &value);
-		if (error != 0)
-			return error;
-		error = js_builtin_value(realm, object, table->name, value, VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
-		if (error != 0)
-			return error;
-	}
-
-	/* Succeeded: the strings are defined. */
-	return 0;
-}
-
 /* Defines each number of a table on an object. */
 static int
 environment_numbers(
@@ -1788,30 +1764,6 @@ environment_numbers(
 	}
 
 	/* Succeeded: the numbers are defined. */
-	return 0;
-}
-
-/* Defines each flag of a table on an object. */
-static int
-environment_flags(
-	struct vm_realm *realm,
-	struct vm_object *object,
-	const struct environment_flag *table)
-{
-	vm_value value;
-	int error;
-
-	/* Each entry, a Boolean that cannot be assigned. */
-	for (; table->name != NULL; table++) {
-		value = VM_VALUE_FALSE;
-		if (table->value)
-			value = VM_VALUE_TRUE;
-		error = js_builtin_value(realm, object, table->name, value, VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
-		if (error != 0)
-			return error;
-	}
-
-	/* Succeeded: the flags are defined. */
 	return 0;
 }
 
@@ -1908,6 +1860,66 @@ environment_empty_array(
 	return 0;
 }
 
+/* Throws unless the value is a navigator (Chrome's TypeError for a member of Navigator used on anything else). */
+static int
+environment_navigator_check(
+	struct vm_realm *realm,
+	vm_value this_value)
+{
+	struct vm_object *object;
+
+	/* The window's navigator, of any window, carries the identity. */
+	if (vm_value_is_object(this_value)) {
+		object = (struct vm_object *)vm_value_as_cell(this_value);
+		if (object->native_operations == &environment_navigator_native)
+			return 0;
+	}
+
+	/* Anything else, the prototype itself included. */
+	return bind_throw_illegal(realm);
+}
+
+/* Reports a member of navigator that never changes (the getter's data: its index in the members). */
+static int
+environment_navigator_constant(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct environment_navigator_member *member;
+	const char *text;
+	int error;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only a navigator has the member. */
+	error = environment_navigator_check(realm, this_value);
+	if (error != 0)
+		return error;
+
+	/* The member, by the getter's data. */
+	member = &environment_navigator_members[vm_value_as_int32(js_builtin_callee(realm)->data)];
+	switch (member->kind) {
+	case ENVIRONMENT_NAVIGATOR_TEXT:
+		text = member->text;
+		if (text == NULL)
+			text = wb_os_platform_name();
+		return bind_string(realm, text, result);
+	case ENVIRONMENT_NAVIGATOR_FLAG:
+		*result = member->number != 0.0 ? VM_VALUE_TRUE : VM_VALUE_FALSE;
+		return 0;
+	case ENVIRONMENT_NAVIGATOR_NUMBER:
+		*result = vm_value_number(member->number);
+		return 0;
+	default:
+		*result = VM_VALUE_NULL;
+		return 0;
+	}
+}
+
 /* Reports navigator.userAgent: the User-Agent the host sends. */
 static int
 environment_navigator_user_agent(
@@ -1921,9 +1933,13 @@ environment_navigator_user_agent(
 	const char *agent;
 	int error;
 
-	UNUSED_PARAMETER(this_value);
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
+
+	/* Only a navigator has the member. */
+	error = environment_navigator_check(realm, this_value);
+	if (error != 0)
+		return error;
 
 	/* A host that names no agent leaves it empty. */
 	window = bind_window_of(realm);
@@ -1954,9 +1970,13 @@ environment_navigator_app_version(
 	const char *slash;
 	int error;
 
-	UNUSED_PARAMETER(this_value);
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
+
+	/* Only a navigator has the member. */
+	error = environment_navigator_check(realm, this_value);
+	if (error != 0)
+		return error;
 
 	/* The agent, from after the product's name. */
 	window = bind_window_of(realm);
@@ -2037,9 +2057,13 @@ environment_navigator_languages(
 	vm_value language;
 	int error;
 
-	UNUSED_PARAMETER(this_value);
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
+
+	/* Only a navigator has the member. */
+	error = environment_navigator_check(realm, this_value);
+	if (error != 0)
+		return error;
 
 	/* The language navigator.language names. */
 	error = bind_string(realm, "en-US", &language);
@@ -2066,9 +2090,13 @@ environment_navigator_list(
 {
 	int error;
 
-	UNUSED_PARAMETER(this_value);
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
+
+	/* Only a navigator has the member. */
+	error = environment_navigator_check(realm, this_value);
+	if (error != 0)
+		return error;
 
 	/* An empty list. */
 	error = environment_empty_array(realm, result);
@@ -2088,10 +2116,15 @@ environment_navigator_java_enabled(
 	unsigned count,
 	vm_value *result)
 {
-	UNUSED_PARAMETER(realm);
-	UNUSED_PARAMETER(this_value);
+	int error;
+
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
+
+	/* Only a navigator has the member. */
+	error = environment_navigator_check(realm, this_value);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: false. */
 	*result = VM_VALUE_FALSE;
@@ -2113,7 +2146,10 @@ environment_navigator_send_beacon(
 	struct vm_string *url;
 	int error;
 
-	UNUSED_PARAMETER(this_value);
+	/* Only a navigator has the member. */
+	error = environment_navigator_check(realm, this_value);
+	if (error != 0)
+		return error;
 
 	/* The URL is converted as the method's argument is, which may throw. */
 	error = bind_to_string(realm, js_argument(args, count, 0), &url);
