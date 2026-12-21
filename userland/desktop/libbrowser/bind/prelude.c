@@ -42,8 +42,16 @@ struct prelude_piece {
 	size_t size;
 };
 
+/* The locale data of a language (a file of bind/intl/): an object literal the prelude evaluates when a page first uses the language. */
+struct prelude_intl {
+	const char *language;
+	const struct prelude_piece *pieces;
+	size_t count;
+};
+
 #include "bind/prelude-source.inc"
 #include "bind/prelude-net.inc"
+#include "bind/prelude-intl.inc"
 
 /* The parts of a URL in the order the prelude reads them (enum net_url_part). */
 #define PRELUDE_URL_PARTS	11
@@ -63,6 +71,7 @@ static int prelude_initial_blank(struct vm_realm *realm, vm_value this_value, co
 static int prelude_color_scheme(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_time_zone(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_language(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_intl_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_element(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_event_trusted(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_scroll_fragment(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1317,6 +1326,71 @@ prelude_language(
 	UNUSED_PARAMETER(count);
 
 	return bind_string(realm, net_language(), result);
+}
+
+/* intlData(language): the locale data of a language ("en", "ja") as a new object, or undefined when there is none. */
+static int
+prelude_intl_data(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct wb_buffer language;
+	const struct prelude_intl *entry;
+	struct vm_string *source;
+	char *text;
+	size_t size;
+	size_t index;
+	int present;
+	int status;
+	int differs;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The language, looked up among the files. */
+	wb_buffer_init(&language);
+	status = prelude_utf8_argument(args, count, 0, &language, &present);
+	if (status != 0) {
+		wb_buffer_release(&language);
+		return status;
+	}
+	entry = NULL;
+	for (index = 0; present && index < sizeof(prelude_intl_files) / sizeof(prelude_intl_files[0]); index++) {
+		differs = strcmp(wb_buffer_string(&language), prelude_intl_files[index].language);
+		if (differs == 0) {
+			entry = &prelude_intl_files[index];
+			break;
+		}
+	}
+	wb_buffer_release(&language);
+	if (entry == NULL)
+		return 0;
+
+	/* The heap keeps the compiled code of a file, which each realm runs without parsing the text again. */
+	status = js_builtin_run_kept(realm, entry->pieces, result);
+	if (status != ENOENT)
+		return status;
+
+	/* The pieces joined, for the engine reads the source as one text. */
+	size = 0;
+	for (index = 0; index < entry->count; index++)
+		size += entry->pieces[index].size;
+	text = malloc(size + 1U);
+	if (text == NULL)
+		return ENOMEM;
+	size = 0;
+	for (index = 0; index < entry->count; index++) {
+		memcpy(text + size, entry->pieces[index].text, entry->pieces[index].size);
+		size += entry->pieces[index].size;
+	}
+	source = vm_string_from_utf8(realm->heap, text, size);
+	free(text);
+	if (source == NULL)
+		return ENOMEM;
+	return js_builtin_evaluate_keep(realm, entry->pieces, source, 0, result);
 }
 
 /* frameElement(): the frame element this window is in, or null; unlike the window's own property it works while the window is being made. */
@@ -6524,6 +6598,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "language", 0, prelude_language, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "language", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "intlData", 1, prelude_intl_data, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "intlData", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "frameElement", 0, prelude_frame_element, NULL, &function);
 	if (status == 0)
