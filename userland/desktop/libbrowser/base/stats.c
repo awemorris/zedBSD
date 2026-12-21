@@ -104,6 +104,7 @@ static const char *const stats_names[] = {
 	"gpu.glyph.us",
 	"gpu.group.flat.count",
 	"gpu.group.dropped.count",
+	"gpu.group.apart.count",
 	"gpu.layer.shapes.count",
 	"gpu.layer.disabled",
 	"gpu.layer.renders.count",

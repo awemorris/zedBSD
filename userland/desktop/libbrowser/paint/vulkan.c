@@ -175,6 +175,7 @@ struct gpu_stager {
 #define GPU_LAYER_DONE		1
 #define GPU_LAYER_SKIP		2
 #define GPU_LAYER_FLAT		3
+#define GPU_LAYER_APART		4
 
 static VkResult gpu_pass(struct paint_gpu *gpu, VkImageLayout final_layout);
 static VkResult gpu_descriptors(struct paint_gpu *gpu);
@@ -339,12 +340,13 @@ paint_gpu_prepare_at(
 }
 
 /* The counters the staging of a frame adds to, put back when the frame is staged again. */
-#define GPU_STAGE_COUNTS	6U
+#define GPU_STAGE_COUNTS	7U
 static const enum wb_stat gpu_stage_counts[GPU_STAGE_COUNTS] = {
 	WB_STAT_GPU_GROUP_COUNT,
 	WB_STAT_GPU_GROUP_PIXELS,
 	WB_STAT_GPU_GROUP_FLAT_COUNT,
 	WB_STAT_GPU_GROUP_DROPPED_COUNT,
+	WB_STAT_GPU_GROUP_APART_COUNT,
 	WB_STAT_GPU_LAYER_RENDERS_COUNT,
 	WB_STAT_GPU_LAYER_HITS_COUNT,
 };
@@ -1515,6 +1517,30 @@ gpu_group_holds_backdrop(
 	return 0;
 }
 
+/*
+ * What is done with a group no picture can be had for.  A group that only turns is drawn as it is (flat).  A
+ * filtered group of the page is drawn apart by the CPU renderer, as when no picture is made; one inside a picture
+ * cannot be (the picture is being drawn), and its items would show what the filters hide, so it is not drawn.
+ */
+static void
+gpu_layer_fallback(
+	const struct gpu_stager *stager,
+	int filtered,
+	int *outcome)
+{
+	if (!filtered) {
+		wb_stats_add(WB_STAT_GPU_GROUP_FLAT_COUNT, 1);
+		*outcome = GPU_LAYER_FLAT;
+		return;
+	}
+	if (stager->depth == 0) {
+		wb_stats_add(WB_STAT_GPU_GROUP_APART_COUNT, 1);
+		*outcome = GPU_LAYER_APART;
+		return;
+	}
+	wb_stats_add(WB_STAT_GPU_GROUP_DROPPED_COUNT, 1);
+}
+
 /* The innermost level of the staging: the page, or the picture of the group last opened. */
 static struct gpu_level *
 gpu_level_top(
@@ -1665,8 +1691,10 @@ gpu_jobs_release(
  * group is the group's item in the current level's coordinates and group_scroll how far up the level's items
  * are scrolled (the page's scroll of the item; 0 in a picture).  outcome says what the caller does with the
  * group: GPU_LAYER_OPENED (stage its items now), GPU_LAYER_DONE (the picture is kept: skip its items),
- * GPU_LAYER_SKIP (it draws nothing: skip its items) or GPU_LAYER_FLAT (draw its items as they are, unturned;
- * never for a filtered group, whose items would show what the filters hide: it is drawn as nothing and counted).
+ * GPU_LAYER_SKIP (it draws nothing: skip its items), GPU_LAYER_FLAT (draw its items as they are, unturned; never
+ * for a filtered group, whose items would show what the filters hide) or GPU_LAYER_APART (a filtered group of the
+ * page that no picture can be had for: the CPU renderer draws it).  A filtered group inside a picture that no
+ * picture can be had for is drawn as nothing and counted.
  * Returns 0, or an errno (the host is out of memory).
  */
 static int
@@ -1828,12 +1856,7 @@ gpu_stage_layer(
 
 	/* A picture inside pictures this deep is not made: the group is drawn as it is, or (its filters would be lost) not at all. */
 	if (stager->depth >= PAINT_GPU_LAYER_DEPTH) {
-		if (filtered) {
-			wb_stats_add(WB_STAT_GPU_GROUP_DROPPED_COUNT, 1);
-			return 0;
-		}
-		wb_stats_add(WB_STAT_GPU_GROUP_FLAT_COUNT, 1);
-		*outcome = GPU_LAYER_FLAT;
+		gpu_layer_fallback(stager, filtered, outcome);
 		return 0;
 	}
 
@@ -1906,12 +1929,7 @@ retry:
 
 		/* Still larger than a picture can be: the group is drawn as it is, or (its filters would be lost) not at all. */
 		if (width > (int)PAINT_GPU_LAYER_EDGE || height > (int)PAINT_GPU_LAYER_EDGE) {
-			if (filtered) {
-				wb_stats_add(WB_STAT_GPU_GROUP_DROPPED_COUNT, 1);
-				return 0;
-			}
-			wb_stats_add(WB_STAT_GPU_GROUP_FLAT_COUNT, 1);
-			*outcome = GPU_LAYER_FLAT;
+			gpu_layer_fallback(stager, filtered, outcome);
 			return 0;
 		}
 	}
@@ -1932,6 +1950,7 @@ retry:
 	context.video = &stager->inner;
 	context.shift_y = shift_y;
 	input.context = &context;
+	input.turned = group->transformed;
 	key = layer_key(stager->list, index, end, &input, &text);
 
 	/* The picture: the kept one of the key, or one to draw. */
@@ -1944,12 +1963,7 @@ retry:
 		}
 
 		/* No picture is to be had (none room, or pictures are off): the group is drawn as it is, or (its filters would be lost) not at all. */
-		if (filtered) {
-			wb_stats_add(WB_STAT_GPU_GROUP_DROPPED_COUNT, 1);
-			return 0;
-		}
-		wb_stats_add(WB_STAT_GPU_GROUP_FLAT_COUNT, 1);
-		*outcome = GPU_LAYER_FLAT;
+		gpu_layer_fallback(stager, filtered, outcome);
 		return 0;
 	}
 
@@ -1988,11 +2002,10 @@ retry:
 	if (filtered) {
 		error = layer_filters(gpu, &job, group->filters, group->filter_count, group->transformed);
 		if (error != 0) {
-			/* The filters cannot be made: the group is drawn as nothing, as the pictures it took are given back. */
+			/* The filters cannot be made: the pictures it took are given back, and the group is drawn another way. */
 			layer_job_release(&job);
-			if (!cached)
-				layer_give_back(gpu, layer);
-			wb_stats_add(WB_STAT_GPU_GROUP_DROPPED_COUNT, 1);
+			layer_give_back(gpu, layer);
+			gpu_layer_fallback(stager, filtered, outcome);
 			return 0;
 		}
 	}
@@ -2053,6 +2066,7 @@ gpu_stage(
 	layout_unit item_scroll;
 	size_t index;
 	size_t end;
+	size_t whole;
 	int outcome;
 	int skipped;
 	int status;
@@ -2134,12 +2148,14 @@ gpu_stage(
 		 * filters applied (a picture inside a picture is drawn the same way).  A group that changes nothing, or that
 		 * holds a video a layer shows (the layer is a hole in the page, which a picture cannot make), or that has no
 		 * room for a picture, is only its items.  A group of the page that holds a backdrop filter is drawn apart by
-		 * the CPU renderer, which draws the page up to the backdrop inside it: a picture cannot.
+		 * the CPU renderer, which draws the page up to the backdrop inside it: a picture cannot.  So is a filtered group of
+ * the page that no picture can be had for.
 		 */
 		if (item->kind == PAINT_GROUP) {
 			if (!paint_group_draws(used))
 				continue;
 			end = paint_group_end(list, index, list->items.count);
+			whole = end;
 			apart = stager.depth == 0 && gpu_group_holds_backdrop(list, index, end + 1);
 
 			/* A group that is not closed holds the items up to the list's last: the last one is not its end. */
@@ -2147,20 +2163,24 @@ gpu_stage(
 				end = list->items.count;
 			if (gpu_group_shows_layer(list, index, end, level->video))
 				continue;
-			if (apart) {
-				skipped = 0;
-				status = gpu_stage_group(gpu, list, text, scroll, index, end, extent, paint_clips_top(&level->clips), video, &skipped);
+			if (!apart) {
+				status = gpu_stage_layer(&stager, index, end, used, item_scroll, &outcome);
 				if (status != 0)
 					goto failed;
-				if (!skipped)
-					index = end;
-				continue;
+				if (outcome != GPU_LAYER_APART) {
+					if (outcome == GPU_LAYER_DONE || outcome == GPU_LAYER_SKIP)
+						index = end;
+					continue;
+				}
 			}
-			status = gpu_stage_layer(&stager, index, end, used, item_scroll, &outcome);
+
+			/* Drawn apart: a group of the page that holds a backdrop, or a filtered one that no picture could be had for. */
+			skipped = 0;
+			status = gpu_stage_group(gpu, list, text, scroll, index, whole, extent, paint_clips_top(&level->clips), video, &skipped);
 			if (status != 0)
 				goto failed;
-			if (outcome == GPU_LAYER_DONE || outcome == GPU_LAYER_SKIP)
-				index = end;
+			if (!skipped)
+				index = whole;
 			continue;
 		}
 

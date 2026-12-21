@@ -33,6 +33,7 @@
 float layer_sigma(float length);
 void layer_filter_outset(const struct css_filter *filters, int count, int *left, int *top, int *right, int *bottom);
 int layer_filter_is_color(const struct css_filter *filter);
+int layer_filter_lead(const struct css_filter *filters, int count);
 void layer_filter_function(const struct css_filter *filter, float *out);
 int layer_blur_kernel(float sigma, float *weights, int capacity, int *first);
 

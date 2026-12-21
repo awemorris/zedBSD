@@ -77,7 +77,7 @@
 #define LAYER_QUADS_MAX		(PAINT_GPU_LAYERS_FRAME + LAYER_STAGE_QUADS_MAX)
 
 /* The most pictures a frame's filters take for their passes (between a group's own picture and its result). */
-#define LAYER_TEMPS_FRAME	64U
+#define LAYER_TEMPS_FRAME	128U
 
 /* The sizes of pictures are rounded up to a multiple of this many texels. */
 #define LAYER_STEP	64U

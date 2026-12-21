@@ -42,6 +42,22 @@ static int layer_evict(struct paint_gpu *gpu, struct paint_gpu_layers *layers, i
 static uint32_t layer_round(uint32_t value);
 static int layer_acquire(struct paint_gpu *gpu, uint64_t key, uint32_t width, uint32_t height, int text, int temp, size_t *index, int *cached);
 static int layer_rank(const struct paint_gpu_layer *layer);
+struct layer_build;
+static int build_temp(struct layer_build *build, uint32_t width, uint32_t height, size_t *index);
+static int build_target(struct layer_build *build, int last, uint32_t width, uint32_t height, size_t *index);
+static int build_block(struct layer_build *build, uint32_t *offset, float **data);
+static int build_stage(struct layer_build *build, const struct paint_gpu_stage *stage);
+static void build_undo(struct layer_build *build);
+static void build_pass(struct paint_gpu_stage *stage, int kind, size_t source, size_t target, uint32_t width, uint32_t height);
+static int build_color(struct layer_build *build, const struct css_filter *const *functions, int count, size_t source, uint32_t width, uint32_t height, int last, size_t *result);
+static int build_blur(struct layer_build *build, size_t source, uint32_t width, uint32_t height, float sigma, int last, size_t *result);
+static int build_shadow(struct layer_build *build, const struct css_filter *filter, size_t source, uint32_t width, uint32_t height, int last, size_t *result);
+static void layer_quad(float *vertex, const float *rect, const float *part, const struct paint_gpu_layer *layer);
+static void layer_begin(struct paint_gpu *gpu, VkCommandBuffer commands, const struct paint_gpu_layer *layer, uint32_t width, uint32_t height);
+static void layer_draw(struct paint_gpu *gpu, VkCommandBuffer commands, VkPipeline pipeline, size_t picture, uint32_t block, size_t quad, const float *push);
+static void layer_record_stage(struct paint_gpu *gpu, VkCommandBuffer commands, const struct paint_gpu_stage *stage);
+
+_Static_assert(CSS_FILTERS <= LAYER_FUNCTIONS, "a composition applies every color function a filter list can end with");
 
 /*
  * Makes the pool of pictures for a renderer: the render pass and the samplers
@@ -169,7 +185,8 @@ layer_take_temp(
 
 /*
  * Gives back a picture the frame being staged took and will not draw (the
- * group that wanted it is drawn without): it is free again.
+ * group that wanted it is drawn without): it is free again.  A kept picture
+ * that was only found (it is drawn) stays, and the frame does not count it.
  */
 void
 layer_give_back(
@@ -184,6 +201,11 @@ layer_give_back(
 	if (layers == NULL || index >= layers->table.count)
 		return;
 	layer = wb_vector_at(&layers->table, index);
+	if (layer->state == LAYER_DRAWN && !layer->temp) {
+		if (layers->taken > 0)
+			layers->taken--;
+		return;
+	}
 	if (layer->state != LAYER_RESERVED)
 		return;
 
@@ -270,7 +292,9 @@ layer_acquire(
 	/*
 	 * An image of the same rounded size that nothing needs is drawn over: a free one, or a drawn one that neither
 	 * this frame nor the last took (the last frame's groups are drawn again by the next); a filter's pass picture
-	 * of the last frame is wanted again by the passes of this one, and no other frame's group wants it.
+	 * of the last frame is wanted again by the passes of this one, and no other frame's group wants it.  That the
+	 * last frame's pass pictures are written again assumes the frame before has finished on the device (one frame
+	 * is in flight): with more, a pass would write what the device still reads.
 	 */
 	round_width = layer_round(width);
 	round_height = layer_round(height);
@@ -1259,7 +1283,8 @@ layer_slot(
 
 /*
  * Gives up the picture used longest ago, destroying its objects: free ones go
- * before drawn ones, and a reserved picture never.  A picture drawn in the
+ * first, then the passes' pictures of the filters (nothing is kept in them),
+ * then the groups' drawn ones, and a reserved picture never.  A picture drawn in the
  * frame being staged is kept unless current says it is over (the frame has
  * finished: its pictures are the oldest in use but still not wanted before a
  * budget is met).  Returns 1 when a picture was given up, 0 when there is
@@ -1284,8 +1309,8 @@ layer_evict(
 		if (layer->state == LAYER_DRAWN && !current && layer->used >= gpu->frame)
 			continue;
 		if (oldest == NULL ||
-		    (oldest->state == LAYER_DRAWN && layer->state == LAYER_FREE) ||
-		    (oldest->state == layer->state && layer->used < oldest->used))
+		    layer_rank(layer) < layer_rank(oldest) ||
+		    (layer_rank(layer) == layer_rank(oldest) && layer->used < oldest->used))
 			oldest = layer;
 	}
 
@@ -1784,6 +1809,7 @@ build_shadow(
 	int shift_y;
 	int pad_x;
 	int pad_y;
+	int first;
 	int error;
 
 	/* A shadow moved past the picture (or by a length that is not a number) shows none of it. */
@@ -1804,7 +1830,7 @@ build_shadow(
 	stage.shade_rect[3] = (float)height - (float)shift_y;
 
 	/* Blurred: in a picture wider than the group's by the blur's reach and the offset. */
-	if (layer_blur_kernel(sigma, NULL, 0, &pad_x) != 0) {
+	if (layer_blur_kernel(sigma, NULL, 0, &first) != 0) {
 		pad_x = (int)ceilf(3.0f * sigma) + (shift_x < 0 ? -shift_x : shift_x);
 		pad_y = (int)ceilf(3.0f * sigma) + (shift_y < 0 ? -shift_y : shift_y);
 		wide = width + 2U * (uint32_t)pad_x;

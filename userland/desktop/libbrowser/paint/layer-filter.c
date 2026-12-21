@@ -106,6 +106,31 @@ layer_filter_is_color(
 }
 
 /*
+ * Counts the filters of a list up to the last that is not a color function
+ * (a blur or a drop shadow): the ones drawn into a picture of their own.  The
+ * color functions after them are applied as the picture is composed, so a
+ * picture does not depend on them (a url, which draws nothing, counts with
+ * whichever it is next to).
+ */
+int
+layer_filter_lead(
+	const struct css_filter *filters,
+	int count)
+{
+	int end;
+
+	/* Back from the end past the color functions and the urls. */
+	end = count;
+	if (end > CSS_FILTERS)
+		end = CSS_FILTERS;
+	while (end > 0 && (layer_filter_is_color(&filters[end - 1]) || filters[end - 1].kind == CSS_FILTER_URL))
+		end--;
+
+	/* Succeeded: how many lead. */
+	return end;
+}
+
+/*
  * Gives the matrix and offsets of a color function (a filter that is not a
  * blur, a drop shadow or a url) in the 16 floats the composition's shader
  * reads: the rows of red, green and blue each as three factors and an offset,
