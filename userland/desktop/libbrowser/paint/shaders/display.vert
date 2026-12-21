@@ -15,12 +15,13 @@ layout(location = 0) in vec4 corner;
 
 // The item: its exact rectangle in pixels (left, top,
 // right, bottom), its straight color, the atlas place of a glyph or an image
-// (u, v in texels) with its kind (z: 0 rectangle, 1 glyph, 2 image, 3 sideways glyph),
+// (u, v in texels) with its kind (z: 0 rectangle, 1 glyph, 2 image, 3 sideways glyph, 4 the other way, 5 rounded rectangle),
 // and for an image where it starts (x, y, the unclipped rectangle's top left)
 // with its texels to a pixel (z, w), its size in texels (x, y), and the rounded
 // clip that cuts it: its rectangle in pixels (none when z is not past x) and its
 // corners' horizontal and vertical radii (top left, top right, bottom right,
-// bottom left).
+// bottom left), and for a rounded rectangle (kind 5) its whole rectangle before
+// the clip cut it (shape) with its own corners' radii (x in source, y in texels).
 layout(location = 1) in vec4 rect;
 layout(location = 2) in vec4 color;
 layout(location = 3) in vec4 atlas;
@@ -29,6 +30,7 @@ layout(location = 5) in vec4 texels;
 layout(location = 6) in vec4 clip;
 layout(location = 7) in vec4 radius_x;
 layout(location = 8) in vec4 radius_y;
+layout(location = 9) in vec4 shape;
 
 // The position in pixels (what gl_FragCoord is at the fragment shader, which the
 // V3D's compiler does not take there): it interpolates linearly in the target.
@@ -42,6 +44,7 @@ layout(location = 4) flat out vec4 item_texels;
 layout(location = 6) flat out vec4 item_clip;
 layout(location = 7) flat out vec4 item_radius_x;
 layout(location = 8) flat out vec4 item_radius_y;
+layout(location = 9) flat out vec4 item_shape;
 
 void main()
 {
@@ -61,4 +64,5 @@ void main()
 	item_clip = clip;
 	item_radius_x = radius_x;
 	item_radius_y = radius_y;
+	item_shape = shape;
 }
