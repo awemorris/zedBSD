@@ -18,6 +18,9 @@
 #include <stdio.h>
 #include <string.h>
 
+/* The room of the families' text: the rest of the reading leaves 64 bytes for the style, the weight and the size. */
+#define CANVAS_FAMILIES_TEXT	(CSS_CANVAS_FONT_TEXT - 64U)
+
 /* A keyword of the font shorthand and what it stands for. */
 struct canvas_keyword {
 	const char *name;
@@ -277,7 +280,7 @@ css_canvas_font(
 	size_t name_length;
 	uint16_t name[CSS_CANVAS_FAMILY_UNITS * 2U];
 	char prefix[48];
-	char families[CSS_CANVAS_FONT_TEXT];
+	char families[CANVAS_FAMILIES_TEXT];
 	char text[CSS_CANVAS_FONT_TEXT];
 	float size;
 	int keyword;
@@ -523,7 +526,7 @@ canvas_text_append(
 	size_t length)
 {
 	/* What does not fit is dropped whole. */
-	if (*used + length + 1U > CSS_CANVAS_FONT_TEXT - 64U)
+	if (*used + length + 1U > CANVAS_FAMILIES_TEXT)
 		return;
 	memcpy(text + *used, more, length);
 	*used += length;
