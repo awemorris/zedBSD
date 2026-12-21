@@ -65,10 +65,10 @@ struct table_cell {
  * A table's layout: the spacing between the cells (negative where
  * collapsed borders overlap) and at the table's edges, its rows (the
  * boxes) and cells in order, and each column's narrowest, widest, whether
- * a cell gave it a width in pixels, the share of the table a cell gave it
- * (0 for none), and its width.  In the fixed layout, fixed holds what a
- * column was given (TABLE_COLUMN_*): a width in pixels in least, or a share
- * in percent with the pixels added to it in most.
+ * a cell or a column element gave it a width in pixels, the share of the
+ * table one gave it (0 for none), and its width.  In the fixed layout,
+ * fixed holds what a column was given (TABLE_COLUMN_*): a width in pixels
+ * in least, or a share in percent with the pixels added to it in most.
  */
 struct table_state {
 	layout_unit across;
@@ -118,7 +118,9 @@ static int table_span(const struct layout_box *cell, const char *name);
 static int table_measure(struct layout_tree *tree, struct layout_box *box, struct table_state *state);
 static int table_cell_widths(struct layout_tree *tree, struct layout_box *cell, layout_unit containing, layout_unit *least, layout_unit *most, int *fixed, float *percent);
 static layout_unit table_wanted(const struct table_state *state, layout_unit spacing, layout_unit sum_most);
-static void table_spread(layout_unit *widths, int first, int span, layout_unit spacing, layout_unit wanted);
+static void table_spread(layout_unit *widths, const int *fixed, int first, int span, layout_unit spacing, layout_unit wanted);
+static int table_given(const struct layout_table_column *item, struct css_length *width);
+static void table_auto_widths(struct layout_box *box, struct table_state *state);
 static void table_columns(struct table_state *state, layout_unit room);
 static void table_fixed_widths(struct layout_box *box, struct table_state *state);
 static void table_fixed_set(struct table_state *state, int first, int span, const struct css_length *width, layout_unit frame, int only_auto);
@@ -157,6 +159,8 @@ layout_table(
 	layout_unit least;
 	layout_unit total;
 	layout_unit sizing;
+	const struct layout_table_column *item;
+	uint32_t index;
 	int column;
 	int fixed;
 	int error;
@@ -178,6 +182,14 @@ layout_table(
 	fixed = layout_table_fixed(box);
 	if (fixed && box->table_columns != NULL && box->table_columns->columns > state.columns)
 		state.columns = box->table_columns->columns;
+	if (!fixed && box->table_columns != NULL) {
+		/* The auto layout's columns of no cells count when a column element gives them a width. */
+		for (index = 0; index < box->table_columns->count; index++) {
+			item = &box->table_columns->items[index];
+			if (table_given(item, NULL) && item->first + item->span > state.columns)
+				state.columns = item->first + item->span;
+		}
+	}
 	if (error == 0) {
 		state.least = calloc((size_t)state.columns + 1U, sizeof(*state.least));
 		state.most = calloc((size_t)state.columns + 1U, sizeof(*state.most));
@@ -188,9 +200,11 @@ layout_table(
 			error = ENOMEM;
 	}
 
-	/* The columns' narrowest and widest (the fixed layout reads no cell's content). */
-	if (error == 0 && !fixed)
+	/* The columns' narrowest and widest (the fixed layout reads no cell's content); the column elements' widths first. */
+	if (error == 0 && !fixed) {
+		table_auto_widths(box, &state);
 		error = table_measure(tree, box, &state);
+	}
 	if (error != 0) {
 		table_release(&state);
 		return error;
@@ -622,20 +636,26 @@ table_measure(
 			if (error != 0)
 				return error;
 
-			/* One column takes them; spanned columns widen to hold them. */
+			/*
+			 * One column takes them (a column of a width in pixels is at most
+			 * the widest of those widths, at least its narrowest); spanned
+			 * columns widen to hold them.
+			 */
 			column = cell->column;
 			if (cell->span == 1) {
 				if (narrow > state->least[column])
 					state->least[column] = narrow;
-				if (wide > state->most[column])
+				if (fixed && (!state->fixed[column] || wide > state->most[column]))
+					state->most[column] = wide;
+				else if (!fixed && !state->fixed[column] && wide > state->most[column])
 					state->most[column] = wide;
 				if (fixed)
 					state->fixed[column] = 1;
 				if (percent > state->percent[column])
 					state->percent[column] = percent;
 			} else {
-				table_spread(state->least, column, cell->span, state->across, narrow);
-				table_spread(state->most, column, cell->span, state->across, wide);
+				table_spread(state->least, state->fixed, column, cell->span, state->across, narrow);
+				table_spread(state->most, state->fixed, column, cell->span, state->across, wide);
 			}
 		}
 	}
@@ -723,10 +743,14 @@ table_cell_widths(
 	return 0;
 }
 
-/* Widens spanned columns equally so that they and the spacing between them hold a width. */
+/*
+ * Widens spanned columns equally so that they and the spacing between them
+ * hold a width: those of no width in pixels, else all of them.
+ */
 static void
 table_spread(
 	layout_unit *widths,
+	const int *fixed,
 	int first,
 	int span,
 	layout_unit spacing,
@@ -735,18 +759,88 @@ table_spread(
 	layout_unit have;
 	layout_unit share;
 	int column;
+	int count;
+	int all;
 
-	/* What the columns hold now. */
+	/* What the columns hold now, and how many take what is missing. */
 	have = spacing * (layout_unit)(span - 1);
-	for (column = first; column < first + span; column++)
+	count = 0;
+	for (column = first; column < first + span; column++) {
 		have += widths[column];
+		if (!fixed[column])
+			count++;
+	}
 	if (have >= wanted)
 		return;
+	all = count == 0;
+	if (all)
+		count = span;
 
 	/* Each takes an equal part of what is missing. */
-	share = (wanted - have + span - 1) / span;
-	for (column = first; column < first + span; column++)
-		widths[column] += share;
+	share = (wanted - have + count - 1) / count;
+	for (column = first; column < first + span; column++) {
+		if (all || !fixed[column])
+			widths[column] += share;
+	}
+}
+
+/*
+ * Tells whether a column element gives the auto layout's columns a width in
+ * pixels or a share of the table: its own, else its column group's width in
+ * pixels; puts it in width (unless NULL).
+ */
+static int
+table_given(
+	const struct layout_table_column *item,
+	struct css_length *width)
+{
+	const struct css_length *given;
+
+	given = &item->width;
+	if (given->unit != CSS_UNIT_PX && given->unit != CSS_UNIT_PERCENT) {
+		if (item->group.unit != CSS_UNIT_PX)
+			return 0;
+		given = &item->group;
+	}
+	if (width != NULL)
+		*width = *given;
+	return 1;
+}
+
+/*
+ * Gives the auto layout's columns the column elements' widths: one in
+ * pixels is the column's widest (the cells' widths and narrowest still
+ * count), a percentage its share of the table.
+ */
+static void
+table_auto_widths(
+	struct layout_box *box,
+	struct table_state *state)
+{
+	const struct layout_table_column *item;
+	struct css_length width;
+	uint32_t index;
+	int column;
+
+	if (box->table_columns == NULL)
+		return;
+	for (index = 0; index < box->table_columns->count; index++) {
+		item = &box->table_columns->items[index];
+		if (!table_given(item, &width))
+			continue;
+		for (column = item->first; column < item->first + item->span && column < state->columns; column++) {
+			if (width.unit == CSS_UNIT_PX) {
+				state->fixed[column] = 1;
+				state->most[column] = layout_from_px(width.value);
+				if (state->most[column] < 0)
+					state->most[column] = 0;
+			} else if (width.value > 0.0f) {
+				state->percent[column] = width.value / 100.0f;
+				if (state->percent[column] > 1.0f)
+					state->percent[column] = 1.0f;
+			}
+		}
+	}
 }
 
 /*
