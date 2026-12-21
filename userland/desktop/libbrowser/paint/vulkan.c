@@ -57,6 +57,7 @@ _Static_assert(PAINT_GPU_ATLAS_SIZE == 2048U, "paint/shaders/display.frag names 
 #define GPU_KIND_IMAGE		2.0f
 #define GPU_KIND_VERTICAL_GLYPH	3.0f
 #define GPU_KIND_UP_GLYPH	4.0f
+#define GPU_KIND_ROUND_RECT	5.0f
 
 /*
  * One instance: the exact rectangle in pixels (left, top, right, bottom),
@@ -66,7 +67,10 @@ _Static_assert(PAINT_GPU_ATLAS_SIZE == 2048U, "paint/shaders/display.frag names 
  * scale x, scale y) and its size in texels (width, height, unused,
  * unused), and the rounded clip that cuts it: its rectangle in pixels
  * (right not past left: none) and its corners' horizontal and vertical
- * radii (top left, top right, bottom right, bottom left).
+ * radii (top left, top right, bottom right, bottom left); and, for a
+ * rounded rectangle (kind GPU_KIND_ROUND_RECT), its whole rectangle before
+ * it was cut to its clip (left, top, right, bottom), with its corners'
+ * horizontal radii in source and vertical ones in texels.
  */
 struct gpu_instance {
 	float rect[4];
@@ -77,6 +81,7 @@ struct gpu_instance {
 	float clip[4];
 	float radius_x[4];
 	float radius_y[4];
+	float shape[4];
 };
 
 /*
@@ -1233,7 +1238,7 @@ gpu_pipeline(
 	VkPipelineLayoutCreateInfo layout;
 	VkPipelineShaderStageCreateInfo stages[2];
 	VkVertexInputBindingDescription bindings[1];
-	VkVertexInputAttributeDescription attributes[9];
+	VkVertexInputAttributeDescription attributes[10];
 	VkPipelineVertexInputStateCreateInfo input;
 	VkPipelineInputAssemblyStateCreateInfo assembly;
 	VkPipelineViewportStateCreateInfo viewport;
@@ -1283,15 +1288,15 @@ gpu_pipeline(
 	stages[1].module = fragment;
 	stages[1].pName = "main";
 
-	/* One binding: a vertex is its corner (a vec4) and its item's eight vec4. */
+	/* One binding: a vertex is its corner (a vec4) and its item's nine vec4. */
 	memset(bindings, 0, sizeof(bindings));
 	bindings[0].binding = 0U;
 	bindings[0].stride = sizeof(struct gpu_vertex);
 	bindings[0].inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
 
-	/* The corner at location 0, and the item's rectangle, color, atlas place, image source, texels and rounded clip at 1 to 8. */
+	/* The corner at location 0, and the item's rectangle, color, atlas place, image source, texels and rounded clip and rounded shape at 1 to 9. */
 	memset(attributes, 0, sizeof(attributes));
-	for (index = 0U; index < 9U; index++) {
+	for (index = 0U; index < 10U; index++) {
 		attributes[index].location = index;
 		attributes[index].binding = 0U;
 		attributes[index].format = VK_FORMAT_R32G32B32A32_SFLOAT;
@@ -1303,7 +1308,7 @@ gpu_pipeline(
 	input.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
 	input.vertexBindingDescriptionCount = 1U;
 	input.pVertexBindingDescriptions = bindings;
-	input.vertexAttributeDescriptionCount = 9U;
+	input.vertexAttributeDescriptionCount = 10U;
 	input.pVertexAttributeDescriptions = attributes;
 	memset(&assembly, 0, sizeof(assembly));
 	assembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
@@ -2366,6 +2371,7 @@ gpu_stage_rect(
 	const struct paint_clip *clip)
 {
 	struct gpu_instance instance;
+	int corner;
 	int error;
 
 	/* The rectangle in pixels, scrolled, as the CPU renderer measures it. */
@@ -2374,6 +2380,15 @@ gpu_stage_rect(
 	instance.rect[1] = floorf(layout_to_px(item->y - scroll_y) + 0.5f);
 	instance.rect[2] = floorf(layout_to_px(item->x + item->width) + 0.5f);
 	instance.rect[3] = floorf(layout_to_px(item->y - scroll_y + item->height) + 0.5f);
+
+	/* A rounded one keeps its whole rectangle and its radii for the shader, which the cut to the clip below must not move. */
+	if (item->rounded) {
+		for (corner = 0; corner < 4; corner++) {
+			instance.shape[corner] = instance.rect[corner];
+			instance.source[corner] = layout_to_px(item->radius[corner][0]);
+			instance.texels[corner] = layout_to_px(item->radius[corner][1]);
+		}
+	}
 
 	/* Cut to the clip; a rectangle outside it draws nothing. */
 	if (instance.rect[0] < clip->left)
@@ -2393,7 +2408,7 @@ gpu_stage_rect(
 
 	/* Its color, kind and rounded clip. */
 	gpu_color(item->color, instance.color);
-	instance.atlas[2] = GPU_KIND_RECT;
+	instance.atlas[2] = item->rounded ? GPU_KIND_ROUND_RECT : GPU_KIND_RECT;
 	gpu_round(&instance, clip);
 
 	/* Adds it. */

@@ -31,9 +31,11 @@
  * its line's text.
  *
  * The decoration is made of the same rectangles, so that both
- * renderers draw it alike: a box with rounded corners fills and borders
- * each pixel row of its corners with a rectangle as wide as the curve at
- * the row's middle (the straight part between them is one rectangle); a
+ * renderers draw it alike: a box with rounded corners fills its background
+ * with one rounded rectangle (its corners anti-aliased by area, the same
+ * formula in both renderers) and borders each pixel row of its corners with
+ * a rectangle as wide as the curve at the row's middle (the straight part
+ * between them is one rectangle); a
  * shadow is its box's shape spread and offset, blurred by stacking
  * translucent copies grown and shrunk by up to its blur radius; an outline
  * is four rectangles around the border box; and a box's opacity scales the
@@ -47,6 +49,7 @@
  */
 
 #include "paint/paint.h"
+#include "vector/vec-rrect.h"
 #include "base/stats.h"
 #include "userland/desktop/portable.h"
 
@@ -664,6 +667,7 @@ paint_dump(
 	const struct paint_item *item;
 	size_t index;
 	size_t glyph;
+	int corner;
 	int error;
 
 	/* The canvas: its size and color. */
@@ -698,6 +702,12 @@ paint_dump(
 			wb_buffer_printf(out, "rect %.2f %.2f %.2f %.2f ", (double)layout_to_px(item->x), (double)layout_to_px(item->y),
 			    (double)layout_to_px(item->width), (double)layout_to_px(item->height));
 			list_color(out, item->color);
+			if (item->rounded) {
+				wb_buffer_append_string(out, " radius");
+				for (corner = 0; corner < 4; corner++)
+					wb_buffer_printf(out, " %.2f/%.2f", (double)layout_to_px(item->radius[corner][0]),
+					    (double)layout_to_px(item->radius[corner][1]));
+			}
 			wb_buffer_append_string(out, "\n");
 			continue;
 		}
@@ -935,9 +945,9 @@ paint_clip_round_span(
 
 /*
  * Measures how much of a pixel the rounded corners of the clips around it
- * leave (1 with none): the share of the pixel's row at its middle inside
- * every clip's curves (where all of them overlap), as a rounded box's rows are
- * drawn.
+ * leave (1 with none): the least of the clips' coverages of the pixel, each
+ * by the closed formula of a rounded rectangle (the distance of the pixel's
+ * centre to the curve to first order, as the fragment shader computes it).
  */
 float
 paint_clip_cover(
@@ -945,25 +955,27 @@ paint_clip_cover(
 	int x,
 	int y)
 {
-	float low;
-	float high;
-	float from;
-	float to;
+	struct vec_rrect shape;
+	float cover;
+	float one;
 	int index;
+	int corner;
 
-	/* The span the clips all hold on the pixel's row. */
-	low = (float)x;
-	high = (float)x + 1.0f;
+	cover = 1.0f;
 	for (index = 0; index < clip->round_count; index++) {
-		paint_clip_round_span(&clip->round[index], (float)y + 0.5f, &from, &to);
-		if (from > low)
-			low = from;
-		if (to < high)
-			high = to;
+		shape.rect.left = clip->round[index].left;
+		shape.rect.top = clip->round[index].top;
+		shape.rect.right = clip->round[index].right;
+		shape.rect.bottom = clip->round[index].bottom;
+		for (corner = 0; corner < 4; corner++) {
+			shape.radii[corner][0] = clip->round[index].radius[corner][0];
+			shape.radii[corner][1] = clip->round[index].radius[corner][1];
+		}
+		one = vec_rrect_coverage(&shape, (float)x, (float)y);
+		if (one < cover)
+			cover = one;
 	}
-	if (high <= low)
-		return 0.0f;
-	return high - low;
+	return cover;
 }
 
 /*
@@ -4797,18 +4809,30 @@ list_border_shape(
 	return layout_border_radii(box, shape->radius);
 }
 
-/*
- * Fills a rounded shape: each pixel row of the corners as a rectangle
- * between the curves at the row's middle, and the straight part between
- * the corners as one rectangle.
- */
+/* Fills a rounded shape with one rounded rectangle, whose corners the renderers anti-alias. */
 static void
 list_round_fill(
 	struct list_walk *walk,
 	const struct list_shape *shape,
 	uint32_t color)
 {
-	list_round_fill_around(walk, shape, color, NULL);
+	struct paint_item item;
+	int corner;
+	if (walk->error != 0 || shape->width <= 0 || shape->height <= 0 || (color >> 24) == 0)
+		return;
+	memset(&item, 0, sizeof(item));
+	item.kind = PAINT_RECT;
+	item.x = shape->x;
+	item.y = shape->y;
+	item.width = shape->width;
+	item.height = shape->height;
+	item.color = color;
+	item.rounded = 1;
+	for (corner = 0; corner < 4; corner++) {
+		item.radius[corner][0] = shape->radius[corner][0];
+		item.radius[corner][1] = shape->radius[corner][1];
+	}
+	walk->error = wb_vector_push(&walk->list->items, &item);
 }
 
 /* Fills a rounded shape as list_round_fill does, leaving out the whole pixels inside a second rounded shape (NULL: none). */
