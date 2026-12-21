@@ -27,7 +27,7 @@ static void character_data_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void doctype_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void attr_trace(struct vm_heap *heap, struct vm_cell *cell);
 
-/* A document, which refers to its children like any node. */
+/* A document, which refers to its children like any node; its finalizer is eager (no lazy sweep), as it edits the heap's list of the cells scanned always. */
 static const struct vm_cell_type document_type = { "document", node_trace, document_finalize, VM_CELL_PRETENURE };
 
 /* A document fragment (a template's contents, a fragment being parsed). */

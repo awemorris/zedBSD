@@ -1758,11 +1758,13 @@ string_map_accessor(
 		goto cleanup;
 	roots[1] = &getter->object.cell;
 	getter->data = vm_value_cell(attribute->name);
+	vm_heap_barrier(realm->heap, &getter->object.cell, attribute->name);
 	status = js_builtin_function(realm, "set", 1, string_map_set, NULL, &setter);
 	if (status != 0)
 		goto cleanup;
 	roots[2] = &setter->object.cell;
 	setter->data = vm_value_cell(attribute->name);
+	vm_heap_barrier(realm->heap, &setter->object.cell, attribute->name);
 
 	/* The accessor, enumerable as other browsers' names are. */
 	accessor = vm_accessor_create(realm->heap, vm_value_cell(getter), vm_value_cell(setter));

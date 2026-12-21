@@ -2190,6 +2190,7 @@ environment_navigator_frozen(
 		goto cleanup;
 	roots[1] = &function->object.cell;
 	function->data = vm_value_cell(array);
+	vm_heap_barrier(realm->heap, &function->object.cell, array);
 	accessor = vm_accessor_create(realm->heap, vm_value_cell(function), VM_VALUE_UNDEFINED);
 	if (accessor == NULL) {
 		status = ENOMEM;
@@ -7901,6 +7902,7 @@ environment_install_performance_observer(
 	/* Getter construction is complete before its accessor allocates. */
 	roots[1] = &function->object.cell;
 	function->data = vm_value_cell(array);
+	vm_heap_barrier(realm->heap, &function->object.cell, array);
 	accessor = vm_accessor_create(realm->heap, vm_value_cell(function), VM_VALUE_UNDEFINED);
 	if (accessor == NULL) {
 		status = ENOMEM;
@@ -7920,6 +7922,7 @@ environment_install_performance_observer(
 
 	/* Publish callback ownership before any subsequent prototype metadata allocation. */
 	function->data = vm_value_cell(timeline);
+	vm_heap_barrier(realm->heap, &function->object.cell, timeline);
 	timeline->dispatch = vm_value_cell(function);
 	vm_heap_barrier(realm->heap, &timeline->cell, function);
 	status = environment_performance_enumerate(realm, prototype, environment_performance_observer_operations);

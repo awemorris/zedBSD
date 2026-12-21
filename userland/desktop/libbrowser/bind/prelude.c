@@ -3578,6 +3578,7 @@ bind_navigation_entry(
 	if (status != 0)
 		return status;
 	function->data = inner;
+	vm_heap_barrier_value(realm->heap, &function->object.cell, inner);
 	*result = vm_value_cell(function);
 	return 0;
 }

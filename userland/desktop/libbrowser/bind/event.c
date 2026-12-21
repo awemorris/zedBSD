@@ -543,6 +543,7 @@ event_dispatch_run(
 	struct vm_object *path;
 	struct vm_object *targets;
 	struct vm_object *relateds;
+	struct vm_object *closed;
 	struct vm_cell *roots[6];
 	struct dom_node *last_target;
 	struct dom_node *last_related;
@@ -608,8 +609,10 @@ event_dispatch_run(
 	if (status == 0)
 		status = event_retargets(window, target, event, path, targets, relateds);
 	if (status == 0 && !empty) {
-		status = event_closed_bits(window, path, &event->path_closed);
-		vm_heap_barrier(window->realm->heap, &event->cell, event->path_closed);
+		/* The bits come back in a local: the call allocates, so the store and its barrier follow it. */
+		status = event_closed_bits(window, path, &closed);
+		event->path_closed = closed;
+		vm_heap_barrier(window->realm->heap, &event->cell, closed);
 	}
 	if (status == 0 && !empty) {
 		event->path = path;
@@ -1236,6 +1239,7 @@ bind_event_init_related(
 
 	/* Succeeded: the event has its other target. */
 	event->related = value;
+	vm_heap_barrier_value(realm->heap, &event->cell, value);
 	return 0;
 }
 

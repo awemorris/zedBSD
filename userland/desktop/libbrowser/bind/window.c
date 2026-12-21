@@ -3023,6 +3023,7 @@ bind_window_post(
 	struct bind_origin wanted;
 	vm_value option;
 	vm_value event_value;
+	vm_value source;
 	vm_value timer_args[2];
 	vm_value ignored;
 	int present;
@@ -3114,8 +3115,10 @@ bind_window_post(
 		}
 	}
 	vm_heap_barrier(realm->heap, &event->cell, event->origin);
-	status = bind_window_view(realm, window, sender, &event->source);
-	vm_heap_barrier_value(realm->heap, &event->cell, event->source);
+	/* The view comes back in a local: the call may run a script, so the store and its barrier follow it. */
+	status = bind_window_view(realm, window, sender, &source);
+	event->source = source;
+	vm_heap_barrier_value(realm->heap, &event->cell, source);
 	if (status != 0)
 		goto cleanup;
 	event->trusted = 1;
@@ -3136,6 +3139,7 @@ bind_window_post(
 	/* Hold the callback until the timer retains it. */
 	roots[3] = &deliver->object.cell;
 	deliver->data = event_value;
+	vm_heap_barrier_value(realm->heap, &deliver->object.cell, event_value);
 	timer_args[0] = vm_value_cell(deliver);
 	timer_args[1] = vm_value_int32(0);
 	status = bind_set_timeout(window->realm, vm_value_cell(window->realm->global), timer_args, 2, &ignored);

@@ -2768,11 +2768,13 @@ style_accessor(
 		goto cleanup;
 	roots[1] = &getter->object.cell;
 	getter->data = vm_value_cell(property);
+	vm_heap_barrier(realm->heap, &getter->object.cell, property);
 	status = js_builtin_function(realm, name, 1, style_member_set, NULL, &setter);
 	if (status != 0)
 		goto cleanup;
 	roots[2] = &setter->object.cell;
 	setter->data = vm_value_cell(property);
+	vm_heap_barrier(realm->heap, &setter->object.cell, property);
 
 	/* The accessor on the prototype. */
 	accessor = vm_accessor_create(realm->heap, vm_value_cell(getter), vm_value_cell(setter));
