@@ -34,6 +34,9 @@ struct frame_load {
 	int error;
 	int blank;
 	int srcdoc;
+	/* A blank load a window navigated to: that window's origin, which the document takes (initiated). */
+	struct bind_origin initiator;
+	int initiated;
 	/* The response was refused for a frame (a header forbids it), and an empty document stands in its place. */
 	int blocked;
 	/* The origins of the documents that embed the frame, nearest first, each ended by LF (found when the response came). */
@@ -68,7 +71,7 @@ static int frame_load_asks(struct dom_element *element, struct vm_string *target
 static int frame_load_ask_unload(struct page *page, struct wb_vector *asked);
 static int frame_unload_collect(struct wb_vector *windows, struct wb_vector *remotes, struct bind_window *window, int with_root);
 static int frame_unload_fire(struct page *page, struct wb_vector *windows, struct wb_vector *remotes);
-static int frame_load_start(struct page *page, struct dom_element *element, struct vm_string *source);
+static int frame_load_start(struct page *page, struct dom_element *element, struct vm_string *source, const struct bind_origin *initiator);
 static int frame_load_blank(const struct vm_string *source);
 static int frame_path_blank(const char *path);
 static int frame_source_blank(struct dom_element *element, struct vm_string *source, int *blank);
@@ -1065,19 +1068,19 @@ frame_load_scan(
 		/* A frame a script navigated before its first load starts at that location: its initial about:blank never loads. */
 		if (!element->child_load_seen && element->child_navigation != NULL) {
 			element->child_attribute = source;
-			error = frame_load_start(page, element, element->child_navigation);
+			error = frame_load_start(page, element, element->child_navigation, element->child_initiator);
 			if (error != 0)
 				return error;
 		} else if (!element->child_load_seen || !same) {
 			/* A changed attribute replaces where a script in the child navigated it. */
 			element->child_attribute = source;
 			element->child_navigation = NULL;
-			error = frame_load_start(page, element, source);
+			error = frame_load_start(page, element, source, NULL);
 			if (error != 0)
 				return error;
 		} else if (element->child_navigation != NULL && element->child_navigation != element->child_source) {
 			/* The child navigated itself: its new location loads, the attribute unchanged. */
-			error = frame_load_start(page, element, element->child_navigation);
+			error = frame_load_start(page, element, element->child_navigation, element->child_initiator);
 			if (error != 0)
 				return error;
 		}
@@ -1122,7 +1125,8 @@ static int
 frame_load_start(
 	struct page *page,
 	struct dom_element *element,
-	struct vm_string *source)
+	struct vm_string *source,
+	const struct bind_origin *initiator)
 {
 	struct frame_load *load;
 	struct net_url base;
@@ -1238,6 +1242,10 @@ release_urls:
 	load->epoch = element->child_epoch;
 	load->blank = blank;
 	load->srcdoc = srcdoc;
+	if (blank && initiator != NULL) {
+		load->initiator = *initiator;
+		load->initiated = 1;
+	}
 	net_response_init(&load->response);
 	wb_buffer_init(&load->ancestor_origins);
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&load->element);
@@ -1839,6 +1847,10 @@ frame_load_activate(
 			window = NULL;
 	}
 
+	/* Nor is one of another origin than the window that navigated it to about:blank. */
+	if (window != NULL && load->initiated && !bind_origin_same(&load->initiator, bind_window_origin(window)))
+		window = NULL;
+
 	/* Existing initial blank ownership is distinct from replacement of a loaded resource. */
 	if (load->blank && window != NULL) {
 		load->in_place = 1;
@@ -1923,6 +1935,10 @@ frame_load_activate(
 			bind_origin_opaque(&origin);
 			bind_window_set_origin(window, &origin);
 		}
+
+		/* An about:blank document a window navigated to has that window's origin (a sandbox's opaque one stays). */
+		if (load->initiated && (window->sandbox & BIND_SANDBOX_ORIGIN) == 0U)
+			bind_window_set_origin(window, &load->initiator);
 
 		/* The sandbox its headers set joins its frame's, before its scripts run. */
 		bind_window_sandbox_add(window, policy);
@@ -2211,15 +2227,26 @@ int
 page_remote_navigate(
 	struct page *page,
 	struct dom_element *element,
+	const struct bind_origin *initiator,
 	const char *url)
 {
 	struct vm_string *string;
+	struct bind_origin *copy;
 
 	/* The location is a string of the heap, which the element keeps alive. */
 	string = vm_string_from_utf8(page->heap, url, strlen(url));
 	if (string == NULL)
 		return ENOMEM;
+	copy = NULL;
+	if (initiator != NULL) {
+		copy = malloc(sizeof(*copy));
+		if (copy == NULL)
+			return ENOMEM;
+		*copy = *initiator;
+	}
 	element->child_navigation = string;
+	free(element->child_initiator);
+	element->child_initiator = copy;
 
 	/* Started at the next checkpoint (this one, unless one runs). */
 	return page_frames_checkpoint(page);

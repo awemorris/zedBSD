@@ -284,6 +284,7 @@ prelude_navigate_frame(
 	vm_value *result)
 {
 	struct bind_window *window;
+	const struct bind_window *navigator;
 	struct wb_buffer location;
 	int present;
 	int started;
@@ -303,7 +304,10 @@ prelude_navigate_frame(
 
 	/* The frame loads it at its next scan. */
 	started = 0;
-	status = bind_frame_navigate(window, wb_buffer_string(&location), location.length, &started);
+	navigator = window;
+	if (window->navigation_depth != 0U && window->navigator != NULL)
+		navigator = window->navigator;
+	status = bind_frame_navigate(window, bind_window_origin(navigator), wb_buffer_string(&location), location.length, &started);
 	wb_buffer_release(&location);
 	if (status != 0)
 		return status;
@@ -1492,7 +1496,7 @@ prelude_frame_navigate(
 	status = prelude_utf8_argument(args, count, 1, &location, &present);
 	started = 0;
 	if (status == 0 && present)
-		status = bind_frame_navigate(child, wb_buffer_string(&location), location.length, &started);
+		status = bind_frame_navigate(child, bind_window_origin(window), wb_buffer_string(&location), location.length, &started);
 	wb_buffer_release(&location);
 	if (status != 0)
 		return status;
@@ -1592,6 +1596,7 @@ prelude_navigation_call(
 	unsigned saved_sandbox;
 	int saved_activation;
 	int saved_relation;
+	const struct bind_window *saved_navigator;
 	int relation;
 	int status;
 
@@ -1607,6 +1612,8 @@ prelude_navigation_call(
 	saved_sandbox = window->navigator_sandbox;
 	saved_activation = window->navigator_activation;
 	saved_relation = window->navigator_relation;
+	saved_navigator = window->navigator;
+	window->navigator = source;
 	window->navigator_sandbox = source->sandbox;
 	window->navigator_activation = source->navigation_activation;
 	window->navigator_relation = relation;
@@ -1616,6 +1623,7 @@ prelude_navigation_call(
 	window->navigator_sandbox = saved_sandbox;
 	window->navigator_activation = saved_activation;
 	window->navigator_relation = saved_relation;
+	window->navigator = saved_navigator;
 	return status;
 }
 

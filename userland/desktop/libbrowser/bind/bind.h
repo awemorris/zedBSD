@@ -783,7 +783,8 @@ void bind_window_set_remote(struct bind_window *window, const struct bind_remote
 int bind_remote_deliver(struct bind_window *window, const struct bind_tape *tape, const char *origin, const char *target_origin, int source_kind,
     struct dom_element *source_element);
 int bind_frame_foreign(struct bind_window *parent, const char *url, size_t length);
-int bind_window_request_navigation(struct bind_window *window, const char *url, int replace);
+struct bind_origin;
+int bind_window_request_navigation(struct bind_window *window, const struct bind_origin *initiator, const char *url, int replace);
 /*
  * Writes the origin a window's requests are made from when it is not the page's own (*given 1): "null" for a document of
  * an opaque origin, or its web origin.  *given is 0 for the page's own window (of a web or file origin) and a document of the file profile.

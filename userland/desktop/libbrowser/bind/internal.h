@@ -420,6 +420,8 @@ struct bind_window {
 	unsigned navigator_sandbox;
 	int navigator_activation;
 	int navigator_relation;
+	/* The navigator itself, whose origin a document it navigates to about:blank takes. */
+	const struct bind_window *navigator;
 	/* How many navigation entries of the window are running; with none, the window is its own navigator. */
 	unsigned navigation_depth;
 	/* Whether this window's script is navigating another window on a user's activation (a click or a submission) right now. */
@@ -868,7 +870,7 @@ double bind_window_current_time(struct bind_window *window);
 struct bind_window *bind_window_frame_parent(struct bind_window *window);
 /* The generation of what the window's observers measure (its document's and those of the other documents their roots are in). */
 uint32_t bind_observer_generation(struct bind_window *window);
-int bind_frame_navigate(struct bind_window *window, const char *location, size_t length, int *started);
+int bind_frame_navigate(struct bind_window *window, const struct bind_origin *initiator, const char *location, size_t length, int *started);
 int bind_frame_top(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_frame_self(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_frame_closed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

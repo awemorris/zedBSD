@@ -679,11 +679,13 @@ bind_window_frame_parent(
 int
 bind_frame_navigate(
 	struct bind_window *window,
+	const struct bind_origin *initiator,
 	const char *location,
 	size_t length,
 	int *started)
 {
 	struct vm_string *string;
+	struct bind_origin *copy;
 
 	/* Only a connected frame can be pointed elsewhere. */
 	*started = 0;
@@ -694,7 +696,16 @@ bind_frame_navigate(
 	string = vm_string_from_utf8(window->realm->heap, location, length);
 	if (string == NULL)
 		return ENOMEM;
+	copy = NULL;
+	if (initiator != NULL) {
+		copy = malloc(sizeof(*copy));
+		if (copy == NULL)
+			return ENOMEM;
+		*copy = *initiator;
+	}
 	window->frame->child_navigation = string;
+	free(window->frame->child_initiator);
+	window->frame->child_initiator = copy;
 
 	/* Succeeded: the frame's next scan loads the location. */
 	*started = 1;

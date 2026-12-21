@@ -456,6 +456,8 @@ struct dom_element {
 	/* The source attribute as the last scan saw it, and where a script in the child navigated it (until the attribute changes). */
 	struct vm_string *child_attribute;
 	struct vm_string *child_navigation;
+	/* The origin of the window that navigated it there (the embedder's struct bind_origin, allocated; NULL: its document's window). */
+	void *child_initiator;
 	uint64_t child_epoch;
 	/* The epoch that installed a real child; an older context is not current fallback content. */
 	uint64_t child_loaded_epoch;
