@@ -65,7 +65,8 @@ page_link_at(
 		return 0;
 
 	/* The node under the point, as a click's target is found. */
-	node = layout_hit_node(&page->layout, (layout_unit)x * LAYOUT_UNIT, (layout_unit)y * LAYOUT_UNIT);
+	node = page_hit_svg(&page->layout, layout_hit_node(&page->layout, (layout_unit)x * LAYOUT_UNIT, (layout_unit)y * LAYOUT_UNIT),
+	    (layout_unit)x * LAYOUT_UNIT, (layout_unit)y * LAYOUT_UNIT);
 	if (node == NULL)
 		return 0;
 
@@ -80,6 +81,16 @@ page_link_at(
 		is_link = dom_element_is(node, DOM_NS_HTML, DOM_TAG_A);
 		if (is_link) {
 			attribute = dom_element_find_attribute((const struct dom_element *)node, DOM_NS_NONE, name);
+			if (attribute != NULL)
+				break;
+		}
+
+		/* So is an SVG <a> with an href, or else an xlink:href. */
+		if (node->type == DOM_ELEMENT && ((const struct dom_element *)node)->ns == DOM_NS_SVG &&
+		    vm_string_equal_ascii(((const struct dom_element *)node)->local_name, "a")) {
+			attribute = dom_element_find_attribute((const struct dom_element *)node, DOM_NS_NONE, name);
+			if (attribute == NULL)
+				attribute = dom_element_find_attribute((const struct dom_element *)node, DOM_NS_XLINK, name);
 			if (attribute != NULL)
 				break;
 		}
