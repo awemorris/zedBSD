@@ -701,6 +701,7 @@ int page_fonts_install(struct page *page);
 void page_fonts_fetch_wanted(struct page *page);
 int page_fonts_pending(const struct page *page);
 void page_fonts_release_held(struct page *page);
+int page_fonts_family_same(const void *left, const void *right);
 int page_fonts_load(void *context, struct dom_document *document, const struct css_canvas_font *font, const uint32_t *points, size_t count, int start, int *state);
 int page_fonts_pending_scope(const struct page *page, uint32_t scope);
 void page_fonts_release(struct page *page);

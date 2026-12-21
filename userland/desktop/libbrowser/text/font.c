@@ -117,6 +117,7 @@ static const unsigned char *font_table(const struct wb_buffer *data, const char 
 static int font_weight_distance(const struct text_composite *composite, int weight);
 static void font_want(struct text_system *system, int entry);
 static int font_range_contains(const struct text_family *family, uint32_t code_point);
+static int font_family_is(const struct text_system *system, const void *key, const void *family);
 static unsigned font_composite_find(struct text_system *system, int composite, uint32_t code_point, int *face_index);
 static unsigned font_own_find(struct text_system *system, const struct text_font *font, uint32_t code_point, int *face_index);
 
@@ -371,7 +372,7 @@ text_declare_face(
 	/* The composite of the same family, weights and style, or a new one. */
 	composite = NULL;
 	for (index = 0; index < system->composite_count; index++) {
-		if (system->composites[index].scope != scope || system->composites[index].family != family)
+		if (system->composites[index].scope != scope || !font_family_is(system, system->composites[index].family, family))
 			continue;
 		if (system->composites[index].weight_min != weight_min || system->composites[index].weight_max != weight_max)
 			continue;
@@ -594,7 +595,7 @@ text_select_family(
 	best_distance = 0;
 	for (index = 0; index < system->composite_count; index++) {
 		entry = &system->composites[index];
-		if (entry->scope != scope || entry->family != family || entry->live == 0)
+		if (entry->scope != scope || entry->live == 0 || !font_family_is(system, entry->family, family))
 			continue;
 
 		/* How well the composite fits. */
@@ -651,6 +652,20 @@ text_select_family(
 
 	/* The family has the composite. */
 	return 1;
+}
+
+/* Tells whether a composite's family key is the family asked for (the same key, or one the owner says names it). */
+static int
+font_family_is(
+	const struct text_system *system,
+	const void *key,
+	const void *family)
+{
+	if (key == family)
+		return 1;
+	if (system->family_same == NULL)
+		return 0;
+	return system->family_same(key, family);
 }
 
 /* Makes a declared face wanted when nothing has asked for it yet. */

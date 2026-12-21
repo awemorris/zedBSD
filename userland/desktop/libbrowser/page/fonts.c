@@ -88,6 +88,8 @@ static int fonts_add_face(struct page *page, struct dom_document *document, cons
 static int fonts_source_readable(const struct css_font_face *face, size_t index);
 static int fonts_url_ends(const struct vm_string *url, const char *ending);
 static int fonts_same(const struct page_font *left, const struct page_font *right);
+static uint16_t fonts_fold(uint16_t unit);
+static int fonts_family_units(const struct vm_string *family, const uint16_t *units, size_t length);
 static void fonts_start(struct page_font *font);
 static void fonts_next_source(struct page_font *font);
 static void fonts_read(struct page_font *font, const unsigned char *bytes, size_t length);
@@ -342,19 +344,15 @@ fonts_scan(
 {
 	struct page_font *face;
 	const struct page_font *best;
-	struct vm_string *family;
 	size_t member;
 	size_t index;
 
 	/* Each family's best composite, then its faces for the text. */
 	for (index = 0; index < font->family_count; index++) {
-		family = vm_atom_from_units(page->heap, font->family[index], font->family_length[index]);
-		if (family == NULL)
-			return ENOMEM;
 		best = NULL;
 		for (member = 0; member < page->fonts.count; member++) {
 			face = *(struct page_font **)wb_vector_at(&page->fonts, member);
-			if (face->scope != document->font_scope || face->family != family)
+			if (face->scope != document->font_scope || !fonts_family_units(face->family, font->family[index], font->family_length[index]))
 				continue;
 			if (best == NULL || (face->italic == font->italic && best->italic != font->italic) ||
 			    (face->italic == best->italic && fonts_weight_distance(face, font->weight) < fonts_weight_distance(best, font->weight)))
@@ -364,7 +362,7 @@ fonts_scan(
 			continue;
 		for (member = 0; member < page->fonts.count; member++) {
 			face = *(struct page_font **)wb_vector_at(&page->fonts, member);
-			if (face->scope != best->scope || face->family != best->family || face->italic != best->italic)
+			if (face->scope != best->scope || !page_fonts_family_same(face->family, best->family) || face->italic != best->italic)
 				continue;
 			if (face->weight_min != best->weight_min || face->weight_max != best->weight_max)
 				continue;
@@ -801,7 +799,7 @@ fonts_same(
 	size_t index;
 	int differs;
 
-	if (left->scope != right->scope || left->family != right->family || left->italic != right->italic)
+	if (left->scope != right->scope || !page_fonts_family_same(left->family, right->family) || left->italic != right->italic)
 		return 0;
 	if (left->weight_min != right->weight_min || left->weight_max != right->weight_max)
 		return 0;
@@ -888,6 +886,60 @@ fonts_start(
 
 	/* The page was laid out before this font was read: it is laid out again. */
 	page->fonts_generation++;
+}
+
+/* An ASCII upper-case letter as its lower case (a family name is matched ignoring ASCII case). */
+static uint16_t
+fonts_fold(
+	uint16_t unit)
+{
+	if (unit >= 'A' && unit <= 'Z')
+		return (uint16_t)(unit + 0x20U);
+	return unit;
+}
+
+/*
+ * Tells whether two families (atoms: the text system's keys of the page's
+ * faces) name one family, ignoring ASCII case.
+ */
+int
+page_fonts_family_same(
+	const void *left,
+	const void *right)
+{
+	const struct vm_string *one;
+	const struct vm_string *other;
+	size_t index;
+
+	if (left == right)
+		return 1;
+	one = left;
+	other = right;
+	if (one->length != other->length)
+		return 0;
+	for (index = 0; index < one->length; index++) {
+		if (fonts_fold(vm_string_at(one, index)) != fonts_fold(vm_string_at(other, index)))
+			return 0;
+	}
+	return 1;
+}
+
+/* Tells whether a family (an atom) is the one a font's text names, ignoring ASCII case. */
+static int
+fonts_family_units(
+	const struct vm_string *family,
+	const uint16_t *units,
+	size_t length)
+{
+	size_t index;
+
+	if (family->length != length)
+		return 0;
+	for (index = 0; index < length; index++) {
+		if (fonts_fold(vm_string_at(family, index)) != fonts_fold(units[index]))
+			return 0;
+	}
+	return 1;
 }
 
 /* Goes on to a font's next source, which waits to be fetched; with none left the font failed. */

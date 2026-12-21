@@ -1251,6 +1251,7 @@ page_open_fonts(
 	}
 	if (error != 0)
 		return error;
+	page->text.family_same = page_fonts_family_same;
 
 	/* Succeeded: the fonts are open. */
 	page->text_open = 1;
