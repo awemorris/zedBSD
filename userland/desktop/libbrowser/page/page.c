@@ -113,6 +113,10 @@ static int page_xhtml_inline_scripts(struct page *page);
 static int page_xhtml_script_eligible(const struct dom_node *node, const struct dom_document *document);
 static int page_load_document(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
 static int page_parse_html(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
+static int page_parse_start(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length, int *pieces);
+static int page_parse_feed(struct page *page, const unsigned char *bytes, size_t end);
+static int page_parse_end(struct page *page, const unsigned char *bytes, size_t length);
+static int page_location_note(struct page *page, const char *location);
 static int page_load_html_typed(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
 static int page_finish_html(struct page *page, int started);
 static int page_file_xhtml(const char *path);
@@ -261,6 +265,9 @@ page_destroy(
 	if (page == NULL)
 		return;
 
+	/* A parse that was not ended goes first (its parser reads the document the heap frees). */
+	page_load_abort(page);
+
 	/* Frees the display list, the layout, the fonts and the style engine, then every cell with the heap. */
 	if (page->painted)
 		paint_release(&page->paint);
@@ -353,53 +360,236 @@ page_parse_html(
 	const char *mime,
 	size_t mime_length)
 {
+	int pieces;
+	int error;
+
+	/* The parse in one piece: it starts, takes all the bytes and ends. */
+	error = page_parse_start(page, bytes, length, mime, mime_length, &pieces);
+	if (error == 0)
+		error = page_parse_end(page, bytes, length);
+	if (error != 0)
+		page_load_abort(page);
+	return error;
+}
+
+/*
+ * Starts the parse of an HTML document: decides the encoding it is read in
+ * (from all its bytes), and makes the parser that takes the text as
+ * page_parse_feed gives it.  *pieces says whether the text may be given in
+ * pieces cut before a "<": that reads the same as the whole only in the
+ * encodings that decode a prefix of the bytes the way they decode them all
+ * (UTF-8, the single-byte ones, and the two-byte ones whose second byte is
+ * never a "<", where a first byte before one is an error either way), not in
+ * GBK and gb18030 (a broken four-byte sequence reads differently), ISO-2022-JP
+ * (it keeps its state) nor UTF-16.
+ */
+static int
+page_parse_start(
+	struct page *page,
+	const unsigned char *bytes,
+	size_t length,
+	const char *mime,
+	size_t mime_length,
+	int *pieces)
+{
 	struct html_parser *parser;
-	struct wb_units units;
+	size_t skip;
 	int encoding;
-	int used;
+	int marked;
 	int error;
 
 	/* The document's bytes are in hand, which a document read at once reports as its first bytes. */
 	page->fetched_us = wb_stats_now_us();
 
-	/* Decodes the text in the encoding the document is in; a byte order mark wins and is dropped. */
+	/* The encoding the document is in; a byte order mark wins (the decoder drops it). */
 	encoding = html_encoding_determine(bytes, length, mime, mime_length, WB_ENCODING_NONE);
-	wb_units_init(&units);
-	error = wb_encoding_decode(encoding, bytes, length, &units, &used);
-	if (error != 0) {
-		wb_units_release(&units);
-		return error;
-	}
+	marked = wb_encoding_bom(bytes, length, &skip);
+	if (marked != WB_ENCODING_NONE)
+		encoding = marked;
+	if (!wb_encoding_decodes(encoding))
+		encoding = WB_ENCODING_UTF_8;
+	page->parse_encoding = encoding;
+	page->parse_fed = 0;
 
 	/* The scripts the parser runs see the encoding as document.characterSet. */
-	page->document->character_set = used;
+	page->document->character_set = encoding;
+	*pieces = encoding == WB_ENCODING_UTF_8 || encoding == WB_ENCODING_X_USER_DEFINED ||
+	    encoding == WB_ENCODING_BIG5 || encoding == WB_ENCODING_EUC_JP || encoding == WB_ENCODING_SHIFT_JIS || encoding == WB_ENCODING_EUC_KR ||
+	    (encoding >= WB_ENCODING_SINGLE_BYTE_FIRST && encoding < WB_ENCODING_SINGLE_BYTE_FIRST + WB_ENCODING_SINGLE_BYTE_COUNT);
 
 	/* Parses the text into the document, with scripting unless its sandbox forbids scripts: each script runs when the parser reaches its end. */
 	error = html_parser_create(&parser, page->document, (page->window->sandbox & BIND_SANDBOX_SCRIPTS) == 0);
-	if (error != 0) {
-		wb_units_release(&units);
+	if (error != 0)
 		return error;
-	}
 
 	/* The page runs the scripts the parser reaches. */
 	html_parser_set_script_hook(parser, page_run_script_element, page);
 	page->parser = parser;
 
-	/* Feeds it all and finishes. */
-	error = html_parser_feed(parser, units.data, units.length);
-	if (error == 0)
-		error = html_parser_finish(parser);
-	page->parser = NULL;
-	html_parser_destroy(parser);
+	/* Succeeded: the parser waits for the text. */
+	return 0;
+}
+
+/* Gives the parser the text of the bytes up to end that it was not given yet (bytes is the whole document). */
+static int
+page_parse_feed(
+	struct page *page,
+	const unsigned char *bytes,
+	size_t end)
+{
+	struct wb_units units;
+	int used;
+	int error;
+
+	/* Nothing new (an empty document is still given, once, as an empty text). */
+	if (end == page->parse_fed && end != 0)
+		return 0;
+
+	/* The new bytes in the encoding the document is in. */
+	wb_units_init(&units);
+	error = wb_encoding_decode(page->parse_encoding, bytes + page->parse_fed, end - page->parse_fed, &units, &used);
+	if (error != 0) {
+		wb_units_release(&units);
+		return error;
+	}
+
+	/* The parser reads them, running the scripts it reaches. */
+	page->parse_fed = end;
+	error = html_parser_feed(page->parser, units.data, units.length);
 	wb_units_release(&units);
+	return error;
+}
+
+/* Gives the parser the rest of the document and finishes the parse, which ends. */
+static int
+page_parse_end(
+	struct page *page,
+	const unsigned char *bytes,
+	size_t length)
+{
+	struct html_parser *parser;
+	int error;
+
+	/* The rest, then the end of the input. */
+	error = page_parse_feed(page, bytes, length);
+	if (error == 0)
+		error = html_parser_finish(page->parser);
 	if (error != 0)
 		return error;
+
+	/* The parser is done with. */
+	parser = page->parser;
+	page->parser = NULL;
+	html_parser_destroy(parser);
 
 	/* The time the parse ended, for the view's marks. */
 	page->parse_end_us = wb_stats_now_us();
 
 	/* Succeeded: the document is parsed. */
 	return 0;
+}
+
+/*
+ * Starts loading an HTML document as page_load_begin does, but gives its
+ * text to the parser as the caller asks (page_load_feed), so that the
+ * parse can go as far as the resources it has by now and wait for the
+ * others.  The location, the bytes (copied) and the Content-Type are as
+ * page_load_begin takes them; an XHTML document is not loaded this way
+ * (EINVAL).  *pieces says whether the bytes may be fed in pieces cut before
+ * a "<"; when not, the whole of them is fed at once.  The parse ends with
+ * page_load_end; a page destroyed before is aborted.
+ */
+int
+page_load_start(
+	struct page *page,
+	const unsigned char *bytes,
+	size_t length,
+	const char *location,
+	const char *mime,
+	size_t mime_length,
+	int *pieces)
+{
+	enum dom_document_content content;
+	int error;
+
+	/* An XHTML document is loaded whole. */
+	*pieces = 0;
+	if (mime != NULL) {
+		error = page_document_content(mime, mime_length, &content);
+		if (error == 0 && content == DOM_CONTENT_XHTML)
+			return EINVAL;
+	}
+
+	/* The location. */
+	error = page_location_note(page, location);
+	if (error != 0)
+		return error;
+
+	/* The parser, and the bytes it will be given from. */
+	error = page_parse_start(page, bytes, length, mime, mime_length, pieces);
+	if (error != 0)
+		return error;
+	error = wb_buffer_append(&page->parse_source, bytes, length);
+	if (error != 0) {
+		page_load_abort(page);
+		return error;
+	}
+
+	/* Succeeded: no byte was fed yet. */
+	return 0;
+}
+
+/*
+ * Gives the parser the bytes of the document up to end (a byte before a
+ * "<" when the bytes are fed in pieces), and starts loading the sheets it
+ * links so far.  The scripts the parser reaches run.
+ */
+int
+page_load_feed(
+	struct page *page,
+	size_t end)
+{
+	int error;
+
+	/* No parse under way, or a place past the document. */
+	if (page->parser == NULL)
+		return EINVAL;
+	if (end > page->parse_source.length)
+		end = page->parse_source.length;
+	error = page_parse_feed(page, page->parse_source.data, end);
+	if (error != 0)
+		return error;
+	return page_update_styles(page);
+}
+
+/* Gives the parser the rest of the document, ends the parse, and starts loading the sheets it links. */
+int
+page_load_end(
+	struct page *page)
+{
+	int error;
+
+	/* No parse under way. */
+	if (page->parser == NULL)
+		return EINVAL;
+	error = page_parse_end(page, page->parse_source.data, page->parse_source.length);
+	if (error != 0)
+		return error;
+	wb_buffer_release(&page->parse_source);
+	return page_update_styles(page);
+}
+
+/* Gives up the parse under way, if any (the document stays as far as it came). */
+void
+page_load_abort(
+	struct page *page)
+{
+	/* The parser, and the bytes it was to be given. */
+	if (page->parser != NULL) {
+		html_parser_destroy(page->parser);
+		page->parser = NULL;
+	}
+	wb_buffer_release(&page->parse_source);
 }
 
 /*
@@ -492,6 +682,19 @@ page_origin_note(
 	return 0;
 }
 
+/* Takes the location a document is fetched from as the page's, and fixes the origin from it. */
+static int
+page_location_note(
+	struct page *page,
+	const char *location)
+{
+	free(page->base);
+	page->base = strdup(location);
+	if (page->base == NULL)
+		return ENOMEM;
+	return page_origin_note(page);
+}
+
 /*
  * Loads an HTML document from its bytes, as fetched from a location (the
  * page's location for its links, scripts and images).
@@ -546,11 +749,7 @@ page_load_begin(
 
 	/* The location. */
 	*finish = 0;
-	free(page->base);
-	page->base = strdup(location);
-	if (page->base == NULL)
-		return ENOMEM;
-	error = page_origin_note(page);
+	error = page_location_note(page, location);
 	if (error != 0)
 		return error;
 
@@ -1905,7 +2104,171 @@ page_animations_walk(
 	}
 }
 
-/* Starts and stops the animation events for the elements the layout shows animated. */
+/* Counts the items of a comma-separated list of a transition longhand. */
+static size_t
+page_transition_count(
+	const struct vm_string *list)
+{
+	size_t index;
+	size_t count;
+
+	if (list == NULL || list->length == 0U)
+		return 0U;
+	count = 1U;
+	for (index = 0; index < list->length; index++) {
+		if (vm_string_at(list, index) == ',')
+			count++;
+	}
+	return count;
+}
+
+/* Copies an item (by its number; past the last the list repeats) of the list as ASCII, without the whitespace around it. */
+static int
+page_transition_item(
+	const struct vm_string *list,
+	size_t number,
+	char *text,
+	size_t size)
+{
+	size_t index;
+	size_t current;
+	size_t used;
+	uint16_t unit;
+
+	if (page_transition_count(list) == 0U)
+		return 0;
+	number %= page_transition_count(list);
+	current = 0U;
+	used = 0U;
+	for (index = 0; index < list->length; index++) {
+		unit = vm_string_at(list, index);
+		if (unit == ',') {
+			current++;
+			continue;
+		}
+		if (current != number || unit == ' ' || unit > 0x7eU)
+			continue;
+		if (used + 1U >= size)
+			return 0;
+		text[used++] = (char)unit;
+	}
+	text[used] = '\0';
+	return used > 0U;
+}
+
+/* Reads a time of a list (by the item's number) in seconds; the default when the list has none. */
+static double
+page_transition_time(
+	const struct vm_string *list,
+	size_t number,
+	double fallback)
+{
+	char text[32];
+	char *end;
+	double value;
+
+	if (list == NULL || !page_transition_item(list, number, text, sizeof(text)))
+		return fallback;
+	value = strtod(text, &end);
+	if (end == text)
+		return fallback;
+	if (end[0] == 'm' && end[1] == 's')
+		value /= 1000.0;
+	return value;
+}
+
+/* Tells the prelude the key of one property of an element that has a transition (a name the engine does not report has none). */
+static void
+page_transition_property(
+	struct page *page,
+	const struct layout_box *box,
+	const char *name,
+	double delay,
+	double duration)
+{
+	double key;
+
+	if (bind_computed_key(box->style, name, &key))
+		bind_transition_sync(page->window, 1, (struct dom_element *)box->node, name, key, delay * 1000.0, duration * 1000.0);
+}
+
+/* Tells the prelude the properties of an element's transition (the longhands a name stands for: all, margin and padding give theirs). */
+static void
+page_transition_names(
+	struct page *page,
+	const struct layout_box *box,
+	const char *name,
+	double delay,
+	double duration)
+{
+	static const char *const everything[] = {
+		"opacity", "transform", "color", "background-color", "visibility", "width", "height", "top", "right", "bottom", "left",
+		"margin-top", "margin-right", "margin-bottom", "margin-left", "padding-top", "padding-right", "padding-bottom", "padding-left", NULL
+	};
+	static const char *const sides[] = { "top", "right", "bottom", "left" };
+	char longhand[32];
+	size_t index;
+
+	if (strcmp(name, "none") == 0)
+		return;
+	if (strcmp(name, "all") == 0) {
+		for (index = 0; everything[index] != NULL; index++)
+			page_transition_property(page, box, everything[index], delay, duration);
+		return;
+	}
+	if (strcmp(name, "margin") == 0 || strcmp(name, "padding") == 0) {
+		for (index = 0; index < 4U; index++) {
+			snprintf(longhand, sizeof(longhand), "%s-%s", name, sides[index]);
+			page_transition_property(page, box, longhand, delay, duration);
+		}
+		return;
+	}
+	page_transition_property(page, box, name, delay, duration);
+}
+
+/*
+ * Tells the prelude which properties of the boxes have a transition (a duration and a delay that make a positive time), with a key of
+ * each one's value now; the prelude starts the transition events when a key changes.
+ */
+static void
+page_transitions_walk(
+	struct page *page,
+	const struct layout_box *box,
+	int depth)
+{
+	const struct layout_box *child;
+	char name[64];
+	size_t count;
+	size_t index;
+	size_t durations;
+	double duration;
+	double delay;
+
+	if (depth > LAYOUT_DEPTH_MAX)
+		return;
+	for (child = box; child != NULL; child = child->next) {
+		if (child->node != NULL && child->node->type == DOM_ELEMENT && !child->vt_tree && child->continuation == 0 &&
+		    child->style->transition_duration != NULL) {
+			durations = page_transition_count(child->style->transition_duration);
+			count = child->style->transition_property == NULL ? 1U : page_transition_count(child->style->transition_property);
+			if (durations == 0U)
+				count = 0U;
+			for (index = 0; index < count; index++) {
+				duration = page_transition_time(child->style->transition_duration, index, 0.0);
+				delay = page_transition_time(child->style->transition_delay, index, 0.0);
+				if (duration < 0.0 || duration + delay <= 0.0)
+					continue;
+				if (child->style->transition_property == NULL)
+					page_transition_names(page, child, "all", delay, duration);
+				else if (page_transition_item(child->style->transition_property, index, name, sizeof(name)))
+					page_transition_names(page, child, name, delay, duration);
+			}
+		}
+		page_transitions_walk(page, child->first_child, depth + 1);
+	}
+}
+
+/* Starts and stops the animation and transition events for the elements the layout shows animated. */
 static void
 page_animations_sync(
 	struct page *page)
@@ -1915,6 +2278,9 @@ page_animations_sync(
 	bind_animation_sync(page->window, 0, NULL, NULL, 0.0, 0.0, 0.0);
 	page_animations_walk(page, page->layout.root, 0);
 	bind_animation_sync(page->window, 2, NULL, NULL, 0.0, 0.0, 0.0);
+	bind_transition_sync(page->window, 0, NULL, NULL, 0.0, 0.0, 0.0);
+	page_transitions_walk(page, page->layout.root, 0);
+	bind_transition_sync(page->window, 2, NULL, NULL, 0.0, 0.0, 0.0);
 }
 
 /*
