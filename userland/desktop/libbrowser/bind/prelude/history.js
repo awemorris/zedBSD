@@ -711,13 +711,30 @@
       });
     }
 
+    // A javascript: URL runs the rest of the URL, percent-decoded, as a script of this window in a task of its own
+    // (no navigate event).  A string it yields would become the document's content; that is not done here.
+    var evaluate = g.eval;
+    function percentDecode(s) {
+      return s.replace(/(?:%[0-9A-Fa-f]{2})+/g, function (m) {
+        var bytes, i;
+        try { return decodeURIComponent(m); } catch (e) { /* bytes that are not UTF-8 are decoded with replacement characters */ }
+        bytes = new Uint8Array(m.length / 3);
+        for (i = 0; i < bytes.length; i++) bytes[i] = parseInt(m.substr(i * 3 + 1, 2), 16);
+        return new TextDecoder().decode(bytes);
+      });
+    }
+    function runJavascriptURL(url) {
+      var source = percentDecode(url.slice(url.indexOf(':') + 1));
+      setTimeout(function () { evaluate(source); }, 0);
+    }
+
     // The navigate algorithm for a URL: a fragment of this document is navigated to here; another document only
     // gets its navigate event.
     function navigateTo(url, o) {
       var handling = o.history, now = docURL(), f;
       if (o.sourceElement === undefined && g.__zedSource) { o.sourceElement = g.__zedSource; delete g.__zedSource; }
       if (o.formData === undefined && g.__zedForm) { o.formData = g.__zedForm; delete g.__zedForm; }
-      if (/^javascript:/i.test(url)) return;
+      if (/^javascript:/i.test(url)) { runJavascriptURL(url); return; }
       // A page that is not a local file cannot navigate to one.
       if (/^file:/i.test(url) && !/^file:/i.test(now)) return;
       if (handling === 'auto') handling = url === now ? 'replace' : 'push';
@@ -1130,6 +1147,8 @@
         // A user's click with no window to open it in opens it in place of the top-level page, as there is no new window here: a sandbox
         // must allow popups, and the top's navigation too (allow-popups-to-escape-sandbox only spares a new window the sandbox, and the
         // top-level page is not a new window).
+        // A script URL is not a page to open in place of the top-level page: it runs in the window it is navigated in, and there is none.
+        if (!w && user && /^javascript:/i.test(u)) return false;
         if (!w && user) {
           if (f & SANDBOX_POPUPS) return popupRefused("the request was made in a sandboxed frame whose 'allow-popups' permission is not set", u);
           if (!topAllowed(true)) return popupRefused("there is no new window to open it in, and the sandboxed frame's 'allow-top-navigation' or 'allow-top-navigation-by-user-activation' permission, which opening it in place of the top-level page needs, is not set", u);
@@ -1365,7 +1384,7 @@
       target = native.elementTarget(link, null);
       u = resolveURL(href);
       if (u === null) return;
-      download = !svg && link.hasAttribute('download') ? link.getAttribute('download') : null;
+      download = !svg && link.hasAttribute('download') && !/^javascript:/i.test(u) ? link.getAttribute('download') : null;
       if (download !== null) {
         fireNavigate({ type: 'push', url: u, navState: null, sameDocument: false, sourceElement: link, downloadRequest: download });
         return;
@@ -1409,7 +1428,8 @@
         if (data === undefined) return;
         if (method !== 'post') {
           query = data ? native.formQuery(form, Array.from(data, function (e) { return [e[0], typeof e[1] === 'string' ? e[1] : e[1].name]; })) : '';
-          u = withQuery(u, query);
+          // A javascript: action runs as it is: the entries are not a query on a script.
+          if (!/^javascript:/i.test(u)) u = withQuery(u, query);
           data = null;
         }
         setTimeout(function () { navigateTarget(target, u, submitter || form, data, user === true); }, 0);
@@ -1421,7 +1441,7 @@
       handling = native.loadEnded() ? 'auto' : 'replace';
       if (method !== 'post') {
         query = data ? native.formQuery(form, Array.from(data, function (e) { return [e[0], typeof e[1] === 'string' ? e[1] : e[1].name]; })) : '';
-        u = withQuery(u, query);
+        if (!/^javascript:/i.test(u)) u = withQuery(u, query);
         data = null;
       }
       setTimeout(function () { navigateTo(u, { history: handling, navState: null, sourceElement: source, formData: data }); }, 0);
