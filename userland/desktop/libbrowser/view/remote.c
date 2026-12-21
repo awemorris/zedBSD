@@ -129,6 +129,7 @@ struct remote_entry {
 /* What waits for the view's agent. */
 enum remote_up_kind {
 	REMOTE_UP_MESSAGE,
+	REMOTE_UP_NAME,
 	REMOTE_UP_NAVIGATE,
 	REMOTE_UP_LOADED,
 	REMOTE_UP_PORT,
@@ -314,6 +315,7 @@ static int child_port_move(void *context, uint64_t id, int64_t next);
 static int child_port_claim(void *context, struct bind_window *window, uint64_t id, int64_t *next);
 static void child_port_close(void *context, uint64_t id);
 static void child_port_forget(void *context, struct bind_window *window);
+static int child_name(void *context, const char *utf8, size_t length);
 static int remote_route_view(void *context, void *runner, uint64_t id, int64_t seq, struct bind_tape *tape, int bounded);
 static int remote_route_frame(void *context, uint64_t frame, uint64_t id, int64_t seq, struct bind_tape *tape, int bounded);
 static void remote_forget_page(struct view_remote *remote);
@@ -355,6 +357,7 @@ static char *remote_strdup(const char *text, size_t length);
 const struct bind_remote_calls view_remote_parent_calls = {
 	remote_post,
 	remote_navigate,
+	NULL,
 	remote_info,
 	remote_frame_number,
 	remote_port_open,
@@ -373,6 +376,7 @@ const struct bind_remote_calls view_remote_parent_calls = {
 static const struct bind_remote_calls remote_child_calls = {
 	child_post,
 	child_navigate,
+	child_name,
 	child_info,
 	child_frame_number,
 	child_port_open,
@@ -1116,6 +1120,7 @@ view_remotes_deliver(
 	struct bind_remote_source source;
 	struct dom_element *element;
 	struct vm_agent *agent;
+	struct vm_string *name;
 	size_t index;
 	size_t kept;
 	int pushed;
@@ -1199,6 +1204,15 @@ view_remotes_deliver(
 				delivered = 0;
 			}
 
+			break;
+		case REMOTE_UP_NAME:
+			name = vm_string_from_utf8(element->node.document->heap, up->url, strlen(up->url));
+			if (name == NULL) {
+				error = ENOMEM;
+				break;
+			}
+			element->frame_name = name;
+			element->frame_named = 1;
 			break;
 		case REMOTE_UP_NAVIGATE:
 			remote_initiator(up->origin, &initiator);
@@ -1874,6 +1888,28 @@ child_navigate(
 		free(up.referrer);
 		return ENOMEM;
 	}
+	return remote_up(remote, &up);
+}
+
+/* A frame's window names itself (window.name): its element keeps the name, which the frame's next documents are given. */
+static int
+child_name(
+	void *context,
+	const char *utf8,
+	size_t length)
+{
+	struct view_remote *remote;
+	struct remote_up up;
+
+	/* The entry, to the iframe's agent behind the frame's navigations asked later. */
+	remote = context;
+	memset(&up, 0, sizeof(up));
+	up.kind = REMOTE_UP_NAME;
+	up.target = BIND_REMOTE_CHILD;
+	bind_tape_init(&up.tape);
+	up.url = remote_strdup(utf8, length);
+	if (up.url == NULL)
+		return ENOMEM;
 	return remote_up(remote, &up);
 }
 
