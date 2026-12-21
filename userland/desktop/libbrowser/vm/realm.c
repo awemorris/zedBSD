@@ -208,13 +208,37 @@ realm_job_owner(
 
 /*
  * Adds a callback microtask to the end of the agent's queue for the next
- * checkpoint.  The microtask runs in the realm of the function it calls.
+ * checkpoint.  The microtask runs in the realm of the function it calls;
+ * the script that runs now is its incumbent.
  */
 int
 vm_enqueue_job(
 	struct vm_realm *realm,
 	vm_value callback,
 	vm_value argument)
+{
+	int error;
+
+	/* The incumbent is the one of now. */
+	error = vm_enqueue_job_from(realm, callback, argument, vm_incumbent_realm(realm->heap));
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the job waits for the next checkpoint. */
+	return 0;
+}
+
+/*
+ * Adds a callback microtask as vm_enqueue_job does, with the incumbent the
+ * caller took earlier (NULL for none): a promise's reaction keeps the one of
+ * when it was added, not of when the promise settled.
+ */
+int
+vm_enqueue_job_from(
+	struct vm_realm *realm,
+	vm_value callback,
+	vm_value argument,
+	struct vm_realm *incumbent)
 {
 	struct vm_job job;
 	int error;
@@ -231,6 +255,7 @@ vm_enqueue_job(
 	job.callback = callback;
 	job.argument = argument;
 	job.realm = realm_job_owner(realm, callback);
+	job.incumbent = incumbent;
 	error = wb_vector_push(&realm->heap->jobs, &job);
 	if (error != 0)
 		return error;
@@ -252,6 +277,9 @@ vm_jobs_init(
 	wb_vector_init(&heap->rejecting, sizeof(struct vm_realm *));
 	heap->jobs_running = 0;
 	heap->jobs_generation = 0;
+	heap->running = NULL;
+	heap->incumbent = NULL;
+	heap->incumbent_floor = NULL;
 }
 
 /*
@@ -285,6 +313,8 @@ vm_jobs_trace(
 		vm_heap_mark_value(heap, job->argument);
 		if (job->realm != NULL && job->realm->managed)
 			vm_heap_mark(heap, &job->realm->cell);
+		if (job->incumbent != NULL && job->incumbent->managed)
+			vm_heap_mark(heap, &job->incumbent->cell);
 	}
 
 	/* The realms whose rejections the end of the checkpoint reports. */
@@ -398,6 +428,8 @@ realm_jobs_forget(
 		job = wb_vector_at(&realm->heap->jobs, index);
 		if (job->realm == realm)
 			job->realm = NULL;
+		if (job->incumbent == realm)
+			job->incumbent = NULL;
 	}
 
 	/* It is not waiting to report rejections. */
@@ -497,6 +529,8 @@ vm_run_jobs(
 	struct vm_realm *owner;
 	struct vm_job *queued;
 	struct vm_job job;
+	struct vm_realm *saved_incumbent;
+	struct interpreter *saved_floor;
 	vm_value ignored;
 	struct vm_cell *cell;
 	size_t next;
@@ -537,12 +571,22 @@ vm_run_jobs(
 				is_promise_job = 1;
 		}
 
-		/* Runs the job in its own realm: a promise's, or a function to call. */
+		/* Runs the job in its own realm: a promise's, or a function to call; the script that queued it is the incumbent. */
+		/*
+		 * heap->incumbent is not marked: the job's entry stays in the queue, which is, until the checkpoint ends.  A
+		 * checkpoint runs only with no script running, so the floor is NULL here unless one ever runs inside a run.
+		 */
+		saved_incumbent = heap->incumbent;
+		saved_floor = heap->incumbent_floor;
+		heap->incumbent = job.incumbent;
+		heap->incumbent_floor = heap->running;
 		if (is_promise_job) {
 			status = vm_promise_run_job(owner, job.callback, job.argument);
 		} else {
 			status = vm_call(owner, job.callback, VM_VALUE_UNDEFINED, &job.argument, 1, &ignored);
 		}
+		heap->incumbent = saved_incumbent;
+		heap->incumbent_floor = saved_floor;
 
 		/* An exception is reported and cleared; running out of memory or a request to end ends the checkpoint. */
 		if (status == VM_THROWN) {

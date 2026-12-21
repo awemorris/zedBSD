@@ -1063,6 +1063,7 @@ int bind_scroll_to_fragment(struct bind_window *window, const struct wb_buffer *
 
 /* The window and the shared helpers (window.c). */
 struct bind_window *bind_window_of(struct vm_realm *realm);
+struct bind_window *bind_window_incumbent(struct vm_realm *realm);
 int bind_window_set_target_name(struct bind_window *window, const char *utf8, size_t length);
 int bind_window_install(struct bind_window *window);
 int bind_throw_illegal(struct vm_realm *realm);

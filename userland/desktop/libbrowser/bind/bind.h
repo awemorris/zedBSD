@@ -149,20 +149,23 @@ struct bind_box {
 
 /*
  * What the window asks of its host for Web Storage: the
- * items of a storage area of the page's origin, keys and values in UTF-16.
+ * items of a storage area of an origin, keys and values in UTF-16.
+ * origin is the origin of the window's document, a tuple or the file profile
+ * (the window refuses an opaque one before it asks); NULL stands for the page's own.
  * key reports the index-th key in the host's order (found is 0 past the
  * last); get reports a key's value (found is 0 for a key not there); set
  * reports ENOSPC when the item would take the origin past its quota; each
  * reports ENOMEM when memory runs out. The Window borrows this immutable
  * callback table for its lifetime; returned units are appended to caller storage.
  */
+struct bind_origin;
 struct bind_storage_calls {
-	int (*length)(void *context, int area, size_t *count);
-	int (*key)(void *context, int area, size_t index, struct wb_units *key, int *found);
-	int (*get)(void *context, int area, const uint16_t *key, size_t key_length, struct wb_units *value, int *found);
-	int (*set)(void *context, int area, const uint16_t *key, size_t key_length, const uint16_t *value, size_t value_length);
-	int (*remove)(void *context, int area, const uint16_t *key, size_t key_length);
-	int (*clear)(void *context, int area);
+	int (*length)(void *context, const struct bind_origin *origin, int area, size_t *count);
+	int (*key)(void *context, const struct bind_origin *origin, int area, size_t index, struct wb_units *key, int *found);
+	int (*get)(void *context, const struct bind_origin *origin, int area, const uint16_t *key, size_t key_length, struct wb_units *value, int *found);
+	int (*set)(void *context, const struct bind_origin *origin, int area, const uint16_t *key, size_t key_length, const uint16_t *value, size_t value_length);
+	int (*remove)(void *context, const struct bind_origin *origin, int area, const uint16_t *key, size_t key_length);
+	int (*clear)(void *context, const struct bind_origin *origin, int area);
 };
 
 /*

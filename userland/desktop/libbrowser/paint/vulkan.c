@@ -17,9 +17,10 @@
  * to) gives the CPU renderer's picture.  The instances are drawn in the
  * list's order in one call, and Vulkan blends them in that order.  The
  * hole of a video layer is an instance too, drawn by a second pipeline
- * (the same without blending), so the instances around it are drawn in
- * calls of their own.  A filtered group is drawn apart by the CPU renderer
- * and staged as an image of the atlas.
+ * (the same with a blend that keeps the target by one minus the hole's
+ * alpha), so the instances around it are drawn in calls of their own.  A
+ * filtered group is drawn apart by the CPU renderer and staged as an image
+ * of the atlas.
  */
 
 #include "paint/gpu.h"
@@ -60,7 +61,9 @@ _Static_assert(PAINT_GPU_ATLAS_SIZE == 2048U, "paint/shaders/display.frag names 
  * place with the kind (u, v in texels, kind, unused), and for an image
  * the unclipped rectangle's top left with its texels to a pixel (x, y,
  * scale x, scale y) and its size in texels (width, height, unused,
- * unused).
+ * unused), and the rounded clip that cuts it: its rectangle in pixels
+ * (right not past left: none) and its corners' horizontal and vertical
+ * radii (top left, top right, bottom right, bottom left).
  */
 struct gpu_instance {
 	float rect[4];
@@ -68,6 +71,9 @@ struct gpu_instance {
 	float atlas[4];
 	float source[4];
 	float texels[4];
+	float clip[4];
+	float radius_x[4];
+	float radius_y[4];
 };
 
 /*
@@ -149,6 +155,7 @@ static int gpu_slots_grow(struct paint_gpu *gpu);
 static void gpu_atlas_reset(struct paint_gpu *gpu);
 static int gpu_atlas_empty(const struct paint_gpu *gpu);
 static void gpu_color(uint32_t color, float *out);
+static void gpu_round(struct gpu_instance *instance, const struct paint_clip *clip);
 static void gpu_record(struct paint_gpu *gpu, VkCommandBuffer commands, VkFramebuffer framebuffer, VkExtent2D extent, uint32_t canvas);
 static VkResult gpu_submit_commands(VkDevice device, VkQueue queue, VkCommandBuffer command, VkFence fence, VkSemaphore wait, VkSemaphore signal, const char **operation);
 static VkResult offscreen_device(struct paint_offscreen *offscreen);
@@ -1094,7 +1101,7 @@ gpu_pipeline(
 	VkPipelineLayoutCreateInfo layout;
 	VkPipelineShaderStageCreateInfo stages[2];
 	VkVertexInputBindingDescription bindings[1];
-	VkVertexInputAttributeDescription attributes[6];
+	VkVertexInputAttributeDescription attributes[9];
 	VkPipelineVertexInputStateCreateInfo input;
 	VkPipelineInputAssemblyStateCreateInfo assembly;
 	VkPipelineViewportStateCreateInfo viewport;
@@ -1144,15 +1151,15 @@ gpu_pipeline(
 	stages[1].module = fragment;
 	stages[1].pName = "main";
 
-	/* One binding: a vertex is its corner (a vec4) and its item's five vec4. */
+	/* One binding: a vertex is its corner (a vec4) and its item's eight vec4. */
 	memset(bindings, 0, sizeof(bindings));
 	bindings[0].binding = 0U;
 	bindings[0].stride = sizeof(struct gpu_vertex);
 	bindings[0].inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
 
-	/* The corner at location 0, and the item's rectangle, color, atlas place, image source and texels at 1 to 5. */
+	/* The corner at location 0, and the item's rectangle, color, atlas place, image source, texels and rounded clip at 1 to 8. */
 	memset(attributes, 0, sizeof(attributes));
-	for (index = 0U; index < 6U; index++) {
+	for (index = 0U; index < 9U; index++) {
 		attributes[index].location = index;
 		attributes[index].binding = 0U;
 		attributes[index].format = VK_FORMAT_R32G32B32A32_SFLOAT;
@@ -1164,7 +1171,7 @@ gpu_pipeline(
 	input.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
 	input.vertexBindingDescriptionCount = 1U;
 	input.pVertexBindingDescriptions = bindings;
-	input.vertexAttributeDescriptionCount = 6U;
+	input.vertexAttributeDescriptionCount = 9U;
 	input.pVertexAttributeDescriptions = attributes;
 	memset(&assembly, 0, sizeof(assembly));
 	assembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
@@ -1223,9 +1230,10 @@ gpu_pipeline(
 		gpu->operation = "vkCreateGraphicsPipelines";
 		error = vkCreateGraphicsPipelines(gpu->device, VK_NULL_HANDLE, 1U, &pipeline, NULL, &gpu->pipeline);
 
-		/* The holes of video layers are the same pipeline without blending: a hole's color replaces the target's. */
+		/* The holes of video layers are the same pipeline that clears: the target is kept by one minus the hole's alpha. */
 		if (error == VK_SUCCESS) {
-			blend_attachment.blendEnable = VK_FALSE;
+			blend_attachment.srcColorBlendFactor = VK_BLEND_FACTOR_ZERO;
+			blend_attachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
 			error = vkCreateGraphicsPipelines(gpu->device, VK_NULL_HANDLE, 1U, &pipeline, NULL, &gpu->hole_pipeline);
 		}
 	}
@@ -1475,6 +1483,7 @@ gpu_stage_group(
 	const struct paint_item *group;
 	struct paint_group_picture picture;
 	struct paint_video_state inner;
+	struct paint_clip plain;
 	struct paint_gpu_group *known;
 	struct paint_gpu_group entry;
 	struct paint_item shown;
@@ -1527,7 +1536,7 @@ gpu_stage_group(
 		}
 	}
 
-	/* The picture as an image over the group's rectangle (already scrolled, so the item's scroll goes back in). */
+	/* The picture as an image over the group's rectangle (already scrolled, so the item's scroll goes back in); the corners of its clips are cut into it already. */
 	group = wb_vector_at(&list->items, start);
 	group_scroll = paint_item_scroll(scroll, group);
 	image.pixels = picture.pixels;
@@ -1541,7 +1550,9 @@ gpu_stage_group(
 	shown.height = layout_from_px((float)picture.height);
 	shown.color = 0xff000000U;
 	shown.image = &image;
-	status = gpu_stage_image(gpu, &shown, group_scroll, extent, clip);
+	plain = *clip;
+	plain.round_count = 0;
+	status = gpu_stage_image(gpu, &shown, group_scroll, extent, &plain);
 
 	/* The atlas holds a copy of the texels already. */
 	free(picture.pixels);
@@ -1584,13 +1595,15 @@ gpu_stage_video(
 		return gpu_stage_rect(gpu, &black, scroll_y, extent, clip);
 	}
 
-	/* The hole: its whole pixels, transparent, written without blending. */
+	/* The hole: its whole pixels, an opaque rectangle cut by the clip's rounded corners that clears what it covers. */
 	memset(&instance, 0, sizeof(instance));
 	instance.rect[0] = (float)first_x;
 	instance.rect[1] = (float)first_y;
 	instance.rect[2] = (float)last_x;
 	instance.rect[3] = (float)last_y;
+	instance.color[3] = 1.0f;
 	instance.atlas[2] = GPU_KIND_RECT;
+	gpu_round(&instance, clip);
 	index = gpu->staged.count;
 	error = wb_vector_push(&gpu->staged, &instance);
 	if (error != 0)
@@ -1638,9 +1651,10 @@ gpu_stage_rect(
 	if (instance.rect[3] <= 0.0f || instance.rect[1] >= (float)extent.height)
 		return 0;
 
-	/* Its color and kind. */
+	/* Its color, kind and rounded clip. */
 	gpu_color(item->color, instance.color);
 	instance.atlas[2] = GPU_KIND_RECT;
+	gpu_round(&instance, clip);
 
 	/* Adds it. */
 	error = wb_vector_push(&gpu->staged, &instance);
@@ -1743,6 +1757,7 @@ gpu_stage_text(
 		instance.rect[1] = (float)top;
 		instance.rect[2] = (float)right;
 		instance.rect[3] = (float)bottom;
+		gpu_round(&instance, clip);
 		if (item->vertical) {
 			instance.atlas[0] = (float)atlas_x;
 			instance.atlas[1] = (float)atlas_y;
@@ -1896,6 +1911,7 @@ gpu_stage_image(
 	instance.atlas[2] = GPU_KIND_IMAGE;
 	/* The image's alpha scales its texels'. */
 	instance.color[3] = (float)(item->color >> 24) / 255.0f;
+	gpu_round(&instance, clip);
 
 	/* Adds it. */
 	error = wb_vector_push(&gpu->staged, &instance);
@@ -2228,6 +2244,56 @@ gpu_atlas_empty(
 	const struct paint_gpu *gpu)
 {
 	return gpu->slot_count == 0 && gpu->images.count == 0 && gpu->shelf_x == 0U && gpu->shelf_y == 0U;
+}
+
+/*
+ * Gives an instance the rounded clip that cuts it: the innermost of the
+ * clips' rounded corners whose corner squares its rectangle reaches (the
+ * fragment shader cuts by one; the others' corners it reaches are not cut).
+ */
+static void
+gpu_round(
+	struct gpu_instance *instance,
+	const struct paint_clip *clip)
+{
+	const struct paint_clip_round *round;
+	float corner_left;
+	float corner_top;
+	int index;
+	int corner;
+
+	/* None by default. */
+	memset(instance->clip, 0, sizeof(instance->clip));
+	memset(instance->radius_x, 0, sizeof(instance->radius_x));
+	memset(instance->radius_y, 0, sizeof(instance->radius_y));
+
+	/* The innermost whose corner square the rectangle overlaps. */
+	for (index = clip->round_count - 1; index >= 0; index--) {
+		round = &clip->round[index];
+		for (corner = 0; corner < 4; corner++) {
+			if (round->radius[corner][0] <= 0.0f || round->radius[corner][1] <= 0.0f)
+				continue;
+			corner_left = corner == CSS_TOP_LEFT || corner == CSS_BOTTOM_LEFT ? round->left : round->right - round->radius[corner][0];
+			corner_top = corner == CSS_TOP_LEFT || corner == CSS_TOP_RIGHT ? round->top : round->bottom - round->radius[corner][1];
+			if (instance->rect[0] < corner_left + round->radius[corner][0] && instance->rect[2] > corner_left &&
+			    instance->rect[1] < corner_top + round->radius[corner][1] && instance->rect[3] > corner_top)
+				break;
+		}
+		if (corner < 4)
+			break;
+	}
+	if (index < 0)
+		return;
+
+	/* Its rectangle and radii, clockwise from the top left. */
+	instance->clip[0] = round->left;
+	instance->clip[1] = round->top;
+	instance->clip[2] = round->right;
+	instance->clip[3] = round->bottom;
+	for (corner = 0; corner < 4; corner++) {
+		instance->radius_x[corner] = round->radius[corner][0];
+		instance->radius_y[corner] = round->radius[corner][1];
+	}
 }
 
 /* Converts a 0xAARRGGBB color to red, green, blue and alpha from 0 to 1. */

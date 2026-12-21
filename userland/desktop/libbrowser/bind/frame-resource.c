@@ -300,6 +300,9 @@ bind_frame_install(
 		host.cookie_get = parent->host.cookie_get;
 		host.cookie_set = parent->host.cookie_set;
 
+		/* Its Web Storage is the page's too, the areas of its document's origin. */
+		host.storage = parent->host.storage;
+
 		/* Where frames have threads of their own, its frames get threads too. */
 		if (parent->host.frame_attach != NULL) {
 			host.frame_attach = parent->host.frame_attach;

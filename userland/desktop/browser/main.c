@@ -46,7 +46,8 @@
  * page settled in turn; without it the first page is the one used.
  *
  * --threads runs the page on the view's own threads (BROWSER_THREADING_OWN),
- * as the window does, instead of in the program's calls: the settle runs
+ * as the window does, instead of in the program's calls, and fetches as
+ * the window does (as with --async): the settle runs
  * the page on its own clock until it is at rest, a thread of the
  * program's stands in for the window's drawing (it draws each committed
  * frame and tells of its present, when the page's animation frames run),
@@ -492,14 +493,14 @@ main_open(
 
 	/*
 	 * With --threads, a view of its own threads, as the window's: it fetches
-	 * as the window does unless --async (its iframes' threads fetch through
-	 * the loader, which a view that reads every page at once has not), its
-	 * scripts' navigations are let through by the link callback and its
-	 * frames are drawn by the stand-in for the window's drawing.
+	 * as the window does, every http and https page without blocking (as
+	 * with --async; its iframes' threads fetch through the loader, which a
+	 * view that reads every page at once has not), its scripts' navigations
+	 * are let through by the link callback and its frames are drawn by the
+	 * stand-in for the window's drawing.
 	 */
 	if (options->threads) {
-		if (!options->async)
-			view_options.fetch = BROWSER_FETCH_DEFAULT;
+		view_options.fetch = BROWSER_FETCH_BACKGROUND;
 		callbacks.link = main_link;
 		view_options.threading = BROWSER_THREADING_OWN;
 		view_options.frame_wake = main_frame_wake;

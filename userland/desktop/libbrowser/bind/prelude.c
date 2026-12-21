@@ -23,6 +23,7 @@
 #include "net/net.h"
 #include "base/encoding.h"
 #include "base/os-error.h"
+#include "base/os-time.h"
 #include "html/encoding.h"
 #include "userland/desktop/portable.h"
 
@@ -54,6 +55,7 @@ static int prelude_load_ended(struct vm_realm *realm, vm_value this_value, const
 static int prelude_fully_active(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_initial_blank(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_color_scheme(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_time_zone(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_element(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_scroll_fragment(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fire(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -492,6 +494,31 @@ prelude_color_scheme(
 	/* Succeeded: the keyword. */
 	*result = vm_value_cell(scheme);
 	return 0;
+}
+
+/* timeZone(): the IANA identifier of the system's zone ("Asia/Tokyo"), or undefined when none is known. */
+static int
+prelude_time_zone(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	char zone[WB_OS_ZONE_ID_MAX + 1U];
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* No identifier is no failure of the call: the script falls back. */
+	error = wb_os_zone_id(zone, sizeof(zone));
+	if (error != 0) {
+		*result = VM_VALUE_UNDEFINED;
+		return 0;
+	}
+	return bind_string(realm, zone, result);
 }
 
 /* frameElement(): the frame element this window is in, or null; unlike the window's own property it works while the window is being made. */
@@ -1240,7 +1267,10 @@ prelude_view_target(
 	return window;
 }
 
-/* windowPost(w, message, options, transfer): posts a message to the window w, as this window's script does. */
+/*
+ * windowPost(w, message, options, transfer): posts a message to the window w, as the window whose script asked does
+ * (this window when no other window's did).
+ */
 static int
 prelude_window_post(
 	struct vm_realm *realm,
@@ -1259,7 +1289,7 @@ prelude_window_post(
 		return error;
 	if (target == NULL || target->detached || bind_window_of(realm) == NULL)
 		return 0;
-	return bind_window_post(realm, target, bind_window_of(realm), count > 1U ? args + 1 : NULL, count > 1U ? count - 1U : 0U);
+	return bind_window_post(realm, target, bind_window_incumbent(realm), count > 1U ? args + 1 : NULL, count > 1U ? count - 1U : 0U);
 }
 
 /* windowClosed(w): whether the window w is closed (true for anything that is no window). */
@@ -1580,9 +1610,7 @@ prelude_navigation_call(
 	*result = VM_VALUE_UNDEFINED;
 	window = bind_window_of(realm);
 	callee = js_builtin_callee(realm);
-	source = window;
-	if (realm->caller != NULL && realm->caller != realm && realm->caller->host != NULL)
-		source = bind_window_of(realm->caller);
+	source = bind_window_incumbent(realm);
 	status = prelude_navigator_relation(realm, source, window, &relation);
 	if (status != 0)
 		return status;
@@ -3291,7 +3319,8 @@ prelude_header_forbidden(
 /*
  * Writes the Referer a script's request to target goes out with (strict-origin-when-cross-origin): the document's URL
  * without its fragment and credentials for the same origin, its origin for another, nothing from https to http, from
- * a document that is not a web one, or from an opaque origin.
+ * a document that is not a web one, or from an opaque origin.  An about:srcdoc document's requests go with the URL of
+ * the document its frame is in (not its base URL).
  */
 static int
 prelude_referer(
@@ -3299,13 +3328,27 @@ prelude_referer(
 	const struct net_url *target,
 	struct wb_buffer *out)
 {
+	struct bind_window *current;
 	struct net_url source;
 	struct wb_buffer text;
 	int error;
 
 	wb_buffer_init(&text);
 	memset(&source, 0, sizeof(source));
-	error = bind_document_url(window->document, 1, &text);
+
+	/* The document's own URL, that of the document an about:srcdoc one's frame is in, walked up. */
+	current = window;
+	for (;;) {
+		wb_buffer_clear(&text);
+		error = bind_document_url(current->document, 0, &text);
+		if (error != 0 || !current->owned || current->frame == NULL || strncmp(wb_buffer_string(&text), "about:srcdoc", 12U) != 0)
+			break;
+		current = current->frame->node.document->view;
+		if (current == NULL || current->detached || current->opaque) {
+			wb_buffer_clear(&text);
+			break;
+		}
+	}
 	if (error == 0 && text.length != 0 && net_url_parse(wb_buffer_string(&text), text.length, NULL, &source) == 0 &&
 	    net_http_is_web(source.scheme)) {
 		source.username[0] = '\0';
@@ -4136,6 +4179,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "colorScheme", 0, prelude_color_scheme, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "colorScheme", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "timeZone", 0, prelude_time_zone, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "timeZone", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "frameElement", 0, prelude_frame_element, NULL, &function);
 	if (status == 0)
