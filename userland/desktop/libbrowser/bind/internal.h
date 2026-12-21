@@ -951,6 +951,7 @@ int bind_joint_record_frame(struct bind_window *top, struct dom_element *element
 int bind_joint_traverse_own(struct bind_window *window, uint32_t handle);
 int bind_joint_go_own(struct bind_window *top, int32_t delta);
 void bind_session_drop_pending(struct dom_element *element);
+void bind_session_ask(struct dom_element *element, int replace);
 int bind_session_pending(const struct dom_element *element);
 int bind_remote_tape_write(struct vm_realm *realm, vm_value array, struct bind_tape *tape);
 int bind_remote_write(struct vm_realm *caller, struct bind_window *window, const vm_value *args, unsigned count, struct bind_tape *tape);

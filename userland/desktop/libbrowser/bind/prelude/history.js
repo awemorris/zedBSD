@@ -568,6 +568,8 @@
       old = entries[current];
       leave(old);
       censorEntries();
+      // Another window's replace() of this frame's location replaces the entry (its state kept, as for the document's own).
+      if (native.handoverReplace()) { leaveFor('replace', old.navState, 0); return; }
       made = leaveFor('push', null, 0);
       if (made && !remoteFrame) jointRecord(old.h, made);
     });

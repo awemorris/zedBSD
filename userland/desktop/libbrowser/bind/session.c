@@ -83,6 +83,8 @@ struct bind_session {
 	char *pending_origin;
 	int has_pending_state;
 	struct bind_tape pending_state;
+	/* The navigation another window asked of the frame (its location set through a proxy) replaces the entry. */
+	int asked_replace;
 };
 
 static const char *const session_types[] = { "push", "push", "replace", "reload", "traverse" };
@@ -111,6 +113,7 @@ session_drop_pending(
 	session->no_from = 0;
 	session->joint_by_taker = 0;
 	session->joint_prev = 0;
+	session->asked_replace = 0;
 	free(session->pending_origin);
 	session->pending_origin = NULL;
 	if (session->has_pending_state)
@@ -207,6 +210,25 @@ bind_session_drop_pending(
 		return;
 	wb_mutex_lock(&session->lock);
 	session_drop_pending(session);
+	wb_mutex_unlock(&session->lock);
+}
+
+/*
+ * A navigation of the frame that another window asked for (replace: its location's replace()), or a load from the
+ * element's source (0): the frame's document that leaves without handing its history over leaves for that kind.
+ */
+void
+bind_session_ask(
+	struct dom_element *element,
+	int replace)
+{
+	struct bind_session *session;
+
+	session = element->frame_session;
+	if (session == NULL)
+		return;
+	wb_mutex_lock(&session->lock);
+	session->asked_replace = replace != 0;
 	wb_mutex_unlock(&session->lock);
 }
 
@@ -1311,6 +1333,32 @@ session_pending_native(
 	return 0;
 }
 
+/* handoverReplace(): whether the navigation another window asked of the frame replaces its entry (bind_session_ask). */
+static int
+session_replace_native(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_session *session;
+	int replace;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	session = session_of(bind_window_of(realm));
+	replace = 0;
+	if (session != NULL) {
+		wb_mutex_lock(&session->lock);
+		replace = session->asked_replace;
+		wb_mutex_unlock(&session->lock);
+	}
+	*result = vm_value_boolean(replace);
+	return 0;
+}
+
 static int
 session_clear_native(
 	struct vm_realm *realm,
@@ -1379,6 +1427,7 @@ bind_session_install(
 		{ "historyHandle", 0, session_handle },
 		{ "historyNavigate", 1, session_navigate },
 		{ "handoverPending", 0, session_pending_native },
+		{ "handoverReplace", 0, session_replace_native },
 		{ "handoverClear", 0, session_clear_native }
 	};
 	struct vm_function *function;

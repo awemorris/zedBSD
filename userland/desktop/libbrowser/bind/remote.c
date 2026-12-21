@@ -730,14 +730,19 @@ bind_window_request_navigation(
 	char *copy;
 	char *from;
 	int started;
+	int status;
 
 	/* A window gone navigates nowhere. */
 	if (window->detached)
 		return 0;
 
-	/* A frame's. */
-	if (window->frame != NULL)
-		return bind_frame_navigate(window, initiator, referrer, referrer_policy, url, strlen(url), &started);
+	/* A frame's, which replaces the frame's entry when asked to. */
+	if (window->frame != NULL) {
+		status = bind_frame_navigate(window, initiator, referrer, referrer_policy, url, strlen(url), &started);
+		if (status == 0 && started)
+			bind_session_ask(window->frame, replace);
+		return status;
+	}
 
 	/* A top-level window's, which the program takes (bind_take_navigation). */
 	copy = strdup(url);

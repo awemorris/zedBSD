@@ -1223,6 +1223,7 @@ frame_load_scan(
 			/* A changed attribute replaces where a script in the child navigated it. */
 			element->child_attribute = source;
 			element->child_navigation = NULL;
+			bind_session_ask(element, 0);
 			error = frame_load_start(page, element, source, NULL);
 			if (error != 0)
 				return error;
