@@ -1309,6 +1309,7 @@ page_open_fonts(
 	struct page *page,
 	const struct text_font_paths *paths)
 {
+	const char *language;
 	int error;
 
 	/* Opens them once, with the view's companions of the sans font (or the defaults). */
@@ -1322,6 +1323,10 @@ page_open_fonts(
 	if (error != 0)
 		return error;
 	page->text.family_same = page_fonts_family_same;
+
+	/* Text that declares no language takes the forms of the kanji of the user's language. */
+	language = net_language();
+	page->text.japanese = strncmp(language, "ja", 2U) == 0 && (language[2] == '\0' || language[2] == '-');
 
 	/* Succeeded: the fonts are open. */
 	page->text_open = 1;

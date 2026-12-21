@@ -965,7 +965,8 @@ void vm_heap_remove_tracer(struct vm_heap *heap, vm_tracer tracer, void *context
 struct vm_cell *vm_heap_find_cell(struct vm_heap *heap, uintptr_t word);
 void vm_heap_stats(const struct vm_heap *heap, struct vm_heap_stats *stats);
 
-/* The write barrier's slow path, the cells traced whole, and the check of the barrier (heap.c). */
+/* The write barrier's slow paths, the cells traced whole, and the check of the barrier (heap.c). */
+void vm_heap_barrier_card(struct vm_heap *heap, struct vm_cell *owner);
 void vm_heap_barrier_sized(struct vm_heap *heap, struct vm_cell *owner);
 int vm_heap_scan_always(struct vm_heap *heap, struct vm_cell *cell);
 void vm_heap_scan_always_remove(struct vm_heap *heap, struct vm_cell *cell);
@@ -1523,50 +1524,22 @@ vm_value_as_cell(
 }
 
 /*
- * Dirties the card of an owner cell (a block's card, or the large cell's
- * through vm_heap_barrier_sized), unless the owner is traced whole by every
- * collection of the young cells.  The barriers below call it.
- */
-static __inline void
-vm_heap_barrier_card(
-	struct vm_heap *heap,
-	struct vm_cell *owner)
-{
-	const struct vm_heap_head *head;
-	uintptr_t block;
-
-	/* A young owner is traced by every collection of the young cells. */
-	head = (const struct vm_heap_head *)(const void *)heap;
-	if ((uintptr_t)owner - head->owner_base < head->owner_size)
-		return;
-
-	/* A type whose cells may be large keeps the card in the large cell's header (and every owner goes there while checked). */
-	if (((owner->type->flags | head->slow_flags) & VM_CELL_SIZED) != 0U) {
-		vm_heap_barrier_sized(heap, owner);
-		return;
-	}
-
-	/* The card the owner starts in, and the block's summary. */
-	block = (uintptr_t)owner & ~(uintptr_t)VM_HEAP_BLOCK_MASK;
-	((uint8_t *)block)[((uintptr_t)owner & VM_HEAP_BLOCK_MASK) >> VM_HEAP_CARD_SHIFT] = VM_HEAP_CARD_DIRTY;
-	((uint8_t *)block)[VM_HEAP_CARDS_CLEAN] = 0U;
-}
-
-/*
  * The write barrier after values were copied into an owner cell in bulk
  * (a memcpy, a memmove, a table's growth): remembers the owner whatever the
- * values were, while the heap has young cells.
+ * values were, while the heap has young cells and the owner is not young.
+ * The barriers are always inlined and their test needs no call; only an old
+ * owner that may now refer to a young cell calls vm_heap_barrier_card.
  */
-static __inline void
+static PORTABLE_ALWAYS_INLINE void
 vm_heap_barrier_owner(
 	struct vm_heap *heap,
 	struct vm_cell *owner)
 {
 	const struct vm_heap_head *head;
 
-	/* No young cell can be referred to while the target range is empty. */
+	/* No young cell can be referred to while the target range is empty, and a young owner is traced whole. */
 	head = (const struct vm_heap_head *)(const void *)heap;
-	if (head->target_size == 0U)
+	if (head->target_size == 0U || (uintptr_t)owner - head->owner_base < head->owner_size)
 		return;
 
 	/* The owner's card. */
@@ -1579,7 +1552,7 @@ vm_heap_barrier_owner(
  * not young.  Numbers, the small constants and NULL fall outside every
  * target range, so no test of the value's kind comes first.
  */
-static __inline void
+static PORTABLE_ALWAYS_INLINE void
 vm_heap_barrier_value(
 	struct vm_heap *heap,
 	struct vm_cell *owner,
@@ -1587,9 +1560,10 @@ vm_heap_barrier_value(
 {
 	const struct vm_heap_head *head;
 
-	/* Not a young cell. */
+	/* Not a young cell, or a young owner (traced whole). */
 	head = (const struct vm_heap_head *)(const void *)heap;
-	if ((uintptr_t)value - head->target_base >= head->target_size)
+	if ((uintptr_t)value - head->target_base >= head->target_size ||
+	    (uintptr_t)owner - head->owner_base < head->owner_size)
 		return;
 
 	/* The owner's card. */
@@ -1597,7 +1571,7 @@ vm_heap_barrier_value(
 }
 
 /* The write barrier after a cell pointer (or NULL) was stored in a slot of an owner cell. */
-static __inline void
+static PORTABLE_ALWAYS_INLINE void
 vm_heap_barrier(
 	struct vm_heap *heap,
 	struct vm_cell *owner,
@@ -1605,9 +1579,10 @@ vm_heap_barrier(
 {
 	const struct vm_heap_head *head;
 
-	/* Not a young cell. */
+	/* Not a young cell, or a young owner (traced whole). */
 	head = (const struct vm_heap_head *)(const void *)heap;
-	if ((uintptr_t)cell - head->target_base >= head->target_size)
+	if ((uintptr_t)cell - head->target_base >= head->target_size ||
+	    (uintptr_t)owner - head->owner_base < head->owner_size)
 		return;
 
 	/* The owner's card. */

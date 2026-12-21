@@ -2900,6 +2900,8 @@ inline_piece_extent(
 	/* The fallback face at the piece's size raises the extent where it reaches further. */
 	fallback = piece->font;
 	fallback.face = TEXT_FACE_FALLBACK;
+	if (piece->font.japanese && tree->text->faces[TEXT_FACE_FALLBACK_JA].open)
+		fallback.face = TEXT_FACE_FALLBACK_JA;
 	fallback.composite = 0;
 	inline_font_extent(tree, &fallback, piece->box->style, &fallback_above, &fallback_below);
 	if (fallback_above > *above)

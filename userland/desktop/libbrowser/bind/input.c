@@ -234,12 +234,14 @@ bind_fire_key_event(
 	if (name == NULL)
 		return ENOMEM;
 	event->key = name;
+	vm_heap_barrier(window->realm->heap, &event->cell, name);
 
 	/* The key's code. */
 	name = vm_string_from_utf8(window->realm->heap, key->code, strlen(key->code));
 	if (name == NULL)
 		return ENOMEM;
 	event->code = name;
+	vm_heap_barrier(window->realm->heap, &event->cell, name);
 
 	/* The legacy number of the key's code. */
 	event->key_code = (uint32_t)input_string_code(event->code);
@@ -338,6 +340,7 @@ bind_fire_focus_event(
 	if (status != 0)
 		return status;
 	event->related = related_value;
+	vm_heap_barrier_value(window->realm->heap, &event->cell, related_value);
 
 	/* The dispatch; nothing can cancel it. */
 	status = bind_dispatch(window, target_value, event_value, &canceled);
@@ -815,6 +818,7 @@ input_construct_keyboard(
 	status = input_init_string(realm, init, "code", &event->code);
 	if (status != 0)
 		goto cleanup;
+	vm_heap_barrier(realm->heap, &event->cell, event->code);
 
 	/* Whether it is part of a composition. */
 	status = bind_get_option(realm, init, "isComposing", &present, &value);
@@ -826,6 +830,7 @@ input_construct_keyboard(
 	status = input_init_string(realm, init, "key", &event->key);
 	if (status != 0)
 		goto cleanup;
+	vm_heap_barrier(realm->heap, &event->cell, event->key);
 
 	/* The legacy number of the key. */
 	status = input_init_unsigned(realm, init, "keyCode", &event->key_code);

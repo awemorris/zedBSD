@@ -1067,4 +1067,40 @@ int dom_custom_name(const struct vm_string *name);
 int dom_element_defined(const struct dom_element *element);
 void dom_element_set_custom_state(struct dom_element *element, int state);
 
+/* The write barrier after a cell pointer (or NULL) was stored in a node: the node's heap remembers the node. */
+static __inline void
+dom_node_barrier(
+	struct dom_node *node,
+	const void *cell)
+{
+	/* The heap of the node's document. */
+	vm_heap_barrier(node->document->heap, &node->cell, cell);
+}
+
+/* The write barrier after a value was stored in a node. */
+static __inline void
+dom_node_barrier_value(
+	struct dom_node *node,
+	vm_value value)
+{
+	/* The heap of the node's document. */
+	vm_heap_barrier_value(node->document->heap, &node->cell, value);
+}
+
+/*
+ * The write barrier after an attribute record's strings were stored in the node that holds the record (an element, or
+ * an Attr's own record), with no allocation since.
+ */
+static __inline void
+dom_attribute_barrier(
+	struct dom_node *node,
+	const struct dom_attribute *record)
+{
+	/* Each string the record refers to (its Attr is never young). */
+	dom_node_barrier(node, record->name);
+	dom_node_barrier(node, record->prefix);
+	dom_node_barrier(node, record->value);
+	dom_node_barrier(node, record->namespace_uri);
+}
+
 #endif

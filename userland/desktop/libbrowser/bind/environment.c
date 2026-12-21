@@ -657,7 +657,7 @@ static int environment_performance_observer_of(struct vm_realm *realm, vm_value 
 static int environment_performance_list_of(struct vm_realm *realm, vm_value receiver, struct environment_performance_list **list);
 static int environment_performance_entry_types(struct vm_realm *realm, vm_value sequence, int *has_mark);
 static int environment_performance_schedule(struct environment_timeline *timeline);
-static int environment_performance_queue_mark(struct environment_timeline *timeline, vm_value mark);
+static int environment_performance_queue_mark(struct vm_heap *heap, struct environment_timeline *timeline, vm_value mark);
 static void environment_performance_list_sort(struct wb_vector *buffer);
 static int environment_performance_list_create(struct vm_realm *realm, struct environment_timeline *timeline, struct wb_vector *records, vm_value *result);
 static int environment_performance_dispatch(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
@@ -1252,6 +1252,7 @@ environment_install_performance(
 	timeline->queued = 0;
 	performance->kind = VM_KIND_PLATFORM;
 	performance->internal = vm_value_cell(timeline);
+	vm_heap_barrier(realm->heap, &performance->cell, timeline);
 	performance->native_operations = &environment_timeline_native;
 
 	/* Legacy record objects need temporary ownership while their first property key is allocated. */
@@ -2189,6 +2190,7 @@ environment_navigator_frozen(
 		goto cleanup;
 	roots[1] = &function->object.cell;
 	function->data = vm_value_cell(array);
+	vm_heap_barrier(realm->heap, &function->object.cell, array);
 	accessor = vm_accessor_create(realm->heap, vm_value_cell(function), VM_VALUE_UNDEFINED);
 	if (accessor == NULL) {
 		status = ENOMEM;
@@ -2346,6 +2348,7 @@ environment_name_set(
 	/* A frame's name is kept by its element, so it outlives the frame's documents. */
 	if (window->frame != NULL) {
 		window->frame->frame_name = name;
+		dom_node_barrier(&window->frame->node, name);
 		window->frame->frame_named = 1;
 		return 0;
 	}
@@ -2896,6 +2899,7 @@ environment_performance_mark(
 	/* Native vector growth cannot invoke script or collect the freshly returned wrapper. */
 	value = *result;
 	status = wb_vector_push(&timeline->entries, &value);
+	vm_heap_barrier_value(realm->heap, &timeline->cell, value);
 	if (status != 0)
 		return status;
 
@@ -2921,7 +2925,7 @@ environment_performance_mark(
 	entries[index] = value;
 
 	/* Queue this exact producer entry through the actual relevant timeline's observers. */
-	status = environment_performance_queue_mark(timeline, value);
+	status = environment_performance_queue_mark(realm->heap, timeline, value);
 	if (status != 0)
 		return status;
 
@@ -4231,6 +4235,7 @@ environment_layout_construct(
 			wrapper->internal = vm_value_cell(observer);
 			wrapper->native_operations = &environment_layout_observer_native;
 			observer->wrapper = wrapper;
+			vm_heap_barrier(realm->heap, &observer->cell, wrapper);
 			*result = vm_value_cell(wrapper);
 		} while (0);
 	}
@@ -4496,6 +4501,7 @@ environment_intersection_options(
 		if (node == NULL || (node->type != DOM_ELEMENT && node->type != DOM_DOCUMENT))
 			return vm_throw_type_error(realm, "The root is not an Element or a Document.");
 		observer->root = value;
+		vm_heap_barrier_value(realm->heap, &observer->cell, value);
 	}
 
 	/* The margins. */
@@ -4986,12 +4992,18 @@ environment_intersection_entry_make(
 	/* The three rectangles, each made once (the getters give the same object). */
 	status = 0;
 	entry->root_bounds = VM_VALUE_NULL;
-	if (root_rect != NULL)
+	if (root_rect != NULL) {
 		status = bind_rect_create(window, root_rect[0], root_rect[1], root_rect[2], root_rect[3], &entry->root_bounds);
-	if (status == 0)
+		vm_heap_barrier_value(window->realm->heap, &entry->cell, entry->root_bounds);
+	}
+	if (status == 0) {
 		status = bind_rect_create(window, target_rect[0], target_rect[1], target_rect[2], target_rect[3], &entry->bounding);
-	if (status == 0)
+		vm_heap_barrier_value(window->realm->heap, &entry->cell, entry->bounding);
+	}
+	if (status == 0) {
 		status = bind_rect_create(window, rect[0], rect[1], rect[2], rect[3], &entry->intersection);
+		vm_heap_barrier_value(window->realm->heap, &entry->cell, entry->intersection);
+	}
 
 	/* The object of the interface. */
 	wrapper = NULL;
@@ -5265,6 +5277,7 @@ environment_layout_observe(
 	status = wb_vector_push(&observer->targets, &target);
 	if (status != 0)
 		return status;
+	vm_heap_barrier_value(window->realm->heap, &observer->cell, target);
 	if (observer->type == 1) {
 		int first;
 
@@ -6009,12 +6022,19 @@ environment_resize_entry_make(
 
 	/* The rectangle and the three arrays, each made once (the attributes give the same object). */
 	status = bind_rect_create(window, sizes->rect[0], sizes->rect[1], sizes->rect[2], sizes->rect[3], &entry->content_rect);
-	if (status == 0)
+	vm_heap_barrier_value(window->realm->heap, &entry->cell, entry->content_rect);
+	if (status == 0) {
 		status = environment_resize_size_array(window, sizes->border[0], sizes->border[1], &entry->border_box_size);
-	if (status == 0)
+		vm_heap_barrier_value(window->realm->heap, &entry->cell, entry->border_box_size);
+	}
+	if (status == 0) {
 		status = environment_resize_size_array(window, sizes->content[0], sizes->content[1], &entry->content_box_size);
-	if (status == 0)
+		vm_heap_barrier_value(window->realm->heap, &entry->cell, entry->content_box_size);
+	}
+	if (status == 0) {
 		status = environment_resize_size_array(window, sizes->device[0], sizes->device[1], &entry->device_box_size);
+		vm_heap_barrier_value(window->realm->heap, &entry->cell, entry->device_box_size);
+	}
 
 	/* The object of the interface. */
 	wrapper = NULL;
@@ -6151,8 +6171,10 @@ environment_resize_broadcast(
 				node = bind_node_of(targets[target]);
 				environment_resize_measure(window, node, &sizes);
 				status = environment_resize_entry_make(window, targets[target], &sizes, &entry);
-				if (status == 0)
+				if (status == 0) {
 					status = wb_vector_push(&observer->records, &entry);
+					vm_heap_barrier_value(window->realm->heap, &observer->cell, entry);
+				}
 				if (status != 0) {
 					wb_vector_clear(&observer->records);
 					wb_vector_clear(&window->layout_serving);
@@ -6483,8 +6505,10 @@ environment_intersection_measure(
 			continue;
 		status = environment_intersection_entry_make(window, targets[index], ratio, level > 0, root_given && same ? root_rect : NULL,
 		    items[index].target_rect, items[index].rect, &entry);
-		if (status == 0)
+		if (status == 0) {
 			status = wb_vector_push(&observer->records, &entry);
+			vm_heap_barrier_value(window->realm->heap, &observer->cell, entry);
+		}
 
 		/* The level is remembered once its entry waits, so a failure leaves the change to be reported again. */
 		if (status == 0) {
@@ -6899,6 +6923,7 @@ environment_performance_observer_construct(
 	object->internal = vm_value_cell(observer);
 	object->native_operations = &environment_performance_observer_native;
 	observer->wrapper = object;
+	vm_heap_barrier(realm->heap, &observer->cell, object);
 	*result = vm_value_cell(object);
 	status = 0;
 
@@ -7158,6 +7183,7 @@ environment_performance_observe(
 		status = wb_vector_push(&timeline->observers, &value);
 		if (status != 0)
 			goto cleanup;
+		vm_heap_barrier_value(realm->heap, &timeline->cell, value);
 
 		/* The relevant timeline now retains this active observer and its callback. */
 		observer->active = 1;
@@ -7170,6 +7196,7 @@ environment_performance_observe(
 			status = wb_vector_push(&observer->records, &entries[position]);
 			if (status != 0)
 				goto cleanup;
+			vm_heap_barrier_value(realm->heap, &observer->cell, entries[position]);
 		}
 
 		/* Existing mark records become asynchronous notifications through the same actual task source. */
@@ -7292,6 +7319,7 @@ environment_performance_schedule(
 /* Appends a real mark to every active interested observer before scheduling asynchronous delivery. */
 static int
 environment_performance_queue_mark(
+	struct vm_heap *heap,
 	struct environment_timeline *timeline,
 	vm_value mark)
 {
@@ -7309,6 +7337,7 @@ environment_performance_queue_mark(
 		status = wb_vector_push(&observer->records, &mark);
 		if (status != 0)
 			return status;
+		vm_heap_barrier_value(heap, &observer->cell, mark);
 	}
 
 	/* The shared flag batches consecutive marks, including marks created before registration. */
@@ -7414,6 +7443,7 @@ environment_performance_list_create(
 
 	/* Move ownership atomically before a callback can append a new observer batch. */
 	list->entries = *records;
+	vm_heap_barrier_owner(realm->heap, &list->cell);
 	wb_vector_init(records, sizeof(vm_value));
 	environment_performance_list_sort(&list->entries);
 	*result = vm_value_cell(object);
@@ -7807,6 +7837,7 @@ environment_install_performance_observer(
 	/* Constructor-native data binds future instances to their relevant timeline even after global replacement. */
 	constructor = (struct vm_function *)vm_value_as_cell(*property.value);
 	constructor->data = vm_value_cell(timeline);
+	vm_heap_barrier(realm->heap, &constructor->object.cell, timeline);
 	registered = 0U;
 	for (index = 0; index < 3U; index++) {
 		roots[index] = NULL;
@@ -7871,6 +7902,7 @@ environment_install_performance_observer(
 	/* Getter construction is complete before its accessor allocates. */
 	roots[1] = &function->object.cell;
 	function->data = vm_value_cell(array);
+	vm_heap_barrier(realm->heap, &function->object.cell, array);
 	accessor = vm_accessor_create(realm->heap, vm_value_cell(function), VM_VALUE_UNDEFINED);
 	if (accessor == NULL) {
 		status = ENOMEM;
@@ -7890,7 +7922,9 @@ environment_install_performance_observer(
 
 	/* Publish callback ownership before any subsequent prototype metadata allocation. */
 	function->data = vm_value_cell(timeline);
+	vm_heap_barrier(realm->heap, &function->object.cell, timeline);
 	timeline->dispatch = vm_value_cell(function);
+	vm_heap_barrier(realm->heap, &timeline->cell, function);
 	status = environment_performance_enumerate(realm, prototype, environment_performance_observer_operations);
 	if (status != 0)
 		goto cleanup;

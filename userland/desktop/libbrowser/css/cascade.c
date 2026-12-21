@@ -486,6 +486,8 @@ static int cascade_selector_matches(struct css_engine *engine, struct dom_elemen
 static int cascade_selector_test(struct css_engine *engine, struct dom_element *element, const struct css_selector *selector);
 static int cascade_anchored(struct dom_element *element, int combinator, struct dom_element *anchor);
 static int cascade_language(struct dom_element *element, const struct vm_string *range);
+static struct vm_string *cascade_language_declared(struct dom_element *element);
+static int cascade_language_kind(const struct vm_string *language);
 static int cascade_language_matches(const struct vm_string *language, const struct vm_string *range);
 static int cascade_places_free(const struct css_selector *selectors, size_t count);
 static int cascade_pseudo_class(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
@@ -1982,6 +1984,7 @@ cascade_compute(
 	struct wb_arena scratch;
 	const struct css_declaration *font_size;
 	const struct css_declaration *font_family;
+	struct vm_string *language;
 	size_t index;
 	int is_root;
 	int error;
@@ -2032,6 +2035,7 @@ cascade_compute(
 		style->generic_family = parent->generic_family;
 		memcpy(style->families, parent->families, sizeof(style->families));
 		style->family_count = parent->family_count;
+		style->language = parent->language;
 		style->line_height = parent->line_height;
 		style->text_align = parent->text_align;
 		style->text_indent = parent->text_indent;
@@ -2058,6 +2062,13 @@ cascade_compute(
 		style->text_shadow = parent->text_shadow;
 		style->text_shadow_set = parent->text_shadow_set;
 		style->custom = parent->custom;
+	}
+
+	/* The language of the text: the element's own declaration, else its parent's. */
+	if (element != NULL) {
+		language = cascade_language_declared(element);
+		if (language != NULL)
+			style->language = cascade_language_kind(language);
 	}
 
 	/* Gathers the declarations that apply, in cascade order, noting the pseudo-elements some rule gives the element. */
@@ -5575,33 +5586,13 @@ cascade_language(
 	const struct vm_string *range)
 {
 	struct dom_element *ancestor;
-	struct dom_attribute *attribute;
 	struct vm_string *language;
-	size_t index;
-	int same;
 	int matches;
 
 	/* Walks the actual element ancestry, stopping at the first declared language. */
 	ancestor = element;
 	while (ancestor != NULL) {
-		/* A namespaced XML language takes precedence over an HTML lang attribute. */
-		language = NULL;
-		for (index = 0; index < ancestor->attribute_count; index++) {
-			attribute = &ancestor->attributes[index];
-			if (attribute->ns != DOM_NS_XML)
-				continue;
-
-			/* Only XML's lang local name defines inherited human language. */
-			same = vm_string_equal_ascii(attribute->name, "lang");
-			if (same) {
-				language = attribute->value;
-				break;
-			}
-		}
-
-		/* HTML elements may declare language in their ordinary lang attribute. */
-		if (language == NULL && ancestor->ns == DOM_NS_HTML)
-			language = dom_attribute_ascii(ancestor, "lang");
+		language = cascade_language_declared(ancestor);
 
 		/* An explicit empty language stops inheritance and matches no nonempty range. */
 		if (language != NULL) {
@@ -5619,6 +5610,57 @@ cascade_language(
 
 	/* No document metadata or protocol language is available in this embedding. */
 	return 0;
+}
+
+/* Finds the language an element itself declares (NULL for none): a namespaced XML lang before an HTML lang attribute. */
+static struct vm_string *
+cascade_language_declared(
+	struct dom_element *element)
+{
+	struct dom_attribute *attribute;
+	size_t index;
+
+	/* A namespaced XML language takes precedence over an HTML lang attribute. */
+	for (index = 0; index < element->attribute_count; index++) {
+		attribute = &element->attributes[index];
+		if (attribute->ns != DOM_NS_XML)
+			continue;
+
+		/* Only XML's lang local name defines inherited human language. */
+		if (vm_string_equal_ascii(attribute->name, "lang"))
+			return attribute->value;
+	}
+
+	/* HTML elements may declare language in their ordinary lang attribute. */
+	if (element->ns == DOM_NS_HTML)
+		return dom_attribute_ascii(element, "lang");
+	return NULL;
+}
+
+/* Tells which css_language a declared language is, by its primary subtag (ASCII folded). */
+static int
+cascade_language_kind(
+	const struct vm_string *language)
+{
+	uint16_t first;
+	uint16_t second;
+
+	/* Only a two-letter primary subtag names one of the languages that choose the kanji's forms. */
+	if (language->length < 2 || (language->length > 2 && vm_string_at(language, 2) != '-'))
+		return CSS_LANGUAGE_DEFAULT;
+	first = vm_string_at(language, 0);
+	second = vm_string_at(language, 1);
+	if (first >= 'A' && first <= 'Z')
+		first += 'a' - 'A';
+	if (second >= 'A' && second <= 'Z')
+		second += 'a' - 'A';
+
+	/* Japanese, or Chinese and Korean. */
+	if (first == 'j' && second == 'a')
+		return CSS_LANGUAGE_JAPANESE;
+	if ((first == 'z' && second == 'h') || (first == 'k' && second == 'o'))
+		return CSS_LANGUAGE_OTHER_HAN;
+	return CSS_LANGUAGE_DEFAULT;
 }
 
 /* Compares a language with a single range using ASCII folding and a hyphen boundary. */

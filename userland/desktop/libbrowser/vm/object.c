@@ -1739,15 +1739,19 @@ vm_object_add_shaped(
 {
 	int error;
 
+	/* The value's barrier first: growing the slots collects nothing, so nothing comes between it and the store. */
+	vm_heap_barrier_value(heap, &object->cell, value);
+
 	/* Room for the slot. */
-	error = object_grow_slots(object, slot + 1U);
-	if (error != 0)
-		return error;
+	if (slot >= object->slot_capacity) {
+		error = object_grow_slots(object, slot + 1U);
+		if (error != 0)
+			return error;
+	}
 
 	/* The value, then the shape that names it (a shape is never young: no barrier for it). */
 	object->slots[slot] = value;
 	object->shape = shape;
-	vm_heap_barrier_value(heap, &object->cell, value);
 
 	/* Succeeded: the property is there. */
 	return 0;

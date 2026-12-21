@@ -267,7 +267,8 @@ static const struct bind_interface *const window_interfaces[BIND_INTERFACES] = {
 	&bind_canvas_gradient_interface,
 	&bind_canvas_pattern_interface,
 	&bind_mathml_element_interface,
-	&bind_html_all_collection_interface
+	&bind_html_all_collection_interface,
+	&bind_dom_rect_list_interface
 };
 
 static int window_script_run(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int kind, int trusted);
@@ -1700,6 +1701,8 @@ window_report_event(
 		/* The message retains embedded NUL bytes rather than relying on a C string terminator. */
 		event->detail = exception;
 		event->error_filename = origin->url;
+		vm_heap_barrier_value(realm->heap, &event->cell, exception);
+		vm_heap_barrier(realm->heap, &event->cell, origin->url);
 		event->error_line = line;
 		event->error_column = column;
 	}
@@ -1708,6 +1711,7 @@ window_report_event(
 	if (status != 0)
 		goto cleanup;
 	event->error_message = (struct vm_string *)vm_value_as_cell(text);
+	vm_heap_barrier_value(realm->heap, &event->cell, text);
 	status = bind_dispatch(window, vm_value_cell(realm->global), wrapper, canceled);
 
 cleanup:
@@ -1879,6 +1883,7 @@ window_run_source(
 
 	/* The immutable opaque value is attached before code can create any nested closures. */
 	function->source = metadata;
+	vm_heap_barrier_value(realm->heap, &function->object.cell, metadata);
 
 	/* Classic top-level this remains the real Window global. */
 	status = vm_call(realm, vm_value_cell(function), vm_value_cell(realm->global), NULL, 0, completion);
@@ -2044,10 +2049,12 @@ bind_window_install(
 	if (properties == NULL)
 		return ENOMEM;
 	window->prototypes[BIND_WINDOW]->prototype = properties;
+	vm_heap_barrier(window->realm->heap, &window->prototypes[BIND_WINDOW]->cell, properties);
 	error = window_define_tag(window->realm, properties, "WindowProperties");
 	if (error != 0)
 		return error;
 	window->realm->global->prototype = window->prototypes[BIND_WINDOW];
+	vm_heap_barrier(window->realm->heap, &window->realm->global->cell, window->prototypes[BIND_WINDOW]);
 
 	/* Its own properties: window, self, document and the console. */
 	error = window_define_globals(window);
@@ -2591,8 +2598,10 @@ window_make_interface(
 	constructors[index] = constructor;
 
 	/* The interface object inherits from its parent's (Object.getPrototypeOf(HTMLElement) is Element). */
-	if (table->parent != BIND_NO_PARENT)
+	if (table->parent != BIND_NO_PARENT) {
 		constructor->object.prototype = &constructors[table->parent]->object;
+		vm_heap_barrier(realm->heap, &constructor->object.cell, constructor->object.prototype);
+	}
 
 	/* The constants, on both the interface object and the prototype. */
 	for (constant = table->constants; constant != NULL && constant->name != NULL; constant++) {
@@ -3015,6 +3024,7 @@ bind_window_post(
 	struct bind_origin wanted;
 	vm_value option;
 	vm_value event_value;
+	vm_value source;
 	vm_value timer_args[2];
 	vm_value ignored;
 	int present;
@@ -3094,6 +3104,7 @@ bind_window_post(
 		goto cleanup;
 	roots[2] = vm_value_as_cell(event_value);
 	event->detail = js_argument(args, count, 0);
+	vm_heap_barrier_value(realm->heap, &event->cell, event->detail);
 
 	/* The event names the sender's origin and its global. */
 	event->origin = origin;
@@ -3104,13 +3115,18 @@ bind_window_post(
 			goto cleanup;
 		}
 	}
-	status = bind_window_view(realm, window, sender, &event->source);
+	vm_heap_barrier(realm->heap, &event->cell, event->origin);
+	/* The view comes back in a local: the call may run a script, so the store and its barrier follow it. */
+	status = bind_window_view(realm, window, sender, &source);
+	event->source = source;
+	vm_heap_barrier_value(realm->heap, &event->cell, source);
 	if (status != 0)
 		goto cleanup;
 	event->trusted = 1;
 
 	/* The ports transferred with the message (the second argument's transfer list, or the options' transfer). */
 	status = window_message_ports(realm, window->realm, args, count, &event->ports);
+	vm_heap_barrier_value(realm->heap, &event->cell, event->ports);
 	if (status != 0)
 		goto cleanup;
 
@@ -3124,6 +3140,7 @@ bind_window_post(
 	/* Hold the callback until the timer retains it. */
 	roots[3] = &deliver->object.cell;
 	deliver->data = event_value;
+	vm_heap_barrier_value(realm->heap, &deliver->object.cell, event_value);
 	timer_args[0] = vm_value_cell(deliver);
 	timer_args[1] = vm_value_int32(0);
 	status = bind_set_timeout(window->realm, vm_value_cell(window->realm->global), timer_args, 2, &ignored);

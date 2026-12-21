@@ -1289,7 +1289,7 @@ static const char *const rejected_texts[] = {
 	"add x0, x1, #:lo12:foo, lsl #1",
 
 	/* Targets that are plain numbers, and targets that cannot be reached by their type. */
-	"b 8", "bl 0", "b.eq 4", "cbz x0, 4", "adr x0, 8", "adrp x0, 4096", "b #8", "b sp", "b x1", "b eq", "bl lo", "adr x0, x1", "b.eq sy",
+	"b 8", "bl 0", "b.eq 4", "cbz x0, 4", "adr x0, 8", "adrp x0, 4096", "b #8",
 
 	/* Syntax errors. */
 	"add x0, x1,", "add x0 x1, x2", "add x0, , x2", "add , x0, x1", "add x0, x1, #", "ldr x0, [x1", "ldr x0, [x1, #8", "ldr x0, x1]", "ldr x0, [x1, #8]]", "ldr x0, [x1, x2",
@@ -2346,7 +2346,7 @@ test_a64_enc_fixups(void)
 		"adr x0, :got:foo", "adrp x0, :lo12:foo", "adrp x0, :tprel_hi12:foo", "movz x0, #:lo12:foo", "svc #:lo12:foo", "and x0, x1, #:lo12:foo", "add x0, x1, :lo12:",
 		"add x0, x1, :bad:foo", "add x0, x1, :lo12 foo", "add x0, x1, ::foo", "add x0, x1, #foo", "add x0, x1, foo", "ldr x0, [x1, #foo]", "add x0, x1, #:tprel_hi12:foo",
 		"add x0, x1, #:tprel_hi12:foo, lsl #0", "add x0, x1, #:tprel_lo12_nc:foo, lsl #12", "add x0, x1, #:lo12:foo, lsl #12", "add x0, x1, #:lo12:foo-bar",
-		"b 8", "bl 0", "b.eq 4", "cbz x0, 4", "adr x0, 8", "adrp x0, 4096", "b x1", "b eq", "adr x0, x1", "add x0, x1, :lo12:foo@plt"
+		"b 8", "bl 0", "b.eq 4", "cbz x0, 4", "adr x0, 8", "adrp x0, 4096", "add x0, x1, :lo12:foo@plt"
 	};
 	static const uint32_t local_words[] = { 0x14000002U, 0xD503201FU, 0xD503201FU };
 	static const char absolute_text[] = "\t.word foo\n\t.hword foo\n\t.quad foo+8\n\t.word foo-.\n\t.hword foo-.\n\t.quad foo-.\n";
@@ -2960,6 +2960,114 @@ test_a64_enc_tls_local_symbol(void)
 		}
 	}
 	zc_obj_free(&obj);
+}
+
+/*
+ * Checks that the GOT sequence on a local symbol names the symbol itself, not the section and an offset of it.
+ */
+static void
+test_a64_enc_got_local_symbol(void)
+{
+	static const char text[] = ".data\nb: .word 1\n.text\n\tadrp x0, :got:b\n\tldr x0, [x0, :got_lo12:b]\n";
+	struct zc_obj obj;
+	struct zc_diag diag;
+	const struct zc_obj_section *section;
+	const struct zc_obj_reloc *reloc;
+	const struct zc_obj_symbol *symbol;
+	unsigned index;
+	int status;
+
+	/* The text assembles. */
+	status = assemble_text(text, &obj, &diag);
+	check_count++;
+	if (status != 0 || diag.error_count != 0) {
+		check_fail(__FILE__, __LINE__, "the GOT text did not assemble");
+		zc_obj_free(&obj);
+		return;
+	}
+
+	/* Both relocations name the symbol b with the addend 0. */
+	section = text_section(&obj);
+	check_count++;
+	if (section->relocs.count != 2) {
+		check_fail(__FILE__, __LINE__, "the GOT text did not leave 2 relocations");
+		zc_obj_free(&obj);
+		return;
+	}
+	for (index = 0;
+	     index < 2;
+	     index++) {
+		reloc = zc_vec_at(&section->relocs, index);
+		symbol = zc_obj_symbol_at(&obj, reloc->symbol);
+		check_count++;
+		if (reloc->type != ZC_R_AARCH64_ADR_GOT_PAGE + index || reloc->addend != 0 || strcmp(symbol->name, "b") != 0) {
+			sprintf(check_message, "relocation %u is type %lu addend %ld symbol [%.40s], expected type %lu addend 0 symbol [b]", index, (unsigned long)reloc->type, (long)reloc->addend, symbol->name, (unsigned long)(ZC_R_AARCH64_ADR_GOT_PAGE + index));
+			check_fail(__FILE__, __LINE__, check_message);
+		}
+	}
+	zc_obj_free(&obj);
+}
+
+/*
+ * Checks that the label of a branch, cbz, adr and adrp is a symbol even when its spelling is a register, a condition, a shift or a barrier option.
+ */
+static void
+test_a64_enc_label_names(void)
+{
+	static const struct {
+		const char *text;
+		const char *name;
+		uint32_t type;
+	} cases[] = {
+		{ "bl w16", "w16", ZC_R_AARCH64_CALL26 },
+		{ "b x1", "x1", ZC_R_AARCH64_JUMP26 },
+		{ "b sp", "sp", ZC_R_AARCH64_JUMP26 },
+		{ "bl lo", "lo", ZC_R_AARCH64_CALL26 },
+		{ "b eq", "eq", ZC_R_AARCH64_JUMP26 },
+		{ "b.eq sy", "sy", ZC_R_AARCH64_CONDBR19 },
+		{ "cbz x0, lsl", "lsl", ZC_R_AARCH64_CONDBR19 },
+		{ "adr x0, x1", "x1", ZC_R_AARCH64_ADR_PREL_LO21 },
+		{ "adrp x0, ish", "ish", ZC_R_AARCH64_ADR_PREL_PG_HI21 }
+	};
+	struct zc_obj obj;
+	struct zc_diag diag;
+	const struct zc_obj_section *section;
+	const struct zc_obj_reloc *reloc;
+	const struct zc_obj_symbol *symbol;
+	unsigned index;
+	int status;
+
+	for (index = 0;
+	     index < sizeof(cases) / sizeof(cases[0]);
+	     index++) {
+		/* The text assembles to one word and one relocation. */
+		status = assemble_text(cases[index].text, &obj, &diag);
+		check_count++;
+		if (status != 0 || diag.error_count != 0) {
+			sprintf(check_message, "[%s] did not assemble", cases[index].text);
+			check_fail(__FILE__, __LINE__, check_message);
+			zc_obj_free(&obj);
+			continue;
+		}
+		section = text_section(&obj);
+		check_count++;
+		if (section->relocs.count != 1) {
+			sprintf(check_message, "[%s] left %lu relocations, expected 1", cases[index].text, (unsigned long)section->relocs.count);
+			check_fail(__FILE__, __LINE__, check_message);
+			zc_obj_free(&obj);
+			continue;
+		}
+
+		/* The relocation is of the branch or address type and names the symbol by its spelling. */
+		reloc = zc_vec_at(&section->relocs, 0);
+		symbol = zc_obj_symbol_at(&obj, reloc->symbol);
+		check_count++;
+		if (reloc->type != cases[index].type || reloc->addend != 0 || strcmp(symbol->name, cases[index].name) != 0) {
+			sprintf(check_message, "[%s] relocation is type %lu addend %ld symbol [%.40s], expected type %lu addend 0 symbol [%s]", cases[index].text, (unsigned long)reloc->type, (long)reloc->addend, symbol->name, (unsigned long)cases[index].type, cases[index].name);
+			check_fail(__FILE__, __LINE__, check_message);
+		}
+		zc_obj_free(&obj);
+	}
 }
 
 /*
@@ -4279,6 +4387,8 @@ main(void)
 	test_a64_patch_field();
 	test_a64_enc_atomics_tls();
 	test_a64_enc_tls_local_symbol();
+	test_a64_enc_got_local_symbol();
+	test_a64_enc_label_names();
 	test_a64_enc_errors();
 	test_a64_enc_roundtrip_random();
 	test_a64_dec_known_words();

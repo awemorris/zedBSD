@@ -2678,6 +2678,7 @@ parser_clone_element(
 
 		/* Attribute namespace identity survives copying before another parser allocation. */
 		clone->attributes[index].namespace_uri = element->attributes[index].namespace_uri;
+		dom_node_barrier(&clone->node, clone->attributes[index].namespace_uri);
 	}
 
 	/* Succeeded: the clone is detached. */

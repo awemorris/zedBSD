@@ -142,6 +142,9 @@ int truetype_glyph_range(const struct truetype_face *face, unsigned glyph,
 
 int truetype_outline_load(struct truetype_face *face, unsigned glyph,
 			  struct truetype_outline *outline, unsigned depth);
+int truetype_contour_points(const struct truetype_face *face, unsigned glyph,
+			    unsigned depth,
+			    struct truetype_glyph_outline *outline);
 int truetype_advance(const struct truetype_face *face, unsigned glyph,
 		     int *advance);
 void truetype_outline_bounds(const struct truetype_outline *outline,

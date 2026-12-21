@@ -750,6 +750,16 @@ enum css_generic_family {
 	CSS_FAMILY_MONOSPACE
 };
 
+/* The language of an element's text, as far as the choice of its fonts depends on it. */
+enum css_language {
+	/* None declared, or one that does not choose the forms of the kanji: the user's language chooses them. */
+	CSS_LANGUAGE_DEFAULT,
+	/* Japanese: the kanji take the Japanese forms. */
+	CSS_LANGUAGE_JAPANESE,
+	/* Chinese or Korean: the kanji take the forms of the general fallback. */
+	CSS_LANGUAGE_OTHER_HAN
+};
+
 /*
  * A computed length: a value and its unit.  A percentage may carry pixels
  * added to it (offset, from a calc() that mixes the two);
@@ -1328,6 +1338,8 @@ struct css_style {
 	int generic_family;
 	struct vm_string *families[CSS_FAMILIES_MAX];
 	int family_count;
+	/* The language of the text (css_language): the nearest declaration of the element or its ancestors. */
+	int language;
 
 	/* The text. */
 	struct css_length line_height;

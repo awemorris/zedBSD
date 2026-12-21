@@ -204,6 +204,7 @@ svg_width_get(
 
 		/* Publish the cache only when every stable native wrapper is initialized. */
 		element->svg_width = &state->cell;
+		dom_node_barrier(&element->node, state);
 	}
 
 	/* Succeeded: repeated reads expose the identical actual native handle. */
@@ -256,14 +257,19 @@ svg_width_make(
 
 	/* Initialize each stable wrapper individually so a partially built graph remains traceable. */
 	error = svg_width_wrapper(state, BIND_SVG_ANIMATED_LENGTH, &state->animated);
+	vm_heap_barrier(heap, &state->cell, state->animated);
 
 	/* A failed animated handle prevents creation of a partially usable base handle. */
-	if (error == 0)
+	if (error == 0) {
 		error = svg_width_wrapper(state, BIND_SVG_LENGTH, &state->base);
+		vm_heap_barrier(heap, &state->cell, state->base);
+	}
 
 	/* The readonly peer requires both preceding native handle allocations to succeed. */
-	if (error == 0)
+	if (error == 0) {
 		error = svg_width_wrapper(state, BIND_SVG_LENGTH, &state->animation);
+		vm_heap_barrier(heap, &state->cell, state->animation);
+	}
 
 	/* Complete or failed construction releases both temporary precise roots. */
 	vm_heap_remove_root(heap, &state_root);

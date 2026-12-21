@@ -250,7 +250,7 @@ handler_slot(
 		if ((*listeners)->items[place].generation > element->created)
 			break;
 	}
-	status = bind_listeners_add(*listeners, &listener, place);
+	status = bind_listeners_add(window->realm->heap, *listeners, &listener, place);
 	if (status != 0)
 		return status;
 	bind_scroll_watch(window, current, type);
@@ -285,7 +285,7 @@ handler_append(
 	status = bind_listeners_of(window, current, 1, &listeners);
 	if (status != 0)
 		return status;
-	status = bind_listeners_add(listeners, &listener, listeners->count);
+	status = bind_listeners_add(window->realm->heap, listeners, &listener, listeners->count);
 	if (status == 0)
 		bind_scroll_watch(window, current, type);
 	return status;
@@ -366,6 +366,7 @@ bind_handler_prepare(
 		listeners->items[index].callback = compiled;
 		listeners->items[index].source = NULL;
 		listeners->items[index].incumbent = NULL;
+		vm_heap_barrier_value(window->realm->heap, &listeners->cell, compiled);
 	}
 	return 0;
 }
@@ -476,6 +477,7 @@ bind_handler_attribute_changed(
 	if (found && !listeners->items[index].inactive) {
 		listeners->items[index].callback = VM_VALUE_NULL;
 		listeners->items[index].source = attribute->value;
+		vm_heap_barrier(window->realm->heap, &listeners->cell, attribute->value);
 		return 0;
 	}
 	if (found)
@@ -530,6 +532,7 @@ handler_standalone_changed(
 	if (found && !listeners->items[index].inactive) {
 		listeners->items[index].callback = VM_VALUE_NULL;
 		listeners->items[index].source = attribute->value;
+		vm_heap_barrier(element->node.document->heap, &listeners->cell, attribute->value);
 		return 0;
 	}
 	if (found)
@@ -549,7 +552,7 @@ handler_standalone_changed(
 	status = bind_node_listeners(&element->node, 1, &listeners);
 	if (status != 0)
 		return status;
-	return bind_listeners_add(listeners, &listener, listeners->count);
+	return bind_listeners_add(element->node.document->heap, listeners, &listener, listeners->count);
 }
 
 /*
@@ -720,6 +723,7 @@ handler_set(
 		listeners->items[index].callback = value;
 		listeners->items[index].source = NULL;
 		listeners->items[index].incumbent = vm_incumbent_realm(realm->heap);
+		vm_heap_barrier_value(realm->heap, &listeners->cell, value);
 		return 0;
 	}
 	if (found)
@@ -1082,8 +1086,10 @@ handler_compile(
 	wb_units_release(&units);
 	if (status == 0 && vm_value_is_callable(*handler)) {
 		function = (struct vm_function *)vm_value_as_cell(*handler);
-		if (scope != NULL)
+		if (scope != NULL) {
 			function->scope = vm_value_cell(scope);
+			vm_heap_barrier(window->realm->heap, &function->object.cell, scope);
+		}
 
 		/* The function keeps the attribute's name (rooted while the name is made). */
 		function_root = &function->object.cell;

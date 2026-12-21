@@ -236,6 +236,7 @@ bind_window_view(
 			return status;
 		}
 		target->frame->frame_proxy = vm_value_as_cell(*result);
+		dom_node_barrier(&target->frame->node, target->frame->frame_proxy);
 		return 0;
 	}
 
@@ -347,6 +348,7 @@ bind_frame_name_start(
 	if (element->frame_named)
 		return;
 	element->frame_name = dom_attribute_ascii(element, "name");
+	dom_node_barrier(&element->node, element->frame_name);
 	element->frame_named = 1;
 }
 
@@ -726,6 +728,7 @@ bind_frame_navigate(
 		}
 	}
 	window->frame->child_navigation = string;
+	dom_node_barrier(&window->frame->node, string);
 	free(window->frame->child_initiator);
 	window->frame->child_initiator = copy;
 	free(window->frame->child_referrer);

@@ -8,7 +8,8 @@
 /*
  * The geometry of elements for scripts (ws074-p031): getBoundingClientRect
  * and getClientRects with DOMRect, the client, offset and scroll sizes,
- * and the window's scroll position.
+ * and the window's scroll position.  getClientRects returns a DOMRectList,
+ * a fixed list whose rectangles a script reads but cannot replace.
  *
  * The host says where a node is on the page as it is laid out now (it
  * lays the page out first when the document changed, as other browsers
@@ -154,6 +155,52 @@ const struct bind_interface bind_dom_rect_interface = {
 	"DOMRect", BIND_NO_PARENT, 0, geometry_rect_construct, NULL, geometry_rect_operations, NULL
 };
 
+static int geometry_rect_list_of(struct vm_realm *realm, vm_value this_value, struct vm_object **list);
+static int geometry_rect_list_length(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int geometry_rect_list_item(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int geometry_rect_list_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
+static int geometry_rect_list_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *handled, int *deleted);
+static int geometry_rect_list_prevent_extensions(struct vm_object *object, int *allowed);
+
+/*
+ * The policy of a DOMRectList: its rectangles are entries that are not
+ * writable, made before the policy is set, which then refuses to define
+ * or delete an index and to seal the list.
+ */
+static const struct vm_native_operations geometry_rect_list_native = {
+	NULL,
+	NULL,
+	geometry_rect_list_define,
+	geometry_rect_list_delete,
+	geometry_rect_list_prevent_extensions
+};
+
+/*
+ * The attributes of DOMRectList.  The table is constant for the life of
+ * the program.
+ */
+static const struct bind_attribute geometry_rect_list_attributes[] = {
+	{ "length", geometry_rect_list_length, NULL },
+	{ NULL, NULL, NULL }
+};
+
+/*
+ * The operations of DOMRectList.  The table is constant for the life of
+ * the program.
+ */
+static const struct bind_operation geometry_rect_list_operations[] = {
+	{ "item", 1, geometry_rect_list_item },
+	{ NULL, 0, NULL }
+};
+
+/*
+ * The DOMRectList interface (getClientRects): a fixed list of DOMRects,
+ * which keeps its number in its object's reserved field.
+ */
+const struct bind_interface bind_dom_rect_list_interface = {
+	"DOMRectList", BIND_NO_PARENT, 0, NULL, geometry_rect_list_attributes, geometry_rect_list_operations, NULL
+};
+
 /*
  * Adds DOMRect's attributes to its prototype: an accessor for each part,
  * whose getter and setter know the part.
@@ -259,7 +306,7 @@ bind_get_client_rects(
 {
 	struct bind_window *window;
 	struct dom_element *element;
-	struct vm_object *array;
+	struct vm_object *list;
 	struct bind_box box;
 	vm_value rect;
 	struct bind_rect parts[64];
@@ -279,13 +326,15 @@ bind_get_client_rects(
 	if (status != 0)
 		return status;
 	found = geometry_box(window, element, &box);
-	status = bind_array_create(realm, &array);
-	if (status != 0)
-		return status;
+	list = vm_object_create(realm->heap, window->prototypes[BIND_DOM_RECT_LIST]);
+	if (list == NULL)
+		return ENOMEM;
+	list->kind = VM_KIND_PLATFORM;
 
 	/* An element without a box has no rectangle. */
 	if (!found) {
-		*result = vm_value_cell(array);
+		list->native_operations = &geometry_rect_list_native;
+		*result = vm_value_cell(list);
 		return 0;
 	}
 
@@ -299,11 +348,13 @@ bind_get_client_rects(
 			status = geometry_rect_create(window, parts[index].x - scroll_x, parts[index].y - scroll_y, parts[index].width, parts[index].height, &rect);
 			if (status != 0)
 				return status;
-			status = vm_object_define(realm->heap, array, vm_value_int32((int32_t)index), rect, VM_PROPERTY_DEFAULT);
+			status = vm_object_define(realm->heap, list, vm_value_int32((int32_t)index), rect, VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
 			if (status != 0)
 				return status;
 		}
-		*result = vm_value_cell(array);
+		list->reserved = (uint32_t)lines;
+		list->native_operations = &geometry_rect_list_native;
+		*result = vm_value_cell(list);
 		return 0;
 	}
 
@@ -311,12 +362,14 @@ bind_get_client_rects(
 	status = geometry_rect_create(window, box.drawn.x - scroll_x, box.drawn.y - scroll_y, box.drawn.width, box.drawn.height, &rect);
 	if (status != 0)
 		return status;
-	status = vm_object_define(realm->heap, array, vm_value_int32(0), rect, VM_PROPERTY_DEFAULT);
+	status = vm_object_define(realm->heap, list, vm_value_int32(0), rect, VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
 	if (status != 0)
 		return status;
 
 	/* Succeeded: the list. */
-	*result = vm_value_cell(array);
+	list->reserved = 1U;
+	list->native_operations = &geometry_rect_list_native;
+	*result = vm_value_cell(list);
 	return 0;
 }
 
@@ -2521,5 +2574,152 @@ bind_scroll_settle_due(
 			return 1;
 		}
 	}
+	return 0;
+}
+
+/* Finds the DOMRectList a method's this value is, throwing a TypeError otherwise. */
+static int
+geometry_rect_list_of(
+	struct vm_realm *realm,
+	vm_value this_value,
+	struct vm_object **list)
+{
+	struct vm_object *object;
+	int is_object;
+	int status;
+
+	/* An object getClientRects made, with the list's policy. */
+	is_object = vm_value_is_object(this_value);
+	if (!is_object) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+	object = (struct vm_object *)vm_value_as_cell(this_value);
+	if (object->kind != VM_KIND_PLATFORM || object->native_operations != &geometry_rect_list_native) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* Succeeded: the list. */
+	*list = object;
+	return 0;
+}
+
+/* Reports how many rectangles a DOMRectList has (length). */
+static int
+geometry_rect_list_length(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_object *list;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The list. */
+	status = geometry_rect_list_of(realm, this_value, &list);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: its number. */
+	*result = vm_value_double((double)list->reserved);
+	return 0;
+}
+
+/* Finds the rectangle at a place in a DOMRectList, or null past the end (item). */
+static int
+geometry_rect_list_item(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_object *list;
+	uint32_t index;
+	int status;
+
+	/* The list and the place. */
+	status = geometry_rect_list_of(realm, this_value, &list);
+	if (status != 0)
+		return status;
+	status = vm_to_uint32(realm, js_argument(args, count, 0), &index);
+	if (status != 0)
+		return status;
+
+	/* A place past the end has no rectangle. */
+	if (index >= list->reserved) {
+		*result = VM_VALUE_NULL;
+		return 0;
+	}
+
+	/* Succeeded: the rectangle, an entry the list was made with. */
+	status = vm_object_get(list, vm_value_int32((int32_t)index), result);
+	if (status != 0)
+		return status;
+	return 0;
+}
+
+/* Refuses to define an index, which has no setter, and leaves every other key ordinary. */
+static int
+geometry_rect_list_define(
+	struct vm_realm *realm,
+	struct vm_object *object,
+	vm_value key,
+	const struct vm_descriptor *descriptor,
+	int *handled,
+	int *done)
+{
+	uint32_t index;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(object);
+	UNUSED_PARAMETER(descriptor);
+
+	/* An index is refused. */
+	*handled = bind_legacy_index_key(key, &index);
+	*done = 0;
+	return 0;
+}
+
+/* Keeps the indices of the rectangles, and leaves every other key ordinary. */
+static int
+geometry_rect_list_delete(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	vm_value key,
+	int *handled,
+	int *deleted)
+{
+	uint32_t index;
+	int is_index;
+
+	UNUSED_PARAMETER(heap);
+
+	/* An index with a rectangle stays; every other key is deleted as an ordinary property. */
+	*handled = 0;
+	*deleted = 1;
+	is_index = bind_legacy_index_key(key, &index);
+	if (is_index && index < object->reserved) {
+		*handled = 1;
+		*deleted = 0;
+	}
+	return 0;
+}
+
+/* Refuses to seal a DOMRectList, as a platform object with indices. */
+static int
+geometry_rect_list_prevent_extensions(
+	struct vm_object *object,
+	int *allowed)
+{
+	UNUSED_PARAMETER(object);
+
+	/* Refused before any state changes. */
+	*allowed = 0;
 	return 0;
 }

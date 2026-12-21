@@ -41,11 +41,12 @@
 #include "base/base.h"
 #include "userland/desktop/paths.h"
 
-/* The faces a text system holds: sans, monospace, the fallback, then the page's web fonts. */
+/* The faces a text system holds: sans, monospace, the fallback, the Japanese fallback, then the page's web fonts. */
 #define TEXT_FACE_SANS		0
 #define TEXT_FACE_MONO		1
 #define TEXT_FACE_FALLBACK	2
-#define TEXT_FACE_WEB		3
+#define TEXT_FACE_FALLBACK_JA	3
+#define TEXT_FACE_WEB		4
 #define TEXT_WEB_FACES		256
 #define TEXT_FACES		(TEXT_FACE_WEB + TEXT_WEB_FACES)
 
@@ -161,7 +162,9 @@ struct text_composite {
  * measures), the composite whose members draw the characters the face lacks
  * (the number of the composite plus one; 0 for none), its size (in pixels,
  * fractional: the layout measures with it), the whole pixel size its glyphs
- * are drawn at, and whether it is drawn bold.
+ * are drawn at, whether it is drawn bold, and whether the characters its
+ * faces lack come from the Japanese fallback before the general one (the
+ * text's language is Japanese: its kanji take the Japanese forms).
  */
 struct text_font {
 	int face;
@@ -169,6 +172,7 @@ struct text_font {
 	float size;
 	unsigned pixels;
 	int bold;
+	int japanese;
 };
 
 /*
@@ -230,6 +234,10 @@ struct text_system {
 	uint64_t generation;
 	/* The fallback font's path while it is not opened yet (NULL: none, or opened or tried). */
 	char *fallback_path;
+	/* Whether the Japanese fallback (text_default_path) is still to be tried when a character first needs it. */
+	int fallback_ja_wanted;
+	/* Whether a font text_select_font selects takes the Japanese fallback first (the user's language is Japanese). */
+	int japanese;
 	/* Tells whether two family keys that differ name one family (NULL: only the same key does); the owner sets it once the system is open. */
 	int (*family_same)(const void *left, const void *right);
 };

@@ -117,6 +117,7 @@ bind_style_sheet_get(
 
 	/* Publish the fully initialized source before dropping its temporary owner hold. */
 	element->style_sheet = &made->cell;
+	dom_node_barrier(&element->node, made);
 	*sheet = made;
 	vm_heap_remove_root(heap, &root);
 
@@ -134,6 +135,13 @@ bind_style_sheet_source(
 {
 	struct bind_style_sheet *sheet;
 	int error;
+
+	/*
+	 * A style element whose sheet no script has asked for renders its own text; the sheet and its rule model are made
+	 * only when the CSSOM first reads them, and a new one would give the same text.
+	 */
+	if (element->style_sheet == NULL)
+		return sheet_original(element, units);
 
 	/* Rendering never borrows native model pointers beyond this synchronous copied source query. */
 	error = bind_style_sheet_get(element, &sheet);
@@ -432,9 +440,12 @@ sheet_link_get(
 
 	/* The element holds the sheet before the href's atom is made, which may collect. */
 	element->style_sheet = &made->cell;
+	dom_node_barrier(&element->node, made);
 	error = sheet_link_href(element, &href);
-	if (error == 0)
+	if (error == 0) {
 		made->href = href;
+		vm_heap_barrier(heap, &made->cell, href);
+	}
 	vm_heap_remove_root(heap, &root);
 	if (error != 0)
 		return error;

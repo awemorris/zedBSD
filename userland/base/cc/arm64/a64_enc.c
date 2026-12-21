@@ -29,8 +29,8 @@
  * in a64_modifier_names in front of a symbol, with or without the "#";
  * "lsl #n", "lsr #n" and "asr #n" after a register; the names of the
  * condition codes, of the system register tpidr_el0 and of the barrier
- * options as operands of their own.  A symbol whose name is one of those
- * words cannot be used bare as a branch target.
+ * options as operands of their own.  The label of a branch, of cbz and cbnz,
+ * of adr and of adrp is always a symbol, whatever its spelling.
  */
 
 #include <string.h>
@@ -46,6 +46,8 @@
 #include "arm64/a64.h"
 
 static int a64_as_instruction(struct as_ctx *ctx, const char *mnemonic, struct as_lexer *lex);
+static int a64_label_operand_index(const char *mnemonic);
+static int a64_reloc_uses_got(uint32_t type);
 static int a64_as_apply_fixup(struct as_ctx *ctx, const struct as_fixup *fixup, unsigned char *place, int64_t value);
 static unsigned a64_as_modifier(const char *name);
 static int a64_as_directive(struct as_ctx *ctx, const char *name, struct as_lexer *lex);
@@ -1222,10 +1224,12 @@ a64_as_instruction(
 	struct a64_asm_inst inst;
 	struct a64_encoded encoded;
 	struct as_fixup fixup;
+	struct as_token token;
 	unsigned char bytes[4];
 	const char *message;
 	uint64_t start;
 	unsigned index;
+	int label_index;
 	int at_end;
 	int accepted;
 	int status;
@@ -1233,6 +1237,7 @@ a64_as_instruction(
 	/* Starts from an instruction with no operands. */
 	memset(&inst, 0, sizeof(inst));
 	inst.mnemonic = mnemonic;
+	label_index = a64_label_operand_index(mnemonic);
 
 	/* Reads the operands, separated by commas. */
 	at_end = as_lex_at_end(lex);
@@ -1241,7 +1246,17 @@ a64_as_instruction(
 			zc_error(as_diag(ctx), as_location(ctx), "too many operands for '%s'", mnemonic);
 			return -1;
 		}
-		status = a64_parse_operand(ctx, lex, &inst.op[inst.operand_count]);
+		status = as_lex_peek(lex, &token);
+		if (status != 0)
+			return -1;
+		if (token.kind == AS_TOK_NAME && (int)inst.operand_count == label_index) {
+			/* A name in the place of a label is a symbol, whatever else its spelling means. */
+			memset(&inst.op[inst.operand_count], 0, sizeof(inst.op[0]));
+			inst.op[inst.operand_count].kind = A64_OPD_TARGET;
+			status = as_parse_expr(ctx, lex, &inst.op[inst.operand_count].expr);
+		} else {
+			status = a64_parse_operand(ctx, lex, &inst.op[inst.operand_count]);
+		}
 		if (status != 0)
 			return -1;
 		inst.operand_count++;
@@ -1281,10 +1296,61 @@ a64_as_instruction(
 		fixup.pc_relative = encoded.fixup.pc_relative;
 		fixup.size = 4;
 		fixup.flags = encoded.fixup.flags;
+		if (a64_reloc_uses_got(fixup.reloc_type))
+			fixup.flags |= AS_FIXUP_KEEP_SYMBOL;
 		as_add_fixup(ctx, &fixup);
 	}
 
 	/* Succeeded: the instruction is in the section. */
+	return 0;
+}
+
+/*
+ * Returns the position of the operand that is a label in the instruction (0 or 1), or -1 if no operand is.
+ *
+ * Values referenced: [ARMARM] the encoding diagrams of B, BL, B.cond, CBZ, CBNZ, ADR and ADRP (the label operand).
+ */
+static int
+a64_label_operand_index(
+	const char *mnemonic)
+{
+	/* The branches whose only operand is a label. */
+	if (strcmp(mnemonic, "b") == 0 || strcmp(mnemonic, "bl") == 0 || strncmp(mnemonic, "b.", 2) == 0)
+		return 0;
+
+	/* The instructions with a register first and a label second. */
+	if (strcmp(mnemonic, "cbz") == 0 || strcmp(mnemonic, "cbnz") == 0 || strcmp(mnemonic, "adr") == 0 || strcmp(mnemonic, "adrp") == 0)
+		return 1;
+
+	/* Any other instruction has no label operand. */
+	return -1;
+}
+
+/*
+ * Tells whether a relocation type makes the linker give its symbol a slot in the GOT or a TLS entry (1), or not (0).
+ *
+ * Values referenced: [AAELF64] static relocations: the GOT-relative and TLS types (ADR_GOT_PAGE, LD64_GOT_LO12_NC, TLSGD_*, TLSIE_*).
+ * The slot belongs to the symbol, so the relocation cannot be rewritten against the section the symbol is in.
+ */
+static int
+a64_reloc_uses_got(
+	uint32_t type)
+{
+	/* The types whose calculation names a GOT entry of the symbol. */
+	switch (type) {
+	case ZC_R_AARCH64_ADR_GOT_PAGE:
+	case ZC_R_AARCH64_LD64_GOT_LO12_NC:
+	case ZC_R_AARCH64_TLSGD_ADR_PAGE21:
+	case ZC_R_AARCH64_TLSGD_ADD_LO12_NC:
+	case ZC_R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21:
+	case ZC_R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC:
+		return 1;
+
+	default:
+		break;
+	}
+
+	/* Any other type is computed from the symbol's address or offset and may name its section. */
 	return 0;
 }
 

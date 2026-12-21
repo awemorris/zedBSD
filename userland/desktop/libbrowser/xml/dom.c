@@ -450,6 +450,7 @@ xml_document_error(
 	/* The rooted Document owns the element before its exact URI is allocated. */
 	dom_append_child(&made->node, &element->node);
 	element->namespace_uri = vm_string_from_utf8(heap, uri, strlen(uri));
+	dom_node_barrier(&element->node, element->namespace_uri);
 	if (element->namespace_uri == NULL) {
 		error = ENOMEM;
 		goto release_graph;

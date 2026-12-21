@@ -211,6 +211,7 @@ bind_wrap(
 	if (index == BIND_HTML_FORM_ELEMENT)
 		wrapper->native_operations = &bind_form_native;
 	node->wrapper = wrapper;
+	dom_node_barrier(node, wrapper);
 
 	/* Succeeded: the value is the node's object. */
 	*value = vm_value_cell(wrapper);

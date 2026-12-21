@@ -1072,6 +1072,21 @@ layout_round_holds(
 }
 
 /*
+ * Sets whether a font selected for a style takes the Japanese forms of the
+ * kanji: by the language the style declares, else as the text system chose.
+ */
+void
+layout_font_language(
+	const struct css_style *style,
+	struct text_font *font)
+{
+	/* A language that does not choose the forms leaves the text system's choice. */
+	if (style->language == CSS_LANGUAGE_DEFAULT)
+		return;
+	font->japanese = style->language == CSS_LANGUAGE_JAPANESE;
+}
+
+/*
  * Picks the font a style draws text with.
  */
 void
@@ -1089,6 +1104,7 @@ layout_font_of(
 	if (style->generic_family == CSS_FAMILY_MONOSPACE)
 		monospace = 1;
 	text_select_font(tree->text, monospace, style->font_size, style->font_weight, font);
+	layout_font_language(style, font);
 
 	/* The first family of the list the page's web fonts have takes its place. */
 	if (tree->text->family_count == 0)
@@ -3432,6 +3448,7 @@ box_anonymous_style(
 	style->generic_family = parent->generic_family;
 	memcpy(style->families, parent->families, sizeof(style->families));
 	style->family_count = parent->family_count;
+	style->language = parent->language;
 	style->line_height = parent->line_height;
 	style->text_align = parent->text_align;
 	style->text_indent = parent->text_indent;

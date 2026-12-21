@@ -766,6 +766,7 @@ module_meta(
 	if (resolve == NULL)
 		return ENOMEM;
 	resolve->data = vm_value_cell(text);
+	vm_heap_barrier(realm->heap, &resolve->object.cell, text);
 	return js_builtin_value(realm, meta, "resolve", vm_value_cell(resolve), VM_PROPERTY_DEFAULT);
 }
 

@@ -273,7 +273,7 @@ static void mutation_registration_drop(struct mutation_list *list, struct mutati
 static void mutation_list_remove(struct mutation_list *list, size_t index);
 static void mutation_list_purge(struct mutation_list *list, struct mutation_core *core, int mode, uint32_t source_id);
 static int mutation_list_attach(struct dom_node *node, struct mutation_list **list);
-static int mutation_list_add(struct mutation_list *list, struct mutation_core *core, unsigned options, struct vm_cell *filter, uint32_t id, int transient, uint32_t source_id);
+static int mutation_list_add(struct vm_heap *heap, struct mutation_list *list, struct mutation_core *core, unsigned options, struct vm_cell *filter, uint32_t id, int transient, uint32_t source_id);
 static int mutation_purge_core(struct mutation_core *core, int mode, uint32_t source_id);
 static struct bind_window *mutation_owner_window(struct mutation_observer *observer);
 static int mutation_pending_add(struct bind_window *window, struct mutation_observer *observer);
@@ -1470,6 +1470,7 @@ mutation_list_attach(
 	made->node = node;
 	wb_vector_init(&made->entries, sizeof(struct mutation_registration));
 	node->observers = &made->cell;
+	dom_node_barrier(node, made);
 	vm_heap_remove_root(node->document->heap, &root);
 
 	/* Succeeded: the node has its list. */
@@ -1480,6 +1481,7 @@ mutation_list_attach(
 /* Adds one registration to a list, counting it in its core. */
 static int
 mutation_list_add(
+	struct vm_heap *heap,
 	struct mutation_list *list,
 	struct mutation_core *core,
 	unsigned options,
@@ -1508,6 +1510,8 @@ mutation_list_add(
 		wb_vector_pop(&core->lists);
 		return status;
 	}
+	vm_heap_barrier(heap, &list->cell, filter);
+	vm_heap_barrier(heap, &list->cell, core->observer);
 
 	/* The registration counts in the core until it is removed. */
 	core->references++;
@@ -1731,7 +1735,7 @@ mutation_transient_add(
 	status = mutation_list_attach(node, &list);
 	if (status != 0)
 		return status;
-	status = mutation_list_add(list, source->core, source->options, source->filter, 0, 1, source_id);
+	status = mutation_list_add(node->document->heap, list, source->core, source->options, source->filter, 0, 1, source_id);
 	if (status != 0)
 		return status;
 
@@ -1840,6 +1844,7 @@ mutation_record_publish(
 	/* The observer's queue keeps the object, and the object keeps the record. */
 	value = vm_value_cell(wrapper);
 	status = wb_vector_push(&observer->records, &value);
+	vm_heap_barrier_value(owner->realm->heap, &observer->cell, value);
 	vm_heap_remove_root(owner->realm->heap, &root);
 	if (status != 0)
 		return status;
@@ -1979,6 +1984,7 @@ mutation_record_list(
 
 	/* The record keeps the list from now on. */
 	*slot = (struct vm_object *)vm_value_as_cell(made);
+	vm_heap_barrier_value(realm->heap, &record->cell, made);
 	*result = made;
 
 	/* Succeeded: the list is reported. */
@@ -2369,6 +2375,7 @@ mutation_observer_construct(
 			wrapper->internal = vm_value_cell(observer);
 			wrapper->native_operations = &mutation_observer_native;
 			observer->wrapper = wrapper;
+			vm_heap_barrier(realm->heap, &observer->cell, wrapper);
 			*result = vm_value_cell(wrapper);
 		} while (0);
 	}
@@ -2502,6 +2509,7 @@ mutation_observe(
 			registrations[index].id = core->next_id;
 			registrations[index].options = settings->options;
 			registrations[index].filter = settings->attribute_filter;
+			vm_heap_barrier(node->document->heap, &list->cell, settings->attribute_filter);
 
 			/* Succeeded: the registration has the new options. */
 			return 0;
@@ -2513,7 +2521,7 @@ mutation_observe(
 	if (status != 0)
 		return status;
 	core->next_id++;
-	status = mutation_list_add(list, core, settings->options, settings->attribute_filter, core->next_id, 0, 0);
+	status = mutation_list_add(node->document->heap, list, core, settings->options, settings->attribute_filter, core->next_id, 0, 0);
 	if (status != 0)
 		return status;
 
