@@ -1620,16 +1620,16 @@ page_input_element_at(
 	int deep)
 {
 	struct dom_node *node;
-	int offset_x;
-	int offset_y;
 
-	/* The deepest box under the point, which may be text (in an iframe's document when the point is in one). */
+	/* The deepest box under the point, which may be text (in an iframe's document when the point is in one); on an image map's img, the area. */
 	node = NULL;
-	if (page->laid_out && deep)
-		node = page_hit_node(page, x, y, &offset_x, &offset_y);
-	else if (page->laid_out)
+	if (page->laid_out && deep) {
+		node = page_hit_target(page, x, y);
+	} else if (page->laid_out) {
 		node = page_hit_svg(&page->layout, layout_hit_node(&page->layout, (layout_unit)x * LAYOUT_UNIT, (layout_unit)y * LAYOUT_UNIT),
 		    (layout_unit)x * LAYOUT_UNIT, (layout_unit)y * LAYOUT_UNIT);
+		node = page_hit_image_map(&page->layout, node, (layout_unit)x * LAYOUT_UNIT, (layout_unit)y * LAYOUT_UNIT);
+	}
 
 	/* Text's element is its parent in the flat tree. */
 	while (node != NULL && node->type != DOM_ELEMENT)
@@ -2371,7 +2371,7 @@ input_next_including(
 	return NULL;
 }
 
-/* Finds the link a node is in (the node itself or an ancestor: an HTML <a href>, or an SVG <a>) and writes its target. */
+/* Finds the link a node is in (the node itself or an ancestor: an HTML <a href> or <area href>, or an SVG <a>) and writes its target. */
 static int
 input_link_of(
 	struct page *page,
@@ -2389,8 +2389,8 @@ input_link_of(
 	/* The node, then its ancestors. */
 	*found = 0;
 	for (depth = 0; node != NULL && depth < INPUT_DEPTH; depth++) {
-		/* An HTML <a> with an href is the link. */
-		is_link = dom_element_is(node, DOM_NS_HTML, DOM_TAG_A);
+		/* An HTML <a> or <area> with an href is the link. */
+		is_link = dom_element_is(node, DOM_NS_HTML, DOM_TAG_A) || dom_element_is(node, DOM_NS_HTML, DOM_TAG_AREA);
 		if (is_link) {
 			present = input_has_attribute(page, (const struct dom_element *)node, "href", &attribute);
 			if (present)
