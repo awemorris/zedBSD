@@ -442,7 +442,7 @@ static int view_pixels(const uint32_t *pixels, unsigned width, unsigned height, 
 static int view_target(const struct browser_target *target);
 static uint64_t view_clock(void);
 static int view_navigate(struct browser_view *view, const char *path, int step, size_t history_index, const char *referrer, int policy, const char *initiator);
-static int view_follow(struct browser_view *view, const char *target, int from_page, const char *referrer, int policy);
+static int view_follow(struct browser_view *view, const char *target, int from_page, const char *referrer, int policy, const char *initiator);
 static void view_script_navigation(struct browser_view *view);
 static void view_finish_check(struct browser_view *view);
 static void view_keep(struct browser_view *view, struct page *page, size_t index);
@@ -509,7 +509,7 @@ static void view_pointer_at(const struct browser_view *view, float x, float y, i
 static unsigned view_bind_modifiers(uint32_t modifiers);
 static void view_changed(struct browser_view *view);
 static int view_click(struct browser_view *view, float x, float y, uint32_t modifiers);
-static void view_follow_link(struct browser_view *view, const char *href, const char *referrer, int referrer_policy);
+static void view_follow_link(struct browser_view *view, const char *href, const char *referrer, int referrer_policy, const char *initiator);
 static int view_refuses_top_data(struct browser_view *view, const char *href);
 static int view_link_runs_script(const char *href);
 static void view_before_unload(struct browser_view *view);
@@ -891,13 +891,15 @@ browser_view_follow(
 	windowed = view_front_window(view);
 	if (windowed)
 		return view_front_load(view, target, 1);
-	return view_follow(view, target, 0, NULL, 0);
+	return view_follow(view, target, 0, NULL, 0, NULL);
 }
 
 /*
  * Follows a link to target as a new step of the history; one the page
  * opened (from_page) is requested with the page's document as its
- * referrer, under policy (a NET_REFERRER_*; 0: the document's).
+ * referrer, under policy (a NET_REFERRER_*; 0: the document's), and as
+ * started by initiator (the origin of the window whose script asked, for
+ * the SameSite cookies; NULL: the page's document).
  */
 static int
 view_follow(
@@ -905,7 +907,8 @@ view_follow(
 	const char *target,
 	int from_page,
 	const char *referrer_given,
-	int policy)
+	int policy,
+	const char *initiator)
 {
 	struct wb_buffer path;
 	struct wb_buffer referrer;
@@ -932,7 +935,7 @@ view_follow(
 	/* Its page, as a new step of the history. */
 	view_before_unload(view);
 	error = view_navigate(view, wb_buffer_string(&path), VIEW_STEP_NEW, view->history_index, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL, policy,
-	    from_page && view->page != NULL ? page_cookie_initiator(view->page) : NULL);
+	    from_page && view->page != NULL ? (initiator != NULL ? initiator : page_cookie_initiator(view->page)) : NULL);
 	wb_buffer_release(&path);
 	wb_buffer_release(&referrer);
 	if (error != 0)
@@ -7067,7 +7070,7 @@ view_click(
 	error = page_click_control(view->page, pointer.x, pointer.y, &href, &found);
 	if (error == 0 && found) {
 		view_changed(view);
-		view_follow_link(view, wb_buffer_string(&href), NULL, 0);
+		view_follow_link(view, wb_buffer_string(&href), NULL, 0, NULL);
 		wb_buffer_release(&href);
 		return 0;
 	}
@@ -7095,7 +7098,7 @@ view_click(
 
 	/* The link, when there is one, is followed. */
 	if (found)
-		view_follow_link(view, wb_buffer_string(&href), NULL, 0);
+		view_follow_link(view, wb_buffer_string(&href), NULL, 0, NULL);
 	wb_buffer_release(&href);
 
 	/* Succeeded: the click was carried out. */
@@ -7113,18 +7116,23 @@ view_script_navigation(
 	struct browser_view *view)
 {
 	enum browser_policy policy;
+	struct bind_origin initiator;
 	struct wb_buffer path;
 	struct wb_buffer referrer;
 	struct wb_buffer given;
+	const char *started;
 	char *location;
 	int replace;
 	int referrer_policy;
 	int foreign;
 	int error;
 
-	/* The request, if any. */
+	/* The request, if any, and the origin of another window whose script asked for it (asked before it is taken). */
 	wb_buffer_init(&given);
 	foreign = bind_navigation_referrer(view->page->window, &given);
+	started = NULL;
+	if (bind_navigation_initiator(view->page->window, &initiator))
+		started = initiator.text;
 	location = bind_take_navigation(view->page->window, &replace, &referrer_policy);
 	if (location == NULL) {
 		wb_buffer_release(&given);
@@ -7133,7 +7141,7 @@ view_script_navigation(
 
 	/* A new step is followed like a link, which the program hears of. */
 	if (!replace) {
-		view_follow_link(view, location, foreign ? wb_buffer_string(&given) : NULL, referrer_policy);
+		view_follow_link(view, location, foreign ? wb_buffer_string(&given) : NULL, referrer_policy, started);
 		free(location);
 		wb_buffer_release(&given);
 		return;
@@ -7177,20 +7185,24 @@ view_script_navigation(
 			referrer_policy = bind_window_referrer_policy(view->page->window);
 		view_before_unload(view);
 		(void)view_navigate(view, wb_buffer_string(&path), VIEW_STEP_REPLACE, view->history_index, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL, referrer_policy,
-		    page_cookie_initiator(view->page));
+		    started != NULL ? started : page_cookie_initiator(view->page));
 		wb_buffer_release(&referrer);
 	}
 	wb_buffer_release(&path);
 	wb_buffer_release(&given);
 }
 
-/* Follows a link a click or Enter opened, when the link callback allows it (a load that fails goes to the load callback). */
+/*
+ * Follows a link a click or Enter opened, when the link callback allows it (a load that fails goes to the load
+ * callback); initiator is the origin of another window whose script asked for it (NULL: the page's document).
+ */
 static void
 view_follow_link(
 	struct browser_view *view,
 	const char *href,
 	const char *referrer,
-	int referrer_policy)
+	int referrer_policy,
+	const char *initiator)
 {
 	enum browser_policy policy;
 	struct wb_buffer line;
@@ -7219,7 +7231,7 @@ view_follow_link(
 
 	/* An allowed link is followed. */
 	if (policy == BROWSER_POLICY_ALLOW)
-		(void)view_follow(view, href, 1, referrer, referrer_policy);
+		(void)view_follow(view, href, 1, referrer, referrer_policy, initiator);
 }
 
 /*
@@ -7449,7 +7461,7 @@ view_activate(
 
 	/* The link, when there is one, is followed. */
 	if (found)
-		view_follow_link(view, wb_buffer_string(&href), NULL, 0);
+		view_follow_link(view, wb_buffer_string(&href), NULL, 0, NULL);
 	wb_buffer_release(&href);
 
 	/* Succeeded: the element is activated. */
