@@ -431,12 +431,16 @@ code_finalize(
 
 	UNUSED_PARAMETER(heap);
 
-	/* The words, the constants and the handlers. */
+	/* The words, the handlers and the positions, unless a template of the process owns them. */
 	code = (struct vm_code *)cell;
-	free(code->words);
+	if ((code->flags & VM_CODE_SHARED) == 0U) {
+		free(code->words);
+		free(code->handlers);
+		free(code->positions);
+	}
+
+	/* The constants and the caches, which are the cell's own. */
 	free(code->constants);
-	free(code->handlers);
-	free(code->positions);
 	free(code->caches);
 	code->caches = NULL;
 	code->words = NULL;

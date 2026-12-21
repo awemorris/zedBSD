@@ -37,6 +37,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/vm/function.c \
 	$(LIBBROWSER_DIR)/vm/realm.c \
 	$(LIBBROWSER_DIR)/vm/code.c \
+	$(LIBBROWSER_DIR)/vm/template.c \
 	$(LIBBROWSER_DIR)/vm/number.c \
 	$(LIBBROWSER_DIR)/vm/bigint.c \
 	$(LIBBROWSER_DIR)/vm/operation.c \
