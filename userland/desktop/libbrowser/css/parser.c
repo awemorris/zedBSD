@@ -1342,7 +1342,9 @@ parser_scope(
 	if (index < prelude_count && prelude[index].type == CSS_TOKEN_OPEN_PAREN) {
 		end = parser_skip_block(prelude, prelude_count, index);
 		range.tokens = prelude + index + 1U;
-		range.count = end - index - 2U;
+		range.count = end - index - 1U;
+		if (end > index + 1U && prelude[end - 1U].type == CSS_TOKEN_CLOSE_PAREN)
+			range.count--;
 		range = parser_trim(range);
 		error = parser_scope_selectors(state, range, &scope->roots, &scope->root_count);
 		if (error != 0)
@@ -1366,7 +1368,9 @@ parser_scope(
 			return 0;
 		end = parser_skip_block(prelude, prelude_count, index);
 		range.tokens = prelude + index + 1U;
-		range.count = end - index - 2U;
+		range.count = end - index - 1U;
+		if (end > index + 1U && prelude[end - 1U].type == CSS_TOKEN_CLOSE_PAREN)
+			range.count--;
 		range = parser_trim(range);
 
 		/* The limits are relative to the root, like the scope's own selectors. */
