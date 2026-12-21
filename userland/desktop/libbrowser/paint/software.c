@@ -984,6 +984,90 @@ paint_software_group(
 	return 0;
 }
 
+/*
+ * Draws the page up to a backdrop item, and the item's filter over it, inside the item's rectangle (cut to the clip) into
+ * an opaque picture in the target's pixels.  A rectangle of no pixels gives a width of 0.  The caller frees the pixels.
+ */
+int
+paint_software_backdrop(
+	const struct paint_list *list,
+	struct text_system *text,
+	size_t at,
+	const struct paint_scroll *scroll,
+	int target_width,
+	int target_height,
+	const struct paint_clip *clip,
+	const struct paint_video_state *video,
+	struct paint_group_picture *out)
+{
+	const struct paint_item *item;
+	struct paint_video_state inner;
+	struct paint_bitmap target;
+	struct paint_clip region;
+	layout_unit item_scroll;
+	uint32_t canvas;
+	int x;
+	int y;
+	int error;
+
+	/* Its rectangle in the target. */
+	memset(out, 0, sizeof(*out));
+	item = wb_vector_at(&list->items, at);
+	item_scroll = paint_item_scroll(scroll, item);
+	target.width = target_width;
+	target.height = target_height;
+	if (!software_region(&target, item, item_scroll, clip, &out->x, &out->y, &out->width, &out->height))
+		return 0;
+
+	/* What is painted before it, over the canvas, drawn inside that rectangle only (the earlier items' own clips apply). */
+	error = paint_bitmap_create(&target, target_width, target_height);
+	if (error != 0) {
+		memset(out, 0, sizeof(*out));
+		return error;
+	}
+	canvas = paint_canvas_pixel(list->canvas_color);
+	for (y = out->y; y < out->y + out->height; y++) {
+		for (x = out->x; x < out->x + out->width; x++)
+			target.pixels[(size_t)y * (size_t)target_width + (size_t)x] = canvas;
+	}
+	memset(&region, 0, sizeof(region));
+	region.left = (float)out->x;
+	region.top = (float)out->y;
+	region.right = (float)(out->x + out->width);
+	region.bottom = (float)(out->y + out->height);
+	region.pixel_left = out->x;
+	region.pixel_top = out->y;
+	region.pixel_right = out->x + out->width;
+	region.pixel_bottom = out->y + out->height;
+	memset(&inner, 0, sizeof(inner));
+	if (video != NULL) {
+		inner.picture = video->picture;
+		inner.picture_context = video->picture_context;
+	}
+	error = software_items(list, text, 0, at, scroll, &target, &inner, NULL, &region);
+	if (error == 0)
+		error = software_backdrop(&target, item, item_scroll, clip);
+	if (error == 0) {
+		out->pixels = malloc((size_t)out->width * (size_t)out->height * sizeof(uint32_t));
+		if (out->pixels == NULL)
+			error = ENOMEM;
+	}
+	if (error != 0) {
+		paint_bitmap_release(&target);
+		memset(out, 0, sizeof(*out));
+		return error;
+	}
+
+	/* The rectangle's pixels, opaque. */
+	for (y = 0; y < out->height; y++) {
+		for (x = 0; x < out->width; x++)
+			out->pixels[(size_t)y * (size_t)out->width + (size_t)x] =
+			    target.pixels[(size_t)(out->y + y) * (size_t)target_width + (size_t)(out->x + x)] | 0xff000000U;
+	}
+	paint_bitmap_release(&target);
+	return 0;
+}
+
 /* Fills a rectangle, its edges covering the pixels they cross by area. */
 static void
 software_rect(
