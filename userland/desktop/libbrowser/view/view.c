@@ -6425,6 +6425,10 @@ view_parse_due(
 	if (view->parsing == NULL || view->parsing_feeding != NULL)
 		return 0;
 
+	/* An aborted parse has nothing more to wait for: its end is due. */
+	if (view->parsing->parse_aborted)
+		return 1;
+
 	/* Text that came and was not fed, or all of it fed and everything came. */
 	cut = view_parse_cut(view, &complete);
 	if (cut > view->parsing->parse_fed)
@@ -6461,6 +6465,11 @@ view_parse_advance(
 
 	/* Feeds what can be fed (what came during a feed may allow more). */
 	for (;;) {
+		/* A stop aborted the parse: it ends at once, without waiting for the resources fetched ahead. */
+		if (page->parse_aborted) {
+			error = page_load_end(page);
+			break;
+		}
 		cut = view_parse_cut(view, &complete);
 		if (cut > page->parse_fed) {
 			error = page_load_feed(page, cut);
@@ -6525,6 +6534,8 @@ view_parse_discard(
 
 	/* Its feed is under way: it goes when the feed returns (view_parse_advance); a page that is not being fed goes now. */
 	if (view->parsing == view->parsing_feeding) {
+		/* The rest of its scripts must not run. */
+		(void)page_parse_abort(view->parsing);
 		view->parsing_dead = view->parsing;
 		view->parsing = NULL;
 		free(view->parsing_url);
@@ -6570,6 +6581,10 @@ view_parse_timers(
 	/* A script whose task was asked to end is no error of the page (the console said so). */
 	if (error != 0 && error != VM_TERMINATED && view->callbacks.script_error != NULL)
 		view->callbacks.script_error(view->callbacks.context, view, error);
+
+	/* A stop in a timer aborted the parse: it ends now, rather than when a script it waited for arrives. */
+	if (view->parsing == page && page->parse_aborted)
+		view_parse_advance(view);
 }
 
 /* Reports in how many milliseconds the next timer of the document being parsed or waiting for its sheets is due (-1: none). */

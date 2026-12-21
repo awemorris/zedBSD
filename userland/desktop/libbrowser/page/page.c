@@ -443,6 +443,23 @@ page_parse_start(
 	return 0;
 }
 
+/* Aborts the parse of the page's document under way (no event: the window's readiness is the caller's): 1 when there was one. */
+int
+page_parse_abort(
+	struct page *page)
+{
+	/* Only a parse that is still going on is aborted. */
+	if (page->parser == NULL || !html_parser_active(page->parser))
+		return 0;
+	html_parser_abort(page->parser);
+	page->parse_aborted = 1;
+
+	/* The deferred scripts never run, nor do the parser-inserted async ones still on their way. */
+	page_deferred_release(page);
+	page_scripts_abort(page);
+	return 1;
+}
+
 /* Gives the parser the text of the bytes up to end that it was not given yet (bytes is the whole document). */
 static int
 page_parse_feed(
@@ -458,6 +475,12 @@ page_parse_feed(
 	/* Nothing new (an empty document is still given, once, as an empty text). */
 	if (end == page->parse_fed && end != 0)
 		return 0;
+
+	/* An aborted parse throws the rest of the input away. */
+	if (page->parse_aborted) {
+		page->parse_fed = end;
+		return 0;
+	}
 
 	/* The new bytes in the encoding the document is in. */
 	wb_units_init(&units);
@@ -506,6 +529,10 @@ page_parse_end(
 
 	/* The time the parse ended, for the view's marks. */
 	page->parse_end_us = wb_stats_now_us();
+
+	/* An aborted parse leaves the document complete as the abort made it. */
+	if (page->parse_aborted)
+		return 0;
 
 	/* The parse is over: the document is interactive before its deferred and async scripts run. */
 	error = bind_window_update_ready_state(page->window, "interactive");
@@ -649,6 +676,10 @@ page_finish_html(
 		error = page_update_styles(page);
 	else
 		error = page_wait_sheets(page);
+
+	/* An aborted parse has no end: no deferred script, no event, no load of what the document refers to. */
+	if (error == 0 && page->parse_aborted)
+		return page_gather_styles(page);
 	if (error == 0 && !page->end_dropped)
 		error = page_deferred_run(page);
 	if (error == 0 && !page->end_dropped)

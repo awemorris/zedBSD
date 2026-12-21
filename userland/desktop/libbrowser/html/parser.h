@@ -151,6 +151,10 @@ struct html_parser {
 	int stopped;
 	size_t error_count;
 
+	/* Whether the parse was aborted (stopped is then set too), and how deep the running parse is nested. */
+	int aborted;
+	unsigned run_depth;
+
 	/* Whether memory ran out; the parse then stops. */
 	int failed;
 };

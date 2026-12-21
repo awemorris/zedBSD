@@ -357,6 +357,8 @@ struct bind_window {
 	/* Active parse calls defer requested EOF until the outer native stack unwinds. */
 	unsigned document_parser_depth;
 	int document_parser_close;
+	/* The document's parser was aborted: from then on its document.open and document.write do nothing. */
+	int parser_aborted;
 	/* How many of the window's beforeunload, pagehide, visibilitychange (to hidden) and unload events are being dispatched (the document's unload counter). */
 	unsigned unload_depth;
 	struct vm_object *prototypes[BIND_INTERFACES];
@@ -1220,6 +1222,7 @@ int bind_scroll_to_fragment(struct bind_window *window, const struct wb_buffer *
 
 /* The window and the shared helpers (window.c). */
 struct bind_window *bind_window_of(struct vm_realm *realm);
+int bind_window_stop_loading(struct bind_window *window);
 struct bind_window *bind_window_incumbent(struct vm_realm *realm);
 int bind_window_set_target_name(struct bind_window *window, const char *utf8, size_t length);
 int bind_window_install(struct bind_window *window);

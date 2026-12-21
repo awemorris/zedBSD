@@ -1853,8 +1853,8 @@
       });
     }
 
-    // window.stop() aborts the navigation under way (loading the document is not stopped).
-    def(g, 'stop', function stop() { if (ongoingEvent) abortOngoing(); });
+    // window.stop() aborts the navigation under way, then the loading of the document (its parser).
+    def(g, 'stop', function stop() { if (ongoingEvent) abortOngoing(); native.stopLoading(); });
 
     // A frame's earlier document leaves its entries on the frame element for the one that replaces it.
     (function () {

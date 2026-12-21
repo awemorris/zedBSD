@@ -293,6 +293,10 @@ html_parser_feed(
 {
 	int error;
 
+	/* Input given after an abort is thrown away. */
+	if (p->aborted)
+		return 0;
+
 	/* Appends the text to the input. */
 	error = html_input_append(&p->input, units, length);
 	if (error != 0)
@@ -328,6 +332,10 @@ html_parser_write(
 	/* A failed parser cannot safely expose another input boundary. */
 	if (p->failed)
 		return ENOMEM;
+
+	/* An aborted parser takes no more text. */
+	if (p->aborted)
+		return 0;
 
 	/* Only a parser executing a script has a supported insertion point. */
 	if (p->insertion_point == (size_t)-1 || p->stopped)
@@ -468,6 +476,10 @@ html_parser_finish(
 {
 	int error;
 
+	/* An aborted parse does not take its input's end. */
+	if (p->aborted)
+		return 0;
+
 	/* Closes the input and runs to end of file. */
 	html_input_close(&p->input);
 	error = parser_run(p);
@@ -476,6 +488,47 @@ html_parser_finish(
 
 	/* Succeeded: parsing stopped. */
 	return 0;
+}
+
+/*
+ * Aborts the parse (the standard's "abort a parser"): no token is taken any
+ * more, the input given later is thrown away, and the stack of open elements
+ * is emptied (at once, or when the running parse returns).
+ */
+void
+html_parser_abort(
+	struct html_parser *p)
+{
+	/* Stops the token loop for good. */
+	p->stopped = 1;
+	p->aborted = 1;
+
+	/* A parse still on the C stack empties the stack when it returns. */
+	if (p->run_depth == 0)
+		wb_vector_clear(&p->open);
+}
+
+/*
+ * Tells whether the parse was aborted.
+ */
+int
+html_parser_aborted(
+	const struct html_parser *p)
+{
+	/* The flag stays set for the parser's life. */
+	return p->aborted;
+}
+
+/*
+ * Tells whether the parser is still active: neither stopped at the end of
+ * its input nor aborted.
+ */
+int
+html_parser_active(
+	const struct html_parser *p)
+{
+	/* Both ways of ending set the stopped flag. */
+	return !p->stopped;
 }
 
 /*
@@ -2167,6 +2220,9 @@ parser_run(
 	struct dom_element *adjusted;
 	enum html_token_type type;
 
+	/* Counts the nesting, so an abort inside a hook waits for the outer run. */
+	p->run_depth++;
+
 	/* Takes one token after another. */
 	while (!p->stopped && !p->failed) {
 		/* A CDATA section may only open in foreign content. */
@@ -2200,6 +2256,11 @@ parser_run(
 		if (type == HTML_TOKEN_EOF)
 			break;
 	}
+
+	/* The outermost run empties the stack of an aborted parse. */
+	p->run_depth--;
+	if (p->aborted && p->run_depth == 0)
+		wb_vector_clear(&p->open);
 
 	/* Running out of memory is the one failure. */
 	if (p->failed)

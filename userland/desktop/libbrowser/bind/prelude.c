@@ -55,6 +55,7 @@ static int prelude_take_listeners(struct vm_realm *realm, vm_value this_value, c
 static int prelude_navigate_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigate_top(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_load_ended(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_stop_loading(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigator_local(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigator_base(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fully_active(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1115,6 +1116,31 @@ prelude_can_open_window(
 	window = bind_window_of(realm);
 	*result = vm_value_boolean(window != NULL && !window->detached && window->host.window_opener != NULL && window->host.window_opener(window->host.context));
 	return 0;
+}
+
+/* stopLoading(): aborts the loading of the window's document (the parse in progress). */
+static int
+prelude_stop_loading(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The window stops its own document's parse. */
+	window = bind_window_of(realm);
+	*result = VM_VALUE_UNDEFINED;
+	if (window == NULL)
+		return 0;
+	status = bind_window_stop_loading(window);
+	return status;
 }
 
 /* loadEnded(): whether the window's load event has finished (a navigation before that replaces the current entry). */
@@ -6466,6 +6492,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "loadEnded", 0, prelude_load_ended, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "loadEnded", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "stopLoading", 0, prelude_stop_loading, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "stopLoading", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "navigatorLocal", 0, prelude_navigator_local, NULL, &function);
 	if (status == 0)

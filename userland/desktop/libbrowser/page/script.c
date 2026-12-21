@@ -290,6 +290,7 @@ static struct bind_window *script_entry_window(struct page_script *entry);
 static int script_ordered_waits(struct page *page, size_t index, const struct dom_document *document);
 static void script_ring(struct page *page, void *runner);
 static void script_complete(struct page_script *entry);
+static int script_stop_parser(void *context, struct bind_window *window);
 static void script_arrived(void *context, struct net_request *request);
 static void script_release(struct page_script *entry);
 
@@ -813,6 +814,7 @@ page_start_scripts(
 	host.document_open = script_document_open;
 	host.document_stream_start = script_document_stream_start;
 	host.document_stream_end = script_document_stream_end;
+	host.stop_parser = script_stop_parser;
 	host.media = page_media_host;
 	host.media_ranges = page_media_ranges;
 	host.media_text = page_media_text;
@@ -3796,6 +3798,40 @@ page_scripts_pending(
 			return 1;
 	}
 	return 0;
+}
+
+/* Gives up the parser-inserted async scripts of the page's document that the window's load still waits for. */
+void
+page_scripts_abort(
+	struct page *page)
+{
+	struct page_script *entry;
+	size_t index;
+
+	/* Each one is cancelled and done, so nothing waits for it and none runs. */
+	for (index = 0; index < page->scripts.count; index++) {
+		entry = *(struct page_script **)wb_vector_at(&page->scripts, index);
+		if (!entry->delays_load || entry->done || entry->document != page->document)
+			continue;
+		net_request_cancel(entry->request);
+		entry->request = NULL;
+		script_complete(entry);
+	}
+}
+
+/* Stops the parse of the window's document when it is the page's own: 1 when one was running. */
+static int
+script_stop_parser(
+	void *context,
+	struct bind_window *window)
+{
+	struct page *page;
+
+	/* A child window shares the host, but its parse is not the page's. */
+	page = context;
+	if (window != page->window)
+		return 0;
+	return page_parse_abort(page);
 }
 
 /* Releases one dynamic script entry. */

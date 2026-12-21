@@ -561,6 +561,40 @@ bind_window_set_load_ended(
 }
 
 /*
+ * Stops the loading of the window's document (window.stop): aborts its
+ * parser, if one is active, and makes the document complete without the
+ * events that follow a parse. Returns the readiness event's status.
+ */
+int
+bind_window_stop_loading(
+	struct bind_window *window)
+{
+	int aborted;
+
+	/* A window that is gone, or whose parse was aborted before, has nothing to stop. */
+	aborted = 0;
+	if (window->detached || window->parser_aborted)
+		return 0;
+
+	/* A frame's own parse and a script-created one belong to the window; the page's own parse to the host. */
+	if (window->document_parser != NULL) {
+		if (html_parser_active(window->document_parser)) {
+			html_parser_abort(window->document_parser);
+			aborted = 1;
+		}
+	} else if (window->host.stop_parser != NULL) {
+		aborted = window->host.stop_parser(window->host.context, window);
+	}
+	if (!aborted)
+		return 0;
+
+	/* The flag is set before the event, so a listener's write does nothing. */
+	window->parser_aborted = 1;
+	bind_window_set_load_ended(window);
+	return bind_window_update_ready_state(window, "complete");
+}
+
+/*
  * Records that the window's document is being left for another one in its
  * frame, whose pagehide event is to be fired.
  */

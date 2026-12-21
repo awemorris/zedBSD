@@ -596,6 +596,13 @@ document_write_text(
 		return status;
 	}
 
+	/* A document whose parser was aborted takes no more text, and the write opens nothing. */
+	if (window->parser_aborted) {
+		wb_units_release(&text);
+		vm_heap_remove_root(realm->heap, &owner);
+		return 0;
+	}
+
 	/* Existing primary Page writes remain owned by the Page's active source parser, unless a script opened its stream. */
 	stream = window->owned || window->document_parser != NULL;
 	if (!stream) {
@@ -941,6 +948,12 @@ document_open(
 		return 0;
 	}
 
+	/* A document whose parser was aborted opens nothing and gets the document back. */
+	if (count < 3U && window != NULL && !window->detached && window->parser_aborted) {
+		*result = this_value;
+		return 0;
+	}
+
 	/* A script the document's script-created parser runs opens nothing and gets the document back. */
 	if (count < 3U && window != NULL && !window->detached && window->document_parser_depth != 0) {
 		*result = this_value;
@@ -1120,7 +1133,7 @@ document_stream_finish(
 	window->document_parser_close = 0;
 
 	/* A primary Page's document runs the end of its parse (its readiness moves with it). */
-	if (status == 0 && !window->owned && window->host.document_stream_end != NULL)
+	if (status == 0 && !window->owned && !window->parser_aborted && window->host.document_stream_end != NULL)
 		return window->host.document_stream_end(window->host.context);
 	window->ready_state = "complete";
 	if (status != 0)

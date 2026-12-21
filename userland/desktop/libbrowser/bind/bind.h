@@ -730,6 +730,8 @@ struct bind_host {
 	int (*document_stream_start)(void *context, struct html_parser *parser);
 	/* Runs what follows the end of a script-created parser's input (DOMContentLoaded, the window's load); NULL: none. */
 	int (*document_stream_end)(void *context);
+	/* Aborts the parse of the window's document that the host runs: 1 when one was running and is aborted, 0 when none was; NULL: none. */
+	int (*stop_parser)(void *context, struct bind_window *window);
 	/* A media element's state and what a script asks of it (BIND_MEDIA_*); fills state. */
 	int (*media)(void *context, struct dom_element *element, int request, double value, struct bind_media *state);
 	/* Appends a media element's time ranges (BIND_MEDIA_BUFFERED, _SEEKABLE or _PLAYED) as pairs of doubles, start and end. */

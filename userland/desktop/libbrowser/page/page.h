@@ -299,6 +299,8 @@ struct page {
 	/* The bytes of the document being parsed in pieces (page_load_start), how many of them were fed to the parser, and the encoding they are read in. */
 	struct wb_buffer parse_source;
 	size_t parse_fed;
+	/* The parse was aborted (the window's stop): the rest of the input is thrown away and the end of the parse does not run. */
+	int parse_aborted;
 	int parse_encoding;
 	struct css_engine *css;
 	/* The transitions of the elements' transforms that run, which the engine is told of whenever it is made (kept for as long as the document). */
@@ -691,6 +693,8 @@ int page_import_module(void *context, struct bind_window *window, const char *sp
 int page_deferred_run(struct page *page);
 /* Drops the deferred scripts still waiting, with their roots (script.c). */
 void page_deferred_release(struct page *page);
+int page_parse_abort(struct page *page);
+void page_scripts_abort(struct page *page);
 /* Runs the parser-inserted async scripts that waited for the parse to end, and tells whether one has yet to run (script.c). */
 int page_scripts_run_ready(struct page *page);
 int page_scripts_pending(const struct page *page);

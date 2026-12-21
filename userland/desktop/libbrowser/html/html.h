@@ -209,6 +209,9 @@ void html_parser_destroy(struct html_parser *parser);
 int html_parser_feed(struct html_parser *parser, const uint16_t *units, size_t length);
 int html_parser_write(struct html_parser *parser, const uint16_t *units, size_t length);
 int html_parser_finish(struct html_parser *parser);
+void html_parser_abort(struct html_parser *parser);
+int html_parser_aborted(const struct html_parser *parser);
+int html_parser_active(const struct html_parser *parser);
 size_t html_parser_errors(const struct html_parser *parser);
 int html_parser_running_script(const struct html_parser *parser);
 

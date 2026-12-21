@@ -2359,7 +2359,7 @@ frame_load_activate(
 		}
 
 		/* The document's modules run once it is parsed, before its DOMContentLoaded. */
-		if (error == 0 && !window->detached)
+		if (error == 0 && !window->detached && !window->parser_aborted)
 			error = page_modules_run(load->page, window);
 
 		/* A parser or interpreter failure suppresses completion events. */
@@ -2376,6 +2376,10 @@ frame_load_activate(
 			if (error != 0)
 				goto release_roots;
 		}
+
+		/* A document whose parse a script stopped has no DOMContentLoaded and no load, nor its frame's. */
+		if (window->parser_aborted)
+			goto release_roots;
 
 		/* The sheets its links name start loading; its load waits for them. */
 		error = page_sheets_frame_start(load->page, window->document);
