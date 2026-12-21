@@ -1883,30 +1883,60 @@ svg_root_font_size(
 	return probe.font_size;
 }
 
-/* Reads a length: a number with an optional unit (px, pt, or em and ex of the font size), a percentage being invalid. */
+/*
+ * Reads a length: a number with an optional unit (px, in, cm, mm, pt, pc, or
+ * em and ex of the font size, in either case) and then only white space.  A
+ * percentage, a unit that needs the root or the viewport, or anything else
+ * after the number is invalid.
+ */
 static float
 svg_length(
 	const char *text,
 	float font_size,
 	int *valid)
 {
+	static const char names[][3] = { "", "px", "in", "cm", "mm", "pt", "pc", "em", "ex" };
+	static const float sizes[] = { 1.0f, 1.0f, 96.0f, 96.0f / 2.54f, 96.0f / 25.4f, 96.0f / 72.0f, 16.0f };
 	const char *cursor;
+	char name[3];
+	size_t length;
+	size_t at;
 	float value;
+	float size;
+	char letter;
 
 	cursor = text;
 	*valid = 0;
 	if (!svg_number(&cursor, &value))
 		return 0.0f;
-	if (*cursor == '%')
+
+	/* The unit's letters in lower case, then only spaces. */
+	length = 0;
+	while (length < 3U && (letter = (char)(*cursor | 0x20)) >= 'a' && letter <= 'z') {
+		name[length++] = letter;
+		cursor++;
+	}
+	while (*cursor == ' ' || *cursor == '\t' || *cursor == '\n' || *cursor == '\f' || *cursor == '\r')
+		cursor++;
+	if (*cursor != '\0' || length > 2U)
 		return 0.0f;
-	if (cursor[0] == 'p' && cursor[1] == 't')
-		value *= 4.0f / 3.0f;
-	else if (cursor[0] == 'e' && cursor[1] == 'm')
-		value *= font_size;
-	else if (cursor[0] == 'e' && cursor[1] == 'x')
-		value *= font_size * 0.5f;
+	while (length < 3U)
+		name[length++] = '\0';
+
+	/* The unit's size in pixels. */
+	size = -1.0f;
+	for (at = 0; at < sizeof(names) / sizeof(names[0]); at++) {
+		if (name[0] != names[at][0] || name[1] != names[at][1])
+			continue;
+		if (at < sizeof(sizes) / sizeof(sizes[0]))
+			size = sizes[at];
+		else
+			size = names[at][1] == 'm' ? font_size : font_size * 0.5f;
+	}
+	if (size < 0.0f)
+		return 0.0f;
 	*valid = 1;
-	return value;
+	return value * size;
 }
 
 /* Parses a color: #rgb, #rrggbb, rgb(), rgba(), a name, none or currentColor (current is set, the color left alone). */
