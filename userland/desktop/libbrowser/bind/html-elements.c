@@ -147,10 +147,6 @@ const struct bind_interface bind_html_quote_element_interface = {
 	"HTMLQuoteElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
 };
 
-const struct bind_interface bind_html_slot_element_interface = {
-	"HTMLSlotElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
-};
-
 const struct bind_interface bind_html_source_element_interface = {
 	"HTMLSourceElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
 };

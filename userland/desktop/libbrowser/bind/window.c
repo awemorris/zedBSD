@@ -357,6 +357,8 @@ bind_window_create(
 	wb_vector_init(&made->scroll_pending, sizeof(struct bind_scroll_pending));
 	wb_vector_init(&made->mutation_pending, sizeof(struct vm_cell *));
 	wb_vector_init(&made->mutation_notifying, sizeof(struct vm_cell *));
+	wb_vector_init(&made->slot_signals, sizeof(struct vm_cell *));
+	wb_vector_init(&made->slot_firing, sizeof(struct vm_cell *));
 
 	/* Lets the heap see the cells the window holds. */
 	error = vm_heap_add_tracer(realm->heap, window_trace, made);
@@ -370,6 +372,13 @@ bind_window_create(
 
 	/* The interfaces and the window's own properties. */
 	error = bind_window_install(made);
+	if (error != 0) {
+		bind_window_destroy(made);
+		return error;
+	}
+
+	/* The notification a slot's change queues is made now, as no VM cell may be made when a slot changes. */
+	error = bind_mutation_prepare(made);
 	if (error != 0) {
 		bind_window_destroy(made);
 		return error;
@@ -2259,7 +2268,8 @@ window_make_interface(
 	    index == BIND_DOCUMENT ||
 	    index == BIND_WINDOW ||
 	    index == BIND_HTML_BODY_ELEMENT ||
-	    index == BIND_HTML_FRAME_SET_ELEMENT) {
+	    index == BIND_HTML_FRAME_SET_ELEMENT ||
+	    index == BIND_SHADOW_ROOT) {
 		error = bind_define_handlers(window, prototype, index);
 		if (error != 0)
 			return error;
