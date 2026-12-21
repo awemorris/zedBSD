@@ -138,6 +138,7 @@ static void inline_cut_text(struct inline_cutter *cutter, struct layout_box *box
 static void inline_add_replaced(struct inline_cutter *cutter, struct layout_box *box);
 static void inline_add_atomic(struct inline_cutter *cutter, struct layout_box *box);
 static int inline_first_baseline(const struct layout_box *box, layout_unit *baseline, int depth);
+static layout_unit inline_control_baseline(const struct layout_box *box);
 static int inline_row_synthesized(const struct layout_box *row, layout_unit *baseline);
 static int inline_items_baseline(const struct layout_box *box, layout_unit *baseline, int last, int vertical);
 static int inline_is_legend(const struct layout_box *box, const struct layout_box *child);
@@ -1031,8 +1032,23 @@ inline_replaced_extent(
 	}
 
 	/* A control's text baseline is its margin, border and padding above its content, and its text's baseline in it. */
-	*above = box->margin[CSS_TOP] + box->border[CSS_TOP] + box->padding[CSS_TOP] + box->control_baseline;
+	*above = box->margin[CSS_TOP] + box->border[CSS_TOP] + box->padding[CSS_TOP] + inline_control_baseline(box);
 	*below = height - *above;
+}
+
+/*
+ * Finds a control's text baseline below its content box's top: a
+ * textarea's first line is at the top, the one line of any other control
+ * drawn as a replaced box is centered in the content box's height (a
+ * <button>'s baseline is its laid out content's already).
+ */
+static layout_unit
+inline_control_baseline(
+	const struct layout_box *box)
+{
+	if (!box->replaced || box->control == DOM_CONTROL_TEXTAREA)
+		return box->control_baseline;
+	return box->control_baseline + (box->height - box->natural_height) / 2;
 }
 
 /* Measures a box's margin box height. */
@@ -3340,7 +3356,7 @@ inline_first_baseline(
 	if (box->control != DOM_CONTROL_NONE) {
 		if (!box->has_baseline)
 			return 0;
-		*baseline = box->control_baseline;
+		*baseline = inline_control_baseline(box);
 		return 1;
 	}
 

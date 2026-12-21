@@ -3024,7 +3024,7 @@ list_control_text(
 
 	/* The font and the line the text is set in. */
 	list_style_font(walk, box->style, &font);
-	error = layout_control_line(walk->text, box->style, &line, &ascent);
+	error = layout_control_text_line(walk->text, box, &line, &ascent);
 	if (error != 0) {
 		walk->error = error;
 		return;
