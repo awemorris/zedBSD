@@ -361,7 +361,8 @@ paint_write_ppm(
 
 /*
  * Finds the pixels of an item's rectangle (as the box's edges snap), cut to the clip and the bitmap; reports whether any
- * is left.
+ * is left.  None left gives a width and a height of 0 (a rectangle past the clip or the bitmap on both axes would
+ * otherwise give two negative sizes, whose product looks like a count of pixels).
  */
 static int
 software_region(
@@ -407,7 +408,12 @@ software_region(
 		last_y = bitmap->height;
 	*width = last_x - *first_x;
 	*height = last_y - *first_y;
-	return *width > 0 && *height > 0;
+	if (*width <= 0 || *height <= 0) {
+		*width = 0;
+		*height = 0;
+		return 0;
+	}
+	return 1;
 }
 
 /*
