@@ -1021,7 +1021,7 @@ cssom_wrap(
 		if (status != 0)
 			return status;
 		source->wrapper = wrapper;
-		vm_heap_barrier(realm->heap, &source->cell, wrapper);
+		vm_heap_barrier(element->node.document->heap, &source->cell, wrapper);
 	}
 
 	/* Succeeded: source retirement cannot redirect this saved wrapper to a later model. */
