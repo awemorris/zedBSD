@@ -17,9 +17,18 @@
  * display, from attributes and the style attribute, inherited through g; a
  * gradient fill by its first stop.  The root element's fill, stroke and color
  * come from the page's CSS (which also reads the root's attributes), and
- * currentColor is the element's color.  Clip paths are drawn; masks, filters
- * and text are not, and the style sheets' rules do not reach the svg's own
+ * currentColor is the element's color.  Clip paths are drawn; masks and
+ * filters are not, and the style sheets' rules do not reach the svg's own
  * descendants (only the HTML inside a <foreignObject> is styled by them).
+ *
+ * <text> draws its characters (and those of its <tspan> and <a> children) as
+ * the outlines of the page's fonts' glyphs, filled and stroked as a shape is:
+ * from its x and y, moved by dx and dy, along the baseline by text-anchor, in
+ * the font-size, font-weight and monospace or not of font-family it inherits
+ * (the root's from the page's CSS).  Positions per character, rotate,
+ * textLength, text on a path, the page's web fonts, kerning and shaping are
+ * not done.  A hit test takes a character's cell (its advance by the font's
+ * height), not its ink.
  *
  * A <foreignObject> draws the HTML elements directly inside it as blocks
  * stacked from its top: each one's background color and gradient images,
@@ -46,6 +55,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <truetype/truetype.h>
 
 /* The largest side of the bitmap, in pixels (a larger viewBox is scaled down). */
 #define SVG_SIDE_MAX		512
@@ -62,6 +72,9 @@
 
 /* How many line segments a curve is cut into, and the most points of one shape. */
 #define SVG_CURVE_STEPS		24
+
+/* How many line segments a glyph's curve is cut into. */
+#define SVG_GLYPH_STEPS		8
 #define SVG_POINTS_MAX		200000
 
 /* The most nested <use> elements drawn, and the most clip paths drawn at once. */
@@ -121,6 +134,11 @@ struct svg_style {
 	uint32_t color;
 	int fill_current;
 	int stroke_current;
+	/* The font text is drawn with (its size in user units, its weight, whether it is monospace) and where text-anchor puts a line (0 start, 1 middle, 2 end). */
+	float font_size;
+	int font_weight;
+	int monospace;
+	int anchor;
 };
 
 /* One point of a shape's outline; a point with begin set starts a new subpath. */
@@ -174,6 +192,8 @@ struct svg_run {
 	struct css_engine *css;
 	const struct css_style *root_style;
 	const struct dom_element *root;
+	/* The fonts text is drawn with (NULL: text draws nothing). */
+	struct text_system *text;
 	/*
 	 * A hit test instead of a drawing (hit_mode): the point, in the bitmap's
 	 * pixels; whether the shape being filled covers it; and the element drawn
@@ -276,7 +296,9 @@ static int svg_canvas_like(struct svg_canvas *canvas, const struct svg_canvas *m
 static int svg_visit(struct svg_run *run);
 static int svg_layers_allowed(const struct svg_canvas *canvas, int count);
 static int svg_use_circular(const struct svg_run *run, const struct dom_element *use, const struct dom_element *target);
-static int svg_render(const struct dom_element *svg, struct img_bitmap *bitmap, int out_width, int out_height, const struct page_svg_paint *paint, struct svg_run *hit);
+static int svg_render(const struct dom_element *svg, struct img_bitmap *bitmap, int out_width, int out_height, const struct page_svg_paint *paint, struct text_system *text, struct svg_run *hit);
+static int svg_draw_text(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style);
+static int svg_paint_shape(struct svg_canvas *canvas, const struct dom_element *element, struct svg_shape *shape, const struct svg_matrix *matrix, const struct svg_style *style);
 static int svg_shape_covers(const struct svg_shape *shape, float x, float y, enum svg_rule rule);
 
 /*
@@ -294,7 +316,7 @@ page_svg_render(
 	int out_height,
 	const struct page_svg_paint *paint)
 {
-	return svg_render(svg, bitmap, out_width, out_height, paint, NULL);
+	return svg_render(svg, bitmap, out_width, out_height, paint, paint != NULL ? paint->text : NULL, NULL);
 }
 
 /*
@@ -318,7 +340,7 @@ page_svg_hit(
 	hit.hit_mode = 1;
 	hit.hit_x = x;
 	hit.hit_y = y;
-	if (svg_render(svg, NULL, 0, 0, paint, &hit) != 0)
+	if (svg_render(svg, NULL, 0, 0, paint, paint != NULL ? paint->text : NULL, &hit) != 0)
 		return NULL;
 	return hit.hit;
 }
@@ -331,6 +353,7 @@ svg_render(
 	int out_width,
 	int out_height,
 	const struct page_svg_paint *paint,
+	struct text_system *text_system,
 	struct svg_run *hit)
 {
 	struct wb_buffer buffer;
@@ -517,6 +540,7 @@ svg_render(
 	memset(&run, 0, sizeof(run));
 	if (hit != NULL)
 		run = *hit;
+	run.text = text_system;
 	canvas.run = &run;
 	canvas.width = pixel_width;
 	canvas.height = pixel_height;
@@ -555,6 +579,10 @@ svg_render(
 	style.color = 0xff000000U;
 	style.fill_current = 0;
 	style.stroke_current = 0;
+	style.font_size = 16.0f;
+	style.font_weight = 400;
+	style.monospace = 0;
+	style.anchor = 0;
 
 	/* The page's CSS has settled the root's color, fill and stroke; the rest of its presentation attributes are read here. */
 	if (paint != NULL) {
@@ -567,6 +595,11 @@ svg_render(
 		style.stroke = paint->stroke;
 		style.stroke_none = paint->stroke_kind == CSS_PAINT_NONE;
 		style.stroke_current = paint->stroke_kind == CSS_PAINT_CURRENT;
+		if (paint->font_size > 0.0f)
+			style.font_size = paint->font_size;
+		if (paint->font_weight > 0)
+			style.font_weight = paint->font_weight;
+		style.monospace = paint->monospace;
 		hidden_root = 0;
 		svg_style_read(svg, &style, &hidden_root, 1);
 	} else {
@@ -737,17 +770,12 @@ svg_draw_element(
 	struct svg_shape shape;
 	struct wb_buffer buffer;
 	const char *text;
-	const struct dom_element *root;
-	const struct dom_node *top;
-	uint32_t color;
-	float alpha;
 	float x;
 	float y;
 	float width;
 	float height;
 	float rx;
 	float ry;
-	int found;
 	int error;
 
 	/* A shape with neither a fill nor a stroke draws nothing. */
@@ -821,6 +849,31 @@ svg_draw_element(
 		return 0;
 	}
 
+	/* Painted. */
+	error = svg_paint_shape(canvas, element, &shape, matrix, style);
+	free(shape.points);
+	return error;
+}
+
+/* Fills and then strokes a shape's outline with an element's paints; a hit test notes the element when the outline covers its point. */
+static int
+svg_paint_shape(
+	struct svg_canvas *canvas,
+	const struct dom_element *element,
+	struct svg_shape *shape,
+	const struct svg_matrix *matrix,
+	const struct svg_style *style)
+{
+	struct wb_buffer buffer;
+	const char *text;
+	const struct dom_element *root;
+	const struct dom_node *top;
+	uint32_t color;
+	float alpha;
+	int found;
+	int error;
+
+	error = 0;
 	/* A gradient fill takes its first stop's color, looked up from the outermost svg. */
 	color = style->fill_current ? style->color : style->fill;
 	alpha = style->fill_opacity * style->opacity;
@@ -839,8 +892,8 @@ svg_draw_element(
 
 	/* Filled. */
 	canvas->run->hit_covered = 0;
-	if (alpha > 0.0f && !style->fill_none && shape.count >= 3U)
-		error = svg_fill(canvas, &shape, color, alpha, style->rule);
+	if (alpha > 0.0f && !style->fill_none && shape->count >= 3U)
+		error = svg_fill(canvas, shape, color, alpha, style->rule);
 
 	/* Then stroked, over the fill. */
 	if (error == 0 && !style->stroke_none && style->stroke_width > 0.0f) {
@@ -859,13 +912,446 @@ svg_draw_element(
 		}
 		wb_buffer_release(&buffer);
 		if (alpha > 0.0f)
-			error = svg_stroke(canvas, &shape, matrix, style, color, alpha);
+			error = svg_stroke(canvas, shape, matrix, style, color, alpha);
 	}
-	free(shape.points);
 
 	/* A hit test notes the shape that covers its point, or the outermost <use> it is drawn for. */
 	if (canvas->run->hit_covered)
 		canvas->run->hit = canvas->run->use_count > 0 ? canvas->run->uses[0] : element;
+	return error;
+}
+
+/* The scratch the glyphs' outlines are read into, grown to the largest glyph's. */
+struct svg_glyphs {
+	struct truetype_outline_point *points;
+	unsigned point_capacity;
+	unsigned *ends;
+	unsigned contour_capacity;
+};
+
+/* A <text> being laid out: the pen in its user space, a collapsed space waiting for the next character, and whether only the pen moves. */
+struct svg_text {
+	struct svg_canvas *canvas;
+	const struct svg_matrix *matrix;
+	struct svg_glyphs glyphs;
+	float x;
+	float y;
+	float shift;
+	int started;
+	int space;
+	int measure;
+};
+
+/* Reads the first number of an attribute's list (x, y, dx, dy); 0 when it has none. */
+static int
+svg_text_number(
+	const struct dom_element *element,
+	const char *name,
+	float *value)
+{
+	struct wb_buffer buffer;
+	const char *text;
+	int found;
+
+	found = 0;
+	wb_buffer_init(&buffer);
+	text = svg_attribute(element, name, &buffer);
+	if (text != NULL)
+		found = svg_number(&text, value);
+	wb_buffer_release(&buffer);
+	return found;
+}
+
+/* Reads a glyph's outline into the scratch, growing it when the glyph needs more.  Returns 0, ENOMEM, or an error for a glyph without an outline. */
+static int
+svg_glyph_read(
+	struct text_system *system,
+	const struct text_font *font,
+	uint32_t code_point,
+	struct svg_glyphs *glyphs,
+	struct truetype_glyph_outline *outline,
+	unsigned *units_per_em)
+{
+	struct truetype_outline_point *points;
+	unsigned *ends;
+	int face;
+	int error;
+
+	for (;;) {
+		memset(outline, 0, sizeof(*outline));
+		outline->points = glyphs->points;
+		outline->point_capacity = glyphs->point_capacity;
+		outline->contour_ends = glyphs->ends;
+		outline->contour_capacity = glyphs->contour_capacity;
+		error = text_glyph_outline(system, font, code_point, outline, units_per_em, &face);
+		if (error != ENOSPC)
+			return error;
+		if (outline->point_count <= glyphs->point_capacity && outline->contour_count <= glyphs->contour_capacity)
+			return EINVAL;
+		if (outline->point_count > glyphs->point_capacity) {
+			points = realloc(glyphs->points, (size_t)outline->point_count * sizeof(*points));
+			if (points == NULL)
+				return ENOMEM;
+			glyphs->points = points;
+			glyphs->point_capacity = outline->point_count;
+		}
+		if (outline->contour_count > glyphs->contour_capacity) {
+			ends = realloc(glyphs->ends, (size_t)outline->contour_count * sizeof(*ends));
+			if (ends == NULL)
+				return ENOMEM;
+			glyphs->ends = ends;
+			glyphs->contour_capacity = outline->contour_count;
+		}
+	}
+}
+
+/* Adds a glyph's quadratic curve (design units, y up) from a point through a control point to another, cut into lines. */
+static int
+svg_glyph_quad(
+	struct svg_shape *shape,
+	const struct svg_matrix *matrix,
+	const struct truetype_outline_point *from,
+	const struct truetype_outline_point *control,
+	const struct truetype_outline_point *to,
+	const float place[3])
+{
+	float t;
+	float u;
+	int step;
+	int error;
+
+	error = 0;
+	for (step = 1; step <= SVG_GLYPH_STEPS && error == 0; step++) {
+		t = (float)step / (float)SVG_GLYPH_STEPS;
+		u = 1.0f - t;
+		error = svg_shape_point(shape, matrix,
+		    place[0] + (u * u * from->x + 2.0f * u * t * control->x + t * t * to->x) * place[2],
+		    place[1] - (u * u * from->y + 2.0f * u * t * control->y + t * t * to->y) * place[2], 0);
+	}
+	return error;
+}
+
+/*
+ * Adds one contour of a glyph's outline (design units, y up) to a shape as a
+ * closed subpath, the design units placed by place (the pen's x and y and the
+ * scale): quadratic curves through the points, an off-curve point after an
+ * off-curve one implying the on-curve point between them, as the glyf table
+ * stores them.
+ */
+static int
+svg_glyph_contour(
+	struct svg_shape *shape,
+	const struct svg_matrix *matrix,
+	const struct truetype_outline_point *points,
+	unsigned count,
+	const float place[3])
+{
+	struct truetype_outline_point origin;
+	struct truetype_outline_point from;
+	struct truetype_outline_point control;
+	struct truetype_outline_point middle;
+	size_t begin;
+	unsigned first;
+	unsigned last;
+	unsigned index;
+	int pending;
+	int error;
+
+	/* A contour of one point has no shape. */
+	if (count < 2U)
+		return 0;
+
+	/* The start: the first point when it is on the curve, else the last, else the middle of the two. */
+	first = 0U;
+	last = count;
+	if (points[0].on_curve) {
+		origin = points[0];
+		first = 1U;
+	} else if (points[count - 1U].on_curve) {
+		origin = points[count - 1U];
+		last = count - 1U;
+	} else {
+		origin.x = (points[0].x + points[count - 1U].x) / 2.0f;
+		origin.y = (points[0].y + points[count - 1U].y) / 2.0f;
+		origin.on_curve = 1U;
+	}
+	begin = shape->count;
+	error = svg_shape_point(shape, matrix, place[0] + origin.x * place[2], place[1] - origin.y * place[2], 1);
+
+	/* The rest of the points. */
+	from = origin;
+	control = origin;
+	pending = 0;
+	for (index = first; index < last && error == 0; index++) {
+		if (points[index].on_curve) {
+			if (pending)
+				error = svg_glyph_quad(shape, matrix, &from, &control, &points[index], place);
+			else
+				error = svg_shape_point(shape, matrix, place[0] + points[index].x * place[2], place[1] - points[index].y * place[2], 0);
+			from = points[index];
+			pending = 0;
+		} else if (pending) {
+			middle.x = (control.x + points[index].x) / 2.0f;
+			middle.y = (control.y + points[index].y) / 2.0f;
+			middle.on_curve = 1U;
+			error = svg_glyph_quad(shape, matrix, &from, &control, &middle, place);
+			from = middle;
+			control = points[index];
+		} else {
+			control = points[index];
+			pending = 1;
+		}
+	}
+
+	/* A curve still open ends at the start; the subpath is closed. */
+	if (error == 0 && pending)
+		error = svg_glyph_quad(shape, matrix, &from, &control, &origin, place);
+	if (error == 0 && begin < shape->count)
+		shape->points[begin].closed = 1;
+	return error;
+}
+
+/*
+ * Places one character at the pen and moves the pen by its advance: its
+ * outline goes into the shape, or for a hit test its cell (the advance
+ * across, the font's ascent and descent up and down), which is what a
+ * point on text hits.
+ */
+static int
+svg_text_glyph(
+	struct svg_text *text,
+	struct svg_shape *shape,
+	const struct text_font *font,
+	const struct text_metrics *vertical,
+	float size,
+	uint32_t code_point)
+{
+	struct truetype_glyph_outline outline;
+	struct text_system *system;
+	struct text_glyph glyph;
+	size_t begin;
+	unsigned units_per_em;
+	unsigned contour;
+	unsigned from;
+	float place[3];
+	float advance;
+	float ascent;
+	float descent;
+	int error;
+
+	/* The advance, at the font's size scaled to the text's. */
+	system = text->canvas->run->text;
+	error = text_glyph(system, font, code_point, 0, &glyph);
+	if (error != 0)
+		return error == ENOMEM ? ENOMEM : 0;
+	advance = (float)glyph.advance_units / 64.0f * size / font->size;
+	if (text->measure) {
+		text->x += advance;
+		return 0;
+	}
+
+	/* A hit test's cell. */
+	if (text->canvas->run->hit_mode) {
+		ascent = (float)vertical->ascent * size / font->size;
+		descent = (float)vertical->descent * size / font->size;
+		begin = shape->count;
+		error = svg_shape_rect(shape, text->matrix, text->x + text->shift, text->y - ascent, advance, ascent + descent, 0.0f, 0.0f);
+		if (error == 0 && begin < shape->count)
+			shape->points[begin].closed = 1;
+		text->x += advance;
+		return error;
+	}
+
+	/* The outline, each contour a closed subpath. */
+	units_per_em = 0U;
+	error = svg_glyph_read(system, font, code_point, &text->glyphs, &outline, &units_per_em);
+	if (error == ENOMEM)
+		return ENOMEM;
+	if (error == 0 && units_per_em != 0U) {
+		place[0] = text->x + text->shift;
+		place[1] = text->y;
+		place[2] = size / (float)units_per_em;
+		from = 0U;
+		for (contour = 0; contour < outline.contour_count && error == 0; contour++) {
+			if (outline.contour_ends[contour] >= outline.point_count || outline.contour_ends[contour] < from)
+				break;
+			error = svg_glyph_contour(shape, text->matrix, outline.points + from, outline.contour_ends[contour] + 1U - from, place);
+			from = outline.contour_ends[contour] + 1U;
+		}
+	}
+	text->x += advance;
+	return error == ENOMEM ? ENOMEM : 0;
+}
+
+/*
+ * Lays out the characters of a text node with an element's style (the
+ * element the text is in: a <text>, <tspan> or <a>), and draws them with its
+ * paints.  White space is collapsed as XML's default space handling does:
+ * newlines go, tabs are spaces, spaces in a row are one, and those at the
+ * start and the end of the whole text go.
+ */
+static int
+svg_text_chars(
+	struct svg_text *text,
+	const struct dom_element *element,
+	const struct svg_style *style,
+	const struct wb_units *data)
+{
+	struct svg_shape shape;
+	struct text_font font;
+	struct text_metrics vertical;
+	struct text_system *system;
+	uint32_t code_point;
+	size_t index;
+	int error;
+
+	/* Text without fonts, or of no size, has nothing to draw. */
+	system = text->canvas->run->text;
+	if (system == NULL || style->font_size <= 0.0f || data->length == 0U)
+		return 0;
+	text_select_font(system, style->monospace, style->font_size, style->font_weight, &font);
+	if (font.size <= 0.0f || text_font_metrics(system, &font, &vertical) != 0)
+		return 0;
+
+	/* Each character in turn; a run of spaces is one, placed only before a character that follows it. */
+	memset(&shape, 0, sizeof(shape));
+	error = 0;
+	for (index = 0; index < data->length && error == 0; index++) {
+		code_point = data->data[index];
+		if (code_point == 0x0aU || code_point == 0x0dU)
+			continue;
+		if (code_point == 0x09U || code_point == 0x20U) {
+			text->space = text->started;
+			continue;
+		}
+		if (code_point >= 0xd800U && code_point <= 0xdbffU && index + 1U < data->length &&
+		    data->data[index + 1U] >= 0xdc00U && data->data[index + 1U] <= 0xdfffU) {
+			code_point = 0x10000U + ((code_point - 0xd800U) << 10) + (data->data[index + 1U] - 0xdc00U);
+			index++;
+		}
+		if (text->space)
+			error = svg_text_glyph(text, &shape, &font, &vertical, style->font_size, 0x20U);
+		text->space = 0;
+		text->started = 1;
+		if (error == 0)
+			error = svg_text_glyph(text, &shape, &font, &vertical, style->font_size, code_point);
+	}
+
+	/* Drawn with the element's paints. */
+	if (error == 0 && !text->measure && shape.count >= 2U)
+		error = svg_paint_shape(text->canvas, element, &shape, text->matrix, style);
+	free(shape.points);
+	return error;
+}
+
+/* Lays out what is inside a <text>, <tspan> or <a> of a text: its text nodes, and its <tspan> and <a> children with their own styles and positions. */
+static int
+svg_text_children(
+	struct svg_text *text,
+	const struct dom_element *element,
+	const struct svg_style *style,
+	int depth)
+{
+	const struct dom_node *child;
+	const struct dom_element *inner;
+	struct svg_style own;
+	float value;
+	int hidden;
+	int error;
+
+	if (depth > SVG_DEPTH)
+		return 0;
+	for (child = element->node.first_child; child != NULL; child = child->next) {
+		if (!svg_visit(text->canvas->run))
+			return 0;
+		if (child->type == DOM_TEXT) {
+			error = svg_text_chars(text, element, style, &((const struct dom_character_data *)child)->data);
+			if (error != 0)
+				return error;
+			continue;
+		}
+		if (child->type != DOM_ELEMENT)
+			continue;
+		inner = (const struct dom_element *)child;
+		if (inner->ns != DOM_NS_SVG || !(svg_name_is(inner, "tspan") || svg_name_is(inner, "a")))
+			continue;
+
+		/* Its style over the text's; its position, absolute or moved from the pen. */
+		own = *style;
+		hidden = 0;
+		svg_style_read(inner, &own, &hidden, 0);
+		if (hidden)
+			continue;
+		if (svg_text_number(inner, "x", &value))
+			text->x = value;
+		if (svg_text_number(inner, "y", &value))
+			text->y = value;
+		if (svg_text_number(inner, "dx", &value))
+			text->x += value;
+		if (svg_text_number(inner, "dy", &value))
+			text->y += value;
+		error = svg_text_children(text, inner, &own, depth + 1);
+		if (error != 0)
+			return error;
+	}
+	return 0;
+}
+
+/*
+ * Draws a <text>: its characters from its x and y (the first of each list,
+ * moved by the first dx and dy), in the font its style gives, placed along
+ * the baseline by text-anchor (the whole text's advance), filled and stroked
+ * with its paints.  Positions per character, text on a path, kerning and
+ * shaping are not done; a <tspan> with its own x or y starts there.
+ */
+static int
+svg_draw_text(
+	struct svg_canvas *canvas,
+	const struct dom_element *element,
+	const struct svg_matrix *matrix,
+	const struct svg_style *style)
+{
+	struct svg_text text;
+	float x;
+	float y;
+	float value;
+	int error;
+
+	/* Nothing to draw without fonts or paints. */
+	if (canvas->run->text == NULL || (style->fill_none && style->stroke_none))
+		return 0;
+	x = 0.0f;
+	y = 0.0f;
+	svg_text_number(element, "x", &x);
+	svg_text_number(element, "y", &y);
+	if (svg_text_number(element, "dx", &value))
+		x += value;
+	if (svg_text_number(element, "dy", &value))
+		y += value;
+
+	/* The advance of the whole text, for the anchor. */
+	memset(&text, 0, sizeof(text));
+	text.canvas = canvas;
+	text.matrix = matrix;
+	text.x = x;
+	text.y = y;
+	if (style->anchor != 0) {
+		text.measure = 1;
+		error = svg_text_children(&text, element, style, 0);
+		if (error != 0)
+			return error;
+		text.shift = -(text.x - x) * (style->anchor == 1 ? 0.5f : 1.0f);
+	}
+
+	/* Drawn. */
+	text.measure = 0;
+	text.x = x;
+	text.y = y;
+	text.started = 0;
+	text.space = 0;
+	error = svg_text_children(&text, element, style, 0);
+	free(text.glyphs.points);
+	free(text.glyphs.ends);
 	return error;
 }
 
@@ -1352,6 +1838,38 @@ svg_style_apply(
 			style->rule = SVG_EVENODD;
 		else if (strncmp(value, "nonzero", 7) == 0)
 			style->rule = SVG_NONZERO;
+	} else if (strcmp(name, "font-size") == 0) {
+		cursor = value;
+		if (svg_number(&cursor, &number) && number >= 0.0f) {
+			if (*cursor == '%')
+				number = style->font_size * number / 100.0f;
+			else if (cursor[0] == 'e' && cursor[1] == 'm')
+				number *= style->font_size;
+			else if (cursor[0] == 'p' && cursor[1] == 't')
+				number *= 4.0f / 3.0f;
+			style->font_size = number;
+		}
+	} else if (strcmp(name, "font-weight") == 0) {
+		cursor = value;
+		if (strncmp(value, "bold", 4) == 0)
+			style->font_weight = 700;
+		else if (strncmp(value, "normal", 6) == 0)
+			style->font_weight = 400;
+		else if (strncmp(value, "bolder", 6) == 0)
+			style->font_weight = style->font_weight < 600 ? 700 : 900;
+		else if (strncmp(value, "lighter", 7) == 0)
+			style->font_weight = style->font_weight > 500 ? 400 : 100;
+		else if (svg_number(&cursor, &number) && number >= 1.0f && number <= 1000.0f)
+			style->font_weight = (int)number;
+	} else if (strcmp(name, "font-family") == 0) {
+		style->monospace = strstr(value, "monospace") != NULL;
+	} else if (strcmp(name, "text-anchor") == 0) {
+		if (strncmp(value, "middle", 6) == 0)
+			style->anchor = 1;
+		else if (strncmp(value, "end", 3) == 0)
+			style->anchor = 2;
+		else if (strncmp(value, "start", 5) == 0)
+			style->anchor = 0;
 	}
 }
 
@@ -1375,7 +1893,8 @@ svg_style_read(
 	int *hidden,
 	int root)
 {
-	static const char *names[] = { "fill", "fill-opacity", "opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity", "stroke-linecap", "color" };
+	static const char *names[] = { "fill", "fill-opacity", "opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity", "stroke-linecap", "color",
+	    "font-size", "font-weight", "font-family", "text-anchor" };
 	struct wb_buffer buffer;
 	char declarations[1024];
 	char name[32];
@@ -2819,7 +3338,7 @@ page_svg_decode(
 	if (error == 0 && svg == NULL)
 		error = ENOTSUP;
 	if (error == 0)
-		error = page_svg_render(svg, bitmap, width, height, NULL);
+		error = svg_render(svg, bitmap, width, height, NULL, &page->text, NULL);
 	vm_heap_remove_root(page->heap, &root);
 	return error;
 }
@@ -3029,6 +3548,8 @@ svg_draw_node(
 		return svg_draw_use(canvas, element, matrix, style, depth);
 	if (svg_name_is(element, "foreignObject"))
 		return canvas->run->hit_mode ? 0 : svg_draw_foreign(canvas, element, matrix, style);
+	if (svg_name_is(element, "text"))
+		return svg_draw_text(canvas, element, matrix, style);
 	return svg_draw_element(canvas, element, matrix, style);
 }
 
@@ -3346,7 +3867,7 @@ svg_needs_layer(
 	if (svg_name_is(element, "path") || svg_name_is(element, "rect") || svg_name_is(element, "circle") ||
 	    svg_name_is(element, "ellipse") || svg_name_is(element, "polygon") || svg_name_is(element, "polyline"))
 		return !style->fill_none && !style->stroke_none && style->stroke_width > 0.0f;
-	return svg_name_is(element, "g") || svg_name_is(element, "a") || svg_name_is(element, "switch") ||
+	return svg_name_is(element, "text") || svg_name_is(element, "g") || svg_name_is(element, "a") || svg_name_is(element, "switch") ||
 	    svg_name_is(element, "svg") || svg_name_is(element, "symbol") || svg_name_is(element, "use") ||
 	    svg_name_is(element, "foreignObject");
 }
