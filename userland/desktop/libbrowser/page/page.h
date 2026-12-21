@@ -128,7 +128,9 @@ struct page_cache_counts {
  * laid_out_images is compared with to lay the page out again.  instance
  * (the view's, borrowed; NULL until the view gives it, when the thread's
  * default instance is used, page_instance) holds the cookies and the Web
- * Storage areas the page sees.
+ * Storage areas the page sees, but for the sessionStorage areas, which are
+ * session_areas (the view's, borrowed, shared by the pages of its top-level
+ * browsing context; NULL: the instance's).
  *
  * The style sheets (sheets.c): sheets is the table of the page's parsed
  * sheets (<style> texts and fetched sheets, by location);
@@ -350,6 +352,7 @@ struct page {
 	/* The count of frames, shared with the page that embeds this one. */
 	struct bind_frame_tally *frame_tally;
 	struct browser_instance *instance;
+	struct wb_vector *session_areas;
 	uint32_t images_generation;
 	uint32_t laid_out_images;
 	struct wb_vector sheets;
@@ -869,9 +872,10 @@ struct dom_node *page_scroll_find(struct page *page, struct dom_node *node, doub
 int page_scroll_move(struct page *page, struct dom_node *scroller, double delta_x, double delta_y, struct page_scroll_state *state);
 int page_scroll_chain_by(struct page *page, struct dom_node *node, double delta_x, double delta_y);
 
-/* Web Storage (storage.c): the window's calls, and the release of an instance's areas. */
+/* Web Storage (storage.c): the window's calls, the release of an instance's or a view's areas, and the view's sessionStorage areas a page uses. */
 const struct bind_storage_calls *page_storage_calls(void);
 void page_storage_release(struct wb_vector *areas);
+void page_set_session_areas(struct page *page, struct wb_vector *areas);
 void page_set_console(struct page *page, page_console console, void *context);
 
 /* The program's authenticators for WebAuthn (NULL: the page has none), and the window calls that reach them (script.c). */

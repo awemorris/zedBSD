@@ -458,13 +458,13 @@ transition_bezier(
 	return 3.0f * (1.0f - mid) * (1.0f - mid) * mid * y1 + 3.0f * (1.0f - mid) * mid * mid * y2 + mid * mid * mid;
 }
 
-/* Applies a timing function (the style's text; NULL is ease) to a progress from 0 to 1. */
+/* Applies a timing function (the style's text, its computed form; NULL is ease) to a progress from 0 to 1. */
 static float
 transition_ease(
 	float progress,
 	const struct vm_string *timing)
 {
-	char text[64];
+	char text[96];
 	size_t index;
 	size_t length;
 	float a;
@@ -472,7 +472,6 @@ transition_ease(
 	float c;
 	float d;
 	int steps;
-	char position[8];
 	char *end;
 	float step;
 
@@ -496,31 +495,29 @@ transition_ease(
 		return 1.0f;
 	if (strcmp(text, "step-end") == 0)
 		return progress >= 1.0f ? 1.0f : 0.0f;
-	if (strncmp(text, "bezier ", 7) == 0) {
-		a = strtof(text + 7, &end);
-		b = strtof(end, &end);
-		c = strtof(end, &end);
-		d = strtof(end, &end);
+	if (strncmp(text, "cubic-bezier(", 13) == 0) {
+		a = strtof(text + 13, &end);
+		b = strtof(end + (*end == ',' ? 1 : 0), &end);
+		c = strtof(end + (*end == ',' ? 1 : 0), &end);
+		d = strtof(end + (*end == ',' ? 1 : 0), &end);
 		return transition_bezier(progress, a, b, c, d);
 	}
-	if (strncmp(text, "steps ", 6) == 0) {
+	if (strncmp(text, "steps(", 6) == 0) {
 		steps = (int)strtol(text + 6, &end, 10);
-		while (*end == ' ')
+		while (*end == ',' || *end == ' ')
 			end++;
-		strncpy(position, end, sizeof(position) - 1U);
-		position[sizeof(position) - 1U] = '\0';
 		if (steps < 1)
 			return progress;
 		step = (float)(int)(progress * (float)steps);
 		if (progress >= 1.0f)
 			step = (float)steps;
-		if (strcmp(position, "start") == 0) {
+		if (strncmp(end, "start", 5) == 0 || strncmp(end, "jump-start", 10) == 0) {
 			step = progress >= 1.0f ? (float)steps : step + 1.0f;
 			return step / (float)steps;
 		}
-		if (strcmp(position, "both") == 0)
+		if (strncmp(end, "jump-both", 9) == 0)
 			return (step + (progress >= 1.0f ? 0.0f : 1.0f)) / (float)(steps + 1);
-		if (strcmp(position, "none") == 0)
+		if (strncmp(end, "jump-none", 9) == 0)
 			return steps > 1 ? step / (float)(steps - 1) : progress;
 		return step / (float)steps;
 	}

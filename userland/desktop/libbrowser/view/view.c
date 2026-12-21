@@ -219,8 +219,11 @@ struct view_prefetch_script {
  * page is read at once), the page being fetched (its location and how it
  * joins the history; NULL when none), the title shown, and the callbacks.
  * instance is the instance the view belongs to (the program's, or the
- * process's default), which counts it among its views; storage_told says
- * the view has told its console that the storage could not save.
+ * process's default), which counts it among its views; session_areas
+ * holds the sessionStorage areas of the view's pages and their frames
+ * (struct storage_area pointers of page/storage.c), which last as long as
+ * the view, as a top-level browsing context's do; storage_told says the
+ * view has told its console that the storage could not save.
  *
  * On the GPU: the caller's device (has_device says the caller lent one),
  * the renderer on it (opened at the first drawing, for the target's format
@@ -333,6 +336,7 @@ struct browser_view {
 	int has_focus;
 	uint32_t page_serial;
 	struct browser_instance *instance;
+	struct wb_vector session_areas;
 	int storage_told;
 	/* Ended requests whose callbacks the last browser_view_process left for the next one. */
 	int dispatch_left;
@@ -570,6 +574,7 @@ browser_view_create(
 	if (made == NULL)
 		return ENOMEM;
 	made->instance = instance;
+	wb_vector_init(&made->session_areas, sizeof(void *));
 	error = wb_mutex_init(&made->render_lock);
 	if (error != 0) {
 		free(made);
@@ -789,6 +794,10 @@ browser_view_destroy(
 	 * frames above have joined them.
 	 */
 	wb_mutex_destroy(&view->stats_lock);
+
+	/* The sessionStorage areas, once no page of the view uses them. */
+	page_storage_release(&view->session_areas);
+	wb_vector_release(&view->session_areas);
 
 	/* The instance has one view less: at none it may be destroyed. */
 	view->instance->view_count--;
@@ -4951,9 +4960,10 @@ view_make_page(
 	/* Its scripts' time counts from here. */
 	page_advance_time(made, 0.0);
 
-	/* Its http and https images come through the loader (without one, they are read at once), with the instance's cookies and storage. */
+	/* Its http and https images come through the loader (without one, they are read at once), with the instance's cookies and storage and the view's sessionStorage. */
 	page_set_loader(made, view->loader);
 	page_set_instance(made, view->instance);
+	page_set_session_areas(made, &view->session_areas);
 
 	/* Its videos may be shown in the layers of the view's board. */
 	page_set_video(made, view->video);
@@ -5003,6 +5013,7 @@ view_make_remote_page(
 	page_set_script_time(made, view_script_time, view);
 	page_set_loader(made, view->loader);
 	page_set_instance(made, view->instance);
+	page_set_session_areas(made, &view->session_areas);
 
 	/* Succeeded: the page is empty. */
 	*page = made;
