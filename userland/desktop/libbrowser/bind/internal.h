@@ -551,6 +551,12 @@ struct bind_window {
 	 * pointerup of its document, which sets it in the windows of this agent that embed it too.
 	 */
 	int activated;
+	/*
+	 * The engine's monotonic time of the window's last user's activation (0 for none), and, in the outermost window of
+	 * this agent, the time its tree's last activation was consumed (a new window was opened on it).
+	 */
+	uint64_t activation_ns;
+	uint64_t activation_used_ns;
 };
 
 /* A Content-Security-Policy a window is under (csp.c). */
@@ -894,6 +900,8 @@ int bind_window_view(struct vm_realm *realm, struct bind_window *viewer, struct 
 int bind_window_of_global(struct vm_realm *realm, vm_value value, struct bind_window **window);
 /* Records a user's activation of the window, and of its ancestors of this agent. */
 void bind_window_activate(struct bind_window *window);
+/* Whether the window has transient activation (a user's activation of the last few seconds that is not consumed); consume uses it up. */
+int bind_window_activation_take(struct bind_window *window, int consume);
 /* A window's parent (or, with top set, its outermost ancestor) as the viewer sees it. */
 int bind_frame_relative(struct vm_realm *realm, struct bind_window *viewer, struct bind_window *window, int top, vm_value *result);
 /* Queues a message for the target window as the sender posts it. */

@@ -1205,8 +1205,10 @@
     }
     // The windows navigated check this one's sandbox, with the user's activation when a user's click or submission asked.
     function navigateTarget(name, u, source, formData, user) {
-      native.setNavigationActivation(user === true);
-      try { return navigateNamed(name, u, source, formData, user); } finally { native.setNavigationActivation(false); }
+      // A script's navigation acts on the user's activation too while it is live (in a click's listener, or a timer soon after).
+      var active = user === true || native.takeActivation(false) === true;
+      native.setNavigationActivation(active);
+      try { return navigateNamed(name, u, source, formData, active); } finally { native.setNavigationActivation(false); }
     }
     function navigateNamed(name, u, source, formData, user) {
       var w, f = native.sandboxFlags(), out = { navigated: false };
@@ -1230,6 +1232,8 @@
         if (!w && user) {
           if (f & SANDBOX_POPUPS) return popupRefused("the request was made in a sandboxed frame whose 'allow-popups' permission is not set", u);
           if (!topAllowed(true)) return popupRefused("there is no new window to open it in, and the sandboxed frame's 'allow-top-navigation' or 'allow-top-navigation-by-user-activation' permission, which opening it in place of the top-level page needs, is not set", u);
+          // The new window it stands for uses the user's activation up.
+          native.takeActivation(true);
           w = sameOriginWindow(g.top) || otherOrigin(g.top, u, formData);
         }
       }
