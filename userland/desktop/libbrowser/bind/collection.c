@@ -246,6 +246,13 @@ static const struct bind_attribute row_attributes[] = {
 	{ NULL, NULL, NULL }
 };
 
+/* Native cell mutations operate on the row's direct td and th children. */
+static const struct bind_operation row_operations[] = {
+	{ "insertCell", 0, bind_row_cell_insert },
+	{ "deleteCell", 1, bind_row_cell_delete },
+	{ NULL, 0, NULL }
+};
+
 /* Table construction remains native to DOM creation rather than direct script construction. */
 const struct bind_interface bind_html_table_element_interface = {
 	"HTMLTableElement", BIND_HTML_ELEMENT, 0, NULL, table_attributes, table_operations, NULL
@@ -258,7 +265,7 @@ const struct bind_interface bind_html_table_section_element_interface = {
 
 /* Actual tr nodes inherit ordinary HTMLElement behavior and native live cells. */
 const struct bind_interface bind_html_table_row_element_interface = {
-	"HTMLTableRowElement", BIND_HTML_ELEMENT, 0, NULL, row_attributes, NULL, NULL
+	"HTMLTableRowElement", BIND_HTML_ELEMENT, 0, NULL, row_attributes, row_operations, NULL
 };
 
 static int collection_create(struct vm_realm *realm, struct dom_node *root, enum collection_kind kind, struct vm_string *name, struct vm_object **out);

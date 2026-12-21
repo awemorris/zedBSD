@@ -17,17 +17,20 @@ enum row_action {
 	ROW_TABLE_DELETE,
 	ROW_SECTION_INSERT,
 	ROW_SECTION_DELETE,
-	ROW_BODY_CREATE
+	ROW_BODY_CREATE,
+	ROW_CELL_INSERT,
+	ROW_CELL_DELETE
 };
 
 static int row_html(const struct dom_node *node, int tag);
 static int row_section(const struct dom_node *node);
 static struct dom_node *row_next(struct dom_node *owner, struct dom_node *previous, int table);
+static struct dom_node *row_next_cell(struct dom_node *owner, struct dom_node *previous);
 static struct dom_node *row_last_body(struct dom_node *table);
 static int row_mutate(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, enum row_action action, vm_value *result);
 static int row_execute(struct vm_realm *realm, struct dom_node *owner, const vm_value *args, unsigned count, enum row_action action, struct vm_cell **roots, vm_value *result);
 static int row_create(struct vm_realm *realm, struct dom_node *owner, int tag, struct vm_cell **slot, struct dom_node **created);
-static int row_insert(struct vm_realm *realm, struct dom_node *owner, struct dom_node *reference, struct dom_node *last, int table, struct vm_cell **roots, vm_value *result);
+static int row_insert(struct vm_realm *realm, struct dom_node *owner, struct dom_node *reference, struct dom_node *last, int table, int tag, struct vm_cell **roots, vm_value *result);
 static int row_get_index(struct vm_realm *realm, vm_value receiver, int section, vm_value *result);
 static void row_unroot(struct vm_heap *heap, struct vm_cell **roots, unsigned count);
 
@@ -134,6 +137,50 @@ bind_section_row_delete(
 
 	/* The rooted native algorithm converts arguments before observing current membership. */
 	status = row_mutate(realm, receiver, args, count, ROW_SECTION_DELETE, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the requested native mutation is visible through the actual live DOM. */
+	return 0;
+}
+
+/*
+ * Inserts a cell into the row at the selected current position.
+ */
+int
+bind_row_cell_insert(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* The rooted native algorithm converts arguments before observing current membership. */
+	status = row_mutate(realm, receiver, args, count, ROW_CELL_INSERT, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the new cell is visible through the actual live DOM. */
+	return 0;
+}
+
+/*
+ * Deletes the selected current cell of the row.
+ */
+int
+bind_row_cell_delete(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* The rooted native algorithm converts arguments before observing current membership. */
+	status = row_mutate(realm, receiver, args, count, ROW_CELL_DELETE, result);
 	if (status != 0)
 		return status;
 
@@ -250,6 +297,12 @@ row_next(
 	struct dom_node *node;
 	int matches;
 
+	/* A row's cells are its direct td and th children in sibling order. */
+	if (table == 2) {
+		node = row_next_cell(owner, previous);
+		return node;
+	}
+
 	/* Table membership shares the actual live collection's pure ordered traversal. */
 	if (table) {
 		node = bind_table_row_next(owner, previous);
@@ -268,6 +321,33 @@ row_next(
 	}
 
 	/* No later eligible direct section row exists. */
+	return NULL;
+}
+
+/* Returns the next direct actual td or th child of a row. */
+static struct dom_node *
+row_next_cell(
+	struct dom_node *owner,
+	struct dom_node *previous)
+{
+	struct dom_node *node;
+	int matches;
+
+	/* Only direct children count, never descendants such as cells of nested tables. */
+	node = owner->first_child;
+	if (previous != NULL)
+		node = previous->next;
+	while (node != NULL) {
+		matches = row_html(node, DOM_TAG_TD);
+		if (matches)
+			return node;
+		matches = row_html(node, DOM_TAG_TH);
+		if (matches)
+			return node;
+		node = node->next;
+	}
+
+	/* No later direct cell exists. */
 	return NULL;
 }
 
@@ -317,6 +397,8 @@ row_mutate(
 		return status;
 	if (action == ROW_SECTION_INSERT || action == ROW_SECTION_DELETE) {
 		matches = row_section(owner);
+	} else if (action == ROW_CELL_INSERT || action == ROW_CELL_DELETE) {
+		matches = row_html(owner, DOM_TAG_TR);
 	} else {
 		matches = row_html(owner, DOM_TAG_TABLE);
 	}
@@ -329,8 +411,9 @@ row_mutate(
 
 	/* A required deletion index cannot be supplied by an omitted argument. */
 	if (count == 0 &&
-	    (action == ROW_TABLE_DELETE || action == ROW_SECTION_DELETE)) {
-		status = vm_throw_type_error(realm, "deleteRow requires an index.");
+	    (action == ROW_TABLE_DELETE || action == ROW_SECTION_DELETE ||
+	     action == ROW_CELL_DELETE)) {
+		status = vm_throw_type_error(realm, "Row deletion requires an index.");
 		return status;
 	}
 
@@ -387,6 +470,7 @@ row_execute(
 	int32_t length;
 	int table;
 	int removing;
+	int tag;
 	int status;
 
 	/* A body create ignores arguments and inserts a fresh body after the last actual one. */
@@ -416,8 +500,14 @@ row_execute(
 	table = 0;
 	if (action == ROW_TABLE_INSERT || action == ROW_TABLE_DELETE)
 		table = 1;
+	tag = DOM_TAG_TR;
+	if (action == ROW_CELL_INSERT || action == ROW_CELL_DELETE) {
+		table = 2;
+		tag = DOM_TAG_TD;
+	}
 	removing = 0;
-	if (action == ROW_TABLE_DELETE || action == ROW_SECTION_DELETE)
+	if (action == ROW_TABLE_DELETE || action == ROW_SECTION_DELETE ||
+	    action == ROW_CELL_DELETE)
 		removing = 1;
 	position = -1;
 	argument = js_argument(args, count, 0);
@@ -452,7 +542,7 @@ row_execute(
 
 	/* Appending uses the last current row's actual parent rather than physical table order. */
 	if (!removing) {
-		status = row_insert(realm, owner, selected, last, table, roots, result);
+		status = row_insert(realm, owner, selected, last, table, tag, roots, result);
 		if (status != 0)
 			return status;
 
@@ -516,6 +606,7 @@ row_insert(
 	struct dom_node *reference,
 	struct dom_node *last,
 	int table,
+	int tag,
 	struct vm_cell **roots,
 	vm_value *result)
 {
@@ -527,14 +618,14 @@ row_insert(
 	int status;
 
 	/* New rows always use the current owner after any numeric conversion callback. */
-	status = row_create(realm, owner, DOM_TAG_TR, &roots[1], &row);
+	status = row_create(realm, owner, tag, &roots[1], &row);
 	if (status != 0)
 		return status;
 	parent = owner;
 	insertion = row;
 
 	/* A zero-row table appends into its last actual body, creating a complete new body when absent. */
-	if (table && last == NULL) {
+	if (table == 1 && last == NULL) {
 		body = row_last_body(owner);
 		if (body == NULL) {
 			status = row_create(realm, owner, DOM_TAG_TBODY, &roots[2], &body);
@@ -547,7 +638,7 @@ row_insert(
 		} else {
 			parent = body;
 		}
-	} else if (table) {
+	} else if (table == 1) {
 		/* An indexed logical row supplies its own section or direct-table parent. */
 		if (reference != NULL) {
 			parent = reference->parent;
