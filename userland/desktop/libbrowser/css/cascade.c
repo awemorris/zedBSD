@@ -486,6 +486,7 @@ static int cascade_selector_test(struct css_engine *engine, struct dom_element *
 static int cascade_anchored(struct dom_element *element, int combinator, struct dom_element *anchor);
 static int cascade_language(struct dom_element *element, const struct vm_string *range);
 static int cascade_language_matches(const struct vm_string *language, const struct vm_string *range);
+static int cascade_places_free(const struct css_selector *selectors, size_t count);
 static int cascade_pseudo_class(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
 static int cascade_vt_type_matches(const struct css_engine *engine, const struct vm_string *list);
 static int cascade_any_matches(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
@@ -5234,8 +5235,12 @@ cascade_candidate_matches(
  * selector asked of the places of elements among their siblings is recorded
  * on them (DOM_NODE_PLACE_*) only when the selector matches, or would match
  * with other places: matched again as if every place were the one wanted
- * (positional pseudo-classes, :not() and :has() hold, and a sibling joined by
- * + or ~ is taken to match), it fails only when no place can make it match.
+ * (positional pseudo-classes, :has() and a :not() that asks of places hold,
+ * and a sibling joined by + or ~ is taken to match), it fails only when no
+ * place can make it match.  A :not() that asks nothing of places is matched
+ * as it is: taken to hold, it would record the places a selector looked at
+ * where no place can make it match (every ancestor a descendant combinator
+ * passed, for one).
  * Anything else that could make it match changes the element or an
  * ancestor, and its style is computed again then.
  */
@@ -5664,6 +5669,55 @@ cascade_language_matches(
 	return 1;
 }
 
+/*
+ * Tells whether selectors ask nothing of places among siblings, themselves or in the selectors they hold: no
+ * positional pseudo-class, no + or ~, and no :has() (which holds when matching as if every place were wanted).
+ */
+static int
+cascade_places_free(
+	const struct css_selector *selectors,
+	size_t count)
+{
+	const struct css_compound *compound;
+	const struct css_simple *simple;
+	size_t selector;
+	size_t index;
+	size_t at;
+
+	/* Each compound of each selector, with the combinator that joins it, and each simple selector of it. */
+	for (selector = 0; selector < count; selector++) {
+		for (index = 0; index < selectors[selector].count; index++) {
+			compound = &selectors[selector].compounds[index];
+			if (compound->combinator == CSS_COMBINATOR_NEXT || compound->combinator == CSS_COMBINATOR_SUBSEQUENT)
+				return 0;
+			for (at = 0; at < compound->count; at++) {
+				simple = &compound->simples[at];
+				if (simple->kind == CSS_SIMPLE_PSEUDO_CLASS) {
+					switch (simple->pseudo) {
+					case CSS_PSEUDO_FIRST_CHILD:
+					case CSS_PSEUDO_LAST_CHILD:
+					case CSS_PSEUDO_ONLY_CHILD:
+					case CSS_PSEUDO_NTH_CHILD:
+					case CSS_PSEUDO_NTH_LAST_CHILD:
+					case CSS_PSEUDO_NTH_OF_TYPE:
+					case CSS_PSEUDO_NTH_LAST_OF_TYPE:
+					case CSS_PSEUDO_FIRST_OF_TYPE:
+					case CSS_PSEUDO_LAST_OF_TYPE:
+					case CSS_PSEUDO_ONLY_OF_TYPE:
+					case CSS_PSEUDO_HAS:
+						return 0;
+					default:
+						break;
+					}
+				}
+				if (simple->argument_count != 0 && !cascade_places_free(simple->arguments, simple->argument_count))
+					return 0;
+			}
+		}
+	}
+	return 1;
+}
+
 /* Tells whether an element matches a pseudo-class. */
 static int
 cascade_pseudo_class(
@@ -5679,7 +5733,7 @@ cascade_pseudo_class(
 	int matches;
 	int error;
 
-	/* Matching as if every place were wanted: what depends on places (in :not() and :has() too, taken to match) holds. */
+	/* Matching as if every place were wanted: what depends on places (in :has(), and in a :not() that asks of places, too) holds. */
 	if (engine->optimistic) {
 		switch (simple->pseudo) {
 		case CSS_PSEUDO_FIRST_CHILD:
@@ -5692,9 +5746,12 @@ cascade_pseudo_class(
 		case CSS_PSEUDO_FIRST_OF_TYPE:
 		case CSS_PSEUDO_LAST_OF_TYPE:
 		case CSS_PSEUDO_ONLY_OF_TYPE:
-		case CSS_PSEUDO_NOT:
 		case CSS_PSEUDO_HAS:
 			return 1;
+		case CSS_PSEUDO_NOT:
+			if (!cascade_places_free(simple->arguments, simple->argument_count))
+				return 1;
+			break;
 		default:
 			break;
 		}
