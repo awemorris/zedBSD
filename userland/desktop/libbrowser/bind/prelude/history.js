@@ -404,10 +404,14 @@
     // Changing the current entry: a pushed entry drops those after the current one, a replacing entry keeps
     // its key; either way the entries that left are disposed of after currententrychange.
     // The joint session history of the top-level page: the pushes its frames make, so that its history.back() and length see them.
-    // A frame's step goes to the top-level window's prelude through the natives (jointHook below keeps it).
+    // A frame's step goes to the top-level window's prelude through the natives (jointHook below keeps it); the top-level
+    // window's own push is a step of that sequence too (with no frame), so that its steps stay in the order they were made.
     function jointRecord(prev, key) {
-      if (!initialBlank()) native.jointRecord(prev, key);
+      if (initialBlank()) return;
+      if (isTopLevel()) jointPush({ frame: null, prev: prev, key: key });
+      else native.jointRecord(prev, key);
     }
+    function isTopLevel() { return native.frameElement() === null; }
     function putEntry(entry, handling) {
       var disposed = [], removed, i;
       if (handling === 'push') {
@@ -432,7 +436,7 @@
       for (i = 0; i < disposed.length; i++) fire(disposed[i], new SAFE_EVENT('dispose'), 'dispose');
     }
     function queueHashChange(oldURL, newURL) {
-      setTimeout(function () { fire(g, new EVENT_INTERFACES.HashChangeEvent('hashchange', { oldURL: oldURL, newURL: newURL }), 'hashchange'); }, 0);
+      SET_TIMEOUT(function () { fire(g, new EVENT_INTERFACES.HashChangeEvent('hashchange', { oldURL: oldURL, newURL: newURL }), 'hashchange'); }, 0);
     }
     // The URL and history update steps: pushState(), replaceState() and intercepted navigations.
     function updateURLAndHistory(url, classic, handling) {
@@ -455,7 +459,7 @@
       classicState = null;
       native.setURL(url);
       entriesChanged(from, handling, disposed);
-      fire(g, new PopStateEvent('popstate', { state: classicState, hasUAVisualTransition: false }));
+      fire(g, new EVENT_INTERFACES.PopStateEvent('popstate', { state: classicState, hasUAVisualTransition: false }), 'popstate');
       scrollToFragment(url, false);
       if (frag(oldURL) !== frag(url)) queueHashChange(oldURL, url);
     }
@@ -464,6 +468,7 @@
       var old = entries[current], from = nhe(old), oldURL = docURL();
       leave(old);
       current = entries.indexOf(entry);
+      jointSync();
       native.setURL(entry.url);
       classicState = entry.classic ? deserialize(entry.classic) : null;
       entriesChanged(from, 'traverse', []);
@@ -559,6 +564,8 @@
     // A document put in the pages kept for the history (persisted) is not left: nothing is handed over.
     g.addEventListener('pagehide', function (e) {
       var frame, url, base, old, list, target, index;
+      // Only the browser's own pagehide leaves the document: one a page made and dispatched is no step and hands nothing over.
+      if (!native.eventTrusted(e)) return;
       if (pendingJoint) { jointRecord(pendingJoint[0], pendingJoint[1]); pendingJoint = null; }
       if (e.persisted) return;
       frame = native.frameElement();
@@ -739,7 +746,7 @@
     }
     function runJavascriptURL(url) {
       var source = percentDecode(url.slice(url.indexOf(':') + 1));
-      setTimeout(function () { evaluate(source); }, 0);
+      SET_TIMEOUT(function () { evaluate(source); }, 0);
     }
 
     // The navigate algorithm for a URL: a fragment of this document is navigated to here; another document only
@@ -791,7 +798,7 @@
 
     // A traversal runs as a task, like the browser's own back and forward.
     function traverse(find) {
-      setTimeout(function () {
+      SET_TIMEOUT(function () {
         var entry = find(), t, same;
         if (!entry) return;
         t = upcomingTraverse.get(entry.key) || null;
@@ -947,17 +954,50 @@
     ['navigate', 'navigatesuccess', 'navigateerror', 'currententrychange'].forEach(function (type) { handlerAttribute(Navigation.prototype, type); });
     tag(Navigation, 'Navigation');
 
-    // history.go() of the top-level page when its frames pushed entries: the latest step is undone (or redone) in its frame.
-    // The steps are kept here, where no page's script reaches them: steps 0 to jointLength - 1 of a null-prototype object
-    // (nothing of the page's built-ins is called on them), jointPos of them done.
-    var jointSteps = OBJECT_CREATE(null), jointLength = 0, jointPos = 0, jointLater = g.setTimeout;
+    // history.go() of the top-level page when its frames pushed entries: the latest step is undone (or redone) in its frame, or
+    // in the page itself for a step of its own push.  The steps are kept here, where no page's script reaches them: steps 0 to
+    // jointLength - 1 of a null-prototype object (nothing of the page's built-ins is called on them), jointPos of them done, in
+    // the order they were made.  Like a browser's session history it keeps the latest JOINT_MAX; jointBase is the number of the
+    // page's own entries before the first step kept, so that the page's own steps done are always the entries it is at.
+    var JOINT_MAX = 50;
+    var jointSteps = OBJECT_CREATE(null), jointLength = 0, jointPos = 0, jointBase = 0;
+    function jointPush(step) {
+      var i;
+      if (jointLength === 0) jointBase = current;
+      // A new step ends the ones that were undone (they and any older leftovers are dropped).
+      for (i = jointPos; i < jointLength; i++) delete jointSteps[i];
+      jointSteps[jointPos++] = step;
+      jointLength = jointPos;
+      if (jointLength > JOINT_MAX) {
+        if (jointSteps[0].frame === null) jointBase++;
+        for (i = 1; i < jointLength; i++) jointSteps[i - 1] = jointSteps[i];
+        delete jointSteps[--jointLength];
+        jointPos = jointLength;
+      }
+    }
+    // How many of the steps done are of a frame (for the length) or of the page itself.
+    function jointDone(ofFrame) {
+      var n = 0, i;
+      for (i = 0; i < jointPos; i++) if ((jointSteps[i].frame !== null) === ofFrame) n++;
+      return n;
+    }
+    // The page's own traversal (any way it came) moves the position over the steps to the page's own entry it is at.
+    function jointSync() {
+      var own;
+      if (jointLength === 0) return;
+      own = jointBase + jointDone(false);
+      while (own > current && jointPos > 0) if (jointSteps[--jointPos].frame === null) own--;
+      while (own < current && jointPos < jointLength) if (jointSteps[jointPos++].frame === null) own++;
+    }
+    // Whether the step is of a frame, which it was asked to undo or do again; false for the page's own, which the caller traverses.
     function jointGo(delta) {
       var step, key;
       if (delta < 0 && jointPos > 0) step = jointSteps[--jointPos];
       else if (delta > 0 && jointPos < jointLength) step = jointSteps[jointPos++];
       else return false;
+      if (step.frame === null) return false;
       key = delta < 0 ? step.prev : step.key;
-      REFLECT_APPLY(jointLater, g, [function () { native.jointTraverse(step.frame, key); }, 0]);
+      SET_TIMEOUT(function () { native.jointTraverse(step.frame, key); }, 0);
       return true;
     }
     // The natives call this: (0, frame, prev, key) in a top-level window for a step one of its frames made, (1, key) in a
@@ -965,8 +1005,7 @@
     native.setJointHook(function (op, a, b, c) {
       var e;
       if (op === 0) {
-        jointSteps[jointPos] = { frame: a, prev: b, key: c };
-        jointLength = ++jointPos;
+        jointPush({ frame: a, prev: b, key: c });
         return;
       }
       e = findEntry(a);
@@ -985,7 +1024,7 @@
           t = g.top;
           if (t && t !== g) return t.history.length;
         } catch (e) { }
-        return entries.length + jointPos;
+        return entries.length + jointDone(true);
       },
       state: function () { return classicState; },
       scrollRestoration: function () {
@@ -1255,16 +1294,16 @@
     }
     function stop(element, state) {
       var i;
-      for (i = 0; i < state.timers.length; i++) clearTimeout(state.timers[i]);
+      for (i = 0; i < state.timers.length; i++) CLEAR_TIMEOUT(state.timers[i]);
       active.delete(element);
       if (!state.ended && state.started) fire(element, 'animationcancel', state.name, 0);
     }
     function begin(element, name, delay, duration, iterations) {
       var state = { name: name, pass: pass, timers: [], started: false, ended: false };
       active.set(element, state);
-      state.timers.push(setTimeout(function () { state.started = true; fire(element, 'animationstart', name, 0); }, delay > 0 ? delay : 0));
+      state.timers.push(SET_TIMEOUT(function () { state.started = true; fire(element, 'animationstart', name, 0); }, delay > 0 ? delay : 0));
       if (isFinite(iterations) && iterations >= 0) {
-        state.timers.push(setTimeout(function () {
+        state.timers.push(SET_TIMEOUT(function () {
           state.ended = true;
           fire(element, 'animationend', name, duration * iterations / 1000);
         }, (delay > 0 ? delay : 0) + duration * iterations));
@@ -1307,7 +1346,7 @@
     def(g, 'TransitionEvent', TransitionEvent);
   }
   (function () {
-    var SAFE_TRANSITION_EVENT = g.TransitionEvent, SET_TIMEOUT = setTimeout, CLEAR_TIMEOUT = clearTimeout;
+    var SAFE_TRANSITION_EVENT = g.TransitionEvent;
     var MAP_DELETE = UNCURRY(Map.prototype.delete), MAP_FOR_EACH = UNCURRY(Map.prototype.forEach);
     var MAP_SIZE = UNCURRY(Object.getOwnPropertyDescriptor(Map.prototype, 'size').get);
     // The transitions that run: the element, to the properties (by number) of it, to the state of the transition.
@@ -1476,12 +1515,6 @@
       }
       native.setWindowWrapper(wrap);
       if (!('origin' in g)) Object.defineProperty(g, 'origin', { get: function () { return String(native.origin()); }, configurable: true, enumerable: true });
-      if (native.isOpaque()) {
-        // No storage for an opaque origin (its document's cookie accessors throw on their own).
-        ['localStorage', 'sessionStorage'].forEach(function (name) {
-          Object.defineProperty(g, name, { get: function () { throw new DOMException("Failed to read the '" + name + "' property from 'Window': Storage is disabled inside 'data:' URLs.", 'SecurityError'); }, configurable: true });
-        });
-      }
     })();
     // A link a script clicks (an a or area element, or SVG's a) navigates; a download link only fires its navigate event.
     native.setHyperlinkFollower(function (link, user) {
@@ -1513,55 +1546,62 @@
       var i = url.indexOf('#'), hash = i < 0 ? '' : url.slice(i), base = i < 0 ? url : url.slice(0, i);
       return base.replace(/\?.*$/, '') + '?' + query + hash;
     }
-    // The entries of a form submitted with a submitter as a FormData (null without FormData); undefined when the form's entry list is
-    // being built already, which ends the submission.  A submitter the form does not own is left out.
+    // The built-ins and the DOM members a submission reads, taken before any script of the page runs (a page may replace the globals
+    // and the members of the prototypes; a form is submitted as its own state says all the same).
+    var SUBMIT_UNCURRY = Function.prototype.bind.bind(Function.prototype.call);
+    var SUBMIT_GET_ATTRIBUTE = SUBMIT_UNCURRY(Element.prototype.getAttribute), SUBMIT_HAS_ATTRIBUTE = SUBMIT_UNCURRY(Element.prototype.hasAttribute);
+    var SUBMIT_IS_CONNECTED = SUBMIT_UNCURRY(Object.getOwnPropertyDescriptor(Node.prototype, 'isConnected').get);
+    var SUBMIT_LOWER = SUBMIT_UNCURRY(String.prototype.toLowerCase), SUBMIT_STRING = String;
+    var SUBMIT_SET_TIMEOUT = g.setTimeout;
+    var shared = native.shared;
+    // The entries of a form submitted with a submitter (an array of [name, string or File]); null when the form's entry list is
+    // being built already, which ends the submission.
     function formEntries(form, submitter) {
-      if (typeof g.FormData !== 'function') return null;
-      try { return new g.FormData(form, submitter && submitter.form === form ? submitter : null); } catch (e) { if (e instanceof DOMException && e.name === 'InvalidStateError') return undefined; throw e; }
+      if (typeof shared.entryList !== 'function') return [];
+      return shared.entryList(form, submitter, native.formCharset(form));
+    }
+    // The entries as the query of a GET.
+    function entriesQuery(form, list) {
+      var pairs = [], i, e;
+      for (i = 0; i < list.length; i++) { e = list[i]; pairs[i] = [e[0], typeof e[1] === 'string' ? e[1] : e[1].name]; }
+      return native.formQuery(form, pairs);
     }
     function submitForm(form, submitter, user) {
       function attr(name, own) {
-        return submitter && submitter.hasAttribute(name) ? submitter.getAttribute(name) : form.getAttribute(own);
+        return submitter && SUBMIT_HAS_ATTRIBUTE(submitter, name) ? SUBMIT_GET_ATTRIBUTE(submitter, name) : SUBMIT_GET_ATTRIBUTE(form, own);
       }
-      var action = attr('formaction', 'action'), method = String(attr('formmethod', 'method') || 'get').toLowerCase();
-      var target = native.elementTarget(form, submitter), u, data, query, source, handling;
-      if (!form.isConnected || method === 'dialog') return;
+      var action, method, target, u, data, list, source, handling;
+      if (native.entryListBusy(form)) return;
+      action = attr('formaction', 'action');
+      method = SUBMIT_LOWER(SUBMIT_STRING(attr('formmethod', 'method') || 'get'));
+      target = native.elementTarget(form, submitter);
+      if (!SUBMIT_IS_CONNECTED(form) || method === 'dialog') return;
       u = resolveURL(action === null || action === '' ? docURL() : action);
       if (u === null) return;
       if (native.sandboxFlags() & SANDBOX_FORMS) {
         console.error("Blocked form submission to '" + u + "' because the form's frame is sandboxed and the 'allow-forms' permission is not set.");
         return;
       }
+      list = formEntries(form, submitter);
+      if (list === null) return;
+      data = null;
+      if (method === 'post') data = shared.formData(list);
+      // A javascript: action runs as it is: the entries are not a query on a script.
+      else if (!/^javascript:/i.test(u)) u = withQuery(u, entriesQuery(form, list));
       if (target !== null && !/^\s*(_self)?\s*$/i.test(target) && !(/^\s*_(top|parent)\s*$/i.test(target) && g.top === g)) {
         // Another window's navigation: a GET goes there with the entries as the query.
-        data = formEntries(form, submitter);
-        if (data === undefined) return;
-        if (method !== 'post') {
-          query = data ? native.formQuery(form, Array.from(data, function (e) { return [e[0], typeof e[1] === 'string' ? e[1] : e[1].name]; })) : '';
-          // A javascript: action runs as it is: the entries are not a query on a script.
-          if (!/^javascript:/i.test(u)) u = withQuery(u, query);
-          data = null;
-        }
-        setTimeout(function () { navigateTarget(target, u, submitter || form, data, user === true); }, 0);
+        SUBMIT_SET_TIMEOUT(function () { navigateTarget(target, u, submitter || form, data, user === true); }, 0);
         return;
       }
-      data = formEntries(form, submitter);
-      if (data === undefined) return;
       source = submitter || form;
       handling = native.loadEnded() ? 'auto' : 'replace';
-      if (method !== 'post') {
-        query = data ? native.formQuery(form, Array.from(data, function (e) { return [e[0], typeof e[1] === 'string' ? e[1] : e[1].name]; })) : '';
-        if (!/^javascript:/i.test(u)) u = withQuery(u, query);
-        data = null;
-      }
-      setTimeout(function () { navigateTo(u, { history: handling, navState: null, sourceElement: source, formData: data }); }, 0);
+      SUBMIT_SET_TIMEOUT(function () { navigateTo(u, { history: handling, navState: null, sourceElement: source, formData: data }); }, 0);
     }
     // A submission the user started (its submit event fired and not canceled) is carried out here, by the form's window.
     native.setFormSubmitter(function (form, submitter, user) { submitForm(form, submitter, user); });
     if (g.HTMLFormElement && !g.HTMLFormElement.prototype.submit) {
       def(g.HTMLFormElement.prototype, 'submit', function submit() { submitForm(this, null); });
       def(g.HTMLFormElement.prototype, 'requestSubmit', function requestSubmit(submitter) {
-        var event;
         if (submitter !== undefined && submitter !== null) {
           if (!/^(submit|image)$/.test(submitter.type) || !/^(button|input)$/.test(submitter.localName))
             throw new TypeError("Failed to execute 'requestSubmit' on 'HTMLFormElement': The specified element is not a submit button.");
@@ -1570,8 +1610,7 @@
         } else {
           submitter = null;
         }
-        event = new (SAFE_SUBMIT_EVENT || SAFE_EVENT)('submit', { bubbles: true, cancelable: true, submitter: submitter });
-        if (fire(this, event, 'submit')) submitForm(this, submitter);
+        native.requestSubmit(this, submitter);
       });
     }
 

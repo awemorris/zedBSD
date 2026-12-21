@@ -31,7 +31,7 @@
         if (typeof callback !== 'function') throw new TypeError("Failed to execute 'toBlob' on 'HTMLCanvasElement': The callback provided as parameter 1 is not a function.");
         // The picture is taken now; the callback comes in a task of its own, with a Blob (null when there was no picture).
         var buffer = native.canvasEncode(this, 1);
-        g.setTimeout(function () {
+        SET_TIMEOUT(function () {
           callback(buffer === undefined ? null : new g.Blob([new Uint8Array(buffer)], { type: 'image/png' }));
         }, 0);
       }

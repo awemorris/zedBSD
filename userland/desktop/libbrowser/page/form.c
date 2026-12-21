@@ -12,14 +12,11 @@
  *
  * A text control takes the characters a key types, and Backspace, Delete,
  * the arrows, Home and End move and edit at its caret; each change fires
- * an input event.  A submission gathers the form's entries in tree order
- * (the HTML Standard's "constructing the entry list": named controls that
- * are not disabled, the submitter among the buttons, checked checkboxes
- * and radio buttons, a select's chosen option), encodes them as
- * application/x-www-form-urlencoded in the form's character encoding
- * (accept-charset, or the document's; the characters it lacks are written
- * as "&#N;"), and gives the view the action with that query to follow.  Only
- * GET is submitted in this pass.
+ * an input event.  The activation of a submit button, or the implicit
+ * submission of a text field, hands the form to the script side of the
+ * form's window, which fires the events, gathers the entries and
+ * navigates (a form's submission is done there, in one place, for the
+ * click, for submit() and for requestSubmit()).
  *
  * An input method (ws090-p025) composes text at the caret of a text field
  * or a textarea (not a password field): the text being composed is shown
@@ -29,15 +26,11 @@
  */
 
 #include "page/page.h"
-#include "base/encoding.h"
 
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-/* The deepest element nesting walked (the parser caps nesting too). */
-#define FORM_DEPTH		512
 
 /* The most characters a field takes when maxlength says nothing. */
 #define FORM_LENGTH_MAX		524288U
@@ -85,16 +78,9 @@ static int form_changed(struct page *page, struct dom_element *element);
 static size_t form_step_back(const struct wb_units *units, size_t offset);
 static size_t form_step_on(const struct wb_units *units, size_t offset);
 static size_t form_limit(const struct dom_element *element);
-static struct dom_element *form_owner(struct dom_element *element);
 static struct dom_element *form_default_button(struct dom_element *form);
 static int form_disabled(const struct dom_element *element);
 static int form_toggle(struct page *page, struct dom_element *element);
-static int form_clear_group(struct dom_element *element);
-static int form_entries(struct dom_element *form, struct dom_element *submitter, int encoding, struct wb_buffer *query);
-static int form_entry_value(struct dom_element *element, int kind, const struct vm_string *name, const struct dom_element *submitter, int encoding, struct wb_units *value, int *included);
-static int form_add_entry(struct wb_buffer *query, const struct vm_string *name, const uint16_t *value, size_t length, int encoding);
-static int form_action(const struct dom_element *form, struct wb_buffer *href);
-static int form_option_value(const struct dom_element *option, struct wb_units *out);
 static const struct dom_node *form_next(const struct dom_node *node, const struct dom_node *root);
 static int form_equal_folded(const struct vm_string *string, const char *ascii);
 static int form_delete_around(struct dom_element *element, uint32_t before, uint32_t after, int *changed);
@@ -188,9 +174,10 @@ page_edit_key(
 /*
  * Carries out the activation of a form control (a click on it, or Enter or
  * Space on it): a checkbox or radio button changes, a submit button (or a
- * text field, by implicit submission) submits its form.  *handled says the
- * element is a control with an activation; *found says a submission was
- * made, with the location to go to in href.
+ * text field, by implicit submission) submits its form, which the form's
+ * window does through its script side.  *handled says the element is a
+ * control with an activation; *found is always 0 (no location is given in
+ * href, which is not used).
  */
 int
 page_activate_control(
@@ -209,6 +196,8 @@ page_activate_control(
 	int canceled;
 	int error;
 
+	UNUSED_PARAMETER(href);
+
 	/* Nothing is done until the element is known to be a control. */
 	*found = 0;
 	*handled = 0;
@@ -216,8 +205,8 @@ page_activate_control(
 	if (kind == DOM_CONTROL_NONE)
 		return 0;
 
-	/* A disabled control does nothing. */
-	disabled = form_disabled(element);
+	/* A disabled control does nothing (its own attribute, or a disabled fieldset around it). */
+	disabled = dom_element_disabled(element);
 	if (disabled)
 		return 0;
 
@@ -237,19 +226,23 @@ page_activate_control(
 	if (submitter == NULL)
 		return 0;
 
-	/* The form it belongs to; a control outside a form submits nothing. */
+	/* The form it belongs to (its form attribute counts); a control outside a form submits nothing. */
 	*handled = 1;
-	form = form_owner(element);
+	form = dom_form_owner(element);
 	if (form == NULL)
 		return 0;
 
 	/*
 	 * A field submits through its form's default button: that button's click
-	 * is fired, and a form with no such button submits without one.
+	 * is fired, and a form with no such button submits without one.  A
+	 * disabled default button submits nothing.
 	 */
 	if (submitter != element || kind != DOM_CONTROL_SUBMIT) {
 		submitter = form_default_button(form);
 		if (submitter != NULL) {
+			disabled = dom_element_disabled(submitter);
+			if (disabled)
+				return 0;
 			memset(&mouse, 0, sizeof(mouse));
 			error = bind_fire_mouse_event(page_input_window(page, &submitter->node), &submitter->node, "click", &mouse, &canceled);
 			if (error != 0)
@@ -260,108 +253,16 @@ page_activate_control(
 	}
 
 	/*
-	 * A form in an iframe's document, or one whose target names a frame, is
-	 * submitted by its document's window (the view navigates the page's own
-	 * document only; in it _top and _parent are the document itself and
-	 * _blank is too, as there is no tab to open).
+	 * The form's window submits it, as a script's click does: the submit
+	 * event, the entry list and the navigation are the prelude's, which
+	 * navigates the window its target names (the view hears of a navigation
+	 * of the page's own document as of any other the scripts ask for).
 	 */
-	if (form->node.document != page->document || bind_target_frame(form, submitter)) {
-		error = bind_submit_form(page_input_window(page, &form->node), form, submitter, 1, &canceled);
-		return error;
-	}
-
-	/* The submission. */
-	error = page_submit_form(page, form, submitter, href, found);
+	error = bind_submit_form(page_input_window(page, &form->node), form, submitter, 1, &canceled);
 	if (error != 0)
 		return error;
 
 	/* Succeeded: the control is activated. */
-	return 0;
-}
-
-/*
- * Submits a form with a submitter (NULL for none): fires submit at the
- * form, and unless it is canceled writes the location its entries go to
- * (the action with the entries as its query) and sets *found.  A form
- * whose method is not GET is not submitted in this pass (the console says
- * so).
- */
-int
-page_submit_form(
-	struct page *page,
-	struct dom_element *form,
-	struct dom_element *submitter,
-	struct wb_buffer *href,
-	int *found)
-{
-	struct vm_string *method;
-	struct vm_string *action;
-	struct wb_buffer absolute;
-	struct wb_buffer query;
-	int is_get;
-	int canceled;
-	int encoding;
-	int error;
-
-	/* Nothing is found until the submission is made. */
-	*found = 0;
-
-	/* The method: GET unless the form (or its submitter) says otherwise. */
-	method = NULL;
-	if (submitter != NULL)
-		method = dom_attribute_ascii(submitter, "formmethod");
-	if (method == NULL)
-		method = dom_attribute_ascii(form, "method");
-	is_get = 1;
-	if (method != NULL)
-		is_get = form_equal_folded(method, "get");
-	if (!is_get) {
-		bind_console(page->window, 2, "form: only GET forms are submitted yet");
-		return 0;
-	}
-
-	/* The form hears of it first, and may cancel it. */
-	error = bind_fire_event(page_input_window(page, &form->node), &form->node, "submit", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE, &canceled);
-	if (error != 0)
-		return error;
-	if (canceled)
-		return 0;
-
-	/* The entries, encoded. */
-	encoding = dom_form_encoding(form);
-	wb_buffer_init(&query);
-	error = form_entries(form, submitter, encoding, &query);
-
-	/* The action, without its query and fragment, and the new query. */
-	wb_buffer_clear(href);
-	if (error == 0)
-		error = form_action(form, href);
-	if (error == 0)
-		error = wb_buffer_append_byte(href, '?');
-	if (error == 0)
-		error = wb_buffer_append(href, query.data, query.length);
-	wb_buffer_release(&query);
-	if (error != 0)
-		return error;
-
-	/* An action the form names is made absolute against the document's base URL; without one, the view resolves the query against the document's own location. */
-	action = dom_attribute_ascii(form, "action");
-	if (form->node.document == page->document && action != NULL && action->length != 0) {
-		wb_buffer_init(&absolute);
-		error = page_resolve_href_url(page, wb_buffer_string(href), &absolute);
-		if (error == 0) {
-			wb_buffer_clear(href);
-			error = wb_buffer_append(href, wb_buffer_string(&absolute), absolute.length);
-		} else if (error == EINVAL) {
-			error = 0;
-		}
-		wb_buffer_release(&absolute);
-		if (error != 0)
-			return error;
-	}
-
-	/* Succeeded: the location to go to is written. */
-	*found = 1;
 	return 0;
 }
 
@@ -1380,46 +1281,28 @@ form_limit(
 	return number;
 }
 
-/* Finds the form a control belongs to: its nearest <form> ancestor (NULL outside one). */
-static struct dom_element *
-form_owner(
-	struct dom_element *element)
-{
-	struct dom_node *node;
-	int depth;
-	int is_form;
-
-	/* The ancestors, nearest first. */
-	node = element->node.parent;
-	for (depth = 0; node != NULL && depth < FORM_DEPTH; depth++) {
-		is_form = dom_element_is(node, DOM_NS_HTML, DOM_TAG_FORM);
-		if (is_form)
-			return (struct dom_element *)node;
-		node = node->parent;
-	}
-
-	/* No form around it. */
-	return NULL;
-}
-
-/* Finds a form's default button: its first submit button in tree order (NULL when it has none). */
+/* Finds a form's default button: the first submit button in tree order whose form owner it is (NULL when it has none). */
 static struct dom_element *
 form_default_button(
 	struct dom_element *form)
 {
+	const struct dom_node *root;
 	const struct dom_node *node;
 	struct dom_element *element;
 	int kind;
 
-	/* The form's descendants in tree order. */
-	for (node = form->node.first_child; node != NULL; node = form_next(node, &form->node)) {
+	/* The tree the form is in (a button outside the form may name it), in tree order. */
+	root = &form->node;
+	while (root->parent != NULL)
+		root = root->parent;
+	for (node = root->first_child; node != NULL; node = form_next(node, root)) {
 		if (node->type != DOM_ELEMENT)
 			continue;
 
-		/* The first submit button is the default one. */
+		/* The first submit button the form owns is the default one. */
 		element = (struct dom_element *)node;
 		kind = dom_control_kind(element);
-		if (kind == DOM_CONTROL_SUBMIT)
+		if (kind == DOM_CONTROL_SUBMIT && dom_form_owner(element) == form)
 			return element;
 	}
 
@@ -1453,36 +1336,26 @@ form_toggle(
 	struct page *page,
 	struct dom_element *element)
 {
-	struct dom_control *control;
 	int canceled;
 	int checked;
 	int kind;
 	int error;
 
-	/* The state that keeps the checkedness. */
-	control = dom_control_of(element);
-	if (control == NULL)
-		return ENOMEM;
+	/*
+	 * The control's own checkedness counts from now on, not the checked
+	 * attribute.  A checkbox flips; a radio button is checked and the others
+	 * of its group (the same name and the same form owner) are cleared; a
+	 * checked radio button stays checked.
+	 */
 	checked = dom_control_checked(element);
 	kind = dom_control_kind(element);
-
-	/*
-	 * checked_dirty tells the painting and the submission that the control's
-	 * own checkedness counts from now on, not the checked attribute.  A
-	 * checkbox flips; a checked radio button stays checked.
-	 */
-	if (kind == DOM_CONTROL_CHECKBOX) {
-		control->checked = !checked;
-		control->checked_dirty = 1;
-	} else if (!checked) {
-		control->checked = 1;
-		control->checked_dirty = 1;
-
-		/* The other radio buttons of its group are cleared. */
-		error = form_clear_group(element);
-		if (error != 0)
-			return error;
-	}
+	error = 0;
+	if (kind == DOM_CONTROL_CHECKBOX)
+		error = dom_input_set_checked(element, !checked, 1);
+	else if (!checked)
+		error = dom_input_set_checked(element, 1, 1);
+	if (error != 0)
+		return error;
 
 	/* The control is painted again. */
 	page->focus_generation++;
@@ -1496,356 +1369,6 @@ form_toggle(
 		return error;
 
 	/* Succeeded: the control changed. */
-	return 0;
-}
-
-/*
- * Clears the other radio buttons of a radio button's group: the ones with
- * the same name in the same form (or in the document, outside a form).
- */
-static int
-form_clear_group(
-	struct dom_element *element)
-{
-	struct dom_control *other_control;
-	struct dom_element *other;
-	struct dom_element *form;
-	struct vm_string *name;
-	struct vm_string *other_name;
-	const struct dom_node *node;
-	const struct dom_node *root;
-	int same;
-	int kind;
-
-	/* A button without a name has no group. */
-	name = dom_attribute_ascii(element, "name");
-	if (name == NULL)
-		return 0;
-
-	/* The group is searched in the form, or the document. */
-	form = form_owner(element);
-	root = &element->node.document->node;
-	if (form != NULL)
-		root = &form->node;
-
-	/* Each other radio button of the same name. */
-	for (node = root->first_child; node != NULL; node = form_next(node, root)) {
-		if (node->type != DOM_ELEMENT)
-			continue;
-		if (node == &element->node)
-			continue;
-		other = (struct dom_element *)node;
-		kind = dom_control_kind(other);
-		if (kind != DOM_CONTROL_RADIO)
-			continue;
-		other_name = dom_attribute_ascii(other, "name");
-		if (other_name == NULL)
-			continue;
-		same = vm_string_equal(other_name, name);
-		if (!same)
-			continue;
-
-		/* The other button of the group is no longer checked, whatever its attribute says. */
-		other_control = dom_control_of(other);
-		if (other_control == NULL)
-			return ENOMEM;
-		other_control->checked = 0;
-		other_control->checked_dirty = 1;
-	}
-
-	/* Succeeded: the group has one checked button. */
-	return 0;
-}
-
-/*
- * Writes a form's entries, encoded and joined with "&", in tree order:
- * each named control that is not disabled, a button only when it is the
- * submitter, a checkbox or radio button only when checked ("on" without a
- * value), a select's chosen option's value, a field's or textarea's value
- * (a textarea's line breaks as CR LF), and a hidden control named
- * _charset_ as the encoding's name.
- */
-static int
-form_entries(
-	struct dom_element *form,
-	struct dom_element *submitter,
-	int encoding,
-	struct wb_buffer *query)
-{
-	const struct dom_node *node;
-	struct dom_element *element;
-	struct vm_string *name;
-	struct wb_units value;
-	int included;
-	int disabled;
-	int kind;
-	int error;
-
-	/* The form's controls in tree order. */
-	error = 0;
-	wb_units_init(&value);
-	for (node = form->node.first_child; node != NULL && error == 0; node = form_next(node, &form->node)) {
-		if (node->type != DOM_ELEMENT)
-			continue;
-		element = (struct dom_element *)node;
-		kind = dom_control_kind(element);
-		if (kind == DOM_CONTROL_NONE)
-			continue;
-
-		/* A control without a name, or a disabled one, is not an entry. */
-		name = dom_attribute_ascii(element, "name");
-		if (name == NULL || name->length == 0)
-			continue;
-		disabled = form_disabled(element);
-		if (disabled)
-			continue;
-
-		/* Whether the control gives an entry, and its value; then the entry. */
-		error = form_entry_value(element, kind, name, submitter, encoding, &value, &included);
-		if (error == 0 && included)
-			error = form_add_entry(query, name, value.data, value.length, encoding);
-	}
-
-	/* The value's buffer is no longer needed. */
-	wb_units_release(&value);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the entries are written. */
-	return 0;
-}
-
-/*
- * Works out one control's entry: whether it gives one (*included) and its
- * value -- only the submitter among the buttons, a checked checkbox or
- * radio button with its value or "on", a select's chosen option's value,
- * the encoding's name for a hidden control named _charset_, a textarea's
- * value with CR LF line breaks, any other control's value.
- */
-static int
-form_entry_value(
-	struct dom_element *element,
-	int kind,
-	const struct vm_string *name,
-	const struct dom_element *submitter,
-	int encoding,
-	struct wb_units *value,
-	int *included)
-{
-	static const uint16_t on[2] = { 'o', 'n' };
-	struct dom_element *option;
-	struct vm_string *given;
-	struct wb_units lines;
-	const char *charset_name;
-	size_t index;
-	int checked;
-	int charset;
-	int error;
-
-	/* Nothing is included until the kind says so. */
-	*included = 0;
-	wb_units_clear(value);
-
-	/* The kinds, each with its own rule. */
-	switch (kind) {
-	case DOM_CONTROL_SUBMIT:
-	case DOM_CONTROL_BUTTON:
-	case DOM_CONTROL_RESET:
-		/* Only the submitter among the buttons. */
-		if (element != submitter || kind != DOM_CONTROL_SUBMIT)
-			return 0;
-		break;
-	case DOM_CONTROL_CHECKBOX:
-	case DOM_CONTROL_RADIO:
-		/* Only a checked one, with its value or "on". */
-		checked = dom_control_checked(element);
-		if (!checked)
-			return 0;
-		given = dom_attribute_ascii(element, "value");
-		if (given == NULL) {
-			*included = 1;
-			error = wb_units_append(value, on, 2);
-			return error;
-		}
-
-		/* The value attribute. */
-		break;
-	case DOM_CONTROL_SELECT:
-		/* The chosen option's value, when there is an option. */
-		option = dom_select_chosen(element);
-		if (option == NULL)
-			return 0;
-		*included = 1;
-		error = form_option_value(option, value);
-		return error;
-	case DOM_CONTROL_HIDDEN:
-		/* _charset_ is the encoding's name. */
-		charset = form_equal_folded(name, "_charset_");
-		if (charset) {
-			*included = 1;
-			charset_name = wb_encoding_name(encoding);
-			error = wb_utf8_to_units((const unsigned char *)charset_name, strlen(charset_name), value);
-			return error;
-		}
-
-		/* Any other hidden control gives its value. */
-		break;
-	case DOM_CONTROL_TEXTAREA:
-		/* A textarea's line breaks go as CR LF. */
-		*included = 1;
-		wb_units_init(&lines);
-		error = dom_control_value(element, &lines);
-		for (index = 0; index < lines.length && error == 0; index++) {
-			if (lines.data[index] == 0x0aU)
-				error = wb_units_append_code_point(value, 0x0dU);
-			if (error == 0)
-				error = wb_units_append(value, &lines.data[index], 1);
-		}
-
-		/* The value as written is no longer needed. */
-		wb_units_release(&lines);
-		return error;
-	default:
-		/* A field gives its value. */
-		break;
-	}
-
-	/* The control's value. */
-	*included = 1;
-	error = dom_control_value(element, value);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the entry's value. */
-	return 0;
-}
-
-/* Appends one entry, name=value encoded, after an "&" when it is not the first. */
-static int
-form_add_entry(
-	struct wb_buffer *query,
-	const struct vm_string *name,
-	const uint16_t *value,
-	size_t length,
-	int encoding)
-{
-	struct wb_units units;
-	size_t index;
-	uint16_t unit;
-	int error;
-
-	/* The separator. */
-	error = 0;
-	if (query->length != 0)
-		error = wb_buffer_append_byte(query, '&');
-
-	/* The name, as UTF-16. */
-	wb_units_init(&units);
-	for (index = 0; index < name->length && error == 0; index++) {
-		unit = vm_string_at(name, index);
-		error = wb_units_append(&units, &unit, 1);
-	}
-
-	/* name=value. */
-	if (error == 0)
-		error = wb_encoding_form_urlencode(encoding, units.data, units.length, query);
-	if (error == 0)
-		error = wb_buffer_append_byte(query, '=');
-	if (error == 0)
-		error = wb_encoding_form_urlencode(encoding, value, length, query);
-	wb_units_release(&units);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the entry is appended. */
-	return 0;
-}
-
-/* Writes a form's action as UTF-8 without its query and fragment (empty for the document's own location). */
-static int
-form_action(
-	const struct dom_element *form,
-	struct wb_buffer *href)
-{
-	struct vm_string *action;
-	struct wb_units units;
-	size_t start;
-	size_t end;
-	uint16_t unit;
-	int error;
-
-	/* No action is the document's own location. */
-	action = dom_attribute_ascii(form, "action");
-	if (action == NULL)
-		return 0;
-
-	/* The action's characters up to its query or fragment. */
-	end = 0;
-	while (end < action->length) {
-		unit = vm_string_at(action, end);
-		if (unit == '?' || unit == '#')
-			break;
-		end++;
-	}
-
-	/* Without the spaces at its start and its end. */
-	start = 0;
-	while (start < end) {
-		unit = vm_string_at(action, start);
-		if (unit != ' ')
-			break;
-		start++;
-	}
-	while (end > start) {
-		unit = vm_string_at(action, end - 1U);
-		if (unit != ' ')
-			break;
-		end--;
-	}
-
-	/* Those characters, as UTF-8. */
-	wb_units_init(&units);
-	error = 0;
-	while (start < end && error == 0) {
-		unit = vm_string_at(action, start);
-		error = wb_units_append(&units, &unit, 1);
-		start++;
-	}
-
-	/* The UTF-16 characters written out as UTF-8. */
-	if (error == 0)
-		error = wb_units_to_utf8(units.data, units.length, href);
-	wb_units_release(&units);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the action is written. */
-	return 0;
-}
-
-/* Writes an option's value: its value attribute, or its text with spaces collapsed. */
-static int
-form_option_value(
-	const struct dom_element *option,
-	struct wb_units *out)
-{
-	struct vm_string *value;
-	int error;
-
-	/* The value attribute, as the control's value reads it. */
-	wb_units_clear(out);
-	value = dom_attribute_ascii(option, "value");
-	if (value != NULL) {
-		error = dom_control_value((struct dom_element *)option, out);
-		return error;
-	}
-
-	/* Otherwise the option's text. */
-	error = dom_option_text(option, out);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the option's text. */
 	return 0;
 }
 

@@ -22,7 +22,7 @@
     static abort(reason) { var s = new AbortSignal(KEY); abort(s, reason); return s; }
     static timeout(ms) {
       var s = new AbortSignal(KEY);
-      setTimeout(function () { abort(s, new DOMException('signal timed out', 'TimeoutError')); }, ms);
+      SET_TIMEOUT(function () { abort(s, new DOMException('signal timed out', 'TimeoutError')); }, ms);
       return s;
     }
     static any(signals) {

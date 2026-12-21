@@ -73,6 +73,7 @@ static int frame_unload_collect(struct wb_vector *windows, struct wb_vector *rem
 static int frame_unload_fire(struct page *page, struct wb_vector *windows, struct wb_vector *remotes);
 static int frame_load_start(struct page *page, struct dom_element *element, struct vm_string *source, const struct bind_origin *initiator);
 static int frame_load_blank(const struct vm_string *source);
+static int frame_srcdoc_again(struct dom_element *element, const struct bind_origin *initiator);
 static int frame_path_blank(const char *path);
 static int frame_source_blank(struct dom_element *element, struct vm_string *source, int *blank);
 static int frame_iframe_inserted(struct page *page, struct dom_element *element);
@@ -1137,7 +1138,37 @@ frame_load_blank(
 	return 1;
 }
 
-/* Starts one real source attempt with a stable native owner and copied complete URL. */
+/*
+ * Tells whether a navigation of an iframe to about:srcdoc may load the
+ * srcdoc text again, which gets its parent's origin: a window of the
+ * parent's origin started it, or the element's sandbox gives what loads
+ * there an opaque origin.  A window of another origin does not run the
+ * parent's srcdoc as the parent.
+ */
+static int
+frame_srcdoc_again(
+	struct dom_element *element,
+	const struct bind_origin *initiator)
+{
+	struct bind_window *parent;
+
+	/* Only a frame of a live document. */
+	parent = element->node.document->view;
+	if (parent == NULL || parent->detached)
+		return 0;
+
+	/* Whatever the element's sandbox holds has an opaque origin. */
+	if ((bind_frame_sandbox_flags(element) & BIND_SANDBOX_ORIGIN) != 0U)
+		return 1;
+	return bind_origin_same(initiator, bind_window_origin(parent));
+}
+
+/*
+ * Starts one real source attempt with a stable native owner and copied
+ * complete URL.  initiator is the origin of the window that navigated the
+ * frame to source (NULL: source is the element's attribute); such a source
+ * is a URL, which loads the srcdoc text only when it is about:srcdoc.
+ */
 static int
 frame_load_start(
 	struct page *page,
@@ -1176,7 +1207,14 @@ frame_load_start(
 	element->child_load_seen = 1;
 	element->child_epoch++;
 	blank = 0;
-	srcdoc = element->tag == DOM_TAG_IFRAME && dom_attribute_ascii(element, "srcdoc") != NULL;
+	srcdoc = initiator == NULL && element->tag == DOM_TAG_IFRAME && dom_attribute_ascii(element, "srcdoc") != NULL;
+
+	/* A navigation to about:srcdoc (a traversal back to that entry, say) loads the attribute's text again, where it may. */
+	if (initiator != NULL && element->tag == DOM_TAG_IFRAME && dom_attribute_ascii(element, "srcdoc") != NULL &&
+	    vm_string_equal_ascii(source, "about:srcdoc") && frame_srcdoc_again(element, initiator)) {
+		srcdoc = 1;
+		source = dom_attribute_ascii(element, "srcdoc");
+	}
 	if (srcdoc) {
 		/* The document is the attribute's text, given as the frame's own resource. */
 		blank = 0;

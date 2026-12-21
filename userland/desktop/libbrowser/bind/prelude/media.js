@@ -8,7 +8,7 @@
   var MEDIA_STATE = 0, MEDIA_PLAY = 1, MEDIA_PAUSE = 2, MEDIA_SEEK = 3, MEDIA_LOAD = 4, MEDIA_RATE = 5, MEDIA_DEFAULT_RATE = 6;
   var MEDIA_VOLUME = 7, MEDIA_MUTED = 8, MEDIA_PRESERVES_PITCH = 9;
   var MEDIA_BUFFERED = 0, MEDIA_SEEKABLE = 1, MEDIA_PLAYED = 2;
-  var mediaPost = (function (set) { return function (fn) { set.call(g, fn, 0); }; })(g.setTimeout);
+  var mediaPost = function (fn) { SET_TIMEOUT(fn, 0); };
   var mediaEvent = g.Event;
   var mediaURL = g.URL;
   var mediaPending = new WeakMap();

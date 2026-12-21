@@ -87,6 +87,8 @@ struct page_image {
 	size_t markup_length;
 	struct page_image_variant **variants;
 	size_t variant_count;
+	/* An inline svg's: the digest of the markup its bitmap was drawn from. */
+	uint64_t markup_digest;
 };
 
 /* An <img> (a root of the page's heap while it is watched) and the location whose event it waits for. */
@@ -1070,8 +1072,9 @@ page_hit_svg(
  * Finds the bitmap of an inline <svg> element, drawing it the first time (the
  * table keeps it under the element's address and the paint its style gives
  * it, and for HTML inside a <foreignObject> the style the page gives that, so
- * a change of color or of that style is drawn again as another entry; a later
- * change of the svg's markup is not drawn again).  NULL for one that could not be drawn.
+ * a change of color or of that style is drawn again as another entry; a
+ * change of the svg's markup is drawn again into the same entry, whose bitmap
+ * the layout points at).  NULL for one that could not be drawn.
  */
 static const struct img_bitmap *
 images_svg(
@@ -1082,8 +1085,10 @@ images_svg(
 {
 	struct page_image *image;
 	struct page_svg_paint paint;
+	struct img_bitmap drawn;
 	char location[160];
 	uint64_t digest;
+	uint64_t digest_markup;
 	int error;
 
 	/* The paint the page's style gives the svg. */
@@ -1093,10 +1098,25 @@ images_svg(
 	digest = page_svg_style_digest(element, &paint);
 	snprintf(location, sizeof(location), "svg:%p:%08x:%08x:%08x:%d:%d:%016llx", (const void *)element, (unsigned)paint.color,
 	    (unsigned)paint.fill, (unsigned)paint.stroke, paint.fill_kind, paint.stroke_kind, (unsigned long long)digest);
+	digest_markup = page_svg_markup_digest(element);
 	image = images_find(page, location, IMAGES_MODE_NONE, NULL);
-	if (image != NULL) {
+	if (image != NULL && image->markup_digest == digest_markup) {
 		if (image->failed)
 			return NULL;
+		return &image->bitmap;
+	}
+
+	/* Its markup changed since: drawn again in place (a frame that holds the old pixels keeps them). */
+	if (image != NULL) {
+		image->markup_digest = digest_markup;
+		error = page_svg_render(element, &drawn, 0, 0, &paint);
+		if (error != 0) {
+			image->failed = 1;
+			return NULL;
+		}
+		img_bitmap_release(&image->bitmap);
+		image->bitmap = drawn;
+		image->failed = 0;
 		return &image->bitmap;
 	}
 
@@ -1110,6 +1130,7 @@ images_svg(
 		return NULL;
 	}
 	image->page = page;
+	image->markup_digest = digest_markup;
 	error = page_svg_render(element, &image->bitmap, 0, 0, &paint);
 	if (error != 0)
 		image->failed = 1;
