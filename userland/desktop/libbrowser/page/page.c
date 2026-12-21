@@ -2747,6 +2747,18 @@ page_transitions_walk(
 	return 0;
 }
 
+/* Whether an element had a box in the walk of a transition pass (the pass is the context). */
+static int
+page_motion_shown(
+	void *context,
+	const struct dom_element *element)
+{
+	const struct page_transition_pass *pass;
+
+	pass = context;
+	return element->transition_box_pass == pass->number;
+}
+
 /* Starts and stops the animation and transition events for the elements the layout shows animated. */
 static void
 page_animations_sync(
@@ -2761,16 +2773,21 @@ page_animations_sync(
 	page_animations_walk(page, page->layout.root, 0);
 	bind_animation_sync(page->window, 2, NULL, NULL, 0.0, 0.0, 0.0);
 
-	/* A transition that runs needs a frame after each one, until it ends. */
-	if (css_motions_running(page->motions))
-		bind_animation_sync(page->window, 3, NULL, NULL, 0.0, 0.0, 0.0);
 	pass.cache = bind_transition_enabled(page->window) ? page_transition_cache_of(page) : NULL;
 	if (pass.cache != NULL) {
 		pass.page = page;
 		pass.number = bind_transition_begin(page->window);
-		if (page_transitions_walk(&pass, page->layout.root, 0) == 0)
+		if (page_transitions_walk(&pass, page->layout.root, 0) == 0) {
 			bind_transition_end(page->window);
+
+			/* An element with no box (it is display: none, or below an element that is) has no transition or animation going. */
+			css_motions_forget_unshown(page->motions, page_motion_shown, &pass);
+		}
 	}
+
+	/* A transition or animation that runs needs a frame after each one, until it ends. */
+	if (css_motions_running(page->motions))
+		bind_animation_sync(page->window, 3, NULL, NULL, 0.0, 0.0, 0.0);
 	page->animations_syncing = 0;
 }
 

@@ -22,6 +22,12 @@
  * moves only between two values of pixels or percentages: from or to auto,
  * none or a keyword it takes the new value at once.  Frames are asked for by
  * the page while any transition runs (css_motions_mark).
+ *
+ * The table also holds the clock of an element's @keyframes animation: when it
+ * began, how long it was held paused, and whether the values it gives these
+ * properties change, so that the page asks for frames as long as they do.  The
+ * cascade reads the progress the clock gives (css_motions_animation_progress)
+ * and mixes the keyframes with it.
  */
 
 #include "css/css.h"
@@ -36,12 +42,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The properties a transition moves. */
-enum motion_channel_kind {
-	MOTION_TRANSFORM,
-	MOTION_TRANSLATE,
-	MOTION_SCALE,
-	MOTION_LENGTH_FIRST
+/* The first channel of a length: the ones before it are the transform, translate and scale of the keyframes' channels. */
+enum {
+	MOTION_LENGTH_FIRST = CSS_MOTION_CHANNELS
 };
 
 /* A length property a transition moves: its name, the shorthand that names it too, where the style keeps it, whether it is never negative. */
@@ -73,7 +76,8 @@ static const struct motion_length motion_lengths[] = {
 	{ "bottom", "inset", MOTION_SIDE(offset, CSS_BOTTOM), 0 },
 	{ "left", "inset", MOTION_SIDE(offset, CSS_LEFT), 0 }
 };
-#define MOTION_CHANNELS (MOTION_LENGTH_FIRST + (int)(sizeof(motion_lengths) / sizeof(motion_lengths[0])))
+/* All the channels of a record: the keyframes' ones and the lengths. */
+#define MOTION_CHANNELS_ALL (MOTION_LENGTH_FIRST + (int)(sizeof(motion_lengths) / sizeof(motion_lengths[0])))
 
 /* How many items of a list of a transition's longhands are read, and the longest an item may be. */
 #define MOTION_ITEMS 16
@@ -121,14 +125,29 @@ struct motion_channel {
 	struct motion_value last;
 	int has_last;
 	int moved;
+	int animated;
 	struct motion_run *run;
 };
 
-/* The element's record. */
+/*
+ * The element's record.  The animation's: its name (a copy of the units of the atom), the time it began (seconds of the clock), how
+ * long it had run when it was paused (-1 while it runs), the time it ends (infinity for an endless one), the channels its keyframes
+ * give a value now (a bit each), whether the style asked for it in the computation under way (anim_seen), and whether the page is to
+ * ask for frames for it (anim_live): its values move, it is not paused and its time is not out.
+ */
 struct motion_record {
 	struct dom_element *element;
 	uint32_t born;
-	struct motion_channel channel[MOTION_CHANNELS];
+	struct motion_channel channel[MOTION_CHANNELS_ALL];
+	uint16_t *anim_name;
+	size_t anim_name_length;
+	double anim_start;
+	double anim_held;
+	double anim_end;
+	int anim_mask;
+	int anim_seen;
+	int anim_timed;
+	int anim_live;
 };
 
 /* The table: open addressing on the element's address (a power of two of slots), a removal moving the ones behind it back. */
@@ -218,10 +237,11 @@ motion_record_free(
 {
 	int index;
 
-	for (index = 0; index < MOTION_CHANNELS; index++) {
+	for (index = 0; index < MOTION_CHANNELS_ALL; index++) {
 		motion_value_clear(&record->channel[index].last);
 		motion_run_free(record->channel[index].run);
 	}
+	free(record->anim_name);
 	free(record);
 }
 
@@ -239,12 +259,12 @@ motion_get(
 	value->translate[0].unit = CSS_UNIT_PX;
 	value->translate[1].unit = CSS_UNIT_PX;
 	switch (channel) {
-	case MOTION_TRANSFORM:
+	case CSS_MOTION_TRANSFORM:
 		value->ops = style->transform_ops;
 		value->count = style->transform_op_count;
 		value->set = style->transform_set;
 		break;
-	case MOTION_TRANSLATE:
+	case CSS_MOTION_TRANSLATE:
 		if ((style->transform_own & CSS_OWN_TRANSLATE) != 0) {
 			value->own = CSS_OWN_TRANSLATE;
 			value->translate[0] = style->translate_own[0];
@@ -252,7 +272,7 @@ motion_get(
 			value->translate_z = style->translate_own_z;
 		}
 		break;
-	case MOTION_SCALE:
+	case CSS_MOTION_SCALE:
 		if ((style->transform_own & CSS_OWN_SCALE) != 0) {
 			value->own = CSS_OWN_SCALE;
 			memcpy(value->scale, style->scale_own, sizeof(value->scale));
@@ -279,7 +299,7 @@ motion_put(
 	int error;
 
 	switch (channel) {
-	case MOTION_TRANSFORM:
+	case CSS_MOTION_TRANSFORM:
 		items = value->ops;
 		error = intern != NULL ? css_intern_transforms(intern, value->ops, value->count, &items) : 0;
 		if (error != 0)
@@ -288,7 +308,7 @@ motion_put(
 		style->transform_op_count = value->count;
 		style->transform_set = value->set;
 		break;
-	case MOTION_TRANSLATE:
+	case CSS_MOTION_TRANSLATE:
 		if ((value->own & CSS_OWN_TRANSLATE) != 0) {
 			style->translate_own[0] = value->translate[0];
 			style->translate_own[1] = value->translate[1];
@@ -298,7 +318,7 @@ motion_put(
 			style->transform_own &= ~CSS_OWN_TRANSLATE;
 		}
 		break;
-	case MOTION_SCALE:
+	case CSS_MOTION_SCALE:
 		if ((value->own & CSS_OWN_SCALE) != 0) {
 			memcpy(style->scale_own, value->scale, sizeof(style->scale_own));
 			style->transform_own |= CSS_OWN_SCALE;
@@ -321,13 +341,13 @@ motion_equal(
 	const struct motion_value *b)
 {
 	switch (channel) {
-	case MOTION_TRANSFORM:
+	case CSS_MOTION_TRANSFORM:
 		return a->set == b->set && a->count == b->count &&
 		    (a->count == 0 || memcmp(a->ops, b->ops, (size_t)a->count * sizeof(*a->ops)) == 0);
-	case MOTION_TRANSLATE:
+	case CSS_MOTION_TRANSLATE:
 		return a->own == b->own && (a->own == 0 ||
 		    (memcmp(a->translate, b->translate, sizeof(a->translate)) == 0 && a->translate_z == b->translate_z));
-	case MOTION_SCALE:
+	case CSS_MOTION_SCALE:
 		return a->own == b->own && (a->own == 0 || memcmp(a->scale, b->scale, sizeof(a->scale)) == 0);
 	default:
 		return a->length.unit == b->length.unit && a->length.value == b->length.value && a->length.offset == b->length.offset;
@@ -684,18 +704,18 @@ motion_mix(
 	out->translate[0].unit = CSS_UNIT_PX;
 	out->translate[1].unit = CSS_UNIT_PX;
 	switch (channel) {
-	case MOTION_TRANSFORM:
+	case CSS_MOTION_TRANSFORM:
 		out->count = motion_mix_ops(a, b, t, buffer);
 		out->ops = out->count > 0 ? buffer : NULL;
 		out->set = a->set || b->set;
 		break;
-	case MOTION_TRANSLATE:
+	case CSS_MOTION_TRANSLATE:
 		out->own = a->own | b->own;
 		out->translate[0] = motion_mix_length(&a->translate[0], &b->translate[0], t);
 		out->translate[1] = motion_mix_length(&a->translate[1], &b->translate[1], t);
 		out->translate_z = motion_lerp(a->translate_z, b->translate_z, t);
 		break;
-	case MOTION_SCALE:
+	case CSS_MOTION_SCALE:
 		out->own = a->own | b->own;
 		for (index = 0; index < 3; index++)
 			out->scale[index] = motion_lerp(a->scale[index], b->scale[index], t);
@@ -803,7 +823,7 @@ motion_item_names(
 static void
 motion_items(
 	const struct css_style *style,
-	struct motion_item items[MOTION_CHANNELS])
+	struct motion_item items[MOTION_CHANNELS_ALL])
 {
 	char properties[MOTION_ITEMS][MOTION_TEXT];
 	char durations[MOTION_ITEMS][MOTION_TEXT];
@@ -817,7 +837,7 @@ motion_items(
 	int channel;
 	int index;
 
-	memset(items, 0, MOTION_CHANNELS * sizeof(*items));
+	memset(items, 0, MOTION_CHANNELS_ALL * sizeof(*items));
 	if (style->transition_duration == NULL && style->transition_delay == NULL)
 		return;
 	property_count = 0;
@@ -826,7 +846,7 @@ motion_items(
 	duration_count = motion_split(style->transition_duration, durations);
 	delay_count = motion_split(style->transition_delay, delays);
 	timing_count = motion_split(style->transition_timing, timings);
-	for (channel = 0; channel < MOTION_CHANNELS; channel++) {
+	for (channel = 0; channel < MOTION_CHANNELS_ALL; channel++) {
 		match = -1;
 		if (style->transition_property == NULL) {
 			match = 0;
@@ -1024,7 +1044,7 @@ motion_current(
 /*
  * Brings the transition of one property of an element up to date with the value the cascade gave it: a changed value with a
  * transition starts one (from the value shown now when one runs), a transition that has ended or no longer fits goes, and a
- * running one writes the value it has now into the style.
+ * running one writes the value it has now into the style.  A property an animation gives a value is left to it.
  */
 static int
 motion_channel_apply(
@@ -1034,6 +1054,7 @@ motion_channel_apply(
 	struct css_style *style,
 	const struct motion_item *item,
 	int eligible,
+	int animated,
 	double now)
 {
 	struct css_transform_op buffer[CSS_TRANSFORMS];
@@ -1044,6 +1065,18 @@ motion_channel_apply(
 	int error;
 
 	motion_get(style, kind, &base);
+	if (animated || channel->animated) {
+		/* The animation's value is the style's: it is no change of the cascade's, and no transition runs from or to it. */
+		motion_run_free(channel->run);
+		channel->run = NULL;
+		error = motion_keep(&channel->last, &base);
+		if (error != 0)
+			return error;
+		channel->has_last = 1;
+		channel->moved = animated ? 0 : -1;
+		channel->animated = animated;
+		return 0;
+	}
 	if (!channel->has_last) {
 		/* The first time the element is seen: there is no value to change from. */
 		error = motion_keep(&channel->last, &base);
@@ -1108,8 +1141,8 @@ motion_channel_apply(
 
 /*
  * Starts, runs and ends the transitions of an element's style, which the cascade just computed.  An element is looked at once it
- * has a transition (a duration or a delay that makes a positive time) for one of the properties; it is forgotten when it has none
- * and nothing runs.
+ * has a transition (a duration or a delay that makes a positive time) for one of the properties or an animation that gives values;
+ * it is forgotten when it has none and nothing runs.
  */
 int
 css_motions_apply(
@@ -1119,9 +1152,10 @@ css_motions_apply(
 	struct css_style *style)
 {
 	struct motion_record *record;
-	struct motion_item items[MOTION_CHANNELS];
+	struct motion_item items[MOTION_CHANNELS_ALL];
 	double now;
 	int eligible;
+	int animated;
 	int any;
 	int kind;
 	int error;
@@ -1132,7 +1166,7 @@ css_motions_apply(
 	now = motion_now(motions);
 	motion_items(style, items);
 	any = 0;
-	for (kind = 0; kind < MOTION_CHANNELS; kind++) {
+	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
 		eligible = items[kind].found && items[kind].duration + items[kind].delay > 0.0;
 		if (eligible)
 			any = 1;
@@ -1143,15 +1177,30 @@ css_motions_apply(
 			if (record == NULL)
 				return ENOMEM;
 		}
-		error = motion_channel_apply(&record->channel[kind], kind, intern, style, &items[kind], eligible, now);
+		animated = record->anim_seen && (record->anim_mask & (1 << kind)) != 0;
+		error = motion_channel_apply(&record->channel[kind], kind, intern, style, &items[kind], eligible, animated, now);
 		if (error != 0)
 			return error;
 	}
-	if (record != NULL && !any) {
-		for (kind = 0; kind < MOTION_CHANNELS && record->channel[kind].run == NULL; kind++)
+	if (record == NULL)
+		return 0;
+
+	/* An animation the style no longer asks for is forgotten (a new one with the same name begins again). */
+	if (!record->anim_seen && record->anim_name != NULL) {
+		free(record->anim_name);
+		record->anim_name = NULL;
+		record->anim_name_length = 0;
+		record->anim_mask = 0;
+		record->anim_timed = 0;
+		record->anim_live = 0;
+	}
+	if (!any && !record->anim_seen) {
+		for (kind = 0; kind < MOTION_CHANNELS_ALL && record->channel[kind].run == NULL; kind++)
 			;
-		if (kind == MOTION_CHANNELS)
+		if (kind == MOTION_CHANNELS_ALL)
 			motion_remove_slot(motions, motion_find_slot(motions, element));
+	} else {
+		record->anim_seen = 0;
 	}
 	return 0;
 }
@@ -1182,9 +1231,9 @@ css_motions_drop_tree(
 }
 
 /*
- * Tells the document that every element with a running transition changes (its style is computed again for the next frame), and
- * ends the transitions whose time is out (the next computation gives those elements the value the cascade does).  Returns how many
- * transitions still run.
+ * Tells the document that every element with a running transition or animation changes (its style is computed again for the next
+ * frame), and ends the transitions whose time is out (the next computation gives those elements the value the cascade does).
+ * Returns how many transitions and animations still run.
  */
 int
 css_motions_mark(
@@ -1205,7 +1254,7 @@ css_motions_mark(
 		if (record == NULL)
 			continue;
 		touched = 0;
-		for (kind = 0; kind < MOTION_CHANNELS; kind++) {
+		for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
 			run = record->channel[kind].run;
 			if (run == NULL)
 				continue;
@@ -1216,6 +1265,14 @@ css_motions_mark(
 			} else {
 				running++;
 			}
+		}
+		if (record->anim_live) {
+			/* An animation whose time is out is computed once more (it ends or fills), and asks for no more frames. */
+			touched = 1;
+			if (now >= record->anim_end)
+				record->anim_live = 0;
+			else
+				running++;
 		}
 		if (touched)
 			dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
@@ -1262,7 +1319,7 @@ css_motion_channel(
 {
 	int kind;
 
-	for (kind = 0; kind < MOTION_CHANNELS; kind++) {
+	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
 		if (strcmp(name, motion_name(kind)) == 0)
 			return kind;
 	}
@@ -1281,7 +1338,7 @@ css_motions_moved(
 {
 	const struct motion_record *record;
 
-	if (motions == NULL || channel < 0 || channel >= MOTION_CHANNELS)
+	if (motions == NULL || channel < 0 || channel >= MOTION_CHANNELS_ALL)
 		return -1;
 	record = motion_find(motions, element);
 	if (record == NULL || !record->channel[channel].has_last)
@@ -1308,7 +1365,7 @@ css_motions_cascade_style(
 	if (record == NULL)
 		return 0;
 	copied = 0;
-	for (kind = 0; kind < MOTION_CHANNELS; kind++) {
+	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
 		if (record->channel[kind].run == NULL)
 			continue;
 		if (!copied)
@@ -1319,7 +1376,7 @@ css_motions_cascade_style(
 	return copied;
 }
 
-/* Whether any transition runs. */
+/* Whether any transition runs, or an animation whose values move. */
 int
 css_motions_running(
 	const struct css_motions *motions)
@@ -1332,12 +1389,249 @@ css_motions_running(
 	for (index = 0; index < motions->capacity; index++) {
 		if (motions->slots[index] == NULL)
 			continue;
-		for (kind = 0; kind < MOTION_CHANNELS; kind++) {
+		if (motions->slots[index]->anim_live)
+			return 1;
+		for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
 			if (motions->slots[index]->channel[kind].run != NULL)
 				return 1;
 		}
 	}
 	return 0;
+}
+
+/* Forgets the records of the elements a test says are not shown (they have no box): their transitions and animations are cancelled. */
+void
+css_motions_forget_unshown(
+	struct css_motions *motions,
+	int (*shown)(void *context, const struct dom_element *element),
+	void *context)
+{
+	struct dom_element **found;
+	size_t index;
+	size_t count;
+
+	if (motions == NULL || motions->count == 0U)
+		return;
+	found = malloc(motions->count * sizeof(*found));
+	if (found == NULL)
+		return;
+	count = 0;
+	for (index = 0; index < motions->capacity; index++) {
+		if (motions->slots[index] != NULL && !shown(context, motions->slots[index]->element))
+			found[count++] = motions->slots[index]->element;
+	}
+	for (index = 0; index < count; index++)
+		motion_remove_slot(motions, motion_find_slot(motions, found[index]));
+	free(found);
+}
+
+/* Whether the name an animation has is the style's. */
+static int
+motion_animation_named(
+	const struct motion_record *record,
+	const struct vm_string *name)
+{
+	size_t index;
+
+	if (record->anim_name == NULL || record->anim_name_length != name->length)
+		return 0;
+	for (index = 0; index < name->length; index++) {
+		if (record->anim_name[index] != vm_string_at(name, index))
+			return 0;
+	}
+	return 1;
+}
+
+/* Reads a style's animation-timing-function (its text; NULL is ease) as the text css_timing_ease reads. */
+static void
+motion_animation_timing(
+	const struct vm_string *timing,
+	char text[MOTION_TEXT])
+{
+	size_t length;
+	size_t index;
+
+	if (timing == NULL) {
+		snprintf(text, MOTION_TEXT, "ease");
+		return;
+	}
+	length = timing->length < MOTION_TEXT - 1U ? timing->length : MOTION_TEXT - 1U;
+	for (index = 0; index < length; index++)
+		text[index] = (char)vm_string_at(timing, index);
+	text[length] = '\0';
+}
+
+/* Whether the first item of animation-fill-mode makes the animation fill forwards or backwards (the keywords are read without case). */
+static void
+motion_animation_fill(
+	const struct css_style *style,
+	int *forwards,
+	int *backwards)
+{
+	const struct vm_string *fill;
+
+	fill = style->animation_fill_mode;
+	*backwards = fill != NULL && (vm_string_at(fill, 0) | 0x20) == 'b';
+	*forwards = fill != NULL &&
+	    ((vm_string_at(fill, 0) | 0x20) == 'f' || (*backwards && (vm_string_at(fill, 1) | 0x20) == 'o'));
+}
+
+/*
+ * Gives the progress (0 to 1, with the animation's direction and timing function) an element's animation has by the clock: it begins
+ * when the style first asks for an animation of the name, and its time stops while it is paused.  Gives 0 when the animation has no
+ * effect now (before its delay without backwards fill, or after its end without forwards fill).  The element has a record from then on
+ * (css_motions_animation_apply says what its keyframes make of it).
+ */
+int
+css_motions_animation_progress(
+	struct css_motions *motions,
+	struct dom_element *element,
+	const struct css_style *style,
+	float *progress)
+{
+	struct motion_record *record;
+	char timing[MOTION_TEXT];
+	double now;
+	double elapsed;
+	double time;
+	double duration;
+	double span;
+	double position;
+	double whole;
+	double at;
+	int forwards;
+	int backwards;
+	int infinite;
+	int ended;
+	int reverse;
+
+	record = motion_find(motions, element);
+	if (record == NULL) {
+		record = motion_add(motions, element);
+		if (record == NULL)
+			return 0;
+	}
+	record->anim_seen = 1;
+	now = motion_now(motions);
+	if (record->anim_name == NULL || !motion_animation_named(record, style->animation_name)) {
+		size_t index;
+
+		free(record->anim_name);
+		record->anim_name_length = style->animation_name->length;
+		record->anim_name = malloc((record->anim_name_length != 0U ? record->anim_name_length : 1U) * sizeof(*record->anim_name));
+		if (record->anim_name == NULL) {
+			record->anim_name_length = 0;
+			record->anim_timed = 0;
+			record->anim_live = 0;
+			return 0;
+		}
+		for (index = 0; index < record->anim_name_length; index++)
+			record->anim_name[index] = vm_string_at(style->animation_name, index);
+		record->anim_start = now;
+		record->anim_held = -1.0;
+	}
+	if (style->animation_paused) {
+		if (record->anim_held < 0.0)
+			record->anim_held = now - record->anim_start;
+	} else if (record->anim_held >= 0.0) {
+		record->anim_start = now - record->anim_held;
+		record->anim_held = -1.0;
+	}
+	elapsed = record->anim_held >= 0.0 ? record->anim_held : now - record->anim_start;
+	time = elapsed - (double)style->animation_delay;
+	duration = (double)style->animation_duration;
+	infinite = style->animation_iterations < 0.0f;
+	span = duration <= 0.0 ? 0.0 : (infinite ? HUGE_VAL : duration * (double)style->animation_iterations);
+	ended = time >= span;
+	record->anim_end = record->anim_start + (double)style->animation_delay + span;
+	record->anim_timed = !style->animation_paused && !ended;
+	motion_animation_fill(style, &forwards, &backwards);
+	if (time < 0.0) {
+		/* Before its delay. */
+		if (!backwards)
+			return 0;
+		whole = 0.0;
+		at = 0.0;
+	} else if (ended) {
+		/* After its end: the end of the last iteration, or where a fractional count stops. */
+		if (!forwards)
+			return 0;
+		at = infinite || duration <= 0.0 ? 1.0 : (double)style->animation_iterations;
+		whole = floor(at);
+		at -= whole;
+		if (at == 0.0 && whole > 0.0) {
+			at = 1.0;
+			whole -= 1.0;
+		}
+	} else {
+		position = time / duration;
+		whole = floor(position);
+		at = position - whole;
+	}
+	reverse = style->animation_direction == 1 || (style->animation_direction == 2 && fmod(whole, 2.0) != 0.0) ||
+	    (style->animation_direction == 3 && fmod(whole, 2.0) == 0.0);
+	if (reverse)
+		at = 1.0 - at;
+	motion_animation_timing(style->animation_timing, timing);
+	*progress = css_timing_ease((float)at, timing);
+	return 1;
+}
+
+/*
+ * Tells the table what an element's animation does to the style the cascade is computing (after css_motions_animation_progress):
+ * the channels (a bit for each of transform, translate and scale) it gives a value now, and whether the values its keyframes give
+ * change over its time (the page then asks for frames until it ends or is paused).
+ */
+void
+css_motions_animation_apply(
+	struct css_motions *motions,
+	const struct dom_element *element,
+	int mask,
+	int moves)
+{
+	struct motion_record *record;
+
+	record = motion_find(motions, element);
+	if (record == NULL)
+		return;
+	record->anim_mask = mask;
+	record->anim_live = record->anim_timed && moves;
+}
+
+/* Mixes the value a channel has in two styles at t (0 is a, 1 is b) into a style, as the engine's shared value; ENOMEM leaves it as it was. */
+int
+css_motion_style_mix(
+	int channel,
+	const struct css_style *a,
+	const struct css_style *b,
+	float t,
+	struct css_intern *intern,
+	struct css_style *out)
+{
+	struct css_transform_op buffer[CSS_TRANSFORMS];
+	struct motion_value left;
+	struct motion_value right;
+	struct motion_value mixed;
+
+	motion_get(a, channel, &left);
+	motion_get(b, channel, &right);
+	motion_mix(channel, &left, &right, t, &mixed, buffer);
+	return motion_put(intern, out, channel, &mixed);
+}
+
+/* Whether a channel has the same value in two styles. */
+int
+css_motion_style_equal(
+	int channel,
+	const struct css_style *a,
+	const struct css_style *b)
+{
+	struct motion_value left;
+	struct motion_value right;
+
+	motion_get(a, channel, &left);
+	motion_get(b, channel, &right);
+	return motion_equal(channel, &left, &right);
 }
 
 /* Solves a cubic bezier easing (control points x1 y1 x2 y2) at a progress. */

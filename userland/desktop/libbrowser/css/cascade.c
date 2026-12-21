@@ -500,7 +500,7 @@ static void cascade_background_flush(struct css_engine *engine, struct css_style
 static void cascade_background_copy(struct css_background_more *to, int to_slot, const struct css_background_more *from, int from_slot, int property);
 static int cascade_background_list(int property);
 static void cascade_try_styles(struct css_engine *engine, struct css_style *style, const struct css_style *parent);
-static void cascade_animation(struct css_engine *engine, struct css_style *style, const struct css_style *parent);
+static void cascade_animation(struct css_engine *engine, struct dom_element *element, struct css_style *style, const struct css_style *parent, int pseudo);
 
 /*
  * Whether a script reads a style without the animation filters and tracks
@@ -2064,7 +2064,7 @@ cascade_compute(
 	cascade_try_styles(engine, style, parent);
 
 	/* The opacity and filters an @keyframes animation gives. */
-	cascade_animation(engine, style, parent);
+	cascade_animation(engine, element, style, parent, pseudo);
 
 	/* The writing mode of a table's row groups, rows and columns is the table's (and so is their direction in a vertical table, whose columns the table orders). */
 	if (parent != NULL && (style->display == CSS_DISPLAY_TABLE_ROW || style->display == CSS_DISPLAY_TABLE_ROW_GROUP ||
@@ -8762,17 +8762,281 @@ cascade_animation_opacity(
 		style->opacity = 1.0f;
 }
 
+/* The motion channel (transform, translate or scale) an @keyframes declaration's property belongs to; -1 for any other. */
+static int
+cascade_animation_channel_of(
+	int property)
+{
+	switch (property) {
+	case CSS_PROP_TRANSFORM_SET:
+	case CSS_PROP_TRANSFORM_LIST:
+		return CSS_MOTION_TRANSFORM;
+	case CSS_PROP_TRANSLATE_X:
+	case CSS_PROP_TRANSLATE_Y:
+	case CSS_PROP_TRANSLATE_Z:
+		return CSS_MOTION_TRANSLATE;
+	case CSS_PROP_SCALE_X:
+	case CSS_PROP_SCALE_Y:
+	case CSS_PROP_SCALE_Z:
+		return CSS_MOTION_SCALE;
+	default:
+		return -1;
+	}
+}
+
 /*
- * Applies an @keyframes animation: its opacity where the animation is shown without a clock, and its backdrop-filter
- * and filter at the start of the page's time: the animation's progress with its delay and duration (linear), mixed
- * between the keyframes around it, the style's own value standing in for a missing 0% or 100%.  Other properties of
- * the keyframes are not applied.
+ * Computes the style a keyframe gives for a channel (channel -1 is opacity): the style's own with the frame's declarations of the
+ * channel applied.  Returns 0, writing nothing, for a frame that sets none of it.
+ */
+static int
+cascade_animation_frame(
+	struct css_engine *engine,
+	const struct css_style *style,
+	const struct css_style *parent,
+	const struct css_keyframe *frame,
+	int channel,
+	struct css_style *out)
+{
+	size_t declaration;
+	int property;
+	int has;
+
+	has = 0;
+	for (declaration = 0; declaration < frame->declaration_count; declaration++) {
+		property = frame->declarations[declaration].property;
+		if (channel < 0 ? property != CSS_PROP_OPACITY : cascade_animation_channel_of(property) != channel)
+			continue;
+		if (!has)
+			*out = *style;
+		has = 1;
+		cascade_apply(engine, out, parent, &frame->declarations[declaration]);
+	}
+	return has;
+}
+
+/*
+ * The part of a style's transform the layout acts on, as a matrix reduced to the translation and the scale: the scale only when
+ * the matrix is a plain scale with positive factors (anything else, a turn or a flip, the layout does not use).
+ */
+static void
+cascade_animation_effect(
+	const struct css_style *style,
+	float width,
+	float height,
+	float *out)
+{
+	struct css_matrix matrix;
+
+	css_transform_own_matrix(style, width, height, &matrix);
+	out[0] = matrix.e;
+	out[1] = matrix.f;
+	out[2] = 1.0f;
+	out[3] = 1.0f;
+	if (css_matrix_is_scale(&matrix) && matrix.a > 0.0f && matrix.d > 0.0f) {
+		out[2] = matrix.a;
+		out[3] = matrix.d;
+	}
+}
+
+/*
+ * Whether a channel (-1 is opacity) shows the same in two styles: for the transforms, the part of the matrix the layout acts on (the
+ * translation, and the scale when it is a plain one), so that a spinner that only turns asks for no frames.  A length in a
+ * transform may be a percentage of the box, so the two styles are compared in two sizes of box.
+ */
+static int
+cascade_animation_same(
+	int channel,
+	const struct css_style *a,
+	const struct css_style *b)
+{
+	float left[4];
+	float right[4];
+	int index;
+
+	if (channel < 0)
+		return a->opacity == b->opacity;
+	if (css_motion_style_equal(channel, a, b))
+		return 1;
+	cascade_animation_effect(a, 100.0f, 100.0f, left);
+	cascade_animation_effect(b, 100.0f, 100.0f, right);
+	for (index = 0; index < 4; index++) {
+		if (left[index] != right[index])
+			return 0;
+	}
+	cascade_animation_effect(a, 37.0f, 53.0f, left);
+	cascade_animation_effect(b, 37.0f, 53.0f, right);
+	for (index = 0; index < 4; index++) {
+		if (left[index] != right[index])
+			return 0;
+	}
+	return 1;
+}
+
+/*
+ * Finds what an @keyframes rule makes of a channel (-1 is opacity): whether the values its keyframes give change over the animation
+ * (they are not all the same, the style's own standing in for a missing 0% or 100%), and, for a channel and a progress to apply, the
+ * value between the keyframes around the progress, mixed into the style.  Returns whether a keyframe sets the channel; *moves gets
+ * whether its values change.  work is three styles of room.
+ */
+static int
+cascade_animation_motion(
+	struct css_engine *engine,
+	struct css_style *style,
+	const struct css_style *parent,
+	const struct css_keyframes_rule *rule,
+	struct css_style *work,
+	struct css_style *scratch,
+	int channel,
+	int apply,
+	float progress,
+	int *moves)
+{
+	struct css_style *from;
+	struct css_style *to;
+	struct css_style *ref;
+	const struct css_keyframe *frame;
+	float from_offset;
+	float to_offset;
+	float share;
+	size_t index;
+	int at_start;
+	int at_end;
+	int found_from;
+	int found_to;
+	int have_ref;
+	int sets;
+	int moved;
+
+	from = &work[0];
+	to = &work[1];
+	ref = &work[2];
+
+	/* Which keyframes set it, and whether the animation's ends are among them. */
+	sets = 0;
+	at_start = 0;
+	at_end = 0;
+	for (index = 0; index < rule->frame_count; index++) {
+		frame = &rule->frames[index];
+		if (!cascade_animation_frame(engine, style, parent, frame, channel, scratch))
+			continue;
+		sets = 1;
+		if (frame->offset <= 0.0f)
+			at_start = 1;
+		if (frame->offset >= 1.0f)
+			at_end = 1;
+	}
+	*moves = 0;
+	if (!sets)
+		return 0;
+
+	/* The style's own value is the value of an end no keyframe sets. */
+	have_ref = 0;
+	if (!at_start || !at_end) {
+		*ref = *style;
+		have_ref = 1;
+	}
+	*from = *style;
+	*to = *style;
+	from_offset = 0.0f;
+	to_offset = 1.0f;
+	found_from = 0;
+	found_to = 0;
+	moved = 0;
+	for (index = 0; index < rule->frame_count; index++) {
+		frame = &rule->frames[index];
+		if (!cascade_animation_frame(engine, style, parent, frame, channel, scratch))
+			continue;
+		if (!have_ref) {
+			*ref = *scratch;
+			have_ref = 1;
+		} else if (!cascade_animation_same(channel, ref, scratch)) {
+			moved = 1;
+		}
+		if (!apply)
+			continue;
+		if (frame->offset <= progress && (!found_from || frame->offset >= from_offset)) {
+			from_offset = frame->offset;
+			found_from = 1;
+			*from = *scratch;
+		}
+		if (frame->offset >= progress && (!found_to || frame->offset < to_offset)) {
+			to_offset = frame->offset;
+			found_to = 1;
+			*to = *scratch;
+		}
+	}
+	*moves = moved;
+	if (apply) {
+		share = to_offset > from_offset ? (progress - from_offset) / (to_offset - from_offset) : 0.0f;
+		if (share < 0.0f)
+			share = 0.0f;
+		if (share > 1.0f)
+			share = 1.0f;
+
+		/* With no memory for the shared value the style keeps its own. */
+		(void)css_motion_style_mix(channel, from, to, share, engine->intern, style);
+	}
+	return 1;
+}
+
+/*
+ * Applies the opacity and the transform, translate and scale an @keyframes animation gives by the page's clock (the table of the
+ * element's motions keeps when the animation began), and tells the table whether the page is to go on asking for frames.  Returns 0,
+ * changing nothing, when it could not (no memory).
+ */
+static int
+cascade_animation_clocked(
+	struct css_engine *engine,
+	struct dom_element *element,
+	struct css_style *style,
+	const struct css_style *parent,
+	const struct css_keyframes_rule *rule,
+	struct css_style *scratch)
+{
+	struct css_style *work;
+	float progress;
+	int got;
+	int channel;
+	int mask;
+	int moves;
+	int more;
+
+	/* The alternate cascade for a visited link is thrown away but its color, so it takes no part in the clock. */
+	if (engine->visited_pass)
+		return 1;
+	work = malloc(3U * sizeof(*work));
+	if (work == NULL)
+		return 0;
+	got = css_motions_animation_progress(engine->motions, element, style, &progress);
+
+	/* Whether the opacity moves is read from the style before the keyframes change it. */
+	(void)cascade_animation_motion(engine, style, parent, rule, work, scratch, -1, 0, 0.0f, &moves);
+	mask = 0;
+	for (channel = 0; channel < CSS_MOTION_CHANNELS; channel++) {
+		if (cascade_animation_motion(engine, style, parent, rule, work, scratch, channel, got, progress, &more) && got)
+			mask |= 1 << channel;
+		moves |= more;
+	}
+	if (got)
+		cascade_animation_opacity(engine, style, parent, rule, scratch, progress);
+	css_motions_animation_apply(engine->motions, element, mask, moves);
+	free(work);
+	return 1;
+}
+
+/*
+ * Applies an @keyframes animation: its opacity, transform, translate and scale by the clock of the page's motions (where it
+ * has them; else its opacity where the animation is shown without a clock), and its backdrop-filter, filter and grid tracks at the
+ * start of the page's time: the animation's progress with its delay and duration (linear), mixed between the keyframes around it,
+ * the style's own value standing in for a missing 0% or 100%.  Other properties of the keyframes are not applied.
  */
 static void
 cascade_animation(
 	struct css_engine *engine,
+	struct dom_element *element,
 	struct css_style *style,
-	const struct css_style *parent)
+	const struct css_style *parent,
+	int pseudo)
 {
 	const struct cascade_sheet *sheets;
 	const struct css_keyframes_rule *rule;
@@ -8810,6 +9074,7 @@ cascade_animation(
 	int blended_count;
 	int track;
 	int error;
+	int clocked;
 
 	/* Only an animation with a name. */
 	if (cascade_animation_suppressed || style->animation_name == NULL)
@@ -8831,7 +9096,9 @@ cascade_animation(
 	scratch = malloc(sizeof(*scratch));
 	if (scratch == NULL)
 		return;
-	if (cascade_animation_settled(style, &progress))
+	clocked = pseudo == CSS_PSEUDO_ELEMENT_NONE && element != NULL && engine->motions != NULL &&
+	    cascade_animation_clocked(engine, element, style, parent, rule, scratch);
+	if (!clocked && cascade_animation_settled(style, &progress))
 		cascade_animation_opacity(engine, style, parent, rule, scratch, progress);
 
 	/* The filters and tracks only of an animation with a length that has begun. */
