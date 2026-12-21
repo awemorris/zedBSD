@@ -261,6 +261,7 @@ struct net_request {
 	int plain;
 	int credentials;
 	int cookies_off;
+	int redirect_manual;
 	struct net_timing timing;
 	uint64_t wait_order;
 	uint64_t step_round;

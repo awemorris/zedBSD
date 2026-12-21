@@ -9,10 +9,10 @@
     }
     function brand(self, name) {
       if (self instanceof g.Document) return null;
-      return Promise.reject(new TypeError("Failed to execute '" + name + "' on 'Document': Illegal invocation"));
+      return PROMISE_REJECT(new TypeError("Failed to execute '" + name + "' on 'Document': Illegal invocation"));
     }
-    op('hasStorageAccess', function hasStorageAccess() { return brand(this, 'hasStorageAccess') || Promise.resolve(true); });
-    op('requestStorageAccess', function requestStorageAccess() { return brand(this, 'requestStorageAccess') || Promise.resolve(undefined); });
+    op('hasStorageAccess', function hasStorageAccess() { return brand(this, 'hasStorageAccess') || PROMISE_RESOLVE(true); });
+    op('requestStorageAccess', function requestStorageAccess() { return brand(this, 'requestStorageAccess') || PROMISE_RESOLVE(undefined); });
   })();
 
   // ---- The storage event: a change of a Storage area is told, as a later task, to the other windows of this agent whose documents have the same origin

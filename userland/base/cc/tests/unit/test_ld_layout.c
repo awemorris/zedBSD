@@ -1398,6 +1398,7 @@ test_linker_symbols(void)
 	 */
 	object = standard_object();
 	add_reference(object, "__ehdr_start");
+	add_reference(object, "__dso_handle");
 	add_reference(object, "_etext");
 	add_reference(object, "etext");
 	add_reference(object, "__etext");
@@ -1417,6 +1418,8 @@ test_linker_symbols(void)
 	status = link_one(&fixture, object);
 	check_clean_and_accepted(&fixture, status);
 	CHECK_U64(symbol_address(&fixture, "__ehdr_start"), 0x400000);
+	CHECK_U64(symbol_address(&fixture, "__dso_handle"), 0x400000);
+	CHECK_U64(lk_symbol_lookup(&fixture.ctx, "__dso_handle")->visibility, ZC_STV_HIDDEN);
 	CHECK_U64(symbol_address(&fixture, "_etext"), 0x401010);
 	CHECK_U64(symbol_address(&fixture, "etext"), 0x401010);
 	CHECK_U64(symbol_address(&fixture, "__etext"), 0x401010);
@@ -1485,6 +1488,82 @@ test_linker_symbols(void)
 	CHECK_U64(fixture.ctx.segments.count, 5);
 	stop(&fixture);
 	free_object(arrays);
+}
+
+/* The offset in its output section of section index of the input made from object, or all ones when there is none. */
+static uint64_t
+member_offset(
+	struct fixture *fixture,
+	const struct zc_obj *object,
+	uint32_t index)
+{
+	const struct lk_file *input;
+	size_t position;
+
+	/* The input the object became. */
+	for (position = 0; position < fixture->ctx.files.count; position++) {
+		input = *(struct lk_file **)zc_vec_at(&fixture->ctx.files, position);
+		if (input->object == object)
+			return input->sections[index].offset;
+	}
+
+	/* No such input. */
+	return ~(uint64_t)0;
+}
+
+/*
+ * Checks that the init and fini arrays are in the order of the priorities
+ * in their names, the lowest first, then those without one or with one
+ * larger than an int (as lld does), in link order; the members are placed
+ * again with their alignments.
+ */
+static void
+test_array_priority(void)
+{
+	struct fixture fixture;
+	struct zc_obj *objects[2];
+	uint32_t text;
+	uint32_t plain;
+	uint32_t p101;
+	uint32_t f300;
+	uint32_t fplain;
+	uint32_t p90;
+	uint32_t huge;
+	uint32_t p70000;
+	uint32_t f101;
+	int status;
+
+	/* a.o: .init_array, .init_array.101, .fini_array.300, .fini_array; b.o: .init_array.00090, .init_array.99999999999 (align 16), .init_array.70000, .fini_array.00101. */
+	objects[0] = new_object();
+	text = add_section(objects[0], ".text", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, 16, 16, 0x10);
+	add_global(objects[0], "_start", ZC_STT_FUNC, text, 0);
+	plain = add_section(objects[0], ".init_array", ZC_SHT_INIT_ARRAY, ZC_SHF_ALLOC | ZC_SHF_WRITE, 8, 8, 0x20);
+	p101 = add_section(objects[0], ".init_array.101", ZC_SHT_INIT_ARRAY, ZC_SHF_ALLOC | ZC_SHF_WRITE, 8, 8, 0x30);
+	f300 = add_section(objects[0], ".fini_array.300", ZC_SHT_FINI_ARRAY, ZC_SHF_ALLOC | ZC_SHF_WRITE, 8, 8, 0x40);
+	fplain = add_section(objects[0], ".fini_array", ZC_SHT_FINI_ARRAY, ZC_SHF_ALLOC | ZC_SHF_WRITE, 8, 8, 0x50);
+	objects[1] = new_object();
+	p90 = add_section(objects[1], ".init_array.00090", ZC_SHT_INIT_ARRAY, ZC_SHF_ALLOC | ZC_SHF_WRITE, 8, 8, 0x60);
+	huge = add_section(objects[1], ".init_array.99999999999", ZC_SHT_INIT_ARRAY, ZC_SHF_ALLOC | ZC_SHF_WRITE, 16, 8, 0x70);
+	p70000 = add_section(objects[1], ".init_array.70000", ZC_SHT_INIT_ARRAY, ZC_SHF_ALLOC | ZC_SHF_WRITE, 8, 8, 0x80);
+	f101 = add_section(objects[1], ".fini_array.00101", ZC_SHT_FINI_ARRAY, ZC_SHF_ALLOC | ZC_SHF_WRITE, 8, 8, 0x90);
+	start(&fixture, LK_OUTPUT_EXEC);
+	status = run_link_without_relocations(&fixture, objects, 2, STAGE_OUTPUT);
+	check_clean_and_accepted(&fixture, status);
+
+	/* .init_array: 90 at 0, 101 at 8, the plain one at 16, the too large one at 32 (align 16), 70000 at 40; .fini_array: 101, 300, the plain one. */
+	CHECK_U64(member_offset(&fixture, objects[1], p90), 0);
+	CHECK_U64(member_offset(&fixture, objects[0], p101), 8);
+	CHECK_U64(member_offset(&fixture, objects[0], plain), 16);
+	CHECK_U64(member_offset(&fixture, objects[1], huge), 32);
+	CHECK_U64(member_offset(&fixture, objects[1], p70000), 40);
+	CHECK_U64(output_named(&fixture, ".init_array")->size, 48);
+	CHECK_U64(output_named(&fixture, ".init_array")->align, 16);
+	CHECK_U64(member_offset(&fixture, objects[1], f101), 0);
+	CHECK_U64(member_offset(&fixture, objects[0], f300), 8);
+	CHECK_U64(member_offset(&fixture, objects[0], fplain), 16);
+	stop(&fixture);
+	free_object(objects[0]);
+	free_object(objects[1]);
 }
 
 /* Checks that the sections that are not part of the program's memory image do not reach the output. */
@@ -4463,6 +4542,7 @@ main(void)
 	test_tls_offset_variant2();
 	test_tls_offset_variant1();
 	test_linker_symbols();
+	test_array_priority();
 	test_section_discard();
 	test_unsupported_alloc_type();
 	test_custom_section_start_stop();

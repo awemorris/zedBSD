@@ -15,7 +15,8 @@
  * element itself for innerHTML and for insertAdjacentHTML inside it, its
  * parent for outerHTML and for insertAdjacentHTML beside it, and a body
  * element in place of a fragment or of the html element.  The script
- * elements of a fragment do not run, as in other browsers.
+ * elements of a fragment do not run, as in other browsers.  setHTMLUnsafe
+ * parses the same way with declarative shadow roots allowed.
  */
 
 #include "bind/internal.h"
@@ -37,7 +38,8 @@ enum markup_position {
 static int markup_template_content(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int markup_element_this(struct vm_realm *realm, vm_value this_value, struct dom_element **element);
 static int markup_serialize(struct vm_realm *realm, const struct dom_node *node, int self, vm_value *result);
-static int markup_parse(struct vm_realm *realm, struct dom_element *context, vm_value text, struct dom_node **fragment);
+static int markup_parse(struct vm_realm *realm, struct dom_element *context, vm_value text, int shadow_roots, struct dom_node **fragment);
+static int markup_set_children(struct vm_realm *realm, vm_value this_value, vm_value text, int shadow_roots);
 static void markup_mark_scripts(struct dom_node *node, int depth);
 static int markup_context(struct bind_window *window, struct dom_node *node, struct dom_element **context);
 static int markup_position(struct vm_realm *realm, vm_value value, int *position);
@@ -139,6 +141,41 @@ bind_inner_html_set(
 	unsigned count,
 	vm_value *result)
 {
+	/* The fragment is parsed with declarative shadow roots refused. */
+	*result = VM_VALUE_UNDEFINED;
+	return markup_set_children(realm, this_value, js_argument(args, count, 0), 0);
+}
+
+/*
+ * Replaces an element's children with the nodes of an HTML fragment parsed
+ * with declarative shadow roots allowed (setHTMLUnsafe).
+ */
+int
+bind_set_html_unsafe(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	/* The one argument is required; null is the string "null". */
+	*result = VM_VALUE_UNDEFINED;
+	if (count < 1)
+		return vm_throw_type_error(realm, "Failed to execute 'setHTMLUnsafe': 1 argument required, but only 0 present.");
+	return markup_set_children(realm, this_value, args[0], 1);
+}
+
+/*
+ * Replaces the children of an element, a shadow root or a template's
+ * contents with the nodes of an HTML fragment parsed from the text.
+ */
+static int
+markup_set_children(
+	struct vm_realm *realm,
+	vm_value this_value,
+	vm_value text,
+	int shadow_roots)
+{
 	struct dom_element *element;
 	struct dom_node *target;
 	struct dom_node *fragment;
@@ -147,7 +184,6 @@ bind_inner_html_set(
 	int status;
 
 	/* The element (a shadow root's host), and the fragment parsed in its context. */
-	*result = VM_VALUE_UNDEFINED;
 	shadow = dom_shadow_of(bind_node_of(this_value));
 	if (shadow != NULL) {
 		element = shadow->host;
@@ -156,7 +192,7 @@ bind_inner_html_set(
 		if (status != 0)
 			return status;
 	}
-	status = markup_parse(realm, element, js_argument(args, count, 0), &fragment);
+	status = markup_parse(realm, element, text, shadow_roots, &fragment);
 	if (status != 0)
 		return status;
 
@@ -268,7 +304,7 @@ bind_outer_html_set(
 	status = markup_context(window, parent, &context);
 	if (status != 0)
 		return status;
-	status = markup_parse(realm, context, js_argument(args, count, 0), &fragment);
+	status = markup_parse(realm, context, js_argument(args, count, 0), 0, &fragment);
 	if (status != 0)
 		return status;
 
@@ -335,7 +371,7 @@ bind_insert_adjacent_html(
 	status = markup_context(window, place, &context);
 	if (status != 0)
 		return status;
-	status = markup_parse(realm, context, js_argument(args, count, 1), &fragment);
+	status = markup_parse(realm, context, js_argument(args, count, 1), 0, &fragment);
 	if (status != 0)
 		return status;
 
@@ -546,6 +582,7 @@ markup_parse(
 	struct vm_realm *realm,
 	struct dom_element *context,
 	vm_value text,
+	int shadow_roots,
 	struct dom_node **fragment)
 {
 	struct html_parser *parser;
@@ -572,6 +609,7 @@ markup_parse(
 		wb_units_release(&units);
 		return status;
 	}
+	html_parser_set_shadow_roots(parser, shadow_roots);
 
 	/* The text goes through it, and its units are freed. */
 	status = html_parser_feed(parser, units.data, units.length);
@@ -623,13 +661,15 @@ markup_mark_scripts(
 	if (script)
 		node->flags |= DOM_NODE_SCRIPT_STARTED | DOM_NODE_SCRIPT_ORDERED;
 
-	/* Marks ordinary children, and a template's separate contents. */
+	/* Marks ordinary children, a template's separate contents and a shadow tree. */
 	for (child = node->first_child; child != NULL; child = child->next)
 		markup_mark_scripts(child, depth + 1);
 	if (node->type == DOM_ELEMENT) {
 		element = (struct dom_element *)node;
 		if (element->content != NULL)
 			markup_mark_scripts(element->content, depth + 1);
+		if (element->shadow_root != NULL)
+			markup_mark_scripts(element->shadow_root, depth + 1);
 	}
 }
 

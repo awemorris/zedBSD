@@ -876,7 +876,7 @@ int bind_document_all(struct vm_realm *realm, vm_value receiver, const vm_value 
 /* URL resolution and frame helpers retain actual parent/child document ownership. */
 int bind_document_url(struct dom_document *document, int use_base, struct wb_buffer *out);
 int bind_inline_source(struct bind_window *window, vm_value *source);
-int bind_inline_source_flagged(struct bind_window *window, uint32_t flags, vm_value *source);
+int bind_inline_source_flagged(struct bind_window *window, uint32_t flags, const char *base, vm_value *source);
 int bind_frame_location(struct bind_window *window, int part, struct wb_buffer *out);
 void bind_frame_name_start(struct dom_element *element);
 unsigned bind_frame_sandbox_flags(struct dom_element *element);
@@ -1051,6 +1051,7 @@ int bind_shadow_root_get(struct vm_realm *realm, vm_value this_value, const vm_v
 int bind_get_root_node(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_inner_html_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_inner_html_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_set_html_unsafe(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_outer_html_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_outer_html_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_insert_adjacent_html(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

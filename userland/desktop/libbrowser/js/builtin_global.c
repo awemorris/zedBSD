@@ -116,8 +116,8 @@ js_builtin_evaluate(
  * Evaluates source text made at run time (eval, the Function constructor) as
  * js_builtin_evaluate does, and gives the code the metadata of the script that
  * is running: its URL and whether its errors are muted, marked as made at run
- * time.  When the running script has none (the browser's own code), neither
- * does the new code.
+ * time.  When the running script has none (the browser's own code), the new
+ * code is marked as made at run time and has no URL and no trust.
  */
 int
 js_builtin_evaluate_dynamic(
@@ -139,17 +139,16 @@ js_builtin_evaluate_dynamic(
 			return status;
 	}
 
-	/* The script that is running, which the code made here belongs to. */
+	/* The script that is running, which the code made here belongs to (none: it has no URL and no trust). */
 	parent = vm_script_source_of(vm_running_source(realm));
 	if (parent == NULL && realm->caller != NULL && realm->caller != realm)
 		parent = vm_script_source_of(vm_running_source(realm->caller));
-	if (parent == NULL) {
-		status = global_evaluate(realm, source, (strict ? JS_PARSE_STRICT : 0U) | JS_PARSE_NO_SOURCE, VM_VALUE_UNDEFINED, result);
-		return status;
-	}
 
 	/* Its metadata, kept while the code is compiled and run. */
-	made = vm_script_source_create(realm->heap, parent->url, parent->base, VM_SOURCE_DYNAMIC | (parent->flags & (VM_SOURCE_MUTED | VM_SOURCE_CSP_TRUSTED)));
+	if (parent != NULL)
+		made = vm_script_source_create(realm->heap, parent->url, parent->base, VM_SOURCE_DYNAMIC | (parent->flags & (VM_SOURCE_MUTED | VM_SOURCE_CSP_TRUSTED)));
+	else
+		made = vm_script_source_create(realm->heap, NULL, NULL, VM_SOURCE_DYNAMIC);
 	if (made == NULL)
 		return ENOMEM;
 	root = &made->cell;
@@ -601,22 +600,23 @@ global_run_eval(
 	if (caller != NULL)
 		function->scope = caller->scope;
 
-	/* The code belongs to the script that is running, marked as made at run time. */
+	/* The code belongs to the script that is running, marked as made at run time (when none is known: no URL and no trust). */
 	parent = vm_script_source_of(caller != NULL ? caller->source : vm_running_source(realm));
 	if (parent == NULL && caller == NULL && realm->caller != NULL && realm->caller != realm)
 		parent = vm_script_source_of(vm_running_source(realm->caller));
-	if (parent != NULL) {
-		root = &function->object.cell;
-		status = vm_heap_add_root(realm->heap, &root);
-		if (status != 0)
-			return status;
+	root = &function->object.cell;
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+	if (parent != NULL)
 		made = vm_script_source_create(realm->heap, parent->url, parent->base,
 		    VM_SOURCE_DYNAMIC | (parent->flags & (VM_SOURCE_MUTED | VM_SOURCE_CSP_TRUSTED)));
-		vm_heap_remove_root(realm->heap, &root);
-		if (made == NULL)
-			return ENOMEM;
-		function->source = vm_value_cell(made);
-	}
+	else
+		made = vm_script_source_create(realm->heap, NULL, NULL, VM_SOURCE_DYNAMIC);
+	vm_heap_remove_root(realm->heap, &root);
+	if (made == NULL)
+		return ENOMEM;
+	function->source = vm_value_cell(made);
 
 	/* The run. */
 	status = vm_call(realm, vm_value_cell(function), this_value, NULL, 0, result);

@@ -196,6 +196,8 @@ struct js_program {
 	struct wb_arena arena;
 	struct js_node *root;
 	int scoped;
+	/* The program is the browser's own code (JS_PARSE_NO_SOURCE): its code units are marked VM_CODE_BROWSER. */
+	int browser;
 	/* The parsed source, borrowed from the caller until the program is compiled. */
 	const uint16_t *source;
 	size_t source_length;

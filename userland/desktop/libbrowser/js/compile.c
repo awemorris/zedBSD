@@ -204,7 +204,7 @@ static void compile_prologue(struct js_function_compiler *fc, uint32_t env_count
 static void compile_import_meta(struct js_function_compiler *fc, struct js_binding *binding);
 static void compile_hoisted(struct js_function_compiler *fc);
 static void compile_map_arguments(struct js_function_compiler *fc);
-static uint32_t compile_flags(const struct js_function_info *info);
+static uint32_t compile_flags(const struct js_compiler *compiler, const struct js_function_info *info);
 static void compile_statement(struct js_function_compiler *fc, struct js_node *node);
 static void compile_variables(struct js_function_compiler *fc, struct js_node *node);
 static void compile_expression_statement(struct js_function_compiler *fc, struct js_node *node);
@@ -311,7 +311,6 @@ compile_program(
 	int status;
 
 	/* The compiler lives in the program's arena (it must outlive setjmp's frame). */
-	meta = NULL;
 	*function = NULL;
 	memset(error, 0, sizeof(*error));
 	compiler = wb_arena_zalloc(&program->arena, sizeof(*compiler));
@@ -327,6 +326,7 @@ compile_program(
 		compiler->eval_record = site->record;
 	}
 	compiler->scoped = program->scoped;
+	compiler->browser = program->browser;
 	compiler->source = program->source;
 	compiler->source_length = program->source_length;
 
@@ -343,7 +343,8 @@ compile_program(
 		return compiler->status;
 	}
 
-	/* The scopes, then the program's code. */
+	/* The scopes, then the program's code (meta is first set here, after setjmp, so that no jump back reads it). */
+	meta = NULL;
 	info = js_scope_analyze(compiler, program->root);
 	if (module != NULL) {
 		compile_module_imports(compiler, info, module);
@@ -1943,7 +1944,7 @@ js_compile_function(
 	}
 
 	/* The finished unit; the parent is the innermost again. */
-	flags = compile_flags(info);
+	flags = compile_flags(compiler, info);
 	code = js_emit_finish(fc, name, name_length, flags);
 	compiler->current = parent;
 
@@ -2393,6 +2394,7 @@ compile_hoisted(
 /* Reports the flags of a function's code unit. */
 static uint32_t
 compile_flags(
+	const struct js_compiler *compiler,
 	const struct js_function_info *info)
 {
 	uint32_t flags;
@@ -2426,6 +2428,10 @@ compile_flags(
 		flags |= VM_CODE_GENERATOR;
 	if ((info->node->flags & JS_FLAG_ASYNC) != 0U)
 		flags |= VM_CODE_ASYNC;
+
+	/* The browser's own code. */
+	if (compiler->browser)
+		flags |= VM_CODE_BROWSER;
 
 	/* Reports the flags. */
 	return flags;

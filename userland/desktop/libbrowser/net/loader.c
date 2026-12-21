@@ -435,8 +435,9 @@ loader_start(
 	/* What a script added: the method, the header lines and the body, copied. */
 	if (send != NULL) {
 		made->plain = (send->method == NULL || strcmp(send->method, "GET") == 0) && send->headers == NULL && send->body == NULL
-		    && send->credentials != NET_CREDENTIALS_OMIT;
+		    && send->credentials != NET_CREDENTIALS_OMIT && send->redirect == NET_REDIRECT_FOLLOW;
 		made->credentials = send->credentials;
+		made->redirect_manual = send->redirect == NET_REDIRECT_MANUAL;
 		made->cookies_off = send->credentials == NET_CREDENTIALS_OMIT;
 		if (send->method != NULL)
 			made->method = strdup(send->method);
@@ -2615,9 +2616,9 @@ loader_finish(
 		loader_cache_persist(request->loader, request->validating);
 	}
 
-	/* A response that is not a redirect with a place to go ends the request at this URL. */
+	/* A response that is not a redirect with a place to go, or a redirect the request takes as its response, ends it at this URL. */
 	redirected = net_http_is_redirect(request->response.status);
-	if (!redirected || location.length == 0) {
+	if (!redirected || location.length == 0 || request->redirect_manual) {
 		wb_buffer_release(&location);
 		wb_buffer_clear(&request->response.url);
 		error = net_url_serialize(&request->url, 0, &request->response.url);

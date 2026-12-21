@@ -108,6 +108,8 @@ struct net_send {
 	const unsigned char *body;
 	size_t body_length;
 	int credentials;
+	/* What a redirect does: a NET_REDIRECT_* (0 follows it). */
+	int redirect;
 	/* The URL the request's Referer is made from (NULL: none); a script's own Referer line wins. */
 	const char *referrer;
 	/* The referrer policy the Referer is made with (a NET_REFERRER_*; 0 is the default one). */
@@ -151,6 +153,14 @@ enum net_referrer_policy {
 #define NET_CREDENTIALS_INCLUDE 0
 #define NET_CREDENTIALS_OMIT 1
 #define NET_CREDENTIALS_SAME_ORIGIN 2
+
+/*
+ * What a request does with a redirect (net_send redirect): follows it (the
+ * default, 0), or ends there, the redirect being its response (its status,
+ * its headers with the Location, and the URL that gave it).
+ */
+#define NET_REDIRECT_FOLLOW 0
+#define NET_REDIRECT_MANUAL 1
 
 /*
  * How far the bytes of a response read so far go (net_http_framing_update):

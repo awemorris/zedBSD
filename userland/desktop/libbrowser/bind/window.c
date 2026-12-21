@@ -265,6 +265,7 @@ static int window_script_run(struct bind_window *window, const uint16_t *source,
 static int window_checkpoint_run(struct bind_window *window);
 static int window_run_source(struct bind_window *window, const uint16_t *source, size_t length, int kind, const char *url, int trusted, vm_value *completion);
 static int window_throw_syntax(struct vm_realm *realm, const struct js_syntax_error *syntax, vm_value metadata);
+static int window_document_base(struct bind_window *window, struct vm_string **base);
 static int window_script_muted(struct bind_window *window, const char *url);
 static struct vm_cell *window_exception_cell(vm_value value);
 static int window_report_event(struct bind_window *window, vm_value exception, vm_value source, const struct wb_buffer *message, uint32_t line, uint32_t column, int *canceled);
@@ -868,19 +869,25 @@ bind_inline_source(
 	int status;
 
 	/* No flags: an ordinary script of the document. */
-	status = bind_inline_source_flagged(window, 0U, source);
+	status = bind_inline_source_flagged(window, 0U, NULL, source);
 	return status;
 }
 
-/* Makes the metadata bind_inline_source does, with the given VM_SOURCE_* flags (a module the policies let in, for one). */
+/*
+ * Makes the metadata bind_inline_source does, with the given VM_SOURCE_* flags (a module the policies let in, for one) and the
+ * base URL its import() calls resolve against (NULL: the document's base at the time of the call).
+ */
 int
 bind_inline_source_flagged(
 	struct bind_window *window,
 	uint32_t flags,
+	const char *base_text,
 	vm_value *source)
 {
 	struct vm_script_source *made;
 	struct vm_string *url;
+	struct vm_string *base;
+	struct vm_cell *root;
 	struct wb_buffer text;
 	int status;
 
@@ -897,8 +904,21 @@ bind_inline_source_flagged(
 	if (url == NULL)
 		return ENOMEM;
 
+	/* The base URL, when one is given (the URL is kept alive meanwhile). */
+	base = NULL;
+	if (base_text != NULL) {
+		root = &url->cell;
+		status = vm_heap_add_root(window->realm->heap, &root);
+		if (status != 0)
+			return status;
+		base = vm_string_from_utf8(window->realm->heap, base_text, strlen(base_text));
+		vm_heap_remove_root(window->realm->heap, &root);
+		if (base == NULL)
+			return ENOMEM;
+	}
+
 	/* The metadata. */
-	made = vm_script_source_create(window->realm->heap, url, NULL, flags);
+	made = vm_script_source_create(window->realm->heap, url, base, flags);
 	if (made == NULL)
 		return ENOMEM;
 
@@ -1644,6 +1664,50 @@ cleanup:
 }
 
 /*
+ * Makes the string of the base URL of the window's document as it is now (the first <base href> against the document's URL),
+ * about:blank when it has none.  Returns 0 or ENOMEM.
+ */
+static int
+window_document_base(
+	struct bind_window *window,
+	struct vm_string **base)
+{
+	struct net_url url;
+	struct wb_buffer text;
+	int status;
+
+	/* The base, as the document's URL reflection finds it. */
+	wb_buffer_init(&text);
+	memset(&url, 0, sizeof(url));
+	status = bind_reflection_base(window->document, &url);
+	if (status == 0) {
+		status = net_url_serialize(&url, 0, &text);
+		net_url_release(&url);
+	}
+	if (status != 0) {
+		if (status == ENOMEM) {
+			wb_buffer_release(&text);
+			return status;
+		}
+		wb_buffer_clear(&text);
+		status = wb_buffer_append_string(&text, "about:blank");
+		if (status != 0) {
+			wb_buffer_release(&text);
+			return status;
+		}
+	}
+
+	/* The string. */
+	*base = vm_string_from_utf8(window->realm->heap, wb_buffer_string(&text), text.length);
+	wb_buffer_release(&text);
+	if (*base == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the base URL. */
+	return 0;
+}
+
+/*
  * Compiles real classic source and attaches embedding metadata before the first execution or publication.
  *
  * An inline script's metadata names the Document's URL; an external one's names url, and is muted
@@ -1725,8 +1789,14 @@ window_run_source(
 		}
 		roots[2] = &filename->cell;
 		base = NULL;
-		if (kind == WINDOW_SCRIPT_EXTERNAL)
+		if (kind == WINDOW_SCRIPT_EXTERNAL) {
 			base = filename;
+		} else {
+			/* The document's base now: a relative import() in the script resolves against it whatever <base> does later. */
+			status = window_document_base(window, &base);
+			if (status != 0)
+				goto cleanup;
+		}
 		origin = vm_script_source_create(realm->heap, filename, base, flags);
 		if (origin == NULL) {
 			status = ENOMEM;

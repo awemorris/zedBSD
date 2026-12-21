@@ -158,14 +158,14 @@
       if (!reachable(root)) {
         if (observed.get(root) === -1) return;
         observed.set(root, -1);
-        observer.observe(root, { childList: true, subtree: true, attributes: true, attributeOldValue: true });
+        MUTATION_OBSERVER_OBSERVE(observer, root, { childList: true, subtree: true, attributes: true, attributeOldValue: true });
         return;
       }
       if (observed.get(root) === generation) return;
       observed.set(root, generation);
-      if (unfiltered) observer.observe(root, { childList: true, subtree: true, attributes: true, attributeOldValue: true });
-      else if (filterNames.length) observer.observe(root, { childList: true, subtree: true, attributeFilter: filterNames, attributeOldValue: true });
-      else observer.observe(root, { childList: true, subtree: true });
+      if (unfiltered) MUTATION_OBSERVER_OBSERVE(observer, root, { childList: true, subtree: true, attributes: true, attributeOldValue: true });
+      else if (filterNames.length) MUTATION_OBSERVER_OBSERVE(observer, root, { childList: true, subtree: true, attributeFilter: filterNames, attributeOldValue: true });
+      else MUTATION_OBSERVER_OBSERVE(observer, root, { childList: true, subtree: true });
     }
     function startWatching() {
       var roots = early;
@@ -208,13 +208,13 @@
       whenDefined: function (name) {
         var d, entry;
         name = String(name);
-        if (!validName(name)) return Promise.reject(new DOMException("Failed to execute 'whenDefined' on 'CustomElementRegistry': \"" + name + '" is not a valid custom element name', 'SyntaxError'));
+        if (!validName(name)) return PROMISE_REJECT(new DOMException("Failed to execute 'whenDefined' on 'CustomElementRegistry': \"" + name + '" is not a valid custom element name', 'SyntaxError'));
         d = byName.get(name);
-        if (d) return Promise.resolve(d.ctor);
+        if (d) return PROMISE_RESOLVE(d.ctor);
         entry = waiting.get(name);
         if (!entry) {
           entry = {};
-          entry.promise = new Promise(function (resolve) { entry.resolve = resolve; });
+          entry.promise = new SAFE_PROMISE(function (resolve) { entry.resolve = resolve; });
           waiting.set(name, entry);
         }
         return entry.promise;

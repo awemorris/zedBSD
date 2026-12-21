@@ -312,6 +312,9 @@ struct vm_code {
 /* An async function: a call runs the code up to its first await and returns a promise (ws074-p086). */
 #define VM_CODE_ASYNC		0x80U
 
+/* The browser's own code (the prelude and the like, compiled with no source text): not a page's script, whatever its function's source says. */
+#define VM_CODE_BROWSER		0x100U
+
 /*
  * An environment: the variables of one function (or script) that the
  * functions made inside it can see, since those outlive the frame.

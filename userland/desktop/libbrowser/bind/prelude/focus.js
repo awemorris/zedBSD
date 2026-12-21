@@ -103,9 +103,9 @@
     }
     function fire(el, type, related) {
       var ev;
-      try { ev = new FocusEvent(type, { relatedTarget: related, bubbles: false }); } catch (e) { ev = new Event(type); }
-      el.dispatchEvent(ev);
-      try { el.dispatchEvent(new FocusEvent(type === 'focus' ? 'focusin' : 'focusout', { relatedTarget: related, bubbles: true })); } catch (e) { /* no FocusEvent */ }
+      try { ev = new FocusEvent(type, { relatedTarget: related, bubbles: false }); } catch (e) { ev = new SAFE_EVENT(type); }
+      EVENT_TARGET_DISPATCH(el, ev);
+      try { EVENT_TARGET_DISPATCH(el, new FocusEvent(type === 'focus' ? 'focusin' : 'focusout', { relatedTarget: related, bubbles: true })); } catch (e) { /* no FocusEvent */ }
     }
     function member(P, name, value) {
       Object.defineProperty(P, name, { value: value, writable: true, configurable: true, enumerable: true });
@@ -148,7 +148,7 @@
         v = '' + v;
         takeNonceRecords();
         nonces.set(this, v);
-        if (nonceObserver) nonceObserver.observe(this, { attributes: true, attributeFilter: ['nonce'] });
+        if (nonceObserver) MUTATION_OBSERVER_OBSERVE(nonceObserver, this, { attributes: true, attributeFilter: ['nonce'] });
       });
       member(P, 'focus', function focus() {
         var old = focused, options = arguments[0], how = 1, visible;

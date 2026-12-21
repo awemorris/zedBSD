@@ -31,7 +31,8 @@ static void modes_close_section(struct html_parser *p, const struct tb_token *to
 static void modes_close_row(struct html_parser *p, const struct tb_token *token);
 static int modes_current_tag(const struct html_parser *p);
 static int modes_text_kind(uint16_t unit);
-static void modes_declarative_shadow(struct html_parser *p, struct dom_element *template);
+static void modes_template_start(struct html_parser *p, const struct tb_token *token);
+static struct dom_element *modes_declarative_host(struct html_parser *p, const struct tb_token *token, int *closed);
 
 /*
  * The public identifiers whose prefixes put a document in quirks mode
@@ -257,7 +258,6 @@ tb_mode_in_head(
 	struct html_parser *p,
 	const struct tb_token *token)
 {
-	struct dom_element *template_element;
 	int template_open;
 	int whitespace;
 	int is_template;
@@ -319,11 +319,7 @@ tb_mode_in_head(
 			p->mode = TB_TEXT;
 			return;
 		case DOM_TAG_TEMPLATE:
-			tb_insert_element(p, token, DOM_NS_HTML);
-			tb_push_marker(p);
-			p->frameset_ok = 0;
-			p->mode = TB_IN_TEMPLATE;
-			tb_push_template_mode(p, TB_IN_TEMPLATE);
+			modes_template_start(p, token);
 			return;
 		case DOM_TAG_HEAD:
 			tb_error(p);
@@ -356,13 +352,10 @@ tb_mode_in_head(
 			is_template = tb_current_is(p, DOM_TAG_TEMPLATE);
 			if (!is_template)
 				tb_error(p);
-			template_element = is_template ? tb_current(p) : NULL;
 			tb_pop_until_tag(p, DOM_TAG_TEMPLATE);
 			tb_clear_formatting_to_marker(p);
 			tb_pop_template_mode(p);
 			tb_reset_insertion_mode(p);
-			if (template_element != NULL)
-				modes_declarative_shadow(p, template_element);
 			return;
 		default:
 			tb_error(p);
@@ -377,74 +370,99 @@ tb_mode_in_head(
 }
 
 /*
- * Returns the element that a closed template would become the shadow root
- * of, or NULL when it is not a declarative shadow root. Changes nothing.
- * When closed is not NULL it receives whether the root is a closed one.
- */
-struct dom_element *
-tb_declarative_shadow_host(
-	struct html_parser *p,
-	struct dom_element *template,
-	int *closed)
-{
-	struct dom_attribute *attribute;
-	struct dom_element *host;
-	struct vm_string *name;
-
-	/* Only a whole document's parse makes declarative shadow roots, and only from a template with contents. */
-	if (!p->shadow_roots || p->context != NULL || template->content == NULL || template->node.parent == NULL || template->node.parent->type != DOM_ELEMENT)
-		return NULL;
-	name = vm_atom_from_ascii(p->heap, "shadowrootmode");
-	if (name == NULL)
-		return NULL;
-	attribute = dom_element_find_attribute(template, DOM_NS_NONE, name);
-	if (attribute == NULL)
-		return NULL;
-	if (!vm_string_equal_ascii(attribute->value, "open") && !vm_string_equal_ascii(attribute->value, "closed"))
-		return NULL;
-
-	/* The host must be able to have a shadow tree. */
-	host = (struct dom_element *)template->node.parent;
-	if (!dom_can_attach_shadow(host))
-		return NULL;
-	if (closed != NULL)
-		*closed = vm_string_equal_ascii(attribute->value, "closed");
-	return host;
-}
-
-/*
- * A closed template with a shadowrootmode of open or closed, directly in an
- * element that can host a shadow tree and has none, is that element's
- * shadow root: its content moves there and the template goes.
+ * Opens a template.  A declarative shadow root's template is pushed without
+ * being inserted: its contents are the host's new shadow root, so what the
+ * parser builds in it goes straight into the shadow tree.
  * https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-inhead
  */
 static void
-modes_declarative_shadow(
+modes_template_start(
 	struct html_parser *p,
-	struct dom_element *template)
+	const struct tb_token *token)
 {
 	struct dom_shadow_root *root;
+	struct dom_element *template;
 	struct dom_element *host;
-	struct dom_node *child;
-	int delegates_focus;
+	struct vm_cell *template_root;
 	int closed;
+	int error;
 
-	host = tb_declarative_shadow_host(p, template, &closed);
-	if (host == NULL)
-		return;
-	delegates_focus = dom_attribute_ascii(template, "shadowrootdelegatesfocus") != NULL;
-	root = dom_shadow_attach(host, closed, delegates_focus);
-	if (root == NULL) {
-		p->failed = 1;
-		return;
+	/* An ordinary template is inserted, with contents of its own. */
+	host = modes_declarative_host(p, token, &closed);
+	if (host == NULL) {
+		template = tb_insert_element(p, token, DOM_NS_HTML);
+		if (template == NULL)
+			return;
+	} else {
+		template = tb_create_element(p, token, DOM_NS_HTML);
+		if (template == NULL)
+			return;
+
+		/* The template stays alive while the root is allocated. */
+		template_root = &template->node.cell;
+		error = vm_heap_add_root(p->heap, &template_root);
+		if (error != 0) {
+			p->failed = 1;
+			return;
+		}
+		root = dom_shadow_attach(host, closed, tb_token_attribute(token, "shadowrootdelegatesfocus") != NULL);
+		vm_heap_remove_root(p->heap, &template_root);
+		if (root == NULL) {
+			p->failed = 1;
+			return;
+		}
+		root->clonable = tb_token_attribute(token, "shadowrootclonable") != NULL;
+		root->serializable = tb_token_attribute(token, "shadowrootserializable") != NULL;
+		root->declarative = 1;
+
+		/* The template's contents are the shadow root; the template itself is only on the stack. */
+		template->content = &root->node;
+		tb_push(p, template);
 	}
 
-	/* The template's content is the shadow tree. */
-	while (template->content->first_child != NULL) {
-		child = template->content->first_child;
-		dom_append_child(&root->node, child);
-	}
-	dom_remove(&template->node);
+	/* Then the marker, and the template's own mode. */
+	tb_push_marker(p);
+	p->frameset_ok = 0;
+	p->mode = TB_IN_TEMPLATE;
+	tb_push_template_mode(p, TB_IN_TEMPLATE);
+}
+
+/*
+ * Returns the element a template start tag makes a declarative shadow root
+ * for, or NULL when the template is an ordinary one: the parser allows them,
+ * shadowrootmode is open or closed, the adjusted current node is not the
+ * bottom of the stack (the html element, or a fragment's context element)
+ * and it may host a shadow tree and has none yet.  closed receives the mode.
+ */
+static struct dom_element *
+modes_declarative_host(
+	struct html_parser *p,
+	const struct tb_token *token,
+	int *closed)
+{
+	const struct html_token_attribute *mode;
+	struct dom_element *host;
+
+	/* Allowed, and above the bottom of the stack. */
+	if (!p->shadow_roots || tb_open_count(p) < 2)
+		return NULL;
+
+	/* shadowrootmode is an enumerated attribute: open or closed, in any ASCII case. */
+	mode = tb_token_attribute(token, "shadowrootmode");
+	if (mode == NULL)
+		return NULL;
+	if (tb_units_equal_ascii(mode->value.data, mode->value.length, "open", 1))
+		*closed = 0;
+	else if (tb_units_equal_ascii(mode->value.data, mode->value.length, "closed", 1))
+		*closed = 1;
+	else
+		return NULL;
+
+	/* The host must be able to have a shadow tree, and must not have one. */
+	host = tb_adjusted_current(p);
+	if (host == NULL || !dom_can_attach_shadow(host))
+		return NULL;
+	return host;
 }
 
 /*

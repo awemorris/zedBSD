@@ -58,6 +58,7 @@ static int prelude_handover_clear(struct vm_realm *realm, vm_value this_value, c
 static int prelude_navigate_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigate_top(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_load_ended(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_navigator_local(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fully_active(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_initial_blank(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_color_scheme(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -106,6 +107,7 @@ static int prelude_owns_url(struct vm_realm *realm, vm_value this_value, const v
 static int prelude_sandbox_flags(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigator_relation(struct vm_realm *realm, struct bind_window *source, struct bind_window *target, int *relation);
 static int prelude_navigator_identity(struct bind_window *window, struct wb_buffer *origin, struct wb_buffer *url);
+static int prelude_navigator_of_origin(const struct bind_window *window, const struct bind_origin *origin);
 static int prelude_navigation_familial(struct vm_realm *realm, struct bind_window *window, vm_value kind, int *found, struct wb_buffer *target_text);
 static int prelude_framebusting(struct vm_realm *realm, struct bind_window *window, vm_value kind, const char *target_url, const struct wb_buffer *origin, const struct wb_buffer *url, int *refusal);
 static int prelude_navigation_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -837,6 +839,45 @@ prelude_load_ended(
 	window = bind_window_of(realm);
 	*result = vm_value_boolean(window->load_ended);
 	return 0;
+}
+
+/*
+ * navigatorLocal(): whether the document of the window whose script started the running navigation (this window's own,
+ * outside a navigation entry) is a local file, an initial blank one judged by the base it took from its parent.
+ */
+static int
+prelude_navigator_local(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct wb_buffer url;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Another window's script: its URL, kept for as long as the entry runs. */
+	window = bind_window_of(realm);
+	*result = vm_value_boolean(0);
+	if (window->navigation_depth != 0U && window->navigator_url != NULL) {
+		*result = vm_value_boolean(strncmp(window->navigator_url, "file:", 5) == 0);
+		return 0;
+	}
+
+	/* This window's own document. */
+	if (window->document == NULL)
+		return 0;
+	wb_buffer_init(&url);
+	status = bind_document_url(window->document, 1, &url);
+	if (status == 0)
+		*result = vm_value_boolean(strncmp(wb_buffer_string(&url), "file:", 5) == 0);
+	wb_buffer_release(&url);
+	return status;
 }
 
 /* fullyActive(): whether the window's document is the active one of a connected frame or of the top-level view (not a removed frame's). */
@@ -2258,7 +2299,7 @@ prelude_frame_find(
  * href set, its replace(), or the window's location set.  Gives -1 for a url that is no URL, the refusal
  * (BIND_NAVIGATION_REFUSED_*) when that window may not navigate w, else 0: w is asked to load the place as a
  * navigation its own script did not start, so that nothing of w runs and its navigate event does not fire.  A
- * javascript: URL, and a local file for a page that is not one, navigate nowhere.
+ * javascript: URL, and a local file for a page that is not one, navigate nowhere (after the refusal, which comes first).
  */
 static int
 prelude_window_navigate(
@@ -2278,6 +2319,7 @@ prelude_window_navigate(
 	struct wb_buffer url;
 	struct net_url base_url;
 	struct net_url place;
+	const struct bind_window *saved_navigator;
 	const char *saved_origin;
 	const char *saved_url;
 	unsigned saved_sandbox;
@@ -2331,9 +2373,6 @@ prelude_window_navigate(
 	}
 	if (status != 0)
 		goto done;
-	if (strncmp(wb_buffer_string(&href), "javascript:", 11) == 0 ||
-	    (strncmp(wb_buffer_string(&href), "file:", 5) == 0 && strncmp(wb_buffer_string(&base), "file:", 5) != 0))
-		goto done;
 
 	/* Judged as the target's own navigation entry judges the window whose script asked (no script runs meanwhile). */
 	status = prelude_navigator_relation(realm, source, target, &relation);
@@ -2347,6 +2386,8 @@ prelude_window_navigate(
 	saved_relation = target->navigator_relation;
 	saved_origin = target->navigator_origin;
 	saved_url = target->navigator_url;
+	saved_navigator = target->navigator;
+	target->navigator = source;
 	target->navigator_sandbox = source->sandbox;
 	target->navigator_activation = source->navigation_activation;
 	target->navigator_activated = source->activated || source->navigation_activation;
@@ -2363,9 +2404,17 @@ prelude_window_navigate(
 	target->navigator_relation = saved_relation;
 	target->navigator_origin = saved_origin;
 	target->navigator_url = saved_url;
-	if (status == 0 && refusal != 0)
+	target->navigator = saved_navigator;
+	if (status == 0 && refusal != 0) {
 		*result = vm_value_int32(refusal);
-	else if (status == 0)
+		goto done;
+	}
+
+	/* Allowed: a javascript: URL, and a local file for a page that is not one, still navigate nowhere. */
+	if (status == 0 && (strncmp(wb_buffer_string(&href), "javascript:", 11) == 0 ||
+	    (strncmp(wb_buffer_string(&href), "file:", 5) == 0 && strncmp(wb_buffer_string(&base), "file:", 5) != 0)))
+		goto done;
+	if (status == 0)
 		status = bind_window_request_navigation(target, bind_window_origin(source), wb_buffer_string(&href), vm_to_boolean(js_argument(args, count, 2)));
 
 done:
@@ -2811,6 +2860,21 @@ prelude_navigation_judge(
 }
 
 /*
+ * Tells whether the running navigation entry's navigator is of an origin: by the origins themselves when the navigator
+ * is known (the file profile is one origin, and an opaque one is only its copies'), else by the serialization.
+ */
+static int
+prelude_navigator_of_origin(
+	const struct bind_window *window,
+	const struct bind_origin *origin)
+{
+	if (window->navigator != NULL)
+		return bind_origin_same(bind_window_origin(window->navigator), origin);
+	return window->navigator_origin != NULL && strcmp(window->navigator_origin, "null") != 0 &&
+	    strcmp(window->navigator_origin, origin->text) == 0;
+}
+
+/*
  * Tells whether the origin of the window whose script navigates (the running navigation entry's navigator) is the origin of
  * the window being navigated or of an ancestor of it (*found), for a window that is not the navigator's top-level one.  kind
  * is the window's proxy of it: the parent of this agent's outermost window (BIND_REMOTE_PARENT), a child of this window of
@@ -2854,13 +2918,13 @@ prelude_navigation_familial(
 			return status;
 		if (parent == NULL || parent == root)
 			break;
-		if (!parent_kind && navigator != NULL && strcmp(bind_window_origin(root)->text, navigator) == 0) {
+		if (!parent_kind && prelude_navigator_of_origin(window, bind_window_origin(root))) {
 			*found = 1;
 			return 0;
 		}
 		root = parent;
 	}
-	if (!parent_kind && navigator != NULL && strcmp(bind_window_origin(root)->text, navigator) == 0) {
+	if (!parent_kind && prelude_navigator_of_origin(window, bind_window_origin(root))) {
 		*found = 1;
 		return 0;
 	}
@@ -2910,7 +2974,8 @@ prelude_navigation_familial(
  * of the top-level window's origin or of its site (the same scheme and registrable domain).  Otherwise the console is
  * told and *refusal is BIND_NAVIGATION_REFUSED_FRAMEBUST.  target_url is read against the URL of the window's document,
  * as the navigation reads it, so that both go to one place.  A place that is no URL (or none, NULL) is allowed only
- * to a navigator of the top-level window's origin, and nothing is allowed when that origin is not known or is opaque.
+ * to a navigator of the top-level window's origin, and nothing is allowed when that origin is not known or is opaque
+ * (but to a navigator of this agent of that very origin: the file profile, or a copy of the opaque one).
  * origin and url name the navigator when the window is its own (no navigation entry runs); NULL takes them from the
  * running entry.
  */
@@ -2927,6 +2992,7 @@ prelude_framebusting(
 	struct bind_window *root;
 	struct bind_window *parent;
 	struct wb_buffer top;
+	struct wb_buffer named;
 	struct wb_buffer text;
 	struct net_url base;
 	struct net_url place;
@@ -2940,6 +3006,7 @@ prelude_framebusting(
 	size_t length;
 	size_t last;
 	unsigned depth;
+	int local;
 	int placed;
 	int housed;
 	int allowed;
@@ -2955,11 +3022,13 @@ prelude_framebusting(
 
 	/* The top-level window's origin: the window's own, or the last of those that embed a frame of another agent (none known: empty). */
 	wb_buffer_init(&top);
+	wb_buffer_init(&named);
 	wb_buffer_init(&text);
 	memset(&base, 0, sizeof(base));
 	memset(&place, 0, sizeof(place));
 	memset(&home, 0, sizeof(home));
 	status = 0;
+	local = 0;
 	if (kind == vm_value_int32(BIND_REMOTE_TOP) || kind == vm_value_int32(BIND_REMOTE_PARENT)) {
 		root = window;
 		for (depth = 0; depth < 64U && !root->remote_framed && root->parent_global != NULL; depth++) {
@@ -2982,15 +3051,19 @@ prelude_framebusting(
 			status = wb_buffer_append(&top, begin + last, length - last);
 		}
 	} else {
-		status = prelude_navigator_identity(window, &top, &text);
-		wb_buffer_clear(&text);
+		/* The window itself, which the console names by its document's URL. */
+		status = prelude_navigator_identity(window, &top, &named);
+		local = 1;
 	}
 	if (status != 0)
 		goto done;
 	top_origin = wb_buffer_string(&top);
 
-	/* The same origin as the top-level window: allowed. */
-	allowed = top_origin[0] != '\0' && strcmp(navigator_origin, "null") != 0 && strcmp(navigator_origin, top_origin) == 0;
+	/* The same origin as the top-level window: allowed (of this agent, judged by the origins themselves). */
+	if (local && origin == NULL)
+		allowed = prelude_navigator_of_origin(window, bind_window_origin(window));
+	else
+		allowed = top_origin[0] != '\0' && strcmp(navigator_origin, "null") != 0 && strcmp(navigator_origin, top_origin) == 0;
 
 	/* The place, against the window's document's URL (the base the navigation takes). */
 	placed = 0;
@@ -3038,10 +3111,10 @@ prelude_framebusting(
 	/* Refused: the console says why. */
 	wb_buffer_clear(&text);
 	status = wb_buffer_printf(&text,
-		"Unsafe attempt to initiate navigation for frame with origin '%s' from frame with URL '%s'. The frame attempting navigation is "
+		"Unsafe attempt to initiate navigation for frame with %s '%s' from frame with URL '%s'. The frame attempting navigation is "
 		"targeting its top-level window, but is neither same-origin with its target nor has it received a user gesture. "
 		"See https://www.chromestatus.com/feature/5851021045661696.",
-		top_origin, navigator_url);
+		local ? "URL" : "origin", local ? wb_buffer_string(&named) : top_origin, navigator_url);
 	if (status == 0) {
 		bind_console(window, BIND_CONSOLE_ERROR, wb_buffer_string(&text));
 		*refusal = BIND_NAVIGATION_REFUSED_FRAMEBUST;
@@ -3052,6 +3125,7 @@ done:
 	net_url_release(&place);
 	net_url_release(&home);
 	wb_buffer_release(&text);
+	wb_buffer_release(&named);
 	wb_buffer_release(&top);
 	return status;
 }
@@ -5408,9 +5482,9 @@ bind_install_prelude(
 	struct vm_object *shared;
 	int status;
 
-	/* The page's own objects over the URL parser, the document's URL and scrolling, trusted dispatch, links and node places. */
+	/* The page's own objects over the URL parser, the document's URL and scrolling, trusted dispatch, links and node places (no prototype: no member the page could add to Object.prototype is found through it). */
 	realm = window->realm;
-	natives = vm_object_create(realm->heap, realm->object_prototype);
+	natives = vm_object_create(realm->heap, NULL);
 	if (natives == NULL)
 		return ENOMEM;
 
@@ -5463,6 +5537,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "loadEnded", 0, prelude_load_ended, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "loadEnded", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "navigatorLocal", 0, prelude_navigator_local, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "navigatorLocal", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "fullyActive", 0, prelude_fully_active, NULL, &function);
 	if (status == 0)
@@ -5784,7 +5862,7 @@ bind_install_prelude(
 		return status;
 
 	/* The network objects (fetch, XMLHttpRequest, Headers, ...) over a few natives. */
-	natives = vm_object_create(realm->heap, realm->object_prototype);
+	natives = vm_object_create(realm->heap, NULL);
 	if (natives == NULL)
 		return ENOMEM;
 	status = js_builtin_function(realm, "send", 5, prelude_send, NULL, &function);

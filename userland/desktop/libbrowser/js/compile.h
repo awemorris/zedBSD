@@ -370,6 +370,8 @@ struct js_compiler {
 	/* While the scope pass visits an instance field's initializer: the constructor whose code runs it. */
 	struct js_function_info *field_function;
 	int scoped;
+	/* Compiling the browser's own code. */
+	int browser;
 	int has_with;
 	/* Compiling the code of an eval (direct when record is the record of its call's scopes). */
 	int eval_code;

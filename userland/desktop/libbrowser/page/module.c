@@ -625,8 +625,9 @@ module_graph_ensure(
 
 /*
  * Gives the metadata of a module's code: a module fetched from a URL says it
- * is from there, and imports resolve against it.  An inline module has none:
- * its imports resolve against the document's base URL at the time of the call.
+ * is from there, and imports resolve against it.  An inline module is named by
+ * the document's URL (trusted when a policy let it in), and its imports
+ * resolve against the document's base URL as it was when the module was queued.
  */
 static int
 module_source(
@@ -648,9 +649,10 @@ module_source(
 	for (index = 0; index < m->scripts.count; index++) {
 		entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
 		if (!entry->external && strcmp(entry->url, url) == 0) {
-			if (m->loading_trusted && modules_window(m) != NULL && modules_window(m)->csp_count != 0)
-				return bind_inline_source_flagged(modules_window(m), VM_SOURCE_CSP_TRUSTED, source);
-			return 0;
+			if (modules_window(m) == NULL)
+				return 0;
+			return bind_inline_source_flagged(modules_window(m),
+			    (m->loading_trusted && modules_window(m)->csp_count != 0) ? VM_SOURCE_CSP_TRUSTED : 0U, entry->base, source);
 		}
 	}
 
