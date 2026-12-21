@@ -3297,7 +3297,7 @@ svg_css_of(
 }
 
 /*
- * Takes an SVG element's color, fill, stroke and display from its computed
+ * Takes an SVG element's color, fill, stroke, font and display from its computed
  * style, where the page's style sheets, its style attribute and its
  * presentation attributes meet; a paint server its markup names is kept, as
  * is a display="none" attribute.
@@ -3321,6 +3321,10 @@ svg_css_apply(
 		if (computed->stroke_kind == CSS_PAINT_COLOR)
 			style->stroke = computed->stroke_color;
 	}
+	if (computed->font_size > 0.0f)
+		style->font_size = computed->font_size;
+	if (computed->font_weight > 0)
+		style->font_weight = computed->font_weight;
 	if (computed->display == CSS_DISPLAY_NONE)
 		*hidden = 1;
 }
@@ -3340,6 +3344,8 @@ svg_hash_paint(
 	hash = svg_hash_bytes(hash, &computed->stroke_color, sizeof(computed->stroke_color));
 	hash = svg_hash_bytes(hash, &computed->stroke_kind, sizeof(computed->stroke_kind));
 	hash = svg_hash_bytes(hash, &computed->opacity, sizeof(computed->opacity));
+	hash = svg_hash_bytes(hash, &computed->font_size, sizeof(computed->font_size));
+	hash = svg_hash_bytes(hash, &computed->font_weight, sizeof(computed->font_weight));
 	return svg_hash_bytes(hash, &none, sizeof(none));
 }
 
