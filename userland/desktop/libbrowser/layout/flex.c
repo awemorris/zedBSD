@@ -671,6 +671,9 @@ flex_pack_box(
 	if (unrecorded) {
 		copy.reuse_recorded = 0;
 		copy.reuse_plain = 0;
+		copy.reuse_sealed = 0;
+		copy.reuse_escape = 0;
+		copy.reuse_oof = 0;
 		copy.reuse_skipped = 0;
 	}
 
@@ -885,8 +888,11 @@ flex_item_layout(
 		if (record == NULL)
 			return 0;
 		child->memo = record;
-		tree->memo_live++;
 	}
+
+	/* A record of an earlier tree is this tree's from now on (its epochs are the tree's serial times 4 and more). */
+	if (record->epoch / 4 != tree->serial)
+		tree->memo_live++;
 	record->epoch = tree->memo_epoch;
 	record->key = key;
 	record->context = context;

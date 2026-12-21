@@ -559,6 +559,14 @@ struct layout_box {
 	int reuse_plain;
 	/* Set while the box's content is the one the previous layout made, to be moved to where the box is by the final pass. */
 	int reuse_skipped;
+	/* Whether the box and all below it lays out from what it is given alone, plain or not (set with the record). */
+	int reuse_sealed;
+	/* Whether a box out of the flow below it (or itself) has its containing block above it (set with the record). */
+	int reuse_escape;
+	/* Whether a box out of the flow is below it (set with the record). */
+	int reuse_oof;
+	/* Set while the block is laid out when a float of its parent's context reached below its top as it started. */
+	int reuse_float_entry;
 	/* The build that made the box (layout_tree.serial), and where the box's content box started after the final pass. */
 	uint64_t born;
 	layout_unit abs_x;
@@ -720,6 +728,10 @@ struct layout_tree {
 	const struct layout_transition *transition;
 	/* Whether a scroll container of the tree has its content moved by its scroll (scroll.c): what a later tree cannot take as it is. */
 	int scrolled;
+	/* Whether boxes that are not plain flow may be taken from the previous tree (it was laid out in a viewport of the same size). */
+	int reuse_sealed_ok;
+	/* How many boxes with columns are having their flow laid out (the cut reads the positions below them as the flow left them). */
+	int in_columns;
 	/* Which build made the tree (boxes carry it), and whether it records what its blocks were laid out with for a later tree. */
 	uint64_t serial;
 	int cached;
@@ -743,7 +755,7 @@ struct layout_tree {
 	int transform_seen;
 	/*
 	 * Whether the flex containers remember the layouts of their items (during the layout of the root, and of the
-	 * boxes out of the flow, in their passes), the number of the pass (a record of another is no record), how many
+	 * boxes out of the flow, in their passes), the number of the pass (a record of another is no record: the pass number is unique to the tree), how many
 	 * items hold a record, and how often a layout was left out because the item was as the same layout leaves it
 	 * (the same call again, or its measured height, or its stretch to the height it already has).
 	 */
@@ -974,6 +986,7 @@ void layout_reuse_record(struct layout_tree *tree, struct layout_box *box, layou
 void layout_reuse_shift(struct layout_box *box, layout_unit x, layout_unit y);
 int layout_reuse_adopt(struct layout_tree *tree, struct layout_tree *previous);
 int layout_reuse_frozen(const struct layout_tree *tree, const struct layout_box *box);
+void layout_multicol_uncut(struct layout_box *box, int depth);
 int layout_multicol_wanted(const struct layout_box *box);
 void layout_multicol_geometry(const struct layout_box *box, layout_unit width, int *count, layout_unit *column, layout_unit *gap);
 int layout_multicol_cut(struct layout_tree *tree, struct layout_box *box, layout_unit width, int columns, layout_unit column, layout_unit gap);
