@@ -52,6 +52,9 @@ int css_intern_tracks(struct css_intern *table, const struct css_track *tracks, 
  */
 int css_intern_filters(struct css_intern *table, const struct css_filter *filters, int count, const struct css_filter **items);
 
+/* Finds or adds the value of count transform functions, as css_intern_filters does. */
+int css_intern_transforms(struct css_intern *table, const struct css_transform_op *ops, int count, const struct css_transform_op **items);
+
 /* Finds or adds the value of count box shadows, as css_intern_filters does. */
 int css_intern_shadows(struct css_intern *table, const struct css_shadow *shadows, int count, const struct css_shadow **items);
 

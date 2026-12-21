@@ -755,6 +755,37 @@ struct css_length {
 	float offset;
 };
 
+/* How many functions one transform may hold (more makes the declaration invalid). */
+#define CSS_TRANSFORMS 32
+
+/* The kinds of transform function the computed style keeps (the other functions are written as one of these). */
+enum css_transform_kind {
+	CSS_TRANSFORM_TRANSLATE,
+	CSS_TRANSFORM_SCALE,
+	CSS_TRANSFORM_ROTATE,
+	CSS_TRANSFORM_ROTATE3D,
+	CSS_TRANSFORM_SKEW,
+	CSS_TRANSFORM_MATRIX,
+	CSS_TRANSFORM_PERSPECTIVE
+};
+
+/*
+ * One function of a computed transform.  TRANSLATE keeps x and y in length (pixels, or a percentage of the border box that may
+ * carry an offset) and z in number[0] (pixels); SCALE keeps x, y and z; ROTATE keeps the angle in degrees in number[0]; ROTATE3D
+ * the axis x, y, z and the angle; SKEW the angles x and y; MATRIX a to f (e and f in pixels); PERSPECTIVE the distance in pixels
+ * (zero for none).  Unused fields stay zero, so equal functions are equal bytes.
+ */
+struct css_transform_op {
+	int kind;
+	struct css_length length[2];
+	float number[6];
+};
+
+/* A matrix of the plane: x' = a x + c y + e and y' = b x + d y + f (pixels). */
+struct css_matrix {
+	float a, b, c, d, e, f;
+};
+
 /*
  * The shape of a float's shape-outside: a basic shape or a gradient, with
  * the reference box its coordinates are in.  Lengths are computed (pixels or
@@ -1213,11 +1244,11 @@ struct css_style {
 	int background_attachment;
 	struct css_length background_position[2];
 
-	/* The translation of transform (x and y: pixels, or a percentage of the border box); the other transform functions are not applied. */
-	struct css_length transform_translate[2];
+	/* The functions of transform in order (the engine's shared values, css/intern.h, or a layout box's own copy; NULL for none). */
+	const struct css_transform_op *transform_ops;
+	int transform_op_count;
 
-	/* The scale of transform (its value, one is no scale) and transform-origin (pixels or a percentage of the border box); a box with no children and no lines is scaled about it. */
-	struct css_length transform_scale[2];
+	/* transform-origin (pixels or a percentage of the border box); a box with no children and no lines is scaled about it. */
 	struct css_length transform_origin[2];
 
 	/* Whether transform is anything but none (the box then contains its descendants out of the flow). */
@@ -1585,6 +1616,20 @@ extern const char *const css_blend_names[];
 int css_engine_apply_text(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const char *text);
 int css_engine_compute_vt_pseudo(struct css_engine *engine, struct dom_element *element, int pseudo, const struct vm_string *name, const struct vm_string *classes, int siblings, const struct css_style *parent, struct css_style *style);
 void css_initial_style(struct css_style *style);
+
+/* The matrices of transforms (css/transform.c); width and height are the border box in pixels, for the percentages. */
+void css_matrix_identity(struct css_matrix *out);
+/* out = left x right: right applies to a point first (out may be either of them). */
+void css_matrix_multiply(const struct css_matrix *left, const struct css_matrix *right, struct css_matrix *out);
+/* Gives 0 when the determinant is nearly zero (out is then not written). */
+int css_matrix_invert(const struct css_matrix *matrix, struct css_matrix *out);
+void css_matrix_point(const struct css_matrix *matrix, float x, float y, float *out_x, float *out_y);
+/* Whether the matrix only scales (and moves) along the axes. */
+int css_matrix_is_scale(const struct css_matrix *matrix);
+/* The matrix of the functions in order alone (no individual property, no origin). */
+void css_transform_list_matrix(const struct css_transform_op *ops, int count, float width, float height, struct css_matrix *out);
+/* The matrix of a style's own transform: translate, rotate, scale, then the functions of transform; with no origin. */
+void css_transform_own_matrix(const struct css_style *style, float width, float height, struct css_matrix *out);
 /* Whether a box of a style is the containing block of the fixed boxes inside it (root: the box is the document's root). */
 int css_style_contains_fixed(const struct css_style *style, int root);
 /* How many layers a style's background has (the length of its background-image list; at least one). */

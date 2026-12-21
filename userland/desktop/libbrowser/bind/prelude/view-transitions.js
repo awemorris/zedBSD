@@ -6,7 +6,6 @@
   // The script side: the states of a transition, its three promises and its types.  What the transition shows
   // (the captured images and the pseudo-element tree) is the engine's, told through native.viewTransition.
   if (typeof document !== 'undefined' && typeof g.Document === 'function' && !g.Document.prototype.startViewTransition) (function () {
-    var then = Promise.prototype.then;
     var VT = {};
     var current = null;
     // The update callback of each transition: { f: the function, t: native.incumbent() of the script that started the
@@ -14,10 +13,10 @@
     var UPDATES = new SAFE_WEAK_MAP();
     function deferred() {
       var d = {};
-      d.promise = new Promise(function (resolve, reject) { d.resolve = resolve; d.reject = reject; });
+      d.promise = new SAFE_PROMISE(function (resolve, reject) { d.resolve = resolve; d.reject = reject; });
       return d;
     }
-    function markHandled(p) { then.call(p, undefined, function () {}); return p; }
+    function markHandled(p) { PROMISE_THEN(p, undefined, function () {}); return p; }
     class ViewTransitionTypeSet extends Set {
       constructor(key) {
         if (key !== VT) throw new TypeError('Illegal constructor');
@@ -61,7 +60,7 @@
         d.reject(e);
         return;
       }
-      then.call(Promise.resolve(result), function () { d.resolve(undefined); t._updateDone = 1; }, function (e) { d.reject(e); t._updateDone = 2; });
+      PROMISE_THEN(PROMISE_RESOLVE(result), function () { d.resolve(undefined); t._updateDone = 1; }, function (e) { d.reject(e); t._updateDone = 2; });
     }
     function skip(t, reason) {
       var wasPending = t._phase === 'pending-capture';
@@ -73,7 +72,7 @@
       }
       if (wasPending) SET_TIMEOUT(function () { callUpdate(t); }, 0);
       t._ready.reject(reason);
-      then.call(t._done.promise, function () { t._finished.resolve(undefined); }, function (e) { t._finished.reject(e); });
+      PROMISE_THEN(t._done.promise, function () { t._finished.resolve(undefined); }, function (e) { t._finished.reject(e); });
       if (!wasPending && !t._updated) callUpdate(t);
     }
     function finish(t) {
@@ -130,7 +129,7 @@
       native.viewTransitionActive(1, Array.from(t._types));
       // A document in a frame keeps showing its old painting until the update callback is done.
       native.frameHold(1);
-      then.call(t._done.promise, function () { native.frameHold(0); }, function () { native.frameHold(0); });
+      PROMISE_THEN(t._done.promise, function () { native.frameHold(0); }, function () { native.frameHold(0); });
       // The next rendering opportunity: the old state is captured, then the callback runs and the new state is made.
       REQUEST_ANIMATION_FRAME(function () {
         if (t._phase === 'done') return;
@@ -148,7 +147,7 @@
             if (t._updateDone === 1) activate(t); else waiting = true;
           });
           callUpdate(t);
-          then.call(t._done.promise, function () { if (fired && waiting) REQUEST_ANIMATION_FRAME(function () { activate(t); }); }, function (e) { skip(t, e); });
+          PROMISE_THEN(t._done.promise, function () { if (fired && waiting) REQUEST_ANIMATION_FRAME(function () { activate(t); }); }, function (e) { skip(t, e); });
         }, 0);
       });
       return t;

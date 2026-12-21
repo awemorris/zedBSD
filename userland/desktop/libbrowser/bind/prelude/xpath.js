@@ -568,14 +568,14 @@
     function unwatch(r) {
       var i = live.indexOf(r);
       if (i >= 0) live.splice(i, 1);
-      if (r._o) { r._o.disconnect(); r._o = null; }
+      if (r._o) { MUTATION_OBSERVER_DISCONNECT(r._o); r._o = null; }
     }
     function watch(r, root) {
       var o;
-      if (typeof g.MutationObserver !== 'function') return;
+      if (!SAFE_MUTATION_OBSERVER) return;
       try {
-        o = new g.MutationObserver(function () {});
-        o.observe(root, { childList: true, subtree: true, attributes: true, characterData: true });
+        o = new SAFE_MUTATION_OBSERVER(function () {});
+        MUTATION_OBSERVER_OBSERVE(o, root, { childList: true, subtree: true, attributes: true, characterData: true });
       } catch (e) { return; }
       r._o = o;
       live.push(r);
@@ -584,7 +584,7 @@
     }
     function stale(r) {
       if (r._bad) return true;
-      if (r._o && r._o.takeRecords().length) { r._bad = true; unwatch(r); return true; }
+      if (r._o && MUTATION_OBSERVER_TAKE_RECORDS(r._o).length) { r._bad = true; unwatch(r); return true; }
       return false;
     }
     function notA(what) { return new TypeError('The result type is not ' + what + '.'); }

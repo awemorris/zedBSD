@@ -28,6 +28,11 @@
   var KEY = {};
   // The timers this file's own tasks are queued with, taken before any script of the page runs (a page may replace the globals).
   var SET_TIMEOUT = g.setTimeout, CLEAR_TIMEOUT = g.clearTimeout;
+  // The microtask queue, the promises, the listeners and the events of this file's own tasks, taken as the timers are.
+  var UNCURRY = Function.prototype.bind.bind(Function.prototype.call), QUEUE_MICROTASK = g.queueMicrotask, SAFE_EVENT = g.Event;
+  var SAFE_PROMISE = Promise, PROMISE_THEN = UNCURRY(Promise.prototype.then), PROMISE_RESOLVE = Promise.resolve.bind(Promise), PROMISE_REJECT = Promise.reject.bind(Promise);
+  var EVENT_TARGET_ADD = UNCURRY(EventTarget.prototype.addEventListener), EVENT_TARGET_REMOVE = UNCURRY(EventTarget.prototype.removeEventListener),
+      EVENT_TARGET_DISPATCH = UNCURRY(EventTarget.prototype.dispatchEvent);
   // The event handlers (onload and the like) that XMLHttpRequest and FileReader call themselves (fire below), by object and type: each
   // is { f: the function, t: native.incumbent() of the script that set it }, and fire calls f with that script's realm as the
   // incumbent (HTML's callback context), as the browser calls the handlers of its own objects.
@@ -302,9 +307,9 @@
     }
     get size() { return this._bytes.length; }
     get type() { return this._type; }
-    text() { return Promise.resolve(utf8Decode(this._bytes)); }
-    arrayBuffer() { return Promise.resolve(copyBytes(this._bytes).buffer); }
-    bytes() { return Promise.resolve(copyBytes(this._bytes)); }
+    text() { return PROMISE_RESOLVE(utf8Decode(this._bytes)); }
+    arrayBuffer() { return PROMISE_RESOLVE(copyBytes(this._bytes).buffer); }
+    bytes() { return PROMISE_RESOLVE(copyBytes(this._bytes)); }
     slice(start, end, type) {
       var n = this._bytes.length, s = start === undefined ? 0 : Math.trunc(Number(start)) || 0, e = end === undefined ? n : Math.trunc(Number(end)) || 0;
       if (s < 0) s = Math.max(n + s, 0);
@@ -587,10 +592,10 @@
       return stream;
     }
     function consume(self) {
-      if (self._used) return Promise.reject(new TypeError('Body has already been consumed.'));
-      if (self._stream && (self._stream.locked || self._stream._disturbed)) return Promise.reject(new TypeError('Body is unusable: Body has already been read'));
+      if (self._used) return PROMISE_REJECT(new TypeError('Body has already been consumed.'));
+      if (self._stream && (self._stream.locked || self._stream._disturbed)) return PROMISE_REJECT(new TypeError('Body is unusable: Body has already been read'));
       if (self._body !== null) self._used = true;
-      return Promise.resolve(self._body);
+      return PROMISE_RESOLVE(self._body);
     }
     Object.defineProperty(P, 'bodyUsed', { get: function () { return this._body !== null && (!!this._used || (!!this._stream && this._stream._disturbed)); }, configurable: true });
     Object.defineProperty(P, 'body', {
@@ -604,17 +609,17 @@
       },
       configurable: true
     });
-    def(P, 'text', function text() { return consume(this).then(bodyText); });
-    def(P, 'json', function json() { return consume(this).then(function (src) { return JSON.parse(bodyText(src)); }); });
-    def(P, 'arrayBuffer', function arrayBuffer() { return consume(this).then(function (src) { return bodyBytes(src).buffer; }); });
-    def(P, 'bytes', function bytes() { return consume(this).then(bodyBytes); });
+    def(P, 'text', function text() { return PROMISE_THEN(consume(this), bodyText); });
+    def(P, 'json', function json() { return PROMISE_THEN(consume(this), function (src) { return JSON.parse(bodyText(src)); }); });
+    def(P, 'arrayBuffer', function arrayBuffer() { return PROMISE_THEN(consume(this), function (src) { return bodyBytes(src).buffer; }); });
+    def(P, 'bytes', function bytes() { return PROMISE_THEN(consume(this), bodyBytes); });
     def(P, 'blob', function blob() {
       var type = this.headers.get('content-type') || '';
-      return consume(this).then(function (src) { return new Blob([src === null ? '' : src], { type: type }); });
+      return PROMISE_THEN(consume(this), function (src) { return new Blob([src === null ? '' : src], { type: type }); });
     });
     def(P, 'formData', function formData() {
       var type = lower(this.headers.get('content-type') || '');
-      return consume(this).then(function (src) {
+      return PROMISE_THEN(consume(this), function (src) {
         var fd = new FormData(), p;
         if (type.indexOf('application/x-www-form-urlencoded') !== 0) throw new TypeError('Failed to fetch');
         p = new g.URLSearchParams(bodyText(src));
@@ -771,12 +776,12 @@
       callback(error, status, finalUrl, lines, buffer);
     }, credentials, mode, referrer, referrerPolicy);
     sync = false;
-    if (queued) Promise.resolve().then(function () { callback(queued[0], queued[1], queued[2], queued[3], queued[4]); });
+    if (queued) QUEUE_MICROTASK(function () { callback(queued[0], queued[1], queued[2], queued[3], queued[4]); });
     return id;
   }
   function networkError() { return new TypeError('Failed to fetch'); }
   def(g, 'fetch', function fetch(input, init) {
-    return new Promise(function (resolve, reject) {
+    return new SAFE_PROMISE(function (resolve, reject) {
       var request, signal, headers, body, id, finished = false, onabort, abortReason, response;
       try { request = new Request(input, init); } catch (e) { reject(e); return; }
       signal = request._signal;
@@ -788,10 +793,10 @@
       id = startRequest(request._method, request._url, headerLines(headers), body, function (error, status, finalUrl, lines, buffer) {
         if (finished) return;
         finished = true;
-        if (error !== 0) { if (signal && onabort) signal.removeEventListener('abort', onabort); reject(networkError()); return; }
+        if (error !== 0) { if (signal && onabort) EVENT_TARGET_REMOVE(signal, 'abort', onabort); reject(networkError()); return; }
         if (status === 0 && request._mode === 'no-cors') {
           // Another origin's response to a no-cors request: opaque (no status, headers, URL or body).
-          if (signal && onabort) signal.removeEventListener('abort', onabort);
+          if (signal && onabort) EVENT_TARGET_REMOVE(signal, 'abort', onabort);
           response = new Response(null, { status: 200, headers: new Headers() });
           response._headers._guard = 'immutable';
           response._status = 0; response._statusText = ''; response._url = ''; response._type = 'opaque';
@@ -800,7 +805,7 @@
         }
         response = new Response(null, { status: status < 200 ? 200 : status, headers: new Headers() });
         if (!(status === 204 || status === 205 || status === 304 || request._method === 'HEAD')) { response._body = new Uint8Array(buffer); response._owned = true; }
-        if (signal && onabort && response._body === null) signal.removeEventListener('abort', onabort);
+        if (signal && onabort && response._body === null) EVENT_TARGET_REMOVE(signal, 'abort', onabort);
         response._status = status;
         response._statusText = STATUS_TEXT[status] || '';
         response._headers = parseHeaderLines(lines);
@@ -828,7 +833,7 @@
           native.cancel(id);
           reject(abortReason());
         };
-        signal.addEventListener('abort', onabort);
+        EVENT_TARGET_ADD(signal, 'abort', onabort);
       }
     });
   });
@@ -858,12 +863,12 @@
   }
   var XHR_EVENTS = ['loadstart', 'progress', 'abort', 'error', 'load', 'timeout', 'loadend'];
   function fire(target, type, loaded) {
-    var ev = type === 'readystatechange' ? new Event(type) : new g.ProgressEvent(type, { loaded: loaded || 0, total: loaded || 0, lengthComputable: !!loaded });
+    var ev = type === 'readystatechange' ? new SAFE_EVENT(type) : new g.ProgressEvent(type, { loaded: loaded || 0, total: loaded || 0, lengthComputable: !!loaded });
     var all = WEAK_MAP_GET(OWN_HANDLERS, target), h = all && all[type];
     if (h && typeof h.f === 'function') {
       try { native.callAs(h.t, h.f, target, ev); } catch (e) { SET_TIMEOUT(function () { throw e; }, 0); }
     }
-    target.dispatchEvent(ev);
+    EVENT_TARGET_DISPATCH(target, ev);
   }
   function setState(xhr, state) {
     xhr._state = state;

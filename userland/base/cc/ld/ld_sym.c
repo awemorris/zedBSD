@@ -245,7 +245,7 @@ lk_symbols_finish(
 	/* The names "__start_X" and "__stop_X" depend on the sections the inputs bring. */
 	for (index = 0; index < ctx->globals.count; index++) {
 		symbol = *(struct lk_symbol **)zc_vec_at(&ctx->globals, index);
-		if (symbol->state != LK_SYM_UNDEFINED)
+		if (symbol->state != LK_SYM_UNDEFINED && symbol->state != LK_SYM_SHARED)
 			continue;
 		if (strncmp(symbol->name, LK_START_PREFIX, strlen(LK_START_PREFIX)) == 0)
 			define_synthetic(ctx, symbol->name);
@@ -1044,11 +1044,11 @@ define_synthetic(
 	struct lk_symbol *symbol;
 	const char *section_name;
 
-	/* Only a name that is referenced and not defined by any input. */
+	/* Only a name that no object defines; the output's own value replaces a shared object's, as each output has its own. */
 	symbol = lk_symbol_lookup(ctx, name);
 	if (symbol == NULL)
 		return;
-	if (symbol->state != LK_SYM_UNDEFINED)
+	if (symbol->state != LK_SYM_UNDEFINED && symbol->state != LK_SYM_SHARED)
 		return;
 
 	/* A static executable has no dynamic section. */
