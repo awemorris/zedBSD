@@ -89,7 +89,7 @@ static const struct bind_operation window_operations[] = {
 	{ "clearTimeout", 0, bind_clear_timer },
 	{ "clearInterval", 0, bind_clear_timer },
 	{ "requestAnimationFrame", 1, bind_request_animation_frame },
-	{ "cancelAnimationFrame", 1, bind_clear_timer },
+	{ "cancelAnimationFrame", 1, bind_cancel_animation_frame },
 	{ "queueMicrotask", 1, window_queue_microtask },
 	{ "postMessage", 1, window_post_message },
 	{ "getComputedStyle", 1, bind_get_computed_style },
@@ -366,6 +366,7 @@ bind_window_create(
 	realm->compile_strings = bind_csp_compile_strings;
 	made->next_timer_id = 1;
 	made->next_own_timer_id = 1;
+	made->next_animation_id = 1;
 	made->device_scale = 1.0;
 	made->ready_state = "loading";
 	wb_vector_init(&made->timers, sizeof(struct bind_timer));

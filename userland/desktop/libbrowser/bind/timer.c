@@ -37,7 +37,7 @@
 
 static int timer_string_allowed(struct bind_window *window, struct vm_string *code, int *allowed);
 static int timer_add(struct vm_realm *realm, const vm_value *args, unsigned count, int repeat, int own, vm_value *result);
-static int timer_clear(struct vm_realm *realm, const vm_value *args, unsigned count, int own);
+static int timer_clear(struct vm_realm *realm, const vm_value *args, unsigned count, int own, int animation);
 static int timer_find_due(const struct bind_window *window, uint64_t limit, size_t *index);
 static int timer_run(struct bind_window *window, const struct bind_timer *timer);
 static int timer_run_due(struct bind_window *window);
@@ -402,8 +402,8 @@ bind_set_interval(
 }
 
 /*
- * Cancels a timer by its number (clearTimeout, clearInterval,
- * cancelAnimationFrame share the numbers); an unknown number is ignored.
+ * Cancels a timer by its number (clearTimeout and clearInterval share the
+ * numbers; animation frames have their own); an unknown number is ignored.
  */
 int
 bind_clear_timer(
@@ -415,7 +415,7 @@ bind_clear_timer(
 {
 	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_UNDEFINED;
-	return timer_clear(realm, args, count, 0);
+	return timer_clear(realm, args, count, 0, 0);
 }
 
 /*
@@ -448,16 +448,20 @@ bind_clear_own_timer(
 {
 	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_UNDEFINED;
-	return timer_clear(realm, args, count, 1);
+	return timer_clear(realm, args, count, 1, 0);
 }
 
-/* Cancels the page's timer (own: 0) or the browser's own one (1) with the number of the first argument. */
+/*
+ * Cancels the page's timer (own: 0) or the browser's own one (1), or the page's animation frame
+ * (animation: 1), with the number of the first argument.
+ */
 static int
 timer_clear(
 	struct vm_realm *realm,
 	const vm_value *args,
 	unsigned count,
-	int own)
+	int own,
+	int animation)
 {
 	struct bind_window *window;
 	struct bind_timer *timer;
@@ -481,7 +485,7 @@ timer_clear(
 	id = (uint32_t)number;
 
 	/* A callback of the rendering update that is running is cancelled too (it stays in its place, empty). */
-	for (index = 0; !own && index < window->frame_callbacks.count; index++) {
+	for (index = 0; animation && index < window->frame_callbacks.count; index++) {
 		timer = wb_vector_at(&window->frame_callbacks, index);
 		if (timer->id == id)
 			timer->callback = VM_VALUE_EMPTY;
@@ -491,7 +495,7 @@ timer_clear(
 	for (index = 0; index < window->timers.count; index++) {
 		/* Skips each unrelated timer without modifying the queue. */
 		timer = wb_vector_at(&window->timers, index);
-		if (timer->id != id || timer->own != own)
+		if (timer->id != id || timer->own != own || timer->animation != animation)
 			continue;
 
 		/* The last stored timer occupies the canceled timer's former slot. */
@@ -540,7 +544,7 @@ bind_request_animation_frame(
 
 	/* A timer one frame away that passes the time. */
 	memset(&timer, 0, sizeof(timer));
-	timer.id = window->next_timer_id;
+	timer.id = window->next_animation_id;
 	timer.animation = 1;
 	timer_frame_set(window, &timer);
 	timer.sequence = window->next_sequence;
@@ -554,7 +558,7 @@ bind_request_animation_frame(
 		return status;
 
 	/* Only successful queue publication advances the next identifiers. */
-	window->next_timer_id++;
+	window->next_animation_id++;
 	window->next_sequence++;
 
 	/* Succeeded: the number is reported. */
@@ -562,6 +566,20 @@ bind_request_animation_frame(
 
 	/* Succeeded: the published animation timer has a script-visible identifier. */
 	return 0;
+}
+
+/* Cancels an animation frame by its number (cancelAnimationFrame); an unknown number is ignored. */
+int
+bind_cancel_animation_frame(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	return timer_clear(realm, args, count, 0, 1);
 }
 
 /* Says when an animation frame is due: one frame away, or, where frames are presented, as soon as the next present comes. */
