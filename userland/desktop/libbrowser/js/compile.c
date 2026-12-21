@@ -27,6 +27,7 @@
  */
 
 #include "js/compile.h"
+#include "js/lazy.h"
 #include "base/stats.h"
 
 #include <errno.h>
@@ -205,6 +206,7 @@ static void compile_import_meta(struct js_function_compiler *fc, struct js_bindi
 static void compile_hoisted(struct js_function_compiler *fc);
 static void compile_map_arguments(struct js_function_compiler *fc);
 static uint32_t compile_flags(const struct js_compiler *compiler, const struct js_function_info *info);
+static void compile_function_name(const struct js_node *node, const uint16_t **name, size_t *name_length);
 static void compile_statement(struct js_function_compiler *fc, struct js_node *node);
 static void compile_variables(struct js_function_compiler *fc, struct js_node *node);
 static void compile_expression_statement(struct js_function_compiler *fc, struct js_node *node);
@@ -329,6 +331,7 @@ compile_program(
 	compiler->browser = program->browser;
 	compiler->source = program->source;
 	compiler->source_length = program->source_length;
+	wb_vector_init(&compiler->records, sizeof(struct js_scope_record *));
 
 	/* The constants of the code being written are the collector's to see. */
 	status = vm_heap_add_tracer(realm->heap, compile_trace, compiler);
@@ -340,12 +343,20 @@ compile_program(
 	if (jumped) {
 		compile_release_all(compiler);
 		vm_heap_remove_tracer(realm->heap, compile_trace, compiler);
+		wb_vector_release(&compiler->records);
 		return compiler->status;
 	}
 
 	/* The scopes, then the program's code (meta is first set here, after setjmp, so that no jump back reads it). */
 	meta = NULL;
 	info = js_scope_analyze(compiler, program->root);
+
+	/* Functions that can be are compiled when first called: not in a module, an eval, the browser's own code or a script whose names a with or an eval looks up. */
+	if (js_lazy_mode() != JS_LAZY_MODE_OFF && module == NULL && site == NULL && !compiler->scoped && !compiler->browser &&
+	    !compiler->has_with && compiler->source != NULL && (program->root->flags & JS_FLAG_MODULE) == 0U) {
+		compiler->lazy = 1;
+		compiler->lazy_all = js_lazy_mode() == JS_LAZY_MODE_ALL;
+	}
 	if (module != NULL) {
 		compile_module_imports(compiler, info, module);
 		compile_module_exports(compiler, info, module);
@@ -377,6 +388,7 @@ compile_program(
 		}
 	}
 	vm_heap_remove_tracer(realm->heap, compile_trace, compiler);
+	wb_vector_release(&compiler->records);
 
 	/* A linked module owns an environment that its program and exports share. */
 	env = NULL;
@@ -1937,14 +1949,7 @@ js_compile_function(
 	}
 
 	/* The name: the one given, or the node's own; the hidden binding of a default export names it default. */
-	if (name == NULL && node->text != NULL) {
-		name = node->text;
-		name_length = node->text_length;
-	}
-	if (name != NULL && js_text_equal(name, name_length, compile_default_local, COMPILE_COUNT(compile_default_local))) {
-		name = compile_default_name;
-		name_length = COMPILE_COUNT(compile_default_name);
-	}
+	compile_function_name(node, &name, &name_length);
 
 	/* The finished unit; the parent is the innermost again. */
 	flags = compile_flags(compiler, info);
@@ -1953,6 +1958,126 @@ js_compile_function(
 
 	/* Succeeded: the code unit. */
 	return code;
+}
+
+/* Gives a function's name: the one given, or the node's own; the hidden binding of a default export names it default. */
+static void
+compile_function_name(
+	const struct js_node *node,
+	const uint16_t **name,
+	size_t *name_length)
+{
+	/* The node's own when none was given. */
+	if (*name == NULL && node->text != NULL) {
+		*name = node->text;
+		*name_length = node->text_length;
+	}
+
+	/* The default export's hidden binding names it default. */
+	if (*name != NULL && js_text_equal(*name, *name_length, compile_default_local, COMPILE_COUNT(compile_default_local))) {
+		*name = compile_default_name;
+		*name_length = COMPILE_COUNT(compile_default_name);
+	}
+}
+
+/*
+ * Compiles a function into its code unit, or, when the compile makes stubs
+ * and the function can be one, into the stub that compiles it at its first
+ * call.  The classes' constructors and the functions that run their fields
+ * are compiled whole, as js_compile_function.
+ */
+struct vm_code *
+js_compile_function_or_stub(
+	struct js_compiler *compiler,
+	struct js_function_compiler *parent,
+	struct js_node *node,
+	const uint16_t *name,
+	size_t name_length)
+{
+	struct vm_code *code;
+	int wanted;
+
+	/* A function that is compiled now. */
+	wanted = js_lazy_wanted(compiler, node);
+	if (!wanted) {
+		code = js_compile_function(compiler, parent, node, name, name_length);
+		return code;
+	}
+
+	/* The stub, named as the code unit would be. */
+	compile_function_name(node, &name, &name_length);
+	code = js_lazy_stub(compiler, node, name, name_length);
+	return code;
+}
+
+/*
+ * Compiles a stub's function (its tree parsed again by itself) into the
+ * stub, with the scopes around it put back from the record the stub keeps.
+ * Returns 0, EINVAL with *error saying what failed, or ENOMEM; a failure
+ * leaves the stub as it was.
+ */
+int
+js_compile_stub(
+	struct vm_realm *realm,
+	struct js_program *program,
+	struct vm_code *stub,
+	struct js_syntax_error *error)
+{
+	struct js_compiler *compiler;
+	struct js_function_info *info;
+	struct js_scope *outer;
+	struct js_scope_record *record;
+	int jumped;
+	int status;
+
+	/* The compiler lives in the tree's arena, which holds the function's text and the scopes put back around it. */
+	memset(error, 0, sizeof(*error));
+	compiler = wb_arena_zalloc(&program->arena, sizeof(*compiler));
+	if (compiler == NULL)
+		return ENOMEM;
+	compiler->realm = realm;
+	compiler->arena = &program->arena;
+	compiler->error = error;
+	compiler->lazy_root = stub;
+	compiler->lazy_root_node = program->root;
+	wb_vector_init(&compiler->records, sizeof(struct js_scope_record *));
+
+	/* The functions inside it are stubs as the script's were; the source is the stub's, whole. */
+	if (js_lazy_mode() != JS_LAZY_MODE_OFF) {
+		compiler->lazy = 1;
+		compiler->lazy_all = js_lazy_mode() == JS_LAZY_MODE_ALL;
+	}
+	compiler->source_string = stub->source;
+	compiler->source_length = stub->source->length;
+
+	/* The constants of the code being written are the collector's to see. */
+	status = vm_heap_add_tracer(realm->heap, compile_trace, compiler);
+	if (status != 0) {
+		wb_vector_release(&compiler->records);
+		return status;
+	}
+
+	/* A failure comes back here. */
+	jumped = setjmp(compiler->failure);
+	if (jumped) {
+		compile_release_all(compiler);
+		vm_heap_remove_tracer(realm->heap, compile_trace, compiler);
+		wb_vector_release(&compiler->records);
+		return compiler->status;
+	}
+
+	/* The scopes around the function, put back; then the scope pass over it, and its code, which the stub takes. */
+	record = NULL;
+	if (stub->constant_count != 0U && stub->constants[0] != VM_VALUE_EMPTY)
+		record = (struct js_scope_record *)vm_value_as_cell(stub->constants[0]);
+	outer = js_scope_restore(compiler, record);
+	info = js_scope_analyze_stub(compiler, outer, program->root);
+	js_compile_function(compiler, NULL, info->node, NULL, 0);
+	vm_heap_remove_tracer(realm->heap, compile_trace, compiler);
+	wb_vector_release(&compiler->records);
+
+	/* Succeeded: the stub is a code unit. */
+	return 0;
 }
 
 /*
@@ -2031,7 +2156,7 @@ js_scope_enter(
 	/* Each function declared in the block: its closure sees the block, and is the block's binding (the declaration's statement copies it to the var, Annex B). */
 	mark = fc->temp_top;
 	for (entry = scope->functions; entry != NULL; entry = entry->next) {
-		code = js_compile_function(fc->compiler, fc, entry->node, NULL, 0);
+		code = js_compile_function_or_stub(fc->compiler, fc, entry->node, NULL, 0);
 		constant = js_constant(fc, vm_value_cell(code));
 		closure = js_temp(fc);
 		js_emit3(fc, VM_OP_NEW_CLOSURE, closure, constant, fc->env_register);
@@ -2063,10 +2188,14 @@ compile_trace(
 	vm_value *constant;
 	size_t index;
 
-	/* The source string the finished code units share. */
+	/* The source string the finished code units share, the stub being compiled, and the records the stubs made so far hold. */
 	compiler = context;
 	if (compiler->source_string != NULL)
 		vm_heap_mark(heap, &compiler->source_string->cell);
+	if (compiler->lazy_root != NULL)
+		vm_heap_mark(heap, &compiler->lazy_root->cell);
+	for (index = 0; index < compiler->records.count; index++)
+		vm_heap_mark(heap, &(*(struct js_scope_record **)wb_vector_at(&compiler->records, index))->cell);
 
 	/* Each function being compiled, from the innermost outwards. */
 	for (fc = compiler->current; fc != NULL; fc = fc->parent) {
@@ -2364,7 +2493,7 @@ compile_hoisted(
 	for (hoisted = info->hoisted; hoisted != NULL; hoisted = hoisted->next) {
 		if ((hoisted->node->flags & JS_FLAG_BLOCK_FUNCTION) != 0U)
 			continue;
-		code = js_compile_function(fc->compiler, fc, hoisted->node, NULL, 0);
+		code = js_compile_function_or_stub(fc->compiler, fc, hoisted->node, NULL, 0);
 		constant = js_constant(fc, vm_value_cell(code));
 		if (fc->compiler->module != NULL && info->program) {
 			binding = js_scope_find(info->scope, hoisted->node->text, hoisted->node->text_length);
@@ -3895,7 +4024,7 @@ compile_eval_vars(
 	for (hoisted = info->hoisted; hoisted != NULL; hoisted = hoisted->next) {
 		if ((hoisted->node->flags & JS_FLAG_BLOCK_FUNCTION) != 0U)
 			continue;
-		code = js_compile_function(fc->compiler, fc, hoisted->node, NULL, 0);
+		code = js_compile_function_or_stub(fc->compiler, fc, hoisted->node, NULL, 0);
 		constant = js_constant(fc, vm_value_cell(code));
 		closure = js_temp(fc);
 		js_emit3(fc, VM_OP_NEW_CLOSURE, closure, constant, fc->env_register);

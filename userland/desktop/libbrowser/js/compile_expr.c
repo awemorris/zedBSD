@@ -807,7 +807,9 @@ js_compile_fields(
 		js_emit3(fc, VM_OP_PRIVATE_COPY, object, value, key);
 	}
 
-	/* Each field (and static block) of the kind asked for, in order. */
+	/* Each field (and static block) of the kind asked for, in order (no function inside an instance field's initializer is compiled later: its new.target is undefined, which only the whole compile knows). */
+	if (!statics)
+		fc->compiler->field_depth++;
 	for (member = class_node->second; member != NULL; member = member->next) {
 		is_static = 0;
 		if ((member->flags & JS_FLAG_STATIC) != 0U || member->kind == JS_NODE_STATIC_BLOCK)
@@ -869,6 +871,8 @@ js_compile_fields(
 		}
 		js_emit3(fc, VM_OP_DEFINE_PROP, object, constant, value);
 	}
+	if (!statics)
+		fc->compiler->field_depth--;
 
 	/* The temporaries are free again. */
 	fc->temp_top = mark;
@@ -1207,7 +1211,7 @@ expr_class_method(
 	}
 
 	/* The function, named after a plain key. */
-	code = js_compile_function(fc->compiler, fc, member->second, name, length);
+	code = js_compile_function_or_stub(fc->compiler, fc, member->second, name, length);
 	constant = js_constant(fc, vm_value_cell(code));
 	js_emit3(fc, VM_OP_NEW_CLOSURE, function, constant, fc->env_register);
 
@@ -1715,7 +1719,7 @@ expr_function(
 	}
 
 	/* The code unit, a constant of this one. */
-	code = js_compile_function(fc->compiler, fc, node, name, length);
+	code = js_compile_function_or_stub(fc->compiler, fc, node, name, length);
 	constant = js_constant(fc, vm_value_cell(code));
 
 	/* The closure. */
