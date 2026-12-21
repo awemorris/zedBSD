@@ -866,10 +866,16 @@ bind_fire_event(
 	unsigned flags,
 	int *canceled)
 {
+	int unloads;
 	int status;
 
-	/* A plain Event. */
+	/* A plain Event; while beforeunload or unload is dispatched, the document ignores document.open. */
+	unloads = target == NULL && (strcmp(type, "beforeunload") == 0 || strcmp(type, "unload") == 0);
+	if (unloads)
+		window->unload_depth++;
 	status = event_fire(window, target, BIND_EVENT, type, flags, NULL, VM_VALUE_NULL, canceled);
+	if (unloads)
+		window->unload_depth--;
 	if (status != 0)
 		return status;
 
@@ -892,6 +898,7 @@ bind_fire_page_transition(
 	vm_value event_value;
 	vm_value target_value;
 	int canceled;
+	int unloads;
 	int status;
 
 	/* The event and its target. */
@@ -902,8 +909,13 @@ bind_fire_page_transition(
 	/* Its persisted flag. */
 	event->persisted = persisted;
 
-	/* The dispatch. */
+	/* The dispatch; while pagehide is dispatched, kept or not, the document ignores document.open. */
+	unloads = strcmp(type, "pagehide") == 0;
+	if (unloads)
+		window->unload_depth++;
 	status = bind_dispatch(window, target_value, event_value, &canceled);
+	if (unloads)
+		window->unload_depth--;
 	if (status != 0)
 		return status;
 
