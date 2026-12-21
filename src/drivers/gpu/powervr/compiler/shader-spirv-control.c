@@ -7,8 +7,9 @@
 
 /*
  * The SPIR-V reader's control flow: inlined calls (returning from
- * anywhere), structured selections, switches and loops, the edges
- * between blocks and their phis.
+ * anywhere), structured selections, switches (broken out of from
+ * anywhere inside them) and loops, the edges between blocks and their
+ * phis.
  */
 
 #include <stddef.h>
@@ -23,12 +24,16 @@
 
 static int keep_returned(struct shader_spirv_reader *reader, uint32_t value);
 static void after_return(struct shader_spirv_reader *reader, uint32_t *guards);
+static uint32_t switch_breaks(struct shader_spirv_reader *reader);
+static void after_break(struct shader_spirv_reader *reader, uint32_t *guards);
 static int reader_region(struct shader_spirv_reader *reader, uint32_t start, uint32_t stop, uint32_t through_first, uint32_t *returned);
 static int region_walk(struct shader_spirv_reader *reader, uint32_t start, uint32_t stop, uint32_t through_first, uint32_t *returned, uint32_t *guards);
 static int reader_switch(struct shader_spirv_reader *reader, uint32_t block, const uint32_t *words, uint32_t length, uint32_t merge);
+static int switch_cases(struct shader_spirv_reader *reader, uint32_t block, const uint32_t *words, uint32_t length, uint32_t merge);
 static int reader_loop(struct shader_spirv_reader *reader, uint32_t header);
 static int reader_arm(struct shader_spirv_reader *reader, uint32_t from, uint32_t target, uint32_t merge);
 static int reader_edge(struct shader_spirv_reader *reader, uint32_t from, uint32_t target);
+static int reader_exits(struct shader_spirv_reader *reader, uint32_t target);
 static int reader_exit(struct shader_spirv_reader *reader, uint32_t target, uint32_t *exited);
 static int reader_phi_moves(struct shader_spirv_reader *reader, uint32_t from, uint32_t target);
 static int reader_block_body(struct shader_spirv_reader *reader, uint32_t label, uint32_t *terminator);
@@ -196,11 +201,50 @@ after_return(
 }
 
 /*
+ * How many breaks out to the innermost switch's merge there have been
+ * (0 outside a switch), so a construct can tell whether one happened
+ * inside it.
+ */
+static uint32_t
+switch_breaks(
+	struct shader_spirv_reader *reader)
+{
+	/* Outside a switch, none. */
+	if (reader->switch_count == 0)
+		return 0;
+
+	/* The innermost switch's count. */
+	return reader->switches[reader->switch_count - 1U].breaks;
+}
+
+/*
+ * After a construct inside which lanes broke out to the innermost
+ * switch's merge: the rest of the region runs only where they did not
+ * (the region ends at that merge at the latest, closing the if).
+ */
+static void
+after_break(
+	struct shader_spirv_reader *reader,
+	uint32_t *guards)
+{
+	struct powervr_ir_operand flag;
+	struct powervr_ir_operand all_ones;
+	struct powervr_ir_operand going;
+
+	flag = shader_spirv_value_operand(reader->switches[reader->switch_count - 1U].flag, 0);
+	all_ones = shader_spirv_constant_operand(TRUE_WORD);
+	going = shader_spirv_emit_value(reader, POWERVR_IR_BIT_XOR, &flag, &all_ones, NULL);
+	shader_spirv_emit(reader, POWERVR_IR_IF, 0, &going, NULL, NULL, 0, 0);
+	(*guards)++;
+}
+
+/*
  * Walks blocks in a straight line from start until a branch reaches
  * stop.  A loop header is walked as its whole loop; a selection as its
- * if; a branch to the innermost loop's merge or continue target that is
- * not the stop is a break or continue.  Through_first walks the first
- * block even when it is the stop (a loop whose header continues itself).
+ * if; a branch to the innermost loop's merge or continue target, or to
+ * the innermost switch's merge, that is not the stop is a break or
+ * continue.  Through_first walks the first block even when it is the
+ * stop (a loop whose header continues itself).
  */
 static int
 reader_region(
@@ -254,6 +298,7 @@ region_walk(
 	int killed_false;
 	uint32_t first;
 	uint32_t nested;
+	uint32_t broken;
 	int error;
 
 	/* Each block in turn. */
@@ -343,6 +388,7 @@ region_walk(
 			} else if (merge != 0) {
 				/* A selection: an if over the two arms, then the merge. */
 				nested = reader->nested_returns;
+				broken = switch_breaks(reader);
 				shader_spirv_emit(reader, POWERVR_IR_IF, 0, &condition, NULL, NULL, 0, 0);
 				error = reader_arm(reader, block, words[2], merge);
 				if (error != 0)
@@ -354,21 +400,20 @@ region_walk(
 				shader_spirv_emit(reader, POWERVR_IR_END_IF, 0, NULL, NULL, NULL, 0, 0);
 				if (reader->nested_returns != nested)
 					after_return(reader, guards);
+				if (switch_breaks(reader) != broken)
+					after_break(reader, guards);
 				if (merge == stop)
 					return reader->error;
 				block = merge;
 			} else {
-				/* A loop's conditional exit: the exiting arm in an if, the other one goes on. */
-				if (reader->loop_count == 0)
-					return ENOTSUP;
-				exited_true = 0;
-				exited_false = 0;
-				if (words[2] == reader->loops[reader->loop_count - 1U].merge ||
-				    words[2] == reader->loops[reader->loop_count - 1U].continue_target)
-					exited_true = 1;
-				if (words[3] == reader->loops[reader->loop_count - 1U].merge ||
-				    words[3] == reader->loops[reader->loop_count - 1U].continue_target)
-					exited_false = 1;
+				/*
+				 * A conditional exit from a loop or a switch: the exiting
+				 * arm in an if, the other one goes on (where no lane broke
+				 * out of a switch).
+				 */
+				broken = switch_breaks(reader);
+				exited_true = (uint32_t)reader_exits(reader, words[2]);
+				exited_false = (uint32_t)reader_exits(reader, words[3]);
 				if (exited_true == 0 && exited_false == 0)
 					return ENOTSUP;
 				if (exited_true != 0 && exited_false != 0) {
@@ -404,6 +449,8 @@ region_walk(
 						return error;
 					block = words[2];
 				}
+				if (switch_breaks(reader) != broken)
+					after_break(reader, guards);
 				if (block == stop)
 					return reader->error;
 			}
@@ -470,7 +517,7 @@ region_walk(
 			}
 			return reader->error;
 		} else if (opcode == OP_SWITCH) {
-			/* A switch: an if for each case, the default in the last else, then the merge. */
+			/* A switch: an if for each case, the default in the last else, then the merge (its breaks end inside it). */
 			merge = label->merge;
 			if (merge == 0 || (label->flags & FLAG_LOOP) != 0)
 				return ENOTSUP;
@@ -497,13 +544,53 @@ region_walk(
 }
 
 /*
- * Walks a switch: for each case target in turn an if of the selector
- * equal to any of its literals, the target's blocks to the merge in it
- * (a case that falls through walks the next one's blocks too), and the
- * default in the last else.  Only 32-bit selectors.
+ * Walks a switch inside which branches to its merge from inside a
+ * construct are breaks: each marks its lanes in the switch's flag,
+ * which starts false, and the rest of every construct around the break
+ * runs only where the flag is false (as after a return from inside a
+ * construct, but only up to the merge).  An optimizer that merges a
+ * function's returns writes an early return so: the body in a switch
+ * with only a default, the return a branch to its merge.
  */
 static int
 reader_switch(
+	struct shader_spirv_reader *reader,
+	uint32_t block,
+	const uint32_t *words,
+	uint32_t length,
+	uint32_t merge)
+{
+	struct shader_spirv_switch *opened;
+	struct powervr_ir_operand zero;
+	int error;
+
+	/* Refuses switches nested deeper than the reader allows. */
+	if (reader->switch_count >= SHADER_SPIRV_SWITCHES)
+		return ENOTSUP;
+
+	/* Opens the switch, no lane broken out of it yet. */
+	opened = &reader->switches[reader->switch_count++];
+	opened->merge = merge;
+	opened->flag = shader_spirv_new_value(reader, 1);
+	opened->loops = reader->loop_count;
+	opened->breaks = 0;
+	zero = shader_spirv_constant_operand(0);
+	shader_spirv_emit(reader, POWERVR_IR_MOVE, opened->flag, &zero, NULL, NULL, 0, 0);
+
+	/* The cases, then the switch closes. */
+	error = switch_cases(reader, block, words, length, merge);
+	reader->switch_count--;
+	return error;
+}
+
+/*
+ * Walks a switch's cases: for each case target in turn an if of the
+ * selector equal to any of its literals, the target's blocks to the
+ * merge in it (a case that falls through walks the next one's blocks
+ * too), and the default in the last else.  Only 32-bit selectors.
+ */
+static int
+switch_cases(
 	struct shader_spirv_reader *reader,
 	uint32_t block,
 	const uint32_t *words,
@@ -693,17 +780,77 @@ reader_edge(
 	return 0;
 }
 
-/* Writes a break or continue when a branch target leaves the innermost loop. */
+/*
+ * Reports whether a conditional branch's target leaves a construct: the
+ * innermost switch's merge (no loop begun inside the switch), or the
+ * innermost loop's merge or continue target.
+ */
+static int
+reader_exits(
+	struct shader_spirv_reader *reader,
+	uint32_t target)
+{
+	struct shader_spirv_switch *inner;
+	struct shader_spirv_loop *loop;
+
+	/* A break out of the innermost switch. */
+	if (reader->switch_count != 0) {
+		inner = &reader->switches[reader->switch_count - 1U];
+		if (target == inner->merge && inner->loops == reader->loop_count)
+			return 1;
+	}
+
+	/* Outside a loop, nothing else exits. */
+	if (reader->loop_count == 0)
+		return 0;
+	loop = &reader->loops[reader->loop_count - 1U];
+
+	/* The loop's merge or continue target. */
+	if (target == loop->merge || target == loop->continue_target)
+		return 1;
+	return 0;
+}
+
+/*
+ * Writes a break or continue when a branch target leaves the innermost
+ * loop, or marks the lanes that break out to the innermost switch's
+ * merge.
+ */
 static int
 reader_exit(
 	struct shader_spirv_reader *reader,
 	uint32_t target,
 	uint32_t *exited)
 {
+	struct shader_spirv_switch *inner;
 	struct shader_spirv_loop *loop;
+	struct powervr_ir_operand all_ones;
+	uint32_t index;
 
-	/* Outside a loop, nothing exits. */
+	/*
+	 * A branch to the innermost switch's merge sets its flag; one to the
+	 * merge of a switch further out, or out of a loop begun inside the
+	 * switch, is outside the subset.
+	 */
 	*exited = 0;
+	if (reader->switch_count != 0) {
+		inner = &reader->switches[reader->switch_count - 1U];
+		if (target == inner->merge) {
+			if (inner->loops != reader->loop_count)
+				return ENOTSUP;
+			all_ones = shader_spirv_constant_operand(TRUE_WORD);
+			shader_spirv_emit(reader, POWERVR_IR_MOVE, inner->flag, &all_ones, NULL, NULL, 0, 0);
+			inner->breaks++;
+			*exited = 1;
+			return reader->error;
+		}
+		for (index = 0; index + 1U < reader->switch_count; index++) {
+			if (target == reader->switches[index].merge)
+				return ENOTSUP;
+		}
+	}
+
+	/* Outside a loop, nothing else exits. */
 	if (reader->loop_count == 0)
 		return 0;
 	loop = &reader->loops[reader->loop_count - 1U];

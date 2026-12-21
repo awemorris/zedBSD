@@ -32,6 +32,7 @@
 /* How deep the reader inlines calls and nests loops. */
 #define SHADER_SPIRV_CALLS		8U
 #define SHADER_SPIRV_LOOPS		16U
+#define SHADER_SPIRV_SWITCHES		16U
 
 /* The most machine operations, temporaries and labels of the back end. */
 #define SHADER_MACHINE_OPERATIONS	4096U
@@ -117,6 +118,18 @@ struct shader_spirv_loop {
 };
 
 /*
+ * One switch the reader is inside: its merge, the value that is true in
+ * the lanes that broke out to the merge from inside a construct, the
+ * loops open when it began, and how many such breaks it has had.
+ */
+struct shader_spirv_switch {
+	uint32_t merge;
+	uint32_t flag;
+	uint32_t loops;
+	uint32_t breaks;
+};
+
+/*
  * The reader's state for one module.
  *
  * The id table and pools are filled by the first pass over the module's
@@ -127,7 +140,8 @@ struct shader_spirv_loop {
  * has returned (the rest of it runs only where the flag is false), and
  * its result in the return_words values from return_value (0 for none
  * yet); nested_returns counts such returns, so a construct can tell
- * whether one happened inside it; result_value and result_words are
+ * whether one happened inside it; the switches likewise count the breaks
+ * out to their merges; result_value and result_words are
  * those values of the function just inlined (0 when its result is the
  * returned id's own words).  Discard is the value a fragment
  * shader that discards keeps its discard in (0 for none).  A compute
@@ -159,6 +173,8 @@ struct shader_spirv_reader {
 	struct shader_spirv_loop loops[SHADER_SPIRV_LOOPS];
 	uint32_t loop_count;
 	uint32_t loop_base;
+	struct shader_spirv_switch switches[SHADER_SPIRV_SWITCHES];
+	uint32_t switch_count;
 	uint32_t calls;
 	uint32_t push_request;
 	uint32_t push_words;
