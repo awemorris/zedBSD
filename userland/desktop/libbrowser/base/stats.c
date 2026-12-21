@@ -83,6 +83,7 @@ static const char *const stats_names[] = {
 	"js.lazy.us",
 	"js.lazy.max.us",
 	"js.lazy.units",
+	"js.lazy.fail.count",
 	"js.code.stubs.count",
 	"net.requests.count",
 	"net.dns.us",

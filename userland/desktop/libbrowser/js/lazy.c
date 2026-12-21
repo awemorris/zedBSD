@@ -22,7 +22,7 @@
 /* What the environment variable BROWSER_JS_LAZY asks for when it is set to 1, and what a program does without it. */
 #define LAZY_DEFAULT_MODE	JS_LAZY_MODE_OFF
 
-/* The mode in force: -1 until it is first asked for. */
+/* The mode in force: -1 until it is first asked for (read and written through portable_atomic, since any thread may be the first to ask). */
 static int lazy_mode = -1;
 
 static void lazy_record_trace(struct vm_heap *heap, struct vm_cell *cell);
@@ -45,8 +45,9 @@ js_lazy_mode(void)
 	int mode;
 
 	/* Read once. */
-	if (lazy_mode >= 0)
-		return lazy_mode;
+	mode = portable_atomic_load(&lazy_mode, PORTABLE_RELAXED);
+	if (mode >= 0)
+		return mode;
 	mode = LAZY_DEFAULT_MODE;
 	value = getenv("BROWSER_JS_LAZY");
 	if (value != NULL) {
@@ -57,7 +58,7 @@ js_lazy_mode(void)
 		else if (strcmp(value, "2") == 0 || strcmp(value, "all") == 0)
 			mode = JS_LAZY_MODE_ALL;
 	}
-	lazy_mode = mode;
+	portable_atomic_store(&lazy_mode, mode, PORTABLE_RELAXED);
 	return mode;
 }
 
@@ -66,14 +67,15 @@ void
 js_lazy_set_mode(
 	int mode)
 {
-	lazy_mode = mode;
+	portable_atomic_store(&lazy_mode, mode, PORTABLE_RELAXED);
 }
 
 /*
  * Tells whether a function's node is written as a stub in the compile in
  * progress: the compile allows stubs, the function has a range of the
- * source to read again, it is not likely called at once, no eval is in it
- * or around it, and it is not in an instance field's initializer.
+ * source to read again, it is not likely called at once, no direct eval is
+ * in it or in a function around it, and it is not in an instance field's
+ * initializer.
  */
 int
 js_lazy_wanted(
@@ -98,7 +100,18 @@ js_lazy_wanted(
 	if (!compiler->lazy_all && (node->flags & JS_FLAG_EAGER) != 0U)
 		return 0;
 
-	/* A function with an eval in it, or around one, whose names the eval sees. */
+	/*
+	 * A function with a direct eval in it, or in a function around it,
+	 * whose names the eval sees (contains_eval is the function's own and
+	 * its ancestors', not its siblings').  Nothing more is needed:
+	 * - a sloppy direct eval can add a var to the function around it, but
+	 *   the scope pass then sets has_with for the whole script and the
+	 *   compile makes no stub in it at all, so no stub is compiled later
+	 *   against scopes that eval changed;
+	 * - a strict eval makes its own var scope and adds nothing outside.
+	 * Relaxing the has_with condition for sloppy eval would let a stub
+	 * miss a var that an eval added after the record was made.
+	 */
 	if (node->scope == NULL || node->scope->function->contains_eval)
 		return 0;
 
@@ -303,11 +316,72 @@ lazy_record_finalize(
 }
 
 /*
+ * Throws the error a stub's failed compile made, from the message the stub
+ * kept (an Error, or a SyntaxError when the stub says so).
+ */
+static int
+lazy_throw_kept(
+	struct vm_realm *realm,
+	const struct vm_code *stub)
+{
+	struct wb_buffer text;
+	int status;
+
+	/* The kept message, as text. */
+	wb_buffer_init(&text);
+	status = 0;
+	if (stub->constant_count > 1U && vm_value_is_cell(stub->constants[1]))
+		status = vm_string_to_utf8((const struct vm_string *)vm_value_as_cell(stub->constants[1]), &text);
+	if (status == 0)
+		status = vm_throw_error(realm, (stub->flags & VM_CODE_LAZY_SYNTAX) != 0U ? VM_ERROR_SYNTAX : VM_ERROR_PLAIN, wb_buffer_string(&text));
+	wb_buffer_release(&text);
+	return status;
+}
+
+/*
+ * Keeps the failure of a stub's compile in the stub: the message as a
+ * second constant and the flags that say it failed, so that a later call
+ * throws the same error without reading the source again.  Out of memory
+ * only means the failure is not kept (the next call compiles again).
+ */
+static void
+lazy_keep_failure(
+	struct vm_realm *realm,
+	struct vm_code *stub,
+	const char *message,
+	int syntax)
+{
+	struct vm_string *string;
+	vm_value *constants;
+
+	/* A stub keeps one failure. */
+	if (stub->constant_count != 1U || stub->constants == NULL)
+		return;
+	string = vm_string_from_utf8(realm->heap, message, strlen(message));
+	if (string == NULL)
+		return;
+	constants = realloc(stub->constants, 2U * sizeof(vm_value));
+	if (constants == NULL)
+		return;
+
+	/* The string is a constant the collector now sees. */
+	constants[1] = vm_value_cell(string);
+	stub->constants = constants;
+	stub->constant_count = 2U;
+	stub->flags |= VM_CODE_LAZY_FAILED;
+	if (syntax)
+		stub->flags |= VM_CODE_LAZY_SYNTAX;
+}
+
+/*
  * Compiles a stub at its first call: reads the function's text again by
  * itself, puts back the scopes around it from the stub's record, and
  * compiles it into the stub.  Returns 0, VM_THROWN with the error the
  * compile raised (as the language says it: a SyntaxError, or an Error for
- * what is not supported), or ENOMEM; a failure leaves the stub as it was.
+ * what is not supported), or ENOMEM.  A failure leaves the stub a stub; one
+ * that is not for want of memory is kept in it (lazy_keep_failure), says
+ * what failed on standard error once, and later calls throw the same error
+ * at once.
  */
 int
 js_lazy_compile(
@@ -324,6 +398,10 @@ js_lazy_compile(
 	int64_t started;
 	int64_t elapsed;
 	int status;
+
+	/* A compile that failed for what the source says fails the same way again. */
+	if ((stub->flags & VM_CODE_LAZY_FAILED) != 0U)
+		return lazy_throw_kept(realm, stub);
 
 	/* The function's text, in the source the stub keeps. */
 	source = stub->source;
@@ -360,11 +438,21 @@ js_lazy_compile(
 	wb_stats_max(WB_STAT_JS_LAZY_MAX_US, elapsed);
 	wb_stats_add(WB_STAT_JS_LAZY_UNITS, (int64_t)length);
 
-	/* A syntax error is a SyntaxError; what is not supported yet an Error. */
-	if (status == EINVAL && error.unsupported)
-		return vm_throw_error(realm, VM_ERROR_PLAIN, error.message);
-	if (status == EINVAL)
-		return vm_throw_error(realm, VM_ERROR_SYNTAX, error.message);
+	/*
+	 * A failure the source causes: said once, as the eager compile says it
+	 * (what is not supported yet is the browser's; a syntax error here is
+	 * the engine's own fault, since the whole script parsed), and kept.
+	 * It is a SyntaxError for the call; what is not supported yet an Error.
+	 */
+	if (status == EINVAL) {
+		wb_stats_add(WB_STAT_JS_LAZY_FAIL_COUNT, 1);
+		if (error.unsupported)
+			fprintf(stderr, "browser: %u:%u: %s (in a function compiled at its first call)\n", error.line, error.column, error.message);
+		else
+			fprintf(stderr, "browser: internal error: %u:%u: %s (a function that parsed with its script does not parse alone)\n", error.line, error.column, error.message);
+		lazy_keep_failure(realm, stub, error.message, !error.unsupported);
+		return vm_throw_error(realm, error.unsupported ? VM_ERROR_PLAIN : VM_ERROR_SYNTAX, error.message);
+	}
 
 	/* Succeeded or ran out of memory. */
 	return status;
