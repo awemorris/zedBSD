@@ -2051,6 +2051,10 @@ frame_remove_subtree(
 			if ((element->frame_thread != NULL || element->frame_remote != NULL) && owner != NULL && owner->host.frame_detach != NULL)
 				owner->host.frame_detach(owner->host.context, element);
 
+			/* The page forgets the painted frame it kept for the element (its address may be used again). */
+			if (owner != NULL && owner->host.frame_removed != NULL && dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IFRAME))
+				owner->host.frame_removed(owner->host.context, element);
+
 			/* A frame this element shows again is a new browsing context: no window names it by the old number. */
 			element->frame_number = 0;
 

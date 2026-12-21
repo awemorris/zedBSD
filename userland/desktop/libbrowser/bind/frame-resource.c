@@ -468,6 +468,7 @@ bind_frame_install(
 		host.child_scroll_to = parent->host.child_scroll_to;
 		host.pointer_capture = parent->host.pointer_capture;
 		host.frame_count = parent->host.frame_count;
+		host.frame_removed = parent->host.frame_removed;
 		host.frame = element;
 		host.frame_tally = parent->host.frame_tally;
 		host.authenticator = parent->host.authenticator;

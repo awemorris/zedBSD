@@ -75,6 +75,8 @@ struct frame_cache_entry {
 	/* Whether a hit test painted the frame again (frame_hit_repaint), and the page's paint_generation then. */
 	int repainted;
 	uint64_t repainted_at;
+	/* The epoch of the context the element showed when the entry was last made current (a document that replaced it makes the entry start again). */
+	uint64_t epoch;
 };
 
 /* An iframe element of the page's own document, and how deep it is in it (the depth the walk of the generations counts from). */
@@ -3493,11 +3495,16 @@ page_frames_prune(
 
 	/*
 	 * After a painting, the frames it did not ask for, and those of a document the iframe no longer shows, go too
-	 * (their entries stay), unless the frame's painting is held: what their documents kept for them goes with them.
+	 * (their entries stay), unless the frame's painting is held: what their documents kept for them goes with them,
+	 * as it does for an entry whose frame went when its element showed another document (frame_cache_refresh).
 	 */
 	if (error == 0 && page->paint_generation != page->frames_pruned) {
 		for (index = 0; index < count; index++) {
 			entry = frame_cache_at(page, index);
+			if (live[index] && entry->frame == NULL && entry->document != NULL) {
+				frame_cache_settle(page, entry->document);
+				entry->document = NULL;
+			}
 			if (!live[index] || !known[index] || entry->frame == NULL)
 				continue;
 			window = bind_frame_child(&entry->element->node);
@@ -3639,6 +3646,7 @@ frame_cache_get(
 	if (entry == NULL)
 		return NULL;
 	entry->element = element;
+	entry->epoch = element->child_loaded_epoch;
 	if (vm_heap_add_root(page->heap, (struct vm_cell **)&entry->document) != 0) {
 		free(entry);
 		return NULL;
@@ -3649,6 +3657,55 @@ frame_cache_get(
 		return NULL;
 	}
 	vm_heap_set_pressure(page->heap, frame_cache_pressure, page);
+	return entry;
+}
+
+/*
+ * An iframe element is leaving its document: its entry stops naming an element (the address may be used again by
+ * another).  Only the address is compared, nothing is read from the element.  The entry stays (it may be on a
+ * stack) and goes at the next prune.  The iframes of the document it showed leave through their own calls.
+ */
+void
+page_frame_removed(
+	void *context,
+	struct dom_element *element)
+{
+	struct frame_cache_entry *entry;
+
+	entry = frame_cache_find(context, element);
+	if (entry != NULL)
+		entry->element = NULL;
+}
+
+/* Starts an entry again when a document replaced the one its element showed (the frame kept is the old document's picture). */
+static void
+frame_cache_refresh(
+	struct frame_cache_entry *entry,
+	const struct dom_element *element)
+{
+	if (entry->epoch == element->child_loaded_epoch)
+		return;
+	if (entry->on) {
+		layout_transition_release(&entry->transition);
+		entry->on = 0;
+	}
+	paint_frame_release(entry->frame);
+	entry->frame = NULL;
+	entry->generation++;
+	entry->epoch = element->child_loaded_epoch;
+}
+
+/* frame_cache_get, for the document the element shows now. */
+static struct frame_cache_entry *
+frame_cache_current(
+	struct page *page,
+	const struct dom_element *element)
+{
+	struct frame_cache_entry *entry;
+
+	entry = frame_cache_get(page, element);
+	if (entry != NULL)
+		frame_cache_refresh(entry, element);
 	return entry;
 }
 
@@ -3754,11 +3811,17 @@ frame_make_held(
 	struct paint_frame *frame;
 	struct frame_cache_entry *entry;
 	struct bind_window *window;
+	struct bind_window *window0;
+	uint64_t epoch0;
 	int status;
 
 	*out = NULL;
 	*old = NULL;
-	entry = frame_cache_get(page, element);
+	entry = frame_cache_current(page, element);
+
+	/* The context the frame is made for: a script the lends let run may replace it (the tree is then of a document that is gone). */
+	window0 = bind_frame_child(&element->node);
+	epoch0 = element->child_loaded_epoch;
 	status = frame_tree(page, element, width, height, zoom, entry != NULL && entry->on ? &entry->transition : NULL, &tree);
 	if (status != 0 || tree == NULL)
 		return status;
@@ -3772,9 +3835,10 @@ frame_make_held(
 	frame->refs = 1U;
 	status = page_lend_paint(page, &frame->list, tree);
 
-	/* A script the lends let run may have taken the iframe out: it shows nothing then. */
+	/* A script the lends let run may have taken the iframe out, or shown another document in it: it shows nothing then. */
 	window = bind_frame_child(&element->node);
-	if (status == 0 && (window == NULL || window->detached || window->document == NULL)) {
+	if (status == 0 && (window == NULL || window != window0 || element->child_loaded_epoch != epoch0 || window->detached ||
+	    window->document == NULL)) {
 		paint_frame_release(frame);
 		return 0;
 	}
@@ -3863,6 +3927,8 @@ page_frame_paint(
 	if (window == NULL || window->detached || window->document == NULL)
 		return 0;
 	entry = frame_cache_find(page, element);
+	if (entry != NULL)
+		frame_cache_refresh(entry, element);
 	if (window->frame_hold && entry != NULL && entry->frame != NULL) {
 		entry->seen = 1;
 		portable_atomic_fetch_add(&entry->frame->refs, 1U, PORTABLE_RELAXED);
@@ -4734,11 +4800,13 @@ frame_view_transition_held(
 	struct layout_transition_name *name;
 	struct layout_tree *tree;
 	struct bind_window *window;
+	struct bind_window *window0;
 	const struct layout_box *box;
+	uint64_t epoch0;
 	size_t index;
 	int error;
 
-	entry = frame_cache_get(page, element);
+	entry = frame_cache_current(page, element);
 	if (entry == NULL)
 		return 0;
 	if (step == 0 || step == 1) {
@@ -4756,6 +4824,8 @@ frame_view_transition_held(
 		}
 		if (step == 0)
 			return 1;
+		window0 = bind_frame_child(&element->node);
+		epoch0 = element->child_loaded_epoch;
 		error = frame_tree(page, element, 0, 0, 0.0f, NULL, &tree);
 		if (error != 0 || tree == NULL || tree->root == NULL) {
 			if (tree != NULL) {
@@ -4765,9 +4835,14 @@ frame_view_transition_held(
 			return 0;
 		}
 
-		/* Found again (a script the lend let run may have taken the iframe out: no entry is made for it then). */
+		/* Found again (a script the lend let run may have taken the iframe out, or shown another document in it: nothing is kept then). */
 		window = bind_frame_child(&element->node);
-		entry = window == NULL || window->detached ? NULL : frame_cache_get(page, element);
+		if (window == NULL || window != window0 || element->child_loaded_epoch != epoch0 || window->detached) {
+			layout_release(tree);
+			free(tree);
+			return 0;
+		}
+		entry = frame_cache_get(page, element);
 		if (entry == NULL) {
 			layout_release(tree);
 			free(tree);
@@ -4854,7 +4929,7 @@ frame_view_transition_duration_held(
 	double longest;
 
 	entry = frame_cache_find(page, element);
-	if (entry == NULL || !entry->on)
+	if (entry == NULL || !entry->on || entry->epoch != element->child_loaded_epoch)
 		return 0.0;
 	if (frame_tree(page, element, 0, 0, 0.0f, &entry->transition, &tree) != 0 || tree == NULL)
 		return 0.0;
