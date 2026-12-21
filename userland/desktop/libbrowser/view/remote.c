@@ -72,6 +72,9 @@
 /* The most entries the queue to the view's agent holds before a message for a message port's end is refused. */
 #define REMOTE_UP_MAX		4096U
 
+/* How far a button may go from its press, in the frame's pixels, and its release still be a click (as in the view). */
+#define REMOTE_CLICK_SLOP	4
+
 /* What waits in a frame's inbox. */
 enum remote_entry_kind {
 	REMOTE_ENTRY_LOAD,
@@ -258,6 +261,10 @@ struct view_remote {
 	uint64_t epoch_ns;
 	int laid_width;
 	int laid_height;
+	/* The frame's thread's: the button of the mouse's press under way (-1: none) and its place in the frame's viewport. */
+	int press_button;
+	int press_x;
+	int press_y;
 	struct vm_agent *agent;
 	struct wb_cond answered;
 	uint64_t unload_asked;
@@ -3280,6 +3287,7 @@ remote_show(
 	page_advance_time(made, 0.0);
 	remote->laid_width = 0;
 	remote->laid_height = 0;
+	remote->press_button = -1;
 	remote_set_agent(remote, vm_heap_agent(made->heap));
 
 	/* The document, its scripts run (one asked to end is no error). */
@@ -3352,6 +3360,7 @@ remote_input(
 	struct page *page;
 	unsigned actions;
 	int canceled;
+	int clicked;
 	int order;
 
 	/* The page's document's place of the pointer. */
@@ -3390,28 +3399,54 @@ remote_input(
 		return;
 	}
 
-	/* A wheel, a move, a press (the focus moves there), a release and its click (a link followed is the frame's navigation). */
+	/* A wheel goes to the element under it. */
 	order = strcmp(entry->type, "wheel");
 	if (order == 0) {
 		(void)page_wheel_event(page, &pointer, &canceled);
 		return;
 	}
 
-	/* Tells the page of the mouse event, and moves the focus to a press. */
-	(void)page_mouse_event(page, entry->type, &pointer, &canceled);
-	order = strcmp(entry->type, "mousedown");
+	/* The mouse leaves the frame: out and leave for the element it was over. */
+	order = strcmp(entry->type, "leave");
 	if (order == 0) {
-		(void)page_focus_at(page, pointer.x, pointer.y);
+		remote->press_button = -1;
+		(void)page_pointer_mouse(page, PAGE_POINTER_LEAVE, &pointer, &canceled);
 		return;
 	}
 
-	/* Ends the click here unless the button went up. */
+	/* A move: the boundary events, pointermove and mousemove (to the element that captures the pointer, if one does). */
+	order = strcmp(entry->type, "mousemove");
+	if (order == 0) {
+		(void)page_pointer_mouse(page, PAGE_POINTER_MOVE, &pointer, &canceled);
+		return;
+	}
+
+	/* A press: pointerdown and mousedown; it remembers its button and place, and the main button's moves the focus unless it was canceled. */
+	order = strcmp(entry->type, "mousedown");
+	if (order == 0) {
+		(void)page_pointer_mouse(page, PAGE_POINTER_PRESS, &pointer, &canceled);
+		remote->press_button = pointer.button;
+		remote->press_x = pointer.client_x;
+		remote->press_y = pointer.client_y;
+		if (!canceled && pointer.button == BROWSER_BUTTON_PRIMARY)
+			(void)page_focus_at(page, pointer.x, pointer.y);
+		return;
+	}
 	order = strcmp(entry->type, "mouseup");
 	if (order != 0)
 		return;
 
-	/* Clicks where the button went up. */
-	remote_click(remote, &pointer);
+	/* A release is a click when the main button went down nearly there; any release ends the press. */
+	clicked = 0;
+	if (pointer.button == BROWSER_BUTTON_PRIMARY && remote->press_button == pointer.button &&
+	    abs(pointer.client_x - remote->press_x) <= REMOTE_CLICK_SLOP && abs(pointer.client_y - remote->press_y) <= REMOTE_CLICK_SLOP)
+		clicked = 1;
+	remote->press_button = -1;
+
+	/* The release (pointerup and mouseup), then the click unless mouseup was canceled. */
+	(void)page_pointer_mouse(page, PAGE_POINTER_RELEASE, &pointer, &canceled);
+	if (clicked && !canceled)
+		remote_click(remote, &pointer);
 }
 
 /* The click where a button or a finger went up (the pointer's place in the frame's document), which a script may cancel, and what it follows. */
