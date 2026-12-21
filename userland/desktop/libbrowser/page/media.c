@@ -981,6 +981,7 @@ media_fetch_start(
 	struct page_media *media,
 	const char *location)
 {
+	struct net_send send;
 	struct wb_buffer value;
 	struct wb_buffer final;
 	struct page *page;
@@ -1011,7 +1012,12 @@ media_fetch_start(
 				media_element_network(media, MEDIA_NET_DONE);
 			return 0;
 		}
-		error = net_loader_client_send(page_client(page), media->location, NET_FETCH_MEDIA, NULL, media_arrived, media, &media->request);
+		memset(&send, 0, sizeof(send));
+		wb_buffer_init(&final);
+		error = page_referrer_send(page, NULL, &final, &send);
+		if (error == 0)
+			error = net_loader_client_send(page_client(page), media->location, NET_FETCH_MEDIA, &send, media_arrived, media, &media->request);
+		wb_buffer_release(&final);
 		if (error != 0)
 			media_element_fail(media, BIND_MEDIA_ERR_NETWORK, "network error");
 		return 0;
@@ -1731,6 +1737,7 @@ media_range_send(
 	uint64_t last)
 {
 	struct media_fetch *fetch;
+	struct wb_buffer referrer;
 	struct net_send send;
 	char headers[MEDIA_RANGE_HEADERS_MAX];
 	int slot;
@@ -1758,7 +1765,11 @@ media_range_send(
 	memset(&send, 0, sizeof(send));
 	send.method = "GET";
 	send.headers = headers;
-	error = net_loader_client_send(page_client(media->page), media->location, NET_FETCH_MEDIA, &send, media_range_arrived, fetch, &fetch->request);
+	wb_buffer_init(&referrer);
+	error = page_referrer_send(media->page, NULL, &referrer, &send);
+	if (error == 0)
+		error = net_loader_client_send(page_client(media->page), media->location, NET_FETCH_MEDIA, &send, media_range_arrived, fetch, &fetch->request);
+	wb_buffer_release(&referrer);
 	if (error != 0) {
 		fetch->busy = 0;
 		fetch->request = NULL;

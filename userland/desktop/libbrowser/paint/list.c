@@ -812,8 +812,10 @@ paint_clips_push(
 	layout_unit scroll_y)
 {
 	const struct paint_clip *outer;
+	struct paint_clip_round *round;
 	struct paint_clip *inner;
 	float value;
+	int corner;
 
 	/* A clip past the stack's depth is only counted. */
 	if (clips->depth >= PAINT_CLIP_DEPTH) {
@@ -845,11 +847,96 @@ paint_clips_push(
 			inner->bottom = value;
 	}
 
+	/* A clip with rounded corners also cuts by its shape (one past the most kept does not). */
+	if (item->rounded && inner->round_count < PAINT_CLIP_ROUNDS) {
+		round = &inner->round[inner->round_count];
+		round->left = layout_to_px(item->x);
+		round->top = layout_to_px(item->y - scroll_y);
+		round->right = layout_to_px(item->x + item->width);
+		round->bottom = layout_to_px(item->y - scroll_y + item->height);
+		for (corner = 0; corner < 4; corner++) {
+			round->radius[corner][0] = layout_to_px(item->radius[corner][0]);
+			round->radius[corner][1] = layout_to_px(item->radius[corner][1]);
+		}
+		inner->round_count++;
+	}
+
 	/* The same edges on whole pixels (rounded to the nearest), for glyphs. */
 	inner->pixel_left = (int)floorf(inner->left + 0.5f);
 	inner->pixel_top = (int)floorf(inner->top + 0.5f);
 	inner->pixel_right = (int)floorf(inner->right + 0.5f);
 	inner->pixel_bottom = (int)floorf(inner->bottom + 0.5f);
+}
+
+/*
+ * Finds where a rounded clip's row at a height (in pixels) starts and ends:
+ * the curves of the corners beside it at that height.
+ */
+void
+paint_clip_round_span(
+	const struct paint_clip_round *round,
+	float y,
+	float *left,
+	float *right)
+{
+	float inset;
+	float down;
+	int corner;
+	int bottom;
+
+	*left = round->left;
+	*right = round->right;
+	for (corner = 0; corner < 4; corner++) {
+		if (round->radius[corner][0] <= 0.0f || round->radius[corner][1] <= 0.0f)
+			continue;
+		bottom = corner == CSS_BOTTOM_RIGHT || corner == CSS_BOTTOM_LEFT;
+		if (bottom ? y <= round->bottom - round->radius[corner][1] : y >= round->top + round->radius[corner][1])
+			continue;
+		down = bottom ? (y - (round->bottom - round->radius[corner][1])) / round->radius[corner][1] :
+		    (round->top + round->radius[corner][1] - y) / round->radius[corner][1];
+		if (down > 1.0f)
+			down = 1.0f;
+		inset = round->radius[corner][0] * (1.0f - sqrtf(1.0f - down * down));
+		if (corner == CSS_TOP_LEFT || corner == CSS_BOTTOM_LEFT) {
+			if (round->left + inset > *left)
+				*left = round->left + inset;
+		} else if (round->right - inset < *right) {
+			*right = round->right - inset;
+		}
+	}
+}
+
+/*
+ * Measures how much of a pixel the rounded corners of the clips around it
+ * leave (1 with none): the share of the pixel's row at its middle inside
+ * every clip's curves (where all of them overlap), as a rounded box's rows are
+ * drawn.
+ */
+float
+paint_clip_cover(
+	const struct paint_clip *clip,
+	int x,
+	int y)
+{
+	float low;
+	float high;
+	float from;
+	float to;
+	int index;
+
+	/* The span the clips all hold on the pixel's row. */
+	low = (float)x;
+	high = (float)x + 1.0f;
+	for (index = 0; index < clip->round_count; index++) {
+		paint_clip_round_span(&clip->round[index], (float)y + 0.5f, &from, &to);
+		if (from > low)
+			low = from;
+		if (to < high)
+			high = to;
+	}
+	if (high <= low)
+		return 0.0f;
+	return high - low;
 }
 
 /*
@@ -4059,6 +4146,7 @@ list_scale(
 	float scale_y;
 	size_t index;
 	size_t glyph;
+	int corner;
 
 	/* Only a block with content and a plain scale, about its origin in the document. */
 	if (!layout_paint_scale(box, &scale_x, &scale_y, &origin_x, &origin_y))
@@ -4094,6 +4182,12 @@ list_scale(
 		}
 		item->width = (layout_unit)((float)item->width * scale_x);
 		item->height = (layout_unit)((float)item->height * scale_y);
+		if (item->rounded) {
+			for (corner = 0; corner < 4; corner++) {
+				item->radius[corner][0] = (layout_unit)((float)item->radius[corner][0] * scale_x);
+				item->radius[corner][1] = (layout_unit)((float)item->radius[corner][1] * scale_y);
+			}
+		}
 	}
 }
 
@@ -4164,84 +4258,22 @@ list_layer_scale(
 }
 
 /*
- * Finds a box's border box with its corners' radii in layout units (a
- * percentage of the border box's width or height), shrunk together when
- * two radii on a side would overlap.  Reports whether any corner is round.
+ * Finds a box's border box with its corners' radii in layout units
+ * (layout_border_radii).  Reports whether any corner is round.
  */
 static int
 list_border_shape(
 	const struct layout_box *box,
 	struct list_shape *shape)
 {
-	const struct css_length *length;
-	layout_unit whole;
-	float factor;
-	float room;
-	int corner;
-	int axis;
-	int round;
-
 	/* The border box. */
 	shape->x = box->x;
 	shape->y = box->y;
 	shape->width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 	shape->height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
 
-	/* Each radius: pixels, or a percentage of the width (horizontal) or the height (vertical). */
-	round = 0;
-	for (corner = 0; corner < 4; corner++) {
-		for (axis = 0; axis < 2; axis++) {
-			length = &box->style->radius[corner][axis];
-			whole = shape->width;
-			if (axis == 1)
-				whole = shape->height;
-			shape->radius[corner][axis] = 0;
-			if (length->unit == CSS_UNIT_PX)
-				shape->radius[corner][axis] = layout_from_px(length->value);
-			if (length->unit == CSS_UNIT_PERCENT)
-				shape->radius[corner][axis] = (layout_unit)((float)whole * length->value / 100.0f) + layout_from_px(length->offset);
-			if (shape->radius[corner][axis] < 0)
-				shape->radius[corner][axis] = 0;
-		}
-
-		/* A corner is round only when both of its radii are. */
-		if (shape->radius[corner][0] == 0 || shape->radius[corner][1] == 0) {
-			shape->radius[corner][0] = 0;
-			shape->radius[corner][1] = 0;
-		} else {
-			round = 1;
-		}
-	}
-
-	/* A square box needs no shape. */
-	if (!round)
-		return 0;
-
-	/* The radii shrink by the same factor until no two on a side overlap. */
-	factor = 1.0f;
-	room = (float)shape->width / (float)(shape->radius[CSS_TOP_LEFT][0] + shape->radius[CSS_TOP_RIGHT][0] + 1);
-	if (room < factor)
-		factor = room;
-	room = (float)shape->width / (float)(shape->radius[CSS_BOTTOM_LEFT][0] + shape->radius[CSS_BOTTOM_RIGHT][0] + 1);
-	if (room < factor)
-		factor = room;
-	room = (float)shape->height / (float)(shape->radius[CSS_TOP_LEFT][1] + shape->radius[CSS_BOTTOM_LEFT][1] + 1);
-	if (room < factor)
-		factor = room;
-	room = (float)shape->height / (float)(shape->radius[CSS_TOP_RIGHT][1] + shape->radius[CSS_BOTTOM_RIGHT][1] + 1);
-	if (room < factor)
-		factor = room;
-
-	/* Applies the factor to every radius. */
-	if (factor < 1.0f) {
-		for (corner = 0; corner < 4; corner++) {
-			shape->radius[corner][0] = (layout_unit)((float)shape->radius[corner][0] * factor);
-			shape->radius[corner][1] = (layout_unit)((float)shape->radius[corner][1] * factor);
-		}
-	}
-
-	/* The box has round corners. */
-	return 1;
+	/* Its corners. */
+	return layout_border_radii(box, shape->radius);
 }
 
 /*
@@ -4641,6 +4673,10 @@ list_clip(
 	item.y = box->y + box->border[CSS_TOP];
 	item.width = box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT];
 	item.height = box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
+
+	/* Clipped on both axes, the padding box's rounded corners cut too. */
+	if (item.open == 0U && layout_padding_radii(box, item.radius))
+		item.rounded = 1;
 	error = wb_vector_push(&walk->list->items, &item);
 	if (error != 0)
 		walk->error = error;

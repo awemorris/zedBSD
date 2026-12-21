@@ -1870,6 +1870,10 @@ scope_visit_class(
 	if (constructor == NULL)
 		constructor = scope_default_constructor(compiler, node);
 	node->third = constructor;
+
+	/* The class's source text is its constructor's. */
+	constructor->offset = node->offset;
+	constructor->end = node->end;
 	info = scope_function(compiler, inner, constructor, 0);
 	info->class_node = node;
 

@@ -191,13 +191,21 @@ instance_make(
 		return ENOMEM;
 	}
 
-	/* Records the cache limit and starts the list of storage areas. */
+	/* Records the cache limit and starts the list of storage areas, with its lock. */
 	made->cache_limit = cache_limit;
 	wb_vector_init(&made->storage_areas, sizeof(void *));
+	error = wb_mutex_init(&made->storage_lock);
+	if (error != 0) {
+		free(made);
+		if (storage != NULL && storage->close != NULL)
+			storage->close(storage_context);
+		return error;
+	}
 
 	/* Its storage thread over the backend; on failure the backend is the caller's to close (storage/queue.h). */
 	error = wb_storage_queue_open(storage, storage_context, &made->queue);
 	if (error != 0) {
+		wb_mutex_destroy(&made->storage_lock);
 		free(made);
 		if (storage != NULL && storage->close != NULL)
 			storage->close(storage_context);
@@ -208,6 +216,7 @@ instance_make(
 	error = net_cookie_jar_open(made->queue, &made->cookies);
 	if (error != 0) {
 		wb_storage_queue_close(made->queue);
+		wb_mutex_destroy(&made->storage_lock);
 		free(made);
 		return error;
 	}
@@ -218,6 +227,7 @@ instance_make(
 		if (error != 0) {
 			net_cookie_jar_close(made->cookies);
 			wb_storage_queue_close(made->queue);
+			wb_mutex_destroy(&made->storage_lock);
 			free(made);
 			return error;
 		}
@@ -243,5 +253,6 @@ instance_free(
 	net_cookie_jar_close(instance->cookies);
 	page_storage_release(&instance->storage_areas);
 	wb_vector_release(&instance->storage_areas);
+	wb_mutex_destroy(&instance->storage_lock);
 	free(instance);
 }

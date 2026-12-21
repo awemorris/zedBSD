@@ -327,6 +327,8 @@ compile_program(
 		compiler->eval_record = site->record;
 	}
 	compiler->scoped = program->scoped;
+	compiler->source = program->source;
+	compiler->source_length = program->source_length;
 
 	/* The constants of the code being written are the collector's to see. */
 	status = vm_heap_add_tracer(realm->heap, compile_trace, compiler);
@@ -2057,8 +2059,12 @@ compile_trace(
 	vm_value *constant;
 	size_t index;
 
-	/* Each function being compiled, from the innermost outwards. */
+	/* The source string the finished code units share. */
 	compiler = context;
+	if (compiler->source_string != NULL)
+		vm_heap_mark(heap, &compiler->source_string->cell);
+
+	/* Each function being compiled, from the innermost outwards. */
 	for (fc = compiler->current; fc != NULL; fc = fc->parent) {
 		if (fc->released)
 			continue;

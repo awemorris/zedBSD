@@ -2495,6 +2495,11 @@ remote_show(
 	if (remote->tally != NULL)
 		page_set_frame_tally(made, remote->tally);
 	bind_window_set_remote(made->window, &remote_child_calls, remote, 1, parent_is_top);
+	error = bind_window_set_embedder_origins(made->window, (const char *)made->embedder_origins.data, made->embedder_origins.length);
+	if (error != 0) {
+		page_destroy(made);
+		return;
+	}
 	remote_seen_give(remote, made, 0);
 	remote->own = made;
 	remote->told = 0;

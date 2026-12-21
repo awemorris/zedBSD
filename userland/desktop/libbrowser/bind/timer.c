@@ -333,12 +333,16 @@ bind_timers_trace(
 		timer = wb_vector_at(&window->timers, index);
 		vm_heap_mark_value(heap, timer->callback);
 		vm_heap_mark_value(heap, timer->arguments);
+		if (timer->incumbent != NULL && timer->incumbent->managed)
+			vm_heap_mark(heap, &timer->incumbent->cell);
 	}
 
 	/* The callbacks of the rendering update that is running. */
 	for (index = 0; index < window->frame_callbacks.count; index++) {
 		timer = wb_vector_at(&window->frame_callbacks, index);
 		vm_heap_mark_value(heap, timer->callback);
+		if (timer->incumbent != NULL && timer->incumbent->managed)
+			vm_heap_mark(heap, &timer->incumbent->cell);
 	}
 
 	/* Succeeded: every queued timer participates in this collection. */
@@ -501,6 +505,7 @@ bind_request_animation_frame(
 	timer.sequence = window->next_sequence;
 	timer.callback = callback;
 	timer.arguments = VM_VALUE_UNDEFINED;
+	timer.incumbent = vm_incumbent_realm(realm->heap);
 
 	/* Registers the completed animation timer before consuming its sequence numbers. */
 	status = wb_vector_push(&window->timers, &timer);
@@ -645,6 +650,7 @@ timer_add(
 	timer.sequence = window->next_sequence;
 	timer.callback = callback;
 	timer.arguments = arguments;
+	timer.incumbent = vm_incumbent_realm(realm->heap);
 
 	/* Publishes the completed timer before consuming its identifiers. */
 	status = wb_vector_push(&window->timers, &timer);
@@ -1015,6 +1021,7 @@ timer_run(
 	struct wb_units source;
 	vm_value arguments[TIMER_ARGUMENTS_MAX];
 	vm_value returned;
+	struct vm_incumbent_saved saved;
 	unsigned count;
 	int is_string;
 	int status;
@@ -1062,7 +1069,11 @@ timer_run(
 	 * could not report is said and the timer's microtasks still run; running
 	 * out of memory or a request to end stops.
 	 */
+	if (timer->incumbent != NULL)
+		vm_incumbent_enter(realm->heap, timer->incumbent, &saved);
 	status = vm_call(realm, timer->callback, vm_value_cell(realm->global), arguments, count, &returned);
+	if (timer->incumbent != NULL)
+		vm_incumbent_leave(realm->heap, &saved);
 	status = bind_callback_status(window, status, timer->animation ? "an animation frame" : "a timer");
 	if (status != 0)
 		return status;

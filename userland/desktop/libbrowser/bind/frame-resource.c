@@ -58,6 +58,37 @@ bind_document_url(
 }
 
 /*
+ * Writes into out the URL of the document a request made by window is sent
+ * from: the window's document, or for an about:srcdoc one the document its
+ * frame is in.  Nothing is written when the window has no document of a
+ * known origin (NULL, opaque, or its frame's parent gone).
+ */
+int
+bind_window_referrer_url(
+	struct bind_window *window,
+	struct wb_buffer *out)
+{
+	struct bind_window *current;
+	int error;
+
+	current = window;
+	if (current == NULL || current->opaque)
+		return 0;
+	for (;;) {
+		wb_buffer_clear(out);
+		error = bind_document_url(current->document, 0, out);
+		if (error != 0 || !current->owned || current->frame == NULL || strncmp(wb_buffer_string(out), "about:srcdoc", 12U) != 0)
+			break;
+		current = current->frame->node.document->view;
+		if (current == NULL || current->detached || current->opaque) {
+			wb_buffer_clear(out);
+			break;
+		}
+	}
+	return error;
+}
+
+/*
  * Reports child location components from its actual owned resource URL.
  */
 int
@@ -300,6 +331,9 @@ bind_frame_install(
 		host.cookie_get = parent->host.cookie_get;
 		host.cookie_set = parent->host.cookie_set;
 
+		/* Its Web Storage is the page's too, the areas of its document's origin. */
+		host.storage = parent->host.storage;
+
 		/* Where frames have threads of their own, its frames get threads too. */
 		if (parent->host.frame_attach != NULL) {
 			host.frame_attach = parent->host.frame_attach;
@@ -388,6 +422,7 @@ bind_frame_install(
 /*
  * Makes the origin of a frame's document made from a resource: an opaque one for a sandbox without allow-same-origin,
  * the parent's own for an initial about:blank or an about:srcdoc document, and the one its URL names for any other.
+ * The cookie walk of document.c (document_cookie_window) follows the same rule, so a change here is a change there too.
  */
 static int
 frame_document_origin(

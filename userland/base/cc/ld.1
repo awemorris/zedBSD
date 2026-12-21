@@ -162,6 +162,14 @@ the sections named
 .B .data.rel.ro
 and the thread-local, initialization and termination sections go to their
 own.
+The members of
+.B .init_array
+and
+.B .fini_array
+are in the order of the priority that a section name such as
+.BI .init_array. N
+carries, the lowest first, then the members without a priority; members of
+the same priority keep the order of the inputs.
 A section whose name is a C identifier keeps its name and its permissions, so
 that the symbols
 .BI __start_ name
@@ -579,6 +587,10 @@ The start of the dynamic section (not in a static executable).
 .TP
 .B __ehdr_start
 The address of the ELF header.
+.TP
+.B __dso_handle
+The address of the ELF header, which the C++ run-time uses to name the
+output that registers a destructor.
 .TP
 .B __preinit_array_start
 .TQ

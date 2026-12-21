@@ -36,6 +36,7 @@ static const char *const lk_synthetic_names[] = {
 	".TOC.",
 	"_DYNAMIC",
 	"__ehdr_start",
+	"__dso_handle",
 	"__preinit_array_start",
 	"__preinit_array_end",
 	"__init_array_start",
