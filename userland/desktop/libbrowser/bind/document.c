@@ -57,7 +57,8 @@ static int document_create_comment(struct vm_realm *realm, vm_value this_value, 
 static int document_create_fragment(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_element_from_point(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_elements_from_point(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int document_cookie_window(struct dom_document *document, struct bind_window **window, struct wb_buffer *url);
+static int document_cookie_window(struct dom_document *document, struct bind_window **window, int *opaque, struct wb_buffer *url);
+static int document_cookie_refuse(struct vm_realm *realm, struct dom_document *document, const char *action);
 static int document_cookie_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_cookie_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_url(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1553,13 +1554,14 @@ bind_document_fonts_settle(
 /*
  * Finds whose cookies a document has: *window the window that shows it, whose host keeps them, and url the URL they
  * are for, left empty for the page's own document (the host's own URL).  *window is NULL when it has none: no window
- * shows it (it was made by a script, or its frame went), or its origin is opaque.  An about:blank or about:srcdoc
- * document has those of the document whose origin it takes.  0 or ENOMEM.
+ * shows it (it was made by a script, or its frame went), or its origin is opaque, when *opaque is also set.  An
+ * about:blank or about:srcdoc document has those of the document whose origin it takes.  0 or ENOMEM.
  */
 static int
 document_cookie_window(
 	struct dom_document *document,
 	struct bind_window **window,
+	int *opaque,
 	struct wb_buffer *url)
 {
 	struct bind_window *current;
@@ -1568,10 +1570,15 @@ document_cookie_window(
 
 	/* The window that shows the document, walked up while the document takes its parent's origin. */
 	*window = NULL;
+	*opaque = 0;
 	current = document->view;
 	for (;;) {
-		if (current == NULL || current->detached || current->opaque)
+		if (current == NULL || current->detached)
 			return 0;
+		if (current->opaque) {
+			*opaque = 1;
+			return 0;
+		}
 		if (!current->owned)
 			break;
 		wb_buffer_clear(url);
@@ -1591,8 +1598,45 @@ document_cookie_window(
 }
 
 /*
+ * Throws the SecurityError a document of an opaque origin gets for touching its cookies, which it has none of.
+ * action names the access ("read the 'cookie' property from" or "set the 'cookie' property on").
+ */
+static int
+document_cookie_refuse(
+	struct vm_realm *realm,
+	struct dom_document *document,
+	const char *action)
+{
+	struct bind_window *window;
+	struct wb_buffer url;
+	const char *reason;
+	char message[256];
+	int status;
+
+	/* Why it has none: its sandbox, its data: URL, or another opaque origin. */
+	window = document->view;
+	reason = "Access is denied for this document.";
+	if (window != NULL && (window->sandbox & BIND_SANDBOX_ORIGIN) != 0) {
+		reason = "The document is sandboxed and lacks the 'allow-same-origin' flag.";
+	} else {
+		wb_buffer_init(&url);
+		status = bind_document_url(document, 0, &url);
+		if (status == 0 && strncmp(wb_buffer_string(&url), "data:", 5U) == 0)
+			reason = "Cookies are disabled inside 'data:' URLs.";
+		wb_buffer_release(&url);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: the error is thrown. */
+	snprintf(message, sizeof(message), "Failed to %s 'Document': %s", action, reason);
+	return bind_throw_dom(realm, "SecurityError", message);
+}
+
+/*
  * Reports the cookies a script may see for the document's URL, as the
- * host keeps them ("a=b; c=d", or the empty string) (cookie).
+ * host keeps them ("a=b; c=d", or the empty string) (cookie).  A
+ * document of an opaque origin gets a SecurityError.
  */
 static int
 document_cookie_get(
@@ -1607,6 +1651,7 @@ document_cookie_get(
 	struct wb_buffer url;
 	struct wb_buffer text;
 	struct vm_string *string;
+	int opaque;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -1620,7 +1665,9 @@ document_cookie_get(
 	/* The host writes the cookies of the document's URL. */
 	wb_buffer_init(&url);
 	wb_buffer_init(&text);
-	status = document_cookie_window(document, &window, &url);
+	status = document_cookie_window(document, &window, &opaque, &url);
+	if (status == 0 && opaque)
+		status = document_cookie_refuse(realm, document, "read the 'cookie' property from");
 	if (status == 0 && window != NULL && window->host.cookie_get != NULL)
 		status = window->host.cookie_get(window->host.context, url.length != 0 ? wb_buffer_string(&url) : NULL, url.length, &text);
 	wb_buffer_release(&url);
@@ -1640,7 +1687,7 @@ document_cookie_get(
 	return 0;
 }
 
-/* Sets one cookie of the document's URL, written as a Set-Cookie header would be (cookie). */
+/* Sets one cookie of the document's URL, written as a Set-Cookie header would be (cookie); a SecurityError for an opaque origin. */
 static int
 document_cookie_set(
 	struct vm_realm *realm,
@@ -1654,6 +1701,7 @@ document_cookie_set(
 	struct vm_string *value;
 	struct wb_buffer url;
 	struct wb_buffer text;
+	int opaque;
 	int status;
 
 	/* The document. */
@@ -1667,9 +1715,11 @@ document_cookie_set(
 	if (status != 0)
 		return status;
 
-	/* A document without cookies, or a host that keeps none, drops it. */
+	/* A document of an opaque origin is refused; one without cookies, or a host that keeps none, drops it. */
 	wb_buffer_init(&url);
-	status = document_cookie_window(document, &window, &url);
+	status = document_cookie_window(document, &window, &opaque, &url);
+	if (status == 0 && opaque)
+		status = document_cookie_refuse(realm, document, "set the 'cookie' property on");
 	if (status != 0 || window == NULL || window->host.cookie_set == NULL) {
 		wb_buffer_release(&url);
 		return status;
