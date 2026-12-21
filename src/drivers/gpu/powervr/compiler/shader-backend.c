@@ -265,7 +265,8 @@ struct backend_select {
 
 static int liveness(const struct powervr_ir_shader *shader, struct shader_backend *backend);
 static void note_reference(struct shader_backend *backend, unsigned value, unsigned at, unsigned is_definition);
-static int allocate(const struct powervr_ir_shader *shader, struct shader_backend *backend);
+static unsigned temporaries_limit(const struct powervr_ir_shader *shader, const struct powervr_shader_program *program);
+static int allocate(const struct powervr_ir_shader *shader, struct shader_backend *backend, unsigned limit);
 static void compact_temporaries(struct powervr_shader_program *program, struct shader_backend *backend);
 static void propagate_copies(struct powervr_ir_shader *shader);
 static void coalesce_copies(struct powervr_ir_shader *shader);
@@ -391,6 +392,7 @@ shader_backend_build(
 	unsigned access;
 	unsigned at;
 	unsigned index;
+	unsigned limit;
 	int overlaps;
 	int error;
 
@@ -410,7 +412,8 @@ shader_backend_build(
 	error = liveness(shader, backend);
 	if (error != 0)
 		return error;
-	error = allocate(shader, backend);
+	limit = temporaries_limit(shader, program);
+	error = allocate(shader, backend, limit);
 	if (error != 0)
 		return error;
 
@@ -445,7 +448,7 @@ shader_backend_build(
 				backend->temps = program->outputs[index].reg + 4U;
 		}
 	}
-	if (backend->temps > SHADER_MACHINE_TEMPORARIES)
+	if (backend->temps > limit)
 		return ENOSPC;
 
 	/* Starts the execution mask counter when the shader branches. */
@@ -3848,15 +3851,39 @@ note_reference(
 }
 
 /*
+ * The most temporaries a program may use: SHADER_MACHINE_TEMPORARIES,
+ * or SHADER_TEMPORARIES_BARRIER for a compute program that waits at a
+ * barrier (a workgroup of several tasks needs all of them resident).
+ */
+static unsigned
+temporaries_limit(
+	const struct powervr_ir_shader *shader,
+	const struct powervr_shader_program *program)
+{
+	unsigned at;
+
+	if (program->stage != POWERVR_SHADER_COMPUTE)
+		return SHADER_MACHINE_TEMPORARIES;
+	for (at = 0; at < shader->instruction_count; at++) {
+		if (shader->instructions[at].opcode == POWERVR_IR_MUTEX &&
+		    shader->instructions[at].immediate == POWERVR_IR_MUTEX_BARRIER)
+			return SHADER_TEMPORARIES_BARRIER;
+	}
+	return SHADER_MACHINE_TEMPORARIES;
+}
+
+/*
  * Gives each value temporaries for its span: the lowest run of free
  * temporaries wide enough, freed after the span's last instruction.
+ * It uses at most limit temporaries.
  */
 static int
 allocate(
 	const struct powervr_ir_shader *shader,
-	struct shader_backend *backend)
+	struct shader_backend *backend,
+	unsigned limit)
 {
-	uint32_t busy_until[SHADER_MACHINE_TEMPORARIES];
+	uint32_t *busy_until;
 	unsigned at;
 	unsigned value;
 	unsigned reg;
@@ -3865,6 +3892,7 @@ allocate(
 	unsigned found;
 
 	/* Every temporary past the back end's own is free. */
+	busy_until = backend->free_after;
 	for (reg = 0; reg < SHADER_MACHINE_TEMPORARIES; reg++)
 		busy_until[reg] = 0;
 
@@ -3881,7 +3909,7 @@ allocate(
 			if (backend->sample_half[value] != 0)
 				width = 2;
 			found = 0;
-			for (reg = TEMP_FIRST_VALUE; reg + width <= SHADER_MACHINE_TEMPORARIES; reg++) {
+			for (reg = TEMP_FIRST_VALUE; reg + width <= limit; reg++) {
 				for (word = 0; word < width; word++) {
 					if (busy_until[reg + word] != 0 && busy_until[reg + word] >= at + 1U)
 						break;

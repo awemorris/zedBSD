@@ -47,9 +47,25 @@
 #define SHADER_SPIRV_DEPTH		32U
 #define SHADER_SPIRV_CALL_DEPTH		2U
 
-/* The most machine operations, temporaries and labels of the back end. */
+/*
+ * The most machine operations and temporaries of the back end.
+ *
+ * A task's issue holds its temporaries in a 6-bit field of blocks of
+ * four (a compute task's one more than its program's), so 248, the
+ * largest multiple of four whose one more still fits, is the most a
+ * program may use.  A workgroup of more than one task that waits at a
+ * barrier needs every one of its tasks to hold its temporaries at once,
+ * so a program with a barrier keeps to the smaller
+ * SHADER_TEMPORARIES_BARRIER.
+ *
+ * Values referenced:
+ * Mesa 26.2.5 src/imagination/vulkan/pds/pvr_rogue_pds_defs.h
+ * (PVR_ROGUE_PDSINST_DOUT_FIELDS_DOUTU_SRC0_TEMPS_ALIGNSIZE 4 and
+ * _TEMPS_MASK 0x3f).
+ */
 #define SHADER_MACHINE_OPERATIONS	4096U
-#define SHADER_MACHINE_TEMPORARIES	96U
+#define SHADER_MACHINE_TEMPORARIES	248U
+#define SHADER_TEMPORARIES_BARRIER	96U
 
 /*
  * What one SPIR-V id stands for while the reader works.
@@ -310,7 +326,7 @@ struct shader_backend {
 	uint32_t first_use[POWERVR_IR_VALUES];
 	uint32_t last_use[POWERVR_IR_VALUES];
 	uint32_t uses[POWERVR_IR_VALUES];
-	uint32_t free_after[SHADER_MACHINE_TEMPORARIES];
+	uint32_t free_after[SHADER_MACHINE_TEMPORARIES];	/* per temporary, the instruction after which it is free (allocate) */
 	uint32_t temps;
 	uint32_t control_flow;
 	const uint32_t *inline_values;
