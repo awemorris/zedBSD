@@ -1535,6 +1535,7 @@ element_finalize(
 	element = (struct dom_element *)cell;
 	free(element->attributes);
 	free(element->child_initiator);
+	free(element->child_referrer);
 	if (element->frame_session_free != NULL)
 		element->frame_session_free(element->frame_session);
 	free(element->transitions);

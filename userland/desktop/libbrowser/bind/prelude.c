@@ -309,7 +309,12 @@ prelude_set_url(
 	return 0;
 }
 
-/* navigateFrame(url): points the window's own frame at the URL; whether it is a frame (a top-level window is not). */
+/*
+ * navigateFrame(url, policy, source): points the window's own frame at the URL; whether it is a frame (a top-level
+ * window is not).  The navigation carries the URL of the document of source (the element that started it; else the
+ * window whose script asked) as its referrer, under the referrer policy the hyperlink named (a token; else that
+ * document's).
+ */
 static int
 prelude_navigate_frame(
 	struct vm_realm *realm,
@@ -320,8 +325,12 @@ prelude_navigate_frame(
 {
 	struct bind_window *window;
 	const struct bind_window *navigator;
+	const struct bind_window *source;
+	const struct dom_node *node;
 	struct wb_buffer location;
 	struct wb_buffer referrer;
+	struct wb_buffer token;
+	int policy;
 	int present;
 	int started;
 	int status;
@@ -338,22 +347,50 @@ prelude_navigate_frame(
 		return status;
 	}
 
-	/* The frame loads it at its next scan (a frame of another agent asks its parent's agent to load it, as its script's own navigation does). */
-	started = 0;
+	/* The hyperlink's referrer policy, if it named a known one. */
+	policy = 0;
+	wb_buffer_init(&token);
+	status = prelude_utf8_argument(args, count, 1, &token, &present);
+	if (status == 0 && present)
+		policy = net_referrer_policy_parse(wb_buffer_string(&token), token.length, NET_REFERRER_PARSE_TOKEN);
+	wb_buffer_release(&token);
+	if (status != 0) {
+		wb_buffer_release(&location);
+		return status;
+	}
+
+	/* The window that started it (the document of the element that did, else the window whose script asked), and the referrer policy it is under. */
 	navigator = window;
 	if (window->navigation_depth != 0U && window->navigator != NULL)
 		navigator = window->navigator;
-	if (window->frame == NULL && window->remote_session != NULL && !window->detached) {
-		wb_buffer_init(&referrer);
-		status = navigator != window ? bind_window_referrer_url(navigator, &referrer) : 0;
-		if (status == 0)
-			status = bind_window_request_navigation(window, navigator != window ? bind_window_origin(navigator) : NULL,
-			    wb_buffer_string(&referrer), navigator != window ? bind_window_referrer_policy(navigator) : 0, wb_buffer_string(&location), 0);
+	node = bind_node_of(js_argument(args, count, 2));
+	source = node != NULL && node->document != NULL ? node->document->view : NULL;
+	if (source == NULL)
+		source = navigator;
+	if (policy == 0)
+		policy = bind_window_referrer_policy(source);
+	if (policy == 0)
+		policy = NET_REFERRER_STRICT_ORIGIN_WHEN_CROSS_ORIGIN;
+
+	/* The frame loads it at its next scan (a frame of another agent asks its parent's agent to load it, as its script's own navigation does). */
+	started = 0;
+	wb_buffer_init(&referrer);
+	status = bind_window_referrer_url(source, &referrer);
+	if (status != 0) {
 		wb_buffer_release(&referrer);
+		wb_buffer_release(&location);
+		return status;
+	}
+	if (window->frame == NULL && window->remote_session != NULL && !window->detached) {
+		status = bind_window_request_navigation(window, navigator != window ? bind_window_origin(navigator) : NULL,
+		    wb_buffer_string(&referrer), policy, wb_buffer_string(&location), 0);
+		if (status == 0 && navigator == window)
+			window->top_navigation_policy = policy;
 		started = status == 0;
 	} else {
-		status = bind_frame_navigate(window, bind_window_origin(navigator), wb_buffer_string(&location), location.length, &started);
+		status = bind_frame_navigate(window, bind_window_origin(navigator), wb_buffer_string(&referrer), policy, wb_buffer_string(&location), location.length, &started);
 	}
+	wb_buffer_release(&referrer);
 	wb_buffer_release(&location);
 	if (status != 0)
 		return status;
@@ -2433,6 +2470,7 @@ prelude_frame_find(
 	struct bind_frame_found found;
 	struct bind_window *source;
 	struct wb_buffer location;
+	struct wb_buffer referrer;
 	vm_value name;
 	int present;
 	int started;
@@ -2461,8 +2499,14 @@ prelude_frame_find(
 	wb_buffer_init(&location);
 	status = prelude_utf8_argument(args, count, 2, &location, &present);
 	started = 0;
-	if (status == 0 && present)
-		status = bind_frame_navigate(found.window, bind_window_origin(source), wb_buffer_string(&location), location.length, &started);
+	if (status == 0 && present) {
+		wb_buffer_init(&referrer);
+		status = bind_window_referrer_url(source, &referrer);
+		if (status == 0)
+			status = bind_frame_navigate(found.window, bind_window_origin(source), wb_buffer_string(&referrer), bind_window_referrer_policy(source),
+			    wb_buffer_string(&location), location.length, &started);
+		wb_buffer_release(&referrer);
+	}
 	wb_buffer_release(&location);
 	if (status == 0 && started)
 		status = prelude_flag_set(realm, js_argument(args, count, 1), "navigated");
@@ -5750,7 +5794,7 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setURL", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "navigateFrame", 1, prelude_navigate_frame, NULL, &function);
+		status = js_builtin_function(realm, "navigateFrame", 3, prelude_navigate_frame, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "navigateFrame", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)

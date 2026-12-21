@@ -106,6 +106,9 @@ struct remote_entry {
 	/* The response's header lines, which its Content-Security-Policies are read from (NULL for none). */
 	char *headers;
 	size_t headers_length;
+	/* The URL of the document the response's request was sent from (NULL: none) and the referrer policy it was sent under. */
+	char *referrer;
+	int referrer_policy;
 	/* The frame's target name (a response). */
 	char *name;
 	struct bind_tape tape;
@@ -348,7 +351,8 @@ static void remote_before_unload_run(struct view_remote *remote, struct vm_agent
 static void remote_unload_answer(struct view_remote *remote, uint64_t serial);
 static void remote_terminate(struct view_remote *remote, uint32_t task);
 static void remote_set_agent(struct view_remote *remote, struct vm_agent *agent);
-static int remote_navigate_self(struct view_remote *remote, const char *url, int replace, const struct bind_origin *initiator);
+static int remote_navigate_self(struct view_remote *remote, const char *url, int replace, const struct bind_origin *initiator, const char *referrer, int referrer_policy);
+static int remote_navigate_own(struct view_remote *remote, const char *url);
 static char *remote_strdup(const char *text, size_t length);
 
 /* How the windows of the view's agent reach the frames (an iframe's proxy). */
@@ -566,9 +570,12 @@ view_remotes_load(
 		entry.headers = remote_strdup(response->headers, response->headers_length);
 		entry.headers_length = response->headers_length;
 	}
+	if (response->referrer != NULL)
+		entry.referrer = remote_strdup(response->referrer, strlen(response->referrer));
+	entry.referrer_policy = response->referrer_policy;
 	bind_tape_init(&entry.tape);
 	if (entry.url == NULL || entry.mime == NULL || entry.body == NULL || entry.ancestor_urls == NULL || entry.ancestor_origins == NULL || (response->name != NULL && entry.name == NULL) ||
-	    (response->headers != NULL && response->headers_length != 0 && entry.headers == NULL)) {
+	    (response->headers != NULL && response->headers_length != 0 && entry.headers == NULL) || (response->referrer != NULL && entry.referrer == NULL)) {
 		remote_entry_free(&entry);
 		return ENOMEM;
 	}
@@ -1203,7 +1210,7 @@ view_remotes_deliver(
 		case REMOTE_UP_NAVIGATE:
 			remote_initiator(up->origin, &initiator);
 			if (up->target == BIND_REMOTE_CHILD)
-				error = page_remote_navigate(remote->page, element, &initiator, up->url);
+				error = page_remote_navigate(remote->page, element, &initiator, up->referrer, up->referrer_policy, up->url);
 			else if (window != NULL)
 				error = bind_window_request_navigation(window, &initiator, up->referrer, up->referrer_policy, up->url, up->replace);
 			break;
@@ -1610,7 +1617,9 @@ remote_navigate(
 	struct view_remotes *remotes;
 	struct view_remote *remote;
 	struct dom_element *element;
+	struct wb_buffer referrer;
 	struct page *page;
+	int error;
 
 	UNUSED_PARAMETER(replace);
 
@@ -1627,7 +1636,13 @@ remote_navigate(
 	wb_mutex_unlock(&remotes->lock);
 	if (element == NULL || page == NULL)
 		return ENOENT;
-	return page_remote_navigate(page, element, from != NULL ? bind_window_origin(from) : NULL, url);
+	wb_buffer_init(&referrer);
+	error = from != NULL ? bind_window_referrer_url(from, &referrer) : 0;
+	if (error == 0)
+		error = page_remote_navigate(page, element, from != NULL ? bind_window_origin(from) : NULL, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL,
+		    from != NULL ? bind_window_referrer_policy(from) : 0, url);
+	wb_buffer_release(&referrer);
+	return error;
 }
 
 /* What a proxy of the view's agent asks of a frame: whether it ended, how many frames its document has. */
@@ -2860,6 +2875,7 @@ remote_entry_free(
 	free(entry->ancestor_urls);
 	free(entry->ancestor_origins);
 	free(entry->headers);
+	free(entry->referrer);
 	bind_tape_release(&entry->tape);
 	free(entry->origin);
 	free(entry->target);
@@ -3200,6 +3216,9 @@ remote_show(
 
 	/* The Content-Security-Policies of its response's headers, before its first script runs. */
 	error = page_policy_install(made->window, entry->headers, entry->headers_length, entry->url);
+	if (error == 0)
+		error = page_set_referrer(made, entry->referrer, entry->referrer_policy, entry->url);
+
 	/* The frame's history, which the document takes as it is made (its URL and origin are the response's). */
 	if (error == 0)
 		error = page_note_location(made, entry->url);
@@ -3310,7 +3329,7 @@ remote_input(
 	found = 0;
 	error = page_click_control(page, pointer.x, pointer.y, &href, &found);
 	if (error == 0 && found && href.length != 0)
-		(void)remote_navigate_self(remote, wb_buffer_string(&href), 0, NULL);
+		(void)remote_navigate_own(remote, wb_buffer_string(&href));
 	wb_buffer_release(&href);
 
 	/* The link the click landed in, by the frame's own window's activation. */
@@ -3355,30 +3374,63 @@ remote_script_navigation(
 	struct view_remote *remote)
 {
 	struct bind_origin initiator;
+	struct wb_buffer referrer;
 	char *location;
 	int foreign;
+	int given;
 	int replace;
 	int policy;
 
-	/* The request, and the window whose script asked when it was another's. */
+	/* The request, and the window whose script asked when it was another's (its referrer is taken before the request is). */
 	foreign = bind_navigation_initiator(remote->own->window, &initiator);
+	wb_buffer_init(&referrer);
+	given = bind_navigation_referrer(remote->own->window, &referrer);
 	location = bind_take_navigation(remote->own->window, &replace, &policy);
-	if (location == NULL)
+	if (location == NULL) {
+		wb_buffer_release(&referrer);
 		return;
-	(void)remote_navigate_self(remote, location, replace, foreign ? &initiator : NULL);
+	}
+
+	/* The document of the window that asked is the referrer, else this frame's own. */
+	if (!given)
+		(void)bind_window_referrer_url(remote->own->window, &referrer);
+	if (policy == 0)
+		policy = bind_window_referrer_policy(remote->own->window);
+	(void)remote_navigate_self(remote, location, replace, foreign ? &initiator : NULL, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL, policy);
+	wb_buffer_release(&referrer);
 	free(location);
+}
+
+/* Asks the frame's parent to load a URL into the iframe as the frame's own document's navigation, which that document is the referrer of. */
+static int
+remote_navigate_own(
+	struct view_remote *remote,
+	const char *url)
+{
+	struct wb_buffer referrer;
+	int error;
+
+	wb_buffer_init(&referrer);
+	error = bind_window_referrer_url(remote->own->window, &referrer);
+	if (error == 0)
+		error = remote_navigate_self(remote, url, 0, NULL, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL, bind_window_referrer_policy(remote->own->window));
+	wb_buffer_release(&referrer);
+	return error;
 }
 
 /*
  * Asks the frame's parent to load a URL (resolved against the frame's page) into the iframe, as initiator's navigation
- * (NULL: the frame's page's own).
+ * (NULL: the frame's page's own), with the URL of the document that started it as its referrer (NULL: none) under
+ * referrer_policy (a NET_REFERRER_*; 0: none).
  */
 static int
 remote_navigate_self(
 	struct view_remote *remote,
 	const char *url,
 	int replace,
-	const struct bind_origin *initiator)
+	const struct bind_origin *initiator,
+	const char *referrer,
+	int referrer_policy)
 {
 	struct remote_up up;
 	struct wb_buffer path;
@@ -3407,9 +3459,12 @@ remote_navigate_self(
 	if (initiator == NULL)
 		initiator = &remote->own->origin;
 	up.origin = remote_strdup(initiator->text, strlen(initiator->text));
-	if (up.url == NULL || up.origin == NULL) {
+	up.referrer = referrer != NULL ? remote_strdup(referrer, strlen(referrer)) : NULL;
+	up.referrer_policy = referrer_policy;
+	if (up.url == NULL || up.origin == NULL || (referrer != NULL && up.referrer == NULL)) {
 		free(up.url);
 		free(up.origin);
+		free(up.referrer);
 		return ENOMEM;
 	}
 	return remote_up(remote, &up);

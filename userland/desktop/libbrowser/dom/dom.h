@@ -469,6 +469,9 @@ struct dom_element {
 	struct vm_string *child_navigation;
 	/* The origin of the window that navigated it there (the embedder's struct bind_origin, allocated; NULL: its document's window). */
 	void *child_initiator;
+	/* The URL of the document that navigated it there, and the referrer policy it gave (a NET_REFERRER_*; 0: none); NULL: no referrer. */
+	char *child_referrer;
+	int child_referrer_policy;
 	/*
 	 * The session history of the frame: its entries (each with the origin of the document that made it) and the
 	 * navigation its document left for, kept by the embedder; NULL for none.  A document sees only the entries of
