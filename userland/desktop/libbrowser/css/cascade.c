@@ -1923,6 +1923,17 @@ cascade_compute(
 		style->fill_kind = parent->fill_kind;
 		style->stroke_color = parent->stroke_color;
 		style->stroke_kind = parent->stroke_kind;
+		style->fill_url = parent->fill_url;
+		style->stroke_url = parent->stroke_url;
+		style->fill_opacity = parent->fill_opacity;
+		style->stroke_opacity = parent->stroke_opacity;
+		style->stroke_width = parent->stroke_width;
+		style->stroke_miterlimit = parent->stroke_miterlimit;
+		style->stroke_linecap = parent->stroke_linecap;
+		style->stroke_linejoin = parent->stroke_linejoin;
+		style->fill_rule = parent->fill_rule;
+		style->text_anchor = parent->text_anchor;
+		style->dominant_baseline = parent->dominant_baseline;
 		style->font_size = parent->font_size;
 		style->font_size_keyword = parent->font_size_keyword;
 		style->font_weight = parent->font_weight;
@@ -2275,6 +2286,11 @@ css_initial_style(
 	style->fill_color = 0xff000000U;
 	style->fill_kind = CSS_PAINT_COLOR;
 	style->stroke_kind = CSS_PAINT_NONE;
+	style->fill_opacity = 1.0f;
+	style->stroke_opacity = 1.0f;
+	style->stroke_width.value = 1.0f;
+	style->stroke_width.unit = CSS_UNIT_PX;
+	style->stroke_miterlimit = 4.0f;
 	style->background_color = 0;
 	style->background_image = NULL;
 	style->background_more = NULL;
@@ -2604,7 +2620,7 @@ cascade_presentational(
 	if (error == 0 && font && value != NULL)
 		error = cascade_hint_color(&units, "color", value);
 
-	/* An SVG element's fill, stroke, color, opacity, font and visibility attributes are presentation attributes: declarations of specificity zero. */
+	/* An SVG element's paint, stroke, color, opacity, font, visibility, fill rule and text anchor attributes are presentation attributes: declarations of specificity zero. */
 	if (error == 0 && element->ns == DOM_NS_SVG) {
 		value = dom_attribute_ascii(element, "fill");
 		if (value != NULL)
@@ -2630,6 +2646,33 @@ cascade_presentational(
 		value = dom_attribute_ascii(element, "visibility");
 		if (error == 0 && value != NULL)
 			error = cascade_hint_value(&units, "visibility", value);
+		value = dom_attribute_ascii(element, "fill-opacity");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_value(&units, "fill-opacity", value);
+		value = dom_attribute_ascii(element, "stroke-opacity");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_value(&units, "stroke-opacity", value);
+		value = dom_attribute_ascii(element, "stroke-width");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_svg_length(&units, "stroke-width", value);
+		value = dom_attribute_ascii(element, "stroke-linecap");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_value(&units, "stroke-linecap", value);
+		value = dom_attribute_ascii(element, "stroke-linejoin");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_value(&units, "stroke-linejoin", value);
+		value = dom_attribute_ascii(element, "stroke-miterlimit");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_value(&units, "stroke-miterlimit", value);
+		value = dom_attribute_ascii(element, "fill-rule");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_value(&units, "fill-rule", value);
+		value = dom_attribute_ascii(element, "text-anchor");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_value(&units, "text-anchor", value);
+		value = dom_attribute_ascii(element, "dominant-baseline");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_value(&units, "dominant-baseline", value);
 	}
 
 	/* An svg element's width and height are presentation attributes too, so a percentage is one of the containing block. */
@@ -7048,6 +7091,15 @@ cascade_apply(
 		if (property == CSS_PROP_COLOR ||
 		    property == CSS_PROP_FILL ||
 		    property == CSS_PROP_STROKE ||
+		    property == CSS_PROP_FILL_OPACITY ||
+		    property == CSS_PROP_STROKE_OPACITY ||
+		    property == CSS_PROP_STROKE_WIDTH ||
+		    property == CSS_PROP_STROKE_LINECAP ||
+		    property == CSS_PROP_STROKE_LINEJOIN ||
+		    property == CSS_PROP_STROKE_MITERLIMIT ||
+		    property == CSS_PROP_FILL_RULE ||
+		    property == CSS_PROP_TEXT_ANCHOR ||
+		    property == CSS_PROP_DOMINANT_BASELINE ||
 		    property == CSS_PROP_FONT_SIZE ||
 		    property == CSS_PROP_FONT_WEIGHT ||
 		    property == CSS_PROP_FONT_STYLE ||
@@ -7684,11 +7736,51 @@ cascade_apply(
 		style->fill_color = value->kind == CSS_VALUE_COLOR ? value->color : 0U;
 		style->fill_kind = value->kind != CSS_VALUE_COLOR ? CSS_PAINT_NONE :
 		    value->color == CSS_CURRENT_COLOR ? CSS_PAINT_CURRENT : CSS_PAINT_COLOR;
+		style->fill_url = NULL;
+		/* A reference keeps its fallback as the color and kind. */
+		if (value->kind == CSS_VALUE_URL) {
+			style->fill_url = value->url;
+			style->fill_kind = value->keyword;
+			style->fill_color = value->keyword == CSS_PAINT_NONE ? 0U : value->color;
+		}
 		break;
 	case CSS_PROP_STROKE:
 		style->stroke_color = value->kind == CSS_VALUE_COLOR ? value->color : 0U;
 		style->stroke_kind = value->kind != CSS_VALUE_COLOR ? CSS_PAINT_NONE :
 		    value->color == CSS_CURRENT_COLOR ? CSS_PAINT_CURRENT : CSS_PAINT_COLOR;
+		style->stroke_url = NULL;
+		if (value->kind == CSS_VALUE_URL) {
+			style->stroke_url = value->url;
+			style->stroke_kind = value->keyword;
+			style->stroke_color = value->keyword == CSS_PAINT_NONE ? 0U : value->color;
+		}
+		break;
+	case CSS_PROP_FILL_OPACITY:
+		style->fill_opacity = value->number;
+		break;
+	case CSS_PROP_STROKE_OPACITY:
+		style->stroke_opacity = value->number;
+		break;
+	case CSS_PROP_STROKE_MITERLIMIT:
+		style->stroke_miterlimit = value->number;
+		break;
+	case CSS_PROP_STROKE_WIDTH:
+		style->stroke_width = cascade_length(engine, value, style->font_size);
+		break;
+	case CSS_PROP_STROKE_LINECAP:
+		style->stroke_linecap = value->keyword;
+		break;
+	case CSS_PROP_STROKE_LINEJOIN:
+		style->stroke_linejoin = value->keyword;
+		break;
+	case CSS_PROP_FILL_RULE:
+		style->fill_rule = value->keyword;
+		break;
+	case CSS_PROP_TEXT_ANCHOR:
+		style->text_anchor = value->keyword;
+		break;
+	case CSS_PROP_DOMINANT_BASELINE:
+		style->dominant_baseline = value->keyword;
 		break;
 	case CSS_PROP_BOX_SHADOW:
 		cascade_shadows(engine, style, value);
@@ -8369,10 +8461,39 @@ cascade_inherit(
 	case CSS_PROP_FILL:
 		style->fill_color = parent->fill_color;
 		style->fill_kind = parent->fill_kind;
+		style->fill_url = parent->fill_url;
 		break;
 	case CSS_PROP_STROKE:
 		style->stroke_color = parent->stroke_color;
 		style->stroke_kind = parent->stroke_kind;
+		style->stroke_url = parent->stroke_url;
+		break;
+	case CSS_PROP_FILL_OPACITY:
+		style->fill_opacity = parent->fill_opacity;
+		break;
+	case CSS_PROP_STROKE_OPACITY:
+		style->stroke_opacity = parent->stroke_opacity;
+		break;
+	case CSS_PROP_STROKE_WIDTH:
+		style->stroke_width = parent->stroke_width;
+		break;
+	case CSS_PROP_STROKE_LINECAP:
+		style->stroke_linecap = parent->stroke_linecap;
+		break;
+	case CSS_PROP_STROKE_LINEJOIN:
+		style->stroke_linejoin = parent->stroke_linejoin;
+		break;
+	case CSS_PROP_STROKE_MITERLIMIT:
+		style->stroke_miterlimit = parent->stroke_miterlimit;
+		break;
+	case CSS_PROP_FILL_RULE:
+		style->fill_rule = parent->fill_rule;
+		break;
+	case CSS_PROP_TEXT_ANCHOR:
+		style->text_anchor = parent->text_anchor;
+		break;
+	case CSS_PROP_DOMINANT_BASELINE:
+		style->dominant_baseline = parent->dominant_baseline;
 		break;
 	default:
 		break;

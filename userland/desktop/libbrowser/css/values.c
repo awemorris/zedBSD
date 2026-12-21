@@ -329,6 +329,15 @@ static const struct values_name values_names[] = {
 	{ "touch-action", CSS_PROP_TOUCH_ACTION },
 	{ "fill", CSS_PROP_FILL },
 	{ "stroke", CSS_PROP_STROKE },
+	{ "fill-opacity", CSS_PROP_FILL_OPACITY },
+	{ "stroke-opacity", CSS_PROP_STROKE_OPACITY },
+	{ "stroke-width", CSS_PROP_STROKE_WIDTH },
+	{ "stroke-linecap", CSS_PROP_STROKE_LINECAP },
+	{ "stroke-linejoin", CSS_PROP_STROKE_LINEJOIN },
+	{ "stroke-miterlimit", CSS_PROP_STROKE_MITERLIMIT },
+	{ "fill-rule", CSS_PROP_FILL_RULE },
+	{ "text-anchor", CSS_PROP_TEXT_ANCHOR },
+	{ "dominant-baseline", CSS_PROP_DOMINANT_BASELINE },
 	{ "filter", CSS_PROP_FILTER },
 	{ "-webkit-filter", CSS_PROP_FILTER },
 	{ "-webkit-backdrop-filter", CSS_PROP_BACKDROP_FILTER },
@@ -690,6 +699,54 @@ static const struct values_keyword values_visibility[] = {
 	{ "visible", 0 },
 	{ "hidden", 1 },
 	{ "collapse", 1 },
+	{ NULL, 0 }
+};
+
+/* The keywords of stroke-linecap. */
+static const struct values_keyword values_stroke_linecap[] = {
+	{ "butt", 0 },
+	{ "round", 1 },
+	{ "square", 2 },
+	{ NULL, 0 }
+};
+
+/* The keywords of stroke-linejoin (miter-clip and arcs are drawn as miter). */
+static const struct values_keyword values_stroke_linejoin[] = {
+	{ "miter", 0 },
+	{ "miter-clip", 0 },
+	{ "round", 1 },
+	{ "bevel", 2 },
+	{ "arcs", 0 },
+	{ NULL, 0 }
+};
+
+/* The keywords of fill-rule. */
+static const struct values_keyword values_fill_rule[] = {
+	{ "nonzero", 0 },
+	{ "evenodd", 1 },
+	{ NULL, 0 }
+};
+
+/* The keywords of text-anchor. */
+static const struct values_keyword values_text_anchor[] = {
+	{ "start", 0 },
+	{ "middle", 1 },
+	{ "end", 2 },
+	{ NULL, 0 }
+};
+
+/* The keywords of dominant-baseline (use-script is alphabetic). */
+static const struct values_keyword values_dominant_baseline[] = {
+	{ "auto", 0 },
+	{ "use-script", 1 },
+	{ "alphabetic", 1 },
+	{ "middle", 2 },
+	{ "central", 3 },
+	{ "hanging", 4 },
+	{ "mathematical", 5 },
+	{ "ideographic", 6 },
+	{ "text-before-edge", 7 },
+	{ "text-after-edge", 8 },
 	{ NULL, 0 }
 };
 
@@ -2466,6 +2523,7 @@ values_single(
 	const struct css_token *parts[2];
 	struct values_part places[VALUES_POSITION_PARTS];
 	size_t used;
+	size_t first;
 	size_t words;
 	size_t word;
 	int edge;
@@ -2727,11 +2785,43 @@ values_single(
 		return 0;
 	}
 
-	/* fill and stroke take none or a color (currentcolor included); a paint server reference is not supported. */
+	/* fill and stroke take none, a color (currentcolor included) or a paint server reference with an optional fallback. */
 	if (property == CSS_PROP_FILL || property == CSS_PROP_STROKE) {
 		if (count == 1U && css_ident_equal(&tokens[0], "none")) {
 			value->kind = CSS_VALUE_KEYWORD;
 			value->keyword = CSS_PAINT_NONE;
+			return 0;
+		}
+
+		/* A reference: the url token, or the function through its closing parenthesis. */
+		if (tokens[0].type == CSS_TOKEN_URL || tokens[0].type == CSS_TOKEN_FUNCTION) {
+			used = 1;
+			if (tokens[0].type == CSS_TOKEN_FUNCTION) {
+				if (!css_ident_equal(&tokens[0], "url"))
+					return EINVAL;
+				while (used < count && tokens[used].type != CSS_TOKEN_CLOSE_PAREN)
+					used++;
+				if (used >= count)
+					return EINVAL;
+				used++;
+			}
+			error = values_url(parse, tokens, used, value);
+			if (error != 0)
+				return error;
+
+			/* The fallback: nothing or none (nothing is painted), or a color. */
+			first = used;
+			while (first < count && tokens[first].type == CSS_TOKEN_WHITESPACE)
+				first++;
+			while (count > first && tokens[count - 1U].type == CSS_TOKEN_WHITESPACE)
+				count--;
+			value->keyword = CSS_PAINT_NONE;
+			if (first == count || (count - first == 1U && css_ident_equal(&tokens[first], "none")))
+				return 0;
+			error = css_parse_color(&tokens[first], count - first, &value->color);
+			if (error != 0)
+				return error;
+			value->keyword = value->color == CSS_CURRENT_COLOR ? CSS_PAINT_CURRENT : CSS_PAINT_COLOR;
 			return 0;
 		}
 		error = css_parse_color(tokens, count, &value->color);
@@ -3333,6 +3423,21 @@ values_single(
 	case CSS_PROP_POINTER_EVENTS:
 		table = values_pointer_events;
 		break;
+	case CSS_PROP_STROKE_LINECAP:
+		table = values_stroke_linecap;
+		break;
+	case CSS_PROP_STROKE_LINEJOIN:
+		table = values_stroke_linejoin;
+		break;
+	case CSS_PROP_FILL_RULE:
+		table = values_fill_rule;
+		break;
+	case CSS_PROP_TEXT_ANCHOR:
+		table = values_text_anchor;
+		break;
+	case CSS_PROP_DOMINANT_BASELINE:
+		table = values_dominant_baseline;
+		break;
 	case CSS_PROP_TEXT_TRANSFORM:
 		/* Use the exact four native computed transform keywords. */
 		table = values_text_transform;
@@ -3437,8 +3542,33 @@ values_single(
 		return error;
 	}
 
-	/* opacity: a number or a percentage, held between 0 and 1. */
-	if (property == CSS_PROP_OPACITY) {
+	/* stroke-miterlimit: a number of at least 1. */
+	if (property == CSS_PROP_STROKE_MITERLIMIT) {
+		if (tokens[0].type != CSS_TOKEN_NUMBER || tokens[0].number < 1)
+			return EINVAL;
+		value->kind = CSS_VALUE_NUMBER;
+		value->number = (float)tokens[0].number;
+		return 0;
+	}
+
+	/* stroke-width: a length or percentage that is not negative; a bare number is in pixels. */
+	if (property == CSS_PROP_STROKE_WIDTH) {
+		if (tokens[0].type == CSS_TOKEN_NUMBER) {
+			if (tokens[0].number < 0)
+				return EINVAL;
+			value->kind = CSS_VALUE_LENGTH;
+			value->number = (float)tokens[0].number;
+			value->unit = CSS_DUNIT_PX;
+			return 0;
+		}
+		error = values_length(&tokens[0], 0, value);
+		if (error != 0 || value->number < 0)
+			return EINVAL;
+		return 0;
+	}
+
+	/* opacity (and the SVG fill and stroke opacities): a number or a percentage, held between 0 and 1. */
+	if (property == CSS_PROP_OPACITY || property == CSS_PROP_FILL_OPACITY || property == CSS_PROP_STROKE_OPACITY) {
 		value->kind = CSS_VALUE_NUMBER;
 		if (tokens[0].type == CSS_TOKEN_NUMBER) {
 			value->number = (float)tokens[0].number;
