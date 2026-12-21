@@ -346,6 +346,8 @@ struct browser_view {
 	uint64_t input_frame;
 	/* The frame of another agent the mouse's press went into, which has the mouse while a button is held (0: the page has it). */
 	uint64_t press_frame;
+	/* The frame of another agent the mouse's last input went to (0: the page), which is told when the mouse leaves it. */
+	uint64_t hover_frame;
 	struct paint_scene *scene;
 	uint64_t scene_generation;
 	float pointer_x;
@@ -519,6 +521,7 @@ static uint64_t view_route_at(struct browser_view *view, uint64_t frame, float x
 static const struct paint_item *view_route_frame_item(const struct paint_list *list, uint64_t frame);
 static int view_route_page_hits(struct browser_view *view, float x, float y, uint64_t frame);
 static int view_route_pointer(struct browser_view *view, float x, float y, const char *type, int button, uint32_t modifiers, float delta_x, float delta_y, int held, uint32_t contact);
+static void view_route_leave(struct browser_view *view, float x, float y);
 static void view_gpu_close(struct browser_view *view);
 static int view_framebuffer(struct browser_view *view, const struct browser_target *target, VkFramebuffer *framebuffer);
 static int view_gpu_failed(struct browser_view *view, const char *operation, VkResult result);
@@ -2050,6 +2053,9 @@ browser_view_pointer_leave(
 	view->press_button = -1;
 	view->buttons_down = 0U;
 	view->press_frame = 0;
+
+	/* The frame of another agent the pointer was over is left. */
+	view_route_leave(view, view->pointer_x, view->pointer_y);
 
 	/* The page's pointer leaves the element it was over. */
 	if (view->page != NULL) {
@@ -4177,6 +4183,12 @@ view_route_pointer(
 	} else {
 		frame = view_route_at(view, 0, x, y, &pointer);
 	}
+
+	/* The mouse that goes elsewhere leaves the frame it was over. */
+	if (contact == 0U && frame != view->hover_frame) {
+		view_route_leave(view, x, y);
+		view->hover_frame = frame;
+	}
 	if (frame == 0)
 		return 0;
 
@@ -4210,6 +4222,30 @@ view_route_pointer(
 
 	/* Reports that the frame of another agent took the input. */
 	return 1;
+}
+
+/* Tells the frame of another agent the mouse was over (if any) that the mouse left it, at a place of the view. */
+static void
+view_route_leave(
+	struct browser_view *view,
+	float x,
+	float y)
+{
+	struct page_pointer pointer;
+	struct view_frames *frames;
+	uint64_t frame;
+
+	/* No frame has the mouse. */
+	frame = view->hover_frame;
+	view->hover_frame = 0;
+	if (frame == 0 || view->front == NULL)
+		return;
+
+	/* The place in its viewport (none when its frame item is gone), with no button held. */
+	memset(&pointer, 0, sizeof(pointer));
+	(void)view_route_at(view, frame, x, y, &pointer);
+	frames = view_front_frames(view->front);
+	(void)view_remotes_pointer(view_frames_remotes(frames), frame, "leave", &pointer);
 }
 
 /*

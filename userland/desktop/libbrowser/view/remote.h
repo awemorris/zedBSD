@@ -69,7 +69,7 @@ struct paint_scene *view_remotes_scene(void *context, uint64_t frame, layout_uni
 /*
  * Hands a pointer's or a key's input to a frame (its viewport's place for
  * a pointer), on the page's own thread: type is the DOM's event type
- * ("mousemove", "mousedown", "mouseup", "wheel", "keydown", "keyup").
+ * ("mousemove", "mousedown", "mouseup", "wheel", "keydown", "keyup"), or "leave" when the mouse leaves the frame.
  * Reports 0, or ENOENT when it has ended.
  */
 int view_remotes_pointer(struct view_remotes *remotes, uint64_t frame, const char *type, const struct page_pointer *pointer);
