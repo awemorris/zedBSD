@@ -18,6 +18,8 @@
   var SAFE_PROXY = Proxy, SAFE_WEAK_MAP = WeakMap, SAFE_MAP = Map, SAFE_DOM_EXCEPTION = g.DOMException, OBJECT_CREATE = Object.create;
   var WEAK_MAP_GET = UNCURRY(WeakMap.prototype.get), WEAK_MAP_SET = UNCURRY(WeakMap.prototype.set);
   var MAP_GET = UNCURRY(Map.prototype.get), MAP_SET = UNCURRY(Map.prototype.set);
+  // The timers the prelude's own tasks are queued with (Window's methods do not read their this).
+  var SET_TIMEOUT = g.setTimeout, CLEAR_TIMEOUT = g.clearTimeout, REQUEST_ANIMATION_FRAME = g.requestAnimationFrame;
   var REFLECT_APPLY = Reflect.apply, REFLECT_GET = Reflect.get, REFLECT_SET = Reflect.set, REFLECT_HAS = Reflect.has,
       REFLECT_OWN_KEYS = Reflect.ownKeys, REFLECT_GET_OWN_PROPERTY_DESCRIPTOR = Reflect.getOwnPropertyDescriptor,
       REFLECT_DEFINE_PROPERTY = Reflect.defineProperty, REFLECT_DELETE_PROPERTY = Reflect.deleteProperty, REFLECT_GET_PROTOTYPE_OF = Reflect.getPrototypeOf;
@@ -42,6 +44,6 @@
   function callOwnHandler(target, type, ev) {
     var all = WEAK_MAP_GET(OWN_HANDLERS, target), h = all && all[type];
     if (h && typeof h.f === 'function') {
-      try { native.callAs(h.t, h.f, target, ev); } catch (e) { setTimeout(function () { throw e; }, 0); }
+      try { native.callAs(h.t, h.f, target, ev); } catch (e) { SET_TIMEOUT(function () { throw e; }, 0); }
     }
   }

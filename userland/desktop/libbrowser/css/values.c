@@ -11378,7 +11378,7 @@ cleanup:
 /* How many arguments a transform function may take (matrix3d's sixteen numbers). */
 #define VALUES_TRANSFORM_ARGUMENTS 16
 
-/* Splits the arguments of a function into parts: the components, with the whitespace and the commas between them skipped. */
+/* Splits the arguments of a function into parts: the components, which one comma each separates (whitespace around it is skipped). */
 static int
 values_transform_split(
 	const struct css_token *tokens,
@@ -11390,19 +11390,25 @@ values_transform_split(
 	size_t length;
 
 	*found = 0;
-	index = 0;
+	index = values_skip_space(tokens, count, 0);
 	while (index < count) {
-		if (tokens[index].type == CSS_TOKEN_WHITESPACE || tokens[index].type == CSS_TOKEN_COMMA) {
-			index++;
-			continue;
-		}
-		if (*found == VALUES_TRANSFORM_ARGUMENTS)
+		/* A component, which is not a comma. */
+		if (tokens[index].type == CSS_TOKEN_COMMA || *found == VALUES_TRANSFORM_ARGUMENTS)
 			return EINVAL;
 		length = values_function_length(tokens + index, count - index);
 		parts[*found].tokens = tokens + index;
 		parts[*found].count = length;
 		(*found)++;
-		index += length;
+		index = values_skip_space(tokens, count, index + length);
+
+		/* Then the end, or a comma and another component. */
+		if (index >= count)
+			break;
+		if (tokens[index].type != CSS_TOKEN_COMMA)
+			return EINVAL;
+		index = values_skip_space(tokens, count, index + 1U);
+		if (index >= count)
+			return EINVAL;
 	}
 
 	/* Succeeded: the arguments are known. */
@@ -11416,17 +11422,33 @@ values_transform_number(
 	int percent,
 	float *number)
 {
-	if (part->count != 1U)
+	struct values_fixed fixed;
+	int error;
+
+	/* A number or a percentage alone. */
+	if (part->count == 1U) {
+		if (part->tokens[0].type == CSS_TOKEN_NUMBER) {
+			*number = (float)part->tokens[0].number;
+			return 0;
+		}
+		if (percent && part->tokens[0].type == CSS_TOKEN_PERCENTAGE) {
+			*number = (float)(part->tokens[0].number / 100.0);
+			return 0;
+		}
 		return EINVAL;
-	if (part->tokens[0].type == CSS_TOKEN_NUMBER) {
-		*number = (float)part->tokens[0].number;
-		return 0;
 	}
-	if (percent && part->tokens[0].type == CSS_TOKEN_PERCENTAGE) {
-		*number = (float)(part->tokens[0].number / 100.0);
-		return 0;
-	}
-	return EINVAL;
+
+	/* A calculation of a number (or of a percentage). */
+	error = values_fixed_calc(part->tokens, part->count, &fixed);
+	if (error != 0)
+		return error;
+	if (fixed.type == VALUES_FIXED_NUMBER)
+		*number = fixed.value;
+	else if (percent && fixed.type == VALUES_FIXED_PERCENT)
+		*number = fixed.value / 100.0f;
+	else
+		return EINVAL;
+	return 0;
 }
 
 /* Reads an argument as an angle in degrees (a transform takes a bare zero too). */
@@ -11435,13 +11457,27 @@ values_transform_angle(
 	const struct values_part *part,
 	float *degrees)
 {
-	if (part->count != 1U)
-		return EINVAL;
-	if (part->tokens[0].type == CSS_TOKEN_NUMBER && part->tokens[0].number == 0) {
-		*degrees = 0.0f;
-		return 0;
+	struct values_fixed fixed;
+	int error;
+
+	/* An angle, or a bare zero. */
+	if (part->count == 1U) {
+		if (part->tokens[0].type == CSS_TOKEN_NUMBER && part->tokens[0].number == 0) {
+			*degrees = 0.0f;
+			return 0;
+		}
+		return values_angle(&part->tokens[0], degrees);
 	}
-	return values_angle(&part->tokens[0], degrees);
+
+	/* A calculation of an angle (or of a zero). */
+	error = values_fixed_calc(part->tokens, part->count, &fixed);
+	if (error != 0)
+		return error;
+	if (fixed.type == VALUES_FIXED_ANGLE || (fixed.type == VALUES_FIXED_NUMBER && fixed.value == 0.0f))
+		*degrees = fixed.value;
+	else
+		return EINVAL;
+	return 0;
 }
 
 /* Reads an argument as a length, or (where it is allowed) a percentage, or a calculation. */

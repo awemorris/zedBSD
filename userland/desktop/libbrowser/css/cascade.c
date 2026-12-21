@@ -215,6 +215,9 @@ struct css_engine {
 	/* Told of an element whose style came out different from the one kept (or that had none kept): the layout must be made again for it. */
 	void (*changed)(void *context, struct dom_element *element);
 	void *changed_context;
+	/* Told of the style kept before and the one that takes its place, just before it does. */
+	void (*restyling)(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after);
+	void *restyling_context;
 	/* What the selectors of the sheets look at (CASCADE_FEATURE_*), found when first asked (features_valid) and again after a sheet is added. */
 	unsigned features;
 	int features_valid;
@@ -1197,6 +1200,20 @@ css_engine_set_changed(
 	engine->changed_context = context;
 }
 
+/*
+ * Sets the function the engine tells of an element's kept style and the different one that takes its place, before it does (a
+ * transition starts from the first, which is gone afterwards).
+ */
+void
+css_engine_set_restyling(
+	struct css_engine *engine,
+	void (*restyling)(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after),
+	void *context)
+{
+	engine->restyling = restyling;
+	engine->restyling_context = context;
+}
+
 /* Tells how many styles the engine keeps now. */
 uint64_t
 css_engine_kept_styles(
@@ -1376,6 +1393,8 @@ css_engine_compute(
 				 */
 				if (cascade_style_same_but_custom(cached->style, style))
 					same = 1;
+				else if (engine->restyling != NULL)
+					engine->restyling(engine->restyling_context, element, cached->style, style);
 				*cached->style = *style;
 			}
 			cached->contained = engine->compute_contained;

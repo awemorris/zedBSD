@@ -2201,9 +2201,8 @@ computed_write_matrix(
 }
 
 /*
- * Writes transform: none, or the matrix of its functions (they alone: not the individual properties, not the origin).  A percentage
- * is the box's; with no box to measure it by, the translation is as for an empty box, and the percentages follow it as the shares of
- * the box's size the translation takes.
+ * Writes transform: none, or the matrix of its functions (they alone: not the individual properties, not the origin).  A percentage is
+ * the box's, so with no box to measure it by (the element has none) the value is none.
  */
 static int
 computed_write_transform(
@@ -2213,32 +2212,12 @@ computed_write_transform(
 	struct wb_units *out)
 {
 	struct css_matrix matrix;
-	struct css_matrix wide;
 	int error;
 
-	if (!style->transform_set)
+	if (!style->transform_set || !found)
 		return computed_ascii("none", out);
-	if (found) {
-		css_transform_list_matrix(style->transform_ops, style->transform_op_count, (float)box->width, (float)box->height, &matrix);
-		error = computed_write_matrix(&matrix, out);
-		if (error == 0)
-			error = computed_ascii(")", out);
-		return error;
-	}
-	css_transform_list_matrix(style->transform_ops, style->transform_op_count, 0.0f, 0.0f, &matrix);
-	css_transform_list_matrix(style->transform_ops, style->transform_op_count, 100.0f, 100.0f, &wide);
+	css_transform_list_matrix(style->transform_ops, style->transform_op_count, (float)box->width, (float)box->height, &matrix);
 	error = computed_write_matrix(&matrix, out);
-	if (error == 0 && (wide.e != matrix.e || wide.f != matrix.f)) {
-		error = computed_ascii(", ", out);
-		if (error == 0)
-			error = computed_number((double)(wide.e - matrix.e), out);
-		if (error == 0)
-			error = computed_ascii("%, ", out);
-		if (error == 0)
-			error = computed_number((double)(wide.f - matrix.f), out);
-		if (error == 0)
-			error = computed_ascii("%", out);
-	}
 	if (error == 0)
 		error = computed_ascii(")", out);
 	return error;

@@ -908,8 +908,14 @@ struct page_svg_paint {
 	/* The engine and the svg element's own style: the HTML inside a <foreignObject> is styled by them (both NULL for none). */
 	struct css_engine *css;
 	const struct css_style *style;
+	/* The font the svg's text inherits (its size, weight, whether it is monospace; 0 for the defaults) and the fonts it is drawn with (NULL: text is not drawn). */
+	float font_size;
+	int font_weight;
+	int monospace;
+	struct text_system *text;
 };
 uint64_t page_svg_style_digest(const struct dom_element *svg, const struct page_svg_paint *paint);
+uint64_t page_svg_markup_digest(const struct dom_element *svg);
 int page_svg_render(const struct dom_element *svg, struct img_bitmap *bitmap, int width, int height, const struct page_svg_paint *paint);
 const struct dom_element *page_svg_hit(const struct dom_element *svg, const struct page_svg_paint *paint, float x, float y);
 struct dom_node *page_hit_svg(const struct layout_tree *tree, struct dom_node *node, layout_unit x, layout_unit y);

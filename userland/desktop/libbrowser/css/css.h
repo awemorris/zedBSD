@@ -1598,6 +1598,11 @@ uint64_t css_engine_restyle_hits(const struct css_engine *engine);
 uint64_t css_engine_arena_bytes(const struct css_engine *engine);
 /* Sets the function told of an element whose style came out different from the one kept (or had none kept). */
 void css_engine_set_changed(struct css_engine *engine, void (*changed)(void *context, struct dom_element *element), void *context);
+/*
+ * Sets the function told, just before the engine keeps a style in place of another one it kept for an element, of both (the style
+ * change of CSS transitions).  It does not run script, and it may be called on the style thread.
+ */
+void css_engine_set_restyling(struct css_engine *engine, void (*restyling)(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after), void *context);
 /* How many styles the engine keeps now. */
 uint64_t css_engine_kept_styles(const struct css_engine *engine);
 uint64_t css_engine_detached_styles(const struct css_engine *engine);

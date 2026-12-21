@@ -19,8 +19,10 @@
 #include "bind/internal.h"
 
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 
+static int storage_refuse(struct vm_realm *realm, struct bind_window *window, const char *name);
 static int storage_object(struct bind_window *window, int area, vm_value *result);
 static int storage_area_of(struct vm_realm *realm, vm_value this_value, int *area);
 static int storage_where(struct vm_realm *realm, struct bind_window *window, const struct bind_origin **origin, int *usable);
@@ -82,7 +84,7 @@ bind_local_storage(
 	/* The window's object for the area; a document of an opaque origin has no storage. */
 	window = bind_window_of(realm);
 	if (window->opaque)
-		return bind_throw_dom(realm, "SecurityError", "Failed to read the 'localStorage' property from 'Window': The document is sandboxed and lacks the 'allow-same-origin' flag.");
+		return storage_refuse(realm, window, "localStorage");
 	if (window->detached) {
 		*result = VM_VALUE_NULL;
 		return 0;
@@ -116,7 +118,7 @@ bind_session_storage(
 	/* The window's object for the area; a document of an opaque origin has no storage. */
 	window = bind_window_of(realm);
 	if (window->opaque)
-		return bind_throw_dom(realm, "SecurityError", "Failed to read the 'sessionStorage' property from 'Window': The document is sandboxed and lacks the 'allow-same-origin' flag.");
+		return storage_refuse(realm, window, "sessionStorage");
 	if (window->detached) {
 		*result = VM_VALUE_NULL;
 		return 0;
@@ -127,6 +129,41 @@ bind_session_storage(
 
 	/* Succeeded: the object. */
 	return 0;
+}
+
+/*
+ * Throws the SecurityError a window of an opaque origin gets for asking for its storage, which it has none of.  name
+ * is the attribute ("localStorage" or "sessionStorage").  The reason is chosen as for the document's cookie: its
+ * sandbox, its data: URL, or another opaque origin.
+ */
+static int
+storage_refuse(
+	struct vm_realm *realm,
+	struct bind_window *window,
+	const char *name)
+{
+	struct wb_buffer url;
+	const char *reason;
+	char message[256];
+	int status;
+
+	/* Why it has none. */
+	reason = "Access is denied for this document.";
+	if ((window->sandbox & BIND_SANDBOX_ORIGIN) != 0) {
+		reason = "The document is sandboxed and lacks the 'allow-same-origin' flag.";
+	} else if (window->document != NULL) {
+		wb_buffer_init(&url);
+		status = bind_document_url(window->document, 0, &url);
+		if (status == 0 && strncmp(wb_buffer_string(&url), "data:", 5U) == 0)
+			reason = "Storage is disabled inside 'data:' URLs.";
+		wb_buffer_release(&url);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: the error is thrown. */
+	snprintf(message, sizeof(message), "Failed to read the '%s' property from 'Window': %s", name, reason);
+	return bind_throw_dom(realm, "SecurityError", message);
 }
 
 /* Finds the window's Storage object of an area, made the first time. */

@@ -24,6 +24,8 @@ static const char prelude_net_source_0[] =
 	"  // The base URL a relative URL of a script's request resolves against: the document's (its <base> counted), or the location in a worker.\n"
 	"  function apiBase() { return g.document ? g.document.baseURI : g.location.href; }\n"
 	"  var KEY = {};\n"
+	"  // The timers this file's own tasks are queued with, taken before any script of the page runs (a page may replace the globals).\n"
+	"  var SET_TIMEOUT = g.setTimeout, CLEAR_TIMEOUT = g.clearTimeout;\n"
 	"  // The event handlers (onload and the like) that XMLHttpRequest and FileReader call themselves (fire below), by object and type: each\n"
 	"  // is { f: the function, t: native.incumbent() of the script that set it }, and fire calls f with that script's realm as the\n"
 	"  // incumbent (HTML's callback context), as the browser calls the handlers of its own objects.\n"
@@ -267,12 +269,12 @@ static const char prelude_net_source_0[] =
 	"    if (ArrayBuffer.isView(p)) return new Uint8Array(p.buffer, p.byteOffset, p.byteLength);\n"
 	"    return utf8Encode(p);\n"
 	"  }\n"
-	"  function blobType(t) {\n"
+	"  function blobType(t) {\n";
+static const char prelude_net_source_1[] =
 	"    // A type with a character outside U+0020 to U+007E is dropped (File API, the Blob constructor).\n"
 	"    t = t === undefined ? '' : String(t);\n"
 	"    return /^[\\x20-\\x7e]*$/.test(t) ? lower(t) : '';\n"
-	"  }\n";
-static const char prelude_net_source_1[] =
+	"  }\n"
 	"  class Blob {\n"
 	"    constructor(parts, options) {\n"
 	"      var list = [], total = 0, bytes, at = 0;\n"
@@ -544,10 +546,10 @@ static const char prelude_net_source_1[] =
 	"  function extractBody(body) {\n"
 	"    var boundary;\n"
 	"    if (body === undefined || body === null) return { src: null, type: null };\n"
-	"    if (typeof body === 'string') return { src: body, type: 'text/plain;charset=UTF-8' };\n"
-	"    if (g.URLSearchParams && body instanceof g.URLSearchParams) return { src: body.toString(), type: 'application/x-www-form-urlencoded;charset=UTF-8' };\n"
-	"    if (body instanceof FormData) {\n";
+	"    if (typeof body === 'string') return { src: body, type: 'text/plain;charset=UTF-8' };\n";
 static const char prelude_net_source_2[] =
+	"    if (g.URLSearchParams && body instanceof g.URLSearchParams) return { src: body.toString(), type: 'application/x-www-form-urlencoded;charset=UTF-8' };\n"
+	"    if (body instanceof FormData) {\n"
 	"      boundary = '----zedBSDFormBoundary' + Math.random().toString(36).slice(2, 12);\n"
 	"      return { src: multipart(body, boundary), type: 'multipart/form-data; boundary=' + boundary };\n"
 	"    }\n"
@@ -826,11 +828,11 @@ static const char prelude_net_source_2[] =
 	"\n"
 	"  // ---- ProgressEvent and XMLHttpRequest\n"
 	"  if (!g.ProgressEvent) {\n"
-	"    class ProgressEvent extends Event {\n"
+	"    class ProgressEvent extends Event {\n";
+static const char prelude_net_source_3[] =
 	"      constructor(type, init) {\n"
 	"        super(type, init);\n"
-	"        init = init || {};\n";
-static const char prelude_net_source_3[] =
+	"        init = init || {};\n"
 	"        hidden(this, '_loaded', init.loaded || 0); hidden(this, '_total', init.total || 0); hidden(this, '_computable', !!init.lengthComputable);\n"
 	"      }\n"
 	"      get loaded() { return this._loaded; }\n"
@@ -845,7 +847,7 @@ static const char prelude_net_source_3[] =
 	"    var ev = type === 'readystatechange' ? new Event(type) : new g.ProgressEvent(type, { loaded: loaded || 0, total: loaded || 0, lengthComputable: !!loaded });\n"
 	"    var all = WEAK_MAP_GET(OWN_HANDLERS, target), h = all && all[type];\n"
 	"    if (h && typeof h.f === 'function') {\n"
-	"      try { native.callAs(h.t, h.f, target, ev); } catch (e) { setTimeout(function () { throw e; }, 0); }\n"
+	"      try { native.callAs(h.t, h.f, target, ev); } catch (e) { SET_TIMEOUT(function () { throw e; }, 0); }\n"
 	"    }\n"
 	"    target.dispatchEvent(ev);\n"
 	"  }\n"
@@ -874,7 +876,7 @@ static const char prelude_net_source_3[] =
 	"      if (this._state === 1) throw new DOMException(\"Failed to execute 'read' on 'FileReader': The object is already busy reading Blobs.\", 'InvalidStateError');\n"
 	"      this._state = 1; this._result = null; this._error = null;\n"
 	"      run = ++this._run;\n"
-	"      setTimeout(function () {\n"
+	"      SET_TIMEOUT(function () {\n"
 	"        var bytes = blob._bytes, n = bytes.length, result;\n"
 	"        if (self._run !== run) return;\n"
 	"        fire(self, 'loadstart', 0);\n"
@@ -1058,12 +1060,12 @@ static const char prelude_net_source_3[] =
 	"    }\n"
 	"    _abortQuiet() {\n"
 	"      if (this._id) { native.cancel(this._id); this._id = 0; }\n"
-	"      if (this._timer) { clearTimeout(this._timer); this._timer = 0; }\n"
+	"      if (this._timer) { CLEAR_TIMEOUT(this._timer); this._timer = 0; }\n"
 	"    }\n"
 	"    _finish(error, status, finalUrl, lines, buffer) {\n"
 	"      var kind = error !== 0 ? 'error' : 'load', length;\n"
 	"      this._id = 0;\n"
-	"      if (this._timer) { clearTimeout(this._timer); this._timer = 0; }\n"
+	"      if (this._timer) { CLEAR_TIMEOUT(this._timer); this._timer = 0; }\n"
 	"      if (error === 0) {\n"
 	"        this._status = status;\n"
 	"        this._statusText = STATUS_TEXT[status] || '';\n"
@@ -1110,7 +1112,7 @@ static const char prelude_net_source_3[] =
 	"        return;\n"
 	"      }\n"
 	"      if (this._timeout > 0) {\n"
-	"        this._timer = setTimeout(function () {\n"
+	"        this._timer = SET_TIMEOUT(function () {\n"
 	"          self._timer = 0;\n"
 	"          if (self._id) { native.cancel(self._id); self._id = 0; }\n"
 	"          self._status = 0; self._clear();\n"
@@ -1126,9 +1128,9 @@ static const char prelude_net_source_3[] =
 	"    abort() {\n"
 	"      var active = this._id !== 0 || this._timer !== 0;\n"
 	"      this._abortQuiet();\n"
-	"      if (this._state === 4 || (this._state === 1 && !this._sent) || this._state === 0) { this._state = 0; return; }\n"
-	"      if (active || this._state === 2 || this._state === 3 || this._sent) {\n";
+	"      if (this._state === 4 || (this._state === 1 && !this._sent) || this._state === 0) { this._state = 0; return; }\n";
 static const char prelude_net_source_4[] =
+	"      if (active || this._state === 2 || this._state === 3 || this._sent) {\n"
 	"        this._status = 0; this._clear(); this._responseHeaders = new Headers();\n"
 	"        setState(this, 4);\n"
 	"        fire(this, 'abort');\n"
