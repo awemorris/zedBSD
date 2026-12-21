@@ -22,6 +22,7 @@
 #include "net/net.h"
 #include "base/encoding.h"
 #include "base/os-error.h"
+#include "base/os-time.h"
 #include "html/encoding.h"
 #include "userland/desktop/portable.h"
 
@@ -53,6 +54,7 @@ static int prelude_load_ended(struct vm_realm *realm, vm_value this_value, const
 static int prelude_fully_active(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_initial_blank(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_color_scheme(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_time_zone(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_element(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_scroll_fragment(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fire(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -81,6 +83,8 @@ static int prelude_window_out_of_reach(struct vm_realm *realm, vm_value this_val
 static int prelude_window_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_window_wrapper(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_is_opaque(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_origin(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_owns_url(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sandbox_flags(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigator_relation(struct vm_realm *realm, struct bind_window *source, struct bind_window *target, int *relation);
 static int prelude_navigation_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -486,6 +490,31 @@ prelude_color_scheme(
 	/* Succeeded: the keyword. */
 	*result = vm_value_cell(scheme);
 	return 0;
+}
+
+/* timeZone(): the IANA identifier of the system's zone ("Asia/Tokyo"), or undefined when none is known. */
+static int
+prelude_time_zone(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	char zone[WB_OS_ZONE_ID_MAX + 1U];
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* No identifier is no failure of the call: the script falls back. */
+	error = wb_os_zone_id(zone, sizeof(zone));
+	if (error != 0) {
+		*result = VM_VALUE_UNDEFINED;
+		return 0;
+	}
+	return bind_string(realm, zone, result);
 }
 
 /* frameElement(): the frame element this window is in, or null; unlike the window's own property it works while the window is being made. */
@@ -1713,6 +1742,54 @@ prelude_is_opaque(
 	return 0;
 }
 
+/* origin(): the serialization of this window's document's origin ("null" for an opaque one and for local files). */
+static int
+prelude_origin(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct bind_origin *origin;
+	struct vm_string *string;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	origin = bind_window_origin(bind_window_of(realm));
+	string = vm_string_from_utf8(realm->heap, origin->text, strlen(origin->text));
+	if (string == NULL)
+		return ENOMEM;
+	*result = vm_value_cell(string);
+	return 0;
+}
+
+/* ownsURL(url): whether the URL is of this window's document's origin's own (a data: or blob: URL, a file of the file profile, a web URL of its origin). */
+static int
+prelude_owns_url(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct wb_buffer url;
+	int present;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	wb_buffer_init(&url);
+	status = prelude_utf8_argument(args, count, 0, &url, &present);
+	if (status != 0) {
+		wb_buffer_release(&url);
+		return status;
+	}
+	*result = vm_value_boolean(present && bind_origin_owns_url(bind_window_origin(bind_window_of(realm)), wb_buffer_string(&url)));
+	wb_buffer_release(&url);
+	return 0;
+}
+
 /* setAnimationHook(function): the function bind_animation_sync calls (op, element, name, delay, duration, iterations). */
 static int
 prelude_set_animation_hook(
@@ -2906,7 +2983,8 @@ prelude_header_forbidden(
 /*
  * Writes the Referer a script's request to target goes out with (strict-origin-when-cross-origin): the document's URL
  * without its fragment and credentials for the same origin, its origin for another, nothing from https to http, from
- * a document that is not a web one, or from an opaque origin.
+ * a document that is not a web one, or from an opaque origin.  An about:srcdoc document's requests go with the URL of
+ * the document its frame is in (not its base URL).
  */
 static int
 prelude_referer(
@@ -2914,13 +2992,27 @@ prelude_referer(
 	const struct net_url *target,
 	struct wb_buffer *out)
 {
+	struct bind_window *current;
 	struct net_url source;
 	struct wb_buffer text;
 	int error;
 
 	wb_buffer_init(&text);
 	memset(&source, 0, sizeof(source));
-	error = bind_document_url(window->document, 1, &text);
+
+	/* The document's own URL, that of the document an about:srcdoc one's frame is in, walked up. */
+	current = window;
+	for (;;) {
+		wb_buffer_clear(&text);
+		error = bind_document_url(current->document, 0, &text);
+		if (error != 0 || !current->owned || current->frame == NULL || strncmp(wb_buffer_string(&text), "about:srcdoc", 12U) != 0)
+			break;
+		current = current->frame->node.document->view;
+		if (current == NULL || current->detached || current->opaque) {
+			wb_buffer_clear(&text);
+			break;
+		}
+	}
 	if (error == 0 && text.length != 0 && net_url_parse(wb_buffer_string(&text), text.length, NULL, &source) == 0 &&
 	    net_http_is_web(source.scheme)) {
 		source.username[0] = '\0';
@@ -3752,6 +3844,10 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "colorScheme", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "timeZone", 0, prelude_time_zone, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "timeZone", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "frameElement", 0, prelude_frame_element, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "frameElement", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -3936,6 +4032,14 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "isOpaque", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "origin", 0, prelude_origin, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "origin", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "ownsURL", 1, prelude_owns_url, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "ownsURL", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "setAnimationHook", 1, prelude_set_animation_hook, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setAnimationHook", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -4025,6 +4129,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "controlDisabled", 1, prelude_control_disabled, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "controlDisabled", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "ownsURL", 1, prelude_owns_url, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "ownsURL", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = bind_implementation_natives(realm, natives);
 	if (status != 0)

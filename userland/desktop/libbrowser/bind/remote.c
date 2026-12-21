@@ -1084,16 +1084,7 @@ remote_origin(
 	struct bind_window *window,
 	struct wb_buffer *origin)
 {
-	vm_value value;
-	int status;
-
-	/* The location's origin. */
-	status = bind_location_part(window, BIND_LOCATION_ORIGIN, &value);
-	if (status != 0)
-		return status;
-	if (!vm_value_is_string(value))
-		return wb_buffer_append(origin, "null", 4);
-	return vm_string_to_utf8((struct vm_string *)vm_value_as_cell(value), origin);
+	return wb_buffer_append_string(origin, bind_window_origin(window)->text);
 }
 
 /* A value as a string, in UTF-8. */

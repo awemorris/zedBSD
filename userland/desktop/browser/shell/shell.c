@@ -333,6 +333,14 @@ shell_run(
 	view_options.stack_base = PORTABLE_FRAME_ADDRESS();
 	view_options.width = options->width;
 	view_options.height = options->height;
+
+	/*
+	 * Every http and https page is fetched without blocking, the start page
+	 * too: its scripts and style sheets are fetched together before it is
+	 * parsed, instead of one after the other as the parser comes to them.
+	 * One that does not arrive is told by the load callback.
+	 */
+	view_options.fetch = BROWSER_FETCH_BACKGROUND;
 	view_options.wake = shell_wake;
 	view_options.wake_context = &state;
 	view_options.instance = state.instance;

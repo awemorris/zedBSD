@@ -239,6 +239,9 @@ page_create(
 		return error;
 	}
 
+	/* An empty page has an origin of its own until a document is loaded. */
+	created->origin = *bind_window_origin(created->window);
+
 	/* Succeeded: the page is empty. */
 	*page = created;
 	return 0;
@@ -454,6 +457,42 @@ page_finish_html(
 }
 
 /*
+ * Fixes the origin of the document the page is about to load, from the location it was given: it stays what it is
+ * when the document's URL changes later.  A document its headers sandbox without allow-same-origin has an opaque one already.
+ */
+static int
+page_origin_note(
+	struct page *page)
+{
+	struct bind_origin origin;
+	struct net_url url;
+	int error;
+
+	/* The sandbox the document's headers set gave it an origin of its own. */
+	if (page_origin_sandboxed(page))
+		return 0;
+
+	/* The origin the location names; a page without a location, or one that does not parse, has an origin of its own. */
+	memset(&url, 0, sizeof(url));
+	error = page_url(page, &url);
+	if (error == 0) {
+		error = bind_origin_of_url(&url, &origin);
+		net_url_release(&url);
+	} else if (error == EINVAL) {
+		bind_origin_opaque(&origin);
+		error = 0;
+	}
+	if (error != 0)
+		return error;
+
+	/* The page and its window keep it. */
+	page->origin = origin;
+	if (page->window != NULL)
+		bind_window_set_origin(page->window, &origin);
+	return 0;
+}
+
+/*
  * Loads an HTML document from its bytes, as fetched from a location (the
  * page's location for its links, scripts and images).
  */
@@ -473,6 +512,9 @@ page_load_bytes(
 	page->base = strdup(location);
 	if (page->base == NULL)
 		return ENOMEM;
+	error = page_origin_note(page);
+	if (error != 0)
+		return error;
 
 	/* The document. */
 	error = page_load_document(page, bytes, length, mime, mime_length);
@@ -508,6 +550,9 @@ page_load_begin(
 	page->base = strdup(location);
 	if (page->base == NULL)
 		return ENOMEM;
+	error = page_origin_note(page);
+	if (error != 0)
+		return error;
 
 	/* An XHTML document is loaded at once. */
 	if (mime != NULL) {
@@ -555,6 +600,9 @@ page_load_file(
 	wb_buffer_release(&full);
 	if (page->base == NULL)
 		return ENOMEM;
+	error = page_origin_note(page);
+	if (error != 0)
+		return error;
 
 	/* Reads the file. */
 	wb_buffer_init(&buffer);
@@ -627,6 +675,8 @@ page_load_location(
 		if (page->base == NULL)
 			error = ENOMEM;
 	}
+	if (error == 0)
+		error = page_origin_note(page);
 
 	/* Why the fetch failed over TLS, for the load callback. */
 	snprintf(page->failure_reason, sizeof(page->failure_reason), "%s", response.reason);
@@ -659,7 +709,18 @@ page_sandbox_add(
 {
 	bind_window_sandbox_add(page->window, flags);
 	if ((flags & BIND_SANDBOX_ORIGIN) != 0)
-		page->opaque = 1;
+		page->origin = *bind_window_origin(page->window);
+}
+
+/*
+ * Tells whether the document's headers sandbox it without allow-same-origin (its origin is an opaque one its requests
+ * name "null", rather than none).
+ */
+int
+page_origin_sandboxed(
+	const struct page *page)
+{
+	return page->window != NULL && (page->window->sandbox & BIND_SANDBOX_ORIGIN) != 0;
 }
 
 /*
