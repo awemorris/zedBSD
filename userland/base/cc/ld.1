@@ -9,7 +9,7 @@ ld \- the linker
 .B ld
 .RB [ \-o
 .IR file ]
-.RB [ \-static " | " \-Bstatic " | " \-pie " | " \-shared ]
+.RB [ \-static " | " \-Bstatic " | " \-pie " | " \-shared " | " \-r ]
 .RB [ \-e
 .IR entry ]
 .RB [ \-L
@@ -23,13 +23,18 @@ ld \- the linker
 .IR emulation ]
 .RB [ \-z
 .IR keyword ]...
+.RB [ \-Map
+.IR file ]
 .IR file ...
 .RB [ \-l
 .IR name ]...
 .SH DESCRIPTION
 .B ld
 joins relocatable objects, archives and shared objects into one output file:
-a static executable, a position-independent executable, or a shared object.
+a static executable, a position-independent executable, a shared object, or
+(with
+.BR \-r )
+one relocatable object.
 It does what the command line says and nothing else: it reads no linker
 script, the layout of the output is fixed (see below), and it adds no start
 file and no library of its own.
@@ -39,10 +44,10 @@ makes its links with the same linker and adds the start file and the default
 libraries to them.
 .PP
 The output is written completely beside its name and then put in place by
-renaming, with mode 0755, so a failure leaves no half-written file.
+renaming, with mode 0755 (0644 for a relocatable object), so a failure leaves no half-written file.
 After an error nothing is written; the link goes on to the end of the stage
 that found the error, so that the errors of that stage are all shown.
-.SS "The three outputs"
+.SS "The outputs"
 .TP
 .B "static executable"
 .RB ( \-static ,
@@ -73,9 +78,19 @@ An ELF shared-object type file linked at address 0, without a loader path.
 It exports the defined names (see
 .BR \-\-version\-script ),
 may leave names undefined for the loader to find, and needs no entry symbol.
+.TP
+.B "relocatable object"
+.RB ( \-r ,
+.BR \-\-relocatable ).
+An ELF relocatable file made of the inputs, to be linked again; see
+.B "Relocatable output"
+below.
 .PP
 The words that choose the kind of output may stand anywhere on the command
-line; when several are given, the last one decides for the whole line.
+line; when several are given, the last one decides for the whole line, except
+that
+.B \-r
+wins over the others.
 .SS "Inputs"
 Each operand, and each library found with
 .BR \-l ,
@@ -94,8 +109,9 @@ A file in the format of
 .BR ar (1)
 makes).
 A member is part of the output only when it defines a name that is
-undefined and referenced by a strong reference; the archive's own table of
-symbols is not used.
+undefined and referenced by a strong reference (but see
+.BR \-\-whole\-archive );
+the archive's own table of symbols is not used.
 The members are chosen again and again, over all archives, until no member is
 wanted, so that the order of the archives does not matter, and
 .B \-\-start\-group
@@ -212,6 +228,50 @@ No segment is both writable and executable, and the stack is never executable.
 The output has section headers, and, unless
 .B \-s
 is given, a symbol table.
+.SS "Relocatable output"
+With
+.B \-r
+the inputs are joined into one relocatable object and nothing is laid out: no
+address is given, no loader table is made, and no entry symbol or
+.B PT_*
+header exists.
+The sections of the inputs that have the same name, type, flags and entry size
+are put one after the other, each at its own alignment (executable
+sections are padded with the byte the target pads code with, others with zero);
+the output section has the largest alignment of its parts.
+A section of a COMDAT group stays a section of its own, in a group of its own,
+and a group is kept once, as in any link.
+Every relocation of the inputs is written again for the new place of its
+section, against the new symbol; a relocation against a section symbol gets the
+place of the input section in the output section added to its addend.
+A relocation against a symbol of a section that is not in the output (the copy
+of a COMDAT group that another input kept, in the unwind or debug sections of
+an input) is made a no-op relocation, as other linkers do.
+A section that is ordered by the section it links to (the flag
+.BR SHF_LINK_ORDER )
+is not joined: it stays a section of its own, and its link names the output
+section of the section it linked to.
+The attributes sections of the processor (RISC-V and Arm) and of the GNU
+tools are not joined: the first input's one is kept.
+.PP
+Names are resolved as in any link.
+A name that no input defines stays undefined, and a common symbol stays common.
+Every local symbol of the inputs is kept, except that the section symbols of
+one output section are made one symbol.
+A shared object among the inputs is an error.
+Archive members are read as the options of
+.B \-\-whole\-archive
+say.
+The options that only affect an executable or a shared object
+.RB ( \-\-gc\-sections ,
+.BR \-\-version\-script ,
+.BR \-s )
+are accepted and have no effect on the contents.
+Sections for the debugger are joined like the others; the list of
+address-significant symbols
+.RB ( .llvm_addrsig )
+is dropped.
+The output file has the mode 0644.
 .SS "Dynamic outputs"
 A position-independent executable and a shared object have a dynamic symbol
 table, a System V hash table (there is no GNU hash table), the relocations of
@@ -238,7 +298,9 @@ undefined names) and the names it exports.
 A shared object exports every defined global and weak name of default or
 protected visibility, except the ones that a version script makes local.
 An executable exports the names that a shared object it links also refers to,
-or all of that kind with
+the names a list given with
+.B \-\-export\-dynamic\-symbol\-list
+holds, or all of that kind with
 .BR \-E .
 .SS "Thread-local storage"
 Thread-local sections are collected in
@@ -448,7 +510,9 @@ Put every defined global name of an executable in its dynamic symbol table.
 .TP
 .B \-Bsymbolic
 Make the names a shared object defines bind inside that shared object,
-so that another object cannot replace them.
+so that another object cannot replace them, except the names that
+.B \-\-export\-dynamic\-symbol\-list
+names.
 .TP
 .B \-Bsymbolic\-functions
 The same for the functions only.
@@ -469,6 +533,12 @@ The keywords
 and
 .B noexecstack
 name what the linker does anyway and have no effect.
+.BI max\-page\-size= number
+names the largest page the output is aligned to (decimal, or hexadecimal with a
+leading
+.BR 0x ):
+it must be the page size of the target (4096 on every target the linker has),
+and anything else is an error, because the layout is fixed.
 Any other keyword is an error.
 .TP
 .BI \-\-version\-script= file
@@ -574,6 +644,84 @@ identifier is made, and a shared object may leave names to the loader.
 .B \-\-end\-group
 Accepted; they change nothing (see
 .BR Inputs ).
+.TP
+.B \-\-whole\-archive
+.TQ
+.B \-\-no\-whole\-archive
+.B \-\-whole\-archive
+makes the archives named after it be read whole: every member that is an object
+is part of the output, whether a name of it is wanted or not, in the order of
+the archive.
+.B \-\-no\-whole\-archive
+turns it off again, so that the archives after it are read as needed.
+Both may be given any number of times; they apply to the archives named by
+operands and by
+.BR \-l ,
+and do nothing to other inputs.
+.TP
+.B \-r
+.TQ
+.B \-\-relocatable
+Make one relocatable object of the inputs (see
+.BR "Relocatable output" ).
+.TP
+.BI \-\-export\-dynamic\-symbol\-list= file
+.TQ
+.BI \-\-export\-dynamic\-symbol\-list " file"
+Read a list of names (the same option as the dynamic list of other linkers).
+The defined global names that match one of them are put in the dynamic symbol
+table of a position-independent executable.
+In a shared object, a name that matches stays replaceable by another object
+even under
+.B \-Bsymbolic
+or
+.BR \-Bsymbolic\-functions :
+calls to it from the shared object go through the procedure linkage table, as
+they would without those options.
+(A name that is hidden, or that a version script makes local, is not
+replaceable whatever the list says.)
+.IP
+The list is a text in one of two forms, told apart by its first character that
+is not a blank or part of a comment.
+If it is an opening brace, the names are written between braces and ended by
+semicolons,
+.RB `` "{ name; name; ... };" '',
+any number on a line.
+Otherwise the list is one name a line.
+In both forms a name may be a pattern with the characters
+.BR * ,
+.B ?
+and
+.BR [ ... ]
+as
+.BR fnmatch (3)
+reads them, with no flags; blanks around a name, empty lines, C comments
+.RB ( /* " ... " */ )
+and everything from a
+.B #
+to the end of the line are not part of it.
+The option may be given any number of times, and every file is read for every
+kind of output (an unreadable file is an error).
+.TP
+.BI \-Map " file"
+.TQ
+.BI \-Map= file
+.TQ
+.BI \-\-Map= file
+After a link that worked, write a map of the output to
+.IR file :
+a line
+.RI `` "name 0xaddress 0xsize" ''
+for each output section, in the order of the output, under it a line
+.RI `` "\ \ file(section) 0xaddress 0xsize" ''
+for each input section that went into it, and under that a line
+.RI `` "\ \ \ \ 0xaddress name" ''
+for each symbol defined in it, by address.
+Addresses have sixteen hexadecimal digits.
+The file is written with mode 0644.
+The option cannot be used with
+.BR \-r :
+a relocatable output has no addresses to map, and the combination is an error.
 .SH "LINKER-DEFINED SYMBOLS"
 The linker defines these names when an input refers to one and no object
 defines it; its own definition replaces that of a shared object, since each
@@ -693,11 +841,14 @@ ld \-static \-o prog start.o main.o util.o \-L/usr/lib \-lc
 .IP \(bu 2
 Linker scripts are not read; the layout cannot be changed.
 .IP \(bu 2
-There is no relocatable output
-.RB ( \-r ),
-no
-.B \-\-whole\-archive
-and no map file: such options are errors.
+A relocatable output does not merge the contents of mergeable sections
+(strings are joined, not shared) and does not combine unwind tables.
+.IP \(bu 2
+A relocatable output keeps the attributes section
+.RB ( .riscv.attributes ,
+.BR .ARM.attributes ,
+.BR .gnu.attributes )
+of the first input only; it does not merge the attributes of the inputs.
 .IP \(bu 2
 Sections that are not used are not removed.
 .B \-\-gc\-sections

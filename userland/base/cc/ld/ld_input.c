@@ -34,9 +34,9 @@
 #define LK_ARCHIVE_MAGIC_SIZE	8U
 #define LK_ELF_MAGIC_SIZE	4U
 
-static int load_path(struct lk_ctx *ctx, const char *path);
+static int load_path(struct lk_ctx *ctx, const char *path, int whole_archive);
 static struct lk_file *add_file(struct lk_ctx *ctx, enum lk_file_kind kind, struct zc_obj *object, const char *name, int owned);
-static int open_archive(struct lk_ctx *ctx, const char *path, const unsigned char *bytes, size_t size);
+static int open_archive(struct lk_ctx *ctx, const char *path, const unsigned char *bytes, size_t size, int whole_archive);
 static int index_member(struct lk_ctx *ctx, struct lk_archive *archive, size_t member);
 static const char *member_display_name(struct lk_ctx *ctx, const char *archive_path, const char *member_name);
 static int is_elf(const unsigned char *bytes, size_t size);
@@ -85,6 +85,7 @@ lk_ctx_init(
 	zc_vec_init(&ctx->dyn_relocs, sizeof(struct lk_dyn_reloc));
 	zc_vec_init(&ctx->dynsyms, sizeof(struct lk_symbol *));
 	zc_vec_init(&ctx->needed, sizeof(const char *));
+	zc_vec_init(&ctx->export_patterns, sizeof(const char *));
 	zc_buf_init(&ctx->image);
 
 	/* The synthetic file that holds the COMMON symbols: one NOBITS .bss that allocate_commons grows. */
@@ -163,6 +164,7 @@ lk_ctx_free(
 	zc_vec_free(&ctx->dyn_relocs);
 	zc_vec_free(&ctx->dynsyms);
 	zc_vec_free(&ctx->needed);
+	zc_vec_free(&ctx->export_patterns);
 	zc_obj_free(&ctx->common_object);
 	zc_buf_free(&ctx->image);
 	zc_arena_free(&ctx->arena);
@@ -181,21 +183,28 @@ lk_load_inputs(
 	struct lk_file *file;
 	const char *name;
 	size_t index;
+	int whole_archive;
 	int status;
 	int failed;
 
 	/* Reads the inputs in the order they were given; a failed one is reported and the rest are still read, to collect their errors. */
 	failed = 0;
+	whole_archive = 0;
 	for (index = 0; index < count; index++) {
 		input = &inputs[index];
 
-		/* A group marker holds no file: every archive is in one group anyway. */
-		if (input->path == NULL && input->object == NULL)
+		/* A marker holds no file: a group changes nothing, since every archive is in one group anyway; the whole-archive markers decide how the archives after them are read. */
+		if (input->path == NULL && input->object == NULL) {
+			if (input->whole_archive_start != 0)
+				whole_archive = 1;
+			if (input->whole_archive_end != 0)
+				whole_archive = 0;
 			continue;
+		}
 
 		/* A file operand is read and classified. */
 		if (input->object == NULL) {
-			status = load_path(ctx, input->path);
+			status = load_path(ctx, input->path, whole_archive || input->whole_archive);
 			if (status != 0)
 				failed = 1;
 			continue;
@@ -260,7 +269,8 @@ lk_load_archive_member(
 static int
 load_path(
 	struct lk_ctx *ctx,
-	const char *path)
+	const char *path,
+	int whole_archive)
 {
 	struct zc_buf contents;
 	int error;
@@ -277,7 +287,7 @@ load_path(
 
 	/* An archive holds objects; an ELF file is one object or one shared object; nothing else is a link input. */
 	if (is_archive(contents.data, contents.length) != 0) {
-		status = open_archive(ctx, path, contents.data, contents.length);
+		status = open_archive(ctx, path, contents.data, contents.length, whole_archive);
 	} else if (is_elf(contents.data, contents.length) != 0) {
 		status = load_object_bytes(ctx, contents.data, contents.length, path);
 	} else {
@@ -328,9 +338,9 @@ load_object_bytes(
 		return 0;
 	}
 
-	/* A shared object cannot be part of a static executable. */
-	if (ctx->options->kind == LK_OUTPUT_EXEC) {
-		zc_error(ctx->diag, NULL, "%s: cannot link a shared object into a static executable", path);
+	/* A shared object cannot be part of a static executable, nor of a relocatable output. */
+	if (ctx->options->kind == LK_OUTPUT_EXEC || ctx->options->kind == LK_OUTPUT_RELOCATABLE) {
+		zc_error(ctx->diag, NULL, "%s: cannot link a shared object into a %s", path, ctx->options->kind == LK_OUTPUT_EXEC ? "static executable" : "relocatable output");
 		zc_obj_free(object);
 		free(object);
 		return -1;
@@ -433,7 +443,8 @@ open_archive(
 	struct lk_ctx *ctx,
 	const char *path,
 	const unsigned char *bytes,
-	size_t size)
+	size_t size,
+	int whole_archive)
 {
 	struct lk_archive *archive;
 	struct lk_archive **slot;
@@ -504,6 +515,17 @@ open_archive(
 
 	/* The members were copied into objects, so the raw list can go. */
 	zc_vec_free(&raw_members);
+
+	/* An archive read whole puts every member that is an object in the link now, in archive order, wanted or not. */
+	if (whole_archive != 0) {
+		for (index = 0; index < archive->member_count; index++) {
+			if (archive->members[index].object == NULL)
+				continue;
+			status = lk_load_archive_member(ctx, archive, index);
+			if (status != 0)
+				return -1;
+		}
+	}
 
 	/* Succeeded: the archive is indexed, and its members are loaded when a symbol needs them. */
 	return 0;
