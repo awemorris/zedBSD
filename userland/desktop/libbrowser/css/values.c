@@ -5268,6 +5268,7 @@ values_transition(
 	size_t depth;
 	float seconds;
 	int have[5];
+	int none;
 	int error;
 
 	for (part = 0; part < 5; part++)
@@ -5294,6 +5295,7 @@ values_transition(
 		snprintf(text[3], sizeof(text[3]), "ease");
 		snprintf(text[4], sizeof(text[4]), "normal");
 		memset(have, 0, sizeof(have));
+		none = 0;
 		for (; index < end && error == 0; index++) {
 			if (tokens[index].type == CSS_TOKEN_WHITESPACE)
 				continue;
@@ -5327,6 +5329,8 @@ values_transition(
 				break;
 			}
 			have[part] = 1;
+			if (part == 0)
+				none = css_ident_equal(&tokens[index], "none");
 			for (used = 0; used < tokens[index].length && used < sizeof(text[0]) - 1U; used++)
 				text[part][used] = (char)tokens[index].text[used];
 			text[part][used] = '\0';
@@ -5339,7 +5343,7 @@ values_transition(
 			error = EINVAL;
 			break;
 		}
-		if (have[0] && strcmp(text[0], "none") == 0 && (items != 0 || end < count)) {
+		if (have[0] && none && (items != 0 || end < count)) {
 			error = EINVAL;
 			break;
 		}
