@@ -529,6 +529,8 @@ struct bind_window {
 	struct vm_cell *joint_hook;
 	/* The document of the frame's session history this window's document is (0 until it takes the history). */
 	uint64_t session_doc;
+	/* The session history of the frame of another agent this window is the top-level window of (the frame holds it; NULL for none). */
+	struct bind_session *remote_session;
 	/*
 	 * Windows of other agents (remote.c): the functions of the remote
 	 * prelude (the proxy maker, the message's writer and reader; NULL until
@@ -930,8 +932,15 @@ int bind_remote_lookup(struct bind_window *window, uint64_t number, int via, vm_
 void bind_remote_trace(struct vm_heap *heap, struct bind_window *window);
 int bind_remote_ready(struct bind_window *window);
 /* A frame's session history, kept by its element (session.c). */
+struct bind_session;
 int bind_session_install(struct vm_realm *realm, struct vm_object *natives);
 void bind_session_reset(struct dom_element *element);
+struct bind_session *bind_session_share(struct dom_element *element);
+void bind_session_release(struct bind_session *session);
+int bind_session_attach(struct bind_window *window, struct bind_session *session);
+int bind_joint_record_frame(struct bind_window *top, struct dom_element *element, uint32_t prev, uint32_t key);
+int bind_joint_traverse_own(struct bind_window *window, uint32_t handle);
+int bind_joint_go_own(struct bind_window *top, int32_t delta);
 void bind_session_drop_pending(struct dom_element *element);
 int bind_session_pending(const struct dom_element *element);
 int bind_remote_tape_write(struct vm_realm *realm, vm_value array, struct bind_tape *tape);

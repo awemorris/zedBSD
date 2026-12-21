@@ -102,6 +102,9 @@
       });
     }
 
+    // Whether this window is a frame's (an iframe element of its own agent's, or one a frame of another agent shows it in: its
+    // history comes with the frame once it is attached, adoptRemote), and whether it is one of another agent.
+    var framed = native.frameElement() !== null, remoteFrame = false;
     // The session history entries of this document, oldest first, and the current one.
     var entries = [];
     var current = 0;
@@ -423,7 +426,7 @@
       if (isTopLevel()) jointPush({ frame: null, prev: prev, key: key });
       else native.jointRecord(prev, key);
     }
-    function isTopLevel() { return native.frameElement() === null; }
+    function isTopLevel() { return !framed; }
     function putEntry(entry, handling) {
       var disposed = [], removed, i;
       if (handling === 'push') {
@@ -528,11 +531,10 @@
       return native.historyLeave(type, list, current, navState, target, initialBlank());
     }
     function leaveForDocument(o) {
-      var frame = null, old, made, started, state = null;
-      frame = native.frameElement();
+      var old, made, started, state = null;
       if (o.formData || (o.downloadRequest !== undefined && o.downloadRequest !== null)) return false;
       // A top-level window: the program loads the other document in its place (a traversal is the program's history's own).
-      if (!frame) return o.type !== 'traverse' && native.navigateTop(o.url, o.type !== 'push', linkReferrerPolicy(o.sourceElement), o.sourceElement || null);
+      if (!framed) return o.type !== 'traverse' && native.navigateTop(o.url, o.type !== 'push', linkReferrerPolicy(o.sourceElement), o.sourceElement || null);
       old = entries[current];
       leave(old);
       censorEntries();
@@ -543,7 +545,8 @@
       made = leaveFor(o.type, state, o.type === 'traverse' ? o.entry.h : 0);
       // A traversal needs the frame's history; another navigation without it starts the next document's history afresh.
       if (!made && o.type === 'traverse') return false;
-      pendingJoint = made && o.type === 'push' ? [old.h, made] : null;
+      // A frame of another agent's step is recorded by the document that takes the history (this one's queue to the top ends with it).
+      pendingJoint = made && o.type === 'push' && !remoteFrame ? [old.h, made] : null;
       // The frame's element sets the source: the document loads from the attribute.
       if (o.attribute) return true;
       started = o.type === 'traverse' ? native.historyNavigate(o.entry.h) : native.navigateFrame(o.url);
@@ -556,18 +559,17 @@
     // navigation of its own (the old document learns of it when it is paged out).
     // A document put in the pages kept for the history (persisted) is not left: nothing is handed over.
     g.addEventListener('pagehide', function (e) {
-      var frame, old, made;
+      var old, made;
       // Only the browser's own pagehide leaves the document: one a page made and dispatched is no step and hands nothing over.
       if (!native.eventTrusted(e)) return;
       if (pendingJoint) { jointRecord(pendingJoint[0], pendingJoint[1]); pendingJoint = null; }
       if (e.persisted) return;
-      frame = native.frameElement();
-      if (!frame || native.handoverPending() || initialBlank()) return;
+      if (!framed || native.handoverPending() || initialBlank()) return;
       old = entries[current];
       leave(old);
       censorEntries();
       made = leaveFor('push', null, 0);
-      if (made) jointRecord(old.h, made);
+      if (made && !remoteFrame) jointRecord(old.h, made);
     });
     // The document that was loaded in a frame: the entries its frame's history shows it (read into this window's heap before any of
     // its scripts ran); an entry of another origin is its handle alone.
@@ -1004,11 +1006,35 @@
       for (i = 0; i < n; i++) jointTraverseLater(frames[i], keys[i]);
       if (own !== 0) traverse(function () { return entries[current + own] || null; });
     }
+    // The frame of another agent's window takes the history once the frame has attached it (the embedder calls the joint hook (3)): its
+    // entries as the document sees them, the step the frame of another agent left for a push (recorded here, where it can reach the top).
+    function adoptRemote() {
+      var s, activated = null;
+      if (framed) return;
+      s = native.historyTake();
+      if (!s) return;
+      framed = true;
+      remoteFrame = true;
+      entries = [];
+      current = 0;
+      try { activated = adoptSession(s); } catch (e) { entries = []; current = 0; docId = uuid(); classicState = null; activated = null; }
+      if (!entries.length) {
+        entries.push(makeEntry(null, null, null, null));
+        activated = initialBlank() ? null : new NavigationActivation(KEY, null, nhe(entries[0]), 'push');
+      }
+      activation = activated;
+      if (s[4]) jointRecord(s[4][0], s[4][1]);
+    }
     // The natives call this: (0, frame, prev, key) in a top-level window for a step one of its frames made, (1, handle) in a
     // frame for a step its top-level window undoes or does again (the entry may be of another origin), (2) in a top-level window
-    // for the length of the joint session history, (4, delta) in a top-level window for a frame's history.go(delta).
+    // for the length of the joint session history, (3) in the window of a frame of another agent for its history, (4, delta) in a
+    // top-level window for a frame's history.go(delta).
     native.setJointHook(function (op, a, b, c) {
       var e;
+      if (op === 3) {
+        adoptRemote();
+        return;
+      }
       if (op === 0) {
         jointPush({ frame: a, prev: b, key: c });
         return;
@@ -1031,7 +1057,7 @@
         var n;
         if (!native.fullyActive()) throw notActive("Failed to read the 'length' property from 'History'");
         // A frame is told the count by its top-level window's own record (no getter of a page is called).
-        if (native.frameElement() !== null) {
+        if (framed) {
           n = native.jointLength();
           if (typeof n === 'number') return n;
         }
@@ -1051,7 +1077,7 @@
         if (delta === 0) { locationReload(); return; }
         // A frame steps through the joint session history its top-level window keeps (the step may be of another frame or
         // of that window itself); alone only where there is none to ask.
-        if (native.frameElement() !== null && native.jointGo(delta)) return;
+        if (framed && native.jointGo(delta)) return;
         goJoint(delta);
       },
       pushOrReplace: function (data, url, handling) {
@@ -1737,6 +1763,8 @@
     var activation = null;
     if (session) {
       try { activation = adoptSession(session); } catch (e) { entries = []; current = 0; docId = uuid(); classicState = null; activation = null; }
+      // The step a frame of another agent left for a push is this document's to record (the frame's own queue to the top ended with it).
+      if (session[4]) jointRecord(session[4][0], session[4][1]);
     }
     if (!entries.length) {
       entries.push(makeEntry(null, null, null, null));
