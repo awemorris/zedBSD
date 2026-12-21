@@ -35,7 +35,6 @@ static const char *program = "ranlib";
 static void usage(void);
 static void report(const char *path, const char *message);
 static int index_archive(const char *path, int deterministic);
-static void drop_special_members(struct archive_file *archive);
 static void make_deterministic(struct archive_file *archive);
 
 /*
@@ -144,7 +143,7 @@ index_archive(
 	}
 
 	/* The old index and name table describe the old layout, so they go. */
-	drop_special_members(&archive);
+	archive_drop_special_members(&archive);
 
 	/* Builds the index from the symbols of the object members. */
 	result = archive_build_symbol_index(&archive);
@@ -178,30 +177,6 @@ index_archive(
 
 	/* Succeeded: the archive has a new index. */
 	return 0;
-}
-
-/* Removes the members that are not objects: the symbol index and the name table. */
-static void
-drop_special_members(
-	struct archive_file *archive)
-{
-	size_t index;
-
-	/* Visits every member; the old index is rebuilt by the caller. */
-	index = 0;
-	while (index < archive->count) {
-		/* A special member goes, and the members behind it move up. */
-		if (archive->members[index].special) {
-			free(archive->members[index].name);
-			free(archive->members[index].data);
-			memmove(archive->members + index,
-				archive->members + index + 1,
-				(archive->count - index - 1U) * sizeof(*archive->members));
-			archive->count--;
-		} else {
-			index++;
-		}
-	}
 }
 
 /* Gives every object member the time 0, the owner 0:0 and the mode 0644. */

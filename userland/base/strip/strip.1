@@ -8,7 +8,7 @@ Remove from each \fIfile\fR the information that is not needed to run it. A \fIf
 .PP
 From every kind of file the debugging sections are removed, with the relocations that apply to them. From an executable or a shared object the symbol table and its strings are removed as well, so the effect is that of linking with \fBc17 \-s\fR, unless \fB\-g\fR is given. A relocatable object keeps its symbol table, which a later link needs.
 .PP
-In an archive the same is done to each object. A member that is not an ELF file is kept as it is. If the archive had a symbol index, a new one is written; the table of long names is dropped, because the archive writer stores long names with each member.
+In an archive the same is done to each object. A member that is not an ELF file is kept as it is. If the archive had a symbol index, a new one is written; the table of long names is written again from the names of the members.
 .PP
 The stripped file keeps the layout of everything the program loader maps, so it runs as before, but a debugger can no longer show names or lines for it.
 .SH OPTIONS

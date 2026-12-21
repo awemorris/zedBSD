@@ -38,6 +38,7 @@ if [ ! -x "$zcc/as" ] || [ ! -x "$zcc/ld" ] || [ ! -x "$zcc/readelf" ] || [ ! -x
 fi
 "$zcc/as" -o "$work/debug.o" "$script_dir/fixtures/debug.s" || fail "assembling the fixture"
 "$zcc/ld" -static -o "$work/debug.exe" "$work/debug.o" || fail "linking the executable"
+"$zcc/as" -o "$work/group.o" "$script_dir/fixtures/group.s" || fail "assembling the group fixture"
 
 # Builds the command.
 cflags="-std=c11 -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -I $root"
@@ -61,6 +62,7 @@ has_section() {
 cd "$cli" || fail "entering the work directory"
 cp "$work/debug.o" debug.o
 cp "$work/debug.exe" debug.exe
+cp "$work/group.o" group.o
 
 # The fixture has what the tests remove.
 step
@@ -177,6 +179,20 @@ if has_section ex/debug.o .debug_info; then fail "the member of the archive has 
 has_section ex/debug.o .symtab || fail "the member of the archive keeps .symtab"
 "$strip" -g lib.a || fail "strip -g of an archive ran"
 cmp lib.a lib-out.a > /dev/null || fail "in place and -o give the same archive"
+
+# -g removes a section group that holds debugging sections only, with its
+# members, and keeps a group of code.
+step
+has_section group.o .debug_info || fail "the group object has .debug_info"
+[ "$("$readelf" -S group.o | grep -c ' .group ')" = 2 ] || fail "the group object has 2 groups"
+cp group.o gg.o
+"$strip" -g gg.o || fail "strip -g of the group object ran"
+if has_section gg.o .debug_info; then fail "-g removes the .debug_info of a group"; fi
+if has_section gg.o .rela.debug_info; then fail "-g removes the .rela.debug_info of a group"; fi
+[ "$("$readelf" -S gg.o | grep -c ' .group ')" = 1 ] || fail "-g removes the debugging group and keeps the group of code"
+has_section gg.o .text.f || fail "-g keeps the member of the group of code"
+"$zcc/ld" -static -o gg-linked gg.o || fail "the stripped group object is linkable"
+"$strip" -g gg.o || fail "strip -g of a stripped group object ran"
 
 # The usage errors.
 step

@@ -58,7 +58,6 @@ main(
 	unsigned char *claimed;
 	unsigned char *taken;
 	size_t i_index_for;
-	size_t i_index_for1;
 	struct archive_file archive = {0};
 	char operation;
 	const char *position_name;
@@ -261,14 +260,7 @@ main(
 	 * explicit, deterministic rewrite operation.
 	 */
 
-	/* Process each remaining element. */
-	for (i_index_for1 = 0; i_index_for1 < archive.count;) {
-		/* Handles the archive condition. */
-		if (archive.members[i_index_for1].special)
-			remove_at(&archive, i_index_for1);
-		else
-			i_index_for1++;
-	}
+	archive_drop_special_members(&archive);
 
 	/* Validates the selected operation. */
 	if (operation == 'd') {

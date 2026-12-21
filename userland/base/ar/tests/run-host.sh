@@ -139,5 +139,30 @@ mkdir ex
 (cd ex && "$ar" x ../d.a) || fail "ar x ran"
 cmp ex/x.o x.o > /dev/null || fail "the extracted member is the object"
 
+# A name longer than 15 bytes goes in the "//" name table, not in front of the
+# member, and the member header holds its offset.  GNU ar and nm read it when
+# they are installed.
+step
+cp x.o long_member_name_of_x.o
+cp x.o s.o
+"$ar" rcs long.a s.o long_member_name_of_x.o || fail "ar rcs of a long name ran"
+if grep -a '#1/' long.a > /dev/null; then fail "a long name is not written in the BSD form"; fi
+[ "$(field long.a 8 1)" = "/" ] || fail "the symbol index is first"
+index_size=$(field long.a 56 10 | tr -d ' ')
+next=$((8 + 60 + index_size + index_size % 2))
+[ "$(field long.a "$next" 2)" = "//" ] || fail "the name table follows the index"
+table_size=$(field long.a $((next + 48)) 10 | tr -d ' ')
+[ "$table_size" = 25 ] || fail "the name table holds the one long name and its end (is $table_size)"
+[ "$(field long.a $((next + 60)) 24)" = "long_member_name_of_x.o/" ] || fail "the name table holds the name"
+printf 's.o\nlong_member_name_of_x.o\n' > long.expected
+"$ar" t long.a | cmp - long.expected > /dev/null || fail "ar t lists the long name"
+if command -v ar > /dev/null 2>&1; then
+	ar t long.a | cmp - long.expected > /dev/null || fail "GNU ar lists the long name"
+fi
+if command -v nm > /dev/null 2>&1 && nm -s long.a > /dev/null 2>&1; then
+	nm -s long.a | grep 'f in long_member_name_of_x.o' > /dev/null || fail "GNU nm finds f in the member with the long name"
+	nm -s long.a | grep 'f in s.o' > /dev/null || fail "GNU nm finds f in the member before it"
+fi
+
 echo "ar-tests: PASS ($checks checks)"
 exit 0
