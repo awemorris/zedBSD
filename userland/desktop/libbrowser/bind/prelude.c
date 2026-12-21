@@ -94,6 +94,8 @@ static int prelude_joint_traverse(struct vm_realm *realm, vm_value this_value, c
 static int prelude_joint_length(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_joint_go(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_window_post(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_storage_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_storage_post(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_window_closed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_window_relative(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_window_out_of_reach(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1965,6 +1967,82 @@ prelude_window_post(
 	if (target == NULL || target->detached || bind_window_of(realm) == NULL)
 		return 0;
 	return bind_window_post(realm, target, bind_window_incumbent(realm), count > 1U ? args + 1 : NULL, count > 1U ? count - 1U : 0U);
+}
+
+/* setStorageHook(function): the function that fires a storage event at this window; it is called as a task with whether the area is the local one, the key, the old and the new value and the URL of the document that made the change. */
+static int
+prelude_set_storage_hook(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	vm_value hook;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only a function can fire the event. */
+	*result = VM_VALUE_UNDEFINED;
+	hook = js_argument(args, count, 0);
+	if (!vm_value_is_callable(hook))
+		return vm_throw_type_error(realm, "setStorageHook: parameter 1 is not a function.");
+
+	/* Succeeded: the window keeps it (its trace marks it). */
+	bind_window_of(realm)->storage_hook = vm_value_as_cell(hook);
+	return 0;
+}
+
+/*
+ * storagePost(w, local, key, oldValue, newValue, url): queues the storage event of a change this window made as a task of
+ * the window w, which its own hook fires; nothing for a window that is gone, is this one, is of another origin or has no hook.
+ */
+static int
+prelude_storage_post(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct bind_window *target;
+	struct bind_timer task;
+	vm_value values[5];
+	vm_value arguments;
+	unsigned index;
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	target = prelude_view_target(realm, args, count, &error);
+	if (error != 0)
+		return error;
+	window = bind_window_of(realm);
+	if (target == NULL || window == NULL || target == window || target->detached || target->storage_hook == NULL)
+		return 0;
+	if (!bind_origin_same(bind_window_origin(target), bind_window_origin(window)))
+		return 0;
+
+	/* The hook's arguments, in the target's realm. */
+	for (index = 0; index < 5U; index++)
+		values[index] = js_argument(args, count, index + 1U);
+	error = js_builtin_array(target->realm, values, 5U, &arguments);
+	if (error != 0)
+		return error;
+
+	/* The task, in the target's next round of timers (the identifier 0 is no timer's: no script can cancel it). */
+	memset(&task, 0, sizeof(task));
+	task.id = 0U;
+	task.due = bind_window_current_time(target);
+	task.sequence = target->next_sequence;
+	task.callback = vm_value_cell(target->storage_hook);
+	task.arguments = arguments;
+	error = wb_vector_push(&target->timers, &task);
+	if (error != 0)
+		return error;
+	target->next_sequence++;
+	return 0;
 }
 
 /* windowClosed(w): whether the window w is closed (true for anything that is no window). */
@@ -5633,6 +5711,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "windowPost", 4, prelude_window_post, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "windowPost", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setStorageHook", 1, prelude_set_storage_hook, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "setStorageHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "storagePost", 6, prelude_storage_post, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "storagePost", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "windowClosed", 1, prelude_window_closed, NULL, &function);
 	if (status == 0)

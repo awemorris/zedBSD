@@ -3340,6 +3340,8 @@ window_trace(
 		vm_heap_mark(heap, window->submit_form);
 	if (window->violation_hook != NULL)
 		vm_heap_mark(heap, window->violation_hook);
+	if (window->storage_hook != NULL)
+		vm_heap_mark(heap, window->storage_hook);
 	if (window->nonce_reader != NULL)
 		vm_heap_mark(heap, window->nonce_reader);
 	if (window->animation_hook != NULL)
