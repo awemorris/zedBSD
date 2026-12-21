@@ -20,9 +20,12 @@
  * (the same with a blend that keeps the target by one minus the hole's
  * alpha), so the instances around it are drawn in calls of their own.  A
  * turned or filtered group is drawn in a picture of its own, filtered by
- * passes over pictures, and composed over its parent; a group that holds a
- * backdrop filter, and the backdrop itself, are drawn apart by the CPU
- * renderer and staged as an image of the atlas.
+ * passes over pictures, and composed over its parent.  A backdrop filter of
+ * the page divides the frame: the pixels drawn so far are copied out of the
+ * target, filtered in pictures and drawn over themselves again.  A group that
+ * holds a backdrop filter, and a backdrop that cannot be drawn so (the target
+ * cannot be copied out of, or no picture is to be had), are drawn apart by the
+ * CPU renderer and staged as an image of the atlas.
  */
 
 #include "paint/gpu.h"
