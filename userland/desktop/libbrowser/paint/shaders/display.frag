@@ -12,7 +12,9 @@
 // its own corners, from its whole rectangle before the clip cut it.  A piece of a blurred
 // shadow (kind 6) covers a pixel by the share of the shadow's rounded rectangle (item_shape,
 // item_source and item_texels, not on whole pixels) that a Gaussian of deviation item_atlas.x
-// centred on the pixel covers, in the same steps as paint/software.c's.  The color goes out premultiplied (its
+// centred on the pixel covers, in the same steps as paint/software.c's (an inset
+// one without blur, item_atlas.x 0, by the area the rectangle covers), or for an
+// inset shadow (item_atlas.w 1) the share the rectangle leaves.  The color goes out premultiplied (its
 // alpha times the coverage, and the color times that), and the blend state
 // (one, one minus source alpha) mixes it over the target.  The atlas is read
 // through a nearest sampler at a texel's centre (no texelFetch, which the
@@ -188,18 +190,24 @@ void main()
 			vec2 high = min(item_rect.zw, pixel + 1.0);
 			vec2 overlap = clamp(high - low, 0.0, 1.0);
 			coverage = overlap.x * overlap.y;
-		} else if (item_atlas.z > 5.5) {
-			// A piece of a blurred shadow: the overlap with the quad's rectangle, and the shadow's Gaussian coverage.
-			vec2 low = max(item_rect.xy, pixel);
-			vec2 high = min(item_rect.zw, pixel + 1.0);
-			vec2 overlap = clamp(high - low, 0.0, 1.0);
-			coverage = overlap.x * overlap.y * shadow(pixel, item_shape, item_source, item_texels, item_atlas.x);
 		} else if (item_atlas.z > 4.5) {
-			// A rounded rectangle: the overlap with the quad's rectangle (cut to its clip), and the share its own corners leave.
+			// A rounded rectangle (kind 5): the overlap with the quad's rectangle (cut to its clip), and the share its
+			// own corners leave.  A piece of a shadow (kind 6): the overlap, times the shadow's Gaussian coverage (an
+			// inset one without blur, item_atlas.x 0, its rectangle's by area), or what that leaves for an inset one.
 			vec2 low = max(item_rect.xy, pixel);
 			vec2 high = min(item_rect.zw, pixel + 1.0);
 			vec2 overlap = clamp(high - low, 0.0, 1.0);
-			coverage = min(overlap.x * overlap.y, rrect(pixel, item_shape, item_source, item_texels));
+			float share;
+			if (item_atlas.z > 5.5 && item_atlas.x > 0.0)
+				share = shadow(pixel, item_shape, item_source, item_texels, item_atlas.x);
+			else
+				share = rrect(pixel, item_shape, item_source, item_texels);
+			if (item_atlas.w > 0.5)
+				share = 1.0 - share;
+			if (item_atlas.z > 5.5)
+				coverage = overlap.x * overlap.y * share;
+			else
+				coverage = min(overlap.x * overlap.y, share);
 		} else if (item_atlas.z > 3.5) {
 			// A counterclockwise sideways glyph: destination x runs through source rows, destination y through columns backwards.
 			ivec2 offset = ivec2(pixel - item_source.xy);

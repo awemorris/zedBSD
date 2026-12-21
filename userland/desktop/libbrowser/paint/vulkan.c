@@ -78,8 +78,10 @@ _Static_assert(PAINT_GPU_ATLAS_SIZE == 2048U, "paint/shaders/display.frag names 
  * it was cut to its clip (left, top, right, bottom), with its corners'
  * horizontal radii in source and vertical ones in texels; a piece of a
  * blurred shadow (kind GPU_KIND_SHADOW) keeps the shadow's rounded rectangle
- * in the same fields (shape, source and texels) and the Gaussian's standard
- * deviation in pixels in the first of atlas.
+ * in the same fields (shape, source and texels), the Gaussian's standard
+ * deviation in pixels in the first of atlas (0: an inset shadow without
+ * blur) and whether it is inset in the last (1: it covers what the
+ * rectangle leaves).
  */
 struct gpu_instance {
 	float rect[4];
@@ -2766,6 +2768,7 @@ gpu_stage_rect(
 			instance.texels[corner] = shadow.radii[corner][1];
 		}
 		instance.atlas[0] = layout_to_px(item->shadow->deviation);
+		instance.atlas[3] = item->shadow->inset ? 1.0f : 0.0f;
 	} else if (item->rounded) {
 		/* A rounded one keeps its whole rectangle and its radii for the shader, which the cut to the clip below must not move. */
 		for (corner = 0; corner < 4; corner++) {

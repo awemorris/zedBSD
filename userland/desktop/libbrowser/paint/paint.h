@@ -86,14 +86,18 @@ enum paint_kind {
 /*
  * A blurred box shadow's rounded rectangle (in the list's arena, shared by
  * its pieces): its size, its corners (horizontal and vertical radius of
- * each, clockwise from the top left) and the Gaussian's standard deviation
- * (half the CSS blur radius, > 0).
+ * each, clockwise from the top left), the Gaussian's standard deviation
+ * (half the CSS blur radius, > 0; 0 for an inset shadow without blur, which
+ * covers by area as a rounded rectangle does) and whether it is inset (the
+ * pieces cover what the blurred rectangle leaves of each pixel: the shadow
+ * inside the padding box around the hole the rectangle makes).
  */
 struct paint_shadow {
 	layout_unit width;
 	layout_unit height;
 	layout_unit radius[4][2];
 	layout_unit deviation;
+	int inset;
 };
 
 /*

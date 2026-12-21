@@ -2210,12 +2210,14 @@ software_shadow_rect(
 	float coverage_y;
 	float plain_from;
 	float plain_to;
+	float share;
 	int first_x;
 	int last_x;
 	int first_y;
 	int last_y;
 	int run_end;
 	int column;
+	int inset;
 	int x;
 	int y;
 
@@ -2249,26 +2251,43 @@ software_shadow_rect(
 	if (last_y > bitmap->height)
 		last_y = bitmap->height;
 
-	/* The shadow's shape and deviation. */
+	/* The shadow's shape and deviation, and whether it covers what the shape leaves. */
 	paint_shadow_shape(item, scroll_y, &shadow.shape);
 	sigma = layout_to_px(item->shadow->deviation);
+	inset = item->shadow->inset;
+
+	/* An inset shadow without blur covers what the shape leaves of each pixel by area. */
+	if (sigma <= 0.0f) {
+		for (y = first_y; y < last_y; y++) {
+			coverage_y = software_overlap(top, bottom, y);
+			software_clip_plain(clip, y, &plain_from, &plain_to);
+			for (x = first_x; x < last_x; x++) {
+				coverage_x = software_overlap(left, right, x) * coverage_y * (1.0f - vec_rrect_coverage(&shadow.shape, (float)x, (float)y));
+				if (!((float)x + 0.5f >= plain_from && (float)x + 0.5f < plain_to))
+					coverage_x *= paint_clip_cover(clip, x, y);
+				software_blend(bitmap, x, y, item->color, coverage_x, 1);
+			}
+		}
+		return;
+	}
 	software_shadow_prepare(&shadow, sigma);
 
-	/* Each run of columns, and in it each pixel by the shadow's coverage there (and the clips' corners'). */
+	/* Each run of columns, and in it each pixel by the shadow's coverage there, or what it leaves for an inset one (and the clips' corners'). */
 	for (x = first_x; x < last_x; x = run_end) {
 		run_end = last_x - x > SOFTWARE_SHADOW_RUN ? x + SOFTWARE_SHADOW_RUN : last_x;
 		software_shadow_columns(&shadow, x, run_end - x, columns);
 		for (y = first_y; y < last_y; y++) {
 			coverage_y = software_overlap(top, bottom, y);
 			software_shadow_row(&shadow, (float)y, &row);
-			if (row.empty)
+			if (row.empty && !inset)
 				continue;
 			software_clip_plain(clip, y, &plain_from, &plain_to);
 			for (column = x; column < run_end; column++) {
 				coverage_x = software_overlap(left, right, column) * coverage_y;
 				if (coverage_x <= 0.0f)
 					continue;
-				coverage_x *= software_shadow_cover(&shadow, &row, &columns[column - x], (float)column);
+				share = row.empty ? 0.0f : software_shadow_cover(&shadow, &row, &columns[column - x], (float)column);
+				coverage_x *= inset ? 1.0f - share : share;
 				if (!((float)column + 0.5f >= plain_from && (float)column + 0.5f < plain_to))
 					coverage_x *= paint_clip_cover(clip, column, y);
 				software_blend(bitmap, column, y, item->color, coverage_x, 1);

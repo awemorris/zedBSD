@@ -74,6 +74,9 @@
 /* The most tiles one background image is painted in (a tiny tile over a huge page stops there). */
 #define LIST_TILES_MAX		16384U
 
+/* The farthest a shadow's offset or spread reaches, in pixels (a farther one is off any screen, and the shape's sums stay within a layout unit). */
+#define LIST_SHADOW_LENGTH_MAX	1048576.0f
+
 /*
  * Which part of a block is being painted: the whole box; its own background
  * and borders, or what is inside it, while a stacking context's content waits
@@ -214,6 +217,8 @@ static void list_round_span(const struct list_shape *shape, layout_unit y, layou
 static void list_round_borders(struct list_walk *walk, const struct layout_box *box, const struct list_shape *outer);
 static void list_shadows(struct list_walk *walk, const struct layout_box *box);
 static void list_shadow(struct list_walk *walk, const struct list_shape *border, const struct css_shadow *shadow);
+static void list_inset_shadows(struct list_walk *walk, const struct layout_box *box);
+static void list_inset_shadow(struct list_walk *walk, const struct list_shape *padding, const struct css_shadow *shadow);
 static struct paint_shadow *list_shadow_scaled(struct wb_arena *arena, const struct paint_shadow *source, float scale_x, float scale_y);
 static void list_grow_shape(const struct list_shape *shape, layout_unit amount, struct list_shape *grown);
 static void list_outline(struct list_walk *walk, const struct layout_box *box);
@@ -708,6 +713,8 @@ paint_dump(
 				for (corner = 0; corner < 4; corner++)
 					wb_buffer_printf(out, " %.2f/%.2f", (double)layout_to_px(item->shadow->radius[corner][0]),
 					    (double)layout_to_px(item->shadow->radius[corner][1]));
+				if (item->shadow->inset)
+					wb_buffer_append_string(out, " inset");
 			}
 			wb_buffer_append_string(out, "\n");
 			continue;
@@ -1686,6 +1693,10 @@ list_box_own(
 	/* The background image over the color, unless it went to the canvas. */
 	if (own && box != walk->canvas_box)
 		list_box_background(walk, box);
+
+	/* The inset shadows go over the background, under the borders. */
+	if (own)
+		list_inset_shadows(walk, box);
 
 	/* The borders go over the background. */
 	if (own && rounded) {
@@ -5502,6 +5513,18 @@ list_shadows(
 	}
 }
 
+/* Converts a shadow's offset or spread to layout units, held within LIST_SHADOW_LENGTH_MAX pixels. */
+static layout_unit
+list_shadow_length(
+	float px)
+{
+	if (px > LIST_SHADOW_LENGTH_MAX)
+		px = LIST_SHADOW_LENGTH_MAX;
+	if (px < -LIST_SHADOW_LENGTH_MAX)
+		px = -LIST_SHADOW_LENGTH_MAX;
+	return layout_from_px(px);
+}
+
 /* Brings a length in layout units that may be too large into the range of one. */
 static layout_unit
 list_shadow_unit(
@@ -5540,7 +5563,8 @@ list_shadow_scaled(
 	}
 	mean = sqrtf(fabsf(scale_x * scale_y));
 	shape->deviation = (layout_unit)((float)source->deviation * mean);
-	if (shape->deviation <= 0)
+	shape->inset = source->inset;
+	if (shape->deviation <= 0 && source->deviation > 0)
 		shape->deviation = 1;
 	if (shape->deviation > PAINT_SHADOW_DEVIATION_MAX * LAYOUT_UNIT)
 		shape->deviation = PAINT_SHADOW_DEVIATION_MAX * LAYOUT_UNIT;
@@ -5577,9 +5601,9 @@ list_shadow(
 		return;
 
 	/* The shape moved and spread. */
-	list_grow_shape(border, layout_from_px(shadow->spread), &moved);
-	moved.x += layout_from_px(shadow->x);
-	moved.y += layout_from_px(shadow->y);
+	list_grow_shape(border, list_shadow_length(shadow->spread), &moved);
+	moved.x += list_shadow_length(shadow->x);
+	moved.y += list_shadow_length(shadow->y);
 
 	/*
 	 * An outer shadow is not drawn inside its border box: the shapes leave
@@ -5611,6 +5635,7 @@ list_shadow(
 	shape->deviation = blur / 2;
 	if (shape->deviation <= 0)
 		shape->deviation = 1;
+	shape->inset = 0;
 	if (shape->deviation > PAINT_SHADOW_DEVIATION_MAX * LAYOUT_UNIT)
 		shape->deviation = PAINT_SHADOW_DEVIATION_MAX * LAYOUT_UNIT;
 
@@ -5629,6 +5654,149 @@ list_shadow(
 		item->shadow = shape;
 		item->shadow_x = moved.x - item->x;
 		item->shadow_y = moved.y - item->y;
+	}
+}
+
+/*
+ * Paints a box's inset shadows over its background, the last listed lowest:
+ * inside its padding box, cut by the padding box's rounded corners when it
+ * has any.
+ */
+static void
+list_inset_shadows(
+	struct list_walk *walk,
+	const struct layout_box *box)
+{
+	struct list_shape padding;
+	struct paint_item item;
+	int rounded;
+	int index;
+	int any;
+
+	/* A box without a visible inset shadow, or an empty padding box, paints none. */
+	any = 0;
+	for (index = 0; index < box->style->shadow_count; index++) {
+		if (box->style->shadows[index].inset && (box->style->shadows[index].color >> 24) != 0)
+			any = 1;
+	}
+	rounded = list_clip_shape(box, 1, &padding);
+	if (!any || walk->error != 0 || padding.width <= 0 || padding.height <= 0)
+		return;
+
+	/* A rounded padding box cuts them by its corners. */
+	if (rounded) {
+		memset(&item, 0, sizeof(item));
+		item.kind = PAINT_CLIP;
+		item.x = padding.x;
+		item.y = padding.y;
+		item.width = padding.width;
+		item.height = padding.height;
+		item.rounded = 1;
+		memcpy(item.radius, padding.radius, sizeof(item.radius));
+		walk->error = wb_vector_push(&walk->list->items, &item);
+		if (walk->error != 0)
+			return;
+	}
+
+	/* The shadows from the last to the first. */
+	for (index = box->style->shadow_count - 1; index >= 0; index--) {
+		if (box->style->shadows[index].inset)
+			list_inset_shadow(walk, &padding, &box->style->shadows[index]);
+	}
+	if (rounded)
+		list_unclip(walk);
+}
+
+/*
+ * Paints one inset shadow: the padding box moved by the offset and shrunk
+ * by the spread is a hole, and the shadow is what is left of the padding
+ * box, blurred.  The padding box is in pieces that leave out the whole
+ * pixels of the hole as far in as the blur reaches (the shadow does not
+ * reach them), each carrying the hole so that the renderer computes the
+ * share the blurred hole leaves of each pixel (the share the hole leaves by
+ * area for a sharp one).  Without a hole the padding box is in the color.
+ */
+static void
+list_inset_shadow(
+	struct list_walk *walk,
+	const struct list_shape *padding,
+	const struct css_shadow *shadow)
+{
+	struct list_shape hole;
+	struct list_shape inner;
+	struct list_area area;
+	struct paint_shadow *shape;
+	struct paint_item *item;
+	layout_unit blur;
+	layout_unit cut_x;
+	layout_unit cut_y;
+	size_t first;
+	size_t index;
+	int corner;
+
+	/* A transparent shadow, or one after an error, paints nothing. */
+	if ((shadow->color >> 24) == 0 || walk->error != 0)
+		return;
+
+	/* The hole: the padding box shrunk by the spread and moved. */
+	list_grow_shape(padding, -list_shadow_length(shadow->spread), &hole);
+	hole.x += list_shadow_length(shadow->x);
+	hole.y += list_shadow_length(shadow->y);
+	if (hole.width <= 0 || hole.height <= 0) {
+		list_rect(walk, padding->x, padding->y, padding->width, padding->height, shadow->color);
+		return;
+	}
+
+	/* The hole, which the pieces share, with half the blur as its deviation (none for a sharp one). */
+	shape = wb_arena_alloc(&walk->list->arena, sizeof(*shape));
+	if (shape == NULL) {
+		walk->error = ENOMEM;
+		return;
+	}
+	shape->width = hole.width;
+	shape->height = hole.height;
+	memcpy(shape->radius, hole.radius, sizeof(shape->radius));
+	blur = layout_from_px(shadow->blur);
+	shape->deviation = blur < LAYOUT_UNIT / 2 ? 0 : blur / 2;
+	if (shape->deviation > PAINT_SHADOW_DEVIATION_MAX * LAYOUT_UNIT)
+		shape->deviation = PAINT_SHADOW_DEVIATION_MAX * LAYOUT_UNIT;
+	shape->inset = 1;
+
+	/*
+	 * The padding box in pieces around the hole shrunk by the blur's reach,
+	 * that cut square (each axis in by 3/10 of its largest radius puts the
+	 * corners inside the curves), so that the pieces are a few rectangles.
+	 */
+	list_grow_shape(&hole, -(shape->deviation * PAINT_SHADOW_REACH), &inner);
+	cut_x = 0;
+	cut_y = 0;
+	for (corner = 0; corner < 4; corner++) {
+		if (inner.radius[corner][0] > cut_x)
+			cut_x = inner.radius[corner][0];
+		if (inner.radius[corner][1] > cut_y)
+			cut_y = inner.radius[corner][1];
+		inner.radius[corner][0] = 0;
+		inner.radius[corner][1] = 0;
+	}
+	cut_x = (cut_x * 3 + 9) / 10;
+	cut_y = (cut_y * 3 + 9) / 10;
+	inner.x += cut_x;
+	inner.y += cut_y;
+	inner.width -= 2 * cut_x;
+	inner.height -= 2 * cut_y;
+	area.x = padding->x;
+	area.y = padding->y;
+	area.width = padding->width;
+	area.height = padding->height;
+	first = walk->list->items.count;
+	list_rect_around(walk, &area, shadow->color, &inner);
+
+	/* Each piece knows where the hole is from its own place. */
+	for (index = first; index < walk->list->items.count; index++) {
+		item = wb_vector_at(&walk->list->items, index);
+		item->shadow = shape;
+		item->shadow_x = hole.x - item->x;
+		item->shadow_y = hole.y - item->y;
 	}
 }
 
@@ -5667,20 +5835,31 @@ list_grow_shape(
 	layout_unit amount,
 	struct list_shape *grown)
 {
+	float ratio;
 	int corner;
 	int axis;
 
-	/* The rectangle, and each round corner's radii, by the amount (a square corner stays square). */
+	/*
+	 * The rectangle, and each round corner's radii, by the amount (a square
+	 * corner stays square); a radius under a growing amount grows by the
+	 * amount times 1 + (r / amount - 1)^3, so that a small curve stays one
+	 * (css-backgrounds section 6.1.1, as vec_rrect_spread).
+	 */
 	*grown = *shape;
-	grown->x = shape->x - amount;
-	grown->y = shape->y - amount;
-	grown->width = shape->width + 2 * amount;
-	grown->height = shape->height + 2 * amount;
+	grown->x = list_shadow_unit((int64_t)shape->x - amount);
+	grown->y = list_shadow_unit((int64_t)shape->y - amount);
+	grown->width = list_shadow_unit((int64_t)shape->width + 2 * (int64_t)amount);
+	grown->height = list_shadow_unit((int64_t)shape->height + 2 * (int64_t)amount);
 	for (corner = 0; corner < 4; corner++) {
 		for (axis = 0; axis < 2; axis++) {
 			if (shape->radius[corner][axis] == 0)
 				continue;
-			grown->radius[corner][axis] = shape->radius[corner][axis] + amount;
+			if (amount > 0 && shape->radius[corner][axis] < amount) {
+				ratio = (float)shape->radius[corner][axis] / (float)amount - 1.0f;
+				grown->radius[corner][axis] = shape->radius[corner][axis] + (layout_unit)((float)amount * (1.0f + ratio * ratio * ratio));
+			} else {
+				grown->radius[corner][axis] = list_shadow_unit((int64_t)shape->radius[corner][axis] + amount);
+			}
 			if (grown->radius[corner][axis] < 0)
 				grown->radius[corner][axis] = 0;
 		}
