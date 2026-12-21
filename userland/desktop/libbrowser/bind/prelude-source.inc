@@ -1455,8 +1455,9 @@ static const char prelude_source_4[] =
 	"      if (o.sourceElement === undefined && g.__zedSource) { o.sourceElement = g.__zedSource; delete g.__zedSource; }\n"
 	"      if (o.formData === undefined && g.__zedForm) { o.formData = g.__zedForm; delete g.__zedForm; }\n"
 	"      if (/^javascript:/i.test(url)) { runJavascriptURL(url); return; }\n"
-	"      // A page that is not a local file cannot navigate to one.\n"
-	"      if (/^file:/i.test(url) && !/^file:/i.test(now)) return;\n"
+	"      // A page that is not a local file cannot navigate to one: the page whose script asked, as a frame's initial\n"
+	"      // about:blank document is not one, though its parent may be.\n"
+	"      if (/^file:/i.test(url) && !native.navigatorLocal()) return;\n"
 	"      if (handling === 'auto') handling = url === now ? 'replace' : 'push';\n"
 	"      if (handling === 'reload') {\n"
 	"        fireNavigate({ type: 'reload', url: url, navState: o.navState, sameDocument: false, sourceElement: o.sourceElement });\n"
@@ -1483,9 +1484,9 @@ static const char prelude_source_4[] =
 	"      var refusal = native.navigationRefusal(undefined, url);\n"
 	"      if (refusal) {\n"
 	"        // The texts of the last two refusals (a window that is not the top-level one, of no origin of the navigator's family; the top-level window\n"
-	"        // of another origin, from a frame with no user activation) were told by the native.\n"
-	"        if (NAVIGATION_REFUSALS[refusal] !== null)\n";
+	"        // of another origin, from a frame with no user activation) were told by the native.\n";
 static const char prelude_source_5[] =
+	"        if (NAVIGATION_REFUSALS[refusal] !== null)\n"
 	"          console.error(\"Unsafe attempt to initiate navigation for frame with URL '\" + docURL() + \"' from a sandboxed frame. \" + NAVIGATION_REFUSALS[refusal]);\n"
 	"        throw domError('SecurityError', what + \": The current window does not have permission to navigate the target frame to '\" + url + \"'.\");\n"
 	"      }\n"
