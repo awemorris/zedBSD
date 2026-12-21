@@ -708,7 +708,8 @@
     function locationNavigate(url, handling, what) {
       var refusal = native.navigationRefusal(undefined, url);
       if (refusal) {
-        // The text of the last refusal (a top-level window of another origin, from a frame with no user activation) was told by the native.
+        // The texts of the last two refusals (a window that is not the top-level one, of no origin of the navigator's family; the top-level window
+        // of another origin, from a frame with no user activation) were told by the native.
         if (NAVIGATION_REFUSALS[refusal] !== null)
           console.error("Unsafe attempt to initiate navigation for frame with URL '" + docURL() + "' from a sandboxed frame. " + NAVIGATION_REFUSALS[refusal]);
         throw domError('SecurityError', what + ": The current window does not have permission to navigate the target frame to '" + url + "'.");

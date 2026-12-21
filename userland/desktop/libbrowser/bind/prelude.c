@@ -1673,7 +1673,7 @@ prelude_navigator_identity(
 /*
  * navigationEntry(fn): fn as a function that the scripts of any window call to navigate this window, or through this
  * window's proxies a window of another agent (Location's setters and methods).  While it runs,
- * navigationRefusal(kind) tells whether the window whose script called it may navigate the window.
+ * navigationRefusal(kind, url) tells whether the window whose script called it may navigate the window to url.
  */
 int
 bind_navigation_entry(
@@ -1701,9 +1701,13 @@ bind_navigation_entry(
 }
 
 /*
- * navigationRefusal(kind): why the window whose script called the running navigation entry may not navigate this
- * window (kind undefined), or the window of another agent this window's proxy of that kind is (BIND_REMOTE_*), by its
- * sandbox (BIND_NAVIGATION_REFUSED_*), or 0 when it may.
+ * navigationRefusal(kind, url): why the window whose script called the running navigation entry may not navigate this
+ * window (kind undefined), or the window of another agent this window's proxy of that kind is (BIND_REMOTE_*), to url
+ * (a string, read against this window's document's URL as the navigation reads it), or 0 when it may.  The refusals
+ * (BIND_NAVIGATION_REFUSED_*) are the navigator's sandbox's, the familial one (a window that is not the top-level one, when
+ * the navigator's origin is neither its nor any of its ancestors') and the framebusting one (the top-level window of
+ * another origin, by an unsandboxed navigator with no user's activation); the console has been told of the last two.
+ * A url that is no string is refused wherever it would be judged.
  */
 int
 bind_navigation_refusal(
@@ -1794,11 +1798,11 @@ bind_navigation_refusal(
 			status = prelude_navigator_identity(window, &origin, &url);
 		if (status == 0)
 			status = prelude_utf8_argument(args, count, 1, &target, &present);
-		if (status == 0 && present) {
+		if (status == 0) {
 			if (window->navigation_depth == 0U)
-				status = prelude_framebusting(realm, window, kind, wb_buffer_string(&target), &origin, &url, &refusal);
+				status = prelude_framebusting(realm, window, kind, present ? wb_buffer_string(&target) : NULL, &origin, &url, &refusal);
 			else
-				status = prelude_framebusting(realm, window, kind, wb_buffer_string(&target), NULL, NULL, &refusal);
+				status = prelude_framebusting(realm, window, kind, present ? wb_buffer_string(&target) : NULL, NULL, NULL, &refusal);
 		}
 		wb_buffer_release(&origin);
 		wb_buffer_release(&url);
@@ -1883,12 +1887,8 @@ prelude_navigation_familial(
 	if (status != 0)
 		return status;
 
-	/* The windows of other agents that embed the outermost one: only a window of this agent's has anything to compare with. */
-	if (!root->remote_framed || root->embedder_origins.length == 0) {
-		*found = 1;
-		return 0;
-	}
-	if (navigator == NULL)
+	/* The windows of other agents that embed the outermost one (with none, the windows above have all been compared). */
+	if (!root->remote_framed || root->embedder_origins.length == 0 || navigator == NULL)
 		return 0;
 	lines = (const char *)root->embedder_origins.data;
 	length = root->embedder_origins.length;
@@ -1912,8 +1912,11 @@ prelude_navigation_familial(
  * Judges a navigation of the top-level window by a frame that is not sandboxed and has had no user's activation
  * (Chromium's framebusting intervention): it is allowed to a top-level window of the frame's own origin, and to a place
  * of the top-level window's origin or of its site (the same scheme and registrable domain).  Otherwise the console is
- * told and *refusal is BIND_NAVIGATION_REFUSED_FRAMEBUST.  origin and url name the navigator when the window is its own
- * (no navigation entry runs); NULL takes them from the running entry.
+ * told and *refusal is BIND_NAVIGATION_REFUSED_FRAMEBUST.  target_url is read against the URL of the window's document,
+ * as the navigation reads it, so that both go to one place.  A place that is no URL (or none, NULL) is allowed only
+ * to a navigator of the top-level window's origin, and nothing is allowed when that origin is not known or is opaque.
+ * origin and url name the navigator when the window is its own (no navigation entry runs); NULL takes them from the
+ * running entry.
  */
 static int
 prelude_framebusting(
@@ -1936,19 +1939,25 @@ prelude_framebusting(
 	const char *navigator_url;
 	const char *top_origin;
 	const char *begin;
+	const char *one;
+	const char *other;
 	size_t length;
 	size_t last;
 	unsigned depth;
+	int placed;
+	int housed;
 	int allowed;
 	int status;
 
-	/* The navigator's origin and URL. */
+	/* The navigator's origin and URL (none known: an origin that is no other's). */
 	navigator_origin = origin != NULL ? wb_buffer_string(origin) : window->navigator_origin;
 	navigator_url = url != NULL ? wb_buffer_string(url) : window->navigator_url;
-	if (navigator_origin == NULL || navigator_url == NULL)
-		return 0;
+	if (navigator_origin == NULL || navigator_origin[0] == '\0')
+		navigator_origin = "null";
+	if (navigator_url == NULL)
+		navigator_url = "";
 
-	/* The top-level window's origin: the window's own, or the last of those that embed a frame of another agent. */
+	/* The top-level window's origin: the window's own, or the last of those that embed a frame of another agent (none known: empty). */
 	wb_buffer_init(&top);
 	wb_buffer_init(&text);
 	memset(&base, 0, sizeof(base));
@@ -1960,23 +1969,22 @@ prelude_framebusting(
 		for (depth = 0; depth < 64U && !root->remote_framed && root->parent_global != NULL; depth++) {
 			status = bind_window_of_global(realm, vm_value_cell(root->parent_global), &parent);
 			if (status != 0)
-				return status;
+				goto done;
 			if (parent == NULL || parent == root)
 				break;
 			root = parent;
 		}
-		if (!root->remote_framed || root->embedder_origins.length == 0)
-			return 0;
-
-		/* The last line. */
-		begin = (const char *)root->embedder_origins.data;
-		length = root->embedder_origins.length;
-		if (begin[length - 1U] == '\n')
-			length--;
-		last = length;
-		while (last > 0U && begin[last - 1U] != '\n')
-			last--;
-		status = wb_buffer_append(&top, begin + last, length - last);
+		if (root->remote_framed && root->embedder_origins.length != 0) {
+			/* The last line. */
+			begin = (const char *)root->embedder_origins.data;
+			length = root->embedder_origins.length;
+			if (begin[length - 1U] == '\n')
+				length--;
+			last = length;
+			while (last > 0U && begin[last - 1U] != '\n')
+				last--;
+			status = wb_buffer_append(&top, begin + last, length - last);
+		}
 	} else {
 		status = prelude_navigator_identity(window, &top, &text);
 		wb_buffer_clear(&text);
@@ -1986,38 +1994,43 @@ prelude_framebusting(
 	top_origin = wb_buffer_string(&top);
 
 	/* The same origin as the top-level window: allowed. */
-	allowed = strcmp(navigator_origin, "null") != 0 && strcmp(navigator_origin, top_origin) == 0;
+	allowed = top_origin[0] != '\0' && strcmp(navigator_origin, "null") != 0 && strcmp(navigator_origin, top_origin) == 0;
 
-	/* A place of the top-level window's origin or site, as the navigator's document names it. */
-	if (!allowed) {
-		status = net_url_parse(navigator_url, strlen(navigator_url), NULL, &base);
-		if (status != 0 && status != ENOMEM)
-			status = 0;
+	/* The place, against the window's document's URL (the base the navigation takes). */
+	placed = 0;
+	if (!allowed && target_url != NULL && window->document != NULL) {
+		status = bind_document_url(window->document, 1, &text);
 		if (status == 0)
-			status = net_url_parse(target_url, strlen(target_url), base.scheme != NULL ? &base : NULL, &place);
-		if (status != 0 && status != ENOMEM) {
-			/* A place that is no URL is not navigated to. */
-			allowed = 1;
+			status = net_url_parse(wb_buffer_string(&text), text.length, NULL, &base);
+		if (status == 0)
+			status = net_url_parse(target_url, strlen(target_url), &base, &place);
+		else if (status != ENOMEM)
+			status = net_url_parse(target_url, strlen(target_url), NULL, &place);
+		if (status == 0)
+			placed = 1;
+		else if (status != ENOMEM)
 			status = 0;
-		}
+		wb_buffer_clear(&text);
 	}
-	if (!allowed && status == 0) {
+
+	/* A place of the top-level window's origin: allowed. */
+	if (!allowed && status == 0 && placed && top_origin[0] != '\0') {
 		status = net_url_component(&place, NET_URL_ORIGIN, &text);
 		if (status == 0 && strcmp(wb_buffer_string(&text), "null") != 0 && strcmp(wb_buffer_string(&text), top_origin) == 0)
 			allowed = 1;
 	}
-	if (!allowed && status == 0) {
-		status = net_url_parse(top_origin, strlen(top_origin), NULL, &home);
-		if (status != 0 && status != ENOMEM) {
-			allowed = 1;
-			status = 0;
-		}
-	}
-	if (!allowed && status == 0 && place.scheme != NULL && home.scheme != NULL && place.host != NULL && home.host != NULL && strcmp(place.scheme, home.scheme) == 0 &&
-	    webauthn_host_is_domain(place.host) && webauthn_host_is_domain(home.host)) {
-		const char *one;
-		const char *other;
 
+	/* A place of its site (the same scheme and registrable domain): allowed. */
+	housed = 0;
+	if (!allowed && status == 0 && placed && top_origin[0] != '\0') {
+		status = net_url_parse(top_origin, strlen(top_origin), NULL, &home);
+		if (status == 0)
+			housed = 1;
+		else if (status != ENOMEM)
+			status = 0;
+	}
+	if (!allowed && status == 0 && housed && place.scheme != NULL && home.scheme != NULL && place.host != NULL && home.host != NULL &&
+	    strcmp(place.scheme, home.scheme) == 0 && webauthn_host_is_domain(place.host) && webauthn_host_is_domain(home.host)) {
 		one = webauthn_registrable_domain(place.host);
 		other = webauthn_registrable_domain(home.host);
 		if (one != NULL && other != NULL && strcmp(one, other) == 0)
