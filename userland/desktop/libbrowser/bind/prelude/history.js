@@ -1486,8 +1486,7 @@
       native.setWindowWrapper(wrap);
       if (!('origin' in g)) Object.defineProperty(g, 'origin', { get: function () { return String(native.origin()); }, configurable: true, enumerable: true });
       if (native.isOpaque()) {
-        // No cookies and no storage for an opaque origin.
-        if (typeof document !== 'undefined') Object.defineProperty(document, 'cookie', { get: function () { return ''; }, set: function () {}, configurable: true });
+        // No storage for an opaque origin (its document's cookie accessors throw on their own).
         ['localStorage', 'sessionStorage'].forEach(function (name) {
           Object.defineProperty(g, name, { get: function () { throw new DOMException("Failed to read the '" + name + "' property from 'Window': Storage is disabled inside 'data:' URLs.", 'SecurityError'); }, configurable: true });
         });
