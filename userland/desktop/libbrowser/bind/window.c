@@ -361,6 +361,7 @@ bind_window_create(
 	made->device_scale = 1.0;
 	made->ready_state = "loading";
 	wb_vector_init(&made->timers, sizeof(struct bind_timer));
+	wb_vector_init(&made->port_carried, sizeof(uint64_t));
 	wb_vector_init(&made->frame_callbacks, sizeof(struct bind_timer));
 	wb_vector_init(&made->layout_pending, sizeof(struct vm_cell *));
 	wb_vector_init(&made->layout_serving, sizeof(struct vm_cell *));
@@ -3144,6 +3145,7 @@ window_release(
 
 	/* Timer storage contains values, but releasing it reads none of them. */
 	wb_vector_release(&window->timers);
+	wb_vector_release(&window->port_carried);
 	wb_buffer_release(&window->embedder_origins);
 	bind_csp_release(window);
 	free(window->top_navigation);

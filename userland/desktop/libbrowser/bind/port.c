@@ -290,6 +290,8 @@ bind_port_export(
 {
 	struct bind_window *window;
 	vm_value argument;
+	double number;
+	uint64_t id;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -298,11 +300,26 @@ bind_port_export(
 	*result = vm_value_int32(0);
 	window = bind_window_of(realm);
 	if (window->port_hooks == NULL)
-		return 0;
+		return bind_throw_dom(realm, "DataCloneError", "A MessagePort could not be cloned.");
 	argument = js_argument(args, count, 0);
 	status = port_find(window, argument, 1, result);
 	if (status == ENOENT)
-		return port_call(window, "carry", &argument, 1, result);
+		status = port_call(window, "carry", &argument, 1, result);
+	if (status != 0)
+		return status;
+
+	/* The end is the write's that runs in this window (the head of its tape is made of these). */
+	if (!vm_value_is_number(*result))
+		return bind_throw_dom(realm, "DataCloneError", "A MessagePort could not be cloned.");
+	number = vm_value_as_number(*result);
+	if (!(number >= 1.0 && number <= 9007199254740991.0))
+		return bind_throw_dom(realm, "DataCloneError", "A MessagePort could not be cloned.");
+	id = (uint64_t)number;
+	if ((double)id != number)
+		return bind_throw_dom(realm, "DataCloneError", "A MessagePort could not be cloned.");
+	status = wb_vector_push(&window->port_carried, &id);
+	if (status != 0 && window->host.remote != NULL && window->host.remote->port_close != NULL)
+		window->host.remote->port_close(window->host.remote_context, id);
 	return status;
 }
 
@@ -578,8 +595,6 @@ port_post(
 	struct bind_window *window;
 	struct bind_tape tape;
 	struct vm_string *name;
-	struct vm_cell *root;
-	vm_value written;
 	vm_value arguments[4];
 	uint64_t id;
 	int status;
@@ -606,24 +621,12 @@ port_post(
 	if (name == NULL)
 		return ENOMEM;
 	arguments[3] = vm_value_cell(name);
-	status = vm_call(realm, vm_value_cell(window->remote_write), VM_VALUE_UNDEFINED, arguments, 4, &written);
+	bind_tape_init(&tape);
+	status = bind_remote_write(window->realm, window, arguments, 4, &tape);
 	if (status != 0)
 		return status;
 
-	/* The array is copied out of the heap into the tape; the tape is the registry's from then on. */
-	root = NULL;
-	status = vm_heap_add_root(realm->heap, &root);
-	if (status != 0)
-		return status;
-	root = vm_value_as_cell(written);
-	bind_tape_init(&tape);
-	status = bind_remote_tape_write(realm, written, &tape);
-	vm_heap_remove_root(realm->heap, &root);
-	if (status != 0) {
-		bind_port_drop(window, &tape);
-		bind_tape_release(&tape);
-		return status;
-	}
+	/* The tape is the registry's from then on. */
 	return window->host.remote->port_send(window->host.remote_context, id, &tape);
 }
 
@@ -700,8 +703,6 @@ port_requeue_write(
 	struct bind_tape *tape)
 {
 	struct vm_string *name;
-	struct vm_cell *root;
-	vm_value written;
 	vm_value arguments[4];
 	int status;
 
@@ -715,17 +716,7 @@ port_requeue_write(
 	if (name == NULL)
 		return ENOMEM;
 	arguments[3] = vm_value_cell(name);
-	status = vm_call(realm, vm_value_cell(window->remote_write), VM_VALUE_UNDEFINED, arguments, 4, &written);
-	if (status != 0)
-		return status;
-	root = NULL;
-	status = vm_heap_add_root(realm->heap, &root);
-	if (status != 0)
-		return status;
-	root = vm_value_as_cell(written);
-	status = bind_remote_tape_write(realm, written, tape);
-	vm_heap_remove_root(realm->heap, &root);
-	return status;
+	return bind_remote_write(window->realm, window, arguments, 4, tape);
 }
 
 /* portMove(end, next): the end is carried in a message; its next home receives the message numbered next first. */

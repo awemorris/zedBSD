@@ -249,8 +249,6 @@ session_tape_of(
 	int *has)
 {
 	const struct bind_tape_item *head;
-	struct vm_cell *root;
-	vm_value written;
 	int status;
 
 	*has = 0;
@@ -259,23 +257,13 @@ session_tape_of(
 	status = bind_remote_ready(window);
 	if (status != 0)
 		return status == ENOMEM ? status : 0;
-	status = vm_call(realm, vm_value_cell(window->remote_write), VM_VALUE_UNDEFINED, &value, 1, &written);
-	if (status == VM_THROWN) {
-		realm->exception = VM_VALUE_UNDEFINED;
-		return 0;
-	}
-	if (status != 0 || !vm_value_is_object(written))
-		return status == ENOMEM ? status : 0;
-	root = vm_value_as_cell(written);
-	status = vm_heap_add_root(realm->heap, &root);
-	if (status != 0)
-		return status;
 	bind_tape_init(tape);
-	status = bind_remote_tape_write(realm, written, tape);
-	vm_heap_remove_root(realm->heap, &root);
+	status = bind_remote_write(realm, window, &value, 1, tape);
 	head = tape->items.count == 0 ? NULL : wb_vector_at(&tape->items, 0);
-	if (status == 0 && (head == NULL || head->type != BIND_TAPE_NUMBER || head->number != 0.0))
+	if (status == 0 && (head == NULL || head->type != BIND_TAPE_NUMBER || head->number != 0.0)) {
+		bind_port_drop(window, tape);
 		status = EINVAL;
+	}
 	if (status != 0) {
 		bind_tape_release(tape);
 		if (status == VM_THROWN)

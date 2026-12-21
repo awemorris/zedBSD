@@ -484,6 +484,8 @@ static const char prelude_source_1[] =
 	"  function portExport(port) {\n"
 	"    var s = stateOf(port), move = s.id, ids = null, peer = s.peer, ps = peer !== null ? stateOf(peer) : null,\n"
 	"        queued = s.queue, early = s.early, next = s.next, i;\n"
+	"    // A port that was carried already (its writer ran the page's code since) cannot be carried again.\n"
+	"    if (s.neutered) throw new SAFE_DOM_EXCEPTION('A MessagePort could not be cloned because it was detached.', 'DataCloneError');\n"
 	"    // A pair that does not cross agents yet is opened first (nothing has changed when that throws).\n"
 	"    if (move === 0) ids = native.portOpen(ps !== null && ps.open ? ps.queue.length : 0);\n"
 	"    // The port is gone before anything below writes a message, which may run the page's code (that cannot carry it again).\n"
@@ -593,14 +595,14 @@ static const char prelude_source_1[] =
 	"  });\n"
 	"  class MessageChannel {\n"
 	"    constructor() {\n"
-	"      var a = new MessagePort(KEY), b = new MessagePort(KEY);\n"
+	"      var a = new MessagePort(KEY), b = new MessagePort(KEY);\n";
+static const char prelude_source_2[] =
 	"      stateOf(a).peer = b; stateOf(b).peer = a;\n"
 	"      this.port1 = a; this.port2 = b;\n"
 	"    }\n"
 	"  }\n"
 	"  tag(MessagePort, 'MessagePort');\n"
-	"  tag(MessageChannel, 'MessageChannel');\n";
-static const char prelude_source_2[] =
+	"  tag(MessageChannel, 'MessageChannel');\n"
 	"  if (!g.MessageChannel) { def(g, 'MessagePort', MessagePort); def(g, 'MessageChannel', MessageChannel); }\n"
 	"  if (!g.requestIdleCallback) {\n"
 	"    // The arguments are converted as Web IDL converts them (a Function, then an IdleRequestOptions dictionary whose timeout\n"
@@ -878,10 +880,10 @@ static const char prelude_source_2[] =
 	"      // The url of an entry of a document that was left under a no-referrer policy is hidden from the documents after it.\n"
 	"      get url() { var e = this.#e; return !active() ? '' : e.noRef && e.docId !== docId ? null : urlOf(e); }\n"
 	"      get key() { var e = this.#e; return active() ? e.key : ''; }\n"
-	"      get id() { var e = this.#e; return active() ? e.id : ''; }\n"
-	"      get index() { var e = this.#e; return active() ? apiIndex(e) : -1; }\n"
-	"      get sameDocument() { var e = this.#e; return active() && e.docId === docId; }\n";
+	"      get id() { var e = this.#e; return active() ? e.id : ''; }\n";
 static const char prelude_source_3[] =
+	"      get index() { var e = this.#e; return active() ? apiIndex(e) : -1; }\n"
+	"      get sameDocument() { var e = this.#e; return active() && e.docId === docId; }\n"
 	"      getState() { return deserialize(this.#e.navState); }\n"
 	"      static { entryOf = function (h) { return h.#e; }; }\n"
 	"    }\n"
@@ -1181,12 +1183,12 @@ static const char prelude_source_3[] =
 	"      native.setURL(url);\n"
 	"      entriesChanged(from, handling, disposed);\n"
 	"      fire(g, new EVENT_INTERFACES.PopStateEvent('popstate', { state: classicState, hasUAVisualTransition: false }), 'popstate');\n"
-	"      scrollToFragment(url, false);\n"
+	"      scrollToFragment(url, false);\n";
+static const char prelude_source_4[] =
 	"      if (frag(oldURL) !== frag(url)) queueHashChange(oldURL, url);\n"
 	"    }\n"
 	"    // A traversal to another entry of this document.\n"
-	"    function commitTraverse(entry) {\n";
-static const char prelude_source_4[] =
+	"    function commitTraverse(entry) {\n"
 	"      var old = entries[current], from = nhe(old), oldURL = docURL();\n"
 	"      leave(old);\n"
 	"      current = entries.indexOf(entry);\n"
@@ -1463,10 +1465,10 @@ static const char prelude_source_4[] =
 	"    // Why a sandboxed window whose script set this window's location may not navigate it (bind/internal.h's BIND_NAVIGATION_REFUSED_*).\n"
 	"    var NAVIGATION_REFUSALS = [null,\n"
 	"      \"The frame attempting navigation of the top-level window is sandboxed, but the flag of 'allow-top-navigation' or 'allow-top-navigation-by-user-activation' is not set.\",\n"
-	"      \"The frame attempting navigation of the top-level window is sandboxed with the 'allow-top-navigation-by-user-activation' flag, but has no user activation (aka gesture).\",\n"
-	"      'The frame attempting navigation is sandboxed, and is therefore disallowed from navigating its ancestors.',\n"
-	"      null, null];\n";
+	"      \"The frame attempting navigation of the top-level window is sandboxed with the 'allow-top-navigation-by-user-activation' flag, but has no user activation (aka gesture).\",\n";
 static const char prelude_source_5[] =
+	"      'The frame attempting navigation is sandboxed, and is therefore disallowed from navigating its ancestors.',\n"
+	"      null, null];\n"
 	"    // Location's navigation (what names the setter or the method for the error): the window whose script asked must be allowed by its\n"
 	"    // sandbox to navigate this one; before the load event finishes, a new entry replaces the current one.\n"
 	"    function locationNavigate(url, handling, what) {\n"
@@ -1723,10 +1725,10 @@ static const char prelude_source_5[] =
 	"      return domError('SecurityError', what + \": May not use a History object associated with a Document that is not fully active\");\n"
 	"    }\n"
 	"    var historySteps = {\n"
-	"      length: function () {\n"
-	"        var n;\n"
-	"        if (!native.fullyActive()) throw notActive(\"Failed to read the 'length' property from 'History'\");\n";
+	"      length: function () {\n";
 static const char prelude_source_6[] =
+	"        var n;\n"
+	"        if (!native.fullyActive()) throw notActive(\"Failed to read the 'length' property from 'History'\");\n"
 	"        // A frame is told the count by its top-level window's own record (no getter of a page is called).\n"
 	"        if (native.frameElement() !== null) {\n"
 	"          n = native.jointLength();\n"
@@ -1998,10 +2000,10 @@ static const char prelude_source_6[] =
 	"    }\n"
 	"    tag(AnimationEvent, 'AnimationEvent');\n"
 	"    def(g, 'AnimationEvent', AnimationEvent);\n"
-	"  }\n"
-	"  (function () {\n"
-	"    var SAFE_ANIMATION_EVENT = g.AnimationEvent;\n";
+	"  }\n";
 static const char prelude_source_7[] =
+	"  (function () {\n"
+	"    var SAFE_ANIMATION_EVENT = g.AnimationEvent;\n"
 	"    var MAP_DELETE = UNCURRY(Map.prototype.delete), MAP_FOR_EACH = UNCURRY(Map.prototype.forEach);\n"
 	"    // The animations that run: the element, to the state of its animation.  The hook runs in the layout, so it calls no method the page can\n"
 	"    // replace and sets no index of an array (a setter the page put on Array.prototype would run); its timers are fields of the state.\n"
@@ -2268,10 +2270,10 @@ static const char prelude_source_7[] =
 	"          defineProperty: function (t, k, d) { var w = current(); if (outside(w)) throw viewBlocked(); return REFLECT_DEFINE_PROPERTY(w, k, d); },\n"
 	"          deleteProperty: function (t, k) { var w = current(); if (outside(w)) throw viewBlocked(); return REFLECT_DELETE_PROPERTY(w, k); },\n"
 	"          getPrototypeOf: function () { var w = current(); return outside(w) ? null : REFLECT_GET_PROTOTYPE_OF(w); },\n"
-	"          setPrototypeOf: function () { return false; },\n"
-	"          preventExtensions: function () { return false; },\n"
-	"          isExtensible: function () { return true; }\n";
+	"          setPrototypeOf: function () { return false; },\n";
 static const char prelude_source_8[] =
+	"          preventExtensions: function () { return false; },\n"
+	"          isExtensible: function () { return true; }\n"
 	"        });\n"
 	"        return proxy;\n"
 	"      });\n"
@@ -2539,9 +2541,9 @@ static const char prelude_source_8[] =
 	"      configurable: true, enumerable: true\n"
 	"    });\n"
 	"  }\n"
-	"  // ---- visualViewport\n"
-	"  // The visual viewport is the layout viewport here (no pinch zoom): no offset, a scale of 1, the page's scroll as its page offset,\n";
+	"  // ---- visualViewport\n";
 static const char prelude_source_9[] =
+	"  // The visual viewport is the layout viewport here (no pinch zoom): no offset, a scale of 1, the page's scroll as its page offset,\n"
 	"  // and the viewport's real size in CSS pixels. Its resize event is fired by the native hook after the window's resize event.\n"
 	"  var vvObject = null;\n"
 	"  var vvHandlers = { resize: null, scroll: null, scrollend: null };\n"
@@ -2839,11 +2841,11 @@ static const char prelude_source_9[] =
 	"    var REQUIRED_TYPES = /^(text|search|url|tel|email|password|date|month|week|time|datetime-local|number|checkbox|radio|file)$/;\n"
 	"    var EMAIL = /^[a-zA-Z0-9.!#$%&'*+\\/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;\n"
 	"    var NUMBER = /^-?(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/;\n"
-	"    // The default step, the step scale and the default step base of each type that has a step.\n"
+	"    // The default step, the step scale and the default step base of each type that has a step.\n";
+static const char prelude_source_10[] =
 	"    var STEPS = { number: [1, 1, 0], range: [1, 1, 0], date: [1, 86400000, 0], month: [1, 1, 0], week: [1, 604800000, -259200000],\n"
 	"      time: [60, 1000, 0], 'datetime-local': [60, 1000, 0] };\n"
-	"\n";
-static const char prelude_source_10[] =
+	"\n"
 	"    function local(el) { return el.localName; }\n"
 	"    function attr(el, name) { return el.getAttribute(name); }\n"
 	"    function nonNegative(v) {\n"
@@ -3136,11 +3138,11 @@ static const char prelude_source_10[] =
 	"      });\n"
 	"    }\n"
 	"    function str(P, prop, a) {\n"
-	"      if (prop in P) return;\n"
+	"      if (prop in P) return;\n";
+static const char prelude_source_11[] =
 	"      OBJECT_DEFINE_PROPERTY(P, prop, { __proto__: null,\n"
 	"        get: function () { var v = this.getAttribute(a); return v === null ? '' : v; },\n"
-	"        set: function (v) { this.setAttribute(a, String(v)); },\n";
-static const char prelude_source_11[] =
+	"        set: function (v) { this.setAttribute(a, String(v)); },\n"
 	"        configurable: true, enumerable: true\n"
 	"      });\n"
 	"    }\n"
@@ -3429,11 +3431,11 @@ static const char prelude_source_11[] =
 	"      if (best) {\n"
 	"        largest = best.size;\n"
 	"        var e = new LargestContentfulPaint(KEY);\n"
-	"        hidden(e, '_t', now); hidden(e, '_s', best.size); hidden(e, '_i', best.element.id || '');\n"
+	"        hidden(e, '_t', now); hidden(e, '_s', best.size); hidden(e, '_i', best.element.id || '');\n";
+static const char prelude_source_12[] =
 	"        hidden(e, '_u', best.url); hidden(e, '_e', best.element);\n"
 	"        hidden(e, '_l', best.url ? Math.min(loads.get(best.element) || now, now) : 0);\n"
-	"        if (buffer.length < 150) buffer.push(e);\n";
-static const char prelude_source_12[] =
+	"        if (buffer.length < 150) buffer.push(e);\n"
 	"        SET_FOR_EACH(observers, function (o) { if (o._lcpWanted) { o._lcpPending.push(e); deliver(o); } });\n"
 	"      }\n"
 	"    }\n"
@@ -3717,11 +3719,11 @@ static const char prelude_source_12[] =
 	"      if (watching) return;\n"
 	"      watching = true;\n"
 	"      early = [];\n"
-	"      watch(document);\n"
+	"      watch(document);\n";
+static const char prelude_source_13[] =
 	"      roots.forEach(watch);\n"
 	"    }\n"
-	"    function define(name, ctor) {\n";
-static const char prelude_source_13[] =
+	"    function define(name, ctor) {\n"
 	"      var proto, callbacks = OBJECT_CREATE(null), names = ['connectedCallback', 'disconnectedCallback', 'attributeChangedCallback', 'adoptedCallback'], list, i, definition;\n"
 	"      name = String(name);\n"
 	"      if (typeof ctor !== 'function') throw new TypeError(\"Failed to execute 'define' on 'CustomElementRegistry': The callback provided as parameter 2 is not a constructor.\");\n"
