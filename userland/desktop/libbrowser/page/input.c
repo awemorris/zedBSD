@@ -1587,7 +1587,10 @@ page_input_window(
 	return page->window;
 }
 
-/* For a target in an iframe's document: the point's place in that document. */
+/*
+ * For a target in an iframe's document: the point's place in that document, measured from where the page shows that
+ * document, so a point outside its iframe (the pointer leaving it, or captured by an element in it) is placed there too.
+ */
 void
 page_input_frame_point(
 	struct page *page,
@@ -1596,15 +1599,18 @@ page_input_frame_point(
 	int y,
 	struct bind_mouse *mouse)
 {
-	struct dom_node *hit;
+	struct layout_tree *tree;
+	layout_unit left;
+	layout_unit top;
 	int offset_x;
 	int offset_y;
 
-	if (target == NULL || target->document == page->document)
+	if (target == NULL || target->document == NULL || target->document == page->document)
 		return;
-	hit = page_hit_node(page, x, y, &offset_x, &offset_y);
-	if (hit == NULL)
+	if (!page_frame_tree(page, target->document, &tree, &left, &top))
 		return;
+	offset_x = (int)layout_to_px(left);
+	offset_y = (int)layout_to_px(top);
 	mouse->page_x = (double)(x - offset_x);
 	mouse->page_y = (double)(y - offset_y);
 	mouse->client_x = mouse->page_x - target->document->scroll_x;
