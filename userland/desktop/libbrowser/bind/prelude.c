@@ -1263,7 +1263,10 @@ prelude_view_target(
 	return window;
 }
 
-/* windowPost(w, message, options, transfer): posts a message to the window w, as this window's script does. */
+/*
+ * windowPost(w, message, options, transfer): posts a message to the window w, as the window whose script asked does
+ * (this window when no other window's did).
+ */
 static int
 prelude_window_post(
 	struct vm_realm *realm,
@@ -1282,7 +1285,7 @@ prelude_window_post(
 		return error;
 	if (target == NULL || target->detached || bind_window_of(realm) == NULL)
 		return 0;
-	return bind_window_post(realm, target, bind_window_of(realm), count > 1U ? args + 1 : NULL, count > 1U ? count - 1U : 0U);
+	return bind_window_post(realm, target, bind_window_incumbent(realm), count > 1U ? args + 1 : NULL, count > 1U ? count - 1U : 0U);
 }
 
 /* windowClosed(w): whether the window w is closed (true for anything that is no window). */
@@ -1589,7 +1592,6 @@ prelude_navigation_call(
 	struct bind_window *window;
 	struct bind_window *source;
 	struct vm_function *callee;
-	struct vm_realm *incumbent;
 	unsigned saved_sandbox;
 	int saved_activation;
 	int saved_relation;
@@ -1599,12 +1601,7 @@ prelude_navigation_call(
 	*result = VM_VALUE_UNDEFINED;
 	window = bind_window_of(realm);
 	callee = js_builtin_callee(realm);
-	source = window;
-	incumbent = vm_incumbent_realm(realm->heap);
-	if (incumbent == NULL)
-		incumbent = realm->caller;
-	if (incumbent != NULL && incumbent != realm && incumbent->host != NULL)
-		source = bind_window_of(incumbent);
+	source = bind_window_incumbent(realm);
 	status = prelude_navigator_relation(realm, source, window, &relation);
 	if (status != 0)
 		return status;
