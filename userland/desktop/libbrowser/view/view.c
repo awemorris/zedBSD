@@ -2050,8 +2050,8 @@ view_pointer_button_run(
 	/* The page as the listeners and the focus left it is drawn again. */
 	view_changed(view);
 
-	/* A release that is not a click, or whose mouseup was canceled, does nothing more. */
-	if (!clicked || canceled)
+	/* A release that is not a click does nothing more (a canceled mouseup is still followed by its click). */
+	if (!clicked)
 		return 0;
 
 	/* The main button's click. */
@@ -2068,16 +2068,16 @@ view_pointer_button_run(
 		if (error != 0)
 			return error;
 		view_pointer_at(view, x, y, button, modifiers, &pointer);
-		error = page_mouse_event(view->page, "auxclick", &pointer, &canceled);
+		error = page_mouse_event(view->page, "auxclick", &pointer, &menu);
 		if (error != 0)
 			return error;
 		view_changed(view);
 	}
 
-	/* The back and forward buttons step through the history (a failure goes to the load callback). */
-	if (button == BROWSER_BUTTON_BACK)
+	/* The back and forward buttons step through the history unless mouseup was canceled (a failure goes to the load callback). */
+	if (!canceled && button == BROWSER_BUTTON_BACK)
 		(void)browser_view_go(view, -1);
-	if (button == BROWSER_BUTTON_FORWARD)
+	if (!canceled && button == BROWSER_BUTTON_FORWARD)
 		(void)browser_view_go(view, 1);
 
 	/* Succeeded: the button is carried out. */

@@ -3402,8 +3402,7 @@ remote_input(
 			return;
 		}
 		(void)page_pointer_compat(page, PAGE_POINTER_RELEASE, entry->contact, &pointer, &canceled);
-		if (!canceled)
-			remote_click(remote, &pointer);
+		remote_click(remote, &pointer);
 		return;
 	}
 
@@ -3452,9 +3451,9 @@ remote_input(
 		clicked = 1;
 	remote->press_button = -1;
 
-	/* The release (pointerup and mouseup), then the click unless mouseup was canceled. */
+	/* The release (pointerup and mouseup), then the click, even when mouseup was canceled. */
 	(void)page_pointer_mouse(page, PAGE_POINTER_RELEASE, &pointer, &canceled);
-	if (clicked && !canceled)
+	if (clicked)
 		remote_click(remote, &pointer);
 }
 
