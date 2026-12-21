@@ -163,6 +163,7 @@ struct remote_up {
 	int op;
 	uint32_t a;
 	uint32_t b;
+	int32_t delta;
 	char *referrer;
 	int referrer_policy;
 	uint64_t window;
@@ -634,14 +635,14 @@ view_remotes_load(
 		error = wb_cond_init(&remote->answered);
 	if (error == 0)
 		error = net_loader_client_open(page->loader, remote_notify, remote, &remote->client);
-	if (error == 0)
-		error = wb_vector_push(&remote->inbox, &entry);
 	if (error == 0) {
 		/* The history of the frame goes on in this agent (the document it takes the history). */
 		remote->session = bind_session_share(element);
 		if (remote->session == NULL)
 			error = ENOMEM;
 	}
+	if (error == 0)
+		error = wb_vector_push(&remote->inbox, &entry);
 	if (error != 0) {
 		remote_entry_free(&entry);
 		remote_release(remote);
@@ -1210,7 +1211,7 @@ view_remotes_deliver(
 			if (up->op == BIND_REMOTE_HISTORY_RECORD)
 				error = bind_joint_record_frame(window, element, up->a, up->b);
 			else if (up->op == BIND_REMOTE_HISTORY_GO)
-				error = bind_joint_go_own(window, (int32_t)up->a);
+				error = bind_joint_go_own(window, up->delta);
 			break;
 		case REMOTE_UP_LOADED:
 			if (remote->loading) {
@@ -2020,6 +2021,13 @@ child_history(
 	up.op = op;
 	up.a = a;
 	up.b = b;
+	if (op == BIND_REMOTE_HISTORY_GO) {
+		/* The step is a signed number carried in the unsigned argument. */
+		if (a <= (uint32_t)INT32_MAX)
+			up.delta = (int32_t)a;
+		else
+			up.delta = -(int32_t)(UINT32_MAX - a) - 1;
+	}
 	bind_tape_init(&up.tape);
 	return remote_up(remote, &up);
 }

@@ -675,7 +675,7 @@ session_take(
 	struct bind_session *session;
 	struct session_entry from;
 	struct wb_buffer url;
-	struct vm_cell *roots[3];
+	struct vm_cell *roots[4];
 	vm_value parts[5];
 	vm_value list;
 	vm_value item;
@@ -737,6 +737,7 @@ session_take(
 	roots[0] = NULL;
 	roots[1] = NULL;
 	roots[2] = NULL;
+	roots[3] = NULL;
 	status = js_builtin_array(realm, NULL, 0, &list);
 	if (status == 0) {
 		roots[0] = vm_value_as_cell(list);
@@ -755,6 +756,12 @@ session_take(
 	parts[4] = VM_VALUE_NULL;
 	if (status == 0)
 		status = session_string(realm, session_types[type], &parts[0]);
+	if (status == 0 && vm_value_is_cell(parts[0])) {
+		roots[3] = vm_value_as_cell(parts[0]);
+		status = vm_heap_add_root(realm->heap, &roots[3]);
+		if (status != 0)
+			roots[3] = NULL;
+	}
 	if (status == 0 && from.handle != 0) {
 		if (from.url == NULL) {
 			/* Still listed: the document finds it by its handle (when it may see it). */
@@ -786,6 +793,8 @@ session_take(
 	if (status == 0)
 		status = js_builtin_array(realm, parts, 5, result);
 	wb_mutex_unlock(&session->lock);
+	if (roots[3] != NULL)
+		vm_heap_remove_root(realm->heap, &roots[3]);
 	if (roots[2] != NULL)
 		vm_heap_remove_root(realm->heap, &roots[2]);
 	if (roots[1] != NULL)
