@@ -71,6 +71,7 @@ static struct vm_generator *generator_create(struct vm_realm *realm, struct vm_f
 static int generator_object(struct vm_realm *realm, struct vm_function *function, struct vm_generator *generator, vm_value *result);
 static int generator_settle(struct vm_realm *realm, struct vm_generator *generator, int status, vm_value value, int suspended);
 static void generator_end(struct vm_generator *generator);
+static int generator_run(struct vm_realm *realm, struct vm_generator *generator, vm_value value, int how, vm_value *result, int *suspended);
 
 /*
  * Tells whether a function's code is a generator's or an async function's,
@@ -222,7 +223,7 @@ vm_generator_resume(
 
 	/* The run goes on from where it suspended. */
 	generator->state = VM_GENERATOR_RUNNING;
-	status = vm_interpret_resume(realm, generator, value, how, &yielded, &suspended);
+	status = generator_run(realm, generator, value, how, &yielded, &suspended);
 	if (status != 0) {
 		generator_end(generator);
 		return status;
@@ -262,7 +263,7 @@ vm_generator_continue(
 
 	/* The run from the await. */
 	generator->state = VM_GENERATOR_RUNNING;
-	status = vm_interpret_resume(realm, generator, value, how, &result, &suspended);
+	status = generator_run(realm, generator, value, how, &result, &suspended);
 
 	/* An async generator's step settles the request it serves, then goes on with the ones waiting. */
 	if ((generator->function->code->flags & VM_CODE_GENERATOR) != 0U) {
@@ -756,7 +757,7 @@ generator_settle(
 		reason = realm->exception;
 		realm->exception = VM_VALUE_UNDEFINED;
 		generator->state = VM_GENERATOR_RUNNING;
-		status = vm_interpret_resume(realm, generator, reason, VM_RESUME_THROW, &value, &suspended);
+		status = generator_run(realm, generator, reason, VM_RESUME_THROW, &value, &suspended);
 	}
 
 	/* An await that could not be set up. */
@@ -764,6 +765,41 @@ generator_settle(
 		return status;
 
 	/* Succeeded: the function waits for its promise. */
+	return 0;
+}
+
+/*
+ * Resumes a suspended run in the realm of its function, whichever realm's
+ * next, throw, return or microtask resumes it: its global names, literals
+ * and errors are its own realm's.  What it throws is moved to realm, as a
+ * call into a foreign function moves it.  Stores the value returned,
+ * yielded or awaited; returns 0, VM_THROWN or an errno value.
+ */
+static int
+generator_run(
+	struct vm_realm *realm,
+	struct vm_generator *generator,
+	vm_value value,
+	int how,
+	vm_value *result,
+	int *suspended)
+{
+	struct vm_realm *owner;
+	int status;
+
+	/* The realm the generator's function was made in (the caller's when it has none). */
+	owner = generator->function->realm;
+	if (owner == NULL)
+		owner = realm;
+
+	/* The run, on the stack of that realm. */
+	status = vm_interpret_resume(owner, generator, value, how, result, suspended);
+	if (status != 0) {
+		vm_transfer_exception(realm, owner, status);
+		return status;
+	}
+
+	/* Succeeded: the value it returned or suspended with. */
 	return 0;
 }
 
@@ -951,7 +987,7 @@ async_generator_drain(
 
 		/* Otherwise the run goes on from where it suspended. */
 		generator->state = VM_GENERATOR_RUNNING;
-		status = vm_interpret_resume(realm, generator, request->value, request->how, &result, &suspended);
+		status = generator_run(realm, generator, request->value, request->how, &result, &suspended);
 		status = async_generator_settle(realm, generator, status, result, suspended);
 		if (status != 0)
 			return status;
@@ -1013,7 +1049,7 @@ async_generator_settle(
 		/* The value's promise could not be had: the exception goes into the run at the await. */
 		reason = realm->exception;
 		realm->exception = VM_VALUE_UNDEFINED;
-		status = vm_interpret_resume(realm, generator, reason, VM_RESUME_THROW, &value, &suspended);
+		status = generator_run(realm, generator, reason, VM_RESUME_THROW, &value, &suspended);
 	}
 }
 
