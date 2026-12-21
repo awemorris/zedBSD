@@ -266,6 +266,7 @@ __divxc3(
 			x = infinity * numerator_real;
 			y = infinity * numerator_imaginary;
 		} else if (is_inf_long_double(scale) &&
+			   scale > 0 &&
 			   is_finite_long_double(a) &&
 			   is_finite_long_double(b)) {
 			/* A finite dividend over an infinite divisor: boxes the infinity and the quotient is a zero. */

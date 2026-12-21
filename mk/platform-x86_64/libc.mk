@@ -183,18 +183,20 @@ $(LIBC_OUT_DIR)/libzedbsd-compiler-rt.o: $(LIBC_OUT_DIR)/libzedbsd-compiler-rt.a
 # The runtime objects are position-independent, so that the archive links into
 # a static program, a PIE and a shared object; they keep the long double of the
 # platform (80 bits), which the conversion and complex functions use.
-X86_64_RT_CFLAGS := $(filter-out -fno-pic -fno-pie -mlong-double-64,$(X86_64_LIBC_STATIC_CFLAGS)) -fPIC -Isrc/libc/rt
+X86_64_RT_LIBC_STATIC_CFLAGS := $(filter-out -fno-pic -fno-pie -mlong-double-64,$(X86_64_LIBC_STATIC_CFLAGS)) -fPIC -Isrc/libc/rt
+# The integer members must not use a vector or floating-point register.
+X86_64_RT_INT_LIBC_STATIC_CFLAGS := $(X86_64_RT_LIBC_STATIC_CFLAGS) -mgeneral-regs-only
 
 RT_INT_OBJS := $(patsubst src/libc/rt/%.c,$(LIBC_OBJ_DIR)/rt/%.o,$(RT_INT_SOURCES))
 RT_FP_OBJS := $(patsubst src/libc/rt/%.c,$(LIBC_OBJ_DIR)/rt/%.o,$(RT_FP_SOURCES))
 
 $(RT_INT_OBJS): $(LIBC_OBJ_DIR)/rt/%.o: src/libc/rt/%.c src/libc/rt/rt.h
 	@mkdir -p $(dir $@)
-	$(CC) $(X86_64_RT_CFLAGS) -mgeneral-regs-only -c $< -o $@
+	$(CC) $(X86_64_RT_INT_LIBC_STATIC_CFLAGS) -c $< -o $@
 
 $(RT_FP_OBJS): $(LIBC_OBJ_DIR)/rt/%.o: src/libc/rt/%.c src/libc/rt/rt.h
 	@mkdir -p $(dir $@)
-	$(CC) $(X86_64_RT_CFLAGS) -c $< -o $@
+	$(CC) $(X86_64_RT_LIBC_STATIC_CFLAGS) -c $< -o $@
 
 $(LIBC_OUT_DIR)/libzedbsd-builtins.a: $(RT_INT_OBJS) $(RT_FP_OBJS)
 	@mkdir -p $(dir $@)

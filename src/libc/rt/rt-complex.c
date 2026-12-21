@@ -280,6 +280,7 @@ __divsc3(
 			x = infinity * numerator_real;
 			y = infinity * numerator_imaginary;
 		} else if (is_inf_float(scale) &&
+			   scale > 0 &&
 			   is_finite_float(a) &&
 			   is_finite_float(b)) {
 			/* A finite dividend over an infinite divisor: boxes the infinity and the quotient is a zero. */
@@ -485,6 +486,7 @@ __divdc3(
 			x = infinity * numerator_real;
 			y = infinity * numerator_imaginary;
 		} else if (is_inf_double(scale) &&
+			   scale > 0 &&
 			   is_finite_double(a) &&
 			   is_finite_double(b)) {
 			/* A finite dividend over an infinite divisor: boxes the infinity and the quotient is a zero. */

@@ -98,23 +98,33 @@ typedef struct rt_u128 rt_ti;
 #define RT_BUILD_128 0
 #endif
 
-struct rt_u128 rt_u128_from_tu(rt_tu value);
-rt_tu rt_tu_from_u128(struct rt_u128 value);
-struct rt_u128 rt_u128_add(struct rt_u128 a, struct rt_u128 b);
-struct rt_u128 rt_u128_sub(struct rt_u128 a, struct rt_u128 b);
-struct rt_u128 rt_u128_neg(struct rt_u128 a);
-struct rt_u128 rt_u128_mul(struct rt_u128 a, struct rt_u128 b);	/* low 128 bits */
-struct rt_u128 rt_u128_shl(struct rt_u128 a, unsigned count);	/* count 0..127 */
-struct rt_u128 rt_u128_lshr(struct rt_u128 a, unsigned count);
-struct rt_u128 rt_u128_ashr(struct rt_u128 a, unsigned count);
-int rt_u128_cmp(struct rt_u128 a, struct rt_u128 b);		/* unsigned: -1, 0, 1 */
-int rt_s128_cmp(struct rt_u128 a, struct rt_u128 b);		/* signed */
-struct rt_u128 rt_u128_divmod(struct rt_u128 n, struct rt_u128 d, struct rt_u128 *remainder);	/* d == 0: all ones, remainder n */
-uint64_t rt_u64_mul_high(uint64_t a, uint64_t b);			/* the high 64 bits of a*b, from 32-bit halves */
-uint64_t rt_u64_mul_low(uint64_t a, uint64_t b);			/* the low 64 bits of a*b, from 32-bit halves */
-uint64_t rt_u64_mul_wide(uint64_t a, uint64_t b, uint64_t *high);	/* the low 64 bits of a*b; the high 64 bits through the pointer */
-uint64_t rt_u64_divmod(uint64_t n, uint64_t d, uint64_t *remainder);	/* d == 0: UINT64_MAX, remainder n; uses no 64-bit division */
-void rt_abort_overflow(void);	/* calls abort(); in rt-trapv.c */
+/*
+ * The helpers are shared between the files of the runtime only.  Hiding them keeps their names out of the dynamic symbol
+ * table of a shared object that links the runtime in; the entry points of the compiler's interface stay visible.
+ */
+#if defined(__GNUC__) || defined(__clang__)
+#define RT_HELPER __attribute__((visibility("hidden")))
+#else
+#define RT_HELPER
+#endif
+
+RT_HELPER struct rt_u128 rt_u128_from_tu(rt_tu value);
+RT_HELPER rt_tu rt_tu_from_u128(struct rt_u128 value);
+RT_HELPER struct rt_u128 rt_u128_add(struct rt_u128 a, struct rt_u128 b);
+RT_HELPER struct rt_u128 rt_u128_sub(struct rt_u128 a, struct rt_u128 b);
+RT_HELPER struct rt_u128 rt_u128_neg(struct rt_u128 a);
+RT_HELPER struct rt_u128 rt_u128_mul(struct rt_u128 a, struct rt_u128 b);	/* low 128 bits */
+RT_HELPER struct rt_u128 rt_u128_shl(struct rt_u128 a, unsigned count);	/* count 0..127 */
+RT_HELPER struct rt_u128 rt_u128_lshr(struct rt_u128 a, unsigned count);
+RT_HELPER struct rt_u128 rt_u128_ashr(struct rt_u128 a, unsigned count);
+RT_HELPER int rt_u128_cmp(struct rt_u128 a, struct rt_u128 b);		/* unsigned: -1, 0, 1 */
+RT_HELPER int rt_s128_cmp(struct rt_u128 a, struct rt_u128 b);		/* signed */
+RT_HELPER struct rt_u128 rt_u128_divmod(struct rt_u128 n, struct rt_u128 d, struct rt_u128 *remainder);	/* d == 0: all ones, remainder n */
+RT_HELPER uint64_t rt_u64_mul_high(uint64_t a, uint64_t b);			/* the high 64 bits of a*b, from 32-bit halves */
+RT_HELPER uint64_t rt_u64_mul_low(uint64_t a, uint64_t b);			/* the low 64 bits of a*b, from 32-bit halves */
+RT_HELPER uint64_t rt_u64_mul_wide(uint64_t a, uint64_t b, uint64_t *high);	/* the low 64 bits of a*b; the high 64 bits through the pointer */
+RT_HELPER uint64_t rt_u64_divmod(uint64_t n, uint64_t d, uint64_t *remainder);	/* d == 0: UINT64_MAX, remainder n; uses no 64-bit division */
+RT_HELPER void rt_abort_overflow(void);	/* calls abort(); in rt-trapv.c */
 
 /*
  * Build the bit pattern of a floating-point number from the sign and the magnitude of an
@@ -123,8 +133,8 @@ void rt_abort_overflow(void);	/* calls abort(); in rt-trapv.c */
  * Nothing here uses a floating-point operation, so the caller turns the bits into a floating
  * type by copying them.
  */
-uint32_t rt_pack_binary32(int negative, struct rt_u128 magnitude);	/* IEEE 754 binary32; a magnitude that is too large gives infinity */
-uint64_t rt_pack_binary64(int negative, struct rt_u128 magnitude);	/* IEEE 754 binary64 */
-void rt_pack_x87(int negative, struct rt_u128 magnitude, unsigned char out[10]);	/* x87 extended precision, little-endian, 10 bytes */
+RT_HELPER uint32_t rt_pack_binary32(int negative, struct rt_u128 magnitude);	/* IEEE 754 binary32; a magnitude that is too large gives infinity */
+RT_HELPER uint64_t rt_pack_binary64(int negative, struct rt_u128 magnitude);	/* IEEE 754 binary64 */
+RT_HELPER void rt_pack_x87(int negative, struct rt_u128 magnitude, unsigned char out[10]);	/* x87 extended precision, little-endian, 10 bytes */
 
 #endif
