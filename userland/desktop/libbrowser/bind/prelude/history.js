@@ -404,24 +404,14 @@
     // Changing the current entry: a pushed entry drops those after the current one, a replacing entry keeps
     // its key; either way the entries that left are disposed of after currententrychange.
     // The joint session history of the top-level page: the pushes its frames make, so that its history.back() and length see them.
-    function joint() {
-      var t;
-      try {
-        t = g.top;
-        if (!t || t === g) return null;
-        if (!t.__zedJoint) Object.defineProperty(t, '__zedJoint', { value: { steps: [], pos: 0 }, configurable: true });
-        return t.__zedJoint;
-      } catch (e) { return null; }
-    }
+    // A frame's step goes to the top-level window's prelude through the natives (jointHook below keeps it); the top-level
+    // window's own push is a step of that sequence too (with no frame), so that its steps stay in the order they were made.
     function jointRecord(prev, key) {
-      var j = joint(), frame;
-      if (!j || initialBlank()) return;
-      frame = native.frameElement();
-      if (!frame) return;
-      j.steps.length = j.pos;
-      j.steps.push({ frame: frame, prev: prev, key: key });
-      j.pos++;
+      if (initialBlank()) return;
+      if (isTopLevel()) jointPush({ frame: null, prev: prev, key: key });
+      else native.jointRecord(prev, key);
     }
+    function isTopLevel() { return native.frameElement() === null; }
     function putEntry(entry, handling) {
       var disposed = [], removed, i;
       if (handling === 'push') {
@@ -478,6 +468,7 @@
       var old = entries[current], from = nhe(old), oldURL = docURL();
       leave(old);
       current = entries.indexOf(entry);
+      jointSync();
       native.setURL(entry.url);
       classicState = entry.classic ? deserialize(entry.classic) : null;
       entriesChanged(from, 'traverse', []);
@@ -573,6 +564,8 @@
     // A document put in the pages kept for the history (persisted) is not left: nothing is handed over.
     g.addEventListener('pagehide', function (e) {
       var frame, url, base, old, list, target, index;
+      // Only the browser's own pagehide leaves the document: one a page made and dispatched is no step and hands nothing over.
+      if (!native.eventTrusted(e)) return;
       if (pendingJoint) { jointRecord(pendingJoint[0], pendingJoint[1]); pendingJoint = null; }
       if (e.persisted) return;
       frame = native.frameElement();
@@ -971,19 +964,63 @@
     ['navigate', 'navigatesuccess', 'navigateerror', 'currententrychange'].forEach(function (type) { handlerAttribute(Navigation.prototype, type); });
     tag(Navigation, 'Navigation');
 
-    // history.go() of the top-level page when its frames pushed entries: the latest step is undone (or redone) in its frame.
+    // history.go() of the top-level page when its frames pushed entries: the latest step is undone (or redone) in its frame, or
+    // in the page itself for a step of its own push.  The steps are kept here, where no page's script reaches them: steps 0 to
+    // jointLength - 1 of a null-prototype object (nothing of the page's built-ins is called on them), jointPos of them done, in
+    // the order they were made.  Like a browser's session history it keeps the latest JOINT_MAX; jointBase is the number of the
+    // page's own entries before the first step kept, so that the page's own steps done are always the entries it is at.
+    var JOINT_MAX = 50;
+    var jointSteps = OBJECT_CREATE(null), jointLength = 0, jointPos = 0, jointBase = 0;
+    function jointPush(step) {
+      var i;
+      if (jointLength === 0) jointBase = current;
+      // A new step ends the ones that were undone (they and any older leftovers are dropped).
+      for (i = jointPos; i < jointLength; i++) delete jointSteps[i];
+      jointSteps[jointPos++] = step;
+      jointLength = jointPos;
+      if (jointLength > JOINT_MAX) {
+        if (jointSteps[0].frame === null) jointBase++;
+        for (i = 1; i < jointLength; i++) jointSteps[i - 1] = jointSteps[i];
+        delete jointSteps[--jointLength];
+        jointPos = jointLength;
+      }
+    }
+    // How many of the steps done are of a frame (for the length) or of the page itself.
+    function jointDone(ofFrame) {
+      var n = 0, i;
+      for (i = 0; i < jointPos; i++) if ((jointSteps[i].frame !== null) === ofFrame) n++;
+      return n;
+    }
+    // The page's own traversal (any way it came) moves the position over the steps to the page's own entry it is at.
+    function jointSync() {
+      var own;
+      if (jointLength === 0) return;
+      own = jointBase + jointDone(false);
+      while (own > current && jointPos > 0) if (jointSteps[--jointPos].frame === null) own--;
+      while (own < current && jointPos < jointLength) if (jointSteps[jointPos++].frame === null) own++;
+    }
+    // Whether the step is of a frame, which it was asked to undo or do again; false for the page's own, which the caller traverses.
     function jointGo(delta) {
-      var j = g.__zedJoint, step, win;
-      if (delta < 0 && j.pos > 0) step = j.steps[--j.pos];
-      else if (delta > 0 && j.pos < j.steps.length) step = j.steps[j.pos++];
+      var step, key;
+      if (delta < 0 && jointPos > 0) step = jointSteps[--jointPos];
+      else if (delta > 0 && jointPos < jointLength) step = jointSteps[jointPos++];
       else return false;
-      win = step.frame.isConnected ? step.frame.contentWindow : null;
-      if (!win) return true;
-      SET_TIMEOUT(function () {
-        try { stepsOf(win.history).traverseKey(delta < 0 ? step.prev : step.key); } catch (e) { }
-      }, 0);
+      if (step.frame === null) return false;
+      key = delta < 0 ? step.prev : step.key;
+      SET_TIMEOUT(function () { native.jointTraverse(step.frame, key); }, 0);
       return true;
     }
+    // The natives call this: (0, frame, prev, key) in a top-level window for a step one of its frames made, (1, key) in a
+    // frame for a step its top-level window undoes or does again (the entry may be of another origin).
+    native.setJointHook(function (op, a, b, c) {
+      var e;
+      if (op === 0) {
+        jointPush({ frame: a, prev: b, key: c });
+        return;
+      }
+      e = findEntry(a);
+      if (e && native.fullyActive()) traverse(function () { return findEntry(a); });
+    });
     // History's steps over this window's session history.  A History object keeps its window's steps, so that a method of another
     // window's realm (the same class in form) called on it works on its document, as the standard's "this's associated Document" says.
     function notActive(what) {
@@ -991,15 +1028,13 @@
     }
     var historySteps = {
       length: function () {
-        var t, j;
+        var t;
         if (!native.fullyActive()) throw notActive("Failed to read the 'length' property from 'History'");
         try {
           t = g.top;
-          j = t && t.__zedJoint;
           if (t && t !== g) return t.history.length;
-          if (j) return entries.length + j.pos;
         } catch (e) { }
-        return entries.length;
+        return entries.length + jointDone(true);
       },
       state: function () { return classicState; },
       scrollRestoration: function () {
@@ -1013,17 +1048,12 @@
       go: function (delta, what) {
         if (!native.fullyActive()) throw notActive("Failed to execute '" + what + "' on 'History'");
         if (delta === 0) { locationReload(); return; }
-        if (g.top === g && g.__zedJoint && jointGo(delta)) return;
+        if (jointGo(delta)) return;
         traverse(function () { return entries[current + delta] || null; });
       },
       pushOrReplace: function (data, url, handling) {
         if (!native.fullyActive()) throw notActive("Failed to execute '" + handling + "State' on 'History'");
         pushOrReplace(data, url, handling);
-      },
-      // The top-level page's history.go() undoing a step of this frame: the entry may be of another origin.
-      traverseKey: function (key) {
-        key = String(key);
-        if (native.fullyActive() && findEntry(key)) traverse(function () { return findEntry(key); });
       }
     };
     function stepsOf(h) {
