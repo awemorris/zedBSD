@@ -117,6 +117,7 @@ html_parser_create_fragment(
 	if (error != 0)
 		return error;
 	p->context = context;
+	p->shadow_roots = 0;
 
 	/* The tokenizer's state is the one the context's content is read in. */
 	state = parser_fragment_state(context, scripting);
@@ -176,14 +177,14 @@ html_parser_fragment_root(
 
 /*
  * Sets whether a template with a shadowrootmode becomes a shadow root (the
- * default) or stays a template.
+ * default for a document's parser) or stays a template.
  */
 void
 html_parser_set_shadow_roots(
 	struct html_parser *p,
 	int allow)
 {
-	/* The choice is read when each template closes. */
+	/* The choice is read when each template opens. */
 	p->shadow_roots = allow != 0;
 }
 
@@ -2603,8 +2604,8 @@ parser_fragment_state(
 }
 
 /*
- * Tells whether the script is in the parser's document, counting the open
- * declarative shadow roots, whose content is still in a template here.
+ * Tells whether the script is in the parser's document, a shadow tree
+ * counting as the tree of its host.
  */
 static int
 parser_script_connected(
@@ -2612,10 +2613,7 @@ parser_script_connected(
 	struct dom_element *script)
 {
 	struct dom_node *node;
-	struct dom_element *open;
 	struct dom_shadow_root *shadow;
-	size_t index;
-	size_t count;
 
 	node = &script->node;
 	for (;;) {
@@ -2623,27 +2621,11 @@ parser_script_connected(
 			node = node->parent;
 		if (node->type == DOM_DOCUMENT)
 			return node == &p->document->node;
-		if (node->type != DOM_DOCUMENT_FRAGMENT)
-			return 0;
 
-		/* A shadow root that is already attached continues to its host. */
+		/* A shadow root continues to its host. */
 		shadow = dom_shadow_of(node);
-		if (shadow != NULL) {
-			node = &shadow->host->node;
-			continue;
-		}
-
-		/* Only an open template that becomes a shadow root continues to its host. */
-		count = tb_open_count(p);
-		open = NULL;
-		for (index = 0; index < count; index++) {
-			open = tb_open_at(p, index);
-			if (open->content == node)
-				break;
-			open = NULL;
-		}
-		if (open == NULL || tb_declarative_shadow_host(p, open, NULL) == NULL)
+		if (shadow == NULL)
 			return 0;
-		node = open->node.parent;
+		node = &shadow->host->node;
 	}
 }

@@ -19,7 +19,8 @@ static int shadow_this(struct vm_realm *realm, vm_value this_value, struct dom_s
 static int shadow_mode_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int shadow_host_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int shadow_delegates_focus_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int shadow_false_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int shadow_clonable_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int shadow_serializable_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int shadow_active_element_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int shadow_element_from_point(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int shadow_elements_from_point(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -35,8 +36,8 @@ static const struct bind_attribute shadow_attributes[] = {
 	{ "mode", shadow_mode_get, NULL },
 	{ "host", shadow_host_get, NULL },
 	{ "delegatesFocus", shadow_delegates_focus_get, NULL },
-	{ "clonable", shadow_false_get, NULL },
-	{ "serializable", shadow_false_get, NULL },
+	{ "clonable", shadow_clonable_get, NULL },
+	{ "serializable", shadow_serializable_get, NULL },
 	{ "slotAssignment", shadow_slot_assignment_get, NULL },
 	{ "innerHTML", bind_inner_html_get, bind_inner_html_set },
 	{ "styleSheets", bind_cssom_shadow_sheets, NULL },
@@ -48,6 +49,7 @@ static const struct bind_attribute shadow_attributes[] = {
 static const struct bind_operation shadow_operations[] = {
 	{ "elementFromPoint", 2, shadow_element_from_point },
 	{ "elementsFromPoint", 2, shadow_elements_from_point },
+	{ "setHTMLUnsafe", 1, bind_set_html_unsafe },
 	{ NULL, 0, NULL }
 };
 
@@ -237,9 +239,9 @@ shadow_delegates_focus_get(
 	return 0;
 }
 
-/* Reports false (the flags no shadow root of this engine has). */
+/* Reports whether cloning the host clones the tree (clonable). */
 static int
-shadow_false_get(
+shadow_clonable_get(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
@@ -254,7 +256,28 @@ shadow_false_get(
 	status = shadow_this(realm, this_value, &root);
 	if (status != 0)
 		return status;
-	*result = vm_value_boolean(0);
+	*result = vm_value_boolean(root->clonable != 0);
+	return 0;
+}
+
+/* Reports whether getHTML may serialize the tree (serializable). */
+static int
+shadow_serializable_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_shadow_root *root;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	status = shadow_this(realm, this_value, &root);
+	if (status != 0)
+		return status;
+	*result = vm_value_boolean(root->serializable != 0);
 	return 0;
 }
 
@@ -280,6 +303,8 @@ shadow_host_get(
 
 /*
  * Gives an element a shadow root ({ mode: "open" | "closed" }) and reports it.
+ * A root the parser made from a declarative template is handed over once,
+ * emptied, when the mode is the same.
  * https://dom.spec.whatwg.org/#dom-element-attachshadow
  */
 int
@@ -290,11 +315,14 @@ bind_attach_shadow(
 	unsigned count,
 	vm_value *result)
 {
+	struct dom_element *element;
 	struct dom_node *node;
 	struct dom_shadow_root *root;
 	struct vm_string *mode;
 	vm_value value;
 	int delegates_focus;
+	int serializable;
+	int clonable;
 	int present;
 	int closed;
 	int status;
@@ -307,7 +335,11 @@ bind_attach_shadow(
 	/* The mode is required, and one of two words. */
 	if (!vm_value_is_object(js_argument(args, count, 0)))
 		return vm_throw_type_error(realm, "Failed to execute 'attachShadow' on 'Element': The provided value is not of type 'ShadowRootInit'.");
-	/* The members in the dictionary's order: delegatesFocus, then mode. */
+	/* The members in the dictionary's order: clonable, delegatesFocus, mode, then serializable. */
+	status = bind_get_option(realm, js_argument(args, count, 0), "clonable", &present, &value);
+	if (status != 0)
+		return status;
+	clonable = vm_to_boolean(value);
 	status = bind_get_option(realm, js_argument(args, count, 0), "delegatesFocus", &present, &value);
 	if (status != 0)
 		return status;
@@ -326,13 +358,35 @@ bind_attach_shadow(
 		closed = 1;
 	else
 		return vm_throw_type_error(realm, "Failed to execute 'attachShadow' on 'Element': The provided value is not a valid ShadowRootMode.");
+	status = bind_get_option(realm, js_argument(args, count, 0), "serializable", &present, &value);
+	if (status != 0)
+		return status;
+	serializable = vm_to_boolean(value);
 
-	/* Not every element may host one, and one that has one cannot get another. */
-	if (!dom_can_attach_shadow((struct dom_element *)node))
+	/* A root the parser made is handed over once, emptied, when the mode is the same. */
+	element = (struct dom_element *)node;
+	if (element->shadow_root != NULL) {
+		root = dom_shadow_of(element->shadow_root);
+		if (root == NULL || !root->declarative || root->closed != closed)
+			return bind_throw_dom(realm, "NotSupportedError", "Shadow root cannot be created on a host which already hosts a shadow tree.");
+		status = bind_frames_unload(&root->node, 0);
+		if (status != 0)
+			return status;
+		status = bind_replace_all(realm, &root->node, NULL);
+		if (status != 0)
+			return status;
+		root->declarative = 0;
+		return bind_wrap(bind_window_of(realm), &root->node, result);
+	}
+
+	/* Not every element may host one. */
+	if (!dom_can_attach_shadow(element))
 		return bind_throw_dom(realm, "NotSupportedError", "This element does not support attachShadow");
-	root = dom_shadow_attach((struct dom_element *)node, closed, delegates_focus);
+	root = dom_shadow_attach(element, closed, delegates_focus);
 	if (root == NULL)
 		return ENOMEM;
+	root->clonable = clonable;
+	root->serializable = serializable;
 	return bind_wrap(bind_window_of(realm), &root->node, result);
 }
 
