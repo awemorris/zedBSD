@@ -25,6 +25,8 @@
   var MUTATION_RECORD_TARGET = typeof g.MutationRecord === 'function' ? UNCURRY(Object.getOwnPropertyDescriptor(g.MutationRecord.prototype, 'target').get) : null;
   // Object.prototype.hasOwnProperty and toString and Function.prototype.bind, called on an object without looking the method up on it.
   var OBJECT_HAS_OWN = UNCURRY(Object.prototype.hasOwnProperty), OBJECT_TO_STRING = UNCURRY(Object.prototype.toString), FUNCTION_BIND = UNCURRY(Function.prototype.bind);
+  // The receiver check of Navigator's host getters, kept before a page can replace anything (it throws Illegal invocation for a non-Navigator this).
+  var NAVIGATOR_CHECK = g.Navigator ? UNCURRY(Object.getOwnPropertyDescriptor(g.Navigator.prototype, 'platform').get) : function () {};
   // The timers the prelude's own tasks are queued with (Window's methods do not read their this).
   var SET_TIMEOUT = g.setTimeout, CLEAR_TIMEOUT = g.clearTimeout, REQUEST_ANIMATION_FRAME = g.requestAnimationFrame;
   // The microtask queue and the clock of the prelude's own tasks (natives that do not read their this either).
