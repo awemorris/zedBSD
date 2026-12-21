@@ -12,28 +12,137 @@
       return d;
     }
     var all = new SAFE_SET();
+    var NO_TIMING = { delay: 0, endDelay: 0, fill: 'auto', iterationStart: 0, iterations: 1, duration: 'auto', direction: 'normal', easing: 'linear' };
+    // The timing of an effect with the members of options (a number is the duration) put over base; a wrong duration or count throws.
+    function timingFrom(options, base) {
+      var o = typeof options === 'number' ? { duration: options } : (options || {}), t = Object.assign({}, base);
+      if (o.delay !== undefined) t.delay = +o.delay || 0;
+      if (o.endDelay !== undefined) t.endDelay = +o.endDelay || 0;
+      if (o.iterationStart !== undefined) t.iterationStart = +o.iterationStart || 0;
+      if (o.duration !== undefined) {
+        if (o.duration !== 'auto' && !(+o.duration >= 0 && typeof o.duration !== 'string')) throw new TypeError('duration must be non-negative or auto');
+        t.duration = o.duration === 'auto' ? 'auto' : +o.duration;
+      }
+      if (o.iterations !== undefined) {
+        if (!(+o.iterations >= 0)) throw new TypeError('iterations must be non-negative');
+        t.iterations = +o.iterations;
+      }
+      ['fill', 'direction', 'easing'].forEach(function (k) { if (o[k] !== undefined) t[k] = String(o[k]); });
+      return t;
+    }
+    // A copy of the keyframes a script gave (a list, or one object of value lists by property); none is an empty list.
+    function keyframesFrom(frames) {
+      if (frames === null || frames === undefined) return [];
+      if (Array.isArray(frames)) return frames.map(function (f) { return Object.assign({}, f); });
+      return typeof frames === 'object' ? Object.assign({}, frames) : [];
+    }
+    class AnimationEffect {
+      constructor(key) { if (key !== ANIM) throw new TypeError('Illegal constructor'); }
+      getTiming() { return Object.assign({}, this._timing); }
+      updateTiming(timing) { this._timing = timingFrom(timing, this._timing); if (this._anim) this._anim._arm(); }
+      getComputedTiming() {
+        var t = this._timing, d = t.duration === 'auto' ? 0 : t.duration, active = d * t.iterations, a = this._anim, local = a ? a.currentTime : null, p = null, it = null;
+        if (local !== null) p = timingProgress(t.delay, d, t.iterations, t.direction, t.fill, local);
+        if (p !== null) { it = d > 0 ? Math.min(Math.floor(Math.max(0, local - t.delay) / d), Math.max(0, Math.ceil(t.iterations) - 1)) : 0; p = ease(t.easing, p); }
+        return Object.assign({ endTime: Math.max(t.delay + active + t.endDelay, 0), activeDuration: active, localTime: local, progress: p, currentIteration: it }, t);
+      }
+    }
+    tag(AnimationEffect, 'AnimationEffect');
+    // https://drafts.csswg.org/web-animations-1/#the-keyframeeffect-interface: an effect from a target, keyframes and timing (or a copy of another).
+    class KeyframeEffect extends AnimationEffect {
+      constructor(target, keyframes, options) {
+        super(ANIM);
+        var source = target instanceof KeyframeEffect ? target : null, o = options !== null && typeof options === 'object' ? options : {};
+        if (target === undefined) target = null;
+        if (!source && target !== null && !(typeof target === 'object' && target.nodeType === 1)) throw new TypeError('The target is not an Element');
+        hidden(this, '_target', source ? source._target : target);
+        hidden(this, '_keyframes', keyframesFrom(source ? source._keyframes : keyframes));
+        hidden(this, '_timing', source ? Object.assign({}, source._timing) : timingFrom(options, NO_TIMING));
+        hidden(this, '_composite', source ? source._composite : o.composite === undefined ? 'replace' : String(o.composite));
+        hidden(this, '_pseudo', source ? source._pseudo : o.pseudoElement === undefined || o.pseudoElement === null ? null : String(o.pseudoElement));
+        hidden(this, '_anim', null);
+      }
+      get target() { return this._target; }
+      set target(v) { this._target = v; }
+      get pseudoElement() { return this._pseudo; }
+      set pseudoElement(v) { this._pseudo = v === null ? null : String(v); }
+      get composite() { return this._composite; }
+      set composite(v) { this._composite = String(v); }
+      get iterationComposite() { return 'replace'; }
+      setKeyframes(keyframes) { this._keyframes = keyframesFrom(keyframes); }
+      // The keyframes as computed ones: in order, each with its offset (null if not given), computed offset, easing and composite.
+      getKeyframes() {
+        var frames = this._keyframes, offsets, byOffset = {}, out = [];
+        if (Array.isArray(frames)) {
+          offsets = computedOffsets(frames);
+          return frames.map(function (f, i) {
+            var k = { offset: f.offset === undefined ? null : f.offset, easing: f.easing || 'linear', composite: f.composite || 'auto' };
+            Object.keys(f).forEach(function (p) { if (!OBJECT_HAS_OWN(k, p)) k[p] = String(f[p]); });
+            k.computedOffset = offsets[i];
+            return k;
+          });
+        }
+        Object.keys(frames).forEach(function (p) {
+          if (p === 'offset' || p === 'easing' || p === 'composite') return;
+          propertyFrames(this, p).forEach(function (f) {
+            if (!byOffset[f.offset]) out.push(byOffset[f.offset] = { offset: null, easing: 'linear', composite: 'auto', computedOffset: f.offset });
+            byOffset[f.offset][p] = f.value;
+          });
+        }, this);
+        return out.sort(function (a, b) { return a.computedOffset - b.computedOffset; });
+      }
+    }
+    tag(KeyframeEffect, 'KeyframeEffect');
+    def(g, 'AnimationEffect', AnimationEffect);
+    def(g, 'KeyframeEffect', KeyframeEffect);
+    // The document's timeline: its time is the page's time (performance.now()) less its origin.
+    class AnimationTimeline {
+      constructor(key) { if (key !== ANIM) throw new TypeError('Illegal constructor'); hidden(this, '_origin', 0); }
+      get currentTime() { return PERFORMANCE_NOW() - this._origin; }
+      get duration() { return null; }
+    }
+    tag(AnimationTimeline, 'AnimationTimeline');
+    class DocumentTimeline extends AnimationTimeline {
+      constructor(options) { super(ANIM); if (options && options.originTime !== undefined) this._origin = +options.originTime || 0; }
+    }
+    tag(DocumentTimeline, 'DocumentTimeline');
+    def(g, 'AnimationTimeline', AnimationTimeline);
+    def(g, 'DocumentTimeline', DocumentTimeline);
+    var timelines = new SAFE_WEAK_MAP();
+    OBJECT_DEFINE_PROPERTY(g.Document.prototype, 'timeline', {
+      __proto__: null, configurable: true, enumerable: true,
+      get: function () { var t = WEAK_MAP_GET(timelines, this); if (!t) { t = new DocumentTimeline(); WEAK_MAP_SET(timelines, this, t); } return t; }
+    });
+    // An animation (https://drafts.csswg.org/web-animations-1/#the-animation-interface): idle until it plays; what it animates is its effect's.
     class Animation extends EventTarget {
-      constructor(key, target, keyframes, options) {
-        if (key !== ANIM) throw new TypeError('Illegal constructor');
+      constructor(effect, timeline) {
         super();
-        var o = typeof options === 'number' ? { duration: options } : (options || {});
-        hidden(this, '_target', target);
-        hidden(this, '_keyframes', keyframes);
-        hidden(this, '_timing', {
-          delay: +o.delay || 0, endDelay: +o.endDelay || 0, fill: o.fill || 'auto', iterationStart: +o.iterationStart || 0,
-          iterations: o.iterations === undefined ? 1 : +o.iterations, duration: o.duration === undefined ? 'auto' : o.duration,
-          direction: o.direction || 'normal', easing: o.easing || 'linear'
-        });
-        hidden(this, '_state', 'running');
+        if (effect !== undefined && effect !== null && !(effect instanceof KeyframeEffect)) throw new TypeError('The effect is not a KeyframeEffect');
+        hidden(this, '_effect', null);
+        hidden(this, '_timeline', timeline === undefined ? document.timeline : timeline);
+        hidden(this, '_state', 'idle');
         hidden(this, '_ready', deferred());
         hidden(this, '_finished', deferred());
         hidden(this, '_timer', 0);
-        hidden(this, '_start', PERFORMANCE_NOW());
+        hidden(this, '_start', 0);
         hidden(this, '_hold', null);
-        this.id = o.id || '';
+        this.id = '';
         this._ready.resolve(this);
         PROMISE_THEN(this._finished.promise, undefined, function () {});
-        SET_ADD(all, this);
+        this.effect = effect === undefined ? null : effect;
+      }
+      get _target() { return this._effect ? this._effect._target : null; }
+      get _keyframes() { return this._effect ? this._effect._keyframes : []; }
+      get _timing() { return this._effect ? this._effect._timing : NO_TIMING; }
+      get _composite() { return this._effect ? this._effect._composite : 'replace'; }
+      get effect() { return this._effect; }
+      set effect(e) {
+        if (e !== null && !(e instanceof KeyframeEffect)) throw new TypeError('The effect is not a KeyframeEffect');
+        if (e === this._effect) return;
+        if (this._effect) this._effect._anim = null;
+        if (e && e._anim) e._anim.effect = null;
+        this._effect = e;
+        if (e) e._anim = this;
         this._arm();
       }
       _total() {
@@ -60,7 +169,6 @@
         callOwnHandler(this, 'finish', ev);
         EVENT_TARGET_DISPATCH(this, ev);
       }
-      get effect() { var a = this; return { target: a._target, getTiming: function () { return Object.assign({}, a._timing); }, getComputedTiming: function () { return Object.assign({ endTime: a._total(), activeDuration: a._total() - a._timing.delay - a._timing.endDelay, currentIteration: 0, progress: 0 }, a._timing); }, getKeyframes: function () { return a._keyframes; } }; }
       get playState() { return this._state; }
       get pending() { return false; }
       get replaceState() { return 'active'; }
@@ -73,8 +181,8 @@
         return PERFORMANCE_NOW() - this._start;
       }
       set currentTime(v) { this._start = PERFORMANCE_NOW() - v; if (this._hold !== null) this._hold = v; this._arm(); }
-      get timeline() { return document.timeline || null; }
-      play() { if (this._state === 'finished' || this._state === 'idle') { this._start = PERFORMANCE_NOW(); this._hold = null; this._finished = deferred(); PROMISE_THEN(this._finished.promise, undefined, function () {}); } else if (this._hold !== null) { this._start = PERFORMANCE_NOW() - this._hold; this._hold = null; } this._state = 'running'; this._arm(); }
+      get timeline() { return this._timeline === undefined ? null : this._timeline; }
+      play() { SET_ADD(all, this); if (this._state === 'finished' || this._state === 'idle') { this._start = PERFORMANCE_NOW(); this._hold = null; this._finished = deferred(); PROMISE_THEN(this._finished.promise, undefined, function () {}); } else if (this._hold !== null) { this._start = PERFORMANCE_NOW() - this._hold; this._hold = null; } this._state = 'running'; this._arm(); }
       pause() { if (this._state === 'running') { this._hold = this.currentTime; this._state = 'paused'; if (this._timer) CLEAR_TIMEOUT(this._timer); this._timer = 0; } }
       finish() { this._finish(); }
       cancel() {
@@ -98,7 +206,12 @@
     tag(Animation, 'Animation');
     ownHandler(Animation.prototype, 'finish');
     ownHandler(Animation.prototype, 'cancel');
-    def(g.Element.prototype, 'animate', function animate(keyframes, options) { return new Animation(ANIM, this, keyframes, options); });
+    def(g.Element.prototype, 'animate', function animate(keyframes, options) {
+      var o = options !== null && typeof options === 'object' ? options : {}, anim = new Animation(new KeyframeEffect(this, keyframes, options), o.timeline === undefined ? document.timeline : o.timeline);
+      if (o.id !== undefined) anim.id = String(o.id);
+      anim.play();
+      return anim;
+    });
     def(g.Element.prototype, 'getAnimations', function getAnimations() {
       var self = this;
       return setValues(all).filter(function (a) { return a._target === self && (a._state === 'running' || a._state === 'paused'); });
@@ -113,7 +226,7 @@
     function dashOf(name) { return name.replace(/[A-Z]/g, function (c) { return '-' + c.toLowerCase(); }); }
     // The keyframes of an animation for a property: [{ offset, value (null for the neutral keyframe) }] in order.
     function propertyFrames(anim, camel) {
-      var frames = anim._keyframes, list = [], i, n, k, offsets;
+      var frames = anim._keyframes, list = [], i, n, offsets;
       if (frames && !Array.isArray(frames) && typeof frames === 'object') {
         var values = frames[camel];
         if (values === undefined) return [];
@@ -124,22 +237,28 @@
       }
       if (!Array.isArray(frames)) return [];
       n = frames.length;
-      offsets = [];
-      for (i = 0; i < n; i++) offsets.push(frames[i] && frames[i].offset !== undefined && frames[i].offset !== null ? +frames[i].offset : null);
-      if (n > 0 && offsets[0] === null) offsets[0] = 0;
-      if (n > 1 && offsets[n - 1] === null) offsets[n - 1] = 1;
-      for (i = 0; i < n; i++) {
-        if (offsets[i] !== null) continue;
-        k = i;
-        while (offsets[k] === null) k++;
-        var from = offsets[i - 1], step = (offsets[k] - from) / (k - i + 1), j;
-        for (j = i; j < k; j++) offsets[j] = from + step * (j - i + 1);
-      }
+      offsets = computedOffsets(frames);
       for (i = 0; i < n; i++) {
         var f = frames[i] || {};
         list.push({ offset: offsets[i], value: f[camel] === undefined ? null : String(f[camel]) });
       }
       return list;
+    }
+    // The computed offsets of a keyframe list: the ends are 0 and 1 when not given, and the keyframes without one between are spaced evenly.
+    function computedOffsets(frames) {
+      var n = frames.length, offsets = [], i, k, j, from, step;
+      for (i = 0; i < n; i++) offsets.push(frames[i] && frames[i].offset !== undefined && frames[i].offset !== null ? +frames[i].offset : null);
+      if (n > 0 && offsets[0] === null) offsets[0] = n === 1 ? 1 : 0;
+      if (n > 1 && offsets[n - 1] === null) offsets[n - 1] = 1;
+      for (i = 0; i < n; i++) {
+        if (offsets[i] !== null) continue;
+        k = i;
+        while (offsets[k] === null) k++;
+        from = offsets[i - 1];
+        step = (offsets[k] - from) / (k - i + 1);
+        for (j = i; j < k; j++) offsets[j] = from + step * (j - i + 1);
+      }
+      return offsets;
     }
     // Splits a value into top-level words (parentheses and brackets kept whole).
     function words(text) {
