@@ -170,7 +170,8 @@ static int inline_is_wbr(const struct layout_box *box);
 static int inline_build_lines(struct layout_tree *tree, struct layout_box *box, struct inline_piece *pieces, size_t count);
 static int inline_finish_line(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t start, size_t end, const struct inline_bidi_context *bidi, layout_unit *cursor, struct wb_vector *lines, int first_line, layout_unit line_left, layout_unit line_width);
 static int inline_place_floats(struct layout_tree *tree, struct layout_box *content, struct layout_box *box, int depth, layout_unit *floor);
-static void inline_room(struct layout_tree *tree, struct layout_box *box, layout_unit cursor, layout_unit band, layout_unit *left, layout_unit *width);
+static void inline_room(struct layout_tree *tree, struct layout_box *box, layout_unit cursor, layout_unit band, int first, layout_unit *left, layout_unit *width, layout_unit *room);
+static void inline_indent(const struct layout_box *box, layout_unit *left, layout_unit *width);
 static int inline_line_settled(struct layout_tree *tree, const struct layout_box *box, const struct wb_vector *lines, layout_unit before, layout_unit line_left, layout_unit line_width);
 static int inline_wraps(const struct layout_box *box);
 static int inline_breaks_anywhere(const struct layout_tree *tree, const struct inline_piece *piece);
@@ -1594,6 +1595,7 @@ inline_build_lines(
 	layout_unit x;
 	layout_unit line_left;
 	layout_unit line_width;
+	layout_unit line_room;
 	layout_unit below;
 	layout_unit advance;
 	layout_unit before;
@@ -1634,7 +1636,7 @@ inline_build_lines(
 	index = 0;
 	band = 0;
 	retries = 0;
-	inline_room(tree, box, cursor, band, &line_left, &line_width);
+	inline_room(tree, box, cursor, band, lines.count == 0, &line_left, &line_width, &line_room);
 	while (index < count || start < count) {
 		/* The last line, when no piece is left. */
 		if (index >= count) {
@@ -1652,7 +1654,7 @@ inline_build_lines(
 				index = start;
 				x = 0;
 				line_content = 0;
-				inline_room(tree, box, cursor, band, &line_left, &line_width);
+				inline_room(tree, box, cursor, band, lines.count == 0, &line_left, &line_width, &line_room);
 				continue;
 			}
 			start = count;
@@ -1682,7 +1684,7 @@ inline_build_lines(
 			}
 
 			/* A front part that is all of it, or a character that is too wide for the room beside a float, is left to the rules below. */
-			if (units < whole.length && !(head > line_width - x && line_width < box->width && !line_content)) {
+			if (units < whole.length && !(head > line_width - x && line_room < box->width && !line_content)) {
 				before = cursor;
 				if (units == 0) {
 					/* A left edge that the run continues after goes to the next line with what follows it. */
@@ -1709,7 +1711,7 @@ inline_build_lines(
 					index = start;
 					x = 0;
 					line_content = 0;
-					inline_room(tree, box, cursor, band, &line_left, &line_width);
+					inline_room(tree, box, cursor, band, lines.count == 0, &line_left, &line_width, &line_room);
 					continue;
 				}
 
@@ -1729,20 +1731,20 @@ inline_build_lines(
 				line_content = 0;
 				band = 0;
 				retries = 0;
-				inline_room(tree, box, cursor, band, &line_left, &line_width);
+				inline_room(tree, box, cursor, band, lines.count == 0, &line_left, &line_width, &line_room);
 				continue;
 			}
 		}
 
 		/* A word that does not fit beside the floats at a line's start moves the line below the next one to end. */
-		if (wrap_lines && index == start && inline_run_width(pieces, index, count, line_width) > line_width && line_width < box->width &&
+		if (wrap_lines && index == start && inline_run_width(pieces, index, count, line_width) > line_width && line_room < box->width &&
 		    !inline_run_splits(tree, pieces, index, count, line_width)) {
 			below = layout_below_float(tree, cursor);
 			if (below > cursor) {
 				cursor = below;
 				band = 0;
 				retries = 0;
-				inline_room(tree, box, cursor, band, &line_left, &line_width);
+				inline_room(tree, box, cursor, band, lines.count == 0, &line_left, &line_width, &line_room);
 				continue;
 			}
 		}
@@ -1767,7 +1769,7 @@ inline_build_lines(
 				index = start;
 				x = 0;
 				line_content = 0;
-				inline_room(tree, box, cursor, band, &line_left, &line_width);
+				inline_room(tree, box, cursor, band, lines.count == 0, &line_left, &line_width, &line_room);
 				continue;
 			}
 
@@ -1786,7 +1788,7 @@ inline_build_lines(
 			line_content = 0;
 			band = 0;
 			retries = 0;
-			inline_room(tree, box, cursor, band, &line_left, &line_width);
+			inline_room(tree, box, cursor, band, lines.count == 0, &line_left, &line_width, &line_room);
 			continue;
 		}
 
@@ -1813,7 +1815,7 @@ inline_build_lines(
 				index = start;
 				x = 0;
 				line_content = 0;
-				inline_room(tree, box, cursor, band, &line_left, &line_width);
+				inline_room(tree, box, cursor, band, lines.count == 0, &line_left, &line_width, &line_room);
 				continue;
 			}
 
@@ -1823,7 +1825,7 @@ inline_build_lines(
 			line_content = 0;
 			band = 0;
 			retries = 0;
-			inline_room(tree, box, cursor, band, &line_left, &line_width);
+			inline_room(tree, box, cursor, band, lines.count == 0, &line_left, &line_width, &line_room);
 			continue;
 		}
 
@@ -3053,18 +3055,22 @@ inline_line_settled(
 	width = right - left;
 	if (width < 0)
 		width = 0;
+	if (lines->count == 1U)
+		inline_indent(box, &left, &width);
 	return left == line_left && width == line_width;
 }
 
-/* Finds the room of a line starting at cursor: its left edge and width between the floats beside a line's height. */
+/* Finds the room of a line starting at cursor: its left edge and width between the floats beside a line's height (the first line's indented); room is the width before the indent. */
 static void
 inline_room(
 	struct layout_tree *tree,
 	struct layout_box *box,
 	layout_unit cursor,
 	layout_unit band,
+	int first,
 	layout_unit *left,
-	layout_unit *width)
+	layout_unit *width,
+	layout_unit *room)
 {
 	layout_unit above;
 	layout_unit below;
@@ -3080,6 +3086,62 @@ inline_room(
 	*width = right - *left;
 	if (*width < 0)
 		*width = 0;
+	*room = *width;
+	if (first)
+		inline_indent(box, left, width);
+}
+
+/*
+ * Indents the room of a block's first line by its text-indent, from the
+ * start edge (the right one of a right-to-left block).
+ */
+static void
+inline_indent(
+	const struct layout_box *box,
+	layout_unit *left,
+	layout_unit *width)
+{
+	layout_unit indent;
+
+	/* The indent, if the block's first line is its own. */
+	indent = layout_text_indent(box, 1);
+	if (indent == 0)
+		return;
+
+	/* The line starts that much further in. */
+	if (box->style->direction != CSS_DIRECTION_RTL)
+		*left += indent;
+	*width -= indent;
+	if (*width < 0)
+		*width = 0;
+}
+
+/*
+ * Finds the text-indent of a block's first line: pixels, or a percentage of
+ * the block's width (none when the width is being measured, percent 0).  An
+ * anonymous block after another box of its parent does not hold its
+ * parent's first line, and a vertical line is not indented.
+ */
+layout_unit
+layout_text_indent(
+	const struct layout_box *box,
+	int percent)
+{
+	const struct css_length *length;
+
+	/* Only the first line of the block container. */
+	if (box->vertical_inline)
+		return 0;
+	if (box->kind == LAYOUT_ANONYMOUS_BLOCK && box->parent != NULL && box->parent->first_child != box)
+		return 0;
+
+	/* Pixels, or a percentage of the width. */
+	length = &box->style->text_indent;
+	if (length->unit != CSS_UNIT_PERCENT)
+		return layout_from_px(length->value);
+	if (!percent)
+		return 0;
+	return (layout_unit)((float)box->width * length->value / 100.0f) + layout_from_px(length->offset);
 }
 
 /* Tells whether an inline box paints something of its own: a background, a border, padding or an outline. */

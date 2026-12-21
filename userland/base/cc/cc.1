@@ -1073,7 +1073,13 @@ supplies
 in its place.
 .TP
 .I sysroot/usr/lib/libc.so
-The shared C library of a dynamic link.
+The shared C library of a dynamic or shared link.
+The
+.I libzedbsd-builtins.a
+archive (or
+.IR libclang_rt.builtins.a ,
+as above) follows it, for the helper functions that the compiler calls and
+the shared library does not hold.
 .TP
 .B /lib/ld.so
 The run-time loader that a dynamic program asks for.
@@ -1865,11 +1871,11 @@ In a function the keyword also begins a statement: basic asm
 .BR volatile ,
 which a basic statement is not unless written), and extended asm
 .RB \(lq "__asm__ volatile (" " string " ": outputs : inputs : clobbers );" \(rq
-for x86_64 only (on another target it is an error).
+for x86_64 and riscv64 only (on another target it is an error).
 Each operand is a constraint string and an expression in parentheses, with an
 optional name in square brackets that the template can use as
 .BR %[ name ] .
-The constraint letters are
+On x86_64 the constraint letters are
 .B r
 .B a
 .B b
@@ -1923,6 +1929,84 @@ or
 .BR cc ;
 the stack pointer, the frame pointer and the instruction pointer cannot be
 clobbered.
+.PP
+On riscv64 the constraint letters are
+.B r
+(a general register),
+.B f
+(a floating-point register),
+.B m
+(memory, written
+.BR 0(reg) ),
+.B i
+and
+.B n
+(an integer constant expression, written as a decimal number), and the digits
+.B 0
+to
+.BR 9 ;
+an output begins with
+.B =
+or
+.BR + ,
+and
+.B &
+marks an early output.
+The registers are taken in the order the compiler allocates them
+.RB ( t0 ,
+.BR t1 ,
+.BR t2 ,
+.BR t3 ,
+.B a0
+to
+.BR a7 ,
+.B s1
+to
+.BR s11 ;
+.B ft0
+to
+.BR ft7 ,
+.B fa0
+to
+.BR fa7 ,
+.BR ft8 ,
+.BR ft9 ,
+.B fs0
+to
+.BR fs11 ),
+so a clobber keeps a register out of the operands and a callee-saved
+register named in the clobbers is saved and restored by the function.
+The template modifier is
+.B c
+only, and an operand is written by its ABI register name.
+A clobber is a register by its ABI name or
+.B x1
+.RB ( ra ),
+.B x5
+to
+.BR x7 ,
+.B x9
+to
+.BR x31 ,
+.B f0
+to
+.BR f31 ,
+.B memory
+or
+.BR cc ;
+the stack pointer
+.RB ( sp ),
+the frame pointer
+.RB ( s0
+or
+.BR fp ),
+and
+.BR zero ,
+.B gp
+and
+.B tp
+cannot be clobbered.
+.PP
 At most 30 operands and 32 clobbers are accepted.
 Asm that jumps to a label (asm goto), and operand and clobber forms beyond
 these, are errors.
@@ -2129,7 +2213,13 @@ and the utilities for the other revisions of C are provided in the same way.
 .B \-g
 does not produce debugging information.
 .PP
-Inline assembly is read, checked and compiled for x86_64 only; the compiler
+The assembler does not count the data directives in text
+.RB ( .space ,
+.BR .fill ,
+.B .rept
+and the like) when it estimates the length of a branch.
+.PP
+Inline assembly is read, checked and compiled for x86_64 and riscv64 only; the compiler
 chooses the registers of the operands that name no register in its own
 order, and the assembler has not every instruction an asm template may use.
 The plain word

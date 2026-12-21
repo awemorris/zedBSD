@@ -18,7 +18,8 @@
  * classList is a DOMTokenList over the element's class attribute (and the
  * sandbox, relList and htmlFor lists are the same over their own attributes,
  * with the tokens supports() knows): each change reads the attribute's
- * words, changes the set and writes it back.
+ * words, changes the set and writes it back.  A list answers an index with
+ * the word at that place (each word once, in order) as a read-only entry.
  * dataset is a DOMStringMap with an accessor for each data-* attribute the
  * element has when it is asked for; the engine has no exotic objects, so a
  * name set on it that the element did not have does not become an
@@ -158,6 +159,21 @@ static int token_list_supported(const struct vm_string *token, const char *name)
 static int token_list_index(const struct vm_object *tokens, const struct vm_string *token, uint32_t *index);
 static int token_list_append(struct vm_realm *realm, struct vm_object *tokens, struct vm_string *token);
 static int token_list_remove_at(struct vm_realm *realm, struct vm_object *tokens, uint32_t index);
+static int token_list_word(const struct vm_object *list, uint32_t index, struct vm_string **word, uint32_t *count);
+static int token_list_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
+static int token_list_own_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);
+static int token_list_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
+static int token_list_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *handled, int *deleted);
+static int token_list_prevent_extensions(struct vm_object *object, int *allowed);
+
+/* The policy of a list's indexed words: read-only entries for the indices, ordinary properties for every other key. */
+static const struct vm_native_operations token_list_native = {
+	token_list_get_own,
+	token_list_own_keys,
+	token_list_define,
+	token_list_delete,
+	token_list_prevent_extensions
+};
 static int token_list_token(struct vm_realm *realm, vm_value value, struct vm_string **token);
 static int string_map_accessor(struct vm_realm *realm, struct vm_object *map, const struct dom_attribute *attribute);
 static int string_map_name(struct vm_realm *realm, const struct vm_string *attribute, struct vm_string **name);
@@ -373,6 +389,7 @@ token_list_make(
 	list->kind = VM_KIND_PLATFORM;
 	list->reserved = kind;
 	list->internal = this_value;
+	list->native_operations = &token_list_native;
 
 	/* Succeeded: the list. */
 	*result = vm_value_cell(list);
@@ -743,6 +760,278 @@ query_element_this(
 
 	/* Succeeded: the element. */
 	*element = (struct dom_element *)node;
+	return 0;
+}
+
+/* Tells whether a unit is ASCII whitespace, which separates the words of an attribute. */
+static int
+token_list_space(
+	uint16_t unit)
+{
+	/* The five whitespace units. */
+	return unit == 0x20U || unit == 0x09U || unit == 0x0aU || unit == 0x0cU || unit == 0x0dU;
+}
+
+/* Finds the next word of a unit text from a place: its start and end, or none when the text is used up. */
+static int
+token_list_next(
+	const struct wb_units *units,
+	size_t *at,
+	size_t *start,
+	size_t *end)
+{
+	size_t index;
+
+	/* Skips the whitespace before the word. */
+	index = *at;
+	while (index < units->length && token_list_space(units->data[index]))
+		index++;
+	if (index >= units->length) {
+		*at = index;
+		return 0;
+	}
+
+	/* The word runs to the next whitespace. */
+	*start = index;
+	while (index < units->length && !token_list_space(units->data[index]))
+		index++;
+	*end = index;
+	*at = index;
+
+	/* Succeeded: a word. */
+	return 1;
+}
+
+/* Tells whether the word at a place equals one of the words before it. */
+static int
+token_list_seen(
+	const struct wb_units *units,
+	size_t start,
+	size_t end)
+{
+	size_t at;
+	size_t other_start;
+	size_t other_end;
+	int found;
+
+	/* Each earlier word against this one. */
+	at = 0;
+	for (;;) {
+		found = token_list_next(units, &at, &other_start, &other_end);
+		if (!found || other_start >= start)
+			return 0;
+		if (other_end - other_start == end - start && memcmp(&units->data[other_start], &units->data[start], (end - start) * sizeof(units->data[0])) == 0)
+			return 1;
+	}
+}
+
+/*
+ * Reads the words of a list's attribute without a realm: the number of
+ * different words in order, and the word at an index when it is asked for
+ * (word is NULL to only count).  The word is left NULL when the index is
+ * past the words.
+ */
+static int
+token_list_word(
+	const struct vm_object *list,
+	uint32_t index,
+	struct vm_string **word,
+	uint32_t *count)
+{
+	struct dom_node *node;
+	struct vm_string *value;
+	struct wb_units units;
+	size_t at;
+	size_t start;
+	size_t end;
+	uint32_t number;
+	int found;
+	int status;
+
+	/* No words unless the list is over an element and a known kind. */
+	*count = 0;
+	if (word != NULL)
+		*word = NULL;
+	node = bind_node_of(list->internal);
+	if (node == NULL || node->type != DOM_ELEMENT || list->reserved >= TOKEN_LIST_KINDS)
+		return 0;
+	value = dom_attribute_ascii((const struct dom_element *)node, token_list_kinds[list->reserved].attribute);
+	if (value == NULL)
+		return 0;
+
+	/* The attribute's units. */
+	wb_units_init(&units);
+	status = vm_string_append_units(value, &units);
+	if (status != 0) {
+		wb_units_release(&units);
+		return status;
+	}
+
+	/* Each word that no earlier word equals counts. */
+	at = 0;
+	number = 0;
+	for (;;) {
+		found = token_list_next(&units, &at, &start, &end);
+		if (!found)
+			break;
+		if (token_list_seen(&units, start, end))
+			continue;
+		if (word != NULL && number == index) {
+			*word = vm_atom_from_units(node->document->heap, &units.data[start], end - start);
+			if (*word == NULL) {
+				wb_units_release(&units);
+				return ENOMEM;
+			}
+		}
+		if (number == UINT32_MAX) {
+			wb_units_release(&units);
+			return EOVERFLOW;
+		}
+		number++;
+	}
+	wb_units_release(&units);
+
+	/* Succeeded: the count. */
+	*count = number;
+	return 0;
+}
+
+/* Supplies the read-only entry of an index that has a word, and leaves every other key to ordinary storage. */
+static int
+token_list_get_own(
+	struct vm_object *object,
+	vm_value key,
+	struct vm_property *property)
+{
+	struct vm_string *word;
+	uint32_t index;
+	uint32_t count;
+	int is_index;
+	int status;
+
+	/* Only an index is a word's. */
+	is_index = bind_legacy_index_key(key, &index);
+	if (!is_index)
+		return 0;
+
+	/* No word at the index: the ordinary storage decides. */
+	status = token_list_word(object, index, &word, &count);
+	if (status != 0)
+		return -status;
+	if (word == NULL)
+		return 0;
+
+	/* Succeeded: the word, as an entry that is not writable. */
+	property->temporary = vm_value_cell(word);
+	property->holder = object;
+	property->value = &property->temporary;
+	property->attributes = VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE;
+	return 1;
+}
+
+/* Lists the indices of the words before the ordinary keys. */
+static int
+token_list_own_keys(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	struct wb_vector *keys)
+{
+	vm_value key;
+	char text[11];
+	uint32_t index;
+	uint32_t count;
+	int status;
+
+	/* The number of words. */
+	status = token_list_word(object, 0, NULL, &count);
+	if (status != 0)
+		return status;
+
+	/* Each index as the key a script's access gives it. */
+	for (index = 0; index < count; index++) {
+		if (index <= INT32_MAX) {
+			key = vm_value_int32((int32_t)index);
+		} else {
+			snprintf(text, sizeof(text), "%u", (unsigned)index);
+			key = vm_key_from_ascii(heap, text);
+			if (key == VM_VALUE_EMPTY)
+				return ENOMEM;
+		}
+		status = wb_vector_push(keys, &key);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: the keys. */
+	return 0;
+}
+
+/* Refuses to define an index, which has no setter, and leaves every other key ordinary. */
+static int
+token_list_define(
+	struct vm_realm *realm,
+	struct vm_object *object,
+	vm_value key,
+	const struct vm_descriptor *descriptor,
+	int *handled,
+	int *done)
+{
+	uint32_t index;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(object);
+	UNUSED_PARAMETER(descriptor);
+
+	/* An index is refused. */
+	*handled = bind_legacy_index_key(key, &index);
+	*done = 0;
+	return 0;
+}
+
+/* Keeps the indices of words, and removes nothing at the other indices. */
+static int
+token_list_delete(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	vm_value key,
+	int *handled,
+	int *deleted)
+{
+	struct vm_string *word;
+	uint32_t index;
+	uint32_t count;
+	int is_index;
+	int status;
+
+	UNUSED_PARAMETER(heap);
+
+	/* Every other key is deleted as an ordinary property. */
+	*handled = 0;
+	*deleted = 1;
+	is_index = bind_legacy_index_key(key, &index);
+	if (!is_index)
+		return 0;
+
+	/* An index with a word stays; one without succeeds. */
+	*handled = 1;
+	status = token_list_word(object, index, &word, &count);
+	if (status != 0)
+		return status;
+	if (word != NULL)
+		*deleted = 0;
+	return 0;
+}
+
+/* Refuses to seal a list, as a platform object whose indices follow its attribute. */
+static int
+token_list_prevent_extensions(
+	struct vm_object *object,
+	int *allowed)
+{
+	UNUSED_PARAMETER(object);
+
+	/* Refused before any state changes. */
+	*allowed = 0;
 	return 0;
 }
 

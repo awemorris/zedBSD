@@ -722,6 +722,8 @@ link_all(
 			add_group_marker(&inputs, 0);
 		} else {
 			add_path_input(&inputs, paths->shared_libc);
+			/* The compiler's helper functions are in an archive that the shared C library does not hold. */
+			add_path_input(&inputs, paths->static_libraries[3]);
 		}
 	}
 

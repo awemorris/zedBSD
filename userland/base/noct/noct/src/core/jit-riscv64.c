@@ -4005,6 +4005,7 @@ jit_visit_vmins32x4_op(
 	int vd;
 	int lhs;
 	int rhs;
+	int lane;
 
 	CONSUME_IMM8(vd);
 	CONSUME_IMM8(lhs);
@@ -4019,9 +4020,16 @@ jit_visit_vmins32x4_op(
 	ADDI(REG_T4, REG_T4, vreg_lower);
 	ADD(REG_T4, REG_S10, REG_T4);
 
-	assert(NEVER_COME_HERE);
-
-	return false;
+	for (lane = 0; lane < 4; lane++) {
+		LW(REG_T0, lhs * 16 + lane * 4, REG_T4);
+		LW(REG_T1, rhs * 16 + lane * 4, REG_T4);
+		/* blt t0, t1, +8: keep lhs when lhs < rhs (signed) */
+		if (!jit_put_word(ctx, 0x0062c463))
+			return false;
+		MV(REG_T0, REG_T1);
+		SW(REG_T0, vd * 16 + lane * 4, REG_T4);
+	}
+	return true;
 }
 
 /* Visit an OP_VMAXS32X4 instruction. */
@@ -4035,6 +4043,7 @@ jit_visit_vmaxs32x4_op(
 	int vd;
 	int lhs;
 	int rhs;
+	int lane;
 
 	CONSUME_IMM8(vd);
 	CONSUME_IMM8(lhs);
@@ -4049,9 +4058,16 @@ jit_visit_vmaxs32x4_op(
 	ADDI(REG_T4, REG_T4, vreg_lower);
 	ADD(REG_T4, REG_S10, REG_T4);
 
-	assert(NEVER_COME_HERE);
-
-	return false;
+	for (lane = 0; lane < 4; lane++) {
+		LW(REG_T0, lhs * 16 + lane * 4, REG_T4);
+		LW(REG_T1, rhs * 16 + lane * 4, REG_T4);
+		/* blt t1, t0, +8: keep lhs when rhs < lhs (signed) */
+		if (!jit_put_word(ctx, 0x00534463))
+			return false;
+		MV(REG_T0, REG_T1);
+		SW(REG_T0, vd * 16 + lane * 4, REG_T4);
+	}
+	return true;
 }
 
 #endif

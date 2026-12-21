@@ -91,6 +91,7 @@ layout_block(
 			return 0;
 	}
 	box->born = tree->serial;
+	box->reuse_float_entry = tree->floats != NULL && layout_floats_bottom(tree) > 0;
 
 	/* A width of max-content, min-content or fit-content is measured first (ws074-p074). */
 	intrinsic = block_is_intrinsic(&box->style->width);
@@ -742,12 +743,15 @@ block_columns(
 	int error;
 
 	width = box->width;
+	layout_multicol_uncut(box, 0);
 	layout_multicol_geometry(box, width, &columns, &column, &gap);
 	box->width = column;
+	tree->in_columns++;
 	if (box->children_inline)
 		error = layout_inline(tree, box);
 	else
 		error = block_children(tree, box);
+	tree->in_columns--;
 	box->width = width;
 	if (error != 0)
 		return error;

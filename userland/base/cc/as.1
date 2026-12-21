@@ -422,8 +422,12 @@ The condition codes, the options of the barrier instructions
 .BR ld ,
 and the others) and the system register
 .B tpidr_el0
-are names that are read as such where an instruction expects them, so a
-symbol with one of those names cannot be used bare as a branch target.
+are names that are read as such where an instruction expects them.
+The target of a branch and of
+.B adr
+and
+.B adrp
+is always a symbol, so a symbol with one of those names can be used there.
 .PP
 A symbol operand may carry a relocation operator in front, with or without the
 .BR # :
@@ -510,10 +514,30 @@ and
 and
 .B .rl
 may follow the mnemonic of an atomic instruction.
+The operand of
+.BR csrrw ,
+.BR csrrs ,
+.BR csrrc ,
+.BR csrrwi ,
+.B csrrsi
+and
+.B csrrci
+that names the control and status register is a constant from 0 to 4095 or one of the names
+.BR cycle ,
+.B time
+and
+.BR instret ;
+any other register is written by its number.
+The last operand of the three immediate forms is a constant from 0 to 31.
 .PP
 The instructions known are those of the base integer set, the multiplication
-and division set, the atomic set, and the single and double precision
-floating-point sets, and the pseudo-instructions
+and division set, the atomic set, the single and double precision
+floating-point sets, the instructions that read and write the control and
+status registers, and
+.B fence.i
+and
+.BR pause ,
+and the pseudo-instructions
 .BR nop ,
 .BR mv ,
 .BR li ,
@@ -532,6 +556,16 @@ floating-point sets, and the pseudo-instructions
 .BR call ,
 .BR tail ,
 .BR fence ,
+.BR csrr ,
+.BR csrw ,
+.BR csrs ,
+.BR csrc ,
+.BR csrwi ,
+.BR csrsi ,
+.BR csrci ,
+.BR rdtime ,
+.BR rdcycle ,
+.BR rdinstret ,
 .BR beqz ,
 .BR bnez ,
 .BR blez ,
@@ -549,8 +583,8 @@ floating-point sets, and the pseudo-instructions
 .B fabs.s
 and
 .BR fabs.d .
-The compressed instructions and the instructions that read and write the
-control and status registers are unknown.
+The compressed instructions and the instructions of the privileged
+architecture are unknown.
 The assembler never makes a compressed form and never leaves a relocation
 that asks the linker to shorten code.
 .SH DIRECTIVES

@@ -95,6 +95,35 @@ static struct wb_static_mutex font_files_lock = WB_STATIC_MUTEX_INIT;
 static struct font_file font_files[FONT_FILES];
 static size_t font_file_count;
 
+/*
+ * The widths of the space characters a face may lack (Unicode's Zs): a
+ * fraction of the em, or of the face's own space for the narrow no-break
+ * space.  One no face has is drawn as the face's space at this width.
+ */
+struct font_space {
+	uint32_t code_point;
+	uint8_t numerator;
+	uint8_t denominator;
+	uint8_t of_space;
+};
+
+static const struct font_space font_spaces[] = {
+	{ 0x2000U, 1U, 2U, 0U },
+	{ 0x2001U, 1U, 1U, 0U },
+	{ 0x2002U, 1U, 2U, 0U },
+	{ 0x2003U, 1U, 1U, 0U },
+	{ 0x2004U, 1U, 3U, 0U },
+	{ 0x2005U, 1U, 4U, 0U },
+	{ 0x2006U, 1U, 6U, 0U },
+	{ 0x2007U, 1U, 2U, 0U },
+	{ 0x2008U, 1U, 4U, 0U },
+	{ 0x2009U, 1U, 5U, 0U },
+	{ 0x200aU, 1U, 16U, 0U },
+	{ 0x202fU, 1U, 2U, 1U },
+	{ 0x205fU, 4U, 18U, 0U },
+	{ 0x3000U, 1U, 1U, 0U }
+};
+
 /* The last number a text system took as its generation; changed atomically, so that no two systems share one. */
 static uint64_t font_generations;
 
@@ -120,6 +149,7 @@ static int font_range_contains(const struct text_family *family, uint32_t code_p
 static int font_family_is(const struct text_system *system, const void *key, const void *family);
 static unsigned font_composite_find(struct text_system *system, int composite, uint32_t code_point, int *face_index);
 static unsigned font_own_find(struct text_system *system, const struct text_font *font, uint32_t code_point, int *face_index);
+static const struct font_space *font_space_of(uint32_t code_point);
 
 /*
  * Opens the fonts of a text system with the default companions of the
@@ -1289,10 +1319,34 @@ font_find(
 			*face_index = TEXT_FACE_MONO;
 	}
 
+	/* A space no face has is the font's own space (font_measure gives it its width). */
+	if (index == 0 && font_space_of(code_point) != NULL) {
+		*face_index = font->face;
+		index = truetype_glyph_index(system->faces[*face_index].face, 0x20U);
+	}
+
 	return index;
 }
 
-/* Finds a code point's glyph in the font's own face (0 when it lacks it); a no-break space it lacks is its space. */
+/* Finds the width of a space character a face may lack (NULL for any other character). */
+static const struct font_space *
+font_space_of(
+	uint32_t code_point)
+{
+	size_t index;
+
+	for (index = 0; index < sizeof(font_spaces) / sizeof(font_spaces[0]); index++) {
+		if (font_spaces[index].code_point == code_point)
+			return &font_spaces[index];
+	}
+	return NULL;
+}
+
+/*
+ * Finds a code point's glyph in the font's own face (0 when it lacks it).
+ * A no-break space is the face's space: the default faces lack it, and the
+ * companion that would give it draws another font at that font's width.
+ */
 static unsigned
 font_own_find(
 	struct text_system *system,
@@ -1300,16 +1354,11 @@ font_own_find(
 	uint32_t code_point,
 	int *face_index)
 {
-	unsigned index;
-
 	/* The font's own face. */
 	*face_index = font->face;
-	index = truetype_glyph_index(system->faces[*face_index].face, code_point);
-
-	/* A no-break space a face lacks is its space (a fallback face would change the line's height). */
-	if (index == 0 && code_point == 0xa0U)
-		index = truetype_glyph_index(system->faces[*face_index].face, 0x20U);
-	return index;
+	if (code_point == 0xa0U)
+		code_point = 0x20U;
+	return truetype_glyph_index(system->faces[*face_index].face, code_point);
 }
 
 /*
@@ -1370,10 +1419,13 @@ font_measure(
 {
 	struct truetype_design_metrics design;
 	struct truetype_glyph measured;
+	const struct font_space *space;
 	struct text_face *face;
 	unsigned index;
+	float units;
 	int design_advance;
 	int face_index;
+	int advance;
 	int widened;
 	int error;
 
@@ -1408,6 +1460,15 @@ font_measure(
 	if (error != 0)
 		return error;
 	entry->glyph.advance_units = (int32_t)((float)design_advance * font->size * 64.0f / (float)design.units_per_em + 0.5f);
+	advance = measured.advance;
+
+	/* A space drawn as the face's space (it lacks the character) is as wide as the character is. */
+	space = font_space_of(code_point);
+	if (space != NULL && truetype_glyph_index(face->face, code_point) == 0) {
+		units = space->of_space ? (float)entry->glyph.advance_units : font->size * 64.0f;
+		entry->glyph.advance_units = (int32_t)(units * (float)space->numerator / (float)space->denominator + 0.5f);
+		advance = (entry->glyph.advance_units + 32) / 64;
+	}
 	widened = 0;
 	if (font->bold && !entry->bold_face)
 		widened = 1;
@@ -1416,7 +1477,7 @@ font_measure(
 	/* Records it; a widened bold glyph's advance is a pixel wider, and the box of a glyph with ink is a pixel wider than its outline (the room of that widening, which the drawn bitmap keeps). */
 	entry->glyph.face = face_index;
 	entry->glyph.index = index;
-	entry->glyph.advance = measured.advance + widened;
+	entry->glyph.advance = advance + widened;
 	entry->glyph.width = 0;
 	if (measured.width > 0 && measured.height > 0)
 		entry->glyph.width = (int)measured.width + 1;

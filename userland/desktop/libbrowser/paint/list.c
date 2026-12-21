@@ -4412,6 +4412,12 @@ list_background_size(
 	natural_width = (float)image->width * LAYOUT_UNIT * scale;
 	natural_height = (float)image->height * LAYOUT_UNIT * scale;
 
+	/* A vector picture drawn smaller than its natural size is placed at that size (it is drawn again at the tile's). */
+	if (image->vector && img_natural_width(image) > 0 && img_natural_height(image) > 0) {
+		natural_width = (float)img_natural_width(image) * LAYOUT_UNIT * scale;
+		natural_height = (float)img_natural_height(image) * LAYOUT_UNIT * scale;
+	}
+
 	/* contain: the largest size that fits; cover: the smallest that covers. */
 	if (layer->size_keyword != CSS_BACKGROUND_SIZE_LENGTHS) {
 		scale = (float)area->width / natural_width;

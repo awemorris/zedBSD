@@ -481,11 +481,13 @@ static int cascade_has_index_build(struct css_engine *engine);
 static int cascade_has_invalidate(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static int cascade_children_mark(struct dom_element *element, struct dom_node *child, unsigned features);
 static void cascade_children_changed(struct dom_node *element, unsigned *marks);
+static void cascade_empty_mark(struct dom_element *element, const struct dom_node *except, unsigned siblings);
 static int cascade_selector_matches(struct css_engine *engine, struct dom_element *element, const struct css_selector *selector, size_t index, struct dom_element *anchor);
 static int cascade_selector_test(struct css_engine *engine, struct dom_element *element, const struct css_selector *selector);
 static int cascade_anchored(struct dom_element *element, int combinator, struct dom_element *anchor);
 static int cascade_language(struct dom_element *element, const struct vm_string *range);
 static int cascade_language_matches(const struct vm_string *language, const struct vm_string *range);
+static int cascade_places_free(const struct css_selector *selectors, size_t count);
 static int cascade_pseudo_class(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
 static int cascade_vt_type_matches(const struct css_engine *engine, const struct vm_string *list);
 static int cascade_any_matches(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
@@ -5234,8 +5236,12 @@ cascade_candidate_matches(
  * selector asked of the places of elements among their siblings is recorded
  * on them (DOM_NODE_PLACE_*) only when the selector matches, or would match
  * with other places: matched again as if every place were the one wanted
- * (positional pseudo-classes, :not() and :has() hold, and a sibling joined by
- * + or ~ is taken to match), it fails only when no place can make it match.
+ * (positional pseudo-classes, :has() and a :not() that asks of places hold,
+ * and a sibling joined by + or ~ is taken to match), it fails only when no
+ * place can make it match.  A :not() that asks nothing of places is matched
+ * as it is: taken to hold, it would record the places a selector looked at
+ * where no place can make it match (every ancestor a descendant combinator
+ * passed, for one).
  * Anything else that could make it match changes the element or an
  * ancestor, and its style is computed again then.
  */
@@ -5664,6 +5670,55 @@ cascade_language_matches(
 	return 1;
 }
 
+/*
+ * Tells whether selectors ask nothing of places among siblings, themselves or in the selectors they hold: no
+ * positional pseudo-class, no + or ~, and no :has() (which holds when matching as if every place were wanted).
+ */
+static int
+cascade_places_free(
+	const struct css_selector *selectors,
+	size_t count)
+{
+	const struct css_compound *compound;
+	const struct css_simple *simple;
+	size_t selector;
+	size_t index;
+	size_t at;
+
+	/* Each compound of each selector, with the combinator that joins it, and each simple selector of it. */
+	for (selector = 0; selector < count; selector++) {
+		for (index = 0; index < selectors[selector].count; index++) {
+			compound = &selectors[selector].compounds[index];
+			if (compound->combinator == CSS_COMBINATOR_NEXT || compound->combinator == CSS_COMBINATOR_SUBSEQUENT)
+				return 0;
+			for (at = 0; at < compound->count; at++) {
+				simple = &compound->simples[at];
+				if (simple->kind == CSS_SIMPLE_PSEUDO_CLASS) {
+					switch (simple->pseudo) {
+					case CSS_PSEUDO_FIRST_CHILD:
+					case CSS_PSEUDO_LAST_CHILD:
+					case CSS_PSEUDO_ONLY_CHILD:
+					case CSS_PSEUDO_NTH_CHILD:
+					case CSS_PSEUDO_NTH_LAST_CHILD:
+					case CSS_PSEUDO_NTH_OF_TYPE:
+					case CSS_PSEUDO_NTH_LAST_OF_TYPE:
+					case CSS_PSEUDO_FIRST_OF_TYPE:
+					case CSS_PSEUDO_LAST_OF_TYPE:
+					case CSS_PSEUDO_ONLY_OF_TYPE:
+					case CSS_PSEUDO_HAS:
+						return 0;
+					default:
+						break;
+					}
+				}
+				if (simple->argument_count != 0 && !cascade_places_free(simple->arguments, simple->argument_count))
+					return 0;
+			}
+		}
+	}
+	return 1;
+}
+
 /* Tells whether an element matches a pseudo-class. */
 static int
 cascade_pseudo_class(
@@ -5679,7 +5734,7 @@ cascade_pseudo_class(
 	int matches;
 	int error;
 
-	/* Matching as if every place were wanted: what depends on places (in :not() and :has() too, taken to match) holds. */
+	/* Matching as if every place were wanted: what depends on places (in :has(), and in a :not() that asks of places, too) holds. */
 	if (engine->optimistic) {
 		switch (simple->pseudo) {
 		case CSS_PSEUDO_FIRST_CHILD:
@@ -5692,9 +5747,12 @@ cascade_pseudo_class(
 		case CSS_PSEUDO_FIRST_OF_TYPE:
 		case CSS_PSEUDO_LAST_OF_TYPE:
 		case CSS_PSEUDO_ONLY_OF_TYPE:
-		case CSS_PSEUDO_NOT:
 		case CSS_PSEUDO_HAS:
 			return 1;
+		case CSS_PSEUDO_NOT:
+			if (!cascade_places_free(simple->arguments, simple->argument_count))
+				return 1;
+			break;
 		default:
 			break;
 		}
@@ -6724,6 +6782,8 @@ cascade_change_scope(
 	const struct vm_string *old_value)
 {
 	static const char *const prefixes[] = { "aria-", "data-" };
+	const struct dom_document *document;
+	const struct dom_node *text;
 	unsigned features;
 	unsigned scope;
 	size_t which;
@@ -6749,10 +6809,23 @@ cascade_change_scope(
 		if (!counting && (kind != DOM_CHANGE_CHILDREN || (features & CASCADE_FEATURE_SIBLING) == 0U))
 			return CSS_RESTYLE_NONE;
 
+		/* Text whose data became empty or stopped being so may make the element empty or no longer, which the siblings after it may look at (:empty + x). */
+		if (kind == DOM_CHANGE_TEXT) {
+			document = element->node.document;
+			text = document->text_changing;
+			if ((features & CASCADE_FEATURE_SIBLING) != 0U && (text == NULL || text->parent != &element->node ||
+			    (text->type == DOM_TEXT && (((const struct dom_character_data *)text)->data.length == 0) != (document->text_was_empty != 0))))
+				cascade_empty_mark(element, text, DOM_CHANGED_STYLE_SIBLINGS);
+			return CSS_RESTYLE_SUBTREE;
+		}
+
 		/* A child whose place is known reaches only the siblings around that place (none counts from the end by a number). */
-		if (kind == DOM_CHANGE_CHILDREN && !details && (features & CASCADE_FEATURE_NTH_LAST) == 0U &&
-		    cascade_children_mark(element, child, features) == 0)
+		if (!details && (features & CASCADE_FEATURE_NTH_LAST) == 0U && cascade_children_mark(element, child, features) == 0)
 			return CSS_RESTYLE_NONE;
+
+		/* Otherwise everything below the element, and the siblings after it when it may have been empty or be empty now. */
+		if ((features & CASCADE_FEATURE_SIBLING) != 0U)
+			cascade_empty_mark(element, child, DOM_CHANGED_STYLE_SIBLINGS);
 		return CSS_RESTYLE_SUBTREE;
 	}
 
@@ -6803,7 +6876,6 @@ cascade_children_mark(
 	struct dom_node *child,
 	unsigned features)
 {
-	const struct dom_character_data *text;
 	struct dom_document *document;
 	struct dom_node *node;
 	struct dom_node *next;
@@ -6820,7 +6892,6 @@ cascade_children_mark(
 	unsigned marks;
 	int structure;
 	int scan;
-	int empty;
 
 	/* The child's place: where it is now, or, while its removal is recorded, where it was. */
 	if (child == NULL)
@@ -6838,15 +6909,8 @@ cascade_children_mark(
 	}
 	siblings = (features & CASCADE_FEATURE_SIBLING) != 0U ? DOM_CHANGED_STYLE_SIBLINGS : 0U;
 
-	/* The element was empty, or is now, when no other child is an element or text with data (:empty). */
-	empty = 1;
-	for (node = element->node.first_child; node != NULL && empty; node = node->next) {
-		text = (const struct dom_character_data *)node;
-		if (node != child && (node->type == DOM_ELEMENT || (node->type == DOM_TEXT && text->data.length != 0)))
-			empty = 0;
-	}
-	if (empty)
-		dom_changes_mark_style(&element->node, DOM_CHANGED_STYLE_SUBTREE | siblings);
+	/* The element was empty, or is now (:empty). */
+	cascade_empty_mark(element, child, siblings);
 
 	/* Text or a comment is not counted among the siblings, nor joined to them. */
 	if (child->type != DOM_ELEMENT)
@@ -6922,6 +6986,29 @@ cascade_children_mark(
 	if (marks > CASCADE_CHILDREN_MARKS)
 		dom_changes_mark_style(&element->node, DOM_CHANGED_STYLE_SUBTREE);
 	return 0;
+}
+
+/*
+ * Marks an element for a new style with what is below it (and its following siblings, siblings being
+ * DOM_CHANGED_STYLE_SIBLINGS) when no child of it but except is an element or text with data: whether it
+ * is empty (:empty) may have changed with except.  A NULL except is a child not known, which may be any.
+ */
+static void
+cascade_empty_mark(
+	struct dom_element *element,
+	const struct dom_node *except,
+	unsigned siblings)
+{
+	const struct dom_character_data *text;
+	const struct dom_node *node;
+
+	/* Another child that is an element or text with data keeps it from being empty, before and after. */
+	for (node = except != NULL ? element->node.first_child : NULL; node != NULL; node = node->next) {
+		text = (const struct dom_character_data *)node;
+		if (node != except && (node->type == DOM_ELEMENT || (node->type == DOM_TEXT && text->data.length != 0)))
+			return;
+	}
+	dom_changes_mark_style(&element->node, DOM_CHANGED_STYLE_SUBTREE | siblings);
 }
 
 /*

@@ -11,6 +11,7 @@
  */
 
 #include "css/internal.h"
+#include "base/thread.h"
 
 #include <errno.h>
 #include <float.h>
@@ -21,6 +22,9 @@
 
 /* The widest supported shorthand expands border's four sides into twelve longhands. */
 #define VALUES_EXPANSION_MAX	16
+
+/* The slots of the property name index: a power of two, over three times the names. */
+#define VALUES_NAME_SLOTS	1024U
 
 /* values_border's side for a logical side: this plus 0 to 3 (inline-start, inline-end, block-start, block-end). */
 #define VALUES_LOGICAL_SIDE	4
@@ -1306,6 +1310,8 @@ static const struct values_color values_colors[] = {
 	{ NULL, 0 }
 };
 
+static uint32_t values_name_step(uint32_t hash, uint32_t c);
+static void values_name_index(void *argument);
 static int values_keyword(const struct values_keyword *table, const struct css_token *token, int *value);
 static int values_unit(const struct css_token *token, int *unit);
 static int values_length(const struct css_token *token, int allow_keywords, struct css_value *value);
@@ -1479,20 +1485,72 @@ css_property_name(
 }
 
 /*
+ * The property names by hash (open addressing): each slot holds a name's
+ * place in values_names plus one, or 0 when empty.  Made once.
+ */
+static struct wb_once values_name_once = WB_ONCE_INIT;
+static uint16_t values_name_slots[VALUES_NAME_SLOTS];
+
+/* Steps the name hash (FNV-1a) by one character, folding ASCII upper case. */
+static uint32_t
+values_name_step(
+	uint32_t hash,
+	uint32_t c)
+{
+	/* Folds the letter, then mixes it in. */
+	if (c >= 'A' && c <= 'Z')
+		c += 0x20U;
+	return (hash ^ c) * 16777619U;
+}
+
+/* Fills the name index from values_names. */
+static void
+values_name_index(
+	void *argument)
+{
+	const char *name;
+	uint32_t hash;
+	size_t index;
+
+	/* Puts each name in the first free slot from its hash. */
+	(void)argument;
+	for (index = 0; values_names[index].name != NULL; index++) {
+		hash = 2166136261U;
+		for (name = values_names[index].name; *name != '\0'; name++)
+			hash = values_name_step(hash, (unsigned char)*name);
+		while (values_name_slots[hash % VALUES_NAME_SLOTS] != 0)
+			hash++;
+		values_name_slots[hash % VALUES_NAME_SLOTS] = (uint16_t)(index + 1U);
+	}
+}
+
+/*
  * Finds a property's number by its name, or -1 for an unknown property.
  */
 int
 css_property_lookup(
 	const struct css_token *name)
 {
+	uint32_t hash;
 	size_t index;
+	size_t slot;
 	int same;
 
-	/* Compares with each known name. */
-	for (index = 0; values_names[index].name != NULL; index++) {
-		same = css_ident_equal(name, values_names[index].name);
+	/* Hashes the name as the index did. */
+	wb_once_run(&values_name_once, values_name_index, NULL);
+	hash = 2166136261U;
+	for (index = 0; index < name->length; index++)
+		hash = values_name_step(hash, name->text[index]);
+
+	/* Compares with the names from its slot to the first empty one. */
+	for (;;) {
+		slot = values_name_slots[hash % VALUES_NAME_SLOTS];
+		if (slot == 0)
+			break;
+		same = css_ident_equal(name, values_names[slot - 1U].name);
 		if (same)
-			return values_names[index].property;
+			return values_names[slot - 1U].property;
+		hash++;
 	}
 
 	/* The property is not one this pass knows. */

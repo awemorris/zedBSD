@@ -80,6 +80,8 @@ static int rv_as_fill_code(unsigned char *out, size_t size);
 /* Which kinds of name the operand parser reads as something other than a symbol. */
 #define RV_NAMES_ROUND		1U
 #define RV_NAMES_FENCE		2U
+#define RV_NAMES_SYMBOL		4U
+#define RV_NAMES_CSR		8U
 
 /* The largest value of an unsigned 32-bit field, as a signed 64-bit number. */
 #define RV_UINT32_MAX		((int64_t)0xFFFFFFFFU)
@@ -98,7 +100,8 @@ enum rv_format {
 	RV_FMT_R_UNARY,		/* floating with a fixed rs2 field (conversions, moves) */
 	RV_FMT_AMO,		/* funct5, aq, rl */
 	RV_FMT_FENCE,
-	RV_FMT_SYSTEM		/* ecall, ebreak: fixed words */
+	RV_FMT_SYSTEM,		/* ecall, ebreak: fixed words */
+	RV_FMT_CSR		/* csr in bits 31:20, rs1 or a 5-bit immediate in 19:15, funct3, rd */
 };
 
 /*
@@ -109,7 +112,9 @@ enum rv_form_operand {
 	RV_FO_IMM12, RV_FO_IMM20, RV_FO_SHAMT6, RV_FO_SHAMT5,
 	RV_FO_MEM,		/* imm12(xs1) */
 	RV_FO_MEM0,		/* (xs1) only: lr, sc, amo */
-	RV_FO_BTARGET, RV_FO_JTARGET, RV_FO_RM, RV_FO_FENCE_PRED, RV_FO_FENCE_SUCC
+	RV_FO_BTARGET, RV_FO_JTARGET, RV_FO_RM, RV_FO_FENCE_PRED, RV_FO_FENCE_SUCC,
+	RV_FO_CSR,		/* a CSR name or a constant from 0 to 4095 */
+	RV_FO_UIMM5		/* a constant from 0 to 31 */
 };
 
 /*
@@ -123,7 +128,9 @@ enum rv_pseudo_kind {
 	RV_PS_JR, RV_PS_RET, RV_PS_CALL, RV_PS_TAIL, RV_PS_FENCE,
 	RV_PS_BEQZ, RV_PS_BNEZ, RV_PS_BLEZ, RV_PS_BGEZ, RV_PS_BLTZ, RV_PS_BGTZ,
 	RV_PS_BGT, RV_PS_BLE, RV_PS_BGTU, RV_PS_BLEU,
-	RV_PS_FMV_S, RV_PS_FMV_D, RV_PS_FNEG_S, RV_PS_FNEG_D, RV_PS_FABS_S, RV_PS_FABS_D
+	RV_PS_FMV_S, RV_PS_FMV_D, RV_PS_FNEG_S, RV_PS_FNEG_D, RV_PS_FABS_S, RV_PS_FABS_D,
+	RV_PS_CSRR, RV_PS_CSRW, RV_PS_CSRS, RV_PS_CSRC, RV_PS_CSRWI, RV_PS_CSRSI, RV_PS_CSRCI,
+	RV_PS_RDTIME, RV_PS_RDCYCLE, RV_PS_RDINSTRET
 };
 
 /*
@@ -191,6 +198,7 @@ struct rv_fields {
 	unsigned rm;
 	unsigned pred;
 	unsigned succ;
+	const struct as_expr *csr;		/* the written CSR, or NULL */
 	const struct as_expr *immediate;	/* the written immediate, memory offset or target, or NULL */
 };
 
@@ -284,6 +292,26 @@ static const struct rv_form rv_forms[] = {
 	{ "fence.tso", RV_FMT_FENCE, 0x0F, 0x0, 0x08, 0x33, 0, { 0, 0, 0, 0 }, 0xFF },
 	{ "ecall", RV_FMT_SYSTEM, 0x73, 0x0, 0x00, 0x00, 0, { 0, 0, 0, 0 }, 0xFF },
 	{ "ebreak", RV_FMT_SYSTEM, 0x73, 0x0, 0x00, 0x01, 0, { 0, 0, 0, 0 }, 0xFF },
+
+	/*
+	 * FENCE.I (the same opcode as fence with funct3 001 and no field set) and PAUSE (a fence with pred = W and succ = 0).
+	 *
+	 * Values referenced: [RVISA] chapter "Zifencei" Instruction-Fetch Fence, and chapter "Zihintpause" (PAUSE is encoded as FENCE with pred = W, succ = 0, fm = 0).
+	 */
+	{ "fence.i", RV_FMT_FENCE, 0x0F, 0x1, 0x00, 0x00, 0, { 0, 0, 0, 0 }, 0xFF },
+	{ "pause", RV_FMT_FENCE, 0x0F, 0x0, 0x00, 0x10, 0, { 0, 0, 0, 0 }, 0xFF },
+
+	/*
+	 * The Zicsr instructions (SYSTEM opcode 1110011): the CSR is in bits 31:20, rs1 or a 5-bit immediate in 19:15, funct3 selects the operation.
+	 *
+	 * Values referenced: [RVISA] chapter "Zicsr", Control and Status Register Instructions (CSRRW 001, CSRRS 010, CSRRC 011, CSRRWI 101, CSRRSI 110, CSRRCI 111).
+	 */
+	{ "csrrw", RV_FMT_CSR, 0x73, 0x1, 0x00, 0xFF, 3, { RV_FO_XD, RV_FO_CSR, RV_FO_XS1, 0 }, 0xFF },
+	{ "csrrs", RV_FMT_CSR, 0x73, 0x2, 0x00, 0xFF, 3, { RV_FO_XD, RV_FO_CSR, RV_FO_XS1, 0 }, 0xFF },
+	{ "csrrc", RV_FMT_CSR, 0x73, 0x3, 0x00, 0xFF, 3, { RV_FO_XD, RV_FO_CSR, RV_FO_XS1, 0 }, 0xFF },
+	{ "csrrwi", RV_FMT_CSR, 0x73, 0x5, 0x00, 0xFF, 3, { RV_FO_XD, RV_FO_CSR, RV_FO_UIMM5, 0 }, 0xFF },
+	{ "csrrsi", RV_FMT_CSR, 0x73, 0x6, 0x00, 0xFF, 3, { RV_FO_XD, RV_FO_CSR, RV_FO_UIMM5, 0 }, 0xFF },
+	{ "csrrci", RV_FMT_CSR, 0x73, 0x7, 0x00, 0xFF, 3, { RV_FO_XD, RV_FO_CSR, RV_FO_UIMM5, 0 }, 0xFF },
 
 	/*
 	 * The M extension: OP (funct7 0000001) and OP-32.
@@ -457,6 +485,16 @@ static const struct rv_pseudo rv_pseudos[] = {
 	{ "fneg.d", RV_PS_FNEG_D, 2, { RV_FO_FD, RV_FO_FS1, 0 } },
 	{ "fabs.s", RV_PS_FABS_S, 2, { RV_FO_FD, RV_FO_FS1, 0 } },
 	{ "fabs.d", RV_PS_FABS_D, 2, { RV_FO_FD, RV_FO_FS1, 0 } },
+	{ "csrr", RV_PS_CSRR, 2, { RV_FO_XD, RV_FO_CSR, 0 } },
+	{ "csrw", RV_PS_CSRW, 2, { RV_FO_CSR, RV_FO_XS1, 0 } },
+	{ "csrs", RV_PS_CSRS, 2, { RV_FO_CSR, RV_FO_XS1, 0 } },
+	{ "csrc", RV_PS_CSRC, 2, { RV_FO_CSR, RV_FO_XS1, 0 } },
+	{ "csrwi", RV_PS_CSRWI, 2, { RV_FO_CSR, RV_FO_UIMM5, 0 } },
+	{ "csrsi", RV_PS_CSRSI, 2, { RV_FO_CSR, RV_FO_UIMM5, 0 } },
+	{ "csrci", RV_PS_CSRCI, 2, { RV_FO_CSR, RV_FO_UIMM5, 0 } },
+	{ "rdtime", RV_PS_RDTIME, 1, { RV_FO_XD, 0, 0 } },
+	{ "rdcycle", RV_PS_RDCYCLE, 1, { RV_FO_XD, 0, 0 } },
+	{ "rdinstret", RV_PS_RDINSTRET, 1, { RV_FO_XD, 0, 0 } },
 
 	/* The end of the table. */
 	{ NULL, 0, 0, { 0, 0, 0 } }
@@ -644,6 +682,18 @@ static const struct rv_name_number rv_round_names[] = {
 };
 
 /*
+ * The names of the CSRs the assembler knows and their numbers: the counters a user program may read.  Any other CSR is written as its number.
+ *
+ * Values referenced: [RVISA] chapter "Zicntr" (cycle 0xC00, time 0xC01, instret 0xC02) and the CSR address table of the privileged architecture (user counter/timers).
+ */
+static const struct rv_name_number rv_csr_names[] = {
+	{ "cycle", 0xC00U },
+	{ "time", 0xC01U },
+	{ "instret", 0xC02U },
+	{ NULL, 0 }
+};
+
+/*
  * The assembler part of riscv64.
  */
 const struct as_target_ops rv_as_target_ops = {
@@ -683,6 +733,8 @@ static int rv_build_word(const struct rv_form *form, const struct rv_fields *fie
 static int rv_build_register_word(const struct rv_form *form, const struct rv_fields *fields, unsigned aq, unsigned rl, uint32_t *word, uint32_t *reloc_type, const char **message);
 static int rv_build_immediate_word(const struct rv_form *form, const struct rv_fields *fields, uint32_t *word, uint32_t *reloc_type, const char **message);
 static int rv_shamt_value(const struct as_expr *expr, int64_t limit, int64_t *value, const char **message);
+static int rv_csr_value(const struct as_expr *expr, int64_t *value, const char **message);
+static int rv_uimm5_value(const struct as_expr *expr, int64_t *value, const char **message);
 static struct rv_asm_operand rv_make_register(cg_reg reg);
 static struct rv_asm_operand rv_make_immediate(int64_t value);
 static struct rv_asm_operand rv_make_memory(cg_reg base);
@@ -869,6 +921,8 @@ rv_as_instruction(
 	inst.mnemonic = mnemonic;
 	inst.loc = *as_location(ctx);
 	names = rv_names_for_mnemonic(mnemonic);
+	if (strcmp(mnemonic, "call") == 0 || strcmp(mnemonic, "tail") == 0)
+		names |= RV_NAMES_SYMBOL;
 
 	/* Reads the operands, separated by commas. */
 	at_end = as_lex_at_end(lex);
@@ -1270,6 +1324,8 @@ rv_operand_matches(
 	case RV_FO_IMM20:
 	case RV_FO_SHAMT6:
 	case RV_FO_SHAMT5:
+	case RV_FO_CSR:
+	case RV_FO_UIMM5:
 		if (operand->kind != RV_OPD_IMM)
 			return 0;
 		return 1;
@@ -1700,6 +1756,76 @@ rv_expand_pseudo(
 		operands[1] = inst->op[0];
 		operands[2] = inst->op[2];
 		status = rv_encode_template(inst, "bgeu", 3, operands, out, message);
+		break;
+
+	case RV_PS_CSRR:
+		operands[0] = inst->op[0];
+		operands[1] = inst->op[1];
+		operands[2] = rv_make_register(RV_X0);
+		status = rv_encode_template(inst, "csrrs", 3, operands, out, message);
+		break;
+
+	case RV_PS_CSRW:
+		operands[0] = rv_make_register(RV_X0);
+		operands[1] = inst->op[0];
+		operands[2] = inst->op[1];
+		status = rv_encode_template(inst, "csrrw", 3, operands, out, message);
+		break;
+
+	case RV_PS_CSRS:
+		operands[0] = rv_make_register(RV_X0);
+		operands[1] = inst->op[0];
+		operands[2] = inst->op[1];
+		status = rv_encode_template(inst, "csrrs", 3, operands, out, message);
+		break;
+
+	case RV_PS_CSRC:
+		operands[0] = rv_make_register(RV_X0);
+		operands[1] = inst->op[0];
+		operands[2] = inst->op[1];
+		status = rv_encode_template(inst, "csrrc", 3, operands, out, message);
+		break;
+
+	case RV_PS_CSRWI:
+		operands[0] = rv_make_register(RV_X0);
+		operands[1] = inst->op[0];
+		operands[2] = inst->op[1];
+		status = rv_encode_template(inst, "csrrwi", 3, operands, out, message);
+		break;
+
+	case RV_PS_CSRSI:
+		operands[0] = rv_make_register(RV_X0);
+		operands[1] = inst->op[0];
+		operands[2] = inst->op[1];
+		status = rv_encode_template(inst, "csrrsi", 3, operands, out, message);
+		break;
+
+	case RV_PS_CSRCI:
+		operands[0] = rv_make_register(RV_X0);
+		operands[1] = inst->op[0];
+		operands[2] = inst->op[1];
+		status = rv_encode_template(inst, "csrrci", 3, operands, out, message);
+		break;
+
+	case RV_PS_RDTIME:
+		operands[0] = inst->op[0];
+		operands[1] = rv_make_immediate(0xC01);
+		operands[2] = rv_make_register(RV_X0);
+		status = rv_encode_template(inst, "csrrs", 3, operands, out, message);
+		break;
+
+	case RV_PS_RDCYCLE:
+		operands[0] = inst->op[0];
+		operands[1] = rv_make_immediate(0xC00);
+		operands[2] = rv_make_register(RV_X0);
+		status = rv_encode_template(inst, "csrrs", 3, operands, out, message);
+		break;
+
+	case RV_PS_RDINSTRET:
+		operands[0] = inst->op[0];
+		operands[1] = rv_make_immediate(0xC02);
+		operands[2] = rv_make_register(RV_X0);
+		status = rv_encode_template(inst, "csrrs", 3, operands, out, message);
 		break;
 
 	case RV_PS_FMV_S:
@@ -2285,9 +2411,14 @@ rv_collect_operands(
 		case RV_FO_IMM20:
 		case RV_FO_SHAMT6:
 		case RV_FO_SHAMT5:
+		case RV_FO_UIMM5:
 		case RV_FO_BTARGET:
 		case RV_FO_JTARGET:
 			fields->immediate = &operand->expr;
+			break;
+
+		case RV_FO_CSR:
+			fields->csr = &operand->expr;
 			break;
 
 		case RV_FO_MEM:
@@ -2391,6 +2522,8 @@ rv_build_register_word(
 {
 	int64_t shift_amount;
 	int64_t unused_value;
+	int64_t csr_number;
+	int64_t source;
 	unsigned rm;
 	unsigned rs2;
 	unsigned pred;
@@ -2462,7 +2595,23 @@ rv_build_register_word(
 			pred = form->rs2_fixed >> 4;
 			succ = form->rs2_fixed & 0xFU;
 		}
-		*word = ((uint32_t)form->funct7 << 28) | (pred << 24) | (succ << 20) | form->opcode;
+		*word = ((uint32_t)form->funct7 << 28) | (pred << 24) | (succ << 20) | ((uint32_t)form->funct3 << 12) | form->opcode;
+		break;
+
+	case RV_FMT_CSR:
+		/* The CSR number is a constant of 12 bits; the source is a register, or a constant of 5 bits for the immediate forms. */
+		status = rv_csr_value(fields->csr, &csr_number, message);
+		if (status != 0)
+			return -1;
+
+		source = fields->rs1;
+		if (form->operands[2] == RV_FO_UIMM5) {
+			status = rv_uimm5_value(fields->immediate, &source, message);
+			if (status != 0)
+				return -1;
+		}
+
+		*word = ((uint32_t)csr_number << 20) | ((uint32_t)source << 15) | ((uint32_t)form->funct3 << 12) | (fields->rd << 7) | form->opcode;
 		break;
 
 	case RV_FMT_SYSTEM:
@@ -2567,6 +2716,58 @@ rv_shamt_value(
 	}
 
 	/* Succeeded: the amount is read. */
+	*value = expr->value;
+	return 0;
+}
+
+/*
+ * Reads the CSR of a Zicsr instruction: a constant from 0 to 4095.
+ */
+static int
+rv_csr_value(
+	const struct as_expr *expr,
+	int64_t *value,
+	const char **message)
+{
+	/* A CSR is a name that was read as its number, or a number written out. */
+	if (expr == NULL || !expr->is_constant || expr->modifier != 0) {
+		*message = "the CSR must be a constant or the name of a counter";
+		return -1;
+	}
+
+	/* The number fits its 12-bit field. */
+	if (expr->value < 0 || expr->value > 4095) {
+		*message = "CSR number out of range";
+		return -1;
+	}
+
+	/* Succeeded: the number is read. */
+	*value = expr->value;
+	return 0;
+}
+
+/*
+ * Reads the immediate of the Zicsr forms that take one: a constant from 0 to 31.
+ */
+static int
+rv_uimm5_value(
+	const struct as_expr *expr,
+	int64_t *value,
+	const char **message)
+{
+	/* The immediate is a number written out. */
+	if (expr == NULL || !expr->is_constant || expr->modifier != 0) {
+		*message = "the immediate must be a constant";
+		return -1;
+	}
+
+	/* The number fits its 5-bit field. */
+	if (expr->value < 0 || expr->value > 31) {
+		*message = "immediate out of range";
+		return -1;
+	}
+
+	/* Succeeded: the immediate is read. */
 	*value = expr->value;
 	return 0;
 }
@@ -2956,6 +3157,9 @@ rv_parse_operand_names(
 	/* A name may be a register, a rounding mode or a fence set; anything else is a symbol. */
 	if (token.kind == AS_TOK_NAME && token.length < sizeof(name)) {
 		entry = rv_register_lookup(token.text, token.length);
+		/* The operand of call and tail is a symbol even when it is spelled like a register. */
+		if ((names & RV_NAMES_SYMBOL) != 0)
+			entry = NULL;
 		if (entry != NULL) {
 			as_lex_next(lex, &token);
 			operand->kind = RV_OPD_XREG;
@@ -2989,6 +3193,24 @@ rv_parse_operand_names(
 				as_lex_next(lex, &token);
 				operand->kind = RV_OPD_FENCE_SET;
 				operand->value = set;
+				return 0;
+			}
+		}
+	}
+
+	/* The name of a CSR, where the instruction takes one: the operand is its number. */
+	if (token.kind == AS_TOK_NAME && token.length < sizeof(name) && (names & RV_NAMES_CSR) != 0) {
+		memcpy(name, token.text, token.length);
+		name[token.length] = '\0';
+		for (index = 0;
+		     rv_csr_names[index].name != NULL;
+		     index++) {
+			different = strcmp(name, rv_csr_names[index].name);
+			if (different == 0) {
+				as_lex_next(lex, &token);
+				operand->kind = RV_OPD_IMM;
+				operand->expr.is_constant = 1;
+				operand->expr.value = (int64_t)rv_csr_names[index].number;
 				return 0;
 			}
 		}
@@ -3165,6 +3387,11 @@ rv_names_for_mnemonic(
 	different = strncmp(mnemonic, "fence", 5);
 	if (different == 0)
 		return RV_NAMES_FENCE;
+
+	/* The Zicsr instructions take the name of a counter. */
+	different = strncmp(mnemonic, "csr", 3);
+	if (different == 0)
+		return RV_NAMES_CSR;
 
 	/* Every floating instruction begins with an f and may take a rounding mode. */
 	if (mnemonic[0] == 'f')

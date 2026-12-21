@@ -52,23 +52,20 @@
 
 #else
 
+/*
+ * The global table lock is a test-and-test-and-set spin lock.  Waiters spin
+ * on relaxed loads and never write the lock word, so the holder's release is
+ * always observed as zero.  An add-then-undo try lock does not have this
+ * property: with several contenders the word can stay nonzero forever.
+ */
 #define ACQUIRE_GLOBAL()								\
 	do {										\
-		int old;								\
-											\
-		while (1) {								\
-			old = atomic_fetch_add_acquire_int(				\
-				&env->vm->global_var_counter, 1);			\
-			if (old == 0)							\
-				break;							\
-			atomic_fetch_sub_release_int(					\
-				&env->vm->global_var_counter, 1);			\
-		}									\
+		atomic_spin_lock(&env->vm->global_var_counter);				\
 	} while (0)
 
 #define RELEASE_GLOBAL()								\
 	do {										\
-		atomic_fetch_sub_release_int(&env->vm->global_var_counter, 1);		\
+		atomic_spin_unlock(&env->vm->global_var_counter);			\
 	} while (0)
 
 #endif

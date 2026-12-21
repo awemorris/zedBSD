@@ -664,6 +664,40 @@ multicol_apply(
 }
 
 /*
+ * Takes back what an earlier cut left below a container (one the tree took
+ * from the previous one, laid out again): the continuations go and no box is
+ * cut any more.
+ */
+void
+layout_multicol_uncut(
+	struct layout_box *box,
+	int depth)
+{
+	struct layout_box *child;
+	struct layout_box *previous;
+	struct layout_box *next;
+
+	if (depth > MULTICOL_DEPTH)
+		return;
+	previous = NULL;
+	for (child = box->first_child; child != NULL; child = next) {
+		next = child->next;
+		if (child->continuation) {
+			if (previous == NULL)
+				box->first_child = next;
+			else
+				previous->next = next;
+			if (box->last_child == child)
+				box->last_child = previous;
+			continue;
+		}
+		child->fragmented = 0;
+		layout_multicol_uncut(child, depth + 1);
+		previous = child;
+	}
+}
+
+/*
  * Cuts the flow of a container, laid out one column wide, into its columns
  * (width is the container's content width, columns how many there are and
  * column how wide each is).  The container's height becomes the columns'

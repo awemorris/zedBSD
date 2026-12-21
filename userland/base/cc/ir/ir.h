@@ -186,8 +186,9 @@ enum ir_cond {
 /*
  * One operand of an inline assembly statement.
  *
- * letter is r a b c d S D x m i n, or '0' to '9' for an input that shares
- * the register of that output.  The value is:
+ * letter is one of the letters of the target's table (ir_asm_target), m, i
+ * or n, or '0' to '9' for an input that shares the register of that output.
+ * The value is:
  *   - an output of a register letter: the address of a slot the statement's
  *     result is stored into (type is the result's type);
  *   - m (output or input): the address of the memory (type is IR_VOID);
@@ -206,10 +207,11 @@ struct ir_asm_operand {
  *
  * text is the template: in a basic statement it is written as it is; in
  * an extended one "%%" is one '%', and '%', an optional modifier letter
- * (k q w b c) and a decimal operand number name an operand.  operands
- * holds the outputs first (output_count of them), then the inputs.
- * clobbers are register names of the target ("rax" to "r15", "xmm0" to
- * "xmm15" on x86_64).  Everything lives in the module arena.
+ * (one of the modifiers of the target's table) and a decimal operand number
+ * name an operand.  operands holds the outputs first (output_count of
+ * them), then the inputs.  clobbers are the canonical register names of the
+ * target's table ("rax" to "r15", "xmm0" to "xmm15" on x86_64).  Everything
+ * lives in the module arena.
  */
 struct ir_asm {
 	const char *text;
@@ -220,6 +222,61 @@ struct ir_asm {
 	const char **clobbers;
 	unsigned clobber_count;
 };
+
+/*
+ * Every letter an operand of any target may have: the registers of each
+ * target's table, m, i, n and the digits.  The text form of the IR reads
+ * these; which of them a target allows is the table's (ir_asm_target).
+ */
+#define IR_ASM_LETTERS		"rabcdSDxfmin0123456789"
+
+/*
+ * Whether the asm may clobber a register.
+ */
+enum ir_asm_reserved {
+	IR_ASM_FREE = 0,		/* the asm may clobber it */
+	IR_ASM_RESERVED_STACK,		/* stack or frame pointer: no clobber may name it */
+	IR_ASM_RESERVED_OTHER		/* another register the compiler keeps: no clobber may name it */
+};
+
+/*
+ * One spelling of a register a clobber may use, and the canonical name the
+ * IR keeps for it.
+ */
+struct ir_asm_spelling {
+	const char *spelling;		/* what the source may write */
+	const char *name;		/* the canonical name the IR keeps */
+	unsigned char reserved;		/* enum ir_asm_reserved */
+};
+
+/*
+ * The inline assembly of one target: its constraint letters, the registers
+ * it names and the operand modifiers it knows.  The front end and the IR
+ * verifier read the same table.
+ */
+struct ir_asm_target {
+	enum zc_arch arch;
+	const char *general_letters;	/* letters for a general register */
+	const char *vector_letters;	/* letters for a floating or vector register */
+	const char *fixed_letters;	/* letters that name one register */
+	const char *const *fixed_names;	/* canonical name per fixed letter */
+	const struct ir_asm_spelling *spellings;	/* ends with a NULL spelling */
+	const char *general_modifiers;	/* modifiers for a general register */
+	const char *vector_modifiers;	/* modifiers for a vector register */
+	const char *constant_modifiers;	/* modifiers for i and n */
+};
+
+/* Returns the table of a target that has asm statements, or NULL. */
+const struct ir_asm_target *ir_asm_target_of(enum zc_arch arch);
+
+/* Returns the register a constraint letter fixes, or NULL. */
+const char *ir_asm_fixed_name(const struct ir_asm_target *target, int letter);
+
+/* Returns the canonical name of a register a clobber spells (and whether it is free), or NULL. */
+const char *ir_asm_register_name(const struct ir_asm_target *target, const char *spelling, unsigned char *reserved);
+
+/* Tells whether a name is the canonical name of a register an asm may clobber. */
+int ir_asm_is_clobber_name(const struct ir_asm_target *target, const char *name);
 
 /*
  * C11 7.17.3 memory_order, in the order of the standard's enumeration.

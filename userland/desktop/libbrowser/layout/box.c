@@ -173,7 +173,7 @@ box_build_tree(
 		box_mark_vertical(tree);
 
 	/* Lays the root out in the viewport and makes every position absolute; the flex containers remember what they laid out while it is done. */
-	tree->memo_epoch++;
+	tree->memo_epoch = tree->serial * 4 + 1;
 	tree->memo_on = 1;
 	error = layout_block(tree, root, tree->viewport_width);
 	tree->memo_on = 0;
@@ -200,7 +200,7 @@ box_build_tree(
 	tree->document_height = total;
 
 	/* The boxes out of the flow go to their containing blocks (the document grows to hold them); the flex containers remember what they lay out in this pass too, but not what the root's pass made. */
-	tree->memo_epoch++;
+	tree->memo_epoch = tree->serial * 4 + 2;
 	tree->memo_on = 1;
 	error = layout_position(tree);
 	tree->memo_on = 0;
@@ -418,7 +418,11 @@ layout_absolute(
 
 	/* A block that kept what it was laid out with has its content moved to where it is. */
 	if (box->reuse_skipped) {
-		layout_reuse_shift(box, x, y);
+		box_relative_offset(box, &dx, &dy);
+		box->transform_dx = 0;
+		box->transform_dy = 0;
+		box_transform_offset(box, &box->transform_dx, &box->transform_dy);
+		layout_reuse_shift(box, x + dx + box->transform_dx, y + dy + box->transform_dy);
 		return;
 	}
 
@@ -1405,6 +1409,10 @@ box_build_element(
 		free(style);
 		return error;
 	}
+
+	/* A button whose display is inline-level is laid out as an inline block (HTML's button layout). */
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_BUTTON && style->display == CSS_DISPLAY_INLINE)
+		style->display = CSS_DISPLAY_INLINE_BLOCK;
 
 	/* The kind of box: blocks for every block-level display in this pass, inline otherwise. */
 	kind = LAYOUT_BLOCK;

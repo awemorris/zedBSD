@@ -1048,6 +1048,26 @@ images_free(
 #define IMAGES_VARIANT_PIXELS	(2 * 1024 * 1024)
 
 /*
+ * Gives the inline svg pictures styled by one engine another one (the first
+ * goes): the one they are drawn again with at another size, and hit-tested with.
+ */
+void
+page_images_engine_moved(
+	struct page *page,
+	const struct css_engine *from,
+	struct css_engine *to)
+{
+	struct page_image *image;
+	size_t index;
+
+	for (index = 0; index < page->images.count; index++) {
+		image = *(struct page_image **)wb_vector_at(&page->images, index);
+		if (image->svg_css == from)
+			image->svg_css = to;
+	}
+}
+
+/*
  * Finds a vector picture of the table drawn at a pixel size (layout_image_variant;
  * its context is the page): the picture itself when it is not one of the
  * table's with kept markup or the size is unusable.

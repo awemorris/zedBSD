@@ -53,6 +53,7 @@ static const struct vm_cell_type attr_type = { "attr", attr_trace, NULL, VM_CELL
 
 static void node_style_reset(struct dom_node *node);
 static void node_style_reset_tree(struct dom_node *root);
+static void node_note_text(struct dom_node *node, size_t old_length);
 static struct dom_node *node_alloc(struct dom_document *document, const struct vm_cell_type *type, size_t size, int node_type);
 static struct dom_node *character_data_create(struct dom_document *document, int node_type, const uint16_t *units, size_t length);
 static int node_set_attribute(struct dom_element *element, struct vm_string *name, struct vm_string *value, int *committed);
@@ -661,7 +662,7 @@ dom_text_append(
 	/* Text changes retire the current source association and invalidate document layout. */
 	if (node->type == DOM_TEXT || node->type == DOM_CDATA_SECTION)
 		node_style_reset(node->parent);
-	dom_note_change(node, DOM_CHANGE_TEXT, NULL, NULL);
+	node_note_text(node, previous_length);
 
 	/* Succeeded: the node holds the characters. */
 	return 0;
@@ -1172,6 +1173,7 @@ dom_text_set(
 	struct dom_character_data *text;
 	struct wb_units replacement;
 	struct wb_units previous;
+	size_t previous_length;
 	int error;
 
 	/* Prepare an independent buffer so failed or aliased input cannot discard the old characters. */
@@ -1185,14 +1187,15 @@ dom_text_set(
 
 	/* Publish complete characters before pure repair observes the native replacement. */
 	previous = text->data;
+	previous_length = previous.length;
 	text->data = replacement;
-	dom_data_notify(node->document, node, 0, previous.length, length);
+	dom_data_notify(node->document, node, 0, previous_length, length);
 	wb_units_release(&previous);
 
 	/* Text changes retire the current source association and invalidate document layout. */
 	if (node->type == DOM_TEXT || node->type == DOM_CDATA_SECTION)
 		node_style_reset(node->parent);
-	dom_note_change(node, DOM_CHANGE_TEXT, NULL, NULL);
+	node_note_text(node, previous_length);
 
 	/* Succeeded: the node holds the new text. */
 	return 0;
@@ -1228,7 +1231,7 @@ dom_text_truncate(
 	/* Text data replacement runs the actual parent's style child-change lifecycle. */
 	if (node->type == DOM_TEXT || node->type == DOM_CDATA_SECTION)
 		node_style_reset(node->parent);
-	dom_note_change(node, DOM_CHANGE_TEXT, NULL, NULL);
+	node_note_text(node, previous_length);
 
 	/* Succeeded: the original buffer retains its prefix and all live offsets are repaired. */
 	return 0;
@@ -1297,7 +1300,7 @@ dom_text_replace(
 		/* Text data replacement runs the actual parent's style child-change lifecycle. */
 		if (node->type == DOM_TEXT || node->type == DOM_CDATA_SECTION)
 			node_style_reset(node->parent);
-		dom_note_change(node, DOM_CHANGE_TEXT, NULL, NULL);
+		node_note_text(node, retained + count);
 
 		/* Succeeded: prefix and shifted suffix remain in the original owned buffer. */
 		return 0;
@@ -1340,7 +1343,7 @@ dom_text_replace(
 	/* Text data replacement runs the actual parent's style child-change lifecycle. */
 	if (node->type == DOM_TEXT || node->type == DOM_CDATA_SECTION)
 		node_style_reset(node->parent);
-	dom_note_change(node, DOM_CHANGE_TEXT, NULL, NULL);
+	node_note_text(node, retained + count);
 
 	/* Succeeded: the new owned buffer contains prefix, replacement and retained suffix. */
 	return 0;
@@ -1416,6 +1419,21 @@ document_finalize(
 
 	/* Succeeded: this Document no longer owns a removal registry. */
 	return;
+}
+
+/* Records a change of a node's characters, with the length they had (whether its parent was empty, for :empty). */
+static void
+node_note_text(
+	struct dom_node *node,
+	size_t old_length)
+{
+	struct dom_document *document;
+
+	document = node->document;
+	document->text_changing = node;
+	document->text_was_empty = old_length == 0;
+	dom_note_change(node, DOM_CHANGE_TEXT, NULL, NULL);
+	document->text_changing = NULL;
 }
 
 /* Clears only the opaque current source identity of a genuine HTML style element. */

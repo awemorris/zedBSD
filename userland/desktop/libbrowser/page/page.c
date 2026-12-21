@@ -117,6 +117,7 @@ static int page_styles_reusable(const struct page *page);
 static void page_styles_settle(struct page *page);
 static int page_engine_fresh(struct page *page, struct css_engine **made);
 static void page_style_changed(void *context, struct dom_element *element);
+static void page_style_restyling(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after);
 static int page_tree_work(void *argument);
 static int page_list_work(void *argument);
 static int page_paint_work(void *argument);
@@ -2104,6 +2105,8 @@ page_verify_compare(
  * display lists made of them too); a difference is told on standard error
  * (the first line that differs, and the two lines), counted, and the whole
  * tree (with its engine) takes the place of the given one (*replaced says so).
+ * The inline svg pictures the whole tree was made with keep the engine that
+ * stays, to draw them again at another size.
  */
 static int
 page_layout_verify(
@@ -2193,11 +2196,17 @@ page_layout_verify(
 		page_cache_fold(page);
 		layout_release(ours);
 		*ours = whole;
+		page_images_engine_moved(page, page->css, fresh);
 		css_engine_destroy(page->css);
 		page->css = fresh;
+
+		/* It tells of the styles that change from now on, as the engine it takes the place of did (the layout is marked by them). */
+		css_engine_set_restyling(page->css, page_style_restyling, page);
+		css_engine_set_changed(page->css, page_style_changed, page);
 		if (replaced != NULL)
 			*replaced = 1;
 	} else {
+		page_images_engine_moved(page, fresh, page->css);
 		layout_release(&whole);
 		css_engine_destroy(fresh);
 	}

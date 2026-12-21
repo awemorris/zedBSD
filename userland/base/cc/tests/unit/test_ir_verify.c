@@ -1937,6 +1937,116 @@ emit_simple_asm(struct fixture *f, const char *text, unsigned inputs)
 	return inline_asm;
 }
 
+/*
+ * Checks the asm rules of a target with a table of its own: the letters, the
+ * clobbers and the modifiers of riscv64, and the letters x86_64 does not
+ * have.
+ */
+static void
+test_v25_inline_asm_riscv64(void)
+{
+	struct fixture f;
+	struct ir_asm *inline_asm;
+	static const char *const bad_clobbers[] = { "rax", "xmm0", "x10", "sp", "zero", "tp" };
+	unsigned index;
+	ir_vreg wide;
+	ir_vreg single;
+
+	/* An f output of a floating type, an r input and an a0 clobber are fine. */
+	fixture_open(&f, &zc_target_riscv64, IR_I32, 0);
+	inline_asm = emit_simple_asm(&f, "fmv.x.w %1, %0", 1);
+	inline_asm->operands[0].letter = 'f';
+	inline_asm->operands[0].type = IR_F32;
+	finish(&f);
+	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	fixture_open(&f, &zc_target_riscv64, IR_I32, 0);
+	inline_asm = ir_asm_new(&f.module, 1, 3);
+	inline_asm->text = "rdtime %0";
+	inline_asm->output_count = 1;
+	set_asm_operand(inline_asm, 0, 'r', IR_ASM_OPD_OUT, IR_I32, ir_opd_vreg(slot_address(&f)));
+	inline_asm->clobbers[0] = "a0";
+	inline_asm->clobbers[1] = "s11";
+	inline_asm->clobbers[2] = "fa7";
+	ir_emit_asm(&f.builder, inline_asm, IR_FLAG_VOLATILE);
+	finish(&f);
+	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	/* An f output with a matching input of the same floating type, as "+f" makes, is fine; an input of another type is not. */
+	fixture_open(&f, &zc_target_riscv64, IR_I32, 0);
+	wide = slot_address(&f);
+	single = ir_emit_const(&f.builder, IR_F64, 0, 0);
+	inline_asm = ir_asm_new(&f.module, 2, 0);
+	inline_asm->text = "fsqrt.d %0, %0";
+	inline_asm->output_count = 1;
+	set_asm_operand(inline_asm, 0, 'f', IR_ASM_OPD_OUT, IR_F64, ir_opd_vreg(wide));
+	set_asm_operand(inline_asm, 1, '0', 0, IR_F64, ir_opd_vreg(single));
+	ir_emit_asm(&f.builder, inline_asm, IR_FLAG_VOLATILE);
+	finish(&f);
+	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	fixture_open(&f, &zc_target_riscv64, IR_I32, 0);
+	wide = slot_address(&f);
+	single = ir_emit_const(&f.builder, IR_F32, 0, 0);
+	inline_asm = ir_asm_new(&f.module, 2, 0);
+	inline_asm->text = "fsqrt.d %0, %0";
+	inline_asm->output_count = 1;
+	set_asm_operand(inline_asm, 0, 'f', IR_ASM_OPD_OUT, IR_F64, ir_opd_vreg(wide));
+	set_asm_operand(inline_asm, 1, '0', 0, IR_F32, ir_opd_vreg(single));
+	ir_emit_asm(&f.builder, inline_asm, IR_FLAG_VOLATILE);
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	CHECK(strstr(f.text, "differs in type") != NULL);
+	fixture_close(&f);
+
+	/* The letter a is an x86_64 letter, f is a riscv64 letter: each is unknown to the other. */
+	fixture_open(&f, &zc_target_riscv64, IR_I32, 0);
+	inline_asm = emit_simple_asm(&f, "nop", 0);
+	inline_asm->operands[0].letter = 'a';
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	CHECK(strstr(f.text, "unknown letter 'a'") != NULL);
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	inline_asm = emit_simple_asm(&f, "nop", 0);
+	inline_asm->operands[0].letter = 'f';
+	inline_asm->operands[0].type = IR_F32;
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	CHECK(strstr(f.text, "unknown letter 'f'") != NULL);
+	fixture_close(&f);
+
+	/* A clobber of another target, a spelling that is not canonical and a register the compiler keeps. */
+	for (index = 0; index < sizeof(bad_clobbers) / sizeof(bad_clobbers[0]); index++) {
+		fixture_open(&f, &zc_target_riscv64, IR_I32, 0);
+		inline_asm = ir_asm_new(&f.module, 0, 1);
+		inline_asm->text = "nop";
+		inline_asm->clobbers[0] = bad_clobbers[index];
+		ir_emit_asm(&f.builder, inline_asm, IR_FLAG_VOLATILE);
+		finish(&f);
+		CHECK(has_rule(&f, "V25"));
+		CHECK(strstr(f.text, "unknown asm clobber") != NULL);
+		fixture_close(&f);
+	}
+
+	/* The size modifiers of x86_64 are unknown here; c fits an immediate only, not the register input. */
+	fixture_open(&f, &zc_target_riscv64, IR_I32, 0);
+	emit_simple_asm(&f, "nop %k0", 0);
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	fixture_close(&f);
+
+	fixture_open(&f, &zc_target_riscv64, IR_I32, 0);
+	emit_simple_asm(&f, "addi %0, %c1", 1);
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	fixture_close(&f);
+}
+
 /* Checks v25 inline assembly. */
 static void
 test_v25_inline_asm(void)
@@ -2338,6 +2448,7 @@ main(void)
 	test_v23_thread_local();
 	test_v24_discardable();
 	test_v25_inline_asm();
+	test_v25_inline_asm_riscv64();
 	test_pointer_type();
 
 	/* Prints the summary line the test runner reads. */
