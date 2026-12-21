@@ -633,12 +633,17 @@
   // ---- Response
   class Response {
     constructor(body, init) {
-      var b = extractBody(body), status, headers;
+      var b = extractBody(body), status, statusText, headers;
       if (init !== undefined && init !== null && typeof init !== 'object' && typeof init !== 'function') throw new SAFE_TYPE_ERROR("Failed to construct 'Response': The provided value is not of type 'ResponseInit'.");
       if (init === undefined || init === null) init = { __proto__: null };
-      status = init.status === undefined ? 200 : Number(init.status);
+      // The members are read once each in the order of their names, and status is converted as an unsigned short (modulo 65536).
+      headers = init.headers;
+      status = init.status;
+      status = status === undefined ? 200 : status & 0xffff;
+      statusText = init.statusText;
+      statusText = statusText === undefined ? '' : SAFE_STRING(statusText);
       if (status < 200 || status > 599) throw new RangeError("Failed to construct 'Response': The status provided (" + status + ') is outside the range [200, 599].');
-      headers = responseHeaders(init.headers);
+      headers = responseHeaders(headers);
       if (b.src !== null && !headers.has('content-type') && b.type) headers.set('content-type', b.type);
       hidden(this, '_body', b.src);
       hidden(this, '_used', false);
@@ -648,7 +653,7 @@
       hidden(this, '_aborted', false);
       hidden(this, '_abortReason', undefined);
       hidden(this, '_status', status);
-      hidden(this, '_statusText', init.statusText === undefined ? '' : String(init.statusText));
+      hidden(this, '_statusText', statusText);
       hidden(this, '_headers', headers);
       hidden(this, '_url', '');
       hidden(this, '_redirected', false);
@@ -677,8 +682,13 @@
       return r;
     }
     static redirect(url, status) {
-      var r = new Response(null, { __proto__: null, status: status === undefined ? 302 : status });
-      r._headers.set('location', new g.URL(url, apiBase()).href);
+      var r, href;
+      // The status is an unsigned short too, and only a redirect's is allowed; the URL is parsed before the status is judged.
+      status = status === undefined ? 302 : status & 0xffff;
+      href = new g.URL(url, apiBase()).href;
+      if (status !== 301 && status !== 302 && status !== 303 && status !== 307 && status !== 308) throw new RangeError("Failed to execute 'redirect' on 'Response': Invalid status code");
+      r = new Response(null, { __proto__: null, status: status });
+      r._headers.set('location', href);
       r._headers._guard = 'immutable';
       return r;
     }
