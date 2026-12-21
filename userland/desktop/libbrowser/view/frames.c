@@ -740,7 +740,7 @@ frames_round(
 	if (!ending)
 		window = bind_frame_child(&frame->element->node);
 	if (window != NULL && !window->detached)
-		bind_window_advance_time(window, view_page_time(frames->view));
+		bind_window_advance_time(window, view_page_time(frames->view, frame->page));
 
 	/* The callbacks of its requests that ended, and what the frames of other agents ask of its documents. */
 	now = wb_os_monotonic_ns();
@@ -756,7 +756,7 @@ frames_round(
 	if (!ending)
 		window = bind_frame_child(&frame->element->node);
 	if (window != NULL && !window->detached) {
-		bind_window_set_time(window, view_page_time(frames->view));
+		bind_window_set_time(window, view_page_time(frames->view, frame->page));
 		status = bind_run_timers(window);
 		if (status == 0)
 			status = bind_checkpoint(window);
@@ -902,7 +902,7 @@ frames_deadline(
 
 	/* The page's time to the monotonic clock. */
 	now = wb_os_monotonic_ns();
-	wait = due - view_page_time(frames->view);
+	wait = due - view_page_time(frames->view, frame->page);
 	if (wait <= 0.0)
 		return now;
 	if (wait > 3600000.0)

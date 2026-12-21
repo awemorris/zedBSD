@@ -72,8 +72,8 @@ int view_frames_busy(struct view_frames *frames, double budget);
 /* The calls a page gives its iframes their threads through (context: the view's frames). */
 const struct page_frame_calls *view_frames_calls(void);
 
-/* The page's clock of the view shown, in milliseconds (view.c), for the frames' timers; the agent is held. */
-double view_page_time(const struct browser_view *view);
+/* The clock of a page of the view (the one shown, or one not shown yet), in milliseconds (view.c), for its frames' timers; the agent is held. */
+double view_page_time(const struct browser_view *view, const struct page *page);
 
 /* Moves the page's clock to the view's clock now, without running a timer (view.c); the agent is held. */
 void view_page_time_sync(struct browser_view *view);
