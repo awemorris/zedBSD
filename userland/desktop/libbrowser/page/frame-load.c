@@ -606,8 +606,11 @@ page_frames_checkpoint(
 	int status;
 	int error;
 
-	/* Parser-time primary checkpoints and reentrant child callbacks defer to a stable outer task. */
-	if (page->frames_running || page->parser != NULL)
+	/*
+	 * Checkpoints inside the parser's run (its scripts') and reentrant child callbacks defer to a stable outer task; a parse
+	 * that waits between feeds (for a script on its way) lets the frames it has reached so far load.
+	 */
+	if (page->frames_running || page->parse_running)
 		return 0;
 
 	/* Scanning starts actual requests; their borrowed completion callbacks only copy C bytes. */
