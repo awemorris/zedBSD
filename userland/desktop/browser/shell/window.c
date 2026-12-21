@@ -18,8 +18,8 @@
  * a run of moves stands for them all), buttons, wheel and leaving, the keys
  * pressed, repeated and let go (a held key repeats within kl_app_dispatch,
  * after a release read with it, BUG-111), and the keyboard's focus coming
- * and going.  The desktop's appearance changing is noted for the main
- * loop (themed).  The fingers and a touch pad's scrolling are queued for
+ * and going.  The desktop's appearance and language changing are noted for
+ * the main loop (shell_app_news).  The fingers and a touch pad's scrolling are queued for
  * touch.c (ws081-p006, ws090-p019), and what is done with the titlebar's
  * controls goes to the titlebar (titlebar.c).
  */
@@ -51,30 +51,26 @@ static void window_push_motion(struct shell_window *window);
 static void window_pad_push(struct shell_window *window, unsigned type, const struct kl_window_event *input);
 static void window_touch_push(struct shell_window *window, unsigned type, const struct kl_window_event *input);
 static uint32_t window_modifiers(unsigned modifiers);
-static void window_language(struct shell_window *window, const char *language);
 
 /*
- * Connects to the compositor: the application the window will be made on
+ * Connects to the compositor: the application the windows will be made on
  * (it knows the program's data directory too).
  *
  * Returns 0, or -1 with errno set.
  */
 int
-shell_window_connect(
-	struct shell_window *window,
+shell_app_open(
+	struct kl_app **app,
 	const char *display)
 {
 	struct kl_app_options app_options;
-
-	/* Nothing held yet. */
-	memset(window, 0, sizeof(*window));
 
 	/* The application: the connection to the compositor. */
 	memset(&app_options, 0, sizeof(app_options));
 	app_options.display = display;
 	app_options.application = SHELL_APPLICATION_ID;
-	window->app = kl_app_open(&app_options);
-	if (window->app == NULL)
+	*app = kl_app_open(&app_options);
+	if (*app == NULL)
 		return -1;
 
 	/* Succeeded: the application is open. */
@@ -82,23 +78,27 @@ shell_window_connect(
 }
 
 /*
- * Makes the toplevel window of the connected application: a size with a
- * title, shown with a way (KL_PRESENT_NONE for the presenter's own Vulkan,
- * KL_PRESENT_SHM for the CPU presenter).
+ * Makes a toplevel window of the application: a size with a title, shown
+ * with a way (KL_PRESENT_NONE for the presenter's own Vulkan,
+ * KL_PRESENT_SHM for the CPU presenter).  The window borrows the
+ * application, whose events the program's dispatch hands to the windows
+ * (the first configure too).
  *
- * Returns 0 once the first configure is acknowledged, or -1 with errno set.
+ * Returns 0 once the window is made, or -1 with errno set.
  */
 int
 shell_window_open(
 	struct shell_window *window,
+	struct kl_app *app,
 	uint32_t width,
 	uint32_t height,
 	const char *title,
 	unsigned present)
 {
 	struct kl_window_options options;
-	struct kl_app_event event;
-	int taken;
+
+	/* The application is the program's, which the window borrows. */
+	window->app = app;
 
 	/* Its window, the size asked for until the compositor gives one. */
 	memset(&options, 0, sizeof(options));
@@ -114,74 +114,81 @@ shell_window_open(
 	kl_window_size(window->kui, &window->width, &window->height);
 	window->scale = kl_window_scale(window->kui);
 
-	/* What the window's making left queued (its size is already known). */
-	for (;;) {
-		taken = kl_app_take(window->app, &event);
-		if (taken == 0)
-			break;
-		if (event.kind == KL_APP_WINDOW)
-			window_event(window, &event.input);
-		if (event.kind == KL_APP_THEME)
-			window->themed = 1;
-		if (event.kind == KL_APP_LANGUAGE)
-			window_language(window, event.language);
-	}
-
 	/* Succeeded: the window can be drawn into. */
 	window->resized = 0;
 	return 0;
 }
 
+/* Returns whether input of the window waits for the main loop (nothing is waited for then). */
+int
+shell_window_pending(
+	const struct shell_window *window)
+{
+	return window->event_count != 0U || window->touch_count != 0U;
+}
+
 /*
  * Waits up to a timeout (milliseconds, -1 for ever; a held key's repeat
- * or input already queued waits less) for the compositor's events and the
- * view's wake, and takes what happened: the window's input for
- * shell_window_take and the titlebar's for the titlebar (a wake needs
- * nothing more: the main loop runs the view after each dispatch).
+ * waits less) for the compositor's events and the view's wake, and takes
+ * what happened: the window's input is given to the window it is for (found
+ * with the program's function) for shell_window_take and the titlebar's for
+ * the titlebar (a wake needs nothing more: the main loop runs the views
+ * after each dispatch), and what concerns the whole program is noted in the
+ * news.
  *
  * Returns 0, or -1 when the connection is broken.
  */
 int
-shell_window_dispatch(
-	struct shell_window *window,
-	int timeout)
+shell_app_dispatch(
+	struct kl_app *app,
+	int timeout,
+	shell_window_find find,
+	void *context,
+	struct shell_latency *latency,
+	struct shell_app_news *news)
 {
+	struct shell_window *window;
 	struct kl_app_event event;
 	int status;
 	int taken;
 
-	/* Nothing is waited for while input is already queued. */
-	if (window->event_count != 0U || window->touch_count != 0U)
-		timeout = 0;
-
 	/* The compositor and the view's wake, together. */
-	status = kl_app_dispatch(window->app, timeout);
+	status = kl_app_dispatch(app, timeout);
 	if (status != 0)
 		return -1;
 
-	/* What happened, in its order: the window's input (the view's wakes carry nothing). */
+	/* What happened, in its order: the windows' input (the view's wakes carry nothing). */
 	for (;;) {
-		taken = kl_app_take(window->app, &event);
+		taken = kl_app_take(app, &event);
 		if (taken == 0)
 			break;
 
-		/* The window's input. */
-		if (event.kind == KL_APP_WINDOW && event.window == window->kui)
-			window_event(window, &event.input);
+		/* The window's input; a window that is gone has none. */
+		if (event.kind == KL_APP_WINDOW) {
+			window = find(context, event.window);
+			if (window != NULL)
+				window_event(window, &event.input);
+			else if (event.input.kind == KL_WINDOW_POST && event.input.code == SHELL_POST_OPEN)
+				free(event.input.data);
+		}
 
-		/* The desktop's appearance changed: the main loop gives the view its scheme. */
+		/* The desktop's appearance changed: the main loop gives the views their scheme. */
 		if (event.kind == KL_APP_THEME)
-			window->themed = 1;
+			news->themed = 1;
 
 		/* The desktop's language changed: the main loop words the shell's question in it. */
-		if (event.kind == KL_APP_LANGUAGE)
-			window_language(window, event.language);
+		if (event.kind == KL_APP_LANGUAGE) {
+			(void)snprintf(news->language, sizeof(news->language), "%s", event.language);
+			news->languaged = 1;
+		}
 
 		/* The diagnostic clock's tick, timed as it is taken. */
-		if (event.kind == KL_APP_POST &&
-		    event.code == SHELL_POST_TICK &&
-		    window->latency != NULL)
-			shell_latency_take(window->latency);
+		if (event.kind == KL_APP_POST && event.code == SHELL_POST_TICK && latency != NULL)
+			shell_latency_take(latency);
+
+		/* What was posted for a window that is closed: a start's URLs are freed, an acknowledgement is dropped. */
+		if (event.kind == KL_APP_POST && event.code == SHELL_POST_OPEN)
+			free(event.data);
 	}
 
 	/* Succeeded: the events so far have run. */
@@ -247,19 +254,14 @@ shell_window_drop(
 	window->touch_count = 0U;
 }
 
-/*
- * Closes the window and disconnects.
- */
+/* Disconnects from the compositor, once no window of the application is left. */
 void
-shell_window_close(
-	struct shell_window *window)
+shell_app_close(
+	struct kl_app *app)
 {
-	/* The window, then the application and its connection. */
-	if (window->kui != NULL)
-		kl_window_close(window->kui);
-	if (window->app != NULL)
-		kl_app_close(window->app);
-	memset(window, 0, sizeof(*window));
+	/* The application and its connection. */
+	if (app != NULL)
+		kl_app_close(app);
 }
 
 /*
@@ -270,17 +272,6 @@ shell_clock(void)
 {
 	/* libkeiland's clock, in milliseconds. */
 	return kl_clock_us() / 1000U;
-}
-
-/* Notes the desktop's language changed to one, for the main loop (the last change told is the language now). */
-static void
-window_language(
-	struct shell_window *window,
-	const char *language)
-{
-	/* The language's name and the mark. */
-	(void)snprintf(window->language, sizeof(window->language), "%s", language);
-	window->languaged = 1;
 }
 
 /* Turns one input of the window into the shell's. */

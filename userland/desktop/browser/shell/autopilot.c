@@ -16,6 +16,7 @@
  *   settle MS | move T | down T [button] | up T [button] | click T | dblclick T | rclick T
  *   drag T1 T2 | wheel T DX DY | key NAME [shift] [ctrl] [alt] [meta] | type TEXT | tab [shift]
  *   leave | shot NAME | load URL | wait-load MS | mark NAME | stats | interactive T MS | pad DY | quit
+ *   window N | close | wait-window N MS
  *   touch-down ID T | touch-move ID T | touch-up ID | touch-cancel
  *
  * A target T is "X,Y" (a place in the view), "#id" (the middle of the
@@ -35,6 +36,12 @@
  * A command that waits (settle, wait-load, interactive) does not hold the
  * window's thread: its round says how long until it looks again.  Other
  * lines: "ZBROWSER AUTOPILOT bad line=N" for a line that is no command,
+ * "window N" makes the window of number N (the first is 0, the next opened
+ * is 1, and so on) the one the commands that follow are for (the oldest
+ * window while it is not open), "close" closes that window as the
+ * compositor's close does, and "wait-window N MS" waits until the window of
+ * number N is opened or MS have passed and writes "ZBROWSER AUTOPILOT window
+ * N opened=1|0".
  * "ZBROWSER AUTOPILOT norect #id" for a target without a rectangle (the
  * command is skipped), "ZBROWSER AUTOPILOT skip shot", the answers of
  * wait-load and interactive, and "ZBROWSER AUTOPILOT done" at the end of
@@ -81,7 +88,8 @@ enum autopilot_wait {
 	AUTOPILOT_WAIT_NONE,
 	AUTOPILOT_WAIT_SETTLE,
 	AUTOPILOT_WAIT_LOAD,
-	AUTOPILOT_WAIT_INTERACTIVE
+	AUTOPILOT_WAIT_INTERACTIVE,
+	AUTOPILOT_WAIT_WINDOW
 };
 
 /* How a load that wait-load waits for ended. */
@@ -120,11 +128,14 @@ struct autopilot_key {
  * command under way waits for and until when, the answer of the load the
  * command waits for, the click of "interactive" (its place, how many were
  * made, when the next is due, and the navigation's start and the count of
- * the clicks that had an effect when it began), and the rectangles the page
+ * the clicks that had an effect when it began), the number of the window the
+ * commands are for (target), the window wait-window waits for and how many
+ * windows the program has opened so far (opened), whether the target changed
+ * and the loop is to look again (retarget), and the rectangles the page
  * reported.  read is the last reading of the view's counters, kept here
  * because it is large.
  *
- * It is the window's thread's (the load callback and the console callback
+ * It is the program's thread's (the load callback and the console callback
  * run on it, in browser_view_process), and lives from the start of the run
  * to its end.
  */
@@ -147,6 +158,10 @@ struct shell_autopilot {
 	uint64_t next_click_us;
 	int64_t navigation_start_us;
 	int64_t effect_count;
+	unsigned target;
+	unsigned wait_window;
+	unsigned opened;
+	int retarget;
 	unsigned rect_count;
 	struct autopilot_rect rects[AUTOPILOT_RECT_MAX];
 	struct browser_stats read;
@@ -246,14 +261,16 @@ shell_autopilot_round(
 	struct shell_window *window,
 	struct browser_view *view,
 	uint64_t now_us,
+	unsigned opened,
 	unsigned *requests)
 {
 	int finished;
 	int next;
 	int more;
 
-	/* Nothing is asked of the loop yet. */
+	/* Nothing is asked of the loop yet, and how many windows were opened is known. */
 	*requests = 0U;
+	autopilot->opened = opened;
 
 	/* Carries out commands until one waits, asks something of the loop, or the file ends. */
 	for (;;) {
@@ -282,10 +299,20 @@ shell_autopilot_round(
 			return -1;
 		}
 
-		/* A command that asks something of the loop is looked at before the next one runs. */
-		if (*requests != 0U)
+		/* A command that asks something of the loop, or changes the window it is for, is looked at before the next one runs. */
+		if (*requests != 0U || autopilot->retarget) {
+			autopilot->retarget = 0;
 			return 0;
+		}
 	}
+}
+
+/* Returns the number of the window the commands are for. */
+unsigned
+shell_autopilot_target(
+	const struct shell_autopilot *autopilot)
+{
+	return autopilot->target;
 }
 
 /*
@@ -409,6 +436,21 @@ autopilot_waiting(
 		left = autopilot->deadline_us - now_us;
 		*next = autopilot_milliseconds(left);
 		return 0;
+	}
+
+	/* A wait for a window: until the program opened it, or the time passes. */
+	if (autopilot->wait == AUTOPILOT_WAIT_WINDOW) {
+		finished = autopilot->opened > autopilot->wait_window;
+		if (!finished && now_us < autopilot->deadline_us) {
+			left = autopilot->deadline_us - now_us;
+			*next = autopilot_milliseconds(left);
+			if (*next > (int)AUTOPILOT_POLL_MS)
+				*next = (int)AUTOPILOT_POLL_MS;
+			return 0;
+		}
+		printf("ZBROWSER AUTOPILOT window %u opened=%d\n", autopilot->wait_window, finished ? 1 : 0);
+		fflush(stdout);
+		return 1;
 	}
 
 	/* A wait for a load: until the page of the navigation under way has loaded, or the load failed, or the time passes. */
@@ -724,7 +766,31 @@ autopilot_command(
 		return;
 	}
 
-	/* Asks the window's loop to close the window. */
+	/* Makes another window the one the commands are for. */
+	differs = strcmp(words[0], "window");
+	if (differs == 0 && count == 2U) {
+		autopilot->target = (unsigned)atoi(words[1]);
+		autopilot->retarget = 1;
+		return;
+	}
+
+	/* Asks the loop to close the window the commands are for. */
+	differs = strcmp(words[0], "close");
+	if (differs == 0 && count == 1U) {
+		*requests |= SHELL_AUTOPILOT_CLOSE;
+		return;
+	}
+
+	/* Waits for the program to open a window. */
+	differs = strcmp(words[0], "wait-window");
+	if (differs == 0 && count == 3U) {
+		autopilot->wait = AUTOPILOT_WAIT_WINDOW;
+		autopilot->wait_window = (unsigned)atoi(words[1]);
+		autopilot->deadline_us = now_us + (uint64_t)(atof(words[2]) * 1000.0);
+		return;
+	}
+
+	/* Asks the loop to end the program. */
 	differs = strcmp(words[0], "quit");
 	if (differs == 0 && count == 1U) {
 		*requests |= SHELL_AUTOPILOT_QUIT;

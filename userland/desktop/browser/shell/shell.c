@@ -26,13 +26,17 @@
  * overscroll), and click with taps and long presses.
  * WS169 p005: a sign-in code that comes by mail is offered as a
  * notification, whose click types it into the page (mail.c).
- * The shell keeps its own shortcuts, which the page never sees: Ctrl+Q and
- * Ctrl+W close the window, and Ctrl+L edits the location; the titlebar's
- * controls step through the history and reload.
+ * The shell keeps its own shortcuts, which the page never sees: Ctrl+W
+ * closes the window, Ctrl+Q closes them all, and Ctrl+L edits the location;
+ * the titlebar's controls step through the history and reload.
+ * The program has one thread and one application, and any number of windows
+ * in one loop: the window a page asks for (a link or a form with a target no
+ * window has the name of, a _blank one, window.open without an opener) is
+ * one more window of the list, with a view of its own.
  *
  * The program writes lines to standard output that the guest tests read
  * (ZBROWSER READY, FRAME, LINK, NAVIGATE, URL, TITLEBAR, CONSOLE, LOADING,
- * STOPPED, ERROR, TOUCH); they are its diagnostic interface.
+ * STOPPED, ERROR, TOUCH, WINDOW); they are its diagnostic interface.
  */
 
 #include "shell/internal.h"
@@ -91,8 +95,7 @@
  * The drawing thread (render.c) draws the view's committed frames:
  * frames_seen is how many of its presents the window's thread has
  * written a FRAME line for, and cpu_waiting says the CPU's frame taken
- * last has not been shown yet (the window could not take it).  latency is
- * the diagnostic clock of the window's thread (latency.c).
+ * last has not been shown yet (the window could not take it).
  *
  * The fingers (touch.c, ws081-p006): their gestures and scroller (without
  * them fingers do nothing), in how many milliseconds they want the next
@@ -125,9 +128,9 @@
  * is shown the titlebar shows that location, and reload tries it again.  search is
  * the URL a search for typed words begins with (the options').
  *
- * instance is the engine's instance the view belongs to, which keeps the
- * cookies and localStorage in the user's data directory (shell_instance;
- * nothing is kept when the directory cannot be used); it outlives the view.
+ * The engine's instance the views belong to keeps the cookies and
+ * localStorage in the user's data directory (shell_instance; nothing is kept
+ * when the directory cannot be used); it outlives the views.
  *
  * loading is the location of the load under way (empty when none), which
  * the titlebar shows from the click on, before its page is shown, while
@@ -135,17 +138,20 @@
  * shown is the page's location as the window showed it last (NULL before
  * that), which the page's scripts may change without another page.
  *
- * stats and autopilot are the diagnostic lines of the counters (stats.c) and
- * the script of the window's input for the tests (autopilot.c; NULL when
- * the environment gives none), both the window's thread's.
- *
- * The view's wake runs on the view's threads: wake_app is the
- * application it posts to (NULL until the window is up; written and read
- * with atomic operations), and wake_missed is set when a wake could not
- * be posted (the main loop then runs the view without waiting).
+ * stats is the diagnostic lines of the counters (stats.c; the first window's
+ * only), with when the next is due (stats_due, -1: none).  id is the number
+ * the window was made with (0 for the first), next the window made after
+ * it, start the page it opens on (the program's for the first, start_copy
+ * for the others) and shown_serial the view's last snapshot the window's
+ * text input followed.
  */
 struct shell_state {
-	struct browser_instance *instance;
+	struct shell_program *program;
+	struct shell_state *next;
+	unsigned id;
+	char *start_copy;
+	uint64_t shown_serial;
+	int stats_due;
 	struct browser_view *view;
 	struct shell_window window;
 	struct shell_titlebar titlebar;
@@ -159,11 +165,9 @@ struct shell_state {
 	struct shell_video video;
 	unsigned long frames_seen;
 	int cpu_waiting;
-	struct shell_latency latency;
 	struct shell_touch touch;
 	int touch_due;
 	unsigned long page_number;
-	struct shell_mail mail;
 	struct shell_keys keys;
 	struct shell_prompt prompt;
 	int drag_armed;
@@ -181,9 +185,61 @@ struct shell_state {
 	int failure_wanted;
 	char *failure_location;
 	struct shell_stats stats;
+};
+
+/*
+ * A window a page asked for that has not been made yet: the request as the
+ * view gave it, copied, and the window that asked (NULL when the page
+ * asked for one without an opener, or that window closed meanwhile).
+ */
+struct shell_open {
+	struct shell_open *next;
+	struct shell_state *source;
+	char *url;
+	char *name;
+	char *referrer;
+	char *opener_origin;
+	char *method;
+	char *content_type;
+	unsigned char *body;
+	size_t body_length;
+	unsigned sandbox;
+	int noopener;
+};
+
+/*
+ * What the program holds: the options it was started with (copied), the
+ * application every window is made on, the engine's instance the views
+ * belong to, the windows (the oldest first, numbered by the order they were
+ * made in from 0) and the requests for more that wait, the diagnostic clock,
+ * the offer of sign-in codes (mail, offered in the titlebar of mail_window,
+ * the oldest window) and the script of input, and what the loop heard besides
+ * the windows' input.  building is the window being made, which the
+ * dispatch already delivers to.  quitting says the program is to end.
+ *
+ * The view's wake runs on the view's threads (and the drawing threads'):
+ * wake_app is the application it posts to (NULL until the first window is
+ * up; written and read with atomic operations), and wake_missed is set when
+ * a wake could not be posted (the loop then runs without waiting).
+ */
+struct shell_program {
+	struct shell_options options;
+	struct kl_app *app;
+	struct browser_instance *instance;
+	struct shell_state *windows;
+	struct shell_state *building;
+	unsigned next_id;
+	struct shell_open *opens;
+	struct shell_open *opens_last;
+	struct shell_latency latency;
+	int latency_on;
+	struct shell_mail mail;
+	struct shell_state *mail_window;
 	struct shell_autopilot *autopilot;
+	struct shell_app_news news;
 	struct kl_app *wake_app;
 	int wake_missed;
+	int quitting;
 };
 
 /*
@@ -214,6 +270,21 @@ static void shell_reload(struct shell_state *state);
 static void shell_follow(struct shell_state *state, const char *target);
 static void shell_follow_typed(struct shell_state *state, const char *typed);
 static int shell_instance(struct kl_app *app, struct browser_instance **instance);
+static int shell_window_create(struct shell_program *program, const struct shell_open *open, struct shell_state **made);
+static void shell_abandon(struct shell_state *state);
+static void shell_loop(struct shell_program *program);
+static void shell_window_after(struct shell_state *state);
+static void shell_window_destroy(struct shell_program *program, struct shell_state *state);
+static void shell_program_release(struct shell_program *program);
+static struct shell_window *shell_find_window(void *context, struct kl_window *kui);
+static struct shell_state *shell_find_number(struct shell_program *program, unsigned number);
+static struct shell_state *shell_autopilot_window(struct shell_program *program);
+static void shell_timeout_min(int *timeout, int due);
+static void shell_pump(void *context);
+static void shell_open_free(struct shell_open *open);
+static char *shell_open_string(const char *string, int *failed);
+static void shell_open_pending(struct shell_program *program);
+static int shell_open_window(void *context, struct browser_view *view, const struct browser_open_request *request);
 static int shell_surface_open(struct shell_state *state, const struct shell_options *options);
 static int shell_window_up(struct shell_state *state, const struct shell_options *options, unsigned present);
 static int shell_surface_resize(struct shell_state *state);
@@ -247,7 +318,9 @@ static int shell_text_escaped(struct shell_text *text, const char *string);
 static int shell_text_percent(struct shell_text *text, const char *bytes, size_t length);
 
 /*
- * Runs the browser in a compositor window until it is closed.
+ * Runs the browser in compositor windows until the last is closed: the
+ * first window opens the start page, and the windows a page asks for open
+ * after it, all in this one loop.
  *
  * Returns the program's exit status.
  */
@@ -255,40 +328,21 @@ int
 shell_run(
 	const struct shell_options *options)
 {
-	struct shell_state state;
-	struct browser_callbacks callbacks;
-	struct browser_view_options view_options;
-	struct shell_event event;
-	struct shell_titlebar_event titlebar_event;
-	uint64_t serial;
-	uint64_t shown_serial;
-	int changed;
-	int timeout;
-	int mail_due;
-	int prompt_due;
-	int stats_due;
-	int autopilot_due;
-	unsigned requests;
-	int missed;
-	int retry;
-	int status;
-	int taken;
+	struct shell_program program;
+	struct shell_state *first;
 	int error;
 
 	/* A window needs a page to show. */
-	memset(&state, 0, sizeof(state));
+	memset(&program, 0, sizeof(program));
 	if (options->start == NULL) {
 		fprintf(stderr, "browser: a page to open is needed (a file or a file: URL)\n");
 		return 2;
 	}
-
-	/* Keeps the page the window opens on. */
-	state.start = options->start;
-	state.search = options->search;
+	program.options = *options;
 
 	/* The connection to the compositor: its application names the program's data directory. */
-	status = shell_window_connect(&state.window, options->display);
-	if (status != 0) {
+	error = shell_app_open(&program.app, options->display);
+	if (error != 0) {
 		fprintf(stderr, "browser: cannot open a window: %s\n", wb_os_error_text(errno));
 		return 1;
 	}
@@ -299,20 +353,106 @@ shell_run(
 		fprintf(stderr, "browser: no sound output: %s\n", wb_os_error_text(error));
 
 	/* The engine's instance, which remembers the cookies and localStorage. */
-	error = shell_instance(state.window.app, &state.instance);
+	error = shell_instance(program.app, &program.instance);
 	if (error != 0) {
 		fprintf(stderr, "browser: cannot make the engine's instance: %s\n", wb_os_error_text(error));
-		shell_window_close(&state.window);
+		shell_app_close(program.app);
 		return 1;
 	}
 
+	/* The words of the question about a page that does not respond, in the desktop's language. */
+	shell_prompt_catalogs(kl_app_language(program.app));
+
+	/* The first window, with the start page. */
+	error = shell_window_create(&program, NULL, &first);
+	if (error != 0) {
+		shell_program_release(&program);
+		return 1;
+	}
+
+	/*
+	 * The diagnostic clock of the program's thread, when asked for: from the
+	 * loop's start, so that it times the waits of the loop that takes the
+	 * events (the window's start-up before it, such as the question's fonts,
+	 * is not an event's wait).
+	 */
+	error = shell_latency_start(&program.latency, program.app);
+	if (error != 0) {
+		printf("ZBROWSER ERROR latency error=%d\n", error);
+		fflush(stdout);
+	}
+	if (program.latency.thread != NULL)
+		program.latency_on = 1;
+
+	/* The script of input, when asked for; one that cannot be read is said and the program goes on without it. */
+	error = shell_autopilot_open(&program.autopilot);
+	if (error != 0) {
+		printf("ZBROWSER ERROR autopilot error=%d\n", error);
+		fflush(stdout);
+	}
+
+	/* Takes the windows' events and hands them to the views, until the last window closes. */
+	shell_loop(&program);
+
+	/* Closes everything. */
+	shell_program_release(&program);
+
+	/* Succeeded: the windows were closed. */
+	return 0;
+}
+
+/*
+ * Makes a window with its view: the first window of the program (open
+ * NULL, on the start page) or one a page asked for (the request's page in
+ * it).  The window joins the program's list when it is up; a window that
+ * cannot be made leaves nothing behind.  Returns 0 with *made the window,
+ * or an error after saying why.
+ */
+static int
+shell_window_create(
+	struct shell_program *program,
+	const struct shell_open *open,
+	struct shell_state **made)
+{
+	struct shell_state *state;
+	struct browser_callbacks callbacks;
+	struct browser_view_options view_options;
+	struct browser_open_request request;
+	const struct shell_options *options;
+	struct shell_state *tail;
+	int status;
+	int error;
+
+	/* The window's state, with the number the program counts it by. */
+	options = &program->options;
+	state = calloc(1U, sizeof(*state));
+	if (state == NULL)
+		return ENOMEM;
+	state->program = program;
+	state->id = program->next_id;
+	program->next_id++;
+
+	/* The page it opens on: the start page, or the request's (kept for the page that says why it did not open). */
+	state->start = options->start;
+	if (open != NULL) {
+		state->start_copy = strdup(open->url);
+		if (state->start_copy == NULL) {
+			free(state);
+			return ENOMEM;
+		}
+		state->start = state->start_copy;
+	}
+	state->search = options->search;
+	state->stats_due = -1;
+	state->touch_due = -1;
+
 	/* The drawing thread's lock, which the view's frame_wake takes. */
-	error = shell_render_init(&state.render);
+	error = shell_render_init(&state->render);
 	if (error != 0) {
 		fprintf(stderr, "browser: cannot start drawing: %s\n", wb_os_error_text(error));
-		(void)browser_instance_destroy(state.instance);
-		shell_window_close(&state.window);
-		return 1;
+		free(state->start_copy);
+		free(state);
+		return error;
 	}
 
 	/* The view, on threads of its own, which tells the shell what happens to it. */
@@ -325,7 +465,8 @@ shell_run(
 	callbacks.script_error = shell_script_error;
 	callbacks.image = shell_image;
 	callbacks.field = shell_field;
-	callbacks.context = &state;
+	callbacks.open_window = shell_open_window;
+	callbacks.context = state;
 
 	/* A page sees WebAuthn only where the system has security keys to offer. */
 	if ((kl_security_key_capabilities() & KL_SECURITY_KEY_USB) != 0U)
@@ -346,244 +487,644 @@ shell_run(
 	 */
 	view_options.fetch = BROWSER_FETCH_BACKGROUND;
 	view_options.wake = shell_wake;
-	view_options.wake_context = &state;
-	view_options.instance = state.instance;
+	view_options.wake_context = program;
+	view_options.instance = program->instance;
 	view_options.threading = BROWSER_THREADING_OWN;
 	view_options.frame_wake = shell_render_frame_wake;
-	view_options.frame_wake_context = &state.render;
-	error = browser_view_create(&view_options, &state.view);
+	view_options.frame_wake_context = &state->render;
+
+	/* What a window a page asked for takes from the request: the name of its window, the sandbox, and the opener's sessionStorage. */
+	if (open != NULL) {
+		view_options.window_name = open->name;
+		view_options.sandbox = open->sandbox;
+		if (open->source != NULL) {
+			view_options.session_source = open->source->view;
+			view_options.session_origin = open->opener_origin;
+		}
+	}
+	error = browser_view_create(&view_options, &state->view);
 	if (error != 0) {
 		fprintf(stderr, "browser: cannot start the network: %s\n", wb_os_error_text(error));
-		shell_render_close(&state.render);
-		(void)browser_instance_destroy(state.instance);
-		shell_window_close(&state.window);
-		return 1;
+		shell_render_close(&state->render);
+		free(state->start_copy);
+		free(state);
+		return error;
 	}
 
+	/* The window is known to the dispatch from here on, which a failure below ends again. */
+	program->building = state;
+
 	/* The pages are shown in the desktop's appearance (prefers-color-scheme). */
-	shell_color_scheme(&state);
+	shell_color_scheme(state);
 
 	/* The fingers; without memory for them they do nothing. */
-	state.touch_due = -1;
-	error = shell_touch_open(&state.touch);
+	error = shell_touch_open(&state->touch);
 	if (error != 0) {
 		printf("ZBROWSER ERROR touch error=%d\n", error);
 		fflush(stdout);
 	}
 
-	/* The start page, asked for before the window opens; one that cannot be opened leaves a page that says why, so the window still opens (BUG-320). */
-	error = browser_view_load(state.view, options->start);
+	/* The first page, asked for before the window opens; one that cannot be opened leaves a page that says why, so the window still opens. */
+	if (open != NULL) {
+		memset(&request, 0, sizeof(request));
+		request.url = open->url;
+		request.name = open->name;
+		request.referrer = open->referrer;
+		request.opener_origin = open->opener_origin;
+		request.method = open->method;
+		request.body = open->body;
+		request.body_length = open->body_length;
+		request.content_type = open->content_type;
+		request.sandbox = open->sandbox;
+		request.noopener = open->noopener;
+		error = browser_view_open(state->view, &request);
+	} else {
+		error = browser_view_load(state->view, state->start);
+	}
 	if (error != 0) {
-		error = shell_open_failure(&state, options->start, error);
+		error = shell_open_failure(state, state->start, error);
 		if (error != 0) {
-			fprintf(stderr, "browser: cannot open %s: %s\n", options->start, wb_os_error_text(error));
-			shell_release(&state);
-			return 1;
+			fprintf(stderr, "browser: cannot open %s: %s\n", state->start, wb_os_error_text(error));
+			shell_abandon(state);
+			return error;
 		}
 	}
 
 	/* The window, and the presenter that shows the page in it (the GPU's, or the CPU's). */
-	status = shell_surface_open(&state, options);
+	status = shell_surface_open(state, options);
 	if (status != 0) {
-		shell_release(&state);
-		return 1;
+		shell_abandon(state);
+		return EIO;
 	}
 
 	/* The video under the window, where the compositor can show one and the program was not told not to. */
 	if (!options->no_video_layer)
-		shell_video_open(&state.video, &state.window, state.view, state.use_cpu ? NULL : &state.present, &state.render, shell_wake, &state);
+		shell_video_open(&state->video, &state->window, state->view, state->use_cpu ? NULL : &state->present, &state->render, shell_wake, program);
 
 	/* The page at the window's size, and the drawing thread that draws it. */
-	status = shell_resize_view(&state);
+	status = shell_resize_view(state);
 	if (status == 0)
-		status = shell_render_up(&state);
+		status = shell_render_up(state);
 	if (status != 0) {
-		shell_release(&state);
-		return 1;
+		shell_abandon(state);
+		return EIO;
 	}
 
 	/* The question about a page that does not respond, in the desktop's language, placed in the window. */
-	shell_prompt_open(&state.prompt, options->fonts, kl_app_language(state.window.app));
-	shell_prompt_resize(&state.prompt, &state.render, state.width, state.height, shell_clock());
+	shell_prompt_open(&state->prompt, options->fonts);
+	shell_prompt_resize(&state->prompt, &state->render, state->width, state->height, shell_clock());
 
 	/* The line the tests wait for, and the titlebar's state (the page's own once one is shown; the view tells of a later one). */
-	printf("ZBROWSER READY width=%u height=%u document=%.0f\n", (unsigned)state.width,
-	    (unsigned)state.height, browser_view_document_height(state.view));
-	fflush(stdout);
-	state.ready = 1;
-	if (state.started) {
-		shell_show_state(&state);
+	if (state->id == 0U) {
+		printf("ZBROWSER READY width=%u height=%u document=%.0f\n", (unsigned)state->width,
+		    (unsigned)state->height, browser_view_document_height(state->view));
 	} else {
-		shell_show_titlebar(&state);
+		printf("ZBROWSER WINDOW ready id=%u width=%u height=%u\n", state->id, (unsigned)state->width, (unsigned)state->height);
+	}
+	fflush(stdout);
+	state->ready = 1;
+	if (state->started) {
+		shell_show_state(state);
+	} else {
+		shell_show_titlebar(state);
 	}
 
-	/*
-	 * The diagnostic clock of the window's thread, when asked for: from the
-	 * loop's start, so that it times the waits of the loop that takes the
-	 * events (the window's start-up before it, such as the question's fonts,
-	 * is not an event's wait).
-	 */
-	error = shell_latency_start(&state.latency, state.window.app);
-	if (error != 0) {
-		printf("ZBROWSER ERROR latency error=%d\n", error);
-		fflush(stdout);
+	/* The lines of the view's counters, when asked for (the first window's). */
+	if (state->id == 0U)
+		(void)shell_stats_open(&state->stats);
+
+	/* The window joins the list, after the older ones. */
+	program->building = NULL;
+	if (program->windows == NULL) {
+		program->windows = state;
+	} else {
+		for (tail = program->windows; tail->next != NULL; tail = tail->next)
+			;
+		tail->next = state;
 	}
+	*made = state;
 
-	/* Lets the window report its waits to the latency record, when one started. */
-	if (state.latency.thread != NULL)
-		state.window.latency = &state.latency;
+	/* Succeeded: the window is up. */
+	return 0;
+}
 
-	/* The lines of the view's counters, when asked for. */
-	(void)shell_stats_open(&state.stats);
+/* Releases a window that was made only in part and is not in the list, and what it was given. */
+static void
+shell_abandon(
+	struct shell_state *state)
+{
+	struct shell_program *program;
 
-	/* The script of input, when asked for; one that cannot be read is said and the window goes on without it. */
-	error = shell_autopilot_open(&state.autopilot);
-	if (error != 0) {
-		printf("ZBROWSER ERROR autopilot error=%d\n", error);
-		fflush(stdout);
-	}
+	/* The window's own parts; the dispatch no longer looks for it afterwards. */
+	program = state->program;
+	shell_release(state);
+	program->building = NULL;
+	free(state->start_copy);
+	free(state);
+}
 
-	/* Takes the window's events and hands them to the view, until the window closes. */
-	shown_serial = 0;
-	stats_due = -1;
-	while (!state.window.closed) {
-		/* The screen's size the page sees, in the page's CSS pixels. */
-		shell_screen(&state);
+/*
+ * The program's loop: takes the compositor's events for all the windows
+ * and gives each its input, until the last window is closed, a window
+ * asks the program to end, the script of input asks for it or the
+ * connection is lost.
+ */
+static void
+shell_loop(
+	struct shell_program *program)
+{
+	struct shell_state *state;
+	struct shell_state *target;
+	struct shell_state *first;
+	struct shell_state *next;
+	unsigned requests;
+	int timeout;
+	int due;
+	int retry;
+	int missed;
+	int pending;
+	int status;
+	int changed;
 
-		/* A new size for the drawing thread, and the page laid out again at it. */
-		if (state.window.resized) {
-			state.window.resized = 0;
-			status = shell_surface_resize(&state);
-			if (status != 0)
-				break;
-
-			/* The page at the new size, and the question's card placed in it. */
-			status = shell_resize_view(&state);
-			if (status != 0)
-				break;
-			shell_prompt_resize(&state.prompt, &state.render, state.width, state.height, shell_clock());
-		}
-
-		/* The desktop's appearance changed: the page in the new scheme, and the question's card in the new theme. */
-		if (state.window.themed) {
-			state.window.themed = 0;
-			shell_color_scheme(&state);
-			shell_prompt_redraw(&state.prompt, &state.render, shell_clock());
-		}
-
-		/* The desktop's language changed: the question's words in it. */
-		if (state.window.languaged) {
-			state.window.languaged = 0;
-			shell_prompt_language(&state.prompt, &state.render, state.window.language);
-		}
-
-		/* The frames the drawing thread drew: shown (the CPU's way) and told (FRAME); a frame the window cannot take yet is shown again soon. */
-		status = shell_frames(&state);
-		if (status == 1)
-			break;
+	while (program->windows != NULL && !program->quitting) {
 		retry = 0;
-		if (status == 2)
-			retry = 1;
-
-		/* Waits for the compositor, the view's and the drawing thread's wakes, the fingers or the end of a code's offer (a held key's repeat waits less, within the dispatch). */
 		timeout = -1;
-		if (state.touch_due >= 0)
-			timeout = state.touch_due;
-		mail_due = shell_mail_timeout(&state.mail, shell_clock());
-		if (mail_due >= 0 && (timeout < 0 || mail_due < timeout))
-			timeout = mail_due;
+
+		/* Each window's screen, and its new size: for the drawing thread, and the page laid out again at it. */
+		for (state = program->windows; state != NULL; state = state->next) {
+			if (state->window.closed)
+				continue;
+			shell_screen(state);
+			if (!state->window.resized)
+				continue;
+			state->window.resized = 0;
+			status = shell_surface_resize(state);
+			if (status == 0)
+				status = shell_resize_view(state);
+			if (status != 0) {
+				state->window.closed = 1;
+				continue;
+			}
+
+			/* The question's card placed in the new size. */
+			shell_prompt_resize(&state->prompt, &state->render, state->width, state->height, shell_clock());
+		}
+
+		/* The desktop's appearance changed: the pages in the new scheme, and the questions' cards in the new theme. */
+		if (program->news.themed) {
+			program->news.themed = 0;
+			for (state = program->windows; state != NULL; state = state->next) {
+				shell_color_scheme(state);
+				shell_prompt_redraw(&state->prompt, &state->render, shell_clock());
+			}
+		}
+
+		/* The desktop's language changed: the questions' words in it. */
+		if (program->news.languaged) {
+			program->news.languaged = 0;
+			shell_prompt_catalogs(program->news.language);
+			for (state = program->windows; state != NULL; state = state->next)
+				shell_prompt_language(&state->prompt, &state->render);
+		}
+
+		/* The frames the drawing threads drew: shown (the CPU's way) and told (FRAME); a frame a window cannot take yet is shown again soon. */
+		for (state = program->windows; state != NULL; state = state->next) {
+			if (state->window.closed)
+				continue;
+			status = shell_frames(state);
+			if (status == 1)
+				state->window.closed = 1;
+			if (status == 2)
+				retry = 1;
+
+			/* The fingers' next round. */
+			if (state->touch_due >= 0)
+				shell_timeout_min(&timeout, state->touch_due);
+		}
+
+		/* The end of a code's offer. */
+		shell_timeout_min(&timeout, shell_mail_timeout(&program->mail, shell_clock()));
 
 		/* The script of input: what is due now, and when it looks again. */
-		autopilot_due = -1;
-		if (state.autopilot != NULL) {
-			autopilot_due = shell_autopilot_round(state.autopilot, &state.window, state.view, kl_clock_us(), &requests);
+		if (program->autopilot != NULL) {
+			target = shell_autopilot_window(program);
+			if (target != NULL) {
+				due = shell_autopilot_round(program->autopilot, &target->window, target->view, kl_clock_us(), program->next_id, &requests);
 
-			/* A STATS line the script asked for, and the end of the window it asked for. */
-			if ((requests & SHELL_AUTOPILOT_STATS) != 0U)
-				shell_stats_line(&state.stats, state.view, &state.render, "");
-			if ((requests & SHELL_AUTOPILOT_QUIT) != 0U)
-				break;
+				/* A STATS line the script asked for (the first window's), the end of the window it asked for, and the end of the program. */
+				if ((requests & SHELL_AUTOPILOT_STATS) != 0U) {
+					first = shell_find_number(program, 0U);
+					if (first != NULL)
+						shell_stats_line(&first->stats, first->view, &first->render, "");
+				}
+				if ((requests & SHELL_AUTOPILOT_CLOSE) != 0U)
+					target->window.closed = 1;
+				if ((requests & SHELL_AUTOPILOT_QUIT) != 0U)
+					break;
+				shell_timeout_min(&timeout, due);
+			}
 		}
-		if (autopilot_due >= 0 && (timeout < 0 || autopilot_due < timeout))
-			timeout = autopilot_due;
 
-		/* The page's running task, looked at for the question about a page that does not respond (when to look again; after every input this round gave the view, the script's too, so that none waits unseen). */
-		prompt_due = shell_prompt_round(&state.prompt, state.view, &state.render, shell_clock());
-		if (prompt_due >= 0 && (timeout < 0 || prompt_due < timeout))
-			timeout = prompt_due;
+		/* The pages' running tasks, looked at for the question about a page that does not respond (after every input this round gave the views, the script's too, so that none waits unseen), and the time left to the next line of the counters. */
+		pending = 0;
+		for (state = program->windows; state != NULL; state = state->next) {
+			shell_timeout_min(&timeout, shell_prompt_round(&state->prompt, state->view, &state->render, shell_clock()));
+			shell_timeout_min(&timeout, state->stats_due);
+			if (shell_window_pending(&state->window))
+				pending = 1;
+		}
 
-		/* The time left to the next line of the counters, as the last round said. */
-		if (stats_due >= 0 && (timeout < 0 || stats_due < timeout))
-			timeout = stats_due;
-
-		/* A frame that waits for the window is tried again after a short wait. */
+		/* A frame that waits for a window is tried again after a short wait. */
 		if (retry && (timeout < 0 || timeout > SHELL_RETRY_MS))
 			timeout = SHELL_RETRY_MS;
 
-		/* A wake that could not be posted is not waited for. */
-		missed = portable_atomic_exchange(&state.wake_missed, 0, PORTABLE_ACQ_REL);
-		if (missed)
+		/* A wake that could not be posted is not waited for, nor is input already queued. */
+		missed = portable_atomic_exchange(&program->wake_missed, 0, PORTABLE_ACQ_REL);
+		if (missed || pending)
 			timeout = 0;
 
 		/* The wait. */
-		status = shell_window_dispatch(&state.window, timeout);
+		status = shell_app_dispatch(program->app, timeout, shell_find_window, program, program->latency_on ? &program->latency : NULL, &program->news);
 		if (status != 0) {
 			fprintf(stderr, "browser: the connection to the compositor was lost\n");
 			break;
 		}
 
-		/* Hands the view the inputs that arrived. */
-		for (;;) {
-			taken = shell_window_take(&state.window, &event);
-			if (!taken)
-				break;
-			shell_input(&state, &event);
-		}
-
-		/* And what was done with the titlebar. */
-		for (;;) {
-			taken = shell_titlebar_take(&state.titlebar, &titlebar_event);
-			if (!taken)
-				break;
-			shell_titlebar_input(&state, &titlebar_event);
-		}
-
-		/* The fingers: the scroll they move and the clicks they make. */
-		shell_touch_round(&state);
+		/* What each window's input, titlebar, fingers and view have to tell. */
+		for (state = program->windows; state != NULL; state = state->next)
+			shell_window_after(state);
 
 		/* A sign-in code that came by mail, offered or typed (the titlebar declared again shows the state again). */
-		changed = shell_mail_round(&state.mail, state.view, &state.titlebar, shell_clock());
-		if (changed)
-			shell_show_state(&state);
+		if (program->mail_window != NULL) {
+			changed = shell_mail_round(&program->mail, program->mail_window->view, &program->mail_window->titlebar, shell_clock());
+			if (changed)
+				shell_show_state(program->mail_window);
+		}
 
-		/* What the view published since: its state, and its callbacks; then how far a load has come, in the location's box. */
-		browser_view_process(state.view);
-		shell_titlebar_progress(&state.titlebar, browser_view_load_progress(state.view));
+		/* The windows pages asked for are opened now that no list is walked, and the windows that were closed are taken down. */
+		shell_open_pending(program);
+		for (state = program->windows; state != NULL; state = next) {
+			next = state->next;
+			if (state->window.closed)
+				shell_window_destroy(program, state);
+		}
+	}
+}
 
-		/* What the security keys asked for by the page's requests have to tell, and the end of one. */
-		shell_keys_round(&state.keys);
+/* Gives one window what arrived for it since the last wait: its inputs, the titlebar's, the fingers', then what the view published. */
+static void
+shell_window_after(
+	struct shell_state *state)
+{
+	struct shell_event event;
+	struct shell_titlebar_event titlebar_event;
+	uint64_t serial;
+	int taken;
 
-		/* The marks the page reached and the counters' line, when asked for (and when the next line is due). */
-		stats_due = shell_stats_round(&state.stats, state.view, &state.render, kl_clock_us());
+	/* Hands the view the inputs that arrived. */
+	for (;;) {
+		taken = shell_window_take(&state->window, &event);
+		if (!taken)
+			break;
+		shell_input(state, &event);
+	}
 
-		/* The window's text input follows the page's state: on while the page's focus takes an input method's text. */
-		serial = browser_view_snapshot_serial(state.view);
-		if (serial != shown_serial) {
-			shown_serial = serial;
-			shell_text_input(&state);
-			if (state.ready && state.started)
-				shell_show_url(&state, 1);
+	/* And what was done with the titlebar. */
+	for (;;) {
+		taken = shell_titlebar_take(&state->titlebar, &titlebar_event);
+		if (!taken)
+			break;
+		shell_titlebar_input(state, &titlebar_event);
+	}
+
+	/* The fingers: the scroll they move and the clicks they make. */
+	shell_touch_round(state);
+
+	/* What the view published since: its state, and its callbacks; then how far a load has come, in the location's box. */
+	browser_view_process(state->view);
+	shell_titlebar_progress(&state->titlebar, browser_view_load_progress(state->view));
+
+	/* What the security keys asked for by the page's requests have to tell, and the end of one. */
+	shell_keys_round(&state->keys);
+
+	/* The marks the page reached and the counters' line, when asked for (and when the next line is due). */
+	state->stats_due = shell_stats_round(&state->stats, state->view, &state->render, kl_clock_us());
+
+	/* The window's text input follows the page's state: on while the page's focus takes an input method's text. */
+	serial = browser_view_snapshot_serial(state->view);
+	if (serial != state->shown_serial) {
+		state->shown_serial = serial;
+		shell_text_input(state);
+		if (state->ready && state->started)
+			shell_show_url(state, 1);
+	}
+}
+
+/* Takes a closed window down: the offer of codes moves to another, the drawing thread stops, the window and its view go, and the list forgets it. */
+static void
+shell_window_destroy(
+	struct shell_program *program,
+	struct shell_state *state)
+{
+	struct shell_state *other;
+	struct shell_state **link;
+	struct shell_open *open;
+	unsigned number;
+
+	/* The codes of mail are offered in another window's titlebar from now on. */
+	if (state == program->mail_window) {
+		shell_mail_move(&program->mail, &state->titlebar);
+		program->mail_window = NULL;
+		for (other = program->windows; other != NULL; other = other->next) {
+			if (other != state) {
+				program->mail_window = other;
+				break;
+			}
 		}
 	}
 
 	/* The last line of the counters, when asked for, before anything is closed. */
-	if (state.stats.on)
-		shell_stats_line(&state.stats, state.view, &state.render, "final");
+	if (state->stats.on)
+		shell_stats_line(&state->stats, state->view, &state->render, "final");
 
-	/* Closes everything. */
-	shell_release(&state);
+	/* A request that waits for this window to open another takes nothing from it (its sessionStorage is not copied). */
+	for (open = program->opens; open != NULL; open = open->next) {
+		if (open->source == state)
+			open->source = NULL;
+	}
 
-	/* Succeeded: the window was closed. */
+	/* The window's own parts, which the dispatch still delivers to while the drawing thread stops. */
+	shell_release(state);
+
+	/* The list forgets it. */
+	for (link = &program->windows; *link != NULL; link = &(*link)->next) {
+		if (*link == state) {
+			*link = state->next;
+			break;
+		}
+	}
+	number = state->id;
+	free(state->start_copy);
+	free(state);
+	printf("ZBROWSER WINDOW close id=%u\n", number);
+	fflush(stdout);
+}
+
+/* Closes everything of the program, in this order: the diagnostic clock, the script of input, the offer of codes, the windows, what is left of the requests, the engine's instance and the application. */
+static void
+shell_program_release(
+	struct shell_program *program)
+{
+	struct shell_open *open;
+
+	/* The diagnostic clock, which says what it measured. */
+	program->latency_on = 0;
+	shell_latency_stop(&program->latency);
+
+	/* The script of input, whose callbacks end with the views. */
+	shell_autopilot_close(program->autopilot);
+	program->autopilot = NULL;
+
+	/* The offer of a sign-in code, before the application's system goes. */
+	shell_mail_close(&program->mail, program->mail_window != NULL ? &program->mail_window->titlebar : NULL);
+	program->mail_window = NULL;
+
+	/* The windows. */
+	while (program->windows != NULL)
+		shell_window_destroy(program, program->windows);
+
+	/* The requests that were not carried out. */
+	while (program->opens != NULL) {
+		open = program->opens;
+		program->opens = open->next;
+		shell_open_free(open);
+	}
+	program->opens_last = NULL;
+
+	/* The instance once its views are gone, which writes what is left to save. */
+	if (program->instance != NULL)
+		(void)browser_instance_destroy(program->instance);
+	program->instance = NULL;
+
+	/* The application, once nothing posts to it. */
+	shell_app_close(program->app);
+	program->app = NULL;
+}
+
+/* The dispatch's way to a window: the one made on a libkeiland window (NULL for one that is gone). */
+static struct shell_window *
+shell_find_window(
+	void *context,
+	struct kl_window *kui)
+{
+	struct shell_program *program;
+	struct shell_state *state;
+
+	/* The windows of the list, and the one being made. */
+	program = context;
+	for (state = program->windows; state != NULL; state = state->next) {
+		if (state->window.kui == kui)
+			return &state->window;
+	}
+	if (program->building != NULL && program->building->window.kui == kui)
+		return &program->building->window;
+	return NULL;
+}
+
+/* Finds the window the program counted by a number (NULL when it is closed). */
+static struct shell_state *
+shell_find_number(
+	struct shell_program *program,
+	unsigned number)
+{
+	struct shell_state *state;
+
+	for (state = program->windows; state != NULL; state = state->next) {
+		if (state->id == number)
+			return state;
+	}
+	return NULL;
+}
+
+/* Finds the window the script of input is for: the one it named, or the oldest while that one is not open. */
+static struct shell_state *
+shell_autopilot_window(
+	struct shell_program *program)
+{
+	struct shell_state *state;
+
+	/* None of the script's, none of the windows' (the loop ends with the last window). */
+	if (program->autopilot == NULL)
+		return program->windows;
+
+	/* The one it named. */
+	state = shell_find_number(program, shell_autopilot_target(program->autopilot));
+	if (state != NULL)
+		return state;
+	return program->windows;
+}
+
+/* Shortens a wait to a time that is due sooner (a time below 0 is none). */
+static void
+shell_timeout_min(
+	int *timeout,
+	int due)
+{
+	if (due < 0)
+		return;
+	if (*timeout < 0 || due < *timeout)
+		*timeout = due;
+}
+
+/* Takes the application's events while a window waits for its drawing thread to stop (an acknowledgement it asked is carried out). */
+static void
+shell_pump(
+	void *context)
+{
+	struct shell_program *program;
+
+	program = context;
+	(void)shell_app_dispatch(program->app, 0, shell_find_window, program, program->latency_on ? &program->latency : NULL, &program->news);
+}
+
+/* Frees a request for a window, and what it holds. */
+static void
+shell_open_free(
+	struct shell_open *open)
+{
+	if (open == NULL)
+		return;
+	free(open->url);
+	free(open->name);
+	free(open->referrer);
+	free(open->opener_origin);
+	free(open->method);
+	free(open->content_type);
+	free(open->body);
+	free(open);
+}
+
+/* Copies a string of a request (NULL stays NULL); ENOMEM through *failed. */
+static char *
+shell_open_string(
+	const char *string,
+	int *failed)
+{
+	char *copy;
+
+	if (string == NULL)
+		return NULL;
+	copy = strdup(string);
+	if (copy == NULL)
+		*failed = 1;
+	return copy;
+}
+
+/* Carries out the requests for windows that pages made since the last round, oldest first. */
+static void
+shell_open_pending(
+	struct shell_program *program)
+{
+	struct shell_open *open;
+	struct shell_state *made;
+	int error;
+
+	while (program->opens != NULL) {
+		open = program->opens;
+		program->opens = open->next;
+		if (program->opens == NULL)
+			program->opens_last = NULL;
+
+		/* A program that is ending opens nothing. */
+		if (!program->quitting) {
+			error = shell_window_create(program, open, &made);
+			if (error != 0) {
+				printf("ZBROWSER WINDOW error id=%u error=%d\n", program->next_id - 1U, error);
+				fflush(stdout);
+			}
+		}
+		shell_open_free(open);
+	}
+}
+
+/*
+ * The view's callback: a page asks for a new top-level window.  The request
+ * is copied and kept, and carried out by the loop once it is not walking its
+ * list of windows (the window is made there).  Returns 0, or ENOMEM.
+ */
+static int
+shell_open_window(
+	void *context,
+	struct browser_view *view,
+	const struct browser_open_request *request)
+{
+	struct shell_state *state;
+	struct shell_program *program;
+	struct shell_open *open;
+	struct shell_text name;
+	struct shell_text referrer;
+	const char *method;
+	int failed;
+
+	/* A program that is ending makes no more windows. */
+	UNUSED_PARAMETER(view);
+	state = context;
+	program = state->program;
+	if (program->quitting)
+		return 0;
+
+	/* The request, copied. */
+	open = calloc(1U, sizeof(*open));
+	if (open == NULL)
+		return ENOMEM;
+	failed = 0;
+	open->url = shell_open_string(request->url, &failed);
+	open->name = shell_open_string(request->name, &failed);
+	open->referrer = shell_open_string(request->referrer, &failed);
+	open->opener_origin = shell_open_string(request->opener_origin, &failed);
+	open->method = shell_open_string(request->method, &failed);
+	open->content_type = shell_open_string(request->content_type, &failed);
+	if (request->body != NULL && request->body_length != 0U) {
+		open->body = malloc(request->body_length);
+		if (open->body == NULL) {
+			failed = 1;
+		} else {
+			memcpy(open->body, request->body, request->body_length);
+			open->body_length = request->body_length;
+		}
+	}
+	open->sandbox = request->sandbox;
+	open->noopener = request->noopener;
+	if (failed || open->url == NULL) {
+		shell_open_free(open);
+		return ENOMEM;
+	}
+
+	/* The window that asked, unless the page asked for one without an opener. */
+	if (!request->noopener)
+		open->source = state;
+
+	/* The line the tests read; the name and the referrer are page text, so they are escaped (a newline cannot make a line of its own). */
+	memset(&name, 0, sizeof(name));
+	memset(&referrer, 0, sizeof(referrer));
+	if (request->name != NULL)
+		(void)shell_text_percent(&name, request->name, strlen(request->name));
+	if (request->referrer != NULL)
+		(void)shell_text_percent(&referrer, request->referrer, strlen(request->referrer));
+	method = request->method != NULL ? request->method : "GET";
+	printf("ZBROWSER WINDOW open from=%u url=%s name=<%s> noopener=%d method=%s referrer=<%s>\n", state->id, request->url,
+	    name.bytes != NULL ? name.bytes : "", request->noopener, method, referrer.bytes != NULL ? referrer.bytes : "");
+	fflush(stdout);
+	free(name.bytes);
+	free(referrer.bytes);
+
+	/* Kept after the older requests. */
+	if (program->opens_last == NULL) {
+		program->opens = open;
+	} else {
+		program->opens_last->next = open;
+	}
+	program->opens_last = open;
 	return 0;
 }
 
@@ -647,11 +1188,13 @@ shell_screen(
 	state->window.screen_width = width;
 	state->window.screen_height = height;
 	browser_view_set_screen(state->view, (unsigned)width, (unsigned)height);
+	if (state->id != 0U)
+		return;
 	printf("ZBROWSER SCREEN w=%d h=%d\n", (int)width, (int)height);
 	fflush(stdout);
 }
 
-/* Gives the view the desktop's appearance as its color scheme, and writes the SCHEME line. */
+/* Gives the view the desktop's appearance as its color scheme, and writes the SCHEME line (the first window's). */
 static void
 shell_color_scheme(
 	struct shell_state *state)
@@ -671,6 +1214,8 @@ shell_color_scheme(
 
 	/* The view's pages in it, and the line the tests read. */
 	browser_view_set_color_scheme(state->view, scheme);
+	if (state->id != 0U)
+		return;
 	printf("ZBROWSER SCHEME dark=%d\n", dark);
 	fflush(stdout);
 }
@@ -984,8 +1529,8 @@ shell_text_input(
 }
 
 /*
- * Carries out the shell's own shortcuts: Ctrl+Q and Ctrl+W close the
- * window, and Ctrl+L edits the location.  Returns whether the key was one
+ * Carries out the shell's own shortcuts: Ctrl+W closes the window, Ctrl+Q
+ * closes them all, and Ctrl+L edits the location.  Returns whether the key was one
  * (its press and its release are both the shell's).
  */
 static int
@@ -999,10 +1544,15 @@ shell_shortcut(
 	if ((event->modifiers & SHELL_MOD_CTRL) == 0U)
 		return 0;
 
-	/* The keys that close the window, when pressed. */
-	if (event->key == SHELL_KEY_Q || event->key == SHELL_KEY_W) {
+	/* The key that closes the window, and the one that closes them all, when pressed. */
+	if (event->key == SHELL_KEY_W) {
 		if (event->pressed)
 			state->window.closed = 1;
+		return 1;
+	}
+	if (event->key == SHELL_KEY_Q) {
+		if (event->pressed)
+			state->program->quitting = 1;
 		return 1;
 	}
 
@@ -1053,7 +1603,7 @@ shell_titlebar_input(
 		break;
 	case SHELL_CONTROL_CODE:
 		/* The sign-in code offered, typed into the page (WS169 p005); the titlebar shows the state again. */
-		shell_mail_fill(&state->mail, state->view, &state->titlebar);
+		shell_mail_fill(&state->program->mail, state->view, &state->titlebar);
 		shell_show_state(state);
 		break;
 	case SHELL_CONTROL_LOCATION:
@@ -1175,7 +1725,7 @@ shell_render_up(
 
 	/* The thread, whose acknowledgements the window carries out. */
 	state->window.render = &state->render;
-	error = shell_render_start(&state->render, state->view, state->window.kui, present, shell_wake, state);
+	error = shell_render_start(&state->render, state->view, state->window.kui, present, shell_wake, state->program);
 	if (error != 0) {
 		state->window.render = NULL;
 		fprintf(stderr, "browser: cannot start drawing: %s\n", wb_os_error_text(error));
@@ -1292,7 +1842,9 @@ shell_frame_line(
 	unsigned long count,
 	uint64_t time_us)
 {
-	/* The scroll the view published, the one drawn, the present's number and time, and the frame's size. */
+	/* The scroll the view published, the one drawn, the present's number and time, and the frame's size (the first window's). */
+	if (state->id != 0U)
+		return;
 	printf("ZBROWSER FRAME scroll=%.0f drawn=%.0f n=%lu t=%llu width=%u height=%u\n", browser_view_scroll_y(state->view),
 	    drawn, count, (unsigned long long)time_us, (unsigned)width, (unsigned)height);
 	fflush(stdout);
@@ -1301,8 +1853,8 @@ shell_frame_line(
 /*
  * Opens the window and the presenter that shows the page in it: the
  * window's own Vulkan, or the CPU's when the options ask for it or Vulkan
- * cannot show the window (said in one line).  The titlebar's controls, the
- * arrivals of mail and the view's wakes start with the first window.
+ * cannot show the window (said in one line).  The arrivals of mail and the
+ * view's wakes start with the first window.
  * Returns 0, or 1 after saying why not.
  */
 static int
@@ -1323,14 +1875,18 @@ shell_surface_open(
 	if (status != 0)
 		return 1;
 
-	/* The arrivals of mail with their sign-in codes (a compositor without them leaves the browser without codes). */
-	shell_mail_open(&state->mail, state->window.app);
+	/* The arrivals of mail with their sign-in codes, offered in the first window's titlebar (a compositor without them leaves the browser without codes). */
+	if (state->id == 0U) {
+		shell_mail_open(&state->program->mail, state->window.app);
+		state->program->mail_window = state;
+	}
 
 	/* The requests for a security key post their wakes to the application too. */
 	shell_keys_open(&state->keys, state->window.app);
 
 	/* The view's wakes go to the application from now on; what came before is taken at once. */
-	portable_atomic_store(&state->wake_app, state->window.app, PORTABLE_RELEASE);
+	if (state->id == 0U)
+		portable_atomic_store(&state->program->wake_app, state->window.app, PORTABLE_RELEASE);
 	browser_view_process(state->view);
 
 	/* The Vulkan presenter in the window. */
@@ -1383,7 +1939,7 @@ shell_window_up(
 		title = SHELL_PRODUCT_NAME;
 
 	/* The window, with the title. */
-	status = shell_window_open(&state->window, options->width, options->height, title, present);
+	status = shell_window_open(&state->window, state->program->app, options->width, options->height, title, present);
 	if (status != 0) {
 		fprintf(stderr, "browser: cannot open a window: %s\n", wb_os_error_text(errno));
 		return 1;
@@ -1528,26 +2084,20 @@ shell_instance(
 }
 
 /*
- * Releases everything, in this order: the diagnostic clock, the drawing
- * thread (stopped while the window's events are still taken), the
- * presenter whose surface is the window's, the titlebar, the window
- * itself, the view and its instance, and the application (once no thread
- * of the view posts to it).
+ * Releases the window's own parts, in this order: the drawing thread
+ * (stopped while the application's events are still taken), the question
+ * it drew the card of, the video, the presenter whose surface is the window's,
+ * the titlebar, the requests for a security key, the window itself, the
+ * view and the fingers, and what the drawing thread kept.  What the whole
+ * program holds (the application, the instance, the diagnostic clock, the
+ * script of input and the offer of codes) is not the window's.
  */
 static void
 shell_release(
 	struct shell_state *state)
 {
-	/* The diagnostic clock, which says what it measured. */
-	shell_latency_stop(&state->latency);
-	state->window.latency = NULL;
-
-	/* The script of input, whose callbacks end with the view. */
-	shell_autopilot_close(state->autopilot);
-	state->autopilot = NULL;
-
 	/* The drawing thread, stopped before what it draws with goes, and the question it drew the card of. */
-	shell_render_stop(&state->render, &state->window);
+	shell_render_stop(&state->render, shell_pump, state->program);
 	state->window.render = NULL;
 	shell_prompt_close(&state->prompt);
 
@@ -1563,14 +2113,10 @@ shell_release(
 	/* The titlebar before the window it belongs to. */
 	shell_titlebar_close(&state->titlebar);
 
-	/* The requests for a security key, which stop before the application goes. */
+	/* The requests for a security key, which stop before the window goes. */
 	shell_keys_close(&state->keys);
 
-	/* The offer of a sign-in code, before the application's system goes with the window. */
-	if (state->window.app != NULL)
-		shell_mail_close(&state->mail, &state->titlebar);
-
-	/* The window goes from the screen first; the application stays while the view's threads may post to it. */
+	/* The window goes from the screen first; the application stays while the views' threads may post to it. */
 	shell_window_drop(&state->window);
 
 	/* The view, with its page, its history, its threads and its network, and the fingers that moved it. */
@@ -1581,15 +2127,6 @@ shell_release(
 
 	/* What the drawing thread kept, once the view that woke it is gone. */
 	shell_render_close(&state->render);
-
-	/* The instance once its view is gone, which writes what is left to save. */
-	if (state->instance != NULL)
-		(void)browser_instance_destroy(state->instance);
-	state->instance = NULL;
-
-	/* The application, once nothing posts to it. */
-	if (state->window.app != NULL)
-		shell_window_close(&state->window);
 
 	/* The URL of the page that said why the start page did not open, which no view shows any more. */
 	free(state->failure_page);
@@ -1631,9 +2168,9 @@ shell_committed(
 	state = context;
 	state->started = 1;
 
-	/* The script of input, which may wait for a page to be shown. */
-	if (state->autopilot != NULL)
-		shell_autopilot_committed(state->autopilot);
+	/* The script of input, which may wait for a page to be shown (in the window it is for). */
+	if (state->program->autopilot != NULL && state == shell_autopilot_window(state->program))
+		shell_autopilot_committed(state->program->autopilot);
 
 	/* The page that says why the start page did not open, shown: its location as the view keeps it tells later that it is shown. */
 	if (state->failure_wanted) {
@@ -1675,9 +2212,9 @@ shell_load(
 		printf("ZBROWSER ERROR load path=%s error=%s tls=%s\n", url, wb_os_error_text(error), reason);
 	fflush(stdout);
 
-	/* The script of input, which may wait for the load to end. */
-	if (shell->autopilot != NULL)
-		shell_autopilot_load(shell->autopilot, state);
+	/* The script of input, which may wait for the load to end (in the window it is for). */
+	if (shell->program->autopilot != NULL && shell == shell_autopilot_window(shell->program))
+		shell_autopilot_load(shell->program->autopilot, state);
 
 	/* The reason of a failure, kept for the page that says why the start page did not open (cut to what fits). */
 	if (state == BROWSER_LOAD_FAILED)
@@ -1736,15 +2273,19 @@ shell_console(
 {
 	struct shell_state *shell;
 
-	/* The level's number and the text. */
+	/* The level's number and the text (the line of another window than the first names the window). */
 	UNUSED_PARAMETER(view);
 	shell = context;
-	printf("ZBROWSER CONSOLE level=%d %.*s\n", level, (int)length, text);
+	if (shell->id == 0U) {
+		printf("ZBROWSER CONSOLE level=%d %.*s\n", level, (int)length, text);
+	} else {
+		printf("ZBROWSER CONSOLE level=%d window=%u %.*s\n", level, shell->id, (int)length, text);
+	}
 	fflush(stdout);
 
-	/* The script of input takes the places of the page's elements from the lines the page's logger writes. */
-	if (shell->autopilot != NULL)
-		shell_autopilot_rect(shell->autopilot, text, length);
+	/* The script of input takes the places of the page's elements from the lines the pages' loggers write. */
+	if (shell->program->autopilot != NULL)
+		shell_autopilot_rect(shell->program->autopilot, text, length);
 }
 
 /*
@@ -1758,22 +2299,22 @@ static void
 shell_wake(
 	void *context)
 {
-	struct shell_state *state;
+	struct shell_program *program;
 	struct kl_app *app;
 	int error;
 
-	/* The application, once the window is up. */
-	state = context;
-	app = portable_atomic_load(&state->wake_app, PORTABLE_ACQUIRE);
+	/* The application, once the first window is up. */
+	program = context;
+	app = portable_atomic_load(&program->wake_app, PORTABLE_ACQUIRE);
 	if (app == NULL) {
-		portable_atomic_store(&state->wake_missed, 1, PORTABLE_RELEASE);
+		portable_atomic_store(&program->wake_missed, 1, PORTABLE_RELEASE);
 		return;
 	}
 
 	/* The post that wakes the main loop. */
 	error = kl_app_post(app, SHELL_POST_VIEW, NULL);
 	if (error != 0)
-		portable_atomic_store(&state->wake_missed, 1, PORTABLE_RELEASE);
+		portable_atomic_store(&program->wake_missed, 1, PORTABLE_RELEASE);
 }
 
 /* The view's callback: a timer's script failed. */
@@ -1800,10 +2341,12 @@ shell_field(
 {
 	struct shell_state *state;
 
-	/* The code typed into the field, or put on the clipboard; the titlebar shows the state again. */
+	/* The code typed into the field, or put on the clipboard; the titlebar shows the state again (the codes are offered in one window's only). */
 	UNUSED_PARAMETER(caret);
 	state = context;
-	shell_mail_field(&state->mail, view, &state->titlebar, error);
+	if (state != state->program->mail_window)
+		return;
+	shell_mail_field(&state->program->mail, view, &state->titlebar, error);
 	shell_show_state(state);
 }
 

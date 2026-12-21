@@ -413,13 +413,15 @@ shell_render_status(
 
 /*
  * Stops the drawing thread and waits for its end, on the window's thread,
- * taking the window's events meanwhile (an acknowledgement asked, or a
- * present that needs the window's thread).  Nothing when it never started.
+ * running the program's pump meanwhile (which takes the application's events:
+ * an acknowledgement asked, or a present that needs the window's thread).
+ * Nothing when it never started.
  */
 void
 shell_render_stop(
 	struct shell_render *render,
-	struct shell_window *window)
+	void (*pump)(void *context),
+	void *context)
 {
 	int ended;
 
@@ -446,7 +448,7 @@ shell_render_stop(
 		kl_mutex_unlock(&render->lock);
 		if (ended)
 			break;
-		(void)shell_window_dispatch(window, 0);
+		pump(context);
 	}
 
 	/* The thread, given back. */

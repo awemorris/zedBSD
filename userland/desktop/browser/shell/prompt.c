@@ -102,16 +102,35 @@ static void prompt_fill(char *out, size_t size, const char *pattern, const char 
 static int prompt_inside(const struct shell_prompt *prompt, int x, int y);
 
 /*
- * Makes the question ready: the widgets' input, the text in the fonts the
- * pages use (or the bundled data's), and the translations in the
- * desktop's language.  Without a font the question is never shown (a line
- * says so).
+ * Reads the browser's translations in a language ("en", "ja", ...; NULL
+ * for English), which every window's question words its card in.
+ */
+void
+shell_prompt_catalogs(
+	const char *language)
+{
+	int error;
+
+	/* The catalogs; English needs none, and a system without them keeps the English. */
+	if (language == NULL)
+		language = "en";
+	error = kl_tr_open(PROMPT_DOMAIN, language);
+	if (error != 0 && error != ENOTSUP) {
+		printf("ZBROWSER ERROR prompt-language language=%s error=%d\n", language, error);
+		fflush(stdout);
+	}
+}
+
+/*
+ * Makes the question ready: the widgets' input and the text in the fonts
+ * the pages use (or the bundled data's); its words are in the catalogs
+ * read last (shell_prompt_catalogs).  Without a font the question is never
+ * shown (a line says so).
  */
 void
 shell_prompt_open(
 	struct shell_prompt *prompt,
-	const struct browser_fonts *fonts,
-	const char *language)
+	const struct browser_fonts *fonts)
 {
 	char directory[1024];
 	char primary[1100];
@@ -160,9 +179,6 @@ shell_prompt_open(
 		fflush(stdout);
 		return;
 	}
-
-	/* The words in the desktop's language. */
-	shell_prompt_language(prompt, NULL, language);
 }
 
 /*
@@ -337,28 +353,12 @@ shell_prompt_redraw(
 	(void)prompt_draw(prompt, render, now_ms);
 }
 
-/*
- * Reads the browser's translations in a language ("en", "ja", ...; NULL
- * for English), and words a card that shows in it (render NULL: none can
- * show yet).
- */
+/* Words a card that shows in the catalogs read last, after the desktop's language changed (none shows: nothing to do). */
 void
 shell_prompt_language(
 	struct shell_prompt *prompt,
-	struct shell_render *render,
-	const char *language)
+	struct shell_render *render)
 {
-	int error;
-
-	/* The catalogs; English needs none, and a system without them keeps the English. */
-	if (language == NULL)
-		language = "en";
-	error = kl_tr_open(PROMPT_DOMAIN, language);
-	if (error != 0 && error != ENOTSUP) {
-		printf("ZBROWSER ERROR prompt-language language=%s error=%d\n", language, error);
-		fflush(stdout);
-	}
-
 	/* A card that shows, in the new words. */
 	if (render == NULL || !prompt->shown)
 		return;
