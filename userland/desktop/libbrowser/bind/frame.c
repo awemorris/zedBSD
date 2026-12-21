@@ -803,7 +803,7 @@ frame_find_in(
 	if (depth > FRAME_MAX_DEPTH || window->detached || window->document == NULL)
 		return 0;
 	for (walk = window->document->node.first_child; walk != NULL; walk = bind_following(walk, &window->document->node)) {
-		if (!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IFRAME) && !dom_element_is(walk, DOM_NS_HTML, DOM_TAG_FRAME))
+		if (!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IFRAME))
 			continue;
 		element = (struct dom_element *)walk;
 		child = element->child_context != NULL ? ((const struct vm_realm *)element->child_context)->host : NULL;
