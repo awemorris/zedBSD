@@ -435,6 +435,12 @@ struct vm_string_buffered {
 typedef void (*vm_tracer)(struct vm_heap *heap, void *context);
 
 /*
+ * A function that lets go of cells an embedder keeps alive of its own, run
+ * when the heap's limit is reached (vm_heap_set_pressure).
+ */
+typedef void (*vm_pressure)(void *context);
+
+/*
  * The part a cell with weak references (a table of ephemerons) takes in a
  * collection.
  *
@@ -864,6 +870,7 @@ int vm_stack_check(struct vm_realm *realm);
 void *vm_heap_alloc(struct vm_heap *heap, const struct vm_cell_type *type, size_t size);
 void vm_heap_collect(struct vm_heap *heap);
 void vm_heap_set_stress(struct vm_heap *heap, int on);
+void vm_heap_set_pressure(struct vm_heap *heap, vm_pressure pressure, void *context);
 void vm_heap_mark(struct vm_heap *heap, struct vm_cell *cell);
 void vm_heap_mark_word(struct vm_heap *heap, uintptr_t word);
 void vm_heap_add_weak(struct vm_heap *heap, struct vm_cell *cell, const struct vm_weak_type *type);

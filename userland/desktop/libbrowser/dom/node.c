@@ -12,6 +12,7 @@
 
 #include "dom/dom.h"
 #include "base/stats.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -57,6 +58,21 @@ static struct dom_node *character_data_create(struct dom_document *document, int
 static int node_set_attribute(struct dom_element *element, struct vm_string *name, struct vm_string *value, int *committed);
 static int node_attribute_notify(struct dom_element *element, struct vm_string *name, int ns, struct vm_string *namespace_uri, struct vm_string *old_value);
 static void node_attribute_changed(struct dom_element *element, int ns, const struct vm_string *name, const struct vm_string *old_value);
+static void node_keep(struct dom_document *document, const struct dom_node *parent, struct dom_node *child);
+
+/*
+ * The most subtrees, nodes in them and character units of their text (held outside the heap) a document keeps for
+ * the layouts made before (more are lost: kept_lost).
+ */
+#define NODE_KEPT_MAX 4096U
+#define NODE_KEPT_NODES_MAX 16384U
+#define NODE_KEPT_UNITS_MAX 4194304U
+
+/*
+ * The serial of the last node taken out of any document's tree, and of the last loss of kept subtrees.  It only
+ * increases, for the life of the program; any thread takes one with an atomic increment.
+ */
+static uint64_t node_detach_serial;
 
 /*
  * Makes an empty document in a heap, in no-quirks mode.
@@ -420,6 +436,10 @@ dom_remove(
 	if (parent == NULL)
 		return;
 
+	/* A layout made before may hold it: the document keeps it while asked to. */
+	if (parent->document->keep_removed)
+		node_keep(parent->document, parent, child);
+
 	/* A node taken out of a template's contents stays of their inert document. */
 	if (dom_template_inert(parent))
 		child->flags |= DOM_NODE_TEMPLATE_INERT;
@@ -462,6 +482,147 @@ dom_remove(
 
 	/* The slots the node leaves or holds are assigned again. */
 	dom_slots_removed(parent, child);
+}
+
+/*
+ * Keeps a node a parent loses for the layouts made before, when one may hold it: the parent is in the document's
+ * trees, or in a subtree the document keeps.  More than the document may keep are lost (kept_lost).
+ */
+static void
+node_keep(
+	struct dom_document *document,
+	const struct dom_node *parent,
+	struct dom_node *child)
+{
+	const struct dom_element *element;
+	const struct dom_node *walk;
+	struct dom_kept *grown;
+	size_t nodes;
+	size_t units;
+	size_t room;
+	int heavy;
+
+	/* Up the shadow-including ancestors, to the document or a kept subtree. */
+	walk = parent;
+	while (walk != NULL && (walk->flags & DOM_NODE_KEPT) == 0U && walk != &document->node) {
+		if (walk->parent != NULL)
+			walk = walk->parent;
+		else
+			walk = dom_shadow_of(walk) != NULL ? &dom_shadow_of(walk)->host->node : NULL;
+	}
+	if (walk == NULL)
+		return;
+
+	/*
+	 * The nodes it holds and the units of their text, counted no further than the budget left; an element that
+	 * holds more outside the heap (a canvas, an image, a media element or a plugin) is not kept.
+	 */
+	nodes = 0;
+	units = 0;
+	heavy = 0;
+	walk = child;
+	while (walk != NULL && !heavy && document->kept_nodes + nodes <= NODE_KEPT_NODES_MAX &&
+	    document->kept_units + units <= NODE_KEPT_UNITS_MAX) {
+		nodes++;
+		if (walk->type == DOM_TEXT || walk->type == DOM_CDATA_SECTION || walk->type == DOM_COMMENT ||
+		    walk->type == DOM_PROCESSING_INSTRUCTION)
+			units += ((const struct dom_character_data *)walk)->data.capacity;
+		if (walk->type == DOM_ELEMENT) {
+			element = (const struct dom_element *)walk;
+			if (element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_CANVAS || element->tag == DOM_TAG_IMG ||
+			    element->tag == DOM_TAG_VIDEO || element->tag == DOM_TAG_AUDIO || element->tag == DOM_TAG_OBJECT ||
+			    element->tag == DOM_TAG_EMBED))
+				heavy = 1;
+			if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_IMAGE)
+				heavy = 1;
+		}
+		if (walk->first_child != NULL) {
+			walk = walk->first_child;
+			continue;
+		}
+		while (walk != child && walk->next == NULL)
+			walk = walk->parent;
+		walk = walk == child ? NULL : walk->next;
+	}
+
+	/* Room for one more within the budget; none left loses them all (the layouts begun before are no longer read). */
+	if (heavy || document->kept_nodes + nodes > NODE_KEPT_NODES_MAX || document->kept_units + units > NODE_KEPT_UNITS_MAX) {
+		dom_kept_lose(document);
+		return;
+	}
+	if (document->kept_count == document->kept_room) {
+		room = document->kept_room != 0 ? document->kept_room * 2U : 16U;
+		grown = NULL;
+		if (room <= NODE_KEPT_MAX)
+			grown = realloc(document->kept, room * sizeof(*grown));
+		if (grown == NULL) {
+			dom_kept_lose(document);
+			return;
+		}
+		document->kept = grown;
+		document->kept_room = room;
+	}
+	document->kept[document->kept_count].node = child;
+	document->kept[document->kept_count].serial = portable_atomic_add_fetch(&node_detach_serial, 1U, PORTABLE_RELAXED);
+	document->kept[document->kept_count].nodes = nodes;
+	document->kept[document->kept_count].units = units;
+	document->kept_count++;
+	document->kept_nodes += nodes;
+	document->kept_units += units;
+	child->flags |= DOM_NODE_KEPT;
+}
+
+/* The serial of the last node any document kept or lost (a layout begun now holds none taken out later). */
+uint64_t
+dom_detach_serial(void)
+{
+	return portable_atomic_load(&node_detach_serial, PORTABLE_RELAXED);
+}
+
+/* Keeps the subtrees taken out of a document's trees from now on (on), or stops and lets all it kept go (off). */
+void
+dom_keep_removed(
+	struct dom_document *document,
+	int on)
+{
+	document->keep_removed = on;
+	if (!on) {
+		document->kept_count = 0;
+		document->kept_nodes = 0;
+		document->kept_units = 0;
+	}
+}
+
+/*
+ * Lets go of all a document kept and stops keeping: the layouts begun before may no longer be read (kept_lost), and
+ * one begun later keeps again (dom_keep_removed).
+ */
+void
+dom_kept_lose(
+	struct dom_document *document)
+{
+	document->kept_lost = portable_atomic_add_fetch(&node_detach_serial, 1U, PORTABLE_RELAXED);
+	dom_keep_removed(document, 0);
+}
+
+/* Lets go of the subtrees a document kept that went out at a serial or before it. */
+void
+dom_kept_release(
+	struct dom_document *document,
+	uint64_t serial)
+{
+	size_t index;
+
+	index = 0;
+	while (index < document->kept_count && document->kept[index].serial <= serial) {
+		document->kept_nodes -= document->kept[index].nodes;
+		document->kept_units -= document->kept[index].units;
+		index++;
+	}
+	if (index == 0)
+		return;
+	memmove(document->kept, document->kept + index, (document->kept_count - index) * sizeof(*document->kept));
+	document->kept_count -= index;
 }
 
 /*
@@ -1232,6 +1393,8 @@ document_finalize(
 	document = (struct dom_document *)cell;
 	dom_removal_release(document);
 	dom_lookup_release(document);
+	free(document->kept);
+	document->kept = NULL;
 
 	/* Succeeded: this Document no longer owns a removal registry. */
 	return;
@@ -1298,6 +1461,7 @@ node_trace(
 	struct vm_cell *cell)
 {
 	struct dom_node *node;
+	size_t index;
 
 	/* Marks the script's object for the node and its listeners. */
 	node = (struct dom_node *)cell;
@@ -1325,6 +1489,10 @@ node_trace(
 
 	/* Script-created Documents retain cached binding objects without raw Window owners. */
 	if (node->type == DOM_DOCUMENT) {
+		/* The subtrees it keeps for the layouts made before. */
+		for (index = 0; index < node->document->kept_count; index++)
+			vm_heap_mark(heap, &node->document->kept[index].node->cell);
+
 		/* Loaded metadata survives with any node retaining its owning Document. */
 		if (node->document->resource_url != NULL)
 			vm_heap_mark(heap, &node->document->resource_url->cell);

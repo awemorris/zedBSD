@@ -436,6 +436,8 @@ struct page {
 	struct wb_vector frame_cache;
 	/* Non-zero while an entry of frame_cache is held on a stack (page_frames_prune lets none go). */
 	unsigned frame_cache_busy;
+	/* The paint_generation page_frames_prune last let go of the frames no painting since asked for. */
+	uint64_t frames_pruned;
 	/*
 	 * The iframe elements of the page's own document and how deep each is (struct frame_element), found by walking it when
 	 * its generation was frame_elements_generation: kept for as long as the document's generation stays, so that asking

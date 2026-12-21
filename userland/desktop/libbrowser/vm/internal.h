@@ -181,6 +181,10 @@ struct vm_heap {
 	/* How deep the heap is lent to another thread (vm_heap_lend): no collection while it is. */
 	unsigned lent;
 
+	/* What lets go of cells the embedder keeps when the limit is reached (vm_heap_set_pressure), and its context. */
+	vm_pressure pressure;
+	void *pressure_context;
+
 	/* The counts for vm_heap_stats. */
 	size_t collections;
 	size_t freed_cells;

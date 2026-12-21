@@ -2054,11 +2054,14 @@ view_pointer_button_run(
 			return error;
 	}
 
-	/* The press of the main button moves the focus, unless mousedown was canceled. */
+	/* The press of the main button moves the focus, unless mousedown was canceled (in the boxes the listeners left: no autofocus or fixup comes first). */
 	if (pressed &&
 	    !canceled &&
 	    button == BROWSER_BUTTON_PRIMARY &&
 	    view->page != NULL) {
+		error = view_update_page(view);
+		if (error != 0)
+			return error;
 		error = page_focus_at(view->page, pointer.x, pointer.y);
 		if (error != 0)
 			return error;

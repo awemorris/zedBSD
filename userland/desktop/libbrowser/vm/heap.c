@@ -355,6 +355,12 @@ vm_heap_alloc(
 	if (heap->limit != 0 && heap->live_bytes + size > heap->limit) {
 		if (heap->lent == 0U)
 			vm_heap_collect(heap);
+
+		/* Still past it: what the embedder keeps of its own is let go of, and the heap collects again. */
+		if (heap->live_bytes + size > heap->limit && heap->pressure != NULL && heap->lent == 0U && !heap_borrower) {
+			heap->pressure(heap->pressure_context);
+			vm_heap_collect(heap);
+		}
 		if (heap->live_bytes + size > heap->limit)
 			return NULL;
 	}
@@ -839,6 +845,22 @@ vm_heap_find_cell(
 
 	/* Succeeded: the word is inside a large cell. */
 	return heap_large_cell(large);
+}
+
+/*
+ * Sets what lets go of the cells the embedder keeps alive of its own (NULL:
+ * nothing) when an allocation would pass the limit after a collection; the
+ * heap collects again after it.  It runs inside the allocation and must not
+ * allocate from the heap or run script.
+ */
+void
+vm_heap_set_pressure(
+	struct vm_heap *heap,
+	vm_pressure pressure,
+	void *context)
+{
+	heap->pressure = pressure;
+	heap->pressure_context = context;
 }
 
 /*
