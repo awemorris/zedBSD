@@ -4699,6 +4699,14 @@ page_svg_decode(
 		svg = svg_find_root(&document->node, 0);
 	if (error == 0 && svg == NULL)
 		error = ENOTSUP;
+
+	/*
+	 * Its text is drawn with the page's fonts, which an image that arrives
+	 * before the first layout (a file, a data: URL, a cached one) would
+	 * otherwise be drawn without: opened here as the layout would open them.
+	 */
+	if (error == 0 && !page->text_open && page->font_paths != NULL)
+		(void)page_open_fonts(page, page->font_paths);
 	if (error == 0)
 		error = svg_image_render(page, svg, bitmap, width, height);
 	vm_heap_remove_root(page->heap, &root);
