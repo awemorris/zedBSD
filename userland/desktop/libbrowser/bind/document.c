@@ -30,6 +30,7 @@ static int document_close(struct vm_realm *realm, vm_value this_value, const vm_
 static int document_stream_open(struct bind_window *window);
 static int document_stream_finish(struct bind_window *window);
 static int document_stream_script(void *context, struct dom_element *script);
+static int document_stream_image(void *context, struct dom_element *image);
 static struct dom_element *document_html_child(const struct dom_document *document, int tag);
 static struct dom_node *document_find_title(const struct dom_document *document);
 static int document_element(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1016,6 +1017,7 @@ document_stream_open(
 	if (status != 0)
 		return status;
 	html_parser_set_script_hook(parser, document_stream_script, window);
+	html_parser_set_image_hook(parser, document_stream_image, window);
 	html_parser_destroy(window->document_parser);
 	window->document_parser = parser;
 	html_parser_transfer_ownership(parser);
@@ -1072,6 +1074,31 @@ document_stream_script(
 		return error;
 
 	/* Succeeded: the production parser hook executed the supported inline text. */
+	return 0;
+}
+
+/*
+ * Starts the load of an <img> the script-created parser inserted, so that its
+ * load or error event follows even when a script takes it out; only running
+ * out of memory stops the parse.
+ */
+static int
+document_stream_image(
+	void *context,
+	struct dom_element *image)
+{
+	struct bind_window *window;
+	int error;
+
+	/* The actual Window owns the parser; an image watched before is on its way. */
+	window = context;
+	if (image->image_watched || window->host.image == NULL)
+		return 0;
+	error = window->host.image(window->host.context, image, 0, NULL);
+	if (error == ENOMEM)
+		return error;
+
+	/* Succeeded: the image is loaded, on its way, or fails on its own. */
 	return 0;
 }
 
@@ -2267,10 +2294,12 @@ document_import_node(
 	if (status != 0)
 		return status;
 
-	/* The copy belongs to this document, and its object is made. */
+	/* The copy belongs to this document, its images start loading, and its object is made. */
 	status = 0;
 	if (clone->document != document)
 		status = dom_adopt(document, clone);
+	if (status == 0)
+		status = bind_images_adopted(clone);
 	if (status == 0)
 		status = bind_wrap(bind_window_of(realm), clone, result);
 	vm_heap_remove_root(realm->heap, &clone_root);
@@ -2292,6 +2321,7 @@ document_adopt_node(
 {
 	struct dom_document *document;
 	struct dom_node *node;
+	struct dom_node *walk;
 	struct dom_attr *attr;
 	struct vm_cell *node_root;
 	int status;
@@ -2335,6 +2365,13 @@ document_adopt_node(
 			status = dom_adopt(document, node);
 	} else if (status == 0) {
 		status = bind_adopt_with_removal(realm, &document->node, node);
+	}
+
+	/* A node that joined the document is no longer of a template's contents, and its images start loading. */
+	if (status == 0 && (node->type != DOM_DOCUMENT_FRAGMENT || dom_fragment_host(node) == NULL)) {
+		for (walk = node; walk != NULL; walk = dom_shadow_following(walk, node))
+			walk->flags &= (uint16_t)~DOM_NODE_TEMPLATE_INERT;
+		status = bind_images_adopted(node);
 	}
 	vm_heap_remove_root(realm->heap, &node_root);
 	if (status != 0)
