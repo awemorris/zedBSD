@@ -2,7 +2,7 @@
 """Compiles browser's shaders and writes userland/desktop/libbrowser/paint/shaders.h.
 
 The build uses the checked-in header, so no shader compiler is needed to
-build browser; run this (with glslc and spirv-val on PATH) after
+build browser; run this (with glslc, spirv-opt and spirv-val on PATH) after
 changing a shader.  The same way as files/shaders/regenerate.py.
 Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 """
