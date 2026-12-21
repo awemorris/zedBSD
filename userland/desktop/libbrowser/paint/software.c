@@ -2034,6 +2034,10 @@ software_rect(
 	float bottom;
 	float coverage_x;
 	float coverage_y;
+	uint32_t *row;
+	int opaque;
+	int inner_x;
+	int inner_end;
 	int first_x;
 	int last_x;
 	int first_y;
@@ -2071,9 +2075,33 @@ software_rect(
 	if (last_y > bitmap->height)
 		last_y = bitmap->height;
 
+	/*
+	 * An opaque color without the clips' corners gives a pixel wholly
+	 * inside the rectangle the color itself (the blend of a whole coverage
+	 * of alpha 255 is exactly the color), so those pixels are stored
+	 * outright: the columns [inner_x, inner_end) of a row wholly inside.
+	 */
+	opaque = (item->color >> 24) == 255U && clip->round_count == 0;
+	inner_x = (int)ceilf(left);
+	inner_end = (int)floorf(right);
+	if (inner_x < first_x)
+		inner_x = first_x;
+	if (inner_end > last_x)
+		inner_end = last_x;
+
 	/* Each pixel takes the color by the share of its square the rectangle covers (and the clips' corners leave). */
 	for (y = first_y; y < last_y; y++) {
 		coverage_y = software_overlap(top, bottom, y);
+		if (opaque && coverage_y >= 1.0f && inner_x < inner_end) {
+			for (x = first_x; x < inner_x; x++)
+				software_blend(bitmap, x, y, item->color, software_overlap(left, right, x), 1);
+			row = &bitmap->pixels[(size_t)y * (size_t)bitmap->width];
+			for (x = inner_x; x < inner_end; x++)
+				row[x] = item->color;
+			for (x = inner_end; x < last_x; x++)
+				software_blend(bitmap, x, y, item->color, software_overlap(left, right, x), 1);
+			continue;
+		}
 		for (x = first_x; x < last_x; x++) {
 			coverage_x = software_overlap(left, right, x);
 			if (clip->round_count > 0)
