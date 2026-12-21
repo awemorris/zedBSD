@@ -924,8 +924,8 @@
     ['navigate', 'navigatesuccess', 'navigateerror', 'currententrychange'].forEach(function (type) { handlerAttribute(Navigation.prototype, type); });
     tag(Navigation, 'Navigation');
 
-    // history.go() of the top-level page when its frames pushed entries: the latest step is undone (or redone) in its frame, or
-    // in the page itself for a step of its own push.  The steps are kept here, where no page's script reaches them: steps 0 to
+    // history.go() of the top-level page when its frames pushed entries: the steps are undone (or done again) in their frames, and
+    // in the page itself for the steps of its own pushes.  The steps are kept here, where no page's script reaches them: steps 0 to
     // jointLength - 1 of a null-prototype object (nothing of the page's built-ins is called on them), jointPos of them done, in
     // the order they were made.  Like a browser's session history it keeps the latest JOINT_MAX; jointBase is the number of the
     // page's own entries before the first step kept, so that the page's own steps done are always the entries it is at.
@@ -965,21 +965,29 @@
       while (own > current && jointPos > 0) if (jointSteps[--jointPos].frame === null) own--;
       while (own < current && jointPos < jointLength) if (jointSteps[jointPos++].frame === null) own++;
     }
-    // Whether the step is of a frame, which it was asked to undo or do again; false for the page's own, which the caller traverses.
-    function jointGo(delta) {
-      var step, key;
-      if (delta < 0 && jointPos > 0) step = jointSteps[--jointPos];
-      else if (delta > 0 && jointPos < jointLength) step = jointSteps[jointPos++];
-      else return false;
-      if (step.frame === null) return false;
-      key = delta < 0 ? step.prev : step.key;
-      SET_TIMEOUT(function () { native.jointTraverse(step.frame, key); }, 0);
-      return true;
+    // The traversal of a frame's window to its entry of handle key, a step of the joint session history undone or done again.
+    function jointTraverseLater(frame, key) {
+      SET_TIMEOUT(function () { native.jointTraverse(frame, key); }, 0);
     }
-    // Steps this window's joint session history by delta (only the latest step of a frame is undone or done again).
+    // Steps this window's joint session history by delta: |delta| steps are undone (or done again), each frame going to the entry
+    // before the oldest of its steps undone (or to that of the newest of its steps done again), and the page itself by as many of
+    // its own entries as its steps among them and those beyond the steps kept.  A delta out of range moves nothing.
     function goJoint(delta) {
-      if (jointGo(delta)) return;
-      traverse(function () { return entries[current + delta] || null; });
+      var back = delta < 0, left = back ? -delta : delta, pos = jointPos, own = 0, n = 0, step, i;
+      var frames = OBJECT_CREATE(null), keys = OBJECT_CREATE(null);
+      while (left > 0 && (back ? pos > 0 : pos < jointLength)) {
+        step = back ? jointSteps[--pos] : jointSteps[pos++];
+        left--;
+        if (step.frame === null) { own++; continue; }
+        for (i = 0; i < n; i++) if (frames[i] === step.frame) break;
+        if (i === n) frames[n++] = step.frame;
+        keys[i] = back ? step.prev : step.key;
+      }
+      own = back ? -(own + left) : own + left;
+      if (current + own < 0 || current + own >= entries.length) return;
+      jointPos = pos;
+      for (i = 0; i < n; i++) jointTraverseLater(frames[i], keys[i]);
+      if (own !== 0) traverse(function () { return entries[current + own] || null; });
     }
     // The natives call this: (0, frame, prev, key) in a top-level window for a step one of its frames made, (1, handle) in a
     // frame for a step its top-level window undoes or does again (the entry may be of another origin), (2) in a top-level window
