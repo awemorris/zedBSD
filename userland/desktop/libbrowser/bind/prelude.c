@@ -2471,7 +2471,7 @@ prelude_frame_find(
 
 /*
  * windowNavigate(w, url, replace): navigates the window w (one of this agent that this window's restricted views show)
- * to url, read against this window's document's URL, as the window whose script asked does through w's location: its
+ * to url, read against the asking window's document's base URL, as that window's script does through w's location: its
  * href set, its replace(), or the window's location set.  Gives -1 for a url that is no URL, the refusal
  * (BIND_NAVIGATION_REFUSED_*) when that window may not navigate w, else 0: w is asked to load the place as a
  * navigation its own script did not start, so that nothing of w runs and its navigate event does not fire.  A
@@ -2489,7 +2489,7 @@ prelude_window_navigate(
 	struct bind_window *target;
 	struct bind_window *source;
 	struct wb_buffer text;
-	struct wb_buffer base;
+	struct wb_buffer page;
 	struct wb_buffer href;
 	struct wb_buffer origin;
 	struct wb_buffer url;
@@ -2524,9 +2524,9 @@ prelude_window_navigate(
 	if (source->detached)
 		return 0;
 
-	/* The place, read against the asking window's document's URL. */
+	/* The place, read against the asking window's document's base URL (its first HTML <base href>, or its URL). */
 	wb_buffer_init(&text);
-	wb_buffer_init(&base);
+	wb_buffer_init(&page);
 	wb_buffer_init(&href);
 	wb_buffer_init(&origin);
 	wb_buffer_init(&url);
@@ -2537,9 +2537,9 @@ prelude_window_navigate(
 	if (status == 0 && !present)
 		status = EINVAL;
 	if (status == 0)
-		status = bind_document_url(source->document, 1, &base);
+		status = bind_document_url(source->document, 1, &page);
 	if (status == 0)
-		status = net_url_parse(wb_buffer_string(&base), base.length, NULL, &base_url);
+		status = bind_reflection_base(source->document, &base_url);
 	if (status == 0)
 		status = net_url_parse(wb_buffer_string(&text), text.length, &base_url, &place);
 	if (status == 0)
@@ -2590,7 +2590,7 @@ prelude_window_navigate(
 
 	/* Allowed: a javascript: URL, and a local file for a page that is not one, still navigate nowhere. */
 	if (status == 0 && (strncmp(wb_buffer_string(&href), "javascript:", 11) == 0 ||
-	    (strncmp(wb_buffer_string(&href), "file:", 5) == 0 && strncmp(wb_buffer_string(&base), "file:", 5) != 0)))
+	    (strncmp(wb_buffer_string(&href), "file:", 5) == 0 && strncmp(wb_buffer_string(&page), "file:", 5) != 0)))
 		goto done;
 	if (status == 0)
 		status = bind_window_referrer_url(source, &referrer);
@@ -2603,7 +2603,7 @@ done:
 	net_url_release(&place);
 	net_url_release(&base_url);
 	wb_buffer_release(&text);
-	wb_buffer_release(&base);
+	wb_buffer_release(&page);
 	wb_buffer_release(&href);
 	wb_buffer_release(&origin);
 	wb_buffer_release(&url);
