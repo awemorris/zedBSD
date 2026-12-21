@@ -600,7 +600,10 @@ global_run_eval(
 	if (caller != NULL)
 		function->scope = caller->scope;
 
-	/* The code belongs to the script that is running, marked as made at run time (when none is known: no URL and no trust). */
+	/*
+	 * The code belongs to the script that is running, marked as made at run time.  When none is known it has no URL and no
+	 * trust, and is no script's: the incumbent is looked for past it, as it is past code a script did not make.
+	 */
 	parent = vm_script_source_of(caller != NULL ? caller->source : vm_running_source(realm));
 	if (parent == NULL && caller == NULL && realm->caller != NULL && realm->caller != realm)
 		parent = vm_script_source_of(vm_running_source(realm->caller));
@@ -610,9 +613,9 @@ global_run_eval(
 		return status;
 	if (parent != NULL)
 		made = vm_script_source_create(realm->heap, parent->url, parent->base,
-		    VM_SOURCE_DYNAMIC | (parent->flags & (VM_SOURCE_MUTED | VM_SOURCE_CSP_TRUSTED)));
+		    VM_SOURCE_DYNAMIC | (parent->flags & (VM_SOURCE_MUTED | VM_SOURCE_CSP_TRUSTED | VM_SOURCE_NO_SCRIPT)));
 	else
-		made = vm_script_source_create(realm->heap, NULL, NULL, VM_SOURCE_DYNAMIC);
+		made = vm_script_source_create(realm->heap, NULL, NULL, VM_SOURCE_DYNAMIC | VM_SOURCE_NO_SCRIPT);
 	vm_heap_remove_root(realm->heap, &root);
 	if (made == NULL)
 		return ENOMEM;

@@ -642,7 +642,7 @@ module_source(
 	struct vm_realm *realm;
 	size_t index;
 
-	/* An inline module's root has no URL of its own; one a policy trusts is named by the document's URL so that it can say it is trusted. */
+	/* An inline module's root has no URL of its own: it is named by the document's URL, and is trusted when a policy let in the script that loads it. */
 	m = context;
 	realm = modules_realm(m);
 	*source = VM_VALUE_UNDEFINED;

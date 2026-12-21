@@ -381,14 +381,17 @@ vm_running_source(
 
 /*
  * Finds the innermost frame of a page's script on the stack of any realm of the heap: the first one, from the innermost
- * run out, whose code is not the browser's own (VM_CODE_BROWSER).  Returns its function and the realm of its run, or NULL
- * when no such frame is on the stack since the callback that is running began.
+ * run out, whose code is not the browser's own (VM_CODE_BROWSER).  For the incumbent realm (for_realm), a frame of code
+ * that is no script's (VM_SOURCE_NO_SCRIPT) is gone past as well; for the source, it is the one found.  Returns its
+ * function and the realm of its run, or NULL when no such frame is on the stack since the callback that is running began.
  */
 static struct vm_function *
 interpreter_incumbent_frame(
 	const struct vm_heap *heap,
+	int for_realm,
 	struct vm_realm **frame_realm)
 {
+	const struct vm_script_source *script;
 	const struct interpreter *run;
 	struct vm_function *function;
 	uint32_t base;
@@ -400,8 +403,11 @@ interpreter_incumbent_frame(
 		for (;;) {
 			function = interpreter_function(run->realm, base);
 			if (function->code == NULL || (function->code->flags & VM_CODE_BROWSER) == 0U) {
-				*frame_realm = run->realm;
-				return function;
+				script = for_realm ? vm_script_source_of(function->source) : NULL;
+				if (script == NULL || (script->flags & VM_SOURCE_NO_SCRIPT) == 0U) {
+					*frame_realm = run->realm;
+					return function;
+				}
 			}
 			caller = (uint32_t)run->realm->stack[base + FRAME_CALLER];
 			if (caller == 0U)
@@ -417,8 +423,8 @@ interpreter_incumbent_frame(
 
 /*
  * Tells the incumbent realm (HTML's incumbent settings object): the realm of the innermost frame of a page's script
- * (code that is not the browser's own) on the stack of any realm of the heap, else the realm of the script that queued
- * the callback that is running, else NULL.
+ * (code that is not the browser's own, nor eval's code that is no script's) on the stack of any realm of the heap, else
+ * the realm of the script that queued the callback that is running, else NULL.
  */
 struct vm_realm *
 vm_incumbent_realm(
@@ -428,7 +434,7 @@ vm_incumbent_realm(
 	struct vm_realm *frame_realm;
 
 	/* The page's frame, if any. */
-	function = interpreter_incumbent_frame(heap, &frame_realm);
+	function = interpreter_incumbent_frame(heap, 1, &frame_realm);
 	if (function != NULL)
 		return function->realm != NULL ? function->realm : frame_realm;
 
@@ -438,8 +444,8 @@ vm_incumbent_realm(
 
 /*
  * Tells the source metadata (an opaque value, as function->source is) of the innermost frame of a page's script on the
- * stack of any realm of the heap, the one vm_incumbent_realm takes its realm from.  It is undefined when that frame has
- * none, and when no page's script runs: what imports from there has no trust.
+ * stack of any realm of the heap; a frame of code that is no script's is not gone past, so what it imports has no trust.
+ * It is undefined when that frame has none, and when no page's script runs: what imports from there has no trust.
  */
 vm_value
 vm_incumbent_source(
@@ -449,7 +455,7 @@ vm_incumbent_source(
 	struct vm_realm *frame_realm;
 
 	/* The page's frame, if any. */
-	function = interpreter_incumbent_frame(heap, &frame_realm);
+	function = interpreter_incumbent_frame(heap, 0, &frame_realm);
 	if (function != NULL)
 		return function->source;
 

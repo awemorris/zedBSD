@@ -634,6 +634,12 @@ struct vm_function {
 #define VM_SOURCE_CSP_TRUSTED	0x4U
 
 /*
+ * The code is no script's (eval's code when no script is known to have made it): it does not stand for its realm as the
+ * incumbent, so the one that is looked for goes on past it, out to the frame that called it.
+ */
+#define VM_SOURCE_NO_SCRIPT	0x8U
+
+/*
  * The metadata of the script a function was made in (a classic script, an
  * event handler, code made at run time).
  *
