@@ -108,6 +108,7 @@ static int page_list_work(void *argument);
 static int page_paint_work(void *argument);
 static int page_sticky_work(void *argument);
 static void page_animations_sync(struct page *page);
+static void page_transition_cache_release(struct page *page);
 static int page_load_xhtml(struct page *page, const unsigned char *bytes, size_t length);
 static int page_xhtml_inline_scripts(struct page *page);
 static int page_xhtml_script_eligible(const struct dom_node *node, const struct dom_document *document);
@@ -281,6 +282,7 @@ page_destroy(
 		text_system_close(&page->text);
 	page_media_release(page);
 	page_images_release(page);
+	page_transition_cache_release(page);
 	page_cache_report(page);
 	page_autofocus_release(page);
 	if (page->document != NULL) {
@@ -2104,168 +2106,476 @@ page_animations_walk(
 	}
 }
 
-/* Counts the items of a comma-separated list of a transition longhand. */
-static size_t
-page_transition_count(
-	const struct vm_string *list)
-{
-	size_t index;
-	size_t count;
+/* The most items of a transition longhand, the longest name of one, the entries one element's transition makes, and the plans kept. */
+#define PAGE_TRANSITION_ITEMS	32U
+#define PAGE_TRANSITION_NAME	40U
+#define PAGE_TRANSITION_ENTRIES	64U
+#define PAGE_TRANSITION_SLOTS	64U
+#define PAGE_TRANSITION_PROBES	4U
+#define PAGE_TRANSITION_ALL	19U
 
-	if (list == NULL || list->length == 0U)
-		return 0U;
-	count = 1U;
-	for (index = 0; index < list->length; index++) {
-		if (vm_string_at(list, index) == ',')
-			count++;
-	}
-	return count;
+/* One property of a transition: its name (the engine's table has it), its number (bind_computed_property's), and the delay and the duration in milliseconds. */
+struct page_transition_entry {
+	int property;
+	double delay;
+	double duration;
+	const char *name;
+};
+
+/* What the three longhands of a transition (the lists of a style) make: read once, then used by every element that has the same lists. */
+struct page_transition_plan {
+	const struct vm_string *properties;
+	const struct vm_string *durations;
+	const struct vm_string *delays;
+	int used;
+	size_t count;
+	struct page_transition_entry *entries;
+};
+
+/*
+ * The plans of a page, found by the three lists of a style (the lists are atoms, which the heap never frees or gives to another
+ * string, so the same pointers are the same lists), and the properties "all" stands for.  They are kept while the page's document is
+ * the one they were read for.
+ */
+struct page_transition_cache {
+	const struct dom_document *document;
+	size_t all_count;
+	int all_properties[PAGE_TRANSITION_ALL];
+	const char *all_names[PAGE_TRANSITION_ALL];
+	struct page_transition_plan plans[PAGE_TRANSITION_SLOTS];
+};
+
+/* The pass of the layouts being reported. */
+struct page_transition_pass {
+	struct page *page;
+	uint32_t number;
+	struct page_transition_cache *cache;
+};
+
+/* The entries being made for a plan. */
+struct page_transition_build {
+	const struct page_transition_cache *cache;
+	size_t count;
+	struct page_transition_entry entries[PAGE_TRANSITION_ENTRIES];
+};
+
+/* Frees the entries of a plan. */
+static void
+page_transition_plan_clear(
+	struct page_transition_plan *plan)
+{
+	free(plan->entries);
+	plan->entries = NULL;
+	plan->count = 0U;
+	plan->used = 0;
 }
 
-/* Copies an item (by its number; past the last the list repeats) of the list as ASCII, without the whitespace around it. */
-static int
-page_transition_item(
+/* Frees the plans of a page. */
+static void
+page_transition_cache_release(
+	struct page *page)
+{
+	size_t index;
+
+	if (page->transition_cache == NULL)
+		return;
+	for (index = 0; index < PAGE_TRANSITION_SLOTS; index++)
+		page_transition_plan_clear(&page->transition_cache->plans[index]);
+	free(page->transition_cache);
+	page->transition_cache = NULL;
+}
+
+/* Gives the plans of a page (made on the first use, and emptied when the document is another one); NULL when there is no memory. */
+static struct page_transition_cache *
+page_transition_cache_of(
+	struct page *page)
+{
+	static const char *const everything[PAGE_TRANSITION_ALL] = {
+		"opacity", "transform", "color", "background-color", "visibility", "width", "height", "top", "right", "bottom", "left",
+		"margin-top", "margin-right", "margin-bottom", "margin-left", "padding-top", "padding-right", "padding-bottom", "padding-left"
+	};
+	struct page_transition_cache *cache;
+	const char *name;
+	size_t index;
+	int property;
+
+	cache = page->transition_cache;
+	if (cache == NULL) {
+		cache = calloc(1, sizeof(*cache));
+		if (cache == NULL)
+			return NULL;
+		for (index = 0; index < PAGE_TRANSITION_ALL; index++) {
+			name = NULL;
+			property = bind_computed_property(everything[index], &name);
+			if (property < 0)
+				continue;
+			cache->all_properties[cache->all_count] = property;
+			cache->all_names[cache->all_count++] = name;
+		}
+		cache->document = page->document;
+		page->transition_cache = cache;
+	}
+	if (cache->document != page->document) {
+		for (index = 0; index < PAGE_TRANSITION_SLOTS; index++)
+			page_transition_plan_clear(&cache->plans[index]);
+		cache->document = page->document;
+	}
+	return cache;
+}
+
+/* Splits a comma-separated list of a transition longhand into its items as ASCII, without the whitespace around them; gives how many. */
+static size_t
+page_transition_split(
 	const struct vm_string *list,
-	size_t number,
-	char *text,
-	size_t size)
+	char items[][PAGE_TRANSITION_NAME])
 {
 	size_t index;
 	size_t current;
 	size_t used;
 	uint16_t unit;
 
-	if (page_transition_count(list) == 0U)
-		return 0;
-	number %= page_transition_count(list);
+	if (list == NULL || list->length == 0U)
+		return 0U;
 	current = 0U;
 	used = 0U;
+	items[0][0] = '\0';
 	for (index = 0; index < list->length; index++) {
 		unit = vm_string_at(list, index);
 		if (unit == ',') {
+			if (current + 1U >= PAGE_TRANSITION_ITEMS)
+				return current + 1U;
 			current++;
+			used = 0U;
+			items[current][0] = '\0';
 			continue;
 		}
-		if (current != number || unit == ' ' || unit > 0x7eU)
+		if (unit == ' ' || unit > 0x7eU || used + 1U >= PAGE_TRANSITION_NAME)
 			continue;
-		if (used + 1U >= size)
-			return 0;
-		text[used++] = (char)unit;
+		items[current][used++] = (char)unit;
+		items[current][used] = '\0';
 	}
-	text[used] = '\0';
-	return used > 0U;
+	return current + 1U;
 }
 
-/* Reads a time of a list (by the item's number) in seconds; the default when the list has none. */
+/* Reads a time of an item in milliseconds; the fallback when it has none. */
 static double
 page_transition_time(
-	const struct vm_string *list,
-	size_t number,
+	const char *text,
 	double fallback)
 {
-	char text[32];
 	char *end;
 	double value;
 
-	if (list == NULL || !page_transition_item(list, number, text, sizeof(text)))
-		return fallback;
 	value = strtod(text, &end);
 	if (end == text)
 		return fallback;
 	if (end[0] == 'm' && end[1] == 's')
-		value /= 1000.0;
-	return value;
+		return value;
+	return value * 1000.0;
 }
 
-/* Tells the prelude the key of one property of an element that has a transition (a name the engine does not report has none). */
+/* Adds an entry of a property the engine reports. */
 static void
-page_transition_property(
-	struct page *page,
-	const struct layout_box *box,
+page_transition_add_entry(
+	struct page_transition_build *build,
+	int property,
 	const char *name,
 	double delay,
 	double duration)
 {
-	double key;
+	struct page_transition_entry *entry;
 
-	if (bind_computed_key(box->style, name, &key))
-		bind_transition_sync(page->window, 1, (struct dom_element *)box->node, name, key, delay * 1000.0, duration * 1000.0);
+	if (build->count >= PAGE_TRANSITION_ENTRIES)
+		return;
+	entry = &build->entries[build->count++];
+	entry->property = property;
+	entry->delay = delay;
+	entry->duration = duration;
+	entry->name = name;
 }
 
-/* Tells the prelude the properties of an element's transition (the longhands a name stands for: all, margin and padding give theirs). */
+/* Adds the entry of a property name (a name the engine does not report has none). */
 static void
-page_transition_names(
-	struct page *page,
-	const struct layout_box *box,
+page_transition_add(
+	struct page_transition_build *build,
 	const char *name,
 	double delay,
 	double duration)
 {
-	static const char *const everything[] = {
-		"opacity", "transform", "color", "background-color", "visibility", "width", "height", "top", "right", "bottom", "left",
-		"margin-top", "margin-right", "margin-bottom", "margin-left", "padding-top", "padding-right", "padding-bottom", "padding-left", NULL
-	};
+	const char *canonical;
+	int property;
+
+	canonical = NULL;
+	property = bind_computed_property(name, &canonical);
+	if (property < 0)
+		return;
+	page_transition_add_entry(build, property, canonical, delay, duration);
+}
+
+/* Adds the entries of a property name of a transition (the longhands a name stands for: all, margin and padding give theirs). */
+static void
+page_transition_expand(
+	struct page_transition_build *build,
+	const char *name,
+	double delay,
+	double duration)
+{
 	static const char *const sides[] = { "top", "right", "bottom", "left" };
-	char longhand[32];
+	char longhand[PAGE_TRANSITION_NAME + 16U];
 	size_t index;
 
-	if (strcmp(name, "none") == 0)
+	if (name[0] == '\0' || strcmp(name, "none") == 0)
 		return;
 	if (strcmp(name, "all") == 0) {
-		for (index = 0; everything[index] != NULL; index++)
-			page_transition_property(page, box, everything[index], delay, duration);
+		for (index = 0; index < build->cache->all_count; index++)
+			page_transition_add_entry(build, build->cache->all_properties[index], build->cache->all_names[index], delay, duration);
 		return;
 	}
 	if (strcmp(name, "margin") == 0 || strcmp(name, "padding") == 0) {
 		for (index = 0; index < 4U; index++) {
 			snprintf(longhand, sizeof(longhand), "%s-%s", name, sides[index]);
-			page_transition_property(page, box, longhand, delay, duration);
+			page_transition_add(build, longhand, delay, duration);
 		}
 		return;
 	}
-	page_transition_property(page, box, name, delay, duration);
+	page_transition_add(build, name, delay, duration);
 }
 
-/*
- * Tells the prelude which properties of the boxes have a transition (a duration and a delay that make a positive time), with a key of
- * each one's value now; the prelude starts the transition events when a key changes.
- */
-static void
-page_transitions_walk(
-	struct page *page,
-	const struct layout_box *box,
-	int depth)
+/* Reads the three lists of a style into a plan: the properties with a duration and a delay that make a positive time.  Gives ENOMEM when it cannot keep them. */
+static int
+page_transition_read(
+	const struct page_transition_cache *cache,
+	struct page_transition_plan *plan,
+	const struct css_style *style)
 {
-	const struct layout_box *child;
-	char name[64];
+	char properties[PAGE_TRANSITION_ITEMS][PAGE_TRANSITION_NAME];
+	char durations[PAGE_TRANSITION_ITEMS][PAGE_TRANSITION_NAME];
+	char delays[PAGE_TRANSITION_ITEMS][PAGE_TRANSITION_NAME];
+	struct page_transition_build build;
+	size_t property_count;
+	size_t duration_count;
+	size_t delay_count;
 	size_t count;
 	size_t index;
-	size_t durations;
 	double duration;
 	double delay;
 
+	build.cache = cache;
+	build.count = 0U;
+	property_count = page_transition_split(style->transition_property, properties);
+	duration_count = page_transition_split(style->transition_duration, durations);
+	delay_count = page_transition_split(style->transition_delay, delays);
+	count = style->transition_property == NULL ? 1U : property_count;
+	if (duration_count == 0U)
+		count = 0U;
+	for (index = 0; index < count; index++) {
+		duration = page_transition_time(durations[index % duration_count], 0.0);
+		delay = delay_count == 0U ? 0.0 : page_transition_time(delays[index % delay_count], 0.0);
+		if (duration < 0.0 || duration + delay <= 0.0)
+			continue;
+		page_transition_expand(&build, style->transition_property == NULL ? "all" : properties[index], delay, duration);
+	}
+	plan->entries = NULL;
+	if (build.count != 0U) {
+		plan->entries = malloc(build.count * sizeof(*plan->entries));
+		if (plan->entries == NULL) {
+			plan->count = 0U;
+			return ENOMEM;
+		}
+		memcpy(plan->entries, build.entries, build.count * sizeof(*plan->entries));
+	}
+	plan->count = build.count;
+	plan->properties = style->transition_property;
+	plan->durations = style->transition_duration;
+	plan->delays = style->transition_delay;
+	plan->used = 1;
+	return 0;
+}
+
+/* Mixes the three lists of a style into the slot the search of its plan starts at. */
+static size_t
+page_transition_slot(
+	const struct css_style *style)
+{
+	uint64_t hash;
+
+	hash = (uint64_t)(uintptr_t)style->transition_property;
+	hash = (hash ^ (hash >> 29)) * 0x9e3779b97f4a7c15ULL + (uint64_t)(uintptr_t)style->transition_duration;
+	hash = (hash ^ (hash >> 29)) * 0x9e3779b97f4a7c15ULL + (uint64_t)(uintptr_t)style->transition_delay;
+	hash = (hash ^ (hash >> 32)) * 0xbf58476d1ce4e5b9ULL;
+	return (size_t)((hash >> 32) % PAGE_TRANSITION_SLOTS);
+}
+
+/* Finds the plan of the lists of a style: the one kept, or a new one (it replaces the first of the slots the search tried when none is free).  Gives ENOMEM when it cannot. */
+static int
+page_transition_plan(
+	struct page_transition_cache *cache,
+	const struct css_style *style,
+	const struct page_transition_plan **found)
+{
+	struct page_transition_plan *plan;
+	struct page_transition_plan *spare;
+	size_t base;
+	size_t index;
+
+	base = page_transition_slot(style);
+	spare = NULL;
+	for (index = 0; index < PAGE_TRANSITION_PROBES; index++) {
+		plan = &cache->plans[(base + index) % PAGE_TRANSITION_SLOTS];
+		if (!plan->used) {
+			if (spare == NULL)
+				spare = plan;
+			continue;
+		}
+		if (plan->properties == style->transition_property && plan->durations == style->transition_duration &&
+		    plan->delays == style->transition_delay) {
+			*found = plan;
+			return 0;
+		}
+	}
+	if (spare == NULL) {
+		spare = &cache->plans[base];
+		page_transition_plan_clear(spare);
+	}
+	if (page_transition_read(cache, spare, style) != 0)
+		return ENOMEM;
+	*found = spare;
+	return 0;
+}
+
+/* Finds the record of a property of an element, or makes it (NULL when it cannot). */
+static struct dom_transition_record *
+page_transition_record(
+	struct dom_element *element,
+	int property,
+	int *added)
+{
+	struct dom_transition_record *grown;
+	size_t index;
+	size_t capacity;
+
+	*added = 0;
+	for (index = 0; index < element->transition_count; index++) {
+		if (element->transitions[index].property == property)
+			return &element->transitions[index];
+	}
+	if (element->transition_count == element->transition_capacity) {
+		capacity = element->transition_capacity == 0U ? 8U : element->transition_capacity * 2U;
+		grown = realloc(element->transitions, capacity * sizeof(*grown));
+		if (grown == NULL)
+			return NULL;
+		element->transitions = grown;
+		element->transition_capacity = capacity;
+	}
+	*added = 1;
+	element->transitions[element->transition_count].property = property;
+	element->transitions[element->transition_count].pass = 0U;
+	element->transitions[element->transition_count].key = 0.0;
+	return &element->transitions[element->transition_count++];
+}
+
+/* Drops the records the pass did not report (the properties that no longer have a transition). */
+static void
+page_transition_forget(
+	struct dom_element *element,
+	uint32_t pass)
+{
+	size_t index;
+	size_t kept;
+
+	kept = 0U;
+	for (index = 0; index < element->transition_count; index++) {
+		if (element->transitions[index].pass == pass)
+			element->transitions[kept++] = element->transitions[index];
+	}
+	element->transition_count = kept;
+	if (kept == 0U) {
+		free(element->transitions);
+		element->transitions = NULL;
+		element->transition_capacity = 0U;
+	}
+}
+
+/*
+ * Reports the properties of one box's transition: a property that was reported by the pass before and has another value now starts its
+ * events; the others are only remembered.  Gives the status of the prelude's call, or ENOMEM when a record cannot be kept.
+ */
+static int
+page_transition_report(
+	struct page_transition_pass *pass,
+	const struct layout_box *box,
+	const struct page_transition_plan *plan)
+{
+	const struct page_transition_entry *entry;
+	struct dom_transition_record *record;
+	struct dom_element *element;
+	size_t index;
+	double key;
+	int added;
+	int changed;
+	int status;
+
+	element = (struct dom_element *)box->node;
+	for (index = 0; index < plan->count; index++) {
+		entry = &plan->entries[index];
+		if (!bind_computed_key(box->style, entry->property, &key))
+			continue;
+		record = page_transition_record(element, entry->property, &added);
+		if (record == NULL)
+			return ENOMEM;
+		if (record->pass == pass->number)
+			continue;
+
+		/* The record is written before the call: the prelude's code runs in it. */
+		changed = !added && record->pass + 1U == pass->number && record->key != key;
+		record->key = key;
+		record->pass = pass->number;
+		if (!changed)
+			continue;
+		status = bind_transition_start(pass->page->window, element, entry->name, entry->property, entry->delay, entry->duration);
+		if (status != 0)
+			return status;
+	}
+	page_transition_forget(element, pass->number);
+	return 0;
+}
+
+/*
+ * Reports the boxes that have a transition (a duration and a delay that make a positive time) to the prelude, which starts the events of
+ * a property whose value changed.  Stops at a status the prelude's call gave (the page ended, or no memory).
+ */
+static int
+page_transitions_walk(
+	struct page_transition_pass *pass,
+	const struct layout_box *box,
+	int depth)
+{
+	const struct page_transition_plan *plan;
+	const struct layout_box *child;
+	struct dom_element *element;
+	int status;
+
 	if (depth > LAYOUT_DEPTH_MAX)
-		return;
+		return 0;
 	for (child = box; child != NULL; child = child->next) {
-		if (child->node != NULL && child->node->type == DOM_ELEMENT && !child->vt_tree && child->continuation == 0 &&
-		    child->style->transition_duration != NULL) {
-			durations = page_transition_count(child->style->transition_duration);
-			count = child->style->transition_property == NULL ? 1U : page_transition_count(child->style->transition_property);
-			if (durations == 0U)
-				count = 0U;
-			for (index = 0; index < count; index++) {
-				duration = page_transition_time(child->style->transition_duration, index, 0.0);
-				delay = page_transition_time(child->style->transition_delay, index, 0.0);
-				if (duration < 0.0 || duration + delay <= 0.0)
-					continue;
-				if (child->style->transition_property == NULL)
-					page_transition_names(page, child, "all", delay, duration);
-				else if (page_transition_item(child->style->transition_property, index, name, sizeof(name)))
-					page_transition_names(page, child, name, delay, duration);
+		if (child->node != NULL && child->node->type == DOM_ELEMENT && !child->vt_tree && child->continuation == 0) {
+			element = (struct dom_element *)child->node;
+			if (child->style->transition_duration != NULL) {
+				status = page_transition_plan(pass->cache, child->style, &plan);
+				if (status == 0)
+					status = page_transition_report(pass, child, plan);
+				if (status != 0)
+					return status;
+			} else if (element->transition_count != 0U) {
+				/* Another box of the element may have reported in this pass. */
+				page_transition_forget(element, pass->number);
 			}
 		}
-		page_transitions_walk(page, child->first_child, depth + 1);
+		status = page_transitions_walk(pass, child->first_child, depth + 1);
+		if (status != 0)
+			return status;
 	}
+	return 0;
 }
 
 /* Starts and stops the animation and transition events for the elements the layout shows animated. */
@@ -2273,14 +2583,22 @@ static void
 page_animations_sync(
 	struct page *page)
 {
+	struct page_transition_pass pass;
+
 	if (page->css == NULL || page->layout.root == NULL)
 		return;
 	bind_animation_sync(page->window, 0, NULL, NULL, 0.0, 0.0, 0.0);
 	page_animations_walk(page, page->layout.root, 0);
 	bind_animation_sync(page->window, 2, NULL, NULL, 0.0, 0.0, 0.0);
-	bind_transition_sync(page->window, 0, NULL, NULL, 0.0, 0.0, 0.0);
-	page_transitions_walk(page, page->layout.root, 0);
-	bind_transition_sync(page->window, 2, NULL, NULL, 0.0, 0.0, 0.0);
+	if (!bind_transition_enabled(page->window))
+		return;
+	pass.cache = page_transition_cache_of(page);
+	if (pass.cache == NULL)
+		return;
+	pass.page = page;
+	pass.number = bind_transition_begin(page->window);
+	if (page_transitions_walk(&pass, page->layout.root, 0) == 0)
+		bind_transition_end(page->window);
 }
 
 /*

@@ -105,6 +105,8 @@ static int prelude_callback_natives(struct vm_realm *realm, struct vm_object *na
 static int prelude_set_navigation_activation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_animation_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_transition_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_transition_live(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_transition_seen(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_media_matches(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_media_query_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_viewport_exact(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2632,7 +2634,7 @@ prelude_set_animation_hook(
 	return 0;
 }
 
-/* setTransitionHook(function): the function bind_transition_sync calls (op, element, property, key, delay, duration). */
+/* setTransitionHook(function): the function the transition events call (op, element, name, property, delay, duration). */
 static int
 prelude_set_transition_hook(
 	struct vm_realm *realm,
@@ -2916,18 +2918,33 @@ bind_animation_sync(
 	return bind_callback_status(window, status, "an animation event");
 }
 
+/* Whether the transition events are on (the prelude has its function, and the window is not gone). */
+int
+bind_transition_enabled(
+	const struct bind_window *window)
+{
+	return window->transition_hook != NULL && !window->detached;
+}
+
+/* Begins a pass of the layouts the transition events follow; gives its number (a property is reported again on the next one). */
+uint32_t
+bind_transition_begin(
+	struct bind_window *window)
+{
+	window->transition_pass++;
+	return window->transition_pass;
+}
+
 /*
- * Tells the prelude about the transitions of the elements after a layout: op 0 starts a round, 1 names a property of an element that
- * has a transition (its key: equal when the value is, and its delay and duration in milliseconds), 2 ends the round (the ones not
- * named are gone).  The prelude starts a transition when the key of a property it has seen changes.
+ * Tells the prelude a property of an element that has a transition changed its value since the pass before: its name and number, and
+ * the transition's delay and duration in milliseconds.
  */
 int
-bind_transition_sync(
+bind_transition_start(
 	struct bind_window *window,
-	int op,
 	struct dom_element *element,
-	const char *property,
-	double key,
+	const char *name,
+	int property,
 	double delay,
 	double duration)
 {
@@ -2937,26 +2954,96 @@ bind_transition_sync(
 	int status;
 
 	realm = window->realm;
-	if (window->transition_hook == NULL || window->detached)
+	if (!bind_transition_enabled(window))
 		return 0;
-	arguments[0] = vm_value_int32(op);
-	arguments[1] = VM_VALUE_UNDEFINED;
-	arguments[2] = VM_VALUE_UNDEFINED;
-	if (element != NULL) {
-		status = bind_wrap(window, &element->node, &arguments[1]);
-		if (status != 0)
-			return status;
-	}
-	if (property != NULL) {
-		status = bind_string(realm, property, &arguments[2]);
-		if (status != 0)
-			return status;
-	}
-	arguments[3] = vm_value_number(key);
+	arguments[0] = vm_value_int32(1);
+	status = bind_wrap(window, &element->node, &arguments[1]);
+	if (status != 0)
+		return status;
+	status = bind_string(realm, name, &arguments[2]);
+	if (status != 0)
+		return status;
+	arguments[3] = vm_value_int32(property);
 	arguments[4] = vm_value_number(delay);
 	arguments[5] = vm_value_number(duration);
 	status = vm_call(realm, vm_value_cell(window->transition_hook), VM_VALUE_UNDEFINED, arguments, 6, &returned);
 	return bind_callback_status(window, status, "a transition event");
+}
+
+/* Ends a pass: the prelude drops the running transitions of the properties the pass did not report (it is not called when none run). */
+int
+bind_transition_end(
+	struct bind_window *window)
+{
+	struct vm_realm *realm;
+	vm_value arguments[6];
+	vm_value returned;
+	int status;
+
+	realm = window->realm;
+	if (!bind_transition_enabled(window) || !window->transition_live)
+		return 0;
+	arguments[0] = vm_value_int32(2);
+	arguments[1] = VM_VALUE_UNDEFINED;
+	arguments[2] = VM_VALUE_UNDEFINED;
+	arguments[3] = VM_VALUE_UNDEFINED;
+	arguments[4] = VM_VALUE_UNDEFINED;
+	arguments[5] = VM_VALUE_UNDEFINED;
+	status = vm_call(realm, vm_value_cell(window->transition_hook), VM_VALUE_UNDEFINED, arguments, 6, &returned);
+	return bind_callback_status(window, status, "a transition event");
+}
+
+/* setTransitionLive(on): whether the prelude has transitions running (the pass ends call it only then). */
+static int
+prelude_set_transition_live(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	bind_window_of(realm)->transition_live = vm_to_boolean(js_argument(args, count, 0)) ? 1 : 0;
+	return 0;
+}
+
+/* transitionSeen(element, property): whether the pass now reported the property (a number) of the element. */
+static int
+prelude_transition_seen(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *node;
+	struct dom_element *element;
+	size_t index;
+	double number;
+	int property;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_FALSE;
+	if (!vm_value_is_object(js_argument(args, count, 0)) || bind_this_node(realm, js_argument(args, count, 0), &node) != 0)
+		return 0;
+	window = bind_window_of(realm);
+	if (node->type != DOM_ELEMENT || node->document != window->document)
+		return 0;
+	element = (struct dom_element *)node;
+	status = vm_to_number(realm, js_argument(args, count, 1), &number);
+	if (status != 0)
+		return status;
+	property = (int)number;
+	for (index = 0; index < element->transition_count; index++) {
+		if (element->transitions[index].property == property && element->transitions[index].pass == window->transition_pass) {
+			*result = VM_VALUE_TRUE;
+			break;
+		}
+	}
+	return 0;
 }
 
 /* frameHold(on): a document in a frame holds its painting (the page keeps showing the last one) or lets it go. */
@@ -4929,6 +5016,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setTransitionHook", 1, prelude_set_transition_hook, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setTransitionHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setTransitionLive", 1, prelude_set_transition_live, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "setTransitionLive", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "transitionSeen", 2, prelude_transition_seen, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "transitionSeen", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "mediaMatches", 1, prelude_media_matches, NULL, &function);
 	if (status == 0)

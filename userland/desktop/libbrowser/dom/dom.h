@@ -387,6 +387,13 @@ struct dom_past_names {
 	struct dom_past_name *entries;
 };
 
+/* What the layouts last reported of one property of an element that has a transition: a key of its value, and the pass that reported it. */
+struct dom_transition_record {
+	int32_t property;
+	uint32_t pass;
+	double key;
+};
+
 /*
  * An element: its name, namespace and tag number, and its attributes (a
  * malloc'd array the element owns; the strings are traced through it).
@@ -507,6 +514,10 @@ struct dom_element {
 	/* The last position-try fallback that fit (1-based, 0 for the base position) and the list it was found in. */
 	int anchor_last;
 	uint32_t anchor_last_key;
+	/* The properties of the element's transition the last layouts reported (a native array of the binding's, freed with the element). */
+	struct dom_transition_record *transitions;
+	size_t transition_count;
+	size_t transition_capacity;
 };
 
 /*

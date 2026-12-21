@@ -1539,6 +1539,7 @@ element_finalize(
 	element = (struct dom_element *)cell;
 	free(element->attributes);
 	free(element->child_initiator);
+	free(element->transitions);
 	free(element->slot_nodes);
 	if (element->past_names != NULL) {
 		free(element->past_names->entries);
