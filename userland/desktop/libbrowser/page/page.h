@@ -611,6 +611,7 @@ void page_frames_init(struct page *page);
 void page_frames_release(struct page *page);
 int page_frames_checkpoint(struct page *page);
 int page_frames_fonts_settle(struct page *page);
+void page_frames_fonts_unpainted(struct page *page, struct dom_document *document, const struct layout_tree *tree);
 int page_frames_inserted(struct page *page, struct dom_node *node);
 void page_frames_size(struct page *page);
 void page_set_frame_tally(struct page *page, struct bind_frame_tally *tally);
