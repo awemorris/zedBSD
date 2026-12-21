@@ -1568,11 +1568,11 @@ software_group_turned(
 			bottom = mapped_y;
 	}
 
-	/* The part is as wide again as the filters spread, so that they have the pixels around the part to work with. */
-	left -= (float)grow_left;
-	top -= (float)grow_top;
-	right += (float)grow_right;
-	bottom += (float)grow_bottom;
+	/* The part is as wide again as the filters take pixels from: a side by how far they spread toward the other (a drop shadow comes from away from its offset). */
+	left -= (float)grow_right;
+	top -= (float)grow_bottom;
+	right += (float)grow_left;
+	bottom += (float)grow_top;
 	if (left < rect_left)
 		left = rect_left;
 	if (top < rect_top)
