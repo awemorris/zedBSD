@@ -24,8 +24,8 @@
         if (init) REFLECT_APPLY(init, this, []);
       };
       OBJECT_DEFINE_PROPERTY(C, 'name', { __proto__: null, value: name });
-      Object.keys(methods).forEach(function (k) { def(C.prototype, k, methods[k]); });
-      def(C, 'supportedLocalesOf', function (l) { return Array.isArray(l) ? l : [l]; });
+      Object.keys(methods).forEach(function (k) { hidden(C.prototype, k, methods[k]); });
+      hidden(C, 'supportedLocalesOf', function (l) { return Array.isArray(l) ? l : [l]; });
       return C;
     }
     var DateTimeFormat = intlType('DateTimeFormat', null, {
@@ -53,11 +53,11 @@
     });
     [['DateTimeFormat', DateTimeFormat], ['NumberFormat', NumberFormat], ['Collator', Collator], ['PluralRules', PluralRules],
       ['RelativeTimeFormat', RelativeTimeFormat], ['ListFormat', ListFormat], ['Segmenter', Segmenter]].forEach(function (p) {
-      def(Intl_, p[0], p[1]);
+      hidden(Intl_, p[0], p[1]);
     });
-    def(Intl_, 'getCanonicalLocales', function (l) { return l === undefined ? [] : Array.isArray(l) ? l : [l]; });
-    def(Intl_, 'supportedValuesOf', function () { return []; });
+    hidden(Intl_, 'getCanonicalLocales', function (l) { return l === undefined ? [] : Array.isArray(l) ? l : [l]; });
+    hidden(Intl_, 'supportedValuesOf', function () { return []; });
     Object.defineProperty(Intl_, Symbol.toStringTag, { value: 'Intl', configurable: true });
-    def(g, 'Intl', Intl_);
+    hidden(g, 'Intl', Intl_);
   }
 

@@ -18,7 +18,8 @@ static const char prelude_net_source_0[] =
 	"  'use strict';\n"
 	"  // Object.defineProperty as it is before the page's scripts run (the descriptors have no prototype for the page to add members to).\n"
 	"  var OBJECT_DEFINE_PROPERTY = Object.defineProperty;\n"
-	"  function def(o, name, f) { OBJECT_DEFINE_PROPERTY(o, name, { __proto__: null, value: f, writable: true, configurable: true, enumerable: false }); }\n"
+	"  // The prelude's def (a member of the web platform; an interface object put on the global object is kept for publishMembers).\n"
+	"  var def = native.shared.def;\n"
 	"  function hidden(o, name, v) { OBJECT_DEFINE_PROPERTY(o, name, { __proto__: null, value: v, writable: true, configurable: true, enumerable: false }); }\n"
 	"  function tag(C, name) { OBJECT_DEFINE_PROPERTY(C.prototype, Symbol.toStringTag, { __proto__: null, value: name, configurable: true }); }\n"
 	"  function lower(s) { return String(s).toLowerCase(); }\n"
@@ -1174,6 +1175,7 @@ static const char prelude_net_source_4[] =
 	"  def(g, 'XMLHttpRequestEventTarget', XMLHttpRequestEventTarget);\n"
 	"  def(g, 'XMLHttpRequestUpload', XMLHttpRequestUpload);\n"
 	"  def(g, 'XMLHttpRequest', XMLHttpRequest);\n"
+	"  native.shared.publishMembers();\n"
 	"})\n"
 	"\n";
 static const struct prelude_piece prelude_net_source[] = {

@@ -10,7 +10,37 @@
   var parseURL = native.parseURL;
   // Object.defineProperty as it is before the page's scripts run (the descriptors have no prototype for the page to add members to).
   var OBJECT_DEFINE_PROPERTY = Object.defineProperty;
-  function def(o, name, f) { OBJECT_DEFINE_PROPERTY(o, name, { __proto__: null, value: f, writable: true, configurable: true, enumerable: false }); }
+  // A member of the web platform: enumerable as Web IDL makes it, but for an interface object or a namespace on the global object (a name
+  // that starts with a capital letter), a symbol and the prelude's own state (a name that starts with _). An interface object put on the
+  // global object is kept for publishMembers.
+  var INTERFACES = [];
+  function def(o, name, f) {
+    var global = o === g && typeof name === 'string' && name[0] >= 'A' && name[0] <= 'Z';
+    if (global && typeof f === 'function') INTERFACES[INTERFACES.length] = f;
+    OBJECT_DEFINE_PROPERTY(o, name, { __proto__: null, value: f, writable: true, configurable: true, enumerable: typeof name === 'string' && name[0] !== '_' && !global });
+  }
+  // Makes the members of the kept interfaces enumerable (a class's methods and accessors are not): the own string keys of the interface
+  // object and of its prototype, but not a function's length, name and prototype, the prototype's constructor, or the prelude's own
+  // state (a name that starts with _).
+  function publishMembers() {
+    var i, j, k, o, keys, key, d;
+    for (i = 0; i < INTERFACES.length; i++) {
+      for (j = 0; j < 2; j++) {
+        o = j === 0 ? INTERFACES[i] : INTERFACES[i].prototype;
+        if (o === null || (typeof o !== 'object' && typeof o !== 'function')) continue;
+        keys = REFLECT_OWN_KEYS(o);
+        for (k = 0; k < keys.length; k++) {
+          key = keys[k];
+          if (typeof key !== 'string' || key[0] === '_' || (j === 0 ? key === 'length' || key === 'name' || key === 'prototype' : key === 'constructor')) continue;
+          d = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(o, key);
+          if (!d.enumerable && d.configurable) OBJECT_DEFINE_PROPERTY(o, key, { __proto__: null, enumerable: true });
+        }
+      }
+    }
+  }
+  // net.js, which runs after this, defines its members with the same def and publishes them when it ends.
+  native.shared.def = def;
+  native.shared.publishMembers = publishMembers;
   function hidden(o, name, v) { OBJECT_DEFINE_PROPERTY(o, name, { __proto__: null, value: v, writable: true, configurable: true, enumerable: false }); }
   function tag(C, name) { OBJECT_DEFINE_PROPERTY(C.prototype, SYMBOL_TO_STRING_TAG, { __proto__: null, value: name, configurable: true }); }
   var KEY = {};
