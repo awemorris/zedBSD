@@ -69,7 +69,7 @@ page_modules_init(
 	page->modules.page = page;
 	wb_vector_init(&page->modules.scripts, sizeof(struct page_inline_module *));
 	wb_vector_init(&page->frame_modules, sizeof(struct page_modules *));
-	wb_vector_init(&page->deferred_scripts, sizeof(struct dom_element *));
+	wb_vector_init(&page->deferred_scripts, sizeof(void *));
 }
 
 /* Gives the window a module state runs scripts in. */
@@ -267,6 +267,7 @@ page_modules_release(
 	}
 	wb_vector_release(&page->frame_modules);
 	modules_release(&page->modules);
+	page_deferred_release(page);
 	wb_vector_release(&page->deferred_scripts);
 }
 

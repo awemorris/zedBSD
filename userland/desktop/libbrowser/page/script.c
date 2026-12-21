@@ -266,6 +266,7 @@ static int script_checkpoint(void *context);
 static int script_document_write(void *context, const uint16_t *units, size_t length);
 static int script_walk_inserted(struct page *page, struct bind_window *window, struct dom_node *node, int depth);
 static int script_inert(const struct dom_node *node);
+static int script_defer(struct page *page, struct dom_element *script, struct vm_string *src);
 static void script_mark_inert(struct dom_node *node, int inert, int depth);
 static int script_prepare_dynamic(struct page *page, struct bind_window *window, struct dom_element *script);
 static int script_prepare_external(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src, int parser_async);
@@ -2658,10 +2659,8 @@ page_run_script_element(
 	/* A script with a src runs the file. */
 	if (src != NULL) {
 		/* A parser-inserted external classic script with defer (and not async) waits until parsing ends. */
-		if (defer != NULL && async == NULL) {
-			error = wb_vector_push(&page->deferred_scripts, &script);
-			return error;
-		}
+		if (defer != NULL && async == NULL)
+			return script_defer(page, script, src->value);
 
 		/* A parser-inserted external classic script with async is fetched while the parse goes on and runs after it. */
 		if (async != NULL)
@@ -5335,42 +5334,98 @@ script_scan_policy(
 	return policy;
 }
 
+/*
+ * A parser-inserted deferred script waiting for the parse to end: its element, and its src as it was
+ * when the parser reached it (a later change to the attribute does not change what is fetched); both are roots.
+ */
+struct page_deferred {
+	struct dom_element *element;
+	struct vm_string *src;
+};
+
+/* Keeps a parser-inserted deferred script, with its src, until the parse ends. */
+static int
+script_defer(
+	struct page *page,
+	struct dom_element *script,
+	struct vm_string *src)
+{
+	struct page_deferred *entry;
+	int error;
+
+	entry = calloc(1, sizeof(*entry));
+	if (entry == NULL)
+		return ENOMEM;
+	entry->element = script;
+	entry->src = src;
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&entry->element);
+	if (error != 0) {
+		free(entry);
+		return error;
+	}
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&entry->src);
+	if (error == 0)
+		error = wb_vector_push(&page->deferred_scripts, &entry);
+	if (error != 0) {
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&entry->src);
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&entry->element);
+		free(entry);
+		return error;
+	}
+
+	/* Succeeded: it waits for the parse to end. */
+	return 0;
+}
+
+/* Drops the deferred scripts still waiting, with their roots. */
+void
+page_deferred_release(
+	struct page *page)
+{
+	struct page_deferred *entry;
+	size_t index;
+
+	for (index = 0; index < page->deferred_scripts.count; index++) {
+		entry = *(struct page_deferred **)wb_vector_at(&page->deferred_scripts, index);
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&entry->src);
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&entry->element);
+		free(entry);
+	}
+	page->deferred_scripts.count = 0;
+}
+
 /* Runs the parser-inserted deferred scripts, in document order, once parsing has ended. */
 int
 page_deferred_run(
 	struct page *page)
 {
+	const struct page_deferred *entry;
 	struct dom_element *script;
-	struct dom_attribute *src;
 	struct bind_script_scope scope;
 	size_t index;
 	int failed;
 	int canceled;
 	int error;
 
-	for (index = 0; index < page->deferred_scripts.count; index++) {
-		script = *(struct dom_element **)wb_vector_at(&page->deferred_scripts, index);
+	/* Each runs the file its src named when the parser reached it, even if the attribute was changed or removed since. */
+	error = 0;
+	for (index = 0; error == 0 && index < page->deferred_scripts.count; index++) {
+		entry = *(struct page_deferred **)wb_vector_at(&page->deferred_scripts, index);
+		script = entry->element;
 
 		/* One moved to another document, or into a template's contents, does not run, and hears nothing. */
 		if (script->node.document != page->document || script_inert(&script->node))
 			continue;
-		error = script_attribute(page, script, "src", &src);
-		if (error != 0 || src == NULL)
-			return error;
-		error = vm_heap_add_root(page->heap, (struct vm_cell **)&script);
-		if (error != 0)
-			return error;
 		error = bind_window_enter_script(page->window, script, &scope);
 		if (error == 0) {
-			error = script_run_file(page, script, src->value, &failed);
+			error = script_run_file(page, script, entry->src, &failed);
 			bind_window_leave_script(page->window, &scope);
 		}
 		if (error == 0 && !page->window->detached)
 			error = bind_fire_event(page->window, &script->node, failed ? "error" : "load", 0, &canceled);
-		vm_heap_remove_root(page->heap, (struct vm_cell **)&script);
-		if (error != 0)
-			return error;
 	}
-	page->deferred_scripts.count = 0;
-	return 0;
+
+	/* All have run (or a fatal error stopped them): their roots go. */
+	page_deferred_release(page);
+	return error;
 }
