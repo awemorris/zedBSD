@@ -412,6 +412,10 @@ prelude_handover_put(
 	if (status != 0)
 		goto done;
 
+	/* The script that wrote the value may have taken the window out of its frame. */
+	if (window->frame == NULL || window->detached)
+		goto done;
+
 	/* Succeeded: the element keeps them for the next document. */
 	window->frame->frame_handover = vm_value_as_cell(copy);
 	window->frame->frame_handover_origin = string;
