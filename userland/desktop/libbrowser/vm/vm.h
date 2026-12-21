@@ -359,11 +359,23 @@ struct interpreter;
  * frees what a dead cell owns outside the heap and must not allocate in
  * the heap.  Either may be NULL.  A type lives as long as the program:
  * cells point to it.
+ *
+ * flags is 0 for most types (written by leaving the member out).
+ * VM_CELL_LAZY_SWEEP says a dead cell's finalize may run well after the
+ * collection that found it dead, on whichever thread allocates: it only
+ * frees what the cell itself owns with free, reads no other cell (not even
+ * a dead one), touches nothing that belongs to a thread (a thread-local, a
+ * table of the main thread, a lock), and neither allocates in the heap nor
+ * collects.  A type without a finalize has nothing to run and is lazy
+ * without the flag.
  */
+#define VM_CELL_LAZY_SWEEP	0x1U
+
 struct vm_cell_type {
 	const char *name;
 	void (*trace)(struct vm_heap *heap, struct vm_cell *cell);
 	void (*finalize)(struct vm_heap *heap, struct vm_cell *cell);
+	unsigned flags;
 };
 
 /*

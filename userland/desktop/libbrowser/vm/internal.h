@@ -42,7 +42,10 @@
  * The cells start at first_offset.  A cell is in use when its allocated
  * bit is set; the marked bits are only meaningful during a collection.
  * Free cells are chained through their first word in the heap's free list
- * for the block's size class.
+ * for the block's size class and kind: eager is 1 for the cells of types
+ * whose finalize runs at the collection and 0 for the cells that may be
+ * finalized later (VM_CELL_LAZY_SWEEP, or no finalize), and a block holds
+ * cells of one kind.
  */
 struct vm_block {
 	struct vm_block *next;
@@ -51,7 +54,7 @@ struct vm_block {
 	uint32_t first_offset;
 	uint32_t used;
 	uint32_t size_class;
-	uint32_t reserved;
+	uint32_t eager;
 	uint8_t allocated[VM_BLOCK_CELLS_MAX / 8U];
 	uint8_t marked[VM_BLOCK_CELLS_MAX / 8U];
 };
@@ -116,9 +119,9 @@ struct vm_atom_table {
 #define VM_KEPT_CODE_MAX	16U
 
 struct vm_heap {
-	/* The blocks of small cells, and each size class's free cells. */
+	/* The blocks of small cells, and each size class's free cells (lazy kind first, then eager). */
 	struct vm_block *blocks;
-	void *free_lists[VM_SIZE_CLASSES];
+	void *free_lists[2][VM_SIZE_CLASSES];
 
 	/* The set of block addresses (open addressing, NULL is empty) for looking up stack words. */
 	struct vm_block **block_set;

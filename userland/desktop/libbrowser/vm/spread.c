@@ -63,7 +63,7 @@ static int spread_is_excluded(struct vm_realm *realm, vm_value excluded, vm_valu
 
 /* The cell type of an iteration's state: it keeps the value it iterates. */
 static const struct vm_cell_type spread_iterator_type = {
-	"iterator", spread_iterator_trace, NULL
+	"iterator", spread_iterator_trace, NULL, 0
 };
 
 static int spread_copy(struct vm_realm *realm, struct vm_object *target, vm_value source, vm_value excluded);

@@ -83,10 +83,10 @@ static int encoding_decoder_ignore_bom(struct vm_realm *realm, vm_value this_val
 static int encoding_decode(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* The state of a TextDecoder, which refers to nothing. */
-static const struct vm_cell_type encoding_decoder_type = { "text-decoder", NULL, NULL };
+static const struct vm_cell_type encoding_decoder_type = { "text-decoder", NULL, NULL, 0 };
 
 /* The mark of a TextEncoder's object, which has no state. */
-static const struct vm_cell_type encoding_encoder_type = { "text-encoder", NULL, NULL };
+static const struct vm_cell_type encoding_encoder_type = { "text-encoder", NULL, NULL, 0 };
 
 /*
  * The attributes of TextEncoder.  The table is constant for the life of

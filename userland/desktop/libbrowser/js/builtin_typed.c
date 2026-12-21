@@ -77,8 +77,8 @@ struct typed_view {
 static void typed_view_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void typed_buffer_finalize(struct vm_heap *heap, struct vm_cell *cell);
 
-static const struct vm_cell_type typed_buffer_type = {"buffer", NULL, typed_buffer_finalize};
-static const struct vm_cell_type typed_view_type = {"typed-view", typed_view_trace, NULL};
+static const struct vm_cell_type typed_buffer_type = {"buffer", NULL, typed_buffer_finalize, 0};
+static const struct vm_cell_type typed_view_type = {"typed-view", typed_view_trace, NULL, 0};
 
 static int typed_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
 static int typed_own_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);

@@ -45,27 +45,27 @@ static void object_accessor_trace(struct vm_heap *heap, struct vm_cell *cell);
 
 /* The cell type of plain objects: they hold their shape, prototype, slots and elements. */
 const struct vm_cell_type vm_object_type = {
-	"object", vm_object_trace, vm_object_finalize
+	"object", vm_object_trace, vm_object_finalize, VM_CELL_LAZY_SWEEP
 };
 
 /* The cell type of arrays: plain objects whose length follows their elements. */
 const struct vm_cell_type vm_array_type = {
-	"array", vm_object_trace, vm_object_finalize
+	"array", vm_object_trace, vm_object_finalize, VM_CELL_LAZY_SWEEP
 };
 
 /* The cell type of symbols: they hold their description. */
 const struct vm_cell_type vm_symbol_type = {
-	"symbol", object_symbol_trace, NULL
+	"symbol", object_symbol_trace, NULL, 0
 };
 
 /* The cell type of accessor pairs: they hold their getter and setter. */
 const struct vm_cell_type vm_accessor_type = {
-	"accessor", object_accessor_trace, NULL
+	"accessor", object_accessor_trace, NULL, 0
 };
 
 /* Proxy payloads share ordinary object storage and retain two additional managed edges. */
 static const struct vm_cell_type object_proxy_type = {
-	"proxy", object_proxy_trace, vm_object_finalize
+	"proxy", object_proxy_trace, vm_object_finalize, VM_CELL_LAZY_SWEEP
 };
 
 static int object_grow_slots(struct vm_object *object, uint32_t count);

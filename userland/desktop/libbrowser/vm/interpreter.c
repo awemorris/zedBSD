@@ -146,7 +146,7 @@ struct interpreter_arguments_map {
 #define ARGUMENTS_UNMAPPED	0xffffffffU
 
 static const struct vm_cell_type interpreter_arguments_map_type = {
-	"arguments map", interpreter_arguments_map_trace, NULL
+	"arguments map", interpreter_arguments_map_trace, NULL, 0
 };
 
 static const struct vm_native_operations interpreter_arguments_operations = {
@@ -166,7 +166,7 @@ static vm_value interpreter_bits(double number);
 
 /* The cell type of a captured call stack: it keeps its frames' names and source metadata and its text. */
 const struct vm_cell_type vm_stack_trace_type = {
-	"stack trace", interpreter_stack_trace_trace, NULL
+	"stack trace", interpreter_stack_trace_trace, NULL, 0
 };
 
 /*

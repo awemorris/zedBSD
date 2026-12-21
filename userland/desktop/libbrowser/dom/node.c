@@ -28,28 +28,28 @@ static void doctype_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void attr_trace(struct vm_heap *heap, struct vm_cell *cell);
 
 /* A document, which refers to its children like any node. */
-static const struct vm_cell_type document_type = { "document", node_trace, document_finalize };
+static const struct vm_cell_type document_type = { "document", node_trace, document_finalize, 0 };
 
 /* A document fragment (a template's contents, a fragment being parsed). */
-static const struct vm_cell_type fragment_type = { "document-fragment", node_trace, NULL };
+static const struct vm_cell_type fragment_type = { "document-fragment", node_trace, NULL, 0 };
 static void template_content_trace(struct vm_heap *heap, struct vm_cell *cell);
-static const struct vm_cell_type template_content_type = { "template-content", template_content_trace, NULL };
+static const struct vm_cell_type template_content_type = { "template-content", template_content_trace, NULL, 0 };
 
 /* A shadow root, which also refers to its host. */
 static void shadow_trace(struct vm_heap *heap, struct vm_cell *cell);
-static const struct vm_cell_type shadow_type = { "shadow-root", shadow_trace, NULL };
+static const struct vm_cell_type shadow_type = { "shadow-root", shadow_trace, NULL, 0 };
 
 /* An element, which also refers to its names, attributes and template contents. */
-static const struct vm_cell_type element_type = { "element", element_trace, element_finalize };
+static const struct vm_cell_type element_type = { "element", element_trace, element_finalize, 0 };
 
 /* A native character node owns its C data buffer and traces its optional PI target. */
-static const struct vm_cell_type character_data_type = { "character-data", character_data_trace, character_data_finalize };
+static const struct vm_cell_type character_data_type = { "character-data", character_data_trace, character_data_finalize, 0 };
 
 /* A DOCTYPE node, which also refers to its strings. */
-static const struct vm_cell_type doctype_type = { "document-type", doctype_trace, NULL };
+static const struct vm_cell_type doctype_type = { "document-type", doctype_trace, NULL, 0 };
 
 /* An Attr, which also refers to its owner element and its names and value. */
-static const struct vm_cell_type attr_type = { "attr", attr_trace, NULL };
+static const struct vm_cell_type attr_type = { "attr", attr_trace, NULL, 0 };
 
 static void node_style_reset(struct dom_node *node);
 static void node_style_reset_tree(struct dom_node *root);

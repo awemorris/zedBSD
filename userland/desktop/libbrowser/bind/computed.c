@@ -294,7 +294,7 @@ static int computed_backdrop_filter(const struct css_style *style, struct wb_uni
 static int computed_filter_list(const struct css_filter *filters, int count, struct wb_units *out);
 
 /* The state of a computed declaration, which marks its element's object. */
-static const struct vm_cell_type computed_ref_type = { "computed-style", computed_trace, NULL };
+static const struct vm_cell_type computed_ref_type = { "computed-style", computed_trace, NULL, 0 };
 
 /*
  * Properties the style engine does not read but the CSSOM still lists, with

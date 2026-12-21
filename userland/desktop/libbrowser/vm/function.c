@@ -47,22 +47,22 @@ static void function_script_source_trace(struct vm_heap *heap, struct vm_cell *c
 
 /* The cell type of functions: objects that also hold their realm's objects through the realm's tracer. */
 const struct vm_cell_type vm_function_type = {
-	"function", function_trace, vm_object_finalize
+	"function", function_trace, vm_object_finalize, VM_CELL_LAZY_SWEEP
 };
 
 /* The cell type of environments: they hold their parent and their slots. */
 const struct vm_cell_type vm_env_type = {
-	"environment", function_env_trace, NULL
+	"environment", function_env_trace, NULL, 0
 };
 
 /* The cell type of script source metadata: it keeps its script's URLs alive, and nothing else. */
 const struct vm_cell_type vm_script_source_type = {
-	"script source", function_script_source_trace, NULL
+	"script source", function_script_source_trace, NULL, 0
 };
 
 /* An import binding keeps the target module environment alive. */
 const struct vm_cell_type vm_import_binding_type = {
-	"import binding", function_import_trace, NULL
+	"import binding", function_import_trace, NULL, 0
 };
 
 static int function_retain(struct vm_realm *realm, const vm_value *values, unsigned value_count, const vm_value *args, unsigned count, struct function_roots *roots);
