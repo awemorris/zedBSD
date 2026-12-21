@@ -31,8 +31,6 @@
         hidden(this, '_start', performance.now());
         hidden(this, '_hold', null);
         this.id = o.id || '';
-        this.onfinish = null;
-        this.oncancel = null;
         this._ready.resolve(this);
         this._finished.promise.then(undefined, function () {});
         all.add(this);
@@ -59,7 +57,7 @@
         this._timer = 0;
         this._finished.resolve(this);
         var ev = new Event('finish');
-        if (typeof this.onfinish === 'function') { try { this.onfinish.call(this, ev); } catch (e) { setTimeout(function () { throw e; }, 0); } }
+        callOwnHandler(this, 'finish', ev);
         this.dispatchEvent(ev);
       }
       get effect() { var a = this; return { target: a._target, getTiming: function () { return Object.assign({}, a._timing); }, getComputedTiming: function () { return Object.assign({ endTime: a._total(), activeDuration: a._total() - a._timing.delay - a._timing.endDelay, currentIteration: 0, progress: 0 }, a._timing); }, getKeyframes: function () { return a._keyframes; } }; }
@@ -89,7 +87,7 @@
         this._finished.promise.then(undefined, function () {});
         all.delete(this);
         var ev = new Event('cancel');
-        if (typeof this.oncancel === 'function') { try { this.oncancel.call(this, ev); } catch (e) { setTimeout(function () { throw e; }, 0); } }
+        callOwnHandler(this, 'cancel', ev);
         this.dispatchEvent(ev);
       }
       reverse() {}
@@ -98,6 +96,8 @@
       commitStyles() {}
     }
     tag(Animation, 'Animation');
+    ownHandler(Animation.prototype, 'finish');
+    ownHandler(Animation.prototype, 'cancel');
     def(g.Element.prototype, 'animate', function animate(keyframes, options) { return new Animation(ANIM, this, keyframes, options); });
     def(g.Element.prototype, 'getAnimations', function getAnimations() {
       var self = this;
@@ -182,7 +182,7 @@
     function ease(timing, x) {
       var m;
       if (timing === 'linear' || !timing) return x;
-      m = /^cubic-bezier\(\s*([-\d.]+)\s*,\s*([-\d.]+)\s*,\s*([-\d.]+)\s*,\s*([-\d.]+)\s*\)$/.exec(timing);
+      m = /^cubic-bezier\(\s*([-\d.e+]+)\s*,\s*([-\d.e+]+)\s*,\s*([-\d.e+]+)\s*,\s*([-\d.e+]+)\s*\)$/.exec(timing);
       if (!m && timing === 'ease') m = [0, 0.25, 0.1, 0.25, 1];
       if (!m && timing === 'ease-in') m = [0, 0.42, 0, 1, 1];
       if (!m && timing === 'ease-out') m = [0, 0, 0, 0.58, 1];
@@ -202,7 +202,7 @@
         if (jump === 'start' || jump === 'jump-start') k++;
         if (jump === 'jump-both') k++;
         if (x >= 1) k = steps;
-        return Math.min(1, Math.max(0, k / (jump === 'jump-both' ? steps + 1 : steps)));
+        return Math.min(1, Math.max(0, k / (jump === 'jump-both' ? steps + 1 : jump === 'jump-none' && steps > 1 ? steps - 1 : steps)));
       }
       return x;
     }
@@ -745,18 +745,15 @@
       forwards = direction === 'normal' || (direction === 'alternate' && current % 2 === 0) || (direction === 'alternate-reverse' && current % 2 === 1);
       return forwards ? p : 1 - p;
     }
-    // The easing function text of the engine's animation-timing-function and the transition's: "ease", "steps N position", "bezier a b c d".
+    // The easing function text of the engine's animation-timing-function and the transition's, as getComputedStyle gives them.
     function easeText(timing, x) {
-      var m = /^bezier ([-\d.e]+) ([-\d.e]+) ([-\d.e]+) ([-\d.e]+)$/.exec(timing || '');
-      if (m) return ease('cubic-bezier(' + m[1] + ',' + m[2] + ',' + m[3] + ',' + m[4] + ')', x);
-      m = /^steps (\d+) (\w+)$/.exec(timing || '');
-      if (m) return ease('steps(' + m[1] + ',' + (m[2] === 'end' ? 'end' : m[2] === 'start' ? 'start' : 'jump-' + m[2]) + ')', x);
       if (timing === 'step-start') return ease('steps(1,start)', x);
       if (timing === 'step-end') return ease('steps(1,end)', x);
       return ease(timing, x);
     }
     function firstOf(list) { return String(list).split(',')[0].trim(); }
-    function nth(list, i) { var items = String(list).split(','); return items[i % items.length].trim(); }
+    // The i-th item of a computed list (repeated as needed); a comma inside parentheses, as in cubic-bezier(), does not separate.
+    function nth(list, i) { var items = String(list).split(/,(?![^(]*\))/); return items[i % items.length].trim(); }
     function seconds(text) { var m = /^(-?[\d.]+(?:e-?\d+)?)(ms|s)$/.exec(text.trim()); return m ? (m[2] === 'ms' ? +m[1] / 1000 : +m[1]) : 0; }
     // The value a blend between two keyframe values gives at an eased progress, with a discrete flip at the halfway when they do not blend.
     var canonCache = new Map();

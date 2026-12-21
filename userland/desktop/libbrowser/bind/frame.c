@@ -538,6 +538,7 @@ bind_frames_attach(
 	window->document->view = window;
 	window->document->removed = frame_removed;
 	window->document->attribute_changed = bind_environment_attribute_mutation;
+	window->document->slot_changed = bind_mutation_slot_changed;
 
 	/* Succeeded: wrapper creation and removal can find the actual owner. */
 	return;
@@ -569,6 +570,7 @@ bind_frames_release(
 	window->document->view = NULL;
 	window->document->removed = NULL;
 	window->document->attribute_changed = NULL;
+	window->document->slot_changed = NULL;
 
 	/* Succeeded: subsequent DOM removal cannot call the released primary host. */
 	return;
@@ -680,11 +682,13 @@ bind_window_frame_parent(
 int
 bind_frame_navigate(
 	struct bind_window *window,
+	const struct bind_origin *initiator,
 	const char *location,
 	size_t length,
 	int *started)
 {
 	struct vm_string *string;
+	struct bind_origin *copy;
 
 	/* Only a connected frame can be pointed elsewhere. */
 	*started = 0;
@@ -695,7 +699,16 @@ bind_frame_navigate(
 	string = vm_string_from_utf8(window->realm->heap, location, length);
 	if (string == NULL)
 		return ENOMEM;
+	copy = NULL;
+	if (initiator != NULL) {
+		copy = malloc(sizeof(*copy));
+		if (copy == NULL)
+			return ENOMEM;
+		*copy = *initiator;
+	}
 	window->frame->child_navigation = string;
+	free(window->frame->child_initiator);
+	window->frame->child_initiator = copy;
 
 	/* Succeeded: the frame's next scan loads the location. */
 	*started = 1;
@@ -1413,7 +1426,7 @@ frame_create(
 	document->quirks = DOM_QUIRKS;
 	status = frame_tree(document);
 	if (status == 0)
-		status = bind_frame_install(parent, element, document, window);
+		status = bind_frame_install(parent, element, document, NULL, 0, window);
 	vm_heap_remove_root(caller->heap, &root);
 	if (status != 0)
 		return status;

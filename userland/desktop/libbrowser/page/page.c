@@ -108,11 +108,16 @@ static int page_list_work(void *argument);
 static int page_paint_work(void *argument);
 static int page_sticky_work(void *argument);
 static void page_animations_sync(struct page *page);
+static void page_transition_cache_release(struct page *page);
 static int page_load_xhtml(struct page *page, const unsigned char *bytes, size_t length);
 static int page_xhtml_inline_scripts(struct page *page);
 static int page_xhtml_script_eligible(const struct dom_node *node, const struct dom_document *document);
 static int page_load_document(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
 static int page_parse_html(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
+static int page_parse_start(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length, int *pieces);
+static int page_parse_feed(struct page *page, const unsigned char *bytes, size_t end);
+static int page_parse_end(struct page *page, const unsigned char *bytes, size_t length);
+static int page_location_note(struct page *page, const char *location);
 static int page_load_html_typed(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
 static int page_finish_html(struct page *page, int started);
 static int page_file_xhtml(const char *path);
@@ -261,6 +266,9 @@ page_destroy(
 	if (page == NULL)
 		return;
 
+	/* A parse that was not ended goes first (its parser reads the document the heap frees). */
+	page_load_abort(page);
+
 	/* Frees the display list, the layout, the fonts and the style engine, then every cell with the heap. */
 	if (page->painted)
 		paint_release(&page->paint);
@@ -274,6 +282,7 @@ page_destroy(
 		text_system_close(&page->text);
 	page_media_release(page);
 	page_images_release(page);
+	page_transition_cache_release(page);
 	page_cache_report(page);
 	page_autofocus_release(page);
 	if (page->document != NULL) {
@@ -353,53 +362,236 @@ page_parse_html(
 	const char *mime,
 	size_t mime_length)
 {
+	int pieces;
+	int error;
+
+	/* The parse in one piece: it starts, takes all the bytes and ends. */
+	error = page_parse_start(page, bytes, length, mime, mime_length, &pieces);
+	if (error == 0)
+		error = page_parse_end(page, bytes, length);
+	if (error != 0)
+		page_load_abort(page);
+	return error;
+}
+
+/*
+ * Starts the parse of an HTML document: decides the encoding it is read in
+ * (from all its bytes), and makes the parser that takes the text as
+ * page_parse_feed gives it.  *pieces says whether the text may be given in
+ * pieces cut before a "<": that reads the same as the whole only in the
+ * encodings that decode a prefix of the bytes the way they decode them all
+ * (UTF-8, the single-byte ones, and the two-byte ones whose second byte is
+ * never a "<", where a first byte before one is an error either way), not in
+ * GBK and gb18030 (a broken four-byte sequence reads differently), ISO-2022-JP
+ * (it keeps its state) nor UTF-16.
+ */
+static int
+page_parse_start(
+	struct page *page,
+	const unsigned char *bytes,
+	size_t length,
+	const char *mime,
+	size_t mime_length,
+	int *pieces)
+{
 	struct html_parser *parser;
-	struct wb_units units;
+	size_t skip;
 	int encoding;
-	int used;
+	int marked;
 	int error;
 
 	/* The document's bytes are in hand, which a document read at once reports as its first bytes. */
 	page->fetched_us = wb_stats_now_us();
 
-	/* Decodes the text in the encoding the document is in; a byte order mark wins and is dropped. */
+	/* The encoding the document is in; a byte order mark wins (the decoder drops it). */
 	encoding = html_encoding_determine(bytes, length, mime, mime_length, WB_ENCODING_NONE);
-	wb_units_init(&units);
-	error = wb_encoding_decode(encoding, bytes, length, &units, &used);
-	if (error != 0) {
-		wb_units_release(&units);
-		return error;
-	}
+	marked = wb_encoding_bom(bytes, length, &skip);
+	if (marked != WB_ENCODING_NONE)
+		encoding = marked;
+	if (!wb_encoding_decodes(encoding))
+		encoding = WB_ENCODING_UTF_8;
+	page->parse_encoding = encoding;
+	page->parse_fed = 0;
 
 	/* The scripts the parser runs see the encoding as document.characterSet. */
-	page->document->character_set = used;
+	page->document->character_set = encoding;
+	*pieces = encoding == WB_ENCODING_UTF_8 || encoding == WB_ENCODING_X_USER_DEFINED ||
+	    encoding == WB_ENCODING_BIG5 || encoding == WB_ENCODING_EUC_JP || encoding == WB_ENCODING_SHIFT_JIS || encoding == WB_ENCODING_EUC_KR ||
+	    (encoding >= WB_ENCODING_SINGLE_BYTE_FIRST && encoding < WB_ENCODING_SINGLE_BYTE_FIRST + WB_ENCODING_SINGLE_BYTE_COUNT);
 
 	/* Parses the text into the document, with scripting unless its sandbox forbids scripts: each script runs when the parser reaches its end. */
 	error = html_parser_create(&parser, page->document, (page->window->sandbox & BIND_SANDBOX_SCRIPTS) == 0);
-	if (error != 0) {
-		wb_units_release(&units);
+	if (error != 0)
 		return error;
-	}
 
 	/* The page runs the scripts the parser reaches. */
 	html_parser_set_script_hook(parser, page_run_script_element, page);
 	page->parser = parser;
 
-	/* Feeds it all and finishes. */
-	error = html_parser_feed(parser, units.data, units.length);
-	if (error == 0)
-		error = html_parser_finish(parser);
-	page->parser = NULL;
-	html_parser_destroy(parser);
+	/* Succeeded: the parser waits for the text. */
+	return 0;
+}
+
+/* Gives the parser the text of the bytes up to end that it was not given yet (bytes is the whole document). */
+static int
+page_parse_feed(
+	struct page *page,
+	const unsigned char *bytes,
+	size_t end)
+{
+	struct wb_units units;
+	int used;
+	int error;
+
+	/* Nothing new (an empty document is still given, once, as an empty text). */
+	if (end == page->parse_fed && end != 0)
+		return 0;
+
+	/* The new bytes in the encoding the document is in. */
+	wb_units_init(&units);
+	error = wb_encoding_decode(page->parse_encoding, bytes + page->parse_fed, end - page->parse_fed, &units, &used);
+	if (error != 0) {
+		wb_units_release(&units);
+		return error;
+	}
+
+	/* The parser reads them, running the scripts it reaches. */
+	page->parse_fed = end;
+	error = html_parser_feed(page->parser, units.data, units.length);
 	wb_units_release(&units);
+	return error;
+}
+
+/* Gives the parser the rest of the document and finishes the parse, which ends. */
+static int
+page_parse_end(
+	struct page *page,
+	const unsigned char *bytes,
+	size_t length)
+{
+	struct html_parser *parser;
+	int error;
+
+	/* The rest, then the end of the input. */
+	error = page_parse_feed(page, bytes, length);
+	if (error == 0)
+		error = html_parser_finish(page->parser);
 	if (error != 0)
 		return error;
+
+	/* The parser is done with. */
+	parser = page->parser;
+	page->parser = NULL;
+	html_parser_destroy(parser);
 
 	/* The time the parse ended, for the view's marks. */
 	page->parse_end_us = wb_stats_now_us();
 
 	/* Succeeded: the document is parsed. */
 	return 0;
+}
+
+/*
+ * Starts loading an HTML document as page_load_begin does, but gives its
+ * text to the parser as the caller asks (page_load_feed), so that the
+ * parse can go as far as the resources it has by now and wait for the
+ * others.  The location, the bytes (copied) and the Content-Type are as
+ * page_load_begin takes them; an XHTML document is not loaded this way
+ * (EINVAL).  *pieces says whether the bytes may be fed in pieces cut before
+ * a "<"; when not, the whole of them is fed at once.  The parse ends with
+ * page_load_end; a page destroyed before is aborted.
+ */
+int
+page_load_start(
+	struct page *page,
+	const unsigned char *bytes,
+	size_t length,
+	const char *location,
+	const char *mime,
+	size_t mime_length,
+	int *pieces)
+{
+	enum dom_document_content content;
+	int error;
+
+	/* An XHTML document is loaded whole. */
+	*pieces = 0;
+	if (mime != NULL) {
+		error = page_document_content(mime, mime_length, &content);
+		if (error == 0 && content == DOM_CONTENT_XHTML)
+			return EINVAL;
+	}
+
+	/* The location. */
+	error = page_location_note(page, location);
+	if (error != 0)
+		return error;
+
+	/* The parser, and the bytes it will be given from. */
+	error = page_parse_start(page, bytes, length, mime, mime_length, pieces);
+	if (error != 0)
+		return error;
+	error = wb_buffer_append(&page->parse_source, bytes, length);
+	if (error != 0) {
+		page_load_abort(page);
+		return error;
+	}
+
+	/* Succeeded: no byte was fed yet. */
+	return 0;
+}
+
+/*
+ * Gives the parser the bytes of the document up to end (a byte before a
+ * "<" when the bytes are fed in pieces), and starts loading the sheets it
+ * links so far.  The scripts the parser reaches run.
+ */
+int
+page_load_feed(
+	struct page *page,
+	size_t end)
+{
+	int error;
+
+	/* No parse under way, or a place past the document. */
+	if (page->parser == NULL)
+		return EINVAL;
+	if (end > page->parse_source.length)
+		end = page->parse_source.length;
+	error = page_parse_feed(page, page->parse_source.data, end);
+	if (error != 0)
+		return error;
+	return page_update_styles(page);
+}
+
+/* Gives the parser the rest of the document, ends the parse, and starts loading the sheets it links. */
+int
+page_load_end(
+	struct page *page)
+{
+	int error;
+
+	/* No parse under way. */
+	if (page->parser == NULL)
+		return EINVAL;
+	error = page_parse_end(page, page->parse_source.data, page->parse_source.length);
+	if (error != 0)
+		return error;
+	wb_buffer_release(&page->parse_source);
+	return page_update_styles(page);
+}
+
+/* Gives up the parse under way, if any (the document stays as far as it came). */
+void
+page_load_abort(
+	struct page *page)
+{
+	/* The parser, and the bytes it was to be given. */
+	if (page->parser != NULL) {
+		html_parser_destroy(page->parser);
+		page->parser = NULL;
+	}
+	wb_buffer_release(&page->parse_source);
 }
 
 /*
@@ -492,6 +684,19 @@ page_origin_note(
 	return 0;
 }
 
+/* Takes the location a document is fetched from as the page's, and fixes the origin from it. */
+static int
+page_location_note(
+	struct page *page,
+	const char *location)
+{
+	free(page->base);
+	page->base = strdup(location);
+	if (page->base == NULL)
+		return ENOMEM;
+	return page_origin_note(page);
+}
+
 /*
  * Loads an HTML document from its bytes, as fetched from a location (the
  * page's location for its links, scripts and images).
@@ -546,11 +751,7 @@ page_load_begin(
 
 	/* The location. */
 	*finish = 0;
-	free(page->base);
-	page->base = strdup(location);
-	if (page->base == NULL)
-		return ENOMEM;
-	error = page_origin_note(page);
+	error = page_location_note(page, location);
 	if (error != 0)
 		return error;
 
@@ -1905,16 +2106,499 @@ page_animations_walk(
 	}
 }
 
-/* Starts and stops the animation events for the elements the layout shows animated. */
+/* The most items of a transition longhand, the longest name of one, the entries one element's transition makes, and the plans kept. */
+#define PAGE_TRANSITION_ITEMS	32U
+#define PAGE_TRANSITION_NAME	40U
+#define PAGE_TRANSITION_ENTRIES	64U
+#define PAGE_TRANSITION_SLOTS	64U
+#define PAGE_TRANSITION_PROBES	4U
+#define PAGE_TRANSITION_ALL	19U
+
+/* One property of a transition: its name (the engine's table has it), its number (bind_computed_property's), and the delay and the duration in milliseconds. */
+struct page_transition_entry {
+	int property;
+	double delay;
+	double duration;
+	const char *name;
+};
+
+/* What the three longhands of a transition (the lists of a style) make: read once, then used by every element that has the same lists. */
+struct page_transition_plan {
+	const struct vm_string *properties;
+	const struct vm_string *durations;
+	const struct vm_string *delays;
+	int used;
+	size_t count;
+	struct page_transition_entry *entries;
+};
+
+/*
+ * The plans of a page, found by the three lists of a style (the lists are atoms, which the heap never frees or gives to another
+ * string, so the same pointers are the same lists), and the properties "all" stands for.  They are kept while the page's document is
+ * the one they were read for.
+ */
+struct page_transition_cache {
+	const struct dom_document *document;
+	size_t all_count;
+	int all_properties[PAGE_TRANSITION_ALL];
+	const char *all_names[PAGE_TRANSITION_ALL];
+	struct page_transition_plan plans[PAGE_TRANSITION_SLOTS];
+};
+
+/* The pass of the layouts being reported. */
+struct page_transition_pass {
+	struct page *page;
+	uint32_t number;
+	struct page_transition_cache *cache;
+};
+
+/* The entries being made for a plan. */
+struct page_transition_build {
+	const struct page_transition_cache *cache;
+	size_t count;
+	struct page_transition_entry entries[PAGE_TRANSITION_ENTRIES];
+};
+
+/* Frees the entries of a plan. */
+static void
+page_transition_plan_clear(
+	struct page_transition_plan *plan)
+{
+	free(plan->entries);
+	plan->entries = NULL;
+	plan->count = 0U;
+	plan->used = 0;
+}
+
+/* Frees the plans of a page. */
+static void
+page_transition_cache_release(
+	struct page *page)
+{
+	size_t index;
+
+	if (page->transition_cache == NULL)
+		return;
+	for (index = 0; index < PAGE_TRANSITION_SLOTS; index++)
+		page_transition_plan_clear(&page->transition_cache->plans[index]);
+	free(page->transition_cache);
+	page->transition_cache = NULL;
+}
+
+/* Gives the plans of a page (made on the first use, and emptied when the document is another one); NULL when there is no memory. */
+static struct page_transition_cache *
+page_transition_cache_of(
+	struct page *page)
+{
+	static const char *const everything[PAGE_TRANSITION_ALL] = {
+		"opacity", "transform", "color", "background-color", "visibility", "width", "height", "top", "right", "bottom", "left",
+		"margin-top", "margin-right", "margin-bottom", "margin-left", "padding-top", "padding-right", "padding-bottom", "padding-left"
+	};
+	struct page_transition_cache *cache;
+	const char *name;
+	size_t index;
+	int property;
+
+	cache = page->transition_cache;
+	if (cache == NULL) {
+		cache = calloc(1, sizeof(*cache));
+		if (cache == NULL)
+			return NULL;
+		for (index = 0; index < PAGE_TRANSITION_ALL; index++) {
+			name = NULL;
+			property = bind_computed_property(everything[index], &name);
+			if (property < 0)
+				continue;
+			cache->all_properties[cache->all_count] = property;
+			cache->all_names[cache->all_count++] = name;
+		}
+		cache->document = page->document;
+		page->transition_cache = cache;
+	}
+	if (cache->document != page->document) {
+		for (index = 0; index < PAGE_TRANSITION_SLOTS; index++)
+			page_transition_plan_clear(&cache->plans[index]);
+		cache->document = page->document;
+	}
+	return cache;
+}
+
+/* Splits a comma-separated list of a transition longhand into its items as ASCII, without the whitespace around them; gives how many. */
+static size_t
+page_transition_split(
+	const struct vm_string *list,
+	char items[][PAGE_TRANSITION_NAME])
+{
+	size_t index;
+	size_t current;
+	size_t used;
+	uint16_t unit;
+
+	if (list == NULL || list->length == 0U)
+		return 0U;
+	current = 0U;
+	used = 0U;
+	items[0][0] = '\0';
+	for (index = 0; index < list->length; index++) {
+		unit = vm_string_at(list, index);
+		if (unit == ',') {
+			if (current + 1U >= PAGE_TRANSITION_ITEMS)
+				return current + 1U;
+			current++;
+			used = 0U;
+			items[current][0] = '\0';
+			continue;
+		}
+		if (unit == ' ' || unit > 0x7eU || used + 1U >= PAGE_TRANSITION_NAME)
+			continue;
+		items[current][used++] = (char)unit;
+		items[current][used] = '\0';
+	}
+	return current + 1U;
+}
+
+/* Reads a time of an item in milliseconds; the fallback when it has none. */
+static double
+page_transition_time(
+	const char *text,
+	double fallback)
+{
+	char *end;
+	double value;
+
+	value = strtod(text, &end);
+	if (end == text)
+		return fallback;
+	if (end[0] == 'm' && end[1] == 's')
+		return value;
+	return value * 1000.0;
+}
+
+/* Adds an entry of a property the engine reports. */
+static void
+page_transition_add_entry(
+	struct page_transition_build *build,
+	int property,
+	const char *name,
+	double delay,
+	double duration)
+{
+	struct page_transition_entry *entry;
+
+	if (build->count >= PAGE_TRANSITION_ENTRIES)
+		return;
+	entry = &build->entries[build->count++];
+	entry->property = property;
+	entry->delay = delay;
+	entry->duration = duration;
+	entry->name = name;
+}
+
+/* Adds the entry of a property name (a name the engine does not report has none). */
+static void
+page_transition_add(
+	struct page_transition_build *build,
+	const char *name,
+	double delay,
+	double duration)
+{
+	const char *canonical;
+	int property;
+
+	canonical = NULL;
+	property = bind_computed_property(name, &canonical);
+	if (property < 0)
+		return;
+	page_transition_add_entry(build, property, canonical, delay, duration);
+}
+
+/* Adds the entries of a property name of a transition (the longhands a name stands for: all, margin and padding give theirs). */
+static void
+page_transition_expand(
+	struct page_transition_build *build,
+	const char *name,
+	double delay,
+	double duration)
+{
+	static const char *const sides[] = { "top", "right", "bottom", "left" };
+	char longhand[PAGE_TRANSITION_NAME + 16U];
+	size_t index;
+
+	if (name[0] == '\0' || strcmp(name, "none") == 0)
+		return;
+	if (strcmp(name, "all") == 0) {
+		for (index = 0; index < build->cache->all_count; index++)
+			page_transition_add_entry(build, build->cache->all_properties[index], build->cache->all_names[index], delay, duration);
+		return;
+	}
+	if (strcmp(name, "margin") == 0 || strcmp(name, "padding") == 0) {
+		for (index = 0; index < 4U; index++) {
+			snprintf(longhand, sizeof(longhand), "%s-%s", name, sides[index]);
+			page_transition_add(build, longhand, delay, duration);
+		}
+		return;
+	}
+	page_transition_add(build, name, delay, duration);
+}
+
+/* Reads the three lists of a style into a plan: the properties with a duration and a delay that make a positive time.  Gives ENOMEM when it cannot keep them. */
+static int
+page_transition_read(
+	const struct page_transition_cache *cache,
+	struct page_transition_plan *plan,
+	const struct css_style *style)
+{
+	char properties[PAGE_TRANSITION_ITEMS][PAGE_TRANSITION_NAME];
+	char durations[PAGE_TRANSITION_ITEMS][PAGE_TRANSITION_NAME];
+	char delays[PAGE_TRANSITION_ITEMS][PAGE_TRANSITION_NAME];
+	struct page_transition_build build;
+	size_t property_count;
+	size_t duration_count;
+	size_t delay_count;
+	size_t count;
+	size_t index;
+	double duration;
+	double delay;
+
+	build.cache = cache;
+	build.count = 0U;
+	property_count = page_transition_split(style->transition_property, properties);
+	duration_count = page_transition_split(style->transition_duration, durations);
+	delay_count = page_transition_split(style->transition_delay, delays);
+	count = style->transition_property == NULL ? 1U : property_count;
+	if (duration_count == 0U)
+		count = 0U;
+	for (index = 0; index < count; index++) {
+		duration = page_transition_time(durations[index % duration_count], 0.0);
+		delay = delay_count == 0U ? 0.0 : page_transition_time(delays[index % delay_count], 0.0);
+		if (duration < 0.0 || duration + delay <= 0.0)
+			continue;
+		page_transition_expand(&build, style->transition_property == NULL ? "all" : properties[index], delay, duration);
+	}
+	plan->entries = NULL;
+	if (build.count != 0U) {
+		plan->entries = malloc(build.count * sizeof(*plan->entries));
+		if (plan->entries == NULL) {
+			plan->count = 0U;
+			return ENOMEM;
+		}
+		memcpy(plan->entries, build.entries, build.count * sizeof(*plan->entries));
+	}
+	plan->count = build.count;
+	plan->properties = style->transition_property;
+	plan->durations = style->transition_duration;
+	plan->delays = style->transition_delay;
+	plan->used = 1;
+	return 0;
+}
+
+/* Mixes the three lists of a style into the slot the search of its plan starts at. */
+static size_t
+page_transition_slot(
+	const struct css_style *style)
+{
+	uint64_t hash;
+
+	hash = (uint64_t)(uintptr_t)style->transition_property;
+	hash = (hash ^ (hash >> 29)) * 0x9e3779b97f4a7c15ULL + (uint64_t)(uintptr_t)style->transition_duration;
+	hash = (hash ^ (hash >> 29)) * 0x9e3779b97f4a7c15ULL + (uint64_t)(uintptr_t)style->transition_delay;
+	hash = (hash ^ (hash >> 32)) * 0xbf58476d1ce4e5b9ULL;
+	return (size_t)((hash >> 32) % PAGE_TRANSITION_SLOTS);
+}
+
+/* Finds the plan of the lists of a style: the one kept, or a new one (it replaces the first of the slots the search tried when none is free).  Gives ENOMEM when it cannot. */
+static int
+page_transition_plan(
+	struct page_transition_cache *cache,
+	const struct css_style *style,
+	const struct page_transition_plan **found)
+{
+	struct page_transition_plan *plan;
+	struct page_transition_plan *spare;
+	size_t base;
+	size_t index;
+
+	base = page_transition_slot(style);
+	spare = NULL;
+	for (index = 0; index < PAGE_TRANSITION_PROBES; index++) {
+		plan = &cache->plans[(base + index) % PAGE_TRANSITION_SLOTS];
+		if (!plan->used) {
+			if (spare == NULL)
+				spare = plan;
+			continue;
+		}
+		if (plan->properties == style->transition_property && plan->durations == style->transition_duration &&
+		    plan->delays == style->transition_delay) {
+			*found = plan;
+			return 0;
+		}
+	}
+	if (spare == NULL) {
+		spare = &cache->plans[base];
+		page_transition_plan_clear(spare);
+	}
+	if (page_transition_read(cache, spare, style) != 0)
+		return ENOMEM;
+	*found = spare;
+	return 0;
+}
+
+/* Finds the record of a property of an element, or makes it (NULL when it cannot). */
+static struct dom_transition_record *
+page_transition_record(
+	struct dom_element *element,
+	int property,
+	int *added)
+{
+	struct dom_transition_record *grown;
+	size_t index;
+	size_t capacity;
+
+	*added = 0;
+	for (index = 0; index < element->transition_count; index++) {
+		if (element->transitions[index].property == property)
+			return &element->transitions[index];
+	}
+	if (element->transition_count == element->transition_capacity) {
+		capacity = element->transition_capacity == 0U ? 8U : element->transition_capacity * 2U;
+		grown = realloc(element->transitions, capacity * sizeof(*grown));
+		if (grown == NULL)
+			return NULL;
+		element->transitions = grown;
+		element->transition_capacity = capacity;
+	}
+	*added = 1;
+	element->transitions[element->transition_count].property = property;
+	element->transitions[element->transition_count].pass = 0U;
+	element->transitions[element->transition_count].key = 0.0;
+	return &element->transitions[element->transition_count++];
+}
+
+/* Drops the records the pass did not report (the properties that no longer have a transition). */
+static void
+page_transition_forget(
+	struct dom_element *element,
+	uint32_t pass)
+{
+	size_t index;
+	size_t kept;
+
+	kept = 0U;
+	for (index = 0; index < element->transition_count; index++) {
+		if (element->transitions[index].pass == pass)
+			element->transitions[kept++] = element->transitions[index];
+	}
+	element->transition_count = kept;
+	if (kept == 0U) {
+		free(element->transitions);
+		element->transitions = NULL;
+		element->transition_capacity = 0U;
+	}
+}
+
+/*
+ * Reports the properties of one box's transition: a property that was reported by the pass before and has another value now starts its
+ * events; the others are only remembered.  Gives the status of the prelude's call, or ENOMEM when a record cannot be kept.
+ */
+static int
+page_transition_report(
+	struct page_transition_pass *pass,
+	const struct layout_box *box,
+	const struct page_transition_plan *plan)
+{
+	const struct page_transition_entry *entry;
+	struct dom_transition_record *record;
+	struct dom_element *element;
+	size_t index;
+	double key;
+	int added;
+	int changed;
+	int status;
+
+	element = (struct dom_element *)box->node;
+	for (index = 0; index < plan->count; index++) {
+		entry = &plan->entries[index];
+		if (!bind_computed_key(box->style, entry->property, &key))
+			continue;
+		record = page_transition_record(element, entry->property, &added);
+		if (record == NULL)
+			return ENOMEM;
+		if (record->pass == pass->number)
+			continue;
+
+		/* The record is written before the call: the prelude's code runs in it. */
+		changed = !added && record->pass + 1U == pass->number && record->key != key;
+		record->key = key;
+		record->pass = pass->number;
+		if (!changed)
+			continue;
+		status = bind_transition_start(pass->page->window, element, entry->name, entry->property, entry->delay, entry->duration);
+		if (status != 0)
+			return status;
+	}
+	page_transition_forget(element, pass->number);
+	return 0;
+}
+
+/*
+ * Reports the boxes that have a transition (a duration and a delay that make a positive time) to the prelude, which starts the events of
+ * a property whose value changed.  Stops at a status the prelude's call gave (the page ended, or no memory).
+ */
+static int
+page_transitions_walk(
+	struct page_transition_pass *pass,
+	const struct layout_box *box,
+	int depth)
+{
+	const struct page_transition_plan *plan;
+	const struct layout_box *child;
+	struct dom_element *element;
+	int status;
+
+	if (depth > LAYOUT_DEPTH_MAX)
+		return 0;
+	for (child = box; child != NULL; child = child->next) {
+		if (child->node != NULL && child->node->type == DOM_ELEMENT && !child->vt_tree && child->continuation == 0) {
+			element = (struct dom_element *)child->node;
+			if (child->style->transition_duration != NULL) {
+				status = page_transition_plan(pass->cache, child->style, &plan);
+				if (status == 0)
+					status = page_transition_report(pass, child, plan);
+				if (status != 0)
+					return status;
+			} else if (element->transition_count != 0U) {
+				/* Another box of the element may have reported in this pass. */
+				page_transition_forget(element, pass->number);
+			}
+		}
+		status = page_transitions_walk(pass, child->first_child, depth + 1);
+		if (status != 0)
+			return status;
+	}
+	return 0;
+}
+
+/* Starts and stops the animation and transition events for the elements the layout shows animated. */
 static void
 page_animations_sync(
 	struct page *page)
 {
+	struct page_transition_pass pass;
+
 	if (page->css == NULL || page->layout.root == NULL)
 		return;
 	bind_animation_sync(page->window, 0, NULL, NULL, 0.0, 0.0, 0.0);
 	page_animations_walk(page, page->layout.root, 0);
 	bind_animation_sync(page->window, 2, NULL, NULL, 0.0, 0.0, 0.0);
+	if (!bind_transition_enabled(page->window))
+		return;
+	pass.cache = page_transition_cache_of(page);
+	if (pass.cache == NULL)
+		return;
+	pass.page = page;
+	pass.number = bind_transition_begin(page->window);
+	if (page_transitions_walk(&pass, page->layout.root, 0) == 0)
+		bind_transition_end(page->window);
 }
 
 /*
@@ -2610,7 +3294,6 @@ page_xhtml_inline_scripts(
 	struct wb_vector scripts;
 	struct dom_node *walk;
 	struct dom_node **entry;
-	struct dom_node *saved;
 	struct vm_cell **roots;
 	struct bind_window *window;
 	size_t index;
@@ -2631,7 +3314,7 @@ page_xhtml_inline_scripts(
 				break;
 		}
 
-		/* No callbacks run until every original candidate and saved context can be rooted. */
+		/* No callbacks run until every original candidate can be rooted. */
 		walk = bind_following(walk, &page->document->node);
 	}
 
@@ -2647,14 +3330,8 @@ page_xhtml_inline_scripts(
 		return 0;
 	}
 
-	/* Reserve one extra stable slot for a currentScript replaced during nested evaluation. */
-	if (scripts.count == SIZE_MAX) {
-		wb_vector_release(&scripts);
-		return ENOMEM;
-	}
-
 	/* calloc rejects any slot-table multiplication overflow before publication. */
-	total = scripts.count + 1U;
+	total = scripts.count;
 	roots = calloc(total, sizeof(*roots));
 	if (roots == NULL) {
 		wb_vector_release(&scripts);
@@ -2663,15 +3340,10 @@ page_xhtml_inline_scripts(
 
 	/* A removed original candidate remains alive until the last earlier callback has finished. */
 	window = page->window;
-	saved = window->current_script;
 	for (index = 0; index < scripts.count; index++) {
 		entry = wb_vector_at(&scripts, index);
 		roots[index] = &(*entry)->cell;
 	}
-
-	/* Replacing the Window's traced currentScript must not lose an outer script's only edge. */
-	if (saved != NULL)
-		roots[scripts.count] = &saved->cell;
 
 	/* Each successful registration becomes an obligation for the shared cleanup path. */
 	registered = 0;
@@ -2696,9 +3368,7 @@ page_xhtml_inline_scripts(
 				continue;
 
 			/* The shared inline backend excludes external/module/data source and accepts text or CDATA. */
-			bind_window_set_current_script(window, *entry);
 			error = bind_run_inline_script(window, (struct dom_element *)*entry);
-			bind_window_set_current_script(window, saved);
 			if (error != 0)
 				break;
 		}

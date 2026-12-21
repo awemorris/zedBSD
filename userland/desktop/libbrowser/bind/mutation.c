@@ -295,6 +295,9 @@ static int mutation_options(struct vm_realm *realm, vm_value options, struct mut
 static int mutation_boolean(struct vm_realm *realm, vm_value options, const char *name, int *present, int *enabled);
 static int mutation_filter(struct vm_realm *realm, vm_value source, struct vm_cell **filter);
 static int mutation_compare_priority(const void *left, const void *right);
+static int mutation_notify(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int mutation_notify_queue(struct bind_window *window);
+static int mutation_fire_slots(struct bind_window *window);
 
 /*
  * Marks the observers a window is holding records or transient registrations for.
@@ -318,6 +321,14 @@ bind_mutation_trace(
 		vm_heap_mark(heap, pending[index]);
 	if (window->mutation_notify != NULL)
 		vm_heap_mark(heap, window->mutation_notify);
+
+	/* The signalled slots stay reachable until their slotchange is fired. */
+	pending = window->slot_signals.items;
+	for (index = 0; index < window->slot_signals.count; index++)
+		vm_heap_mark(heap, pending[index]);
+	pending = window->slot_firing.items;
+	for (index = 0; index < window->slot_firing.count; index++)
+		vm_heap_mark(heap, pending[index]);
 
 	/* Succeeded: the pending observers are reachable. */
 	return;
@@ -353,6 +364,10 @@ bind_mutation_disconnect(
 	}
 	wb_vector_clear(&window->mutation_notifying);
 
+	/* No slot of the window gets its slotchange any more. */
+	wb_vector_clear(&window->slot_signals);
+	wb_vector_clear(&window->slot_firing);
+
 	/* Succeeded: no observer of the window waits for a notification. */
 	wb_vector_clear(&window->mutation_pending);
 	return;
@@ -368,6 +383,8 @@ bind_mutation_release(
 	/* The pending observers are cells that may already be finalized, so only the vector goes. */
 	wb_vector_release(&window->mutation_pending);
 	wb_vector_release(&window->mutation_notifying);
+	wb_vector_release(&window->slot_signals);
+	wb_vector_release(&window->slot_firing);
 
 	/* Succeeded: the window owns no observer storage. */
 	return;
@@ -876,6 +893,7 @@ mutation_notify(
 	struct mutation_observer *observer;
 	struct vm_cell **items;
 	struct vm_cell *array_root;
+	struct wb_vector slots;
 	vm_value array;
 	vm_value arguments[2];
 	vm_value ignored;
@@ -896,6 +914,13 @@ mutation_notify(
 	if (window->detached) {
 		bind_mutation_disconnect(window);
 		return 0;
+	}
+
+	/* The slots signalled so far get their events in this notification; ones signalled from now on wait for the next. */
+	if (window->slot_firing.count == 0) {
+		slots = window->slot_firing;
+		window->slot_firing = window->slot_signals;
+		window->slot_signals = slots;
 	}
 
 	/* The observers with work leave the list now, so a callback's changes wait for the next notification. */
@@ -978,12 +1003,103 @@ mutation_notify(
 	}
 	wb_vector_clear(&window->mutation_notifying);
 
+	/* Then each signalled slot gets a slotchange that bubbles, in the order the slots were signalled. */
+	if (status == 0)
+		status = mutation_fire_slots(window);
+
 	/* Report why serving stopped early. */
 	if (status != 0)
 		return status;
 
 	/* Succeeded: every observer with work was served. */
 	return 0;
+}
+
+/*
+ * Fires slotchange at the slots the running notification took (DOM's notify mutation observers, its last step).
+ * A failure leaves the slots not yet fired for the next notification.
+ */
+static int
+mutation_fire_slots(
+	struct bind_window *window)
+{
+	struct vm_cell **items;
+	struct dom_element *slot;
+	size_t index;
+	int canceled;
+	int status;
+
+	status = 0;
+	for (index = 0; index < window->slot_firing.count; index++) {
+		if (window->detached)
+			return 0;
+		items = window->slot_firing.items;
+		slot = (struct dom_element *)items[index];
+		status = bind_fire_event(window, &slot->node, "slotchange", BIND_EVENT_BUBBLES, &canceled);
+		if (status != 0)
+			break;
+	}
+
+	/* The slots not fired wait for the next notification. */
+	if (status != 0) {
+		index++;
+		while (index < window->slot_firing.count) {
+			items = window->slot_firing.items;
+			(void)wb_vector_push(&window->slot_signals, &items[index]);
+			index++;
+		}
+	}
+	wb_vector_clear(&window->slot_firing);
+	return status;
+}
+
+/*
+ * Makes the window's notification function, so that a slot can be signalled in the middle of a change of the
+ * tree (when no VM cell may be made).
+ */
+int
+bind_mutation_prepare(
+	struct bind_window *window)
+{
+	struct vm_function *notify;
+	int status;
+
+	if (window->mutation_notify != NULL)
+		return 0;
+	status = js_builtin_function(window->realm, "notify", 0, mutation_notify, NULL, &notify);
+	if (status != 0)
+		return status;
+	window->mutation_notify = (struct vm_cell *)notify;
+	return 0;
+}
+
+/*
+ * Signals a slot whose assigned nodes changed (the DOM standard's signal a slot change): the slot gets a
+ * slotchange at the next notification, which is queued.  A slot already signalled is not added again.  It
+ * makes no VM cell; when memory runs out the event is lost.
+ */
+void
+bind_mutation_slot_changed(
+	struct dom_document *document,
+	struct dom_element *slot)
+{
+	struct bind_window *window;
+	struct vm_cell **items;
+	struct vm_cell *cell;
+	size_t index;
+
+	window = document->view;
+	if (window == NULL || window->detached || window->mutation_notify == NULL)
+		return;
+	items = window->slot_signals.items;
+	for (index = 0; index < window->slot_signals.count; index++) {
+		if (items[index] == &slot->node.cell)
+			return;
+	}
+	cell = &slot->node.cell;
+	if (wb_vector_push(&window->slot_signals, &cell) != 0)
+		return;
+	(void)mutation_notify_queue(window);
 }
 
 /* Queues the notification microtask unless it is queued already. */
@@ -1024,7 +1140,7 @@ bind_mutation_requeue(
 	struct bind_window *window)
 {
 	/* Nothing waits. */
-	if (window->mutation_pending.count == 0 || window->detached)
+	if ((window->mutation_pending.count == 0 && window->slot_signals.count == 0) || window->detached)
 		return 0;
 
 	/* The notification serves what waits. */

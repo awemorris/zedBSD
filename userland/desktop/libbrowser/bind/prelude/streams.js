@@ -5,6 +5,9 @@
   // ---- ReadableStream: the default stream, with its default reader and default controller (no byte streams, no piping)
   (function () {
     var TOKEN = {};
+    // The underlying source of each controller: { source, pull, cancel, size, t: native.incumbent() of the script that made
+    // the stream }; its methods run with the realm of that script as the incumbent (HTML's callback context).
+    var SOURCES = new SAFE_WEAK_MAP();
     function noop() { }
     function rsReject(e) { return Promise.reject(e); }
     function rsClose(stream) {
@@ -43,25 +46,25 @@
       return desiredSize(c) > 0;
     }
     function callPullIfNeeded(c) {
-      var result;
+      var result, u = WEAK_MAP_GET(SOURCES, c);
       if (!shouldCallPull(c)) return;
       if (c._pulling) { c._pullAgain = true; return; }
       c._pulling = true;
-      try { result = Promise.resolve(c._pull ? c._pull.call(c._source, c) : undefined); } catch (e) { c._pulling = false; c.error(e); return; }
+      try { result = Promise.resolve(u.pull ? native.callAs(u.t, u.pull, u.source, c) : undefined); } catch (e) { c._pulling = false; c.error(e); return; }
       result.then(function () {
         c._pulling = false;
         if (c._pullAgain) { c._pullAgain = false; callPullIfNeeded(c); }
       }, function (e) { c.error(e); });
     }
     function rsCancel(stream, reason) {
-      var c = stream._controller, result;
+      var c = stream._controller, u = WEAK_MAP_GET(SOURCES, c), result;
       stream._disturbed = true;
       if (stream._state === 'closed') return Promise.resolve(undefined);
       if (stream._state === 'errored') return rsReject(stream._storedError);
       rsClose(stream);
       c._queue = [];
       c._queueTotalSize = 0;
-      try { result = c._cancel ? c._cancel.call(c._source, reason) : undefined; } catch (e) { return rsReject(e); }
+      try { result = u.cancel ? native.callAs(u.t, u.cancel, u.source, reason) : undefined; } catch (e) { return rsReject(e); }
       return Promise.resolve(result).then(function () { return undefined; });
     }
     function method(source, name) {
@@ -81,21 +84,17 @@
         hidden(this, '_pullAgain', false);
         hidden(this, '_closeRequested', false);
         hidden(this, '_hwm', 1);
-        hidden(this, '_size', undefined);
-        hidden(this, '_source', undefined);
-        hidden(this, '_pull', undefined);
-        hidden(this, '_cancel', undefined);
       }
       get desiredSize() { return desiredSize(this); }
       enqueue(chunk) {
-        var s = this._stream, request, size = 1;
+        var s = this._stream, u = WEAK_MAP_GET(SOURCES, this), request, size = 1;
         if (this._closeRequested || s._state !== 'readable') throw new TypeError('Failed to execute \'enqueue\' on \'ReadableStreamDefaultController\': Cannot enqueue a chunk into a closed or closing stream');
         if (s._reader && s._reader._requests.length > 0) {
           request = s._reader._requests.shift();
           request.resolve({ value: chunk, done: false });
         } else {
           try {
-            if (this._size) size = Number(this._size(chunk));
+            if (u.size) size = Number(native.callAs(u.t, u.size, undefined, chunk));
             if (!isFinite(size) || size < 0) throw new RangeError('The return value of a queuing strategy\'s size function must be a finite, non-negative number');
           } catch (e) { this.error(e); throw e; }
           this._queue.push({ value: chunk, size: size });
@@ -174,7 +173,7 @@
 
     class ReadableStream {
       constructor(underlyingSource, strategy) {
-        var source = underlyingSource === undefined || underlyingSource === null ? {} : underlyingSource, c, start, hwm = 1, size;
+        var source = underlyingSource === undefined || underlyingSource === null ? {} : underlyingSource, c, start, pull, cancel, hwm = 1, size, by;
         if (typeof source !== 'object' && typeof source !== 'function') throw new TypeError("Failed to construct 'ReadableStream': The underlying source is not an object");
         if (source.type !== undefined) throw new RangeError("Failed to construct 'ReadableStream': Invalid type is specified");
         if (strategy !== undefined && strategy !== null) {
@@ -184,6 +183,9 @@
           if (size !== undefined && typeof size !== 'function') throw new TypeError("Failed to construct 'ReadableStream': The strategy's size is not a function");
         }
         start = method(source, 'start');
+        pull = method(source, 'pull');
+        cancel = method(source, 'cancel');
+        by = native.incumbent();
         hidden(this, '_state', 'readable');
         hidden(this, '_reader', null);
         hidden(this, '_disturbed', false);
@@ -191,11 +193,8 @@
         c = new ReadableStreamDefaultController(TOKEN, this);
         hidden(this, '_controller', c);
         c._hwm = hwm;
-        c._size = size;
-        c._source = source;
-        c._pull = method(source, 'pull');
-        c._cancel = method(source, 'cancel');
-        Promise.resolve(start ? start.call(source, c) : undefined).then(function () {
+        WEAK_MAP_SET(SOURCES, c, { source: source, pull: pull, cancel: cancel, size: size, t: by });
+        Promise.resolve(start ? native.callAs(by, start, source, c) : undefined).then(function () {
           c._started = true;
           callPullIfNeeded(c);
         }, function (e) { c.error(e); });

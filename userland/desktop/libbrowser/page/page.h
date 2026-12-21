@@ -52,6 +52,7 @@ struct browser_instance;
 struct view_video;
 struct net_response;
 struct page_box_slot;
+struct page_transition_cache;
 struct net_url;
 
 /* A request's callback, as the loader calls it (net_request_done). */
@@ -288,6 +289,10 @@ struct page {
 	struct bind_window *window;
 	/* Borrowed while page_load_html owns the live parser; NULL afterward. */
 	struct html_parser *parser;
+	/* The bytes of the document being parsed in pieces (page_load_start), how many of them were fed to the parser, and the encoding they are read in. */
+	struct wb_buffer parse_source;
+	size_t parse_fed;
+	int parse_encoding;
 	struct css_engine *css;
 	struct text_system text;
 	int text_open;
@@ -507,6 +512,8 @@ struct page {
 	int vt_active;
 	const struct vm_string *vt_types[8];
 	int vt_type_count;
+	/* The plans of the transition events (page.c). */
+	struct page_transition_cache *transition_cache;
 };
 
 /*
@@ -597,7 +604,7 @@ int page_frames_resume(struct page *page);
 uint64_t page_frame_remote(void *context, const struct dom_element *element, layout_unit width, layout_unit height, float zoom);
 void page_remote_loading(struct page *page, struct dom_element *element);
 int page_remote_loaded(struct page *page, struct dom_element *element, int fire);
-int page_remote_navigate(struct page *page, struct dom_element *element, const char *url);
+int page_remote_navigate(struct page *page, struct dom_element *element, const struct bind_origin *initiator, const char *url);
 int page_before_unload(struct page *page);
 
 /* Dynamic scripts (script.c). */
@@ -633,7 +640,7 @@ int page_sheets_fire_links(struct page *page);
 int page_sheets_link_state(void *context, struct dom_element *element, struct bind_link_state *state);
 
 /* The parser-blocking scripts and the style sheets fetched before a document is parsed (script.c). */
-int page_scan_scripts(const char *base, const unsigned char *bytes, size_t length, struct wb_vector *locations, struct wb_vector *kinds);
+int page_scan_scripts(const char *base, const unsigned char *bytes, size_t length, struct wb_vector *locations, struct wb_vector *kinds, struct wb_vector *offsets, struct wb_vector *late);
 int page_add_prefetched(struct page *page, const char *location, const char *final_url, int error, int response_status, const char *mime, const char *headers, size_t headers_length, const unsigned char *bytes, size_t length);
 const struct page_prefetched *page_prefetched_find(const struct page *page, const char *location);
 
@@ -647,6 +654,8 @@ int page_sheets_came(void *context, const struct wb_vector *numbers);
 void page_sheets_fetch_deferred(struct page *page);
 int page_sheets_frame_start(struct page *page, struct dom_document *document);
 int page_sheets_frame_pending(struct page *page, struct dom_document *document);
+int page_images_frame_start(struct page *page, struct dom_document *document);
+int page_images_frame_pending(const struct page *page, const struct dom_document *document);
 int page_sheets_frame_fire(struct page *page, struct bind_window *window);
 int page_sheets_pending(const struct page *page);
 int page_sheets_blocking(const struct page *page);
@@ -751,6 +760,7 @@ int page_resolve_href(struct page *page, const char *href, struct wb_buffer *out
 int page_resolve_href_url(struct page *page, const char *href, struct wb_buffer *out);
 int page_url_blank(const char *text);
 int page_may_open(const char *base, const char *href);
+int page_data_target(const char *base, const char *href);
 int page_resolve_document(const char *base, const char *href, struct wb_buffer *out);
 int page_record_visited(struct page *page, const struct wb_buffer *url);
 void page_images_init(struct page *page);
@@ -764,6 +774,10 @@ struct net_cookie_jar *page_cookies(struct page *page);
 int page_load_bytes(struct page *page, const unsigned char *bytes, size_t length, const char *location, const char *mime, size_t mime_length);
 int page_load_begin(struct page *page, const unsigned char *bytes, size_t length, const char *location, const char *mime, size_t mime_length, int *finish);
 int page_load_finish(struct page *page);
+int page_load_start(struct page *page, const unsigned char *bytes, size_t length, const char *location, const char *mime, size_t mime_length, int *pieces);
+int page_load_feed(struct page *page, size_t end);
+int page_load_end(struct page *page);
+void page_load_abort(struct page *page);
 int page_net_create(struct net_cookie_jar *jar, struct net_cache *cache, void (*notify)(void *context), void *context, struct net_loader **loader);
 void page_net_destroy(struct net_loader *loader);
 size_t page_net_pending(const struct net_loader *loader);
@@ -900,6 +914,8 @@ struct page_svg_paint {
 };
 uint64_t page_svg_style_digest(const struct dom_element *svg, const struct page_svg_paint *paint);
 int page_svg_render(const struct dom_element *svg, struct img_bitmap *bitmap, int width, int height, const struct page_svg_paint *paint);
+const struct dom_element *page_svg_hit(const struct dom_element *svg, const struct page_svg_paint *paint, float x, float y);
+struct dom_node *page_hit_svg(const struct layout_tree *tree, struct dom_node *node, layout_unit x, layout_unit y);
 int page_svg_decode(struct page *page, const unsigned char *bytes, size_t length, struct img_bitmap *bitmap, int width, int height);
 const struct img_bitmap *page_image_variant(void *context, const struct img_bitmap *image, int width, int height);
 const struct img_bitmap *page_image_by_url(void *context, const struct vm_string *url);

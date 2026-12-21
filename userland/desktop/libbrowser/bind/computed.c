@@ -245,6 +245,7 @@ static int computed_write(struct bind_window *window, struct dom_element *elemen
 static int computed_layout_bound(int property);
 static int computed_write_used(const struct css_style *style, const struct bind_box *box, int found, int property, struct wb_units *out);
 static int computed_write_keyword(const struct css_style *style, int property, struct wb_units *out);
+static int computed_write_transform(const struct css_style *style, const struct bind_box *box, int found, struct wb_units *out);
 static int computed_overflow_axis(int own, int other);
 /* The zoom the style being written was laid out in (lengths are reported without it); each thread's own, as above. */
 static PORTABLE_THREAD_LOCAL float computed_zoom = 1.0f;
@@ -1750,6 +1751,7 @@ computed_layout_bound(
 	case COMPUTED_RIGHT:
 	case COMPUTED_BOTTOM:
 	case COMPUTED_LEFT:
+	case COMPUTED_TRANSFORM:
 	case COMPUTED_GRID_TEMPLATE_COLUMNS:
 	case COMPUTED_GRID_TEMPLATE_ROWS:
 	case COMPUTED_GRID_TEMPLATE:
@@ -2159,6 +2161,10 @@ computed_write_used(
 		return 0;
 	}
 
+	/* The transform is a matrix; its percentages are the box's. */
+	if (property == COMPUTED_TRANSFORM)
+		return computed_write_transform(style, box, found, out);
+
 	/* Every other property's computed value. */
 	error = computed_write_keyword(style, property, out);
 	if (error != 0)
@@ -2166,6 +2172,233 @@ computed_write_used(
 
 	/* Succeeded: the value is written. */
 	return 0;
+}
+
+/* Writes one component of a transform's matrix: a number, or (with no box to measure a percentage by) the percentage itself. */
+static int
+computed_write_matrix_part(
+	const struct css_length *length,
+	double extent,
+	int found,
+	struct wb_units *out)
+{
+	double value;
+	int error;
+
+	/* Pixels. */
+	if (length->unit != CSS_UNIT_PERCENT)
+		return computed_number((double)length->value / (double)computed_zoom, out);
+
+	/* A percentage of the box's size, when the box is known. */
+	if (found) {
+		value = (double)length->value * extent / 100.0 + (double)length->offset;
+		return computed_number(value / (double)computed_zoom, out);
+	}
+	error = computed_number(length->value, out);
+	if (error != 0)
+		return error;
+	return computed_ascii("%", out);
+}
+
+/* Writes transform: none, or the matrix of its translation and scale (the other functions are not applied by the engine). */
+static int
+computed_write_transform(
+	const struct css_style *style,
+	const struct bind_box *box,
+	int found,
+	struct wb_units *out)
+{
+	int error;
+
+	if (!style->transform_set)
+		return computed_ascii("none", out);
+	error = computed_ascii("matrix(", out);
+	if (error == 0)
+		error = computed_number(style->transform_scale[0].value, out);
+	if (error == 0)
+		error = computed_ascii(", 0, 0, ", out);
+	if (error == 0)
+		error = computed_number(style->transform_scale[1].value, out);
+	if (error == 0)
+		error = computed_ascii(", ", out);
+	if (error == 0)
+		error = computed_write_matrix_part(&style->transform_translate[0], box->width, found, out);
+	if (error == 0)
+		error = computed_ascii(", ", out);
+	if (error == 0)
+		error = computed_write_matrix_part(&style->transform_translate[1], box->height, found, out);
+	if (error == 0)
+		error = computed_ascii(")", out);
+	return error;
+}
+
+/*
+ * Gives the number of a property (by its CSS name) of the ones bind_computed_key reports; -1 for any other.  The numbers are only for
+ * the caller to hand back.  The name the table has for it (it lives for the program, and is the name given) goes to canonical.
+ */
+int
+bind_computed_property(
+	const char *name,
+	const char **canonical)
+{
+	size_t index;
+	int property;
+
+	/* The property. */
+	for (index = 0; computed_entries[index].name != NULL; index++) {
+		if (strcmp(computed_entries[index].name, name) == 0)
+			break;
+	}
+	if (computed_entries[index].name == NULL)
+		return -1;
+	property = computed_entries[index].property;
+
+	/* Only the ones that need no element are keyed. */
+	if (property >= COMPUTED_RADIUS_FIRST && property <= COMPUTED_RADIUS_LAST)
+		return -1;
+	if (property >= COMPUTED_LOGICAL_FIRST && property <= COMPUTED_LOGICAL_LAST)
+		return -1;
+	if (canonical != NULL)
+		*canonical = computed_entries[index].name;
+	return property;
+}
+
+/* Mixes a number of bytes into an FNV-1a hash. */
+static uint64_t
+computed_hash_bytes(
+	uint64_t hash,
+	const void *data,
+	size_t size)
+{
+	const unsigned char *bytes;
+	size_t index;
+
+	bytes = data;
+	for (index = 0; index < size; index++) {
+		hash ^= (uint64_t)bytes[index];
+		hash *= 1099511628211ULL;
+	}
+	return hash;
+}
+
+/* Mixes a length (its value, unit and offset) into a hash. */
+static uint64_t
+computed_hash_length(
+	uint64_t hash,
+	const struct css_length *length)
+{
+	hash = computed_hash_bytes(hash, &length->value, sizeof(length->value));
+	hash = computed_hash_bytes(hash, &length->unit, sizeof(length->unit));
+	return computed_hash_bytes(hash, &length->offset, sizeof(length->offset));
+}
+
+/*
+ * Hashes the style's fields a property of the ones a transition most often names is made of; returns 0 for any other property (its
+ * text is hashed then).  The hash is of the specified value, as the text of it would be.
+ */
+static int
+computed_hash_fields(
+	const struct css_style *style,
+	int property,
+	uint64_t *hash)
+{
+	uint64_t value;
+	int side;
+
+	value = 14695981039346656037ULL;
+
+	/* The zoom scales only the lengths; a color, an opacity and a visibility are the same under any. */
+	if (property != COMPUTED_OPACITY && property != COMPUTED_COLOR && property != COMPUTED_BACKGROUND_COLOR && property != COMPUTED_VISIBILITY)
+		value = computed_hash_bytes(value, &style->zoom_eff, sizeof(style->zoom_eff));
+	if (property >= COMPUTED_MARGIN_TOP && property <= COMPUTED_MARGIN_LEFT) {
+		value = computed_hash_length(value, &style->margin[property - COMPUTED_MARGIN_TOP]);
+	} else if (property >= COMPUTED_PADDING_TOP && property <= COMPUTED_PADDING_LEFT) {
+		value = computed_hash_length(value, &style->padding[property - COMPUTED_PADDING_TOP]);
+	} else if (property >= COMPUTED_TOP && property <= COMPUTED_LEFT) {
+		/* A relative box's auto side follows the one across from it. */
+		side = property - COMPUTED_TOP;
+		value = computed_hash_length(value, &style->offset[side]);
+		if (style->position == CSS_POSITION_RELATIVE) {
+			value = computed_hash_bytes(value, &style->position, sizeof(style->position));
+			value = computed_hash_length(value, &style->offset[(side + 2) % 4]);
+		}
+	} else {
+		switch (property) {
+		case COMPUTED_WIDTH:
+			value = computed_hash_length(value, &style->width);
+			break;
+		case COMPUTED_HEIGHT:
+			value = computed_hash_length(value, &style->height);
+			break;
+		case COMPUTED_OPACITY:
+			value = computed_hash_bytes(value, &style->opacity, sizeof(style->opacity));
+			break;
+		case COMPUTED_COLOR:
+			value = computed_hash_bytes(value, &style->color, sizeof(style->color));
+			break;
+		case COMPUTED_BACKGROUND_COLOR:
+			value = computed_hash_bytes(value, &style->background_color, sizeof(style->background_color));
+			break;
+		case COMPUTED_VISIBILITY:
+			value = computed_hash_bytes(value, &style->visibility, sizeof(style->visibility));
+			break;
+		case COMPUTED_TRANSFORM:
+			value = computed_hash_bytes(value, &style->transform_set, sizeof(style->transform_set));
+			if (style->transform_set) {
+				value = computed_hash_length(value, &style->transform_scale[0]);
+				value = computed_hash_length(value, &style->transform_scale[1]);
+				value = computed_hash_length(value, &style->transform_translate[0]);
+				value = computed_hash_length(value, &style->transform_translate[1]);
+			}
+			break;
+		default:
+			return 0;
+		}
+	}
+	*hash = value;
+	return 1;
+}
+
+/*
+ * Reports a key of the resolved value of a property (a number bind_computed_property gave) of a style the layout holds: equal keys are
+ * equal values.  Returns 0 for a property this pass does not report.  The values the layout alone decides (the used sizes) are their
+ * computed ones here.
+ */
+int
+bind_computed_key(
+	const struct css_style *style,
+	int property,
+	double *key)
+{
+	struct wb_units units;
+	struct bind_box box;
+	uint64_t hash;
+	size_t index;
+	int error;
+
+	/* The fields of the common ones are hashed as they are. */
+	if (computed_hash_fields(style, property, &hash)) {
+		*key = (double)(hash & 0xffffffffffffULL);
+		return 1;
+	}
+
+	/* The text of the others. */
+	memset(&box, 0, sizeof(box));
+	wb_units_init(&units);
+	computed_zoom = style->zoom_eff > 0.0f ? style->zoom_eff : 1.0f;
+	error = computed_write_used(style, &box, 0, property, &units);
+	if (error != 0) {
+		wb_units_release(&units);
+		return 0;
+	}
+
+	/* Its hash (FNV-1a, 48 bits, so that a number holds it). */
+	hash = 14695981039346656037ULL;
+	for (index = 0; index < units.length; index++)
+		hash = computed_hash_bytes(hash, &units.data[index], sizeof(units.data[index]));
+	wb_units_release(&units);
+	*key = (double)(hash & 0xffffffffffffULL);
+	return 1;
 }
 
 /* Writes a property's computed value (the ones that do not depend on the layout). */

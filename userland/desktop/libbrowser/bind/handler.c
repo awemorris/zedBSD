@@ -36,6 +36,7 @@
 #define HANDLER_WINDOW	0x4U	/* WindowEventHandlers: the window, and the body and frameset elements for it */
 #define HANDLER_REFLECT	0x8U	/* the ones of GlobalEventHandlers the body and frameset elements have for the window */
 #define HANDLER_DOCUMENT	0x10U	/* the document's own */
+#define HANDLER_SHADOW	0x20U	/* ShadowRoot's own */
 
 /*
  * An event type with a handler, and the sets it belongs to.
@@ -74,7 +75,7 @@ static const struct handler_type handler_types[] = {
 	{ "formdata", HANDLER_GLOBAL }, { "invalid", HANDLER_GLOBAL }, { "loadstart", HANDLER_GLOBAL },
 	{ "progress", HANDLER_GLOBAL }, { "ratechange", HANDLER_GLOBAL }, { "scrollend", HANDLER_GLOBAL },
 	{ "securitypolicyviolation", HANDLER_GLOBAL }, { "selectionchange", HANDLER_GLOBAL }, { "selectstart", HANDLER_GLOBAL },
-	{ "slotchange", HANDLER_GLOBAL }, { "stalled", HANDLER_GLOBAL }, { "suspend", HANDLER_GLOBAL },
+	{ "slotchange", HANDLER_GLOBAL | HANDLER_SHADOW }, { "stalled", HANDLER_GLOBAL }, { "suspend", HANDLER_GLOBAL },
 	{ "toggle", HANDLER_GLOBAL }, { "transitioncancel", HANDLER_GLOBAL }, { "transitionend", HANDLER_GLOBAL },
 	{ "transitionrun", HANDLER_GLOBAL }, { "transitionstart", HANDLER_GLOBAL }, { "animationcancel", HANDLER_GLOBAL },
 	{ "animationend", HANDLER_GLOBAL }, { "animationiteration", HANDLER_GLOBAL }, { "animationstart", HANDLER_GLOBAL },
@@ -605,6 +606,9 @@ handler_target(
 	case BIND_MATHML_ELEMENT:
 		branded = element != NULL && element->ns == DOM_NS_MATHML;
 		break;
+	case BIND_SHADOW_ROOT:
+		branded = dom_shadow_of(node) != NULL;
+		break;
 	default:
 		branded = element != NULL && element->ns == DOM_NS_HTML && bind_html_interface_of(element) == interface;
 		break;
@@ -806,6 +810,8 @@ handler_interface_sets(
 	case BIND_HTML_BODY_ELEMENT:
 	case BIND_HTML_FRAME_SET_ELEMENT:
 		return HANDLER_WINDOW | HANDLER_REFLECT;
+	case BIND_SHADOW_ROOT:
+		return HANDLER_SHADOW;
 	default:
 		return HANDLER_GLOBAL | HANDLER_ELEMENT;
 	}

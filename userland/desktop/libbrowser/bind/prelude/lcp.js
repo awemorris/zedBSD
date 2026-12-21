@@ -10,6 +10,9 @@
     var TYPE = 'largest-contentful-paint';
     var buffer = [], observers = new Set(), largest = 0, active = false, scheduled = false;
     var reported = new WeakMap(), loads = new WeakMap(), pictures = new Map();
+    // The callback of each observer: { f: the function, t: native.incumbent() of the script that made the observer }, the
+    // realm of that script being the incumbent while f runs (HTML's callback context).
+    var CALLBACKS = new SAFE_WEAK_MAP();
     class LargestContentfulPaint {
       constructor(key) { if (key !== KEY) throw new TypeError('Illegal constructor'); }
       get name() { return ''; }
@@ -58,8 +61,9 @@
         o._lcpQueued = false;
         var entries = o._lcpPending;
         o._lcpPending = [];
-        if (!entries.length || !observers.has(o)) return;
-        o._lcpCallback.call(o, list(entries), o);
+        var c = WEAK_MAP_GET(CALLBACKS, o);
+        if (!entries.length || !observers.has(o) || !c) return;
+        native.callAs(c.t, c.f, o, list(entries), o);
       }, 0);
     }
     // The rectangle a node paints in the viewport, clipped to it, or null.
@@ -233,7 +237,7 @@
     class PerformanceObserver extends Native {
       constructor(callback) {
         super(callback);
-        hidden(this, '_lcpCallback', callback);
+        WEAK_MAP_SET(CALLBACKS, this, { f: callback, t: native.incumbent() });
         hidden(this, '_lcpPending', []);
         hidden(this, '_lcpQueued', false);
         hidden(this, '_lcpWanted', false);

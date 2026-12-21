@@ -9,6 +9,9 @@
     var then = Promise.prototype.then;
     var VT = {};
     var current = null;
+    // The update callback of each transition: { f: the function, t: native.incumbent() of the script that started the
+    // transition }, the realm of that script being the incumbent while f runs (HTML's callback context).
+    var UPDATES = new SAFE_WEAK_MAP();
     function deferred() {
       var d = {};
       d.promise = new Promise(function (resolve, reject) { d.resolve = resolve; d.reject = reject; });
@@ -34,7 +37,6 @@
         hidden(this, '_done', deferred());
         hidden(this, '_finished', deferred());
         hidden(this, '_phase', 'pending-capture');
-        hidden(this, '_callback', null);
         hidden(this, '_types', new ViewTransitionTypeSet(VT));
         markHandled(this._ready.promise);
         markHandled(this._done.promise);
@@ -49,12 +51,12 @@
     tag(ViewTransition, 'ViewTransition');
     // Calls the update callback once; its outcome settles updateCallbackDone.
     function callUpdate(t) {
-      var result, d = t._done;
+      var result, d = t._done, u = WEAK_MAP_GET(UPDATES, t);
       if (t._phase === 'pending-capture') t._phase = 'update-callback-called';
       if (t._updated) return;
       t._updated = true;
       try {
-        result = t._callback ? t._callback.call(undefined) : undefined;
+        result = u ? native.callAs(u.t, u.f, undefined) : undefined;
       } catch (e) {
         d.reject(e);
         return;
@@ -104,20 +106,21 @@
       });
     }
     g.Document.prototype.startViewTransition = function startViewTransition(callbackOptions) {
-      var t = new ViewTransition(VT), cb = callbackOptions, i, list;
+      var t = new ViewTransition(VT), cb = callbackOptions, update = null, i, list;
       if (typeof cb === 'function') {
-        t._callback = cb;
+        update = cb;
       } else if (cb !== undefined && cb !== null) {
         if (typeof cb !== 'object') throw new TypeError("Failed to execute 'startViewTransition' on 'Document': The provided value is not of type 'StartViewTransitionOptions'.");
         if (cb.update !== undefined && cb.update !== null) {
           if (typeof cb.update !== 'function') throw new TypeError("Failed to execute 'startViewTransition' on 'Document': The provided callback is not a function.");
-          t._callback = cb.update;
+          update = cb.update;
         }
         if (cb.types !== undefined && cb.types !== null) {
           list = Array.from(cb.types);
           for (i = 0; i < list.length; i++) t._types.add(String(list[i]));
         }
       }
+      if (update) WEAK_MAP_SET(UPDATES, t, { f: update, t: native.incumbent() });
       if (document.visibilityState === 'hidden') {
         skip(t, new DOMException('Skipped view transition due to document being hidden.', 'InvalidStateError'));
         return t;

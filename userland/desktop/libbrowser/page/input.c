@@ -1627,7 +1627,8 @@ page_input_element_at(
 	if (page->laid_out && deep)
 		node = page_hit_node(page, x, y, &offset_x, &offset_y);
 	else if (page->laid_out)
-		node = layout_hit_node(&page->layout, (layout_unit)x * LAYOUT_UNIT, (layout_unit)y * LAYOUT_UNIT);
+		node = page_hit_svg(&page->layout, layout_hit_node(&page->layout, (layout_unit)x * LAYOUT_UNIT, (layout_unit)y * LAYOUT_UNIT),
+		    (layout_unit)x * LAYOUT_UNIT, (layout_unit)y * LAYOUT_UNIT);
 
 	/* Text's element is its parent in the flat tree. */
 	while (node != NULL && node->type != DOM_ELEMENT)

@@ -348,6 +348,11 @@ bind_window_create(
 	bind_origin_opaque(&made->origin);
 	made->opaque = (made->sandbox & BIND_SANDBOX_ORIGIN) != 0;
 
+	/* An origin the host decided is the window's before its script can run. */
+	if (host->origin != NULL)
+		bind_window_set_origin(made, host->origin);
+	made->host.origin = NULL;
+
 	/* A string made into code is checked against the document's Content-Security-Policies. */
 	realm->compile_strings = bind_csp_compile_strings;
 	made->next_timer_id = 1;
@@ -360,6 +365,8 @@ bind_window_create(
 	wb_vector_init(&made->scroll_pending, sizeof(struct bind_scroll_pending));
 	wb_vector_init(&made->mutation_pending, sizeof(struct vm_cell *));
 	wb_vector_init(&made->mutation_notifying, sizeof(struct vm_cell *));
+	wb_vector_init(&made->slot_signals, sizeof(struct vm_cell *));
+	wb_vector_init(&made->slot_firing, sizeof(struct vm_cell *));
 
 	/* Lets the heap see the cells the window holds. */
 	error = vm_heap_add_tracer(realm->heap, window_trace, made);
@@ -373,6 +380,13 @@ bind_window_create(
 
 	/* The interfaces and the window's own properties. */
 	error = bind_window_install(made);
+	if (error != 0) {
+		bind_window_destroy(made);
+		return error;
+	}
+
+	/* The notification a slot's change queues is made now, as no VM cell may be made when a slot changes. */
+	error = bind_mutation_prepare(made);
 	if (error != 0) {
 		bind_window_destroy(made);
 		return error;
@@ -719,15 +733,54 @@ bind_window_update_ready_state(
 }
 
 /*
- * Names the script element that is running (document.currentScript), or
- * none (NULL) when no classic script runs.
+ * Makes a classic script element the running one (document.currentScript)
+ * until bind_window_leave_script, keeping the one it replaces. A module
+ * (script NULL), and a script whose root is a shadow root or the contents of
+ * a template the parser is making a declarative shadow root, leave it null.
+ * Fails only when memory runs out.
  */
-void
-bind_window_set_current_script(
+int
+bind_window_enter_script(
 	struct bind_window *window,
-	struct dom_node *script)
+	struct dom_element *script,
+	struct bind_script_scope *scope)
 {
-	window->current_script = script;
+	struct dom_node *root;
+	int error;
+
+	/* The replaced one comes back afterwards, and the running one is kept alive while it runs. */
+	scope->saved = window->current_script != NULL ? &window->current_script->cell : NULL;
+	scope->running = script != NULL ? &script->node.cell : NULL;
+	error = vm_heap_add_root(window->realm->heap, &scope->saved);
+	if (error != 0)
+		return error;
+	error = vm_heap_add_root(window->realm->heap, &scope->running);
+	if (error != 0) {
+		vm_heap_remove_root(window->realm->heap, &scope->saved);
+		return error;
+	}
+
+	/* A script in a shadow tree is not named. */
+	window->current_script = NULL;
+	if (script != NULL) {
+		root = dom_tree_root(&script->node);
+		if (dom_fragment_host(root) == NULL)
+			window->current_script = &script->node;
+	}
+
+	/* Succeeded: the script is the running one. */
+	return 0;
+}
+
+/* Puts back the running script that bind_window_enter_script replaced. */
+void
+bind_window_leave_script(
+	struct bind_window *window,
+	struct bind_script_scope *scope)
+{
+	window->current_script = (struct dom_node *)scope->saved;
+	vm_heap_remove_root(window->realm->heap, &scope->running);
+	vm_heap_remove_root(window->realm->heap, &scope->saved);
 }
 
 /*
@@ -2262,7 +2315,8 @@ window_make_interface(
 	    index == BIND_DOCUMENT ||
 	    index == BIND_WINDOW ||
 	    index == BIND_HTML_BODY_ELEMENT ||
-	    index == BIND_HTML_FRAME_SET_ELEMENT) {
+	    index == BIND_HTML_FRAME_SET_ELEMENT ||
+	    index == BIND_SHADOW_ROOT) {
 		error = bind_define_handlers(window, prototype, index);
 		if (error != 0)
 			return error;
@@ -3074,6 +3128,8 @@ window_trace(
 		vm_heap_mark(heap, window->nonce_reader);
 	if (window->animation_hook != NULL)
 		vm_heap_mark(heap, window->animation_hook);
+	if (window->transition_hook != NULL)
+		vm_heap_mark(heap, window->transition_hook);
 	if (window->media_hook != NULL)
 		vm_heap_mark(heap, window->media_hook);
 	if (window->object_url_reader != NULL)

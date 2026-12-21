@@ -25,6 +25,7 @@ static int select_index_set(struct vm_realm *realm, vm_value receiver, const vm_
 static const struct bind_attribute select_attributes[] = {
     {"options", bind_select_options, NULL},
     {"selectedIndex", select_index_get, select_index_set},
+    {"form", bind_select_form_get, NULL},
     {NULL, NULL, NULL}};
 
 /* Typed addition leaves option selectedness and mutable collection setters to their own increment. */

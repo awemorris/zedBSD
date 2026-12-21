@@ -34,6 +34,9 @@ struct frame_load {
 	int error;
 	int blank;
 	int srcdoc;
+	/* A blank load a window navigated to: that window's origin, which the document takes (initiated). */
+	struct bind_origin initiator;
+	int initiated;
 	/* The response was refused for a frame (a header forbids it), and an empty document stands in its place. */
 	int blocked;
 	/* The origins of the documents that embed the frame, nearest first, each ended by LF (found when the response came). */
@@ -68,7 +71,7 @@ static int frame_load_asks(struct dom_element *element, struct vm_string *target
 static int frame_load_ask_unload(struct page *page, struct wb_vector *asked);
 static int frame_unload_collect(struct wb_vector *windows, struct wb_vector *remotes, struct bind_window *window, int with_root);
 static int frame_unload_fire(struct page *page, struct wb_vector *windows, struct wb_vector *remotes);
-static int frame_load_start(struct page *page, struct dom_element *element, struct vm_string *source);
+static int frame_load_start(struct page *page, struct dom_element *element, struct vm_string *source, const struct bind_origin *initiator);
 static int frame_load_blank(const struct vm_string *source);
 static int frame_path_blank(const char *path);
 static int frame_source_blank(struct dom_element *element, struct vm_string *source, int *blank);
@@ -995,6 +998,21 @@ frame_load_done(
 }
 
 /*
+ * The window that navigated a frame, as its load takes it: the origin the navigation kept, or one no one shares
+ * (stored in unknown) when none was kept, so a blank document of such a navigation is never given another's origin.
+ */
+static const struct bind_origin *
+frame_load_scripted(
+	const struct dom_element *element,
+	struct bind_origin *unknown)
+{
+	if (element->child_initiator != NULL)
+		return element->child_initiator;
+	bind_origin_opaque(unknown);
+	return unknown;
+}
+
+/*
  * Walks each actual active Document iteratively, descending only bounded child contexts.
  * asked gathers the elements whose documents are to hear beforeunload before their load starts
  * (neither started nor walked now); NULL starts every load.
@@ -1013,6 +1031,7 @@ frame_load_scan(
 	struct vm_string *source;
 	struct vm_realm *child;
 	struct bind_window *nested;
+	struct bind_origin unknown;
 	int same;
 	int error;
 
@@ -1066,19 +1085,19 @@ frame_load_scan(
 		/* A frame a script navigated before its first load starts at that location: its initial about:blank never loads. */
 		if (!element->child_load_seen && element->child_navigation != NULL) {
 			element->child_attribute = source;
-			error = frame_load_start(page, element, element->child_navigation);
+			error = frame_load_start(page, element, element->child_navigation, frame_load_scripted(element, &unknown));
 			if (error != 0)
 				return error;
 		} else if (!element->child_load_seen || !same) {
 			/* A changed attribute replaces where a script in the child navigated it. */
 			element->child_attribute = source;
 			element->child_navigation = NULL;
-			error = frame_load_start(page, element, source);
+			error = frame_load_start(page, element, source, NULL);
 			if (error != 0)
 				return error;
 		} else if (element->child_navigation != NULL && element->child_navigation != element->child_source) {
 			/* The child navigated itself: its new location loads, the attribute unchanged. */
-			error = frame_load_start(page, element, element->child_navigation);
+			error = frame_load_start(page, element, element->child_navigation, frame_load_scripted(element, &unknown));
 			if (error != 0)
 				return error;
 		}
@@ -1123,7 +1142,8 @@ static int
 frame_load_start(
 	struct page *page,
 	struct dom_element *element,
-	struct vm_string *source)
+	struct vm_string *source,
+	const struct bind_origin *initiator)
 {
 	struct frame_load *load;
 	struct net_url base;
@@ -1239,6 +1259,10 @@ release_urls:
 	load->epoch = element->child_epoch;
 	load->blank = blank;
 	load->srcdoc = srcdoc;
+	if (blank && initiator != NULL) {
+		load->initiator = *initiator;
+		load->initiated = 1;
+	}
 	net_response_init(&load->response);
 	wb_buffer_init(&load->ancestor_origins);
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&load->element);
@@ -1306,7 +1330,7 @@ release_urls:
 /*
  * Checks actual native origin before requests and again against their final redirect URL; with foreign
  * (an iframe), a web page may also embed a web page of another origin, whose Window its scripts reach
- * only across origins.
+ * only across origins, and any page may embed a data: document, which has an opaque origin.
  */
 static int
 frame_load_allowed(
@@ -1375,6 +1399,10 @@ frame_load_allowed(
 		if (foreign && net_http_is_web(child.scheme))
 			*allowed = 1;
 	}
+
+	/* A data: document is embedded under any owner, with an opaque origin of its own (frame_document_origin), never the owner's. */
+	if (foreign && strcmp(child.scheme, "data") == 0)
+		*allowed = 1;
 
 release_origins:
 
@@ -1743,7 +1771,6 @@ frame_load_activate(
 	struct bind_window *parent;
 	struct bind_window *leaving;
 	struct bind_window *window;
-	struct bind_origin origin;
 	struct vm_realm *realm;
 	struct vm_cell *roots[2];
 	unsigned index;
@@ -1861,6 +1888,14 @@ frame_load_activate(
 			window = NULL;
 	}
 
+	/* Nor is one of another origin than the window that navigated it to about:blank. */
+	if (window != NULL && load->initiated && !bind_origin_same(&load->initiator, bind_window_origin(window)))
+		window = NULL;
+
+	/* Nor, when the parent's attribute points the frame at about:blank, one that another origin's window made its own. */
+	if (window != NULL && !load->initiated && parent != NULL && (window->sandbox & BIND_SANDBOX_ORIGIN) == 0U && !bind_origin_same(bind_window_origin(window), bind_window_origin(parent)))
+		window = NULL;
+
 	/* Existing initial blank ownership is distinct from replacement of a loaded resource. */
 	if (load->blank && window != NULL) {
 		load->in_place = 1;
@@ -1937,16 +1972,11 @@ frame_load_activate(
 				goto release_roots;
 		}
 
-		/* Installs the actual parsed graph, never an earlier blank substitute. */
-		error = bind_frame_install(parent, load->element, document, &window);
+		/* Installs the actual parsed graph, never an earlier blank substitute; a sandbox its headers set without allow-same-origin makes its origin opaque from the start, before the prelude runs. */
+		error = bind_frame_install(parent, load->element, document, load->initiated ? &load->initiator : NULL,
+		    load->blocked || (policy & BIND_SANDBOX_ORIGIN) != 0, &window);
 		if (error != 0)
 			goto release_roots;
-
-		/* A document that stands for a refused response has an origin no one shares. */
-		if (load->blocked) {
-			bind_origin_opaque(&origin);
-			bind_window_set_origin(window, &origin);
-		}
 
 		/* The sandbox its headers set joins its frame's, before its scripts run. */
 		bind_window_sandbox_add(window, policy);
@@ -2004,6 +2034,9 @@ frame_load_activate(
 
 		/* The sheets its links name start loading; its load waits for them. */
 		error = page_sheets_frame_start(load->page, window->document);
+		if (error != 0)
+			goto release_roots;
+		error = page_images_frame_start(load->page, window->document);
 		if (error != 0)
 			goto release_roots;
 		error = frame_load_events(window);
@@ -2244,15 +2277,26 @@ int
 page_remote_navigate(
 	struct page *page,
 	struct dom_element *element,
+	const struct bind_origin *initiator,
 	const char *url)
 {
 	struct vm_string *string;
+	struct bind_origin *copy;
 
 	/* The location is a string of the heap, which the element keeps alive. */
 	string = vm_string_from_utf8(page->heap, url, strlen(url));
 	if (string == NULL)
 		return ENOMEM;
+	copy = NULL;
+	if (initiator != NULL) {
+		copy = malloc(sizeof(*copy));
+		if (copy == NULL)
+			return ENOMEM;
+		*copy = *initiator;
+	}
 	element->child_navigation = string;
+	free(element->child_initiator);
+	element->child_initiator = copy;
 
 	/* Started at the next checkpoint (this one, unless one runs). */
 	return page_frames_checkpoint(page);
@@ -2473,6 +2517,7 @@ frame_load_inline(
 	struct wb_buffer bytes;
 	struct wb_buffer content_type;
 	struct wb_units units;
+	struct bind_script_scope scope;
 	int status;
 	int failed;
 	int canceled;
@@ -2572,9 +2617,11 @@ frame_load_inline(
 			error = vm_heap_add_root(page->heap, (struct vm_cell **)&script);
 		if (error == 0) {
 			if (!failed) {
-				bind_window_set_current_script(window, &script->node);
-				error = bind_run_script_external(window, units.data, units.length, wb_buffer_string(&final));
-				bind_window_set_current_script(window, NULL);
+				error = bind_window_enter_script(window, script, &scope);
+				if (error == 0) {
+					error = bind_run_script_external(window, units.data, units.length, wb_buffer_string(&final));
+					bind_window_leave_script(window, &scope);
+				}
 			}
 			if (error == 0 && !window->detached)
 				error = bind_fire_event(window, &script->node, failed ? "error" : "load", 0, &canceled);
@@ -2772,6 +2819,10 @@ frame_load_waiting(
 
 	/* A sheet its links name is on its way. */
 	if (page_sheets_frame_pending(page, window->document))
+		return 1;
+
+	/* An image it shows has not come, or its element has not heard its load or error yet. */
+	if (page_images_frame_pending(page, window->document))
 		return 1;
 
 	/* Nothing is on its way. */
@@ -3450,6 +3501,9 @@ page_hit_node_in(
 		top += origin_y - tree->scroll_y;
 		node = inner;
 	}
+
+	/* Inside an inline svg, the SVG element drawn at the point. */
+	node = page_hit_svg(tree, node, px, py);
 	*offset_x = (int)layout_to_px(left);
 	*offset_y = (int)layout_to_px(top);
 	*found = tree;

@@ -38,6 +38,7 @@ static const struct bind_attribute textarea_attributes[] = {
 	{ "selectionStart", textarea_selection_start_get, textarea_selection_start_set },
 	{ "selectionEnd", textarea_selection_end_get, textarea_selection_end_set },
 	{ "selectionDirection", textarea_selection_direction_get, textarea_selection_direction_set },
+	{ "form", bind_textarea_form_get, NULL },
 	{ NULL, NULL, NULL }
 };
 

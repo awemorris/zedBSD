@@ -954,6 +954,24 @@ remote_seen_give(
  * own thread is NULL), each a task of the view's agent: a message to the
  * frame's parent or top, a navigation, the end of a load.
  */
+/* The origin a window of another agent that navigates a frame has, from its serialization: a web origin's, else an opaque one. */
+static void
+remote_initiator(
+	const char *text,
+	struct bind_origin *origin)
+{
+	struct net_url url;
+
+	memset(&url, 0, sizeof(url));
+	if (text != NULL && strstr(text, "://") != NULL && net_url_parse(text, strlen(text), NULL, &url) == 0 &&
+	    bind_origin_of_url(&url, origin) == 0 && origin->kind == BIND_ORIGIN_TUPLE) {
+		net_url_release(&url);
+		return;
+	}
+	net_url_release(&url);
+	bind_origin_opaque(origin);
+}
+
 void
 view_remotes_deliver(
 	struct view_remotes *remotes,
@@ -963,6 +981,7 @@ view_remotes_deliver(
 	struct remote_up *up;
 	struct view_remote *remote;
 	struct bind_window *window;
+	struct bind_origin initiator;
 	struct dom_element *element;
 	struct vm_agent *agent;
 	size_t index;
@@ -1030,10 +1049,11 @@ view_remotes_deliver(
 				delivered = 0;
 			break;
 		case REMOTE_UP_NAVIGATE:
+			remote_initiator(up->origin, &initiator);
 			if (up->target == BIND_REMOTE_CHILD)
-				error = page_remote_navigate(remote->page, element, up->url);
+				error = page_remote_navigate(remote->page, element, &initiator, up->url);
 			else if (window != NULL)
-				error = bind_window_request_navigation(window, up->url, up->replace);
+				error = bind_window_request_navigation(window, &initiator, up->url, up->replace);
 			break;
 		case REMOTE_UP_LOADED:
 			if (remote->loading) {
@@ -1412,7 +1432,6 @@ remote_navigate(
 	struct dom_element *element;
 	struct page *page;
 
-	UNUSED_PARAMETER(from);
 	UNUSED_PARAMETER(replace);
 
 	/* The frame (the view's agent is held: its element and page are the caller's to read). */
@@ -1428,7 +1447,7 @@ remote_navigate(
 	wb_mutex_unlock(&remotes->lock);
 	if (element == NULL || page == NULL)
 		return ENOENT;
-	return page_remote_navigate(page, element, url);
+	return page_remote_navigate(page, element, from != NULL ? bind_window_origin(from) : NULL, url);
 }
 
 /* What a proxy of the view's agent asks of a frame: whether it ended, how many frames its document has. */
@@ -1534,7 +1553,6 @@ child_navigate(
 	struct view_remote *remote;
 	struct remote_up up;
 
-	UNUSED_PARAMETER(from);
 	UNUSED_PARAMETER(frame);
 
 	/* The entry. */
@@ -1547,8 +1565,12 @@ child_navigate(
 	up.replace = replace;
 	bind_tape_init(&up.tape);
 	up.url = remote_strdup(url, strlen(url));
-	if (up.url == NULL)
+	up.origin = remote_strdup(bind_window_origin(from)->text, strlen(bind_window_origin(from)->text));
+	if (up.url == NULL || up.origin == NULL) {
+		free(up.url);
+		free(up.origin);
 		return ENOMEM;
+	}
 	return remote_up(remote, &up);
 }
 
@@ -2717,8 +2739,12 @@ remote_navigate_self(
 	bind_tape_init(&up.tape);
 	up.url = remote_strdup(wb_buffer_string(&path), path.length);
 	wb_buffer_release(&path);
-	if (up.url == NULL)
+	up.origin = remote_strdup(remote->own->origin.text, strlen(remote->own->origin.text));
+	if (up.url == NULL || up.origin == NULL) {
+		free(up.url);
+		free(up.origin);
 		return ENOMEM;
+	}
 	return remote_up(remote, &up);
 }
 

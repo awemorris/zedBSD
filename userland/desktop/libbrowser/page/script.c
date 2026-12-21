@@ -189,7 +189,8 @@ static int script_scan_stylesheet(const struct wb_buffer *rel);
 static int script_scan_media_screen(const struct wb_buffer *media);
 static int script_scan_value(const unsigned char *bytes, size_t start, size_t end, struct wb_buffer *out);
 static int script_scan_type_runs(const struct wb_buffer *type);
-static int script_scan_add(const char *base, const struct wb_buffer *src, int kind, struct wb_vector *locations, struct wb_vector *kinds);
+static int script_scan_add(const char *base, const struct wb_buffer *src, int kind, struct wb_vector *locations, struct wb_vector *kinds, size_t *known);
+static int script_scan_note(size_t count, size_t known, size_t tag, int deferred, const struct wb_vector *locations, struct wb_vector *offsets, struct wb_vector *late);
 static int script_fetch_sync(void *context, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url);
 static void script_fetch_sync_done(void *context, int error, int status, const char *url, const char *headers, const unsigned char *bytes, size_t length);
 static int script_request_sync(void *context, const struct bind_request *request, bind_request_done done, void *done_context);
@@ -291,6 +292,13 @@ page_scripts_release(
  * only fetched.  locations receives a copy (char *) of each, which the
  * caller frees; kinds receives what each is for (an int, NET_FETCH_STYLE
  * or NET_FETCH_SCRIPT) at the same index.
+ *
+ * An async script is not fetched ahead: the parser hands it to the loader
+ * when it reaches it.  A deferred script is, but only the end of the parse
+ * needs it.  offsets receives where each one's tag starts in the bytes (a
+ * size_t) and late whether only the end of the parse needs it (an int, 1 for
+ * a deferred script), at the same index: the parse can go as far as the first
+ * tag of one the parse needs that has not come.
  */
 int
 page_scan_scripts(
@@ -298,7 +306,9 @@ page_scan_scripts(
 	const unsigned char *bytes,
 	size_t length,
 	struct wb_vector *locations,
-	struct wb_vector *kinds)
+	struct wb_vector *kinds,
+	struct wb_vector *offsets,
+	struct wb_vector *late)
 {
 	struct wb_buffer src;
 	struct wb_buffer type;
@@ -309,11 +319,17 @@ page_scan_scripts(
 	size_t start;
 	size_t tag;
 	size_t end;
+	size_t tag_at;
+	size_t count;
+	size_t known;
 	int based;
 	int has_src;
 	int has_type;
 	int has_nomodule;
+	int has_async;
+	int has_defer;
 	int has_disabled;
+	int deferred;
 	int runs;
 	int found;
 	int error;
@@ -343,6 +359,7 @@ page_scan_scripts(
 		/* A style sheet's link: its href, when its rel names a style sheet that is not an alternate one (an unclosed tag ends the document). */
 		found = script_scan_starts(bytes, length, at, "<link");
 		if (found && script_scan_tag_end(bytes, length, at + 5U)) {
+			tag_at = at;
 			at += 5U;
 			start = at;
 			wb_buffer_clear(&src);
@@ -369,8 +386,12 @@ page_scan_scripts(
 				error = script_scan_tag(bytes, length, &tag, "crossorigin", &src_unused, &has_disabled, "media", &type, &has_type);
 				runs = error == 0 && !has_disabled;
 			}
-			if (error == 0 && runs)
-				error = script_scan_add(use, &src, NET_FETCH_STYLE, locations, kinds);
+			if (error == 0 && runs) {
+				count = locations->count;
+				error = script_scan_add(use, &src, NET_FETCH_STYLE, locations, kinds, &known);
+				if (error == 0)
+					error = script_scan_note(count, known, tag_at, 0, locations, offsets, late);
+			}
 			if (error != 0)
 				break;
 			continue;
@@ -411,6 +432,7 @@ page_scan_scripts(
 		}
 
 		/* The tag's attributes: its src and whether its type runs (no type runs; an unclosed tag ends the document). */
+		tag_at = at;
 		at += 7U;
 		start = at;
 		wb_buffer_clear(&src);
@@ -426,19 +448,34 @@ page_scan_scripts(
 		if (has_type)
 			runs = script_scan_type_runs(&type);
 
-		/* A classic script with a nomodule attribute does not run: it is not fetched ahead. */
+		/* A classic script with a nomodule attribute does not run, and an async one is handed to the loader by the parser: neither is fetched ahead. */
+		deferred = 0;
 		if (has_src && runs && src.length != 0) {
 			wb_buffer_clear(&type);
 			wb_buffer_clear(&src_unused);
-			error = script_scan_tag(bytes, length, &start, "nomodule", &src_unused, &has_nomodule, "type", &type, &has_type);
+			error = script_scan_tag(bytes, length, &start, "nomodule", &src_unused, &has_nomodule, "async", &type, &has_async);
 			if (error != 0)
 				break;
-			runs = !has_nomodule;
+			runs = !has_nomodule && !has_async;
+
+			/* A deferred one is needed when the parse ends, not before. */
+			if (runs) {
+				start = tag_at + 7U;
+				wb_buffer_clear(&type);
+				wb_buffer_clear(&src_unused);
+				error = script_scan_tag(bytes, length, &start, "defer", &src_unused, &has_defer, "type", &type, &has_type);
+				if (error != 0)
+					break;
+				deferred = has_defer;
+			}
 		}
 
 		/* A script that runs from a web URL is one to fetch ahead (an empty src loads nothing). */
 		if (has_src && runs && src.length != 0) {
-			error = script_scan_add(use, &src, NET_FETCH_SCRIPT, locations, kinds);
+			count = locations->count;
+			error = script_scan_add(use, &src, NET_FETCH_SCRIPT, locations, kinds, &known);
+			if (error == 0)
+				error = script_scan_note(count, known, tag_at, deferred, locations, offsets, late);
 			if (error != 0)
 				break;
 		}
@@ -460,6 +497,36 @@ page_scan_scripts(
 
 	/* Succeeded: locations holds the scripts to fetch ahead. */
 	return 0;
+}
+
+/*
+ * Notes where the tag of the resource script_scan_add just added starts (when
+ * locations grew past count) and whether only the end of the parse needs it.
+ */
+static int
+script_scan_note(
+	size_t count,
+	size_t known,
+	size_t tag,
+	int deferred,
+	const struct wb_vector *locations,
+	struct wb_vector *offsets,
+	struct wb_vector *late)
+{
+	int error;
+
+	/* A resource already named is needed as early as the earlier tag needs it: late only when both are; one that is not fetched adds nothing. */
+	if (locations->count == count) {
+		if (known != (size_t)-1 && !deferred)
+			*(int *)wb_vector_at(late, known) = 0;
+		return 0;
+	}
+
+	/* Its place and when it is needed, at the same index as its location. */
+	error = wb_vector_push(offsets, &tag);
+	if (error != 0)
+		return error;
+	return wb_vector_push(late, &deferred);
 }
 
 /*
@@ -1483,6 +1550,7 @@ page_run_script_element(
 	struct dom_node *child;
 	const struct dom_character_data *data;
 	struct wb_units text;
+	struct bind_script_scope scope;
 	const char *name;
 	char *owned;
 	int runs;
@@ -1554,9 +1622,11 @@ page_run_script_element(
 		error = vm_heap_add_root(page->heap, (struct vm_cell **)&script);
 		if (error != 0)
 			return error;
-		bind_window_set_current_script(page->window, &script->node);
-		error = script_run_file(page, script, src->value, &failed);
-		bind_window_set_current_script(page->window, NULL);
+		error = bind_window_enter_script(page->window, script, &scope);
+		if (error == 0) {
+			error = script_run_file(page, script, src->value, &failed);
+			bind_window_leave_script(page->window, &scope);
+		}
 		if (error == 0 && !page->window->detached)
 			error = bind_fire_event(page->window, &script->node, failed ? "error" : "load", 0, &canceled);
 		vm_heap_remove_root(page->heap, (struct vm_cell **)&script);
@@ -1590,10 +1660,12 @@ page_run_script_element(
 	allowed = 1;
 	if (error == 0)
 		error = bind_csp_check_script(page->window, script, NULL, text.data, text.length, 0, &allowed, NULL);
-	bind_window_set_current_script(page->window, &script->node);
 	if (error == 0 && allowed)
+		error = bind_window_enter_script(page->window, script, &scope);
+	if (error == 0 && allowed) {
 		error = bind_run_script_source(page->window, text.data, text.length, name, 1);
-	bind_window_set_current_script(page->window, NULL);
+		bind_window_leave_script(page->window, &scope);
+	}
 	wb_units_release(&text);
 	free(owned);
 	if (error != 0)
@@ -1674,6 +1746,12 @@ script_document_write(
 
 	/* The parser keeps the written prefix ahead of its unread source. */
 	error = html_parser_write(page->parser, units, length);
+
+	/* The same script, run while the parse waits for what is fetched ahead, has no insertion point: ignored too. */
+	if (error == ENOTSUP && page->ignore_writes > 0) {
+		bind_console(page->window, BIND_CONSOLE_WARN, "document.write was ignored: a script that runs after the parse cannot write into the document");
+		return 0;
+	}
 	if (error != 0)
 		return error;
 
@@ -1850,6 +1928,7 @@ script_prepare_dynamic(
 	struct dom_node *child;
 	const struct dom_character_data *data;
 	struct wb_units text;
+	struct bind_script_scope scope;
 	const char *name;
 	char *owned;
 	int runs;
@@ -1924,10 +2003,12 @@ script_prepare_dynamic(
 	allowed = 1;
 	if (error == 0)
 		error = bind_csp_check_script(window, script, NULL, text.data, text.length, 0, &allowed, NULL);
-	bind_window_set_current_script(window, &script->node);
 	if (error == 0 && allowed)
+		error = bind_window_enter_script(window, script, &scope);
+	if (error == 0 && allowed) {
 		error = bind_run_script_source(window, text.data, text.length, name, 1);
-	bind_window_set_current_script(window, NULL);
+		bind_window_leave_script(window, &scope);
+	}
 	wb_units_release(&text);
 	free(owned);
 
@@ -2367,6 +2448,7 @@ script_finish(
 	struct bind_window *window)
 {
 	struct wb_buffer url;
+	struct bind_script_scope scope;
 	const char *event_type;
 	int canceled;
 	int error;
@@ -2374,9 +2456,12 @@ script_finish(
 	/* A module's graph runs with no current script, and an external one hears load or error. */
 	error = 0;
 	if (entry->module != 0 && !entry->failed) {
-		bind_window_set_current_script(window, NULL);
-		error = page_module_run(entry->page, window, entry->location,
-		    entry->module == SCRIPT_MODULE_EXTERNAL ? entry->element : NULL);
+		error = bind_window_enter_script(window, NULL, &scope);
+		if (error == 0) {
+			error = page_module_run(entry->page, window, entry->location,
+			    entry->module == SCRIPT_MODULE_EXTERNAL ? entry->element : NULL);
+			bind_window_leave_script(window, &scope);
+		}
 		script_complete(entry);
 		return error;
 	}
@@ -2388,9 +2473,11 @@ script_finish(
 		if (error == 0) {
 			/* document.write is ignored while a file's script runs after the parse. */
 			entry->page->ignore_writes++;
-			bind_window_set_current_script(window, &entry->element->node);
-			error = bind_run_script_external(window, entry->source.data, entry->source.length, wb_buffer_string(&url));
-			bind_window_set_current_script(window, NULL);
+			error = bind_window_enter_script(window, entry->element, &scope);
+			if (error == 0) {
+				error = bind_run_script_external(window, entry->source.data, entry->source.length, wb_buffer_string(&url));
+				bind_window_leave_script(window, &scope);
+			}
 			entry->page->ignore_writes--;
 		}
 		wb_buffer_release(&url);
@@ -4091,7 +4178,8 @@ script_scan_add(
 	const struct wb_buffer *src,
 	int kind,
 	struct wb_vector *locations,
-	struct wb_vector *kinds)
+	struct wb_vector *kinds,
+	size_t *known_at)
 {
 	struct wb_buffer location;
 	const char *known;
@@ -4102,6 +4190,7 @@ script_scan_add(
 	int error;
 
 	/* A src that names nothing is fetched from nowhere. */
+	*known_at = (size_t)-1;
 	if (page_url_blank(wb_buffer_string(src)))
 		return 0;
 
@@ -4127,6 +4216,7 @@ script_scan_add(
 		known = *(const char **)wb_vector_at(locations, index);
 		same = strcmp(known, wb_buffer_string(&location));
 		if (same == 0) {
+			*known_at = index;
 			wb_buffer_release(&location);
 			return 0;
 		}
@@ -4162,6 +4252,7 @@ page_deferred_run(
 {
 	struct dom_element *script;
 	struct dom_attribute *src;
+	struct bind_script_scope scope;
 	size_t index;
 	int failed;
 	int canceled;
@@ -4179,9 +4270,11 @@ page_deferred_run(
 		error = vm_heap_add_root(page->heap, (struct vm_cell **)&script);
 		if (error != 0)
 			return error;
-		bind_window_set_current_script(page->window, &script->node);
-		error = script_run_file(page, script, src->value, &failed);
-		bind_window_set_current_script(page->window, NULL);
+		error = bind_window_enter_script(page->window, script, &scope);
+		if (error == 0) {
+			error = script_run_file(page, script, src->value, &failed);
+			bind_window_leave_script(page->window, &scope);
+		}
 		if (error == 0 && !page->window->detached)
 			error = bind_fire_event(page->window, &script->node, failed ? "error" : "load", 0, &canceled);
 		vm_heap_remove_root(page->heap, (struct vm_cell **)&script);
