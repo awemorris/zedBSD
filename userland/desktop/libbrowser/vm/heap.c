@@ -133,6 +133,11 @@ static void heap_set_bit(uint8_t *bits, uint32_t index);
 static void heap_clear_bit(uint8_t *bits, uint32_t index);
 static unsigned char *heap_block_cell(struct vm_block *block, uint32_t index);
 
+/* The names of the common keys, in the order of VM_COMMON_KEY_*. */
+static const char *const heap_common_key_names[VM_COMMON_KEY_COUNT] = {
+	"length", "prototype", "constructor", "name", "value", "done", "next", "then", "toString", "valueOf"
+};
+
 /*
  * Creates an empty heap.
  *
@@ -145,6 +150,7 @@ vm_heap_create(
 	size_t limit)
 {
 	struct vm_heap *created;
+	unsigned index;
 
 	/* Allocates the heap's record. */
 	created = calloc(1, sizeof(*created));
@@ -164,9 +170,29 @@ vm_heap_create(
 	wb_vector_init(&created->weak, sizeof(struct vm_weak_entry));
 	vm_jobs_init(created);
 
+	/* Makes the atoms of the common keys, which the atom table then keeps for the heap's life. */
+	for (index = 0; index < VM_COMMON_KEY_COUNT; index++) {
+		created->common_keys[index] = vm_atom_from_ascii(created, heap_common_key_names[index]);
+		if (created->common_keys[index] == NULL) {
+			vm_heap_destroy(created);
+			return ENOMEM;
+		}
+	}
+
 	/* Succeeded: the heap is ready for its first cell. */
 	*heap = created;
 	return 0;
+}
+
+/*
+ * The key of a common name, for the code outside the vm directory.
+ */
+vm_value
+vm_common_key_get(
+	struct vm_heap *heap,
+	unsigned which)
+{
+	return vm_common_key(heap, which);
 }
 
 /*

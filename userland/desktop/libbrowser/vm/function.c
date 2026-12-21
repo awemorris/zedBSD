@@ -147,12 +147,8 @@ vm_function_create_native(
 	function->source = VM_VALUE_UNDEFINED;
 	function->scope = VM_VALUE_UNDEFINED;
 
-	/* Acquires the heap-owned length key before defining its configurable property. */
-	key = vm_key_from_ascii(heap, "length");
-	if (key == VM_VALUE_EMPTY) {
-		error = ENOMEM;
-		goto cleanup;
-	}
+	/* The length key, then its configurable property. */
+	key = vm_common_key(heap, VM_COMMON_KEY_LENGTH);
 
 	/* Records the native argument count without writable or enumerable attributes. */
 	error = vm_object_define(heap, &function->object, key, vm_value_int32((int32_t)length), VM_PROPERTY_CONFIGURABLE);
@@ -168,13 +164,9 @@ vm_function_create_native(
 
 	/* Keeps the private name alive until its completed property owns it. */
 	roots[2] = &text->cell;
-	key = vm_key_from_ascii(heap, "name");
-	if (key == VM_VALUE_EMPTY) {
-		error = ENOMEM;
-		goto cleanup;
-	}
+	key = vm_common_key(heap, VM_COMMON_KEY_NAME);
 
-	/* Publishes the name only after its key is available. */
+	/* Publishes the name. */
 	error = vm_object_define(heap, &function->object, key, vm_value_cell(text), VM_PROPERTY_CONFIGURABLE);
 	if (error != 0)
 		goto cleanup;
@@ -270,13 +262,9 @@ vm_function_create(
 	/* Explicit length metadata excludes parameters after the first default or rest. */
 	if ((code->flags & VM_CODE_LENGTH) != 0U)
 		length = code->length;
-	key = vm_key_from_ascii(heap, "length");
-	if (key == VM_VALUE_EMPTY) {
-		error = ENOMEM;
-		goto cleanup;
-	}
+	key = vm_common_key(heap, VM_COMMON_KEY_LENGTH);
 
-	/* Defines the ordinary configurable length after acquiring its heap-owned key. */
+	/* Defines the ordinary configurable length. */
 	error = vm_object_define(heap, &function->object, key, vm_value_int32((int32_t)length), VM_PROPERTY_CONFIGURABLE);
 	if (error != 0)
 		goto cleanup;
@@ -296,12 +284,8 @@ vm_function_create(
 		name = vm_value_cell(code->name);
 	}
 
-	/* Acquires the property key before publishing the protected name. */
-	key = vm_key_from_ascii(heap, "name");
-	if (key == VM_VALUE_EMPTY) {
-		error = ENOMEM;
-		goto cleanup;
-	}
+	/* The name key, with the protected name published next. */
+	key = vm_common_key(heap, VM_COMMON_KEY_NAME);
 
 	/* Completes the bytecode function's name property. */
 	error = vm_object_define(heap, &function->object, key, name, VM_PROPERTY_CONFIGURABLE);
@@ -615,13 +599,9 @@ vm_construct_prototype(
 	if (status != 0)
 		return status;
 
-	/* Acquires the heap-owned key while preserving the target and fallback. */
+	/* The prototype key, while the target and fallback are preserved. */
 	*prototype = fallback;
-	key = vm_key_from_ascii(realm->heap, "prototype");
-	if (key == VM_VALUE_EMPTY) {
-		status = ENOMEM;
-		goto cleanup;
-	}
+	key = vm_common_key(realm->heap, VM_COMMON_KEY_PROTOTYPE);
 
 	/* The getter may invoke script, reenter native code or collect the heap. */
 	status = vm_get(realm, new_target, key, &value);
@@ -1604,23 +1584,15 @@ function_add_prototype(
 
 	/* The completed object remains protected until the function owns its property. */
 	root = &prototype->cell;
-	key = vm_key_from_ascii(heap, "constructor");
-	if (key == VM_VALUE_EMPTY) {
-		error = ENOMEM;
-		goto cleanup;
-	}
+	key = vm_common_key(heap, VM_COMMON_KEY_CONSTRUCTOR);
 
 	/* Defines the reciprocal writable and configurable constructor property. */
 	error = vm_object_define(heap, prototype, key, vm_value_cell(function), VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE);
 	if (error != 0)
 		goto cleanup;
 
-	/* Acquires the heap-owned key before linking the private prototype to its function. */
-	key = vm_key_from_ascii(heap, "prototype");
-	if (key == VM_VALUE_EMPTY) {
-		error = ENOMEM;
-		goto cleanup;
-	}
+	/* The prototype key, to link the private prototype to its function. */
+	key = vm_common_key(heap, VM_COMMON_KEY_PROTOTYPE);
 
 	/* Publishes the private prototype with the ordinary writable-only descriptor. */
 	error = vm_object_define(heap, &function->object, key, vm_value_cell(prototype), VM_PROPERTY_WRITABLE);
@@ -1677,11 +1649,7 @@ function_add_generator_prototype(
 
 	/* The completed object remains protected until the function owns its property. */
 	root = &prototype->cell;
-	key = vm_key_from_ascii(heap, "prototype");
-	if (key == VM_VALUE_EMPTY) {
-		error = ENOMEM;
-		goto cleanup;
-	}
+	key = vm_common_key(heap, VM_COMMON_KEY_PROTOTYPE);
 
 	/* Publishes the private prototype with the ordinary writable-only descriptor. */
 	error = vm_object_define(heap, &function->object, key, vm_value_cell(prototype), VM_PROPERTY_WRITABLE);
