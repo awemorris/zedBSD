@@ -36,6 +36,12 @@
 /* The largest standard deviation a blur is drawn with, in pixels (a wider one looks the same on a screen). */
 #define SOFTWARE_BLUR_SIGMA_MAX	128.0f
 
+/* How many rows a blurred shadow's coverage is summed over where the window meets a corner (the midpoint rule). */
+#define SOFTWARE_SHADOW_ROWS	8
+
+/* How many columns of a blurred shadow's piece share one table of what depends on the column. */
+#define SOFTWARE_SHADOW_RUN	256
+
 /* The farthest a drop shadow's offset grows a group's rectangle, in pixels (a farther one is off any screen). */
 #define SOFTWARE_SHIFT_MAX	16384.0f
 
@@ -58,7 +64,42 @@ struct software_memo {
 	struct wb_vector entries;
 };
 
+/* A blurred shadow's rounded rectangle for the coverage sum: its Gaussian's scale, how far it reaches, and the bands where a window meets no corner. */
+struct software_shadow {
+	struct vec_rrect shape;
+	float k;
+	float reach;
+	float band_top;
+	float band_bottom;
+	float band_left;
+	float band_right;
+};
+
+/* What the pixels of one row of a blurred shadow share. */
+struct software_shadow_row {
+	int empty;
+	int plain;
+	float value;
+	float step;
+	float left[SOFTWARE_SHADOW_ROWS];
+	float right[SOFTWARE_SHADOW_ROWS];
+	float weight[SOFTWARE_SHADOW_ROWS];
+};
+
+/* What the pixels of one column of a blurred shadow share. */
+struct software_shadow_column {
+	int plain;
+	float value;
+};
+
 static void software_rect(struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip);
+static void software_shadow_rect(struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip);
+static void software_shadow_span(const struct vec_rrect *shape, float y, float *left, float *right);
+static float software_shadow_erf(float x);
+static void software_shadow_prepare(struct software_shadow *shadow, float sigma);
+static void software_shadow_columns(const struct software_shadow *shadow, int first, int count, struct software_shadow_column *columns);
+static void software_shadow_row(const struct software_shadow *shadow, float py, struct software_shadow_row *row);
+static float software_shadow_cover(const struct software_shadow *shadow, const struct software_shadow_row *row, const struct software_shadow_column *column, float px);
 static int software_text(struct paint_bitmap *bitmap, struct text_system *text, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip);
 static void software_image(struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip);
 static void software_video(struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, struct paint_video_state *video);
@@ -2032,6 +2073,12 @@ software_rect(
 	int x;
 	int y;
 
+	/* A piece of a blurred shadow takes its coverage from the shadow. */
+	if (item->shadow != NULL) {
+		software_shadow_rect(bitmap, item, scroll_y, clip);
+		return;
+	}
+
 	/* The rectangle in pixels, scrolled, and cut to the clip. */
 	left = floorf(layout_to_px(item->x) + 0.5f);
 	top = floorf(layout_to_px(item->y - scroll_y) + 0.5f);
@@ -2134,6 +2181,262 @@ software_rect(
 			software_blend(bitmap, x, y, item->color, coverage_x, 1);
 		}
 	}
+}
+
+/*
+ * Fills a piece of a blurred shadow: the pixels of the rectangle (on whole
+ * pixels, cut to the clip) take the color by the share of the shadow's shape
+ * that a Gaussian centred on the pixel covers.  What depends on the column
+ * alone is found once for a run of columns and what depends on the row alone
+ * once for the row, so that a pixel costs a product (or, where its window
+ * meets a corner, the sum over the rows' samples).
+ */
+static void
+software_shadow_rect(
+	struct paint_bitmap *bitmap,
+	const struct paint_item *item,
+	layout_unit scroll_y,
+	const struct paint_clip *clip)
+{
+	struct software_shadow shadow;
+	struct software_shadow_row row;
+	struct software_shadow_column columns[SOFTWARE_SHADOW_RUN];
+	float sigma;
+	float left;
+	float top;
+	float right;
+	float bottom;
+	float coverage_x;
+	float coverage_y;
+	float plain_from;
+	float plain_to;
+	int first_x;
+	int last_x;
+	int first_y;
+	int last_y;
+	int run_end;
+	int column;
+	int x;
+	int y;
+
+	/* The rectangle in pixels, scrolled, and cut to the clip. */
+	left = floorf(layout_to_px(item->x) + 0.5f);
+	top = floorf(layout_to_px(item->y - scroll_y) + 0.5f);
+	right = floorf(layout_to_px(item->x + item->width) + 0.5f);
+	bottom = floorf(layout_to_px(item->y - scroll_y + item->height) + 0.5f);
+	if (left < clip->left)
+		left = clip->left;
+	if (top < clip->top)
+		top = clip->top;
+	if (right > clip->right)
+		right = clip->right;
+	if (bottom > clip->bottom)
+		bottom = clip->bottom;
+	if (right <= left || bottom <= top)
+		return;
+
+	/* The pixels it touches, within the bitmap. */
+	first_x = (int)floorf(left);
+	last_x = (int)ceilf(right);
+	first_y = (int)floorf(top);
+	last_y = (int)ceilf(bottom);
+	if (first_x < 0)
+		first_x = 0;
+	if (first_y < 0)
+		first_y = 0;
+	if (last_x > bitmap->width)
+		last_x = bitmap->width;
+	if (last_y > bitmap->height)
+		last_y = bitmap->height;
+
+	/* The shadow's shape and deviation. */
+	paint_shadow_shape(item, scroll_y, &shadow.shape);
+	sigma = layout_to_px(item->shadow->deviation);
+	software_shadow_prepare(&shadow, sigma);
+
+	/* Each run of columns, and in it each pixel by the shadow's coverage there (and the clips' corners'). */
+	for (x = first_x; x < last_x; x = run_end) {
+		run_end = last_x - x > SOFTWARE_SHADOW_RUN ? x + SOFTWARE_SHADOW_RUN : last_x;
+		software_shadow_columns(&shadow, x, run_end - x, columns);
+		for (y = first_y; y < last_y; y++) {
+			coverage_y = software_overlap(top, bottom, y);
+			software_shadow_row(&shadow, (float)y, &row);
+			if (row.empty)
+				continue;
+			software_clip_plain(clip, y, &plain_from, &plain_to);
+			for (column = x; column < run_end; column++) {
+				coverage_x = software_overlap(left, right, column) * coverage_y;
+				if (coverage_x <= 0.0f)
+					continue;
+				coverage_x *= software_shadow_cover(&shadow, &row, &columns[column - x], (float)column);
+				if (!((float)column + 0.5f >= plain_from && (float)column + 0.5f < plain_to))
+					coverage_x *= paint_clip_cover(clip, column, y);
+				software_blend(bitmap, column, y, item->color, coverage_x, 1);
+			}
+		}
+	}
+}
+
+/* Finds the left and right of a rounded rectangle at a height (each side's corner ellipse in its band). */
+static void
+software_shadow_span(
+	const struct vec_rrect *shape,
+	float y,
+	float *left,
+	float *right)
+{
+	float d;
+
+	*left = shape->rect.left;
+	*right = shape->rect.right;
+
+	/* The left: the top left corner above its centre, else the bottom left one below its. */
+	if (shape->radii[0][1] > 0.0f && y < shape->rect.top + shape->radii[0][1]) {
+		d = (shape->rect.top + shape->radii[0][1] - y) / shape->radii[0][1];
+		*left = shape->rect.left + shape->radii[0][0] * (1.0f - sqrtf(fmaxf(0.0f, 1.0f - d * d)));
+	} else if (shape->radii[3][1] > 0.0f && y > shape->rect.bottom - shape->radii[3][1]) {
+		d = (y - (shape->rect.bottom - shape->radii[3][1])) / shape->radii[3][1];
+		*left = shape->rect.left + shape->radii[3][0] * (1.0f - sqrtf(fmaxf(0.0f, 1.0f - d * d)));
+	}
+
+	/* The right, with the top right and bottom right corners. */
+	if (shape->radii[1][1] > 0.0f && y < shape->rect.top + shape->radii[1][1]) {
+		d = (shape->rect.top + shape->radii[1][1] - y) / shape->radii[1][1];
+		*right = shape->rect.right - shape->radii[1][0] * (1.0f - sqrtf(fmaxf(0.0f, 1.0f - d * d)));
+	} else if (shape->radii[2][1] > 0.0f && y > shape->rect.bottom - shape->radii[2][1]) {
+		d = (y - (shape->rect.bottom - shape->radii[2][1])) / shape->radii[2][1];
+		*right = shape->rect.right - shape->radii[2][0] * (1.0f - sqrtf(fmaxf(0.0f, 1.0f - d * d)));
+	}
+}
+
+/* Evaluates the error function, which is 1 (or -1) to the float's last digit from 4 on, without the exponential. */
+static float
+software_shadow_erf(
+	float x)
+{
+	if (x >= 4.0f)
+		return 1.0f;
+	if (x <= -4.0f)
+		return -1.0f;
+	return vec_erf(x);
+}
+
+/* Sets a blurred shadow's scale and the bands of its rectangle where a window of rows or columns meets no corner. */
+static void
+software_shadow_prepare(
+	struct software_shadow *shadow,
+	float sigma)
+{
+	const struct vec_rrect *shape;
+
+	shape = &shadow->shape;
+	shadow->k = 0.70710678f / sigma;
+	shadow->reach = (float)PAINT_SHADOW_REACH * sigma;
+	shadow->band_top = shape->rect.top + fmaxf(shape->radii[0][1], shape->radii[1][1]);
+	shadow->band_bottom = shape->rect.bottom - fmaxf(shape->radii[2][1], shape->radii[3][1]);
+	shadow->band_left = shape->rect.left + fmaxf(shape->radii[0][0], shape->radii[3][0]);
+	shadow->band_right = shape->rect.right - fmaxf(shape->radii[1][0], shape->radii[2][0]);
+}
+
+/* Finds what a run of columns' pixels share: whether the window of columns meets no corner, and the x error functions' difference. */
+static void
+software_shadow_columns(
+	const struct software_shadow *shadow,
+	int first,
+	int count,
+	struct software_shadow_column *columns)
+{
+	const struct vec_rrect *shape;
+	float cx;
+	int index;
+
+	shape = &shadow->shape;
+	for (index = 0; index < count; index++) {
+		cx = (float)(first + index) + 0.5f;
+		columns[index].plain = fmaxf(shape->rect.left, cx - shadow->reach) >= shadow->band_left &&
+		    fminf(shape->rect.right, cx + shadow->reach) <= shadow->band_right;
+		columns[index].value = software_shadow_erf((shape->rect.right - cx) * shadow->k) - software_shadow_erf((shape->rect.left - cx) * shadow->k);
+	}
+}
+
+/*
+ * Finds what a pixel row's pixels share: the window of rows the Gaussian reaches inside the rectangle (none: the
+ * row is empty), whether it meets no corner, the y error functions' difference, and for a window that meets a
+ * corner each sampled row's left and right, and its weight.
+ */
+static void
+software_shadow_row(
+	const struct software_shadow *shadow,
+	float py,
+	struct software_shadow_row *row)
+{
+	const struct vec_rrect *shape;
+	float cy;
+	float from;
+	float to;
+	float y;
+	float t;
+	int index;
+
+	shape = &shadow->shape;
+	cy = py + 0.5f;
+	from = fmaxf(shape->rect.top, cy - shadow->reach);
+	to = fminf(shape->rect.bottom, cy + shadow->reach);
+	row->empty = !(to > from);
+	if (row->empty)
+		return;
+	row->plain = from >= shadow->band_top && to <= shadow->band_bottom;
+	row->value = software_shadow_erf((shape->rect.bottom - cy) * shadow->k) - software_shadow_erf((shape->rect.top - cy) * shadow->k);
+	row->step = (to - from) / (float)SOFTWARE_SHADOW_ROWS;
+	if (row->plain)
+		return;
+
+	/* The midpoint rule's rows. */
+	for (index = 0; index < SOFTWARE_SHADOW_ROWS; index++) {
+		y = from + row->step * ((float)index + 0.5f);
+		software_shadow_span(shape, y, &row->left[index], &row->right[index]);
+		t = (y - cy) * shadow->k;
+		row->weight[index] = vec_exp(-t * t);
+	}
+}
+
+/*
+ * Measures the share of a pixel's centre that a rounded rectangle blurred by
+ * a Gaussian covers: the Gaussian's weight inside the rectangle, within
+ * PAINT_SHADOW_REACH deviations of the centre.  Where the window meets no
+ * corner on one axis the rectangle is a plain one there and the weight is a
+ * product of two error functions; otherwise the rows of the window are
+ * summed by the midpoint rule, each row's span integrated along x exactly.
+ * The shader evaluates the same steps.
+ */
+static float
+software_shadow_cover(
+	const struct software_shadow *shadow,
+	const struct software_shadow_row *row,
+	const struct software_shadow_column *column,
+	float px)
+{
+	float cx;
+	float sum;
+	float value;
+	int index;
+
+	if (row->plain || column->plain) {
+		value = 0.25f * column->value * row->value;
+	} else {
+		cx = px + 0.5f;
+		sum = 0.0f;
+		for (index = 0; index < SOFTWARE_SHADOW_ROWS; index++)
+			sum += (software_shadow_erf((row->right[index] - cx) * shadow->k) - software_shadow_erf((row->left[index] - cx) * shadow->k)) * row->weight[index];
+		value = sum * row->step * shadow->k * 0.28209479f;
+	}
+
+	/* Within 0 and 1. */
+	if (value < 0.0f)
+		value = 0.0f;
+	if (value > 1.0f)
+		value = 1.0f;
+	return value;
 }
 
 /*

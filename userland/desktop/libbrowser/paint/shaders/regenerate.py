@@ -2,7 +2,7 @@
 """Compiles browser's shaders and writes userland/desktop/libbrowser/paint/shaders.h.
 
 The build uses the checked-in header, so no shader compiler is needed to
-build browser; run this (with glslc and spirv-val on PATH) after
+build browser; run this (with glslc, spirv-opt and spirv-val on PATH) after
 changing a shader.  The same way as files/shaders/regenerate.py.
 Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 """
@@ -24,9 +24,14 @@ def compile_shader(source):
         output = pathlib.Path(directory) / "shader.spv"
         subprocess.run(["glslc", "--target-env=vulkan1.0", "-O", str(source),
                         "-o", str(output)], check=True, timeout=30)
+        # The optimizer leaves gaps in the ids (the bound is then far above the ids in use); a compiler that
+        # limits the bound (the PowerVR one takes 4096) needs the ids packed.
+        compact = pathlib.Path(directory) / "compact.spv"
+        subprocess.run(["spirv-opt", "--target-env=vulkan1.0", "--compact-ids", str(output),
+                        "-o", str(compact)], check=True, timeout=30)
         subprocess.run(["spirv-val", "--target-env", "vulkan1.0",
-                        str(output)], check=True, timeout=30)
-        data = output.read_bytes()
+                        str(compact)], check=True, timeout=30)
+        data = compact.read_bytes()
     return struct.unpack("<%dI" % (len(data) // 4), data)
 
 

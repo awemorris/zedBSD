@@ -32,6 +32,7 @@
 #include "paint/layer-key.h"
 #include "paint/layer.h"
 #include "paint/shaders.h"
+#include "vector/vec-rrect.h"
 
 #include "base/os-system.h"
 #include "base/stats.h"
@@ -62,6 +63,7 @@ _Static_assert(PAINT_GPU_ATLAS_SIZE == 2048U, "paint/shaders/display.frag names 
 #define GPU_KIND_VERTICAL_GLYPH	3.0f
 #define GPU_KIND_UP_GLYPH	4.0f
 #define GPU_KIND_ROUND_RECT	5.0f
+#define GPU_KIND_SHADOW		6.0f
 
 /*
  * One instance: the exact rectangle in pixels (left, top, right, bottom),
@@ -74,7 +76,10 @@ _Static_assert(PAINT_GPU_ATLAS_SIZE == 2048U, "paint/shaders/display.frag names 
  * radii (top left, top right, bottom right, bottom left); and, for a
  * rounded rectangle (kind GPU_KIND_ROUND_RECT), its whole rectangle before
  * it was cut to its clip (left, top, right, bottom), with its corners'
- * horizontal radii in source and vertical ones in texels.
+ * horizontal radii in source and vertical ones in texels; a piece of a
+ * blurred shadow (kind GPU_KIND_SHADOW) keeps the shadow's rounded rectangle
+ * in the same fields (shape, source and texels) and the Gaussian's standard
+ * deviation in pixels in the first of atlas.
  */
 struct gpu_instance {
 	float rect[4];
@@ -2738,6 +2743,7 @@ gpu_stage_rect(
 	const struct paint_clip *clip)
 {
 	struct gpu_instance instance;
+	struct vec_rrect shadow;
 	int corner;
 	int error;
 
@@ -2748,8 +2754,20 @@ gpu_stage_rect(
 	instance.rect[2] = floorf(layout_to_px(item->x + item->width) + 0.5f);
 	instance.rect[3] = floorf(layout_to_px(item->y - scroll_y + item->height) + 0.5f);
 
-	/* A rounded one keeps its whole rectangle and its radii for the shader, which the cut to the clip below must not move. */
-	if (item->rounded) {
+	/* A piece of a blurred shadow keeps the shadow's shape (not on whole pixels) and its deviation for the shader. */
+	if (item->shadow != NULL) {
+		paint_shadow_shape(item, scroll_y, &shadow);
+		instance.shape[0] = shadow.rect.left;
+		instance.shape[1] = shadow.rect.top;
+		instance.shape[2] = shadow.rect.right;
+		instance.shape[3] = shadow.rect.bottom;
+		for (corner = 0; corner < 4; corner++) {
+			instance.source[corner] = shadow.radii[corner][0];
+			instance.texels[corner] = shadow.radii[corner][1];
+		}
+		instance.atlas[0] = layout_to_px(item->shadow->deviation);
+	} else if (item->rounded) {
+		/* A rounded one keeps its whole rectangle and its radii for the shader, which the cut to the clip below must not move. */
 		for (corner = 0; corner < 4; corner++) {
 			instance.shape[corner] = instance.rect[corner];
 			instance.source[corner] = layout_to_px(item->radius[corner][0]);
@@ -2775,7 +2793,7 @@ gpu_stage_rect(
 
 	/* Its color, kind and rounded clip. */
 	gpu_color(item->color, instance.color);
-	instance.atlas[2] = item->rounded ? GPU_KIND_ROUND_RECT : GPU_KIND_RECT;
+	instance.atlas[2] = item->shadow != NULL ? GPU_KIND_SHADOW : item->rounded ? GPU_KIND_ROUND_RECT : GPU_KIND_RECT;
 	gpu_round(&instance, clip);
 
 	/* Adds it. */
