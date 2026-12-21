@@ -1102,9 +1102,20 @@ add_try_array_write_lock(
 	struct rt_env *env,
 	struct rt_array *arr)
 {
+	uint64_t cpu_relax_base;
 	int old;
 
 	UNUSED_PARAMETER(env);
+
+	/*
+	 * Fails without writing while the lock is held, so that waiting
+	 * threads do not keep the lock word away from zero.
+	 */
+	if (atomic_load_relaxed_int(&arr->write_lock) != 0) {
+		cpu_relax_base = CPU_RELAX_BASE_INITIALIZER;
+		cpu_relax(&cpu_relax_base);
+		return false;
+	}
 
 	/* Attempts a non-blocking acquire of the array write lock. */
 	old = atomic_fetch_add_acquire_int(&arr->write_lock, 1);
@@ -1123,9 +1134,20 @@ add_try_dict_write_lock(
 	struct rt_env *env,
 	struct rt_dict *dict)
 {
+	uint64_t cpu_relax_base;
 	int old;
 
 	UNUSED_PARAMETER(env);
+
+	/*
+	 * Fails without writing while the lock is held, so that waiting
+	 * threads do not keep the lock word away from zero.
+	 */
+	if (atomic_load_relaxed_int(&dict->write_lock) != 0) {
+		cpu_relax_base = CPU_RELAX_BASE_INITIALIZER;
+		cpu_relax(&cpu_relax_base);
+		return false;
+	}
 
 	/* Attempts a non-blocking acquire of the dictionary write lock. */
 	old = atomic_fetch_add_acquire_int(&dict->write_lock, 1);
@@ -2982,7 +3004,6 @@ om_freeze_dict(
 	struct rt_dict *dict;
 	struct rt_dict *next;
 	struct rt_dict *newer;
-	uint64_t cpu_relax_base;
 	bool locked;
 
 	/* Follows forwarding pointers to the latest dictionary generation. */
@@ -2995,25 +3016,26 @@ om_freeze_dict(
 
 	/* Marks the dictionary frozen, synchronizing with writers when shared. */
 	if (dict->shared) {
-		cpu_relax_base = CPU_RELAX_BASE_INITIALIZER;
 		for (;;) {
 			locked = add_try_dict_write_lock(env, dict);
-			if (!locked) {
-				cpu_relax(&cpu_relax_base);
-				continue;
+			if (locked) {
+				/* Re-follows if a concurrent copy-publish superseded dict. */
+				newer = atomic_load_acquire_ptr((void **)&dict->newer);
+				if (newer == NULL)
+					break;
+
+				sub_dict_write_unlock(env, dict);
+			} else {
+				/*
+				 * The holder may be expanding the dictionary and
+				 * collecting with the lock held, waiting for this
+				 * thread to reach a safepoint.
+				 */
+				synchronize_safepoints(env);
 			}
 
-			/* Re-follows if a concurrent copy-publish superseded dict. */
-			newer = atomic_load_acquire_ptr((void **)&dict->newer);
-			if (newer == NULL)
-				break;
-
-			sub_dict_write_unlock(env, dict);
-			next = atomic_load_acquire_ptr((void **)&dict->newer);
-			while (next != NULL) {
-				dict = next;
-				next = atomic_load_acquire_ptr((void **)&dict->newer);
-			}
+			/* Re-follows the root because a collection may have moved dict. */
+			dict = follow_dict_pointer(env, dict_val);
 		}
 
 		dict->is_frozen = true;
