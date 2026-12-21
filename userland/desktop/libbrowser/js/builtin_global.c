@@ -221,6 +221,36 @@ js_builtin_evaluate_keep(
 }
 
 /*
+ * Runs the browser's own source text, held in static storage, as a script of
+ * the realm: from the code kept for it when an earlier realm or heap made
+ * it, else by compiling it and keeping the code.  The key is the address of
+ * the static text, so that one key stands for one source and one strictness.
+ */
+int
+js_builtin_evaluate_static(
+	struct vm_realm *realm,
+	const void *key,
+	const char *text,
+	size_t size,
+	int strict,
+	vm_value *result)
+{
+	struct vm_string *source;
+	int status;
+
+	/* The code kept under the key, which runs without parsing the text again. */
+	status = js_builtin_run_kept(realm, key, result);
+	if (status != ENOENT)
+		return status;
+
+	/* The first time: the text is compiled and its code kept. */
+	source = vm_string_from_utf8(realm->heap, text, size);
+	if (source == NULL)
+		return ENOMEM;
+	return js_builtin_evaluate_keep(realm, key, source, strict, result);
+}
+
+/*
  * Evaluates source text made at run time (eval, the Function constructor) as
  * js_builtin_evaluate does, and gives the code the metadata of the script that
  * is running: its URL and whether its errors are muted, marked as made at run

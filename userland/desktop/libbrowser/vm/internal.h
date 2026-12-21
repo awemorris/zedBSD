@@ -113,7 +113,7 @@ struct vm_atom_table {
  * A garbage-collected heap.
  */
 /* How many compiled sources a heap keeps. */
-#define VM_KEPT_CODE_MAX	8U
+#define VM_KEPT_CODE_MAX	16U
 
 struct vm_heap {
 	/* The blocks of small cells, and each size class's free cells. */

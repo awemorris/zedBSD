@@ -1932,11 +1932,9 @@ js_builtin_install_typed(
 	struct vm_function *data_view;
 	struct vm_object *prototype;
 	struct vm_object *base_prototype;
-	struct vm_string *text;
 	struct vm_function *validate;
 	struct vm_function *species;
 	struct vm_function *copy;
-	vm_value source;
 	vm_value function;
 	vm_value arguments[5];
 	vm_value ignored;
@@ -2078,12 +2076,7 @@ js_builtin_install_typed(
 		return error;
 
 	/* The page-language half, run once over %TypedArray%.prototype. */
-	source = VM_VALUE_UNDEFINED;
-	text = vm_string_from_utf8(realm->heap, typed_prelude, sizeof(typed_prelude) - 1U);
-	if (text == NULL)
-		return ENOMEM;
-	source = vm_value_cell(text);
-	status = js_builtin_evaluate(realm, (const struct vm_string *)vm_value_as_cell(source), 0, &function);
+	status = js_builtin_evaluate_static(realm, typed_prelude, typed_prelude, sizeof(typed_prelude) - 1U, 0, &function);
 	if (status != 0)
 		return status;
 	arguments[0] = vm_value_cell(base_prototype);
@@ -2105,10 +2098,7 @@ js_builtin_install_typed(
 		return status;
 
 	/* WeakRef and FinalizationRegistry on the global object. */
-	text = vm_string_from_utf8(realm->heap, typed_weak_prelude, sizeof(typed_weak_prelude) - 1U);
-	if (text == NULL)
-		return ENOMEM;
-	status = js_builtin_evaluate(realm, text, 0, &function);
+	status = js_builtin_evaluate_static(realm, typed_weak_prelude, typed_weak_prelude, sizeof(typed_weak_prelude) - 1U, 0, &function);
 	if (status != 0)
 		return status;
 	arguments[0] = vm_value_cell(realm->global);

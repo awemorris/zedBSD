@@ -98,5 +98,6 @@ int js_builtin_evaluate(struct vm_realm *realm, const struct vm_string *source, 
 int js_builtin_evaluate_dynamic(struct vm_realm *realm, const struct vm_string *source, int strict, vm_value *result);
 int js_builtin_evaluate_keep(struct vm_realm *realm, const void *key, const struct vm_string *source, int strict, vm_value *result);
 int js_builtin_run_kept(struct vm_realm *realm, const void *key, vm_value *result);
+int js_builtin_evaluate_static(struct vm_realm *realm, const void *key, const char *text, size_t size, int strict, vm_value *result);
 
 #endif

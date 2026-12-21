@@ -1590,7 +1590,6 @@ static int
 environment_install_structured_clone(
 	struct vm_realm *realm)
 {
-	struct vm_string *source;
 	struct vm_function *detach;
 	struct vm_function *detached;
 	vm_value maker;
@@ -1599,10 +1598,7 @@ environment_install_structured_clone(
 	int status;
 
 	/* The maker made by running its source. */
-	source = vm_string_from_utf8(realm->heap, environment_structured_clone, sizeof(environment_structured_clone) - 1U);
-	if (source == NULL)
-		return ENOMEM;
-	status = js_builtin_evaluate(realm, source, 0, &maker);
+	status = js_builtin_evaluate_static(realm, environment_structured_clone, environment_structured_clone, sizeof(environment_structured_clone) - 1U, 0, &maker);
 	if (status != 0) {
 		/* A failure to build it leaves the global without it. */
 		realm->exception = VM_VALUE_UNDEFINED;

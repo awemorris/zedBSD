@@ -827,7 +827,6 @@ bind_remote_ready(
 	struct vm_realm *realm;
 	struct vm_object *object;
 	struct vm_function *function;
-	struct vm_string *source;
 	vm_value maker;
 	vm_value args[2];
 	vm_value ignored;
@@ -856,10 +855,7 @@ bind_remote_ready(
 	}
 
 	/* The source, run with them. */
-	source = vm_string_from_utf8(realm->heap, remote_source, sizeof(remote_source) - 1U);
-	if (source == NULL)
-		return ENOMEM;
-	status = js_builtin_evaluate(realm, source, 1, &maker);
+	status = js_builtin_evaluate_static(realm, remote_source, remote_source, sizeof(remote_source) - 1U, 1, &maker);
 	if (status == 0)
 		status = vm_call(realm, maker, VM_VALUE_UNDEFINED, args, 2, &ignored);
 	if (status == VM_THROWN) {
