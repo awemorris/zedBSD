@@ -1,0 +1,1231 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The transitions of transform, translate and scale
+ * (https://drafts.csswg.org/css-transitions-1/).  The cascade gives a style
+ * the value it has now; this table remembers, for the elements that have a
+ * transition, the value the cascade gave last time, and when it finds the
+ * value changed it runs a transition from the old value to the new one, which
+ * shows in the style as the value the clock gives it.  The table belongs to
+ * the page and outlives the style engine (which is made again from time to
+ * time), so that a transition goes on through that.
+ *
+ * Only these three properties move: the others (rotate included) take the
+ * new value at once.  Frames are asked for by the page while any transition
+ * runs (css_motions_mark).
+ */
+
+#include "css/css.h"
+#include "css/intern.h"
+#include "base/os-time.h"
+
+#include <errno.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* The properties a transition moves. */
+enum motion_channel_kind {
+	MOTION_TRANSFORM,
+	MOTION_TRANSLATE,
+	MOTION_SCALE,
+	MOTION_CHANNELS
+};
+
+/* How many items of a list of a transition's longhands are read, and the longest an item may be. */
+#define MOTION_ITEMS 16
+#define MOTION_TEXT 96
+
+/* The longest timing function a running transition keeps. */
+#define MOTION_TIMING 64
+
+/* The slots of an empty table. */
+#define MOTION_SLOTS 64U
+
+/* Pi, as the angles' degrees need it. */
+#define MOTION_PI 3.14159265358979323846
+
+/*
+ * The value of one of the properties.  A value of a record owns its functions (a copy), one made from a style or mixed borrows
+ * them.  Only the part of the property is read: the functions of transform, the translate property's lengths or the scale's.
+ */
+struct motion_value {
+	const struct css_transform_op *ops;
+	int count;
+	int set;
+	struct css_length translate[2];
+	float translate_z;
+	float scale[3];
+	int own;
+};
+
+/* A transition that runs: its values, when it started (seconds of the clock) and its length, delay and timing function. */
+struct motion_run {
+	struct motion_value from;
+	struct motion_value to;
+	double start;
+	double duration;
+	double delay;
+	char timing[MOTION_TIMING];
+};
+
+/* What the table knows of one property of an element: the value the cascade gave last, and the transition that runs. */
+struct motion_channel {
+	struct motion_value last;
+	int has_last;
+	struct motion_run *run;
+};
+
+/* The element's record. */
+struct motion_record {
+	struct dom_element *element;
+	struct motion_channel channel[MOTION_CHANNELS];
+};
+
+/* The table: open addressing on the element's address (a power of two of slots), a removal moving the ones behind it back. */
+struct css_motions {
+	struct motion_record **slots;
+	size_t capacity;
+	size_t count;
+	double (*clock)(void *context);
+	void *clock_context;
+};
+
+/* The transition a style asks of a property: the item of its lists that belongs to it. */
+struct motion_item {
+	int found;
+	double duration;
+	double delay;
+	char timing[MOTION_TIMING];
+};
+
+/* The names of the properties, in the order of the channels. */
+static const char *const motion_names[MOTION_CHANNELS] = { "transform", "translate", "scale" };
+
+/* The time a transition runs by: the page's clock when it gave one (seconds), else the monotonic clock. */
+static double
+motion_now(
+	const struct css_motions *motions)
+{
+	if (motions->clock != NULL)
+		return motions->clock(motions->clock_context);
+	return (double)wb_os_monotonic_ns() / 1e9;
+}
+
+/* Frees the functions a value owns. */
+static void
+motion_value_clear(
+	struct motion_value *value)
+{
+	free((void *)value->ops);
+	memset(value, 0, sizeof(*value));
+}
+
+/* Makes a value of its own (the functions copied) from another, which may borrow; ENOMEM leaves it as it was. */
+static int
+motion_keep(
+	struct motion_value *to,
+	const struct motion_value *from)
+{
+	struct css_transform_op *copy;
+
+	copy = NULL;
+	if (from->count > 0) {
+		copy = malloc((size_t)from->count * sizeof(*copy));
+		if (copy == NULL)
+			return ENOMEM;
+		memcpy(copy, from->ops, (size_t)from->count * sizeof(*copy));
+	}
+	free((void *)to->ops);
+	*to = *from;
+	to->ops = copy;
+	return 0;
+}
+
+/* Frees a transition. */
+static void
+motion_run_free(
+	struct motion_run *run)
+{
+	if (run == NULL)
+		return;
+	motion_value_clear(&run->from);
+	motion_value_clear(&run->to);
+	free(run);
+}
+
+/* Frees a record. */
+static void
+motion_record_free(
+	struct motion_record *record)
+{
+	int index;
+
+	for (index = 0; index < MOTION_CHANNELS; index++) {
+		motion_value_clear(&record->channel[index].last);
+		motion_run_free(record->channel[index].run);
+	}
+	free(record);
+}
+
+/* The value of a property in a style (borrowing its functions). */
+static void
+motion_get(
+	const struct css_style *style,
+	int channel,
+	struct motion_value *value)
+{
+	memset(value, 0, sizeof(*value));
+	value->scale[0] = 1.0f;
+	value->scale[1] = 1.0f;
+	value->scale[2] = 1.0f;
+	value->translate[0].unit = CSS_UNIT_PX;
+	value->translate[1].unit = CSS_UNIT_PX;
+	switch (channel) {
+	case MOTION_TRANSFORM:
+		value->ops = style->transform_ops;
+		value->count = style->transform_op_count;
+		value->set = style->transform_set;
+		break;
+	case MOTION_TRANSLATE:
+		if ((style->transform_own & CSS_OWN_TRANSLATE) != 0) {
+			value->own = CSS_OWN_TRANSLATE;
+			value->translate[0] = style->translate_own[0];
+			value->translate[1] = style->translate_own[1];
+			value->translate_z = style->translate_own_z;
+		}
+		break;
+	default:
+		if ((style->transform_own & CSS_OWN_SCALE) != 0) {
+			value->own = CSS_OWN_SCALE;
+			memcpy(value->scale, style->scale_own, sizeof(value->scale));
+		}
+		break;
+	}
+}
+
+/* Writes a value into a style (the functions of transform become the engine's shared value); ENOMEM leaves the style as it was. */
+static int
+motion_put(
+	struct css_intern *intern,
+	struct css_style *style,
+	int channel,
+	const struct motion_value *value)
+{
+	const struct css_transform_op *items;
+	int error;
+
+	switch (channel) {
+	case MOTION_TRANSFORM:
+		error = css_intern_transforms(intern, value->ops, value->count, &items);
+		if (error != 0)
+			return error;
+		style->transform_ops = items;
+		style->transform_op_count = value->count;
+		style->transform_set = value->set;
+		break;
+	case MOTION_TRANSLATE:
+		if ((value->own & CSS_OWN_TRANSLATE) != 0) {
+			style->translate_own[0] = value->translate[0];
+			style->translate_own[1] = value->translate[1];
+			style->translate_own_z = value->translate_z;
+			style->transform_own |= CSS_OWN_TRANSLATE;
+		} else {
+			style->transform_own &= ~CSS_OWN_TRANSLATE;
+		}
+		break;
+	default:
+		if ((value->own & CSS_OWN_SCALE) != 0) {
+			memcpy(style->scale_own, value->scale, sizeof(style->scale_own));
+			style->transform_own |= CSS_OWN_SCALE;
+		} else {
+			style->transform_own &= ~CSS_OWN_SCALE;
+		}
+		break;
+	}
+	return 0;
+}
+
+/* Whether two values of a property are the same. */
+static int
+motion_equal(
+	int channel,
+	const struct motion_value *a,
+	const struct motion_value *b)
+{
+	switch (channel) {
+	case MOTION_TRANSFORM:
+		return a->set == b->set && a->count == b->count &&
+		    (a->count == 0 || memcmp(a->ops, b->ops, (size_t)a->count * sizeof(*a->ops)) == 0);
+	case MOTION_TRANSLATE:
+		return a->own == b->own && (a->own == 0 ||
+		    (memcmp(a->translate, b->translate, sizeof(a->translate)) == 0 && a->translate_z == b->translate_z));
+	default:
+		return a->own == b->own && (a->own == 0 || memcmp(a->scale, b->scale, sizeof(a->scale)) == 0);
+	}
+}
+
+/* a + (b - a) * t. */
+static float
+motion_lerp(
+	float a,
+	float b,
+	float t)
+{
+	return a + (b - a) * t;
+}
+
+/*
+ * Mixes two lengths.  Alike units mix their numbers; a pixel length and a percentage give a percentage whose percent is the mix of
+ * the two percents (a pixel length has none) and whose pixels are the mix of the pixels each has.
+ */
+static struct css_length
+motion_mix_length(
+	const struct css_length *a,
+	const struct css_length *b,
+	float t)
+{
+	struct css_length out;
+	float percent_a;
+	float percent_b;
+	float pixels_a;
+	float pixels_b;
+
+	memset(&out, 0, sizeof(out));
+	if (a->unit == b->unit) {
+		out.unit = a->unit;
+		out.value = motion_lerp(a->value, b->value, t);
+		out.offset = motion_lerp(a->offset, b->offset, t);
+		return out;
+	}
+	percent_a = a->unit == CSS_UNIT_PERCENT ? a->value : 0.0f;
+	percent_b = b->unit == CSS_UNIT_PERCENT ? b->value : 0.0f;
+	pixels_a = a->unit == CSS_UNIT_PERCENT ? a->offset : a->value;
+	pixels_b = b->unit == CSS_UNIT_PERCENT ? b->offset : b->value;
+	out.unit = CSS_UNIT_PERCENT;
+	out.value = motion_lerp(percent_a, percent_b, t);
+	out.offset = motion_lerp(pixels_a, pixels_b, t);
+	return out;
+}
+
+/* Sets a function to the one of the same kind that does nothing (a translation in the units the other has). */
+static void
+motion_identity_op(
+	const struct css_transform_op *like,
+	struct css_transform_op *out)
+{
+	memset(out, 0, sizeof(*out));
+	out->kind = like->kind;
+	switch (like->kind) {
+	case CSS_TRANSFORM_TRANSLATE:
+		out->length[0].unit = like->length[0].unit;
+		out->length[1].unit = like->length[1].unit;
+		break;
+	case CSS_TRANSFORM_SCALE:
+		out->number[0] = 1.0f;
+		out->number[1] = 1.0f;
+		out->number[2] = 1.0f;
+		break;
+	case CSS_TRANSFORM_ROTATE3D:
+		out->number[0] = like->number[0];
+		out->number[1] = like->number[1];
+		out->number[2] = like->number[2];
+		break;
+	default:
+		break;
+	}
+}
+
+/* Whether two functions can be mixed by their numbers (the same kind; not a matrix, which is decomposed; a rotation about the same axis). */
+static int
+motion_op_match(
+	const struct css_transform_op *a,
+	const struct css_transform_op *b)
+{
+	if (a->kind != b->kind || a->kind == CSS_TRANSFORM_MATRIX)
+		return 0;
+	if (a->kind == CSS_TRANSFORM_ROTATE3D)
+		return a->number[0] == b->number[0] && a->number[1] == b->number[1] && a->number[2] == b->number[2];
+	return 1;
+}
+
+/* Mixes two functions of the same kind. */
+static void
+motion_mix_op(
+	const struct css_transform_op *a,
+	const struct css_transform_op *b,
+	float t,
+	struct css_transform_op *out)
+{
+	memset(out, 0, sizeof(*out));
+	out->kind = a->kind;
+	switch (a->kind) {
+	case CSS_TRANSFORM_TRANSLATE:
+		out->length[0] = motion_mix_length(&a->length[0], &b->length[0], t);
+		out->length[1] = motion_mix_length(&a->length[1], &b->length[1], t);
+		out->number[0] = motion_lerp(a->number[0], b->number[0], t);
+		break;
+	case CSS_TRANSFORM_SCALE:
+		out->number[0] = motion_lerp(a->number[0], b->number[0], t);
+		out->number[1] = motion_lerp(a->number[1], b->number[1], t);
+		out->number[2] = motion_lerp(a->number[2], b->number[2], t);
+		break;
+	case CSS_TRANSFORM_ROTATE3D:
+		out->number[0] = a->number[0];
+		out->number[1] = a->number[1];
+		out->number[2] = a->number[2];
+		out->number[3] = motion_lerp(a->number[3], b->number[3], t);
+		break;
+	case CSS_TRANSFORM_SKEW:
+		out->number[0] = motion_lerp(a->number[0], b->number[0], t);
+		out->number[1] = motion_lerp(a->number[1], b->number[1], t);
+		break;
+	default:
+		out->number[0] = motion_lerp(a->number[0], b->number[0], t);
+		break;
+	}
+}
+
+/* The parts of a plane matrix: the translation, the scales, the skew (a shear along x) and the angle in degrees. */
+struct motion_parts {
+	double translate[2];
+	double scale[2];
+	double skew;
+	double angle;
+};
+
+/* Takes a matrix apart; 0 when it has no inverse (it has no parts to move between). */
+static int
+motion_decompose(
+	const struct css_matrix *matrix,
+	struct motion_parts *parts)
+{
+	double a;
+	double b;
+	double c;
+	double d;
+	double ux;
+	double uy;
+	double vx;
+	double vy;
+	double scale_x;
+	double scale_y;
+	double skew;
+
+	a = matrix->a;
+	b = matrix->b;
+	c = matrix->c;
+	d = matrix->d;
+	if (fabs(a * d - b * c) < 1e-9)
+		return 0;
+
+	/* The first column gives the angle and the x scale; what the second has apart from it is the skew, and the rest the y scale. */
+	scale_x = sqrt(a * a + b * b);
+	ux = a / scale_x;
+	uy = b / scale_x;
+	skew = ux * c + uy * d;
+	vx = c - skew * ux;
+	vy = d - skew * uy;
+	scale_y = sqrt(vx * vx + vy * vy);
+	skew /= scale_y;
+
+	/* A flip turns the first column around and negates its scale. */
+	if (ux * vy - uy * vx < 0.0) {
+		scale_x = -scale_x;
+		ux = -ux;
+		uy = -uy;
+		skew = -skew;
+	}
+	parts->translate[0] = matrix->e;
+	parts->translate[1] = matrix->f;
+	parts->scale[0] = scale_x;
+	parts->scale[1] = scale_y;
+	parts->skew = skew;
+	parts->angle = atan2(uy, ux) * 180.0 / MOTION_PI;
+	return 1;
+}
+
+/* Whether a function list translates by a percentage (which a matrix cannot keep: it is not known before the layout). */
+static int
+motion_has_percent(
+	const struct css_transform_op *ops,
+	int count)
+{
+	int index;
+
+	for (index = 0; index < count; index++) {
+		if (ops[index].kind != CSS_TRANSFORM_TRANSLATE)
+			continue;
+		if ((ops[index].length[0].unit == CSS_UNIT_PERCENT && ops[index].length[0].value != 0.0f) ||
+		    (ops[index].length[1].unit == CSS_UNIT_PERCENT && ops[index].length[1].value != 0.0f))
+			return 1;
+	}
+	return 0;
+}
+
+/* Makes the functions the first of two lists is (taken at the start) or the second (at the end): one list, switched at the half. */
+static int
+motion_mix_discrete(
+	const struct motion_value *a,
+	const struct motion_value *b,
+	float t,
+	struct css_transform_op *out)
+{
+	const struct motion_value *chosen;
+
+	chosen = t < 0.5f ? a : b;
+	if (chosen->count > 0)
+		memcpy(out, chosen->ops, (size_t)chosen->count * sizeof(*out));
+	return chosen->count;
+}
+
+/*
+ * Mixes two lists that are not the same functions in the same order as one matrix: the matrix of each is taken apart, the parts
+ * are mixed (the angle by the shorter way) and put together again.  A list that translates by a percentage, or a matrix with no
+ * inverse, is switched at the half instead.  Returns the number of functions it wrote to out.
+ */
+static int
+motion_mix_matrix(
+	const struct motion_value *a,
+	const struct motion_value *b,
+	float t,
+	struct css_transform_op *out)
+{
+	struct css_matrix matrix_a;
+	struct css_matrix matrix_b;
+	struct motion_parts parts_a;
+	struct motion_parts parts_b;
+	double angle_a;
+	double angle_b;
+	double angle;
+	double sine;
+	double cosine;
+	double scale_x;
+	double scale_y;
+	double skew;
+
+	if (motion_has_percent(a->ops, a->count) || motion_has_percent(b->ops, b->count))
+		return motion_mix_discrete(a, b, t, out);
+	css_transform_list_matrix(a->ops, a->count, 0.0f, 0.0f, &matrix_a);
+	css_transform_list_matrix(b->ops, b->count, 0.0f, 0.0f, &matrix_b);
+	if (!motion_decompose(&matrix_a, &parts_a) || !motion_decompose(&matrix_b, &parts_b))
+		return motion_mix_discrete(a, b, t, out);
+
+	/* The shorter way round. */
+	angle_a = parts_a.angle;
+	angle_b = parts_b.angle;
+	if (fabs(angle_a - angle_b) > 180.0) {
+		if (angle_a > angle_b)
+			angle_a -= 360.0;
+		else
+			angle_a += 360.0;
+	}
+	angle = (angle_a + (angle_b - angle_a) * (double)t) * MOTION_PI / 180.0;
+	scale_x = parts_a.scale[0] + (parts_b.scale[0] - parts_a.scale[0]) * (double)t;
+	scale_y = parts_a.scale[1] + (parts_b.scale[1] - parts_a.scale[1]) * (double)t;
+	skew = parts_a.skew + (parts_b.skew - parts_a.skew) * (double)t;
+	sine = sin(angle);
+	cosine = cos(angle);
+
+	/* Rotation, then the shear along x, then the scales: the first column is the rotated x axis, the second the shear's. */
+	memset(out, 0, sizeof(*out));
+	out->kind = CSS_TRANSFORM_MATRIX;
+	out->number[0] = (float)(cosine * scale_x);
+	out->number[1] = (float)(sine * scale_x);
+	out->number[2] = (float)((cosine * skew - sine) * scale_y);
+	out->number[3] = (float)((sine * skew + cosine) * scale_y);
+	out->number[4] = (float)(parts_a.translate[0] + (parts_b.translate[0] - parts_a.translate[0]) * (double)t);
+	out->number[5] = (float)(parts_a.translate[1] + (parts_b.translate[1] - parts_a.translate[1]) * (double)t);
+	return 1;
+}
+
+/*
+ * Mixes the functions of two transforms into out (CSS_TRANSFORMS of room): function by function when the lists are the same
+ * kinds in the same order (none is a list of functions that do nothing, of the kinds of the other), as one matrix otherwise.
+ * Returns how many functions it wrote.
+ */
+static int
+motion_mix_ops(
+	const struct motion_value *a,
+	const struct motion_value *b,
+	float t,
+	struct css_transform_op *out)
+{
+	struct css_transform_op identity[CSS_TRANSFORMS];
+	const struct css_transform_op *left;
+	const struct css_transform_op *right;
+	int count;
+	int index;
+
+	if (a->count == 0 && b->count == 0)
+		return 0;
+	left = a->ops;
+	right = b->ops;
+	count = a->count;
+	if (a->count == 0) {
+		for (index = 0; index < b->count; index++)
+			motion_identity_op(&b->ops[index], &identity[index]);
+		left = identity;
+		count = b->count;
+	} else if (b->count == 0) {
+		for (index = 0; index < a->count; index++)
+			motion_identity_op(&a->ops[index], &identity[index]);
+		right = identity;
+	} else if (a->count != b->count) {
+		return motion_mix_matrix(a, b, t, out);
+	}
+	for (index = 0; index < count; index++) {
+		if (!motion_op_match(&left[index], &right[index]))
+			return motion_mix_matrix(a, b, t, out);
+	}
+	for (index = 0; index < count; index++)
+		motion_mix_op(&left[index], &right[index], t, &out[index]);
+	return count;
+}
+
+/* Mixes two values of a property at t (0 is a, 1 is b; out gets the functions of transform in buffer). */
+static void
+motion_mix(
+	int channel,
+	const struct motion_value *a,
+	const struct motion_value *b,
+	float t,
+	struct motion_value *out,
+	struct css_transform_op *buffer)
+{
+	int index;
+
+	memset(out, 0, sizeof(*out));
+	out->scale[0] = 1.0f;
+	out->scale[1] = 1.0f;
+	out->scale[2] = 1.0f;
+	out->translate[0].unit = CSS_UNIT_PX;
+	out->translate[1].unit = CSS_UNIT_PX;
+	switch (channel) {
+	case MOTION_TRANSFORM:
+		out->count = motion_mix_ops(a, b, t, buffer);
+		out->ops = out->count > 0 ? buffer : NULL;
+		out->set = a->set || b->set;
+		break;
+	case MOTION_TRANSLATE:
+		out->own = a->own | b->own;
+		out->translate[0] = motion_mix_length(&a->translate[0], &b->translate[0], t);
+		out->translate[1] = motion_mix_length(&a->translate[1], &b->translate[1], t);
+		out->translate_z = motion_lerp(a->translate_z, b->translate_z, t);
+		break;
+	default:
+		out->own = a->own | b->own;
+		for (index = 0; index < 3; index++)
+			out->scale[index] = motion_lerp(a->scale[index], b->scale[index], t);
+		break;
+	}
+}
+
+/* Reads the items of a list of a transition's longhands (the items of a comma list, outside parentheses, without the spaces round them). */
+static int
+motion_split(
+	const struct vm_string *string,
+	char items[MOTION_ITEMS][MOTION_TEXT])
+{
+	size_t index;
+	size_t length;
+	int count;
+	int depth;
+	uint16_t unit;
+
+	if (string == NULL)
+		return 0;
+	count = 0;
+	length = 0;
+	depth = 0;
+	for (index = 0; index < string->length; index++) {
+		unit = vm_string_at(string, index);
+		if (unit == '(')
+			depth++;
+		else if (unit == ')' && depth > 0)
+			depth--;
+		if (unit == ',' && depth == 0) {
+			while (length > 0 && items[count][length - 1U] == ' ')
+				length--;
+			items[count][length] = '\0';
+			count++;
+			length = 0;
+			if (count == MOTION_ITEMS)
+				return count;
+			continue;
+		}
+		if (length == 0 && unit == ' ')
+			continue;
+		if (unit < 128U && length < MOTION_TEXT - 1U)
+			items[count][length++] = (char)unit;
+	}
+	while (length > 0 && items[count][length - 1U] == ' ')
+		length--;
+	items[count][length] = '\0';
+	return count + 1;
+}
+
+/* Reads a time (seconds, or milliseconds with ms). */
+static double
+motion_time(
+	const char *text)
+{
+	char *end;
+	double seconds;
+
+	seconds = strtod(text, &end);
+	if (end == text)
+		return 0.0;
+	if (end[0] == 'm' && end[1] == 's')
+		seconds /= 1000.0;
+	return seconds;
+}
+
+/* Whether a property name of a list is the name given or all (ASCII letters in either case). */
+static int
+motion_name_matches(
+	const char *text,
+	const char *name)
+{
+	size_t index;
+
+	for (index = 0; name[index] != '\0'; index++) {
+		if (text[index] == '\0' || (text[index] | 0x20) != name[index])
+			return 0;
+	}
+	return text[index] == '\0';
+}
+
+/* Finds the item of a style's transition lists that is a property's (the last that names it or all). */
+static void
+motion_item(
+	const struct css_style *style,
+	int channel,
+	struct motion_item *item)
+{
+	char properties[MOTION_ITEMS][MOTION_TEXT];
+	char durations[MOTION_ITEMS][MOTION_TEXT];
+	char delays[MOTION_ITEMS][MOTION_TEXT];
+	char timings[MOTION_ITEMS][MOTION_TEXT];
+	int property_count;
+	int duration_count;
+	int delay_count;
+	int timing_count;
+	int match;
+	int index;
+
+	memset(item, 0, sizeof(*item));
+	if (style->transition_duration == NULL && style->transition_delay == NULL)
+		return;
+	match = -1;
+	if (style->transition_property == NULL) {
+		match = 0;
+	} else {
+		property_count = motion_split(style->transition_property, properties);
+		for (index = 0; index < property_count; index++) {
+			if (motion_name_matches(properties[index], motion_names[channel]) || motion_name_matches(properties[index], "all"))
+				match = index;
+		}
+	}
+	if (match < 0)
+		return;
+	duration_count = motion_split(style->transition_duration, durations);
+	delay_count = motion_split(style->transition_delay, delays);
+	timing_count = motion_split(style->transition_timing, timings);
+	item->found = 1;
+	item->duration = duration_count != 0 ? motion_time(durations[match % duration_count]) : 0.0;
+	item->delay = delay_count != 0 ? motion_time(delays[match % delay_count]) : 0.0;
+	snprintf(item->timing, sizeof(item->timing), "%s", timing_count != 0 ? timings[match % timing_count] : "ease");
+}
+
+/* The hash of an element's address, in the slots of a table. */
+static size_t
+motion_slot_of(
+	const struct dom_element *element,
+	size_t capacity)
+{
+	uint64_t hash;
+
+	hash = (uint64_t)((uintptr_t)element >> 4) * 0x9e3779b97f4a7c15ULL;
+	return (size_t)(hash >> 32) & (capacity - 1U);
+}
+
+/* Finds the slot of an element's record (the slot of the first free one when it has none). */
+static size_t
+motion_find_slot(
+	const struct css_motions *motions,
+	const struct dom_element *element)
+{
+	size_t slot;
+
+	slot = motion_slot_of(element, motions->capacity);
+	while (motions->slots[slot] != NULL && motions->slots[slot]->element != element)
+		slot = (slot + 1U) & (motions->capacity - 1U);
+	return slot;
+}
+
+/* Gives the slots room for one more record (the table is at most half full); ENOMEM when it cannot. */
+static int
+motion_grow(
+	struct css_motions *motions)
+{
+	struct motion_record **grown;
+	size_t capacity;
+	size_t index;
+
+	if (motions->capacity != 0U && (motions->count + 1U) * 2U <= motions->capacity)
+		return 0;
+	capacity = motions->capacity == 0U ? MOTION_SLOTS : motions->capacity * 2U;
+	grown = calloc(capacity, sizeof(*grown));
+	if (grown == NULL)
+		return ENOMEM;
+	for (index = 0; index < motions->capacity; index++) {
+		struct motion_record *record;
+		size_t slot;
+
+		record = motions->slots[index];
+		if (record == NULL)
+			continue;
+		slot = motion_slot_of(record->element, capacity);
+		while (grown[slot] != NULL)
+			slot = (slot + 1U) & (capacity - 1U);
+		grown[slot] = record;
+	}
+	free(motions->slots);
+	motions->slots = grown;
+	motions->capacity = capacity;
+	return 0;
+}
+
+/* Finds an element's record (NULL: none). */
+static struct motion_record *
+motion_find(
+	const struct css_motions *motions,
+	const struct dom_element *element)
+{
+	if (motions->count == 0U)
+		return NULL;
+	return motions->slots[motion_find_slot(motions, element)];
+}
+
+/* Makes the record of an element (it has none); NULL when it cannot. */
+static struct motion_record *
+motion_add(
+	struct css_motions *motions,
+	struct dom_element *element)
+{
+	struct motion_record *record;
+
+	if (motion_grow(motions) != 0)
+		return NULL;
+	record = calloc(1U, sizeof(*record));
+	if (record == NULL)
+		return NULL;
+	record->element = element;
+	motions->slots[motion_find_slot(motions, element)] = record;
+	motions->count++;
+	return record;
+}
+
+/* Frees the record in a slot, and moves the ones behind it that belong before it back. */
+static void
+motion_remove_slot(
+	struct css_motions *motions,
+	size_t slot)
+{
+	size_t mask;
+	size_t next;
+	size_t home;
+	int between;
+
+	mask = motions->capacity - 1U;
+	motion_record_free(motions->slots[slot]);
+	motions->slots[slot] = NULL;
+	motions->count--;
+	next = slot;
+	for (;;) {
+		next = (next + 1U) & mask;
+		if (motions->slots[next] == NULL)
+			break;
+		home = motion_slot_of(motions->slots[next]->element, motions->capacity);
+		between = slot <= next ? (slot < home && home <= next) : (slot < home || home <= next);
+		if (between)
+			continue;
+		motions->slots[slot] = motions->slots[next];
+		motions->slots[next] = NULL;
+		slot = next;
+	}
+}
+
+/* Makes the table. */
+int
+css_motions_create(
+	struct css_motions **motions)
+{
+	*motions = calloc(1U, sizeof(**motions));
+	return *motions == NULL ? ENOMEM : 0;
+}
+
+/* Sets the clock the transitions run by (seconds; the page's own, which a headless run moves by itself). */
+void
+css_motions_set_clock(
+	struct css_motions *motions,
+	double (*clock)(void *context),
+	void *context)
+{
+	motions->clock = clock;
+	motions->clock_context = context;
+}
+
+/* Frees the table and what it keeps. */
+void
+css_motions_destroy(
+	struct css_motions *motions)
+{
+	size_t index;
+
+	if (motions == NULL)
+		return;
+	for (index = 0; index < motions->capacity; index++) {
+		if (motions->slots[index] != NULL)
+			motion_record_free(motions->slots[index]);
+	}
+	free(motions->slots);
+	free(motions);
+}
+
+/* The value a transition has at a time: the values mixed by the timing function's progress (the functions in buffer). */
+static void
+motion_current(
+	int channel,
+	const struct motion_run *run,
+	double now,
+	struct motion_value *out,
+	struct css_transform_op *buffer)
+{
+	double progress;
+
+	progress = (now - run->start - run->delay) / run->duration;
+	if (progress < 0.0)
+		progress = 0.0;
+	if (progress > 1.0)
+		progress = 1.0;
+	motion_mix(channel, &run->from, &run->to, css_timing_ease((float)progress, run->timing), out, buffer);
+}
+
+/*
+ * Brings the transition of one property of an element up to date with the value the cascade gave it: a changed value with a
+ * transition starts one (from the value shown now when one runs), a transition that has ended or no longer fits goes, and a
+ * running one writes the value it has now into the style.
+ */
+static int
+motion_channel_apply(
+	struct motion_channel *channel,
+	int kind,
+	struct css_intern *intern,
+	struct css_style *style,
+	const struct motion_item *item,
+	int eligible,
+	double now)
+{
+	struct css_transform_op buffer[CSS_TRANSFORMS];
+	struct motion_value base;
+	struct motion_value from;
+	struct motion_run *fresh;
+	struct motion_run *run;
+	int error;
+
+	motion_get(style, kind, &base);
+	if (!channel->has_last) {
+		/* The first time the element is seen: there is no value to change from. */
+		error = motion_keep(&channel->last, &base);
+		if (error != 0)
+			return error;
+		channel->has_last = 1;
+		return 0;
+	}
+	run = channel->run;
+	if (run != NULL && !eligible) {
+		/* The property is no longer one that has a transition: the one that ran is cancelled. */
+		motion_run_free(run);
+		channel->run = NULL;
+		run = NULL;
+	}
+	if (run == NULL || !motion_equal(kind, &run->to, &base)) {
+		if (eligible && item->duration > 0.0 && !motion_equal(kind, &channel->last, &base)) {
+			/* From what is shown now, or the last value when nothing runs. */
+			if (run != NULL)
+				motion_current(kind, run, now, &from, buffer);
+			else
+				from = channel->last;
+			fresh = calloc(1U, sizeof(*fresh));
+			if (fresh == NULL)
+				return ENOMEM;
+			error = motion_keep(&fresh->from, &from);
+			if (error == 0)
+				error = motion_keep(&fresh->to, &base);
+			if (error != 0) {
+				motion_run_free(fresh);
+				return error;
+			}
+			fresh->start = now;
+			fresh->duration = item->duration;
+			fresh->delay = item->delay;
+			snprintf(fresh->timing, sizeof(fresh->timing), "%s", item->timing);
+			motion_run_free(run);
+			channel->run = fresh;
+		} else if (run != NULL) {
+			motion_run_free(run);
+			channel->run = NULL;
+		}
+	}
+	if (!motion_equal(kind, &channel->last, &base)) {
+		error = motion_keep(&channel->last, &base);
+		if (error != 0)
+			return error;
+	}
+	run = channel->run;
+	if (run == NULL)
+		return 0;
+	if (now - run->start - run->delay >= run->duration) {
+		motion_run_free(run);
+		channel->run = NULL;
+		return 0;
+	}
+	motion_current(kind, run, now, &from, buffer);
+	return motion_put(intern, style, kind, &from);
+}
+
+/*
+ * Starts, runs and ends the transitions of an element's style, which the cascade just computed.  An element is looked at once it
+ * has a transition (a duration or a delay that makes a positive time) for one of the properties; it is forgotten when it has none
+ * and nothing runs.
+ */
+int
+css_motions_apply(
+	struct css_motions *motions,
+	struct css_intern *intern,
+	struct dom_element *element,
+	struct css_style *style)
+{
+	struct motion_record *record;
+	struct motion_item item;
+	double now;
+	int eligible;
+	int any;
+	int kind;
+	int error;
+
+	record = motion_find(motions, element);
+	if (record == NULL && style->transition_duration == NULL && style->transition_delay == NULL)
+		return 0;
+	now = motion_now(motions);
+	any = 0;
+	for (kind = 0; kind < MOTION_CHANNELS; kind++) {
+		motion_item(style, kind, &item);
+		eligible = item.found && item.duration + item.delay > 0.0;
+		if (eligible)
+			any = 1;
+		if (record == NULL) {
+			if (!eligible)
+				continue;
+			record = motion_add(motions, element);
+			if (record == NULL)
+				return ENOMEM;
+		}
+		error = motion_channel_apply(&record->channel[kind], kind, intern, style, &item, eligible, now);
+		if (error != 0)
+			return error;
+	}
+	if (record != NULL && !any) {
+		for (kind = 0; kind < MOTION_CHANNELS && record->channel[kind].run == NULL; kind++)
+			;
+		if (kind == MOTION_CHANNELS)
+			motion_remove_slot(motions, motion_find_slot(motions, element));
+	}
+	return 0;
+}
+
+/* Forgets the records of the elements of a subtree (the node and what is below it, in the flat tree too). */
+void
+css_motions_drop_tree(
+	struct css_motions *motions,
+	const struct dom_node *node)
+{
+	struct dom_element **found;
+	size_t index;
+	size_t count;
+
+	if (motions->count == 0U)
+		return;
+	found = malloc(motions->count * sizeof(*found));
+	if (found == NULL)
+		return;
+	count = 0;
+	for (index = 0; index < motions->capacity; index++) {
+		if (motions->slots[index] != NULL && dom_is_host_including_inclusive_ancestor(node, &motions->slots[index]->element->node))
+			found[count++] = motions->slots[index]->element;
+	}
+	for (index = 0; index < count; index++)
+		motion_remove_slot(motions, motion_find_slot(motions, found[index]));
+	free(found);
+}
+
+/*
+ * Tells the document that every element with a running transition changes (its style is computed again for the next frame), and
+ * ends the transitions whose time is out (the next computation gives those elements the value the cascade does).  Returns how many
+ * transitions still run.
+ */
+int
+css_motions_mark(
+	struct css_motions *motions)
+{
+	struct motion_record *record;
+	struct motion_run *run;
+	double now;
+	size_t index;
+	int running;
+	int touched;
+	int kind;
+
+	now = motion_now(motions);
+	running = 0;
+	for (index = 0; index < motions->capacity; index++) {
+		record = motions->slots[index];
+		if (record == NULL)
+			continue;
+		touched = 0;
+		for (kind = 0; kind < MOTION_CHANNELS; kind++) {
+			run = record->channel[kind].run;
+			if (run == NULL)
+				continue;
+			touched = 1;
+			if (now - run->start - run->delay >= run->duration) {
+				motion_run_free(run);
+				record->channel[kind].run = NULL;
+			} else {
+				running++;
+			}
+		}
+		if (touched)
+			dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
+	}
+	return running;
+}
+
+/* Whether any transition runs. */
+int
+css_motions_running(
+	const struct css_motions *motions)
+{
+	size_t index;
+	int kind;
+
+	if (motions == NULL)
+		return 0;
+	for (index = 0; index < motions->capacity; index++) {
+		if (motions->slots[index] == NULL)
+			continue;
+		for (kind = 0; kind < MOTION_CHANNELS; kind++) {
+			if (motions->slots[index]->channel[kind].run != NULL)
+				return 1;
+		}
+	}
+	return 0;
+}
+
+/* Solves a cubic bezier easing (control points x1 y1 x2 y2) at a progress. */
+static float
+timing_bezier(
+	float progress,
+	float x1,
+	float y1,
+	float x2,
+	float y2)
+{
+	float low;
+	float high;
+	float mid;
+	float x;
+	int step;
+
+	/* Solves x(t) = progress by bisection; then y(t). */
+	low = 0.0f;
+	high = 1.0f;
+	mid = progress;
+	for (step = 0; step < 40; step++) {
+		mid = (low + high) / 2.0f;
+		x = 3.0f * (1.0f - mid) * (1.0f - mid) * mid * x1 + 3.0f * (1.0f - mid) * mid * mid * x2 + mid * mid * mid;
+		if (x < progress)
+			low = mid;
+		else
+			high = mid;
+	}
+	return 3.0f * (1.0f - mid) * (1.0f - mid) * mid * y1 + 3.0f * (1.0f - mid) * mid * mid * y2 + mid * mid * mid;
+}
+
+/* Applies a timing function (the text of one transition-timing-function item; NULL is ease) to a progress from 0 to 1. */
+float
+css_timing_ease(
+	float progress,
+	const char *text)
+{
+	float a;
+	float b;
+	float c;
+	float d;
+	int steps;
+	char *end;
+	float step;
+
+	if (text == NULL)
+		return timing_bezier(progress, 0.25f, 0.1f, 0.25f, 1.0f);
+	if (strcmp(text, "linear") == 0)
+		return progress;
+	if (strcmp(text, "ease") == 0)
+		return timing_bezier(progress, 0.25f, 0.1f, 0.25f, 1.0f);
+	if (strcmp(text, "ease-in") == 0)
+		return timing_bezier(progress, 0.42f, 0.0f, 1.0f, 1.0f);
+	if (strcmp(text, "ease-out") == 0)
+		return timing_bezier(progress, 0.0f, 0.0f, 0.58f, 1.0f);
+	if (strcmp(text, "ease-in-out") == 0)
+		return timing_bezier(progress, 0.42f, 0.0f, 0.58f, 1.0f);
+	if (strcmp(text, "step-start") == 0)
+		return 1.0f;
+	if (strcmp(text, "step-end") == 0)
+		return progress >= 1.0f ? 1.0f : 0.0f;
+	if (strncmp(text, "cubic-bezier(", 13) == 0) {
+		a = strtof(text + 13, &end);
+		b = strtof(end + (*end == ',' ? 1 : 0), &end);
+		c = strtof(end + (*end == ',' ? 1 : 0), &end);
+		d = strtof(end + (*end == ',' ? 1 : 0), &end);
+		return timing_bezier(progress, a, b, c, d);
+	}
+	if (strncmp(text, "steps(", 6) == 0) {
+		steps = (int)strtol(text + 6, &end, 10);
+		while (*end == ',' || *end == ' ')
+			end++;
+		if (steps < 1)
+			return progress;
+		step = (float)(int)(progress * (float)steps);
+		if (progress >= 1.0f)
+			step = (float)steps;
+		if (strncmp(end, "start", 5) == 0 || strncmp(end, "jump-start", 10) == 0) {
+			step = progress >= 1.0f ? (float)steps : step + 1.0f;
+			return step / (float)steps;
+		}
+		if (strncmp(end, "jump-both", 9) == 0)
+			return (step + (progress >= 1.0f ? 0.0f : 1.0f)) / (float)(steps + 1);
+		if (strncmp(end, "jump-none", 9) == 0)
+			return steps > 1 ? step / (float)(steps - 1) : progress;
+		return step / (float)steps;
+	}
+	return progress;
+}

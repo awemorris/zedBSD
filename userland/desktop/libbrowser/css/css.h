@@ -1422,6 +1422,8 @@ struct css_style {
  * agent's sheet and the author's, in document order.
  */
 struct css_engine;
+struct css_motions;
+struct css_intern;
 
 /*
  * One parsed author style sheet (a <style> element's text, or a sheet a
@@ -1603,12 +1605,37 @@ void css_engine_set_changed(struct css_engine *engine, void (*changed)(void *con
  * change of CSS transitions).  It does not run script, and it may be called on the style thread.
  */
 void css_engine_set_restyling(struct css_engine *engine, void (*restyling)(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after), void *context);
+/*
+ * Sets the motions (the running transitions of the page's elements) the engine's computed styles are changed by.  They belong to
+ * the page, which keeps them as it makes its engine again; NULL: the styles are the cascade's alone.
+ */
+void css_engine_set_motions(struct css_engine *engine, struct css_motions *motions);
 /* How many styles the engine keeps now. */
 uint64_t css_engine_kept_styles(const struct css_engine *engine);
 uint64_t css_engine_detached_styles(const struct css_engine *engine);
 /* How many styles the engine computed, how many it gave from the ones it kept and how many it dropped, since it was made. */
 void css_engine_counts(const struct css_engine *engine, uint64_t *computed, uint64_t *hits, uint64_t *dropped);
 void css_engine_set_view_transition(struct css_engine *engine, int active, const struct vm_string *const *types, int count);
+
+/*
+ * The transitions of transform, translate and scale (css/motion.c).  A table of the elements that have one, which the page
+ * keeps for as long as its document: css_motions_apply changes a computed style to the value a running transition has now,
+ * from the time of the clock the page runs on.
+ */
+int css_motions_create(struct css_motions **motions);
+void css_motions_destroy(struct css_motions *motions);
+/* Sets the clock the transitions run by, in seconds (without one, the monotonic clock). */
+void css_motions_set_clock(struct css_motions *motions, double (*clock)(void *context), void *context);
+/* Starts, runs and ends the transitions of an element's style (just computed from the cascade); gives ENOMEM when it cannot. */
+int css_motions_apply(struct css_motions *motions, struct css_intern *intern, struct dom_element *element, struct css_style *style);
+/* Forgets the elements of a subtree that went out of the document (the node and its descendants, shadow trees included). */
+void css_motions_drop_tree(struct css_motions *motions, const struct dom_node *node);
+/* Notes the change of every element with a running transition (its style is to be computed again); gives how many still run. */
+int css_motions_mark(struct css_motions *motions);
+/* Whether any transition runs. */
+int css_motions_running(const struct css_motions *motions);
+/* The value of a timing function (a transition-timing-function item as text) at a progress from 0 to 1. */
+float css_timing_ease(float progress, const char *text);
 int css_engine_compute(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style);
 int css_engine_compute_pseudo(struct css_engine *engine, struct dom_element *element, int pseudo, const struct css_style *element_style, struct css_style *style);
 /* The mix-blend-mode keywords after normal and plus-lighter, in the order of the style's mix_blend_mode numbers from 2. */

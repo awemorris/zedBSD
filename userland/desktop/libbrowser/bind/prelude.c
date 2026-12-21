@@ -118,6 +118,7 @@ static int prelude_set_navigation_activation(struct vm_realm *realm, vm_value th
 static int prelude_set_animation_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_transition_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_transition_live(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_animation_tick(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_transition_seen(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_media_matches(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_media_query_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -3364,7 +3365,8 @@ bind_viewport_steps(
 
 /*
  * Tells the prelude about the animations of the elements after a layout: op 0 starts a round, 1 names an element that has an
- * animation (its name, and its delay, duration and iteration count in milliseconds and times), 2 ends the round (the elements not named stop).
+ * animation (its name, and its delay, duration and iteration count in milliseconds and times), 2 ends the round (the elements not named stop),
+ * 3 says that a transition runs (the prelude asks for frames, and notes the elements' changes at each of them, until none does).
  */
 int
 bind_animation_sync(
@@ -3488,6 +3490,25 @@ prelude_set_transition_live(
 	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_UNDEFINED;
 	bind_window_of(realm)->transition_live = vm_to_boolean(js_argument(args, count, 0)) ? 1 : 0;
+	return 0;
+}
+
+/* animationTick(): notes the change of the elements with a running transition (the frame that follows computes their styles again); whether any still runs. */
+static int
+prelude_animation_tick(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	window = bind_window_of(realm);
+	*result = vm_value_boolean(window->host.animation_tick != NULL && window->host.animation_tick(window->host.context) != 0);
 	return 0;
 }
 
@@ -5572,6 +5593,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setTransitionHook", 1, prelude_set_transition_hook, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setTransitionHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "animationTick", 0, prelude_animation_tick, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "animationTick", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setTransitionLive", 1, prelude_set_transition_live, NULL, &function);
 	if (status == 0)

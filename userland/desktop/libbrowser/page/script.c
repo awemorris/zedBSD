@@ -756,6 +756,7 @@ page_start_scripts(
 	host.view_transition_duration = page_view_transition_duration;
 	host.view_transition_style = page_view_transition_style;
 	host.view_transition_time = page_view_transition_time;
+	host.animation_tick = page_animation_tick;
 	host.view_transition_time_of = page_view_transition_time_of;
 	host.import_module = page_import_module;
 	host.view_transition_names = page_view_transition_names;

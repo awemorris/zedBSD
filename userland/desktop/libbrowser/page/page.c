@@ -108,6 +108,7 @@ static int page_list_work(void *argument);
 static int page_paint_work(void *argument);
 static int page_sticky_work(void *argument);
 static void page_animations_sync(struct page *page);
+static double page_motion_clock(void *context);
 static void page_transition_cache_release(struct page *page);
 static int page_load_xhtml(struct page *page, const unsigned char *bytes, size_t length);
 static int page_xhtml_inline_scripts(struct page *page);
@@ -291,6 +292,7 @@ page_destroy(
 	}
 	css_engine_destroy(page->css);
 	css_engine_destroy(page->query_css);
+	css_motions_destroy(page->motions);
 	page_box_index_release(page);
 	page_sheets_release(page);
 	page_fonts_release(page);
@@ -2642,6 +2644,10 @@ page_animations_sync(
 	bind_animation_sync(page->window, 0, NULL, NULL, 0.0, 0.0, 0.0);
 	page_animations_walk(page, page->layout.root, 0);
 	bind_animation_sync(page->window, 2, NULL, NULL, 0.0, 0.0, 0.0);
+
+	/* A transition that runs needs a frame after each one, until it ends. */
+	if (css_motions_running(page->motions))
+		bind_animation_sync(page->window, 3, NULL, NULL, 0.0, 0.0, 0.0);
 	if (!bind_transition_enabled(page->window))
 		return;
 	pass.cache = page_transition_cache_of(page);
@@ -2651,6 +2657,30 @@ page_animations_sync(
 	pass.number = bind_transition_begin(page->window);
 	if (page_transitions_walk(&pass, page->layout.root, 0) == 0)
 		bind_transition_end(page->window);
+}
+
+/* The time the transitions run by: the page's clock, in seconds. */
+static double
+page_motion_clock(
+	void *context)
+{
+	const struct page *page;
+
+	page = context;
+	return page->now / 1000.0;
+}
+
+/* Notes the change of the elements with a running transition, so that the frame that follows computes their styles again; gives how many still run. */
+int
+page_animation_tick(
+	void *context)
+{
+	struct page *page;
+
+	page = context;
+	if (page->motions == NULL)
+		return 0;
+	return css_motions_mark(page->motions);
 }
 
 /*
@@ -3212,6 +3242,8 @@ page_change_removed(
 	struct page *page;
 
 	page = context;
+	if (page->motions != NULL)
+		css_motions_drop_tree(page->motions, node);
 	if (page->css != NULL && node->type == DOM_ELEMENT)
 		css_engine_invalidate(page->css, (struct dom_element *)node, CSS_RESTYLE_SUBTREE | CSS_RESTYLE_DROP);
 }
@@ -3562,6 +3594,13 @@ page_gather_styles(
 	css_engine_set_color_scheme(page->css, page->dark);
 	css_engine_set_screen(page->css, (float)page->screen_width, (float)page->screen_height);
 	css_engine_set_restyling(page->css, page_style_restyling, page);
+
+	/* The transitions that run go on through the new engine (without the table the styles are the cascade's alone). */
+	if (page->motions == NULL) {
+		if (css_motions_create(&page->motions) == 0)
+			css_motions_set_clock(page->motions, page_motion_clock, page);
+	}
+	css_engine_set_motions(page->css, page->motions);
 
 	/* The document's sheets, parsed once and lent to the engine. */
 	error = page_sheets_add(page);

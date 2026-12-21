@@ -218,6 +218,8 @@ struct css_engine {
 	/* Told of the style kept before and the one that takes its place, just before it does. */
 	void (*restyling)(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after);
 	void *restyling_context;
+	/* The page's running transitions, which change the styles the cascade gave (NULL: none). */
+	struct css_motions *motions;
 	/* What the selectors of the sheets look at (CASCADE_FEATURE_*), found when first asked (features_valid) and again after a sheet is added. */
 	unsigned features;
 	int features_valid;
@@ -1214,6 +1216,15 @@ css_engine_set_restyling(
 	engine->restyling_context = context;
 }
 
+/* Sets the page's transitions that change the computed styles of the elements (they outlive the engine). */
+void
+css_engine_set_motions(
+	struct css_engine *engine,
+	struct css_motions *motions)
+{
+	engine->motions = motions;
+}
+
 /* Tells how many styles the engine keeps now. */
 uint64_t
 css_engine_kept_styles(
@@ -1372,6 +1383,13 @@ css_engine_compute(
 	error = cascade_paint_color(engine, element, parent, style, CSS_PSEUDO_ELEMENT_NONE);
 	if (error != 0)
 		return error;
+
+	/* A running transition of the element's transform shows its value now in place of the cascade's. */
+	if (!cascade_animation_suppressed && engine->motions != NULL) {
+		error = css_motions_apply(engine->motions, engine->intern, element, style);
+		if (error != 0)
+			return error;
+	}
 
 	/* Whether a query container's size went into it. */
 	engine->compute_contained = engine->container_lookups != lookups;

@@ -276,6 +276,7 @@ change_note(
 		break;
 
 	case DOM_CHANGE_SHADOW:
+	case DOM_CHANGE_ANIMATION:
 		change_mark(node, DOM_CHANGED_STYLE_SUBTREE | DOM_CHANGED_LAYOUT);
 		break;
 

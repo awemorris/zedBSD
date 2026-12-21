@@ -819,7 +819,9 @@ enum dom_change_kind {
 	/* The change reaches the whole document (the :target element). */
 	DOM_CHANGE_DOCUMENT,
 	/* The adopted sheets or the rules of a sheet changed: the style engine is made again. */
-	DOM_CHANGE_SHEETS
+	DOM_CHANGE_SHEETS,
+	/* The element's animated style (a running transition) is to be computed again for the next frame. */
+	DOM_CHANGE_ANIMATION
 };
 
 /*

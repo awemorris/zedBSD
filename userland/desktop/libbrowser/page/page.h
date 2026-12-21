@@ -292,6 +292,8 @@ struct page {
 	size_t parse_fed;
 	int parse_encoding;
 	struct css_engine *css;
+	/* The transitions of the elements' transforms that run, which the engine is told of whenever it is made (kept for as long as the document). */
+	struct css_motions *motions;
 	struct text_system text;
 	int text_open;
 	struct layout_tree layout;
@@ -846,6 +848,8 @@ int page_view_transition(void *context, int step);
 int page_vt_pseudo_style(void *context, struct dom_element *element, int pseudo, const struct vm_string *name, struct css_style *style);
 double page_view_transition_duration(void *context);
 void page_view_transition_time(void *context, double milliseconds);
+/* Notes the change of the elements that have a transition running (the script's frame callback); gives how many transitions still run. */
+int page_animation_tick(void *context);
 void page_view_transition_time_of(void *context, double milliseconds, int pseudo, const struct vm_string *name);
 int page_view_transition_names(void *context, struct wb_units *units);
 void page_view_transition_style(void *context, int pseudo, const struct vm_string *name, const char *text);
