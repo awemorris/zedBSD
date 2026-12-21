@@ -912,7 +912,7 @@ page_load_location(
 	if (error == 0)
 		page_sandbox_add(page, page_policy_sandbox((const char *)response.headers.data, response.headers.length));
 	if (error == 0)
-		error = page_policy_install(page->window, (const char *)response.headers.data, response.headers.length, page->base);
+		error = page_policy_install(page->window, response.status, (const char *)response.headers.data, response.headers.length, page->base);
 	if (error == 0)
 		error = page_load_document(page, response.body.data, response.body.length,
 		wb_buffer_string(&response.content_type), response.content_type.length);

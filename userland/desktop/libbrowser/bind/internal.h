@@ -494,6 +494,8 @@ struct bind_window {
 	struct vm_cell *submit_form;
 	/* The prelude's function that fires a securitypolicyviolation event (NULL until the prelude sets it). */
 	struct vm_cell *violation_hook;
+	/* The HTTP status code of the response the document came from, which its violations report (0: not from an HTTP response). */
+	int response_status;
 	/* The prelude's function that fires a storage event another window of the origin queued here (NULL until the prelude sets it). */
 	struct vm_cell *storage_hook;
 	/* The prelude's function that reads the nonce a script gave an element through its nonce property (NULL until the prelude sets it). */

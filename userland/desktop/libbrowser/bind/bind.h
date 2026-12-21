@@ -1085,6 +1085,8 @@ int bind_window_referrer_policy(const struct bind_window *window);
 int bind_document_referrer_policy(struct dom_document *document);
 int bind_element_referrer_policy(const struct dom_element *element);
 void bind_window_set_referrer_policy(struct bind_window *window, int policy);
+/* Sets the HTTP status code of the response the document of window came from (0: not from an HTTP response). */
+void bind_window_set_response_status(struct bind_window *window, int status);
 int bind_navigation_pending(const struct bind_window *window);
 int bind_run_script_source(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted);
 /* Runs a classic script fetched from url (resolved, absolute); its errors are muted for the page unless url is of the document's origin. */

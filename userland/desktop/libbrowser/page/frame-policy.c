@@ -465,11 +465,13 @@ page_policy_sandbox(
  *
  * Every Content-Security-Policy header is enforced and every Content-Security-Policy-Report-Only header only reports;
  * self is the response's URL, which 'self' stands for.  It is called before the document's first script runs.
- * headers is the response's header lines (one "Name: value" and LF each).  Returns 0, or ENOMEM.
+ * headers is the response's header lines (one "Name: value" and LF each).  status is the response's status code,
+ * which the window keeps for its violations when self is an HTTP or HTTPS URL.  Returns 0, or ENOMEM.
  */
 int
 page_policy_install(
 	struct bind_window *window,
+	int status,
 	const char *headers,
 	size_t headers_length,
 	const char *self)
@@ -484,6 +486,11 @@ page_policy_install(
 	int referrer;
 	int found;
 	int error;
+
+	/* The status code of an HTTP response (another scheme's answer has none, though the loader may say 200). */
+	if (self == NULL || (strncmp(self, "http:", 5) != 0 && strncmp(self, "https:", 6) != 0) || status < 0 || status > 65535)
+		status = 0;
+	bind_window_set_response_status(window, status);
 
 	/* A response with no header has no policy. */
 	if (headers == NULL || headers_length == 0)

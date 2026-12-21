@@ -190,6 +190,8 @@ struct page_remote_response {
 	/* The response's header lines (one "Name: value" and LF each), which the document's Content-Security-Policies are read from (NULL or empty: none). */
 	const char *headers;
 	size_t headers_length;
+	/* The response's status code (0: none). */
+	int status;
 	/* The target name of the frame (its window.name), UTF-8 (NULL or empty: none). */
 	const char *name;
 	size_t name_length;
@@ -612,7 +614,7 @@ int page_frame_policy_check(const char *headers, size_t headers_length, const ch
 unsigned page_policy_sandbox(const char *headers, size_t headers_length);
 int page_origin_sandboxed(const struct page *page);
 /* Gives a window the Content-Security-Policies a response's headers carry (frame-policy.c). */
-int page_policy_install(struct bind_window *window, const char *headers, size_t headers_length, const char *self);
+int page_policy_install(struct bind_window *window, int status, const char *headers, size_t headers_length, const char *self);
 /* Puts the page's document in the sandbox its headers set, before its first script runs (page.c). */
 void page_sandbox_add(struct page *page, unsigned flags);
 

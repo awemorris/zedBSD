@@ -2310,7 +2310,7 @@ frame_load_activate(
 
 		/* The Content-Security-Policies its headers carry, before its scripts run (a blank or srcdoc document has none of its own: it inherits its parent's). */
 		if (!load->blank && !load->srcdoc) {
-			error = page_policy_install(window, (const char *)load->response.headers.data, load->response.headers.length, wb_buffer_string(&load->response.url));
+			error = page_policy_install(window, load->response.status, (const char *)load->response.headers.data, load->response.headers.length, wb_buffer_string(&load->response.url));
 			if (error != 0)
 				goto release_roots;
 		}
@@ -2501,6 +2501,7 @@ frame_load_remote(
 	response.ancestor_origins_length = load->ancestor_origins.length;
 	response.headers = (const char *)load->response.headers.data;
 	response.headers_length = load->response.headers.length;
+	response.status = load->response.status;
 	response.referrer = load->referrer;
 	response.referrer_policy = load->referrer_policy;
 	error = load->page->frame_calls->remote_load(load->page->frame_calls_context, load->page, load->element, &response);

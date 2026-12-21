@@ -382,6 +382,8 @@ struct browser_view {
 	char *finishing_url;
 	/* Whether the document that arrived last came with no-store, the sandboxing flags its headers set, and the pages kept for Back and Forward, the oldest first. */
 	int arrived_no_store;
+	/* The status code of the document's response (0: none). */
+	int arrived_status;
 	unsigned arrived_sandbox;
 	/* The header lines of the document that arrived last (one "Name: value" and LF each), which its Content-Security-Policies are read from when its page is made (NULL for none). */
 	char *arrived_headers;
@@ -5633,6 +5635,7 @@ view_document_arrived(
 	mime = wb_buffer_string(&response->content_type);
 	mime_length = response->content_type.length;
 	view->arrived_no_store = response->no_store;
+	view->arrived_status = response->status;
 	view->arrived_sandbox = page_policy_sandbox((const char *)response->headers.data, response->headers.length);
 
 	/* The headers are kept for the page: its policies are read when it is made. */
@@ -5706,7 +5709,7 @@ view_commit_document(
 		page_sandbox_add(page, view->arrived_sandbox);
 
 		/* The Content-Security-Policies its response's headers carry, read before its first script runs. */
-		error = page_policy_install(page->window, view->arrived_headers, view->arrived_headers_length, url);
+		error = page_policy_install(page->window, view->arrived_status, view->arrived_headers, view->arrived_headers_length, url);
 		if (error == 0)
 			error = page_set_referrer(page, view->pending_referrer, view->pending_referrer_policy, url);
 		if (error != 0)
@@ -6123,7 +6126,7 @@ view_prefetch_start(
 		page_sandbox_add(page, view->arrived_sandbox);
 
 		/* The Content-Security-Policies its response's headers carry and its referrer, before its first script runs. */
-		error = page_policy_install(page->window, view->arrived_headers, view->arrived_headers_length, url);
+		error = page_policy_install(page->window, view->arrived_status, view->arrived_headers, view->arrived_headers_length, url);
 		if (error == 0)
 			error = page_set_referrer(page, view->pending_referrer, view->pending_referrer_policy, url);
 		if (error == 0)
