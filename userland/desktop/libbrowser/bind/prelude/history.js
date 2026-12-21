@@ -674,13 +674,30 @@
       });
     }
 
+    // A javascript: URL runs the rest of the URL, percent-decoded, as a script of this window in a task of its own
+    // (no navigate event).  A string it yields would become the document's content; that is not done here.
+    var evaluate = g.eval;
+    function percentDecode(s) {
+      return s.replace(/(?:%[0-9A-Fa-f]{2})+/g, function (m) {
+        var bytes, i;
+        try { return decodeURIComponent(m); } catch (e) { /* bytes that are not UTF-8 are decoded with replacement characters */ }
+        bytes = new Uint8Array(m.length / 3);
+        for (i = 0; i < bytes.length; i++) bytes[i] = parseInt(m.substr(i * 3 + 1, 2), 16);
+        return new TextDecoder().decode(bytes);
+      });
+    }
+    function runJavascriptURL(url) {
+      var source = percentDecode(url.slice(url.indexOf(':') + 1));
+      setTimeout(function () { evaluate(source); }, 0);
+    }
+
     // The navigate algorithm for a URL: a fragment of this document is navigated to here; another document only
     // gets its navigate event.
     function navigateTo(url, o) {
       var handling = o.history, now = docURL(), f;
       if (o.sourceElement === undefined && g.__zedSource) { o.sourceElement = g.__zedSource; delete g.__zedSource; }
       if (o.formData === undefined && g.__zedForm) { o.formData = g.__zedForm; delete g.__zedForm; }
-      if (/^javascript:/i.test(url)) return;
+      if (/^javascript:/i.test(url)) { runJavascriptURL(url); return; }
       // A page that is not a local file cannot navigate to one.
       if (/^file:/i.test(url) && !/^file:/i.test(now)) return;
       if (handling === 'auto') handling = url === now ? 'replace' : 'push';
@@ -1361,7 +1378,7 @@
       target = native.elementTarget(link, null);
       u = resolveURL(href);
       if (u === null) return;
-      download = !svg && link.hasAttribute('download') ? link.getAttribute('download') : null;
+      download = !svg && link.hasAttribute('download') && !/^javascript:/i.test(u) ? link.getAttribute('download') : null;
       if (download !== null) {
         fireNavigate({ type: 'push', url: u, navState: null, sameDocument: false, sourceElement: link, downloadRequest: download });
         return;

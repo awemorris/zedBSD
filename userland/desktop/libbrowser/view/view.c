@@ -479,6 +479,7 @@ static unsigned view_bind_modifiers(uint32_t modifiers);
 static void view_changed(struct browser_view *view);
 static int view_click(struct browser_view *view, float x, float y, uint32_t modifiers);
 static void view_follow_link(struct browser_view *view, const char *href);
+static int view_link_runs_script(const char *href);
 static void view_before_unload(struct browser_view *view);
 static int view_key_default(struct browser_view *view, const char *key, uint32_t modifiers);
 static int view_key_named(const char *key);
@@ -6752,7 +6753,7 @@ view_click(
 		}
 	}
 
-	/* The link under the click, in the document's coordinates, that the view follows itself (a download, a javascript: URL or a local file the page may not open, or any when the window's scripts were stopped). */
+	/* The link under the click, in the document's coordinates, that the view follows itself (a download or a local file the page may not open, or any when the window's scripts were stopped). */
 	if (error == 0)
 		error = page_link_at(view->page, pointer.x, pointer.y, &href, &found);
 	if (error != 0) {
@@ -6832,6 +6833,10 @@ view_follow_link(
 	enum browser_policy policy;
 	struct wb_buffer line;
 
+	/* A javascript: URL loads nothing: it runs in the page's window, and not at all when the window's scripts do not run. */
+	if (view_link_runs_script(href))
+		return;
+
 	/* A page that is not a local file opens no local file (the console says so, as other browsers do). */
 	if (!page_may_open(view->path, href)) {
 		wb_buffer_init(&line);
@@ -6849,6 +6854,21 @@ view_follow_link(
 	/* An allowed link is followed. */
 	if (policy == BROWSER_POLICY_ALLOW)
 		(void)browser_view_follow(view, href);
+}
+
+/* Tells whether a link's href is a javascript: URL. */
+static int
+view_link_runs_script(
+	const char *href)
+{
+	struct net_url url;
+	int script;
+
+	if (net_url_parse(href, strlen(href), NULL, &url) != 0)
+		return 0;
+	script = strcmp(url.scheme, "javascript") == 0;
+	net_url_release(&url);
+	return script;
 }
 
 /*
