@@ -448,6 +448,7 @@ net_http_request_text_send(
 	int kind,
 	const struct net_send *send)
 {
+	struct wb_buffer referer;
 	const char *target;
 	const char *method;
 	const char *coding;
@@ -498,6 +499,15 @@ net_http_request_text_send(
 		error = wb_buffer_append_string(request, "Connection: close\r\n");
 	if (error == 0 && send != NULL)
 		error = http_append_script_headers(request, send->headers);
+
+	/* The Referer the document the request comes from gets for this hop's URL; a script's own Referer line wins. */
+	if (error == 0 && send != NULL && send->referrer != NULL && !http_has_header(send->headers, "referer")) {
+		wb_buffer_init(&referer);
+		error = net_http_referer(send->referrer, url, &referer);
+		if (error == 0 && referer.length != 0)
+			error = wb_buffer_printf(request, "Referer: %s\r\n", wb_buffer_string(&referer));
+		wb_buffer_release(&referer);
+	}
 	if (error == 0 && extra != NULL)
 		error = wb_buffer_append_string(request, extra);
 
@@ -517,6 +527,41 @@ net_http_request_text_send(
 
 	/* Succeeded: the request is written. */
 	return 0;
+}
+
+/*
+ * Writes the Referer value a request to target carries when it comes from
+ * the document at source_text (strict-origin-when-cross-origin): the URL
+ * without its fragment and credentials for the same origin, the origin and
+ * "/" for another, nothing for a downgrade from https to http.  Nothing is
+ * written, with 0 returned, when the source is not a web URL.
+ */
+int
+net_http_referer(
+	const char *source_text,
+	const struct net_url *target,
+	struct wb_buffer *out)
+{
+	struct net_url source;
+	int error;
+
+	memset(&source, 0, sizeof(source));
+	error = 0;
+	if (source_text[0] != '\0' && net_url_parse(source_text, strlen(source_text), NULL, &source) == 0 && net_http_is_web(source.scheme)) {
+		source.username[0] = '\0';
+		source.password[0] = '\0';
+		if (net_url_same_origin(&source, target))
+			error = net_url_serialize(&source, 1, out);
+		else if (strcmp(source.scheme, "https") == 0 && strcmp(target->scheme, "http") == 0)
+			error = 0;
+		else {
+			error = net_url_component(&source, NET_URL_ORIGIN, out);
+			if (error == 0)
+				error = wb_buffer_append_string(out, "/");
+		}
+	}
+	net_url_release(&source);
+	return error;
 }
 
 /* Tells whether a scheme is one HTTP fetches: http or https. */

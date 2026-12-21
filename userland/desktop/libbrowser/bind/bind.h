@@ -145,6 +145,13 @@ struct bind_box {
 	int vertical;
 	/* Where the box is painted: x, y, width and height with the transforms' scales of it and its ancestors. */
 	struct bind_rect drawn;
+	/* Whether the layout makes the box the containing block of the absolute (contains_absolute) or the fixed (contains_fixed) boxes inside it. */
+	int contains_absolute;
+	int contains_fixed;
+	/* How the box is out of the flow: 0 (in the flow), CSS_POSITION_ABSOLUTE or CSS_POSITION_FIXED. */
+	int out_of_flow;
+	/* Whether the box, or a box around it, is fixed to the viewport: it stays where the viewport is as the document scrolls. */
+	int viewport_fixed;
 };
 
 /*
@@ -964,6 +971,7 @@ int bind_link_sheet_use(struct dom_element *element, const char *location, struc
 int bind_style_sheet_media(struct dom_element *element, struct wb_units *units, int *present);
 int bind_run_script(struct bind_window *window, const uint16_t *source, size_t length, const char *name);
 char *bind_take_navigation(struct bind_window *window, int *replace);
+int bind_window_referrer_url(struct bind_window *window, struct wb_buffer *out);
 int bind_navigation_pending(const struct bind_window *window);
 int bind_run_script_source(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline);
 /* Runs a classic script fetched from url (resolved, absolute); its errors are muted for the page unless url is of the document's origin. */

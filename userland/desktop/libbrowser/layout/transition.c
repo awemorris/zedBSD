@@ -484,6 +484,8 @@ transition_ease(
 	text[length] = '\0';
 	if (strcmp(text, "linear") == 0)
 		return progress;
+	if (strcmp(text, "ease") == 0)
+		return transition_bezier(progress, 0.25f, 0.1f, 0.25f, 1.0f);
 	if (strcmp(text, "ease-in") == 0)
 		return transition_bezier(progress, 0.42f, 0.0f, 1.0f, 1.0f);
 	if (strcmp(text, "ease-out") == 0)

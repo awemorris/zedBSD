@@ -1943,6 +1943,7 @@ script_prepare_external(
 	struct wb_buffer final;
 	struct wb_buffer content_type;
 	struct page_script *last;
+	struct net_send send;
 	struct net_url base;
 	struct net_url parsed;
 	char *location_final;
@@ -2057,7 +2058,11 @@ script_prepare_external(
 		}
 		entry->ready = 1;
 	} else if (page->loader != NULL && remote) {
-		error = net_loader_client_send(page_client(page), entry->location, NET_FETCH_SCRIPT, NULL, script_arrived, entry, &entry->request);
+		/* The document of the window the script belongs to is the request's referrer (bytes holds its URL meanwhile). */
+		memset(&send, 0, sizeof(send));
+		error = page_referrer_send(page, window, &bytes, &send);
+		if (error == 0)
+			error = net_loader_client_send(page_client(page), entry->location, NET_FETCH_SCRIPT, &send, script_arrived, entry, &entry->request);
 	} else {
 		wb_buffer_init(&final);
 		wb_buffer_init(&content_type);

@@ -256,6 +256,8 @@ struct browser_view {
 	struct page *page;
 	char *path;
 	char *history[VIEW_HISTORY_MAX];
+	/* The URL each step's page was reached from (NULL: none), to send the same Referer again on Back, Forward and reload. */
+	char *history_referrer[VIEW_HISTORY_MAX];
 	size_t history_count;
 	size_t history_index;
 	layout_unit scroll_y;
@@ -276,6 +278,8 @@ struct browser_view {
 	struct net_loader *loader;
 	struct net_request *pending;
 	char *pending_path;
+	/* The URL of the document the load in flight was started from (NULL: none); its page reads it for document.referrer. */
+	char *pending_referrer;
 	int pending_step;
 	/* The history destination is published only when this pending page commits. */
 	size_t pending_index;
@@ -418,7 +422,8 @@ static void view_stats_put(struct browser_stats *stats, const char *name, int64_
 static int view_pixels(const uint32_t *pixels, unsigned width, unsigned height, size_t stride);
 static int view_target(const struct browser_target *target);
 static uint64_t view_clock(void);
-static int view_navigate(struct browser_view *view, const char *path, int step, size_t history_index);
+static int view_navigate(struct browser_view *view, const char *path, int step, size_t history_index, const char *referrer);
+static int view_follow(struct browser_view *view, const char *target, int from_page);
 static void view_script_navigation(struct browser_view *view);
 static void view_finish_check(struct browser_view *view);
 static void view_keep(struct browser_view *view, struct page *page, size_t index);
@@ -427,7 +432,7 @@ static int view_restore(struct browser_view *view, size_t index);
 static int view_make_page(struct browser_view *view, struct page **page);
 static int view_open_page(struct browser_view *view, const char *path, struct page **page);
 static int view_show_page(struct browser_view *view, struct page *page, const char *path, int step, size_t history_index);
-static int view_start_load(struct browser_view *view, const char *path, int step, size_t history_index);
+static int view_start_load(struct browser_view *view, const char *path, int step, size_t history_index, const char *referrer);
 static void view_document_arrived(void *context, struct net_request *request);
 static void view_stop_load(struct browser_view *view, int report);
 static int view_prefetch_start(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length);
@@ -761,8 +766,11 @@ browser_view_destroy(
 	view_video_destroy(view->video);
 
 	/* The history's paths. */
-	for (index = 0; index < view->history_count; index++)
+	for (index = 0; index < view->history_count; index++) {
 		free(view->history[index]);
+		free(view->history_referrer[index]);
+	}
+	free(view->pending_referrer);
 
 	/* The iframes' threads ended with the pages; their clients, then the loader, once no page uses it, then the view. */
 	if (view->front != NULL)
@@ -834,7 +842,7 @@ browser_view_load(
 	wb_buffer_release(&base);
 	if (error == 0) {
 		view_before_unload(view);
-		error = view_navigate(view, wb_buffer_string(&path), VIEW_STEP_NEW, view->history_index);
+		error = view_navigate(view, wb_buffer_string(&path), VIEW_STEP_NEW, view->history_index, NULL);
 	}
 	wb_buffer_release(&path);
 	if (error != 0)
@@ -850,30 +858,43 @@ browser_view_follow(
 	struct browser_view *view,
 	const char *target)
 {
-	struct wb_buffer path;
-	int error;
 	int windowed;
 
 	/* A view of its own threads: the program's thread only queues the link's load. */
 	windowed = view_front_window(view);
-	if (windowed) {
-		error = view_front_load(view, target, 1);
-		return error;
-	}
+	if (windowed)
+		return view_front_load(view, target, 1);
+	return view_follow(view, target, 0);
+}
+
+static int
+view_follow(
+	struct browser_view *view,
+	const char *target,
+	int from_page)
+{
+	struct wb_buffer path;
+	struct wb_buffer referrer;
+	int error;
 
 	/* The target's location, against the URL the page's scripts gave it last. */
 	(void)view_update_location(view);
 	wb_buffer_init(&path);
+	wb_buffer_init(&referrer);
 	error = page_resolve_document(view->path, target, &path);
+	if (error == 0 && from_page && view->page != NULL)
+		error = bind_window_referrer_url(view->page->window, &referrer);
 	if (error != 0) {
 		wb_buffer_release(&path);
+		wb_buffer_release(&referrer);
 		return error;
 	}
 
 	/* Its page, as a new step of the history. */
 	view_before_unload(view);
-	error = view_navigate(view, wb_buffer_string(&path), VIEW_STEP_NEW, view->history_index);
+	error = view_navigate(view, wb_buffer_string(&path), VIEW_STEP_NEW, view->history_index, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL);
 	wb_buffer_release(&path);
+	wb_buffer_release(&referrer);
 	if (error != 0)
 		return error;
 
@@ -976,7 +997,7 @@ browser_view_go(
 	}
 
 	/* Loads the destination without publishing its history index before success. */
-	error = view_navigate(view, view->history[index], VIEW_STEP_KEEP, index);
+	error = view_navigate(view, view->history[index], VIEW_STEP_KEEP, index, view->history_referrer[index]);
 	if (error != 0)
 		return error;
 
@@ -4843,7 +4864,8 @@ view_navigate(
     struct browser_view *view,
     const char *path,
     int step,
-    size_t history_index)
+    size_t history_index,
+    const char *referrer)
 {
 	struct page *page;
 	int background;
@@ -4863,7 +4885,7 @@ view_navigate(
 
 	/* Such a page is fetched; the page shown stays until it arrives. */
 	if (background) {
-		error = view_start_load(view, path, step, history_index);
+		error = view_start_load(view, path, step, history_index, referrer);
 		if (error != 0)
 			return error;
 
@@ -5029,9 +5051,12 @@ view_show_page(
     int step,
     size_t history_index)
 {
+	struct wb_buffer referrer;
 	char *copy;
 	char *history_copy;
+	char *referrer_copy;
 	size_t index;
+	int error;
 
 	/* The page's own location (a URL's after its redirects) is kept for the history and for resolving links. */
 	if (page->base != NULL)
@@ -5048,12 +5073,29 @@ view_show_page(
 
 	/* Reserves the new history entry while every old page and forward step is still owned. */
 	history_copy = NULL;
+	referrer_copy = NULL;
 	if (step == VIEW_STEP_NEW || step == VIEW_STEP_REPLACE) {
 		history_copy = strdup(path);
 		if (history_copy == NULL) {
 			free(copy);
 			page_destroy(page);
 			return ENOMEM;
+		}
+
+		/* The step keeps the Referer its page was reached with. */
+		wb_buffer_init(&referrer);
+		error = page_referrer_text(page, &referrer);
+		if (error == 0 && referrer.length != 0) {
+			referrer_copy = strdup(wb_buffer_string(&referrer));
+			if (referrer_copy == NULL)
+				error = ENOMEM;
+		}
+		wb_buffer_release(&referrer);
+		if (error != 0) {
+			free(history_copy);
+			free(copy);
+			page_destroy(page);
+			return error;
 		}
 	}
 
@@ -5093,8 +5135,10 @@ view_show_page(
 
 	/* A new step drops the steps after the one shown, and the oldest when the history is full. */
 	if (step == VIEW_STEP_NEW) {
-		for (index = view->history_index + 1U; index < view->history_count; index++)
+		for (index = view->history_index + 1U; index < view->history_count; index++) {
 			free(view->history[index]);
+			free(view->history_referrer[index]);
+		}
 		if (view->history_count != 0)
 			view->history_count = view->history_index + 1U;
 		for (index = view->kept_count; index > 0; index--) {
@@ -5103,7 +5147,9 @@ view_show_page(
 		}
 		if (view->history_count == VIEW_HISTORY_MAX) {
 			free(view->history[0]);
+			free(view->history_referrer[0]);
 			memmove(view->history, view->history + 1, (VIEW_HISTORY_MAX - 1U) * sizeof(view->history[0]));
+			memmove(view->history_referrer, view->history_referrer + 1, (VIEW_HISTORY_MAX - 1U) * sizeof(view->history_referrer[0]));
 			view->history_count--;
 			for (index = view->kept_count; index > 0; index--) {
 				if (view->kept[index - 1U].index == 0)
@@ -5115,6 +5161,7 @@ view_show_page(
 
 		/* Records the new step. */
 		view->history[view->history_count] = history_copy;
+		view->history_referrer[view->history_count] = referrer_copy;
 		view->history_index = view->history_count;
 		view->history_count++;
 	} else if (step == VIEW_STEP_REPLACE) {
@@ -5124,7 +5171,9 @@ view_show_page(
 				view_kept_remove(view, index - 1U, 1);
 		}
 		free(view->history[history_index]);
+		free(view->history_referrer[history_index]);
 		view->history[history_index] = history_copy;
+		view->history_referrer[history_index] = referrer_copy;
 		view->history_index = history_index;
 	} else {
 		/* Publishes the destination only after its page has replaced the old one. */
@@ -5150,7 +5199,8 @@ view_start_load(
     struct browser_view *view,
     const char *path,
     int step,
-    size_t history_index)
+    size_t history_index,
+    const char *referrer)
 {
 	char *copy;
 	int error;
@@ -5169,8 +5219,12 @@ view_start_load(
 	view->arrived_headers_length = 0;
 
 	/* The request. */
-	error = page_net_fetch(view->loader, path, NET_FETCH_DOCUMENT, view_document_arrived, view, &view->pending);
+	free(view->pending_referrer);
+	view->pending_referrer = referrer != NULL ? strdup(referrer) : NULL;
+	error = page_net_fetch(view->loader, path, NET_FETCH_DOCUMENT, referrer, view_document_arrived, view, &view->pending);
 	if (error != 0) {
+		free(view->pending_referrer);
+		view->pending_referrer = NULL;
 		view_failed(view, path, error, "");
 		free(copy);
 		return error;
@@ -5309,12 +5363,16 @@ view_commit_document(
 
 		/* The Content-Security-Policies its response's headers carry, read before its first script runs. */
 		error = page_policy_install(page->window, view->arrived_headers, view->arrived_headers_length, url);
+		if (error == 0)
+			error = page_set_referrer(page, view->pending_referrer, url);
 		if (error != 0)
 			page_destroy(page);
 	}
 	free(view->arrived_headers);
 	view->arrived_headers = NULL;
 	view->arrived_headers_length = 0;
+	free(view->pending_referrer);
+	view->pending_referrer = NULL;
 
 	/* The scripts fetched ahead, for its parser. */
 	if (error == 0 && scripts != NULL) {
@@ -5678,7 +5736,7 @@ view_prefetch_start(
 		}
 
 		/* Its request; one that does not start leaves the parser to read it (the entry is dropped). */
-		error = page_net_fetch(view->loader, location, *(const int *)wb_vector_at(&kinds, index), view_prefetch_arrived, script, &script->request);
+		error = page_net_fetch(view->loader, location, *(const int *)wb_vector_at(&kinds, index), url, view_prefetch_arrived, script, &script->request);
 		if (error != 0) {
 			script->request = NULL;
 			view->prefetches.count--;
@@ -5856,9 +5914,11 @@ view_stop_load(
 	if (report && view->callbacks.load != NULL)
 		view->callbacks.load(view->callbacks.context, view, BROWSER_LOAD_STOPPED, view->pending_path, 0, "");
 
-	/* The location kept for it goes too. */
+	/* The location and the referrer kept for it go too. */
 	free(view->pending_path);
 	view->pending_path = NULL;
+	free(view->pending_referrer);
+	view->pending_referrer = NULL;
 }
 
 /*
@@ -6817,6 +6877,7 @@ view_script_navigation(
 {
 	enum browser_policy policy;
 	struct wb_buffer path;
+	struct wb_buffer referrer;
 	char *location;
 	int replace;
 	int error;
@@ -6853,8 +6914,11 @@ view_script_navigation(
 	error = page_resolve_document(view->path, location, &path);
 	free(location);
 	if (error == 0) {
+		wb_buffer_init(&referrer);
+		(void)bind_window_referrer_url(view->page->window, &referrer);
 		view_before_unload(view);
-		(void)view_navigate(view, wb_buffer_string(&path), VIEW_STEP_REPLACE, view->history_index);
+		(void)view_navigate(view, wb_buffer_string(&path), VIEW_STEP_REPLACE, view->history_index, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL);
+		wb_buffer_release(&referrer);
 	}
 	wb_buffer_release(&path);
 }
@@ -6884,7 +6948,7 @@ view_follow_link(
 
 	/* An allowed link is followed. */
 	if (policy == BROWSER_POLICY_ALLOW)
-		(void)browser_view_follow(view, href);
+		(void)view_follow(view, href, 1);
 }
 
 /*

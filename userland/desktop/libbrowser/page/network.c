@@ -426,21 +426,26 @@ page_net_is_remote(
 /*
  * Starts fetching a document (or anything) from an http or https
  * location (kind: what it is for, NET_FETCH_*, which decides its Accept
- * header); done is called with context when it ends.
+ * header), referrer the URL of the document the request is made from (NULL:
+ * none); done is called with context when it ends.
  */
 int
 page_net_fetch(
 	struct net_loader *loader,
 	const char *location,
 	int kind,
+	const char *referrer,
 	page_request_done done,
 	void *context,
 	struct net_request **request)
 {
+	struct net_send send;
 	int error;
 
 	/* The loader's request. */
-	error = net_loader_fetch_kind(loader, location, kind, done, context, request);
+	memset(&send, 0, sizeof(send));
+	send.referrer = referrer;
+	error = net_loader_send(loader, location, kind, referrer != NULL ? &send : NULL, done, context, request);
 	if (error != 0)
 		return error;
 
@@ -500,4 +505,85 @@ page_net_result(
 	*length = response->body.length;
 	*url = wb_buffer_string(&response->url);
 	return 0;
+}
+
+/*
+ * Fills send's referrer with the URL of the document of window (NULL: the
+ * page's own window), which text holds for as long as send is used; send's
+ * referrer is NULL when there is none (an opaque origin, no document).
+ * Returns 0 or an errno value.
+ */
+int
+page_referrer_send(
+	struct page *page,
+	struct bind_window *window,
+	struct wb_buffer *text,
+	struct net_send *send)
+{
+	int error;
+
+	/* No referrer unless the window's document has a URL. */
+	send->referrer = NULL;
+	wb_buffer_clear(text);
+	if (window == NULL)
+		window = page->window;
+	error = bind_window_referrer_url(window, text);
+	if (error == 0 && text->length != 0)
+		send->referrer = wb_buffer_string(text);
+	return error;
+}
+
+/*
+ * Sets what document.referrer of the page's document reads: the Referer a
+ * request for url from the document at referrer (NULL: none) carries.  A
+ * URL that cannot be parsed leaves it empty.  Returns 0 or an errno value.
+ */
+int
+page_set_referrer(
+	struct page *page,
+	const char *referrer,
+	const char *url)
+{
+	struct net_url target;
+	struct wb_buffer text;
+	int error;
+
+	/* A document nothing led to has none. */
+	if (referrer == NULL)
+		return 0;
+
+	/* The policy's value for the document's own URL. */
+	memset(&target, 0, sizeof(target));
+	wb_buffer_init(&text);
+	error = net_url_parse(url, strlen(url), NULL, &target);
+	if (error == 0)
+		error = net_http_referer(referrer, &target, &text);
+	if (error == 0 && text.length != 0) {
+		page->document->referrer = vm_string_from_utf8(page->heap, wb_buffer_string(&text), text.length);
+		if (page->document->referrer == NULL)
+			error = ENOMEM;
+	}
+	net_url_release(&target);
+	wb_buffer_release(&text);
+	if (error == EINVAL)
+		error = 0;
+	return error;
+}
+
+/*
+ * Writes the page's document.referrer into text (nothing when it is empty);
+ * the history keeps it to send the same Referer again.  Returns 0 or an
+ * errno value.
+ */
+int
+page_referrer_text(
+	struct page *page,
+	struct wb_buffer *text)
+{
+	int error;
+
+	error = 0;
+	if (page->document != NULL && page->document->referrer != NULL)
+		error = vm_string_to_utf8(page->document->referrer, text);
+	return error;
 }

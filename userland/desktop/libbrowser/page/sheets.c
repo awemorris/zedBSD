@@ -119,6 +119,7 @@ static struct page_sheet *sheets_find_location(const struct page *page, const ch
 static int sheets_parse(struct page *page, struct page_sheet *entry, const unsigned char *bytes, size_t length);
 static int sheets_resolve_url(void *context, const struct vm_string *url, struct vm_string **resolved);
 static void sheets_arrived(void *context, struct net_request *request);
+static int sheets_request(struct page *page, struct page_sheet *entry);
 static int sheets_take_ahead(struct page *page, struct page_sheet *entry, const struct page_prefetched *ahead);
 static int sheets_css_mime(const struct wb_buffer *content_type);
 static void sheets_fetch_imports(struct page *page, struct page_sheet *entry);
@@ -955,7 +956,7 @@ sheets_external(
 		entry->deferred = 1;
 	} else if (page->loader != NULL && remote) {
 		entry->client = page_client(page);
-		error = net_loader_client_send(entry->client, entry->location, NET_FETCH_STYLE, with, sheets_arrived, entry, &entry->request);
+		error = sheets_request(page, entry);
 		if (error != 0)
 			entry->failed = 1;
 	} else if (remote && with != NULL) {
@@ -1148,6 +1149,34 @@ sheets_resolve_url(
 
 	/* Succeeded: the URL is absolute. */
 	return 0;
+}
+
+/*
+ * Sends a sheet's request through the page's loader: a CORS sheet's Origin
+ * and credentials, and the referrer, which is the document of the page's
+ * window.
+ */
+static int
+sheets_request(
+	struct page *page,
+	struct page_sheet *entry)
+{
+	struct net_send send;
+	struct wb_buffer text;
+	char header[BIND_ORIGIN_TEXT_MAX + 16];
+	int error;
+
+	/* What a CORS sheet adds; a no-cors one adds nothing. */
+	memset(&send, 0, sizeof(send));
+	sheets_send(entry, &send, header, sizeof(header));
+
+	/* The page's own document is where the sheet is linked from. */
+	wb_buffer_init(&text);
+	error = page_referrer_send(page, NULL, &text, &send);
+	if (error == 0)
+		error = net_loader_client_send(entry->client, entry->location, NET_FETCH_STYLE, &send, sheets_arrived, entry, &entry->request);
+	wb_buffer_release(&text);
+	return error;
 }
 
 /*
@@ -1545,8 +1574,6 @@ page_sheets_fetch_deferred(
 	struct page *page)
 {
 	struct page_sheet *entry;
-	struct net_send send;
-	char header[BIND_ORIGIN_TEXT_MAX + 16];
 	size_t index;
 	int error;
 
@@ -1559,8 +1586,7 @@ page_sheets_fetch_deferred(
 		/* A fetch that cannot be sent failed, which the styling learns as for one that came back so. */
 		entry->deferred = 0;
 		entry->client = page_client(page);
-		error = net_loader_client_send(entry->client, entry->location, NET_FETCH_STYLE, sheets_send(entry, &send, header, sizeof(header)),
-		    sheets_arrived, entry, &entry->request);
+		error = sheets_request(page, entry);
 		if (error != 0) {
 			entry->failed = 1;
 			if (entry->frame)
