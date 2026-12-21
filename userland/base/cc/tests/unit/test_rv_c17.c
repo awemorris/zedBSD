@@ -76,7 +76,8 @@ static const char *const opcode_names[RV_OP_LIMIT] = {
 	"FMV_X_W", "FMV_X_D", "FMV_W_X", "FMV_D_X",
 	"SP_SAVE", "SP_RESTORE",
 	"LR", "SC", "AMO", "FENCE", "CAS", "ATOMIC_SUBWORD",
-	"TLS_LE", "TLS_IE", "TLS_GD"
+	"TLS_LE", "TLS_IE", "TLS_GD",
+	"ASM"
 };
 
 /* The ABI names of the physical registers, indexed by the register number of the target (x0 is 1, f0 is 33). */

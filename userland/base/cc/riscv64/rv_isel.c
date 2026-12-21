@@ -254,6 +254,12 @@ static cg_reg rv_field_shift(struct rv_isel *isel, cg_reg address);
 static void rv_lower_subword_rmw(struct rv_isel *isel, const struct ir_inst *inst);
 static cg_reg rv_lower_subword_exchange(struct rv_isel *isel, const struct ir_inst *inst, cg_reg address, const struct cg_operand *expected_memory, cg_reg *expected);
 static void rv_emit_fence_sets(struct rv_isel *isel, unsigned predecessor, unsigned successor, unsigned mode);
+static void rv_lower_asm(struct rv_isel *isel, const struct ir_inst *inst);
+static int rv_asm_choose_registers(struct rv_isel *isel, const struct ir_inst *inst, cg_reg *place);
+static cg_reg rv_asm_clobber_register(const char *name);
+static cg_reg rv_asm_first_free(const cg_reg *table, const unsigned char *taken);
+static void rv_asm_add(cg_reg *list, cg_reg reg);
+static int rv_asm_list_has(const cg_reg *list, cg_reg reg);
 
 /* The helpers of this file that the design does not name. */
 static void rv_note_use(unsigned *use_count, const struct ir_operand *operand);
@@ -590,6 +596,16 @@ rv_operand_info(
 		info->is_call = 1;
 		break;
 
+	case RV_ASM:
+		/* An inline assembly statement reads, writes and destroys the registers its description lists, as a call does. */
+		if (inst->inline_asm == NULL)
+			zc_internal_error(__FILE__, __LINE__, "asm instruction without its description");
+
+		info->implicit_uses = inst->inline_asm->uses;
+		info->implicit_defs = inst->inline_asm->defs;
+		info->clobbers = inst->inline_asm->clobbers;
+		break;
+
 	default:
 		zc_internal_error(__FILE__, __LINE__, "unknown MIR opcode");
 		break;
@@ -718,6 +734,14 @@ rv_count_uses(
 				     number < inst->call->arg_count;
 				     number++)
 					rv_note_use(isel->use_count, &inst->call->args[number].value);
+			}
+
+			/* An inline assembly statement reads every operand it has, the address of an output slot included. */
+			if (inst->op == IR_ASM && inst->inline_asm != NULL) {
+				for (number = 0;
+				     number < inst->inline_asm->operand_count;
+				     number++)
+					rv_note_use(isel->use_count, &inst->inline_asm->operands[number].value);
 			}
 
 			/* Remembers where the register is defined. */
@@ -1270,6 +1294,10 @@ rv_lower_inst(
 
 	case IR_VAEND:
 		/* The save area needs no release. */
+		break;
+
+	case IR_ASM:
+		rv_lower_asm(isel, inst);
 		break;
 
 	case IR_BR:
@@ -4356,5 +4384,385 @@ rv_lower_fence(
 	default:
 		rv_emit_fence_sets(isel, readwrite, readwrite, 0);
 		break;
+	}
+}
+
+/* Returns the register a clobber names (the ABI name the IR keeps), or CG_REG_NONE. */
+static cg_reg
+rv_asm_clobber_register(
+	const char *name)
+{
+	cg_reg reg;
+
+	/* Compares the name with the ABI name of every register. */
+	for (reg = RV_X0;
+	     reg <= RV_F31;
+	     reg++) {
+		if (strcmp(name, rv_register_name(reg, 8)) == 0)
+			return reg;
+	}
+
+	/* Succeeded: the name is no register. */
+	return CG_REG_NONE;
+}
+
+/* Returns the first register of an allocation table that is not taken, or CG_REG_NONE. */
+static cg_reg
+rv_asm_first_free(
+	const cg_reg *table,
+	const unsigned char *taken)
+{
+	unsigned position;
+
+	/* Walks the table in its preference order. */
+	for (position = 0;
+	     table[position] != CG_REG_NONE;
+	     position++) {
+		if (taken[table[position]] == 0)
+			return table[position];
+	}
+
+	/* Succeeded: every register of the table is taken. */
+	return CG_REG_NONE;
+}
+
+/* Tells whether a CG_REG_NONE-terminated list holds a register. */
+static int
+rv_asm_list_has(
+	const cg_reg *list,
+	cg_reg reg)
+{
+	unsigned position;
+
+	/* Looks at every entry up to the terminator. */
+	for (position = 0;
+	     list[position] != CG_REG_NONE;
+	     position++) {
+		if (list[position] == reg)
+			return 1;
+	}
+
+	/* Succeeded: the register is not in the list. */
+	return 0;
+}
+
+/* Adds a register to the end of a CG_REG_NONE-terminated list unless it is already there. */
+static void
+rv_asm_add(
+	cg_reg *list,
+	cg_reg reg)
+{
+	unsigned count;
+
+	/* Finds the end, and stops when the register is there already. */
+	for (count = 0;
+	     list[count] != CG_REG_NONE;
+	     count++) {
+		if (list[count] == reg)
+			return;
+	}
+
+	if (count >= CG_ASM_MAX_REGS)
+		zc_internal_error(__FILE__, __LINE__, "asm statement names too many registers");
+
+	/* Appends it; the list stays terminated because the arena is zero-filled. */
+	list[count] = reg;
+	list[count + 1] = CG_REG_NONE;
+}
+
+/*
+ * Chooses the physical register of every operand of an inline assembly
+ * statement that needs one: the outputs take the first allocatable register
+ * that no clobber and no earlier output uses, the matching inputs take the
+ * register of their output, and the other inputs and the addresses of the
+ * memory operands take one that no output, no clobber and no earlier choice
+ * uses.  No input shares a register with an output it is not tied to.
+ * Returns 0, or -1 after a diagnostic when no register is left.
+ */
+static int
+rv_asm_choose_registers(
+	struct rv_isel *isel,
+	const struct ir_inst *inst,
+	cg_reg *place)
+{
+	const struct ir_asm *description;
+	const struct ir_asm_operand *operand;
+	const cg_reg *table;
+	unsigned char taken[RV_REG_LIMIT];
+	cg_reg reg;
+	unsigned number;
+
+	description = inst->inline_asm;
+	memset(taken, 0, sizeof(taken));
+
+	/* The registers the statement destroys. */
+	for (number = 0;
+	     number < description->clobber_count;
+	     number++) {
+		reg = rv_asm_clobber_register(description->clobbers[number]);
+		if (reg == CG_REG_NONE)
+			zc_internal_error(__FILE__, __LINE__, "asm clobber that names no register");
+
+		taken[reg] = 1;
+	}
+
+	/* The outputs that are in a register take one that nothing else is using. */
+	for (number = 0;
+	     number < description->operand_count;
+	     number++)
+		place[number] = CG_REG_NONE;
+
+	for (number = 0;
+	     number < description->output_count;
+	     number++) {
+		operand = &description->operands[number];
+		if (operand->letter != 'r' && operand->letter != 'f')
+			continue;
+
+		table = rv_gpr_allocatable;
+		if (operand->letter == 'f')
+			table = rv_fpr_allocatable;
+
+		reg = rv_asm_first_free(table, taken);
+		if (reg == CG_REG_NONE) {
+			zc_error(isel->diag, &inst->loc, "%s: no register is left for asm operand %u", isel->out->name, number);
+			return -1;
+		}
+
+		place[number] = reg;
+		taken[reg] = 1;
+	}
+
+	/* An input that matches an output is in the register of that output. */
+	for (number = description->output_count;
+	     number < description->operand_count;
+	     number++) {
+		operand = &description->operands[number];
+		if (operand->letter < '0' || operand->letter > '9')
+			continue;
+
+		place[number] = place[operand->letter - '0'];
+	}
+
+	/* The other inputs and the memory operands take a register that no output, no clobber and no earlier choice uses. */
+	for (number = 0;
+	     number < description->operand_count;
+	     number++) {
+		operand = &description->operands[number];
+		if (place[number] != CG_REG_NONE)
+			continue;
+
+		if (operand->letter != 'r' && operand->letter != 'f' && operand->letter != 'm')
+			continue;
+
+		table = rv_gpr_allocatable;
+		if (operand->letter == 'f')
+			table = rv_fpr_allocatable;
+
+		reg = rv_asm_first_free(table, taken);
+		if (reg == CG_REG_NONE) {
+			zc_error(isel->diag, &inst->loc, "%s: no register is left for asm operand %u", isel->out->name, number);
+			return -1;
+		}
+
+		place[number] = reg;
+		taken[reg] = 1;
+	}
+
+	/* Succeeded: every operand that needs a register has one. */
+	return 0;
+}
+
+/*
+ * Lowers an inline assembly statement: the inputs are put into their
+ * registers, one RV_ASM instruction stands for the text, and the outputs are
+ * stored from their registers.  Like a call, the values are all evaluated
+ * before any fixed register is written.
+ */
+static void
+rv_lower_asm(
+	struct rv_isel *isel,
+	const struct ir_inst *inst)
+{
+	const struct ir_asm *description;
+	const struct ir_asm_operand *operand;
+	struct cg_asm *result;
+	struct cg_asm_operand *placed;
+	struct cg_inst *machine;
+	cg_reg values[IR_ASM_MAX_OPERANDS];
+	cg_reg place[IR_ASM_MAX_OPERANDS];
+	cg_reg base;
+	cg_reg reg;
+	int64_t disp;
+	int32_t slot;
+	unsigned size;
+	unsigned number;
+	unsigned reg_class;
+	int status;
+
+	description = inst->inline_asm;
+
+	/* Decides every register first, so that nothing is written when none is left. */
+	status = rv_asm_choose_registers(isel, inst, place);
+	if (status != 0)
+		return;
+
+	/* Evaluates every input, and the address of every memory output, before a fixed register is written. */
+	for (number = 0;
+	     number < description->operand_count;
+	     number++) {
+		operand = &description->operands[number];
+		values[number] = CG_REG_NONE;
+
+		if (operand->letter == 'i' || operand->letter == 'n')
+			continue;
+
+		if (operand->letter == 'm') {
+			values[number] = rv_value(isel, &operand->value, IR_I64);
+			continue;
+		}
+
+		if (number < description->output_count)
+			continue;
+
+		if (operand->value.kind == IR_OPD_IMM)
+			continue;
+
+		values[number] = rv_value(isel, &operand->value, operand->type);
+	}
+
+	/* Puts the inputs in their registers, then the addresses of the memory outputs. */
+	for (number = description->output_count;
+	     number < description->operand_count;
+	     number++) {
+		operand = &description->operands[number];
+		if (operand->letter == 'i' || operand->letter == 'n')
+			continue;
+
+		if (operand->letter == 'm') {
+			rv_emit_rr(isel, RV_MV, place[number], values[number]);
+			continue;
+		}
+
+		size = ir_type_size(operand->type);
+		if (operand->value.kind == IR_OPD_IMM)
+			rv_move_constant(isel, place[number], rv_sign_extend(operand->value.u.imm, size));
+		else if (operand->type == IR_F32)
+			rv_emit_rr(isel, RV_FMV_S, place[number], values[number]);
+		else if (operand->type == IR_F64)
+			rv_emit_rr(isel, RV_FMV_D, place[number], values[number]);
+		else
+			rv_emit_rr(isel, RV_MV, place[number], values[number]);
+	}
+
+	for (number = 0;
+	     number < description->output_count;
+	     number++) {
+		if (description->operands[number].letter == 'm')
+			rv_emit_rr(isel, RV_MV, place[number], values[number]);
+	}
+
+	/* Describes the statement for allocation and emission. */
+	result = zc_arena_alloc(isel->arena, sizeof(*result), 8);
+	memset(result, 0, sizeof(*result));
+	result->text = description->text;
+	result->is_basic = (description->flags & IR_ASM_BASIC) != 0;
+	result->operand_count = description->operand_count;
+	placed = NULL;
+	if (description->operand_count > 0)
+		placed = zc_arena_alloc(isel->arena, (size_t)description->operand_count * sizeof(*placed), 8);
+
+	result->operands = placed;
+	for (number = 0;
+	     number < description->operand_count;
+	     number++) {
+		operand = &description->operands[number];
+		size = ir_type_size(operand->type);
+		memset(&placed[number], 0, sizeof(placed[number]));
+		if (operand->letter == 'm') {
+			placed[number].kind = CG_ASM_MEM;
+			placed[number].reg = place[number];
+			placed[number].size = 8;
+		} else if (operand->letter == 'i' || operand->letter == 'n') {
+			placed[number].kind = CG_ASM_IMM;
+			placed[number].imm = rv_sign_extend(operand->value.u.imm, size);
+		} else {
+			placed[number].kind = CG_ASM_REG;
+			placed[number].reg = place[number];
+			placed[number].size = size;
+		}
+	}
+
+	/* What the statement reads: the registers of the inputs and the addresses of the memory operands. */
+	for (number = 0;
+	     number < description->operand_count;
+	     number++) {
+		if (placed[number].kind == CG_ASM_MEM)
+			rv_asm_add(result->uses, placed[number].reg);
+		else if (placed[number].kind == CG_ASM_REG && number >= description->output_count)
+			rv_asm_add(result->uses, placed[number].reg);
+	}
+
+	/* What it writes: the registers of the outputs. */
+	for (number = 0;
+	     number < description->output_count;
+	     number++) {
+		if (placed[number].kind == CG_ASM_REG)
+			rv_asm_add(result->defs, placed[number].reg);
+	}
+
+	/* What it destroys, by register number. */
+	for (reg = RV_X0;
+	     reg <= RV_F31;
+	     reg++) {
+		for (number = 0;
+		     number < description->clobber_count;
+		     number++) {
+			if (strcmp(description->clobbers[number], rv_register_name(reg, 8)) == 0) {
+				rv_asm_add(result->clobbers, reg);
+				break;
+			}
+		}
+	}
+
+	machine = rv_append(isel, RV_ASM, 0);
+	machine->inline_asm = result;
+
+	/* The outputs are stored from their registers. */
+	for (number = 0;
+	     number < description->output_count;
+	     number++) {
+		operand = &description->operands[number];
+		if (operand->letter == 'm')
+			continue;
+
+		size = ir_type_size(operand->type);
+		rv_address(isel, &operand->value, 0, &base, &disp, &slot);
+		if (operand->type == IR_F32)
+			rv_emit2(isel, RV_FSW, rv_memory(base, disp, slot, size), rv_reg_operand(place[number]));
+		else if (operand->type == IR_F64)
+			rv_emit2(isel, RV_FSD, rv_memory(base, disp, slot, size), rv_reg_operand(place[number]));
+		else
+			rv_emit2(isel, rv_store_opcode(size), rv_memory(base, disp, slot, size), rv_reg_operand(place[number]));
+	}
+
+	/* Allocation does not count a fixed register as used, so the callee-saved registers the statement writes or destroys are recorded here for the prologue. */
+	for (reg = RV_X0;
+	     reg <= RV_F31;
+	     reg++) {
+		if (reg >= 64)
+			break;
+
+		reg_class = RV_CLASS_GPR;
+		if (reg >= RV_F0)
+			reg_class = RV_CLASS_FPR;
+
+		if (((rv_classes[reg_class].callee_saved >> reg) & 1U) == 0)
+			continue;
+
+		if (!rv_asm_list_has(result->uses, reg) && !rv_asm_list_has(result->defs, reg) && !rv_asm_list_has(result->clobbers, reg))
+			continue;
+
+		isel->out->used_callee_saved |= (uint64_t)1 << reg;
 	}
 }

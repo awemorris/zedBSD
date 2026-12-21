@@ -78,6 +78,7 @@ i386/i386_pair.c
 i386/i386_reloc.c
 i386/i386_x87.c
 ir/ir.h
+ir/ir_asm.c
 ir/ir_core.c
 ir/ir_interp.c
 ir/ir_lower.c
@@ -569,6 +570,7 @@ tests/unit/test_ppc_enc.c
 tests/unit/test_ppc_isel.c
 tests/unit/test_ppc_link.c
 tests/unit/test_rv_abi.c
+tests/unit/test_rv_asm.c
 tests/unit/test_rv_c17.c
 tests/unit/test_rv_emit.c
 tests/unit/test_rv_enc.c

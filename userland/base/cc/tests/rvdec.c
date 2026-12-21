@@ -827,16 +827,20 @@ rvdec_amo(
 }
 
 /*
- * Decodes FENCE (and FENCE.TSO) and the two environment instructions.
+ * Decodes FENCE (and FENCE.TSO), FENCE.I, the CSR instructions and the two environment instructions.
  *
  * Values referenced: [RVISA] RV32I listing: FENCE (fm, pred, succ, rs1 and rd zero, funct3 000), FENCE.TSO
- * (fm 1000, pred and succ 0011), ECALL (0x00000073) and EBREAK (0x00100073).
+ * (fm 1000, pred and succ 0011), ECALL (0x00000073) and EBREAK (0x00100073); the Zifencei chapter: FENCE.I
+ * (funct3 001, the other fields zero); the Zicsr chapter: CSRRW, CSRRS and CSRRC (funct3 001, 010, 011) and
+ * the same with a 5-bit immediate (funct3 101, 110, 111), the CSR number in bits 31:20.
  */
 static int
 rvdec_misc(
 	uint32_t word,
 	struct rvdec_inst *out)
 {
+	static const char *const csr_names[] = { "csrrw", "csrrs", "csrrc", "", "csrrwi", "csrrsi", "csrrci" };
+	unsigned funct3;
 	unsigned fm;
 	unsigned pred;
 	unsigned succ;
@@ -848,6 +852,30 @@ rvdec_misc(
 	}
 	if (word == 0x00100073U) {
 		strcpy(out->mnemonic, "ebreak");
+		return 0;
+	}
+
+	/* The register and immediate forms of the CSR instructions: funct3 001, 010, 011, 101, 110 and 111 of the SYSTEM opcode. */
+	if ((word & 0x7FU) == 0x73U) {
+		funct3 = (word >> 12) & 0x7U;
+		if (funct3 == 0 || funct3 == 4)
+			return -1;
+
+		strcpy(out->mnemonic, csr_names[funct3 - 1]);
+		rvdec_set_register(&out->op[0], 0, (word >> 7) & 0x1FU);
+		rvdec_set_immediate(&out->op[1], (int64_t)(word >> 20));
+		if (funct3 < 4)
+			rvdec_set_register(&out->op[2], 0, (word >> 15) & 0x1FU);
+		else
+			rvdec_set_immediate(&out->op[2], (int64_t)((word >> 15) & 0x1FU));
+
+		out->operand_count = 3;
+		return 0;
+	}
+
+	/* The instruction fence: opcode 0001111, funct3 001 and all the other fields zero. */
+	if (word == 0x0000100FU) {
+		strcpy(out->mnemonic, "fence.i");
 		return 0;
 	}
 

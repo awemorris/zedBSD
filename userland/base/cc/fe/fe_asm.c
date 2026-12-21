@@ -34,43 +34,6 @@
 #define ASM_MAX_OPERANDS	30U
 
 /*
- * The letters of the constraints on x86_64: those that name a register, those
- * an output may use, those an input may use, and those that name a general
- * register.
- */
-#define ASM_REGISTER_LETTERS	"rabcdSDx"
-#define ASM_OUTPUT_LETTERS	"rabcdSDxm"
-#define ASM_INPUT_LETTERS	"rabcdSDxmin0123456789"
-#define ASM_GENERAL_LETTERS	"rabcdSD"
-
-/*
- * One spelling of a register that a clobber may use, and the 64-bit register
- * it names.
- */
-struct asm_alias {
-	const char *spelling;
-	const char *name;
-};
-
-/*
- * The registers of one target as an asm statement knows them.
- *
- * The registers a constraint letter fixes and the spellings a clobber may
- * use are the data of one target; another target adds a table of its own
- * and asm_arch_for_target returns it.
- */
-struct asm_arch {
-	enum zc_arch arch;
-	const struct asm_alias *aliases;	/* the legacy registers, in every size they are written in */
-	unsigned alias_count;
-	const char *const *numbered;		/* "r8" to "r15" */
-	const char *const *vectors;		/* "xmm0" to "xmm15" */
-	const char *const *stack;		/* the stack pointer, the frame pointer and the instruction pointer, in every spelling, ending in NULL: a clobber cannot name them */
-	const char *letters;			/* the letters that fix a register */
-	const char *const *fixed;		/* the register each of those letters fixes, in order */
-};
-
-/*
  * One operand while the statement is checked: the operand the later stages
  * keep, with the constraint it was written with.
  */
@@ -113,57 +76,7 @@ struct asm_parsed {
 	int is_extended;		/* at least one colon */
 };
 
-/* The legacy registers of x86_64, in every size they are written in. */
-static const struct asm_alias x86_64_aliases[] = {
-	{ "rax", "rax" }, { "eax", "rax" }, { "ax", "rax" }, { "al", "rax" }, { "ah", "rax" },
-	{ "rbx", "rbx" }, { "ebx", "rbx" }, { "bx", "rbx" }, { "bl", "rbx" }, { "bh", "rbx" },
-	{ "rcx", "rcx" }, { "ecx", "rcx" }, { "cx", "rcx" }, { "cl", "rcx" }, { "ch", "rcx" },
-	{ "rdx", "rdx" }, { "edx", "rdx" }, { "dx", "rdx" }, { "dl", "rdx" }, { "dh", "rdx" },
-	{ "rsi", "rsi" }, { "esi", "rsi" }, { "si", "rsi" }, { "sil", "rsi" },
-	{ "rdi", "rdi" }, { "edi", "rdi" }, { "di", "rdi" }, { "dil", "rdi" }
-};
-
-/* The registers r8 to r15 of x86_64, by number from 8. */
-static const char *const x86_64_numbered[] = {
-	"r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"
-};
-
-/* The vector registers of x86_64, by number. */
-static const char *const x86_64_vectors[] = {
-	"xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7",
-	"xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15"
-};
-
-/* The spellings of x86_64 that name the stack pointer, the frame pointer or the instruction pointer. */
-static const char *const x86_64_stack[] = {
-	"rsp", "esp", "sp", "spl", "rbp", "ebp", "bp", "bpl", "rip", NULL
-};
-
-/* The registers the letters a, b, c, d, S and D fix. */
-static const char *const x86_64_fixed[] = {
-	"rax", "rbx", "rcx", "rdx", "rsi", "rdi"
-};
-
-/*
- * The table of the one target that has asm statements.
- *
- * Values referenced: GCC 14 manual, Machine-Constraints.html, x86 family
- * (the letters a, b, c, d, S, D and x).
- */
-static const struct asm_arch x86_64_arch = {
-	ZC_ARCH_X86_64,
-	x86_64_aliases,
-	(unsigned)(sizeof(x86_64_aliases) / sizeof(x86_64_aliases[0])),
-	x86_64_numbered,
-	x86_64_vectors,
-	x86_64_stack,
-	"abcdSD",
-	x86_64_fixed
-};
-
-static const struct asm_arch *asm_arch_for_target(const struct zc_target *target);
-static const char *letter_register(const struct asm_arch *arch, char letter);
-static const char *operand_register(const struct asm_arch *arch, const struct asm_item *items, unsigned output_count, unsigned index);
+static const char *operand_register(const struct ir_asm_target *target, const struct asm_item *items, unsigned output_count, unsigned index);
 static int parse_asm_syntax(struct fe_ctx *ctx, struct asm_parsed *parsed);
 static int parse_asm_operand(struct fe_ctx *ctx, struct zc_vec *items, int is_output);
 static int parse_asm_clobber(struct fe_ctx *ctx, struct zc_vec *clobbers);
@@ -171,23 +84,25 @@ static int read_asm_string(struct fe_ctx *ctx, const char *message, const unsign
 static int at_list_end(struct fe_ctx *ctx);
 static void skip_asm(struct fe_ctx *ctx);
 static struct fe_stmt *check_asm(struct fe_ctx *ctx, struct asm_parsed *parsed, const struct zc_loc *loc);
-static void parse_constraint(struct fe_ctx *ctx, struct asm_item *item);
+static void parse_constraint(struct fe_ctx *ctx, const struct ir_asm_target *target, struct asm_item *item);
 static void check_names(struct fe_ctx *ctx, const struct asm_item *items, unsigned count);
 static void check_counts(struct fe_ctx *ctx, const struct asm_item *items, unsigned count);
 static void check_matching(struct fe_ctx *ctx, const struct asm_item *items, unsigned output_count, unsigned count);
-static void check_operand_types(struct fe_ctx *ctx, struct asm_item *items, unsigned output_count, unsigned count);
-static void check_output_expr(struct fe_ctx *ctx, struct asm_item *item, unsigned number);
+static void check_operand_types(struct fe_ctx *ctx, const struct ir_asm_target *target, struct asm_item *items, unsigned output_count, unsigned count);
+static void check_output_expr(struct fe_ctx *ctx, const struct ir_asm_target *target, struct asm_item *item, unsigned number);
 static void check_memory_expr(struct fe_ctx *ctx, struct asm_item *item, unsigned number);
-static void check_input_expr(struct fe_ctx *ctx, struct asm_item *item, const struct asm_item *output, unsigned number);
+static void check_input_expr(struct fe_ctx *ctx, const struct ir_asm_target *target, struct asm_item *item, const struct asm_item *output, unsigned number);
 static void check_immediate_expr(struct fe_ctx *ctx, struct asm_item *item, unsigned number);
 static int integer_type_fits(struct fe_ctx *ctx, const struct fe_type *type, const struct zc_loc *loc);
 static int is_float_type(const struct fe_type *type);
 static int is_atomic_object(const struct fe_expr *expr);
-static void check_registers(struct fe_ctx *ctx, const struct asm_arch *arch, const struct asm_item *items, unsigned output_count, unsigned count);
-static const char *normalize_clobber(const struct asm_arch *arch, const char *name, int *is_stack);
-static void convert_clobbers(struct fe_ctx *ctx, const struct asm_arch *arch, const struct asm_item *items, unsigned output_count, unsigned count, const struct asm_clobber *clobbers, unsigned clobber_count, struct fe_asm *inline_asm);
-static const char *rewrite_template(struct fe_ctx *ctx, const struct zc_loc *loc, const char *text, size_t length, const struct asm_item *items, unsigned output_count, unsigned count);
-static int operand_is_general(const struct asm_item *items, unsigned output_count, unsigned index);
+static void check_registers(struct fe_ctx *ctx, const struct ir_asm_target *target, const struct asm_item *items, unsigned output_count, unsigned count);
+static void convert_clobbers(struct fe_ctx *ctx, const struct ir_asm_target *target, const struct asm_item *items, unsigned output_count, unsigned count, const struct asm_clobber *clobbers, unsigned clobber_count, struct fe_asm *inline_asm);
+static const char *rewrite_template(struct fe_ctx *ctx, const struct ir_asm_target *target, const struct zc_loc *loc, const char *text, size_t length, const struct asm_item *items, unsigned output_count, unsigned count);
+static int modifier_is_known(const struct ir_asm_target *target, char modifier);
+static int operand_letter_in(const char *set, const struct asm_item *items, unsigned output_count, unsigned index);
+static int is_output_letter(const struct ir_asm_target *target, char letter);
+static int is_input_letter(const struct ir_asm_target *target, char letter);
 static int letter_is_in(const char *set, char letter);
 static void dump_asm_string(const char *text, struct zc_buf *out);
 static void dump_asm_operand(const struct fe_asm_operand *operand, const char *word, struct zc_buf *out);
@@ -201,7 +116,8 @@ static void dump_asm_operand(const struct fe_asm_operand *operand, const char *w
  * matching constraints, the template's %%, %N and %[name], the "memory"
  * and "cc" clobbers).
  * Values referenced: GCC 14 manual, Machine-Constraints.html, x86 family
- * (the letters a, b, c, d, S, D and x).
+ * (the letters a, b, c, d, S, D and x) and RISC-V (the letter f); the
+ * letters of each target are in its table (ir_asm_target).
  */
 struct fe_stmt *
 fe_parse_asm_statement(
@@ -553,49 +469,12 @@ skip_asm(
 }
 
 /*
- * Returns the table of a target that has asm statements, or NULL.
- */
-static const struct asm_arch *
-asm_arch_for_target(
-	const struct zc_target *target)
-{
-	/* Only x86_64 has one so far. */
-	if (target->arch == ZC_ARCH_X86_64)
-		return &x86_64_arch;
-
-	/* Succeeded: no other target has asm statements. */
-	return NULL;
-}
-
-/*
- * Returns the register a constraint letter fixes (a b c d S D), or NULL.
- */
-static const char *
-letter_register(
-	const struct asm_arch *arch,
-	char letter)
-{
-	unsigned index;
-
-	/* The letters are in the order of the registers they fix. */
-	for (index = 0;
-	     arch->letters[index] != '\0';
-	     index++) {
-		if (arch->letters[index] == letter)
-			return arch->fixed[index];
-	}
-
-	/* The other letters leave the register to the code generator. */
-	return NULL;
-}
-
-/*
  * Returns the register an operand needs, or NULL: the register its letter
  * fixes, or for a matching input the one of its output.
  */
 static const char *
 operand_register(
-	const struct asm_arch *arch,
+	const struct ir_asm_target *target,
 	const struct asm_item *items,
 	unsigned output_count,
 	unsigned index)
@@ -605,7 +484,7 @@ operand_register(
 	unsigned number;
 
 	letter = items[index].operand.letter;
-	name = letter_register(arch, letter);
+	name = ir_asm_fixed_name(target, letter);
 	if (name != NULL)
 		return name;
 
@@ -613,7 +492,7 @@ operand_register(
 	if (letter >= '0' && letter <= '9') {
 		number = (unsigned)(letter - '0');
 		if (number < output_count) {
-			name = letter_register(arch, items[number].operand.letter);
+			name = ir_asm_fixed_name(target, items[number].operand.letter);
 			return name;
 		}
 	}
@@ -640,6 +519,50 @@ letter_is_in(
 }
 
 /*
+ * Tells whether the letter is one an output may have on the target: a
+ * register letter or m.
+ */
+static int
+is_output_letter(
+	const struct ir_asm_target *target,
+	char letter)
+{
+	if (letter_is_in(target->general_letters, letter) != 0)
+		return 1;
+
+	if (letter_is_in(target->vector_letters, letter) != 0)
+		return 1;
+
+	if (letter == 'm')
+		return 1;
+
+	/* Succeeded: the target has no such output letter. */
+	return 0;
+}
+
+/*
+ * Tells whether the letter is one an input may have on the target: an output
+ * letter, i, n or a digit.
+ */
+static int
+is_input_letter(
+	const struct ir_asm_target *target,
+	char letter)
+{
+	if (is_output_letter(target, letter) != 0)
+		return 1;
+
+	if (letter == 'i' || letter == 'n')
+		return 1;
+
+	if (letter >= '0' && letter <= '9')
+		return 1;
+
+	/* Succeeded: the target has no such input letter. */
+	return 0;
+}
+
+/*
  * Checks the meaning of a statement that was read and makes its
  * description; a null statement after a mistake.
  */
@@ -653,7 +576,7 @@ check_asm(
 	struct fe_asm *inline_asm;
 	struct asm_item *items;
 	struct asm_clobber *clobbers;
-	const struct asm_arch *arch;
+	const struct ir_asm_target *target;
 	unsigned long errors_before;
 	unsigned output_count;
 	unsigned input_count;
@@ -663,16 +586,16 @@ check_asm(
 
 	errors_before = ctx->diag->error_count;
 
-	/* Only the x86_64 code generator lowers an asm statement; syntax-only keeps the statement for the dump. */
-	arch = asm_arch_for_target(ctx->target);
-	if (arch == NULL && ctx->options->syntax_only == 0) {
+	/* Only a target with a table lowers an asm statement; syntax-only keeps the statement for the dump. */
+	target = ir_asm_target_of(ctx->target->arch);
+	if (target == NULL && ctx->options->syntax_only == 0) {
 		zc_error(ctx->diag, loc, "asm statements are not supported on this target yet");
 		stmt = fe_stmt_new(ctx, FE_S_NULL, loc);
 		return stmt;
 	}
 
-	if (arch == NULL)
-		arch = &x86_64_arch;
+	if (target == NULL)
+		target = ir_asm_target_of(ZC_ARCH_X86_64);
 
 	/* The operands are numbered as the template numbers them: the outputs, then the inputs. */
 	count = (unsigned)parsed->items.count;
@@ -717,7 +640,7 @@ check_asm(
 	for (index = 0;
 	     index < count;
 	     index++)
-		parse_constraint(ctx, &items[index]);
+		parse_constraint(ctx, target, &items[index]);
 
 	check_names(ctx, items, count);
 	check_counts(ctx, items, count);
@@ -725,11 +648,11 @@ check_asm(
 
 	/* The types need typed expressions, which the syntax-only mode does not make. */
 	if (ctx->options->syntax_only == 0)
-		check_operand_types(ctx, items, output_count, count);
+		check_operand_types(ctx, target, items, output_count, count);
 
-	check_registers(ctx, arch, items, output_count, count);
-	convert_clobbers(ctx, arch, items, output_count, count, clobbers, clobber_count, inline_asm);
-	inline_asm->text = rewrite_template(ctx, &parsed->text_loc, parsed->text, parsed->text_length, items, output_count, count);
+	check_registers(ctx, target, items, output_count, count);
+	convert_clobbers(ctx, target, items, output_count, count, clobbers, clobber_count, inline_asm);
+	inline_asm->text = rewrite_template(ctx, target, &parsed->text_loc, parsed->text, parsed->text_length, items, output_count, count);
 
 	/* A mistake of meaning makes the statement a null statement. */
 	if (ctx->diag->error_count != errors_before || inline_asm->text == NULL) {
@@ -756,6 +679,7 @@ check_asm(
 static void
 parse_constraint(
 	struct fe_ctx *ctx,
+	const struct ir_asm_target *target,
 	struct asm_item *item)
 {
 	const char *text;
@@ -797,7 +721,7 @@ parse_constraint(
 		}
 
 		letter = text[position];
-		if (letter_is_in(ASM_OUTPUT_LETTERS, letter) == 0) {
+		if (is_output_letter(target, letter) == 0) {
 			zc_error(ctx->diag, &item->operand.loc, "unsupported asm constraint '%s'", text);
 			return;
 		}
@@ -824,7 +748,7 @@ parse_constraint(
 	}
 
 	letter = text[0];
-	if (letter_is_in(ASM_INPUT_LETTERS, letter) == 0) {
+	if (is_input_letter(target, letter) == 0) {
 		zc_error(ctx->diag, &item->operand.loc, "unsupported asm constraint '%s'", text);
 		return;
 	}
@@ -972,6 +896,7 @@ check_matching(
 static void
 check_operand_types(
 	struct fe_ctx *ctx,
+	const struct ir_asm_target *target,
 	struct asm_item *items,
 	unsigned output_count,
 	unsigned count)
@@ -993,15 +918,15 @@ check_operand_types(
 		if (letter == 'm') {
 			check_memory_expr(ctx, item, index);
 		} else if (item->is_output != 0) {
-			check_output_expr(ctx, item, index);
+			check_output_expr(ctx, target, item, index);
 		} else if (letter == 'i' || letter == 'n') {
 			check_immediate_expr(ctx, item, index);
 		} else if (letter >= '0' && letter <= '9') {
 			number = (unsigned)(letter - '0');
 			if (number < output_count && items[number].operand.letter != '\0' && items[number].operand.letter != 'm')
-				check_input_expr(ctx, item, &items[number], index);
+				check_input_expr(ctx, target, item, &items[number], index);
 		} else {
-			check_input_expr(ctx, item, NULL, index);
+			check_input_expr(ctx, target, item, NULL, index);
 		}
 	}
 }
@@ -1013,6 +938,7 @@ check_operand_types(
 static void
 check_output_expr(
 	struct fe_ctx *ctx,
+	const struct ir_asm_target *target,
 	struct asm_item *item,
 	unsigned number)
 {
@@ -1038,8 +964,8 @@ check_output_expr(
 		return;
 	}
 
-	/* The letter x holds a float or a double, the others an integer or a pointer of 1, 2, 4 or 8 bytes. */
-	if (item->operand.letter == 'x')
+	/* A vector letter holds a float or a double, the others an integer or a pointer of 1, 2, 4 or 8 bytes. */
+	if (letter_is_in(target->vector_letters, item->operand.letter) != 0)
 		fits = is_float_type(expr->type);
 	else
 		fits = integer_type_fits(ctx, expr->type, &expr->loc);
@@ -1098,6 +1024,7 @@ check_memory_expr(
 static void
 check_input_expr(
 	struct fe_ctx *ctx,
+	const struct ir_asm_target *target,
 	struct asm_item *item,
 	const struct asm_item *output,
 	unsigned number)
@@ -1124,9 +1051,9 @@ check_input_expr(
 	if (ctx->diag->error_count != errors_before)
 		return;
 
-	/* The register is a vector one for the letter x, and for an input tied to such an output. */
-	is_vector = item->operand.letter == 'x';
-	if (output != NULL && output->operand.letter == 'x')
+	/* The register is a vector one for a vector letter, and for an input tied to such an output. */
+	is_vector = letter_is_in(target->vector_letters, item->operand.letter);
+	if (output != NULL && letter_is_in(target->vector_letters, output->operand.letter) != 0)
 		is_vector = 1;
 
 	if (is_vector != 0) {
@@ -1271,7 +1198,7 @@ is_atomic_object(
 static void
 check_registers(
 	struct fe_ctx *ctx,
-	const struct asm_arch *arch,
+	const struct ir_asm_target *target,
 	const struct asm_item *items,
 	unsigned output_count,
 	unsigned count)
@@ -1288,14 +1215,14 @@ check_registers(
 	for (second = 1;
 	     second < output_count;
 	     second++) {
-		name = operand_register(arch, items, output_count, second);
+		name = operand_register(target, items, output_count, second);
 		if (name == NULL)
 			continue;
 
 		for (first = 0;
 		     first < second;
 		     first++) {
-			other = operand_register(arch, items, output_count, first);
+			other = operand_register(target, items, output_count, first);
 			if (other == NULL || strcmp(name, other) != 0)
 				continue;
 
@@ -1310,7 +1237,7 @@ check_registers(
 	for (index = output_count;
 	     index < count;
 	     index++) {
-		inputs[input_count].name = operand_register(arch, items, output_count, index);
+		inputs[input_count].name = operand_register(target, items, output_count, index);
 		inputs[input_count].tied = -1;
 		if (items[index].operand.letter >= '0' && items[index].operand.letter <= '9')
 			inputs[input_count].tied = items[index].operand.letter - '0';
@@ -1325,7 +1252,7 @@ check_registers(
 		if ((items[index].operand.flags & FE_ASM_OPD_INOUT) == 0 || items[index].operand.letter == 'm' || items[index].operand.letter == '\0')
 			continue;
 
-		inputs[input_count].name = operand_register(arch, items, output_count, index);
+		inputs[input_count].name = operand_register(target, items, output_count, index);
 		inputs[input_count].tied = (int)index;
 		inputs[input_count].loc = items[index].operand.loc;
 		input_count++;
@@ -1356,7 +1283,7 @@ check_registers(
 		if ((items[index].operand.flags & FE_ASM_OPD_EARLY) == 0)
 			continue;
 
-		name = operand_register(arch, items, output_count, index);
+		name = operand_register(target, items, output_count, index);
 		if (name == NULL)
 			continue;
 
@@ -1377,78 +1304,13 @@ check_registers(
 }
 
 /*
- * Returns the 64-bit register a clobber spelling names, or NULL.  A
- * spelling of the stack pointer, the frame pointer or the instruction
- * pointer sets is_stack.
- */
-static const char *
-normalize_clobber(
-	const struct asm_arch *arch,
-	const char *name,
-	int *is_stack)
-{
-	const char *base;
-	size_t length;
-	unsigned index;
-	char suffix;
-
-	*is_stack = 0;
-
-	/* The legacy registers in every size. */
-	for (index = 0;
-	     index < arch->alias_count;
-	     index++) {
-		if (strcmp(arch->aliases[index].spelling, name) == 0)
-			return arch->aliases[index].name;
-	}
-
-	/* r8 to r15, written alone or with the suffix of a size. */
-	for (index = 0;
-	     index < 8;
-	     index++) {
-		base = arch->numbered[index];
-		length = strlen(base);
-		if (strncmp(name, base, length) != 0)
-			continue;
-
-		suffix = name[length];
-		if (suffix == '\0')
-			return base;
-
-		if ((suffix == 'd' || suffix == 'w' || suffix == 'b') && name[length + 1] == '\0')
-			return base;
-	}
-
-	/* The vector registers. */
-	for (index = 0;
-	     index < 16;
-	     index++) {
-		if (strcmp(arch->vectors[index], name) == 0)
-			return arch->vectors[index];
-	}
-
-	/* The registers a clobber cannot name. */
-	for (index = 0;
-	     arch->stack[index] != NULL;
-	     index++) {
-		if (strcmp(arch->stack[index], name) == 0) {
-			*is_stack = 1;
-			return NULL;
-		}
-	}
-
-	/* Succeeded: the spelling names no register. */
-	return NULL;
-}
-
-/*
  * Reads the clobbers into the description: "memory" is a flag, "cc" is
- * dropped, a register is kept once under its 64-bit name.
+ * dropped, a register is kept once under its canonical name.
  */
 static void
 convert_clobbers(
 	struct fe_ctx *ctx,
-	const struct asm_arch *arch,
+	const struct ir_asm_target *target,
 	const struct asm_item *items,
 	unsigned output_count,
 	unsigned count,
@@ -1463,7 +1325,7 @@ convert_clobbers(
 	unsigned index;
 	unsigned operand;
 	unsigned seen;
-	int is_stack;
+	unsigned char reserved;
 	int is_new;
 
 	/* Reads the clobbers in the order they are written. */
@@ -1490,14 +1352,19 @@ convert_clobbers(
 		if (strcmp(text, "cc") == 0)
 			continue;
 
-		name = normalize_clobber(arch, text, &is_stack);
-		if (is_stack != 0) {
+		name = ir_asm_register_name(target, text, &reserved);
+		if (name == NULL) {
+			zc_error(ctx->diag, &clobber->loc, "unknown asm clobber '%s'", clobber->text);
+			continue;
+		}
+
+		if (reserved == IR_ASM_RESERVED_STACK) {
 			zc_error(ctx->diag, &clobber->loc, "the asm clobber '%s' is the stack pointer or the frame pointer", clobber->text);
 			continue;
 		}
 
-		if (name == NULL) {
-			zc_error(ctx->diag, &clobber->loc, "unknown asm clobber '%s'", clobber->text);
+		if (reserved == IR_ASM_RESERVED_OTHER) {
+			zc_error(ctx->diag, &clobber->loc, "the asm clobber '%s' is a register the compiler reserves", clobber->text);
 			continue;
 		}
 
@@ -1505,7 +1372,7 @@ convert_clobbers(
 		for (operand = 0;
 		     operand < count;
 		     operand++) {
-			used = operand_register(arch, items, output_count, operand);
+			used = operand_register(target, items, output_count, operand);
 			if (used != NULL && strcmp(used, name) == 0) {
 				zc_error(ctx->diag, &clobber->loc, "the asm clobber '%s' is the register of an operand", clobber->text);
 				break;
@@ -1529,11 +1396,12 @@ convert_clobbers(
 }
 
 /*
- * Tells whether an operand is a general register: the letter r or a letter
- * that fixes one, or an input tied to an output that is one.
+ * Tells whether an operand has a letter of the set: its own letter or, for
+ * an input tied to an output, the letter of that output.
  */
 static int
-operand_is_general(
+operand_letter_in(
+	const char *set,
 	const struct asm_item *items,
 	unsigned output_count,
 	unsigned index)
@@ -1550,10 +1418,31 @@ operand_is_general(
 		letter = items[number].operand.letter;
 	}
 
-	if (letter_is_in(ASM_GENERAL_LETTERS, letter) != 0)
+	if (letter_is_in(set, letter) != 0)
 		return 1;
 
-	/* Succeeded: the operand is not a general register. */
+	/* Succeeded: the operand has no letter of the set. */
+	return 0;
+}
+
+/*
+ * Tells whether the target knows the operand modifier.
+ */
+static int
+modifier_is_known(
+	const struct ir_asm_target *target,
+	char modifier)
+{
+	if (letter_is_in(target->general_modifiers, modifier) != 0)
+		return 1;
+
+	if (letter_is_in(target->vector_modifiers, modifier) != 0)
+		return 1;
+
+	if (letter_is_in(target->constant_modifiers, modifier) != 0)
+		return 1;
+
+	/* Succeeded: the target has no such modifier. */
 	return 0;
 }
 
@@ -1564,11 +1453,13 @@ operand_is_general(
  *
  * Values referenced: GCC 14 manual, Extended-Asm.html, "x86 Operand
  * Modifiers" (k, q, w and b: the 32-, 64-, 16- and low 8-bit register
- * names; c: a constant without '$').
+ * names; c: a constant without '$'), "Generic Operand Modifiers" (c).  The
+ * modifiers a target knows are those of its table.
  */
 static const char *
 rewrite_template(
 	struct fe_ctx *ctx,
+	const struct ir_asm_target *target,
 	const struct zc_loc *loc,
 	const char *text,
 	size_t length,
@@ -1590,6 +1481,7 @@ rewrite_template(
 	int has_reference;
 	int is_bad;
 	int is_name;
+	int fits;
 
 	zc_buf_init(&out);
 	is_bad = 0;
@@ -1644,7 +1536,7 @@ rewrite_template(
 			continue;
 		}
 
-		if (modifier != '\0' && strchr("kqwbc", modifier) == NULL) {
+		if (modifier != '\0' && modifier_is_known(target, modifier) == 0) {
 			zc_error(ctx->diag, loc, "unsupported asm operand modifier '%c'", modifier);
 			is_bad = 1;
 		}
@@ -1702,14 +1594,16 @@ rewrite_template(
 			continue;
 		}
 
-		/* A size modifier suits a general register and c suits a constant. */
-		if (modifier == 'c') {
-			if (items[number].operand.letter != 'i' && items[number].operand.letter != 'n') {
-				zc_error(ctx->diag, loc, "the asm operand modifier '%c' does not fit operand %lu", modifier, number);
-				is_bad = 1;
-			}
-		} else if (modifier != '\0' && strchr("kqwb", modifier) != NULL) {
-			if (operand_is_general(items, output_count, (unsigned)number) == 0) {
+		/* A modifier suits one kind of operand: a general register, a vector register or a constant. */
+		if (modifier != '\0' && modifier_is_known(target, modifier) != 0) {
+			if (letter_is_in(target->constant_modifiers, modifier) != 0)
+				fits = items[number].operand.letter == 'i' || items[number].operand.letter == 'n';
+			else if (letter_is_in(target->general_modifiers, modifier) != 0)
+				fits = operand_letter_in(target->general_letters, items, output_count, (unsigned)number);
+			else
+				fits = operand_letter_in(target->vector_letters, items, output_count, (unsigned)number);
+
+			if (fits == 0) {
 				zc_error(ctx->diag, loc, "the asm operand modifier '%c' does not fit operand %lu", modifier, number);
 				is_bad = 1;
 			}
