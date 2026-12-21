@@ -440,6 +440,7 @@ svg_render(
 	float natural_y;
 	float stretch_x;
 	float stretch_y;
+	float zoom;
 	int have_view;
 	int no_size;
 	int has_width;
@@ -561,6 +562,11 @@ svg_render(
 			stretch_y = height / natural_y;
 	}
 
+	/* An inline svg drawn under a zoom: a user unit is a CSS pixel, which the zoom makes larger (a viewBox already meets the size shown). */
+	zoom = 1.0f;
+	if (!stretch && out_width > 0 && out_height > 0 && paint != NULL && paint->style != NULL && paint->style->zoom_eff > 0.0f)
+		zoom = paint->style->zoom_eff;
+
 	/* A size larger than a bitmap's bound is scaled down, keeping the ratio. */
 	shrink = 1.0f;
 	if (out_width <= 0 && width > (float)SVG_SIDE_MAX)
@@ -581,8 +587,8 @@ svg_render(
 	matrix.d = 1.0f;
 	matrix.e = 0.0f;
 	matrix.f = 0.0f;
-	scale_x = shrink * stretch_x;
-	scale_y = shrink * stretch_y;
+	scale_x = shrink * stretch_x * zoom;
+	scale_y = shrink * stretch_y * zoom;
 	shift_x = 0.0f;
 	shift_y = 0.0f;
 	if (have_view) {
@@ -686,10 +692,10 @@ svg_render(
 		svg_style_read(svg, &style, &hidden_root, 0);
 	}
 
-	/* The children, in document order; the root's opacity (an image's) fades the whole picture at the end. */
+	/* The children, in document order; the root's opacity (an image's) fades the whole picture at the end (a hit test's is not faded). */
 	root_opacity = style.opacity;
 	style.opacity = 1.0f;
-	error = root_opacity > 0.0f ? svg_walk(&canvas, &svg->node, &matrix, &style, 0) : 0;
+	error = root_opacity > 0.0f || hit != NULL ? svg_walk(&canvas, &svg->node, &matrix, &style, 0) : 0;
 	free(run.scratch);
 	run.scratch = NULL;
 	if (hit != NULL) {
@@ -959,10 +965,20 @@ svg_paint_shape(
 	float alpha;
 	int found;
 	int error;
+	struct svg_style hit_style;
 
 	/* A hidden element paints nothing, and so is not hit. */
 	if (style->invisible)
 		return 0;
+
+	/* A hit test finds a paint that is not none however faint it is drawn: the opacities do not count. */
+	if (canvas->run->hit_mode) {
+		hit_style = *style;
+		hit_style.fill_opacity = 1.0f;
+		hit_style.stroke_opacity = 1.0f;
+		hit_style.opacity = 1.0f;
+		style = &hit_style;
+	}
 	error = 0;
 	/* A gradient fill takes its first stop's color, looked up from the outermost svg. */
 	color = style->fill_current ? style->color : style->fill;
@@ -3469,6 +3485,10 @@ svg_css_apply(
 	const struct css_style *computed,
 	int *hidden)
 {
+	float zoom;
+
+	/* The engine's lengths are under the zoom; user units are not. */
+	zoom = computed->zoom_eff > 0.0f ? computed->zoom_eff : 1.0f;
 	style->color = computed->color;
 	if (computed->fill_url != NULL) {
 		svg_ref_from_atom(style->fill_ref, computed->fill_url);
@@ -3502,14 +3522,14 @@ svg_css_apply(
 	if (computed->dominant_baseline >= 0 && computed->dominant_baseline <= (int)SVG_BASELINE_BOTTOM)
 		style->baseline = (enum svg_baseline)computed->dominant_baseline;
 	if (computed->stroke_width.unit == CSS_UNIT_PX) {
-		style->stroke_width = computed->stroke_width.value;
+		style->stroke_width = computed->stroke_width.value / zoom;
 	} else if (computed->stroke_width.unit == CSS_UNIT_PERCENT) {
 		/* A percentage is of the viewport's normalized diagonal. */
 		style->stroke_width = computed->stroke_width.value *
 		    sqrtf((svg_view_width * svg_view_width + svg_view_height * svg_view_height) / 2.0f) / 100.0f;
 	}
 	if (computed->font_size > 0.0f)
-		style->font_size = computed->font_size;
+		style->font_size = computed->font_size / zoom;
 	if (computed->font_weight > 0)
 		style->font_weight = computed->font_weight;
 	style->monospace = computed->generic_family == CSS_FAMILY_MONOSPACE;
@@ -4762,12 +4782,12 @@ svg_draw_faded(
 	int error;
 
 	opacity = style->opacity * inherited;
-	if (opacity <= 0.0f)
-		return 0;
 	if (canvas->run->hit_mode) {
 		style->opacity = opacity;
 		return svg_draw_target(canvas, element, use, matrix, style, depth);
 	}
+	if (opacity <= 0.0f)
+		return 0;
 	if (clip != NULL) {
 		style->opacity = 1.0f;
 		return svg_draw_clipped(canvas, element, matrix, style, clip, opacity, depth);
