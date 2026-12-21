@@ -16,6 +16,8 @@
 #include <string.h>
 
 static int frame_document_base(struct dom_document *document, struct wb_buffer *out);
+static int frame_referrer_walk(struct bind_window *window, struct wb_buffer *out, int *policy);
+static int frame_attribute_policy(const struct dom_element *element, const char *name, int form, struct wb_buffer *text);
 static int frame_document_origin(struct bind_window *parent, const struct bind_window *made, struct dom_document *document, struct bind_origin *origin);
 
 /*
@@ -68,6 +70,40 @@ bind_window_referrer_url(
 	struct bind_window *window,
 	struct wb_buffer *out)
 {
+	return frame_referrer_walk(window, out, NULL);
+}
+
+/*
+ * Gives the referrer policy of the requests window makes (a NET_REFERRER_*;
+ * 0: none given): its document's, or for an about:srcdoc one that gives
+ * none, that of the document its frame is in.
+ */
+int
+bind_window_referrer_policy(
+	struct bind_window *window)
+{
+	struct wb_buffer scratch;
+	int policy;
+
+	policy = 0;
+	wb_buffer_init(&scratch);
+	(void)frame_referrer_walk(window, &scratch, &policy);
+	wb_buffer_release(&scratch);
+	return policy;
+}
+
+/*
+ * Walks from window to the document its requests are sent from (an
+ * about:srcdoc one's goes to the document its frame is in), writing that
+ * document's URL into out; *policy (NULL: not wanted) is the first referrer
+ * policy given on the way.
+ */
+static int
+frame_referrer_walk(
+	struct bind_window *window,
+	struct wb_buffer *out,
+	int *policy)
+{
 	struct bind_window *current;
 	int error;
 
@@ -75,6 +111,8 @@ bind_window_referrer_url(
 	if (current == NULL || current->opaque)
 		return 0;
 	for (;;) {
+		if (policy != NULL && *policy == 0)
+			*policy = bind_document_referrer_policy(current->document);
 		wb_buffer_clear(out);
 		error = bind_document_url(current->document, 0, out);
 		if (error != 0 || !current->owned || current->frame == NULL || strncmp(wb_buffer_string(out), "about:srcdoc", 12U) != 0)
@@ -86,6 +124,111 @@ bind_window_referrer_url(
 		}
 	}
 	return error;
+}
+
+/*
+ * Gives a document's referrer policy (a NET_REFERRER_*; 0: none given):
+ * the last valid <meta name=referrer> of its tree once one was met (one
+ * that leaves takes nothing back), otherwise what its response's
+ * Referrer-Policy header set.  The meta elements are read again only after
+ * one of them changed.
+ */
+int
+bind_document_referrer_policy(
+	struct dom_document *document)
+{
+	struct dom_node *walk;
+	struct dom_element *element;
+	struct wb_buffer text;
+	int policy;
+
+	/* Nothing changed among the meta elements since they were read. */
+	if (document == NULL)
+		return 0;
+	if (document->meta_scanned == document->meta_generation)
+		return document->referrer_policy;
+	document->meta_scanned = document->meta_generation;
+
+	/* Each HTML meta named referrer in tree order; the last valid content wins. */
+	wb_buffer_init(&text);
+	for (walk = bind_following(&document->node, &document->node); walk != NULL; walk = bind_following(walk, &document->node)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		element = (struct dom_element *)walk;
+		if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_META)
+			continue;
+		if (frame_attribute_policy(element, "name", -1, &text) != 1)
+			continue;
+		policy = frame_attribute_policy(element, "content", NET_REFERRER_PARSE_META, &text);
+		if (policy > 0)
+			document->referrer_policy = policy;
+	}
+	wb_buffer_release(&text);
+	return document->referrer_policy;
+}
+
+/* Sets the referrer policy the document of window got from its response's headers (a NET_REFERRER_*). */
+void
+bind_window_set_referrer_policy(
+	struct bind_window *window,
+	int policy)
+{
+	if (window != NULL && window->document != NULL)
+		window->document->referrer_policy = policy;
+}
+
+/*
+ * Gives the referrer policy an element's referrerpolicy attribute names (a
+ * NET_REFERRER_*; 0: none, or not a known one, which leaves the
+ * document's).
+ */
+int
+bind_element_referrer_policy(
+	const struct dom_element *element)
+{
+	struct wb_buffer text;
+	int policy;
+
+	wb_buffer_init(&text);
+	policy = frame_attribute_policy(element, "referrerpolicy", NET_REFERRER_PARSE_TOKEN, &text);
+	wb_buffer_release(&text);
+	return policy < 0 ? 0 : policy;
+}
+
+/*
+ * Reads an attribute of an element as a referrer policy in a form
+ * (NET_REFERRER_PARSE_*): the NET_REFERRER_* it names, 0 for none, or -1
+ * when the element has no such attribute.  With form -1 it tells instead
+ * whether the value is "referrer" (ASCII case ignored), 1 or 0.  text is
+ * scratch.
+ */
+static int
+frame_attribute_policy(
+	const struct dom_element *element,
+	const char *name,
+	int form,
+	struct wb_buffer *text)
+{
+	const struct vm_string *value;
+	const char *at;
+	size_t index;
+
+	value = dom_attribute_ascii(element, name);
+	if (value == NULL)
+		return -1;
+	wb_buffer_clear(text);
+	if (vm_string_to_utf8(value, text) != 0)
+		return 0;
+	if (form >= 0)
+		return net_referrer_policy_parse(wb_buffer_string(text), text->length, form);
+	at = wb_buffer_string(text);
+	if (text->length != 8U)
+		return 0;
+	for (index = 0; index < 8U; index++) {
+		if ((at[index] | 0x20) != "referrer"[index])
+			return 0;
+	}
+	return 1;
 }
 
 /*

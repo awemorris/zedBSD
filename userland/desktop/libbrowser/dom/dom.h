@@ -621,6 +621,15 @@ struct dom_document {
 	struct vm_string *resource_mime;
 	/* What document.referrer reads (NULL: the empty string): the Referer the document's request carried. */
 	struct vm_string *referrer;
+	/*
+	 * The referrer policy of the document's requests (a NET_REFERRER_*; 0: none given): its response's
+	 * Referrer-Policy header, then each valid <meta name=referrer> met.  meta_generation grows when a subtree
+	 * with an HTML meta element goes in or out or a meta element's attribute changes; meta_scanned is the
+	 * generation the policy was last read from the meta elements at.
+	 */
+	int referrer_policy;
+	unsigned long meta_generation;
+	unsigned long meta_scanned;
 	/* The encoding the document was decoded from (a wb_encoding; 0 is UTF-8). */
 	int character_set;
 	/* The element the URL's fragment last named (:target), or NULL. */

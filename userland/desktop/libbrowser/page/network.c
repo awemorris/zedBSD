@@ -427,7 +427,8 @@ page_net_is_remote(
  * Starts fetching a document (or anything) from an http or https
  * location (kind: what it is for, NET_FETCH_*, which decides its Accept
  * header), referrer the URL of the document the request is made from (NULL:
- * none); done is called with context when it ends.
+ * none) and policy its referrer policy (a NET_REFERRER_*); done is called
+ * with context when it ends.
  */
 int
 page_net_fetch(
@@ -435,6 +436,7 @@ page_net_fetch(
 	const char *location,
 	int kind,
 	const char *referrer,
+	int policy,
 	page_request_done done,
 	void *context,
 	struct net_request **request)
@@ -445,6 +447,7 @@ page_net_fetch(
 	/* The loader's request. */
 	memset(&send, 0, sizeof(send));
 	send.referrer = referrer;
+	send.referrer_policy = policy;
 	error = net_loader_send(loader, location, kind, referrer != NULL ? &send : NULL, done, context, request);
 	if (error != 0)
 		return error;
@@ -509,9 +512,10 @@ page_net_result(
 
 /*
  * Fills send's referrer with the URL of the document of window (NULL: the
- * page's own window), which text holds for as long as send is used; send's
- * referrer is NULL when there is none (an opaque origin, no document).
- * Returns 0 or an errno value.
+ * page's own window), which text holds for as long as send is used, and its
+ * referrer_policy with that document's referrer policy; send's referrer is
+ * NULL when there is none (an opaque origin, no document).  A caller whose
+ * element names its own policy sets it after.  Returns 0 or an errno value.
  */
 int
 page_referrer_send(
@@ -530,18 +534,21 @@ page_referrer_send(
 	error = bind_window_referrer_url(window, text);
 	if (error == 0 && text->length != 0)
 		send->referrer = wb_buffer_string(text);
+	send->referrer_policy = bind_window_referrer_policy(window);
 	return error;
 }
 
 /*
  * Sets what document.referrer of the page's document reads: the Referer a
- * request for url from the document at referrer (NULL: none) carries.  A
- * URL that cannot be parsed leaves it empty.  Returns 0 or an errno value.
+ * request for url from the document at referrer (NULL: none) carries under
+ * policy (a NET_REFERRER_*).  A URL that cannot be parsed leaves it empty.
+ * Returns 0 or an errno value.
  */
 int
 page_set_referrer(
 	struct page *page,
 	const char *referrer,
+	int policy,
 	const char *url)
 {
 	struct net_url target;
@@ -557,7 +564,7 @@ page_set_referrer(
 	wb_buffer_init(&text);
 	error = net_url_parse(url, strlen(url), NULL, &target);
 	if (error == 0)
-		error = net_http_referer(referrer, &target, &text);
+		error = net_http_referer(referrer, &target, policy, &text);
 	if (error == 0 && text.length != 0) {
 		page->document->referrer = vm_string_from_utf8(page->heap, wb_buffer_string(&text), text.length);
 		if (page->document->referrer == NULL)

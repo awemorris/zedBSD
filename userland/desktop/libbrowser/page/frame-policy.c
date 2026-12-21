@@ -460,7 +460,8 @@ page_policy_sandbox(
 }
 
 /*
- * Gives a document's window the Content-Security-Policies its response's headers carry.
+ * Gives a document's window the Content-Security-Policies its response's headers carry, and the referrer policy
+ * its Referrer-Policy headers give (the last known token of all of them).
  *
  * Every Content-Security-Policy header is enforced and every Content-Security-Policy-Report-Only header only reports;
  * self is the response's URL, which 'self' stands for.  It is called before the document's first script runs.
@@ -480,6 +481,8 @@ page_policy_install(
 	size_t name_length;
 	size_t value_length;
 	int report_only;
+	int referrer;
+	int found;
 	int error;
 
 	/* A response with no header has no policy. */
@@ -487,9 +490,16 @@ page_policy_install(
 		return 0;
 
 	/* Goes header by header. */
+	referrer = 0;
 	cursor = headers;
 	end = headers + headers_length;
 	while (policy_header_next(&cursor, end, &name, &name_length, &value, &value_length)) {
+		if (policy_equal(name, name_length, "referrer-policy")) {
+			found = net_referrer_policy_parse(value, value_length, NET_REFERRER_PARSE_LIST);
+			if (found != 0)
+				referrer = found;
+			continue;
+		}
 		report_only = 0;
 		if (policy_equal(name, name_length, "content-security-policy-report-only"))
 			report_only = 1;
@@ -501,6 +511,10 @@ page_policy_install(
 		if (error != 0)
 			return error;
 	}
+
+	/* The referrer policy the headers gave. */
+	if (referrer != 0)
+		bind_window_set_referrer_policy(window, referrer);
 
 	/* Succeeded: the window is under the policies of its response. */
 	return 0;

@@ -486,6 +486,8 @@ struct bind_window {
 	/* A top-level window's navigation to another document a script asked for, which the program carries out (NULL for none). */
 	char *top_navigation;
 	int top_navigation_replace;
+	/* The referrer policy its hyperlink asked for (a NET_REFERRER_*; 0: the document's). */
+	int top_navigation_policy;
 	/* The prelude's function that starts and stops the animation events of the page's elements (NULL until the prelude sets it). */
 	struct vm_cell *animation_hook;
 	/* The prelude's function that starts and stops the transition events of the page's elements (NULL until the prelude sets it). */
