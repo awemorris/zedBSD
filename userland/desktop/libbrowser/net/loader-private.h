@@ -260,6 +260,9 @@ struct net_request {
 	char *cookie_initiator;
 	int cookie_top_level;
 	int cookie_context;
+	/* What Sec-Fetch-* say of it (net_send). */
+	int mode;
+	int frame;
 	unsigned char *body;
 	size_t body_length;
 	int has_body;

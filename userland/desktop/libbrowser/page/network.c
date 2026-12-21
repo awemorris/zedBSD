@@ -460,8 +460,10 @@ page_net_fetch(
 		send.cookie_site = cookies->cookie_site;
 		send.cookie_initiator = cookies->cookie_initiator;
 		send.cookie_top_level = cookies->cookie_top_level;
+		send.mode = cookies->mode;
+		send.frame = cookies->frame;
 	}
-	error = net_loader_send(loader, location, kind, referrer != NULL || cookies != NULL ? &send : NULL, done, context, request);
+	error = net_loader_send(loader, location, kind, &send, done, context, request);
 	if (error != 0)
 		return error;
 

@@ -126,7 +126,17 @@ struct net_send {
 	const char *cookie_site;
 	const char *cookie_initiator;
 	int cookie_top_level;
+	/* The request's mode, what Sec-Fetch-Mode says (a NET_MODE_*; 0 follows from what it is for). */
+	int mode;
+	/* Whether it loads a document nested in another (an iframe). */
+	int frame;
 };
+
+/* The modes of a request (net_send). */
+#define NET_MODE_CORS		1
+#define NET_MODE_NO_CORS	2
+#define NET_MODE_SAME_ORIGIN	3
+#define NET_MODE_NAVIGATE	4
 
 /*
  * How a request, or a document's script, stands to the site of its
@@ -255,6 +265,17 @@ int net_url_rewritable(const struct net_url *document, const struct net_url *tar
 int net_url_file_path(const struct net_url *url, struct wb_buffer *out);
 int net_url_from_file_path(const char *path, struct wb_buffer *out);
 const char *net_user_agent(void);
+
+/* A brand the browser names itself by (net_agent_brands): its name, its major version and its full version. */
+struct net_agent_brand {
+	const char *name;
+	char major[8];
+	char full[24];
+};
+size_t net_agent_brands(struct net_agent_brand out[3]);
+int net_agent_brand_header(int full, struct wb_buffer *out);
+void net_agent_machine(const char **family, const char **bits);
+void net_agent_platform_version(char *out, size_t size);
 int net_percent_decode(const char *text, size_t length, struct wb_buffer *out);
 
 /* Hosts (host.c). */

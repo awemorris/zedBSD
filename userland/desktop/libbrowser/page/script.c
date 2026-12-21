@@ -1905,6 +1905,7 @@ script_hop_build(
 		send->credentials = access->credentials;
 	send->redirect = NET_REDIRECT_MANUAL;
 	page_cookie_send(page, access->origin[0] != '\0' ? access->origin : NULL, send);
+	send->mode = access->mode == BIND_MODE_NO_CORS ? NET_MODE_NO_CORS : access->mode == BIND_MODE_SAME_ORIGIN ? NET_MODE_SAME_ORIGIN : NET_MODE_CORS;
 	return error;
 }
 

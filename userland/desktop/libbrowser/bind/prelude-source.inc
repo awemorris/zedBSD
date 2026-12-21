@@ -2464,23 +2464,31 @@ static const char prelude_source_8[] =
 	"  // navigator.userAgentData: the browser's brands, as the Sec-CH-UA headers say them (undefined outside a secure context).\n"
 	"  if (g.navigator) (function () {\n"
 	"    var info = String(native.agentData()).split('|');\n"
-	"    var major = info[0], greaseBrand = info[1], greaseMajor = info[2], family = info[3], bits = info[4], osVersion = info[5], osName = info[6];\n"
+	"    var build = info[1], family = info[2], bits = info[3], osVersion = info[4], osName = info[5];\n"
+	"    var brandNames = [], brandMajors = [], brandFulls = [], at;\n"
+	"    for (at = 0; at < +info[6]; at++) {\n"
+	"      brandNames.push(info[7 + at * 3]);\n"
+	"      brandMajors.push(info[8 + at * 3]);\n"
+	"      brandFulls.push(info[9 + at * 3]);\n"
+	"    }\n"
 	"    var token = {};\n"
 	"    var order = ['architecture', 'bitness', 'brands', 'formFactors', 'fullVersionList', 'mobile', 'model', 'platform', 'platformVersion', 'uaFullVersion', 'wow64'];\n"
-	"    function list(grease, chrome) {\n"
-	"      return [{ brand: greaseBrand, version: grease }, { brand: 'Chromium', version: chrome }, { brand: 'Google Chrome', version: chrome }];\n"
+	"    function list(versions) {\n"
+	"      var out = [], i;\n"
+	"      for (i = 0; i < brandNames.length; i++) out.push({ brand: brandNames[i], version: versions[i] });\n"
+	"      return out;\n"
 	"    }\n"
 	"    var values = {\n"
 	"      architecture: function () { return family; },\n"
 	"      bitness: function () { return bits; },\n"
-	"      brands: function () { return list(greaseMajor, major); },\n"
+	"      brands: function () { return list(brandMajors); },\n"
 	"      formFactors: function () { return ['Desktop']; },\n"
-	"      fullVersionList: function () { return list(greaseMajor + '.0.0.0', major + '.0.0.0'); },\n"
+	"      fullVersionList: function () { return list(brandFulls); },\n"
 	"      mobile: function () { return false; },\n"
 	"      model: function () { return ''; },\n"
 	"      platform: function () { return osName; },\n"
 	"      platformVersion: function () { return osVersion; },\n"
-	"      uaFullVersion: function () { return major + '.0.0.0'; },\n"
+	"      uaFullVersion: function () { return build; },\n"
 	"      wow64: function () { return false; }\n"
 	"    };\n"
 	"    function checkReceiver(self) {\n"
@@ -2539,9 +2547,9 @@ static const char prelude_source_8[] =
 	"      configurable: true, enumerable: true\n"
 	"    });\n"
 	"  }\n"
-	"  // ---- visualViewport\n"
-	"  // The visual viewport is the layout viewport here (no pinch zoom): no offset, a scale of 1, the page's scroll as its page offset,\n";
+	"  // ---- visualViewport\n";
 static const char prelude_source_9[] =
+	"  // The visual viewport is the layout viewport here (no pinch zoom): no offset, a scale of 1, the page's scroll as its page offset,\n"
 	"  // and the viewport's real size in CSS pixels. Its resize event is fired by the native hook after the window's resize event.\n"
 	"  var vvObject = null;\n"
 	"  var vvHandlers = { resize: null, scroll: null, scrollend: null };\n"
@@ -2839,11 +2847,11 @@ static const char prelude_source_9[] =
 	"    var REQUIRED_TYPES = /^(text|search|url|tel|email|password|date|month|week|time|datetime-local|number|checkbox|radio|file)$/;\n"
 	"    var EMAIL = /^[a-zA-Z0-9.!#$%&'*+\\/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;\n"
 	"    var NUMBER = /^-?(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/;\n"
-	"    // The default step, the step scale and the default step base of each type that has a step.\n"
+	"    // The default step, the step scale and the default step base of each type that has a step.\n";
+static const char prelude_source_10[] =
 	"    var STEPS = { number: [1, 1, 0], range: [1, 1, 0], date: [1, 86400000, 0], month: [1, 1, 0], week: [1, 604800000, -259200000],\n"
 	"      time: [60, 1000, 0], 'datetime-local': [60, 1000, 0] };\n"
-	"\n";
-static const char prelude_source_10[] =
+	"\n"
 	"    function local(el) { return el.localName; }\n"
 	"    function attr(el, name) { return el.getAttribute(name); }\n"
 	"    function nonNegative(v) {\n"
@@ -3136,11 +3144,11 @@ static const char prelude_source_10[] =
 	"      });\n"
 	"    }\n"
 	"    function str(P, prop, a) {\n"
-	"      if (prop in P) return;\n"
+	"      if (prop in P) return;\n";
+static const char prelude_source_11[] =
 	"      OBJECT_DEFINE_PROPERTY(P, prop, { __proto__: null,\n"
 	"        get: function () { var v = this.getAttribute(a); return v === null ? '' : v; },\n"
-	"        set: function (v) { this.setAttribute(a, String(v)); },\n";
-static const char prelude_source_11[] =
+	"        set: function (v) { this.setAttribute(a, String(v)); },\n"
 	"        configurable: true, enumerable: true\n"
 	"      });\n"
 	"    }\n"
@@ -3429,11 +3437,11 @@ static const char prelude_source_11[] =
 	"      if (best) {\n"
 	"        largest = best.size;\n"
 	"        var e = new LargestContentfulPaint(KEY);\n"
-	"        hidden(e, '_t', now); hidden(e, '_s', best.size); hidden(e, '_i', best.element.id || '');\n"
+	"        hidden(e, '_t', now); hidden(e, '_s', best.size); hidden(e, '_i', best.element.id || '');\n";
+static const char prelude_source_12[] =
 	"        hidden(e, '_u', best.url); hidden(e, '_e', best.element);\n"
 	"        hidden(e, '_l', best.url ? Math.min(loads.get(best.element) || now, now) : 0);\n"
-	"        if (buffer.length < 150) buffer.push(e);\n";
-static const char prelude_source_12[] =
+	"        if (buffer.length < 150) buffer.push(e);\n"
 	"        SET_FOR_EACH(observers, function (o) { if (o._lcpWanted) { o._lcpPending.push(e); deliver(o); } });\n"
 	"      }\n"
 	"    }\n"
@@ -3717,11 +3725,11 @@ static const char prelude_source_12[] =
 	"      if (watching) return;\n"
 	"      watching = true;\n"
 	"      early = [];\n"
-	"      watch(document);\n"
+	"      watch(document);\n";
+static const char prelude_source_13[] =
 	"      roots.forEach(watch);\n"
 	"    }\n"
-	"    function define(name, ctor) {\n";
-static const char prelude_source_13[] =
+	"    function define(name, ctor) {\n"
 	"      var proto, callbacks = OBJECT_CREATE(null), names = ['connectedCallback', 'disconnectedCallback', 'attributeChangedCallback', 'adoptedCallback'], list, i, definition;\n"
 	"      name = String(name);\n"
 	"      if (typeof ctor !== 'function') throw new TypeError(\"Failed to execute 'define' on 'CustomElementRegistry': The callback provided as parameter 2 is not a constructor.\");\n"

@@ -1336,12 +1336,17 @@ release_urls:
 		struct net_send send;
 		struct wb_buffer origins;
 		struct wb_buffer site;
+		struct wb_buffer parent;
 
 		memset(&send, 0, sizeof(send));
 		wb_buffer_init(&origins);
 		wb_buffer_init(&site);
-		page_cookie_send(page, element->node.document->view != NULL ? bind_window_origin(element->node.document->view)->text : NULL, &send);
-		if (send.cookie_site != NULL) {
+		wb_buffer_init(&parent);
+
+		/* The document that holds the frame is the request's referrer, and the request is for a nested document. */
+		error = page_referrer_send(page, element->node.document->view, &parent, &send);
+		send.frame = 1;
+		if (error == 0 && send.cookie_site != NULL) {
 			error = frame_ancestor_origins(page, element, &origins);
 			if (error == 0)
 				send.cookie_site = page_cookie_site_of(&site, NULL, (const char *)origins.data, origins.length);
@@ -1350,6 +1355,7 @@ release_urls:
 			error = net_loader_client_send(page_client(page), wb_buffer_string(&location), NET_FETCH_DOCUMENT, &send, frame_load_done, load, &load->request);
 		wb_buffer_release(&origins);
 		wb_buffer_release(&site);
+		wb_buffer_release(&parent);
 		if (error != 0) {
 			wb_buffer_release(&location);
 			frame_load_release(load);

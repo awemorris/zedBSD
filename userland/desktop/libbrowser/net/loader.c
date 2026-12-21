@@ -451,6 +451,8 @@ loader_start(
 		if (send->cookie_initiator != NULL)
 			made->cookie_initiator = strdup(send->cookie_initiator);
 		made->cookie_top_level = send->cookie_top_level;
+		made->mode = send->mode;
+		made->frame = send->frame;
 		if (send->body != NULL && send->body_length > 0) {
 			made->body = malloc(send->body_length);
 			if (made->body != NULL) {
@@ -2941,6 +2943,8 @@ loader_prepare(
 	send.cookie_site = request->cookie_site;
 	send.cookie_initiator = request->cookie_initiator;
 	send.cookie_top_level = request->cookie_top_level;
+	send.mode = request->mode;
+	send.frame = request->frame;
 	send.body = NULL;
 	if (request->has_body) {
 		send.body = (const unsigned char *)"";
