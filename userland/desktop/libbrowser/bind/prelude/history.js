@@ -1318,8 +1318,8 @@
       });
     })();
 
-  // CSS animation events (animationstart, animationend, animationcancel): the page tells, after each layout, which elements have an animation
-  // (a name with @keyframes) and for how long; the events come at the animation's times, on the page's timers.
+  // CSS animation events (animationstart, animationiteration, animationend, animationcancel): the page tells, after each layout, which
+  // elements have an animation (a name with @keyframes) and for how long; the events come at the animation's times, on the page's timers.
   if (!g.AnimationEvent) {
     class AnimationEvent extends Event {
       constructor(type, init) {
@@ -1338,25 +1338,52 @@
   }
   (function () {
     var SAFE_ANIMATION_EVENT = g.AnimationEvent;
-    var MAP_DELETE = UNCURRY(Map.prototype.delete), MAP_FOR_EACH = UNCURRY(Map.prototype.forEach);
+    var MAP_DELETE = UNCURRY(Map.prototype.delete), MAP_FOR_EACH = UNCURRY(Map.prototype.forEach), FLOOR = Math.floor;
     // The animations that run: the element, to the state of its animation.  The hook runs in the layout, so it calls no method the page can
     // replace and sets no index of an array (a setter the page put on Array.prototype would run); its timers are fields of the state.
     var active = new SAFE_MAP(), pass = 0;
     function fire(element, type, name, seconds) {
       EVENT_TARGET_DISPATCH(element, new SAFE_ANIMATION_EVENT(type, { __proto__: null, bubbles: true, animationName: name, elapsedTime: seconds }));
     }
-    // Stops an animation that runs: its timers go, and it is cancelled (the event comes after the layout, as the others do).
+    // Stops an animation that runs: its timers go, and it is cancelled at the time it has run (the event comes after the layout, as the
+    // others do).
     function stop(element, state) {
+      var seconds = elapsed(state) / 1000;
       CLEAR_TIMEOUT(state.start);
       CLEAR_TIMEOUT(state.end);
+      CLEAR_TIMEOUT(state.iteration);
       MAP_DELETE(active, element);
-      if (!state.ended && state.started) SET_TIMEOUT(function () { fire(element, 'animationcancel', state.name, 0); }, 0);
+      if (!state.ended && state.started) SET_TIMEOUT(function () { fire(element, 'animationcancel', state.name, seconds); }, 0);
     }
     // The time an animation has run, in milliseconds: it stands still while the animation is paused.
     function now() { return PERFORMANCE_NOW ? PERFORMANCE_NOW() : 0; }
     function elapsed(state) { return state.held >= 0 ? state.held : now() - state.origin; }
-    // Sets an animation's timers for the time it has run: its start until its delay is over, and its end while it runs (a paused one
-    // has no end, and has its start only when its delay is already over, as its time does not move on to it).
+    // The time of all its iterations (none for an infinite count), and the iteration it is in at a time it has run (0 before its delay).
+    function span(state) { return state.iterations >= 0 ? state.duration * state.iterations : Infinity; }
+    function iteration(state, at) { return at > state.delay && state.duration > 0 ? FLOOR((at - state.delay) / state.duration) : 0; }
+    // Sets the timer of the next iteration a started animation begins while it runs: the one after the last told, or at once the one it is
+    // in when its time went past more than one (one event for them).
+    function iterate(element, state) {
+      var at, next;
+      CLEAR_TIMEOUT(state.iteration);
+      state.iteration = 0;
+      if (state.paused || !state.started || state.ended || !(state.duration > 0))
+        return;
+      at = elapsed(state);
+      next = iteration(state, at);
+      if (next <= state.iter) next = state.iter + 1;
+      if (state.iterations >= 0 && next >= state.iterations)
+        return;
+      at = state.delay + state.duration * next - at;
+      state.iteration = SET_TIMEOUT(function () {
+        state.iter = next;
+        fire(element, 'animationiteration', state.name, state.duration * next / 1000);
+        iterate(element, state);
+      }, at > 0 ? at : 0);
+    }
+    // Sets an animation's timers for the time it has run: its start until its delay is over, and its iterations and end while it runs (a
+    // paused one has none of them, and has its start only when its delay is already over, as its time does not move on to it).  A
+    // negative delay starts it at once, that far into its iterations.
     function arm(element, state) {
       var at = elapsed(state), wait;
       CLEAR_TIMEOUT(state.start);
@@ -1367,21 +1394,28 @@
         wait = state.delay - at;
         if (!state.paused || wait <= 0)
           state.start = SET_TIMEOUT(function () {
+            var seconds = state.delay < 0 ? (-state.delay < span(state) ? -state.delay : span(state)) / 1000 : 0;
+            if (state.again) seconds = span(state) / 1000;
             state.started = true;
-            fire(element, 'animationstart', state.name, 0);
+            state.again = false;
+            state.iter = iteration(state, elapsed(state));
+            fire(element, 'animationstart', state.name, seconds);
+            iterate(element, state);
           }, wait > 0 ? wait : 0);
       }
-      if (!state.paused && !state.ended && state.iterations >= 0 && state.iterations < Infinity) {
-        wait = state.delay + state.duration * state.iterations - at;
+      if (!state.paused && !state.ended && span(state) < Infinity) {
+        wait = state.delay + span(state) - at;
         state.end = SET_TIMEOUT(function () {
           state.ended = true;
-          fire(element, 'animationend', state.name, state.duration * state.iterations / 1000);
+          CLEAR_TIMEOUT(state.iteration);
+          fire(element, 'animationend', state.name, span(state) / 1000);
         }, wait > 0 ? wait : 0);
       }
+      iterate(element, state);
     }
     function begin(element, name, delay, duration, iterations, paused) {
-      var state = { name: name, pass: pass, start: 0, end: 0, started: false, ended: false, delay: delay > 0 ? delay : 0, duration: duration,
-        iterations: iterations, paused: paused, origin: now(), held: paused ? 0 : -1 };
+      var state = { name: name, pass: pass, start: 0, end: 0, iteration: 0, iter: 0, started: false, ended: false, again: false,
+        delay: delay, duration: duration, iterations: iterations, paused: paused, origin: now(), held: paused ? 0 : -1 };
       MAP_SET(active, element, state);
       arm(element, state);
     }
@@ -1394,6 +1428,9 @@
     native.setAnimationHook(function (op, element, name, delay, duration, iterations) {
       var state, first, last, item, paused = op >= 8;
       if (paused) op -= 8;
+      // The times come from single floats: they are taken to the microsecond, as the page wrote them.
+      delay = FLOOR(delay * 1000 + 0.5) / 1000;
+      duration = FLOOR(duration * 1000 + 0.5) / 1000;
       if (op === 3) {
         if (!pumping) { pumping = true; REQUEST_ANIMATION_FRAME(pump); }
         return;
@@ -1404,11 +1441,18 @@
         state = MAP_GET(active, element);
         if (state && state.name === name && op === 1) {
           state.pass = pass;
-          // Paused, its time is held; running again, it goes on from there (its timers are set again for the time it has run).
-          if (state.paused !== paused) {
-            if (paused) state.held = now() - state.origin;
-            else { state.origin = now() - state.held; state.held = -1; }
-            state.paused = paused;
+          // Paused, its time is held; running again, it goes on from there.  A new delay, duration or count is taken from the time it has
+          // run (one that had ended and now has time left starts again).  Its timers are set again for the time it has run.
+          if (state.paused !== paused || state.delay !== delay || state.duration !== duration || state.iterations !== iterations) {
+            if (state.paused !== paused) {
+              if (paused) state.held = now() - state.origin;
+              else { state.origin = now() - state.held; state.held = -1; }
+              state.paused = paused;
+            }
+            state.delay = delay;
+            state.duration = duration;
+            state.iterations = iterations;
+            if (state.ended && elapsed(state) < delay + span(state)) { state.ended = false; state.started = false; state.again = true; }
             arm(element, state);
           }
           return;
