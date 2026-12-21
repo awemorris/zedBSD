@@ -48,13 +48,14 @@ static int window_frame_keys(struct vm_heap *heap, struct vm_object *object, str
 static int window_frame_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_index_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
 static int window_index_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *handled, int *deleted);
+static int window_prevent_extensions(struct vm_object *object, int *allowed);
 
 /*
  * Window's frames by index and live document id names (unenumerable) are virtual own properties; as the WindowProxy
- * does, the window refuses to define any array index and to delete the index of a frame it has.
+ * does, the window refuses to define any array index, to delete the index of a frame it has and to prevent extensions.
  */
 static const struct vm_native_operations window_named_native = {
-	window_named_get_own, window_frame_keys, window_index_define, window_index_delete, NULL
+	window_named_get_own, window_frame_keys, window_index_define, window_index_delete, window_prevent_extensions
 };
 
 /*
@@ -2189,6 +2190,17 @@ window_index_delete(
 		return 0;
 	window = vm_value_is_cell(object->internal) ? bind_window_of((struct vm_realm *)vm_value_as_cell(object->internal)) : NULL;
 	*deleted = window == NULL || index >= bind_window_frame_count(window);
+	return 0;
+}
+
+/* Refuses to make the window non-extensible, as the WindowProxy does (Object.freeze and seal then throw). */
+static int
+window_prevent_extensions(
+	struct vm_object *object,
+	int *allowed)
+{
+	UNUSED_PARAMETER(object);
+	*allowed = 0;
 	return 0;
 }
 
