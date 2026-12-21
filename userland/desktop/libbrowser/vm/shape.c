@@ -513,7 +513,7 @@ shape_trace(
 	struct vm_shape *shape;
 	uint32_t index;
 
-	/* The path before it, and the key it adds. */
+	/* The path before it, and the key it adds (an atom or a symbol; neither is ever moved, nor is a shape). */
 	shape = (struct vm_shape *)cell;
 	if (shape->parent != NULL)
 		vm_heap_mark(heap, &shape->parent->cell);

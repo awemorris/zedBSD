@@ -25,7 +25,7 @@
 
 static void code_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void code_finalize(struct vm_heap *heap, struct vm_cell *cell);
-static int code_check(const struct vm_code *code, uint32_t *bad_offset);
+static int code_check(const struct vm_code *code, uint32_t *bad_offset, int *raw);
 static int code_check_operands(const struct vm_code *code, uint32_t offset, const uint8_t *starts);
 static int code_is_start(const uint8_t *starts, uint32_t word_count, uint32_t offset);
 static int code_falls_off(const struct vm_code *code, const uint8_t *starts);
@@ -203,11 +203,12 @@ vm_code_create(
 {
 	struct vm_code *made;
 	int error;
+	int raw;
 
 	/* The model must pass the check before anything is made. */
 	*code = NULL;
 	*bad_offset = 0;
-	error = code_check(model, bad_offset);
+	error = code_check(model, bad_offset, &raw);
 	if (error != 0)
 		return error;
 
@@ -221,6 +222,8 @@ vm_code_create(
 	made->constant_count = model->constant_count;
 	made->handler_count = model->handler_count;
 	made->flags = model->flags;
+	if (raw)
+		made->flags |= VM_CODE_RAW;
 	made->arguments_register = model->arguments_register;
 	made->length = model->length;
 	made->name = model->name;
@@ -342,6 +345,7 @@ vm_code_fill(
 	struct vm_handler *handlers;
 	struct vm_position *positions;
 	int error;
+	int raw;
 
 	/* Only a stub that was not filled is filled. */
 	*bad_offset = 0;
@@ -356,7 +360,7 @@ vm_code_fill(
 	assert(stub->caches == NULL && stub->cache_state == 0);
 
 	/* The model must pass the check before anything is copied. */
-	error = code_check(model, bad_offset);
+	error = code_check(model, bad_offset, &raw);
 	if (error != 0)
 		return error;
 
@@ -399,6 +403,8 @@ vm_code_fill(
 	stub->parameter_count = model->parameter_count;
 	stub->arguments_register = model->arguments_register;
 	stub->flags = model->flags & ~(VM_CODE_LAZY | VM_CODE_SHARED);
+	if (raw)
+		stub->flags |= VM_CODE_RAW;
 	vm_heap_barrier_owner(heap, &stub->cell);
 
 	/* Succeeded: the stub is a code unit. */
@@ -791,11 +797,11 @@ code_trace(
 	/* The constants. */
 	code = (struct vm_code *)cell;
 	for (index = 0; code->constants != NULL && index < code->constant_count; index++)
-		vm_heap_mark_value(heap, code->constants[index]);
+		vm_heap_visit_value(heap, &code->constants[index]);
 
-	/* The name and the source. */
+	/* The name, and the source (which is never moved). */
 	if (code->name != NULL)
-		vm_heap_mark(heap, &code->name->cell);
+		VM_HEAP_VISIT_FIELD(heap, code->name);
 	if (code->source != NULL)
 		vm_heap_mark(heap, &code->source->cell);
 }
@@ -827,11 +833,12 @@ code_finalize(
 	code->handlers = NULL;
 }
 
-/* Checks a model of a code unit; returns EINVAL with the fault's offset, or 0. */
+/* Checks a model of a code unit; returns EINVAL with the fault's offset, or 0 and whether it has instructions of raw numbers. */
 static int
 code_check(
 	const struct vm_code *code,
-	uint32_t *bad_offset)
+	uint32_t *bad_offset,
+	int *raw)
 {
 	const struct vm_opcode_info *info;
 	uint8_t *starts;
@@ -842,6 +849,7 @@ code_check(
 	int error;
 
 	/* A unit with no instruction, or with fewer registers than parameters, is refused. */
+	*raw = 0;
 	if (code->word_count == 0 || code->register_count < code->parameter_count)
 		return EINVAL;
 
@@ -869,6 +877,10 @@ code_check(
 			error = EINVAL;
 			break;
 		}
+
+		/* An instruction of raw numbers makes every register of the frame possibly raw. */
+		if (code->words[offset] >= VM_OP_I32_CONST && code->words[offset] <= VM_OP_BOX_F64)
+			*raw = 1;
 
 		/* It starts here, and the next one after its operands. */
 		starts[offset] = 1;

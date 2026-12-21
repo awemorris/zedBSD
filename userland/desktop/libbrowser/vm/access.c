@@ -2885,7 +2885,7 @@ access_for_in_trace(
 
 	/* Current prototypes and initialized native key entries remain owned between interpreter steps. */
 	state = (struct access_for_in *)cell;
-	vm_heap_mark_value(heap, state->object);
+	vm_heap_visit_value(heap, &state->object);
 	access_keys_trace(heap, &state->keys);
 	access_keys_trace(heap, &state->visited);
 }

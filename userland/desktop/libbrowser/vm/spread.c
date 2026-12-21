@@ -901,9 +901,9 @@ spread_iterator_trace(
 
 	/* The value, and the iterator and its next method. */
 	state = (struct spread_iterator *)cell;
-	vm_heap_mark_value(heap, state->source);
-	vm_heap_mark_value(heap, state->iterator);
-	vm_heap_mark_value(heap, state->next);
+	vm_heap_visit_value(heap, &state->source);
+	vm_heap_visit_value(heap, &state->iterator);
+	vm_heap_visit_value(heap, &state->next);
 }
 
 /* Marks argument values already returned by array indexed getters. */

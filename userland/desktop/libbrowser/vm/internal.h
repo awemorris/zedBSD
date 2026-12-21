@@ -206,6 +206,11 @@ struct vm_heap {
 	/* The ranges of the write barrier (vm.h); first, so that the barrier's inline code reads them without the structure. */
 	struct vm_heap_head head;
 
+	/* The range of the young cells' blocks (empty while the heap has none), and the next identity an object is given. */
+	uintptr_t young_base;
+	uintptr_t young_size;
+	uint32_t next_identity;
+
 	/* The blocks of small cells, and each size class's free cells (lazy kind first, then eager). */
 	struct vm_block *blocks;
 	void *free_lists[2][VM_SIZE_CLASSES];
@@ -621,6 +626,7 @@ int vm_enqueue_job_from(struct vm_realm *realm, vm_value callback, vm_value argu
 /* The interpreter's runs of generators (interpreter.c). */
 int vm_interpret_start(struct vm_realm *realm, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, struct vm_generator *generator, vm_value *result, int *suspended);
 int vm_interpret_resume(struct vm_realm *realm, struct vm_generator *generator, vm_value value, int how, vm_value *result, int *suspended);
+void vm_interpreter_trace_stack(struct vm_heap *heap, struct vm_realm *realm);
 
 /* Moves a foreign run's pending exception to the realm that entered it (function.c). */
 void vm_transfer_exception(struct vm_realm *caller, struct vm_realm *callee, int status);
@@ -653,6 +659,10 @@ void vm_global_ic_flush(struct vm_heap *heap);
 /* Strings (string.c). */
 size_t vm_heap_cell_size(size_t size);
 struct vm_string *vm_string_alloc(struct vm_heap *heap, size_t length, int wide);
+struct vm_string *vm_string_alloc_old(struct vm_heap *heap, size_t length, int wide);
+struct vm_string *vm_string_copy_old(struct vm_heap *heap, struct vm_string *string);
+struct vm_string *vm_string_from_latin1_old(struct vm_heap *heap, const unsigned char *bytes, size_t length);
+struct vm_string *vm_string_from_units_old(struct vm_heap *heap, const uint16_t *units, size_t length);
 unsigned char *vm_string_latin1_mutable(struct vm_string *string);
 uint16_t *vm_string_units_mutable(struct vm_string *string);
 

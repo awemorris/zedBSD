@@ -143,7 +143,8 @@ static int range_append_text(struct range_state *state, struct dom_character_dat
 static struct dom_node *range_next_node(struct dom_node *root, struct dom_node *node);
 
 /* Each collectible native state owns one weak token until its arbitrary-order finalization. */
-static const struct vm_cell_type range_type = { "range-state", range_trace, range_finalize, 0 };
+/* Made old and never moved: the document's removal registry keeps the state's address as a weak context. */
+static const struct vm_cell_type range_type = { "range-state", range_trace, range_finalize, VM_CELL_PRETENURE };
 
 /* Boundary core accessors are inherited by the concrete native Range interface. */
 static const struct bind_attribute abstract_range_attributes[] = {

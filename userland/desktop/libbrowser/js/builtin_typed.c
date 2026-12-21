@@ -77,7 +77,8 @@ struct typed_view {
 static void typed_view_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void typed_buffer_finalize(struct vm_heap *heap, struct vm_cell *cell);
 
-static const struct vm_cell_type typed_buffer_type = {"buffer", NULL, typed_buffer_finalize, 0};
+/* A buffer is made old and never moved: a view keeps its address (view->buffer) besides the object that holds it. */
+static const struct vm_cell_type typed_buffer_type = {"buffer", NULL, typed_buffer_finalize, VM_CELL_PRETENURE};
 static const struct vm_cell_type typed_view_type = {"typed-view", typed_view_trace, NULL, 0};
 
 static int typed_get_own(struct vm_object *object, vm_value key, struct vm_property *property);

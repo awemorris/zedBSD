@@ -56,6 +56,16 @@
 /* The bit of the result slot that marks a construction's frame. */
 #define FRAME_CONSTRUCT		(1ULL << 32)
 
+/*
+ * The tag of the header's raw numbers (the caller's base, the return pc,
+ * the result slot and the argument count): the top bits of an int32 value,
+ * which no cell's address has, so the collector can take every other word
+ * of a frame whose code holds only values for a value (a word equal to a
+ * cell's address refers to that cell).  Reading a number back as a uint32_t
+ * drops the tag; FRAME_CONSTRUCT lies below it.
+ */
+#define FRAME_WORD_TAG		VM_VALUE_INT32_TAG
+
 /* How many times the interpreter may be entered from C at once. */
 #define INTERPRETER_DEPTH_MAX	256U
 
@@ -272,6 +282,80 @@ vm_interpret_start(
 }
 
 /*
+ * Visits the words of a realm's stack, frame by frame from the bottom: the
+ * frames are pushed one after another, each its header and its code's
+ * registers.  The header's raw numbers carry FRAME_WORD_TAG and refer to
+ * nothing; its function, this and new.target are values.  The registers of
+ * a frame hold values, except in code with raw numbers (VM_CODE_RAW), whose
+ * words may be anything: each that points into a cell pins it.  A stack that
+ * does not walk to its top as frames (it never should) has the rest of its
+ * words taken as words that may point into cells.
+ *
+ * A frame's size comes from its function's code, which is read before the
+ * function's slot is visited.
+ */
+void
+vm_interpreter_trace_stack(
+	struct vm_heap *heap,
+	struct vm_realm *realm)
+{
+	struct vm_function *function;
+	struct vm_cell *cell;
+	vm_value *frame;
+	uint32_t base;
+	uint32_t size;
+	uint32_t index;
+	int is_cell;
+	int raw;
+
+	/* Each frame, from the first pushed. */
+	base = 0;
+	while (base < realm->stack_top) {
+		/* The frame's function, whose code gives its size. */
+		frame = &realm->stack[base];
+		function = NULL;
+		is_cell = vm_value_is_cell(frame[FRAME_FUNCTION]);
+		if (is_cell) {
+			cell = vm_value_as_cell(frame[FRAME_FUNCTION]);
+			if (cell->type == &vm_function_type)
+				function = (struct vm_function *)cell;
+		}
+		size = 0;
+		if (function != NULL && function->code != NULL && (function->code->flags & VM_CODE_LAZY) == 0U)
+			size = FRAME_HEADER + function->code->register_count;
+
+		/* Not a frame: the rest is word by word, each pinning what it points into. */
+		if (size == 0 || size > realm->stack_top - base) {
+			if (heap->verify == VM_GC_VERIFY_ABORT) {
+				fprintf(stderr, "browser: gc verify: the stack of a realm is not a run of frames at %u of %u\n", (unsigned)base, (unsigned)realm->stack_top);
+				abort();
+			}
+			for (index = base; index < realm->stack_top; index++)
+				vm_heap_mark_word(heap, (uintptr_t)realm->stack[index]);
+			return;
+		}
+
+		/* The header's values. */
+		raw = (function->code->flags & VM_CODE_RAW) != 0U;
+		vm_heap_visit_value(heap, &frame[FRAME_FUNCTION]);
+		vm_heap_visit_value(heap, &frame[FRAME_THIS]);
+		vm_heap_visit_value(heap, &frame[FRAME_NEW_TARGET]);
+
+		/* The registers: values, or raw words for code with raw numbers. */
+		for (index = FRAME_HEADER; index < size; index++) {
+			if (raw) {
+				vm_heap_mark_word(heap, (uintptr_t)frame[index]);
+				continue;
+			}
+			vm_heap_visit_word(heap, &frame[index]);
+		}
+
+		/* The next frame starts after this one's registers. */
+		base += size;
+	}
+}
+
+/*
  * Resumes a suspended generator or async function from C: its frame back
  * on the stack, with the value and how (VM_RESUME_*) in the suspend
  * instruction's registers, run until it returns or suspends again.
@@ -328,12 +412,12 @@ vm_interpret_resume(
 	run.base = run.entry;
 	frame = &realm->stack[run.base];
 	realm->stack_top += size;
-	frame[FRAME_CALLER] = 0;
-	frame[FRAME_RETURN] = 0;
+	frame[FRAME_CALLER] = FRAME_WORD_TAG;
+	frame[FRAME_RETURN] = FRAME_WORD_TAG;
 	frame[FRAME_FUNCTION] = vm_value_cell(generator->function);
-	frame[FRAME_RESULT] = 0;
+	frame[FRAME_RESULT] = FRAME_WORD_TAG;
 	frame[FRAME_THIS] = generator->this_value;
-	frame[FRAME_ARGC] = generator->argument_count;
+	frame[FRAME_ARGC] = FRAME_WORD_TAG | (uint32_t)generator->argument_count;
 	frame[FRAME_NEW_TARGET] = generator->new_target;
 	memcpy(&frame[FRAME_HEADER], generator->registers, (size_t)code->register_count * sizeof(vm_value));
 
@@ -655,12 +739,12 @@ interpreter_push(
 	realm->stack_top += size;
 
 	/* The header. */
-	frame[FRAME_CALLER] = caller;
-	frame[FRAME_RETURN] = return_pc;
+	frame[FRAME_CALLER] = FRAME_WORD_TAG | caller;
+	frame[FRAME_RETURN] = FRAME_WORD_TAG | return_pc;
 	frame[FRAME_FUNCTION] = vm_value_cell(function);
-	frame[FRAME_RESULT] = result_slot;
+	frame[FRAME_RESULT] = FRAME_WORD_TAG | result_slot;
 	frame[FRAME_THIS] = this_value;
-	frame[FRAME_ARGC] = count;
+	frame[FRAME_ARGC] = FRAME_WORD_TAG | count;
 	frame[FRAME_NEW_TARGET] = VM_VALUE_UNDEFINED;
 
 	/* The registers: the arguments, then undefined. */
@@ -2987,13 +3071,13 @@ interpreter_stack_trace_trace(
 	/* The text, once the stack was read. */
 	trace = (struct vm_stack_trace *)cell;
 	if (trace->text != NULL)
-		vm_heap_mark(heap, &trace->text->cell);
+		VM_HEAP_VISIT_FIELD(heap, trace->text);
 
 	/* The frames, until then. */
 	for (index = 0; index < trace->count; index++) {
 		if (trace->frames[index].name != NULL)
-			vm_heap_mark(heap, &trace->frames[index].name->cell);
-		vm_heap_mark_value(heap, trace->frames[index].source);
+			VM_HEAP_VISIT_FIELD(heap, trace->frames[index].name);
+		vm_heap_visit_value(heap, &trace->frames[index].source);
 	}
 
 	/* Succeeded: what the stack names is kept. */
@@ -3231,7 +3315,7 @@ interpreter_arguments_map_trace(
 
 	map = (struct interpreter_arguments_map *)cell;
 	if (map->env != NULL)
-		vm_heap_mark(heap, &map->env->cell);
+		VM_HEAP_VISIT_FIELD(heap, map->env);
 }
 
 /* Finds the environment slot a key of a following arguments object reads (0 when the key does not follow). */

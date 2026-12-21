@@ -46,7 +46,8 @@ static int iterator_previous(struct vm_realm *realm, vm_value this_value, const 
 static int iterator_detach(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* The native state owns its weak token and traces every in-flight Node edge. */
-static const struct vm_cell_type iterator_type = {"node-iterator", iterator_trace, iterator_finalize, 0};
+/* Made old and never moved: the document's removal registry keeps the state's address as a weak context. */
+static const struct vm_cell_type iterator_type = {"node-iterator", iterator_trace, iterator_finalize, VM_CELL_PRETENURE};
 
 /* Every cursor attribute is readonly, including the permanent reference position. */
 static const struct bind_attribute iterator_attributes[] = {

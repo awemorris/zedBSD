@@ -257,8 +257,8 @@ iterator_state_trace(
 	struct vm_cell *cell)
 {
 	/* The source. */
-	vm_heap_mark_value(heap, ((struct iterator_state *)cell)->source);
-	vm_heap_mark_value(heap, ((struct iterator_state *)cell)->input);
+	vm_heap_visit_value(heap, &((struct iterator_state *)cell)->source);
+	vm_heap_visit_value(heap, &((struct iterator_state *)cell)->input);
 }
 
 /* %IteratorPrototype%[Symbol.iterator](): the iterator itself. */

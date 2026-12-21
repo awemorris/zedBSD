@@ -309,8 +309,8 @@ vm_jobs_trace(
 	/* The microtasks waiting for a checkpoint, and the managed realms they run in. */
 	for (index = 0; index < heap->jobs.count; index++) {
 		job = wb_vector_at(&heap->jobs, index);
-		vm_heap_mark_value(heap, job->callback);
-		vm_heap_mark_value(heap, job->argument);
+		vm_heap_visit_value(heap, &job->callback);
+		vm_heap_visit_value(heap, &job->argument);
 		if (job->realm != NULL && job->realm->managed)
 			vm_heap_mark(heap, &job->realm->cell);
 		if (job->incumbent != NULL && job->incumbent->managed)
@@ -878,25 +878,24 @@ realm_trace(
 	void *context)
 {
 	struct vm_realm *realm;
-	uint32_t slot;
 	uint32_t index;
 
 	/* The intrinsic objects, where made. */
 	realm = context;
 	if (realm->object_prototype != NULL)
-		vm_heap_mark(heap, &realm->object_prototype->cell);
+		VM_HEAP_VISIT_FIELD(heap, realm->object_prototype);
 	if (realm->function_prototype != NULL)
-		vm_heap_mark(heap, &realm->function_prototype->cell);
+		VM_HEAP_VISIT_FIELD(heap, realm->function_prototype);
 	if (realm->array_prototype != NULL)
-		vm_heap_mark(heap, &realm->array_prototype->cell);
+		VM_HEAP_VISIT_FIELD(heap, realm->array_prototype);
 
 	/* The other intrinsic objects the built-ins made. */
 	for (index = 0; index < VM_INTRINSICS; index++) {
 		if (realm->intrinsics[index] != NULL)
-			vm_heap_mark(heap, &realm->intrinsics[index]->cell);
+			VM_HEAP_VISIT_FIELD(heap, realm->intrinsics[index]);
 	}
 
-	/* The well-known symbols. */
+	/* The well-known symbols (a symbol is never moved). */
 	for (index = 0; index < VM_SYMBOLS; index++) {
 		if (realm->symbols[index] != NULL)
 			vm_heap_mark(heap, &realm->symbols[index]->cell);
@@ -904,26 +903,25 @@ realm_trace(
 
 	/* The global object, the exception being thrown, and the native call's callee and new.target. */
 	if (realm->global != NULL)
-		vm_heap_mark(heap, &realm->global->cell);
-	vm_heap_mark_value(heap, realm->exception);
-	vm_heap_mark_value(heap, realm->throw_value);
-	vm_heap_mark_value(heap, realm->throw_source);
-	vm_heap_mark_value(heap, realm->import_loader);
+		VM_HEAP_VISIT_FIELD(heap, realm->global);
+	vm_heap_visit_value(heap, &realm->exception);
+	vm_heap_visit_value(heap, &realm->throw_value);
+	vm_heap_visit_value(heap, &realm->throw_source);
+	vm_heap_visit_value(heap, &realm->import_loader);
 	if (realm->lexicals != NULL)
-		vm_heap_mark(heap, &realm->lexicals->cell);
-	vm_heap_mark_value(heap, realm->callee);
-	vm_heap_mark_value(heap, realm->new_target);
+		VM_HEAP_VISIT_FIELD(heap, realm->lexicals);
+	vm_heap_visit_value(heap, &realm->callee);
+	vm_heap_visit_value(heap, &realm->new_target);
 
-	/* The realm that takes the retired realm's microtasks stays alive with it. */
+	/* The realm that takes the retired realm's microtasks stays alive with it (a realm is never moved). */
 	if (realm->job_target != NULL && realm->job_target->managed)
 		vm_heap_mark(heap, &realm->job_target->cell);
 
 	/* The promises rejected while unhandled, waiting for the checkpoint's report. */
 	vm_promise_trace_rejections(heap, realm);
 
-	/* Every word of the used stack that could point at a cell (boxed and raw values share it). */
-	for (slot = 0; slot < realm->stack_top; slot++)
-		vm_heap_mark_word(heap, (uintptr_t)realm->stack[slot]);
+	/* The frames of the used stack (their values, and the raw words of Wasm's frames). */
+	vm_interpreter_trace_stack(heap, realm);
 
 	/* Succeeded: all currently retained realm values were traced. */
 	return;

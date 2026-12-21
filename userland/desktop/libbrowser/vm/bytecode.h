@@ -359,6 +359,15 @@ struct vm_code {
 #define VM_CODE_LAZY_SYNTAX	0x1000U
 
 /*
+ * VM_CODE_RAW says the code has instructions of raw numbers (Wasm's): its
+ * registers may hold any 64 bits, not only values, so the collector takes
+ * each word of its frames as one that may point into a cell and pins that
+ * cell.  The check of the code sets it; a frame of any other code holds
+ * only values in its registers.
+ */
+#define VM_CODE_RAW		0x2000U
+
+/*
  * An environment: the variables of one function (or script) that the
  * functions made inside it can see, since those outlive the frame.
  *

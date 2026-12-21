@@ -1623,26 +1623,55 @@ vm_object_trace(
 	uint32_t count;
 	uint32_t index;
 
-	/* The layout and the prototype. */
+	/* The layout (a shape is never moved) and the prototype. */
 	object = (struct vm_object *)cell;
 	if (object->shape != NULL)
 		vm_heap_mark(heap, (struct vm_cell *)object->shape);
 	if (object->prototype != NULL)
-		vm_heap_mark(heap, &object->prototype->cell);
+		VM_HEAP_VISIT_FIELD(heap, object->prototype);
 
 	/* The slots in use. */
 	count = 0;
 	if (object->shape != NULL)
 		count = vm_shape_count(object->shape);
 	for (index = 0; index < count && index < object->slot_capacity; index++)
-		vm_heap_mark_value(heap, object->slots[index]);
+		vm_heap_visit_value(heap, &object->slots[index]);
 
 	/* The elements. */
 	for (index = 0; index < object->element_capacity; index++)
-		vm_heap_mark_value(heap, object->elements[index]);
+		vm_heap_visit_value(heap, &object->elements[index]);
 
 	/* The value a wrapper holds. */
-	vm_heap_mark_value(heap, object->internal);
+	vm_heap_visit_value(heap, &object->internal);
+}
+
+/*
+ * Reports an object's identity: a number from 1 to 2^24 - 1 that stays the
+ * same while the object lives, wherever the collector moves it.  The first
+ * call gives the object the heap's next number; numbers repeat after 2^24 - 1
+ * objects, which only makes two of them hash alike.
+ */
+uint32_t
+vm_object_identity(
+	struct vm_heap *heap,
+	struct vm_object *object)
+{
+	uint32_t identity;
+
+	/* One given before. */
+	identity = object->flags >> VM_OBJECT_IDENTITY_SHIFT;
+	if (identity != 0U)
+		return identity;
+
+	/* The heap's next number, skipping 0 (which says none was given). */
+	heap->next_identity = (heap->next_identity + 1U) & (0xFFFFFFFFU >> VM_OBJECT_IDENTITY_SHIFT);
+	if (heap->next_identity == 0U)
+		heap->next_identity = 1U;
+	identity = heap->next_identity;
+	object->flags |= identity << VM_OBJECT_IDENTITY_SHIFT;
+
+	/* Reports the identity, which the object keeps. */
+	return identity;
 }
 
 /*
@@ -1672,7 +1701,7 @@ object_symbol_trace(
 	struct vm_cell *cell)
 {
 	/* The description, a string or undefined. */
-	vm_heap_mark_value(heap, ((struct vm_symbol *)cell)->description);
+	vm_heap_visit_value(heap, &((struct vm_symbol *)cell)->description);
 }
 
 /* Marks an accessor pair's getter and setter. */
@@ -1685,8 +1714,8 @@ object_accessor_trace(
 
 	/* The two functions, where set. */
 	accessor = (struct vm_accessor *)cell;
-	vm_heap_mark_value(heap, accessor->getter);
-	vm_heap_mark_value(heap, accessor->setter);
+	vm_heap_visit_value(heap, &accessor->getter);
+	vm_heap_visit_value(heap, &accessor->setter);
 }
 
 /* Makes room for a number of slots, keeping the values in them. */
@@ -2015,8 +2044,8 @@ object_proxy_trace(
 	/* Revocation clears both protocol fields, allowing their former graphs to be reclaimed. */
 	proxy = (struct vm_proxy *)cell;
 	vm_object_trace(heap, cell);
-	vm_heap_mark_value(heap, proxy->target);
-	vm_heap_mark_value(heap, proxy->handler);
+	vm_heap_visit_value(heap, &proxy->target);
+	vm_heap_visit_value(heap, &proxy->handler);
 }
 
 /* Orders actual array-index keys numerically without signed-int32 truncation or coercion. */

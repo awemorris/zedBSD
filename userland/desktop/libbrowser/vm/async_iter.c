@@ -61,8 +61,8 @@ async_record_trace(
 
 	/* The iterator and its next method. */
 	record = (struct async_record *)cell;
-	vm_heap_mark_value(heap, record->iterator);
-	vm_heap_mark_value(heap, record->next);
+	vm_heap_visit_value(heap, &record->iterator);
+	vm_heap_visit_value(heap, &record->next);
 }
 
 /* Registers the slots of a step (all empty, the first the realm's cell); an errno value when one cannot be. */
