@@ -162,6 +162,11 @@ static void window_trace_end(struct kl_window *window, struct keiui_trace_frame 
 static void window_trace_close(struct kl_window *window);
 static void window_traced(void *data, struct wl_callback *callback, uint32_t time);
 static void window_scale_preferred(void *data, struct wp_fractional_scale_v1 *fractional, uint32_t scale);
+static void window_scale_take(struct kl_window *window, unsigned taken);
+static void window_surface_enter(void *data, struct wl_surface *surface, struct wl_output *output);
+static void window_surface_leave(void *data, struct wl_surface *surface, struct wl_output *output);
+static void window_fractional_make(struct kl_window *window);
+static const struct keiui_output *window_screen(const struct kl_window *window);
 static int window_scale_resize(struct kl_window *window);
 static void window_viewport_send(struct kl_window *window);
 static void window_video_bind(struct kl_window *window, struct wl_registry *registry, uint32_t name, uint32_t version);
@@ -330,9 +335,14 @@ static const struct kl_desktop_listener desktop_listener = {
 	window_desktop_configure
 };
 
-/* The first screen's description: its current mode is kept (KL_VERSION 45). */
+/* A screen's description: its current mode, scale and transform are kept at its done (KL_VERSION 45, 121). */
 static const struct wl_output_listener output_listener = {
 	window_output_geometry, window_output_mode, window_output_done, window_output_scale, NULL, NULL
+};
+
+/* The screens the surface is on (KL_VERSION 121). */
+static const struct wl_surface_listener window_surface_listener = {
+	window_surface_enter, window_surface_leave, NULL, NULL
 };
 
 /* The compositor's scale for the surface of a window that follows it. */
@@ -452,8 +462,8 @@ kl_window_close(
 		wl_keyboard_destroy(window->keyboard);
 	if (window->seat != NULL)
 		wl_seat_destroy(window->seat);
-	if (window->output != NULL)
-		wl_output_destroy(window->output);
+	if (window->outputs == &window->own_outputs)
+		keiui_outputs_destroy(&window->own_outputs);
 
 	/* The surface's content type before the surface, the manager with it. */
 	if (window->content_type != NULL)
@@ -1531,7 +1541,8 @@ kl_window_desktop_place(
 
 /*
  * Reports the first screen's current mode: its size and its refresh in
- * millihertz (KL_VERSION 45).  Returns 0, or ENOENT while it is not known.
+ * millihertz (KL_VERSION 45), the first being the live one of the lowest
+ * number.  Returns 0, or ENOENT while it is not known.
  */
 int
 kl_window_output_mode(
@@ -1540,14 +1551,82 @@ kl_window_output_mode(
 	int32_t *height,
 	int32_t *refresh)
 {
+	const struct keiui_output *slot;
+	unsigned index;
+
+	/* The first screen alive. */
+	slot = NULL;
+	if (window->outputs != NULL) {
+		for (index = 0U; index < KEIUI_OUTPUTS; index++) {
+			if (window->outputs->slots[index].output != NULL) {
+				slot = &window->outputs->slots[index];
+				break;
+			}
+		}
+	}
+
 	/* Not told yet. */
-	if (window->output_width <= 0 || window->output_height <= 0)
+	if (slot == NULL || slot->mode_width <= 0 || slot->mode_height <= 0)
 		return ENOENT;
 
 	/* Succeeded: the mode. */
-	*width = window->output_width;
-	*height = window->output_height;
-	*refresh = window->output_refresh;
+	*width = slot->mode_width;
+	*height = slot->mode_height;
+	*refresh = slot->refresh;
+	return 0;
+}
+
+/*
+ * Reports the size of the screen the window is on, in the units of its
+ * options (what a program at 100 % calls a pixel), whether or not it
+ * follows the scale (KL_VERSION 121).  The screen is the last one the
+ * window entered, or the first one alive.  Returns 0, EINVAL, or ENOENT
+ * while the screen is not known.
+ */
+int
+kl_window_screen_size(
+	const struct kl_window *window,
+	int32_t *width,
+	int32_t *height)
+{
+	const struct keiui_output *slot;
+	int64_t scale120;
+	int64_t screen_width;
+	int64_t screen_height;
+	int32_t swap;
+
+	/* Somewhere to put the size. */
+	if (window == NULL || width == NULL || height == NULL)
+		return EINVAL;
+
+	/* The screen, and its mode told. */
+	slot = window_screen(window);
+	if (slot == NULL || slot->mode_width <= 0 || slot->mode_height <= 0)
+		return ENOENT;
+
+	/* A screen turned a quarter turn shows its mode's sides the other way round. */
+	screen_width = slot->mode_width;
+	screen_height = slot->mode_height;
+	if ((slot->transform & 1) != 0) {
+		swap = slot->mode_width;
+		screen_width = slot->mode_height;
+		screen_height = swap;
+	}
+
+	/* The scale: the window's own, the one the compositor prefers for it, or the screen's whole one. */
+	if (window->scale_follow) {
+		scale120 = (int64_t)window->scale120;
+	} else if (window->preferred120 != 0U) {
+		scale120 = (int64_t)window->preferred120;
+	} else {
+		scale120 = (int64_t)slot->scale * (int64_t)KEIUI_SCALE_ONE;
+		if (scale120 < (int64_t)KEIUI_SCALE_ONE)
+			scale120 = (int64_t)KEIUI_SCALE_ONE;
+	}
+
+	/* Succeeded: the size in units, rounded. */
+	*width = (int32_t)((screen_width * (int64_t)KEIUI_SCALE_ONE + scale120 / 2) / scale120);
+	*height = (int32_t)((screen_height * (int64_t)KEIUI_SCALE_ONE + scale120 / 2) / scale120);
 	return 0;
 }
 
@@ -1821,8 +1900,6 @@ int
 keiui_window_follow_scale(
 	struct kl_window *window)
 {
-	int status;
-
 	/* Once. */
 	if (window->scale_follow)
 		return 0;
@@ -1838,18 +1915,11 @@ keiui_window_follow_scale(
 	if (window->viewport == NULL)
 		return ENOMEM;
 
-	/* Its fractional scale, which tells the scale. */
-	window->fractional = wp_fractional_scale_manager_v1_get_fractional_scale(window->fractional_manager, window->surface);
+	/* Its fractional scale, which tells the scale (made with the surface, unless it was made before the window could follow). */
+	if (window->fractional == NULL)
+		window_fractional_make(window);
 	if (window->fractional == NULL) {
 		wp_viewport_destroy(window->viewport);
-		window->viewport = NULL;
-		return ENOMEM;
-	}
-	status = wp_fractional_scale_v1_add_listener(window->fractional, &fractional_listener, window);
-	if (status != 0) {
-		wp_fractional_scale_v1_destroy(window->fractional);
-		wp_viewport_destroy(window->viewport);
-		window->fractional = NULL;
 		window->viewport = NULL;
 		return ENOMEM;
 	}
@@ -1861,8 +1931,41 @@ keiui_window_follow_scale(
 	window->scale_follow = 1;
 	window_viewport_send(window);
 
+	/* The scale the compositor preferred before is taken now (it tells it once). */
+	if (window->preferred120 != 0U)
+		window_scale_take(window, window->preferred120);
+
 	/* Succeeded: the window follows the scale. */
 	return 0;
+}
+
+/*
+ * Makes the surface's fractional scale and hears it (the compositor tells
+ * the scale it prefers for the surface, which a window that does not follow
+ * it needs to tell the screen's size).  Leaves it NULL without the manager
+ * or the memory.
+ */
+static void
+window_fractional_make(
+	struct kl_window *window)
+{
+	struct wp_fractional_scale_v1 *fractional;
+	int status;
+
+	/* A compositor that tells the scale. */
+	if (window->fractional_manager == NULL || window->surface == NULL)
+		return;
+
+	/* The scale, heard. */
+	fractional = wp_fractional_scale_manager_v1_get_fractional_scale(window->fractional_manager, window->surface);
+	if (fractional == NULL)
+		return;
+	status = wp_fractional_scale_v1_add_listener(fractional, &fractional_listener, window);
+	if (status != 0) {
+		wp_fractional_scale_v1_destroy(fractional);
+		return;
+	}
+	window->fractional = fractional;
 }
 
 /*
@@ -1987,6 +2090,9 @@ window_setup(
 	/* Drawn at 100 % until the window follows the compositor's scale. */
 	window->scale120 = KEIUI_SCALE_ONE;
 	(void)window_scale_resize(window);
+
+	/* The screens it hears of are its own. */
+	window->outputs = &window->own_outputs;
 
 	/* The connection. */
 	window->display = wl_display_connect(options->display);
@@ -2245,6 +2351,9 @@ window_setup_app(
 	window->scale120 = KEIUI_SCALE_ONE;
 	(void)window_scale_resize(window);
 
+	/* The screens it hears of are the application's. */
+	window->outputs = &app->outputs;
+
 	/* The globals the application found, bound from its registry as a window of its own connection binds them. */
 	for (index = 0; index < app->global_count; index++)
 		window_global(window, app->registry, app->globals[index].name, app->globals[index].interface, app->globals[index].version);
@@ -2310,10 +2419,11 @@ window_surface(
 {
 	int status;
 
-	/* The surface. */
+	/* The surface, and the screens it enters and leaves heard. */
 	window->surface = wl_compositor_create_surface(window->compositor);
 	if (window->surface == NULL)
 		return ENOMEM;
+	(void)wl_surface_add_listener(window->surface, &window_surface_listener, window);
 
 	/* The desktop's surface instead of a window, with its token (KL_VERSION 46). */
 	if (options->role == KL_WINDOW_ROLE_DESKTOP) {
@@ -2351,6 +2461,9 @@ window_surface(
 
 	/* Server-side window decorations when the compositor supports them. */
 	window_decoration_attach(window);
+
+	/* The scale the compositor prefers for the surface, heard from the start (the window follows it later, or never). */
+	window_fractional_make(window);
 
 	/* Succeeded. */
 	return 0;
@@ -2672,12 +2785,11 @@ window_global(
 		return;
 	}
 
-	/* The first screen, whose mode an application may show (KL_VERSION 45). */
+	/* A screen, whose mode an application may show (KL_VERSION 45): a window of an application hears of the application's, a window of its own connection binds its own. */
 	match = strcmp(interface, "wl_output");
-	if (match == 0 && window->output == NULL) {
-		window->output = wl_registry_bind(registry, name, &wl_output_interface, 2U);
-		if (window->output != NULL)
-			(void)wl_output_add_listener(window->output, &output_listener, window);
+	if (match == 0) {
+		if (window->app == NULL)
+			keiui_outputs_bind(&window->own_outputs, registry, name);
 		return;
 	}
 
@@ -2692,17 +2804,26 @@ window_global(
 	}
 }
 
-/* A global going away does not matter to a window that already bound what it needs. */
+/* A screen going away leaves its slot; any other global does not matter to a window that already bound what it needs. */
 static void
 window_global_remove(
 	void *data,
 	struct wl_registry *registry,
 	uint32_t name)
 {
-	/* Nothing to do. */
-	(void)data;
+	struct kl_window *window;
+	unsigned slot;
+
+	/* Only a window of its own connection keeps screens of its own. */
 	(void)registry;
-	(void)name;
+	window = data;
+	if (window->app != NULL)
+		return;
+
+	/* The screen's slot is free, and the window is no longer on it. */
+	slot = keiui_outputs_remove(&window->own_outputs, name);
+	if (slot != KEIUI_OUTPUTS)
+		window->entered_serial[slot] = 0U;
 }
 
 /* Answers the compositor's liveness check. */
@@ -3687,7 +3808,7 @@ window_inset(
 	keiui_ui_inset_note(window->pixel_width, window->pixel_height, right, bottom, reason, window->text_cursor);
 }
 
-/* The screen's geometry: only the mode matters here. */
+/* A screen's geometry: only its transform is kept (until its done). */
 static void
 window_output_geometry(
 	void *data,
@@ -3701,8 +3822,9 @@ window_output_geometry(
 	const char *model,
 	int32_t transform)
 {
-	/* Nothing to keep. */
-	(void)data;
+	struct keiui_output *slot;
+
+	/* The transform. */
 	(void)output;
 	(void)x;
 	(void)y;
@@ -3711,10 +3833,11 @@ window_output_geometry(
 	(void)subpixel;
 	(void)make;
 	(void)model;
-	(void)transform;
+	slot = data;
+	slot->pending_transform = transform;
 }
 
-/* Keeps the screen's current mode: its size and refresh (millihertz). */
+/* Keeps a screen's current mode: its size and refresh (millihertz), until its done. */
 static void
 window_output_mode(
 	void *data,
@@ -3724,42 +3847,229 @@ window_output_mode(
 	int32_t height,
 	int32_t refresh)
 {
-	struct kl_window *window;
+	struct keiui_output *slot;
 
 	/* Only the current mode is the screen's. */
 	(void)output;
-	window = data;
+	slot = data;
 	if ((flags & WL_OUTPUT_MODE_CURRENT) == 0U)
 		return;
 
 	/* The mode. */
-	window->output_width = width;
-	window->output_height = height;
-	window->output_refresh = refresh;
+	slot->pending_width = width;
+	slot->pending_height = height;
+	slot->pending_refresh = refresh;
 }
 
-/* The end of the screen's description: the mode is already kept. */
+/* The end of a screen's description: what it told is its state now. */
 static void
 window_output_done(
 	void *data,
 	struct wl_output *output)
 {
-	/* Nothing to do. */
-	(void)data;
+	struct keiui_output *slot;
+
+	/* What the events told. */
 	(void)output;
+	slot = data;
+	slot->mode_width = slot->pending_width;
+	slot->mode_height = slot->pending_height;
+	slot->refresh = slot->pending_refresh;
+	slot->scale = slot->pending_scale;
+	slot->transform = slot->pending_transform;
 }
 
-/* The screen's scale is not used. */
+/* Keeps a screen's whole scale, until its done. */
 static void
 window_output_scale(
 	void *data,
 	struct wl_output *output,
 	int32_t factor)
 {
-	/* Nothing to keep. */
-	(void)data;
+	struct keiui_output *slot;
+
+	/* The scale. */
 	(void)output;
-	(void)factor;
+	slot = data;
+	slot->pending_scale = factor;
+}
+
+/*
+ * Binds a screen into the first free slot of a table and hears of it; a
+ * screen already bound by its name, or a table with no room, leaves it
+ * alone.
+ */
+void
+keiui_outputs_bind(
+	struct keiui_outputs *table,
+	struct wl_registry *registry,
+	uint32_t name)
+{
+	struct keiui_output *slot;
+	struct wl_output *output;
+	unsigned index;
+	int status;
+
+	/* A free slot, and no screen of the name bound already. */
+	slot = NULL;
+	for (index = 0U; index < KEIUI_OUTPUTS; index++) {
+		if (table->slots[index].output != NULL) {
+			if (table->slots[index].name == name)
+				return;
+		} else if (slot == NULL) {
+			slot = &table->slots[index];
+		}
+	}
+	if (slot == NULL)
+		return;
+
+	/* The screen, and its events heard with the slot as their data. */
+	output = wl_registry_bind(registry, name, &wl_output_interface, 2U);
+	if (output == NULL)
+		return;
+	memset(slot, 0, sizeof(*slot));
+	slot->table = table;
+	slot->name = name;
+	status = wl_output_add_listener(output, &output_listener, slot);
+	if (status != 0) {
+		wl_output_destroy(output);
+		return;
+	}
+	slot->output = output;
+}
+
+/*
+ * Frees the slot of the screen of a name, which went away.  Returns the
+ * slot's number, or KEIUI_OUTPUTS when the table held no such screen.
+ */
+unsigned
+keiui_outputs_remove(
+	struct keiui_outputs *table,
+	uint32_t name)
+{
+	struct keiui_output *slot;
+	unsigned index;
+
+	/* The slot of the name. */
+	for (index = 0U; index < KEIUI_OUTPUTS; index++) {
+		slot = &table->slots[index];
+		if (slot->output == NULL || slot->name != name)
+			continue;
+
+		/* The screen goes, and the slot is free for the next. */
+		wl_output_destroy(slot->output);
+		memset(slot, 0, sizeof(*slot));
+		slot->table = table;
+		return index;
+	}
+
+	/* None. */
+	return KEIUI_OUTPUTS;
+}
+
+/* Destroys every screen of a table. */
+void
+keiui_outputs_destroy(
+	struct keiui_outputs *table)
+{
+	struct keiui_output *slot;
+	unsigned index;
+
+	/* Each screen alive. */
+	for (index = 0U; index < KEIUI_OUTPUTS; index++) {
+		slot = &table->slots[index];
+		if (slot->output != NULL)
+			wl_output_destroy(slot->output);
+		memset(slot, 0, sizeof(*slot));
+		slot->table = table;
+	}
+}
+
+/*
+ * Chooses the screen the window is on: the one it entered last, or the
+ * first alive when it entered none.  NULL when no screen is alive.
+ */
+static const struct keiui_output *
+window_screen(
+	const struct kl_window *window)
+{
+	const struct keiui_output *slot;
+	uint64_t latest;
+	unsigned index;
+
+	/* A window that hears of no screen. */
+	if (window->outputs == NULL)
+		return NULL;
+
+	/* The last entered. */
+	slot = NULL;
+	latest = 0U;
+	for (index = 0U; index < KEIUI_OUTPUTS; index++) {
+		if (window->outputs->slots[index].output == NULL)
+			continue;
+		if (window->entered_serial[index] > latest) {
+			latest = window->entered_serial[index];
+			slot = &window->outputs->slots[index];
+		}
+	}
+	if (slot != NULL)
+		return slot;
+
+	/* None entered: the first alive. */
+	for (index = 0U; index < KEIUI_OUTPUTS; index++) {
+		if (window->outputs->slots[index].output != NULL)
+			return &window->outputs->slots[index];
+	}
+
+	/* None alive. */
+	return NULL;
+}
+
+/* The surface entered a screen: the window's last one. */
+static void
+window_surface_enter(
+	void *data,
+	struct wl_surface *surface,
+	struct wl_output *output)
+{
+	struct kl_window *window;
+	unsigned index;
+
+	/* The slot of the screen (a screen of another connection is none of the window's). */
+	(void)surface;
+	window = data;
+	if (window->outputs == NULL)
+		return;
+	for (index = 0U; index < KEIUI_OUTPUTS; index++) {
+		if (window->outputs->slots[index].output == output) {
+			window->enter_count++;
+			window->entered_serial[index] = window->enter_count;
+			return;
+		}
+	}
+}
+
+/* The surface left a screen. */
+static void
+window_surface_leave(
+	void *data,
+	struct wl_surface *surface,
+	struct wl_output *output)
+{
+	struct kl_window *window;
+	unsigned index;
+
+	/* The slot of the screen. */
+	(void)surface;
+	window = data;
+	if (window->outputs == NULL)
+		return;
+	for (index = 0U; index < KEIUI_OUTPUTS; index++) {
+		if (window->outputs->slots[index].output == output) {
+			window->entered_serial[index] = 0U;
+			return;
+		}
+	}
 }
 
 /* The desktop surface's place and size: acknowledged before any image of it, a new size heard (KL_VERSION 46). */
@@ -4138,10 +4448,11 @@ window_traced(
 }
 
 /*
- * Takes the scale the compositor gives the surface of a window that
- * follows it (120ths): a new one makes the frames another size in pixels,
- * told as KL_WINDOW_SCALE and then KL_WINDOW_RESIZE.  The logical size
- * stays, so the viewport's destination does not change.
+ * Takes the scale the compositor gives the surface (120ths): kept as the
+ * one it prefers; a window that follows it takes it, and a new one makes
+ * the frames another size in pixels, told as KL_WINDOW_SCALE and then
+ * KL_WINDOW_RESIZE.  The logical size stays, so the viewport's destination
+ * does not change.
  */
 static void
 window_scale_preferred(
@@ -4149,14 +4460,28 @@ window_scale_preferred(
 	struct wp_fractional_scale_v1 *fractional,
 	uint32_t scale)
 {
-	struct kl_window_event *event;
 	struct kl_window *window;
-	unsigned taken;
 
-	/* The same scale changes nothing. */
+	/* The scale the compositor prefers is kept, whether or not the window follows it (the screen's size is told at it). */
 	(void)fractional;
 	window = data;
-	taken = keiui_scale_taken(scale);
+	window->preferred120 = keiui_scale_taken(scale);
+
+	/* A window that does not follow the scale stays at 100 %. */
+	if (!window->scale_follow)
+		return;
+	window_scale_take(window, window->preferred120);
+}
+
+/* Takes the scale of a window that follows it (120ths) and tells the application of it. */
+static void
+window_scale_take(
+	struct kl_window *window,
+	unsigned taken)
+{
+	struct kl_window_event *event;
+
+	/* The same scale changes nothing. */
 	if (taken == window->scale120)
 		return;
 

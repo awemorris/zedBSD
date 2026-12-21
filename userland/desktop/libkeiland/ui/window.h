@@ -120,6 +120,36 @@ struct keiui_app_global {
 };
 
 /*
+ * One screen the compositor announced (window.c): its wl_output (NULL in a
+ * free slot), the global's name, its current mode (the refresh in
+ * millihertz), scale and transform, and what its events told since its
+ * last done.  The table it is in is the listener's way back, for the
+ * listener's data is the slot.
+ */
+#define KEIUI_OUTPUTS	8U
+
+struct keiui_output {
+	struct keiui_outputs *table;
+	struct wl_output *output;
+	uint32_t name;
+	int32_t mode_width;
+	int32_t mode_height;
+	int32_t refresh;
+	int32_t scale;
+	int32_t transform;
+	int32_t pending_width;
+	int32_t pending_height;
+	int32_t pending_refresh;
+	int32_t pending_scale;
+	int32_t pending_transform;
+};
+
+/* The screens one connection hears of; a slot that went away is free for the next. */
+struct keiui_outputs {
+	struct keiui_output slots[KEIUI_OUTPUTS];
+};
+
+/*
  * One application (app.c, WS131 p015), from kl_app_open to kl_app_close:
  * its connection and the one registry, the globals it announced, the
  * app_id its windows get, its windows, the events queued (a ring), the
@@ -143,6 +173,9 @@ struct kl_app {
 	struct keiui_app_global globals[KEIUI_APP_GLOBALS];
 	unsigned global_count;
 	char *application;
+
+	/* The screens, bound once for all its windows. */
+	struct keiui_outputs outputs;
 
 	/* The windows, a list through their app_next. */
 	struct kl_window *windows;
@@ -383,11 +416,17 @@ struct kl_window {
 	uint32_t configure_taken_serial;
 	uint32_t configure_taken_sizes;
 
-	/* The first screen and its current mode (KL_VERSION 45; 0 while unknown; the refresh in millihertz). */
-	struct wl_output *output;
-	int32_t output_width;
-	int32_t output_height;
-	int32_t output_refresh;
+	/*
+	 * The screens (KL_VERSION 45, 121): the table this window hears of
+	 * (the application's, or own_outputs for a window of its own
+	 * connection; NULL for a window that hears of none), the serial of the
+	 * last time the window entered each (0: not on it) and the count that
+	 * numbers them.
+	 */
+	struct keiui_outputs own_outputs;
+	struct keiui_outputs *outputs;
+	uint64_t entered_serial[KEIUI_OUTPUTS];
+	uint64_t enter_count;
 
 	/*
 	 * The pointer's place, the modifiers held (KL_MOD_*), the serial of
@@ -693,6 +732,7 @@ struct kl_window {
 	struct wp_fractional_scale_v1 *fractional;
 	int scale_follow;
 	unsigned scale120;
+	unsigned preferred120;
 	uint32_t pixel_width;
 	uint32_t pixel_height;
 	uint32_t viewport_width;
@@ -729,6 +769,11 @@ void keiui_instance_taken(struct kl_app_event *event);
 void keiui_instances_unbind(struct kl_app *app);
 int keiui_window_post_input(struct kl_window *window, uint32_t code, void *data);
 struct kl_menu_service *keiui_app_menu_service(struct kl_app *app);
+
+/* The screens of a connection (window.c): one bound into a table, one that went away (its slot, or KEIUI_OUTPUTS for none) and every one destroyed. */
+void keiui_outputs_bind(struct keiui_outputs *table, struct wl_registry *registry, uint32_t name);
+unsigned keiui_outputs_remove(struct keiui_outputs *table, uint32_t name);
+void keiui_outputs_destroy(struct keiui_outputs *table);
 
 /* A window of an application (window.c). */
 struct kl_window *keiui_window_open_app(struct kl_app *app, const struct kl_window_options *options);
