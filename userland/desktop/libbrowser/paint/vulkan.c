@@ -1244,6 +1244,9 @@ gpu_pipeline(
 	if (error != VK_SUCCESS)
 		return error;
 
+	/* The pipelines made are counted. */
+	wb_stats_add(WB_STAT_GPU_PIPELINE_COUNT, 2);
+
 	/* Succeeded: the pipeline. */
 	return VK_SUCCESS;
 }
@@ -1500,8 +1503,12 @@ gpu_stage_group(
 	struct img_bitmap image;
 	layout_unit group_scroll;
 	uint64_t hash;
+	int64_t started;
 	size_t index;
 	int status;
+
+	/* The time of the whole staging of the group is counted. */
+	started = wb_stats_now_us();
 
 	/* The group's items see the same video pictures as the page does; there is no layer hole in a group. */
 	memset(&inner, 0, sizeof(inner));
@@ -1518,12 +1525,19 @@ gpu_stage_group(
 	if (status == ENOMEM) {
 		/* No memory to draw it apart: the caller stages its items as they are (a backdrop is left out). */
 		*skipped = 1;
+		wb_stats_add(WB_STAT_GPU_GROUP_US, wb_stats_now_us() - started);
 		return 0;
 	}
 	if (status != 0)
 		return status;
-	if (picture.width == 0)
+	if (picture.width == 0) {
+		wb_stats_add(WB_STAT_GPU_GROUP_US, wb_stats_now_us() - started);
 		return 0;
+	}
+
+	/* A picture the CPU drew is counted, with its pixels. */
+	wb_stats_add(WB_STAT_GPU_GROUP_COUNT, 1);
+	wb_stats_add(WB_STAT_GPU_GROUP_PIXELS, (int64_t)picture.width * (int64_t)picture.height);
 
 	/* Its serial: the one of the same pixels in an earlier frame, or a new one. */
 	hash = gpu_group_hash(picture.pixels, (size_t)picture.width * (size_t)picture.height);
@@ -1569,6 +1583,7 @@ gpu_stage_group(
 
 	/* The atlas holds a copy of the texels already. */
 	free(picture.pixels);
+	wb_stats_add(WB_STAT_GPU_GROUP_US, wb_stats_now_us() - started);
 	return status;
 }
 
@@ -1690,6 +1705,7 @@ gpu_stage_text(
 {
 	struct gpu_instance instance;
 	struct text_glyph glyph;
+	int64_t started;
 	uint32_t atlas_x;
 	uint32_t atlas_y;
 	int baseline;
@@ -1756,12 +1772,14 @@ gpu_stage_text(
 			continue;
 
 		/* Its bitmap and its place in the atlas, only for a glyph inside the clip; a glyph the full atlas cannot take is left out of this frame. */
+		started = wb_stats_now_us();
 		error = text_glyph(text, &item->font, item->glyphs[index].code_point, 1, &glyph);
 		if (error != 0)
 			return error;
 		if (glyph.bitmap == NULL)
 			continue;
 		placed = gpu_place(gpu, &glyph, &atlas_x, &atlas_y);
+		wb_stats_add(WB_STAT_GPU_GLYPH_US, wb_stats_now_us() - started);
 		if (!placed)
 			continue;
 
@@ -1803,7 +1821,7 @@ gpu_place(
 {
 	struct paint_gpu_slot *slot;
 	const uint8_t *source;
-	uint8_t *target;
+	uint32_t *target;
 	uint32_t width;
 	uint32_t height;
 	uint32_t left;
@@ -1839,9 +1857,9 @@ gpu_place(
 	wb_stats_add(WB_STAT_GPU_ATLAS_UPLOAD_BYTES, (int64_t)width * (int64_t)height * 4);
 	for (row = 0U; row < height; row++) {
 		source = glyph->bitmap + (size_t)row * width;
-		target = gpu->atlas_map + (size_t)(top + row) * gpu->atlas_pitch + (size_t)left * 4U;
+		target = (uint32_t *)(void *)(gpu->atlas_map + (size_t)(top + row) * gpu->atlas_pitch + (size_t)left * 4U);
 		for (column = 0U; column < width; column++)
-			memset(target + (size_t)column * 4U, source[column], 4U);
+			target[column] = (uint32_t)source[column] * 0x01010101U;
 	}
 
 	/* Records the place. */
