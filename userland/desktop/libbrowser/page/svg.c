@@ -18,8 +18,10 @@
  * gradient fill by its first stop.  The root element's fill, stroke and color
  * come from the page's CSS (which also reads the root's attributes), and
  * currentColor is the element's color.  Clip paths are drawn; masks and
- * filters are not, and the style sheets' rules do not reach the svg's own
- * descendants (only the HTML inside a <foreignObject> is styled by them).
+ * filters are not.  The style sheets' rules reach the svg's descendants (their
+ * color, fill, stroke, opacity, display, font-size and font-weight) and the
+ * HTML inside a <foreignObject>; an element drawn for a <use> is styled as the
+ * use's copy of it.
  *
  * <text> draws its characters (and those of its <tspan> and <a> children) as
  * the outlines of the page's fonts' glyphs, filled and stroked as a shape is:
@@ -224,7 +226,7 @@ struct svg_run {
 	unsigned long layer_pixels;
 	/* The opacity layers being drawn. */
 	int fades;
-	/* What styles the HTML inside a <foreignObject>: the page's engine, the root's own style and the root (all NULL when the picture has none). */
+	/* What styles the HTML inside a <foreignObject> and the SVG elements: the page's engine, the root's own style and the root (all NULL when the picture has none). */
 	struct css_engine *css;
 	const struct css_style *root_style;
 	const struct dom_element *root;
@@ -3626,8 +3628,8 @@ svg_draw_foreign_block(
 }
 
 /*
- * Works out a digest of what the page's style gives the HTML inside the
- * svg's <foreignObject> elements (what its picture depends on besides the
+ * Works out a digest of what the page's style gives the SVG elements and the HTML
+ * inside the svg's <foreignObject> elements (the computed values drawn; what its picture depends on besides the
  * svg's own markup and paint); 0 when the picture has none or no engine.
  * The digest follows the values drawn (colors, sizes, the gradients' own
  * content), never an address, so a style that changed gives another digest.

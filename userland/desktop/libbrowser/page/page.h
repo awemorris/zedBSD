@@ -943,7 +943,7 @@ struct page_svg_paint {
 	uint32_t stroke;
 	int fill_kind;
 	int stroke_kind;
-	/* The engine and the svg element's own style: the HTML inside a <foreignObject> is styled by them (both NULL for none). */
+	/* The engine and the svg element's own style: the SVG elements inside and the HTML inside a <foreignObject> are styled by them (both NULL for none). */
 	struct css_engine *css;
 	const struct css_style *style;
 	/* The font the svg's text inherits (its size, weight, whether it is monospace; 0 for the defaults) and the fonts it is drawn with (NULL: text is not drawn). */
