@@ -58,12 +58,16 @@ static struct dom_node *character_data_create(struct dom_document *document, int
 static int node_set_attribute(struct dom_element *element, struct vm_string *name, struct vm_string *value, int *committed);
 static int node_attribute_notify(struct dom_element *element, struct vm_string *name, int ns, struct vm_string *namespace_uri, struct vm_string *old_value);
 static void node_attribute_changed(struct dom_element *element, int ns, const struct vm_string *name, const struct vm_string *old_value);
+static void node_keep(struct dom_document *document, const struct dom_node *parent, struct dom_node *child);
+
+/* The most subtrees a document keeps for the layouts made before (more are lost: kept_lost). */
+#define NODE_KEPT_MAX 4096U
 
 /*
- * The last detach stamp given (dom_document's detach_stamp).  It only increases (the first is 1), for the life of
- * the program; any thread takes one with an atomic increment.
+ * The serial of the last node taken out of any document's tree, and of the last loss of kept subtrees.  It only
+ * increases, for the life of the program; any thread takes one with an atomic increment.
  */
-static uint64_t node_detach_stamps;
+static uint64_t node_detach_serial;
 
 /*
  * Makes an empty document in a heap, in no-quirks mode.
@@ -83,7 +87,6 @@ dom_document_create(
 	document->node.type = DOM_DOCUMENT;
 	document->node.document = document;
 	document->heap = heap;
-	document->detach_stamp = portable_atomic_add_fetch(&node_detach_stamps, 1U, PORTABLE_RELAXED);
 	document->quirks = DOM_NO_QUIRKS;
 	document->content = DOM_CONTENT_HTML;
 	document->character_set = 0;
@@ -428,8 +431,9 @@ dom_remove(
 	if (parent == NULL)
 		return;
 
-	/* A layout made before has a node that may go now. */
-	child->document->detach_stamp = portable_atomic_add_fetch(&node_detach_stamps, 1U, PORTABLE_RELAXED);
+	/* A layout made before may hold it: the document keeps it while asked to. */
+	if (parent->document->keep_removed)
+		node_keep(parent->document, parent, child);
 
 	/* A node taken out of a template's contents stays of their inert document. */
 	if (dom_template_inert(parent))
@@ -473,6 +477,86 @@ dom_remove(
 
 	/* The slots the node leaves or holds are assigned again. */
 	dom_slots_removed(parent, child);
+}
+
+/*
+ * Keeps a node a parent loses for the layouts made before, when one may hold it: the parent is in the document's
+ * trees, or in a subtree the document keeps.  More than the document may keep are lost (kept_lost).
+ */
+static void
+node_keep(
+	struct dom_document *document,
+	const struct dom_node *parent,
+	struct dom_node *child)
+{
+	const struct dom_node *walk;
+	struct dom_kept *grown;
+	size_t room;
+
+	/* Up the shadow-including ancestors, to the document or a kept subtree. */
+	walk = parent;
+	while (walk != NULL && (walk->flags & DOM_NODE_KEPT) == 0U && walk != &document->node) {
+		if (walk->parent != NULL)
+			walk = walk->parent;
+		else
+			walk = dom_shadow_of(walk) != NULL ? &dom_shadow_of(walk)->host->node : NULL;
+	}
+	if (walk == NULL)
+		return;
+
+	/* Room for one more; none left loses them all (the layouts begun before are no longer read). */
+	if (document->kept_count == document->kept_room) {
+		room = document->kept_room != 0 ? document->kept_room * 2U : 16U;
+		grown = NULL;
+		if (room <= NODE_KEPT_MAX)
+			grown = realloc(document->kept, room * sizeof(*grown));
+		if (grown == NULL) {
+			document->kept_count = 0;
+			document->kept_lost = portable_atomic_add_fetch(&node_detach_serial, 1U, PORTABLE_RELAXED);
+			return;
+		}
+		document->kept = grown;
+		document->kept_room = room;
+	}
+	document->kept[document->kept_count].node = child;
+	document->kept[document->kept_count].serial = portable_atomic_add_fetch(&node_detach_serial, 1U, PORTABLE_RELAXED);
+	document->kept_count++;
+	child->flags |= DOM_NODE_KEPT;
+}
+
+/* The serial of the last node any document kept or lost (a layout begun now holds none taken out later). */
+uint64_t
+dom_detach_serial(void)
+{
+	return portable_atomic_load(&node_detach_serial, PORTABLE_RELAXED);
+}
+
+/* Keeps the subtrees taken out of a document's trees from now on (on), or stops and lets all it kept go (off). */
+void
+dom_keep_removed(
+	struct dom_document *document,
+	int on)
+{
+	document->keep_removed = on;
+	if (!on)
+		document->kept_count = 0;
+}
+
+/* Lets go of the subtrees a document kept that went out at a serial or before it. */
+void
+dom_kept_release(
+	struct dom_document *document,
+	uint64_t serial)
+{
+	size_t index;
+
+	index = 0;
+	while (index < document->kept_count && document->kept[index].serial <= serial)
+		index++;
+	if (index == 0)
+		return;
+	memmove(document->kept, document->kept + index, (document->kept_count - index) * sizeof(*document->kept));
+	document->kept_count -= index;
 }
 
 /*
@@ -1243,6 +1327,8 @@ document_finalize(
 	document = (struct dom_document *)cell;
 	dom_removal_release(document);
 	dom_lookup_release(document);
+	free(document->kept);
+	document->kept = NULL;
 
 	/* Succeeded: this Document no longer owns a removal registry. */
 	return;
@@ -1309,6 +1395,7 @@ node_trace(
 	struct vm_cell *cell)
 {
 	struct dom_node *node;
+	size_t index;
 
 	/* Marks the script's object for the node and its listeners. */
 	node = (struct dom_node *)cell;
@@ -1336,6 +1423,10 @@ node_trace(
 
 	/* Script-created Documents retain cached binding objects without raw Window owners. */
 	if (node->type == DOM_DOCUMENT) {
+		/* The subtrees it keeps for the layouts made before. */
+		for (index = 0; index < node->document->kept_count; index++)
+			vm_heap_mark(heap, &node->document->kept[index].node->cell);
+
 		/* Loaded metadata survives with any node retaining its owning Document. */
 		if (node->document->resource_url != NULL)
 			vm_heap_mark(heap, &node->document->resource_url->cell);

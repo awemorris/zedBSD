@@ -36,6 +36,9 @@
 /* A script moved the node into a template's contents, or took it out of them, whose inert document it stays of until it moves out again: a script element runs no more there. */
 #define DOM_NODE_TEMPLATE_INERT 0x0010U
 
+/* The node went into its document's list of kept subtrees once (dom_keep_removed); a mark left after it was let go only keeps more. */
+#define DOM_NODE_KEPT 0x0020U
+
 /*
  * The kinds of node, numbered as the DOM's nodeType numbers them.
  */
@@ -593,6 +596,12 @@ struct dom_doctype {
 	struct vm_string *system_id;
 };
 
+/* A subtree taken out of a document's trees that the document keeps, and the serial it went at (dom_detach_serial). */
+struct dom_kept {
+	struct dom_node *node;
+	uint64_t serial;
+};
+
 /*
  * A document: the root of a tree, the heap its nodes live in and its mode.
  *
@@ -687,11 +696,16 @@ struct dom_document {
 	uint32_t shape_generation;
 	uint32_t listed_generation;
 	/*
-	 * A number no other document has had, nor this one before: taken when the document is made and each time a
-	 * node is taken out of one of its trees (dom_remove), from a count of the whole program.  While it stays, every
-	 * node a layout of the document was made of under it is still in the document's trees, so none was collected.
+	 * While keep_removed is set (dom_keep_removed), the subtrees taken out of the document's trees that a layout
+	 * made before may hold (taken out of the document, or out of a subtree kept), oldest first: the document keeps
+	 * them alive, as a layout keeps no node alive.  kept_lost is the serial at which some could not be kept (too
+	 * many, or no memory): a layout begun before it may hold nodes that are gone.
 	 */
-	uint64_t detach_stamp;
+	struct dom_kept *kept;
+	size_t kept_count;
+	size_t kept_room;
+	uint64_t kept_lost;
+	int keep_removed;
 	/* Grows only when what the lookup tables below hold may change: a subtree that goes in or out holds an HTML iframe or object or an element with a non-empty id, an attribute named id changes, or the whole document changes.  It is not a generation of the tree's shape in general: a child going in or out without those does not grow it. */
 	uint32_t tree_generation;
 	/* Grows when what an SVG reference by id (a <use>, a clip-path, a url(#id) paint) draws may change: an SVG element with an id goes in or out, an SVG element's id changes, or a node under an SVG element with an id changes (change.c). */
@@ -922,6 +936,9 @@ int dom_adopt(struct dom_document *document, struct dom_node *node);
 void dom_append_child(struct dom_node *parent, struct dom_node *child);
 void dom_insert_before(struct dom_node *parent, struct dom_node *child, struct dom_node *reference);
 void dom_remove(struct dom_node *child);
+uint64_t dom_detach_serial(void);
+void dom_keep_removed(struct dom_document *document, int on);
+void dom_kept_release(struct dom_document *document, uint64_t serial);
 int dom_text_append(struct dom_node *node, const uint16_t *units, size_t length);
 int dom_element_add_attribute(struct dom_element *element, int ns, struct vm_string *prefix, struct vm_string *name, struct vm_string *value);
 struct dom_attribute *dom_element_find_attribute(const struct dom_element *element, int ns, const struct vm_string *name);

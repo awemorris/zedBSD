@@ -64,7 +64,11 @@ struct frame_cache_entry {
 	struct layout_transition transition;
 	int on;
 	unsigned generation;
-	/* The detach stamp the frame's document had when the frame was begun (frame_cache_tree). */
+	/*
+	 * The document the frame was made of (a root of the page's heap, as the frame's tree keeps no node alive) and
+	 * the detach serial when it was begun: the document keeps what is taken out of it later (frame_cache_settle).
+	 */
+	struct dom_document *document;
 	uint64_t stamp;
 };
 
@@ -83,6 +87,7 @@ frame_cache_at(
 	return *(struct frame_cache_entry **)wb_vector_at(&page->frame_cache, index);
 }
 
+static void frame_cache_settle(struct page *page, struct dom_document *document);
 static void frame_load_release(struct frame_load *load);
 static void frame_load_done(void *context, struct net_request *request);
 static int frame_load_drain(struct page *page, int error);
@@ -599,6 +604,9 @@ page_frames_release(
 	for (index = 0; index < page->frame_cache.count; index++) {
 		paint_frame_release(frame_cache_at(page, index)->frame);
 		layout_transition_release(&frame_cache_at(page, index)->transition);
+		if (frame_cache_at(page, index)->document != NULL)
+			dom_keep_removed(frame_cache_at(page, index)->document, 0);
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&frame_cache_at(page, index)->document);
 		free(frame_cache_at(page, index));
 	}
 	wb_vector_release(&page->frame_cache);
@@ -3459,14 +3467,26 @@ page_frames_prune(
 	}
 	wb_vector_release(&boxes);
 
-	/* The others go (all stay when memory ran out); the ones that stay keep their order. */
+	/* The others go (all stay when memory ran out), with what their documents kept for them; the ones that stay keep their order. */
 	if (error == 0) {
-		kept = 0;
 		for (index = 0; index < count; index++) {
 			entry = frame_cache_at(page, index);
 			if (!live[index]) {
 				paint_frame_release(entry->frame);
+				entry->frame = NULL;
+			}
+		}
+		for (index = 0; index < count; index++) {
+			entry = frame_cache_at(page, index);
+			if (!live[index])
+				frame_cache_settle(page, entry->document);
+		}
+		kept = 0;
+		for (index = 0; index < count; index++) {
+			entry = frame_cache_at(page, index);
+			if (!live[index]) {
 				layout_transition_release(&entry->transition);
+				vm_heap_remove_root(page->heap, (struct vm_cell **)&entry->document);
 				free(entry);
 				continue;
 			}
@@ -3483,8 +3503,9 @@ page_frames_prune(
 
 /*
  * Gives the tree of the frame an entry keeps when its nodes may be read: the frame was made of the document the
- * iframe shows now, and no node was taken out of that document since it was begun (NULL otherwise, as for a frame
- * not painted yet).  A tree keeps no node alive, and a held frame is kept while its document changes.
+ * iframe shows now, and that document kept every subtree taken out of it since the frame was begun (NULL otherwise,
+ * as for a frame not painted yet).  Its nodes are then in the document or in what it keeps, so alive, though some
+ * may be out of the document now (as for the page's own layout between a script and the next layout).
  */
 static struct layout_tree *
 frame_cache_tree(
@@ -3493,12 +3514,45 @@ frame_cache_tree(
 {
 	struct bind_window *window;
 
-	if (entry == NULL || entry->frame == NULL || entry->frame->tree == NULL)
+	if (entry == NULL || entry->frame == NULL || entry->frame->tree == NULL || entry->document == NULL)
 		return NULL;
 	window = bind_frame_child(&element->node);
-	if (window == NULL || window->detached || window->document == NULL || window->document->detach_stamp != entry->stamp)
+	if (window == NULL || window->detached || window->document != entry->document || entry->document->kept_lost > entry->stamp)
 		return NULL;
 	return entry->frame->tree;
+}
+
+/*
+ * Tells a document to keep what is taken out of it for as long as a frame the page keeps of it was begun before
+ * (the oldest such frame's serial), or to stop when the page keeps none of it that may be read (one begun before
+ * the document lost what it kept is not read again).
+ */
+static void
+frame_cache_settle(
+	struct page *page,
+	struct dom_document *document)
+{
+	struct frame_cache_entry *entry;
+	uint64_t oldest;
+	size_t index;
+	int kept;
+
+	if (document == NULL)
+		return;
+	kept = 0;
+	oldest = UINT64_MAX;
+	for (index = 0; index < page->frame_cache.count; index++) {
+		entry = frame_cache_at(page, index);
+		if (entry->frame == NULL || entry->document != document || entry->stamp < document->kept_lost)
+			continue;
+		kept = 1;
+		if (entry->stamp < oldest)
+			oldest = entry->stamp;
+	}
+	if (!kept)
+		dom_keep_removed(document, 0);
+	else
+		dom_kept_release(document, oldest);
 }
 
 /* Finds the entry the page keeps for an iframe, making an empty one when it has none (NULL when memory runs out). */
@@ -3516,7 +3570,12 @@ frame_cache_get(
 	if (entry == NULL)
 		return NULL;
 	entry->element = element;
+	if (vm_heap_add_root(page->heap, (struct vm_cell **)&entry->document) != 0) {
+		free(entry);
+		return NULL;
+	}
 	if (wb_vector_push(&page->frame_cache, &entry) != 0) {
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&entry->document);
 		free(entry);
 		return NULL;
 	}
@@ -3616,21 +3675,19 @@ frame_make_held(
 	layout_unit width,
 	layout_unit height,
 	float zoom,
+	struct dom_document *document,
+	uint64_t stamp,
+	struct dom_document **old,
 	struct paint_frame **out)
 {
 	struct layout_tree *tree;
 	struct paint_frame *frame;
 	struct frame_cache_entry *entry;
 	struct bind_window *window;
-	uint64_t stamp;
 	int status;
 
-	/* The document's stamp before it is laid out: a node a script the lends let run takes out changes it. */
 	*out = NULL;
-	stamp = 0;
-	window = bind_frame_child(&element->node);
-	if (window != NULL && !window->detached && window->document != NULL)
-		stamp = window->document->detach_stamp;
+	*old = NULL;
 	entry = frame_cache_get(page, element);
 	status = frame_tree(page, element, width, height, zoom, entry != NULL && entry->on ? &entry->transition : NULL, &tree);
 	if (status != 0 || tree == NULL)
@@ -3664,6 +3721,8 @@ frame_make_held(
 		portable_atomic_fetch_add(&frame->refs, 1U, PORTABLE_RELAXED);
 		paint_frame_release(entry->frame);
 		entry->frame = frame;
+		*old = entry->document;
+		entry->document = document;
 		entry->stamp = stamp;
 	}
 	*out = frame;
@@ -3680,11 +3739,32 @@ frame_make(
 	float zoom,
 	struct paint_frame **out)
 {
+	struct bind_window *window;
+	struct dom_document *document;
+	struct dom_document *old;
+	uint64_t stamp;
 	int status;
 
+	/*
+	 * The document keeps what is taken out of it from before the frame is begun (a script the lends let run may
+	 * take nodes out of it), unless it is of another heap: then the frame is not read (frame_cache_tree).
+	 */
+	document = NULL;
+	window = bind_frame_child(&element->node);
+	if (window != NULL && !window->detached && window->document != NULL && window->document->heap == page->heap) {
+		document = window->document;
+		dom_keep_removed(document, 1);
+	}
+	stamp = dom_detach_serial();
+
 	page->frame_cache_busy++;
-	status = frame_make_held(page, element, width, height, zoom, out);
+	status = frame_make_held(page, element, width, height, zoom, document, stamp, &old, out);
 	page->frame_cache_busy--;
+
+	/* What the frames the page keeps no longer need goes. */
+	frame_cache_settle(page, document);
+	if (old != document)
+		frame_cache_settle(page, old);
 	return status;
 }
 
@@ -4526,6 +4606,8 @@ frame_view_transition_held(
 			if (entry->transition.show) {
 				paint_frame_release(entry->frame);
 				entry->frame = NULL;
+				frame_cache_settle(page, entry->document);
+				entry->document = NULL;
 			}
 			layout_transition_release(&entry->transition);
 			entry->on = 0;
