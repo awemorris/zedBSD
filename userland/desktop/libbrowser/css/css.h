@@ -1180,6 +1180,24 @@ struct css_style {
 	uint32_t stroke_color;
 	int fill_kind;
 	int stroke_kind;
+	/*
+	 * The paint server of fill and stroke (inherited): the atom of the url() as written, or NULL for none; when it is set, the kind and
+	 * the color above are its fallback.  The SVG properties that go with them (all inherited): the opacities, the stroke's width and
+	 * miter limit, the line cap (0 butt, 1 round, 2 square), the line join (0 miter, 1 round, 2 bevel), the fill rule (0 nonzero, 1
+	 * evenodd), the text anchor (0 start, 1 middle, 2 end) and the dominant baseline (0 auto, 1 alphabetic, 2 middle, 3 central, 4
+	 * hanging, 5 mathematical, 6 ideographic, 7 text-before-edge, 8 text-after-edge).
+	 */
+	float fill_opacity;
+	float stroke_opacity;
+	struct css_length stroke_width;
+	float stroke_miterlimit;
+	int stroke_linecap;
+	int stroke_linejoin;
+	int fill_rule;
+	int text_anchor;
+	int dominant_baseline;
+	struct vm_string *fill_url;
+	struct vm_string *stroke_url;
 	/* One inherited sharp text shadow; blur and lists are added by a later phase. */
 	struct css_shadow text_shadow;
 	int text_shadow_set;
