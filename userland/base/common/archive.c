@@ -32,7 +32,10 @@ static int special_field(const char *field, const char *name);
 static char *gnu_name(const unsigned char *table, size_t table_size, uint64_t offset);
 static int append_member(struct archive_file *archive, struct archive_member *member);
 static int write_all(int fd, const void *buffer, size_t size);
-static int write_member(int fd, const struct archive_member *member);
+static int write_member(int fd, const struct archive_member *member, size_t name_offset);
+static int needs_name_table(const struct archive_member *member);
+static void fill_name_table(const struct archive_file *archive, unsigned char *table);
+static int write_name_table(int fd, const unsigned char *table, size_t size);
 static int put_field(char *field, size_t width, uint64_t value, unsigned base);
 
 /*
@@ -299,12 +302,17 @@ archive_write_atomic(
 {
 	size_t i_index_for;
 	char *temporary;
+	unsigned char *table;
+	size_t table_size;
+	size_t name_offset;
 	size_t length;
+	int table_written;
 	int fd;
 	int saved;
 
 	length = strlen(path);
 	fd = -1;
+	table = NULL;
 
 	/* Checks the current data length. */
 	if (length > SIZE_MAX - 16) {
@@ -329,11 +337,36 @@ archive_write_atomic(
 	if (fchmod(fd, 0666) || write_all(fd, ARCHIVE_MAGIC, 8))
 		goto fail;
 
+	/* Lays out the long names, which are kept in one table of the archive. */
+	table_size = archive_name_table_size(archive);
+	if (table_size == SIZE_MAX) {
+		errno = EOVERFLOW;
+		goto fail;
+	}
+	if (table_size) {
+		table = malloc(table_size);
+		if (!table)
+			goto fail;
+		fill_name_table(archive, table);
+	}
+	table_written = 0;
+	name_offset = 0;
+
 	/* Process each remaining element. */
 	for (i_index_for = 0; i_index_for < archive->count; i_index_for++) {
+		/* The name table follows the symbol index, before the first ordinary member. */
+		if (table_size && !table_written &&
+		    !archive->members[i_index_for].special) {
+			if (write_name_table(fd, table, table_size))
+				goto fail;
+			table_written = 1;
+		}
+
 		/* Handles a failed write member operation. */
-		if (write_member(fd, &archive->members[i_index_for]))
+		if (write_member(fd, &archive->members[i_index_for], name_offset))
 			goto fail;
+		if (needs_name_table(&archive->members[i_index_for]))
+			name_offset += strlen(archive->members[i_index_for].name) + 2U;
 	}
 
 	/* Handles the fsync condition. */
@@ -347,6 +380,7 @@ archive_write_atomic(
 	if (rename(temporary, path))
 		goto fail;
 	free(temporary);
+	free(table);
 
 	/* Reports successful completion. */
 	return 0;
@@ -358,6 +392,7 @@ fail:
 		close(fd);
 	unlink(temporary);
 	free(temporary);
+	free(table);
 	errno = saved;
 
 	/* Reports operation failure. */
@@ -442,17 +477,6 @@ parse_number(
 	*value = result;
 	/* Reports successful completion. */
 	return 0;
-}
-
-/* Gives the stored length of an extended name, padded to an even length. */
-size_t
-archive_stored_name_length(
-	size_t name_length)
-{
-	/* An odd length gets one NUL byte, so the contents start on an even offset. */
-	if (name_length == SIZE_MAX)
-		return SIZE_MAX;
-	return name_length + (name_length & 1U);
 }
 
 /* Supports the copy name operation. */
@@ -595,55 +619,161 @@ write_all(
 	return 0;
 }
 
+/* Tells whether the name of a member is kept in the name table. */
+static int
+needs_name_table(
+	const struct archive_member *member)
+{
+	/* A special member has its own header name. */
+	if (member->special)
+		return 0;
+
+	/* A name that does not fit the 16-byte field with its slash, or has a slash or a space. */
+	return strlen(member->name) > 15 || strchr(member->name, '/') != NULL ||
+	       strchr(member->name, ' ') != NULL;
+}
+
+/*
+ * Gives the size of the name table of an archive, or 0 when no name needs it.
+ *
+ * The table is the contents of the "//" member: each long name, then a slash
+ * and a newline.  The caller that builds a symbol index needs the size to
+ * place the members.
+ */
+size_t
+archive_name_table_size(
+	const struct archive_file *archive)
+{
+	size_t i;
+	size_t length;
+	size_t size;
+
+	size = 0;
+	for (i = 0; i < archive->count; i++) {
+		if (!needs_name_table(&archive->members[i]))
+			continue;
+		length = strlen(archive->members[i].name);
+		if (length > SIZE_MAX - 2U || size > SIZE_MAX - length - 2U)
+			return SIZE_MAX;
+		size += length + 2U;
+	}
+
+	/* Reports the size of the table. */
+	return size;
+}
+
+/* Fills the name table; its size is given by archive_name_table_size. */
+static void
+fill_name_table(
+	const struct archive_file *archive,
+	unsigned char *table)
+{
+	size_t i;
+	size_t length;
+	size_t size;
+
+	size = 0;
+	for (i = 0; i < archive->count; i++) {
+		if (!needs_name_table(&archive->members[i]))
+			continue;
+		length = strlen(archive->members[i].name);
+		memcpy(table + size, archive->members[i].name, length);
+		table[size + length] = '/';
+		table[size + length + 1U] = '\n';
+		size += length + 2U;
+	}
+}
+
+/* Writes the "//" member that holds the name table. */
+static int
+write_name_table(
+	int fd,
+	const unsigned char *table,
+	size_t size)
+{
+	char header[ARCHIVE_HEADER_SIZE];
+
+	memset(header, ' ', sizeof(header));
+	memcpy(header, "//", 2);
+	if (put_field(header + 16, 12, 0, 10) ||
+	    put_field(header + 28, 6, 0, 10) ||
+	    put_field(header + 34, 6, 0, 10) ||
+	    put_field(header + 40, 8, 0, 8) ||
+	    put_field(header + 48, 10, size, 10)) {
+		errno = EOVERFLOW;
+		return -1;
+	}
+	header[58] = '`';
+	header[59] = '\n';
+
+	/* The contents are followed by a newline when their size is odd. */
+	if (write_all(fd, header, sizeof(header)) ||
+	    write_all(fd, table, size) ||
+	    ((size & 1) && write_all(fd, "\n", 1)))
+		return -1;
+
+	/* Reports successful completion. */
+	return 0;
+}
+
+/*
+ * Removes the members that are an index or a name table.
+ *
+ * An index describes the old layout and the name table is written again from
+ * the names of the members, so the callers that rewrite an archive drop them.
+ */
+void
+archive_drop_special_members(
+	struct archive_file *archive)
+{
+	size_t index;
+
+	/* Visits every member; the ones behind a removed member move up. */
+	index = 0;
+	while (index < archive->count) {
+		if (archive->members[index].special) {
+			free(archive->members[index].name);
+			free(archive->members[index].data);
+			memmove(archive->members + index,
+				archive->members + index + 1,
+				(archive->count - index - 1U) * sizeof(*archive->members));
+			archive->count--;
+		} else {
+			index++;
+		}
+	}
+}
+
 /* Supports the write member operation. */
 static int
 write_member(
 	int fd,
-	const struct archive_member *member)
+	const struct archive_member *member,
+	size_t name_offset)
 {
 	char header[ARCHIVE_HEADER_SIZE];
-	size_t name_size;
 	size_t name_length;
-	size_t padded_length;
-	uint64_t stored_size;
-	int extended;
-	int extended_name_length;
+	int length;
 
-	name_size = 0;
-	padded_length = 0;
 	name_length = strlen(member->name);
-	stored_size = member->size;
-	extended = name_length > 15 || strchr(member->name, ' ');
-
 	memset(header, ' ', sizeof(header));
 
 	/* Handles the member condition. */
-	if (member->special && name_length <= 16) {
+	if (member->special) {
+		/* An index keeps its own name in the header. */
+		if (name_length > 16) {
+			errno = EINVAL;
+			return -1;
+		}
 		memcpy(header, member->name, name_length);
-	} else if (extended) {
-		padded_length = archive_stored_name_length(name_length);
-
-		/* Handles a name length that overflows once padded. */
-		if (padded_length < name_length) {
+	} else if (needs_name_table(member)) {
+		/* The header names the offset of the name in the name table. */
+		length = snprintf(header, 16, "/%zu", name_offset);
+		if (length < 0 || length > 15) {
 			errno = EOVERFLOW;
-
-			/* Reports operation failure. */
 			return -1;
 		}
-		extended_name_length = snprintf(header, 16, "#1/%zu", padded_length);
-
-		/* Handles the extended name length condition. */
-		if (extended_name_length < 0 || extended_name_length > 15 ||
-		    stored_size > SIZE_MAX - padded_length) {
-			errno = EOVERFLOW;
-
-			/* Reports operation failure. */
-			return -1;
-		}
-		memset(header + extended_name_length, ' ',
-		       16 - (size_t)extended_name_length);
-		name_size = name_length;
-		stored_size += padded_length;
+		memset(header + length, ' ', 16 - (size_t)length);
 	} else {
 		memcpy(header, member->name, name_length);
 		header[name_length] = '/';
@@ -654,7 +784,7 @@ write_member(
 	    put_field(header + 28, 6, member->uid, 10) ||
 	    put_field(header + 34, 6, member->gid, 10) ||
 	    put_field(header + 40, 8, member->mode, 8) ||
-	    put_field(header + 48, 10, stored_size, 10)) {
+	    put_field(header + 48, 10, member->size, 10)) {
 		errno = EOVERFLOW;
 
 		/* Reports operation failure. */
@@ -665,10 +795,8 @@ write_member(
 
 	/* Handles a failed write all operation. */
 	if (write_all(fd, header, sizeof(header)) ||
-	    (name_size && write_all(fd, member->name, name_size)) ||
-	    (padded_length > name_size && write_all(fd, "", 1)) ||
 	    (member->size && write_all(fd, member->data, member->size)) ||
-	    ((stored_size & 1) && write_all(fd, "\n", 1)))
+	    ((member->size & 1) && write_all(fd, "\n", 1)))
 
 		/* Reports operation failure. */
 		return -1;

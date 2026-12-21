@@ -48,6 +48,7 @@ gcc $cflags -o "$work/ranlib" "$root/userland/base/ranlib/main.c" "$common/archi
 ranlib=$work/ranlib
 cli=$work/cli
 checks=0
+skipped=0
 
 step() {
 	checks=$((checks + 1))
@@ -56,6 +57,37 @@ step() {
 # field ARCHIVE OFFSET LENGTH: the bytes of the archive at the offset.
 field() {
 	dd if="$1" bs=1 skip="$2" count="$3" 2> /dev/null
+}
+
+# be32 ARCHIVE OFFSET: the big-endian number of 4 bytes at the offset.
+be32() {
+	set -- $(field "$1" "$2" 4 | od -An -tu1)
+	echo $(( ($1 << 24) + ($2 << 16) + ($3 << 8) + $4 ))
+}
+
+# index_ok ARCHIVE: every offset of the symbol index, which comes first, names
+# the header of a member that is not an index or a name table.
+index_ok() {
+	count=$(be32 "$1" 68)
+	i=0
+	while [ "$i" -lt "$count" ]; do
+		off=$(be32 "$1" $((72 + i * 4)))
+		[ "$(field "$1" $((off + 58)) 2 | od -An -c | tr -d ' ')" = '`\n' ] || return 1
+		[ "$(field "$1" "$off" 2)" != "//" ] || return 1
+		[ "$(field "$1" "$off" 16)" != "/               " ] || return 1
+		i=$((i + 1))
+	done
+}
+
+# is_gnu TOOL: the tool is a GNU binutils program (not the zcc one or LLVM's).
+is_gnu() {
+	command -v "$1" > /dev/null 2>&1 && "$1" --version 2> /dev/null | grep GNU > /dev/null
+}
+
+# skip WHAT: reports a check that was not run, and counts it.
+skip() {
+	skipped=$((skipped + 1))
+	echo "ranlib-tests: skipped $1"
 }
 
 # without_index ARCHIVE OUTPUT: the archive without its first member, the symbol index.
@@ -190,5 +222,88 @@ status=$?
 status=$?
 [ "$status" -eq 2 ] || fail "an unknown option gives status 2 (is $status)"
 
-echo "ranlib-tests: PASS ($checks checks)"
+# Long member names are kept in the "//" name table, as GNU and LLVM do, and
+# the index offsets count the table.  The checks with a GNU tool are skipped,
+# and reported, when the host has none.
+cp x.o long_member_name_of_x.o
+cp y.o long_member_name_of_y.o
+cp main.o long_member_name_of_main.o
+step
+"$zcc/ar" rcs long.a long_member_name_of_x.o long_member_name_of_y.o || fail "making the long name archive"
+if grep -a '#1/' long.a > /dev/null; then fail "the archive has no BSD long name"; fi
+[ "$(field long.a 68 4 | od -An -tu1 | tr -s ' ')" = " 0 0 0 3" ] || fail "the long name archive has the index first"
+printf 'long_member_name_of_x.o\nlong_member_name_of_y.o\n' > long.expected
+"$zcc/ar" t long.a | cmp - long.expected > /dev/null || fail "zcc ar lists the long names"
+index_ok long.a || fail "an offset of the index of ar names no member header"
+
+# An archive that has no index and no name table goes through the ranlib of zcc.
+step
+cp long.a long-r.a
+"$ranlib" long-r.a || fail "ranlib of the long name archive"
+"$zcc/ar" t long-r.a | cmp - long.expected > /dev/null || fail "zcc ar lists the long names after ranlib"
+index_ok long-r.a || fail "an offset of the index of ranlib names no member header"
+cmp long.a long-r.a > /dev/null || fail "ranlib writes the archive ar writes"
+
+# GNU nm reads both, and each symbol is in the right member.
+if is_gnu nm; then
+	step
+	nm -s long.a > long.nm 2>&1 || fail "GNU nm reads the long name archive"
+	grep 'f in long_member_name_of_x.o' long.nm > /dev/null || fail "GNU nm finds f in the right member"
+	grep 'h in long_member_name_of_y.o' long.nm > /dev/null || fail "GNU nm finds h in the right member"
+else
+	skip "the GNU nm check (no GNU nm)"
+fi
+
+# GNU ar and ranlib read the archive of zcc and write one that GNU ar reads.
+if is_gnu ar && is_gnu ranlib; then
+	step
+	ar t long.a | cmp - long.expected > /dev/null || fail "GNU ar lists the long names"
+	cp long.a long-host.a
+	ranlib long-host.a 2> long-host.err || fail "the host ranlib reads the zcc archive ($(cat long-host.err))"
+	ar t long-host.a | cmp - long.expected > /dev/null || fail "GNU ar lists the archive after the host ranlib"
+else
+	skip "the host ranlib check (no GNU ar or ranlib)"
+fi
+
+# An archive of GNU ar goes through the ranlib of zcc, then the host ranlib and ar.
+if is_gnu ar && is_gnu ranlib; then
+	step
+	rm -f gnu.a
+	ar rc gnu.a long_member_name_of_x.o long_member_name_of_y.o || fail "GNU ar made the archive"
+	"$ranlib" gnu.a || fail "ranlib of the archive of GNU ar"
+	ar t gnu.a | cmp - long.expected > /dev/null || fail "GNU ar lists the archive after the ranlib of zcc"
+	index_ok gnu.a || fail "an offset of the index of ranlib, from the archive of GNU ar, names no member header"
+	cp gnu.a gnu-zcc.a
+	if is_gnu nm; then
+		nm -s gnu.a > gnu.nm 2>&1 || fail "GNU nm reads the archive of the ranlib of zcc"
+		grep 'f in long_member_name_of_x.o' gnu.nm > /dev/null || fail "the ranlib of zcc points f at the right member"
+		grep 'h in long_member_name_of_y.o' gnu.nm > /dev/null || fail "the ranlib of zcc points h at the right member"
+	fi
+	ranlib gnu.a 2> gnu.err || fail "the host ranlib reads the archive of zcc ranlib ($(cat gnu.err))"
+	ar t gnu.a | cmp - long.expected > /dev/null || fail "GNU ar lists the archive after both ranlibs"
+else
+	skip "the GNU ar archive check (no GNU ar or ranlib)"
+fi
+
+# The archives link with the host linkers.
+if [ "$(uname -m)" = x86_64 ]; then
+	if is_gnu ld; then
+		step
+		ld -static -o long-gnu-ld main.o long.a || fail "GNU ld links the long name archive"
+		[ ! -f gnu-zcc.a ] || ld -static -o gnu-gnu-ld main.o gnu-zcc.a || fail "GNU ld links the archive of the ranlib of zcc"
+	else
+		skip "the GNU ld check (no GNU ld)"
+	fi
+	if command -v ld.lld > /dev/null 2>&1; then
+		step
+		ld.lld -static -o long-lld main.o long.a || fail "ld.lld links the long name archive"
+		[ ! -f gnu-zcc.a ] || ld.lld -static -o gnu-lld main.o gnu-zcc.a || fail "ld.lld links the archive of the ranlib of zcc"
+	else
+		skip "the ld.lld check (no ld.lld)"
+	fi
+else
+	skip "the host linker checks (not x86_64)"
+fi
+
+echo "ranlib-tests: PASS ($checks checks, $skipped skipped)"
 exit 0

@@ -33,12 +33,12 @@ FILES = (A, I, S, N, R, "userland/base/common/archive.h",
 
 # (id, file, text to find exactly once, replacement, what the mistake is)
 MUTATIONS = [
-    ("M1", A, "return name_length + (name_length & 1U);",
-     "return name_length;",
-     "the extended name is not padded to an even length"),
-    ("M2", I, "name_length = archive_stored_name_length(name_length);",
-     "name_length += 0;",
-     "the index offsets use the unpadded name length"),
+    ("M1", A, "((size & 1) && write_all(fd, \"\\n\", 1))",
+     "0",
+     "the name table is not padded to an even size"),
+    ("M2", I, "table_size += 60U + (table_size & 1U);",
+     "table_size = 0;",
+     "the index offsets do not count the name table"),
     ("M3", A, "\tif (!memcmp(field, \"/SYM64/\", 7))\n\t\treturn 1;",
      "\tif (field[0] == '/')\n\t\treturn 1;",
      "every name that starts with a slash is special"),

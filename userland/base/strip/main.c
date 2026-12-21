@@ -59,7 +59,6 @@ static int strip_elf_file(const char *path, const char *output, const struct sta
 static int strip_archive_file(const char *path, const char *output, const struct stat *status, const unsigned char *data, size_t size);
 static int strip_archive_members(const char *path, struct archive_file *archive, int *stripped);
 static int is_index_member(const struct archive_member *member);
-static void remove_member(struct archive_file *archive, size_t index);
 static int replace_file(const char *path, const struct stat *status, const unsigned char *data, size_t size);
 static int write_all(int fd, const unsigned char *data, size_t size);
 
@@ -472,18 +471,8 @@ strip_archive_file(
 		return failed;
 	}
 
-	/*
-	 * Drops the special members: the old index describes the old offsets,
-	 * and the long name table is not needed because the writer stores long
-	 * names in front of each member.
-	 */
-	index = 0;
-	while (index < archive.count) {
-		if (archive.members[index].special)
-			remove_member(&archive, index);
-		else
-			index++;
-	}
+	/* Drops the special members: the old index describes the old offsets. */
+	archive_drop_special_members(&archive);
 
 	/* Builds a new index when the archive had one. */
 	if (had_index) {
@@ -611,23 +600,6 @@ is_index_member(
 
 	/* The long name table is not an index. */
 	return 0;
-}
-
-/* Removes one member and frees its storage. */
-static void
-remove_member(
-	struct archive_file *archive,
-	size_t index)
-{
-	/* Frees what the member owns. */
-	free(archive->members[index].name);
-	free(archive->members[index].data);
-
-	/* Closes the gap. */
-	memmove(archive->members + index,
-		archive->members + index + 1,
-		(archive->count - index - 1U) * sizeof(*archive->members));
-	archive->count--;
 }
 
 /* Writes new contents for a file through a temporary file and renames it over. */
