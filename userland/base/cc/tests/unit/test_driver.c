@@ -3378,6 +3378,8 @@ test_end_to_end(void)
 	CHECK(strstr(line_buffer, "/usr/lib/libutil.so ") != NULL);
 	CHECK(strstr(line_buffer, "libutil.a") == NULL);
 	CHECK(strstr(line_buffer, "/usr/lib/libutil.so ") < strstr(line_buffer, "/usr/lib/libc.so"));
+	CHECK(strstr(line_buffer, "/usr/lib/libc.so") < strstr(line_buffer, "builtins.a"));
+	CHECK(strstr(line_buffer, "/libzedbsd-builtins.a") != NULL || strstr(line_buffer, "/libclang_rt.builtins.a") != NULL);
 	CHECK(strstr(line_buffer, "--start-group") == NULL);
 	status = link_line(line_buffer, sizeof(line_buffer), host_bin, sysroot, "-static -o l2 t.c -lutil");
 	CHECK_I64(status, 0);
@@ -3398,6 +3400,7 @@ test_end_to_end(void)
 	CHECK(strstr(line_buffer, "--dynamic-linker") == NULL);
 	CHECK(strstr(line_buffer, " <memory:t.c> ") != NULL);
 	CHECK(strstr(line_buffer, "/usr/lib/libc.so") != NULL);
+	CHECK(strstr(line_buffer, "/usr/lib/libc.so") < strstr(line_buffer, "builtins.a"));
 	status = link_line(line_buffer, sizeof(line_buffer), host_bin, sysroot, "-shared -Wl,-soname,foo.so -o s1.so t.c");
 	CHECK_I64(status, 0);
 	CHECK(strstr(line_buffer, " -soname foo.so ") != NULL);
@@ -3409,6 +3412,7 @@ test_end_to_end(void)
 	CHECK_I64(status, 1);
 	CHECK(strstr(line_buffer, "crt") == NULL);
 	CHECK(strstr(line_buffer, "libc") == NULL);
+	CHECK(strstr(line_buffer, "builtins") == NULL);
 	CHECK(strstr(line_buffer, " -s ") != NULL);
 	CHECK(strstr(line_buffer, " --export-dynamic ") != NULL);
 	status = link_line(line_buffer, sizeof(line_buffer), host_bin, sysroot, "-Wl,-z,relro -Wl,-Bsymbolic -Xlinker --no-relax -o l5 t.c");

@@ -1073,7 +1073,13 @@ supplies
 in its place.
 .TP
 .I sysroot/usr/lib/libc.so
-The shared C library of a dynamic link.
+The shared C library of a dynamic or shared link.
+The
+.I libzedbsd-builtins.a
+archive (or
+.IR libclang_rt.builtins.a ,
+as above) follows it, for the helper functions that the compiler calls and
+the shared library does not hold.
 .TP
 .B /lib/ld.so
 The run-time loader that a dynamic program asks for.
