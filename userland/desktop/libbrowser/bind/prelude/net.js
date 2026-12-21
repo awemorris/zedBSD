@@ -27,8 +27,8 @@
   // The base URL a relative URL of a script's request resolves against: the document's (its <base> counted), or the location in a worker.
   function apiBase() { return g.document ? g.document.baseURI : g.location.href; }
   var KEY = {};
-  // The timers this file's own tasks are queued with, taken before any script of the page runs (a page may replace the globals).
-  var SET_TIMEOUT = g.setTimeout, CLEAR_TIMEOUT = g.clearTimeout;
+  // The timers this file's own tasks are queued with: timers of their own, with numbers a page's clearTimeout does not reach.
+  var SET_TIMEOUT = native.setOwnTimer, CLEAR_TIMEOUT = native.clearOwnTimer;
   // The microtask queue, the promises, the listeners and the events of this file's own tasks, taken as the timers are.
   var UNCURRY = Function.prototype.bind.bind(Function.prototype.call), QUEUE_MICROTASK = g.queueMicrotask, SAFE_EVENT = g.Event, REFLECT_APPLY = Reflect.apply;
   var SAFE_PROMISE = Promise, PROMISE_THEN = UNCURRY(Promise.prototype.then), PROMISE_RESOLVE = Promise.resolve.bind(Promise), PROMISE_REJECT = Promise.reject.bind(Promise);

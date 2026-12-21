@@ -27,8 +27,9 @@
   var OBJECT_HAS_OWN = UNCURRY(Object.prototype.hasOwnProperty), OBJECT_TO_STRING = UNCURRY(Object.prototype.toString), FUNCTION_BIND = UNCURRY(Function.prototype.bind);
   // The receiver check of Navigator's host getters, kept before a page can replace anything (it throws Illegal invocation for a non-Navigator this).
   var NAVIGATOR_CHECK = g.Navigator ? UNCURRY(Object.getOwnPropertyDescriptor(g.Navigator.prototype, 'platform').get) : function () {};
-  // The timers the prelude's own tasks are queued with (Window's methods do not read their this).
-  var SET_TIMEOUT = g.setTimeout, CLEAR_TIMEOUT = g.clearTimeout, REQUEST_ANIMATION_FRAME = g.requestAnimationFrame;
+  // The timers the prelude's own tasks are queued with: timers of their own, with numbers a page's clearTimeout does not reach
+  // (the natives do not read their this either).
+  var SET_TIMEOUT = native.setOwnTimer, CLEAR_TIMEOUT = native.clearOwnTimer, REQUEST_ANIMATION_FRAME = g.requestAnimationFrame;
   // The microtask queue and the clock of the prelude's own tasks (natives that do not read their this either).
   var QUEUE_MICROTASK = g.queueMicrotask, PERFORMANCE_NOW = g.performance ? g.performance.now : null;
   // The promises the prelude makes, settles and waits for, the listeners it adds and the events it fires, the observers it
