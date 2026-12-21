@@ -66,6 +66,22 @@ struct style_list {
 	unsigned rooted;
 };
 
+/*
+ * What the cutting of a declaration block has open at a point of its
+ * text, read as the style sheet tokenizer reads it: a string (its quote),
+ * a comment, and the parentheses, brackets and braces, counted together
+ * as the style sheet parser counts them.
+ */
+struct style_scan {
+	uint16_t quote;
+	uint8_t comment;
+	uint8_t line;
+	uint8_t ident;
+	uint8_t url;
+	uint8_t hex;
+	uint32_t depth;
+};
+
 static int style_css_text_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_css_text_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_length(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -113,6 +129,8 @@ static int style_cache_store(struct vm_realm *realm, struct dom_element *element
 static int style_round_trips(const struct vm_string *text, int name);
 static int style_value_close(struct vm_realm *realm, struct vm_string *value, struct vm_string **out);
 static int style_parse_one(struct vm_realm *realm, const uint16_t *units, size_t start, size_t end, int open, struct style_list *list);
+static int style_line_break(const uint16_t *units, size_t start, size_t end);
+static int style_name_decode(const uint16_t *units, size_t start, size_t end, struct wb_units *out, int *ok);
 static void style_trim(const uint16_t *units, size_t *start, size_t *end);
 static int style_strip_important(const uint16_t *units, size_t start, size_t *end);
 static int style_write(struct vm_realm *realm, struct dom_element *element, const struct style_list *list, struct vm_string **written);
@@ -676,6 +694,135 @@ style_cache_store(
 	return 0;
 }
 
+/* Tells whether a character is a hexadecimal digit. */
+static inline int
+style_scan_is_hex(int32_t unit)
+{
+	return (unit >= '0' && unit <= '9') || (unit >= 'a' && unit <= 'f') || (unit >= 'A' && unit <= 'F');
+}
+
+/*
+ * Reads one character of a declaration block as the style sheet tokenizer
+ * reads it (next is the character after it, or -1 at the end) and tells
+ * how many characters it takes: two for an escape and for the two that
+ * open or close a comment.  *plain is 1 for a character outside strings,
+ * comments and escapes, whose meaning (a semicolon, a colon) is the
+ * caller's.
+ */
+static inline size_t
+style_scan_step(
+	struct style_scan *scan,
+	int32_t unit,
+	int32_t next,
+	int *plain)
+{
+	/* The line feed of a carriage return and line feed an escape took is the same line break. */
+	*plain = 0;
+	if (scan->line) {
+		scan->line = 0;
+		if (unit == 0x0a)
+			return 1;
+	}
+
+	/* An unquoted URL (or a bad one) runs to its parenthesis; whitespace after "url(" waits for what comes next. */
+	if (scan->url == 1 && (unit == ' ' || unit == '\t' || unit == 0x0a || unit == 0x0c || unit == 0x0d))
+		return 1;
+	if (scan->url == 1)
+		scan->url = unit == '"' || unit == '\'' ? 0 : 2;
+	if (scan->url == 2) {
+		if (unit == '\\' && next != -1 && next != 0x0a && next != 0x0c && next != 0x0d)
+			return 2;
+		if (unit == ')') {
+			scan->url = 0;
+			if (scan->depth > 0)
+				scan->depth--;
+			*plain = 1;
+		}
+		return 1;
+	}
+
+	/* A comment ends at its star and slash. */
+	if (scan->comment) {
+		if (unit == '*' && next == '/') {
+			scan->comment = 0;
+			return 2;
+		}
+		return 1;
+	}
+
+	/* A string ends at its quote or (a bad string) at a line break; an escape takes the next character. */
+	if (scan->quote != 0) {
+		/* A hexadecimal escape takes up to six digits and one whitespace character after them. */
+		if (scan->hex != 0) {
+			if (scan->hex > 1 && style_scan_is_hex(unit)) {
+				scan->hex--;
+				return 1;
+			}
+			scan->hex = 0;
+			if (unit == ' ' || unit == '\t' || unit == 0x0a || unit == 0x0c || unit == 0x0d) {
+				if (unit == 0x0d && next == 0x0a)
+					scan->line = 1;
+				return 1;
+			}
+		}
+		if (unit == '\\' && next != -1) {
+			if (next == 0x0d)
+				scan->line = 1;
+			else if (style_scan_is_hex(next))
+				scan->hex = 6;
+			return 2;
+		}
+		if (unit == scan->quote || unit == 0x0a || unit == 0x0c || unit == 0x0d)
+			scan->quote = 0;
+		return 1;
+	}
+
+	/* Outside strings a backslash escapes the next character unless a line break or the end follows it. */
+	if (unit == '\\' && next != -1 && next != 0x0a && next != 0x0c && next != 0x0d) {
+		scan->ident = 4;
+		return 2;
+	}
+	if (unit == '/' && next == '*') {
+		scan->ident = 0;
+		scan->comment = 1;
+		return 2;
+	}
+
+	/* The name "url" right before a parenthesis starts a URL. */
+	*plain = 1;
+	if ((unit >= 'a' && unit <= 'z') || (unit >= 'A' && unit <= 'Z') || (unit >= '0' && unit <= '9') || unit == '-' || unit == '_' || unit >= 0x80) {
+		if (scan->ident == 0 && (unit | 0x20) == 'u')
+			scan->ident = 1;
+		else if (scan->ident == 1 && (unit | 0x20) == 'r')
+			scan->ident = 2;
+		else if (scan->ident == 2 && (unit | 0x20) == 'l')
+			scan->ident = 3;
+		else
+			scan->ident = 4;
+		return 1;
+	}
+	if (unit == '(' && scan->ident == 3)
+		scan->url = 1;
+
+	/* A name after a number sign or an at sign is a hash or an at-keyword, not "url". */
+	scan->ident = unit == '#' || unit == '@' ? 4 : 0;
+
+	/* Anything else: a quote, the blocks, and the caller's characters. */
+	if (unit == '"' || unit == '\'')
+		scan->quote = (uint16_t)unit;
+	else if (unit == '(' || unit == '[' || unit == '{')
+		scan->depth++;
+	else if ((unit == ')' || unit == ']' || unit == '}') && scan->depth > 0)
+		scan->depth--;
+	return 1;
+}
+
+/* The characters that mean something to the cutting of a declaration block. */
+static const unsigned char style_scan_special[0x80] = {
+	['"'] = 1, ['\''] = 1, ['('] = 1, [')'] = 1, ['['] = 1, [']'] = 1, ['{'] = 1, ['}'] = 1,
+	[';'] = 1, [':'] = 1, ['/'] = 1, ['\\'] = 1,
+};
+
 /*
  * Tells whether a property name or a value is written and read back as the
  * declaration it is: it is not empty, has no whitespace at either end, has
@@ -690,12 +837,14 @@ style_round_trips(
 {
 	const unsigned char *narrow;
 	const uint16_t *wide;
+	struct style_scan scan;
 	uint16_t unit;
-	uint16_t quote;
+	int32_t next;
 	size_t length;
 	size_t at;
+	size_t step;
 	size_t back;
-	int depth;
+	int plain;
 
 	/* Whitespace at an end. */
 	length = text->length;
@@ -710,31 +859,33 @@ style_round_trips(
 	if (style_is_space(wide != NULL ? wide[0] : narrow[0]) || style_is_space(wide != NULL ? wide[length - 1U] : narrow[length - 1U]))
 		return 0;
 
-	/* The characters as the cutting into declarations reads them. */
-	quote = 0;
-	depth = 0;
+	/* Characters with no meaning to the cutting read back as they are; others are read as the cutting reads them. */
 	for (at = 0; at < length; at++) {
 		unit = wide != NULL ? wide[at] : narrow[at];
-
-		/* A name is cut at its first colon wherever it stands. */
-		if (unit == ':' && name)
-			return 0;
-		if (quote != 0) {
-			if (unit == '\\')
-				at++;
-			else if (unit == quote)
-				quote = 0;
-		} else if (unit == '"' || unit == '\'') {
-			quote = unit;
-		} else if (unit == '(') {
-			depth++;
-		} else if (unit == ')' && depth > 0) {
-			depth--;
-		} else if (unit == ';' && depth == 0) {
-			return 0;
-		}
+		if (unit < 0x80U && style_scan_special[unit])
+			break;
 	}
-	if (quote != 0 || depth != 0)
+	memset(&scan, 0, sizeof(scan));
+	if (at < length)
+		at = 0;
+	for (; at < length; at += step) {
+		unit = wide != NULL ? wide[at] : narrow[at];
+		next = -1;
+		if (at + 1U < length)
+			next = wide != NULL ? wide[at + 1U] : narrow[at + 1U];
+		step = style_scan_step(&scan, unit, next, &plain);
+
+		/* A name is cut at its first colon; a value at a semicolon outside blocks. */
+		if (plain && unit == ':' && name)
+			return 0;
+		if (plain && unit == ';' && scan.depth == 0)
+			return 0;
+
+		/* A backslash at the end would escape the semicolon written after it. */
+		if (plain && unit == '\\')
+			return 0;
+	}
+	if (scan.quote != 0 || scan.comment || scan.depth != 0)
 		return 0;
 	if (name)
 		return 1;
@@ -765,10 +916,11 @@ style_round_trips(
 }
 
 /*
- * Makes a value as a declaration keeps it: trimmed, with a quote or
- * parenthesis left open closed as the end of a style sheet closes it.
- * *out is NULL for a value that cannot be one declaration's (nothing, a
- * semicolon, a priority, a backslash at the end outside quotes).
+ * Makes a value as a declaration keeps it: trimmed, with a string,
+ * comment or block left open closed as the end of a style sheet closes
+ * it.  *out is NULL for a value that cannot be one declaration's
+ * (nothing, a semicolon, a priority, a backslash at the end outside
+ * strings).
  */
 static int
 style_value_close(
@@ -776,73 +928,81 @@ style_value_close(
 	struct vm_string *value,
 	struct vm_string **out)
 {
-	static const uint16_t paren = ')';
+	static const uint16_t comment_end[2] = { '*', '/' };
+	struct style_scan scan;
 	struct wb_units units;
-	uint16_t quote;
+	struct wb_units closers;
+	uint16_t unit;
+	int32_t next;
 	size_t start;
 	size_t end;
 	size_t at;
-	int depth;
+	size_t step;
+	int plain;
+	int stray;
 	int status;
 
 	/* A value that reads back as itself is kept as it is. */
 	*out = value;
-	if (value->length != 0 && style_round_trips(value, 0) &&
-	    ((value->flags & VM_STRING_WIDE) != 0 ? vm_string_units(value)[value->length - 1U] : vm_string_latin1(value)[value->length - 1U]) != '\\')
+	if (style_round_trips(value, 0))
 		return 0;
 
 	/* The trimmed characters, and what is left open at their end. */
 	*out = NULL;
 	wb_units_init(&units);
+	wb_units_init(&closers);
 	status = vm_string_append_units(value, &units);
 	start = 0;
 	end = units.length;
 	style_trim(units.data, &start, &end);
-	quote = 0;
-	depth = 0;
-	for (at = start; at < end; at++) {
-		if (quote != 0) {
-			/* A backslash that ends a string escapes nothing, and goes. */
-			if (units.data[at] == '\\' && at + 1U == end)
-				end--;
-			else if (units.data[at] == '\\')
-				at++;
-			else if (units.data[at] == quote)
-				quote = 0;
-		} else if (units.data[at] == '\\') {
-			/* An escaped quote opens nothing; the value then does not read back, and goes. */
-			at++;
-		} else if (units.data[at] == '"' || units.data[at] == '\'') {
-			quote = units.data[at];
-		} else if (units.data[at] == '(') {
-			depth++;
-		} else if (units.data[at] == ')' && depth > 0) {
-			depth--;
+	memset(&scan, 0, sizeof(scan));
+	stray = 0;
+	for (at = start; status == 0 && at < end; at += step) {
+		unit = units.data[at];
+		next = at + 1U < end ? (int32_t)units.data[at + 1U] : -1;
+
+		/* A backslash that ends a string escapes nothing, and goes. */
+		if (scan.quote != 0 && unit == '\\' && next == -1) {
+			end--;
+			break;
+		}
+		step = style_scan_step(&scan, unit, next, &plain);
+		stray = plain && unit == '\\';
+
+		/* The closer of each block opened, the latest one last. */
+		if (plain && (unit == '(' || unit == '[' || unit == '{')) {
+			unit = unit == '(' ? ')' : (unit == '[' ? ']' : '}');
+			status = wb_units_append(&closers, &unit, 1);
+		} else if (plain && (unit == ')' || unit == ']' || unit == '}') && closers.length > 0) {
+			closers.length--;
 		}
 	}
-	for (at = end; quote == 0 && at > start && units.data[at - 1U] == '\\'; at--)
-		continue;
 
 	/* The closing characters after them. */
 	units.length = end;
-	if (status == 0 && quote != 0)
-		status = wb_units_append(&units, &quote, 1);
-	for (; status == 0 && depth > 0; depth--)
-		status = wb_units_append(&units, &paren, 1);
-	if (status == 0 && (end - at) % 2U == 0) {
+	if (status == 0 && scan.quote != 0)
+		status = wb_units_append(&units, &scan.quote, 1);
+	if (status == 0 && scan.comment)
+		status = wb_units_append(&units, comment_end, 2);
+	while (status == 0 && closers.length > 0) {
+		closers.length--;
+		status = wb_units_append(&units, closers.data + closers.length, 1);
+	}
+	if (status == 0 && !stray) {
 		*out = vm_string_from_units(realm->heap, units.data + start, units.length - start);
 		if (*out == NULL)
 			status = ENOMEM;
 		else if (!style_round_trips(*out, 0))
 			*out = NULL;
 	}
+	wb_units_release(&closers);
 	wb_units_release(&units);
 	return status;
 }
 
 /*
  * Cuts a declaration block's text into declarations at the semicolons
- * outside parentheses and quotes.
+ * outside blocks, strings and comments, as the style sheet parser cuts it.
  */
 static int
 style_parse(
@@ -852,52 +1012,38 @@ style_parse(
 	struct style_list *list,
 	int *clean)
 {
+	struct style_scan scan;
 	size_t start;
 	size_t at;
-	uint16_t quote;
-	uint16_t unit;
-	int depth;
+	size_t step;
+	int32_t next;
+	int plain;
+	int stray;
 	int status;
 
-	/* Each declaration up to its semicolon or the end. */
+	/* Each declaration up to its semicolon. */
+	memset(&scan, 0, sizeof(scan));
 	start = 0;
-	at = 0;
-	depth = 0;
-	quote = 0;
-	while (at <= length) {
-		/* The end ends the last declaration. */
-		unit = ';';
-		if (at < length)
-			unit = units[at];
-
-		/* Chooses what the character does. */
-		if (quote != 0 && at < length) {
-			/* Inside quotes only the closing quote and an escape matter. */
-			if (unit == '\\' && at + 1U < length) {
-				at++;
-			} else if (unit == quote) {
-				quote = 0;
-			}
-		} else if (unit == '"' || unit == '\'') {
-			quote = unit;
-		} else if (unit == '(') {
-			depth++;
-		} else if (unit == ')' && depth > 0) {
-			depth--;
-		} else if (unit == ';' && (depth == 0 || at == length)) {
-			/* A declaration ends (the last one maybe in the open). */
-			status = style_parse_one(realm, units, start, at, quote != 0 || depth != 0, list);
+	stray = 0;
+	for (at = 0; at < length; at += step) {
+		next = at + 1U < length ? (int32_t)units[at + 1U] : -1;
+		step = style_scan_step(&scan, units[at], next, &plain);
+		stray = plain && units[at] == '\\';
+		if (plain && units[at] == ';' && scan.depth == 0) {
+			status = style_parse_one(realm, units, start, at, 0, list);
 			if (status != 0)
 				return status;
 			start = at + 1U;
 		}
-
-		/* The next character. */
-		at++;
 	}
 
-	/* Succeeded: every declaration is read, the last one cut in the open or not. */
-	*clean = quote == 0 && depth == 0;
+	/* The last one up to the end, maybe cut in the open (a backslash at the end would escape what is written after it). */
+	*clean = scan.quote == 0 && !scan.comment && scan.depth == 0 && !stray;
+	status = style_parse_one(realm, units, start, length, !*clean, list);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: every declaration is read. */
 	return 0;
 }
 
@@ -920,8 +1066,11 @@ style_parse_one(
 	struct vm_cell *name_root;
 	struct vm_cell *value_root;
 	int valid;
-	int factor;
+	int plain;
+	struct style_scan scan;
 	struct wb_units lower;
+	size_t step;
+	size_t raw_end;
 	size_t colon;
 	size_t name_start;
 	size_t name_end;
@@ -931,31 +1080,42 @@ style_parse_one(
 	int custom;
 	int status;
 
-	/* The colon between the name and the value. */
-	colon = start;
-	while (colon < end &&
-	       units[colon] != ':')
-		colon++;
+	/* The colon between the name and the value (not one in a string, a comment or an escape). */
+	memset(&scan, 0, sizeof(scan));
+	for (colon = start; colon < end; colon += step) {
+		step = style_scan_step(&scan, units[colon], colon + 1U < end ? (int32_t)units[colon + 1U] : -1, &plain);
+		if (plain && units[colon] == ':')
+			break;
+	}
 	if (colon >= end)
 		return 0;
 
-	/* The name and the value, whitespace trimmed, the value without its !important. */
+	/* The name and the value, whitespace trimmed, the value without its !important (one the end left open holds it). */
 	name_start = start;
 	name_end = colon;
 	style_trim(units, &name_start, &name_end);
 	value_start = colon + 1U;
+	raw_end = end;
 	style_trim(units, &value_start, &end);
-	important = style_strip_important(units, value_start, &end);
+	important = 0;
+	if (!open)
+		important = style_strip_important(units, value_start, &end);
 
 	/* Nothing on either side is no declaration. */
 	if (name_end == name_start ||
 	    end == value_start)
 		return 0;
 
-	/* The name's characters. */
+	/* The name's characters, as an identifier reads them (a plain one as it is). */
 	wb_units_init(&lower);
-	status = wb_units_append(&lower, units + name_start, name_end - name_start);
-	if (status != 0) {
+	for (index = name_start; index < name_end && units[index] != '\\' && units[index] != '/' && !style_is_space(units[index]); index++)
+		continue;
+	valid = 1;
+	if (index == name_end)
+		status = wb_units_append(&lower, units + name_start, name_end - name_start);
+	else
+		status = style_name_decode(units, name_start, name_end, &lower, &valid);
+	if (status != 0 || !valid) {
 		wb_units_release(&lower);
 		return status;
 	}
@@ -997,6 +1157,13 @@ style_parse_one(
 		return status;
 	}
 
+	/* One that a line break cut in a string does not read back once written, and goes. */
+	if (!open && raw_end != end && (units[end - 1U] == '\\' || style_line_break(units, end, raw_end)) && !style_round_trips(value, 0)) {
+		vm_heap_remove_root(realm->heap, &value_root);
+		vm_heap_remove_root(realm->heap, &name_root);
+		return 0;
+	}
+
 	/* Closed, as later text cannot go into it. */
 	if (open) {
 		status = style_value_close(realm, value, &value);
@@ -1009,10 +1176,9 @@ style_parse_one(
 			value_root = &value->cell;
 	}
 
-	/* Raw style attributes obey the selected factor grammar as well as CSSOM assignments. */
-	valid = 1;
-	factor = style_factor_name(name);
-	if (status == 0 && factor)
+	/* A declaration is kept when its name reads back as itself and the engine reads it (a custom property's whatever its value). */
+	valid = style_name_settable(name);
+	if (status == 0 && valid && !custom)
 		status = style_valid(realm, name, value, &valid);
 	if (status == 0 &&
 	    valid)
@@ -1023,6 +1189,120 @@ style_parse_one(
 		return status;
 
 	/* Succeeded: the valid declaration was kept, or the invalid selected factor was ignored. */
+	return 0;
+}
+
+/* Tells whether a run of characters holds a line break. */
+static int
+style_line_break(
+	const uint16_t *units,
+	size_t start,
+	size_t end)
+{
+	for (; start < end; start++) {
+		if (units[start] == 0x0a || units[start] == 0x0c || units[start] == 0x0d)
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * Reads a declaration's name as the tokenizer reads an identifier: the
+ * comments and whitespace around it go and an escape stands for its
+ * character.  *ok is 0 for a name that is not one identifier's text.
+ */
+static int
+style_name_decode(
+	const uint16_t *units,
+	size_t start,
+	size_t end,
+	struct wb_units *out,
+	int *ok)
+{
+	uint16_t pair[2];
+	uint32_t value;
+	size_t digits;
+	size_t at;
+	int status;
+
+	/* The comments and whitespace before it. */
+	*ok = 0;
+	at = start;
+	while (at < end) {
+		if (style_is_space(units[at])) {
+			at++;
+		} else if (at + 1U < end && units[at] == '/' && units[at + 1U] == '*') {
+			for (at += 2U; at + 1U < end && (units[at] != '*' || units[at + 1U] != '/'); at++)
+				continue;
+			at = at + 1U < end ? at + 2U : end;
+		} else {
+			break;
+		}
+	}
+
+	/* Its characters up to a comment or whitespace. */
+	status = 0;
+	while (status == 0 && at < end && !style_is_space(units[at]) &&
+	       !(at + 1U < end && units[at] == '/' && units[at + 1U] == '*')) {
+		if (units[at] != '\\') {
+			status = wb_units_append(out, units + at, 1);
+			at++;
+			continue;
+		}
+
+		/* A backslash before a line break or the end is no escape, so no identifier's. */
+		at++;
+		if (at == end || units[at] == 0x0a || units[at] == 0x0c || units[at] == 0x0d)
+			return 0;
+
+		/* Up to six hex digits and one whitespace after them, or the character itself. */
+		value = 0;
+		for (digits = 0; digits < 6U && at < end; digits++, at++) {
+			if (units[at] >= '0' && units[at] <= '9')
+				value = value * 16U + (uint32_t)(units[at] - '0');
+			else if ((units[at] | 0x20U) >= 'a' && (units[at] | 0x20U) <= 'f')
+				value = value * 16U + (uint32_t)((units[at] | 0x20U) - 'a' + 10U);
+			else
+				break;
+		}
+		if (digits == 0) {
+			status = wb_units_append(out, units + at, 1);
+			at++;
+			continue;
+		}
+		if (at < end && units[at] == 0x0d && at + 1U < end && units[at + 1U] == 0x0a)
+			at += 2U;
+		else if (at < end && style_is_space(units[at]))
+			at++;
+		if (value == 0 || value > 0x10ffffU || (value >= 0xd800U && value <= 0xdfffU))
+			value = 0xfffdU;
+		if (value < 0x10000U) {
+			pair[0] = (uint16_t)value;
+			status = wb_units_append(out, pair, 1);
+		} else {
+			pair[0] = (uint16_t)(0xd800U + ((value - 0x10000U) >> 10));
+			pair[1] = (uint16_t)(0xdc00U + ((value - 0x10000U) & 0x3ffU));
+			status = wb_units_append(out, pair, 2);
+		}
+	}
+	if (status != 0)
+		return status;
+
+	/* Only comments and whitespace after it. */
+	while (at < end) {
+		if (style_is_space(units[at])) {
+			at++;
+		} else if (at + 1U < end && units[at] == '/' && units[at + 1U] == '*') {
+			for (at += 2U; at + 1U < end && (units[at] != '*' || units[at + 1U] != '/'); at++)
+				continue;
+			at = at + 1U < end ? at + 2U : end;
+		} else {
+			return 0;
+		}
+	}
+
+	/* Succeeded: the name is in out, unless it was nothing. */
+	*ok = out->length != 0;
 	return 0;
 }
 
