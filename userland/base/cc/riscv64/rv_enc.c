@@ -80,6 +80,7 @@ static int rv_as_fill_code(unsigned char *out, size_t size);
 /* Which kinds of name the operand parser reads as something other than a symbol. */
 #define RV_NAMES_ROUND		1U
 #define RV_NAMES_FENCE		2U
+#define RV_NAMES_SYMBOL		4U
 
 /* The largest value of an unsigned 32-bit field, as a signed 64-bit number. */
 #define RV_UINT32_MAX		((int64_t)0xFFFFFFFFU)
@@ -869,6 +870,8 @@ rv_as_instruction(
 	inst.mnemonic = mnemonic;
 	inst.loc = *as_location(ctx);
 	names = rv_names_for_mnemonic(mnemonic);
+	if (strcmp(mnemonic, "call") == 0 || strcmp(mnemonic, "tail") == 0)
+		names |= RV_NAMES_SYMBOL;
 
 	/* Reads the operands, separated by commas. */
 	at_end = as_lex_at_end(lex);
@@ -2956,6 +2959,9 @@ rv_parse_operand_names(
 	/* A name may be a register, a rounding mode or a fence set; anything else is a symbol. */
 	if (token.kind == AS_TOK_NAME && token.length < sizeof(name)) {
 		entry = rv_register_lookup(token.text, token.length);
+		/* The operand of call and tail is a symbol even when it is spelled like a register. */
+		if ((names & RV_NAMES_SYMBOL) != 0)
+			entry = NULL;
 		if (entry != NULL) {
 			as_lex_next(lex, &token);
 			operand->kind = RV_OPD_XREG;
