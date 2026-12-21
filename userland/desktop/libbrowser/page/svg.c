@@ -376,6 +376,8 @@ static int svg_references_below(const struct dom_node *node, int depth);
 static int svg_stroke(struct svg_canvas *canvas, const struct svg_shape *shape, const struct svg_matrix *matrix, const struct svg_style *style, uint32_t color, float alpha, const struct svg_source *source);
 static void svg_composite_row(struct svg_canvas *canvas, int row, uint32_t color, float alpha, const struct svg_source *source);
 static struct dom_element *svg_find_root(struct dom_node *node, int depth);
+static int svg_image_render(struct page *page, struct dom_element *svg, struct img_bitmap *bitmap, int width, int height);
+static int svg_image_sheets(struct page *page, struct dom_node *node, struct css_engine **engine, int depth);
 static const struct dom_element *svg_find_id(const struct dom_node *node, const char *id, int depth);
 static enum svg_server svg_gradient_resolve(const struct dom_element *root, const char *ref, uint32_t current_color, const float bbox[4], const struct svg_matrix *matrix, struct svg_gradient *gradient, struct svg_matrix *inverse, uint32_t *solid);
 static void svg_gradient_at(const struct svg_gradient *gradient, float x, float y, float out[4]);
@@ -727,6 +729,10 @@ svg_render(
 		style.monospace = paint->monospace;
 		hidden_root = 0;
 		svg_style_read(svg, &style, &hidden_root, 1);
+
+		/* An image's root opacity is its computed one. */
+		if (stretch && paint->style != NULL)
+			style.opacity = paint->style->opacity;
 	} else {
 		int hidden_root;
 
@@ -4694,9 +4700,139 @@ page_svg_decode(
 	if (error == 0 && svg == NULL)
 		error = ENOTSUP;
 	if (error == 0)
-		error = svg_render(svg, bitmap, width, height, 1, NULL, &page->text, NULL);
+		error = svg_image_render(page, svg, bitmap, width, height);
 	vm_heap_remove_root(page->heap, &root);
 	return error;
+}
+
+/*
+ * Draws an SVG image's root element: when its document has style elements,
+ * the elements are styled by an engine of the image's own that holds their
+ * sheets (as an inline svg's are by the page's), else by their attributes.
+ */
+static int
+svg_image_render(
+	struct page *page,
+	struct dom_element *svg,
+	struct img_bitmap *bitmap,
+	int width,
+	int height)
+{
+	struct dom_element *chain[SVG_DEPTH + 1];
+	struct page_svg_paint paint;
+	struct css_engine *engine;
+	struct css_style *styles;
+	struct dom_node *up;
+	int count;
+	int index;
+	int error;
+
+	/* Without a sheet, the attributes alone. */
+	engine = NULL;
+	error = svg_image_sheets(page, &svg->node.document->node, &engine, 0);
+	if (error != 0 || engine == NULL) {
+		css_engine_destroy(engine);
+		return error != 0 ? error : svg_render(svg, bitmap, width, height, 1, NULL, &page->text, NULL);
+	}
+
+	/* The root's style, from the document's element down to it. */
+	count = 0;
+	for (up = &svg->node; up != NULL && up->type == DOM_ELEMENT && count <= SVG_DEPTH; up = up->parent) {
+		chain[count] = (struct dom_element *)up;
+		count++;
+	}
+	styles = malloc(2U * sizeof(*styles));
+	if (styles == NULL) {
+		css_engine_destroy(engine);
+		return ENOMEM;
+	}
+	for (index = count - 1; index >= 0 && error == 0; index--)
+		error = css_engine_compute(engine, chain[index], index == count - 1 ? NULL : &styles[(index + 1) & 1], &styles[index & 1]);
+
+	/* Drawn as an inline svg with that style, the image's root opacity fading the whole picture. */
+	if (error == 0) {
+		memset(&paint, 0, sizeof(paint));
+		paint.color = styles[0].color;
+		paint.fill = styles[0].fill_color;
+		paint.stroke = styles[0].stroke_color;
+		paint.fill_kind = styles[0].fill_kind;
+		paint.stroke_kind = styles[0].stroke_kind;
+		paint.css = engine;
+		paint.style = &styles[0];
+		paint.font_size = styles[0].font_size;
+		paint.font_weight = styles[0].font_weight;
+		paint.monospace = styles[0].generic_family == CSS_FAMILY_MONOSPACE;
+		paint.text = &page->text;
+		error = svg_render(svg, bitmap, width, height, 1, &paint, &page->text, NULL);
+	}
+	free(styles);
+	css_engine_destroy(engine);
+	return error;
+}
+
+/* Adds the sheets of the style elements of an SVG image's document, in tree order, to an engine made at the first one. */
+static int
+svg_image_sheets(
+	struct page *page,
+	struct dom_node *node,
+	struct css_engine **engine,
+	int depth)
+{
+	const struct css_media *media;
+	struct dom_character_data *text;
+	struct dom_element *element;
+	struct dom_node *child;
+	struct css_sheet *sheet;
+	struct wb_units units;
+	int present;
+	int error;
+
+	if (depth > SVG_DEPTH)
+		return 0;
+
+	/* A style element's sheet is its Text and CDATA children's text, under its media attribute's list. */
+	element = (struct dom_element *)node;
+	if (node->type == DOM_ELEMENT && (element->ns == DOM_NS_SVG || element->ns == DOM_NS_HTML) &&
+	    vm_string_equal_ascii(element->local_name, "style")) {
+		if (*engine == NULL) {
+			error = css_engine_create(engine, page->heap);
+			if (error != 0)
+				return error;
+			css_engine_set_color_scheme(*engine, page->dark);
+		}
+		media = NULL;
+		wb_units_init(&units);
+		error = bind_style_sheet_media(element, &units, &present);
+		if (error == 0 && present)
+			error = css_engine_parse_media(*engine, units.data, units.length, &media);
+		units.length = 0;
+		for (child = node->first_child; child != NULL && error == 0; child = child->next) {
+			if (child->type != DOM_TEXT && child->type != DOM_CDATA_SECTION)
+				continue;
+			text = (struct dom_character_data *)child;
+			error = wb_units_append(&units, text->data.data, text->data.length);
+		}
+		sheet = NULL;
+		if (error == 0)
+			error = css_sheet_create(&sheet, page->heap, units.data, units.length);
+		wb_units_release(&units);
+		if (error == 0)
+			error = css_engine_add_owned(*engine, sheet, &media, 1U);
+		if (error == 0)
+			return 0;
+		css_sheet_destroy(sheet);
+
+		/* A sheet that does not parse adds no rules. */
+		return error == ENOMEM ? error : 0;
+	}
+
+	/* The children, in tree order. */
+	for (child = node->first_child; child != NULL; child = child->next) {
+		error = svg_image_sheets(page, child, engine, depth + 1);
+		if (error != 0)
+			return error;
+	}
+	return 0;
 }
 
 /* Finds the first svg element of a tree (depth first). */
