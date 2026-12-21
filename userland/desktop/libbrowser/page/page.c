@@ -101,6 +101,7 @@ static unsigned page_change_scope(void *context, struct dom_element *element, in
 static void page_change_removed(void *context, struct dom_node *node);
 static int page_style_visit(void *context, struct dom_node *node, unsigned bits);
 static int page_styles_reusable(const struct page *page);
+static void page_styles_settle(struct page *page);
 static int page_engine_fresh(struct page *page, struct css_engine **made);
 static void page_style_changed(void *context, struct dom_element *element);
 static int page_tree_work(void *argument);
@@ -290,6 +291,7 @@ page_destroy(
 		page->document->change_removed = NULL;
 	}
 	css_engine_destroy(page->css);
+	css_engine_destroy(page->retired_css);
 	css_engine_destroy(page->query_css);
 	page_box_index_release(page);
 	page_sheets_release(page);
@@ -1399,6 +1401,7 @@ page_layout(
 			page->layout_serial++;
 		}
 
+		page_styles_settle(page);
 		dom_changes_clear_layout(page->document);
 		page->layout_gated = 1;
 		page->cache.gated++;
@@ -1440,6 +1443,7 @@ page_layout(
 	/* Only a complete layout advances observable generation and geometry caches. */
 	page->laid_out_generation = page_generation(page);
 	page->laid_out_frames = page_frames_generation_count(page, &page->laid_out_iframes);
+	page_styles_settle(page);
 	page_animations_sync(page);
 	page->laid_out_transition = page->transition_generation;
 	page->laid_out_visits = page->visits_generation;
@@ -3152,6 +3156,17 @@ page_styles_reusable(
 	return 1;
 }
 
+/* A layout was made of the engine's styles: what they changed from goes. */
+static void
+page_styles_settle(
+	struct page *page)
+{
+	if (page->css != NULL)
+		css_engine_settle(page->css);
+	css_engine_destroy(page->retired_css);
+	page->retired_css = NULL;
+}
+
 /* Drops the styles the engine kept for what a changed node reaches (a style bit of the node means its subtree: the children inherit). */
 static int
 page_style_visit(
@@ -3556,7 +3571,13 @@ page_gather_styles(
 
 	/* A new engine with the user agent's sheet. */
 	page_cache_fold(page);
-	css_engine_destroy(page->css);
+	if (page->retired_css == NULL && page->css != NULL) {
+		/* The styles of the last layout stay, for what the new ones change from. */
+		css_engine_set_restyling(page->css, NULL, NULL);
+		page->retired_css = page->css;
+	} else {
+		css_engine_destroy(page->css);
+	}
 	page->css = NULL;
 	error = css_engine_create(&page->css, page->heap);
 	if (error != 0)
@@ -3568,6 +3589,7 @@ page_gather_styles(
 	css_engine_set_color_scheme(page->css, page->dark);
 	css_engine_set_screen(page->css, (float)page->screen_width, (float)page->screen_height);
 	css_engine_set_restyling(page->css, page_style_restyling, page);
+	css_engine_set_previous(page->css, page->retired_css);
 
 	/* The document's sheets, parsed once and lent to the engine. */
 	error = page_sheets_add(page);
