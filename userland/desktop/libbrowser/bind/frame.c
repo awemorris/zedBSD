@@ -47,6 +47,12 @@ static const struct bind_attribute frame_attributes[] = {
 	{ "width", bind_iframe_width_get, bind_iframe_width_set },
 	{ "height", bind_iframe_height_get, bind_iframe_height_set },
 	{ "allow", bind_iframe_allow_get, bind_iframe_allow_set },
+	{ "loading", bind_iframe_loading_get, bind_iframe_loading_set },
+	{ "allowFullscreen", bind_iframe_allow_fullscreen_get, bind_iframe_allow_fullscreen_set },
+	{ "align", bind_iframe_align_get, bind_iframe_align_set },
+	{ "marginWidth", bind_iframe_margin_width_get, bind_iframe_margin_width_set },
+	{ "marginHeight", bind_iframe_margin_height_get, bind_iframe_margin_height_set },
+	{ "longDesc", bind_iframe_long_desc_get, bind_iframe_long_desc_set },
 	{ "sandbox", bind_sandbox_list_get, bind_sandbox_list_set },
 	{ NULL, NULL, NULL }
 };
