@@ -610,6 +610,10 @@ template_collect(
 		if (code->source != NULL)
 			return ENOTSUP;
 
+		/* A stub is a function of a page's script, which has source text; refused all the same. */
+		if ((code->flags & VM_CODE_LAZY) != 0U)
+			return ENOTSUP;
+
 		/* Looks at each constant that is a cell. */
 		for (constant = 0; constant < code->constant_count; constant++) {
 			is_cell = vm_value_is_cell(code->constants[constant]);

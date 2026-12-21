@@ -29,6 +29,10 @@ static int code_check_operands(const struct vm_code *code, uint32_t offset, cons
 static int code_is_start(const uint8_t *starts, uint32_t word_count, uint32_t offset);
 static int code_falls_off(const struct vm_code *code, const uint8_t *starts);
 static int code_is_unit(vm_value value);
+static int dump_collect(const struct vm_code *code, const struct vm_code ***list, uint32_t *count, uint32_t *capacity);
+static int dump_unit(const struct vm_code *code, uint32_t number, const struct vm_code **list, uint32_t count, struct wb_buffer *out);
+static int dump_text(const struct vm_string *string, struct wb_buffer *out);
+static int dump_find(const struct vm_code **list, uint32_t count, const struct vm_code *code, uint32_t *number);
 
 /* The cell type of code units: they hold their constants and their name. */
 const struct vm_cell_type vm_code_type = {
@@ -254,6 +258,142 @@ vm_code_create(
 }
 
 /*
+ * Makes a stub: a code unit for a function that was parsed and not
+ * compiled.  The model gives what is known of the function before its
+ * first call (parameter_count, length, name, the source and its range, the
+ * source's line and column and the parser's state, and the flags that
+ * decide what a call to it does) and, as its first constant, the record of
+ * the scopes around it (with no constant, none).  The stub has no words,
+ * handlers or positions and one constant; vm_code_fill compiles it in.
+ * A stub needs its source: it is what the first call reads again.
+ */
+int
+vm_code_create_stub(
+	struct vm_heap *heap,
+	const struct vm_code *model,
+	struct vm_code **code)
+{
+	struct vm_code *made;
+	vm_value *constants;
+
+	/* The stub reads its function from the source. */
+	*code = NULL;
+	if (model->source == NULL)
+		return EINVAL;
+
+	/* The one constant first, so that a failure makes no cell. */
+	constants = malloc(sizeof(vm_value));
+	if (constants == NULL)
+		return ENOMEM;
+	constants[0] = VM_VALUE_EMPTY;
+	if (model->constant_count != 0 && model->constants != NULL)
+		constants[0] = model->constants[0];
+
+	/* The cell, with the model's known parts. */
+	made = vm_heap_alloc(heap, &vm_code_type, sizeof(*made));
+	if (made == NULL) {
+		free(constants);
+		return ENOMEM;
+	}
+	made->parameter_count = model->parameter_count;
+	made->flags = model->flags | VM_CODE_LAZY;
+	made->length = model->length;
+	made->name = model->name;
+	made->source = model->source;
+	made->source_start = model->source_start;
+	made->source_end = model->source_end;
+	made->source_line = model->source_line;
+	made->source_column = model->source_column;
+	made->lazy_state = model->lazy_state;
+
+	/* The constant, which the collector may now see. */
+	made->constants = constants;
+	made->constant_count = 1;
+
+	/* Succeeded: the stub. */
+	*code = made;
+	return 0;
+}
+
+/*
+ * Compiles a stub in: replaces its words, constants, handlers and
+ * positions by the checked copies of a model's, and its flags by the
+ * model's.  All or nothing: when the model fails the check (EINVAL, with
+ * the fault's offset) or a copy cannot be made (ENOMEM), the stub is as it
+ * was, a valid stub that a later call tries again.  No cell is made, so
+ * the collector does not run in between.  The stub's name, source and its
+ * range stay.
+ */
+int
+vm_code_fill(
+	struct vm_heap *heap,
+	struct vm_code *stub,
+	const struct vm_code *model,
+	uint32_t *bad_offset)
+{
+	uint32_t *words;
+	vm_value *constants;
+	struct vm_handler *handlers;
+	struct vm_position *positions;
+	int error;
+
+	UNUSED_PARAMETER(heap);
+
+	/* Only a stub that was not filled is filled. */
+	*bad_offset = 0;
+	if ((stub->flags & VM_CODE_LAZY) == 0U)
+		return EINVAL;
+
+	/* The model must pass the check before anything is copied. */
+	error = code_check(model, bad_offset);
+	if (error != 0)
+		return error;
+
+	/* The copies, all of them before the stub is touched. */
+	constants = NULL;
+	handlers = NULL;
+	positions = NULL;
+	words = malloc((size_t)model->word_count * sizeof(uint32_t) + 1U);
+	if (words != NULL)
+		constants = malloc((size_t)model->constant_count * sizeof(vm_value) + 1U);
+	if (constants != NULL)
+		handlers = malloc((size_t)model->handler_count * sizeof(struct vm_handler) + 1U);
+	if (handlers != NULL)
+		positions = malloc((size_t)model->position_count * sizeof(struct vm_position) + 1U);
+	if (positions == NULL) {
+		free(handlers);
+		free(constants);
+		free(words);
+		return ENOMEM;
+	}
+	memcpy(words, model->words, (size_t)model->word_count * sizeof(uint32_t));
+	if (model->constant_count != 0)
+		memcpy(constants, model->constants, (size_t)model->constant_count * sizeof(vm_value));
+	if (model->handler_count != 0)
+		memcpy(handlers, model->handlers, (size_t)model->handler_count * sizeof(struct vm_handler));
+	if (model->position_count != 0)
+		memcpy(positions, model->positions, (size_t)model->position_count * sizeof(struct vm_position));
+
+	/* The old constant goes, and the copies are the stub's: nothing here fails. */
+	free(stub->constants);
+	stub->words = words;
+	stub->word_count = model->word_count;
+	stub->constants = constants;
+	stub->constant_count = model->constant_count;
+	stub->handlers = handlers;
+	stub->handler_count = model->handler_count;
+	stub->positions = positions;
+	stub->position_count = model->position_count;
+	stub->register_count = model->register_count;
+	stub->parameter_count = model->parameter_count;
+	stub->arguments_register = model->arguments_register;
+	stub->flags = model->flags & ~VM_CODE_LAZY;
+
+	/* Succeeded: the stub is a code unit. */
+	return 0;
+}
+
+/*
  * Finds the source position of the instruction at a word offset.
  *
  * Returns 1 with the line and the column of the expression or statement
@@ -397,6 +537,231 @@ vm_code_dump(
 		return error;
 
 	/* Succeeded: the code is written. */
+	return 0;
+}
+
+/*
+ * Writes a code unit and the units inside it (depth first, each once) as
+ * text, for the tests that compare what a compile made with what a lazy
+ * compile made: each unit's name, counts and flags, its source range, its
+ * instructions, its constants (a code unit by its number in this
+ * listing, never by address), its handlers and its source positions.
+ */
+int
+vm_code_dump_full(
+	const struct vm_code *code,
+	struct wb_buffer *out)
+{
+	const struct vm_code **list;
+	uint32_t count;
+	uint32_t capacity;
+	uint32_t index;
+	int error;
+
+	/* The units in the order they are written. */
+	list = NULL;
+	count = 0;
+	capacity = 0;
+	error = dump_collect(code, &list, &count, &capacity);
+
+	/* Each one. */
+	for (index = 0; error == 0 && index < count; index++)
+		error = dump_unit(list[index], index, list, count, out);
+	free(list);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the units are written. */
+	return 0;
+}
+
+/* Adds a unit to the list, then the units its constants name. */
+static int
+dump_collect(
+	const struct vm_code *code,
+	const struct vm_code ***list,
+	uint32_t *count,
+	uint32_t *capacity)
+{
+	const struct vm_code **grown;
+	const struct vm_cell *cell;
+	uint32_t number;
+	uint32_t index;
+	int is_cell;
+	int listed;
+	int error;
+
+	/* A unit listed already is not listed again. */
+	listed = dump_find(*list, *count, code, &number);
+	if (listed)
+		return 0;
+
+	/* Room for it. */
+	if (*count == *capacity) {
+		*capacity = *capacity == 0 ? 16U : *capacity * 2U;
+		grown = realloc(*list, (size_t)*capacity * sizeof(**list));
+		if (grown == NULL)
+			return ENOMEM;
+		*list = grown;
+	}
+	(*list)[*count] = code;
+	(*count)++;
+
+	/* The units in its constants, in the order of the constants. */
+	for (index = 0; index < code->constant_count; index++) {
+		is_cell = vm_value_is_cell(code->constants[index]);
+		if (!is_cell)
+			continue;
+		cell = vm_value_as_cell(code->constants[index]);
+		if (cell->type != &vm_code_type)
+			continue;
+		error = dump_collect((const struct vm_code *)cell, list, count, capacity);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the unit and those inside it are listed. */
+	return 0;
+}
+
+/* Finds a unit's number in the list. */
+static int
+dump_find(
+	const struct vm_code **list,
+	uint32_t count,
+	const struct vm_code *code,
+	uint32_t *number)
+{
+	uint32_t index;
+
+	/* The list is short for a test's code, and long only for the corpus's. */
+	for (index = 0; index < count; index++) {
+		if (list[index] == code) {
+			*number = index;
+			return 1;
+		}
+	}
+
+	/* Not listed. */
+	return 0;
+}
+
+/* Writes one unit of the list. */
+static int
+dump_unit(
+	const struct vm_code *code,
+	uint32_t number,
+	const struct vm_code **list,
+	uint32_t count,
+	struct wb_buffer *out)
+{
+	const struct vm_cell *cell;
+	vm_value value;
+	uint32_t index;
+	uint32_t found;
+	double real;
+	int is_cell;
+	int is_number;
+	int is_int;
+	int error;
+
+	/* The heading, the name and the counts. */
+	error = wb_buffer_printf(out, "\n== unit %u\nname \"", number);
+	if (error == 0 && code->name != NULL)
+		error = dump_text(code->name, out);
+	if (error == 0)
+		error = wb_buffer_printf(out, "\" length=%u parameters=%u registers=%u arguments_register=%u flags=0x%x\n",
+		    code->length, code->parameter_count, code->register_count, code->arguments_register, code->flags);
+
+	/* The source's range. */
+	if (error == 0 && code->source != NULL)
+		error = wb_buffer_printf(out, "source %u-%u\n", code->source_start, code->source_end);
+	else if (error == 0)
+		error = wb_buffer_append_string(out, "source none\n");
+
+	/* The instructions. */
+	if (error == 0)
+		error = vm_code_dump(code, out);
+
+	/* The constants. */
+	for (index = 0; error == 0 && index < code->constant_count; index++) {
+		value = code->constants[index];
+		is_cell = vm_value_is_cell(value);
+		is_number = vm_value_is_number(value);
+		is_int = vm_value_is_int32(value);
+		cell = NULL;
+		if (is_cell)
+			cell = vm_value_as_cell(value);
+		real = 0;
+		if (is_int)
+			real = (double)vm_value_as_int32(value);
+		else if (is_number)
+			real = vm_value_as_double(value);
+		if ((code->flags & VM_CODE_LAZY) != 0U && index == 0)
+			error = wb_buffer_printf(out, "c%u record\n", index);
+		else if (is_number)
+			error = wb_buffer_printf(out, "c%u number %.17g\n", index, real);
+		else if (is_cell && cell->type == &vm_string_type) {
+			error = wb_buffer_printf(out, "c%u string \"", index);
+			if (error == 0)
+				error = dump_text((const struct vm_string *)cell, out);
+			if (error == 0)
+				error = wb_buffer_append_string(out, "\"\n");
+		} else if (is_cell && cell->type == &vm_code_type) {
+			found = 0;
+			(void)dump_find(list, count, (const struct vm_code *)cell, &found);
+			error = wb_buffer_printf(out, "c%u code %u\n", index, found);
+		} else if (is_cell)
+			error = wb_buffer_printf(out, "c%u other %s\n", index, cell->type->name);
+		else
+			error = wb_buffer_printf(out, "c%u other 0x%llx\n", index, (unsigned long long)value);
+	}
+
+	/* The handlers and the positions. */
+	for (index = 0; error == 0 && index < code->handler_count; index++)
+		error = wb_buffer_printf(out, "h%u %u %u %u %u\n", index, code->handlers[index].start, code->handlers[index].end,
+		    code->handlers[index].handler, code->handlers[index].exception_register);
+	for (index = 0; error == 0 && index < code->position_count; index++)
+		error = wb_buffer_printf(out, "p%u %u %u %u\n", index, code->positions[index].offset,
+		    code->positions[index].line, code->positions[index].column);
+
+	/* Reports a buffer that could not grow. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the unit is written. */
+	return 0;
+}
+
+/* Writes a string as UTF-8, with quotes, backslashes and line breaks escaped. */
+static int
+dump_text(
+	const struct vm_string *string,
+	struct wb_buffer *out)
+{
+	uint16_t unit;
+	size_t index;
+	int error;
+
+	/* Each unit: the escapes, the rest as UTF-8. */
+	error = 0;
+	for (index = 0; error == 0 && index < string->length; index++) {
+		unit = vm_string_at(string, index);
+		if (unit == '"' || unit == '\\')
+			error = wb_buffer_printf(out, "\\%c", (char)unit);
+		else if (unit == '\n')
+			error = wb_buffer_append_string(out, "\\n");
+		else if (unit < 0x20U)
+			error = wb_buffer_printf(out, "\\x%02x", (unsigned)unit);
+		else
+			error = wb_units_to_utf8(&unit, 1, out);
+	}
+
+	/* Reports a buffer that could not grow. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the text is written. */
 	return 0;
 }
 
