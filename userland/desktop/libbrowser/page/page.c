@@ -1269,7 +1269,8 @@ page_load_resources(
 
 /*
  * Tells whether a frame, a style sheet, a web font or an image of the
- * document is still on its way (the window's load waits for them).
+ * document is still on its way, or an <img> has not heard its load or
+ * error yet (the window's load waits for them).
  */
 int
 page_load_waiting(
@@ -1285,6 +1286,10 @@ page_load_waiting(
 	if (page_fonts_pending(page))
 		return 1;
 	if (page_images_pending(page))
+		return 1;
+
+	/* An image that came or failed, whose element's event has not fired yet. */
+	if (page_images_ready(page))
 		return 1;
 
 	/* The parser-inserted async scripts. */
