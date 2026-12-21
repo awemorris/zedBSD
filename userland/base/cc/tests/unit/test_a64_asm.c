@@ -48,7 +48,7 @@ struct statement_case {
 };
 
 /*
- * Compiles source for riscv64 and writes its assembly in text, ended by a NUL: 0, or -1 (the unit is closed).
+ * Compiles source for arm64 and writes its assembly in text, ended by a NUL: 0, or -1 (the unit is closed).
  */
 static int
 compile_to_text(
