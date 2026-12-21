@@ -6238,14 +6238,8 @@ static const char prelude_source_20[] =
 	"    tag(DOMParser, 'DOMParser');\n"
 	"    def(g, 'DOMParser', DOMParser);\n"
 	"  })();\n"
-	"  // ---- Element.setHTMLUnsafe(), ShadowRoot.setHTMLUnsafe() and Document.parseHTMLUnsafe() (the fragment parser without a sanitizer)\n"
+	"  // ---- Document.parseHTMLUnsafe() (the fragment parser without a sanitizer)\n"
 	"  (function () {\n"
-	"    function setUnsafe(html) {\n"
-	"      if (arguments.length < 1) throw new TypeError(\"Failed to execute 'setHTMLUnsafe': 1 argument required, but only 0 present.\");\n"
-	"      this.innerHTML = html === null ? '' : String(html);\n"
-	"    }\n"
-	"    if (typeof g.Element === 'function' && !g.Element.prototype.setHTMLUnsafe) def(g.Element.prototype, 'setHTMLUnsafe', function setHTMLUnsafe(html) { return setUnsafe.apply(this, arguments); });\n"
-	"    if (typeof g.ShadowRoot === 'function' && !g.ShadowRoot.prototype.setHTMLUnsafe) def(g.ShadowRoot.prototype, 'setHTMLUnsafe', function setHTMLUnsafe(html) { return setUnsafe.apply(this, arguments); });\n"
 	"    if (typeof g.Document === 'function' && typeof native.parseDocument === 'function' && !g.Document.parseHTMLUnsafe) {\n"
 	"      def(g.Document, 'parseHTMLUnsafe', function parseHTMLUnsafe(html) {\n"
 	"        if (arguments.length < 1) throw new TypeError(\"Failed to execute 'parseHTMLUnsafe' on 'Document': 1 argument required, but only 0 present.\");\n"
@@ -6299,15 +6293,15 @@ static const char prelude_source_20[] =
 	"    op('hasStorageAccess', function hasStorageAccess() { return brand(this, 'hasStorageAccess') || Promise.resolve(true); });\n"
 	"    op('requestStorageAccess', function requestStorageAccess() { return brand(this, 'requestStorageAccess') || Promise.resolve(undefined); });\n"
 	"  })();\n"
-	"\n";
-static const char prelude_source_21[] =
+	"\n"
 	"  // ---- The storage event: a change of a Storage area is told, as a later task, to the other windows of this agent whose documents have the same origin\n"
 	"  if (typeof g.Storage === 'function' && typeof g.StorageEvent === 'function') (function () {\n"
 	"    var P = g.Storage.prototype, set = P.setItem, remove = P.removeItem, clearAll = P.clear;\n"
 	"    var get = UNCURRY(P.getItem), length = UNCURRY(Object.getOwnPropertyDescriptor(P, 'length').get), frames = new SAFE_WEAK_MAP();\n"
 	"    // The accessors and methods the walk reads, taken now (a page may replace them): the getter of a name found along an object's prototypes.\n"
 	"    function getter(o, name) {\n"
-	"      var d;\n"
+	"      var d;\n";
+static const char prelude_source_21[] =
 	"      for (; o; o = Object.getPrototypeOf(o)) {\n"
 	"        d = Object.getOwnPropertyDescriptor(o, name);\n"
 	"        if (d) return d.get ? UNCURRY(d.get) : null;\n"
@@ -6616,8 +6610,7 @@ static const char prelude_source_21[] =
 	"      var out = [], i, k, a, b, ok;\n"
 	"      for (i = 0; i < steps.length; i++) {\n"
 	"        a = steps[i];\n"
-	"        b = steps[i + 1];\n";
-static const char prelude_source_22[] =
+	"        b = steps[i + 1];\n"
 	"        if (b && a.axis === 'descendant-or-self' && a.test.k === 'node' && !a.preds.length && b.axis === 'child') {\n"
 	"          ok = true;\n"
 	"          for (k = 0; k < b.preds.length; k++) if (positional(b.preds[k])) ok = false;\n"
@@ -6635,7 +6628,8 @@ static const char prelude_source_22[] =
 	"      function isOp(t, v) { return t.k === 'op' && t.v === v; }\n"
 	"      function eat(v) {\n"
 	"        if (isOp(peek(), v)) { pos++; return true; }\n"
-	"        return false;\n"
+	"        return false;\n";
+static const char prelude_source_22[] =
 	"      }\n"
 	"      function expect(v) { if (!eat(v)) throw syntaxError(src); }\n"
 	"      function nsUri(prefix) {\n"
@@ -7006,8 +7000,7 @@ static const char prelude_source_22[] =
 	"      }\n"
 	"    }\n"
 	"    function evalExpr(e, ctx) {\n"
-	"      var v, i, list;\n";
-static const char prelude_source_23[] =
+	"      var v, i, list;\n"
 	"      switch (e.t) {\n"
 	"        case 'num': case 'str': return e.v;\n"
 	"        case 'group': return evalExpr(e.e, ctx);\n"
@@ -7023,7 +7016,8 @@ static const char prelude_source_23[] =
 	"            list = list.concat(v);\n"
 	"          }\n"
 	"          return unique(list, ctx.shared);\n"
-	"        case 'filter':\n"
+	"        case 'filter':\n";
+static const char prelude_source_23[] =
 	"          v = evalExpr(e.e, ctx);\n"
 	"          if (!Array.isArray(v)) throw conversionError();\n"
 	"          return applyPreds(unique(v, ctx.shared), e.preds, ctx.shared);\n"
@@ -7321,8 +7315,7 @@ static const char prelude_source_23[] =
 	"      });\n"
 	"    });\n"
 	"    var exports = {\n"
-	"      toDataURL: function toDataURL(type, quality) {\n";
-static const char prelude_source_24[] =
+	"      toDataURL: function toDataURL(type, quality) {\n"
 	"        // Only PNG is made: any other type is PNG too. A canvas with no area, or none that can have pixels, gives the empty data URL.\n"
 	"        var url = native.canvasEncode(this, 0);\n"
 	"        return url === undefined ? 'data:,' : url;\n"
@@ -7332,7 +7325,8 @@ static const char prelude_source_24[] =
 	"        if (typeof callback !== 'function') throw new TypeError(\"Failed to execute 'toBlob' on 'HTMLCanvasElement': The callback provided as parameter 1 is not a function.\");\n"
 	"        // The picture is taken now; the callback comes in a task of its own, with a Blob (null when there was no picture).\n"
 	"        var buffer = native.canvasEncode(this, 1);\n"
-	"        g.setTimeout(function () {\n"
+	"        g.setTimeout(function () {\n";
+static const char prelude_source_24[] =
 	"          callback(buffer === undefined ? null : new g.Blob([new Uint8Array(buffer)], { type: 'image/png' }));\n"
 	"        }, 0);\n"
 	"      }\n"
@@ -7563,8 +7557,7 @@ static const char prelude_source_24[] =
 	"    // A DOMMatrix2DInit's six numbers (a to f, or their m11 to m42 names; the pairs have to agree), or null when one is not finite.\n"
 	"    function matrixInit(init, owner, keepNonFinite) {\n"
 	"      owner = owner || O;\n"
-	"      var names = [['a', 'm11', 1], ['b', 'm12', 0], ['c', 'm21', 0], ['d', 'm22', 1], ['e', 'm41', 0], ['f', 'm42', 0]];\n";
-static const char prelude_source_25[] =
+	"      var names = [['a', 'm11', 1], ['b', 'm12', 0], ['c', 'm21', 0], ['d', 'm22', 1], ['e', 'm41', 0], ['f', 'm42', 0]];\n"
 	"      var list = [], i, first, second;\n"
 	"      if (init !== undefined && init !== null && typeof init !== 'object' && typeof init !== 'function') throw new TypeError(\"Failed to execute 'setTransform' on '\" + owner + \"': The provided value is not of type 'DOMMatrix2DInit'.\");\n"
 	"      for (i = 0; i < 6; i++) {\n"
@@ -7572,7 +7565,8 @@ static const char prelude_source_25[] =
 	"        second = init === undefined || init === null ? undefined : init[names[i][1]];\n"
 	"        if (first !== undefined) first = Number(first);\n"
 	"        if (second !== undefined) second = Number(second);\n"
-	"        if (first !== undefined && second !== undefined && !Object.is(first, second)) throw new TypeError(\"Failed to execute 'setTransform' on '\" + owner + \"': The \" + names[i][0] + \" and \" + names[i][1] + \" members are both present and not the same.\");\n"
+	"        if (first !== undefined && second !== undefined && !Object.is(first, second)) throw new TypeError(\"Failed to execute 'setTransform' on '\" + owner + \"': The \" + names[i][0] + \" and \" + names[i][1] + \" members are both present and not the same.\");\n";
+static const char prelude_source_25[] =
 	"        list[i] = first !== undefined ? first : second !== undefined ? second : names[i][2];\n"
 	"        if (!isFinite(list[i]) && !keepNonFinite) return null;\n"
 	"      }\n"
@@ -7815,8 +7809,7 @@ static const char prelude_source_25[] =
 	"  })();\n"
 	"  // ---- ReadableStream: the default stream, with its default reader and default controller (no byte streams, no piping)\n"
 	"  (function () {\n"
-	"    var TOKEN = {};\n";
-static const char prelude_source_26[] =
+	"    var TOKEN = {};\n"
 	"    // The underlying source of each controller: { source, pull, cancel, size, t: native.incumbent() of the script that made\n"
 	"    // the stream }; its methods run with the realm of that script as the incumbent (HTML's callback context).\n"
 	"    var SOURCES = new SAFE_WEAK_MAP();\n"
@@ -7834,7 +7827,8 @@ static const char prelude_source_26[] =
 	"    }\n"
 	"    function rsError(stream, e) {\n"
 	"      var reader = stream._reader, requests, c = stream._controller;\n"
-	"      stream._state = 'errored';\n"
+	"      stream._state = 'errored';\n";
+static const char prelude_source_26[] =
 	"      stream._storedError = e;\n"
 	"      c._queue = [];\n"
 	"      c._queueTotalSize = 0;\n"
@@ -8134,8 +8128,7 @@ static const char prelude_source_26[] =
 	"    hidden(this, '_message', message);\n"
 	"  }\n"
 	"  Object.defineProperty(MediaError.prototype, 'code', { get: function () { return this._code; }, enumerable: true, configurable: true });\n"
-	"  Object.defineProperty(MediaError.prototype, 'message', { get: function () { return this._message; }, enumerable: true, configurable: true });\n";
-static const char prelude_source_27[] =
+	"  Object.defineProperty(MediaError.prototype, 'message', { get: function () { return this._message; }, enumerable: true, configurable: true });\n"
 	"  [['MEDIA_ERR_ABORTED', 1], ['MEDIA_ERR_NETWORK', 2], ['MEDIA_ERR_DECODE', 3], ['MEDIA_ERR_SRC_NOT_SUPPORTED', 4]].forEach(function (c) {\n"
 	"    Object.defineProperty(MediaError, c[0], { value: c[1], enumerable: true });\n"
 	"    Object.defineProperty(MediaError.prototype, c[0], { value: c[1], enumerable: true });\n"
@@ -8155,7 +8148,8 @@ static const char prelude_source_27[] =
 	"  }\n"
 	"  tag(TextTrackList, 'TextTrackList');\n"
 	"  def(g, 'TextTrackList', TextTrackList);\n"
-	"  // The counts of a video's pictures since its load (the host's: decoded and dropped, over every engine of the load).\n"
+	"  // The counts of a video's pictures since its load (the host's: decoded and dropped, over every engine of the load).\n";
+static const char prelude_source_27[] =
 	"  function VideoPlaybackQuality(token, time, total, dropped) {\n"
 	"    if (token !== mediaQualityToken) throw new TypeError('Illegal constructor');\n"
 	"    hidden(this, '_time', time);\n"
@@ -8411,8 +8405,7 @@ static const char prelude_source_27[] =
 	"  function mseFire(target, type) {\n"
 	"    mediaPost(function () { target.dispatchEvent(new mediaEvent(type)); });\n"
 	"  }\n"
-	"  function mseDOM(message, name) { return new DOMException(message, name); }\n";
-static const char prelude_source_28[] =
+	"  function mseDOM(message, name) { return new DOMException(message, name); }\n"
 	"  // The handlers of the on<type> attributes: object -> (type -> { fn: the function, by: native.incumbent() of the script that set it }),\n"
 	"  // kept out of the page's reach, with the token.\n"
 	"  var mseHandlers = new SAFE_WEAK_MAP();\n"
@@ -8433,7 +8426,8 @@ static const char prelude_source_28[] =
 	"            this.addEventListener(type, function (event) {\n"
 	"              if (typeof entry.fn === 'function') native.callAs(entry.by, entry.fn, target, event);\n"
 	"            });\n"
-	"          }\n"
+	"          }\n";
+static const char prelude_source_28[] =
 	"          entry.fn = typeof fn === 'function' ? fn : null;\n"
 	"          entry.by = entry.fn !== null ? native.incumbent() : null;\n"
 	"        },\n"
@@ -8715,8 +8709,7 @@ static const char prelude_source_28[] =
 	"      text = String(type);\n"
 	"      if (text === '') throw new TypeError(\"Failed to execute 'addSourceBuffer' on 'MediaSource': The type provided is empty.\");\n"
 	"      if (native.mediaType(text, 1) !== 2) throw mseDOM(\"Failed to execute 'addSourceBuffer' on 'MediaSource': The type provided ('\" + text + \"') is unsupported.\", 'NotSupportedError');\n"
-	"      if (this._sb._items.length >= MSE_BUFFERS_MAX) throw mseDOM(\"Failed to execute 'addSourceBuffer' on 'MediaSource': This MediaSource has reached the limit of SourceBuffer objects it can handle.\", 'QuotaExceededError');\n";
-static const char prelude_source_29[] =
+	"      if (this._sb._items.length >= MSE_BUFFERS_MAX) throw mseDOM(\"Failed to execute 'addSourceBuffer' on 'MediaSource': This MediaSource has reached the limit of SourceBuffer objects it can handle.\", 'QuotaExceededError');\n"
 	"      if (this._state !== 'open') throw mseDOM(\"Failed to execute 'addSourceBuffer' on 'MediaSource': The MediaSource's readyState is not 'open'.\", 'InvalidStateError');\n"
 	"      id = native.mseAdd(this._id, text);\n"
 	"      sb = new SourceBuffer(mseBufferToken, this, id);\n"
@@ -8735,7 +8728,8 @@ static const char prelude_source_29[] =
 	"      }\n"
 	"      native.mseRemove(this._id, sb._id);\n"
 	"      if (mseListRemove(this._active, sb)) mseFire(this._active, 'removesourcebuffer');\n"
-	"      mseListRemove(this._sb, sb);\n"
+	"      mseListRemove(this._sb, sb);\n";
+static const char prelude_source_29[] =
 	"      mseFire(this._sb, 'removesourcebuffer');\n"
 	"      sb._id = 0;\n"
 	"      sb._parent = null;\n"
@@ -9021,8 +9015,7 @@ static const char prelude_source_29[] =
 	"    else if (info === 25) { n = (bytes[at.i] << 8) | bytes[at.i + 1]; at.i += 2; }\n"
 	"    else if (info === 26) { n = bytes[at.i] * 16777216 + (bytes[at.i + 1] << 16) + (bytes[at.i + 2] << 8) + bytes[at.i + 3]; at.i += 4; }\n"
 	"    else throw new Error('cbor');\n"
-	"    if (major === 0) return n;\n";
-static const char prelude_source_30[] =
+	"    if (major === 0) return n;\n"
 	"    if (major === 1) return -1 - n;\n"
 	"    if (major === 2 || major === 3) { v = bytes.slice(at.i, at.i + n); at.i += n; return v; }\n"
 	"    if (major === 4) { items = []; for (i = 0; i < n; i++) items.push(waCbor(bytes, at)); return items; }\n"
@@ -9048,7 +9041,8 @@ static const char prelude_source_30[] =
 	"      at = { i: 55 + length };\n"
 	"      key = waCbor(authData, at);\n"
 	"      alg = key[3];\n"
-	"      if (key[1] === 2 && key[-1] === 1) {\n"
+	"      if (key[1] === 2 && key[-1] === 1) {\n";
+static const char prelude_source_30[] =
 	"        spki = [0x30, 0x59, 0x30, 0x13, 6, 7, 0x2a, 0x86, 0x48, 0xce, 0x3d, 2, 1, 6, 8, 0x2a, 0x86, 0x48, 0xce, 0x3d, 3, 1, 7, 3, 0x42, 0, 4]\n"
 	"          .concat(Array.from(key[-2]), Array.from(key[-3]));\n"
 	"      } else if (key[1] === 1 && key[-1] === 6) {\n"

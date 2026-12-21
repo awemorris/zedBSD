@@ -544,6 +544,11 @@ struct dom_shadow_root {
 	int closed;
 	/* Whether a focus asked of the host goes to an element of the tree (delegatesFocus). */
 	int delegates_focus;
+	/* Whether cloning the host clones the tree (clonable), and whether getHTML may serialize it (serializable). */
+	int clonable;
+	int serializable;
+	/* Whether the parser made the root from a template and no attachShadow() has taken it since (declarative). */
+	int declarative;
 	int slot_manual;
 	/* The binding's SameObject styleSheets list. */
 	struct vm_object *style_sheets;
