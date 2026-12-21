@@ -1951,6 +1951,13 @@ frame_load_activate(
 		/* The sandbox its headers set joins its frame's, before its scripts run. */
 		bind_window_sandbox_add(window, policy);
 
+		/* The Content-Security-Policies its headers carry, before its scripts run (a blank or srcdoc document has none of its own: it inherits its parent's). */
+		if (!load->blank && !load->srcdoc) {
+			error = page_policy_install(window, (const char *)load->response.headers.data, load->response.headers.length, wb_buffer_string(&load->response.url));
+			if (error != 0)
+				goto release_roots;
+		}
+
 		/* Roots the executing child realm before the parser can invoke scripts. */
 		roots[1] = &window->realm->cell;
 		if (document->content == DOM_CONTENT_HTML) {
@@ -2132,6 +2139,8 @@ frame_load_remote(
 	response.ancestor_urls_length = ancestors.length;
 	response.ancestor_origins = (const char *)load->ancestor_origins.data;
 	response.ancestor_origins_length = load->ancestor_origins.length;
+	response.headers = (const char *)load->response.headers.data;
+	response.headers_length = load->response.headers.length;
 	error = load->page->frame_calls->remote_load(load->page->frame_calls_context, load->page, load->element, &response);
 	wb_buffer_release(&ancestors);
 	wb_buffer_release(&name);

@@ -706,6 +706,12 @@ struct vm_stack_trace {
  */
 typedef int (*vm_direct_eval)(struct vm_realm *realm, vm_value source, vm_value record, vm_value env, vm_value this_value, struct vm_function *caller, vm_value *result);
 
+/*
+ * Asks the host whether a string may be compiled as code (eval and the Function constructor): 0 allows it, VM_THROWN
+ * means the host threw the error that refuses it, and ENOMEM is a failure to ask.
+ */
+typedef int (*vm_compile_strings)(struct vm_realm *realm, const struct vm_string *source);
+
 /* An array Array.prototype.join or toLocaleString is joining, on the C stack of the call, with the one it is nested in. */
 struct vm_join_frame {
 	const struct vm_join_frame *outer;
@@ -755,6 +761,8 @@ struct vm_realm {
 	struct vm_object *intrinsics[VM_INTRINSICS];
 	/* What runs a direct eval of the intrinsic eval (NULL until the global functions are installed). */
 	vm_direct_eval direct_eval;
+	/* The host's check of a string made into code (NULL: any string may be). */
+	vm_compile_strings compile_strings;
 	struct vm_symbol *symbols[VM_SYMBOLS];
 	struct vm_object *lexicals;
 	vm_value exception;

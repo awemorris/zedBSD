@@ -347,6 +347,9 @@ struct browser_view {
 	/* Whether the document that arrived last came with no-store, the sandboxing flags its headers set, and the pages kept for Back and Forward, the oldest first. */
 	int arrived_no_store;
 	unsigned arrived_sandbox;
+	/* The header lines of the document that arrived last (one "Name: value" and LF each), which its Content-Security-Policies are read from when its page is made (NULL for none). */
+	char *arrived_headers;
+	size_t arrived_headers_length;
 	struct view_kept kept[VIEW_KEPT_MAX];
 	size_t kept_count;
 	/* The page shown heard that the view closes (view_close_page): it does not hear it twice. */
@@ -5211,6 +5214,9 @@ view_start_load(
 		return ENOMEM;
 	view->arrived_no_store = 0;
 	view->arrived_sandbox = 0;
+	free(view->arrived_headers);
+	view->arrived_headers = NULL;
+	view->arrived_headers_length = 0;
 
 	/* The request. */
 	free(view->pending_referrer);
@@ -5283,6 +5289,23 @@ view_document_arrived(
 	view->arrived_no_store = response->no_store;
 	view->arrived_sandbox = page_policy_sandbox((const char *)response->headers.data, response->headers.length);
 
+	/* The headers are kept for the page: its policies are read when it is made. */
+	free(view->arrived_headers);
+	view->arrived_headers = NULL;
+	view->arrived_headers_length = 0;
+	if (response->headers.length != 0) {
+		view->arrived_headers = malloc(response->headers.length);
+		if (view->arrived_headers == NULL) {
+			path = view->pending_path;
+			view->pending_path = NULL;
+			view_failed(view, path, ENOMEM, "");
+			free(path);
+			return;
+		}
+		memcpy(view->arrived_headers, response->headers.data, response->headers.length);
+		view->arrived_headers_length = response->headers.length;
+	}
+
 	/* A strict XHTML document has no HTML parser-blocking script prefetch in this scope. */
 	error = page_document_content(mime, mime_length, &content);
 	if (error == 0 && content == DOM_CONTENT_XHTML) {
@@ -5337,10 +5360,17 @@ view_commit_document(
 	if (error == 0) {
 		page->no_store = view->arrived_no_store;
 		page_sandbox_add(page, view->arrived_sandbox);
-		error = page_set_referrer(page, view->pending_referrer, url);
+
+		/* The Content-Security-Policies its response's headers carry, read before its first script runs. */
+		error = page_policy_install(page->window, view->arrived_headers, view->arrived_headers_length, url);
+		if (error == 0)
+			error = page_set_referrer(page, view->pending_referrer, url);
 		if (error != 0)
 			page_destroy(page);
 	}
+	free(view->arrived_headers);
+	view->arrived_headers = NULL;
+	view->arrived_headers_length = 0;
 	free(view->pending_referrer);
 	view->pending_referrer = NULL;
 
@@ -5859,6 +5889,11 @@ view_stop_load(
 	struct browser_view *view,
 	int report)
 {
+	/* The headers of a document that arrived are no longer wanted. */
+	free(view->arrived_headers);
+	view->arrived_headers = NULL;
+	view->arrived_headers_length = 0;
+
 	/* Nothing loads: no request runs and no document waits for its scripts or its sheets. */
 	if (view->pending == NULL && view->arrived_url == NULL && view->finishing == NULL)
 		return;

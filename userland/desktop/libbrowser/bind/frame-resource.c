@@ -356,6 +356,10 @@ bind_frame_install(
 			if (made->base_url == NULL)
 				error = ENOMEM;
 		}
+
+		/* Such a document is under the policies its parent is under. */
+		if (error == 0)
+			error = bind_csp_inherit(made, parent);
 	}
 
 	/* The document's origin is decided once, now, from what it is made from; its URL changing later does not change it. */

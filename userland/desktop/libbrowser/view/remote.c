@@ -101,6 +101,9 @@ struct remote_entry {
 	size_t ancestor_urls_length;
 	char *ancestor_origins;
 	size_t ancestor_origins_length;
+	/* The response's header lines, which its Content-Security-Policies are read from (NULL for none). */
+	char *headers;
+	size_t headers_length;
 	/* The frame's target name (a response). */
 	char *name;
 	struct bind_tape tape;
@@ -500,8 +503,13 @@ view_remotes_load(
 	entry.ancestor_urls_length = response->ancestor_urls != NULL ? response->ancestor_urls_length : 0;
 	entry.ancestor_origins = remote_strdup(response->ancestor_origins != NULL ? response->ancestor_origins : "", response->ancestor_origins != NULL ? response->ancestor_origins_length : 0);
 	entry.ancestor_origins_length = response->ancestor_origins != NULL ? response->ancestor_origins_length : 0;
+	if (response->headers != NULL && response->headers_length != 0) {
+		entry.headers = remote_strdup(response->headers, response->headers_length);
+		entry.headers_length = response->headers_length;
+	}
 	bind_tape_init(&entry.tape);
-	if (entry.url == NULL || entry.mime == NULL || entry.body == NULL || entry.ancestor_urls == NULL || entry.ancestor_origins == NULL || (response->name != NULL && entry.name == NULL)) {
+	if (entry.url == NULL || entry.mime == NULL || entry.body == NULL || entry.ancestor_urls == NULL || entry.ancestor_origins == NULL || (response->name != NULL && entry.name == NULL) ||
+	    (response->headers != NULL && response->headers_length != 0 && entry.headers == NULL)) {
 		remote_entry_free(&entry);
 		return ENOMEM;
 	}
@@ -2185,6 +2193,7 @@ remote_entry_free(
 	free(entry->body);
 	free(entry->ancestor_urls);
 	free(entry->ancestor_origins);
+	free(entry->headers);
 	bind_tape_release(&entry->tape);
 	free(entry->origin);
 	free(entry->target);
@@ -2514,7 +2523,11 @@ remote_show(
 	vm_agent_task_begin(agent);
 	if (entry->name != NULL && entry->name[0] != '\0')
 		(void)bind_window_set_target_name(made->window, entry->name, strlen(entry->name));
-	error = page_load_bytes(made, entry->body, entry->length, entry->url, entry->mime, entry->mime_length);
+
+	/* The Content-Security-Policies of its response's headers, before its first script runs. */
+	error = page_policy_install(made->window, entry->headers, entry->headers_length, entry->url);
+	if (error == 0)
+		error = page_load_bytes(made, entry->body, entry->length, entry->url, entry->mime, entry->mime_length);
 	vm_agent_task_end(agent);
 	(void)error;
 }
