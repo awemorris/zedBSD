@@ -946,6 +946,14 @@ inline_last_baseline(
 	if (depth > LAYOUT_DEPTH_MAX)
 		return 0;
 
+	/* A form control drawn as a replaced box: its text's (a textarea gives a block around it none, as a box that scrolls). */
+	if (box->replaced && box->control != DOM_CONTROL_NONE) {
+		if (!box->has_baseline || box->control == DOM_CONTROL_TEXTAREA)
+			return 0;
+		*baseline = inline_control_baseline(box);
+		return 1;
+	}
+
 	/* A flex or grid container's: its last row's or line's (when its items know where they were put). */
 	if (box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX ||
 	    box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID) {
@@ -1024,8 +1032,12 @@ inline_replaced_extent(
 	/* The margin box. */
 	height = inline_margin_height(box);
 
-	/* An image, or a control without text, is all above the baseline. */
-	if (!box->has_baseline) {
+	/*
+	 * An image, or a control without text, is all above the baseline; so is
+	 * a textarea, whose bottom margin edge stands on the line's baseline as
+	 * a box that scrolls does.
+	 */
+	if (!box->has_baseline || box->control == DOM_CONTROL_TEXTAREA) {
 		*above = height;
 		*below = 0;
 		return;
@@ -3389,9 +3401,9 @@ inline_first_baseline(
 		return 1;
 	}
 
-	/* A block of blocks: the first child in the flow that has one, below where that child's content starts. */
+	/* A block of blocks: the first child in the flow that has one (of the replaced ones, a control), below where that child's content starts. */
 	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child->out_of_flow || child->floating != CSS_FLOAT_NONE || child->replaced)
+		if (child->out_of_flow || child->floating != CSS_FLOAT_NONE || (child->replaced && child->control == DOM_CONTROL_NONE))
 			continue;
 		if (inline_is_legend(box, child))
 			continue;
@@ -3408,9 +3420,25 @@ inline_first_baseline(
 }
 
 /*
+ * Finds a replaced box's baseline as a distance below the top of its border
+ * box: a control's text's (its first line's in a textarea).  Reports whether
+ * it has one (an image or a control without text has none).
+ */
+static int
+inline_replaced_baseline(
+	const struct layout_box *box,
+	layout_unit *baseline)
+{
+	if (box->control == DOM_CONTROL_NONE || !box->has_baseline)
+		return 0;
+	*baseline = box->border[CSS_TOP] + box->padding[CSS_TOP] + inline_control_baseline(box);
+	return 1;
+}
+
+/*
  * Finds a laid out box's first baseline as a distance below the top of its
- * border box.  Reports whether it has one (a replaced box or a box without
- * lines has none).
+ * border box.  Reports whether it has one (an image, a control without
+ * text or a box without lines has none).
  */
 int
 layout_first_baseline(
@@ -3419,9 +3447,9 @@ layout_first_baseline(
 {
 	layout_unit inner;
 
-	/* A replaced box has no baseline of its own. */
+	/* A replaced box has no baseline of its own, but a control's text does. */
 	if (box->replaced)
-		return 0;
+		return inline_replaced_baseline(box, baseline);
 	if (!inline_first_baseline(box, &inner, 0))
 		return 0;
 
@@ -3619,9 +3647,9 @@ layout_last_baseline(
 {
 	layout_unit inner;
 
-	/* A replaced box has no baseline of its own. */
+	/* A replaced box has no baseline of its own, but a control's text does. */
 	if (box->replaced)
-		return 0;
+		return inline_replaced_baseline(box, baseline);
 	if (!inline_last_baseline(box, &inner, 0))
 		return 0;
 
