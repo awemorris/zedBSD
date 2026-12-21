@@ -212,9 +212,9 @@ static void list_lines(struct list_walk *walk, const struct layout_box *box, con
 static void list_line_fragment(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, const struct layout_line *line, const struct layout_fragment *fragment, layout_unit left, layout_unit top);
 static int list_fit_prefix(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit room, int least, size_t *units, layout_unit *width);
 static void list_line_ellipsis(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, const struct layout_line *line, layout_unit left, layout_unit top);
-static void list_inline_decoration(struct list_walk *walk, const struct layout_decoration *decoration, layout_unit left, layout_unit baseline);
+static void list_inline_decoration(struct list_walk *walk, const struct layout_decoration *decoration, layout_unit left, layout_unit baseline, int outline);
 static void list_inline_decoration_vertical(struct list_walk *walk, const struct layout_decoration *decoration, const struct layout_line *line,
-    layout_unit left, layout_unit top, layout_unit height, int mode);
+    layout_unit left, layout_unit top, layout_unit height, int mode, int outline);
 static int list_push_text(struct list_walk *walk, const struct paint_item *item);
 static void list_fragment(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit x, layout_unit baseline, int vertical);
 static void list_rect(struct list_walk *walk, layout_unit x, layout_unit y, layout_unit width, layout_unit height, uint32_t color);
@@ -1936,9 +1936,9 @@ list_lines(
 			if (list_vt_inline_left_out(walk, line->decorations[item].box, box))
 				continue;
 			if (box->vertical_inline)
-				list_inline_decoration_vertical(walk, &line->decorations[item], line, left, top, box->height, box->vertical_inline);
+				list_inline_decoration_vertical(walk, &line->decorations[item], line, left, top, box->height, box->vertical_inline, 0);
 			else
-				list_inline_decoration(walk, &line->decorations[item], left + line->left, top + line->y + line->baseline);
+				list_inline_decoration(walk, &line->decorations[item], left + line->left, top + line->y + line->baseline, 0);
 		}
 
 		/* A horizontal line that ends with an ellipsis paints its text its own way. */
@@ -1953,15 +1953,29 @@ list_lines(
 			list_line_fragment(walk, box, layer, depth, line, fragment, left, top);
 		}
 	}
+
+	/* The inline boxes' outlines go over all the lines' text: one closed outline around each line's span of a box. */
+	for (index = 0; index < box->line_count; index++) {
+		line = &box->lines[index];
+		for (item = 0; item < line->decoration_count; item++) {
+			if (list_vt_inline_left_out(walk, line->decorations[item].box, box))
+				continue;
+			if (box->vertical_inline)
+				list_inline_decoration_vertical(walk, &line->decorations[item], line, left, top, box->height, box->vertical_inline, 1);
+			else
+				list_inline_decoration(walk, &line->decorations[item], left + line->left, top + line->y + line->baseline, 1);
+		}
+	}
 }
 
-/* Paints an inline box's background and borders over the span it covers on one line. */
+/* Paints an inline box's background and borders over the span it covers on one line, or (outline set) its outline around that span. */
 static void
 list_inline_decoration(
 	struct list_walk *walk,
 	const struct layout_decoration *decoration,
 	layout_unit left,
-	layout_unit baseline)
+	layout_unit baseline,
+	int outline)
 {
 	struct layout_box placed;
 	layout_unit x0;
@@ -1975,6 +1989,8 @@ list_inline_decoration(
 	/* A hidden box paints nothing of its own. */
 	visible = decoration->box->style->visibility != LIST_VISIBILITY_HIDDEN;
 	if (!visible)
+		return;
+	if (outline && layout_from_px(decoration->box->style->outline_width) <= 0)
 		return;
 
 	/* Its opacity and the inline boxes' around it fade it; none paints nothing. */
@@ -2009,6 +2025,15 @@ list_inline_decoration(
 	placed.margin[CSS_LEFT] = 0;
 	placed.margin[CSS_RIGHT] = 0;
 
+	/* The outline alone around the span, faded as the rest is. */
+	if (outline) {
+		first = walk->list->items.count;
+		list_outline(walk, &placed);
+		if (opacity < 1.0f)
+			list_fade(walk, first, opacity);
+		return;
+	}
+
 	/* The background color, the image over it, then the borders. */
 	first = walk->list->items.count;
 	if ((placed.style->background_color >> 24) != 0)
@@ -2023,7 +2048,7 @@ list_inline_decoration(
 }
 
 /*
- * Paints an inline box's background and borders over the span it covers on one vertical line
+ * Paints an inline box's background and borders (or, outline set, its outline) over the span it covers on one vertical line
  * (mode 1: the glyphs turn clockwise and the line runs down from the content box's top; mode 2: sideways-lr).
  * The box's sides are physical: the inline axis runs along the top and bottom sides, the block axis across the left and right.
  */
@@ -2035,7 +2060,8 @@ list_inline_decoration_vertical(
 	layout_unit left,
 	layout_unit top,
 	layout_unit height,
-	int mode)
+	int mode,
+	int outline)
 {
 	struct layout_box placed;
 	layout_unit baseline;
@@ -2049,6 +2075,8 @@ list_inline_decoration_vertical(
 
 	/* A hidden box paints nothing of its own. */
 	if (decoration->box->style->visibility == LIST_VISIBILITY_HIDDEN)
+		return;
+	if (outline && layout_from_px(decoration->box->style->outline_width) <= 0)
 		return;
 
 	/* Its opacity and the inline boxes' around it fade it; none paints nothing. */
@@ -2105,6 +2133,15 @@ list_inline_decoration_vertical(
 	placed.margin[CSS_BOTTOM] = 0;
 	placed.margin[CSS_LEFT] = 0;
 	placed.margin[CSS_RIGHT] = 0;
+
+	/* The outline alone around the span, faded as the rest is. */
+	if (outline) {
+		first = walk->list->items.count;
+		list_outline(walk, &placed);
+		if (opacity < 1.0f)
+			list_fade(walk, first, opacity);
+		return;
+	}
 
 	/* The background color, the image over it, then the borders. */
 	first = walk->list->items.count;
