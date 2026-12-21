@@ -285,6 +285,7 @@ static int svg_same_name(const struct vm_string *string, const char *name);
 static int svg_number(const char **cursor, float *value);
 static void svg_skip(const char **cursor);
 static float svg_length(const char *text, float font_size, int *valid);
+static int svg_unit_size(const char **cursor, float font_size, float *size);
 static float svg_root_font_size(const struct dom_element *svg, const struct page_svg_paint *paint);
 static int svg_parse_color(const char *text, uint32_t *color, int *none, int *current);
 static void svg_style_apply(struct svg_style *style, const char *name, const char *value);
@@ -1023,10 +1024,39 @@ struct svg_text {
 };
 
 /*
- * Reads the first number of an attribute's list (x, y, dx, dy) with its unit
- * (em and ex of the font size, pt, px, or a percentage of the viewport's
- * width for x and dx, its height for y and dy); 0 when it has none.
+ * Reads the first length of an attribute's list (x, y, dx, dy); 0 when it has
+ * none, or when any length of the list is not valid (the list is then
+ * ignored).
  */
+/*
+ * Reads one length of a text's list at the cursor and moves past it: a number
+ * with a unit as svg_length takes, or a percentage of the viewport's width
+ * (x, dx) or height (y, dy), and then white space, a comma or the end.
+ */
+static int
+svg_text_length(
+	const char **cursor,
+	const char *name,
+	float font_size,
+	float *value)
+{
+	float number;
+	float size;
+
+	if (!svg_number(cursor, &number))
+		return 0;
+	if (**cursor == '%') {
+		(*cursor)++;
+		size = (name[strlen(name) - 1] == 'y' ? svg_view_height : svg_view_width) / 100.0f;
+	} else if (!svg_unit_size(cursor, font_size, &size))
+		return 0;
+	/* The end of the string is in the set too. */
+	if (strchr(" \t\n\r,", **cursor) == NULL)
+		return 0;
+	*value = number * size;
+	return 1;
+}
+
 static int
 svg_text_number(
 	const struct dom_element *element,
@@ -1036,23 +1066,22 @@ svg_text_number(
 {
 	struct wb_buffer buffer;
 	const char *text;
+	float first;
+	float rest;
 	int found;
 
 	found = 0;
 	wb_buffer_init(&buffer);
 	text = svg_attribute(element, name, &buffer);
-	if (text != NULL) {
-		found = svg_number(&text, value);
-		if (found) {
-			if (text[0] == 'e' && text[1] == 'm')
-				*value *= font_size;
-			else if (text[0] == 'e' && text[1] == 'x')
-				*value *= font_size * 0.5f;
-			else if (text[0] == 'p' && text[1] == 't')
-				*value *= 4.0f / 3.0f;
-			else if (text[0] == '%')
-				*value *= (name[strlen(name) - 1] == 'y' ? svg_view_height : svg_view_width) / 100.0f;
+	if (text != NULL && svg_text_length(&text, name, font_size, &first)) {
+		found = 1;
+		svg_skip(&text);
+		while (found && *text != '\0') {
+			found = svg_text_length(&text, name, font_size, &rest);
+			svg_skip(&text);
 		}
+		if (found)
+			*value = first;
 	}
 	wb_buffer_release(&buffer);
 	return found;
@@ -1732,7 +1761,7 @@ svg_parse_attribute_number(
 	return value;
 }
 
-/* Reads a percentage as the share of the viewport's width, height or (for a radius) normalized diagonal; else the fallback. */
+/* Reads a percentage (then only white space) as the share of the viewport's width, height or (for a radius) normalized diagonal; else the fallback. */
 static float
 svg_percent_length(
 	const char *text,
@@ -1745,6 +1774,11 @@ svg_percent_length(
 
 	cursor = text;
 	if (!svg_number(&cursor, &percent) || *cursor != '%')
+		return fallback;
+	cursor++;
+	while (*cursor == ' ' || *cursor == '\t' || *cursor == '\n' || *cursor == '\f' || *cursor == '\r')
+		cursor++;
+	if (*cursor != '\0')
 		return fallback;
 	basis = svg_view_width;
 	if (name[0] == 'y' || name[0] == 'h' || strcmp(name, "cy") == 0 || strcmp(name, "ry") == 0)
@@ -1884,10 +1918,9 @@ svg_root_font_size(
 }
 
 /*
- * Reads a length: a number with an optional unit (px, in, cm, mm, pt, pc, or
- * em and ex of the font size, in either case) and then only white space.  A
- * percentage, a unit that needs the root or the viewport, or anything else
- * after the number is invalid.
+ * Reads a length: a number with an optional unit (as svg_unit_size takes) and
+ * then only white space.  A percentage, a unit that needs the root or the
+ * viewport, or anything else after the number is invalid.
  */
 static float
 svg_length(
@@ -1895,48 +1928,60 @@ svg_length(
 	float font_size,
 	int *valid)
 {
-	static const char names[][3] = { "", "px", "in", "cm", "mm", "pt", "pc", "em", "ex" };
-	static const float sizes[] = { 1.0f, 1.0f, 96.0f, 96.0f / 2.54f, 96.0f / 25.4f, 96.0f / 72.0f, 16.0f };
 	const char *cursor;
-	char name[3];
-	size_t length;
-	size_t at;
 	float value;
 	float size;
-	char letter;
 
 	cursor = text;
 	*valid = 0;
-	if (!svg_number(&cursor, &value))
+	if (!svg_number(&cursor, &value) || !svg_unit_size(&cursor, font_size, &size))
 		return 0.0f;
-
-	/* The unit's letters in lower case, then only spaces. */
-	length = 0;
-	while (length < 3U && (letter = (char)(*cursor | 0x20)) >= 'a' && letter <= 'z') {
-		name[length++] = letter;
-		cursor++;
-	}
 	while (*cursor == ' ' || *cursor == '\t' || *cursor == '\n' || *cursor == '\f' || *cursor == '\r')
 		cursor++;
-	if (*cursor != '\0' || length > 2U)
+	if (*cursor != '\0')
 		return 0.0f;
+	*valid = 1;
+	return value * size;
+}
+
+/*
+ * Reads a length's unit at the cursor and moves past its letters: none, px,
+ * in, cm, mm, pt, pc, or em and ex of the font size, in either case; the
+ * size is in pixels.  0 for a unit that needs the root or the viewport, or
+ * other letters.
+ */
+static int
+svg_unit_size(
+	const char **cursor,
+	float font_size,
+	float *size)
+{
+	static const char names[][3] = { "", "px", "in", "cm", "mm", "pt", "pc", "em", "ex" };
+	static const float sizes[] = { 1.0f, 1.0f, 96.0f, 96.0f / 2.54f, 96.0f / 25.4f, 96.0f / 72.0f, 16.0f };
+	char name[3];
+	size_t length;
+	size_t at;
+	char letter;
+
+	length = 0;
+	while (length < 3U && (letter = (char)(**cursor | 0x20)) >= 'a' && letter <= 'z') {
+		name[length++] = letter;
+		(*cursor)++;
+	}
+	if (length > 2U)
+		return 0;
 	while (length < 3U)
 		name[length++] = '\0';
-
-	/* The unit's size in pixels. */
-	size = -1.0f;
 	for (at = 0; at < sizeof(names) / sizeof(names[0]); at++) {
 		if (name[0] != names[at][0] || name[1] != names[at][1])
 			continue;
 		if (at < sizeof(sizes) / sizeof(sizes[0]))
-			size = sizes[at];
+			*size = sizes[at];
 		else
-			size = names[at][1] == 'm' ? font_size : font_size * 0.5f;
+			*size = names[at][1] == 'm' ? font_size : font_size * 0.5f;
+		return 1;
 	}
-	if (size < 0.0f)
-		return 0.0f;
-	*valid = 1;
-	return value * size;
+	return 0;
 }
 
 /* Parses a color: #rgb, #rrggbb, rgb(), rgba(), a name, none or currentColor (current is set, the color left alone). */
