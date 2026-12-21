@@ -237,6 +237,11 @@ wb_utf8_to_units(
 	/* Decodes each code point and appends its units. */
 	offset = 0;
 	while (offset < length) {
+		/* An ASCII byte is its unit (the room reserved above holds it). */
+		if (bytes[offset] < 0x80U) {
+			units->data[units->length++] = bytes[offset++];
+			continue;
+		}
 		used = wb_utf8_decode(bytes + offset, length - offset, &code_point);
 		offset += used;
 

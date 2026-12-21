@@ -399,19 +399,17 @@ js_text_is(
 	size_t length,
 	const char *word)
 {
-	size_t word_length;
 	size_t index;
 
-	/* The lengths must agree. */
-	word_length = strlen(word);
-	if (word_length != length)
-		return 0;
-
-	/* Then every character. */
+	/* Every character, the word ending no sooner (most words differ at the first, and are passed over without being measured). */
 	for (index = 0; index < length; index++) {
-		if (text[index] != (uint16_t)(unsigned char)word[index])
+		if (word[index] == '\0' || text[index] != (uint16_t)(unsigned char)word[index])
 			return 0;
 	}
+
+	/* Nor later. */
+	if (word[length] != '\0')
+		return 0;
 
 	/* The same word. */
 	return 1;
