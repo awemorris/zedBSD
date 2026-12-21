@@ -177,6 +177,16 @@ bind_window_set_referrer_policy(
 		window->document->referrer_policy = policy;
 }
 
+/* Sets the HTTP status code of the response the document of window came from (0: not from an HTTP response). */
+void
+bind_window_set_response_status(
+	struct bind_window *window,
+	int status)
+{
+	if (window != NULL)
+		window->response_status = status;
+}
+
 /*
  * Gives the referrer policy an element's referrerpolicy attribute names (a
  * NET_REFERRER_*; 0: none, or not a known one, which leaves the

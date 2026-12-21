@@ -110,6 +110,8 @@ struct remote_entry {
 	/* The response's header lines, which its Content-Security-Policies are read from (NULL for none). */
 	char *headers;
 	size_t headers_length;
+	/* The response's status code (0: none). */
+	int status;
 	/* The URL of the document the response's request was sent from (NULL: none) and the referrer policy it was sent under. */
 	char *referrer;
 	int referrer_policy;
@@ -590,6 +592,7 @@ view_remotes_load(
 	if (response->referrer != NULL)
 		entry.referrer = remote_strdup(response->referrer, strlen(response->referrer));
 	entry.referrer_policy = response->referrer_policy;
+	entry.status = response->status;
 	bind_tape_init(&entry.tape);
 	if (entry.url == NULL || entry.mime == NULL || entry.body == NULL || entry.ancestor_urls == NULL || entry.ancestor_origins == NULL || (response->name != NULL && entry.name == NULL) ||
 	    (response->headers != NULL && response->headers_length != 0 && entry.headers == NULL) || (response->referrer != NULL && entry.referrer == NULL)) {
@@ -3301,7 +3304,7 @@ remote_show(
 		(void)bind_window_set_target_name(made->window, entry->name, strlen(entry->name));
 
 	/* The Content-Security-Policies of its response's headers, before its first script runs. */
-	error = page_policy_install(made->window, entry->headers, entry->headers_length, entry->url);
+	error = page_policy_install(made->window, entry->status, entry->headers, entry->headers_length, entry->url);
 	if (error == 0)
 		error = page_set_referrer(made, entry->referrer, entry->referrer_policy, entry->url);
 

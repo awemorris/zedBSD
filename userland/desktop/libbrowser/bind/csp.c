@@ -2275,9 +2275,9 @@ csp_event_queue(
 			error = csp_event_string(window, &event, "enforce", 7U);
 	}
 
-	/* The status code, the line and the column are not known. */
+	/* The status code of the document's response; the line and the column are not known. */
 	for (position = 0; position < 3U && error == 0; position++) {
-		event.values[event.filled] = vm_value_number(0.0);
+		event.values[event.filled] = vm_value_number(position == 0 ? (double)window->response_status : 0.0);
 		event.filled++;
 	}
 
