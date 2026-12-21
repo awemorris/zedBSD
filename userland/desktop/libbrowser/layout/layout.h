@@ -560,6 +560,9 @@ struct layout_box {
 	uint64_t born;
 	layout_unit abs_x;
 	layout_unit abs_y;
+	/* How far the box's own transform moved its border box from where the layout placed it: the translation, and the shift a scale the layout did makes. */
+	layout_unit transform_dx;
+	layout_unit transform_dy;
 	/* What the flex container the box is an item of remembers of its last layout (flex.c; NULL: nothing). */
 	struct layout_memo *memo;
 };

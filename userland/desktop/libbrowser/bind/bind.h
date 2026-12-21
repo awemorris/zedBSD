@@ -145,6 +145,9 @@ struct bind_box {
 	int vertical;
 	/* Where the box is painted: x, y, width and height with the transforms' scales of it and its ancestors. */
 	struct bind_rect drawn;
+	/* How far the transforms of the box and of the boxes around it moved x and y from where the layout places the box. */
+	double moved_x;
+	double moved_y;
 	/* Whether the layout makes the box the containing block of the absolute (contains_absolute) or the fixed (contains_fixed) boxes inside it. */
 	int contains_absolute;
 	int contains_fixed;

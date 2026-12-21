@@ -423,9 +423,11 @@ layout_absolute(
 
 	/* The box's border box moves by the parent's content origin, and by its offsets when it is relative. */
 	box_relative_offset(box, &dx, &dy);
-	box_transform_offset(box, &dx, &dy);
-	box->x += x + dx;
-	box->y += y + dy;
+	box->transform_dx = 0;
+	box->transform_dy = 0;
+	box_transform_offset(box, &box->transform_dx, &box->transform_dy);
+	box->x += x + dx + box->transform_dx;
+	box->y += y + dy + box->transform_dy;
 
 	/* Its children are relative to its content box. */
 	content_x = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
@@ -3489,6 +3491,8 @@ box_apply_scale(
 	layout_unit origin_y;
 	layout_unit new_width;
 	layout_unit new_height;
+	layout_unit shift_x;
+	layout_unit shift_y;
 	layout_unit minimum;
 	int index;
 
@@ -3526,8 +3530,16 @@ box_apply_scale(
 	/* The scaled box, its border no thinner than a pixel. */
 	new_width = (layout_unit)((float)border_width * scale_x);
 	new_height = (layout_unit)((float)border_height * scale_y);
-	box->x += origin_x - (layout_unit)((float)origin_x * scale_x);
-	box->y += origin_y - (layout_unit)((float)origin_y * scale_y);
+	shift_x = origin_x - (layout_unit)((float)origin_x * scale_x);
+	shift_y = origin_y - (layout_unit)((float)origin_y * scale_y);
+	box->x += shift_x;
+	box->y += shift_y;
+
+	/* A replaced piece of a line had the shift put in its fragment already (box_inline_relative). */
+	if (box->kind != LAYOUT_REPLACED || box->parent == NULL || !box->parent->children_inline) {
+		box->transform_dx += shift_x;
+		box->transform_dy += shift_y;
+	}
 	minimum = LAYOUT_UNIT;
 	for (index = 0; index < 4; index++) {
 		if (box->border[index] > 0) {
@@ -3650,6 +3662,8 @@ box_inline_relative(
 			grow = 0;
 			if (line->fragments[at].box->kind == LAYOUT_REPLACED && block->vertical_inline == 0) {
 				box_replaced_offset(line->fragments[at].box, &moved_x, &moved_y, &grow);
+				line->fragments[at].box->transform_dx = moved_x;
+				line->fragments[at].box->transform_dy = moved_y;
 				dx += moved_x;
 				dy += moved_y;
 			}

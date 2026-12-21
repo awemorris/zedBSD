@@ -1646,6 +1646,12 @@ geometry_tree_box(
 	box->drawn.width = layout_to_px(rect.width);
 	box->drawn.height = layout_to_px(rect.height);
 
+	/* How far the transforms of it and its ancestors moved it. */
+	for (up = first; up != NULL; up = up->parent) {
+		box->moved_x += layout_to_px(up->transform_dx);
+		box->moved_y += layout_to_px(up->transform_dy);
+	}
+
 	/* The first box: a block (or a replaced or atomic box) has a client area and borders, an inline box not. */
 	block = 0;
 	if (first != NULL) {
