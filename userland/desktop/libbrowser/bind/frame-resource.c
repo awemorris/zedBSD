@@ -16,7 +16,7 @@
 #include <string.h>
 
 static int frame_document_base(struct dom_document *document, struct wb_buffer *out);
-static int frame_document_origin(struct bind_window *parent, const struct bind_window *made, struct dom_document *document, struct bind_origin *origin);
+static int frame_document_origin(struct bind_window *parent, unsigned sandbox, struct dom_document *document, const struct bind_origin *initiator, int blocked, struct bind_origin *origin);
 
 /*
  * Copies the actual Document URL or its inherited blank fallback base (the base URL its parent had when it was made).
@@ -217,12 +217,18 @@ bind_frame_retire(
 
 /*
  * Installs a complete actual child context before retiring its previous owner.
+ * The document's origin is decided first, from what it is made from, the
+ * window that navigated the frame to a blank document (initiator, if any) and
+ * whether it stands for a refused response (blocked), so its script never
+ * runs under another origin.
  */
 int
 bind_frame_install(
 	struct bind_window *parent,
 	struct dom_element *element,
 	struct dom_document *document,
+	const struct bind_origin *initiator,
+	int blocked,
 	struct bind_window **window)
 {
 	struct vm_cell *roots[4];
@@ -267,6 +273,10 @@ bind_frame_install(
 	/* The existing finite context bound applies to real resource navigation too. */
 	if (error == 0 && parent->context_depth >= 64U)
 		error = EOVERFLOW;
+
+	/* The document's origin is decided once, now, from what it is made from; its URL changing later does not change it. */
+	if (error == 0)
+		error = frame_document_origin(parent, bind_frame_sandbox_flags(element) | parent->sandbox, document, initiator, blocked, &origin);
 
 	/* Create a separately collectible realm under the same tab heap and agent. */
 	realm = NULL;
@@ -348,6 +358,9 @@ bind_frame_install(
 		host.remote = parent->host.remote;
 		host.remote_context = parent->host.remote_context;
 
+		/* Its origin is the window's before any script of it runs. */
+		host.origin = &origin;
+
 		/* Construct the independently retained owner with this complete abstract host adapter. */
 		error = bind_window_create(realm, document, &host, &made);
 	}
@@ -364,13 +377,6 @@ bind_frame_install(
 		/* Such a document is under the policies its parent is under. */
 		if (error == 0)
 			error = bind_csp_inherit(made, parent);
-	}
-
-	/* The document's origin is decided once, now, from what it is made from; its URL changing later does not change it. */
-	if (error == 0) {
-		error = frame_document_origin(parent, made, document, &origin);
-		if (error == 0)
-			bind_window_set_origin(made, &origin);
 	}
 
 	/* Publish only after all fallible ownership initialization has succeeded. */
@@ -428,15 +434,17 @@ bind_frame_install(
 }
 
 /*
- * Makes the origin of a frame's document made from a resource: an opaque one for a sandbox without allow-same-origin,
- * the parent's own for an initial about:blank or an about:srcdoc document, and the one its URL names for any other.
- * The cookie walk of document.c (document_cookie_window) follows the same rule, so a change here is a change there too.
+ * Makes the origin of a frame's document made from a resource: an opaque one for a sandbox without allow-same-origin
+ * or for a refused response, the origin of the window that navigated the frame to an about:blank document, the
+ * parent's own for an initial about:blank or an about:srcdoc document, and the one its URL names for any other.
  */
 static int
 frame_document_origin(
 	struct bind_window *parent,
-	const struct bind_window *made,
+	unsigned sandbox,
 	struct dom_document *document,
+	const struct bind_origin *initiator,
+	int blocked,
 	struct bind_origin *origin)
 {
 	struct wb_buffer text;
@@ -444,8 +452,14 @@ frame_document_origin(
 	int error;
 
 	/* A sandbox without allow-same-origin gives an origin no one shares. */
-	if ((made->sandbox & BIND_SANDBOX_ORIGIN) != 0) {
+	if ((sandbox & BIND_SANDBOX_ORIGIN) != 0 || blocked) {
 		bind_origin_opaque(origin);
+		return 0;
+	}
+
+	/* A blank document a window navigated the frame to has that window's origin. */
+	if (initiator != NULL) {
+		*origin = *initiator;
 		return 0;
 	}
 

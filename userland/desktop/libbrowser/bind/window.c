@@ -348,6 +348,11 @@ bind_window_create(
 	bind_origin_opaque(&made->origin);
 	made->opaque = (made->sandbox & BIND_SANDBOX_ORIGIN) != 0;
 
+	/* An origin the host decided is the window's before its script can run. */
+	if (host->origin != NULL)
+		bind_window_set_origin(made, host->origin);
+	made->host.origin = NULL;
+
 	/* A string made into code is checked against the document's Content-Security-Policies. */
 	realm->compile_strings = bind_csp_compile_strings;
 	made->next_timer_id = 1;

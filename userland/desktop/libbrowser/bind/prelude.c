@@ -299,6 +299,7 @@ prelude_navigate_frame(
 	vm_value *result)
 {
 	struct bind_window *window;
+	const struct bind_window *navigator;
 	struct wb_buffer location;
 	int present;
 	int started;
@@ -318,7 +319,10 @@ prelude_navigate_frame(
 
 	/* The frame loads it at its next scan. */
 	started = 0;
-	status = bind_frame_navigate(window, wb_buffer_string(&location), location.length, &started);
+	navigator = window;
+	if (window->navigation_depth != 0U && window->navigator != NULL)
+		navigator = window->navigator;
+	status = bind_frame_navigate(window, bind_window_origin(navigator), wb_buffer_string(&location), location.length, &started);
 	wb_buffer_release(&location);
 	if (status != 0)
 		return status;
@@ -334,8 +338,8 @@ prelude_window_origin(
 	struct bind_window *window,
 	struct wb_buffer *origin)
 {
-	/* The origin of the document's URL (its parent's for about:blank and about:srcdoc), known while the window is made. */
-	return bind_frame_location(window, BIND_LOCATION_ORIGIN, origin);
+	/* The origin the window's document runs with, decided before the window's script does. */
+	return wb_buffer_append_string(origin, bind_window_origin(window)->text);
 }
 
 /*
@@ -1859,7 +1863,7 @@ prelude_frame_find(
 	status = prelude_utf8_argument(args, count, 2, &location, &present);
 	started = 0;
 	if (status == 0 && present)
-		status = bind_frame_navigate(found.window, wb_buffer_string(&location), location.length, &started);
+		status = bind_frame_navigate(found.window, bind_window_origin(source), wb_buffer_string(&location), location.length, &started);
 	wb_buffer_release(&location);
 	if (status == 0 && started)
 		status = prelude_flag_set(realm, js_argument(args, count, 1), "navigated");
@@ -1963,6 +1967,7 @@ prelude_navigation_call(
 	int saved_activation;
 	int saved_activated;
 	int saved_relation;
+	const struct bind_window *saved_navigator;
 	int relation;
 	int status;
 
@@ -1987,6 +1992,8 @@ prelude_navigation_call(
 	saved_activation = window->navigator_activation;
 	saved_activated = window->navigator_activated;
 	saved_relation = window->navigator_relation;
+	saved_navigator = window->navigator;
+	window->navigator = source;
 	saved_origin = window->navigator_origin;
 	saved_url = window->navigator_url;
 	window->navigator_sandbox = source->sandbox;
@@ -2002,6 +2009,7 @@ prelude_navigation_call(
 	window->navigator_activation = saved_activation;
 	window->navigator_activated = saved_activated;
 	window->navigator_relation = saved_relation;
+	window->navigator = saved_navigator;
 	window->navigator_origin = saved_origin;
 	window->navigator_url = saved_url;
 	wb_buffer_release(&origin);

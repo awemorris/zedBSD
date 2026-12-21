@@ -456,6 +456,8 @@ struct dom_element {
 	/* The source attribute as the last scan saw it, and where a script in the child navigated it (until the attribute changes). */
 	struct vm_string *child_attribute;
 	struct vm_string *child_navigation;
+	/* The origin of the window that navigated it there (the embedder's struct bind_origin, allocated; NULL: its document's window). */
+	void *child_initiator;
 	/*
 	 * What the frame's document being left hands to the next one: the tape (an array of plain items) of the session
 	 * history it writes, and its origin, serialized; NULL for none.  Only the frame's own documents reach them.
