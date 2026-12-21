@@ -507,6 +507,8 @@ struct css_token {
 struct css_simple {
 	int kind;
 	struct vm_string *name;
+	/* A type or attribute selector's name as written (an XML document's names match it with case; name is folded). */
+	struct vm_string *exact;
 	struct vm_string *value;
 	int match;
 	int case_insensitive;

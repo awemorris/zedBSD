@@ -454,6 +454,7 @@ static int cascade_simple_matches(struct css_engine *engine, struct dom_element 
 static int cascade_attribute_matches(const struct vm_string *value, const struct css_simple *simple, int insensitive, int html_type);
 static int cascade_has_class(const struct vm_string *classes, const struct vm_string *name);
 static int cascade_type_folds(const struct dom_element *element);
+static int cascade_names_exact(const struct dom_element *element);
 static int cascade_name_folded(const struct vm_string *local_name, const struct vm_string *name);
 static int cascade_attribute_folded(const struct dom_element *element, const struct css_simple *simple);
 static int cascade_class_atoms(struct css_engine *engine, struct vm_string *classes, struct vm_string *const **atoms, size_t *count);
@@ -3142,9 +3143,9 @@ cascade_element_keys(
 		*id = vm_atom_find_units(engine->heap, engine->word.data, engine->word.length);
 	}
 
-	/* The type's atom: the name itself, or its lower case form, found without making one (the selectors' names are folded). */
+	/* The type's atom: the name itself, or its lower case form, found without making one (the selectors' names are folded, and an XML document's match their written form after the lookup). */
 	*type = element->local_name;
-	if (cascade_type_folds(element) && element->local_name != NULL) {
+	if ((cascade_type_folds(element) || cascade_names_exact(element)) && element->local_name != NULL) {
 		wb_units_clear(&engine->word);
 		for (position = 0; position < element->local_name->length; position++) {
 			unit = vm_string_at(element->local_name, position);
@@ -5356,6 +5357,10 @@ cascade_simple_matches(
 	case CSS_SIMPLE_UNIVERSAL:
 		return 1;
 	case CSS_SIMPLE_TYPE:
+		/* An XML document's names match the selector's name as written. */
+		if (cascade_names_exact(element))
+			return element->local_name == (simple->exact != NULL ? simple->exact : simple->name);
+
 		/* HTML element names match case-insensitively; theirs are lower case already, and other names of an HTML document are folded here. */
 		if (element->local_name == simple->name)
 			return 1;
@@ -5387,7 +5392,12 @@ cascade_simple_matches(
 		/* A foreign element of an HTML document keeps its attribute names' case (viewBox): they match the selector's name without it. */
 		if (cascade_type_folds(element))
 			return cascade_attribute_folded(element, simple);
-		attribute = dom_element_find_attribute(element, DOM_NS_NONE, simple->name);
+
+		/* An XML document's attribute names match the selector's name as written. */
+		if (cascade_names_exact(element) && simple->exact != NULL)
+			attribute = dom_element_find_attribute(element, DOM_NS_NONE, simple->exact);
+		else
+			attribute = dom_element_find_attribute(element, DOM_NS_NONE, simple->name);
 		if (attribute == NULL)
 			return 0;
 
@@ -6656,6 +6666,19 @@ cascade_type_folds(
 {
 	/* HTML elements have lower case names; an XML document's names keep their case. */
 	return element->ns != DOM_NS_HTML && element->node.document != NULL && element->node.document->content == DOM_CONTENT_HTML;
+}
+
+/*
+ * Tells whether type and attribute selectors match an element's name and its
+ * attributes' names with case, as the selectors write them: the element is
+ * in an XML document (an XHTML one included).
+ */
+static int
+cascade_names_exact(
+	const struct dom_element *element)
+{
+	/* Only an HTML document folds the selectors' names. */
+	return element->node.document != NULL && element->node.document->content != DOM_CONTENT_HTML;
 }
 
 /* Tells whether an element's name folded to ASCII lower case is a (lower case) selector name. */
