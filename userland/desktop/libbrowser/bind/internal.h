@@ -260,6 +260,8 @@ struct bind_timer {
 	vm_value callback;
 	vm_value arguments;
 	struct vm_realm *incumbent;
+	/* A timer of the browser's own scripts: its numbers are its own, and the page's clear functions do not see it. */
+	int own;
 };
 
 /* Window-owned C style storage and parser/request state use private definitions. */
@@ -386,6 +388,7 @@ struct bind_window {
 	/* The document's generation the host's frames_note last saw. */
 	uint32_t frames_generation;
 	uint32_t next_timer_id;
+	uint32_t next_own_timer_id;
 	uint64_t next_sequence;
 	double now;
 	/* The window's time and the monotonic clock's reading in nanoseconds when it was last given (0: never, the time only moves when the page says so), and the last time the script was given. */
@@ -1386,6 +1389,8 @@ void bind_timers_trace(struct vm_heap *heap, struct bind_window *window);
 int bind_set_timeout(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_set_interval(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_clear_timer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_set_own_timer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_clear_own_timer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_request_animation_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* Typed native table child operations (table.c). */
