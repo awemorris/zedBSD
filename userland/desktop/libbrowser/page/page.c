@@ -45,6 +45,9 @@
 /* The deepest element nesting the style dump descends (the parser caps nesting too). */
 #define PAGE_DUMP_DEPTH		512
 
+/* How deep the trees of shadow roots inside one another are followed when a subtree leaves the document. */
+#define PAGE_SHADOW_DEPTH_MAX	64U
+
 /* The number of the last display list any page painted (page->paint_generation), changed atomically: pages of several views paint on their own threads. */
 static uint64_t page_paint_next;
 
@@ -1425,6 +1428,7 @@ page_layout_run(
 			page->layout_serial++;
 		}
 
+		page_frames_fonts_unpainted(page, page->document, &page->layout);
 		page_styles_settle(page);
 		dom_changes_clear_layout(page->document);
 		page->layout_gated = 1;
@@ -1464,6 +1468,7 @@ page_layout_run(
 	/* Only a complete layout advances observable generation and geometry caches. */
 	page->laid_out_generation = page_generation(page);
 	page->laid_out_frames = page_frames_generation_count(page, &page->laid_out_iframes);
+	page_frames_fonts_unpainted(page, page->document, &page->layout);
 	page_styles_settle(page);
 	page_animations_sync(page);
 	page->laid_out_transition = page->transition_generation;
@@ -1605,6 +1610,9 @@ page_lend_layout(
 		document->fonts_laid_out = 1;
 		page->frame_fonts_due = 1;
 	}
+
+	/* The frames it gives no box to paint are not laid out by painting. */
+	page_frames_fonts_unpainted(page, document, tree);
 
 	/* Succeeded: the tree is laid out. */
 	return 0;
@@ -3326,7 +3334,43 @@ page_change_scope(
 	return css_engine_change_scope(page->css, element, kind, attribute);
 }
 
-/* Drops the styles the engine kept for a subtree that went out of the document (its elements may be made again at the same addresses). */
+/*
+ * Forgets what the layouts reported of the transitions of a subtree that went out of the document (the trees of its shadow roots
+ * too): an element put back has no value to change from, as one made new.
+ */
+static void
+page_transitions_drop_tree(
+	struct dom_node *root,
+	unsigned depth)
+{
+	struct dom_element *element;
+	struct dom_node *node;
+
+	node = root;
+	while (node != NULL) {
+		if (node->type == DOM_ELEMENT) {
+			element = (struct dom_element *)node;
+			free(element->transitions);
+			element->transitions = NULL;
+			element->transition_count = 0U;
+			element->transition_capacity = 0U;
+			if (element->shadow_root != NULL && depth < PAGE_SHADOW_DEPTH_MAX)
+				page_transitions_drop_tree(element->shadow_root, depth + 1U);
+		}
+		if (node->first_child != NULL) {
+			node = node->first_child;
+			continue;
+		}
+		while (node != root && node->next == NULL)
+			node = node->parent;
+		node = node == root ? NULL : node->next;
+	}
+}
+
+/*
+ * Drops the styles the engine kept and the transitions the layouts reported for a subtree that went out of the document (its elements
+ * may be made again at the same addresses).
+ */
 static void
 page_change_removed(
 	void *context,
@@ -3337,6 +3381,7 @@ page_change_removed(
 	page = context;
 	if (page->motions != NULL)
 		css_motions_drop_tree(page->motions, node);
+	page_transitions_drop_tree(node, 0U);
 	if (page->css != NULL && node->type == DOM_ELEMENT)
 		css_engine_invalidate(page->css, (struct dom_element *)node, CSS_RESTYLE_SUBTREE | CSS_RESTYLE_DROP);
 }

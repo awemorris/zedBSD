@@ -2793,6 +2793,13 @@ script_node_inserted(
 	if (window != NULL && document != page->document && window->frame == NULL)
 		return 0;
 
+	/* Its images start loading first, so that a script it runs cannot take one out before its event is due. */
+	if (window != NULL) {
+		error = page_images_inserted(page, node);
+		if (error != 0)
+			return error;
+	}
+
 	/* A node inserted into a script element prepares that script first: its children changed. */
 	if (node->parent != NULL && dom_element_is(node->parent, DOM_NS_HTML, DOM_TAG_SCRIPT)) {
 		error = script_prepare_dynamic(page, window, (struct dom_element *)node->parent);

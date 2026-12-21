@@ -655,16 +655,16 @@ frame_fonts_ready(
 	struct bind_window *window,
 	unsigned depth)
 {
-	struct dom_node *walk;
+	struct dom_embedder_cursor cursor;
+	struct dom_element *walk;
 	struct bind_window *child;
 	struct dom_document *document;
 	struct dom_document *found;
 
 	if (window->detached || window->document == NULL || depth >= 64U)
 		return NULL;
-	walk = window->document->node.first_child;
-	while (walk != NULL) {
-		child = bind_frame_child(walk);
+	for (walk = dom_embedder_first(&cursor, window->document); walk != NULL; walk = dom_embedder_next(&cursor)) {
+		child = bind_frame_child(&walk->node);
 		if (child != NULL && !child->detached && child->document != NULL) {
 			document = child->document;
 			if (!document->fonts_settled && document->fonts_laid_out && document->view == child &&
@@ -674,9 +674,70 @@ frame_fonts_ready(
 			if (found != NULL)
 				return found;
 		}
-		walk = dom_shadow_following(walk, &window->document->node);
 	}
 	return NULL;
+}
+
+/*
+ * Tells whether the document of a frame or of a frame under it still waits for its first layout; told to take them,
+ * takes them all as laid out, since no painting lays out a frame whose box is not painted.
+ */
+static int
+frame_fonts_unlaid(
+	struct page *page,
+	struct bind_window *window,
+	unsigned depth,
+	int take)
+{
+	struct dom_embedder_cursor cursor;
+	struct dom_element *walk;
+	struct bind_window *child;
+	struct dom_document *document;
+	int found;
+
+	if (window->detached || window->document == NULL || depth >= 64U)
+		return 0;
+	document = window->document;
+	found = !document->fonts_settled && !document->fonts_laid_out && document->view == window;
+	if (found && !take)
+		return 1;
+	if (found) {
+		document->fonts_laid_out = 1;
+		page->frame_fonts_due = 1;
+	}
+	for (walk = dom_embedder_first(&cursor, document); walk != NULL; walk = dom_embedder_next(&cursor)) {
+		child = bind_frame_child(&walk->node);
+		if (child != NULL && frame_fonts_unlaid(page, child, depth + 1U, take) && !take)
+			return 1;
+	}
+	return found;
+}
+
+/*
+ * After a document is laid out into a tree: the documents of its frames that the tree gives no box to paint (none, an
+ * empty one or a hidden one) are never laid out by painting, so their document.fonts.ready waits for no layout.
+ */
+void
+page_frames_fonts_unpainted(
+	struct page *page,
+	struct dom_document *document,
+	const struct layout_tree *tree)
+{
+	struct dom_embedder_cursor cursor;
+	struct dom_element *walk;
+	struct bind_window *child;
+	const struct layout_box *box;
+
+	for (walk = dom_embedder_first(&cursor, document); walk != NULL; walk = dom_embedder_next(&cursor)) {
+		/* Only a frame with a document under it that still waits for its first layout is looked for in the tree. */
+		child = bind_frame_child(&walk->node);
+		if (child == NULL || !frame_fonts_unlaid(page, child, 0U, 0))
+			continue;
+		box = layout_box_of(tree, &walk->node);
+		if (box != NULL && box->width > 0 && box->height > 0 && box->style->visibility == 0)
+			continue;
+		(void)frame_fonts_unlaid(page, child, 0U, 1);
+	}
 }
 
 /*
