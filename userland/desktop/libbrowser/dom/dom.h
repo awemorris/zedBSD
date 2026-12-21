@@ -387,11 +387,15 @@ struct dom_past_names {
 	struct dom_past_name *entries;
 };
 
-/* What the layouts last reported of one property of an element that has a transition: a key of its value, and the pass that reported it. */
+/*
+ * What the layouts last reported of one property of an element that has a transition: a key of its value, the pass that reported it, and
+ * the pass whose walk made the record (0 when made otherwise; a record the walk made has no transition running from before it).
+ */
 struct dom_transition_record {
 	int32_t property;
 	uint32_t pass;
 	double key;
+	uint32_t born;
 };
 
 /*

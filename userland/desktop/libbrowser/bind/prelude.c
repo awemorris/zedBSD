@@ -3847,7 +3847,10 @@ prelude_animation_tick(
 	return 0;
 }
 
-/* transitionSeen(element, property): whether the pass now reported the property (a number) of the element. */
+/*
+ * transitionSeen(element, property): whether the pass now reported the property (a number) of the element, and the element had the
+ * record before the pass (a record the pass made means the element came back to the document, and what ran before it is gone).
+ */
 static int
 prelude_transition_seen(
 	struct vm_realm *realm,
@@ -3877,7 +3880,8 @@ prelude_transition_seen(
 		return status;
 	property = (int)number;
 	for (index = 0; index < element->transition_count; index++) {
-		if (element->transitions[index].property == property && element->transitions[index].pass == window->transition_pass) {
+		if (element->transitions[index].property == property && element->transitions[index].pass == window->transition_pass &&
+		    element->transitions[index].born != window->transition_pass) {
 			*result = VM_VALUE_TRUE;
 			break;
 		}
