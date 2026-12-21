@@ -281,6 +281,10 @@ struct page {
 	struct bind_window *window;
 	/* Borrowed while page_load_html owns the live parser; NULL afterward. */
 	struct html_parser *parser;
+	/* The bytes of the document being parsed in pieces (page_load_start), how many of them were fed to the parser, and the encoding they are read in. */
+	struct wb_buffer parse_source;
+	size_t parse_fed;
+	int parse_encoding;
 	struct css_engine *css;
 	struct text_system text;
 	int text_open;
@@ -623,7 +627,7 @@ int page_sheets_fire_links(struct page *page);
 int page_sheets_link_state(void *context, struct dom_element *element, struct bind_link_state *state);
 
 /* The parser-blocking scripts and the style sheets fetched before a document is parsed (script.c). */
-int page_scan_scripts(const char *base, const unsigned char *bytes, size_t length, struct wb_vector *locations, struct wb_vector *kinds);
+int page_scan_scripts(const char *base, const unsigned char *bytes, size_t length, struct wb_vector *locations, struct wb_vector *kinds, struct wb_vector *offsets, struct wb_vector *late);
 int page_add_prefetched(struct page *page, const char *location, const char *final_url, int error, int response_status, const char *mime, const char *headers, size_t headers_length, const unsigned char *bytes, size_t length);
 const struct page_prefetched *page_prefetched_find(const struct page *page, const char *location);
 
@@ -754,6 +758,10 @@ struct net_cookie_jar *page_cookies(struct page *page);
 int page_load_bytes(struct page *page, const unsigned char *bytes, size_t length, const char *location, const char *mime, size_t mime_length);
 int page_load_begin(struct page *page, const unsigned char *bytes, size_t length, const char *location, const char *mime, size_t mime_length, int *finish);
 int page_load_finish(struct page *page);
+int page_load_start(struct page *page, const unsigned char *bytes, size_t length, const char *location, const char *mime, size_t mime_length, int *pieces);
+int page_load_feed(struct page *page, size_t end);
+int page_load_end(struct page *page);
+void page_load_abort(struct page *page);
 int page_net_create(struct net_cookie_jar *jar, struct net_cache *cache, void (*notify)(void *context), void *context, struct net_loader **loader);
 void page_net_destroy(struct net_loader *loader);
 size_t page_net_pending(const struct net_loader *loader);
