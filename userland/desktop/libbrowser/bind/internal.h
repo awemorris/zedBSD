@@ -531,6 +531,8 @@ struct bind_window {
 	struct vm_cell *remote_read;
 	/* The prelude's object of the message ports' hooks (port.c; NULL until the prelude sets it). */
 	struct vm_cell *port_hooks;
+	/* The numbers of the ends the writes that run in this window carried, in order (each write takes its own off the end). */
+	struct wb_vector port_carried;
 	int remote_framed;
 	int remote_parent_is_top;
 	struct vm_cell *remote_parent;
@@ -902,6 +904,7 @@ int bind_remote_relative(struct bind_window *window, int kind, vm_value *result)
 void bind_remote_trace(struct vm_heap *heap, struct bind_window *window);
 int bind_remote_ready(struct bind_window *window);
 int bind_remote_tape_write(struct vm_realm *realm, vm_value array, struct bind_tape *tape);
+int bind_remote_write(struct bind_window *window, const vm_value *args, unsigned count, struct bind_tape *tape);
 int bind_remote_tape_read(struct vm_realm *realm, const struct bind_tape *tape, vm_value *array);
 int bind_port_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_port_kind(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

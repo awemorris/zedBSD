@@ -23,8 +23,10 @@
  * ArrayBuffers and their views, references to an object met before), an
  * ArrayBuffer of the transfer list is copied and its sender's detached,
  * a MessagePort of the transfer list goes as the number of the end of a pair
- * the embedder keeps (the tape's head: how many, and their numbers; the port
- * is no more in the sender's heap) and anything else is a DataCloneError.
+ * the embedder keeps (the tape's head: how many, and their numbers, which the
+ * sender's window makes itself of the ends it exported, never the writer's
+ * script; the port is no more in the sender's heap) and anything else is a
+ * DataCloneError.
  * The receiver's heap reads the tape back (the ports as ports of its own) as
  * a task of its own thread.
  *
@@ -43,6 +45,9 @@
 
 /* The most items one message's tape may have. */
 #define REMOTE_TAPE_MAX		(1U << 22)
+
+/* The most ends one message may carry. */
+#define REMOTE_PORTS_MAX	4096U
 
 static int remote_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_post(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -66,7 +71,7 @@ static const char remote_source[] =
 	"  function fail(what) { return new DOMException(what + ' could not be cloned.', 'DataCloneError'); }\n"
 	"  var CHILD = 0;\n"
 	"  function write(value, transfer, source, what) {\n"
-	"    var tape = [], seen = new Map(), next = 0, list = [], ports = [], ids = [], i, t, kind;\n"
+	"    var tape = [], seen = new Map(), next = 0, list = [], ports = [], i, t, kind;\n"
 	"    var pre = \"Failed to execute 'postMessage' on '\" + (what || 'Window') + \"': \";\n"
 	"    if (transfer !== undefined && transfer !== null) {\n"
 	"      if (typeof transfer !== 'object' || typeof transfer[Symbol.iterator] !== 'function')\n"
@@ -150,9 +155,11 @@ static const char remote_source[] =
 	"      for (i = 0; i < keys.length; i++) { tape.push(keys[i]); put(x[keys[i]]); }\n"
 	"    }\n"
 	"    put(value);\n"
-	"    for (i = 0; i < ports.length; i++) ids.push(native.portExport(ports[i]));\n"
+	"    for (i = 0; i < ports.length; i++)\n"
+	"      if (native.portKind(ports[i]) === 2) throw new DOMException(pre + 'Port at index ' + i + ' is already neutered.', 'DataCloneError');\n"
+	"    for (i = 0; i < ports.length; i++) native.portExport(ports[i]);\n"
 	"    for (i = 0; i < list.length; i++) if (list[i] instanceof g.ArrayBuffer) native.detach(list[i]);\n"
-	"    return [ports.length].concat(ids, tape);\n"
+	"    return tape;\n"
 	"  }\n"
 	"  var HOLE = {};\n"
 	"  var ERRORS = { Error: g.Error, EvalError: g.EvalError, RangeError: g.RangeError, ReferenceError: g.ReferenceError,\n"
@@ -346,7 +353,7 @@ bind_tape_ports(
 	if (tape->items.count == 0)
 		return 0;
 	item = wb_vector_at(&tape->items, 0);
-	if (item->type != BIND_TAPE_NUMBER || item->number < 1.0 || item->number > 4096.0)
+	if (item->type != BIND_TAPE_NUMBER || item->number < 1.0 || item->number > (double)REMOTE_PORTS_MAX)
 		return 0;
 	count = (size_t)item->number;
 	if (count + 1U > tape->items.count)
@@ -804,9 +811,7 @@ remote_post(
 	struct bind_window *window;
 	struct bind_window *sender;
 	struct bind_tape tape;
-	struct vm_cell *root;
 	vm_value pass[2];
-	vm_value written;
 	struct wb_buffer target;
 	struct wb_buffer origin;
 	double kind;
@@ -828,38 +833,33 @@ remote_post(
 		return status;
 
 	/* The message and its transfer list written by the sender's prelude (its transfer list let go even when nothing is sent). */
-	root = NULL;
-	status = vm_heap_add_root(realm->heap, &root);
-	if (status != 0)
-		return status;
 	pass[0] = js_argument(args, count, 2);
 	pass[1] = js_argument(args, count, 3);
-	status = vm_call(realm, vm_value_cell(sender->remote_write), VM_VALUE_UNDEFINED, pass, 2, &written);
-	if (status == 0 && vm_value_is_object(written))
-		root = vm_value_as_cell(written);
-	if (status == 0 && (window->host.remote == NULL || window->detached)) {
-		vm_heap_remove_root(realm->heap, &root);
+	bind_tape_init(&tape);
+	status = bind_remote_write(sender, pass, 2, &tape);
+	if (status != 0)
+		return status;
+	if (window->host.remote == NULL || window->detached) {
+		bind_port_drop(sender, &tape);
+		bind_tape_release(&tape);
 		return 0;
 	}
 
-	/* The tape, the origin it may go to and the sender's. */
-	bind_tape_init(&tape);
+	/* The origin it may go to and the sender's. */
 	wb_buffer_init(&target);
 	wb_buffer_init(&origin);
-	if (status == 0)
-		status = bind_remote_tape_write(realm, written, &tape);
-	if (status == 0)
-		status = remote_utf8(realm, js_argument(args, count, 4), &target);
+	status = remote_utf8(realm, js_argument(args, count, 4), &target);
 	if (status == 0)
 		status = remote_origin(sender, &origin);
 	if (status == 0)
 		status = window->host.remote->post(window->host.remote_context, sender, (int)kind, (uint64_t)frame, &tape, wb_buffer_string(&target),
 		    wb_buffer_string(&origin));
-	else
+	else {
+		bind_port_drop(sender, &tape);
 		bind_tape_release(&tape);
+	}
 	wb_buffer_release(&target);
 	wb_buffer_release(&origin);
-	vm_heap_remove_root(realm->heap, &root);
 
 	/* A window gone takes no message: nothing happens. */
 	if (status == ENOENT)
@@ -1140,6 +1140,90 @@ bind_remote_tape_write(
 
 	/* Succeeded: the tape holds the message. */
 	return 0;
+}
+
+/*
+ * Writes a message out of a window's heap with the window's writer (args are the writer's) into a tape whose head the
+ * window makes itself: how many ends the writer carried, and their numbers in the order it carried them.  A write that
+ * runs inside it (a message the writer sends on the way) takes its own ends and leaves those before it.  The ends
+ * carried by a write that fails are closed.  Reports 0, or why not (the tape is empty then).
+ */
+int
+bind_remote_write(
+	struct bind_window *window,
+	const vm_value *args,
+	unsigned count,
+	struct bind_tape *tape)
+{
+	struct vm_realm *realm;
+	struct bind_tape_item item;
+	struct vm_cell *root;
+	vm_value written;
+	uint64_t *ids;
+	size_t mark;
+	size_t carried;
+	size_t index;
+	int status;
+
+	/* The writer, then the ends it carried, taken off the list at once (nothing it runs later can add to them). */
+	realm = window->realm;
+	mark = window->port_carried.count;
+	written = VM_VALUE_UNDEFINED;
+	status = vm_call(realm, vm_value_cell(window->remote_write), VM_VALUE_UNDEFINED, args, count, &written);
+	carried = window->port_carried.count > mark ? window->port_carried.count - mark : 0;
+	ids = NULL;
+	if (carried != 0) {
+		ids = malloc(carried * sizeof(*ids));
+		if (ids == NULL) {
+			for (index = 0; index < carried; index++) {
+				if (window->host.remote != NULL && window->host.remote->port_close != NULL)
+					window->host.remote->port_close(window->host.remote_context,
+					    *(uint64_t *)wb_vector_at(&window->port_carried, mark + index));
+			}
+			carried = 0;
+			if (status == 0)
+				status = ENOMEM;
+		} else {
+			memcpy(ids, wb_vector_at(&window->port_carried, mark), carried * sizeof(*ids));
+		}
+	}
+	window->port_carried.count = mark;
+	if (status == 0 && carried > REMOTE_PORTS_MAX)
+		status = bind_throw_dom(realm, "DataCloneError", "Too many message ports to be cloned.");
+	if (status == 0 && !vm_value_is_object(written))
+		status = EINVAL;
+
+	/* The head, then the writer's items. */
+	memset(&item, 0, sizeof(item));
+	item.type = BIND_TAPE_NUMBER;
+	item.number = (double)carried;
+	if (status == 0)
+		status = wb_vector_push(&tape->items, &item);
+	for (index = 0; status == 0 && index < carried; index++) {
+		item.number = (double)ids[index];
+		status = wb_vector_push(&tape->items, &item);
+	}
+	if (status == 0) {
+		root = NULL;
+		status = vm_heap_add_root(realm->heap, &root);
+		if (status == 0) {
+			root = vm_value_as_cell(written);
+			status = bind_remote_tape_write(realm, written, tape);
+			vm_heap_remove_root(realm->heap, &root);
+		}
+	}
+
+	/* A write that failed closes what it carried. */
+	if (status != 0) {
+		for (index = 0; index < carried; index++) {
+			if (window->host.remote != NULL && window->host.remote->port_close != NULL)
+				window->host.remote->port_close(window->host.remote_context, ids[index]);
+		}
+		bind_tape_release(tape);
+		bind_tape_init(tape);
+	}
+	free(ids);
+	return status;
 }
 
 /* Makes an array of a heap of a tape's items. */

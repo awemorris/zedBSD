@@ -375,14 +375,12 @@ prelude_handover_put(
 {
 	struct bind_window *window;
 	struct vm_string *string;
-	struct vm_cell *roots[2];
+	struct vm_cell *root;
 	struct bind_tape plain;
 	const struct bind_tape_item *head;
 	struct wb_buffer origin;
 	vm_value value;
-	vm_value written;
 	vm_value copy;
-	unsigned registered;
 	int status;
 
 	/* Only a connected frame hands over. */
@@ -396,9 +394,6 @@ prelude_handover_put(
 		return status == ENOMEM ? status : 0;
 
 	/* The origin it is written in. */
-	roots[0] = NULL;
-	roots[1] = NULL;
-	registered = 0;
 	wb_buffer_init(&origin);
 	status = prelude_window_origin(window, &origin);
 	string = NULL;
@@ -410,34 +405,25 @@ prelude_handover_put(
 	wb_buffer_release(&origin);
 	if (status != 0)
 		return status;
-	roots[0] = &string->cell;
-	status = vm_heap_add_root(realm->heap, &roots[0]);
+	root = &string->cell;
+	status = vm_heap_add_root(realm->heap, &root);
 	if (status != 0)
 		return status;
-	registered++;
-	status = vm_heap_add_root(realm->heap, &roots[1]);
-	if (status != 0)
-		goto done;
-	registered++;
 
 	/* The tape, written in the window's heap (a value that cannot be cloned hands nothing over). */
 	value = js_argument(args, count, 0);
-	status = vm_call(realm, vm_value_cell(window->remote_write), VM_VALUE_UNDEFINED, &value, 1, &written);
-	if (status != 0)
-		goto done;
-	if (!vm_value_is_object(written))
-		goto done;
-	roots[1] = vm_value_as_cell(written);
 
 	/*
 	 * What the document's script may have changed (its own builtins make the tape's object anything) is copied into a
 	 * plain array of items, with no port: the element keeps nothing but that.
 	 */
 	bind_tape_init(&plain);
-	status = bind_remote_tape_write(realm, written, &plain);
+	status = bind_remote_write(window, &value, 1, &plain);
 	head = plain.items.count == 0 ? NULL : wb_vector_at(&plain.items, 0);
-	if (status == 0 && (head == NULL || head->type != BIND_TAPE_NUMBER || head->number != 0.0))
+	if (status == 0 && (head == NULL || head->type != BIND_TAPE_NUMBER || head->number != 0.0)) {
+		bind_port_drop(window, &plain);
 		status = EINVAL;
+	}
 	if (status == 0)
 		status = bind_remote_tape_read(realm, &plain, &copy);
 	bind_tape_release(&plain);
@@ -461,10 +447,7 @@ done:
 	} else if (status != 0 && status != ENOMEM) {
 		status = 0;
 	}
-	while (registered != 0) {
-		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
-	}
+	vm_heap_remove_root(realm->heap, &root);
 	return status;
 }
 
