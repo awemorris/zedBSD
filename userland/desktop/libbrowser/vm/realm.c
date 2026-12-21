@@ -317,6 +317,10 @@ vm_jobs_trace(
 			vm_heap_mark(heap, &job->incumbent->cell);
 	}
 
+	/* The incumbent of the callback that runs now, whose registration may be gone (a once listener, a timeout off its queue). */
+	if (heap->incumbent != NULL && heap->incumbent->managed)
+		vm_heap_mark(heap, &heap->incumbent->cell);
+
 	/* The realms whose rejections the end of the checkpoint reports. */
 	for (index = 0; index < heap->rejecting.count; index++) {
 		listed = wb_vector_at(&heap->rejecting, index);
@@ -599,8 +603,8 @@ vm_run_jobs(
 
 		/* Runs the job in its own realm: a promise's, or a function to call; the script that queued it is the incumbent. */
 		/*
-		 * heap->incumbent is not marked: the job's entry stays in the queue, which is, until the checkpoint ends.  A
-		 * checkpoint runs only with no script running, so the floor is NULL here unless one ever runs inside a run.
+		 * vm_jobs_trace marks heap->incumbent, and the job's entry also stays in the queue until the checkpoint ends.
+		 * A checkpoint runs only with no script running, so the floor is NULL here unless one ever runs inside a run.
 		 */
 		vm_incumbent_enter(heap, job.incumbent, &saved);
 		if (is_promise_job) {
