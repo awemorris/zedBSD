@@ -68,10 +68,31 @@ struct vm_block {
 	uint32_t live;
 	uint32_t dead;
 	uint32_t state;
+	uint32_t cell_recip;
 	struct vm_block *unswept_next;
 	uint8_t allocated[VM_BLOCK_CELLS_MAX / 8U];
 	uint8_t marked[VM_BLOCK_CELLS_MAX / 8U];
 };
+
+/*
+ * The reciprocal of a cell size, for the index of a cell: 0xFFFFFFFF divided
+ * by the size, plus one, which is 2^32 divided by the size rounded up.
+ */
+#define VM_CELL_RECIP(cell_size)	(0xFFFFFFFFU / (uint32_t)(cell_size) + 1U)
+
+/*
+ * Tells the index of the cell that a byte distance from the block's first
+ * cell falls in: the distance divided by the cell size, by a multiplication
+ * (the distance is below the block's size, so the product is exact).
+ */
+static __inline uint32_t
+vm_block_cell_index(
+	const struct vm_block *block,
+	uint32_t distance)
+{
+	/* Multiplies by the reciprocal and drops the fraction. */
+	return (uint32_t)(((uint64_t)distance * block->cell_recip) >> 32);
+}
 
 /*
  * A cell too large for a block, with its own allocation.
@@ -173,8 +194,10 @@ struct vm_heap {
 	struct wb_vector roots;
 	struct wb_vector tracers;
 
-	/* The cells marked and not yet traced. */
-	struct wb_vector mark_stack;
+	/* The cells marked and not yet traced: the stack's items, how many there are and how many it has room for. */
+	struct vm_cell **mark_items;
+	size_t mark_count;
+	size_t mark_capacity;
 
 	/* The cells with weak references the running collection reached (struct vm_weak_entry). */
 	struct wb_vector weak;

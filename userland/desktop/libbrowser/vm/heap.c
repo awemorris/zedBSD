@@ -80,6 +80,9 @@
 /* The rounds of weak cells a collection runs before it indexes the ephemerons it waits on. */
 #define HEAP_WEAK_ROUNDS	2U
 
+/* How many cells the mark stack has room for at first (it doubles when full). */
+#define HEAP_MARK_STACK_MIN	1024U
+
 /* The most ephemerons an index holds, so that an index into it fits in 32 bits with room for its chains. */
 #define HEAP_EPHEMERON_MAX	(0x40000000U)
 
@@ -176,7 +179,6 @@ vm_heap_create(
 	created->highest = 0;
 	wb_vector_init(&created->roots, sizeof(struct vm_cell **));
 	wb_vector_init(&created->tracers, sizeof(struct vm_tracer_entry));
-	wb_vector_init(&created->mark_stack, sizeof(struct vm_cell *));
 	wb_vector_init(&created->weak, sizeof(struct vm_weak_entry));
 	vm_jobs_init(created);
 
@@ -268,7 +270,7 @@ vm_heap_destroy(
 	free(heap->block_set);
 	wb_vector_release(&heap->roots);
 	wb_vector_release(&heap->tracers);
-	wb_vector_release(&heap->mark_stack);
+	free(heap->mark_items);
 	wb_vector_release(&heap->weak);
 	heap_ephemeron_release(heap);
 	vm_jobs_release(heap);
@@ -440,7 +442,7 @@ vm_heap_alloc(
 	cell = *free_list;
 	*free_list = *(void **)cell;
 	block = heap_block_of(heap, (uintptr_t)cell);
-	index = (uint32_t)(((unsigned char *)cell - (unsigned char *)block - block->first_offset) / block->cell_size);
+	index = vm_block_cell_index(block, (uint32_t)((unsigned char *)cell - (unsigned char *)block - block->first_offset));
 	heap_set_bit(block->allocated, index);
 	block->used++;
 
@@ -536,9 +538,10 @@ vm_heap_mark(
 {
 	struct vm_block *block;
 	struct vm_large *large;
+	struct vm_cell **items;
+	size_t capacity;
 	uint32_t index;
 	int marked;
-	int error;
 
 	/* A missing reference marks nothing. */
 	if (cell == NULL)
@@ -547,7 +550,7 @@ vm_heap_mark(
 	/* Finds the cell's mark and stops when it is already set. */
 	block = heap_block_of(heap, (uintptr_t)cell);
 	if (block != NULL) {
-		index = (uint32_t)(((unsigned char *)cell - (unsigned char *)block - block->first_offset) / block->cell_size);
+		index = vm_block_cell_index(block, (uint32_t)((unsigned char *)cell - (unsigned char *)block - block->first_offset));
 		marked = heap_bit(block->marked, index);
 		if (marked)
 			return;
@@ -567,12 +570,24 @@ vm_heap_mark(
 		large->marked = 1;
 	}
 
-	/* Queues the cell for tracing; a collector without memory cannot go on. */
-	error = wb_vector_push(&heap->mark_stack, &cell);
-	if (error != 0) {
-		fprintf(stderr, "browser: out of memory while collecting\n");
-		abort();
+	/* A string without a buffer refers to no cell, so there is nothing to trace. */
+	if (cell->type == &vm_string_type && (((const struct vm_string *)cell)->flags & VM_STRING_BUFFERED) == 0)
+		return;
+
+	/* Makes room for the cell when the stack is full; a collector without memory cannot go on. */
+	if (heap->mark_count == heap->mark_capacity) {
+		capacity = heap->mark_capacity == 0 ? HEAP_MARK_STACK_MIN : heap->mark_capacity * 2U;
+		items = realloc(heap->mark_items, capacity * sizeof(*items));
+		if (items == NULL) {
+			fprintf(stderr, "browser: out of memory while collecting\n");
+			abort();
+		}
+		heap->mark_items = items;
+		heap->mark_capacity = capacity;
 	}
+
+	/* Queues the cell for tracing. */
+	heap->mark_items[heap->mark_count++] = cell;
 }
 
 /*
@@ -639,7 +654,7 @@ vm_heap_is_marked(
 	/* A small cell's mark. */
 	block = heap_block_of(heap, (uintptr_t)cell);
 	if (block != NULL) {
-		index = (uint32_t)(((unsigned char *)cell - (unsigned char *)block - block->first_offset) / block->cell_size);
+		index = vm_block_cell_index(block, (uint32_t)((unsigned char *)cell - (unsigned char *)block - block->first_offset));
 		marked = heap_bit(block->marked, index);
 		return marked;
 	}
@@ -882,7 +897,7 @@ vm_heap_find_cell(
 			return NULL;
 
 		/* The cell at that offset must exist and be in use. */
-		index = (uint32_t)((offset - block->first_offset) / block->cell_size);
+		index = vm_block_cell_index(block, (uint32_t)(offset - block->first_offset));
 		if (index >= block->cell_count)
 			return NULL;
 		in_use = heap_bit(block->allocated, index);
@@ -1521,6 +1536,7 @@ heap_add_block(
 	/* Describes the block's cells. */
 	memset(block, 0, sizeof(*block));
 	block->cell_size = heap_class_sizes[size_class];
+	block->cell_recip = VM_CELL_RECIP(block->cell_size);
 	block->first_offset = (uint32_t)((sizeof(*block) + VM_CELL_ALIGN - 1U) & ~(size_t)(VM_CELL_ALIGN - 1U));
 	block->cell_count = (VM_BLOCK_SIZE - block->first_offset) / block->cell_size;
 	block->size_class = size_class;
@@ -1960,9 +1976,8 @@ heap_drain(
 	struct vm_cell *cell;
 
 	/* Takes the most recently marked cell and lets its type mark what it refers to. */
-	while (heap->mark_stack.count > 0) {
-		cell = *(struct vm_cell **)wb_vector_at(&heap->mark_stack, heap->mark_stack.count - 1U);
-		wb_vector_pop(&heap->mark_stack);
+	while (heap->mark_count > 0) {
+		cell = heap->mark_items[--heap->mark_count];
 
 		/* Marks the values of the ephemerons that waited for this cell as their key. */
 		if (heap->ephemeron_indexing)
@@ -2018,7 +2033,7 @@ heap_settle_weak(
 			continue;
 
 		/* Ends when the visit marked nothing: no value waits to be traced. */
-		if (heap->mark_stack.count == 0)
+		if (heap->mark_count == 0)
 			break;
 
 		/* Traces what the visit marked; the cells it reaches may add weak cells. */
