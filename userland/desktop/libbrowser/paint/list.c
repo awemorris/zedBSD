@@ -148,7 +148,7 @@ struct list_walk {
 	const struct layout_box *groups[16];
 	/* The index of each open group's PAINT_GROUP item, which is fitted to what it holds when it ends. */
 	size_t group_items[16];
-	/* How many clips were added around each open group (those of the boxes around a box that turns what is in it, which cut it as it is drawn). */
+	/* How many clips were added around each open group (those of the boxes around its box, which cut it after it is filtered or turned). */
 	int group_clips[16];
 	int group_depth;
 	/* Whether the walk gives the items the pins of their boxes (only the normal pass of paint_build_items; a copy of the walk and a walk without a source tree never do), the runs of items that have one pin, and the pin of the run now. */
@@ -207,7 +207,7 @@ static void list_layer_groups(struct list_walk *walk, const struct layout_box *l
 static int list_filter_grouped(const struct layout_box *box);
 static int list_box_turns(const struct layout_box *box);
 static int list_effect_grouped(const struct layout_box *box);
-static const struct layout_box *list_turned_open(const struct list_walk *walk);
+static const struct layout_box *list_group_open(const struct list_walk *walk);
 static int list_paints_whole(const struct layout_box *box);
 static int list_box_grouped(const struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int part);
 static void list_filter_items(struct list_walk *walk, const struct layout_box *box, const struct css_filter *filters, int filter_count, int kind);
@@ -1403,17 +1403,13 @@ list_box_turns(const struct layout_box *box)
 	return layout_paint_map(box, &map) && !layout_paint_map_plain(&map);
 }
 
-/* Finds the box of the innermost open group of the loop that turns what is in it (NULL: none). */
+/* Finds the box of the innermost open group of the loop (NULL: none). */
 static const struct layout_box *
-list_turned_open(const struct list_walk *walk)
+list_group_open(const struct list_walk *walk)
 {
-	int open;
-
-	for (open = walk->group_depth; open > 0; open--) {
-		if (list_box_turns(walk->groups[open - 1]))
-			return walk->groups[open - 1];
-	}
-	return NULL;
+	if (walk->group_depth == 0)
+		return NULL;
+	return walk->groups[walk->group_depth - 1];
 }
 
 /* Tells whether a box's painting is a group: a filter's or a transform's that turns it. */
@@ -1459,15 +1455,13 @@ list_layer_groups(
 	while (count > 0 && walk->group_depth < 16 && walk->error == 0) {
 		count--;
 
-		/* A box that turns what is in it is cut by the clips around it after it is turned: they start before its group (those not already around a group open). */
-		walk->group_clips[walk->group_depth] = 0;
-		if (list_box_turns(chain[count]))
-			walk->group_clips[walk->group_depth] = list_layer_clips(walk, chain[count], NULL, 1);
-		list_pin_box(walk, chain[count]);
-
-		/* The backdrop of the layer's own group (a group opened again for a layer inside has had it). */
+		/* The backdrop of the layer's own group (a group opened again for a layer inside has had it), cut by the clips around the box itself. */
 		if (chain[count] == layer)
 			list_group_backdrop(walk, chain[count], 1);
+
+		/* A group is cut by the clips around its box after it is filtered or turned: they start before it (those not already around a group open). */
+		walk->group_clips[walk->group_depth] = list_layer_clips(walk, chain[count], NULL, 1);
+		list_pin_box(walk, chain[count]);
 		walk->group_items[walk->group_depth] = walk->list->items.count;
 		list_group_begin(walk, chain[count]);
 		if (walk->error != 0)
@@ -5212,8 +5206,8 @@ _Static_assert(LAYOUT_CLIP_DEPTH == PAINT_CLIP_DEPTH, "a layer keeps the clips t
  * inside one escapes what it escapes),
  * the outermost first, each scaled as the content of its box is (up to top,
  * as list_layer_scale), and reports how many were added (push zero only
- * counts them).  Those around the box of an open group that turns what is in
- * it were added before that group (list_layer_groups) and are left out.
+ * counts them).  Those around the box of an open group were added before
+ * that group (list_layer_groups) and are left out.
  */
 static int
 list_layer_clips(
@@ -5223,18 +5217,18 @@ list_layer_clips(
 	int push)
 {
 	const struct layout_box *around[LAYOUT_CLIP_DEPTH];
-	const struct layout_box *turned;
+	const struct layout_box *grouped;
 	const struct layout_box *up;
 	size_t at;
 	int count;
 	int clips;
 
-	/* The clipping ancestors it does not escape, nearest first, up to the box of the open group that turns (its own clip is inside the group). */
+	/* The clipping ancestors it does not escape, nearest first, up to the box of the innermost open group (its own clip is inside the group). */
 	count = layout_layer_clips(layer, around, LAYOUT_CLIP_DEPTH);
-	turned = list_turned_open(walk);
-	if (turned != NULL) {
+	grouped = list_group_open(walk);
+	if (grouped != NULL) {
 		for (clips = 0; clips < count; clips++) {
-			for (up = turned->parent; up != NULL && up != around[clips]; up = up->parent)
+			for (up = grouped->parent; up != NULL && up != around[clips]; up = up->parent)
 				;
 			if (up != NULL)
 				break;
