@@ -404,6 +404,7 @@ bind_run_inline_script(
 	struct dom_node *child;
 	struct dom_character_data *data;
 	struct wb_units text;
+	struct bind_script_scope scope;
 	size_t index;
 	int runs;
 	int same;
@@ -451,7 +452,11 @@ bind_run_inline_script(
 
 	/* The actual child interpreter supplies native document globals and nested insertion writes. */
 	if (status == 0)
+		status = bind_window_enter_script(window, script, &scope);
+	if (status == 0) {
 		status = bind_run_script_source(window, text.data, text.length, "(document stream)", 1);
+		bind_window_leave_script(window, &scope);
+	}
 	wb_units_release(&text);
 	if (status != 0)
 		return status;

@@ -1549,6 +1549,7 @@ page_run_script_element(
 	struct dom_node *child;
 	const struct dom_character_data *data;
 	struct wb_units text;
+	struct bind_script_scope scope;
 	const char *name;
 	char *owned;
 	int runs;
@@ -1619,9 +1620,11 @@ page_run_script_element(
 		error = vm_heap_add_root(page->heap, (struct vm_cell **)&script);
 		if (error != 0)
 			return error;
-		bind_window_set_current_script(page->window, &script->node);
-		error = script_run_file(page, script, src->value, &failed);
-		bind_window_set_current_script(page->window, NULL);
+		error = bind_window_enter_script(page->window, script, &scope);
+		if (error == 0) {
+			error = script_run_file(page, script, src->value, &failed);
+			bind_window_leave_script(page->window, &scope);
+		}
 		if (error == 0 && !page->window->detached)
 			error = bind_fire_event(page->window, &script->node, failed ? "error" : "load", 0, &canceled);
 		vm_heap_remove_root(page->heap, (struct vm_cell **)&script);
@@ -1652,10 +1655,12 @@ page_run_script_element(
 		else
 			name = owned;
 	}
-	bind_window_set_current_script(page->window, &script->node);
 	if (error == 0)
+		error = bind_window_enter_script(page->window, script, &scope);
+	if (error == 0) {
 		error = bind_run_script_source(page->window, text.data, text.length, name, 1);
-	bind_window_set_current_script(page->window, NULL);
+		bind_window_leave_script(page->window, &scope);
+	}
 	wb_units_release(&text);
 	free(owned);
 	if (error != 0)
@@ -1918,6 +1923,7 @@ script_prepare_dynamic(
 	struct dom_node *child;
 	const struct dom_character_data *data;
 	struct wb_units text;
+	struct bind_script_scope scope;
 	const char *name;
 	char *owned;
 	int runs;
@@ -1988,10 +1994,12 @@ script_prepare_dynamic(
 		else
 			name = owned;
 	}
-	bind_window_set_current_script(window, &script->node);
 	if (error == 0)
+		error = bind_window_enter_script(window, script, &scope);
+	if (error == 0) {
 		error = bind_run_script_source(window, text.data, text.length, name, 1);
-	bind_window_set_current_script(window, NULL);
+		bind_window_leave_script(window, &scope);
+	}
 	wb_units_release(&text);
 	free(owned);
 
@@ -2423,6 +2431,7 @@ script_finish(
 	struct bind_window *window)
 {
 	struct wb_buffer url;
+	struct bind_script_scope scope;
 	const char *event_type;
 	int canceled;
 	int error;
@@ -2430,9 +2439,12 @@ script_finish(
 	/* A module's graph runs with no current script, and an external one hears load or error. */
 	error = 0;
 	if (entry->module != 0 && !entry->failed) {
-		bind_window_set_current_script(window, NULL);
-		error = page_module_run(entry->page, window, entry->location,
-		    entry->module == SCRIPT_MODULE_EXTERNAL ? entry->element : NULL);
+		error = bind_window_enter_script(window, NULL, &scope);
+		if (error == 0) {
+			error = page_module_run(entry->page, window, entry->location,
+			    entry->module == SCRIPT_MODULE_EXTERNAL ? entry->element : NULL);
+			bind_window_leave_script(window, &scope);
+		}
 		script_complete(entry);
 		return error;
 	}
@@ -2444,9 +2456,11 @@ script_finish(
 		if (error == 0) {
 			/* document.write is ignored while a file's script runs after the parse. */
 			entry->page->ignore_writes++;
-			bind_window_set_current_script(window, &entry->element->node);
-			error = bind_run_script_external(window, entry->source.data, entry->source.length, wb_buffer_string(&url));
-			bind_window_set_current_script(window, NULL);
+			error = bind_window_enter_script(window, entry->element, &scope);
+			if (error == 0) {
+				error = bind_run_script_external(window, entry->source.data, entry->source.length, wb_buffer_string(&url));
+				bind_window_leave_script(window, &scope);
+			}
 			entry->page->ignore_writes--;
 		}
 		wb_buffer_release(&url);
@@ -4174,6 +4188,7 @@ page_deferred_run(
 {
 	struct dom_element *script;
 	struct dom_attribute *src;
+	struct bind_script_scope scope;
 	size_t index;
 	int failed;
 	int canceled;
@@ -4191,9 +4206,11 @@ page_deferred_run(
 		error = vm_heap_add_root(page->heap, (struct vm_cell **)&script);
 		if (error != 0)
 			return error;
-		bind_window_set_current_script(page->window, &script->node);
-		error = script_run_file(page, script, src->value, &failed);
-		bind_window_set_current_script(page->window, NULL);
+		error = bind_window_enter_script(page->window, script, &scope);
+		if (error == 0) {
+			error = script_run_file(page, script, src->value, &failed);
+			bind_window_leave_script(page->window, &scope);
+		}
 		if (error == 0 && !page->window->detached)
 			error = bind_fire_event(page->window, &script->node, failed ? "error" : "load", 0, &canceled);
 		vm_heap_remove_root(page->heap, (struct vm_cell **)&script);
