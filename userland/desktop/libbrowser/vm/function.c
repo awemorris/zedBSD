@@ -1473,6 +1473,20 @@ function_transfer_exception(
 	return;
 }
 
+/*
+ * Moves what a run in another realm threw to the realm that entered it
+ * from C (nothing for another status, or for the same realm).
+ */
+void
+vm_transfer_exception(
+	struct vm_realm *caller,
+	struct vm_realm *callee,
+	int status)
+{
+	/* The same transfer as a call into a foreign function. */
+	function_transfer_exception(caller, callee, status);
+}
+
 /* Marks a function's environment, code, data and collectible child realm. */
 static void
 function_trace(
