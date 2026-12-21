@@ -29,10 +29,23 @@
 /* The most bytes of workgroup memory one workgroup may have (the barrier's words included). */
 #define SHADER_SHARED_BYTES_MAX		65536U
 
-/* How deep the reader inlines calls and nests loops. */
+/*
+ * How deep the reader inlines calls, nests loops and switches, and
+ * nests regions (the arms of selections and switches, loop bodies and
+ * inlined functions).  Each region is a level of the reader's recursion
+ * on the kernel stack: about 420 bytes on riscv64 at -Os (reader_region
+ * and reader_arm), and an inlined call about 600 bytes more, so a call
+ * counts as SHADER_SPIRV_CALL_DEPTH more levels.  At 32 levels the
+ * reader takes some 22 KiB of the 32 KiB kernel stack at its deepest
+ * (13 KiB of levels, the rest the entry and the instruction read at the
+ * innermost level).  The back end takes at most 32 ifs and loops open
+ * at once, so a shader that nests deeper would not compile anyway.
+ */
 #define SHADER_SPIRV_CALLS		8U
 #define SHADER_SPIRV_LOOPS		16U
 #define SHADER_SPIRV_SWITCHES		16U
+#define SHADER_SPIRV_DEPTH		32U
+#define SHADER_SPIRV_CALL_DEPTH		2U
 
 /* The most machine operations, temporaries and labels of the back end. */
 #define SHADER_MACHINE_OPERATIONS	4096U
@@ -141,7 +154,8 @@ struct shader_spirv_switch {
  * its result in the return_words values from return_value (0 for none
  * yet); nested_returns counts such returns, so a construct can tell
  * whether one happened inside it; the switches likewise count the breaks
- * out to their merges; result_value and result_words are
+ * out to their merges; depth is how many regions are being walked, one
+ * inside another; result_value and result_words are
  * those values of the function just inlined (0 when its result is the
  * returned id's own words).  Discard is the value a fragment
  * shader that discards keeps its discard in (0 for none).  A compute
@@ -175,6 +189,7 @@ struct shader_spirv_reader {
 	uint32_t loop_base;
 	struct shader_spirv_switch switches[SHADER_SPIRV_SWITCHES];
 	uint32_t switch_count;
+	uint32_t depth;
 	uint32_t calls;
 	uint32_t push_request;
 	uint32_t push_words;
