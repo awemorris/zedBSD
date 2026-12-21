@@ -619,8 +619,7 @@ view_remotes_load(
 	element->frame_proxy = NULL;
 
 	/* The history a document of this agent left for the next one is not for the other agent's. */
-	element->frame_handover = NULL;
-	element->frame_handover_origin = NULL;
+	bind_session_reset(element);
 	element->frame_listeners = NULL;
 	element->frame_listeners_origin = NULL;
 	remote->loading = 1;

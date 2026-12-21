@@ -100,17 +100,18 @@
     var classicState = null;
     // The document an entry belongs to: the entries of the documents that came before this one in its frame are carried over to it.
     var docId = uuid();
-    var handover = null, handoverSame = false, handoverURL = '';
+    var session = null;
+    // An entry of a frame has the handle its frame's history knows it by (0 in a top-level window, whose history is the program's).
     function makeEntry(url, navState, classic, from) {
       return { url: url, key: uuid(), id: uuid(), navState: navState, classic: classic, scroll: null,
-        scrollMode: from ? from.scrollMode : 'auto', nhe: null, docId: docId, noRef: false, origin: 'null' };
+        scrollMode: from ? from.scrollMode : 'auto', nhe: null, docId: docId, noRef: false, origin: 'null', h: native.historyHandle(), hidden: false };
     }
     // The origin of this document ("null" for an opaque one and for a local file; it is not known yet while this runs).  An entry
     // of another document keeps the origin of that document, which wrote it in the entries it handed over.
     function ownOrigin() { return String(native.origin()); }
     // What the Navigation API shows of the session history: the current entry and the entries next to it, either way, of
     // this document's origin; an entry of another origin, and those beyond it, are kept only for History and its traversals.
-    function shown(e, own) { return e.docId === docId || (own !== 'null' && e.origin === own); }
+    function shown(e, own) { return !e.hidden && (e.docId === docId || (own !== 'null' && e.origin === own)); }
     function shownRange() {
       var lo = current, hi = current, own = ownOrigin();
       while (lo > 0 && shown(entries[lo - 1], own)) lo--;
@@ -139,6 +140,10 @@
         }
       } catch (e) { policy = ''; }
       for (i = 0; i < entries.length; i++) if (entries[i].docId === docId) entries[i].noRef = policy === 'no-referrer';
+    }
+    function findHandle(h) {
+      for (var i = 0; i < entries.length; i++) if (entries[i].h === h) return entries[i];
+      return null;
     }
     function findEntry(key) {
       for (var i = 0; i < entries.length; i++) if (entries[i].key === key) return entries[i];
@@ -306,7 +311,7 @@
     var ongoingEvent = null;
     var ongoingTracker = null;
     var upcomingTracker = null;
-    var upcomingTraverse = new Map();
+    var upcomingTraverse = new SAFE_MAP();
     var transition = null;
     var focusChanged = false;
     var suppressScroll = false;
@@ -319,7 +324,7 @@
     function earlyError(e) { return { committed: PROMISE_REJECT(e), finished: PROMISE_REJECT(e) }; }
     function cleanUp(t) {
       if (ongoingTracker === t) ongoingTracker = null;
-      else if (t.key !== null && upcomingTraverse.get(t.key) === t) upcomingTraverse.delete(t.key);
+      else if (t.key !== null && MAP_GET(upcomingTraverse, t.key) === t) MAP_DELETE(upcomingTraverse, t.key);
     }
     function notifyCommitted(t, entry) {
       t.entry = entry;
@@ -414,7 +419,7 @@
     function putEntry(entry, handling) {
       var disposed = [], removed, i;
       if (handling === 'push') {
-        jointRecord(entries[current].key, entry.key);
+        jointRecord(entries[current].h, entry.h);
         removed = entries.splice(current + 1);
         for (i = 0; i < removed.length; i++) if (removed[i].nhe) disposed.push(removed[i].nhe);
         entries.push(entry);
@@ -490,10 +495,11 @@
     // A document with an opaque origin has no navigation API: its calls return promises that never settle and fire nothing.
     function neverSettles() { return { committed: new SAFE_PROMISE(function () {}), finished: new SAFE_PROMISE(function () {}) }; }
     function initialBlank() { return native.initialBlank(); }
-    // A navigation to another document in this frame: the entries as they will be, handed to the document that loads.
-    function packEntry(e) {
-      return { url: urlOf(e), key: e.key, id: e.id, navState: e.navState, classic: e.classic, scrollMode: e.scrollMode, docId: e.docId, noRef: e.noRef,
-        origin: e.docId === docId ? ownOrigin() : e.origin };
+    // What a document hands back to its frame's history when it is left: its own document's entries as they are now, and only the handle of
+    // any other (the frame keeps those).
+    function writeEntry(e) {
+      if (e.hidden || e.docId !== docId) return e.h;
+      return [e.h, urlOf(e), e.key, e.id, e.scrollMode === 'manual', e.noRef, e.classic, e.navState];
     }
     // The step a navigation under way adds to the top-level page's joint session history, recorded once this document is
     // left for it (a navigation replaced by another, or one whose response brings no document, adds none).
@@ -506,18 +512,15 @@
       if (rel !== null && /(^|[\t\n\f\r ])noreferrer([\t\n\f\r ]|$)/i.test(rel)) return 'no-referrer';
       return el.getAttribute('referrerpolicy') || '';
     }
-    // Hands the entries to the document that loads next.  A state that cannot be cloned (a Blob, say) is left out of the
-    // entries rather than the whole history.
-    function putHandover(h) {
-      function bare(e) {
-        return { url: e.url, key: e.key, id: e.id, navState: null, classic: null, scrollMode: e.scrollMode, docId: e.docId, noRef: e.noRef,
-          origin: e.origin };
-      }
-      if (native.handoverPut(h)) return;
-      native.handoverPut({ url: h.url, type: h.type, current: h.current, from: h.from ? bare(h.from) : null, entries: h.entries.map(bare) });
+    // Hands the history back to the frame with the navigation this document leaves for: the frame makes (or picks) the entry of the
+    // document that loads.  Gives the handle of the entry a push makes (or 1), 0 when nothing was handed.
+    function leaveFor(type, navState, target) {
+      var list = [], i;
+      for (i = 0; i < entries.length; i++) list[i] = writeEntry(entries[i]);
+      return native.historyLeave(type, list, current, navState, target, initialBlank());
     }
     function leaveForDocument(o) {
-      var frame = null, list, target, index, old, h, step = null;
+      var frame = null, old, made, started, state = null;
       frame = native.frameElement();
       if (o.formData || (o.downloadRequest !== undefined && o.downloadRequest !== null)) return false;
       // A top-level window: the program loads the other document in its place (a traversal is the program's history's own).
@@ -525,121 +528,78 @@
       old = entries[current];
       leave(old);
       censorEntries();
-      list = entries.slice();
-      index = current;
       if (initialBlank()) o = { type: 'replace', url: o.url, navState: null };
-      if (o.type === 'push') {
-        target = makeEntry(o.url, o.navState, null, old);
-        target.docId = uuid();
-        step = [old.key, target.key];
-        list.splice(current + 1);
-        list.push(target);
-        index = list.length - 1;
-      } else if (o.type === 'replace') {
-        target = makeEntry(o.url, o.navState !== null && o.navState !== undefined ? o.navState : old.navState, null, old);
-        target.docId = uuid();
-        target.key = old.key;
-        list[current] = target;
-      } else if (o.type === 'reload') {
-        if (o.navState !== undefined) old.navState = o.navState;
-      } else {
-        index = entries.indexOf(o.entry);
-      }
-      h = { url: o.url, type: o.type, current: index, from: initialBlank() ? null : packEntry(old), entries: list.map(packEntry) };
-      pendingJoint = step;
-      if (o.attribute) {
-        // The frame's element sets the source: the document loads from the attribute, with these entries.
-        putHandover(h);
-        return true;
-      }
-      putHandover(h);
-      if (native.navigateFrame(o.url)) return true;
+      if (o.type === 'push') state = o.navState;
+      else if (o.type === 'replace') state = o.navState !== null && o.navState !== undefined ? o.navState : old.navState;
+      else if (o.type === 'reload' && o.navState !== undefined) old.navState = o.navState;
+      made = leaveFor(o.type, state, o.type === 'traverse' ? o.entry.h : 0);
+      // A traversal needs the frame's history; another navigation without it starts the next document's history afresh.
+      if (!made && o.type === 'traverse') return false;
+      pendingJoint = made && o.type === 'push' ? [old.h, made] : null;
+      // The frame's element sets the source: the document loads from the attribute.
+      if (o.attribute) return true;
+      started = o.type === 'traverse' ? native.historyNavigate(o.entry.h) : native.navigateFrame(o.url);
+      if (started) return true;
       native.handoverClear();
       pendingJoint = null;
       return false;
     }
-    // The frame's element sets another source (the src or srcdoc attribute): the document that loads there gets this one's
-    // entries and one more, as for a navigation of its own (the old document learns of it when it is paged out).
+    // The frame's element sets another source (the src or srcdoc attribute): the document that loads there gets a new entry, as for a
+    // navigation of its own (the old document learns of it when it is paged out).
     // A document put in the pages kept for the history (persisted) is not left: nothing is handed over.
     g.addEventListener('pagehide', function (e) {
-      var frame, url, base, old, list, target, index;
+      var frame, old, made;
       // Only the browser's own pagehide leaves the document: one a page made and dispatched is no step and hands nothing over.
       if (!native.eventTrusted(e)) return;
       if (pendingJoint) { jointRecord(pendingJoint[0], pendingJoint[1]); pendingJoint = null; }
       if (e.persisted) return;
       frame = native.frameElement();
       if (!frame || native.handoverPending() || initialBlank()) return;
-      if (frame.getAttribute('srcdoc') !== null) {
-        url = 'about:srcdoc';
-      } else if (frame.getAttribute('src') !== null) {
-        try { url = new URL(frame.getAttribute('src'), frame.ownerDocument.baseURI).href; } catch (e) { return; }
-      } else {
-        url = 'about:blank';
-      }
       old = entries[current];
       leave(old);
       censorEntries();
-      list = entries.slice();
-      target = makeEntry(url, null, null, old);
-      target.docId = uuid();
-      jointRecord(old.key, target.key);
-      list.splice(current + 1);
-      list.push(target);
-      index = list.length - 1;
-      putHandover({ url: url, type: 'push', current: index, from: packEntry(old), entries: list.map(packEntry) });
+      made = leaveFor('push', null, 0);
+      if (made) jointRecord(old.h, made);
     });
-    // The document that was loaded after another of its frame: the entries are the ones that were handed over (read
-    // into this window's heap: nothing in them is an object of the document that wrote them).
-    function unpackEntry(r) {
-      return { url: String(r.url), key: String(r.key), id: String(r.id), navState: r.navState ? { v: r.navState.v } : null,
-        classic: r.classic ? { v: r.classic.v } : null, scroll: null, scrollMode: r.scrollMode === 'manual' ? 'manual' : 'auto', nhe: null,
-        docId: String(r.docId), noRef: !!r.noRef, origin: r.origin === undefined || r.origin === null ? 'null' : String(r.origin) };
+    // The document that was loaded in a frame: the entries its frame's history shows it (read into this window's heap before any of
+    // its scripts ran); an entry of another origin is its handle alone.
+    function viewEntry(r) {
+      if (typeof r === 'number') {
+        return { url: '', key: null, id: null, navState: null, classic: null, scroll: null, scrollMode: 'auto', nhe: null, docId: -r, noRef: false,
+          origin: 'null', h: r, hidden: true };
+      }
+      return { url: r[1], key: r[2], id: r[3], navState: r[8], classic: r[7], scroll: null, scrollMode: r[5] ? 'manual' : 'auto', nhe: null,
+        docId: r[4], noRef: r[6], origin: r[9], h: r[0], hidden: false };
     }
-    // The origin of a URL, serialized ("null" for an opaque one or one that does not parse).
-    function originOf(u) { var r = parseURL(String(u)); return r ? r[1] : 'null'; }
-    // A document of another origin may have written anything in the handover: it keeps no state of an entry, and the
-    // document it navigated from is none the entries tell.  For one of this document's origin, an entry of another origin
-    // keeps no state for this document and, but for the current one of a traversal, no navigation state either.
     // An entry this document's URL cannot become without a load is another document's.
-    function adoptHandover(same, url) {
-      var h = handover, i, e, own = originOf(url), fromEntry = null, listed, lo, hi;
-      if (!Array.isArray(h.entries) || h.entries.length > 0xffff || h.current !== (h.current >>> 0) || h.current >= h.entries.length) return null;
-      entries = h.entries.map(unpackEntry);
-      current = h.current;
+    function adoptSession(h) {
+      var i, e, url = docURL(), own, fromEntry = null, list = h[2], type = h[0], lo, hi;
+      for (i = 0; i < list.length; i++) entries[i] = viewEntry(list[i]);
+      current = h[1];
+      own = entries[current].origin;
       docId = entries[current].docId;
       for (i = 0; i < entries.length; i++) {
         e = entries[i];
-        if (!same) {
-          e.classic = null;
-          e.navState = null;
-          e.origin = originOf(e.url);
-        } else if (own === 'null' || originOf(e.url) !== own) {
-          e.classic = null;
-          if (i !== current || h.type === 'traverse') e.navState = null;
-        }
-        if (i !== current && (!same || (e.docId === docId && !rewritable(e.url, url)))) e.docId = uuid();
+        if (i !== current && !e.hidden && e.docId === docId && !rewritable(e.url, url)) e.docId = uuid();
       }
       entries[current].url = null;
       classicState = entries[current].classic ? deserialize(entries[current].classic) : null;
-      for (i = 0; same && h.from && i < entries.length; i++) if (entries[i].key === h.from.key && entries[i].id === h.from.id) fromEntry = entries[i];
-      // An entry it lists is the activation's only while no entry of another origin lies between it and the current one.
-      listed = fromEntry !== null;
-      if (listed) {
-        lo = entries.indexOf(fromEntry);
-        hi = current;
-        if (lo > hi) { hi = lo; lo = current; }
-        for (i = lo; i <= hi; i++) if (!shown(entries[i], own)) fromEntry = null;
-      }
-      if (same && !listed && h.from) {
-        // An entry the document that handed over does not list is another document's, whatever it says.
-        fromEntry = unpackEntry(h.from);
-        fromEntry.docId = uuid();
-        if (own === 'null' || originOf(fromEntry.url) !== own) {
-          fromEntry.classic = null;
-          fromEntry.navState = null;
+      if (typeof h[3] === 'number') {
+        for (i = 0; i < entries.length; i++) if (entries[i].h === h[3] && !entries[i].hidden) fromEntry = entries[i];
+        // An entry it lists is the activation's only while no entry of another origin lies between it and the current one.
+        if (fromEntry) {
+          lo = entries.indexOf(fromEntry);
+          hi = current;
+          if (lo > hi) { hi = lo; lo = current; }
+          for (i = lo; i <= hi; i++) if (!shown(entries[i], own)) fromEntry = null;
         }
+      } else if (h[3] !== null) {
+        // An entry the frame's history no longer lists (the one a replacement took the place of) is another document's.
+        fromEntry = viewEntry(h[3]);
+        fromEntry.docId = uuid();
       }
-      return new NavigationActivation(KEY, fromEntry ? nhe(fromEntry) : null, nhe(entries[current]), TYPES.indexOf(h.type) < 0 ? 'push' : h.type);
+      if (initialBlank()) return null;
+      return new NavigationActivation(KEY, fromEntry ? nhe(fromEntry) : null, nhe(entries[current]), type);
     }
 
     // Fires the navigate event of a navigation; o has the navigation's type, url, destination entry (a traversal),
@@ -661,8 +621,8 @@
       }
       if (ongoingEvent) abortOngoing();
       if (o.type === 'traverse') {
-        t = upcomingTraverse.get(o.entry.key) || null;
-        if (t) upcomingTraverse.delete(o.entry.key);
+        t = MAP_GET(upcomingTraverse, o.entry.key) || null;
+        if (t) MAP_DELETE(upcomingTraverse, o.entry.key);
       } else {
         t = upcomingTracker;
         upcomingTracker = null;
@@ -811,14 +771,14 @@
       SET_TIMEOUT(function () {
         var entry = find(), t, same;
         if (!entry) return;
-        t = upcomingTraverse.get(entry.key) || null;
+        t = MAP_GET(upcomingTraverse, entry.key) || null;
         if (entry === entries[current]) { if (t) resolveFinished(t); return; }
         same = entry.docId === docId;
         if (!shown(entry, ownOrigin())) {
           // A document of another origin: it is loaded with no navigate event, which would tell its URL and key.
-          if (t) { upcomingTraverse.delete(entry.key); cleanUp(t); }
+          if (t) { MAP_DELETE(upcomingTraverse, entry.key); cleanUp(t); }
           if (ongoingEvent) abortOngoing();
-          leaveForDocument({ type: 'traverse', url: entry.url, entry: entry, navState: entry.navState });
+          leaveForDocument({ type: 'traverse', url: '', entry: entry, navState: null });
           return;
         }
         fireNavigate({ type: 'traverse', url: entry.url, entry: entry, navState: entry.navState, sameDocument: same,
@@ -829,13 +789,13 @@
     function traverseToKey(key, options) {
       var entry = entries[current], t;
       if (entry.key === key) return { committed: PROMISE_RESOLVE(nhe(entry)), finished: PROMISE_RESOLVE(nhe(entry)) };
-      t = upcomingTraverse.get(key);
+      t = MAP_GET(upcomingTraverse, key);
       if (t) return trackerResult(t);
       t = makeTracker(options.info, null, key);
-      upcomingTraverse.set(key, t);
+      MAP_SET(upcomingTraverse, key, t);
       traverse(function () {
         var target = findEntry(key);
-        if (!target && upcomingTraverse.get(key) === t) rejectFinished(t, domError('InvalidStateError', 'The entry to traverse to is no longer in the session history.'));
+        if (!target && MAP_GET(upcomingTraverse, key) === t) rejectFinished(t, domError('InvalidStateError', 'The entry to traverse to is no longer in the session history.'));
         return target;
       });
       return trackerResult(t);
@@ -1021,21 +981,22 @@
       if (jointGo(delta)) return;
       traverse(function () { return entries[current + delta] || null; });
     }
-    // The natives call this: (0, frame, prev, key) in a top-level window for a step one of its frames made, (1, key) in a
-    // frame for a step its top-level window undoes or does again (the entry may be of another origin), (4, delta) in a
-    // top-level window for a frame's history.go(delta).
+    // The natives call this: (0, frame, prev, key) in a top-level window for a step one of its frames made, (1, handle) in a
+    // frame for a step its top-level window undoes or does again (the entry may be of another origin), (2) in a top-level window
+    // for the length of the joint session history, (4, delta) in a top-level window for a frame's history.go(delta).
     native.setJointHook(function (op, a, b, c) {
       var e;
       if (op === 0) {
         jointPush({ frame: a, prev: b, key: c });
         return;
       }
+      if (op === 2) return entries.length + jointFrames();
       if (op === 4) {
         goJoint(a | 0);
         return;
       }
-      e = findEntry(a);
-      if (e && native.fullyActive()) traverse(function () { return findEntry(a); });
+      e = findHandle(a);
+      if (e && native.fullyActive()) traverse(function () { return findHandle(a); });
     });
     // History's steps over this window's session history.  A History object keeps its window's steps, so that a method of another
     // window's realm (the same class in form) called on it works on its document, as the standard's "this's associated Document" says.
@@ -1044,12 +1005,13 @@
     }
     var historySteps = {
       length: function () {
-        var t;
+        var n;
         if (!native.fullyActive()) throw notActive("Failed to read the 'length' property from 'History'");
-        try {
-          t = g.top;
-          if (t && t !== g) return t.history.length;
-        } catch (e) { }
+        // A frame is told the count by its top-level window's own record (no getter of a page is called).
+        if (native.frameElement() !== null) {
+          n = native.jointLength();
+          if (typeof n === 'number') return n;
+        }
         return entries.length + jointFrames();
       },
       state: function () { return classicState; },
@@ -1713,11 +1675,9 @@
 
     // A frame's earlier document leaves its entries on the frame element for the one that replaces it.
     (function () {
-      var frame = null, h;
-      frame = native.frameElement();
+      var frame = native.frameElement();
       if (!frame) return;
-      h = native.handoverTake();
-      if (h && h[0] !== null && typeof h[0] === 'object') { handover = h[0]; handoverSame = h[1]; handoverURL = h[2]; }
+      session = native.historyTake();
     })();
     var navigation = new Navigation(KEY);
     // A frame whose document was loaded from a resource says so, so that its element can ask it before another source is set.
@@ -1736,10 +1696,9 @@
           navigation['on' + type] = kept.handlers[type].f;
       }
     })();
-    var activation;
-    if (handover) {
-      try { activation = adoptHandover(handoverSame, handoverURL); } catch (e) { activation = null; }
-      if (!activation) { entries = []; current = 0; docId = uuid(); classicState = null; }
+    var activation = null;
+    if (session) {
+      try { activation = adoptSession(session); } catch (e) { entries = []; current = 0; docId = uuid(); classicState = null; activation = null; }
     }
     if (!entries.length) {
       entries.push(makeEntry(null, null, null, null));
