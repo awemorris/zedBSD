@@ -1271,6 +1271,75 @@
       });
     });
   })();
+  // CSS transition events (transitionrun, transitionstart, transitionend, transitioncancel): the page tells, after each layout, the properties of the
+  // elements that have a transition (a duration and a delay that make a time) with a key of each one's value; a key that differs from the one the
+  // last layout gave (of an element and a property it already gave) starts a transition (no value is moved between: the events are the transition).
+  if (!g.TransitionEvent) {
+    class TransitionEvent extends Event {
+      constructor(type, init) {
+        super(type, init);
+        init = init || {};
+        hidden(this, '_property', init.propertyName === undefined ? '' : String(init.propertyName));
+        hidden(this, '_elapsed', init.elapsedTime === undefined ? 0 : +init.elapsedTime);
+        hidden(this, '_pseudo', init.pseudoElement === undefined ? '' : String(init.pseudoElement));
+      }
+      get propertyName() { return this._property; }
+      get elapsedTime() { return this._elapsed; }
+      get pseudoElement() { return this._pseudo; }
+    }
+    tag(TransitionEvent, 'TransitionEvent');
+    def(g, 'TransitionEvent', TransitionEvent);
+  }
+  (function () {
+    var tracked = new Map(), pass = 0;
+    function fire(element, type, property, seconds) {
+      element.dispatchEvent(new g.TransitionEvent(type, { bubbles: true, propertyName: property, elapsedTime: seconds }));
+    }
+    // Stops a transition's timers; one that was running is cancelled.
+    function stop(element, property, state) {
+      var i;
+      for (i = 0; i < state.timers.length; i++) clearTimeout(state.timers[i]);
+      state.timers = [];
+      if (state.live) {
+        state.live = false;
+        setTimeout(function () { fire(element, 'transitioncancel', property, 0); }, 0);
+      }
+    }
+    function begin(element, property, state, delay, duration) {
+      state.live = true;
+      state.timers.push(setTimeout(function () { fire(element, 'transitionrun', property, 0); }, 0));
+      state.timers.push(setTimeout(function () { fire(element, 'transitionstart', property, 0); }, Math.max(delay, 0)));
+      state.timers.push(setTimeout(function () {
+        state.live = false;
+        fire(element, 'transitionend', property, duration / 1000);
+      }, Math.max(delay + duration, 0)));
+    }
+    native.setTransitionHook(function (op, element, property, key, delay, duration) {
+      var properties, state;
+      if (op === 0) { pass++; return; }
+      if (op === 1) {
+        properties = tracked.get(element);
+        if (!properties) { properties = new Map(); tracked.set(element, properties); }
+        state = properties.get(property);
+        if (!state) { properties.set(property, { key: key, pass: pass, timers: [], live: false }); return; }
+        state.pass = pass;
+        if (state.key !== key) {
+          stop(element, property, state);
+          state.key = key;
+          begin(element, property, state, delay, duration);
+        }
+        return;
+      }
+      Array.from(tracked.keys()).forEach(function (element) {
+        var properties = tracked.get(element);
+        Array.from(properties.keys()).forEach(function (property) {
+          var s = properties.get(property);
+          if (s.pass !== pass) { stop(element, property, s); properties.delete(property); }
+        });
+        if (properties.size === 0) tracked.delete(element);
+      });
+    });
+  })();
     // What a window shows another that may not reach it (an opaque origin, another origin): postMessage, closed and the window's own names, and nothing else.
     // Nothing here reads or calls the other window's own objects, and the built-ins used are the ones taken before any script of the page ran (head.js): the window
     // acts on the other only through the natives, which give back primitives and objects of this window.

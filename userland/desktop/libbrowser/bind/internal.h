@@ -479,6 +479,8 @@ struct bind_window {
 	int top_navigation_replace;
 	/* The prelude's function that starts and stops the animation events of the page's elements (NULL until the prelude sets it). */
 	struct vm_cell *animation_hook;
+	/* The prelude's function that starts and stops the transition events of the page's elements (NULL until the prelude sets it). */
+	struct vm_cell *transition_hook;
 	/* The prelude's function that tells the media query lists whose result changed (NULL until the prelude sets it). */
 	struct vm_cell *media_query_hook;
 	/* The prelude's function that fires visualViewport's resize event (NULL until the prelude sets it). */
@@ -1100,6 +1102,9 @@ int bind_scroll_settle_due(const struct bind_window *window, double *due);
 void bind_scroll_watch(struct bind_window *window, vm_value target, const struct vm_string *type);
 void bind_scroll_trace(struct vm_heap *heap, struct bind_window *window);
 int bind_animation_sync(struct bind_window *window, int op, struct dom_element *element, const struct vm_string *name, double delay, double duration, double iterations);
+int bind_transition_sync(struct bind_window *window, int op, struct dom_element *element, const char *property, double key, double delay, double duration);
+/* A key of the resolved value of a property of a laid-out style (computed.c): equal keys, equal values; 0 for a property not reported. */
+int bind_computed_key(const struct css_style *style, const char *name, double *key);
 int bind_units(struct vm_realm *realm, const uint16_t *units, size_t length, vm_value *value);
 int bind_to_string(struct vm_realm *realm, vm_value value, struct vm_string **string);
 int bind_to_atom(struct vm_realm *realm, vm_value value, int lower, struct vm_string **atom);
