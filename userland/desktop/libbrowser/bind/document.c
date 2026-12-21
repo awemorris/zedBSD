@@ -1675,7 +1675,7 @@ document_cookie_get(
 	if (status == 0 && opaque)
 		status = document_cookie_refuse(realm, document, "read the 'cookie' property from");
 	if (status == 0 && window != NULL && window->host.cookie_get != NULL)
-		status = window->host.cookie_get(window->host.context, url.length != 0 ? wb_buffer_string(&url) : NULL, url.length, &text);
+		status = window->host.cookie_get(window->host.context, window, url.length != 0 ? wb_buffer_string(&url) : NULL, url.length, &text);
 	wb_buffer_release(&url);
 	if (status != 0) {
 		wb_buffer_release(&text);
@@ -1735,7 +1735,7 @@ document_cookie_set(
 	wb_buffer_init(&text);
 	status = vm_string_to_utf8(value, &text);
 	if (status == 0)
-		status = window->host.cookie_set(window->host.context, url.length != 0 ? wb_buffer_string(&url) : NULL, url.length,
+		status = window->host.cookie_set(window->host.context, window, url.length != 0 ? wb_buffer_string(&url) : NULL, url.length,
 		    wb_buffer_string(&text), text.length);
 	if (getenv("BROWSER_NET_DUMP") != NULL)
 		fprintf(stderr, "cookie set: %.300s -> %d\n", text.data == NULL ? "" : wb_buffer_string(&text), status);

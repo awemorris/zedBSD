@@ -105,6 +105,8 @@ struct script_access {
 	int include;
 	int credentials;
 	char origin[SCRIPT_ORIGIN_MAX];
+	/* The site for cookies of a frame's document that makes the request ("": the page's). */
+	char site[SCRIPT_ORIGIN_MAX];
 };
 
 /*
@@ -199,8 +201,8 @@ static void script_authenticator_cancel(void *context, struct bind_window *windo
 static int script_location(void *context, int part, struct wb_buffer *out);
 static int script_url_set(void *context, const char *href, size_t length);
 static int script_cookie_url(struct page *page, const char *text, size_t length, struct net_url *url);
-static int script_cookie_get(void *context, const char *url, size_t url_length, struct wb_buffer *out);
-static int script_cookie_set(void *context, const char *url, size_t url_length, const char *text, size_t length);
+static int script_cookie_get(void *context, struct bind_window *window, const char *url, size_t url_length, struct wb_buffer *out);
+static int script_cookie_set(void *context, struct bind_window *window, const char *url, size_t url_length, const char *text, size_t length);
 static int script_attribute(struct page *page, const struct dom_element *element, const char *name, struct dom_attribute **attribute);
 static int script_run_file(struct page *page, struct dom_element *element, const struct vm_string *src, int *failed);
 static int script_range_equal_folded(const struct vm_string *string, size_t start, size_t end, const char *ascii);
@@ -230,6 +232,7 @@ static int script_access_check(struct page *page, const struct script_access *ac
 static int script_cors_headers(const char *headers, size_t length, int include, struct wb_buffer *out);
 static int script_cors_listed(const char *name, size_t name_length, const char *list, size_t list_length);
 static void script_access_refused(struct page *page, const struct script_access *access, const char *location, const char *why);
+static void script_access_cookie_send(struct page *page, const struct script_access *access, struct net_send *send);
 static int script_access_owns(struct page *page, const struct script_access *access, const char *url);
 static void script_fetch_remove(struct page_fetch_request *entry);
 static void script_fetch_free(struct page_fetch_request *entry);
@@ -978,7 +981,17 @@ script_access_start(
 	const char *location,
 	struct script_access *access)
 {
+	struct net_send send;
+
+	/* The origin it is made from, and the site for cookies of a frame's document. */
 	access->origin[0] = '\0';
+	access->site[0] = '\0';
+	if (request->window != NULL && request->window != page->window) {
+		memset(&send, 0, sizeof(send));
+		page_window_cookie_send(page, request->window, &send);
+		if (send.cookie_site != NULL)
+			snprintf(access->site, sizeof(access->site), "%s", strlen(send.cookie_site) < sizeof(access->site) ? send.cookie_site : "null");
+	}
 	if (request->origin == NULL) {
 		access->own = page_url_own_origin(page, location);
 	} else {
@@ -1021,6 +1034,18 @@ script_access_origin(
 	if (access->origin[0] != '\0')
 		return wb_buffer_append_string(out, access->origin);
 	return page_origin_text(page, out);
+}
+
+/* Fills what a script's request needs for its SameSite cookies: started by its origin, under its document's site for cookies. */
+static void
+script_access_cookie_send(
+	struct page *page,
+	const struct script_access *access,
+	struct net_send *send)
+{
+	page_cookie_send(page, access->origin[0] != '\0' ? access->origin : NULL, send);
+	if (send->cookie_site != NULL && access->site[0] != '\0')
+		send->cookie_site = access->site;
 }
 
 /* Tells whether a URL is of the origin a script's request is made from. */
@@ -1904,7 +1929,7 @@ script_hop_build(
 	else
 		send->credentials = access->credentials;
 	send->redirect = NET_REDIRECT_MANUAL;
-	page_cookie_send(page, access->origin[0] != '\0' ? access->origin : NULL, send);
+	script_access_cookie_send(page, access, send);
 	return error;
 }
 
@@ -4409,6 +4434,7 @@ script_cookie_url(
 static int
 script_cookie_get(
 	void *context,
+	struct bind_window *window,
 	const char *location,
 	size_t location_length,
 	struct wb_buffer *out)
@@ -4424,7 +4450,7 @@ script_cookie_get(
 		return 0;
 
 	/* The jar's pairs for the URL. */
-	error = net_cookie_string(page_cookies(context), &url, page_cookie_context(context, &url), out);
+	error = net_cookie_string(page_cookies(context), &url, page_cookie_context(context, window, &url), out);
 	net_url_release(&url);
 	if (error != 0)
 		return error;
@@ -4437,6 +4463,7 @@ script_cookie_get(
 static int
 script_cookie_set(
 	void *context,
+	struct bind_window *window,
 	const char *location,
 	size_t location_length,
 	const char *text,
@@ -4453,7 +4480,7 @@ script_cookie_set(
 		return 0;
 
 	/* The jar keeps it, unless it would touch an HttpOnly cookie. */
-	error = net_cookie_store_script(page_cookies(context), &url, page_cookie_context(context, &url), text, length);
+	error = net_cookie_store_script(page_cookies(context), &url, page_cookie_context(context, window, &url), text, length);
 	net_url_release(&url);
 	if (error != 0)
 		return error;
