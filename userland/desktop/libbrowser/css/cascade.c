@@ -8473,7 +8473,7 @@ css_animation_is_off(void)
 
 /*
  * The progress through the keyframes (0 to 1) at which an animation is shown without a clock: a finite running one
- * as ended, an infinite or paused one at the start of the page's time, with its iterations and direction.  Returns 0
+ * as ended, a paused one at the start of the page's time (a running infinite one has none), with its iterations and direction.  Returns 0
  * when it has no effect there (it does not fill that way).  The fill is the first item of animation-fill-mode.
  */
 static int
@@ -8488,10 +8488,15 @@ cascade_animation_settled(
 	int backwards;
 	int reverse;
 
+	/* The keywords are matched without case: a longhand keeps the case it was written in. */
 	fill = style->animation_fill_mode;
-	backwards = fill != NULL && vm_string_at(fill, 0) == 'b';
-	forwards = fill != NULL && (vm_string_at(fill, 0) == 'f' || (backwards && vm_string_at(fill, 1) == 'o'));
+	backwards = fill != NULL && (vm_string_at(fill, 0) | 0x20) == 'b';
+	forwards = fill != NULL &&
+	    ((vm_string_at(fill, 0) | 0x20) == 'f' || (backwards && (vm_string_at(fill, 1) | 0x20) == 'o'));
 	at = style->animation_duration > 0.0f ? -style->animation_delay / style->animation_duration : 0.0f;
+	/* A running infinite one has no settled place without a clock: its start may hide what it blinks. */
+	if (style->animation_iterations < 0.0f && !style->animation_paused)
+		return 0;
 	if (style->animation_iterations >= 0.0f && (!style->animation_paused || at >= style->animation_iterations)) {
 		/* Ended: the end of the last iteration, or where a fractional count stops. */
 		if (!forwards)
