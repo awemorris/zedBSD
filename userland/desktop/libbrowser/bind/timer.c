@@ -466,23 +466,23 @@ timer_clear(
 	struct bind_window *window;
 	struct bind_timer *timer;
 	struct bind_timer *last;
-	double number;
 	uint32_t id;
 	size_t index;
 	int status;
 
-	/* Converts the completed argument before deciding whether its number is valid. */
+	/*
+	 * The number is a WebIDL long: truncated and wrapped modulo 2^32
+	 * (ToInt32), NaN and the infinities becoming 0. The identifiers are
+	 * compared as the same 32 bits.
+	 */
 	window = bind_window_of(realm);
-	status = vm_to_number(realm, js_argument(args, count, 0), &number);
+	status = vm_to_uint32(realm, js_argument(args, count, 0), &id);
 	if (status != 0)
 		return status;
 
-	/* Unknown and non-finite numbers have no cancellable timer identifier. */
-	if (!(number >= 1.0 && number <= 4294967295.0))
+	/* No timer has the number 0. */
+	if (id == 0)
 		return 0;
-
-	/* Truncates the accepted positive number to its ordinary timer identifier. */
-	id = (uint32_t)number;
 
 	/* A callback of the rendering update that is running is cancelled too (it stays in its place, empty). */
 	for (index = 0; animation && index < window->frame_callbacks.count; index++) {
