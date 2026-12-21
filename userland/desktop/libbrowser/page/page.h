@@ -430,7 +430,7 @@ struct page {
 	struct wb_buffer embedder_origins;
 	/* The site for cookies page_cookie_send last gave (a copy of the top-level origin, or "null"). */
 	struct wb_buffer cookie_site;
-	/* The painted documents of the page's iframes, the last ones made (struct frame_cache_entry). */
+	/* The painted documents of the page's iframes, the last ones made (struct frame_cache_entry *, each allocated on its own). */
 	struct wb_vector frame_cache;
 	/* Non-zero while an entry of frame_cache is held on a stack (page_frames_prune lets none go). */
 	unsigned frame_cache_busy;
