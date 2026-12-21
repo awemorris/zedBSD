@@ -422,8 +422,12 @@ The condition codes, the options of the barrier instructions
 .BR ld ,
 and the others) and the system register
 .B tpidr_el0
-are names that are read as such where an instruction expects them, so a
-symbol with one of those names cannot be used bare as a branch target.
+are names that are read as such where an instruction expects them.
+The target of a branch and of
+.B adr
+and
+.B adrp
+is always a symbol, so a symbol with one of those names can be used there.
 .PP
 A symbol operand may carry a relocation operator in front, with or without the
 .BR # :

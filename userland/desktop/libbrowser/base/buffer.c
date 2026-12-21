@@ -367,6 +367,13 @@ wb_units_append_code_point(
 	size_t length;
 	int error;
 
+	/* A basic-plane code point with room left is one unit, written in place. */
+	if (code_point < 0x10000U && units->length < units->capacity) {
+		units->data[units->length] = (uint16_t)code_point;
+		units->length++;
+		return 0;
+	}
+
 	/* Encodes the code point and appends its units. */
 	length = wb_utf16_encode(code_point, encoded);
 	error = wb_units_append(units, encoded, length);
