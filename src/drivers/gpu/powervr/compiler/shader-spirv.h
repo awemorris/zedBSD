@@ -70,6 +70,7 @@
 #define OP_STORE			62U
 #define OP_ACCESS_CHAIN			65U
 #define OP_IN_BOUNDS_ACCESS_CHAIN	66U
+#define OP_ARRAY_LENGTH			68U
 #define OP_DECORATE			71U
 #define OP_MEMBER_DECORATE		72U
 #define OP_VECTOR_EXTRACT_DYNAMIC	77U
@@ -449,6 +450,9 @@
 
 /* The largest composite one result may be, in words. */
 #define COMPOSITE_MAX			16U
+
+/* The most words a register variable's run-time index selects among (two indexes made one). */
+#define SHADER_SPIRV_INDEX_WORDS	64U
 
 /* The float words the reader writes as constants. */
 #define FLOAT_ZERO			0x00000000U
