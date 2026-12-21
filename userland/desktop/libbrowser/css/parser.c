@@ -27,6 +27,9 @@
 /* The most declarations one declaration may expand into (a shorthand's longhands). */
 #define PARSER_EXPANSION_MAX	16U
 
+/* The deepest blocks whose closing tokens are told apart (deeper ones close at any closing token). */
+#define PARSER_NEST_MAX	64U
+
 /*
  * A run of tokens: where it starts and how many there are.
  */
@@ -133,6 +136,8 @@ static const struct parser_pseudo_name parser_pseudo_functions[] = {
 };
 
 static size_t parser_skip_block(const struct css_token *tokens, size_t count, size_t index);
+static int parser_block_closer(int type);
+static int parser_declaration_value(struct token_range value);
 static size_t parser_skip_at_rule(const struct css_token *tokens, size_t count, size_t index);
 static int parser_rules(struct parser_state *state, const struct css_token *tokens, size_t count, const struct css_media *media);
 static int parser_at_rule(struct parser_state *state, const struct css_token *tokens, size_t count, const struct css_media *media);
@@ -687,34 +692,97 @@ css_units_equal_ascii(
 	return 1;
 }
 
-/* Skips a block that starts at index (a function, parenthesis, bracket or brace) to just past its end. */
+/* The token that closes a block a token opens (a function, parenthesis, bracket or brace), or -1. */
+static int
+parser_block_closer(
+	int type)
+{
+	if (type == CSS_TOKEN_FUNCTION || type == CSS_TOKEN_OPEN_PAREN)
+		return CSS_TOKEN_CLOSE_PAREN;
+	if (type == CSS_TOKEN_OPEN_SQUARE)
+		return CSS_TOKEN_CLOSE_SQUARE;
+	if (type == CSS_TOKEN_OPEN_CURLY)
+		return CSS_TOKEN_CLOSE_CURLY;
+	return -1;
+}
+
+/*
+ * Skips a block that starts at index (a function, parenthesis, bracket or
+ * brace) to just past the token that closes it: a closing token of
+ * another kind belongs to the block (blocks nested deeper than
+ * PARSER_NEST_MAX close at any closing token).
+ */
 static size_t
 parser_skip_block(
 	const struct css_token *tokens,
 	size_t count,
 	size_t index)
 {
-	int depth;
+	int closers[PARSER_NEST_MAX];
+	size_t depth;
+	int closer;
 	int type;
 
-	/* Counts the opening and closing tokens of every kind together. */
+	/* Each block opened waits for its own closing token. */
 	depth = 0;
 	while (index < count) {
 		type = tokens[index].type;
 		index++;
 		if (type == CSS_TOKEN_EOF)
 			return index - 1U;
-		if (type == CSS_TOKEN_OPEN_CURLY || type == CSS_TOKEN_OPEN_PAREN ||
-		    type == CSS_TOKEN_OPEN_SQUARE || type == CSS_TOKEN_FUNCTION)
+		closer = parser_block_closer(type);
+		if (closer >= 0) {
+			if (depth < PARSER_NEST_MAX)
+				closers[depth] = closer;
 			depth++;
-		if (type == CSS_TOKEN_CLOSE_CURLY || type == CSS_TOKEN_CLOSE_PAREN || type == CSS_TOKEN_CLOSE_SQUARE)
+		} else if (depth > 0 && (depth > PARSER_NEST_MAX || closers[depth - 1U] == type)) {
 			depth--;
+		}
 		if (depth == 0)
 			return index;
 	}
 
 	/* The block runs to the end. */
 	return index;
+}
+
+/*
+ * Tells whether the tokens of a custom property's value (or of one with
+ * var()) are a value the syntax allows: no bad string or URL, no closing
+ * token that closes no block, and no "!" outside blocks.
+ */
+static int
+parser_declaration_value(
+	struct token_range value)
+{
+	int closers[PARSER_NEST_MAX];
+	size_t depth;
+	size_t index;
+	int closer;
+	int type;
+
+	/* Each token, with the blocks open around it. */
+	depth = 0;
+	for (index = 0; index < value.count; index++) {
+		type = value.tokens[index].type;
+		if (type == CSS_TOKEN_BAD_STRING || type == CSS_TOKEN_BAD_URL)
+			return 0;
+		if (type == CSS_TOKEN_DELIM && value.tokens[index].delim == '!' && depth == 0)
+			return 0;
+		closer = parser_block_closer(type);
+		if (closer >= 0) {
+			if (depth < PARSER_NEST_MAX)
+				closers[depth] = closer;
+			depth++;
+		} else if (type == CSS_TOKEN_CLOSE_PAREN || type == CSS_TOKEN_CLOSE_SQUARE || type == CSS_TOKEN_CLOSE_CURLY) {
+			if (depth == 0 || (depth <= PARSER_NEST_MAX && closers[depth - 1U] != type))
+				return 0;
+			depth--;
+		}
+	}
+
+	/* Succeeded: blocks the end leaves open are closed by it. */
+	return 1;
 }
 
 /* Skips an at-rule: to its semicolon, or past its block. */
@@ -3633,6 +3701,8 @@ parser_special(
 	*made = 0;
 	memset(out, 0, sizeof(*out));
 	if (name->length > 2U && name->text[0] == '-' && name->text[1] == '-') {
+		if (!parser_declaration_value(value))
+			return EINVAL;
 		out->property = CSS_PROP_CUSTOM;
 		out->custom_name = vm_atom_from_units(heap, name->text, name->length);
 		if (out->custom_name == NULL)
@@ -3654,6 +3724,8 @@ parser_special(
 	/* An ordinary value. */
 	if (!is_var)
 		return 0;
+	if (!parser_declaration_value(value))
+		return EINVAL;
 
 	/* The property must be one this pass knows. */
 	property = css_property_lookup(name);
