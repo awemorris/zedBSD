@@ -3147,6 +3147,7 @@ window_release(
 	wb_buffer_release(&window->embedder_origins);
 	bind_csp_release(window);
 	free(window->top_navigation);
+	free(window->top_navigation_referrer);
 	free(window);
 
 	/* Succeeded: the owner may now release its VM stack. */

@@ -493,6 +493,8 @@ struct bind_window {
 	/* The origin of the window whose script asked for it when it was another window's (top_navigation_foreign; 0: its own). */
 	struct bind_origin top_navigation_initiator;
 	int top_navigation_foreign;
+	/* That window's referrer URL when it was another's (NULL: the window's own document's; "": none). */
+	char *top_navigation_referrer;
 	/* The prelude's function that starts and stops the animation events of the page's elements (NULL until the prelude sets it). */
 	struct vm_cell *animation_hook;
 	/* The prelude's function that starts and stops the transition events of the page's elements (NULL until the prelude sets it). */

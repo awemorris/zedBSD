@@ -441,7 +441,7 @@ static int view_pixels(const uint32_t *pixels, unsigned width, unsigned height, 
 static int view_target(const struct browser_target *target);
 static uint64_t view_clock(void);
 static int view_navigate(struct browser_view *view, const char *path, int step, size_t history_index, const char *referrer, int policy, const char *initiator);
-static int view_follow(struct browser_view *view, const char *target, int from_page, int policy);
+static int view_follow(struct browser_view *view, const char *target, int from_page, const char *referrer, int policy);
 static void view_script_navigation(struct browser_view *view);
 static void view_finish_check(struct browser_view *view);
 static void view_keep(struct browser_view *view, struct page *page, size_t index);
@@ -508,7 +508,7 @@ static void view_pointer_at(const struct browser_view *view, float x, float y, i
 static unsigned view_bind_modifiers(uint32_t modifiers);
 static void view_changed(struct browser_view *view);
 static int view_click(struct browser_view *view, float x, float y, uint32_t modifiers);
-static void view_follow_link(struct browser_view *view, const char *href, int referrer_policy);
+static void view_follow_link(struct browser_view *view, const char *href, const char *referrer, int referrer_policy);
 static int view_refuses_top_data(struct browser_view *view, const char *href);
 static int view_link_runs_script(const char *href);
 static void view_before_unload(struct browser_view *view);
@@ -890,7 +890,7 @@ browser_view_follow(
 	windowed = view_front_window(view);
 	if (windowed)
 		return view_front_load(view, target, 1);
-	return view_follow(view, target, 0, 0);
+	return view_follow(view, target, 0, NULL, 0);
 }
 
 /*
@@ -903,6 +903,7 @@ view_follow(
 	struct browser_view *view,
 	const char *target,
 	int from_page,
+	const char *referrer_given,
 	int policy)
 {
 	struct wb_buffer path;
@@ -914,7 +915,9 @@ view_follow(
 	wb_buffer_init(&path);
 	wb_buffer_init(&referrer);
 	error = page_resolve_document(view->path, target, &path);
-	if (error == 0 && from_page && view->page != NULL) {
+	if (error == 0 && from_page && referrer_given != NULL) {
+		error = wb_buffer_append_string(&referrer, referrer_given);
+	} else if (error == 0 && from_page && view->page != NULL) {
 		error = bind_window_referrer_url(view->page->window, &referrer);
 		if (policy == 0)
 			policy = bind_window_referrer_policy(view->page->window);
@@ -7063,7 +7066,7 @@ view_click(
 	error = page_click_control(view->page, pointer.x, pointer.y, &href, &found);
 	if (error == 0 && found) {
 		view_changed(view);
-		view_follow_link(view, wb_buffer_string(&href), 0);
+		view_follow_link(view, wb_buffer_string(&href), NULL, 0);
 		wb_buffer_release(&href);
 		return 0;
 	}
@@ -7091,7 +7094,7 @@ view_click(
 
 	/* The link, when there is one, is followed. */
 	if (found)
-		view_follow_link(view, wb_buffer_string(&href), 0);
+		view_follow_link(view, wb_buffer_string(&href), NULL, 0);
 	wb_buffer_release(&href);
 
 	/* Succeeded: the click was carried out. */
@@ -7111,32 +7114,41 @@ view_script_navigation(
 	enum browser_policy policy;
 	struct wb_buffer path;
 	struct wb_buffer referrer;
+	struct wb_buffer given;
 	char *location;
 	int replace;
 	int referrer_policy;
+	int foreign;
 	int error;
 
 	/* The request, if any. */
+	wb_buffer_init(&given);
+	foreign = bind_navigation_referrer(view->page->window, &given);
 	location = bind_take_navigation(view->page->window, &replace, &referrer_policy);
-	if (location == NULL)
+	if (location == NULL) {
+		wb_buffer_release(&given);
 		return;
+	}
 
 	/* A new step is followed like a link, which the program hears of. */
 	if (!replace) {
-		view_follow_link(view, location, referrer_policy);
+		view_follow_link(view, location, foreign ? wb_buffer_string(&given) : NULL, referrer_policy);
 		free(location);
+		wb_buffer_release(&given);
 		return;
 	}
 
 	/* A page opens no data: URL as the top-level document. */
 	if (view_refuses_top_data(view, location)) {
 		free(location);
+		wb_buffer_release(&given);
 		return;
 	}
 
 	/* A page that is not a local file opens no local file. */
 	if (!page_may_open(view->path, location)) {
 		free(location);
+		wb_buffer_release(&given);
 		return;
 	}
 
@@ -7146,6 +7158,7 @@ view_script_navigation(
 		policy = view->callbacks.link(view->callbacks.context, view, location);
 	if (policy != BROWSER_POLICY_ALLOW) {
 		free(location);
+		wb_buffer_release(&given);
 		return;
 	}
 
@@ -7155,7 +7168,10 @@ view_script_navigation(
 	free(location);
 	if (error == 0) {
 		wb_buffer_init(&referrer);
-		(void)bind_window_referrer_url(view->page->window, &referrer);
+		if (foreign)
+			(void)wb_buffer_append_string(&referrer, wb_buffer_string(&given));
+		else
+			(void)bind_window_referrer_url(view->page->window, &referrer);
 		if (referrer_policy == 0)
 			referrer_policy = bind_window_referrer_policy(view->page->window);
 		view_before_unload(view);
@@ -7164,6 +7180,7 @@ view_script_navigation(
 		wb_buffer_release(&referrer);
 	}
 	wb_buffer_release(&path);
+	wb_buffer_release(&given);
 }
 
 /* Follows a link a click or Enter opened, when the link callback allows it (a load that fails goes to the load callback). */
@@ -7171,6 +7188,7 @@ static void
 view_follow_link(
 	struct browser_view *view,
 	const char *href,
+	const char *referrer,
 	int referrer_policy)
 {
 	enum browser_policy policy;
@@ -7200,7 +7218,7 @@ view_follow_link(
 
 	/* An allowed link is followed. */
 	if (policy == BROWSER_POLICY_ALLOW)
-		(void)view_follow(view, href, 1, referrer_policy);
+		(void)view_follow(view, href, 1, referrer, referrer_policy);
 }
 
 /*
@@ -7430,7 +7448,7 @@ view_activate(
 
 	/* The link, when there is one, is followed. */
 	if (found)
-		view_follow_link(view, wb_buffer_string(&href), 0);
+		view_follow_link(view, wb_buffer_string(&href), NULL, 0);
 	wb_buffer_release(&href);
 
 	/* Succeeded: the element is activated. */

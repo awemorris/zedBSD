@@ -149,6 +149,8 @@ struct remote_up {
 	char *target_origin;
 	char *url;
 	int replace;
+	char *referrer;
+	int referrer_policy;
 };
 
 /*
@@ -1052,7 +1054,7 @@ view_remotes_deliver(
 			if (up->target == BIND_REMOTE_CHILD)
 				error = page_remote_navigate(remote->page, element, &initiator, up->url);
 			else if (window != NULL)
-				error = bind_window_request_navigation(window, &initiator, up->url, up->replace);
+				error = bind_window_request_navigation(window, &initiator, up->referrer, up->referrer_policy, up->url, up->replace);
 			break;
 		case REMOTE_UP_LOADED:
 			if (remote->loading) {
@@ -1551,6 +1553,8 @@ child_navigate(
 {
 	struct view_remote *remote;
 	struct remote_up up;
+	struct wb_buffer referrer;
+	int error;
 
 	UNUSED_PARAMETER(frame);
 
@@ -1565,9 +1569,15 @@ child_navigate(
 	bind_tape_init(&up.tape);
 	up.url = remote_strdup(url, strlen(url));
 	up.origin = remote_strdup(bind_window_origin(from)->text, strlen(bind_window_origin(from)->text));
-	if (up.url == NULL || up.origin == NULL) {
+	wb_buffer_init(&referrer);
+	error = bind_window_referrer_url(from, &referrer);
+	up.referrer = error == 0 ? remote_strdup(wb_buffer_string(&referrer), referrer.length) : NULL;
+	wb_buffer_release(&referrer);
+	up.referrer_policy = bind_window_referrer_policy(from);
+	if (up.url == NULL || up.origin == NULL || up.referrer == NULL) {
 		free(up.url);
 		free(up.origin);
+		free(up.referrer);
 		return ENOMEM;
 	}
 	return remote_up(remote, &up);
@@ -2140,6 +2150,7 @@ remote_up_free(
 	free(up->origin);
 	free(up->target_origin);
 	free(up->url);
+	free(up->referrer);
 	if (up->remote != NULL)
 		remote_release(up->remote);
 	up->remote = NULL;

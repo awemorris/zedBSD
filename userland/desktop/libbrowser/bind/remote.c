@@ -648,10 +648,13 @@ int
 bind_window_request_navigation(
 	struct bind_window *window,
 	const struct bind_origin *initiator,
+	const char *referrer,
+	int referrer_policy,
 	const char *url,
 	int replace)
 {
 	char *copy;
+	char *from;
 	int started;
 
 	/* A window gone navigates nowhere. */
@@ -664,12 +667,20 @@ bind_window_request_navigation(
 
 	/* A top-level window's, which the program takes (bind_take_navigation). */
 	copy = strdup(url);
-	if (copy == NULL)
+	from = initiator != NULL ? strdup(referrer != NULL ? referrer : "") : NULL;
+	if (copy == NULL || (initiator != NULL && from == NULL)) {
+		free(copy);
+		free(from);
 		return ENOMEM;
+	}
 	free(window->top_navigation);
+	free(window->top_navigation_referrer);
 	window->top_navigation = copy;
+	window->top_navigation_referrer = from;
 	window->top_navigation_replace = replace;
 	window->top_navigation_policy = 0;
+	if (initiator != NULL)
+		window->top_navigation_policy = referrer_policy != 0 ? referrer_policy : NET_REFERRER_STRICT_ORIGIN_WHEN_CROSS_ORIGIN;
 	window->top_navigation_foreign = initiator != NULL;
 	if (initiator != NULL)
 		window->top_navigation_initiator = *initiator;
@@ -685,9 +696,22 @@ bind_navigation_initiator(
 	const struct bind_window *window,
 	struct bind_origin *origin)
 {
-	if (window == NULL || window->top_navigation == NULL || !window->top_navigation_foreign)
+	if (window == NULL || window->top_navigation == NULL || window->top_navigation_referrer == NULL)
 		return 0;
 	*origin = window->top_navigation_initiator;
+	return 1;
+}
+
+/* Appends the referrer URL the window whose script asked for a pending navigation gave (1; empty: none), else 0 (the page's own is used). */
+int
+bind_navigation_referrer(
+	const struct bind_window *window,
+	struct wb_buffer *out)
+{
+	if (window == NULL || window->top_navigation == NULL || window->top_navigation_referrer == NULL)
+		return 0;
+	/* A referrer that cannot be copied leaves none, not the page's own. */
+	(void)wb_buffer_append_string(out, window->top_navigation_referrer);
 	return 1;
 }
 

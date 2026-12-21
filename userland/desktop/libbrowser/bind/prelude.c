@@ -482,6 +482,8 @@ prelude_navigate_top(
 	window->top_navigation = copy;
 	window->top_navigation_replace = vm_to_boolean(js_argument(args, count, 1));
 	window->top_navigation_foreign = 0;
+	free(window->top_navigation_referrer);
+	window->top_navigation_referrer = NULL;
 
 	/* The hyperlink's referrer policy, if it named a known one. */
 	window->top_navigation_policy = 0;
@@ -524,6 +526,8 @@ bind_take_navigation(
 	window->top_navigation = NULL;
 	window->top_navigation_replace = 0;
 	window->top_navigation_policy = 0;
+	free(window->top_navigation_referrer);
+	window->top_navigation_referrer = NULL;
 	return location;
 }
 
@@ -2085,6 +2089,7 @@ prelude_window_navigate(
 	struct wb_buffer href;
 	struct wb_buffer origin;
 	struct wb_buffer url;
+	struct wb_buffer referrer;
 	struct net_url base_url;
 	struct net_url place;
 	const struct bind_window *saved_navigator;
@@ -2121,6 +2126,7 @@ prelude_window_navigate(
 	wb_buffer_init(&href);
 	wb_buffer_init(&origin);
 	wb_buffer_init(&url);
+	wb_buffer_init(&referrer);
 	memset(&base_url, 0, sizeof(base_url));
 	memset(&place, 0, sizeof(place));
 	status = prelude_utf8_argument(args, count, 1, &text, &present);
@@ -2183,7 +2189,10 @@ prelude_window_navigate(
 	    (strncmp(wb_buffer_string(&href), "file:", 5) == 0 && strncmp(wb_buffer_string(&base), "file:", 5) != 0)))
 		goto done;
 	if (status == 0)
-		status = bind_window_request_navigation(target, bind_window_origin(source), wb_buffer_string(&href), vm_to_boolean(js_argument(args, count, 2)));
+		status = bind_window_referrer_url(source, &referrer);
+	if (status == 0)
+		status = bind_window_request_navigation(target, bind_window_origin(source), wb_buffer_string(&referrer), bind_window_referrer_policy(source),
+		    wb_buffer_string(&href), vm_to_boolean(js_argument(args, count, 2)));
 
 done:
 	net_url_release(&place);
@@ -2193,6 +2202,7 @@ done:
 	wb_buffer_release(&href);
 	wb_buffer_release(&origin);
 	wb_buffer_release(&url);
+	wb_buffer_release(&referrer);
 	return status;
 }
 
