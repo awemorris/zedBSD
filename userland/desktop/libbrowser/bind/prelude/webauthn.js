@@ -6,7 +6,7 @@
   // The program's authenticators answer (the natives webauthnAvailable, webauthnBegin and webauthnCancel); a program
   // without any has neither navigator.credentials nor the interfaces.  The request and the answer travel as records of
   // items (a tag byte, four bytes of length, the bytes): see bind/webauthn.c for the tags.
-  var waSetTimeout = g.setTimeout, waClearTimeout = g.clearTimeout;
+  var waSetTimeout = SET_TIMEOUT, waClearTimeout = CLEAR_TIMEOUT;
   var WA_KEY = {};
   var waCurrent = null;
   var waContainer = null;

@@ -2928,6 +2928,10 @@ prelude_callback_natives(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "clearOwnTimer", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "setOwnAnimationFrame", 1, bind_set_own_animation_frame, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "setOwnAnimationFrame", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "callAs", 4, prelude_call_as, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "callAs", vm_value_cell(function), JS_BUILTIN_METHOD);
