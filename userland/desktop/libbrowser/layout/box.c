@@ -1410,6 +1410,10 @@ box_build_element(
 		return error;
 	}
 
+	/* A button whose display is inline-level is laid out as an inline block (HTML's button layout). */
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_BUTTON && style->display == CSS_DISPLAY_INLINE)
+		style->display = CSS_DISPLAY_INLINE_BLOCK;
+
 	/* The kind of box: blocks for every block-level display in this pass, inline otherwise. */
 	kind = LAYOUT_BLOCK;
 	if (style->display == CSS_DISPLAY_INLINE)

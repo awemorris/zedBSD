@@ -618,6 +618,13 @@ svg_render(
 		shrink = (float)SVG_SIDE_MAX / width;
 	if (out_width <= 0 && height * shrink > (float)SVG_SIDE_MAX)
 		shrink = (float)SVG_SIDE_MAX / height;
+
+	/* A picture its attributes size, drawn smaller than that, keeps that size as its natural one (a sprite's offsets are in it). */
+	if (shrink < 1.0f && !natural_set && has_width && has_height) {
+		natural_set = 1;
+		natural_width = (int)(width + 0.5f);
+		natural_height = (int)(height + 0.5f);
+	}
 	width *= shrink;
 	height *= shrink;
 	pixel_width = (int)(width + 0.5f);

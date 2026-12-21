@@ -52,7 +52,7 @@ struct img_bitmap {
 	uint64_t serial;
 	/* Set for a vector picture that has no size and no ratio of its own (the default size stands in). */
 	int no_ratio;
-	/* A vector picture whose width or height attribute is zero has that natural size though its bitmap has a pixel at least (has_natural). */
+	/* A vector picture whose width or height attribute is zero, or that is drawn smaller than its attributes' size, has that natural size apart from its bitmap's (has_natural). */
 	int has_natural;
 	int natural_width;
 	int natural_height;
