@@ -1673,6 +1673,12 @@ int css_motion_style_equal(int channel, const struct css_style *a, const struct 
 /* The value of a timing function (a transition-timing-function item as text) at a progress from 0 to 1. */
 float css_timing_ease(float progress, const char *text);
 int css_engine_compute(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style);
+/*
+ * Computes the style of an element shown in a copy of the subtree under root (root itself or below it), as an
+ * SVG <use> shows the element it names: the selectors see no parent and no sibling of root, it inherits from the
+ * parent's style given, and the engine neither gives nor keeps a style for it.
+ */
+int css_engine_compute_copy(struct css_engine *engine, struct dom_element *element, const struct dom_element *root, const struct css_style *parent, struct css_style *style);
 int css_engine_compute_pseudo(struct css_engine *engine, struct dom_element *element, int pseudo, const struct css_style *element_style, struct css_style *style);
 /* The mix-blend-mode keywords after normal and plus-lighter, in the order of the style's mix_blend_mode numbers from 2. */
 extern const char *const css_blend_names[];

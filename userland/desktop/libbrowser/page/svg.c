@@ -170,7 +170,7 @@ struct svg_style {
 	/* The fill and the stroke are a paint server (url()) the markup names, which the page's CSS does not give. */
 	int fill_server;
 	int stroke_server;
-	/* The element's computed style that the engine keeps, for its children's (NULL: none, or not kept). */
+	/* The element's computed style, for its children's: one the engine keeps, or the style of a <use>'s copy of the element (valid until the element is drawn) (NULL: none). */
 	const struct css_style *css;
 };
 
@@ -215,6 +215,8 @@ struct svg_source {
 /* What one picture's drawing has done so far: the <use> and clip paths being drawn, and its totals. */
 struct svg_run {
 	const struct dom_element *uses[SVG_USE_DEPTH];
+	/* The element each of them draws, the top of its copy. */
+	const struct dom_element *targets[SVG_USE_DEPTH];
 	int use_count;
 	const struct dom_element *clips[SVG_CLIP_DEPTH];
 	int clip_count;
@@ -313,7 +315,7 @@ static int svg_fill(struct svg_canvas *canvas, const struct svg_shape *shape, ui
 static int svg_fill_source(struct svg_canvas *canvas, const struct svg_shape *shape, uint32_t color, float alpha, enum svg_rule rule, const struct svg_source *source);
 static int svg_matrix_invert(const struct svg_matrix *matrix, struct svg_matrix *inverse);
 static int svg_css_style(struct svg_run *run, struct dom_element *node, struct css_style *scratch, const struct css_style **out);
-static const struct css_style *svg_css_of(struct svg_run *run, const struct dom_element *element, const struct css_style *parent, const struct css_style **kept);
+static const struct css_style *svg_css_of(struct svg_run *run, const struct dom_element *element, const struct css_style *parent, struct css_style **copy, const struct css_style **kept);
 static void svg_css_apply(struct svg_style *style, const struct css_style *computed, int *hidden);
 static uint64_t svg_hash_paint(uint64_t hash, const struct css_style *computed);
 static int svg_draw_foreign(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style);
@@ -758,6 +760,7 @@ svg_walk(
 	struct wb_buffer buffer;
 	const struct dom_element *clip;
 	const struct css_style *computed;
+	struct css_style *copy;
 	const char *text;
 	int index;
 	int hidden;
@@ -767,6 +770,9 @@ svg_walk(
 	if (depth > SVG_DEPTH)
 		return 0;
 
+	/* The computed style of a child drawn for a <use>, made when first needed (it lasts while the child is drawn). */
+	copy = NULL;
+	error = 0;
 	for (child = node->first_child; child != NULL; child = child->next) {
 		if (child->type != DOM_ELEMENT)
 			continue;
@@ -776,7 +782,7 @@ svg_walk(
 
 		/* A picture visits only so many elements. */
 		if (!svg_visit(canvas->run))
-			return 0;
+			break;
 
 		/* What is not drawn: definitions and the elements that only describe. */
 		if (svg_name_is(element, "defs") ||
@@ -807,7 +813,7 @@ svg_walk(
 		style.opacity = 1.0f;
 		hidden = 0;
 		svg_style_read(element, &style, &hidden, 0);
-		computed = svg_css_of(canvas->run, element, inherited->css, &style.css);
+		computed = svg_css_of(canvas->run, element, inherited->css, &copy, &style.css);
 		if (computed != NULL) {
 			svg_css_apply(&style, computed, &hidden);
 			style.opacity = computed->opacity;
@@ -824,11 +830,12 @@ svg_walk(
 		}
 		error = svg_draw_faded(canvas, element, NULL, clip, &matrix, &style, inherited->opacity, depth);
 		if (error != 0)
-			return error;
+			break;
 	}
 
-	/* Succeeded: the children are drawn. */
-	return 0;
+	/* The children are drawn, or the error. */
+	free(copy);
+	return error;
 }
 
 /* Draws one shape element. */
@@ -1489,6 +1496,7 @@ svg_text_children(
 	const struct dom_node *child;
 	const struct dom_element *inner;
 	const struct css_style *computed;
+	struct css_style *copy;
 	struct svg_style own;
 	float value;
 	float x;
@@ -1499,13 +1507,15 @@ svg_text_children(
 
 	if (depth > SVG_DEPTH)
 		return 0;
+	copy = NULL;
+	error = 0;
 	for (child = element->node.first_child; child != NULL; child = child->next) {
 		if (!svg_visit(text->canvas->run))
-			return 0;
+			break;
 		if (child->type == DOM_TEXT || child->type == DOM_CDATA_SECTION) {
 			error = svg_text_chars(text, element, style, &((const struct dom_character_data *)child)->data);
 			if (error != 0)
-				return error;
+				break;
 			continue;
 		}
 		if (child->type != DOM_ELEMENT)
@@ -1518,7 +1528,7 @@ svg_text_children(
 		own = *style;
 		hidden = 0;
 		svg_style_read(inner, &own, &hidden, 0);
-		computed = svg_css_of(text->canvas->run, inner, style->css, &own.css);
+		computed = svg_css_of(text->canvas->run, inner, style->css, &copy, &own.css);
 		if (computed != NULL)
 			svg_css_apply(&own, computed, &hidden);
 		if (hidden)
@@ -1552,9 +1562,10 @@ svg_text_children(
 		error = svg_text_children(text, inner, &own, depth + 1);
 		text->preserve = preserve;
 		if (error != 0)
-			return error;
+			break;
 	}
-	return 0;
+	free(copy);
+	return error;
 }
 
 /*
@@ -3347,21 +3358,34 @@ svg_css_style(
  * keeps (NULL: from the root's down), for its drawing; kept is set to it when
  * the engine keeps it too (it lasts for the whole drawing), else to NULL.
  * NULL when its CSS is not looked at: the picture has no engine, or the
- * element is drawn for a <use> (it inherits from the use, not from its parent
- * in the document) or into a clip path (only its outline counts).
+ * element is drawn into a clip path (only its outline counts).  An element
+ * drawn for a <use> is styled as the use's copy of it, from its parent's style
+ * in the copy (the use's for the top): the style goes into copy (allocated
+ * when NULL, freed by the caller), which kept is set to.
  */
 static const struct css_style *
 svg_css_of(
 	struct svg_run *run,
 	const struct dom_element *element,
 	const struct css_style *parent,
+	struct css_style **copy,
 	const struct css_style **kept)
 {
 	const struct css_style *got;
 
 	*kept = NULL;
-	if (run->css == NULL || run->scratch == NULL || run->use_count > 0 || run->clip_count > 0)
+	if (run->css == NULL || run->scratch == NULL || run->clip_count > 0)
 		return NULL;
+	if (run->use_count > 0) {
+		if (parent == NULL)
+			return NULL;
+		if (*copy == NULL)
+			*copy = malloc(sizeof(**copy));
+		if (*copy == NULL || css_engine_compute_copy(run->css, (struct dom_element *)element, run->targets[run->use_count - 1], parent, *copy) != 0)
+			return NULL;
+		*kept = *copy;
+		return *copy;
+	}
 	if (parent != NULL && css_engine_restyle(run->css, (struct dom_element *)element, parent, run->scratch, &got) == 0) {
 		*kept = got;
 		return got;
@@ -3877,6 +3901,7 @@ svg_digest_walk(
 	struct dom_node *inner;
 	const struct css_style *block;
 	const struct css_style *kept;
+	struct css_style *copy;
 	int found;
 
 	/* Nested too deep, or past the visits a picture may make, is left out. */
@@ -3890,7 +3915,8 @@ svg_digest_walk(
 			break;
 
 		/* The element's own. */
-		block = svg_css_of(run, (struct dom_element *)child, parent, &kept);
+		copy = NULL;
+		block = svg_css_of(run, (struct dom_element *)child, parent, &copy, &kept);
 		if (block != NULL) {
 			*hash = svg_hash_paint(*hash, block);
 			found = 1;
@@ -4514,6 +4540,8 @@ svg_draw_use(
 	struct wb_buffer buffer;
 	const struct dom_element *target;
 	const struct dom_node *top;
+	const struct css_style *computed;
+	struct css_style *copy;
 	const char *text;
 	float x;
 	float y;
@@ -4563,11 +4591,18 @@ svg_draw_use(
 	own.opacity = 1.0f;
 	hidden = 0;
 	svg_style_read(target, &own, &hidden, 0);
-	if (hidden)
-		return 0;
-	canvas->run->uses[canvas->run->use_count++] = element;
-	error = svg_draw_faded(canvas, target, element, NULL, &placed, &own, style->opacity, depth + 1);
+	canvas->run->uses[canvas->run->use_count] = element;
+	canvas->run->targets[canvas->run->use_count] = target;
+	canvas->run->use_count++;
+	copy = NULL;
+	computed = svg_css_of(canvas->run, target, style->css, &copy, &own.css);
+	if (computed != NULL) {
+		svg_css_apply(&own, computed, &hidden);
+		own.opacity = computed->opacity;
+	}
+	error = hidden ? 0 : svg_draw_faded(canvas, target, element, NULL, &placed, &own, style->opacity, depth + 1);
 	canvas->run->use_count--;
+	free(copy);
 	return error;
 }
 
