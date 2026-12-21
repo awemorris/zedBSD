@@ -1342,7 +1342,11 @@ font_space_of(
 	return NULL;
 }
 
-/* Finds a code point's glyph in the font's own face (0 when it lacks it); a no-break space it lacks is its space. */
+/*
+ * Finds a code point's glyph in the font's own face (0 when it lacks it).
+ * A no-break space is the face's space: the default faces lack it, and the
+ * companion that would give it draws another font at that font's width.
+ */
 static unsigned
 font_own_find(
 	struct text_system *system,
@@ -1350,16 +1354,11 @@ font_own_find(
 	uint32_t code_point,
 	int *face_index)
 {
-	unsigned index;
-
 	/* The font's own face. */
 	*face_index = font->face;
-	index = truetype_glyph_index(system->faces[*face_index].face, code_point);
-
-	/* A no-break space a face lacks is its space (a fallback face would change the line's height). */
-	if (index == 0 && code_point == 0xa0U)
-		index = truetype_glyph_index(system->faces[*face_index].face, 0x20U);
-	return index;
+	if (code_point == 0xa0U)
+		code_point = 0x20U;
+	return truetype_glyph_index(system->faces[*face_index].face, code_point);
 }
 
 /*
