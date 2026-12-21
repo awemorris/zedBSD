@@ -737,7 +737,7 @@ bind_window_request_navigation(
 
 	/* A frame's. */
 	if (window->frame != NULL)
-		return bind_frame_navigate(window, initiator, url, strlen(url), &started);
+		return bind_frame_navigate(window, initiator, referrer, referrer_policy, url, strlen(url), &started);
 
 	/* A top-level window's, which the program takes (bind_take_navigation). */
 	copy = strdup(url);
@@ -1001,7 +1001,7 @@ remote_target_origin(
 /*
  * navigate(kind, frame, url, replace): the window pointed at a URL, resolved against the caller's document.  The caller is
  * the window whose script navigates (HTML's incumbent), which may be another window than the proxy's of the same origin:
- * its document's URL is the base, and its origin is the navigation's initiator's.
+ * its document's base URL is the base, and its origin is the navigation's initiator's.
  */
 static int
 remote_navigate(
@@ -1014,7 +1014,7 @@ remote_navigate(
 	struct bind_window *window;
 	struct bind_window *caller;
 	struct wb_buffer text;
-	struct wb_buffer base;
+	struct wb_buffer page;
 	struct wb_buffer href;
 	struct net_url base_url;
 	struct net_url url;
@@ -1038,17 +1038,17 @@ remote_navigate(
 		return status;
 	replace = js_argument(args, count, 3) == VM_VALUE_TRUE;
 
-	/* The URL against the caller's document's. */
+	/* The URL against the caller's document's base URL (its first HTML <base href>, or its URL). */
 	wb_buffer_init(&text);
-	wb_buffer_init(&base);
+	wb_buffer_init(&page);
 	wb_buffer_init(&href);
 	memset(&base_url, 0, sizeof(base_url));
 	memset(&url, 0, sizeof(url));
 	status = remote_utf8(realm, js_argument(args, count, 2), &text);
 	if (status == 0)
-		status = bind_document_url(caller->document, 1, &base);
+		status = bind_document_url(caller->document, 1, &page);
 	if (status == 0)
-		status = net_url_parse(wb_buffer_string(&base), base.length, NULL, &base_url);
+		status = bind_reflection_base(caller->document, &base_url);
 	if (status == 0) {
 		status = net_url_parse(wb_buffer_string(&text), text.length, &base_url, &url);
 		if (status == EINVAL) {
@@ -1060,7 +1060,7 @@ remote_navigate(
 		status = net_url_serialize(&url, 0, &href);
 	/* A javascript: URL, and a local file for a page that is not one, navigate nowhere (as windowNavigate). */
 	if (status == 0 && (strncmp(wb_buffer_string(&href), "javascript:", 11) == 0 ||
-	    (strncmp(wb_buffer_string(&href), "file:", 5) == 0 && strncmp(wb_buffer_string(&base), "file:", 5) != 0)))
+	    (strncmp(wb_buffer_string(&href), "file:", 5) == 0 && strncmp(wb_buffer_string(&page), "file:", 5) != 0)))
 		goto done;
 	if (status == 0)
 		status = window->host.remote->navigate(window->host.remote_context, caller, (int)kind, (uint64_t)frame, wb_buffer_string(&href), replace);
@@ -1071,7 +1071,7 @@ done:
 	net_url_release(&url);
 	net_url_release(&base_url);
 	wb_buffer_release(&text);
-	wb_buffer_release(&base);
+	wb_buffer_release(&page);
 	wb_buffer_release(&href);
 	return status;
 }

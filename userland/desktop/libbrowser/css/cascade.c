@@ -2572,6 +2572,12 @@ cascade_presentational(
 		value = dom_attribute_ascii(element, "opacity");
 		if (error == 0 && value != NULL)
 			error = cascade_hint_value(&units, "opacity", value);
+		value = dom_attribute_ascii(element, "font-size");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_svg_length(&units, "font-size", value);
+		value = dom_attribute_ascii(element, "font-weight");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_value(&units, "font-weight", value);
 	}
 
 	/* An svg element's width and height are presentation attributes too, so a percentage is one of the containing block. */

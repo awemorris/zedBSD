@@ -25,6 +25,7 @@
 #define REPLACED_MEASURE_ROOM	((layout_unit)1 << 23)
 
 static int replaced_attribute(const struct layout_box *box, const char *name, layout_unit *value);
+static int replaced_svg_length(const struct layout_box *box, const struct vm_string *text, size_t index, layout_unit *value);
 static int replaced_length(const struct css_length *length, layout_unit containing, layout_unit *value);
 static layout_unit replaced_content_size(const struct layout_box *box, layout_unit size, int first, int second);
 static int replaced_is_video(const struct layout_box *box);
@@ -318,7 +319,7 @@ layout_replaced_size(
 	return;
 }
 
-/* Reads leading attribute digits as pixels, reporting absence when no initial digit exists. */
+/* Reads leading attribute digits as pixels (an svg's as an SVG length), reporting absence when no initial digit exists. */
 static int
 replaced_attribute(
 	const struct layout_box *box,
@@ -365,6 +366,10 @@ replaced_attribute(
 		index++;
 	}
 
+	/* An svg's width and height are lengths with units, not HTML dimensions. */
+	if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG)
+		return replaced_svg_length(box, text, index, value);
+
 	/* A value that starts with no digit gives no size. */
 	if (index >= text->length ||
 	    unit < '0' ||
@@ -386,6 +391,106 @@ replaced_attribute(
 
 	/* Succeeded: the attribute's pixels. */
 	*value = (layout_unit)(number * LAYOUT_UNIT);
+	return 1;
+}
+
+/*
+ * Reads an SVG length from index: a number with an optional unit, em and ex
+ * by the element's font size.  A percentage, a unit that needs the root or
+ * the viewport, or anything else after the number gives no size.
+ */
+static int
+replaced_svg_length(
+	const struct layout_box *box,
+	const struct vm_string *text,
+	size_t index,
+	layout_unit *value)
+{
+	static const char names[][3] = { "", "px", "in", "cm", "mm", "pt", "pc", "em", "ex" };
+	static const float sizes[] = { 1.0f, 1.0f, 96.0f, 96.0f / 2.54f, 96.0f / 25.4f, 96.0f / 72.0f, 16.0f };
+	char name[3];
+	double number;
+	double scale;
+	size_t digits;
+	size_t at;
+	size_t length;
+	float size;
+	int negative;
+	int exponent;
+	int sign;
+	uint16_t unit;
+
+	/* The sign, the digits before the point, and those after it. */
+	negative = index < text->length && vm_string_at(text, index) == '-';
+	if (index < text->length && (vm_string_at(text, index) == '-' || vm_string_at(text, index) == '+'))
+		index++;
+	number = 0.0;
+	digits = 0;
+	for (; index < text->length && (unit = vm_string_at(text, index)) >= '0' && unit <= '9'; index++, digits++)
+		number = number * 10.0 + (unit - '0');
+	if (index < text->length && vm_string_at(text, index) == '.') {
+		scale = 0.1;
+		for (index++; index < text->length && (unit = vm_string_at(text, index)) >= '0' && unit <= '9'; index++, digits++) {
+			number += (unit - '0') * scale;
+			scale *= 0.1;
+		}
+	}
+	if (digits == 0)
+		return 0;
+
+	/* An exponent only when a digit follows the e and its sign (4em is ems). */
+	at = index + 1U;
+	sign = at < text->length && vm_string_at(text, at) == '-' ? -1 : 1;
+	if (at < text->length && (vm_string_at(text, at) == '-' || vm_string_at(text, at) == '+'))
+		at++;
+	if (index < text->length && (vm_string_at(text, index) | 0x20U) == 'e' &&
+	    at < text->length && vm_string_at(text, at) >= '0' && vm_string_at(text, at) <= '9') {
+		exponent = 0;
+		for (index = at; index < text->length && (unit = vm_string_at(text, index)) >= '0' && unit <= '9'; index++) {
+			if (exponent < 100)
+				exponent = exponent * 10 + (unit - '0');
+		}
+		for (; exponent > 0 && number > 0.0 && number < 1e9; exponent--)
+			number = sign > 0 ? number * 10.0 : number / 10.0;
+	}
+
+	/* The unit's letters in lower case, then only spaces. */
+	length = 0;
+	while (index < text->length && length < 3U && ((unit = vm_string_at(text, index) | 0x20U) >= 'a' && unit <= 'z')) {
+		name[length++] = (char)unit;
+		index++;
+	}
+	for (; index < text->length; index++) {
+		unit = vm_string_at(text, index);
+		if (unit != 0x20U && unit != 0x09U && unit != 0x0aU && unit != 0x0cU && unit != 0x0dU)
+			return 0;
+	}
+	if (length > 2U)
+		return 0;
+	while (length < 3U)
+		name[length++] = '\0';
+
+	/* The unit's size in pixels (absolute ones zoomed, ems already in the font size). */
+	size = -1.0f;
+	for (at = 0; at < sizeof(names) / sizeof(names[0]); at++) {
+		if (name[0] != names[at][0] || name[1] != names[at][1])
+			continue;
+		if (at < sizeof(sizes) / sizeof(sizes[0]))
+			size = sizes[at] * box->style->zoom_eff;
+		else
+			size = names[at][1] == 'm' ? box->style->font_size : box->style->font_size * 0.5f;
+	}
+	if (size < 0.0f)
+		return 0;
+
+	/* A negative length is no room, and no page needs more than a million pixels. */
+	if (negative)
+		number = 0.0;
+	if (number > 1000000.0)
+		number = 1000000.0;
+
+	/* Succeeded: the attribute's pixels. */
+	*value = layout_from_px((float)number * size);
 	return 1;
 }
 

@@ -2201,6 +2201,7 @@ environment_name_set(
 {
 	struct bind_window *window;
 	struct vm_string *name;
+	struct wb_buffer text;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -2221,6 +2222,16 @@ environment_name_set(
 		return 0;
 	}
 	window->target_name = name;
+
+	/* The top-level window of a frame of another agent tells its element, which keeps the name for the frame's next documents. */
+	if (window->remote_framed && window->host.remote != NULL && window->host.remote->name != NULL) {
+		wb_buffer_init(&text);
+		status = vm_string_to_utf8(name, &text);
+		if (status == 0)
+			(void)window->host.remote->name(window->host.remote_context, wb_buffer_string(&text), text.length);
+		wb_buffer_release(&text);
+		return status;
+	}
 	return 0;
 }
 

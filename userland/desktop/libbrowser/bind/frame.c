@@ -677,18 +677,23 @@ bind_window_frame_parent(
  * does when it navigates: the frame element's source attribute stays, and the
  * page loads the location into the frame at its next checkpoint.  Reports in
  * *started whether this window is a connected frame's (a top-level window is
- * navigated by its host).
+ * navigated by its host).  The navigation carries the URL of the document that
+ * made it (referrer; NULL or empty: none) and the referrer policy it gave (a
+ * NET_REFERRER_*; 0: none).
  */
 int
 bind_frame_navigate(
 	struct bind_window *window,
 	const struct bind_origin *initiator,
+	const char *referrer,
+	int referrer_policy,
 	const char *location,
 	size_t length,
 	int *started)
 {
 	struct vm_string *string;
 	struct bind_origin *copy;
+	char *from;
 
 	/* Only a connected frame can be pointed elsewhere. */
 	*started = 0;
@@ -706,9 +711,20 @@ bind_frame_navigate(
 			return ENOMEM;
 		*copy = *initiator;
 	}
+	from = NULL;
+	if (referrer != NULL && referrer[0] != '\0') {
+		from = strdup(referrer);
+		if (from == NULL) {
+			free(copy);
+			return ENOMEM;
+		}
+	}
 	window->frame->child_navigation = string;
 	free(window->frame->child_initiator);
 	window->frame->child_initiator = copy;
+	free(window->frame->child_referrer);
+	window->frame->child_referrer = from;
+	window->frame->child_referrer_policy = referrer_policy;
 
 	/* Succeeded: the frame's next scan loads the location. */
 	*started = 1;

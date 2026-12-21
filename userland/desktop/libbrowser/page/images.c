@@ -87,8 +87,9 @@ struct page_image {
 	size_t markup_length;
 	struct page_image_variant **variants;
 	size_t variant_count;
-	/* An inline svg's: the digest of the markup its bitmap was drawn from, the document's svg_reference_generation then, and the engine that styles it (drawn again at the size it is laid out at). */
+	/* An inline svg's: the digests of the markup and of the page's style its bitmap was drawn from, the document's svg_reference_generation then, and the engine that styles it (drawn again at the size it is laid out at). */
 	uint64_t markup_digest;
+	uint64_t style_digest;
 	uint32_t reference_generation;
 	int inline_svg;
 	struct css_engine *svg_css;
@@ -1079,6 +1080,10 @@ page_hit_svg(
 	const struct dom_element *element;
 	const struct dom_element *hit;
 	struct page_svg_paint paint;
+	struct page *page;
+	struct page_image *image;
+	struct css_engine *css;
+	size_t index;
 	layout_unit left;
 	layout_unit top;
 	float picture_x;
@@ -1106,8 +1111,15 @@ page_hit_svg(
 	picture_x = layout_to_px(x - left);
 	picture_y = layout_to_px(y - top);
 
-	/* The element drawn there, with the paint the picture was drawn with, in a viewport of the box's size. */
-	images_svg_paint(tree->text, NULL, box->style, &paint);
+	/* The element drawn there, with the paint and the engine the picture was drawn with, in a viewport of the box's size. */
+	page = tree->image_context;
+	css = NULL;
+	for (index = 0; page != NULL && index < page->images.count; index++) {
+		image = *(struct page_image **)wb_vector_at(&page->images, index);
+		if (&image->bitmap == box->image && image->inline_svg)
+			css = image->svg_css;
+	}
+	images_svg_paint(tree->text, css, box->style, &paint);
 	hit = page_svg_hit(element, &paint, (int)(layout_to_px(box->width) + 0.5f), (int)(layout_to_px(box->height) + 0.5f), picture_x, picture_y);
 	if (hit == NULL)
 		return node;
@@ -1142,11 +1154,11 @@ images_svg(
 	/* The paint the page's style gives the svg. */
 	images_svg_paint(&page->text, css, style, &paint);
 
-	/* Drawn before: the key has the paint and, for HTML inside a <foreignObject>, what the page's style gives it (0 when there is none). */
+	/* Drawn before: the key has the paint; what the page's style gives the elements inside (0 when nothing) is compared as the markup is. */
 	digest = page_svg_style_digest(element, &paint);
-	snprintf(location, sizeof(location), "svg:%p:%08x:%08x:%08x:%d:%d:%g:%d:%d:%016llx", (const void *)element, (unsigned)paint.color,
+	snprintf(location, sizeof(location), "svg:%p:%08x:%08x:%08x:%d:%d:%g:%d:%d", (const void *)element, (unsigned)paint.color,
 	    (unsigned)paint.fill, (unsigned)paint.stroke, paint.fill_kind, paint.stroke_kind, (double)paint.font_size, paint.font_weight,
-	    paint.monospace, (unsigned long long)digest);
+	    paint.monospace);
 	digest_markup = page_svg_markup_digest(element);
 	image = images_find(page, location, IMAGES_MODE_NONE, NULL);
 	generation = element->node.document->svg_reference_generation;
@@ -1154,15 +1166,16 @@ images_svg(
 		image->svg_css = css;
 	if (image != NULL && image->markup_digest == digest_markup && image->reference_generation != generation && !page_svg_has_references(element))
 		image->reference_generation = generation;
-	if (image != NULL && image->markup_digest == digest_markup && image->reference_generation == generation) {
+	if (image != NULL && image->markup_digest == digest_markup && image->style_digest == digest && image->reference_generation == generation) {
 		if (image->failed)
 			return NULL;
 		return &image->bitmap;
 	}
 
-	/* Its markup changed since: drawn again in place (a frame that holds the old pixels keeps them). */
+	/* Its markup or style changed since: drawn again in place (a frame that holds the old pixels keeps them). */
 	if (image != NULL) {
 		image->markup_digest = digest_markup;
+		image->style_digest = digest;
 		image->reference_generation = generation;
 		error = page_svg_render(element, &drawn, 0, 0, &paint);
 		if (error != 0) {
@@ -1194,6 +1207,7 @@ images_svg(
 	}
 	image->page = page;
 	image->markup_digest = digest_markup;
+	image->style_digest = digest;
 	image->reference_generation = generation;
 	image->inline_svg = 1;
 	image->svg_css = css;
@@ -1313,6 +1327,32 @@ page_image_host(
 			state->height = image->bitmap.height;
 		}
 	}
+	return 0;
+}
+
+/*
+ * Starts the load of each <img> in a subtree a script put into a document
+ * the page shows, in shadow-including tree order, so that its load or error
+ * event follows even when the image is taken out again before a layout.
+ */
+int
+page_images_inserted(
+	struct page *page,
+	struct dom_node *node)
+{
+	struct dom_node *walk;
+	int error;
+
+	/* Each image not watched before; the walk runs no script, so the subtree stays as it is. */
+	for (walk = node; walk != NULL; walk = dom_shadow_following(walk, node)) {
+		if (!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IMG) || ((struct dom_element *)walk)->image_watched)
+			continue;
+		error = page_image_host(page, (struct dom_element *)walk, 0, NULL);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the subtree's images are loaded or on their way. */
 	return 0;
 }
 
@@ -1887,4 +1927,295 @@ page_text_system(
 
 	page = context;
 	return &page->text;
+}
+
+/* The most numbers of an area's coords the hit test reads (a polygon's points two by two). */
+#define IMAGES_MAP_COORDS	512
+
+/* The shapes of an image map's area. */
+enum images_shape {
+	IMAGES_SHAPE_RECT,
+	IMAGES_SHAPE_CIRCLE,
+	IMAGES_SHAPE_POLY,
+	IMAGES_SHAPE_DEFAULT
+};
+
+/* Tells whether a string is an ASCII word in any case (the word is in lower case). */
+static int
+images_equal_folded(
+	const struct vm_string *string,
+	const char *ascii)
+{
+	uint16_t unit;
+	size_t length;
+	size_t index;
+
+	length = strlen(ascii);
+	if (string->length != length)
+		return 0;
+	for (index = 0; index < length; index++) {
+		unit = vm_string_at(string, index);
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (uint16_t)(unit - 'A' + 'a');
+		if (unit != (unsigned char)ascii[index])
+			return 0;
+	}
+	return 1;
+}
+
+/* Tells whether a string's characters from start are those of another string as a whole. */
+static int
+images_equal_from(
+	const struct vm_string *string,
+	size_t start,
+	const struct vm_string *other)
+{
+	size_t index;
+
+	if (other == NULL || string->length - start != other->length)
+		return 0;
+	for (index = 0; index < other->length; index++) {
+		if (vm_string_at(string, start + index) != vm_string_at(other, index))
+			return 0;
+	}
+	return 1;
+}
+
+/*
+ * Finds the map an img's usemap names (a hash-name reference: what follows the first "#"), the first map element in
+ * tree order of the img's tree whose id or name is that name exactly.  NULL for none.
+ */
+static const struct dom_element *
+images_map_of(
+	const struct dom_element *image)
+{
+	const struct vm_string *usemap;
+	const struct dom_element *element;
+	const struct dom_node *root;
+	const struct dom_node *walk;
+	size_t start;
+
+	usemap = dom_attribute_ascii(image, "usemap");
+	if (usemap == NULL)
+		return NULL;
+	for (start = 0; start < usemap->length && vm_string_at(usemap, start) != '#'; start++)
+		;
+	if (start == usemap->length)
+		return NULL;
+	start++;
+	if (start == usemap->length)
+		return NULL;
+	for (root = &image->node; root->parent != NULL; root = root->parent)
+		;
+	for (walk = bind_following(root, root); walk != NULL; walk = bind_following(walk, root)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		element = (const struct dom_element *)walk;
+		if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_MAP)
+			continue;
+		if (images_equal_from(usemap, start, dom_attribute_ascii(element, "id")) ||
+		    images_equal_from(usemap, start, dom_attribute_ascii(element, "name")))
+			return element;
+	}
+	return NULL;
+}
+
+/*
+ * Reads an area's coords as a list of numbers: tokens between ASCII whitespace, commas and semicolons, each the number
+ * its start makes (an optional sign, digits, a fraction), or 0 when it starts with none.  Returns how many were read.
+ */
+static size_t
+images_map_coords(
+	const struct vm_string *coords,
+	double *numbers,
+	size_t room)
+{
+	size_t count;
+	size_t index;
+	uint16_t unit;
+	double value;
+	double scale;
+	int negative;
+	int digits;
+
+	count = 0;
+	index = 0;
+	while (coords != NULL && index < coords->length && count < room) {
+		unit = vm_string_at(coords, index);
+		if (unit == ' ' || unit == '\t' || unit == '\n' || unit == '\f' || unit == '\r' || unit == ',' || unit == ';') {
+			index++;
+			continue;
+		}
+		negative = 0;
+		if (unit == '-' || unit == '+') {
+			negative = unit == '-';
+			index++;
+		}
+		value = 0.0;
+		digits = 0;
+		while (index < coords->length && (unit = vm_string_at(coords, index)) >= '0' && unit <= '9') {
+			value = value * 10.0 + (double)(unit - '0');
+			digits = 1;
+			index++;
+		}
+		if (index < coords->length && vm_string_at(coords, index) == '.') {
+			index++;
+			scale = 0.1;
+			while (index < coords->length && (unit = vm_string_at(coords, index)) >= '0' && unit <= '9') {
+				value += scale * (double)(unit - '0');
+				scale /= 10.0;
+				digits = 1;
+				index++;
+			}
+		}
+		numbers[count++] = digits && negative ? -value : (digits ? value : 0.0);
+		while (index < coords->length) {
+			unit = vm_string_at(coords, index);
+			if (unit == ' ' || unit == '\t' || unit == '\n' || unit == '\f' || unit == '\r' || unit == ',' || unit == ';')
+				break;
+			index++;
+		}
+	}
+	return count;
+}
+
+/* Tells whether a point (CSS pixels from the img's border box) is in an area's shape; *shape gets the shape. */
+static int
+images_area_holds(
+	const struct dom_element *area,
+	double x,
+	double y,
+	enum images_shape *shape)
+{
+	const struct vm_string *value;
+	double numbers[IMAGES_MAP_COORDS];
+	double left;
+	double right;
+	double top;
+	double bottom;
+	double dx;
+	double dy;
+	size_t count;
+	size_t index;
+	size_t last;
+	int inside;
+
+	*shape = IMAGES_SHAPE_RECT;
+	value = dom_attribute_ascii(area, "shape");
+	if (value != NULL) {
+		if (images_equal_folded(value, "default"))
+			*shape = IMAGES_SHAPE_DEFAULT;
+		else if (images_equal_folded(value, "circle") || images_equal_folded(value, "circ"))
+			*shape = IMAGES_SHAPE_CIRCLE;
+		else if (images_equal_folded(value, "poly") || images_equal_folded(value, "polygon"))
+			*shape = IMAGES_SHAPE_POLY;
+	}
+	if (*shape == IMAGES_SHAPE_DEFAULT)
+		return 1;
+	count = images_map_coords(dom_attribute_ascii(area, "coords"), numbers, IMAGES_MAP_COORDS);
+	switch (*shape) {
+	case IMAGES_SHAPE_CIRCLE:
+		if (count < 3 || numbers[2] <= 0.0)
+			return 0;
+		dx = x - numbers[0];
+		dy = y - numbers[1];
+		return dx * dx + dy * dy <= numbers[2] * numbers[2];
+	case IMAGES_SHAPE_POLY:
+		count &= ~(size_t)1;
+		if (count < 6)
+			return 0;
+		inside = 0;
+		last = count - 2;
+		for (index = 0; index < count; last = index, index += 2) {
+			/* A point on an edge is in the polygon. */
+			dx = numbers[index] - numbers[last];
+			dy = numbers[index + 1] - numbers[last + 1];
+			if (dx * (y - numbers[last + 1]) == dy * (x - numbers[last]) &&
+			    x >= (numbers[last] < numbers[index] ? numbers[last] : numbers[index]) &&
+			    x <= (numbers[last] < numbers[index] ? numbers[index] : numbers[last]) &&
+			    y >= (numbers[last + 1] < numbers[index + 1] ? numbers[last + 1] : numbers[index + 1]) &&
+			    y <= (numbers[last + 1] < numbers[index + 1] ? numbers[index + 1] : numbers[last + 1]))
+				return 1;
+			if ((numbers[index + 1] > y) != (numbers[last + 1] > y) &&
+			    x < (numbers[last] - numbers[index]) * (y - numbers[index + 1]) / (numbers[last + 1] - numbers[index + 1]) + numbers[index])
+				inside = !inside;
+		}
+		return inside;
+	default:
+		if (count < 4)
+			return 0;
+		left = numbers[0] < numbers[2] ? numbers[0] : numbers[2];
+		right = numbers[0] < numbers[2] ? numbers[2] : numbers[0];
+		top = numbers[1] < numbers[3] ? numbers[1] : numbers[3];
+		bottom = numbers[1] < numbers[3] ? numbers[3] : numbers[1];
+		return x >= left && x <= right && y >= top && y <= bottom;
+	}
+}
+
+/*
+ * Finds what a point of a layout hits on an img with an image map: the first area of the map in tree order whose
+ * shape holds the point (in CSS pixels from the top left of the img's border box), or else the map's first default
+ * area when no shaped area holds it.  The img itself where it has no map; any other node is returned as it is.
+ */
+struct dom_node *
+page_hit_image_map(
+	const struct layout_tree *tree,
+	struct dom_node *node,
+	layout_unit x,
+	layout_unit y)
+{
+	const struct layout_box *box;
+	const struct dom_element *element;
+	const struct dom_element *map;
+	const struct dom_element *area;
+	const struct dom_element *fallback;
+	const struct dom_node *walk;
+	enum images_shape shape;
+	layout_unit left;
+	layout_unit top;
+	double map_x;
+	double map_y;
+	int inside;
+
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return node;
+	element = (const struct dom_element *)node;
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG)
+		return node;
+	map = images_map_of(element);
+	if (map == NULL)
+		return node;
+	box = layout_box_of(tree, node);
+	if (box == NULL || !box->replaced || box->width <= 0 || box->height <= 0)
+		return node;
+	if (!page_box_content_origin(tree, box, node, &left, &top))
+		return node;
+	if (!layout_point_into(box, &x, &y))
+		return node;
+
+	/* The coordinates count from the border box, which starts before the padding and the border. */
+	left -= box->border[CSS_LEFT] + box->padding[CSS_LEFT];
+	top -= box->border[CSS_TOP] + box->padding[CSS_TOP];
+	map_x = (double)layout_to_px(x - left);
+	map_y = (double)layout_to_px(y - top);
+
+	fallback = NULL;
+	for (walk = bind_following(&map->node, &map->node); walk != NULL; walk = bind_following(walk, &map->node)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		area = (const struct dom_element *)walk;
+		if (area->ns != DOM_NS_HTML || area->tag != DOM_TAG_AREA)
+			continue;
+		inside = images_area_holds(area, map_x, map_y, &shape);
+		if (shape == IMAGES_SHAPE_DEFAULT) {
+			if (fallback == NULL)
+				fallback = area;
+			continue;
+		}
+		if (inside)
+			return (struct dom_node *)&area->node;
+	}
+	if (fallback != NULL)
+		return (struct dom_node *)&fallback->node;
+	return node;
 }

@@ -365,6 +365,7 @@ bind_window_create(
 	/* A string made into code is checked against the document's Content-Security-Policies. */
 	realm->compile_strings = bind_csp_compile_strings;
 	made->next_timer_id = 1;
+	made->next_own_timer_id = 1;
 	made->device_scale = 1.0;
 	made->ready_state = "loading";
 	wb_vector_init(&made->timers, sizeof(struct bind_timer));

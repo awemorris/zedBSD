@@ -2896,10 +2896,27 @@ inline_font_extent(
 	if (style->line_height.unit == CSS_UNIT_PX)
 		height = layout_from_px(style->line_height.value);
 
-	/* Half the leading goes above, half below. */
+	/* Half the leading goes above (to whole pixels), the rest below. */
 	leading = height - content;
-	*above = (layout_unit)metrics.ascent * LAYOUT_UNIT + leading / 2;
+	*above = (layout_unit)metrics.ascent * LAYOUT_UNIT + layout_leading_above(leading);
 	*below = height - *above;
+}
+
+/*
+ * Returns the part of a line's leading (its height less the glyphs' own
+ * height, negative when the line is shorter) that goes above the ascent:
+ * half of it, floored to a whole pixel as in Chromium, so a baseline sits on
+ * the same pixel there; the rest goes below.
+ */
+layout_unit
+layout_leading_above(layout_unit leading)
+{
+	layout_unit half;
+
+	half = leading / 2;
+	if (half >= 0)
+		return half / LAYOUT_UNIT * LAYOUT_UNIT;
+	return -((-half + LAYOUT_UNIT - 1) / LAYOUT_UNIT * LAYOUT_UNIT);
 }
 
 /*
