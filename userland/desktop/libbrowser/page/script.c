@@ -271,6 +271,7 @@ static void script_fetch_unlink(struct page_fetch_request *entry);
 static int script_node_inserted(void *context, struct dom_node *node);
 static int script_checkpoint(void *context);
 static int script_document_write(void *context, const uint16_t *units, size_t length);
+static int script_document_open(void *context);
 static int script_walk_inserted(struct page *page, struct bind_window *window, struct dom_node *node, int depth);
 static int script_inert(const struct dom_node *node);
 static int script_defer(struct page *page, struct dom_element *script, struct vm_string *src);
@@ -805,6 +806,7 @@ page_start_scripts(
 	host.child_scroll_to = page_child_scroll_to;
 	host.pointer_capture = page_pointer_capture;
 	host.document_write = script_document_write;
+	host.document_open = script_document_open;
 	host.media = page_media_host;
 	host.media_ranges = page_media_ranges;
 	host.media_text = page_media_text;
@@ -2846,6 +2848,22 @@ script_document_write(
 
 	/* Succeeded: the inserted text used the production parser. */
 	return 0;
+}
+
+/* Opens the document's stream from a script: nothing happens while the parser runs one of its scripts. */
+static int
+script_document_open(
+	void *context)
+{
+	struct page *page;
+
+	/* The parser's own script keeps its insertion point, and open returns the document. */
+	page = context;
+	if (page->parser != NULL && html_parser_running_script(page->parser))
+		return 0;
+
+	/* Replacing a primary Page's document is not implemented. */
+	return ENOTSUP;
 }
 
 /*
