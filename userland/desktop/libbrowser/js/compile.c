@@ -2215,6 +2215,8 @@ compile_prologue(
 	struct js_scope *scope;
 	struct js_binding *binding;
 	uint32_t this_value;
+	uint32_t saved_line;
+	uint32_t saved_column;
 	uint32_t callee;
 	uint32_t opcode;
 
@@ -2288,10 +2290,13 @@ compile_prologue(
 
 	/* A base class's constructor defines the instance fields before its parameters take their values (a derived one after its super call). */
 	if (info->field_init != NULL && info->class_node->first == NULL) {
+		js_emit_at(fc, info->class_node, &saved_line, &saved_column);
 		this_value = js_temp(fc);
 		js_emit1(fc, VM_OP_LOAD_THIS, this_value);
 		js_compile_field_init_call(fc, this_value);
 		fc->temp_top--;
+		fc->line = saved_line;
+		fc->column = saved_column;
 	}
 
 	/* The parameters that are defaults, patterns or a rest take their arguments. */

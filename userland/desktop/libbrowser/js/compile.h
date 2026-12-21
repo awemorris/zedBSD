@@ -81,14 +81,6 @@ extern const uint16_t js_new_target_name[JS_NEW_TARGET_NAME_LENGTH];
 extern const uint16_t js_import_meta_name[JS_IMPORT_META_NAME_LENGTH];
 
 /*
- * The hidden binding of a class's scope that keeps the function defining
- * its instance fields, which its constructor calls ("#fields.init"), and
- * its length: no identifier or private name can be it.
- */
-#define JS_FIELDS_NAME_LENGTH	12U
-extern const uint16_t js_fields_name[JS_FIELDS_NAME_LENGTH];
-
-/*
  * The name of the hidden binding of a sloppy function that holds the
  * object its direct eval code declares vars in (undefined until the first
  * is declared, "#eval.vars"), and its length: no identifier or private
@@ -256,6 +248,9 @@ struct js_function_info {
 	struct js_node *class_node;
 	/* A class's constructor: the function that defines the instance fields (NULL without any). */
 	struct js_node *field_init;
+	/* The hidden binding of the class's scope that keeps that function ("#fields." and a number of its own: no identifier or private name can be it). */
+	const uint16_t *field_init_name;
+	size_t field_init_length;
 	int simple_parameters;
 	uint32_t length;
 	int program;
@@ -383,6 +378,8 @@ struct js_compiler {
 	/* The module being compiled, or NULL. */
 	struct js_module *module;
 	uint32_t module_env_count;
+	/* The classes with instance fields so far (each one's hidden name has its own number). */
+	uint32_t field_init_count;
 	int scoped;
 	/* Compiling the browser's own code. */
 	int browser;

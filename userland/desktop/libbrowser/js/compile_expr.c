@@ -671,6 +671,7 @@ js_compile_class(
 	struct vm_code *code;
 	struct js_node *member;
 	struct js_node *field_init;
+	struct js_function_info *info;
 	uint32_t saved_env;
 	uint32_t mark;
 	uint32_t parent;
@@ -715,13 +716,14 @@ js_compile_class(
 	js_emit3(fc, VM_OP_CLASS_SETUP, prototype, constructor, parent);
 
 	/* The instance fields' function, a method of the prototype that the constructor calls. */
-	field_init = node->third->scope->function->field_init;
+	info = node->third->scope->function;
+	field_init = info->field_init;
 	if (field_init != NULL) {
 		code = js_compile_function(fc->compiler, fc, field_init, NULL, 0);
 		constant = js_constant(fc, vm_value_cell(code));
 		js_emit3(fc, VM_OP_NEW_CLOSURE, statics, constant, fc->env_register);
 		js_emit2(fc, VM_OP_SET_HOME, statics, prototype);
-		js_init_binding(fc, js_fields_name, JS_FIELDS_NAME_LENGTH, statics);
+		js_init_binding(fc, info->field_init_name, info->field_init_length, statics);
 	}
 
 	/* In order: the methods and accessors (on the prototype or, static, on the constructor) and the computed field names. */
@@ -760,9 +762,10 @@ js_compile_class(
 }
 
 /*
- * Defines a class's fields on this: the instance fields in a constructor,
- * or (statics) the static fields in the static function, where the static
- * blocks run in order among them.
+ * Defines a class's fields on this: the instance fields (and the private
+ * methods) in the function the constructor calls, or (statics) the static
+ * fields in the static function, where the static blocks run in order
+ * among them.
  */
 void
 js_compile_fields(
@@ -790,7 +793,7 @@ js_compile_fields(
 	key = js_temp(fc);
 	expr_this(fc, object);
 
-	/* An instance first gets the private methods and accessors the prototype (the constructor's home object) keeps. */
+	/* An instance first gets the private methods and accessors the prototype (this function's home object) keeps. */
 	for (member = class_node->second; member != NULL && !statics; member = member->next) {
 		if (member->kind != JS_NODE_METHOD || (member->flags & JS_FLAG_STATIC) != 0U)
 			continue;
@@ -889,7 +892,7 @@ js_compile_field_init_call(
 	mark = fc->temp_top;
 	function = js_temp(fc);
 	first = js_temp(fc);
-	js_load_binding(fc, js_fields_name, JS_FIELDS_NAME_LENGTH, function);
+	js_load_binding(fc, fc->info->field_init_name, fc->info->field_init_length, function);
 	js_emit5(fc, VM_OP_CALL, function, function, object, first, 0);
 	fc->temp_top = mark;
 }

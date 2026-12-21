@@ -84,6 +84,7 @@ static void scope_visit_class(struct js_compiler *compiler, struct js_scope *sco
 static struct js_node *scope_default_constructor(struct js_compiler *compiler, struct js_node *node);
 static struct js_node *scope_new_node(struct js_compiler *compiler, int kind, const struct js_node *place);
 static const uint16_t *scope_field_key_name(struct js_compiler *compiler, struct js_node *member, uint32_t ordinal);
+static const uint16_t *scope_fields_name(struct js_compiler *compiler, size_t *length);
 static void scope_check_private_pair(struct js_compiler *compiler, const struct js_node *class_node, const struct js_node *member);
 static struct js_scope *scope_lexical_block(struct js_compiler *compiler, struct js_scope *parent, struct js_node *list, int switch_cases);
 static int scope_declare_lexicals(struct js_compiler *compiler, struct js_scope *scope, struct js_node *list);
@@ -135,15 +136,6 @@ const uint16_t js_new_target_name[JS_NEW_TARGET_NAME_LENGTH] = {
 };
 const uint16_t js_import_meta_name[JS_IMPORT_META_NAME_LENGTH] = {
 	'#', 'i', 'm', 'p', 'o', 'r', 't', '.', 'm', 'e', 't', 'a'
-};
-
-/*
- * The hidden binding of a class's scope that keeps the function defining
- * its instance fields: "#fields.init".  A constant for the life of the
- * program.
- */
-const uint16_t js_fields_name[JS_FIELDS_NAME_LENGTH] = {
-	'#', 'f', 'i', 'e', 'l', 'd', 's', '.', 'i', 'n', 'i', 't'
 };
 
 /*
@@ -1774,9 +1766,10 @@ scope_block_function(
  * Resolves the names of a class and makes the scopes of its functions: its
  * heritage (outside), a scope with its own name for a named class
  * expression, its methods, its constructor (the default one made when it
- * has none) whose scope the instance fields' initializers are resolved in,
- * and a function for its static fields and blocks.  The constructor is
- * noted in the class node's third, the static function in its fourth.
+ * has none), a method that defines the instance fields (its initializers
+ * are resolved in that method's scope), and a function for its static
+ * fields and blocks.  The constructor is noted in the class node's third,
+ * the static function in its fourth.
  */
 static void
 scope_visit_class(
@@ -1794,6 +1787,8 @@ scope_visit_class(
 	struct js_binding *declared;
 	const uint16_t *private_text;
 	size_t private_length;
+	const uint16_t *fields_name;
+	size_t fields_length;
 	uint32_t computed;
 	int has_static;
 	int has_instance;
@@ -1832,8 +1827,12 @@ scope_visit_class(
 	/* Its own name, and the function that defines the instance fields. */
 	if (named)
 		scope_declare(compiler, inner, node->text, node->text_length, JS_BINDING_CONST);
-	if (has_instance)
-		scope_declare(compiler, inner, js_fields_name, JS_FIELDS_NAME_LENGTH, JS_BINDING_CONST);
+	fields_name = NULL;
+	fields_length = 0;
+	if (has_instance) {
+		fields_name = scope_fields_name(compiler, &fields_length);
+		scope_declare(compiler, inner, fields_name, fields_length, JS_BINDING_CONST);
+	}
 
 	/*
 	 * Each private name is a const of the class's scope (a getter and a
@@ -1908,7 +1907,9 @@ scope_visit_class(
 		fields = scope_new_node(compiler, JS_NODE_FUNCTION, node);
 		fields->flags = JS_FLAG_METHOD | JS_FLAG_STRICT | JS_FLAG_FIELD_INIT;
 		info->field_init = fields;
-		scope_reference(compiler, info->scope, js_fields_name, JS_FIELDS_NAME_LENGTH);
+		info->field_init_name = fields_name;
+		info->field_init_length = fields_length;
+		scope_reference(compiler, info->scope, fields_name, fields_length);
 		field_info = scope_function(compiler, inner, fields, 0);
 		field_info->class_node = node;
 		for (member = node->second; member != NULL; member = member->next) {
@@ -2031,6 +2032,45 @@ scope_field_key_name(
 	/* Succeeded: the name, kept on the node. */
 	member->raw = text;
 	member->raw_length = length + 1U;
+	return text;
+}
+
+/*
+ * Names the hidden const of a class's scope that keeps the function
+ * defining its instance fields: "#fields." and the number of the class
+ * among those with instance fields (the name has a "." so no identifier
+ * or private name is it; a number of its own so that a class nested in
+ * a computed key of this one's constructor does not hide it).
+ */
+static const uint16_t *
+scope_fields_name(
+	struct js_compiler *compiler,
+	size_t *length)
+{
+	static const char prefix[] = "#fields.";
+	uint16_t *text;
+	char digits[16];
+	size_t digit_count;
+	size_t prefix_count;
+	size_t index;
+
+	/* The number's digits. */
+	snprintf(digits, sizeof(digits), "%u", (unsigned)compiler->field_init_count);
+	compiler->field_init_count++;
+	digit_count = strlen(digits);
+	prefix_count = sizeof(prefix) - 1U;
+
+	/* The text, in the arena. */
+	text = wb_arena_alloc(compiler->arena, (prefix_count + digit_count) * sizeof(uint16_t));
+	if (text == NULL)
+		js_compile_out_of_memory(compiler);
+	for (index = 0; index < prefix_count; index++)
+		text[index] = (uint16_t)prefix[index];
+	for (index = 0; index < digit_count; index++)
+		text[prefix_count + index] = (uint16_t)digits[index];
+
+	/* Succeeded: the name. */
+	*length = prefix_count + digit_count;
 	return text;
 }
 
