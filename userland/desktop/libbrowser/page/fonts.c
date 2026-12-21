@@ -530,6 +530,7 @@ static void
 fonts_start(
 	struct page_font *font)
 {
+	struct net_send send;
 	struct page *page;
 	struct wb_buffer bytes;
 	const char *location;
@@ -544,7 +545,12 @@ fonts_start(
 	/* An http or https font with a loader is fetched without blocking. */
 	remote = net_loader_takes(location);
 	if (page->loader != NULL && remote) {
-		error = net_loader_client_send(page_client(page), location, NET_FETCH_FONT, NULL, fonts_arrived, font, &font->request);
+		memset(&send, 0, sizeof(send));
+		wb_buffer_init(&bytes);
+		error = page_referrer_send(page, NULL, &bytes, &send);
+		if (error == 0)
+			error = net_loader_client_send(page_client(page), location, NET_FETCH_FONT, &send, fonts_arrived, font, &font->request);
+		wb_buffer_release(&bytes);
 		if (error != 0) {
 			fonts_next_source(font);
 			page->fonts_generation++;

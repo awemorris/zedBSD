@@ -1812,7 +1812,7 @@ document_location(
 	return 0;
 }
 
-/* Reports the page that led to the document: none is known in this pass (referrer). */
+/* Reports the URL the document's request was sent from (the empty string when there is none). */
 static int
 document_referrer(
 	struct vm_realm *realm,
@@ -1821,10 +1821,19 @@ document_referrer(
 	unsigned count,
 	vm_value *result)
 {
+	struct dom_document *document;
 	int status;
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
+
+	status = document_this(realm, this_value, &document);
+	if (status != 0)
+		return status;
+	if (document->referrer != NULL) {
+		*result = vm_value_cell(document->referrer);
+		return 0;
+	}
 
 	/* The empty string. */
 	status = document_constant_string(realm, this_value, "", result);
